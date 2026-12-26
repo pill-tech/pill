@@ -515,10 +515,6 @@ const CALLS: &[Call] = &[
 /// What Zendesk's two ticket lists print of a ticket: never its text.
 const TICKET_FIELDS: &str = "id,subject,status,priority,type,requester_id,assignee_id,group_id,organization_id,tags,via.channel,created_at,updated_at";
 
-/// Those that name no Read-only commands: a Read-only sign-in is held by the
-/// vendor's own token, and these are the lists they read by.
-const NO_READ_ONLY_LIST: &[(&str, &[&str])] = &[("planetscale", &["deploy-request", "list"]), ("railway", &["deployment", "list"])];
-
 #[test]
 fn the_connected_clis_triggers_run_read_only_words_of_their_own() {
     use pill_proto::integrations_exec::{escapes_with, EscapeOptions};
@@ -529,9 +525,7 @@ fn the_connected_clis_triggers_run_read_only_words_of_their_own() {
         assert_eq!((trigger.kind, trigger.poll_interval_secs, trigger.subscription_only), (TriggerKind::Poll, Some(*every), false), "{folder} {id}");
         assert!(trigger.dedupe_key.is_some(), "{folder} {id}: its items are told apart");
         assert_eq!(of.trigger_args(trigger, &params(given), None).unwrap_or_else(|why| panic!("{folder}: {why}")), words(argv), "{folder} {id}");
-        let reads = NO_READ_ONLY_LIST.iter().find(|(of, _)| of == folder).map(|(_, words)| json!([words]));
-        assert!(reads.is_none() || raw["runtime"]["tier_subcommands"].is_null(), "{folder} names its Read-only commands now: hold it to them");
-        let listed = reads.unwrap_or_else(|| raw["runtime"]["tier_subcommands"]["read_only"].clone());
+        let listed = raw["runtime"]["tier_subcommands"]["read_only"].clone();
         let allowed = listed.as_array().unwrap_or_else(|| panic!("{folder} says what Read-only may run"));
         assert!(allowed.iter().any(|sub| sub.as_array().unwrap().iter().zip(argv.iter()).all(|(want, have)| want == have) && sub.as_array().unwrap().len() <= argv.len()), "{folder} {id}: Read-only may run it");
         for word in *argv {
@@ -686,7 +680,8 @@ fn the_cloud_clis_triggers_run_read_only_words_of_their_own() {
         assert_eq!((trigger.kind, trigger.poll_interval_secs), (TriggerKind::Poll, Some(*every)), "{folder} {id}");
         assert!(trigger.dedupe_key.is_some(), "{folder} {id}: its items are told apart");
         assert_eq!(of.trigger_args(trigger, &params(given), None).unwrap_or_else(|why| panic!("{folder}: {why}")), words(argv), "{folder} {id}");
-        // Azure's and Heroku's lists name these; the others keep no list.
+        // Azure's, Fly.io's and Heroku's lists name these; the others keep
+        // no list.
         assert!(of.runtime.tier_allows(CapabilityTier::ReadOnly, &words(argv)), "{folder} {id}: Read-only may run it");
         // It runs confined to the hosts its manifest names, so it names some.
         assert!(of.permissions.files.is_empty() && !of.permissions.network.is_empty(), "{folder}: confined, with its vendor's hosts to reach");

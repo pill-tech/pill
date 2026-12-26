@@ -59,6 +59,7 @@ fn contabo_validates_and_names_its_file() {
     assert_eq!(config.entries.get("oauth2-clientid"), Some(&SecretConfigSource::Field("client_id".into())));
     assert_eq!(manifest.secret_config_secret_envs(), BTreeSet::from(["CNTB_OAUTH2_CLIENT_SECRET".to_owned(), "CNTB_OAUTH2_PASSWORD".to_owned()]));
     assert!(manifest.runtime.proxy_allowed.is_none(), "kept to the owner's switch");
+    assert!(manifest.profiles.as_ref().unwrap().isolate_home, "cntb's ~/.cache/cntb/token is each profile's own on macOS too");
     assert_eq!(manifest.permissions.network, strings(&["api.contabo.com", "auth.contabo.com"]));
     // Its fields reach cntb through the file alone, never a variable.
     let way = manifest.way(None).unwrap();
@@ -187,6 +188,42 @@ fn the_validator_refuses_each_bad_file_for_its_own_reason() {
     for (list, words) in [("test_args", json!(["get", "instances", "--config", "/tmp/x.yaml"])), ("login_args", json!(["--CONFIG=/tmp/x.yaml", "get", "instances"])), ("logout_args", json!(["get", "--", "--config", "x"])), ("test_cleanup_args", json!(["get", "instances", "--config=x"]))] {
         refused(|m| m["auth"][list] = words.clone(), &format!("is passed by auth.{list} too"));
     }
+    // By another spelling too where the run folds its flags' names, as the
+    // node holds it; left off, the exact name alone (R2-Note 1).
+    let unlock = |m: &mut Value, words: Value, folds: bool| {
+        m["auth"]["flow"] = json!("session_vault");
+        m["auth"]["vault"] = json!({ "unlock_args": words, "session_env": "CNTB_SESSION" });
+        if folds {
+            m["runtime"]["normalize_blocked_flags"] = json!(true);
+        }
+    };
+    let unlocked = "is passed by auth.vault.unlock_args too";
+    for words in [json!(["unlock", "--config", "/tmp/x.yaml"]), json!(["unlock", "--config=x"]), json!(["--CONFIG", "x", "unlock"])] {
+        refused(|m| unlock(m, words.clone(), false), unlocked);
+    }
+    for words in [json!(["unlock", "--con_fig", "x"]), json!(["unlock", "--Con.Fig=x"])] {
+        refused(|m| unlock(m, words.clone(), true), unlocked);
+        assert!(!verdict(|m| unlock(m, words.clone(), false)).err().unwrap_or_default().contains(unlocked), "not folded: another flag");
+    }
+    for folds in [false, true] {
+        assert!(!verdict(|m| unlock(m, json!(["unlock", "--raw", "--config-dir", "x"]), folds)).err().unwrap_or_default().contains("profiles.secret_config_file"), "a longer flag is its own");
+    }
+    let folded = |m: &mut Value| m["runtime"]["normalize_blocked_flags"] = json!(true);
+    refused(
+        |m| {
+            folded(m);
+            m["auth"]["test_args"] = json!(["get", "instances", "--con_fig=x"]);
+        },
+        "is passed by auth.test_args too",
+    );
+    refused(
+        |m| {
+            folded(m);
+            m["runtime"]["args"] = json!(["--con_fig=/etc/cntb.yaml"]);
+        },
+        "passed by runtime.args too",
+    );
+    assert_eq!(verdict(folded), Ok(()), "Contabo's own words pass it by no spelling");
     // A secret kept as a file under any way in, never hidden behind a text
     // one of the same name under another.
     refused(
@@ -207,6 +244,59 @@ fn the_validator_refuses_each_bad_file_for_its_own_reason() {
     assert!(verdict(|m| file(m)["path"] = json!("x")).is_err());
     assert!(verdict(|m| file(m)["entries"]["oauth2-password"] = json!({ "secret": "api_password", "field": "api_user" })).is_err());
     assert!(verdict(|m| file(m)["entries"]["oauth2-password"] = json!({ "env": "CNTB_OAUTH2_PASSWORD" })).is_err());
+    // Step 4 (Minor 1): every flag is read as the node reads the run's own
+    // words: a short one anywhere in a cluster, a name cut at `:`.
+    let short = |m: &mut Value| {
+        file(m)["flag"] = json!("-c");
+        m["runtime"]["blocked_flags"].as_array_mut().unwrap().push(json!({ "flag": "-c" }));
+    };
+    assert_eq!(verdict(short), Ok(()), "a short flag of its own");
+    for (isolation, field, flag) in [("config_dir_flag", "config_dir_flag", "-config-dir"), ("config_dir_flag", "config_dir_flag", "-c="), ("profile_flag", "profile_flag", "-xc")] {
+        refused(
+            |m| {
+                short(m);
+                m["profiles"]["isolation"] = json!(isolation);
+                m["profiles"][field] = json!(flag);
+            },
+            &format!("flag -c is profiles.{field} too ({flag})"),
+        );
+    }
+    let bind = |m: &mut Value, flag: &str| m["profiles"]["arg_bindings"] = json!([{ "subcommand": ["get", "instances"], "flag": flag, "field": "client_id" }]);
+    refused(
+        |m| {
+            short(m);
+            bind(m, "-xc");
+        },
+        "flag -c is a profiles.arg_bindings flag too (-xc)",
+    );
+    refused(|m| bind(m, "--config:x"), "flag --config is a profiles.arg_bindings flag too (--config:x)");
+    // One that holds no `c`, a double-dash one, and a longer name are not it.
+    for flag in ["-x", "--config-dir", "-C"] {
+        let said = verdict(|m| {
+            short(m);
+            m["profiles"]["isolation"] = json!("config_dir_flag");
+            m["profiles"]["config_dir_flag"] = json!(flag);
+        });
+        assert_eq!(said, Ok(()), "{flag}");
+    }
+    assert!(!verdict(|m| bind(m, "--config-dir")).err().unwrap_or_default().contains("profiles.secret_config_file"));
+    // Step 4 (Minor 2): a level's own pins, which the hub puts before a
+    // caller's words.
+    let pin = |m: &mut Value, word: &str| m["runtime"]["tier_runtime"] = json!({ "standard": { "args": [word] } });
+    let pinned = "is passed by runtime.tier_runtime.standard.args too";
+    refused(|m| pin(m, "--config=x"), pinned);
+    refused(|m| pin(m, "--CONFIG"), pinned);
+    refused(
+        |m| {
+            folded(m);
+            pin(m, "--con-fig=x");
+        },
+        pinned,
+    );
+    assert_eq!(verdict(|m| pin(m, "--con-fig=x")), Ok(()), "not folded: another flag");
+    assert_eq!(verdict(|m| pin(m, "--config-dir=x")), Ok(()), "a longer flag is its own");
+    // A stdio MCP server is handed to its machine unchecked (M7).
+    refused(|m| m["runtime"]["mode"] = json!("stdio_mcp"), "profiles.secret_config_file is for a cli");
     // A remote MCP server runs no program.
     let remote = json!({
         "spec": 1, "id": "dev.example.remote", "name": "Remote", "version": "1.0.0", "kind": "integration", "publisher": "Example", "icon": "icon.svg",
@@ -218,6 +308,74 @@ fn the_validator_refuses_each_bad_file_for_its_own_reason() {
     });
     let said = IntegrationManifest::from_value(remote).map(|manifest| manifest.check(None, false).map_err(|wrong| wrong.join("; "))).unwrap().unwrap_err();
     assert!(said.contains("a remote MCP server runs no program to give a file to"), "{said}");
+}
+
+/// `itm_01MA17E4M7D0DXKKTVH85CTSAS`: `profiles.isolate_home` is a `cli`'s
+/// alone, and never beside what macOS finds from the person's own `HOME`;
+/// left out, it is off and never written back.
+#[test]
+fn isolate_home_is_refused_beside_what_needs_the_persons_own_home() {
+    let said = "profiles.isolate_home";
+    assert_eq!(verdict(|_| {}), Ok(()), "Contabo as shipped");
+    refused(|m| m["runtime"]["mode"] = json!("stdio_mcp"), "profiles.isolate_home is for a cli");
+    refused(|m| m["runtime"]["mode"] = json!("remote_mcp"), "profiles.isolate_home is for a cli");
+    refused(
+        |m| {
+            m["profiles"]["isolation"] = json!("keychain_namespace");
+            m["profiles"]["profile_env_var"] = json!("CNTB_PROFILE");
+        },
+        "profiles.isolate_home and profiles.isolation keychain_namespace",
+    );
+    refused(
+        |m| {
+            m["profiles"]["config_dir_scope"] = json!("per_machine");
+            m["runtime"]["per_machine"] = json!(true);
+        },
+        "profiles.isolate_home and profiles.config_dir_scope per_machine",
+    );
+    refused(
+        |m| {
+            m["runtime"]["execution_locality"] = json!("macos_node_only");
+            m["runtime"]["os_support"] = json!(["macos"]);
+        },
+        "profiles.isolate_home and runtime.execution_locality macos_node_only",
+    );
+    refused(|m| m["permissions"]["os_permissions"] = json!(["automation"]), "profiles.isolate_home and permissions.os_permissions");
+    refused(|m| m["auth"]["os_permissions"] = json!(["contacts"]), "profiles.isolate_home and auth.os_permissions");
+    // Any of several ways in.
+    refused(
+        |m| {
+            let auth = m["auth"].take();
+            let (mut plain, mut asks) = (auth.clone(), auth);
+            plain["id"] = json!("plain");
+            plain["name"] = json!("Plain");
+            asks["id"] = json!("asks");
+            asks["name"] = json!("Asks");
+            asks["os_permissions"] = json!(["reminders"]);
+            m["auth"] = json!({ "providers": [plain, asks] });
+        },
+        ".os_permissions: what macOS permits is found from the person's own HOME",
+    );
+    // Each of those is a manifest's to have without it.
+    for off in [json!(false), Value::Null] {
+        let why = verdict(|m| {
+            let profiles = m["profiles"].as_object_mut().unwrap();
+            profiles.remove("isolate_home");
+            if off.is_boolean() {
+                profiles.insert("isolate_home".into(), off.clone());
+            }
+            m["permissions"]["os_permissions"] = json!(["automation"]);
+            m["profiles"]["isolation"] = json!("keychain_namespace");
+            m["profiles"]["profile_env_var"] = json!("CNTB_PROFILE");
+        });
+        assert!(!why.err().unwrap_or_default().contains(said), "{off}");
+    }
+    let mut raw = contabo_raw();
+    raw["profiles"].as_object_mut().unwrap().remove("isolate_home");
+    let plain = IntegrationManifest::from_value(raw).unwrap();
+    assert!(!plain.profiles.as_ref().unwrap().isolate_home && !plain.profile_spec().isolate_home);
+    assert!(serde_json::to_value(plain.profiles.as_ref().unwrap()).unwrap().get("isolate_home").is_none(), "left out when off");
+    assert!(verdict(|m| m["profiles"]["isolate_home"] = json!("yes")).is_err());
 }
 
 /// What a caller may never pass to cntb, as the audit names it, and what

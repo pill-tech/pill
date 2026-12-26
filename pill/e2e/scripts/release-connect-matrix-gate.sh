@@ -176,7 +176,7 @@ fi
 for n in "$ui_workers" "$ui_shards"; do
   case "$n" in "") ;; 0*|*[!0-9]*|????*) die "--ui-workers and --ui-shards are whole numbers from 1 to 999, not $n" ;; esac
 done
-if [ -n "$only" ]; then only="$(node "$verdict_js" --check-only "$only")" || die "bad --only"; fi
+if [ -n "$only" ]; then only="$(node "$verdict_js" --check-only "$only" ${track:+--track "$track"})" || die "bad --only"; fi
 if [ -n "$waivers" ]; then
   [ -f "$waivers" ] || die "no waiver file $waivers"
   waivers="$(cd "$(dirname "$waivers")" && pwd)/$(basename "$waivers")"
@@ -190,7 +190,7 @@ args=()
 [ "$use_stdin" = 1 ] && args+=(--stdin)
 [ "$force" = 1 ] && args+=(--force)
 [ "$force_full" = 1 ] && args+=(--force-full)
-decision="$(node "$e2e/lib/integration-matrix/gate-paths.mjs" "${args[@]}")" || die "could not read the changed paths"
+decision="$(node "$e2e/lib/integration-matrix/gate-paths.mjs" "${args[@]}" ${track:+--track "$track"})" || die "could not read the changed paths"
 run="$(printf '%s' "$decision" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(String(JSON.parse(s).run)))')"
 # A change inside some built-ins' own folders tries those; the member's own --only stands.
 if [ "$run" = true ] && [ -z "$only" ]; then
@@ -217,7 +217,7 @@ built_dir="$pill/target/release"
 given_bins="$bin_dir"
 bin_dir="${bin_dir:-$built_dir}"
 if [ "$tier2" = 1 ]; then
-  ui_plan="$(node "$verdict_js" --ui-plan "${only:-all}")" || die "could not plan Tier 2"
+  ui_plan="$(node "$verdict_js" --ui-plan "${only:-all}" ${track:+--track "$track"})" || die "could not plan Tier 2"
   ui_workers="${ui_workers:-${ui_plan% *}}" ui_shards="${ui_shards:-${ui_plan#* }}"
 fi
 plan_tiers() {

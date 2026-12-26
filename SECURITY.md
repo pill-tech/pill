@@ -247,6 +247,14 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   the company's ID alone. Intuit's own ID of a sign-in request (`intuit_tid`) is written to the
   hub's log. `PILL_QBO_BROKER_URL` names a broker of your own, and `PILL_QBO_CLIENT_ID` with
   `PILL_QBO_CLIENT_SECRET` an Intuit app of your own, called at Intuit directly with no broker.
+- **PlanetScale sign-ins.** Only for a PlanetScale integration profile that signs in through your
+  browser (never one that uses a service token), the node that hosts the profile signs in itself,
+  with the PlanetScale CLI's public client id and Pill's own user agent (`pill`). It calls
+  `auth.planetscale.com`: `/oauth/authorize_device` and `/oauth/token` when you sign in, and
+  `/oauth/revoke` when you sign out. The access token stays in that profile's private secrets file
+  on that node (readable by the node's user alone), and is never sent to the hub. Any integration
+  whose manifest gives a device sign-in of this kind calls only the addresses it names there, each
+  on a host its `permissions.network` lists.
 - **Live cloud browser previews (`live.browser-use.com`).** Only while a thread runs a Browser Use
   cloud browser, through the Browser Use Cloud integration or Agent Browser with Browser Use as its
   provider. The app frames that browser's live view from `https://live.browser-use.com`: watch-only

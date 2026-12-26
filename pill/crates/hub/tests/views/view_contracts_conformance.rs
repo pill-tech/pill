@@ -594,8 +594,8 @@ async fn boundaries_a_view_sees_an_integration_only_where_its_own_place_is_given
     assert!(!listed.to_string().contains("ipf_") || listed.to_string().contains("step_up"), "no profile id unless a step-up names it: {listed}");
     // One that provides the contract and is held back is never offered to
     // connect; one that is not held back is.
-    w.hub.way.view_contracts().register_adapter_catalog(Catalog::of([entry("github", built_in("github")), entry("netlify", tracker_cli()), entry(TRACKER, tracker_cli())]));
-    assert!(is_hidden_built_in("netlify"));
+    w.hub.way.view_contracts().register_adapter_catalog(Catalog::of([entry("github", built_in("github")), entry("quickbooks", tracker_cli()), entry(TRACKER, tracker_cli())]));
+    assert!(is_hidden_built_in("quickbooks"));
     let listed = read(&mut w.ana, "view_contract.bindings_list", json!({ "page": on_launch }));
     let connectable: Vec<&str> = slot(&listed)["connectable"].as_array().unwrap().iter().map(|c| c["integration"].as_str().unwrap()).collect();
     assert_eq!(connectable, [TRACKER], "the tracker provides the contract and serves nothing here yet");

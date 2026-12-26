@@ -232,7 +232,7 @@ function signInFacts(signIns: readonly PluginSignIn[], brief?: boolean): Fact[] 
   const at = (s: PluginSignIn, k: string, url: string | undefined): Line[] => (url ? [...named(k, way(s)), slashed(url)] : []);
   put(
     "Sign-in addresses",
-    signIns.flatMap((s) => [...at(s, "Opens", s.authorize_url), ...at(s, "Gets tokens from", s.token_url), ...fills(s, s.authorize_url, s.token_url)]),
+    signIns.flatMap((s) => [...at(s, "Opens", s.authorize_url), ...at(s, "Gets a code from", s.device_url), ...at(s, "Gets tokens from", s.token_url), ...at(s, "Signs out at", s.revoke_url), ...fills(s, s.authorize_url, s.token_url)]),
   );
   add("Sign-in parameters", (s) => Object.entries(s.extra_params).map(([k, v]) => code(`${k}=${v}`)), brief ? {} : { help: PARAMS_HELP });
   if (brief) {

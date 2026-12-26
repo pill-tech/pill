@@ -65,7 +65,7 @@ import {
   useCatalog,
   useMachines,
 } from "./api";
-import { CAN, cap, eachMachine, eligible, entryOf, firstHost, hubName, keptValues, levelWord, machineIn, machineName, needs, offeredLevels, defaultLevel, policyFor, raiseNeeded, rankOf, startLevel, profileMachine, signsInWith, slug, vendorOf } from "./catalog";
+import { CAN, cap, eachMachine, eligible, entryOf, firstHost, hubName, keptValues, levelWord, machineIn, machineName, mayPasteCode, needs, offeredLevels, pastesCode, defaultLevel, policyFor, raiseNeeded, rankOf, startLevel, profileMachine, signsInWith, slug, vendorOf } from "./catalog";
 import { WayLine, WaysChoice, WaysList, quietWay, waysMode } from "./SetupFields";
 import { LinkScopes } from "./StripeLinkWallet";
 import { isLinkScoped } from "./stripeLink";
@@ -79,7 +79,7 @@ import { madeRows } from "./madeRows";
 import { goneAlready, mendMade, providerSwitchForbidden, sameValues, swapsAccount, valuesSent, writeAgain } from "./profileWrites";
 import type { ProfileWrites, Written } from "./profileWrites";
 import { accountWords, againWays, importRefusal, importsLocally, wayForMachine, waysByMachine } from "./localImport";
-import type { Answer, CatalogList, HostBlocked, OwnerStepRun, PromptKind, StepFound, TelegramMode } from "./api";
+import type { Answer, CatalogList, HostBlocked, OwnerStepEnd, OwnerStepRun, PromptKind, StepFound, TelegramMode } from "./api";
 import type { AuthKind, ConnectionRow, Entry, Level, Machine, ProfileRow, RawWay, Stage } from "./types";
 
 // ------------------------------------------------------------------ what a kind and the frame say to each other
@@ -156,7 +156,8 @@ export interface Flow {
   /**
    * The sign-in's page shows a code the member pastes back (`pastesCode`): called once the sign-in can take it, with
    * how to hand it over. That answers "" where it was taken, else why not, and the code may be pasted again; what
-   * comes of a code taken is the run's own end. With `stream` alone.
+   * comes of a code taken is the run's own end. With `stream` alone. A sign-in that may also finish by itself
+   * (`mayPasteCode`) goes on doing so until a code is given.
    */
   code?: (send: (code: string) => Promise<string>) => void;
   /** No profile: a tool with nothing to sign in to is only added. */
@@ -902,6 +903,8 @@ function Frame(props: FrameProps): JSX.Element {
   const ownName = (id: string): string => {
     const way = wayOf(id);
     const taken = profiles().flatMap((p) => (p.id === ours.profile ? [] : [p.name]));
+    // Ways that say how to connect ("Browser sign-in", "API token") name no account of the member's.
+    if (e.setup.providers_label === "How to connect") return profileNameFor({ taken });
     // A one-click way's name says where it reads ("Flighty app on this Mac"), and Telegram's how it signs in ("QR code
     // or phone"), never a profile's: Personal, Work.
     return profileNameFor({ way: ways && !importsLocally(way) && !way.telegram_auth ? (way.name ?? "") : "", taken });
@@ -1055,8 +1058,33 @@ function Frame(props: FrameProps): JSX.Element {
             return a.ok || !live(my) ? "" : words(a.reason, "The code was not sent. Paste it again.");
           });
         }
-        const end = await session.done;
-        if (endStream === session.cancel) endStream = answerStream = undefined;
+        // Its program finishes by itself once approved on its machine, or takes the code its page shows anywhere else:
+        // whichever comes first ends the wait. A code given ends the waiting program first (the machine keeps its
+        // pending sign-in for the second step); one turned down leaves that sign-in as it was, so it may be pasted again.
+        let given = false;
+        let over = false;
+        let endsIt = session.cancel;
+        const byCode =
+          f.code && mayPasteCode(wayOf(provider()))
+            ? new Promise<OwnerStepEnd>((finished) =>
+                f.code!(async (code) => {
+                  given = true;
+                  session.cancel();
+                  // The wait goes on without its program: whatever ends the stage ends it as it would have the program.
+                  if (endStream === endsIt) endStream = endsIt = () => finished({ state: "cancelled", found: {}, reason: "" });
+                  const s = await ownerStepComplete({ ...args, code });
+                  if (over || !live(my)) return "";
+                  if (!s.ok) return words(bareExit(s.reason) ? "" : s.reason, "That code did not work. Check it, then paste it again.");
+                  finished({ state: "done", found: {}, reason: "" });
+                  return "";
+                }),
+              )
+            : undefined;
+        // Ended by the code given, it says nothing of how the sign-in went: that is the code's to say.
+        const byItself = session.done.then((it) => (given && it.state === "cancelled" ? new Promise<OwnerStepEnd>(() => {}) : it));
+        const end = await (byCode ? Promise.race([byCode, byItself]) : session.done);
+        over = true;
+        if (endStream === endsIt) endStream = answerStream = undefined;
         if (!live(my)) {
           session.cancel();
           // Stopped or run out while it streamed (the sheet still open): nothing it made is left behind the next
@@ -1071,13 +1099,11 @@ function Frame(props: FrameProps): JSX.Element {
         if (end.legacy) oneShot = true;
         else if (end.state === "expired") return fell(() => to("expired"));
         else if (end.state === "cancelled") return fell(() => (end.reason ? no(end.reason) : to("idle")));
-        // A program that ended by itself mostly says only its exit code (`cf ended with exit code 1`, a sign-in turned
-        // down on its page): the kind's own sentence is the plainer one. A reason that says more (the network was gone)
-        // is said, never blamed on the member or on a code.
-        else if (end.state === "failed" && end.exitCode !== undefined) return fell(() => no(bareExit(end.reason) ? "" : end.reason));
-        else if (end.state !== "done") return fell(() => no(end.reason));
+        // A program that ended by itself mostly says only its exit code (`cf ended with exit code 1`): the kind's own sentence is the plainer one. A
+        // reason that says more (the network was gone) is said.
+        else if (end.state !== "done") return fell(() => no(bareExit(end.reason) ? "" : end.reason));
         // The program printed its page and ended: its second step takes the code, once the member pastes it.
-        else if (f.code && wayOf(provider()).login_complete_args?.length) {
+        else if (f.code && pastesCode(wayOf(provider())) && wayOf(provider()).login_complete_args?.length) {
           if (!end.found.url) return fell(() => no(""));
           const code = await new Promise<string>((given) => f.code!(async (c) => (given(c), "")));
           if (!live(my)) return;

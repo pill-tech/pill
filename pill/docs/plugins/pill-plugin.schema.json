@@ -2817,7 +2817,8 @@
           "file_envs",
           "seed_files",
           "arg_bindings",
-          "secret_config_file"
+          "secret_config_file",
+          "isolate_home"
         ]
       },
       "properties": {
@@ -3031,7 +3032,7 @@
         },
         "secret_config_file": {
           "type": "object",
-          "description": "A config file the hosting machine writes for each run alone from the profile's kept secrets and its non-secret values, its path put after `flag` (Contabo: `cntb --config <file>`), for a tool that reads its credentials from a file and never from its environment. A `0600` file in a folder made for that run (never the profile's), wiped when it ends, written even before a secret is kept so the tool never reads its owner's own config. The flag must be in `runtime.blocked_flags` for every subcommand and level (no `subcommand`, no `tier`) and is no other profile flag, bound argument, pinned `runtime.args` word or word of an owner's step (`login_args`, `test_args`, `test_cleanup_args`, `logout_args`, `extension_pair`). A secret's value never leaves its machine: its variable is withheld from the program's environment, and every run's output is scrubbed of it. Never for `remote_mcp`. Needs a node that says `integration_secret_config_file`.",
+          "description": "A config file the hosting machine writes for each run alone from the profile's kept secrets and its non-secret values, its path put after `flag` (Contabo: `cntb --config <file>`), for a tool that reads its credentials from a file and never from its environment. A `0600` file in a folder made for that run (never the profile's), wiped when it ends, written even before a secret is kept so the tool never reads its owner's own config. The flag must be in `runtime.blocked_flags` for every subcommand and level (no `subcommand`, no `tier`) and is no other profile flag, bound argument, pinned `runtime.args` or `runtime.tier_runtime` word or word of an owner's step (`login_args`, `test_args`, `test_cleanup_args`, `logout_args`, `vault.unlock_args`, `extension_pair`), by another spelling too under `runtime.normalize_blocked_flags`. A secret's value never leaves its machine: its variable is withheld from the program's environment, and every run's output is scrubbed of it. Only for a `cli`, never `stdio_mcp` or `remote_mcp`. Needs a node that says `integration_secret_config_file`.",
           "propertyNames": {
             "enum": [
               "flag",
@@ -3103,6 +3104,11 @@
             "flag",
             "entries"
           ]
+        },
+        "isolate_home": {
+          "type": "boolean",
+          "default": false,
+          "description": "`HOME` is the profile's own `home` folder on macOS too, as it always is on Linux. Left out, macOS keeps the person's own `HOME`. For a tool that keeps state under `~` whatever its XDG folders say (Contabo: `cntb` caches its token in `~/.cache/cntb`), so no profile shares it with another or with the person. Only for a `cli` that needs neither the login Keychain nor `~/Library`: never with `isolation` `keychain_namespace`, `config_dir_scope` `per_machine`, `runtime.execution_locality` `macos_node_only`, or any `os_permissions` (`permissions` or a way in's). Needs a node that says `integration_isolate_home`."
         }
       },
       "required": [
@@ -3560,7 +3566,7 @@
         },
         "revoke_url": {
           "$ref": "#/$defs/template_url",
-          "description": "Where a token is revoked when the profile is removed."
+          "description": "Where a token is revoked when the profile is removed, or, for a `device_code` sign-in its machine runs itself, when it is signed out."
         },
         "client_id": {
           "$ref": "#/$defs/nonblank"
@@ -3583,7 +3589,7 @@
         },
         "token_env": {
           "$ref": "#/$defs/secret_env_name",
-          "description": "Environment variable carrying the OAuth access token when running the integration (e.g. `SF_ACCESS_TOKEN`): a secret's variable, never an input's, a profile's or the vault's."
+          "description": "Environment variable carrying the OAuth access token when running the integration (e.g. `SF_ACCESS_TOKEN`): a secret's variable, never an input's, a profile's or the vault's. With `device_code`, a `device_url`, a `client_id` and no `login_args`, the profile's machine runs the device sign-in itself (RFC 8628) and keeps the token there under this variable; its addresses are then written out, each on a host `permissions.network` names, and it needs a node that says `integration_oauth_device`."
         },
         "client_secret": {
           "type": "string",
@@ -4615,9 +4621,6 @@
           "then": {
             "type": "object",
             "properties": {
-              "flow": {
-                "const": "oauth_pkce"
-              },
               "login_args": {
                 "type": "array",
                 "minItems": 1
@@ -4639,7 +4642,37 @@
                 "login_stdin_code",
                 "login_complete_args"
               ]
-            }
+            },
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "flow": {
+                    "const": "oauth_pkce"
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "flow": {
+                    "const": "device_code"
+                  },
+                  "login_url_only": {
+                    "const": true
+                  },
+                  "login_stdin_code": {
+                    "const": false
+                  },
+                  "login_terminal": {
+                    "const": false
+                  }
+                },
+                "required": [
+                  "login_url_only"
+                ]
+              }
+            ]
           }
         },
         {
@@ -5076,6 +5109,200 @@
               "test_args"
             ]
           }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "login_terminal": {
+                "const": true
+              }
+            },
+            "required": [
+              "login_terminal"
+            ]
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "flow": {
+                "const": "device_code"
+              },
+              "login_args": {
+                "type": "array",
+                "minItems": 1
+              },
+              "aws_sso": false
+            },
+            "required": [
+              "flow",
+              "login_args"
+            ]
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "login_url_only": {
+                "const": true
+              }
+            },
+            "required": [
+              "login_url_only"
+            ]
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "flow": {
+                "const": "device_code"
+              },
+              "login_args": {
+                "type": "array",
+                "minItems": 1
+              },
+              "aws_sso": false
+            },
+            "required": [
+              "flow",
+              "login_args"
+            ]
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "login_same_network": {
+                "const": true
+              }
+            },
+            "required": [
+              "login_same_network"
+            ]
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "flow": {
+                "const": "device_code"
+              },
+              "login_args": {
+                "type": "array",
+                "minItems": 1
+              },
+              "aws_sso": false
+            },
+            "required": [
+              "flow",
+              "login_args"
+            ]
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "login_terminal_enter_on": true
+            },
+            "required": [
+              "login_terminal_enter_on"
+            ]
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "login_terminal": {
+                "const": true
+              }
+            },
+            "required": [
+              "login_terminal"
+            ]
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "description": "A sign-in the profile's machine runs itself (RFC 8628): `oauth` with a `device_url`, a `client_id` and a `token_env`, and no `login_args`.",
+            "properties": {
+              "flow": {
+                "const": "device_code"
+              },
+              "login_args": {
+                "type": "array",
+                "maxItems": 0
+              },
+              "oauth": {
+                "type": "object",
+                "required": [
+                  "device_url",
+                  "client_id",
+                  "token_env"
+                ]
+              }
+            },
+            "required": [
+              "flow",
+              "oauth"
+            ]
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "aws_sso": false,
+              "secrets": {
+                "type": "array",
+                "maxItems": 0
+              },
+              "logout_args": {
+                "type": "array",
+                "maxItems": 0
+              },
+              "test_args": {
+                "type": "array",
+                "minItems": 1
+              },
+              "oauth": {
+                "type": "object",
+                "properties": {
+                  "device_url": {
+                    "type": "string",
+                    "maxLength": 512,
+                    "pattern": "^https://([A-Za-z0-9-]+\\.)+[A-Za-z][A-Za-z0-9-]*(/[!\"$->@-\\[\\]-z|~]*)?$"
+                  },
+                  "token_url": {
+                    "type": "string",
+                    "maxLength": 512,
+                    "pattern": "^https://([A-Za-z0-9-]+\\.)+[A-Za-z][A-Za-z0-9-]*(/[!\"$->@-\\[\\]-z|~]*)?$"
+                  },
+                  "revoke_url": {
+                    "type": "string",
+                    "maxLength": 512,
+                    "pattern": "^https://([A-Za-z0-9-]+\\.)+[A-Za-z][A-Za-z0-9-]*(/[!\"$->@-\\[\\]-z|~]*)?$"
+                  },
+                  "client_id": {
+                    "type": "string",
+                    "maxLength": 256,
+                    "pattern": "^[!-z|~]+$"
+                  },
+                  "scopes": {
+                    "type": "array",
+                    "maxItems": 32,
+                    "items": {
+                      "type": "string",
+                      "maxLength": 128,
+                      "pattern": "^[!#-\\[\\]-~]+$"
+                    }
+                  }
+                }
+              }
+            },
+            "required": [
+              "test_args"
+            ]
+          }
         }
       ]
     },
@@ -5097,6 +5324,10 @@
           "login_args",
           "login_stdin_code",
           "login_complete_args",
+          "login_terminal",
+          "login_terminal_enter_on",
+          "login_url_only",
+          "login_same_network",
           "os_permissions",
           "vault",
           "requires_integrations",
@@ -5200,7 +5431,28 @@
           },
           "minContains": 1,
           "maxContains": 1,
-          "description": "`oauth_pkce` with `login_args` only: `login_args` print a page to approve on and end; these finish the sign-in with the code that page shows (`[\"login\", \"{code}\"]`). `{code}` is exactly one whole argument, filled in on the hosting machine alone. Never beside `login_stdin_code`. Needs a node that says `integration_owner_step_input`."
+          "description": "With `login_args`, for `oauth_pkce`: `login_args` print a page to approve on and end; these finish the sign-in with the code that page shows (`[\"login\", \"{code}\"]`). For `device_code` with `login_url_only`: `login_args` keep running and finish by themselves once approved on the profile's machine; these finish it where the page shows a code instead (`flyctl auth login --code`), and never beside `login_terminal`. `{code}` is exactly one whole argument, filled in on the hosting machine alone. Never beside `login_stdin_code`. Needs a node that says `integration_owner_step_input`."
+        },
+        "login_terminal": {
+          "type": "boolean",
+          "default": false,
+          "description": "For `device_code` with `login_args` only: they run at a terminal on the profile's machine, for a tool that refuses to sign in without one (`heroku login`, `netlify login`). Needs a node that says `integration_owner_step_terminal` (macOS and Linux)."
+        },
+        "login_terminal_enter_on": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[ -~]*[!-~][ -~]*$",
+          "description": "With `login_terminal` only: what the tool prints before it waits for a key (`Press any key`). Once either of its outputs holds these words the machine types one line end into its terminal, once, and nothing else ever. 1 to 64 printable ASCII characters. Needs a node that says `integration_owner_step_terminal_enter`."
+        },
+        "login_url_only": {
+          "type": "boolean",
+          "default": false,
+          "description": "For `device_code` with `login_args` only: the tool prints a page to approve the sign-in on and no code to type there, so setup shows the page alone."
+        },
+        "login_same_network": {
+          "type": "boolean",
+          "default": false,
+          "description": "For `device_code` with `login_args` only: the service takes the approval only from the network the profile's machine is on (`heroku login` compares addresses), so setup says so to a member anywhere else."
         },
         "os_permissions": {
           "type": "array",
@@ -5352,6 +5604,10 @@
           "login_args",
           "login_stdin_code",
           "login_complete_args",
+          "login_terminal",
+          "login_terminal_enter_on",
+          "login_url_only",
+          "login_same_network",
           "os_permissions",
           "vault",
           "requires_integrations",
@@ -5435,7 +5691,28 @@
           },
           "minContains": 1,
           "maxContains": 1,
-          "description": "`oauth_pkce` with `login_args` only: `login_args` print a page to approve on and end; these finish the sign-in with the code that page shows (`[\"login\", \"{code}\"]`). `{code}` is exactly one whole argument, filled in on the hosting machine alone. Never beside `login_stdin_code`. Needs a node that says `integration_owner_step_input`."
+          "description": "With `login_args`, for `oauth_pkce`: `login_args` print a page to approve on and end; these finish the sign-in with the code that page shows (`[\"login\", \"{code}\"]`). For `device_code` with `login_url_only`: `login_args` keep running and finish by themselves once approved on the profile's machine; these finish it where the page shows a code instead (`flyctl auth login --code`), and never beside `login_terminal`. `{code}` is exactly one whole argument, filled in on the hosting machine alone. Never beside `login_stdin_code`. Needs a node that says `integration_owner_step_input`."
+        },
+        "login_terminal": {
+          "type": "boolean",
+          "default": false,
+          "description": "For `device_code` with `login_args` only: they run at a terminal on the profile's machine, for a tool that refuses to sign in without one (`heroku login`, `netlify login`). Needs a node that says `integration_owner_step_terminal` (macOS and Linux)."
+        },
+        "login_terminal_enter_on": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[ -~]*[!-~][ -~]*$",
+          "description": "With `login_terminal` only: what the tool prints before it waits for a key (`Press any key`). Once either of its outputs holds these words the machine types one line end into its terminal, once, and nothing else ever. 1 to 64 printable ASCII characters. Needs a node that says `integration_owner_step_terminal_enter`."
+        },
+        "login_url_only": {
+          "type": "boolean",
+          "default": false,
+          "description": "For `device_code` with `login_args` only: the tool prints a page to approve the sign-in on and no code to type there, so setup shows the page alone."
+        },
+        "login_same_network": {
+          "type": "boolean",
+          "default": false,
+          "description": "For `device_code` with `login_args` only: the service takes the approval only from the network the profile's machine is on (`heroku login` compares addresses), so setup says so to a member anywhere else."
         },
         "os_permissions": {
           "type": "array",
@@ -7513,6 +7790,119 @@
               "triggers": {
                 "type": "array",
                 "maxItems": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "runtime": {
+                "type": "object",
+                "properties": {
+                  "mode": {
+                    "enum": [
+                      "stdio_mcp",
+                      "remote_mcp"
+                    ]
+                  }
+                },
+                "required": [
+                  "mode"
+                ]
+              }
+            },
+            "required": [
+              "runtime"
+            ]
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "profiles": {
+                "type": "object",
+                "properties": {
+                  "secret_config_file": false,
+                  "isolate_home": {
+                    "const": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "profiles": {
+                "type": "object",
+                "properties": {
+                  "isolate_home": {
+                    "const": true
+                  }
+                },
+                "required": [
+                  "isolate_home"
+                ]
+              }
+            },
+            "required": [
+              "profiles"
+            ]
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "profiles": {
+                "type": "object",
+                "properties": {
+                  "isolation": {
+                    "not": {
+                      "const": "keychain_namespace"
+                    }
+                  },
+                  "config_dir_scope": {
+                    "not": {
+                      "const": "per_machine"
+                    }
+                  }
+                }
+              },
+              "runtime": {
+                "type": "object",
+                "properties": {
+                  "execution_locality": {
+                    "not": {
+                      "const": "macos_node_only"
+                    }
+                  }
+                }
+              },
+              "permissions": {
+                "type": "object",
+                "properties": {
+                  "os_permissions": {
+                    "type": "array",
+                    "maxItems": 0
+                  }
+                }
+              },
+              "auth": {
+                "type": "object",
+                "properties": {
+                  "os_permissions": false,
+                  "providers": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "os_permissions": false
+                      }
+                    }
+                  }
+                }
               }
             }
           }

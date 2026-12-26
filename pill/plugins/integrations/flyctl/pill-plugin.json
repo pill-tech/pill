@@ -3,7 +3,7 @@
   "id": "dev.pill.flyctl",
   "name": "Fly.io",
   "aliases": ["flyctl", "Fly Machines"],
-  "version": "0.3.0",
+  "version": "0.4.0",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -12,7 +12,7 @@
   "about": "Deploys, scales machines across regions, tails logs and sets secrets, volumes and certificates.",
   "tags": ["deploy", "hosting", "machines", "fly", "regions", "volumes", "apps", "logs"],
   "setup_url": "https://fly.io/user/personal_access_tokens",
-  "setup_note": "Create a token (or an org-scoped deploy token) and paste it into Pill.",
+  "setup_note": "Browser sign-in works in all your organizations. An org-scoped deploy token works in one.",
   "category": "software_cloud",
   "subcategory": "app_hosting",
   "tier": "open_source_cli",
@@ -60,6 +60,7 @@
       ["skills"],
       ["mcp"],
       ["auth", "login"],
+      ["auth", "logout"],
       ["synthetics"],
       ["settings", "synthetics"],
       ["metrics"],
@@ -87,9 +88,46 @@
       ["token", "third-party"],
       ["agent"]
     ],
+    "blocked_flags": [
+      { "subcommand": ["status"], "flag": "--json", "tier": "read_only" },
+      { "subcommand": ["status"], "flag": "-j", "tier": "read_only" },
+      { "subcommand": ["releases"], "flag": "--json", "tier": "read_only" },
+      { "subcommand": ["releases"], "flag": "-j", "tier": "read_only" },
+      { "subcommand": ["machine", "list"], "flag": "--json", "tier": "read_only" },
+      { "subcommand": ["machine", "list"], "flag": "-j", "tier": "read_only" },
+      { "flag": "--access-token" },
+      { "flag": "-t" }
+    ],
     "os_support": ["macos", "linux"],
     "execution_locality": "any_node",
-    "capability_tiers": ["read_only", "standard", "admin"]
+    "capability_tiers": ["read_only", "standard", "admin"],
+    "tier_subcommands": {
+      "read_only": [
+        ["auth", "whoami"],
+        ["apps", "list"],
+        ["status"],
+        ["releases"],
+        ["logs"],
+        ["machine", "list"],
+        ["volumes", "list"],
+        ["volumes", "show"],
+        ["volumes", "snapshots", "list"],
+        ["certs", "list"],
+        ["certs", "check"],
+        ["certs", "show"],
+        ["ips", "list"],
+        ["services", "list"],
+        ["checks", "list"],
+        ["scale", "show"],
+        ["image", "show"],
+        ["orgs", "list"],
+        ["orgs", "show"],
+        ["platform", "regions"],
+        ["platform", "vm-sizes"],
+        ["postgres", "list"],
+        ["storage", "list"]
+      ]
+    }
   },
   "profiles": {
     "multi_profile": true,
@@ -98,17 +136,37 @@
     "default_profile": "default"
   },
   "auth": {
-    "flow": "api_key_guided",
-    "secrets": [
+    "providers_label": "How to connect",
+    "legacy_provider": "api_token",
+    "providers": [
       {
-        "name": "token",
-        "env": "FLY_API_TOKEN",
-        "label": "Access token",
-        "create_url": "https://fly.io/user/personal_access_tokens",
-        "placeholder": "FlyV1 ..."
+        "id": "browser",
+        "name": "Browser sign-in",
+        "note": "Approve the Fly.io CLI in your browser",
+        "flow": "device_code",
+        "login_url_only": true,
+        "login_args": ["auth", "login"],
+        "login_complete_args": ["auth", "login", "--code", "{code}"],
+        "test_args": ["auth", "whoami", "--json"],
+        "logout_args": ["auth", "logout"]
+      },
+      {
+        "id": "api_token",
+        "name": "API token",
+        "note": "An access or deploy token you make",
+        "flow": "api_key_guided",
+        "secrets": [
+          {
+            "name": "token",
+            "env": "FLY_API_TOKEN",
+            "label": "Access token",
+            "create_url": "https://fly.io/user/personal_access_tokens",
+            "placeholder": "FlyV1 ..."
+          }
+        ],
+        "test_args": ["auth", "whoami", "--json"]
       }
-    ],
-    "test_args": ["auth", "whoami", "--json"]
+    ]
   },
   "triggers_policy": "enabled",
   "triggers": [
@@ -159,13 +217,13 @@
     "safety_notes": [
       "deploy, scale, destroy, secrets set and volumes destroy change production: confirm first.",
       "ssh console, console and similar start Fly's WireGuard agent; FLY_AGENT_ISOLATED keeps it tied to the call, so it stops when the call ends.",
-      "Proxies and tunnels (proxy, machine api-proxy, mpg/redis/sprites proxy), mcp, setup, skills, auth login, synthetics and metrics are blocked.",
+      "Proxies and tunnels (proxy, machine api-proxy, mpg/redis/sprites proxy), mcp, setup, skills, auth login, auth logout, synthetics and metrics are blocked.",
       "Commands that print or mint credentials (auth token, tokens create, tokens deploy, tokens org, tokens attenuate, tokens 3p and tokens third-party, wireguard create and wireguard token create, ssh issue) and the agent command are blocked: create tokens in the Fly dashboard.",
       "Usage metrics, the synthetics agent and deploy-trace export are switched off through env_overrides.",
       "Pill keeps every flyctl deploy run through integration_exec as a Web Deploy Release Card on the thread (deliverable_id and revision_id come back in the answer). The card has no Promote or Roll back for Fly.io. Before deploying to Production, raise a pre-flight approval (category deploy) in Inbox pinning the current release card, and deploy only on the owner's yes."
     ]
   },
   "permissions": {
-    "network": ["api.fly.io", "api.machines.dev"]
+    "network": ["api.fly.io", "api.machines.dev", "fly.io"]
   }
 }

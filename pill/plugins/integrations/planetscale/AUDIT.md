@@ -105,7 +105,7 @@ One poll every 60 s: `deploy_requests.changed`, `pscale deploy-request list {par
 - **`--org` is needed**: pscale refuses the command without it, and a profile's organization is not passed to runs.
 - **Output.** An array of the API's own objects (`internal/planetscale/deploy_requests.go`, `DeployRequest`), `[]` when there is none.
 - **One page.** `list` takes no filter and no page, so it watches the first page the API gives. One that leaves it is a `removed` event with only `previous`.
-- **Read-only.** A routine's trigger is not held to the commands a level names (`plan_trigger` in `crates/hub/src/integrations.rs` checks it against no list), so a Read-only grant on a profile that can write is refused, here as for every integration. A live subscription may go by the manifest's own Read-only commands (`plan_subscription_trigger`), but this manifest names none, so it is refused too. Either runs with a Standard grant, or on a profile that is itself Read-only.
+- **Read-only.** A routine's trigger is not held to the commands a level names (`plan_trigger` in `crates/hub/src/integrations.rs` checks it against no list), so a Read-only grant on a profile that can write is refused, here as for every integration. A live subscription may go by the manifest's own Read-only commands (`plan_subscription_trigger`), and this manifest names `deploy-request list`, so it runs with a Read-only grant. A routine's trigger needs a Standard grant, or a profile that is itself Read-only.
 - **Run as Pill runs a trigger.** A trigger always runs in the node's own sandbox, which reaches only the hosts named here and starts only the program's own files. Run so on Linux x86_64 with a made-up sign-in (2026-12-26), it started and the PlanetScale API answered that there is no such database. Not run on a Mac.
 
 ## Agent safety
@@ -215,3 +215,35 @@ The node's `smoke_proxied_saas_clis_through_the_real_proxy` installed the pinned
 - `oidc-trust create`, `oidc-trust update`: mint a trust that issues credentials outside the run.
 - `--remote-addr`: `database dump` and `restore-dump` send a fresh password to a caller-named host (`database/dump.go` lines 61, 203-213; `restore.go` lines 50, 133-142); egress holds it today, blocked by the same rule as `--api-url`.
 - Raw API passthrough: `pscale api` was already blocked by the re-audit above. Live Linux proxy smoke re-run after these blocks were added.
+
+## Browser sign-in (2026-12-23)
+
+Two ways in: `browser` (first) and `service_token`, the organization, token ID and token as before (same names and variables). A profile made before this keeps signing in with its service token (`legacy_provider`).
+
+- **Why not `pscale auth login`.** It keeps its token in one login keychain entry per person, synced through iCloud, with no flag or variable to turn that off (`internal/config/config.go`, the same through v0.367.0). Two profiles would share it, the person's own sign-in would be overwritten, and a contained run could not read it. It stays blocked for everyone.
+- **Sign-in.** The node runs the same OAuth device flow itself (RFC 8628), with the CLI's own public client id and four of its scopes: `https://auth.planetscale.com/oauth/authorize_device` for the code, `/oauth/token` for the token. No program runs. PlanetScale starts the flow without the DPoP key the CLI adds; the node takes a plain bearer token alone and refuses any other kind.
+- **Where it is kept.** With the profile's secrets on that machine alone. pscale reads it from `PLANETSCALE_API_TOKEN`, and with it set never opens a keychain (`LoadStoredAccessToken`), on macOS and Linux.
+- **Check.** `pscale auth check --format json` must say `"authenticated": true`: it exits 0 or 1, and a token PlanetScale refuses reads `AUTH_INVALID`.
+- **Sign-out.** The node posts the token to `/oauth/revoke` and forgets it.
+- **Blocked flags.** `--api-token`, `--service-token` and `--service-token-id`, so no call brings a sign-in of its own in the profile's place.
+
+Checked in a clean Linux cloud sandbox with pscale 0.363.0 and against auth.planetscale.com; the sign-in was read up to its page, never approved.
+
+## Read-only (2026-12-23)
+
+A browser sign-in is the member's own, with all they may do, so it cannot hold a Read-only profile to reading; nor did a pasted token unless it was made read-only. `runtime.tier_subcommands.read_only` now does: a Read-only call runs one of these 20 commands and nothing else, whichever way the profile signs in. It is matched word for word from the call's first word, so flags go after the subcommand.
+
+`auth check`, `org list`, `org show`, `database list`, `database show`, `branch list`, `branch show`, `branch schema`, `branch diff`, `deploy-request list`, `deploy-request show`, `deploy-request diff`, `backup list`, `backup show`, `region list`, `keyspace list`, `keyspace show`, `insights queries`, `insights anomalies`, `insights recommendations`.
+
+`--web` and `-w` are blocked at Read-only: every list and show takes one to open the page in a browser on the machine instead.
+
+Each is named by the pinned build's own `--help`.
+
+Left to Standard on purpose:
+
+- `sql`, `inspect`, `logs`, `insights errors|tags`: run a query, or print what an app sent.
+- `password list|show`, `role`, `service-token list|show`: who may connect, and how.
+- `audit-log list`: other people's addresses and actions.
+- `org member`, `org team`, `org custom-role`, `org sso`, `org update`, `billing payment-method delete`: change members, roles, teams, single sign-on and billing, not only read them.
+- `service-token add-access`: gives a token that exists more access.
+- `database dump`: copies the data.

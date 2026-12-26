@@ -2229,6 +2229,7 @@ fn hello_features(sandbox: bool, can_reveal: bool, confines: Option<crate::integ
     // An owner's sign-in at a terminal: wherever one can be opened.
     if cfg!(unix) {
         features.push(pill_proto::integrations_exec::INTEGRATION_OWNER_STEP_TERMINAL_FEATURE.to_owned());
+        features.push(pill_proto::integrations_exec::INTEGRATION_OWNER_STEP_TERMINAL_ENTER_FEATURE.to_owned());
     }
     // Pill's own Telegram app: only where this node holds one.
     if crate::integrations::holds_telegram_app() {
@@ -3647,10 +3648,13 @@ mod tests {
         // Review 1 (r3) M2: a sign-in at a terminal, said wherever one can be
         // opened, never by every machine; said after the vault's features.
         let terminal = pill_proto::integrations_exec::INTEGRATION_OWNER_STEP_TERMINAL_FEATURE.to_owned();
-        assert!(!wire.contains(&terminal));
+        // With it, the one key such a sign-in may wait for.
+        let enter = pill_proto::integrations_exec::INTEGRATION_OWNER_STEP_TERMINAL_ENTER_FEATURE.to_owned();
+        assert!(!wire.contains(&terminal) && !wire.contains(&enter));
         let with_terminal = |mut features: Vec<String>| {
             if cfg!(unix) {
                 features.push(terminal.clone());
+                features.push(enter.clone());
             }
             features
         };

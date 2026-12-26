@@ -77,7 +77,8 @@
         "oauth2-user": { "field": "api_user" },
         "oauth2-password": { "secret": "api_password" }
       }
-    }
+    },
+    "isolate_home": true
   },
   "auth": {
     "flow": "api_key_guided",

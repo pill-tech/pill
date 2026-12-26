@@ -261,12 +261,13 @@ fn setup_values_of(way: &AuthWay<'_>, named: &[&Option<String>]) -> Vec<PluginSe
 /// name, among [`PluginExecution::secret_envs`] already).
 ///
 /// The way's flow alone decides which is read. An `auth.oauth` is said only
-/// where the hub signs in with it ([`AuthWay::hub_pkce`]): one beside a
-/// hosted sign-in, a device code or a program's own `login_args` is never
-/// used, and saying it would show the owner addresses and scopes that are
-/// not the sign-in's. `device_url` and `revoke_url` are left out too:
-/// nothing calls them. A level offered that names no scopes is said with
-/// none, never passed over.
+/// where Pill signs in with it: the hub ([`AuthWay::hub_pkce`]), or the
+/// hosting machine with a device code ([`AuthWay::oauth_device_run`]), as
+/// that machine is sent it. One beside a hosted sign-in or a program's own
+/// `login_args` is never used, and saying it would show the owner addresses
+/// and scopes that are not the sign-in's. `device_url` and `revoke_url` are
+/// a device sign-in's alone: nothing else calls them. A level offered that
+/// names no scopes is said with none, never passed over.
 fn sign_ins_of(manifest: &IntegrationManifest) -> Vec<PluginSignIn> {
     let scopes_of = |scopes: Option<&OauthScopes>| match scopes {
         None => vec![PluginSignInScopes::default()],
@@ -299,6 +300,15 @@ fn sign_ins_of(manifest: &IntegrationManifest) -> Vec<PluginSignIn> {
                 extra_params: oauth.extra_params.clone(),
                 scopes: scopes_of(Some(&oauth.scopes)),
                 client_id: oauth.client_id.clone(),
+                ..PluginSignIn::default()
+            }
+        } else if let Some(run) = way.oauth_device_run() {
+            PluginSignIn {
+                device_url: Some(run.device_url),
+                token_url: Some(run.token_url),
+                revoke_url: run.revoke_url,
+                scopes: vec![PluginSignInScopes { level: None, scopes: run.scopes }],
+                client_id: Some(run.client_id),
                 ..PluginSignIn::default()
             }
         } else {
@@ -1524,8 +1534,8 @@ mod tests {
         assert_eq!(said, execution_of(&custom_entry(&hosted.to_string(), &built_ins).unwrap().manifest).sign_ins);
         assert_eq!((said[0].hosted, said[0].scopes[0].scopes.as_slice(), &said[0].authorize_url), (true, &["everything.admin".to_owned()][..], &None));
 
-        // Beside a program's own sign-in, or under a flow Pill does not sign
-        // in with: nothing reads it, so nothing is said of it.
+        // Beside a program's own sign-in, whatever the flow: nothing reads
+        // it, so nothing is said of it.
         let cli = |change: &dyn Fn(&mut Value)| {
             let mut manifest = manifest("com.example.weatherdesk");
             manifest["auth"] = json!({ "flow": "oauth_pkce", "oauth": vendor.clone(), "test_args": ["auth", "status", "--json"] });
@@ -1534,12 +1544,47 @@ mod tests {
         };
         assert_eq!(cli(&|_| {}).unwrap()[0].authorize_url.as_deref(), Some("https://vendor.example.com/authorize"));
         assert!(cli(&|auth| auth["login_args"] = json!(["auth", "login"])).unwrap().is_empty());
-        assert!(cli(&|auth| {
+        let device = |auth: &mut Value| {
             auth["flow"] = json!("device_code");
-            auth["oauth"]["device_url"] = json!("https://vendor.example.com/device");
+            auth["oauth"] = json!({ "device_url": "https://api.example.com/device", "token_url": "https://api.example.com/token", "revoke_url": "https://api.example.com/revoke", "client_id": "app", "token_env": "EXAMPLE_TOKEN", "scopes": ["notes.read"] });
+        };
+        assert!(cli(&|auth| {
+            device(auth);
+            auth["login_args"] = json!(["auth", "login"]);
         })
         .unwrap()
         .is_empty());
+
+        // A device sign-in the hosting machine runs itself is Pill's too:
+        // every address it calls, its scopes and its client are said, and
+        // no page of the hub's is.
+        assert_eq!(
+            cli(&device).unwrap(),
+            vec![PluginSignIn {
+                device_url: Some("https://api.example.com/device".into()),
+                token_url: Some("https://api.example.com/token".into()),
+                revoke_url: Some("https://api.example.com/revoke".into()),
+                scopes: vec![PluginSignInScopes { level: None, scopes: vec!["notes.read".into()] }],
+                client_id: Some("app".into()),
+                ..PluginSignIn::default()
+            }]
+        );
+        // One that names no scopes says so, and one at a host the owner is
+        // not shown under Network is refused.
+        assert_eq!(
+            cli(&|auth| {
+                device(auth);
+                auth["oauth"]["scopes"] = json!([]);
+            })
+            .unwrap()[0]
+                .scopes,
+            vec![PluginSignInScopes::default()]
+        );
+        let elsewhere = cli(&|auth| {
+            device(auth);
+            auth["oauth"]["device_url"] = json!("https://vendor.example.com/device");
+        });
+        assert!(elsewhere.unwrap_err().contains("which permissions.network does not name"));
 
         // A select another option sets past its own options: refused, so
         // "is one of" is all it can be.

@@ -464,15 +464,25 @@ fn neighbours_of_a_blocked_flag_pass() {
     }
 }
 
+/// The triggers whose call may print what Read-only must not, so a flag of
+/// theirs is blocked there: they run from Standard up, as their AUDIT.md says.
+const NEEDS_STANDARD: &[(&str, &str)] = &[("flyctl", "releases.new")];
+
 /// Every `test_args`, `login_args` (anywhere in `auth`) and trigger
-/// `command_args` the manifest runs passes its own blocked flags.
+/// `command_args` the manifest runs passes its own blocked flags: at every
+/// level, but for the triggers of [`NEEDS_STANDARD`], refused at Read-only.
 #[test]
 fn the_manifests_own_calls_pass() {
     let mut seen = 0;
+    let mut held: Vec<&(&str, &str)> = Vec::new();
     for (folder, (manifest, value)) in &with_blocked_flags() {
         let mut calls: Vec<(String, Vec<String>)> = Vec::new();
         collect_args(value.get("auth").unwrap_or(&Value::Null), "auth", &mut calls);
+        let mut from_standard: Vec<(String, Vec<String>)> = Vec::new();
         for trigger in &manifest.triggers {
+            let needs_standard = NEEDS_STANDARD.iter().find(|of| **of == (folder.as_str(), trigger.id.as_str()));
+            held.extend(needs_standard);
+            let calls = if needs_standard.is_some() { &mut from_standard } else { &mut calls };
             // Its parameters' words as they are written, then with none set
             // but those it needs: one value reads as a name, an id and a
             // search alike, but for those of a shape of their own.
@@ -497,8 +507,14 @@ fn the_manifests_own_calls_pass() {
             assert_eq!(refused_by(manifest, &argv), None, "{folder}: {what} {argv:?} passes");
             seen += 1;
         }
+        for (what, argv) in from_standard {
+            assert!(refused_by(manifest, &argv).is_some(), "{folder}: {what} {argv:?} is refused at Read-only");
+            assert_eq!(refused_at(manifest, CapabilityTier::Standard, &argv), None, "{folder}: {what} {argv:?} passes at Standard");
+            seen += 1;
+        }
     }
     assert!(seen >= 15, "{seen}");
+    assert_eq!(held, NEEDS_STANDARD.iter().collect::<Vec<_>>(), "each is a trigger there is");
 }
 
 fn collect_args(value: &Value, at: &str, out: &mut Vec<(String, Vec<String>)>) {

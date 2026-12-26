@@ -1714,7 +1714,7 @@ jobs:
           set -euo pipefail
           # No live release that answers: no commit, and every built-in is tried.
           from="$(curl -fsS --proto '=https' --max-time 30 --retry 3 -A pill-ci/1 https://releases.pill.dev/channels/stable.json | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).commit ?? ""')" || from=""
-          scope="$(bash pill/scripts/release-connect-gate.sh scope --from "$from" --to "$COMMIT")"
+          scope="$(bash pill/scripts/release-connect-gate.sh scope --track stable --from "$from" --to "$COMMIT")"
           [ -n "$scope" ] || { echo "::error::what the Connect-Matrix gate must try could not be worked out"; exit 1; }
           echo "scope=$scope" >>"$GITHUB_OUTPUT"
           echo "Connect-Matrix gate: \`$scope\` (since \`${from:-no release}\`)" >>"$GITHUB_STEP_SUMMARY"

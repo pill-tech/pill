@@ -15,7 +15,10 @@
 // `git diff --name-status` line counts by its paths (both, for a rename).
 //
 //   node pill/e2e/lib/integration-matrix/gate-paths.mjs \
-//     [--changed-paths BASE..HEAD [--repo DIR]] [--files a,b] [--stdin] [--force] [--force-full]
+//     [--changed-paths BASE..HEAD [--repo DIR]] [--files a,b] [--stdin] [--force] [--force-full] \
+//     [--track redpill|stable]
+//
+// `--track`: the release track the hubs are on, whose hidden built-ins are not offered (redpill unless told).
 //
 // Prints the decision as one JSON line: { run, reason, files, matched, scope,
 // slugs, scope_reason, confinement }. `scope` is `none` (a skip), `full` (every visible
@@ -33,7 +36,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { heldBack } from "./catalog.mjs";
+import { heldBack, trackOf } from "./catalog.mjs";
 
 /** The built-ins' manifests in this checkout, the ones the matrix would run. */
 const PLUGINS = fileURLToPath(new URL("../../../plugins/integrations", import.meta.url));
@@ -225,7 +228,7 @@ export function changedPaths(range, repo = process.cwd()) {
 }
 
 export function parseArgs(argv) {
-  const o = { range: null, repo: null, files: [], stdin: false, force: false, forceFull: false };
+  const o = { range: null, repo: null, files: [], stdin: false, force: false, forceFull: false, track: undefined };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const [flag, inline] = a.startsWith("--") && a.includes("=") ? [a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1)] : [a, null];
@@ -241,6 +244,7 @@ export function parseArgs(argv) {
       case "--stdin": o.stdin = true; break;
       case "--force": o.force = true; break;
       case "--force-full": o.forceFull = true; break;
+      case "--track": o.track = val(); break;
       default: throw new Error(`unknown flag ${a}`);
     }
   }
@@ -250,12 +254,13 @@ export function parseArgs(argv) {
 
 export function main(argv = process.argv.slice(2), { stdinText = null } = {}) {
   const o = parseArgs(argv);
+  const held = heldBack(trackOf(o.track).features);
   const files = [...o.files];
   if (o.range) files.push(...changedPaths(o.range, o.repo ?? process.cwd()));
   if (o.stdin) files.push(...parseFileList(stdinText ?? readFileSync(0, "utf8")));
   let catalog = null;
   try {
-    catalog = builtInCatalog();
+    catalog = builtInCatalog(undefined, held);
   } catch (e) {
     console.error(`[gate-paths] every built-in is tried: ${e.message}`);
   }

@@ -1941,6 +1941,14 @@ pub struct ProfileSpec {
     /// call points the tool at another file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret_config_file: Option<ProfileSecretConfigFile>,
+    /// `HOME` is the profile's own folder on macOS too, as it always is on
+    /// Linux (left out, `false`: macOS keeps the person's own). For a CLI
+    /// that keeps state under `~` whatever its XDG folders say (Contabo's
+    /// `cntb`: `~/.cache/cntb/token`), so profiles never share it with each
+    /// other or with the person. Only a `cli` that needs neither the login
+    /// Keychain nor `~/Library`: macOS finds both from `HOME`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub isolate_home: bool,
 }
 
 /// A profile's secret config file (`profiles.secret_config_file`).
@@ -3375,9 +3383,31 @@ pub struct IntegrationAuth {
     /// For `oauth_pkce` with `login_args`: those print the page and end;
     /// these finish the sign-in with the code that page shows, in the one
     /// argument that is [`LOGIN_CODE_ARG`] (`["login", "{code}"]`), filled in
-    /// on the hosting machine alone.
+    /// on the hosting machine alone. For `device_code` with `login_args` and
+    /// `login_url_only`: those keep running and may finish by themselves;
+    /// these finish it where the page shows a code instead.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub login_complete_args: Vec<String>,
+    /// For `device_code` with `login_args` only: they run at a terminal on
+    /// the hosting machine, for a tool that refuses to sign in without one
+    /// (`heroku login`, `netlify login`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub login_terminal: bool,
+    /// With `login_terminal` only: what the tool prints before it waits for
+    /// a key ("Press any key"). The hosting machine types one line end,
+    /// once, when it has; nothing else is ever typed. 1 to 64 printable
+    /// ASCII characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login_terminal_enter_on: Option<String>,
+    /// For `device_code` with `login_args` only: the tool prints a page to
+    /// approve on and no code to type there, so the sheet asks for none.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub login_url_only: bool,
+    /// For `device_code` with `login_args` only: the service takes the
+    /// approval only from the network the hosting machine is on
+    /// (`heroku login`), so the sheet says so to a member anywhere else.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub login_same_network: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub os_permissions: Vec<OsPermission>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3501,6 +3531,17 @@ pub struct AuthProvider {
     pub login_stdin_code: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub login_complete_args: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub login_terminal: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login_terminal_enter_on: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub login_url_only: bool,
+    /// For `device_code` with `login_args` only: the service takes the
+    /// approval only from the network the hosting machine is on
+    /// (`heroku login`), so the sheet says so to a member anywhere else.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub login_same_network: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub os_permissions: Vec<OsPermission>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3653,6 +3694,10 @@ pub struct AuthWay<'a> {
     pub login_stdin_code: bool,
     /// The program's own second step, given the pasted code.
     pub login_complete_args: &'a [String],
+    pub login_terminal: bool,
+    pub login_terminal_enter_on: Option<&'a str>,
+    pub login_url_only: bool,
+    pub login_same_network: bool,
     pub os_permissions: &'a [OsPermission],
     pub vault: Option<&'a IntegrationVault>,
     pub requires_integrations: &'a [String],
@@ -3693,9 +3738,45 @@ impl AuthWay<'_> {
 
     /// Whether the program signs itself in with a code its page shows and
     /// the member pastes back: on its standard input (`login_stdin_code`),
-    /// or in a second step (`login_complete_args`).
+    /// or in a second step (`login_complete_args`). Not one that may finish
+    /// without it ([`Self::may_paste_code`]).
     pub fn pastes_code(&self) -> bool {
-        !self.login_args.is_empty() && (self.login_stdin_code || !self.login_complete_args.is_empty())
+        self.flow == AuthFlow::OauthPkce && !self.login_args.is_empty() && (self.login_stdin_code || !self.login_complete_args.is_empty())
+    }
+
+    /// Whether a sign-in that finishes by itself once approved on the
+    /// hosting machine may be finished with a pasted code instead, as its
+    /// page shows one to a member approving anywhere else (`flyctl auth
+    /// login --code`): a `device_code` way with `login_complete_args`. Its
+    /// `login_args` keep running until either comes.
+    pub fn may_paste_code(&self) -> bool {
+        self.flow == AuthFlow::DeviceCode && !self.login_args.is_empty() && !self.login_complete_args.is_empty()
+    }
+
+    /// Whether the hosting machine itself signs this way in with OAuth's
+    /// device grant (RFC 8628): `device_code` with a `device_url`, a
+    /// `client_id` and a `token_env`, and no `login_args` of the program's
+    /// own. It keeps the access token with the profile's secrets there,
+    /// under `token_env`, and hands the program that alone.
+    pub fn oauth_device(&self) -> bool {
+        self.flow == AuthFlow::DeviceCode && self.login_args.is_empty() && self.oauth.is_some_and(|oauth| oauth.device_url.is_some() && !oauth.token_url.is_empty() && oauth.client_id.is_some() && oauth.token_env.is_some())
+    }
+
+    /// The sign-in the hosting machine runs, as the wire says it: none for
+    /// a way that is not one ([`Self::oauth_device`]).
+    pub fn oauth_device_run(&self) -> Option<pill_proto::integrations_exec::OauthDeviceRun> {
+        let oauth = self.oauth.filter(|_| self.oauth_device())?;
+        Some(pill_proto::integrations_exec::OauthDeviceRun {
+            device_url: oauth.device_url.clone()?,
+            token_url: oauth.token_url.clone(),
+            revoke_url: oauth.revoke_url.clone(),
+            client_id: oauth.client_id.clone()?,
+            scopes: match &oauth.scopes {
+                OauthScopes::List(scopes) => scopes.clone(),
+                OauthScopes::Levels(_) => Vec::new(),
+            },
+            token_env: oauth.token_env.clone()?,
+        })
     }
 
     /// Whether `value` may stand for the input `name` in a sign-in's address
@@ -3741,6 +3822,10 @@ impl IntegrationAuth {
                     login_args: &p.login_args,
                     login_stdin_code: p.login_stdin_code,
                     login_complete_args: &p.login_complete_args,
+                    login_terminal: p.login_terminal,
+                    login_terminal_enter_on: p.login_terminal_enter_on.as_deref(),
+                    login_url_only: p.login_url_only,
+                    login_same_network: p.login_same_network,
                     os_permissions: &p.os_permissions,
                     vault: p.vault.as_ref(),
                     requires_integrations: &p.requires_integrations,
@@ -3773,6 +3858,10 @@ impl IntegrationAuth {
                 login_args: &self.login_args,
                 login_stdin_code: self.login_stdin_code,
                 login_complete_args: &self.login_complete_args,
+                login_terminal: self.login_terminal,
+                login_terminal_enter_on: self.login_terminal_enter_on.as_deref(),
+                login_url_only: self.login_url_only,
+                login_same_network: self.login_same_network,
                 os_permissions: &self.os_permissions,
                 vault: self.vault.as_ref(),
                 requires_integrations: &self.requires_integrations,
@@ -3816,6 +3905,10 @@ impl IntegrationAuth {
             || !self.login_args.is_empty()
             || self.login_stdin_code
             || !self.login_complete_args.is_empty()
+            || self.login_terminal
+            || self.login_terminal_enter_on.is_some()
+            || self.login_url_only
+            || self.login_same_network
             || !self.os_permissions.is_empty()
             || self.vault.is_some()
             || !self.requires_integrations.is_empty()
@@ -6078,20 +6171,57 @@ impl IntegrationManifest {
         if let Some(config) = &profiles.secret_config_file {
             self.check_secret_config_file(profiles, config, wrong);
         }
+        if profiles.isolate_home {
+            self.check_isolate_home(profiles, wrong);
+        }
     }
 
-    /// `profiles.secret_config_file`: a program's run (never a remote MCP
-    /// server's), its flag one `runtime.blocked_flags` keeps from every
-    /// caller at every level and no other profile flag, bound argument or
-    /// pinned `runtime.args` word, and 1 to
+    /// `profiles.isolate_home`: a `cli`'s runs alone, each held to a node
+    /// that knows to move `HOME` (the hub hands a `stdio_mcp` server to its
+    /// machine with no such check, and a remote one runs no program), and
+    /// nothing macOS finds from the person's own `HOME`: no Keychain
+    /// namespace, no folder shared by a machine's profiles, no macOS-only
+    /// integration, no OS permission, the package's or a way in's.
+    fn check_isolate_home(&self, profiles: &ProfileSpec, wrong: &mut Vec<String>) {
+        let here = "profiles.isolate_home";
+        if self.runtime.mode != RuntimeMode::Cli {
+            wrong.push(format!("{here} is for a cli: no MCP server's machine is checked to know it before it is sent one"));
+        }
+        if profiles.isolation == ProfileIsolationStrategy::KeychainNamespace {
+            wrong.push(format!("{here} and profiles.isolation keychain_namespace: macOS finds the login Keychain from the person's own HOME"));
+        }
+        if profiles.config_dir_scope == ConfigDirScope::PerMachine {
+            wrong.push(format!("{here} and profiles.config_dir_scope per_machine: a HOME of each profile's own is not one the machine's profiles share"));
+        }
+        if self.runtime.execution_locality == ExecutionLocality::MacosNodeOnly {
+            wrong.push(format!("{here} and runtime.execution_locality macos_node_only: a macOS-only tool needs the person's own ~/Library"));
+        }
+        if !self.permissions.os_permissions.is_empty() {
+            wrong.push(format!("{here} and permissions.os_permissions: what macOS permits is found from the person's own HOME"));
+        }
+        for way in self.auth.ways().iter().filter(|way| !way.os_permissions.is_empty()) {
+            wrong.push(format!("{here} and {}.os_permissions: what macOS permits is found from the person's own HOME", way.at()));
+        }
+    }
+
+    /// `profiles.secret_config_file`: a `cli`'s run (never an MCP server's:
+    /// the hub hands a `stdio_mcp` one to its machine with no check that it
+    /// writes the file, and a remote one runs no program), its flag one
+    /// `runtime.blocked_flags` keeps from every caller at every level and no
+    /// other profile flag, bound argument, pinned `runtime.args` or
+    /// `runtime.tier_runtime` word or word of an owner's step (by another
+    /// spelling too under `runtime.normalize_blocked_flags`, as the node
+    /// holds it), and 1 to
     /// [`pill_proto::integrations_exec::SECRET_CONFIG_ENTRIES_MOST`] flat
     /// keys, no two the same in any case, at least one of them a text
     /// secret, every field one the ways in declare and never a secret.
     fn check_secret_config_file(&self, profiles: &ProfileSpec, config: &ProfileSecretConfigFile, wrong: &mut Vec<String>) {
         use pill_proto::integrations_exec::{secret_config_flag_token, secret_config_key_check, SECRET_CONFIG_ENTRIES_MOST};
         let here = "profiles.secret_config_file";
-        if self.runtime.mode == RuntimeMode::RemoteMcp {
-            wrong.push(format!("{here}: a remote MCP server runs no program to give a file to"));
+        match self.runtime.mode {
+            RuntimeMode::Cli => {}
+            RuntimeMode::RemoteMcp => wrong.push(format!("{here}: a remote MCP server runs no program to give a file to")),
+            RuntimeMode::StdioMcp => wrong.push(format!("{here} is for a cli: a stdio MCP server's machine is not checked to write the file before it is sent one")),
         }
         check_flag(&format!("{here}.flag"), &config.flag, wrong);
         match secret_config_flag_token(&config.flag) {
@@ -6106,20 +6236,36 @@ impl IntegrationManifest {
                         other.eq_ignore_ascii_case(&token)
                     }
                 };
+                // As the node reads the run's own words, which it refuses: a
+                // short flag anywhere in a cluster (`-config-dir` passes
+                // `-c`), a name cut at `:`, and another spelling where the
+                // run folds its flags' names.
+                let folds = self.runtime.normalize_blocked_flags();
+                let alike = |other: &str| pill_proto::integrations_exec::passes_flag(other, &token) || (folds && pill_proto::integrations_exec::passes_normalized_flag(other, &token));
                 if !self.runtime.blocked_flags.iter().any(|blocked| blocked.subcommand.is_none() && blocked.tier.is_none() && same(&blocked.flag)) {
                     wrong.push(format!("{here}.flag {token} is not in runtime.blocked_flags for every subcommand and level: a caller could point the tool at a file of its own"));
                 }
                 for (field, other) in [("profiles.config_dir_flag", profiles.config_dir_flag.as_deref()), ("profiles.profile_flag", profiles.profile_flag.as_deref())] {
-                    if other.is_some_and(same) {
-                        wrong.push(format!("{here}.flag {token} is {field} too"));
+                    if let Some(other) = other.filter(|other| alike(other)) {
+                        wrong.push(format!("{here}.flag {token} is {field} too ({other})"));
                     }
                 }
-                if profiles.arg_bindings.iter().any(|binding| same(&binding.flag)) {
-                    wrong.push(format!("{here}.flag {token} is a profiles.arg_bindings flag too"));
+                if let Some(binding) = profiles.arg_bindings.iter().find(|binding| alike(&binding.flag)) {
+                    wrong.push(format!("{here}.flag {token} is a profiles.arg_bindings flag too ({})", binding.flag));
                 }
                 let rule = [pill_proto::integrations_exec::BlockedFlagRule { subcommand: None, flag: token.clone() }];
-                if pill_proto::integrations_exec::blocked_flag(&rule, &[], &[], &self.runtime.args).is_some() {
+                let passes = |words: &[String]| {
+                    pill_proto::integrations_exec::blocked_flag(&rule, &[], &[], words).is_some() || (folds && pill_proto::integrations_exec::normalized_blocked_flag(&rule, &[], &[], words).is_some())
+                };
+                if passes(&self.runtime.args) {
                     wrong.push(format!("{here}.flag {token} is passed by runtime.args too"));
+                }
+                // A level's own pins go before every caller's words, as the
+                // profile's flags do.
+                for tier in CapabilityTier::ALL {
+                    if self.runtime.tier_runtime.as_ref().and_then(|levels| levels.given(tier)).is_some_and(|pins| passes(&pins.args)) {
+                        wrong.push(format!("{here}.flag {token} is passed by runtime.tier_runtime.{}.args too", tier.as_str()));
+                    }
                 }
                 // The owner's own steps run the manifest's words after the
                 // file's, and a tool keeps the last value it is given: a
@@ -6127,6 +6273,9 @@ impl IntegrationManifest {
                 // at another file.
                 for way in self.auth.ways() {
                     let mut lists: Vec<(&str, &[String])> = vec![("login_args", way.login_args), ("login_complete_args", way.login_complete_args), ("test_args", way.test_args), ("test_cleanup_args", way.test_cleanup_args), ("logout_args", way.logout_args)];
+                    if let Some(vault) = way.vault {
+                        lists.push(("vault.unlock_args", vault.unlock_args.as_slice()));
+                    }
                     if let Some(pair) = way.extension_pair {
                         lists.extend([
                             ("extension_pair.daemon_args", pair.daemon_args.as_slice()),
@@ -6142,7 +6291,7 @@ impl IntegrationManifest {
                         ]);
                     }
                     for (name, words) in lists {
-                        if pill_proto::integrations_exec::blocked_flag(&rule, &[], &[], words).is_some() {
+                        if passes(words) {
                             wrong.push(format!("{here}.flag {token} is passed by {}.{name} too: the owner's own step would read another file", way.at()));
                         }
                     }
@@ -7868,6 +8017,57 @@ impl IntegrationManifest {
         }
     }
 
+    /// How a `device_code` way's own `login_args` sign in: at a terminal,
+    /// with a key to give it, or with a page and no code. Each only there.
+    fn check_login_shape(&self, way: &AuthWay<'_>, wrong: &mut Vec<String>) {
+        let at = way.at();
+        let runs_login = way.flow == AuthFlow::DeviceCode && !way.login_args.is_empty() && way.aws_sso.is_none();
+        for (field, said) in [("login_terminal", way.login_terminal), ("login_terminal_enter_on", way.login_terminal_enter_on.is_some()), ("login_url_only", way.login_url_only), ("login_same_network", way.login_same_network)] {
+            if said && !runs_login {
+                wrong.push(format!("{at}.{field} is only for flow device_code with login_args of the tool's own"));
+            }
+        }
+        if let Some(words) = way.login_terminal_enter_on {
+            if !way.login_terminal {
+                wrong.push(format!("{at}.login_terminal_enter_on needs login_terminal: a tool waits for a key only at a terminal"));
+            }
+            if let Err(why) = pill_proto::integrations_exec::terminal_enter_on_check(words) {
+                wrong.push(format!("{at}.login_terminal_enter_on {why}"));
+            }
+        }
+    }
+
+    /// An OAuth device sign-in the hosting machine runs itself
+    /// ([`AuthWay::oauth_device`]): of a program run once per call, its
+    /// addresses, client and scopes written out and on hosts
+    /// `permissions.network` names, a test that proves the token, and no
+    /// step or secret of another kind beside it.
+    fn check_oauth_device(&self, way: &AuthWay<'_>, wrong: &mut Vec<String>) {
+        let Some(run) = way.oauth_device_run() else { return };
+        let at = way.at();
+        if self.runtime.mode != RuntimeMode::Cli {
+            wrong.push(format!("{at}.oauth: a device sign-in the hosting machine runs is for a program run once per call (runtime.mode cli)"));
+        }
+        if way.aws_sso.is_some() {
+            wrong.push(format!("{at}.oauth and {at}.aws_sso are each a device sign-in of its own: give one"));
+        }
+        if !way.logout_args.is_empty() {
+            wrong.push(format!("{at}.logout_args: the hosting machine signs an OAuth device sign-in out itself (oauth.revoke_url)"));
+        }
+        if !way.secrets.is_empty() {
+            wrong.push(format!("{at}.oauth: a device sign-in the hosting machine runs takes no secrets beside its token"));
+        }
+        if way.test_args.is_empty() {
+            wrong.push(format!("{at}.oauth: a device sign-in the hosting machine runs needs test_args (a call that proves the token)"));
+        }
+        if way.oauth.is_some_and(|oauth| matches!(oauth.scopes, OauthScopes::Levels(_))) {
+            wrong.push(format!("{at}.oauth.scopes is one list for a device sign-in: a profile signs in once, whatever its level"));
+        }
+        if let Err(why) = pill_proto::integrations_exec::oauth_device_run_check(&run, &self.permissions.network) {
+            wrong.push(format!("{at}.oauth: {why}"));
+        }
+    }
+
     /// A way's own systems: each one the integration runs on.
     fn check_way_os_support(&self, way: &AuthWay<'_>, wrong: &mut Vec<String>) {
         let at = way.at();
@@ -7917,7 +8117,9 @@ impl IntegrationManifest {
 
     /// A sign-in the member finishes with a code pasted back
     /// (`login_stdin_code`, `login_complete_args`): one or the other, of a
-    /// program's own `oauth_pkce` sign-in, the code in exactly one argument.
+    /// program's own `oauth_pkce` sign-in, the code in exactly one argument;
+    /// or `login_complete_args` beside a page alone (`device_code` with
+    /// `login_url_only`), which may finish without it.
     fn check_login_code(&self, way: &AuthWay<'_>, wrong: &mut Vec<String>) {
         let at = way.at();
         check_argv(&format!("{at}.login_complete_args"), way.login_complete_args, wrong);
@@ -7932,8 +8134,15 @@ impl IntegrationManifest {
             wrong.push(format!("{at} gives both login_stdin_code and login_complete_args: the pasted code goes to the program one way"));
         }
         for field in named {
-            if way.flow != AuthFlow::OauthPkce {
-                wrong.push(format!("{at}.{field} is only for flow oauth_pkce"));
+            if way.flow == AuthFlow::DeviceCode && field == "login_complete_args" {
+                if !way.login_url_only {
+                    wrong.push(format!("{at}.login_complete_args under flow device_code needs login_url_only: a page that may show a code to paste back, never one to type there"));
+                }
+                if way.login_terminal {
+                    wrong.push(format!("{at}.login_complete_args takes over from a sign-in on pipes: {at}.login_terminal gives it a terminal"));
+                }
+            } else if way.flow != AuthFlow::OauthPkce {
+                wrong.push(format!("{at}.{field} is only for flow oauth_pkce{}", if field == "login_complete_args" { ", or device_code with login_url_only" } else { "" }));
             }
             if way.login_args.is_empty() {
                 wrong.push(format!("{at}.{field} finishes the sign-in login_args starts, and {at}.login_args is empty"));
@@ -8320,6 +8529,8 @@ impl IntegrationManifest {
         self.check_remote_mcp_oauth(way, wrong);
         self.check_aws_sso(way, wrong);
         self.check_telegram_auth(way, wrong);
+        self.check_login_shape(way, wrong);
+        self.check_oauth_device(way, wrong);
         self.check_remote_mcp_api_key(way, wrong);
         self.check_way_os_support(way, wrong);
         self.check_way_env_overrides(way, wrong);

@@ -26,7 +26,7 @@ const VIEWS = [
   ["phone", 390, 844, true],
 ].filter(([view]) => !process.env.SHOTS_VIEWS || process.env.SHOTS_VIEWS.split(",").includes(view));
 const WANT = "Signed in, but GitHub's check did not pass. Try again.";
-const REFUSED = "GitHub turned the request down.";
+const REFUSED = "The sign-in was not approved.";
 
 const until = async (ok, ms = 20_000) => {
   for (let i = 0; i < ms / 100; i++) {

@@ -494,8 +494,8 @@ test("GitLab's browser way signs in with a device code, and the code's wait sits
   assert.equal(browser.oauth?.device_url, "https://{host}/oauth/authorize_device");
   const KINDS = source(`${DIR}/SetupKinds.tsx`);
   const device = KINDS.slice(KINDS.indexOf("function DeviceKind"), KINDS.indexOf("// ---", KINDS.indexOf("function DeviceKind")));
-  assert.match(device, /status: \(\) => \(working\(x\) && !!found\(\)\.code && !phone\(\) \? <span class="um-int-foot-status">\{waiting\("Waiting…"\)\}<\/span> : null\)/, "short at the foot: one line beside two buttons");
-  assert.match(device, /<Show when=\{phone\(\)\}>\s*<p class="um-int-qr-wait">\{waiting\(\)\}<\/p>/, "a phone says it under the code");
+  assert.match(device, /status: \(\) => \(working\(x\) && ready\(\) && !paste\.sent\(\) && !phone\(\) \? <span class="um-int-foot-status">\{waiting\("Waiting…"\)\}<\/span> : null\)/, "short at the foot: one line beside two buttons");
+  assert.match(device, /<Show when=\{phone\(\) && !paste\.sent\(\)\}>\s*<p class="um-int-qr-wait">\{waiting\(\)\}<\/p>/, "a phone says it under the code");
 });
 
 test("a QR's wayfinding is the manifest's own (`auth.scan_hint`), never one integration's words in the sheet", () => {

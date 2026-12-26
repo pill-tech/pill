@@ -3344,7 +3344,7 @@ impl Inner {
         // server of another project's.
         #[cfg(test)]
         self.outbox.paused(BEFORE_PUT).await;
-        let put = self.note_and_put(&node, conn, line.clone(), noted.then(|| Noted { features: &features_now, sandbox: hello.sandbox.is_some(), row }));
+        let put = self.note_and_put(&node, conn, line.clone(), noted.then(|| Noted { os: Some(hello.os.as_deref().unwrap_or_default()), features: &features_now, sandbox: hello.sandbox.is_some(), row }));
         // The node dialled again since this connection's welcome: told so by
         // the writer already running, with nothing noted, shown, asked or
         // said of it. What the newer one did, and its end, are its own.
@@ -3925,7 +3925,7 @@ impl Inner {
         // node's are ([`Inner::put_link`]). A sandbox's desktop is no one's:
         // never a path shown on it. The hub dialled it itself: no row says whose
         // it is, and it is no Agent-Managed server.
-        let put = self.put_link(&link, conn, line.clone(), registered, &link_features, Noted { features: &hello.features, sandbox: true, row: None });
+        let put = self.put_link(&link, conn, line.clone(), registered, &link_features, Noted { os: None, features: &hello.features, sandbox: true, row: None });
         // Dialled again since its welcome, or let go: told so by its writer,
         // with nothing kept or said of it, as a node's is. Whoever waits on
         // it hears its link broke.
@@ -4686,9 +4686,11 @@ impl Inner {
     }
 
     /// Puts `line` where frames for `node` go ([`Outbox::put`]), noting
-    /// first, when `noted` says them, the features its hello said and
-    /// whether it runs in a cloud sandbox: where its files, saves, jobs and
-    /// the hub's skills are gated ([`crate::files::Files::note_features`],
+    /// first, when `noted` says them, the system and the features its hello
+    /// said and whether it runs in a cloud sandbox: where its files, saves,
+    /// jobs, integrations and the hub's skills are gated
+    /// ([`crate::files::Files::note_system`],
+    /// [`crate::files::Files::note_features`],
     /// [`Inner::note_hub_skills`]); and whose it is, as its row says
     /// ([`Inner::note_managed`]). One step under [`Inner::noting`], so a
     /// line is never routable ([`Outbox::connected`]) before they are
@@ -4742,7 +4744,10 @@ impl Inner {
             line.close(NEWER_CONNECTION);
             return Put::Superseded;
         }
-        if let Some(Noted { features, sandbox, row }) = noted {
+        if let Some(Noted { os, features, sandbox, row }) = noted {
+            if let Some(os) = os {
+                self.files.note_system(node, os);
+            }
             self.files.note_features(node, features, sandbox);
             self.note_hub_skills(node, features);
             let mark = match row {
@@ -5854,6 +5859,9 @@ const CUA_TARGETS_READ: &str = "cua targets read";
 /// What is noted of a node or a sandbox's link with its line, before the
 /// line is routable ([`Inner::note_and_put`]).
 struct Noted<'a> {
+    /// The system a paired node's hello said it runs on, none said as an
+    /// empty one. `None` for a sandbox's link: nothing is noted of its own.
+    os: Option<&'a str>,
     /// The features its hello said.
     features: &'a [String],
     /// Whether it runs in a cloud sandbox: a node's own word, never one on
@@ -9795,6 +9803,7 @@ mod silent_cut_tests {
                 inner.note_managed(&node, ManagedMark::AgentManaged(None));
             }
             inner.cua_watch_sent.lock().unwrap().insert(node.clone(), Vec::new());
+            inner.files.note_system(&node, "Ubuntu 24.04");
             if !newer_stays {
                 newer.take().unwrap().abort();
                 // The older one counts as served only from its welcome on.
@@ -9813,6 +9822,7 @@ mod silent_cut_tests {
             assert_eq!(away_since(&world, &node), since);
             assert_eq!(version_shown(&world, &node), "0.2.0");
             assert!(inner.files.takes_agent_reads(&node), "the newer one's features stay");
+            assert!(inner.files.isolates_integration_home(&node), "and its system");
             assert_eq!(inner.files.noted_managed(&node), Some(Some(None)), "whose it is stays");
             assert_eq!(inner.managed.lock().unwrap().get(&node), Some(&None));
             assert!(inner.cua_watch_sent.lock().unwrap().contains_key(&node), "what it was told is watched stays told");
@@ -10588,8 +10598,8 @@ mod silent_cut_tests {
         let said: Vec<String> = [pill_proto::wire::FILES_AGENT_READS_FEATURE, pill_proto::wire::HUB_SKILLS_FEATURE].iter().map(|f| (*f).to_owned()).collect();
         let (older, _older_rx) = inner.outbox.line();
         let (newer, _newer_rx) = inner.outbox.line();
-        assert_eq!(inner.note_and_put(&node, 1, older, Some(Noted { features: &said, sandbox: false, row: None })), Put::Put, "the first replaces none");
-        assert_eq!(inner.note_and_put(&node, 2, newer, Some(Noted { features: &said, sandbox: false, row: None })), Put::Replaced, "the newer takes its place");
+        assert_eq!(inner.note_and_put(&node, 1, older, Some(Noted { os: None, features: &said, sandbox: false, row: None })), Put::Put, "the first replaces none");
+        assert_eq!(inner.note_and_put(&node, 2, newer, Some(Noted { os: None, features: &said, sandbox: false, row: None })), Put::Replaced, "the newer takes its place");
         // The older one is turned away: its line is no longer the node's,
         // and what the newer one noted stays.
         assert!(!inner.let_go_turned_away(&node, 1, true), "its line was no longer the node's");
@@ -10601,7 +10611,7 @@ mod silent_cut_tests {
         // A line dropped from outside (a revoke's cut) before the turn-away
         // is let go of all the same.
         let (cut, _cut_rx) = inner.outbox.line();
-        inner.note_and_put(&node, 3, cut, Some(Noted { features: &said, sandbox: false, row: None }));
+        inner.note_and_put(&node, 3, cut, Some(Noted { os: None, features: &said, sandbox: false, row: None }));
         inner.outbox.drop_node(&node, "revoked");
         assert!(!inner.let_go_turned_away(&node, 3, true), "its line was cut already");
         assert!(!inner.files.holds(&node), "what it noted goes with it");
@@ -10847,7 +10857,7 @@ mod silent_cut_tests {
         let mut put = |conn: u64, row: Result<Option<pill_proto::Node>, String>| {
             let (line, rx) = inner.outbox.line();
             open.push(rx);
-            inner.note_and_put(&amn, conn, line, Some(Noted { features: &said, sandbox: false, row: Some(row) }))
+            inner.note_and_put(&amn, conn, line, Some(Noted { os: None, features: &said, sandbox: false, row: Some(row) }))
         };
         let marked = || (inner.files.noted_managed(&amn), inner.managed.lock().unwrap().get(&amn).cloned());
         let of_shop = (Some(Some(Some(shop.clone()))), Some(Some(shop.clone())));
@@ -10961,9 +10971,9 @@ mod silent_cut_tests {
         let link: NodeId = pill_proto::IdGen::new().id(1);
         let said: Vec<String> = vec![pill_proto::wire::FILES_AGENT_READS_FEATURE.to_owned()];
         let (older, _older_rx) = inner.outbox.line();
-        inner.note_and_put(&link, 1, older, Some(Noted { features: &said, sandbox: true, row: None }));
+        inner.note_and_put(&link, 1, older, Some(Noted { os: None, features: &said, sandbox: true, row: None }));
         let (newer, _newer_rx) = inner.outbox.line();
-        inner.note_and_put(&link, 2, newer, Some(Noted { features: &said, sandbox: true, row: None }));
+        inner.note_and_put(&link, 2, newer, Some(Noted { os: None, features: &said, sandbox: true, row: None }));
         // The older connection ends after the newer one put its line.
         assert!(!inner.outbox.take(&link, 1));
         inner.link_went_away(&link);
@@ -11926,7 +11936,7 @@ mod silent_cut_tests {
             let said: Vec<String> = [pill_proto::wire::FILES_AGENT_READS_FEATURE, pill_proto::wire::FILES_REVEAL_FEATURE, pill_proto::wire::FILE_WRITE_FEATURE].iter().map(|f| (*f).to_owned()).collect();
             let inner = &world.nodes.inner;
             let (line, sent) = inner.outbox.line();
-            inner.note_and_put(&self.amn, conn, line, Some(Noted { features: &said, sandbox: false, row: Some(Ok(row)) }));
+            inner.note_and_put(&self.amn, conn, line, Some(Noted { os: None, features: &said, sandbox: false, row: Some(Ok(row)) }));
             assert!(inner.outbox.connected(&self.amn));
             sent
         }

@@ -2,7 +2,7 @@
   "spec": 1,
   "id": "dev.pill.netlify",
   "name": "Netlify",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -11,7 +11,7 @@
   "about": "Deploys or rolls back a site, lists sites and deploys, and manages environment variables.",
   "tags": ["netlify", "deploy", "hosting", "jamstack", "functions", "env-vars", "sites", "websites", "forms", "rollback"],
   "setup_url": "https://app.netlify.com/user/applications#personal-access-tokens",
-  "setup_note": "Create a personal access token for Pill under Applications, then paste it into Pill.",
+  "setup_note": "Browser sign-in and an API token both act as your Netlify user.",
   "category": "software_cloud",
   "subcategory": "app_hosting",
   "tier": "open_source_cli",
@@ -65,29 +65,65 @@
       { "flag": "--telemetry-enable" },
       { "flag": "--auth" },
       { "flag": "--http-proxy" },
-      { "flag": "--http-proxy-certificate-filename" }
+      { "flag": "--http-proxy-certificate-filename" },
+      { "subcommand": ["sites:list"], "flag": "--json", "tier": "read_only" },
+      { "subcommand": ["sites:search"], "flag": "--json", "tier": "read_only" }
     ],
     "os_support": ["macos", "linux"],
     "execution_locality": "any_node",
-    "capability_tiers": ["read_only", "standard", "admin"]
+    "capability_tiers": ["read_only", "standard", "admin"],
+    "tier_subcommands": {
+      "read_only": [
+        ["status"],
+        ["sites:list"],
+        ["sites:search"],
+        ["teams:list"],
+        ["logs"],
+        ["api", "getCurrentUser"],
+        ["api", "listSiteDeploys"],
+        ["api", "getSiteDeploy"],
+        ["api", "getDeploy"]
+      ]
+    }
   },
   "profiles": {
     "multi_profile": true,
     "isolation": "xdg_env",
+    "isolate_home": true,
     "default_profile": "default"
   },
   "auth": {
-    "flow": "api_key_guided",
-    "secrets": [
+    "providers_label": "How to connect",
+    "legacy_provider": "api_token",
+    "providers": [
       {
-        "name": "auth_token",
-        "env": "NETLIFY_AUTH_TOKEN",
-        "label": "Personal access token",
-        "create_url": "https://app.netlify.com/user/applications#personal-access-tokens",
-        "hint": "A personal access token acts as your Netlify user on every team you belong to; set an expiry."
+        "id": "browser",
+        "name": "Browser sign-in",
+        "note": "Approve the Netlify CLI in your browser",
+        "flow": "device_code",
+        "login_url_only": true,
+        "login_terminal": true,
+        "login_args": ["login", "--new"],
+        "test_args": ["api", "getCurrentUser"],
+        "logout_args": ["logout"]
+      },
+      {
+        "id": "api_token",
+        "name": "API token",
+        "note": "A personal access token you make",
+        "flow": "api_key_guided",
+        "secrets": [
+          {
+            "name": "auth_token",
+            "env": "NETLIFY_AUTH_TOKEN",
+            "label": "Personal access token",
+            "create_url": "https://app.netlify.com/user/applications#personal-access-tokens",
+            "hint": "Acts as your Netlify user on every team you belong to."
+          }
+        ],
+        "test_args": ["api", "getCurrentUser"]
       }
-    ],
-    "test_args": ["api", "getCurrentUser"]
+    ]
   },
   "agent_hints": {
     "summary_line": "Netlify CLI: list sites and deploys, deploy, roll back, manage env vars.",
@@ -105,7 +141,7 @@
       "netlify blobs:delete deletes stored blobs for good.",
       "netlify api runs any Netlify API method, including deleteSite, deleteDeploy and other write operations.",
       "netlify link and netlify unlink (.netlify/state.json), netlify status and netlify logs rely on a linked project folder, and do not work in Pill: every run starts in a fresh, empty working folder removed when the call ends, so no link carries over to the next call. Pass --site <id-or-name> explicitly on site commands (and --dir /absolute/path/to/build for deploy).",
-      "On macOS every profile shares ~/Library/Preferences/netlify/config.json: rely on the profile's token, and never run commands that write global config (login, logout, switch).",
+      "login, logout and switch are blocked: they change the profile's own sign-in, which its owner sets up in Settings.",
       "Pill keeps every netlify deploy (pass --json) and api restoreSiteDeploy / rollbackSiteDeploy run through integration_exec as a Web Deploy Release Card on the thread (deliverable_id and revision_id come back in the answer). Never publish a draft deploy to Production yourself: the owner presses Promote to Prod on the card, which raises a pre-flight approval (category deploy) in Inbox pinning that preview, and Pill promotes only on that yes. If no release card comes back, or it shows no Promote to Prod, raise a pre-flight approval (category deploy) in Inbox pinning that draft yourself, and publish only on the owner's yes."
     ]
   },

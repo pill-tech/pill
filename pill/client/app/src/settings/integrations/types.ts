@@ -121,10 +121,18 @@ export interface RawWay {
   login_args?: string[];
   /** `oauth_pkce`: the program waits for the code its page shows (`gcloud`); the member pastes it into the live sign-in. */
   login_stdin_code?: boolean;
-  /** `oauth_pkce`: the program's second step, given that code in its one `{code}` (`firebase login <code>`). */
+  /**
+   * The program's second step, given the code its page shows in its one `{code}`: under `oauth_pkce` the only way to
+   * finish (`firebase login <code>`); under `device_code` for a page approved away from the profile's machine, where
+   * the first step cannot finish by itself (`flyctl auth login --code <code>`).
+   */
   login_complete_args?: string[];
   /** It signs in to AWS IAM Identity Center (`auth.aws_sso`): the manifest's own object from a hub, `true` in the roster. */
   aws_sso?: boolean | Record<string, unknown>;
+  /** For `device_code`: the tool shows a page to approve on and no code to type there (Fly.io, Netlify, Heroku). */
+  login_url_only?: boolean;
+  /** For `device_code`: the service takes the approval only from the network the profile's machine is on (Heroku). */
+  login_same_network?: boolean;
   /** The hub signs this way in itself (`oauth_pkce` with a `token_env`), a CLI's or a `stdio_mcp` server's alike: the program gets what the hub hands its machine. */
   hub_signin?: boolean;
   /**
@@ -468,8 +476,12 @@ export interface PluginSignIn {
   hosted: boolean;
   /** The page the browser opens; may name setup fields in braces (`setup_values`). None for a hosted server. */
   authorize_url?: string;
+  /** Where its machine asks for the code to approve: a device sign-in's, which opens no `authorize_url`. */
+  device_url?: string;
   /** Where the code, and the client's secret where it has one, are sent for the tokens. */
   token_url?: string;
+  /** Where a device sign-in's token is sent as it is signed out. */
+  revoke_url?: string;
   /** What the manifest gives each setup field named above: the only choices (`chosen`), or what fills it in. */
   setup_values: { name: string; chosen: boolean; values: string[] }[];
   /** Added to the address the sign-in opens. */

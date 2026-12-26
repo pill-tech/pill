@@ -7,7 +7,7 @@
 // then added as it is typed now.
 
 import type { Answer } from "./api";
-import { pastesCode } from "./catalog";
+import { keptApart, pastesCode } from "./catalog";
 import type { RawWay } from "./types";
 
 /** A profile's way in ("" where the integration has one), its name and its non-secret values, as last written. */
@@ -45,11 +45,11 @@ type KeepsSession = RawWay & { azure_device_code?: unknown };
 /**
  * Whether the hub refuses to move a profile between two ways in (`provider_switch_ok`): never to or from one whose
  * session its machine keeps (IAM Identity Center, a Microsoft account), nor one whose program signs itself in with a
- * pasted code.
+ * pasted code, nor between a program's own browser sign-in and a key the profile keeps (Fly.io, GitLab: `keptApart`).
  */
 export function providerSwitchForbidden(from: KeepsSession | undefined, to: KeepsSession | undefined): boolean {
   if (from?.id === to?.id) return false;
-  return [from, to].some((w) => !!w?.aws_sso || !!w?.azure_device_code || pastesCode(w));
+  return [from, to].some((w) => !!w?.aws_sso || !!w?.azure_device_code || pastesCode(w)) || keptApart(from, to);
 }
 
 /**

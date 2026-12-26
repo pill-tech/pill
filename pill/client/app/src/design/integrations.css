@@ -1131,6 +1131,15 @@ html[data-u-at="phone"] .um-int-setup .um-secret-box {
   flex: none;
   border-radius: var(--u-r-pill);
 }
+/* A sign-in link where a code would be (a page to approve on, no code to type): it takes the room beside its copy
+   button and is cut there, so the two stay on one line; the host is never cut (`.um-int-link-h`). */
+.um-int-code > .um-int-approve {
+  flex: 1 1 16ch;
+  min-width: 0;
+}
+.um-int-approve > .um-int-link-t {
+  flex: 1 1 auto;
+}
 
 /* Any finger: 44px targets for the controls this sheet adds (its choices are the kit's, a finger's already); 16px in the
    fields on a phone (no zoom). */

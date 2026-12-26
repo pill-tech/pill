@@ -2,7 +2,7 @@
   "spec": 1,
   "id": "dev.pill.railway",
   "name": "Railway",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -11,7 +11,7 @@
   "about": "Deploys services, reads build and runtime logs, and manages variables, domains and attached databases.",
   "tags": ["railway", "deploy", "hosting", "paas", "databases", "logs", "services", "env-vars"],
   "setup_url": "https://railway.com/account/tokens",
-  "setup_note": "Create an account token for Pill on the Tokens page (no workspace), then paste it into Pill.",
+  "setup_note": "Browser sign-in and an API token both act as your Railway account.",
   "category": "software_cloud",
   "subcategory": "app_hosting",
   "tier": "open_source_cli",
@@ -86,26 +86,68 @@
     "os_support": ["macos", "linux"],
     "execution_locality": "any_node",
     "proxy_allowed": true,
-    "capability_tiers": ["read_only", "standard", "admin"]
+    "capability_tiers": ["read_only", "standard", "admin"],
+    "tier_subcommands": {
+      "read_only": [
+        ["whoami"],
+        ["status"],
+        ["list"],
+        ["project", "list"],
+        ["service", "list"],
+        ["service", "status"],
+        ["service", "logs"],
+        ["environment", "list"],
+        ["deployment", "list"],
+        ["logs"],
+        ["metrics"],
+        ["domain", "list"],
+        ["domain", "status"],
+        ["tcp-proxy", "list"],
+        ["volume", "list"],
+        ["bucket", "list"],
+        ["bucket", "info"],
+        ["cron", "list"],
+        ["usage", "projects"]
+      ]
+    }
   },
   "profiles": {
     "multi_profile": true,
     "isolation": "xdg_env",
+    "isolate_home": true,
     "default_profile": "default"
   },
   "auth": {
-    "flow": "api_key_guided",
-    "secrets": [
+    "providers_label": "How to connect",
+    "legacy_provider": "api_token",
+    "providers": [
       {
-        "name": "api_token",
-        "env": "RAILWAY_API_TOKEN",
-        "label": "Account token",
-        "create_url": "https://railway.com/account/tokens",
-        "create_note": "Leave the workspace empty, so it is an account token.",
-        "hint": "Leave the workspace empty for an account token; it acts as your Railway account on every workspace."
+        "id": "browser",
+        "name": "Browser sign-in",
+        "note": "Approve the Railway CLI in your browser with a one-time code",
+        "flow": "device_code",
+        "login_args": ["login", "--browserless"],
+        "test_args": ["whoami", "--json"],
+        "logout_args": ["logout"]
+      },
+      {
+        "id": "api_token",
+        "name": "API token",
+        "note": "An account token you make",
+        "flow": "api_key_guided",
+        "secrets": [
+          {
+            "name": "api_token",
+            "env": "RAILWAY_API_TOKEN",
+            "label": "Account token",
+            "create_url": "https://railway.com/account/tokens",
+            "create_note": "Leave the workspace empty, so it is an account token.",
+            "hint": "Acts as your Railway account in every workspace."
+          }
+        ],
+        "test_args": ["whoami", "--json"]
       }
-    ],
-    "test_args": ["whoami", "--json"]
+    ]
   },
   "triggers_policy": "enabled",
   "triggers": [

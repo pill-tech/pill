@@ -66,11 +66,26 @@ test("the hub signs in oauth_pkce ways with a token_env and no login of the prog
     assert.equal(types.pastesCode(way), true);
     assert.equal(types.hubSignIn(way), false);
   }
-  for (const way of [hub, undefined, { flow: "oauth_pkce", login_args: ["login"] }, { flow: "oauth_pkce", login_stdin_code: false, login_complete_args: [] }, { flow: "device_code", login_stdin_code: true }]) assert.equal(types.pastesCode(way), false);
+  for (const way of [hub, undefined, { flow: "oauth_pkce", login_args: ["login"] }, { flow: "oauth_pkce", login_stdin_code: false, login_complete_args: [] }, { flow: "device_code", login_stdin_code: true }, { flow: "device_code", login_complete_args: ["login", "--code", "{code}"] }]) assert.equal(types.pastesCode(way), false);
   assert.equal(types.hubSignIn({ flow: "oauth_pkce", oauth: { authorize_url: "https://accounts.example.com/auth" } }), false, "no token_env");
   assert.equal(types.hubSignIn({ ...hub, flow: "device_code" }), false);
   assert.equal(types.hubSignIn({ flow: "api_key_guided", hub_signin: true }), false, "only oauth_pkce");
   assert.equal(types.hubSignIn(undefined), false);
+});
+
+test("a sign-in that finishes by itself may still take a code (Fly.io), and never moves a kept key's profile to it", () => {
+  const ways = (id) => Object.fromEntries((manifest(id).auth.providers ?? []).map((w) => [w.id, w]));
+  const five = { flyctl: "api_token", railway: "api_token", netlify: "api_token", heroku: "api_token", planetscale: "service_token" };
+  for (const [id, token] of Object.entries(five)) {
+    const w = ways(id);
+    assert.equal(types.mayPasteCode(w.browser), id === "flyctl", id);
+    assert.equal(types.pastesCode(w.browser), false, `${id}: a code is never the only way on`);
+    assert.deepEqual([types.keptApart(w[token], w.browser), types.keptApart(w.browser, w[token])], [true, true], `${id}: as the hub refuses to switch it`);
+    assert.deepEqual([types.keptApart(w[token], w[token]), types.keptApart(w.browser, w.browser), types.keptApart(undefined, w.browser)], [false, false, false], id);
+  }
+  // Two ways that each keep a key are one profile's to switch between, as before.
+  assert.equal(types.keptApart({ flow: "api_key_guided", secrets: [{ key: "A" }] }, { flow: "service_account_file", secrets: [{ key: "B" }] }), false);
+  assert.deepEqual([types.mayPasteCode(undefined), types.mayPasteCode({ flow: "oauth_pkce", login_complete_args: ["login", "{code}"] }), types.mayPasteCode({ flow: "device_code", login_complete_args: [] })], [false, false, false]);
 });
 
 test("the roster marks Email's Google and Outlook ways, Google Analytics, Search Console, QuickBooks, Zendesk and Zoho Cliq, and no other way", () => {

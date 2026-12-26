@@ -134,7 +134,7 @@ pub enum HostState {
 }
 
 type Woken = Arc<dyn Fn() + Send + Sync>;
-type Hosts = Arc<dyn Fn(&NodeId, &IntegrationTriggerRun) -> HostState + Send + Sync>;
+type Hosts = Arc<dyn Fn(&NodeId, &str, &IntegrationTriggerRun) -> HostState + Send + Sync>;
 
 /// What came of an event a subscription was given.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -290,7 +290,7 @@ impl Subscriptions {
     }
 
     /// Wired to the routines' task: `woken` is called whenever a tool changed
-    /// them, `hosts` says how a machine stands.
+    /// them, `hosts` says how a machine, of the system it said, stands.
     pub(crate) fn wire(&self, woken: Woken, hosts: Hosts) {
         *self.woken.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(woken);
         *self.hosts.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(hosts);
@@ -305,9 +305,9 @@ impl Subscriptions {
 
     /// None while the routines' task does not run here (a hub's copy a move
     /// left behind): nothing would listen.
-    fn host_state(&self, node: &NodeId, run: &IntegrationTriggerRun) -> Option<HostState> {
+    fn host_state(&self, node: &NodeId, os: &str, run: &IntegrationTriggerRun) -> Option<HostState> {
         let hosts = self.hosts.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
-        hosts.map(|hosts| hosts(node, run))
+        hosts.map(|hosts| hosts(node, os, run))
     }
 
     /// Keeps a new one, unless its thread or its profile holds as many as it
@@ -956,7 +956,7 @@ async fn subscribe(way: &WayIn, thread: &ThreadId, args: SubscribeArgs) -> Resul
     entry.manifest.subscription_trigger(&watch.trigger_id)?;
     watch.validate()?;
     let (host, run) = super::plan_subscription_trigger(&entry, &watch, &used, "", |_| os.as_deref())?;
-    match way.subscriptions.host_state(&host, &run) {
+    match way.subscriptions.host_state(&host, os.as_deref().unwrap_or_default(), &run) {
         None => return Err("this hub runs no triggers now".into()),
         Some(HostState::Unable(why)) => return Err(why),
         // Kept: it runs once its machine is back, within its time.

@@ -9,7 +9,7 @@
 | Program | `flyctl` |
 | Pinned | `0.5.33` via `github_release` |
 | Catalog | `development` / `deployment` · tier `open_source_cli` |
-| Sign-in | `api_key_guided` |
+| Sign-in | `device_code` in the browser (default), or `api_key_guided` |
 | Runs | `any_node` on macos, linux |
 
 ## Provenance
@@ -42,7 +42,7 @@ flyctl auto-updates itself (`auto_update` defaults to true) and checks for updat
 - The whole `mcp` group: `server`, `proxy` and `wrap` listen. `add`, `remove` and `migrate` edit MCP client configs. `inspect` runs `npx @modelcontextprotocol/inspector@latest`, which is unpinned code (`mcp/proxy.go`).
 - `setup`: `setup agent` writes `~/.claude.json`, `~/.cursor/mcp.json`, `~/.codex/config.toml` and other agents' configs (`internal/command/setup/agent.go`).
 - `skills`: installs, updates and removes agent skills.
-- `auth login`: browser sign-in. The token comes from `FLY_API_TOKEN`.
+- `auth login`, `auth logout`: the profile's own sign-in, its owner's to run in setup, never an agent's (see "Browser sign-in").
 - `mpg proxy`, `redis proxy` and `sprites proxy` (group alias `sprite`): local port forwards to Managed Postgres, Redis and sprites (`internal/command/mpg/proxy.go`, `redis/proxy.go`, `sprites/sprites.go`), the same class as `proxy`.
 - `synthetics`, `settings synthetics` and `metrics`: the synthetics agent and the hidden metrics sender (see Telemetry).
 
@@ -60,6 +60,7 @@ One poll of one app. No webhook.
 
 - **Output** is an array of the newest 25 releases, `[]` when there are none, whose names start with a capital (`internal/command/apps/releases.go`). It is one request to `api.fly.io`, for the version, status, description, user and image of each. Run on the pinned 0.5.33 against a local stand-in for the API.
 - **A release's `Status` is the one it had when first seen**: its later success or failure is no new event.
+- **Needs Standard.** `--json` is blocked on `releases` at Read-only (see "Read-only"), so neither a routine nor a live subscription polls it there.
 - **Never `status --json`.** It prints each Machine's `config`, its `env` and its files' contents included, in clear.
 - **Never `apps list --json`.** When the times of the latest deploys cannot be read, it prints a warning on stdout before the JSON, so the poll would fail. Its source says that can happen in a very large organization.
 
@@ -98,3 +99,35 @@ The verdicts above were written when an integration was reached from other machi
 - **Closed now: credential minting.** `tokens create`, `token create`, the hidden `tokens deploy` and `tokens org` (`internal/command/tokens/tokens.go` lines 22-37, which mint and print long-lived app and organization tokens), `token deploy`, `token org`, `wireguard create`, `wg create`, `wireguard token create`, `wg token create` and `ssh issue` are blocked, so no call mints and prints a new token, WireGuard peer config or SSH certificate.
 - **Closed now: token rewriting.** `tokens attenuate` (`internal/command/tokens/attenuate.go`) reads caveats from `--file` or standard input, adds them to the profile's own `FLY_API_TOKEN` locally with no API call, and prints the result; `tokens 3p add` (alias `tokens third-party add`, `3p.go` line 39) prints the profile's token with a third-party caveat whose shared secret the caller chose, so the caller could then mint the discharge offline and hold a token as strong as the profile's. Both print a new string the output scrubber cannot recognise. `tokens attenuate`, `tokens 3p` and `tokens third-party` are blocked, and so are the same words under `token`.
 - **Still open (trade-off).** `deploy` and `launch` build locally and run the project's own build tooling; from elsewhere they run in the call's empty scratch folder and may run only flyctl's own programs, so they mostly fail there, but they are everyday use and stay open. Agent and WireGuard traffic goes to hosts outside `permissions.network` and is denied from elsewhere. Give the profile's credential the narrowest scope the granted projects need, or turn the switch off.
+
+## Browser sign-in (2026-12-23)
+
+Two ways in: `browser` (first) and `api_token`, the pasted token as before (same secret name, variable and page). A profile made before this keeps signing in with its token (`legacy_provider`).
+
+- **Sign-in.** `flyctl auth login` with no terminal prints one page, `https://fly.io/app/auth/cli/<id>`, on standard error and waits for up to 15 minutes; it never reads its input (`internal/command/auth/login.go`, `internal/command/auth/webauth`). It ends one of two ways:
+  - **Approved on the profile's own machine.** The page calls back to flyctl on `127.0.0.1`, and flyctl finishes by itself.
+  - **Approved anywhere else** (or where the browser may not call back). The page shows a one-time code, which `flyctl auth login --code <code>` redeems (`login_complete_args`). The sheet shows a field for it beside the link (`login_url_only`). The sign-in waiting to be redeemed is `pending-login.json` in `FLY_CONFIG_DIR` (`0600`), kept when the waiting flyctl is stopped, as Pill stops it before it hands the code over.
+  - A code Fly turns down leaves that sign-in pending, so it can be pasted again.
+- **Where it is kept.** `config.yml` under `FLY_CONFIG_DIR`, the profile's own folder, on macOS and Linux alike. flyctl uses no keychain.
+- **The token wins.** With `FLY_API_TOKEN` set flyctl keeps using it over a saved sign-in (`loginTokenOverrideWarning`), so a profile keeps the one way in it was made with: the hub refuses to move it to the other. `--access-token` and `-t`, which bring a token to one call, are blocked.
+- **Sign-out.** `flyctl auth logout`, run for the owner. Agents are refused `auth login`, `auth logout` and `auth token`.
+- **Network.** `fly.io` serves the page and is added to `permissions.network`.
+
+Checked in clean Linux cloud sandboxes with the pinned build: the sign-in was read up to its page and never approved; stopped with `SIGTERM` or `SIGKILL`, it left `pending-login.json` in place, and `--code` with a made-up code then answered that the login was not approved yet (with none pending it says no login is waiting), twice over. No real code was redeemed.
+
+## Read-only (2026-12-23)
+
+A browser sign-in is the member's own, with all they may do, so it cannot hold a Read-only profile to reading; nor did a pasted token unless it was made read-only. `runtime.tier_subcommands.read_only` now does: a Read-only call runs one of these 23 commands and nothing else, whichever way the profile signs in. It is matched word for word from the call's first word, so flags go after the subcommand.
+
+`auth whoami`, `apps list`, `status`, `releases`, `logs`, `machine list`, `volumes list`, `volumes show`, `volumes snapshots list`, `certs list`, `certs check`, `certs show`, `ips list`, `services list`, `checks list`, `scale show`, `image show`, `orgs list`, `orgs show`, `platform regions`, `platform vm-sizes`, `postgres list`, `storage list`.
+
+`--json` and `-j` are blocked at Read-only on `status` and `machine list`, where they print whole machine records, whose config holds the app's environment, and on `releases`, whose whole records were not read closely enough to say they hold none. Their tables stay.
+
+Each is named by the pinned build's own `--help`.
+
+Left to Standard on purpose:
+
+- `machine status` (`--display-config` prints a machine's whole config), `config show|env`, `secrets list`: environment values, or digests of secrets.
+- `platform status`: opens a browser on the machine unless `--json` is given.
+- `redis *`, `mpg *`, `tokens list`: may print connection strings, or say what a sign-in can do.
+- `history`: deprecated by upstream.

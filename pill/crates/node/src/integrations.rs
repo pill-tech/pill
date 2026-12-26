@@ -18,7 +18,8 @@
 //!   `TMPDIR`, `BAKU_RUNTIME_DIR`, Git's global config (`GIT_CONFIG_GLOBAL`)
 //!   and the manifest's `extra_dir_envs` point into
 //!   `<data>/integrations/profiles/<integration>/<profile>/`, each folder
-//!   `0700`, and `HOME` too on Linux (never on macOS, `rules` §3: the
+//!   `0700`, and `HOME` too on Linux (on macOS only for a manifest that
+//!   opts in, `profiles.isolate_home`; else never, `rules` §3: the
 //!   person's `~/Library` and login Keychain are found from it). Its
 //!   non-secret seed files are written there before it runs, never through
 //!   a link.
@@ -93,6 +94,7 @@ use crate::tasks::{AbortOnDrop, REAP, kill_within};
 mod appdrop;
 mod aws_sso;
 mod browser_use_live;
+mod oauth_device;
 mod imagemagick_policy;
 mod local_permission;
 mod local_import;
@@ -710,6 +712,10 @@ struct Prepared {
     /// its standard input and output on a pseudo-terminal. Never an agent's
     /// run, never a confined one.
     terminal: bool,
+    /// What it prints before it waits for a key at that terminal
+    /// ([`IntegrationRunSpec::terminal_enter_on`]): a live session's alone
+    /// ([`owner_step`]) answers it.
+    enter_on: Option<String>,
 }
 
 impl Prepared {
@@ -1560,7 +1566,7 @@ impl Runner {
         }
         let program = self.installer(first).ok_or_else(|| format!("{first} is not on this machine: install it, then try again"))?;
         let args: Vec<String> = rest.iter().map(|word| word.replace(INSTALL_DIR, dir_text)).collect();
-        let prepared = Prepared { umask: None, program, args, env: self.install_env(env, dir)?, cwd: dir.to_path_buf(), secrets: Vec::new(), secret_forms: Vec::new(), secret_longest_form: 0, link: None, redact: None, confine: None, egress: None, _secret_files: None, _scratch: None, terminal: false };
+        let prepared = Prepared { umask: None, program, args, env: self.install_env(env, dir)?, cwd: dir.to_path_buf(), secrets: Vec::new(), secret_forms: Vec::new(), secret_longest_form: 0, link: None, redact: None, confine: None, egress: None, _secret_files: None, _scratch: None, terminal: false, enter_on: None };
         bounded(&prepared, wait, 16 * 1024, false).await
     }
 
@@ -1644,7 +1650,7 @@ impl Runner {
         let bare = expected.strip_prefix('v').unwrap_or(expected);
         let env = self.install_env(&BTreeMap::new(), program.parent().unwrap_or(program))?;
         let cwd = std::env::temp_dir();
-        let prepared = Prepared { umask: None, program: program.to_path_buf(), args: vec!["--version".into()], env, cwd, secrets: Vec::new(), secret_forms: Vec::new(), secret_longest_form: 0, link: None, redact: None, confine: None, egress: None, _secret_files: None, _scratch: None, terminal: false };
+        let prepared = Prepared { umask: None, program: program.to_path_buf(), args: vec!["--version".into()], env, cwd, secrets: Vec::new(), secret_forms: Vec::new(), secret_longest_form: 0, link: None, redact: None, confine: None, egress: None, _secret_files: None, _scratch: None, terminal: false, enter_on: None };
         let ended = bounded(&prepared, VERSION_WAIT, 8 * 1024, false).await?;
         let said = format!("{}\n{}", ended.stdout, ended.stderr);
         let found = said.split(|c: char| c.is_whitespace() || matches!(c, ',' | '(' | ')' | '/' | '@')).any(|word| word.trim_start_matches('v') == bare);
@@ -1902,6 +1908,9 @@ impl Runner {
             // A Telegram profile's likewise (`telegram_auth`).
             IntegrationOp::OwnerStep { run, step: OwnerStep::Login, .. } if run.telegram_auth.is_some() => refused("a Telegram sign-in runs as a live session: retry from Settings, Integrations"),
             IntegrationOp::OwnerStep { run, step: OwnerStep::Logout, .. } if run.telegram_auth.is_some() => self.telegram_sign_out(&run).await,
+            // An OAuth device sign-in and its sign-out likewise.
+            IntegrationOp::OwnerStep { run, step: OwnerStep::Logout, .. } if run.oauth_device.is_some() => self.oauth_device_sign_out(&run).await,
+            IntegrationOp::OwnerStep { run, .. } if run.oauth_device.is_some() => refused("this sign-in runs as a live session: retry from Settings, Integrations"),
             // A sign-in's second step (`auth.login_complete_args`), given the
             // code its page showed. One at a time with whatever else changes
             // the profile: a removal waits for it, then wipes what it wrote.
@@ -1951,6 +1960,9 @@ impl Runner {
             IntegrationOp::OwnerStepStart { run, step, .. } if run.aws_sso.is_some() => refused(&format!("an IAM Identity Center profile's live session signs in alone, never its {}", step.key())),
             IntegrationOp::OwnerStepStart { session_id, run, step: OwnerStep::Login, timeout_ms, stdin_pipe: false } if run.telegram_auth.is_some() => self.telegram_sign_in_start(&session_id, &run, timeout_ms).await,
             IntegrationOp::OwnerStepStart { run, step, .. } if run.telegram_auth.is_some() => refused(&format!("a Telegram profile's live session signs in alone, never its {}", step.key())),
+            IntegrationOp::OwnerStepStart { session_id, run, step: OwnerStep::Login, timeout_ms, stdin_pipe: false } if run.oauth_device.is_some() => self.oauth_device_sign_in_start(&session_id, &run, timeout_ms).await,
+            IntegrationOp::OwnerStepStart { run, step: OwnerStep::Login, stdin_pipe: true, .. } if run.oauth_device.is_some() => refused("an OAuth device sign-in is approved on its page: it takes no pasted code"),
+            IntegrationOp::OwnerStepStart { run, step, .. } if run.oauth_device.is_some() => refused(&format!("an OAuth device sign-in's live session signs in alone, never its {}", step.key())),
             IntegrationOp::OwnerStepStart { session_id, run, step, timeout_ms, stdin_pipe } => {
                 // Before the wait for the background sync, as above.
                 let wipes = local_import::wipes_of(self, &run.integration_id, &run.profile);
@@ -2494,9 +2506,16 @@ impl Runner {
             // Nor the words the hub sent with it, whoever sent them: the
             // profile's flags, the manifest's own arguments and a bound
             // argument never name the file's flag (the tool would keep the
-            // last one it is given), any run, the owner's own included.
+            // last one it is given), any run, the owner's own included. An
+            // owner's step's words are the manifest's too (`test_args`,
+            // `login_args`), read apart from the others: after a bound flag
+            // with no value beside it, the first would read as its value.
+            // Each by another spelling too, where the run folds its flags.
+            let passes = |fixed: &[String], manifest: &[String], words: &[String]| {
+                secret_config_flag_override(config, fixed, manifest, words).is_some() || (run.normalize_blocked_flags && secret_config_flag_override_normalized(config, fixed, manifest, words).is_some())
+            };
             let sent: Vec<String> = prefix.iter().chain(&run.fixed_args).chain(run.arg_bindings.iter().map(|binding| &binding.flag)).cloned().collect();
-            if secret_config_flag_override(config, &[], &[], &sent).is_some() {
+            if passes(&[], &[], &sent) || (owner_step && passes(&prefix, &run.fixed_args, argv)) {
                 return Err(format!("this integration's own arguments pass `{}`, the flag its config file is given with", config.flag.trim_end_matches('=')));
             }
         }
@@ -2560,11 +2579,10 @@ impl Runner {
         let gitconfig = dir.join(GIT_CONFIG_GLOBAL.1);
         check_profile_leaf_file(&gitconfig, "the profile's Git config")?;
         env.insert(GIT_CONFIG_GLOBAL.0.to_owned(), gitconfig.to_string_lossy().into_owned());
-        // `HOME`: the profile's own on Linux; the person's on macOS, never
-        // overridden there (`rules` §3: `~/Library`, the login Keychain).
-        if isolates_home() {
-            env.insert(ISOLATED_HOME.0.to_owned(), dir.join(ISOLATED_HOME.1).to_string_lossy().into_owned());
-        } else if let Ok(home) = std::env::var(ISOLATED_HOME.0) {
+        // `HOME`: the profile's own on Linux; on macOS the person's
+        // (`rules` §3: `~/Library`, the login Keychain), unless its manifest
+        // asks for the profile's own there too (`profiles.isolate_home`).
+        if let Some(home) = home_of(isolates_home(), run, &dir, std::env::var(ISOLATED_HOME.0).ok()) {
             env.insert(ISOLATED_HOME.0.to_owned(), home);
         }
         // More folders of the profile's own (`profiles.extra_dir_envs`),
@@ -2934,7 +2952,14 @@ impl Runner {
         // A terminal for the owner's own sign-in alone: an agent's run, or
         // one held in the OS's sandbox, always runs on pipes.
         let terminal = owner_step && run.terminal && confine.is_none();
-        Ok(Prepared { umask: None, program, args, env, cwd, secrets, secret_forms, secret_longest_form, link, redact, confine, egress, _secret_files: secret_files, _scratch: Some(scratch), terminal })
+        let enter_on = if owner_step { run.terminal_enter_on.clone() } else { None };
+        if let Some(words) = &enter_on {
+            if !terminal {
+                return Err(format!("{} waits for a key only at a terminal, and this step has none", run.program));
+            }
+            pill_proto::integrations_exec::terminal_enter_on_check(words).map_err(|why| format!("what {} prints before it waits for a key {why}", run.program))?;
+        }
+        Ok(Prepared { umask: None, program, args, env, cwd, secrets, secret_forms, secret_longest_form, link, redact, confine, egress, _secret_files: secret_files, _scratch: Some(scratch), terminal, enter_on })
     }
 
     /// One of the manifest's own setup commands for the owner on this
@@ -2954,6 +2979,11 @@ impl Runner {
     /// `lock_held`: the caller already holds the profile's lock (a sign-out,
     /// which keeps it until its program ends so no MCP check runs beside it).
     async fn owner_step(&self, run: &IntegrationRunSpec, step: pill_proto::integrations_exec::OwnerStep, timeout_ms: u64, wipes: u64, lock_held: bool) -> IntegrationResult {
+        // It would wait for its key until its time ran out: only a live
+        // session types it.
+        if run.terminal_enter_on.is_some() {
+            return refused(&format!("{}'s sign-in runs as a live session: retry from Settings, Integrations", run.program));
+        }
         if let Err(why) = self.aws_sso_ready(run, timeout_ms.clamp(1, EXEC_TIMEOUT_MOST_MS)).await {
             return refused(&why);
         }
@@ -6033,15 +6063,33 @@ async fn bounded_fed(prepared: &Prepared, wait: Duration, cap: usize, keep_group
 /// its terminal ([`Prepared::terminal`]).
 type StdoutReader = Box<dyn AsyncRead + Unpin + Send>;
 
+#[cfg(unix)]
+use terminal::Keys;
+/// No terminal is opened here, so nothing is ever typed into one.
+#[cfg(not(unix))]
+#[derive(Debug)]
+enum Keys {}
+
+#[cfg(not(unix))]
+impl Keys {
+    fn enter(self) -> std::io::Result<()> {
+        match self {}
+    }
+}
+
 /// Puts a step's standard input and output on a terminal of its own where it
 /// runs at one ([`Prepared::terminal`]), and gives back what its output is
-/// read from; else leaves its pipes as they are set (`None`). Called after
-/// its pipes are set, before it starts; the command is dropped once it has.
-fn standard_out(command: &mut tokio::process::Command, prepared: &Prepared) -> Result<Option<StdoutReader>, String> {
+/// read from, with its keys where it waits for one
+/// ([`Prepared::enter_on`]); else leaves its pipes as they are set (`None`).
+/// Called after its pipes are set, before it starts; the command is dropped
+/// once it has.
+fn standard_out(command: &mut tokio::process::Command, prepared: &Prepared) -> Result<Option<(StdoutReader, Option<Keys>)>, String> {
     #[cfg(unix)]
     if prepared.terminal {
-        let near = terminal::attach(command).map_err(|err| format!("a terminal for {} could not be opened: {err}", prepared.program.display()))?;
-        return Ok(Some(Box::new(near)));
+        let failed = |err: std::io::Error| format!("a terminal for {} could not be opened: {err}", prepared.program.display());
+        let near = terminal::attach(command).map_err(failed)?;
+        let keys = prepared.enter_on.is_some().then(|| near.keys()).transpose().map_err(failed)?;
+        return Ok(Some((Box::new(near) as StdoutReader, keys)));
     }
     let _ = (command, prepared);
     Ok(None)
@@ -6086,7 +6134,7 @@ async fn bounded_in(prepared: &Prepared, wait: Duration, cap: usize, keep_group:
     }
     #[cfg(unix)]
     command.process_group(0);
-    let terminal = standard_out(&mut command, prepared)?;
+    let terminal = standard_out(&mut command, prepared)?.map(|(near, _)| near);
     #[cfg(unix)]
     if let Some(mask) = prepared.umask {
         // SAFETY: `umask` is async-signal-safe and touches nothing but the
@@ -6815,8 +6863,8 @@ fn site_said(status: u16) -> Result<(), String> {
 /// What a proxied run may reach, in the OS's own sandbox around it: macOS
 /// `sandbox-exec` (Seatbelt), Linux Landlock and seccomp (and a network
 /// namespace of its own where the kernel allows one,
-/// [`crate::integration_egress`]). Never `HOME` moved on macOS (`rules`
-/// §3).
+/// [`crate::integration_egress`]). It never moves `HOME` on macOS (`rules`
+/// §3): only a run's own `isolate_home` does.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Confine {
     /// Read and written, never run from: its run's own folder, its
@@ -6878,7 +6926,10 @@ fn both_names(paths: &[PathBuf]) -> Vec<PathBuf> {
 /// read. Then its network and programs
 /// ([`crate::integration_egress::seatbelt_rules`]): no connection but its
 /// proxy's, no lookup of the Keychain's or the resolver's services, no
-/// program but its own. `HOME` is never moved (`rules` §3).
+/// program but its own. The profile says nothing of `HOME`, the person's
+/// own on macOS (`rules` §3) unless the run's manifest opts in to its
+/// profile's (`profiles.isolate_home`), a folder among `confine.write`;
+/// `confine.private` denies the person's real home either way.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn seatbelt_profile(confine: &Confine) -> String {
     let q = |p: &Path| format!("\"{}\"", p.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\""));
@@ -6997,6 +7048,16 @@ fn lexically_normal(path: &Path) -> PathBuf {
 
 /// The most links [`symlink_hops`] follows.
 const SYMLINK_HOPS: usize = 16;
+
+/// The `HOME` a run of the profile in `profile` starts with: its own
+/// ([`ISOLATED_HOME`]) where the system gives every run one (`system`:
+/// [`isolates_home`], false on macOS) or the run asks for it
+/// (`profiles.isolate_home`), else the person's (`host`), none where they
+/// have none. The system's answer is given, so every system's is tested on
+/// any.
+fn home_of(system: bool, run: &IntegrationRunSpec, profile: &Path, host: Option<String>) -> Option<String> {
+    if system || run.isolate_home { Some(profile.join(ISOLATED_HOME.1).to_string_lossy().into_owned()) } else { host }
+}
 
 /// The person's home folders a confined run's program folders are kept
 /// out of: `home` (`HOME`) where it is set, and on Windows `profile`
@@ -7588,8 +7649,9 @@ mod tests {
         assert_eq!(out.exit_code, Some(0), "{out:?}");
         let said: BTreeMap<&str, &str> = out.stdout.lines().filter_map(|line| line.split_once('=')).collect();
         let p = profile.to_string_lossy();
-        // `HOME` is the profile's own on Linux; on macOS it is never
-        // overridden (`rules` §3).
+        // `HOME` is the profile's own on Linux; on macOS it is the person's
+        // (`rules` §3), for a run that does not ask for its profile's
+        // (`profiles.isolate_home`), as this one does not.
         if isolates_home() {
             assert_eq!(said["home"], format!("{p}/home"));
         } else {
@@ -9992,6 +10054,193 @@ esac
         other.fixed_args = vec!["--config-dir=/tmp/x".into()];
         let out = ran(&runner, other).await;
         assert!(out.stdout.contains("--config-dir=/tmp/x get instances"), "{}", out.stdout);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `itm_01MA17E4M7D0DXKKTVH85CTSAS` (R2-Note 2): an owner's step whose
+    /// own words pass the config file's flag is refused by the node too,
+    /// whatever the hub's validator let by, before a byte is written: exact,
+    /// joined, a short flag in a cluster, and by another spelling where the
+    /// run folds its flags. An agent's call is still refused as a caller's.
+    #[tokio::test]
+    async fn an_owner_step_whose_words_pass_the_secret_config_files_flag_is_refused() {
+        use pill_proto::integrations_exec::{ArgBinding, OwnerStep, SecretConfigFormat};
+        let dir = scratch("secret-config-owner-words");
+        let runner = runner(&dir, "cntb", CONFIG_SCRIPT);
+        contabo_kept(&runner);
+        let run_of = |flag: &str, argv: &[&str], folds: bool| {
+            let mut run = contabo_run("cntb", argv, SecretConfigFormat::Yaml);
+            run.secret_config_file.as_mut().unwrap().flag = flag.into();
+            run.normalize_blocked_flags = folds;
+            run
+        };
+        let step = |run: IntegrationRunSpec, step: OwnerStep| {
+            let runner = runner.clone();
+            async move { runner.answer(IntegrationOp::OwnerStep { run, step, timeout_ms: 10_000, code: None }).await }
+        };
+        let files_left = || std::fs::read_dir(runner.data.join(DIR).join(RUNS)).map(|dir| dir.count()).unwrap_or(0);
+        let cases: [(&str, &[&str], bool); 9] = [
+            ("--config", &["get", "instances", "--config", "/tmp/mine.yaml"], false),
+            ("--config", &["get", "instances", "--config=/tmp/mine.yaml"], false),
+            ("--config", &["--CONFIG=/tmp/mine.yaml", "get", "instances"], false),
+            ("--config=", &["get", "--", "--config", "x"], false),
+            ("-c", &["-c", "/tmp/mine.yaml"], false),
+            ("-c", &["-xc", "/tmp/mine.yaml"], false),
+            ("--config", &["get", "instances", "--con_fig", "x"], true),
+            ("--config", &["--Con.Fig=x", "get", "instances"], true),
+            ("-c", &["--c", "x"], true),
+        ];
+        for (flag, argv, folds) in cases {
+            for which in [OwnerStep::Login, OwnerStep::Probe] {
+                match step(run_of(flag, argv, folds), which).await {
+                    IntegrationResult::Refused { reason } => assert!(reason.contains(&format!("this integration's own arguments pass `{}`, the flag its config file is given with", flag.trim_end_matches('='))), "{argv:?}: {reason}"),
+                    other => panic!("{argv:?}: {other:?}"),
+                }
+            }
+            let said = refusal(&runner, run_of(flag, argv, folds)).await;
+            assert!(said.contains("is blocked for this integration"), "an agent's call, as a caller's: {argv:?}: {said}");
+            assert_eq!(files_left(), 0, "{argv:?}: no file made");
+        }
+        // The hub's other words by another spelling, on either kind of run.
+        let mut fixed = run_of("--config", &["get", "instances"], true);
+        fixed.fixed_args = vec!["--con_fig=/tmp/other.yaml".into()];
+        assert!(refusal(&runner, fixed.clone()).await.contains("the flag its config file is given with"));
+        match step(fixed.clone(), OwnerStep::Probe).await {
+            IntegrationResult::Refused { reason } => assert!(reason.contains("the flag its config file is given with"), "{reason}"),
+            other => panic!("{other:?}"),
+        }
+        // What passes no such flag still runs: plain words, a longer flag,
+        // another spelling where flags are not folded, and a bound flag
+        // (`--region`) before words of its own.
+        let mut bound = run_of("--config", &["get", "instances"], true);
+        bound.arg_bindings = vec![ArgBinding { subcommand: vec!["create".into()], flag: "--region".into(), value: "EU".into(), unless_flag: None }];
+        fixed.normalize_blocked_flags = false;
+        for run in [run_of("--config", &["get", "instances", "-o", "json"], true), run_of("--config", &["get", "--config-dir", "x"], true), run_of("--config", &["get", "--con_fig", "x"], false), bound, fixed] {
+            let words = run.argv.join(" ");
+            match step(run, OwnerStep::Probe).await {
+                IntegrationResult::Ran(out) => assert!(out.stdout.starts_with("args=--config ") && out.stdout.lines().next().unwrap().ends_with(&words), "{}", out.stdout),
+                other => panic!("{words}: {other:?}"),
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `itm_01MA17E4M7D0DXKKTVH85CTSAS`: a run that asks for it
+    /// (`profiles.isolate_home`) has the profile's own `0700` `home` as its
+    /// `HOME` on every system, an agent's call and an owner's step alike, so
+    /// `cntb`'s `~/.cache/cntb/token` is one profile's; one that does not
+    /// keeps its system's default (the person's on macOS).
+    #[tokio::test]
+    async fn an_isolate_home_run_has_its_profiles_home_on_every_system() {
+        use pill_proto::integrations_exec::OwnerStep;
+        let dir = scratch("isolate-home");
+        let runner = runner(&dir, "cntb", "#!/bin/sh\necho \"home=$HOME\"\necho \"mode=$(ls -ld \"$HOME\" | cut -c1-10)\"\nif [ \"$1\" = cache ]; then mkdir -p \"$HOME/.cache/cntb\" && echo token > \"$HOME/.cache/cntb/token\"; fi\n");
+        fn said(out: &IntegrationRunOutput) -> BTreeMap<&str, &str> {
+            out.stdout.lines().filter_map(|line| line.split_once('=')).collect()
+        }
+        let run_of = |profile: &str, isolate_home: bool, argv: &[&str]| {
+            let mut run = spec("cntb", argv);
+            run.integration_id = "contabo".into();
+            run.profile = profile.into();
+            run.isolate_home = isolate_home;
+            run
+        };
+        for profile in ["work", "personal"] {
+            let home = runner.profile_dir("contabo", profile).unwrap().join(ISOLATED_HOME.1);
+            let out = ran(&runner, run_of(profile, true, &["cache"])).await;
+            assert_eq!((said(&out)["home"], said(&out)["mode"]), (home.to_str().unwrap(), "drwx------"), "{}", out.stdout);
+            assert!(home.join(".cache/cntb/token").exists(), "its cache is this profile's alone");
+            match runner.answer(IntegrationOp::OwnerStep { run: run_of(profile, true, &["get"]), step: OwnerStep::Probe, timeout_ms: 10_000, code: None }).await {
+                IntegrationResult::Ran(out) => assert_eq!(said(&out)["home"], home.to_str().unwrap(), "the owner's check reads the same home"),
+                other => panic!("{other:?}"),
+            }
+        }
+        // Left out: as the system has it. (Nothing is written there.)
+        let out = ran(&runner, run_of("work", false, &["get"])).await;
+        let home = runner.profile_dir("contabo", "work").unwrap().join(ISOLATED_HOME.1);
+        if isolates_home() {
+            assert_eq!(said(&out)["home"], home.to_str().unwrap());
+        } else {
+            assert_eq!(said(&out)["home"], std::env::var("HOME").unwrap());
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Step 4 (P2-1): which `HOME` a run gets, macOS's answer (`false`)
+    /// tested on every system: the person's, unless the run asks for its
+    /// profile's; where the system gives every run its own, that always.
+    #[test]
+    fn an_isolate_home_run_is_given_its_profiles_home_where_the_system_would_not() {
+        let profile = Path::new("/srv/pill/integrations/profiles/contabo/work");
+        let person = || Some("/Users/ada".to_owned());
+        let own = Some("/srv/pill/integrations/profiles/contabo/work/home".to_owned());
+        let plain = spec("cntb", &["get"]);
+        let asks = IntegrationRunSpec { isolate_home: true, ..plain.clone() };
+        assert_eq!(home_of(false, &plain, profile, person()), person(), "macOS, left out: the person's");
+        assert_eq!(home_of(false, &asks, profile, person()), own, "macOS, asked for: the profile's");
+        assert_eq!(home_of(true, &plain, profile, person()), own, "Linux: always the profile's");
+        assert_eq!(home_of(true, &asks, profile, person()), own);
+        assert_eq!(home_of(false, &plain, profile, None), None, "a person with none gives none");
+        assert_eq!(home_of(false, &asks, profile, None), own, "the profile's needs none of theirs");
+    }
+
+    /// A call from elsewhere whose `HOME` is the profile's own writes there
+    /// and never in the person's real home, as planned and then as run in
+    /// this system's own sandbox: `cntb`'s cache folder and token are made
+    /// (macOS's `Could not ensure cache folder`), and a file in the
+    /// person's home is refused. Skipped (and said) where this machine
+    /// cannot hold a run in its sandbox.
+    #[tokio::test]
+    async fn a_proxied_isolate_home_run_may_write_its_home_and_never_the_persons() {
+        let confined = confinable();
+        eprintln!("a_proxied_isolate_home_run: confinable() = {confined}");
+        if !confined {
+            return eprintln!("a_proxied_isolate_home_run: skipped, this machine cannot hold a run in its sandbox");
+        }
+        let dir = scratch("isolate-home-confine");
+        let host = PathBuf::from(std::env::var_os(ISOLATED_HOME.0).expect("a HOME"));
+        // Writable outside the sandbox, so a refusal in it is the sandbox's.
+        let canary = host.join(format!(".pill-isolate-home-canary-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::write(&canary, "x").expect("the person's home is writable outside the sandbox");
+        std::fs::remove_file(&canary).unwrap();
+        // A proxied run starts no program but its own and the helpers it
+        // names: `mkdir` is one here (`cntb` makes its folders itself).
+        let script = format!(
+            "#!/bin/sh\nprintf 'home=%s\\n' \"$HOME\"\n\
+             if mkdir -p \"$HOME/.cache/cntb\" && {{ printf token > \"$HOME/.cache/cntb/token\"; }}; then echo 'cache=written'; else echo 'cache=refused'; fi\n\
+             if {{ printf x > '{}'; }} 2>/dev/null; then echo 'person=written'; else echo 'person=refused'; fi\n",
+            canary.display()
+        );
+        let runner = runner(&dir, "cntb", &script);
+        let mut run = spec("cntb", &["get", "instances"]);
+        run.integration_id = "contabo".into();
+        run.isolate_home = true;
+        run.proxied = true;
+        run.exec_helpers = vec!["mkdir".into()];
+        let prepared = runner.prepare(&run, &run.argv, false, false).unwrap();
+        let profile = runner.profile_dir("contabo", "work").unwrap();
+        let home = PathBuf::from(&prepared.env[ISOLATED_HOME.0]);
+        assert_eq!(home, profile.join(ISOLATED_HOME.1));
+        let confine = prepared.confine.as_ref().expect("held in the OS's sandbox");
+        assert!(confine.write.iter().any(|kept| home.starts_with(kept)), "{:?}", confine.write);
+        assert!(confine.private.contains(&host), "the person's own home, never the child's: {:?}", confine.private);
+        assert!(!confine.private.contains(&home) && !confine.write.contains(&host), "{confine:?}");
+        let seatbelt = seatbelt_profile(confine);
+        let (writes, reads) = seatbelt.split_once("(deny file-read*").unwrap();
+        assert!(writes.contains(&format!("(subpath \"{}\")", profile.display())), "{seatbelt}");
+        assert!(reads.split_once("(allow file-read* ").unwrap().1.contains(&format!("(subpath \"{}\")", profile.display())), "{seatbelt}");
+        drop(prepared);
+
+        // And run.
+        let out = ran(&runner, run).await;
+        eprintln!("a_proxied_isolate_home_run: ran confined, exit {:?}", out.exit_code);
+        let escaped = std::fs::remove_file(&canary).is_ok();
+        assert_eq!(out.exit_code, Some(0), "{out:?}");
+        let said: BTreeMap<&str, &str> = out.stdout.lines().filter_map(|line| line.split_once('=')).collect();
+        assert_eq!(said["home"], home.to_str().unwrap(), "{out:?}");
+        assert_eq!((said["cache"], said["person"]), ("written", "refused"), "{out:?}");
+        assert!(!escaped, "nothing was written in the person's home");
+        assert_eq!(std::fs::read_to_string(home.join(".cache/cntb/token")).unwrap(), "token", "the cache is on disk, in the profile's home");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -16052,6 +16301,7 @@ mod windows_tests {
             _secret_files: None,
             _scratch: None,
             terminal: false,
+            enter_on: None,
         };
         let fed = prepared(&["/d", "/c", "echo w0-bounded& more"]);
         let ended = bounded_fed(&fed, Duration::from_secs(60), 4096, false, Some(b"fed-in\r\n"), Raw::Text).await.expect("runs confined");
@@ -16110,6 +16360,7 @@ mod windows_tests {
             _secret_files: None,
             _scratch: None,
             terminal: false,
+            enter_on: None,
         };
         let ended = bounded(&prepared, Duration::from_secs(60), 64 * 1024, false).await.expect("runs confined");
         println!("live: bounded exit {:?}; {} bytes out; err {:?}", ended.exit_code, ended.stdout.len(), ended.stderr);

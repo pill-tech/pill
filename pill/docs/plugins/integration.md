@@ -652,7 +652,9 @@ Each variable is set by the first of these that names it:
 3. **`env_overrides`**: the tool's own telemetry and update-check opt-outs.
 4. **A short safe list inherited from the node**: `PATH`, `HOME`, `USER`,
    `LANG`, `TZ`, `TMPDIR` and the TLS certificate variables. Nothing else
-   from the node's environment reaches the program.
+   from the node's environment reaches the program. (`HOME` is the
+   profile's own folder on Linux, and on macOS too with
+   `profiles.isolate_home`.)
 
 So an override can never move a profile's folders, replace a secret or turn
 telemetry back on.
@@ -768,6 +770,33 @@ keeps Microsoft 365's list of tools within what the hub keeps of one.
 
 A flag that ends in `=` takes its value in the same word
 (`--config-dir=<folder>`). `default_profile` names the first profile set up.
+
+`isolate_home` (`true` or `false`, left out `false`) gives each profile a
+`HOME` of its own on macOS too: its own `0700` `home` folder, as every
+profile has on Linux. Left out, macOS keeps the person's `HOME`, where it
+finds `~/Library` and the login Keychain. Ask for it for a tool that keeps
+state under `~` whatever its XDG folders say (Contabo's `cntb` caches its
+token in `~/.cache/cntb`), which on a Mac would be shared by every profile
+and the person's own use of it, and which the sandbox a call from elsewhere
+runs in would not let it write:
+
+```jsonc
+"profiles": { "multi_profile": true, "isolation": "xdg_env", "isolate_home": true }
+```
+
+It is for a `cli` alone: a manifest with `stdio_mcp` or `remote_mcp` is
+refused. So is one that also has any of these:
+
+- `profiles.isolation` `keychain_namespace`
+- `profiles.config_dir_scope` `per_machine`
+- `runtime.execution_locality` `macos_node_only`
+- `permissions.os_permissions` that names any
+- `os_permissions` of a way in (`auth.os_permissions`,
+  `auth.providers[].os_permissions`)
+
+Nothing else is checked: leave it out for any other tool that needs the
+login Keychain or `~/Library`. It needs a node that says
+`integration_isolate_home`; an older one is never sent the run.
 
 `config_dir_scope` says whose that config folder is: each profile's own
 (`per_profile`, left out), or one per machine that every profile there
@@ -935,11 +964,14 @@ runs `cntb --config <file> get instances -o json`, the file reading:
 - `flag` is `--name`, `--name=` (the path joined in one word) or `-c`. It
   must be in `runtime.blocked_flags` for every subcommand and level (no
   `subcommand`, no `tier`), and is never `config_dir_flag`, `profile_flag`,
-  an `arg_bindings` flag, a word of `runtime.args` or a word of any way's
-  `login_args`, `test_args`, `test_cleanup_args`, `logout_args` or
-  `extension_pair` steps (the tool keeps the last value it is given). The
-  node refuses a caller's own pass of it too, however it is spelt, and a
-  run whose own words pass it.
+  an `arg_bindings` flag, a word of `runtime.args` or of a level's
+  `runtime.tier_runtime` `args`, or a word of any way's
+  `login_args`, `test_args`, `test_cleanup_args`, `logout_args`,
+  `vault.unlock_args` or `extension_pair` steps (the tool keeps the last
+  value it is given), by another spelling neither under
+  `runtime.normalize_blocked_flags`. The node refuses a caller's own pass
+  of it too, however it is spelt, and a run whose own words pass it, an
+  owner's step's included.
 - The file is `config.<format>` in a `0700` folder made for that run
   alone (never the profile's), `0600`, made new and never through a link,
   and overwritten with zeros and removed when the run ends. It is written
@@ -949,8 +981,9 @@ runs `cntb --config <file> get instances -o json`, the file reading:
 - A secret's value never leaves its machine: the hub sends its variable's
   name alone, the node withholds it from the program's environment, and
   every run's output is scrubbed of it, as kept and as the file writes it.
-- Never for `remote_mcp`. It needs a node that says
-  `integration_secret_config_file`; an older one is never sent the run.
+- Only for a `cli`, never `stdio_mcp` or `remote_mcp`. It needs a node
+  that says `integration_secret_config_file`; an older one is never sent
+  the run.
 
 ### `agent_hints`
 
@@ -1533,7 +1566,7 @@ sheet.
 | `flow` | What the member sees | Needs |
 |---|---|---|
 | `oauth_pkce` | Sign in with the service in the browser; pill keeps the tokens. | `oauth` with `authorize_url` (or `discovery_url`), `token_url` and `client_id` or `broker_url` (and `scopes`), or the tool's own sign-in finished with a pasted code: `login_args` with `login_stdin_code` or `login_complete_args` |
-| `device_code` | A code to enter on the service's page. | `oauth` with `device_url` and `token_url`, or `login_args` (the tool's own `auth login`) |
+| `device_code` | A code to enter on the service's page, or a page alone to approve on. | `login_args` (the tool's own `auth login`), or `oauth` with `device_url` and `token_url` ([Device sign-ins](#device-sign-ins)) |
 | `qr_code` | A live QR code from the tool, scanned on the phone (WhatsApp). | `login_args`, or, for the built-in Telegram alone, `telegram_auth` |
 | `api_key_guided` | A button that opens the exact page to make a key, pill's native secret prompt, then a test call. | `secrets` (one at least) and `test_args`, or, for a `stdio_mcp` server, `test_mcp_tool`; a `remote_mcp` server needs `test_mcp_tool` and takes `auth.remote_mcp_api_key` (optional, [hosted MCP servers](#hosted-mcp-servers)) |
 | `local_permission` | Which OS permission is needed, whether it is granted, and how to grant it. | `os_permissions`: `full_disk_access`, `automation`, `accessibility`, `contacts`, `calendars`, `reminders` |
@@ -1725,8 +1758,9 @@ screen, and runs at a terminal: its standard input and output are a
 pseudo-terminal on the profile's machine, its standard error a pipe (so
 uber-cli's `uber login`, which opens its window only when `stdin` and
 `stdout` are terminals, opens it there rather than asking for `--phone`).
-Nothing is typed into that terminal, output processing is off, and it is
-never the node's own. The setup sheet runs it as a live sign-in
+Nothing is typed into that terminal (but for a `device_code` way's one key,
+[`login_terminal_enter_on`](#device-sign-ins)), output processing is off, and
+it is never the node's own. The setup sheet runs it as a live sign-in
 (`integration.owner_step_start`, ended when the sheet closes). The
 session's 15 minutes is Pill's ceiling, not the CLI's wait: `uber login`
 gives up after its own `--wait`, 5 minutes (`300` s) unless the way's
@@ -1762,6 +1796,55 @@ argument before it is `--`. A way like this needs no `oauth`: the tool
 brings its own client. Only a machine whose Pill says
 `integration_owner_step_input` is sent one; an older one is told to update
 first.
+
+#### Device sign-ins
+
+A `device_code` way signs in with the tool's own command or, where the
+tool's own would not keep each profile's sign-in apart, with none.
+
+**The tool's own (`login_args`).** What it prints is read as it comes: the
+code, the page to enter it on and how long it works, from its JSON or its
+words. An address in words is taken for the page only if nothing says it is
+something else (terms, a privacy policy, documentation, a changelog,
+releases), and one the tool says it opens, or whose path is a sign-in's,
+replaces one that is not. Five keys, each optional and only beside
+`login_args`:
+
+| key | |
+|---|---|
+| `login_url_only` | `true`: the tool prints a page to approve on and no code (`flyctl auth login`), so setup shows the page alone. |
+| `login_complete_args` | With `login_url_only`, never with `login_terminal`: the page may show a code instead, to a member approving anywhere but on the profile's machine (`["auth", "login", "--code", "{code}"]`). `login_args` keep running and finish by themselves once approved on that machine; setup also shows a field for the code, and a code given there finishes the sign-in in this second step. One the tool turns down can be pasted again. `{code}` is as above, and needs `integration_owner_step_input`. |
+| `login_same_network` | `true`: the service takes the approval only from the network the profile's machine is on (`heroku login` compares addresses), so setup says so unless the member is at that machine. |
+| `login_terminal` | `true`: the tool refuses to sign in without a terminal (`netlify login`), so it gets one, as a `browser_session` way's does. Needs `integration_owner_step_terminal`. |
+| `login_terminal_enter_on` | With `login_terminal`: what the tool prints before it waits for a key (`"Press any key"`, `heroku login`), 1 to 64 printable ASCII characters. Once either of its outputs holds these words the machine types one line end into the terminal, once; nothing else is ever typed. Needs `integration_owner_step_terminal_enter`. |
+
+**The machine's own (`oauth`).** With `device_url`, `token_url`, `client_id`
+and `token_env`, and no `login_args`, the profile's machine runs OAuth's
+device grant (RFC 8628) itself and no program: PlanetScale's `pscale auth
+login` keeps one Keychain entry for every profile, and reads
+`PLANETSCALE_API_TOKEN` instead where it is set.
+
+```json
+"oauth": {
+  "device_url": "https://auth.example.com/oauth/authorize_device",
+  "token_url": "https://auth.example.com/oauth/token",
+  "revoke_url": "https://auth.example.com/oauth/revoke",
+  "client_id": "a-public-client-id",
+  "scopes": ["read_user"],
+  "token_env": "EXAMPLE_API_TOKEN"
+}
+```
+
+The access token is kept with the profile's secrets on that machine, under
+`token_env`, and never reaches the hub or a screen; every run, and
+`test_args`, need it. A sign-out posts it to `revoke_url`, if there is one,
+and forgets it. It must be a bearer token, and is not renewed: once the
+service ends it, the check fails and the owner signs in again. It is for a
+`cli` alone, needs `test_args`, and takes no `secrets`, `logout_args` or
+`aws_sso`; its addresses, client id and scopes (one list) are written out,
+each address `https` on a host `permissions.network` names. Such a profile
+keeps this way in: another is added to sign in another way. It needs a node
+that says `integration_oauth_device`.
 
 **A stdio MCP server's own check.** Many `stdio_mcp` servers ignore their
 arguments, read their key only when a tool is called, and exit `0` once
@@ -2681,8 +2764,8 @@ notes that only what the script prints goes on.
   node it runs in an empty folder of its own, and the OS holds it there:
   `sandbox-exec` on macOS (writes only to its own run and profile folders;
   no reads of pill's data or the person's private folders such as `~/.ssh`,
-  `~/.aws`, `~/Documents` or `~/Library/Keychains`; `HOME` is never moved
-  there), Landlock on Linux (reads only the system's folders, the
+  `~/.aws`, `~/Documents` or `~/Library/Keychains`; `HOME` is moved there
+  only by `profiles.isolate_home`), Landlock on Linux (reads only the system's folders, the
   program's own and its run's; writes only its run and profile folders).
   A node that cannot apply it (no `sandbox-exec`, a kernel without
   Landlock) refuses the call rather than run it unconfined.
@@ -3206,7 +3289,9 @@ custom plugin**: the full path of its `pill-plugin.json` (or one under
   `auth.oauth.token_env`, by name alone; their values stay in the
   keystore), what each browser sign-in sets (**Sign-in addresses**: the
   page `auth.oauth` opens and where it gets tokens from, with what the
-  manifest gives any setup field an address names; **Sign-in
+  manifest gives any setup field an address names, or for a device
+  sign-in its machine runs where it gets a code and tokens from and where
+  it signs out; **Sign-in
   parameters**: the `extra_params` of `auth.oauth` or
   `auth.remote_mcp_oauth`; its scopes at each level offered, or that none
   are specified there, so the server grants its default or, for a hosted

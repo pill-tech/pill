@@ -15,9 +15,9 @@
 //     [--seatbelt-smoke pass|fail] [--tier1 EXIT] [--tier2 EXIT] [--expect all|ID,ID] [--known-waivers FILE] \
 //     [--track redpill|stable] [--error 'why']
 //   node pill/e2e/lib/integration-matrix/gate-verdict.mjs --check-waivers FILE
-//   node pill/e2e/lib/integration-matrix/gate-verdict.mjs --check-only ID,ID
-//   node pill/e2e/lib/integration-matrix/gate-verdict.mjs --ui-plan all|ID,ID
-//   node pill/e2e/lib/integration-matrix/gate-verdict.mjs --installers all|ID,ID
+//   node pill/e2e/lib/integration-matrix/gate-verdict.mjs --check-only ID,ID [--track redpill|stable]
+//   node pill/e2e/lib/integration-matrix/gate-verdict.mjs --ui-plan all|ID,ID [--track redpill|stable]
+//   node pill/e2e/lib/integration-matrix/gate-verdict.mjs --installers all|ID,ID [--track redpill|stable]
 //   node pill/e2e/lib/integration-matrix/gate-verdict.mjs --stage-bins DIR --into DIR --need NAME,NAME \
 //     [--bin-manifest FILE --expected-commit SHA]
 //   node pill/e2e/lib/integration-matrix/gate-verdict.mjs --check-dist DIR [--bin-manifest FILE --expected-commit SHA]
@@ -30,6 +30,7 @@
 // `--expect` names what the tiers were to try, worked out here from the manifests and never from a report: each
 // built-in exactly once in Tier 1, and exactly once in every cell and phase of Tier 2. One missing, there twice or not
 // asked for is a harness crash, whatever the tier's exit code says.
+// `--track` is the release track the hubs were on: what it holds back is not expected (redpill unless told).
 //
 // `--seatbelt-smoke` is the Mac's own check (scripts/seatbelt-smoke.sh), `checks.seatbelt_smoke` in gate.json: not a
 // breach, so no waiver reaches it.
@@ -59,7 +60,7 @@ import { accessSync, chmodSync, closeSync, constants, copyFileSync, existsSync, 
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CELLS, coverageOf, gateBlocking, manifests, uiPlan } from "../../integration-connect-ui-matrix.mjs";
-import { loadCatalog, runsOn } from "./catalog.mjs";
+import { heldBack, loadCatalog, runsOn, trackOf } from "./catalog.mjs";
 import { visibleBuiltIns } from "./gate-paths.mjs";
 
 const PLUGINS = fileURLToPath(new URL("../../../plugins/integrations", import.meta.url));
@@ -498,16 +499,18 @@ export function main(argv = process.argv.slice(2)) {
     console.log(`waivers: ${n}`);
     return 0;
   }
+  // Those a hub on that release track offers: one it holds back is neither expected nor to be named.
+  const visible = () => visibleBuiltIns(undefined, heldBack(trackOf(o.track ?? undefined).features));
   if (o.checkOnly != null) {
-    console.log(expectedBuiltIns(o.checkOnly).join(","));
+    console.log(expectedBuiltIns(o.checkOnly, visible()).join(","));
     return 0;
   }
   if (o.installers != null) {
-    console.log(installersOf(expectedBuiltIns(o.installers)).join(" "));
+    console.log(installersOf(expectedBuiltIns(o.installers, visible()), loadCatalog(PLUGINS, trackOf(o.track ?? undefined).features)).join(" "));
     return 0;
   }
   if (o.uiPlan != null) {
-    const { workers, shards } = uiPlan({ manifests: expectedBuiltIns(o.uiPlan).length });
+    const { workers, shards } = uiPlan({ manifests: expectedBuiltIns(o.uiPlan, visible()).length });
     console.log(`${workers} ${shards}`);
     return 0;
   }
@@ -544,7 +547,7 @@ export function main(argv = process.argv.slice(2)) {
         return 0;
       }
       const g = readJson(o.checkReceipt);
-      const why = receiptProblems(g, { ...release, names: o.need, ids: expectedBuiltIns(o.expect ?? "all"), track: o.track, waivers: readWaivers(KNOWN_WAIVERS) });
+      const why = receiptProblems(g, { ...release, names: o.need, ids: expectedBuiltIns(o.expect ?? "all", visible()), track: o.track, waivers: readWaivers(KNOWN_WAIVERS) });
       if (why.length) throw new Error(`${o.checkReceipt} does not clear this release: ${why.join("; ")}`);
       console.log(`connect gate: passed on this release's own programs (commit ${g.bins.commit}, dist_verified ${g.dist_verified}, ${g.tried.length} built-in(s) tried)`);
       return 0;
@@ -560,8 +563,8 @@ export function main(argv = process.argv.slice(2)) {
   const reports = { tier1: o.tier1 != null ? readJson(join(out, "tier1.json")) : null, tier2: o.tier2 != null ? readJson(join(out, "tier2.json")) : null };
   let expected = null;
   if (o.expect != null) {
-    const ids = new Set(expectedBuiltIns(o.expect));
-    expected = manifests().filter((m) => ids.has(m.id));
+    const ids = new Set(expectedBuiltIns(o.expect, visible()));
+    expected = manifests(trackOf(o.track ?? undefined).features).filter((m) => ids.has(m.id));
   }
   const g = gateReport({ expected, bins: readJson(join(out, "bins.json")), dist: readJson(join(out, "dist.json")), decision: o.decision, out, track: o.track, seatbeltSmoke: o.seatbeltSmoke, tier1: o.tier1, tier2: o.tier2, reports, waivers, waiversFile: o.waivers ? resolve(o.waivers) : null, error: o.error });
   writeFileSync(join(out, "gate.json"), JSON.stringify(g, null, 2) + "\n");

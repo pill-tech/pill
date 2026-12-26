@@ -207,6 +207,15 @@ pub const BULK_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 /// it ([`crate::integrations_exec::INTEGRATION_SECRET_CONFIG_FILE_FEATURE`]).
 /// A node without it is never sent one: an older node would drop the file
 /// and the tool would read its owner's own config instead.
+/// `integration_isolate_home`: the node points `HOME` at the profile's own
+/// folder on macOS too where a run asks for it
+/// ([`crate::integrations_exec::INTEGRATION_ISOLATE_HOME_FEATURE`]). A node
+/// without it is never sent one: an older node would drop the ask and, on
+/// macOS, run the tool in its owner's own home.
+/// `integration_oauth_device`: the node signs a profile in, and out, with
+/// OAuth's device grant itself and keeps the token there
+/// ([`crate::integrations_exec::INTEGRATION_OAUTH_DEVICE_FEATURE`]). A node
+/// without it is never sent either step.
 /// `integration_exec_stdin`: the node pipes a run's own standard input
 /// ([`crate::integrations_exec::IntegrationOp::Exec`]'s `stdin`) to the
 /// program, then closes it
@@ -330,6 +339,8 @@ pub const WIRE_FEATURES: &[&str] = &[
     crate::storage::NODE_STORAGE_GC_FEATURE,
     crate::integrations_exec::INTEGRATION_LOCAL_PERMISSION_NATIVE_FEATURE,
     OAUTH_CALLBACK_DELIVER_FEATURE,
+    crate::integrations_exec::INTEGRATION_ISOLATE_HOME_FEATURE,
+    crate::integrations_exec::INTEGRATION_OAUTH_DEVICE_FEATURE,
 ];
 
 /// `tool_result_images`: the node reads [`ToolResult::images`] and gives
@@ -638,7 +649,8 @@ pub const OAUTH_CALLBACK_DELIVER_FEATURE: &str = "oauth_callback_deliver";
 /// Windows that tier alone until its administrator setup is made, then
 /// [`crate::integrations_exec::INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE`]
 /// with the rest), and
-/// [`crate::integrations_exec::INTEGRATION_OWNER_STEP_TERMINAL_FEATURE`]
+/// [`crate::integrations_exec::INTEGRATION_OWNER_STEP_TERMINAL_FEATURE`] and
+/// [`crate::integrations_exec::INTEGRATION_OWNER_STEP_TERMINAL_ENTER_FEATURE`]
 /// where it can open a terminal for an owner's sign-in, and
 /// [`crate::integrations_exec::INTEGRATION_TELEGRAM_DEFAULT_APP_FEATURE`]
 /// where it holds Pill's own Telegram app, and
@@ -655,6 +667,7 @@ pub const HOST_FEATURES: &[&str] = &[
     OAUTH_CAPTURE_FEATURE,
     crate::integrations_exec::INTEGRATION_OWNER_STEP_TERMINAL_FEATURE,
     crate::integrations_exec::INTEGRATION_TELEGRAM_DEFAULT_APP_FEATURE,
+    crate::integrations_exec::INTEGRATION_OWNER_STEP_TERMINAL_ENTER_FEATURE,
     crate::integrations_exec::INTEGRATION_SANDBOX_FEATURE,
     crate::integrations_exec::INTEGRATION_EGRESS_CONFINEMENT_FEATURE,
     crate::integrations_exec::INTEGRATION_EXEC_HELPERS_FEATURE,
@@ -9271,6 +9284,18 @@ mod tests {
         use crate::integrations_exec::{INTEGRATION_TELEGRAM_AUTH_FEATURE, INTEGRATION_TELEGRAM_DEFAULT_APP_FEATURE};
         assert!(WIRE_FEATURES.contains(&INTEGRATION_TELEGRAM_AUTH_FEATURE) && known_features().contains(&INTEGRATION_TELEGRAM_AUTH_FEATURE));
         assert!(!WIRE_FEATURES.contains(&INTEGRATION_TELEGRAM_DEFAULT_APP_FEATURE) && HOST_FEATURES.contains(&INTEGRATION_TELEGRAM_DEFAULT_APP_FEATURE));
+    }
+
+    /// `itm_01MAH8HM8XH85AXPADP0ZCZAZW`: every node says it runs OAuth's
+    /// device grant itself; answering a prompt at a terminal is said only
+    /// where one can be opened, and a hub keeps both from a hello.
+    #[test]
+    fn a_node_says_it_runs_an_oauth_device_sign_in_and_answers_a_terminal() {
+        use crate::integrations_exec::{INTEGRATION_OAUTH_DEVICE_FEATURE, INTEGRATION_OWNER_STEP_TERMINAL_ENTER_FEATURE};
+        assert_eq!((INTEGRATION_OAUTH_DEVICE_FEATURE, INTEGRATION_OWNER_STEP_TERMINAL_ENTER_FEATURE), ("integration_oauth_device", "integration_owner_step_terminal_enter"));
+        assert!(WIRE_FEATURES.contains(&INTEGRATION_OAUTH_DEVICE_FEATURE) && !HOST_FEATURES.contains(&INTEGRATION_OAUTH_DEVICE_FEATURE));
+        assert!(HOST_FEATURES.contains(&INTEGRATION_OWNER_STEP_TERMINAL_ENTER_FEATURE) && !WIRE_FEATURES.contains(&INTEGRATION_OWNER_STEP_TERMINAL_ENTER_FEATURE));
+        assert!([INTEGRATION_OAUTH_DEVICE_FEATURE, INTEGRATION_OWNER_STEP_TERMINAL_ENTER_FEATURE].iter().all(|feature| known_features().contains(feature)));
     }
 
     /// Slice 1B: a node that says `thread_entry` takes an entry the hub

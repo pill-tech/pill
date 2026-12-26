@@ -1669,10 +1669,14 @@ test("a page that ends on its own machine is opened again only there; one approv
 // switch's confirm is open (`asking`), and where `handOn` puts the focus on a stand-in page. The switch is the sheet's
 // own Toggle, pressed by its own `onChange`; the machines are a signal flipped mid-sheet, as `useMachines()` does.
 
-const FRAME_HOOK = "  globalThis.__wbsFrame?.({ said, asking, nowhere, fieldsHeld, stage, to, kind, why, run, setValues, callOff, takeBack });\n";
+const FRAME_HOOK = "  globalThis.__wbsFrame?.({ said, asking, nowhere, fieldsHeld, stage, to, kind, why, run, setValues, callOff, takeBack, choose });\n";
 /** The hub a sheet that signs in talks to: each call by name, answered by the test that sets it. */
 let hubNow = {};
 const hubCall = (name) => async (...args) => hubNow[name](...args);
+/** api.ts's own word for a program that said no more than its exit code. */
+const BARE = /const BARE_EXIT = (\/.+\/[a-z]*);/.exec(source(`${DIR}/api.ts`))?.[1];
+assert.ok(BARE, "api.ts says what a bare exit code reads as");
+const BARE_EXIT_OF = (reason) => !reason.trim() || (0, eval)(BARE).test(reason.trim());
 const FR = await loadTsx(
   `${DIR}/SetupSheet`,
   {
@@ -1689,7 +1693,9 @@ const FR = await loadTsx(
     "./localImport": await load(`${DIR}/localImport`),
     "./stripeLink": await load(`${DIR}/stripeLink`),
     "./api": {
-      ...Object.fromEntries(["install", "connect", "profileAdd", "profileUpdate", "profileSecretSet", "profileSecretClear", "removeProfile", "profileTest", "updateConnection", "disconnect"].map((name) => [name, hubCall(name)])),
+      ...Object.fromEntries(["install", "connect", "profileAdd", "profileUpdate", "profileSecretSet", "profileSecretClear", "removeProfile", "profileTest", "updateConnection", "disconnect", "ownerStepComplete"].map((name) => [name, hubCall(name)])),
+      runOwnerStepStream: (...args) => hubNow.runOwnerStepStream(...args),
+      bareExit: BARE_EXIT_OF,
       // api.ts's own, as written there.
       connectionOf: (rows, integration) => rows.find((c) => c.integration_id === integration),
       profilesOf: (rows, integration) => rows.filter((p) => p.integration_id === integration),
@@ -2218,7 +2224,7 @@ test("a hub's own answer keeps the values that name an account, so a connected a
     assert.deepEqual(rest, said.profiles, `${id}: the rest is the hub's word`);
   }
   // As the app reads it, whole: the catalog its screens are drawn from.
-  const W_ = HUB.catalogOf(BUNDLED_MANIFESTS, hubManifests("emails"), true, true).find((e) => e.id === "emails");
+  const W_ = HUB.catalogOf(BUNDLED_MANIFESTS, hubManifests("emails"), true, true, true).find((e) => e.id === "emails");
   assert.deepEqual(W_.raw.profiles.account_fields.icloud, ["email"]);
   // A hub that says nothing of profiles leaves the roster's; one with no list of its own gains none.
   const { profiles: _, ...silent } = hubManifests("emails")[0];
@@ -2462,6 +2468,8 @@ async function onSwitch(manifest, fn) {
     switchHub = null;
   }
 }
+/** `manifest` with nothing in it that tells a way keeping its own session: neither its mark, nor a sign-in of its own beside a key's. */
+const silentOf = (manifest) => ({ ...manifest, auth: { ...manifest.auth, providers: manifest.auth.providers.map(({ aws_sso: _a, azure_device_code: _z, ...w }) => (w.flow === "device_code" ? { ...w, flow: "browser_session" } : w)) } });
 /** What was sent since the last look. */
 const since = (hub) => hub.sent.splice(0);
 
@@ -2494,15 +2502,15 @@ for (const [id, { manifest, key, session }] of Object.entries(APART)) {
         // What was typed for the other way stays where this one asks for it too (a directory's ID).
         const names = new Set(manifest.auth.providers.find((w) => w.id === to.id).fields.map((f) => f.name));
         const asked = Object.fromEntries(Object.entries({ ...from.typed, ...to.typed }).filter(([name]) => names.has(name)));
-        assert.deepEqual([now.provider, now.name, now.fields, now.secrets], [to.id, to.name, asked, to.secrets ?? {}], "only what the new way asks for");
+        assert.deepEqual([now.provider, now.name, now.fields, now.secrets], [to.id, "Personal", asked, to.secrets ?? {}], "only what the new way asks for, under a name of the member's kind: never the way's");
         assert.equal(r.sheet.ours.profile, now.id);
       });
     });
   }
 
   test(`${id}: a rule only the hub knows still ends in a new profile (its refusal read)`, async () => {
-    // The catalog says nothing of the way that keeps its session, so the sheet asks for the move and is refused.
-    const silent = { ...manifest, auth: { ...manifest.auth, providers: manifest.auth.providers.map(({ aws_sso: _a, azure_device_code: _z, ...w }) => w) } };
+    // The catalog says nothing the sheet knows the rule by, so it asks for the move and is refused.
+    const silent = silentOf(manifest);
     await onSwitch(silent, async (r, hub) => {
       hub.bad.add(key.id);
       await r.start(key);
@@ -2545,13 +2553,13 @@ for (const [id, { manifest, key, session }] of Object.entries(APART)) {
       await r.start(session);
       assert.deepEqual(since(hub), ["install", "add", "login", "test"]);
       assert.equal(r.sheet.stage(), "done", r.sheet.why());
-      assert.equal(hub.profiles[0].name, session.name, "the removed draft's name is free, though its row is still listed");
+      assert.equal(hub.profiles[0].name, "Personal", "the removed draft's name is free, though its row is still listed");
     });
   });
 
   for (const at of ["forget", "update"]) {
     test(`${id}: stopped or closed while a move the hub refuses is at its ${at}: nothing is left, however it ends`, async () => {
-      const silent = { ...manifest, auth: { ...manifest.auth, providers: manifest.auth.providers.map(({ aws_sso: _a, azure_device_code: _z, ...w }) => w) } };
+      const silent = silentOf(manifest);
       for (const how of ["stopped", "closed"])
         await onSwitch(silent, async (r, hub) => {
           hub.bad.add(key.id);
@@ -2634,7 +2642,7 @@ test("back to the first way again: its name and slug are free, though the rows s
     hub.bad.clear();
     await r.start(key);
     assert.equal(r.sheet.stage(), "done", r.sheet.why());
-    assert.deepEqual(hub.profiles.map((p) => [p.name, p.slug]), [["Access key", "access-key"]], "never \"Access key 2\"");
+    assert.deepEqual(hub.profiles.map((p) => [p.name, p.slug]), [["Personal", "personal"]], "never \"Work\"");
   });
 });
 
@@ -2880,4 +2888,156 @@ test("a hub from before the words keeps the roster's, way by way; one that says 
   assert.deepEqual(merged(before("emails", (a) => ({ ...a, providers: a.providers.map((w) => (w.id === "google_oauth" ? { ...w, permissions: own } : w)) }))).providers.find((w) => w.id === "google_oauth").permissions, own);
   // Another sign-in than the roster's: none of the roster's words are laid under it.
   assert.equal(merged({ ...before("github"), auth: { flow: "api_key_guided" } }).permissions, undefined);
+});
+
+// ------------------------------------------------------------------ the hosting CLIs' browser sign-ins (Fly.io)
+
+/**
+ * A browser sign-in run on the sheet's own Frame against a hub that keeps its rows: what was called, in order, and the
+ * live session, ended by the test (`end`). `took` is what the machine's second step answers to each code.
+ */
+async function browserSignIn({ entry = "flyctl", provider = "browser", took = () => ({ ok: true, output: {} }), test: tests = () => ({ ok: true, output: {} }) }, fn) {
+  const log = [];
+  const kept = new Map();
+  let n = 0;
+  const says = (name, answer) => async (...args) => (log.push(name), answer(...args));
+  const ok = { ok: true, output: {} };
+  const s = { log, kept, ended: null, code: null, codes: [], cancels: 0 };
+  hubNow = {
+    install: says("install", () => ok),
+    connect: says("connect", () => ({ ok: true, output: { id: "icn_1" } })),
+    updateConnection: says("updateConnection", () => ok),
+    disconnect: says("disconnect", () => ok),
+    profileAdd: says("profileAdd", (a) => (kept.set(`ipf_${++n}`, { provider: a.provider, name: a.name }), { ok: true, output: { id: `ipf_${n}` } })),
+    profileUpdate: says("profileUpdate", (a) => (a.provider && a.provider !== kept.get(a.profile)?.provider ? { ok: false, reason: "this profile signs in another way: add a new profile" } : ok)),
+    profileSecretSet: says("profileSecretSet", () => ok),
+    profileSecretClear: says("profileSecretClear", () => ok),
+    removeProfile: says("removeProfile", (_, p) => (kept.delete(p.id), { ok: true, left: false, away: false })),
+    profileTest: says("profileTest", (...args) => tests(...args)),
+    ownerStepComplete: says("ownerStepComplete", (a) => (s.codes.push(a), took(a))),
+    runOwnerStepStream: (a) => {
+      log.push("start");
+      s.started = a;
+      let done;
+      const ends = new Promise((r) => (done = r));
+      s.end = (state, more = {}) => done({ state, found: { url: "https://fly.io/app/auth/cli/6f74" }, reason: "", ...more });
+      const cancel = () => (s.cancels++, log.push("cancel"), s.end("cancelled"));
+      return { done: ends, cancel, input: async () => ({ ok: false, reason: "" }), answer: async () => ({ ok: false, reason: "" }) };
+    },
+  };
+  try {
+    await onFrame(
+      async (r) => {
+        /** The browser way's run, as DeviceKind starts it. */
+        s.run = () => {
+          s.code = null;
+          return r.sheet.run({ step: "login", stream: true, found: () => {}, code: (send) => (s.code = send), fail: () => "The sign-in was not approved." });
+        };
+        s.until = async (is) => {
+          for (let i = 0; i < 50 && !is(); i++) await r.settle();
+          assert.ok(is(), log.join(" "));
+        };
+        await fn(s, r);
+      },
+      { entry, request: { remote: false, provider } },
+    );
+  } finally {
+    hubNow = {};
+  }
+}
+
+test("Fly.io approved on its machine finishes by itself: no code is asked for, and the profile is checked", async () => {
+  await browserSignIn({}, async (s, r) => {
+    const run = s.run();
+    await s.until(() => s.code);
+    s.end("done", { exitCode: 0 });
+    await run;
+    assert.deepEqual(s.log.filter((n) => ["start", "cancel", "ownerStepComplete", "profileTest", "removeProfile"].includes(n)), ["start", "profileTest"]);
+    assert.notEqual(r.sheet.stage(), "failed", r.sheet.why());
+    assert.deepEqual([...s.kept.values()], [{ provider: "browser", name: "Personal" }], "named as a person would, never after the way in");
+  });
+});
+
+test("Fly.io's code pasted while its program waits: that program ends first, then the second step takes the code, then the check", async () => {
+  await browserSignIn({}, async (s, r) => {
+    const run = s.run();
+    await s.until(() => s.code);
+    assert.equal(await s.code("fly-code-1"), "");
+    await run;
+    assert.deepEqual(s.log.filter((n) => ["start", "cancel", "ownerStepComplete", "profileTest", "removeProfile"].includes(n)), ["start", "cancel", "ownerStepComplete", "profileTest"]);
+    const { code, integration, profile, provider, node } = s.codes[0];
+    assert.deepEqual([code, integration, profile, provider, node], ["fly-code-1", "flyctl", "ipf_1", "browser", MAC.id], "for the same profile, way and machine");
+    assert.notEqual(r.sheet.stage(), "failed", r.sheet.why());
+  });
+});
+
+test("a Fly.io code turned down is said at the field, its rows kept, and the next one pasted finishes it", async () => {
+  const says = { lost: "The network connection was lost while signing in", early: "Error: this login hasn't been approved yet", wrong: "flyctl ended with exit code 1" };
+  await browserSignIn({ took: (a) => (a.code === "good" ? { ok: true, output: {} } : { ok: false, reason: says[a.code] }) }, async (s, r) => {
+    const run = s.run();
+    await s.until(() => s.code);
+    assert.match(await s.code("lost"), /network connection was lost/, "a reason that says more is said, never blamed on the code");
+    for (const own of ["early", "wrong"]) assert.equal(await s.code(own), "That code did not work. Check it, then paste it again.", "in plain words, never the program's own error");
+    assert.deepEqual([r.sheet.stage(), [...s.kept.keys()], s.cancels], ["working", ["ipf_1"], 3], "still waiting, nothing taken back");
+    assert.equal(await s.code("good"), "");
+    await run;
+    assert.ok(s.log.includes("profileTest"));
+    assert.notEqual(r.sheet.stage(), "failed", r.sheet.why());
+    assert.equal(s.log.includes("removeProfile"), false);
+  });
+});
+
+test("Fly.io's page never approved, or stopped while a code is checked: nothing is left behind", async () => {
+  await browserSignIn({}, async (s, r) => {
+    const run = s.run();
+    await s.until(() => s.code);
+    s.end("failed", { exitCode: 1, reason: "flyctl ended with exit code 1" });
+    await run;
+    await s.until(() => !s.kept.size);
+    assert.deepEqual([r.sheet.stage(), r.sheet.why()], ["failed", "The sign-in was not approved."], "never an exit code");
+  });
+  let taken;
+  await browserSignIn({ took: () => new Promise((done) => (taken = done)) }, async (s, r) => {
+    void s.run();
+    await s.until(() => s.code);
+    const sent = s.code("late");
+    await s.until(() => taken);
+    r.sheet.to("idle");
+    taken({ ok: true, output: {} });
+    await sent;
+    await s.until(() => !s.kept.size);
+    assert.deepEqual([r.sheet.stage(), s.log.includes("profileTest")], ["idle", false]);
+  });
+  // A code turned down, then the wait run out or another way chosen: its program is long gone, and its rows go all the same.
+  for (const end of [(r) => r.sheet.to("expired"), (r) => r.sheet.choose("api_token")])
+    await browserSignIn({ took: () => ({ ok: false, reason: "" }) }, async (s, r) => {
+      const run = s.run();
+      await s.until(() => s.code);
+      assert.notEqual(await s.code("wrong"), "");
+      end(r);
+      await run;
+      await s.until(() => !s.kept.size);
+      assert.equal(s.log.includes("profileTest"), false);
+    });
+});
+
+test("a token that did not work, then the browser instead: a new profile takes the old one's place", async () => {
+  for (const [entry, token] of [["flyctl", "api_token"], ["railway", "api_token"], ["netlify", "api_token"], ["heroku", "api_token"], ["planetscale", "service_token"]]) {
+    let good = false;
+    await browserSignIn({ entry, provider: token, test: () => (good ? { ok: true, output: {} } : { ok: false, reason: "That token was not accepted." }) }, async (s, r) => {
+      await r.sheet.run({ secrets: () => ({ TOKEN: "made-up" }), clear: () => {}, fail: () => "It did not sign in." });
+      await r.settle();
+      assert.deepEqual([r.sheet.stage(), [...s.kept.keys()]], ["failed", ["ipf_1"]], entry);
+      r.sheet.choose("browser");
+      await r.settle();
+      good = true;
+      s.log.length = 0;
+      const run = s.run();
+      await s.until(() => s.end);
+      s.end("done", { exitCode: 0 });
+      await run;
+      assert.deepEqual(s.log.filter((n) => /^profile|^remove|^start/.test(n)), ["removeProfile", "profileAdd", "start", "profileTest"], `${entry}: ${r.sheet.why()}`);
+      assert.deepEqual([...s.kept], [["ipf_2", { provider: "browser", name: "Personal" }]], entry);
+    });
+  }
 });

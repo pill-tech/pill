@@ -24,6 +24,7 @@ import type { GoTo } from "../areaPage";
 import { placesUsing, usePlaces } from "./AccessSheet";
 import type { PlaceRef } from "./AccessSheet";
 import { browserOnline, disconnect, integrationRows, useCatalog, useListsPlugins, useMachines, usePlugins, useShipped } from "./api";
+import type { CatalogList } from "./api";
 import { CATEGORIES, FIRST_CATEGORY, HOSTED_SERVER, REMOVED, UNLISTED, YOUR_SERVER, cap, catalogId, categoryOf, count, entryOf, findableEntry, findablePlugin, findableRemoved, health, inCategory, liveRoutine, machineName, pagelessName, pluginHealth, profilesSay, removedHosts, removedLead, removedLeft, removedOf, resultsSay, retiredName, runsOn, said, search, triggerIn, triggersSay, unlistedOf, STATUS_WORD, statusHint, statusShort, withReason } from "./catalog";
 import { StopsRows, hostsOf, stopsWith, wakesOf, wokenNames } from "./Detail";
 import type { StopGroup } from "./Detail";
@@ -121,6 +122,9 @@ export function builtInStates(catalog: readonly Entry[], connections: readonly C
   });
 }
 
+/** The catalog once the hub's own answer is in it: before then what it lacks may only not have been said yet. */
+const saidBy = (catalog: CatalogList): Entry[] | undefined => (catalog.loaded() ? catalog() : undefined);
+
 /**
  * The states the Settings sidebar counts (2): every built-in connection's, one whose integration has left the catalog
  * or is held back from it among them, and every plugin's. The custom connections from before Wave B are counted by
@@ -129,7 +133,8 @@ export function builtInStates(catalog: readonly Entry[], connections: readonly C
 export function waveStates(): Health[] {
   const r = integrationRows();
   const m = useMachines()();
-  return [...builtInStates(useCatalog()(), r.connections(), r.profiles(), m).map((x) => x.state), ...usePlugins()().map((p) => pluginHealth(p, m)), ...unlistedOf(r.connections()).map(() => UNLISTED), ...removedOf(r.connections(), useShipped()()).map(() => REMOVED)];
+  const catalog = useCatalog();
+  return [...builtInStates(catalog(), r.connections(), r.profiles(), m).map((x) => x.state), ...usePlugins()().map((p) => pluginHealth(p, m)), ...unlistedOf(r.connections(), saidBy(catalog)).map(() => UNLISTED), ...removedOf(r.connections(), useShipped()()).map(() => REMOVED)];
 }
 
 /** The row of a connection whose integration has left the catalog. */
@@ -179,7 +184,7 @@ function useConnected() {
       return { key: `con:${str(c.id)}`, name: str(c.name), tier: "plugin", icon: { kind: "legacy" }, profiles: "", on: runsOnLabel(c, nodes()), triggers: "", state: { word: l.word, fault: !!l.bad, why: l.line, ...(l.notYet ? { notYet: true } : {}) }, path: [str(c.id)] };
     });
     const accounts = gitLeft(git.accounts(), r.profiles(), catalog()).map((g): ConnectedRow => ({ key: `git:${str(g.id)}`, name: gitLabel(g), icon: { kind: "git" }, profiles: "Git account", on: "", triggers: "", state: gitState(g), path: ["git", str(g.id)] }));
-    const unlisted = unlistedOf(r.connections()).map((x) => unlistedRow(x, r.profiles(), m, routines(), places()));
+    const unlisted = unlistedOf(r.connections(), saidBy(catalog)).map((x) => unlistedRow(x, r.profiles(), m, routines(), places()));
     const removed = removedOf(r.connections(), shipped()).map((k) => removedRow(k, r.profiles(), m));
     // Grouped by state, what needs the member first; in a group, the order they were read in.
     return [...built, ...own, ...legacy, ...accounts, ...unlisted, ...removed].map((x, i) => ({ x, i })).sort((a, b) => stateRank(a.x.state) - stateRank(b.x.state) || a.i - b.i).map(({ x }) => x);
@@ -588,7 +593,7 @@ export function removedStops(k: ConnectionRow, profiles: readonly ProfileRow[], 
  * its own page would (`hostsOf`); of a retired one only what its lone profile names is known.
  */
 export function leavingLead(k: ConnectionRow, profiles: readonly ProfileRow[], machines: readonly Machine[]): string {
-  const e = unlistedOf([k])[0]?.e;
+  const e = unlistedOf([k], [])[0]?.e;
   const on = e && e.tier !== "remote" ? hostsOf(e, k, profiles) : profiles.length === 1 ? removedHosts(k, profiles).on : [];
   return removedLead(profiles, on, machines);
 }

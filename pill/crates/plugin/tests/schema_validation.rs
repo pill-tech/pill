@@ -1601,7 +1601,7 @@ fn setup_flows_say_what_they_need() {
     cases.valid("a way in with a second step", template(), |m| m["auth"] = way(json!(["login", "{code}"])));
     cases.refused("a way in with its code twice", template(), |m| m["auth"] = way(json!(["login", "{code}", "{code}"])), "/auth/providers/0/login_complete_args", "maxContains");
     cases.refused("a pasted code with no sign-in to start", template(), |m| m["auth"] = json!({ "flow": "oauth_pkce", "login_stdin_code": true }), "/auth", "required");
-    cases.refused("a pasted code of a device code flow", template(), |m| m["auth"] = json!({ "flow": "device_code", "login_args": ["login"], "login_stdin_code": true }), "/auth/flow", "const");
+    cases.refused("a pasted code of a device code flow", template(), |m| m["auth"] = json!({ "flow": "device_code", "login_args": ["login"], "login_stdin_code": true }), "/auth", "anyOf");
     cases.refused("a device code with no way to get one", template(), |m| m["auth"] = json!({ "flow": "device_code" }), "/auth", "anyOf");
     cases.refused("a vault with no unlock", template(), |m| m["auth"] = json!({ "flow": "session_vault" }), "/auth", "required");
     cases.refused("a vault session with no variable", template(), |m| m["auth"] = json!({ "flow": "session_vault", "vault": { "unlock_args": ["unlock", "--raw"] } }), "/auth/vault", "required");
@@ -2772,6 +2772,167 @@ fn a_secret_config_file_reads_alike_in_the_schema_and_the_validator() {
     cases.refused("no flag", contabo, |m| {
         m["profiles"]["secret_config_file"].as_object_mut().unwrap().remove("flag");
     }, at, "required");
+    cases.refused("a stdio MCP server's file", template(), |m| {
+        m["runtime"]["mode"] = json!("stdio_mcp");
+        m["runtime"]["blocked_flags"] = json!([{ "flag": "--config" }]);
+        m["profiles"]["secret_config_file"] = json!({ "flag": "--config", "entries": { "token": { "secret": "token" } } });
+    }, at, "false");
+}
+
+/// `itm_01MA17E4M7D0DXKKTVH85CTSAS`: `profiles.isolate_home`, a `cli`'s
+/// alone and never beside what macOS finds from the person's own `HOME`, as
+/// the schema and `IntegrationManifest::check` both read it.
+#[test]
+fn isolate_home_reads_alike_in_the_schema_and_the_validator() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    let on = || {
+        let mut manifest = template();
+        manifest["profiles"]["isolate_home"] = json!(true);
+        manifest
+    };
+    let at = "/profiles/isolate_home";
+    cases.valid("a cli that asks for it", on(), |_| {});
+    cases.valid("one that says it does not", template(), |m| m["profiles"]["isolate_home"] = json!(false));
+    cases.valid("no OS permission, said as an empty list", on(), |m| m["permissions"]["os_permissions"] = json!([]));
+    cases.valid("off, beside a Keychain namespace", template(), |m| {
+        m["profiles"]["isolate_home"] = json!(false);
+        m["profiles"]["isolation"] = json!("keychain_namespace");
+        m["profiles"]["profile_env_var"] = json!("EXAMPLE_PROFILE");
+    });
+    cases.refused("a word for it", template(), |m| m["profiles"]["isolate_home"] = json!("yes"), at, "type");
+    cases.refused("a stdio MCP server", on(), |m| m["runtime"]["mode"] = json!("stdio_mcp"), at, "const");
+    cases.refused("a remote MCP server", remote(), |m| m["profiles"] = json!({ "multi_profile": true, "isolation": "xdg_env", "isolate_home": true }), at, "const");
+    cases.refused("a Keychain namespace", on(), |m| {
+        m["profiles"]["isolation"] = json!("keychain_namespace");
+        m["profiles"]["profile_env_var"] = json!("EXAMPLE_PROFILE");
+    }, "/profiles/isolation", "not");
+    cases.refused("a folder the machine's profiles share", on(), |m| {
+        m["profiles"]["config_dir_scope"] = json!("per_machine");
+        m["runtime"]["per_machine"] = json!(true);
+        m["runtime"]["execution_locality"] = json!("local_host_only");
+    }, "/profiles/config_dir_scope", "not");
+    cases.refused("a macOS-only tool", on(), |m| {
+        m["runtime"]["execution_locality"] = json!("macos_node_only");
+        m["runtime"]["os_support"] = json!(["macos"]);
+    }, "/runtime/execution_locality", "not");
+    cases.refused("an OS permission", on(), |m| m["permissions"]["os_permissions"] = json!(["automation"]), "/permissions/os_permissions", "maxItems");
+    cases.refused("a way in's OS permission", on(), |m| m["auth"]["os_permissions"] = json!(["contacts"]), "/auth/os_permissions", "false");
+    let ways = |asks: bool| {
+        let mut manifest = on();
+        let mut plain = manifest["auth"].take();
+        plain["id"] = json!("plain");
+        plain["name"] = json!("Plain");
+        let mut other = plain.clone();
+        other["id"] = json!("other");
+        other["name"] = json!("Other");
+        if asks {
+            other["os_permissions"] = json!(["contacts"]);
+        }
+        manifest["auth"] = json!({ "providers": [plain, other] });
+        manifest
+    };
+    cases.valid("two ways in, neither asking for an OS permission", ways(false), |_| {});
+    cases.refused("one of several ways in's OS permission", ways(true), |_| {}, "/auth/providers/1/os_permissions", "false");
+}
+
+/// `itm_01MAH8HM8XH85AXPADP0ZCZAZW`: how a `device_code` way's own command
+/// signs in (at a terminal, with a key to give it, with a page and no
+/// code), and a device sign-in the hosting machine runs itself, as the
+/// schema and `IntegrationManifest::check` both read them.
+#[test]
+fn device_sign_ins_read_alike_in_the_schema_and_the_validator() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    let tool = || {
+        let mut manifest = template();
+        manifest["auth"] = json!({ "flow": "device_code", "login_args": ["auth", "login"], "test_args": ["auth", "status"] });
+        manifest
+    };
+    cases.valid("a page and no code", tool(), |m| m["auth"]["login_url_only"] = json!(true));
+    cases.valid("a terminal", tool(), |m| m["auth"]["login_terminal"] = json!(true));
+    cases.valid("approved from its machine's own network", tool(), |m| m["auth"]["login_same_network"] = json!(true));
+    // A page that may show a code instead: the page alone, on pipes.
+    let coded = |more: Value| {
+        let mut manifest = tool();
+        manifest["auth"]["login_url_only"] = json!(true);
+        manifest["auth"]["login_complete_args"] = json!(["auth", "login", "--code", "{code}"]);
+        manifest["auth"].as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        manifest
+    };
+    cases.valid("a page that may show a code", coded(json!({})), |_| {});
+    cases.refused("a second step with no code in it", coded(json!({})), |m| m["auth"]["login_complete_args"] = json!(["auth", "login"]), "/auth/login_complete_args", "contains");
+    cases.refused("a code to paste back beside one to type there", coded(json!({})), |m| remove_at(m, "/auth/login_url_only"), "/auth", "anyOf");
+    cases.refused("a second step beside a terminal", coded(json!({ "login_terminal": true })), |_| {}, "/auth", "anyOf");
+    cases.valid("each of them said off, on any way", template(), |m| {
+        m["auth"]["login_url_only"] = json!(false);
+        m["auth"]["login_same_network"] = json!(false);
+        m["auth"]["login_terminal"] = json!(false);
+    });
+    let at_terminal = || {
+        let mut manifest = tool();
+        manifest["auth"]["login_terminal"] = json!(true);
+        manifest["auth"]["login_terminal_enter_on"] = json!("Press any key");
+        manifest
+    };
+    cases.valid("a key it waits for", at_terminal(), |_| {});
+    cases.valid("64 characters", at_terminal(), |m| m["auth"]["login_terminal_enter_on"] = json!("x".repeat(64)));
+    let words = "/auth/login_terminal_enter_on";
+    cases.refused("65 characters", at_terminal(), |m| m["auth"]["login_terminal_enter_on"] = json!("x".repeat(65)), words, "maxLength");
+    for bad in ["", "  ", "Press\nany", "Press\tany", "caf\u{e9}"] {
+        cases.refused(&format!("{bad:?}"), at_terminal(), |m| m["auth"]["login_terminal_enter_on"] = json!(bad), words, "pattern");
+    }
+    cases.refused("a key with no terminal", at_terminal(), |m| remove_at(m, "/auth/login_terminal"), "/auth", "required");
+    cases.refused("a key with the terminal off", at_terminal(), |m| m["auth"]["login_terminal"] = json!(false), "/auth/login_terminal", "const");
+    for key in ["login_terminal", "login_url_only", "login_same_network"] {
+        cases.refused(&format!("{key} with no login_args"), template(), |m| {
+            m["auth"] = json!({ "flow": "device_code", "oauth": { "token_url": "https://example.com/token", "device_url": "https://example.com/device" } });
+            m["auth"][key] = json!(true);
+        }, "/auth", "required");
+        cases.refused(&format!("{key} on another flow"), template(), |m| {
+            m["auth"] = json!({ "flow": "qr_code", "login_args": ["auth"] });
+            m["auth"][key] = json!(true);
+        }, "/auth/flow", "const");
+    }
+
+    let device = || {
+        let mut manifest = template();
+        manifest["permissions"]["network"] = json!(["auth.example.com", "api.example.com"]);
+        manifest["auth"] = json!({ "flow": "device_code", "oauth": {
+            "device_url": "https://auth.example.com/oauth/authorize_device", "token_url": "https://auth.example.com/oauth/token", "revoke_url": "https://auth.example.com/oauth/revoke",
+            "client_id": "wzzk-YKO_f", "scopes": ["read_user", "repo:read"], "token_env": "EXAMPLE_API_TOKEN" }, "test_args": ["auth", "status"] });
+        manifest
+    };
+    cases.valid("a device sign-in the machine runs", device(), |_| {});
+    cases.valid("one with nothing to revoke it at and no scopes", device(), |m| {
+        remove_at(m, "/auth/oauth/revoke_url");
+        remove_at(m, "/auth/oauth/scopes");
+    });
+    for key in ["device_url", "token_url", "revoke_url"] {
+        let at = format!("/auth/oauth/{key}");
+        for bad in ["https://auth.example.com/x?y=1", "https://auth.example.com:8443/x", "https://127.0.0.1/x"] {
+            cases.refused(&format!("{key} {bad}"), device(), |m| m["auth"]["oauth"][key] = json!(bad), &at, "pattern");
+        }
+    }
+    cases.refused("a client id of the member's own", device(), |m| {
+        m["auth"]["fields"] = json!([{ "name": "client_id", "label": "Client ID" }]);
+        m["auth"]["oauth"]["client_id"] = json!("{client_id}");
+    }, "/auth/oauth/client_id", "pattern");
+    cases.refused("a scope with a space", device(), |m| m["auth"]["oauth"]["scopes"] = json!(["read user"]), "/auth/oauth/scopes/0", "pattern");
+    cases.refused("scopes by level", device(), |m| m["auth"]["oauth"]["scopes"] = json!({ "read_only": ["read_user"] }), "/auth/oauth/scopes", "type");
+    cases.refused("no test", device(), |m| remove_at(m, "/auth/test_args"), "/auth", "required");
+    cases.refused("a secret beside its token", device(), |m| m["auth"]["secrets"] = json!([{ "name": "key", "env": "EXAMPLE_KEY", "label": "Key" }]), "/auth/secrets", "maxItems");
+    cases.refused("a sign-out of the program's", device(), |m| m["auth"]["logout_args"] = json!(["auth", "logout"]), "/auth/logout_args", "maxItems");
+    // Only the validator and the audit script see two parts at once.
+    for (what, change) in [
+        ("a host the network does not name", (|m: &mut Value| m["permissions"]["network"] = json!(["api.example.com"])) as fn(&mut Value)),
+        ("an MCP server", |m| m["runtime"]["mode"] = json!("stdio_mcp")),
+    ] {
+        let mut manifest = device();
+        change(&mut manifest);
+        let why = rust_verdict(&manifest).expect("an integration").expect_err(what);
+        assert!(why.contains("permissions.network does not name") || why.contains("runtime.mode cli"), "{what}: {why}");
+    }
 }
 
 /// `agent_hints.agent_managed_node` (Wave AMN-1, wiki

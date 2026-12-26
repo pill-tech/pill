@@ -3,7 +3,7 @@
   "id": "dev.pill.planetscale",
   "name": "PlanetScale",
   "aliases": ["Vitess"],
-  "version": "0.3.0",
+  "version": "0.4.0",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -11,7 +11,7 @@
   "summary": "MySQL and Postgres databases with branches",
   "about": "Schema changes go through deploy requests you can review, with one-off queries and backups a step away.",
   "setup_url": "https://app.planetscale.com",
-  "setup_note": "Create a service token in your organization's settings, then enter the organization, the token's ID and the token.",
+  "setup_note": "Browser sign-in works in all your organizations. A service token works in one.",
   "tags": ["planetscale", "mysql", "vitess", "postgres", "database", "branches", "deploy-requests", "schema", "migrations", "sql"],
   "category": "software_cloud",
   "subcategory": "databases",
@@ -67,14 +67,43 @@
     ],
     "blocked_flags": [
       { "flag": "--api-url" },
+      { "flag": "--api-token" },
+      { "flag": "--service-token" },
+      { "flag": "--service-token-id" },
       { "flag": "--config" },
       { "flag": "--local-addr" },
-      { "flag": "--remote-addr" }
+      { "flag": "--remote-addr" },
+      { "flag": "--web", "tier": "read_only" },
+      { "flag": "-w", "tier": "read_only" }
     ],
     "os_support": ["macos", "linux"],
     "execution_locality": "any_node",
     "proxy_allowed": true,
-    "capability_tiers": ["read_only", "standard", "admin"]
+    "capability_tiers": ["read_only", "standard", "admin"],
+    "tier_subcommands": {
+      "read_only": [
+        ["auth", "check"],
+        ["org", "list"],
+        ["org", "show"],
+        ["database", "list"],
+        ["database", "show"],
+        ["branch", "list"],
+        ["branch", "show"],
+        ["branch", "schema"],
+        ["branch", "diff"],
+        ["deploy-request", "list"],
+        ["deploy-request", "show"],
+        ["deploy-request", "diff"],
+        ["backup", "list"],
+        ["backup", "show"],
+        ["region", "list"],
+        ["keyspace", "list"],
+        ["keyspace", "show"],
+        ["insights", "queries"],
+        ["insights", "anomalies"],
+        ["insights", "recommendations"]
+      ]
+    }
   },
   "profiles": {
     "multi_profile": true,
@@ -82,36 +111,82 @@
     "default_profile": "default"
   },
   "auth": {
-    "flow": "api_key_guided",
-    "fields": [
+    "providers_label": "How to connect",
+    "legacy_provider": "service_token",
+    "providers": [
       {
-        "name": "organization",
-        "label": "Organization",
-        "hint": "The organization the service token belongs to. Calls still name it with --org.",
-        "code": true
+        "id": "browser",
+        "name": "Browser sign-in",
+        "note": "Approve the PlanetScale CLI in your browser with a one-time code",
+        "flow": "device_code",
+        "oauth": {
+          "device_url": "https://auth.planetscale.com/oauth/authorize_device",
+          "token_url": "https://auth.planetscale.com/oauth/token",
+          "revoke_url": "https://auth.planetscale.com/oauth/revoke",
+          "client_id": "wzzkYKOfRcxFAiMgDgfbhO9yIikNIlt9-yhosmvPBQA",
+          "scopes": ["read_databases", "write_databases", "read_user", "read_organization"],
+          "token_env": "PLANETSCALE_API_TOKEN"
+        },
+        "permissions": {
+          "read_only": [
+            "See databases, branches and their schemas",
+            "See schema changes, backups and query insights",
+            "See organizations, regions and keyspaces"
+          ],
+          "standard": [
+            "Create, edit, resize and delete databases and branches",
+            "Run any SQL, and copy databases out or restore them",
+            "Open, deploy and revert schema changes",
+            "Manage backups, and change or remove passwords and service tokens",
+            "Manage members, teams, single sign-on and billing, and see the audit log"
+          ],
+          "admin": [
+            "Create, edit, resize and delete databases and branches",
+            "Run any SQL, and copy databases out or restore them",
+            "Open, deploy and revert schema changes",
+            "Manage backups, and change or remove passwords and service tokens",
+            "Manage members, teams, single sign-on and billing, and see the audit log"
+          ]
+        },
+        "test_args": ["auth", "check", "--format", "json"],
+        "test_json_match": { "authenticated": true }
       },
       {
-        "name": "service_token_id",
-        "label": "Service token ID",
-        "env": "PLANETSCALE_SERVICE_TOKEN_ID",
-        "hint": "The token's ID, shown beside it.",
-        "code": true,
-        "create_url": "https://app.planetscale.com/{organization}/settings/service-tokens",
-        "create_label": "Create a service token",
-        "create_note": "In your organization's settings, under Service tokens."
+        "id": "service_token",
+        "name": "Service token",
+        "note": "A token of one organization, with its ID",
+        "flow": "api_key_guided",
+        "fields": [
+          {
+            "name": "organization",
+            "label": "Organization",
+            "hint": "The one the service token belongs to.",
+            "code": true
+          },
+          {
+            "name": "service_token_id",
+            "label": "Service token ID",
+            "env": "PLANETSCALE_SERVICE_TOKEN_ID",
+            "hint": "Shown beside the token.",
+            "code": true,
+            "create_url": "https://app.planetscale.com/{organization}/settings/service-tokens",
+            "create_label": "Create a service token",
+            "create_note": "In your organization's settings, under Service tokens."
+          }
+        ],
+        "secrets": [
+          {
+            "name": "service_token",
+            "env": "PLANETSCALE_SERVICE_TOKEN",
+            "label": "Service token",
+            "create_url": "https://app.planetscale.com/{organization}/settings/service-tokens",
+            "hint": "Shown once when the token is created.",
+            "placeholder": "pscale_tkn_..."
+          }
+        ],
+        "test_args": ["org", "list", "--format", "json"]
       }
-    ],
-    "secrets": [
-      {
-        "name": "service_token",
-        "env": "PLANETSCALE_SERVICE_TOKEN",
-        "label": "Service token",
-        "create_url": "https://app.planetscale.com/{organization}/settings/service-tokens",
-        "hint": "Shown once when the token is created.",
-        "placeholder": "pscale_tkn_..."
-      }
-    ],
-    "test_args": ["org", "list", "--format", "json"]
+    ]
   },
   "triggers_policy": "enabled",
   "triggers": [
@@ -201,10 +276,10 @@
       "pscale sql runs any statement it is given, including DROP, DELETE and UPDATE, against the branch named.",
       "database restore-dump writes into a branch, and backup restore creates a branch from a backup.",
       "password create, role, service-token create/duplicate, webhook create/show and api are blocked: they print database passwords, connection strings, tokens or signing secrets.",
-      "database dump and restore-dump open a short-lived 127.0.0.1 proxy; --local-addr, --api-url and --config are blocked.",
+      "database dump and restore-dump open a short-lived 127.0.0.1 proxy; --local-addr, --api-url and --config are blocked, and so are --api-token, --service-token and --service-token-id: every call uses the profile's own sign-in.",
       "connect and shell are blocked: they open a local database proxy and run an external client.",
       "auth login and logout are blocked: they write or erase the member's own keychain login, which syncs through iCloud.",
-      "Service tokens are scoped to one organization: pass --org <organization> on every call. org switch is blocked: it writes the shared ~/.config/planetscale/pscale.yml."
+      "Pass --org <organization> on every call: a service token works in one organization, a browser sign-in in every one its owner belongs to. org switch is blocked: it writes the shared ~/.config/planetscale/pscale.yml."
     ]
   },
   "permissions": {

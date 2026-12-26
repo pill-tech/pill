@@ -31,6 +31,10 @@
 //!   logged, never written. A session that has ended is let go once a poll
 //!   has read it, or once no screen came for it in time (what it printed
 //!   let go after [`DRAIN_KEPT`]).
+//! - **One key, where the manifest says so.** A step at a terminal that
+//!   waits for a key (`heroku login`'s "Press any key") is typed one line
+//!   end, once, [`ENTER_AFTER`] after either output holds the words its
+//!   manifest names ([`Enter`]).
 //! - **One store for the node** ([`sessions`]): each order runs in a task
 //!   of its own ([`super::take`]), so a poll waiting never holds up a
 //!   cancel.
@@ -52,12 +56,19 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{mpsc, watch, Notify};
 
 use super::local_import::wipes_of;
-use super::{confined_command, leader_ended, longest_secret_form, refused, scrub_links, signal_group, standard_out, stdout_of, Prepared, Runner, Signal, StdoutReader};
+use super::{confined_command, leader_ended, longest_secret_form, refused, scrub_links, signal_group, standard_out, stdout_of, Keys, Prepared, Runner, Signal, StdoutReader};
 use crate::connections::Ends;
 
 /// How long a line not ended yet waits for more before it is sent as it
 /// is (a prompt that prints a code and waits).
 const PARTIAL_FLUSH: Duration = Duration::from_millis(75);
+/// How long after a step says it waits for a key it is given one: a
+/// program prints its prompt before it starts to listen.
+const ENTER_AFTER: Duration = Duration::from_millis(50);
+/// How much of each output is kept to find those words in: they are at most
+/// [`pill_proto::integrations_exec::TERMINAL_ENTER_ON_MOST`] long, with room
+/// for the colours between them.
+const ENTER_TAIL: usize = 1024;
 /// How long a session's group has after `SIGTERM`.
 const TERM_GRACE: Duration = Duration::from_millis(250);
 /// How long what a session printed last is read for once its program ends.
@@ -161,7 +172,7 @@ struct Session {
     /// before `cancel` is.
     removed: AtomicBool,
     /// When a screen last asked after it: unpolled for `idle` (and, once
-    /// a code is shown, as long as the code works:
+    /// a code or its page is shown, as long as it works:
     /// [`owner_step_idle_limit_ms`]), it is ended.
     seen: Mutex<Instant>,
     /// How long it may go unpolled before a code is shown.
@@ -284,8 +295,8 @@ impl Session {
     }
 
     /// How long it waits for a screen, running unpolled or ended unread:
-    /// its idle window, and once a poll has handed out a code, as long as
-    /// the code works ([`owner_step_idle_limit_ms`]).
+    /// its idle window, and once a poll has handed out a code or its page,
+    /// as long as it works ([`owner_step_idle_limit_ms`]).
     fn keep_limit(&self, shared: &Shared) -> Duration {
         if !shared.code_delivered {
             return self.idle;
@@ -411,6 +422,8 @@ impl Runner {
             Ok(terminal) => terminal,
             Err(why) => return refused(&why),
         };
+        let (terminal, keys) = terminal.map_or((None, None), |(near, keys)| (Some(near), keys));
+        let enter = keys.zip(prepared.enter_on.clone()).map(|(keys, on)| Enter::new(keys, on));
         let session = Arc::new(Session::new(self.data.clone(), &run.integration_id, &run.profile, true, stdin_pipe));
         {
             let mut map = store.lock();
@@ -454,13 +467,14 @@ impl Runner {
         }
         session.keep_stdin(child.stdin.take());
         let wait = Duration::from_millis(timeout_ms.clamp(1_000, OWNER_STEP_SESSION_MAX_MS));
-        tokio::spawn(drive(session, child, out, group, prepared, wait, run.program.clone(), change));
+        tokio::spawn(drive(session, child, out, group, prepared, wait, run.program.clone(), enter, change));
         IntegrationResult::OwnerStepStarted { session_id: session_id.to_owned() }
     }
 }
 
 /// A live sign-in the node runs itself, no program started (AWS IAM
-/// Identity Center's device flow, [`super::aws_sso`]): kept, polled and
+/// Identity Center's device flow, [`super::aws_sso`]; an OAuth device
+/// sign-in, [`super::oauth_device`]): kept, polled and
 /// called off as any session is, what it says scrubbed of every secret the
 /// profile keeps and every one it adds ([`NativeSession::hide`]).
 pub(super) struct NativeSession {
@@ -811,10 +825,45 @@ async fn until(at: Option<tokio::time::Instant>) {
     }
 }
 
+/// The one line end a step at a terminal waits for
+/// ([`Prepared::enter_on`]): typed once, [`ENTER_AFTER`] after either
+/// output holds its words, then let go of.
+struct Enter {
+    keys: Keys,
+    on: String,
+    /// The end of each output, as read: the words may come in pieces.
+    tails: [Vec<u8>; 2],
+    /// When it is typed, once the words have come.
+    due: Option<tokio::time::Instant>,
+}
+
+impl Enter {
+    fn new(keys: Keys, on: String) -> Enter {
+        Enter { keys, on, tails: [Vec::new(), Vec::new()], due: None }
+    }
+
+    /// Looks for the words in what one output just gave, joined to what it
+    /// gave before: never across the two, nor split by a colour.
+    fn read(&mut self, stream: OwnerStepStream, bytes: &[u8]) {
+        if self.due.is_some() {
+            return;
+        }
+        let tail = &mut self.tails[at(stream)];
+        tail.extend_from_slice(bytes);
+        if strip_ansi(&String::from_utf8_lossy(tail)).contains(&self.on) {
+            self.due = Some(tokio::time::Instant::now() + ENTER_AFTER);
+            self.tails = [Vec::new(), Vec::new()];
+        } else if tail.len() > ENTER_TAIL {
+            tail.drain(..tail.len() - ENTER_TAIL);
+        }
+    }
+}
+
 /// Runs a session to its end: what it prints read and sent on as it comes,
-/// then its group ended, however it ended, then `change` finished.
+/// the key it waits for typed once (`enter`), then its group ended, however
+/// it ended, then `change` finished.
 #[allow(clippy::too_many_arguments)]
-async fn drive(session: Arc<Session>, mut child: tokio::process::Child, out: StdoutReader, mut group: Ends, prepared: Prepared, wait: Duration, program: String, change: Option<crate::mcp_host::SignChange>) {
+async fn drive(session: Arc<Session>, mut child: tokio::process::Child, out: StdoutReader, mut group: Ends, prepared: Prepared, wait: Duration, program: String, mut enter: Option<Enter>, change: Option<crate::mcp_host::SignChange>) {
     let mut out = Some(out);
     let mut err = child.stderr.take();
     let mut cancel = session.cancel.subscribe();
@@ -832,10 +881,17 @@ async fn drive(session: Arc<Session>, mut child: tokio::process::Child, out: Std
         if exited.is_some() && out.is_none() && err.is_none() {
             break Ending::Exited;
         }
+        let enter_due = enter.as_ref().and_then(|enter| enter.due);
         tokio::select! {
             biased;
             _ = cancel.changed() => break Ending::Cancelled(session.called_off()),
             () = tokio::time::sleep_until(deadline) => break Ending::Expired,
+            // Taken, so never twice; one that ended meanwhile reads nothing.
+            () = until(enter_due) => {
+                if let Some(enter) = enter.take() {
+                    let _ = enter.keys.enter();
+                }
+            }
             _ = idle.tick() => {
                 if session.forgotten() {
                     break Ending::Cancelled(Some("no screen was waiting for it any more".into()));
@@ -844,6 +900,9 @@ async fn drive(session: Arc<Session>, mut child: tokio::process::Child, out: Std
             read = read_from(&mut out, &mut out_buffer) => match read {
                 Ok(0) | Err(_) => out = None,
                 Ok(n) => {
+                    if let Some(enter) = enter.as_mut() {
+                        enter.read(OwnerStepStream::Stdout, &out_buffer[..n]);
+                    }
                     emitter.read(OwnerStepStream::Stdout, &out_buffer[..n]);
                     flush_at = Some(tokio::time::Instant::now() + PARTIAL_FLUSH);
                 }
@@ -851,6 +910,9 @@ async fn drive(session: Arc<Session>, mut child: tokio::process::Child, out: Std
             read = read_from(&mut err, &mut err_buffer) => match read {
                 Ok(0) | Err(_) => err = None,
                 Ok(n) => {
+                    if let Some(enter) = enter.as_mut() {
+                        enter.read(OwnerStepStream::Stderr, &err_buffer[..n]);
+                    }
                     emitter.read(OwnerStepStream::Stderr, &err_buffer[..n]);
                     flush_at = Some(tokio::time::Instant::now() + PARTIAL_FLUSH);
                 }
@@ -876,6 +938,8 @@ async fn drive(session: Arc<Session>, mut child: tokio::process::Child, out: Std
     // terminal's output on its last close with no deadline while the near
     // end is still open, so a leader that wrote what was not read yet would
     // never finish exiting, and `end_group` would wait for it for ever.
+    // Its keys never typed hold the near end open too.
+    drop(enter);
     drop(out);
     drop(err);
     // Whatever way it ended, nothing of its group is left running: one
@@ -2603,6 +2667,75 @@ sleep "${WAIT:-30}"
         std::fs::set_permissions(&secrets, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
 
+    /// `heroku login` 11.15.0's own shape: at a terminal it says on its
+    /// standard error, after a word of its terms, that it waits for a key,
+    /// reads one, and only then prints its page. The prompt comes in two
+    /// writes, coloured in the middle; a second key would be said.
+    #[cfg(unix)]
+    const WAITS_FOR_A_KEY: &str = "#!/bin/sh\n[ -t 0 ] || { echo 'Cannot prompt for login in a non-interactive terminal.' >&2; exit 1; }\nprintf ' \\342\\200\\272   Warning: Our terms of service have changed: \\n \\342\\200\\272   https://dashboard.heroku.com/terms-of-service\\n' >&2\nprintf 'heroku: Press a' >&2\nsleep 0.2\nprintf 'ny \\033[33mkey\\033[39m to open up the browser to login or q to exit\\n' >&2\nread -r line\nprintf 'Opening browser to https://cli-auth.heroku.com/auth/cli/browser/628b4b24-aa81-4ba2-a132-bb8f2fb90dff?requestor=SFMyNTY.g2gD\\n\\n' >&2\nprintf 'Press any key again\\n' >&2\nstty -icanon min 0 time 10\n[ \"$(dd bs=1 count=1 2>/dev/null | wc -c)\" -eq 0 ] || echo 'typed twice'\necho 'heroku: Waiting for login...'\nsleep 1\n";
+
+    /// `itm_01MAH8HM8XH85AXPADP0ZCZAZW`: a sign-in that waits for a key at
+    /// its terminal is typed one line end, once, after the words its
+    /// manifest names, however they were cut or coloured and whichever
+    /// output said them; then its own page is found, never its terms'.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_sign_in_that_waits_for_a_key_is_given_one_once() {
+        let dir = scratch("enter");
+        let runner = runner(&dir, "ex-tool", WAITS_FOR_A_KEY);
+        let run = IntegrationRunSpec { terminal: true, terminal_enter_on: Some("Press any key".into()), ..spec("ex-tool") };
+        let session = id("enter");
+        start(&runner, &session, run.clone(), 30_000).await;
+        let (live, _) = poll_until(&runner, &session, |parsed, _| parsed.verification_uri.is_some()).await;
+        assert_eq!(live.state, OwnerStepSessionState::Running);
+        assert_eq!(live.parsed.verification_uri.as_deref(), Some("https://cli-auth.heroku.com/auth/cli/browser/628b4b24-aa81-4ba2-a132-bb8f2fb90dff?requestor=SFMyNTY.g2gD"));
+        let (ended, rest) = poll_until(&runner, &session, |_, _| false).await;
+        assert_eq!((ended.state, ended.exit_code), (OwnerStepSessionState::Done, Some(0)), "{rest}");
+        assert!(!rest.contains("typed twice"), "{rest}");
+        // Without the words it waits, and is ended with its time.
+        let session = id("noenter");
+        start(&runner, &session, IntegrationRunSpec { terminal_enter_on: None, ..run.clone() }, 1_500).await;
+        let (ended, _) = poll_until(&runner, &session, |_, _| false).await;
+        assert_eq!((ended.state, ended.parsed.verification_uri), (OwnerStepSessionState::Expired, None), "its terms are no page to sign in on");
+        // Refused where nothing could type it, and for words that are none.
+        for (bad, says) in [
+            (IntegrationRunSpec { terminal: false, ..run.clone() }, "only at a terminal"),
+            (IntegrationRunSpec { terminal_enter_on: Some("a\nb".into()), ..run.clone() }, "printable ASCII"),
+        ] {
+            match runner.answer(IntegrationOp::OwnerStepStart { session_id: id("bad"), run: bad, step: OwnerStep::Login, timeout_ms: 5_000, stdin_pipe: false }).await {
+                IntegrationResult::Refused { reason } => assert!(reason.contains(says), "{reason}"),
+                other => panic!("{other:?}"),
+            }
+        }
+        match runner.answer(IntegrationOp::OwnerStep { run, step: OwnerStep::Login, timeout_ms: 5_000, code: None }).await {
+            IntegrationResult::Refused { reason } => assert!(reason.contains("live session"), "{reason}"),
+            other => panic!("{other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A page shown with no code (`flyctl auth login`) waits for its owner
+    /// as a code does: past the idle window once a poll has handed it out,
+    /// and no longer than that before.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_page_with_no_code_waits_as_long_as_a_code_does() {
+        let dir = scratch("urlidle");
+        let runner = runner(&dir, "ex-tool", "#!/bin/sh\nprintf 'Open this URL in a browser and approve the login:\\n\\n    https://fly.io/app/auth/cli/6f747376746e\\n' >&2\nsleep 5\n");
+        IDLE.with(|idle| idle.set(Some(Duration::from_millis(300))));
+        let (shown, unread) = (id("shown"), id("unread"));
+        start(&runner, &shown, spec("ex-tool"), 30_000).await;
+        start(&runner, &unread, spec("ex-tool"), 30_000).await;
+        IDLE.with(|idle| idle.set(None));
+        let (live, _) = poll_until(&runner, &shown, |parsed, _| parsed.verification_uri.is_some()).await;
+        assert_eq!((live.state, live.parsed.device_code), (OwnerStepSessionState::Running, None));
+        tokio::time::sleep(Duration::from_millis(1_800)).await;
+        assert_eq!(poll_once(&runner, &shown, live.seq, 0).await.state, OwnerStepSessionState::Running, "kept while its page works");
+        assert_eq!(poll_once(&runner, &unread, 0, 0).await.state, OwnerStepSessionState::Cancelled, "no screen ever read it");
+        let _ = runner.answer(IntegrationOp::OwnerStepCancel { session_id: shown }).await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// `itm_01MA013QCQVFS5SADB1YNHRCF4`: a `browser_session` sign-in the hub
     /// says runs at a terminal gets one for its input and output (its errors
     /// still a pipe, its secrets still scrubbed), live and one-shot; on pipes
@@ -2806,6 +2939,7 @@ sleep "${WAIT:-30}"
             _secret_files: None,
             _scratch: None,
             terminal: false,
+            enter_on: None,
         };
         let session = Session::new(std::env::temp_dir(), "example", "work", true, false);
         let mut emitter = Emitter::new(&session, &prepared);

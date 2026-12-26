@@ -21,12 +21,12 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use common::*;
-use pill_hub::integrations::{before_in_app_login, catalog_entry, catalog_id, hosting_node, is_hidden_built_in, plan_run, Catalog, CATALOG_MOST, EXEC_TOOL, HIDDEN_BUILT_IN_INTEGRATIONS, TOOLS};
+use pill_hub::integrations::{before_in_app_login, catalog_entry, catalog_id, hosting_node, is_hidden_built_in, is_withheld_built_in, plan_run, Catalog, CATALOG_MOST, EXEC_TOOL, HIDDEN_BUILT_IN_INTEGRATIONS, STAGED_BUILT_IN_INTEGRATIONS, TOOLS};
 use pill_hub::projection::AGENT_READ_BYTE_CAP;
 use pill_proto::integrations_exec::{
     InstallStep, IntegrationAnswer, IntegrationOp, IntegrationOrder, IntegrationResult, IntegrationRunOutput, OwnerStep, OwnerStepChunk, OwnerStepParsed, OwnerStepPrompt, OwnerStepPromptKind, OwnerStepSessionState, OwnerStepStream, RedactionPreset, SecretConfigValue, SecretString, TelegramAuthMode, TelegramAuthRun,
     EgressPort, EgressPortSecurity, INTEGRATION_CUSTOM_PLUGINS_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EGRESS_PORTS_FEATURE, INTEGRATION_EGRESS_USER_NETNS_FEATURE, INTEGRATION_EXEC_FEATURE, INTEGRATION_EXEC_HELPERS_FEATURE, INTEGRATION_EXEC_STDIN_FEATURE, INTEGRATION_OWNER_STEP_INPUT_FEATURE, INTEGRATION_OWNER_STEP_STREAM_FEATURE,
-    INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_SECRET_CONFIG_FILE_FEATURE, INTEGRATION_TELEGRAM_AUTH_FEATURE, INTEGRATION_TELEGRAM_DEFAULT_APP_FEATURE,
+    INTEGRATION_ISOLATE_HOME_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_SECRET_CONFIG_FILE_FEATURE, INTEGRATION_TELEGRAM_AUTH_FEATURE, INTEGRATION_TELEGRAM_DEFAULT_APP_FEATURE,
 };
 use pill_proto::vm::{VmDriverKind, VmReport};
 use pill_proto::wire::{Carries, HarnessState, HubFrame, NodeFrame, StartTurn, ToolCallFrame, ToolResult};
@@ -4019,7 +4019,9 @@ fn contabo_connected(w: &mut World, host: &str) {
 /// run of it (it would drop the file, and `cntb` would read its owner's
 /// own `~/.cntb.yaml`); one that says it is sent the file by names alone,
 /// on an agent's call and on the owner's check alike, and no call passes
-/// `--config`.
+/// `--config`. One that writes the file but does not say
+/// `integration_isolate_home` is never sent one either: on a Mac it would
+/// run `cntb` in its owner's own home.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn contabos_config_file_goes_only_to_a_machine_that_writes_it_and_by_names_alone() {
     let older = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE];
@@ -4036,6 +4038,18 @@ async fn contabos_config_file_goes_only_to_a_machine_that_writes_it_and_by_names
 
     let mut features = older.to_vec();
     features.push(INTEGRATION_SECRET_CONFIG_FILE_FEATURE);
+    let mut homeless = World::open("integrations-proxy-contabo-home", &features, Runs::Laptop).await;
+    let studio = homeless.studio_id.clone();
+    contabo_connected(&mut homeless, &studio);
+    let refused = homeless.refused(EXEC_TOOL, json!({ "integration": "contabo", "profile": "work", "args": ["get", "instances", "-o", "json"] })).await;
+    assert!(refused.contains("needs a newer Pill for this integration: update Pill on that machine"), "{refused}");
+    let mut client = homeless.hub.client();
+    let refused = tokio::task::spawn_blocking(move || client.cmd("integration.owner_step", json!({ "integration_id": "contabo", "profile_id": "work", "step": "probe" }))).await.unwrap().unwrap_err();
+    assert!(refused.to_string().contains("needs a newer Pill for this integration"), "{refused}");
+    assert!(tokio::time::timeout(Duration::from_millis(500), homeless.studio.until("an order", order_of)).await.is_err(), "nothing was sent to it");
+    drop(homeless);
+
+    features.push(INTEGRATION_ISOLATE_HOME_FEATURE);
     let mut w = World::open("integrations-proxy-contabo", &features, Runs::Laptop).await;
     let studio = w.studio_id.clone();
     contabo_connected(&mut w, &studio);
@@ -4051,13 +4065,13 @@ async fn contabos_config_file_goes_only_to_a_machine_that_writes_it_and_by_names
     assert_eq!(config.flag, "--config");
     assert_eq!(config.entries.get("oauth2-client-secret"), Some(&SecretConfigValue::SecretEnv("CNTB_OAUTH2_CLIENT_SECRET".into())));
     assert_eq!(config.entries.get("oauth2-password"), Some(&SecretConfigValue::SecretEnv("CNTB_OAUTH2_PASSWORD".into())));
-    assert!(run.proxied && run.allowed_hosts == words(&["api.contabo.com", "auth.contabo.com"]), "{run:?}");
+    assert!(run.proxied && run.isolate_home && run.allowed_hosts == words(&["api.contabo.com", "auth.contabo.com"]), "{run:?}");
     assert!(w.result(&call).await.error.is_none());
     let mut client = w.hub.client();
     let asked = tokio::task::spawn_blocking(move || client.cmd("integration.owner_step", json!({ "integration_id": "contabo", "profile_id": "work", "step": "probe" })));
     let order = w.studio_answers(IntegrationResult::Probed { found: true, ok: true, reason: None }).await;
     let IntegrationOp::Probe { run, .. } = &order.op else { panic!("{:?}", order.op) };
-    assert!(run.secret_config_file.is_some(), "the owner's check reads the same file");
+    assert!(run.secret_config_file.is_some() && run.isolate_home, "the owner's check reads the same file, in the same home");
     assert!(asked.await.unwrap().is_ok());
 }
 
@@ -4121,7 +4135,7 @@ fn with_web_deploys(into: &Path) {
 }
 
 /// `integration` connected on `node` while the hub is stopped, as one
-/// connected before it was held back ([`HIDDEN_BUILT_IN_INTEGRATIONS`], as
+/// connected before it was held back ([`STAGED_BUILT_IN_INTEGRATIONS`], as
 /// Netlify is today): it still runs, only a new connection is refused.
 /// [`connected_before`] for a hub that is a program of its own.
 fn connected_while_stopped(hub: &HubProcess, integration: &str, node: &str) {
@@ -4239,7 +4253,7 @@ async fn web_deploys_are_run_and_never_kept_on_a_hub_that_does_not_offer_them() 
 /// Netlify `--json` deploy and a failed run are kept too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn web_deploys_are_kept_promoted_on_the_hubs_yes_and_rolled_back_on_their_machine() {
-    let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE];
+    let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_ISOLATE_HOME_FEATURE];
     let mut w = World::open_with("integrations-proxy-web-deploys", &features, Runs::Laptop, |hub, plugins, studio| {
         with_web_deploys(plugins);
         hub.set_env("PILL_HUB_FEATURES", "web_deploy_release");
@@ -4960,9 +4974,10 @@ async fn the_whole_catalog_lists_what_a_thread_may_use_and_what_is_connected_bef
     })
     .await;
     let bundled = Catalog::load(&plugins());
-    // The held-back built-ins are listed to no agent.
-    let ids: Vec<&str> = bundled.iter().map(|e| e.id.as_str()).filter(|id| !is_hidden_built_in(id)).collect();
-    assert_eq!(ids.len(), bundled.len() - HIDDEN_BUILT_IN_INTEGRATIONS.len());
+    // The held-back built-ins are listed to no agent, nor the staged ones
+    // where the hub does not offer them.
+    let ids: Vec<&str> = bundled.iter().map(|e| e.id.as_str()).filter(|id| !is_withheld_built_in(id, false)).collect();
+    assert_eq!(ids.len(), bundled.len() - HIDDEN_BUILT_IN_INTEGRATIONS.len() - STAGED_BUILT_IN_INTEGRATIONS.len());
     let past_the_cut = |id: &str| ids.iter().position(|i| *i == id).is_some_and(|at| at >= CATALOG_MOST);
     assert!(["docker", "github", "vercel"].into_iter().all(past_the_cut), "each sorts past the first {CATALOG_MOST}: {ids:?}");
 
@@ -5031,7 +5046,7 @@ async fn a_thread_reads_the_setup_catalog_by_query_and_a_member_reads_it_whole()
     // The golden: every manifest by id as Settings draws it, the plugins and
     // the machines, and no other key.
     let served = Catalog::load(&w._scratch.dir.join("plugins"));
-    let entries: Vec<Value> = served.iter().filter(|e| !is_hidden_built_in(&e.id)).map(|e| catalog_entry(&before_in_app_login(e))).collect();
+    let entries: Vec<Value> = served.iter().filter(|e| !is_withheld_built_in(&e.id, false)).map(|e| catalog_entry(&before_in_app_login(e))).collect();
     let member = w.client.get("read", json!({ "name": "integration.catalog", "args": {} }));
     let golden = json!({ "entries": entries, "plugins": [], "node_capabilities": member["node_capabilities"] });
     assert_eq!(member.to_string(), golden.to_string());
@@ -5503,12 +5518,12 @@ async fn a_built_in_held_back_is_offered_to_no_one_and_refused_a_connection() {
     let read = w.client.get("read", json!({ "name": "integration.catalog", "args": {} }));
     let shipped = Catalog::load(&plugins()).len();
     let ids = ids_in(&read["entries"]);
-    assert_eq!(ids.len(), shipped - HIDDEN_BUILT_IN_INTEGRATIONS.len());
-    assert!(!ids.iter().any(|id| is_hidden_built_in(id)), "{ids:?}");
+    assert_eq!(ids.len(), shipped - HIDDEN_BUILT_IN_INTEGRATIONS.len() - STAGED_BUILT_IN_INTEGRATIONS.len());
+    assert!(!ids.iter().any(|id| is_withheld_built_in(id, false)), "{ids:?}");
     assert!(["cloudflare", "figma", "figma-code-connect", "stripe-link", "github", "datadog", "neon", "posthog", "stripe", "todoist"].iter().all(|id| ids.iter().any(|i| i == id)), "{ids:?}");
     let setup = w.answered("integration_catalog", json!({ "setup": true })).await;
     assert_eq!(setup["total"], json!(ids.len()), "{setup}");
-    assert!(!ids_in(&setup["entries"]).iter().any(|id| is_hidden_built_in(id)), "{setup}");
+    assert!(!ids_in(&setup["entries"]).iter().any(|id| is_withheld_built_in(id, false)), "{setup}");
 
     for id in HIDDEN_BUILT_IN_INTEGRATIONS {
         let setup = w.answered("integration_catalog", json!({ "setup": true, "query": id })).await;
@@ -5611,6 +5626,71 @@ async fn an_approved_email_spends_its_yes_only_on_a_machine_that_is_there() {
         assert!(w.result(&call).await.error.is_some());
         let (used, status, line) = summary(&mut w, &ask);
         assert!(used && status == "cancelled" && line.starts_with(said), "{status} {line}");
+    }
+}
+
+/// `itm_01MAH8HM8XH85AXPADP0ZCZAZW`: Fly.io, Railway, Netlify, Heroku and
+/// PlanetScale, signed in through the browser, are offered by a hub that
+/// says `integration_dev_clis_native_login` and by no other: elsewhere in
+/// neither catalog, never suggested, and refused a connection by either
+/// id; there listed, suggested and connected as any other, its profile kept
+/// to the way it signs in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_hosting_clis_are_offered_only_by_a_hub_that_says_so() {
+    let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE];
+    const JOBS: [(&str, &str); 5] = [("flyctl", "deploy machines on fly.io"), ("heroku", "scale heroku dynos and check logs"), ("netlify", "netlify site deploy"), ("planetscale", "planetscale deploy request"), ("railway", "railway deploy logs")];
+    let ids_in = |listed: &Value| -> Vec<String> { listed.as_array().unwrap_or_else(|| panic!("{listed}")).iter().map(|i| i["id"].as_str().unwrap().to_owned()).collect() };
+    for (name, told, offered) in [("stable", None, false), ("off", Some("-integration_dev_clis_native_login"), false), ("on", Some("integration_dev_clis_native_login"), true)] {
+        let mut w = World::open_with(&format!("integrations-proxy-hosting-clis-{name}"), &features, Runs::Laptop, |hub, plugins, _studio| {
+            every_bundled(plugins);
+            hub.stop();
+            hub.set_env("PILL_APP_VERSION", "1.0.0");
+            if let Some(told) = told {
+                hub.set_env("PILL_FEATURES", told);
+            }
+            hub.start_again();
+        })
+        .await;
+        let studio = w.studio_id.clone();
+        let read = w.client.get("read", json!({ "name": "integration.catalog", "args": {} }));
+        let ids = ids_in(&read["entries"]);
+        for id in STAGED_BUILT_IN_INTEGRATIONS {
+            assert_eq!(ids.iter().any(|i| i == id), offered, "{name}: {id}");
+        }
+        assert!(ids.iter().any(|i| i == "vercel") && !ids.iter().any(|i| is_hidden_built_in(i)), "{name}: {ids:?}");
+        // An agent's setup catalog counts as many, and gives one of them to a
+        // query for its own id only where it is offered.
+        let setup = w.answered("integration_catalog", json!({ "setup": true })).await;
+        assert_eq!(setup["total"], json!(ids.len()), "{name}: {setup}");
+        for (id, task) in JOBS {
+            let setup = w.answered("integration_catalog", json!({ "setup": true, "query": id })).await;
+            assert_eq!(ids_in(&setup["entries"]).iter().any(|i| i == id), offered, "{name}: {setup}");
+            let listed = w.answered("integration_catalog", json!({ "query": id })).await;
+            assert_eq!(ids_in(&listed["integrations"]).iter().any(|i| i == id), offered, "{name}: {listed}");
+            let suggested = w.answered("integration_suggest", json!({ "task": task })).await;
+            assert_eq!(ids_in(&suggested["suggestions"]).iter().any(|i| i == id), offered, "{name}: {suggested}");
+            if offered {
+                w.client.done("integration.connect", json!({ "integration_id": id, "default_node": studio }));
+            } else {
+                for said in [id.to_string(), format!("dev.pill.{id}"), id.to_uppercase()] {
+                    let why = refusal(w.client.cmd("integration.connect", json!({ "integration_id": said, "default_node": studio })).unwrap_err());
+                    assert!(why.contains(&format!("{said} is temporarily disabled while its sign-in flow is being upgraded")), "{name}: {said}: {why}");
+                }
+            }
+        }
+        let connected = w.client.get("rows", json!({ "kind": "integration_connection" })).as_array().map_or(0, Vec::len);
+        assert_eq!(connected, if offered { JOBS.len() } else { 0 }, "{name}");
+        if !offered {
+            continue;
+        }
+        for id in ["flyctl", "railway", "netlify", "heroku"] {
+            for (slug, from, to) in [("own", "browser", "api_token"), ("kept", "api_token", "browser")] {
+                let profile = w.client.created("integration.profile_add", json!({ "integration_id": id, "name": slug, "slug": slug, "provider": from }));
+                let why = refusal(w.client.cmd("integration.profile_update", json!({ "profile": profile, "provider": to })).unwrap_err());
+                assert!(why.contains("add another profile for the other way"), "{id}, {from} to {to}: {why}");
+                w.client.done("integration.profile_update", json!({ "profile": profile, "provider": from }));
+            }
+        }
     }
 }
 

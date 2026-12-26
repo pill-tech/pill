@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SKIP_MESSAGE, TRIGGER_PATHS, changedPaths, decide, main, matchTrigger, normalizePath, INERT, builtInCatalog, parseArgs, parseFileList, visibleBuiltIns } from "../lib/integration-matrix/gate-paths.mjs";
+import { heldBack, trackOf } from "../lib/integration-matrix/catalog.mjs";
 import { builtInHelpers } from "../lib/integration-matrix/probes.mjs";
 import { UNWAIVABLE, checkDist, distDigest, expectedBuiltIns, gateReport, installersOf, isUnwaivable, judgeTier, parseWaivers, readBinManifest, receiptProblems, releaseManifest, stageBins, tier1Coverage, tierBreaches } from "../lib/integration-matrix/gate-verdict.mjs";
 import { AT_REST, CELLS, CHALLENGE_MS, DRAWN_MS, OPTIONS_LOST, OPTIONS_MS, OPTIONS_TRIES, REST_FRAMES, STUB, UNANSWERED, blockedSince, challengeShown, challengeTimes, coverageOf, gateBlocking, jobsOf, leftoverRecords, machineBlocked, manifests, markSent, markdown, mergeParts, optionsIn, optionsWait, refusalSettled, secretEcho, secretsTyped, shardOf, sheetOpened, syntheticSecret, uiPlan } from "../integration-connect-ui-matrix.mjs";
@@ -859,6 +860,44 @@ test("scope: a change inside built-ins' own folders tries those alone, sorted; d
   assert.deepEqual([docs.scope, docs.slugs], ["manifests", ["exa"]]);
   // The decision a real call prints, with the built-ins of this checkout.
   assert.deepEqual(main(["--files", `${MANIFEST}/exa/pill-plugin.json`]).slugs, ["exa"]);
+});
+
+test("each release track expects what its own hubs offer: one lived with on Redpill alone is not asked of Stable", () => {
+  const redpill = visibleBuiltIns(undefined, heldBack(trackOf("redpill").features));
+  const stable = visibleBuiltIns(undefined, heldBack(trackOf("stable").features));
+  const more = [...redpill].filter((id) => !stable.has(id));
+  assert.deepEqual([[...stable].filter((id) => !redpill.has(id)), [...VISIBLE]], [[], [...redpill]], "Stable offers none Redpill does not; Redpill unless told");
+  const call = (...args) => spawnSync("node", args, { encoding: "utf8", timeout: 60_000 });
+  // The gate's own answers, as its script asks for them.
+  assert.equal(call(VERDICT, "--check-only", "exa", "--track", "stable").stdout.trim(), "exa");
+  for (const id of more) {
+    assert.equal(call(VERDICT, "--check-only", id).stdout.trim(), id);
+    const held = call(VERDICT, "--check-only", id, "--track", "stable");
+    assert.deepEqual([held.status, /no such built-in offered to connect/.test(held.stderr)], [2, true], id);
+    const file = `${MANIFEST}/${id}/pill-plugin.json`;
+    assert.deepEqual([main(["--files", file]).slugs.includes(id), main(["--files", file, "--track", "stable"]).scope], [true, "full"], id);
+  }
+  // A Stable run that tried all a Stable hub offers has no gap in it, and one that left out any more does.
+  const out = mkdtempSync(join(tmpdir(), "gate-track-"));
+  try {
+    const verdict = (ids, ...track) => {
+      writeFileSync(join(out, "tier1.json"), JSON.stringify({ results: ids.map((id) => ({ id })), gate: { breaches: [] } }));
+      return call(VERDICT, "--out", out, "--decision", '{"run":true}', "--tier1", "0", "--expect", "all", ...track);
+    };
+    assert.equal(verdict([...stable], "--track", "stable").status, 0);
+    assert.equal(verdict([...redpill]).status, 0);
+    assert.equal(verdict([...stable].slice(1), "--track", "stable").status, 3);
+    if (more.length) assert.equal(verdict([...stable]).status, 3, "the same run is not all of Redpill's");
+  } finally {
+    rmSync(out, { recursive: true, force: true });
+  }
+  assert.throws(() => main(["--force", "--track", "beta"]), /redpill or stable/);
+  // Every helper the script asks is told the track.
+  const script = readFileSync(GATE, "utf8");
+  assert.equal(script.match(/\$\{track:\+--track "\$track"\}/g).length, 3);
+  assert.match(script, /^verdict\(\) \{.* --track "\$\{track:-redpill\}" /m);
+  assert.match(readFileSync(RELEASE_GATE, "utf8"), /--installers "\$scope" --track "\$track"/);
+  assert.equal(call(VERDICT, "--installers", "exa", "--track", "stable").status, 0);
 });
 
 test("scope: anything shared, unknown, removed or held back beside a manifest tries every built-in", () => {
@@ -2135,6 +2174,15 @@ test("release: a gate.json clears only the bytes it is about, whole, with all th
     const stable = t.call([...t.checkArgs(file).slice(0, -1), "stable"]);
     assert.equal(stable.code, 1);
     assert.match(stable.err, /it is of the redpill track, not stable/);
+    // A Stable receipt that tried all a Stable hub offers clears a Stable release: one Redpill alone offers is no gap.
+    const offered = (track) => [...visibleBuiltIns(undefined, heldBack(trackOf(track).features))];
+    const tried = (track, ids) => {
+      writeFileSync(t.receipt, JSON.stringify({ ...good, track, tried: ids }));
+      return t.call(["check", "--receipt", t.receipt, "--tarball", file, "--commit", COMMIT, "--scope", "all", "--track", track]).code;
+    };
+    assert.deepEqual([tried("stable", offered("stable")), tried("redpill", offered("redpill"))], [0, 0]);
+    assert.equal(tried("stable", offered("stable").slice(1)), 1);
+    if (offered("redpill").length > offered("stable").length) assert.equal(tried("redpill", offered("stable")), 1, "all of Stable's is not all of Redpill's");
     // Other bytes of the same version and commit: a program's, the web app's.
     for (const other of [{ body: "exit 0" }, { page: "<!doctype html>another" }]) {
       const r = t.call(t.checkArgs(releaseTarball(t.dir, other).file));
@@ -2185,8 +2233,8 @@ test("release: scope and stage, from a real checkout's history", { skip: !hasGit
     const docs = commit("README.md", "2");
     const one = commit("pill/plugins/integrations/exa/pill-plugin.json", "{}");
     const shared = commit("pill/crates/node/src/integration_egress.rs", "1");
-    const scope = (from, to, env = {}) => {
-      const r = spawnSync("bash", [RELEASE_GATE, "scope", "--repo", repo, "--from", from, "--to", to], { encoding: "utf8", env: { ...process.env, ...env } });
+    const scope = (from, to, env = {}, track = []) => {
+      const r = spawnSync("bash", [RELEASE_GATE, "scope", ...track, "--repo", repo, "--from", from, "--to", to], { encoding: "utf8", env: { ...process.env, ...env } });
       assert.equal(r.status, 0, r.stderr);
       return [r.stdout.trim(), r.stderr];
     };
@@ -2195,6 +2243,15 @@ test("release: scope and stage, from a real checkout's history", { skip: !hasGit
     assert.equal(scope(docs, one)[0], "exa");
     assert.equal(scope(base, shared)[0], "all");
     assert.match(scope(base, shared)[1], /MAC RUN OWED/);
+    // One a Stable hub does not offer is never named to a Stable gate, which refuses it: every built-in is tried there.
+    const held = heldBack(trackOf("stable").features);
+    for (const id of [...VISIBLE].filter((v) => held.has(v)).slice(0, 1)) {
+      const staged = commit(`pill/plugins/integrations/${id}/pill-plugin.json`, "{}");
+      const said = (...track) => scope(shared, staged, {}, track)[0];
+      assert.deepEqual([said("--track", "stable"), said("--track", "redpill"), said()], ["all", id, id]);
+    }
+    const workflow = readFileSync(resolve(PILL, "../.github/workflows/release.yml"), "utf8");
+    assert.match(workflow, /release-connect-gate\.sh scope --track stable --from /, "a public release asks for its own track");
     // What cannot be told is everything, and never a skip.
     for (const from of ["", "null", "HEAD~1", "f".repeat(40)]) assert.equal(scope(from, docs)[0], "all", from);
     assert.equal(scope(base, "none")[0], "all");

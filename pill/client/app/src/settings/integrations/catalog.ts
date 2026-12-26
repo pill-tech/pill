@@ -52,17 +52,29 @@ export const categoryOf = (id: string | undefined): Category | undefined => CATE
  */
 export const HIDDEN_CATALOG_IDS: ReadonlySet<string> = new Set<string>(
   [
-    "flyctl",
-    "heroku",
     "microsoft-sentinel",
-    "netlify",
-    "planetscale",
     "quickbooks",
-    "railway",
     "vdirsyncer",
   ].flatMap((id) => [id, `dev.pill.${id}`]),
 );
 export const hidden = (id: string): boolean => HIDDEN_CATALOG_IDS.has(id);
+
+/**
+ * Built-ins drawn only where the hub says it offers them (`feat:integration_dev_clis_native_login`), by catalog id and
+ * by manifest id: anywhere else (an older hub, one on Stable, before the first welcome) held back as the ones above
+ * are, since that hub refuses to connect them. The same ones as the hub's `STAGED_BUILT_IN_INTEGRATIONS`.
+ */
+export const STAGED_CATALOG_IDS: ReadonlySet<string> = new Set<string>(
+  [
+    "flyctl",
+    "heroku",
+    "netlify",
+    "planetscale",
+    "railway",
+  ].flatMap((id) => [id, `dev.pill.${id}`]),
+);
+/** The catalog without them, for a hub that does not offer them. */
+export const withoutStaged = (cat: readonly Entry[]): Entry[] => cat.filter((e) => !STAGED_CATALOG_IDS.has(e.id) && !STAGED_CATALOG_IDS.has(e.manifestId));
 
 /**
  * The order on a shelf is the catalog's, not the alphabet's (6.7 rule 6): the everyday choice first, as the roster of
@@ -289,6 +301,8 @@ export function buildCatalog(...lists: ReadonlyArray<readonly RawManifest[]>): E
 
 export const entryOf = (cat: readonly Entry[], id: string | undefined): Entry | undefined => cat.find((e) => e.id === id || e.manifestId === id);
 const heldBack = new Map<string, Entry | undefined>();
+/** The entries `namedEntry` gives for ones not in the catalog: they have no page. */
+const pageless = new WeakSet<object>();
 /**
  * An integration's entry for what already names it (an access request), one held back from the catalog too: connected
  * before it was, it still runs, and the member must read which one is asked for. Never for a list, a search or a link:
@@ -296,11 +310,13 @@ const heldBack = new Map<string, Entry | undefined>();
  */
 export function namedEntry(cat: readonly Entry[], id: string | undefined): Entry | undefined {
   const e = entryOf(cat, id);
-  if (e || !id || !hidden(id)) return e;
+  if (e || !id || !(hidden(id) || STAGED_CATALOG_IDS.has(id))) return e;
   // Read once: the same entry each time, so what reads it is not drawn again.
   if (!heldBack.has(id)) {
     const m = BUNDLED_MANIFESTS.find((x) => x.id === id || catalogId(x) === id);
-    heldBack.set(id, (m && toEntry(m)) ?? undefined);
+    const held = (m && toEntry(m)) ?? undefined;
+    if (held) pageless.add(held);
+    heldBack.set(id, held);
   }
   return heldBack.get(id);
 }
@@ -309,10 +325,15 @@ export function namedEntry(cat: readonly Entry[], id: string | undefined): Entry
  * with nothing to fix here, and is never counted as connected.
  */
 export const UNLISTED: Health = { word: UNLISTED_WORD, fault: false, why: "", notYet: true };
-/** The connections made before their built-in was held back, each with its entry: it has no page, so its row disconnects it. */
-export const unlistedOf = (connections: readonly ConnectionRow[]): Array<{ k: ConnectionRow; e: Entry }> =>
+/**
+ * The connections made before their built-in was held back, each with its entry: it has no page, so its row disconnects it.
+ * `cat`: the catalog once the hub has said what it offers; one offered only where the hub says so (`STAGED_CATALOG_IDS`)
+ * and not in it is held back there too. Left out before then, when none of those is called Unlisted.
+ */
+export const unlistedOf = (connections: readonly ConnectionRow[], cat?: readonly Entry[]): Array<{ k: ConnectionRow; e: Entry }> =>
   connections.flatMap((k) => {
-    const e = k.tier !== "custom" && hidden(k.integration_id) ? namedEntry([], k.integration_id) : undefined;
+    const back = hidden(k.integration_id) || (!!cat && STAGED_CATALOG_IDS.has(k.integration_id) && !entryOf(cat, k.integration_id));
+    const e = k.tier !== "custom" && back ? namedEntry([], k.integration_id) : undefined;
     return e ? [{ k, e }] : [];
   });
 /** Every id the manifests of these lists go by: each one's catalog id and its own. */
@@ -366,7 +387,7 @@ export function removedLeft(hosts: readonly string[], machines: readonly Machine
   return ` A sign-in may still be on ${said(names, "machines")}, which ${names.length === 1 ? "is" : "are"} not connected.`;
 }
 /** An integration's page in Settings, or its profile's; none (`[]`) for one held back, which has no page. */
-export const settingsPathOf = (e: Pick<Entry, "id"> | undefined, p?: Pick<ProfileRow, "id" | "slug">): string[] => (!e || hidden(e.id) ? [] : p ? [e.id, p.slug || p.id] : [e.id]);
+export const settingsPathOf = (e: Pick<Entry, "id"> | undefined, p?: Pick<ProfileRow, "id" | "slug">): string[] => (!e || hidden(e.id) || pageless.has(e) ? [] : p ? [e.id, p.slug || p.id] : [e.id]);
 /**
  * The tool an integration signs in with, where it has one: its own `setup`'s, never a way's. Detail's "Moves with" and
  * the sign-in sheet's gone copy both read it, so what the sheet says is what the page draws.
@@ -1320,6 +1341,18 @@ export const brokered = (w: RawWay | undefined): boolean => w?.oauth_redirect ==
  * waiting for it (`login_stdin_code`, gcloud), or as its second step (`login_complete_args`, Firebase).
  */
 export const pastesCode = (w: RawWay | undefined): boolean => !!w && w.flow === "oauth_pkce" && (w.login_stdin_code === true || !!w.login_complete_args?.length);
+/**
+ * Whether a sign-in that finishes by itself once approved on its machine may be finished with a code its page shows
+ * anywhere else (`AuthWay::may_paste_code`, Fly.io).
+ */
+export const mayPasteCode = (w: RawWay | undefined): boolean => !!w && w.flow === "device_code" && !!w.login_complete_args?.length;
+/** Whether a way signs in with a sign-in of its own and keeps no secret the member gave. */
+const signsInItself = (w: RawWay | undefined): boolean => !!w && !w.secrets?.length && (w.flow === "device_code" || pastesCode(w));
+/**
+ * Whether the hub refuses to move a profile from one way to the other (`provider_switch_ok`): one signs in by itself,
+ * the other with a secret the profile keeps, which its program would go on using. A new profile is made instead.
+ */
+export const keptApart = (a: RawWay | undefined, b: RawWay | undefined): boolean => (signsInItself(a) && !!b?.secrets?.length) || (!!a?.secrets?.length && signsInItself(b));
 
 /**
  * A manifest as a hub that takes no pasted codes has it (one from before them, or that does not offer them:

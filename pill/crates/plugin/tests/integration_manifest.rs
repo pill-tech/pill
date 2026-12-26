@@ -1471,7 +1471,11 @@ fn profiles_and_auth_are_checked() {
         (json!({ "flow": "oauth_pkce", "login_stdin_code": true }), "auth.login_args is empty"),
         (json!({ "flow": "oauth_pkce", "login_complete_args": ["login", "{code}"] }), "auth.login_args is empty"),
         (json!({ "flow": "device_code", "login_args": ["login"], "login_stdin_code": true }), "login_stdin_code is only for flow oauth_pkce"),
-        (json!({ "flow": "device_code", "login_args": ["login"], "login_complete_args": ["login", "{code}"] }), "login_complete_args is only for flow oauth_pkce"),
+        (json!({ "flow": "device_code", "login_args": ["login"], "login_complete_args": ["login", "{code}"] }), "login_complete_args under flow device_code needs login_url_only"),
+        (json!({ "flow": "device_code", "login_args": ["login"], "login_url_only": true, "login_terminal": true, "login_complete_args": ["login", "{code}"] }), "login_complete_args takes over from a sign-in on pipes"),
+        (json!({ "flow": "device_code", "login_args": ["login"], "login_url_only": true, "login_complete_args": ["login"] }), "exactly one whole argument"),
+        (json!({ "flow": "qr_code", "login_args": ["login"], "login_complete_args": ["login", "{code}"] }), "login_complete_args is only for flow oauth_pkce, or device_code with login_url_only"),
+        (json!({ "flow": "qr_code", "login_args": ["login"], "login_same_network": true }), "login_same_network is only for flow device_code"),
         (json!({ "flow": "oauth_pkce", "login_stdin_code": true, "oauth": { "token_url": "https://x.example.com/token", "authorize_url": "https://x.example.com/a", "client_id": "c", "token_env": "EX_TOKEN" } }), "the hub signs this way in itself"),
         (json!({ "flow": "oauth_pkce", "login_args": ["login"], "login_complete_args": ["login"] }), "exactly one whole argument"),
         (json!({ "flow": "oauth_pkce", "login_args": ["login"], "login_complete_args": ["login", "{code}", "{code}"] }), "exactly one whole argument"),
@@ -1493,6 +1497,8 @@ fn profiles_and_auth_are_checked() {
     let sound: Vec<Value> = vec![
         json!({ "flow": "oauth_pkce", "oauth": { "token_url": "https://x.example.com/token", "authorize_url": "https://x.example.com/authorize", "client_id": "pill", "scopes": ["read"] } }),
         json!({ "flow": "device_code", "login_args": ["auth", "login"] }),
+        json!({ "flow": "device_code", "login_args": ["auth", "login"], "login_url_only": true, "login_complete_args": ["auth", "login", "--code", "{code}"] }),
+        json!({ "flow": "device_code", "login_args": ["auth", "login"], "login_same_network": true }),
         json!({ "flow": "oauth_pkce", "login_args": ["auth", "login"], "login_stdin_code": true }),
         json!({ "flow": "oauth_pkce", "login_args": ["login"], "login_complete_args": ["login", "{code}"] }),
         json!({ "flow": "session_vault", "vault": { "unlock_args": ["unlock", "--raw"], "session_env": "BW_SESSION" } }),
@@ -8625,6 +8631,117 @@ fn email_renders_its_config_per_way_with_no_secret_and_no_injection() {
     assert_eq!(email.runtime.capability_tiers, vec![read_only, integ::CapabilityTier::Standard]);
 }
 
+/// `itm_01MAH8HM8XH85AXPADP0ZCZAZW`: five hosting CLIs sign in through the
+/// browser first and keep the pasted token as their second way, the one a
+/// profile from before signs in with, its names and variables as they were;
+/// each profile's sign-in is its own, and no agent changes it.
+#[test]
+fn five_hosting_clis_sign_in_through_the_browser_and_keep_their_token() {
+    use integ::AuthFlow::{ApiKeyGuided, DeviceCode};
+    let all: BTreeMap<String, IntegrationManifest> = shipped().into_iter().collect();
+    // Folder, token way, its secret and variable, the browser's own words, its sign-out, and a page alone.
+    type Case<'a> = (&'a str, &'a str, (&'a str, &'a str), &'a [&'a str], &'a [&'a str], bool);
+    let cases: [Case<'_>; 5] = [
+        ("flyctl", "api_token", ("token", "FLY_API_TOKEN"), &["auth", "login"], &["auth", "logout"], true),
+        ("railway", "api_token", ("api_token", "RAILWAY_API_TOKEN"), &["login", "--browserless"], &["logout"], false),
+        ("netlify", "api_token", ("auth_token", "NETLIFY_AUTH_TOKEN"), &["login", "--new"], &["logout"], true),
+        // Heroku's own sign-out ends its account's sessions on every machine.
+        ("heroku", "api_token", ("api_key", "HEROKU_API_KEY"), &["login"], &[], true),
+        ("planetscale", "service_token", ("service_token", "PLANETSCALE_SERVICE_TOKEN"), &[], &[], false),
+    ];
+    for (folder, token, (name, env), login, logout, page_alone) in cases {
+        let manifest = &all[folder];
+        assert_eq!(manifest.auth.providers.iter().map(|way| way.id.as_str()).collect::<Vec<_>>(), ["browser", token], "{folder}");
+        assert_eq!((manifest.auth.providers_label.as_deref(), manifest.auth.legacy_provider.as_deref()), (Some("How to connect"), Some(token)), "{folder}");
+        let legacy = manifest.way(None).unwrap();
+        assert_eq!((legacy.provider, legacy.flow), (Some(token), ApiKeyGuided), "{folder}");
+        assert_eq!(legacy.secrets.iter().map(|secret| (secret.name.as_str(), secret.env.as_str())).collect::<Vec<_>>(), [(name, env)], "{folder}");
+        let browser = manifest.way(Some("browser")).unwrap();
+        assert_eq!((manifest.auth.providers[0].name.as_str(), browser.flow, browser.login_url_only), ("Browser sign-in", DeviceCode, page_alone), "{folder}");
+        // Heroku takes the approval only from its machine's network, and
+        // Fly.io's page may show a code to finish with instead.
+        assert_eq!((browser.login_same_network, browser.may_paste_code(), browser.pastes_code()), (folder == "heroku", folder == "flyctl", false), "{folder}");
+        assert_eq!((browser.login_args, browser.logout_args), (&strings(login)[..], &strings(logout)[..]), "{folder}");
+        assert!(browser.secrets.is_empty() && !browser.test_args.is_empty(), "{folder}");
+        // Its owner's steps alone: an agent is refused each.
+        for words in [login, logout].into_iter().filter(|words| !words.is_empty()) {
+            assert!(blocked(manifest, words), "{folder}: {words:?}");
+        }
+        assert!(check_blocked_subcommands(manifest, browser.test_args).is_ok() && check_blocked_flags(manifest, browser.test_args).is_ok(), "{folder}");
+    }
+    // Where a sign-in is kept under `~`, each profile has a home of its own.
+    for folder in ["railway", "netlify", "heroku"] {
+        assert!(all[folder].profile_spec().isolate_home, "{folder}");
+    }
+    assert_eq!(all["flyctl"].profile_spec().config_dir_env.as_deref(), Some("FLY_CONFIG_DIR"));
+    assert_eq!(all["heroku"].runtime.env_overrides.get("HEROKU_NETRC_WRITE").map(String::as_str), Some("true"));
+    assert_eq!(all["netlify"].runtime.env_overrides.get("NETLIFY_USE_LEGACY_AUTH_STORAGE").map(String::as_str), Some("1"));
+    let way = |folder: &str| all[folder].way(Some("browser")).unwrap();
+    assert!(!way("flyctl").login_terminal && !way("railway").login_terminal);
+    assert_eq!(way("flyctl").login_complete_args, strings(&["auth", "login", "--code", integ::LOGIN_CODE_ARG]));
+    // A token on the command line is no agent's to give: the profile's own
+    // sign-in is what its runs act as, at every level.
+    for call in [&["apps", "list", "--access-token", "x"][..], &["apps", "list", "--access-token=x"], &["apps", "list", "-t", "x"]] {
+        assert!(check_blocked_flags(&all["flyctl"], &strings(call)).is_err(), "{call:?}");
+    }
+    assert!(blocked(&all["heroku"], &["auth:logout"]), "no agent's either");
+    assert_eq!((way("netlify").login_terminal, way("netlify").login_terminal_enter_on), (true, None));
+    assert_eq!((way("heroku").login_terminal, way("heroku").login_terminal_enter_on), (true, Some("Press any key")));
+
+    // PlanetScale's is the machine's own device sign-in; its CLI's is never run.
+    let planetscale = &all["planetscale"];
+    let browser = way("planetscale");
+    assert!(browser.oauth_device() && !["flyctl", "railway", "netlify", "heroku"].iter().any(|folder| way(folder).oauth_device()));
+    let run = browser.oauth_device_run().unwrap();
+    assert_eq!((run.device_url.as_str(), run.token_url.as_str(), run.revoke_url.as_deref()), ("https://auth.planetscale.com/oauth/authorize_device", "https://auth.planetscale.com/oauth/token", Some("https://auth.planetscale.com/oauth/revoke")));
+    assert_eq!((run.scopes, run.token_env.as_str()), (strings(&["read_databases", "write_databases", "read_user", "read_organization"]), "PLANETSCALE_API_TOKEN"));
+    assert_eq!(browser.test_json_match, &BTreeMap::from([("authenticated".to_string(), json!(true))]));
+    let service = planetscale.way(None).unwrap();
+    assert_eq!(service.fields.iter().map(|field| (field.name.as_str(), field.env.as_deref())).collect::<Vec<_>>(), [("organization", None), ("service_token_id", Some("PLANETSCALE_SERVICE_TOKEN_ID"))]);
+    for call in [&["org", "list", "--api-token", "x"][..], &["org", "list", "--api-token=x"], &["org", "list", "--service-token", "x"], &["org", "list", "--service-token-id=x"]] {
+        assert!(check_blocked_flags(planetscale, &strings(call)).is_err(), "{call:?}");
+    }
+    // No shipped way but it is the machine's own: GitHub's and GitLab's
+    // `oauth` stand beside `login_args` of their own.
+    let own: Vec<&str> = all.iter().filter(|(_, manifest)| manifest.auth.ways().iter().any(|way| way.oauth_device())).map(|(folder, _)| folder.as_str()).collect();
+    assert_eq!(own, ["planetscale"]);
+}
+
+/// A browser sign-in can do all its member can, so Read-only is Pill's to
+/// hold: each of the five runs plain reads there, never a change, a value
+/// that is a secret, a page opened on the machine, or a whole record that
+/// holds either.
+#[test]
+fn five_hosting_clis_hold_read_only_to_plain_reads() {
+    use integ::CapabilityTier::{ReadOnly, Standard};
+    let all: BTreeMap<String, IntegrationManifest> = shipped().into_iter().collect();
+    let runs = |folder: &str, tier, call: &[&str]| {
+        let manifest = &all[folder];
+        let argv = strings(call);
+        let flags = manifest.runtime.blocked_flags.iter().filter(|entry| entry.tier.is_none_or(|only| only == tier));
+        let refused = flags.clone().any(|entry| entry.subcommand.as_ref().is_none_or(|words| argv.starts_with(words)) && argv.iter().any(|word| word.split('=').next() == Some(entry.flag.as_str())));
+        manifest.runtime.tier_allows(tier, &argv) && check_blocked_subcommands(manifest, &argv).is_ok() && !refused
+    };
+    for (folder, reads, not) in [
+        ("flyctl", &[&["apps", "list", "--json"][..], &["status", "-a", "x"], &["logs", "-a", "x", "--no-tail"], &["auth", "whoami", "--json"]][..], &[&["deploy"][..], &["secrets", "list"], &["secrets", "set", "A=b"], &["status", "--json"], &["machine", "list", "-j"], &["machine", "status", "1"], &["machine", "destroy", "1"], &["config", "env"], &["platform", "status"], &["apps"]][..]),
+        ("railway", &[&["list", "--json"], &["whoami", "--json"], &["deployment", "list", "--json"], &["logs", "--build", "1"]], &[&["variable", "list", "--json"], &["variable", "set", "A=b"], &["environment", "config"], &["bucket", "credentials"], &["domain"], &["up"], &["api", "query"], &["usage", "limit", "set"]]),
+        ("netlify", &[&["sites:list"], &["api", "listSiteDeploys", "--data", "{}"], &["logs", "--json"]], &[&["sites:list", "--json"], &["sites:delete", "1"], &["env:list", "--json"], &["api", "deleteSite"], &["api", "getSite"], &["api", "--list"], &["deploy"], &["status:hooks"]]),
+        ("planetscale", &[&["org", "list", "--format", "json"], &["branch", "schema", "db", "main"], &["deploy-request", "diff", "db", "1"]], &[&["sql", "db", "main"], &["database", "delete", "db"], &["database", "dump", "db", "main"], &["branch", "list", "db", "--web"], &["branch", "list", "db", "-w"], &["password", "list", "db"], &["deploy-request", "deploy", "db", "1"]]),
+        ("heroku", &[&["apps", "--json"], &["releases", "--app", "x"]], &[&["config", "--app", "x"], &["apps:destroy"], &["ps:scale", "web=2"]]),
+    ] {
+        for call in reads {
+            assert!(runs(folder, ReadOnly, call), "{folder}: {call:?} is a read");
+        }
+        for call in not {
+            assert!(!runs(folder, ReadOnly, call), "{folder}: {call:?} is not Read-only's");
+        }
+    }
+    // What Read-only is refused a flag for, Standard still runs.
+    for (folder, call) in [("flyctl", &["status", "--json"][..]), ("netlify", &["sites:list", "--json"]), ("planetscale", &["branch", "list", "db", "--web"])] {
+        assert!(runs(folder, Standard, call), "{folder}: {call:?}");
+    }
+}
+
 /// Heroku: npm only, telemetry off with the `"true"` it reads, update
 /// checks off, the cache in the profile on macOS too, and every spelling of
 /// a command that signs in, prints a token, updates, opens a shell, a
@@ -8654,9 +8771,10 @@ fn heroku_keeps_its_key_cache_and_commands_to_the_profile() {
     assert_eq!(resolved.env.get("GIT_CONFIG_GLOBAL").map(String::as_str), Some(profile.join("config/gitconfig").to_str().unwrap()), "its credential helper lands in the profile's gitconfig");
     assert_eq!(resolved.env.get("HEROKU_API_KEY").map(String::as_str), Some("HRKU-test"));
     assert!(!resolved.env.contains_key("HOME") && !heroku.runtime.env_overrides.contains_key("GIT_CONFIG_GLOBAL"));
-    assert_eq!(heroku.auth.flow, Some(integ::AuthFlow::ApiKeyGuided));
-    assert_eq!(heroku.auth.test_args, strings(&["auth:whoami"]));
-    assert!(check_blocked_subcommands(&heroku, &heroku.auth.test_args).is_ok());
+    let token = heroku.way(None).expect("a profile from before its ways in");
+    assert_eq!((token.provider, token.flow), (Some("api_token"), integ::AuthFlow::ApiKeyGuided));
+    assert_eq!(token.test_args, strings(&["auth:whoami"]));
+    assert!(check_blocked_subcommands(&heroku, token.test_args).is_ok());
 
     // Colon, space and alias forms, any case, behind flags.
     for call in [

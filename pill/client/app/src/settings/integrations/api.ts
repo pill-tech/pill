@@ -29,7 +29,7 @@ import { onHubSwitch } from "../../shell/hubSwitch";
 import { shared } from "../areaPage";
 import { directOrigin } from "../../files/stream";
 import { BUNDLED_MANIFESTS } from "./roster.gen";
-import { autoReauthAdd, autoReauthRules, autoReauthState, buildCatalog, hostedByHub, osWord, shippedIds, withoutCodeWays } from "./catalog";
+import { autoReauthAdd, autoReauthRules, autoReauthState, buildCatalog, hostedByHub, osWord, shippedIds, withoutCodeWays, withoutStaged } from "./catalog";
 import { LEVELS } from "./types";
 import { bounceCallbackOrigin, oauthStateOf, onOauthBounceCallback } from "./oauthBounce";
 import { LINK_ID, readMethod, readWallet } from "./stripeLink";
@@ -313,7 +313,9 @@ function readSignIn(s: Record<string, unknown>): PluginSignIn {
     ...text("provider"),
     hosted: s.hosted === true,
     ...text("authorize_url"),
+    ...text("device_url"),
     ...text("token_url"),
+    ...text("revoke_url"),
     setup_values: arr(s.setup_values)
       .map(obj)
       .map((x) => ({ name: str(x.name), chosen: x.chosen === true, values: words(x.values) }))
@@ -399,14 +401,16 @@ export function catalogWaits(id: string): boolean {
 /**
  * The catalog of `hub`'s manifests over the bundled ones (none: the bundled alone), as a hub that offers Telegram's
  * sign-in in the app, or does not, is drawn; and one that takes pasted sign-in codes, or does not: there an integration
- * with no other way in is left out (`withoutCodeWays`).
+ * with no other way in is left out (`withoutCodeWays`). `devClis`: it offers the hosting CLIs signed in through the
+ * browser; elsewhere they are left out (`withoutStaged`), whatever its answer or the bundled roster holds.
  */
-export function catalogOf(bundled: readonly RawManifest[], hub: readonly RawManifest[] | null, inAppLogin: boolean, codes: boolean): Entry[] {
+export function catalogOf(bundled: readonly RawManifest[], hub: readonly RawManifest[] | null, inAppLogin: boolean, codes: boolean, devClis: boolean): Entry[] {
   const drawn = (list: readonly RawManifest[]) => {
     const ways = inAppLogin ? list : list.map(beforeInAppLogin);
     return codes ? ways : ways.flatMap((m) => withoutCodeWays(m) ?? []);
   };
-  return hub?.length ? buildCatalog(drawn(bundled), drawn(mergeManifests(bundled, hub))) : buildCatalog(drawn(bundled));
+  const all = hub?.length ? buildCatalog(drawn(bundled), drawn(mergeManifests(bundled, hub))) : buildCatalog(drawn(bundled));
+  return devClis ? all : withoutStaged(all);
 }
 
 /** Each machine the workspace's health names, and whether it is up now. */
@@ -605,13 +609,16 @@ const catalogState = shared(() => {
   const inAppLogin = createMemo(() => hasFeature("telegram_in_app_login"));
   /** Whether it takes pasted sign-in codes: until it has said so, what signs in no other way is not listed. */
   const takesCodes = createMemo(() => hubTakesSignInCodes());
-  // Built again only when the manifests change, or either word: a machine's word alone leaves the catalog as it is.
-  let last: { from: RawManifest[] | null; login: boolean; codes: boolean; entries: Entry[] } | null = null;
+  /** Whether it offers Fly.io, Railway, Netlify, Heroku and PlanetScale: until it has said so, none is listed. */
+  const devClis = createMemo(() => hasFeature("integration_dev_clis_native_login"));
+  // Built again only when the manifests change, or one of these words: a machine's word alone leaves the catalog as it is.
+  let last: { from: RawManifest[] | null; login: boolean; codes: boolean; clis: boolean; entries: Entry[] } | null = null;
   const list = () => {
     const m = answer()?.manifests ?? null;
     const login = !!m?.length && inAppLogin();
     const codes = takesCodes();
-    if (!last || last.from !== m || last.login !== login || last.codes !== codes) last = { from: m, login, codes, entries: catalogOf(BUNDLED_MANIFESTS, m, login, codes) };
+    const clis = devClis();
+    if (!last || last.from !== m || last.login !== login || last.codes !== codes || last.clis !== clis) last = { from: m, login, codes, clis, entries: catalogOf(BUNDLED_MANIFESTS, m, login, codes, clis) };
     return last.entries;
   };
   const entries: CatalogList = Object.assign(list, { loaded: whole, failed: () => fullFailed() && !whole(), reload: retry });
