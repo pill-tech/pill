@@ -2717,6 +2717,7 @@ function OutcomePager(props: { left: number; limit: number; total: number; noun:
 function ProjectHead(props: { project: Row }): JSX.Element {
   const id = () => str(props.project.id);
   const act = (value: string) => {
+    if (value === "overview") go({ project: id(), screen: { kind: "none" } });
     if (value === "deliverables") go({ project: id(), screen: { kind: "deliverables" } });
     if (value === "queue") go({ project: id(), screen: { kind: "queue" } });
     if (value === "board") go({ project: id(), screen: { kind: "board" } });
@@ -2735,7 +2736,13 @@ function ProjectHead(props: { project: Row }): JSX.Element {
           <Ic i="i-more" />
         </MenuTrigger>
         <MenuContent class="pop upop" side="bottom" align="end" sideOffset={4} collisionPadding={8}>
-          {/* First: what agents and Pill opened in the project (UNIFIED_SPEC 7.5), in place of the sidebar's old fold. */}
+          {/* The project's own page, as its rail button opens it. A phone has it as the first row of the list. */}
+          <Show when={!phone()}>
+            <MenuItem class="mi" value="overview">
+              Overview
+            </MenuItem>
+          </Show>
+          {/* What agents and Pill opened in the project (UNIFIED_SPEC 7.5), in place of the sidebar's old fold. */}
           <MenuItem class="mi" value="agent-discussions">
             Agent Activity
           </MenuItem>
@@ -2987,6 +2994,10 @@ export function Column(props: { visible?: () => boolean }): JSX.Element {
     },
   });
   const halfCtl = { outcomes: halfOf("outcomes"), discussions: halfOf("discussions") };
+  const homeAct = (value: string) => {
+    if (value === "overview") go({ project: null, screen: { kind: "none" } });
+    if (value === "deliverables" || value === "terminal") go({ project: null, screen: { kind: value } });
+  };
   // On the desktop, while the member is in Settings, the list of areas is the sidebar's body (UNIFIED_SPEC 7.12): the
   // rail, the top row and the foot stay the app's. The phone's column is unchanged (Settings is a root screen there).
   const inSettings = () => place().screen.kind === "settings-page" && !phone();
@@ -3012,11 +3023,17 @@ export function Column(props: { visible?: () => boolean }): JSX.Element {
         fallback={
           <div class="pj">
             <h2 class="pjn">Home</h2>
-            <Menu onAction={(value) => (value === "deliverables" || value === "terminal") && go({ project: null, screen: { kind: value } })}>
+            <Menu onAction={homeAct}>
               <MenuTrigger class="ib" aria-label="Home menu">
                 <Ic i="i-more" />
               </MenuTrigger>
               <MenuContent class="pop upop" side="bottom" align="end" sideOffset={4} collisionPadding={8}>
+                {/* Home's own page, as the rail's Home opens it. A phone has it in More. */}
+                <Show when={!phone()}>
+                  <MenuItem class="mi" value="overview">
+                    Overview
+                  </MenuItem>
+                </Show>
                 <MenuItem class="mi" value="deliverables">
                   Deliverables
                 </MenuItem>

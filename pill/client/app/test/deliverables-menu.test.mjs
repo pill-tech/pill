@@ -1,5 +1,6 @@
 // Deliverables is opened from the "···" menu beside the title, Home's and every project's, whether or not anything was
 // delivered there (owner, 22 Dec 2026): never a row of the sidebar, never in the phone's More, and no switch in Settings.
+// Off a phone the same menus lead with Overview, the scope's own page (owner, 25 Dec 2026).
 // The real app on a hub: a desktop with a mouse, an iPad and a phone under a finger. Then the list itself: a row opened,
 // searched, narrowed by kind, what it says when the hub has more than it gave, and when a later read fails.
 
@@ -11,6 +12,9 @@ import { openApp } from "./browser.mjs";
 import { cmd, rows, seedDeliverables, seedTextDeliverable } from "./deliverables-seed.mjs";
 
 const J = JSON.stringify;
+/** The scope's own page off a phone: Home's briefing, and a project's. */
+const HOME_PAGE = ".home-th";
+const PROJECT_PAGE = ".main.pjo";
 /** `DELIVERABLES_SHOTS=<folder>` keeps pictures of the list. */
 const SHOTS = process.env.DELIVERABLES_SHOTS ?? "";
 if (SHOTS) mkdirSync(SHOTS, { recursive: true });
@@ -42,7 +46,26 @@ for (const [name, width, height, finger] of [["desktop", 1440, 900, false], ["iP
         await app.run(`(${ITEMS}.find((x) => x.textContent.trim() === 'Deliverables').click(), true)`);
         await app.until(`location.hash === ${J(`${hash}${hash.endsWith("/") ? "" : "/"}deliverables`)}`);
       };
-      const PROJECT = ["Agent Activity", "Deliverables", "Queue", "Settings", "Message board", "Pause", "Stop"];
+      /** Overview chosen from the same menu, open over the place's Deliverables: the scope's own page, at its own address. */
+      const overview = async (hash, label, page) => {
+        await app.until(`location.hash === ${J(`${hash}${hash.endsWith("/") ? "" : "/"}deliverables`)} && ${TRIGGER}?.getAttribute('aria-label') === ${J(label)}`, 15_000);
+        assert.equal(await app.run(`!!document.querySelector(${J(page)})`), false, `${hash}: not on its Overview yet`);
+        await app.run(`(${TRIGGER}.click(), true)`);
+        await app.until(`${ITEMS}.length > 0`);
+        await app.run(`(${ITEMS}.find((x) => x.textContent.trim() === 'Overview').click(), true)`);
+        await app.until(`location.hash === ${J(hash)} && !!document.querySelector(${J(page)}) && !document.querySelector('.dlx')`, 15_000);
+        // Chosen again where it already is: nothing moves, and Back has no second entry to cross.
+        const before = await app.run(`history.length`);
+        await app.run(`(${TRIGGER}.click(), true)`);
+        await app.until(`${ITEMS}.length > 0`);
+        await app.run(`(${ITEMS}.find((x) => x.textContent.trim() === 'Overview').click(), true)`);
+        await app.until(`${ITEMS}.length === 0`);
+        await app.run(`new Promise((r) => setTimeout(() => r(true), 200))`);
+        assert.deepEqual(await app.run(`[location.hash, history.length]`), [hash, before], `${hash}: Overview from Overview`);
+      };
+      const OVER = name === "phone" ? [] : ["Overview"];
+      const HOME = [...OVER, "Deliverables"];
+      const PROJECT = [...OVER, "Agent Activity", "Deliverables", "Queue", "Settings", "Message board", "Pause", "Stop"];
       const empty = () => app.until(`document.querySelector('.dlx')?.textContent.includes('Nothing delivered yet')`, 15_000);
 
       cmd(app.hub, "harness.add", { name: "claude-code", version: "1" });
@@ -50,14 +73,16 @@ for (const [name, width, height, finger] of [["desktop", 1440, 900, false], ["iP
       cmd(app.hub, "project.create", { name: "Quiet" });
       const id = (n) => rows(app.hub, "project").find((p) => p.name === n).id;
       await app.until(`__pill.the().status.caughtUp`, 30_000);
-      await through("#/", "Home menu", ["Deliverables"]);
+      await through("#/", "Home menu", HOME);
       await empty();
+      if (name !== "phone") await overview("#/", "Home menu", HOME_PAGE);
       await through(`#/p/${id("Quiet")}`, "Quiet menu", PROJECT);
       await empty();
+      if (name !== "phone") await overview(`#/p/${id("Quiet")}/`, "Quiet menu", PROJECT_PAGE);
 
       const seeded = seedDeliverables(app.hub);
       const at_ = rows(app.hub, "project").find((p) => p.id === seeded.project).name;
-      await through("#/", "Home menu", ["Deliverables"]);
+      await through("#/", "Home menu", HOME);
       await app.until(`!!document.querySelector('.dlx .dlx-r')`, 25_000);
       await through(`#/p/${seeded.project}`, `${at_} menu`, PROJECT);
       await app.until(`!!document.querySelector('.dlx .dlx-r')`, 25_000);

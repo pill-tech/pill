@@ -60,7 +60,7 @@ for (const [device, width, height] of [
       const rowsOnly = await app.run(measure);
       await app.shot(join(out, `${device}-${width}x${height}${touch ? "-coarse" : ""}-${mode}-outcomes.png`));
       await app.run(`document.querySelector('.pj [data-slot=menu-trigger], .pj .ib').click()`);
-      await app.until(`document.querySelectorAll('[role=menu] .mi').length === 7`, 10_000);
+      await app.until(`document.querySelectorAll('[role=menu] .mi').length === ${device === "phone" ? 7 : 8}`, 10_000);
       await wait(400);
       const m = await app.run(measure);
       await app.shot(join(out, `${device}-${width}x${height}${touch ? "-coarse" : ""}-${mode}-menu.png`));
