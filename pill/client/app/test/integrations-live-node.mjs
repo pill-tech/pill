@@ -227,94 +227,172 @@ async function relayTo(addr) {
 }
 
 /**
+ * How long one call of the hub's CLI may take (`hubCall`'s in browser.mjs), and how long a node has to come once it is
+ * started. The second leaves out `pair`, and is looked at between calls: one under way then may run on for its own time.
+ */
+const STATUS_MS = 20_000;
+const START_MS = 90_000;
+
+const tailOf = (text, most) => String(text ?? "").trim().slice(-most);
+
+/** The end of the node's own log (`engine/logs/zeron-node.log`), kept from before its first line on stdout; "" with none. */
+const nodeLog = (data, most = 3000) => {
+  try {
+    return tailOf(readFileSync(join(data, "engine", "logs", "zeron-node.log"), "utf8"), most);
+  } catch {
+    return "";
+  }
+};
+
+/** What a process that still runs is doing, as Linux says it: `S (sleeping), 14 threads, in futex_do_wait`; "" elsewhere. */
+const doing = (pid) => {
+  try {
+    const status = readFileSync(`/proc/${pid}/status`, "utf8");
+    const of = (name) => new RegExp(`^${name}:\\s*(.+)$`, "m").exec(status)?.[1] ?? "?";
+    let at = "";
+    try {
+      at = readFileSync(`/proc/${pid}/wchan`, "utf8").trim();
+    } catch {}
+    return `${of("State")}, ${of("Threads")} threads${at && at !== "0" ? `, in ${at}` : ""}`;
+  } catch {
+    return "";
+  }
+};
+
+/**
  * Pairs and starts a real `pill-node` named "Live studio" (or `name`) with the demo's hub (`app.hub`), its stand-in
  * programs in place, and waits until the hub has it on its line. `{ id, dir, data, home, stop() }`. `env`: more variables for
  * the node; `prepare(marks)`: what else it finds, given the folder the stand-ins write in, answering the folders to
  * look for programs in before the PATH's. `relay`: its line goes through a relay of this process, which `cut()` breaks
  * (and refuses anew) and `mend()` lets through again, the node running all along.
+ *
+ * A start that fails stops the node and its relay and removes its folder (not what the node had started itself, which may
+ * outlive a SIGKILL), and says all there is to go on: how the node ended (its code or its signal) or what it is doing,
+ * the hub's last answer, and the end of its output and own log. A cleanup that fails is said on stderr beside it.
+ * `bins`, `startMs`, `statusMs`: a stand-in hub and node and shorter waits, for live-node-start.test.mjs.
  */
-export async function liveNode(app, { name: called = "Live studio", env: more = {}, prepare = () => [], relay = false } = {}) {
+export async function liveNode(app, { name: called = "Live studio", env: more = {}, prepare = () => [], relay = false, bins = {}, startMs = START_MS, statusMs = STATUS_MS } = {}) {
+  const { hub: hubBin = HUB, node: nodeBin = PILL_NODE } = bins;
   const dir = mkdtempSync(join(tmpdir(), "pill-live-node-"));
-  const marks = join(dir, "marks");
-  mkdirSync(marks, { recursive: true });
-  const data = join(dir, "node");
-  const bin = join(data, "integrations", "bin");
-  mkdirSync(bin, { recursive: true });
-  const { gh, wacli, glab } = programs(marks);
-  for (const [name, text, plugin] of [
-    ["gh", gh, "github"],
-    ["wacli", wacli, "wacli"],
-    ["glab", glab, "gitlab"],
-  ]) {
-    writeFileSync(join(bin, name), text);
-    chmodSync(join(bin, name), 0o755);
-    // Also where the node keeps its manifest's pinned release (`installs/<plugin id>/<version>/<program>`): a sheet's
-    // install (a first link sends one) finds it there and links it, as it would a release it had fetched before, so the
-    // real program is never downloaded over the stand-in.
-    const at = installedAt(data, plugin);
-    mkdirSync(at, { recursive: true, mode: 0o700 });
-    writeFileSync(join(at, name), text);
-    chmodSync(join(at, name), 0o755);
-  }
-  const paired = JSON.parse(execFileSync(HUB, ["pair", called, "--data", app.hub]).toString());
-  if (!paired.ok || !paired.node || !paired.key) throw new Error(`pair: ${J(paired)}`);
-  const addr = readFileSync(join(app.hub, "nodes.addr"), "utf8").trim();
-  const home = join(dir, "home");
-  mkdirSync(home, { recursive: true });
-  const line = relay ? await relayTo(addr) : null;
-  const env = {
-    PATH: [...prepare(marks), process.env.PATH ?? "/usr/bin:/bin"].join(":"),
-    HOME: home,
-    LANG: "C.UTF-8",
-    PILL_HUB: line ? line.url : /^(ws|wss|unix):/.test(addr) ? addr : `ws://${addr}`,
-    PILL_NODE_ID: paired.node,
-    PILL_NODE_KEY: paired.key,
-    PILL_NODE_DATA: data,
-    PILL_ENGINE_PORT: String(await freePort()),
-    RUST_LOG: process.env.RUST_LOG ?? "info",
-    ...more,
-  };
-  const proc = spawn(PILL_NODE, ["run"], { env, stdio: ["pipe", "pipe", "pipe"] });
-  let log = "";
-  proc.stdout.on("data", (d) => (log = (log + d).slice(-20_000)));
-  proc.stderr.on("data", (d) => (log = (log + d).slice(-20_000)));
-  let exited = null;
-  proc.on("exit", (code) => (exited = code));
-  const online = () => {
-    try {
-      const status = JSON.parse(execFileSync(HUB, ["get", "status", "{}", "--data", app.hub]).toString());
-      return J(status.result?.connected ?? status.connected ?? []).includes(paired.node);
-    } catch {
-      return false;
-    }
-  };
-  for (let i = 0; i < 300 && !online(); i++) {
-    if (exited !== null) throw new Error(`pill-node stopped (${exited}): ${log.slice(-3000)}`);
-    await sleep(200);
-  }
-  if (!online()) throw new Error(`pill-node never came on the hub's line: ${log.slice(-3000)}`);
-  return {
-    id: paired.node,
-    dir: marks,
-    data,
-    // The person's own home there, where their CLIs keep their files.
-    home,
-    log: () => log,
-    approve: (file = "approve") => writeFileSync(join(marks, file), "yes"),
-    cut: () => line?.cut(),
-    mend: () => line?.mend(),
-    /** Held still, its line up and nothing answered; let go again. */
-    hold: () => proc.kill("SIGSTOP"),
-    free: () => proc.kill("SIGCONT"),
-    async stop() {
-      line?.close();
+  let line = null;
+  let proc = null;
+  // How it ended: `{ code, signal }` (a signal's end has no code), or `{ error }` when it never started. Null: it runs.
+  let ended = null;
+  const stop = async () => {
+    line?.close();
+    if (proc && !ended) {
       proc.kill("SIGCONT");
       proc.kill("SIGTERM");
-      for (let i = 0; i < 50 && exited === null; i++) await sleep(100);
-      if (exited === null) proc.kill("SIGKILL");
-      rmSync(dir, { recursive: true, force: true });
-    },
+      for (let i = 0; i < 50 && !ended; i++) await sleep(100);
+      if (!ended) proc.kill("SIGKILL");
+      for (let i = 0; i < 20 && !ended; i++) await sleep(100);
+    }
+    // Retried: what the node had started may still be writing there as it goes.
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   };
+  try {
+    return await start();
+  } catch (e) {
+    // Never in place of why it failed.
+    await stop().catch((left) => console.error(`liveNode: a failed start was not all cleaned up (${dir}): ${left?.message ?? left}`));
+    throw e;
+  }
+
+  async function start() {
+    const marks = join(dir, "marks");
+    mkdirSync(marks, { recursive: true });
+    const data = join(dir, "node");
+    const bin = join(data, "integrations", "bin");
+    mkdirSync(bin, { recursive: true });
+    const { gh, wacli, glab } = programs(marks);
+    for (const [name, text, plugin] of [
+      ["gh", gh, "github"],
+      ["wacli", wacli, "wacli"],
+      ["glab", glab, "gitlab"],
+    ]) {
+      writeFileSync(join(bin, name), text);
+      chmodSync(join(bin, name), 0o755);
+      // Also where the node keeps its manifest's pinned release (`installs/<plugin id>/<version>/<program>`): a sheet's
+      // install (a first link sends one) finds it there and links it, as it would a release it had fetched before, so the
+      // real program is never downloaded over the stand-in.
+      const at = installedAt(data, plugin);
+      mkdirSync(at, { recursive: true, mode: 0o700 });
+      writeFileSync(join(at, name), text);
+      chmodSync(join(at, name), 0o755);
+    }
+    const paired = JSON.parse(execFileSync(hubBin, ["pair", called, "--data", app.hub], { timeout: statusMs, killSignal: "SIGKILL" }).toString());
+    if (!paired.ok || !paired.node || !paired.key) throw new Error(`pair: ${J(paired)}`);
+    const addr = readFileSync(join(app.hub, "nodes.addr"), "utf8").trim();
+    const home = join(dir, "home");
+    mkdirSync(home, { recursive: true });
+    line = relay ? await relayTo(addr) : null;
+    const env = {
+      PATH: [...prepare(marks), process.env.PATH ?? "/usr/bin:/bin"].join(":"),
+      HOME: home,
+      LANG: "C.UTF-8",
+      PILL_HUB: line ? line.url : /^(ws|wss|unix):/.test(addr) ? addr : `ws://${addr}`,
+      PILL_NODE_ID: paired.node,
+      PILL_NODE_KEY: paired.key,
+      PILL_NODE_DATA: data,
+      PILL_ENGINE_PORT: String(await freePort()),
+      RUST_LOG: process.env.RUST_LOG ?? "info",
+      ...more,
+    };
+    const since = Date.now();
+    proc = spawn(nodeBin, ["run"], { env, stdio: ["pipe", "pipe", "pipe"] });
+    // First: with no file left to open (EMFILE), it has no streams, and its error is still to come.
+    proc.on("error", (e) => {
+      // Also a signal that could not be sent, to one that runs: only one with no process never started.
+      if (proc.pid === undefined) ended = { error: e };
+    });
+    proc.on("exit", (code, signal) => (ended = { code, signal }));
+    let log = "";
+    proc.stdout?.on("data", (d) => (log = (log + d).slice(-20_000)));
+    proc.stderr?.on("data", (d) => (log = (log + d).slice(-20_000)));
+    // The hub's last answer, or why it gave none: a hub that will not say is not a node that never came.
+    let status = "never asked";
+    const online = () => {
+      try {
+        const said = JSON.parse(execFileSync(hubBin, ["get", "status", "{}", "--data", app.hub], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: statusMs, killSignal: "SIGKILL" }));
+        const connected = said.result?.connected ?? said.connected;
+        status = connected ? `connected ${J(connected)}` : `answered ${J(said).slice(0, 300)}`;
+        return J(connected ?? []).includes(paired.node);
+      } catch (e) {
+        const why = e.code === "ETIMEDOUT" ? `no answer in ${statusMs} ms` : e.status != null ? `exit ${e.status}` : e.signal ? `ended by ${e.signal}` : e.message;
+        status = `failed: ${[why, tailOf(e.stderr, 300)].filter(Boolean).join(": ").replace(/\s+/g, " ")}`;
+        return false;
+      }
+    };
+    // The first line holds the facts, for a caller that keeps only so much of it; what the node said comes under it.
+    const failed = (what) => {
+      const facts = [`node ${paired.node}`, `pid ${proc.pid ?? "none"}`, !ended && doing(proc.pid), `after ${((Date.now() - since) / 1000).toFixed(1)}s`, `PILL_HUB ${env.PILL_HUB}`, `hub status ${status}`];
+      const own = nodeLog(data);
+      return new Error([`${what} (${facts.filter(Boolean).join("; ")})`, log.trim() ? `its output:\n${tailOf(log, 3000)}` : "its output: nothing", own ? `its log:\n${own}` : "its log: none"].join("\n"));
+    };
+    const dead = () => (ended.error ? failed(`pill-node did not start: ${ended.error.message}`) : failed(`pill-node stopped (${ended.signal ?? `exit ${ended.code}`})`));
+    for (;;) {
+      if (online()) break;
+      // A turn of the loop first: the call above held up this process's own word of the node's end.
+      await sleep(200);
+      if (ended) throw dead();
+      if (Date.now() - since > startMs) throw failed("pill-node never came on the hub's line");
+    }
+    return {
+      id: paired.node,
+      dir: marks,
+      data,
+      // The person's own home there, where their CLIs keep their files.
+      home,
+      log: () => log,
+      approve: (file = "approve") => writeFileSync(join(marks, file), "yes"),
+      cut: () => line?.cut(),
+      mend: () => line?.mend(),
+      /** Held still, its line up and nothing answered; let go again. */
+      hold: () => proc.kill("SIGSTOP"),
+      free: () => proc.kill("SIGCONT"),
+      stop,
+    };
+  }
 }
 
 /**

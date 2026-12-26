@@ -4634,7 +4634,10 @@ async function terminalWalk(findings) {
       }
     }
   } catch (e) {
-    findings.push({ view: "Terminal", rule: "missing-view", detail: `the walk stopped: ${String(e?.message ?? e).slice(0, 300)}` });
+    // All of it on stderr (a node that did not start says its output and its log); the finding keeps its first line.
+    const why = String(e?.message ?? e);
+    console.error(`layout-lint: the Terminal's walk stopped: ${why}`);
+    findings.push({ view: "Terminal", rule: "missing-view", detail: `the walk stopped: ${why.split("\n", 1)[0].slice(0, 1000)}` });
   } finally {
     await box?.stop().catch(() => {});
     await node?.stop().catch(() => {});
