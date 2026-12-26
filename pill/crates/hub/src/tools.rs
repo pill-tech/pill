@@ -11071,7 +11071,7 @@ mod tests {
         }
         assert!(seen >= 6, "the lines name tools: {seen}");
         let named: Vec<&str> = crate::runner::prompt::tools_named(pill_record::CHECK_IN_LINE).collect();
-        for name in ["thread_member_messages", "outcome_hand_over", "rule_add"] {
+        for name in ["ask_withdraw", "ask_update", "thread_member_messages", "outcome_hand_over", "rule_add"] {
             assert!(named.contains(&name), "{named:?}");
         }
         assert!(crate::runner::prompt::tools_named(pill_record::REACT_LINE).any(|name| name == "ask_answer"));

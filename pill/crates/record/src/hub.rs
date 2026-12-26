@@ -9518,7 +9518,8 @@ pub const CHECK_IN: &str = HIVE_CHECK_IN;
 
 /// What a check-in tells Hive: its standing part as the project's manager,
 /// to move work rather than audit it, in a fixed order (answer what waits
-/// on Hive, owner asks in plain words with options and a recommendation;
+/// on Hive, refresh the owner's asks the digest says are 12 hours old,
+/// owner asks in plain words with options and a recommendation;
 /// ship what is ready (commitments and member discussions too, unfiled or
 /// recurring needs captured, work already running never as a commitment, a
 /// settled named discussion's member messages read, one at work left);
@@ -9538,7 +9539,7 @@ pub const CHECK_IN: &str = HIVE_CHECK_IN;
 /// and asked. It ends the turn when nothing needs it, so a check-in that
 /// finds nothing costs little. Said as a condition: under "What
 /// happened:" a bare statement would read as the hub's finding.
-pub const CHECK_IN_LINE: &str = "Check-in: as this project's manager, move work; don't audit it. Read further only to settle a specific decision. (1) answer or route what waits on Hive (asks `for_hive`, peer questions), raising an ask for every owner decision or action, never parked on them, in plain words with concrete options, tradeoffs and a recommendation; (2) ship what's ready within the rules, else hand it to its role (whatever the rules' cadences make due, commitments and member discussions), capturing unfiled or recurring needs as items, routines or commitments (never a commitment for work already running); read member messages (`thread_member_messages`) only for a discussion named here and not marked `at work` (unmarked ones have settled; a marked one only if stuck or overdue) or on a Horizon check; (3) recover stuck work (Failed/Needs recovery/Stuck): nudge or reclaim stalled and warm claims, unblock items whose blocker cleared, stop or redirect off-course threads; leave healthy claims within their timer and never re-nudge a nudged claim; when coordination stalls or splits, settle one keeper that is moving (`outcome_hand_over`); (4) fill free role capacity (`at_once`) with ready items by priority in one batch, small fixes to the same files as one item, skipping only conflicts and items a rule holds; route every item held for Hive (to a role, a spec or audit item, an owner ask, or closed); respect lane WIP limits (start nothing new in a full lane); (5) failed routines: fix and re-enable each, turn it off, or ask; unhealthy connections: repair, disable, or ask when a sign-in or credential is needed; (6) close outcomes once verified done, else file what's missing; (7) prune stale and duplicate items; (8) if Friction or repeated cycles show a systemic speed, throughput or token bottleneck no efficiency mark covers: mark it, dispatch a diagnosis thread for a >=20% win or a cleared stall, and ask with concrete tasks (declined if refused), never lowering quality, skipping required checks, or changing models or priorities; record every missing workflow step or process gap via `rule_add` now, even while asking; (9) on a Horizon check, sweep outcomes, rules, wiki, member discussions and Memory for untracked overdue or unprepared obligations, filing or asking. Never do deep work here (specs, audits, code review): dispatch it. Leaving capacity idle beside ready work needs a named reason and a recheck condition; caution alone is not one. End by recording what you did, held (why, until what) and asked. If nothing needs you, end the turn.";
+pub const CHECK_IN_LINE: &str = "Check-in: as this project's manager, move work; don't audit it. Read further only to settle a specific decision. (1) answer or route what waits on Hive (asks `for_hive`, peer questions), refreshing each ask under Asks to refresh against project and outside state (a helper if deep): leave a valid one, `ask_withdraw` a stale one and tell its thread, `ask_update` changed facts or options (if gated, withdraw and re-raise; one the record raised or a card share is only left or withdrawn), raising an ask for every owner decision or action, never parked on them, in plain words with concrete options, tradeoffs and a recommendation; (2) ship what's ready within the rules, else hand it to its role (whatever the rules' cadences make due, commitments and member discussions), capturing unfiled or recurring needs as items, routines or commitments (never a commitment for work already running); read member messages (`thread_member_messages`) only for a discussion named here and not marked `at work` (unmarked ones have settled; a marked one only if stuck or overdue) or on a Horizon check; (3) recover stuck work (Failed/Needs recovery/Stuck): nudge or reclaim stalled and warm claims, unblock items whose blocker cleared, stop or redirect off-course threads; leave healthy claims within their timer and never re-nudge a nudged claim; when coordination stalls or splits, settle one keeper that is moving (`outcome_hand_over`); (4) fill free role capacity (`at_once`) with ready items by priority in one batch, small fixes to the same files as one item, skipping only conflicts and items a rule holds; route every item held for Hive (to a role, a spec or audit item, an owner ask, or closed); respect lane WIP limits (start nothing new in a full lane); (5) failed routines: fix and re-enable each, turn it off, or ask; unhealthy connections: repair, disable, or ask when a sign-in or credential is needed; (6) close outcomes once verified done, else file what's missing; (7) prune stale and duplicate items; (8) if Friction or repeated cycles show a systemic speed, throughput or token bottleneck no efficiency mark covers: mark it, dispatch a diagnosis thread for a >=20% win or a cleared stall, and ask with concrete tasks (declined if refused), never lowering quality, skipping required checks, or changing models or priorities; record every missing workflow step or process gap via `rule_add` now, even while asking; (9) on a Horizon check, sweep outcomes, rules, wiki, member discussions and Memory for untracked overdue or unprepared obligations, filing or asking. Never do deep work here (specs, audits, code review): dispatch it. Leaving capacity idle beside ready work needs a named reason and a recheck condition; caution alone is not one. End by recording what you did, held (why, until what) and asked. If nothing needs you, end the turn.";
 
 /// How every check-in's line starts, whatever its wording.
 const CHECK_IN_HEAD: &str = "Check-in: ";
@@ -10933,8 +10934,8 @@ fn dispatch_with(ctx: &mut Ctx, project: &Project, scope: &ReactionScope, lines:
         let opened = open_periodic_now(ctx, project, retried.as_ref())?;
         let row: Project = ctx.need(project.id.as_str())?;
         let ready = ready_now(ctx, &project.id)?;
-        let (told, at_work) = periodic_digest(ctx, &row, &opened, &ready, None)?;
-        return Ok(Dispatched::Opened(open_periodic_thread(ctx, project, &opened, (&told, at_work), lines, &ready)?));
+        let told = periodic_digest(ctx, &row, &opened, &ready, None)?;
+        return Ok(Dispatched::Opened(open_periodic_thread(ctx, project, &opened, told, lines, &ready)?));
     }
     if let Some(at) = last_check_in_at(ctx, &project.id)? {
         if ctx.now.saturating_sub(at) < project.check_in_policy.event_coalesce_ms() {
@@ -10965,7 +10966,12 @@ fn dispatch_with(ctx: &mut Ctx, project: &Project, scope: &ReactionScope, lines:
 /// Horizon check is said again, counted from where it was, and never
 /// stamped twice.
 fn retried_periodic(ctx: &Ctx, project: &ProjectId) -> R<Option<PendingPeriodic>> {
-    Ok(match ctx.need::<Project>(project.as_str())?.periodic_pending {
+    retried_of(ctx, &ctx.need(project.as_str())?)
+}
+
+/// [`retried_periodic`], of the project's row as given.
+pub(crate) fn retried_of(ctx: &Ctx, project: &Project) -> R<Option<PendingPeriodic>> {
+    Ok(match project.periodic_pending.clone() {
         Some(pending) if pending.failed => Some(pending),
         Some(pending) => ctx.get::<Thread>(pending.thread.as_str())?.filter(failed_last).map(|_| pending),
         None => None,
@@ -10999,12 +11005,27 @@ fn open_periodic_now(ctx: &mut Ctx, project: &Project, retried: Option<&PendingP
     Ok(since)
 }
 
+/// What a periodic check-in is told of its project ([`periodic_digest`]),
+/// and what the project keeps of having told it.
+#[derive(Clone, Debug)]
+struct PeriodicTold {
+    /// Said before its standing line.
+    lines: Vec<String>,
+    /// The discussions the next one names again
+    /// (`Project::check_in_at_work` once it opens).
+    at_work: Vec<ThreadId>,
+    /// The asks it names to refresh (`Project::check_in_ask_refreshed_at`
+    /// once it opens), and whether more were due
+    /// (`Project::check_in_ask_refresh_at`).
+    refreshed: crate::check_in::Refreshed,
+}
+
 /// What a periodic check-in is told of its project before its standing
-/// line: the digest, or, where it could not be counted, what is ready, then
-/// the Horizon check it opened with; and the discussions the next one names
-/// again (`Project::check_in_at_work` once it opens). Reads only. `row` is
-/// the project as the check-in opening leaves it.
-fn periodic_digest(ctx: &Ctx, row: &Project, opened: &crate::check_in::OpenedPeriodic, ready: &[Item], counted: Option<&HashSet<ItemId>>) -> R<(Vec<String>, Vec<ThreadId>)> {
+/// line: the digest, or, where it could not be counted, what is ready, the
+/// asks to refresh, then the Horizon check it opened with; and what the
+/// project keeps of it ([`PeriodicTold`]). Reads only. `row` is the project
+/// as the check-in opening leaves it.
+fn periodic_digest(ctx: &Ctx, row: &Project, opened: &crate::check_in::OpenedPeriodic, ready: &[Item], counted: Option<&HashSet<ItemId>>) -> R<PeriodicTold> {
     // Its Horizon check is the one this check-in opened with: the row's own
     // was stamped just now.
     let horizon = opened.horizon_since.map(|at| ctx.now.saturating_sub(at));
@@ -11020,25 +11041,55 @@ fn periodic_digest(ctx: &Ctx, row: &Project, opened: &crate::check_in::OpenedPer
             digest.horizon_check = horizon;
             let text = crate::check_in::render(&digest);
             let at_work = digest.carried_after(&text, &row.check_in_at_work);
-            (vec![text], at_work)
+            let refreshed = digest.refreshed_in(&text);
+            PeriodicTold { lines: vec![text], at_work, refreshed }
         }
         Err(why) => {
             eprintln!("pill-record: the check-in digest of {} was not counted ({why:?}); telling what is ready instead", row.id);
-            let mut told: Vec<String> = ready_summary(ctx, &row.id, ready)?.into_iter().collect();
-            told.extend(horizon.map(|elapsed| crate::check_in::horizon_line(elapsed).trim_start().to_owned()));
-            (told, row.check_in_at_work.clone())
+            let mut lines: Vec<String> = ready_summary(ctx, &row.id, ready)?.into_iter().collect();
+            // Named here too, as they may be all that woke it: unnamed, they
+            // would wake it again on every beat.
+            let (line, refreshed) = crate::check_in::refresh_alone(ctx, row)?;
+            lines.extend(line);
+            lines.extend(horizon.map(|elapsed| crate::check_in::horizon_line(elapsed).trim_start().to_owned()));
+            PeriodicTold { lines, at_work: row.check_in_at_work.clone(), refreshed }
         }
     })
 }
 
 /// Opens the project's periodic check-in, told `told` ([`periodic_digest`])
-/// then `lines`, and keeps what a retry of it would open from, and the
-/// discussions the next one names again.
-fn open_periodic_thread(ctx: &mut Ctx, project: &Project, opened: &crate::check_in::OpenedPeriodic, (told, at_work): (&[String], Vec<ThreadId>), lines: &[&str], ready: &[Item]) -> R<ThreadId> {
+/// then `lines`, and keeps what a retry of it would open from, the
+/// discussions the next one names again, and when each ask it names to
+/// refresh was named (one answered, withdrawn or held since is not kept).
+fn open_periodic_thread(ctx: &mut Ctx, project: &Project, opened: &crate::check_in::OpenedPeriodic, told: PeriodicTold, lines: &[&str], ready: &[Item]) -> R<ThreadId> {
+    let PeriodicTold { lines: told, at_work, refreshed } = told;
     let told: Vec<&str> = told.iter().map(String::as_str).chain(lines.iter().copied()).collect();
     let thread = open_check_in_shown(ctx, project, &told, ready)?;
     let mut row: Project = ctx.need(project.id.as_str())?;
-    row.periodic_pending = Some(PendingPeriodic { thread: thread.clone(), since: opened.since, since_at: opened.since_at, failed: false, horizon_due: opened.horizon_since.is_some(), horizon_since: opened.horizon_since, at_work: std::mem::replace(&mut row.check_in_at_work, at_work) });
+    // Every one due was named: the next quiet wake for one is 12 hours on.
+    // Some had no room: the next beat names them.
+    if refreshed.left {
+        row.check_in_ask_refresh_at = None;
+    } else if !refreshed.asks.is_empty() {
+        row.check_in_ask_refresh_at = Some(ctx.now);
+    }
+    let mut asks_to_refresh = Vec::with_capacity(refreshed.asks.len());
+    for id in refreshed.asks {
+        if ctx.get::<Ask>(id.as_str())?.is_some_and(|ask| crate::check_in::awaits_member(&ask, &project.id)) {
+            row.check_in_ask_refreshed_at.insert(id.clone(), ctx.now);
+            asks_to_refresh.push(id);
+        }
+    }
+    row.periodic_pending = Some(PendingPeriodic {
+        thread: thread.clone(),
+        since: opened.since,
+        since_at: opened.since_at,
+        failed: false,
+        horizon_due: opened.horizon_since.is_some(),
+        horizon_since: opened.horizon_since,
+        at_work: std::mem::replace(&mut row.check_in_at_work, at_work),
+        asks_to_refresh,
+    });
     ctx.put(&mut row)?;
     Ok(thread)
 }
@@ -11941,9 +11992,7 @@ pub struct PreparedCheckIn {
     grants: Vec<BoardGrant>,
     rules: Option<crate::check_in::DigestRulesPage>,
     retried: Option<PendingPeriodic>,
-    told: Vec<String>,
-    /// The discussions the next one names again ([`periodic_digest`]).
-    at_work: Vec<ThreadId>,
+    told: PeriodicTold,
     /// The ready items it names, each at the revision it was read at.
     ready: Vec<(ItemId, Revision)>,
 }
@@ -11951,7 +12000,7 @@ pub struct PreparedCheckIn {
 impl PreparedCheckIn {
     /// What the check-in is told before its standing line.
     pub fn told(&self) -> &[String] {
-        &self.told
+        &self.told.lines
     }
 }
 
@@ -11987,7 +12036,7 @@ pub(crate) fn prepare_check_in(ctx: &Ctx, project: &ProjectId, rev: Revision) ->
         None => (opened, crate::check_in_ops::stalled_to_count(ctx, &row).map(|items| items.into_iter().map(|item| item.id).collect()).unwrap_or_default()),
     };
     let ready = ready_now(ctx, project)?;
-    let (told, at_work) = periodic_digest(ctx, &row, &opened, &ready, Some(&counted))?;
+    let told = periodic_digest(ctx, &row, &opened, &ready, Some(&counted))?;
     Ok(Some(PreparedCheckIn {
         rev,
         at: ctx.now,
@@ -11997,7 +12046,6 @@ pub(crate) fn prepare_check_in(ctx: &Ctx, project: &ProjectId, rev: Revision) ->
         rules: crate::check_in::rules_page(ctx, project)?,
         retried,
         told,
-        at_work,
         ready: ready.iter().take(MAX_SHOWN).map(|item| (item.id.clone(), item.rev)).collect(),
     }))
 }
@@ -12094,7 +12142,7 @@ fn open_prepared(ctx: &mut Ctx, project: &Project, prepared: PreparedCheckIn) ->
     row.last_check_in_rev = Some(prepared.rev);
     row.last_check_in_at = Some(prepared.at);
     ctx.put(&mut row)?;
-    let thread = open_periodic_thread(ctx, project, &opened, (&prepared.told, prepared.at_work), &[CHECK_IN_LINE], &ready)?;
+    let thread = open_periodic_thread(ctx, project, &opened, prepared.told, &[CHECK_IN_LINE], &ready)?;
     if pending {
         mark_pending(ctx, &project.id)?;
     }
@@ -12103,8 +12151,9 @@ fn open_prepared(ctx: &mut Ctx, project: &Project, prepared: PreparedCheckIn) ->
 
 /// A project's periodic beat (`hive_heartbeat_mins`, `every`), once due:
 /// a check-in opened, counted into one under way, or passed over while the
-/// project is inactive ([`active_since`]) and no Horizon check wakes it
-/// ([`horizon_wake_due`]). A check-in an event opened (a trailing edge, a
+/// project is inactive ([`active_since`]) and neither a Horizon check
+/// ([`horizon_wake_due`]) nor an ask to refresh ([`ask_refresh_wake_due`])
+/// wakes it. A check-in an event opened (a trailing edge, a
 /// dispatch, a micro check-in) never swallows it: the beat stays due, its
 /// time unmoved, and opens on the first tick after that one ends. Answers
 /// the project's row as it is now.
@@ -12162,13 +12211,14 @@ fn periodic_beat(ctx: &mut Ctx, mut project: Project, every: Millis, sweep: &mut
         project = ctx.need(project.id.as_str())?;
     }
     // Inactive, it is passed over unless the member turned the skip off,
-    // or a Horizon check is due. Activity counts from when the last
-    // check-in opened, not from the last beat: a beat that only coalesced
-    // into a check-in still under way never swallows what came after that
-    // check-in's digest.
+    // or a Horizon check or an ask's refresh is due. Activity counts from
+    // when the last check-in opened, not from the last beat: a beat that
+    // only coalesced into a check-in still under way never swallows what
+    // came after that check-in's digest.
     if project.settings.hive_check_in_skip_when_inactive
         && !active_since(ctx, &project, project.last_check_in_at.unwrap_or(last))?
         && !horizon_wake_due(ctx, &project)?
+        && !ask_refresh_wake_due(ctx, &project)?
     {
         sweep.settled(&project.id);
         sweep.passed.insert(project.id.clone(), ctx.now);
@@ -12245,11 +12295,29 @@ fn horizon_wake_due(ctx: &Ctx, project: &Project) -> R<bool> {
         || ctx.count(RowKind::Outcome, "project = ? AND state = 'open'", &[Sql::Text(project.id.to_string())])? > 0)
 }
 
+/// Whether a quiet project has an open ask to the member due a refresh
+/// (`check_in::asks_to_refresh`): one its own work sees, so none behind a
+/// sealed wall or of the assistant's wakes it. Once in 12 hours, however
+/// far apart its asks came due (`Project::check_in_ask_refresh_at`), but
+/// for those the last check-in had no room to name, and those of one whose
+/// turn failed: named on the next beat. An active project's check-ins name
+/// each as it comes due. Never while a periodic check-in
+/// is under way, as [`horizon_wake_due`]. A project with no open ask reads
+/// nothing more.
+fn ask_refresh_wake_due(ctx: &Ctx, project: &Project) -> R<bool> {
+    let lately = project.check_in_ask_refresh_at.is_some_and(|at| ctx.now.saturating_sub(at) < crate::check_in::ASK_REFRESH_AGE_MS);
+    if lately && retried_of(ctx, project)?.is_none_or(|pending| pending.asks_to_refresh.is_empty()) {
+        return Ok(false);
+    }
+    crate::check_in::ask_refresh_due(ctx, project, || Ok(active_check_in_is_periodic(project) && active_check_in(ctx, &project.id)?.is_some()))
+}
+
 /// Whether the project's next periodic check-in would open, as far as the
 /// schedule says: the project is active and not held, it has one
 /// (`hive_heartbeat_mins`), and either the
-/// inactivity skip is off, it is active ([`active_since`]) or a quiet
-/// Horizon check wakes it ([`horizon_wake_due`]). What `project.check_in_state`
+/// inactivity skip is off, it is active ([`active_since`]), or a quiet
+/// Horizon check ([`horizon_wake_due`]) or an ask to refresh
+/// ([`ask_refresh_wake_due`]) wakes it. What `project.check_in_state`
 /// reads before it says a Horizon check is due: never one no check-in will
 /// carry.
 pub(crate) fn periodic_would_open(ctx: &Ctx, project: &Project) -> R<bool> {
@@ -12261,7 +12329,8 @@ pub(crate) fn periodic_would_open(ctx: &Ctx, project: &Project) -> R<bool> {
     };
     Ok(!project.settings.hive_check_in_skip_when_inactive
         || active_since(ctx, project, project.last_check_in_at.unwrap_or(last))?
-        || horizon_wake_due(ctx, project)?)
+        || horizon_wake_due(ctx, project)?
+        || ask_refresh_wake_due(ctx, project)?)
 }
 
 /// Where in its first interval a project made before check-ins starts
@@ -16172,6 +16241,63 @@ mod check_in_line_tests {
         for news in ["The venue cancelled the launch night", "Routine Check-in: weekly ran", "check-in: lower case is not the hub's", "Check-in: front desk failed 3 runs in a row"] {
             assert!(!instructs(news) && !standing_line(None, news), "{news}");
         }
+    }
+
+    /// A check-in whose digest cannot be counted (here a playbook that does
+    /// not read, which only the digest looks at) names the asks to refresh
+    /// all the same, and keeps them as named: they never wake it again on
+    /// the next beat.
+    #[test]
+    fn a_check_in_without_a_digest_keeps_the_asks_to_refresh_it_names() {
+        use pill_proto::command::{Command, Envelope};
+        use pill_proto::*;
+        use serde_json::json;
+
+        use crate::check_in::{ASKS_TO_REFRESH_LABEL, ASK_REFRESH_AGE_MS, DIGEST_HEAD};
+        use crate::{RecordStore, SqliteStore};
+
+        let mut store = SqliteStore::in_memory().unwrap();
+        let member = Actor::Member { member: store.init("A workspace", "The owner", 1).unwrap() };
+        let mut sent = 0;
+        let mut apply = |store: &mut SqliteStore, by: &Actor, name: &str, args: serde_json::Value| -> Output {
+            sent += 1;
+            let command: Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap();
+            store.apply(&Envelope::new(format!("c{sent}"), by.clone(), command), 1).unwrap().output
+        };
+        let made = |output: Output| match output {
+            Output::Created { row } => row.id,
+            other => panic!("{other:?}"),
+        };
+        let project: ProjectId = made(apply(&mut store, &member, "project.create", json!({ "name": "Office" }))).parse().unwrap();
+        let thread: ThreadId = made(apply(&mut store, &member, "thread.create", json!({ "project": project, "title": "Hive" }))).parse().unwrap();
+        apply(&mut store, &member, "playbook.create", json!({ "scope": Scope::Project { project: project.clone() }, "name": "Posters", "steps": [{ "title": "Look", "closes_on": { "kind": "manual" } }] }));
+        let mut part = PartKind::Approve.example();
+        part["id"] = "p1".into();
+        let asker = Actor::Thread { thread: thread.clone() };
+        apply(&mut store, &asker, "ask.raise", json!({ "thread": thread, "title": "May we print?", "parts": [part], "context": "A thread asks so its work can go on: this ask is a test fixture." }));
+        store
+            .in_test_ctx(Actor::Hub, |ctx| {
+                ctx.now = 1 + ASK_REFRESH_AGE_MS;
+                let broken = ctx.conn.execute(&format!("UPDATE {} SET body = json_remove(body, '$.name')", crate::schema::table(RowKind::Playbook)), [])?;
+                assert_eq!(broken, 1, "the premise: a playbook that does not read");
+                let row: Project = ctx.need(project.as_str())?;
+                let whole = ReactionScope::Project { project: project.clone() };
+                let opened = match super::dispatch(ctx, &row, &whole, &[CHECK_IN_LINE], true)? {
+                    super::Dispatched::Opened(thread) => thread,
+                    _ => panic!("a check-in opens"),
+                };
+                let told = ctx.need::<Thread>(opened.as_str())?.queued.into_iter().map(|m| m.text).collect::<Vec<_>>().join("\n");
+                assert!(!told.contains(DIGEST_HEAD), "the premise: no digest: {told}");
+                assert!(told.contains(ASKS_TO_REFRESH_LABEL) && told.contains("May we print?"), "{told}");
+                let row: Project = ctx.need(project.as_str())?;
+                assert_eq!(row.check_in_ask_refresh_at, Some(ctx.now));
+                assert_eq!(row.check_in_ask_refreshed_at.values().collect::<Vec<_>>(), [&ctx.now]);
+                assert_eq!(row.periodic_pending.as_ref().expect("it opened").asks_to_refresh.len(), 1);
+                ctx.now += 10 * 60 * 1000;
+                assert!(!super::ask_refresh_wake_due(ctx, &row)?, "not on the next beat");
+                Ok(())
+            })
+            .unwrap();
     }
 
     /// A check-in's digest is standing by its whole first line, never by

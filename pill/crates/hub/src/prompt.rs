@@ -3975,8 +3975,9 @@ pub(crate) mod tests {
         // and work already running never kept as a commitment: an idle
         // project's first check-in spent 8 of its 9 calls on both; 2546 once
         // it says an unmarked discussion has settled: one Hive in three left
-        // it unread as "not marked finished").
-        assert!(!pill_record::CHECK_IN_LINE.contains('\n') && pill_record::CHECK_IN_LINE.chars().count() <= 2546, "{}", pill_record::CHECK_IN_LINE.chars().count());
+        // it unread as "not marked finished"; 2847 with each ask the digest
+        // names as 12 hours old left, withdrawn or changed).
+        assert!(!pill_record::CHECK_IN_LINE.contains('\n') && pill_record::CHECK_IN_LINE.chars().count() <= 2847, "{}", pill_record::CHECK_IN_LINE.chars().count());
         // Owner asks in plain words, with options, tradeoffs and a
         // recommendation; members' messages read only where a settled
         // discussion is named; a healthy claim left alone and a nudge never repeated;
@@ -3995,6 +3996,16 @@ pub(crate) mod tests {
         ] {
             assert!(pill_record::CHECK_IN_LINE.contains(words), "{words}: {}", pill_record::CHECK_IN_LINE);
         }
+        // The asks the digest says are 12 hours old are refreshed with what
+        // waits on Hive (step 1), outside state too, a deep look left to a
+        // helper. A valid one is left first of all, gated or not; the thread
+        // of one withdrawn is told, as the record tells it nothing; one for
+        // a gate is raised again only as its facts changed, and what
+        // `ask.update` refuses and `ask_raise` cannot raise is only left or
+        // withdrawn.
+        let refresh = "(1) answer or route what waits on Hive (asks `for_hive`, peer questions), refreshing each ask under Asks to refresh against project and outside state (a helper if deep): leave a valid one, `ask_withdraw` a stale one and tell its thread, `ask_update` changed facts or options (if gated, withdraw and re-raise; one the record raised or a card share is only left or withdrawn), raising an ask";
+        assert!(pill_record::CHECK_IN_LINE.contains(refresh), "{}", pill_record::CHECK_IN_LINE);
+        assert!(pill_record::ASKS_TO_REFRESH_LABEL.starts_with("Asks to refresh"), "the line names the digest's by its label");
         // General rules only: no scenario a bench grades, nor its remedy
         // checklist, is spelled out in the line.
         for words in [

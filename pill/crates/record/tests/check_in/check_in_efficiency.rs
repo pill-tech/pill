@@ -938,3 +938,68 @@ fn a_prepared_check_in_never_quotes_what_was_wiped_since() {
     assert!(!told_text(&b.w, &project).contains("about the lease"), "{}", told_text(&b.w, &project));
     b.done();
 }
+
+/// Asks to refresh in a check-in prepared beside the writer: it names what
+/// one counted on the writer names, word for word, and the same is kept of
+/// it; one answered before it opened is not kept as named.
+#[test]
+fn a_prepared_check_in_names_and_keeps_the_asks_to_refresh_as_the_writer_does() {
+    let mut b = Beside::new("refresh");
+    let (project, hive, _) = launch_with_role(&mut b.w);
+    b.w.outcome(&project, "The posters");
+    let raise = |w: &mut World, title: &str| -> AskId {
+        let mut part = PartKind::Approve.example();
+        part["id"] = "p1".into();
+        let raise = serde_json::json!({ "name": "ask.raise", "args": { "thread": hive, "title": title, "parts": [part], "context": "A thread asks so its work can go on: this ask is a test fixture." } });
+        match w.ok(World::agent(&hive), serde_json::from_value(raise).unwrap()).output {
+            Output::Created { row } => row.id.parse().unwrap(),
+            Output::Raised { ask } => ask.id.clone(),
+            other => panic!("{other:?}"),
+        }
+    };
+    let (print, ship) = (raise(&mut b.w, "May we print?"), raise(&mut b.w, "May we ship?"));
+    b.w.pass(pill_record::ASK_REFRESH_AGE_MS);
+    b.due(&project);
+    let twin = b.dir.join("twin.db");
+    rusqlite::Connection::open(b.dir.join("record.db")).unwrap().execute("VACUUM INTO ?1", [twin.to_str().unwrap()]).unwrap();
+    let mut inline = SqliteStore::open(&twin).unwrap();
+    inline.tick(b.w.now).unwrap();
+
+    let prepared = b.reader.prepare_check_in(&project, b.w.now).unwrap().expect("one would open");
+    assert!(project_row(&b.w, &project).check_in_ask_refreshed_at.is_empty(), "nothing is kept until it opens");
+    b.w.store.offer_check_in(project.clone(), Some(prepared));
+    b.w.tick();
+    let here = told_text(&b.w, &project);
+    assert!(here.contains(pill_record::ASKS_TO_REFRESH_LABEL), "{here}");
+    let there = inline.all::<Thread>().unwrap().into_iter().filter(|t| matches!(&t.origin, ThreadOrigin::Hub { why, .. } if why == CHECK_IN)).max_by_key(|t| t.created_rev).expect("the twin's opened");
+    let there: String = there.queued.iter().filter(|m| m.id.starts_with(TOLD)).map(|m| m.text.clone()).collect::<Vec<_>>().join("\n");
+    assert_eq!(here, there, "word for word what the writer would have counted");
+    let (ours, theirs) = (project_row(&b.w, &project), inline.find::<Project>(project.as_str()).unwrap().unwrap());
+    assert_eq!(ours.check_in_ask_refreshed_at, theirs.check_in_ask_refreshed_at);
+    assert_eq!(ours.check_in_ask_refreshed_at.keys().collect::<Vec<_>>(), [&print, &ship]);
+    assert_eq!((ours.check_in_ask_refresh_at, theirs.check_in_ask_refresh_at), (Some(b.w.now), Some(b.w.now)));
+    assert_eq!(ours.periodic_pending.unwrap().asks_to_refresh, theirs.periodic_pending.unwrap().asks_to_refresh);
+    drop(inline);
+
+    // Twelve hours on, one is answered between its count and its opening.
+    b.w.pass(pill_record::ASK_REFRESH_AGE_MS);
+    b.due(&project);
+    b.prepare(&project);
+    b.w.ok(b.w.member(), serde_json::from_value(serde_json::json!({ "name": "ask.answer", "args": { "ask": print, "part": "p1", "value": { "kind": "yes" }, "through": "the app", "note": "" } })).unwrap());
+    b.w.tick();
+    let row = project_row(&b.w, &project);
+    assert_eq!(row.check_in_ask_refreshed_at.into_iter().collect::<Vec<_>>(), [(ship.clone(), b.w.now)]);
+    assert_eq!(row.periodic_pending.unwrap().asks_to_refresh, [ship]);
+
+    // More due than it names: said so, as the writer's own is.
+    for n in 0..11 {
+        raise(&mut b.w, &format!("May we post {n}?"));
+    }
+    b.w.pass(pill_record::ASK_REFRESH_AGE_MS);
+    b.due(&project);
+    b.prepare(&project);
+    b.w.tick();
+    let row = project_row(&b.w, &project);
+    assert_eq!((row.periodic_pending.unwrap().asks_to_refresh.len(), row.check_in_ask_refresh_at), (10, None));
+    b.done();
+}

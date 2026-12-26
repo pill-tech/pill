@@ -2,7 +2,8 @@
 //! project, a quiet one with open outcomes or commitments is woken once a
 //! day for a Horizon check, an active one carries one every four hours
 //! (kept when its turn fails), and the digest names the discussions a
-//! member wrote in since the last check-in. Each costs nothing (no line, no
+//! member wrote in since the last check-in, and the asks to the member 12
+//! hours unrefreshed (which wake a quiet project too). Each costs nothing (no line, no
 //! write) when it has nothing to say.
 //!
 //! Run with `cargo test -p pill-record --test check_in check_in_proactive::`.
@@ -12,7 +13,7 @@ use crate::common;
 use common::*;
 use pill_proto::command::*;
 use pill_proto::*;
-use pill_record::{CHECK_IN, CHECK_IN_LINE, DIGEST_HEAD, EVENT_COALESCE_MS, DISPATCH_LINE, MICRO_CHECK_IN_LINE, TOLD};
+use pill_record::{ASKS_TO_REFRESH_LABEL, ASK_REFRESH_AGE_MS, CHECK_IN, CHECK_IN_LINE, DIGEST_HEAD, EVENT_COALESCE_MS, DISPATCH_LINE, MICRO_CHECK_IN_LINE, TOLD};
 
 /// What a trailing edge's check-in is told (`hub::PENDING_LINE`).
 const PENDING: &str = "Work came while a check-in ran or just after one";
@@ -1109,23 +1110,24 @@ fn a_lead_at_work_moved_to_another_project_is_named_there_no_more() {
 
 // ------------------------------------------------------------- byte budgets
 
-/// The standing line stays one bounded line; a digest with no Horizon
-/// check and no member discussions is not a byte longer for them, as
+/// The standing line stays one bounded line (as long as `pill-hub`'s
+/// `prompt.rs` allows it); a digest with no Horizon check, no member
+/// discussions and no ask to refresh is not a byte longer for them, as
 /// text or as the state's JSON.
 #[test]
 fn a_check_in_with_nothing_new_to_say_costs_no_more() {
-    assert!(!CHECK_IN_LINE.contains('\n') && CHECK_IN_LINE.chars().count() <= 2650, "{}", CHECK_IN_LINE.chars().count());
+    assert!(!CHECK_IN_LINE.contains('\n') && CHECK_IN_LINE.chars().count() <= 2847, "{}", CHECK_IN_LINE.chars().count());
     assert!(CHECK_IN_LINE.contains("(9) on a Horizon check"), "{CHECK_IN_LINE}");
     let mut w = World::new();
     let (launch, _) = busy(&mut w, "Spring launch");
     w.pass(10 * MINUTE);
     let text = beat_settles(&mut w, &launch);
-    assert!(!text.contains(HORIZON) && !text.contains(MEMBERS), "{text}");
+    assert!(!text.contains(HORIZON) && !text.contains(MEMBERS) && !text.contains(ASKS_TO_REFRESH_LABEL), "{text}");
     w.pass(10 * MINUTE);
     let (digest, text) = w.store.check_in_digest(&launch, w.now, None, Some(&pill_record::ReadGate::open())).unwrap();
-    assert!(!text.contains(HORIZON) && !text.contains(MEMBERS), "{text}");
+    assert!(!text.contains(HORIZON) && !text.contains(MEMBERS) && !text.contains(ASKS_TO_REFRESH_LABEL), "{text}");
     let json = serde_json::to_value(&digest).unwrap();
-    for key in ["horizon_check", "member_discussions", "member_discussions_count", "discussions_at_work"] {
+    for key in ["horizon_check", "member_discussions", "member_discussions_count", "discussions_at_work", "asks_to_refresh", "asks_to_refresh_count"] {
         assert!(json.get(key).is_none(), "{key}: {json}");
     }
 }
@@ -1184,4 +1186,293 @@ fn a_first_check_in_names_the_last_days_member_discussions() {
     w.pass(DAY + MINUTE);
     let (state, _) = w.store.check_in_digest(&launch, w.now, None, Some(&pill_record::ReadGate::open())).unwrap();
     assert!(state.member_discussions.is_empty(), "{:?}", state.member_discussions);
+}
+
+// ------------------------------------------------------- asks to refresh
+
+fn raising(thread: &ThreadId, title: &str) -> Command {
+    let mut part = PartKind::Approve.example();
+    part["id"] = "p1".into();
+    Command::AskRaise(AskRaise {
+        deliverables: Vec::new(),
+        retention_sources: Default::default(),
+        kept_media: Vec::new(),
+        project: None,
+        id: None,
+        item: None,
+        thread: Some(thread.clone()),
+        to: None,
+        title: title.into(),
+        attachments: Vec::new(),
+        blocking: false,
+        gate: None,
+        gates: Vec::new(),
+        parts: vec![serde_json::from_value(part).unwrap()],
+        together: false,
+        brief: pill_proto::Brief { context: "A thread asks so its work can go on: this ask is a test fixture.".into(), ..Default::default() },
+        blocks: Vec::new(),
+    })
+}
+
+/// An ask to the owner the project's Hive raises now.
+fn asks_owner(w: &mut World, project: &ProjectId, title: &str) -> AskId {
+    let hive = w.hive(project);
+    let ask = made(&w.ok(World::agent(&hive), raising(&hive, title)));
+    drain(w, project);
+    ask
+}
+
+fn answered(w: &mut World, ask: &AskId) {
+    let yes = AskAnswer { retention_sources: Default::default(), note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), ask: ask.clone(), part: "p1".into(), value: AnswerValue::Yes, through: "the app".into(), note: String::new(), expect_rev: None };
+    w.ok(w.member(), Command::AskAnswer(yes));
+}
+
+fn withdrawn(w: &mut World, by: &ThreadId, ask: &AskId) {
+    w.ok(World::agent(by), Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: ask.clone(), note: "No longer needed.".into() }));
+}
+
+fn retitled(w: &mut World, by: &ThreadId, ask: &AskId, title: &str) {
+    let update = AskUpdate { retention_sources: Default::default(), kept_media: Vec::new(), ask: ask.clone(), reason: "The facts changed.".into(), title: Some(title.into()), brief: None, blocks: None, add_parts: Vec::new(), replace_parts: Vec::new(), remove_parts: Vec::new() };
+    w.ok(World::agent(by), Command::AskUpdate(update));
+}
+
+/// The digest's line of asks to refresh, its label taken off.
+fn refresh_said(text: &str) -> Option<&str> {
+    text.lines().find_map(|l| l.strip_prefix(&format!("  {ASKS_TO_REFRESH_LABEL}: ")))
+}
+
+/// Whether the text names exactly these of `asks` to refresh.
+fn names_to_refresh(text: &str, asks: &[&AskId], named: &[&AskId]) {
+    let said = refresh_said(text).unwrap_or_default();
+    for ask in asks {
+        assert_eq!(said.contains(ask.as_str()), named.contains(ask), "{ask}: {text}");
+    }
+}
+
+/// When the project last named each of its asks to refresh.
+fn stamps(w: &World, project: &ProjectId) -> Vec<(AskId, Millis)> {
+    project_row(w, project).check_in_ask_refreshed_at.into_iter().collect()
+}
+
+/// A quiet project whose one open thing is an ask to the owner sleeps for
+/// 12 hours at no cost, is woken once to refresh it, then sleeps 12 more:
+/// named again a day on, the ask still open.
+#[test]
+fn a_quiet_project_is_woken_once_in_twelve_hours_to_refresh_an_open_ask() {
+    let mut w = World::new();
+    let quiet = w.project("Quiet");
+    let ask = asks_owner(&mut w, &quiet, "May we print?");
+    quiet_at(&mut w, &quiet, &[10 * MINUTE, 6 * HOUR, ASK_REFRESH_AGE_MS - 11 * SECOND]);
+    let (state, text) = w.store.check_in_digest(&quiet, w.now, None, Some(&pill_record::ReadGate::open())).unwrap();
+    let json = serde_json::to_value(&state).unwrap();
+    assert!(refresh_said(&text).is_none() && json.get("asks_to_refresh").is_none() && json.get("asks_to_refresh_count").is_none(), "0 B: {text}");
+
+    w.now = START + ASK_REFRESH_AGE_MS;
+    let (first, text) = beat_opens(&mut w, &quiet);
+    assert_eq!(refresh_said(&text), Some(format!("`{ask}` 12h00m old: May we print?").as_str()), "{text}");
+    assert_eq!(stamps(&w, &quiet), [(ask.clone(), w.now)]);
+    assert_eq!(project_row(&w, &quiet).periodic_pending.unwrap().asks_to_refresh, std::slice::from_ref(&ask));
+    // Not again while it waits to be taken up, nor once it completed.
+    quiet_at(&mut w, &quiet, &[10 * MINUTE]);
+    settles(&mut w, &quiet, &first);
+    assert_eq!(project_row(&w, &quiet).periodic_pending, None, "completed");
+    w.now = START + ASK_REFRESH_AGE_MS;
+    quiet_at(&mut w, &quiet, &[20 * MINUTE, 6 * HOUR, ASK_REFRESH_AGE_MS - 11 * SECOND]);
+
+    w.now = START + 2 * ASK_REFRESH_AGE_MS;
+    let (second, text) = beat_opens(&mut w, &quiet);
+    names_to_refresh(&text, &[&ask], &[&ask]);
+    settles(&mut w, &quiet, &second);
+    // Answered: nothing is left to wake it, and its time goes at the next
+    // check-in that opens.
+    answered(&mut w, &ask);
+    drain(&mut w, &quiet);
+    w.now = START + 2 * ASK_REFRESH_AGE_MS;
+    quiet_at(&mut w, &quiet, &[20 * MINUTE, 12 * HOUR, 23 * HOUR]);
+}
+
+/// A periodic check-in still waiting to be taken up holds every wake back,
+/// however long the ask waits.
+#[test]
+fn a_waiting_check_in_is_never_joined_by_another_to_refresh_an_ask() {
+    let mut w = World::new();
+    let quiet = w.project("Quiet");
+    asks_owner(&mut w, &quiet, "May we print?");
+    w.now = START + ASK_REFRESH_AGE_MS;
+    let (waiting, _) = beat_opens(&mut w, &quiet);
+    quiet_at(&mut w, &quiet, &[10 * MINUTE, 12 * HOUR, DAY]);
+    assert_eq!(project_row(&w, &quiet).check_in, Some(waiting));
+}
+
+/// In an active project, checked in with every ten minutes, an ask is named
+/// to refresh once in 12 hours; what is kept of one goes once it no longer
+/// waits on the owner.
+#[test]
+fn an_active_project_is_told_to_refresh_an_ask_once_in_twelve_hours() {
+    let mut w = World::new();
+    let (launch, _) = busy(&mut w, "Spring launch");
+    let print = asks_owner(&mut w, &launch, "May we print?");
+    let ship = asks_owner(&mut w, &launch, "May we ship?");
+    let both = [&print, &ship];
+    w.now = START + ASK_REFRESH_AGE_MS - MINUTE;
+    names_to_refresh(&beat_settles(&mut w, &launch), &both, &[]);
+    w.pass(10 * MINUTE);
+    let named = w.now;
+    names_to_refresh(&beat_settles(&mut w, &launch), &both, &both);
+    w.pass(10 * MINUTE);
+    let text = beat_settles(&mut w, &launch);
+    assert!(refresh_said(&text).is_none() && text.contains(print.as_str()), "still open, not named to refresh: {text}");
+    assert_eq!(stamps(&w, &launch).iter().map(|(_, at)| *at).collect::<Vec<_>>(), [named, named]);
+
+    let hive = w.hive(&launch);
+    withdrawn(&mut w, &hive, &print);
+    drain(&mut w, &launch);
+    w.pass(10 * MINUTE);
+    beat_settles(&mut w, &launch);
+    assert_eq!(stamps(&w, &launch), [(ship.clone(), named)], "the withdrawn one's is pruned");
+
+    w.now = named + ASK_REFRESH_AGE_MS;
+    names_to_refresh(&beat_settles(&mut w, &launch), &both, &[&ship]);
+}
+
+/// A check-in whose turn failed took nothing in: a quiet project is woken
+/// on the next beat for the asks it named, less those answered, withdrawn
+/// or changed since; with none left it sleeps on.
+#[test]
+fn a_failed_check_in_names_its_asks_to_refresh_again_on_the_next_beat() {
+    let mut w = World::new();
+    let quiet = w.project("Quiet");
+    let hive = w.hive(&quiet);
+    let asks: Vec<AskId> = ["May we print?", "May we ship?", "May we post?", "May we call?"].iter().map(|title| asks_owner(&mut w, &quiet, title)).collect();
+    let all: Vec<&AskId> = asks.iter().collect();
+    w.now = START + ASK_REFRESH_AGE_MS;
+    let woke = w.now;
+    let (failing, text) = beat_opens(&mut w, &quiet);
+    names_to_refresh(&text, &all, &all);
+    run(&mut w, &failing);
+    end(&mut w, &failing, HowEnded::Failed);
+    let pending = project_row(&w, &quiet).periodic_pending.unwrap();
+    assert!(pending.failed && pending.asks_to_refresh.len() == 4, "{pending:?}");
+    assert_eq!(project_row(&w, &quiet).check_in_ask_refresh_at, Some(woke), "the premise: only its failure lets it wake again");
+    // The state read says so too, and writes nothing.
+    let before = project_row(&w, &quiet);
+    let (state, _) = w.store.check_in_digest(&quiet, w.now, None, Some(&pill_record::ReadGate::open())).unwrap();
+    assert_eq!(state.asks_to_refresh_count, 4);
+    assert_eq!(project_row(&w, &quiet), before);
+
+    w.pass(MINUTE);
+    answered(&mut w, &asks[0]);
+    withdrawn(&mut w, &hive, &asks[1]);
+    retitled(&mut w, &hive, &asks[2], "May we post it on Monday?");
+    drain(&mut w, &quiet);
+    w.now = woke + 10 * MINUTE;
+    let (retry, text) = beat_opens(&mut w, &quiet);
+    assert_ne!(retry, failing);
+    names_to_refresh(&text, &all, &[&asks[3]]);
+    assert_eq!(stamps(&w, &quiet), [(asks[3].clone(), w.now)], "only what was named again");
+
+    // It fails too, and what it named is dealt with meanwhile.
+    run(&mut w, &retry);
+    end(&mut w, &retry, HowEnded::Failed);
+    withdrawn(&mut w, &hive, &asks[3]);
+    drain(&mut w, &quiet);
+    // The one changed is due 12 hours after that change, not before.
+    w.now = woke;
+    quiet_at(&mut w, &quiet, &[20 * MINUTE, 6 * HOUR, ASK_REFRESH_AGE_MS]);
+    w.now = woke + MINUTE + ASK_REFRESH_AGE_MS;
+    let (_, text) = beat_opens(&mut w, &quiet);
+    names_to_refresh(&text, &all, &[&asks[2]]);
+}
+
+/// Asks raised hours apart wake a quiet project once in 12 hours, not once
+/// each: one due since the last wake waits for the next, which names all.
+#[test]
+fn asks_raised_apart_wake_a_quiet_project_once_in_twelve_hours() {
+    let mut w = World::new();
+    let quiet = w.project("Quiet");
+    let mut asks = Vec::new();
+    for title in ["May we print?", "May we ship?", "May we post?"] {
+        asks.push(asks_owner(&mut w, &quiet, title));
+        w.pass(HOUR);
+    }
+    let all: Vec<&AskId> = asks.iter().collect();
+    let woke = START + ASK_REFRESH_AGE_MS;
+    w.now = woke;
+    let (first, text) = beat_opens(&mut w, &quiet);
+    names_to_refresh(&text, &all, &[&asks[0]]);
+    assert_eq!(project_row(&w, &quiet).check_in_ask_refresh_at, Some(woke));
+    settles(&mut w, &quiet, &first);
+    // The others come due at 13 and 14 hours: said as due, and no wake.
+    quiet_at(&mut w, &quiet, &[HOUR, 2 * HOUR]);
+    let (state, _) = w.store.check_in_digest(&quiet, w.now, None, Some(&pill_record::ReadGate::open())).unwrap();
+    assert_eq!(state.asks_to_refresh.iter().map(|a| &a.ask).collect::<Vec<_>>(), [&asks[1], &asks[2]]);
+    w.now = woke;
+    quiet_at(&mut w, &quiet, &[6 * HOUR, ASK_REFRESH_AGE_MS - 11 * SECOND]);
+    w.now = woke + ASK_REFRESH_AGE_MS;
+    let (second, text) = beat_opens(&mut w, &quiet);
+    names_to_refresh(&text, &all, &all);
+    settles(&mut w, &quiet, &second);
+    w.now = woke + ASK_REFRESH_AGE_MS;
+    quiet_at(&mut w, &quiet, &[HOUR, 2 * HOUR, ASK_REFRESH_AGE_MS - 11 * SECOND]);
+}
+
+/// More due than a check-in names: a quiet project is woken on the next
+/// beat for the rest, then sleeps its 12 hours.
+#[test]
+fn a_quiet_project_is_woken_again_at_once_only_for_asks_left_unnamed() {
+    let mut w = World::new();
+    let quiet = w.project("Quiet");
+    let asks: Vec<AskId> = (0..12).map(|n| asks_owner(&mut w, &quiet, &format!("May we print {n}?"))).collect();
+    let all: Vec<&AskId> = asks.iter().collect();
+    w.now = START + ASK_REFRESH_AGE_MS;
+    let (first, text) = beat_opens(&mut w, &quiet);
+    assert!(refresh_said(&text).is_some_and(|said| said.ends_with("; +2 more")), "{text}");
+    let row = project_row(&w, &quiet);
+    assert_eq!((row.check_in_ask_refreshed_at.len(), row.check_in_ask_refresh_at), (10, None));
+    let left: Vec<&AskId> = all.iter().copied().filter(|ask| !row.check_in_ask_refreshed_at.contains_key(*ask)).collect();
+    settles(&mut w, &quiet, &first);
+    w.pass(10 * MINUTE);
+    let (second, text) = beat_opens(&mut w, &quiet);
+    names_to_refresh(&text, &all, &left);
+    let woke = w.now;
+    assert_eq!(project_row(&w, &quiet).check_in_ask_refresh_at, Some(woke));
+    settles(&mut w, &quiet, &second);
+    w.now = woke;
+    quiet_at(&mut w, &quiet, &[10 * MINUTE, 6 * HOUR, ASK_REFRESH_AGE_MS - 11 * SECOND]);
+    w.now = woke + ASK_REFRESH_AGE_MS;
+    beat_opens(&mut w, &quiet);
+}
+
+/// Ten are named at most, and fewer where the digest has no room: only what
+/// it says counts as named, so the next check-in names the rest, each once.
+#[test]
+fn an_ask_the_digest_had_no_room_for_stays_due_until_it_is_named() {
+    let mut w = World::new();
+    let (launch, _) = busy(&mut w, "Spring launch");
+    // Four bytes a character: ten such asks said twice are past the
+    // digest's most.
+    let asks: Vec<AskId> = (0..12).map(|n| asks_owner(&mut w, &launch, &format!("{n} {}", "\u{1F4E6}".repeat(66)))).collect();
+    w.now = START + ASK_REFRESH_AGE_MS;
+    let mut named: Vec<AskId> = Vec::new();
+    let mut first = 0;
+    for beat in 0..12 {
+        let at = w.now;
+        let text = beat_settles(&mut w, &launch);
+        let Some(said) = refresh_said(&text) else { break };
+        let now: Vec<AskId> = asks.iter().filter(|ask| said.contains(ask.as_str())).cloned().collect();
+        assert!(!now.is_empty(), "one is always named: {text}");
+        assert!(now.iter().all(|ask| !named.contains(ask)), "each once: {text}");
+        let left = asks.len() - named.len() - now.len();
+        assert_eq!(said.ends_with(&format!("; +{left} more")), left > 0, "{text}");
+        for ask in &asks {
+            assert_eq!(project_row(&w, &launch).check_in_ask_refreshed_at.get(ask) == Some(&at), now.contains(ask), "stamped only as named: {ask}");
+        }
+        if beat == 0 {
+            first = now.len();
+        }
+        named.extend(now);
+        w.pass(10 * MINUTE);
+    }
+    assert!((1..10).contains(&first), "the premise: cut for room, below the ten: {first}");
+    assert_eq!(named.len(), asks.len(), "all named in the end");
 }

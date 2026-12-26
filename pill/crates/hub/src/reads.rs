@@ -5635,9 +5635,14 @@ impl<'a> Seer<'a> {
         }
         // The discussions its check-ins found at work: the hub's own
         // bookkeeping, named to Hive by the digest as far as it sees them.
+        // So are the asks they named to refresh: an ask may have moved
+        // behind a wall since.
         fields.remove("check_in_at_work");
+        fields.remove("check_in_ask_refreshed_at");
+        fields.remove("check_in_ask_refresh_at");
         if let Some(pending) = fields.get_mut("periodic_pending").and_then(Value::as_object_mut) {
             pending.remove("at_work");
+            pending.remove("asks_to_refresh");
         }
         // The items closed lately its next close burst counts: a record from
         // before, or an item moved since, may keep one the caller does not
@@ -9569,11 +9574,14 @@ mod tests {
         let told = Seer::new(&sight, &about).see(RowCollection::Projects, project.clone()).unwrap();
         assert!(told.get("check_in_shown").is_none(), "{told}");
         assert_eq!(Seer::new(&member_sight, &about).see(RowCollection::Projects, project.clone()).unwrap()["check_in_shown"], json!([far]));
-        // The discussions its check-ins found at work: told to no thread.
+        // The discussions its check-ins found at work, and the asks they
+        // named to refresh: told to no thread.
         project["check_in_at_work"] = json!(["thr_a"]);
-        project["periodic_pending"] = json!({ "thread": "thr_b", "at_work": ["thr_a"] });
+        project["check_in_ask_refreshed_at"] = json!({ "ask_a": 1 });
+        project["check_in_ask_refresh_at"] = json!(1);
+        project["periodic_pending"] = json!({ "thread": "thr_b", "at_work": ["thr_a"], "asks_to_refresh": ["ask_a"] });
         let told = Seer::new(&sight, &about).see(RowCollection::Projects, project).unwrap();
-        assert!(told.get("check_in_at_work").is_none() && told["periodic_pending"] == json!({ "thread": "thr_b" }), "{told}");
+        assert!(told.get("check_in_at_work").is_none() && told.get("check_in_ask_refreshed_at").is_none() && told.get("check_in_ask_refresh_at").is_none() && told["periodic_pending"] == json!({ "thread": "thr_b" }), "{told}");
     }
 
     /// [`seen_among`] reads only the rows it is given (`About::named`), so

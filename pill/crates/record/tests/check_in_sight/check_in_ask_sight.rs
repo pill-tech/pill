@@ -18,7 +18,7 @@ use crate::common;
 use common::*;
 use pill_proto::command::*;
 use pill_proto::*;
-use pill_record::{CheckInDigest, CHECK_IN, CHECK_IN_LINE, DIGEST_HEAD, TOLD};
+use pill_record::{CheckInDigest, ASK_REFRESH_AGE_MS, CHECK_IN, CHECK_IN_LINE, DIGEST_HEAD, TOLD};
 
 const GHOST_ASK: &str = "ask_01JD0000000000000000000000";
 const SENDBLUE: &str = "dev.pill.sendblue";
@@ -777,4 +777,67 @@ fn a_tracked_ask_that_turns_unseen_is_kept_and_refused_when_named() {
     let (digest, text, _) = read(&w, &launch, None);
     assert!(digest.ledger.pending_asks.is_empty());
     assert!(waiting_line(&text).is_none(), "{text}");
+}
+
+/// An ask the project's work does not see (merged from a thread behind a
+/// sealed wall, or from one of the owner's assistant's) is never named to
+/// refresh nor kept as named, and never wakes a quiet project; one it sees
+/// does. Read for a caller, only the asks that caller sees are named.
+#[test]
+fn an_unseen_ask_is_never_due_a_refresh_and_wakes_no_quiet_project() {
+    let mut w = World::new();
+    let assistant = imessage(&mut w);
+    let vault = w.project("Client A");
+    seal(&mut w, &vault, "Client A's");
+    let quiet = w.project("Quiet");
+    let hive = w.hive(&quiet);
+    let first = w.discussion(&quiet, "The announcement");
+    let walled = w.discussion(&quiet, "The invoice");
+    let helper = owners_helper_in(&mut w, &assistant, &quiet, "Dinner notes");
+    // Raised by the threads themselves: the member's own are never due.
+    let role = w.project_role(&quiet, ProjectRole::Hive);
+    w.ok(w.member(), serde_json::from_value(serde_json::json!({ "name": "role.update", "args": { "role": role, "drafts_outward": true } })).unwrap());
+    let both = |w: &mut World, second: &ThreadId, to: &str| -> AskId {
+        let [a, b] = [&first, second].map(|by| {
+            w.pass(MINUTE);
+            raised(&w.ok(World::agent(by), raising(Some(by), None, "To send", draft(to, "The kit is ready.", None)))).id
+        });
+        assert_eq!(a, b, "the premise: the drafts are one ask");
+        a
+    };
+    let sealed = both(&mut w, &walled, "Robin");
+    let private = both(&mut w, &helper, "Kai");
+    drain(&mut w, &quiet);
+    let due = |w: &World, caller: Option<&dyn Fn(&ThreadId) -> bool>| -> Vec<AskId> { read(w, &quiet, caller).0.asks_to_refresh.into_iter().map(|a| a.ask).collect() };
+    let began = w.now;
+    w.now = began + ASK_REFRESH_AGE_MS;
+    assert_eq!(due(&w, None), [sealed.clone(), private.clone()], "the premise: seen, both are due");
+
+    w.now = began;
+    move_to(&mut w, &walled, Some(&vault));
+    move_to(&mut w, &helper, None);
+    drain(&mut w, &quiet);
+    let opened = |w: &mut World| events_of(&w.tick(), EventKind::ProjectHiveCheckedIn).iter().filter(|e| e.row.id == quiet.as_str()).count();
+    for hours in [1, 12, 13, 23] {
+        w.now = began + hours * HOUR;
+        assert_eq!(opened(&mut w), 0, "at {hours}h: no wake");
+        let (digest, text, json) = read(&w, &quiet, None);
+        assert_eq!(digest.asks_to_refresh_count, 0, "{text}");
+        for ask in [&sealed, &private] {
+            assert!(!text.contains(ask.as_str()) && !json.contains(ask.as_str()), "at {hours}h: {ask}: {text}");
+        }
+    }
+
+    // Positive control: one it sees, asked 12 hours before.
+    let seen = ask_by(&mut w, &hive, None, "May we print?");
+    drain(&mut w, &quiet);
+    w.pass(ASK_REFRESH_AGE_MS);
+    assert_eq!(due(&w, None), std::slice::from_ref(&seen));
+    let blind = |thread: &ThreadId| thread != &hive;
+    assert!(due(&w, Some(&blind)).is_empty(), "a caller that does not see its thread");
+    assert_eq!(opened(&mut w), 1, "it wakes the project");
+    let row = w.store.find::<Project>(quiet.as_str()).unwrap().unwrap();
+    assert_eq!(row.check_in_ask_refreshed_at.keys().collect::<Vec<_>>(), [&seen], "only what was named is kept");
+    let told = serde_json::to_string(&check_in_thread(&w, &quiet).queued).unwrap();
+    assert!(told.contains(seen.as_str()) && !told.contains(sealed.as_str()) && !told.contains(private.as_str()), "{told}");
 }

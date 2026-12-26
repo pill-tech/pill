@@ -1717,7 +1717,8 @@ pub struct ProjectSettings {
     pub hive_heartbeat_mins: Option<u32>,
     /// Hive check-in skips a project that is inactive: no open work, and
     /// no routine run, discussion or newly ready outcome since the last
-    /// one. On unless turned off.
+    /// one. A daily Horizon check, or an open ask 12 hours unrefreshed,
+    /// still wakes it. On unless turned off.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub hive_check_in_skip_when_inactive: bool,
     /// Whether what the project's threads do is remembered across them.
@@ -2045,6 +2046,22 @@ pub struct Project {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(skip)]
     pub check_in_at_work: Vec<ThreadId>,
+    /// When a periodic check-in last named each open ask to refresh (over
+    /// 12 hours old: still true, or withdrawn or changed): none is named
+    /// again until 12 hours on. Only asks still open, the member's and not
+    /// held, pruned as each periodic check-in opens. Kept by the hub, never
+    /// told to a thread.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[schemars(skip)]
+    pub check_in_ask_refreshed_at: BTreeMap<AskId, Millis>,
+    /// When a periodic check-in last named every ask then due a refresh: a
+    /// quiet project is not woken for one due since until 12 hours on, so
+    /// asks raised apart wake it once. None while some due had no room to
+    /// be named: the next beat names them. A failed check-in's asks wake it
+    /// whatever this says. Kept by the hub, never told to a thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub check_in_ask_refresh_at: Option<Millis>,
     /// How the hub runs the project's check-ins and dispatch: lane WIP
     /// limits, the most it starts at once, the idle-claim nudge and
     /// reclaim, stale items and micro check-ins
@@ -2309,6 +2326,10 @@ pub struct PendingPeriodic {
     /// names those again too, as Hive never saw them settled.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub at_work: Vec<ThreadId>,
+    /// The asks it named to refresh ([`Project::check_in_ask_refreshed_at`]):
+    /// a retry names those again, as Hive never took them in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asks_to_refresh: Vec<AskId>,
 }
 
 /// What the hub's micro check-ins remember of a project.
