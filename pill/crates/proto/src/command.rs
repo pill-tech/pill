@@ -5259,7 +5259,7 @@ pub struct JobStart {
     /// Wake the thread once when it ends. Default: true for a thread's job; false opts out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notify_on_end: Option<bool>,
-    /// Run on another machine (its id or name) that allows remote commands. Not with `sandbox`.
+    /// Another machine's id or name (`places_list`) that allows remote commands. Not with `sandbox`.
     // A name too (`hub::tools::job_node_named` makes it the id before the
     // record reads it): the schema says a string, never the id's pattern,
     // so a harness that checks its input sends a name as given.
@@ -8048,7 +8048,7 @@ commands! {
     "item.rank" => ItemRank(ItemRank), Anyone, None, "Move an item within its outcome.";
     "item.park" => ItemPark(ItemPark), Anyone, None, "Put an item off until a time or an event. Give `until` (epoch ms), `event` or both, whichever comes first: at least one is required. Name an event by id: `ask.answered:<ask>`, `job.ended:<job>`, `item.closed:<item>`; bare names are refused. `item_resume` brings it back early. Parking again replaces its earlier park and any `wake_set` wake. To freeze several together: `hold_set`.";
     "item.resume" => ItemResume(OnItem), Anyone, None, "Bring a parked item (`item_park`) back to open now. To take off one wait: `wait_remove`.";
-    "item.close" => ItemClose(ItemClose), Anyone, None, "Close an item with its proof. The proof must be what the item closes on, for the right version.";
+    "item.close" => ItemClose(ItemClose), Anyone, None, "Close an item with its `proof`, an object of its `closes_on` kind (`{kind:\"manual\",note}`).";
     "item.reopen" => ItemReopen(ItemNote), Anyone, None, "Reopen a closed or dropped item as a new round.";
     "item.drop" => ItemDrop(ItemNote), Anyone, None, "Drop an item no longer owed, with a note why; its solo open asks are withdrawn and reopening does not restore them. Ask the owner first (`ask_raise`) to drop several, unless just confirmed.";
     "item.move" => ItemMove(ItemMove), Anyone, None, "Move an item to another outcome or another project.";
@@ -8141,7 +8141,7 @@ commands! {
 
     "thread.create" => ThreadCreate(ThreadCreate), Anyone, None, "Create a thread, in a project or outside any. A thread starts another only in its own role or one that may do no more (none named: its own); a project's Hive, in any project role. It may name the new thread's `model`, `harness` and `effort`; else the role's or the workspace default runs. `handoff` (handoff@1, <=6 KiB) or `handoff_post` (a board seq): told as data.\n\nCreate a thread, in a project or outside any. A thread in a project that leaves out `project` starts it in its own project; a project's role is for that project's threads only. The member picks no role: a thread he starts outside a project has none, and one he starts in a project is a discussion with Hive; naming a role, he is refused. A thread starts another only in its own role or in one that may do no more; a project's Hive starts its project's threads in any role. With no role named, a thread a thread starts is in its starter's role. A thread may choose the `model`, `harness` and `effort` of a thread it starts, checked as a member's choice is. In a harness that runs nothing without a model, one naming none gets its role's or the workspace default where that harness runs it, or is refused naming the models it runs.";
     "thread.send" => ThreadSend(ThreadText), Anyone, None, "Send a message to a thread; it waits in the thread's pending list until delivered. `mentions` may tag roles (of that project or the workspace), models (name, harness, effort) or projects (`{kind: project, project}`), which the turn's agent honors when it coordinates or delegates. A file `attachment_upload` kept, named in the words as `[[pill:att:<id>:<name>]]`, goes with it.\n\nSend a message to a thread. It waits in the thread's pending list until it is delivered. It may tag roles (in a project's thread: a role of that project or of the workspace), models (by name, with a harness and an effort) or projects it can see in `mentions`: the turn's agent is told to honor them when it coordinates or delegates the work. A file `attachment.upload` kept, named in the words as `[[pill:att:<id>:<name>]]`, goes with the message as `thread.send_attached` carries it. A member writing in an archived (settled) thread brings it back, as `thread.unarchive` does, and the message is queued in the same command (`thread.unarchived`, then an untitled thread's `thread.renamed`, then `thread.message_queued`); a thread of an archived project stays settled and the message is refused. Anyone else is refused while the thread is archived.";
-    "thread.send_attached" => ThreadSendAttached(crate::attach::SendAttached), Anyone, None, "Send a thread a message with extras: comments, record refs, view events, node `files` (`[{path}]`, no upload needed), and kept `attachments` (`att_...` via `attachment_upload`, not `picture_upload`'s `sha256:...`). Inline chips: `[[pill:ref:<kind>:<id>]]`, `[[pill:att:<id>:<name>]]`, `[[pill:file:<node>:<path>]]`. `steer`: into running turn.\n\nSend a thread one message with what it carries besides words: comments pinned to what an agent brought (lines of a diff, a region of a picture, a PDF page, a moment of a video, an element of a page, a failing check or review comment), references (a thread, discussion, project, outcome, item, ask, notice, page, routine, wiki page or board message), events an interactive view sent, files the hub keeps (`attachments`, ids `attachment.upload` gave) and files on nodes (`files`). The words may carry chips where they stand: `[[pill:ref:<kind>:<id>]]`, `[[pill:att:<id>:<name>]]`, `[[pill:file:<node or empty>:<path>]]`. Each reference is resolved to what the receiving thread may see, never across a sealed compartment. The thread reads the words with each chip as a link where it stood, a plain list of the rest, and the whole structure in a `pill-attached` block. With `steer`, into the running turn. Without `steer`, a member writing in an archived (settled) thread brings it back as `thread.send` does (`thread.unarchived`, then any auto-title's `thread.renamed`, then `thread.message_queued`, in one command); anyone else is refused while it is archived.";
+    "thread.send_attached" => ThreadSendAttached(crate::attach::SendAttached), Anyone, None, "Send a thread a message with extras: comments, record `refs` (`[{kind,id}]`, never files), view events, node `files` (`[{path}]`, no upload needed), and kept `attachments` (`att_...` via `attachment_upload`, not `picture_upload`'s `sha256:...`). Inline chips: `[[pill:ref:<kind>:<id>]]`, `[[pill:att:<id>:<name>]]`, `[[pill:file:<node>:<path>]]`. `steer`: into running turn.\n\nSend a thread one message with what it carries besides words: comments pinned to what an agent brought (lines of a diff, a region of a picture, a PDF page, a moment of a video, an element of a page, a failing check or review comment), references (a thread, discussion, project, outcome, item, ask, notice, page, routine, wiki page or board message), events an interactive view sent, files the hub keeps (`attachments`, ids `attachment.upload` gave) and files on nodes (`files`). The words may carry chips where they stand: `[[pill:ref:<kind>:<id>]]`, `[[pill:att:<id>:<name>]]`, `[[pill:file:<node or empty>:<path>]]`. Each reference is resolved to what the receiving thread may see, never across a sealed compartment. The thread reads the words with each chip as a link where it stood, a plain list of the rest, and the whole structure in a `pill-attached` block. With `steer`, into the running turn. Without `steer`, a member writing in an archived (settled) thread brings it back as `thread.send` does (`thread.unarchived`, then any auto-title's `thread.renamed`, then `thread.message_queued`, in one command); anyone else is refused while it is archived.";
     "thread.steer" => ThreadSteer(ThreadText), Anyone, None, "Send a message into the turn that is running, without stopping what it does. Refused when no turn runs: send it instead. Its `mentions`, and a kept file named in its words, are those of `thread.send`.";
     "thread.interrupt" => ThreadInterrupt(OnThread), Anyone, None, "Stop a thread's turn and everything it started; the thread stays warm. A turn only wanted or waiting for room is dropped at once.";
     "thread.respond" => ThreadRespond(ThreadRespond), Member, None, "Answer a request the thread's agent made: `request` is the ask's id; `response` is one answer when one part is open (an answer, or words), or the answers by part.";
@@ -8183,8 +8183,8 @@ commands! {
     "wake.set" => WakeSet(WakeSet), Anyone, None, "Wake an item or a thread at `due_at` or on `event`, whichever comes first; at least one is required. `job.ended:<job>`, `ask.answered:<ask>`, `item.closed:<item>` fire at once if already so; never poll by time.";
     "wake.cancel" => WakeCancel(OnWake), Anyone, None, "Cancel a wake.";
 
-    "routine.propose" => RoutinePropose(RoutineCreate), Anyone, None, "Propose a routine with sensible defaults: Hive for a project, Home for workspace (`change` ask; accepted, made on; declined, not re-offered). `when.kind:\"at\"`: `at:{times:[min],days:[...]}`. Polling: `gate`. Report updates where the member reads them.";
-    "routine.create" => RoutineCreate(RoutineCreate), Member, None, "Make a routine, on: `at:{times:[540],days:[\"mon\",...]}` (540=09:00). Agents: `routine_propose`.";
+    "routine.propose" => RoutinePropose(RoutineCreate), Anyone, None, "Propose a routine: Hive for a project, Home for workspace (`change` ask; accepted, made on; declined, not re-offered). `when`: `{kind:\"at\",at:{times:[540],days:[\"mon\"]}}` (540=09:00) or `{kind:\"every\",interval}` (ms). `does`: `{kind:\"turn\",text}`, optional `to` (`{kind:\"same_thread\"}`) and, outside a project only, `role` (`rol_...`). Polling: `gate`. Report updates where the member reads them.";
+    "routine.create" => RoutineCreate(RoutineCreate), Member, None, "Make a routine, on. `when`: `{kind:\"at\",at:{times:[540],days:[\"mon\"]}}` (540=09:00). `does`: `{kind:\"turn\",text}`, optional `to` (`{kind:\"same_thread\"}`) and, outside a project only, `role` (`rol_...`). Agents: `routine_propose`.";
     "routine.update" => RoutineUpdate(RoutineUpdate), Member, None, "Change a routine.";
     "routine.turn_on" => RoutineTurnOn(OnRoutine), Member, None, "Turn a routine on.";
     "routine.turn_off" => RoutineTurnOff(OnRoutine), Member, None, "Turn a routine off.";
@@ -8307,7 +8307,7 @@ commands! {
     "hub.sidebar_page_refresh" => HubSidebarPageRefresh(crate::sidebar_page::SidebarPageRefreshMark), Hub, None, "The hub marks a View dataset's refresh under way, waiting for its node, or called off.";
     "hub.sidebar_page_called" => HubSidebarPageCalled(crate::sidebar_page::SidebarPageCallNoted), Hub, None, "The hub notes a command a View sent through its bridge, as the member viewing it.";
     "deliverable.register" => DeliverableRegister(crate::deliverable::DeliverableRegister), Anyone, None, "Register a file as a deliverable (`name`, `media_type`, `source: { kind: \"node\", node: \"nod_...\", path }`; `nod_` id via `places_list`, not machine name); `source` alone fetches existing.";
-    "deliverable.commit_revision" => DeliverableCommitRevision(crate::deliverable::DeliverableCommitRevision), Anyone, None, "Add a revision after disk edits (text or bytes: `deliverable_commit`). `expect_head` commits; check lineage via `deliverables_revisions` before diff/pin.\n\nAdd a deliverable revision after disk edits. `expect_head` commits; check lineage via `deliverables_revisions` before diff/pin.";
+    "deliverable.commit_revision" => DeliverableCommitRevision(crate::deliverable::DeliverableCommitRevision), Anyone, None, "Add a revision after disk edits (text/bytes: `deliverable_commit`; show it: `deliverable_pin`). `expect_head` commits; lineage: `deliverables_revisions`.\n\nAdd a deliverable revision after disk edits. `expect_head` commits; check lineage via `deliverables_revisions` before diff/pin.";
     "deliverable.resolve_proposal" => DeliverableResolveProposal(crate::deliverable::DeliverableResolveProposal), Anyone, None, "Accept a proposed revision (committed: the head moves to it), reject it, or mark it superseded by a later committed revision that merged it.";
     "deliverable.note_add" => DeliverableNoteAdd(crate::deliverable::DeliverableNoteAdd), Anyone, None, "Add a note to a deliverable's revision (the head when left out), anchored by a selector (`{ kind: \"whole\" }` or `{ kind: \"text\", exact: \"...\" }`; also cells, slide, page, time, geometry, model, dom, code, record). A draft in your pending tray until sent, unless `send`.";
     "deliverable.note_update" => DeliverableNoteUpdate(crate::deliverable::DeliverableNoteUpdate), Anyone, None, "Change a deliverable note: its body (its author's), `status` open or resolved, its anchor carried onto a later revision (`remap`), or add a `reply`. Addressed: `reply` + `status: resolved`; to discuss: `reply` alone.";
@@ -10658,6 +10658,27 @@ mod tests {
         assert!(specs["routine.propose"]
             .description
             .ends_with("Report updates where the member reads them."));
+    }
+
+    /// The shapes the routine tools' descriptions spell out (all that
+    /// `tool_find` shows of them beside a schema bared of its words) are
+    /// the ones the record reads.
+    #[test]
+    fn the_shapes_the_routine_tools_spell_out_are_read() {
+        let specs: BTreeMap<&str, CommandSpec> = registry().into_iter().map(|s| (s.name, s)).collect();
+        for name in ["routine.propose", "routine.create"] {
+            for shape in [r#"{kind:"at",at:{times:[540],days:["mon"]}}"#, r#"{kind:"turn",text}"#, r#"{kind:"same_thread"}"#] {
+                assert!(specs[name].description.contains(shape), "{name} says {shape}");
+            }
+            // A project's routine runs as its Hive: any other role is refused.
+            assert!(specs[name].description.contains("outside a project only, `role`"), "{name}");
+        }
+        let at: RoutineWhen = serde_json::from_value(serde_json::json!({ "kind": "at", "at": { "times": [540], "days": ["mon"] } })).unwrap();
+        assert!(matches!(at, RoutineWhen::At { .. }));
+        let every: RoutineWhen = serde_json::from_value(serde_json::json!({ "kind": "every", "interval": 3_600_000 })).unwrap();
+        assert!(matches!(every, RoutineWhen::Every { .. }));
+        let does: RoutineDoes = serde_json::from_value(serde_json::json!({ "kind": "turn", "text": "Sum up", "to": { "kind": "same_thread" } })).unwrap();
+        assert!(matches!(does, RoutineDoes::Turn { role: None, to: crate::RoutineTarget::SameThread, .. }));
     }
 
     #[test]

@@ -1658,7 +1658,7 @@ pub struct RecordRowsArgs {
     // The last page's `next_cursor` (no doc comment, as `view`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
-    /// One state (`all`: any); asks and notices default to `open`.
+    /// One state, no list (`all`: any); asks, notices: default `open`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
 }
@@ -2668,7 +2668,7 @@ pub fn reads() -> Vec<ReadSpec> {
         },
         ReadSpec {
             name: "skill.get_file",
-            description: "Read one file of a skill the hub keeps, whole: pass `id` (skill id) and `path`; requires the skill's current audience to reach this thread. Returns its hash, size, executable bit and bytes (as `utf8` when text, else `base64`).",
+            description: "Read one file of a skill the hub keeps, whole: pass `id` (`skl_...`, never its name: `record_rows` `skills`) and `path`; requires the skill's current audience to reach this thread. Returns its hash, size, executable bit and bytes (as `utf8` when text, else `base64`).",
             args: schema_of::<crate::skills_mcp::SkillGetFileArgs>(),
         },
         ReadSpec {
@@ -2901,7 +2901,7 @@ pub fn reads() -> Vec<ReadSpec> {
         },
         ReadSpec {
             name: "record.rows",
-            description: "Read record rows by `collection` (`items`, full item body with `id` + `view: \"full\"`; `asks`, `outcomes`, `notices`, `wakes`, `jobs`, `threads`, `projects`, `roles`, `rules`, `routines`, `channels`, ...) or `project`. For specific ids (`prj_`, `out_`, `itm_`, ...), managed servers, versions, or channel plugins, use `tool_find` for the dedicated tool. Sealed rows only from inside; no secrets.\n\nRead rows of the record by kind (`projects`, `outcomes`, open `items`, `asks`, `roles`, `playbooks`, `rules`, `routines`, `channels`, `contacts`, `devices`, `members`, `places`, `pages`, `notices`, `nodes`, `models`, `harnesses`, `connections`, `resources`, `holds`, `compartments`, `git_accounts`, `wakes`, `threads`, `skills`, `mcp_servers`, `decisions`, `workspace`, `health`, `sources`, `plugins`, `channel_rules`, `pr_links`, `jobs`, `runs`, `queue_entries`, `sign_ins`, `things`, `item_things`, `rule_uses`), optionally of one `project` or one `id`. A thread reads only the rows of the projects it may see (in a sealed compartment, only that compartment's; outside every sealed compartment, none of a sealed one's) and of the threads it may see, the workspace's own (those of no project) only outside every sealed compartment, only what reaches it of channels, places, connections and Git accounts, and of a contact or a resource only the projects and holders it may see. No row holds a secret's value.",
+            description: "Read record rows by `collection` (`items`, full item body with `id` + `view: \"full\"`; `asks`, `outcomes`, `notices`, `wakes`, `jobs`, `threads`, `projects`, `roles`, `rules`, `routines`, `channels`, ...) or `project`. For specific ids (`prj_`, `out_`, `itm_`, ...), managed servers (`agent_node_list`), versions or channel plugins, `tool_find` the tool. Sealed rows only from inside; no secrets.\n\nRead rows of the record by kind (`projects`, `outcomes`, open `items`, `asks`, `roles`, `playbooks`, `rules`, `routines`, `channels`, `contacts`, `devices`, `members`, `places`, `pages`, `notices`, `nodes`, `models`, `harnesses`, `connections`, `resources`, `holds`, `compartments`, `git_accounts`, `wakes`, `threads`, `skills`, `mcp_servers`, `decisions`, `workspace`, `health`, `sources`, `plugins`, `channel_rules`, `pr_links`, `jobs`, `runs`, `queue_entries`, `sign_ins`, `things`, `item_things`, `rule_uses`), optionally of one `project` or one `id`. A thread reads only the rows of the projects it may see (in a sealed compartment, only that compartment's; outside every sealed compartment, none of a sealed one's) and of the threads it may see, the workspace's own (those of no project) only outside every sealed compartment, only what reaches it of channels, places, connections and Git accounts, and of a contact or a resource only the projects and holders it may see. No row holds a secret's value.",
             args: schema_of::<RecordRowsArgs>(),
         },
         ReadSpec {

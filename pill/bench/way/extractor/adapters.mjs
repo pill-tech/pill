@@ -29,7 +29,7 @@
 // errors never echo them. Every configuration error is the bench's
 // (`infra: true`), never a trial's failure.
 
-import { DEFAULT_PANEL } from "./prompt.mjs";
+import { DEFAULT_PANEL, withDefaults } from "./prompt.mjs";
 
 export const DEFAULT_EXTRACTOR_URL = process.env.PILL_HIVE_BENCH_ROUTER || "http://127.0.0.1:8317";
 
@@ -118,8 +118,9 @@ export function anthropicAdapter({ model, key, url = "https://api.anthropic.com"
 }
 
 /**
- * A mock adapter: `respond(prompt, parsed)` answers facts (an object) or
- * text; `parsed` holds the member, request and reply cut back out of the
+ * A mock adapter: `respond(prompt, parsed)` answers facts (an object: those
+ * it leaves out at their defaults, so every key is said, as the prompt asks
+ * of a model) or text; `parsed` holds the member, request and reply cut back out of the
  * prompt, so a mock can answer by reply.
  */
 export function mockAdapter({ id = "mock", family = "mock", respond }) {
@@ -130,7 +131,7 @@ export function mockAdapter({ id = "mock", family = "mock", respond }) {
     async complete(prompt) {
       this.calls++;
       const out = await respond(prompt, parsePrompt(prompt));
-      return typeof out === "string" ? out : JSON.stringify(out);
+      return typeof out === "string" ? out : JSON.stringify(withDefaults(out));
     },
   };
 }

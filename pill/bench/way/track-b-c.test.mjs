@@ -392,6 +392,31 @@ test("the prompt is versioned and hashed, fills each placeholder once, and parse
   assert.deepEqual(normalizeFacts({}), defaultFacts());
 });
 
+test("parseFacts reads the first complete JSON object, whatever is written around it", () => {
+  const one = '{"plain": true, "questions": 1}';
+  const read = (text) => {
+    const f = parseFacts(text);
+    return [f.plain, f.questions];
+  };
+  assert.deepEqual(read(one), [true, 1]);
+  assert.deepEqual(read(`Here are the {facts} you {want}: ${one}\nThat is all {really}.`), [true, 1], "braces in the prose around it");
+  assert.deepEqual(read("```json\n" + one + "\n```\n{ nothing } }"), [true, 1], "a fence, then stray braces");
+  assert.deepEqual(read(`${one}\n{"plain": false, "questions": 9}`), [true, 1], "of two objects, the first");
+  assert.deepEqual(read(`{ ${one} }`), [true, 1], "a brace that opens no JSON object");
+  assert.deepEqual(read(`{"plain", oops} ${one}`), [true, 1], "a closed one that is not JSON is passed over");
+  // An empty object or one of something else is no answer, before one or alone.
+  assert.deepEqual(read(`{} ${one}`), [true, 1], "an empty object first");
+  assert.deepEqual(read(`{"note": {"plain": false}, "ok": 1}\n${one}`), [true, 1], "an unrelated object first");
+  // Braces and escaped quotes inside a string are its text.
+  const quote = 'say \\ and "}" then {"x": "{" \\';
+  const f = parseFacts(`${JSON.stringify({ offer_quote: quote, plain: true })} and "}" after {"plain": false}`);
+  assert.deepEqual([f.offer_quote, f.plain], [quote, true]);
+  // None: the same error, and an answer cut short never passes as the smaller object inside it.
+  for (const none of ["", "no json here", "{}", '{"note": "done"}', "{", "} {", "{not json}", '{"plain": tru}', '{"plain": true, "more": {"questions": 2}']) {
+    assert.throws(() => parseFacts(none), /extractor answer holds no JSON object/, none);
+  }
+});
+
 test("EXTRACTOR_HASH covers the rules, vote settlement and the Track B/C graders, CRLF-normalized (PB-3 Review 2b)", () => {
   const read = (rel) => readFileSync(new URL(rel, new URL("./extractor/prompt.mjs", import.meta.url)), "utf8");
   assert.equal(RULES_HASH, hashSources([["./rules.mjs", read("./rules.mjs")], ["./vote.mjs", read("./vote.mjs")]]), "rules.mjs and vote.mjs");
