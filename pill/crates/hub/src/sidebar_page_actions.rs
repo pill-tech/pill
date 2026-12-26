@@ -1265,8 +1265,9 @@ pub async fn before_publish(actions: Option<&Arc<Actions>>, record: &Record, act
         smoke_check(smoke.as_ref(), html).await.map_err(|why| pill_proto::Rejected::invalid(format!("the smoke check refused it: {why}")))?;
     }
     let Some(new) = up.actions.as_ref().filter(|a| !a.is_empty()) else { return Ok(()) };
-    // Only what changed: an action the page has as it is was checked when
-    // it was published. And the project its work is the work of: where the
+    // Only what changed: an action the page has as it is, under any name,
+    // was checked when it was published, or waits for its machine's owner
+    // (`approve_own` leaves it waiting). And the project its work is the work of: where the
     // record will place it, by the record's own rules (the page it names by
     // `page` or `slug`, else the sidebar it names, else a project thread's
     // own). A project's secrets are checked as that project's, never Home's.
@@ -1299,7 +1300,7 @@ pub async fn before_publish(actions: Option<&Arc<Actions>>, record: &Record, act
         }
     }
     let Some(actions) = actions else { return Ok(()) };
-    let changed: Vec<SidebarPageAction> = new.iter().filter(|a| !had.iter().any(|h| h.closure_sha256 == a.closure_sha256 && h.name == a.name)).cloned().collect();
+    let changed: Vec<SidebarPageAction> = new.iter().filter(|a| !had.iter().any(|h| h.closure_sha256 == a.closure_sha256 && h.target_node == a.target_node)).cloned().collect();
     if changed.is_empty() {
         return Ok(());
     }
@@ -2329,6 +2330,30 @@ mod tests {
     async fn thread_made(s: &Setup, id: &str, by: Actor, args: Value) -> pill_proto::ThreadId {
         let made = s.record.apply(Envelope::new(id, by, Command::ThreadCreate(serde_json::from_value(args).unwrap()))).await.unwrap();
         created(&made.output).parse().unwrap()
+    }
+
+    /// A script waiting for its machine's owner reaches that machine by no
+    /// publish that keeps it, renamed or not, whoever's: as the record
+    /// approves none (`approve_own`). One changed is the publisher's own.
+    #[tokio::test]
+    async fn a_script_waiting_on_the_view_is_not_preflighted_under_another_name() {
+        let s = setup("preflight-renamed", |_| {}).await;
+        let waiting = republish_as_another(&s, |a| a.timeout_ms = Some(31_000)).await;
+        let pages = SidebarPages::new(s.dir.join("sidebar_pages"));
+        let member = Actor::Member { member: s.owner.clone() };
+        for (timeout, probes) in [(31_000, 0), (32_000, 1)] {
+            let mut up = Command::SidebarPageUpsert(SidebarPageUpsert {
+                page: Some(s.page.clone()),
+                actions: Some(vec![SidebarPageAction { name: "renamed".into(), script: Some(SCRIPT.into()), target_node: Some(s.node.clone()), timeout_ms: Some(timeout), ..Default::default() }]),
+                ..Default::default()
+            });
+            let staged = crate::sidebar_pages::prepare(&pages, &member, &HashSet::new(), &mut up).unwrap();
+            let Command::SidebarPageUpsert(sent) = &up else { unreachable!() };
+            assert_eq!(sent.actions.as_ref().unwrap()[0].closure_sha256 == waiting, probes == 0, "the premise");
+            before_publish(Some(&s.actions), &s.record, &member, &up, &staged).await.unwrap();
+            assert_eq!(s.link.calls(), probes, "{timeout}");
+        }
+        let _ = std::fs::remove_dir_all(&s.dir);
     }
 
     /// A thread in a cloud sandbox lives on no node, so an action it names no
