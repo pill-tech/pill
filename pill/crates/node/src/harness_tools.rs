@@ -980,7 +980,7 @@ pub fn apply(settings: &Settings, harness: &HarnessSettings, in_files: &[String]
     let before = record.clone();
     if claude {
         if let Err(why) = crate::claude_state::clear(paths, &harness.harness) {
-            tracing::warn!(harness = %harness.harness, "MCP servers not cleared from its state: {why}");
+            tracing::warn!(harness = %harness.harness, "MCP servers and env not cleared from its state (.claude.json): {why}");
         }
         // What the node itself wrote there before went with the rest.
         if let Some(file) = harness.tools.as_ref().and_then(|tools| tools.mcp.as_ref())

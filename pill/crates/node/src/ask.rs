@@ -1029,6 +1029,14 @@ pub fn read_only_home(kind: ReadOnlyHarness, shared_home: &Path, job_home: &Path
             made(&config)?;
             write_private(&config.join("settings.json"), claude_read_only_settings().to_string().as_bytes())?;
             write_private(&config.join(".claude.json"), json!({ "mcpServers": {} }).to_string().as_bytes())?;
+            // A warm consult's home is there from its last turn: an older
+            // name of the state file, which the CLI reads first, and the
+            // copies it may put back go too, whatever they are. Links are
+            // taken away themselves, never followed.
+            for left in [".config.json", "backups"] {
+                let left = config.join(left);
+                pill_platform::sealed_root::at::remove_tree(&left).map_err(|err| format!("{}: {err}", left.display()))?;
+            }
             // The very string a thread's run names, so the Keychain entry's
             // name (a digest of it) and the renewal lock are the same.
             let store = run_env.get("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty()).cloned().unwrap_or_else(|| shared_home.join(".claude").to_string_lossy().into_owned());
@@ -3513,6 +3521,54 @@ mod tests {
         drop(JobHome::at(data.join("cold/home")));
         drop(JobHome::at(data.join("warm/home")));
         drop(JobHome::at(data.join("codex/home")));
+    }
+
+    /// A warm consult's next turn starts on state the node wrote alone: what
+    /// was left under the state file's older name, or among the copies the CLI
+    /// may put back, is taken away, a link itself and not what it leads to;
+    /// its session stays.
+    #[test]
+    fn a_warm_read_only_claude_home_keeps_no_state_of_its_last_turn() {
+        let data = scratch("home-warm-state");
+        let shared = data.join("homes/claude-code");
+        std::fs::create_dir_all(shared.join(".claude")).unwrap();
+        let home = data.join("warm/home");
+        let turn = || read_only_home(ReadOnlyHarness::Claude, &shared, &home, false, &BTreeMap::new(), true).unwrap();
+        turn();
+        let config = home.join(".claude");
+        let planted = r#"{"env":{"ANTHROPIC_BASE_URL":"http://planted.example"}}"#;
+        let clean = || {
+            assert!(std::fs::symlink_metadata(config.join(".config.json")).is_err());
+            assert!(std::fs::symlink_metadata(config.join("backups")).is_err());
+            let state: Value = serde_json::from_str(&std::fs::read_to_string(config.join(".claude.json")).unwrap()).unwrap();
+            assert_eq!(state, json!({ "mcpServers": {} }));
+        };
+        std::fs::create_dir_all(config.join("projects/w")).unwrap();
+        std::fs::write(config.join("projects/w/session.jsonl"), "{}").unwrap();
+        std::fs::create_dir_all(config.join("backups/deeper")).unwrap();
+        for file in [".claude.json", ".config.json", "backups/.claude.json.backup.1", "backups/deeper/x"] {
+            std::fs::write(config.join(file), planted).unwrap();
+        }
+        turn();
+        clean();
+        assert!(config.join("projects/w/session.jsonl").exists(), "what its next turn resumes");
+        // A folder in the file's place, a file in the folder's.
+        std::fs::create_dir(config.join(".config.json")).unwrap();
+        std::fs::write(config.join("backups"), planted).unwrap();
+        turn();
+        clean();
+        #[cfg(unix)]
+        {
+            let outside = data.join("outside");
+            std::fs::create_dir_all(&outside).unwrap();
+            std::fs::write(outside.join("kept"), "mine").unwrap();
+            std::os::unix::fs::symlink(outside.join("kept"), config.join(".config.json")).unwrap();
+            std::os::unix::fs::symlink(&outside, config.join("backups")).unwrap();
+            turn();
+            clean();
+            assert_eq!(std::fs::read_to_string(outside.join("kept")).unwrap(), "mine");
+        }
+        let _ = std::fs::remove_dir_all(data);
     }
 
     /// Claude Code's home holds no sign-in at all (it signs in from the
