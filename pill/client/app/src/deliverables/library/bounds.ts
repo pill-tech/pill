@@ -9,7 +9,10 @@ export const PIXELS_ALONE = 12_000_000;
 /** The most points a canvas of the Library's holds: a tile's picture is about 390,000. */
 export const CANVAS_MOST = 4_000_000;
 
-/** The most bytes a tile reads of a picture, and of a table: opened, either is read whole, whatever its size. */
+/**
+ * The most bytes a tile reads of a picture, and of a table. Opened, a picture is read whole, whatever its size; a CSV, TSV
+ * or JSON Lines table past `DATA_WHOLE_MOST` (32 MiB) shows only its first `DATA_WINDOW` (8 MiB, `adapters/safety.ts`).
+ */
 export const PICTURE_MOST = 32 << 20;
 export const DATA_MOST = 32 << 20;
 

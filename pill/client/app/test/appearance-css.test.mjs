@@ -83,6 +83,19 @@ test("no sheet is left with a size of type that does not scale, but the ones lis
   assert.deepEqual(FIXED.filter((_, i) => !used.has(i)).map(([f, s]) => `${f} ${s}`), [], "every entry of FIXED still names a rule");
 });
 
+test("in a Library tile an archive's names keep the drawing's size, and a kind said in words follows the text size", () => {
+  const css = postcss.parse(built.get("deliverables/library/showcase.css"));
+  /** The type a rule of just this selector says, in every place it is said. */
+  const type = (selector) => {
+    const said = [];
+    css.walkRules((r) => void (r.selectors.includes(selector) && r.walkDecls(/^(font|font-size|line-height)$/, (d) => said.push(`${d.prop}:${d.value}`))));
+    return said;
+  };
+  assert.deepEqual(type(".sp-pack"), ["font:500 11px/16px var(--u-sans)"]);
+  assert.deepEqual(type(".sp-format"), [], "it takes the tile's own");
+  assert.deepEqual(type(".dlx-show"), ["font:500 var(--u-fs-11,11px)/var(--u-ls-16,16px) var(--u-sans)"]);
+});
+
 test("the scale's tokens are said once on the root, and again with round() where there is one", () => {
   const css = built.get("appearance/appearance.css");
   assert.doesNotMatch(css, /@pill-type-scale/);

@@ -197,12 +197,17 @@ const unreached = (d: DeliverableRecord, head: DeliverableRevisionRecord | null)
 /** When a file that could not be reached is tried again, while its tile is near the screen. */
 const AGAIN_MS = [4_000, 15_000, 60_000];
 
+/** Keeps `ask`, to be called once as the list is next read (every so often, line lost or not); the function returned forgets it. */
+export type Missed = (ask: () => void) => () => void;
+
 /**
  * A file's specimen, from the shelf or read in its turn. `on` hears it (`fresh`: it was read for this asker, not kept
  * from before), or its kind alone until it can be reached, unless the asker has let go: the function returned stops a read that is waiting or under way, and
- * lets go of the specimen drawn.
+ * lets go of the specimen drawn. One the line still fails after the last of `AGAIN_MS` is left to `missed`, to be read
+ * once more as the list is next read. One that is `Unread` by then (refused, or out of time in its engine) is not: the
+ * list is read however the file does, and it would be opened again for as long as its tile is near.
  */
-export function askSpecimen(detail: Pick<DeliverableDetail, "deliverable" | "head">, on: (s: Specimen, fresh: boolean) => void, addressOf = hubs): () => void {
+export function askSpecimen(detail: Pick<DeliverableDetail, "deliverable" | "head">, on: (s: Specimen, fresh: boolean) => void, missed?: Missed, addressOf = hubs): () => void {
   const { deliverable: d, head } = detail;
   const key = specimenKey(d, head);
   const ctl = new AbortController();
@@ -216,21 +221,24 @@ export function askSpecimen(detail: Pick<DeliverableDetail, "deliverable" | "hea
   };
   let tries = 0;
   let again: ReturnType<typeof setTimeout> | undefined;
+  let forget: (() => void) | undefined;
   const read = (): void =>
     void line
       // Kept as it is read, asked for still or not: one whose tile left at the last moment is there when it is back.
       .take(laneOf(familyIn(d), head?.byte_size ?? 0), ctl.signal, () => readSpecimen(d, head, ctl.signal, addressOf).then((s) => kept.keep(key, s)))
       .then(() => void (ctl.signal.aborted || give(true)))
-      .catch(() => {
+      .catch((e: unknown) => {
         if (ctl.signal.aborted) return;
         // Not reached (its machine away, the line down): its kind, drawn but never kept, and read again while it is looked at.
         if (!tries) on(unreached(d, head), true);
         if (tries < AGAIN_MS.length) again = setTimeout(read, AGAIN_MS[tries++]);
+        else if (!(e instanceof Unread)) forget = missed?.(read);
       });
   if (!give(false)) read();
   return () => {
     ctl.abort();
     clearTimeout(again);
+    forget?.();
     letGo?.();
   };
 }
@@ -248,9 +256,9 @@ const PAGE_TYPE: Record<string, string> = { html: "text/html", txt: "text/plain"
  * A page's specimen: its words, which `read` gives, held on this device as the file they are opened as (`DeliverableView`)
  * and read by the same rules and to the same bounds as any other file's.
  */
-export function askPage(page: PageAsked, read: () => Promise<string>, on: (s: Specimen, fresh: boolean) => void): () => void {
+export function askPage(page: PageAsked, read: () => Promise<string>, on: (s: Specimen, fresh: boolean) => void, missed?: Missed): () => void {
   const type = PAGE_TYPE[page.ext] ?? "text/plain";
   const name = page.name.toLowerCase().endsWith(`.${page.ext}`) ? page.name : `${page.name}.${page.ext}`;
   const file: DeliverableRecord = { id: page.id, name, media_type: type, source: { kind: "artifact", attachment: "" }, scope: "owner", revision_count: page.revs, archived: false, created_at: 0, updated_at: 0, created_by: { kind: "hub" }, rev: page.revs, created_rev: 0 };
-  return askSpecimen({ deliverable: file, head: null }, on, async () => ({ url: holdLocalFile(new Blob([await read()], { type }), { type }), local: true }));
+  return askSpecimen({ deliverable: file, head: null }, on, missed, async () => ({ url: holdLocalFile(new Blob([await read()], { type }), { type }), local: true }));
 }

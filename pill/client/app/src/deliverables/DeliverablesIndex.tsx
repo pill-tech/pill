@@ -153,7 +153,7 @@ function usePage(d: () => Delivered, near: () => boolean, draw: boolean): Shown 
       let letGo: (() => void) | undefined;
       const show = () => {
         const words = () => the().page(id, revs).then((read) => read.content);
-        letGo = sitting((m) => m.askPage({ id, name, ext, revs }, words, (s, fresh) => void (gone || ((drawn = key), setSpecimen({ s, fresh })))));
+        letGo = sitting((m) => m.askPage({ id, name, ext, revs }, words, (s, fresh) => void (gone || ((drawn = key), setSpecimen({ s, fresh }))), missedBy));
       };
       const rest = drawn === key ? void show() : setTimeout(show, NEAR_MS);
       return () => {
@@ -189,7 +189,7 @@ function useFile(d: () => Delivered, near: () => boolean, draw: boolean): Shown 
       let forget: (() => void) | undefined;
       const show = (got: DeliverableDetail) => {
         letGo?.();
-        letGo = sitting((m) => m.askSpecimen(got, (s, fresh) => void (gone || setSpecimen({ s, fresh }))));
+        letGo = sitting((m) => m.askSpecimen(got, (s, fresh) => void (gone || setSpecimen({ s, fresh })), missedBy));
       };
       const was = known?.key === key ? known : null;
       if (was && draw) show(was.got);

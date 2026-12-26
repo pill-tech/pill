@@ -202,6 +202,111 @@ test("a page whose words did not come is said by its kind, never kept as that; a
   await turn();
 });
 
+/** The line as a test has it: down or up, time in its hands, and what is kept to be asked for when it is back (`DeliverablesIndex.tsx`'s `missedBy`). */
+function outage(t) {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const settle = async () => {
+    for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r));
+  };
+  const L = { down: true, asked: 0, missed: 0, kept: new Set(), given: [] };
+  L.on = (s, isNew) => L.given.push([s.k, isNew]);
+  L.missedBy = (ask) => (L.missed++, L.kept.add(ask), () => void L.kept.delete(ask));
+  L.reach = async (what) => (L.asked++, L.down ? Promise.reject(new Error("offline")) : what);
+  L.wait = async (ms) => (t.mock.timers.tick(ms), await settle());
+  L.back = async () => {
+    const all = [...L.kept];
+    L.kept.clear();
+    for (const ask of all) ask();
+    await settle();
+  };
+  return L;
+}
+
+test("a file or a page the line fails through every try is asked for once more as the list is next read, and drawn", async (t) => {
+  for (const [what, k, ask] of [
+    ["page", "prose", (S, L) => S.askPage({ id: "pag_out", name: "Rollout plan", ext: "md", revs: 1 }, () => L.reach("# Words"), L.on, L.missedBy)],
+    ["file", "picture", (S, L) => ((T.address = () => L.reach({ url: "/files/1", local: false })), S.askSpecimen(detail(), L.on, L.missedBy))],
+  ]) {
+    await t.test(what, async (t) => {
+      const [S, L] = [await fresh(), outage(t)];
+      const leave = ask(S, L);
+      await L.wait(0);
+      for (const ms of [4_000, 15_000]) await L.wait(ms);
+      await L.wait(59_999);
+      assert.deepEqual([L.asked, L.missed], [3, 0], "its own tries are not over");
+      await L.wait(1);
+      assert.deepEqual([L.asked, L.missed, L.kept.size], [4, 1, 1], "left to the list, once");
+      await L.wait(600_000);
+      assert.deepEqual([L.asked, L.missed], [4, 1], "and not asked for by the clock again");
+      // The list was read, the file still was not.
+      await L.back();
+      assert.deepEqual([L.asked, L.missed, L.kept.size], [5, 2, 1], "kept for the next time");
+      assert.deepEqual(L.given, [["plain", true]], "its kind is drawn once, however often it is tried");
+      L.down = false;
+      await L.back();
+      assert.deepEqual(L.given, [["plain", true], [k, true]]);
+      assert.deepEqual([L.asked, L.missed, L.kept.size], [6, 2, 0], "nothing left to ask for");
+      leave();
+    });
+  }
+});
+
+test("a tile that leaves is not asked for as the list is next read, whether its tries were over or not", async (t) => {
+  const page = { id: "pag_left", name: "Rollout plan", ext: "md", revs: 1 };
+  const [S, L] = [await fresh(), outage(t)];
+  const early = S.askPage(page, () => L.reach("# Words"), L.on, L.missedBy);
+  await L.wait(0);
+  for (const ms of [4_000, 15_000]) await L.wait(ms);
+  early();
+  await L.wait(60_000);
+  assert.deepEqual([L.asked, L.missed], [3, 0], "let go before its last try");
+  // Let go while its last try is under way.
+  let fail;
+  let last = 0;
+  const during = S.askPage({ ...page, revs: 2 }, () => (++last < 4 ? Promise.reject(new Error("offline")) : new Promise((_, no) => (fail = no))), L.on, L.missedBy);
+  await L.wait(0);
+  for (const ms of [4_000, 15_000, 60_000]) await L.wait(ms);
+  during();
+  fail(new Error("offline"));
+  await L.wait(0);
+  assert.deepEqual([last, L.missed], [4, 0]);
+  const late = S.askPage({ ...page, revs: 3 }, () => L.reach("# Words"), L.on, L.missedBy);
+  await L.wait(0);
+  for (const ms of [4_000, 15_000, 60_000]) await L.wait(ms);
+  assert.equal(L.kept.size, 1);
+  late();
+  assert.equal(L.kept.size, 0, "forgotten with its tile");
+});
+
+test("a file refused, or out of time in its engine, through every try is never left to the list: it would be opened again at each read of it", async (t) => {
+  for (const [what, d, stubs, takes] of [
+    ["refused (404)", { name: "Notes.md", media_type: "text/markdown" }, { "../adapters/shared": `const fetchBounded = async () => (globalThis.__sit.sat.push("read"), { s: "no", why: "This file isn’t there anymore", status: 404 }), textOf = (b) => new TextDecoder().decode(b);` }, 0],
+    ["out of time", { name: "Plan.pdf", media_type: "application/pdf" }, { "./darkroom": `import { within } from "./keep"; ${STUBS["./darkroom"].replace(/sitFolio = .*?(?=, sitModel)/, `sitFolio = (s) => (globalThis.__sit.sat.push(s.name), within(30_000, () => new Promise(() => {})))`)}` }, 30_000],
+  ]) {
+    await t.test(what, async (t) => {
+      T.sat = [];
+      T.address = async () => ({ url: "/files/1", local: false });
+      const [S, L] = [await load("deliverables/library/sittings", { ...STUBS, ...stubs }), outage(t)];
+      const leave = S.askSpecimen(detail(d), L.on, L.missedBy);
+      await L.wait(0);
+      await L.wait(takes);
+      for (const ms of [4_000, 15_000, 60_000]) {
+        await L.wait(ms);
+        await L.wait(takes);
+      }
+      assert.equal(T.sat.length, 4, "opened, and tried three times more");
+      assert.deepEqual([L.missed, L.kept.size], [0, 0], "never left to the list");
+      for (let i = 0; i < 5; i++) {
+        await L.back();
+        await L.wait(30_000);
+      }
+      assert.equal(T.sat.length, 4, "not opened again, however often the list is read");
+      assert.deepEqual(L.given, [["plain", true]], "said by its kind");
+      leave();
+    });
+  }
+});
+
 /** A page looked at for longer than a file not reached is tried again for: all its tile was given, and how often its words were asked for. */
 async function lookedAt(t, S, page, text) {
   t.mock.timers.enable({ apis: ["setTimeout"] });
