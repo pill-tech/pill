@@ -196,6 +196,13 @@ fn speaker(view: &HiveView, sibling: &HiveSibling, entry: &EntryBody) -> Speaker
         MessageFrom::System { .. } => false,
     };
     let (true, Some(via), Some(from)) = (own, via.as_deref(), via_from.as_ref()) else { return Speaker::Hidden };
+    // An SMS nothing proves is no one's: neither the owner's nor a contact's.
+    if from.kind == pill_proto::UNPROVEN_SENDER_KIND {
+        return match &sibling.contact {
+            Some(group) if group.is_group() => Speaker::Contact("Someone in the group, by SMS".to_owned()),
+            _ => Speaker::Hidden,
+        };
+    }
     let person = view.contacts.values().find(|c| !c.is_group() && reached_at(c, via, from));
     if person.is_some_and(|c| c.tier() == Tier::Owner) {
         return Speaker::Owner;

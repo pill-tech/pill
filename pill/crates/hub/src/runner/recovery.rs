@@ -346,7 +346,7 @@ pub(super) fn unhandled_cut_end(view: &ThreadView, turn: Option<&pill_proto::Tur
 /// The hub's own message that takes a thread up again: `Actor::Hub`, so
 /// its node and its list read it as the hub's system message.
 pub(super) fn recovery_message(id: String, text: String, at: Millis) -> QueuedMessage {
-    QueuedMessage { id, text, by: Actor::Hub, at, via: None, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments: Vec::new(), mentions: Vec::new(), via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key: false, attached: Some(false) }
+    QueuedMessage { id, text, by: Actor::Hub, at, via: None, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments: Vec::new(), mentions: Vec::new(), via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key: false, attached: Some(false) }
 }
 
 /// A turn the record ended before its node began it, at a member's word

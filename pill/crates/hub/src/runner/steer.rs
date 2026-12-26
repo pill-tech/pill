@@ -85,6 +85,9 @@ pub struct ChannelSteer {
     /// ([`QueuedMessage::via_from_name`]): never one the record resolved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via_from_name: Option<String>,
+    /// Nothing proves who sent it ([`QueuedMessage::via_unproven`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub via_unproven: bool,
     /// The routine whose run it is (invariant 9), as its event said
     /// (`routine`): a steer the record marked keeps that mark when it misses
     /// its turn and is folded back or carried on, whoever sent it and
@@ -119,6 +122,7 @@ impl ChannelSteer {
             via_reply_to_text: field("via_reply_to_text").as_str().and_then(pill_proto::preview_of),
             via_parts: pill_proto::cleaned_parts(serde_json::from_value(field("via_parts")).unwrap_or_default()),
             // Made safe as the record keeps it: a stranger's own words.
+            via_unproven: detail.get("via_unproven").and_then(serde_json::Value::as_bool).unwrap_or(false),
             via_from_name: field("via_from_name").as_str().map(|name| pill_proto::untrusted(name, pill_proto::GROUP_MEMBER_NAME_MOST)).filter(|name| !name.is_empty()),
             routine: Self::routine_of(detail),
             local_key: detail.get("local_key").and_then(serde_json::Value::as_bool).unwrap_or(false),
@@ -159,6 +163,7 @@ impl ChannelSteer {
             via_reply_to_text: self.via_reply_to_text.clone(),
             via_parts: self.via_parts.clone(),
             from_routine: self.routine.clone(),
+            via_unproven: self.via_unproven,
             via_from_name: self.via_from_name.clone(),
             job_ended: Vec::new(),
             execution_target: None,
@@ -214,13 +219,13 @@ impl Late {
         if self.channel.is_plain() && !matches!(self.by, Actor::Outside { .. }) {
             return None;
         }
-        Some((self.by.clone(), self.channel.via.clone(), self.channel.via_from.clone(), self.channel.via_group.clone()))
+        Some((self.by.clone(), self.channel.via.clone(), self.channel.via_from.clone(), self.channel.via_group.clone(), self.channel.via_unproven))
     }
 }
 
-/// Who sent a steer, and on which line, from whom there and in which group:
-/// steers alike in all of it fold into one message.
-pub(super) type Provenance = (Actor, Option<String>, Option<pill_proto::ChannelAddress>, Option<String>);
+/// Who sent a steer, and on which line, from whom there, in which group and
+/// whether nothing proves it: steers alike in all of it fold into one message.
+pub(super) type Provenance = (Actor, Option<String>, Option<pill_proto::ChannelAddress>, Option<String>, bool);
 
 /// Steers folded into one message: consecutive ones of the same provenance.
 #[derive(Clone, Debug)]
@@ -346,7 +351,7 @@ pub(super) fn fold_runs(steers: Vec<Late>, at: Millis) -> Vec<FoldRun> {
                 text: String::new(),
                 by,
                 mentions: Vec::new(),
-                channel: ChannelSteer { via: late.channel.via.clone(), via_from: late.channel.via_from.clone(), via_group: late.channel.via_group.clone(), via_from_name: late.channel.via_from_name.clone(), ..ChannelSteer::default() },
+                channel: ChannelSteer { via: late.channel.via.clone(), via_from: late.channel.via_from.clone(), via_group: late.channel.via_group.clone(), via_from_name: late.channel.via_from_name.clone(), via_unproven: late.channel.via_unproven, ..ChannelSteer::default() },
                 members: 0,
                 plain: key.is_none(),
                 others: false,
@@ -1338,7 +1343,7 @@ impl Runner {
                 let context = join_context(context.as_deref(), sender);
                 // Who of a group wrote it, and the name its line showed for
                 // them as it came: the transcript's ([`turn_sender`]).
-                let (via_from, sender_name) = turn_sender(channel.via_from.as_ref(), channel.via_from_name.as_deref());
+                let (via_from, sender_name) = turn_sender(channel.via_from.as_ref(), channel.via_from_name.as_deref(), channel.via_unproven);
                 // A project tag only to a node that reads one.
                 let mentions = crate::mentions::for_node(&mentions, speaks.project_mentions);
                 let message = TurnMessage { id, from, text, attachment_notes, files, attachments, mentions, context, staged, via: entry_via(&by, channel.via.as_deref()), in_app, via_from, sender_name, attached: channel.attached };
@@ -2100,6 +2105,7 @@ impl Runner {
                 via_reply_to: channel.via_reply_to,
                 via_reply_to_text: channel.via_reply_to_text,
                 via_parts: channel.via_parts,
+                via_unproven: channel.via_unproven,
                 via_from_name: channel.via_from_name,
                 from_routine: channel.routine,
                 local_key: channel.local_key,

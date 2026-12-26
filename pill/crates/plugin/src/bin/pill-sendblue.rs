@@ -381,6 +381,15 @@ impl Memory {
         }
         self.transports.insert(key, transport);
     }
+
+    /// How a message in travelled. Anyone can send an SMS in someone's name,
+    /// so one never makes a conversation known to be iMessage an SMS one:
+    /// what became of our own sends there does ([`Read::Status`]).
+    fn came_by(&mut self, key: String, transport: Transport) {
+        if transport == Transport::Rich || !self.transports.contains_key(&key) {
+            self.travelled(key, transport);
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -1477,7 +1486,7 @@ impl Plugin {
                         memory.reactions.insert(handle);
                     }
                     if let Some(transport) = received.transport {
-                        memory.travelled(conversation.clone(), transport);
+                        memory.came_by(conversation.clone(), transport);
                     }
                     match received.conversation.as_ref().filter(|talk| talk.kind == ConversationKind::Group && !talk.participants.is_empty()) {
                         Some(talk) => {
@@ -2815,8 +2824,6 @@ fn read(posted: &Value, line: Option<&str>, is_reaction: &dyn Fn(&str) -> bool) 
         }
         None => (ConversationIn { kind: ConversationKind::Direct, key: None, name: None, participants: Vec::new() }, from.address.clone()),
     };
-    // With no service said it counts as SMS, which proves no sender.
-    let transport = transport_of(row).unwrap_or(Transport::Basic);
     let content = text_of(row, "content");
     let mut received = Received {
         from,
@@ -2827,7 +2834,7 @@ fn read(posted: &Value, line: Option<&str>, is_reaction: &dyn Fn(&str) -> bool) 
         conversation: Some(conversation),
         event: InboundEvent::Message,
         reply_to: None,
-        transport: Some(transport),
+        transport: Some(inbound_transport(row)),
         from_name: ["from_name", "contact_name", "display_name"].iter().find_map(|key| text_of(row, key)).map(|name| name.trim().to_owned()),
         from_handle: None,
         reply_to_text: None,
@@ -2915,6 +2922,15 @@ fn status(row: &Value) -> Read {
     Read::Status { status: Status { id: handle, state, error, transport: transport_of(row) }, conversation }
 }
 
+/// What a message in came by: rich only where Sendblue names a service that
+/// vouches for its sender (iMessage, RCS). Anything else, one it does not
+/// name included, may be an SMS, which anyone can send in someone's name.
+fn inbound_transport(row: &Value) -> Transport {
+    let vouched = text_of(row, "service").is_some_and(|service| ["iMessage", "RCS"].iter().any(|known| service.trim().eq_ignore_ascii_case(known)));
+    if vouched && !flag(row, "was_downgraded") { Transport::Rich } else { Transport::Basic }
+}
+
+/// What a message of ours went by, where Sendblue says.
 fn transport_of(row: &Value) -> Option<Transport> {
     if flag(row, "was_downgraded") {
         return Some(Transport::Basic);
@@ -4452,6 +4468,58 @@ mod tests {
         assert_eq!(card_request(&no_line, &to, &card, None).unwrap_err().code, code::REFUSED);
         let plain = CardPart { url: "http://pill.link/c/hub/tok".into(), ..card.clone() };
         assert_eq!(card_request(&config, &to, &plain, None).unwrap_err().code, code::INVALID_PARAMS);
+    }
+
+    /// Rich says the sender is vouched for: said only of a service that
+    /// does, never of one Sendblue left out or one unknown here, whatever the
+    /// row is (a message, a file, a tapback, an edit or an unsend).
+    #[test]
+    fn what_came_in_is_rich_only_on_a_service_that_vouches_for_its_sender() {
+        let base = json!({ "content": "hi", "number": "+15550000001", "message_handle": "v-1" });
+        let shapes = [
+            json!({}),
+            json!({ "media_url": "https://cdn.sendblue.co/a/memo.caf" }),
+            json!({ "content": "Loved “hi”" }),
+            json!({ "is_edited": true }),
+            json!({ "is_unsent": true }),
+            json!({ "message_type": "group", "group_id": "g-1" }),
+        ];
+        let services = [
+            (json!("iMessage"), Transport::Rich),
+            (json!("imessage"), Transport::Rich),
+            (json!("RCS"), Transport::Rich),
+            (json!("SMS"), Transport::Basic),
+            (json!("mms"), Transport::Basic),
+            (json!("SMS/MMS"), Transport::Basic),
+            (json!(""), Transport::Basic),
+            (json!(7), Transport::Basic),
+            (Value::Null, Transport::Basic),
+        ];
+        for shape in &shapes {
+            let mut row = base.clone();
+            row.as_object_mut().unwrap().extend(shape.as_object().unwrap().clone());
+            assert_eq!(message(row.clone()).transport, Some(Transport::Basic), "no service said: {row}");
+            for (service, transport) in &services {
+                row["service"] = service.clone();
+                assert_eq!(message(row.clone()).transport, Some(*transport), "{row}");
+            }
+        }
+    }
+
+    /// Anyone can send an SMS in someone's name: one that comes in turns off
+    /// nothing of a conversation known to be iMessage. What became of our own
+    /// send there does, and an iMessage turns it on again.
+    #[test]
+    fn an_sms_in_never_makes_an_imessage_conversation_an_sms_one() {
+        let mut memory = Memory::new();
+        let known = |memory: &Memory| memory.transports.get("+15550000001").copied();
+        memory.came_by("+15550000001".into(), Transport::Basic);
+        assert_eq!(known(&memory), Some(Transport::Basic), "the first thing known of it");
+        memory.came_by("+15550000001".into(), Transport::Rich);
+        memory.came_by("+15550000001".into(), Transport::Basic);
+        assert_eq!(known(&memory), Some(Transport::Rich));
+        memory.travelled("+15550000001".into(), Transport::Basic);
+        assert_eq!(known(&memory), Some(Transport::Basic));
     }
 
     #[test]

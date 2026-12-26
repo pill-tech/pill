@@ -1327,6 +1327,7 @@ async fn a_contacts_conversation(w: &World, name: &str, phone: &str) -> ThreadId
         name: Some(name.into()),
         contact: None,
         confirm_preapproval: false,
+        messages: Vec::new(),
         change_access: false,
     };
     apply(&w.hub, &format!("approve-{phone}"), me, Command::AssistantContactApprove(approve)).await;

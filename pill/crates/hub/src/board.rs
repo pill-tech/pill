@@ -4365,7 +4365,7 @@ mod tests {
         apply(store, &Actor::Hub, Command::HubChannelReceived(ChannelReceived::text("imessage", phone("+15550111"), "hi it's Maya", 1)));
         let request = store.all::<AssistantRequest>().unwrap().into_iter().find(|asked| asked.from.address == "+15550111").expect("her request").id;
         let runs_at = Some(RunsAt::Place(place.id.parse().unwrap()));
-        apply(store, me, Command::AssistantContactApprove(ContactApprove { request, access: AccessChoice::preset(Tier::Trusted), runs_at, name: Some("Maya".into()), contact: None, confirm_preapproval: false, change_access: false }));
+        apply(store, me, Command::AssistantContactApprove(ContactApprove { request, access: AccessChoice::preset(Tier::Trusted), runs_at, name: Some("Maya".into()), contact: None, confirm_preapproval: false, messages: Vec::new(), change_access: false }));
         let talk = store.all::<Thread>().unwrap().into_iter().find(Thread::contact_conversation).expect("her conversation");
         assert_eq!(talk.project.as_ref(), Some(project), "the premise: of the project");
         talk.id

@@ -58,6 +58,7 @@ fn approve(w: &mut World, place: &PlaceId, request: &RequestId, tier: Tier, name
             name: name.map(str::to_owned),
             contact: None,
             confirm_preapproval: false,
+            messages: Vec::new(),
             change_access: false,
         }),
     );
@@ -1348,6 +1349,7 @@ fn approving_into_a_known_contact_with_no_wiki_mode_keeps_the_one_kept() {
             name: None,
             contact: Some(s.rory.clone()),
             confirm_preapproval: false,
+            messages: Vec::new(),
             change_access: true,
         }),
     );

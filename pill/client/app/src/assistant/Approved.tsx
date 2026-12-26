@@ -34,6 +34,7 @@ import type { AssistantData, ContactThread, ThreadMessage, ThreadPage } from "./
 import { HANDLE_FIELD, PUBLIC_CARDS_NAME, TIER_NAME, accessArg, capsOf, channelKind, clockOf, dayHeading, dayMonth, docsLine, handleRefusal, hiveMindOf, hiveMindWords, lineIcon, memberWikis, memberWikisLine, normalHandle, privacyNote, pressSaver, privateOf, publicCardsArgs, publicCardsNote, publicCardsOffered, publicCardsOn, removeWords, capsSaver, seedFineTune, tierOf, when, wikiModeOf, withEarlier } from "./logic";
 import type { CapKey, CapValue, Caps, CapsSaver, Choice, Tier } from "./logic";
 import { AccessChoice, Badge, Changes, DoNow, GROUP_CHAT, NO_CHAT, NameInPlace, PEOPLE_HINT, Pic, Sel, WhereItRuns, groupLine, memberShown, nameShown, openChatName, say } from "./parts";
+import { hasFeature } from "../features";
 import { offline, useSelfOnly } from "./Lines";
 import { AssistantAvatar } from "./AssistantAvatar";
 import { FindBar, FindButton } from "../thread/search/FindBar";
@@ -291,6 +292,15 @@ function Contact(props: { c: Row; line: number }): JSX.Element {
     if (!out.ok) say(out.reason);
     return out.ok;
   };
+  /** Whether an SMS in their name is taken as theirs. Asked of someone with a number who does more than chat, on a hub that holds one. */
+  const smsIn = () => (props.c.access as Row | undefined)?.sms === true;
+  const takesSms = () => hasFeature("owner_sms_policy") && !group() && (smsIn() || ((tier() === "trusted" || tier() === "custom") && addresses(props.c).some((a) => str(a.kind) === "phone")));
+  const setSms = async (on: boolean) => {
+    const name = nameOf(props.c);
+    const out = await act("assistant.contact.update", { contact: id(), sms: on });
+    if (!out.ok) return void sayRefused(name, out.reason);
+    say(on ? `SMS from ${name}'s number let in` : `SMS from ${name}'s number held`, auditOf(out));
+  };
   const block = async () => {
     const out = await act("assistant.contact.block", { contact: id() });
     say(out.ok ? `Blocked ${nameOf(props.c)}` : out.reason, auditOf(out));
@@ -534,6 +544,21 @@ function Contact(props: { c: Row; line: number }): JSX.Element {
                 </ul>
               </Show>
             </div>
+            <Show when={takesSms()}>
+              <div class="ads" data-sec="sms">
+                <div class="akv">
+                  <div>
+                    <span class="ak">SMS from their number</span>
+                    <span class="av">
+                      <Toggle class="u-switch" checked={smsIn()} disabled={offline()} aria-label={`SMS from ${first()}'s number`} aria-describedby={`asms-${id()}`} onCheckedChange={(on: boolean) => void setSms(on)}>
+                        <i />
+                      </Toggle>
+                    </span>
+                  </div>
+                </div>
+                <p class="aq" id={`asms-${id()}`}><bdi>Anyone can send an SMS in their name. Off, it waits in Requests.</bdi></p>
+              </div>
+            </Show>
             <div class="ads" data-sec="place">
               <WhereItRuns name={`place-${id()}`} value={str((props.c.access as Row | undefined)?.runs_at) || null} groups={ctx.groups()} places={ctx.d.places()} nodes={ctx.d.nodes()} localNode={ctx.localNode()} loading={!ctx.d.workspace()} live onPick={moveTo} />
             </div>

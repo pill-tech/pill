@@ -1270,6 +1270,10 @@ pub(crate) enum GroupWho {
     SelfChosen(String),
     /// Nothing but their handle.
     Handle,
+    /// It came by SMS and nothing proves who sent it
+    /// ([`QueuedMessage::via_unproven`]): the name the handle it gave is known
+    /// by there, none for the owner's.
+    Unproven(Option<String>),
 }
 
 /// Whether a contact's address is a group's on `line`, as the record's
@@ -1285,8 +1289,9 @@ pub(super) fn group_address_is(at: &pill_proto::Address, line: &str, group: &pil
 /// (his contact's handle there, or the line's member address), a name the
 /// owner gave them in the group, a 1:1 contact of his, the name the line
 /// showed (theirs, unverified), or their handle
-/// ([`pill_proto::resolve_group_sender`]); and the group's name. None for a
-/// message no line brought from someone in a group.
+/// ([`pill_proto::resolve_group_sender`]); and the group's name. One by SMS
+/// that nothing proves is never said to be the owner's or a contact's. None
+/// for a message no line brought from someone in a group.
 pub(crate) fn group_note(store: &SqliteStore, message: &QueuedMessage) -> Result<Option<GroupNote>, StoreError> {
     let via = message.via.as_deref().map(str::trim).filter(|via| !via.is_empty());
     let key = message.via_group.as_deref().map(str::trim).filter(|key| !key.is_empty());
@@ -1311,6 +1316,7 @@ pub(crate) fn group_note(store: &SqliteStore, message: &QueuedMessage) -> Result
         let owner = line.as_ref().and_then(|l| l.member_address.as_ref()).is_some_and(|me| pill_proto::same_handle(me, from))
             || contacts.iter().any(|c| c.tier() == pill_proto::Tier::Owner && reaches(c));
         let who = match provider_name {
+            _ if message.via_unproven => GroupWho::Unproven(None),
             _ if owner => GroupWho::Owner { named: None },
             Some(name) if name != handle => GroupWho::SelfChosen(name.to_owned()),
             _ => GroupWho::Handle,
@@ -1321,6 +1327,7 @@ pub(crate) fn group_note(store: &SqliteStore, message: &QueuedMessage) -> Result
     let sender = pill_proto::resolve_group_sender(group, &contacts, line.as_ref(), via, from, provider_name);
     let owner_named = group.member(via, from).and_then(|m| m.name.as_deref()).map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned);
     let who = match owner_named {
+        _ if message.via_unproven => GroupWho::Unproven(Some(sender.display_name).filter(|name| !sender.is_owner && name.trim() != handle)),
         named if sender.is_owner => GroupWho::Owner { named },
         Some(name) => GroupWho::OwnerNamed(name),
         None if sender.contact_id.is_some() => GroupWho::Contact(sender.display_name),
@@ -1337,8 +1344,15 @@ pub(crate) fn group_note(store: &SqliteStore, message: &QueuedMessage) -> Result
 /// record's resolved name for them ([`group_note`]): the app works that out
 /// live, so a name the owner gives them later, or clears, is never frozen
 /// into the transcript, and a name they chose stays told apart as theirs.
-pub(crate) fn turn_sender(via_from: Option<&pill_proto::ChannelAddress>, via_from_name: Option<&str>) -> (Option<pill_proto::ChannelAddress>, Option<String>) {
-    (via_from.cloned(), via_from_name.filter(|_| via_from.is_some()).map(str::to_owned))
+/// Where nothing proves who sent it (`unproven`) the address says so by its
+/// kind ([`pill_proto::UNPROVEN_SENDER_KIND`]), so whoever reads the entry
+/// takes it for no one's.
+pub(crate) fn turn_sender(via_from: Option<&pill_proto::ChannelAddress>, via_from_name: Option<&str>, unproven: bool) -> (Option<pill_proto::ChannelAddress>, Option<String>) {
+    let from = via_from.map(|from| match unproven {
+        true => pill_proto::ChannelAddress { kind: pill_proto::UNPROVEN_SENDER_KIND.into(), address: from.address.clone() },
+        false => from.clone(),
+    });
+    (from, via_from_name.filter(|_| via_from.is_some()).map(str::to_owned))
 }
 
 /// A stranger's words as a note says them ([`pill_proto::untrusted`]): one
@@ -1610,6 +1624,7 @@ pub(super) fn group_sender_words(note: &GroupNote) -> String {
             name => format!("{quoted} (self-chosen display name \"{name}\", unverified)"),
         },
         GroupWho::Handle => quoted,
+        GroupWho::Unproven(name) => known(name.as_deref().unwrap_or_default(), "by SMS, sender unverified"),
     }
 }
 

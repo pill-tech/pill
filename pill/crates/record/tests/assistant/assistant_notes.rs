@@ -54,6 +54,7 @@ fn approve(w: &mut World, place: &PlaceId, request: &RequestId, tier: Tier, name
             name: name.map(str::to_owned),
             contact: None,
             confirm_preapproval: false,
+            messages: Vec::new(),
             change_access: false,
         }),
     );
@@ -465,7 +466,7 @@ fn a_sent_privacy_is_kept_when_no_hive_mind_is_sent_wherever_access_is_set() {
     let request = s.w.store.all::<AssistantRequest>().unwrap().into_iter().find(|r| r.from.address == "tara@example.test").unwrap().id;
     s.w.ok(
         me.clone(),
-        Command::AssistantContactApprove(ContactApprove { request, access: private_without_mode(), runs_at: Some(RunsAt::Place(s.place.clone())), name: None, contact: Some(s.tara.clone()), confirm_preapproval: false, change_access: true }),
+        Command::AssistantContactApprove(ContactApprove { request, access: private_without_mode(), runs_at: Some(RunsAt::Place(s.place.clone())), name: None, contact: Some(s.tara.clone()), confirm_preapproval: false, messages: Vec::new(), change_access: true }),
     );
     assert_eq!(caps_of(&s.w, &s.tara), (AssistantHiveMindMode::TrustedCircle, true));
     // 3. `assistant.contact.update_preapproval`.

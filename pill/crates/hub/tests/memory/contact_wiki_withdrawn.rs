@@ -140,6 +140,7 @@ async fn a_contacts_wiki_turned_off_is_withdrawn_once_on_the_next_start_turn() {
         name: Some("Maya".into()),
         contact: None,
         confirm_preapproval: false,
+        messages: Vec::new(),
         change_access: false,
     };
     apply(&w.hub, "approve", me.clone(), Command::AssistantContactApprove(approve)).await;

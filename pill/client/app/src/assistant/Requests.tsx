@@ -14,6 +14,7 @@ import { Ic, str } from "../ui";
 import { phone } from "../route";
 import { PhoneFoot } from "../kit/PhoneFoot";
 import { onHubSwitch } from "../shell/hubSwitch";
+import { hasFeature } from "../features";
 import { Sheet } from "../kit/Sheet";
 import { current, refocus, useAs } from "./Assistant";
 import type { Ctx } from "./Assistant";
@@ -227,18 +228,26 @@ function Request(props: { r: Row }): JSX.Element {
     if (!out.ok) return void setWhy(out.reason);
     leave(`${whom} approved as ${TIER_NAME[dr.tier]}`, auditOf(out));
   };
-  // Into whoever holds the handle: they keep their own access, and the safest is what one with none gets.
-  const addToHolder = async () => {
+  /** Several of a person's, some by SMS: each may be someone else's, so each is added by itself, or all shown. */
+  const oneByOne = () => !!holder() && bySms() && !isGroup(props.r) && held(props.r).length > 1 && holderTier() !== "blocked" && hasFeature("owner_sms_policy");
+  const addWord = () => `${oneByOne() ? `Add all ${held(props.r).length}` : "Add"} to ${holderName()}`;
+  // Into whoever holds the handle: they keep their own access, and the safest is what one with none gets. Only what is
+  // shown here is added (or `one` of it): a message that comes meanwhile, which anyone may have sent, waits.
+  const addToHolder = async (one?: string) => {
     const into = holder();
     if (!into) return;
+    const shown = held(props.r).map((m) => str(m.id));
+    const messages = isGroup(props.r) || !hasFeature("owner_sms_policy") ? [] : one ? [one] : shown;
+    const stays = !!one && shown.length > 1;
     const runs = draft().runs;
     if (holderNeedsPlace() && !runs) return void setWhy(PLACES_WORDS.unset);
     const whom = holderName();
     setBusy(true);
     setWhy("");
-    const out = await act("assistant.contact.approve", { request: id(), contact: str(into.id), access: accessArg("read_only", null), ...(runs ? { runs_at: runs } : {}) });
+    const out = await act("assistant.contact.approve", { request: id(), contact: str(into.id), access: accessArg("read_only", null), ...(runs ? { runs_at: runs } : {}), ...(messages.length ? { messages } : {}) });
     setBusy(false);
     if (!out.ok) return void setWhy(out.reason);
+    if (stays) return void sayWithUndo(`Added to ${whom}`, auditOf(out), () => refocus());
     leave(`Added to ${whom}`, auditOf(out));
   };
   const block = async () => {
@@ -357,11 +366,12 @@ function Request(props: { r: Row }): JSX.Element {
                       </>
                     }
                   >
-                    <b>This came by SMS from your number.</b> Anyone can send an SMS in your name, so add it only if you wrote it. You can let every SMS from it in under New senders.
+                    <b>This came by SMS from your number.</b> Anyone can send an SMS in your name, so add it only if you wrote it.
+                    <Show when={hasFeature("owner_sms_policy")}> You can let every SMS from it in under New senders.</Show>
                   </Show>
                   <div class="aacts">
                     <button type="button" class="btn pri" data-act="add-to" disabled={busy()} onClick={() => void addToHolder()}>
-                      Add to You
+                      {addWord()}
                     </button>
                   </div>
                 </div>
@@ -390,7 +400,7 @@ function Request(props: { r: Row }): JSX.Element {
                   </Show>
                   <div class="aacts">
                     <button type="button" class="btn pri" data-act="add-to" disabled={busy()} onClick={() => void addToHolder()}>
-                      Add to {holderName()}
+                      {addWord()}
                     </button>
                   </div>
                 </div>
@@ -411,6 +421,13 @@ function Request(props: { r: Row }): JSX.Element {
                 <For each={(m().parts as Row[] | undefined) ?? []} keyed={false}>
                   {(part, i) => <Held request={id()} message={str(m().id)} index={i} part={part()} />}
                 </For>
+                <Show when={oneByOne()}>
+                  <div class="aacts">
+                    <button type="button" class="btn" data-act="add-one" disabled={busy()} aria-label={`Add to ${holderName()}: ${str(m().text) || "this message"}`} onClick={() => void addToHolder(str(m().id))}>
+                      Add to {holderName()}
+                    </button>
+                  </div>
+                </Show>
               </>
             )}
           </For>
@@ -822,19 +839,22 @@ function Senders(): JSX.Element {
           </div>
         </Match>
       </Switch>
-      <div class="ads">
-        <div class="akv">
-          <div>
-            <span class="ak">SMS from my number</span>
-            <span class="av">
-              <Toggle class="u-switch" checked={!!policy().owner_sms} aria-label="SMS from my number" onCheckedChange={(on: boolean) => void set({ owner_sms: on })}>
-                <i />
-              </Toggle>
-            </span>
+      {/* A hub from before it drops the setting unsaid: drawn only where the hub says it takes it. */}
+      <Show when={hasFeature("owner_sms_policy")}>
+        <div class="ads">
+          <div class="akv">
+            <div>
+              <span class="ak">SMS from my number</span>
+              <span class="av">
+                <Toggle class="u-switch" checked={!!policy().owner_sms} aria-label="SMS from my number" onCheckedChange={(on: boolean) => void set({ owner_sms: on })}>
+                  <i />
+                </Toggle>
+              </span>
+            </div>
           </div>
+          <p class="aq"><bdi>Anyone can send an SMS in your name. Off, it is treated like a new sender's.</bdi></p>
         </div>
-        <p class="aq"><bdi>Anyone can send an SMS in your name. Off, it is treated like a new sender's.</bdi></p>
-      </div>
+      </Show>
       <div class="ads">
         <h3>Per channel</h3>
         <div class="akv">

@@ -647,7 +647,8 @@ impl Run {
     /// One row as Sendblue gives it: a message lands in the message list
     /// and the stream says so with minimal data (its handle, and a plan when
     /// it names one), so what is passed on is always the listed row; typing
-    /// and our own statuses come over the stream whole.
+    /// and our own statuses come over the stream whole. A row given with no
+    /// `service` came by iMessage: Sendblue names one on every message.
     async fn deliver(&self, body: Value) {
         let n = DELIVERED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.deliver_as(&format!("evt_{n}"), body).await;
@@ -662,7 +663,11 @@ impl Run {
         } else if body["is_outbound"] == true {
             ("message.updated", body)
         } else {
-            self.fake.said.lock().unwrap().inbound.push(body.clone());
+            let mut listed = body.clone();
+            if listed.get("service").is_none() {
+                listed["service"] = json!("iMessage");
+            }
+            self.fake.said.lock().unwrap().inbound.push(listed);
             let mut minimal = json!({ "message_handle": body["message_handle"] });
             if let Some(plan) = body.get("plan") {
                 minimal["plan"] = plan.clone();

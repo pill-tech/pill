@@ -187,6 +187,13 @@ fn the_members_files_are_fetched_by_the_plugin_and_strangers_never_are() {
     assert_eq!(post(&address, path, &let_in), 200);
     wait("his SMS's file, fetched", SOON, || fetched(&hub.data).iter().any(|one| one["media_ref"] == "bytes:13").then_some(()));
     assert!(fetched(&hub.data).iter().all(|one| one["media_ref"] != "bytes:12"), "the held SMS's file was fetched");
+
+    // A client from before `owner_sms` changes the rest of the policy: his
+    // SMS are still let in.
+    client.done("assistant.policy.set_unknown", json!({ "policy": { "mode": "hold_silent" } }));
+    let still_in = json!({ "emit": [sms(message(MEMBER, "b-3", json!([{ "kind": "image", "media_ref": "bytes:14", "mime": "image/png" }])))] });
+    assert_eq!(post(&address, path, &still_in), 200);
+    wait("his next SMS's file, fetched", SOON, || fetched(&hub.data).iter().any(|one| one["media_ref"] == "bytes:14").then_some(()));
 }
 
 /// Everything with words the line's plugin was asked to send, as its

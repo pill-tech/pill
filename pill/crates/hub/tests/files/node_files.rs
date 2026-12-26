@@ -450,6 +450,7 @@ async fn contact(hub: &Hub, owner: &MemberId, place: &pill_proto::PlaceId, name:
         name: Some(name.into()),
         contact: None,
         confirm_preapproval: false,
+        messages: Vec::new(),
         change_access: false,
     };
     apply(hub, &format!("approve-{phone}"), Actor::Member { member: owner.clone() }, Command::AssistantContactApprove(approve)).await;

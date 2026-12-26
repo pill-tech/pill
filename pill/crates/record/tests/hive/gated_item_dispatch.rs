@@ -901,6 +901,7 @@ fn a_contacts_conversation_never_names_a_machines_place_to_start_one_there() {
             name: Some("Maya".into()),
             contact: None,
             confirm_preapproval: false,
+            messages: Vec::new(),
             change_access: false,
         }),
     ));

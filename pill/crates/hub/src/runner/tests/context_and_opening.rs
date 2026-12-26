@@ -4177,6 +4177,8 @@ fn a_group_message_says_who_wrote_it_and_in_which_group() {
     assert_eq!(say(&outside("Climbing"), GroupWho::Handle), said("\"+15550199\""));
     assert_eq!(say(&outside("Climbing"), GroupWho::SelfChosen("Maya".into())), said("\"+15550199\" (self-chosen display name \"Maya\", unverified)"));
     assert_eq!(say(&outside("Climbing"), GroupWho::SelfChosen("+15550199".into())), said("\"+15550199\""));
+    assert_eq!(say(&outside("Climbing"), GroupWho::Unproven(None)), said("\"+15550199\" (by SMS, sender unverified)"));
+    assert_eq!(say(&outside("Climbing"), GroupWho::Unproven(Some("Ana".into()))), said("\"Ana\" (\"+15550199\", by SMS, sender unverified)"));
     // A thread that cannot send is told who and where alone.
     let quiet = message_context(Some("iMessage"), &outside("Climbing"), Some(&in_group("+15550199", GroupWho::OwnerNamed("Coach".into()))), false, false, &Exposed::default()).unwrap();
     assert_eq!(quiet, "[Incoming message from \"Coach\" (\"+15550199\", named by you) in group \"Climbing\" on iMessage.]");
@@ -4325,6 +4327,7 @@ fn contact_wiki_world() -> ContactWikiWorld {
             name: Some(name.into()),
             contact: None,
             confirm_preapproval: false,
+            messages: Vec::new(),
             change_access: false,
         };
         // Approving answers with its audit and the contact it made.
@@ -4618,7 +4621,7 @@ fn routed_conversation(s: &mut ContactWikiWorld, project: &pill_proto::ProjectId
     let reach = pill_proto::Reach { projects: pill_proto::ProjectReach::Only { projects: vec![project.clone()] }, ..pill_proto::Reach::nowhere() };
     s.w.send(s.w.me.clone(), Command::ReachSet(ReachSet { inherit: false, target: pill_proto::ReachTarget::Place { place: place.clone() }, reach: Some(reach), force: true })).unwrap();
     let request = s.w.store.all::<pill_proto::AssistantRequest>().unwrap().into_iter().find(|r| r.from.address == at && r.state == pill_proto::RequestState::Waiting).unwrap().id;
-    let approve = pill_proto::ContactApprove { request, access: pill_proto::AccessChoice::preset(pill_proto::Tier::Trusted), runs_at: Some(pill_proto::RunsAt::Place(place)), name: Some(name.into()), contact: None, confirm_preapproval: false, change_access: false };
+    let approve = pill_proto::ContactApprove { request, access: pill_proto::AccessChoice::preset(pill_proto::Tier::Trusted), runs_at: Some(pill_proto::RunsAt::Place(place)), name: Some(name.into()), contact: None, confirm_preapproval: false, messages: Vec::new(), change_access: false };
     let contact: pill_proto::ContactId = match s.w.send(s.w.me.clone(), Command::AssistantContactApprove(approve)).expect("approved").output {
         Output::Created { row } | Output::Audited { row: Some(row), .. } => row.id.parse().unwrap(),
         other => panic!("{other:?}"),

@@ -1013,7 +1013,7 @@ fn contacts_talk(w: &mut World) -> ThreadId {
     let place = w.place("Guests", 2);
     w.ok(Actor::Hub, Command::HubChannelReceived(ChannelReceived::text("imessage", at("+15550111"), "hi", 1)));
     let request = w.store.all::<AssistantRequest>().unwrap().into_iter().find(|r| r.state == RequestState::Waiting).unwrap().id;
-    let approve = ContactApprove { request, access: AccessChoice::preset(Tier::Trusted), runs_at: Some(RunsAt::Place(place)), name: Some("Tara".into()), contact: None, confirm_preapproval: false, change_access: false };
+    let approve = ContactApprove { request, access: AccessChoice::preset(Tier::Trusted), runs_at: Some(RunsAt::Place(place)), name: Some("Tara".into()), contact: None, confirm_preapproval: false, messages: Vec::new(), change_access: false };
     let tara: ContactId = made(&w.ok(w.member(), Command::AssistantContactApprove(approve)));
     let theirs = |t: &Thread| matches!(&t.origin, ThreadOrigin::Channel { contact, .. } if *contact == tara) || t.assistant.as_ref().is_some_and(|tag| tag.contact_id == tara);
     w.store.all::<Thread>().unwrap().into_iter().find(theirs).expect("their conversation").id

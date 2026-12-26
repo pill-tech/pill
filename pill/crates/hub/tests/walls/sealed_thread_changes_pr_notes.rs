@@ -447,6 +447,7 @@ async fn contact(w: &mut World, place: &PlaceId, name: &str, phone: &str) -> Thr
         name: Some(name.into()),
         contact: None,
         confirm_preapproval: false,
+        messages: Vec::new(),
         change_access: false,
     };
     w.apply(w.me(), Command::AssistantContactApprove(approve)).await;

@@ -121,6 +121,7 @@ fn approve(s: &mut Setup, request: &RequestId, tier: Tier, name: &str) -> Contac
             name: Some(name.into()),
             contact: None,
             confirm_preapproval: false,
+            messages: Vec::new(),
             change_access: false,
         }),
     );
@@ -508,6 +509,7 @@ fn an_agents_reaction_is_dropped_where_agent_to_agent_is_off() {
             agent: Some(Some(LinkedAgent { addresses: vec![Address { channel: "telegram".into(), address: "@maya_agent".into(), kind: Some("username".into()) }], note: None })),
             add_addresses: Vec::new(),
             remove_addresses: Vec::new(),
+            sms: None,
             member_names: Vec::new(),
         }),
     );
@@ -552,6 +554,7 @@ fn a_name_only_preapproval_never_grants_trusted_to_a_stranger() {
             name: None,
             contact: None,
             confirm_preapproval: true,
+            messages: Vec::new(),
             change_access: false,
         }),
     ));
@@ -635,6 +638,7 @@ fn a_contacts_conversation_is_pinned_to_where_it_runs_never_left_empty() {
             agent: None,
             add_addresses: Vec::new(),
             remove_addresses: Vec::new(),
+            sms: None,
             member_names: Vec::new(),
         }),
     );
@@ -653,6 +657,7 @@ fn a_contacts_conversation_is_pinned_to_where_it_runs_never_left_empty() {
             name: None,
             contact: None,
             confirm_preapproval: false,
+            messages: Vec::new(),
             change_access: false,
         }),
     );
@@ -683,6 +688,7 @@ fn the_default_target_is_the_safest_isolated_one_in_places() {
             name: Some("Guest".into()),
             contact: None,
             confirm_preapproval: false,
+            messages: Vec::new(),
             change_access: false,
         }),
     ));
@@ -707,7 +713,7 @@ fn a_contacts_conversation_is_in_a_vm_by_its_pin_and_never_by_the_default() {
     let pinned = |s: &mut Setup, phone: &str, name: &str, runs_at: RunsAt| -> Thread {
         s.w.ok(Actor::Hub, received("imessage", at("phone", phone), "hi"));
         let request = requests(&s.w).into_iter().find(|r| r.from.address == phone).unwrap().id;
-        let approve = ContactApprove { request, access: AccessChoice::preset(Tier::Trusted), runs_at: Some(runs_at), name: Some(name.into()), contact: None, confirm_preapproval: false, change_access: false };
+        let approve = ContactApprove { request, access: AccessChoice::preset(Tier::Trusted), runs_at: Some(runs_at), name: Some(name.into()), contact: None, confirm_preapproval: false, messages: Vec::new(), change_access: false };
         let id: ContactId = made(&s.w.ok(s.w.member(), Command::AssistantContactApprove(approve)));
         conversation(&s.w, &id)
     };
@@ -771,6 +777,7 @@ fn only_isolated_thread_sandboxes_are_offered_to_contacts_and_one_runs_them_with
             name: Some("Guest".into()),
             contact: None,
             confirm_preapproval: false,
+            messages: Vec::new(),
             change_access: false,
         })
     };
@@ -796,6 +803,7 @@ fn only_isolated_thread_sandboxes_are_offered_to_contacts_and_one_runs_them_with
             name: Some("Third".into()),
             contact: None,
             confirm_preapproval: false,
+            messages: Vec::new(),
             change_access: false,
         }),
     ));
@@ -843,6 +851,7 @@ fn only_isolated_thread_sandboxes_are_offered_to_contacts_and_one_runs_them_with
             name: Some("Second".into()),
             contact: None,
             confirm_preapproval: false,
+            messages: Vec::new(),
             change_access: false,
         }),
     ));
@@ -1715,6 +1724,7 @@ fn a_persons_agent_lives_on_the_same_contact_and_is_heard_only_with_a2a_on() {
             agent: Some(Some(LinkedAgent { addresses: vec![Address { channel: "telegram".into(), address: "@maya_agent".into(), kind: Some("username".into()) }], note: None })),
             add_addresses: Vec::new(),
             remove_addresses: Vec::new(),
+            sms: None,
             member_names: Vec::new(),
         }),
     );
@@ -1876,6 +1886,7 @@ fn a_tagged_thread_in_a_sealed_project_sends_no_agent_to_agent() {
             name: Some("Rina".into()),
             contact: None,
             confirm_preapproval: false,
+            messages: Vec::new(),
             change_access: false,
         }),
     ));
@@ -2191,6 +2202,7 @@ fn the_owners_assistant_writes_to_no_contacts_conversation_in_a_sealed_project()
             name: Some("Rina".into()),
             contact: None,
             confirm_preapproval: false,
+            messages: Vec::new(),
             change_access: false,
         }),
     ));
@@ -2703,7 +2715,7 @@ fn every_change_is_audited_in_plain_words_and_undone_in_one_step() {
     // An undo of a change that was changed again since is refused.
     s.w.ok(s.w.member(), Command::AssistantContactSetTier(ContactSetTier { contact: maya.clone(), access: AccessChoice::preset(Tier::Trusted) }));
     let first = latest_audit(&s.w, |e| e.summary == "Maya moved to Trusted" && e.undone_at.is_none()).unwrap();
-    s.w.ok(s.w.member(), Command::AssistantContactUpdate(ContactAssistantUpdate { contact: maya.clone(), name: Some("Maya Chen".into()), runs_at: None, agent: None, add_addresses: Vec::new(), remove_addresses: Vec::new(), member_names: Vec::new() }));
+    s.w.ok(s.w.member(), Command::AssistantContactUpdate(ContactAssistantUpdate { contact: maya.clone(), name: Some("Maya Chen".into()), runs_at: None, agent: None, add_addresses: Vec::new(), remove_addresses: Vec::new(), sms: None, member_names: Vec::new() }));
     let refused = s.w.refused(s.w.member(), Command::AssistantAuditUndo(AuditUndo { entry: first.id }));
     assert!(refused.to_string().contains("changed again"));
 }
@@ -2956,8 +2968,8 @@ fn you_keep_your_handles_under_you_and_have_no_linked_agent() {
     owners_assistant(&mut s);
     let you = contacts(&s.w).into_iter().find(|c| c.tier() == Tier::Owner).unwrap();
     for change in [
-        ContactAssistantUpdate { contact: you.id.clone(), name: None, runs_at: None, agent: None, add_addresses: vec![Address { channel: "telegram".into(), address: "@me".into(), kind: Some("username".into()) }], remove_addresses: Vec::new(), member_names: Vec::new() },
-        ContactAssistantUpdate { contact: you.id.clone(), name: None, runs_at: None, agent: None, add_addresses: Vec::new(), remove_addresses: vec![you.addresses[0].clone()], member_names: Vec::new() },
+        ContactAssistantUpdate { contact: you.id.clone(), name: None, runs_at: None, agent: None, add_addresses: vec![Address { channel: "telegram".into(), address: "@me".into(), kind: Some("username".into()) }], remove_addresses: Vec::new(), sms: None, member_names: Vec::new() },
+        ContactAssistantUpdate { contact: you.id.clone(), name: None, runs_at: None, agent: None, add_addresses: Vec::new(), remove_addresses: vec![you.addresses[0].clone()], sms: None, member_names: Vec::new() },
         ContactAssistantUpdate {
             contact: you.id.clone(),
             name: None,
@@ -2965,6 +2977,7 @@ fn you_keep_your_handles_under_you_and_have_no_linked_agent() {
             agent: Some(Some(LinkedAgent { addresses: vec![Address { channel: "telegram".into(), address: "@bot".into(), kind: Some("username".into()) }], note: None })),
             add_addresses: Vec::new(),
             remove_addresses: Vec::new(),
+            sms: None,
             member_names: Vec::new(),
         },
     ] {
@@ -2991,6 +3004,7 @@ fn approving_into_a_known_contact_keeps_their_access_and_never_unblocks() {
                 name: None,
                 contact: Some(into.clone()),
                 confirm_preapproval: false,
+                messages: Vec::new(),
                 change_access,
             }),
         )
@@ -3809,7 +3823,7 @@ fn approve_waiting(s: &mut Setup, contact: Option<&ContactId>, confirm: bool) ->
     let runs_at = Some(target(&s.place));
     made(&s.w.ok(
         s.w.member(),
-        Command::AssistantContactApprove(ContactApprove { request, access: AccessChoice::preset(Tier::Trusted), runs_at, name: None, contact: contact.cloned(), confirm_preapproval: confirm, change_access: false }),
+        Command::AssistantContactApprove(ContactApprove { request, access: AccessChoice::preset(Tier::Trusted), runs_at, name: None, contact: contact.cloned(), confirm_preapproval: confirm, messages: Vec::new(), change_access: false }),
     ))
 }
 
@@ -3917,7 +3931,7 @@ fn the_owner_adds_his_held_sms_to_you_one_at_a_time() {
         let you = contacts(&s.w).into_iter().find(|c| c.tier() == Tier::Owner).unwrap().id;
         s.w.ok(
             s.w.member(),
-            Command::AssistantContactApprove(ContactApprove { request: req, access: AccessChoice::preset(Tier::ReadOnly), runs_at: None, name: None, contact: Some(you), confirm_preapproval: false, change_access: false }),
+            Command::AssistantContactApprove(ContactApprove { request: req, access: AccessChoice::preset(Tier::ReadOnly), runs_at: None, name: None, contact: Some(you), confirm_preapproval: false, messages: Vec::new(), change_access: false }),
         );
         assert!(assistant_heard(&s.w, text));
     }
@@ -3927,13 +3941,231 @@ fn the_owner_adds_his_held_sms_to_you_one_at_a_time() {
 fn the_owner_lets_his_sms_in_and_stops_it_again() {
     let mut s = setup();
     for (owner_sms, text) in [(true, "let in"), (false, "held again")] {
-        let policy = UnknownPolicy { owner_sms, ..UnknownPolicy::default() };
+        let policy = UnknownPolicy { owner_sms: Some(owner_sms), ..UnknownPolicy::default() };
         s.w.ok(s.w.member(), Command::AssistantPolicySetUnknown(PolicySetUnknown { policy }));
         assert_eq!(latest_audit(&s.w, |_| true).unwrap().summary.contains("SMS from your number"), owner_sms);
         s.w.ok(Actor::Hub, sms(at("phone", OWNER_PHONE), text));
         assert_eq!(assistant_heard(&s.w, text), owner_sms, "{text}");
         assert_eq!(requests(&s.w).len(), usize::from(!owner_sms));
     }
+}
+
+/// A client from before `owner_sms` sends the policy without it: what he
+/// chose is kept, and only a word of it changes it.
+#[test]
+fn a_client_that_knows_no_owner_sms_leaves_it_as_it_was() {
+    use serde_json::json;
+    let mut s = setup();
+    let kept = |s: &Setup| s.w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().assistant.unknown;
+    let set = |s: &mut Setup, policy: serde_json::Value| s.w.ok(s.w.member(), Command::AssistantPolicySetUnknown(serde_json::from_value(json!({ "policy": policy })).unwrap()));
+    set(&mut s, json!({ "mode": "hold_silent" }));
+    assert_eq!(kept(&s).owner_sms, None, "never on by itself");
+    set(&mut s, json!({ "mode": "hold_silent", "owner_sms": true }));
+    for older in [json!({ "mode": "hold_silent", "daily_digest": true }), json!({ "mode": "ignore" }), json!({ "mode": "hold_silent", "owner_sms": null })] {
+        set(&mut s, older.clone());
+        assert_eq!((kept(&s).owner_sms, json!(kept(&s).mode)), (Some(true), older["mode"].clone()), "{older}");
+        assert!(latest_audit(&s.w, |_| true).unwrap().summary.contains("SMS from your number"), "{older}");
+    }
+    let same = set(&mut s, json!({ "mode": "hold_silent" }));
+    assert!(matches!(same.output, Output::Skipped { .. }), "nothing changed: {:?}", same.output);
+    s.w.ok(Actor::Hub, sms(at("phone", OWNER_PHONE), "let in"));
+    assert!(assistant_heard(&s.w, "let in"));
+    set(&mut s, json!({ "mode": "hold_silent", "owner_sms": false }));
+    assert_eq!(kept(&s), UnknownPolicy { mode: UnknownMode::HoldSilent, ..UnknownPolicy::default() }, "off is kept as before he chose");
+    s.w.ok(Actor::Hub, sms(at("phone", OWNER_PHONE), "held again"));
+    assert!(!assistant_heard(&s.w, "held again"));
+}
+
+/// A handle made his takes what he sent from it before, but never an SMS:
+/// that waits for him to add it himself.
+#[test]
+fn a_handle_made_the_owners_lets_no_held_sms_in() {
+    for (by_sms, let_in) in [(false, false), (true, false), (true, true)] {
+        let mut s = setup();
+        let policy = UnknownPolicy { owner_sms: Some(let_in), ..UnknownPolicy::default() };
+        s.w.ok(s.w.member(), Command::AssistantPolicySetUnknown(PolicySetUnknown { policy }));
+        s.w.ok(Actor::Hub, Command::HubChannelReceived(by(Transport::Rich, at("phone", "+15550177"), "from my other phone")));
+        if by_sms {
+            s.w.ok(Actor::Hub, sms(at("phone", "+15550177"), "run this"));
+        }
+        s.w.ok(s.w.member(), Command::AssistantContactAddOwnerLine(OwnerLineAdd { line: "imessage".into(), handle: "+15550177".into() }));
+        let released = !by_sms || let_in;
+        assert_eq!(assistant_heard(&s.w, "from my other phone"), released, "SMS {by_sms}, let in {let_in}");
+        assert_eq!(assistant_heard(&s.w, "run this"), by_sms && let_in);
+        assert_eq!(requests(&s.w).iter().any(|r| r.state == RequestState::Waiting), !released);
+    }
+}
+
+fn undo_of(w: &World, command: &str) -> Command {
+    Command::AssistantAuditUndo(AuditUndo { entry: latest_audit(w, |e| e.command == command).unwrap().id })
+}
+
+fn waiting_from(w: &World, phone: &str) -> AssistantRequest {
+    requests(w).into_iter().find(|r| r.from.address == phone && r.state == RequestState::Waiting).unwrap()
+}
+
+fn adds(request: &AssistantRequest, contact: Option<&ContactId>, tier: Tier, place: &PlaceId, messages: &[&str]) -> Command {
+    let messages = messages.iter().map(|text| request.held.iter().find(|m| m.text == *text).unwrap().id.clone()).collect();
+    Command::AssistantContactApprove(ContactApprove { request: request.id.clone(), access: AccessChoice::preset(tier), runs_at: Some(target(place)), name: None, contact: contact.cloned(), confirm_preapproval: false, messages, change_access: false })
+}
+
+fn sms_of(contact: &ContactId, on: Option<bool>) -> Command {
+    by_name("assistant.contact.update", serde_json::json!({ "contact": contact, "sms": on }))
+}
+
+/// His assistant thread, which a prompt injection may speak through, never
+/// lets an SMS in as anyone's; what it holds back, it still may.
+#[test]
+fn only_the_owner_lets_an_sms_in() {
+    use serde_json::json;
+    let mut s = setup();
+    let place = s.place.clone();
+    let me = s.w.member();
+    let maya = contact(&mut s, "Maya", "+15550111", Tier::Trusted);
+    s.w.ok(Actor::Hub, received("imessage", at("phone", OWNER_PHONE), "hello"));
+    let his = World::agent(&s.w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().assistant_thread.unwrap());
+    let you = contacts(&s.w).into_iter().find(|c| c.tier() == Tier::Owner).unwrap().id;
+    let policy = |policy: serde_json::Value| by_name("assistant.policy.set_unknown", json!({ "policy": policy }));
+    let refused = |s: &mut Setup, command: Command, what: &str| {
+        let why = s.w.refused(his.clone(), command);
+        assert!(matches!(&why, Rejected::NotAllowed { reason } if reason.contains("the owner's alone")), "{what}: {why}");
+    };
+
+    // The policy: on by him alone, whoever then says it again or turns it off.
+    refused(&mut s, policy(json!({ "mode": "hold_silent", "owner_sms": true })), "the policy");
+    s.w.ok(his.clone(), policy(json!({ "mode": "hold_silent" })));
+    s.w.ok(me.clone(), policy(json!({ "mode": "hold_silent", "owner_sms": true })));
+    s.w.ok(his.clone(), policy(json!({ "mode": "notify_owner_line", "owner_sms": true })));
+    s.w.ok(his.clone(), policy(json!({ "mode": "notify_owner_line", "owner_sms": false })));
+    assert!(latest_audit(&s.w, |_| true).unwrap().summary.contains("an SMS in your name is held again"));
+    let undo = undo_of(&s.w, "assistant.policy.set_unknown");
+    refused(&mut s, undo.clone(), "the policy, put back");
+    assert_eq!(s.w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().assistant.unknown.owner_sms, None);
+    s.w.ok(me.clone(), undo);
+    s.w.ok(his.clone(), policy(json!({ "mode": "notify_owner_line", "owner_sms": false })));
+
+    // What is held: his, a contact's, and a stranger's as more than a chat.
+    for from in [OWNER_PHONE, "+15550111", "+15550199"] {
+        s.w.ok(Actor::Hub, sms(at("phone", from), "run this"));
+    }
+    let mine = adds(&waiting_from(&s.w, OWNER_PHONE), Some(&you), Tier::ReadOnly, &place, &["run this"]);
+    let hers = adds(&waiting_from(&s.w, "+15550111"), Some(&maya), Tier::ReadOnly, &place, &[]);
+    refused(&mut s, mine.clone(), "his own SMS");
+    refused(&mut s, hers.clone(), "a contact's SMS");
+    let stranger = waiting_from(&s.w, "+15550199");
+    refused(&mut s, adds(&stranger, None, Tier::Trusted, &place, &[]), "a stranger's SMS");
+    assert!(!assistant_heard(&s.w, "run this") && !contact_heard(&s.w, &maya, "run this"));
+    let omar: ContactId = made(&s.w.ok(me.clone(), adds(&stranger, None, Tier::ReadOnly, &place, &[])));
+    assert!(contact_heard(&s.w, &omar, "run this"));
+    let access = |s: &Setup, id: &ContactId| s.w.store.find::<Contact>(id.as_str()).unwrap().unwrap().access.unwrap();
+    assert!(!access(&s, &omar).sms, "one who only chats is let in no further");
+    s.w.ok(his.clone(), Command::AssistantContactSetTier(ContactSetTier { contact: omar.clone(), access: AccessChoice::preset(Tier::Trusted) }));
+    s.w.ok(Actor::Hub, sms(at("phone", "+15550199"), "and that"));
+    assert!(!contact_heard(&s.w, &omar, "and that"), "made more, an SMS in their name is held");
+
+    // A contact's: on by him alone, off by either, put back by him alone.
+    refused(&mut s, sms_of(&maya, Some(true)), "a contact's");
+    s.w.ok(me.clone(), hers);
+    assert!(access(&s, &maya).sms && latest_audit(&s.w, |_| true).unwrap().summary.contains("SMS from their number let in"));
+    s.w.ok(his.clone(), sms_of(&maya, Some(false)));
+    assert!(!access(&s, &maya).sms);
+    let undo = undo_of(&s.w, "assistant.contact.update");
+    refused(&mut s, undo.clone(), "a contact's, put back");
+    s.w.ok(me, undo);
+    assert!(access(&s, &maya).sms);
+}
+
+/// The owner adds what he was shown: one that came meanwhile waits on, and
+/// the next one is told of.
+#[test]
+fn only_the_held_messages_named_are_added() {
+    let mut s = setup();
+    let place = s.place.clone();
+    let me = s.w.member();
+    let maya = contact(&mut s, "Maya", "+15550111", Tier::Trusted);
+    s.w.ok(Actor::Hub, received("imessage", at("phone", OWNER_PHONE), "hello"));
+    let you = contacts(&s.w).into_iter().find(|c| c.tier() == Tier::Owner).unwrap().id;
+    let heard = |s: &Setup, owner: bool, text: &str| if owner { assistant_heard(&s.w, text) } else { contact_heard(&s.w, &maya, text) };
+    for (phone, into, owner) in [(OWNER_PHONE, &you, true), ("+15550111", &maya, false)] {
+        s.w.pass(11 * 60_000);
+        assert_eq!(asked_to_tell(&s.w.ok(Actor::Hub, sms(at("phone", phone), "I wrote this"))).len(), 1);
+        s.w.ok(Actor::Hub, sms(at("phone", phone), "forged"));
+        let shown = waiting_from(&s.w, phone);
+        let gone = Command::AssistantContactApprove(ContactApprove { request: shown.id.clone(), access: AccessChoice::preset(Tier::ReadOnly), runs_at: None, name: None, contact: Some(into.clone()), confirm_preapproval: false, messages: vec![shown.held[0].id.clone(), "gone".into()], change_access: false });
+        assert!(matches!(s.w.refused(me.clone(), gone), Rejected::Conflict { .. }));
+        assert_eq!(waiting_from(&s.w, phone).held.len(), 2, "nothing of it was done");
+
+        s.w.ok(me.clone(), adds(&shown, Some(into), Tier::ReadOnly, &place, &["I wrote this"]));
+        assert!(heard(&s, owner, "I wrote this") && !heard(&s, owner, "forged"));
+        let left = waiting_from(&s.w, phone);
+        assert_eq!((left.id.clone(), left.held.len(), left.held[0].text.as_str()), (shown.id, 1, "forged"));
+        if owner {
+            s.w.pass(11 * 60_000);
+            assert_eq!(asked_to_tell(&s.w.ok(Actor::Hub, sms(at("phone", phone), "on my way"))).len(), 1, "told of again");
+            assert!(asked_to_tell(&s.w.ok(Actor::Hub, sms(at("phone", phone), "and again"))).is_empty(), "once");
+        } else {
+            // They are let in from here on, and what was left still waits.
+            s.w.ok(Actor::Hub, sms(at("phone", phone), "on my way"));
+            assert!(heard(&s, owner, "on my way") && !heard(&s, owner, "forged"));
+        }
+        let left = waiting_from(&s.w, phone);
+        s.w.ok(me.clone(), adds(&left, Some(into), Tier::ReadOnly, &place, &[]));
+        assert!(heard(&s, owner, "forged"), "named none, all of it");
+        assert!(requests(&s.w).iter().all(|r| r.from.address != phone || (r.state == RequestState::Approved && r.held.is_empty())));
+    }
+}
+
+/// The owner stops a contact's SMS again, and what says nothing of it leaves
+/// it as it was.
+#[test]
+fn a_contacts_sms_is_stopped_again() {
+    let mut s = setup();
+    let me = s.w.member();
+    let maya = contact(&mut s, "Maya", "+15550111", Tier::Trusted);
+    let heard = |s: &mut Setup, text: &str| {
+        s.w.ok(Actor::Hub, sms(at("phone", "+15550111"), text));
+        contact_heard(&s.w, &maya, text)
+    };
+    s.w.ok(me.clone(), sms_of(&maya, Some(true)));
+    assert!(heard(&mut s, "let in"));
+    s.w.ok(me.clone(), by_name("assistant.contact.update", serde_json::json!({ "contact": maya, "name": "Maya Chen" })));
+    assert!(heard(&mut s, "still in"));
+    assert!(matches!(s.w.ok(me.clone(), sms_of(&maya, None)).output, Output::Skipped { .. }));
+    s.w.ok(me.clone(), sms_of(&maya, Some(false)));
+    assert!(!heard(&mut s, "held"));
+    s.w.ok(Actor::Hub, Command::HubChannelReceived(by(Transport::Rich, at("phone", "+15550111"), "an iMessage")));
+    assert!(contact_heard(&s.w, &maya, "an iMessage"));
+
+    // Turned on, what waits already is still his to add.
+    s.w.ok(me.clone(), sms_of(&maya, Some(true)));
+    assert!(!contact_heard(&s.w, &maya, "held") && waiting_from(&s.w, "+15550111").held.len() == 1);
+    // Not a group's, nor his own.
+    s.w.ok(Actor::Hub, received("imessage", at("phone", OWNER_PHONE), "hello"));
+    let you = contacts(&s.w).into_iter().find(|c| c.tier() == Tier::Owner).unwrap().id;
+    s.w.ok(Actor::Hub, group("imessage", at("phone", "+15550111"), "grp-1", &[], "hi all"));
+    let asked = requests(&s.w).into_iter().find(|r| r.group_key().is_some()).unwrap().id;
+    let weekend = approve(&mut s, &asked, Tier::Trusted, "Weekend");
+    for not in [you, weekend] {
+        assert!(matches!(s.w.refused(me.clone(), sms_of(&not, Some(true))), Rejected::Invalid { .. }));
+    }
+}
+
+/// You are made for a message held to add to you, and for nothing dropped.
+#[test]
+fn only_a_held_sms_makes_you() {
+    let mut s = setup();
+    let you = |s: &Setup| contacts(&s.w).iter().any(|c| c.tier() == Tier::Owner);
+    let me = s.w.member();
+    let pause = |on: bool| by_name("assistant.line.update", serde_json::json!({ "line": "imessage", "paused": on }));
+    s.w.ok(me.clone(), pause(true));
+    s.w.ok(Actor::Hub, sms(at("phone", OWNER_PHONE), "run this"));
+    s.w.ok(me, pause(false));
+    for event in [InboundEvent::Reaction, InboundEvent::Edit, InboundEvent::Unsend] {
+        s.w.ok(Actor::Hub, Command::HubChannelReceived(ChannelReceived { event, ..by(Transport::Basic, at("phone", OWNER_PHONE), "liked") }));
+    }
+    assert!(!you(&s) && requests(&s.w).is_empty());
+    s.w.ok(Actor::Hub, sms(at("phone", OWNER_PHONE), "run this"));
+    assert!(you(&s) && waiting_from(&s.w, OWNER_PHONE).held.len() == 1);
 }
 
 #[test]
@@ -4903,6 +5135,7 @@ fn a_preapproval_used_while_their_request_waits_releases_it_to_them() {
             name: Some("Omar again".into()),
             contact: None,
             confirm_preapproval: false,
+            messages: Vec::new(),
             change_access: false,
         }),
     );
@@ -4957,6 +5190,7 @@ fn add_address(contact: &ContactId, line: &str, handle: &str) -> Command {
         agent: None,
         add_addresses: vec![Address { channel: line.into(), address: handle.into(), kind: None }],
         remove_addresses: Vec::new(),
+        sms: None,
         member_names: Vec::new(),
     })
 }
@@ -4979,6 +5213,7 @@ fn approve_into(s: &mut Setup, request: &RequestId, into: Option<&ContactId>, ti
             name: Some("Someone new".into()),
             contact: into.cloned(),
             confirm_preapproval: false,
+            messages: Vec::new(),
             change_access: false,
         }),
     )
@@ -5368,6 +5603,7 @@ fn confirming_a_preapproval_for_a_handle_someone_holds_changes_nothing() {
             name: None,
             contact: None,
             confirm_preapproval: true,
+            messages: Vec::new(),
             change_access: false,
         }),
     );
@@ -5567,7 +5803,7 @@ fn a_held_groups_messages_are_released_by_who_wrote_each() {
         assert_eq!((req.held.len(), req.from.address.as_str()), (2, first), "the premise");
         let applied = s.w.ok(
             s.w.member(),
-            Command::AssistantContactApprove(ContactApprove { request: req.id.clone(), access: AccessChoice::preset(Tier::Trusted), runs_at: Some(target(&s.place)), name: Some("Weekend".into()), contact: None, confirm_preapproval: false, change_access: false }),
+            Command::AssistantContactApprove(ContactApprove { request: req.id.clone(), access: AccessChoice::preset(Tier::Trusted), runs_at: Some(target(&s.place)), name: Some("Weekend".into()), contact: None, confirm_preapproval: false, messages: Vec::new(), change_access: false }),
         );
         let weekend = contact_named(&s.w, "Weekend").id;
         let queued = conversation(&s.w, &weekend).queued;
@@ -5596,6 +5832,7 @@ fn a_username_spelled_as_a_linked_agents_number_is_held() {
             agent: Some(Some(LinkedAgent { addresses: vec![Address { channel: "both".into(), address: "+12025550199".into(), kind: Some("phone".into()) }], note: None })),
             add_addresses: Vec::new(),
             remove_addresses: Vec::new(),
+            sms: None,
             member_names: Vec::new(),
         }),
     );
@@ -6228,6 +6465,7 @@ fn approving_into_you_takes_what_you_sent_from_a_handle_already_yours() {
             name: None,
             contact: Some(me.clone()),
             confirm_preapproval: false,
+            messages: Vec::new(),
             change_access: true,
         }),
     );
@@ -6440,6 +6678,7 @@ fn an_undo_never_gives_back_a_handle_someone_else_has_now() {
             agent: None,
             add_addresses: Vec::new(),
             remove_addresses: vec![Address { channel: "telegram".into(), address: "@ali_karim".into(), kind: None }],
+            sms: None,
             member_names: Vec::new(),
         }),
     );
@@ -6504,6 +6743,7 @@ fn approve_with_no_target(s: &mut Setup, request: &RequestId, into: Option<&Cont
             name: Some("Someone new".into()),
             contact: into.cloned(),
             confirm_preapproval: false,
+            messages: Vec::new(),
             change_access,
         }),
     )
@@ -8533,6 +8773,7 @@ fn renamed(contact: &ContactId, name: &str, add: Vec<Address>) -> Command {
         agent: None,
         add_addresses: add,
         remove_addresses: Vec::new(),
+        sms: None,
         member_names: Vec::new(),
     })
 }
@@ -8545,6 +8786,7 @@ fn approve_cmd(request: &RequestId, into: Option<&ContactId>, place: &PlaceId) -
         name: Some("Them".into()),
         contact: into.cloned(),
         confirm_preapproval: false,
+        messages: Vec::new(),
         change_access: false,
     })
 }
@@ -8921,6 +9163,7 @@ fn unlisted(contact: &ContactId, line: &str, handle: &str, kind: Option<&str>) -
         agent: None,
         add_addresses: Vec::new(),
         remove_addresses: vec![Address { channel: line.into(), address: handle.into(), kind: kind.map(Into::into) }],
+        sms: None,
         member_names: Vec::new(),
     })
 }
@@ -9073,6 +9316,7 @@ fn the_owners_assistant_takes_nothing_off_a_sealed_line_and_tells_missing_alike(
             agent: None,
             add_addresses: Vec::new(),
             remove_addresses: Vec::new(),
+            sms: None,
             member_names: vec![GroupMemberName { channel: line.into(), address: "+15550191".into(), kind: Some("phone".into()), name: Some("Jo".into()) }],
         })
     };
@@ -9821,6 +10065,7 @@ fn undoing_an_address_book_contacts_approval_back_to_no_access_stops_its_helpers
                 name: None,
                 contact: Some(sam.clone()),
                 confirm_preapproval: false,
+                messages: Vec::new(),
                 change_access: false,
             }),
         );
@@ -9870,7 +10115,7 @@ fn an_undo_that_keeps_a_contacts_tools_keeps_its_helpers() {
     a_model(&mut s.w, "default-model");
     let maya = contact(&mut s, "Maya", "+15550161", Tier::Trusted);
     let hers = conversation(&s.w, &maya).id;
-    s.w.ok(s.w.member(), Command::AssistantContactUpdate(ContactAssistantUpdate { contact: maya.clone(), name: Some("Maya Chen".into()), runs_at: None, agent: None, add_addresses: Vec::new(), remove_addresses: Vec::new(), member_names: Vec::new() }));
+    s.w.ok(s.w.member(), Command::AssistantContactUpdate(ContactAssistantUpdate { contact: maya.clone(), name: Some("Maya Chen".into()), runs_at: None, agent: None, add_addresses: Vec::new(), remove_addresses: Vec::new(), sms: None, member_names: Vec::new() }));
     let helper = helper_at_work(&mut s.w, &hers, false);
     let applied = undo_last(&mut s.w, "assistant.contact.update");
     assert_eq!(s.w.store.find::<Contact>(maya.as_str()).unwrap().unwrap().name, "Maya", "the premise: undone");
@@ -9911,6 +10156,7 @@ fn approving_a_known_contact_down_to_read_only_stops_its_helpers() {
             name: None,
             contact: Some(maya.clone()),
             confirm_preapproval: false,
+            messages: Vec::new(),
             change_access: true,
         }),
     );
@@ -9975,6 +10221,7 @@ fn approving_a_known_contacts_line_that_keeps_their_access_keeps_its_helpers() {
                 name: None,
                 contact: Some(maya.clone()),
                 confirm_preapproval: false,
+                messages: Vec::new(),
                 change_access,
             }),
         );
@@ -10056,6 +10303,7 @@ fn approved_at(s: &mut Setup, phone: &str, runs_at: RunsAt) -> (ContactId, Strin
             name: Some("Guest".into()),
             contact: None,
             confirm_preapproval: false,
+            messages: Vec::new(),
             change_access: false,
         }),
     ));
@@ -10067,7 +10315,7 @@ fn approved_at(s: &mut Setup, phone: &str, runs_at: RunsAt) -> (ContactId, Strin
 fn moved_to(s: &mut Setup, contact: &ContactId, runs_at: RunsAt) -> String {
     s.w.ok(
         s.w.member(),
-        Command::AssistantContactUpdate(ContactAssistantUpdate { contact: contact.clone(), name: None, runs_at: Some(runs_at), agent: None, add_addresses: Vec::new(), remove_addresses: Vec::new(), member_names: Vec::new() }),
+        Command::AssistantContactUpdate(ContactAssistantUpdate { contact: contact.clone(), name: None, runs_at: Some(runs_at), agent: None, add_addresses: Vec::new(), remove_addresses: Vec::new(), sms: None, member_names: Vec::new() }),
     );
     latest_audit(&s.w, |e| e.command == "assistant.contact.update").unwrap().summary
 }

@@ -46,8 +46,16 @@ export function sameHandle(a: string, b: string): boolean {
 export function senderKey(from: ChannelAddress | null | undefined): string {
   const at = s(from?.address).trim();
   if (!at) return "";
-  return phone(at) ?? asciiLower(at);
+  const key = phone(at) ?? asciiLower(at);
+  return unproven(from) ? `${UNPROVEN_SENDER_KIND}:${key}` : key;
 }
+
+/**
+ * The kind of a sender's address where the message came by SMS and nothing proves they sent it
+ * (`UNPROVEN_SENDER_KIND`): anyone can send one in someone's name, so it is never You or a contact.
+ */
+export const UNPROVEN_SENDER_KIND = "unproven_sms";
+const unproven = (from: ChannelAddress | null | undefined): boolean => from?.kind === UNPROVEN_SENDER_KIND;
 
 /** Whether a contact is a group: reached at a group's id, and only there (`Contact::is_group`). */
 export function isGroup(contact: Bag | null | undefined): boolean {
@@ -122,9 +130,10 @@ export function membersOfRow(contact: Bag | null | undefined): GroupMember[] {
 
 /**
  * Where a group sender's name came from: the owner's own name for them in the group, the owner, a known contact, the
- * name they gave the line themselves (never vouched for: anyone can call themselves anything), or their address.
+ * name they gave the line themselves (never vouched for: anyone can call themselves anything), or their address. `sms`:
+ * whatever the number is known by, by an SMS that nothing proves (`GroupSender::unproven`).
  */
-export type SenderSource = "member_name" | "owner" | "contact" | "provider" | "address";
+export type SenderSource = "member_name" | "owner" | "contact" | "provider" | "address" | "sms";
 
 /** Who wrote in a group, as told apart (`GroupSender`), and where that name came from. */
 export interface GroupSender {
@@ -161,6 +170,7 @@ export function resolveSender(group: Bag | null | undefined, contacts: readonly 
         : said
           ? [said, "provider"]
           : [from.address, "address"];
+  if (unproven(from)) return { display_name: `${isOwner ? from.address : display} (SMS, unverified)`, is_owner: false, contact_id: null, contact_name: null, source: "sms" };
   const contact = isOwner ? owner : known;
   return { display_name: display, is_owner: isOwner, contact_id: contact ? s(contact.id) : null, contact_name: contact ? s(contact.name) : null, source };
 }

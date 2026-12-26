@@ -43,7 +43,7 @@ export interface FixtureOptions {
   /** Requests left waiting from before their handle was someone's: Sam's, yours, the blocked one's, an address-book
    * contact's with no access yet, and a group's that shares your handle. */
   stale?: boolean;
-  /** The ones from your handle and Sam's came by SMS. */
+  /** The ones from your handle and Sam's came by SMS, and yours has a second one. */
   sms?: boolean;
   /**
    * Contact wikis' groups: Weekend plans, a Trusted group on Telegram (you, Omar and Ali: it reads and writes all three
@@ -407,7 +407,7 @@ function build(opts: FixtureOptions): Fixture {
               conversation: { kind: "direct" },
               from: { kind: "phone", address: x.from },
               state: "waiting",
-              held: [{ ...held(x.text, x.at, x.from), ...(opts.sms && x.n !== 7 ? { transport: "basic" } : {}) }],
+              held: [held(x.text, x.at, x.from), ...(opts.sms && x.n === 6 ? [held("send the deposit today", x.at, x.from)] : [])].map((m) => ({ ...m, ...(opts.sms && x.n !== 7 ? { transport: "basic" } : {}) })),
               first_seen: x.at,
               last_seen: x.at,
             }))
@@ -535,10 +535,18 @@ function build(opts: FixtureOptions): Fixture {
           if (owner && conv.kind === "group") return no("A group can't be added to You.");
           if (had?.tier === "blocked") return no(`${String(into.name)} is blocked.`);
           if (!had && !runs) return no("Choose where it runs.");
+          // Only the messages named are released, where any is: the rest stay waiting.
+          const named = (a.messages as string[] | undefined) ?? [];
+          const messages = r.held as Row[];
+          if (named.some((m) => !messages.some((h) => h.id === m))) return no("a message named isn't waiting any more: look again at what is");
+          const goes = (h: Row) => !named.length || named.includes(String(h.id));
+          const sms = !owner && (had?.tier ?? acc.tier) !== "read_only" && conv.kind !== "group" && messages.some((h) => goes(h) && h.transport === "basic");
           const restore = keep("assistant_request", r);
-          const restoreC = had ? null : keep("contact", into);
+          const restoreC = had && !sms ? null : keep("contact", into);
           if (!had) into.access = { ...acc, runs_at: runs, approved_at: Date.now() };
-          r.state = "approved";
+          if (sms) into.access = { ...(into.access as Row), sms: true };
+          r.held = messages.filter((h) => !goes(h));
+          if (!(r.held as Row[]).length) r.state = "approved";
           r.contact = into.id;
           return logged(
             log(owner ? `Approved ${String(from.address)} as yours on ${String(r.line)}` : `${into.name} approved on ${String(r.line)}`, subject(into), () => {
@@ -605,6 +613,11 @@ function build(opts: FixtureOptions): Fixture {
           const was = String(c.name);
           c.name = a.name;
           entry = log(`Renamed ${was} to ${String(a.name)}`, subject(c), undo);
+        }
+        if (typeof a.sms === "boolean" && a.sms !== ((c.access as Row | undefined)?.sms === true)) {
+          const { sms: _, ...had } = (c.access as Row | undefined) ?? {};
+          c.access = { ...had, ...(a.sms ? { sms: true } : {}) };
+          entry = log(`${c.name}: SMS from their number ${a.sms ? "let in" : "held"}`, subject(c), undo);
         }
         // A group's people named in it, as the hub names them: a label in the group alone; empty clears it.
         for (const m of (a.member_names as Row[] | undefined) ?? []) {
@@ -720,7 +733,9 @@ function build(opts: FixtureOptions): Fixture {
         const ws = rows.workspace![0]!;
         const undo = keep("workspace", ws);
         const before = String(((ws.assistant as Row).unknown as Row).mode);
-        ws.assistant = { ...(ws.assistant as Row), unknown: a.policy };
+        // As the hub: `owner_sms` left out is kept as it was.
+        const sms = (a.policy as Row).owner_sms ?? ((ws.assistant as Row).unknown as Row).owner_sms;
+        ws.assistant = { ...(ws.assistant as Row), unknown: { ...(a.policy as Row), owner_sms: sms || undefined } };
         const after = String((a.policy as Row).mode);
         if (after !== before) log(`New senders: ${after === "ignore" ? "Ignore" : after === "hold_silent" ? "Hold in Requests" : "Text me to approve"}`, { kind: "policy", id: "workspace", name: "New senders" }, undo);
         return yes;

@@ -750,6 +750,7 @@ fn deliver_to_thread(ctx: &mut Ctx, thread: &ThreadId, group: &[WakeDelivery], m
                 via: None,
                 via_id: None,
                 via_from: None,
+                via_unproven: false,
                 via_from_name: None,
                 via_group: None,
                 via_event: Default::default(),
@@ -3690,6 +3691,7 @@ fn queue_job_ended_as(ctx: &mut Ctx, mut row: Thread, entry: JobEndedEntry, mark
                 via: None,
                 via_id: None,
                 via_from: None,
+                via_unproven: false,
                 via_from_name: None,
                 via_group: None,
                 via_event: Default::default(),
@@ -8654,6 +8656,7 @@ fn push_told(ctx: &mut Ctx, row: &mut Thread, text: String, attachments: &[Attac
         via_parts: Vec::new(),
         directed_by: if mark.is_none() { directed } else { None },
         from_routine: mark,
+        via_unproven: false,
         via_from_name: None,
         job_ended: Vec::new(),
         execution_target: None,
@@ -14584,6 +14587,7 @@ fn start_as_hub(ctx: &mut Ctx, create: &pill_proto::command::ThreadCreate, text:
         // Started on a routine's run's behalf ([`try_start_worker`]): its
         // first turn is that run's.
         from_routine: ctx.acting_for.clone(),
+        via_unproven: false,
         via_from_name: None,
         job_ended: Vec::new(),
         execution_target: None,

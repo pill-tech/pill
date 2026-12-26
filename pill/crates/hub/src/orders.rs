@@ -438,6 +438,7 @@ mod tests {
             via_reply_to_text: None,
             via_parts: Vec::new(),
             // The name the line showed for its sender outlives the hub too.
+            via_unproven: false,
             via_from_name: Some("Ana B".into()),
             // So does whose routine's run it is (invariant 9).
             routine: Some(ids.id(2)),

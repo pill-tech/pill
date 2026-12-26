@@ -531,8 +531,16 @@ Spec 2's `received`:
   pictures and video go out on it. Core never names a provider. Anyone can
   send an SMS in someone's name, so the record holds one from the owner's
   own address like an unknown sender's, unless he turned `owner_sms` on. It
-  holds a contact's too until he lets one in, unless they only chat. Always
-  send `transport`, and `basic` where the provider does not say.
+  holds a contact's too until he lets one in, unless they only chat; in a
+  group it is heard, marked as unverified, and never as the owner.
+- A `transport` left out is taken as proven, so leave it out only on a line
+  whose provider vouches for the sender (Telegram, WhatsApp). On any other,
+  send it with every event, a reaction, an edit or an unsend too: `rich` only
+  where the provider names a service that vouches for its sender, else
+  `basic`, one it left out or one unknown to the plugin included. Go by the
+  message's own service, never its chat's. A spec 1 plugin has no `transport`:
+  the host drops what one says, so all it sends is taken as proven. Write a
+  line whose provider does not vouch for the sender to spec 2.
 - `reply_to` is the message actually answered (on Sendblue,
   `thread_originator`, not the message before it), and never a reaction.
 - `reply_to_text` is optional and only beside `reply_to`: the part of that

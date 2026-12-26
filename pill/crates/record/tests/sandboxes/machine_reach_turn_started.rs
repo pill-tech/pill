@@ -397,6 +397,7 @@ fn a_contact_pinned_to_a_machine_is_judged_on_its_host_not_the_workspaces_vm() {
             name: Some("Maya".into()),
             contact: None,
             confirm_preapproval: false,
+            messages: Vec::new(),
             change_access: false,
         }),
     );

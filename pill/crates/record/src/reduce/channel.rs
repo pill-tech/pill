@@ -1424,10 +1424,6 @@ pub(crate) fn received(ctx: &mut Ctx, a: &ChannelReceived) -> R<Output> {
     // is his, even when the provider gave him a new scoped id.
     let his_address = !group && channel.member_address.as_ref().is_some_and(|member| same_address(member, &a.from));
     let from_member = (self_only && !group) || (his_address && super::assistant::unknown_policy(ctx)?.proves_owner(a.transport));
-    if his_address && !from_member {
-        // Held below, to add to You.
-        super::assistant::owner_contact(ctx)?;
-    }
     // The line's own address (a speaker that hears in the room) is never
     // the member's.
     let own_line = channel.own_address.as_ref().is_some_and(|own| same_address(own, &a.from));
@@ -1713,7 +1709,8 @@ fn deliver_as(ctx: &mut Ctx, channel: &Channel, thread: &ThreadId, a: &ChannelRe
         let speaker = match &a.conversation {
             Conversation::Group { .. } if !agent && contact.is_group() => {
                 let contacts = ctx.list::<Contact>("1", &[])?;
-                group_speaker(&resolve_group_sender(contact, &contacts, Some(channel), &channel.name, &a.from, a.from_name.as_deref()))
+                let sender = resolve_group_sender(contact, &contacts, Some(channel), &channel.name, &a.from, a.from_name.as_deref());
+                group_speaker(&if unproven_sender(ctx, channel, &contact.id, a)? { sender.unproven(&a.from) } else { sender })
             }
             _ => (if agent { "agent" } else { "them" }).to_owned(),
         };
@@ -1729,6 +1726,23 @@ fn deliver_as(ctx: &mut Ctx, channel: &Channel, thread: &ThreadId, a: &ChannelRe
     }
     let name = if agent { format!("{}'s agent", contact.name) } else { contact.name.clone() };
     deliver(ctx, channel, thread, a, Actor::Outside { name }, Some(&contact.id), queued_id)
+}
+
+/// Whether nothing proves who wrote a group's message: it came by SMS, and
+/// the owner has let in no SMS from who it says it is. A group's messages
+/// are heard all the same, so they are told apart by this; a 1:1 one is held
+/// before it gets here (`assistant::gate`).
+fn unproven_sender(ctx: &Ctx, channel: &Channel, group: &ContactId, a: &ChannelReceived) -> R<bool> {
+    if a.transport != Some(Transport::Basic) || !matches!(a.conversation, Conversation::Group { .. }) {
+        return Ok(false);
+    }
+    let contacts = ctx.list::<Contact>("1", &[])?;
+    let Some(group) = contacts.iter().find(|c| &c.id == group) else { return Ok(true) };
+    let sender = resolve_group_sender(group, &contacts, Some(channel), &channel.name, &a.from, None);
+    if sender.is_owner {
+        return Ok(!super::assistant::unknown_policy(ctx)?.proves_owner(a.transport));
+    }
+    Ok(!sender.contact_id.is_some_and(|id| contacts.iter().any(|c| c.id == id && c.lets_sms_in())))
 }
 
 /// Words for the files a message carried that are not opened here (on
@@ -1928,6 +1942,10 @@ fn deliver(
     let via_reply_to_text = via_reply_to
         .as_deref()
         .and_then(|target| a.reply_to_text.as_deref().and_then(preview_of).or_else(|| row.message_preview(&channel.name, &conversation, target).map(str::to_owned)));
+    let via_unproven = match contact {
+        Some(contact) => unproven_sender(ctx, channel, contact, a)?,
+        None => false,
+    };
     let message = QueuedMessage {
         id: queued_id.unwrap_or_else(|| ctx.ids.ulid(ctx.now).to_string()),
         text,
@@ -1939,6 +1957,7 @@ fn deliver(
         via_id: a.id.as_deref().map(str::trim).filter(|id| !id.is_empty()).filter(|_| a.event == InboundEvent::Message).map(str::to_owned),
         via_from: Some(a.from.clone()),
         // The name the line showed is theirs, not the record's: made safe.
+        via_unproven,
         via_from_name: a.from_name.as_deref().map(|n| untrusted(n, GROUP_MEMBER_NAME_MOST)).filter(|n| !n.is_empty()),
         via_event: a.event,
         via_group: match &a.conversation {
@@ -2046,15 +2065,16 @@ fn deliver(
 }
 
 /// Whether two queued messages came in on the same line, from the same
-/// sender there and in the same conversation: what the hub folds together
-/// (`fold_runs`). Only messages a line brought.
+/// sender there (one proven never with one that is not) and in the same
+/// conversation: what the hub folds together (`fold_runs`). Only messages a
+/// line brought.
 pub(crate) fn same_provenance(a: &QueuedMessage, b: &QueuedMessage) -> bool {
     let same_from = match (&a.via_from, &b.via_from) {
         (Some(x), Some(y)) => same_address(x, y),
         (None, None) => true,
         _ => false,
     };
-    a.via.is_some() && a.via == b.via && a.by == b.by && same_from && a.via_group == b.via_group
+    a.via.is_some() && a.via == b.via && a.by == b.by && same_from && a.via_unproven == b.via_unproven && a.via_group == b.via_group
 }
 
 /// Whether another message may be joined onto `message` waiting in the
@@ -2317,6 +2337,9 @@ pub(crate) fn steer_channel(message: &QueuedMessage) -> serde_json::Value {
     }
     if let Some(name) = &message.via_from_name {
         extra.insert("via_from_name".into(), json!(name));
+    }
+    if message.via_unproven {
+        extra.insert("via_unproven".into(), json!(true));
     }
     if let Some(group) = &message.via_group {
         extra.insert("via_group".into(), json!(group));
@@ -4023,6 +4046,7 @@ mod tests {
             via_reply_to_text: None,
             via_parts: Vec::new(),
             from_routine: None,
+            via_unproven: false,
             via_from_name: None,
             job_ended: Vec::new(),
             execution_target: None,

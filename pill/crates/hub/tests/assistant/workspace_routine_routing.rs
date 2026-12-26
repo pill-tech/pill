@@ -116,7 +116,7 @@ async fn contact(w: &World) -> ContactId {
     let place: PlaceId = made(&apply(&w.hub, "place", me(w), Command::PlaceAdd(place)).await);
     apply(&w.hub, "maya-says-hi", Actor::Hub, Command::HubChannelReceived(ChannelReceived::text("imessage", at("phone", CONTACT_PHONE), "hi it's Maya", 1))).await;
     let request = w.hub.record.read(|store| Ok(store.all::<AssistantRequest>()?.into_iter().find(|r| r.from.address == CONTACT_PHONE).expect("held").id)).await.unwrap();
-    let approve = ContactApprove { request, access: AccessChoice::preset(Tier::Trusted), runs_at: Some(RunsAt::Place(place)), name: Some("Maya".into()), contact: None, confirm_preapproval: false, change_access: false };
+    let approve = ContactApprove { request, access: AccessChoice::preset(Tier::Trusted), runs_at: Some(RunsAt::Place(place)), name: Some("Maya".into()), contact: None, confirm_preapproval: false, messages: Vec::new(), change_access: false };
     made(&apply(&w.hub, "approve", me(w), Command::AssistantContactApprove(approve)).await)
 }
 

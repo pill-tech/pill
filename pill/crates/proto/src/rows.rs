@@ -1206,6 +1206,12 @@ impl Contact {
         self.cards_public_links != Some(false)
     }
 
+    /// Whether an SMS in their name is taken as theirs
+    /// ([`crate::assistant::ContactAccess::sms`]).
+    pub fn lets_sms_in(&self) -> bool {
+        self.access.as_ref().is_some_and(|access| access.sms)
+    }
+
     /// Whether it is a group: reached at a group's id.
     pub fn is_group(&self) -> bool {
         !self.addresses.is_empty() && self.addresses.iter().all(|at| at.kind.as_deref() == Some("group_id"))
@@ -5753,6 +5759,11 @@ pub struct QueuedMessage {
     /// The name the line showed for who sent it, as the provider gave it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via_from_name: Option<String>,
+    /// It came in a group by SMS, where anyone can write in someone's name:
+    /// `via_from` is what it said, never proof of who sent it, so it is
+    /// never told or kept as the owner's or a contact's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub via_unproven: bool,
     /// The group it came in on there, by the provider's key: none for a
     /// 1:1 message. What is said back about it goes to the group, never
     /// to its sender alone.

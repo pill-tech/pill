@@ -1006,6 +1006,38 @@ test("a line's opaque ids never shown in Requests, and two lines that would read
   }
 });
 
+test("a hub from before SMS from my number: no switch and no word of one, the rest of New senders as ever", async (t) => {
+  const had = process.env.PILL_DEMO_HUB_ENV;
+  process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: "-owner_sms_policy" });
+  const app = await openApp({ signal: t.signal }).finally(() => {
+    if (had === undefined) delete process.env.PILL_DEMO_HUB_ENV;
+    else process.env.PILL_DEMO_HUB_ENV = had;
+  });
+  const pane = () => app.run(`document.querySelector('.asx .adp').innerText`);
+  try {
+    await fresh(app, { opts: { stale: true, sms: true }, tab: "requests", sel: "new-senders" });
+    await app.until(`Array.isArray(__pill.the().status.features) && !!document.querySelector('.asx .adp input[name="as-mode"]')`, 30_000);
+    assert.equal(await app.run(`__pill.the().status.features.includes('feat:owner_sms_policy')`), false);
+    assert.equal(await app.run(`document.querySelectorAll('.asx .adp [role=switch][aria-label="SMS from my number"]').length`), 0);
+    assert.doesNotMatch(await pane(), /SMS/);
+    assert.match(await pane(), /Per channel/, "what follows it is drawn");
+    await app.run(`document.querySelector('.asx .adp input[name="as-mode"][value="hold_silent"]').click()`);
+    await app.until(`__pill.assistant.sent().at(-1)?.name === 'assistant.policy.set_unknown'`);
+    assert.equal("owner_sms" in (await lastSent(app)).args.policy, false, "that hub is sent nothing it does not know");
+    // One held by SMS still says so, and names no switch.
+    await go(app, "requests", asId("arq", 6));
+    await app.until(`!!document.querySelector('.asx .adp [data-sec="holder"]')`);
+    assert.match(await pane(), /This came by SMS from your number\./);
+    assert.doesNotMatch(await pane(), /under New senders/);
+    assert.equal(await app.run(`document.querySelectorAll('.asx .adp [data-act="add-one"]').length`), 0, "it would release them all");
+    await go(app, "approved", asId("ctc", 2));
+    await app.until(`!!document.querySelector('.asx .adp [data-sec="access"]')`);
+    assert.doesNotMatch(await pane(), /SMS/);
+  } finally {
+    await app.close();
+  }
+});
+
 test("a request waiting from a handle someone holds already: Add to them, You, or blocked; never Approve as someone new", async (t) => {
   const app = await openApp({ signal: t.signal });
   const adp = (q) => app.run(`document.querySelector('.asx .adp ${q}')?.innerText ?? null`);
@@ -1049,12 +1081,50 @@ test("a request waiting from a handle someone holds already: Add to them, You, o
     step("an SMS from your own number: said, as anyone can send one, and a switch lets them in");
     await fresh(app, { opts: { stale: true, sms: true }, tab: "requests", sel: asId("arq", 6) });
     await app.until(`!!document.querySelector('.asx .adp [data-sec="holder"]')`);
-    assert.match(await adp('[data-sec="holder"]'), /This came by SMS from your number\. Anyone can send an SMS in your name/);
+    assert.match(await adp('[data-sec="holder"]'), /This came by SMS from your number\. Anyone can send an SMS in your name, so add it only if you wrote it\. You can let every SMS from it in under New senders\./);
     assert.ok(await has('[data-act="add-to"]'));
     await go(app, "requests", asId("arq", 5));
     await app.until(`document.querySelector('.asx .adp [data-sec="holder"]')?.innerText.includes("from Sam's number")`);
     assert.match(await adp('[data-sec="holder"]'), /add it only if they wrote it\. Their next ones are let in too\./);
     assert.ok(await has('[data-act="add-to"]'));
+    assert.ok(!(await has('[data-act="add-one"]')), "one message: one button");
+
+    step("two of them: each added by itself, or all that are shown, and never one that was not");
+    await go(app, "requests", asId("arq", 6));
+    await app.until(`document.querySelectorAll('.asx .adp [data-act="add-one"]').length === 2`);
+    assert.equal(await adp('[data-act="add-to"]'), "Add all 2 to You");
+    await app.run(`document.querySelector('.asx .adp [data-act="add-one"]').click()`);
+    await app.until(`document.querySelector('.asx .adp [data-act="add-to"]')?.textContent.trim() === 'Add to You'`);
+    const one = (await lastSent(app)).args.messages;
+    assert.equal(one.length, 1);
+    assert.match(await adp('[data-sec="held"]'), /send the deposit today/, "the other still waits, on the same page");
+    assert.doesNotMatch(await adp('[data-sec="held"]'), /parking permit/);
+    assert.ok(!(await has('[data-act="add-one"]')));
+    await app.run(`document.querySelector('.asx .adp [data-act="add-to"]').click()`);
+    await app.until(`!document.querySelector('.asx .alp [data-id="${asId("arq", 6)}"]')`);
+    const rest = (await lastSent(app)).args.messages;
+    assert.ok(rest.length === 1 && rest[0] !== one[0], `${rest}`);
+
+    step("SMS from a contact's number: on once one is let in, and turned off on their page");
+    await go(app, "requests", asId("arq", 5));
+    await app.until(`!!document.querySelector('.asx .adp [data-act="add-to"]')`);
+    await app.run(`document.querySelector('.asx .adp [data-act="add-to"]').click()`);
+    await app.until(`!document.querySelector('.asx .alp [data-id="${asId("arq", 5)}"]')`);
+    await go(app, "approved", asId("ctc", 2));
+    const THEIRS = `document.querySelector('.asx .adp [data-sec="sms"] [role=switch]')`;
+    await app.until(`${THEIRS}?.getAttribute('aria-checked') === 'true'`);
+    assert.match(await adp('[data-sec="sms"]'), /SMS from their number[^]*Anyone can send an SMS in their name\. Off, it waits in Requests\./);
+    await app.run(`${THEIRS}.click()`);
+    await app.until(`${THEIRS}.getAttribute('aria-checked') === 'false'`);
+    const off = await lastSent(app);
+    assert.deepEqual([off.name, off.args], ["assistant.contact.update", { contact: asId("ctc", 2), sms: false }]);
+    for (const word of await app.run(`[...document.querySelectorAll('.asx .adp')].map((e) => e.innerText)`)) assert.deepEqual(L.hygiene(word), []);
+    // Someone on Telegram alone, and someone who only chats, has no such switch.
+    for (const n of [3, 5]) {
+      await go(app, "approved", asId("ctc", n));
+      await app.until(`!!document.querySelector('.asx .adp h2')`);
+      assert.ok(!(await has('[data-sec="sms"]')), `contact ${n}`);
+    }
     await go(app, "requests", "new-senders");
     const SMS = `document.querySelector('.asx .adp [role=switch][aria-label="SMS from my number"]')`;
     assert.equal(await app.run(`${SMS}.getAttribute('aria-checked')`), "false");
@@ -1063,6 +1133,11 @@ test("a request waiting from a handle someone holds already: Add to them, You, o
     const { name, args } = await lastSent(app);
     assert.deepEqual([name, args.policy.owner_sms, args.policy.mode, args.policy.bundle_ms], ["assistant.policy.set_unknown", true, "notify_owner_line", 600_000]);
     for (const word of await app.run(`[...document.querySelectorAll('.asx .adp')].map((e) => e.innerText)`)) assert.deepEqual(L.hygiene(word), []);
+
+    step("a change of the rest of New senders leaves the switch as it was");
+    await app.run(`document.querySelector('.asx .adp input[name="as-mode"][value="hold_silent"]').click()`);
+    await app.until(`__pill.assistant.sent().at(-1)?.args?.policy?.mode === 'hold_silent'`);
+    assert.equal(await app.run(`${SMS}.getAttribute('aria-checked')`), "true");
 
     step("a sender no one holds: Approve as before, nothing said of a holder");
     await go(app, "requests", asId("arq", 1));

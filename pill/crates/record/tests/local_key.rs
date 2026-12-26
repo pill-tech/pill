@@ -499,11 +499,27 @@ fn contact(w: &World, owner: bool) -> Contact {
 /// What each would do, made for the workspace as it is.
 type Asks = fn(&mut World) -> Command;
 
-/// Everything that could make another's messages arrive as the owner's:
+/// An SMS from `from`, which proves nothing of who sent it, held.
+fn held_sms(w: &mut World, from: &str) -> RequestId {
+    let from = ChannelAddress { kind: "phone".into(), address: from.into() };
+    w.hub(Command::HubChannelReceived(ChannelReceived { transport: Some(Transport::Basic), ..ChannelReceived::text("Chat", from.clone(), "Let the new screen in", w.now) })).unwrap();
+    w.store.all::<AssistantRequest>().unwrap().into_iter().find(|request| request.from == from).expect("held").id
+}
+
+/// The friend, made Trusted.
+fn a_trusted_friend(w: &mut World) -> ContactId {
+    let (m, friend) = (w.member(), contact(w, false).id);
+    w.place("Guests", 4);
+    w.ok(m, command("assistant.contact.set_tier", json!({ "contact": friend, "access": { "tier": "trusted" } })));
+    friend
+}
+
+/// Everything that could make another's messages arrive as the owner's, or an
+/// SMS in someone's name as theirs:
 /// done by a paired device, and by the local key only while none is paired.
 #[test]
 fn the_local_key_never_makes_anothers_handle_or_line_the_owners() {
-    let held: [(&str, Asks); 14] = [
+    let held: [(&str, Asks); 19] = [
         ("a handle of his", |_| command("assistant.contact.add_owner_line", json!({ "line": "Chat", "handle": ANOTHERS }))),
         ("You, changed", |w| command("contact.update", json!({ "contact": contact(w, true).id, "addresses": [{ "channel": "Chat", "address": ANOTHERS, "kind": "phone" }] }))),
         ("a line with his address", |_| command("channel.add", json!({ "name": "New", "plugin": CHAT, "assistant": true, "member_address": at(ANOTHERS) }))),
@@ -529,6 +545,27 @@ fn the_local_key_never_makes_anothers_handle_or_line_the_owners() {
             let m = w.member();
             w.ok(m, command("assistant.line.update", json!({ "line": "Chat", "paused": true })));
             command("assistant.audit.undo", json!({ "entry": latest_change(w, "assistant.line.update") }))
+        }),
+        ("an SMS from his number", |_| command("assistant.policy.set_unknown", json!({ "policy": { "mode": "hold_silent", "owner_sms": true } }))),
+        ("an SMS from his number, put back", |w| {
+            let m = w.member();
+            for on in [true, false] {
+                w.ok(m.clone(), command("assistant.policy.set_unknown", json!({ "policy": { "mode": "hold_silent", "owner_sms": on } })));
+            }
+            command("assistant.audit.undo", json!({ "entry": latest_change(w, "assistant.policy.set_unknown") }))
+        }),
+        ("a held SMS in his name", |w| {
+            let request = held_sms(w, HIS);
+            command("assistant.contact.approve", json!({ "request": request, "contact": contact(w, true).id, "access": { "tier": "read_only" } }))
+        }),
+        ("a contact's SMS", |w| {
+            let friend = a_trusted_friend(w);
+            command("assistant.contact.update", json!({ "contact": friend, "sms": true }))
+        }),
+        ("a held SMS in a contact's name", |w| {
+            let friend = a_trusted_friend(w);
+            let request = held_sms(w, "+15550120");
+            command("assistant.contact.approve", json!({ "request": request, "contact": friend, "access": { "tier": "read_only" } }))
         }),
     ];
     for (what, asks) in held {
@@ -572,6 +609,8 @@ fn the_local_key_still_changes_what_gives_nobody_the_owners_voice() {
         ("contact.update", json!({ "contact": friend, "name": "An old friend" })),
         ("plugin.update", unused),
         ("assistant.line.update", json!({ "line": "Chat", "paused": true })),
+        ("assistant.policy.set_unknown", json!({ "policy": { "mode": "hold_silent", "owner_sms": false } })),
+        ("assistant.contact.update", json!({ "contact": friend, "name": "A friend again", "sms": false })),
     ] {
         as_him(&mut w, &Shown::LocalKey, command(name, args));
     }

@@ -4152,7 +4152,7 @@ async fn talks(hub: &crate::Hub, owner: &Actor, node: &NodeId) -> Talks {
     for (name, n) in [("Tara", 111), ("Rae", 133)] {
         texts(hub, &format!("knock-{name}"), n, "hi").await;
         let request = hub.record.read(|store| store.all::<AssistantRequest>()).await.unwrap().into_iter().find(|r| r.state == RequestState::Waiting).unwrap().id;
-        let approve = ContactApprove { request, access: AccessChoice::preset(Tier::Trusted), runs_at: Some(RunsAt::Place(place.clone())), name: Some(name.into()), contact: None, confirm_preapproval: false, change_access: false };
+        let approve = ContactApprove { request, access: AccessChoice::preset(Tier::Trusted), runs_at: Some(RunsAt::Place(place.clone())), name: Some(name.into()), contact: None, confirm_preapproval: false, messages: Vec::new(), change_access: false };
         applied_as(hub, &format!("approve-{name}"), owner, Command::AssistantContactApprove(approve)).await;
         let id = contacts().await.into_iter().find(|c| c.name == name).unwrap().id;
         let row = hub.record.read(|store| store.all::<Thread>()).await.unwrap().into_iter().find(|t| t.assistant.as_ref().is_some_and(|tag| tag.contact_id == id)).unwrap();

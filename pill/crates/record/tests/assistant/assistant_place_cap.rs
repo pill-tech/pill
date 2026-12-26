@@ -162,6 +162,7 @@ fn contact(s: &mut Setup, name: &str, phone: &str, tier: Tier) -> (ContactId, Th
             name: Some(name.into()),
             contact: None,
             confirm_preapproval: false,
+            messages: Vec::new(),
             change_access: false,
         }),
     ));
@@ -554,6 +555,7 @@ fn a_linked_agents_conversation_starts_past_a_full_place() {
             agent: Some(Some(LinkedAgent { addresses: vec![Address { channel: "imessage".into(), address: "+15550199".into(), kind: Some("phone".into()) }], note: None })),
             add_addresses: Vec::new(),
             remove_addresses: Vec::new(),
+            sms: None,
             member_names: Vec::new(),
         }),
     );

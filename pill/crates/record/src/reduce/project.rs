@@ -501,6 +501,7 @@ fn queue_setup_opening(ctx: &mut Ctx, thread: &ThreadId, text: String) -> R<()> 
         via: None,
         via_id: None,
         via_from: None,
+        via_unproven: false,
         via_from_name: None,
         via_group: None,
         via_event: Default::default(),

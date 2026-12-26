@@ -256,6 +256,78 @@ fn owner_only(ctx: &Ctx, what: &str) -> R<()> {
     }
 }
 
+// ------------------------------------------- an SMS in someone's name
+
+/// Whether the new-senders policy given would take an SMS from the owner's
+/// own number as his, where now it is held. One that says what is kept
+/// already, as an older client's may, changes nothing.
+pub(crate) fn policy_lets_sms_in(conn: &rusqlite::Connection, a: &PolicySetUnknown) -> R<bool> {
+    let now = ctx::get::<Workspace>(conn, WORKSPACE_KEY)?.is_some_and(|w| w.assistant.unknown.lets_owner_sms_in());
+    Ok(a.policy.lets_owner_sms_in() && !now)
+}
+
+/// Whether approving a request as asked lets in an SMS that proves nothing
+/// of who sent it, as the owner's own word or a contact's who does more than
+/// chat: what it releases, and for a contact their next ones too.
+pub(crate) fn approval_lets_sms_in(conn: &rusqlite::Connection, a: &ContactApprove) -> R<bool> {
+    let Some(request) = ctx::get::<AssistantRequest>(conn, a.request.as_str())? else { return Ok(false) };
+    if !matches!(request.conversation, Conversation::Direct) || !request.held.iter().any(|m| m.transport == Some(Transport::Basic) && released_by(a, m)) {
+        return Ok(false);
+    }
+    let into = match &a.contact {
+        Some(id) => ctx::get::<Contact>(conn, id.as_str())?,
+        None => None,
+    };
+    if let Some(into) = into.as_ref().filter(|c| c.tier() == Tier::Owner || (c.access.is_some() && !a.change_access)) {
+        let policy = ctx::get::<Workspace>(conn, WORKSPACE_KEY)?.map(|w| w.assistant.unknown).unwrap_or_default();
+        return Ok(!policy.proves(into, Some(Transport::Basic)));
+    }
+    let tier = match request.maybe.as_ref().filter(|_| a.confirm_preapproval) {
+        Some(pre) => ctx::get::<Preapproval>(conn, pre.as_str())?.map(|pre| pre.tier),
+        None => Some(a.access.tier),
+    };
+    Ok(!matches!(tier, None | Some(Tier::ReadOnly | Tier::Blocked)) && !into.is_some_and(|c| c.lets_sms_in()))
+}
+
+/// Whether a change of a contact would take an SMS in their name as theirs,
+/// where now it is held.
+pub(crate) fn update_lets_sms_in(conn: &rusqlite::Connection, a: &ContactAssistantUpdate) -> R<bool> {
+    Ok(a.sms == Some(true) && !ctx::get::<Contact>(conn, a.contact.as_str())?.is_some_and(|c| c.lets_sms_in()))
+}
+
+/// Whether putting back what a change replaced would take an SMS in the
+/// owner's or a contact's name as theirs, where now it is held. A row that
+/// cannot be read is taken for one that would.
+pub(crate) fn undo_lets_sms_in(conn: &rusqlite::Connection, undo: &Undo) -> R<bool> {
+    for UndoRow { row, before, .. } in &undo.rows {
+        let Some(before) = before else { continue };
+        let lets = match row.kind {
+            RowKind::Workspace => {
+                let was = match at_path(before, "assistant.unknown") {
+                    Some(policy) => serde_json::from_value::<UnknownPolicy>(policy.clone()).map_or(true, |policy| policy.lets_owner_sms_in()),
+                    None => false,
+                };
+                was && !ctx::get::<Workspace>(conn, WORKSPACE_KEY)?.is_some_and(|w| w.assistant.unknown.lets_owner_sms_in())
+            }
+            RowKind::Contact => {
+                let was = serde_json::from_value::<Contact>(before.clone()).map_or(true, |c| c.lets_sms_in());
+                was && !ctx::get::<Contact>(conn, &row.id)?.is_some_and(|c| c.lets_sms_in())
+            }
+            _ => false,
+        };
+        if lets {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether approving a request as asked releases this held message: each
+/// where it names none.
+fn released_by(a: &ContactApprove, message: &HeldMessage) -> bool {
+    a.messages.is_empty() || a.messages.contains(&message.id)
+}
+
 // ---------------------------------------------------- contact threads
 
 /// A contact's own conversation (any tier but the owner's): its tag, if
@@ -1345,6 +1417,9 @@ pub(crate) fn audit_undo(ctx: &mut Ctx, a: &AuditUndo) -> R<Output> {
         return invalid("that change cannot be undone");
     };
     debug_assert!(can_undo_entry(&entry));
+    if undo_lets_sms_in(ctx.conn, &undo)? {
+        owner_only(ctx, "letting an SMS in again")?;
+    }
     // Each row must be as the change left it: a later change is undone
     // first, or not at all.
     for row in &undo.rows {
@@ -1594,7 +1669,9 @@ impl Settled {
 /// them, its held messages released where their next message would go,
 /// so it is never left to approve as someone new (nor into You). A
 /// blocked contact's are blocked with them, nothing of them kept. You
-/// take no group. A handle removed again in the same change takes none.
+/// take no group. A request that holds an SMS, while one in their name (or
+/// yours) proves nothing ([`proven`]), waits for you to add it. A handle
+/// removed again in the same change takes none.
 fn settle_waiting(ctx: &mut Ctx, contact: &Contact, added: &[Address]) -> R<Settled> {
     let mut settled = Settled::default();
     for at in added.iter().filter(|at| contact.addresses.contains(at)) {
@@ -1618,7 +1695,7 @@ fn settle_waiting(ctx: &mut Ctx, contact: &Contact, added: &[Address]) -> R<Sett
                 settled.blocked += messages;
                 continue;
             }
-            let Released { thread, parts, delivered, unanswered } = release(ctx, &line, &mut request, contact)?;
+            let Released { thread, parts, delivered, unanswered } = release(ctx, &line, &mut request, contact, &[])?;
             settled.delivered += delivered;
             settled.unanswered += unanswered;
             settled.empty += messages - delivered - unanswered;
@@ -1961,6 +2038,11 @@ fn proven(ctx: &Ctx, contact: &Contact, request: &AssistantRequest) -> R<bool> {
     Ok(request.held.iter().all(|m| policy.proves(contact, m.transport)))
 }
 
+/// Whether someone writes from the address the line keeps as the owner's.
+fn his_address(line: &Channel, from: &ChannelAddress) -> bool {
+    line.member_address.as_ref().is_some_and(|member| super::channel::same_address(member, from))
+}
+
 /// Holds an SMS in the name of someone known, as anyone can send one.
 fn hold_sms(ctx: &mut Ctx, line: &Channel, a: &ChannelReceived) -> R<Gate> {
     if a.event != InboundEvent::Message {
@@ -2015,6 +2097,11 @@ pub(crate) fn gate(ctx: &mut Ctx, line: &mut Channel, from_member: bool, a: &Cha
             Some(stop) => Ok(Gate::Stop(stop)),
             None => owner_heard(ctx, line),
         };
+    }
+    // His own address on the line, by an SMS that proves nothing (`received`):
+    // held, to add to You.
+    if his_address(line, &a.from) {
+        return hold_sms(ctx, line, a);
     }
     // A known sender only by the address they wrote from: a `@username`
     // kept for someone is never bound to the id they write from, so it
@@ -2176,7 +2263,7 @@ fn from_preapproval(ctx: &mut Ctx, mut pre: Preapproval, line: &Channel, from: &
             continue;
         }
         changed.push(snap(&request));
-        let Released { thread, parts, .. } = release(ctx, line, &mut request, &contact)?;
+        let Released { thread, parts, .. } = release(ctx, line, &mut request, &contact, &[])?;
         released.push((request, thread, parts));
     }
     let summary = format!("{} wrote first and was approved as {} (pre-approved)", contact.name, contact.tier().label());
@@ -2235,8 +2322,9 @@ fn clip(text: &str, most: usize) -> String {
 fn hold(ctx: &mut Ctx, line: &Channel, a: &ChannelReceived) -> R<Gate> {
     let mut mode = unknown_mode(ctx, line)?;
     let group = is_group(a);
+    let his = group.is_none() && his_address(line, &a.from);
     // Someone known is never dropped unseen.
-    if mode == UnknownMode::Ignore && group.is_none() && ctx.list::<Contact>("1", &[])?.iter().any(|c| holds(c, &line.name, &a.from)) {
+    if mode == UnknownMode::Ignore && group.is_none() && (his || ctx.list::<Contact>("1", &[])?.iter().any(|c| holds(c, &line.name, &a.from))) {
         mode = UnknownMode::HoldSilent;
     }
     let requests = ctx.list::<AssistantRequest>("line = ?", &[Sql::Text(line.name.clone())])?;
@@ -2250,6 +2338,10 @@ fn hold(ctx: &mut Ctx, line: &Channel, a: &ChannelReceived) -> R<Gate> {
     });
     if found.as_ref().is_some_and(|r| r.state == RequestState::Blocked) {
         return Ok(Gate::Stop(Output::Skipped { reason: "blocked".into() }));
+    }
+    if his {
+        // Kept as his, so it is offered to add to You.
+        owner_contact(ctx)?;
     }
     let message = HeldMessage {
         id: a.id.clone().filter(|id| !id.trim().is_empty()).unwrap_or_else(|| ctx.ids.ulid(ctx.now).to_string()),
@@ -2278,8 +2370,9 @@ fn hold(ctx: &mut Ctx, line: &Channel, a: &ChannelReceived) -> R<Gate> {
         Some((key, name, participants)) => Conversation::Group { key: key.to_owned(), name: name.cloned(), participants: participants.clone() },
         None => Conversation::Direct,
     };
-    // One let in before is told of again.
-    let fresh_request = found.as_ref().is_none_or(|r| r.state == RequestState::Approved);
+    // One let in before is told of again, one left waiting beside what was
+    // released too (`release`).
+    let fresh_request = found.as_ref().is_none_or(|r| r.state == RequestState::Approved || (r.contact.is_some() && r.notified_at.is_none()));
     // A group is named by its own name, never by whoever wrote first.
     let group_name = group.and_then(|(_, n, _)| group_named(n.map(String::as_str)));
     let mut request = match found {
@@ -2333,9 +2426,18 @@ fn hold(ctx: &mut Ctx, line: &Channel, a: &ChannelReceived) -> R<Gate> {
         request.state = RequestState::Waiting;
     }
     if request.state == RequestState::Approved {
-        // Approved before but no contact holds the address any more.
+        // Approved before, and held again: no contact holds the address any
+        // more, or this came by SMS. A file of what was released then may
+        // still be on its way to one who does (`attached`).
         request.state = RequestState::Waiting;
-        request.contact = None;
+        let at = request_address(&request);
+        let still = match &request.contact {
+            Some(id) => ctx.get::<Contact>(id.as_str())?.is_some_and(|c| holds(&c, &line.name, &at)),
+            None => false,
+        };
+        if !still {
+            request.contact = None;
+        }
     }
     if !request.held.iter().any(|m| m.id == message.id) {
         request.held.push(message);
@@ -2461,6 +2563,13 @@ pub(crate) fn approve(ctx: &mut Ctx, a: &ContactApprove) -> R<Output> {
     let mut request: AssistantRequest = need_reached::<AssistantRequest>(ctx, a.request.as_str(), |ctx, r| open_line_name_on(ctx.conn, &r.line))?;
     if request.state != RequestState::Waiting {
         return conflict("that sender isn't waiting any more");
+    }
+    if a.messages.iter().any(|id| !request.held.iter().any(|m| &m.id == id)) {
+        return conflict("a message named isn't waiting any more: look again at what is");
+    }
+    let lets_sms_in = approval_lets_sms_in(ctx.conn, a)?;
+    if lets_sms_in {
+        owner_only(ctx, "letting in an SMS, which anyone can send in someone's name,")?;
     }
     let before_request = snap(&request);
     let line = line_named(ctx, &request.line)?;
@@ -2615,11 +2724,11 @@ pub(crate) fn approve(ctx: &mut Ctx, a: &ContactApprove) -> R<Output> {
         senders.extend(participants.iter().cloned());
         seen_in_group(&mut contact, &line, None, &senders);
     }
-    // He let an SMS of theirs in: the next ones are heard. His own stay asked.
-    if contact.tier() != Tier::Owner && request.held.iter().any(|m| m.transport == Some(Transport::Basic)) {
-        if let Some(access) = &mut contact.access {
-            access.sms = true;
-        }
+    // He let an SMS of theirs in: the next ones are heard. His own stay asked,
+    // and one who only chats is heard as it is: made more, they are asked of.
+    let sms_on = lets_sms_in && contact.tier() != Tier::Owner;
+    if let Some(access) = contact.access.as_mut().filter(|_| sms_on) {
+        access.sms = true;
     }
     let made = a.contact.is_none();
     ctx.put(&mut contact)?;
@@ -2638,7 +2747,7 @@ pub(crate) fn approve(ctx: &mut Ctx, a: &ContactApprove) -> R<Output> {
     // What they have, which for another line of someone known may be what
     // they had already.
     let tier = contact.tier();
-    let Released { thread, parts, .. } = release(ctx, &line, &mut request, &contact)?;
+    let Released { thread, parts, .. } = release(ctx, &line, &mut request, &contact, &a.messages)?;
     // Where they run now: yours where you do, as when a handle added under
     // You takes them; someone kept as they were, where they ran.
     let runs_at = contact.access.as_ref().and_then(|x| x.runs_at.clone());
@@ -2651,6 +2760,7 @@ pub(crate) fn approve(ctx: &mut Ctx, a: &ContactApprove) -> R<Output> {
             None => format!("Approved {} as {how} on {}", contact.name, line_label(&line.name)),
         }
     };
+    let summary = if sms_on { format!("{summary}, SMS from their number let in") } else { summary };
     let audit_id = audit(ctx, summary, about_contact(&contact), "assistant.contact.approve", changed)?;
     ctx.emit(
         EventKind::AssistantRequestReleased,
@@ -2670,11 +2780,18 @@ pub(crate) fn approve(ctx: &mut Ctx, a: &ContactApprove) -> R<Output> {
 /// one from someone the line is switched off for is left out, its files
 /// too, whoever wrote first. A delivered message names each of its files
 /// as not opened yet, a line each, until the hub fetches it and it joins
-/// the message (`attached`); one never fetched stays named.
-fn release(ctx: &mut Ctx, line: &Channel, request: &mut AssistantRequest, contact: &Contact) -> R<Released> {
-    request.state = RequestState::Approved;
+/// the message (`attached`); one never fetched stays named. Only the held
+/// messages `named` are, where any is: the rest stay waiting, and the next
+/// one to come is told of anew.
+fn release(ctx: &mut Ctx, line: &Channel, request: &mut AssistantRequest, contact: &Contact, named: &[String]) -> R<Released> {
+    let (mut held, left): (Vec<HeldMessage>, Vec<HeldMessage>) = std::mem::take(&mut request.held).into_iter().partition(|m| named.is_empty() || named.contains(&m.id));
+    if left.is_empty() {
+        request.state = RequestState::Approved;
+    } else {
+        request.held = left;
+        request.notified_at = None;
+    }
     request.contact = Some(contact.id.clone());
-    let mut held = std::mem::take(&mut request.held);
     ctx.put(request)?;
     let owner = contact.tier() == Tier::Owner;
     let messages = held.len();
@@ -2717,7 +2834,8 @@ fn release(ctx: &mut Ctx, line: &Channel, request: &mut AssistantRequest, contac
                 .map(|p| InboundPart { kind: p.kind.clone(), media_ref: String::new(), mime: p.mime.clone(), name: p.name.clone(), size: p.size, expires_at: None, unstored: false })
                 .collect(),
             attachments: Vec::new(),
-            transport: None,
+            // An SMS in a group is told as one, held or not.
+            transport: message.transport,
             from_name: None,
             from_handle: None,
             // A held message answers no prompt: it is released as it came.
@@ -2935,6 +3053,24 @@ pub(crate) fn update(ctx: &mut Ctx, a: &ContactAssistantUpdate) -> R<Output> {
         contact.addresses.retain(|x| !address_is(x, &at.channel, &address));
         if contact.addresses.len() != had {
             said.push(format!("removed from {}", line_label(&at.channel)));
+        }
+    }
+    if let Some(on) = a.sms {
+        if contact.tier() == Tier::Owner {
+            return invalid("an SMS from your own number is let in by the new-sender policy, not here");
+        }
+        if on && contact.access.is_none() {
+            return invalid(format!("{} has no access yet: give them some first", contact.name));
+        }
+        if on && contact.is_group() {
+            return invalid(format!("{} is a group: an SMS is let in for a person", contact.name));
+        }
+        if update_lets_sms_in(ctx.conn, a)? {
+            owner_only(ctx, "letting an SMS in, which anyone can send in someone's name,")?;
+        }
+        if access.sms != on {
+            access.sms = on;
+            said.push(if on { "SMS from their number let in" } else { "SMS from their number held" }.into());
         }
     }
     if !a.member_names.is_empty() {
@@ -3218,6 +3354,7 @@ pub(crate) fn attached(ctx: &mut Ctx, a: &AssistantAttached) -> R<Output> {
                 via_reply_to_text: None,
                 via_parts: Vec::new(),
                 from_routine: crate::reduce::routine::routine_mark(ctx, &ctx.actor.clone())?,
+                via_unproven: false,
                 via_from_name: None,
                 job_ended: Vec::new(),
                 execution_target: None,
@@ -3492,8 +3629,15 @@ pub(crate) fn set_unknown(ctx: &mut Ctx, a: &PolicySetUnknown) -> R<Output> {
         }
         policy.owner_line = Some(line.name);
     }
-    let policy = &policy;
     let mut workspace: Workspace = ctx.need(WORKSPACE_KEY)?;
+    // One that sends no `owner_sms` (a client from before it) keeps what he
+    // chose. Off is kept as none, as it was before he chose.
+    let was_in = workspace.assistant.unknown.lets_owner_sms_in();
+    if policy_lets_sms_in(ctx.conn, a)? {
+        owner_only(ctx, "taking an SMS from your number as yours")?;
+    }
+    policy.owner_sms = policy.owner_sms.or(workspace.assistant.unknown.owner_sms).filter(|on| *on);
+    let policy = &policy;
     if &workspace.assistant.unknown == policy {
         return Ok(Output::Skipped { reason: "it is that already".into() });
     }
@@ -3505,7 +3649,11 @@ pub(crate) fn set_unknown(ctx: &mut Ctx, a: &PolicySetUnknown) -> R<Output> {
         UnknownMode::HoldSilent => "Hold in Requests",
         UnknownMode::Ignore => "Ignore",
     };
-    let sms = if policy.owner_sms { ", SMS from your number counts as yours" } else { "" };
+    let sms = match (was_in, policy.lets_owner_sms_in()) {
+        (_, true) => ", SMS from your number counts as yours",
+        (true, false) => ", an SMS in your name is held again",
+        (false, false) => "",
+    };
     let audit_id = audit(ctx, format!("New senders: {words}{sms}"), AuditSubject { kind: "policy".into(), id: "unknown".into(), name: "New senders".into() }, "assistant.policy.set_unknown", vec![before])?;
     ctx.emit(EventKind::AssistantPolicySet, ctx::row_ref(&workspace), json!({ "mode": policy.mode }));
     Ok(Output::Audited { audit_id, row: None })
@@ -4407,7 +4555,7 @@ fn land(ctx: &mut Ctx, thread: &ThreadId, text: String, by: Actor) -> R<()> {
         return Ok(());
     }
     let local_key = super::direct::by_local_key(ctx)?;
-    let message = QueuedMessage { id, text, by, at: ctx.now, via: None, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments: Vec::new(), mentions: Vec::new(), via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key, attached: Some(false) };
+    let message = QueuedMessage { id, text, by, at: ctx.now, via: None, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments: Vec::new(), mentions: Vec::new(), via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key, attached: Some(false) };
     row.queued.push(message.clone());
     super::run::put_queue_changed(ctx, &mut row)?;
     ctx.emit(EventKind::ThreadMessageQueued, ctx::row_ref(&row), json!({ "message": message.id, "waiting": row.queued.len() }));
