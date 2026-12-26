@@ -2400,7 +2400,8 @@ pub struct PillRouterProbeArgs {
     pub url: Option<String>,
 }
 
-fn schema_of<T: JsonSchema>() -> Value {
+/// The whole schema of `T`, the types it names among them.
+pub fn schema_of<T: JsonSchema>() -> Value {
     serde_json::to_value(schemars::schema_for!(T)).unwrap_or(Value::Null)
 }
 

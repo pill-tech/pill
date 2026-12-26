@@ -85,8 +85,9 @@ use pill_proto::command::{Expect, GitAccountAdd};
 use pill_proto::dictation::PastedKey;
 use pill_proto::places::HubConnection;
 use pill_proto::{
-    registry, Account, Actor, AnyRow, Applied, Change, Command, Device, GitSignIn, IntegrationProfileRow, Member, MemberId, NodeId, Rejected, Revision, Routine,
-    RoutineDoes, RoutineGate, RoutineWhen, RowKind, RowRef, Shown, SyncCollection, ThreadId, Workspace, WORKSPACE_KEY,
+    forge_default_host, git_forge_of, registry, Account, Actor, AnyRow, Applied, Change, Command, Device, Forge, GitSignIn, IntegrationConnectionRow,
+    IntegrationProfileField, IntegrationProfileRow, Member, MemberId, NodeId, Rejected, Revision, Routine, RoutineDoes, RoutineGate, RoutineWhen, RowKind, RowRef, Shown,
+    SyncCollection, ThreadId, Workspace, WORKSPACE_KEY,
 };
 use pill_record::{device_holds, RecordStore, SqliteStore, StoreError, DEVICE_ONLY};
 use serde::Deserialize;
@@ -206,14 +207,16 @@ fn opens_or_says_yes(command: &Command, connection: &HubConnection) -> bool {
 /// Whether `command` has a secret the hub keeps handed to something of its
 /// sender's choosing: named by its name to a provider, a channel, a forge, a
 /// sandbox, a reader or a program; or, already given to one of those, sent on
-/// to another address or another program than it was given for. Whoever sends
-/// it would read the value there. A value pasted with the command is its
-/// sender's own, and is not one.
+/// to another address or another program than it was given for, or left where
+/// another may be given it. Whoever sends it would read the value there, or
+/// have it go where its owner never sent it. A value pasted with the command
+/// is its sender's own, and is not one.
 fn uses_a_kept_secret(store: &SqliteStore, command: &Command) -> Result<bool, StoreError> {
     let named = |name: &str| !name.trim().is_empty();
     let some = |name: &Option<String>| name.as_deref().is_some_and(named);
     let pasted = |key: &Option<PastedKey>| key.as_ref().is_some_and(|key| named(&key.0));
     let app = |sign_in: &GitSignIn| matches!(sign_in, GitSignIn::App { secret_ref, .. } if named(secret_ref));
+    let of_a_forge = |row: &IntegrationProfileRow| row.git_config.is_some() || git_forge_of(&row.integration_id).is_some();
     Ok(match command {
         Command::ApiProviderAdd(a) => some(&a.secret_ref) || named(&a.credential),
         Command::ApiProviderUpdate(a) => some(&a.secret_ref) || some(&a.credential) || ((a.base_url.is_some() || a.wire.is_some()) && !pasted(&a.key)),
@@ -235,17 +238,48 @@ fn uses_a_kept_secret(store: &SqliteStore, command: &Command) -> Result<bool, St
         Command::DictationSetTranscription(a) => some(&a.key_ref),
         // One the channel keeps already is read where none is given.
         Command::ChannelCheck(a) => a.channel.is_some() || a.secrets.iter().any(|secret| named(&secret.secret_ref)),
-        Command::GitAccountAdd(a) => app(&a.sign_in),
+        // It moves onto a profile of its forge as it is added.
+        Command::GitAccountAdd(a) => app(&a.sign_in) || elsewhere(a.forge, [Some(a.host.as_str()), a.base_url.as_deref()]),
         Command::GitAccountUpdate(a) => a.sign_in.as_ref().is_some_and(app),
-        // A forge profile's token goes to the profile's own forge.
-        Command::IntegrationProfileAdd(a) => a.git.as_ref().and_then(|git| git.sign_in.as_ref()).is_some_and(app),
-        Command::IntegrationProfileUpdate(a) => match &a.git {
-            Some(git) => git.sign_in.as_ref().is_some_and(app),
-            None if a.host.is_some() || a.fields.is_some() || !a.clear.is_empty() => {
-                store.find::<IntegrationProfileRow>(a.profile.as_str())?.and_then(|row| row.git_config).and_then(|git| git.sign_in).as_ref().is_some_and(app)
+        // A forge profile's token goes to the profile's own forge, kept on
+        // the hub or on its machine. There it is kept under the profile's
+        // slug, and one renamed leaves it behind: a slug is as much a way to
+        // it as an address is, and a new profile may be given one left so.
+        Command::IntegrationProfileAdd(a) => {
+            let git = a.git.as_ref();
+            let field = |name: &str| a.fields.get(name).map(String::as_str);
+            git.and_then(|git| git.sign_in.as_ref()).is_some_and(app)
+                || git_forge_of(&a.integration_id.trim().to_lowercase())
+                    .or(git.map(|git| git.forge))
+                    .is_some_and(|forge| elsewhere(forge, [a.host.as_deref(), git.and_then(|git| git.base_url.as_deref()), field("server"), field("host")]))
+        }
+        // Its machine or its way in, set or cleared, leaves its forge as it is.
+        Command::IntegrationProfileUpdate(a)
+            if a.git.is_some()
+                || a.host.is_some()
+                || a.fields.is_some()
+                || a.slug.is_some()
+                || a.clear.iter().any(|field| matches!(field, IntegrationProfileField::Git | IntegrationProfileField::Host | IntegrationProfileField::Fields)) =>
+        {
+            a.git.as_ref().and_then(|git| git.sign_in.as_ref()).is_some_and(app) || store.find::<IntegrationProfileRow>(a.profile.as_str())?.is_some_and(|row| of_a_forge(&row))
+        }
+        // Removed, it frees its slug at once, and its machine is asked to
+        // forget the token only after, if it is there to be asked: a profile
+        // added under that slug at the forge's own address would be given it.
+        Command::IntegrationProfileRemove(a) => store.find::<IntegrationProfileRow>(a.profile.as_str())?.is_some_and(|row| of_a_forge(&row)),
+        Command::IntegrationDisconnect(a) => match store.find::<IntegrationConnectionRow>(a.connection.as_str())? {
+            Some(connection) => {
+                git_forge_of(&connection.integration_id).is_some()
+                    || store.all::<IntegrationProfileRow>()?.iter().any(|row| row.integration_id == connection.integration_id && of_a_forge(row))
             }
             None => false,
         },
+        // It takes the profile made for it, whose machine is never asked to
+        // forget its token, or takes its own address back from one there
+        // was already, which is then at the forge's own.
+        Command::GitAccountRemove(a) => {
+            store.all::<IntegrationProfileRow>()?.iter().any(|row| row.git_config.as_ref().and_then(|git| git.legacy_git_account.as_ref()) == Some(&a.git_account))
+        }
         Command::SandboxProviderAdd(a) => some(&a.credential),
         Command::SandboxProviderUpdate(a) => some(&a.credential),
         Command::ConnectionMake(a) => some(&a.credential),
@@ -265,6 +299,15 @@ fn uses_a_kept_secret(store: &SqliteStore, command: &Command) -> Result<bool, St
         },
         _ => false,
     })
+}
+
+/// Whether any of the addresses given for a forge is not that forge's own
+/// (`github.com`, `https://gitlab.com/`): a forge with none of its own is
+/// always elsewhere. One written another way (a port, `http://`) is too.
+fn elsewhere<'a>(forge: Forge, given: impl IntoIterator<Item = Option<&'a str>>) -> bool {
+    let own = forge_default_host(forge);
+    let is_own = |at: &str| own.is_some_and(|own| at.strip_prefix("https://").unwrap_or(at).trim_end_matches('/').eq_ignore_ascii_case(own));
+    given.into_iter().flatten().map(str::trim).any(|at| !at.is_empty() && !is_own(at))
 }
 
 /// Whether a routine's watcher, script or gate is given a kept secret.
@@ -335,8 +378,11 @@ pub(crate) const WEIGHED: &[&str] = &[
     "channel.check",
     "dictation.set_transcription",
     "git_account.add",
+    "git_account.remove",
     "git_account.update",
+    "integration.disconnect",
     "integration.profile_add",
+    "integration.profile_remove",
     "integration.profile_secret_set",
     "integration.profile_update",
     "job.start",
@@ -1026,14 +1072,15 @@ impl Socket {
                 if !matches!(actor, Actor::Member { .. }) {
                     return no("the names of the secrets are a member's to read");
                 }
-                // A sign-in under way and pill-router's key are the hub's
-                // own, never a member's secret to name: left out, as the
-                // registry's read leaves them out.
+                // The hub's own, never a member's secret to name: left out,
+                // as the registry's read leaves them out. So is a profile's
+                // secret staged for an ask, which that read marks as the
+                // hub's (`hub_owned`) and this has no way to.
                 let names: Vec<Value> = self
                     .keys
                     .secret_names()
                     .into_iter()
-                    .filter(|(name, _)| !crate::oauth::reserved(name) && !crate::way_in::pill_router_reserved(name) && !crate::sandbox_links::reserved_secret(name) && !crate::remote_mcp::reserved(name))
+                    .filter(|(name, _)| !crate::way_in::never_listed(name) && !crate::way_in::staged_setup_secret(name))
                     // Locked by the Vault password, its name is told only
                     // where Settings is unlocked.
                     .filter(|(name, _)| !self.keys.vault_sealed(name))
@@ -1705,6 +1752,20 @@ mod tests {
     const ASK: &str = "ask_01M9A5T4XQ0S44Q5BAK8ENDVZC";
     const THREAD: &str = "thr_01M9A5T4XQ0S44Q5BAK8ENDVZC";
     const RULE: &str = "rul_01M9A5T4XQ0S44Q5BAK8ENDVZC";
+
+    /// A forge's own address, however it is plainly written, is not
+    /// elsewhere; any other is, one that only looks like it too.
+    #[test]
+    fn a_forge_elsewhere_is_any_but_its_own_address() {
+        for own in ["", " ", "github.com", " GitHub.com ", "https://github.com", "https://github.com/"] {
+            assert!(!elsewhere(Forge::Github, [Some(own), None]), "{own:?}");
+        }
+        for other in ["git.example.com", "http://github.com", "github.com:8443", "https://github.com@example.com", "https://example.com/github.com", "github.com.example.com", "gitlab.com"] {
+            assert!(elsewhere(Forge::Github, [None, Some(other)]), "{other:?}");
+        }
+        assert!(!elsewhere(Forge::Forgejo, [Some("codeberg.org")]) && elsewhere(Forge::Other, [Some("github.com")]));
+        assert!(!elsewhere(Forge::Other, [None]));
+    }
 
     #[test]
     fn what_lets_its_sender_in_asks_for_a_device_and_what_closes_a_way_in_does_not() {

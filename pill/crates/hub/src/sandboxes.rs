@@ -1370,7 +1370,7 @@ impl Sandboxes {
     fn kept(&self, credential: Option<&str>) -> Result<(), String> {
         if let Some(name) = credential.map(str::trim).filter(|c| !c.is_empty()) {
             if self.keys.secret(name).is_none() {
-                return Err(format!("no secret is kept under `{name}`: keep it with `pill-hub secret {name}`"));
+                return Err(format!("no secret is kept under `{name}`: keep it in Settings → Vault"));
             }
         }
         Ok(())

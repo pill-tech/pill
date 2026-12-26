@@ -10594,6 +10594,19 @@ fn staged_setup_reserved(name: &str) -> bool {
 /// Why an account's credential that begins `integration-setup:` is refused.
 const STAGED_SETUP_RESERVED: &str = "names that begin `integration-setup:` are staged by the hub for an owner's setup ask: name the account's credential otherwise";
 
+/// Whether a kept secret's name is one the hub keeps for itself and lists to
+/// nobody, the member included: a sign-in under way, pill-router's key, a
+/// sandbox link's, a hosted MCP server's, a provider key held for an ask, a
+/// password manager source's own key.
+pub(crate) fn never_listed(name: &str) -> bool {
+    crate::oauth::reserved(name)
+        || pill_router_reserved(name)
+        || crate::sandbox_links::reserved_secret(name)
+        || crate::remote_mcp::reserved(name)
+        || key_staging_reserved(name)
+        || pill_proto::vault::source_secret_reserved(name)
+}
+
 /// Whether a secret's name is one a profile's secret is staged under for a
 /// thread's `integration.profile_secret_set` ask
 /// ([`pill_proto::INTEGRATION_SETUP_SECRET_PREFIX`]): the hub's own, taken

@@ -1300,7 +1300,19 @@ async fn once_a_device_is_paired_the_vault_is_no_local_keys() {
     // that is no member's anyway refused for the key.
     assert_eq!(output(client.done("vault.lock_status", json!({})))["enabled"], false);
     client.done("vault.settings_lock", json!({}));
-    assert!(client.get("secrets", json!({})).to_string().contains("DEPLOY_KEY"));
+    let names = client.get("secrets", json!({})).to_string();
+    assert!(names.contains("DEPLOY_KEY"));
+    // Nor are those the hub keeps for itself told: the source's own key is
+    // one, kept above, and a paste held for an ask.
+    let own = [pill_proto::vault::VAULT_SOURCE_SECRET_PREFIX, pill_proto::api::KEY_STAGING_PREFIX, pill_proto::INTEGRATION_SETUP_SECRET_PREFIX];
+    for prefix in &own[1..] {
+        hub.keys.put_secret(&format!("{prefix}held"), "synthetic-held-0123", now_ms()).unwrap();
+    }
+    let (names, kept) = (client.get("secrets", json!({})).to_string(), hub.keys.secret_names());
+    for prefix in own {
+        assert!(kept.iter().any(|(name, _)| name.starts_with(prefix)), "none is kept under `{prefix}`");
+        assert!(!names.contains(prefix), "{names}");
+    }
     for (name, args) in [("secrets.list", json!({})), ("secret.history", json!({ "name": "agents-key" }))] {
         read_as(&mut client, name, args).await.unwrap_or_else(|why| panic!("`{name}`: {why}"));
     }
@@ -1345,6 +1357,16 @@ async fn once_a_device_is_paired_the_vault_is_no_local_keys() {
     ]);
     refused_the_local_key(&hub, &mut client, &locked);
     assert_eq!(output(client.done("vault.lock_status", json!({})))["enabled"], true);
+    // Names are told, locked, to whoever picks one as he answers an ask: a
+    // paired device, and no longer the local key, which answers none.
+    let part = json!({ "id": "c", "kind": "secret", "name": "NEW_CARD", "what": "The card bookings are paid with", "secret_kind": "card" });
+    let ask = output(agent.done("ask.raise", json!({ "title": "A card", "context": "The booking needs a card to pay with.", "parts": [part] })))["ask"]["id"].as_str().expect("the ask").to_owned();
+    let pick = json!({ "ask": ask, "part": "c" });
+    let told = read_as(&mut client, "secrets.list", pick.clone()).await.unwrap();
+    assert_eq!((&told["vault_locked"], &told["secrets"], &told["total"]), (&json!(true), &json!([]), &json!(0)), "{told}");
+    assert!(!told.to_string().contains("TRAVEL_CARD"), "{told}");
+    let told = phone.read("secrets.list", pick).await.unwrap();
+    assert!(told.to_string().contains("TRAVEL_CARD"), "{told}");
     for (name, args) in &locked[20..] {
         phone.done(name, args.clone()).await;
     }
@@ -1590,4 +1612,93 @@ async fn once_a_device_is_paired_the_local_key_hands_on_no_kept_secret() {
     }
     let account = client.get("row", json!({ "kind": "account", "id": "Team" }));
     assert_eq!(account["row"]["address"], there.as_str(), "moved from a paired device");
+}
+
+/// A forge profile's token may be kept on its machine, under the profile's
+/// slug, and is sent to the profile's own forge. Once a device is paired the
+/// local key moves none to another address, frees no slug one is kept under,
+/// and adds no profile elsewhere that could be given one left there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn once_a_device_is_paired_the_local_key_sends_no_forge_elsewhere() {
+    let scratch = Scratch::new("local-key-forges");
+    let (hub, mut client, studio) = a_vault(&scratch.dir.join("hub")).await;
+    for id in ["github", "gitlab", "forgejo", "vercel"] {
+        client.done("integration.connect", json!({ "integration_id": id, "default_node": studio }));
+    }
+    let elsewhere = "git.example.com";
+    let there = format!("https://{elsewhere}");
+    let cli = json!({ "kind": "cli", "node": studio });
+
+    // None paired: a forge of one's own is added, and moved.
+    let work = client.created("integration.profile_add", json!({ "integration_id": "github", "name": "Work" }));
+    let lab = client.created("integration.profile_add", json!({ "integration_id": "gitlab", "name": "Lab", "provider": "token", "fields": { "host": "git.example.org" } }));
+    client.done("integration.profile_update", json!({ "profile": lab, "fields": { "host": "gitlab.com" } }));
+    let other = client.created("integration.profile_add", json!({ "integration_id": "vercel", "name": "Site" }));
+    // Its profile is made for it, at an address of one's own.
+    let account = client.created("git_account.add", json!({ "forge": "forgejo", "host": "git.example.org", "login": "old", "sign_in": cli }));
+    let connected = |client: &mut Client, id: &str| {
+        let rows = client.get("rows", json!({ "kind": "integration_connection" }));
+        rows.as_array().unwrap().iter().find(|row| row["row"]["integration_id"] == id).map(|row| row["row"]["id"].clone())
+    };
+    let (labs, vercel) = (connected(&mut client, "gitlab").expect("connected"), connected(&mut client, "vercel").expect("connected"));
+
+    let token = "a-token-of-his-phone";
+    client.done("device.pair", a_device(token));
+    let mut phone = Screen::signed_in(&mut client, token).await;
+
+    let held = [
+        ("integration.profile_update", json!({ "profile": work, "clear": ["git"] })),
+        ("integration.profile_update", json!({ "profile": work, "clear": ["node", "host"] })),
+        ("integration.profile_update", json!({ "profile": work, "host": elsewhere })),
+        ("integration.profile_update", json!({ "profile": work, "name": "Mine", "host": elsewhere })),
+        ("integration.profile_update", json!({ "profile": work, "git": { "forge": "github", "base_url": there } })),
+        ("integration.profile_update", json!({ "profile": lab, "fields": { "host": elsewhere } })),
+        ("integration.profile_update", json!({ "profile": lab, "clear": ["fields"] })),
+        // Left behind under its old slug, its token would be the next one's.
+        ("integration.profile_update", json!({ "profile": work, "slug": "was-work" })),
+        ("integration.profile_add", json!({ "integration_id": "github", "name": "By host", "host": elsewhere })),
+        ("integration.profile_add", json!({ "integration_id": "GitHub", "name": "By host again", "host": format!("{elsewhere}:8443") })),
+        ("integration.profile_add", json!({ "integration_id": "github", "name": "By Git", "git": { "forge": "github", "base_url": there } })),
+        ("integration.profile_add", json!({ "integration_id": "gitlab", "name": "By field", "provider": "token", "fields": { "host": elsewhere } })),
+        ("integration.profile_add", json!({ "integration_id": "forgejo", "name": "By server", "fields": { "server": there } })),
+        ("git_account.add", json!({ "forge": "github", "host": elsewhere, "login": "me", "sign_in": cli })),
+        ("git_account.add", json!({ "forge": "gitlab", "base_url": there, "login": "me", "sign_in": { "kind": "app" }, "token": PLANTED })),
+        // Removed, each frees a slug its machine may still keep a token under.
+        ("integration.profile_remove", json!({ "profile": lab })),
+        ("integration.disconnect", json!({ "connection": labs })),
+        ("git_account.remove", json!({ "git_account": account })),
+    ];
+    let now = |client: &mut Client| ["integration_profile", "integration_connection", "git_account"].map(|kind| client.get("rows", json!({ "kind": kind })));
+    let (was, kept) = (now(&mut client), hub.keys.secret_names());
+    for (name, args) in &held {
+        let refused = client.cmd(name, args.clone()).expect_err(&format!("`{name}` {args} by the local key"));
+        assert!(refused["error"].as_str().unwrap_or_default().contains(PAIRED), "`{name}` {args}: {refused}");
+    }
+    assert_eq!((now(&mut client), hub.keys.secret_names()), (was, kept), "nothing of it was done");
+
+    // What sends a token nowhere new goes on.
+    client.done("integration.profile_update", json!({ "profile": work, "name": "The work one", "account_label": "me" }));
+    client.done("integration.profile_update", json!({ "profile": work, "node": studio }));
+    client.done("integration.profile_update", json!({ "profile": work, "clear": ["node"] }));
+    client.done("integration.profile_update", json!({ "profile": other, "slug": "the-site" }));
+    client.done("integration.profile_remove", json!({ "profile": other }));
+    client.done("integration.disconnect", json!({ "connection": vercel }));
+    assert!(connected(&mut client, "vercel").is_none(), "one that is no forge is the local key's to end");
+    client.created("integration.profile_add", json!({ "integration_id": "github", "name": "Bare" }));
+    client.created("integration.profile_add", json!({ "integration_id": "github", "name": "Its own", "host": "GitHub.com", "git": { "forge": "github", "base_url": "https://github.com/" } }));
+    client.created("integration.profile_add", json!({ "integration_id": "gitlab", "name": "Its own", "provider": "token", "fields": { "host": "gitlab.com" } }));
+    client.created("integration.profile_add", json!({ "integration_id": "forgejo", "name": "Its own", "fields": { "server": "https://codeberg.org" } }));
+    client.created("git_account.add", json!({ "forge": "github", "login": "somebody", "sign_in": cli }));
+
+    // A paired device is held from none of it.
+    for (name, args) in &held {
+        if let Err(why) = phone.cmd(name, args.clone()).await {
+            assert!(!why.contains(PAIRED), "`{name}` {args} from a paired device: {why}");
+        }
+    }
+    let row = client.get("row", json!({ "kind": "integration_profile", "id": work }));
+    assert_eq!((&row["row"]["slug"], &row["row"]["host"]), (&json!("was-work"), &json!(elsewhere)), "moved from a paired device");
+    assert!(connected(&mut client, "gitlab").is_none(), "disconnected from a paired device");
+    let accounts = client.get("rows", json!({ "kind": "git_account" }));
+    assert!(!accounts.to_string().contains(&account), "removed from a paired device: {accounts}");
 }

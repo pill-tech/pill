@@ -18,7 +18,9 @@
 //!                                         devices, clients, reads
 //! pill-hub follow [<rev>]                 the change feed, a line at a time
 //! pill-hub secret <name> [--drop]         keeps what is read from standard input
-//!                                         under a name; the value is never shown
+//!                                         under a name; the value is never shown.
+//!                                         Only before the first device is paired:
+//!                                         after, in Settings → Vault
 //! pill-hub usage [--range 30d] [--tz <IANA>] [--group-by model] [--json]
 //!                                         usage at API list prices
 //! pill-hub usage rebuild                  builds the usage rollups again

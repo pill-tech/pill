@@ -18,8 +18,11 @@
 //! does what that thread may. `SECURITY.md` says which of the open ones
 //! still reach another machine, or what the owner keeps.
 
-use pill_proto::{reads, Caller};
+use std::collections::{BTreeMap, BTreeSet};
+
+use pill_proto::{reads, Caller, NewPart, RoutineWhen, SidebarPageAction};
 use pill_record::{LocalKeyHold, LOCAL_KEY_HOLDS};
+use serde_json::{json, Value};
 use LocalKeyHold::{DeviceOnly, HubsMachineOnly};
 
 /// Commands held beside those of [`LOCAL_KEY_HOLDS`]: by the socket (those
@@ -40,13 +43,16 @@ const COMMANDS_HELD: &[(&str, LocalKeyHold)] = &[
     ("device.revoke", DeviceOnly),
     ("dictation.set_transcription", DeviceOnly),
     ("git_account.add", DeviceOnly),
+    ("git_account.remove", DeviceOnly),
     ("git_account.update", DeviceOnly),
+    ("integration.disconnect", DeviceOnly),
     ("integration.local_signin_detect", DeviceOnly),
     ("integration.plugin_approve", DeviceOnly),
     ("integration.pr_action", DeviceOnly),
     ("integration.profile_add", DeviceOnly),
     ("integration.profile_local_signin_adopt", DeviceOnly),
     ("integration.profile_local_signin_cancel", DeviceOnly),
+    ("integration.profile_remove", DeviceOnly),
     ("integration.profile_secret_set", DeviceOnly),
     ("integration.profile_update", DeviceOnly),
     ("integration.secret_lease_unlock", DeviceOnly),
@@ -137,10 +143,9 @@ const COMMANDS_OPEN: &[&str] = &[
     "dictation.local_model_download", "dictation.local_model_remove", "dictation.set_cleanup", "dictation.vocab_add", "dictation.vocab_import_csv", "dictation.vocab_remove",
     "discussion.create",
     "fleet.update_cancel", "fleet.update_pause", "fleet.update_resume", "fleet.update_start",
-    "git_account.remove",
     "harness.remove", "harness.set_auth", "harness.set_icon", "harness.set_model", "harness.set_models", "harness.set_sources", "harness.sign_in", "harness.update",
     "hold.release", "hold.set",
-    "integration.connect", "integration.disconnect", "integration.install", "integration.plugin_add", "integration.plugin_remove", "integration.profile_remove", "integration.profile_secret_clear", "integration.revoke_once", "integration.session_stop", "integration.set_access", "integration.update",
+    "integration.connect", "integration.install", "integration.plugin_add", "integration.plugin_remove", "integration.profile_secret_clear", "integration.revoke_once", "integration.session_stop", "integration.set_access", "integration.update",
     "item.batch", "item.claim", "item.close", "item.decide_overlap", "item.drop", "item.file", "item.hold", "item.move", "item.park", "item.rank", "item.release", "item.renew", "item.reopen", "item.resume", "item.set_scope", "item.stuck", "item.wait",
     "job.stop",
     "mcp_server.remove",
@@ -300,6 +305,98 @@ const VERBS: &[(&str, Verb)] = &[
     ("usage", Verb::Open),
 ];
 
+/// The fields by which a command or a read names a secret the hub keeps, or
+/// gives one to a program, wherever in its arguments they are. (A View's
+/// `secret_refs` names a machine's own, and its `auth_refs` a member's
+/// sign-ins: each is one too.)
+const SECRET_FIELDS: &[&str] = &["auth_refs", "credential", "credentials", "env_keys", "env_secrets", "key_ref", "secret_ref", "secret_refs", "secrets"];
+
+/// What the local key may do with a command or a read that has any of
+/// [`SECRET_FIELDS`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Named {
+    /// Held where it names one: by the socket, or by the record whatever it
+    /// says.
+    Held,
+    /// Open, for the reason given.
+    Open(&'static str),
+}
+
+/// Every command and read with any of [`SECRET_FIELDS`], and which: one
+/// added, or given another of them, fails until what the local key may do
+/// with it is weighed and said here.
+#[rustfmt::skip]
+const NAMES_A_SECRET: &[(&str, &[&str], Named)] = &[
+    ("account.add", &["credential"], Named::Held),
+    ("account.update", &["credential"], Named::Held),
+    ("api_provider.add", &["credential", "secret_ref"], Named::Held),
+    ("api_provider.update", &["credential", "secret_ref"], Named::Held),
+    ("ask.raise", &["env_keys", "env_secrets"], Named::Open("a routine or a setting in one is refused: each has a proposal of its own")),
+    ("ask.update", &["env_keys", "env_secrets"], Named::Open("it writes no change into an ask")),
+    ("assistant.routine.upsert", &["env_keys", "env_secrets"], Named::Open("a routine that watches is refused, and no other of these runs a program")),
+    ("channel.add", &["secret_ref", "secrets"], Named::Held),
+    ("channel.check", &["secret_ref", "secrets"], Named::Held),
+    ("channel.update", &["secret_ref", "secrets"], Named::Held),
+    ("connection.make", &["credential"], Named::Held),
+    ("dictation.set_transcription", &["key_ref"], Named::Held),
+    ("git.verify", &["secret_ref"], Named::Held),
+    ("git_account.add", &["secret_ref"], Named::Held),
+    ("git_account.update", &["secret_ref"], Named::Held),
+    ("integration.profile_add", &["secret_ref"], Named::Held),
+    ("integration.profile_secret_set", &["secret_ref"], Named::Held),
+    ("integration.profile_update", &["secret_ref"], Named::Held),
+    ("job.start", &["secrets"], Named::Held),
+    ("mcp_server.add", &["secret_ref", "secrets"], Named::Held),
+    ("mcp_server.update", &["secret_ref", "secrets"], Named::Held),
+    ("pill_router.connect", &["secret_ref"], Named::Held),
+    ("pill_router.update", &["secret_ref"], Named::Held),
+    ("plugin.attach", &["credential"], Named::Held),
+    ("plugin.validate", &["credential"], Named::Held),
+    ("project.set_sent", &["credentials"], Named::Held),
+    ("provider.add", &["key_ref"], Named::Held),
+    ("routine.create", &["env_keys", "env_secrets"], Named::Held),
+    ("routine.propose", &["env_keys", "env_secrets"], Named::Open("a thread's alone, and a yes to it is a device's")),
+    ("routine.update", &["env_keys", "env_secrets"], Named::Held),
+    ("sandbox_provider.add", &["credential"], Named::Held),
+    ("sandbox_provider.update", &["credential"], Named::Held),
+    ("settings.propose", &["credentials", "env_keys", "env_secrets"], Named::Open("a thread's alone, and a yes to it is a device's")),
+    ("sidebar_page.upsert", &["auth_refs", "secret_refs"], Named::Held),
+];
+
+/// What gives a type's whole schema.
+type WholeSchema = fn() -> Value;
+
+/// Commands whose own schema says less than they take, to keep their tools
+/// small (`schemars(with)`, `schemars(schema_with)`), and the whole schema of
+/// what it leaves out. A schema shortened later over a type that has any of
+/// [`SECRET_FIELDS`] is to be said here: the walk cannot tell it was.
+const SHORTENED: &[(&str, WholeSchema)] = &[
+    ("ask.raise", reads::schema_of::<NewPart>),
+    ("ask.update", reads::schema_of::<NewPart>),
+    ("assistant.routine.upsert", reads::schema_of::<RoutineWhen>),
+    ("sidebar_page.upsert", reads::schema_of::<SidebarPageAction>),
+];
+
+/// Those whose arguments have no schema to walk: none takes a kept secret's
+/// name, by a reading of what each takes. Two take a value under a word of
+/// [`SECRET_FIELDS`], as its sender typed it: a vault's password
+/// (`integration.secret_lease_unlock`'s `credential`, held by its name) and
+/// an OAuth client's secret (`integration.remote_mcp_oauth_start`'s
+/// `secrets`; left empty, the one that very sign-in kept is used again, for
+/// the same client at the same server alone). One added here is read so too.
+#[rustfmt::skip]
+const NO_SCHEMA: &[&str] = &[
+    "cards.action", "cards.approval", "cards.approve", "cards.get", "cards.list", "cards.revoke", "cards.share",
+    "deliverables.provider_link", "deliverables.provider_purge", "deliverables.provider_status", "deliverables.provider_sync", "deliverables.signature_status",
+    "files.stream_ticket", "files.upload_ticket",
+    "integration.local_signin_detect", "integration.open_privacy_pane", "integration.pr_action", "integration.profile_local_signin_adopt", "integration.profile_local_signin_cancel", "integration.profile_secret_import", "integration.remote_mcp_oauth_cancel", "integration.remote_mcp_oauth_finish", "integration.remote_mcp_oauth_poll", "integration.remote_mcp_oauth_start", "integration.secret_lease_lock", "integration.secret_lease_revoke", "integration.secret_lease_unlock", "integration.spend_check", "integration.wallet_update", "integration.web_deploy_promote_ask", "integration.web_deploy_rollback",
+    "media_render.approve", "media_render.upsert",
+    "media_renders.get", "media_renders.list",
+    "secret.history",
+    "view_contract.bind", "view_contract.bindings_list", "view_contract.close", "view_contract.commit", "view_contract.open", "view_contract.prepare", "view_contract.read", "view_contract.unbind", "view_contract.write",
+    "view_offer.current", "view_offer.evaluate", "view_offer.preview_bundle", "view_offer.respond", "view_offer.update", "view_offer.updates",
+];
+
 /// Every command but those the hub alone sends: the record's, and the hub's
 /// own beside them.
 fn commands() -> Vec<&'static str> {
@@ -419,6 +516,85 @@ fn whatever_of_the_vaults_is_held_is_held_by_name() {
     for name in vaults {
         assert!(crate::socket::HELD_BY_NAME.contains(&name), "`{name}` is the Vault's and said to be held: add it to the socket's `HELD_BY_NAME`");
     }
+}
+
+/// Which of [`SECRET_FIELDS`] are properties anywhere in a schema, those of
+/// the types it names (`$defs`) among them.
+fn secret_fields(schema: &Value, found: &mut BTreeSet<&'static str>) {
+    match schema {
+        Value::Object(of) => {
+            if let Some(Value::Object(properties)) = of.get("properties") {
+                found.extend(SECRET_FIELDS.iter().filter(|field| properties.contains_key(**field)));
+            }
+            of.values().for_each(|inner| secret_fields(inner, found));
+        }
+        Value::Array(of) => of.iter().for_each(|inner| secret_fields(inner, found)),
+        _ => {}
+    }
+}
+
+/// The arguments' schema of each command and read that has one: the record's
+/// and the reads' own, and for the hub's own commands their tool's.
+fn schemas() -> BTreeMap<&'static str, Value> {
+    let mut schemas: BTreeMap<&str, Value> = pill_proto::registry().into_iter().filter(|spec| spec.caller != Caller::Hub).map(|spec| (spec.name, spec.args)).collect();
+    schemas.extend(reads::reads().into_iter().map(|spec| (spec.name, spec.args)));
+    let tools = crate::integrations::specs();
+    for name in crate::integrations::UNRECORDED_COMMANDS {
+        if let Some(tool) = tools.iter().find(|tool| tool.name == name.replace('.', "_")) {
+            schemas.insert(name, tool.input.clone());
+        }
+    }
+    schemas
+}
+
+/// A command or a read that comes to name a kept secret is weighed for the
+/// local key before it is built: its value would go wherever its sender
+/// says.
+#[test]
+fn whatever_names_a_kept_secret_is_weighed_for_the_local_key() {
+    let schemas = schemas();
+    let mut names = [commands(), every_read()].concat();
+    names.sort_unstable();
+    names.dedup();
+    let unwalked: Vec<&str> = names.iter().copied().filter(|name| !schemas.contains_key(name)).collect();
+    assert_eq!(unwalked, NO_SCHEMA, "these have no schema to walk: say by hand whether each names a kept secret (NO_SCHEMA)");
+    let found: Vec<(&str, Vec<&str>)> = names
+        .iter()
+        .filter_map(|name| {
+            let mut fields = BTreeSet::new();
+            secret_fields(schemas.get(name)?, &mut fields);
+            SHORTENED.iter().filter(|(short, _)| short == name).for_each(|(_, whole)| secret_fields(&whole(), &mut fields));
+            (!fields.is_empty()).then(|| (*name, fields.into_iter().collect()))
+        })
+        .collect();
+    let said: Vec<(&str, Vec<&str>)> = NAMES_A_SECRET.iter().map(|(name, fields, _)| (*name, fields.to_vec())).collect();
+    assert_eq!(found, said, "say what the local key may do with a secret each of these names (NAMES_A_SECRET), and hold it in `socket::uses_a_kept_secret` where it hands one on");
+    // What is said to be held is: by its name, by a look at what it names,
+    // or whole, by the record. That the socket weighs it is no proof that it
+    // looks at the field (`socket::uses_a_kept_secret`): the tests that send it
+    // are (`tests/walls/local_key_gate.rs`).
+    for (name, _, what) in NAMES_A_SECRET {
+        let whole = LOCAL_KEY_HOLDS.contains(&(*name, DeviceOnly));
+        let held = whole || crate::socket::WEIGHED.contains(name) || crate::socket::HELD_BY_NAME.contains(name) || READS_HELD.iter().any(|(read, _)| read == name);
+        match what {
+            Named::Held => assert!(held, "`{name}` is said to be held where it names a secret, and nothing holds it"),
+            Named::Open(why) => assert!(!why.is_empty() && !whole, "`{name}` is said to be open, and is held whatever it says"),
+        }
+    }
+}
+
+/// The walk finds a field however deep it is, and no word that is only a
+/// value or a description.
+#[test]
+fn a_secrets_field_is_found_wherever_a_schema_has_it() {
+    let found = |schema: Value| {
+        let mut fields = BTreeSet::new();
+        secret_fields(&schema, &mut fields);
+        fields.into_iter().collect::<Vec<_>>()
+    };
+    let deep = json!({ "properties": { "to": { "anyOf": [{ "$ref": "#/$defs/To" }, { "type": "null" }] } }, "$defs": { "To": { "oneOf": [{ "properties": { "secret_ref": {} } }, { "items": { "properties": { "env_keys": {} } } }] } } });
+    assert_eq!(found(deep), ["env_keys", "secret_ref"]);
+    assert!(found(json!({ "properties": { "kind": { "enum": ["credential"], "description": "secrets" } }, "required": ["secrets"] })).is_empty());
 }
 
 /// `SECURITY.md` names every command, read and verb that is held, and each of

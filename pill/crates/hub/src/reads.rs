@@ -1561,12 +1561,14 @@ async fn answer_secrets_list(record: &Record, with: &ReadWith<'_>, sight: Box<Si
     // screen unlocked it (VP-1). A thread is told what each item is
     // (never its value) and that it is locked, so it can ask for
     // the one it needs; a member picking one for an ask, their
-    // names, as he answers it.
+    // names, as he answers it. The hub's local key alone answers no ask
+    // once a device is paired, so it is told none of them for one either.
     let vault_locked = way.keys.vault_lock_on();
     if sight.thread.is_some() && asked.settings_token.is_some() {
         return Err("`settings_token` is the owner's own screen's".into());
     }
-    if vault_locked && sight.thread.is_none() && asked.ask.is_none() && asked.part.is_none() && way.vault_settings_needed(actor, asked.settings_token.as_ref()).is_err() {
+    let shut = vault_locked && sight.thread.is_none() && way.vault_settings_needed(actor, asked.settings_token.as_ref()).is_err();
+    if shut && ((asked.ask.is_none() && asked.part.is_none()) || with.machines(record, actor).await? != crate::registry::Machines::Any) {
         return Ok(json!({ "vault_locked": true, "secrets": [], "items": [], "total": 0, "values": "never given: a secret's value is the member's to give, through his own form" }));
     }
     // An ask's `secret` part named: what each may be picked for it,
@@ -1597,7 +1599,7 @@ async fn answer_secrets_list(record: &Record, with: &ReadWith<'_>, sight: Box<Si
     // Picked from by a member whose screen is not unlocked: each is
     // told by its name and kind alone (no last four, username,
     // source or policy), as much as an answer needs.
-    let names_alone = vault_locked && at.is_some() && way.vault_settings_needed(actor, asked.settings_token.as_ref()).is_err();
+    let names_alone = shut && at.is_some();
     let reachable = |name: &str, hub_owned: bool| match &reach {
         Some((reach, side_uses)) => reach.may_pick_kept(hub_owned, owners.get(name), side_uses, name),
         None => false,
@@ -1652,9 +1654,7 @@ async fn answer_secrets_list(record: &Record, with: &ReadWith<'_>, sight: Box<Si
     // compartment, of one no row with a reach names.
     let names: Vec<Value> = kept
         .iter()
-        .filter(|(name, _)| !crate::oauth::reserved(name) && !crate::way_in::pill_router_reserved(name) && !crate::sandbox_links::reserved_secret(name) && !crate::remote_mcp::reserved(name) && !crate::way_in::key_staging_reserved(name))
-        // A password manager source's own key (VS-1): never told.
-        .filter(|(name, _)| !pill_proto::vault::source_secret_reserved(name))
+        .filter(|(name, _)| !crate::way_in::never_listed(name))
         // An item gone upstream is told to the member alone (fail
         // closed for every thread at once).
         .filter(|(name, _)| sight.thread.is_none() || !provenances.get(name.as_str()).is_some_and(|prov| prov.tombstoned()))

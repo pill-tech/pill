@@ -1085,8 +1085,13 @@ these from a caller that shows the local key alone, and takes them only from a s
     for a key already kept is held too;
   - a channel's check (`channel.check`), for a kept secret or a channel that has its own;
   - a Git account or a forge profile: `git_account.add`, `git_account.update`, `integration.profile_add`,
-    `integration.profile_update` (another host for a profile that signs in with a token kept on the hub, too),
-    and checking a kept token with `git.verify`;
+    `integration.profile_update`, and checking a kept token with `git.verify`. Wherever a forge profile's token is
+    kept, on the hub or on its machine, changing or clearing where the profile's forge is (its host, its fields or
+    its Git settings) is held. So is adding a profile or a Git account whose forge is not at that forge's own
+    address, such as `github.com`. A machine keeps the token under the profile's slug, so whatever frees the slug
+    is held as well: changing it, removing the profile (`integration.profile_remove`), disconnecting its forge
+    (`integration.disconnect`), and removing the Git account a profile came from (`git_account.remove`). Its name,
+    its machine and its way in are not, nor is removing or disconnecting an integration that is no forge;
   - an integration profile's secret (`integration.profile_secret_set` with a `secret_ref`);
   - a cloud sandbox provider (`sandbox_provider.add`, `sandbox_provider.update`);
   - a connection with a credential: making one, or changing what it runs or where (`connection.make`,
@@ -1101,7 +1106,8 @@ Those kept to the hub's own machine are refused altogether when the hub runs no 
 
 This list is kept whole by a test: every command and read of Pill, and everything else the socket answers, is
 either on it or written down as open (`pill/crates/hub/src/local_key.rs`), and a new one fails the build until
-it is one or the other.
+it is one or the other. So does one that comes to take the name of a kept secret, until what the local key may do
+with it is written down too.
 
 **What is still open to the local key.** Open does not mean harmless. With a device paired, a program that has
 the local key can still do these, some of which reach another machine or something you keep:
@@ -1110,8 +1116,9 @@ the local key can still do these, some of which reach another machine or somethi
   reads files as any of your threads does. What that message may not do as you is below;
 - set up integrations, which runs an integration's CLI on the machine it is set up on:
   - connect one, change it, and choose who gets it (`integration.connect`, `integration.set_access` and the
-    others that change a connection or a profile, including changing the host of a forge profile whose token
-    is kept on its machine rather than on the hub);
+    others that change a connection or a profile). For a profile that is not a forge's, that includes the
+    address of its server. A sign-in kept on its machine is then sent there, and so is what you next type to
+    unlock it: OpenBao's `address` and Bitwarden's `server` are two such. Check the address before you unlock one;
   - install it, sign it in and check it (`integration.install`, `integration.profile_test`,
     `integration.owner_step`, `integration.owner_step_start`, `integration.owner_step_poll`,
     `integration.owner_step_input`, `integration.owner_step_cancel`, `integration.remote_mcp_oauth_start`,
@@ -1127,8 +1134,10 @@ the local key can still do these, some of which reach another machine or somethi
   (`integration.web_deploy_promote_ask`), and end a vault's lease (`integration.secret_lease_lock`,
   `integration.secret_lease_revoke`);
 - see which secrets are kept, by name, kind and earlier version, never a value (`secrets.list`, `secret.history`,
-  and the socket's `secrets`), see whether a Vault password is on (`vault.lock_status`), and lock Settings' Vault
-  again (`vault.settings_lock`);
+  and the socket's `secrets`). While a Vault password is on, the two lists leave out whatever it locks, and
+  `secret.history` tells nothing until Settings' Vault is unlocked. The name of a locked item you set a policy for
+  can still be read: the workspace's row lists its policies, and each change of one is an event. It can also see
+  whether a password is on (`vault.lock_status`), and lock Settings' Vault again (`vault.settings_lock`);
 - start a harness's sign-in or update on a machine (`harness.sign_in`, `harness.update`), and roll out Pill's
   own updates (`fleet.update_start`);
 - choose the skills a machine has (`node.set_skills`), write skills agents follow (`skill.create`,
