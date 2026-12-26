@@ -1339,7 +1339,7 @@ chip:
 | `open_source_cli` | Nothing | **What runs**: the tool, who makes it and its license under **Source** |
 | `open_source_mcp` | Nothing | **What runs**: the tool, who makes it and its license under **Source** |
 | `official_remote_mcp` | Nothing | **What runs**: **Server** (the address its profiles reach, "2 servers" where they reach several, "Hosted" where a service has no one address, or "Your server"), **Sign-in kept on** once it has a profile, and **Source: Pill cannot inspect it**, never who runs it. The list of connected integrations says the same server under **Runs on** ("Hosted server" where there is no one address); the sign-in sheet says where the server runs and that Pill cannot inspect its code |
-| `custom` | A **Custom** chip, outlined, beside its name | Its page's **What it runs** (see [Adding your own](#adding-your-own)) |
+| `custom` | A **Custom** chip, outlined, beside its name | Its page's **Technical details** (see [Adding your own](#adding-your-own)) |
 
 Search still finds a hosted server by "Official Remote MCP". pill prefers
 an audited open-source CLI, then an audited open-source MCP server. A
@@ -3351,45 +3351,50 @@ custom plugin**: the full path of its `pill-plugin.json` (or one under
   `max_download_bytes` or `max_unpacked_bytes`, an id of your
   own (never `dev.pill.` or a built-in's). A machine whose pill.dev is from
   before plugins of your own is told to update first.
-- **Added as checked.** **Check file** answers what the plugin adds and
-  what it runs: its program and fixed arguments, the variables set on
+- **Added as checked.** **Check file** says what the plugin adds: its
+  name, kind and icon, the machine or hosted server it runs on (**Hosted
+  server** where a profile gives the server's host), and where it is
+  listed. Everything its manifest says it runs and reaches is under
+  **Technical details**, closed until it is opened. **What it runs**: its
+  program and fixed arguments, the variables set on
   every run, what installing it downloads or installs, each trigger's
-  arguments, its sign-in, check, sign-out, vault and extension steps
-  (which run for your setup outside the blocklists agents are held to),
-  the files and variables each profile adds (**More variables**:
+  arguments, the files and variables each profile adds (**More variables**:
   `profiles.config_dir_env`, `.extra_dir_envs`, `.file_envs`, each
   field's, and `profiles.profile_env_var` only under the
   `keychain_namespace` and `oauth_token_set` isolations, the only ones
   that set it), the variables its secrets reach it in (**Secret
   variables**: `auth.secrets[].env`, `auth.vault.session_env` and
   `auth.oauth.token_env`, by name alone; their values stay in the
-  keystore), what each browser sign-in sets (**Sign-in addresses**: the
+  keystore). **Sign-in**: its sign-in, check, sign-out, vault and
+  extension steps (which run for your setup outside the blocklists agents
+  are held to), and what each browser sign-in sets (**Addresses**: the
   page `auth.oauth` opens and where it gets tokens from, with what the
   manifest gives any setup field an address names, or for a device
   sign-in its machine runs where it gets a code and tokens from and where
-  it signs out; **Sign-in
-  parameters**: the `extra_params` of `auth.oauth` or
+  it signs out; **Parameters**: the `extra_params` of `auth.oauth` or
   `auth.remote_mcp_oauth`; its scopes at each level offered, or that none
   are specified there, so the server grants its default or, for a hosted
   server, Pill asks for what the server lists; its client's id; and for a
   hosted server how its client is got and proves itself, the redirect
   URI, what limits Read-only and whose tokens it accepts; never a client
   secret; and only of a sign-in Pill itself makes, never of an `oauth` a
-  program's own sign-in leaves unread), whether other machines may call
-  it through its own (**Other machines**), and the `manifest_sha256` of
-  the text checked. What such a call is allowed stands with **Other
-  machines**: **Helper programs**, what else it may start
+  program's own sign-in leaves unread). **Other machines**: whether they
+  may use it through its own (**Access**), and what such a call is
+  allowed: **Helper programs**, what else it may start
   (`runtime.exec_helpers`); **Network**, the hosts it may reach
   (`permissions.network`), plus the site or server a profile names, or
-  **None** where the manifest lists no host; and **Extra ports**, those
+  that alone where the manifest lists no host, or **None** on the
+  plugin's page for a program that reaches no network; and **Extra
+  ports**, those
   besides 443 (`runtime.egress_ports`), each with how it is held to TLS.
   A port a profile gives (`port_field`) is said by its field's name, with
   every port the manifest itself may fill it with (its default, a
   preset's and a choice's) that such a call may name, or **from setup**
-  where there is none. **Network** is left out where other machines may
-  not call it, except in test; the helper programs and extra ports are
-  shown either way. A hosted server has none of the three: the hub calls
-  it itself. Every C0 and C1 control, format character (bidi marks,
+  where there is none. All three are shown whether other machines may use
+  it or not; a hosted server has none of them: the hub calls
+  it itself. **Plugin file**: where it is, and the `manifest_sha256` of
+  the text checked. A hosted server's `remote_mcp_headers` are checked by
+  the hub and shown nowhere. Every C0 and C1 control, format character (bidi marks,
   zero-width characters), the line and paragraph separators `U+2028` and
   `U+2029`, and the fillers that draw as blank (Hangul's `U+115F`,
   `U+1160`, `U+3164` and `U+FFA0`, and Braille's blank `U+2800`) are
@@ -3406,14 +3411,14 @@ custom plugin**: the full path of its `pill-plugin.json` (or one under
 - **The hub keeps what passed.** The text checked when it was added is
   what every run is planned from: an edit to the file afterwards changes
   nothing. To use an edited file, remove the plugin and add it again.
-- **Approving it.** The plugin's page shows the same details in full,
-  read from the hub's kept copy; until it is approved, **Other machines**
-  says they cannot call it yet, unless it is a hosted server. **Approve**'s confirm sums up what
-  decides it: what it runs, what it installs, whether other machines may
-  call it, with the helper programs and extra ports such a call is
-  allowed, how many setup steps it has, the sign-in addresses and
-  parameters in full, how many scopes each level asks for, and the start
-  of its hash. If its connection cannot be made, it stays in
+- **Approving it.** The plugin's page has the same **Technical details**,
+  read from the hub's kept copy, and so has **Approve**'s confirm, under
+  what decides it in plain words: the plugin's kind, where it runs, the
+  most it can do, and whether other machines can use it once it is
+  approved. Where its machine cannot sandbox their calls, is offline, is
+  gone or has not said, both say so instead of that approving
+  lets them (**Approve** is not offered while the machine is offline or
+  gone). If its connection cannot be made, it stays in
   test.
 - **When it no longer passes.** A kept plugin whose text no longer reads,
   no longer matches its hash or no longer passes its checks is listed in

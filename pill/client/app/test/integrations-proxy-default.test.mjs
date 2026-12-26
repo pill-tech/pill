@@ -66,7 +66,7 @@ const detail = source("settings/integrations/Detail.tsx");
 const plugin = source("settings/integrations/PluginDetail.tsx");
 const studio = [{ id: "m", name: "Mac Studio", os: "macOS", connected: true, hub: false, sandboxes: true, screen: true }];
 const runs = (mode, o = {}) => ({ mode, command: "dia-mcp", args: [], env_overrides: {}, proxy_allowed: true, local_host_only: false, network_hosts: ["api.example.com"], triggers: [], setup: [], seed_files: [], extra_envs: [], secret_envs: [], ...o });
-const others = (facts) => facts.find((f) => f.k === "Other machines").v;
+const others = (r, at = "on") => W.detailGroups(r, { machine: "Mac mini", others: at }).find((g) => g.name === "Other machines").facts;
 
 // ------------------------------------------------------------------ default on, for each kind
 
@@ -148,24 +148,17 @@ test("m4: a plugin whose machine is gone is shut, whatever its mode; an MCP serv
 
 test("r1: a hosted plugin's Other machines fact is the hub's call for every machine, never 'through' a machine", () => {
   const hosted = runs("remote_mcp", { remote_mcp_url: "https://mcp.example.com", network_hosts: ["api.example.com"] });
-  for (const proxyAllowed of [true, false, undefined]) {
-    const facts = W.runsFacts(hosted, { machine: "Mac mini", proxyAllowed });
-    assert.equal(others(facts), W.HOSTED_EVERYWHERE);
-    assert.ok(!facts.some((f) => f.k === "Network"), "no hosts a call from another machine reaches");
-  }
+  for (const at of ["on", "off", "test"]) assert.deepEqual(others(hosted, at), [{ k: "Access", v: W.HOSTED_EVERYWHERE }], "no hosts a call from another machine reaches");
   assert.equal(W.HOSTED_EVERYWHERE, "Hosted server, all machines");
   assert.doesNotMatch(W.HOSTED_EVERYWHERE, /through|\u00b7/);
-  // The page tightens the fact: only while usable, on a machine of the owner's, the switch on and the gate open.
-  assert.ok(plugin.includes("proxyAllowed={usable() && pluginHosted(p()) && proxyOn() && gate().open}"));
 });
 
 test("m1: a plugin kept to its machine says so; a tool's and an MCP server's facts as the hub runs them", () => {
-  assert.equal(others(W.runsFacts(runs("stdio_mcp", { local_host_only: true }), { machine: "Mac mini" })), "Can call it through Mac mini, not sandboxed");
-  assert.equal(others(W.runsFacts(runs("cli", { local_host_only: true }), { machine: "Mac mini" })), "Can call it through Mac mini");
-  assert.equal(others(W.runsFacts(runs("stdio_mcp"), { machine: "Mac mini" })), "Can call it through Mac mini");
-  assert.equal(others(W.runsFacts(runs("stdio_mcp", { local_host_only: true }), { machine: "Mac mini", proxyAllowed: false })), "Cannot call it");
-  assert.equal(W.otherMachinesSays(true, "Mac mini"), "Can call it through Mac mini");
-  assert.equal(W.otherMachinesSays(false, "Mac mini"), "Cannot call it");
+  const access = (r, at) => others(r, at)[0].v;
+  assert.equal(access(runs("stdio_mcp", { local_host_only: true })), "Can use it through Mac mini, not sandboxed");
+  assert.equal(access(runs("cli", { local_host_only: true })), "Can use it through Mac mini");
+  assert.equal(access(runs("stdio_mcp")), "Can use it through Mac mini");
+  assert.equal(access(runs("stdio_mcp", { local_host_only: true }), "off"), "Cannot use it");
 });
 
 // ------------------------------------------------------------------ an access request turns other machines on with it

@@ -18,7 +18,8 @@ import { leaveSettings } from "../areaPage";
 import type { GoTo } from "../areaPage";
 import { PLUGINS_NOT_HERE, hereMachine, pluginAdd, pluginCheck, readRuns, reloadCatalog, useListsPlugins, useMachines } from "./api";
 import { categoryOf, machineIn, machineName } from "./catalog";
-import { PluginRunsSection } from "./PluginRuns";
+import { TechnicalDetails, runsOn } from "./PluginRuns";
+import { pluginShut } from "./PluginDetail";
 import { IntegrationIcon } from "./parts";
 import { parsePluginIcon } from "./iconParse";
 import type { PluginRuns } from "./types";
@@ -42,7 +43,7 @@ const missing = (reason: string) => /no (such )?file|not found|does not exist|do
 export const PIN_SAYS = "Adding it refuses the file if it changes after this check.";
 
 /** What a screen reader hears when a check lands. */
-export const checkedSays = (name: string): string => `${name} passed the check. What it adds and runs is below.`;
+export const checkedSays = (name: string): string => `${name} passed the check. What it adds is below.`;
 
 /** What a refused Add says when the file changed since its check: check it again. */
 export const CHANGED_SAYS = "The file changed after it was checked. Check it again, then add it.";
@@ -254,14 +255,13 @@ function FromFile(props: { go: GoTo; notHere: () => void }): JSX.Element {
                         </span>
                       ),
                     },
+                    { k: "Runs on", v: runsOn(d().runs, machineName(machines(), d().node)) },
                     ...(d().category ? [{ k: "Listed under", v: d().category }] : []),
-                    // What it runs says its program, with its arguments, below; a hub that says nothing of it, here.
-                    ...(d().program && !d().runs ? [{ k: "Program", v: <code>{d().program}</code> }] : []),
                     { k: "Starts", v: "Waiting for approval", help: "Agents cannot use it until you approve it." },
                   ]}
                 />
               </LSection>
-              <PluginRunsSection runs={d().runs} machine={machineName(machines(), d().node)} hash={d().hash || undefined} hashHelp={PIN_SAYS} />
+              <TechnicalDetails runs={d().runs} machine={machineName(machines(), d().node)} others="test" shut={pluginShut(d(), d().node, machines(), machines.loaded())} program={d().program} file={d().file} hash={d().hash || undefined} hashHelp={PIN_SAYS} />
               <LActs>
                 <Btn kind="pri" disabled={adding()} aria-busy={adding() ? "true" : undefined} onClick={() => void add()}>
                   Add plugin

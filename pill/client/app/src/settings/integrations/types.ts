@@ -440,7 +440,10 @@ export interface PluginRuns {
   command?: string;
   /** Arguments always passed first. */
   args: string[];
+  /** A hosted server's address; of several behind one sign-in, the first. */
   remote_mcp_url?: string;
+  /** Every address of several servers behind one sign-in, each sent it; none for one server. */
+  remote_mcp_servers?: string[];
   /** Variables set on every run. */
   env_overrides: Record<string, string>;
   /** Variables a way in sets on every run of its own profiles, by the way's id. Their names are in `extra_envs` too. */

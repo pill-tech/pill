@@ -2,30 +2,34 @@
 // `int-4-profile.js`, its plugin's page).
 //
 // Its line (its "Custom" chip stands beside its title in the bar: Integrations.tsx, `titleEnd`), then "Approve" as the
-// page's one primary while it is in test: agents cannot use it until the member approves it. Health (its state, and why), what the plugin is (its kind, its program and
-// file as code, where it came from, the machine it is on, the shelf it is listed under), once approved the owner's switch
-// for other machines and sandboxes (as an integration's Runs on draws it; never on a hosted server), what it runs (its
-// command line, variables, install, triggers, whether other machines may call it, as the switch says, and its
-// manifest's hash; Approve's confirm repeats the parts that decide it), what it can do (its level,
-// where the hub says one), who may use it (each place, as an integration's page draws it, each row opening the
-// place's sheet with the levels its manifest offers; while it is in test, one line saying to approve it first), and
-// "Remove <name>" last.
+// page's one primary while it is in test: agents cannot use it until the member approves it. Health (its state, and
+// why), what the plugin is (its kind, where it came from, the machine or hosted server it runs on, the shelf it is listed
+// under), once approved the owner's switch for other machines and sandboxes (as an integration's Runs on draws it; never
+// on a hosted server), what it can do (its level, where the hub says one), who may use it (each place, as an
+// integration's page draws it, each row opening the place's sheet with the levels its manifest offers; while it is in
+// test, one line saying to approve it first), then "Technical details", shut: everything its manifest says it runs and
+// reaches (PluginRuns.tsx), which Approve's confirm folds the same way under the few facts that decide it. "Remove
+// <name>" last.
 
-import { For, Show, createMemo, createSignal } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Btn, Confirm, Facts, toast } from "../../kit";
+import type { Fact } from "../../kit";
+import { Ic } from "../../ui";
 import { LActs, LDanger, LEmpty, LPage, LRow, LRows, LSection } from "../DetailParts";
 import { LSwitch } from "../Form";
 import type { GoTo } from "../areaPage";
 import { plainWords } from "../../shell/refusals";
 import { PLUGINS_NOT_HERE, connectionOf, hostBlocked, hostConnected, integrationRows, nodeCapabilities, pluginApprove, pluginRemove, profilesOf, reloadCatalog, sandboxesIntegrations, updateConnection, useListsPlugins, useMachines, usePlugins } from "./api";
-import { accessKey, accessSays, categoryOf, levelWord, machineIn, machineName, pluginHealth, policyFor, statusHint } from "./catalog";
-import type { ConnectionRow, Health, Machine, PluginRow, PluginRuns } from "./types";
+import { CAN, accessKey, accessSays, categoryOf, levelWord, machineIn, machineName, pluginHealth, policyFor, statusHint } from "./catalog";
+import type { ConnectionRow, Health, Level, Machine, PluginRow, PluginRuns } from "./types";
 import { AccessRows } from "./AccessRows";
 import { AccessSheet, placesUsing, toolAccessSays, usePlaces, wroteOf } from "./AccessSheet";
 import type { PlaceRef } from "./AccessSheet";
 import { StopsRows, UNHEARD_HOST, othersCannot, othersGate, othersSays, sentence, stopsWith, useWakes, wokenNames } from "./Detail";
-import { PluginRunsSection, runsFacts } from "./PluginRuns";
+import type { ShutWhy } from "./Detail";
+import { TechnicalDetails, otherMachinesSays, runsOn } from "./PluginRuns";
+import type { OthersAt } from "./PluginRuns";
 import { IntegrationIcon } from "./parts";
 
 /** Its kind, as a member reads it. */
@@ -46,8 +50,9 @@ export function pluginFrom(p: PluginRow & { from?: string; written_by?: string }
   return p.from === "file" || p.file ? "Added from a file" : "";
 }
 
-/** Its level (7.3, Can do), where the hub says one. */
+/** Its level (7.3, Can do), where the hub says one, and what that level can do, in Approve's words. */
 export const pluginLevel = (p: PluginRow & { level?: string; capability_tier?: string }): string => levelWord(p.level ?? p.capability_tier);
+export const pluginCan = (p: PluginRow & { level?: string; capability_tier?: string }): string | undefined => CAN[(p.level ?? p.capability_tier ?? "") as Level];
 
 /** What Access says while the plugin is in test: no place can be given it until it is approved. */
 export const APPROVE_FIRST_SAYS = "Approve this plugin to give projects access.";
@@ -66,12 +71,7 @@ const refusedSays = (reason: string, fallback: string): string =>
   reason === PLUGINS_NOT_HERE ? "This hub cannot change your own plugins yet. Update Pill on it, then try again." : plainWords(reason, fallback) || fallback;
 
 /** The two confirms: approving it, and removing it. */
-export const approveSays = (name: string, machine: string, hosted = false) => ({
-  title: `Approve ${name}?`,
-  // A hosted server runs on no machine of the member's.
-  lead: hosted ? "Agents can use it wherever you give it access." : `Agents can use it wherever you give it access. It runs on ${machine}.`,
-  ok: "Approve",
-});
+export const approveSays = (name: string) => ({ title: `Approve ${name}?`, lead: "Agents can use it wherever you give it access.", ok: "Approve" });
 export const removePluginSays = (name: string, machine: string) => ({ title: `Remove ${name}?`, lead: `Agents can no longer use it. Its files stay on ${machine}.`, ok: "Remove" });
 
 /**
@@ -103,6 +103,36 @@ export function pluginLetsIn(p: Pick<PluginRow, "runs">, node: string, machines:
   return !pluginNeedsSandbox(p) || sandboxes(node, p.runs?.offline === true) === true;
 }
 
+/** Why a call from elsewhere is let in on its machine by nothing the owner says (`pluginLetsIn`), or undefined where it is let in. */
+export function pluginShut(p: Pick<PluginRow, "runs">, node: string, machines: readonly Machine[], loaded: boolean): ShutWhy | undefined {
+  if (pluginLetsIn(p, node, machines, loaded, sandboxesIntegrations)) return undefined;
+  const m = machines.find((x) => x.id === node);
+  return !m && loaded ? "gone" : hostBlocked(nodeCapabilities(node), hostConnected(m));
+}
+
+/**
+ * What the details say of other machines before its machine is looked at: the owner's switch on an approved plugin (on,
+ * as the hub has it by default, until its connection is read), else that approving is what lets them. Never of its
+ * health: one in test on a machine that is offline or gone is still in test, and `pluginShut` says why none is let in.
+ */
+export const pluginOthersAt = (p: Pick<PluginRow, "state" | "runs">, loaded: boolean, k: Pick<ConnectionRow, "proxy_allowed"> | undefined): OthersAt =>
+  p.state === "ok" && (!loaded || k) ? (pluginProxyOn(p, k) ? "on" : "off") : "test";
+
+/**
+ * What Approve's confirm says unfolded, all that decides it in plain words: its kind, where it runs, the most it can do
+ * (where the hub says it), and whether approving lets other machines use it, as its machine stands (never of a hosted
+ * server, which is on none).
+ */
+export function approveFacts(p: PluginRow, machine: string, shut?: ShutWhy): Fact[] {
+  const can = pluginCan(p);
+  return [
+    { k: "Kind", v: pluginKind(p) },
+    { k: "Runs on", v: runsOn(p.runs, machine) },
+    ...(can ? [{ k: "Can do", v: can }] : []),
+    ...(pluginHosted(p) ? [{ k: "Other machines", ...otherMachinesSays("on", machine, p.runs, shut) }] : []),
+  ];
+}
+
 /**
  * The confirm before other machines may use it again. One kept to its own machine (`local_host_only`) says it acts
  * with that machine's own access there, as an integration's own confirm says it (`othersAsk`).
@@ -114,6 +144,28 @@ export const pluginOthersAsk = (name: string, machine: string, runs?: Pick<Plugi
     : `Agents on another machine or in a cloud sandbox can then use ${name} through Pill, on ${machine}. They still need access to it.`,
   ok: "Allow",
 });
+
+/**
+ * Why Approve was refused, over its technical details and brought into sight: under them (where the confirm says a
+ * refusal) it would be off the end of a long open list.
+ */
+function Refused(props: { why: string }): JSX.Element {
+  let el: HTMLElement | undefined;
+  createEffect(
+    () => props.why,
+    (why) => {
+      if (why) requestAnimationFrame(() => el?.scrollIntoView({ block: "nearest" }));
+    },
+  );
+  return (
+    <Show when={props.why}>
+      <p class="u-note fault" role="alert" ref={(x: HTMLElement) => (el = x)}>
+        <Ic i="i-fault" class="u-ic" />
+        <span>{props.why}</span>
+      </p>
+    </Show>
+  );
+}
 
 /** A plugin's page. */
 export function PluginDetail(props: { id: string; go: GoTo }): JSX.Element {
@@ -161,6 +213,8 @@ function Page(props: { p: PluginRow; go: GoTo }): JSX.Element {
   const [busy, setBusy] = createSignal(false);
   const [why, setWhy] = createSignal("");
   const approve = async () => {
+    // Cleared first, so the same refusal twice is said, and brought into sight, twice.
+    setWhy("");
     setBusy(true);
     const a = await pluginApprove(p().id);
     setBusy(false);
@@ -193,6 +247,10 @@ function Page(props: { p: PluginRow; go: GoTo }): JSX.Element {
       const gone = !m && machines.loaded();
       return { name: m?.name ?? (gone ? machineIn(machines(), id) : UNHEARD_HOST), why: gone ? ("gone" as const) : hostBlocked(nodeCapabilities(id), hostConnected(m)) };
     });
+  // What its Technical details and Approve's confirm say of other machines: the owner's switch once it is approved, else
+  // that approving lets them; and why its machine lets none in, whatever either says.
+  const othersAt = () => pluginOthersAt(p(), rows.loaded(), conn());
+  const shut = () => (p().node ? pluginShut(p(), p().node!, machines(), machines.loaded()) : "unknown");
   const listed = () => hosts().flatMap((id) => machines().find((m) => m.id === id)?.name ?? []);
   const othersLine = () => (gate().open ? othersSays(PLUGIN_AUTH, proxyOn(), [hereIn()]) : othersCannot(PLUGIN_AUTH, blocked(), listed()));
   const [asking, setAsking] = createSignal(false);
@@ -256,11 +314,8 @@ function Page(props: { p: PluginRow; go: GoTo }): JSX.Element {
       <LSection name="Plugin" id="plg-facts">
         <LRows label="Plugin">
           <LRow name="Kind" value={pluginKind(p())} />
-          {/* What it runs says its program, with its arguments: a hub that says nothing of it, here. */}
-          <Show when={!p().runs && p().program}>{(x) => <LRow name="Program" end={<code>{x()}</code>} />}</Show>
-          <Show when={p().file}>{(x) => <LRow name="File" end={<code>{x()}</code>} />}</Show>
           <Show when={pluginFrom(p())}>{(x) => <LRow name="From" value={x()} />}</Show>
-          <LRow name="Machine" value={here()} />
+          <LRow name={p().runs?.mode === "remote_mcp" ? "Runs on" : "Machine"} value={runsOn(p().runs, here())} />
           <Show when={listedUnder(p())}>{(x) => <LRow name="Listed under" value={x()} />}</Show>
         </LRows>
       </LSection>
@@ -272,15 +327,11 @@ function Page(props: { p: PluginRow; go: GoTo }): JSX.Element {
           <p class={gate().open ? "um-int-say" : "um-int-say um-int-cannot"}>{othersLine()}</p>
         </LSection>
       </Show>
-      {/* Other machines says what holds now: the switch's word, while it is usable on a machine of the owner's that can
-          hold a call from elsewhere; until it is approved, that approving is what opens it. A hosted server's says the hub
-          calls it for every machine. */}
-      <PluginRunsSection runs={p().runs} machine={here()} hash={p().manifest_sha256} proxyAllowed={usable() && pluginHosted(p()) && proxyOn() && gate().open} pending={approvable()} id="plg-runs" />
       <Show when={pluginLevel(p())}>
         {(x) => (
           <LSection name="Can do" id="plg-level">
             <LRows label="Can do">
-              <LRow name="Level" value={x()} />
+              <LRow name="Level" line={pluginCan(p())} value={x()} />
             </LRows>
           </LSection>
         )}
@@ -303,6 +354,11 @@ function Page(props: { p: PluginRow; go: GoTo }): JSX.Element {
           </Show>
         </LSection>
       </Show>
+      {/* What only a few ever open, after all that is set here: opening it moves nothing but Remove. Each plugin's own,
+          so going straight to another's page finds it shut. */}
+      <Show when={p().id} keyed>
+        <TechnicalDetails runs={p().runs} machine={here()} others={othersAt()} shut={shut()} program={p().program} file={p().file} hash={p().manifest_sha256} />
+      </Show>
       <LDanger
         label={`Remove ${p().name}`}
         onPress={() => {
@@ -310,15 +366,13 @@ function Page(props: { p: PluginRow; go: GoTo }): JSX.Element {
           setRemoving(true);
         }}
       />
-      <Confirm open={approving()} title={approveSays(p().name, hereIn()).title} lead={approveSays(p().name, hereIn(), p().runs?.mode === "remote_mcp").lead} ok="Approve" busy={busy()} why={why()} onOk={() => void approve()} onCancel={() => setApproving(false)}>
-        {/* What it will run, as the hub keeps it: what the member approves. */}
-        <Show when={p().runs}>
-          {(r) => (
-            <div class="um-int-runs-cf">
-              <Facts label="What it runs" facts={runsFacts(r(), { machine: here(), hash: p().manifest_sha256, brief: true })} />
-            </div>
-          )}
-        </Show>
+      <Confirm open={approving()} title={approveSays(p().name).title} lead={approveSays(p().name).lead} ok="Approve" busy={busy()} onOk={() => void approve()} onCancel={() => setApproving(false)}>
+        {/* What decides it in plain words, then all of what the hub keeps and the member approves, folded. */}
+        <div class="um-int-approve-cf">
+          <Facts label={p().name} facts={approveFacts(p(), here(), shut())} />
+          <Refused why={why()} />
+          <TechnicalDetails runs={p().runs} machine={here()} others="on" shut={shut()} program={p().program} file={p().file} hash={p().manifest_sha256} />
+        </div>
       </Confirm>
       <Confirm open={asking()} title={pluginOthersAsk(p().name, hereIn(), p().runs).title} lead={pluginOthersAsk(p().name, hereIn(), p().runs).lead} ok="Allow" busy={askBusy()} why={askWhy()} onOk={() => void allow()} onCancel={() => setAsking(false)} />
       <Confirm open={removing()} title={removePluginSays(p().name, hereIn()).title} lead={removePluginSays(p().name, hereIn()).lead} ok="Remove" danger busy={busy()} why={why()} onOk={() => void remove()} onCancel={() => setRemoving(false)}>

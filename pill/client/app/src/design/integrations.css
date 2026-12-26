@@ -372,13 +372,6 @@ html[data-mode] .um-int-ic[data-size="20"] {
 .um-int-add-out:not(:empty) {
   margin-top: 32px;
 }
-/* What it adds, then What it runs: a section's own gap, as on any settings page. */
-.um-int-add-out > .us-sec + .us-sec {
-  margin-top: 32px;
-}
-html[data-u-at="phone"] .um-int-add-out > .us-sec + .us-sec {
-  margin-top: 28px;
-}
 .um-int-add-out > * + .us-acts {
   margin-top: 16px;
 }
@@ -398,8 +391,107 @@ html[data-u-at="phone"] .um-int-add-out > .us-sec + .us-sec {
   margin: 0;
 }
 
-/* What a plugin of the member's own runs (PluginRuns.tsx): each line of a value on its own, code wrapping anywhere so a
-   long address or hash never pushes the column wider. */
+/* All a plugin of the member's own runs and reaches (PluginRuns.tsx), behind one quiet line: its words on the edge every
+   name over it starts on, its chevron after them. What it opens starts on that edge too: a phone's column is too narrow
+   to give code an indent. */
+.um-int-tech {
+  min-width: 0;
+}
+.us-col > * + .um-int-tech {
+  margin-top: 32px;
+}
+.um-int-add-out > .us-sec + .um-int-tech,
+.um-int-approve-cf > * + .um-int-tech {
+  margin-top: 12px;
+}
+.um-int-tech > .u-fold-t.u-fold-t {
+  gap: 4px;
+  width: fit-content;
+  color: var(--u-text-2);
+}
+/* Down where it opens in place, up where it shuts, as Vault's folds end: one pointing on would lead to another page. */
+.um-int-tech > .u-fold-t > .u-ic {
+  order: 1;
+  width: 16px;
+  height: 16px;
+  transform: rotate(90deg);
+}
+.um-int-tech > .u-fold-t[aria-expanded="true"] > .u-ic {
+  transform: rotate(-90deg);
+}
+@media (hover: hover) {
+  .um-int-tech > .u-fold-t.u-fold-t:hover {
+    color: var(--u-text);
+  }
+}
+.um-int-tech > .u-fold-b {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 28px;
+  padding: 12px 0 0;
+}
+.um-int-tech-g {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+}
+/* A fact here is often several lines: further from the next than they are from each other. */
+.um-int-tech .u-facts {
+  gap: 12px;
+}
+/* A phone: a row like those over it, its chevron where they end. On the plugin's page, whose lists are each one soft
+   surface, it is one too, and so is what it opens: a tag in it takes the next tone up. */
+html[data-u-at="phone"] .um-int-add-out > .us-sec + .um-int-tech,
+html[data-u-at="phone"] .um-int-approve-cf > * + .um-int-tech {
+  margin-top: 0;
+}
+html[data-u-at="phone"] .um-int-tech > .u-fold-t.u-fold-t {
+  justify-content: space-between;
+  width: 100%;
+  color: var(--u-text);
+}
+html[data-u-at="phone"] .um-int-tech > .u-fold-t > .u-ic {
+  margin-inline-end: -4px;
+  color: var(--u-text-2);
+}
+html[data-u-at="phone"] .us-col > .um-int-tech {
+  --u-step: var(--u-control);
+  border-radius: var(--u-r-window);
+  background: var(--u-panel);
+}
+html[data-u-at="phone"] .us-col > .um-int-tech > .u-fold-t.u-fold-t {
+  min-height: 56px;
+  padding-inline: 16px;
+  border-radius: inherit;
+}
+html[data-u-at="phone"] .um-int-tech > .u-fold-b {
+  gap: 16px;
+}
+html[data-u-at="phone"] .us-col > .um-int-tech > .u-fold-b {
+  padding: 4px 16px 16px;
+}
+html[data-u-at="phone"] :is(.um-int-tech-g, .um-int-tech .u-facts) {
+  gap: 0;
+}
+.um-int-tech-g > h3 {
+  margin: 0;
+  color: var(--u-text);
+  font: var(--u-t-name);
+}
+/* In the member's own code font. Letter for letter: `--status` is never one long dash, `://` never reads as a space. */
+.um-int-tech code {
+  font: var(--u-t-code);
+  font-variant-ligatures: none;
+}
+/* Each line of a value on its own. A command breaks at its spaces, an address, a scope or a path after a slash, a
+   variable after its `=` (their <wbr>s), and inside a word (`--status`, never split at its hyphens) only where that is
+   wider than the column: a long hash never pushes it wider. */
+.um-int-tech code .arg {
+  display: inline-block;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
 .um-int-runs {
   display: grid;
   gap: 4px;
@@ -410,20 +502,11 @@ html[data-u-at="phone"] .um-int-add-out > .us-sec + .us-sec {
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.um-int-runs-sec code,
-.um-int-runs-cf code {
-  overflow-wrap: anywhere;
-  word-break: break-all;
-}
 /* Scopes are words: each whole, a clear gap between them. */
 .um-int-runs-w {
   display: flex;
   flex-wrap: wrap;
   gap: 0 12px;
-}
-/* An address or a scope breaks after a slash (its <wbr>s), inside a piece only where that is wider than the column. */
-:is(.um-int-runs-sec, .um-int-runs-cf) .um-int-runs-u {
-  word-break: normal;
 }
 /* An extra port: the port or its field, what fills the field in, and how it is held to TLS as a tag. Each part whole,
    wrapping between them where a phone's column is too narrow for all three. */
@@ -458,13 +541,38 @@ html[data-u-at="phone"] .um-int-add-out > .us-sec + .us-sec {
 .um-int-runs-l:not(:first-child):has(> .um-int-runs-k) {
   margin-top: 8px;
 }
-.um-int-runs-cf {
+.um-int-approve-cf {
   margin-top: 12px;
 }
-.um-int-runs-cf .u-facts {
+.um-int-approve-cf .u-facts {
   --u-facts-k: 120px;
 }
-/* Approve's confirm can be taller than its window: what is still below fades out above the buttons, so a list cut
+/* Why it was refused, as a confirm says it, but over the details: under a long open list it would be out of sight. */
+.um-int-approve-cf > .u-note.fault {
+  margin: 12px 0 0;
+  color: var(--u-text);
+  font: var(--u-t-read);
+  scroll-margin-block: 8px;
+}
+.um-int-approve-cf > .u-note.fault > .u-ic {
+  flex: none;
+  margin-top: 3px;
+}
+/* Approve's confirm grows as its details open: from its top down, so the line just pressed stays under the pointer (a
+   centred window would move it up by half of what it grows). On a phone it stands on the foot, as every sheet does. */
+html:not([data-u-at="phone"]) .u-confirm.u-sheet-in:has(.um-int-approve-cf) {
+  top: calc(var(--u-win-h, 100%) * 0.2);
+  max-height: calc(var(--u-win-h, 100%) * 0.8 - 24px);
+  transform: translate(-50%, 0);
+  animation-name: um-approve-in;
+}
+@keyframes um-approve-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 6px) scale(0.985);
+  }
+}
+/* Open, it can be taller than its window: what is still below fades out above the buttons, so a list cut
    between two lines never reads as all of it. Over the last 32px of the way the fade shrinks with what is left, so one
    that is at its end, fits, or is a few pixels too long keeps its last line sharp: the fade is then shorter than the
    room under it, as it is with no scroll timelines or no motion. */
@@ -481,7 +589,7 @@ html[data-u-at="phone"] .um-int-add-out > .us-sec + .us-sec {
     --um-cf-more: 24px;
   }
 }
-.u-confirm.u-sheet-in > .u-sheet-b:has(> .um-int-runs-cf) {
+.u-confirm.u-sheet-in > .u-sheet-b:has(> .um-int-approve-cf .um-int-tech > [aria-expanded="true"]) {
   padding-bottom: 32px;
   mask-image: linear-gradient(to bottom, black calc(100% - var(--um-cf-more)), transparent);
   animation: um-cf-more linear both;

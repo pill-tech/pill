@@ -271,6 +271,7 @@ export function readRuns(raw: unknown): PluginRuns | undefined {
     ...(str(o.command) ? { command: str(o.command) } : {}),
     args: words(o.args),
     ...(str(o.remote_mcp_url) ? { remote_mcp_url: str(o.remote_mcp_url) } : {}),
+    ...(words(o.remote_mcp_servers).length ? { remote_mcp_servers: words(o.remote_mcp_servers) } : {}),
     env_overrides: env,
     ...(Object.keys(ways).length ? { provider_env_overrides: ways } : {}),
     // On unless the hub says no outright: every plugin is reachable from elsewhere by default (the owner's off is on

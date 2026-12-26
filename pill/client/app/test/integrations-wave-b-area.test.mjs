@@ -343,7 +343,7 @@ test("Add custom plugin: one choice, one form, what it adds, one primary at a ti
     'k: "Name"',
     'k: "Kind"',
     'k: "Listed under"',
-    'k: "Program"',
+    'k: "Runs on"',
     'k: "Starts", v: "Waiting for approval", help: "Agents cannot use it until you approve it."',
     "Add plugin",
     'label="What should it connect to?"',
@@ -359,11 +359,11 @@ test("Add custom plugin: one choice, one form, what it adds, one primary at a ti
     "file: o.file || file,",
     "if (!a.ok && addRefused(a.reason) === CHANGED_SAYS) {",
     "pluginCheck(file, node)",
-    // M1: Add is pinned to the hash the check answered; N1: what it runs, under what it adds.
+    // M1: Add is pinned to the hash the check answered; N1: what it runs, folded under what it adds.
     "pluginAdd(d.file, d.node, d.hash || undefined)",
     "hash: o.manifest_sha256 ?? \"\",",
     "runs: readRuns(o.execution),",
-    "<PluginRunsSection runs={d().runs} machine={machineName(machines(), d().node)} hash={d().hash || undefined} hashHelp={PIN_SAYS} />",
+    '<TechnicalDetails runs={d().runs} machine={machineName(machines(), d().node)} others="test" shut={pluginShut(d(), d().node, machines(), machines.loaded())} program={d().program} file={d().file} hash={d().hash || undefined} hashHelp={PIN_SAYS} />',
     "if (!a.ok) return void setWhy(addRefused(a.reason));",
     // The answer's `kind` is its own tag (`integration_plugin_checked`): an MCP server is said as one by `plugin_kind`.
     'kind: (o.plugin_kind ?? o.kind) === "mcp" ? "MCP server" : "Command-line tool"',
@@ -384,7 +384,7 @@ test("Add custom plugin: one choice, one form, what it adds, one primary at a ti
   assert.equal(P.CHANGED_SAYS, "The file changed after it was checked. Check it again, then add it.");
   assert.equal(P.addRefused("com.example.w is already added"), "com.example.w is already added");
   assert.equal(P.PIN_SAYS, "Adding it refuses the file if it changes after this check.");
-  assert.equal(P.checkedSays("Weatherdesk"), "Weatherdesk passed the check. What it adds and runs is below.");
+  assert.equal(P.checkedSays("Weatherdesk"), "Weatherdesk passed the check. What it adds is below.");
   assert.match(add, /addRefused\(a\.reason\) === CHANGED_SAYS\) \{\s*\/\/[^\n]*\n\s*setDone\(null\);\s*setError\(CHANGED_SAYS\);/);
   assert.match(P.PLUGINS_NOT_HERE_SAYS, /This hub cannot add your own plugins yet/);
   assert.equal(P.checkRefused("No such file or directory", "Mac mini"), "No file at that path on Mac mini.");

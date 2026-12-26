@@ -62,7 +62,7 @@ const A = await loadTsx("settings/integrations/AccessSheet", { "./catalog": C, "
 const D = await loadTsx("settings/integrations/Detail", { "./catalog": C, "../../ui": { str }, "./AccessSheet": A });
 const P = await loadTsx("settings/integrations/Profile", { "./catalog": C, "../../ui": { str }, "./AccessSheet": A, "./Detail": D });
 const R = await loadTsx("settings/integrations/TriggerRoutineSheet", { "./catalog": C, "./AccessSheet": A });
-const G = await loadTsx("settings/integrations/PluginDetail", { "./catalog": C, "./AccessSheet": A, "./Detail": D });
+const G = await loadTsx("settings/integrations/PluginDetail", { "./catalog": C, "./AccessSheet": A, "./Detail": D, "./PluginRuns": await loadTsx("settings/integrations/PluginRuns", { "./catalog": C }) });
 
 const FILES = ["Detail", "Profile", "AccessSheet", "TriggerRoutineSheet", "PluginDetail"].map((f) => `settings/integrations/${f}.tsx`);
 const ALL = FILES.map((f) => [f, source(f)]);
@@ -819,8 +819,7 @@ test("a plugin's page: Custom, Approve while in test, Remove", () => {
   assert.equal(G.pluginKind({ type: "mcp" }), "MCP server");
   assert.equal(G.pluginKind({ type: "cli" }), "Command-line tool");
   assert.equal(G.listedUnder({ cat: "software_cloud", group: "code" }), "Software & Cloud, Code");
-  assert.deepEqual(G.approveSays("Parcelpost", "Sam's MacBook Pro"), { title: "Approve Parcelpost?", lead: "Agents can use it wherever you give it access. It runs on Sam's MacBook Pro.", ok: "Approve" });
-  assert.equal(G.approveSays("Relay Docs", "Sam's MacBook Pro", true).lead, "Agents can use it wherever you give it access.", "a hosted server runs on no machine of the member's");
+  assert.deepEqual(G.approveSays("Parcelpost"), { title: "Approve Parcelpost?", lead: "Agents can use it wherever you give it access.", ok: "Approve" });
   assert.deepEqual(G.removePluginSays("Forgejo", "Mac mini"), { title: "Remove Forgejo?", lead: "Agents can no longer use it. Its files stay on Mac mini.", ok: "Remove" });
   assert.equal(C.pluginHealth({ id: "x", name: "X", line: "", type: "cli", state: "test" }, []).why, "", "its status says it all");
   // Custom stands beside the page's title, in its bar (Integrations.tsx titleEnd), never a line of its own.
@@ -844,7 +843,9 @@ test("a plugin's page: Custom, Approve while in test, Remove", () => {
   assert.equal(G.pluginDetailLine(C.pluginHealth({ id: "x", name: "X", line: "", type: "cli", state: "ok", node: "n1" }, [mac("n1", "Mac mini", false)])), "Mac mini is not connected.");
   assert.equal(G.pluginDetailLine(C.pluginHealth({ id: "x", name: "X", line: "", type: "cli", state: "ok" }, [])), undefined);
   assert.match(plugin, /label=\{`Remove \$\{p\(\)\.name\}`\}/);
-  for (const name of ["Kind", "Program", "File", "From", "Machine", "Listed under", "Level"]) assert.ok(plugin.includes(`name="${name}"`), name);
+  // Its program and its file are in the technical details, never rows of their own.
+  for (const name of ["Kind", "From", "Listed under", "Level"]) assert.ok(plugin.includes(`name="${name}"`), name);
+  assert.ok(plugin.includes('<LRow name={p().runs?.mode === "remote_mcp" ? "Runs on" : "Machine"} value={runsOn(p().runs, here())} />'));
   // 7.3: From and Can do; a page whose plugin is not found says whether the hub lists plugins at all.
   assert.equal(G.pluginFrom({ written_by: "Scout" }), "Written by Scout");
   assert.equal(G.pluginFrom({ file: "~/x/pill-plugin.json" }), "Added from a file");
@@ -948,8 +949,10 @@ test("the surface's own rules: one door to the hub, no mid-dot, no secret field,
 });
 
 const W2src = () => source("settings/integrations/PluginRuns.tsx");
+/** Every fact of the technical details, its group's name before its own. */
+const factsOf = (groups) => groups.flatMap((g) => g.facts.map((f) => ({ ...f, k: `${g.name}: ${f.k}` })));
 
-test("N1: what a plugin runs, on its page and in Approve's confirm, read from the hub's kept manifest", async () => {
+test("N1: a plugin's technical details, the same on its page, in Approve's confirm and under Add's check, read from the hub's kept manifest", async () => {
   const W = await loadTsx("settings/integrations/PluginRuns", { "./catalog": C });
   const runs = {
     mode: "cli",
@@ -970,7 +973,6 @@ test("N1: what a plugin runs, on its page and in Approve's confirm, read from th
     secret_envs: ["EXAMPLE_TOKEN"],
   };
   assert.equal(W.runLine(runs), "example --no-color --api-url=https://api.example.com 'two words'");
-  assert.equal(W.runLine({ mode: "remote_mcp", args: [], remote_mcp_url: "https://mcp.example.com/sse" }), "https://mcp.example.com/sse");
   assert.equal(W.shellWord("it's"), `'it'\\''s'`);
   // m-c: a control, bidi or zero-width character is shown as an escape, never drawn (or reordering what follows).
   assert.equal(W.visible("a\u202eb\u200bc\u0007d\u0085e"), "a\\u{202e}b\\u{200b}c\\u{7}d\\u{85}e");
@@ -983,12 +985,11 @@ test("N1: what a plugin runs, on its page and in Approve's confirm, read from th
   assert.equal(W.visible("e\u0301 \u2801"), "e\u0301 \u2801", "a combining mark, and Braille that draws, are left as they are");
   // m-a: a trigger's line is what the node runs: the program, its own arguments, then the trigger's.
   assert.equal(W.runLine({ mode: "cli", command: "example", args: [...runs.args, ...runs.triggers[0].args] }), "example --no-color --api-url=https://api.example.com 'two words' deploys list --after={cursor}");
-  assert.ok(W2src().includes("args: [...r.args, ...t.args]"));
+  assert.ok(W2src().includes("runWords({ command: runs.command, args: [...runs.args, ...t.args] })"));
   // P2-1: setup steps, by their way in, and an MCP server's check tool.
-  assert.deepEqual(runs.setup.map(W.setupSays), ["Sign in", "Check, gmail", "Check"]);
-  assert.equal(W.setupLine(runs, runs.setup[0]), "example --no-color --api-url=https://api.example.com 'two words' auth login");
-  assert.equal(W.setupLine(runs, runs.setup[2]), 'forecast_today {"city":"Oslo"}');
-  assert.deepEqual([W.stepsSays(1), W.stepsSays(3)], ["1 step", "3 steps"]);
+  assert.deepEqual(runs.setup.map(W.setupSays), ["Sign in", "Check \u00b7 gmail", "Check"]);
+  assert.deepEqual(W.setupWords(runs, runs.setup[0]), ["example", "--no-color", "--api-url=https://api.example.com", "'two words'", "auth", "login"], "an argument with a space in it is one word");
+  assert.deepEqual(W.setupWords(runs, runs.setup[2]), ["forecast_today", '{"city":"Oslo"}']);
   assert.equal(W.installSays(undefined), "Nothing");
   assert.equal(W.installSays(runs.install), "Downloads version 1.4.2, checked by SHA-256");
   assert.equal(W.installSays({ strategy: "npm", package: "weatherdesk", version: "1.0.0", downloads: [], constraints: [] }), "npm package weatherdesk@1.0.0, scripts off");
@@ -999,45 +1000,47 @@ test("N1: what a plugin runs, on its page and in Approve's confirm, read from th
   assert.equal(W.everySays({ kind: "poll", every_secs: 7200 }), "Polls every 2 h");
   assert.equal(W.everySays({ kind: "poll", every_secs: 45 }), "Polls every 45 s");
   assert.equal(W.everySays({ kind: "stream" }), "Listens");
-  assert.equal(W.otherMachinesSays(true, "Mac mini"), "Can call it through Mac mini");
-  assert.equal(W.otherMachinesSays(false, "Mac mini"), "Cannot call it");
   assert.equal(W.PLATFORM_WORDS.darwin_arm64, "macOS, Apple silicon");
   const hash = `sha256:${"ab".repeat(32)}`;
-  const full = W.runsFacts(runs, { machine: "Mac mini", hash });
-  assert.deepEqual(full.map((f) => f.k), ["Runs", "Variables", "Installs", "Triggers", "Sign-in and checks", "Profile files", "More variables", "Secret variables", "Other machines", "Network", "Manifest"]);
-  assert.equal(full.find((f) => f.k === "Sign-in and checks").help, W.SETUP_HELP);
+  const at = { machine: "Mac mini", others: "on" };
+  const details = (r, o = {}) => factsOf(W.detailGroups(r, { ...at, ...o }));
+  const full = details(runs, { hash, file: "/Users/sam/example/pill-plugin.json" });
+  const has = (k, facts = full) => facts.find((f) => f.k === k);
+  assert.deepEqual(full.map((f) => f.k), ["What it runs: Command", "What it runs: Variables", "What it runs: Installs", "What it runs: Triggers", "What it runs: Profile files", "What it runs: More variables", "What it runs: Secret variables", "Sign-in: Steps", "Other machines: Access", "Other machines: Network", "Plugin file: File", "Plugin file: Checksum"]);
+  assert.equal(has("Sign-in: Steps").help, W.SETUP_HELP);
   // A way in's own variables: with their values, under its id, beside the ones every run is given; not again by name
   // among the rest. The code is drawn by a stub here, so what is pushed is read from the lines each fact is given.
   const ways = { ...runs, provider_env_overrides: { work: { EXAMPLE_ORG: "true" } }, extra_envs: ["EXAMPLE_CACHE_DIR", "EXAMPLE_ORG"] };
-  assert.deepEqual(W.runsFacts(ways, { machine: "Mac mini" }).map((f) => f.k).filter((k) => /ariables$/.test(k)), ["Variables", "More variables", "Secret variables"]);
-  assert.equal(W.runsFacts(ways, { machine: "Mac mini" }).find((f) => f.k === "Variables, work").help, W.WAY_HELP);
-  assert.deepEqual(W.wayVariables(ways), [{ k: "Variables, work", lines: ["EXAMPLE_ORG=true"] }]);
-  assert.equal(W.wayVariables({ provider_env_overrides: { "w\u202eork": { A: "1" } } })[0].k, "Variables, w\\u{202e}ork");
+  assert.deepEqual(details(ways).map((f) => f.k).filter((k) => /ariables$/.test(k)), ["What it runs: Variables", "What it runs: More variables", "What it runs: Secret variables"]);
+  assert.equal(has("What it runs: Variables \u00b7 work", details(ways)).help, W.WAY_HELP);
+  assert.deepEqual(W.wayVariables(ways), [{ k: "Variables \u00b7 work", lines: ["EXAMPLE_ORG=true"] }]);
+  assert.equal(W.wayVariables({ provider_env_overrides: { "w\u202eork": { A: "1" } } })[0].k, "Variables \u00b7 w\\u{202e}ork");
   assert.deepEqual(W.moreVariables(ways), ["EXAMPLE_CACHE_DIR"]);
   assert.deepEqual([W.wayVariables(runs), W.moreVariables(runs)], [[], ["EXAMPLE_CACHE_DIR"]], "a hub that says none");
-  const only = W.runsFacts({ ...ways, env_overrides: {}, extra_envs: ["EXAMPLE_ORG"] }, { machine: "Mac mini" }).map((f) => f.k);
-  assert.ok(only.includes("Variables, work") && !only.includes("Variables") && !only.includes("More variables"), "said though no run sets any, and once");
-  assert.ok(!W.runsFacts(ways, { machine: "Mac mini", brief: true }).some((f) => f.k.startsWith("Variables")), "the confirm leaves them to the page");
+  const only = details({ ...ways, env_overrides: {}, extra_envs: ["EXAMPLE_ORG"] }).map((f) => f.k);
+  assert.ok(only.includes("What it runs: Variables \u00b7 work") && !only.includes("What it runs: Variables") && !only.includes("What it runs: More variables"), "said though no run sets any, and once");
   // n2: the secrets' variables apart, by name, and said to be names alone.
-  assert.equal(full.find((f) => f.k === "Secret variables").help, W.SECRETS_HELP);
-  // n5: the hosts' help says a profile's own site is reached too; no hosts named, None.
-  assert.equal(full.find((f) => f.k === "Network").help, W.NETWORK_HELP);
+  assert.equal(has("What it runs: Secret variables").help, W.SECRETS_HELP);
+  // n5: the hosts' help says a profile's own site is reached too; no hosts named, that alone.
   assert.match(W.NETWORK_HELP, /site or server a profile names/);
-  const noHosts = W.runsFacts({ ...runs, network_hosts: [] }, { machine: "Mac mini" }).find((f) => f.k === "Network");
-  assert.deepEqual([noHosts.v, noHosts.help], ["None", W.NETWORK_HELP]);
-  assert.ok(!W.runsFacts({ ...runs, network_hosts: [] }, { machine: "Mac mini", brief: true }).some((f) => f.k === "Network"), "the confirm leaves it out");
-  // Approve's confirm: what decides it, how many setup steps, the hash cut to its first 12 characters.
-  const brief = W.runsFacts(runs, { machine: "Mac mini", hash, brief: true });
-  assert.deepEqual(brief.map((f) => f.k), ["Runs", "Installs", "Other machines", "Sign-in and checks", "Manifest"]);
-  assert.equal(brief.find((f) => f.k === "Sign-in and checks").v, "3 steps");
-  // Hosts only where other machines may call it.
-  assert.ok(!W.runsFacts({ ...runs, proxy_allowed: false }, { machine: "Mac mini" }).some((f) => f.k === "Network"));
-  // No variables, no triggers, no steps, no hash: those facts are left out; a hosted server is its Server.
-  const hosted = W.runsFacts({ mode: "remote_mcp", args: [], remote_mcp_url: "https://mcp.example.com", env_overrides: {}, proxy_allowed: false, network_hosts: [], triggers: [], setup: [], seed_files: [], extra_envs: [], secret_envs: [] }, { machine: "Mac mini" });
-  assert.deepEqual(hosted.map((f) => f.k), ["Server", "Installs", "Other machines"]);
-  // What its browser sign-ins set: the parameters in full and in the confirm, the rest on the page and the check alone.
+  assert.equal(has("Other machines: Network").help, W.NETWORK_HELP);
+  const noHosts = has("Other machines: Network", details({ ...runs, network_hosts: [] }));
+  assert.deepEqual([noHosts.v, noHosts.help], ["Only the site or server a profile names", undefined]);
+  // R1-M1: one the hub says reaches no network has no profile's site either.
+  assert.equal(has("Other machines: Network", details({ ...runs, network_hosts: [], offline: true })).v, "None");
+  // The hash whole, with what it is for where Add is pinned to it; the file's own machine only where it runs on none.
+  assert.equal(has("Plugin file: Checksum", details(runs, { hash, hashHelp: "Pinned." })).help, "Pinned.");
+  assert.ok(!full.some((f) => f.k === "Plugin file: Machine"));
+  // No variables, no triggers, no steps, no hash: those facts, and a group with none, are left out; a hosted server is
+  // its Address.
+  const bare = { mode: "remote_mcp", args: [], remote_mcp_url: "https://mcp.example.com", env_overrides: {}, proxy_allowed: false, network_hosts: [], triggers: [], setup: [], seed_files: [], extra_envs: [], secret_envs: [] };
+  assert.deepEqual(details(bare).map((f) => f.k), ["What it runs: Address", "What it runs: Installs", "Other machines: Access", "Plugin file: Machine"]);
+  // A hub that says nothing of what it runs: its program and file, where it says those; else no details at all.
+  assert.deepEqual(details(undefined, { program: "example", file: "/x/pill-plugin.json" }).map((f) => f.k), ["What it runs: Command", "Plugin file: File"]);
+  assert.deepEqual(W.detailGroups(undefined, at), []);
+  // What its browser sign-ins set.
   const signIn = { hosted: false, setup_values: [], extra_params: {}, scopes: [], require_granted_scope: false, token_audiences: [] };
-  const signs = (sign_ins, brief) => W.runsFacts({ ...runs, sign_ins }, { machine: "Mac mini", brief });
+  const signs = (sign_ins) => W.detailGroups({ ...runs, setup: [], sign_ins }, at).find((g) => g.name === "Sign-in")?.facts ?? [];
   const drop = {
     ...signIn,
     hosted: true,
@@ -1049,47 +1052,133 @@ test("N1: what a plugin runs, on its page and in Approve's confirm, read from th
     require_granted_scope: true,
     token_audiences: ["https://id.example.com/resources"],
   };
-  const SIGN_KEYS = ["Sign-in addresses", "Sign-in parameters", "Scopes", "Sign-in client", "Redirect URI", "Read-only limits", "Accepts tokens for"];
-  const keys = (facts) => facts.map((f) => f.k).filter((k) => SIGN_KEYS.includes(k));
+  const SIGN_KEYS = ["Addresses", "Parameters", "Scopes", "Client", "Redirect URI", "Read-only limits", "Accepts tokens for"];
+  const keys = (facts) => facts.map((f) => f.k);
   assert.deepEqual(keys(signs([drop])), SIGN_KEYS.slice(1), "a hosted server's addresses are its own to say");
   const cli = { ...signIn, authorize_url: "https://{region.site}/authorize", token_url: "https://{region.site}/token", setup_values: [{ name: "region.site", chosen: true, values: ["eu.example.com", "us.example.com"] }], extra_params: { prompt: "consent" }, scopes: [{ scopes: ["deploys.read"] }], client_id: "{client_id}" };
-  assert.deepEqual(keys(signs([cli])), ["Sign-in addresses", "Sign-in parameters", "Scopes", "Sign-in client"], "the addresses first");
+  assert.deepEqual(keys(signs([cli])), ["Addresses", "Parameters", "Scopes", "Client"], "the addresses first");
   assert.equal(signs([drop]).find((f) => f.k === "Accepts tokens for").help, W.TOKENS_HELP);
-  assert.equal(signs([drop]).find((f) => f.k === "Sign-in parameters").help, W.PARAMS_HELP);
-  // The confirm: the addresses and parameters in full, stacked on a phone as Runs is, and how many scopes each level asks for.
-  const confirm = signs([cli], true);
-  assert.deepEqual(keys(confirm), ["Sign-in addresses", "Sign-in parameters", "Scopes"]);
-  assert.deepEqual(confirm.filter((f) => SIGN_KEYS.includes(f.k)).map((f) => [f.long, f.help]), [[true, undefined], [true, undefined], [false, undefined]]);
-  assert.equal(signs([{ ...cli, provider: "google" }], true).find((f) => f.k === "Scopes").long, true, "several ways in: stacked under each");
-  assert.deepEqual([{ level: "read_only", scopes: ["a", "b"] }, { level: "standard", scopes: [] }, { scopes: ["a"] }, { scopes: [] }, { level: "constructor", scopes: ["a"] }].map((x) => W.scopeCount(x)), ["Read-only 2", "Standard: server default", "1", "Server default", "constructor 1"]);
-  // A hosted server is asked for what it lists where the manifest names none: never called its default.
-  assert.deepEqual([W.scopeCount({ level: "standard", scopes: [] }, true), W.scopeCount({ scopes: [] }, true)], ["Standard: whatever the server lists", "Whatever the server lists"]);
-  // Every level on one line, broken between levels alone.
-  assert.equal(W.scopeCounts({ hosted: false, scopes: [{ level: "read_only", scopes: ["a"] }, { level: "admin", scopes: [] }] }), "Read-only\u00a01, Admin:\u00a0server\u00a0default");
-  assert.deepEqual(keys(signs([{ ...signIn, client_id: "{client_id}" }])), ["Sign-in client"]);
+  assert.equal(signs([drop]).find((f) => f.k === "Parameters").help, W.PARAMS_HELP);
+  assert.deepEqual(keys(signs([{ ...signIn, client_id: "{client_id}" }])), ["Client"]);
   assert.deepEqual(keys(signs([signIn])), [], "nothing set, nothing said");
-  // A device sign-in opens no address of the manifest's, and every one its machine calls is said, in the confirm too.
+  // A device sign-in opens no address of the manifest's, and every one its machine calls is said.
   const device = { ...signIn, device_url: "https://x.example/d", token_url: "https://x.example/t", revoke_url: "https://x.example/r", scopes: [{ scopes: ["a.read"] }], client_id: "app" };
-  assert.deepEqual(keys(signs([device])), ["Sign-in addresses", "Scopes", "Sign-in client"]);
-  assert.deepEqual(keys(signs([device], true)), ["Sign-in addresses", "Scopes"]);
-  for (const k of ["device_url", "revoke_url"]) assert.deepEqual(keys(signs([{ ...signIn, [k]: device[k] }], true)), ["Sign-in addresses"], k);
+  assert.deepEqual(keys(signs([device])), ["Addresses", "Scopes", "Client"]);
+  for (const k of ["device_url", "revoke_url"]) assert.deepEqual(keys(signs([{ ...signIn, [k]: device[k] }])), ["Addresses"], k);
   assert.deepEqual(keys(signs(undefined)), [], "a hub that does not say it");
   assert.deepEqual(keys(signs([{ ...signIn, scopes: [{ scopes: [] }] }])), ["Scopes"], "none specified is said, never passed over");
   const src = W2src();
   assert.ok(src.includes("visible(s).split(/(?<=\\/)(?!\\/)/)"), "an address is escaped before it is broken");
   assert.deepEqual(W.HOLDS_WORDS.both, [...W.HOLDS_WORDS.oauth_scopes, ...W.HOLDS_WORDS.tool_annotations]);
-  assert.ok(src.includes("Object.entries(s.extra_params).map(([k, v]) => code(`${k}=${v}`))"), "drawn through visible()");
+  assert.ok(src.includes("Object.entries(s.extra_params).map(([k, v]) => setting(`${k}=${v}`))"), "drawn through visible()");
   assert.ok(src.includes("(url ? [...named(k, way(s)), slashed(url)] : [])") && src.includes('["Client ID from setup", ...fills(s, s.client_id)]'), "addresses through visible(), a setup field never called the member's own");
-  // The page and the confirm read it; the old Program row only for a hub that says nothing of what it runs.
-  assert.ok(plugin.includes('<PluginRunsSection runs={p().runs} machine={here()} hash={p().manifest_sha256} proxyAllowed={usable() && pluginHosted(p()) && proxyOn() && gate().open} pending={approvable()} id="plg-runs" />'));
-  assert.ok(plugin.includes("runsFacts(r(), { machine: here(), hash: p().manifest_sha256, brief: true })"));
-  assert.match(plugin, /<Confirm open=\{approving\(\)\}[^\n]*>\s*\{\/\*[^*]*\*\/\}\s*<Show when=\{p\(\)\.runs\}>/);
-  assert.ok(plugin.includes("<Show when={!p().runs && p().program}>"));
-  const W2 = W2src();
-  assert.doesNotMatch(W2, /\u00b7/, "no mid-dot");
+  // Folded, and shut as it is drawn, on all three; the rest of each surface says none of it (its own rows are below).
+  assert.match(src, /<Fold summary="Technical details" class="um-int-tech">/);
+  assert.equal(plugin.match(/<TechnicalDetails /g).length, 2, "the page's and Approve's confirm's");
+  assert.doesNotMatch(plugin, /<TechnicalDetails[^>]* open|<code>|name="(File|Program|Manifest)"/);
+  assert.match(plugin, /<Show when=\{p\(\)\.id\} keyed>\s*<TechnicalDetails [^\n]*others=\{othersAt\(\)\} shut=\{shut\(\)\}[^\n]*\/>\s*<\/Show>\s*<LDanger/, "the page's last but Remove, each plugin's its own");
+  assert.match(plugin, /<Confirm open=\{approving\(\)\}[^\n]*>\s*\{\/\*[^*]*\*\/\}\s*<div class="um-int-approve-cf">\s*<Facts label=\{p\(\)\.name\} facts=\{approveFacts\(p\(\), here\(\), shut\(\)\)\} \/>\s*<Refused why=\{why\(\)\} \/>\s*<TechnicalDetails runs=\{p\(\)\.runs\} machine=\{here\(\)\} others="on" shut=\{shut\(\)\}/);
+  // R1-M2: why Approve was refused stands over the details and is brought into sight, once: never under a long open list.
+  assert.doesNotMatch(plugin.match(/<Confirm open=\{approving\(\)\}[^\n]*/)[0], /why=/);
+  assert.match(plugin, /if \(why\) requestAnimationFrame\(\(\) => el\?\.scrollIntoView\(\{ block: "nearest" \}\)\);/);
+  assert.match(plugin, /const approve = async \(\) => \{\s*(\/\/[^\n]*\s*)*setWhy\(""\);/, "the same refusal twice is said twice");
+  // The sign-in link in a profile's setup has `um-int-approve` to itself (SetupKinds.tsx): the confirm's is its own.
+  const css = source("design/integrations.css");
+  assert.doesNotMatch(plugin + src, /um-int-approve(?!-cf)/);
+  assert.deepEqual(css.match(/^.*\.um-int-approve(?!-cf)\b.*$/gm), [".um-int-code > .um-int-approve {", ".um-int-approve > .um-int-link-t {"]);
+  // The one mid-dot here is between a label's two parts (`DOT`), as an escape: never typed into a sentence.
+  assert.doesNotMatch(src, /\u00b7/, "no mid-dot typed");
+  assert.equal(src.match(/\\u00b7/g).length, 1);
 });
 
-test("itm_01MAQ6RNZBWMRJPTDRY3C134K0: a plugin's helper programs and extra ports, on its page and in Approve's confirm", async () => {
+test("itm_01MARMZEM03SZF823NJTR9SYJH: what Approve's confirm says unfolded, and other machines as the plugin's own machine stands", async () => {
+  const W = await loadTsx("settings/integrations/PluginRuns", { "./catalog": C });
+  const cli = { mode: "cli", args: [] };
+  const mcp = { mode: "stdio_mcp", local_host_only: true };
+  const hosted = { mode: "remote_mcp", remote_mcp_url: "https://mcp.example.com:8443/mcp?x=1" };
+  const says = (...a) => W.otherMachinesSays(...a);
+  // The owner's switch, or that approving lets them.
+  assert.deepEqual([says("on", "Mac mini"), says("off", "Mac mini"), says("test", "Mac mini")], [{ v: "Can use it through Mac mini" }, { v: "Cannot use it" }, { v: "Cannot use it until approved" }]);
+  assert.deepEqual([says("on", "Mac mini", mcp), says("on", "Mac mini", { ...cli, local_host_only: true })], [{ v: "Can use it through Mac mini, not sandboxed" }, { v: "Can use it through Mac mini" }]);
+  // Its machine lets none in: said so, and why, in test as once it is approved; never "until approved".
+  for (const at of ["on", "test"]) {
+    assert.deepEqual(says(at, "Mac mini", cli, "cannot"), { v: "Cannot use it yet", help: "Not supported on Mac mini." });
+    assert.deepEqual(says(at, "Mac mini", cli, "offline"), { v: "Not known yet", help: "Mac mini is offline." }, "away is not a no");
+    assert.deepEqual(says(at, "Mac mini", cli, "unknown"), { v: "Not known yet", help: "Waiting to hear from Mac mini." });
+    assert.deepEqual(says(at, "A machine that is gone", mcp, "gone"), { v: "Cannot use it", help: "Its machine is gone." });
+  }
+  // The owner's own off needs no reason; a hosted server is the hub's call for every machine, whatever else is so.
+  assert.deepEqual(says("off", "Mac mini", cli, "cannot"), { v: "Cannot use it" });
+  for (const at of ["on", "off", "test"]) assert.deepEqual(says(at, "Mac mini", hosted, "cannot"), { v: W.HOSTED_EVERYWHERE });
+  // Where it runs: its machine, or a hosted server's host; one with none is said as it is written, unseen characters shown.
+  assert.deepEqual([W.runsOn(cli, "Mac mini"), W.runsOn(undefined, "Mac mini"), W.runsOn(hosted, "Mac mini")], ["Mac mini", "Mac mini", "mcp.example.com:8443"]);
+  const at = (...urls) => W.runsOn({ mode: "remote_mcp", remote_mcp_url: urls[0], ...(urls.length > 1 ? { remote_mcp_servers: urls } : {}) }, "x");
+  assert.deepEqual([at("m\u200bcp"), at()], ["m\\u{200b}cp", "Hosted server"]);
+  // R1-P2-2: a host a profile fills in is never said, neither its braces nor an engine's encoding of them: an input's, one
+  // with a port of its own, a choice's, part of a host. A field after the host leaves the host as it is.
+  for (const url of ["https://{endpoint}", "https://{site}/m\u200bcp", "https://{host}:{port}/mcp", "https://{region.mcp}/mcp", "https://{subdomain}.example.com/mcp", "https://%7Bhost%7D/mcp", "{endpoint}"]) assert.equal(at(url), "Hosted server", url);
+  assert.equal(at("https://mcp.example.com/{tenant}/mcp"), "mcp.example.com");
+  assert.deepEqual([at("https://{a}/mcp", "https://{b}/mcp"), at("https://{a}/one", "https://{a}/two")], ["2 hosted servers", "Hosted server"]);
+  // Several servers behind one sign-in: counted by host, never the first alone; each address in the details.
+  const bundle = { ...hosted, remote_mcp_url: "https://a.example.com/one", remote_mcp_servers: ["https://a.example.com/one", "https://a.example.com/two", "https://b.example.com/mcp"] };
+  assert.deepEqual([W.runsOn(bundle, "x"), W.runsOn({ ...bundle, remote_mcp_servers: bundle.remote_mcp_servers.slice(0, 2) }, "x")], ["2 hosted servers", "a.example.com"]);
+  // The confirm: a plain fact each, none of them code; what the hub does not say is left out.
+  const p = (o) => ({ id: "x", name: "X", line: "", type: "cli", state: "test", level: "standard", runs: cli, ...o });
+  const facts = (o, shut) => G.approveFacts(p(o), "Mac mini", shut).map((f) => [f.k, f.v, ...(f.help ? [f.help] : [])]);
+  assert.deepEqual(facts({}), [["Kind", "Command-line tool"], ["Runs on", "Mac mini"], ["Can do", "Reads and makes changes"], ["Other machines", "Can use it through Mac mini"]]);
+  assert.deepEqual(facts({}, "cannot").at(-1), ["Other machines", "Cannot use it yet", "Not supported on Mac mini."]);
+  assert.deepEqual(facts({ type: "mcp", level: "admin", runs: hosted }), [["Kind", "MCP server"], ["Runs on", "mcp.example.com:8443"], ["Can do", "Full access"]]);
+  assert.deepEqual(facts({ level: undefined, runs: undefined }), [["Kind", "Command-line tool"], ["Runs on", "Mac mini"]]);
+});
+
+test("R1-P2-1: other machines, in test and approved, for each way the plugin's machine may stand", async () => {
+  const W = await loadTsx("settings/integrations/PluginRuns", { "./catalog": C });
+  const caps = { can: { sandboxes_integrations: true, online: true }, cannot: { sandboxes_integrations: false, online: true }, offline: { sandboxes_integrations: false, online: false } };
+  const G = await loadTsx("settings/integrations/PluginDetail", {
+    "./catalog": C,
+    "./AccessSheet": A,
+    "./Detail": D,
+    "./PluginRuns": W,
+    // As api.ts says them (integrations-wave-b-wire.test.mjs holds its own).
+    "./api": {
+      nodeCapabilities: (n) => caps[n],
+      sandboxesIntegrations: (n) => caps[n]?.sandboxes_integrations === true,
+      hostConnected: (m) => (m && m.heard !== false ? m.connected : undefined),
+      hostBlocked: (c, connected) => (connected === false || c?.online === false ? "offline" : c ? "cannot" : "unknown"),
+    },
+  });
+  const machines = [mac("can", "Mac mini"), mac("cannot", "Mac mini"), mac("offline", "Mac mini", false), mac("unknown", "Mac mini")];
+  const conn = { id: "k" };
+  /** What the page's details and Approve's confirm say of a plugin on `node`, and whether Approve is offered. */
+  const said = (state, node, k) => {
+    const p = { id: "x", name: "X", line: "", type: "cli", state, node, level: "standard", runs: { mode: "cli", args: [] } };
+    const shut = G.pluginShut(p, node, machines, true);
+    const { v, help } = W.otherMachinesSays(G.pluginOthersAt(p, true, k), "Mac mini", p.runs, shut);
+    const f = G.approveFacts(p, "Mac mini", shut).find((x) => x.k === "Other machines");
+    return { page: [v, help], confirm: [f.v, f.help], fault: C.pluginHealth(p, machines).fault };
+  };
+  const THROUGH = "Can use it through Mac mini";
+  const why = {
+    cannot: ["Cannot use it yet", "Not supported on Mac mini."],
+    offline: ["Not known yet", "Mac mini is offline."],
+    unknown: ["Not known yet", "Waiting to hear from Mac mini."],
+    gone: ["Cannot use it", "Its machine is gone."],
+  };
+  assert.deepEqual(said("test", "can"), { page: ["Cannot use it until approved", undefined], confirm: [THROUGH, undefined], fault: false });
+  assert.deepEqual(said("ok", "can", conn), { page: [THROUGH, undefined], confirm: [THROUGH, undefined], fault: false });
+  // A machine that is offline or gone is a fault of the plugin's health, which offers no Approve: its reason is said all the same.
+  for (const [node, says] of Object.entries(why))
+    for (const [state, k] of [["test", undefined], ["ok", conn], ["ok", undefined]]) assert.deepEqual(said(state, node, k), { page: says, confirm: says, fault: node === "offline" || node === "gone" }, `${state} ${node}`);
+  // Off is the owner's own word alone, wherever the machine stands; approved, but not read yet, is as the hub has it by default.
+  for (const node of ["can", ...Object.keys(why)]) assert.deepEqual(said("ok", node, { ...conn, proxy_allowed: false }).page, ["Cannot use it", undefined], node);
+  const at = (state, loaded, k) => G.pluginOthersAt({ state }, loaded, k);
+  assert.deepEqual([at("test", false), at("test", true), at("ok", false), at("ok", true), at("ok", true, conn), at("ok", true, { proxy_allowed: false })], ["test", "test", "on", "test", "on", "off"]);
+  // DP-P2-5: the page's Level says what it can do in Approve's words.
+  assert.deepEqual(["read_only", "standard", "admin", undefined].map((level) => G.pluginCan({ level })), ["Reads only", "Reads and makes changes", "Full access", undefined]);
+  assert.ok(plugin.includes('<LRow name="Level" line={pluginCan(p())} value={x()} />'));
+});
+
+test("itm_01MAQ6RNZBWMRJPTDRY3C134K0: a plugin's helper programs and extra ports, in its technical details", async () => {
   // Its JSX drawn as a tree here, so what a fact shows is read, not only that it is there.
   const W = await loadTsx(
     "settings/integrations/PluginRuns",
@@ -1104,36 +1193,43 @@ test("itm_01MAQ6RNZBWMRJPTDRY3C134K0: a plugin's helper programs and extra ports
   const field = (port_field, default_ports, security) => ({ port_field, default_ports, security });
   const mail = { ...base, exec_helpers: ["printenv", "trivy"], egress_ports: [own(993, "tls"), own(587, "smtp_starttls"), field("imap_port", [993], "tls"), field("smtp_port", [587, 2587], "smtp_starttls"), field("alt_port", [], "tls")] };
   const hash = `sha256:${"ab".repeat(32)}`;
-  const facts = (r, o = {}) => W.runsFacts(r, { machine: "Mac mini", hash, ...o });
+  const facts = (r, o = {}) => factsOf(W.detailGroups(r, { machine: "Mac mini", others: "on", hash, ...o })).map((f) => ({ ...f, k: f.k.replace(/^Other machines: /, "") }));
   const keys = (r, o) => facts(r, o).map((f) => f.k);
   const fact = (r, k, o) => facts(r, o).find((f) => f.k === k);
+  // DP-P1-2: each word of a command, and each part of an address or a path, whole on its line (`.arg`).
+  const args = (v) => all(v, "arg").map(text);
+  const cmds = { ...base, args: ["two words"], triggers: [{ id: "t", name: "Deploy failed", kind: "poll", every_secs: 60, args: ["list", "--status", "failed"] }], setup: [{ step: "test", provider: "work", args: ["auth", "--json"] }] };
+  assert.deepEqual(args(fact(cmds, "What it runs: Command").v), ["mailroom", "'two words'"]);
+  assert.deepEqual(args(fact(cmds, "What it runs: Triggers").v), ["mailroom", "'two words'", "list", "--status", "failed"]);
+  assert.deepEqual(args(fact(cmds, "Sign-in: Steps").v), ["mailroom", "'two words'", "auth", "--json"]);
+  assert.equal(says(all(fact(cmds, "What it runs: Triggers").v, "code")), "mailroom 'two words' list --status failed", "copied, it is the command");
+  assert.deepEqual([says(all(fact(cmds, "What it runs: Triggers").v, "um-int-runs-k")), says(all(fact(cmds, "Sign-in: Steps").v, "um-int-runs-k"))], ["Deploy failed \u00b7 Polls every 1 min", "Check \u00b7 work"]);
+  assert.deepEqual(args(fact(base, "Plugin file: File", { file: "/Users/sam/x-y/pill-plugin.json" }).v), ["/", "Users/", "sam/", "x-y/", "pill-plugin.json"]);
+  // A variable too wide for its line breaks after its `=`, never a letter from its end; read or copied, it is as it is written.
+  const env = fact({ ...base, env_overrides: { API_HOST: "api.example.com/a=b c", EMPTY: "", ODD: "x\u202ey" } }, "What it runs: Variables").v;
+  assert.deepEqual(all(env, "code").map((c) => args(c)), [["API_HOST=", "api.example.com/a=b c"], ["EMPTY=", ""], ["ODD=", "x\\u{202e}y"]]);
+  assert.deepEqual(all(env, "code").map(text), ["API_HOST=api.example.com/a=b c", "EMPTY=", "ODD=x\\u{202e}y"]);
+  // A templated server's whole address, said in the details as it is written.
+  const templated = { ...base, mode: "remote_mcp", remote_mcp_url: "https://{host}:{port}/mcp" };
+  assert.equal(says(fact(templated, "What it runs: Address").v), "https://{host}:{port}/mcp");
   const LINES = ["993 TLS", "587 SMTP STARTTLS", "imap_port default 993 TLS", "smtp_port defaults 587, 2587 SMTP STARTTLS", "alt_port from setup TLS"];
 
-  // In full: with Other machines and Network, in one group before the manifest, each with its help.
-  const FULL = ["Runs", "Variables", "Installs", "Sign-in and checks", "Secret variables", "Other machines", "Helper programs", "Network", "Extra ports", "Manifest"];
-  assert.deepEqual(keys(mail), FULL);
-  assert.deepEqual([fact(mail, "Helper programs").long, fact(mail, "Helper programs").help], [true, "What else a call from another machine may start."]);
-  assert.deepEqual([fact(mail, "Extra ports").long, fact(mail, "Extra ports").help], [true, "Besides 443, for calls from other machines."]);
-  // In test: what approving opens, its hosts with the ports they apply to.
-  const inTest = { proxyAllowed: false, pending: true };
-  assert.deepEqual([keys(mail, inTest), fact(mail, "Other machines", inTest).v], [FULL, "Cannot call it until approved"]);
-  assert.equal(says(fact(mail, "Network", inTest).v), "imap.example.com");
-  assert.equal(fact({ ...mail, network_hosts: [] }, "Network", inTest).v, "None");
-  // Approved and off: no hosts, but the helpers and ports are still there to read before it is turned on again.
-  const off = { proxyAllowed: false };
-  assert.deepEqual([keys(mail, off), fact(mail, "Other machines", off).v], [FULL.filter((k) => k !== "Network"), "Cannot call it"]);
-  // Pending changes nothing where they may call it, nor for a hosted server, which is the hub's own call.
-  assert.equal(fact(mail, "Other machines", { pending: true }).v, "Can call it through Mac mini");
+  // With whether other machines may use it, and the hosts they reach, in one group before the file.
+  const FULL = ["What it runs: Command", "What it runs: Variables", "What it runs: Installs", "What it runs: Secret variables", "Sign-in: Steps", "Access", "Helper programs", "Network", "Extra ports", "Plugin file: Checksum"];
+  assert.deepEqual([fact(mail, "Helper programs").long, "help" in fact(mail, "Helper programs")], [true, false], "its group says whose calls");
+  assert.deepEqual([fact(mail, "Extra ports").long, fact(mail, "Extra ports").help], [true, "Besides 443."]);
+  // All of it whatever Access is: in test, what approving opens; off, what turning it on again would.
+  const inTest = { others: "test" };
+  const off = { others: "off" };
+  const shut = { others: "test", shut: "cannot" };
+  for (const o of [{}, inTest, off, shut]) assert.deepEqual([keys(mail, o), says(fact(mail, "Network", o).v)], [FULL, "imap.example.com"]);
+  assert.deepEqual([inTest, off, shut].map((o) => fact(mail, "Access", o).v), ["Cannot use it until approved", "Cannot use it", "Cannot use it yet"]);
+  assert.equal(fact({ ...mail, network_hosts: [] }, "Network", inTest).v, W.NETWORK_NONE);
+  // A hosted server is the hub's own call: none of the three is its to have.
   const hosted = { ...mail, mode: "remote_mcp", remote_mcp_url: "https://mcp.example.com" };
-  assert.deepEqual([keys(hosted, inTest).filter((k) => FULL.slice(5, 9).includes(k)), fact(hosted, "Other machines", inTest).v], [["Other machines"], W.HOSTED_EVERYWHERE]);
-  assert.deepEqual([W.otherMachinesSays(false, "Mac mini", undefined, true), W.otherMachinesSays(true, "Mac mini", undefined, true)], ["Cannot call it until approved", "Can call it through Mac mini"]);
-  // The confirm: the group right after Installs, before the sign-ins however long they are, with no hosts and no help.
-  const signIn = { hosted: false, authorize_url: "https://id.example.com/authorize", setup_values: [], extra_params: { prompt: "consent" }, scopes: [{ scopes: ["mail.read"] }], require_granted_scope: false, token_audiences: [] };
-  assert.deepEqual(keys({ ...mail, sign_ins: [signIn] }, { brief: true }), ["Runs", "Installs", "Other machines", "Helper programs", "Extra ports", "Sign-in and checks", "Sign-in addresses", "Sign-in parameters", "Scopes", "Manifest"]);
-  assert.ok(!keys(mail, { brief: true, pending: true }).includes("Network"));
-  for (const k of ["Helper programs", "Extra ports"]) assert.deepEqual([fact(mail, k, { brief: true }).long, "help" in fact(mail, k, { brief: true })], [true, false]);
+  assert.deepEqual([keys(hosted, inTest).filter((k) => FULL.slice(5, 9).includes(k)), fact(hosted, "Access", inTest).v], [["Access"], W.HOSTED_EVERYWHERE]);
   // What each says, the same everywhere it is said.
-  for (const o of [{}, inTest, off, { brief: true }]) {
+  for (const o of [{}, inTest, off, shut]) {
     const helpers = fact(mail, "Helper programs", o).v;
     assert.equal(helpers.cls, "um-int-runs-w");
     assert.deepEqual(all(helpers, "code").map(text), ["printenv", "trivy"]);
@@ -1147,12 +1243,8 @@ test("itm_01MAQ6RNZBWMRJPTDRY3C134K0: a plugin's helper programs and extra ports
   // Either alone; none declared, or a hub that says neither: nothing said.
   assert.ok(keys({ ...base, exec_helpers: ["node"] }).includes("Helper programs") && !keys({ ...base, exec_helpers: ["node"] }).includes("Extra ports"));
   assert.ok(keys({ ...base, egress_ports: [own(993, "tls")] }).includes("Extra ports") && !keys({ ...base, egress_ports: [own(993, "tls")] }).includes("Helper programs"));
-  for (const o of [{}, { brief: true }]) {
-    assert.deepEqual(keys({ ...base, exec_helpers: [], egress_ports: [] }, o), keys(base, o));
-    assert.ok(!keys(base, o).some((k) => k === "Helper programs" || k === "Extra ports"));
-    // A hosted server is the hub's own call: neither is its to have.
-    assert.ok(!keys({ ...mail, mode: "remote_mcp", remote_mcp_url: "https://mcp.example.com" }, o).some((k) => k === "Helper programs" || k === "Extra ports"));
-  }
+  assert.deepEqual(keys({ ...base, exec_helpers: [], egress_ports: [] }), keys(base));
+  assert.ok(!keys(base).some((k) => k === "Helper programs" || k === "Extra ports"));
 
   // The manifest's own text is escaped wherever it is drawn, a word with none here as it is written.
   const odd = { ...base, exec_helpers: ["a\u202eb"], egress_ports: [field("p\u200bq", [993], "t\u202els"), field("x", [], "constructor")] };
@@ -1200,18 +1292,9 @@ test("a plugin's helper programs and extra ports as the hub says them: left out 
 });
 
 test("#25724: a plugin's own switch for other machines and sandboxes, as an integration's Runs on draws it", async () => {
-  const W = await loadTsx("settings/integrations/PluginRuns");
   const runs = (mode, proxy_allowed) => ({ mode, command: "dia", args: [], env_overrides: {}, proxy_allowed, network_hosts: ["api.example.com"], triggers: [], setup: [], seed_files: [], extra_envs: [], secret_envs: [] });
-  const others = (facts) => facts.find((f) => f.k === "Other machines").v;
-  // The owner's word on its connection over the manifest's, either way; none said, the manifest's.
-  assert.equal(others(W.runsFacts(runs("cli", false), { machine: "Mac mini", proxyAllowed: true })), "Can call it through Mac mini");
-  assert.equal(others(W.runsFacts(runs("cli", true), { machine: "Mac mini", proxyAllowed: false })), "Cannot call it");
-  assert.equal(others(W.runsFacts(runs("cli", true), { machine: "Mac mini" })), "Can call it through Mac mini");
-  assert.equal(others(W.runsFacts(runs("cli", false), { machine: "Mac mini" })), "Cannot call it");
-  // Its hosts follow the same word: never listed once the owner shut it.
-  assert.ok(!W.runsFacts(runs("cli", true), { machine: "Mac mini", proxyAllowed: false }).some((f) => f.k === "Network"));
-  assert.ok(W.runsFacts(runs("cli", false), { machine: "Mac mini", proxyAllowed: true }).some((f) => f.k === "Network"));
-  assert.ok(W2src().includes("proxyAllowed: props.proxyAllowed"));
+  // Its technical details say the switch's word once it is usable; until then that approving lets them, where it can.
+  assert.ok(plugin.includes("const othersAt = () => pluginOthersAt(p(), rows.loaded(), conn());"));
   // As the hub reads it: on by default, whatever the manifest; the owner's false on its connection is the only off.
   assert.equal(G.pluginProxyOn({ runs: runs("stdio_mcp", false) }, { proxy_allowed: true }), true);
   assert.equal(G.pluginProxyOn({ runs: runs("stdio_mcp", true) }, { proxy_allowed: false }), false);
@@ -1245,9 +1328,8 @@ test("#25724: a plugin's own switch for other machines and sandboxes, as an inte
   assert.ok(plugin.includes('if (!a.ok) return void setAskWhy(plainWords(a.reason, "Not allowed") || "Not allowed");'));
   // n2: its connection gone while it was open, Allow closes it rather than doing nothing.
   assert.ok(plugin.includes("if (!k) return void setAsking(false);"));
-  // m3: the "Other machines" fact says what holds now, never "Can call it" under a shut gate's caption (r1: nor while it
-  // is in test, nor on a hosted server).
-  assert.ok(plugin.includes("proxyAllowed={usable() && pluginHosted(p()) && proxyOn() && gate().open}"));
+  // m3: the details say what holds now, never "Can use it" under a shut gate's caption.
+  assert.ok(plugin.includes('const shut = () => (p().node ? pluginShut(p(), p().node!, machines(), machines.loaded()) : "unknown");'));
   assert.ok(plugin.includes("const a = await updateConnection({ connection: k.id, proxy_allowed: true });"));
   assert.ok(plugin.includes("wroteOf(await updateConnection({ connection: k.id, proxy_allowed: false }))"));
   assert.ok(plugin.includes('toast("Other machines can use it");'));
