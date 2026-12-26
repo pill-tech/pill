@@ -3329,15 +3329,25 @@ custom plugin**: the full path of its `pill-plugin.json` (or one under
   hosted server how its client is got and proves itself, the redirect
   URI, what limits Read-only and whose tokens it accepts; never a client
   secret; and only of a sign-in Pill itself makes, never of an `oauth` a
-  program's own sign-in leaves unread), whether other machines may call it
-  through its own, and the `manifest_sha256` of the text checked. Where other machines may call it,
-  **Network** lists the hosts such a call may reach
+  program's own sign-in leaves unread), whether other machines may call
+  it through its own (**Other machines**), and the `manifest_sha256` of
+  the text checked. What such a call is allowed stands with **Other
+  machines**: **Helper programs**, what else it may start
+  (`runtime.exec_helpers`); **Network**, the hosts it may reach
   (`permissions.network`), plus the site or server a profile names, or
-  says **None** where the manifest lists no host. Every C0 and C1
-  control, format character (bidi marks, zero-width characters), the
-  line and paragraph separators `U+2028` and `U+2029`, and the fillers
-  that draw as blank (Hangul's `U+115F`, `U+1160`, `U+3164` and `U+FFA0`,
-  and Braille's blank `U+2800`) are shown as `\u{...}` escapes, never
+  **None** where the manifest lists no host; and **Extra ports**, those
+  besides 443 (`runtime.egress_ports`), each with how it is held to TLS.
+  A port a profile gives (`port_field`) is said by its field's name, with
+  every port the manifest itself may fill it with (its default, a
+  preset's and a choice's) that such a call may name, or **from setup**
+  where there is none. **Network** is left out where other machines may
+  not call it, except in test; the helper programs and extra ports are
+  shown either way. A hosted server has none of the three: the hub calls
+  it itself. Every C0 and C1 control, format character (bidi marks,
+  zero-width characters), the line and paragraph separators `U+2028` and
+  `U+2029`, and the fillers that draw as blank (Hangul's `U+115F`,
+  `U+1160`, `U+3164` and `U+FFA0`, and Braille's blank `U+2800`) are
+  shown as `\u{...}` escapes, never
   hidden. **Add plugin** passes the
   hash back (`integration.plugin_add`'s `manifest_sha256`) with the file's
   real path, and the hub refuses the add if the file on the machine changed
@@ -3351,11 +3361,13 @@ custom plugin**: the full path of its `pill-plugin.json` (or one under
   what every run is planned from: an edit to the file afterwards changes
   nothing. To use an edited file, remove the plugin and add it again.
 - **Approving it.** The plugin's page shows the same details in full,
-  read from the hub's kept copy. **Approve**'s confirm sums up what
-  decides it: what it runs, what it installs, how many setup steps it
-  has, the sign-in addresses and parameters in full, how many scopes each
-  level asks for, whether other machines may call it, and the start of
-  its hash. If its connection cannot be made, it stays in
+  read from the hub's kept copy; until it is approved, **Other machines**
+  says they cannot call it yet, unless it is a hosted server. **Approve**'s confirm sums up what
+  decides it: what it runs, what it installs, whether other machines may
+  call it, with the helper programs and extra ports such a call is
+  allowed, how many setup steps it has, the sign-in addresses and
+  parameters in full, how many scopes each level asks for, and the start
+  of its hash. If its connection cannot be made, it stays in
   test.
 - **When it no longer passes.** A kept plugin whose text no longer reads,
   no longer matches its hash or no longer passes its checks is listed in

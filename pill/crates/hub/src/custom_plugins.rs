@@ -30,7 +30,7 @@ use std::sync::{Arc, RwLock};
 
 use pill_plugin::integration::{placeholders, AuthFlow, AuthWay, FieldType, IntegrationManifest, OauthScopes, RemoteMcpClientRegistration, RuntimeMode};
 use pill_proto::integrations_exec::{is_reserved_built_in_id, reserved_id_refused, MAX_PLUGIN_MANIFEST_BYTES};
-use pill_proto::{CapabilityTier, NodeId, PluginDownload, PluginExecution, PluginInstallPlan, PluginSetupStep, PluginSetupValue, PluginSignIn, PluginSignInScopes, PluginTriggerRun};
+use pill_proto::{CapabilityTier, NodeId, PluginDownload, PluginEgressPort, PluginExecution, PluginInstallPlan, PluginSetupStep, PluginSetupValue, PluginSignIn, PluginSignInScopes, PluginTriggerRun};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -321,10 +321,58 @@ fn sign_ins_of(manifest: &IntegrationManifest) -> Vec<PluginSignIn> {
     sign_ins
 }
 
+/// The ports besides 443 the manifest declares (`runtime.egress_ports`), in
+/// its order. One a profile gives (`port_field`) says every port the
+/// manifest itself may fill it with, in each way in that asks for it beside
+/// a server's name: its default, the way's preset and what a choice sets it
+/// to ([`IntegrationManifest::profile_values`]), so none is hidden behind
+/// the field's name; but none a call from elsewhere is refused or has
+/// already ([`pill_proto::integrations_exec::egress_port_check`]: 443, 0,
+/// any other system port). A command-line tool's alone: nothing else is
+/// held to them.
+fn egress_ports_of(manifest: &IntegrationManifest) -> Vec<PluginEgressPort> {
+    if manifest.runtime.mode != RuntimeMode::Cli {
+        return Vec::new();
+    }
+    // A port as a manifest writes one for an input: a number, or its digits.
+    let port_in = |value: &Value| value.as_u64().and_then(|port| u16::try_from(port).ok()).or_else(|| value.as_str()?.trim().parse().ok());
+    let ways = manifest.auth.ways();
+    let given = |name: &str| {
+        let mut ports: Vec<u16> = Vec::new();
+        for way in &ways {
+            let mut asked = way.fields.iter().filter(|field| field.field_type == FieldType::Host).filter_map(|field| field.port.as_ref()).filter(|port| port.name == name).peekable();
+            if asked.peek().is_none() {
+                continue;
+            }
+            let sets = way.fields.iter().filter(|field| field.field_type == FieldType::Select).flat_map(|field| &field.options).filter_map(|option| option.set.get(name));
+            for port in asked.map(|port| port.default).chain(way.preset.get(name).into_iter().chain(sets).filter_map(port_in)) {
+                if pill_proto::integrations_exec::egress_port_check(port).is_ok() && !ports.contains(&port) {
+                    ports.push(port);
+                }
+            }
+        }
+        ports
+    };
+    manifest
+        .runtime
+        .egress_ports
+        .iter()
+        .map(|rule| {
+            let security = word(&rule.security);
+            // As a run reads it: the manifest's own port before a field's.
+            match (rule.port, &rule.port_field) {
+                (None, Some(name)) => PluginEgressPort { port: None, port_field: Some(name.clone()), default_ports: given(name), security },
+                (port, _) => PluginEgressPort { port, port_field: None, default_ports: Vec::new(), security },
+            }
+        })
+        .collect()
+}
+
 /// What a plugin runs, from its checked manifest: its program and fixed
 /// arguments, a hosted server's address and the fixed headers sent to it,
 /// the variables set on every run, whether other machines may
-/// call it and which hosts they may reach, what installing it downloads or
+/// call it, which hosts and ports they may reach and which helper programs
+/// a command-line tool may start for them, what installing it downloads or
 /// installs, each trigger's arguments, its setup steps, what each
 /// profile adds (seed files, more variables), the variables its secrets
 /// reach it in (names alone) and what it sets of each browser sign-in.
@@ -350,6 +398,8 @@ pub fn execution_of(manifest: &IntegrationManifest) -> PluginExecution {
         proxy_allowed: runtime.proxy_allowed(),
         local_host_only: runtime.execution_locality == pill_plugin::integration::ExecutionLocality::LocalHostOnly,
         network_hosts: manifest.permissions.network.clone(),
+        egress_ports: egress_ports_of(manifest),
+        exec_helpers: if runtime.mode == RuntimeMode::Cli { runtime.exec_helpers.clone() } else { Vec::new() },
         install,
         triggers: manifest
             .triggers
@@ -1802,6 +1852,109 @@ mod tests {
         let wire = serde_json::to_value(&run).unwrap();
         assert_eq!(wire["secret_envs"], json!(["EXAMPLE_ACCESS_TOKEN", "EXAMPLE_TOKEN"]));
         assert!(serde_json::to_value(PluginExecution::default()).unwrap().get("secret_envs").is_none());
+    }
+
+    /// `itm_01MAQ6RNZBWMRJPTDRY3C134K0`: the ports and helper programs a
+    /// call from elsewhere is allowed beyond its sandbox's own are said to
+    /// the owner, a port field with every port the manifest may fill it with.
+    #[test]
+    fn declared_ports_and_helper_programs_are_said_to_the_owner_alone() {
+        let own = |port: u16, security: &str| PluginEgressPort { port: Some(port), security: security.into(), ..PluginEgressPort::default() };
+        let field = |name: &str, default_ports: &[u16], security: &str| PluginEgressPort { port: None, port_field: Some(name.into()), default_ports: default_ports.to_vec(), security: security.into() };
+
+        // A built-in that declares both, as shipped.
+        let bundled = Catalog::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins"));
+        let emails = execution_of(&bundled.get("emails").expect("emails is bundled").manifest);
+        assert_eq!(emails.exec_helpers, ["pill-printenv"]);
+        assert_eq!(emails.egress_ports, [own(993, "tls"), own(587, "smtp_starttls"), field("imap_port", &[993], "tls"), field("smtp_port", &[587], "smtp_starttls")]);
+
+        // A custom one: two ways in that each ask for the port, one with a
+        // choice that moves it (a number, digits, a repeat and a word).
+        let mut mail = manifest("com.example.mailroom");
+        let way = mail["auth"].take();
+        let host = |port: u16| json!({ "name": "server", "label": "Server", "type": "host", "port": { "name": "server_port", "default": port } });
+        let (mut home, mut work) = (way.clone(), way);
+        (home["id"], home["name"], home["fields"]) = (json!("home"), json!("Home"), json!([host(993)]));
+        (work["id"], work["name"]) = (json!("work"), json!("Work"));
+        work["fields"] = json!([
+            host(995),
+            { "name": "plan", "label": "Plan", "type": "select", "options": [
+                { "value": "a", "label": "A", "set": { "server_port": 2993 } },
+                { "value": "b", "label": "B", "set": { "server_port": "4993" } },
+                { "value": "c", "label": "C", "set": { "server_port": 993 } }
+            ] }
+        ]);
+        mail["auth"] = json!({ "providers": [home, work] });
+        mail["runtime"]["exec_helpers"] = json!(["trivy", "printenv"]);
+        mail["runtime"]["egress_ports"] = json!([{ "port_field": "server_port", "security": "tls" }, { "port": 587, "security": "smtp_starttls" }]);
+        let text = mail.to_string();
+        let entry = custom_entry(&text, &Catalog::default()).unwrap_or_else(|why| panic!("{why}"));
+        let run = execution_of(&entry.manifest);
+        assert_eq!(run.exec_helpers, ["trivy", "printenv"], "in the manifest's order");
+        assert_eq!(run.egress_ports, [field("server_port", &[993, 995, 2993, 4993], "tls"), own(587, "smtp_starttls")]);
+        let said = serde_json::to_value(&run).unwrap();
+        assert_eq!(said["egress_ports"], json!([{ "port_field": "server_port", "default_ports": [993, 995, 2993, 4993], "security": "tls" }, { "port": 587, "security": "smtp_starttls" }]));
+        assert_eq!(serde_json::from_value::<PluginExecution>(said.clone()).unwrap(), run);
+        // A hub from before says neither, and a plugin that declares none
+        // leaves both out.
+        let mut older = said;
+        for key in ["egress_ports", "exec_helpers"] {
+            older.as_object_mut().unwrap().remove(key);
+        }
+        let older = serde_json::from_value::<PluginExecution>(older).unwrap();
+        assert!(older.egress_ports.is_empty() && older.exec_helpers.is_empty());
+        let plain = serde_json::to_value(execution_of(&custom_entry(&manifest("com.example.weatherdesk").to_string(), &Catalog::default()).unwrap().manifest)).unwrap();
+        assert!(plain.get("egress_ports").is_none() && plain.get("exec_helpers").is_none(), "{plain}");
+        // The owner's row alone says them.
+        let plugin = stored("com.example.mailroom", &text);
+        assert_eq!(plugin_row(&plugin, &entry, true)["execution"]["exec_helpers"], json!(["trivy", "printenv"]));
+        assert!(plugin_row(&plugin, &entry, false).get("execution").is_none());
+
+        // Unchecked: a preset beside the field is said too, what is no port
+        // is not, and a way that does not ask for the port gives none.
+        let mut odd = mail.clone();
+        odd["auth"]["providers"][0]["preset"] = json!({ "server_port": "1993" });
+        odd["auth"]["providers"][1]["fields"][1]["options"] = json!([
+            { "value": "a", "label": "A", "set": { "server_port": 70000 } },
+            { "value": "b", "label": "B", "set": { "server_port": "imaps" } },
+            { "value": "c", "label": "C", "set": { "server_port": 0 } }
+        ]);
+        let ports = |raw: &Value| execution_of(&IntegrationManifest::from_json(&raw.to_string()).unwrap()).egress_ports;
+        assert_eq!(ports(&odd)[0], field("server_port", &[993, 1993, 995], "tls"));
+        odd["auth"]["providers"][1]["fields"] = json!([]);
+        odd["auth"]["providers"][1]["preset"] = json!({ "server_port": 6993 });
+        assert_eq!(ports(&odd)[0], field("server_port", &[993, 1993], "tls"));
+
+        // Nor is one a call from elsewhere is refused, or has already:
+        // wherever it is written, beside one that is said.
+        for (default, said) in [(0, vec![]), (443, vec![]), (22, vec![]), (993, vec![993])] {
+            let mut fills = mail.clone();
+            fills["auth"]["providers"].as_array_mut().unwrap().truncate(1);
+            fills["auth"]["providers"][0]["fields"] = json!([host(default)]);
+            assert_eq!(ports(&fills)[0], field("server_port", &said, "tls"), "default {default}");
+            fills["auth"]["providers"][0]["preset"] = json!({ "server_port": 443 });
+            fills["auth"]["providers"][0]["fields"] = json!([
+                host(default),
+                { "name": "plan", "label": "Plan", "type": "select", "options": [
+                    { "value": "a", "label": "A", "set": { "server_port": 22 } },
+                    { "value": "b", "label": "B", "set": { "server_port": "443" } },
+                    { "value": "c", "label": "C", "set": { "server_port": 0 } },
+                    { "value": "d", "label": "D", "set": { "server_port": 2993 } }
+                ] }
+            ]);
+            let said: Vec<u16> = said.into_iter().chain([2993]).collect();
+            assert_eq!(ports(&fills)[0], field("server_port", &said, "tls"), "default {default}, with choices");
+        }
+
+        // Neither is for an MCP server: refused, and unchecked never said.
+        for mut server in [mcp_manifest("com.example.askdesk"), remote_manifest("com.example.notes")] {
+            server["runtime"]["exec_helpers"] = json!(["node"]);
+            server["runtime"]["egress_ports"] = json!([{ "port": 993, "security": "tls" }]);
+            let why = custom_entry(&server.to_string(), &Catalog::default()).unwrap_err();
+            assert!(why.contains("runtime.exec_helpers is for runtime.mode cli alone") && why.contains("runtime.egress_ports is for runtime.mode cli alone"), "{why}");
+            let run = execution_of(&IntegrationManifest::from_json(&server.to_string()).unwrap());
+            assert!(run.exec_helpers.is_empty() && run.egress_ports.is_empty(), "{:?}", run.mode);
+        }
     }
 
     /// m5: a kept MCP server that no longer passes its checks is still

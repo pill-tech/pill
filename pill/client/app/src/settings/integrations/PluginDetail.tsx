@@ -273,8 +273,9 @@ function Page(props: { p: PluginRow; go: GoTo }): JSX.Element {
         </LSection>
       </Show>
       {/* Other machines says what holds now: the switch's word, while it is usable on a machine of the owner's that can
-          hold a call from elsewhere. A hosted server's says the hub calls it for every machine. */}
-      <PluginRunsSection runs={p().runs} machine={here()} hash={p().manifest_sha256} proxyAllowed={usable() && pluginHosted(p()) && proxyOn() && gate().open} id="plg-runs" />
+          hold a call from elsewhere; until it is approved, that approving is what opens it. A hosted server's says the hub
+          calls it for every machine. */}
+      <PluginRunsSection runs={p().runs} machine={here()} hash={p().manifest_sha256} proxyAllowed={usable() && pluginHosted(p()) && proxyOn() && gate().open} pending={approvable()} id="plg-runs" />
       <Show when={pluginLevel(p())}>
         {(x) => (
           <LSection name="Can do" id="plg-level">

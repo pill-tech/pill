@@ -425,6 +425,31 @@ html[data-u-at="phone"] .um-int-add-out > .us-sec + .us-sec {
 :is(.um-int-runs-sec, .um-int-runs-cf) .um-int-runs-u {
   word-break: normal;
 }
+/* An extra port: the port or its field, what fills the field in, and how it is held to TLS as a tag. Each part whole,
+   wrapping between them where a phone's column is too narrow for all three. */
+.um-int-runs-port {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+.um-int-runs-meta {
+  min-width: 0;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+  font-variant-numeric: tabular-nums;
+}
+/* --u-step: the control's tone on whatever it sits on, the page's ground or the confirm's sheet. */
+.um-int-runs-tag {
+  max-width: 100%;
+  padding: 2px 8px;
+  border-radius: var(--u-r-pill);
+  background: var(--u-step);
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
 /* What the lines under it belong to: closer to them than to the lines before. */
 .um-int-runs-k {
   color: var(--u-text-2);

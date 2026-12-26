@@ -454,6 +454,10 @@ export interface PluginRuns {
   local_host_only: boolean;
   /** The hosts a run from another machine may reach (`permissions.network`). */
   network_hosts: string[];
+  /** The ports besides 443 such a run may reach (`runtime.egress_ports`); none from a hub that does not say it. */
+  egress_ports?: PluginEgressPort[];
+  /** The machine's own programs such a run may start (`runtime.exec_helpers`); none from a hub that does not say it. */
+  exec_helpers?: string[];
   /** No call of it reaches the network, as the hub judges it (a built-in's `runtime.offline`). */
   offline?: boolean;
   install?: { strategy: string; version?: string; package?: string; downloads: { platform: string; url: string; sha256?: string }[]; constraints: string[] };
@@ -468,6 +472,17 @@ export interface PluginRuns {
   secret_envs: string[];
   /** What the manifest sets of each browser sign-in; none from a hub that does not say it. */
   sign_ins?: PluginSignIn[];
+}
+
+/** One port besides 443 a run from another machine may reach: the manifest's own, or the one a setup field gives. */
+export interface PluginEgressPort {
+  port?: number;
+  /** The setup field that gives the port, by name; where `port` is none. */
+  port_field?: string;
+  /** Every port the manifest itself fills that field with. */
+  default_ports: number[];
+  /** How it is held to TLS: `tls` or `smtp_starttls`. */
+  security: string;
 }
 
 /** What a plugin's manifest sets of one browser sign-in, as written (never a secret); each left out where it is. */
