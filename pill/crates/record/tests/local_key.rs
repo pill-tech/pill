@@ -519,7 +519,7 @@ fn a_trusted_friend(w: &mut World) -> ContactId {
 /// done by a paired device, and by the local key only while none is paired.
 #[test]
 fn the_local_key_never_makes_anothers_handle_or_line_the_owners() {
-    let held: [(&str, Asks); 19] = [
+    let held: [(&str, Asks); 20] = [
         ("a handle of his", |_| command("assistant.contact.add_owner_line", json!({ "line": "Chat", "handle": ANOTHERS }))),
         ("You, changed", |w| command("contact.update", json!({ "contact": contact(w, true).id, "addresses": [{ "channel": "Chat", "address": ANOTHERS, "kind": "phone" }] }))),
         ("a line with his address", |_| command("channel.add", json!({ "name": "New", "plugin": CHAT, "assistant": true, "member_address": at(ANOTHERS) }))),
@@ -561,6 +561,13 @@ fn the_local_key_never_makes_anothers_handle_or_line_the_owners() {
         ("a contact's SMS", |w| {
             let friend = a_trusted_friend(w);
             command("assistant.contact.update", json!({ "contact": friend, "sms": true }))
+        }),
+        ("a contact's SMS, put back", |w| {
+            let (m, friend) = (w.member(), a_trusted_friend(w));
+            for on in [true, false] {
+                w.ok(m.clone(), command("assistant.contact.update", json!({ "contact": friend, "sms": on })));
+            }
+            command("assistant.audit.undo", json!({ "entry": latest_change(w, "assistant.contact.update") }))
         }),
         ("a held SMS in a contact's name", |w| {
             let friend = a_trusted_friend(w);

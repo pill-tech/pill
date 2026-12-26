@@ -450,6 +450,15 @@ fn an_sms_in_a_group_is_never_the_owners_or_a_contacts() {
         let message = queued.iter().find(|m| m.text.contains(word)).unwrap_or_else(|| panic!("{word}: {queued:?}"));
         assert_eq!(message.via_unproven, marked, "{word}: {message:?}");
     }
+    // A name shown with one is not kept as what that person calls themselves.
+    let shown = |name: &str, transport: Transport| match said("+15550177", Some(name), "grp-1", Some("Weekend"), &people, "hi") {
+        Command::HubChannelReceived(r) => Command::HubChannelReceived(ChannelReceived { transport: Some(transport), ..r }),
+        _ => unreachable!(),
+    };
+    s.w.ok(Actor::Hub, shown("Maya", Transport::Rich));
+    s.w.ok(Actor::Hub, shown("Not Maya", Transport::Basic));
+    let group = contact(&s.w, &weekend);
+    assert_eq!(group.member("imessage", &at("+15550177")).unwrap().seen_name.as_deref(), Some("Maya"));
     // Folded back from a turn it missed, it is no more than it was.
     let thread = conversation(&s.w, &weekend).id;
     let folded = SteerFolded { via: Some("imessage".into()), via_from: Some(at(OWNER_PHONE)), via_group: Some("grp-1".into()), via_unproven: true, ..SteerFolded::plain(thread, "hotel".into(), Actor::Outside { name: "Weekend".into() }, Vec::new(), None) };

@@ -3909,14 +3909,24 @@ fn a_handle_added_later_takes_no_held_sms() {
 #[test]
 fn an_sms_from_someone_known_is_never_dropped_unseen() {
     let mut s = setup();
-    contact(&mut s, "Maya", "+15550111", Tier::Trusted);
+    let place = s.place.clone();
+    let maya = contact(&mut s, "Maya", "+15550111", Tier::Trusted);
+    let agent = serde_json::json!({ "contact": maya, "agent": { "addresses": [{ "channel": "imessage", "address": "+15550115", "kind": "phone" }] } });
+    s.w.ok(s.w.member(), by_name("assistant.contact.update", agent));
+    s.w.ok(s.w.member(), preapprove("imessage", Some("+15550120"), Some("Sara"), &place));
     s.w.ok(s.w.member(), Command::AssistantPolicySetUnknown(PolicySetUnknown { policy: UnknownPolicy { mode: UnknownMode::Ignore, ..UnknownPolicy::default() } }));
-    for from in ["+15550111", OWNER_PHONE, "+15550999"] {
+    for from in ["+15550111", "+15550115", "+15550120", OWNER_PHONE, "+15550999"] {
         assert!(asked_to_tell(&s.w.ok(Actor::Hub, sms(at("phone", from), "by SMS"))).is_empty());
     }
     let mut held: Vec<String> = requests(&s.w).into_iter().filter(|r| r.state == RequestState::Waiting).map(|r| r.from.address).collect();
     held.sort();
-    assert_eq!(held, [OWNER_PHONE, "+15550111"], "a stranger's alone is ignored");
+    assert_eq!(held, [OWNER_PHONE, "+15550111", "+15550115", "+15550120"], "a stranger's alone is ignored");
+    // The one pre-approved is offered as who they may be, and let in on his yes.
+    let request = waiting_from(&s.w, "+15550120");
+    assert!(request.maybe.is_some());
+    let yes = Command::AssistantContactApprove(ContactApprove { request: request.id, access: AccessChoice::preset(Tier::ReadOnly), runs_at: None, name: Some("Sara".into()), contact: None, confirm_preapproval: true, messages: vec![request.held[0].id.clone()], change_access: false });
+    let sara: ContactId = made(&s.w.ok(s.w.member(), yes));
+    assert!(contact_heard(&s.w, &sara, "by SMS"));
 }
 
 #[test]
@@ -4104,14 +4114,38 @@ fn only_the_held_messages_named_are_added() {
             assert_eq!(asked_to_tell(&s.w.ok(Actor::Hub, sms(at("phone", phone), "on my way"))).len(), 1, "told of again");
             assert!(asked_to_tell(&s.w.ok(Actor::Hub, sms(at("phone", phone), "and again"))).is_empty(), "once");
         } else {
-            // They are let in from here on, and what was left still waits.
+            // One left out may be another's, whose next is not heard either.
             s.w.ok(Actor::Hub, sms(at("phone", phone), "on my way"));
-            assert!(heard(&s, owner, "on my way") && !heard(&s, owner, "forged"));
+            assert!(!heard(&s, owner, "on my way") && !heard(&s, owner, "forged"));
+            assert!(!s.w.store.find::<Contact>(maya.as_str()).unwrap().unwrap().lets_sms_in());
         }
         let left = waiting_from(&s.w, phone);
         s.w.ok(me.clone(), adds(&left, Some(into), Tier::ReadOnly, &place, &[]));
         assert!(heard(&s, owner, "forged"), "named none, all of it");
+        assert_eq!(s.w.store.find::<Contact>(maya.as_str()).unwrap().unwrap().lets_sms_in(), !owner, "with none left waiting, their next are heard");
         assert!(requests(&s.w).iter().all(|r| r.from.address != phone || (r.state == RequestState::Approved && r.held.is_empty())));
+    }
+}
+
+/// Someone new, or pre-approved, is let in with what the owner was shown: an
+/// SMS that came meanwhile waits, and lets no later one in.
+#[test]
+fn an_approval_releases_only_what_was_shown() {
+    for (from, preapproved, first) in [("+15550120", true, Transport::Basic), ("+15550130", false, Transport::Basic), ("+15550140", false, Transport::Rich)] {
+        let mut s = setup();
+        let place = s.place.clone();
+        if preapproved {
+            s.w.ok(s.w.member(), preapprove("imessage", Some(from), Some("Sara"), &place));
+        }
+        s.w.ok(Actor::Hub, Command::HubChannelReceived(by(first, at("phone", from), "shown")));
+        let shown = waiting_from(&s.w, from);
+        s.w.ok(Actor::Hub, sms(at("phone", from), "forged"));
+        let approve = ContactApprove { request: shown.id, access: AccessChoice::preset(Tier::Trusted), runs_at: Some(target(&place)), name: None, contact: None, confirm_preapproval: preapproved, messages: vec![shown.held[0].id.clone()], change_access: false };
+        let id: ContactId = made(&s.w.ok(s.w.member(), Command::AssistantContactApprove(approve)));
+        assert!(contact_heard(&s.w, &id, "shown") && !contact_heard(&s.w, &id, "forged"), "{from}");
+        assert_eq!(waiting_from(&s.w, from).held.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["forged"], "{from}");
+        s.w.ok(Actor::Hub, sms(at("phone", from), "and again"));
+        assert!(!contact_heard(&s.w, &id, "and again"), "{from}");
     }
 }
 

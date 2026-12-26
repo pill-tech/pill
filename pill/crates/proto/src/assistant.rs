@@ -1159,10 +1159,12 @@ impl GroupSender {
     /// The same sender where the message came by SMS and nothing proves
     /// they sent it: never the owner, nor a contact, and said so. The owner's
     /// address is said as the bare address, anyone else's by the name it is
-    /// known by.
+    /// known by, cut where it is too long for the mark to be kept with it.
     pub fn unproven(self, from: &ChannelAddress) -> GroupSender {
-        let name = if self.is_owner { from.address.clone() } else { self.display_name };
-        GroupSender { display_name: format!("{} (SMS, unverified)", name.trim()), is_owner: false, contact_id: None, contact_name: None }
+        const MARK: &str = " (SMS, unverified)";
+        let most = crate::rows::GROUP_MEMBER_NAME_MOST - MARK.len();
+        let name = Some(untrusted(&self.display_name, most)).filter(|name| !self.is_owner && !name.is_empty()).unwrap_or_else(|| untrusted(&from.address, most));
+        GroupSender { display_name: format!("{name}{MARK}"), is_owner: false, contact_id: None, contact_name: None }
     }
 }
 
@@ -3363,6 +3365,9 @@ mod tests {
             assert_eq!(sender, GroupSender { display_name: said.into(), is_owner: false, contact_id: None, contact_name: None });
             assert_eq!(group_speaker(&sender), format!("group:{said}"));
         }
+        // However long the name they chose, the mark is kept with it.
+        let long = who(&group, "+15550188", Some(&"x".repeat(300))).unproven(&phone("+15550188"));
+        assert!(group_speaker(&long).ends_with("xxx (SMS, unverified)"), "{long:?}");
         assert_eq!(resolve_group_sender(&group, &contacts, None, "telegram", &phone("+15550112"), None).display_name, "+15550112");
     }
 

@@ -268,7 +268,8 @@ pub(crate) fn policy_lets_sms_in(conn: &rusqlite::Connection, a: &PolicySetUnkno
 
 /// Whether approving a request as asked lets in an SMS that proves nothing
 /// of who sent it, as the owner's own word or a contact's who does more than
-/// chat: what it releases, and for a contact their next ones too.
+/// chat: what it releases, and for a contact their next ones too once none is
+/// left waiting.
 pub(crate) fn approval_lets_sms_in(conn: &rusqlite::Connection, a: &ContactApprove) -> R<bool> {
     let Some(request) = ctx::get::<AssistantRequest>(conn, a.request.as_str())? else { return Ok(false) };
     if !matches!(request.conversation, Conversation::Direct) || !request.held.iter().any(|m| m.transport == Some(Transport::Basic) && released_by(a, m)) {
@@ -2048,7 +2049,7 @@ fn hold_sms(ctx: &mut Ctx, line: &Channel, a: &ChannelReceived) -> R<Gate> {
     if a.event != InboundEvent::Message {
         return Ok(Gate::Stop(Output::Skipped { reason: "a reaction by SMS in someone's name is dropped".into() }));
     }
-    hold(ctx, line, a)
+    hold(ctx, line, a, true)
 }
 
 /// Who wrote, and what becomes of it, before any thread hears it.
@@ -2069,7 +2070,7 @@ pub(crate) fn gate(ctx: &mut Ctx, line: &mut Channel, from_member: bool, a: &Cha
             if a.event != InboundEvent::Message {
                 return Ok(Gate::Stop(Output::Skipped { reason: format!("{} is still being set up", line.name) }));
             }
-            return hold(ctx, line, a);
+            return hold(ctx, line, a, false);
         }
     }
     line.traffic.inbound += 1;
@@ -2090,7 +2091,7 @@ pub(crate) fn gate(ctx: &mut Ctx, line: &mut Channel, from_member: bool, a: &Cha
         if a.event != InboundEvent::Message {
             return Ok(Gate::Stop(Output::Skipped { reason: "a reaction from someone unknown is dropped".into() }));
         }
-        return hold(ctx, line, a);
+        return hold(ctx, line, a, false);
     }
     if from_member {
         return match no_turn(a) {
@@ -2134,7 +2135,7 @@ pub(crate) fn gate(ctx: &mut Ctx, line: &mut Channel, from_member: bool, a: &Cha
             if a.event != InboundEvent::Message {
                 return Ok(Gate::Stop(Output::Skipped { reason: "a reaction from an agent not heard here is dropped".into() }));
             }
-            return hold(ctx, line, a);
+            return hold(ctx, line, a, true);
         }
         if !policy.proves(contact, a.transport) {
             return hold_sms(ctx, line, a);
@@ -2152,7 +2153,7 @@ pub(crate) fn gate(ctx: &mut Ctx, line: &mut Channel, from_member: bool, a: &Cha
         if holder.tier() == Tier::Blocked {
             return Ok(Gate::Stop(Output::Skipped { reason: "blocked".into() }));
         }
-        return hold(ctx, line, a);
+        return hold(ctx, line, a, true);
     }
     // A pre-approval with their handle on this line approves them now: by
     // the address they wrote from, else by the `@username` the line
@@ -2179,12 +2180,12 @@ pub(crate) fn gate(ctx: &mut Ctx, line: &mut Channel, from_member: bool, a: &Cha
     if let Some(pre) = found {
         // An SMS is held for the owner to confirm, unless they only chat.
         if a.transport == Some(Transport::Basic) && pre.tier != Tier::ReadOnly {
-            return hold(ctx, line, a);
+            return hold(ctx, line, a, true);
         }
         let contact = from_preapproval(ctx, pre, line, &a.from, a.from_name.clone())?;
         return Ok(Gate::Contact(contact, false));
     }
-    hold(ctx, line, a)
+    hold(ctx, line, a, false)
 }
 
 /// The waiting pre-approval the `@username` a line vouched for names,
@@ -2317,14 +2318,15 @@ fn clip(text: &str, most: usize) -> String {
     text.chars().take(most).collect()
 }
 
-/// Holds a message from someone unknown, unanswered, as a request; never
-/// fetches its attachments.
-fn hold(ctx: &mut Ctx, line: &Channel, a: &ChannelReceived) -> R<Gate> {
+/// Holds a message, unanswered, as a request; never fetches its attachments.
+/// One from someone `known` ([`gate`]: the owner, a contact, their agent, or
+/// one pre-approved) is never dropped unseen, whatever the line does with
+/// strangers.
+fn hold(ctx: &mut Ctx, line: &Channel, a: &ChannelReceived, known: bool) -> R<Gate> {
     let mut mode = unknown_mode(ctx, line)?;
     let group = is_group(a);
     let his = group.is_none() && his_address(line, &a.from);
-    // Someone known is never dropped unseen.
-    if mode == UnknownMode::Ignore && group.is_none() && (his || ctx.list::<Contact>("1", &[])?.iter().any(|c| holds(c, &line.name, &a.from))) {
+    if known && mode == UnknownMode::Ignore {
         mode = UnknownMode::HoldSilent;
     }
     let requests = ctx.list::<AssistantRequest>("line = ?", &[Sql::Text(line.name.clone())])?;
@@ -2724,9 +2726,11 @@ pub(crate) fn approve(ctx: &mut Ctx, a: &ContactApprove) -> R<Output> {
         senders.extend(participants.iter().cloned());
         seen_in_group(&mut contact, &line, None, &senders);
     }
-    // He let an SMS of theirs in: the next ones are heard. His own stay asked,
-    // and one who only chats is heard as it is: made more, they are asked of.
-    let sms_on = lets_sms_in && contact.tier() != Tier::Owner;
+    // He let an SMS of theirs in, and left none waiting: the next ones are
+    // heard. While he leaves one, it may be another's, who would be heard
+    // too. His own stay asked, and one who only chats is heard as it is: made
+    // more, they are asked of.
+    let sms_on = lets_sms_in && contact.tier() != Tier::Owner && request.held.iter().all(|m| released_by(a, m));
     if let Some(access) = contact.access.as_mut().filter(|_| sms_on) {
         access.sms = true;
     }

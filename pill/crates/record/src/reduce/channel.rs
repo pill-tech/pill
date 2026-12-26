@@ -1442,7 +1442,9 @@ pub(crate) fn received(ctx: &mut Ctx, a: &ChannelReceived) -> R<Output> {
             // A group's people as the line shows them now: who wrote, by the
             // name it showed, and everyone in it. Never the line's own.
             if let (Conversation::Group { participants, .. }, false) = (&a.conversation, agent) {
-                if contact.is_group() && super::assistant::seen_in_group(&mut contact, &channel, Some((&a.from, a.from_name.as_deref())), participants) {
+                // An SMS that nothing proves names no one there.
+                let shown = if unproven_sender(ctx, &channel, &contact.id, a)? { None } else { a.from_name.as_deref() };
+                if contact.is_group() && super::assistant::seen_in_group(&mut contact, &channel, Some((&a.from, shown)), participants) {
                     ctx.put(&mut contact)?;
                 }
             }

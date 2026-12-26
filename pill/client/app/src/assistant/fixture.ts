@@ -29,7 +29,7 @@ export interface FixtureOptions {
   /** No node reports an isolated VM. */
   noVm?: boolean;
   /** A sender who says she's Sara, matching the name-only pre-approval. */
-  claim?: boolean;
+  claim?: boolean | "name";
   /** Nothing waiting and no one pre-approved. */
   empty?: boolean;
   /** The hub refuses every change to a contact, a pre-approval (a new one too) or the New senders rule, in its own words. */
@@ -45,7 +45,8 @@ export interface FixtureOptions {
   stale?: boolean;
   /**
    * SMS, which anyone can send in someone's name. `stale`'s from your handle and Sam's came by it, this many each (`true`:
-   * two from yours, one from Sam's); `claim`'s did, from the number Sara was pre-approved by; and Family group has two.
+   * two from yours, one from Sam's); `claim`'s did, from the number Sara was pre-approved by (`claim: "name"`: she was by
+   * name only); so did the stranger's about the permit; and Family group has two.
    */
   sms?: boolean | 1 | 2;
   /**
@@ -346,7 +347,7 @@ function build(opts: FixtureOptions): Fixture {
           held: [
             held("Hi, is this Alex? Leila from the building gave me your number about the parking spot.", today(9, 40), "+44 7700 900418"),
             held("Here's the permit", today(9, 41), "+44 7700 900418", [{ kind: "image", media_ref: "media-1", mime: "image/jpeg", name: "permit.jpg", size: 182_000, revealed: false }]),
-          ],
+          ].map((m) => ({ ...m, ...(opts.sms ? { transport: "basic" } : {}) })),
           first_seen: today(9, 40),
           last_seen: today(9, 41),
         },
@@ -379,7 +380,7 @@ function build(opts: FixtureOptions): Fixture {
                 conversation: { kind: "direct" },
                 from: { kind: "phone", address: "+1 555 010 0188" },
                 // An SMS says no name: hers is told by the number alone.
-                ...(opts.sms ? {} : { name: "Sara" }),
+                ...(opts.sms && opts.claim !== "name" ? {} : { name: "Sara" }),
                 state: "waiting",
                 maybe: APV_SARA,
                 held: [{ ...held("Hi, it's Sara about the sofa delivery", today(9, 46), "+1 555 010 0188"), ...(opts.sms ? { transport: "basic" } : {}) }],
@@ -449,7 +450,7 @@ function build(opts: FixtureOptions): Fixture {
   const preapprovals: Row[] = opts.empty
     ? []
     : [
-        { id: APV_SARA, line: "iMessage", ...(opts.sms ? { handle: { kind: "phone", address: "+15550100188" } } : {}), name_hint: "Sara", note: "Interior designer, sofa delivery", expires_at: now + 7 * DAY - HOUR, tier: "trusted", caps: capsOf("trusted"), runs_at: opts.noProviders ? SAFE : `sandbox:${SBX_HOME}`, state: "waiting", at: ago(1, 18, 0) },
+        { id: APV_SARA, line: "iMessage", ...(opts.sms && opts.claim !== "name" ? { handle: { kind: "phone", address: "+15550100188" } } : {}), name_hint: "Sara", note: "Interior designer, sofa delivery", expires_at: now + 7 * DAY - HOUR, tier: "trusted", caps: capsOf("trusted"), runs_at: opts.noProviders ? SAFE : `sandbox:${SBX_HOME}`, state: "waiting", at: ago(1, 18, 0) },
         { id: APV_HADDAD, line: "iMessage", handle: { kind: "phone", address: "+15550100177" }, name_hint: "Haddad Dental", note: "Appointment reminders", expires_at: now + 6 * DAY - HOUR, tier: "read_only", caps: capsOf("read_only"), runs_at: SAFE, state: "waiting", at: ago(1, 18, 5) },
       ];
   const routine = (n: number, name: string, when: Row, owner: string | null, line: string, on: boolean, last: number | null): Row => ({
@@ -536,6 +537,13 @@ function build(opts: FixtureOptions): Fixture {
         const runs = ((p?.runs_at ?? a.runs_at) as string | undefined) ?? SAFE;
         const from = r.from as Row;
         const conv = r.conversation as Row;
+        // Only the messages named are released, where any is: the rest stay waiting, and none of their later SMS is let in.
+        const named = (a.messages as string[] | undefined) ?? [];
+        const messages = r.held as Row[];
+        if (named.some((m) => !messages.some((h) => h.id === m))) return no("a message named isn't waiting any more: look again at what is");
+        const goes = (h: Row) => !named.length || named.includes(String(h.id));
+        const left = messages.filter((h) => !goes(h));
+        const letsIn = (tier: unknown) => tier !== "read_only" && tier !== "owner" && conv.kind !== "group" && !left.length && messages.some((h) => h.transport === "basic");
         if (a.contact) {
           // Into the one who holds the handle already: they keep what they had, and the request is theirs.
           const into = find("contact", String(a.contact));
@@ -545,18 +553,13 @@ function build(opts: FixtureOptions): Fixture {
           if (owner && conv.kind === "group") return no("A group can't be added to You.");
           if (had?.tier === "blocked") return no(`${String(into.name)} is blocked.`);
           if (!had && !runs) return no("Choose where it runs.");
-          // Only the messages named are released, where any is: the rest stay waiting.
-          const named = (a.messages as string[] | undefined) ?? [];
-          const messages = r.held as Row[];
-          if (named.some((m) => !messages.some((h) => h.id === m))) return no("a message named isn't waiting any more: look again at what is");
-          const goes = (h: Row) => !named.length || named.includes(String(h.id));
-          const sms = !owner && (had?.tier ?? acc.tier) !== "read_only" && conv.kind !== "group" && messages.some((h) => goes(h) && h.transport === "basic");
+          const sms = letsIn(had?.tier ?? acc.tier);
           const restore = keep("assistant_request", r);
           const restoreC = had && !sms ? null : keep("contact", into);
           if (!had) into.access = { ...acc, runs_at: runs, approved_at: Date.now() };
           if (sms) into.access = { ...(into.access as Row), sms: true };
-          r.held = messages.filter((h) => !goes(h));
-          if (!(r.held as Row[]).length) r.state = "approved";
+          r.held = left;
+          if (!left.length) r.state = "approved";
           r.contact = into.id;
           return logged(
             log(owner ? `Approved ${String(from.address)} as yours on ${String(r.line)}` : `${into.name} approved on ${String(r.line)}`, subject(into), () => {
@@ -582,15 +585,16 @@ function build(opts: FixtureOptions): Fixture {
                   .map((p) => ({ channel: r.line, address: String(p.address), ...(p.kind ? { kind: p.kind } : {}), ...(p === from && r.from_name ? { seen_name: r.from_name } : {}) })),
               }
             : {}),
-          access: { ...acc, runs_at: runs, approved_at: Date.now(), ...(p ? { preapproval: p.id } : {}), ...(acc.tier !== "read_only" && conv.kind !== "group" && (r.held as Row[]).some((m) => m.transport === "basic") ? { sms: true } : {}) },
+          access: { ...acc, runs_at: runs, approved_at: Date.now(), ...(p ? { preapproval: p.id } : {}), ...(letsIn(acc.tier) ? { sms: true } : {}) },
         };
         const restore = keep("assistant_request", r);
-        r.state = "approved";
+        r.held = left;
+        if (!left.length) r.state = "approved";
         r.contact = c.id;
         rows.contact!.push(c);
         const restoreP = p ? keep("preapproval", p) : null;
         if (p) p.state = "used";
-        const pages = (r.held as Row[]).map((m, i) => ({ seq: i + 1, at: Number(m.at), from: "them" as const, text: String(m.text || "Photo") }));
+        const pages = messages.filter(goes).map((m, i) => ({ seq: i + 1, at: Number(m.at), from: "them" as const, text: String(m.text || "Photo") }));
         threads[`${c.id}:messages`] = { messages: pages, more: false };
         return logged(
           log(`${c.name} approved as ${nameOf(acc)}`, subject(c), () => {

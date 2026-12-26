@@ -218,6 +218,9 @@ function Request(props: { r: Row }): JSX.Element {
     ctx.pick("requests", null);
     sayWithUndo(text, entry, () => refocus());
   };
+  /** The messages shown here, for the hub to release no other: one that comes meanwhile, which anyone may have sent, waits.
+   * None named for a group, whose people are all let in, nor on a hub that releases them all whatever is named. */
+  const shownIds = () => (isGroup(props.r) || !hasFeature("owner_sms_policy") ? [] : held(props.r).map((m) => str(m.id)));
   const approve = async (confirm = false) => {
     const dr = draft();
     if (!ready()) return;
@@ -229,7 +232,8 @@ function Request(props: { r: Row }): JSX.Element {
     const named = isGroup(props.r) ? groupNamed().trim() : pre && !str(props.r.name) ? str(pre.name_hint) : "";
     const whom = named || name();
     const tier = pre ? (str(pre.tier) as Tier) : dr.tier;
-    const out = await act("assistant.contact.approve", { request: id(), access: accessArg(dr.tier, dr.caps), runs_at: dr.runs, ...(named ? { name: named } : {}), ...(confirm ? { confirm_preapproval: true } : {}) });
+    const messages = shownIds();
+    const out = await act("assistant.contact.approve", { request: id(), access: accessArg(dr.tier, dr.caps), runs_at: dr.runs, ...(named ? { name: named } : {}), ...(confirm ? { confirm_preapproval: true } : {}), ...(messages.length ? { messages } : {}) });
     setBusy(false);
     if (!out.ok) return void setWhy(out.reason);
     leave(`${whom} approved as ${TIER_NAME[tier]}`, auditOf(out));
@@ -237,16 +241,15 @@ function Request(props: { r: Row }): JSX.Element {
   /** Several of a person's, some by SMS: each may be someone else's, so each is added by itself, or all shown. */
   const oneByOne = () => !!holder() && bySms() && !isGroup(props.r) && several() && holderTier() !== "blocked" && hasFeature("owner_sms_policy");
   const addWord = () => `${!oneByOne() ? "Add" : held(props.r).length === 2 ? "Add both" : `Add all ${held(props.r).length}`} to ${holderName()}`;
-  /** Adding a contact's SMS lets in their later ones too, until it is turned off on their page. */
+  /** Adding the last of a contact's held SMS lets in their later ones too, until it is turned off on their page. */
   const letsMoreIn = () => (holder()?.access as Row | undefined)?.sms !== true;
   // Into whoever holds the handle: they keep their own access, and the safest is what one with none gets. Only what is
   // shown here is added (or `one` of it): a message that comes meanwhile, which anyone may have sent, waits.
   const addToHolder = async (one?: string) => {
     const into = holder();
     if (!into) return;
-    const shown = held(props.r).map((m) => str(m.id));
-    const messages = isGroup(props.r) || !hasFeature("owner_sms_policy") ? [] : one ? [one] : shown;
-    const stays = !!one && shown.length > 1;
+    const messages = one ? [one] : shownIds();
+    const stays = !!one && several();
     const runs = draft().runs;
     if (holderNeedsPlace() && !runs) return void setWhy(PLACES_WORDS.unset);
     const whom = holderName();
@@ -346,7 +349,7 @@ function Request(props: { r: Row }): JSX.Element {
           <div class="aflag" role="group" aria-label={`Could be ${preName(claim()!)}`}>
             <Ic i="i-shield" class="ic" />
             <div>
-              <b>Could be {preName(claim()!)}.</b> {claim()!.handle ? `${came()} by SMS from their number. Anyone can send an SMS in their name.` : "You pre-approved them by name only."} Yes gives them {TIER_NAME[str(claim()!.tier) as Tier]} access{claim()!.handle ? " and lets in their later SMS" : ""}.
+              <b>Could be {preName(claim()!)}.</b> {claim()!.handle ? `${came()} by SMS from their number. Anyone can send an SMS in their name.` : "You pre-approved them by name only."} Yes gives them {TIER_NAME[str(claim()!.tier) as Tier]} access{bySms() && str(claim()!.tier) !== "read_only" ? " and lets in their later SMS" : ""}.
               <div class="aacts">
                 <button type="button" class="btn" disabled={busy() || !ready()} onClick={() => void approve(true)}>
                   Yes, it's {preName(claim()!)}
@@ -404,7 +407,7 @@ function Request(props: { r: Row }): JSX.Element {
                     }
                   >
                     <b>{came()} by SMS from {holderName()}'s number.</b> Anyone can send an SMS in their name, so add {several() ? "only what they wrote" : "it only if they wrote it"}.
-                    <Show when={letsMoreIn()}> Adding {several() ? "any" : "it"} lets in their later SMS too.</Show>
+                    <Show when={letsMoreIn()}> Adding {!several() ? "it" : held(props.r).length === 2 ? "both" : `all ${held(props.r).length}`} lets in their later SMS too.</Show>
                   </Show>
                   <div class="aacts">
                     <button type="button" class={{ btn: true, pri: !oneByOne() }} data-act="add-to" disabled={busy()} onClick={() => void addToHolder()}>
@@ -458,6 +461,9 @@ function Request(props: { r: Row }): JSX.Element {
         <div class="ads" data-sec="access">
           <h3>Access</h3>
           <AccessChoice name={`tier-${id()}`} tier={draft().tier} caps={draft().caps} who={first()} onTier={setTier} onCap={setCap} />
+          <Show when={bySms() && !isGroup(props.r) && draft().tier !== "read_only"}>
+            <p class="aq" data-note="sms"><bdi>{came()} by SMS. Approving lets in their later SMS too, and anyone can send one in their name.</bdi></p>
+          </Show>
         </div>
       </Show>
       <Show when={(!holder() || holderNeedsPlace()) && !phone()}>
