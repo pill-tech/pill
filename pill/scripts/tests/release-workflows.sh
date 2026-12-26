@@ -14,6 +14,12 @@
 #     reproduce matched it, is given no secret, hands on no artifact, is never
 #     skipped by a condition, and nothing is released unless it passes; its
 #     scope step fails safe (every built-in) with no live release to read;
+#   - the provenance attested is released with what it attests, once it is one
+#     Sigstore bundle of every file;
+#   - every build requires the bundled Cua Driver's Sigstore provenance, by a
+#     cosign that is the pinned one (setup-cosign.sh) or none;
+#   - mirror.yml checks provenance with a gh that is the pinned one
+#     (setup-gh.sh), and past the fix of its --signer-workflow;
 #   - the compare steps themselves, run as the workflows do: the same bytes
 #     pass, and a byte, a file or a side that is missing or differs does not.
 # Read without a YAML parser (the workflows' own two-space layout, checked as
@@ -236,6 +242,14 @@ assert "        if: runner.os == 'macOS'\n        run: /bin/bash pill/scripts/te
 for name in ("package-macos-universal", "repackage-macos-universal"):
     assert "secrets." not in jobs[name].text and "setup-rust" not in jobs[name].text and "rustup" not in jobs[name].text, name
     assert "          PILL_MACOS_PART: join\n" in jobs[name].text, name
+# The bundled Cua Driver's Sigstore provenance, in every job that runs
+# build-release.sh, on both sides: required, by the cosign pinned here.
+for name in built | rebuilt:
+    at = "rebuild/source/" if name in rebuilt else ""
+    body = jobs[name].text
+    assert body.count("          PILL_CUA_SIGSTORE: require\n") == 1, f"{name} does not require Cua Driver's provenance"
+    assert -1 < body.find(f"\n          bash {at}pill/scripts/ci/setup-cosign.sh\n") < body.index("        run: bash pill/scripts/build-release.sh "), f"{name} has no cosign"
+assert {n for n, j in jobs.items() if "run: bash pill/scripts/build-release.sh " in j.text} == built | rebuilt
 # reproduce sets every tarball of one side beside the other's, by name.
 gate = [w for w, when in jobs["reproduce"].down if when is None]
 first, second = [w for w in gate if made[w] in built], [w for w in gate if made[w] in rebuilt]
@@ -322,6 +336,26 @@ for dry in ("true", "false"):
         assert {got[n] for n in ("sums", "attest", "draft-release")} == {"skipped"}, (how, dry, got)
 PY
 
+exits "release.yml: the provenance attested is the provenance released" 0 env PYTHONPATH="$tmp" PYTHONDONTWRITEBYTECODE=1 python3 - "$workflow" <<'PY'
+import re, sys
+from graph import read
+jobs, text = read(sys.argv[1])
+attest, draft = jobs["attest"], jobs["draft-release"]
+# Attested from release-dist, which it is never added to: an artifact of its own.
+assert attest.down == [("release-dist", None)] and attest.up == {"release-attestation"}, (attest.down, attest.up)
+steps = [attest.text.index(w) for w in ("actions/attest-build-provenance@", "        id: provenance\n", '          subject-path: "dist/*"\n', "      - name: The provenance bundle\n", "actions/upload-artifact@")]
+assert steps == sorted(steps), steps
+assert "          BUNDLE: ${{ steps.provenance.outputs.bundle-path }}\n" in attest.text
+assert "          path: slsa-provenance.sigstore.json\n" in attest.text
+# Drafted beside what it attests, and taken by no other job.
+assert ("release-attestation", None) in draft.down and "attest" in draft.needs
+assert [n for n, j in jobs.items() if any(w == "release-attestation" for w, _ in j.down)] == ["draft-release"]
+took = [s for s in re.split(r"^      - ", draft.text, flags=re.M) if "name: release-attestation" in s]
+assert len(took) == 1 and "          path: dist\n" in took[0]
+assert draft.text.index("[ -s dist/slsa-provenance.sigstore.json ]") < draft.text.index("gh release create")
+assert draft.text.rstrip().endswith(" dist/*")
+PY
+
 # ------------------------------------------------ the compare steps, run
 step() { # <workflow> <job> <step>: its run block
   awk -v j="  $2:" -v s="      - name: $3" '
@@ -365,6 +399,115 @@ sides; rm -rf "$rt/second"
 exits "reproduce: no second side" 1 compare
 sides; for s in first second; do mv "$rt/$s/pill-v1.2.3-macos-universal.tar.gz" "$rt/$s/pill-v1.2.2-macos-universal.tar.gz"; done
 exits "reproduce: another version's on both sides" 1 compare
+
+# attest's bundle step, on bundles made here: one, of every file there is.
+step "$workflow" attest "The provenance bundle" >"$tmp/bundle.sh"
+if [ -s "$tmp/bundle.sh" ] && bash -n "$tmp/bundle.sh"; then ok "attest: its bundle step is found"; else bad "attest: its bundle step is found"; fi
+bt="$tmp/attest"
+bundle_of() { # <file...>: a bundle of dist's files named
+  python3 - "$bt/attestation.json" "$bt/dist" "$@" <<'PY'
+import base64, hashlib, json, sys
+out, dist, *names = sys.argv[1:]
+subject = [{"name": n, "digest": {"sha256": hashlib.sha256(open(f"{dist}/{n}", "rb").read()).hexdigest()}} for n in names]
+payload = base64.b64encode(json.dumps({"_type": "https://in-toto.io/Statement/v1", "subject": subject}).encode()).decode()
+bundle = {"mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json", "verificationMaterial": {}, "dsseEnvelope": {"payload": payload, "payloadType": "application/vnd.in-toto+json", "signatures": [{"sig": "x"}]}}
+with open(out, "w") as f:
+    f.write(json.dumps(bundle) + "\n")
+PY
+}
+bundle_step() { # <the bundle's path>
+  rm -f "$bt/slsa-provenance.sigstore.json"
+  (cd "$bt" && env RUNNER_TEMP="$bt" BUNDLE="$1" bash -e "$tmp/bundle.sh")
+}
+no_bundle() { if [ ! -e "$bt/slsa-provenance.sigstore.json" ]; then ok "  ... none is released"; else bad "  ... one is released"; fi; }
+mkdir -p "$bt/dist"
+for f in SHA256SUMS a.tar.gz 'b c.dmg'; do printf 'bytes of %s' "$f" >"$bt/dist/$f"; done
+bundle_of SHA256SUMS a.tar.gz 'b c.dmg'
+exits "attest: a bundle of every file" 0 bundle_step "$bt/attestation.json"
+if cmp -s "$bt/attestation.json" "$bt/slsa-provenance.sigstore.json"; then ok "  ... released as it is"; else bad "  ... released as it is"; fi
+bundle_of SHA256SUMS a.tar.gz
+exits "attest: a bundle that leaves a file out" 1 bundle_step "$bt/attestation.json"; no_bundle
+bundle_of SHA256SUMS a.tar.gz 'b c.dmg'; printf x >>"$bt/dist/a.tar.gz"
+exits "attest: a bundle of other bytes" 1 bundle_step "$bt/attestation.json"; no_bundle
+bundle_of SHA256SUMS a.tar.gz 'b c.dmg'; cp "$bt/attestation.json" "$bt/one"; cat "$bt/one" >>"$bt/attestation.json"
+exits "attest: two bundles in one file" 1 bundle_step "$bt/attestation.json"; no_bundle
+for said in '' '{}' 'not json' '[]' '{"mediaType":"application/json"}'; do
+  printf '%s' "$said" >"$bt/attestation.json"
+  exits "attest: a bundle that is '$said'" 1 bundle_step "$bt/attestation.json"; no_bundle
+done
+exits "attest: no bundle" 1 bundle_step "$bt/none"; no_bundle
+exits "attest: no bundle named" 1 bundle_step ""; no_bundle
+
+# The cosign that verifies Cua Driver: the pinned one, or none.
+cg="$tmp/cosign"
+mkdir -p "$cg/bin" "$cg/home"
+cat >"$cg/bin/curl" <<'FAKE'
+#!/bin/sh
+while [ $# -gt 1 ]; do [ "$1" != -o ] || o="$2"; shift; done
+echo "$1" >>"$CURL_LOG"
+printf '#!/bin/sh\necho not the pinned one\n' >"$o"
+FAKE
+cp "$cg/bin/curl" "$cg/bin/cosign"; chmod 755 "$cg/bin/curl" "$cg/bin/cosign"
+cosign_setup() { : >"$cg/env"; env PATH="$cg/bin:$PATH" HOME="$cg/home" CURL_LOG="$cg/log" GITHUB_ENV="$cg/env" bash "$repo/pill/scripts/ci/setup-cosign.sh"; }
+exits "setup-cosign.sh: a download that is not the pinned one" 1 cosign_setup
+if [ ! -s "$cg/env" ] && [ -z "$(ls -A "$cg/home/.local/cosign")" ]; then ok "  ... is not installed, nor one on PATH taken"; else bad "  ... $(cat "$cg/env") $(ls -A "$cg/home/.local/cosign")"; fi
+printf '#!/bin/sh\n' >"$cg/home/.local/cosign/cosign"
+exits "setup-cosign.sh: one there already that is not the pinned one" 1 cosign_setup
+if [ ! -s "$cg/env" ] && sort -u "$cg/log" | grep -qx 'https://github.com/sigstore/cosign/releases/download/v[0-9.]*/cosign-[a-z]*-[a-z0-9]*'; then ok "  ... is not taken, and the official release's is fetched"; else bad "  ... $(cat "$cg/env" "$cg/log")"; fi
+exits "setup-cosign.sh: its pins are the integration's" 0 python3 - "$repo" <<'PY'
+import json, re, sys
+script = open(f"{sys.argv[1]}/pill/scripts/ci/setup-cosign.sh").read()
+pin = json.load(open(f"{sys.argv[1]}/pill/plugins/integrations/cosign/pill-plugin.json"))["install"]
+assert f"\nversion={pin['version']}\n" in script
+ours = dict(re.findall(r"on=(\S+); sum=([0-9a-f]{64}) ;;", script))
+theirs = {pin["download_urls"][k].rsplit("/cosign-", 1)[1]: v for k, v in pin["sha256"].items()}
+assert len(ours) == 4 and ours == theirs, (ours, theirs)
+PY
+
+# The gh that checks provenance in mirror.yml: the pinned one, or none, and
+# never one older than the fix of --signer-workflow (GHSA-wjmr-j3rp-mh2g).
+hg="$tmp/gh"
+mkdir -p "$hg/bin" "$hg/home"
+cp "$cg/bin/curl" "$hg/bin/curl"; cp "$cg/bin/curl" "$hg/bin/gh"
+gh_setup() { : >"$hg/path"; env PATH="$hg/bin:$PATH" HOME="$hg/home" CURL_LOG="$hg/log" GITHUB_PATH="$hg/path" bash "$repo/pill/scripts/ci/setup-gh.sh"; }
+exits "setup-gh.sh: a download that is not the pinned one" 1 gh_setup
+if [ ! -s "$hg/path" ] && [ ! -e "$hg/home/.local/gh" ]; then ok "  ... is not installed, nor one on PATH taken"; else bad "  ... $(cat "$hg/path")"; fi
+if grep -qx 'https://github.com/cli/cli/releases/download/v[0-9.]*/gh_[0-9.]*_linux_[a-z0-9]*\.tar\.gz' "$hg/log"; then ok "  ... the official release's is fetched"; else bad "  ... $(cat "$hg/log")"; fi
+exits "setup-gh.sh: its pins are the integration's, and past the fix" 0 python3 - "$repo" <<'PY'
+import json, re, sys
+script = open(f"{sys.argv[1]}/pill/scripts/ci/setup-gh.sh").read()
+pin = json.load(open(f"{sys.argv[1]}/pill/plugins/integrations/github/pill-plugin.json"))["install"]
+assert f"\nversion={pin['version']}\n" in script
+assert tuple(map(int, pin["version"].split("."))) >= (2, 102, 0), pin["version"]
+ours = {f"gh_{pin['version']}_{on}.tar.gz": s for on, s in re.findall(r"on=(\S+); sum=([0-9a-f]{64}) ;;", script)}
+theirs = {pin["download_urls"][k].rsplit("/", 1)[1]: v for k, v in pin["sha256"].items() if k.startswith("linux_")}
+assert len(ours) == 2 and ours == theirs, (ours, theirs)
+PY
+exits "mirror.yml: checks provenance with that gh, its version said again there" 0 python3 - "$repo/.github/workflows/mirror.yml" <<'PY'
+import re, sys
+text = "".join(l for l in open(sys.argv[1], encoding="utf-8") if not l.lstrip().startswith("#"))
+setup = text.index("\n          bash pill/scripts/ci/setup-gh.sh\n")
+assert not re.search(r"apt-install\.sh .*\bgh\b", text), "apt's gh"
+assert setup < text.index("gh release view") and setup < text.index("gh attestation verify")
+floor = text.index("sort -V | head -n 1)\" = 2.102.0 ]")
+assert text.index("- name: Verify the manifest and every artifact") < floor < text.index("gh attestation verify") < text.index("- name: Mirror to R2")
+PY
+
+# build-release.sh: Cua Driver's provenance is required when asked for, and
+# anything else said is refused rather than read as off.
+mkdir -p "$tmp/web/assets"; echo x >"$tmp/web/index.html"
+cua_mode() { # <PILL_CUA_SIGSTORE, or - for unset>
+  if [ "$1" = - ]; then set -- -u PILL_CUA_SIGSTORE; else set -- PILL_CUA_SIGSTORE="$1"; fi
+  env "$@" SOURCE_DATE_EPOCH=1700000000 PILL_RELEASE_PLAN_ONLY=1 bash "$repo/pill/scripts/build-release.sh" 1.2.3 linux "$tmp/web" "$tmp/plan"
+}
+for said in "-:--no-sigstore" ":--no-sigstore" "off:--no-sigstore" "0:--no-sigstore" "require:--require-sigstore" "1:--require-sigstore"; do
+  exits "build-release.sh: PILL_CUA_SIGSTORE '${said%%:*}'" 0 cua_mode "${said%%:*}"
+  if grep -qxF "cua-driver provenance: ${said#*:}" "$tmp/out"; then ok "  ... ${said#*:}"; else bad "  ... $(cat "$tmp/out")"; fi
+done
+for said in Require true yes auto; do exits "build-release.sh: PILL_CUA_SIGSTORE '$said' is refused" 2 cua_mode "$said"; done
+fetches="$(grep -c 'sync-cua-driver.sh" --fetch' "$repo/pill/scripts/build-release.sh")"
+given_it="$(grep -c 'sync-cua-driver.sh" --fetch .* "$cua_sigstore"; then$' "$repo/pill/scripts/build-release.sh")"
+if [ "$fetches" = 2 ] && [ "$given_it" = 2 ]; then ok "build-release.sh: every fetch is given it"; else bad "build-release.sh: $given_it of $fetches fetches are given it"; fi
 
 # The gate's scope step, run on a stand-in checkout: what the live channel says is
 # compared with the commit; a channel that does not answer, or says nothing a

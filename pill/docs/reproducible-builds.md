@@ -17,6 +17,7 @@ on Linux, and up to Apple's signatures on macOS.
 | `pill-vm-source-v<ver>-linux-<arch>.json` | Where the guest image's sources come from. |
 | `pill-vm-gpl-sources-v<ver>-linux-<arch>.tar` | The source of the GPL software in the guest image. |
 | `SHA256SUMS` | The SHA-256 of every file above. |
+| `slsa-provenance.sigstore.json` | The build provenance of `SHA256SUMS` and every file above, as one signed Sigstore bundle: what step 3 below checks, without asking GitHub's API. Made after `SHA256SUMS`, so not listed in it. Releases before this file was added have none; their provenance is on GitHub all the same. |
 | `node-manifest.json`, `node-manifest.json.sig` | Only on a release that updates the hub alone: the signed manifest of the node build it names, so machines on that older build can still be checked. Not listed in `SHA256SUMS`. |
 | `manifest.json`, `manifest.json.sig` | The signed manifest: channel, version, a sequence number, an expiry date, and each file's URL, size and SHA-256. |
 
@@ -88,7 +89,32 @@ gh attestation verify pill-v1.2.3-linux-x86_64.tar.gz --repo pill-tech/pill \
   --signer-workflow pill-tech/pill/.github/workflows/release.yml
 ```
 
-A release attested on a GitHub-hosted runner also passes `--deny-self-hosted-runners`.
+A release attested on a GitHub-hosted runner also passes `--deny-self-hosted-runners`. Add
+`--source-digest <commit>` to require the very commit the release's tag is on (`git -C pill-src rev-parse
+'v1.2.3^{commit}'`). Use GitHub CLI 2.102.0 or later: an older one takes `--signer-workflow` for the start of a
+workflow's name, so an attestation by another workflow of the repository can pass
+([GHSA-wjmr-j3rp-mh2g](https://github.com/cli/cli/security/advisories/GHSA-wjmr-j3rp-mh2g)).
+
+The same attestation is a file of the release, `slsa-provenance.sigstore.json`, also at
+`https://releases.pill.dev/v<ver>/`. With it, `gh` needs no answer from GitHub's API about the file:
+
+```sh
+gh release download v1.2.3 --repo pill-tech/pill --pattern slsa-provenance.sigstore.json
+gh attestation verify pill-v1.2.3-linux-x86_64.tar.gz --repo pill-tech/pill \
+  --signer-workflow pill-tech/pill/.github/workflows/release.yml --bundle slsa-provenance.sigstore.json
+```
+
+(`gh` still fetches Sigstore's public trust root; give it a saved one with `--custom-trusted-root`, from
+`gh attestation trusted-root`, to check with no network at all.)
+
+`pill-release verify --slsa` (built as in step 4) checks the signed manifest, the file's size and SHA-256
+and its provenance in one go. It runs `gh`, and requires the commit the signed manifest names (a
+manifest that names none is refused, unless you say which with `--source-digest`):
+
+```sh
+pill-release verify --manifest manifest.json --sig manifest.json.sig \
+  --artifact pill-v1.2.3-linux-x86_64.tar.gz --slsa --bundle slsa-provenance.sigstore.json
+```
 
 **4. The signed manifest.** The release keys are the root pinned in
 [`pill/crates/release/keys/root.json`](../crates/release/keys/root.json), the same keys `install.sh`
@@ -136,6 +162,47 @@ command takes an OpenSSH signature too.
 
 Whichever it was, then check that `manifest.json` names the version you expect, that its `expires_at` was
 in the future when you fetched it, and that its `sha256` for each file matches the file you hold.
+
+## What checks provenance before you do
+
+Nothing is published on the strength of a signature alone. The release workflow's provenance is checked,
+with the same `gh attestation verify`, each time a release moves on:
+
+- **Signing.** `pill-release sign` checks every artifact before the YubiKey is asked for; with `--commit`,
+  `SHA256SUMS` too, and that all of it was built from that commit.
+- **Publishing.** `pill-release publish` checks every artifact of a stable release again, against the commit
+  its signed manifest names, before anything is made public.
+- **Mirroring.** [`mirror.yml`](../../.github/workflows/mirror.yml) checks every artifact and `SHA256SUMS`
+  against the tag's commit, and refuses provenance from a self-hosted runner, before a file is copied to
+  `releases.pill.dev`.
+- **The bundled Cua Driver.** Pill does not build it: it is fetched and checked by its pinned SHA-256, and
+  every release build also requires its Sigstore bundle to verify as made by Cua's own release workflow
+  (`PILL_CUA_SIGSTORE=require`, with the cosign pinned in
+  [`setup-cosign.sh`](../scripts/ci/setup-cosign.sh)). A build of your own checks the SHA-256 alone unless
+  you set the same; the bytes do not differ.
+
+Where the release carries `slsa-provenance.sigstore.json`, that file is checked against the same files too.
+
+### The Homebrew cask
+
+Homebrew checks the disk image it downloads against the SHA-256 written in the cask, and nothing else, so
+the check is made before the cask is written. The cask in `pill-tech/homebrew-tap` is rendered from a
+published release with [`render-homebrew-cask.sh`](../scripts/render-homebrew-cask.sh), which writes nothing
+unless the manifest's signature, the disk image's size and SHA-256, its version and its provenance, from the
+commit the signed manifest names, all verify:
+
+```sh
+v=1.2.3
+gh release download "v$v" --repo pill-tech/pill --dir cask --pattern "Pill-v$v-macos-universal.dmg" \
+  --pattern 'manifest.json*' --pattern slsa-provenance.sigstore.json
+bash pill/scripts/render-homebrew-cask.sh --dmg "cask/Pill-v$v-macos-universal.dmg" \
+  --manifest cask/manifest.json --sig cask/manifest.json.sig --version "$v" \
+  --commit "$(git rev-parse "v$v^{commit}")" --bundle cask/slsa-provenance.sigstore.json \
+  --deny-self-hosted-runners --out homebrew-tap/Casks/pill.rb
+```
+
+`--commit` also requires that commit to be the tag's. It needs `gh` and `pill-release` on `PATH` (or `--pill-release <bin>`). Its other form, `--sha256` or
+`--sums`, takes a checksum on trust and is for tests alone.
 
 ## Reproducing a release from source
 

@@ -7,7 +7,8 @@
 #   useradd --system --home-dir /var/lib/pill-release-sign --shell /usr/sbin/nologin pill-release-sign
 #   install -m 0755 pill-release-sign pill-release /usr/local/bin/
 #   install -d -m 0700 /etc/pill-release-sign        (and in it `env`, mode 0600)
-# `gh` (one whose `attestation verify` knows --source-digest, as 2.97 does),
+# `gh` (2.102.0 or later: an older one takes --signer-workflow for the start
+# of a workflow's name, GHSA-wjmr-j3rp-mh2g),
 # `aws` and `curl` are on the PATH below.
 #
 # /etc/pill-release-sign/env:

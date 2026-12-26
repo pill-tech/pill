@@ -652,6 +652,8 @@ want = [
         "desktop-${{ matrix.key }}": "35",
         # Made once all is signed, and taken at once.
         "release-dist": "30",
+        # Its provenance, made and taken right after it.
+        "release-attestation": "30",
         # Taken before the approval alone, by the next job.
         "part-macos-${{ matrix.key }}": "7",
         "rebuild-dist-${{ matrix.key }}": "7",

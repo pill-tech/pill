@@ -33,6 +33,10 @@ const LONG: Duration = Duration::from_secs(3600);
 const TRIES: u32 = 5;
 /// The files of an earlier signing a draft may still hold: made again here.
 const MADE_HERE: [&str; 5] = ["manifest.json", "manifest.json.sig", "node-manifest.json", "node-manifest.json.sig", "release-notes.md"];
+/// The Sigstore bundle of the files' SLSA provenance. It attests
+/// `SHA256SUMS`, so is not listed there: `pill-release` checks the one
+/// against the other, and every file against it before publishing.
+const SLSA_BUNDLE: &str = "slsa-provenance.sigstore.json";
 
 pub struct Release {
     pub id: String,
@@ -459,9 +463,10 @@ async fn next_seq(app: &App, dir: &WorkDir, wanted: Option<u64>) -> Result<u64, 
     }
 }
 
-/// The draft holds what `SHA256SUMS` lists and nothing else: a file beside
-/// them would be published with the release and checked by no one.
-/// (`pill-release sign` then checks each against its sum.)
+/// The draft holds what `SHA256SUMS` lists, the bundle of their provenance
+/// and nothing else: a file beside them would be published with the release
+/// and checked by no one. (`pill-release sign` then checks each against its
+/// sum, and the sums against the bundle.)
 fn only_listed_files(dist: &std::path::Path) -> Result<(), String> {
     let sums = std::fs::read_to_string(dist.join("SHA256SUMS")).map_err(|err| format!("the draft's SHA256SUMS: {err}"))?;
     let listed: Vec<&str> = sums.lines().filter_map(|l| l.split_once("  ")).map(|(_, name)| name.trim_start_matches('*').trim()).collect();
@@ -470,7 +475,7 @@ fn only_listed_files(dist: &std::path::Path) -> Result<(), String> {
         let name = entry.file_name().to_string_lossy().into_owned();
         if MADE_HERE.contains(&name.as_str()) {
             std::fs::remove_file(entry.path()).map_err(|err| format!("{name}: {err}"))?;
-        } else if name != "SHA256SUMS" && !listed.contains(&name.as_str()) {
+        } else if name != "SHA256SUMS" && name != SLSA_BUNDLE && !listed.contains(&name.as_str()) {
             return Err(format!("the draft holds {name}, which its SHA256SUMS does not list"));
         }
     }

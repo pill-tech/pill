@@ -465,6 +465,23 @@ fn set_view(gh: &Path, key: &str, value: Value) {
     std::fs::write(gh.join("view"), view.to_string()).unwrap();
 }
 
+/// The provenance bundle CI attaches is in no `SHA256SUMS`, and is no
+/// stranger: checked against the sums, then every file against it.
+#[tokio::test]
+async fn a_drafts_provenance_bundle_is_checked_and_published_with_it() {
+    let site = site("bundle");
+    let key = test::webauthn_primary();
+    std::fs::write(site.dir.join("gh/dist/slsa-provenance.sigstore.json"), "{}").unwrap();
+    let session = &site.signed(&key).await;
+    let bundled = |calls: &str| calls.lines().filter(|l| l.starts_with("attestation verify") && l.contains(&format!("--source-digest {COMMIT} --bundle ")) && l.ends_with("/dist/slsa-provenance.sigstore.json")).count();
+    assert_eq!(bundled(&site.calls()), 1, "the sums: {}", site.calls());
+    assert_eq!(site.release("publish", json!({ "session": session, "dry_run": false })).await.0, 200);
+    assert_eq!(site.wait(session, "publishing").await["stage"], "published");
+    let calls = site.calls();
+    assert_eq!(bundled(&calls), 3, "and each file: {calls}");
+    assert!(calls.contains("/v1.2.3/slsa-provenance.sigstore.json "), "{calls}");
+}
+
 #[tokio::test]
 async fn a_draft_changed_after_it_was_checked_is_not_published() {
     let other = "f".repeat(40);
