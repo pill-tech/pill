@@ -85,6 +85,10 @@ const F = await loadTsx(`${DIR}/SetupFields`, real);
 const S = await loadTsx(`${DIR}/SetupSheet`, real);
 const K = await loadTsx(`${DIR}/SetupKinds`, real);
 const X = await loadTsx(`${DIR}/ExtensionPairSetup`, real);
+/** api.ts's own word for a program that said no more than its exit code. */
+const BARE = /const BARE_EXIT = (\/.+\/[a-z]*);/.exec(source(`${DIR}/api.ts`))?.[1];
+assert.ok(BARE, "api.ts says what a bare exit code reads as");
+const BARE_EXIT_OF = (reason) => !reason.trim() || (0, eval)(BARE).test(reason.trim());
 
 // ------------------------------------------------------------------ the ten kinds
 
@@ -112,7 +116,7 @@ test("no generic token fallback: a key field is drawn only from the manifest's s
 test("the primaries and the waits each kind says (6.2, the state matrix)", () => {
   for (const w of ['"Continue in browser"', "`Open ${who}`", '"Get a new code"', "`Continue to ${who}`", '"Open sign-in window"', '"Show a new code"', '"Test and connect"', '"Sign in again"', '"Sign in"', '"Add"', '"Connect"', '"Check again"'])
     assert.ok(KINDS.includes(w), `${w} is a primary or plain action`);
-  for (const w of ["This code ran out.", "The code stopped refreshing.", "The window was closed before you signed in.", "Copy code", "Code copied", ", so Pill cannot inspect its code.", "Your session is kept there, encrypted. The key never leaves that machine.", "Stop waiting"])
+  for (const w of ["This code ran out.", "The code stopped refreshing.", "Copy code", "Code copied", ", so Pill cannot inspect its code.", "Your session is kept there, encrypted. The key never leaves that machine.", "Stop waiting"])
     assert.ok(KINDS.includes(w), w);
   assert.match(KINDS, /class="um-int-code" role="group" aria-label=\{link \? `Phrase for \$\{x\.entry\.name\}` : `Code for \$\{x\.entry\.name\}`\}/);
   assert.match(KINDS, /class="um-int-code-v"/);
@@ -1709,6 +1713,36 @@ test("a program's own browser sign-in that did not finish says so, never that th
   assert.doesNotMatch(KINDS, /You closed the page before approving/);
 });
 
+test("a browser window's sign-in that did not finish says so, never that the member closed the window", async () => {
+  const { failureCopy } = await load(`${DIR}/failureCopy`);
+  const { couldNotFinish } = await load(`${DIR}/remoteWords`);
+  // What Uber's window opens in is there already, and this device is no phone: its primary opens the window.
+  const there = { integrationRows: () => ({ connections: () => [{ id: "icn_web", integration_id: "agent-browser" }] }), connectionOf: (rows, id) => rows.find((c) => c.integration_id === id) };
+  const KW = await loadTsx(`${DIR}/SetupKinds`, { ...real, "solid-js": SOLID, "../../kit": { phone: () => false }, "./SetupFields": F, "./api": there, "./remoteWords": { couldNotFinish } }, { tail: "export { BrowserKind };" });
+  const entry = shipped("uber");
+  let parts;
+  let run;
+  SOLID.createRoot((dispose) => {
+    KW.BrowserKind({ x: { entry, way: entry.setup, who: "Uber", again: undefined, catalog: () => CAT, stage: () => "idle", here: () => true, host: () => "m", hostName: () => "MacBook", values: () => ({}), detailsOf: () => "", use: (p) => (parts = p), run: async (a) => void (run = a), Can: () => null } });
+    assert.equal(parts.act().label, "Open sign-in window");
+    parts.act().on();
+    dispose();
+  });
+  assert.deepEqual([run.step, run.stream], ["login", true]);
+  const unfinished = "Uber's sign-in could not finish. Try again.";
+  // The flow's own sentence, and the sheet's for a stage with none of its own; one run out still says the session ended.
+  assert.deepEqual([run.fail(), parts.fail(), parts.expired()], [unfinished, unfinished, "Uber ended the session."]);
+  // As the sheet reads each failure (`run`, then `words`): a bare exit code is left out first, then what is not plain.
+  const said = (reason) => failureCopy(BARE_EXIT_OF(reason) ? "" : reason, run.fail(), "hub").summary;
+  for (const reason of ["", "uber ended with exit code 1", "`login` failed: os error 111", "Error: connect ECONNREFUSED\n    at TCPConnectWrap.afterConnect [as oncomplete] (node:net:1555:16)", '{"error":"access_denied"}']) {
+    assert.equal(said(reason), unfinished, reason);
+    assert.doesNotMatch(said(reason), /closed/i, reason);
+  }
+  // A plain reason is still said as it is.
+  assert.equal(said("Mac Studio is away"), "Mac Studio is away");
+  assert.doesNotMatch(KINDS, /The window was closed before you signed in/);
+});
+
 // ------------------------------------------------------------------ Review 1 #40777 residuals (M1, M2, Note A)
 // The sheet's own Frame on Solid's real reactive core (the browser build, as LocalKind's rig above): its JSX draws
 // nothing, so what a member would see is read from the sheet itself: the live region's words (`said`), whether the
@@ -1726,10 +1760,6 @@ let hubNow = {};
 const did = { calls: [], at: "", connect: null, hub: undefined, request: null };
 const note = (name, out) => (...a) => (did.calls.push([name, ...a]), out);
 const hubCall = (name) => async (...args) => (did.calls.push([name, ...args]), (did.hub ?? hubNow)[name](...args));
-/** api.ts's own word for a program that said no more than its exit code. */
-const BARE = /const BARE_EXIT = (\/.+\/[a-z]*);/.exec(source(`${DIR}/api.ts`))?.[1];
-assert.ok(BARE, "api.ts says what a bare exit code reads as");
-const BARE_EXIT_OF = (reason) => !reason.trim() || (0, eval)(BARE).test(reason.trim());
 const FR = await loadTsx(
   `${DIR}/SetupSheet`,
   {

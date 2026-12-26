@@ -278,7 +278,7 @@ test("a browser window's login runs live, and a first sign-in that fails takes b
   const at = KINDS.indexOf("function BrowserKind");
   const body = KINDS.slice(at, KINDS.indexOf("\nfunction ", at + 10));
   // The window may take minutes, more than a one-shot step waits; closing the sheet ends it on the machine.
-  assert.match(body, /step: "login", stream: true, fail: \(\) => closedIt/);
+  assert.match(body, /step: "login", stream: true, fail: failSays/);
   // Every way the step or the test fails after the profile was made goes through `fell`: never a profile left
   // reading "Connected" behind a failed sheet. Taken back before it says so, so trying again starts clean.
   const run = SHEET.slice(SHEET.indexOf("const run = async (f: Flow)"), SHEET.indexOf("const finish = async"));
@@ -478,7 +478,7 @@ test("Review 1 M2: a machine from before sign-ins at a terminal is said as the h
   const { plainWords } = await load("shell/refusals");
   // `owner_step_terminal_gate`'s words (crates/hub/src/files.rs), as the hub hands them back.
   const hub = "MacBook Pro runs a Pill from before sign-ins that open their own window: update Pill on that machine, then try again";
-  assert.equal(plainWords(hub, "The window was closed before you signed in."), hub);
+  assert.equal(plainWords(hub, "Uber's sign-in could not finish. Try again."), hub);
   assert.equal(api.fromBeforeStreaming(hub), false, "never mistaken for a hub from before live sign-ins (the one-shot step would be refused alike)");
   const RUST = readFileSync(resolve(SRC, "../../../crates/hub/src/files.rs"), "utf8");
   assert.ok(RUST.includes('"{machine} runs a Pill from before sign-ins that open their own window: update Pill on that machine, then try again"'), "the hub's words, as tested");

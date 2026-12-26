@@ -1512,7 +1512,9 @@ function BrowserKind(p: { x: Setup }): JSX.Element {
    * Its program stays installed (nothing reads as connected for it).
    */
   let addedHere: string | undefined;
-  const closedIt = "The window was closed before you signed in.";
+  // The program says only that it ended, or nothing plain: a window closed, turned down or never opened, or a machine
+  // or network gone, all read alike here, so none of them is named.
+  const failSays = () => couldNotFinish(x.who);
   // Ruling 5: the window opens on a machine with a screen, in front of the member. A phone is never that machine.
   const away = () => phone();
   const add = async () => {
@@ -1535,11 +1537,11 @@ function BrowserKind(p: { x: Setup }): JSX.Element {
   const open = () => {
     if (!f.check()) return;
     // A live sign-in (§15.3): the window may take minutes, more than a one-shot step waits, and closing the sheet ends it.
-    void x.run({ step: "login", stream: true, fail: () => closedIt });
+    void x.run({ step: "login", stream: true, fail: failSays });
   };
   const f = useInputs(x, { secrets: false, onEnter: open });
   x.use({
-    fail: () => closedIt,
+    fail: failSays,
     expired: () => `${x.entry.name} ended the session.`,
     kept: () => "Your session is kept there, encrypted. The key never leaves that machine.",
     last: () => (away() ? <Note>{`Open Pill on ${x.hostName()} to finish signing in.`}</Note> : null),
