@@ -134,7 +134,7 @@ test("a first catch-up comes in parts: the first screen is whole before the thre
       engine.copy.caughtUp = (rev, part) => {
         const n = (kind: string) => engine.copy.kind(kind).size;
         parts.push({ part: part ?? "all", threads: n("thread"), asks: n("ask"), items: n("item"), outcomes: n("outcome") });
-        caughtUp(rev, part);
+        return caughtUp(rev, part);
       };
       const unwatch = pill.onStatus((s) => statuses.push({ first: s.first, caughtUp: s.caughtUp }));
       engine.handle({ op: "online" });

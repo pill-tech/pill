@@ -27,8 +27,9 @@ function feed(engine: Engine, frame: HubFrame) {
 function onPart(engine: Engine, at: (part: string) => void) {
   const caughtUp = engine.copy.caughtUp.bind(engine.copy);
   engine.copy.caughtUp = (rev, part) => {
-    caughtUp(rev, part);
+    const applied = caughtUp(rev, part);
     at(part ?? "all");
+    return applied;
   };
 }
 

@@ -55,6 +55,8 @@ export interface EngineOptions {
   /** A failed save is tried again after 1, 3 and 9 times this many milliseconds (1,000 by default). */
   saveRetryEvery?: number;
   bounds?: Bounds;
+  /** How long a copy grown past its bound waits for a line before its rest is read from the device (`OWED_GRACE`). For tests. */
+  owedGrace?: number;
   /** Line timings, for tests. */
   waitFirst?: number;
   waitMost?: number;
@@ -402,6 +404,12 @@ export function jobsKeptMost(seed: number | undefined): number {
 }
 export const HIDDEN_SAVE_GRACE_MS = 30_000;
 
+/**
+ * How long after the line first goes, or a first dial fails, the rest of a copy grown past its bound is left unread for
+ * a line to come (`readOwedSoon`): a phone back in a moment takes it afresh, and never reads a copy it would throw away.
+ */
+export const OWED_GRACE = 2_000;
+
 /** How long until the next save: `every` as usual, or `HIDDEN_SAVE_MS` within the first moments of being hidden. */
 export function saveWait(every: number, hiddenFor: number | null): number {
   return hiddenFor !== null && hiddenFor < HIDDEN_SAVE_GRACE_MS ? Math.min(every, HIDDEN_SAVE_MS) : every;
@@ -494,7 +502,7 @@ export class Engine {
   private wsJobsBounded = false;
   /** How many jobs the last whole catch-up of a working set sent, as `wsSeedThreads`. */
   private wsSeedJobs: number | null | undefined = undefined;
-  /** The catch-up going sent the open collection (jobs in it) whole. */
+  /** The catch-up going sends the open collection (jobs in it) whole: begun, and all here only at its end. */
   private openWhole = false;
   /** Threads whose jobs were asked for since the last catch-up began (`hydrateJobs`), and those asks, by the line's `req`. */
   private jobsAsked = new Set<string>();
@@ -507,7 +515,7 @@ export class Engine {
   /**
    * The collections whose rows past a first screen's (`FIRST`) are on the device, not read at the start: a copy too
    * large to (`start`), or one whose second read failed (`readRest`). Not written over, nor counted, until the hub
-   * sends the collection whole, or they are read after all (`readOwed`).
+   * has sent the collection whole, or they are read after all (`readOwed`).
    */
   private unread = new Set<Collection>();
   /**
@@ -516,6 +524,17 @@ export class Engine {
    * bloated one, or one whose read failed). Null: the start read it all, or tried to.
    */
   private rest: "owed" | "left" | null = null;
+  /**
+   * The copy is a bloated one (`start`), whose rest is never read. What the device holds of `open` goes as soon as the
+   * hub begins to send it: kept until all of it came, a line cut short would leave it for a later start to read.
+   */
+  private bloated = false;
+  /** When the line was first gone with a rest owed, and the wait since (`readOwedSoon`). */
+  private owedSince: number | null = null;
+  private owedTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The line's last state, and how many dials in a row never opened. */
+  private lastLine: LineState = "offline";
+  private dialsFailed = 0;
   private jobsHydrating = new Map<number, string>();
   /** Reads the page asked for whose rows are taken into the copy (threads by id), by the line's `req`. */
   private paged = new Set<number>();
@@ -889,6 +908,7 @@ export class Engine {
         first = !bloated && !regrown;
         if (regrown) this.counts.modeReset++;
         this.rest = regrown ? "owed" : bloated ? "left" : null;
+        this.bloated = bloated;
         this.partial = saved.partial === true;
         this.wsSeedThreads = saved.wsSeedThreads;
         this.wsJobsBounded = saved.wsJobsBounded === true;
@@ -1184,18 +1204,62 @@ export class Engine {
    * this is read, stands (`sinceStart`). A start the hub answers never reads it.
    */
   private readOwed(): void {
+    if (this.owedTimer) clearTimeout(this.owedTimer);
+    this.owedTimer = null;
     if (this.rest !== "owed" || this.unread.size === 0 || this.stopped || this.signedOut !== null) return;
     this.rest = "left";
-    this.sinceStart = { places: new Set(), reset: new Set(COLLECTIONS.filter((c) => !this.unread.has(c))), cleared: false };
+    // What a catch-up cut short brought of a collection still unread is newer than the device's.
+    const places = new Set<Place>();
+    for (const c of this.unread) for (const kind of KINDS[c]) if (!FIRST.includes(kind)) for (const key of this.copy.kind(kind).keys()) places.add(placeOf(kind, key));
+    this.sinceStart = { places, reset: new Set(COLLECTIONS.filter((c) => !this.unread.has(c))), cleared: false };
     this.whole = false;
     this.wholeRead = this.wholeRead.then(() => this.readRest(now(), true));
+  }
+
+  /**
+   * The line went, or a dial failed: the rest owed is read once two dials in a row failed, or `OWED_GRACE` after the
+   * first time there was no line, whichever comes first. A line open by then is left to send it; should it go before it
+   * has, the wait is over and the rest is read at once, so one that comes and goes never keeps the lists empty.
+   */
+  private readOwedSoon(): void {
+    if (this.rest !== "owed" || this.unread.size === 0) return;
+    this.owedSince ??= now();
+    const left = this.owedSince + (this.opts.owedGrace ?? OWED_GRACE) - now();
+    if (this.dialsFailed >= 2 || left <= 0) {
+      this.readOwed();
+      return;
+    }
+    this.owedTimer ??= setTimeout(() => {
+      this.owedTimer = null;
+      if (this.line.state !== "open") this.readOwed();
+    }, left);
+  }
+
+  /** Rows the device holds are neither read nor being sent: the lists they are in are short of them (`Status.whole`). */
+  private short(): boolean {
+    if (this.rest === null) return false;
+    const coming = this.copy.catching && this.openWhole;
+    for (const c of this.unread) if (c !== "open" || !coming) return true;
+    return false;
+  }
+
+  /** The collections a catch-up's frame leaves nothing of the device's in: `open` only once all of it came (`openCame`). */
+  private replaced(frame: Rows): Collection[] {
+    return (frame.reset ?? []).filter((c) => c !== "open" || this.bloated);
+  }
+
+  /** The catch-up that sent `open` whole ended: it is the hub's, and nothing the device held of it is wanted. */
+  private openCame() {
+    this.unread.delete("open");
+    this.sinceStart?.reset.add("open");
+    this.bloated = false;
   }
 
   /** What a `rows` frame applied changed, noted while the second read is out (`sinceStart`). */
   private noteSinceStart(frame: Rows) {
     const since = this.sinceStart;
     if (!since) return;
-    for (const c of frame.reset ?? []) since.reset.add(c);
+    for (const c of this.replaced(frame)) since.reset.add(c);
     for (const change of frame.changes) {
       if (change.change === "put") {
         const kind = heldKind(change.row.kind);
@@ -1421,6 +1485,9 @@ export class Engine {
 
   private lineState(state: LineState, _why?: string) {
     this.multi?.lineState(state);
+    if (state === "open") this.dialsFailed = 0;
+    else if (state === "offline" && this.lastLine !== "open") this.dialsFailed++;
+    this.lastLine = state;
     // When the dial or catch-up going started: a fresh dial starts the clock again; no line, no clock.
     if (state === "dialling") this.prog.startedAt = Date.now();
     if (state === "stopped" || state === "offline") this.prog.startedAt = null;
@@ -1448,8 +1515,9 @@ export class Engine {
       this.schedule();
       if (wasCatching) this.saveSoon();
     }
-    // No line: what a copy grown past its bound left on the device is wanted now.
-    if (state === "offline" || state === "stopped") this.readOwed();
+    // No line: what a copy grown past its bound left on the device is wanted, now if none is to come.
+    if (state === "stopped") this.readOwed();
+    else if (state === "offline") this.readOwedSoon();
     this.status(_why);
   }
 
@@ -1579,13 +1647,11 @@ export class Engine {
         this.status();
         break;
       case "rows": {
-        const applied = this.copy.applyRows(frame);
+        const applied = this.copy.applyRows(frame, undefined, !this.bloated);
         let nowWhole = false;
         if (frame.to === undefined && frame.reset) {
-          const left = this.unread.size;
-          for (const c of frame.reset) this.unread.delete(c);
-          // Nothing the device held is left unread: `whole`, said once the rows below are taken.
-          nowWhole = this.rest !== null && left > 0 && this.unread.size === 0;
+          const short = this.short();
+          for (const c of this.replaced(frame)) this.unread.delete(c);
           // Sent whole again: what the last one sent bounds nothing now, on the device either, should this be cut short.
           if (frame.reset.includes("threads")) {
             this.threadsWhole = true;
@@ -1595,6 +1661,8 @@ export class Engine {
             this.openWhole = true;
             this.wsSeedJobs = null;
           }
+          // Nothing the device held is left unread but what comes now: `whole`, said once the rows below are taken.
+          nowWhole = short && !this.short();
         }
         if (applied.broken) {
           this.counts.broken++;
@@ -1623,7 +1691,8 @@ export class Engine {
         break;
       }
       case "caught_up":
-        this.copy.caughtUp(frame.rev, frame.part);
+        // The rows kept from before that it did not send go with what it brought.
+        this.changed(this.copy.caughtUp(frame.rev, frame.part), frame.part !== undefined);
         this.prog.wireBytes += size.wire;
         this.prog.partsDone++;
         this.prog.partRows = 0;
@@ -1646,6 +1715,7 @@ export class Engine {
           if (frame.part === "first" || frame.part === "threads") this.checkpointSoon();
           break;
         }
+        if (this.openWhole) this.openCame();
         this.cancelCheckpoint();
         this.releaseHeld();
         if (!this.caughtUp) this.counts.caughtUp = now();
@@ -2848,6 +2918,7 @@ export class Engine {
     // What the copy let go of started from bounds nothing of the one that comes.
     this.wsSeedThreads = this.wsSeedJobs = null;
     this.unread.clear();
+    this.bloated = false;
     this.saveWhole = true;
     for (const held of this.lists.values()) held.list = new List(held.list.spec, this.rowsOf(held.list.spec.kind));
     this.rebuildOverlay();
@@ -3784,7 +3855,7 @@ export class Engine {
       line: this.line.state,
       sync: this.syncProgress(),
       ready: this.ready,
-      whole: this.whole && (this.rest === null || this.unread.size === 0),
+      whole: this.whole && !this.short(),
       caughtUp,
       first,
       ...(this.resent ? { resent: true as const } : {}),
@@ -4072,6 +4143,8 @@ export class Engine {
     this.slowWaits.clear();
     if (this.progressTimer) clearTimeout(this.progressTimer);
     this.progressTimer = null;
+    if (this.owedTimer) clearTimeout(this.owedTimer);
+    this.owedTimer = null;
     if (this.saveRetry) clearTimeout(this.saveRetry);
     this.saveRetry = null;
     if (this.adoptRetry) clearTimeout(this.adoptRetry);

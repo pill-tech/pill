@@ -49,6 +49,11 @@ export class Copy {
   slimDirty = false;
   /** The parts of the catch-up going that are whole (`caught_up` with `part`). */
   readonly whole = new Set<Part>();
+  /**
+   * The `open` rows held from before the catch-up going began to send them again, not sent yet (`applyRows`,
+   * `keepOpen`): let go once what they are in is whole (`caughtUp`). Null: no catch-up is sending `open` so.
+   */
+  private old: Set<Place> | null = null;
 
   constructor() {
     for (const c of COLLECTIONS) for (const k of KINDS[c]) this.rows.set(k, new Map());
@@ -80,7 +85,10 @@ export class Copy {
 
   /** Takes rows from the device's own database. `have` with the first of them; `slim` with the first too. */
   load(rows: Iterable<[string, string, Row]>, have?: Have, slim?: Iterable<string>): void {
-    for (const [kind, key, row] of rows) this.kind(kind).set(key, row);
+    for (const [kind, key, row] of rows) {
+      this.kind(kind).set(key, row);
+      if (this.old && collectionOf(kind) === "open") this.old.add(placeOf(kind, key));
+    }
     if (have) Object.assign(this.have, have);
     if (slim) for (const key of slim) this.slim.add(key);
   }
@@ -136,6 +144,7 @@ export class Copy {
     this.slim.clear();
     this.slimDirty = false;
     this.whole.clear();
+    this.old = null;
     this.dirty.clear();
     this.emptied.clear();
     this.haveDirty = false;
@@ -157,6 +166,7 @@ export class Copy {
     }
     this.kind(kind).set(key, row);
     const place = placeOf(kind, key);
+    this.old?.delete(place);
     out.changed.set(place, row);
     out.kinds.add(kind);
     this.dirty.set(place, row);
@@ -168,6 +178,7 @@ export class Copy {
     rows.delete(key);
     if (kind === "thread" && this.slim.delete(key)) this.slimDirty = true;
     const place = placeOf(kind, key);
+    this.old?.delete(place);
     out.changed.set(place, undefined);
     out.kinds.add(kind);
     this.dirty.set(place, undefined);
@@ -186,16 +197,31 @@ export class Copy {
   beginCatchUp(): void {
     this.catching = true;
     this.whole.clear();
+    this.old = null;
   }
 
-  /** Applies a `rows` frame. */
-  applyRows(frame: Rows, out: Applied = fresh()): Applied {
+  /**
+   * Applies a `rows` frame. `keepOpen`: `open` sent whole keeps the rows held until the catch-up has sent all of it
+   * (`caughtUp`), as the hub sends its asks first and its tasks, jobs and notices last: a line that goes in between
+   * leaves those as they were, not none.
+   */
+  applyRows(frame: Rows, out: Applied = fresh(), keepOpen = false): Applied {
     if (frame.to === undefined) {
       // Part of a catch-up. A collection named in `reset` is emptied and
       // its revision set to zero, so a catch-up cut short leaves a copy the
       // next hello describes truthfully.
       for (const c of frame.reset ?? []) {
         if (!KINDS[c]) continue;
+        this.resets++;
+        this.setHave(c, 0);
+        // Said at the next save though it was zero already: the device may hold a later one (a copy loaded without
+        // trusting it), over the rows this empties.
+        this.haveDirty = true;
+        if (c === "open" && keepOpen) {
+          this.old = new Set();
+          for (const kind of KINDS.open) for (const key of this.kind(kind).keys()) this.old.add(placeOf(kind, key));
+          continue;
+        }
         for (const kind of KINDS[c]) {
           const rows = this.rows.get(kind);
           if (!rows || rows.size === 0) continue;
@@ -208,14 +234,9 @@ export class Copy {
           this.slimDirty = true;
         }
         this.emptied.add(c);
-        this.resets++;
         for (const place of [...this.dirty.keys()]) {
           if (collectionOf(splitPlace(place)[0]) === c) this.dirty.delete(place);
         }
-        this.setHave(c, 0);
-        // Said at the next save though it was zero already: the device may hold a later one (a copy loaded without
-        // trusting it), over the rows this empties.
-        this.haveDirty = true;
       }
       for (const change of frame.changes) this.change(change, out, frame.slim === true);
       return out;
@@ -239,17 +260,35 @@ export class Copy {
    * `caught_up`: every collection is at `rev`. With `part`, only what that
    * part holds is whole and the catch-up goes on; a collection whole here
    * counts as held from `rev`, so a catch-up cut short resumes after it.
+   * The `open` rows kept from before (`keepOpen`) that it did not send are
+   * let go: the asks once the first screen is whole, the rest at the end.
    */
-  caughtUp(rev: number, part?: Part): void {
+  caughtUp(rev: number, part?: Part, out: Applied = fresh()): Applied {
     if (part) {
       this.whole.add(part);
+      if (part === "first") this.letOld(out, "ask");
       if (part === "core") this.setHave("core", rev);
       if (part === "threads") this.setHave("threads", rev);
-      return;
+      return out;
+    }
+    if (this.old) {
+      this.letOld(out);
+      this.old = null;
+      // All of it is the hub's now: written whole, over whatever the device held.
+      this.emptied.add("open");
     }
     this.catching = false;
     this.whole.clear();
     for (const c of COLLECTIONS) this.setHave(c, rev);
+    return out;
+  }
+
+  /** Lets go of the rows kept from before (`old`), all or a kind's: the hub no longer has them. */
+  private letOld(out: Applied, only?: string) {
+    for (const place of [...(this.old ?? [])]) {
+      const [kind, key] = splitPlace(place);
+      if (only === undefined || kind === only) this.gone(kind, key, out);
+    }
   }
 
   /** What changed since the last save; the copy then counts as saved. */

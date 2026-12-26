@@ -353,8 +353,10 @@ export interface Status {
   ready: boolean;
   /**
    * Everything the device held is read (or could not be); the line's frames are applied from then on. False while a copy
-   * grown too large is left on the device but for its first screen, until it is read or the hub has sent it afresh: a
-   * list of any other kind is then empty for want of reading.
+   * grown too large is left on the device but for its first screen, until it is read or the hub sends it afresh: a list
+   * of any other kind is then empty for want of reading. False again should the line go before the hub has sent all of
+   * it, until the device's rows are read in (soon after, unless a line is back first): a line cut short never leaves the
+   * tasks, jobs and notices the device held out, nor takes them off it.
    */
   whole: boolean;
   /** The hub said this device's token is no paired device's (revoked, or never paired), and why. Everything it held is forgotten and it dials no more. */
