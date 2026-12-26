@@ -220,7 +220,7 @@ test("A vault's unlock per lease: the lease's credential, the Vault row and Open
 
 test("A machine's Storage and Disk cleanup wait for the hub's word: mounted in one place, and their commands sent from nowhere else", () => {
   const places = source("settings/Places.tsx");
-  assert.match(places, /<Show when=\{hasFeature\("disk_retention_ui"\)\}>\s*<NodeStorage node=\{n\(\)\} online=\{online\(n\(\)\)\} hubUp=\{hubUp\(\)\} \/>\s*<\/Show>\s*<VmPanel n=\{n\(\)\} \/>/);
+  assert.match(places, /<Show when=\{hasFeature\("disk_retention_ui"\)\}>\s*<NodeStorage node=\{n\(\)\} online=\{online\(n\(\)\)\} hubUp=\{hubUp\(\)\} hub=\{n\(\)\.id === localId\(\)\} \/>\s*<\/Show>\s*<VmPanel n=\{n\(\)\} \/>/);
   assert.equal((places.match(/<NodeStorage\b/g) ?? []).length, 1, "mounted once");
   assert.doesNotMatch(places, /node\.(?:retention_configure|storage_refresh|gc_run)/, "Places itself sends none of them");
 });

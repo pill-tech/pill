@@ -20,6 +20,10 @@ export interface HarnessUse {
   /** 0: no cap. */
   cap: number;
   over: number;
+  /** Of `bytes`, what the threads here would go on from: no cleanup takes it, whatever the cap. null: not said. */
+  pinned: number | null;
+  /** Of `bytes`, what a cleanup now would take. null: not said, or not measured under the cap set since. */
+  reclaimable: number | null;
 }
 
 export interface Sweep {
@@ -46,7 +50,12 @@ export interface StorageReport {
   harnesses: HarnessUse[];
   sweep: Sweep | null;
   error: string;
+  /** What each limit comes to where the member sets none, as the machine said: one it did not say is left out. */
+  defaults: Retention;
 }
+
+/** A size the machine may not have said: null where it did not, which is not 0. */
+const told = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? count(v) : null);
 
 /** A harness as a person reads it; an id this client has no name for, its words apart and its first letter a capital. */
 export function harnessLabel(id: string): string {
@@ -76,11 +85,12 @@ export function reportOf(storage: unknown): StorageReport | null {
     other: count(s.other_bytes),
     harnesses: (Array.isArray(s.harnesses) ? s.harnesses : [])
       .map(obj)
-      .map((h) => ({ id: String(h.harness ?? ""), name: harnessLabel(String(h.harness ?? "")), bytes: count(h.bytes), sessions: count(h.sessions), cap: count(h.cap_bytes), over: count(h.over_cap_bytes) }))
+      .map((h) => ({ id: String(h.harness ?? ""), name: harnessLabel(String(h.harness ?? "")), bytes: count(h.bytes), sessions: count(h.sessions), cap: count(h.cap_bytes), over: count(h.over_cap_bytes), pinned: told(h.pinned_bytes), reclaimable: told(h.reclaimable_bytes) }))
       .filter((h) => h.bytes > 0 || h.sessions > 0)
       .sort((a, b) => b.bytes - a.bytes || a.name.localeCompare(b.name)),
     sweep: sweep && count(sweep.at) ? { at: count(sweep.at), dryRun: sweep.dry_run === true, bytes: count(sweep.bytes_freed) } : null,
     error: typeof s.last_error === "string" ? s.last_error.trim() : "",
+    defaults: retentionOf(s.defaults),
   };
 }
 
@@ -112,16 +122,21 @@ export const sharedCap = (harnesses: readonly HarnessUse[]): number | null => {
 };
 
 /**
- * The harnesses as they stand by the cap set here (`retention.harness_max_mb`, 0: none), whatever their report was
- * measured under: a machine takes a new cap at once and says its last report again unmeasured, so the report's own cap
- * and over are the old one's until its next measure. With none set, the report's: the machine's default is its own.
+ * The harnesses as they stand by the cap that holds now (0: none), whatever their report was measured under: the one set
+ * here (`retention.harness_max_mb`), else the machine's own as it said it (`defaults`). A machine takes a new cap, or
+ * its own given back, at once and says its last report again unmeasured, so the report's own cap and over are the old
+ * one's until its next measure, and what it could free then is not known. With neither said, the report's.
  */
-export function effectiveHarnesses(harnesses: readonly HarnessUse[], retention: Retention): HarnessUse[] {
-  const mb = retention.harness_max_mb;
+export function effectiveHarnesses(harnesses: readonly HarnessUse[], retention: Retention, defaults: Retention = {}): HarnessUse[] {
+  const mb = retention.harness_max_mb ?? defaults.harness_max_mb;
   if (mb === undefined) return [...harnesses];
   const cap = mb * 1024 * 1024;
-  return harnesses.map((h) => ({ ...h, cap, over: cap > 0 ? Math.max(0, h.bytes - cap) : 0 }));
+  return harnesses.map((h) => ({ ...h, cap, over: cap > 0 ? Math.max(0, h.bytes - cap) : 0, reclaimable: h.cap === cap ? h.reclaimable : null }));
 }
+
+/** Why a harness past its cap stays there: what its threads go on from, and what a cleanup would take. Within its cap, or not told, nothing. */
+export const heldFacts = (h: HarnessUse): string[] =>
+  h.over <= 0 ? [] : [...(h.pinned === null ? [] : [`In use ${sizeSaid(h.pinned)}`]), ...(h.reclaimable === null ? [] : [`Reclaimable ${sizeSaid(h.reclaimable)}`])];
 
 const UNITS = ["B", "KB", "MB", "GB", "TB"];
 /** A size: `812 B`, `340 MB`, `5.2 GB`, `1.8 TB`. In steps of 1024, as the caps are set (a cap of 4096 MiB is `4 GB`). */
@@ -142,9 +157,9 @@ export const counted = (n: number, word: string): string => `${n.toLocaleString(
 /** What a sweep did, never a dry run said as a cleanup: `Cleaned 1.4 GB`, `Dry run 1.4 GB`, `Nothing to free`. */
 export const sweepSaid = (s: Sweep): string => (s.bytes <= 0 ? "Nothing to free" : `${s.dryRun ? "Dry run" : "Cleaned"} ${sizeSaid(s.bytes)}`);
 
-/** What a machine said went wrong, in the app's words: its own "node" (never a file's or a program's, `~/node/x`, `node.js`) is a machine. */
+/** What a machine said went wrong, in the app's words: its own "node" (never a file's or a program's, `~/node/x`, `node.js`) is a machine, and its "next sweep" the next cleanup. */
 export const machineWords = (said: string): string =>
-  said.replace(/(?<![\w./~-])node(s?)(?![\w/-]|\.\w)/gi, (word, s: string) => `${word[0] === "N" ? "M" : "m"}achine${s}`);
+  said.replace(/(?<![\w./~-])node(s?)(?![\w/-]|\.\w)/gi, (word, s: string) => `${word[0] === "N" ? "M" : "m"}achine${s}`).replace(/\bnext sweep\b/g, "next cleanup");
 
 // ------------------------------------------------------------ what a press waits on
 
@@ -173,14 +188,31 @@ export type Retention = Partial<Record<LimitField, number>> & { enabled?: boolea
 const DAY = 24;
 /** The limits that are read together: how large, how long idle, how long archived. */
 export type LimitGroup = "size" | "idle" | "archived";
-/** Each limit a member sets, as its row is drawn: its group, its name, the values offered, and what 0 is called. */
-export const LIMITS: ReadonlyArray<{ field: LimitField; group: LimitGroup; name: string; offered: readonly number[]; zero: string }> = [
-  { field: "harness_max_mb", group: "size", name: "Harness cap", offered: [1, 2, 4, 8, 16, 32].map((gb) => gb * 1024), zero: "No cap" },
-  { field: "open_worktree_keep_hours", group: "idle", name: "Idle worktrees", offered: [1, 3, 7, 14, 30].map((d) => d * DAY), zero: "Off" },
-  { field: "open_session_keep_hours", group: "idle", name: "Idle sessions", offered: [7, 14, 30, 90].map((d) => d * DAY), zero: "Off" },
-  { field: "open_empty_dir_keep_hours", group: "idle", name: "Idle empty folders", offered: [7, 14, 30, 90].map((d) => d * DAY), zero: "Off" },
-  { field: "thread_dir_keep_hours", group: "archived", name: "Archived threads", offered: [7, 14, 30, 90].map((d) => d * DAY), zero: "Off" },
-  { field: "archived_session_keep_hours", group: "archived", name: "Archived sessions", offered: [7, 14, 30, 90].map((d) => d * DAY), zero: "Off" },
+export interface Limit {
+  field: LimitField;
+  group: LimitGroup;
+  name: string;
+  /** What goes with it that its name does not say. */
+  line?: string;
+  /** What it comes to on a machine whose environment sets nothing (`Config::default`, `pill/crates/node/src/retention.rs`). */
+  builtIn: number;
+  /**
+   * What it comes to on a machine that has not said its own, where that differs: only one from before it could say it has
+   * not, and its built-in value then was this. Never the newer one, which would promise what that machine does not do.
+   */
+  before?: number;
+  offered: readonly number[];
+  /** What 0 is called. */
+  zero: string;
+}
+/** Each limit a member sets, as its row is drawn. Files and folders by name: a thread itself is never what goes. */
+export const LIMITS: readonly Limit[] = [
+  { field: "harness_max_mb", group: "size", name: "Cap per harness", builtIn: 4096, offered: [1, 2, 4, 8, 16, 32].map((gb) => gb * 1024), zero: "No cap" },
+  { field: "open_worktree_keep_hours", group: "idle", name: "Idle worktrees", builtIn: 7 * DAY, offered: [1, 3, 7, 14, 30].map((d) => d * DAY), zero: "Always keep" },
+  { field: "open_session_keep_hours", group: "idle", name: "Idle session files", builtIn: 30 * DAY, offered: [7, 14, 30, 90].map((d) => d * DAY), zero: "Always keep" },
+  { field: "open_empty_dir_keep_hours", group: "idle", name: "Idle empty folders", builtIn: 14 * DAY, offered: [7, 14, 30, 90].map((d) => d * DAY), zero: "Always keep" },
+  { field: "thread_dir_keep_hours", group: "archived", name: "Archived thread folders", line: "With any files left in them", builtIn: 0, before: 7 * DAY, offered: [7, 14, 30, 90].map((d) => d * DAY), zero: "Always keep" },
+  { field: "archived_session_keep_hours", group: "archived", name: "Archived session files", builtIn: 14 * DAY, offered: [7, 14, 30, 90].map((d) => d * DAY), zero: "Always keep" },
 ];
 
 /** `Node.retention`: what the member set, each left out where the machine goes by its own. */
@@ -195,8 +227,11 @@ export function retentionOf(retention: unknown): Retention {
   return out;
 }
 
-/** Whether anything is set over the machine's own. */
-export const isSet = (r: Retention): boolean => Object.keys(r).length > 0;
+/** The limits set over the machine's own. Automatic cleanup is no limit: its switch says it by itself. */
+export const customOf = (r: Retention): LimitField[] => LIMITS.map((l) => l.field).filter((field) => r[field] !== undefined);
+
+/** What a limit comes to with none set: as the machine said, else (one from before it said) what it was built with then. */
+export const defaultOf = (limit: Limit, report: StorageReport | null): number => report?.defaults[limit.field] ?? limit.before ?? limit.builtIn;
 
 /**
  * Whether the machine cleans up by itself. The member's setting wins over the machine's environment, as it does on the
@@ -204,7 +239,7 @@ export const isSet = (r: Retention): boolean => Object.keys(r).length > 0;
  */
 export const automaticOn = (set: Retention, report: StorageReport | null): boolean => set.enabled ?? report?.automatic ?? true;
 
-/** The choice that leaves a limit to the machine: it names no number, since the machine's environment may set its own. */
+/** The choice that leaves a limit to the machine. */
 export const OWN = "own";
 
 const limitSaid = (field: LimitField, v: number): string => {
@@ -212,10 +247,13 @@ const limitSaid = (field: LimitField, v: number): string => {
   return v % DAY === 0 ? counted(v / DAY, "day") : counted(v, "hour");
 };
 
-/** A limit's choices: the machine's own, the offered values with a saved one of another size kept among them, then none. */
-export function limitOptions(limit: (typeof LIMITS)[number], saved: number | undefined): Array<{ value: string; name: string }> {
-  const values = saved && !limit.offered.includes(saved) ? [...limit.offered, saved].sort((a, b) => a - b) : limit.offered;
-  return [{ value: OWN, name: "Machine default" }, ...values.map((v) => ({ value: String(v), name: limitSaid(limit.field, v) })), { value: "0", name: limit.zero }];
+/**
+ * A limit's choices: the machine's own by what it comes to (`Default (4 GB)`), the offered values with a saved one of
+ * another size kept among them, then none. The default's own value is not offered twice, unless it is what was saved.
+ */
+export function limitOptions(limit: Limit, saved: number | undefined, own: number): Array<{ value: string; name: string }> {
+  const values = [...new Set([...limit.offered.filter((v) => v !== own), ...(saved ? [saved] : [])])].sort((a, b) => a - b);
+  return [{ value: OWN, name: `Default (${own ? limitSaid(limit.field, own) : limit.zero.toLowerCase()})` }, ...values.map((v) => ({ value: String(v), name: limitSaid(limit.field, v) })), { value: "0", name: limit.zero }];
 }
 
 /** The choice a limit is at now. */
@@ -223,3 +261,170 @@ export const limitValue = (saved: number | undefined): string => (saved === unde
 
 /** What `node.retention_configure` is sent for a choice, beside the machine: the value, or the field given back. */
 export const limitArgs = (field: LimitField, choice: string): Record<string, unknown> => (choice === OWN ? { clear: [field] } : { [field]: Number(choice) });
+
+/** What a limit comes to now: as set here, else the machine's own. */
+const limitNow = (l: Limit, set: Retention, report: StorageReport | null): number => set[l.field] ?? defaultOf(l, report);
+
+// ------------------------------------------------------------- does it delete my work
+
+/** Words, with what stands out in them: a limit's own value (its own order kept, never broken), the answer, a rule's name. */
+export type Said = string | { limit: string } | { strong: string };
+export interface WorkRow {
+  id: string;
+  name: string;
+  /** Where it is kept. */
+  at?: "Hub" | "This machine";
+  body: Said[];
+  /** The one thing of a person's own a cleanup takes. */
+  caution?: true;
+}
+export interface WorkSaid {
+  lead: Said[];
+  /** Why the rules it goes by are not known here, and when those set here are sure to be. */
+  note?: Said[];
+  /** `icon`: its mark, what tells kept from cleaned up before a word is read. */
+  sections: Array<{ name: string; icon: string; rows: WorkRow[] }>;
+}
+export const WORK_ASK = "Does this delete my work?";
+export const WORK_TITLE = "Does Disk cleanup delete my work?";
+
+/** How a machine stands to its hub. `hub`: the hub runs on it. */
+export interface Reach {
+  online: boolean;
+  hubUp: boolean;
+  hub: boolean;
+}
+
+/** Each reason the rules a machine goes by are not known here: its note, and when what is set here is sure to hold. */
+const UNSURE = {
+  offline: { note: [{ strong: "This machine is offline." }, " It goes by the Retention rules it last received. Changes you make apply once it is back online."], sure: "once this machine is back online." },
+  paused: { note: [{ strong: "Your Hub is paused." }, " This machine goes by the Retention rules it last received. Changes you make apply once the Hub is running."], sure: "once your Hub is running." },
+  silent: { note: [{ strong: "This machine has not reported yet." }, " Changes you make to its Retention rules apply once it has. If it runs an older version of Pill, update it."], sure: "once this machine has reported." },
+} satisfies Record<string, { note: Said[]; sure: string }>;
+
+/**
+ * What a cleanup never takes and what it does, as the limits stand on this machine: set here, else its own. An archived
+ * thread's worktree goes whatever they are, after the machine's own `Config::worktree_keep`, which no limit here covers
+ * and no report says: "a short grace period", never a time.
+ *
+ * What is set here is what the machine goes by only once it has it. One that is away sweeps on by its last copy, which
+ * may be from before a limit was set or given back, and one that never reported may not know the limits at all: their
+ * sheet names no time a cleanup takes anything after and never says "No." of files that may still go, whatever is set.
+ */
+export function workSaid(set: Retention, report: StorageReport | null, at: Reach): WorkSaid {
+  const unsure = !at.online ? UNSURE.offline : !at.hubUp ? UNSURE.paused : !report ? UNSURE.silent : null;
+  const now = (field: LimitField) => limitNow(LIMITS.find((l) => l.field === field)!, set, report);
+  const limit = (field: LimitField): Said => ({ limit: limitSaid(field, now(field)) });
+  const folders = !!unsure || now("thread_dir_keep_hours") > 0;
+  const idleSessions = now("open_session_keep_hours") > 0;
+  const sessions = idleSessions || now("archived_session_keep_hours") > 0;
+  const worktrees = now("open_worktree_keep_hours") > 0;
+  const empty = now("open_empty_dir_keep_hours") > 0;
+
+  const kept: WorkRow[] = [
+    { id: "hub", name: "Threads, transcripts, and Memory", at: "Hub", body: ["Stored on your Hub. Disk cleanup on a machine never touches them."] },
+    { id: "projects", name: "Project folders", at: "This machine", body: ["The repositories and directories you work in are never modified or removed."] },
+    { id: "uncommitted", name: "Uncommitted work", at: "This machine", body: ["Any temporary Git worktree with uncommitted edits or untracked files is always skipped."] },
+    {
+      id: "active",
+      name: "Active sessions",
+      at: "This machine",
+      body: [unsure ? "Sessions for running threads and open threads within this machine's session limit stay protected, even when a harness is over its cap." : idleSessions ? "Sessions for running threads and open threads within your session limit stay protected, even when a harness is over its cap." : "Sessions for running and open threads stay protected, even when a harness is over its cap."],
+    },
+  ];
+  if (!folders) kept.push({ id: "archived-files", name: "Files in archived thread folders", at: "This machine", body: ["Kept under your current Retention rules. Only empty archived folders are cleared."] });
+
+  const caches = `Local harness caches (Claude Code, Codex, Antigravity, Pi, and others) once idle or archived past ${unsure ? "this machine's" : "your"} Retention rules,`;
+  const chosen = set.thread_dir_keep_hours;
+  const keep: Said[] = ["To keep them forever, set ", { strong: "Archived thread folders" }, " to ", { strong: "Always keep" }, " in Retention rules."];
+  const goes: WorkRow[] = unsure ? [
+    { id: "sessions", name: "Old session files", body: [`${caches} oldest-first when a harness exceeds its cap, or when no thread uses them anymore.`] },
+    { id: "worktrees", name: "Clean idle or archived worktrees", body: ["Temporary Git worktrees with no uncommitted changes, once idle past this machine's Retention rules or a short grace period after a thread is archived. Pill recreates them automatically if needed."] },
+    { id: "empty", name: "Empty thread folders", body: ["Thread folders with no files of yours (only Pill's internal files), once idle past this machine's Retention rules or after a thread is archived."] },
+  ] : [
+    {
+      id: "sessions",
+      name: "Old session files",
+      body: [
+        !sessions
+          ? "Only leftover local harness caches that no thread on this machine uses anymore. Sessions for your open and archived threads are kept."
+          : now("harness_max_mb") > 0
+            ? `${caches} or oldest-first when a harness exceeds its cap.`
+            : `${caches} or when no thread uses them anymore.`,
+      ],
+    },
+    worktrees
+      ? {
+          id: "worktrees",
+          name: "Clean idle or archived worktrees",
+          body: ["Temporary Git worktrees with no uncommitted changes, after ", limit("open_worktree_keep_hours"), " of inactivity for open threads, and after a short grace period once a thread is archived. Pill recreates them automatically if needed."],
+        }
+      : { id: "worktrees", name: "Clean archived worktrees", body: ["Temporary Git worktrees for archived threads with no uncommitted changes, after a short grace period. Idle worktrees for open threads are kept under your current rules."] },
+    empty
+      ? { id: "empty", name: "Empty thread folders", body: ["Thread folders with no files of yours (only Pill's internal files), after ", limit("open_empty_dir_keep_hours"), " of inactivity for open threads, or after a thread is archived."] }
+      : { id: "empty", name: "Empty archived folders", body: ["Archived thread folders with no files of yours (only Pill's internal files). Empty folders for open threads are kept under your current rules."] },
+  ];
+  if (folders)
+    goes.push({
+      id: "archived-folders",
+      name: "Archived thread folders",
+      caution: true,
+      body: !unsure
+        ? ["Non-Git files left inside an archived thread's own folder are deleted after ", limit("thread_dir_keep_hours"), " (folders containing a Git repository are skipped). ", ...keep]
+        : [
+            "Non-Git files left inside an archived thread's own folder can be deleted under this machine's current rules (folders containing a Git repository are skipped). ",
+            // Set already: when it is sure to hold, never to set it again.
+            ...(chosen === 0 ? [{ strong: "Always keep" }, ` is sure to apply ${unsure.sure}`] : chosen ? ["Your limit of ", limit("thread_dir_keep_hours"), ` is sure to apply ${unsure.sure} `, ...keep] : keep),
+          ],
+    });
+
+  return {
+    ...(unsure ? { note: unsure.note } : {}),
+    lead: unsure
+      ? ["Your threads, transcripts, Memory, project folders, and uncommitted work are ", { strong: "never deleted" }, ". Cleanup clears local caches and temporary copies on this machine, and can delete non-Git files left inside archived thread folders."]
+      : folders
+      ? ["Your threads, transcripts, Memory, project folders, and uncommitted work are ", { strong: "never deleted" }, ". Cleanup clears local caches and temporary copies on this machine, and non-Git files left inside archived thread folders after ", limit("thread_dir_keep_hours"), "."]
+      : [{ strong: "No." }, " Your threads, transcripts, Memory, project folders, and uncommitted work stay intact. Cleanup only removes local caches and recreatable copies on this machine."],
+    sections: [
+      { name: "Never deleted", icon: "i-shield", rows: kept },
+      { name: "What gets cleaned up", icon: "i-trash", rows: goes },
+      {
+        name: "Good to know",
+        icon: "i-tip",
+        rows: [
+          {
+            id: "continue",
+            name: "Can I continue a thread after cleanup?",
+            body: ["Yes. Your full thread and transcript stay readable on the Hub. If you reply after its local session files were cleaned up, your reply continues in the same thread with a fresh harness session on this machine."],
+          },
+          {
+            id: "same-device",
+            name: "What if my Hub and Machine are on the same device?",
+            body: [
+              at.hub
+                ? "This device runs both your Hub and this machine. Hub data is stored separately and Disk cleanup never touches it."
+                : "Even when your Hub and a machine run on the same device, Hub data is stored separately and Disk cleanup never touches it.",
+            ],
+          },
+        ],
+      },
+    ],
+  };
+}
+
+/**
+ * The rules in a line: the cap, and how soon the first of what each group's limits cover may go (`Idle 7+ days`). The
+ * archived ones cover a thread's folder and its session files, never its worktree ([`workSaid`]), so that fact names
+ * files, not all that is archived.
+ */
+export function rulesSaid(set: Retention, report: StorageReport | null): string[] {
+  const at = (l: Limit) => limitNow(l, set, report);
+  const first = (group: LimitGroup, name: string) => {
+    const on = LIMITS.filter((l) => l.group === group).map(at).filter((v) => v > 0);
+    if (!on.length) return `${name} kept`;
+    const least = Math.min(...on);
+    return `${name} ${least % DAY === 0 ? `${least / DAY}+ days` : `${least}+ hours`}`;
+  };
+  const cap = at(LIMITS[0]!);
+  return [cap ? `Cap ${limitSaid("harness_max_mb", cap)}` : "No cap", first("idle", "Idle"), first("archived", "Archived files")];
+}

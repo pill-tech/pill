@@ -69,6 +69,10 @@ html[data-mode="paper"] .nsto {
   .nsto .nsto-stats {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+  /* Three (no cleanup yet since the machine started, or a disk it cannot tell) stand on one line, none left alone. */
+  .nsto .nsto-stats:has(> :nth-child(3):last-child) {
+    grid-template-columns: repeat(3, auto);
+  }
 }
 .nsto .nsto-stats > div {
   min-width: 0;
@@ -156,11 +160,275 @@ html[data-u-at="phone"] .nsto > .us-acts > :is(.u-btn:only-of-type, .why) {
   margin-block: -2px;
   color: var(--u-text);
 }
+/* What each is of stands in a column too, whatever its figure. In a narrow column (an iPad's, the phone's) a badge
+   leaves a line's second half no room beside it: that goes under the whole of the row, its end too. */
+@container sdb (min-width: 580px) {
+  .nsto-sub .nsto-facts > span {
+    min-width: 88px;
+  }
+}
+@container sdb (max-width: 579.98px) {
+  .nsto .nsto-sub:has(.nsto-over) > .us-row {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+  .nsto .nsto-sub:has(.nsto-over) .us-row-t {
+    display: contents;
+  }
+  .nsto .nsto-sub:has(.nsto-over) .us-row-nb {
+    flex: 1;
+    min-width: 0;
+  }
+  .nsto .nsto-sub:has(.nsto-over) .us-row-s {
+    order: 1;
+    flex-basis: 100%;
+  }
+}
 
-/* ── the limits: what is read together stands together (size, idle, archived), and one left to the machine is quiet, as
-   a role's inherited choice is (roles.css), so what was set here is what the eye finds ───────────────────────────── */
-.nsto > .us-rows + .us-rows {
+/* ── does it delete my work: a button in the section's head, beside its name. A small pill as high as a chip there and
+   as wide as its words, drawn behind them (`::before`), so under a finger the box round it is 44 and ends where the
+   first row starts. At six classes, over the finger's own pill for every button of the page (settings2.css) ──────── */
+html[data-u-at] .us-page .nsto .u-btn.nsto-ask {
+  position: relative;
+  isolation: isolate;
+  gap: 4px;
+  min-width: 0;
+  margin-block: -6px;
+  padding-inline: 8px 10px;
+  background: none;
+  font: var(--u-t-small);
+}
+.nsto-ask::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 4px 0;
+  border-radius: var(--u-r-pill);
+  background: var(--u-step);
+}
+@media (pointer: coarse) {
+  html[data-u-at] .us-page .nsto .u-btn.nsto-ask {
+    margin-block: -16px -8px;
+    padding-block: 8px 0;
+  }
+  .nsto-ask::before {
+    inset: 10px 0 2px;
+  }
+}
+html[data-u-at="phone"] .us-page .nsto .u-btn.nsto-ask {
+  margin-block: -16px -8px;
+  padding-block: 8px 0;
+}
+html[data-u-at="phone"] .nsto-ask::before {
+  inset: 10px 0 2px;
+}
+.nsto-ask > .u-ic {
+  width: 14px;
+  height: 14px;
+}
+/* The phone's name keeps its one line whatever stands beside it: with the note of a machine that is away there too, the
+   question goes under that note, the name level with the first of them. */
+html[data-u-at="phone"] .nsto[data-retention] > .us-sec-h {
+  > h2 {
+    flex: none;
+  }
+  > .us-sec-note {
+    min-width: 0;
+  }
+  &:has(.nsto-note > :nth-child(2)) {
+    align-items: baseline;
+  }
+}
+html[data-u-at="phone"] .nsto[data-retention] .nsto-note {
+  justify-content: flex-end;
+}
+
+/* ── and answered in a sheet: the answer first, in reading type; then three parts, each by its mark and name, a step
+   larger than the rows in it. A row is its name, where it is kept, and its words. The one thing of a person's own that
+   goes stands on a tone of its own. Room alone between rows, no line ──────────────────────────────────────────────── */
+html[data-u-at="desk"] .u-sheet.u-sheet-in.nsto-work {
+  width: min(560px, calc(100% - 32px));
+  max-height: min(760px, calc(var(--u-win-h, 100%) - 64px));
+}
+/* The words go under the head and the foot by a fade, never cut at an edge: as far as there is more that way, and none
+   over the first or the last of them. Where scrolling drives no animation the foot's stands, over the empty end. */
+@property --nsto-over {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@property --nsto-under {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 28px;
+}
+@keyframes nsto-over {
+  to {
+    --nsto-over: 28px;
+  }
+}
+@keyframes nsto-under {
+  to {
+    --nsto-under: 0px;
+  }
+}
+.u-sheet.nsto-work > .u-sheet-b {
+  padding-bottom: 28px;
+  scrollbar-width: thin;
+  mask-image: linear-gradient(to bottom, transparent, black var(--nsto-over), black calc(100% - var(--nsto-under)), transparent);
+}
+@supports (animation-timeline: scroll()) {
+  .u-sheet.nsto-work > .u-sheet-b {
+    animation: nsto-over linear both, nsto-under linear both;
+    animation-timeline: scroll(self block), scroll(self block);
+    animation-range: 0 28px, calc(100% - 28px) 100%;
+  }
+}
+/* A mouse's scrollbar stands in the sheet's own margin: the words end where the head's Close and the foot's button do,
+   however wide the bar is. */
+html[data-u-at="desk"] .u-sheet.nsto-work > .u-sheet-b {
+  padding-inline-end: 0;
+  > * {
+    max-width: 520px;
+  }
+}
+.nsto-work :is(p, h3, h4) {
+  margin: 0;
+}
+.nsto-work p {
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+  text-wrap: balance;
+}
+.nsto-work .nsto-work-lead {
+  color: var(--u-text);
+  font: var(--u-t-read);
+}
+/* Why the machine's rules are not known here: as much to be read as the answer over it, its mark on the words' edge. */
+.nsto-work > .u-sheet-b > .u-note {
   margin-top: 12px;
+  color: var(--u-text);
+  > .u-ic {
+    flex: none;
+    margin-inline-start: -2px;
+    color: var(--u-text-2);
+  }
+}
+.nsto-work section {
+  margin-top: 32px;
+}
+.nsto-work h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--u-text);
+  font: var(--u-t-bar);
+}
+/* A mark's own room in its box is taken back at its start, so what is drawn stands on the words' edge. */
+.nsto-work h3 > .u-ic {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-inline-start: -2px;
+  color: var(--u-text-2);
+}
+.nsto-work h4 {
+  min-width: 0;
+  color: var(--u-text);
+  font: var(--u-t-name);
+}
+.nsto-work li {
+  margin-top: 16px;
+}
+.nsto-work h3 + ul > li:first-child {
+  margin-top: 12px;
+}
+.nsto-work-n {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 2px;
+}
+/* A chip takes its line's own height, so a row with one is no taller than a row without. */
+.nsto-work-n > .u-chip {
+  margin-block: -2px;
+  margin-inline-start: auto;
+}
+.nsto-work-n > .u-ic {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-inline-start: -2px;
+  color: var(--u-text);
+}
+.nsto-work li[data-caution] {
+  padding: 12px 16px 14px;
+  border-radius: var(--u-r-panel);
+  background: var(--u-step);
+}
+html:not([data-mode="paper"]) .nsto-work li[data-caution] {
+  background: color-mix(in srgb, var(--u-text) 11%, var(--u-panel));
+}
+.nsto-work li[data-caution] p {
+  color: var(--u-text);
+}
+.nsto-work strong,
+.nsto-work bdi.num {
+  color: var(--u-text);
+  font-weight: 600;
+}
+.nsto-work bdi.num {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* ── the rules, folded into one row that says them in short: turned over, never round, as an integration's places are.
+   What is read together stands together (size, idle, archived), and one left to the machine is quiet, as a role's
+   inherited choice is (roles.css), so what was set here is what the eye finds ─────────────────────────────────── */
+.nsto-fold > .us-row-e > .ic {
+  transition: scale 160ms var(--u-ease-out);
+}
+.nsto-fold[aria-expanded="true"] > .us-row-e > .ic {
+  scale: 1 -1;
+}
+/* A word or two, never cut short: a value's box ends a hair before its last letter does. */
+.nsto-fold .us-row-v {
+  overflow: visible;
+}
+.nsto-fold .us-row-v[data-custom] {
+  color: var(--u-text);
+}
+/* On the phone what the rules come to runs under the whole row, its end too. */
+html[data-u-at="phone"] .nsto .nsto-fold {
+  flex-wrap: wrap;
+  row-gap: 0;
+  > .us-row-t {
+    display: contents;
+  }
+  .us-row-nb {
+    flex: 1;
+    min-width: 0;
+  }
+  .us-row-s {
+    order: 1;
+    flex-basis: 100%;
+  }
+}
+.nsto-rules {
+  padding-inline-start: 16px;
+}
+.nsto-rules > .us-rows + :is(.us-rows, .us-acts) {
+  margin-top: 12px;
+}
+/* The phone's rows are panels of their own: these stand under theirs as one group does under another, never set in. */
+html[data-u-at="phone"] .nsto-rules:not([hidden]) {
+  margin-top: 12px;
+  padding: 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  .nsto-fold > .us-row-e > .ic {
+    transition: none;
+  }
 }
 .nsto .us-pick-v {
   color: var(--u-text);

@@ -1181,12 +1181,7 @@ fn unplace(copy: &Path, placed: &Path) -> anyhow::Result<bool> {
     let Ok(meta) = placed.symlink_metadata() else {
         return Ok(false);
     };
-    let ours = if meta.file_type().is_symlink() {
-        std::fs::read_link(placed).is_ok_and(|target| target == copy)
-    } else {
-        same_file(copy, &meta)
-    };
-    if !ours {
+    if !is_copy(copy, placed, &meta) {
         tracing::warn!(placed = %placed.display(), "what is there is not the node's copy: left alone");
         return Ok(false);
     }
@@ -1196,6 +1191,23 @@ fn unplace(copy: &Path, placed: &Path) -> anyhow::Result<bool> {
         let _ = std::fs::remove_dir(dir);
     }
     Ok(true)
+}
+
+/// Whether what is at `placed` is still what [`place`] put there of `copy`.
+fn is_copy(copy: &Path, placed: &Path, meta: &std::fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() { std::fs::read_link(placed).is_ok_and(|target| target == copy) } else { same_file(copy, meta) }
+}
+
+/// Whether what is at `placed` is the copy of a past session the node at
+/// `data` placed there for `thread` to go on from ([`Sessions::copy_for`]),
+/// which its next turn places again ([`Sessions::place_again`]) from the one
+/// the node keeps: that very file, or a link to it. A file of the same name
+/// that is not, is the member's.
+pub(crate) fn placed_for(data: &Path, thread: &str, placed: &Path) -> bool {
+    let (Some(name), Ok(meta)) = (placed.file_name(), placed.symlink_metadata()) else { return false };
+    let copy = data.join("sessions").join(thread).join(name);
+    // (Where the system does not say which file one is, by what is in it.)
+    copy.is_file() && is_copy(&copy, placed, &meta) && (cfg!(unix) || std::fs::read(&copy).ok() == std::fs::read(placed).ok())
 }
 
 #[cfg(unix)]

@@ -1027,9 +1027,10 @@ pub(crate) fn reap_precheck(tree: &Path, expected_branch: &str, claim: &ReapClai
     owned(claim, &linked.head).then_some(linked.admin)
 }
 
-/// An archived thread's own worktree at `tree` taken away, as the
-/// retention sweep does once it is old enough, only when nothing in it is
-/// lost and it is the thread's own:
+/// A thread's own worktree at `tree` taken away, as the retention sweep
+/// does once its thread is archived, or open and idle, for long enough (or
+/// is not here any more), only when nothing in it is lost and it is the
+/// thread's own:
 ///
 /// - only a linked worktree whose git folder is there and names it back
 ///   (never a repository of its own, a link, one whose git folder is on a
@@ -1037,8 +1038,11 @@ pub(crate) fn reap_precheck(tree: &Path, expected_branch: &str, claim: &ReapClai
 /// - only the thread's: on its own branch `expected_branch`, or, for a
 ///   thread here, its folder in it or where it was made from noted;
 /// - only one with nothing not committed and no file git does not ignore
-///   left out of it, and whose commits stay on a branch, a remote's branch
-///   or a tag (on another branch, that branch always stays);
+///   left out of it, whose files git ignores are all ones a build
+///   ([`rebuildable_ignored`]) or the node itself ([`nodes_own`]) makes
+///   again (a `.env` or a local database put there by hand keeps it), and
+///   whose commits stay on a branch, a remote's branch or a tag (on another
+///   branch, that branch always stays);
 /// - its own branch goes with it only when nothing of it is lost to a turn
 ///   that opens the thread again: for a thread here, when its commit is in
 ///   the `HEAD` that turn would branch from (the repository's checkout, and
@@ -1055,26 +1059,28 @@ pub(crate) fn reap_precheck(tree: &Path, expected_branch: &str, claim: &ReapClai
 /// async workers.
 pub(crate) fn reap_managed_worktree(tree: &Path, expected_branch: &str, claim: &ReapClaim, before_remove: impl FnOnce(&Path, Option<String>) -> Result<(), String>) -> Result<ReapOutcome, String> {
     let git = find("git", &[]).ok_or("git is not on this node")?;
-    reap_managed_worktree_with(&git, tree, expected_branch, claim, Ignored::GoWithIt, before_remove)
+    refused_is(tree, ReapOutcome::Kept, reap_asking_git(&git, tree, expected_branch, claim, before_remove))
 }
 
-/// What [`reap_managed_worktree`] does with the files git ignores in a
-/// worktree.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Ignored {
-    /// They go with it (an archived thread's, or one of no thread here).
-    GoWithIt,
-    /// The worktree is kept while any of them is not one a build makes
-    /// again ([`rebuildable_ignored`]): an open thread's, whose member may
-    /// have put a `.env` or a local database there by hand.
-    KeepUnlessRebuildable,
-}
-
-/// [`reap_managed_worktree`], the files git ignores in it kept as `ignored`
-/// says.
-pub(crate) fn reap_managed_worktree_keeping(tree: &Path, expected_branch: &str, claim: &ReapClaim, ignored: Ignored, before_remove: impl FnOnce(&Path, Option<String>) -> Result<(), String>) -> Result<ReapOutcome, String> {
+/// Whether [`reap_managed_worktree`] would take the worktree: every look it
+/// makes before it changes anything, git's included, and nothing changed
+/// (no lock taken, no index refreshed).
+pub(crate) fn would_reap_managed_worktree(tree: &Path, expected_branch: &str, claim: &ReapClaim) -> Result<bool, String> {
     let git = find("git", &[]).ok_or("git is not on this node")?;
-    reap_managed_worktree_with(&git, tree, expected_branch, claim, ignored, before_remove)
+    refused_is(tree, false, reap_look(&git, tree, expected_branch, claim).map(|found| found.is_some()))
+}
+
+/// Where git is not run for what is in the worktree ([`pill_git_confine`]),
+/// it is `kept` as any other that cannot be looked into: no failure of the
+/// sweep's, to be tried and told again each time.
+fn refused_is<T>(tree: &Path, kept: T, looked: Result<T, String>) -> Result<T, String> {
+    match looked {
+        Err(why) if why.contains(pill_git_confine::REFUSED) && tree.join(".git").symlink_metadata().is_ok() => {
+            tracing::debug!(tree = %tree.display(), %why, "a thread's worktree is kept");
+            Ok(kept)
+        }
+        looked => looked,
+    }
 }
 
 /// Folders a build or a package manager makes again, by name, wherever in
@@ -1095,23 +1101,100 @@ pub(crate) fn rebuildable_ignored(path: &str) -> bool {
     dirs.iter().any(|part| REBUILDABLE_DIRS.contains(part)) || *last == ".DS_Store" || (!folder && last.ends_with(".pyc"))
 }
 
-fn reap_managed_worktree_with(git: &Path, tree: &Path, expected_branch: &str, claim: &ReapClaim, ignored: Ignored, before_remove: impl FnOnce(&Path, Option<String>) -> Result<(), String>) -> Result<ReapOutcome, String> {
-    match reap_asking_git(git, tree, expected_branch, claim, ignored, before_remove) {
-        // Where git is not run for what is in it ([`pill_git_confine`]), it
-        // is kept as any other that cannot be looked into: no failure of the
-        // sweep's, to be tried and told again each time.
-        Err(why) if why.contains(pill_git_confine::REFUSED) && tree.join(".git").symlink_metadata().is_ok() => {
-            tracing::debug!(tree = %tree.display(), %why, "a thread's worktree is kept");
-            Ok(ReapOutcome::Kept)
-        }
-        reaped => reaped,
+/// How far into a folder git ignores whole [`nodes_own`] looks.
+const NODES_OWN_DEPTH: usize = 6;
+
+/// What the node put in a thread's worktree (`<data>/threads/<thread>/tree`),
+/// by its own records, for [`nodes_own`].
+struct NodesPlaced<'a> {
+    data: &'a Path,
+    thread: &'a str,
+    /// The worktree's own `.pill`.
+    pill: PathBuf,
+    skills: crate::harness_tools::NodesSkills,
+}
+
+impl<'a> NodesPlaced<'a> {
+    fn of(tree: &'a Path) -> Option<Self> {
+        let (own, data) = (tree.parent()?, tree.ancestors().nth(3)?);
+        let thread = own.file_name()?.to_str()?;
+        Some(NodesPlaced { data, thread, pill: tree.join(".pill"), skills: crate::harness_tools::NodesSkills::of(data, thread) })
     }
 }
 
-fn reap_asking_git(git: &Path, tree: &Path, expected_branch: &str, claim: &ReapClaim, ignored: Ignored, before_remove: impl FnOnce(&Path, Option<String>) -> Result<(), String>) -> Result<ReapOutcome, String> {
-    let kept = |why: &str| -> Result<ReapOutcome, String> {
-        tracing::debug!(tree = %tree.display(), why, "an archived thread's worktree is kept");
-        Ok(ReapOutcome::Kept)
+/// Whether what git ignores at `at`, in a thread's worktree, is all the
+/// node's own, put there for a turn and put there again by the next: in the
+/// worktree's own `.pill`, the copy of a past session it placed
+/// ([`crate::sessions::placed_for`]), and a skill it put there, as its
+/// records have it and with nothing in it changed since
+/// ([`crate::harness_tools::NodesSkills::holds`]). The node names each in
+/// the checkout's `info/exclude`, so every worktree a turn ran in has some;
+/// a folder ignored whole (`.claude/`) is looked through. Anything else in
+/// one (`.claude/settings.local.json`, a note in `.pill`), a folder that
+/// only looks like the node's (a skill of its copied by hand, mark and all;
+/// a `.pill` further in), and any other link (a `.env` linked from
+/// elsewhere), is the member's.
+fn nodes_own(at: &Path, placed: Option<&NodesPlaced>, depth: usize) -> bool {
+    let Ok(meta) = at.symlink_metadata() else { return false };
+    if let Some(placed) = placed {
+        if at.parent() == Some(placed.pill.as_path()) {
+            return crate::sessions::placed_for(placed.data, placed.thread, at);
+        }
+        if placed.skills.holds(at) {
+            return true;
+        }
+    }
+    if meta.file_type().is_symlink() {
+        return false;
+    }
+    let name = at.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+    if !meta.is_dir() {
+        return rebuildable_ignored(name);
+    }
+    if REBUILDABLE_DIRS.contains(&name) {
+        return true;
+    }
+    depth < NODES_OWN_DEPTH && std::fs::read_dir(at).is_ok_and(|mut entries| entries.all(|entry| entry.is_ok_and(|entry| nodes_own(&entry.path(), placed, depth + 1))))
+}
+
+/// Why something in the worktree would be lost with it, if anything: work
+/// not committed, a file git does not ignore, or one it ignores that
+/// neither a build ([`rebuildable_ignored`]) nor the node ([`nodes_own`])
+/// makes again. No lock taken and no file-watching daemon started for it.
+fn would_lose(git: &Path, tree: &Path) -> Result<Option<&'static str>, String> {
+    let listing = ["status", "--porcelain", "--untracked-files=normal", "--ignored=matching", "-z"].map(str::to_owned);
+    let (ok, listed, _) = git_sync_timeout(git, &listing, Some(tree), &[("GIT_OPTIONAL_LOCKS", "0")], CLI_WAIT)?;
+    if !ok {
+        return Ok(Some("what is in it could not be listed"));
+    }
+    // (The node's records are read only where something may be its own.)
+    let placed = std::cell::LazyCell::new(|| NodesPlaced::of(tree));
+    for entry in listed.split('\0').filter(|entry| !entry.is_empty()) {
+        let Some(path) = entry.strip_prefix("!! ") else { return Ok(Some("work not committed")) };
+        if !rebuildable_ignored(path) && !nodes_own(&tree.join(path.trim_end_matches('/')), placed.as_ref(), 0) {
+            return Ok(Some("files git ignores that nothing makes again"));
+        }
+    }
+    Ok(None)
+}
+
+/// A worktree nothing in it is lost with ([`reap_look`]).
+struct Reapable {
+    repo_root: PathBuf,
+    /// As its repository's record names it.
+    recorded: PathBuf,
+    /// Its own branch and the commit it is at, to go with it.
+    delete_branch: Option<(String, String)>,
+    /// The other branch it is on, which stays.
+    saved_branch: Option<String>,
+}
+
+/// Every look [`reap_managed_worktree`] makes before it changes anything:
+/// None, it is kept.
+fn reap_look(git: &Path, tree: &Path, expected_branch: &str, claim: &ReapClaim) -> Result<Option<Reapable>, String> {
+    let kept = |why: &str| -> Result<Option<Reapable>, String> {
+        tracing::debug!(tree = %tree.display(), why, "a thread's worktree is kept");
+        Ok(None)
     };
     let arg = |s: &str| s.to_owned();
     let Linked { admin, common, repo_root, recorded, head } = match linked_worktree(tree, expected_branch) {
@@ -1131,24 +1214,8 @@ fn reap_asking_git(git: &Path, tree: &Path, expected_branch: &str, claim: &ReapC
     if resolved(Path::new(top)) != resolved(tree) || resolved(Path::new(named_common)) != resolved(&common) {
         return kept("git's top is not the worktree itself");
     }
-    // Nothing not committed, and no file git does not ignore. No lock taken
-    // and no file-watching daemon started for it.
-    let status_args = [arg("status"), arg("--porcelain"), arg("--untracked-files=normal")];
-    let (ok, status, _) = git_sync_timeout(git, &status_args, Some(tree), &[("GIT_OPTIONAL_LOCKS", "0")], CLI_WAIT)?;
-    if !ok || !status.trim().is_empty() {
-        return kept("work not committed");
-    }
-    // Files git ignores, where they are to be kept: only those a build
-    // makes again may go with it.
-    if ignored == Ignored::KeepUnlessRebuildable {
-        let listing = [arg("status"), arg("--porcelain"), arg("--untracked-files=normal"), arg("--ignored=matching"), arg("-z")];
-        let (ok, listed, _) = git_sync_timeout(git, &listing, Some(tree), &[("GIT_OPTIONAL_LOCKS", "0")], CLI_WAIT)?;
-        if !ok {
-            return kept("the files git ignores in it could not be listed");
-        }
-        if listed.split('\0').filter_map(|entry| entry.strip_prefix("!! ")).any(|path| !rebuildable_ignored(path)) {
-            return kept("files git ignores that no build makes again");
-        }
+    if let Some(why) = would_lose(git, tree)? {
+        return kept(why);
     }
     // Its commits stay where they are.
     let mut delete_branch = None;
@@ -1178,15 +1245,21 @@ fn reap_asking_git(git: &Path, tree: &Path, expected_branch: &str, claim: &ReapC
     if !ok || index.split('\0').any(|entry| entry.starts_with("160000 ")) || admin.join("modules").symlink_metadata().is_ok() {
         return kept("a submodule in it");
     }
+    Ok(Some(Reapable { repo_root, recorded, delete_branch, saved_branch }))
+}
+
+fn reap_asking_git(git: &Path, tree: &Path, expected_branch: &str, claim: &ReapClaim, before_remove: impl FnOnce(&Path, Option<String>) -> Result<(), String>) -> Result<ReapOutcome, String> {
+    let arg = |s: &str| s.to_owned();
+    let Some(Reapable { repo_root, recorded, delete_branch, saved_branch }) = reap_look(git, tree, expected_branch, claim)? else { return Ok(ReapOutcome::Kept) };
     // Where to make it again from, noted before anything goes.
     before_remove(&repo_root, saved_branch)?;
     // Looked at again, last: git's own look as it removes one starts another
     // git in it, which may read the config this one is kept from. So none is
     // asked for (`--force`, which still refuses one locked since), and
-    // ignored files go with it.
-    let (ok, now, _) = git_sync_timeout(git, &status_args, Some(tree), &[("GIT_OPTIONAL_LOCKS", "0")], CLI_WAIT)?;
-    if !ok || !now.trim().is_empty() {
-        return kept("work not committed since it was looked at");
+    // the ignored files, looked at again too, go with it.
+    if let Some(why) = would_lose(git, tree)? {
+        tracing::debug!(tree = %tree.display(), why, "a thread's worktree is kept: changed since it was looked at");
+        return Ok(ReapOutcome::Kept);
     }
     let (ok, _, err) = git_sync_timeout(git, &[arg("worktree"), arg("remove"), arg("--force"), recorded.to_string_lossy().into_owned()], Some(&repo_root), &[], WORKTREE_WAIT)?;
     if !ok {
@@ -1199,8 +1272,8 @@ fn reap_asking_git(git: &Path, tree: &Path, expected_branch: &str, claim: &ReapC
             // `branch -D` looks through every worktree: the worktree wait.
             match git_sync_timeout(git, &[arg("branch"), arg("-D"), arg(&branch)], Some(&repo_root), &[], WORKTREE_WAIT) {
                 Ok((true, _, _)) => {}
-                Ok((false, _, err)) => tracing::warn!(%branch, why = %last_words(&err, ""), "the branch of an archived thread's worktree stays"),
-                Err(why) => tracing::warn!(%branch, %why, "the branch of an archived thread's worktree stays"),
+                Ok((false, _, err)) => tracing::warn!(%branch, why = %last_words(&err, ""), "the branch of a thread's worktree stays"),
+                Err(why) => tracing::warn!(%branch, %why, "the branch of a thread's worktree stays"),
             }
         }
     }
@@ -1597,6 +1670,114 @@ mod tests {
         for path in [".env", ".env.local", "data/local.sqlite3", "secrets/", "notes.md", "my-target/", "build.log.pyc/", "", "/"] {
             assert!(!rebuildable_ignored(path), "{path}");
         }
+    }
+
+    /// What the node put in a worktree for a turn, by its records, is its
+    /// own: a skill of the hub's laid out, a project's copied or linked, a
+    /// past session placed in the worktree's `.pill`, and a folder of
+    /// nothing else. One that only looks like it (a skill of its copied by
+    /// hand, mark and all; a note in `.pill`; a `.pill` further in; a link
+    /// that climbs out of the node's `skills/`, or into it from a folder no
+    /// harness reads), one changed since, and a `.env` linked in, are not.
+    #[cfg(unix)]
+    #[test]
+    fn only_what_the_node_put_in_a_worktree_is_its_own() {
+        use crate::harness_tools::tests::{lay_hub_skill, put_project_skill};
+        use std::os::unix::fs::symlink;
+        let data = std::env::temp_dir().join(format!("pill-nodes-own-{}", uuid::Uuid::new_v4().simple()));
+        let (tree, skills) = (data.join("threads/thr_a/tree"), data.join("skills"));
+        std::fs::create_dir_all(&tree).unwrap();
+        let put = |path: PathBuf| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "x").unwrap();
+        };
+        // (Read again each time, as a sweep does.)
+        let own = |path: &str| nodes_own(&tree.join(path), NodesPlaced::of(&tree).as_ref(), 0);
+        let laid = lay_hub_skill(&data, "thr_a", &tree, ".claude/skills", "wiki");
+        let linked = put_project_skill(&data, "thr_a", &tree, "linked-kit", false);
+        assert_eq!(std::fs::read_link(&linked).unwrap(), skills.join("linked-kit"));
+        let session = data.join("sessions/thr_a/session.jsonl");
+        put(session.clone());
+        std::fs::create_dir_all(tree.join(".pill")).unwrap();
+        std::fs::hard_link(&session, tree.join(".pill/session.jsonl")).unwrap();
+        for path in [".claude/skills/wiki", ".claude", ".agents/skills/linked-kit", ".agents", ".pill/session.jsonl", ".pill"] {
+            assert!(own(path), "{path}");
+        }
+        assert!(!nodes_own(&laid, None, 0) && !nodes_own(&linked, None, 0), "no records known: nothing is the node's");
+
+        // Links: broken, but to the node's entry, is the node's still. One
+        // to elsewhere, one that climbs out of `skills/` (whether or not
+        // anything is there), and one to an entry of another name are not;
+        // nor is one in a folder no harness reads skills from.
+        put(data.join("outside/SKILL.md"));
+        put(data.join("elsewhere/.env"));
+        for (at, to, nodes) in [
+            (".claude/skills/gone", skills.join("gone"), true),
+            (".claude/skills/kit", data.join("outside"), false),
+            (".claude/skills/outside", skills.join("../outside"), false),
+            (".claude/skills/missing", skills.join("../missing"), false),
+            (".claude/skills/gone-too", skills.join("gone-too/../../missing"), false),
+            (".claude/skills/alias", skills.join("linked-kit"), false),
+            ("foo/skills/linked-kit", skills.join("linked-kit"), false),
+            (".env", data.join("elsewhere/.env"), false),
+        ] {
+            let at_path = tree.join(at);
+            std::fs::create_dir_all(at_path.parent().unwrap()).unwrap();
+            symlink(&to, &at_path).unwrap();
+            assert_eq!(own(at), nodes, "{at} -> {}", to.display());
+            std::fs::remove_file(&at_path).unwrap();
+        }
+
+        // A project's skill copied: the node's while it is as it was.
+        let copied = put_project_skill(&data, "thr_a", &tree, "copied-kit", true);
+        assert!(own(".agents/skills/copied-kit"));
+
+        // Copied by hand, mark and all: the member's.
+        for (from, to) in [(&laid, ".claude/skills/mine"), (&copied, ".agents/skills/mine")] {
+            assert!(std::process::Command::new("cp").arg("-R").arg(from).arg(tree.join(to)).status().unwrap().success());
+            assert!(!own(to), "{to}");
+            std::fs::remove_dir_all(tree.join(to)).unwrap();
+        }
+        assert!(own(".claude"), "with it gone, nothing else in it");
+
+        // Past the clock the node's marks were written by.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        // A file or a link added in one, or one of its files written.
+        for (skill, name) in [(&laid, ".claude/skills/wiki"), (&copied, ".agents/skills/copied-kit")] {
+            put(skill.join("deep/.env"));
+            assert!(!own(name), "{name}: a file added");
+            std::fs::remove_dir_all(skill.join("deep")).unwrap();
+            symlink(data.join("elsewhere/.env"), skill.join(".env")).unwrap();
+            assert!(!own(name), "{name}: a link added");
+            std::fs::remove_file(skill.join(".env")).unwrap();
+            put(skill.join("__pycache__/run.cpython-313.pyc"));
+            assert!(own(name), "{name}: what a tool leaves is no one's");
+            std::fs::write(skill.join("SKILL.md"), "mine now").unwrap();
+            assert!(!own(name), "{name}: changed");
+        }
+
+        // `.pill`: what the node placed alone, and only the worktree's own.
+        put(tree.join(".pill/notes.md"));
+        assert!(!own(".pill/notes.md") && !own(".pill") && own(".pill/session.jsonl"));
+        std::fs::remove_file(tree.join(".pill/notes.md")).unwrap();
+        put(tree.join(".pill/build/plan.md"));
+        assert!(!own(".pill"), "a folder in it, whatever its name");
+        std::fs::remove_dir_all(tree.join(".pill/build")).unwrap();
+        std::fs::create_dir_all(tree.join("sub/.pill")).unwrap();
+        std::fs::hard_link(&session, tree.join("sub/.pill/session.jsonl")).unwrap();
+        assert!(!own("sub/.pill"), "further in");
+        // Written anew at the same name: no longer the file placed.
+        std::fs::remove_file(tree.join(".pill/session.jsonl")).unwrap();
+        put(tree.join(".pill/session.jsonl"));
+        assert!(!own(".pill"));
+        std::fs::remove_file(tree.join(".pill/session.jsonl")).unwrap();
+        symlink(&session, tree.join(".pill/session.jsonl")).unwrap();
+        assert!(own(".pill"), "placed as a link, where it cannot be the same file");
+
+        // One file of the member's beside the node's, and the folder is not.
+        put(tree.join(".pi/settings.json"));
+        assert!(!own(".pi") && !own("nothing"));
+        let _ = std::fs::remove_dir_all(&data);
     }
     use pill_proto::wire::at;
 

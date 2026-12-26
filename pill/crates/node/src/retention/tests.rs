@@ -329,8 +329,10 @@ fn settings_come_from_the_environment_with_floors_and_a_kill_switch() {
     assert!(Config::from_lookup(|name| (name == DISABLED_VAR).then(|| "0".to_owned())).enabled);
     // No cap at all: age alone.
     assert_eq!(Config::from_lookup(env(&[(HARNESS_MAX_VAR, "0")])).harness_max_bytes, 0);
-    // A restored thread's folder waits a week by default.
-    assert_eq!(Config::default().thread_dir_keep, 7 * DAY);
+    // An archived thread's folder with files in it is kept for good by
+    // default; `0` in the environment is the soonest, not off.
+    assert_eq!(Config::default().thread_dir_keep, NEVER);
+    assert_eq!(Config::from_lookup(env(&[(THREAD_DIR_KEEP_VAR, "0")])).thread_dir_keep, Config::default().active_grace);
     // An archived thread's worktree: four hours, at most 64 a sweep; never
     // within the grace, and no limit at all with zero.
     assert_eq!((Config::default().worktree_keep, Config::default().worktree_reap_limit), (Duration::from_secs(4 * 3600), 64));
@@ -842,7 +844,7 @@ fn a_live_sandbox_root_threads_muse_folder_apart_is_kept() {
     let settings = root.join(root_thread.thread.as_str()).join("muse/settings.json");
     write(&settings, 10);
     // Within the grace and well past it: kept, the thread open.
-    for by in [Duration::from_secs(60), config().active_grace + DAY, config().thread_dir_keep + config().active_grace + DAY] {
+    for by in [Duration::from_secs(60), config().active_grace + DAY, APART_KEEP + config().active_grace + DAY] {
         sweep(&fake, &config(), later(by));
         assert!(settings.is_file(), "kept {by:?} on: its thread is open");
     }
@@ -859,7 +861,8 @@ fn a_live_sandbox_root_threads_muse_folder_apart_is_kept() {
 }
 
 /// With no folder of threads at all (a sandbox server's root threads
-/// alone), a thread archived past its keep and one the node no longer
+/// alone), a thread archived past [`APART_KEEP`] (its own folder's keep off,
+/// as by default, or longer) and one the node no longer
 /// knows lose their Muse folders apart once past the grace; an open one
 /// keeps its own.
 #[test]
@@ -881,9 +884,63 @@ fn muse_folders_apart_go_with_no_folder_of_threads() {
     assert!(root.join(open.thread.as_str()).is_dir());
     assert!(root.join(gone).symlink_metadata().is_err(), "of no thread here, past the grace: taken");
     // Past the archived one's keep.
-    sweep(&fake, &config(), later(config().thread_dir_keep + config().active_grace + DAY));
+    sweep(&fake, &config(), later(APART_KEEP + config().active_grace + DAY));
     assert!(root.join(archived.thread.as_str()).symlink_metadata().is_err(), "archived past its keep: taken");
     assert!(root.join(open.thread.as_str()).is_dir(), "an open thread's stays");
+}
+
+/// An archived thread's own folder, kept for the files in it as by default,
+/// keeps neither Muse's folder apart nor Codex's past [`APART_KEEP`]: they
+/// go, the folder stays whole. Within it, and of a thread open, followed or
+/// not settled, they stay; so does one of no thread here whose folder is
+/// still there.
+#[test]
+fn folders_apart_of_an_archived_thread_go_while_its_own_folder_is_kept() {
+    let mut ids = IdGen::new();
+    let mut fake = Fake::new("overlays-folder-kept");
+    let roots = [crate::harness_tools::MUSE_OVERLAYS, crate::harness_tools::CODEX_OVERLAYS].map(|name| fake.data.join(name));
+    let [archived, open, live, busy] = [(); 4].map(|()| fake.thread(&mut ids, "muse"));
+    fake.store.set_live(&live.thread, true).unwrap();
+    fake.busy.insert(busy.chat.clone());
+    for row in [&archived, &live, &busy] {
+        fake.store.mark_archived(&row.thread, now_ms()).unwrap();
+    }
+    let unknown: ThreadId = ids.id(1);
+    let own = |thread: &ThreadId| fake.data.join("threads").join(thread.as_str());
+    let apart = |thread: &ThreadId| roots.each_ref().map(|root| root.join(thread.as_str()));
+    let all = [&archived.thread, &open.thread, &live.thread, &busy.thread, &unknown];
+    for thread in all {
+        // (A repository in the one of no thread here keeps it.)
+        write(&own(thread).join(if *thread == unknown { "app/.git/HEAD" } else { "report.md" }), 10);
+        for apart in apart(thread) {
+            write(&apart.join("muse/settings.json"), 10);
+        }
+    }
+    let there = |thread: &ThreadId| apart(thread).iter().all(|apart| apart.join("muse/settings.json").is_file());
+
+    assert_eq!(config().thread_dir_keep, NEVER);
+    sweep(&fake, &config(), later(APART_KEEP - AN_HOUR));
+    assert!(all.iter().all(|thread| there(thread)), "within its keep");
+    let past = later(APART_KEEP + AN_HOUR);
+    let would = sweep_with_mode(&fake, &config(), past, SweepMode::DryRun);
+    assert!(all.iter().all(|thread| there(thread)), "a dry run takes nothing");
+    let swept = sweep(&fake, &config(), past);
+    assert_eq!((swept.errors, swept.bytes, would.bytes), (0, 20, 20), "{swept:?} / {would:?}");
+    assert!(apart(&archived.thread).iter().all(|apart| apart.symlink_metadata().is_err()), "past its keep");
+    for thread in [&open.thread, &live.thread, &busy.thread, &unknown] {
+        assert!(there(thread), "{thread} keeps its own");
+    }
+    for thread in &all[..4] {
+        assert!(own(thread).join("report.md").is_file(), "{thread}: its folder stays whole");
+    }
+    // One set aside and not all removed goes with a later sweep.
+    let left = roots[1].join(format!("{TRASH_PREFIX}{}-1", archived.thread));
+    write(&left.join("codex-account/config.toml"), 10);
+    sweep(&fake, &config(), later(DAY));
+    assert!(left.symlink_metadata().is_err());
+    for root in &roots {
+        assert_eq!(std::fs::read_dir(root).unwrap().count(), 4, "nothing left set aside");
+    }
 }
 
 #[test]
@@ -1325,6 +1382,46 @@ fn links_are_never_followed_out_of_the_store() {
 
 // --- threads' own folders ----------------------------------------------------
 
+/// Archived threads' own folders with files in them taken after a week.
+fn weekly() -> Config {
+    Config { thread_dir_keep: 7 * DAY, ..config() }
+}
+
+/// By default an archived thread's folder with any file of its own in it
+/// stays, however long ago it was archived, and one with nothing but what
+/// the node makes again goes after a day; where a keep is set, by the
+/// member or the environment, the files go once past it and not before.
+#[test]
+fn archived_folders_with_files_are_kept_unless_a_keep_is_set() {
+    let fake = Fake::new("archived-default");
+    let mut ids = IdGen::new();
+    let archived = |fake: &Fake, ids: &mut IdGen, days: u32, file: &str| {
+        let row = fake.thread(ids, "claude-code");
+        write(&Path::new(&row.folder).join(file), 100);
+        age_tree(Path::new(&row.folder), SystemTime::now() - 400 * DAY);
+        fake.store.mark_archived(&row.thread, ms_ago(days * DAY)).unwrap();
+        PathBuf::from(row.folder)
+    };
+    let (old, month, ten, week) = (archived(&fake, &mut ids, 390, "report.pdf"), archived(&fake, &mut ids, 31, "out.txt"), archived(&fake, &mut ids, 10, "out.txt"), archived(&fake, &mut ids, 5, "out.txt"));
+    let (empty, lately) = (archived(&fake, &mut ids, 2, ".pill/x"), archived(&fake, &mut ids, 0, ".pill/x"));
+    let now = SystemTime::now();
+    let dry = sweep_with_mode(&fake, &Config::default(), now, SweepMode::DryRun);
+    let swept = sweep(&fake, &Config::default(), now);
+    assert_eq!((dry.thread_dirs, swept.thread_dirs, swept.errors), (1, 1, 0), "{swept:?}");
+    assert_eq!(dry.bytes, swept.bytes);
+    assert!(!empty.exists() && lately.exists(), "nothing but what the node makes again: gone after a day");
+    assert!([&old, &month, &ten, &week].iter().all(|dir| dir.exists()), "files are kept");
+    // Set by the member: a month, then a week.
+    let set = |hours: u64| Config::default().with_overrides(&Overrides { thread_dir_keep_hours: Some(hours), ..Overrides::default() });
+    assert_eq!(sweep(&fake, &set(30 * 24), now).thread_dirs, 2);
+    assert!(!old.exists() && !month.exists() && ten.exists() && week.exists());
+    assert_eq!(sweep(&fake, &set(7 * 24), now).thread_dirs, 1);
+    assert!(!ten.exists() && week.exists());
+    // Or by the environment.
+    assert_eq!(sweep(&fake, &Config::from_lookup(env(&[(THREAD_DIR_KEEP_VAR, "72")])), now).thread_dirs, 1);
+    assert!(!week.exists());
+}
+
 #[test]
 fn archived_and_orphaned_thread_folders_go_and_others_stay() {
     let mut fake = Fake::new("thread-dirs");
@@ -1332,7 +1429,7 @@ fn archived_and_orphaned_thread_folders_go_and_others_stay() {
     let threads = fake.data.join("threads");
     let now = SystemTime::now();
     let at = |days: u64| now_ms() - (days * 24 * 3600 * 1000) as i64;
-    // Archived for over a week, with files: goes.
+    // Archived for over a week, its keep here, with files: goes.
     let archived = fake.thread(&mut ids, "claude-code");
     write(&Path::new(&archived.folder).join("out.txt"), 100);
     fake.store.mark_archived(&archived.thread, at(8)).unwrap();
@@ -1379,7 +1476,7 @@ fn archived_and_orphaned_thread_folders_go_and_others_stay() {
             age_tree(&entry.path(), now - 10 * DAY);
         }
     }
-    let swept = sweep(&fake, &config(), now);
+    let swept = sweep(&fake, &weekly(), now);
     assert_eq!(swept.thread_dirs, 3, "{swept:?}");
     let exists = |thread: &ThreadId| threads.join(thread.as_str()).exists();
     assert!(!exists(&archived.thread) && !exists(&dots.thread) && !exists(&orphan));
@@ -1726,7 +1823,7 @@ fn rows_with_large_lists_and_an_effort_keep_every_rule_of_removal_and_the_sweep(
     assert!(Path::new(&shared.folder).join("tree/out.txt").exists());
     assert!(Path::new(&repo.folder).join("clone/.git/HEAD").exists());
     assert!(fake.store.thread(&shared.thread).unwrap().is_none() && fake.store.thread(&repo.thread).unwrap().is_none());
-    // The sweep: archived long ago goes; open stays; a folder of no thread
+    // The sweep: archived for longer than its keep goes; open stays; a folder of no thread
     // that another works in stays; a link is never followed.
     write(&Path::new(&archived.folder).join("out.txt"), 100);
     fake.store.mark_archived(&archived.thread, at(8)).unwrap();
@@ -1738,7 +1835,7 @@ fn rows_with_large_lists_and_an_effort_keep_every_rule_of_removal_and_the_sweep(
     for entry in std::fs::read_dir(&threads).unwrap().flatten() {
         age_tree(&entry.path(), now - 10 * DAY);
     }
-    let swept = sweep(&fake, &config(), now);
+    let swept = sweep(&fake, &weekly(), now);
     assert_eq!((swept.thread_dirs, swept.errors), (1, 0), "{swept:?}");
     assert!(!Path::new(&archived.folder).exists());
     assert!(Path::new(&open.folder).join("out.txt").exists());
@@ -2006,8 +2103,9 @@ fn two_hours_on() -> SystemTime {
 /// An archived thread's worktree goes once archived for its keep, with
 /// nothing in it lost: on its own branch with no commit of its own, the
 /// branch goes with it; with commits no other branch holds, the branch
-/// stays. Files git ignores (`target/`, and a link `info/exclude` names)
-/// go with it, a link never followed. Where to make it again from is noted
+/// stays. Files git ignores that a build makes again (`target/`), and the
+/// node's own link to a skill (named in `info/exclude`), go with it, a link
+/// never followed. Where to make it again from is noted
 /// first, for a thread from before too; one already noted keeps its source.
 /// Its own folder stays for its own keep.
 #[test]
@@ -2025,15 +2123,16 @@ fn an_archived_threads_worktree_goes_with_nothing_lost_and_where_it_came_from_no
     let (ahead, ahead_tree) = fake.worktree_thread(&mut ids, &repo, "", Some(5 * AN_HOUR));
     std::fs::write(ahead_tree.join("page.ts"), "new\n").unwrap();
     git(&ahead_tree, &["commit", "-q", "-am", "the thread's own"]);
-    // Ignored files, and a link `info/exclude` names to a folder outside.
+    // Ignored files, and the node's link to a skill of its own.
     let (_, ignored_tree) = fake.worktree_thread(&mut ids, &repo, "", Some(5 * AN_HOUR));
     write(&ignored_tree.join("target/debug/app"), 1000);
-    let outside = fake.data.join("outside");
+    let outside = fake.data.join("skills/review-kit");
     write(&outside.join("precious.txt"), 10);
     std::fs::create_dir_all(repo.join(".git/info")).unwrap();
-    std::fs::write(repo.join(".git/info/exclude"), "/.skills\n").unwrap();
+    std::fs::write(repo.join(".git/info/exclude"), "/.agents/skills/review-kit\n").unwrap();
+    std::fs::create_dir_all(ignored_tree.join(".agents/skills")).unwrap();
     #[cfg(unix)]
-    std::os::unix::fs::symlink(&outside, ignored_tree.join(".skills")).unwrap();
+    std::os::unix::fs::symlink(&outside, ignored_tree.join(".agents/skills/review-kit")).unwrap();
     // Noted when it was made: its source stays as noted.
     let (noted, _) = fake.worktree_thread(&mut ids, &repo, "", Some(5 * AN_HOUR));
     let made = ThreadWorktree { source: "/somewhere/it/was/given".into(), repo_root: "/old/root".into(), branch: None };
@@ -2165,6 +2264,118 @@ fn worktrees_with_work_or_of_no_threads_own_are_kept() {
     #[cfg(unix)]
     assert!(linked.join(".git").is_file(), "a link is never followed");
     assert!(branch_there(&repo, "member/beside"));
+}
+
+/// An archived thread's worktree holding a file git ignores that nothing
+/// makes again (a `.env`, a local database, a harness's settings, a `.env`
+/// linked from elsewhere) is kept with it, as an open one's is; so is one
+/// of no thread here. One whose ignored files are a build's, or the node's
+/// own by its records (a skill of the hub's laid out, a project's copied, a
+/// past session placed in `.pill`), goes; one with something that only
+/// looks like the node's (a skill of its copied by hand with a `.env` in
+/// it, a note or a database in `.pill`, a `.pill` further in, a copy
+/// changed or added to since) stays. A dry run says the same, and what is
+/// kept is not said to be reclaimable.
+#[cfg(unix)]
+#[test]
+fn archived_worktrees_with_ignored_files_nothing_makes_again_are_kept_and_not_reclaimable() {
+    if !has_git() {
+        return;
+    }
+    use crate::harness_tools::tests::{lay_hub_skill, put_project_skill};
+    let fake = Fake::new("worktrees-ignored");
+    let mut ids = IdGen::new();
+    let repo = repository(&fake, "app");
+    std::fs::write(repo.join(".gitignore"), "target/\nnode_modules/\n.env*\n*.sqlite\n.claude/\n.pill/\n").unwrap();
+    git(&repo, &["commit", "-q", "-am", "what git ignores"]);
+    let five = Some(5 * AN_HOUR);
+    let tree_with = |ids: &mut IdGen, ago: Option<Duration>, files: &[&str]| {
+        let (_, tree) = fake.worktree_thread(ids, &repo, "", ago);
+        for file in files {
+            write(&tree.join(file), 1000);
+        }
+        tree
+    };
+    // The same, with what a turn of the node's puts in one.
+    let id = |tree: &Path| tree.parent().unwrap().file_name().unwrap().to_str().unwrap().to_owned();
+    let hub_skill = |tree: &Path, dir: &str| lay_hub_skill(&fake.data, &id(tree), tree, dir, "wiki");
+    let copied = |tree: &Path| put_project_skill(&fake.data, &id(tree), tree, "review-kit", true);
+    let session = |tree: &Path| {
+        let copy = fake.data.join("sessions").join(id(tree)).join("session.jsonl");
+        write(&copy, 1000);
+        std::fs::create_dir_all(tree.join(".pill")).unwrap();
+        std::fs::hard_link(&copy, tree.join(".pill/session.jsonl")).unwrap();
+    };
+    let gone = [
+        tree_with(&mut ids, five, &["target/debug/app", "web/node_modules/x/index.js"]),
+        tree_with(&mut ids, five, &["target/debug/app"]),
+        // The harness's folder ignored whole, nothing in it but the node's.
+        tree_with(&mut ids, five, &[]),
+        tree_with(&mut ids, five, &[]),
+    ];
+    session(&gone[1]);
+    hub_skill(&gone[1], ".agents/skills");
+    hub_skill(&gone[2], ".claude/skills");
+    copied(&gone[3]);
+    let mut kept = vec![
+        tree_with(&mut ids, five, &["target/debug/app", ".env"]),
+        tree_with(&mut ids, five, &["services/api/.env.local"]),
+        tree_with(&mut ids, five, &["data/local.sqlite"]),
+        tree_with(&mut ids, five, &[".claude/settings.local.json"]),
+        tree_with(&mut ids, None, &[".env"]),
+        // Only named as the node's folder is.
+        tree_with(&mut ids, five, &[".pill/notes.md"]),
+        tree_with(&mut ids, five, &[".pill/.env"]),
+        tree_with(&mut ids, five, &[".pill/local.sqlite"]),
+        tree_with(&mut ids, five, &["sub/.pill/session.jsonl"]),
+    ];
+    hub_skill(&kept[3], ".claude/skills");
+    session(&kept[5]);
+    // The member's own skill, begun as a copy of one of the hub's.
+    let mine = tree_with(&mut ids, five, &[]);
+    let from = hub_skill(&mine, ".claude/skills");
+    let own_skill = mine.join(".claude/skills/mine");
+    assert!(std::process::Command::new("cp").arg("-R").arg(&from).arg(&own_skill).status().unwrap().success());
+    write(&own_skill.join(".env"), 10);
+    kept.push(mine);
+    // A project's skill copied, then changed there, or added to.
+    for file in ["SKILL.md", ".env"] {
+        let tree = tree_with(&mut ids, five, &[]);
+        let copy = copied(&tree);
+        std::thread::sleep(Duration::from_millis(20));
+        write(&copy.join(file), 10);
+        kept.push(tree);
+    }
+    let linked = tree_with(&mut ids, five, &[]);
+    write(&fake.data.join("elsewhere/.env"), 10);
+    std::os::unix::fs::symlink(fake.data.join("elsewhere/.env"), linked.join(".env")).unwrap();
+    kept.push(linked);
+    // Work not committed is not said to be reclaimable either.
+    let dirty = tree_with(&mut ids, five, &[]);
+    std::fs::write(dirty.join("page.ts"), "mine\n").unwrap();
+    kept.push(dirty);
+
+    // Past the keep of one of no thread here too.
+    let now = later(5 * AN_HOUR);
+    let dry = sweep_with_mode(&fake, &config(), now, SweepMode::DryRun);
+    let measured = measure_storage(&fake, &config(), now);
+    assert!(gone.iter().chain(&kept).all(|tree| tree.join(".git").is_file()), "a dry run takes nothing");
+    let swept = sweep(&fake, &config(), now);
+    assert_eq!((swept.worktrees, swept.errors), (4, 0), "{swept:?}");
+    assert_eq!((dry.worktrees, dry.bytes, dry.errors), (4, swept.bytes, 0), "the dry run said what the sweep took: {dry:?} / {swept:?}");
+    assert_eq!(measured.reclaimable_bytes, swept.bytes + swept.docs_bytes, "and so does the measure");
+    for tree in &gone {
+        assert!(tree.symlink_metadata().is_err(), "{} went", tree.display());
+    }
+    for tree in &kept {
+        assert!(tree.join(".git").is_file(), "{} stays", tree.display());
+    }
+    assert!(kept[0].join(".env").is_file() && kept[0].join("target/debug/app").is_file(), "whole");
+    assert!(kept[1].join("services/api/.env.local").is_file() && kept[2].join("data/local.sqlite").is_file());
+    assert!(own_skill.join(".env").is_file() && kept[7].join(".pill/local.sqlite").is_file());
+    // However long after.
+    assert_eq!(sweep(&fake, &config(), later(400 * DAY)).worktrees, 0);
+    assert!(kept.iter().all(|tree| tree.join(".git").is_file()));
 }
 
 /// An open thread's worktree, a followed or busy one's, one archived
@@ -2460,6 +2671,99 @@ fn a_worktree_kept_for_its_work_is_not_looked_at_again_until_it_changes_or_time_
     // Its time out: looked at again, and taken.
     assert_eq!(sweep(&fake, &config(), at + 7 * AN_HOUR).worktrees, 1);
     assert!(waited.symlink_metadata().is_err());
+}
+
+/// A worktree a dry run finds kept is not asked of again by the next, until
+/// it changes or the time is out; a sweep the member asks for meanwhile
+/// goes by its own look, never by a dry run's.
+#[test]
+fn a_dry_run_keeps_in_mind_what_it_found_kept_and_a_sweep_still_looks() {
+    if !has_git() {
+        return;
+    }
+    let fake = Fake::new("worktrees-dry-backoff");
+    let mut ids = IdGen::new();
+    let repo = repository(&fake, "app");
+    std::fs::write(repo.join(".gitignore"), "target/\n.env\n").unwrap();
+    std::fs::create_dir_all(repo.join("api")).unwrap();
+    std::fs::write(repo.join("api/main.ts"), "old\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "what git ignores"]);
+    let trees: Vec<PathBuf> = (0..3).map(|_| fake.worktree_thread(&mut ids, &repo, "", Some(5 * AN_HOUR)).1).collect();
+    let [touched, waited, swept] = &trees[..] else { unreachable!() };
+    for tree in &trees {
+        write(&tree.join("api/.env"), 10);
+    }
+    let at = two_hours_on();
+    let would = |at: SystemTime| {
+        let would = sweep_with_mode(&fake, &config(), at, SweepMode::DryRun);
+        assert_eq!(would.errors, 0, "{would:?}");
+        would.worktrees
+    };
+    assert_eq!(would(at), 0, "each holds a `.env`");
+    assert!(trees.iter().all(|tree| kept_worktrees().get(tree).is_some_and(|mark| !mark.by_sweep)));
+    // The `.env` gone, which neither the worktree's folder nor its index
+    // shows: only git would see it, and it is not asked.
+    for tree in &trees {
+        std::fs::remove_file(tree.join("api/.env")).unwrap();
+    }
+    assert_eq!(would(at), 0, "not asked again so soon");
+    assert_eq!(measure_storage(&fake, &config(), at).reclaimable_bytes, 0);
+    // Its index changed: asked again.
+    let admin = PathBuf::from(std::fs::read_to_string(touched.join(".git")).unwrap().trim().strip_prefix("gitdir:").unwrap().trim());
+    crate::test_files::set_file_modified(&admin.join("index"), SystemTime::now() - Duration::from_secs(60));
+    assert_eq!(would(at), 1);
+    // The time out: each is.
+    assert_eq!(would(at + KEPT_WORKTREE_BACKOFF), 3);
+    // Kept again by a dry run, then swept: the sweep looks for itself.
+    write(&swept.join("api/.env"), 10);
+    let on = at + 2 * KEPT_WORKTREE_BACKOFF;
+    assert_eq!(would(on), 2);
+    std::fs::remove_file(swept.join("api/.env")).unwrap();
+    assert_eq!(would(on), 2);
+    assert_eq!(sweep(&fake, &config(), on).worktrees, 3);
+    assert!([touched, waited, swept].iter().all(|tree| tree.symlink_metadata().is_err()));
+}
+
+/// One dry run asks git of no more worktrees than a sweep may take, kept
+/// ones counted too, and says no more than would go; the next goes on past
+/// those found kept, until all that would go is said. A sweep is not held
+/// to it.
+#[test]
+fn a_dry_run_asks_git_of_only_so_many_worktrees_at_a_time() {
+    if !has_git() {
+        return;
+    }
+    let fake = Fake::new("worktrees-dry-limit");
+    let mut ids = IdGen::new();
+    let repo = repository(&fake, "app");
+    let trees: Vec<PathBuf> = (0..5).map(|_| fake.worktree_thread(&mut ids, &repo, "", Some(5 * AN_HOUR)).1).collect();
+    let (dirty, clean) = trees.split_at(3);
+    for tree in dirty {
+        write(&tree.join("notes.md"), 10);
+    }
+    let limited = Config { worktree_reap_limit: 2, ..config() };
+    let at = two_hours_on();
+    let in_mind = || dirty.iter().filter(|tree| kept_worktrees().contains_key(*tree)).count();
+    let mut said = 0;
+    for _ in 0..4 {
+        let before = in_mind();
+        said = sweep_with_mode(&fake, &limited, at, SweepMode::DryRun).worktrees;
+        assert_eq!(said + in_mind() - before, 2, "two asked of, each kept or to go");
+        if said == 2 {
+            break;
+        }
+    }
+    assert_eq!(said, 2, "past the kept ones, all that would go is said");
+    assert!(trees.iter().all(|tree| tree.join(".git").is_file()));
+    assert_eq!(sweep(&fake, &limited, at).worktrees, 2);
+    assert!(clean.iter().all(|tree| tree.symlink_metadata().is_err()));
+
+    // No limit on what a sweep takes: a dry run has its own.
+    let unlimited = Config { worktree_reap_limit: 0, ..config() };
+    let asked = |asked: usize, config: &Config, mode: SweepMode| TreeTally { taken: 0, asked }.may_ask(&fake, config, mode);
+    assert!(asked(DRY_RUN_ASKS - 1, &unlimited, SweepMode::DryRun) && !asked(DRY_RUN_ASKS, &unlimited, SweepMode::DryRun));
+    assert!(asked(DRY_RUN_ASKS, &unlimited, SweepMode::Apply) && asked(2, &limited, SweepMode::Apply) && !asked(2, &limited, SweepMode::DryRun));
 }
 
 /// A store that stays past its cap by about as much is said once, not at
@@ -3262,8 +3566,8 @@ fn a_dry_run_takes_nothing_and_says_what_the_sweep_takes() {
     }
     fake.flush_ok = true;
     let before = every_file(&fake.data);
-    let dry = sweep_with_mode(&fake, &config(), now, SweepMode::DryRun);
-    let measured = measure_storage(&fake, &config(), now);
+    let dry = sweep_with_mode(&fake, &weekly(), now, SweepMode::DryRun);
+    let measured = measure_storage(&fake, &weekly(), now);
     let mut after = every_file(&fake.data);
     // The node's own file may grow its write-ahead log as it is read.
     after.retain(|path, _| !path.to_string_lossy().contains("node.sqlite3"));
@@ -3280,24 +3584,24 @@ fn a_dry_run_takes_nothing_and_says_what_the_sweep_takes() {
     assert!(measured.engine_bytes >= 500, "adapters are the engine's, never taken");
     assert!(measured.database_bytes > 0 && measured.thread_dirs == 2, "{measured:?}");
     let claude = measured.harnesses.iter().find(|h| h.harness == "claude-code").unwrap();
-    assert_eq!((claude.sessions, claude.bytes, claude.cap_bytes), (2, 3000, config().harness_max_bytes));
+    assert_eq!((claude.sessions, claude.bytes, claude.cap_bytes), (2, 3000, weekly().harness_max_bytes));
     assert!(measured.harnesses.iter().any(|h| h.harness == "pi" && h.sessions == 1));
     #[cfg(unix)]
     assert!(measured.disk_total_bytes > 0 && measured.disk_free_bytes <= measured.disk_total_bytes);
 
-    let applied = sweep(&fake, &config(), now);
+    let applied = sweep(&fake, &weekly(), now);
     assert_eq!(
         (applied.journals, applied.sessions, applied.thread_dirs, applied.worktrees, applied.packs, applied.logs, applied.bytes),
         (dry.journals, dry.sessions, dry.thread_dirs, dry.worktrees, dry.packs, dry.logs, dry.bytes),
         "the dry run said what the sweep took: {dry:?} / {applied:?}"
     );
     assert!(fake.data.join("engine/adapters/antigravity-acp/1.0.0/agy").exists());
-    let again = sweep_with_mode(&fake, &config(), now, SweepMode::DryRun);
+    let again = sweep_with_mode(&fake, &weekly(), now, SweepMode::DryRun);
     assert_eq!((again.sessions, again.thread_dirs, again.packs, again.logs), (0, 0, 0, 0), "{again:?}");
 }
 
-/// A dry run's worktree is counted once its files and its thread say it
-/// can go, and it is left exactly as it is.
+/// A dry run's worktree is counted once its files, its thread and git say
+/// it can go, and it is left exactly as it is.
 #[test]
 fn a_dry_run_counts_a_worktree_and_leaves_it() {
     if !has_git() {
@@ -3326,8 +3630,9 @@ fn pill_node_gc_sweeps_a_stopped_nodes_folder_and_asks_a_running_one() {
     let mut ids = IdGen::new();
     let at = |days: u64| now_ms() - (days * 24 * 3600 * 1000) as i64;
     let archived = |fake: &Fake, ids: &mut IdGen| {
+        // Nothing but what the node makes again: goes by default.
         let row = fake.thread(ids, "claude-code");
-        write(&Path::new(&row.folder).join("out.txt"), 100);
+        write(&Path::new(&row.folder).join(".pill/x"), 100);
         fake.store.mark_archived(&row.thread, at(9)).unwrap();
         age_tree(Path::new(&row.folder), SystemTime::now() - 9 * DAY);
         row
@@ -3343,6 +3648,10 @@ fn pill_node_gc_sweeps_a_stopped_nodes_folder_and_asks_a_running_one() {
     // Stopped: a dry run takes nothing, then the sweep.
     let dry = gc_at(&fake.data, true).unwrap();
     assert!(dry.dry_run && dry.note.is_some());
+    // What the session is to a thread is the engine's to say: not said,
+    // never as nothing.
+    let claude = dry.breakdown.harnesses.iter().find(|held| held.harness == "claude-code").unwrap();
+    assert_eq!((claude.bytes, claude.pinned_bytes, claude.reclaimable_bytes), (1500, None, None));
     assert_eq!(dry.swept.thread_dirs, 1, "{dry:?}");
     assert!(Path::new(&first.folder).exists());
     assert!(gc_summary(&dry).contains("would free"));
@@ -3452,8 +3761,8 @@ fn a_threads_own_brains_keep_its_folder_until_they_go_by_themselves() {
 }
 
 /// An idle open thread's worktree whose ignored files are a build's goes;
-/// one holding an ignored file of the member's (`.env`) stays. An archived
-/// thread's goes with them, as before.
+/// one holding an ignored file of the member's (`.env`) stays, as an
+/// archived thread's does.
 #[test]
 fn an_open_worktree_keeps_ignored_files_no_build_makes_again() {
     if !has_git() {
@@ -3483,10 +3792,10 @@ fn an_open_worktree_keeps_ignored_files_no_build_makes_again() {
     write(&archived.join(".env"), 10);
     age_tree(&archived, now - 5 * DAY);
     let swept = sweep(&fake, &config(), now);
-    assert_eq!((swept.worktrees, swept.errors), (2, 0), "{swept:?}");
+    assert_eq!((swept.worktrees, swept.errors), (1, 0), "{swept:?}");
     assert!(built.symlink_metadata().is_err(), "a build's files go with it");
     assert!(secret.join(".env").exists() && secret.join(".git").is_file(), "the member's .env keeps it");
-    assert!(archived.symlink_metadata().is_err(), "an archived thread's goes as before");
+    assert!(archived.join(".env").exists() && archived.join(".git").is_file(), "an archived thread's too");
 }
 
 /// A turn that starts on an idle open thread while the sweep runs keeps
@@ -3563,7 +3872,7 @@ fn a_stopped_node_is_swept_by_the_settings_it_last_ran_with() {
     let none = gc_at(&fake.data, true).unwrap();
     assert!(none.policy.source.contains("open-thread cleanup off"), "{none:?}");
     assert_eq!((none.policy.open_worktree_keep_hours, none.policy.open_empty_dir_keep_hours, none.policy.open_session_keep_hours), (0, 0, 0));
-    assert_eq!(none.swept.thread_dirs, 1, "the archived one alone: {none:?}");
+    assert_eq!((none.swept.thread_dirs, none.policy.thread_dir_keep_hours), (0, 0), "the archived one's files are kept: {none:?}");
     // Kept by the node: a month's keep of archived folders, open ones' on.
     let saved = Config { thread_dir_keep: 30 * DAY, enabled: false, ..config() };
     fake.store.set_meta(RETENTION_CONFIG_KEY, &serde_json::to_string(&saved).unwrap()).unwrap();
@@ -3673,6 +3982,127 @@ fn the_members_settings_map_one_to_one_and_zero_turns_an_archived_keep_off() {
     assert_eq!(Config::default().with_overrides(&overrides_of(&Default::default())), Config::default());
 }
 
+/// What the hub is told each setting comes to where the member sets none:
+/// the environment's, floored, or the built-in one, every one said; `0`
+/// only where a keep is off or there is no cap, never for one under an
+/// hour or a MiB.
+#[test]
+fn the_defaults_said_are_the_environments_and_a_short_keep_is_never_said_as_off() {
+    use pill_proto::storage::NodeRetentionSettings;
+    let built_in = NodeRetentionSettings {
+        enabled: Some(true),
+        harness_max_mb: Some(4096),
+        open_worktree_keep_hours: Some(168),
+        open_empty_dir_keep_hours: Some(336),
+        open_session_keep_hours: Some(720),
+        archived_session_keep_hours: Some(336),
+        // Kept for good.
+        thread_dir_keep_hours: Some(0),
+    };
+    assert_eq!(defaults_of(&Config::from_lookup(|_| None)), built_in);
+    // The environment's, an open thread's keep up to its floor of a day.
+    let set = Config::from_lookup(env(&[(DISABLED_VAR, "1"), (HARNESS_MAX_VAR, "0"), (OPEN_WORKTREE_KEEP_VAR, "2"), (OPEN_SESSION_KEEP_VAR, "0"), (THREAD_DIR_KEEP_VAR, "12")]));
+    let said = NodeRetentionSettings { enabled: Some(false), harness_max_mb: Some(0), open_worktree_keep_hours: Some(24), open_session_keep_hours: Some(0), thread_dir_keep_hours: Some(12), ..built_in };
+    assert_eq!(defaults_of(&set), said);
+    // The member's own are over it in what the node sweeps by, and not in it.
+    let live = set.clone().with_overrides(&Overrides { enabled: Some(true), harness_max_mb: Some(512), thread_dir_keep_hours: Some(48), ..Overrides::default() });
+    assert_ne!(defaults_of(&live), said);
+    assert_eq!(defaults_of(&set), said);
+
+    // An archived keep of `0` comes to the grace: half an hour, said as one
+    // hour; an hour and a half, as two.
+    let short = Config::from_lookup(env(&[(THREAD_DIR_KEEP_VAR, "0"), (ACTIVE_GRACE_VAR, "1800")]));
+    assert_eq!(short.thread_dir_keep, Duration::from_secs(1800));
+    assert_eq!(defaults_of(&short).thread_dir_keep_hours, Some(1));
+    assert_eq!(GcPolicy::of(&short, "").thread_dir_keep_hours, 1, "`pill-node gc` says the same");
+    let odd = Config::from_lookup(env(&[(ARCHIVED_SESSION_KEEP_VAR, "0"), (ACTIVE_GRACE_VAR, "5400")]));
+    assert_eq!(defaults_of(&odd).archived_session_keep_hours, Some(2));
+    // Off is `0`: a keep for good, and one past any clock.
+    assert_eq!(defaults_of(&Config { thread_dir_keep: NEVER, ..config() }).thread_dir_keep_hours, Some(0));
+    assert_eq!(defaults_of(&Config::from_lookup(env(&[(THREAD_DIR_KEEP_VAR, "18446744073709551615")]))).thread_dir_keep_hours, Some(0));
+    // Under a second is still a keep.
+    assert_eq!(defaults_of(&Config { thread_dir_keep: Duration::from_millis(1), ..config() }).thread_dir_keep_hours, Some(1));
+    assert_eq!(defaults_of(&Config { open_session_keep: Duration::ZERO, ..config() }).open_session_keep_hours, Some(0));
+    // A cap under a MiB is still a cap.
+    assert_eq!(defaults_of(&Config { harness_max_bytes: 1, ..config() }).harness_max_mb, Some(1));
+}
+
+/// Of each harness's store, what is pinned (sessions a thread would
+/// resume, and placed ones) and what a sweep now would take are said past
+/// its cap or under it; what was written lately, or is within its keep and
+/// the cap, is neither.
+#[test]
+fn what_holds_a_store_and_what_would_go_are_said_past_its_cap_or_under_it() {
+    const S4: &str = "44444444-4444-4444-8444-444444444444";
+    const S5: &str = "55555555-5555-4555-8555-555555555555";
+    let mut fake = Fake::new("store-shares");
+    let mut ids = IdGen::new();
+    let now = SystemTime::now();
+    let row = fake.thread(&mut ids, "claude-code");
+    fake.store.touch_active(&row.thread, now_ms()).unwrap();
+    fake.store.note_run_session("claude-code", S1, row.thread.as_str(), 1).unwrap();
+    let (_, placed) = claude_session(&fake, "-a", S2);
+    fake.placed.insert(placed.join("subagents"));
+    for (session, days) in [(S1, 9), (S3, 9), (S4, 2)] {
+        let (file, dir) = claude_session(&fake, "-a", session);
+        age_tree(&file, now - DAY * days);
+        age_tree(&dir, now - DAY * days);
+    }
+    claude_session(&fake, "-a", S5);
+    let claude = |config: &Config| measure_storage(&fake, config, now).harnesses.into_iter().find(|held| held.harness == "claude-code").unwrap();
+    // Under its cap: the one past its age would go; the one of two days,
+    // and the one written just now, are neither.
+    let held = claude(&config());
+    assert_eq!((held.bytes, held.over_cap_bytes, held.pinned_bytes, held.reclaimable_bytes), (7500, 0, Some(3000), Some(1500)));
+    // Past it: the one of two days would go too.
+    let held = claude(&Config { harness_max_bytes: 1, ..config() });
+    assert_eq!((held.bytes, held.over_cap_bytes, held.pinned_bytes, held.reclaimable_bytes), (7500, 7499, Some(3000), Some(3000)));
+    // Once they went, what is left past the cap is held there, and nothing
+    // would go: said as nothing, not left unsaid.
+    let capped = Config { harness_max_bytes: 1, ..config() };
+    let swept = sweep(&fake, &capped, now);
+    assert_eq!((swept.sessions, swept.shares.len()), (2, 0), "a sweep that takes says no share: {swept:?}");
+    let held = claude(&capped);
+    assert_eq!((held.bytes, held.over_cap_bytes, held.pinned_bytes, held.reclaimable_bytes), (4500, 4499, Some(3000), Some(0)));
+}
+
+/// Where the sessions threads here would resume cannot be read, neither is
+/// said: nothing pinned would read as all of it free to go.
+#[test]
+fn what_holds_a_store_is_left_unsaid_where_the_sessions_cannot_be_read() {
+    let fake = Fake::new("store-shares-unread");
+    claude_session(&fake, "-a", S1);
+    let of = || measure_storage(&fake, &config(), later(9 * DAY)).harnesses.into_iter().map(|held| (held.bytes, held.pinned_bytes, held.reclaimable_bytes)).collect::<Vec<_>>();
+    assert_eq!(of(), [(1500, Some(0), Some(1500))]);
+    rusqlite::Connection::open(fake.data.join("node.sqlite3")).unwrap().execute("ALTER TABLE run_sessions RENAME TO run_sessions_away", []).unwrap();
+    assert_eq!(of(), [(1500, None, None)]);
+
+    // A `pill-node gc` answered by a node from before they were said.
+    let older: HarnessStorage = serde_json::from_value(serde_json::json!({ "harness": "pi", "bytes": 3, "sessions": 1, "cap_bytes": 4, "over_cap_bytes": 0 })).unwrap();
+    assert_eq!((older.pinned_bytes, older.reclaimable_bytes), (None, None));
+}
+
+/// A session let go of for its thread's idleness, whose thread had a turn
+/// since, is pinned again: not among what would go.
+#[test]
+fn a_session_held_back_as_the_dry_run_looks_again_is_pinned() {
+    let fake = Fake::new("store-shares-held-back");
+    let mut ids = IdGen::new();
+    let row = fake.thread(&mut ids, "claude-code");
+    claude_session(&fake, "-a", S1);
+    let store = STORES.iter().find(|store| store.harness == "claude-code").unwrap();
+    let released = Released::from([(S1.to_owned(), vec![row.thread.clone()])]);
+    let share = |last_turn: i64| {
+        fake.store.touch_active(&row.thread, last_turn).unwrap();
+        let mut swept = Swept::default();
+        sweep_store(&fake, &config(), later(9 * DAY), SweepMode::DryRun, store, &HashSet::new(), &released, &mut swept);
+        swept.shares
+    };
+    let share_of = |pinned_bytes, reclaimable_bytes| [StoreShare { harness: "claude-code", pinned_bytes, reclaimable_bytes }];
+    assert_eq!(share(ms_ago(60 * DAY)), share_of(0, 1500));
+    assert_eq!(share(now_ms()), share_of(1500, 0));
+}
+
 /// An archived thread's folder whose keep its member turned off stays
 /// however long ago it was archived.
 #[test]
@@ -3705,7 +4135,7 @@ fn what_the_hub_is_told_is_the_breakdown_with_the_last_sweep() {
         engine_bytes: 13,
         database_bytes: 14,
         other_bytes: 15,
-        harnesses: vec![HarnessStorage { harness: "pi".into(), bytes: 3, sessions: 2, cap_bytes: 4, over_cap_bytes: 0 }],
+        harnesses: vec![HarnessStorage { harness: "pi".into(), bytes: 3, sessions: 2, cap_bytes: 4, over_cap_bytes: 0, pinned_bytes: Some(2), reclaimable_bytes: Some(1) }],
     };
     let sweep = summary_of(&Swept { sessions: 2, worktrees: 1, bytes: 10, docs_bytes: 5, errors: 1, ..Swept::default() }, false);
     assert_eq!((sweep.bytes_freed, sweep.sessions, sweep.worktrees, sweep.errors, sweep.dry_run), (15, 2, 1, 1, false));
@@ -3713,8 +4143,9 @@ fn what_the_hub_is_told_is_the_breakdown_with_the_last_sweep() {
     assert_eq!((report.measured_at, report.total_bytes, report.reclaimable_bytes, report.disk_free_bytes, report.disk_total_bytes), (5, 100, 7, 9, 90));
     assert_eq!((report.threads_bytes, report.thread_dirs, report.worktrees_bytes, report.worktrees, report.engine_bytes, report.database_bytes, report.other_bytes), (11, 2, 12, 1, 13, 14, 15));
     assert!(report.automatic_enabled);
-    assert_eq!(report.harnesses, vec![pill_proto::storage::HarnessStorageUsage { harness: "pi".into(), bytes: 3, sessions: 2, cap_bytes: 4, over_cap_bytes: 0 }]);
+    assert_eq!(report.harnesses, vec![pill_proto::storage::HarnessStorageUsage { harness: "pi".into(), bytes: 3, sessions: 2, cap_bytes: 4, over_cap_bytes: 0, pinned_bytes: Some(2), reclaimable_bytes: Some(1) }]);
     assert_eq!((report.last_sweep, report.last_error.as_deref()), (Some(sweep.clone()), Some("x")));
+    assert_eq!(report.defaults, defaults_of(&Config::from_env()));
 
     let live = Live::default();
     live.note_sweep(sweep);
@@ -3750,6 +4181,10 @@ async fn a_settings_change_or_a_welcome_says_the_last_measure_again_with_the_swe
     live.note_sweep(clean.clone());
     let again = live.kept_with(false).unwrap();
     assert_eq!((again.last_sweep.as_ref(), again.last_error.as_deref(), again.measured_at), (Some(&clean), None, 1_000));
+
+    // And with the node's defaults, whatever the report kept said of them.
+    live.last_report.lock().unwrap().as_mut().unwrap().defaults = Default::default();
+    assert_eq!(live.kept_with(true).unwrap().defaults, defaults_of(&Config::from_env()));
 
     live.changed.notify_one();
     tokio::time::timeout(Duration::from_secs(5), live.changed.notified()).await.expect("the schedule is woken");

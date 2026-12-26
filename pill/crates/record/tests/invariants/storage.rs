@@ -41,7 +41,7 @@ fn report(total: u64) -> NodeStorageReport {
         automatic_enabled: true,
         total_bytes: total,
         reclaimable_bytes: 3,
-        harnesses: vec![HarnessStorageUsage { harness: "codex".into(), bytes: 2, sessions: 1, cap_bytes: 4, over_cap_bytes: 0 }],
+        harnesses: vec![HarnessStorageUsage { harness: "codex".into(), bytes: 2, sessions: 1, cap_bytes: 4, over_cap_bytes: 0, ..Default::default() }],
         ..Default::default()
     }
 }

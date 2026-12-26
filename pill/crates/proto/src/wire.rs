@@ -12644,7 +12644,7 @@ mod tests {
             measured_at: 7,
             automatic_enabled: true,
             total_bytes: 100,
-            harnesses: vec![crate::storage::HarnessStorageUsage { harness: "codex".into(), bytes: 4, sessions: 1, cap_bytes: 8, over_cap_bytes: 0 }],
+            harnesses: vec![crate::storage::HarnessStorageUsage { harness: "codex".into(), bytes: 4, sessions: 1, cap_bytes: 8, over_cap_bytes: 0, ..Default::default() }],
             last_sweep: Some(crate::storage::LastSweepSummary { at: 6, bytes_freed: 3, ..Default::default() }),
             ..Default::default()
         };

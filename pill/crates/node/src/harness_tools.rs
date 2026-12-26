@@ -5231,9 +5231,14 @@ const HUB_RECORD_MAX_BYTES: u64 = 4 << 20;
 /// `thread`'s [`HUB_RECORD`], read never through a link: none there, or
 /// not one, an empty one.
 fn read_hub_record(paths: &Paths, thread: &str) -> HubRecord {
+    hub_record_in(&thread_own(paths, thread))
+}
+
+/// The [`HUB_RECORD`] in `own`, a thread's own folder ([`read_hub_record`]).
+fn hub_record_in(own: &Path) -> HubRecord {
     use std::io::Read;
     let read = || -> Option<HubRecord> {
-        let dir = at::open_path(&thread_own(paths, thread)).ok()?;
+        let dir = at::open_path(own).ok()?;
         let now = at::stat(&dir, OsStr::new(HUB_RECORD)).ok()?;
         if now.kind != at::Kind::File || now.len > HUB_RECORD_MAX_BYTES {
             return None;
@@ -5269,6 +5274,114 @@ fn keep_hub_record(paths: &Paths, thread: &str, record: &HubRecord) {
     if let Err(err) = kept {
         tracing::warn!(at = %own.join(HUB_RECORD).display(), "what the node laid out of the hub's skills could not be noted: {err}");
     }
+}
+
+/// Where, in a working folder, a shipped harness reads a thread's skills:
+/// [`HUB_SKILL_DIRS`] and each one's `project_skills`. The only folders a
+/// link into the node's `skills/` is taken for the node's in
+/// ([`NodesSkills`]).
+const LINKED_SKILL_DIRS: [&str; 5] = [".claude/skills", ".agents/skills", ".gemini/skills", ".opencode/skills", ".pi/skills"];
+
+/// What the node's records say it put of its skills in the working folder
+/// of one thread, for the retention sweep, which takes away a worktree
+/// holding nothing but what the node makes again: by the same rules the
+/// node itself goes by before it takes one away ([`put_hub_skills`],
+/// [`put_project_skills`]), and only while nothing in it is anyone else's.
+pub(crate) struct NodesSkills {
+    /// The node's `skills/`, as said and where it really is.
+    ours: [PathBuf; 2],
+    hub: HubRecord,
+    copies: BTreeMap<String, BTreeMap<String, CopyId>>,
+}
+
+impl NodesSkills {
+    /// As the node at `data` has them now for `thread`.
+    pub(crate) fn of(data: &Path, thread: &str) -> NodesSkills {
+        let ours = data.join(SKILLS);
+        let real = std::fs::canonicalize(&ours).unwrap_or_else(|_| ours.clone());
+        NodesSkills { ours: [ours, real], hub: hub_record_in(&data.join(THREADS).join(thread)), copies: read_record(data).copies }
+    }
+
+    /// Whether what is at `path` is a skill the node put there, as it put
+    /// it there: a link, in a harness's folder of skills
+    /// ([`LINKED_SKILL_DIRS`]), to the node's entry of its own name; or the
+    /// very folder its records name there (a skill of the hub's laid out, a
+    /// project's skill copied) with nothing in it written, added or linked
+    /// since. Never by a mark alone: one copied from the node's (`cp -R`),
+    /// carried in or checked out has the mark too, and is the member's.
+    pub(crate) fn holds(&self, path: &Path) -> bool {
+        let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else { return false };
+        let Ok(dir) = std::fs::canonicalize(dir) else { return false };
+        let Ok(held) = at::open_path(&dir) else { return false };
+        match at::stat(&held, name).map(|now| now.kind) {
+            Ok(at::Kind::Link) => {
+                let both: [&Path; 2] = [&self.ours[0], &self.ours[1]];
+                LINKED_SKILL_DIRS.iter().any(|known| dir.ends_with(known)) && at::read_link(&held, name).is_ok_and(|to| marks_ours(to.as_os_str(), name, &both))
+            }
+            Ok(at::Kind::Dir) => self.laid_out(&dir, &held, name) || self.copied(&dir, &held, name),
+            _ => false,
+        }
+    }
+
+    /// A skill of the hub's, by the thread's [`HUB_RECORD`].
+    fn laid_out(&self, dir: &Path, held: &Dir, name: &OsStr) -> bool {
+        let Some(recorded) = recorded_at(&self.hub, dir, name) else { return false };
+        let Ok(copy) = at::open_dir(held, name) else { return false };
+        if hub_mark(held, name).is_none() || !at::fstat(&copy).is_ok_and(|now| now.id == *recorded) {
+            return false;
+        }
+        // Its mark is the last thing written in it ([`lay_out_hub_skill`]).
+        at::stat(&copy, OsStr::new(HUB_SKILL_MARK)).ok().and_then(|mark| mark.changed).is_some_and(|laid| nothing_since(&copy, laid))
+    }
+
+    /// A project's skill copied, by [`Record::copies`] ([`our_copy`]).
+    fn copied(&self, dir: &Path, held: &Dir, name: &OsStr) -> bool {
+        let Some(recorded) = recorded_at(&self.copies, dir, name) else { return false };
+        let both: [&Path; 2] = [&self.ours[0], &self.ours[1]];
+        if !our_copy(held, name, &both, Some(recorded)).is_some_and(|copy| !copy.changed) {
+            return false;
+        }
+        // (One whose mark keeps no time is never found changed: not known
+        // to be as the node left it.)
+        let Ok(copy) = at::open_dir(held, name) else { return false };
+        read_mark(&copy).and_then(|mark| mark.synced).is_some_and(|synced| nothing_since(&copy, synced))
+    }
+}
+
+/// What a record of the folders the node made has for `name` in `dir`
+/// (where it really is).
+fn recorded_at<'a>(record: &'a BTreeMap<String, BTreeMap<String, CopyId>>, dir: &Path, name: &OsStr) -> Option<&'a CopyId> {
+    record.get(dir.to_string_lossy().as_ref())?.get(name.to_str()?)
+}
+
+/// Whether the folder held open as `copy` holds only files last changed no
+/// later than `since` (the system's own time, set by every write and never
+/// set back) and folders of them, what tools leave aside
+/// ([`left_by_tools`]). A link or anything else in it, which the node never
+/// puts there, one changed since, and one that cannot be looked through
+/// whole: no.
+fn nothing_since(copy: &Dir, since: std::time::SystemTime) -> bool {
+    let mut seen = 0usize;
+    let mut folders = vec![PathBuf::new()];
+    while let Some(relative) = folders.pop() {
+        let Ok((dir, names)) = at::open_under(copy, &relative, false).and_then(|dir| at::names(&dir).map(|names| (dir, names))) else { return false };
+        for name in names {
+            seen += 1;
+            let Ok(now) = at::stat(&dir, &name) else { return false };
+            if seen > COPY_MAX_SEEN {
+                return false;
+            }
+            if left_by_tools(&name, now.kind == at::Kind::Dir) {
+                continue;
+            }
+            match now.kind {
+                at::Kind::File if now.changed.is_some_and(|changed| changed <= since) => {}
+                at::Kind::Dir if relative.components().count() < COPY_MAX_DEPTH => folders.push(relative.join(&name)),
+                _ => return false,
+            }
+        }
+    }
+    true
 }
 
 /// The working folders whose `info/exclude` was looked at by this run of
@@ -5631,7 +5744,7 @@ fn clear_home_skills(harness: &str, folder: &str, paths: &Paths, record: &mut Re
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// What [`apply`] did of the node's own skills before the hub kept the
@@ -9626,6 +9739,46 @@ mod tests {
     #[cfg(unix)]
     fn layout<'a>(skills: &'a [(pill_proto::ResolvedSkill, Option<PathBuf>)], active: &'a Path, known: &'a [PathBuf]) -> HubLayout<'a> {
         HubLayout { skills, active, known, read_only: false, exclude: true }
+    }
+
+    /// A skill of the hub's laid out for `thread`, as its turn has it, in
+    /// `dir` of its working `folder`: for the tests of what the retention
+    /// sweep takes.
+    #[cfg(unix)]
+    pub(crate) fn lay_hub_skill(data: &Path, thread: &str, folder: &Path, dir: &str, slug: &str) -> PathBuf {
+        let given = [hub_skill(&data.join("made-for-tests"), slug, "v1")];
+        let laid = put_hub_skills(&layout(&given, Path::new(dir), &[]), folder, &[thread], false, &Paths::with_home(data, data.join("home"))).unwrap();
+        assert_eq!(laid.slugs, [slug]);
+        folder.join(dir).join(slug)
+    }
+
+    /// A project's skill in `.agents/skills` of `thread`'s working `folder`,
+    /// as a turn puts it there where Antigravity is set up (a copy) or not
+    /// (a link): likewise.
+    #[cfg(unix)]
+    pub(crate) fn put_project_skill(data: &Path, thread: &str, folder: &Path, name: &str, copied: bool) -> PathBuf {
+        let harness = if copied { harness_ag_project() } else { harness_h() };
+        let settings = Settings { skills: vec![for_a(name, skill_folder(&data.join("made-for-tests/src"), name))], harnesses: vec![harness.clone()], ..Default::default() };
+        assert_eq!(put_project_skills(&settings, &harness, folder, &[thread], Some(&project(PRJ_A)), &Paths::with_home(data, data.join("home"))).unwrap(), 1);
+        let at = folder.join(".agents/skills").join(name);
+        assert_eq!(copied_here(&at), copied);
+        at
+    }
+
+    /// Every shipped harness's folder of a project's skills is one a link
+    /// of the node's is looked for in.
+    #[test]
+    fn a_link_is_looked_for_in_every_shipped_harnesss_folder_of_skills() {
+        let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../harnesses");
+        let mut seen = 0;
+        for entry in std::fs::read_dir(&shipped).unwrap().flatten().filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json")) {
+            let table: Value = serde_json::from_str(&std::fs::read_to_string(entry.path()).unwrap()).unwrap();
+            let Some(dir) = table.pointer("/tools/project_skills").and_then(Value::as_str) else { continue };
+            assert!(LINKED_SKILL_DIRS.contains(&dir), "{}: {dir}", entry.path().display());
+            seen += 1;
+        }
+        assert!(seen >= 7, "{seen}");
+        assert!(HUB_SKILL_DIRS.iter().all(|dir| LINKED_SKILL_DIRS.contains(dir)));
     }
 
     /// The hub's skills a turn is given are laid out in the running

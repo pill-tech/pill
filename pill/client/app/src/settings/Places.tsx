@@ -878,7 +878,7 @@ export function PlacesArea(props: AreaProps): JSX.Element {
           {(pl) => <LReachSection target={{ kind: "place", place: str(pl().id) }} row={pl()} name={machineName(n())} />}
         </Show>
         <Show when={hasFeature("disk_retention_ui")}>
-          <NodeStorage node={n()} online={online(n())} hubUp={hubUp()} />
+          <NodeStorage node={n()} online={online(n())} hubUp={hubUp()} hub={n().id === localId()} />
         </Show>
         <VmPanel n={n()} />
         <LSection name="Screen and files">

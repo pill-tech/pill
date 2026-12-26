@@ -130,6 +130,17 @@ pub struct HarnessStorageUsage {
     pub cap_bytes: u64,
     /// What it holds past its cap.
     pub over_cap_bytes: u64,
+    /// Of `bytes`, the sessions a thread here would go on from (an open
+    /// one, or one archived within its keep) and those placed for one: no
+    /// sweep takes them, whatever the cap, so they are what holds a store
+    /// past it. None: the node did not say (one from before this).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pinned_bytes: Option<u64>,
+    /// Of `bytes`, what a sweep now would take. The rest, neither this nor
+    /// `pinned_bytes`, was written lately, or is within its keep and the
+    /// cap. None: the node did not say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reclaimable_bytes: Option<u64>,
 }
 
 /// What a sweep took (or, in a dry run, would take).
@@ -187,6 +198,12 @@ pub struct NodeStorageReport {
     /// Why its last sweep or measure did not finish, if it did not.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+    /// What each setting its member leaves out comes to on this node: its
+    /// environment's, or the built-in one, never the member's own. Every
+    /// field is said by a node that knows this; one left out was not said
+    /// (a node from before it), and a reader takes the built-in value.
+    #[serde(skip_serializing_if = "NodeRetentionSettings::is_default")]
+    pub defaults: NodeRetentionSettings,
 }
 
 impl NodeStorageReport {
@@ -260,6 +277,19 @@ mod tests {
         let settings: NodeRetentionSettings = serde_json::from_value(serde_json::json!({})).unwrap();
         assert!(settings.is_default());
         assert_eq!(serde_json::to_value(&settings).unwrap(), serde_json::json!({}));
+    }
+
+    #[test]
+    fn what_an_older_node_never_said_is_left_unsaid() {
+        let report: NodeStorageReport = serde_json::from_value(serde_json::json!({ "harnesses": [{ "harness": "codex", "bytes": 9 }] })).unwrap();
+        assert!(report.defaults.is_default());
+        assert_eq!((report.harnesses[0].pinned_bytes, report.harnesses[0].reclaimable_bytes), (None, None));
+        let said = serde_json::to_value(&report).unwrap();
+        assert!(said.get("defaults").is_none() && said["harnesses"][0].get("pinned_bytes").is_none() && said["harnesses"][0].get("reclaimable_bytes").is_none());
+        // Nothing pinned is said, and is not the same as not said.
+        let told = HarnessStorageUsage { pinned_bytes: Some(0), reclaimable_bytes: Some(9), ..Default::default() };
+        let back: HarnessStorageUsage = serde_json::from_value(serde_json::to_value(&told).unwrap()).unwrap();
+        assert_eq!(back, told);
     }
 
     #[test]

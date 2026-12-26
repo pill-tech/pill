@@ -25,7 +25,8 @@
 //!   [`Config::worktree_keep`] (or of no thread here, on their own branch),
 //!   when nothing in them is lost ([`crate::git::reap_managed_worktree`]);
 //!   the own folders of threads archived for [`Config::thread_dir_keep`],
-//!   or of no thread here; archives packed for threads' sandboxes left
+//!   where one is set (by default those holding any file of the member's
+//!   are kept), or of no thread here; archives packed for threads' sandboxes left
 //!   behind for an hour ([`sweep_packs`]); the harness sessions kept of an
 //!   isolated thread whose VM was stopped, once no thread here would resume
 //!   them ([`sweep_vm_sessions`]); and the harnesses' own logs
@@ -41,7 +42,9 @@
 //! it, and nothing gives it back; a copy of a past session placed for a
 //! thread to go on from; a folder holding a git repository at any depth
 //! (but a thread's own worktree, `threads/<id>/tree`, which goes only as
-//! git removes it, with nothing in it lost); and anything reached through a
+//! git removes it, with nothing in it lost: never one holding work not
+//! committed, or a file git ignores that neither a build nor the node makes
+//! again, a `.env` or a local database); and anything reached through a
 //! link (links are removed as links, never followed).
 //!
 //! The sweep's checks and what it changes for a thread are made under one
@@ -148,6 +151,10 @@ pub const HARNESS_MAX_VAR: &str = "PILL_NODE_HARNESS_MAX_MB";
 pub const HARNESS_LOG_KEEP_VAR: &str = "PILL_NODE_HARNESS_LOG_KEEP_HOURS";
 /// Past this, a harness's logs lose the oldest first (`0`: no cap).
 pub const HARNESS_LOG_MAX_VAR: &str = "PILL_NODE_HARNESS_LOG_MAX_MB";
+/// An archived thread's own folder with files in it, taken this long after
+/// it was archived ([`Config::thread_dir_keep`]; unset: never. `0` is not
+/// off here, as every keep of an archived thread's in the environment: gone
+/// once past the active grace).
 pub const THREAD_DIR_KEEP_VAR: &str = "PILL_NODE_THREAD_DIR_KEEP_HOURS";
 pub const WORKTREE_KEEP_VAR: &str = "PILL_NODE_WORKTREE_KEEP_HOURS";
 pub const ARCHIVED_SESSION_KEEP_VAR: &str = "PILL_NODE_ARCHIVED_SESSION_KEEP_HOURS";
@@ -223,7 +230,10 @@ pub struct Config {
     /// Past this, a harness's logs lose the oldest first, any not written
     /// within [`Config::active_grace`]. Zero: no cap, age alone.
     pub harness_log_max_bytes: u64,
-    /// An archived thread's own folder, this long after it was archived.
+    /// An archived thread's own folder with files in it, this long after it
+    /// was archived; [`NEVER`], the default: it stays with them in it.
+    /// One holding nothing but what the node makes again goes by
+    /// [`Config::empty_dir_keep`] either way.
     pub thread_dir_keep: Duration,
     /// An archived thread's own folder holding nothing but what the node
     /// makes again ([`recreatable_only`]), and the folder of no thread here,
@@ -278,10 +288,17 @@ pub struct Config {
     pub open_session_keep: Duration,
 }
 
-/// A keep its member turned off ([`Config::with_overrides`]: `0` for an
-/// archived thread's sessions or folder): a century, so nothing is taken
-/// for its age. Said as `0` (off) again ([`GcPolicy`]).
+/// A keep that is off (an archived thread's folder's by default; set by the
+/// member, [`Config::with_overrides`]: `0` for an archived thread's sessions
+/// or folder): a century, so nothing is taken for its age. Said as `0` (off)
+/// again ([`GcPolicy`]).
 pub const NEVER: Duration = Duration::from_secs(100 * 365 * 24 * HOUR);
+
+/// The most a folder apart made for an archived thread is kept
+/// ([`sweep_overlays_apart`]), however long the thread's own folder is (by
+/// default one with files in it stays): it
+/// holds nothing of the member's, and the thread's next turn makes it again.
+const APART_KEEP: Duration = Duration::from_secs(168 * HOUR);
 
 /// What a node's own settings may set over its environment
 /// ([`Config::with_overrides`]): each one left out keeps what the
@@ -313,9 +330,9 @@ impl Default for Config {
             // (which holds them too), not as long as the sessions.
             harness_log_keep: Duration::from_secs(24 * HOUR),
             harness_log_max_bytes: 256 * MIB,
-            // A thread restored in the app is told to the node only by its
-            // next turn: a week before its folder can go.
-            thread_dir_keep: Duration::from_secs(168 * HOUR),
+            // The files in it may be the only copy of what the thread made:
+            // they go only where the member (or the environment) says so.
+            thread_dir_keep: NEVER,
             empty_dir_keep: Duration::from_secs(24 * HOUR),
             // Made again from its branch when the thread is opened again.
             worktree_keep: Duration::from_secs(4 * HOUR),
@@ -606,6 +623,12 @@ pub struct Swept {
     /// Each store left past its cap, and what keeps it there
     /// ([`OverCap`]): `over_cap_bytes`, said store by store.
     pub over_cap: Vec<OverCap>,
+    /// In a dry run, what each store with any session holds that no sweep
+    /// takes and what this one would, past its cap or not
+    /// ([`StoreShare`]). A store not here was not looked at (the sessions
+    /// threads here would resume could not be read, or the node is
+    /// stopped), which is not the same as holding nothing.
+    pub shares: Vec<StoreShare>,
     /// Archives packed for threads' sandboxes left behind
     /// ([`sweep_packs`]), and folders of them of threads gone.
     pub packs: usize,
@@ -656,6 +679,17 @@ pub struct OverCap {
     /// Sessions that could go and did not (a removal failed, or usage could
     /// not be read first).
     pub left_bytes: u64,
+}
+
+/// What of a harness's store a dry run found pinned, and what it would take
+/// ([`Swept::shares`]). The rest was written lately, or is within its keep
+/// and the cap.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StoreShare {
+    pub harness: &'static str,
+    /// [`OverCap::resumable_bytes`] and [`OverCap::placed_bytes`].
+    pub pinned_bytes: u64,
+    pub reclaimable_bytes: u64,
 }
 
 /// A harness's log folder ([`HARNESS_LOGS`]) left past
@@ -995,6 +1029,7 @@ impl Live {
         report.automatic_enabled = automatic;
         report.last_sweep = last_sweep;
         report.last_error = last_error;
+        report.defaults = defaults_of(&Config::from_env());
         Some(report.clone())
     }
 
@@ -1032,6 +1067,31 @@ pub fn overrides_of(settings: &pill_proto::storage::NodeRetentionSettings) -> Ov
         archived_session_keep_hours: settings.archived_session_keep_hours,
         thread_dir_keep_hours: settings.thread_dir_keep_hours,
     }
+}
+
+/// What each setting its member leaves out comes to on this node, as the
+/// hub is told it ([`pill_proto::storage::NodeStorageReport::defaults`]):
+/// `config` is the environment's alone ([`Config::from_env`]), never with
+/// the member's over it ([`live_config`]). Every field is said. MiB are
+/// rounded up as hours are ([`keep_hours`]): `0` is no cap, and only that.
+pub fn defaults_of(config: &Config) -> pill_proto::storage::NodeRetentionSettings {
+    pill_proto::storage::NodeRetentionSettings {
+        enabled: Some(config.enabled),
+        harness_max_mb: Some(config.harness_max_bytes.div_ceil(MIB)),
+        open_worktree_keep_hours: Some(keep_hours(config.open_worktree_keep)),
+        open_empty_dir_keep_hours: Some(keep_hours(config.open_empty_dir_keep)),
+        open_session_keep_hours: Some(keep_hours(config.open_session_keep)),
+        archived_session_keep_hours: Some(keep_hours(config.archived_session_keep)),
+        thread_dir_keep_hours: Some(keep_hours(config.thread_dir_keep)),
+    }
+}
+
+/// A keep as it is said, in hours: `0` only where it is off (zero, or
+/// [`NEVER`]). Rounded up: a keep under an hour (an archived thread's comes
+/// down to [`Config::active_grace`], five minutes at the least) said as `0`
+/// would read as kept for good, the opposite of what it is.
+fn keep_hours(keep: Duration) -> u64 {
+    if keep.is_zero() || keep >= NEVER { 0 } else { keep.as_secs().div_ceil(HOUR).max(1) }
 }
 
 /// The settings the node sweeps by now: its environment's, with its
@@ -1142,7 +1202,9 @@ fn summary_of_report(swept: &SweptSummary, dry_run: bool) -> pill_proto::storage
     }
 }
 
-/// What the folder holds ([`StorageBreakdown`]) as the hub is told it.
+/// What the folder holds ([`StorageBreakdown`]) as the hub is told it, with
+/// what the node's settings come to where its member sets none
+/// ([`defaults_of`]).
 pub fn report_of(breakdown: &StorageBreakdown, automatic: bool, last_sweep: Option<pill_proto::storage::LastSweepSummary>, last_error: Option<String>) -> pill_proto::storage::NodeStorageReport {
     let n = |count: usize| u64::try_from(count).unwrap_or(u64::MAX);
     pill_proto::storage::NodeStorageReport {
@@ -1162,10 +1224,11 @@ pub fn report_of(breakdown: &StorageBreakdown, automatic: bool, last_sweep: Opti
         harnesses: breakdown
             .harnesses
             .iter()
-            .map(|held| pill_proto::storage::HarnessStorageUsage { harness: held.harness.clone(), bytes: held.bytes, sessions: n(held.sessions), cap_bytes: held.cap_bytes, over_cap_bytes: held.over_cap_bytes })
+            .map(|held| pill_proto::storage::HarnessStorageUsage { harness: held.harness.clone(), bytes: held.bytes, sessions: n(held.sessions), cap_bytes: held.cap_bytes, over_cap_bytes: held.over_cap_bytes, pinned_bytes: held.pinned_bytes, reclaimable_bytes: held.reclaimable_bytes })
             .collect(),
         last_sweep,
         last_error,
+        defaults: defaults_of(&Config::from_env()),
     }
 }
 
@@ -1177,17 +1240,17 @@ pub enum SweepMode {
     Apply,
     /// Every look and check of [`SweepMode::Apply`], nothing removed,
     /// marked or written: [`Swept`] says what would go (its bytes, what
-    /// would be freed). Two things are told as near as can be without
-    /// changing anything: a worktree is counted once its files and its
-    /// thread say it can go (git's own look at what is not committed is
-    /// not run, so one with work in it may be counted), and the node's own
-    /// file is not tidied at all.
-    ///
-    /// So where worktrees are in it, its counts bound the sweep's: the
-    /// worktrees it counts are at most those a sweep takes, and the
-    /// folders at least (a worktree left in place keeps its archived
-    /// thread's folder from going, and an open one's from holding only what
-    /// the node makes again).
+    /// would be freed). A worktree is counted only where git, asked as a
+    /// sweep asks it, says nothing in it is lost
+    /// ([`crate::git::would_reap_managed_worktree`]): one with work not
+    /// committed, or a `.env`, is not said to be freed. Git is asked of only
+    /// so many in one look ([`TreeTally::may_ask`]), and one kept is kept in
+    /// mind for the next: where there are more, the first looks say less
+    /// than would go, never more. Two things are told
+    /// as near as can be without changing anything: the node's own file is
+    /// not tidied at all, and a thread's folder is not counted beside a
+    /// worktree in it that would go first (it still holds it), so a sweep
+    /// may take more folders than are counted.
     DryRun,
 }
 
@@ -2415,6 +2478,7 @@ fn sweep_store(host: &impl Host, config: &Config, now: SystemTime, mode: SweepMo
         return;
     }
     let mut total: u64 = units.iter().map(|unit| unit.bytes).sum();
+    let held = total;
     let placed = host.placed();
     // Only sessions no thread here would resume: of no thread here, or
     // superseded by a later one of their thread's harness. What is kept is
@@ -2488,6 +2552,10 @@ fn sweep_store(host: &impl Host, config: &Config, now: SystemTime, mode: SweepMo
         } else {
             over.left_bytes += unit.bytes;
         }
+    }
+    // After the loop: a session let go of and then held back is pinned too.
+    if !mode.apply() {
+        swept.shares.push(StoreShare { harness: store.harness, pinned_bytes: over.resumable_bytes + over.placed_bytes, reclaimable_bytes: held - total });
     }
     if capped && total > config.harness_max_bytes {
         over.total_bytes = total;
@@ -2592,21 +2660,29 @@ fn sweep_overlay_brains(host: &impl Host, config: &Config, now: SystemTime, mode
 /// through a link (one in a folder's place is taken away itself; a link
 /// inside one, to its mode's home's sessions, never followed). One is kept
 /// while any of these holds:
-/// - the thread's folder in [`THREADS_DIR`] is still there;
 /// - the store knows the thread and it is open, followed, or archived less
-///   than [`Config::thread_dir_keep`] ago (a sandbox server's root thread
-///   works outside [`THREADS_DIR`], so its folder there says nothing);
-/// - anything in it was written within [`Config::active_grace`].
+///   than [`Config::thread_dir_keep`] ago, [`APART_KEEP`] at most (past
+///   that, whether or not its folder in [`THREADS_DIR`] is still there: one
+///   kept for the files in it keeps nothing here; and a sandbox server's
+///   root thread works outside [`THREADS_DIR`], so its folder there says
+///   nothing);
+/// - the store does not know it, and its folder in [`THREADS_DIR`] is still
+///   there;
+/// - anything in it was written within [`Config::active_grace`], or the
+///   thread is not settled with the hub.
 ///
 /// Nothing is taken when the store cannot be read. Run after the threads'
 /// folders are swept, so a folder taken this round takes its folder apart
-/// with it.
+/// with it. Each is set aside under the [`gate`] first, looked at again
+/// there, so a turn that opens the thread again makes its own anew; one an
+/// earlier sweep could not finish removing goes as one of no thread.
 fn sweep_overlays_apart(host: &impl Host, config: &Config, now: SystemTime, mode: SweepMode, swept: &mut Swept, folder: &str, what: &str) {
     use crate::harness_tools::at;
     let Some(root) = real_dir(host.data(), folder) else { return };
     let Ok(held) = at::open_path(&root) else { return };
     let Ok(names) = at::names(&held) else { return };
-    let names: Vec<_> = names.into_iter().filter(|name| !name.to_string_lossy().starts_with('.')).collect();
+    let set_aside = |name: &std::ffi::OsStr| name.to_string_lossy().starts_with(TRASH_PREFIX);
+    let names: Vec<_> = names.into_iter().filter(|name| !name.to_string_lossy().starts_with('.') || set_aside(name)).collect();
     if names.is_empty() {
         return;
     }
@@ -2626,16 +2702,20 @@ fn sweep_overlays_apart(host: &impl Host, config: &Config, now: SystemTime, mode
     for name in names {
         let shown = name.to_string_lossy().into_owned();
         let Ok(here) = at::stat(&held, &name) else { continue };
-        if let Some(threads) = &threads
-            && !matches!(at::stat(threads, &name), Err(err) if err.kind() == std::io::ErrorKind::NotFound)
-        {
-            continue;
-        }
-        if let Ok(thread) = ThreadId::parse(&shown) {
-            match by_id.get(&thread).copied() {
-                Some((None, _)) | Some((_, true)) => continue,
-                Some((Some(archived), _)) if millis_age(now, archived) < config.thread_dir_keep => continue,
-                _ => {}
+        let thread = ThreadId::parse(&shown).ok();
+        let known = thread.as_ref().and_then(|thread| by_id.get(thread).copied());
+        match known {
+            Some((None, _)) | Some((_, true)) => continue,
+            Some((Some(archived), _)) if millis_age(now, archived) < config.thread_dir_keep.min(APART_KEEP) => continue,
+            // Archived past its keep: its own folder, there or not, says
+            // nothing of this one.
+            Some(_) => {}
+            None => {
+                if let Some(threads) = &threads
+                    && !matches!(at::stat(threads, &name), Err(err) if err.kind() == std::io::ErrorKind::NotFound)
+                {
+                    continue;
+                }
             }
         }
         // Written lately: its own times, never through a link.
@@ -2648,17 +2728,39 @@ fn sweep_overlays_apart(host: &impl Host, config: &Config, now: SystemTime, mode
         if age(now, newest) < config.active_grace {
             continue;
         }
-        if !mode.apply() {
-            swept.bytes += bytes;
-            continue;
+        let taken = if set_aside(&name) { name.clone() } else { format!("{TRASH_PREFIX}{shown}-{}", now_ms()).into() };
+        {
+            let _gate = gate();
+            let still = thread.as_ref().is_none_or(|thread| {
+                let store = host.store();
+                match store.thread(thread) {
+                    Ok(None) => known.is_none(),
+                    Ok(Some(row)) => known.is_some() && store.archived_at(thread).ok().flatten().is_some() && settled(host, &row),
+                    Err(_) => false,
+                }
+            });
+            if !still {
+                continue;
+            }
+            if !mode.apply() {
+                swept.bytes += bytes;
+                continue;
+            }
+            if taken != name
+                && let Err(err) = at::rename(&held, &name, &taken)
+            {
+                tracing::warn!(thread = %shown, error = %err, "{what} of a thread no longer here could not be taken away");
+                swept.errors += 1;
+                continue;
+            }
         }
-        match at::remove_all(&held, &name, MEASURE_DEPTH) {
+        match at::remove_all(&held, &taken, MEASURE_DEPTH) {
             Ok(()) => {
                 swept.bytes += bytes;
-                tracing::info!(thread = %shown, "{what} of a thread no longer here: taken away");
+                tracing::info!(thread = %shown, "{what} of a thread archived or no longer here: taken away");
             }
             Err(err) => {
-                tracing::warn!(thread = %shown, error = %err, "{what} of a thread no longer here could not be taken away");
+                tracing::warn!(thread = %shown, error = %err, "{what} of a thread archived or no longer here was set aside but not all removed: the next sweep tries again");
                 swept.errors += 1;
             }
         }
@@ -2946,7 +3048,7 @@ fn sweep_thread_dirs(host: &impl Host, config: &Config, now: SystemTime, mode: S
     let folders: HashMap<&ThreadId, &str> = rows.iter().map(|row| (&row.thread, row.folder.as_str())).collect();
     let users = folder_users(&host.data().join(THREADS_DIR), &rows);
     let Ok(entries) = std::fs::read_dir(&threads) else { return };
-    let mut reaped = 0usize;
+    let mut tally = TreeTally::default();
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         let Ok(thread) = ThreadId::parse(&name) else { continue };
@@ -2964,7 +3066,7 @@ fn sweep_thread_dirs(host: &impl Host, config: &Config, now: SystemTime, mode: S
             Some((None, _)) => {
                 if !worked_in_by_other(&users, &name, &thread) {
                     let idle_at = idle_at.get(&thread).copied().unwrap_or(0);
-                    sweep_open_thread_dir(host, config, now, mode, &threads, &thread, &dir, idle_at, folders.get(&thread).copied(), &mut reaped, swept);
+                    sweep_open_thread_dir(host, config, now, mode, &threads, &thread, &dir, idle_at, folders.get(&thread).copied(), &mut tally, swept);
                 }
                 continue;
             }
@@ -2976,14 +3078,11 @@ fn sweep_thread_dirs(host: &impl Host, config: &Config, now: SystemTime, mode: S
         }
         // Its worktree first, then (as before) its folder: one whose
         // worktree stays holds a repository, and is kept.
-        let under_limit = config.worktree_reap_limit == 0 || reaped < config.worktree_reap_limit;
         let owner = match known {
             Some((Some(at), _)) => TreeOwner::Archived(at),
             _ => TreeOwner::Gone,
         };
-        if under_limit && reap_worktree(host, config, now, mode, &thread, &dir, owner, folders.get(&thread).copied(), swept) {
-            reaped += 1;
-        }
+        reap_worktree(host, config, now, mode, &thread, &dir, owner, folders.get(&thread).copied(), &mut tally, swept);
         // Archived for less than its keep for a folder with files: only one
         // holding nothing but what the node makes again can go yet, and one
         // look at the folder says, without walking it.
@@ -3045,15 +3144,14 @@ fn open_still_idle(host: &impl Host, thread: &ThreadId, keep: Duration, now: Sys
 /// An open thread's own folder (not followed, worked in by no other
 /// thread): its clean worktree goes once the thread had no turn, and
 /// nothing in the worktree was written, for [`Config::open_worktree_keep`]
-/// ([`reap_worktree`], keeping one with ignored files no build makes
-/// again); the folder itself only when it holds nothing but what the node
+/// ([`reap_worktree`]); the folder itself only when it holds nothing but what the node
 /// makes again ([`recreatable_only`]), the thread and the folder idle for
 /// [`Config::open_empty_dir_keep`]. A folder holding anything else is
 /// never taken while its thread is open: the member's files may be in it.
 /// Each is looked at again under the [`gate`] ([`open_still_idle`]); the
 /// thread's next turn makes again what went (`crate::drive::reopen_in`).
 #[allow(clippy::too_many_arguments)]
-fn sweep_open_thread_dir(host: &impl Host, config: &Config, now: SystemTime, mode: SweepMode, threads: &Path, thread: &ThreadId, dir: &Path, idle_at: i64, folder: Option<&str>, reaped: &mut usize, swept: &mut Swept) {
+fn sweep_open_thread_dir(host: &impl Host, config: &Config, now: SystemTime, mode: SweepMode, threads: &Path, thread: &ThreadId, dir: &Path, idle_at: i64, folder: Option<&str>, tally: &mut TreeTally, swept: &mut Swept) {
     let idle = millis_age(now, idle_at);
     // A thread followed now (its follower's word, not yet the store's).
     if host.followed(thread) {
@@ -3061,10 +3159,7 @@ fn sweep_open_thread_dir(host: &impl Host, config: &Config, now: SystemTime, mod
     }
     let tree_keep = config.open_worktree_keep;
     if !tree_keep.is_zero() && idle >= tree_keep {
-        let under_limit = config.worktree_reap_limit == 0 || *reaped < config.worktree_reap_limit;
-        if under_limit && reap_worktree(host, config, now, mode, thread, dir, TreeOwner::OpenIdle(tree_keep), folder, swept) {
-            *reaped += 1;
-        }
+        reap_worktree(host, config, now, mode, thread, dir, TreeOwner::OpenIdle(tree_keep), folder, tally, swept);
     }
     let dir_keep = config.open_empty_dir_keep;
     if dir_keep.is_zero() || idle < dir_keep || !recreatable_only(dir) {
@@ -3084,6 +3179,36 @@ fn sweep_open_thread_dir(host: &impl Host, config: &Config, now: SystemTime, mod
 const KEPT_WORKTREE_BACKOFF: Duration = Duration::from_secs(6 * HOUR);
 /// The most worktrees kept in mind at once ([`KEPT_WORKTREES`]).
 const KEPT_WORKTREES_MOST: usize = 4096;
+/// The most worktrees git is asked of in one dry run where a sweep has no
+/// limit ([`Config::worktree_reap_limit`] of 0).
+const DRY_RUN_ASKS: usize = 64;
+
+/// The worktrees one round took, and those a dry run asked git of.
+#[derive(Clone, Copy, Debug, Default)]
+struct TreeTally {
+    taken: usize,
+    asked: usize,
+}
+
+impl TreeTally {
+    /// Whether the round may take one more ([`Config::worktree_reap_limit`],
+    /// `0` being no limit).
+    fn may_take(self, config: &Config) -> bool {
+        config.worktree_reap_limit == 0 || self.taken < config.worktree_reap_limit
+    }
+
+    /// Whether git may be asked of one more. A sweep asks of all it may
+    /// take; a dry run, made while someone waits for the figures and with
+    /// every other sweep waiting on it ([`single_flight`]), of no more than
+    /// a sweep takes in a round (each several calls, each let run for up to
+    /// 20 s). Those it finds kept are not asked of again for a while, so the
+    /// next goes on to the rest; with no node running (`Host::offline`)
+    /// nothing is kept in mind and no one waits, so all are asked of.
+    fn may_ask(self, host: &impl Host, config: &Config, mode: SweepMode) -> bool {
+        let most = if config.worktree_reap_limit == 0 { DRY_RUN_ASKS } else { config.worktree_reap_limit };
+        mode.apply() || host.offline() || self.asked < most
+    }
+}
 
 /// A worktree the sweep kept for what is in it, and how it was then.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3091,6 +3216,8 @@ struct KeptMark {
     checked_at: SystemTime,
     index_mtime: Option<SystemTime>,
     tree_mtime: Option<SystemTime>,
+    /// Kept by a sweep, not only found so by a dry run.
+    by_sweep: bool,
 }
 
 /// Worktrees kept for what is in them, by their path: not walked, nor git
@@ -3106,14 +3233,15 @@ fn mtime(path: &Path) -> Option<SystemTime> {
 }
 
 /// How the worktree at `tree`, its git folder `admin`, is now.
-fn kept_mark(tree: &Path, admin: &Path, now: SystemTime) -> KeptMark {
-    KeptMark { checked_at: now, index_mtime: mtime(&admin.join("index")), tree_mtime: mtime(tree) }
+fn kept_mark(tree: &Path, admin: &Path, now: SystemTime, mode: SweepMode) -> KeptMark {
+    KeptMark { checked_at: now, index_mtime: mtime(&admin.join("index")), tree_mtime: mtime(tree), by_sweep: mode.apply() }
 }
 
 /// Whether the worktree was kept for what is in it lately and is as it
-/// was then.
-fn kept_lately(tree: &Path, admin: &Path, now: SystemTime) -> bool {
-    let Some(mark) = kept_worktrees().get(tree).copied() else { return false };
+/// was then. A sweep goes by what a sweep found alone: a look at the
+/// figures never puts off what the member then asks to be cleaned up.
+fn kept_lately(tree: &Path, admin: &Path, now: SystemTime, mode: SweepMode) -> bool {
+    let Some(mark) = kept_worktrees().get(tree).copied().filter(|mark| mark.by_sweep || !mode.apply()) else { return false };
     let fresh = now.duration_since(mark.checked_at).is_ok_and(|since| since < KEPT_WORKTREE_BACKOFF);
     fresh && mark.index_mtime == mtime(&admin.join("index")) && mark.tree_mtime == mtime(tree)
 }
@@ -3154,18 +3282,22 @@ enum TreeOwner {
 /// Where to make it again from is noted for a thread here first. Its files
 /// are looked at before it is walked or git is run, and one kept for what
 /// is in it is not looked at again for a while ([`KEPT_WORKTREE_BACKOFF`])
-/// unless it changes. Whether it was taken (in a dry run: would be, git's
-/// look at what is not committed aside).
+/// unless it changes. One taken (in a dry run: that would be, by the same
+/// looks, git's too) is counted in the round's `tally`, which says how many
+/// more may be.
 #[allow(clippy::too_many_arguments)]
-fn reap_worktree(host: &impl Host, config: &Config, now: SystemTime, mode: SweepMode, thread: &ThreadId, dir: &Path, owner: TreeOwner, folder: Option<&str>, swept: &mut Swept) -> bool {
+fn reap_worktree(host: &impl Host, config: &Config, now: SystemTime, mode: SweepMode, thread: &ThreadId, dir: &Path, owner: TreeOwner, folder: Option<&str>, tally: &mut TreeTally, swept: &mut Swept) {
+    if !tally.may_take(config) {
+        return;
+    }
     let tree = dir.join("tree");
     if !tree.symlink_metadata().is_ok_and(|meta| meta.is_dir()) || !tree.join(".git").symlink_metadata().is_ok_and(|meta| meta.is_file()) {
-        return false;
+        return;
     }
     if let TreeOwner::Archived(at) = owner
         && millis_age(now, at) < config.worktree_keep
     {
-        return false;
+        return;
     }
     let known = owner != TreeOwner::Gone;
     let store = host.store();
@@ -3177,7 +3309,7 @@ fn reap_worktree(host: &impl Host, config: &Config, now: SystemTime, mode: Sweep
         Err(err) => {
             tracing::warn!(%thread, error = %err, "where a thread's worktree was made from could not be read: it is kept");
             swept.errors += 1;
-            return false;
+            return;
         }
     };
     let claim_of = |stored: &Option<ThreadWorktree>| crate::git::ReapClaim {
@@ -3187,16 +3319,14 @@ fn reap_worktree(host: &impl Host, config: &Config, now: SystemTime, mode: Sweep
         reopen_source: stored.as_ref().map(|stored| PathBuf::from(&stored.source)),
     };
     // Its files first: no walk and no git for one that cannot be taken.
-    let Some(admin) = crate::git::reap_precheck(&tree, &branch, &claim_of(&stored)) else { return false };
-    if kept_lately(&tree, &admin, now) {
-        return false;
+    let Some(admin) = crate::git::reap_precheck(&tree, &branch, &claim_of(&stored)) else { return };
+    if kept_lately(&tree, &admin, now, mode) || !tally.may_ask(host, config, mode) {
+        return;
     }
     let measured = measure_worktree(&tree);
     if measured.nested_git || measured.unremovable {
-        if mode.apply() {
-            keep_in_mind(&tree, kept_mark(&tree, &admin, now));
-        }
-        return false;
+        keep_in_mind(&tree, kept_mark(&tree, &admin, now, mode));
+        return;
     }
     let untouched_for = match owner {
         TreeOwner::Gone => config.worktree_keep,
@@ -3206,7 +3336,7 @@ fn reap_worktree(host: &impl Host, config: &Config, now: SystemTime, mode: Sweep
         TreeOwner::OpenIdle(keep) => keep,
     };
     if age(now, measured.newest) < config.active_grace.max(untouched_for) {
-        return false;
+        return;
     }
     // Looked at again: still archived for its keep and settled, still of
     // no thread here, or still open, settled and idle. Never held across
@@ -3222,16 +3352,29 @@ fn reap_worktree(host: &impl Host, config: &Config, now: SystemTime, mode: Sweep
     };
     if !mode.apply() {
         if !still() {
-            return false;
+            return;
         }
-        swept.worktrees += 1;
-        swept.bytes += measured.bytes;
-        return true;
+        tally.asked += 1;
+        let mark = kept_mark(&tree, &admin, now, mode);
+        match crate::git::would_reap_managed_worktree(&tree, &branch, &claim_of(&stored)) {
+            Ok(true) => {
+                tally.taken += 1;
+                swept.worktrees += 1;
+                swept.bytes += measured.bytes;
+            }
+            Ok(false) => keep_in_mind(&tree, mark),
+            Err(why) => {
+                tracing::debug!(%thread, tree = %tree.display(), %why, "whether a thread's worktree could go could not be told: not counted");
+                keep_in_mind(&tree, mark);
+                swept.errors += 1;
+            }
+        }
+        return;
     }
     let lock = worktree_lock(thread);
     let _worktree = lock.blocking_lock();
     if !still() {
-        return false;
+        return;
     }
     // As it is now, under the lock.
     let stored = match read_stored() {
@@ -3239,11 +3382,11 @@ fn reap_worktree(host: &impl Host, config: &Config, now: SystemTime, mode: Sweep
         Err(err) => {
             tracing::warn!(%thread, error = %err, "where a thread's worktree was made from could not be read: it is kept");
             swept.errors += 1;
-            return false;
+            return;
         }
     };
     let claim = claim_of(&stored);
-    let mark = kept_mark(&tree, &admin, now);
+    let mark = kept_mark(&tree, &admin, now, mode);
     let before_remove = |repo_root: &Path, branch: Option<String>| -> Result<(), String> {
         if !known {
             return Ok(());
@@ -3261,30 +3404,19 @@ fn reap_worktree(host: &impl Host, config: &Config, now: SystemTime, mode: Sweep
         store.set_worktree(thread, &worktree).map_err(|err| format!("where the worktree was made from could not be noted: {err}"))
     };
     let whose = if matches!(owner, TreeOwner::OpenIdle(_)) { "an idle open thread's" } else { "an archived thread's" };
-    // An open thread's member may have put files git ignores there by hand
-    // (a `.env`, a local database): its worktree is kept unless all of them
-    // are a build's.
-    let reaped = match owner {
-        TreeOwner::OpenIdle(_) => crate::git::reap_managed_worktree_keeping(&tree, &branch, &claim, crate::git::Ignored::KeepUnlessRebuildable, before_remove),
-        TreeOwner::Gone | TreeOwner::Archived(_) => crate::git::reap_managed_worktree(&tree, &branch, &claim, before_remove),
-    };
-    match reaped {
+    match crate::git::reap_managed_worktree(&tree, &branch, &claim, before_remove) {
         Ok(crate::git::ReapOutcome::Reaped) => {
             tracing::info!(%thread, tree = %tree.display(), bytes = measured.bytes, "{whose} worktree was taken; a turn makes it again from its branch");
             kept_worktrees().remove(&tree);
+            tally.taken += 1;
             swept.worktrees += 1;
             swept.bytes += measured.bytes;
-            true
         }
-        Ok(crate::git::ReapOutcome::Kept) => {
-            keep_in_mind(&tree, mark);
-            false
-        }
+        Ok(crate::git::ReapOutcome::Kept) => keep_in_mind(&tree, mark),
         Err(why) => {
             tracing::warn!(%thread, tree = %tree.display(), %why, "{whose} worktree could not be taken: it is kept");
             keep_in_mind(&tree, mark);
             swept.errors += 1;
-            false
         }
     }
 }
@@ -4282,6 +4414,13 @@ pub struct HarnessStorage {
     /// [`Config::harness_max_bytes`]; zero: no cap.
     pub cap_bytes: u64,
     pub over_cap_bytes: u64,
+    /// Of `bytes`, what no sweep takes, and what one now would
+    /// ([`StoreShare`]). None: could not be told (the sessions threads here
+    /// would resume could not be read, or the node is stopped).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reclaimable_bytes: Option<u64>,
 }
 
 /// What the node's folder holds, by kind, and what a sweep now would free
@@ -4397,18 +4536,17 @@ pub struct GcPolicy {
 
 impl GcPolicy {
     fn of(config: &Config, source: &str) -> Self {
-        let hours = |keep: Duration| if keep >= NEVER { 0 } else { keep.as_secs() / HOUR };
         GcPolicy {
             source: source.to_owned(),
             automatic: config.enabled,
-            harness_keep_hours: hours(config.harness_keep),
+            harness_keep_hours: keep_hours(config.harness_keep),
             harness_max_mb: config.harness_max_bytes / MIB,
-            archived_session_keep_hours: hours(config.archived_session_keep),
-            thread_dir_keep_hours: hours(config.thread_dir_keep),
-            worktree_keep_hours: hours(config.worktree_keep),
-            open_worktree_keep_hours: hours(config.open_worktree_keep),
-            open_empty_dir_keep_hours: hours(config.open_empty_dir_keep),
-            open_session_keep_hours: hours(config.open_session_keep),
+            archived_session_keep_hours: keep_hours(config.archived_session_keep),
+            thread_dir_keep_hours: keep_hours(config.thread_dir_keep),
+            worktree_keep_hours: keep_hours(config.worktree_keep),
+            open_worktree_keep_hours: keep_hours(config.open_worktree_keep),
+            open_empty_dir_keep_hours: keep_hours(config.open_empty_dir_keep),
+            open_session_keep_hours: keep_hours(config.open_session_keep),
         }
     }
 }
@@ -4480,6 +4618,13 @@ fn measure_with(host: &impl Host, config: &Config, now: SystemTime) -> (StorageB
     for held in harnesses.values_mut() {
         if held.cap_bytes > 0 {
             held.over_cap_bytes = held.bytes.saturating_sub(held.cap_bytes);
+        }
+        // The dry run walked the store a moment before: held to what it
+        // holds now, should a session have gone or shrunk between.
+        if let Some(share) = would.shares.iter().find(|share| share.harness == held.harness) {
+            let pinned = share.pinned_bytes.min(held.bytes);
+            held.pinned_bytes = Some(pinned);
+            held.reclaimable_bytes = Some(share.reclaimable_bytes.min(held.bytes - pinned));
         }
         sessions_bytes += held.bytes;
     }

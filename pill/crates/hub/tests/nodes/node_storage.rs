@@ -46,13 +46,28 @@ async fn a_machines_disk_is_reported_set_and_cleaned_through_the_hub() {
 
     let mut mac = welcomed(StandIn::hello_full(&hub.address(), &mac_id, &mac_key, None, false, &[NODE_STORAGE_GC_FEATURE]).await);
 
-    // What it says of its folder reaches its row.
+    // What it says of its folder reaches its row, with what holds each
+    // harness's sessions and what its settings come to where none is set.
+    let defaults = NodeRetentionSettings {
+        enabled: Some(true),
+        harness_max_mb: Some(5120),
+        open_worktree_keep_hours: Some(24),
+        open_empty_dir_keep_hours: Some(336),
+        open_session_keep_hours: Some(0),
+        archived_session_keep_hours: Some(1),
+        thread_dir_keep_hours: Some(168),
+    };
     let said = NodeStorageReport {
         measured_at: 5,
         automatic_enabled: true,
         total_bytes: 1000,
         reclaimable_bytes: 200,
-        harnesses: vec![HarnessStorageUsage { harness: "codex".into(), bytes: 300, sessions: 4, cap_bytes: 0, over_cap_bytes: 0 }],
+        harnesses: vec![
+            HarnessStorageUsage { harness: "codex".into(), bytes: 300, sessions: 4, cap_bytes: 100, over_cap_bytes: 200, pinned_bytes: Some(250), reclaimable_bytes: Some(0) },
+            // One it could not tell of: left unsaid, never nothing.
+            HarnessStorageUsage { harness: "pi".into(), bytes: 5, sessions: 1, ..Default::default() },
+        ],
+        defaults: defaults.clone(),
         ..Default::default()
     };
     mac.send(&NodeFrame::Storage(said)).await;
@@ -60,7 +75,11 @@ async fn a_machines_disk_is_reported_set_and_cleaned_through_the_hub() {
         let row = client.get("row", json!({ "kind": "node", "id": mac_id }))["row"].clone();
         (row["storage"]["total_bytes"] == 1000).then_some(row)
     });
-    assert_eq!(row["storage"]["harnesses"][0]["harness"], "codex", "{row}");
+    let held = &row["storage"]["harnesses"];
+    assert_eq!(held[0]["harness"], "codex", "{row}");
+    assert_eq!((&held[0]["pinned_bytes"], &held[0]["reclaimable_bytes"]), (&json!(250), &json!(0)), "{row}");
+    assert!(held[1]["harness"] == "pi" && held[1].get("pinned_bytes").is_none() && held[1].get("reclaimable_bytes").is_none(), "{row}");
+    assert_eq!(row["storage"]["defaults"], serde_json::to_value(&defaults).unwrap(), "{row}");
 
     // The member's settings reach it at once; one out of bounds is refused.
     client.done("node.retention_configure", json!({ "node": mac_id, "enabled": false, "harness_max_mb": 2048 }));
