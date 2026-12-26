@@ -40,7 +40,8 @@
 # Pill-v<version>-macos-universal.dmg. Neither verifies anything.
 #
 # Without --out the cask goes to stdout; an --out that is there already must
-# be a regular file (no link, pipe or folder). Exits 2 on a bad argument, 1
+# be a regular file (no link, pipe or folder), checked before anything is
+# verified and again before the cask is written. Exits 2 on a bad argument, 1
 # when the checksum cannot be found or anything does not verify; no cask is
 # written then.
 set -euo pipefail
@@ -55,6 +56,15 @@ usage() {
 }
 bad_use() { echo "render-homebrew-cask.sh: $*" >&2; exit 2; }
 refuse() { echo "render-homebrew-cask.sh: $*; no cask is written" >&2; exit 1; }
+# The cask is moved into place: it would replace a link or a pipe, not write
+# to it.
+check_out() {
+  [ -n "$out" ] || return 0
+  [ ! -d "$out" ] || bad_use "$out is a folder"
+  if [ -e "$out" ] || [ -L "$out" ]; then
+    [ -f "$out" ] && [ ! -L "$out" ] || bad_use "$out is there and is not a regular file"
+  fi
+}
 sha256_of() {
   local said
   if command -v sha256sum >/dev/null 2>&1; then said="$(sha256sum <"$1")"; else said="$(shasum -a 256 <"$1")"; fi || return 1
@@ -93,6 +103,7 @@ while [ "$#" -gt 0 ]; do
   esac
   shift 2
 done
+check_out
 
 version_re='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
 if [ -n "$dmg" ]; then
@@ -162,11 +173,8 @@ if grep -q '@[A-Z0-9_]*@' <<<"$rendered"; then
   exit 1
 fi
 if [ -n "$out" ]; then
-  [ ! -d "$out" ] || bad_use "$out is a folder"
-  # Moved into place, the cask would replace a link or a pipe, not write to it.
-  if [ -e "$out" ] || [ -L "$out" ]; then
-    [ -f "$out" ] && [ ! -L "$out" ] || bad_use "$out is there and is not a regular file"
-  fi
+  # Again: verifying takes a while, and it may have changed since.
+  check_out
   mkdir -p "$(dirname "$out")"
   # Whole or not at all: written beside it, then moved into place.
   new="$(mktemp "$(dirname "$out")/.pill-cask.XXXXXX")"

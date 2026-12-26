@@ -2756,6 +2756,27 @@ for c in "$unknown" "$named"; do
   holds "  ... before anything ran" test ! -s "$log"
 done
 git -C "$smokegit" branch -q -D "$named"
+# Nor one that two commits share, nor any where there is no checkout to look
+# it up in. The two are fixed (of the empty tree, one author and date),
+# their messages searched for once so that their first 7 digits are the same.
+twogit="$tmp/twogit"; notgit="$tmp/notgit"
+mkdir "$twogit" "$notgit"
+git -C "$twogit" init -q
+git -C "$twogit" hash-object -t tree -w /dev/null >/dev/null
+for m in 17061 40930; do
+  printf 'tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor t <t@example.com> 0 +0000\ncommitter t <t@example.com> 0 +0000\n\n%s\n' "$m" \
+    | git -C "$twogit" hash-object -t commit -w --stdin
+done >"$tmp/two"
+shared=a590a2b
+holds "two commits share the short hash $shared" test "$(sort -u "$tmp/two" | grep -c "^$shared")" = 2
+refused_in() { # <what> <checkout> <short commit>: refused before anything ran
+  : >"$log"
+  exits "a short --commit $1 is refused" 2 "${pub_env[@]/#PILL_HARNESS_SMOKE_GIT=*/PILL_HARNESS_SMOKE_GIT=$2}" --commit "$3"
+  says "  ... asking for the full one" "$tmp/err" "--commit $3: not the short hash of one commit in $2; give the full commit (40 lowercase hex digits)"
+  holds "  ... before anything ran" test ! -s "$log"
+}
+refused_in "that two commits share" "$twogit" "$shared"
+refused_in "with no git checkout to look it up in" "$notgit" "$smoke_sha12"
 : >"$log"
 exits "a publish of a --dist built from no commit (no +sha12) is refused" 1 "${pub_env[@]::${#pub_env[@]}-4}" --dist "$dist" --key "$key" --commit "$smoke_sha"
 says "  ... by the harness smoke gate" "$tmp/err" "--dist's tarballs are built as 0.1.1-redpill.2, not 0.1.1-redpill.2+$smoke_sha12"

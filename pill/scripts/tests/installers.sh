@@ -347,6 +347,18 @@ for f in link dangling pipe; do
 done
 [ "$(readlink "$co/link.rb")" = target.rb ] && [ "$(readlink "$co/dangling.rb")" = none.rb ] && [ -p "$co/pipe.rb" ] \
   && [ "$(cat "$co/target.rb")" = old ] && [ "$(ls -A "$co")" = "$co_was" ] && ok "  ... each left as it was, nothing written" || bad "  ... $(ls -lA "$co")"
+# On a verified render it is refused before either is asked.
+for f in "$co/link.rb" "$co/dangling.rb" "$co/pipe.rb" "$cv/out"; do
+  exits "cask, verified: --out ${f#"$tmp/"}, no regular file" 2 cv_run --out "$f"
+  [ ! -s "$cv/calls" ] && ok "  ... before anything was asked" || bad "  ... asked: $(cat "$cv/calls")"
+done
+[ "$(ls -A "$co")" = "$co_was" ] && [ -z "$(ls -A "$cv/out")" ] && ok "  ... nothing left beside any" || bad "  ... $(ls -lA "$co" "$cv/out")"
+# And again before it is written: a link put there while gh checks.
+echo "ln -s '$co/target.rb' '$cv/out/pill.rb'" >"$cv/gh-does"
+exits "cask, verified: an --out that becomes a link while it is checked" 2 cv_run
+rm "$cv/gh-does"
+cv_calls "after both were asked" "$cv_verify" "$cv_gh"
+[ -L "$cv/out/pill.rb" ] && [ "$(cat "$co/target.rb")" = old ] && [ "$(ls -A "$cv/out")" = pill.rb ] && ok "  ... the link left as it was, nothing written" || bad "  ... $(ls -lA "$cv/out")"
 check "cask: --out a regular file there already" "$bash_bin" "$cask" --version 1.2.3 --sha256 "$sha" --out "$co/target.rb"
 grep -qF 'version "1.2.3"' "$co/target.rb" && ok "  ... is replaced" || bad "  ... is not replaced"
 exits "cask, verified: another version than asked for" 1 cv_run --version 1.2.4; cv_none
