@@ -78,11 +78,11 @@ const classLists = (text) => [
   ...[...text.matchAll(/\bclass=\{\{([^}]*)\}\}/g)].map((m) => [...m[1].matchAll(/(?:^|[,{\s])"?([\w-]+)"?\s*:/g)].map((k) => k[1])),
 ];
 
-test("the s10h panes are Queue and Roles: no other `.main` in src is s10h, and none is a full-bleed `.fill` page", () => {
+test("the s10h panes are Queue and Roles, as it was and redesigned: no other `.main` in src is s10h, and none is a full-bleed `.fill` page", () => {
   const panes = tsx()
     .map((f) => [f.split("\\").join("/"), classLists(source(f)).filter((c) => c.includes("main") && c.includes("s10h"))])
     .filter(([, lists]) => lists.length);
-  assert.deepEqual(panes.map(([f]) => f).sort(), ["queue/Queue.tsx", "roles/Roles.tsx"], J(panes));
+  assert.deepEqual(panes.map(([f]) => f).sort(), ["queue/Queue.tsx", "roles/Roles.tsx", "roles/RolesLedger.tsx"], J(panes));
   for (const [f, lists] of panes) for (const c of lists) assert.ok(!c.includes("fill"), `${f}: ${c.join(" ")}`);
 });
 

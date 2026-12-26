@@ -3635,10 +3635,18 @@ async function agentDiscussionsPage(app, project, vp, findings, shot) {
  * place: on the row's start edge, or wide, its head's); the pal's capsule on the name's line, and wide, an inheriting place's words
  * never cut; the stepper on the figures' edge (but for medium's one line), and a place's why on its picker's, everywhere. A row is never stretched past what it holds, nothing scrolls sideways, no mid-dot is drawn, and under a finger the model
  * picker, the place picker, the at-once steps, Edit and More are a finger's targets. Then the Add manually sheet.
+ *
+ * On a hub that offers the redesigned Roles (`feat:roles_ux_v2`) the same is held of its own rows (`rx…` for `rl…`), but
+ * that in columns the stepper ends its column's line, on the figures' own, and narrower it starts the line, the figures
+ * after it; and then the first role's own page: every row's name on one start edge, every control on one end edge,
+ * nothing under a finger's size.
  */
 async function rolesPage(app, project, vp, findings, shot) {
   let n = 0;
   const view = `Roles [${vp} ${MODE}]`;
+  const redesigned = await app.run(`(window.__pill.the().status?.features ?? []).includes('feat:roles_ux_v2')`);
+  /** What is read in the page, by the classes of the Roles this hub draws. */
+  const mine = (js) => (redesigned ? js.replace(/\.rl(?=[cgsbham]\b)/g, ".rx").replace(/\.rl-(?!sh\b)/g, ".rx-") : js);
   await app.run(`window.__pill.go({ project: ${JSON.stringify(project)}, screen: { kind: "none" } })`);
   await sleep(200);
   // On a phone the sidebar is the drawer: the row is there once the project is open with no screen.
@@ -3649,7 +3657,7 @@ async function rolesPage(app, project, vp, findings, shot) {
   n++;
   const ROLES = { hash: inProject(project, "/roles$"), el: ".rlp" };
   await auditView(app, "Roles", vp, findings, shot, ROLES);
-  const page = await app.run(`(() => {
+  const page = await app.run(mine(`(() => {
     const sec = document.querySelector('.rlp>.rlp-sec');
     if (!sec) return null;
     const hd = sec.querySelector('.rl-hd'), wide = !!hd && getComputedStyle(hd).display !== 'none';
@@ -3673,17 +3681,26 @@ async function rolesPage(app, project, vp, findings, shot) {
       // Each control's outer box on its column's start edge, never pulled into the gutter (design-system-and-ux §2): the
       // model chip's, the place picker's, the figures' and the stepper's (on the figures' edge, its column's own).
       const edges = { Model: round(chip.getBoundingClientRect().left - anchor('Model')) };
-      if (!medium) edges.Capacity = round(ld.getBoundingClientRect().left - anchor('Capacity'));
-      if (!medium) edges.Stepper = round(step.getBoundingClientRect().left - ld.getBoundingClientRect().left);
+      // Redesigned and narrower than columns, capacity is one line from its start: the stepper, then the figures.
+      const line = ${redesigned} && !wide, count = ld.firstElementChild;
+      if (!medium) edges.Capacity = round((line ? step : ld).getBoundingClientRect().left - anchor('Capacity'));
+      if (!medium && !${redesigned}) edges.Stepper = round(step.getBoundingClientRect().left - ld.getBoundingClientRect().left);
+      // Redesigned, the stepper is on the figures' own line; in columns it ends it, and the meter runs under both.
+      if (!medium && ${redesigned}) {
+        const cap = c.querySelector(':scope>.rl-cap').getBoundingClientRect(), s = step.getBoundingClientRect(), f = count.getBoundingClientRect();
+        if (wide) edges['Stepper (end)'] = round(cap.right - s.right);
+        edges['Capacity (line)'] = round((f.top + f.bottom - s.top - s.bottom) / 2);
+      }
       // Medium: the first row's place and count edges, every row's; the stepper to the row's end, one line with the
       // figures; and who it is up to the actions (the 12 between them), no hole before Edit.
       if (medium) {
         const f = c.parentElement.querySelector(':scope>.rlc'), left = (e) => e.getBoundingClientRect().left, act = c.querySelector(':scope>.rla');
         edges['Runs on'] = round(left(sel) - left(f.querySelector('.rl-at select')));
-        edges.Capacity = round(left(ld) - left(f.querySelector('.rl-ld')));
-        edges['Stepper (end)'] = round(r.right - step.getBoundingClientRect().right);
+        edges.Capacity = round(line ? left(step) - left(f.querySelector('.rl-ao.nst')) : left(ld) - left(f.querySelector('.rl-ld')));
+        if (line) edges.Figures = round(left(count) - left(f.querySelector('.rl-ld').firstElementChild));
+        else edges['Stepper (end)'] = round(r.right - step.getBoundingClientRect().right);
         edges['Who it is (end)'] = round(left(act) - c.querySelector(':scope>.rlb').getBoundingClientRect().right - 12);
-        edges['Capacity (line)'] = round((ld.getBoundingClientRect().top + ld.getBoundingClientRect().bottom - step.getBoundingClientRect().top - step.getBoundingClientRect().bottom) / 2);
+        edges['Capacity (line)'] = round(((line ? count : ld).getBoundingClientRect().top + (line ? count : ld).getBoundingClientRect().bottom - step.getBoundingClientRect().top - step.getBoundingClientRect().bottom) / 2);
       }
       if (wide || wrapped) edges['Runs on'] = round(sel.getBoundingClientRect().left - anchor('Runs on'));
       if (stacked) {
@@ -3715,7 +3732,7 @@ async function rolesPage(app, project, vp, findings, shot) {
       };
     });
     return { wide, medium: !wide && sec.getBoundingClientRect().width > 600, stacked: !wide && sec.getBoundingClientRect().width <= 600, heads: Object.keys(heads), rows, mid: sec.parentElement.textContent.includes('\u00b7'), sideways: [document.documentElement, sec.parentElement, sec].some((e) => e.scrollWidth > e.clientWidth + 1) };
-  })()`);
+  })()`));
   if (!page) findings.push({ view, rule: "missing-view", detail: "no Roles ledger" });
   else {
     if (!page.rows.length) findings.push({ view, rule: "missing-view", detail: "no role row" });
@@ -3727,7 +3744,7 @@ async function rolesPage(app, project, vp, findings, shot) {
         findings.push({ view, rule: "missing-view", detail: `${r.name}: no ${r.missing.join(", ")}` });
         continue;
       }
-      for (const [col, d] of Object.entries(r.edges)) if (Math.abs(d) > 0.5) findings.push({ view, rule: "start-edge", detail: `${r.name}: the ${col} box is ${d}px from ${col === "Stepper" ? "the figures" : col === "Runs on (why)" ? "its picker" : page.medium && col === "Role" ? "the row's start" : page.medium && col !== "Model" ? "where a two-band row keeps it" : page.wide ? `the ${col} head` : page.stacked ? "the row's start" : "the name"}` });
+      for (const [col, d] of Object.entries(r.edges)) if (Math.abs(d) > 0.5) findings.push({ view, rule: "start-edge", detail: `${r.name}: the ${col} box is ${d}px from ${col === "Stepper" ? "the figures" : redesigned && !page.medium && col === "Stepper (end)" ? "its column's end" : redesigned && !page.medium && col === "Capacity (line)" ? "the stepper's line" : col === "Runs on (why)" ? "its picker" : page.medium && col === "Role" ? "the row's start" : page.medium && col !== "Model" ? "where a two-band row keeps it" : page.wide ? `the ${col} head` : page.stacked ? "the row's start" : "the name"}` });
       if (r.pal) findings.push({ view, rule: "layout", detail: `${r.name}: its pal is ${r.pal}` });
       if (Math.abs(r.low) > 1) findings.push({ view, rule: "layout", detail: `${r.name}: its pal is ${r.low}px off its name's line` });
       if (r.cut) findings.push({ view, rule: "clipped-label", detail: `${r.name}: Runs on cuts ${JSON.stringify(r.cut)} short` });
@@ -3760,6 +3777,32 @@ async function rolesPage(app, project, vp, findings, shot) {
   if (sheet && sheet.under > 0) findings.push({ view, rule: "clipped", detail: `the sheet's last row ends ${sheet.under}px under its actions, scrolled to its end` });
   if (sheet?.mid) findings.push({ view, rule: "mid-dot", detail: "a mid-dot in the Add a role sheet" });
   await app.run(`[...document.querySelectorAll('${SHEET} button')].find((b) => /^Cancel$/.test((b.textContent || '').trim()))?.click()`);
+  await sleep(250);
+  if (!redesigned) return n;
+  // A role's own page (`#/p/<project>/roles/<role>`), from its name in the ledger.
+  const into = await app.run(`(() => { const a = document.querySelector('.rlp .rx-go'); a?.click(); return !!a; })()`);
+  await sleep(400);
+  n++;
+  const one = "Roles > a role";
+  if (!into || !(await app.run(`!!document.querySelector('.rlp .rp')`))) findings.push({ view, rule: "missing-view", detail: "a role's name opened no page" });
+  else {
+    await auditView(app, one, vp, findings, shot && `${shot}-one`, { hash: inProject(project, "/roles/[^/]+$"), el: ".rlp .rp" });
+    const rows = await app.run(`(() => {
+      const main = document.querySelector('.rlp .rp-main').getBoundingClientRect(), round = (x) => Math.round(x * 10) / 10;
+      return [...document.querySelectorAll('.rlp .rp-main .rp-l')].map((l) => {
+        const name = l.querySelector('.rp-n, .u-toggle-n'), end = l.querySelector('.rp-v > *, .u-switch');
+        const press = [...l.querySelectorAll('button:not([role=switch]), select')].filter((e) => e.getClientRects().length).map((e) => Math.round(e.getBoundingClientRect().height));
+        return { name: name?.textContent.trim() ?? '?', start: round((name?.getBoundingClientRect().left ?? 0) - main.left), end: round(main.right - (end?.getBoundingClientRect().right ?? 0)), press };
+      });
+    })()`);
+    if (rows.length < 7) findings.push({ view, rule: "missing-view", detail: `a role's page has ${rows.length} rows` });
+    for (const r of rows) {
+      if (Math.abs(r.start) > 0.5) findings.push({ view, rule: "start-edge", detail: `a role's page: ${r.name} starts ${r.start}px in` });
+      if (Math.abs(r.end) > 0.5) findings.push({ view, rule: "end-edge", detail: `a role's page: ${r.name}'s control ends ${r.end}px short` });
+      if (POINTER === "finger") for (const h of r.press) if (h < TARGET_MIN) findings.push({ view, rule: "touch-target", detail: `a role's page: a control of ${r.name} is ${h}px tall` });
+    }
+  }
+  await app.run(`document.querySelector('.rlp .rp-mh .ib')?.click()`);
   await sleep(250);
   return n;
 }
@@ -4554,10 +4597,10 @@ async function main() {
     const findings = [];
     return report(findings, await waveBWalk(findings), { partial: true });
   }
-  // The demo's hub is told to offer Inbox History, a project's folders by machine, folder access and Routines' new parts
-  // by name (`features.ts`), at whatever stage each is, beside any hub settings given. A hub linted by its address offers
-  // it or not, and is walked as it is.
-  if (!externalUrl) process.env.PILL_DEMO_HUB_ENV = JSON.stringify({ PILL_HUB_FEATURES: "inbox_history,sent_folder_machines,folder_access_policy,routines_ux_v2", ...JSON.parse(process.env.PILL_DEMO_HUB_ENV || "{}") });
+  // The demo's hub is told to offer Inbox History, a project's folders by machine, folder access, Routines' new parts and
+  // the redesigned Roles by name (`features.ts`), at whatever stage each is, beside any hub settings given. A hub linted
+  // by its address offers it or not, and is walked as it is.
+  if (!externalUrl) process.env.PILL_DEMO_HUB_ENV = JSON.stringify({ PILL_HUB_FEATURES: "inbox_history,sent_folder_machines,folder_access_policy,routines_ux_v2,roles_ux_v2", ...JSON.parse(process.env.PILL_DEMO_HUB_ENV || "{}") });
   // --permissions-only: the setup guide's Permissions step alone (permissionsWalk).
   if (args.includes("--permissions-only")) {
     const findings = [];

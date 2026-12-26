@@ -32,6 +32,7 @@ export interface Names {
   outcome?: (id: string) => string;
   item?: (id: string) => string;
   routine?: (id: string) => string;
+  role?: (id: string) => string;
   contact?: (id: string) => string;
   /** An ask's title, and a notice's first line. */
   ask?: (id: string) => string;
@@ -151,7 +152,7 @@ export function placeLabel(p: Place, names: Names = {}): string {
     case "usage":
       return "Usage";
     case "roles":
-      return "Roles";
+      return s.role ? names.role?.(s.role) || "Role" : "Roles";
     case "queue":
       return "Queue";
     case "overview":
@@ -324,6 +325,8 @@ export const liveNames: Names = {
     (notice) => ({ kind: "needs", notice }),
   ),
   routine: rowName("routine", "name"),
+  // As Roles names it: a project's Hive and Workhorse are kept in small letters.
+  role: (id) => rowName("role", "name")(id).replace(/^./, (c) => c.toUpperCase()),
   // A contact's name as its page draws it: a group with no title of its own, or one that is only a member's number or
   // a provider's id, is "Group chat" (G44, `chat/names.ts`), never "Back to +1 (555) 010-0199".
   contact: (id) => {

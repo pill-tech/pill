@@ -131,6 +131,7 @@ const PLACES = [
   { name: "the Wiki's pane", path: "wiki/Wiki.tsx", from: "let ro: ResizeObserver", to: ".observe(el);\n  };", given: () => ({ setPaneW: never }), back: "measure", start: (f) => f(el()), holds: 1 },
   { name: "the Assistant's screen", path: "assistant/Assistant.tsx", from: "let ro: ResizeObserver", to: ".observe(el);\n  };", given: () => ({ setCramped: never, STACK_BELOW: 0 }), back: "measure", start: (f) => f(el()), holds: 1 },
   { name: "the Roles page", path: "roles/Roles.tsx", from: "let ro: ResizeObserver", to: ".observe(el);\n  };", given: () => ({ setWidth: never }), back: "measure", start: (f) => f(el()), holds: 1 },
+  { name: "the redesigned Roles", path: "roles/RolesLedger.tsx", from: "let ro: ResizeObserver", to: ".observe(el);\n  };", given: () => ({ setWidth: never }), back: "measure", start: (f) => f(el()), holds: 1 },
   {
     name: "a role's clamped words",
     path: "roles/Roles.tsx",

@@ -259,6 +259,7 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // before them refuses each, so the app draws and sends them only where
     // this is said.
     redpill("update_controls_v2", "Update notifications (in-app and push), scheduled auto-updates, and updates downloaded in the background"),
+    redpill("roles_ux_v2", "A project's Roles redesigned: a tighter list, and a page for each role with what it is doing now"),
 ];
 
 /// The features a hub says, and what it was told that names none.

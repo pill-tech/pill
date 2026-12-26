@@ -12,7 +12,7 @@ import { parentOf as folderOf } from "./files/explorer";
 import { entryShown } from "./shell/historyEntry";
 import { classifyNav, clearSwipeBackCommit, consumeSwipeBackCommit, reducedMotion, type NavDir } from "./shell/spatialTransition";
 
-export type Screen = { kind: "thread"; id: string; lineage?: boolean; run?: string } | { kind: "needs"; ask?: string; notice?: string; history?: boolean } | { kind: "deliverable"; id: string; rev?: string; compare?: string; view?: "compare"; note?: string; page?: boolean } | { kind: "runs"; id?: string } | { kind: "queue" } | { kind: "files"; node?: string; path?: string; view?: "expanded" | "compare"; note?: string } | { kind: "terminal"; node?: string; session?: string; cwd?: string } | { kind: "board"; channel?: string; post?: string } | { kind: "wiki"; slug?: string; folder?: string; contact?: string } | { kind: "settings"; part?: string } | { kind: "settings-page"; area?: SettingsArea; path?: string[]; unknown?: boolean } | { kind: "roles" } | { kind: "agent-discussions" } | { kind: "deliverables" } | { kind: "views" } | { kind: "view"; slug: string; params?: Record<string, string> } | { kind: "usage"; range?: string } | { kind: "outcome"; id: string; item?: string } | { kind: "new" } | { kind: "chat"; channel: string; contact: string } | { kind: "assistant"; tab?: AssistantTab; sel?: string; add?: boolean; plugins?: AssistantPlugins } | { kind: "onboarding"; step: OnboardingStep; beat?: number } | { kind: "in-app" } | { kind: "overview" } | { kind: "none" };
+export type Screen = { kind: "thread"; id: string; lineage?: boolean; run?: string } | { kind: "needs"; ask?: string; notice?: string; history?: boolean } | { kind: "deliverable"; id: string; rev?: string; compare?: string; view?: "compare"; note?: string; page?: boolean } | { kind: "runs"; id?: string } | { kind: "queue" } | { kind: "files"; node?: string; path?: string; view?: "expanded" | "compare"; note?: string } | { kind: "terminal"; node?: string; session?: string; cwd?: string } | { kind: "board"; channel?: string; post?: string } | { kind: "wiki"; slug?: string; folder?: string; contact?: string } | { kind: "settings"; part?: string } | { kind: "settings-page"; area?: SettingsArea; path?: string[]; unknown?: boolean } | { kind: "roles"; role?: string } | { kind: "agent-discussions" } | { kind: "deliverables" } | { kind: "views" } | { kind: "view"; slug: string; params?: Record<string, string> } | { kind: "usage"; range?: string } | { kind: "outcome"; id: string; item?: string } | { kind: "new" } | { kind: "chat"; channel: string; contact: string } | { kind: "assistant"; tab?: AssistantTab; sel?: string; add?: boolean; plugins?: AssistantPlugins } | { kind: "onboarding"; step: OnboardingStep; beat?: number } | { kind: "in-app" } | { kind: "overview" } | { kind: "none" };
 
 /**
  * The Assistant's tabs, as the address names them (`#/assistant/approved/<contact>`), in the order they are drawn:
@@ -215,7 +215,8 @@ function parse(whole: string): Place {
     // A project's page, or Home's, on a phone, whose screen there is its list (`#/p/<project>/overview`, `#/overview`): the
     // desktop's own page.
     else if (k === "overview") screen = { kind: "overview" };
-    else if (k === "roles") screen = { kind: "roles" };
+    // A project's Roles, and one of them on its own page (`#/p/<project>/roles/<role>`).
+    else if (k === "roles") (screen = v ? { kind: "roles", role: decoded(v) } : { kind: "roles" }), v && i++;
     // A project's Agent discussions (`#/p/<project>/agents`); the older `agent-discussions` still answers.
     else if (k === "agents" || k === "agent-discussions") screen = { kind: "agent-discussions" };
     else if (k === "files") {
@@ -361,6 +362,7 @@ function write(p: Place): string {
     h += p.screen.slug ? `/${encodeURIComponent(p.screen.slug)}` : p.screen.folder !== undefined ? `/${encodeURIComponent(`${p.screen.folder}/`)}` : "";
   else if (p.screen.kind === "wiki")
     h += "wiki" + (p.screen.slug ? `/${encodeURIComponent(p.screen.slug)}` : p.screen.folder !== undefined ? `/${encodeURIComponent(`${p.screen.folder}/`)}` : "");
+  else if (p.screen.kind === "roles") h += "roles" + (p.screen.role ? `/${encodeURIComponent(p.screen.role)}` : "");
   else if (p.screen.kind === "usage") h += "usage" + (p.screen.range ? `/${p.screen.range}` : "");
   else if (p.screen.kind === "assistant") {
     // A two-part page under Channels is written as its two parts (`lines/plugins/attach`).
@@ -980,6 +982,7 @@ export function parentOf(p: Place): Place | null {
     case "views":
       return projectHome();
     case "roles":
+      return { project: p.project, screen: s.role ? { kind: "roles" } : { kind: "none" } };
     case "queue":
     case "overview":
     case "agent-discussions":

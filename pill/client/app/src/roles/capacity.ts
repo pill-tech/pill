@@ -28,6 +28,31 @@ export const membersTurn = (thread: Row) => s((thread.turn_by as Row | null | un
 /** A role's limit: a whole number from one up, else none. */
 export const atOnceOf = (role: Row): number | null => (typeof role.at_once === "number" && role.at_once >= 1 ? role.at_once : null);
 
+/** Whether the hub starts the ready tasks held for a role by itself (`auto_dispatch`, on when left out). Off: Hive places each. */
+export const startsItself = (role: Row): boolean => role.auto_dispatch !== false;
+
+/** Whether a thread takes some of its role's room now: it runs, and it is not a member's own turn with Hive. */
+export const takesRoom = (role: Row, thread: Row): boolean => thread.state === "running" && !(isHive(role) && membersTurn(thread));
+
+/** Since when a thread has run; never, for one that does not say (none, or 0). */
+const runsSince = (t: Row): number => (typeof t.running_since === "number" && t.running_since > 0 ? t.running_since : Infinity);
+
+/** Threads at work in order, the longest first; any that does not say since when after all that do. */
+export const longestFirst = (a: Row, b: Row): number => {
+  const [x, y] = [runsSince(a), runsSince(b)];
+  return x === y ? 0 : x - y;
+};
+
+/** The threads whose turn waits for this role's room, in the queue's order. */
+export const waitingIn = (role: string, queue: Row[]): string[] =>
+  queue
+    .filter((e) => {
+      const w = (e.waits_for ?? {}) as Row;
+      return w.kind === "role" && s(w.role) === role;
+    })
+    .map((e) => s((e.who as Row | null | undefined)?.thread))
+    .filter(Boolean);
+
 /** Each role's load, by its id: `threads` and `queue` may be the whole workspace's; only these roles' are counted. */
 export function roleLoads(roles: Row[], threads: Row[], queue: Row[]): Map<string, RoleLoad> {
   const out = new Map<string, RoleLoad>();
@@ -37,9 +62,8 @@ export function roleLoads(roles: Row[], threads: Row[], queue: Row[]): Map<strin
     out.set(s(r.id), { role: s(r.id), used: 0, atOnce, waiting: 0, full: false });
   }
   for (const t of threads) {
-    if (t.state !== "running") continue;
     const role = byId.get(s(t.role));
-    if (!role || (isHive(role) && membersTurn(t))) continue;
+    if (!role || !takesRoom(role, t)) continue;
     out.get(s(t.role))!.used++;
   }
   for (const e of queue) {

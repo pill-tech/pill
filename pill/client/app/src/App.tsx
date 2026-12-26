@@ -13,7 +13,7 @@ import { WikiMoveDialog } from "./wiki/WikiMove";
 import { DismissHost } from "./asks/DismissAsk";
 import { SettingsHost, SettingsPlace } from "./settings/Settings";
 import { VaultAddHost } from "./settings/VaultAdd";
-import { Roles } from "./roles/Roles";
+import { RolesScreen } from "./roles/RolesScreen";
 import { Project } from "./project/Project";
 import { Search, searching } from "./search/Search";
 import { GoTo } from "./files/GoTo";
@@ -764,7 +764,7 @@ export function App(props: { mode: "ink" | "paper" }): JSX.Element {
             </Match>
             <Match when={shown().kind === "roles" && shownProject()}>
               <Show when={shownProject()} keyed>
-                {(id) => <Roles project={id} />}
+                {(id) => <RolesScreen project={id} />}
               </Show>
             </Match>
             <Match when={shown().kind === "agent-discussions" && shownProject()}>

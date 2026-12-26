@@ -701,6 +701,9 @@ const OFF_HEAD = {
   "design/roles.css: .rlp .rla>.ib": "the Roles page's More button at a role row's end (roles/Roles.tsx, RoleRow): in the list's .rlp-sec, the sibling of the page's .mh or .pgh head, never under it, .thh or .sh",
   "design/roles.css: .phn .rlp .rla>.ib": "the same More button in the phone frame",
   "design/roles.css: .phw .rlp .rla>.ib": "the same More button, by the rule's other phone wrapper (a phone layer's)",
+  "design/roles-ux.css: .rlp .rxc>.rxa>.ib": "the redesigned Roles' More button at a row's end (roles/RolesLedger.tsx, RoleMenu): in the list's .rlp-sec, never under a head. On a role's own bar the same button is not clipped",
+  "design/roles-ux.css: .phn .rlp .rxc>.rxa>.ib": "the same More button in the phone frame",
+  "design/roles-ux.css: .phw .rlp .rxc>.rxa>.ib": "the same More button, by the rule's other phone wrapper (a phone layer's)",
   "design/tablet-touch.css: .bd .app.r27:not(.phn) .asx .amh>.ib": "the Assistant bar's Back and Pre-approve (assistant/Assistant.tsx): plain .ib buttons in its own header.amh, never under .thh, .mh, .pgh or .sh",
 };
 

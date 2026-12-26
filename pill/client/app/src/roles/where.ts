@@ -47,9 +47,12 @@ export function inheritedParts(targets: PlaceTargets | null, project: Row | null
  * where the word has no room: `Project default (Home Sandbox, +3)`.
  */
 export const inheritedSaid = (i: Inherited, short = false): string => {
-  const at = i.chain ? `${i.chain.primary}, ${short ? failoverCount(i.chain.count) : failoverWords(i.chain.count)}` : i.at;
+  const at = inheritedAt(i, short);
   return at ? `${i.word} (${at})` : i.word;
 };
+
+/** Where that is, by itself: `Cloud`, or a chain by its first and its count, `Home Sandbox, +3 failovers`. Empty when the targets don't name it. */
+export const inheritedAt = (i: Inherited, short = false): string => (i.chain ? `${i.chain.primary}, ${short ? failoverCount(i.chain.count) : failoverWords(i.chain.count)}` : i.at);
 
 /** What a role that names no place of its own inherits, in words: the project's place, else the workspace's. */
 export function inheritedWhere(targets: PlaceTargets | null, project: Row | null | undefined, workspace: Row | null | undefined): string {

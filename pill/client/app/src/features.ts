@@ -68,6 +68,7 @@ export const PRODUCT_FEATURE_IDS = [
   "appearance_customization",
   "ask_dismiss_attachments",
   "update_controls_v2",
+  "roles_ux_v2",
 ] as const;
 
 export type ProductFeatureId = (typeof PRODUCT_FEATURE_IDS)[number];

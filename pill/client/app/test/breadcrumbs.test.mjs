@@ -117,6 +117,7 @@ test("every kind of screen: its trail, root first, never the screen itself", () 
     ["Usage", P(null, { kind: "usage" }), []],
     ...["roles", "queue", "overview", "agent-discussions", "deliverables"].map((kind) => [kind, P(X, { kind }), ["Pill"]]),
     ["Home's roles", P(null, { kind: "roles" }), ["Home"]],
+    ["a role's page", P(X, { kind: "roles", role: "rol_1" }), ["Pill", "Roles"]],
   ];
   for (const [what, p, want] of cases) {
     const got = trail(p, rows);

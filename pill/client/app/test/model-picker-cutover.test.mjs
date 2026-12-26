@@ -407,7 +407,7 @@ test("every screen's picker is the kit's: thread/Picker.tsx mounts ModelPicker a
   assert.match(picker, /<Show when=\{props\.modelless \|\| !props\.placeless\}>\s*<Show when=\{lock\(\)\} fallback=\{placeChip\(\)\}>[\s\S]*?<\/Show>\s*<\/Show>/);
   // The places a model is chosen all mount it through thread/Picker; New project's sheet (its roles' models, no place)
   // mounts the kit's ModelPicker itself. Either way the kit's picker, and no modal list of its own.
-  const sites = ["thread/Composer.tsx", "settings/Settings.tsx", "settings/Harnesses.tsx", "settings/Memory.tsx", "settings/Dictation.tsx", "roles/Roles.tsx", "runs/Runs.tsx"];
+  const sites = ["thread/Composer.tsx", "settings/Settings.tsx", "settings/Harnesses.tsx", "settings/Memory.tsx", "settings/Dictation.tsx", "roles/Roles.tsx", "roles/controls.tsx", "roles/Fallbacks.tsx", "roles/AddRole.tsx", "runs/Runs.tsx"];
   for (const s of sites) assert.match(read(s), /import \{ Picker \} from "(\.\.\/thread|\.)\/Picker";/, s);
   const np = read("project/NewProject.tsx");
   assert.match(np, /import \{ ModelPicker \} from "\.\.\/kit\/ModelPicker";|import \{ Picker \} from "\.\.\/thread\/Picker";/, "project/NewProject.tsx");
