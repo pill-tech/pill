@@ -1,0 +1,206 @@
+/* A tile's specimen (Showcase.tsx): each family's one composition, in the app's own type and tones. Everything is sized by
+   the tile it is in (container units), never scaled down, so words stay words at every width. Flat tone steps alone set
+   one surface off another. */
+.dlx-show{--_pad:clamp(12px,6.4cqi,18px);--_added:light-dark(#1E7A43,#3DB06C);--_removed:light-dark(#B42D4B,#EB5A78);
+  --_foot:linear-gradient(#000 calc(100% - clamp(48px,30cqb,60px)),rgb(0 0 0/.25) calc(100% - 34px),transparent calc(100% - 10px)); /* taste-skill-ignore: an alpha mask that ends what runs on past the tile, faint by the plate and never cut through a line, not a decorative gradient */
+  position:relative;container-type:size;aspect-ratio:4/3;overflow:hidden;border-radius:var(--u-r-window);background:var(--u-panel);color:var(--u-text);font:500 11px/16px var(--u-sans);text-align:start;user-select:none;-webkit-user-select:none}
+.dlx-show>*{pointer-events:none}
+.dlx-show img{display:block;border:0;-webkit-user-drag:none}
+@keyframes sp-in{from{opacity:0}}
+@media (prefers-reduced-motion:no-preference){.dlx-show>[data-fresh]{animation:sp-in var(--u-move) var(--u-ease)}}
+.sp{position:absolute;inset:0}
+
+/* ---- Words: a sheet of paper, its title and its first lines, more sheets under it the longer it is. */
+.sp-prose{--_sheet:var(--u-control);--_ink:var(--u-text);--_ink-2:var(--u-text-2);--_top:clamp(14px,8cqi,22px);position:absolute;inset:var(--_top) clamp(14px,9.5cqi,28px) 0;color:var(--_ink)}
+.sp-prose[data-paper=page]{--_sheet:#fff;--_ink:#121311;--_ink-2:#5a5c54}
+.sp-sheet{position:relative;display:flex;flex-direction:column;box-sizing:border-box;height:100%;overflow:hidden;padding:clamp(13px,7cqi,20px) clamp(13px,7.2cqi,20px) 0;border-radius:8px 8px 0 0;background:var(--_sheet);transition:transform var(--u-move) var(--u-ease)}
+.sp-under{position:absolute;inset:-5px 7px auto;height:16px;border-radius:7px 7px 0 0;background:color-mix(in srgb,var(--_sheet) 58%,var(--u-panel));transition:transform var(--u-move) var(--u-ease)}
+.sp-under[data-n="2"]{inset:-10px 14px auto;background:color-mix(in srgb,var(--_sheet) 30%,var(--u-panel))}
+/* Farthest first, so each lies over the one behind it. */
+.sp-under[data-n="1"]{z-index:1}
+.sp-under~:is(.sp-sheet,img){z-index:2}
+.sp-title{flex:none;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;font:650 clamp(13.5px,6.4cqi,17px)/1.22 var(--u-sans);letter-spacing:-.012em;text-wrap:balance;overflow-wrap:break-word}
+.sp-body{flex:1 1 0;display:flex;flex-direction:column;gap:6px;min-height:0;margin-top:8px;overflow:hidden;-webkit-mask:var(--_foot);mask:var(--_foot);color:var(--_ink-2);font:400 clamp(10.5px,4.4cqi,11.5px)/1.48 var(--u-sans);overflow-wrap:break-word}
+.sp-body>*{flex:none}
+.sp-h{margin-top:4px;color:var(--_ink);font-weight:650}
+.sp-body>.sp-h:first-child{margin-top:0}
+.sp-quote{color:var(--_ink);font-style:italic}
+.sp-li{display:grid;grid-template-columns:auto minmax(0,1fr);column-gap:7px}
+.sp-li+.sp-li{margin-top:-3px}
+.sp-mark[data-task]{align-self:start;width:9px;height:9px;margin-top:3px;border-radius:3px;background:color-mix(in srgb,var(--_ink) 22%,transparent)}
+.sp-li[data-done]>.sp-mark[data-task]{background:var(--_ink-2)}
+.sp-prose .sp-code{position:static;display:block;padding:6px 8px;border-radius:6px;background:color-mix(in srgb,var(--_ink) 6%,transparent);font:400 10px/15px var(--u-mono);white-space:pre;overflow:hidden;-webkit-mask:none;mask:none}
+.sp-row{display:grid;grid-template-columns:repeat(var(--n),minmax(0,1fr));column-gap:10px;padding-bottom:4px;border-bottom:1px solid color-mix(in srgb,var(--_ink) 12%,transparent)}
+.sp-row>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sp-row[data-head]{color:var(--_ink);font-weight:600}
+.sp-row+.sp-row{margin-top:-2px}
+.sp-prose[data-paper=typed] :is(.sp-title,.sp-body){font-family:var(--u-mono);letter-spacing:-.02em}
+.sp-prose[data-paper=typed] .sp-title{font-size:clamp(12px,5.4cqi,14px)}
+.sp-prose[data-paper=typed] .sp-body{font-size:clamp(9.5px,4cqi,10.5px)}
+.sp-prose[data-few] .sp-title{font-size:clamp(15px,8.2cqi,22px)}
+.sp-prose[data-few] .sp-body{font-size:clamp(11px,5cqi,13px)}
+
+/* ---- Numbers: the table itself, edge to edge, over a foot left for the plate; one that goes on fades into it. */
+.sp-ledger{position:absolute;inset:0;display:grid;grid-auto-rows:max-content;grid-template-columns:minmax(0,1fr) repeat(var(--cols),max-content);column-gap:14px;padding:0 var(--_pad);font:500 11px/16px var(--u-sans);font-variant-numeric:tabular-nums}
+.sp-ledger[data-more]{-webkit-mask:var(--_foot);mask:var(--_foot)}
+.sp-lr{display:grid;grid-column:1/-1;grid-template-columns:subgrid;align-items:center;height:clamp(23px,calc((100cqb - 66px)/var(--rows)),36px)}
+.sp-lh{height:32px;color:var(--u-text-2)}
+.sp-lh::before{content:"";position:absolute;inset:0 0 auto;height:32px;background:color-mix(in srgb,var(--u-text) 5%,transparent)}
+.sp-lr+.sp-lr:not(:nth-child(2)){box-shadow:0 -1px color-mix(in srgb,var(--u-text) 6%,transparent)}
+.sp-cell{position:relative;min-width:0;max-width:112px}
+.sp-cell:first-child{max-width:none}
+.sp-cell>b{display:block;overflow:hidden;font-weight:inherit;text-overflow:ellipsis;white-space:nowrap}
+.sp-lr:not(.sp-lh)>.sp-cell:first-child{font-weight:600}
+.sp-lr:not(.sp-lh)>.sp-cell:not([data-num],:first-child){color:var(--u-text-2)}
+.sp-cell[data-num]{text-align:end}
+.sp-cell[data-bar]{display:grid;grid-template-columns:minmax(38px,1fr) auto;align-items:center;column-gap:8px;max-width:none;min-width:clamp(0px,34cqi,190px)}
+/* Slim and never round: the shortest of them is still a bar, not a dot. */
+.sp-cell>i{display:block;height:5px}
+.sp-cell>i>u{display:block;min-width:8px;height:100%;border-radius:var(--u-r-pill);background:color-mix(in srgb,var(--u-text) 42%,transparent)}
+.sp-ledger[data-total]>.sp-lr:last-child{font-weight:650}
+
+/* ---- Code: its first lines, long ones and the last of them fading out rather than cut. */
+.sp-code{--_s:light-dark(#285E37,#8FCB9E);--_n:light-dark(#2B5986,#9CC0E4);--_f:light-dark(#185D58,#86C7C0);--_p:light-dark(#33352F,#D6D8CF);
+  position:absolute;inset:0;box-sizing:border-box;padding:var(--_pad) 0 0 var(--_pad);font:400 clamp(9.5px,4.1cqi,10.5px)/clamp(15px,6.6cqi,17px) var(--u-mono);
+  -webkit-mask:linear-gradient(to right,#000 80%,transparent 99%),var(--_foot);-webkit-mask-composite:source-in;mask:linear-gradient(to right,#000 80%,transparent 99%),var(--_foot);mask-composite:intersect} /* taste-skill-ignore: an alpha mask that ends a long line softly, not a decorative gradient */
+.sp-line{display:flex;padding-inline-start:calc(var(--in,0)*.6em);white-space:pre}
+.sp-line>code{font:inherit}
+.sp-line:has(>code:empty){height:.7em}
+.sp-line [data-t=k]{font-weight:650}
+.sp-line [data-t=s]{color:var(--_s)}
+.sp-line [data-t=n]{color:var(--_n)}
+.sp-line [data-t=f]{color:var(--_f)}
+.sp-line [data-t=p]{color:var(--_p)}
+.sp-line [data-t=c]{color:var(--u-text-2)}
+.sp-code[data-few]:not(.sp-diff){display:flex;flex-direction:column;justify-content:center;padding-top:0;font-size:clamp(10.5px,4.8cqi,12.5px);line-height:1.7}
+
+/* ---- A change: what goes and what comes, the whole line in its tone. */
+.sp-diff{padding:0;font-size:clamp(9.5px,4.1cqi,10.5px);-webkit-mask:var(--_foot);mask:var(--_foot)}
+.sp-diff .sp-line{height:clamp(17px,7.4cqi,19px);align-items:center;padding-inline:calc(var(--_pad) + 14px + var(--in,0)*.6em) 0;position:relative;overflow:hidden}
+.sp-diff .sp-sign{position:absolute;inset-inline-start:var(--_pad);font-weight:650}
+.sp-diff .sp-line[data-sign="+"]{background:color-mix(in srgb,var(--_added) 17%,transparent)}
+.sp-diff .sp-line[data-sign="-"]{background:color-mix(in srgb,var(--_removed) 15%,transparent)}
+/* On its own tint a sign, and a mark, needs a step more than on the tile's ground. */
+.sp-diff .sp-line[data-sign="+"]>.sp-sign{color:color-mix(in srgb,var(--_added) 68%,var(--u-text))}
+.sp-diff .sp-line[data-sign="-"]>.sp-sign{color:color-mix(in srgb,var(--_removed) 72%,var(--u-text))}
+.sp-diff .sp-line:is([data-sign="+"],[data-sign="-"]) [data-t=c]{color:color-mix(in srgb,var(--u-text-2) 82%,var(--u-text))}
+.sp-diff .sp-line[data-sign="f"]{height:32px;margin-bottom:6px;padding-inline:var(--_pad);background:color-mix(in srgb,var(--u-text) 5%,transparent);font:600 11px/16px var(--u-sans)}
+.sp-diff .sp-line[data-sign="f"]:not(:first-child){margin-top:6px}
+.sp-diff[data-few] .sp-line:not([data-sign="f"]){height:30px;font-size:clamp(10px,4.6cqi,12px)}
+
+/* ---- Pictures: hung to the edge, or whole on the mat they stand out from. */
+.sp-picture{position:absolute;inset:0}
+.sp-picture>img{width:100%;height:100%;object-fit:cover}
+.sp-picture[data-clear]>img{box-sizing:border-box;padding:11%;object-fit:contain}
+.sp-picture[data-seamless]>img{object-fit:contain}
+/* A print on the tile's own ground, whole: one no shape of tile fits, or one whose rim is the very tone of the page round
+   the tile, which would leave the tile no edge. */
+.sp-picture[data-fit=mat]:not([data-clear],[data-seamless])>img,
+html:not([data-mode=paper]) .sp-picture[data-edge=ink]:not([data-clear])>img,
+html[data-mode=paper] .sp-picture[data-edge=paper]:not([data-clear])>img{position:absolute;inset:0;width:auto;height:auto;max-width:calc(100% - 2*var(--_pad));max-height:calc(100% - 2*var(--_pad));margin:auto;border-radius:8px;object-fit:contain}
+html:not([data-mode=paper]) .sp-picture[data-edge=ink][data-seamless],
+html[data-mode=paper] .sp-picture[data-edge=paper][data-seamless]{background:none!important}
+/* Dark ink on nothing is seen on paper: Light's own tile is paper enough. */
+html:not([data-mode=paper]) .sp-picture[data-mat=paper]{background:#e7e7e2}
+html[data-mode=paper] .sp-picture[data-mat=ink]{background:#1d1e1b}
+.sp-play{position:absolute;inset:0;display:grid;place-items:center;width:44px;height:44px;margin:auto;border-radius:var(--u-r-pill);background:rgb(18 19 17/.72);transition:transform var(--u-move) var(--u-ease)}
+.sp-play>.ic{width:22px;height:22px;color:#f4f4f1}
+
+/* ---- Sound: its own wave, a capsule a beat, the loud ones brighter. */
+.sp-sound{position:absolute;inset:0 var(--_pad);display:flex;align-items:center;gap:clamp(1.5px,.9cqi,2.5px);color:var(--u-text)}
+.sp-sound>i{flex:1 1 0;min-width:0;height:max(5px,calc(var(--p)*62cqb));border-radius:var(--u-r-pill);background:currentColor;opacity:calc(.3 + var(--p)*.62)}
+.sp-long{justify-content:center;font:600 clamp(26px,14cqi,38px)/1 var(--u-sans);font-variant-numeric:tabular-nums;letter-spacing:-.03em}
+
+/* ---- A PDF: its first page, the ones after it behind. */
+.sp-folio{--_sheet:#fff;position:absolute;inset:clamp(16px,9cqi,24px) 14% 0}
+.sp-folio>img{position:relative;width:100%;border-radius:4px 4px 0 0;background:#fff;transition:transform var(--u-move) var(--u-ease)}
+.sp-folio>.sp-under{border-radius:4px 4px 0 0}
+.sp-folio[data-wide]{inset:0;display:grid;place-items:center}
+.sp-folio[data-wide]>img{width:min(86cqi,calc(78cqb*var(--ratio)));border-radius:4px}
+.sp-folio[data-wide]>.sp-under{display:none}
+
+/* ---- A deck: its first slide, and the next three as a strip, how many there are closing the row. */
+.sp-deck{--_in:5.6cqi;--_gap:2.4cqi;position:absolute;inset:0;display:grid;align-content:center;gap:var(--_gap);padding:0 var(--_in)}
+.sp-cover{position:relative;justify-self:center;width:min(100%,calc((100cqb - 2*var(--_in))*var(--ratio)))}
+.sp-cover>img{position:relative;width:100%;aspect-ratio:var(--ratio);object-fit:cover;border-radius:6px;background:#fff}
+.sp-cover>.sp-under{--_sheet:#fff;border-radius:5px 5px 0 0}
+.sp-deck:not([data-strip]) .sp-cover{width:min(84cqi,calc(74cqb*var(--ratio)))}
+.sp-strip{display:grid;grid-template-columns:repeat(3,minmax(0,1fr)) auto;align-items:center;gap:var(--_gap)}
+.sp-strip>img{width:100%;aspect-ratio:var(--ratio);object-fit:cover;border-radius:3px;background:#fff}
+
+/* ---- A web page: itself in its window, under its own name. */
+.sp-site{position:absolute;inset:clamp(12px,6.4cqi,18px) clamp(12px,6.4cqi,18px) 0;display:grid;grid-template-rows:clamp(22px,10.4cqi,26px) minmax(0,1fr);overflow:hidden;border-radius:10px 10px 0 0;background:var(--u-control);transition:transform var(--u-move) var(--u-ease)}
+.sp-address{display:grid;place-items:center;min-width:0;padding:0 12%;background:color-mix(in srgb,var(--u-text) 9%,var(--u-control))}
+.sp-address>span{max-width:100%;overflow:hidden;color:color-mix(in srgb,var(--u-text-2) 70%,var(--u-text));font:500 10.5px/16px var(--u-sans);text-overflow:ellipsis;white-space:nowrap}
+.sp-site>img{width:100%;height:100%;object-fit:cover;object-position:top;background:#fff}
+.sp-said{display:grid;align-content:start;gap:7px;padding:clamp(12px,6.4cqi,18px) var(--_pad) 0}
+.sp-said>.sp-title{font-size:clamp(14px,6.8cqi,18px)}
+.sp-p{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;overflow:hidden;color:var(--u-text-2);font:400 11.5px/17px var(--u-sans)}
+.sp-prose .sp-p{display:block;color:inherit;font:inherit}
+
+/* ---- An archive: what is in it. */
+.sp-pack{position:absolute;inset:0;display:grid;grid-auto-rows:clamp(23px,calc((100cqb - 42px)/var(--rows)),32px);align-content:start;padding:8px var(--_pad) 0}
+.sp-pack[data-more]{-webkit-mask:var(--_foot);mask:var(--_foot)}
+.sp-entry{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;column-gap:8px}
+.sp-entry+.sp-entry{box-shadow:0 -1px color-mix(in srgb,var(--u-text) 6%,transparent)}
+.sp-entry .ic{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25);color:var(--u-text-2)}
+.sp-name{overflow:hidden;font-weight:600;text-overflow:ellipsis;white-space:nowrap}
+.sp-size{color:var(--u-text-2);font-variant-numeric:tabular-nums;white-space:nowrap}
+
+/* ---- Anything else: the print of its own bytes, its ending large, its kind in words. */
+.sp-plain{position:absolute;inset:0;display:grid;grid-template-rows:minmax(0,1fr) auto;gap:10px;padding:var(--_pad)}
+.sp-print{width:100%;height:100%;fill:none;stroke:var(--u-text);stroke-width:6.2;stroke-linecap:round}
+.sp-ext{overflow:hidden;font:650 clamp(17px,9cqi,24px)/1.1 var(--u-sans);letter-spacing:-.02em;text-overflow:ellipsis;white-space:nowrap}
+.sp-format{overflow:hidden;margin-top:3px;color:var(--u-text-2);font:500 11px/16px var(--u-sans);text-overflow:ellipsis;white-space:nowrap}
+.sp-release{position:absolute;inset:0 var(--_pad);display:grid;place-content:center;justify-items:center;gap:4px;text-align:center}
+.sp-release>img{width:56px;height:56px;margin-bottom:6px;border-radius:13px}
+.sp-release>.ic{width:36px;height:36px;margin-bottom:6px;stroke-width:var(--ic-w,2)}
+
+/* ---- The plate: what kind of file, and its one measure, in the same corner of every tile. */
+:is(.dlx-plate,.sp-count){display:inline-flex;align-items:center;gap:5px;height:22px;padding:0 9px 0 7px;border-radius:var(--u-r-pill);background:var(--u-ground);color:var(--u-text);font:500 11px/16px var(--u-sans);font-variant-numeric:tabular-nums;white-space:nowrap}
+.dlx-plate{position:absolute;inset-block-end:8px;inset-inline-end:8px;z-index:3;max-width:calc(100% - 16px)}
+/* Light's paper is the plate's own tone: over a sheet, a page or a site it takes the step under it, and stays a pill. */
+html[data-mode=paper] .dlx-show:has(.sp-prose,.sp-folio,.sp-site)>.dlx-plate{background:var(--u-paper-3)}
+:is(.dlx-plate,.sp-count)>.ic{flex:none;width:13px;height:13px;stroke-width:var(--ic-w-s,2.25);color:var(--u-text-2)}
+/* A deck's strip ends with its own, in the row with its slides: no slide is laid under it. */
+.sp-count{grid-column:-2/-1}
+.dlx-show:has(.sp-count)>.dlx-plate{display:none}
+
+/* A tablet's two across: the bar gives way before a row's name does. */
+@container (max-width:236px){
+  .sp-ledger{column-gap:10px}
+  .sp-cell[data-bar]{grid-template-columns:minmax(24px,1fr) auto;column-gap:7px;min-width:0}
+}
+/* A narrow tile (a phone's two across): the row's name and its figure, every other beat of a sound. */
+@container (max-width:215px){
+  .sp-ledger{grid-template-columns:minmax(0,1fr) repeat(var(--few),max-content);column-gap:10px}
+  .sp-cell[data-late]{display:none}
+  .sp-cell[data-bar]{min-width:clamp(0px,49cqi,96px)}
+  .sp-sound>i:nth-child(even){display:none}
+  .sp-sound:not(.sp-long){bottom:16px}
+  .sp-play{width:36px;height:36px}
+  .sp-play>.ic{width:18px;height:18px}
+  .sp-strip{grid-template-columns:repeat(2,minmax(0,1fr)) auto}
+  .sp-strip>img:nth-child(3){display:none}
+  :is(.sp-ledger[data-tall],.sp-pack){-webkit-mask:var(--_foot);mask:var(--_foot)}
+  .sp-lh,.sp-lh::before{height:27px}
+  :is(.dlx-plate,.sp-count){padding:0 8px}
+  :is(.dlx-plate,.sp-count)>.ic{display:none}
+}
+
+/* Under the pointer the sheets part a little: there is more under the first. */
+@media (hover:hover){
+  .dlx-c:hover :is(.sp-sheet,.sp-site,.sp-folio>img){transform:translateY(-2px)}
+  .dlx-c:hover .sp-under[data-n="1"]{transform:translateY(-4px)}
+  .dlx-c:hover .sp-under[data-n="2"]{transform:translateY(-6px)}
+  .dlx-c:hover .sp-play{transform:scale(1.08)}
+}
+@media (prefers-reduced-motion:reduce){
+  .dlx-c :is(.sp-sheet,.sp-site,.sp-folio>img,.sp-under,.sp-play){transform:none!important;transition:none}
+}
+@media (forced-colors:active){
+  :is(.dlx-plate,.sp-count){border:1px solid CanvasText}
+  .sp-mark[data-task]{border:1px solid CanvasText}
+  .sp-li[data-done]>.sp-mark[data-task]{forced-color-adjust:none;background:CanvasText}
+  :is(.sp-sound>i,.sp-cell>i>u){background:CanvasText;forced-color-adjust:none}
+}

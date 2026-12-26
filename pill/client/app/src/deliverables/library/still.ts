@@ -1,0 +1,938 @@
+// A web page as one still picture, made without opening it: its own markup and styles laid out inside an SVG, which the
+// browser draws as an image. Two walls, each enough alone. In an image no script runs, nothing is fetched, no form or
+// link works and nothing scrolls. And before that nothing is left in the page that could: no script, frame, player or
+// form's target, no handler, no address but a part of the page itself, in its markup or its styles (`inert.ts`).
+//
+// A drawing (an SVG file, one written in a page, a slide's) goes the same way (`drawingStill`). What is drawn is only ever
+// what was written out again here, so it is what was counted: no other spelling, encoding or nesting of it is ever drawn.
+
+import { clip, PIXELS_MOST } from "./bounds";
+import { cssInert, declares, Held, ownAddress, partNames } from "./inert";
+
+/** The window a page is laid out in: narrow enough that its words can be made out in a tile. */
+export const [SITE_W, SITE_H] = [760, 500];
+
+const NAME = /^[A-Za-z_][\w.-]*$/;
+/** A page of more elements than this is said in its words: laying it out for a tile would hold up the app. */
+const ELEMENTS_MOST = 6_000;
+/** The most elements a drawing comes to once each `use`, pattern and mask is drawn as often as it is asked for: a second or so, at the worst. */
+export const DRAWN_MOST = 20_000;
+/** An element counts once more for each so many characters it is written in: one long path is as much to draw as many short. */
+const LONG = 256;
+
+/** What runs, opens a page of its own, plays, sends or changes an address by itself. By name, in HTML and in SVG alike. */
+const GONE = "script,noscript,template,iframe,frame,frameset,object,embed,applet,param,portal,fencedframe,video,audio,source,track,bgsound,link,meta,base,animate,animateMotion,animateTransform,set,handler,listener";
+/** The addresses that may stay, where they are the page's own (`ownAddress`). */
+const DRAWS = /^(?:src|href|xlink:href|background)$/i;
+/** What else asks for a file, sends to one or says where the page is: never kept, whatever it says. */
+const ASKS = /^(?:on.*|srcset|imagesrcset|srcdoc|poster|data|action|formaction|ping|manifest|archive|codebase|classid|longdesc|cite|lowsrc|dynsrc|autofocus|xmlns)$/i;
+const LINKS = /^(?:a|area)$/;
+const XHTML = "http://www.w3.org/1999/xhtml";
+
+// ------------------------------------------------------------------------------------------------ what it comes to
+
+/** A part drawn for an element: `once`, for each of its `lines` (an arrowhead) or of their `points`, or for `each` thing painted under it (what it passes down). */
+interface Ask {
+  address: string;
+  how: "once" | "lines" | "points" | "each";
+}
+/** What declarations have drawn: parts of the page, and, as so many elements, what else they cost each time. */
+interface Asks {
+  parts: Ask[];
+  price: number;
+  /** What its filters cost, over the whole window. */
+  broad: number;
+  /** It is a filter's or a mask's. */
+  looks: boolean;
+  /** Made as one layer, and then laid down: little, unless there is more in the element than itself. */
+  group: number;
+  /** Painted in a gradient. */
+  graded: boolean;
+  /** The dashes in each unit of the lines under it. */
+  dash: number;
+  /** How large its shape is said to be, more than can be told of a share; its box, in the page; and how much larger what is in it is drawn. */
+  reach: number;
+  box: number;
+  scale: number;
+  /** Laid out by its parts (`flex`, `grid`); and they by it, so that each is laid out again for the other. */
+  boxes: boolean;
+  mutual: boolean;
+  /** Of its price, what its shadows and grounds are; and whether it takes those of what it stands in (`inherit`). */
+  lends: number;
+  takes: boolean;
+  /** Set in columns. */
+  columned: boolean;
+  /** Made of as many pieces as it is long (a dotted border's dots, tracks as many as there is room for); and how long it is said to be, where that is past a few windows. */
+  pieces: boolean;
+  tall: number;
+}
+/** What an element comes to, all that is drawn for it with it. */
+interface Cost {
+  /** In elements. */
+  drawn: number;
+  /** Of that, what its filters are. */
+  broad: number;
+  /** How far past the window it goes, in windows: a filter is made as large as what it is of, seen or not. */
+  far: number;
+  lines: number;
+  points: number;
+  length: number;
+  /** Its shapes painted in no gradient of their own. */
+  plain: number;
+  /** What its filters were let off, for being of small shapes. */
+  spared: number;
+}
+/** What a value comes to with its variables put in: how long it is, how many layers it lists, what the drawings in it cost. */
+interface Weight {
+  size: number;
+  layers: number;
+  drawn: number;
+  graded: boolean;
+  /** It names a line of dots or dashes, or may. */
+  dotted: boolean;
+  /** As a length, in points; and the largest whole number in it that is none (a line of a grid, how often one is repeated). */
+  long: number;
+  most: number;
+}
+const NO_WEIGHT: Weight = { size: 0, layers: 1, drawn: 0, graded: false, dotted: false, long: 0, most: 0 };
+
+const ONCE = /^(?:clip-path|(?:-webkit-)?mask(?:-image)?|(?:-webkit-)?filter|(?:-webkit-)?backdrop-filter)$/;
+const EACH = /^(?:fill|stroke)$/;
+const ENDS = /^marker-(?:start|end)$/;
+/** A gradient is colour: it draws nothing of its own. */
+const GRADIENT = /^(?:linear|radial)Gradient$/;
+/** What a line of a drawing is, and what else can be drawn round in one. */
+const LINE = /^(?:path|line|polyline|polygon)$/;
+const SHAPE = /^(?:rect|circle|ellipse)$/;
+/** An attribute that is a drawing's own and never CSS: a line's points, a shape's size, what it is called. */
+const OWN = /^(?:d|points|id|class|(?:xlink:)?href|x|y|[xy][12]|[rc][xy]?|width|height|viewBox|transform|pathLength)$/;
+
+/** The most rules times elements matched to place what a sheet asks for, and tried by a browser at all. */
+const [MATCHED_MOST, TRIED_MOST] = [3_000_000, 20_000_000];
+/** The longest selector, once each rule within a rule says those it is in: ten `&` a level grow tenfold a level. */
+const SELECTOR_MOST = 4_096;
+/** The longest value with its variables put in: one that asks for another twice doubles each time. */
+const SPELT_MOST = 65_536;
+/** The most rules in its sheets, and the most kinds of movement that cost something. */
+const [RULES_MOST, FRAMES_MOST] = [20_000, 500];
+/** The most layers in one background, mask or list of shadows: a page made with care has two or three, and six at the most. */
+const LAYERS_MOST = 6;
+/** The most points across that a filter weighs for each it makes, and the most noises laid over each other. */
+const [ORDER_MOST, OCTAVES_MOST] = [5, 4];
+/** The most columns set in columns: each is laid out again for the one it is in. */
+const COLUMNS_MOST = 4;
+/** The most a grid's lines are numbered to, and its tracks repeated. */
+const GRID_MOST = 500;
+/** The most rules times elements where a rule asks what an element has in it or after it (`:has`): each looks through them all. */
+const HAS_MOST = 40_000;
+/** Longer than this, a box is a few windows long; and so many points of dots or dashes take as long as an element. */
+const [TALL, PIECES] = [4 * SITE_W, SITE_W];
+
+// What is made of a whole layer rather than drawn, in elements that take as long (measured over the whole window, near
+// the slowest of three browsers): one that looks round each point (a blur), one that does not (a colour, a shift), a
+// mask, a picture, a layer blended with what is under it, a box's shadow, a gradient; each point a filter weighs, each
+// point of the window it spreads a shape by.
+const [ROUND, FLAT, MASK, PICTURE, BLEND, SHADOW, GRADED, WEIGHED, SPREAD] = [160, 30, 60, 10, 50, 30, 3, 40, 100];
+/** So many dashes take as long as an element; and a layer of one shape alone, that share of one of more. */
+const [DASHES, ALONE] = [3, 3];
+/** The least a filter costs, however small what it is of; and the most rules of size looked through to tell how small. */
+const [SMALL, SIZES_MOST] = [12, 200];
+const LAYER = /^(?:-webkit-)?(?:backdrop-)?filter$/;
+/** What makes a shape larger than its own attributes say, by its styles. */
+const RESIZED = /(?:^|[;{\s])(?:width|height|r|rx|ry|d)\s*:/i;
+const MASKS = /^(?:-webkit-)?mask(?:-image)?$/;
+const SHADOWS = /^(?:-webkit-)?box-shadow$|^text-shadow$/;
+const LISTS = /^background(?:-image)?$/;
+const UNSET = /^(?:none|normal|initial|unset)?$/;
+/** Taken from what it stands in: as dear here as it is there. */
+const TAKEN = /\binherit\b/;
+/** Words that are passed down to all there is in an element, and written out for each. */
+const WORDS = /^(?:quotes|list-style(?:-type)?|hyphenate-character)$/;
+const COLUMNS = /^(?:-(?:webkit|moz)-)?column(?:s|-count|-width)$/;
+const EDGES = /^(?:border|outline|(?:-(?:webkit|moz)-)?column-rule)(?:-(?:top|right|bottom|left|block|inline))?(?:-(?:start|end))?(?:-style)?$/;
+const SIZES = /^(?:(?:min-)?(?:width|height|inline-size|block-size)|flex-basis|padding(?:-.*)?)$/;
+const LOOKS_ROUND = /^fe(?:GaussianBlur|DropShadow|Morphology|DisplacementMap|DiffuseLighting|SpecularLighting|Turbulence|ConvolveMatrix)$/;
+/** A drawing painted behind many elements is made once and laid down: each time costs this share of it. */
+const LAID = 16;
+/** What has a price, or names what has: the rest of a page's styles are passed over. */
+const COSTS = /url|inherit|filter|mask|shadow|blend|(?:^|[\s;])opacity|isolation|background|dash|dotted|border|outline|column|quotes|list-style|hyphenate|padding|flex-basis|reflect|animation|display|content|grid|(?:inline|block)-size|height|transform|scale|zoom|--[\w-]*\(|attr\(|(?:^|[\s;])(?:d|width|height|r|rx|ry)\s*:/i;
+
+/** A selector that goes by where an element stands: one drawn again by a `use` stands alone, and what is made before or after one is no element. */
+const PLACED = /::|:(?:before|after|first|last|only|nth|empty|root|has|not)/i;
+/** What is made in an element and is none itself: told by the element. */
+const MADE_IN = /(^|[\s>+~,(])?(?:::[\w-]+(?:\([^)]*\))?|:(?:before|after|first-line|first-letter)\b)/gi;
+
+/** What can't be told how often it is drawn, is drawn within itself, or is nothing a page made with care has: taken as too much. */
+class Untold extends Error {}
+
+const NUMBER = /[-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?/gi;
+const numbers = (s: string | null): number[] => (s?.match(NUMBER) ?? []).map(Number);
+const largest = (n: readonly number[]): number => n.reduce((a, b) => Math.max(a, Math.abs(b)), 0);
+const total = (n: readonly number[]): number => n.reduce((a, b) => a + Math.abs(b), 0);
+/** Declarations as a browser writes them, one by one: a `;` in a string ends none. */
+const DECLARED = /(?:"(?:[^"\\]+|\\[^])*"|[^;"]+)+/g;
+/** An address as a browser, or `cssInert`, writes it, and what it says once its escapes are read. */
+const ADDRESS = /\burl\("((?:[^"\\]+|\\[^])*)"\)/g;
+const plainly = (said: string): string => said.replace(/\\([^])/g, "$1");
+
+/** A length in points, near enough to tell a large one: all the numbers in it, each by its unit. */
+const UNIT: Record<string, number> = { "%": 8, em: 16, rem: 16, ex: 8, ch: 8, vw: 8, vh: 5, vmin: 5, vmax: 8, in: 96, cm: 38, mm: 3.8, pt: 1.4, pc: 16 };
+const inPoints = (said: string): number => [...said.matchAll(/([-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)(%|[a-z]+)?/gi)].reduce((n, [, v, unit]) => n + Math.abs(Number(v)) * (UNIT[unit?.toLowerCase() ?? ""] ?? 1), 0);
+/** A length that may be worked out (`calc`): what is multiplied in it is, each part of a sum by itself. */
+const lengthOf = (said: string): number =>
+  /[*/]/.test(said)
+    ? said.split(/\s[-+]\s|,/).reduce((n, part) => n + [...part.matchAll(/(\/\s*)?((?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)(%|[a-z]+)?/gi)].reduce((m, [, by, v, unit]) => m * (by ? Math.max(1, 1 / Number(v)) : Number(v) * (UNIT[unit?.toLowerCase() ?? ""] ?? 1)), 1), 0)
+    : inPoints(said);
+/** The numbers in it that stand alone: no length, no part of a name. */
+const alone = (said: string): number[] => (said.match(/(?<![\w.#-])[-+]?\d+(?:\.\d+)?(?:e[-+]?\d+)?(?![\w.%-])/gi) ?? []).map(Number);
+/** The largest of them, or of what they come to where they are multiplied. */
+const counts = (said: string): number => largest([...alone(said), ...[...said.matchAll(/calc\(((?:[^()]|\([^()]*\))*)\)/gi)].map(([, of]) => alone(of!).reduce((n, v) => n * Math.max(1, Math.abs(v)), 1))]);
+/** A drawing's box as every browser reads one: four numbers, and nothing else. */
+const BOX = /^ ?(?:[-+]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[-+]?\d+)?(?: ?, ?(?!$)| (?!$)| ?$)){4}$/i;
+const isBox = (said: string): boolean => {
+  const plain = said.replace(/[ \t\r\n]+/g, " ");
+  const all = numbers(plain);
+  return BOX.test(plain) && all[2]! >= 0 && all[3]! >= 0 && largest(all) < 1e30;
+};
+/** How much larger (or smaller) a transform draws what it is of; one that only turns it or moves it is 1. */
+const scaleOf = (said: string): number => [...said.matchAll(/\b(scale\w*|matrix(?:3d)?)\(([^)]*)\)/gi)].reduce((n, [, fn, of]) => n * largest(/^scale/i.test(fn!) ? numbers(of!) : numbers(of!).slice(0, fn!.length > 6 ? 11 : 4)), 1);
+
+/** How many numbers each letter of a path takes. */
+const TAKES: Record<string, number> = { m: 2, l: 2, h: 1, v: 1, c: 6, s: 4, q: 4, t: 2, a: 7 };
+/** A line's points, no less than its length, how far from nought it goes, and the box it is in. A path that is damaged ends where it is. */
+export function walk(d: string): { points: number; length: number; far: number; w: number; h: number } {
+  const [GAP, ONE, FLAG] = [/[\s,]*/y, new RegExp(NUMBER.source, "iy"), /[01]/y];
+  let at = 0;
+  const next = (re: RegExp): string => {
+    re.lastIndex = at;
+    const got = re.exec(d)?.[0] ?? "";
+    at += got.length;
+    return got;
+  };
+  let [x, y, sx, sy, bx, by, points, length, far] = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+  let letter = "";
+  let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity];
+  const seen = (px: number, py: number, by = 0) => {
+    (x0 = Math.min(x0, px - by)), (y0 = Math.min(y0, py - by)), (x1 = Math.max(x1, px + by)), (y1 = Math.max(y1, py + by));
+    far = Math.max(far, Math.abs(px) + by, Math.abs(py) + by);
+  };
+  const to = (nx: number, ny: number, long: number) => {
+    (length += long), points++;
+    (x = nx), (y = ny);
+    seen(x, y);
+  };
+  for (;;) {
+    next(GAP);
+    if (at >= d.length) break;
+    if (/[a-z]/i.test(d[at]!)) {
+      letter = d[at++]!;
+      // Not one a line has: a browser draws it to here.
+      if (!/[mlhvcsqtaz]/i.test(letter)) break;
+      if (/z/i.test(letter)) to(sx, sy, Math.hypot(x - sx, y - sy));
+      continue;
+    }
+    const kind = letter.toLowerCase();
+    const n = TAKES[kind];
+    if (!n) break;
+    const v: number[] = [];
+    while (v.length < n) {
+      next(GAP);
+      const got = next(kind === "a" && (v.length === 3 || v.length === 4) ? FLAG : ONE);
+      if (!got) break;
+      v.push(Number(got));
+    }
+    if (v.length < n) break;
+    const [ox, oy] = letter === kind ? [x, y] : [0, 0];
+    if (kind === "h") to(ox + v[0]!, y, Math.abs(ox + v[0]! - x));
+    else if (kind === "v") to(x, oy + v[0]!, Math.abs(oy + v[0]! - y));
+    else if (kind === "a") {
+      const [ex, ey] = [ox + v[5]!, oy + v[6]!];
+      const straight = Math.hypot(ex - x, ey - y);
+      const [small, large] = [Math.min(Math.abs(v[0]!), Math.abs(v[1]!)), Math.max(Math.abs(v[0]!), Math.abs(v[1]!))];
+      // One too small to reach from end to end is drawn as much larger as it must be.
+      const round = small ? 2 * Math.PI * large * Math.max(1, straight / 2 / small) : straight;
+      seen(x, y, round / 3);
+      to(ex, ey, round);
+    } else {
+      // From corner to corner of what bends it: never shorter than the curve.
+      const corners: [number, number][] = kind === "s" || kind === "t" ? [[2 * x - bx, 2 * y - by]] : [];
+      for (let i = 0; i < n; i += 2) corners.push([ox + v[i]!, oy + v[i + 1]!]);
+      let [long, px, py] = [0, x, y];
+      for (const [qx, qy] of corners) (long += Math.hypot(qx - px, qy - py)), (px = qx), (py = qy), seen(qx, qy);
+      [bx, by] = corners.at(-2) ?? [px, py];
+      // A move draws nothing.
+      to(px, py, kind === "m" ? 0 : long);
+      if (kind === "m") (sx = x), (sy = y), (letter = letter === "m" ? "l" : "L");
+    }
+    if (!/[csqt]/.test(kind)) (bx = x), (by = y);
+  }
+  return { points, length, far, w: Math.max(0, x1 - x0), h: Math.max(0, y1 - y0) };
+}
+
+/** A shape of a drawing, by its own attributes: its points, no less than its length round, and how far it goes. */
+function shapeOf(el: Element): { points: number; length: number; far: number; w: number; h: number } {
+  const said = (k: string) => inPoints(el.getAttribute(k) ?? "");
+  if (el.localName === "path") return walk(el.getAttribute("d") ?? "");
+  if (el.localName === "polyline" || el.localName === "polygon") return walk(`M${numbers(el.getAttribute("points")).join(" ")}${el.localName === "polygon" ? "z" : ""}`);
+  if (el.localName === "line") return walk(`M${said("x1")} ${said("y1")}L${said("x2")} ${said("y2")}`);
+  const [w, h] = [said("width") + 2 * Math.max(said("r"), said("rx")), said("height") + 2 * Math.max(said("r"), said("ry"))];
+  return { points: 5, w, h, length: 4 * (w + h), far: Math.max(said("x") + said("cx") + w, said("y") + said("cy") + h) };
+}
+
+/**
+ * How many elements `root` comes to as it is drawn: one that uses another counts all of that one, each time, and a
+ * filter or a mask as many as take as long. A few lines that use each other ten at a time come to billions, and drawing
+ * them would stop the app. More than `most`: too many, or more than can be told: a part that is not there, one drawn
+ * within itself, one nested too deep to count; or what is only made to cost (`Untold`): that is refused, never priced.
+ * `inside`: what the drawing in a `data:` address comes to. `asIs`: only at the size it says it is, for drawn any larger
+ * what is small in it would be too much.
+ */
+function drawnCount(root: Element, inside: (address: string) => number = () => 0, most = DRAWN_MOST): { drawn: number; asIs: boolean } {
+  const doc = root.ownerDocument;
+  const all = [root, ...root.querySelectorAll("*")];
+  const known = new Map<Element, Cost>();
+  const open = new Set<Element>();
+  const styled = new Map<Element, Asks>();
+  /** The moving frames that cost something, by name: an element is left as its last frame has it. */
+  const moving = new Map<string, Asks>();
+  /** What each of its variables is given, wherever it is. */
+  const variables = new Map<string, string[]>();
+
+  /** The elements an address may name, but for gradients. */
+  const named = (address: string): Element[] => {
+    const found = partNames(address).flatMap((id) => doc.getElementById(id) ?? []);
+    if (!found.length) throw new Untold();
+    return found.filter((el) => !GRADIENT.test(el.localName));
+  };
+  /** Whether it, or its styles, say anything of `what`. */
+  const says = (what: RegExp): boolean => all.some((el) => (el.localName === "style" ? what.test(el.textContent ?? "") : [...el.attributes].some((a) => what.test(a.name) || (a.name === "style" && what.test(a.value)))));
+  const dashed = says(/dasharray/i);
+
+  const nothing = (): Asks => ({ parts: [], price: 0, broad: 0, looks: false, group: 0, graded: false, dash: 0, reach: 0, box: 0, scale: 1, boxes: false, mutual: false, lends: 0, takes: false, columned: false, pieces: false, tall: 0 });
+  const some = (a: Asks): boolean => a.parts.length > 0 || a.looks || a.graded || a.boxes || a.mutual || a.takes || a.columned || a.pieces || a.price + a.group + a.dash + a.reach + a.box + a.tall > 0 || a.scale > 1;
+  /** Two that both hold; `either`: one or the other does. */
+  const joined = (a: Asks, b: Asks, either = false): Asks => {
+    const both = either ? Math.max : (x: number, y: number) => x + y;
+    return {
+      parts: [...a.parts, ...b.parts],
+      price: both(a.price, b.price),
+      broad: both(a.broad, b.broad),
+      looks: a.looks || b.looks,
+      group: Math.max(a.group, b.group),
+      graded: a.graded || b.graded,
+      // One of them is the one that holds.
+      dash: Math.max(a.dash, b.dash),
+      reach: Math.max(a.reach, b.reach),
+      box: Math.max(a.box, b.box),
+      scale: either ? Math.max(a.scale, b.scale) : a.scale * b.scale,
+      boxes: a.boxes || b.boxes,
+      mutual: a.mutual || b.mutual,
+      lends: both(a.lends, b.lends),
+      takes: a.takes || b.takes,
+      columned: a.columned || b.columned,
+      pieces: a.pieces || b.pieces,
+      tall: Math.max(a.tall, b.tall),
+    };
+  };
+
+  const weights = new Map<string, Weight>();
+  /** What `value` comes to with its variables put in, each as the most it is ever given. */
+  const weigh = (value: string): Weight => {
+    // Neither what is in a string nor a variable's name is a number in it.
+    const bare = value.replace(/"(?:[^"\\]+|\\[^])*"|--[-\w]+/g, " ");
+    const got: Weight = { size: value.length > LONG ? value.replace(/data:[^"]*/gi, "").length : value.length, layers: 1, drawn: 0, graded: /gradient\(|url\(/i.test(value), dotted: /dotted|dashed|inherit/i.test(bare), long: lengthOf(bare), most: counts(bare) };
+    const times = bare.includes("*");
+    for (const [, u] of value.matchAll(ADDRESS)) if (/^data:/i.test(u!)) got.drawn += Math.ceil(inside(plainly(u!)) / LAID);
+    let deep = 0;
+    for (const [c, name] of value.matchAll(/"(?:[^"\\]+|\\[^])*"|\bvar\(\s*(--[^\s,)]*)|[(),]/gi)) {
+      if (c === ",") got.layers += deep ? 0 : 1;
+      else if (c === ")") deep--;
+      else if (c === "(") deep++;
+      if (!name) continue;
+      // Spelt another way, it may be, than where it is given: which one it is can't be told.
+      let its = name.includes("\\") ? { ...NO_WEIGHT, size: Infinity } : weights.get(name);
+      if (!its) {
+        // One that asks for itself stands for nothing.
+        its = NO_WEIGHT;
+        weights.set(name, its);
+        for (const v of variables.get(name) ?? []) {
+          const w = weigh(v);
+          its = { size: Math.max(its.size, w.size), layers: Math.max(its.layers, w.layers), drawn: Math.max(its.drawn, w.drawn), graded: its.graded || w.graded, dotted: its.dotted || w.dotted, long: Math.max(its.long, w.long), most: Math.max(its.most, w.most) };
+        }
+        weights.set(name, its);
+      }
+      (got.size += its.size), (got.drawn += its.drawn), (got.graded ||= its.graded), (got.dotted ||= its.dotted);
+      got.long = times ? got.long * Math.max(1, its.long) : got.long + its.long;
+      got.most = times ? Math.max(1, got.most) * Math.max(1, its.most) : Math.max(got.most, its.most);
+      if (!deep++) got.layers += its.layers - 1;
+    }
+    return got;
+  };
+
+  /** What `css` (declarations, as a browser writes them: a rule's, a `style`'s, or an attribute's as one) has drawn: too much, where that is refused. */
+  const asksOf = (css: string): Asks => {
+    try {
+      return read(css);
+    } catch (e) {
+      // Only where it is asked for: a rule for nothing in it draws nothing.
+      if (e instanceof Untold) return { ...nothing(), price: Infinity };
+      throw e;
+    }
+  };
+  const read = (css: string): Asks => {
+    let asks = nothing();
+    if (css.length <= LONG && !COSTS.test(css)) return asks;
+    for (const one of css.replaceAll("/**/", " ").match(DECLARED) ?? []) {
+      const colon = one.indexOf(":");
+      const name = one.slice(0, colon).trim().toLowerCase();
+      const value = one.slice(colon + 1).replace(/!\s*important\s*$/i, "").trim();
+      const words = value.replace(/"(?:[^"\\]+|\\[^])*"/g, '""').toLowerCase();
+      for (const [, said] of value.matchAll(ADDRESS)) {
+        const address = plainly(said!);
+        if (/^data:/i.test(address) || !address.includes("#")) continue;
+        const parts = named(address);
+        if (!parts.length) asks.graded = true;
+        // Kept in a variable, it is drawn wherever that is asked for: no one place.
+        else if (!/^-?[a-z][a-z-]*$/.test(name)) throw new Untold();
+        else asks.parts.push({ address, how: ONCE.test(name) ? "once" : EACH.test(name) ? "each" : ENDS.test(name) ? "lines" : "points" });
+      }
+      // What a variable is given costs where it is asked for.
+      if (name.startsWith("--")) continue;
+      if (/^(?:(?:min-|max-)?height|grid(?:-(?:template|auto).*)?)$/.test(name) && (name.startsWith("grid") ? /%|content|auto|var\(/ : /%|content|var\(/).test(words)) asks.mutual = true;
+      const { size, layers, drawn, graded, dotted, long, most } = weigh(value);
+      // Too long once put together, or put together from what is not read here: a function of the page's own, an attribute's words.
+      if (size > SPELT_MOST || (name !== "content" && /(?:^|[^\w-])(?:--[\w-]*|attr)\(/.test(words))) throw new Untold();
+      asks.price += Math.floor(size / LONG) + drawn;
+      const taken = TAKEN.test(words);
+      // A part, or all there is, taken from what it stands in: drawn again within itself, each time at one more remove.
+      if (taken && (name === "all" || ONCE.test(name))) throw new Untold();
+      if (WORDS.test(name) && size > LONG) throw new Untold();
+      if (COLUMNS.test(name)) asks.columned ||= !/^(?:auto|initial|unset|\s)*$/.test(words);
+      else if (EDGES.test(name)) asks.pieces ||= dotted;
+      else if (name.startsWith("grid")) {
+        if (most > GRID_MOST) throw new Untold();
+        // How many tracks it comes to: no more than are written, each time they are.
+        asks.price += Math.floor((most * size) / LONG);
+        asks.pieces ||= /auto-fi/.test(words);
+      } else if (SIZES.test(name) && long > TALL) asks.tall = Math.max(asks.tall, long);
+      if (LAYER.test(name)) {
+        for (const [, fn] of words.matchAll(/([\w-]+)\(/g)) {
+          // Kept in variables that ask for each other, one blur is a thousand.
+          if (fn === "var") throw new Untold();
+          asks.broad += /^(?:blur|drop-shadow)$/.test(fn!) ? ROUND : fn === "url" ? 0 : FLAT;
+          asks.looks = true;
+        }
+      } else if (LISTS.test(name) || MASKS.test(name) || SHADOWS.test(name)) {
+        if (layers > LAYERS_MOST) throw new Untold();
+        if (!MASKS.test(name)) {
+          // Free where it is only what it stands in has: a variable that falls back on that is what the variable holds.
+          const its = words === "inherit" || UNSET.test(words) ? 0 : SHADOWS.test(name) ? layers * SHADOW : graded ? layers * GRADED : 0;
+          (asks.price += its), (asks.lends += its + drawn), (asks.takes ||= taken);
+        } else if (words.includes("(")) (asks.price += layers * MASK), (asks.looks = true);
+      } else if (name === "mix-blend-mode" || name === "background-blend-mode") asks.price += UNSET.test(words.replace(/normal|[\s,]/g, "")) ? 0 : BLEND;
+      else if (name === "isolation") asks.group = words === "isolate" || taken ? BLEND : asks.group;
+      else if (name === "opacity") asks.group = /^(?:1|1\.0*|100%)$/.test(words) || UNSET.test(words) ? asks.group : BLEND;
+      // A line's shape said where its points are not counted, and what draws all it is of a second time.
+      else if (name === "d" || name === "-webkit-box-reflect") {
+        if (!UNSET.test(words)) throw new Untold();
+      } else if (name === "stroke-dasharray") asks.dash = Math.max(asks.dash, dashesOf(words));
+      else if (/^(?:width|height|r|rx|ry|min-width|min-height)$/.test(name)) {
+        // How large is asked only of what is vast, or where a line's length is.
+        const reach = inPoints(words);
+        if (dashed) asks.box = Math.max(asks.box, words.includes("(") ? Infinity : reach);
+        if (dashed || reach > 4 * SITE_W) asks.reach = Math.max(asks.reach, dashed && /[^-+\d.epx\s]/.test(words) && !/^auto$/.test(words) ? Infinity : reach);
+      } else if (name === "transform") asks.scale *= Math.max(1, scaleOf(words));
+      else if (name === "scale" || name === "zoom") asks.scale *= Math.max(1, largest(numbers(words)) / (words.includes("%") ? 100 : 1));
+      else if (name === "display") asks.boxes ||= /flex|grid|var\(/.test(words);
+      else if (/^(?:-webkit-)?animation(?:-name)?$/.test(name)) for (const [frames, its] of moving) if (value.includes(frames) || /var\(|\\/.test(value)) asks = joined(asks, its);
+    }
+    return asks;
+  };
+
+  /** How many dashes a line has for each unit of its length. */
+  const dashesOf = (value: string): number => {
+    // One that takes them from what it stands in is counted there, for all there is in it: where that is all it says, and
+    // never where it is what a variable falls back on, or the variable's name.
+    if (UNSET.test(value) || value === "inherit") return 0;
+    const own = numbers(value);
+    // In a share of the drawing, or worked out: how short can't be told.
+    if (!own.length || /[^\s,]/.test(value.replace(NUMBER, "").replaceAll("px", ""))) throw new Untold();
+    // Of no length at all, it is a whole line.
+    return total(own) ? own.length / total(own) : 0;
+  };
+  let stretched = 0;
+  /**
+   * How many times longer a line may be on the screen than it is written, where its dashes are the screen's own. A
+   * drawing is shown at its tile's size (`sizedTo`); one in a page at what its styles make of it, once all are placed.
+   */
+  const stretch = (): number => {
+    if (stretched) return stretched;
+    if (!says(/vector-effect/i)) return (stretched = 1);
+    // Made larger on the way, by a part of it or its styles: how much can't be told.
+    if (all.some((el) => /scale|matrix|zoom/i.test(`${el.getAttribute("transform") ?? ""}${el.getAttribute("style") ?? ""}${el.localName === "style" ? el.textContent : ""}`))) return (stretched = Infinity);
+    const page = root.firstElementChild?.localName === "foreignObject";
+    const times = all.map((el) => {
+      if (!el.hasAttribute("viewBox")) return 1;
+      const [, , w = 0, h = 0] = numbers(el.getAttribute("viewBox"));
+      const fitted = !/none|slice/i.test(el.getAttribute("preserveAspectRatio") ?? "");
+      if (el === root) return (2 * SITE_W) / (fitted ? Math.max(w, h) : Math.min(w, h));
+      // A drawing in a drawing in a drawing; or a symbol, drawn as large as each use of it says.
+      if (el.localName !== "svg" || !page || el.parentElement!.closest("svg") !== root) return Infinity;
+      return Math.max(4 * SITE_W, inPoints(el.getAttribute("width") ?? ""), inPoints(el.getAttribute("height") ?? ""), asksBy(el).box) / Math.min(w, h);
+    });
+    return (stretched = Math.max(1, largest(times)));
+  };
+  let lettered = 0;
+  /** The largest letters anywhere in it: what is written in dashes is as long as they are large. */
+  const letters = (): number =>
+    (lettered ||= Math.max(16, largest(all.flatMap((el) => [inPoints(el.getAttribute("font-size") ?? ""), ...[...`${el.getAttribute("style") ?? ""};${el.localName === "style" ? el.textContent : ""}`.matchAll(/font(?:-size)?\s*:([^;}]*)/gi)].map(([, v]) => inPoints(v!))]))));
+
+  /** The rules that say how large something is; none can be told where a moving frame does. */
+  const sizes: string[] = [];
+  let resized = false;
+  let matched = 0;
+  let tried = 0;
+  let had = 0;
+  const elements = doc.getElementsByTagName("*").length;
+  /** Gives each rule of the page's own sheets to the elements it is drawn for. `under`: the selector of the rule it is in. */
+  const place = (rules: CSSRuleList, under = ""): void => {
+    for (const r of rules) {
+      const kind = r.constructor.name;
+      const { cssRules, style, selectorText = "" } = r as CSSStyleRule;
+      // Told before it is put together: putting it together is what would stop the app.
+      if (under && selectorText.length + (selectorText.split("&").length - 1 || 1) * (under.length + 5) > SELECTOR_MOST) throw new Untold();
+      const own = !under || kind === "CSSNestedDeclarations" ? selectorText || under : selectorText.includes("&") ? selectorText.replaceAll("&", `:is(${under})`) : `:is(${under}) ${selectorText}`;
+      // Before any is looked for here, which would take as long.
+      const { start, end } = r as unknown as { start?: string | null; end?: string | null };
+      const looks = kind === "CSSStyleRule" ? own : `${start ?? ""}${end ?? ""}`;
+      if ((had += elements * (looks.split(":has(").length - 1)) > HAS_MOST) throw new Untold();
+      if (kind === "CSSStyleRule" || kind === "CSSNestedDeclarations") {
+        const share = elements * (1 + own.length / LONG);
+        if ((tried += share) > TRIED_MOST) throw new Untold();
+        if (sizes.length <= SIZES_MOST && RESIZED.test(style.cssText)) sizes.push(own);
+        const asks = asksOf(style.cssText);
+        if (some(asks)) {
+          // Only what is priced may be told by the element it is made in; a part, or an element drawn again, may not.
+          if (PLACED.test(own) && (asks.parts.length || (asks.looks && PLACED.test(own.replace(MADE_IN, "")) && doc.querySelector("use")))) throw new Untold();
+          if ((matched += share) > MATCHED_MOST) throw new Untold();
+          for (const el of doc.querySelectorAll(own.replace(MADE_IN, (_, before?: string) => (before === undefined ? "" : `${before}*`)))) styled.set(el, joined(styled.get(el) ?? nothing(), asks));
+        }
+      } else if (!/^CSS(?:Media|Supports|LayerBlock|Container|Scope|StartingStyle)Rule$/.test(kind)) {
+        // A font, a page's margins: who draws a part named there can't be told. Moving frames were read before.
+        if (kind === "CSSCounterStyleRule" && r.cssText.length > SELECTOR_MOST) throw new Untold();
+        if (!/^CSS(?:Keyframes|Property)Rule$/.test(kind) && /url\("#/i.test(cssInert(r.cssText, (u) => u))) throw new Untold();
+        continue;
+      }
+      // Whether it holds or not here: counted as if it did.
+      if (cssRules?.length) place(cssRules, kind === "CSSStyleRule" ? own : under);
+    }
+  };
+  /** Takes note of the variables that declarations give. */
+  const noted = (css: string): void => {
+    if (!css.includes("--")) return;
+    for (const one of css.replaceAll("/**/", " ").match(DECLARED) ?? []) {
+      const [, name, value] = /^\s*(--[^\s:]*)\s*:([^]*)$/.exec(one) ?? [];
+      if (!name) continue;
+      const given = variables.get(name);
+      given ? given.push(value!) : variables.set(name, [value!]);
+    }
+  };
+  let ruled = 0;
+  /** Each rule of a sheet, and each in one, before any is placed: one before them may name them. */
+  const every = (rules: CSSRuleList, on: (r: CSSRule) => void): void => {
+    if ((ruled += rules.length) > 2 * RULES_MOST) throw new Untold();
+    for (const r of rules) {
+      on(r);
+      const within = (r as CSSGroupingRule).cssRules;
+      if (within) every(within, on);
+    }
+  };
+  const frames = (r: CSSRule): void => {
+    if (r.constructor.name !== "CSSKeyframesRule") return;
+    for (const frame of (r as CSSKeyframesRule).cssRules) {
+      const { cssText } = (frame as CSSKeyframeRule).style;
+      resized ||= RESIZED.test(cssText);
+      const asks = asksOf(cssText);
+      if (asks.parts.length) throw new Untold();
+      const { name } = r as CSSKeyframesRule;
+      if (some(asks)) moving.set(name, joined(moving.get(name) ?? nothing(), asks, true));
+      // Each is looked for in each rule that moves something.
+      if (moving.size > FRAMES_MOST) throw new Untold();
+    }
+  };
+
+  const scratch = document.createElementNS("http://www.w3.org/2000/svg", "g");
+  /** Declarations as this browser reads them, and so as it draws them: no other spelling of one is left. */
+  const spelt = (css: string): string => {
+    scratch.style.cssText = css;
+    return scratch.style.cssText;
+  };
+  const asked = new Map<Element, Asks>();
+  /** All that is asked for an element: by its sheets, its `style`, and in SVG its attributes, which are CSS too. */
+  const asksBy = (el: Element): Asks => {
+    const was = asked.get(el);
+    if (was) return was;
+    let asks = styled.get(el) ?? nothing();
+    for (const a of el.attributes) {
+      const css = `${a.name}:${a.value}`;
+      if (a.name === "style") asks = joined(asks, asksOf(spelt(a.value)));
+      // One that is no CSS here is read as it stands.
+      else if (el.namespaceURI !== XHTML && !OWN.test(a.name) && COSTS.test(css)) asks = joined(asks, asksOf(spelt(css) || cssInert(css, (u) => u)));
+    }
+    asked.set(el, asks);
+    return asks;
+  };
+  const apart = new Map<Element, boolean>();
+  /**
+   * Whether an element takes nothing that is drawn from those it stands in. A marker or a pattern is painted as they say
+   * and drawn elsewhere, each time it is asked for, where what they pass down to it was never counted.
+   */
+  const standsApart = (el: Element): boolean => {
+    const up = el.parentElement;
+    if (!up) return true;
+    let is = apart.get(up);
+    if (is === undefined) {
+      const { parts, dash } = asksBy(up);
+      apart.set(up, (is = !dash && parts.every((p) => p.how === "once") && standsApart(up)));
+    }
+    return is;
+  };
+  const nested = new Map<Element, number>();
+  /** How many boxes it is in, one in the other, that are laid out by their parts and their parts by them. */
+  const nestedIn = (el: Element): number => {
+    const up = el.parentElement;
+    if (!up) return 0;
+    let n = nested.get(up);
+    if (n === undefined) nested.set(up, (n = nestedIn(up) + (asksBy(up).boxes && asksBy(up).mutual ? 1 : 0)));
+    return n;
+  };
+  /** What is told of an element by it and by each of those it stands in, `told` from the outermost in. */
+  const inward = (told: (its: Asks, up: number) => number) => {
+    const known = new Map<Element, number>();
+    const of = (el: Element | null): number => {
+      if (!el) return 0;
+      let n = known.get(el);
+      if (n === undefined) known.set(el, (n = told(asksBy(el), of(el.parentElement))));
+      return n;
+    };
+    return of;
+  };
+  /** How many columns it is in, one in the other; what it may take of shadows and grounds; how long it may be said to be. */
+  const columnsIn = inward((its, up) => up + (its.columned ? 1 : 0));
+  const lentTo = inward((its, up) => Math.max(up, its.lends));
+  const tallIn = inward((its, up) => Math.max(up, its.tall));
+  /** The window an element is drawn in, by its own drawing's box. */
+  const windowOf = (el: Element): number => {
+    const svg = el.localName === "svg" ? el : el.closest("svg");
+    const [, , w = 0, h = 0] = numbers(svg?.getAttribute("viewBox") ?? null);
+    return Math.max(w, h) || Math.max(inPoints(svg?.getAttribute("width") ?? ""), inPoints(svg?.getAttribute("height") ?? "")) || SITE_W;
+  };
+
+  /** What one of a filter's steps costs: more for each point it weighs, and past a few never made. */
+  const stepCost = (el: Element): number => {
+    const own = numbers(el.getAttribute(el.localName === "feConvolveMatrix" ? "order" : el.localName === "feTurbulence" ? "numOctaves" : "radius"));
+    if (el.localName === "feConvolveMatrix") {
+      const [x = 3, y = x] = own;
+      if (Math.max(...own, 0) > ORDER_MOST) throw new Untold();
+      return Math.max(ROUND, WEIGHED * x * y);
+    }
+    if (el.localName === "feTurbulence" && Math.max(...own, 0) > OCTAVES_MOST) throw new Untold();
+    if (el.localName === "feMorphology") return ROUND + SPREAD * SITE_W * (largest(own) / (el.parentElement?.getAttribute("primitiveUnits") === "objectBoundingBox" ? 1 : windowOf(el)));
+    return LOOKS_ROUND.test(el.localName) ? ROUND : FLAT;
+  };
+  /** What a pattern's one tile costs, or how far a filter goes: `width` by `height`, in windows. */
+  const spanOf = (el: Element): [w: number, h: number] => {
+    const own = el.getAttribute(el.localName === "pattern" ? "patternUnits" : "filterUnits") === "userSpaceOnUse";
+    const [w, h] = ["width", "height"].map((k) => {
+      const v = el.getAttribute(k) ?? "";
+      return largest(numbers(v)) / (v.includes("%") ? 100 : own ? windowOf(el) : 1);
+    });
+    return [w!, h!];
+  };
+
+  let larger: boolean | null = null;
+  /** Whether anything in it may be drawn larger than it is written: by a transform, by how it is fitted, by its styles. */
+  const enlarges = (): boolean =>
+    (larger ??=
+      resized ||
+      sizes.length > SIZES_MOST ||
+      /slice/i.test(root.getAttribute("preserveAspectRatio") ?? "") ||
+      all.some((el) => {
+        const [moved, own] = [el.getAttribute("transform") ?? "", el.localName === "style" ? el.textContent : el.getAttribute("style")];
+        return /skew/i.test(moved) || scaleOf(moved) > 1 || /scale|matrix|zoom|perspective|skew|translatez|3d\(/i.test(own ?? "");
+      }));
+  /**
+   * How much of the window a filter is made over: of a plain shape in a drawing, as much as the shape and the filter's
+   * margin are of the drawing. The whole of it for anything whose size is not all in what it is written as.
+   */
+  const shareOf = (el: Element, filter: Element): number => {
+    const [, , vw = 0, vh = 0] = numbers(root.getAttribute("viewBox"));
+    if (!(vw > 0 && vh > 0) || !(LINE.test(el.localName) || SHAPE.test(el.localName)) || el.parentElement?.closest("svg,symbol,marker,pattern,mask,clipPath") !== root) return 1;
+    if (filter.getAttribute("filterUnits") === "userSpaceOnUse" || [...filter.attributes].some((a) => /href$/i.test(a.name)) || enlarges()) return 1;
+    if (RESIZED.test(el.getAttribute("style") ?? "") || sizes.some((s) => el.matches(s))) return 1;
+    // In the drawing's own points alone: a share of something else is not told.
+    const own = ["x1", "x2", "y1", "y2", "width", "height", "r", "rx", "ry"].map((k) => el.getAttribute(k) ?? "0");
+    if (own.some((v) => !/^\s*[-+]?[\d.]+(?:px)?\s*$/.test(v))) return 1;
+    const [bx1, bx2, by1, by2, bw, bh, r, rx, ry] = own.map((v) => Math.abs(parseFloat(v))) as [number, number, number, number, number, number, number, number, number];
+    const line = LINE.test(el.localName) && el.localName !== "line" ? shapeOf(el) : { w: 0, h: 0 };
+    const [w, h] = [Math.max(line.w, bw, 2 * r, bw ? 0 : 2 * rx, bx1 + bx2), Math.max(line.h, bh, 2 * r, bh ? 0 : 2 * ry, by1 + by2)];
+    // Not told, it is a tenth more on each side.
+    const [mw, mh] = spanOf(filter).map((k) => Math.max(1, k || 1.2)) as [number, number];
+    return Math.min(1, (w * mw * h * mh) / (vw * vh));
+  };
+
+  const count = (el: Element): Cost => {
+    const was = known.get(el);
+    if (was) return was;
+    if (open.has(el)) throw new Untold();
+    open.add(el);
+    const cost: Cost = { drawn: 1, broad: 0, far: 1, lines: 0, points: 0, length: 0, plain: 0, spared: 0 };
+    const add = (c: Partial<Cost>, times = 1) => {
+      cost.drawn += (c.drawn ?? 0) * times;
+      cost.broad += (c.broad ?? 0) * times;
+      cost.far = Math.max(cost.far, c.far ?? 0);
+      cost.lines += (c.lines ?? 0) * times;
+      cost.points += (c.points ?? 0) * times;
+      cost.length += (c.length ?? 0) * times;
+      cost.plain += (c.plain ?? 0) * times;
+      cost.spared += (c.spared ?? 0) * times;
+      if (!(cost.drawn <= most)) throw new Untold();
+    };
+    const asks = asksBy(el);
+    add({ drawn: asks.price + asks.broad + (el.children.length ? asks.group : Math.ceil(asks.group / ALONE)), broad: asks.broad });
+    if ((asks.columned && columnsIn(el) > COLUMNS_MOST) || (asks.pieces && asks.tall)) throw new Untold();
+    add({ drawn: (asks.takes ? lentTo(el) : 0) + (asks.pieces ? Math.ceil(tallIn(el) / PIECES) : 0) });
+    // Each box in another is laid out twice for each time that one is: a browser that keeps no count of it stops at thirty.
+    if (asks.boxes && asks.mutual) add({ drawn: 2 ** nestedIn(el) / 4 });
+    if (LINE.test(el.localName) || SHAPE.test(el.localName)) {
+      const { points, length, far } = shapeOf(el);
+      // Said to be so long, it is dashed as if it were.
+      const said = largest(numbers(el.getAttribute("pathLength")));
+      add({ lines: 1, points: points + 1, plain: 1, length: Math.max(length, said) + 8 * asks.reach, far: far / windowOf(el) });
+    } else if (el.localName === "text" && dashed) add({ length: (el.textContent?.length ?? 0) * 10 * letters() });
+    if (Number.isFinite(asks.reach)) add({ far: asks.reach / windowOf(el) });
+    if (/^(?:image|img)$/.test(el.localName)) add({ drawn: PICTURE });
+    else if (el.parentElement?.localName === "filter") {
+      const step = stepCost(el);
+      add({ drawn: step, broad: step });
+      // Each of what is laid one over the other is a layer.
+    } else if (el.localName === "feMergeNode") add({ drawn: FLAT, broad: FLAT });
+    let long = 0;
+    for (const a of el.attributes) {
+      long += a.value.length > LONG ? a.value.replace(/data:[^"]*/gi, "").length : a.value.length;
+      if (!/^(?:xlink:)?href$/i.test(a.name)) continue;
+      if (/^data:/i.test(a.value)) add({ drawn: Math.ceil(inside(a.value) / LAID) });
+      else if (!LINKS.test(el.localName) && a.value.trim().startsWith("#"))
+        for (const other of named(a.value.trim())) {
+          // One used again is painted as where it is used says; a filter's picture or a pattern's pattern as where it stands does.
+          if (!/^(?:use|textPath|mpath)$/.test(el.localName) && !standsApart(other)) throw new Untold();
+          add(count(other));
+        }
+    }
+    if (el.localName !== "style") for (const c of el.childNodes) if (c.nodeType === 3 || c.nodeType === 4) long += c.nodeValue?.length ?? 0;
+    add({ drawn: Math.floor(long / LONG) });
+    // A filter costs what it does where it is asked for, and nothing where it only stands.
+    for (const c of el.children) add(c.localName === "filter" ? { drawn: 1 } : count(c));
+    if (el.localName === "filter") add({ far: Math.max(...spanOf(el)) });
+    // A tile is made whole, however little of it is seen.
+    if (el.localName === "pattern") {
+      const [w, h] = spanOf(el);
+      add({ drawn: Math.ceil(24 * w * h * Math.max(1, scaleOf(el.getAttribute("patternTransform") ?? "")) ** 2) });
+    }
+    if (asks.graded) (cost.drawn += GRADED * cost.plain), (cost.plain = 0);
+    // What it passes down is drawn for all there is under it, itself with them, and for the arrowheads on their lines.
+    const under = { ...cost };
+    if (asks.dash) add({ drawn: Math.ceil((under.length * asks.dash * stretch()) / DASHES) });
+    let heads = 0;
+    for (const how of ["once", "lines", "points", "each"] as const)
+      for (const a of asks.parts)
+        if (a.how === how)
+          for (const other of named(a.address)) {
+            if (!standsApart(other)) throw new Untold();
+            const whole = count(other);
+            const share = other.localName === "filter" && whole.broad ? Math.max(Math.min(1, SMALL / whole.broad), shareOf(el, other)) : 1;
+            const its = { ...whole, drawn: whole.drawn - whole.broad * (1 - share), broad: whole.broad * share, spared: whole.spared + whole.broad * (1 - share) };
+            const times = how === "once" ? 1 : how === "each" ? under.drawn + heads : under[how];
+            if (how === "lines" || how === "points") heads += its.drawn * times;
+            add({ drawn: its.drawn, broad: its.broad, far: its.far, spared: its.spared }, times);
+          }
+    cost.far *= asks.scale * scaleOf(el.getAttribute("transform") ?? "");
+    // A drawing in a drawing, or a part used again, is drawn as large as it is said to be there.
+    if (/^(?:svg|use)$/.test(el.localName) && el !== root) cost.far *= Math.max(1, Math.max(inPoints(el.getAttribute("width") ?? ""), inPoints(el.getAttribute("height") ?? "")) / windowOf(el.parentElement!));
+    open.delete(el);
+    known.set(el, cost);
+    return cost;
+  };
+
+  try {
+    // Read by a browser as none, a box says nothing of how large what is in it is drawn.
+    if (all.some((el) => el.namespaceURI !== XHTML && el.hasAttribute("viewBox") && !isBox(el.getAttribute("viewBox")!))) throw new Untold();
+    const sheets = all.flatMap((el) => {
+      if (el.localName !== "style" || !el.textContent?.trim()) return [];
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync(el.textContent);
+      return [sheet];
+    });
+    // All of them before any is placed: what one sheet's rule names may be in another.
+    for (const el of all) noted(el.getAttribute("style") ?? "");
+    for (const { cssRules } of sheets) every(cssRules, (r) => (r.constructor.name === "CSSPropertyRule" ? noted(`${(r as CSSPropertyRule).name}:${(r as CSSPropertyRule).initialValue}`) : noted((r as CSSStyleRule).style?.cssText ?? "")));
+    for (const { cssRules } of sheets) every(cssRules, frames);
+    for (const { cssRules } of sheets) place(cssRules);
+    const { drawn, broad, far, spared } = count(root);
+    // Past the window a filter costs as if it were seen, to four windows each way; a little over its edge is nothing.
+    const whole = Math.ceil(drawn + broad * (far > 1.5 ? Math.min(far, 4) ** 2 - 1 : 0));
+    return { drawn: Math.min(most + 1, whole), asIs: whole + spared > most || stretched > 1 };
+  } catch {
+    return { drawn: most + 1, asIs: true };
+  }
+}
+
+// ------------------------------------------------------------------------------------------------ made harmless
+
+const written = (el: Element): string => new XMLSerializer().serializeToString(el).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, "");
+
+/** Words of XML as a drawing, read with no page: null for what is none. */
+function drawingRoot(text: string): Element | null {
+  const root = new DOMParser().parseFromString(text, "image/svg+xml").documentElement;
+  return root.localName === "svg" && root.namespaceURI === "http://www.w3.org/2000/svg" && !root.getElementsByTagName("parsererror").length ? root : null;
+}
+
+/** A drawing made harmless, and what it comes to. `short`: a picture in it was left out. */
+export interface Drawing {
+  svg: string;
+  drawn: number;
+  points: number;
+  short: boolean;
+  /** Never to be drawn larger than whole in its tile (`drawnCount`). */
+  asIs: boolean;
+}
+
+/** A drawing's words written out again, harmless and counted. Null for what is no drawing, or too much of one. */
+export function drawingStill(text: string): Drawing | null {
+  // Each element opens with one `<` and most close with another: past this it is too many before it is read.
+  if (declares(text) || text.split("<", DRAWN_MOST * 3).length >= DRAWN_MOST * 3) return null;
+  const root = drawingRoot(text);
+  if (!root || root.getElementsByTagName("*").length >= DRAWN_MOST) return null;
+  const doc = root.ownerDocument;
+  // A drawing in a drawing is left out of it: one in another, each time at one more remove, has no end.
+  const held = new Held((id) => !!doc.getElementById(id));
+  makeInert(doc, held);
+  const { drawn, asIs } = drawnCount(root);
+  return drawn > DRAWN_MOST ? null : { svg: written(root), drawn, points: held.points, short: held.short, asIs };
+}
+
+/**
+ * A drawing that says it is `side` along its longer one, and draws what it did: its box is as it was, not what it is
+ * shown in. A browser may make a filter as large as the drawing says it is, however small it is drawn.
+ */
+export function sizedTo(svg: string, side: number): string {
+  const tag = /^<svg\b[^>]*>/.exec(svg)?.[0];
+  if (!tag) return svg;
+  const said = (k: string) => new RegExp(`\\s${k}="([^"]*)"`).exec(tag)?.[1] ?? "";
+  const [, , bw = 0, bh = 0] = numbers(said("viewBox"));
+  // A share of a page it is in none of says nothing.
+  const [sw, sh] = ["width", "height"].map((k) => (said(k).includes("%") ? 0 : inPoints(said(k))));
+  const [w, h] = sw && sh ? [sw, sh] : [bw, bh];
+  // With neither, a browser gives it a small window of its own.
+  if (!(w > 0 && h > 0)) return svg;
+  const k = side / Math.max(w, h);
+  const style = `${said("style").replace(/;?\s*$/, ";")}width:${w * k}px!important;height:${h * k}px!important`;
+  const own = tag.replace(/\s(?:width|height|style)="[^"]*"/g, "").replace(/\s*\/?>$/, "");
+  return `${own}${bw && bh ? "" : ` viewBox="0 0 ${w} ${h}"`} width="${w * k}" height="${h * k}" style="${style.replace(/^;/, "")}"${tag.endsWith("/>") ? "/" : ""}>${svg.slice(tag.length)}`;
+}
+
+/** The page's ground, which a browser paints to its window's edges from `html` or `body`. Read from styles made inert. */
+function groundOf(doc: Document): string {
+  let ground = "";
+  for (const st of doc.querySelectorAll("style")) {
+    try {
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync(st.textContent ?? "");
+      for (const r of sheet.cssRules)
+        if (r instanceof CSSStyleRule && /(^|,)\s*(html|body|:root)\s*(,|$)/i.test(r.selectorText)) {
+          const own = r.style.background || r.style.backgroundColor || r.style.backgroundImage;
+          if (own && own !== "none" && own !== "initial") ground = own;
+        }
+    } catch {
+      // A style this browser does not read says nothing of the ground.
+    }
+  }
+  return doc.body.style.background || doc.body.style.backgroundColor || ground;
+}
+
+/** Takes out of a parsed page (never one on screen) all that could run, ask or send, and what is past what `held` may take. */
+export function makeInert(doc: Document, held: Held): void {
+  const inCss = (u: string) => ownAddress(u, held, true);
+  for (const el of doc.querySelectorAll(GONE)) el.remove();
+  const walk = doc.createTreeWalker(doc.documentElement, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_COMMENT | NodeFilter.SHOW_PROCESSING_INSTRUCTION);
+  const drop: ChildNode[] = [];
+  for (let n: Node | null = walk.currentNode; n; n = walk.nextNode()) {
+    if (!(n instanceof Element)) {
+      drop.push(n as ChildNode);
+      continue;
+    }
+    const el = n;
+    const html = el.namespaceURI === XHTML;
+    for (const a of [...el.attributes]) {
+      const plain = NAME.test(a.name) || a.name === "xlink:href" || a.name === "xml:space";
+      if (!plain || ASKS.test(a.name)) el.removeAttributeNode(a);
+      else if (DRAWS.test(a.name)) {
+        const part = a.value.trim().startsWith("#");
+        // A link's place in the page draws nothing. A drawing uses parts of its own page alone; a picture may be written in its address.
+        const kept = LINKS.test(el.localName) ? (part ? a.value : null) : part || el.localName !== "use" ? ownAddress(a.value, held) : null;
+        if (kept === null) el.removeAttributeNode(a);
+        else a.value = kept;
+        // A `style`, and in SVG any attribute, is CSS: `fill="url(…)"`.
+      } else if (a.name === "style" || (!html && /[(\\]/.test(a.value))) a.value = cssInert(a.value, inCss);
+    }
+    if (el.localName === "style") el.textContent = cssInert(el.textContent ?? "", inCss);
+    if (el.localName === "img" && !el.getAttribute("src")) el.removeAttribute("alt");
+    // A name XML does not take (a framework's `x:slot`): its children stand in its place.
+    if (!NAME.test(el.localName)) drop.push(el);
+  }
+  for (const n of drop) n instanceof Element ? n.replaceWith(...n.childNodes) : n.remove();
+}
+
+/** A page as an SVG to be drawn as an image. Null for one with nothing in it until its script runs, or too much. */
+export function siteStill(html: string): { svg: string | null; title: string; blurb: string; drawn: number } {
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  const said = (sel: string, attr?: string) => clip(((attr ? doc.querySelector(sel)?.getAttribute(attr) : doc.querySelector(sel)?.textContent) ?? "").slice(0, 4_000).replace(/\s+/g, " ").trim(), 220);
+  const title = said("title") || said("h1");
+  const blurb = said('meta[name="description" i]', "content") || said("main p, body p");
+  if (doc.getElementsByTagName("*").length > ELEMENTS_MOST) return { svg: null, title, blurb, drawn: 0 };
+  const made = new Map<string, Drawing | null>();
+  /** What the drawings written in it come to, by the address each is given. */
+  const inside = new Map<string, number>();
+  let drawn = 0;
+  const held: Held = new Held(
+    (id) => !!doc.getElementById(id),
+    (text) => {
+      if (!made.has(text)) made.set(text, drawingStill(text));
+      const got = made.get(text);
+      if (!got || got.short || drawn + got.drawn > DRAWN_MOST || held.points + got.points > PIXELS_MOST) return null;
+      drawn += got.drawn;
+      held.points += got.points;
+      const address = `data:image/svg+xml,${encodeURIComponent(got.svg)}`;
+      inside.set(address, got.drawn);
+      return address;
+    },
+  );
+  makeInert(doc, held);
+  // A page of frames alone has no body once they are gone.
+  if (!doc.body) return { svg: null, title, blurb, drawn: 0 };
+  if ((doc.body.textContent ?? "").trim().length <= 12 && !doc.body.querySelector("svg,img[src]")) return { svg: null, title, blurb, drawn: 0 };
+  const still = doc.createElement("style");
+  // Seen as it comes to rest: an entrance at its end, never at its first, unseen frame.
+  still.textContent = "*,*::before,*::after{animation-delay:0s!important;animation-duration:0s!important;transition:none!important}html{overflow:hidden}";
+  (doc.head ?? doc.documentElement).append(still);
+  // Read back as a browser writes it, and made inert again: it leaves the page's own styles for one of this picture's.
+  const ground = cssInert(groundOf(doc), (u) => ownAddress(u, held, true));
+  const under = doc.createElement("div");
+  under.setAttribute("style", `min-height:100%;background:${ground || "transparent"}`);
+  under.append(doc.documentElement);
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${SITE_W}" height="${SITE_H}" viewBox="0 0 ${SITE_W} ${SITE_H}"><foreignObject width="${SITE_W}" height="${SITE_H}"><div xmlns="http://www.w3.org/1999/xhtml" style="width:${SITE_W}px;height:${SITE_H}px;overflow:hidden;color-scheme:light;background:#fff">${written(under)}</div></foreignObject></svg>`;
+  // Counted as it stands in the picture, where a page's selectors can reach what they did not in the page.
+  const root = drawingRoot(svg);
+  const all = root ? drawnCount(root, (u) => inside.get(u) ?? 0).drawn + drawn : Infinity;
+  return { svg: all <= DRAWN_MOST ? svg : null, title, blurb, drawn: all };
+}

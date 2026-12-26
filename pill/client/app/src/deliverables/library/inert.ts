@@ -1,0 +1,231 @@
+// A web page's styles with nothing left in them that could ask for anything. Read as a browser reads CSS (its strings,
+// comments and escapes, so `u\72l(` is `url(`), and written out again: an address is kept only when it is a part of the
+// page itself (`#id`) or a small picture or font written in it (`data:`). Everything else that names a file, in any of
+// the ways CSS has, names nothing. The page is then drawn as an image, where a browser fetches nothing anyway
+// (`still.ts`): this is the wall in front of that one. What is kept is counted for the page as a whole (`Held`). Pure.
+
+import { addressSize, dataHead, PIXELS_MOST } from "./bounds";
+
+/** How a font a browser opens begins: WOFF, WOFF 2, OpenType, a collection, TrueType in its two forms. */
+const FONT = /^(?:wOFF|wOF2|OTTO|ttcf|true|\0\x01\0\0)/;
+/** An address that is one, and nothing. */
+const NOTHING = 'url("data:,")';
+
+/** Whether `text` declares an entity: a few lines of them come to gigabytes as they are read, so none is ever parsed. */
+export const declares = (text: string): boolean => /<!ENTITY/i.test(text);
+
+/** The words of a drawing (an SVG) written in an address; null for one in another form than plain UTF-8. */
+export function drawingIn(address: string): string | null {
+  // A browser ends an address at its `#`.
+  const u = address.split("#", 1)[0]!;
+  for (const said of u.slice(5, u.indexOf(",")).split(";").slice(1)) {
+    const form = /^\s*charset\s*=\s*"?([^"]*?)"?\s*$/i.exec(said)?.[1];
+    if (form !== undefined && !/^utf-?8$/i.test(form)) return null;
+  }
+  const bytes = dataHead(u, u.length);
+  if (!bytes || bytes.includes(0) || (bytes[0]! >= 0xfe && bytes[1]! >= 0xfe)) return null;
+  const text = new TextDecoder().decode(bytes);
+  return declares(text) ? null : text;
+}
+
+/** What a page, or a drawing, holds so far of what it may. Every picture counts each time it is written: a browser decodes each. */
+export class Held {
+  /** The points of its pictures, all together (`PIXELS_MOST`). */
+  points = 0;
+  /** A picture was left out of it: of too many points with those before it, or of a size that can't be read. */
+  short = false;
+  constructor(
+    /** Whether it has a part of this name. */
+    readonly has: (id: string) => boolean = () => true,
+    /** The address of a drawing written in it, made as harmless as the page; null for one that may not be drawn. None may, unless it is said how. */
+    readonly redraw: (svg: string) => string | null = () => null,
+  ) {}
+}
+
+/** The names a `#` address may mean, as browsers differ: as it is written, and with its escapes read. */
+export function partNames(address: string): string[] {
+  const id = address.slice(address.indexOf("#") + 1);
+  try {
+    return [...new Set([id, decodeURIComponent(id)])];
+  } catch {
+    return [id];
+  }
+}
+
+/**
+ * An address in a page, as it is kept: a part of the page itself (`#id`), or a picture (or, `fonts`, a font) held in it
+ * whole. Null for any other, for a part the page has not, and for a picture past what `held` may still take.
+ */
+export function ownAddress(raw: string, held = new Held(), fonts = false): string | null {
+  // As a browser reads one: no line's end is in it, so none can shift what is measured here from what is drawn.
+  const u = raw.replace(/[\t\n\r]+/g, "").trim();
+  if (u.startsWith("#")) return partNames(u).some(held.has) ? u : null;
+  if (fonts && /^data:(?:font\/|application\/(?:x-)?font)/i.test(u)) {
+    // By what it is, never by what it is called: a browser draws a picture whatever its address says it holds.
+    const head = dataHead(u, 256);
+    return head && FONT.test(String.fromCharCode(...head.subarray(0, 4))) ? u : null;
+  }
+  if (!/^data:image\//i.test(u)) return null;
+  const kept = ownPicture(u, held);
+  if (kept === null) held.short = true;
+  return kept;
+}
+
+function ownPicture(u: string, held: Held): string | null {
+  if (/^data:image\/svg/i.test(u)) {
+    const text = drawingIn(u);
+    return text === null ? null : held.redraw(text);
+  }
+  const size = addressSize(u);
+  if (!size || held.points + size.w * size.h > PIXELS_MOST) return null;
+  held.points += size.w * size.h;
+  return u;
+}
+
+const HEX = /[0-9a-f]{1,6}/iy;
+const NAME_RUN = /[-\w\u0080-\uffff]+/y;
+const SPACE = /[ \t\n]+/y;
+/** A name that needs no escape to be written. */
+const PLAIN = /^(?:--|-?[a-z_])[\w-]*$/i;
+/** What asks for a file by a string, or by one a variable holds, or draws an element again: gone whole, whatever is in it. */
+const ASKS = /^(?:-[a-z]+-)?(?:image-set|image|src|element)$/;
+
+const at = (re: RegExp, s: string, i: number): string => {
+  re.lastIndex = i;
+  return re.exec(s)?.[0] ?? "";
+};
+
+/** The escape at `i` (its backslash): what it stands for, and where it ends. Null for a backslash that escapes nothing. */
+function escape(s: string, i: number): { c: string; end: number } | null {
+  if (i + 1 >= s.length || s[i + 1] === "\n") return null;
+  const hex = at(HEX, s, i + 1);
+  if (!hex) {
+    const c = String.fromCodePoint(s.codePointAt(i + 1)!);
+    return { c, end: i + 1 + c.length };
+  }
+  const code = parseInt(hex, 16);
+  const end = i + 1 + hex.length;
+  return { c: !code || code > 0x10ffff || (code >= 0xd800 && code < 0xe000) ? "\ufffd" : String.fromCodePoint(code), end: /[ \t\n]/.test(s[end] ?? "") ? end + 1 : end };
+}
+
+/** The name at `i`, its escapes read; "" where none starts. */
+function nameAt(s: string, i: number): { name: string; end: number } {
+  let name = "";
+  for (;;) {
+    const run = at(NAME_RUN, s, i);
+    if (run) (name += run), (i += run.length);
+    else if (s[i] === "\\") {
+      const e = escape(s, i);
+      if (!e) break;
+      (name += e.c), (i = e.end);
+    } else break;
+  }
+  return { name, end: i };
+}
+
+/** The string that opens at `i`: what it says, and where it ends (its line's end when it is never closed). */
+function stringAt(s: string, i: number): { said: string; end: number; whole: boolean } {
+  const q = s[i]!;
+  const run = q === '"' ? /[^"\\\n]+/y : /[^'\\\n]+/y;
+  let said = "";
+  for (i++; i < s.length; ) {
+    const plain = at(run, s, i);
+    if (plain) (said += plain), (i += plain.length);
+    else if (s[i] === q) return { said, end: i + 1, whole: true };
+    else if (s[i] === "\n") return { said, end: i, whole: false };
+    else {
+      const e = escape(s, i);
+      if (e) (said += e.c), (i = e.end);
+      // A line carried on by a backslash; one at the very end stands for nothing.
+      else i += s[i + 1] === "\n" ? 2 : 1;
+    }
+  }
+  return { said, end: i, whole: true };
+}
+
+const quoted = (s: string): string => `"${s.replace(/["\\]/g, "\\$&").replace(/\n/g, "\\a ")}"`;
+
+/** CSS (a sheet's, a `style`'s or one value's) that asks for nothing: each address in it is what `keep` makes of it, or nothing. */
+export function cssInert(css: string, keep: (address: string) => string | null = (u) => ownAddress(u, undefined, true)): string {
+  const s = css.replace(/\r\n?|\f/g, "\n").replace(/\0/g, "\ufffd");
+  let out = "";
+  /** How many brackets deep in something that is being left out. */
+  let mute = 0;
+  const say = (t: string) => {
+    if (!mute) out += t;
+  };
+  const sayAddress = (said: string) => {
+    if (mute) return;
+    const kept = keep(said.trim());
+    out += kept === null ? NOTHING : `url(${quoted(kept)})`;
+  };
+  for (let i = 0; i < s.length; ) {
+    const c = s[i]!;
+    if (c === "/" && s[i + 1] === "*") {
+      const end = s.indexOf("*/", i + 2);
+      // Kept as an empty one: what stood on its two sides is never read as one word.
+      say("/**/");
+      i = end < 0 ? s.length : end + 2;
+    } else if (c === '"' || c === "'") {
+      const got = stringAt(s, i);
+      say(got.whole ? quoted(got.said) : "\n");
+      i = got.end;
+    } else if (c === "@") {
+      const { name, end } = nameAt(s, i + 1);
+      // No browser knows the rule this becomes: it is passed over to its end, with all it says.
+      say(/^import$/i.test(name) ? "@x-import" : s.slice(i, end));
+      i = end;
+    } else if (/[-\w\\\u0080-\uffff]/.test(c)) {
+      const { name, end } = nameAt(s, i);
+      if (!name) {
+        say(c);
+        i++;
+        continue;
+      }
+      const low = name.toLowerCase();
+      // A name spelt in escapes is written plainly, so whoever reads this for what it draws reads what a browser does.
+      const plain = PLAIN.test(name) ? name : s.slice(i, end);
+      if (s[end] !== "(") {
+        say(plain);
+        i = end;
+      } else if (low === "url") {
+        i = end + 1;
+        i += at(SPACE, s, i).length;
+        let said = "";
+        if (s[i] === '"' || s[i] === "'") {
+          const got = stringAt(s, i);
+          said = got.whole ? got.said : "";
+          sayAddress(said);
+          i = got.end;
+          // To its own bracket: what else it says of the address goes with it.
+          mute++;
+        } else {
+          for (; i < s.length && s[i] !== ")"; ) {
+            const e = s[i] === "\\" ? escape(s, i) : null;
+            if (e) (said += e.c), (i = e.end);
+            else {
+              const run = /[^)\\]+/y;
+              const some = at(run, s, i) || s[i]!;
+              (said += some), (i += some.length);
+            }
+          }
+          i++;
+          sayAddress(said);
+        }
+      } else {
+        if (ASKS.test(low)) {
+          say(NOTHING);
+          mute++;
+        } else if (mute) mute++;
+        else say(`${plain}(`);
+        i = end + 1;
+      }
+    } else {
+      if (c === "(" && mute) mute++;
+      else if (c === ")" && mute) mute--;
+      else say(c);
+      i++;
+    }
+  }
+  return out;
+}

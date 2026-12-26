@@ -31,7 +31,7 @@ test("the ids are the hub's own, one for one and in its order", () => {
   assert.equal(F.FEATURE_PREFIX, /pub const FEATURE_PREFIX: &str = "([^"]+)";/.exec(FEATURES_RS)?.[1]);
 });
 
-test("Inbox History, Background auto-compact (on by default there, so its off switch must be), a View's Data sources, capsules, a project's folders by machine, a Mac's permissions, SMS from my number (a security fix's switch), sign-in with a pasted code, Telegram's sign-in in the app, media renders, folder access, the whole Deliverables list, secret leases, the pull request card, the composer's superpowers and the rebuilt setup guide are on every hub; an answer changed from its row in the Inbox, limits on cloud sandboxes, pill.link cards, the Views' switcher, data age, preview and shapes, password manager sync, the Vault password, agents' own credentials in Vault, the hosting CLIs' browser sign-in, outward drafts, a machine's disk cleanup, Settings' Advanced parts, a Settings search handed to an agent, a picture's Compare slider, the stepper through a thread's files, live subscriptions to integrations, Routines' new parts, what a dismissal's note carries, the update controls and the redesigned Roles are lived with on Redpill; every other part is unfinished", () => {
+test("Inbox History, Background auto-compact (on by default there, so its off switch must be), a View's Data sources, capsules, a project's folders by machine, a Mac's permissions, SMS from my number (a security fix's switch), sign-in with a pasted code, Telegram's sign-in in the app, media renders, folder access, the whole Deliverables list, secret leases, the pull request card, the composer's superpowers and the rebuilt setup guide are on every hub; an answer changed from its row in the Inbox, limits on cloud sandboxes, pill.link cards, the Views' switcher, data age, preview and shapes, password manager sync, the Vault password, agents' own credentials in Vault, the hosting CLIs' browser sign-in, outward drafts, a machine's disk cleanup, Settings' Advanced parts, a Settings search handed to an agent, a picture's Compare slider, the stepper through a thread's files, live subscriptions to integrations, Routines' new parts, what a dismissal's note carries, the update controls, the redesigned Roles and the Deliverables Library's grid are lived with on Redpill; every other part is unfinished", () => {
   const table = hubTable();
   assert.deepEqual(table.filter((f) => f.stage !== "Hidden"), [
     { id: "inbox_history", stage: "Stable" },
@@ -71,6 +71,7 @@ test("Inbox History, Background auto-compact (on by default there, so its off sw
     { id: "ask_dismiss_attachments", stage: "Redpill" },
     { id: "update_controls_v2", stage: "Redpill" },
     { id: "roles_ux_v2", stage: "Redpill" },
+    { id: "deliverables_library_v2", stage: "Redpill" },
   ]);
   // What a hub of each track says of cards, and how the app reads it.
   assert.equal(F.hasFeatureIn({ features: [...WIRE, ...saidAt("Stable", "Redpill")] }, "pill_link_cards"), true, "a Redpill hub");
@@ -259,6 +260,19 @@ test("sign-in with a pasted code waits for both the hub's words, and Settings as
   assert.match(kinds, /if \(!hubTakesSignInCodes\(\) \|\| !f\.check\(\)\) return;/, "and the sheet still sends nothing");
   assert.match(kinds, /const behind = \(\) => !working\(x\) && hubSaidFeatures\(\) && !hubTakesSignInCodes\(\);/);
   for (const [file, code] of [["api.ts", api], ["SetupKinds.tsx", kinds]]) assert.doesNotMatch(code, /["'`](?:integration_owner_step_input|feat:integration_code_sign_in)["'`]\)/, `${file} reads no word of the hub's itself`);
+});
+
+test("The Deliverables Library's grid, its toggle and all that opens a file for it wait for the hub's word", () => {
+  const page = source("deliverables/DeliverablesIndex.tsx").replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, "");
+  assert.equal((page.match(/hasFeature\("deliverables_library_v2"\)/g) ?? []).length, 1, "asked in one place");
+  assert.match(page, /const offered = createMemo\(\(\) => hasFeature\("deliverables_library_v2"\)\);\s*const grid = createMemo\(\(\) => offered\(\) && view\(\) === "grid"\);/);
+  assert.match(page, /<Show when=\{offered\(\)\}>\s*<SegmentedControl class="u-seg dlx-vw"/);
+  assert.equal((page.match(/<Tile /g) ?? []).length, 1);
+  assert.match(page, /<Show when=\{grid\(\)\} fallback=\{<Row [^\n]*>\s*<Tile /);
+  assert.equal((page.match(/view\(\) === "grid"/g) ?? []).length, 1, "what this device chose is never read without the hub's word");
+  // What opens files comes with the first tile, never with the page.
+  assert.doesNotMatch(page, /from "\.\/library\/(?:sittings|darkroom)"/);
+  assert.equal((page.match(/import\("\.\/library\/sittings"\)\.then/g) ?? []).length, 1);
 });
 
 test("A project's Folders section, where a folder is bound to a machine, waits for the hub's word", () => {

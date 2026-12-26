@@ -1,9 +1,10 @@
 // What the Deliverables screen lists (`DeliverablesIndex.tsx`), worked out of the hub's `deliverables.list`. Pure (no
 // page), so the unit tests read it as it is.
 
-import { pageKindOf } from "../asks/pageKind";
-import { isCadImage, kindFor } from "./adapters/routing";
-import { deliverableExt, officeKindOf } from "./office/officeFormats";
+import { pageKindOf, type NormalizedPageKind } from "../asks/pageKind";
+import { CAD_EXT, isCadImage, kindFor } from "./adapters/routing";
+import { familyIn, type Family } from "./library/specimen";
+import { deliverableExt, extensionOf, officeKindOf } from "./office/officeFormats";
 import type { ExtSubject } from "./office/officeFormats";
 import type { DeliverableRecord } from "./types";
 
@@ -13,6 +14,11 @@ export interface Delivered {
   id: string;
   name: string;
   kind: Kind;
+  /** What it is drawn as in the grid (`library/`), and the sprite's icon it leads with: its own kind of file's. */
+  family: Family;
+  glyph: string;
+  /** Its ending, for a tile that is still being read. */
+  ext: string;
   project: string | null;
   thread: string | null;
   /** How many versions it has had. */
@@ -89,6 +95,17 @@ export function previewable(name: string, type = "", source?: ExtSubject["source
   return officeKindOf(type, ext) !== null || kindFor(type, ext) !== null;
 }
 
+const FAMILY_GLYPH: Record<Family, string> = {
+  prose: "i-doc", ledger: "i-tbl", code: "i-code", diff: "i-diff", picture: "i-img", sound: "i-speak", film: "i-play", folio: "i-book",
+  deck: "i-rect", site: "i-globe", model: "i-mesh", pack: "i-box", release: "i-dl", plain: "i-box",
+};
+/** What a file is in the Library: what it is drawn as there, and that one's icon (a CAD model's too, though nothing draws it). */
+function shownAs(d: ExtSubject): Pick<Delivered, "family" | "glyph" | "ext"> {
+  const ext = deliverableExt(d) || extensionOf(d.name);
+  const family = familyIn(d);
+  return { family, glyph: family === "plain" && CAD_EXT.has(ext) ? "i-mesh" : FAMILY_GLYPH[family], ext };
+}
+
 const s = (v: unknown): string => (typeof v === "string" ? v : "");
 
 export const ofRecord = (d: DeliverableRecord): Delivered => ({
@@ -96,6 +113,7 @@ export const ofRecord = (d: DeliverableRecord): Delivered => ({
   id: d.id,
   name: d.name,
   kind: kindOf(d.name, d.media_type),
+  ...shownAs(d),
   project: d.project ?? null,
   thread: d.thread ?? (d.created_by.kind === "thread" ? s((d.created_by as { thread?: string }).thread) || null : null),
   revs: d.revision_count,
@@ -113,11 +131,18 @@ export interface DeliveredPage {
   updated_at: number;
 }
 
+/** What each kind of page is, as a file: it has no name's ending of its own. */
+const PAGE_AS: Record<NormalizedPageKind, Pick<Delivered, "kind" | "family" | "glyph" | "ext">> = {
+  html: { kind: "page", family: "site", glyph: "i-globe", ext: "html" },
+  markdown: { kind: "document", family: "prose", glyph: "i-doc", ext: "md" },
+  text: { kind: "document", family: "prose", glyph: "i-doc", ext: "txt" },
+};
+
 export const ofPage = (p: DeliveredPage): Delivered => ({
   key: `p:${p.id}`,
   id: p.id,
   name: p.title,
-  kind: pageKindOf(p.kind) === "html" ? "page" : "document",
+  ...PAGE_AS[pageKindOf(p.kind)],
   project: p.project ?? null,
   thread: p.thread ?? null,
   revs: p.version ?? 1,
@@ -189,11 +214,20 @@ export interface Span {
 
 const DAY = 86_400_000;
 
-/** Newest first, under Today, This week and Earlier (none drawn empty); `q` (each of its words, as the hub reads it) and `kind` narrow it. */
-export function spans(all: readonly Delivered[], now: number, q = "", kind: Kind | "all" = "all"): Span[] {
-  const want = q.toLowerCase().split(/\s+/).filter(Boolean);
-  const holds = (name: string) => want.every((w) => name.includes(w));
-  const shown = all.filter((d) => (kind === "all" || d.kind === kind) && (!want.length || holds(d.name.toLowerCase()))).sort(byNewest);
+/** Whether each of `words` (lower case, split at spaces: as the hub reads a search) is in `text`. */
+const holds = (text: string, words: readonly string[]): boolean => words.every((w) => text.includes(w));
+const wordsOf = (q: string): string[] => q.toLowerCase().split(/\s+/).filter(Boolean);
+/** Whether a search finds a file by its name alone, which is all a hub reads of it. */
+export const named = (d: Delivered, q: string): boolean => holds(d.name.toLowerCase(), wordsOf(q));
+
+/**
+ * Newest first, under Today, This week and Earlier (none drawn empty); `q` (each of its words, as the hub reads it) and
+ * `kind` narrow it. `from`: where a file came from in words (its thread's title), so a search finds a file by the work it
+ * came out of as well as by its name.
+ */
+export function spans(all: readonly Delivered[], now: number, q = "", kind: Kind | "all" = "all", from: (d: Delivered) => string = () => ""): Span[] {
+  const want = wordsOf(q);
+  const shown = all.filter((d) => (kind === "all" || d.kind === kind) && (!want.length || holds(`${d.name}\n${from(d)}`.toLowerCase(), want))).sort(byNewest);
   const start = new Date(now);
   start.setHours(0, 0, 0, 0);
   const today = start.getTime();
@@ -203,4 +237,40 @@ export function spans(all: readonly Delivered[], now: number, q = "", kind: Kind
     { key: "earlier", name: "Earlier", items: shown.filter((d) => d.at < today - 6 * DAY) },
   ];
   return out.filter((x) => x.items.length);
+}
+
+/** Where a file stands, once its own record is read. */
+export interface Standing {
+  /** The live revision's number: never a proposal's, which the list's own count includes. */
+  rev: number;
+  proposals: number;
+  notes: number;
+}
+
+/** A file's standing as tokens, the ones that say nothing left out: `Proposal`, `Rev 2`, `3 notes`. */
+export function standingTokens(st: Standing | null): { key: "proposal" | "rev" | "notes"; words: string }[] {
+  if (!st) return [];
+  const out: { key: "proposal" | "rev" | "notes"; words: string }[] = [];
+  if (st.proposals > 0) out.push({ key: "proposal", words: st.proposals === 1 ? "Proposal" : `${st.proposals} proposals` });
+  if (st.rev > 1) out.push({ key: "rev", words: `Rev ${st.rev}` });
+  if (st.notes > 0) out.push({ key: "notes", words: st.notes === 1 ? "1 note" : `${st.notes} notes` });
+  return out;
+}
+
+/** How the Library is laid out, this device's own choice: the grid until it picks the list. */
+export type LibraryView = "grid" | "list";
+const VIEW_KEY = "pill.deliverables.view";
+export function readLibraryView(): LibraryView {
+  try {
+    return globalThis.localStorage?.getItem(VIEW_KEY) === "list" ? "list" : "grid";
+  } catch {
+    return "grid";
+  }
+}
+export function keepLibraryView(v: LibraryView): void {
+  try {
+    globalThis.localStorage?.setItem(VIEW_KEY, v);
+  } catch {
+    // Not kept: the grid again next time.
+  }
 }

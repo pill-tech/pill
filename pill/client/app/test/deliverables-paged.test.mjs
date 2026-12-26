@@ -2,7 +2,9 @@
 // as every hub does unless told to leave it out): agents' pages beside deliverables, a search and a kind that reach past
 // what is loaded, Load more to the list's end, a look again that keeps the depth, and a page that opens as what it is.
 // Then what a cold load, a hub updated under the open screen and one told to leave it out make of it, and the filter
-// under a finger. The real app on a real hub, over more than one page of rows.
+// under a finger. The real app on a real hub, over more than one page of rows. A Redpill hub offers the Library's grid too
+// (`feat:deliverables_library_v2`), which a device sees until it picks the list: the list is picked here, and the last test
+// is the grid's, over the same pages.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -13,12 +15,14 @@ import { cmd, rows, seedDeliverables, seedTextDeliverable } from "./deliverables
 const J = JSON.stringify;
 const FILLER = 110;
 
-/** The app on a demo hub that offers what Redpill does, unless `env` says otherwise. */
-async function appOn(t, opts = {}, env = { PILL_HUB_REDPILL: "1" }) {
+/** The app on a demo hub that offers what Redpill does, unless `env` says otherwise; on a device that picked the list, unless `view` does. */
+async function appOn(t, opts = {}, env = { PILL_HUB_REDPILL: "1" }, view = "list") {
   const had = process.env.PILL_DEMO_HUB_ENV;
   process.env.PILL_DEMO_HUB_ENV = J(env);
   try {
-    return await openApp({ bare: true, width: 1440, height: 900, hover: true, ...opts, signal: t.signal });
+    const app = await openApp({ bare: true, width: 1440, height: 900, hover: true, ...opts, signal: t.signal });
+    if (view) await app.run(`(localStorage.setItem("pill.deliverables.view", ${J(view)}), true)`);
+    return app;
   } finally {
     if (had === undefined) delete process.env.PILL_DEMO_HUB_ENV;
     else process.env.PILL_DEMO_HUB_ENV = had;
@@ -299,6 +303,45 @@ test("the kinds offered for the first time as a second one is delivered: who rea
     await new Promise((r) => setTimeout(r, 700));
     const at = await app.run(`${scroller}.scrollTop`);
     assert.ok(at >= 1190 && at <= 1320, `where it was read, less the row come over it: ${at}`);
+  } finally {
+    await app.close();
+  }
+});
+
+test("the grid over a paged list: a page is drawn from its words, Load more goes on, and a search finds what came out of a thread", { timeout: 300_000 }, async (t) => {
+  const app = await appOn(t, {}, { PILL_HUB_REDPILL: "1" }, "");
+  try {
+    const [launch] = seeded(app);
+    cmd(app.hub, "thread.create", { project: launch, title: "Harbour survey", harness: "claude-code" });
+    const thread = rows(app.hub, "thread").find((t) => t.title === "Harbour survey").id;
+    for (let i = 0; i < FILLER; i++) page(app, launch, `Status note ${i}`);
+    page(app, launch, "Depths, by the hour", { thread, content: "# Depths\n\nLowest at six, and a metre over it by nine.\n" });
+    page(app, launch, "Launch board", { kind: "html", content: "<title>Board</title><style>h1{font-size:60px}</style><h1>42 checks green</h1><script>document.title='ran'</script><img src=https://leak.example/a.png>" });
+    seedTextDeliverable(app.hub, { name: "Tide table.md", mime: "text/markdown", text: "# Tides\n\nTwice a day.\n" });
+    const TOTAL = FILLER + 3;
+    await app.until(`__pill.the().status.caughtUp`, 30_000);
+    await app.run(`(() => { const c = __pill.the(), read = c.read.bind(c), get = c.page.bind(c); window.__got = []; window.__pages = []; c.read = (name, args) => (name === "deliverables.get" && window.__got.push(args.deliverable), read(name, args)); c.page = (id, version) => (window.__pages.push(id), get(id, version)); return true; })()`);
+    await app.run(`__pill.go({ project: ${J(launch)}, screen: { kind: "deliverables" } })`);
+    await app.until(`document.querySelectorAll('.dlx .dlx-c').length === 100 && !!${more}`, 25_000);
+    const tile = (name) => `[...document.querySelectorAll('.dlx .dlx-c')].find((e) => e.querySelector('.dlx-n').textContent === ${J(name)})`;
+    const drawn = (name) => app.until(`!!${tile(name)}?.querySelector('.dlx-show[data-drawn]')`, 20_000);
+    for (const name of ["Depths, by the hour", "Launch board", "Tide table.md"]) await drawn(name);
+    assert.deepEqual(await app.run(`[${tile("Depths, by the hour")}.querySelector('.sp-title').textContent, ${tile("Depths, by the hour")}.querySelector('.dlx-plate').textContent.trim()]`), ["Depths", "11 words"]);
+    // A web page is the picture of itself any file's is: nothing in it ran, and nothing it names was asked for.
+    assert.deepEqual(await app.run(`[${tile("Launch board")}.querySelector('.sp-address').textContent, ${tile("Launch board")}.querySelector('.sp-site > img').src.slice(0, 5), document.querySelectorAll('.dlx iframe').length]`), ["Board", "blob:", 0]);
+    assert.equal(await app.run(`performance.getEntriesByType("resource").filter((r) => r.name.includes("leak.example")).length`), 0);
+    assert.ok(await app.run(`window.__got.every((id) => id.startsWith("del_"))`), "a page is never asked for as a deliverable");
+    assert.ok((await app.run(`window.__pages.length`)) < 60, "only the pages near the screen are read");
+    // What it is searched by: names on the hub, and the threads of what is held.
+    const search = (q) => app.run(`(() => { const i = document.querySelector('.dlx .dlx-q input'); i.focus(); i.value = ${J(q)}; i.dispatchEvent(new InputEvent('input', { bubbles: true })); return true; })()`);
+    await search("harbour");
+    await app.until(`${J(J(["Depths, by the hour"]))} === JSON.stringify(${names})`, 10_000).catch(async () => assert.fail(J(await app.run(`${names}.slice(0, 5)`))));
+    await search("");
+    await app.until(`${names}.length === 100`, 10_000);
+    await app.run(`(${more}.click(), true)`);
+    await app.until(`document.querySelectorAll('.dlx .dlx-c').length === ${TOTAL} && !${more}`, 15_000);
+    await app.run(`(${tile("Depths, by the hour")}.querySelector('.dlx-cb').click(), true)`);
+    await app.until(`location.hash.includes("/page/") && document.body.textContent.includes('a metre over it by nine')`, 20_000);
   } finally {
     await app.close();
   }

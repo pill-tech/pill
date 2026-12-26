@@ -1,5 +1,5 @@
-/* The Deliverables screen (DeliverablesIndex.tsx): a flat list by day, its words on the page's own edge, a row's hover
-   ground hanging 8px past them. Tokens alone, so Dark and Light are the same rules. */
+/* The Deliverables screen (DeliverablesIndex.tsx): by day, a grid of the files or a flat list, its words on
+   the page's own edge, a row's hover ground hanging 8px past them. Tokens alone, so Dark and Light are the same rules. */
 .dlx .dlx-tools{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-bottom:8px}
 .dlx .dlx-q{flex:1 1 320px;min-width:200px;max-width:448px}
 .dlx .dlx-kw{display:flex;flex:0 1 auto;min-width:0;max-width:100%}
@@ -11,6 +11,13 @@
 .dlx .dlx-k[data-more-start]{--_fade-s:24px}
 .dlx .dlx-k[data-more-end]{--_fade-e:32px}
 .dlx .dlx-k:is([dir=rtl],[dir=rtl] *){-webkit-mask-image:linear-gradient(to left,transparent,#000 var(--_fade-s),#000 calc(100% - var(--_fade-e)),transparent);mask-image:linear-gradient(to left,transparent,#000 var(--_fade-s),#000 calc(100% - var(--_fade-e)),transparent)}
+/* Grid or List, at the row's end. */
+.dlx .dlx-vw{flex:none;margin-inline-start:auto}
+.dlx .dlx-vw>button{display:inline-grid;place-items:center;min-width:max(40px,calc(var(--u-tap) + 4px));padding-inline:0}
+.dlx .dlx-vw .ic{width:18px;height:18px}
+/* The choice made stands as far off its track as Settings' and Vault's do, in Dark and Light alike (settings-next.css):
+   the kit's own takes the ground's tone, which in Dark is the track's to the eye. */
+.dlx :is(.dlx-k,.dlx-vw)>button[aria-checked="true"]{background:color-mix(in srgb,var(--u-text) 26%,var(--u-step))}
 /* A short name (All) is a full pill too: never narrower than it is tall. */
 .dlx .dlx-k>button{min-width:56px}
 /* What the list says of itself: cut at the newest, or not refreshed. */
@@ -18,8 +25,10 @@
 .dlx .dlx-g{min-width:0;margin-top:20px}
 .dlx .dlx-g>h2{margin:0;padding:4px 0;color:var(--u-text-2);font:var(--u-t-head)}
 .dlx .dlx-l{display:grid;margin:0 -8px;padding:0;list-style:none}
-.dlx .dlx-r{display:grid;grid-template-columns:20px minmax(0,1fr) auto 44px;align-items:center;column-gap:12px;width:100%;min-height:var(--u-row-2);padding:4px 8px;border:0;border-radius:var(--u-r-panel);background:none;color:var(--u-text);font:var(--u-t-ui);text-align:start;cursor:pointer}
+.dlx .dlx-r{display:grid;grid-template-columns:20px minmax(0,1fr) auto 32px;align-items:center;column-gap:12px;width:100%;min-height:var(--u-row-2);padding:4px 8px;border:0;border-radius:var(--u-r-panel);background:none;color:var(--u-text);font:var(--u-t-ui);text-align:start;cursor:pointer}
 @media (hover:hover){.dlx .dlx-r:hover{background:var(--u-control-g)}}
+/* Where the keys are is a tint, a row's as a tile's: no control in the app has a ring (design/no-focus-outline.css). */
+.dlx .dlx-r:focus-visible{outline:0;background:color-mix(in srgb,var(--u-text) 10%,transparent)}
 .dlx .dlx-i{display:grid;place-items:center;color:var(--u-text-2)}
 .dlx .dlx-t{display:grid;min-width:0}
 .dlx .dlx-n{overflow:hidden;font:var(--u-t-name);text-overflow:ellipsis;white-space:nowrap}
@@ -28,12 +37,56 @@
 .dlx .dlx-p{display:inline-flex;flex:none;align-items:center;gap:6px}
 .dlx .dlx-p>.dlx-pi.dlx-pi{flex:none;width:16px;height:16px;border-radius:4px;font-size:10px;line-height:16px}
 .dlx .dlx-f{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.dlx :is(.dlx-v,.dlx-a){color:var(--u-text-2);font:var(--u-t-val);white-space:nowrap}
-.dlx .dlx-a{text-align:end}
+.dlx .dlx-a{color:var(--u-text-2);font:var(--u-t-val);white-space:nowrap;text-align:end}
+/* Where a file stands: its live revision, its notes, and, a step louder, a proposal that waits on a decision. */
+.dlx .dlx-toks{display:flex;flex-wrap:wrap;align-items:center;gap:4px;min-width:0}
+.dlx .dlx-tok{display:inline-flex;align-items:center;height:20px;padding:0 8px;border-radius:var(--u-r-pill);background:color-mix(in srgb,var(--u-text) 7%,transparent);color:var(--u-text-2);font:var(--u-t-small);white-space:nowrap}
+.dlx .dlx-tok[data-tok="proposal"]{background:var(--u-button);color:var(--u-on-button)}
+/* The grid: each file by what is in it (library/showcase.css), its name and where it came from under it. */
+.dlx .dlx-gl{display:grid;grid-template-columns:repeat(auto-fill,minmax(208px,1fr));gap:28px 20px;margin:8px 0 0;padding:0;list-style:none}
+.dlx .dlx-c{position:relative;display:grid;grid-template-rows:auto 1fr;gap:10px;min-width:0}
+.dlx .dlx-cb{display:grid;grid-template-columns:minmax(0,1fr) auto;align-content:start;column-gap:12px;min-width:0;padding:0 2px;border:0;background:none;color:var(--u-text);font:var(--u-t-ui);text-align:start;cursor:pointer}
+/* Where it came from, and where it stands at the line's end; under it where the two do not fit. */
+.dlx .dlx-m{display:flex;flex-wrap:wrap;grid-column:1/-1;align-items:center;gap:4px;min-width:0;min-height:24px}
+/* Its thread's name is said where there is room for enough of it to know it by, else not at all: it falls to a second line, cut. */
+.dlx .dlx-m>.dlx-s{flex:1 1 88px;flex-wrap:wrap;height:20px;overflow:hidden}
+.dlx .dlx-m .dlx-f{flex:1 1 76px}
+.dlx .dlx-m>.dlx-tok{flex:none}
+/* The whole tile is the press: its specimen included. */
+.dlx .dlx-cb::after{content:"";position:absolute;inset:-8px;border-radius:calc(var(--u-r-window) + 6px)}
+@media (hover:hover){.dlx .dlx-cb:hover::after{background:color-mix(in srgb,var(--u-text) 5%,transparent)}}
+.dlx .dlx-cb:focus-visible{outline:0}
+.dlx .dlx-cb:focus-visible::after{background:color-mix(in srgb,var(--u-text) 10%,transparent)}
 /* What could not be loaded is said under the button, which stays where it was pressed. */
 .dlx .dlx-more{display:grid;justify-items:center;gap:4px;padding-block:16px 24px}
 html[data-u-at="phone"] .dlx .dlx-more>.u-btn{min-height:44px}
-html[data-u-at="phone"] .dlx .dlx-r{grid-template-columns:20px minmax(0,1fr) auto}
-html[data-u-at="phone"] .dlx .dlx-q{flex:1 1 100%;max-width:none}
+html[data-u-at="phone"] .dlx .dlx-r{grid-template-columns:20px minmax(0,1fr) auto auto}
+html[data-u-at="phone"] .dlx .dlx-tools:not([data-views])>.dlx-q{flex:1 1 100%;max-width:none}
+/* Under a finger a choice is a whole --u-tap in a track 4px over it: the search beside it is as tall. */
+html[data-u-at="phone"] .dlx .dlx-q{height:calc(var(--u-tap) + 4px)}
+@media (pointer:coarse){.dlx .dlx-q{height:calc(var(--u-tap) + 4px)}}
+/* No room for all three on one line (a phone, a tablet upright): search and the layout on one, the kinds under them. */
+@media (max-width:1100px){
+  .dlx .dlx-tools[data-views]>.dlx-q{flex:1 1 0;min-width:0;max-width:none}
+  .dlx .dlx-tools[data-views]>.dlx-kw{order:1;flex:1 1 100%}
+}
+/* Two across, a line holds a thread's name or its tokens, never both: the tokens take one of their own. */
+html[data-u-at="phone"] .dlx .dlx-m{min-height:0}
+html[data-u-at="phone"] .dlx .dlx-m>.dlx-s{flex-basis:100%}
+html[data-u-at="phone"] .dlx .dlx-gl{grid-template-columns:repeat(2,minmax(0,1fr));gap:22px 14px}
+/* Each tile's press ends where the next one's begins. */
+html[data-u-at="phone"] .dlx .dlx-cb::after{inset-inline:-7px}
 /* The kit shares a phone's track out evenly, which cut Documents short of its own words: each kind its own width. */
 html[data-u-at="phone"] .dlx .dlx-k>button{flex:1 0 auto}
+/* High Contrast paints no tint: a tile and a token have an edge there, the tile the keys are on a heavy one round all of
+   it, and the row they are on is the system's selection. */
+@media (forced-colors:active){
+  .dlx .dlx-show{border:1px solid CanvasText}
+  .dlx .dlx-tok{border:1px solid currentColor}
+  .dlx .dlx-tok[data-tok="proposal"]{forced-color-adjust:none;border-color:Highlight;background:Highlight;color:HighlightText}
+  /* The app's ring (design/no-focus-outline.css) would go round the words alone, and across this edge's corners. */
+  .dlx .dlx-cb:focus-visible{outline:none !important}
+  .dlx .dlx-cb:focus-visible::after{border:3px solid Highlight}
+  .dlx .dlx-r:focus-visible{--u-text:HighlightText;--u-text-2:HighlightText;forced-color-adjust:none;background:Highlight}
+  .dlx .dlx-r:focus-visible .dlx-tok{border-color:HighlightText}
+}

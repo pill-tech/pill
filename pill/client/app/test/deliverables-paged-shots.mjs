@@ -95,7 +95,7 @@ for (const [device, width, height, finger] of DEVICES.filter(([name]) => !only |
     for (let i = 0; i < 90 && !/realistic: settled/.test(app.demoLog()); i++) await sleep(1000);
     const { project, thread } = deliver(app.hub);
     for (const mode of ["dark", "light"]) {
-      await app.run(`(localStorage.setItem("pill.theme", ${J(mode)}), location.reload(), true)`).catch(() => {});
+      await app.run(`(localStorage.setItem("pill.theme", ${J(mode)}), localStorage.setItem("pill.deliverables.view", "list"), location.reload(), true)`).catch(() => {});
       await sleep(1500);
       await app.until(`window.__pill?.the?.().status.caughtUp`, 60_000);
       const shot = async (what) => {

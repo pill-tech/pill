@@ -47,6 +47,8 @@ export const FIXED = [
   ["search/search.css", /\.pic\.ltr\.pi$/],
   ["shell/dock.css", /\.u-more-pic$|^\.u-dock-n$/],
   // A drawing: a chart's words are laid out with its marks, a glyph is an icon, a numbered pin a mark.
+  // A file in the Library is one, drawn as wide as its tile: its words are as large as the tile has room for.
+  ["deliverables/library/showcase.css", /^\.sp-/],
   ["design/canvas.css", /^\.viz text|^\.rvn$|^\.rvln$/],
   ["design/files-native.css", /-drag-handle$/],
   ["wiki/wiki.css", /\.wk-swa$/],

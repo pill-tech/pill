@@ -270,6 +270,9 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // this is said.
     redpill("update_controls_v2", "Update notifications (in-app and push), scheduled auto-updates, and updates downloaded in the background"),
     redpill("roles_ux_v2", "A project's Roles redesigned: a tighter list, and a page for each role with what it is doing now"),
+    // The hub answers everything it reads whatever is said here: unsaid, the
+    // app keeps to the list, and opens no file to draw it.
+    redpill("deliverables_library_v2", "The Deliverables Library as a grid, each file shown by what is in it, and the choice of grid or list"),
 ];
 
 /// The features a hub says, and what it was told that names none.
@@ -589,6 +592,18 @@ mod tests {
         for public in ["0.1.1", "1.0.0", "0.1.0-0123456789ab"] {
             assert!(!offers(public, None) && offers(public, Some(id)) && offers(public, Some("redpill")), "{public}");
         }
+    }
+
+    /// Being lived with: a Redpill hub says it, a Stable one only when told.
+    #[test]
+    fn the_library_grid_is_said_on_redpill_alone() {
+        let token = format!("{FEATURE_PREFIX}deliverables_library_v2");
+        let says = |version: &str, redpill: bool, told: Option<&str>| resolve_features(ReleaseChannel::for_hub(version, redpill), told).tokens.contains(&token);
+        assert!(says("1.0.1-redpill.1", false, None));
+        assert!(says("1.0.0", true, None));
+        assert!(!says("1.0.0", false, None));
+        assert!(says("1.0.0", false, Some("deliverables_library_v2")));
+        assert!(!says("1.0.1-redpill.1", false, Some("-deliverables_library_v2")));
     }
 
     #[test]

@@ -103,3 +103,66 @@ test("newest first, under Today, This week and Earlier, none drawn empty; search
   assert.deepEqual(said(L.spans(all, NOW, "", "data")), [["Today", ["morning.csv"]]]);
   assert.deepEqual(L.spans([], NOW), []);
 });
+
+test("a search finds a file by the thread it came out of, as well as by its name", () => {
+  const all = [rec({ id: "a", name: "deck.pptx", thread: "thr_1" }), rec({ id: "b", name: "launch.md", thread: "thr_2" })].map(L.ofRecord);
+  const from = (d) => (d.thread === "thr_1" ? "Launch art direction" : "Notes");
+  assert.deepEqual(L.spans(all, NOW, "launch", "all", from)[0].items.map((d) => d.id).sort(), ["a", "b"]);
+  assert.deepEqual(L.spans(all, NOW, "launch")[0].items.map((d) => d.id), ["b"], "names alone where no thread is known");
+  assert.deepEqual(L.spans(all, NOW, "deck launch", "all", from)[0].items.map((d) => d.id), ["a"], "a word of its name and one of its thread's");
+  assert.deepEqual(all.map((d) => [L.named(d, "LAUNCH "), L.named(d, "")]), [[false, true], [true, true]], "what a hub finds, by name");
+});
+
+test("a file leads with its own kind's icon: a sound is no picture, a deck no page of words", () => {
+  const of = Object.fromEntries(["a.mp3", "a.mp4", "a.png", "a.pptx", "a.docx", "a.glb", "a.step", "a.zip"].map((n) => [n, L.glyphFor(n)]));
+  assert.equal(new Set([of["a.mp3"], of["a.mp4"], of["a.png"], of["a.pptx"], of["a.docx"], of["a.glb"], of["a.zip"]]).size, 7);
+  assert.equal(of["a.step"], of["a.glb"], "a CAD model is a model, though nothing here draws it");
+});
+
+test("where a file stands: its live revision, never a waiting proposal's number, and nothing said of nothing", () => {
+  const said = (st) => L.standingTokens(st).map((t) => t.words);
+  assert.deepEqual(said({ rev: 2, proposals: 1, notes: 3 }), ["Proposal", "Rev 2", "3 notes"]);
+  assert.deepEqual(said({ rev: 1, proposals: 0, notes: 1 }), ["1 note"]);
+  assert.deepEqual(said({ rev: 1, proposals: 0, notes: 0 }), []);
+  assert.deepEqual(said(null), []);
+});
+
+test("the grid is what a device sees until it picks the list, and what it picks is kept", () => {
+  const had = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const kept = new Map();
+  const give = (value) => Object.defineProperty(globalThis, "localStorage", { configurable: true, value });
+  try {
+    give({ getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => void kept.set(k, v) });
+    assert.equal(L.readLibraryView(), "grid");
+    assert.equal(kept.size, 0, "reading it chooses nothing");
+    L.keepLibraryView("list");
+    assert.equal(L.readLibraryView(), "list");
+    L.keepLibraryView("grid");
+    assert.equal(L.readLibraryView(), "grid");
+    kept.set("pill.deliverables.view", "mosaic");
+    assert.equal(L.readLibraryView(), "grid", "a word it does not know is no choice");
+    // A browser that keeps nothing (a private window): the grid, and no error.
+    give({ getItem: () => { throw new Error("denied"); }, setItem: () => { throw new Error("denied"); } });
+    assert.equal(L.readLibraryView(), "grid");
+    L.keepLibraryView("list");
+  } finally {
+    had ? Object.defineProperty(globalThis, "localStorage", had) : delete globalThis.localStorage;
+  }
+});
+
+test("a file titled in words is what its type or its path says it is, before it is read", () => {
+  const as = (over) => (({ family, glyph, ext }) => [family, glyph, ext])(L.ofRecord(rec(over)));
+  assert.deepEqual(as({ name: "Launch brief", media_type: "application/pdf" }), ["folio", "i-book", "pdf"]);
+  assert.deepEqual(as({ name: "Drive gear", media_type: "application/octet-stream", source: { kind: "node", node: "nod_1", path: "/w/gear.stl" } }), ["model", "i-mesh", "stl"]);
+  assert.deepEqual([as({ name: "Bracket.step", media_type: "application/octet-stream" })[1], as({ name: "carrier.log", media_type: "text/plain" })], ["i-mesh", ["code", "i-code", "log"]]);
+});
+
+test("a page an agent wrote is drawn as what it is written in, though its title has no ending", () => {
+  const as = (kind) => (({ family, glyph, ext }) => [family, glyph, ext])(L.ofPage({ id: "pag_1", title: "Rollout plan v1.2", kind, updated_at: 1 }));
+  assert.deepEqual([as("html"), as("markdown"), as("text")], [["site", "i-globe", "html"], ["prose", "i-doc", "md"], ["prose", "i-doc", "txt"]]);
+});
+
+test("what something here draws is told by its name and type alone", () => {
+  for (const [name, type] of [["plan.md"], ["Q4.xlsx"], ["deck.pptx"], ["film.mp4"], ["part.glb"], ["shot", "image/png"]]) assert.equal(L.previewable(name, type), true, name);
+  for (const [name, type] of [["Bracket.step"], ["kit.zip", "application/zip"], ["build.pillpack"]]) assert.equal(L.previewable(name, type), false, name);
+});
