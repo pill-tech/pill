@@ -155,6 +155,16 @@ struct Fence {
     /// ([`settle_gone_note`]). Gone with the node, whose hub sends the
     /// take-back again.
     not_put_back: BTreeSet<String>,
+    /// The harnesses whose note of what was taken back held none and was put
+    /// aside ([`repair_corrupt_taken_back`]), whoever did that: a credential
+    /// only it said was taken back can no longer be told. No turn is held
+    /// back for that alone, but no sandbox sleeps till it is settled
+    /// ([`mark_told`]).
+    begun_again: BTreeSet<String>,
+    /// Those of them over whose sign-in a sandbox could not sleep, as it may
+    /// be the hub's ([`mark_untold`]); of [`Fence::not_put_back`] too.
+    /// Nothing says it was put back, whatever their grant's note does.
+    untold: BTreeSet<String>,
     /// What a take-back left to do, by its harness (the note's name), where
     /// its note could not be written to say so ([`left_of`]).
     unnoted: BTreeMap<String, Unnoted>,
@@ -212,6 +222,37 @@ fn mark_not_put_back(paths: &Paths, harness: &str, left: bool) {
     fenced(paths, |fence| if left { fence.not_put_back.insert(harness.to_owned()) } else { fence.not_put_back.remove(harness) });
 }
 
+/// Notes that whether `harness`'s sign-in is the hub's can no longer be told
+/// ([`Fence::untold`]): held for the hub's till it is gone, cannot be
+/// ([`may_be_hubs`]), or a grant is written. Under [`WRITING`].
+fn mark_untold(paths: &Paths, harness: &str) {
+    fenced(paths, |fence| {
+        fence.not_put_back.insert(harness.to_owned());
+        fence.untold.insert(harness.to_owned());
+    });
+}
+
+/// Settles both ([`Fence::begun_again`], [`Fence::untold`]): `harness`'s own
+/// sign-in is put back, a grant is written, or its sign-in is gone or cannot
+/// be the hub's ([`none_of_the_hubs_left`]). Under [`WRITING`].
+fn mark_told(paths: &Paths, harness: &str) {
+    fenced(paths, |fence| {
+        fence.begun_again.remove(harness);
+        fence.untold.remove(harness);
+    });
+}
+
+/// Whether what was taken back from `harness` was begun again
+/// ([`Fence::begun_again`]), and nothing settled it since.
+fn is_begun_again(paths: &Paths, harness: &str) -> bool {
+    fenced(paths, |fence| fence.begun_again.contains(harness))
+}
+
+/// Whether [`mark_untold`] noted `harness`, and nothing settled it since.
+fn is_untold(paths: &Paths, harness: &str) -> bool {
+    fenced(paths, |fence| fence.untold.contains(harness))
+}
+
 /// Whether a take-back of `harness`'s left a file the grant's, as this node
 /// knows it ([`Fence::not_put_back`]).
 fn is_marked_not_put_back(paths: &Paths, harness: &str) -> bool {
@@ -224,9 +265,11 @@ fn is_marked_not_put_back(paths: &Paths, harness: &str) -> bool {
 /// note could not be written ([`Fence::not_put_back`]). So too where every
 /// file is put back but the note still says otherwise ([`Fence::unnoted`]):
 /// what was granted may not be noted as taken back either, so one its harness
-/// writes again would not be known for the hub's.
+/// writes again would not be known for the hub's. And so too, whatever the
+/// note says, where whose sign-in is there can no longer be told
+/// ([`Fence::untold`]).
 fn is_put_back_pending(paths: &Paths, harness: &str, held: &Held) -> bool {
-    !held.is_left_over() && (held.taken_back || is_marked_not_put_back(paths, harness) || unnoted_of(paths, harness, held).is_some())
+    is_untold(paths, harness) || (!held.is_left_over() && (held.taken_back || is_marked_not_put_back(paths, harness) || unnoted_of(paths, harness, held).is_some()))
 }
 
 /// What is known here of `held`, `harness`'s note, that it does not say
@@ -289,8 +332,11 @@ pub fn begin_session(paths: &Paths) {
 /// (whatever wrote it since the hub's take-backs: a turn's start already on
 /// its line, a renewal), and none is written again until the hub welcomes
 /// it on a new connection ([`begin_session`]); a turn put on its line before
-/// now never writes one, on that connection or any after. Says which
-/// harnesses' grants it took back ([`SleepFenced`]).
+/// now never writes one, on that connection or any after. Nor is it said done
+/// over a shared sign-in that may be the hub's once what was taken back could
+/// not be read, now or by a take-back or a turn before ([`Fence::begun_again`]):
+/// the hub sends its take-backs first. Says which harnesses' grants it took
+/// back ([`SleepFenced`]).
 pub fn fence_sandbox_sleep(paths: &Paths, settings: &Settings) -> SleepFenced {
     let mut drifted = Vec::new();
     let mut swept = Vec::new();
@@ -321,6 +367,8 @@ pub fn fence_sandbox_sleep(paths: &Paths, settings: &Settings) -> SleepFenced {
         // file of: their notes may be gone since, or their folder not say
         // what is in it. Only a note that is not there when read is gone.
         let marked = fenced(paths, |fence| fence.not_put_back.clone());
+        // Those whose own sign-in is put back here.
+        let mut own_again = BTreeSet::new();
         for harness in held_now.into_iter().chain(marked).collect::<BTreeSet<_>>() {
             let held = match read_held(paths, &harness) {
                 Ok(Some(held)) => held,
@@ -346,9 +394,13 @@ pub fn fence_sandbox_sleep(paths: &Paths, settings: &Settings) -> SleepFenced {
             fenced(paths, |fence| {
                 fence.revoked_at.insert(pill_proto::api::harness_id(&harness), at);
             });
-            match put_back_held(paths, &harness, &held, &agy) {
+            let mut own = false;
+            match put_back_noting(paths, &harness, &held, &agy, &mut own) {
                 Ok(()) => swept.push(harness.clone()),
                 Err(why) => failed.push(format!("{harness}: {why}")),
+            }
+            if own {
+                own_again.insert(harness.clone());
             }
             let of_it = drop_drifted(paths, settings, &harness);
             if !of_it.is_empty() {
@@ -359,7 +411,7 @@ pub fn fence_sandbox_sleep(paths: &Paths, settings: &Settings) -> SleepFenced {
         // since, no grant held.
         for harness in &named {
             if let Err(why) = clear_revoked_shared(paths, harness) {
-                failed.push(format!("{harness}: {why}"));
+                say_once(&mut failed, &why, |why| format!("{harness}: {why}"));
             }
         }
         if !swept.is_empty() {
@@ -369,17 +421,31 @@ pub fn fence_sandbox_sleep(paths: &Paths, settings: &Settings) -> SleepFenced {
         // any home the node has, held or not, whoever's it is: one that
         // cannot be taken away fails the barrier as a note left does.
         // Then what was taken back is noted afresh where it cannot be read.
+        let mut unswept = BTreeSet::new();
         for copied in Copied::ALL {
             let harnesses = of(copied);
             if let Err(why) = sweep_copies(paths, copied, &harnesses, Sweep::Every) {
                 failed.push(format!("copies of {}'s sign-in: {why}", copied.name()));
-            } else {
-                failed.extend(harnesses.iter().filter_map(|harness| repair_corrupt_taken_back(paths, harness, true).err().map(|why| format!("{harness}: {why}"))));
+                unswept.insert(copied.name());
             }
         }
         // Claude Code has no copies to go first.
-        for harness in named.iter().filter(|harness| is_claude_code(harness)) {
+        for harness in named.iter().filter(|harness| Copied::of(harness).is_none_or(|copied| !unswept.contains(copied.name()))) {
             failed.extend(repair_corrupt_taken_back(paths, harness, true).err().map(|why| format!("{harness}: {why}")));
+        }
+        // What a note put aside said is lost, whoever put it aside: a shared
+        // sign-in the hub took back may be there, and nothing could tell it.
+        // Left as it is, as it may be the person's only one, but never slept
+        // on, now or the next time.
+        for harness in fenced(paths, |fence| fence.begun_again.clone()) {
+            let left = if own_again.contains(&harness) { Ok(()) } else { none_of_the_hubs_left(paths, &harness, UNTOLD) };
+            match left {
+                Ok(()) => mark_told(paths, &harness),
+                Err(why) => {
+                    mark_untold(paths, &harness);
+                    say_once(&mut failed, &why, str::to_owned);
+                }
+            }
         }
         // Said done only where nothing is held now: a note left (one that
         // could not be read, or let go) fails the barrier, so the hub never
@@ -768,8 +834,8 @@ fn write_locked(paths: &Paths, settings: &Settings, grant: &HarnessGrant, enqueu
         // Only what an earlier take-back left: no file was put back now, so
         // a credential taken back that is in the shared home was written
         // there since, as with nothing held.
-        if left_over {
-            failed.extend(clear_revoked_shared(paths, &harness).err());
+        if left_over && let Err(why) = clear_revoked_shared(paths, &harness) {
+            say_once(&mut failed, &why, str::to_owned);
         }
         if !failed.is_empty() {
             return Err(failed.join("; "));
@@ -789,10 +855,13 @@ fn write_locked(paths: &Paths, settings: &Settings, grant: &HarnessGrant, enqueu
         && (held.account == grant.account || (is_leased_account(&held.account) && is_leased_account(&grant.account)))
     {
         // What is there is no grant held but one taken back: a turn on the
-        // account would run on it, as one with no grant would
-        // ([`retry_put_back`]).
+        // account would run on it, so what it had before is put back first,
+        // as for a turn with no grant ([`retry_put_back`]). Its files moved
+        // then, though nothing of this grant is written.
         if is_put_back_pending(paths, &harness, held) {
-            return Err(format!("{harness}'s sign-in from the hub was taken back, but what it had before could not be put back yet, and a grant older than that one is not written"));
+            retry_put_back(paths, &harness).and_then(|_| clear_revoked_shared(paths, &harness)).map_err(|why| format!("{why}; a grant older than the one taken back is not written"))?;
+            tracing::info!(harness = %harness, account = %grant.account, version = grant.version, "a grant older than one taken back was not written; what was there before that one is back");
+            return Ok(true);
         }
         tracing::info!(harness = %harness, held = %held.account, held_version = held.version, account = %grant.account, version = grant.version, "a grant older than the one held was not written");
         return Ok(false);
@@ -848,10 +917,10 @@ fn write_locked(paths: &Paths, settings: &Settings, grant: &HarnessGrant, enqueu
     // sign-in there of the hub's shape is never kept as the person's own.
     let may_be_left = |target: &Path, text: &str| before.is_none() && is_marked_not_put_back(paths, &harness) && sign_in_path(&harness).is_some_and(|at| *target == home.join(at)) && may_be_hubs(&harness, text);
     // Put back by a take-back whose note is stuck, and this very grant's
-    // again, or for Claude Code any of the hub's (a process still running on
-    // it wrote it back): never the person's own. What it held before is as
-    // the note still says, and it is known here for one to put back from now,
-    // whatever comes of this grant: only once that is written is it held.
+    // again, or any of the hub's (a process still running on it wrote it
+    // back): never the person's own. What it held before is as the note still
+    // says, and it is known here for one to put back from now, whatever comes
+    // of this grant: only once that is written is it held.
     let written_again = |target: &Path, key: &str, held: &Held| {
         let was = before.as_ref().filter(|_| !held.kept.contains_key(key))?.kept.get(key)?;
         if sign_in_path(&harness).is_none_or(|at| *target != home.join(at)) {
@@ -903,7 +972,16 @@ fn write_locked(paths: &Paths, settings: &Settings, grant: &HarnessGrant, enqueu
                     _ => body,
                 };
                 let same = now.as_deref() == Some(body.as_str()) || (held_already && holds_all_of(now.as_deref(), body));
-                if same && let Some(was) = written_again(&target, &key, &held) {
+                // Codex's is told by its shape too, as an earlier node's note
+                // has no digest of it. Muse Code's never is: the person's own
+                // key has the very shape of the hub's.
+                let hubs = match &now {
+                    Some(text) if !same && !held.kept.contains_key(&key) && before.as_ref().is_some_and(|held| held.kept.contains_key(&key)) => {
+                        (Copied::of(&harness) == Some(Copied::Codex) && is_sign_in_at(&harness, &home, &target) && may_be_hubs(&harness, text)) || is_hubs_left(paths, &harness, &home, &target, text, &held)?
+                    }
+                    _ => false,
+                };
+                if (same || hubs) && let Some(was) = written_again(&target, &key, &held) {
                     held.kept.insert(key.clone(), was);
                 }
                 if !held.kept.contains_key(&key) {
@@ -1000,6 +1078,7 @@ fn write_locked(paths: &Paths, settings: &Settings, grant: &HarnessGrant, enqueu
     }
     // What is there now is this grant's, held.
     mark_not_put_back(paths, &harness, false);
+    mark_told(paths, &harness);
     // Only once it is written (or held already): the proxy sends calls on
     // with it from now, a process started on an earlier token of the same
     // account included.
@@ -1144,7 +1223,8 @@ fn read_taken_back(paths: &Paths, harness: &str) -> Result<TakenBack, String> {
 /// ([`is_taken_back`], [`is_hubs_left`]) holds everything back meanwhile.
 /// An error, and nothing done, where it cannot be read for another reason
 /// ([`Unread::Refused`]), or a folder it is in is a link: what is there is
-/// not the node's to move. Under [`WRITING`].
+/// not the node's to move. One put aside is known here from then
+/// ([`Fence::begun_again`]), for whatever comes after. Under [`WRITING`].
 fn repair_corrupt_taken_back(paths: &Paths, harness: &str, pre_swept: bool) -> Result<(), String> {
     if !is_noted_by_digest(harness) {
         return Ok(());
@@ -1159,7 +1239,9 @@ fn repair_corrupt_taken_back(paths: &Paths, harness: &str, pre_swept: bool) -> R
         sweep_copies(paths, copied, std::slice::from_ref(&harness.to_owned()), Sweep::Every)?;
     }
     tracing::warn!(harness = %harness, "what was taken back could not be read, so it is put aside and noted afresh: {why}");
-    std::fs::rename(&at, at.with_extension("json.corrupt")).map_err(|err| format!("{}: could not be put aside: {err}", at.display()))
+    std::fs::rename(&at, at.with_extension("json.corrupt")).map_err(|err| format!("{}: could not be put aside: {err}", at.display()))?;
+    fenced(paths, |fence| fence.begun_again.insert(harness.to_owned()));
+    Ok(())
 }
 
 /// Notes `digests` as taken back from `harness`, the oldest let go past
@@ -1216,6 +1298,84 @@ fn is_hubs_left(paths: &Paths, harness: &str, home: &Path, target: &Path, text: 
     Ok(held.granted_digests.contains(&digest) || read_taken_back(paths, harness)?.digests.contains(&digest))
 }
 
+/// What `harness`'s shared sign-in reads, and where it is: none where there
+/// is none, nor a file of its own (a link among that), nor text. An error
+/// where it, or a folder on the way to it, cannot be looked at, or that
+/// folder is a link ([`in_own_folders`]). So too, where it is to be `whole`,
+/// for one that is neither blank nor a JSON object, half written say: whose
+/// it is cannot be told, and only the person can mend it.
+fn shared_sign_in(paths: &Paths, harness: &str, whole: bool) -> Result<Option<(PathBuf, String)>, String> {
+    let Some(sign_in) = sign_in_path(harness) else { return Ok(None) };
+    let Some(at) = in_own_folders(&paths.harness_home(harness)?, Path::new(sign_in))? else { return Ok(None) };
+    let said = |err: std::io::Error| if err.kind() == std::io::ErrorKind::NotFound { Ok(None) } else { Err(format!("{}: {err}", at.display())) };
+    match std::fs::symlink_metadata(&at) {
+        Ok(meta) if meta.is_file() && !pill_platform::sealed_root::is_link(&meta) => {}
+        Ok(_) => return Ok(None),
+        Err(err) => return said(err),
+    }
+    let body = match std::fs::read(&at) {
+        Ok(body) => body,
+        Err(err) => return said(err),
+    };
+    if whole {
+        object_in(&body).map_err(|why| format!("{}: {why}; left as it is: fix or remove that file, then sign in again", at.display()))?;
+    }
+    Ok(String::from_utf8(body).ok().map(|text| (at, text)))
+}
+
+/// Why it is not known whether a credential taken back is where its harness
+/// reads its sign-in: nothing says it is, unlike one that could not go
+/// ([`clear_revoked_shared`]).
+fn unchecked(why: String) -> String {
+    format!("whether a sign-in that was taken back is still there could not be checked: {why}")
+}
+
+/// `why` put in `failed` as `said` says it, unless one there says it already.
+fn say_once(failed: &mut Vec<String>, why: &str, said: impl FnOnce(&str) -> String) {
+    if !failed.iter().any(|one| one.contains(why)) {
+        failed.push(said(why));
+    }
+}
+
+/// Where a take-back put `harness`'s sign-in back though its note could not
+/// say so (`left` of `on_disk`, [`left_of`]), and the hub's credential is
+/// there again, written since by a process still running on it: the file, as
+/// the note names it, which alone still has what the person had before. Told
+/// by its digest ([`is_hubs_left`]), and Codex's by its shape too
+/// ([`is_codex_grant_copy`]), as an earlier node's note has none: a sign-in
+/// the person made since is never one. None where what the note has is itself
+/// the hub's: that goes as any does ([`clear_revoked_shared`]). An error
+/// where it cannot be told: a file that is no JSON object, or, what was
+/// taken back begun again since ([`Fence::begun_again`]), one that may be the
+/// hub's ([`may_be_hubs`]) where the note has a sign-in of the person's to
+/// lose. Under [`WRITING`].
+fn written_again_since(paths: &Paths, harness: &str, on_disk: &Held, left: &Held) -> Result<Option<String>, String> {
+    if !is_noted_by_digest(harness) {
+        return Ok(None);
+    }
+    let home = paths.harness_home(harness)?;
+    let Some((key, before)) = on_disk.kept.iter().find(|(key, _)| !left.kept.contains_key(*key) && is_shared_sign_in(harness, &home, Path::new(key))) else { return Ok(None) };
+    let Some((at, text)) = shared_sign_in(paths, harness, true)? else { return Ok(None) };
+    let is_hubs = |text: &str| Ok::<_, String>((Copied::of(harness) == Some(Copied::Codex) && is_codex_grant_copy(text)) || is_hubs_left(paths, harness, &home, &at, text, left)?);
+    let before = match before {
+        Kept::File { body, .. } => body.clone(),
+        Kept::Key { key, value } => value.as_ref().map(|value| Value::Object(Map::from_iter([(key.clone(), value.clone())])).to_string()),
+    };
+    if is_hubs(&text)? {
+        let kept_hubs = before.map_or(Ok(false), |before| is_hubs(&before))?;
+        return Ok((!kept_hubs).then(|| key.clone()));
+    }
+    if is_begun_again(paths, harness)
+        && !text.trim().is_empty()
+        && may_be_hubs(harness, &text)
+        && let Some(before) = before
+        && !is_hubs(&before)?
+    {
+        return Err(format!("{}: {UNTOLD}, so whose it is cannot be told; left as it is: remove that file, try again, then sign in again", at.display()));
+    }
+    Ok(None)
+}
+
 /// Takes away `harness`'s shared sign-in where no grant is held and it is a
 /// credential of the hub's taken back before: written there again, straight
 /// into the shared home, by a process still running on it (Muse Code, Claude
@@ -1224,27 +1384,30 @@ fn is_hubs_left(paths: &Paths, harness: &str, home: &Path, target: &Path, text: 
 /// (or Codex's with an API key) is the person's whatever its access token,
 /// and is never taken away (a copy is told more strictly:
 /// [`is_taken_back`]). Of Claude Code's file its sign-in's key alone goes:
-/// the rest (its `mcpOAuth`) is the person's, so one that is not a JSON
-/// object is an error, as for a grant ([`object_of`]), never passed over nor
-/// written over. Only a file of its own, and never
+/// the rest (its `mcpOAuth`) is the person's. Where a note that is stuck
+/// still has what the person had before, that is put back instead
+/// ([`written_again_since`]). Only a file of its own, and never
 /// where what was taken back cannot be read: that is said by what notes it
 /// ([`note_taken_back`]). Says whether it took one away; an error where one
-/// was found and could not go, or it could not be looked at, a folder on the
-/// way to it that is a link among that ([`in_own_folders`]): a grant may
-/// have been written through one that stays in the home. Under [`WRITING`].
+/// was found and could not go, or, said apart ([`unchecked`]), it could not
+/// be looked at ([`shared_sign_in`]), a folder on the way to it that is a
+/// link among that: a grant may have been written through one that stays in
+/// the home. Under [`WRITING`].
 fn clear_revoked_shared(paths: &Paths, harness: &str) -> Result<bool, String> {
-    let Some(sign_in) = sign_in_path(harness).filter(|_| is_noted_by_digest(harness)) else { return Ok(false) };
+    if !is_noted_by_digest(harness) {
+        return Ok(false);
+    }
     // What the note still has of the take-back that left it, which may not
     // have been noted as taken back.
-    let left = match read_held(paths, harness).map(|held| held.map(|held| left_of(paths, harness, &held))) {
-        Ok(None) => BTreeSet::new(),
+    let noted = match read_held(paths, harness).map(|held| held.map(|held| (left_of(paths, harness, &held), held))) {
+        Ok(None) => None,
         // What an earlier take-back left to do alone: nothing is held,
         // though the note may not say so ([`Fence::unnoted`]).
-        Ok(Some(held)) if held.is_left_over() => held.granted_digests,
+        Ok(Some((left, held))) if left.is_left_over() => Some((left, held)),
         _ => return Ok(false),
     };
     let taken_back: BTreeSet<String> = match read_taken_back(paths, harness) {
-        Ok(noted) => noted.digests.into_iter().chain(left).collect(),
+        Ok(taken) => taken.digests.into_iter().chain(noted.iter().flat_map(|(left, _)| left.granted_digests.iter().cloned())).collect(),
         Err(why) => {
             tracing::warn!(harness = %harness, "whether the shared sign-in was taken back is not known: {why}");
             return Ok(false);
@@ -1253,45 +1416,36 @@ fn clear_revoked_shared(paths: &Paths, harness: &str) -> Result<bool, String> {
     if taken_back.is_empty() {
         return Ok(false);
     }
-    let home = paths.harness_home(harness)?;
-    let Some(shared) = in_own_folders(&home, Path::new(sign_in))? else { return Ok(false) };
-    let said = |err: std::io::Error| format!("{}: {err}", shared.display());
-    match std::fs::symlink_metadata(&shared) {
-        Ok(meta) if meta.is_file() && !pill_platform::sealed_root::is_link(&meta) => {}
-        Ok(_) => return Ok(false),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(err) => return Err(said(err)),
+    // The rest of Claude Code's file is the person's: never passed over, nor
+    // written over, where it cannot be read.
+    let Some((shared, text)) = shared_sign_in(paths, harness, is_claude_code(harness)).map_err(unchecked)? else { return Ok(false) };
+    if !hubs_credential_in(harness, &text).is_some_and(|credential| taken_back.contains(&digest_of(&credential))) {
+        return Ok(false);
     }
-    let body = match std::fs::read(&shared) {
-        Ok(body) => body,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(err) => return Err(said(err)),
-    };
-    let revoked = |text: &str| hubs_credential_in(harness, text).is_some_and(|credential| taken_back.contains(&digest_of(&credential)));
+    if let Some((left, on_disk)) = &noted
+        && written_again_since(paths, harness, on_disk, left).map_err(unchecked)?.is_some()
+    {
+        return put_back_held(paths, harness, on_disk, std::slice::from_ref(&harness.to_owned())).map(|()| true);
+    }
+    let still_there = |why: String| format!("a sign-in that was taken back is still there: {why}");
+    let home = paths.harness_home(harness).map_err(unchecked)?;
     if is_claude_code(harness) {
-        let text = std::str::from_utf8(&body).map_err(|err| format!("{}: {err}", shared.display()))?;
-        let mut object = object_of(&shared, Some(text))?;
-        if !revoked(text) {
-            return Ok(false);
-        }
+        let mut object = object_in(text.as_bytes()).map_err(|why| unchecked(format!("{}: {why}", shared.display())))?;
         object.remove(CLAUDE_SIGN_IN_KEY);
-        write_private(paths, &home, &shared, &format!("{:#}\n", Value::Object(object)))?;
+        write_private(paths, &home, &shared, &format!("{:#}\n", Value::Object(object))).map_err(still_there)?;
         tracing::info!(harness = %harness, "a sign-in taken back before was in the shared home again: taken out of its file");
         return Ok(true);
-    }
-    if !std::str::from_utf8(&body).is_ok_and(revoked) {
-        return Ok(false);
     }
     // Windows' links to it first; the file itself goes whatever came of
     // that. A link left is a copy from then: let go by what it holds
     // ([`is_taken_back`]) before a run reads it, and as the sandbox sleeps.
     let mut failed: Vec<String> = crate::settings::unlink_shared(paths, &home, &shared).err().into_iter().collect();
     match std::fs::remove_file(&shared) {
-        Err(err) if err.kind() != std::io::ErrorKind::NotFound => failed.push(said(err)),
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => failed.push(format!("{}: {err}", shared.display())),
         _ => {}
     }
     if !failed.is_empty() {
-        return Err(failed.join("; "));
+        return Err(still_there(failed.join("; ")));
     }
     tracing::info!(harness = %harness, "a sign-in taken back before was in the shared home again: taken away");
     Ok(true)
@@ -1370,17 +1524,37 @@ fn note_granted(paths: &Paths, harness: &str, home: &Path, grant: &HarnessGrant,
 /// none (an earlier node's), what was taken back is still begun again where
 /// it holds no note ([`repair_corrupt_taken_back`]). A note that can be
 /// neither let go nor written is known here for what was done of it
-/// ([`left_of`]). Under [`WRITING`].
+/// ([`left_of`]); a sign-in put back then that is the hub's again since is
+/// put back once more ([`written_again_since`]), and where that cannot be
+/// told the note, which alone has what the person had before, is left as it
+/// is. Under [`WRITING`].
 fn put_back_held(paths: &Paths, harness: &str, held: &Held, agy: &[String]) -> Result<(), String> {
+    put_back_noting(paths, harness, held, agy, &mut false)
+}
+
+/// [`put_back_held`], noting in `own_again` whether the harness's shared
+/// sign-in was put back now as it was before the grants, whatever came of
+/// the rest.
+fn put_back_noting(paths: &Paths, harness: &str, held: &Held, agy: &[String], own_again: &mut bool) -> Result<(), String> {
     let home = paths.harness_home(harness)?;
     let on_disk = held;
-    let held = &left_of(paths, harness, on_disk);
-    let noted = if held.granted_digests.is_empty() { repair_corrupt_taken_back(paths, harness, false) } else { note_taken_back(paths, harness, &held.granted_digests, false) };
+    let left = left_of(paths, harness, on_disk);
+    let noted = if left.granted_digests.is_empty() { repair_corrupt_taken_back(paths, harness, false) } else { note_taken_back(paths, harness, &left.granted_digests, false) };
     let mut failed: Vec<String> = noted.err().into_iter().collect();
+    // Before the note may go, or be written to say less.
+    let again = written_again_since(paths, harness, on_disk, &left).map_err(unchecked);
+    if let Ok(Some(key)) = &again {
+        note_written_again(paths, harness, key);
+    }
+    let not_told = again.is_err();
+    failed.extend(again.err());
+    let held = &left_of(paths, harness, on_disk);
     let mut kept = BTreeMap::new();
     let mut links_left = BTreeSet::new();
     for (path, before) in &held.kept {
-        match put_back(paths, &home, Path::new(path), before) {
+        let done = put_back(paths, &home, Path::new(path), before);
+        *own_again |= done.is_ok() && is_shared_sign_in(harness, &home, Path::new(path));
+        match done {
             Ok(None) => {}
             Ok(Some(why)) => {
                 failed.push(why);
@@ -1406,15 +1580,22 @@ fn put_back_held(paths: &Paths, harness: &str, held: &Held, agy: &[String]) -> R
     // Nothing of the grant is where its harness reads it: only copies of it,
     // or links to it, may be left, and the harness runs on its own sign-in.
     let put_back = kept.is_empty() && staged.is_none();
+    // Unless none could tell whose is there as a sandbox slept, and it may
+    // be the hub's still.
+    let was_untold = is_untold(paths, harness);
+    let untold = if was_untold && !*own_again { none_of_the_hubs_left(paths, harness, UNTOLD).err() } else { None };
+    if *own_again || (was_untold && untold.is_none()) {
+        mark_told(paths, harness);
+    }
     // Known whatever comes of the note below.
-    mark_not_put_back(paths, harness, !put_back);
-    failed.extend(staged);
+    mark_not_put_back(paths, harness, !put_back || not_told || untold.is_some());
+    failed.extend(staged.into_iter().chain(untold));
     // After the files: the shared sign-in, by then the person's own, is told
     // from a copy by what it is.
     // Not again where an earlier try put back every file and took every copy
     // away: a copy there now is the person's, which an earlier node's note
     // (no digests) could not tell.
-    let swept = if held.is_left_over() && !held.unswept {
+    let swept = if left.is_left_over() && !left.unswept {
         Ok(())
     } else if is_antigravity(harness) {
         sweep_copies(paths, Copied::Antigravity, agy, Sweep::Every)
@@ -1435,6 +1616,10 @@ fn put_back_held(paths: &Paths, harness: &str, held: &Held, agy: &[String]) -> R
     }
     let was = if put_back { Held::default() } else { held.clone() };
     let left = Held { kept, unswept, links_left, granted_digests: held.granted_digests.clone(), taken_back: !put_back, ..was };
+    if not_told {
+        note_here(paths, harness, on_disk, left);
+        return Err(failed.join("; "));
+    }
     match note_of(&left).and_then(|note| write_private(paths, &grants_dir(paths), &at, &note)) {
         Ok(_) => drop(forget_unnoted(paths, harness)),
         Err(why) => {
@@ -1506,6 +1691,11 @@ fn is_sign_in_at(harness: &str, home: &Path, target: &Path) -> bool {
     }
 }
 
+/// Whether `at` is `harness`'s shared sign-in itself ([`sign_in_path`]).
+fn is_shared_sign_in(harness: &str, home: &Path, at: &Path) -> bool {
+    sign_in_path(harness).is_some_and(|sign_in| *at == home.join(sign_in))
+}
+
 /// The credential a sign-in file of `harness`'s that reads `text` has where
 /// the hub grants it ([`Copied::credential_in`], [`claude_grant_token`]).
 fn credential_in(harness: &str, text: &str) -> Option<String> {
@@ -1522,6 +1712,34 @@ fn credential_in(harness: &str, text: &str) -> Option<String> {
 /// grants.
 fn hubs_credential_in(harness: &str, text: &str) -> Option<String> {
     credential_in(harness, text).filter(|_| Copied::of(harness) != Some(Copied::Codex) || is_codex_grant_copy(text))
+}
+
+/// Why whether a sign-in is the hub's is not known ([`none_of_the_hubs_left`]):
+/// what the harness had before is not, or what was taken back is not.
+const NOTE_GONE: &str = "the note of what it had before is gone";
+const UNTOLD: &str = "what was taken back could not be read";
+
+/// An error where `harness`'s shared sign-in may be the hub's
+/// ([`may_be_hubs`]), or whether it is cannot be told, `lost` saying why
+/// nothing else tells. Never read through a link, nor anything but a file;
+/// left as it is.
+fn none_of_the_hubs_left(paths: &Paths, harness: &str, lost: &str) -> Result<(), String> {
+    let said = |what: String| Err(format!("{harness}'s sign-in from the hub was taken back, but {lost}, {what}"));
+    let Some(sign_in) = sign_in_path(harness) else { return said("so whether it is still there is not known".to_owned()) };
+    let home = paths.harness_home(harness)?;
+    let at = home.join(sign_in);
+    let looked = in_own_folders(&home, Path::new(sign_in)).and_then(|there| match there.map(std::fs::symlink_metadata) {
+        Some(Ok(meta)) if meta.is_file() && !pill_platform::sealed_root::is_link(&meta) => text_of(&at).map(Ok),
+        Some(Ok(_)) => Ok(Err(())),
+        Some(Err(err)) if err.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {err}", at.display())),
+        _ => Ok(Ok(None)),
+    });
+    match looked {
+        Ok(Ok(Some(text))) if may_be_hubs(harness, &text) => said(format!("and {} may still hold it: remove that file, try again, then sign in again", at.display())),
+        Ok(Ok(_)) => Ok(()),
+        Ok(Err(())) => said(format!("and {} is not a file of its own, so it is not looked at: remove it, then try again", at.display())),
+        Err(why) => said(format!("and whether it is still there could not be checked: {why}")),
+    }
 }
 
 /// A take-back of `harness`'s that left a file the grant's
@@ -1545,28 +1763,12 @@ fn settle_gone_note(paths: &Paths, harness: &str) -> Result<bool, String> {
         opencode::remove_staging(paths, harness)?;
     }
     clear_revoked_shared(paths, harness)?;
-    let Some(sign_in) = sign_in_path(harness) else {
-        return Err(format!("{harness}'s sign-in from the hub was taken back, but the note of what it had before is gone, so whether it is still there is not known"));
-    };
-    let home = paths.harness_home(harness)?;
-    let at = home.join(sign_in);
-    // Never read through a link, nor anything but a file.
-    let there = match in_own_folders(&home, Path::new(sign_in))?.map(std::fs::symlink_metadata) {
-        Some(Ok(meta)) if meta.is_file() && !pill_platform::sealed_root::is_link(&meta) => text_of(&at)?,
-        Some(Ok(_)) => return Err(format!("{harness}'s sign-in from the hub was taken back, but the note of what it had before is gone, and {} is not a file of its own, so it is not looked at: remove it, then try again", at.display())),
-        Some(Err(err)) if err.kind() != std::io::ErrorKind::NotFound => return Err(format!("{}: {err}", at.display())),
-        _ => None,
-    };
-    if there.is_some_and(|text| may_be_hubs(harness, &text)) {
-        return Err(format!(
-            "{harness}'s sign-in from the hub was taken back, but the note of what it had before is gone, and {} may still hold it: remove that file, try again, then sign in again",
-            at.display()
-        ));
-    }
+    none_of_the_hubs_left(paths, harness, if is_untold(paths, harness) { UNTOLD } else { NOTE_GONE })?;
     if let Some(copied) = Copied::of(harness) {
         sweep_copies(paths, copied, std::slice::from_ref(&harness.to_owned()), Sweep::Every)?;
     }
     mark_not_put_back(paths, harness, false);
+    mark_told(paths, harness);
     forget_unnoted(paths, harness);
     tracing::info!(harness = %harness, "nothing is left of a grant taken back whose note is gone");
     Ok(true)
@@ -1620,6 +1822,10 @@ fn retry_put_back(paths: &Paths, harness: &str) -> Result<bool, String> {
     };
     // Its note says what is left; one that cannot be read, that all may be.
     match read_held(paths, harness) {
+        // What is there may be the hub's, whatever was put back.
+        _ if is_untold(paths, harness) => return Err(why),
+        // No file is left to put back, but whose is there is not known.
+        Ok(Some(held)) if is_marked_not_put_back(paths, harness) && left_of(paths, harness, &held).is_left_over() => return Err(why),
         // Every file is put back, but what was granted may not be noted as
         // taken back: not known for the hub's, were it written there again.
         Ok(Some(held)) if is_put_back_pending(paths, harness, &held) && left_of(paths, harness, &held).is_left_over() => {
@@ -2146,11 +2352,17 @@ fn grant_target(paths: &Paths, harness: &str, path: &str) -> Result<PathBuf, Str
 /// a new one. Anything else that is not an object is refused, never
 /// written over: what else it holds (Claude Code's `mcpOAuth`) would be lost.
 fn object_of(path: &Path, text: Option<&str>) -> Result<Map<String, Value>, String> {
-    match text.map(str::trim).filter(|t| !t.is_empty()) {
-        None => Ok(Map::new()),
-        Some(text) => match serde_json::from_str::<Value>(text) {
+    object_in(text.unwrap_or_default().as_bytes()).map_err(|why| format!("{}: {why}; left as it is, the grant not written", path.display()))
+}
+
+/// The JSON object `body` is, a new one where it is blank; else why it is
+/// none, saying nothing of what it holds.
+fn object_in(body: &[u8]) -> Result<Map<String, Value>, &'static str> {
+    match std::str::from_utf8(body).map_err(|_| "not UTF-8 text")?.trim() {
+        "" => Ok(Map::new()),
+        text => match serde_json::from_str::<Value>(text) {
             Ok(Value::Object(object)) => Ok(object),
-            _ => Err(format!("{}: not a JSON object; left as it is, the grant not written", path.display())),
+            _ => Err("not a JSON object"),
         },
     }
 }
@@ -2173,12 +2385,12 @@ fn put_back(paths: &Paths, home: &Path, path: &Path, kept: &Kept) -> Result<Opti
             };
         }
         Kept::Key { key, value } => {
-            let text = match std::fs::read_to_string(path) {
-                Ok(text) => Some(text),
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+            let body = match std::fs::read(path) {
+                Ok(body) => body,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
                 Err(err) => return Err(format!("{}: {err}", path.display())),
             };
-            let mut object = object_of(path, text.as_deref())?;
+            let mut object = object_in(&body).map_err(|why| format!("{}: {why}; left as it is: fix or remove that file, then try again", path.display()))?;
             match value {
                 Some(value) => object.insert(key.clone(), value.clone()),
                 None => object.remove(key),
@@ -2352,7 +2564,10 @@ fn take_turn_noting(paths: &Paths, settings: &Settings, harness: &str, auth: Opt
             }
             (restored, clear_revoked_shared(paths, &name))
         });
-        let mut failed: Vec<String> = restored.err().into_iter().chain(cleared.err().map(|why| format!("a sign-in that was taken back is still there: {why}"))).collect();
+        let mut failed: Vec<String> = restored.err().into_iter().collect();
+        if let Err(why) = cleared {
+            say_once(&mut failed, &why, str::to_owned);
+        }
         if !failed.is_empty() {
             // It would run on a sign-in the hub took back.
             if account {
@@ -8576,39 +8791,543 @@ mod copies_tests {
         }
     }
 
-    /// A credential taken back that its harness writes again while the note
-    /// is stuck is taken away, by a sandbox going to sleep too.
+    /// `harness`'s sign-in file holding the hub's `token`, as a process still
+    /// running on it writes it: Claude Code's beside an MCP server's.
+    fn hubs_again(harness: &str, token: &str) -> String {
+        if harness == "claude-code" { claude_file(Some(json!({ "accessToken": token }))).to_string() } else { hubs(harness, token) }
+    }
+
+    /// The hub's credential written again once a take-back put the person's
+    /// own back, the note stuck: theirs, which that note alone still has, is
+    /// put back again, whoever tries (a turn, a take-back, a sleep, or what
+    /// looks for the hub's alone), while the note is stuck and once it is
+    /// not. Where there was none, the hub's goes. What is beside Claude
+    /// Code's stays, as does any the person made since.
     #[cfg(unix)]
     #[test]
-    fn a_credential_written_again_goes_though_the_note_is_stuck() {
+    fn a_credential_written_again_gives_way_to_the_persons_though_the_note_is_stuck() {
+        for harness in SIGNED_IN {
+            for (had, said, fresh) in [(true, true, false), (true, false, false), (false, false, false), (true, false, true), (false, true, true)] {
+                for way in ["account", "api", "take-back", "sleep", "look"] {
+                    for stuck in [true, false] {
+                        let case = format!("{harness}, had {had}, said {said}, fresh {fresh}, {way}, stuck {stuck}");
+                        let (_dir, paths) = scratch();
+                        let settings = Settings::default();
+                        let (grant, at, own) = any_grant(&paths, harness, "tok-1");
+                        let back = HarnessGrant { revoked: true, files: Vec::new(), ..grant.clone() };
+                        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+                        if had {
+                            std::fs::write(&at, &own).unwrap();
+                        }
+                        apply(&paths, &settings, &grant).unwrap();
+                        if said {
+                            note(&paths, harness, &Held { taken_back: true, ..read_held(&paths, harness).unwrap().unwrap() });
+                        }
+                        // What is there after: their own, none of the hub's.
+                        let newer = own.replace("own", "newer");
+                        let is_own = || {
+                            if harness == "claude-code" {
+                                let own: Value = serde_json::from_str(if fresh { &newer } else { &own }).unwrap();
+                                let own = (had || fresh).then(|| own["claudeAiOauth"].clone());
+                                assert_eq!(json_at(&at), claude_file(own), "{case}");
+                            } else if had || fresh {
+                                assert_eq!(std::fs::read_to_string(&at).unwrap(), if fresh { &*newer } else { &*own }, "{case}");
+                            } else {
+                                assert!(!there(&at), "{case}");
+                            }
+                        };
+                        let go = || match way {
+                            "account" => take_turn(&paths, &settings, harness, Some(&on_account())).map(drop),
+                            "api" => take_turn(&paths, &settings, harness, Some(&TurnAuth::Api)).map(drop),
+                            "take-back" => apply(&paths, &settings, &back).map(drop),
+                            "sleep" => {
+                                let slept = fence_sandbox_sleep(&paths, &settings).outcome.map(drop);
+                                begin_session(&paths);
+                                slept
+                            }
+                            _ => clear_revoked_shared(&paths, harness).map(drop),
+                        };
+                        let shut = super::proxied_tests::shut(&grants_dir(&paths), 0o500, || {
+                            apply(&paths, &settings, &back).unwrap_err();
+                            let since = match (fresh, harness) {
+                                (true, "claude-code") => claude_file(Some(serde_json::from_str::<Value>(&newer).unwrap()["claudeAiOauth"].clone())).to_string(),
+                                (true, _) => newer.clone(),
+                                _ => hubs_again(harness, "tok-1"),
+                            };
+                            std::fs::write(&at, &since).unwrap();
+                            for _ in 0..if stuck { 2 } else { 0 } {
+                                let done = go();
+                                assert_eq!(done.is_ok(), way == "api" || (way == "look" && fresh), "{case}: {done:?}");
+                                assert!(!done.is_err_and(|why| why.contains("tok-")), "{case}");
+                                is_own();
+                                if !fresh {
+                                    std::fs::write(&at, &since).unwrap();
+                                }
+                            }
+                        });
+                        if shut.is_none() {
+                            return;
+                        }
+                        assert_eq!(go(), Ok(()), "{case}: no longer stuck");
+                        is_own();
+                        assert_eq!(take_turn(&paths, &settings, harness, Some(&on_account())), Ok(RunAuth::Account), "{case}");
+                        is_own();
+                        assert_eq!(read_held(&paths, harness), Ok(None), "{case}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// An earlier node's note has no digests: Codex's written again is told
+    /// by its shape, which is never the person's. And where what a stuck note
+    /// has of before is itself the hub's, that is never put back for theirs:
+    /// none is left.
+    #[cfg(unix)]
+    #[test]
+    fn a_stuck_note_of_an_earlier_nodes_gives_only_the_persons_back() {
         for harness in HARNESSES {
-            for said in [true, false] {
-                for by_sleep in [true, false] {
+            for kept_hubs in [false, true] {
+                if !kept_hubs && harness == "muse" {
+                    continue;
+                }
+                let case = format!("{harness}, the hub's kept {kept_hubs}");
+                let (_dir, paths) = scratch();
+                let settings = Settings::default();
+                let shared = shared(&paths, harness);
+                std::fs::create_dir_all(shared.parent().unwrap()).unwrap();
+                if kept_hubs {
+                    apply(&paths, &settings, &grant(harness, 1, "tok-1")).unwrap();
+                    apply(&paths, &settings, &taken_back(harness)).unwrap();
+                }
+                let before = if kept_hubs { hubs(harness, "tok-1") } else { persons(harness) };
+                let kept = BTreeMap::from([(shared.to_string_lossy().into_owned(), Kept::File { body: Some(before), modified: None })]);
+                note(&paths, harness, &Held { account: "Hub".into(), version: 1, kept, ..Held::default() });
+                std::fs::write(&shared, hubs(harness, "tok-1")).unwrap();
+                let shut = super::proxied_tests::shut(&grants_dir(&paths), 0o500, || {
+                    for _ in 0..2 {
+                        apply(&paths, &settings, &taken_back(harness)).unwrap_err();
+                        std::fs::write(&shared, hubs(harness, "tok-1")).unwrap();
+                        take_turn(&paths, &settings, harness, Some(&on_account())).unwrap_err();
+                        assert_eq!(std::fs::read_to_string(&shared).ok(), (!kept_hubs).then(|| persons(harness)), "{case}");
+                        std::fs::write(&shared, hubs(harness, "tok-1")).unwrap();
+                    }
+                });
+                if shut.is_none() {
+                    return;
+                }
+                assert_eq!(take_turn(&paths, &settings, harness, Some(&on_account())), Ok(RunAuth::Account), "{case}");
+                assert_eq!((std::fs::read_to_string(&shared).ok(), read_held(&paths, harness)), ((!kept_hubs).then(|| persons(harness)), Ok(None)), "{case}");
+            }
+        }
+    }
+
+    /// Where the person's own cannot be put back again, or whose is there
+    /// cannot be told, no turn runs on the account, and the note, which alone
+    /// has it, is kept till it can be.
+    #[cfg(unix)]
+    #[test]
+    fn a_note_that_alone_has_the_persons_sign_in_is_kept_till_it_is_back() {
+        use super::proxied_tests::shut;
+        for harness in SIGNED_IN {
+            for (what, noted) in [("home shut", false), ("home shut", true), ("half written", true), ("a linked folder", true)] {
+                let case = format!("{harness}, {what}, noted {noted}");
+                let (_dir, paths) = scratch();
+                let settings = Settings::default();
+                let (grant, at, own) = any_grant(&paths, harness, "tok-1");
+                let back = HarnessGrant { revoked: true, files: Vec::new(), ..grant.clone() };
+                let folder = at.parent().unwrap();
+                std::fs::create_dir_all(folder).unwrap();
+                std::fs::write(&at, &own).unwrap();
+                apply(&paths, &settings, &grant).unwrap();
+                let turn = || take_turn(&paths, &settings, harness, Some(&on_account()));
+                let stuck = |f: &dyn Fn()| shut(&grants_dir(&paths), 0o500, f);
+                let first = stuck(&|| {
+                    apply(&paths, &settings, &back).unwrap_err();
+                    std::fs::write(&at, if what == "half written" { "{ half".to_owned() } else { hubs_again(harness, "tok-1") }).unwrap();
+                });
+                if first.is_none() {
+                    return;
+                }
+                let fails = || {
+                    for _ in 0..2 {
+                        for why in [turn().expect_err(&case), apply(&paths, &settings, &back).expect_err(&case)] {
+                            assert!(!why.contains("tok-") && why.contains(&*folder.to_string_lossy()), "{case}: {why}");
+                            assert_eq!(why.contains("could not be checked"), what != "home shut", "{case}: {why}");
+                            assert!(!why.contains("is back"), "{case}: {why}");
+                            assert!(is_marked_not_put_back(&paths, harness), "{case}");
+                        }
+                        fence_sandbox_sleep(&paths, &settings).outcome.expect_err(&case);
+                        begin_session(&paths);
+                        assert_eq!(read_held(&paths, harness).unwrap().unwrap().kept.len(), 1, "{case}: noted still");
+                    }
+                };
+                match what {
+                    "home shut" if noted => drop(shut(folder, 0o500, fails)),
+                    "home shut" => drop(shut(folder, 0o500, || stuck(&fails))),
+                    "half written" => {
+                        fails();
+                        assert_eq!(std::fs::read_to_string(&at).unwrap(), "{ half", "{case}: left as it is");
+                        std::fs::write(&at, hubs_again(harness, "tok-1")).unwrap();
+                    }
+                    _ => {
+                        let outside = paths.data.join("outside");
+                        // Only a folder of its own inside the home.
+                        let folder = if folder == paths.harness_home(harness).unwrap() { continue } else { folder };
+                        std::fs::rename(folder, &outside).unwrap();
+                        std::os::unix::fs::symlink(&outside, folder).unwrap();
+                        fails();
+                        std::fs::remove_file(folder).unwrap();
+                        std::fs::rename(&outside, folder).unwrap();
+                    }
+                }
+                assert_eq!(turn(), Ok(RunAuth::Account), "{case}");
+                let own: Value = serde_json::from_str(&own).unwrap();
+                let now = json_at(&at);
+                if harness == "claude-code" { assert_eq!(now["claudeAiOauth"], own["claudeAiOauth"], "{case}") } else { assert_eq!(now, own, "{case}") }
+                assert_eq!(read_held(&paths, harness), Ok(None), "{case}");
+            }
+        }
+    }
+
+    /// `harness`'s take-back done while its note was stuck, the person's own
+    /// put back, and `since` written over that: where it is, the person's, and
+    /// the take-back. None where the note cannot be made stuck.
+    #[cfg(unix)]
+    fn put_back_then_written(paths: &Paths, harness: &str, since: &str) -> Option<(PathBuf, String, HarnessGrant)> {
+        let settings = Settings::default();
+        let (grant, at, own) = any_grant(paths, harness, "tok-1");
+        let back = HarnessGrant { revoked: true, files: Vec::new(), ..grant.clone() };
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(&at, &own).unwrap();
+        apply(paths, &settings, &grant).unwrap();
+        note(paths, harness, &Held { taken_back: true, ..read_held(paths, harness).unwrap().unwrap() });
+        super::proxied_tests::shut(&grants_dir(paths), 0o500, || {
+            apply(paths, &settings, &back).unwrap_err();
+            std::fs::write(&at, since).unwrap();
+        })?;
+        Some((at, own, back))
+    }
+
+    /// So too where what was taken back held no note, and a credential only
+    /// it said was taken back is written over the person's own: Codex's is
+    /// told by its shape, and theirs is back. Muse Code's and Claude Code's
+    /// cannot be told, so the note is kept, and a node started again puts
+    /// theirs back from it.
+    #[cfg(unix)]
+    #[test]
+    fn a_note_that_alone_has_the_persons_sign_in_outlives_what_was_taken_back() {
+        for harness in SIGNED_IN {
+            for way in ["turn", "take-back", "sleep"] {
+                let case = format!("{harness}, {way}");
+                let (_dir, paths) = scratch();
+                let settings = Settings::default();
+                let since = hubs_again(harness, "tok-0");
+                let Some((at, own, back)) = put_back_then_written(&paths, harness, &since) else { return };
+                let own: Value = serde_json::from_str(&own).unwrap();
+                let taken = taken_back_path(&paths, harness).unwrap();
+                std::fs::create_dir_all(taken.parent().unwrap()).unwrap();
+                std::fs::write(&taken, "not a note").unwrap();
+                let turn = || take_turn(&paths, &settings, harness, Some(&on_account()));
+                let go = || match way {
+                    "turn" => turn().map(drop),
+                    "take-back" => apply(&paths, &settings, &back).map(drop),
+                    _ => {
+                        let slept = fence_sandbox_sleep(&paths, &settings).outcome.map(drop);
+                        begin_session(&paths);
+                        slept
+                    }
+                };
+                if Copied::of(harness) == Some(Copied::Codex) {
+                    assert_eq!((go(), json_at(&at), read_held(&paths, harness)), (Ok(()), own, Ok(None)), "{case}");
+                    continue;
+                }
+                for _ in 0..2 {
+                    for why in [go().expect_err(&case), turn().expect_err(&case)] {
+                        assert!(why.contains("could not be checked") && why.contains(UNTOLD) && why.contains(&*at.to_string_lossy()), "{case}: {why}");
+                        assert!(!why.contains("is back") && !why.contains("tok-"), "{case}: {why}");
+                    }
+                    assert_eq!(take_turn(&paths, &settings, harness, Some(&TurnAuth::Api)), Ok(RunAuth::Api), "{case}");
+                    assert_eq!(std::fs::read_to_string(&at).unwrap(), since, "{case}: left as it is");
+                    assert_eq!(read_held(&paths, harness).unwrap().unwrap().kept.len(), 1, "{case}: noted still");
+                }
+                FENCES.lock().unwrap().remove(&paths.data);
+                assert_eq!((turn(), read_held(&paths, harness)), (Ok(RunAuth::Account), Ok(None)), "{case}");
+                assert_eq!(json_at(&at)["claudeAiOauth"], own["claudeAiOauth"], "{case}");
+                assert_eq!(json_at(&at)["providers"], own["providers"], "{case}");
+            }
+        }
+    }
+
+    /// A blank file over the person's own says nothing of the hub's: it is
+    /// left so, and the note goes.
+    #[cfg(unix)]
+    #[test]
+    fn a_blank_sign_in_file_keeps_no_note() {
+        for harness in SIGNED_IN {
+            let (_dir, paths) = scratch();
+            let Some((at, ..)) = put_back_then_written(&paths, harness, " \n") else { return };
+            assert_eq!(take_turn(&paths, &Settings::default(), harness, Some(&on_account())), Ok(RunAuth::Account), "{harness}");
+            assert_eq!((std::fs::read_to_string(&at).unwrap().as_str(), read_held(&paths, harness)), (" \n", Ok(None)), "{harness}");
+        }
+    }
+
+    /// What was taken back put aside before the sandbox sleeps, by the
+    /// take-back the hub sends first, or a turn, is not forgotten by then: no
+    /// sleep is said done over a sign-in that may be the hub's, the first nor
+    /// the next. No turn is held back for it till then. Settled by a sleep
+    /// that finds none, or the person's; by theirs put back; or by a grant.
+    #[test]
+    fn what_was_taken_back_put_aside_before_a_sleep_is_known_to_it() {
+        for harness in SIGNED_IN {
+            for (by, left_over) in [("take-back", false), ("take-back", true), ("account", true), ("api", true)] {
+                for there_now in ["the hub's", "none", "the person's", "granted"] {
+                    let case = format!("{harness}, by {by}, left over {left_over}, {there_now}");
                     let (_dir, paths) = scratch();
                     let settings = Settings::default();
-                    let shared = shared(&paths, harness);
-                    std::fs::create_dir_all(shared.parent().unwrap()).unwrap();
-                    std::fs::write(&shared, persons(harness)).unwrap();
-                    apply(&paths, &settings, &grant(harness, 1, "tok-1")).unwrap();
-                    if said {
-                        note(&paths, harness, &Held { taken_back: true, ..read_held(&paths, harness).unwrap().unwrap() });
+                    let (grant, at, _) = any_grant(&paths, harness, "tok-1");
+                    let back = HarnessGrant { revoked: true, files: Vec::new(), ..grant.clone() };
+                    // A Muse Code key of the person's has the hub's shape.
+                    let persons = if harness == "muse" { json!({ "schema_version": 1, "providers": {} }).to_string() } else { any_grant(&paths, harness, "").2 };
+                    let hubs = hubs_again(harness, "tok-1");
+                    apply(&paths, &settings, &grant).unwrap();
+                    apply(&paths, &settings, &back).unwrap();
+                    let _ = std::fs::remove_file(&at);
+                    match there_now {
+                        "the hub's" => std::fs::write(&at, &hubs).unwrap(),
+                        "the person's" => std::fs::write(&at, &persons).unwrap(),
+                        _ => {}
+                    }
+                    if left_over {
+                        note(&paths, harness, &Held { links_left: BTreeSet::from([at.to_string_lossy().into_owned()]), ..Held::default() });
+                    }
+                    let taken = taken_back_path(&paths, harness).unwrap();
+                    std::fs::write(&taken, "not a note").unwrap();
+                    let turn = |auth: TurnAuth| take_turn(&paths, &settings, harness, Some(&auth)).map(drop);
+                    let sleep = || {
+                        let slept = fence_sandbox_sleep(&paths, &settings).outcome;
+                        begin_session(&paths);
+                        slept
+                    };
+                    let done = match by {
+                        "take-back" => apply(&paths, &settings, &back).map(drop),
+                        "account" => turn(on_account()),
+                        _ => turn(TurnAuth::Api),
+                    };
+                    assert_eq!((done, turn(on_account())), (Ok(()), Ok(())), "{case}: no turn is held back");
+                    assert!(!there(&taken) && is_begun_again(&paths, harness), "{case}: put aside");
+                    assert_eq!(read_held(&paths, harness), Ok(None), "{case}");
+                    match there_now {
+                        "the hub's" => {
+                            for _ in 0..2 {
+                                let why = sleep().expect_err(&case);
+                                assert!(why.contains(&*at.to_string_lossy()) && why.contains(UNTOLD) && !why.contains("tok-1"), "{case}: {why}");
+                                assert_eq!(why.matches(UNTOLD).count(), 1, "{case}: said once: {why}");
+                                assert_eq!(std::fs::read_to_string(&at).unwrap(), hubs, "{case}: left as it is");
+                            }
+                            std::fs::remove_file(&at).unwrap();
+                        }
+                        "granted" => {
+                            apply(&paths, &settings, &HarnessGrant { version: 2, ..any_grant(&paths, harness, "tok-2").0 }).unwrap();
+                            assert!(!is_begun_again(&paths, harness), "{case}");
+                            continue;
+                        }
+                        _ => {}
+                    }
+                    assert_eq!(sleep(), Ok(Vec::new()), "{case}");
+                    assert!(!is_begun_again(&paths, harness) && !is_untold(&paths, harness), "{case}: settled");
+                }
+            }
+            // The person's own put back by the take-back: slept on, a Muse
+            // Code key too, though it has the hub's shape.
+            let (_dir, paths) = scratch();
+            let settings = Settings::default();
+            let (grant, at, own) = any_grant(&paths, harness, "tok-1");
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(&at, &own).unwrap();
+            apply(&paths, &settings, &grant).unwrap();
+            let taken = taken_back_path(&paths, harness).unwrap();
+            std::fs::create_dir_all(taken.parent().unwrap()).unwrap();
+            std::fs::write(&taken, "not a note").unwrap();
+            apply(&paths, &settings, &HarnessGrant { revoked: true, files: Vec::new(), ..grant }).unwrap();
+            assert_eq!((fence_sandbox_sleep(&paths, &settings).outcome, json_at(&at)), (Ok(Vec::new()), serde_json::from_str(&own).unwrap()), "{harness}: put back");
+        }
+    }
+
+    /// The hub's credential written again once a take-back put the person's
+    /// own back, the note stuck, and a newer grant then written over it: that
+    /// one taken back gives the person's own back, never the hub's from
+    /// before. A sign-in the person made since is theirs all the same, a key
+    /// of Muse Code's too, which only its digest tells from the hub's. An
+    /// earlier node's note has no digests: Codex's is told by its shape.
+    #[cfg(unix)]
+    #[test]
+    fn a_newer_grant_over_one_written_again_keeps_the_persons_from_before() {
+        for harness in SIGNED_IN {
+            for (since, digests) in [("the hub's", true), ("the hub's", false), ("the person's", true)] {
+                // Nothing tells Muse Code's or Claude Code's without one.
+                if !digests && Copied::of(harness) != Some(Copied::Codex) {
+                    continue;
+                }
+                for granted_stuck in [true, false] {
+                    let case = format!("{harness}, {since}, digests {digests}, granted while stuck {granted_stuck}");
+                    let (_dir, paths) = scratch();
+                    let settings = Settings::default();
+                    let (grant, at, own) = any_grant(&paths, harness, "tok-1");
+                    let newer = HarnessGrant { version: 2, ..any_grant(&paths, harness, "tok-2").0 };
+                    let back = |grant: &HarnessGrant| HarnessGrant { revoked: true, files: Vec::new(), ..grant.clone() };
+                    let persons = own.replace("own", "newer");
+                    let theirs: Value = serde_json::from_str(if since == "the person's" { &persons } else { &own }).unwrap();
+                    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+                    std::fs::write(&at, &own).unwrap();
+                    apply(&paths, &settings, &grant).unwrap();
+                    let hubs = std::fs::read_to_string(&at).unwrap();
+                    if !digests {
+                        note(&paths, harness, &Held { granted_digests: BTreeSet::new(), ..read_held(&paths, harness).unwrap().unwrap() });
                     }
                     let shut = super::proxied_tests::shut(&grants_dir(&paths), 0o500, || {
-                        apply(&paths, &settings, &taken_back(harness)).unwrap_err();
-                        assert_eq!(std::fs::read_to_string(&shared).unwrap(), persons(harness));
-                        std::fs::write(&shared, hubs(harness, "tok-1")).unwrap();
-                        if by_sleep {
-                            fence_sandbox_sleep(&paths, &settings).outcome.unwrap_err();
-                            begin_session(&paths);
-                        } else {
-                            take_turn(&paths, &settings, harness, Some(&on_account())).unwrap_err();
+                        apply(&paths, &settings, &back(&grant)).unwrap_err();
+                        std::fs::write(&at, if since == "the person's" { &persons } else { &hubs }).unwrap();
+                        if granted_stuck {
+                            apply(&paths, &settings, &newer).unwrap_err();
+                            assert_eq!(is_marked_not_put_back(&paths, harness), since == "the hub's", "{case}");
                         }
-                        assert!(!there(&shared), "{harness} said {said} by_sleep {by_sleep}");
                     });
                     if shut.is_none() {
                         return;
                     }
+                    assert_eq!(apply(&paths, &settings, &newer), Ok(true), "{case}");
+                    assert!(std::fs::read_to_string(&at).unwrap().contains("tok-2"), "{case}: granted");
+                    assert_eq!(apply(&paths, &settings, &back(&newer)), Ok(true), "{case}");
+                    assert_eq!((json_at(&at), read_held(&paths, harness)), (theirs, Ok(None)), "{case}");
+                    assert_eq!(take_turn(&paths, &settings, harness, Some(&on_account())), Ok(RunAuth::Account), "{case}");
                 }
+            }
+        }
+    }
+
+    /// What was taken back put aside as a sandbox sleeps, as it held no note:
+    /// a shared sign-in of the hub's shape may be one it said was taken back,
+    /// so no sleep is said done over it, the next one neither, and it is left
+    /// as it is, till it is gone, is the person's, or is granted over. One
+    /// that cannot be the hub's, or none, is slept on. So too with the note
+    /// of an earlier take-back left, which puts nothing back.
+    #[test]
+    fn no_sandbox_sleeps_on_a_sign_in_none_can_tell_from_what_was_taken_back() {
+        for harness in SIGNED_IN {
+            for left_over in [false, true] {
+                for there_now in ["none", "the person's", "removed", "signed in again", "granted", "half", "not text", "a folder"] {
+                    let case = format!("{harness}, left over {left_over}, {there_now}");
+                    let (_dir, paths) = scratch();
+                    let settings = Settings::default();
+                    let (grant, at, _) = any_grant(&paths, harness, "tok-1");
+                    let back = HarnessGrant { revoked: true, files: Vec::new(), ..grant.clone() };
+                    // A Muse Code key of the person's has the hub's shape.
+                    let persons = if harness == "muse" { json!({ "schema_version": 1, "providers": {} }).to_string() } else { any_grant(&paths, harness, "").2 };
+                    apply(&paths, &settings, &grant).unwrap();
+                    apply(&paths, &settings, &back).unwrap();
+                    let _ = std::fs::remove_file(&at);
+                    match there_now {
+                        "none" => {}
+                        "the person's" => std::fs::write(&at, &persons).unwrap(),
+                        "half" => std::fs::write(&at, "{ half").unwrap(),
+                        "not text" => std::fs::write(&at, b"{\"a\":\"\xff\"}").unwrap(),
+                        "a folder" => std::fs::create_dir(&at).unwrap(),
+                        _ => std::fs::write(&at, hubs_again(harness, "tok-1")).unwrap(),
+                    }
+                    if left_over {
+                        note(&paths, harness, &Held { links_left: BTreeSet::from([at.to_string_lossy().into_owned()]), ..Held::default() });
+                    }
+                    let taken = taken_back_path(&paths, harness).unwrap();
+                    std::fs::write(&taken, "not a note").unwrap();
+                    let was = std::fs::read(&at).ok();
+                    let sleep = || {
+                        let slept = fence_sandbox_sleep(&paths, &settings).outcome;
+                        begin_session(&paths);
+                        slept
+                    };
+                    let slept = sleep();
+                    assert_eq!(std::fs::read_to_string(taken.with_file_name(format!("{harness}.json.corrupt"))).unwrap(), "not a note", "{case}: put aside");
+                    assert_eq!(std::fs::read(&at).ok(), was, "{case}: left as it is");
+                    if there_now == "none" || there_now == "the person's" {
+                        assert!(slept.is_ok() && sleep().is_ok(), "{case}: {slept:?}");
+                        assert_eq!(take_turn(&paths, &settings, harness, Some(&on_account())), Ok(RunAuth::Account), "{case}");
+                        continue;
+                    }
+                    for slept in [slept, sleep(), sleep()] {
+                        let why = slept.expect_err(&case);
+                        assert!(why.contains(&*at.to_string_lossy()) && why.contains(UNTOLD) && !why.contains("tok-1"), "{case}: {why}");
+                        assert_eq!(std::fs::read(&at).ok(), was, "{case}: left as it is");
+                    }
+                    take_turn(&paths, &settings, harness, Some(&on_account())).expect_err(&case);
+                    assert_eq!(take_turn(&paths, &settings, harness, Some(&TurnAuth::Api)), Ok(RunAuth::Api), "{case}");
+                    match there_now {
+                        "signed in again" => std::fs::write(&at, &persons).unwrap(),
+                        "granted" => {
+                            apply(&paths, &settings, &HarnessGrant { version: 2, ..any_grant(&paths, harness, "tok-2").0 }).unwrap();
+                            assert_eq!(sleep(), Ok(vec![harness.to_owned()]), "{case}");
+                            assert!(!std::fs::read_to_string(&at).unwrap_or_default().contains("tok-"), "{case}");
+                        }
+                        "a folder" => std::fs::remove_dir(&at).unwrap(),
+                        _ => std::fs::remove_file(&at).unwrap(),
+                    }
+                    assert_eq!(sleep(), Ok(Vec::new()), "{case}");
+                    assert_eq!(take_turn(&paths, &settings, harness, Some(&on_account())), Ok(RunAuth::Account), "{case}");
+                }
+            }
+        }
+    }
+
+    /// Nor is that forgotten where the note of the take-back is stuck as the
+    /// sandbox sleeps, and no longer is at the next sleep, turn or take-back.
+    /// One whose own sign-in that sleep puts back is slept on.
+    #[cfg(unix)]
+    #[test]
+    fn a_sign_in_none_can_tell_is_not_forgotten_with_a_stuck_note() {
+        use super::proxied_tests::shut;
+        for harness in SIGNED_IN {
+            for next in ["sleep", "turn", "take-back", "held"] {
+                let case = format!("{harness}, {next}");
+                let (_dir, paths) = scratch();
+                let settings = Settings::default();
+                let (grant, at, own) = any_grant(&paths, harness, "tok-1");
+                let back = HarnessGrant { revoked: true, files: Vec::new(), ..grant.clone() };
+                let taken = taken_back_path(&paths, harness).unwrap();
+                std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+                std::fs::write(&at, &own).unwrap();
+                apply(&paths, &settings, &grant).unwrap();
+                std::fs::create_dir_all(taken.parent().unwrap()).unwrap();
+                let sleep = || {
+                    let slept = fence_sandbox_sleep(&paths, &settings).outcome;
+                    begin_session(&paths);
+                    slept
+                };
+                if next == "held" {
+                    std::fs::write(&taken, "not a note").unwrap();
+                    assert_eq!((sleep(), sleep()), (Ok(vec![harness.to_owned()]), Ok(Vec::new())), "{case}");
+                    assert_eq!(json_at(&at), serde_json::from_str::<Value>(&own).unwrap(), "{case}: put back");
+                    continue;
+                }
+                note(&paths, harness, &Held { links_left: BTreeSet::from([at.to_string_lossy().into_owned()]), ..Held::default() });
+                // One taken back long before, which only that note said.
+                let hubs = hubs_again(harness, "tok-0");
+                std::fs::write(&at, &hubs).unwrap();
+                std::fs::write(&taken, "not a note").unwrap();
+                let shut = shut(&grants_dir(&paths), 0o500, || sleep().unwrap_err());
+                let Some(why) = shut else { return };
+                assert!(why.contains(UNTOLD) && !why.contains("tok-"), "{case}: {why}");
+                for _ in 0..2 {
+                    let why = match next {
+                        "sleep" => sleep().map(drop),
+                        "turn" => take_turn(&paths, &settings, harness, Some(&on_account())).map(drop),
+                        _ => apply(&paths, &settings, &back).map(drop),
+                    };
+                    assert!(why.as_ref().is_err_and(|why| why.contains(UNTOLD) && !why.contains("is back") && !why.contains("tok-")), "{case}: {why:?}");
+                    assert_eq!(std::fs::read_to_string(&at).unwrap(), hubs, "{case}: left as it is");
+                }
+                std::fs::remove_file(&at).unwrap();
+                assert!(sleep().is_ok(), "{case}");
+                assert_eq!((read_held(&paths, harness), take_turn(&paths, &settings, harness, Some(&on_account()))), (Ok(None), Ok(RunAuth::Account)), "{case}");
             }
         }
     }
@@ -8742,8 +9461,26 @@ mod copies_tests {
         for unread in [&b"{\"claudeAiOauth\":{\"accessToken\":\"tok-1\""[..], b"[]", b"{\"claudeAiOauth\":\"\xff\"}"] {
             std::fs::write(&at, unread).unwrap();
             refused();
+            // It says what to do, not that the hub's is there, nor of a grant.
+            let sleep = fence_sandbox_sleep(&paths, &settings).outcome.unwrap_err();
+            begin_session(&paths);
+            mark_not_put_back(&paths, harness, true);
+            let settled = [apply(&paths, &settings, &back).unwrap_err(), take_turn(&paths, &settings, harness, Some(&on_account())).unwrap_err()];
+            mark_not_put_back(&paths, harness, false);
+            for why in settled.into_iter().chain([take_turn(&paths, &settings, harness, Some(&on_account())).unwrap_err(), apply(&paths, &settings, &back).unwrap_err(), sleep]) {
+                assert!(why.contains("could not be checked") && why.contains(&*at.to_string_lossy()) && why.contains("fix or remove that file, then sign in again"), "{why}");
+                assert!(!why.contains("the grant not written") && !why.contains("is still there:") && !why.contains("tok-1"), "{why}");
+                assert_eq!(why.matches(&*at.to_string_lossy()).count(), 1, "said once: {why}");
+            }
+            assert_eq!(std::fs::read(&at).unwrap(), unread, "left as it is");
+            // Nor does a take-back that would put a sign-in back in it.
+            let kept = Kept::Key { key: CLAUDE_SIGN_IN_KEY.into(), value: None };
+            let why = put_back(&paths, &paths.harness_home(harness).unwrap(), &at, &kept).unwrap_err();
+            assert!(why.contains("fix or remove that file") && !why.contains("the grant not written") && !why.contains("tok-1"), "{why}");
             assert_eq!(std::fs::read(&at).unwrap(), unread, "left as it is");
         }
+        std::fs::write(&at, "[]").unwrap();
+        assert!(apply(&paths, &settings, &grant).unwrap_err().contains("the grant not written"));
         for none in ["", " \n", "{}"] {
             std::fs::write(&at, none).unwrap();
             assert_eq!(clear_revoked_shared(&paths, harness), Ok(false), "{none:?}");
@@ -8752,7 +9489,10 @@ mod copies_tests {
         {
             let hubs = claude_file(Some(json!({ "accessToken": "tok-1" }))).to_string();
             std::fs::write(&at, &hubs).unwrap();
-            super::proxied_tests::shut(at.parent().unwrap(), 0o500, refused);
+            super::proxied_tests::shut(at.parent().unwrap(), 0o500, || {
+                refused();
+                assert!(take_turn(&paths, &settings, harness, Some(&on_account())).unwrap_err().starts_with("a sign-in that was taken back is still there: "));
+            });
             assert_eq!(std::fs::read_to_string(&at).unwrap(), hubs);
             let (folder, outside) = (at.parent().unwrap(), paths.data.join("outside"));
             std::fs::rename(folder, &outside).unwrap();
@@ -8798,7 +9538,14 @@ mod copies_tests {
                 assert_eq!(read_held(&paths, harness), Ok(None), "{by}");
             }
             match by {
-                "sleep" => assert_eq!(fence_sandbox_sleep(&paths, &settings).outcome, Ok(Vec::new())),
+                // Whose it is cannot be told any more: never slept on.
+                "sleep" => {
+                    for _ in 0..2 {
+                        let why = fence_sandbox_sleep(&paths, &settings).outcome.unwrap_err();
+                        assert!(why.contains(&*at.to_string_lossy()) && !why.contains("maybe-own"), "{why}");
+                    }
+                    assert!(std::fs::read_to_string(&at).unwrap().contains("maybe-own"), "left as it is");
+                }
                 "none held" => assert_eq!(apply(&paths, &settings, &back), Ok(false)),
                 _ => assert_eq!(apply(&paths, &settings, &back), Ok(true)),
             }
@@ -8894,52 +9641,78 @@ mod copies_tests {
 
     /// A turn that carries a grant older than one taken back whose file could
     /// not be put back never runs on what is there, the note saying so or
-    /// not: it is refused, as one with no grant is, till the person's own is
-    /// back. Over a grant held, it runs on that.
+    /// not: it is refused, as one with no grant is, while the person's own
+    /// cannot be back, or that cannot be noted, and says which. Once it can,
+    /// it is put back by that turn, or that grant's own frame, which says so,
+    /// and the grant is not written. Over a grant held, it runs on that.
     #[cfg(unix)]
     #[test]
     fn a_grant_older_than_one_not_put_back_yet_is_refused() {
         use super::proxied_tests::shut;
         for harness in SIGNED_IN {
-            for noted in [true, false] {
-                let (_dir, paths) = scratch();
-                let settings = Settings::default();
-                let (grant, at, own) = any_grant(&paths, harness, "tok-5");
-                let grant = HarnessGrant { version: 5, ..grant };
-                let older = HarnessGrant { version: 4, ..any_grant(&paths, harness, "tok-4").0 };
-                let back = HarnessGrant { revoked: true, files: Vec::new(), ..grant.clone() };
-                let turn = || take_turn(&paths, &settings, harness, Some(&TurnAuth::Account { grant: Some(older.clone()) }));
-                std::fs::create_dir_all(at.parent().unwrap()).unwrap();
-                std::fs::write(&at, &own).unwrap();
-                apply(&paths, &settings, &grant).unwrap();
-                assert_eq!((turn(), apply(&paths, &settings, &older)), (Ok(RunAuth::Account), Ok(false)), "{harness}: held");
-                let refused = || {
-                    for why in [turn().unwrap_err(), apply(&paths, &settings, &older).unwrap_err()] {
-                        assert!(why.contains("could not be put back yet") && !why.contains("tok-"), "{why}");
-                    }
-                    assert!(std::fs::read_to_string(&at).unwrap().contains("tok-5"), "{harness}: the hub's still");
-                };
-                let done = shut(at.parent().unwrap(), 0o500, || {
+            for (home_shut, grants_shut) in [(true, false), (true, true), (false, true)] {
+                for by_turn in [true, false] {
+                    let case = format!("{harness}, home shut {home_shut}, grants shut {grants_shut}, by turn {by_turn}");
+                    let (_dir, paths) = scratch();
+                    let settings = Settings::default();
+                    let (grant, at, own) = any_grant(&paths, harness, "tok-5");
+                    let grant = HarnessGrant { version: 5, ..grant };
+                    let older = HarnessGrant { version: 4, ..any_grant(&paths, harness, "tok-4").0 };
+                    let back = HarnessGrant { revoked: true, files: Vec::new(), ..grant.clone() };
+                    let turn = || take_turn(&paths, &settings, harness, Some(&TurnAuth::Account { grant: Some(older.clone()) }));
+                    let is_own = || assert_eq!(json_at(&at), serde_json::from_str::<Value>(&own).unwrap(), "{case}: the person's own");
+                    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+                    std::fs::write(&at, &own).unwrap();
+                    apply(&paths, &settings, &grant).unwrap();
+                    assert_eq!((turn(), apply(&paths, &settings, &older)), (Ok(RunAuth::Account), Ok(false)), "{case}: held");
                     let fail = || {
                         apply(&paths, &settings, &back).unwrap_err();
-                        assert_eq!(read_held(&paths, harness).unwrap().unwrap().taken_back, noted, "{harness}");
-                        refused();
+                        assert_eq!(read_held(&paths, harness).unwrap().unwrap().taken_back, !grants_shut, "{case}");
+                        for why in [turn().unwrap_err(), apply(&paths, &settings, &older).unwrap_err()] {
+                            assert_eq!((why.contains("could not be put back yet"), why.contains("could not be noted yet")), (home_shut, !home_shut), "{case}: {why}");
+                            assert!(why.contains("a grant older than the one taken back is not written") && !why.contains("tok-"), "{case}: {why}");
+                        }
+                        if home_shut { assert!(std::fs::read_to_string(&at).unwrap().contains("tok-5"), "{case}: the hub's still") } else { is_own() }
                     };
-                    if noted {
+                    let shut_grants = || {
+                        if grants_shut {
+                            return shut(&grants_dir(&paths), 0o500, fail);
+                        }
                         fail();
-                        return Some(());
+                        Some(())
+                    };
+                    let done = if home_shut { shut(at.parent().unwrap(), 0o500, shut_grants).flatten() } else { shut_grants() };
+                    if done.is_none() {
+                        return;
                     }
-                    shut(&grants_dir(&paths), 0o500, fail)
-                });
-                if done.flatten().is_none() {
-                    return;
+                    if by_turn { assert_eq!(turn(), Ok(RunAuth::Account), "{case}") } else { assert_eq!(apply(&paths, &settings, &older), Ok(true), "{case}: its files moved") }
+                    is_own();
+                    assert_eq!(read_held(&paths, harness), Ok(None), "{case}: nothing is held, the older grant neither");
+                    assert!(!is_marked_not_put_back(&paths, harness), "{case}");
+                    assert_eq!(turn(), Ok(RunAuth::Account), "{case}");
+                    assert!(std::fs::read_to_string(&at).unwrap().contains("tok-4"), "{case}: written, none being held");
                 }
-                refused();
-                assert_eq!(take_turn(&paths, &settings, harness, Some(&on_account())), Ok(RunAuth::Account));
-                assert_eq!(json_at(&at), serde_json::from_str::<Value>(&own).unwrap(), "{harness}: the person's own");
-                assert_eq!(turn(), Ok(RunAuth::Account), "{harness}");
-                assert!(std::fs::read_to_string(&at).unwrap().contains("tok-4"), "{harness}: written, none being held");
             }
+        }
+    }
+
+    /// Nor does such a turn run where a credential taken back is there once
+    /// its files are: what the note had was itself the hub's, and it cannot
+    /// be looked at whether that is there.
+    #[test]
+    fn a_grant_older_than_one_taken_back_leaves_none_of_the_hubs() {
+        for harness in HARNESSES {
+            let (_dir, paths) = scratch();
+            let settings = Settings::default();
+            let shared = shared(&paths, harness);
+            apply(&paths, &settings, &grant(harness, 5, "tok-1")).unwrap();
+            apply(&paths, &settings, &taken_back(harness)).unwrap();
+            // An earlier node kept the hub's as the person's.
+            let kept = BTreeMap::from([(shared.to_string_lossy().into_owned(), Kept::File { body: Some(hubs(harness, "tok-1")), modified: None })]);
+            note(&paths, harness, &Held { account: "Hub".into(), version: 5, kept, taken_back: true, ..Held::default() });
+            std::fs::write(&shared, hubs(harness, "tok-2")).unwrap();
+            assert_eq!(apply(&paths, &settings, &grant(harness, 4, "tok-4")), Ok(true), "{harness}");
+            assert_eq!((there(&shared), read_held(&paths, harness)), (false, Ok(None)), "{harness}");
         }
     }
 
@@ -9238,7 +10011,8 @@ mod copies_tests {
                 let outside = link(folder);
                 let why = clear_revoked_shared(&paths, harness).unwrap_err();
                 assert!(why.contains(&*folder.to_string_lossy()), "{why}");
-                assert_eq!(take_turn(&paths, &settings, harness, Some(&on_account())).unwrap_err(), format!("a sign-in that was taken back is still there: {why}"));
+                assert_eq!(take_turn(&paths, &settings, harness, Some(&on_account())).unwrap_err(), why);
+                assert!(why.starts_with("whether a sign-in that was taken back is still there could not be checked: "), "{why}");
                 take_turn(&paths, &settings, harness, Some(&TurnAuth::Api)).unwrap();
                 assert!(there(&shared), "{harness}: {}", folder.display());
                 unlink(folder, &outside);
@@ -9385,7 +10159,14 @@ mod copies_tests {
                 match by {
                     "held" => assert_eq!(apply(&paths, &settings, &taken_back(harness)), Ok(true)),
                     "none held" => assert_eq!(apply(&paths, &settings, &taken_back(harness)), Ok(false)),
-                    _ => assert_eq!(fence_sandbox_sleep(&paths, &settings).outcome, Ok(Vec::new())),
+                    // Whose the shared one is cannot be told any more: never
+                    // slept on.
+                    _ => {
+                        for _ in 0..2 {
+                            let why = fence_sandbox_sleep(&paths, &settings).outcome.unwrap_err();
+                            assert!(why.contains(&*shared.to_string_lossy()) && !why.contains("maybe-own"), "{harness}: {why}");
+                        }
+                    }
                 }
                 begin_session(&paths);
                 assert_eq!(std::fs::read(&aside).unwrap(), b"not a note \xff", "{harness} {by}: put aside");
@@ -9395,6 +10176,10 @@ mod copies_tests {
                 if by != "held" {
                     assert_eq!(std::fs::read_to_string(&shared).unwrap(), hubs(harness, "maybe-own"), "{harness} {by}");
                     std::fs::remove_file(&shared).unwrap();
+                }
+                if by == "sleep" {
+                    assert_eq!(fence_sandbox_sleep(&paths, &settings).outcome, Ok(Vec::new()), "{harness}: gone");
+                    begin_session(&paths);
                 }
                 write_copy(&at, &persons(harness));
                 assert_eq!(adopt(&paths, harness, &at), Ok(true), "{harness} {by}: kept again");
