@@ -154,6 +154,11 @@ pub struct PullBatch {
     /// database file of a kind only read); none: as the provider says under
     /// the source's settings ([`VaultSyncAdapter::writes_back`]).
     pub supports_writeback: Option<bool>,
+    /// The manager's vaults this pull read whole, by every id an item of
+    /// theirs may be kept under (`<id>:<item>`), where the manager tells: an
+    /// item missing from a vault not among them is one the credential may
+    /// open no more, never one deleted. None: not told. Never on the wire.
+    pub vaults_listed: Option<BTreeSet<String>>,
 }
 
 /// Write one item back.
@@ -758,10 +763,10 @@ mod tests {
             })
         };
         let items = || vec![listed("login", pill_proto::vault::SecretKind::Password), listed("totp", pill_proto::vault::SecretKind::Totp), listed("note", pill_proto::vault::SecretKind::Generic)];
-        let jit = bounded_for(PullBatch { items: items(), complete: true, truncated: false, supports_writeback: None }, SyncMode::JitMetadata);
+        let jit = bounded_for(PullBatch { items: items(), complete: true, truncated: false, supports_writeback: None, vaults_listed: None }, SyncMode::JitMetadata);
         assert_eq!(jit.items.iter().map(|i| i.external_id.as_str()).collect::<Vec<_>>(), ["login", "totp"], "no placeholder value needed; a note is still no login");
         assert!(jit.complete);
-        let mirror = bounded(PullBatch { items: items(), complete: true, truncated: false, supports_writeback: None });
+        let mirror = bounded(PullBatch { items: items(), complete: true, truncated: false, supports_writeback: None, vaults_listed: None });
         assert!(mirror.items.is_empty(), "a mirror keeps values: none read is nothing to keep");
         // A JIT pull that read a TOTP key still keeps it (its `has_totp`).
         let with_totp = listed("t2", pill_proto::vault::SecretKind::Password).with(|i| i.totp_uri = Some("otpauth://totp/x?secret=JBSWY3DPEHPK3PXP".into()));
@@ -910,20 +915,20 @@ mod tests {
             i.notes = Some("é".repeat(20_000));
             i.urls = vec!["https://a.example".into(), format!("https://b.example/{}", "x".repeat(3000))];
         });
-        let batch = bounded(PullBatch { items: vec![login("a"), note, long], complete: true, truncated: false, supports_writeback: None });
+        let batch = bounded(PullBatch { items: vec![login("a"), note, long], complete: true, truncated: false, supports_writeback: None, vaults_listed: None });
         assert_eq!(batch.items.len(), 2, "a note with no password or TOTP key is left out");
         assert!(batch.complete && !batch.truncated);
         let cut = &batch.items[1];
         assert!(cut.notes.as_ref().unwrap().len() <= NOTES_BYTES_MOST && cut.urls.len() == 1);
         let many: Vec<ExternalItem> = (0..2000).map(|n| login(&n.to_string()).with(|i| i.notes = Some("x".repeat(4000)))).collect();
-        let batch = bounded(PullBatch { items: many, complete: true, truncated: false, supports_writeback: None });
+        let batch = bounded(PullBatch { items: many, complete: true, truncated: false, supports_writeback: None, vaults_listed: None });
         assert!(batch.truncated && !batch.complete, "past its bytes, the rest left out and never complete");
         assert!(batch.items.iter().map(item_wire_bytes).sum::<usize>() <= PULL_BYTES_MOST);
         // Control characters escape to six bytes each on the wire: counted so.
         let noisy: Vec<ExternalItem> = (0..200).map(|n| login(&n.to_string()).with(|i| i.notes = Some("\u{1}".repeat(NOTES_BYTES_MOST)))).collect();
         let raw: usize = noisy.iter().map(item_bytes).sum();
         assert!(raw < PULL_BYTES_MOST, "the raw bytes alone fit");
-        let batch = bounded(PullBatch { items: noisy, complete: true, truncated: false, supports_writeback: None });
+        let batch = bounded(PullBatch { items: noisy, complete: true, truncated: false, supports_writeback: None, vaults_listed: None });
         assert!(batch.truncated && batch.items.iter().map(item_wire_bytes).sum::<usize>() <= PULL_BYTES_MOST, "on the wire they do not");
     }
 

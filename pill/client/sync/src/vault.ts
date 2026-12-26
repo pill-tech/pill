@@ -932,8 +932,11 @@ export const SYNC_ERROR_WORDS: Readonly<Record<string, string>> = {
   pass_cli_cannot_write_notes: "Notes can't sync back",
   pass_cli_cannot_update_secret_fields: "Passwords and notes can't sync back",
   pass_cli_cannot_remove_urls: "Removing websites can't sync back",
+  url_with_comma: "Website addresses can't contain commas",
   // A login its manager was asked for and could not tell: its vault is not the token's any more, or two vaults hold it.
   share_not_found: "Vault access changed",
+  // The one vault its settings name is none of the token's.
+  unknown_vault: "Vault access changed",
   ambiguous_item_id: "Duplicate login ID",
 };
 export function syncErrorWords(code: string | undefined): string {
