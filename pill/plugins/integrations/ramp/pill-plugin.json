@@ -119,5 +119,45 @@
       "mcp.ramp.com",
       "api.ramp.com"
     ]
-  }
+  },
+  "triggers_policy": "enabled",
+  "triggers": [
+    {
+      "kind": "mcp_poll",
+      "id": "transactions.new",
+      "name": "New card transaction",
+      "description": "Each new card charge the member may see in Ramp, the whole business's where their role allows it, never a declined one. Read from the 200 newest.",
+      "tool_name": "ramp_get_transactions",
+      "tool_args": {
+        "rationale": "Look for new card transactions, to tell the member about them.",
+        "transactions_to_retrieve": "all_transactions_across_entire_business",
+        "page_size": 200,
+        "include_count": false
+      },
+      "poll_interval_secs": 300,
+      "items_path": "transactions",
+      "order": "newest_first",
+      "dedupe_key": "transaction_uuid",
+      "filter_fields": ["state", "approval_status", "merchant_name", "transaction_category", "amount_currency", "spent_by_user_uuid", "spent_by_current_user"],
+      "event_schema": {
+        "type": "object",
+        "required": ["transaction_uuid"],
+        "properties": {
+          "transaction_uuid": { "type": "string" },
+          "transaction_time": { "type": "string" },
+          "amount": { "type": "string" },
+          "amount_value": { "type": ["string", "null"], "description": "Decimal text. A refund is negative." },
+          "amount_currency": { "type": ["string", "null"] },
+          "merchant_name": { "type": ["string", "null"] },
+          "state": { "type": ["string", "null"], "description": "PENDING or CLEARED." },
+          "approval_status": { "type": ["string", "null"] },
+          "spent_by_user": { "type": ["string", "null"] },
+          "spent_by_user_uuid": { "type": ["string", "null"] },
+          "spent_by_current_user": { "type": ["boolean", "null"] },
+          "transaction_category": { "type": ["string", "null"] },
+          "transaction_link": { "type": ["string", "null"] }
+        }
+      }
+    }
+  ]
 }

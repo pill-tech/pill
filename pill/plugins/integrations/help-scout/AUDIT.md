@@ -43,8 +43,12 @@ Help Scout documents its tools by area rather than by name: conversations (with 
 
 ## Checks
 
-- **No webhooks.** No listener, no triggers, `permissions.public_webhook` absent.
+- **No webhooks.** No listener, `permissions.public_webhook` absent.
 - **Data leaves the workspace.** Every call goes to Help Scout; the first safety note and the tier badge say so.
+
+## Triggers
+
+None yet. Help Scout names areas (conversations, customers, inboxes) and no tool (https://docs.helpscout.com/article/1779-connect-your-ai-agent-with-help-scout-to-search-conversations-and-pull). The names found elsewhere belong to other people's servers. Left out until a signed-in `tools/list` and one answer have been read. Looked for on 2026-12-26.
 
 ## Re-audit
 

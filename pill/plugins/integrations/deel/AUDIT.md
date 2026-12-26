@@ -43,12 +43,26 @@ Timesheets and tracked time stay read-only too. Deel's API documentation says ap
 ## Runtime review
 
 - **Where it runs.** `hub_direct`: the hub calls Deel itself. No program runs on any node.
-- **Webhooks.** None: `webhooks:*` is never asked for, and a remote MCP has no `triggers`.
+- **Webhooks.** None: `webhooks:*` is never asked for. Triggers are the hub's own calls (Triggers, below).
 - **Telemetry.** None of Pill's.
 
 ## Open-source alternatives considered
 
 Deel publishes no open-source MCP server of its own. Community servers wrap Deel's REST API with an organization API token. Rejected.
+
+## Triggers
+
+Read from Deel's own MCP tools reference (https://developer.deel.com/mcp/reference/tools-reference) and its REST reference (`GET /rest/contracts`), 2026-12-26. Not yet run against a live account.
+
+| Trigger | Call | Every | Reads |
+|---|---|---|---|
+| `contracts.changed` | `contract_list`, no arguments | 900 s | `data`, by `id`: `status`, `is_archived`, `termination_date` |
+
+- **What is proven how.** The tools reference shows this very call, `"arguments": {}`, and an answer whose text is `{"data": [{"id", "title", ...}]}`. The three watched fields are from REST; Deel says each tool maps to an API operation. If the tool leaves them out, nothing would ever fire: check them against the first signed-in answer.
+- **The first 50 contracts.** That is REST's default page, in no stated order. `limit`, `statuses` and `sort_by` are published for REST alone, so none is sent. An organization with more is watched only in part, and a contract that enters or leaves the page reads as `added` or `removed`; the trigger says so.
+- **Not time off, yet.** `timeoff_request_list` lists requests "for a profile", and the argument that names the profile is not published.
+- **Pace.** Deel allows 5 requests a second for an organization, shared by all of its tokens.
+- The hub calls it only if the signed-in `tools/list` marks it `readOnlyHint: true`.
 
 ## Re-audit
 

@@ -61,7 +61,7 @@ Advertised and never asked for, at any level:
 ## Runtime review
 
 - **Where it runs.** `hub_direct`: the hub calls Gusto itself. No program runs on any node.
-- **Webhooks.** None. A remote MCP has no `triggers`.
+- **Webhooks.** None. No triggers yet (Triggers, below).
 - **Telemetry.** None of Pill's.
 
 ## Open-source alternatives considered
@@ -71,6 +71,10 @@ Advertised and never asked for, at any level:
 ## Icon
 
 The "g" of Gusto's wordmark, which Gusto uses alone as its site icon, in its coral `#F45D48`. Drawn from the wordmark's own outline.
+
+## Triggers
+
+None yet. `list_payrolls` is documented, with `page` and `per` (https://docs.gusto.com/app-integrations/docs/mcp). Not published: whether it needs a company's id, and its answer. Left out until a signed-in `tools/list` and one answer have been read. Looked for on 2026-12-26.
 
 ## Re-audit
 

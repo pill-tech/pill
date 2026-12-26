@@ -44,12 +44,16 @@ Modules HiBob lists as read-only through the server include analytics, documents
 ## Runtime review
 
 - **Where it runs.** `hub_direct`: the hub calls Bob itself. No program runs on any node.
-- **Webhooks.** None. A remote MCP has no `triggers`.
+- **Webhooks.** None. No triggers yet (Triggers, below).
 - **Telemetry.** None of Pill's.
 
 ## Open-source alternatives considered
 
 HiBob publishes no open-source MCP server; its earlier service-user server is retired in favor of this one. Community servers use a service user's API token, an organization-wide grant. Rejected.
+
+## Triggers
+
+None yet. HiBob names modules (Time off, Tasks and approvals) and no tool (https://apidocs.hibob.com/docs/hibob-mcp-connector); it keeps the list behind a Bob sign-in. Left out until a signed-in `tools/list` and one answer have been read. Looked for on 2026-12-26.
 
 ## Re-audit
 

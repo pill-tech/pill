@@ -101,8 +101,23 @@ read-only connection gets read scopes only: Ramp MCP doesn't list tools that mak
   `ramp_withdraw_x402_wallet`, and `ramp_create_accounts_receivable_product` with a price. A booking another person asked
   for can still be approved (`ramp_travel_request_action`): its record says its total and currency. `ramp_redeem_statement_credit` needs its points: with none
   it redeems them all.
-- No triggers: Ramp's change notifications are webhooks, which Pill never uses.
+- No webhooks: Ramp's change notifications are webhooks, which Pill never uses. Triggers are the hub's own calls (Triggers, below).
 - No telemetry setting applies: nothing runs on a machine.
+
+## Triggers
+
+Read from Ramp's own tool reference (https://agents.ramp.com/docs/reference/agent-tools) and the specification it publishes (https://api.ramp.com/v1/public/agent-tools/spec), 2026-12-26. Not yet run against a live account.
+
+| Trigger | Call | Every | Reads |
+|---|---|---|---|
+| `transactions.new` | `ramp_get_transactions` `{rationale, transactions_to_retrieve: "all_transactions_across_entire_business", page_size: 200, include_count: false}` | 300 s | `transactions`, by `transaction_uuid` |
+
+- **What is proven how.** The specification gives this tool for MCP, `x-read-only: true`, with its arguments and its answer (`GetTransactionsResult`), newest first when no `sort` is sent.
+- **`rationale` is required**: Ramp asks each caller why. It is one fixed sentence, with nothing of the member's in it.
+- **What the member may see.** The widest scope is still held to their role in Ramp. Declined charges are never in it.
+- **An old charge may look new.** If more rows leave the list than have come in since the first poll, older ones from past the first 200 move up, and may be passed on.
+- **One doubt.** The specification lets `transaction_uuid` be "Entity UUID or alias returned by tools". An alias that differs from one call to the next would pass old charges on as new: compare two answers at the first sign-in.
+- The hub calls it only if the signed-in `tools/list` marks it `readOnlyHint: true`.
 
 ## Still to check with an account
 

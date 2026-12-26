@@ -86,7 +86,11 @@ update, or delete data in your ShipHero account, including products, orders, shi
 - `isolation: oauth_token_set`: each profile's tokens are its own, so two ShipHero accounts are two profiles.
 - Safety notes: hosted and closed source; mutations change the live warehouse and are confirmed first; queries are
   validated and kept narrow (they spend ShipHero's AI Toolkit credits, a pool separate from the Public API's).
-- No triggers: ShipHero's change notifications are webhooks, which Pill never uses. No telemetry setting applies.
+- No webhooks: ShipHero's change notifications are webhooks, which Pill never uses. No triggers yet (Triggers, below). No telemetry setting applies.
+
+## Triggers
+
+None yet. Orders and stock are read through `shiphero_query_execute` alone, which takes GraphQL; the other tools explain or change things. Pill refuses a trigger whose tool's name says it runs or changes something (`writes_by_name`). If that is ever let through, the query stays one fixed text: a trigger never fills a parameter or a cursor into it. Looked for on 2026-12-26.
 
 ## Still to check with an account
 

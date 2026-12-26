@@ -36,6 +36,10 @@ Hospitable has one scope, `mcp:use`, so Read-only is held by tool annotations: o
 - **Network.** `permissions.network` lists only the hosts the server and its sign-in use: `mcp.hospitable.com`, `auth.hospitable.com`.
 - **Updates.** The server is hosted and changes on the vendor's schedule. Its tool list is read live at every connection; Pill pins no version.
 
+## Triggers
+
+None yet. `get-reservations` and `get-reservation-messages` are documented (https://help.hospitable.com/en/articles/14424057-connect-an-ai-agent-to-hospitable-using-mcp). Not published: their arguments and answers, which the server gives through its own `get-tool-schema` once signed in. Left out until a signed-in `tools/list` and one answer have been read. Looked for on 2026-12-26.
+
 ## Known gaps
 
 - The signed-in `tools/list` has not been read yet; that needs a Hospitable account on a plan with MCP access. The tool names come from Hospitable's help article.

@@ -50,13 +50,17 @@ Pendo's two scopes (`mcp:tools`, `mcp:resources`) don't separate reading from wr
 
 - **Where it runs.** `hub_direct`: the hub calls Pendo itself. No program runs on any node, and nothing listens.
 - **Data.** Queries and results go through Pendo's servers in the region picked. A `tips` entry and the first safety note say so.
-- **Webhooks.** None: Pendo's webhooks aren't used, a remote MCP has no `triggers`, and nothing public listens.
+- **Webhooks.** None: Pendo's webhooks aren't used, and nothing public listens. No triggers yet (Triggers, below).
 - **Telemetry.** None of Pill's. Pill doesn't install Pendo's analytics snippet or call its tracking endpoints; the hub only calls the MCP and sign-in addresses above.
 - **Updates.** `no_auto_update: true`. There is nothing to update locally.
 
 ## Open-source alternatives considered
 
 Pendo publishes no open-source MCP server. Community servers use Pendo's integration key, which reaches a whole subscription and can't be narrowed to reading. Rejected in favour of Pendo's own server, which signs in per member.
+
+## Triggers
+
+None yet. `getFeedbackItems` and `surveyResponses` are listed (https://support.pendo.io/hc/en-us/articles/42476316360731-Pendo-MCP-tools-for-AI-agents). Not published: their arguments, order and answers. Left out until a signed-in `tools/list` and one answer have been read. Looked for on 2026-12-26.
 
 ## Re-audit
 

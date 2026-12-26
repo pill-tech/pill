@@ -164,5 +164,43 @@
     "network": [
       "api.letsdeel.com"
     ]
-  }
+  },
+  "triggers_policy": "enabled",
+  "triggers": [
+    {
+      "kind": "mcp_poll",
+      "id": "contracts.changed",
+      "name": "A contract added, or with a new status",
+      "description": "A contract added, or whose status, archiving or end date changed. Reads the first page Deel gives, 50 contracts: with more than that, some are never seen, and one that enters or leaves the page reads as `added` or `removed`.",
+      "tool_name": "contract_list",
+      "poll_interval_secs": 900,
+      "items_path": "data",
+      "dedupe_key": "id",
+      "diff_fields": ["status", "is_archived", "termination_date"],
+      "filter_fields": ["change", "changed_fields", "current.status", "previous.status", "snapshot.id", "snapshot.type"],
+      "event_schema": {
+        "type": "object",
+        "required": ["change", "previous", "current", "changed_fields", "snapshot"],
+        "properties": {
+          "change": { "enum": ["added", "changed", "removed"] },
+          "previous": { "type": ["object", "null"], "description": "The watched fields before: status, is_archived, termination_date." },
+          "current": { "type": ["object", "null"], "description": "The same fields now; null once it is no longer listed." },
+          "changed_fields": { "type": "array", "items": { "type": "string" } },
+          "snapshot": {
+            "type": ["object", "null"],
+            "description": "The contract as contract_list gives it.",
+            "properties": {
+              "id": { "type": "string" },
+              "title": { "type": "string" },
+              "type": { "type": "string" },
+              "status": { "type": "string" },
+              "is_archived": { "type": "boolean" },
+              "termination_date": { "type": ["string", "null"] },
+              "created_at": { "type": "string" }
+            }
+          }
+        }
+      }
+    }
+  ]
 }

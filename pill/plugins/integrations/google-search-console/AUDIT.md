@@ -52,7 +52,21 @@ Live, with the pinned version installed exactly as above:
 ## Network and data
 
 - `searchconsole.googleapis.com` and `www.googleapis.com` (the Search Console APIs), and `oauth2.googleapis.com` (the server's token renewal). The installed `dist` names no other API host. The only other addresses in it are documentation links and example URLs.
-- No telemetry, no update check, no triggers, no listener, no webhooks.
+- No telemetry, no update check, no listener, no webhooks.
+
+## Triggers
+
+Read from the source at the pinned version (`dist/tools.js`, `schemas.js`, `search-console.js` and `server.js` of `0.4.0`), 2026-12-26, and from Google's own client (`webmasters` v3, `sitemaps.list`), whose answer the tool passes on unchanged. Not yet run against a live account.
+
+| Trigger | Call | Every | Reads |
+|---|---|---|---|
+| `sitemaps.changed` | `list_sitemaps` `{siteUrl}` | 3600 s | `sitemap`, by `path`: `errors`, `warnings` |
+
+- **It only reads** (`readOnlyHint: true`), and a failure comes back `isError: true`.
+- **Not `lastDownloaded`.** It moves each time Google fetches the file, with nothing wrong, so it is not a watched field. It is in the event.
+- **Only for a site that has a sitemap.** Google's answer may leave `sitemap` out when there is none: the server guards for that elsewhere (`.data.sitemap ?? []`), and `list_sitemaps` passes the answer on without it. The poll then fails, and five failures in a row, about four hours, park the trigger: a routine's is not started again until the routine changes, and a live subscription ends. A site's first sitemap is therefore never told, nor the removal of its last. The trigger's description says so, until a manifest can say that a missing list is an empty one.
+- **Counts are text** (`"0"`) in Google's client: a filter compares them so.
+- **Not search traffic.** It lags two to three days, and needs a date range that a trigger cannot move by itself.
 
 ## Re-audit
 

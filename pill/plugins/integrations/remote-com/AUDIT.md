@@ -47,12 +47,16 @@ Until then, each level holds as follows, since a grant can't be narrowed by scop
 ## Runtime review
 
 - **Where it runs.** `hub_direct`: the hub calls Remote itself. No program runs on any node.
-- **Webhooks.** None. A remote MCP has no `triggers`.
+- **Webhooks.** None. No triggers yet (Triggers, below).
 - **Telemetry.** None of Pill's.
 
 ## Open-source alternatives considered
 
 Remote's `remote-for-ai` plugin only configures this same hosted server for coding tools. Community servers wrap Remote's REST API with a company API token. Rejected.
+
+## Triggers
+
+None yet. `list_timeoffs` with `statuses: ["requested", "cancel_requested"]` is in Remote's own plugin (https://github.com/remoteoss/remote-for-ai). Not published: where the rows are in the answer, or any field but `slug`; REST's differ. One signed-in call settles it. Left out until a signed-in `tools/list` and one answer have been read. Looked for on 2026-12-26.
 
 ## Re-audit
 

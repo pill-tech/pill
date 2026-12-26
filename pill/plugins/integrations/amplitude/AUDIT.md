@@ -45,13 +45,17 @@ Amplitude splits its grant into two scopes, `all:read` and `all:write`, so a Rea
 
 - **Where it runs.** `hub_direct`: the hub calls Amplitude itself. No program runs on any node, and nothing listens.
 - **Data.** Queries and results go through Amplitude's servers, as they would from Amplitude's own apps. A `tips` entry and the first safety note say so.
-- **Webhooks.** None: a remote MCP has no `triggers`, and nothing public listens.
+- **Webhooks.** None: nothing public listens. No triggers yet (Triggers, below).
 - **Telemetry.** None of Pill's. The hub only calls the hosts above.
 - **Updates.** `no_auto_update: true`. There is nothing to update locally.
 
 ## Open-source alternatives considered
 
 Pill prefers an audited open-source tool over a hosted server. Amplitude publishes no open-source MCP server or CLI of its own; community wrappers of its REST APIs need project API and secret keys that can't be narrowed to reading. Amplitude's hosted server, with its read-only scope, is the safer choice.
+
+## Triggers
+
+None yet. Following one saved chart needs `get_amplitude_charts` (the tool list, https://amplitude.com/docs/amplitude-ai/amplitude-mcp/tools). Not published: its arguments and its answer, which may be CSV. Left out until a signed-in `tools/list` and one answer have been read. Looked for on 2026-12-26.
 
 ## Re-audit
 

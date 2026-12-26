@@ -202,4 +202,8 @@ that one on an app once granted writes is refused every tool.
   the books and Xero asks for no confirmation ("the tools on V1 do not elicit user confirmation"), so show the
   amounts, the contact and the organisation and confirm first; `authorise_invoice`/`void_invoice` follow
   Xero's status rules; Xero's daily call limits, so agents filter and page `list_` calls.
-- No triggers: Xero's change notifications are webhooks, which Pill never uses.
+- No webhooks: Xero's change notifications are webhooks, which Pill never uses. No triggers yet (Triggers, below).
+
+## Triggers
+
+None yet. `list_invoices` and `list_payments` are in Xero's overview (above). Not published: their arguments and answers. Xero's open-source server (https://github.com/XeroAPI/xero-mcp-server) is another one, with other names, and answers in prose. A daily limit of 1,000 calls for an organization on a free plan also asks for a slow poll. Left out until a signed-in `tools/list` and one answer have been read. Looked for on 2026-12-26.

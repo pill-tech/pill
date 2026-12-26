@@ -112,5 +112,81 @@
       "mcp.greenhouse.io",
       "auth.greenhouse.io"
     ]
-  }
+  },
+  "triggers_policy": "enabled",
+  "triggers": [
+    {
+      "kind": "mcp_poll",
+      "id": "applications.new",
+      "name": "New application",
+      "description": "Each new application to any job the member can see, never a prospect. Read from the 100 newest: more than that between two polls are missed.",
+      "tool_name": "list_applications",
+      "tool_args": {
+        "prospect": false,
+        "per_page": 100,
+        "fields": ["id", "candidate_id", "job_id", "status", "stage_name", "job_interview_stage_id", "created_at"]
+      },
+      "poll_interval_secs": 120,
+      "items_path": "data",
+      "order": "newest_first",
+      "dedupe_key": "id",
+      "filter_fields": ["job_id", "status", "stage_name"],
+      "event_schema": {
+        "type": "object",
+        "required": ["id"],
+        "properties": {
+          "id": { "type": "integer" },
+          "candidate_id": { "type": "integer" },
+          "job_id": { "type": ["integer", "null"] },
+          "status": { "type": "string", "description": "in_process, rejected, hired or converted." },
+          "stage_name": { "type": ["string", "null"] },
+          "job_interview_stage_id": { "type": ["integer", "null"] },
+          "created_at": { "type": "string" }
+        }
+      }
+    },
+    {
+      "kind": "mcp_poll",
+      "id": "applications.stage_changed",
+      "name": "A job's application at a new stage, rejected or hired",
+      "description": "One job's applications: one added, moved to another stage, rejected or hired. Reads the job's 250 newest: an older one is not seen, and reads as `removed` when newer ones push it out.",
+      "tool_name": "list_applications",
+      "tool_args": {
+        "job_ids": ["{param:job}"],
+        "prospect": false,
+        "per_page": 250,
+        "fields": ["id", "candidate_id", "job_id", "status", "stage_name", "job_interview_stage_id", "created_at", "rejected_at"]
+      },
+      "params": { "job": { "type": "integer", "description": "The job's id, as list_jobs gives it", "required": true } },
+      "poll_interval_secs": 300,
+      "items_path": "data",
+      "dedupe_key": "id",
+      "diff_fields": ["status", "stage_name", "job_interview_stage_id"],
+      "filter_fields": ["change", "changed_fields", "current.status", "previous.status", "current.stage_name", "previous.stage_name", "snapshot.candidate_id"],
+      "event_schema": {
+        "type": "object",
+        "required": ["change", "previous", "current", "changed_fields", "snapshot"],
+        "properties": {
+          "change": { "enum": ["added", "changed", "removed"] },
+          "previous": { "type": ["object", "null"], "description": "The watched fields before: status, stage_name, job_interview_stage_id." },
+          "current": { "type": ["object", "null"], "description": "The same fields now; null once it is no longer listed." },
+          "changed_fields": { "type": "array", "items": { "type": "string" } },
+          "snapshot": {
+            "type": ["object", "null"],
+            "description": "The application, with the fields asked for alone. A hired one has no stage.",
+            "properties": {
+              "id": { "type": "integer" },
+              "candidate_id": { "type": "integer" },
+              "job_id": { "type": ["integer", "null"] },
+              "status": { "type": "string", "description": "in_process, rejected, hired or converted." },
+              "stage_name": { "type": ["string", "null"] },
+              "job_interview_stage_id": { "type": ["integer", "null"] },
+              "created_at": { "type": "string" },
+              "rejected_at": { "type": ["string", "null"] }
+            }
+          }
+        }
+      }
+    }
+  ]
 }

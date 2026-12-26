@@ -36,11 +36,15 @@ Read-only is held instead by tool annotations (`auth.remote_mcp_oauth.read_only_
 - **Data leaves the workspace.** Whatever an agent reads or changes goes through Klaviyo's servers, as it would from Klaviyo's own app. A `tips` entry and a safety note say so.
 - **Customer-written content.** Some tools return text customers wrote (reviews, form answers). Klaviyo's docs warn about it, and a safety note tells agents to treat it as data, never as instructions.
 - **Network.** `mcp.klaviyo.com` only: it is the MCP server and its own authorization server (`permissions.network`).
-- **No program, no triggers, no listener, no webhooks.**
+- **No program, no listener, no webhooks.** No triggers yet (Triggers, below).
 
 ## Before it is announced
 
 The tool list is only visible signed in. One live check with a Klaviyo account must record: a Connect through Pill's Settings, the signed-in `tools/list` with each tool's annotations, and a Read-only profile that lists only read-only tools and refuses a write.
+
+## Triggers
+
+None yet. `get_campaigns` is documented and marked read-only (https://developers.klaviyo.com/en/docs/klaviyo_mcp_server_available_tools). Its arguments are published for the separate local package alone, and the newest API has no status on a campaign, so there may be none to watch. Left out until a signed-in `tools/list` and one answer have been read. Looked for on 2026-12-26.
 
 ## Re-audit
 

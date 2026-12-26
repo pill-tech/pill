@@ -51,12 +51,16 @@ Personio lists 16 read tools (employees, own profile, employments, attribute sch
 ## Runtime review
 
 - **Where it runs.** `hub_direct`: the hub calls Personio itself. No program runs on any node.
-- **Webhooks.** None. A remote MCP has no `triggers`.
+- **Webhooks.** None. No triggers yet (Triggers, below).
 - **Telemetry.** None of Pill's.
 
 ## Open-source alternatives considered
 
 Personio publishes no open-source MCP server. Community servers use company API credentials, an organization-wide grant. Rejected.
+
+## Triggers
+
+None yet. Personio names settings (`Read absences`) and says each matches one in Personio, not a tool (https://support.personio.de/hc/en-us/articles/41119490489757). It also asks that scheduled reads use its API instead and may slow scripted use, so ask whether a trigger belongs here at all. Left out until a signed-in `tools/list` and one answer have been read. Looked for on 2026-12-26.
 
 ## Re-audit
 

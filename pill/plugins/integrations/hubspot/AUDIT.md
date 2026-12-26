@@ -32,12 +32,16 @@ With no dynamic registration and a confidential client required, the member make
 
 - **Data leaves the workspace.** Every call goes to HubSpot's servers and acts as the signed-in user, within that user's HubSpot permissions. The `tips` and `agent_hints.safety_notes` say so.
 - **Network.** `mcp.hubspot.com` only: the server, its metadata and its token endpoint all live there.
-- **No program, no triggers, no webhooks.** A remote MCP runs nothing on a node and takes no `triggers`. Nothing is registered with the vendor to call back in.
+- **No program, no webhooks.** A remote MCP runs nothing on a node. No triggers yet (Triggers, below). Nothing is registered with the vendor to call back in.
 - **No telemetry.** The hub sends only the MCP calls an agent makes and the OAuth requests a sign-in needs.
 
 ## Accounts for a live sign-in
 
 Any HubSpot account where the member can open Development and create an MCP connector; HubSpot's free CRM is enough to sign in. No sign-in was made during the audit and no connector was created.
+
+## Triggers
+
+None yet. `search_crm_objects` is documented and can sort (https://developers.hubspot.com/docs/apps/developer-platform/build-apps/remote-mcp-server-tools). Not published: how it takes its filters and sort. Without the sort, REST gives the oldest records first, so a plain call is no feed. Left out until a signed-in `tools/list` and one answer have been read. Looked for on 2026-12-26.
 
 ## Re-audit
 

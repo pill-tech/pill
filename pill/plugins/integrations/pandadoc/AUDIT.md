@@ -69,7 +69,7 @@ The tool's arguments and answer are taken from public pages (https://developers.
 - **Where it runs.** `hub_direct`: the hub calls PandaDoc itself. No program runs on any node, and nothing listens.
 - **Data.** Documents, recipients and messages go through PandaDoc's servers, as they would from PandaDoc's own apps. A `tips` entry and the first safety note say so. PandaDoc says some tools (those that need its AI features turned on) use OpenAI's models under a zero data retention agreement; a workspace admin turns those features on in PandaDoc.
 - **Tools.** PandaDoc publishes the full list, with what each one reads or changes, at https://developers.pandadoc.com/docs/mcp-tools. Which ones an account sees depends on its plan, role and workspace settings.
-- **Webhooks.** None: a remote MCP has no `triggers`, and nothing public listens.
+- **Webhooks.** None: nothing public listens. Triggers are the hub's own calls (Triggers, below).
 - **Telemetry.** None of Pill's. The hub only calls the hosts above.
 - **Updates.** `no_auto_update: true`. There is nothing to update locally.
 
@@ -81,6 +81,19 @@ Pill prefers an audited open-source tool over a hosted server. Each one found si
 - **Servosity's PandaDoc CLI** (`servosity/msp-skills`, Go) and **Mindstone's PandaDoc MCP server** (`@mindstone/mcp-server-pandadoc`, FSL-1.1-MIT, which is source-available) are community wrappers of the REST API.
 
 PandaDoc's hosted server signs in with one click, keeps no long-lived key, and splits reading, editing and sending into separate scopes. It is the safer choice.
+
+## Triggers
+
+Read from PandaDoc's own MCP pages (https://developers.pandadoc.com/docs/mcp-tools), its public plugin (https://github.com/PandaDoc/mcp-server-guide) and its REST reference (`GET /public/v1/documents`), 2026-12-26. Not yet run against a live account.
+
+| Trigger | Call | Every | Reads |
+|---|---|---|---|
+| `documents.status_changed` | `documents_list` `{count: 100, sort_by: "date_status_changed", sort_order: "desc"}` | 120 s | `results`, by `id`: `status` |
+
+- **What is proven how.** The tool (Reads), `count` up to 100, `sort_by` and its default `date_status_changed` are in the pages and the plugin today. `sort_order: "desc"` is from a skill the plugin carried from 2026-12-17 to 2026-12-21 (`b3b171e4`); today's say it is ascending when left out. `results` and the fields are from REST, and the plugin reads `results` from another tool of this server.
+- **`added` and `removed`.** The page holds the 100 documents whose status changed last. One that others push out reads as `removed`, and comes back as `added` when its status next changes. Filter on `current.status`.
+- **Status names** may read `document.sent`, as in REST, or `Sent`, as the tool's own filter takes them: filter with `contains`, case aside, until one answer has been read.
+- The hub calls it only if the signed-in `tools/list` marks it `readOnlyHint: true`; the page says Reads, not the mark itself.
 
 ## Re-audit
 

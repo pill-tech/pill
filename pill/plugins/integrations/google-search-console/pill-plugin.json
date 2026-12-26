@@ -181,5 +181,54 @@
       "www.googleapis.com",
       "oauth2.googleapis.com"
     ]
-  }
+  },
+  "triggers_policy": "enabled",
+  "triggers": [
+    {
+      "kind": "mcp_poll",
+      "id": "sitemaps.changed",
+      "name": "A sitemap added, or with new errors or warnings",
+      "description": "One site's sitemaps: one added or removed, or whose count of errors or warnings changed. Only for a site that already has a sitemap: while it has none, each poll fails, and after five in a row the trigger stops. So neither its first sitemap nor the removal of its last is told.",
+      "tool_name": "list_sitemaps",
+      "tool_args": { "siteUrl": "{param:site}" },
+      "params": {
+        "site": {
+          "type": "string",
+          "description": "The property, as list_sites gives it: sc-domain:example.com or https://www.example.com/",
+          "required": true,
+          "pattern": "sc-domain:[A-Za-z0-9.-]+|https?://[^\\s]+",
+          "max_len": 512
+        }
+      },
+      "poll_interval_secs": 3600,
+      "items_path": "sitemap",
+      "dedupe_key": "path",
+      "diff_fields": ["errors", "warnings"],
+      "filter_fields": ["change", "changed_fields", "current.errors", "current.warnings", "snapshot.path"],
+      "event_schema": {
+        "type": "object",
+        "required": ["change", "previous", "current", "changed_fields", "snapshot"],
+        "properties": {
+          "change": { "enum": ["added", "changed", "removed"] },
+          "previous": { "type": ["object", "null"], "description": "The watched fields before: errors, warnings." },
+          "current": { "type": ["object", "null"], "description": "The same fields now; null once it is no longer listed." },
+          "changed_fields": { "type": "array", "items": { "type": "string" } },
+          "snapshot": {
+            "type": ["object", "null"],
+            "description": "The sitemap as Google gives it.",
+            "properties": {
+              "path": { "type": "string", "description": "The sitemap's address." },
+              "errors": { "type": "string", "description": "A count, as text." },
+              "warnings": { "type": "string", "description": "A count, as text." },
+              "lastDownloaded": { "type": "string" },
+              "lastSubmitted": { "type": "string" },
+              "isPending": { "type": "boolean" },
+              "isSitemapsIndex": { "type": "boolean" },
+              "type": { "type": "string" }
+            }
+          }
+        }
+      }
+    }
+  ]
 }

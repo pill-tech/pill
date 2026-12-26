@@ -70,7 +70,7 @@ So Zoho CRM stays at `["standard"]` with no Read-only level: Pill never makes Re
 - **Sign-in.** `remote_mcp_oauth`, profiles `oauth_token_set`: the hub keeps each profile's tokens.
 - **Data.** Everything read or changed goes through Zoho's servers. A `tips` entry and the first safety note say so.
 - **Network.** `crm.zohomcp.<tld>` (the MCP endpoint and its metadata) and the data center's sign-in host (`mcp.zoho.<tld>`, or `mcp.zohocloud.ca` for Canada: the token, registration and revocation endpoints the hub calls), for each of the 10 data centers in Regions. The browser sign-in itself happens in the member's browser.
-- **Triggers.** None: a remote MCP has none.
+- **Triggers.** None yet (Triggers, below).
 - **Access levels.** `standard` only. Zoho's directory listings for Books and CRM name four generic tools (`ZohoMCP_listTools`, `ZohoMCP_getSchema`, `ZohoMCP_getFeatures`, `ZohoMCP_executeTool`), and every read and write runs through `ZohoMCP_executeTool`. Every app's metadata asks for the same `ZohoMCP.tool.execute` scope, so the same four are expected here; the live tool list needs a signed-in session and wasn't read. The sign-in is full access (the scopes above). So neither per-level tool filtering nor a narrower sign-in can hold a Read-only grant, and Pill's Read-only is enforced or refused, never left to the agent. The integration therefore offers no Read-only level, and the last safety note says so.
 - **Path back to Read-only.** Zoho's MCP console offers a vendor-enforced "View Only" level on Progressive Zoho MCP servers (help.zoho.com, Zoho MCP help documentation). Those are servers the member builds, whose address carries an API key, not the fixed per-app addresses used here, and `remote_mcp_oauth` can't express them today. If a signed-in check shows that this app's consent screen offers View Only (or per-app read-only consent), Read-only can come back as a vendor-held sign-in. The unauthenticated part of that check ran on 2026-12-14 (UTC) and found nothing (View Only check above); the signed-in part is still open.
 - **No artificial fences.** The safety notes ask for confirmation only where the action reaches other people or can't be undone.
@@ -82,6 +82,10 @@ So Zoho CRM stays at `["standard"]` with no Read-only level: Pill never makes Re
 Pill prefers an audited open-source tool over a hosted server.
 
 `JunnServices/Zoho-CRM-MCP`: MIT, no tags or releases, not published under its own name. A PyPI package `zoho-crm-mcp` 0.1.1 exists, but its metadata names no author, homepage or repository, so it can't be tied to that repository. Rejected.
+
+## Triggers
+
+None yet. A record is not read by a tool of its own: this server is listed with four (Access levels, above), and every read goes through `ZohoMCP_executeTool`. Pill refuses a trigger whose tool's name says it runs or changes something (`writes_by_name`). The other three give lists of tools and their schemas. Looked for on 2026-12-26.
 
 ## Re-audit
 

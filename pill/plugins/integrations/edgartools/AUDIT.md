@@ -111,9 +111,25 @@ The tools change nothing at the SEC, but EdgarTools caches what it downloads:
 ## Checks
 
 - argv only: `runtime.command` is the bare program name; nothing runs through a shell.
-- No webhooks: no listener is reachable through allowed arguments, `permissions.public_webhook` is absent, and there are no triggers. Upstream's `Attachments.serve` helper (a local `socketserver`) is library code that no MCP tool calls: none of the 18 `edgar/ai/mcp/*.py` files at `v6.6.0` names `.serve(`, `socketserver`, `TCPServer` or the ticker-icon helpers.
+- No webhooks: no listener is reachable through allowed arguments, `permissions.public_webhook` is absent; its triggers are Pill's own calls of two tools (Triggers, below). Upstream's `Attachments.serve` helper (a local `socketserver`) is library code that no MCP tool calls: none of the 18 `edgar/ai/mcp/*.py` files at `v6.6.0` names `.serve(`, `socketserver`, `TCPServer` or the ticker-icon helpers.
 - No TLS downgrades: no `*_VERIFY_SSL`, `NODE_TLS_REJECT_UNAUTHORIZED`, `*_INSECURE` or CA-override variable is set.
 - No artificial fences: the one safety note repeats the SEC's own 10-requests-a-second limit and asks for nothing else.
+
+## Triggers
+
+Read from the source at the pinned version (`edgar/ai/mcp/tools/search.py`, `monitor.py`, `base.py` and `server.py` of `6.6.0`, its checksum the one above), 2026-12-26. Not yet run against the SEC.
+
+| Trigger | Call | Every | Reads |
+|---|---|---|---|
+| `company_filings.new` | `edgar_search` `{search_type: "filings", identifier, form?, limit: 50}` | 300 s | `data.filings`, by `accession_number` |
+| `filings.new` | `edgar_monitor` `{limit: 100}` | 60 s | `data.filings`, by `accession_number` and `cik` |
+
+- **They only read** (`readOnlyHint=True` for every tool, in `server.py`), and answer JSON as text, not Markdown.
+- **A failure that says it worked.** For a ticker it does not know, or when the SEC refuses, `edgar_search` answers `success: true` with `data.filings` as `[{"error": "..."}]`. `error_field: "data.filings.0.error"` fails that poll; without it the error would pass for a filing.
+- **`filings.new` asks for no form.** The tool sends `form` to the SEC, which ignores it (upstream issue 501), and filters nothing itself. The trigger is filtered on each filing's own `form` instead. `edgar_search` filters in the library, so there the parameter holds.
+- **One filing, several rows.** The live feed lists a filing once for each party (a Form 4's company and its owner), so `cik` is part of the key: a filter on either party finds it.
+- **Order.** Both keep the SEC's own order, which the code takes for newest first and does not sort. Pages are 50 and 100; the feed has held thousands of rows at a busy close, and what falls between two polls is missed.
+- **Pace.** One request to the SEC for each poll of the feed; a few for a company with a long history. Both far under the SEC's 10 a second.
 
 ## Known gaps and design notes
 

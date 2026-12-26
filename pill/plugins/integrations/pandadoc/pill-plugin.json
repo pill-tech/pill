@@ -162,5 +162,44 @@
       "mcp.pandadoc.eu",
       "app.pandadoc.eu"
     ]
-  }
+  },
+  "triggers_policy": "enabled",
+  "triggers": [
+    {
+      "kind": "mcp_poll",
+      "id": "documents.status_changed",
+      "name": "A document sent, viewed, completed or declined",
+      "description": "A document whose status changed, or a new one. Reads the 100 whose status changed last: `added` is a new document, or an older one whose status just changed; `removed` is one that others pushed out, or deleted.",
+      "tool_name": "documents_list",
+      "tool_args": { "count": 100, "sort_by": "date_status_changed", "sort_order": "desc" },
+      "poll_interval_secs": 120,
+      "items_path": "results",
+      "dedupe_key": "id",
+      "diff_fields": ["status"],
+      "filter_fields": ["change", "current.status", "previous.status", "snapshot.id", "snapshot.name"],
+      "event_schema": {
+        "type": "object",
+        "required": ["change", "previous", "current", "changed_fields", "snapshot"],
+        "properties": {
+          "change": { "enum": ["added", "changed", "removed"] },
+          "previous": { "type": ["object", "null"], "description": "The watched fields before: status." },
+          "current": { "type": ["object", "null"], "description": "The same fields now; null once it is no longer listed." },
+          "changed_fields": { "type": "array", "items": { "type": "string" } },
+          "snapshot": {
+            "type": ["object", "null"],
+            "description": "The document as documents_list gives it.",
+            "properties": {
+              "id": { "type": "string" },
+              "name": { "type": "string" },
+              "status": { "type": "string", "description": "document.draft, document.sent, document.viewed, document.completed and so on." },
+              "date_created": { "type": "string" },
+              "date_modified": { "type": "string" },
+              "date_sent": { "type": ["string", "null"] },
+              "expiration_date": { "type": ["string", "null"] }
+            }
+          }
+        }
+      }
+    }
+  ]
 }

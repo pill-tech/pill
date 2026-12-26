@@ -56,9 +56,23 @@ Intercom documents 19 tools, plus five Fin Operator tools for OAuth connections:
 
 ## Checks
 
-- **No webhooks.** No listener, no triggers, `permissions.public_webhook` absent.
+- **No webhooks.** No listener, `permissions.public_webhook` absent.
 - **Data leaves the workspace.** Every call goes to Intercom; the first safety note and the tier badge say so. Requests to the EU address are processed in the EU, per Intercom's documentation.
 - **No telemetry from Pill.** Pill sends nothing beyond the calls an agent makes. `submit_mcp_feedback` is offered only when the member asks, without customer data.
+
+## Triggers
+
+Read from Intercom's own MCP guide (https://developers.intercom.com/docs/guides/mcp) and its REST reference (`POST /conversations/search`), 2026-12-26. Not yet run against a live account.
+
+| Trigger | Call | Every | Reads |
+|---|---|---|---|
+| `conversations.updated` | `search_conversations` `{per_page: 50}` | 60 s | `conversations`, by `id` and `updated_at` |
+
+- **What is proven how.** The guide gives the tool, `per_page` (150 at most) and `conversations`; it lists filters, and no required parameter. `id`, `updated_at`, the fields filtered on and newest first are from REST.
+- **Two descriptions of one tool.** Intercom's plugin repository describes a required `query` object where the guide shows plain arguments. The guide is the newer. If the server wants `query`, the poll fails and says so.
+- **No `state` argument, on purpose.** Asked for open ones alone, a page fills up with an older conversation each time one is closed, and it would pass for an update. Without it a closed one stays, so a routine filters on `state`.
+- **Not replies alone.** `updated_at` moves for notes and assignments too. Following one conversation's replies (`get_conversation`) waits: where its parts sit in the tool's answer is not published.
+- The hub calls it only if the signed-in `tools/list` marks it `readOnlyHint: true`.
 
 ## Re-audit
 

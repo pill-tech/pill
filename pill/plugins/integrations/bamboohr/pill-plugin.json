@@ -134,5 +134,42 @@
   },
   "permissions": {
     "network": ["*.bamboohr.com"]
-  }
+  },
+  "triggers_policy": "enabled",
+  "triggers": [
+    {
+      "kind": "mcp_poll",
+      "id": "employees.changed",
+      "name": "An employee added, or with a new status or job title",
+      "description": "An employee added to the directory, or whose status or job title changed. `removed`: no longer listed, or no longer visible to the member. Reads the first 250 employees BambooHR lists: a larger company is watched only in part.",
+      "tool_name": "list_employees",
+      "poll_interval_secs": 900,
+      "items_path": "data",
+      "dedupe_key": "employeeId",
+      "diff_fields": ["status", "jobTitleName"],
+      "filter_fields": ["change", "changed_fields", "current.status", "previous.status", "current.jobTitleName", "snapshot.employeeId"],
+      "event_schema": {
+        "type": "object",
+        "required": ["change", "previous", "current", "changed_fields", "snapshot"],
+        "properties": {
+          "change": { "enum": ["added", "changed", "removed"] },
+          "previous": { "type": ["object", "null"], "description": "The watched fields before: status, jobTitleName." },
+          "current": { "type": ["object", "null"], "description": "The same fields now; null once it is no longer listed." },
+          "changed_fields": { "type": "array", "items": { "type": "string" } },
+          "snapshot": {
+            "type": ["object", "null"],
+            "description": "The employee as list_employees gives it. A field the member may not read is null, and named in `_restrictedFields`.",
+            "properties": {
+              "employeeId": { "type": "string" },
+              "firstName": { "type": ["string", "null"] },
+              "lastName": { "type": ["string", "null"] },
+              "preferredName": { "type": ["string", "null"] },
+              "jobTitleName": { "type": ["string", "null"] },
+              "status": { "type": ["string", "null"], "description": "Active or Inactive." }
+            }
+          }
+        }
+      }
+    }
+  ]
 }

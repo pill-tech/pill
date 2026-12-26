@@ -47,12 +47,28 @@ Greenhouse's one OAuth scope can't narrow a grant; a Site Admin chooses what con
 ## Runtime review
 
 - **Where it runs.** `hub_direct`: the hub calls Greenhouse itself. No program runs on any node, and the redirect is a loopback address.
-- **Webhooks.** None. A remote MCP has no `triggers`.
+- **Webhooks.** None. Triggers are the hub's own calls (Triggers, below).
 - **Telemetry.** None of Pill's.
 
 ## Open-source alternatives considered
 
 Greenhouse publishes no open-source MCP server. Community servers use Harvest API credentials an admin creates, which give agents an organization-wide grant instead of each person's own. Rejected.
+
+## Triggers
+
+Read from Greenhouse's own public plugin for this server (https://github.com/grnhse/greenhouse-skills at `878fb4ffbd8c1978be3314bec6c1c6da7f9884ca`: `tool_catalog.json`, `docs/data-model.md`, `docs/failure-states.md`, `skills/daily-brief`) and the Harvest v3 reference, 2026-12-26. Not yet run against a live account.
+
+| Trigger | Call | Every | Reads |
+|---|---|---|---|
+| `applications.new` | `list_applications` `{prospect: false, per_page: 100, fields}` | 120 s | `data`, by `id` |
+| `applications.stage_changed` | `list_applications` `{job_ids: [job], prospect: false, per_page: 250, fields}` | 300 s | `data`, by `id`: `status`, `stage_name`, `job_interview_stage_id` |
+
+- **What is proven how.** The tool's name and `read_only: true` ("as the server declares" it), every argument, and `{"data": []}` for nothing found are in the plugin. The values of `status` and newest first (by `id`) are from Harvest v3.
+- **Only the fields asked for.** `fields` names ids, the stage, the status and dates: no name, contact detail, note or answer of a candidate's reaches an event.
+- **No `cursor`, no date.** Upstream drops every other argument when `cursor` is sent, and rows come by `id`, not by when they changed.
+- **An old application may look new.** If more rows leave the list than have come in since the first poll (deleted ones, or a job the member can no longer see), older ones from past the first page move up, and `applications.new` may pass them on.
+- **A busy job.** The 250 newest applications of one job are compared. An older one is not seen.
+- **Pace.** Harvest counts requests in 30-second windows, shared with the organization's other integrations. A `429` is waited out.
 
 ## Re-audit
 

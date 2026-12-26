@@ -47,8 +47,12 @@ Pylon documents each tool as Read or Write, across issues, accounts, account not
 
 ## Checks
 
-- **No webhooks.** No listener, no triggers, `permissions.public_webhook` absent. Pylon's trigger tools change the workspace's own automations and are confirmed like any other write.
+- **No webhooks.** No listener, `permissions.public_webhook` absent. Pylon's trigger tools change the workspace's own automations and are confirmed like any other write.
 - **Data leaves the workspace.** Every call goes to Pylon; the first safety note and the tier badge say so.
+
+## Triggers
+
+None yet. `search_issues` and `get_issue_messages` are documented (https://docs.usepylon.com/pylon-docs/integrations/pylon-mcp). Not published: the sort, the page size and the argument that names an issue; Pylon leaves them to `tools/list`. Left out until a signed-in `tools/list` and one answer have been read. Looked for on 2026-12-26.
 
 ## Re-audit
 

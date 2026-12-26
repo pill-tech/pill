@@ -95,7 +95,11 @@ scopes that unlock it ("any one of them works") and marks write tools **Write**.
   the call does not name in `currency` is refused (Brex does not publish its tools' arguments). A new amount for a card or a spend limit is refused too: it is in the currency that
   one already has, which the call does not say. `approve_reimbursement` and
   `submit_reimbursement` are refused until a signed-in session shows how `get_expense_by_id` writes an amount.
-- No triggers: Brex's notifications are webhooks, which Pill never uses. No telemetry setting applies.
+- No webhooks: Brex's notifications are webhooks, which Pill never uses. No triggers yet (Triggers, below). No telemetry setting applies.
+
+## Triggers
+
+None yet. `list_expenses` is documented (https://developer.brex.com/docs/mcp). Not published: its arguments and its answer. It sorts and adds up, which `GET /v1/expenses` does not, so that page does not stand in for it. Left out until a signed-in `tools/list` and one answer have been read. Looked for on 2026-12-26.
 
 ## Still to check with an account
 

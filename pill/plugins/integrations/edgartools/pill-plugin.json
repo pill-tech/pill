@@ -131,5 +131,68 @@
       "data.sec.gov",
       "efts.sec.gov"
     ]
-  }
+  },
+  "triggers_policy": "enabled",
+  "triggers": [
+    {
+      "kind": "mcp_poll",
+      "id": "company_filings.new",
+      "name": "New filing by one company",
+      "description": "Each new filing by one company, or its new filings of one form, amendments too (8-K/A). Read from its 50 latest.",
+      "tool_name": "edgar_search",
+      "tool_args": { "search_type": "filings", "identifier": "{param:company}", "form": "{param:form}", "limit": 50 },
+      "params": {
+        "company": {
+          "type": "string",
+          "description": "The company's ticker (AAPL) or its SEC number (320193)",
+          "required": true,
+          "pattern": "[A-Za-z0-9][A-Za-z0-9.-]{0,9}",
+          "max_len": 10
+        },
+        "form": { "type": "string", "description": "One form alone: 8-K, 10-Q, 4, DEF 14A", "pattern": "[A-Za-z0-9][A-Za-z0-9 /-]{0,19}", "max_len": 20 }
+      },
+      "poll_interval_secs": 300,
+      "items_path": "data.filings",
+      "order": "newest_first",
+      "dedupe_key": "accession_number",
+      "error_field": "data.filings.0.error",
+      "filter_fields": ["form", "cik"],
+      "event_schema": {
+        "type": "object",
+        "required": ["accession_number"],
+        "properties": {
+          "accession_number": { "type": "string", "description": "The filing, one of a kind at the SEC." },
+          "form": { "type": "string", "description": "Its form: 8-K, 4, 10-K, 13F-HR." },
+          "filed": { "type": "string", "description": "The day it was filed." },
+          "company": { "type": "string" },
+          "cik": { "type": "string", "description": "The filer's SEC number, as text." }
+        }
+      }
+    },
+    {
+      "kind": "mcp_poll",
+      "id": "filings.new",
+      "name": "New filing at the SEC",
+      "description": "Each new filing by any company, once for each party it names, from the SEC's live feed: hundreds an hour, so filter on `form` or `cik`. Read from its 100 newest: more than that between two polls are missed.",
+      "tool_name": "edgar_monitor",
+      "tool_args": { "limit": 100 },
+      "poll_interval_secs": 60,
+      "items_path": "data.filings",
+      "order": "newest_first",
+      "dedupe_key": "accession_number+cik",
+      "error_field": "error",
+      "filter_fields": ["form", "cik", "company"],
+      "event_schema": {
+        "type": "object",
+        "required": ["accession_number"],
+        "properties": {
+          "accession_number": { "type": "string", "description": "The filing, one of a kind at the SEC." },
+          "form": { "type": "string", "description": "Its form: 8-K, 4, 10-K, 13F-HR." },
+          "filed": { "type": "string", "description": "The day it was filed." },
+          "company": { "type": "string" },
+          "cik": { "type": "string", "description": "The filer's SEC number, as text." }
+        }
+      }
+    }
+  ]
 }

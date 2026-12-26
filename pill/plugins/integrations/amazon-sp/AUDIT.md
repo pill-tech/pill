@@ -82,8 +82,12 @@ seller's approval.
 - `isolation: oauth_token_set`: each profile's tokens are its own, so two seller accounts are two profiles.
 - Safety notes: hosted and closed source; name the store and marketplace (`accounts_getMerchants`) before any change;
   drafts are not changes; no pricing advice.
-- No triggers: Amazon's notifications are SQS or EventBridge deliveries, which this entry does not use. No telemetry
+- No webhooks: Amazon's notifications are SQS or EventBridge deliveries, which this entry does not use. No triggers yet (Triggers, below). No telemetry
   setting applies.
+
+## Triggers
+
+None yet. Orders are not read by a tool of their own: this server lists `search_tools`, `get_tool_schema`, `call_read_only_tool` and `call_write_tool`, and every business read goes through `call_read_only_tool`. Pill refuses a trigger whose tool's name says it runs or changes something (`writes_by_name`). Amazon's toolkit (https://github.com/amzn/selling-partner-agentic-toolkit) names no tool that lists orders either, only `sales_getOrderMetrics`, totals over a period that must be given. Looked for on 2026-12-26.
 
 ## Still to check with an account
 

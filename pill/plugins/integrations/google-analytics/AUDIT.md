@@ -64,7 +64,11 @@ Upstream's other modes start a web server (`--transport http`, `--host`, `--port
 
 - `analyticsdata.googleapis.com` (reports), `analyticsadmin.googleapis.com` (accounts, properties, links, annotations, custom fields) and `oauth2.googleapis.com` (the server's token renewal). No other host appears in the package's source.
 - The server sends no telemetry. Its Google API calls carry the user agent `analytics-mcp/1.1.1`, as every Google client library call names its client. Pill's baseline switches off OpenTelemetry (`OTEL_SDK_DISABLED`), which `google-adk` would otherwise honor.
-- No triggers, no listener, no webhooks.
+- No listener, no webhooks.
+
+## Triggers
+
+None yet. The four tools of `1.1.1` that give traffic (`run_report`, `run_realtime_report`, `run_funnel_report`, `run_conversions_report`) all begin with `run`. Pill refuses a trigger whose tool's name says it runs or changes something (`writes_by_name`). The source marks them read-only, so `run_realtime_report` could be polled if that rule let an audited tool through. The other six give settings alone: accounts, a property, links, custom fields and annotations. Looked for on 2026-12-26.
 
 ## Re-audit
 

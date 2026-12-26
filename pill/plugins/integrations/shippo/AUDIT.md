@@ -38,4 +38,8 @@ Audited 2026-12-18. Every check ran in a clean cloud sandbox with no account and
 - `hub_direct`: no program runs on any machine and nothing listens.
 - Profiles are `oauth_token_set`: each profile keeps its own tokens.
 - `permissions.network`: `mcp.shippo.com` (the server) and `goshippo.com` (sign-in, token and registration endpoints).
-- No triggers, no telemetry of Pill's own.
+- No telemetry of Pill's own.
+
+## Triggers
+
+None yet. A parcel's tracking is not a tool of its own: this server lists `shippo_list_tools`, `shippo_describe_tool`, `shippo_read_execute_tool` and `shippo_write_execute_tool`, and tracking (`GetTrack`) runs through `shippo_read_execute_tool`. Pill refuses a trigger whose tool's name says it runs or changes something (`writes_by_name`). Shippo also charges for tracking a parcel whose label it did not sell. Looked for on 2026-12-26.

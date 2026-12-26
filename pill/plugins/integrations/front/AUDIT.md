@@ -54,9 +54,13 @@ Front documents these tools. It marks every write that changes something people 
 
 ## Checks
 
-- **No webhooks.** No listener, no triggers, `permissions.public_webhook` absent. Front's webhook app feature is not used.
+- **No webhooks.** No listener, `permissions.public_webhook` absent. Front's webhook app feature is not used.
 - **Data leaves the workspace.** Every call goes to Front; the first safety note and the tier badge say so.
 - **Permission changes.** Front applies new resource permissions only after the member disconnects and signs in again; a tip says so.
+
+## Triggers
+
+None yet. `search_conversations` and `read_conversation` are documented with their arguments (https://dev.frontapp.com/docs/mcp-server). Not published: where the rows are in the answer, their fields, their order, or that it is JSON. Front also means this server for work a person directs (Tools and access levels, above): a trigger here should be for live subscriptions alone, not a routine around the clock. Left out until a signed-in `tools/list` and one answer have been read. Looked for on 2026-12-26.
 
 ## Re-audit
 

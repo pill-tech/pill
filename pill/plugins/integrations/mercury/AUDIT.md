@@ -112,8 +112,12 @@ never widens an existing grant ("Existing read-only connections do not gain writ
   bill or invoice) is refused, as nothing says its currency
   (`crates/hub/src/integrations/preflight/hosted.rs`); reads, a draft budget and receipts pass. Mercury's own approval
   still follows, so the outward action stays open.
-- No triggers: Mercury's change notifications are webhooks, which Pill never uses.
+- No webhooks: Mercury's change notifications are webhooks, which Pill never uses. No triggers yet (Triggers, below).
 - No telemetry setting applies: nothing runs on a machine.
+
+## Triggers
+
+None yet. `listTransactions` and `getApprovalRequest` are documented (https://docs.mercury.com/docs/supported-tools-on-mercury-mcp). Their arguments are published for REST alone, and they matter: REST gives the oldest first, 1,000 a page, unless told otherwise. Requests to approve a payment have tools of their own, whose names (`getSendMoneyApprovalRequest`) Pill reads as ones that send. Left out until a signed-in `tools/list` and one answer have been read. Looked for on 2026-12-26.
 
 ## Still to check with an account
 

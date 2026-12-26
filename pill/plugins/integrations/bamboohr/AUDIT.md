@@ -78,12 +78,26 @@ Not checked, for want of an account: that the Developer Portal takes an `http://
 ## Runtime review
 
 - **Where it runs.** `hub_direct`: the hub calls BambooHR itself. No program runs on any node.
-- **Webhooks.** None. A remote MCP has no `triggers`.
+- **Webhooks.** None. Triggers are the hub's own calls (Triggers, below).
 - **Telemetry.** None of Pill's.
 
 ## Open-source alternatives considered
 
 BambooHR publishes no open-source MCP server that its documentation names. Its other way in, an API key, carries every permission of the person who made it, with no scopes to narrow it to reading, so nothing built on one was considered.
+
+## Triggers
+
+Read from BambooHR's own MCP page (https://documentation.bamboohr.com/docs/mcp-server, which gives tool names "exactly as they appear in an MCP client") and its REST reference (https://documentation.bamboohr.com/reference/list-employees), 2026-12-26. Not yet run against a live account.
+
+| Trigger | Call | Every | Reads |
+|---|---|---|---|
+| `employees.changed` | `list_employees`, no arguments | 900 s | `data`, by `employeeId`: `status`, `jobTitleName` |
+
+- **What is proven how.** The tool's name, its type (Read), `_restrictedFields` and `meta.total` are on the MCP page. That no argument is required, `data` and the fields of an employee are from the REST page of the same operation: check them against the first signed-in answer.
+- **The first 250 employees.** That is the endpoint's page, no order is stated for it, and a poll reads one page. A bigger company is watched only in part; the trigger says so.
+- **Not time off, yet.** `list_time_off_requests` is a listed tool, but its date arguments are published for REST alone.
+- **Never `photoUrl`.** It is a signed address that changes by itself, so it is not a watched field.
+- The hub calls it only if the signed-in `tools/list` marks it `readOnlyHint: true`; the page says Read, not the mark itself.
 
 ## Re-audit
 

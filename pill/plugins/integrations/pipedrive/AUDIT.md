@@ -38,12 +38,27 @@ Pipedrive's help center documents the server (https://support.pipedrive.com/en/a
 
 - **Data leaves the workspace.** Every call goes to Pipedrive's servers and acts as the signed-in user. The `tips` and `agent_hints.safety_notes` say so.
 - **Network.** `mcp.pipedrive.ai` (the server) and `oauth.pipedrive.com` (sign-in, registration and tokens).
-- **No program, no triggers, no webhooks.** A remote MCP runs nothing on a node and takes no `triggers`.
+- **No program, no webhooks.** A remote MCP runs nothing on a node. Triggers are the hub's own calls (Triggers, below).
 - **No telemetry.** The hub sends only the MCP calls an agent makes and the OAuth requests a sign-in needs.
 
 ## Accounts for a live sign-in
 
 Any Pipedrive user, on any plan. No sign-in was made during the audit. The one client registered for the check above has no secret and no tokens.
+
+## Triggers
+
+Read from Pipedrive's own list of this server's tools (https://support.pipedrive.com/en/article/mcp-tools), its public plugin for it (https://github.com/pipedrive/pipedrive-skills, today's and `798c50cc30817a2832ef9c57416886d126eaf0cc`) and the API v2 reference, 2026-12-26. Not yet run against a live account.
+
+| Trigger | Call | Every | Reads |
+|---|---|---|---|
+| `deals.changed` | `getDeals` `{sort_by: "update_time", sort_direction: "desc", limit: 50}` | 600 s | `data`, by `id` and `update_time` |
+| `activities.changed` | `getActivities`, the same arguments | 600 s | `data`, by `id` and `update_time` |
+
+- **What is proven how.** Both tools, all three arguments and rows in `data` are in the plugin, which calls and reads this server. `getActivities` sorted by `update_time` is in its October release; today's sorts it by `due_date`, and API v2 still takes both. The fields of a row are from API v2, whose operations have the same names.
+- **Not `searchDeals`.** It needs a word to search for, so it is no feed.
+- **A deleted or archived deal** leaves the page, and the one that takes its place at the end may be passed on though it did not just change.
+- **Pace.** Pipedrive gives a company a daily budget of tokens, 30,000 for each seat on its smallest plan, and a list costs 10. Every 600 s is 1,440 a day for each trigger.
+- The hub calls it only if the signed-in `tools/list` marks it `readOnlyHint: true`; no page says it does.
 
 ## Re-audit
 

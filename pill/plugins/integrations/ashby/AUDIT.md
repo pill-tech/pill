@@ -44,12 +44,16 @@ Ashby's one OAuth scope (`mcp`) can't narrow a grant to reads, and its documenta
 ## Runtime review
 
 - **Where it runs.** `hub_direct`: the hub calls Ashby itself. No program runs on any node.
-- **Webhooks.** None. A remote MCP has no `triggers`.
+- **Webhooks.** None. No triggers yet (Triggers, below).
 - **Telemetry.** None of Pill's. Ashby's own handling of queries isn't documented beyond being scoped to the person's session and permissions.
 
 ## Open-source alternatives considered
 
 Ashby publishes no open-source MCP server or CLI of its own. Community servers wrap Ashby's public API with an organization-wide API key, which would give every agent the key holder's access instead of each person's own. Rejected.
+
+## Triggers
+
+None yet. `get_upcoming_interviews` and `get_job_pipeline` are listed (https://docs.ashbyhq.com/ashby-mcp-server-beta), with no arguments and no answer, and Ashby warns that both may change. `get_job_pipeline` counts candidates at each stage, so it cannot say who moved. Left out until a signed-in `tools/list` and one answer have been read. Looked for on 2026-12-26.
 
 ## Re-audit
 

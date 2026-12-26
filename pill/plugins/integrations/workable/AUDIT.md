@@ -55,12 +55,16 @@ Workable's scopes split reads (`r_*`) from writes (`w_*`), so the grant itself i
 ## Runtime review
 
 - **Where it runs.** `hub_direct`: the hub calls Workable itself. No program runs on any node.
-- **Webhooks.** None. A remote MCP has no `triggers`.
+- **Webhooks.** None. No triggers yet (Triggers, below).
 - **Telemetry.** None of Pill's.
 
 ## Open-source alternatives considered
 
 Workable publishes no open-source MCP server. Community servers wrap Workable's API with an account-wide access token. Rejected.
+
+## Triggers
+
+None yet. `get_candidates` is documented, and needs `account` (https://workable.readme.io/reference/workable-mcp-server). Not published: the names of its job and date arguments. With `account` alone the oldest candidates come first, so it is no feed. Left out until a signed-in `tools/list` and one answer have been read. Looked for on 2026-12-26.
 
 ## Re-audit
 

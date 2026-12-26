@@ -46,13 +46,17 @@ Mixpanel's scopes are cut by product area, not by reading and writing (`experime
 
 - **Where it runs.** `hub_direct`: the hub calls Mixpanel itself. No program runs on any node, and nothing listens.
 - **Data.** Queries and results go through Mixpanel's servers, as they would from Mixpanel's own apps. A `tips` entry and the first safety note say so.
-- **Webhooks.** None: a remote MCP has no `triggers`, and nothing public listens.
+- **Webhooks.** None: nothing public listens. No triggers yet (Triggers, below).
 - **Telemetry.** None of Pill's. The hub only calls the hosts above.
 - **Updates.** `no_auto_update: true`. There is nothing to update locally.
 
 ## Open-source alternatives considered
 
 Mixpanel publishes no open-source MCP server or CLI of its own. Community servers call Mixpanel's query API with a service account secret, which can't be narrowed to reading and would sit in a profile. Mixpanel's hosted server, signed in per member, is the safer choice.
+
+## Triggers
+
+None yet. `Get-Report` is the current name (https://docs.mixpanel.com/docs/mcp). Not published: its arguments and its answer. Left out until a signed-in `tools/list` and one answer have been read. Looked for on 2026-12-26.
 
 ## Re-audit
 

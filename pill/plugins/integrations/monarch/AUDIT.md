@@ -32,6 +32,10 @@ A Read-only profile asks only for `mcp:read`, which Monarch enforces on its side
 - **Network.** `permissions.network` lists only the hosts the server and its sign-in use: `api.monarch.com`.
 - **Updates.** The server is hosted and changes on the vendor's schedule. Its tool list is read live at every connection; Pill pins no version.
 
+## Triggers
+
+None yet. Monarch describes what the connector may read and names no tool (https://www.monarch.com/blog/monarch-mcp). Left out until a signed-in `tools/list` and one answer have been read. Looked for on 2026-12-26.
+
 ## Known gaps
 
 - The signed-in `tools/list` has not been read yet; that needs a Monarch account (Core or Plus). `quick_examples` sends agents to the live tool list rather than naming tools.

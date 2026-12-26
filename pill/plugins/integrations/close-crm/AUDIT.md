@@ -38,12 +38,16 @@ Close's documentation (https://help.close.com/integrations/close-mcp-server) nam
 
 - **Data leaves the workspace.** Every call goes to Close's servers and acts as the signed-in user. The `tips` and `agent_hints.safety_notes` say so.
 - **Network.** `mcp.close.com` (the server), `api.close.com` (registration and tokens) and `app.close.com` (the sign-in page).
-- **No program, no triggers, no webhooks.** A remote MCP runs nothing on a node and takes no `triggers`. Nothing is registered with the vendor to call back in.
+- **No program, no webhooks.** A remote MCP runs nothing on a node. No triggers yet (Triggers, below). Nothing is registered with the vendor to call back in.
 - **No telemetry.** The hub sends only the MCP calls an agent makes and the OAuth requests a sign-in needs.
 
 ## Accounts for a live sign-in
 
 Any Close user account; a Close trial is enough to sign in. No sign-in was made during the audit and no client was registered, so nothing was left behind.
+
+## Triggers
+
+None yet. `find_activities` is documented (https://developer.close.com/mcp/tools): no argument is needed and the newest come first. Not published: where the rows are in the answer. One signed-in call settles it. `find_opportunities` cannot sort by change. Left out until a signed-in `tools/list` and one answer have been read. Looked for on 2026-12-26.
 
 ## Re-audit
 

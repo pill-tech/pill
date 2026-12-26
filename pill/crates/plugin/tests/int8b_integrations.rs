@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use pill_plugin::integration::{CapabilityTier, IntegrationManifest, ReadOnlyEnforcement, RuntimeMode};
+use pill_plugin::integration::{CapabilityTier, IntegrationManifest, ReadOnlyEnforcement, RuntimeMode, TriggersPolicy};
 use pill_plugin::runner::{check_blocked_dotted_flags, check_blocked_flags_for_tier, check_blocked_subcommands};
 
 fn load(folder: &str) -> IntegrationManifest {
@@ -34,7 +34,10 @@ fn the_hosted_servers_sign_in_with_oauth_and_hold_read_only_by_annotations() {
         assert_eq!(m.runtime.capability_tiers, vec![CapabilityTier::ReadOnly, CapabilityTier::Standard], "{folder}: Read-only first, never Admin");
         let oauth = m.auth.remote_mcp_oauth.as_ref().unwrap_or_else(|| panic!("{folder} names its Read-only rule"));
         assert_eq!(oauth.read_only_enforcement, Some(ReadOnlyEnforcement::ToolAnnotations), "{folder}: its scopes can't narrow a grant");
-        assert!(m.triggers.is_empty(), "{folder}: no webhooks, no triggers");
+        assert!(m.permissions.public_webhook.is_none() && m.triggers.is_empty(), "{folder}: no webhooks, no triggers");
+        // OpenAlex is a reference library, and has none on purpose. The other
+        // two wait, and their AUDIT.md says for what.
+        assert_eq!(m.triggers_policy, (folder == "openalex").then_some(TriggersPolicy::NoTriggers), "{folder}");
     }
 }
 

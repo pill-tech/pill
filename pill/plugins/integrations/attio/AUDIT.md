@@ -30,12 +30,16 @@ Attio's documentation (https://docs.attio.com/mcp/overview) names this address: 
 
 - **Data leaves the workspace.** Every call goes to Attio's servers and acts as the signed-in user. The `tips` and `agent_hints.safety_notes` say so.
 - **Network.** `mcp.attio.com` (the server) and `app.attio.com` (sign-in, registration and tokens).
-- **No program, no triggers, no webhooks.** A remote MCP runs nothing on a node and takes no `triggers`. Nothing is registered with the vendor to call back in.
+- **No program, no webhooks.** A remote MCP runs nothing on a node. No triggers yet (Triggers, below). Nothing is registered with the vendor to call back in.
 - **No telemetry.** The hub sends only the MCP calls an agent makes and the OAuth requests a sign-in needs.
 
 ## Accounts for a live sign-in
 
 Any Attio workspace member account; Attio's free plan is enough to sign in. No sign-in was made during the audit and no client was registered, so nothing was left behind.
+
+## Triggers
+
+None yet. `list-records` and `list-tasks` are documented (https://docs.attio.com/mcp/overview). Not published: the names of the object and sort arguments, which differ from the REST API's, and where the rows are in the answer. Left out until a signed-in `tools/list` and one answer have been read. Looked for on 2026-12-26.
 
 ## Re-audit
 
