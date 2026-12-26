@@ -56,7 +56,8 @@ const HUB_CALL_MS = 20_000;
 
 /**
  * What the hub at `hubDir` answers its own CLI, as the member. The call blocks the event loop, so a test's timeout and
- * `signal` cannot cut it off: a hub that does not answer in `timeoutMs` has its CLI killed, and throws (`timedOut`).
+ * `signal` cannot cut it off: a hub that does not answer in `timeoutMs` has its CLI killed, and throws (`timedOut`)
+ * with the end of what the CLI had said on stderr, if anything.
  * `bin`, `timeoutMs`: a stand-in's, for browser-launch-cleanup.test.mjs.
  */
 function hubCall(hubDir, args, { bin = HUB_BIN, timeoutMs = HUB_CALL_MS } = {}) {
@@ -64,12 +65,16 @@ function hubCall(hubDir, args, { bin = HUB_BIN, timeoutMs = HUB_CALL_MS } = {}) 
     return JSON.parse(execFileSync(bin, [...args, "--data", hubDir], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024, timeout: timeoutMs, killSignal: "SIGKILL" }));
   } catch (e) {
     if (e.code !== "ETIMEDOUT") throw e;
-    throw Object.assign(new Error(`the hub did not answer ${args.slice(0, 2).join(" ")} in ${timeoutMs} ms`), { timedOut: true });
+    const err = String(e.stderr ?? "").trim().slice(-400);
+    throw Object.assign(new Error(`the hub did not answer ${args.slice(0, 2).join(" ")} in ${timeoutMs} ms${err && `: ${err}`}`), { timedOut: true });
   }
 }
 
 /** Every row of `kind` the hub at `hubDir` (`app.hub`) holds, read through its CLI, bounded (`hubCall`). */
 export const rows = (hubDir, kind, cli) => hubCall(hubDir, ["get", "rows", JSON.stringify({ kind })], cli).result.map((r) => r.row);
+
+/** What the hub at `hubDir` (`app.hub`) answers the command `name`, sent as the member through its CLI, bounded (`hubCall`). */
+export const cmd = (hubDir, name, args, cli) => hubCall(hubDir, ["cmd", name, JSON.stringify(args)], cli);
 
 /**
  * This Mac's `at_once` (the demo's node, demo/seed.mjs) raised to at least `room` in the hub at `hubDir`, never
@@ -90,7 +95,7 @@ export function roomOnThisMac(hubDir, room, cli) {
   if (Number(mac.at_once ?? 0) >= room) return;
   let out;
   try {
-    out = said(() => hubCall(hubDir, ["cmd", "place.update", JSON.stringify({ place: mac.id, at_once: room })], cli));
+    out = said(() => cmd(hubDir, "place.update", { place: mac.id, at_once: room }, cli));
   } catch (e) {
     if (e.timedOut) throw e;
     throw new Error(`room on This Mac: place.update refused: ${`${e.stdout ?? ""}${e.stderr ?? ""}`.slice(0, 400)}`);
