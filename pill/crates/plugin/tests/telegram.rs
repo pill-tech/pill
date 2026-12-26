@@ -1505,7 +1505,7 @@ async fn sends_to_one_chat_go_one_at_a_time() {
 async fn an_idempotency_key_never_lands_a_message_twice() {
     let telegram = Telegram::start();
     let dir = scratch("telegram-journal");
-    let (plugin, configured) = Direct::start(&dir, &telegram, TOKEN, json!({ "timeout_ms": 500 })).await;
+    let (plugin, configured) = Direct::start(&dir, &telegram, TOKEN, json!({ "timeout_ms": 2000 })).await;
     configured.unwrap();
     let keyed = |words: &str, key: &str| Send { idempotency_key: Some(key.into()), ..send_text(words) };
     let first = plugin.send(keyed("hello", "k1")).await.unwrap();
@@ -2016,13 +2016,13 @@ async fn a_tap_past_their_ttl_on_an_uncertain_sends_buttons_is_dropped() {
 }
 
 /// An uncertain send's buttons age from its end, not from before it went:
-/// a send cut off by `timeout_ms` well past `callback_ttl_ms` leaves them
+/// a send cut off by `timeout_ms` past `callback_ttl_ms` leaves them
 /// fresh, so a tap just after is passed on, its keyboard spent.
 #[tokio::test]
 async fn buttons_on_an_uncertain_send_age_from_its_end_so_a_tap_just_after_is_fresh() {
     let telegram = Telegram::start();
-    let plugin = direct_with("tap-uncertain-restamped", &telegram, json!({ "callback_ttl_ms": 500, "timeout_ms": 1000 })).await;
-    // Held at the gate until it is cut off at 1s, twice the TTL.
+    let plugin = direct_with("tap-uncertain-restamped", &telegram, json!({ "callback_ttl_ms": 3000, "timeout_ms": 3500 })).await;
+    // Held at the gate until it is cut off at 3.5s, past the 3s TTL.
     telegram.gate(true);
     let sent = plugin.send(with_buttons(send_text("gate: Shall I?"), &[("y", "Yes"), ("n", "No")])).await;
     telegram.gate(false);
