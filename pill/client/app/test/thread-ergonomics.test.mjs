@@ -235,7 +235,7 @@ describe("the Turn Scrubber", () => {
     // The drag is counted from where it became one, so past either slop it is still on the row it set out from.
     const scrub = read("thread/TurnScrubber.tsx");
     assert.match(scrub, /const dy = e\.clientY - d\.y;\s*if \(!d\.moved\) \{\s*if \(Math\.abs\(dy\) < d\.slop\) return;\s*d\.moved = true;/);
-    assert.match(scrub, /const at = scrubTo\(d\.from, scrubPull\(dy, d\.slop\), d\.rows\.length\);/);
+    assert.match(scrub, /const pull = scrubPull\(dy, d\.slop\);\s*const at = scrubTo\(d\.from, pull, d\.rows\.length\);/);
     assert.doesNotMatch(scrub, /d\.y [-+]?=/, "where it was pressed never moves");
   });
 
@@ -252,6 +252,56 @@ describe("the Turn Scrubber", () => {
         assert.equal(S.scrubTo(from, S.scrubPull(-row, slop), count), from - 1);
       }
     }
+  });
+
+  // itm_01MAHZ1J: at 41 landmarks a row is 6px, so 14px out and back (4px past a finger's slop) had left its row, and the
+  // tap was given up with the Outline it opened.
+  test("a tap that wanders out and back is a tap however long the thread; a drag pulled on purpose and brought back is given up", () => {
+    /** What a press does that moves through `dys` and is let go at the last: the capsule's own `slide` and `letGo`. */
+    const ends = (count, slop, dys, from = Math.floor(count / 2)) => {
+      const d = { from, at: -1, strayed: false };
+      for (const dy of dys) {
+        const pull = S.scrubPull(dy, slop);
+        const at = S.scrubTo(d.from, pull, count);
+        if (S.scrubStrayed(d.from, at, pull)) d.strayed = true;
+        d.at = at;
+      }
+      return S.dragEnd(d, true);
+    };
+    const { mouse, touch } = S.SCRUB_SLOP;
+    assert.equal(S.SCRUB_STRAY, 6);
+    assert.notEqual(S.scrubTo(20, S.scrubPull(14, touch), 41), 20, "14px does come to another row at 41");
+    assert.deepEqual([30, 31].map((n) => S.scrubTo(15, S.scrubPull(14, touch), n)), [15, 16], "and first at 31, whose rows are 8px");
+    for (const count of [30, 31, 41, 80, 200, 500]) {
+      for (const way of [1, -1]) {
+        const say = (...dys) => dys.map((dy) => dy * way);
+        assert.equal(ends(count, touch, say(6, 14, 0)), "press", `14px out and back of ${count}`);
+        assert.equal(ends(count, touch, say(6, 15, 0)), "press", `15px of ${count}`);
+        assert.equal(ends(count, mouse, say(4, 10, 0)), "press", `a mouse's 10px of ${count}`);
+        assert.equal(ends(count, touch, say(12, 24, 0)), "stay", `24px out and back of ${count}: given up`);
+        assert.equal(ends(count, mouse, say(8, 19, 0)), "stay", `a mouse's 19px of ${count}: given up`);
+        assert.equal(ends(count, touch, say(12, 24)), "jump", `let go on another row of ${count}`);
+      }
+    }
+    // Wherever a row is as fine as the pull: from 16px of a finger's, from 11 of a mouse's.
+    for (const count of [41, 80, 200, 500]) {
+      assert.equal(ends(count, touch, [16, 0]), "stay", `16px of ${count}`);
+      assert.equal(ends(count, mouse, [11, 0]), "stay", `a mouse's 11px of ${count}`);
+    }
+    // Let go on the row a wander came to, it goes there, as ever.
+    assert.equal(ends(41, touch, [14]), "jump");
+    // The two steps on one row: 4px past the slop comes to it, 7px is on it still, and tells the drag.
+    assert.equal(S.scrubTo(20, 4, 41), S.scrubTo(20, 7, 41));
+    assert.equal(ends(41, touch, [14, 17, 10]), "stay", "pulled 4, 7, 0");
+    assert.equal(S.scrubStrayed(20, 21, 4), false);
+    assert.equal(S.scrubStrayed(20, 21, 7), true);
+    assert.equal(S.scrubStrayed(20, 21, -6), true, "either way");
+    assert.equal(S.scrubStrayed(20, 20, 40), false, "held at an end, it never left its row");
+    // So `slide` tells it before it lets a move on the same row go by.
+    const src = code(read("thread/TurnScrubber.tsx"));
+    const slide = src.slice(src.indexOf("const slide = "), src.indexOf("const letGo = "));
+    assert.match(slide, /if \(scrubStrayed\(d\.from, at, pull\)\) d\.strayed = true;\s*if \(at === d\.at\) return;/);
+    assert.equal(src.split("strayed = true").length, 2, "told in one place");
   });
 
   test("the click a drag ends in is spent however late it comes, once; the keys' own never", () => {
@@ -670,7 +720,9 @@ describe("the wiring, read from its source", () => {
     const faint = rules.indexOf('.te-pill:hover,.te-pill:focus-visible{color:var(--u-text,var(--text));background:color-mix(in srgb,var(--u-text,var(--text)) 5%,transparent)}');
     const chosen = rules.indexOf('.te-pill[aria-pressed="true"]{color:var(--u-text,var(--text));background:color-mix(in srgb,var(--u-text,var(--text)) 9%,transparent)}');
     assert.ok(faint >= 0 && chosen >= 0 && faint < chosen, "hover and focus-visible before aria-pressed");
-    assert.equal(rules.match(/(?<!\.te-seg>)\.te-pill:focus-visible/g)?.length, 1, "the shared rule's focus-visible said once");
+    // High Contrast's own block says its focus again, in the system's colours (its test below).
+    const themed = rules.replace(/@media \(forced-colors:active\)\{\n[\s\S]*?\n\}/, "");
+    assert.equal(themed.match(/(?<!\.te-seg>)\.te-pill:focus-visible/g)?.length, 1, "the shared rule's focus-visible said once");
     assert.doesNotMatch(rules, /\.te-pill[^{]*:focus(-visible)?[^{]*\{[^}]*outline/, "no ring on a pill");
     // Fix 2 (M-b): the thread's own machine reaches buildAssets, memoized apart (Follow-up 2 Fix 3): a row's other
     // changes never read every turn again.
@@ -1064,9 +1116,87 @@ describe("the wiring, read from its source", () => {
     assert.doesNotMatch(rules, /\.phn \.te-row/, "a phone's rows are a finger's");
     // A phone's frame in a narrow window has a mouse and Close's 44px alike: its glyph is on the grid there too.
     assert.match(rules, /\n\.phn \.te-ol\[data-mode="sheet"\] \.te-hd\{padding-inline-end:5px\}/);
-    // Forced colours: every part of the mark in the ink of the button's own words, and still (a background an animation
-    // holds is forced to the page's own there, and the part is gone).
-    assert.match(rules, /@media \(forced-colors:active\)\{\.te-rows::before,\.te-rows::after,\.te-now,\.te-rows\[data-none\]>\.te-now\{background:ButtonText;animation:none!important\}\}/);
+  });
+
+  // itm_01MAH273: High Contrast paints every fill one colour and drops every shadow. What it looks like is the browser
+  // test's; here, what holds it: one block, the system's colours alone, no outline, and every state said.
+  test("Windows High Contrast: every edge and state in the system's colours, in one block, never an outline", () => {
+    const rules = css.replace(/\/\*[\s\S]*?\*\//g, "");
+    const blocks = rules.match(/@media \(forced-colors:active\)\{\n[\s\S]*?\n\}/g) ?? [];
+    assert.equal(rules.split("forced-colors").length, 2, "one block");
+    assert.equal(blocks.length, 1);
+    const [hc] = blocks;
+    const SYSTEM = /\b(?:Canvas|CanvasText|ButtonFace|ButtonText|ButtonBorder|Highlight|HighlightText|GrayText|Field|FieldText)\b|forced-color-adjust/;
+    assert.doesNotMatch(rules.replace(hc, ""), SYSTEM, "none of it outside: Dark and Light are as they were");
+    assert.doesNotMatch(hc.replace("animation:none!important", ""), /outline|#[0-9a-f]{3,8}\b|rgba?\(|color-mix|var\(|!important/i);
+    const said = [...hc.slice(hc.indexOf("{") + 1).matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, sel, body]) => [sel.trim(), body]);
+    const of = (sel) => said.filter(([s]) => s === sel).map(([, b]) => b).join(";");
+    // The frames: the capsule's inside its drawn box; the Outline's by where it stands, a sheet's open at the foot.
+    assert.match(of(".th>.te-rail::before"), /forced-color-adjust:none;background:Canvas;box-shadow:inset 0 0 0 1px CanvasText$/);
+    assert.match(of('.th>.te-ol[data-mode="pop"]'), /box-sizing:content-box;border:1px solid CanvasText$/, "outside a whole number of rows");
+    assert.match(of('.th>.te-ol[data-mode="over"]'), /border-inline-start:1px solid CanvasText$/);
+    assert.match(of('.th>.te-ol[data-mode="sheet"]'), /border:1px solid CanvasText;border-bottom:0$/);
+    assert.match(of(".th>.te-ol>.u-grab"), /forced-color-adjust:none;background:CanvasText$/, "over the kit's own on a phone (unified.css, under html[data-u-at])");
+    // The capsule: every part of the mark in the ink of the button's own words, and still (a background an animation holds is
+    // forced to the page's own there, and the part is gone); a step with nowhere to go in the system's grey, once.
+    assert.equal(of(".te-rows::before,.te-rows::after,.te-now,.te-rows[data-none]>.te-now"), "background:ButtonText;animation:none!important");
+    assert.equal(of('.th>.te-rail>.te-step[aria-disabled="true"]'), "color:GrayText");
+    assert.equal(of('.th>.te-rail>.te-step[aria-disabled="true"]>.ic'), "opacity:1");
+    const TRG = [".th>.te-rail>.te-trg.on", ".th>.te-rail[data-scrub]>.te-trg"];
+    const both = (after) => TRG.map((s) => s + after).join(",");
+    assert.match(of(both("")), /forced-color-adjust:none;color:HighlightText$/);
+    for (const part of ["::before", "::after", ">.te-now"]) assert.equal(of(both(`>.te-rows${part}`)), "background:HighlightText", part);
+    assert.equal(of(both("::before")), "background-color:Highlight");
+    // The filter's kind chosen, the reader's row and the lit one: the system's selection, each part's ink with it.
+    const PILL = '.th>.te-ol .te-seg>.te-pill[aria-pressed="true"]';
+    const ROW = '.th>.te-ol .te-row:is([data-lit],[aria-current="location"])';
+    for (const [sel, part] of [[PILL, ">.te-pill-n"], [ROW, ">:is(.te-no,.te-mk)"]]) {
+      assert.match(of(sel), /forced-color-adjust:none;color:HighlightText$/, sel);
+      assert.equal(of(sel + part), "color:HighlightText", sel);
+      assert.equal(of(`${sel}::before`), "background-color:Highlight", sel);
+    }
+    assert.match(of(".th>.te-ol .te-seg::before"), /background:Canvas;box-shadow:inset 0 0 0 1px ButtonBorder$/);
+    assert.equal(of(".th>.te-ol .te-here,.te-ol:not([data-scrub]) .te-list:has(.te-row[data-lit]) .te-here"), "background:transparent", "still laid out");
+    // The ring round the mark: 20px wide and a finger's 24, 1px past the capsule as drawn on each side, and said before the
+    // filled states, whose colours win.
+    const INSET = { fine: 4, coarse: 10 };
+    assert.equal(of(".th>.te-rail>.te-trg:focus-visible::before"), `inset:0 ${INSET.fine}px;background-color:Canvas`);
+    assert.equal(of(".th>.te-rail[data-coarse]>.te-trg:focus-visible::before"), `inset:4px ${INSET.coarse}px`);
+    // And clear of the reader's turn by 2px at the least, two tones and all: on the fill the inner tone may be the turn's
+    // own ink, so no look at the screen would tell them touching.
+    for (const [at, wide, mark] of [["fine", 20, ".te-rows"], ["coarse", 24, ".te-rail[data-coarse] .te-rows"]]) {
+      assert.equal(S.RAIL_SIZE[at].w - 2 * INSET[at], wide, at);
+      const now = Number(rules.match(new RegExp(`\\n${mark.replace(/[.[\]]/g, "\\$&")}\\{--_now:(\\d+);`))[1]);
+      const clear = (wide - now) / 2;
+      assert.ok(clear >= 3 + 2, `${at}: the reader's turn ${clear}px in from the ring's edge, whose two tones are 3`);
+    }
+    const order = said.map(([s]) => s);
+    const own = order.flatMap((s, i) => (s.includes(".te-trg:focus-visible") && !s.includes(".on") ? [i] : []));
+    assert.ok(order.indexOf(".th>.te-rail>button:focus-visible::before") < own[0] && own.at(-1) < order.indexOf(both("")), "after the ring every part has, before the filled states");
+    // The Outline's scroll thumb, solid; what the list holds is painted by the system as before.
+    assert.equal(of(".th>.te-ol .te-ol-list"), "forced-color-adjust:none");
+    assert.equal(of(".th>.te-ol .te-ol-list>*"), "forced-color-adjust:auto");
+    assert.equal(of(".th>.te-ol .te-ol-list::-webkit-scrollbar-thumb"), "background-color:CanvasText");
+    assert.equal(of(".th>.te-ol .te-x:focus-visible"), "forced-color-adjust:none;background:Canvas;color:ButtonText;box-shadow:inset 0 0 0 2px CanvasText");
+    // The focus: a ring in the system's text, inside a fill in the fill's own ink; two tones round the capsule's filled mark,
+    // which has no room inside.
+    const RING = /box-shadow:inset 0 0 0 2px CanvasText$/;
+    const TWO = "box-shadow:inset 0 0 0 2px CanvasText,inset 0 0 0 3px Canvas";
+    const INSIDE = "box-shadow:inset 0 0 0 2px Highlight,inset 0 0 0 4px HighlightText";
+    for (const sel of [".th>.te-rail>button:focus-visible::before", ".th>.te-ol .te-seg>.te-pill:focus-visible::before", ".th>.te-ol :is(.te-row,.te-earlier):focus-visible::before", ".te-assets .te-pill:focus-visible"]) assert.match(of(sel), RING, sel);
+    assert.equal(of(both(":focus-visible::before")), TWO);
+    for (const sel of [`${PILL}:focus-visible::before`, `${ROW}:focus-visible::before`, '.te-assets .te-pill[aria-pressed="true"]:focus-visible']) assert.equal(of(sel), INSIDE, sel);
+    // The drawer's search field: an edge at rest, a text field's own ring focused; its selection (`.scr ::selection`, in
+    // `--text` and `--ground`) and its caret in the system's colours too.
+    assert.equal(of(".te-assets .te-q"), "--text:FieldText;--ground:Field;forced-color-adjust:none;background:Field;color:FieldText;caret-color:FieldText;box-shadow:inset 0 0 0 1px ButtonBorder");
+    assert.equal(of(".te-assets .te-q::placeholder"), "color:GrayText");
+    assert.equal(of(".te-assets .te-q:focus-visible"), "box-shadow:inset 0 0 0 2px Highlight");
+    // Another row lit, the reader's own steps back: no fill, a line.
+    const BACK = '.th>.te-ol .te-list:has(.te-row[data-lit]) .te-row[aria-current="location"]:not([data-lit])';
+    assert.equal(of(BACK), "color:CanvasText");
+    assert.equal(of(`${BACK}>:is(.te-no,.te-mk)`), "color:CanvasText");
+    assert.equal(of(`${BACK}::before`), "background-color:transparent;box-shadow:inset 0 0 0 1px ButtonBorder");
+    assert.match(of(`${BACK}:focus-visible::before`), RING);
   });
 
   test("P2-1: the capsule gone mid-drag ends the drag, the hover and a peek; at the thread's end the last landmark is the reader's", () => {

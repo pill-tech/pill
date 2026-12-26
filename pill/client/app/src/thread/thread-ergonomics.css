@@ -61,9 +61,6 @@
 @keyframes te-row-now{from{background:currentColor;transform:translateY(var(--_go)) scale(calc(var(--_by)/var(--_now)),calc(1/var(--_tall)))}}
 @keyframes te-row-was{from{background:var(--u-text,var(--text));transform:translateY(var(--_go)) scale(calc(var(--_now)/var(--_by)),var(--_tall))}}
 @keyframes te-row-new{from{opacity:0;transform:translateY(var(--_go))}}
-/* One ink in forced colours, where GrayText is a hue and says disabled: the reader's turn is told by its size. And still:
-   a background an animation holds is forced to the page's own there, so a part that moved would be gone for good. */
-@media (forced-colors:active){.te-rows::before,.te-rows::after,.te-now,.te-rows[data-none]>.te-now{background:ButtonText;animation:none!important}}
 /* A fill under a pointer that hovers, a trackpad beside a finger too (as pointer-hover.css), never one a tap leaves
    behind; under the keys' focus, a press, and the mark while it holds the Outline open or is dragged. */
 @media (hover:hover) and (pointer:fine),(any-hover:hover) and (any-pointer:fine){
@@ -277,4 +274,78 @@ html[data-mode="paper"] .th>.te-ol:is([data-mode="over"],[data-mode="sheet"]),ht
   .th .msgs [data-te-landed]{animation:none;box-shadow:0 0 0 2px color-mix(in srgb,var(--u-text,var(--text)) 22%,transparent)}
   .th>.te-ol,.th>.te-ol[data-mode="sheet"]:not([data-settled]),.th>.te-ol-scrim,.te-now,.te-rows::before,.te-rows::after{animation:none!important}
   .te-rows,.te-here,.te-no,.te-row::before,.te-earlier::before,.te-seg>.te-pill::before,.te-pill,.te-r,.te-rb .te-ri,.te-rail>button,.te-rail>button::before,.th .te-rj,.th .te-x,.te-q,.th .thh .te-ab .te-ab-n{transition:none}
+}
+
+/* ================= Windows' High Contrast (forced colours) ================= */
+/* It paints every fill the page's own and drops every shadow, so there each surface has a line for its edge and each state
+   the system's own colours: `Highlight` under what is chosen, and for the focus a 2px ring in `CanvasText`, or in
+   `HighlightText` inside a `Highlight` fill. The capsule's filled mark has no room for one inside, so its ring is of two
+   tones (`CanvasText`, then `Canvas`); a text field's is `Highlight`. Never an outline (no-focus-outline.css takes those
+   off). Nothing moves: a line stands inside its fill, but the Outline's frame. `forced-color-adjust` passes down, so what
+   stands on a fill has its ink said for each part. */
+@media (forced-colors:active){
+  /* The capsule. */
+  .th>.te-rail::before{forced-color-adjust:none;background:Canvas;box-shadow:inset 0 0 0 1px CanvasText}
+  /* The mark in one ink, where GrayText is a hue and says disabled: the reader's turn is told by its size. And still: a
+     background an animation holds is forced to the page's own there, so a part that moved would be gone for good. */
+  .te-rows::before,.te-rows::after,.te-now,.te-rows[data-none]>.te-now{background:ButtonText;animation:none!important}
+  /* A step with nowhere to go, in the system's grey: never dimmed again, nor lit by the focus. */
+  .th>.te-rail>.te-step[aria-disabled="true"]{color:GrayText}
+  .th>.te-rail>.te-step[aria-disabled="true"]>.ic{opacity:1}
+  .th>.te-rail>button:focus-visible::before{forced-color-adjust:none;background-color:transparent;box-shadow:inset 0 0 0 2px CanvasText}
+  /* Round the mark the ring is 1px wider each side than the capsule is drawn: at the fill's own width it would touch the
+     reader's turn. Before the filled states, whose colours win over it. */
+  .th>.te-rail>.te-trg:focus-visible::before{inset:0 4px;background-color:Canvas}
+  .th>.te-rail[data-coarse]>.te-trg:focus-visible::before{inset:4px 10px}
+  /* The middle while it keeps the Outline open, or is dragged: filled, and every part of the mark in that fill's own ink. */
+  .th>.te-rail>.te-trg.on,.th>.te-rail[data-scrub]>.te-trg{forced-color-adjust:none;color:HighlightText}
+  .th>.te-rail>.te-trg.on>.te-rows::before,.th>.te-rail[data-scrub]>.te-trg>.te-rows::before{background:HighlightText}
+  .th>.te-rail>.te-trg.on>.te-rows::after,.th>.te-rail[data-scrub]>.te-trg>.te-rows::after{background:HighlightText}
+  .th>.te-rail>.te-trg.on>.te-rows>.te-now,.th>.te-rail[data-scrub]>.te-trg>.te-rows>.te-now{background:HighlightText}
+  .th>.te-rail>.te-trg.on::before,.th>.te-rail[data-scrub]>.te-trg::before{background-color:Highlight}
+  .th>.te-rail>.te-trg.on:focus-visible::before,.th>.te-rail[data-scrub]>.te-trg:focus-visible::before{box-shadow:inset 0 0 0 2px CanvasText,inset 0 0 0 3px Canvas}
+
+  /* The Outline's frame: round the card beside the capsule (outside its height, a whole number of rows), at the leading
+     edge over the pane, and open at the foot of a sheet. */
+  .th>.te-ol[data-mode="pop"]{box-sizing:content-box;border:1px solid CanvasText}
+  .th>.te-ol[data-mode="over"]{box-sizing:border-box;border-inline-start:1px solid CanvasText}
+  .th>.te-ol[data-mode="sheet"]{box-sizing:border-box;border:1px solid CanvasText;border-bottom:0}
+  .th>.te-ol>.u-grab{forced-color-adjust:none;background:CanvasText}
+  /* Close, over the pane and on a sheet. */
+  .th>.te-ol .te-x:focus-visible{forced-color-adjust:none;background:Canvas;color:ButtonText;box-shadow:inset 0 0 0 2px CanvasText}
+  /* The list's scroll thumb: a solid bar 2px clear of the frame, where the system's hollow one read as a second line of it. */
+  .th>.te-ol .te-ol-list{forced-color-adjust:none}
+  .th>.te-ol .te-ol-list>*{forced-color-adjust:auto}
+  .th>.te-ol .te-ol-list::-webkit-scrollbar-thumb{background-color:CanvasText}
+
+  /* The filter: the track's edge, the kind chosen. */
+  .th>.te-ol .te-seg::before{forced-color-adjust:none;background:Canvas;box-shadow:inset 0 0 0 1px ButtonBorder}
+  .th>.te-ol .te-seg>.te-pill,.th>.te-ol .te-seg>.te-pill>.te-pill-n{color:ButtonText}
+  .th>.te-ol .te-seg>.te-pill:focus-visible::before{forced-color-adjust:none;background-color:transparent;box-shadow:inset 0 0 0 2px CanvasText}
+  .th>.te-ol .te-seg>.te-pill[aria-pressed="true"]{forced-color-adjust:none;color:HighlightText}
+  .th>.te-ol .te-seg>.te-pill[aria-pressed="true"]>.te-pill-n{color:HighlightText}
+  .th>.te-ol .te-seg>.te-pill[aria-pressed="true"]::before{background-color:Highlight}
+  .th>.te-ol .te-seg>.te-pill[aria-pressed="true"]:focus-visible::before{box-shadow:inset 0 0 0 2px Highlight,inset 0 0 0 4px HighlightText}
+  /* The drawer's, each a fill of its own. */
+  .te-assets .te-pill:focus-visible{forced-color-adjust:none;background:ButtonFace;color:ButtonText;box-shadow:inset 0 0 0 2px CanvasText}
+  .te-assets .te-pill[aria-pressed="true"]{forced-color-adjust:none;background:Highlight;color:HighlightText}
+  .te-assets .te-pill[aria-pressed="true"]:focus-visible{box-shadow:inset 0 0 0 2px Highlight,inset 0 0 0 4px HighlightText}
+  /* And its search field: an edge, and the text fields' own ring. Not adjusted, it takes the screen's own selection
+     (`--text` under `--ground`) and its caret, so both are said in the system's colours. */
+  .te-assets .te-q{--text:FieldText;--ground:Field;forced-color-adjust:none;background:Field;color:FieldText;caret-color:FieldText;box-shadow:inset 0 0 0 1px ButtonBorder}
+  .te-assets .te-q::placeholder{color:GrayText}
+  .te-assets .te-q:focus-visible{box-shadow:inset 0 0 0 2px Highlight}
+
+  /* The rows: the reader's place filled by its own row, the mark that glides under it clear (still laid out). */
+  .th>.te-ol .te-here,.te-ol:not([data-scrub]) .te-list:has(.te-row[data-lit]) .te-here{background:transparent}
+  .th>.te-ol :is(.te-row,.te-earlier):focus-visible::before{forced-color-adjust:none;background-color:transparent;box-shadow:inset 0 0 0 2px CanvasText}
+  .th>.te-ol .te-row:is([data-lit],[aria-current="location"]){forced-color-adjust:none;color:HighlightText}
+  .th>.te-ol .te-row:is([data-lit],[aria-current="location"])>:is(.te-no,.te-mk){color:HighlightText}
+  .th>.te-ol .te-row:is([data-lit],[aria-current="location"])::before{background-color:Highlight}
+  .th>.te-ol .te-row:is([data-lit],[aria-current="location"]):focus-visible::before{box-shadow:inset 0 0 0 2px Highlight,inset 0 0 0 4px HighlightText}
+  /* Another row lit, by a step pointed at or a drag: the reader's own steps back to a line, never two that look chosen. */
+  .th>.te-ol .te-list:has(.te-row[data-lit]) .te-row[aria-current="location"]:not([data-lit]){color:CanvasText}
+  .th>.te-ol .te-list:has(.te-row[data-lit]) .te-row[aria-current="location"]:not([data-lit])>:is(.te-no,.te-mk){color:CanvasText}
+  .th>.te-ol .te-list:has(.te-row[data-lit]) .te-row[aria-current="location"]:not([data-lit])::before{background-color:transparent;box-shadow:inset 0 0 0 1px ButtonBorder}
+  .th>.te-ol .te-list:has(.te-row[data-lit]) .te-row[aria-current="location"]:not([data-lit]):focus-visible::before{box-shadow:inset 0 0 0 2px CanvasText}
 }

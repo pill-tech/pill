@@ -311,7 +311,7 @@ const paneTop = `Math.round(document.querySelector('.th.pane .msgs').scrollTop)`
 /** The pane's landmarks and where it is, said when a hop lands where it should not, or nowhere when it should. */
 const HOP_STATE = `(() => {
   const p = document.querySelector('.th.pane'), m = p?.querySelector('.msgs');
-  return { ticks: p?.querySelectorAll('.te-rail .te-tick, .te-rail [data-kind]').length ?? null, top: m && Math.round(m.scrollTop), end: m && Math.round(m.scrollHeight - m.clientHeight), focus: document.activeElement === document.body ? 'body' : (document.activeElement?.className || document.activeElement?.tagName), ssp: p?.querySelector('.ssp')?.dataset.mode ?? null, big: !!document.querySelector('.ssp-big') };
+  return { place: p?.querySelector('.te-rail .te-trg')?.getAttribute('aria-label') ?? null, top: m && Math.round(m.scrollTop), end: m && Math.round(m.scrollHeight - m.clientHeight), focus: document.activeElement === document.body ? 'body' : (document.activeElement?.className || document.activeElement?.tagName), ssp: p?.querySelector('.ssp')?.dataset.mode ?? null, big: !!document.querySelector('.ssp-big') };
 })()`;
 
 /** With Screenshots beside the pane and nothing enlarged, Ctrl+↑ (or, at the first landmark, Ctrl+↓) with the focus on

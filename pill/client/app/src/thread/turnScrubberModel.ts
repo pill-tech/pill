@@ -305,6 +305,15 @@ export const scrubSlop = (pointerType: string): number => (pointerType === "mous
 export const scrubPull = (dy: number, slop: number): number => Math.sign(dy) * Math.max(0, Math.abs(dy) - slop);
 
 /**
+ * How far past the slop a drag has to pull before coming back to its own row gives it up, in px. By the row alone a finger
+ * that wandered 14px out and back had left it wherever a row is 8px or less (31 landmarks and more), and its tap was lost.
+ */
+export const SCRUB_STRAY = 6;
+
+/** Whether a drag pulled `pull` px has left the row it set out from: come to another (`at`), and pulled on purpose. */
+export const scrubStrayed = (from: number, at: number, pull: number): boolean => at !== from && Math.abs(pull) >= SCRUB_STRAY;
+
+/**
  * How far a drag goes for each landmark, in px: a calm 18 in a short thread, less in a long one, so its whole length is
  * within 240px of the hand and never finer than 3px (about 80 landmarks; a longer thread takes a longer drag).
  */
@@ -320,8 +329,8 @@ export function scrubTo(from: number, dy: number, count: number): number {
 
 /**
  * What a drag let go of does. On another row than it set out from (`from`), it goes there (`jump`). On its own row the
- * thread stays: a drag that never left it (`strayed` false) was a press whose hand wandered (`press`), one that came
- * back to it is given up (`stay`), as one the system took away is (`land` false).
+ * thread stays: a drag that never left it (`strayed` false, `scrubStrayed`) was a press whose hand wandered (`press`), one
+ * that came back to it is given up (`stay`), as one the system took away is (`land` false).
  */
 export function dragEnd(d: { from: number; at: number; strayed: boolean }, land: boolean): "jump" | "press" | "stay" {
   if (!land || d.at < 0) return "stay";
