@@ -93,8 +93,8 @@ export async function rollBack(o: { profile: string; connection: string; others:
 
 /**
  * What a failed first check says where its reason is not plain words (a 401's JSON, a docs link): after a login that
- * finished, never the login's own refusal ("GitHub turned the request down.", "You closed the page before approving.")
- * the vendor never gave (#45188); else the flow's failure sentence, `fail`, as before.
+ * finished, never the login's own refusal ("GitHub turned the request down.") the vendor never gave (#45188); else the
+ * flow's failure sentence, `fail`, as before.
  */
 export function testFailWords(o: { step?: "login" | "probe"; name: string; fail: string }): string {
   return o.step === "login" ? checkFailedAfterSignIn(o.name) : o.fail;

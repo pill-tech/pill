@@ -95,7 +95,7 @@ test("no generic token fallback: a key field is drawn only from the manifest's s
 test("the primaries and the waits each kind says (6.2, the state matrix)", () => {
   for (const w of ['"Continue in browser"', "`Open ${who}`", '"Get a new code"', "`Continue to ${who}`", '"Open sign-in window"', '"Show a new code"', '"Test and connect"', '"Sign in again"', '"Sign in"', '"Add"', '"Connect"', '"Check again"'])
     assert.ok(KINDS.includes(w), `${w} is a primary or plain action`);
-  for (const w of ["You closed the page before approving.", "This code ran out.", "The code stopped refreshing.", "The window was closed before you signed in.", "Copy code", "Code copied", ", so Pill cannot inspect its code.", "Your session is kept there, encrypted. The key never leaves that machine.", "Stop waiting"])
+  for (const w of ["This code ran out.", "The code stopped refreshing.", "The window was closed before you signed in.", "Copy code", "Code copied", ", so Pill cannot inspect its code.", "Your session is kept there, encrypted. The key never leaves that machine.", "Stop waiting"])
     assert.ok(KINDS.includes(w), w);
   assert.match(KINDS, /class="um-int-code" role="group" aria-label=\{link \? `Phrase for \$\{x\.entry\.name\}` : `Code for \$\{x\.entry\.name\}`\}/);
   assert.match(KINDS, /class="um-int-code-v"/);
@@ -1661,6 +1661,32 @@ test("a page that ends on its own machine is opened again only there; one approv
   } finally {
     globalThis.window = was;
   }
+});
+
+test("a program's own browser sign-in that did not finish says so, never that the member closed the page", async () => {
+  const { failureCopy } = await load(`${DIR}/failureCopy`);
+  const { couldNotFinish } = await load(`${DIR}/remoteWords`);
+  const KW = await loadTsx(`${DIR}/SetupKinds`, { ...real, "solid-js": SOLID, "./SetupFields": F, "./remoteWords": { couldNotFinish } }, { tail: "export { OauthKind };" });
+  for (const [id, who, way] of [["whoop", "WHOOP", shipped("whoop").setup], ["vdirsyncer", "Google", { flow: "oauth_pkce", login_args: ["login"] }]]) {
+    let parts;
+    let run;
+    SOLID.createRoot((dispose) => {
+      KW.OauthKind({ x: { entry: shipped(id), way, who, again: undefined, stage: () => "idle", here: () => true, host: () => "m", values: () => ({}), use: (p) => (parts = p), run: async (a) => void (run = a), Can: () => null } });
+      parts.act().on();
+      dispose();
+    });
+    const unfinished = `${who}'s sign-in could not finish. Try again.`;
+    // The flow's own sentence, and the sheet's for a stage with none of its own (a sign-in run out).
+    assert.deepEqual([run.fail(), parts.fail(), parts.expired], [unfinished, unfinished, undefined]);
+    // As the sheet's `words` reads each failure: the program ended (its exit code alone is left out), refused, crashed.
+    const said = (reason) => failureCopy(reason, run.fail(), "hub").summary;
+    for (const reason of ["", '{"error":"access_denied"}', "`login` failed: os error 111", "Error: connect ECONNREFUSED\n    at TCPConnectWrap.afterConnect [as oncomplete] (node:net:1555:16)"]) assert.doesNotMatch(said(reason), /closed|approv/i, reason);
+    assert.equal(said(""), unfinished);
+    assert.equal(said("`login` failed: os error 111"), unfinished);
+    // A plain reason is still said as it is.
+    assert.equal(said("Mac Studio is away"), "Mac Studio is away");
+  }
+  assert.doesNotMatch(KINDS, /You closed the page before approving/);
 });
 
 // ------------------------------------------------------------------ Review 1 #40777 residuals (M1, M2, Note A)

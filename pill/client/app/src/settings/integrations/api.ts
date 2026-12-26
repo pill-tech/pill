@@ -1758,7 +1758,7 @@ export interface RemoteMcpOauthWait {
   /**
    * Finishes with a pasted address: "" once taken (or one is being finished already), else what is wrong with it. A
    * pasted address that is not this sign-in's return is refused by the hub with the sign-in still waiting, so it can be
-   * corrected in place.
+   * corrected in place. One whose refusal ended the sign-in is "" too: `done` says why.
    */
   finish: (returned: string) => Promise<string>;
   cancel: () => void;
@@ -1812,9 +1812,17 @@ export function waitRemoteMcpOauth(flow: string, everyMs = REMOTE_MCP_POLL_MS, e
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => void poll(), everyMs);
   };
-  const poll = async (): Promise<void> => {
-    if (ended) return;
-    if (busy) return void (more = true);
+  /** The poll on its way, and the one asked for during it: over once both are. */
+  let asking: Promise<void> = Promise.resolve();
+  const poll = (): Promise<void> => {
+    if (ended) return Promise.resolve();
+    if (busy) {
+      more = true;
+      return asking;
+    }
+    return (asking = ask());
+  };
+  const ask = async (): Promise<void> => {
     busy = true;
     if (timer) clearTimeout(timer);
     const a = await remoteMcpOauthPoll(flow);
@@ -1833,11 +1841,12 @@ export function waitRemoteMcpOauth(flow: string, everyMs = REMOTE_MCP_POLL_MS, e
     finishing++;
     const a = await remoteMcpOauthFinish(flow, returned).finally(() => finishing--);
     if (ended) return taken;
-    // Refused: what is wrong with the address. The sign-in still waits (a code the hub did trade and fail on is said by
-    // the next poll, which ends the wait).
+    // Refused: what is wrong with the address, the sign-in still waiting; or a code the hub did trade and fail on, the
+    // sign-in over. The poll tells them apart, and is waited for: nothing is said of the address of one that has ended.
     if (!a.ok) {
-      void poll();
-      return { said: a.reason || "Pill could not reach the hub. Try again.", away: !a.reason };
+      const asked = poll();
+      if (a.reason) await asked;
+      return ended ? taken : { said: a.reason || "Pill could not reach the hub. Try again.", away: !a.reason };
     }
     misses = 0;
     // Done or run out ends the wait; `pending` is a finish already under way (the vendor's own return): keep waiting.

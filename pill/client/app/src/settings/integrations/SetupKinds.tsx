@@ -28,7 +28,7 @@ import type { PrivacyPane, RemoteMcpOauthStarted, RemoteMcpOauthWait, StepFound,
 import { AUTH_STATE_WORD, VAULT_UNLOCKS, brokered, cap, cliRedirect, eachMachine, entryOf, fillUrl, hubSignIn, licenseSays, linkLabel, mayPasteCode, osWord, pastesCode, pinnedSubdomain, selectVars, serverHost, serverRow, versionSays } from "./catalog";
 import { valuesSent } from "./profileWrites";
 import { LINK_ID } from "./stripeLink";
-import { NOT_APPROVED, couldNotFinish, remoteFinishWords, remoteStartWords } from "./remoteWords";
+import { NOT_APPROVED, couldNotFinish, membersApp, pasteMissWords, remoteFinishWords, remoteStartWords } from "./remoteWords";
 import { Inputs, Wait, WayLine, an, asksAnything, clock, noun, openOut, secsLeft, useWay, waitsOn } from "./SetupFields";
 import type { InputsHandle } from "./SetupFields";
 import { ExtensionPairSetup } from "./ExtensionPairSetup";
@@ -411,12 +411,14 @@ function OauthKind(p: { x: Setup }): JSX.Element {
   if (pastesCode(p.x.way)) return <PasteKind x={p.x} />;
   const x = p.x;
   const [found, setFound] = createSignal<Found>({}, { ownedWrite: true });
-  const closedIt = "You closed the page before approving.";
+  // The program says only that it ended, or nothing plain: a page closed, turned down or never reached, or a machine or a
+  // network gone, all read alike here, so none of them is named.
+  const failSays = () => couldNotFinish(x.who);
   const go = () => {
     if (!f.check()) return;
     setFound({});
     // Live (§15.3): the page comes while the step still waits for the approval, and again for a second one.
-    void x.run({ step: "login", stream: true, secrets: f.secrets, clear: f.clear, account: f.account, found: setFound, fail: () => closedIt });
+    void x.run({ step: "login", stream: true, secrets: f.secrets, clear: f.clear, account: f.account, found: setFound, fail: failSays });
   };
   const hasGuide = showsInlineSetupGuide(x.entry, x.way);
   const guided = !wasConnected(x) && hasGuide;
@@ -430,7 +432,7 @@ function OauthKind(p: { x: Setup }): JSX.Element {
   // A page that ends on the machine it runs on is opened again only there: approved on this device it could not finish.
   const reopens = () => !!found().url && (x.here() || !endsOnItsMachine(found().url));
   x.use({
-    fail: () => closedIt,
+    fail: failSays,
     act: () => (working(x) ? null : { label: "Continue in browser", icon: "i-open", on: go }),
     alt: () => (working(x) && reopens() ? { label: "Open the page again", on: () => void openOut(found().url) } : null),
   });
@@ -1242,7 +1244,7 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
       if (end.state === "expired" || end.state === "failed") {
         if (end.state === "expired") x.to("expired");
         else {
-          const said = end.away ? lost : remoteFinishWords(end.reason, who);
+          const said = end.away ? lost : remoteFinishWords(end.reason, who, membersApp(x.way));
           // Their own no needs no Details: the hub's words only say it again.
           x.to("failed", end.away || said === NOT_APPROVED ? said : x.saidAs(end.reason, said));
         }
@@ -1286,7 +1288,7 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
     // again meanwhile: this answer is not the new try's.
     if (!said || !x.live(gen)) return;
     setSending(false);
-    setMiss(asSentence(x.words(said, said)));
+    setMiss(asSentence(pasteMissWords(said, who, membersApp(x.way))));
     // The field was held while the address was out, which drops a caret in it: given back, never taken from a control
     // the member has moved to.
     requestAnimationFrame(() => {

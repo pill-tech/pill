@@ -187,10 +187,56 @@ test("a pasted address finishes it; one a finish already under way answers waits
   sent = hub({ polls: [stood("pending")], finish: { ok: false, reason: "that address is from another sign-in: paste the one this sign-in sent you to" } });
   w = api.waitRemoteMcpOauth("rmf_1", 60_000);
   assert.equal(await w.finish("http://localhost:51122/?code=abc&state=nope"), "that address is from another sign-in: paste the one this sign-in sent you to");
-  await waitFor(() => named(sent, "poll").length >= 1, { label: "a poll after the refused finish" });
-  assert.ok(named(sent, "poll").length >= 1, "asked again at once");
+  assert.equal(named(sent, "poll").length, 1, "asked again at once, and waited for before it is said");
   w.cancel();
   assert.equal((await w.done).state, "cancelled", "still waiting until then");
+});
+
+test("a pasted address whose refusal ended the sign-in says nothing of the address: the wait ends failed first", async () => {
+  const BACK = "http://localhost:51122/?code=abc&state=xyz";
+  const over = { ok: false, reason: "https://mcp.example.com/token refused the code: invalid_grant: the code has expired" };
+  let sent = hub({ polls: [over], finish: over });
+  let w = api.waitRemoteMcpOauth("rmf_1", 60_000);
+  let ended;
+  void w.done.then((e) => (ended = e));
+  assert.equal(await w.finish(BACK), "");
+  assert.deepEqual(ended, { state: "failed", reason: over.reason }, "ended by the time the address is answered");
+  assert.equal(named(sent, "poll").length, 1);
+
+  // A poll already on its way, asked before the code was traded: its "pending" is out of date, so one more is asked.
+  let release;
+  sent = hub({ polls: [() => new Promise((r) => (release = () => r(stood("pending")))), over], finish: over });
+  w = api.waitRemoteMcpOauth("rmf_1", 60_000);
+  w.poke();
+  await waitFor(() => release, { label: "a poll on its way" });
+  let said;
+  const finished = w.finish(BACK).then((r) => (said = r));
+  await waitFor(() => named(sent, "finish").length === 1, { label: "the finish sent" });
+  await tick(20);
+  assert.equal(said, undefined, "nothing said while the poll is out");
+  release();
+  await finished;
+  assert.equal(said, "");
+  assert.deepEqual(await w.done, { state: "failed", reason: over.reason });
+  assert.equal(named(sent, "poll").length, 2);
+
+  // A mistyped address during a poll is still said: the sign-in waits.
+  const no = "that is not the address this sign-in sends you back to";
+  release = undefined;
+  hub({ polls: [() => new Promise((r) => (release = () => r(stood("pending")))), stood("pending")], finish: { ok: false, reason: no } });
+  w = api.waitRemoteMcpOauth("rmf_1", 60_000);
+  w.poke();
+  await waitFor(() => release, { label: "a poll on its way" });
+  const typo = w.finish(BACK);
+  release();
+  assert.equal(await typo, no);
+  w.cancel();
+
+  // The hub not reached: said at once, whatever the poll does.
+  hub({ polls: [() => new Promise(() => {})], finish: { ok: false, reason: "" } });
+  w = api.waitRemoteMcpOauth("rmf_1", 60_000);
+  assert.equal(await w.finish(BACK), "Pill could not reach the hub. Try again.");
+  w.cancel();
 });
 
 test("a finish under way holds the sheet's deadline off until it answers", async () => {
@@ -420,6 +466,8 @@ const AFTER = {
   down: "linear did not take the new sign-in: https://mcp.linear.app/mcp answered 503",
   exchange: "https://mcp.linear.app/token refused the code: invalid_grant: the code has expired",
   audience: "the access token is for another audience than https://mcp.linear.app/mcp: refused",
+  // `held_to_level`: a Read-only held by scopes, given more or told nothing.
+  notReadOnly: "the server granted more than reading, or did not say what it granted: a Read-only sign-in is not kept",
 };
 /** A program's own (`integrations/oauth_pkce.rs`, `integrations/oauth_broker.rs`): each as the hub says it. */
 const PROGRAM = {
@@ -439,6 +487,7 @@ const PROGRAM = {
   noRefresh: "the sign-in server gave no refresh token, so Pill could not keep you signed in: sign in again and approve offline access",
   pastReading: "the sign-in server granted more than reading: a Read-only sign-in is not kept. Remove the access granted to the app at your account's provider, then sign in again",
   pastAsked: "the sign-in server granted more than was asked for: that sign-in is not kept. Remove the access granted to the app at your account's provider, then sign in again",
+  unclear: "the sign-in server did not say what it granted: that sign-in is not kept. Sign in again",
 };
 const NOT_APPROVED = "The sign-in was not approved.";
 
@@ -458,6 +507,14 @@ const PROGRAM_SAYS = {
   noRefresh: "The sign-in server gave no refresh token, so Pill could not keep you signed in: sign in again and approve offline access",
   pastReading: "The sign-in server granted more than reading: a Read-only sign-in is not kept. Remove the access granted to the app at your account's provider, then sign in again",
   pastAsked: "The sign-in server granted more than was asked for: that sign-in is not kept. Remove the access granted to the app at your account's provider, then sign in again",
+  unclear: "Zoho Cliq did not say what access it gave, so Pill did not keep the sign-in. Try again.",
+};
+/** The hub's words on a pasted address that is not this sign-in's return, the sign-in still waiting; each as the field says it. */
+const PASTE_SAYS = {
+  "that address carries no sign-in code: paste the whole address from the address bar": "That address carries no sign-in code: paste the whole address from the address bar.",
+  "that is not the address this sign-in sends you back to": "That is not the address this sign-in sends you back to.",
+  "that address is from another sign-in: paste the one this sign-in sent you to": "That address is from another sign-in: paste the one this sign-in sent you to.",
+  "that address is too long to be a sign-in's return": "That address is too long to be a sign-in's return.",
 };
 
 test("why a hosted sign-in could not finish is said plainly: only the member's own no at the vendor is not approved", () => {
@@ -482,6 +539,12 @@ test("why a hosted sign-in could not finish is said plainly: only the member's o
   for (const r of [AFTER.down, "https://mcp.linear.app/token answered 502"]) assert.equal(said(r), "Linear's server is not answering right now. Try again later.", r);
   for (const why of ["https://mcp.linear.app/mcp could not be reached", "https://mcp.linear.app/mcp did not answer within 20 s", "https://mcp.linear.app/mcp did not finish its answer in time", "https://mcp.linear.app/mcp broke off its answer", "mcp.linear.app does not resolve", "TLS to https://mcp.linear.app failed", "TLS to https://mcp.linear.app did not finish within 10 s"])
     for (const r of [why, `linear did not take the new sign-in: ${why}`]) assert.equal(said(r), reach, r);
+  // Read-only not held by what the server granted: what to do, never the hub's own words for it.
+  assert.equal(said(AFTER.notReadOnly), "Linear did not confirm Read-only access, so Pill did not keep the sign-in. Remove Pill's access in Linear, then try again. If asked, choose read-only.");
+  // A machine named with an underscore and a digit is no id (`oauth_pkce.rs` `deliver`): what is wrong with it is said.
+  assert.equal(said("the machine could not be given the sign-in: Build_01 is away"), "The machine could not be given the sign-in: Build_01 is away");
+  // Nothing raw, whatever reads as a sentence round it: an address with no domain in it, a query, an id.
+  for (const r of ["http://127.0.0.1:51180/?code=4/0Abc&state=xyz was refused", "the return code=4/0Abc was refused", "sign-in rmo_Ab3dEf9 is gone", "sign-in opk_Zz is gone", "Sign-in xyz_9fKq2LmN8pRtVwYz4bCd is gone", "it said invalid_grant"]) assert.equal(said(r), unfinished, r);
   // The code not traded, or a token meant for another server.
   for (const r of [AFTER.exchange, AFTER.audience, "", "boom_code: `x`"]) assert.equal(said(r), unfinished, r);
   // A plain sentence of the hub's is said as it is.
@@ -499,12 +562,53 @@ test("why a program's own sign-in could not finish is said plainly, from the hub
   for (const domain of ["zoho.com", "zoho.com.au", "zohocloud.ca"]) assert.equal(said(PROGRAM.region.replace("zoho.in", domain)), `Your account is in another data center. Set Data center to ${domain}, then try again.`);
 });
 
+test("Read-only not confirmed says to use another app where the app is the member's own, else to let Pill's access go", async () => {
+  const { BUNDLED_MANIFESTS: all } = await load("settings/integrations/roster.gen");
+  const wayOf = (folder) => all.find((m) => m.folder === folder).auth;
+  const lead = (who) => `${who} did not confirm Read-only access, so Pill did not keep the sign-in. `;
+  const own = (who) => `${lead(who)}Use an app that has never had write access, then try again.`;
+  const pills = (who) => `${lead(who)}Remove Pill's access in ${who}, then try again. If asked, choose read-only.`;
+  for (const [folder, who, want] of [["zoom", "Zoom", own], ["slack", "Slack", own], ["linear", "Linear", pills], ["shiphero", "ShipHero", pills], ["dovetail", "Dovetail", pills]]) {
+    const mine = words.membersApp(wayOf(folder));
+    assert.equal(words.remoteFinishWords(AFTER.notReadOnly, who, mine), want(who), folder);
+    assert.equal(words.pasteMissWords(AFTER.notReadOnly, who, mine), want(who), `${folder}, pasted`);
+  }
+  // ShipHero's client ID is the manifest's own, never a field: not the member's app.
+  assert.ok(wayOf("shiphero").remote_mcp_oauth.client_id);
+  assert.equal(words.membersApp(undefined), false);
+  // Every one whose Read-only is held by scopes (`held_to_level`) and whose app is the member's.
+  const held = all.filter((m) => ["oauth_scopes", "both"].includes(m.auth?.remote_mcp_oauth?.read_only_enforcement));
+  assert.deepEqual(held.filter((m) => words.membersApp(m.auth)).map((m) => m.folder).sort(), ["bamboohr", "google-workspace", "pagerduty", "slack", "xero", "zoom"]);
+});
+
+test("why a pasted address did not finish is said plainly: what is wrong with it, else as the sheet says a sign-in that failed", () => {
+  const said = (reason, who = "Linear") => asSentence(words.pasteMissWords(reason, who));
+  for (const [reason, want] of Object.entries(PASTE_SAYS)) assert.equal(said(reason), want, reason);
+  // The hub not reached (`api.ts` `finish`), and a sign-in it holds no more.
+  assert.equal(said("Pill could not reach the hub. Try again."), "Pill could not reach the hub. Try again.");
+  assert.equal(said("that sign-in is not waiting any more: start it again"), "That sign-in is not waiting any more: start it again.");
+  // The address was taken and the sign-in then ended, but the poll did not say so: the sheet's own line, for either kind.
+  for (const reason of Object.values(AFTER)) {
+    assert.equal(said(reason), words.remoteFinishWords(reason, "Linear"), reason);
+    assert.doesNotMatch(said(reason), /https?:|\/|_|\d|audience|granted/, reason);
+  }
+  for (const [k, reason] of Object.entries(PROGRAM)) assert.equal(said(reason, "Zoho Cliq"), asSentence(PROGRAM_SAYS[k]), k);
+  assert.equal(said("the authorization server refused the sign-in: access_denied"), NOT_APPROVED);
+  // On the address, but only once the sign-in has ended: pasting another would not mend it.
+  for (const r of ["that address names a parameter twice", "that address is not from this sign-in (its state differs)", "that address is from another authorization server (its iss differs)", "that address is from another sign-in server (its iss differs)", "`returned_url` is text"]) assert.equal(said(r), "Linear's sign-in could not finish. Try again.", r);
+});
+
 test("the words of a finish that failed are the hub's own (`remote_mcp.rs`, `remote_mcp_oauth.rs`, `oauth_pkce.rs`, `oauth_broker.rs`)", () => {
   const hubSource = (file) => readFileSync(resolve(SRC, "../../../crates/hub/src", file), "utf8");
   assert.ok(hubSource("remote_mcp.rs").includes('pub const TOO_LONG: &str = " answered with more than ";'));
   assert.ok(hubSource("remote_mcp.rs").includes('format!("the authorization server refused the sign-in: {code}")'));
   assert.ok(hubSource("remote_mcp_oauth.rs").includes("did not take the new sign-in: {why}"));
+  assert.ok(hubSource("remote_mcp_oauth.rs").includes(`"${AFTER.notReadOnly}"`));
   const pkce = hubSource("integrations/oauth_pkce.rs");
+  // What is wrong with a pasted address, from each kind's own check of it; its length, before either.
+  const [noCode, elsewhere, another, tooLong] = Object.keys(PASTE_SAYS);
+  for (const of of [hubSource("remote_mcp_oauth.rs"), pkce]) for (const line of [noCode, elsewhere, another]) assert.ok(of.includes(`"${line}"`), line);
+  assert.ok(hubSource("remote_mcp_oauth.rs").includes(`"${tooLong}"`));
   for (const line of [
     "data center ({domain}), not the one this profile names: pick that data center, then sign in again",
     '"in" => "zoho.in"',
@@ -516,7 +620,7 @@ test("the words of a finish that failed are the hub's own (`remote_mcp.rs`, `rem
     'format!("the sign-in server could not be reached for the {what}: {why}")',
     '"that address names a parameter twice"',
     '"you did not approve the sign-in"',
-    ...[PROGRAM.noRefresh, PROGRAM.pastReading, PROGRAM.pastAsked].map((said) => `"${said}"`),
+    ...[PROGRAM.noRefresh, PROGRAM.pastReading, PROGRAM.pastAsked, PROGRAM.unclear].map((said) => `"${said}"`),
   ])
     assert.ok(pkce.includes(line), line);
   const broker = hubSource("integrations/oauth_broker.rs");
@@ -821,6 +925,7 @@ test("a sign-in that failed after the member approved says what stopped it, neve
     down: "Zoho Cliq's server is not answering right now. Try again later.",
     exchange: "Zoho Cliq's sign-in could not finish. Try again.",
     audience: "Zoho Cliq's sign-in could not finish. Try again.",
+    notReadOnly: "Zoho Cliq did not confirm Read-only access, so Pill did not keep the sign-in. Remove Pill's access in Zoho Cliq, then try again. If asked, choose read-only.",
   };
   // Each kind with the hub's own sentences for it: a hosted server's, then a program's.
   for (const [cli, reasons, says] of [[false, { ...AFTER, declined: "the authorization server refused the sign-in: access_denied" }, { ...wants, declined: NOT_APPROVED }], [true, PROGRAM, PROGRAM_SAYS]])
@@ -830,6 +935,14 @@ test("a sign-in that failed after the member approved says what stopped it, neve
       assert.deepEqual(sheet.kept, want === NOT_APPROVED ? [] : [[reasons[k], want]], "what the hub said in full kept for Details, but for their own no");
     }
   assert.equal((await run({ state: "failed", reason: "", away: true })).why(), "Pill could not reach the hub. Try again.");
+  // The member's own app: the sheet and the field under a pasted address both say to use another.
+  const way = { flow: "remote_mcp_oauth", remote_mcp_oauth: { client_id: "{client_id}" } };
+  const another = "Zoho Cliq did not confirm Read-only access, so Pill did not keep the sign-in. Use an app that has never had write access, then try again.";
+  assert.equal((await run({ state: "failed", reason: AFTER.notReadOnly }, { way })).why(), another);
+  const pasted = await waiting({ way, finish: async () => AFTER.notReadOnly });
+  pasted.paste(BACK);
+  pasted.act().on();
+  await waitFor(() => pasted.said.includes(another), { label: "said under the field too" });
 });
 
 test("Stop, then Continue at once: the new try waits for the take-back and builds fresh rows, never on one about to go (Review 1 P2-1a)", async () => {
@@ -1343,6 +1456,28 @@ test("a refused address is said, frees Finish and can be sent again; the caret g
     assert.equal(sheet.focused(), caret, `focus on ${where}`);
   }
   assert.equal(finishes(sheet).length, 3, "sent again each time");
+});
+
+test("a pasted address the hub took and then failed on, its poll not saying so, never puts the hub's own words, an address or a code under the field", async () => {
+  const unfinished = "Zoho Cliq's sign-in could not finish. Try again.";
+  for (const [reason, want] of [
+    ["https://accounts.zoho.in/oauth/v2/token refused the code: invalid_grant: the code has expired", unfinished],
+    ["http://127.0.0.1:51180/?code=4/0Abc&state=xyz was refused", unfinished],
+    [AFTER.status, "Signed in, but Zoho Cliq's check did not pass. Try again."],
+    [AFTER.down, "Zoho Cliq's server is not answering right now. Try again later."],
+    [PROGRAM.refused, unfinished],
+    ...Object.entries(PASTE_SAYS),
+  ]) {
+    const sheet = await waiting({ finish: async () => reason });
+    sheet.paste(BACK);
+    sheet.said.length = 0;
+    const act = sheet.act();
+    act.on();
+    await waitFor(() => !act.busy, { label: "Finish free again" });
+    // The kind's signals from the press on: Finish busy, the field's error cleared, Finish free, then the one line.
+    assert.deepEqual(sheet.said, [true, "", false, want], reason);
+    assert.equal(sheet.stage(), "working", "a later poll says how it ended");
+  }
 });
 
 test("a program's sign-in: Finish stays busy once its address is taken, until its test on the machine has ended", async () => {
