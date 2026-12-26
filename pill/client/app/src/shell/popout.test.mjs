@@ -227,7 +227,8 @@ test("every thread row, Home's list and an Inbox row check ⌘⇧Click before �
   const home = app.slice(app.indexOf('class="htr"'));
   assert.ok(home.indexOf("takePopoutClick(e") > 0 && home.indexOf("takePopoutClick(e") < home.indexOf("e.metaKey || e.ctrlKey || toggling()"), "Home's threads");
   const inbox = read("../asks/NeedsYou.tsx");
-  assert.match(inbox, /if \(!takePopoutClick\(e, popout\)\) openAsk\(id\(\)\);/);
+  assert.match(inbox, /const open = \(e: MouseEvent\) => void \(takePopoutClick\(e, popout\) \|\| openAsk\(id\(\)\)\);/);
+  assert.match(inbox, /<button [^\n]*data-ask=\{id\(\)\} onClick=\{open\}>/, "and the row is opened by that alone");
 });
 
 test("the Deliverable Surface's menu reaches popout.ts through popoutDesktop.ts, never the router", () => {

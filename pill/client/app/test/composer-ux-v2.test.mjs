@@ -179,11 +179,11 @@ test("a model's chip with room for its mark alone hides every other part of it",
 // ------------------------------------------------------------------ in the app
 
 const FEATURE = "feat:composer_ux_v2";
-async function appOn(features, opts = {}) {
+async function appOn(features, { signal, ...opts }) {
   const had = process.env.PILL_DEMO_HUB_ENV;
   process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: features });
   try {
-    return await openAppWithRoom({ width: 1440, height: 900, hover: true, ...opts });
+    return await openAppWithRoom({ width: 1440, height: 900, hover: true, ...opts, signal });
   } finally {
     if (had === undefined) delete process.env.PILL_DEMO_HUB_ENV;
     else process.env.PILL_DEMO_HUB_ENV = had;

@@ -42,7 +42,7 @@ test("Queue names no physical side, and its switch is the kit's", () => {
 
 test("Queue's counts and times, a price, and a notice row's token are each a <bdi>", () => {
   const queue = raw("queue/Queue.tsx").replace(/\s+/g, " ");
-  for (const w of ["} slots`}</bdi>", "queued</bdi>", "<bdi>{ran(queued())}</bdi>", "<bdi>{ran(now() - Number(t.running_since))}</bdi>", "{iso(w()[1])}"]) assert.ok(queue.includes(w), w);
+  for (const w of ["} slots`}</bdi>", "queued</bdi>", "<bdi>{ran(queued())}</bdi>", "<bdi>{ran(now() - Number(t().running_since))}</bdi>", "{iso(w()[1])}"]) assert.ok(queue.includes(w), w);
   assert.match(raw("usage/UsageSettings.tsx").replace(/\s+/g, " "), /<bdi> \{rowSummary\(r\(\)\)\} <Show when=\{r\(\)\.own\}>\{` from \$\{r\(\)\.own!\.from\}`\}<\/Show> <\/bdi>/);
   assert.match(raw("asks/MobileInbox.tsx").replace(/\s+/g, " "), /class="mbi-att-s"> <bdi>\{a\(\)\.meta\}<\/bdi>/);
   assert.match(raw("asks/NeedsYou.tsx").replace(/\s+/g, " "), /class="akno-att-s"> <bdi>\{a\(\)\.meta\}<\/bdi>/);

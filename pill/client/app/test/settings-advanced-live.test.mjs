@@ -34,6 +34,8 @@ async function appOn(features, signal, opts = {}) {
     else process.env.PILL_DEMO_HUB_ENV = was;
   }
 }
+/** Roles as it was, where a role's Advanced is in its Edit sheet (roles/Roles.tsx). The redesign's own: roles-page.test.mjs. */
+const ROLES_AS_WAS = "redpill,-roles_ux_v2";
 /** A row's control by the row's name: General's ledger and a project's alike. */
 const rowOf = (name) => `[...document.querySelectorAll('.main .us-row, .main .pjr')].find((r) => (r.querySelector('.us-row-n') ?? r.querySelector('.pjr-n > span'))?.textContent.trim() === ${J(name)})`;
 const select = (name) => `${rowOf(name)}?.querySelector('select')`;
@@ -197,7 +199,7 @@ test("a project's Advanced parts: every option of each row kept, a change undone
 });
 
 test("a role's sheet: the prompt cache on Claude Code alone, a fresh session, set, said shut, and cleared", { timeout: 180_000 }, async (t) => {
-  const app = await appOn("redpill", t.signal);
+  const app = await appOn(ROLES_AS_WAS, t.signal);
   try {
     const project = app.world.projects[0];
     const role = (name) => rows(app.hub, "role").find((r) => r.scope?.project === project && r.name.toLowerCase() === name);
@@ -299,7 +301,7 @@ test("a thread's own prompt cache in its More, under a finger on a phone: opened
 });
 
 test("a role's Advanced on a phone: a press brings both its fields into view over the sheet's foot", { timeout: 120_000 }, async (t) => {
-  const app = await appOn("redpill", t.signal, { hover: false, width: 390, height: 844 });
+  const app = await appOn(ROLES_AS_WAS, t.signal, { hover: false, width: 390, height: 844 });
   try {
     await app.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
     await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
