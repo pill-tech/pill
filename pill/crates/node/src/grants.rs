@@ -2637,6 +2637,20 @@ static MINTED_ON: Mutex<BTreeMap<String, TurnGrant>> = Mutex::new(BTreeMap::new(
 /// Where Muse Code keeps its stored key, in its home.
 pub(crate) const MUSE_AUTH: &str = "xdg/config/muse/auth.json";
 
+/// Whether a turn on `harness` signed in as `mode` may run on a key the hub
+/// minted ([`note_minted_grant`]): Muse Code's own account alone. On any
+/// other nothing on disk says anything of one.
+pub fn may_run_on_minted_key(harness: &str, mode: RunAuth) -> bool {
+    mode == RunAuth::Account && pill_proto::api::harness_id(harness) == "muse"
+}
+
+/// [`note_minted_grant`] for a turn that runs on no minted key
+/// ([`may_run_on_minted_key`]): what an earlier turn of `chat` was noted on
+/// is let go. In memory alone, nothing read or waited for.
+pub fn forget_minted_grant(chat: &str) {
+    MINTED_ON.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(chat);
+}
+
 /// Notes, as a turn of `chat` on `harness` is about to begin, the hub grant
 /// of a minted key it runs on (Muse Code's): the grant's account and the
 /// digest of the key on disk, never the key. None, and nothing noted, where
@@ -2653,10 +2667,10 @@ pub fn note_minted_grant(paths: &Paths, settings: &Settings, chat: &str, harness
 }
 
 fn minted_grant(paths: &Paths, settings: &Settings, harness: &str, mode: RunAuth) -> Option<TurnGrant> {
-    let id = pill_proto::api::harness_id(harness);
-    if id != "muse" || mode != RunAuth::Account {
+    if !may_run_on_minted_key(harness, mode) {
         return None;
     }
+    let id = pill_proto::api::harness_id(harness);
     // By its id, as the grant was written ([`apply`]): whatever the turn's
     // row calls it (`Muse Code`), the settings' own name for it, else `muse`.
     let name = name_of(settings, &id);
@@ -4298,6 +4312,19 @@ mod tests {
         assert!(!apply(&paths, &settings, &muse_grant(1, "mk-1")).unwrap());
         assert!(apply(&paths, &settings, &muse_grant(2, "mk-2")).unwrap());
         assert_eq!(note_minted_grant(&paths, &settings, "chat-1", "muse", RunAuth::Account).unwrap().token_digest, TurnGrant::token_digest_of("mk-2"));
+        // A turn on no minted key lets go of what its thread's last was
+        // noted on, its thread's alone, with nothing read: the same as noting
+        // it, for every harness and sign-in that may not run on one.
+        note_minted_grant(&paths, &settings, "chat-3", "muse", RunAuth::Account).expect("noted");
+        forget_minted_grant("chat-1");
+        assert_eq!(active_turn_grant("chat-1"), None);
+        assert!(active_turn_grant("chat-3").is_some(), "another thread's stays");
+        forget_minted_grant("chat-3");
+        assert!(may_run_on_minted_key("muse", RunAuth::Account) && may_run_on_minted_key("Muse Code", RunAuth::Account));
+        for (harness, mode) in [("muse", RunAuth::Api), ("Muse Code", RunAuth::Api), ("codex", RunAuth::Account), ("claude-code", RunAuth::Account), ("antigravity", RunAuth::Api)] {
+            assert!(!may_run_on_minted_key(harness, mode), "{harness}");
+            assert_eq!(note_minted_grant(&paths, &settings, "chat-1", harness, mode), None, "{harness}");
+        }
         // Its refusal, and only Muse's own words for it on a hub grant.
         assert!(rejects_key(Some(&noted), Some("Muse Code isn't signed in. Run `muse` and sign in with /login")));
         assert!(!rejects_key(Some(&noted), Some("429 Too Many Requests")));

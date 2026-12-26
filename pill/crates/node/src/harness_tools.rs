@@ -5563,6 +5563,41 @@ pub fn clear_legacy_skills(settings: &Settings, harness: &HarnessSettings, folde
     Ok(())
 }
 
+/// Whether nothing a turn of `harness` given no skill of the hub's would
+/// have taken away is there: for a thread working in `folder`, its alone,
+/// [`put_hub_skills`] with none, [`clear_overlays`] and, once the hub keeps
+/// the skills (`hub_skills`), [`clear_legacy_skills`] would change nothing.
+/// Said of the disk as it is now, a few looks at it, never from memory, and
+/// only where every place skills may be is not there or empty: no record of
+/// the hub's ([`HUB_RECORD`]), no folder of the thread's own of them nor
+/// overlay, nothing in any harness's folder of a thread's skills in
+/// `folder`, nothing in the harness's own folder of skills. Anything there,
+/// whoever's, or a look that fails, says no.
+pub fn no_skills_left(settings: &Settings, harness: &str, folder: &Path, thread: &str, paths: &Paths, hub_skills: bool) -> bool {
+    if !plain_name(thread) {
+        return false;
+    }
+    let own = thread_own(paths, thread);
+    if ![HUB_RECORD, HUB_OVERLAYS].iter().all(|name| absent(&own.join(name))) || !absent_or_empty(&own.join(HUB_SKILLS_OWN)) {
+        return false;
+    }
+    if !hub_skill_dirs(settings).iter().all(|dir| absent_or_empty(&folder.join(dir))) {
+        return false;
+    }
+    let home = crate::settings::for_harness(settings, harness).filter(|_| hub_skills).and_then(|table| Some((table, table.tools.as_ref()?.skills.as_deref()?)));
+    home.is_none_or(|(table, skills)| paths.write_target(&table.harness, skills).is_ok_and(|at| absent_or_empty(&at)))
+}
+
+/// Whether nothing is at `path`, not a link either.
+fn absent(path: &Path) -> bool {
+    path.symlink_metadata().is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// Whether nothing is at `path`, or a folder (no link) with nothing in it.
+fn absent_or_empty(path: &Path) -> bool {
+    absent(path) || (path.symlink_metadata().is_ok_and(|meta| meta.is_dir()) && std::fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_none()))
+}
+
 /// Take away what the node linked or copied of its own skills into the
 /// thread's working `folder`, where `harness` reads a project's skills,
 /// and nothing else ([`clear_legacy_skills`]). A copy changed since the

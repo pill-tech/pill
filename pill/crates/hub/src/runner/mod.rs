@@ -225,6 +225,13 @@ pub enum Msg {
     Reseated { generation: u64, every: Vec<(Thread, crate::reach::SeatReach)> },
     /// A turn's start or end is safely written.
     Mark { thread: ThreadId, seq: u64, mark: TurnMark },
+    /// The first words or action of a thread's agent since it was asked to
+    /// be told of are safely written ([`crate::transcripts::Transcripts::tell_first_output`]):
+    /// the better name its first turn held back is asked for.
+    FirstOutput { thread: ThreadId },
+    /// The first turn of `thread`, on `message`, has held its better name
+    /// back as long as it may ([`Runner::hold_naming`]).
+    NamingDue { thread: ThreadId, message: String },
     /// A compaction a node wrote is safely written, for the first time
     /// (`hub.thread_compacted`).
     Compacted { thread: ThreadId, seq: u64, before_tokens: Option<u64>, after_tokens: Option<u64>, trigger: Option<String>, at: Millis },
@@ -472,6 +479,8 @@ impl Msg {
             Msg::Events(_) => "msg:events",
             Msg::Reseated { .. } => "msg:reseated",
             Msg::Mark { .. } => "msg:mark",
+            Msg::FirstOutput { .. } => "msg:first_output",
+            Msg::NamingDue { .. } => "msg:naming_due",
             Msg::Compacted { .. } => "msg:compacted",
             Msg::CompactDue { .. } => "msg:compact_due",
             Msg::PreExpiryCompactDue { .. } => "msg:pre_expiry_compact_due",
@@ -715,6 +724,9 @@ pub(crate) struct Runner {
     /// tags and its steers'. A turn taken up again (cut, or retried after a
     /// limit) is told them again, since the directive is never in history.
     pub turn_tags: HashMap<ThreadId, Vec<pill_proto::TurnMention>>,
+    /// What each new thread's first turn holds back of its name until the
+    /// turn is on its way ([`Runner::hold_naming`]), until that turn ends.
+    pub(crate) naming: HashMap<ThreadId, HeldNaming>,
     /// The channel the running turn's message came in on (its `via`), kept
     /// as its tags are: a turn taken up again is told it again.
     pub turn_via: HashMap<ThreadId, String>,
@@ -1771,6 +1783,8 @@ impl Runner {
                 // the loop and kept before its end is told
                 // ([`delegation`]); every other mark is handled at once.
                 Msg::Mark { thread, seq, mark } => Box::pin(self.delegation_mark(thread, seq, mark)).await,
+                Msg::FirstOutput { thread } => self.name_now(&thread, None),
+                Msg::NamingDue { thread, message } => self.name_now(&thread, Some(&message)),
                 Msg::CutEnded { thread, seq } => {
                     self.lost_compactions.retain(|of, began| *of != thread || *began >= seq);
                     self.tokens.lift_refusal(&thread, seq);

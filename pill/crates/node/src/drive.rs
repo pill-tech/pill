@@ -3631,7 +3631,12 @@ async fn start(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u64>) ->
     // of it is reported against), and, while it is not looked at already,
     // Muse made to say it reads that key, not a sign-in of this machine's
     // own: the turn fails rather than run on another account.
-    if !running_again {
+    //
+    // Any other turn runs on no such key: what an earlier one was noted on is
+    // let go here, with nothing read from the disk nor waited for.
+    if !running_again && !crate::grants::may_run_on_minted_key(&row.harness, mode) {
+        crate::grants::forget_minted_grant(&row.chat);
+    } else if !running_again {
         let (paths, settings) = (node.shared.config.paths(), node.shared.settings());
         let noted = {
             let (paths, settings, chat, harness) = (paths.clone(), settings.clone(), row.chat.clone(), row.harness.clone());

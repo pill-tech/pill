@@ -652,6 +652,9 @@ struct Shared {
     /// drops the removed hidden workers once more from the record's gone
     /// rows ([`Transcripts::forget_removed`]).
     forgotten: Mutex<HashSet<ThreadId>>,
+    /// Threads whose agent's first words or action the runner waits to hear
+    /// of ([`Transcripts::tell_first_output`]).
+    output_awaited: Mutex<HashSet<ThreadId>>,
     /// Which threads called a retention-bound integration, and owe their
     /// sessions a purge ([`RETENTION_SCHEMA`]).
     retention: Mutex<RetentionState>,
@@ -660,6 +663,13 @@ struct Shared {
     /// let go once it is.
     uploads: Mutex<KeptUploads>,
     counts: Counts,
+}
+
+/// Whether a piece is the agent's own words or doing: its model has
+/// answered, its harness long started. Never what was said to it, nor what
+/// the node or the hub notes of its thread.
+fn is_output(entry: &EntryBody) -> bool {
+    matches!(entry, EntryBody::Text { .. } | EntryBody::Thinking { .. } | EntryBody::Action { .. } | EntryBody::Ask { .. })
 }
 
 /// The most kept pictures of dropped threads held before where they are
@@ -734,6 +744,10 @@ impl Shared {
         self.forgotten.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    fn output_awaited(&self) -> std::sync::MutexGuard<'_, HashSet<ThreadId>> {
+        self.output_awaited.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     fn is_forgotten(&self, thread: &ThreadId) -> bool {
         self.forgotten().contains(thread)
     }
@@ -749,6 +763,7 @@ impl Shared {
         }
         self.threads().remove(thread);
         self.runs().remove(thread);
+        self.output_awaited().remove(thread);
         self.asks().retain(|_, open| open.thread != *thread);
     }
 
@@ -2830,6 +2845,7 @@ impl Transcripts {
             asks: Mutex::new(asks),
             runs: Mutex::new(runs),
             forgotten: Mutex::new(forgotten),
+            output_awaited: Mutex::default(),
             retention: Mutex::new(retention),
             uploads: Mutex::new(KeptUploads::default()),
             counts: Counts::default(),
@@ -3126,6 +3142,18 @@ impl Transcripts {
     /// Whether pieces of a thread have been taken and are not yet written.
     pub fn unwritten(&self, thread: &ThreadId) -> bool {
         self.inner.shared.threads().get(thread).is_some_and(|mem| mem.taken > mem.view.last_seq)
+    }
+
+    /// The runner is told once ([`Msg::FirstOutput`]) as the next piece
+    /// `thread`'s agent says or does something in is written, unless it is
+    /// let go of first ([`Transcripts::first_output_past`]).
+    pub(crate) fn tell_first_output(&self, thread: &ThreadId) {
+        self.inner.shared.output_awaited().insert(thread.clone());
+    }
+
+    /// Nothing waits on `thread`'s first output any more.
+    pub(crate) fn first_output_past(&self, thread: &ThreadId) {
+        self.inner.shared.output_awaited().remove(thread);
     }
 
     /// Hands a taken piece to the writer. Waits when too many are waiting
@@ -5487,6 +5515,9 @@ impl Writer {
                             wrote.asks.push(AskOp::Close(ask.clone()));
                         }
                         wrote.tell.push(Msg::Asked { thread: piece.thread.clone(), ask: ask.clone(), detail: detail.clone() });
+                    }
+                    if fresh > 0 && piece.entry.as_ref().is_some_and(is_output) && self.shared.output_awaited().remove(&piece.thread) {
+                        wrote.tell.push(Msg::FirstOutput { thread: piece.thread.clone() });
                     }
                     match (&piece.turn, cut_end) {
                         (Some(mark), false) => wrote.tell.push(Msg::Mark { thread: piece.thread.clone(), seq: piece.seq, mark: mark.clone() }),

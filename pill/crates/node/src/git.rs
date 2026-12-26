@@ -1476,6 +1476,12 @@ pub(crate) async fn in_checkout(folder: &Path) -> Result<bool, String> {
         return Err(format!("{} is not a folder on this machine", folder.display()));
     }
     let git = find("git", &[]).ok_or("git is not on this node")?;
+    // In no repository, as the disk alone says (a thread's own folder, every
+    // turn of it): git would only say so too, and is not started for it.
+    let at = folder.to_path_buf();
+    if blocking(move || surely_no_repository(&at)).await? {
+        return Ok(false);
+    }
     // In the C locale, so "not a git repository" reads the same in any
     // language git speaks.
     let (ok, out, err) = git_run_with(&git, &["rev-parse".to_owned(), "--is-inside-work-tree".to_owned()], Some(folder), C_LOCALE).await?;
@@ -1485,6 +1491,20 @@ pub(crate) async fn in_checkout(folder: &Path) -> Result<bool, String> {
         (false, _) if not_a_repository(&err) => false,
         (false, _) => return Err(format!("{}: {}", folder.display(), last_words(&err, &out))),
     })
+}
+
+/// Whether git, looking from `folder` up, would surely find no repository:
+/// neither `folder` nor any folder above it, where they really are, holds
+/// anything named `.git` (a checkout's, or a worktree's file) or `HEAD` (a
+/// bare repository's, or inside a `.git`). A few looks at the disk. False
+/// wherever that cannot be told (a folder that cannot be read, a repository
+/// named in this process's own variables): git is asked then.
+fn surely_no_repository(folder: &Path) -> bool {
+    if ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"].iter().any(|var| std::env::var_os(var).is_some()) {
+        return false;
+    }
+    let Ok(real) = std::fs::canonicalize(folder) else { return false };
+    real.ancestors().all(|at| [".git", "HEAD"].iter().all(|name| at.join(name).symlink_metadata().is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)))
 }
 
 /// The locale git's words are read in: its own, untranslated.
@@ -1630,6 +1650,26 @@ mod tests {
         assert_eq!(in_checkout(&repo).await, Ok(true));
         assert_eq!(in_checkout(&repo.join("sub")).await, Ok(true), "a folder under a checkout is in it");
         assert_eq!(in_checkout(&repo.join(".git")).await, Ok(false), "inside `.git` is no working tree");
+        // Told from the disk alone only where there is surely none: never in
+        // a checkout, under one, inside its `.git`, in a worktree (whose
+        // `.git` is a file), in a bare repository, or through a link to one.
+        if !inside {
+            assert!(surely_no_repository(&plain), "git is not asked of a plain folder");
+        }
+        let (tree, bare) = (root.join("tree"), root.join("bare.git"));
+        std::fs::create_dir_all(&tree).unwrap();
+        std::fs::write(tree.join(".git"), "gitdir: elsewhere\n").unwrap();
+        let (ok, _, err) = run(&git, &["init".to_owned(), "-q".to_owned(), "--bare".to_owned(), bare.to_string_lossy().into_owned()], Some(&root)).await.unwrap();
+        assert!(ok, "{err}");
+        for at in [repo.clone(), repo.join("sub"), repo.join(".git"), tree, bare.clone(), bare.join("refs"), plain.join("gone")] {
+            assert!(!surely_no_repository(&at), "{}", at.display());
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(repo.join("sub"), plain.join("linked")).unwrap();
+            assert!(!surely_no_repository(&plain.join("linked")));
+            assert_eq!(in_checkout(&plain.join("linked")).await, Ok(true));
+        }
         let refused = in_checkout(&plain.join("gone")).await.unwrap_err();
         assert!(refused.contains("is not a folder on this machine"), "{refused}");
         assert!(not_a_repository("fatal: not a git repository (or any of the parent directories): .git"));

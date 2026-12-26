@@ -1268,6 +1268,7 @@ impl Hub {
             turn_tags: HashMap::new(),
             turn_via: HashMap::new(),
             turn_default_reply: HashMap::new(),
+            naming: HashMap::new(),
             turn_input: HashMap::new(),
             waiting: HashMap::new(),
             wait_why: HashMap::new(),

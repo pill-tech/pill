@@ -2940,16 +2940,27 @@ impl Store {
     /// thread may work in, from now on: what the hub says (`CreateThread`'s
     /// and each `StartTurn`'s `folder_threads`), or a helper's line as it is
     /// let run, replaces what was kept, in one step. Kept apart
-    /// from its row, so it is never lost to a row written again.
-    pub fn set_allowed_threads(&self, thread: &ThreadId, allowed: &[ThreadId]) -> anyhow::Result<()> {
+    /// from its row, so it is never lost to a row written again. The very
+    /// threads kept already (a turn right after its thread was made, or
+    /// whose line is as it was) write nothing: compared with what is on
+    /// disk now, under the same hold of it as the write. Says whether
+    /// anything was written.
+    pub fn set_allowed_threads(&self, thread: &ThreadId, allowed: &[ThreadId]) -> anyhow::Result<bool> {
         let mut db = self.db();
+        let kept = {
+            let mut statement = db.prepare_cached("SELECT allowed FROM thread_allowed_folders WHERE thread = ?1")?;
+            statement.query_map([thread.as_str()], |row| row.get::<_, String>(0))?.collect::<Result<std::collections::BTreeSet<_>, _>>()?
+        };
+        if kept.iter().map(String::as_str).eq(allowed.iter().map(ThreadId::as_str).collect::<std::collections::BTreeSet<_>>()) {
+            return Ok(false);
+        }
         let tx = db.transaction()?;
         tx.execute("DELETE FROM thread_allowed_folders WHERE thread = ?1", [thread.as_str()])?;
         for id in allowed {
             tx.execute("INSERT OR IGNORE INTO thread_allowed_folders (thread, allowed) VALUES (?1, ?2)", [thread.as_str(), id.as_str()])?;
         }
         tx.commit()?;
-        Ok(())
+        Ok(true)
     }
 
     /// The thread's tools are this list from now on: kept once among the
@@ -5049,6 +5060,35 @@ mod tests {
         store.set_allowed_threads(&thread, &[thread.clone(), starter.clone()]).unwrap();
         store.forget_thread(&thread).unwrap();
         assert!(store.allowed_threads(&thread).unwrap().is_empty(), "forgotten with the thread");
+    }
+
+    /// A thread's allowed folders said again as they are kept write nothing,
+    /// in any order or said twice; one more, one fewer, another in its place
+    /// or none is written at once, and what is kept is read from the disk
+    /// each time, never remembered.
+    #[test]
+    fn a_threads_allowed_folders_are_written_only_when_they_change() {
+        let (store, _dir) = store();
+        let [thread, starter, other] = [1, 2, 3].map(|n| ThreadId::parse(&format!("thr_01JD000000000000000000000{n}")).unwrap());
+        let writes = || store.db().query_row("SELECT total_changes()", [], |row| row.get::<_, i64>(0)).unwrap();
+        assert!(!store.set_allowed_threads(&thread, &[]).unwrap(), "none kept, none said");
+        assert!(store.set_allowed_threads(&thread, &[thread.clone(), starter.clone()]).unwrap());
+        let before = writes();
+        assert!(!store.set_allowed_threads(&thread, &[thread.clone(), starter.clone()]).unwrap());
+        assert!(!store.set_allowed_threads(&thread, &[starter.clone(), thread.clone(), starter.clone()]).unwrap(), "the same threads");
+        assert_eq!(writes(), before, "nothing written");
+        // Another in its place, as many as before.
+        assert!(store.set_allowed_threads(&thread, &[thread.clone(), other.clone()]).unwrap());
+        assert_eq!(store.allowed_threads(&thread).unwrap(), vec![thread.clone(), other.clone()]);
+        // A starter sealed away: gone at once.
+        assert!(store.set_allowed_threads(&thread, std::slice::from_ref(&thread)).unwrap());
+        assert_eq!(store.allowed_threads(&thread).unwrap(), vec![thread.clone()]);
+        // Changed on the disk behind it: put right by the same words again.
+        store.db().execute("INSERT INTO thread_allowed_folders (thread, allowed) VALUES (?1, ?2)", [thread.as_str(), other.as_str()]).unwrap();
+        assert!(store.set_allowed_threads(&thread, std::slice::from_ref(&thread)).unwrap());
+        assert_eq!(store.allowed_threads(&thread).unwrap(), vec![thread.clone()]);
+        assert!(store.set_allowed_threads(&thread, &[]).unwrap());
+        assert!(store.allowed_threads(&thread).unwrap().is_empty());
     }
 
     /// Whether a thread only reads is kept both ways: set, cleared and set

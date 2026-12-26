@@ -234,6 +234,28 @@ pub(super) fn first_naming(title: &str, named_by: pill_proto::NamedBy, text: &st
     }
 }
 
+/// What a new thread's first turn holds back about its name until the turn
+/// is on its way ([`Runner::hold_naming`]).
+pub(crate) struct HeldNaming {
+    /// The message the turn is on.
+    pub(super) message: String,
+    /// The title its node was told, not written in the record yet.
+    pub(super) title: Option<String>,
+    /// What the small model is asked with: the message's words, and the
+    /// quick title it may better. None once asked.
+    pub(super) ask: Option<(String, String)>,
+    /// The turn was handed (or given up on for now): its first output, its
+    /// end or its time asks.
+    pub(super) settled: bool,
+}
+
+/// Whether the small model is still to be asked for a better name than
+/// `quick` for `row`: not once it is named otherwise, whoever by, nor once
+/// the member kept that name for it, nor of a thread put away.
+pub(super) fn still_to_name(row: &Thread, quick: &str) -> bool {
+    row.title == quick && row.named_by != pill_proto::NamedBy::Member && row.state != ThreadState::Archived
+}
+
 /// A title for a thread that was given none: the first words of its first
 /// message. A thread is always created with a title.
 pub(super) fn title_from(text: &str) -> String {
