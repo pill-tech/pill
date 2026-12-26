@@ -92,3 +92,5 @@ export const keyboardDown = `(delete visualViewport.height, delete visualViewpor
 export const WATCH = `(() => { const p = __pill.the(); if (p.__watched) return true; p.__watched = true; const send = p.send.bind(p); window.__sent = []; window.__answer = null; p.send = (name, args, ...rest) => { if (name !== 'assistant.contact.update') return send(name, args, ...rest); __sent.push(args); return __answer ? { answer: __answer() } : send(name, args, ...rest); }; return true; })()`;
 export const REFUSAL = "The hub is updating. Try again in a moment.";
 export const refuseNext = `(() => { window.__answer = () => { window.__answer = null; return Promise.resolve({ ok: false, reason: ${J(REFUSAL)} }); }; return true; })()`;
+/** The next name goes to the hub, but what the hub answers is held until `__say()`: what the name changes lands first. */
+export const holdNext = `(() => { window.__answer = () => { window.__answer = null; const { answer } = __pill.the().send('assistant.contact.update', __sent.pop()); return new Promise((ok) => (window.__say = () => (answer.then(ok), true))); }; return true; })()`;

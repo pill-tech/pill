@@ -866,6 +866,8 @@ export interface ThreadPage {
   threads?: ContactThread[];
   /** Where Earlier messages reads from, per thread that has more: its oldest piece's number. */
   cursors?: Record<string, number>;
+  /** The newest piece read of each thread, said here or not: what tells a page read later from one that skips some. */
+  newest?: Record<string, number>;
 }
 
 /** One of a contact's threads with the Assistant, as its list shows it. */
@@ -925,14 +927,88 @@ export function contactThreads(list: unknown): ContactThread[] {
   return out;
 }
 
-/** Earlier messages added to a page: each message once (by its thread and number), in the order they were said. */
-export function withEarlier(page: ThreadPage, older: ThreadPage): ThreadPage {
-  const key = (m: ThreadMessage) => `${m.thread ?? ""}:${m.seq}`;
+const messageKey = (m: ThreadMessage) => `${m.thread ?? ""}:${m.seq}`;
+
+/** Two reads' messages as one list: each once (by its thread and number), the first read's kept, in the order they were said. */
+function mergedMessages(first: readonly ThreadMessage[], second: readonly ThreadMessage[]): ThreadMessage[] {
   const seen = new Set<string>();
-  const messages = [...older.messages, ...page.messages]
-    .filter((m) => !seen.has(key(m)) && !!seen.add(key(m)))
+  return [...first, ...second]
+    .filter((m) => !seen.has(messageKey(m)) && !!seen.add(messageKey(m)))
     .sort((a, b) => a.at - b.at || (a.thread ?? "").localeCompare(b.thread ?? "") || a.seq - b.seq);
-  return { ...page, messages, more: older.more, cursors: older.cursors ?? {} };
+}
+
+/**
+ * Earlier messages added to a page: each message once (by its thread and number), in the order they were said. `asked`:
+ * the cursors they were read from, where the page may have moved on meanwhile (`withLatest`, another press): a thread
+ * whose cursor is no longer the one asked keeps its own.
+ */
+export function withEarlier(page: ThreadPage, older: ThreadPage, asked?: Readonly<Record<string, number>>): ThreadPage {
+  const moved = asked ? Object.entries(page.cursors ?? {}).filter(([id, seq]) => asked[id] !== seq) : [];
+  return {
+    ...page,
+    messages: mergedMessages(older.messages, page.messages),
+    more: older.more || moved.length > 0,
+    cursors: { ...older.cursors, ...Object.fromEntries(moved) },
+  };
+}
+
+/**
+ * A page with its threads' newest messages, just read, put in: every earlier one read in stays, each once (as just read),
+ * in the order they were said, and the threads as they are now. Earlier messages goes on from where each thread had got
+ * to, never again for one read to its start; a thread new to the page starts at its own cursor, and so does one the new
+ * read does not reach back into (a device long asleep): what came between is then still to be read, never skipped.
+ */
+export function withLatest(current: ThreadPage, latest: ThreadPage): ThreadPage {
+  // One the same as before stays the very message it was, so its line is not drawn again.
+  const held = new Map(current.messages.map((m) => [messageKey(m), m]));
+  const fresh = latest.messages.map((m) => {
+    const was = held.get(messageKey(m));
+    return was && JSON.stringify(was) === JSON.stringify(m) ? was : m;
+  });
+  const messages = mergedMessages(fresh, current.messages);
+  const threads = latest.threads ?? current.threads;
+  // A flat list (no threads named) says no cursor: where it stands is as it was.
+  if (!latest.cursors) return { ...current, messages, ...(threads ? { threads } : {}) };
+  const known = new Set([...(current.threads ?? []).map((t) => t.id), ...Object.keys(current.cursors ?? {}), ...Object.keys(current.newest ?? {})]);
+  const cursors: Record<string, number> = { ...current.cursors };
+  for (const [id, seq] of Object.entries(latest.cursors)) {
+    const skips = !!current.newest && seq > (current.newest[id] ?? 0) + 1;
+    if (!known.has(id) || skips) cursors[id] = seq;
+  }
+  return { ...current, messages, more: Object.keys(cursors).length > 0, cursors, newest: { ...current.newest, ...latest.newest }, ...(threads ? { threads } : {}) };
+}
+
+/**
+ * A contact's threads as one value that moves when something may have been said in them: a message, a send, a turn, a
+ * thread begun or settled. The ones the hub reads for `view` (`assistant::contact_threads`): with the person, their
+ * conversations on a channel, those tagged for them and, for the owner, his own assistant thread (`own`), with the
+ * helpers those began, whose sends are read as theirs; with their agent, its sessions alone. Never a routine's run. A
+ * contact's own row (a member named) moves nothing here. A thread listed twice counts once.
+ */
+export function contactThreadStamp(threads: readonly Bag[], contact: string, view: "messages" | "agent", own?: string | null): string {
+  const agent = view === "agent";
+  const rows = new Map<string, Bag>();
+  for (const t of threads) if (s(t.id) && s((t.origin as Bag | undefined)?.kind) !== "routine") rows.set(s(t.id), t);
+  const theirs = new Set<string>();
+  const under = new Map<string, string[]>();
+  for (const [id, t] of rows) {
+    const origin = (t.origin ?? {}) as Bag;
+    const tag = t.assistant as Bag | null | undefined;
+    const mine = !agent && !!own && id === own;
+    if (mine || (tag ? s(tag.contact_id) === contact && (tag.agent === true) === agent : !agent && s(origin.kind) === "channel" && s(origin.contact) === contact)) theirs.add(id);
+    const starter = s((t.parent as Bag | null | undefined)?.thread) || (s(origin.kind) === "thread" ? s(origin.thread) : "");
+    if (starter && !mine && !t.project && tag?.agent !== true) under.set(starter, [...(under.get(starter) ?? []), id]);
+  }
+  // What they began, and those began in turn: each once, so a loop ends.
+  if (!agent) for (const id of theirs) for (const kid of under.get(id) ?? []) theirs.add(kid);
+  return [...theirs]
+    .sort()
+    .map((id) => {
+      const t = rows.get(id)!;
+      const running = s(t.state) === "running" || (!!t.turn && s(t.state) !== "queued");
+      return [id, num(t.rev), num(t.last_at), num(t.last_seq), s(t.state), running ? 1 : 0].join(":");
+    })
+    .join("\n");
 }
 
 const FROM: readonly string[] = ["them", "you", "assistant", "their_agent", "your_agent"];
@@ -1011,6 +1087,7 @@ export function threadFromAnswer(got: unknown, view: "messages" | "agent", limit
     const out: ThreadMessage[] = [];
     let more = false;
     const cursors: Record<string, number> = {};
+    const newest: Record<string, number> = {};
     for (const t of g.threads as Bag[]) {
       if (s(t.origin) === "routine") continue;
       const id = s(t.thread ?? t.id);
@@ -1021,6 +1098,7 @@ export function threadFromAnswer(got: unknown, view: "messages" | "agent", limit
         more = true;
         cursors[id] = num(oldest);
       }
+      if (id && pieces.length) newest[id] = num(pieces[pieces.length - 1]!.seq);
       for (const p of pieces) {
         const m = saidOnChannel(p, person);
         if (m) out.push(id ? { ...m, thread: id } : m);
@@ -1032,12 +1110,13 @@ export function threadFromAnswer(got: unknown, view: "messages" | "agent", limit
       }
     }
     out.sort((a, b) => a.at - b.at || (a.thread ?? "").localeCompare(b.thread ?? "") || a.seq - b.seq);
-    return { messages: out, more, threads: contactThreads(g.threads), cursors };
+    return { messages: out, more, threads: contactThreads(g.threads), cursors, newest };
   }
   if (Array.isArray(g.threads)) {
     const out: ThreadMessage[] = [];
     let more = false;
     const cursors: Record<string, number> = {};
+    const newest: Record<string, number> = {};
     for (const t of g.threads as Bag[]) {
       if (s(t.origin) === "routine") continue;
       const id = s(t.thread ?? t.id);
@@ -1048,13 +1127,14 @@ export function threadFromAnswer(got: unknown, view: "messages" | "agent", limit
         more = true;
         cursors[id] = num(oldest);
       }
+      if (id && pieces.length) newest[id] = num(pieces[pieces.length - 1]!.seq);
       for (const p of pieces) {
         const m = pieceMessage(p, agent);
         if (m) out.push(id ? { ...m, thread: id } : m);
       }
     }
     out.sort((a, b) => a.at - b.at || (a.thread ?? "").localeCompare(b.thread ?? "") || a.seq - b.seq);
-    return { messages: out, more, threads: contactThreads(g.threads), cursors };
+    return { messages: out, more, threads: contactThreads(g.threads), cursors, newest };
   }
   const list = (Array.isArray(g.messages) ? g.messages : Array.isArray(g.pieces) ? g.pieces : []) as Bag[];
   const messages = list

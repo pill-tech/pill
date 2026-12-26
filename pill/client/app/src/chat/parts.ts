@@ -24,6 +24,11 @@ export type Part =
   | {
       kind: "msg";
       key: string;
+      /**
+       * Every message in the run, by key, its first's (`key`) among them: what was held by one of them (a name being
+       * typed over it) is found again once an older message has joined the run and given it another key.
+       */
+      keys?: string[];
       who: "person" | "assistant";
       side: Side;
       texts: string[];
@@ -120,6 +125,7 @@ export function partsOf(turns: Turn[], chat: ChatOf, sent: SentOnChannel[], runn
       return {
         kind: "msg",
         key: t.key,
+        keys: [t.key],
         who: "person",
         side: side.person,
         texts: words ? [words] : [],
@@ -136,7 +142,7 @@ export function partsOf(turns: Turn[], chat: ChatOf, sent: SentOnChannel[], runn
   const went: Part[] = sent
     .filter((s) => sentHere(s, chat))
     .sort((a, b) => a.seq - b.seq)
-    .map((s) => ({ kind: "msg", key: `sent-${s.seq}`, who: "assistant", side: side.assistant, texts: [...s.messages], ats: s.messages.map(() => s.at), files: (s.attachments ?? []).map(fileLabel), fileAts: (s.attachments ?? []).map(() => s.at), at: s.at, end: s.at }));
+    .map((s) => ({ kind: "msg", key: `sent-${s.seq}`, keys: [`sent-${s.seq}`], who: "assistant", side: side.assistant, texts: [...s.messages], ats: s.messages.map(() => s.at), files: (s.attachments ?? []).map(fileLabel), fileAts: (s.attachments ?? []).map(() => s.at), at: s.at, end: s.at }));
   // Each in time; a send and a message at the same moment keep the order they were said in (the message first).
   const out = merge(said, went);
   const haveSentSeq = fetchedSentSeq ?? sent.reduce((m, s) => Math.max(m, s.seq), 0);
@@ -303,7 +309,7 @@ function grouped(parts: Part[]): Part[] {
   for (const p of parts) {
     const last = out[out.length - 1];
     if (p.kind === "msg" && p.who === "person" && last?.kind === "msg" && last.who === "person" && runKey(last) === runKey(p) && !breaksRun(last.end, p.at))
-      out[out.length - 1] = { ...last, texts: [...last.texts, ...p.texts], ats: [...last.ats, ...p.ats], files: [...last.files, ...p.files], fileAts: [...last.fileAts, ...p.fileAts], end: p.end };
+      out[out.length - 1] = { ...last, keys: [...(last.keys ?? [last.key]), ...(p.keys ?? [p.key])], texts: [...last.texts, ...p.texts], ats: [...last.ats, ...p.ats], files: [...last.files, ...p.files], fileAts: [...last.fileAts, ...p.fileAts], end: p.end };
     else out.push(p);
   }
   return out;

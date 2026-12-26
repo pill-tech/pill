@@ -55,6 +55,8 @@ export interface AssistantData {
   workspace: Accessor<Row | undefined>;
   nodes: Accessor<Row[]>;
   places: Accessor<Row[]>;
+  /** Every Assistant thread held: contacts' conversations, those tagged for a contact, and the owner's own. One may be listed twice. */
+  threads: Accessor<Row[]>;
   /** Each contact's last message, from their threads (the owner's own assistant thread among them): what a row shows under the name. */
   last: Accessor<Map<string, { text: string; at: number }>>;
 }
@@ -124,6 +126,7 @@ export function useAssistantData(): AssistantData {
     workspace: () => workspaces()[0],
     nodes: of("node", syncNodes),
     places: of("place", syncPlaces),
+    threads,
     last: createMemo(() => {
       const out = new Map<string, { text: string; at: number }>();
       const own = str(workspaces()[0]?.assistant_thread);

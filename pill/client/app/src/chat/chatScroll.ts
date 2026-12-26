@@ -28,6 +28,51 @@ export const FOOT_PX = 48;
  * moment after it is read (`paging.ts`), and the next page is never asked for before them (`hubExhaustion`'s 400ms).
  */
 export const PAGE_SETTLE_MS = 450;
+/** How far (px) a finger or a wheel moves the transcript before it counts as scrolled by hand: a tap that rolls is none. */
+export const HAND_SCROLL_PX = 8;
+/** How long (ms) after a touch's or a wheel's last move the transcript's own move is still that hand's. */
+export const HAND_SCROLL_MS = 400;
+
+/**
+ * Whether the member's hand has moved the transcript, told from a tap that only rolled a little, and from moves nobody's
+ * hand made (the shell bringing a field over a phone's keys, the browser's clamp as they go). Fed where the transcript
+ * stands with the keeper's own writes left out (`scrollTop - keeper.written()`), so those never count either.
+ */
+export type HandScroll = {
+  /** Nothing under way: the transcript stands at `at`. */
+  clear(at: number): void;
+  /** A `touchmove` or a `wheel`. True once it has moved the transcript. */
+  hand(at: number): boolean;
+  /** A `scroll`. True once a hand still on it, or just off it, has moved the transcript. */
+  scrolled(at: number): boolean;
+};
+
+export function handScroll(now: () => number = Date.now): HandScroll {
+  let last = 0;
+  // Where the hand found it, while its move may still come (`until`).
+  let from: number | null = null;
+  let until = 0;
+  return {
+    clear(at) {
+      last = at;
+      from = null;
+      until = 0;
+    },
+    hand(at) {
+      if (Math.abs(at - last) > HAND_SCROLL_PX) return true;
+      const t = now();
+      if (from === null || t > until) from = at;
+      until = t + HAND_SCROLL_MS;
+      return false;
+    },
+    scrolled(at) {
+      last = at;
+      if (from === null || now() > until || Math.abs(at - from) <= HAND_SCROLL_PX) return false;
+      from = null;
+      return true;
+    },
+  };
+}
 
 /**
  * Whether the rows a page of older threads was asked for have landed, or never will: the chat holds more threads than
@@ -54,6 +99,8 @@ export type Anchor = {
   runOffset: number;
   scrollTop: number;
   scrollHeight: number;
+  /** Kept by the run whose name is being typed (`openRun`), wherever that field is drawn next. */
+  naming?: boolean;
 };
 
 const TEXT = 64;
@@ -71,8 +118,20 @@ function firstBelow(els: ArrayLike<HTMLElement>, top: number): number {
   return lo;
 }
 
+/** The run whose name is being typed over it (`SenderName`'s field, `.sn-e`), if any. */
+const openRun = (trx: HTMLElement): HTMLElement | null => trx.querySelector(".sn-e")?.closest<HTMLElement>(".rn") ?? null;
+
+/** That run, while its field is on screen: none once it was scrolled away from and left open. */
+function shownRun(trx: HTMLElement): HTMLElement | null {
+  const run = openRun(trx);
+  const field = run?.querySelector(".sn-e")?.getBoundingClientRect();
+  if (!run || !field) return null;
+  const box = trx.getBoundingClientRect();
+  return field.bottom > box.top && field.top < box.bottom ? run : null;
+}
+
 /** The line on screen to keep: the first bubble wholly shown, else the first partly shown, else the first run. */
-export function captureAnchor(trx: HTMLElement): Anchor {
+function captureLine(trx: HTMLElement): Anchor {
   const top = trx.getBoundingClientRect().top;
   const base = { scrollTop: trx.scrollTop, scrollHeight: trx.scrollHeight };
   let el: HTMLElement | null = null;
@@ -106,17 +165,42 @@ export function captureAnchor(trx: HTMLElement): Anchor {
   };
 }
 
+/**
+ * What on screen to keep: the line there (`captureLine`); while a name is being typed on screen, its run, by its top:
+ * the field stays put as anything over it changes, and as its own header grows over its bubbles.
+ */
+export function captureAnchor(trx: HTMLElement): Anchor {
+  const run = shownRun(trx);
+  if (!run) return captureLine(trx);
+  const box = trx.getBoundingClientRect();
+  const b = run.querySelector<HTMLElement>(".bu");
+  return {
+    el: null,
+    runEl: run,
+    runKey: run.dataset.key ?? "",
+    at: b?.dataset.at ?? "",
+    text: b ? textOf(b) : "",
+    offset: b ? b.getBoundingClientRect().top - box.top : 0,
+    runOffset: run.getBoundingClientRect().top - box.top,
+    scrollTop: trx.scrollTop,
+    scrollHeight: trx.scrollHeight,
+    naming: true,
+  };
+}
+
 const quote = (v: string) => (typeof CSS !== "undefined" && CSS.escape ? CSS.escape(v) : v.replace(/["\\]/g, "\\$&"));
 
 /**
- * How far the kept line has moved (px, down positive): by the bubble itself, else its run, else a bubble of its time
- * and words (a run drawn again that took an older message in), else its run by key, else by how much the transcript
- * grew.
+ * How far the kept line has moved (px, down positive): by the bubble itself, else its run, else the run its name is
+ * being typed over now (an older message joined it, and it was drawn again), else a bubble of its time and words (a run
+ * drawn again that took an older message in), else its run by key, else by how much the transcript grew.
  */
 export function anchorDelta(trx: HTMLElement, a: Anchor): number {
   const top = trx.getBoundingClientRect().top;
   if (a.el?.isConnected) return a.el.getBoundingClientRect().top - top - a.offset;
   if (a.runEl?.isConnected) return a.runEl.getBoundingClientRect().top - top - a.runOffset;
+  const naming = a.naming ? openRun(trx) : null;
+  if (naming) return naming.getBoundingClientRect().top - top - a.runOffset;
   if (a.at) {
     const same = [...trx.querySelectorAll<HTMLElement>(`.bu[data-at="${quote(a.at)}"]`)];
     const hit = same.find((b) => textOf(b) === a.text) ?? (same.length === 1 ? same[0] : undefined);
@@ -164,8 +248,14 @@ export type Keeper = {
   check(): void;
   /** The 1px line at the column's top, watched as it comes near. */
   watchTop(el: HTMLElement | null): void;
-  /** Let go of the foot and the line kept, before a move of someone else's (Find's reveal), so none is taken back. */
-  release(): void;
+  /**
+   * Let go of the foot and the line kept, before a move of someone else's (Find's reveal), so none is taken back.
+   * `keepAnchor`: of the foot alone, the line on screen taken now and kept, by its run: what lands above moves nothing,
+   * while a scroll of someone else's is still theirs (`restoreAnchor`) and a header may grow where it stands.
+   */
+  release(opts?: { keepAnchor?: boolean }): void;
+  /** How far its own writes have moved the transcript, all told (px): what is left of a move is someone else's. */
+  written(): number;
   /** For the transcript's own `scroll` handler. */
   onScroll(): void;
   dispose(): void;
@@ -186,6 +276,7 @@ export function keepScroll(
   let lastTop = trx.scrollTop;
   // The `scrollTop` a write here left, until its scroll event comes.
   let wrote: number | null = null;
+  let written = 0;
   let checking: ReturnType<typeof setTimeout> | null = null;
   let frame = 0;
   let top: HTMLElement | null = null;
@@ -206,6 +297,7 @@ export function keepScroll(
     const was = trx.scrollTop;
     trx.scrollTop = t;
     if (Math.abs(trx.scrollTop - was) > 0.01) wrote = trx.scrollTop;
+    written += trx.scrollTop - was;
     lastTop = trx.scrollTop;
     lastHeight = trx.scrollHeight;
     tellNear();
@@ -294,12 +386,15 @@ export function keepScroll(
       top = el;
       if (el) io?.observe(el);
     },
-    release() {
+    release(opts) {
       stuck = false;
-      anchor = null;
+      // By the first run on screen, never a bubble in it, nor another field about to close: the header about to grow would
+      // be pushed off the top.
+      anchor = opts?.keepAnchor ? { ...captureLine(trx), el: null } : null;
       wrote = null;
       tellNear();
     },
+    written: () => written,
     onScroll() {
       if (disposed) return;
       const now = trx.scrollTop;
@@ -313,7 +408,9 @@ export function keepScroll(
       wrote = null;
       if (now < lastTop - 1 || now > NEAR_TOP_PX) bursts = 0;
       lastTop = now;
-      stuck = trx.scrollHeight - now - trx.clientHeight < FOOT_PX;
+      // Never while a name is being typed on screen, however near the foot: the foot kept as a phone's keys come up would
+      // take the field off it.
+      stuck = trx.scrollHeight - now - trx.clientHeight < FOOT_PX && !shownRun(trx);
       anchor = stuck ? null : captureAnchor(trx);
       if (now <= NEAR_TOP_PX) check();
     },

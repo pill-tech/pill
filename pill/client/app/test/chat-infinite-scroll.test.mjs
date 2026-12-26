@@ -63,6 +63,41 @@ describe("the rules", () => {
   });
 });
 
+describe("scrolled by hand, or only tapped (n2)", () => {
+  // As the chat feeds it (ChannelChat's `byHand`, `byScroll`): where the transcript stands, and a clock of its own.
+  const at = (from = 1000) => {
+    const clock = { t: 5_000 };
+    const h = S.handScroll(() => clock.t);
+    h.clear(from);
+    return { h, clock };
+  };
+  test("a finger that rolls while it taps Save moves the transcript 8px at most: no scroll", () => {
+    assert.equal(S.HAND_SCROLL_PX, 8);
+    const { h } = at();
+    assert.deepEqual([h.hand(1000), h.hand(1000), h.scrolled(1004), h.hand(1004), h.scrolled(1008)], [false, false, false, false, false]);
+  });
+  test("a drag or a wheel past 8px is one, in one step, in small ones, or read before its scroll is said", () => {
+    const one = at().h;
+    assert.deepEqual([one.hand(1000), one.scrolled(880)], [false, true]);
+    const slow = at().h;
+    assert.deepEqual([slow.hand(1000), slow.scrolled(996), slow.hand(996), slow.scrolled(992), slow.hand(992), slow.scrolled(991)], [false, false, false, false, false, true]);
+    assert.equal(at().h.hand(991), true, "the finger's own frame, its scroll event still to come");
+  });
+  test("moved with no hand on it (the field brought over the keys, the clamp as they go), however far: no scroll", () => {
+    const { h, clock } = at();
+    assert.equal(h.scrolled(700), false);
+    // A roll long over, then the shell's move; and the next roll counts from where that left it.
+    assert.equal(h.hand(700), false);
+    clock.t += S.HAND_SCROLL_MS + 1;
+    assert.equal(h.scrolled(400), false);
+    assert.deepEqual([h.hand(400), h.scrolled(405)], [false, false]);
+    // A roll on Save, then the field closed over it (`clear`): the keys' own clamp, in the same breath, is nobody's.
+    h.hand(405);
+    h.clear(405);
+    assert.equal(h.scrolled(100), false);
+  });
+});
+
 // ------------------------------------------------------------------------------------------------ the source
 
 describe("a page's rows not yet in the copy (Review 1 P2-3)", () => {
@@ -212,13 +247,21 @@ describe("the chat's source and sheet", () => {
     assert.match(CHAT, /const canAuto = \(\) => hasEarlier\(\) && !loadingEarlier\(\) && lineOpen\(\) && !\(earlierError\(\) && hubNext\(\)\);/);
     assert.match(CHAT, /createEffect\(loadingEarlier, \(on\) => \{\s*if \(!on\) setEarlierActive\(false\);/);
   });
+  test("a name being typed: the foot let go of and the line kept; back to the foot past what came in meanwhile, unless scrolled by hand (n1, n2, m1)", () => {
+    assert.match(CHAT, /keeper\?\.release\(\{ keepAnchor: true \}\);/);
+    assert.match(CHAT, /heightBefore \|\|= trx\?\.scrollHeight \?\? 0;/, "from the first field opened, not the next one");
+    assert.match(CHAT, /const back = fromFoot && trx\.scrollHeight - trx\.scrollTop - trx\.clientHeight <= 2 \* FOOT_PX \+ growth;\s*tallBefore = 0;\s*heightBefore = 0;\s*fromFoot = false;/);
+    assert.match(CHAT, /const place = \(\) => \(trx\?\.scrollTop \?\? 0\) - \(keeper\?\.written\(\) \?\? 0\);/, "the keeper's own writes are no hand's");
+    assert.match(CHAT, /senders\.close\(\);\s*tallBefore = 0;\s*heightBefore = 0;\s*fromFoot = false;/, "a new chat owes nothing of the last");
+    assert.match(CHAT, /onCleanup\(\(\) => listening\?\.abort\(\)\);/);
+  });
   test("the keeper: wired to the transcript, checked again as a load lands, reset by a new chat and by the line coming back; Find lets it go", () => {
     assert.match(CHAT, /keeper = keepScroll\(el, \{ canLoad: \(\) => untrack\(canAuto\), load: \(\) => untrack\(earlier\), onNearTop: setNearTop \}\);/);
     assert.match(CHAT, /onScroll=\{\(\) => keeper\?\.onScroll\(\)\}/);
     assert.match(CHAT, /createEffect\(canAuto, \(ok\) => \{\s*if \(ok\) keeper\?\.check\(\);/);
     assert.match(CHAT, /if \(on && !wasOpen\) keeper\?\.gesture\(\);/);
     assert.match(CHAT, /onCleanup\(\(\) => keeper\?\.dispose\(\)\);/);
-    assert.match(CHAT, /beforeReveal: \(\) => keeper\?\.release\(\),/, "P2-4");
+    assert.match(CHAT, /beforeReveal: \(\) => \{\s*keeper\?\.release\(\);\s*fromFoot = false;\s*hands\.clear\(place\(\)\);\s*\},/, "P2-4; and a name's field closing later never takes it back");
     // Restored in the observer's own callback (before paint), and again in the frame; every write told from a scroll.
     assert.match(SCROLL_TS, /new MutationObserver\(changed\)/);
     assert.match(SCROLL_TS, /if \(wrote !== null && Math\.abs\(now - wrote\) <= 1\) \{/);
@@ -390,6 +433,15 @@ w.firstShown = () => { const top = trx.getBoundingClientRect().top; return [...t
 w.foot = () => trx.scrollHeight - trx.scrollTop - trx.clientHeight;
 w.frames = (k = 2) => new Promise((r) => { const f = () => (k-- <= 0 ? r(true) : requestAnimationFrame(f)); requestAnimationFrame(f); });
 w.firstRun = firstRun;
+// A run's header, as the chat draws one nothing names: its name (\`.sn-b\`), or the taller field in its place (\`.sn-e\`).
+w.head = (r, open) => {
+  r.querySelector(".by")?.remove();
+  const h = document.createElement("div"); h.className = "by by-sn";
+  const e = document.createElement(open ? "span" : "button"); e.className = open ? "sn-e" : "sn-b"; e.style.cssText = "display:block;margin:0;padding:0;border:0;height:" + (open ? 44 : 20) + "px";
+  h.append(e); r.prepend(h);
+};
+w.fieldTop = () => { const e = trx.querySelector(".sn-e"); return e && e.getBoundingClientRect().top - trx.getBoundingClientRect().top; };
+w.runsShown = () => { const box = trx.getBoundingClientRect(); return [...trx.querySelectorAll(".rn")].filter((r) => { const b = r.getBoundingClientRect(); return b.top >= box.top && b.bottom <= box.bottom; }); };
 w.errors = errors;
 // A fling up, as momentum draws it: the scroller moved up by a speed that decays each frame, from the member's hand
 // (the keeper sees each move as theirs). Each frame's move is added to the bubble's expected place, so only what
@@ -642,6 +694,95 @@ describe("in Chrome: the place kept, the foot kept, older messages read by thems
     await page.run("world.frames(3)");
     const top2 = await page.run("document.querySelector('.trx').scrollTop");
     assert.ok(Math.abs(top2 - top) <= 1, `the reveal's place kept, not the old line: ${J({ top, top2 })}`);
+  });
+
+  test("a name being typed: older messages landing above, or joining its own run, leave its field where it is (m1, M3)", async () => {
+    for (const from of ["scrolled up", "the foot"]) {
+      await fresh("world.prepend(30); world.max = 0;");
+      if (from === "scrolled up") for (let i = 0; i < 6; i++) await page.wheel(-150);
+      await page.run("world.frames(2)");
+      await page.run("(() => { const r = world.runsShown()[1]; r.id = 'named'; world.head(r, false); })()");
+      await page.run("world.frames(3)");
+      assert.equal(await page.run("world.keeper.stuck()"), from === "the foot");
+      // As the chat has it: the foot let go of before the field is drawn.
+      await page.run("(() => { world.keeper.release({ keepAnchor: true }); world.head(document.getElementById('named'), true); })()");
+      await page.run("world.frames(2)");
+      assert.equal(await page.run("world.keeper.stuck()"), false);
+      const was = await page.run("world.fieldTop()");
+      const h = await page.run("document.querySelector('.trx').scrollHeight");
+      for (const k of [1, 4, 8]) {
+        await page.run(`world.prepend(${k})`);
+        await page.run("world.frames(2)");
+      }
+      assert.ok((await page.run("document.querySelector('.trx').scrollHeight")) > h + 300, "older ones landed");
+      let now = await page.run("world.fieldTop()");
+      assert.ok(Math.abs(now - was) <= 1, `${from}, older runs above: ${J({ was, now })}`);
+      // Drawn again under another key with an older message in it, the field over all of it.
+      await page.run(`(() => { const r = document.getElementById('named'); const again = r.cloneNode(true); again.dataset.key = 'merged'; const p = document.createElement('p'); p.className = 'bu'; p.dataset.at = '1'; p.textContent = 'An older message, taken into the run'; again.querySelector('.by').after(p); r.replaceWith(again); })()`);
+      await page.run("world.frames(3)");
+      now = await page.run("world.fieldTop()");
+      assert.ok(Math.abs(now - was) <= 1, `${from}, its run drawn again: ${J({ was, now })}`);
+      // Someone else's move (the field brought over a phone's keys) is theirs, before its scroll is said too (P2-1).
+      const moved = await page.run("(() => { const t = document.querySelector('.trx'); t.scrollTop -= 60; document.querySelector('.s10k').style.height = '500px'; return world.fieldTop(); })()");
+      await page.run("world.frames(3)");
+      now = await page.run("world.fieldTop()");
+      assert.ok(Math.abs(now - moved) <= 1 && Math.abs(moved - was - 60) <= 1, `${from}, brought into sight: ${J({ was, moved, now })}`);
+    }
+  });
+  test("a name being typed near the foot: a small scroll never takes the foot up again, so a shorter screen leaves the field where it is; closed, it may", async () => {
+    await fresh("world.prepend(30); world.max = 0;");
+    await page.run("(() => { const r = world.runsShown()[1]; r.id = 'named'; world.keeper.release({ keepAnchor: true }); world.head(r, true); })()");
+    await page.run("world.frames(2)");
+    // The field brought whole into sight: a scroll of someone else's, well within FOOT_PX of the foot.
+    await page.run("(() => { const t = document.querySelector('.trx'); t.scrollTop = t.scrollHeight - t.clientHeight - 20; })()");
+    await page.run("world.frames(3)");
+    assert.equal(await page.run("world.keeper.stuck()"), false);
+    const was = await page.run("world.fieldTop()");
+    for (const h of [660, 600, 540, 480]) {
+      await page.run(`document.querySelector('.s10k').style.height = '${h}px'`);
+      await page.run("world.frames(2)");
+    }
+    const now = await page.run("world.fieldTop()");
+    assert.ok(Math.abs(now - was) <= 1, `the field stays: ${J({ was, now })}`);
+    // Closed, back at its foot: kept there again.
+    await page.run("(() => { const t = document.querySelector('.trx'); world.head(document.getElementById('named'), false); t.scrollTop = t.scrollHeight; })()");
+    await page.run("world.frames(3)");
+    assert.equal(await page.run("world.keeper.stuck()"), true);
+  });
+  test("a name left open and scrolled away from: at the foot, the chat follows what comes in; back at its field, it does not", async () => {
+    await fresh("world.prepend(30); world.max = 0;");
+    await page.run("(() => { const r = world.runsShown()[1]; r.id = 'named'; world.keeper.release({ keepAnchor: true }); world.head(r, true); for (let i = 0; i < 12; i++) world.append(); })()");
+    await page.run("world.frames(2)");
+    assert.equal(await page.run("world.keeper.stuck()"), false);
+    await page.run("(() => { const t = document.querySelector('.trx'); t.scrollTop = t.scrollHeight; })()");
+    await page.run("world.frames(3)");
+    const away = await page.run("world.fieldTop()");
+    assert.ok(away < -44, `its field is off the screen: ${away}`);
+    assert.equal(await page.run("world.keeper.stuck()"), true);
+    await page.run("world.append()");
+    await page.run("world.frames(3)");
+    const foot = await page.run("world.foot()");
+    assert.ok(foot < 2, `it follows: ${foot}px off its foot`);
+    await page.run("(() => { const t = document.querySelector('.trx'); t.scrollTop += world.fieldTop() - 100; })()");
+    await page.run("world.frames(3)");
+    assert.equal(await page.run("world.keeper.stuck()"), false);
+  });
+  test("a name at the very top opens where it stands: the taller field is never pushed off the top; from another field too (m1)", async () => {
+    await fresh("world.prepend(30); world.max = 0;");
+    for (let i = 0; i < 6; i++) await page.wheel(-150);
+    await page.run("world.frames(2)");
+    await page.run("(() => { const [a, b] = world.runsShown().slice(1); a.id = 'a'; b.id = 'b'; world.head(a, false); world.head(b, false); })()");
+    await page.run("world.frames(2)");
+    await page.run("(() => { const t = document.querySelector('.trx'); t.scrollTop += document.getElementById('a').getBoundingClientRect().top - t.getBoundingClientRect().top; })()");
+    await page.run("world.frames(3)");
+    const flush = await page.run("document.querySelector('#a .sn-b').getBoundingClientRect().top - document.querySelector('.trx').getBoundingClientRect().top");
+    assert.ok(Math.abs(flush) <= 1, `a name at the very top: ${flush}`);
+    await page.run("(world.keeper.release({ keepAnchor: true }), world.head(document.getElementById('b'), true))");
+    await page.run("world.frames(3)");
+    await page.run("(world.keeper.release({ keepAnchor: true }), world.head(document.getElementById('b'), false), world.head(document.getElementById('a'), true))");
+    await page.run("world.frames(3)");
+    const top = await page.run("world.fieldTop()");
+    assert.ok(Math.abs(top - flush) <= 1, `its field stands where the name did: ${J({ flush, top })}`);
   });
 
   test("flung up into a load, each frame moves by the fling alone: what lands above, and the keeper's writes, move nothing", async () => {

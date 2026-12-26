@@ -6,14 +6,16 @@
 // Then how it is drawn: quiet, no line round anything, 44px to a finger, nothing past a 360px phone's edge. And a
 // nameless request on a phone: the whole address it came from (Requests.tsx), where the bar cuts it. And a phone's keys:
 // the field stays in the channel chat's sight as they come up, whose keeper would hold its foot (chatScroll.ts).
+// And what goes on while a name is being typed: a message comes in (the chat still follows once it is closed, and the
+// Assistant's shows it), older ones land above it or join its run, they are named elsewhere, a finger rolls on Save.
 // Needs a headless Chrome and a built hub.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { openAppWithRoom as openApp } from "./browser.mjs";
 import { cmd, rows } from "./deliverables-seed.mjs";
-import { SENDER_IDS, saidLater, saidOne, seedSenders } from "./group-senders-seed.mjs";
-import { CHATS, FRAMES, REFUSAL, WATCH, frame, headers, hover, inRun, key, keyboardDown, keyboardUp, press, refuseNext, tap, type } from "./sender-name-kit.mjs";
+import { SENDER_IDS, saidLater, saidMany, saidOne, seedSenders } from "./group-senders-seed.mjs";
+import { CHATS, FRAMES, REFUSAL, WATCH, frame, headers, holdNext, hover, inRun, key, keyboardDown, keyboardUp, press, refuseNext, tap, type } from "./sender-name-kit.mjs";
 
 const J = JSON.stringify;
 const step = (what) => console.log(`step: ${what}`);
@@ -150,6 +152,44 @@ for (const which of ["approved", "channel"]) {
       await key(app, "Escape");
       await app.until(focusIn(trigger(second)), 5_000);
 
+      step("the new name lands before the hub's answer: the focus still goes to the run, and nothing fails unseen");
+      await app.run(`(() => { window.__unseen = []; addEventListener('unhandledrejection', (e) => __unseen.push(String(e.reason?.message ?? e.reason))); return true; })()`);
+      await press(app, trigger(second));
+      await app.until(focusIn(field(second)), 5_000);
+      await type(app, "Nadia");
+      await app.run(holdNext);
+      await key(app, "Enter");
+      await app.until(`(${headers(chat)}).some((h) => h.key === ${J(second)} && h.name === 'Nadia' && !h.open)`, 10_000);
+      assert.notEqual(await app.run(`document.activeElement?.dataset?.key ?? null`), second, "not answered yet");
+      await app.run(`__say()`);
+      await sleep(500);
+      assert.deepEqual(await app.run(`[__unseen, document.activeElement?.dataset?.key ?? null]`), [[], second]);
+      await app.run(`[...document.querySelectorAll('.u-toast-item:not([data-leaving])')].filter((x) => x.textContent.includes('Name saved'))[0].querySelectorAll('button').forEach((b) => b.textContent.trim() === 'Undo' && b.click())`);
+      await app.until(`(${headers(chat)}).some((h) => h.key === ${J(second)} && h.button === 'Name Someone')`, 10_000);
+
+      step("named elsewhere while their field is open: it goes with its header, and Undo gives back the name's button, not the field");
+      await press(app, trigger(second));
+      await app.until(focusIn(field(second)), 5_000);
+      await type(app, "Half a name");
+      if (which === "channel") {
+        // From People beside the chat, with its own Undo (the newest toast is the first).
+        const li = `.ccpeople li:nth-child(${people(app, gym).findIndex((m) => m.address === "7123456704") + 1})`;
+        await app.run(`(document.querySelector(${J(`${li} button`)}).click(), true)`);
+        await app.until(focusIn(".ccpeople .ccrn input"), 5_000);
+        assert.deepEqual(await openFields(app, chat), [second], "still open beside it");
+        await type(app, "Nadia");
+        await key(app, "Enter");
+      } else cmd(app.hub, "assistant.contact.update", { contact: gym, member_names: [{ channel: "Telegram", address: "7123456704", kind: "user_id", name: "Nadia" }] });
+      await app.until(`(${headers(chat)}).some((h) => h.key === ${J(second)} && h.name === 'Nadia')`, 10_000);
+      await sleep(200);
+      if (which === "channel") {
+        await app.until(toastSays("Name saved"), 5_000);
+        await app.run(`[...document.querySelectorAll('.u-toast-item:not([data-leaving])')].filter((x) => x.textContent.includes('Name saved'))[0].querySelectorAll('button').forEach((b) => b.textContent.trim() === 'Undo' && b.click())`);
+      } else cmd(app.hub, "assistant.audit.undo", { entry: rows(app.hub, "audit_entry").sort((a, b) => b.at - a.at)[0].id });
+      await app.until(`(${headers(chat)}).some((h) => h.key === ${J(second)} && h.name === 'Someone' && h.button === 'Name Someone')`, 10_000);
+      await sleep(200);
+      assert.deepEqual(await openFields(app, chat), []);
+
       step("the chat left while a name is being saved: a refusal is still said");
       await press(app, trigger(second));
       await app.until(focusIn(field(second)), 5_000);
@@ -187,6 +227,77 @@ for (const which of ["approved", "channel"]) {
         await app.until(`document.querySelector('.s10k .trx').textContent.includes('See you all there, 3')`, 15_000);
         await sleep(400);
         assert.ok((await app.run(FOOT)) <= 2, `still at its foot: ${await app.run(FOOT)}px off`);
+
+        step("a long message comes in while a name is being typed at the foot: closed, the chat is back there, and follows the next");
+        const open = async () => {
+          await app.run(`document.querySelector(${J(trigger(last))}).click()`);
+          await app.until(focusIn(field(last)), 5_000);
+          await sleep(200);
+        };
+        const close = async () => {
+          await key(app, "Escape");
+          await app.until(focusIn(trigger(last)), 5_000);
+          await sleep(300);
+        };
+        const comes = async (text) => {
+          await saidOne(app, gym, "7123456703", text);
+          await app.until(`document.querySelector('.s10k .trx').textContent.includes(${J(text)})`, 15_000);
+          await sleep(300);
+        };
+        await open();
+        await comes(`Before you come: ${"bring a towel, a lock for the locker and shoes that have not been outside. ".repeat(6)}See you`);
+        const under = await app.run(FOOT);
+        assert.ok(under > 96, `more than the two lines a field leaves: ${under}px`);
+        await close();
+        assert.ok((await app.run(FOOT)) <= 2, `closed, at its foot: ${await app.run(FOOT)}px off`);
+        await comes("And the next one");
+        assert.ok((await app.run(FOOT)) <= 2, `it follows: ${await app.run(FOOT)}px off`);
+
+        step("scrolled up a little by hand meanwhile: closed, the chat stays where it was scrolled to");
+        await app.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 700, deviceScaleFactor: 0, mobile: false });
+        await sleep(300);
+        await app.run(`(() => { const t = document.querySelector('.s10k .trx'); t.scrollTop = t.scrollHeight; return true; })()`);
+        await sleep(200);
+        await app.run(`document.querySelector(${J(trigger(last))}).click()`);
+        await app.until(`!!document.querySelector(${J(field(last))})`, 5_000);
+        await sleep(200);
+        const at = await app.run(`(() => { const r = document.querySelector('.s10k .trx').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+        await app.send("Input.dispatchMouseEvent", { type: "mouseWheel", ...at, deltaX: 0, deltaY: -85 });
+        await sleep(400);
+        const off = await app.run(FOOT);
+        await key(app, "Escape");
+        await app.until(`!document.querySelector('.sn-e')`, 5_000);
+        await sleep(300);
+        const kept = await app.run(FOOT);
+        assert.ok(off >= 60 && kept > 48 && kept <= 96, `where the wheel left it, within what a field alone would leave: ${J({ off, kept })}`);
+        await hover(app, null);
+
+        step("Find goes to a message meanwhile: closed, the chat stays there, however much came in");
+        await app.run(`(() => { const t = document.querySelector('.s10k .trx'); t.scrollTop = t.scrollHeight; return true; })()`);
+        await sleep(200);
+        await open();
+        const long = (end) => `${"Bring a towel, a lock for the locker and shoes that have not been outside. ".repeat(40)}${end}`;
+        // A screen of words on either side of it: the jump lands far from the field and from the foot.
+        await comes(long("First of three"));
+        await comes("The locker code is zebra");
+        await comes(long("Second of three"));
+        await app.run(`(document.querySelector('.s10k .cctools .tf-open').click(), true)`);
+        await app.until(focusIn(".tf-in"), 5_000);
+        await type(app, "zebra");
+        await app.until(`/\\d/.test(document.querySelector('.s10k .tf-n')?.textContent ?? '')`, 15_000);
+        const zebra = `(() => { const t = document.querySelector('.s10k .trx').getBoundingClientRect(); const b = [...document.querySelectorAll('.s10k .trx .bu')].find((e) => e.textContent.includes('zebra')).getBoundingClientRect(); return b.top >= t.top && b.bottom <= t.bottom; })()`;
+        await app.until(zebra, 5_000);
+        await sleep(600);
+        await comes(long("Third of three"));
+        const found = await app.run(FOOT);
+        assert.ok(found > 200, `well short of the foot: ${found}px`);
+        assert.deepEqual(await openFields(app, chat), [last]);
+        await app.run(`(document.querySelector(${J(inRun(chat, last, ".sn-x"))}).click(), true)`);
+        await app.until(`!document.querySelector('.sn-e')`, 5_000);
+        await sleep(300);
+        const stays = await app.run(FOOT);
+        assert.ok(Math.abs(stays - found) <= 2 && (await app.run(zebra)), `where Find left it: ${J({ found, stays })}`);
+        await app.run(`(document.querySelector('.s10k .tf-b[aria-label="Close Find"]').click(), true)`);
         await app.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 0, mobile: false });
       }
 
@@ -412,10 +523,12 @@ test("a phone's keys: the field stays in the chat's sight as they come up, with 
     for (const n of [1, 2, 3, 4]) await saidOne(app, gym, n % 2 ? "7123456704" : "7123456702", `Message ${n}`);
     const chat = CHATS.channel;
     const phone = FRAMES.find((f) => f.name === "phone");
-    for (const how of ["less motion", "small steps"]) {
+    for (const how of ["less motion", "small steps", "less motion, a message meanwhile"]) {
       step(how);
-      await app.send("Emulation.setEmulatedMedia", { features: how === "less motion" ? [{ name: "prefers-reduced-motion", value: "reduce" }] : [] });
-      const close = how === "less motion" ? "Cancel" : "Save";
+      const steps = how === "small steps";
+      const meanwhile = how.endsWith("a message meanwhile");
+      await app.send("Emulation.setEmulatedMedia", { features: steps ? [] : [{ name: "prefers-reduced-motion", value: "reduce" }] });
+      const close = steps ? "Save" : "Cancel";
       // Save: a screen 16px shorter, for a header cut by the chat's top. The field's 16px of room and the height it gives
       // back then leave the chat more than the 48px from its foot that still count as there.
       await frame(app, close === "Save" ? { ...phone, height: phone.height - 16 } : phone, "ink");
@@ -427,11 +540,16 @@ test("a phone's keys: the field stays in the chat's sight as they come up, with 
       const field = inRun(chat, at.key, "input.sn-in");
       await tap(app, inRun(chat, at.key, ".sn-b"), { still: true });
       await app.until(focusIn(field), 5_000);
-      for (const h of how === "small steps" ? [810, 776, 742, 708, 674, 640, 606, 572, 538, VV] : [VV]) await app.run(`(${keyboardUp(h)}, new Promise((r) => requestAnimationFrame(() => r(true))))`);
+      for (const h of steps ? [810, 776, 742, 708, 674, 640, 606, 572, 538, VV] : [VV]) await app.run(`(${keyboardUp(h)}, new Promise((r) => requestAnimationFrame(() => r(true))))`);
       await app.until(`document.documentElement.style.getPropertyValue('--app-h') === '${VV}px'`, 5_000);
       await sleep(900);
       const seen = await app.run(`(() => { const t = document.querySelector('.s10k .trx').getBoundingClientRect(); const i = document.querySelector(${J(field)}).getBoundingClientRect(); return { trx: [Math.round(t.top), Math.round(t.bottom)], field: [Math.round(i.top), Math.round(i.bottom)] }; })()`);
       assert.ok(seen.trx[1] <= VV && seen.field[0] >= seen.trx[0] && seen.field[1] <= seen.trx[1], `${how}: the field in sight over the keys: ${J(seen)}`);
+      if (meanwhile) {
+        await saidOne(app, gym, "7123456703", "While a name is typed");
+        await app.until(`document.querySelector('.s10k .trx').textContent.includes('While a name is typed')`, 15_000);
+        await sleep(300);
+      }
       // Closed over the keys, the chat a keyboard's height short of its foot; the keys go, and it is there with no scroll.
       const FOOT = `(() => { const t = document.querySelector('.s10k .trx'); return Math.round(t.scrollHeight - t.scrollTop - t.clientHeight); })()`;
       if (close === "Save") {
@@ -443,6 +561,8 @@ test("a phone's keys: the field stays in the chat's sight as they come up, with 
         await tap(app, inRun(chat, at.key, ".sn-s"), { still: true });
         await app.until(`!!document.querySelector('.sn-why')?.textContent`, 10_000);
         await sleep(200);
+        // Pressed again by a finger that rolls: a touch that moved, over a chat that did not, is no scroll by hand.
+        await app.run(`document.querySelector(${J(inRun(chat, at.key, ".sn-s"))}).dispatchEvent(new Event('touchmove', { bubbles: true }))`);
       }
       await tap(app, inRun(chat, at.key, close === "Save" ? ".sn-s" : ".sn-x"), { still: true });
       await app.until(`!document.querySelector('.sn-e')`, 10_000);
@@ -454,12 +574,186 @@ test("a phone's keys: the field stays in the chat's sight as they come up, with 
       await sleep(400);
       const down = await app.run(FOOT);
       assert.ok(down <= 2, `${close}: at its foot once the keys are down: ${down}px off it`);
-      await saidOne(app, gym, "7123456703", `After ${close}`);
-      await app.until(`document.querySelector('.s10k .trx').textContent.includes(${J(`After ${close}`)})`, 15_000);
+      const after = `After ${close}, ${how}`;
+      await saidOne(app, gym, "7123456703", after);
+      await app.until(`document.querySelector('.s10k .trx').textContent.includes(${J(after)})`, 15_000);
       await sleep(400);
       const off = await app.run(FOOT);
       assert.ok(off <= 2, `${close}: the chat follows what comes in: ${off}px off its foot`);
     }
+  } finally {
+    await app.close();
+  }
+});
+
+// A chat longer than either screen reads at a time (200 of a thread's pieces), whose every page starts inside a run of
+// the first Someone, with the second Someone's run right after it.
+const SOMEONE_A = "7123456702";
+const SOMEONE_B = "7123456704";
+const LONG = (() => {
+  const others = (n, what) => Array.from({ length: n }, (_, i) => [i % 2 ? "7123456703" : "7123456701", `${what} ${i + 1}`]);
+  const straddle = (what) => [...Array.from({ length: 10 }, (_, i) => [SOMEONE_A, `${what} ${i + 1}`]), [SOMEONE_B, `${what}, and mine`]];
+  // From the newest back, with the marks of the turns they are written in (`saidMany`, about five a page): 200 pieces
+  // end inside "Second", 200 more inside "First".
+  return [...others(30, "Oldest"), ...straddle("First"), ...others(185, "Middle"), ...straddle("Second"), ...others(190, "Newest")];
+})();
+/** The field being typed in: what it holds, the caret, whether it has the focus, its run, and how far under the scroller's top it stands. */
+const TYPING = (chat) => `(() => { const i = document.querySelectorAll(${J(`${chat.scroller} input.sn-in`)}); if (i.length !== 1) return { open: i.length }; const e = i[0]; return { open: 1, value: e.value, caret: [e.selectionStart, e.selectionEnd], focus: document.activeElement === e, key: e.closest('[data-key]').dataset.key, top: e.getBoundingClientRect().top - document.querySelector(${J(chat.scroller)}).getBoundingClientRect().top }; })()`;
+const caretAt = (n) => `(document.activeElement.setSelectionRange(${n}, ${n}), true)`;
+const said = (chat, text) => `[...document.querySelectorAll(${J(`${chat.scroller} :is(.bu,.abub)`)})].some((b) => b.textContent.trim() === ${J(text)})`;
+/** The key of the run that holds these words, whose header is a button. */
+const keyWith = (chat, text) => `[...document.querySelectorAll(${J(chat.run)})].find((r) => r.querySelector('.sn-b') && [...r.querySelectorAll('.bu,.abub')].some((b) => b.textContent.trim() === ${J(text)}))?.dataset.key ?? null`;
+
+test("channel: older messages landing above a name being typed, or joining its run, leave its field, its words, its caret and the focus where they were", async (t) => {
+  const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
+  const chat = CHATS.channel;
+  try {
+    const gym = await seedSenders(app);
+    await saidMany(app, gym, LONG);
+    // Each page of older messages held back until it is let go (`__let`).
+    await app.run(`(() => { const p = __pill.the(); const watch = p.watchThread.bind(p); window.__held = []; p.watchThread = (...a) => { const w = watch(...a); const more = w.more.bind(w); w.more = (n) => void __held.push(() => more(n)); return w; }; window.__let = () => { const all = __held.splice(0); all.forEach((f) => f()); return all.length; }; return true; })()`);
+    await chat.open(app, gym, 50);
+    await app.until(said(chat, "Newest 190"), 15_000);
+    await sleep(400);
+    const top = async () => {
+      await app.run(`(document.querySelector('.s10k .trx').scrollTop = 0, true)`);
+      await app.until(`__held.length > 0`, 10_000);
+      await sleep(200);
+    };
+    const open = async (k) => {
+      // Where it is: never brought to the middle, as `press` does.
+      await app.run(`(document.querySelector(${J(inRun(chat, k, ".sn-b"))}).click(), true)`);
+      await app.until(focusIn(inRun(chat, k, "input.sn-in")), 5_000);
+      await type(app, "Nadia");
+      await app.run(caretAt(2));
+      await sleep(200);
+      return app.run(TYPING(chat));
+    };
+    /** The page held back let go: its messages over what was shown, up to `first`. */
+    const older = async (first) => {
+      const h = await app.run(`document.querySelector('.s10k .trx').scrollHeight`);
+      assert.ok((await app.run(`__let()`)) > 0);
+      await app.until(said(chat, first), 15_000);
+      await sleep(500);
+      assert.ok((await app.run(`document.querySelector('.s10k .trx').scrollHeight`)) > h + 2_000, "a page of them");
+    };
+
+    step("older ones above: the field moves 1px at most");
+    await top();
+    assert.equal(await app.run(said(chat, "Second 1")), false, "the page starts inside the run");
+    const mine = await app.run(keyWith(chat, "Second, and mine"));
+    let was = await open(mine);
+    await older("Second 1");
+    let now = await app.run(TYPING(chat));
+    assert.ok(Math.abs(now.top - was.top) <= 1, `the field stays put: ${J({ was, now })}`);
+    assert.deepEqual({ ...now, top: 0 }, { open: 1, value: "Nadia", caret: [2, 2], focus: true, key: mine, top: 0 });
+    await key(app, "Escape");
+    await app.until(`!document.querySelector('.sn-e')`, 5_000);
+
+    step("a name at the very top of the chat: its field is whole on screen");
+    await app.run(`(() => { const t = document.querySelector('.s10k .trx'); t.scrollTop += document.querySelector(${J(inRun(chat, mine, ".sn-b"))}).getBoundingClientRect().top - t.getBoundingClientRect().top; return true; })()`);
+    await sleep(200);
+    now = await open(mine);
+    assert.ok(now.top >= -0.5 && now.top <= 24, `not cut by the top: ${J(now)}`);
+    await key(app, "Escape");
+    await app.until(`!document.querySelector('.sn-e')`, 5_000);
+
+    step("older ones that join its own run: the same field, over all of it");
+    await top();
+    const half = await app.run(`[...document.querySelectorAll('.s10k .rn')][0].dataset.key`);
+    was = await open(half);
+    assert.equal(was.key, half);
+    await older("First 1");
+    now = await app.run(TYPING(chat));
+    assert.ok(Math.abs(now.top - was.top) <= 1, `the field stays put: ${J({ was, now })}`);
+    assert.deepEqual({ ...now, key: "", top: 0 }, { open: 1, value: "Nadia", caret: [2, 2], focus: true, key: "", top: 0 });
+    assert.notEqual(now.key, half, "under another key");
+    assert.equal(await app.run(`[...document.querySelector(${J(`${chat.run}[data-key="${now.key}"]`)}).querySelectorAll('.bu')].map((b) => b.textContent.trim()).join()`), Array.from({ length: 10 }, (_, i) => `First ${i + 1}`).join());
+
+    step("saved from there: all of theirs take the name, and the focus stays on the run");
+    await key(app, "Enter");
+    await app.until(`!document.querySelector('.sn-e') && (${headers(chat)}).some((h) => h.key === ${J(now.key)} && h.name === 'Nadia')`, 10_000);
+    assert.equal(nameOf(app, gym, SOMEONE_A), "Nadia");
+    await app.until(`document.activeElement?.dataset?.key === ${J(now.key)}`, 5_000);
+  } finally {
+    await app.close();
+  }
+});
+
+test("approved: the chat shows what comes in while a name is being typed, and earlier ones as they are read, with the field, its words, its caret and the focus as they were", async (t) => {
+  const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
+  const chat = CHATS.approved;
+  try {
+    const gym = await seedSenders(app);
+    await saidMany(app, gym, LONG);
+    await chat.open(app, gym, 50);
+    await app.until(said(chat, "Newest 190"), 15_000);
+    const count = () => app.run(`document.querySelectorAll('.asx .athr .atm').length`);
+    const typing = { open: 1, value: "Nadia", caret: [2, 2], focus: true };
+    const as = async () => {
+      const { open, value, caret, focus } = await app.run(TYPING(chat));
+      return { open, value, caret, focus };
+    };
+    /** The same with the focus elsewhere: its caret is then wherever the browser puts it, never set (that can take the focus). */
+    const unfocused = async () => {
+      const { open, value, focus } = await as();
+      return { open, value, focus };
+    };
+    const comes = async (text) => {
+      await saidOne(app, gym, "7123456703", text);
+      await app.until(said(chat, text), 15_000);
+      await sleep(300);
+    };
+    const earlier = async (first) => {
+      await app.run(`([...document.querySelectorAll('.asx .amore')].find((b) => b.textContent.trim() === 'Earlier messages').click(), true)`);
+      await app.until(said(chat, first), 15_000);
+      await sleep(300);
+    };
+
+    step("a message comes in: shown at once, the field as it was");
+    const half = await app.run(`document.querySelector('.asx .athr .atm').dataset.key`);
+    assert.equal(await app.run(said(chat, "Second 1")), false, "the page starts inside the run");
+    await press(app, inRun(chat, half, ".sn-b"));
+    await app.until(focusIn(inRun(chat, half, "input.sn-in")), 5_000);
+    await type(app, "Nadia");
+    await app.run(caretAt(2));
+    const before = await count();
+    await comes("Live one");
+    assert.deepEqual(await as(), typing);
+    assert.equal(await count(), before + 1, "nothing read before is gone");
+
+    step("earlier ones that join its run: the same field, over the run's first message now");
+    await earlier("Second 1");
+    assert.deepEqual(await as(), typing);
+    assert.notEqual((await app.run(TYPING(chat))).key, half);
+    assert.equal(await app.run(`(() => { const li = document.querySelector('.asx .athr input.sn-in').closest('li'); return li.querySelector('.abub').textContent.trim(); })()`), "Second 1");
+
+    step("the next one in: the earlier ones read in stay");
+    const whole = await count();
+    assert.ok(whole > before + 150, `a page more: ${J({ before, whole })}`);
+    await comes("Live two");
+    assert.deepEqual([await count(), await app.run(said(chat, "Second 1")), await as()], [whole + 1, true, typing]);
+
+    step("the focus moved elsewhere meanwhile: it is not taken back as the field is drawn again");
+    await app.run(`([...document.querySelectorAll('.asx .athh .btn')].find((b) => b.textContent.trim() === 'Open chat').focus(), true)`);
+    await earlier("First 1");
+    assert.deepEqual(await unfocused(), { open: 1, value: "Nadia", focus: false });
+    assert.equal(await app.run(`document.activeElement.textContent.trim()`), "Open chat");
+    assert.equal(await app.run(said(chat, "Oldest 1")), true, "to the chat's start");
+
+    step("read to its start: what comes in next brings no Earlier messages back");
+    await app.until(`![...document.querySelectorAll('.asx .amore')].some((b) => b.textContent.trim() === 'Earlier messages')`, 5_000);
+    await comes("Live three");
+    assert.equal(await app.run(`[...document.querySelectorAll('.asx .amore')].some((b) => b.textContent.trim() === 'Earlier messages')`), false);
+    assert.deepEqual(await unfocused(), { open: 1, value: "Nadia", focus: false });
+
+    step("saved: all of theirs, and the chat goes on");
+    await app.run(`(document.querySelector('.asx .athr input.sn-in').focus(), true)`);
+    await key(app, "Enter");
+    await app.until(`!document.querySelector('.sn-e')`, 10_000);
+    assert.equal(nameOf(app, gym, SOMEONE_A), "Nadia");
+    await comes("Live four");
+    assert.doesNotMatch(await app.run(words), SENDER_IDS);
   } finally {
     await app.close();
   }

@@ -132,3 +132,11 @@ export async function saidOne(app, gym, address, text, kind = "user_id") {
   const thread = rows(app.hub, "thread").find((t) => t.origin?.kind === "channel" && t.origin.contact === gym).id;
   await say(app, thread, [{ kind: "message", from: { kind: "thread", thread }, via: LINE, text, via_from: { kind, address } }]);
 }
+
+/** Many messages in the group's chat at once, each `[address, text]`, oldest first: more than either chat reads at a time. */
+export async function saidMany(app, gym, said) {
+  const thread = rows(app.hub, "thread").find((t) => t.origin?.kind === "channel" && t.origin.contact === gym).id;
+  const entries = said.map(([address, text]) => ({ kind: "message", from: { kind: "thread", thread }, via: LINE, text, via_from: { kind: "user_id", address } }));
+  // The stand-in node writes five a second and gives one ask a minute.
+  for (let i = 0; i < entries.length; i += 100) await say(app, thread, entries.slice(i, i + 100));
+}

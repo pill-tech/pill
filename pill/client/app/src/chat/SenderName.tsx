@@ -1,6 +1,6 @@
 // Someone a group's chat cannot name (Someone, or a bare handle), named from the header over their messages: the name is
 // a button with a quiet pencil; pressed, a field in its place. One header is open at a time, held by the run it stands
-// over (`at`), never by who wrote it: two people both called Someone, or one person's many runs, open only the one
+// over (`at`, one of its messages' keys), never by who wrote it: two people both called Someone, or one person's many runs, open only the one
 // pressed. What was typed is held here, not in the field, so a header drawn again keeps it. Used by the Assistant's chat
 // (Approved.tsx) and the channel's (ChannelChat.tsx), which each save as their People do.
 //
@@ -10,6 +10,7 @@ import { Show, createSignal } from "solid-js";
 import type { Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Ic } from "../ui";
+import { ensureFieldVisible } from "../shell/scrollWithin";
 import { GROUP_MEMBER_NAME_MOST } from "./group";
 import type { SenderLabel } from "./group";
 
@@ -27,7 +28,19 @@ export interface SenderNaming {
   commit(who: SenderLabel): Promise<"closed" | "refused" | "none">;
   /** Whether the field was just opened, once: it takes the focus then, never as its header is drawn again. */
   opened(): boolean;
+  /** Where the open field is drawn, or was last: another run's header once an older message joined its run. */
+  seat: NameSeat;
 }
+
+/** The field as it is drawn now, all of it (`box`), and the run it stands over: kept, as each goes from the page before it is asked for. */
+export interface NameSeat {
+  field?: HTMLInputElement;
+  box?: Element | null;
+  run?: HTMLElement | null;
+}
+
+/** Whether the header of a run (`at`, the key of its first message; `keys`, of each) is the one being named. */
+export const namedAt = (open: string | null, at: string, keys?: readonly string[]): boolean => open !== null && (open === at || !!keys?.includes(open));
 
 const tidy = (text: string) => text.trim().replace(/\s+/g, " ");
 
@@ -97,30 +110,57 @@ export function senderNaming(save: (who: SenderLabel, name: string) => Promise<s
       fresh = false;
       return was;
     },
+    seat: {},
   };
 }
 
 let made = 0;
 
-export function SenderName(props: { naming: SenderNaming; at: string; who: SenderLabel }): JSX.Element {
+/** `at`: the run's key, its first message's; `keys`: every message's in it, so the field outlives an older one joining it. */
+export function SenderName(props: { naming: SenderNaming; at: string; keys?: readonly string[]; who: SenderLabel }): JSX.Element {
   const id = `sn-${++made}`;
   const n = () => props.naming;
   let trigger: HTMLButtonElement | undefined;
   let field: HTMLInputElement | undefined;
-  let box: HTMLSpanElement | undefined;
   const cancel = () => {
     n().close();
     queueMicrotask(() => trigger?.focus({ preventScroll: true }));
   };
+  // The field, drawn: focused as it opens; drawn again in another run's header while the keys were on it (an older
+  // message joined its run), they go on in it, the caret where it was, unless they have moved on meanwhile.
+  const drawn = (el: HTMLInputElement) => {
+    field = el;
+    const { seat } = n();
+    const { field: old, box } = seat;
+    const held = (on: Element | null) => !!on && (on === old || !!box?.contains(on));
+    const opened = n().opened();
+    const again = !opened && held(document.activeElement);
+    const caret = again && old ? ([old.selectionStart, old.selectionEnd, old.selectionDirection ?? "none"] as const) : null;
+    seat.field = el;
+    queueMicrotask(() => {
+      if (seat.field !== el) return;
+      seat.box = el.closest(".sn-e");
+      seat.run = el.closest<HTMLElement>("[data-key]");
+      const on = document.activeElement;
+      if (!opened && !(again && (!on || on === document.body || held(on)))) return;
+      el.focus({ preventScroll: true });
+      if (caret) el.setSelectionRange(...caret);
+      // Taller than the name it takes the place of: one opened at the very top of what is on screen is brought whole into it.
+      if (opened) ensureFieldVisible(el, { margin: 0 });
+    });
+  };
   const commit = async () => {
-    const run = box?.closest<HTMLElement>("[data-key]");
     const empty = !tidy(field?.value ?? "");
-    const out = await n().commit(props.who);
+    // Held from before the answer: the new name can land first, and this header, its `naming` with it, is gone by then.
+    const naming = n();
+    const out = await naming.commit(props.who);
     if (out === "none") return;
+    // Where the field is now, or was as it went: not always where it was pressed.
+    const { field: now, box, run } = naming.seat;
     const on = document.activeElement;
     const lost = !on || on === document.body || !!box?.contains(on);
     // Refused: Save, off while it was sent, let go of the focus pressed on it. It goes to the field, to mend the name.
-    if (out === "refused") return void (lost && field?.focus({ preventScroll: true }));
+    if (out === "refused") return void (lost && now?.focus({ preventScroll: true }));
     if (empty) return void queueMicrotask(() => trigger?.focus({ preventScroll: true }));
     // Named, the button goes with its field: the keys stay on the run itself, unless they have moved on meanwhile.
     if (!run || !lost) return;
@@ -132,7 +172,7 @@ export function SenderName(props: { naming: SenderNaming; at: string; who: Sende
   const hold = (e: PointerEvent) => e.preventDefault();
   return (
     <Show
-      when={n().at() === props.at}
+      when={namedAt(n().at(), props.at, props.keys)}
       fallback={
         <button type="button" class="sn-b" aria-label={`Name ${props.who.name}`} title="Name this person" ref={(el) => (trigger = el)} onClick={() => n().open(props.at)}>
           <b class="anon" dir="auto" aria-hidden="true">
@@ -142,12 +182,9 @@ export function SenderName(props: { naming: SenderNaming; at: string; who: Sende
         </button>
       }
     >
-      <span class="sn-e" ref={(el) => (box = el)} aria-busy={n().busy() ? "true" : undefined}>
+      <span class="sn-e" aria-busy={n().busy() ? "true" : undefined}>
         <input
-          ref={(el) => {
-            field = el;
-            if (n().opened()) queueMicrotask(() => el.focus({ preventScroll: true }));
-          }}
+          ref={drawn}
           class="sn-in"
           type="text"
           dir="auto"

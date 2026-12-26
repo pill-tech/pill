@@ -12,6 +12,7 @@ import { SYNC_FRAMES, load } from "./ts.mjs";
 const { read } = await load("thread/blocks", SYNC_FRAMES);
 const { partsOf, stitch, cameIn, sentHere, fileLabel, feedReady, effectiveRunning } = await load("chat/parts", { "../ui": 'const str = (v) => (typeof v === "string" ? v : v == null ? "" : String(v));' });
 const { splitFiles } = await load("chat/files");
+const { namedAt } = await load("chat/SenderName", { "../ui": "const Ic = () => null;" });
 // The sync package's frame reader, the one every hub message goes through before the app sees it.
 const { readHub } = await load("../../sync/src/frames");
 
@@ -429,4 +430,20 @@ test("a contact's messages back to back are one run that keeps each one's time, 
       ["assistant", ["Booked", "See you then"], 30_000, [30_000, 30_000], 30_000],
     ],
   );
+});
+
+test("a run says every message in it, so what was held by its first is found once an older one joins it (M3)", () => {
+  const theirs = (seq, at, text) => ({ seq, at, block: seq, entry: { kind: "message", from: { kind: "thread", thread: "thr_n" }, text, mentions: [], via: "iMessage" } });
+  const sent = [{ seq: 9, at: 30_000, channel: "iMessage", contact: NOOR, messages: ["Booked", "See you then"] }];
+  // One part each, as a thread hands them; the runs keep each one's key, their own the first's.
+  assert.deepEqual(partsOf(read([theirs(2, 5_000, "two")]), noorChat, sent).map((p) => [p.key, p.keys]), [["m2", ["m2"]], ["sent-9", ["sent-9"]]]);
+  const window = sheet(partsOf(read([theirs(2, 5_000, "two"), theirs(3, 20_000, "three")]), noorChat, sent));
+  assert.deepEqual(window.map((p) => [p.key, p.keys]), [["m2", ["m2", "m3"]], ["sent-9", ["sent-9"]]]);
+  const paged = sheet(partsOf(read([theirs(1, 1_000, "one"), theirs(2, 5_000, "two"), theirs(3, 20_000, "three")]), noorChat, sent));
+  assert.deepEqual(paged.map((p) => [p.key, p.keys]), [["m1", ["m1", "m2", "m3"]], ["sent-9", ["sent-9"]]]);
+  // The header opened over m2's run is the one over m1's now; no other run's, and none while nothing is open.
+  assert.equal(namedAt("m2", paged[0].key, paged[0].keys), true);
+  assert.equal(namedAt("m2", paged[1].key, paged[1].keys), false);
+  assert.equal(namedAt(null, paged[0].key, paged[0].keys), false);
+  assert.equal(namedAt("m2", "m2"), true, "a run that says no keys is known by its own");
 });
