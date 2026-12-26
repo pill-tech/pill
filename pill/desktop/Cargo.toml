@@ -6,7 +6,7 @@
 [package]
 name = "pill-desktop"
 description = "Pill for the desktop: starts the hub and its node on loopback and shows the app the hub serves."
-version = "1.0.0"
+version = "1.0.1"
 edition = "2021"
 license = "MIT"
 publish = false

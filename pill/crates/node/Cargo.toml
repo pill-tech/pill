@@ -11,7 +11,7 @@
 [package]
 name = "pill-node"
 description = "The node: links the thread engine, drives it in process, and keeps one connection to a hub."
-version = "1.0.0"
+version = "1.0.1"
 edition = "2024"
 license = "MIT"
 publish = false

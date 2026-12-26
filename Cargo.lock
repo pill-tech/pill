@@ -3305,14 +3305,14 @@ dependencies = [
 
 [[package]]
 name = "pill-git-confine"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "pill-proto"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "memchr",
  "schemars",
@@ -3327,7 +3327,7 @@ dependencies = [
 
 [[package]]
 name = "pill-release"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
