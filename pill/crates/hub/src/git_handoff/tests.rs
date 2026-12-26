@@ -840,6 +840,67 @@ fn a_hive_a_live_routine_began_or_turns_is_capped_and_says_so() {
     assert_eq!(w.verdict(&held), Verdict { policy: PushPolicy::Denied, denied: Some("workspace routine hold"), capped: None });
 }
 
+/// A routine's item, worked on by the item's own hidden Hive worker, which
+/// asks the member and has the item wait on his answer: the turn his answer
+/// starts pushes as the Hive does. The same turn of a worker a routine
+/// began, or of a routine's own thread, is capped or denied as before.
+#[test]
+fn the_members_answer_on_a_routines_item_lets_its_hive_worker_push_and_a_routines_never() {
+    use pill_proto::{Command, Output, ReactionScope, ThreadOrigin};
+    let mut w = world();
+    let command = |name: &str, args: Value| -> Command { serde_json::from_value(json!({ "name": name, "args": args })).unwrap() };
+    let created = |output: Output| -> String {
+        match output {
+            Output::Created { row } => row.id,
+            other => panic!("{other:?}"),
+        }
+    };
+    let (me, run) = (w.me.clone(), w.routine_run.clone());
+    let project = w.row(&run).project.unwrap();
+    let outcome = created(w.apply(me.clone(), command("outcome.create", json!({ "project": project, "title": "Launch" }))));
+    let item = match w.apply(Actor::Thread { thread: run.clone() }, command("item.file", json!({ "outcome": outcome, "title": "Merge the wave" }))) {
+        Output::Filed { item, .. } => item,
+        other => panic!("{other:?}"),
+    };
+    let marked = |w: &World| w.store.find::<pill_proto::Item>(item.as_str()).unwrap().unwrap().from_routine;
+    let routine = marked(&w).expect("the premise: a routine's run filed it");
+    let mut create: pill_proto::command::ThreadCreate = serde_json::from_value(json!({ "project": project, "title": "Hive: Merge the wave", "role": w.hive_role })).unwrap();
+    create.origin = Some(ThreadOrigin::Hub { why: "Check-in".into(), hidden: true, scope: Some(ReactionScope::Item { item: item.clone() }) });
+    let worker: ThreadId = created(w.apply(Actor::Hub, Command::ThreadCreate(create))).parse().unwrap();
+    w.apply(Actor::Thread { thread: worker.clone() }, command("item.claim", json!({ "item": item })));
+
+    let Actor::Member { member } = me.clone() else { panic!("{me:?}") };
+
+    // Each asks, and the member says yes: the turn that starts.
+    let answered = |w: &mut World, thread: &ThreadId, waits: bool| -> pill_proto::Thread {
+        let options = json!([{ "id": "ship_now", "label": "Ship it now", "consequence": "It goes to main." }, { "id": "wait", "label": "Wait", "consequence": "Nothing is pushed." }]);
+        let parts = json!([{ "id": "p1", "kind": "choice", "question": "Ship it now?", "options": options }]);
+        let by = Actor::Thread { thread: thread.clone() };
+        let ask = match w.apply(by.clone(), command("ask.raise", json!({ "to": member, "title": "Merge the wave?", "context": "The wave is ready, and goes to main once the member says so.", "parts": parts }))) {
+            Output::Raised { ask } => ask.id.clone(),
+            other => panic!("{other:?}"),
+        };
+        if waits {
+            w.apply(by, command("item.wait", json!({ "item": item, "on": [{ "on": { "kind": "event", "pattern": format!("ask.answered:{ask}") } }] })));
+        }
+        w.apply(me.clone(), command("ask.answer", json!({ "ask": ask, "part": "p1", "value": { "kind": "chosen", "options": ["ship_now"] } })));
+        w.apply(Actor::Hub, command("hub.turn_wanted", json!({ "thread": thread })));
+        w.row(thread)
+    };
+    let row = answered(&mut w, &worker, true);
+    assert_eq!((&row.turn_routine, row.directed_by.is_some()), (&None, true), "nobody's run, on his word: {row:?}");
+    assert_eq!(w.verdict(&row), Verdict { policy: PushPolicy::AnyBranch, denied: None, capped: None });
+    assert_eq!(marked(&w), Some(routine.clone()), "the item is the routine's still");
+
+    // The same turn, of a worker a routine's turn began: capped.
+    let mut begun = row.clone();
+    begun.from_routine_turn = Some(routine);
+    assert_eq!(w.verdict(&begun), Verdict { policy: PushPolicy::WipOnly, denied: None, capped: Some(ROUTINE_CAP) });
+    // A routine's own thread, told yes the same way: nothing.
+    let row = answered(&mut w, &run, false);
+    assert_eq!(w.denial(&row), (PushPolicy::Denied, Some("routine run")));
+}
+
 #[test]
 fn a_capped_hive_is_told_it_is_capped_not_that_main_is_its_own() {
     let cap = Some("routine provenance");

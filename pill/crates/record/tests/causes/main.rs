@@ -10,6 +10,7 @@ mod common;
 mod invariant9_answer_part_cause;
 mod invariant9_approved_job_cause;
 mod invariant9_approved_setting_cause;
+mod invariant9_ask_answer;
 mod invariant9_queue_job_cause;
 mod invariant9_queued_reorder;
 mod invariant9_queued_turn_ended;

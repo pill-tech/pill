@@ -4151,10 +4151,7 @@ pub(crate) fn answer(ctx: &mut Ctx, a: &AskAnswer) -> R<Output> {
     }
     // One message for the asker: what changed, then what it is told of
     // the answer.
-    let mut tells: Vec<Told> = told_changed(&before, &ask)
-        .map(|(thread, text)| Told { thread, text, attachments: Vec::new(), approving: false })
-        .into_iter()
-        .collect();
+    let mut tells: Vec<Told> = told_changed(&before, &ask).into_iter().collect();
     if answered {
         ctx.emit(EventKind::AskAnswered, ctx::row_ref(&ask), json!({}));
         tells.extend(told_asker(ctx, &ask, None, &a.kept_files)?);
@@ -4245,7 +4242,7 @@ fn answered_by_itself(ctx: &mut Ctx, asks: Vec<Ask>, ready: &dyn Fn(&PartSpec) -
         // One message for the asker, as on a member's answer: what changed
         // (answers a closed branch took back, a follow-up opened), then the
         // answer.
-        tells.extend(told_changed(&before, &ask).map(|(thread, text)| Told { thread, text, attachments: Vec::new(), approving: false }));
+        tells.extend(told_changed(&before, &ask));
         let parts: Vec<String> = given.iter().map(|(id, _)| id.clone()).collect();
         match (before.state, ask.state) {
             (AskState::Open, AskState::Answered) => {
@@ -4493,7 +4490,7 @@ pub(crate) fn spend_status(ctx: &mut Ctx, a: &AskSpendStatus) -> R<Output> {
     if let Some(thread) = &ask.thread {
         hub::drop_told_attachments(ctx, thread, &files_cleared(&before, &ask))?;
     }
-    let mut tells: Vec<Told> = told_changed(&before, &ask).map(|(thread, text)| Told { thread, text, attachments: Vec::new(), approving: false }).into_iter().collect();
+    let mut tells: Vec<Told> = told_changed(&before, &ask).into_iter().collect();
     match (before.state, ask.state) {
         (AskState::Open, AskState::Answered) => {
             ctx.emit(EventKind::AskAnswered, ctx::row_ref(&ask), json!({}));
@@ -4760,7 +4757,6 @@ pub(crate) fn answer_many(ctx: &mut Ctx, a: &AskAnswerMany) -> R<Output> {
         let mut tells: Vec<Told> = changed
             .get(&id)
             .and_then(|before| told_changed(before, &ask))
-            .map(|(thread, text)| Told { thread, text, attachments: Vec::new(), approving: false })
             .into_iter()
             .collect();
         if now_answered && !was_answered {
@@ -4875,14 +4871,14 @@ pub(crate) fn take_back(ctx: &mut Ctx, a: &AskTakeBack) -> R<Output> {
     // answer taken back after that, while it is open, was already covered,
     // so another part of it undone (a choice beside an approval) is never
     // left to be acted on. Never told back to the thread that took it back
-    // itself (the owner's assistant thread, on its own ask).
-    let told = ask.thread.as_ref().filter(|thread| ctx.actor.thread() != Some(*thread));
-    if let (false, Some(thread)) = (lines.is_empty(), told) {
+    // itself (the owner's assistant thread, on its own ask), though what
+    // waits to tell it the answer carries no word of the member's either.
+    if let (false, Some(thread)) = (lines.is_empty(), &ask.thread) {
         let lines: Vec<String> = lines.iter().map(|line| format!("  - {}", line.replace('\n', "\n    "))).collect();
-        let taken = if lines.len() == 1 { "an answer" } else { "answers" };
+        let taken = if lines.len() == 1 { ONE_ANSWER } else { ANSWERS };
         let why = format!(
-            "The member took back {taken} to your ask \u{201c}{}\u{201d}, which is open again:\n{}\n  Do not act on any answer to it until it is answered again; you are told when it is.",
-            ask.title.trim(),
+            "The member {}, which is open again:\n{}\n  Do not act on any answer to it until it is answered again; you are told when it is.",
+            taken_back_words(taken, &ask.title),
             lines.join("\n")
         );
         // A hidden worker archived since it asked hears it in the live
@@ -4892,14 +4888,18 @@ pub(crate) fn take_back(ctx: &mut Ctx, a: &AskTakeBack) -> R<Output> {
         // nothing, and the running turn its yes stamped keeps none of it
         // (a hub's steer keeps the turn's word, `run::steer_running`), nor
         // does a message put back from that turn (`direct::answer_taken_back`).
-        if let Some(given_at) = carried {
+        if let Some(given_at) = carried.filter(|_| ctx.actor.thread() != Some(thread)) {
             if let Some(mut row) = ctx.get::<Thread>(thread.as_str())? {
                 if super::direct::answer_taken_back(&mut row, given_at) {
                     ctx.put(&mut row)?;
                 }
             }
         }
-        hub::tell_ask_thread(ctx, thread, &[&why], &[], "An answer was taken back", false)?;
+        // Said in the message that still waits to tell it the answer,
+        // whatever run either is, never in a turn after that one's.
+        if !hub::correct_told(ctx, thread, &ask.title, &why, TAKEN_BACK)? {
+            hub::tell_ask_thread(ctx, thread, &[&ask.title], &[&why], &[], TAKEN_BACK, false)?;
+        }
     }
     if let Some(member) = always {
         rule::always_taken_back(ctx, &ask.id, &member)?;
@@ -4981,7 +4981,7 @@ pub(crate) fn withdraw(ctx: &mut Ctx, a: &AskWithdraw) -> R<Output> {
             if note.is_empty() && files.is_empty() && refs.is_empty() {
                 continue;
             }
-            hub::tell_ask_thread(ctx, thread, &[&dismissed_line(&ask, note, &a.note_files, &a.note_stored, &refs)], &files, DISMISSED_CAME, false)?;
+            hub::tell_ask_thread(ctx, thread, &[&ask.title], &[&dismissed_line(&ask, note, &a.note_files, &a.note_stored, &refs)], &files, DISMISSED_CAME, false)?;
         }
     }
     Ok(Output::Done)
@@ -6028,13 +6028,13 @@ pub(crate) fn respond(ctx: &mut Ctx, a: &ThreadRespond) -> R<Output> {
 /// is the hub's whole record of the files told answers uploaded, which the
 /// command carries (`kept_files`): the ask keeps only what shows each.
 pub(crate) fn tell_asker(ctx: &mut Ctx, ask: &Ask, only: Option<&[String]>, kept: &[AttachmentMeta]) -> R<()> {
-    let Some(Told { thread, text: told, attachments, approving }) = told_asker(ctx, ask, only, kept)? else {
+    let Some(Told { thread, title, text: told, attachments, approving, .. }) = told_asker(ctx, ask, only, kept)? else {
         return Ok(());
     };
     // The thread that answered its own ask (the owner's assistant thread)
     // knows already: never woken by its own answer. A hidden worker
     // archived since it asked never drops it ([`hub::tell_ask_thread`]).
-    hub::tell_ask_thread(ctx, &thread, &[&told], &attachments, ANSWER_CAME, approving)
+    hub::tell_ask_thread(ctx, &thread, &[&title], &[&told], &attachments, ANSWER_CAME, approving)
 }
 
 /// Whether [`tell_asker`] (or [`tell_each`]) told `ask.thread` this ask's
@@ -6073,31 +6073,50 @@ pub(crate) fn answer_told_at(ask: &Ask) -> Option<Millis> {
 /// worker that takes it ([`hub::tell_ask_thread`]).
 const ANSWER_CAME: &str = "An answer came";
 
+/// The same, for an answer taken back.
+const TAKEN_BACK: &str = "An answer was taken back";
+
 /// What each asking thread is told, one message for each, its lines in
 /// the order given and the files they brought each once: a thread whose
 /// turn runs is steered once. A hidden worker archived since it asked
 /// never drops it ([`hub::tell_ask_thread`]).
 fn tell_each(ctx: &mut Ctx, tells: Vec<Told>) -> R<()> {
-    let mut told: Vec<(ThreadId, Vec<String>, Vec<AttachmentMeta>, bool)> = Vec::new();
-    for Told { thread, text, attachments, approving } in tells {
-        match told.iter_mut().find(|(t, _, _, _)| *t == thread) {
-            Some((_, lines, files, all_approving)) => {
-                // One told message carries the member's word only when
-                // every answer in it approves (fail closed).
-                *all_approving &= approving;
-                lines.push(text);
-                for meta in attachments {
-                    if !files.iter().any(|kept| kept.id == meta.id) {
-                        files.push(meta);
-                    }
-                }
+    /// What one thread is told: of which asks, the lines, the files, and
+    /// whether every answer in it approves.
+    #[derive(Default)]
+    struct Each {
+        titles: Vec<String>,
+        lines: Vec<String>,
+        files: Vec<AttachmentMeta>,
+        approving: bool,
+    }
+    let mut told: Vec<(ThreadId, Each)> = Vec::new();
+    for Told { thread, title, text, attachments, approving, corrects } in tells {
+        // Said where the answers that no longer hold wait still; else beside
+        // the new one, as the turn that took them is over or runs now.
+        let said = corrects && hub::correct_told(ctx, &thread, &title, &text, ANSWER_CAME)?;
+        let at = told.iter().position(|(t, _)| *t == thread).unwrap_or_else(|| {
+            told.push((thread, Each { approving: true, ..Each::default() }));
+            told.len() - 1
+        });
+        let each = &mut told[at].1;
+        // One told message carries the member's word only when every answer
+        // in it approves, and none was undone (fail closed).
+        each.approving &= approving;
+        each.titles.push(title);
+        if !said {
+            each.lines.push(text);
+        }
+        for meta in attachments {
+            if !each.files.iter().any(|kept| kept.id == meta.id) {
+                each.files.push(meta);
             }
-            None => told.push((thread, vec![text], hub::dedup_attachments(&attachments), approving)),
         }
     }
-    for (thread, lines, files, approving) in told {
+    for (thread, Each { titles, lines, files, approving }) in told {
+        let titles: Vec<&str> = titles.iter().map(String::as_str).collect();
         let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
-        hub::tell_ask_thread(ctx, &thread, &lines, &files, ANSWER_CAME, approving)?;
+        hub::tell_ask_thread(ctx, &thread, &titles, &lines, &files, ANSWER_CAME, approving)?;
     }
     Ok(())
 }
@@ -6216,8 +6235,9 @@ fn kept_together(before: &Ask, after: &Ask) -> R<()> {
 
 /// What the asker hears when answers changed an ask it was told was
 /// answered: the earlier answers a closed branch took back, and, when a
-/// follow-up opened, that it is open again until that is answered.
-fn told_changed(before: &Ask, after: &Ask) -> Option<(ThreadId, String)> {
+/// follow-up opened, that it is open again until that is answered. Told
+/// where the earlier answers still wait ([`tell_each`]).
+fn told_changed(before: &Ask, after: &Ask) -> Option<Told> {
     let thread = after.thread.clone()?;
     if before.state != AskState::Answered {
         return None;
@@ -6235,7 +6255,7 @@ fn told_changed(before: &Ask, after: &Ask) -> Option<(ThreadId, String)> {
     if gone.is_empty() && !reopened {
         return None;
     }
-    let mut text = format!("A new answer changed your ask \u{201c}{}\u{201d}", after.title.trim());
+    let mut text = changed_words(&after.title);
     if !gone.is_empty() {
         text.push_str(&format!(": these answers no longer hold, so do not act on them:\n{}", gone.join("\n")));
     }
@@ -6245,7 +6265,7 @@ fn told_changed(before: &Ask, after: &Ask) -> Option<(ThreadId, String)> {
     } else {
         text.push('.');
     }
-    Some((thread, text))
+    Some(Told { thread, title: after.title.clone(), text, attachments: Vec::new(), approving: false, corrects: true })
 }
 
 /// The thread [`tell_asker`] tells, and what: none when there is nothing
@@ -6369,8 +6389,8 @@ fn told_asker(ctx: &Ctx, ask: &Ask, only: Option<&[String]>, kept: &[AttachmentM
     } else {
         "The member"
     };
-    let what = if only.is_some() { "more of your ask" } else { "your ask" };
-    let mut told = format!("{who} answered {what} \u{201c}{}\u{201d}:", ask.title.trim());
+    let what = if only.is_some() { MORE_OF_ASK } else { WHOLE_ASK };
+    let mut told = format!("{who} {}", answered_words(what, &ask.title));
     for line in lines {
         told.push_str("\n  - ");
         told.push_str(&line.replace('\n', "\n    "));
@@ -6394,17 +6414,70 @@ fn told_asker(ctx: &Ctx, ask: &Ask, only: Option<&[String]>, kept: &[AttachmentM
         told.push_str("\n  The files uploaded come with this message.");
     }
     told.push_str("\n  If you still need something from them, raise a new ask.");
-    Ok(Some(Told { thread, text: told, attachments, approving: carries }))
+    Ok(Some(Told { thread, title: ask.title.clone(), text: told, attachments, approving: carries, corrects: false }))
 }
 
-/// What [`told_asker`] tells an asking thread: the words, the files the
-/// answers it tells uploaded, and whether every one of them approves what
-/// it was asked and hands his word on ([`hands_word`]).
+/// What an answer told answered: the ask, or more of one answered before.
+const WHOLE_ASK: &str = "your ask";
+const MORE_OF_ASK: &str = "more of your ask";
+
+/// The words that tell a thread the ask `title` was answered, after who did:
+/// written by [`told_asker`], and read back by [`tells_answer`].
+fn answered_words(what: &str, title: &str) -> String {
+    format!("answered {what} \u{201c}{}\u{201d}:", title.trim())
+}
+
+/// How many answers a member took back.
+const ONE_ANSWER: &str = "an answer";
+const ANSWERS: &str = "answers";
+
+/// The words that tell a thread that `taken` to its ask `title` was taken
+/// back, after who did: written by [`take_back`], and read back by
+/// [`undoes_answer`].
+fn taken_back_words(taken: &str, title: &str) -> String {
+    format!("took back {taken} to your ask \u{201c}{}\u{201d}", title.trim())
+}
+
+/// The words that tell a thread that a later answer to its ask `title` undid
+/// earlier ones, or opened it again: written by [`told_changed`], and read
+/// back by [`undoes_answer`].
+fn changed_words(title: &str) -> String {
+    format!("A new answer changed your ask \u{201c}{}\u{201d}", title.trim())
+}
+
+/// Whether `text`, told to a thread, tells it an answer to its ask `title`
+/// ([`told_asker`]), whatever it is told after.
+pub(crate) fn tells_answer(text: &str, title: &str) -> bool {
+    says_any(text, &[answered_words(WHOLE_ASK, title), answered_words(MORE_OF_ASK, title)])
+}
+
+/// Whether `text`, told to a thread, tells it that an answer to its ask
+/// `title` no longer holds ([`take_back`], [`told_changed`]).
+pub(crate) fn undoes_answer(text: &str, title: &str) -> bool {
+    says_any(text, &[taken_back_words(ONE_ANSWER, title), taken_back_words(ANSWERS, title), changed_words(title)])
+}
+
+/// Whether `text` holds any of `words`, read with every gap one space, as a
+/// line carried on from a failed worker is written
+/// (`check_ins::message_lines`).
+fn says_any(text: &str, words: &[String]) -> bool {
+    let flat = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let text = flat(text);
+    words.iter().any(|words| text.contains(&flat(words)))
+}
+
+/// What [`told_asker`] or [`told_changed`] tells an asking thread: of which
+/// ask, the words, the files the answers it tells uploaded, whether every
+/// one of them approves what it was asked and hands his word on
+/// ([`hands_word`]), and whether it says that earlier answers no longer hold
+/// ([`hub::correct_told`]).
 struct Told {
     thread: ThreadId,
+    title: String,
     text: String,
     attachments: Vec<AttachmentMeta>,
     approving: bool,
+    corrects: bool,
 }
 
 /// Whether a member's answer to a part goes ahead with what it asked, and

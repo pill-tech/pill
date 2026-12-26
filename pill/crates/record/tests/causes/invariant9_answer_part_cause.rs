@@ -159,7 +159,7 @@ const SENDBLUE: &str = "dev.pill.sendblue";
 const OWNER_PHONE: &str = "+1 555 0100";
 
 /// The member's iMessage line, his assistant's.
-fn imessage(w: &mut World) {
+pub(crate) fn imessage(w: &mut World) {
     let at = ChannelAddress { kind: "phone".into(), address: OWNER_PHONE.into() };
     w.hub(Command::HubPluginBuiltIn(PluginInstall {
         id: SENDBLUE.into(),
@@ -191,14 +191,14 @@ fn imessage(w: &mut World) {
 
 /// The member writes on his line: to his assistant thread, opened for it
 /// when he has none.
-fn he_writes(w: &mut World, text: &str) -> ThreadId {
+pub(crate) fn he_writes(w: &mut World, text: &str) -> ThreadId {
     let at = ChannelAddress { kind: "phone".into(), address: OWNER_PHONE.into() };
     w.hub(Command::HubChannelReceived(ChannelReceived::text("iMessage", at, text, 1))).unwrap();
     w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().assistant_thread.expect("his assistant")
 }
 
 /// A turn of `thread` that takes everything waiting for it.
-fn takes_all(w: &mut World, thread: &ThreadId) -> Thread {
+pub(crate) fn takes_all(w: &mut World, thread: &ThreadId) -> Thread {
     w.hub(wants(thread, false)).unwrap();
     let row = thread_row(w, thread);
     assert_eq!(row.state, ThreadState::Running, "{thread} runs: {row:?}");
@@ -222,7 +222,7 @@ fn his_assistant(w: &mut World) -> ThreadId {
 }
 
 /// A routine of the workspace that turns in the owner's assistant thread.
-fn brief_into(w: &mut World, assistant: &ThreadId) -> RoutineId {
+pub(crate) fn brief_into(w: &mut World, assistant: &ThreadId) -> RoutineId {
     let n = w.store.all::<Routine>().unwrap().len();
     let create = RoutineCreate {
         id: None,
@@ -239,7 +239,7 @@ fn brief_into(w: &mut World, assistant: &ThreadId) -> RoutineId {
 }
 
 /// The owner's assistant thread, on a turn the brief's run started.
-fn on_the_briefs_turn(w: &mut World, brief: &RoutineId, assistant: &ThreadId) {
+pub(crate) fn on_the_briefs_turn(w: &mut World, brief: &RoutineId, assistant: &ThreadId) {
     // A routine runs at most once a minute.
     w.pass(61_000);
     w.ok(w.member(), Command::RoutineRunNow(OnRoutine { routine: brief.clone() }));

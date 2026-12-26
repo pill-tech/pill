@@ -952,6 +952,30 @@ fn a_file_taken_back_for_an_archived_check_in_is_never_handed_on() {
     }
 }
 
+/// The check-in archived once the file waited in its own queue: taken back,
+/// the file comes out of there too, so it is never handed on by a restore.
+#[test]
+fn a_file_taken_back_comes_out_of_an_archived_check_ins_own_queue() {
+    let mut w = World::new();
+    let (launch, _, _) = busy(&mut w, "Spring launch");
+    let (first, ask) = file_asker(&mut w, &launch);
+    w.ok(w.member(), Command::ThreadUnarchive(OnThread { thread: first.clone() }));
+    let contract = contract();
+    let value = AnswerValue::Files { files: vec![contract.id.clone()], stored: vec![StoredFile::from(&contract)] };
+    w.ok(
+        w.member(),
+        Command::AskAnswer(AskAnswer { retention_sources: Default::default(), note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: vec![contract.clone()], ask: ask.clone(), part: "p1".into(), value, through: "the app".into(), note: String::new(), expect_rev: None }),
+    );
+    let files = |w: &World| thread_row(w, &first).queued.iter().flat_map(|m| m.attachments.iter().map(|a| a.id.clone())).collect::<Vec<_>>();
+    assert_eq!(files(&w), vec![contract.id.clone()], "the premise: it waits in its own queue");
+    w.ok(w.member(), Command::ThreadArchive(OnThread { thread: first.clone() }));
+
+    w.ok(w.member(), Command::AskTakeBack(AskTakeBack { ask, part: "p1".into() }));
+    let after = thread_row(&w, &first);
+    assert!(files(&w).is_empty(), "{:?}", after.queued);
+    assert!(told_lines(&after).iter().any(|l| l.starts_with("The member took back an answer")), "{:?}", after.queued);
+}
+
 /// A check-in that asked for a file, archived by the member once its turn
 /// ended.
 fn file_asker(w: &mut World, project: &ProjectId) -> (ThreadId, AskId) {

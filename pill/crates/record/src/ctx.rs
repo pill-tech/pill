@@ -884,6 +884,10 @@ pub(crate) struct Ctx<'a> {
     /// opened or told, not yet taken up: what it readied folds into that
     /// one rather than opening a second Hive thread beside it.
     pub project_check_in_told: Vec<ProjectId>,
+    /// Hidden workers archived since they asked, each with the live worker
+    /// this change told in its place (`hub::tell_ask_thread`): what the
+    /// answer sets off after knows who heard it already.
+    pub askers_told: Vec<(ThreadId, ThreadId)>,
 }
 
 impl Ctx<'_> {

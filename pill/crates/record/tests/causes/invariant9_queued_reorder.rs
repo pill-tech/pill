@@ -23,8 +23,9 @@
 //! step; a member's message never takes over a carried Hive wait, and one
 //! moved to the head of a Hive wait is let in at once. On a routine's
 //! run's doing (a wake fired or joined, a board wake queued or re-marked,
-//! a told line or a line's message joined to the run's) each makes the
-//! turn that waits that run's at once. A wait whose
+//! a told line, a line's message joined to the run's) each makes the
+//! turn that waits that run's at once; a told line of a run's never joins
+//! one of nobody's, and has a turn of its own. A wait whose
 //! history is lost keeps a routine's mark its head carries. A wait parked
 //! with its project, or one its thread no longer has, says the routine as
 //! it goes.
@@ -1440,44 +1441,62 @@ fn hive_tells(w: &mut World, h: &Home, what: &str) -> (Ops, ThreadId, AskId) {
     (o, hive, second)
 }
 
-/// Hive's told answer waits in `work`'s queue, no run's; Hive's next
-/// answer, given on a routine's turn, joins it (`hub::told_anyway`,
-/// joined). An answer is told as its answerer's doing: Hive's on a
-/// routine's turn is that run's (`routine_mark` gives Hive's own
-/// `turn_routine`), as a setting's yes is its ask's run's (`acting_for`),
-/// and marks all of what it joins.
-fn a_told_line_joined(w: &mut World, h: &Home, what: &str) -> (ThreadId, RoutineId) {
-    let (o, hive, second) = hive_tells(w, h, what);
-    assert!(row(w, &o.work).turn_routine.is_none(), "{what}: the premise: the row says no routine's run");
-    let digest = project_poster_into(w, &o.project, &hive, "Hive digest");
+/// A routine sets Hive's thread off, and Hive's turn is that run's.
+fn hive_on_a_run(w: &mut World, o: &Ops, hive: &ThreadId, what: &str) -> RoutineId {
+    let digest = project_poster_into(w, &o.project, hive, "Hive digest");
     w.ok(w.member(), Command::RoutineRunNow(OnRoutine { routine: digest.clone() }));
     // What Hive was told of the asks waits ahead of it: Hive's turn takes
     // the routine's message first.
-    if row(w, &hive).state == ThreadState::Running {
-        finish(w, &hive);
+    if row(w, hive).state == ThreadState::Running {
+        finish(w, hive);
     }
-    let theirs = row(w, &hive).queued.iter().rev().find(|m| m.from_routine.as_ref() == Some(&digest)).expect("the routine's message waits in Hive").id.clone();
-    move_to(w, &hive, &theirs, 0);
-    if row(w, &hive).state != ThreadState::Queued {
-        w.hub(wants(&hive)).unwrap();
+    let theirs = row(w, hive).queued.iter().rev().find(|m| m.from_routine.as_ref() == Some(&digest)).expect("the routine's message waits in Hive").id.clone();
+    move_to(w, hive, &theirs, 0);
+    if row(w, hive).state != ThreadState::Queued {
+        w.hub(wants(hive)).unwrap();
     }
-    let now = row(w, &hive);
+    let now = row(w, hive);
     assert_eq!(now.turn_routine.as_ref(), Some(&digest), "{what}: the premise: Hive's turn is the routine's run: {:?} {:?}", now.state, now.queued);
-    w.ok(World::agent(&hive), picks(&second));
-    let now = row(w, &o.work);
-    let told: Vec<&QueuedMessage> = now.queued.iter().filter(|m| m.id.starts_with(TOLD)).collect();
-    assert_eq!(told.len(), 1, "{what}: the premise: the next answer joins the told line: {:?}", now.queued);
-    assert_eq!(told[0].from_routine.as_ref(), Some(&digest), "{what}: the premise: what it joins is the run's");
-    // Hive's turn out of the way, so the machine freed lets `work` in.
-    match row(w, &hive).state {
+    digest
+}
+
+/// Hive's turn out of the way, so the machine freed lets another in.
+fn hive_out_of_the_way(w: &mut World, hive: &ThreadId) {
+    match row(w, hive).state {
         ThreadState::Running => {
-            finish(w, &hive);
+            finish(w, hive);
         }
         ThreadState::Queued => {
-            w.ok(w.member(), interrupt(&hive));
+            w.ok(w.member(), interrupt(hive));
         }
         _ => {}
     }
+}
+
+fn told_lines(w: &World, thread: &ThreadId) -> Vec<QueuedMessage> {
+    row(w, thread).queued.into_iter().filter(|m| m.id.starts_with(TOLD)).collect()
+}
+
+/// Hive, on a routine's turn, answers both of `work`'s asks while `work`
+/// waits with nothing queued: the first is a new told line, that run's
+/// (`hub::told_anyway`, a new message), and the second joins it. An answer
+/// is told as its answerer's doing: Hive's on a routine's turn is that
+/// run's (`routine_mark` gives Hive's own `turn_routine`), as a setting's
+/// yes is its ask's run's (`acting_for`).
+fn a_told_line_of_the_runs(w: &mut World, h: &Home, what: &str) -> (ThreadId, RoutineId) {
+    occupy(w, h);
+    let o = ops(w);
+    let (first, second) = (asks(w, &o.work, "Which runner?"), asks(w, &o.work, "Which cache?"));
+    let hive = w.ask(&first).for_hive.expect("the ask goes to Hive");
+    waits_empty(w, &o.work, what);
+    let digest = hive_on_a_run(w, &o, &hive, what);
+    for ask in [&first, &second] {
+        w.ok(World::agent(&hive), picks(ask));
+    }
+    let told = told_lines(w, &o.work);
+    assert_eq!(told.len(), 1, "{what}: the premise: the run's second answer joins its first: {told:?}");
+    assert_eq!(told[0].from_routine.as_ref(), Some(&digest), "{what}: the premise: the run's");
+    hive_out_of_the_way(w, &hive);
     (o.work, digest)
 }
 
@@ -1551,7 +1570,7 @@ fn a_routines_push_into_a_waiting_queue_makes_the_turn_its_run_at_once() {
         ("wake-joined", "a routine's wake joining the member's waiting wake", a_wake_joined, true),
         ("board-wake", "a routine's board wake into an empty waiting queue", a_board_wake, true),
         ("board-re-marked", "a routine's run re-marking a waiting board wake", a_board_wake_re_marked, true),
-        ("told-line-joined", "a told line joining a routine's run's waiting told line", a_told_line_joined, true),
+        ("told-line", "a routine's run's told lines into an empty waiting queue", a_told_line_of_the_runs, true),
         ("line-joined", "a line joining a routine's run's waiting line", a_line_joined, false),
     ];
     for (name, what, push, let_in) in cases {
@@ -1575,6 +1594,30 @@ fn a_routines_push_into_a_waiting_queue_makes_the_turn_its_run_at_once() {
             never_sets_off(&mut w, &cancelled, &routine, &format!("{what}: its cancelled wait"));
         }
     }
+}
+
+/// Hive's told answer waits in an ordinary thread's queue, no run's; its next
+/// answer, given on a routine's turn, never joins it: the turn that waits
+/// stays nobody's, and the run's word has the turn after.
+#[test]
+fn a_routines_told_line_never_joins_a_waiting_one_of_nobodys() {
+    let what = "a routine's told line behind a waiting one of nobody's";
+    let (mut w, h) = world("told-line-apart");
+    let (o, hive, second) = hive_tells(&mut w, &h, what);
+    let digest = hive_on_a_run(&mut w, &o, &hive, what);
+    w.ok(World::agent(&hive), picks(&second));
+    let marks: Vec<Option<RoutineId>> = told_lines(&w, &o.work).into_iter().map(|m| m.from_routine).collect();
+    assert_eq!(marks, [None, Some(digest.clone())], "{what}: each in a message of its own");
+    assert_eq!((row(&w, &o.work).state, row(&w, &o.work).turn_routine), (ThreadState::Queued, None), "{what}: the turn that waits is nobody's run");
+    hive_out_of_the_way(&mut w, &hive);
+    free(&mut w, &h);
+    let now = row(&w, &o.work);
+    assert_eq!((now.state, now.turn_routine), (ThreadState::Running, None), "{what}: it runs as nobody's");
+    finish(&mut w, &o.work);
+    if row(&w, &o.work).state != ThreadState::Running {
+        w.hub(wants(&o.work)).unwrap();
+    }
+    assert_eq!(row(&w, &o.work).turn_routine.as_ref(), Some(&digest), "{what}: the next is the run's");
 }
 
 // --- 12c. each push into an empty waiting queue, with no routine's mark
