@@ -346,13 +346,14 @@
 .cmp .qr .qx:focus-visible{color:var(--text)}
 .cmp .qr .qx:focus-visible>.qxp{background:color-mix(in srgb,var(--text) 12%,var(--ground))}
 .cmp .qr .qx :is(.ic,.pg){flex:none;width:14px;height:14px;color:inherit}
+.cmp .qr .qx .ic{stroke-width:var(--ic-w-s,2.25)}
 .cmp .qr .qx .qxl{min-width:0;overflow:hidden;text-overflow:ellipsis}
 /* The speed is never cut (silence reads as Standard): the name beside it gives way. */
 .cmp .qr .qx .qxs{display:inline-flex;align-items:center;flex:none;gap:3px}
 /* The dot before Standard, spaced as the dots inside a name are. */
 .cmp .qr .qx .qxs>span:first-child:not(:last-child){margin-inline:-3px 0}
-.cmp .qr .qx .qxb{flex:none;width:12px;height:12px;fill:currentColor;stroke:currentColor;stroke-width:1.2;stroke-linejoin:round}
-.cmp .qr .qx .qxb.u-mp-2{width:18px}
+.cmp .qr .qx :is(.qxb:not(.u-mp-2),.qxb>svg){flex:none;width:12px;height:12px;fill:none;stroke:currentColor;stroke-width:var(--ic-w-s,2.25);stroke-linecap:round;stroke-linejoin:round}
+.cmp .qr .qx .qxb>svg+svg{margin-inline-start:-5px}
 /* A 44px row (a finger's, and a phone's width under any pointer: queued-reorder.css) holds two lines, so the switch
    stands under the message and each has the row's whole width. The capsule's fill goes: 24px of it under a 20px line
    would touch the row's edges. The press still fills the row's 44px, over the start of the message, which is no target

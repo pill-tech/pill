@@ -10,7 +10,7 @@ import { Ic } from "../../ui";
 import { LRow } from "../DetailParts";
 import { entryOf, TIER_WORD, tierChip, toolSays } from "./catalog";
 import { INTEGRATION_ICONS } from "./icons.gen";
-import type { IconDef, IconNode } from "./icons.gen";
+import type { IconNode } from "./icons.gen";
 import { parsePluginIcon } from "./iconParse";
 import type { PluginIconDef } from "./iconParse";
 import type { Entry, Fact, Health, Level, RawWay, Tier } from "./types";
@@ -47,18 +47,17 @@ export function RowTitle(props: { name: string; tier?: Tier }): JSX.Element {
 /** What has no icon of its own: a member's plugin, a custom connection from before Wave B, a Git account, a retired built-in. */
 export type IconKind = "plugin" | "legacy" | "git" | "retired";
 
-const LINE = { fill: "none", stroke: "currentColor", "stroke-width": "1.75", "stroke-linecap": "round", "stroke-linejoin": "round" } as const;
-/** Outline glyphs on the built-ins' own grid (24, a 1.75 line), and the one an unknown built-in falls back to. */
-const OWN_ICONS: Readonly<Record<IconKind | "blank", IconDef>> = {
+/** Their icons, and the one an unknown built-in falls back to: Pill's own, from the sprite. */
+const OWN_ICONS: Readonly<Record<IconKind | "blank", string>> = {
   // A puzzle piece: something the member added.
-  plugin: { attrs: LINE, nodes: [["path", { d: "M10 4.5a2 2 0 0 1 4 0V6h3.5A1.5 1.5 0 0 1 19 7.5V11h-1.5a2 2 0 0 0 0 4H19v3.5a1.5 1.5 0 0 1-1.5 1.5H14v-1.5a2 2 0 0 0-4 0V20H6.5A1.5 1.5 0 0 1 5 18.5V15h1.5a2 2 0 0 0 0-4H5V7.5A1.5 1.5 0 0 1 6.5 6H10z" }]] },
+  plugin: "i-plugin",
   // A plug: a CLI, an MCP server or a reader connected by hand.
-  legacy: { attrs: LINE, nodes: [["path", { d: "M9 3v4" }], ["path", { d: "M15 3v4" }], ["path", { d: "M6.5 7h11v3a5.5 5.5 0 0 1-11 0z" }], ["path", { d: "M12 15.5V21" }]] },
+  legacy: "i-legacy",
   // A branch: a Git account.
-  git: { attrs: LINE, nodes: [["circle", { cx: "6.5", cy: "5.5", r: "2" }], ["circle", { cx: "6.5", cy: "18.5", r: "2" }], ["circle", { cx: "17.5", cy: "8", r: "2" }], ["path", { d: "M6.5 7.5v9" }], ["path", { d: "M17.5 10c0 4-5 3.5-9.6 7" }]] },
+  git: "i-git",
   // An empty slot: a built-in Pill no longer ships.
-  retired: { attrs: LINE, nodes: [["path", { d: "M4 7.5V6.5A2.5 2.5 0 0 1 6.5 4H7.5M16.5 4H17.5A2.5 2.5 0 0 1 20 6.5V7.5M20 16.5V17.5A2.5 2.5 0 0 1 17.5 20H16.5M7.5 20H6.5A2.5 2.5 0 0 1 4 17.5V16.5M11.25 4h1.5M20 11.25v1.5M12.75 20h-1.5M4 12.75v-1.5" }]] },
-  blank: { attrs: LINE, nodes: [["rect", { x: "4", y: "4", width: "16", height: "16", rx: "3" }]] },
+  retired: "i-retired",
+  blank: "i-blank",
 };
 
 /** One shape, drawn as the element it names: nothing is ever set as HTML. */
@@ -83,10 +82,10 @@ function Shape(props: { node: IconNode }): JSX.Element {
 }
 
 /**
- * The icon a row leads with: a custom plugin's own (`svg`, its kept `icon_svg`, where it reads), else a built-in's own
- * (`id`, its catalog id), else the outline glyph of its `kind`.
+ * The mark a row leads with: a custom plugin's own (`svg`, its kept `icon_svg`, where it reads), else a built-in's own
+ * (`id`, its catalog id). None: it wears the icon of its `kind` (`OWN_ICONS`).
  */
-export const iconOf = (id: string | undefined, kind?: IconKind, svg?: string): PluginIconDef => parsePluginIcon(svg) ?? (kind ? OWN_ICONS[kind] : (id && INTEGRATION_ICONS[id]) || OWN_ICONS.blank);
+const markOf = (id: string | undefined, kind?: IconKind, svg?: string): PluginIconDef | undefined => parsePluginIcon(svg) ?? (kind || !id ? undefined : INTEGRATION_ICONS[id]);
 
 /**
  * An icon's shapes as one `<svg>`, each in its own paint (a brand's colour, or the text's for `currentColor`), on its own
@@ -104,14 +103,15 @@ export function IconGlyph(props: { def: PluginIconDef; class?: string }): JSX.El
 /**
  * An integration's icon on a soft tile: a brand's own full-colour mark as it is, a monochrome one in the text's colour
  * (`currentColor`, so it reads in Dark and Light alike); from the build's data (`icons.gen.ts`), a custom plugin's own
- * (`svg`), or the outline glyphs here. 32 in the catalog and the search, 26 in
+ * (`svg`), or Pill's own icon for its kind (`OWN_ICONS`). 32 in the catalog and the search, 26 in
  * the Connected table, 28 on the phone's rows, 36 on a page's head, 20 (no tile) beside a line of the sign-in sheet. Decoration: the row's name says what it is.
  */
 export function IntegrationIcon(props: { id?: string; kind?: IconKind; svg?: string; size?: 20 | 26 | 28 | 32 | 36 }): JSX.Element {
-  const def = () => iconOf(props.id, props.kind, props.svg);
   return (
     <span class="um-int-ic" data-kind={props.kind} data-size={String(props.size ?? 32)} aria-hidden="true">
-      <IconGlyph def={def()} />
+      <Show when={markOf(props.id, props.kind, props.svg)} fallback={<Ic i={OWN_ICONS[props.kind ?? "blank"]} class="u-ic" />}>
+        {(def) => <IconGlyph def={def()} />}
+      </Show>
     </span>
   );
 }

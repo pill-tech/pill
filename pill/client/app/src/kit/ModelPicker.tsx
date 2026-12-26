@@ -156,19 +156,16 @@ export function HarnessMark(props: { harness: string | null | undefined; icon?: 
   );
 }
 
-/**
- * The speed's mark: one bolt for Fast, two for Ultra Fast (the sprite's bolt, twice side by side), so the tier reads
- * where its word has no room.
- */
+/** The speed's mark: one bolt for Fast, two for Ultra Fast, so the tier reads where its word has no room.
+ *  The pair is no `<span>`: a narrow line hides the chip's word by that (picker-rows.css). */
 export function Bolts(props: { n: 1 | 2; class?: string }): JSX.Element {
-  const d = "M13 3.5 5.5 13.5H11l-1 7 7.5-10H12l1-7Z";
   return (
-    <svg class={[props.class ?? "u-ic", props.n === 2 ? "u-mp-2" : ""].filter(Boolean).join(" ")} viewBox={props.n === 2 ? "0 0 36 24" : "0 0 24 24"} aria-hidden="true">
-      <path d={d} />
-      <Show when={props.n === 2}>
-        <path d={d} transform="translate(12 0)" />
-      </Show>
-    </svg>
+    <Show when={props.n === 2} fallback={<Ic i="i-bolt" class={props.class ?? "u-ic"} />}>
+      <i class={props.class ? `u-mp-2 ${props.class}` : "u-mp-2"} aria-hidden="true">
+        <Ic i="i-bolt" class="u-ic" />
+        <Ic i="i-bolt" class="u-ic" />
+      </i>
+    </Show>
   );
 }
 

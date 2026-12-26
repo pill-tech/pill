@@ -28,7 +28,7 @@ import { TEXT_WINDOW, rangeReadOf } from "./longText";
 import { a1Bounds, cellsSelector, columnName, emitIfValid, recordSelector } from "./selectors";
 import { cellAt, numericColumns, readData, rowText, sniffFormat, viewOrder, visibleColumns, visibleWindow, wholeLines, widenToFit } from "./tabular";
 import type { ReadData } from "./tabular";
-import { DROPPED, FileTile, Glyph, Notice, NoticeDownload, Streaming, Tool, ToolGroup, ToolSep, fetchBounded, isControl, sizeWords, useBytesAgain } from "./shared";
+import { DROPPED, FieldClear, FileTile, Glyph, Notice, NoticeDownload, Streaming, Tool, ToolGroup, ToolSep, fetchBounded, isControl, sizeWords, useBytesAgain } from "./shared";
 import type { Bytes, ReadBytes } from "./shared";
 import { useDeliverableHost } from "../hostContext";
 import { ChromeTools } from "../ChromeTools";
@@ -821,6 +821,7 @@ function DataGrid(props: DeliverableAdapterProps): JSX.Element {
                 <span class="dla-vh">Filter rows</span>
                 <Glyph i="i-filter" />
                 <input type="search" autocorrect="off" spellcheck="false" placeholder="Filter" value={draft()} onInput={(e) => typed((e.currentTarget as HTMLInputElement).value)} />
+                <FieldClear />
               </label>
               {/* What the table holds, each fact a token of its own: rows (of how many, filtered), columns, and whether only its first rows were read. */}
               <span class="dla-readout dla-facts" aria-live="polite">

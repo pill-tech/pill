@@ -19,7 +19,7 @@ import type { OnboardingStep } from "./data";
 import { progress } from "./live";
 import type { Setup } from "./live";
 import { act, clipOf, heard, sending } from "./tour";
-import { I, PhoneIcon, narrow } from "./parts";
+import { I, narrow } from "./parts";
 
 const tour = (): Tour => progress().tour;
 const FACT_SLOTS = FACTS.map((_, i) => i);
@@ -711,7 +711,7 @@ function PhoneFrame(props: { s: Setup; canPair: boolean; move: PairMove }): JSX.
       >
         <Match when={s.waiting().length}>
           <div class="onb-pstate">
-            <PhoneIcon />
+            <I i="i-phone" />
             <b>Pairing</b>
             <p>Approve {str(s.waiting()[0]?.name) || "it"} on this computer.</p>
           </div>

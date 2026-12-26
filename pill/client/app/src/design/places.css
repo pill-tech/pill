@@ -11,7 +11,7 @@
 .plc .plh>.q{flex:none}
 .plc .sp{flex:1 1 auto}
 .plc .btn,.pdr .btn,.pcf .btn{display:inline-flex;align-items:center;justify-content:center;gap:6px}
-.plc .btn .ic,.pdr .btn .ic,.pcf .btn .ic{width:14px;height:14px}
+.plc .btn .ic,.pdr .btn .ic,.pcf .btn .ic{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
 .plc .btn:is(:disabled,[aria-disabled=true]),.pdr .btn:disabled,.pcf .btn:disabled{opacity:.5;cursor:default}
 .plc .chip{margin:0;padding:0 10px;border:0;height:24px;background:var(--ctl);font:var(--t-ui)}
 .plc .num,.pdr .num{font-variant-numeric:tabular-nums}
@@ -84,7 +84,7 @@
 :is(.ptkw .ptk,.plc .pflh .sel) select:focus-visible{outline:2px solid var(--text);outline-offset:2px}
 :is(.ptkw .ptk,.plc .pflh .sel) select:disabled{opacity:.5;cursor:default}
 :is(.ptkw .ptk,.plc .pflh .sel) :is(option,optgroup){background:var(--panel);color:var(--text)}
-:is(.ptkw .ptk,.plc .pflh .sel) .ic{position:absolute;top:50%;right:12px;width:14px;height:14px;translate:0 -50%;pointer-events:none;color:var(--text-2)}
+:is(.ptkw .ptk,.plc .pflh .sel) .ic{position:absolute;top:50%;right:12px;width:14px;height:14px;stroke-width:var(--ic-w-s,2.25);translate:0 -50%;pointer-events:none;color:var(--text-2)}
 .plc .pdefs{flex:0 1 320px}
 .plc .pdefs .ptk{display:flex;width:100%}
 .plc .pdefs .ptk select{width:100%;height:40px}
@@ -169,7 +169,7 @@
 .pdr .pfd>span:nth-child(2){display:grid}
 .pdr .pfd b{font:var(--t-name)}
 .pdr .pas,.plc .pas{display:flex;align-items:flex-start;gap:8px;margin:0;padding:10px 12px;border-radius:10px;background:var(--ctl);color:var(--text-2)}
-.pdr .pas>.ic{flex:none;margin-top:3px;width:14px;height:14px}
+.pdr .pas>.ic{flex:none;margin-top:3px;width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
 .pdr .pas .lk{min-height:0;color:var(--text)}
 
 /* Connection. */

@@ -34,7 +34,7 @@ html[data-mode="paper"] .dlv .dlv-sheet-menubar{--dlv-over:color-mix(in srgb,var
 .dlv-tool-glyph>span{font:600 15px/1 var(--u-sans);font-variant-numeric:tabular-nums}
 /* A tool that opens a list (vertical align, functions): its glyph and a small chevron. */
 .dlv-sheet-tools .dlv-tool.is-icon.dlv-tool-drop{width:auto;gap:0;padding:0 4px 0 7px}
-.dlv-tool-drop>.dlv-drop-i{width:12px;height:12px;color:var(--u-text-2)}
+.dlv-tool-drop>.dlv-drop-i{margin-inline:-1px;color:var(--u-text-2)}
 
 /* The menus: a check column, the words, then the shortcut or a sample in the second colour, its digits one width. As wide
    and as far in as Docs' (docs-parity.css `.dlv-docs-pop`): at least 232px, the tick 12px in and the words 36px. */
@@ -44,15 +44,15 @@ html[data-mode="paper"] .dlv .dlv-sheet-menubar{--dlv-over:color-mix(in srgb,var
 /* The Menus button's menu, one column at a time (Step 3 V1): never wider than the screen. */
 .dlv-mb-drill{max-inline-size:calc(100vw - 16px)}
 .dlv-mi-back{color:var(--u-text-2);font:var(--u-t-name)}
-.dlv-mi-back .ic{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.dlv-mi-back .ic{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:var(--ic-w,2);stroke-linecap:round;stroke-linejoin:round}
 .dlv-mb-pop .dlv-mi{display:flex;align-items:center;gap:8px;padding-inline:12px}
 .dlv-mi-ck{flex:none;display:inline-grid;place-items:center;inline-size:16px;block-size:16px;color:var(--u-text)}
-.dlv-mi-ck .ic,.dlv-mi-chev,.dlv-sheet-stat-pick>.ic{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.dlv-mi-ck .ic,.dlv-sheet-stat-pick>.ic{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:var(--ic-w,2);stroke-linecap:round;stroke-linejoin:round}
 .dlv-mi-glyph{color:var(--u-text-2)}
 .dlv-mi-t{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
 .dlv-mi-keys{flex:none;margin-inline-start:24px;color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums}
 .dlv-mi-num{color:var(--u-text)}
-.dlv-mi-chev{flex:none;margin-inline-start:16px;color:var(--u-text-2)}
+.dlv-mi-chev{flex:none;margin-inline:16px var(--ic-go);color:var(--u-text-2)}
 .dlv-mi-fn .dlv-mi-t{font:500 13px/18px var(--u-mono)}
 .dlv-mi-group+.dlv-mi-group{margin-top:4px;padding-top:4px;border-top:1px solid var(--u-rule)}
 .dlv-mi-label{padding:6px 12px 2px 36px;color:var(--u-text-2);font:var(--u-t-small)}
@@ -148,7 +148,7 @@ html[data-mode="paper"] .dlv .dlv-sheet-menubar{--dlv-over:color-mix(in srgb,var
 .dlv-sheet-tools .dlv-tool.dlv-sheet-font{gap:4px;inline-size:124px;justify-content:space-between;padding:0 6px 0 10px}
 .dlv-sheet-tools .dlv-tool.dlv-sheet-size{gap:2px;min-inline-size:48px;justify-content:space-between;padding:0 4px 0 8px;font-variant-numeric:tabular-nums}
 .dlv-sheet-font-w{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:start}
-.dlv-sheet-font>.ic,.dlv-sheet-size>.ic{flex:none;width:12px;height:12px;color:var(--u-text-2)}
+.dlv-sheet-font>.ic,.dlv-sheet-size>.ic{color:var(--u-text-2)}
 .dlv-sheet-size-pop{min-width:120px}
 /* Borders: the tool's glyph in the text's ink when the active cell has an edge of its own. */
 .dlv-sheet-tools .dlv-sheet-borders{color:var(--u-text-2)}

@@ -7,7 +7,7 @@ import { For, Show, createEffect, flush, onSettled, untrack } from "solid-js";
 import { Portal, type JSX } from "@solidjs/web";
 import { ChromeTools, IconTool, StripHome, ToolGroup, watchScrollEnds } from "../ChromeTools";
 import { useDeliverableHost } from "../hostContext";
-import { PdfIcon } from "./pdfIcons";
+import { Ic } from "../../ui";
 import { PDF_EDIT_WORDS, refusedField, type PdfEditController, type PdfNotice } from "./pdfEditController";
 import { INK_NIBS, PDF_COLORS, STAMP_WORDS, STROKE_WIDTHS, TOOL_GROUPS, TOOL_WORDS, cssOf, fieldLabel, hexOfRgb, nibOf, rgbOfHex, toolTip } from "./pdfEditModel";
 import { TEXT_SIZES, canMove, hasWords, objectWord, steppedSize, stylesFor } from "./pdfObjects";
@@ -56,7 +56,7 @@ function BarTool(props: { label: string; tip?: string; icon: string; pressed?: b
       disabled={props.disabled}
       onClick={() => props.onClick()}
     >
-      <PdfIcon name={props.icon} />
+      <Ic i={props.icon} class="pdfe-ic" />
       <span class="pdfe-tool-word">{props.label}</span>
     </button>
   );
@@ -109,16 +109,16 @@ function NoticeLine(props: { ctl: PdfEditController; notice: PdfNotice }) {
         )}
       </Show>
       <button type="button" class="dlv-icon-btn pdfe-do" aria-label={PDF_EDIT_WORDS.dismiss} title={PDF_EDIT_WORDS.dismiss} onClick={dismiss}>
-        <PdfIcon name="close" />
+        <Ic i="i-x" class="pdfe-ic" />
       </button>
     </div>
   );
 }
 
 const ALIGNS = [
-  { v: 0, label: "Align left", icon: "align-left" },
-  { v: 1, label: "Align center", icon: "align-center" },
-  { v: 2, label: "Align right", icon: "align-right" },
+  { v: 0, label: "Align left", icon: "i-al-l" },
+  { v: 1, label: "Align center", icon: "i-al-c" },
+  { v: 2, label: "Align right", icon: "i-al-r" },
 ] as const;
 
 /**
@@ -274,12 +274,12 @@ export function PdfEditToolbar(props: { ctl: PdfEditController; view?: () => JSX
             </div>
             <span class="pdfe-sep pdfe-sep-apart" aria-hidden="true" />
             <div class="pdfe-cluster pdfe-cluster-end" role="group" aria-label="Page">
-              <BarTool label="Delete selected" tip="Delete selected (Del)" icon="trash" disabled={!c.canEdit() || !(c.selectedObject() || c.selectedMark())} onClick={() => c.deleteSelected()} />
+              <BarTool label="Delete selected" tip="Delete selected (Del)" icon="i-trash" disabled={!c.canEdit() || !(c.selectedObject() || c.selectedMark())} onClick={() => c.deleteSelected()} />
               <span class="pdfe-sep" aria-hidden="true" />
-              <BarTool label={PDF_EDIT_WORDS.pages} icon="pages" pressed={c.organizer()} disabled={!c.canEdit()} onClick={() => c.setOrganizer(!c.organizer())} />
-              <BarTool label="Turn page left" icon="rotl" disabled={!c.canEdit()} onClick={() => c.turnPage(-90)} />
-              <BarTool label="Turn page right" icon="rotr" disabled={!c.canEdit()} onClick={() => c.turnPage(90)} />
-              <BarTool label="Add a blank page" tip="Add a blank page after this one" icon="page-add" disabled={!c.canEdit()} onClick={() => void c.addBlankPage()} />
+              <BarTool label={PDF_EDIT_WORDS.pages} icon="i-pages" pressed={c.organizer()} disabled={!c.canEdit()} onClick={() => c.setOrganizer(!c.organizer())} />
+              <BarTool label="Turn page left" icon="i-rotl" disabled={!c.canEdit()} onClick={() => c.turnPage(-90)} />
+              <BarTool label="Turn page right" icon="i-rotr" disabled={!c.canEdit()} onClick={() => c.turnPage(90)} />
+              <BarTool label="Add a blank page" tip="Add a blank page after this one" icon="i-page-add" disabled={!c.canEdit()} onClick={() => void c.addBlankPage()} />
             </div>
             {/* The page and the zoom ride this bar while editing (the view's own row steps aside): two bars at most over
                 the page, this one and the chosen tool's. */}
@@ -302,7 +302,7 @@ export function PdfEditToolbar(props: { ctl: PdfEditController; view?: () => JSX
                   <For each={group().tools}>
                     {(t) => (
                       <button type="button" class="pdfe-chip" aria-pressed={c.tool() === t ? "true" : "false"} aria-label={TOOL_WORDS[t].label} title={toolTip(t)} onClick={() => c.setTool(t)}>
-                        <PdfIcon name={TOOL_WORDS[t].icon} />
+                        <Ic i={TOOL_WORDS[t].icon} class="pdfe-ic" />
                         <span class="pdfe-tool-word">{TOOL_WORDS[t].label}</span>
                       </button>
                     )}
@@ -312,7 +312,7 @@ export function PdfEditToolbar(props: { ctl: PdfEditController; view?: () => JSX
               <Show when={wants().text}>
                 <div class="pdfe-seg pdfe-size" role="group" aria-label="Font size">
                   <button type="button" class="pdfe-chip" aria-label="Smaller text" title="Smaller text" disabled={st().size <= 6} onClick={() => c.setStyle({ size: steppedSize(st().size, false) })}>
-                    <PdfIcon name="minus" />
+                    <Ic i="i-minus" class="pdfe-ic" />
                   </button>
                   <label class="pdfe-size-pick">
                     <span class="pdfe-vh">Font size</span>
@@ -327,14 +327,14 @@ export function PdfEditToolbar(props: { ctl: PdfEditController; view?: () => JSX
                     </span>
                   </label>
                   <button type="button" class="pdfe-chip" aria-label="Larger text" title="Larger text" disabled={st().size >= 96} onClick={() => c.setStyle({ size: steppedSize(st().size, true) })}>
-                    <PdfIcon name="plus" />
+                    <Ic i="i-plus" class="pdfe-ic" />
                   </button>
                 </div>
                 <div class="pdfe-seg" role="radiogroup" aria-label="Alignment">
                   <For each={ALIGNS}>
                     {(a) => (
                       <button type="button" role="radio" class="pdfe-chip" aria-checked={st().align === a.v ? "true" : "false"} aria-label={a.label} title={a.label} onClick={() => c.setStyle({ align: a.v })}>
-                        <PdfIcon name={a.icon} />
+                        <Ic i={a.icon} class="pdfe-ic" />
                       </button>
                     )}
                   </For>
@@ -359,7 +359,7 @@ export function PdfEditToolbar(props: { ctl: PdfEditController; view?: () => JSX
                   <For each={INK_NIBS}>
                     {(n) => (
                       <button type="button" role="radio" class="pdfe-chip" aria-checked={nibOf(st().opacity) === n.id ? "true" : "false"} aria-label={n.label} title={`${n.label} · ${Math.round(n.opacity * 100)}%`} onClick={() => c.setStyle({ opacity: n.opacity })}>
-                        <PdfIcon name={n.icon} />
+                        <Ic i={n.icon} class="pdfe-ic" />
                         <span class="pdfe-tool-word">{n.label}</span>
                       </button>
                     )}
@@ -379,7 +379,7 @@ export function PdfEditToolbar(props: { ctl: PdfEditController; view?: () => JSX
                     disabled={(c.state()?.redactions ?? 0) === 0}
                     onClick={() => c.setRedactPreview(!c.redactPreview())}
                   >
-                    <PdfIcon name="preview" />
+                    <Ic i="i-eye" class="pdfe-ic" />
                     <span class="pdfe-tool-word">{PDF_EDIT_WORDS.redactPreview}</span>
                   </button>
                 </div>
@@ -396,7 +396,7 @@ export function PdfEditToolbar(props: { ctl: PdfEditController; view?: () => JSX
                     disabled={!c.canEdit() || c.busy()}
                     onClick={() => void c.applyRedactions()}
                   >
-                    <PdfIcon name="redact" />
+                    <Ic i="i-redact" class="pdfe-ic" />
                     <span class="pdfe-tool-word">{`${PDF_EDIT_WORDS.applyRedactions} (${staged()})`}</span>
                   </button>
                 </div>

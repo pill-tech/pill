@@ -538,11 +538,11 @@ interface RowLead {
  * whose turns wait for their room: the layers mark, and the names on hover over the row's words, count and mark. The
  * count says them to a screen reader (`countSr`), so the button itself carries no title to say them twice.
  */
-function SideRow(props: { name: string; lead?: RowLead | null; tip?: string; count?: number | null; countSr?: string; yours?: boolean; mark?: Mark; starved?: string | null; said?: string; draft?: boolean; pinned?: boolean; when?: string; current?: boolean; more?: boolean; shortcuts?: string; onClick?: (e: MouseEvent) => void; onHover?: () => void; onIntent?: () => void; onIntentEnd?: () => void }): JSX.Element {
+function SideRow(props: { name: string; icon?: string; lead?: RowLead | null; tip?: string; count?: number | null; countSr?: string; yours?: boolean; mark?: Mark; starved?: string | null; said?: string; draft?: boolean; pinned?: boolean; when?: string; current?: boolean; more?: boolean; shortcuts?: string; onClick?: (e: MouseEvent) => void; onHover?: () => void; onIntent?: () => void; onIntentEnd?: () => void }): JSX.Element {
   return (
     <button
       type="button"
-      class={props.more ? "row mo" : "row"}
+      class={props.more ? "row mo" : props.icon ? "row nvw" : "row"}
       aria-keyshortcuts={props.shortcuts}
       aria-current={props.current ? "true" : undefined}
       title={props.when || props.tip || undefined}
@@ -553,6 +553,8 @@ function SideRow(props: { name: string; lead?: RowLead | null; tip?: string; cou
       onPointerDown={() => props.onHover?.()}
       onFocus={() => props.onHover?.()}
     >
+      {/* A place's icon stands beside its name too: the name runs its own way, the icon with the page. */}
+      <Show when={props.icon}>{(i) => <Ic i={i()} class="ic nvi" />}</Show>
       {/* Beside the words, never in them: it stands at the column's start, whichever way the words run. */}
       <Show when={props.lead}>
         {(l) => (
@@ -1232,6 +1234,12 @@ function ThreadRow(props: {
         onRename={startRename}
         onSelect={props.onSelect}
       />
+      {/* Under a sweep: the check that says this row goes with it (sidebar-ux.css). */}
+      <Show when={props.sweep?.swept().has(props.id)}>
+        <span class="swp-ck" aria-hidden="true">
+          <Ic i="i-check" />
+        </span>
+      </Show>
     </li>
   );
 }
@@ -1582,6 +1590,7 @@ function HalfHead(props: { half: Half; name?: string; count: number; ctl: HalfCt
       <div class="cl-hl">
         <h3 class="cl">
           <button type="button" class="hf" aria-expanded={props.ctl.folded() ? "false" : "true"} aria-controls={props.ctl.alone() ? undefined : props.controls} onClick={() => props.ctl.fold()}>
+            <Ic i={props.half === "outcomes" ? "h-outcome" : props.name === "Threads" ? "i-bubble" : "h-hive"} class="ic nvi" />
             <span class="one">{name()}</span>
             <Show when={props.count > 0}>
               <span class="cl-count num">{props.count}</span>
@@ -3066,38 +3075,38 @@ export function Column(props: { visible?: () => boolean }): JSX.Element {
         <ul>
           <Show when={nav().overview}>
             <li>
-              <SideRow name="Overview" current={place().screen.kind === "overview"} onClick={() => go({ project: place().project, screen: { kind: "overview" } })} />
+              <SideRow name="Overview" icon="i-overview" current={place().screen.kind === "overview"} onClick={() => go({ project: place().project, screen: { kind: "overview" } })} />
             </li>
           </Show>
           <Show when={nav().inbox}>
             <li>
-              <SideRow name="Inbox" count={some(needs())} yours current={place().screen.kind === "needs"} onClick={() => go({ project: place().project, screen: { kind: "needs" } })} />
+              <SideRow name="Inbox" icon="h-inbox" count={some(needs())} yours current={place().screen.kind === "needs"} onClick={() => go({ project: place().project, screen: { kind: "needs" } })} />
             </li>
           </Show>
           <Show when={nav().assistant}>
             <li>
-              <SideRow name="Assistant" count={some(waiting())} countSr=" waiting for approval" yours current={place().screen.kind === "assistant" || place().screen.kind === "chat" || (place().screen.kind === "wiki" && !!(place().screen as { contact?: string }).contact)} onClick={() => go({ project: null, screen: { kind: "assistant" } })} />
+              <SideRow name="Assistant" icon="i-bubble" count={some(waiting())} countSr=" waiting for approval" yours current={place().screen.kind === "assistant" || place().screen.kind === "chat" || (place().screen.kind === "wiki" && !!(place().screen as { contact?: string }).contact)} onClick={() => go({ project: null, screen: { kind: "assistant" } })} />
             </li>
           </Show>
           <Show when={nav().routines}>
             <li>
-              <SideRow name="Routines" count={some(routines().length)} mark={failed().length ? "failed" : null} current={place().screen.kind === "runs"} onClick={() => go({ project: place().project, screen: { kind: "runs" } })} />
+              <SideRow name="Routines" icon="i-rout" count={some(routines().length)} mark={failed().length ? "failed" : null} current={place().screen.kind === "runs"} onClick={() => go({ project: place().project, screen: { kind: "runs" } })} />
             </li>
           </Show>
           <Show when={nav().wiki}>
             <li>
-              <SideRow name="Wiki" count={some(wikiLook())} current={place().screen.kind === "wiki" && !(place().screen as { contact?: string }).contact && !openWikiPin(views(), wiki(), place().project ?? null, (place().screen as { slug?: string }).slug)} onClick={() => go({ project: place().project, screen: { kind: "wiki" } })} />
+              <SideRow name="Wiki" icon="h-wiki" count={some(wikiLook())} current={place().screen.kind === "wiki" && !(place().screen as { contact?: string }).contact && !openWikiPin(views(), wiki(), place().project ?? null, (place().screen as { slug?: string }).slug)} onClick={() => go({ project: place().project, screen: { kind: "wiki" } })} />
             </li>
           </Show>
           <Show when={nav().roles ? shownId() : null}>{(id) => <RolesRow project={id()} />}</Show>
           <Show when={nav().files}>
             <li>
-              <SideRow name="Files" current={place().screen.kind === "files"} onClick={() => go({ project: null, screen: { kind: "files" } })} />
+              <SideRow name="Files" icon="i-folder" current={place().screen.kind === "files"} onClick={() => go({ project: null, screen: { kind: "files" } })} />
             </li>
           </Show>
           <Show when={nav().usage}>
             <li>
-              <SideRow name="Usage" current={place().screen.kind === "usage"} onClick={() => go({ project: null, screen: { kind: "usage" } })} />
+              <SideRow name="Usage" icon="i-chart" current={place().screen.kind === "usage"} onClick={() => go({ project: null, screen: { kind: "usage" } })} />
             </li>
           </Show>
           <SidebarSlot project={projectId()} views={views} />
@@ -3130,6 +3139,7 @@ function RolesRow(props: { project: string }): JSX.Element {
     <li>
       <SideRow
         name="Roles"
+        icon="i-users"
         count={starved().waiting > 0 ? starved().waiting : null}
         countSr={` waiting: ${starved().said}`}
         starved={starved().waiting > 0 ? starved().title : null}

@@ -6,7 +6,7 @@
 /* Quiet, of the second rank: an icon button whose outer edge lines up with its row, never pulled past it. */
 .akd-more.ib{flex:none;width:32px;height:32px;margin:0;color:var(--text-2)}
 .akd-more.ib:is(:hover,:focus-visible,[aria-expanded=true]){color:var(--text)}
-.akd-more.ib .ic{width:16px;height:16px}
+.akd-more.ib .ic{width:16px;height:16px;stroke-width:var(--ic-w,2)}
 @media (pointer:coarse){.akd-more.ib{width:44px;height:44px;min-width:44px;min-height:44px}}
 .phn .akd-more.ib{width:44px;height:44px;min-width:44px;min-height:44px}
 .akd-menu .mi{min-width:160px}

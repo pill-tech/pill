@@ -11,7 +11,7 @@
 :is(.rlp,.plc,.np-sh,.rl-sh,.aki-ctl) .nst-b:focus-visible{outline:2px solid var(--text);outline-offset:-2px}
 /* The presses' glyphs at 14, whichever icon class the caller gave them (`ic s`, `u-ic`). Places' ledger row sizes its
    own (settings2.css), so no `.plc` rule here lays out the kit's `.u-ic` (uux-wave5-c P1-4). */
-:is(.rlp,.np-sh,.rl-sh,.aki-ctl) .nst-b>:is(.ic,.u-ic){width:14px;height:14px}
+:is(.rlp,.np-sh,.rl-sh,.aki-ctl) .nst-b>:is(.ic,.u-ic){width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
 :is(.rlp,.plc,.np-sh,.rl-sh,.aki-ctl) .nst input{width:5ch;min-width:3ch;padding:0;border:0;background:none;color:var(--text);font:var(--t-ui);font-variant-numeric:tabular-nums;text-align:center}
 @supports (field-sizing:content){:is(.rlp,.plc,.np-sh,.rl-sh,.aki-ctl) .nst input{width:auto;field-sizing:content;min-width:2ch;max-width:8ch}}
 :is(.rlp,.plc,.np-sh,.rl-sh,.aki-ctl) .nst input::placeholder{color:var(--text-2);opacity:1}

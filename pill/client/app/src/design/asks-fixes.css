@@ -16,11 +16,34 @@
 .aop .aop-o:has(>input:checked){background:var(--step)}
 .aop .aop-o:has(>input:focus-visible){outline:2px solid var(--u-text);outline-offset:2px}
 .aop .aop-o>input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}
-.aop .aop-m{flex:none;width:18px;height:18px;margin-top:1px;color:var(--u-text-2);fill:none;stroke:currentColor;stroke-width:1.5}
-.aop .aop-m path{stroke:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+/* The mark: a ring (a rounded square where several may be picked), filled once taken, the tick then cut in the row's own ground. */
+.aop .aop-m{position:relative;flex:none;display:grid;place-items:center;width:18px;height:18px;margin-top:1px;color:var(--u-text-2)}
+.aop .aop-m::before{content:"";position:absolute;inset:1px;border-radius:50%;box-shadow:inset 0 0 0 1.5px currentColor}
+.aop[data-several] .aop-m::before{border-radius:5px}
+.aop .aop-m>.ic{position:relative;width:13px;height:13px;stroke-width:var(--ic-w-s,2.25);color:var(--u-panel);visibility:hidden}
 .aop .aop-o:has(>input:checked) .aop-m{color:var(--u-text)}
-.aop .aop-o>input:checked~.aop-m :is(circle,rect){fill:var(--u-text)}
-.aop .aop-o>input:checked~.aop-m path{stroke:var(--u-panel)}
+.aop .aop-o>input:checked~.aop-m::before{background:var(--u-text)}
+.aop .aop-o>input:checked~.aop-m>.ic{visibility:visible}
+/* High Contrast paints a shadow and every fill one colour: there the mark's ring, its fill once taken and the tick in it
+   are the system's own colours. */
+@media (forced-colors: active) {
+  .aop .aop-m {
+    forced-color-adjust: none;
+    color: CanvasText;
+  }
+  .aop .aop-m::before {
+    background: Canvas;
+  }
+  .aop .aop-o:has(> input:checked) .aop-m {
+    color: Highlight;
+  }
+  .aop .aop-o > input:checked ~ .aop-m::before {
+    background: Highlight;
+  }
+  .aop .aop-m > .ic {
+    color: HighlightText;
+  }
+}
 .aop .aop-t{flex:1 1 0;display:flex;flex-direction:column;gap:2px;min-width:0}
 .aop .aop-l{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;min-width:0}
 .aop .aop-l>b{font:var(--u-t-ui);overflow-wrap:anywhere}

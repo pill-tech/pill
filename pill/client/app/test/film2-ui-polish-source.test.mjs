@@ -98,8 +98,9 @@ test("4: the ask stepper's Previous and Next are a pair of chevrons", () => {
   assert.match(stepper, /aria-label="Next ask"[\s\S]*?<Ic i="i-down" class="ic s" \/>/);
   assert.doesNotMatch(stepper, /i="i-up"/);
   const sprite = source("design/sprite.svg");
-  assert.match(sprite, /<symbol id="i-upc" viewBox="0 0 24 24"><path d="m7 14 5-5 5 5"\/><\/symbol>/);
-  assert.match(sprite, /<symbol id="i-down" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"\/><\/symbol>/);
+  // One chevron, turned over (glyphs/upc.svg, glyphs/down.svg).
+  assert.match(sprite, /<symbol id="i-upc" viewBox="0 0 24 24"><path d="m6\.5 14\.5 5\.5-5\.5 5\.5 5\.5"\/><\/symbol>/);
+  assert.match(sprite, /<symbol id="i-down" viewBox="0 0 24 24"><path d="m6\.5 9\.5 5\.5 5\.5 5\.5-5\.5"\/><\/symbol>/);
 });
 
 test("5: a thread's card (helper, made, sub-agent) takes the thread column's whole width", () => {

@@ -282,6 +282,7 @@ html[data-u-at="phone"] .us-page .u-set-col > .u-set-sec > .u-set-note {
 html[data-u-at="phone"] :is(.us-page .u-set-col .u-row-e, .u-page .pjr-e) > .u-ic {
   width: 14px;
   height: 14px;
+  stroke-width: var(--ic-w-s, 2.25);
   margin-inline: 0 -4px;
   color: var(--u-text-2);
 }

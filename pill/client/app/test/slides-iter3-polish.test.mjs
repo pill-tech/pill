@@ -356,7 +356,7 @@ describe("Iter 3: the editor's source and CSS", () => {
   test("m1: Align text says no alignment when none is known (its own name, an unset glyph), never Left", () => {
     assert.match(src, /aria-label=\{alignNow\(\) \? `Align text, \$\{alignNow\(\)!\.tool\}` : "Align text"\}/);
     assert.match(src, /data-unset=\{alignNow\(\) \? undefined : "true"\}/);
-    assert.match(src, /<Show when=\{alignNow\(\)\} fallback=\{alignUnsetGlyph\(\)\}>/);
+    assert.match(src, /<Show when=\{alignNow\(\)\} fallback=\{<Ic i="i-align-unset" class="ic dlv-sp-talign-unset" \/>\}>/);
     assert.doesNotMatch(src, /\?\? TEXT_ALIGNMENTS\[0\]/, "no fallback to Left");
     assert.match(css, /\.dlv-tool\.dlv-sp-talign\[data-unset=true\]>\.dlv-sp-talign-unset\{/);
     // m4: one JSDoc above the radios.

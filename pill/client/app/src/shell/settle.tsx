@@ -949,6 +949,7 @@ function RowMenu(props: {
             <MenuSubTrigger class="mi rmn-sub">
               <span>Snooze</span>
               <Show when={props.wake}>{(w) => <span class="mt num">{wakeLabel(w())}</span>}</Show>
+              <Ic i="i-chev" class="ic s" />
             </MenuSubTrigger>
             <MenuSubContent class="pop upop snz" sideOffset={2} collisionPadding={8}>
               <Show when={props.wake}>

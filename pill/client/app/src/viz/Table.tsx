@@ -11,6 +11,7 @@ import { render } from "@solidjs/web";
 import type { JSX } from "@solidjs/web";
 import { cellItems, cellSortText, cellText, sortRows, readTable } from "./rows";
 import type { TableSpec } from "./rows";
+import { Ic } from "../ui";
 import { Words, cellKind, focusScroller } from "../md/Words";
 import { EntityChip, FileChip } from "../attach/EntityChip";
 import { VaultChip } from "../attach/VaultChip";
@@ -103,7 +104,9 @@ export function Table(props: { spec: unknown; raw?: string }): JSX.Element {
                       <button type="button" onClick={() => press(c.key)}>
                         {c.label}
                         <span class="vso" aria-hidden="true">
-                          {sort()?.key === c.key ? (sort()!.desc ? "↓" : "↑") : ""}
+                          <Show when={sort()?.key === c.key}>
+                            <Ic i={sort()?.desc ? "i-arrow-d" : "i-up"} class="ic s" />
+                          </Show>
                         </span>
                       </button>
                     </th>

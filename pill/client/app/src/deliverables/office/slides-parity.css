@@ -25,10 +25,14 @@ html[data-mode="paper"] .dlv .dlv-sp-menubar{--dlv-over:color-mix(in srgb,var(--
 .dlv-sp-mi-w{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dlv-sp-kbd{flex:none;margin-inline-start:auto;color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums}
 .dlv-sp-mi[aria-disabled=true],.dlv-sp-mi[data-disabled]{opacity:.45}
+/* A row that opens another menu says so at its end, after its value where it has one, on the edge the keys end on. */
+.dlv-sp-mi>.dlv-sp-go{flex:none;margin-inline:auto var(--ic-go);color:var(--u-text-2)}
+:is(.dlv-sp-kbd,.dlv-sp-off)+.dlv-sp-go{margin-inline-start:-16px}
+[dir=rtl] .dlv-sp-go{transform:scaleX(-1)}
 /* A checkbox or radio item's mark, in a column of its own before the words, so the choices line up checked or not. */
 .dlv-sp-ind{display:inline-grid;flex:none;place-items:center;width:16px;height:16px;margin-inline-end:-12px;color:var(--u-text)}
 .dlv-sp-ind:not([data-checked]){visibility:hidden}
-.dlv-sp-ind .ic{width:14px;height:14px}
+.dlv-sp-ind .ic{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
 .dlv-sp-sep{height:1px;margin:4px 8px;background:var(--u-rule)}
 
 /* A colour menu: the swatches in a grid of four, each a finger's reach on a coarse pointer. */
@@ -48,9 +52,8 @@ html[data-mode="paper"] .dlv .dlv-sp-menubar{--dlv-over:color-mix(in srgb,var(--
 
 /* A colour tool: its glyph over a bar in the colour last set here (a hairline when none is known). */
 .dlv-sp-color{position:relative}
-.dlv-sp-color>.ic,.dlv-sp-color>.dlv-sp-a{transform:translateY(-2px)}
+.dlv-sp-color>.ic{transform:translateY(-2px)}
 .dlv-sp-color-bar{position:absolute;left:50%;bottom:8px;width:16px;height:3px;margin-left:-8px;border-radius:1px;background:var(--dlv-sp-c,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--u-text) 24%,transparent)}
-.dlv-sp-a{font:600 15px/1 var(--u-sans);text-decoration:none}
 
 /* Border weight: three rules of growing weight. */
 .dlv-tool.dlv-sp-weight{display:inline-grid;place-items:center;width:var(--u-tap);min-width:var(--u-tap);padding:0;background-color:transparent;color:var(--u-text-2)}
@@ -64,7 +67,6 @@ html[data-mode="paper"] .dlv .dlv-sp-menubar{--dlv-over:color-mix(in srgb,var(--
 .dlv-sp-font{display:inline-flex;flex:none;align-items:center;gap:2px}
 .dlv-sp-font .dlv-sp-font-step{width:28px;min-width:28px}
 .dlv-sp-font .dlv-sp-font-menu{width:24px;min-width:24px}
-.dlv-sp-font .dlv-sp-font-menu .ic{width:14px;height:14px}
 .dlv-sp-sizes{min-width:120px}
 .dlv-sp-font-input{width:3.4em;min-height:28px;padding:0 4px;box-sizing:border-box;border-radius:var(--u-r-pill);background:var(--dlv-well);text-align:center;font:var(--u-t-ui);font-variant-numeric:tabular-nums}
 
@@ -72,8 +74,6 @@ html[data-mode="paper"] .dlv .dlv-sp-menubar{--dlv-over:color-mix(in srgb,var(--
 .dlv-tool.dlv-sp-zoom{display:inline-flex;align-items:center;gap:2px;min-width:64px;padding:0 6px 0 10px;background-color:transparent;color:var(--u-text-2);font:var(--u-t-ui);font-variant-numeric:tabular-nums}
 @media (hover:hover){.dlv-tool.dlv-sp-zoom:hover:not([aria-expanded=true]){background-color:var(--dlv-over);color:var(--u-text)}}
 .dlv-tool.dlv-sp-zoom[aria-expanded=true]{background-color:var(--dlv-on);color:var(--u-text)}
-.dlv-sp-zoom .ic{width:14px;height:14px}
-.dlv-sp-glyph{width:20px;height:20px}
 
 /* Present: the one word in the bar, at its end, a pill on the surface's primary fill. */
 .dlv-tool.dlv-sp-present-btn{display:inline-flex;align-items:center;gap:6px;margin-inline-start:6px;padding:0 14px 0 12px;background-color:var(--u-button);color:var(--u-on-button);font:var(--u-t-ui);font-weight:600}
@@ -117,7 +117,7 @@ html[data-mode="paper"] .dlv .dlv-sp-menubar{--dlv-over:color-mix(in srgb,var(--
 .dlv-sp-show-btn:disabled{opacity:.35}
 /* The show is in the page's body, outside the surface whose rules draw the sprite's icons: its own, stroked in the
    bar's light ink. */
-.dlv-sp-show-btn svg{display:block;width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.dlv-sp-show-btn svg{display:block;width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:var(--ic-w,2);stroke-linecap:round;stroke-linejoin:round}
 @media (hover:hover){.dlv-sp-show-btn:hover:not(:disabled){background:color-mix(in srgb,#F4F4F0 14%,transparent)}}
 .dlv-sp-show-n{min-width:56px;padding:0 6px;color:#F4F4F0;font:var(--u-t-small);font-variant-numeric:tabular-nums;text-align:center}
 .dlv-sp-show[data-idle=true]{cursor:none}
@@ -133,13 +133,10 @@ html[data-mode="paper"] .dlv .dlv-sp-menubar{--dlv-over:color-mix(in srgb,var(--
 .dlv-sp-drill{max-inline-size:calc(100vw - 16px)}
 .dlv-sp-mi.dlv-sp-back{gap:8px;color:var(--u-text-2)}
 .dlv-sp-back>.ic{width:16px;height:16px;flex:none}
-.dlv-sp-sub::after{content:"";flex:none;width:6px;height:6px;margin-inline-end:4px;border:solid var(--u-text-2);border-width:1.5px 1.5px 0 0;transform:rotate(45deg)}
-[dir=rtl] .dlv-sp-sub::after{transform:rotate(-135deg)}
 [dir=rtl] .dlv-sp-back>.ic{transform:scaleX(-1)}
 
 /* Align text: the set alignment's glyph and a chevron, one button for the four; its menu's items glyph then word. */
 .dlv-tool.dlv-sp-talign{display:inline-flex;align-items:center;gap:0;padding:0 2px 0 6px;background-color:transparent;color:var(--u-text-2)}
-.dlv-tool.dlv-sp-talign>.ic:last-child{width:14px;height:14px}
 .dlv-tool.dlv-sp-talign[aria-expanded=true]{background-color:var(--dlv-on);color:var(--u-text)}
 @media (hover:hover){.dlv-tool.dlv-sp-talign:hover:not(:disabled,[aria-expanded=true]){background-color:var(--dlv-over);color:var(--u-text)}}
 /* No alignment known (mixed, or the layout's): the button's even dashed lines, quieter, claiming none of the four. */
@@ -159,7 +156,7 @@ html[data-mode="paper"] .dlv .dlv-sp-menubar{--dlv-over:color-mix(in srgb,var(--
 .dlv-tool.dlv-sp-family{display:inline-flex;align-items:center;justify-content:space-between;gap:2px;width:96px;padding:0 4px 0 8px;background-color:transparent;color:var(--u-text);font:var(--u-t-ui)}
 .dlv-tool.dlv-sp-family[data-unset=true]{color:var(--u-text-2)}
 .dlv-sp-family-w{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:start}
-.dlv-tool.dlv-sp-family>.ic{width:14px;height:14px;flex:none;color:var(--u-text-2)}
+.dlv-tool.dlv-sp-family>.ic{color:var(--u-text-2)}
 
 /* Background: a chip of the slide's own colour (a hairline while it follows its layout) and the word. */
 .dlv-tool.dlv-sp-bg{display:inline-flex;align-items:center;gap:6px;padding:0 10px 0 8px;background-color:transparent;color:var(--u-text);font:var(--u-t-ui)}
@@ -191,7 +188,6 @@ html[data-mode="paper"] .dlv .dlv-sp-menubar{--dlv-over:color-mix(in srgb,var(--
 @media (pointer:coarse){
   .dlv-office-deck .dlv-sp-menubar{display:none}
   .dlv-office-deck .dlv-sp-menus{display:inline-grid;place-items:center}
-  .dlv-tool.dlv-sp-family>.ic{width:16px;height:16px}
 }
 
 /* ------------------------------------------------------------------------------------------- Iter 3B */
@@ -235,13 +231,12 @@ html[data-mode="paper"] .dlv .dlv-sp-menubar{--dlv-over:color-mix(in srgb,var(--
 .dlv-sp-new-w{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .dlv-tool.dlv-sp-new-menu{border-start-start-radius:0;border-end-start-radius:0;box-shadow:inset 1px 0 0 var(--u-rule)}
 .dlv-tool.dlv-sp-new-menu:is([dir=rtl],[dir=rtl] *){box-shadow:inset -1px 0 0 var(--u-rule)}
-.dlv-tool.dlv-sp-new-menu .ic{width:14px;height:14px}
 @media (hover:hover){.dlv-tool.dlv-sp-new-add:hover:not(:disabled){background-color:var(--dlv-over)}}
 /* Why New slide is off when the reason is its own: one token in the second colour at the menu item's end, where a
    shortcut sits, never faded with the item's words, so it reads on every pointer (a title shows under a resting one). */
 .dlv-sp-off{flex:none;margin-inline-start:auto;color:var(--u-text-2);font:var(--u-t-small);white-space:nowrap}
 .dlv-sp-mi:is([aria-disabled=true],[data-disabled]):has(>.dlv-sp-off){opacity:1}
-.dlv-sp-mi:is([aria-disabled=true],[data-disabled]):has(>.dlv-sp-off)>.dlv-sp-mi-w{opacity:.45}
+.dlv-sp-mi:is([aria-disabled=true],[data-disabled]):has(>.dlv-sp-off)>:is(.dlv-sp-mi-w,.dlv-sp-go){opacity:.45}
 /* The slide in view lands clear of New slide pinned at the strip's foot (the editor brings it into view). */
 .dlv-od-film{scroll-padding-block-end:calc(var(--u-tap) + 16px)}
 /* A narrow deck (an upright phone, a side panel): the bar is a row of its own above the slide, never over it, so a match

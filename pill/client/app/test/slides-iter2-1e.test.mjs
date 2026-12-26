@@ -529,7 +529,7 @@ describe("1E: the editor's source and CSS", () => {
       ["Order", "orderItems()"],
       ["Align on slide", 'mi("align:left"'],
     ])
-      assert.match(src, new RegExp(`<MenuSubTrigger[^>]*>\\s*${trigger}\\s*</MenuSubTrigger>\\s*<MenuSubContent[^>]*>\\s*\\{?${sub.replace(/[()]/g, "\\$&")}`), trigger);
+      assert.match(src, new RegExp(`<MenuSubTrigger[^>]*>\\s*(?:\\{noTick\\(\\)\\}\\s*)?${trigger}\\s*<Ic i="i-chev" class="ic s dlv-sp-go" />\\s*</MenuSubTrigger>\\s*<MenuSubContent[^>]*>\\s*\\{?${sub.replace(/[()]/g, "\\$&")}`), trigger);
     assert.match(src, /<span class="dlv-sp-mi-w">Font<\/span>/);
     assert.match(src, /mi\("bg-custom", "Custom color"/);
     assert.match(src, /mi\("bg:none", "Reset"/);

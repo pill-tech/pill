@@ -377,6 +377,19 @@ jobs:
           npm --prefix pill/client/sync run test:pbt
           npm --prefix pill/client/sync run test:tear
           npm --prefix pill/client/sync run test:tear:pins
+      # Every icon Pill draws comes from a master in assets/brand/icon-system: the
+      # masters keep the style's rules, the sprite and the phone glyphs are what
+      # they draw, and no symbol, inline <svg>, icon set or CSS mask is drawn
+      # outside them (inventory/outside-sprite.json names what may be, and why).
+      - name: Icon system
+        run: |
+          set -euo pipefail
+          node --test --test-reporter=spec assets/brand/icon-system/tools/icon-tools.test.mjs pill/mobile/scripts/sprite-glyph.test.mjs
+          node assets/brand/icon-system/tools/check-icons.mjs
+          node assets/brand/icon-system/tools/build.mjs --check
+          node assets/brand/icon-system/tools/audit-icons.mjs --check-coverage
+          node pill/mobile/scripts/gen-widget-assets.mjs --check
+          node pill/mobile/scripts/gen-share-assets.mjs --check
       - name: Web app (typecheck and build)
         run: |
           set -euo pipefail

@@ -389,6 +389,7 @@ html:not([data-u-at="phone"]) .us-rows:not(.us-checks) .us-row > .us-row-e > .ic
   width: 14px;
   height: 14px;
   margin-inline: -1px 11px;
+  stroke-width: var(--ic-w-s, 2.25);
 }
 html:not([data-u-at="phone"]) .us-rows:not(.us-checks) .us-row > .us-row-e > .ic > use {
   translate: none;
@@ -402,6 +403,7 @@ html:not([data-u-at="phone"]) .us-row.us-press > .us-row-go {
 html:not([data-u-at="phone"]) .us-row.us-press > .us-row-go > .ic {
   width: 14px;
   height: 14px;
+  stroke-width: var(--ic-w-s, 2.25);
 }
 html:not([data-u-at="phone"]) .us-row.us-press > .us-row-go > .ic > use {
   translate: calc(var(--u-tap) / 2 - 18px);
@@ -415,6 +417,7 @@ html[data-u-at="phone"] .us-row.us-press > .us-row-go {
 html[data-u-at="phone"] .us-row.us-press > .us-row-go > .ic {
   width: 16px;
   height: 16px;
+  stroke-width: var(--ic-w, 2);
 }
 html[data-u-at="phone"] .us-row.us-press > .us-row-go > .ic > use {
   translate: calc(var(--u-tap) / 2 - 4px);
@@ -463,6 +466,7 @@ html[data-u-at="phone"] .us-row.us-press > .us-row-go:is([dir=rtl],[dir=rtl] *) 
 .us-row-nb > .inf.us-help > .ic {
   width: 16px;
   height: 16px;
+  stroke-width: var(--ic-w, 2);
 }
 .us-row-nb > .inf.us-help:focus-visible {
   outline: 2px solid var(--u-text);
@@ -502,6 +506,7 @@ html[data-u-at="phone"] .us-row.us-press > .us-row-go:is([dir=rtl],[dir=rtl] *) 
 .us-step > .u-ib > .u-ic {
   width: 14px;
   height: 14px;
+  stroke-width: var(--ic-w-s, 2.25);
 }
 /* The number as wide as what it holds (waves/active #26945): "60" taut between its presses, five digits (a job count
    of 10000, "1,500") never clipped. Where a box cannot size to its content (iOS 17-26.1, Firefox before 152) it is
@@ -878,6 +883,7 @@ html[data-u-at="phone"] {
   .us-row-nb > .inf.us-help > .ic {
     width: 18px;
     height: 18px;
+    stroke-width: var(--ic-w, 2);
   }
   .u-sheet-b .us-row {
     min-height: var(--u-row);
@@ -1402,6 +1408,7 @@ html[data-u-at="phone"] :is(.u-sheet-f,.pcf .pcfb)>:is(.u-btn,.btn){box-sizing:b
 .us-rows .us-row > .us-row-e > .nst .nst-b > .u-ic {
   width: 14px;
   height: 14px;
+  stroke-width: var(--ic-w-s, 2.25);
 }
 .us-rows .us-row > .us-row-e > .nst .nst-b[data-disabled] {
   opacity: var(--u-dim);

@@ -48,7 +48,7 @@ test("UX-05: the sidebar's Inbox count is what the Inbox lists, and hidden at 0"
   // The row hides a 0: `some` turns it to null, and the row draws no count for null.
   const side = source("shell/Sidebar.tsx");
   assert.match(side, /const some = \(n: number\) => \(n > 0 \? n : null\);/);
-  assert.match(side, /<SideRow name="Inbox" count=\{some\(needs\(\)\)\}/);
+  assert.match(side, /<SideRow name="Inbox" icon="h-inbox" count=\{some\(needs\(\)\)\}/);
 });
 
 test("UX-06: the Inbox's groups lie flat: no legacy .sec panel; snoozed and settled under a hairline", () => {

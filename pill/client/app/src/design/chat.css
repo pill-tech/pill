@@ -117,7 +117,7 @@ html[data-mode="paper"] .s10k{--cc-out:#0068db;--cc-in:#e5e5e0}
 /* the foot, where a box to write in would be: read only, and the way to the full thread */
 /* its own box is the transcript's width (no contact column in it): its edges are the column's */
 .s10k .ccfoot{display:flex;align-items:center;gap:10px;min-width:0;padding:8px max(var(--u-gutter),calc((100% - var(--u-read)) / 2));border-top:1px solid color-mix(in srgb,var(--u-rule) 60%,transparent)}
-.s10k .ccfoot>.u-ic{flex:none;width:14px;height:14px;color:var(--u-text-2);opacity:.8}
+.s10k .ccfoot>.u-ic{flex:none;width:14px;height:14px;stroke-width:var(--ic-w-s,2.25);color:var(--u-text-2);opacity:.8}
 .s10k .ccfoot>p{flex:1;min-width:0;margin:0;color:var(--u-text-2);font:var(--u-t-small)}
 .s10k .ccfoot>.u-btn{flex:none;margin-inline-start:auto;padding:0 14px;background:color-mix(in srgb,var(--u-text) 7%,transparent)}
 .s10k .ccfoot>.u-btn.u-btn{font:var(--u-t-small)}

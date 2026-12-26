@@ -37,7 +37,7 @@
 .wdc-meta>.wdc-tok{position:relative;display:flex;flex:0 1 auto;align-items:center;gap:5px;min-width:0;max-width:100%}
 .wdc-meta>.wdc-tok::before{content:"";position:absolute;inset-block-start:3px;inset-inline-start:-9px;width:1px;height:10px;background:var(--_wd-split)}
 .wdc-tok>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.wdc-tok>.u-ic{flex:none;width:12px;height:12px}
+.wdc-tok>.u-ic{flex:none;width:12px;height:12px;stroke-width:var(--ic-w-s,2.25)}
 .wdc-tok.is-provider{color:var(--u-text)}
 .wdc-tok.is-commit{font:var(--u-t-code);font-size:12px;line-height:16px;font-variant-numeric:tabular-nums}
 
@@ -52,7 +52,7 @@
 .wdc-acts{min-width:0;container-type:inline-size}
 .wdc-link{display:grid;gap:10px;min-width:0}
 .wdc-url{box-sizing:border-box;display:flex;align-items:center;gap:8px;min-width:0;min-height:36px;margin:0;padding:6px 14px;border-radius:var(--u-r-pill);background:var(--_wd-down);color:var(--u-text);font:var(--u-t-code);font-size:12px;line-height:16px;font-variant-ligatures:none}
-.wdc-url>.u-ic{flex:none;width:14px;height:14px;color:var(--u-text-2)}
+.wdc-url>.u-ic{flex:none;width:14px;height:14px;stroke-width:var(--ic-w-s,2.25);color:var(--u-text-2)}
 .wdc-url>span{display:-webkit-box;min-width:0;overflow:hidden;overflow-wrap:anywhere;-webkit-box-orient:vertical;-webkit-line-clamp:2}
 .wdc-btns{display:flex;flex-wrap:wrap;gap:8px;min-width:0}
 /* No code to show and room to spare: the address and its buttons in one bar. */

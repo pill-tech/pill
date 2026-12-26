@@ -2340,7 +2340,7 @@ const AREAS = ["General", "Notifications", "Models", "Skills", "Integrations", "
 const AREA_IDS = { General: "general", Notifications: "notifications", Models: "models", Skills: "skills", Integrations: "integrations", Memory: "memory", Vault: "vault", Voice: "voice", Places: "places", Devices: "devices", Updates: "updates" };
 // The list's rows as drawn now: the desktop's sidebar body (when shown), else the phone's root sections.
 const AREA_ROWS = `[...document.querySelectorAll('.us-side .us-side-g[role=group] .us-side-row')].filter((e) => e.getClientRects().length).concat([...document.querySelectorAll('.us-root .us-sec:is([data-sec-name="Workspace"], [data-sec-name="System"]) button.us-row')])`;
-const AREA_NAME_OF = `((b) => (b.querySelector('.us-row-n') ?? b.querySelector(':scope > span:first-child') ?? b).textContent.trim())`;
+const AREA_NAME_OF = `((b) => (b.querySelector('.us-row-n') ?? b.querySelector(':scope > span') ?? b).textContent.trim())`;
 const AREA_NAMES = `${AREA_ROWS}.map(${AREA_NAME_OF})`;
 const usTitle = `document.querySelector('.us-page #us-t')?.textContent.trim()`;
 /** Opens a Settings address (`#/settings/<path>`) and waits for its page's name; false when it never drew. */
@@ -2379,7 +2379,7 @@ async function notificationsPages(app, vp, findings, shot) {
 const NAV_CLIPS = `(() => {
   const out = [];
   for (const b of ${AREA_ROWS}) {
-    const t = b.querySelector('.us-row-n') ?? b.querySelector(':scope > span:first-child') ?? b;
+    const t = b.querySelector('.us-row-n') ?? b.querySelector(':scope > span') ?? b;
     const range = document.createRange();
     range.selectNodeContents(t);
     const r = range.getBoundingClientRect(), br = b.getBoundingClientRect();

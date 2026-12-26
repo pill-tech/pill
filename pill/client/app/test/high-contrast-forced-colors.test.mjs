@@ -57,6 +57,9 @@ const SHEETS = [
   ["shell/dock.css", /\.u-dock-new > i|\.u-dock-dot/, 1],
   ["design/settings-ends.css", /\.us-long/, 1],
   ["design/in-app.css", /\.ntp-pill/, 1],
+  ["design/asks-fixes.css", /\.aop-m/, 1],
+  ["kit/toast-rich.css", /\.u-toast-part-mark/, 1],
+  ["assistant/setup/setup.css", /\.uw-mark/, 1],
 ];
 
 test("the system's colours are named only under forced colors, on elements that opt out of the forced ones", () => {
@@ -208,6 +211,37 @@ const contrast = (a, b) => {
   return (x + 0.05) / (y + 0.05);
 };
 const paint = ({ bg, ink, shadow }) => ({ bg, ink, shadow });
+
+/**
+ * An ask's options (Options.tsx), one answer or several, taken and not; a toast's part still asked; the Assistant's done
+ * mark: each drawn by a ring that is a shadow, which High Contrast takes away. Mounted as the app writes them.
+ */
+const RINGED = `(() => {
+  const option = (several, on) => '<label class="aop-o"><input type="' + (several ? 'checkbox' : 'radio') + '"' + (on ? ' checked' : '') + '><span class="aop-m" aria-hidden="true"><svg class="ic" viewBox="0 0 24 24"><use href="#i-check"></use></svg></span><span class="aop-t"><span class="aop-l"><b>Keep it</b></span></span></label>';
+  const w = document.createElement('div');
+  w.style.cssText = 'position:fixed;inset:0;z-index:99';
+  w.innerHTML = [false, true].map((s) => '<fieldset class="aop"' + (s ? ' data-several' : '') + '><div class="aop-list">' + option(s, true) + option(s, false) + '</div></fieldset>').join('') + '<ul class="u-toast-parts"><li class="u-toast-part"><span class="u-toast-part-mark"></span></li></ul><span class="uw-mark"></span>';
+  // In the app's own frame: outside it an icon has no style at all.
+  document.querySelector('.bd .app').append(w);
+  const ring = (e) => { const s = getComputedStyle(e, '::before'); return { fill: s.backgroundColor, ring: s.boxShadow }; };
+  const out = {
+    options: [...w.querySelectorAll('.aop-o')].map((o) => { const m = o.querySelector('.aop-m'), t = getComputedStyle(m.querySelector('.ic')); return { on: o.querySelector('input').checked, ...ring(m), tick: t.stroke, seen: t.visibility }; }),
+    part: ring(w.querySelector('.u-toast-part-mark')).ring, done: ring(w.querySelector('.uw-mark')).ring,
+  };
+  w.remove();
+  return out;
+})()`;
+async function drawnHold(app, sys, tag) {
+  const { options, part, done } = await app.run(RINGED);
+  assert.equal(options.length, 4, tag);
+  for (const [i, o] of options.entries()) {
+    const at = `${tag}: ${i < 2 ? "one answer" : "several"}, ${o.on ? "taken" : "not taken"}`, ink = o.on ? sys.Highlight : sys.CanvasText;
+    assert.deepEqual([o.fill, o.ring], [o.on ? sys.Highlight : sys.Canvas, `${ink} 0px 0px 0px 1.5px inset`], at);
+    assert.equal(o.seen, o.on ? "visible" : "hidden", at);
+    if (o.on) assert.equal(o.tick, sys.HighlightText, `${at}: its tick stands out of its fill`);
+  }
+  assert.deepEqual([part, done], [`${sys.CanvasText} 0px 0px 0px 1.5px inset`, `${sys.CanvasText} 0px 0px 0px 2px inset`], `${tag}: a part still asked, and the done mark`);
+}
 
 /** New project's sheet, its name one of the kit's fields; a proposed project on its ask's page, its name and icon an ask's;
     Voice's two text areas, on a fill of their own: Cleanup's prompt, and the vocabulary's Or paste. */
@@ -421,6 +455,7 @@ for (const v of VIEWS)
             const mark = (row) => read(app, `${NAV}${row} > .us-side-ic:not(.pic)`);
             assert.deepEqual([(await mark(`[aria-current="page"]`)).ink, (await mark(":not([aria-current])")).ink], [sys.HighlightText, sys.ButtonText], `${tag}: the marks`);
           }
+          await drawnHold(app, sys, tag);
           const keeps = async (sel, rest, press) => {
             const f = await focused(app, sel, press);
             assert.equal(f.on, true, `${tag}: ${sel} has the focus`);

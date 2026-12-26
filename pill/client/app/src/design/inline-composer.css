@@ -75,7 +75,7 @@
 .rte .ich.icq{max-width:min(52ch,calc(100% - 2px));gap:4px;padding-block:1px;padding-inline:8px 2px;border-radius:999px;color:var(--text-2);font-weight:400}
 .rte .ich.icq .icqm{flex:none;margin-top:5px;color:var(--text-2);font:600 17px/1 var(--pd-sans)}
 .rte .ich.icq .icht{font-style:italic}
-.rte .ich.icq .icqc{width:14px;height:14px}
+.rte .ich.icq .icqc{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
 .rte .ich.icq .icx{border-radius:999px}
 .rte .ich.icq[data-selected] .icqm{color:var(--text)}
 

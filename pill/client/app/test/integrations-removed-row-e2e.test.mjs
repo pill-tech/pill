@@ -76,7 +76,7 @@ for (const [view, width, height] of [["desktop", 1440, 900], ["phone", 390, 844]
       const row = await app.run(`(() => { const r = ${ROW}; return { words: r.innerText, buttons: r.querySelectorAll('button').length, chev: !!r.querySelector('.ic.s'), fault: !!r.querySelector('.fault') }; })()`);
       assert.match(row.words, /Retired/);
       assert.doesNotMatch(row.words, /Studio server/, "the default machine is not said to hold its sign-in");
-      assert.ok(await app.run(`!!(${ROW}).querySelector('.um-int-ic[data-kind="retired"] svg path')`), "the empty slot");
+      assert.ok(await app.run(`!!(${ROW}).querySelector('.um-int-ic[data-kind="retired"] use[href="#i-retired"]')`), "the empty slot");
       assert.deepEqual([row.buttons, row.chev, row.fault], [1, false, false], J(row));
       assert.equal(await app.run(`[...document.querySelectorAll('.um-int-conn tbody tr, .um-int-conn-rows > li')].filter((r) => /Retired/.test(r.textContent)).length`), 1, "nothing else is called retired");
       assert.ok(await app.run(`!!document.querySelector('[data-detail-key="int:github"]')`), "GitHub still opens its page");

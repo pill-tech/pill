@@ -1250,6 +1250,7 @@ html[data-u-at="phone"] dl.vt-facts.vt-re > div {
 .vt-sealed > .u-ic {
   width: 14px;
   height: 14px;
+  stroke-width: var(--ic-w-s, 2.25);
   margin-inline-start: -2px;
 }
 .vt-col > * + .us-sec {
@@ -1281,6 +1282,7 @@ html[data-u-at="phone"] :is(.us-page, .pjp) .vt-add-f .us-rows.vt-set {
 html:not([data-u-at="phone"]) .vt-col .us-rows:not(.us-checks) .us-row > .us-row-e > .ic {
   width: 16px;
   height: 16px;
+  stroke-width: var(--ic-w, 2);
   margin-inline: 0;
 }
 .vt-set-r[data-sub] {
@@ -1484,6 +1486,7 @@ html[data-u-at="phone"] .vt-set-e > .vt-cap-in {
 .vt-tk-x > .u-ic {
   width: 14px;
   height: 14px;
+  stroke-width: var(--ic-w-s, 2.25);
 }
 .vt-tf-in {
   flex: 1 1 140px;
@@ -1536,6 +1539,7 @@ html[data-u-at="phone"] .vt-set-e > .vt-cap-in {
 .vt-offer > .u-ic {
   width: 14px;
   height: 14px;
+  stroke-width: var(--ic-w-s, 2.25);
 }
 @media (hover: hover) {
   :is(.vt-offer, .vt-tk-x):hover {
@@ -1954,7 +1958,7 @@ ul.vt-pv-list.vt-pv-list {
 .vt-tick > .u-ic {
   width: 12px;
   height: 12px;
-  stroke-width: 2.4;
+  stroke-width: var(--ic-w-s, 2.25);
 }
 @media (hover: hover) {
   .vt-pv-b:hover,

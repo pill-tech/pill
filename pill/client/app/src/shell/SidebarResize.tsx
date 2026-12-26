@@ -13,6 +13,7 @@ import { Show, createSignal, onCleanup, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { getPlatform } from "../platform";
 import { phone } from "../route";
+import { Ic } from "../ui";
 import {
   CLICK_SLOP,
   MIN_COL_W,
@@ -678,9 +679,7 @@ function Pull(): JSX.Element {
       }}
     >
       <span class="sb-grip" aria-hidden="true">
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M6.25 3.5 10.75 8l-4.5 4.5" />
-        </svg>
+        <Ic i="i-chev" />
       </span>
     </button>
   );

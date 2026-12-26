@@ -121,10 +121,9 @@ test("several are named by what they are together, each with its kind's outline 
   // A row: its label, its kind's word and icon for the second line.
   const [row] = L.popRows([s("a", "browser_use_cloud", { label: "Checkout flow, US proxy" })], NOW);
   assert.deepEqual([row.name, row.kindWord, row.icon, row.timer], ["Checkout flow, US proxy", "Cloud Browser", "i-globe", "6m"]);
-  // Both outline icons are in the sprite, drawn as every icon is (stroked by `.ic`, no fill of their own).
+  // Every kind's icon is in the sprite, drawn by the icon system (one line, one pill).
   const sprite = source("design/sprite.svg");
-  assert.match(sprite, /<symbol id="i-phone" viewBox="0 0 24 24"><rect x="7" y="3\.5" width="10" height="17" rx="2"\/><path d="M10\.5 17\.5h3"\/><\/symbol>/);
-  assert.match(sprite, /<symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"\/><path d="M4 12h16M12 4a11 11 0 0 1 0 16M12 4a11 11 0 0 0 0 16"\/><\/symbol>/);
+  for (const i of ["i-phone", "i-globe", "i-lock", "i-cloud", "i-layers"]) assert.ok(sprite.includes(`<symbol id="${i}" viewBox="0 0 24 24">`), i);
   // The stand-in has every scenario the sign-off sheet draws.
   const fx = source("demo/sessionFixtures.ts");
   assert.match(fx, /export const SCENARIOS = \["ios", "android", "browser", "vault", "unknown", "multi", "two", "ipad", "two_ios", "multi_devices_4", "ios_vault", "ios_browser", "none"\] as const;/);

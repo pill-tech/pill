@@ -1,0 +1,36 @@
+/* The icon system (assets/brand/icon-system): one line of 2 on the 24 grid, one pill in every icon, hallmarks solid.
+   `--ic-w` is the line, `--ic-w-s` its small cut (14px and under). A place that is open fills its icon's body one tone
+   step; nothing changes shape. A hallmark on an empty page steps its body back, so its pill is what is seen.
+   A hallmark (`.ic-hm`, put on by `Ic`) stands 16 in an 18 box: its seam is then 1px, and it weighs what a line does. */
+:root{--ic-w:2;--ic-w-s:2.25}
+/* A menu row that opens another ends on a 14px arrow, drawn in the middle of its box: `--ic-go` takes up the box's empty
+   end, so the arrow itself stands where the keys and values of the rows round it end. */
+:root{--ic-go:-4px}
+:is([aria-current=page],[aria-current=true])>:is(.ic,.u-ic){--ic-body:color-mix(in srgb,currentColor 20%,transparent)}
+.nvi{flex:none;width:18px;height:18px;color:var(--text-2)}
+:is(.nvi,.us-side-row>.u-ic).ic-hm{width:16px;height:16px;margin:1px}
+.us-row-l>.u-ic{width:18px;height:18px}
+.us-row-l>.u-ic.ic-hm{width:16px;height:16px;margin:1px}
+/* A phone's Settings list draws its marks 20 (settings-next.css): the hallmark is 16 in that box too. */
+html[data-u-at="phone"] .us-root .us-row-l>.us-side-ic.ic-hm{width:16px;height:16px;margin:2px}
+.u-dock-b>.u-ic.ic-hm{padding:1px}
+/* A count leaves the icon under it readable. The Inbox's stands clear of the open tray, so both its walls show, where a
+   tab has the room; under that, and on Home, a ring in the dock's own colour parts the two, as the Health dot has. More's
+   stays where it was: a ring there bites its third dot. */
+.u-dock-b:not([data-tab=more])>.u-dock-n{box-shadow:0 0 0 2px var(--u-panel)}
+@media (min-width:360px){.u-dock-b[data-tab=needs]>.u-dock-n{left:calc(50% + 11px)}}
+/* A place's row (`nvw`, Sidebar.tsx): its icon in a column of its own at the page's start, on the first line's middle, then
+   its name, mark and count. The icon is no part of the name, which runs its own way. */
+:is(.col,.srl) li>.row.nvw{grid-template-columns:max-content minmax(0,1fr) max-content max-content}
+.row.nvw>.nvi{grid-column:1;grid-row:1;align-self:start;margin-block:1px;margin-inline:0 10px}
+.row.nvw>.nvi.ic-hm{margin-block:2px;margin-inline:1px 11px}
+:is(.col,.srl) li>.row.nvw>.one{grid-column:2;grid-row:1}
+:is(.col,.srl) li>.row.nvw>.mk{grid-column:3}
+:is(.col,.srl) li>.row.nvw>:is(.rc,.np){grid-column:4}
+.row:is(:hover,[aria-current=true])>.nvi{color:var(--text)}
+.cl-h .hf>.nvi{width:16px;height:16px;margin-block:0;margin-inline:1px 2px;color:inherit}
+/* High Contrast: a place's icon in the ink of the words beside it. An `<svg>` with a colour of its own keeps it there. */
+@media (forced-colors:active){.row.nvw>.nvi{color:inherit!important}}
+/* A touch column beside a page has no room for a section's icon and its whole word: the word stays. */
+@media (pointer:coarse) and (min-width:601px){.cl-h .hf>.nvi{display:none}}
+.u-empty>.u-ic.ic-hm{width:48px;height:48px;margin-inline-start:-6px;color:var(--u-text);--ic-back:.4;--ic-dose:currentColor}

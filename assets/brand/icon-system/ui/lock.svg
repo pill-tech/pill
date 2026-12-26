@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="Lock">
+  <path data-part="body" d="M7.5 10V7.5a4.5 4.5 0 0 1 9 0V10"/>
+  <path data-part="body" d="M5 10h14v4a7 7 0 0 1-14 0Z"/>
+  <rect data-part="dose" fill="currentColor" stroke="none" x="10" y="12.5" width="4" height="6" rx="2"/>
+</svg>

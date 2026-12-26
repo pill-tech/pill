@@ -696,8 +696,8 @@ describe("Wave 5C · Spreadsheets 9.5/10 parity (m1–m4, Find chevrons)", () =>
     assert.doesNotMatch(src, /<Ic i="i-up" \/>/, "no arrow left beside a chevron");
     assert.match(docs, /<IconTool icon="i-upc" label=\{DOCS_WORDS\.prevMatch\}[^\n]*\n\s*<IconTool icon="i-down" label=\{DOCS_WORDS\.nextMatch\}/, "Docs' pair");
     const sprite = readFileSync(resolve(here, "../src/design/sprite.svg"), "utf8");
-    assert.match(sprite, /<symbol id="i-upc" viewBox="0 0 24 24"><path d="m7 14 5-5 5 5"\/>/, "⌃: i-down turned over");
-    assert.match(sprite, /<symbol id="i-down" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"\/>/);
+    assert.match(sprite, /<symbol id="i-upc" viewBox="0 0 24 24"><path d="m6\.5 14\.5 5\.5-5\.5 5\.5 5\.5"\/>/, "⌃: i-down turned over");
+    assert.match(sprite, /<symbol id="i-down" viewBox="0 0 24 24"><path d="m6\.5 9\.5 5\.5 5\.5 5\.5-5\.5"\/>/);
   });
 });
 

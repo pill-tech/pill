@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48" fill="#121311" role="img" aria-label="Vault">
+  <g data-part="body">
+    <path d="M9 18A15 15 0 0 1 39 18H33A9 9 0 0 0 15 18Z"/>
+    <path fill-rule="evenodd" d="M9 21H39V30A15 15 0 0 1 9 30ZM24 27A3 3 0 0 0 21 30V36A3 3 0 0 0 27 36V30A3 3 0 0 0 24 27Z"/>
+  </g>
+  <rect data-part="dose" data-cut="true" x="21" y="27" width="6" height="12" rx="3" fill="#FF4019"/>
+</svg>

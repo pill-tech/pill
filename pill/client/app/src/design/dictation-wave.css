@@ -631,18 +631,29 @@ html[data-u-at="phone"] .vcb > .vcb-up > .vcb-up-l {
 
 /* ---------- the spoken mark while its words are written down (a waiting message's, thread/UploadSend.tsx and
    chat/InAppChat.tsx): its four bars rise and fall in turn, the word beside them still and in full ink */
-.wvm.wvm-live path {
+/* Each bar of the sprite's own drawing moves, but only where the mark is live: `--wvm-live` reaches in through `<use>`. */
+.wvm {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: var(--ic-w-s, 2.25);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.wvm.wvm-live {
+  --wvm-live: wvm-live;
+}
+#i-wave > * {
   transform-box: fill-box;
   transform-origin: center;
-  animation: wvm-live 1.2s ease-in-out infinite;
+  animation: var(--wvm-live, none) 1.2s ease-in-out infinite;
 }
-.wvm.wvm-live path:nth-child(2) {
+#i-wave > :nth-child(2) {
   animation-delay: -0.9s;
 }
-.wvm.wvm-live path:nth-child(3) {
+#i-wave > :nth-child(3) {
   animation-delay: -0.6s;
 }
-.wvm.wvm-live path:nth-child(4) {
+#i-wave > :nth-child(4) {
   animation-delay: -0.3s;
 }
 @keyframes wvm-live {
@@ -655,7 +666,7 @@ html[data-u-at="phone"] .vcb > .vcb-up > .vcb-up-l {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .wvm.wvm-live path {
-    animation: none;
+  .wvm.wvm-live {
+    --wvm-live: none;
   }
 }

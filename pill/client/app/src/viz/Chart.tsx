@@ -39,7 +39,7 @@ function Stat(props: { spec: Spec }): JSX.Element {
       <p class="vsv num">{short(v(), props.spec.unit)}</p>
       <Show when={d() !== undefined}>
         <p class={`vsd num ${d()! > 0 ? "rise" : d()! < 0 ? "fall" : ""}`}>
-          <span aria-hidden="true">{d()! > 0 ? "↑" : d()! < 0 ? "↓" : ""}</span>
+          <Show when={d()}>{(by) => <Ic i={by() > 0 ? "i-up" : "i-arrow-d"} class="ic s" />}</Show>
           {short(Math.abs(d()!), props.spec.unit)}
           <span class="sr">{d()! > 0 ? " up" : d()! < 0 ? " down" : " no change"}</span>
         </p>

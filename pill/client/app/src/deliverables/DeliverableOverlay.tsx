@@ -183,7 +183,7 @@ function OverlayFrame(props: { open: OverlayOpen }): JSX.Element {
       <Show when={nav}>
         {(n) => (
           <span class="dlo-nav">
-            <IconBtn icon="i-back" label="Previous" ref={focusAs("Previous")} onClick={() => step(-1, "Previous")} />
+            <IconBtn icon="i-arrow-l" label="Previous" ref={focusAs("Previous")} onClick={() => step(-1, "Previous")} />
             <span class="dlo-tok num" aria-live="polite">{`${n().at + 1} of ${n().of}`}</span>
             <IconBtn icon="i-go" label="Next" ref={focusAs("Next")} onClick={() => step(1, "Next")} />
           </span>

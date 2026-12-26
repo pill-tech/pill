@@ -129,7 +129,7 @@ function ManagedIcon(props: { integration: string; size?: 28 | 36 }): JSX.Elemen
       when={INTEGRATION_ICONS[slug()]}
       fallback={
         <span class="um-int-ic amn-ic" data-size={String(props.size ?? 28)} aria-hidden="true">
-          <Ic i="i-cloud" />
+          <Ic i="h-sandbox" />
         </span>
       }
     >

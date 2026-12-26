@@ -27,7 +27,7 @@ import { WAVEFORM_DECODE_MOST, WAVEFORM_RATE, waveformFits } from "./safety";
 import { emitIfValid, formatUs, secondsToUs, timeSelector, usToSeconds } from "./selectors";
 import { RATES, fallbackPeaks, peaksOf, seekAt } from "./docs";
 import { anchorMoment, rangeFromDrag } from "./mediaAnchor";
-import { Notice, Tool, ToolGroup, isControl, notesOfKind, useBytes, useViewerSaveState } from "./shared";
+import { Glyph, Notice, Tool, ToolGroup, isControl, notesOfKind, useBytes, useViewerSaveState } from "./shared";
 import { useDeliverableHost } from "../hostContext";
 import { createNativeVideo } from "../../media/nativeVideo";
 import { typingIn } from "../../shell/typing";
@@ -472,9 +472,7 @@ function useMedia(props: DeliverableAdapterProps, video: boolean) {
 function Badge(props: { duration: number }): JSX.Element {
   return (
     <span class="dla-media-badge" aria-hidden="true">
-      <svg class="dla-media-badge-i" viewBox="0 0 10 12" width="8" height="10" aria-hidden="true">
-        <path d="M0 0v12l10-6z" fill="currentColor" />
-      </svg>
+      <Glyph i="i-play" class="dla-media-badge-i" />
       <Show when={props.duration > 0}>
         <span class="dla-media-badge-t">{clockOf(props.duration)}</span>
       </Show>
@@ -666,6 +664,7 @@ function AudioView(props: DeliverableAdapterProps): JSX.Element {
             <select value={String(rate())} onChange={(e) => setRate(Number((e.currentTarget as HTMLSelectElement).value) || 1)}>
               <For each={[...RATES]}>{(r) => <option value={String(r)}>{`${r}x`}</option>}</For>
             </select>
+            <Glyph i="i-down" />
           </label>
         </div>
       </Show>
@@ -943,9 +942,7 @@ function VideoView(props: DeliverableAdapterProps): JSX.Element {
           <Show when={!m.ready()}>
             <div class="dla-media-wait" role="status" aria-label="Loading video">
               <span class="dla-media-wait-i" aria-hidden="true">
-                <svg viewBox="0 0 10 12" width="12" height="14" aria-hidden="true">
-                  <path d="M0 0v12l10-6z" fill="currentColor" />
-                </svg>
+                <Glyph i="i-play" />
               </span>
               <span class="dla-media-wait-bar" aria-hidden="true" />
             </div>

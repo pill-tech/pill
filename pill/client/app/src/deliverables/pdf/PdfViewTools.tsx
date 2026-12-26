@@ -5,7 +5,7 @@
 import { For, Show, createEffect, createMemo, createSignal, flush, onCleanup, onSettled, untrack, type Accessor } from "solid-js";
 import { Portal, type JSX } from "@solidjs/web";
 import type { PDFDocumentProxy } from "pdfjs-dist";
-import { PdfIcon } from "./pdfIcons";
+import { Ic } from "../../ui";
 import { ANNOT_KINDS, OUTLINE_INDENT_MOST, ZOOM_PRESETS, annotationGroups, cssOf, currentOutlineRow, outlineRows, type PdfAnnotRow } from "./pdfEditModel";
 import type { OutlineItem } from "../adapters/types";
 import { thumbDrawer } from "./pdfThumbs";
@@ -145,7 +145,7 @@ export function PdfZoomMenu(props: { zoom: Accessor<number>; fit: Accessor<"widt
         }}
       >
         <span class="pdfe-zoom-val">{`${Math.round(props.zoom() * 100)}%`}</span>
-        <PdfIcon name="caret" />
+        <Ic i="i-down" class="pdfe-ic" />
       </button>
       <Show when={open() && props.host()}>
         {(host) => (
@@ -159,7 +159,7 @@ export function PdfZoomMenu(props: { zoom: Accessor<number>; fit: Accessor<"widt
                     </Show>
                     <button type="button" role="menuitemradio" class="pdfe-menu-item" aria-checked={checked(x.p) ? "true" : "false"} tabindex="-1" onClick={() => pick(x.p)}>
                       <span class="pdfe-menu-tick" aria-hidden="true">
-                        <PdfIcon name="tick" />
+                        <Ic i="i-check" class="pdfe-ic" />
                       </span>
                       {x.label}
                     </button>
@@ -178,7 +178,7 @@ export function PdfZoomMenu(props: { zoom: Accessor<number>; fit: Accessor<"widt
 export function PdfRailToggle(props: { open: boolean; onToggle: () => void }): JSX.Element {
   return (
     <button type="button" class="dla-tool is-icon pdfe-rail-toggle" aria-label={PDF_VIEW_WORDS.thumbnails} title={PDF_VIEW_WORDS.thumbnails} aria-pressed={props.open ? "true" : "false"} aria-controls="pdfe-rail" onClick={() => props.onToggle()}>
-      <PdfIcon name="thumbs" />
+      <Ic i="i-thumbs" class="pdfe-ic" />
     </button>
   );
 }
@@ -370,7 +370,7 @@ export function PdfThumbRail(props: {
                             title={r().words || k().label}
                             onClick={() => (props.onPick ? props.onPick(untrack(r)) : props.go(untrack(r).page))}
                           >
-                            <PdfIcon name={k().icon} />
+                            <Ic i={k().icon} class="pdfe-ic" />
                             <span class="pdfe-annot-head">
                               <span class="pdfe-annot-kind">{k().label}</span>
                               <Show when={r().color}>{(c) => <span class="pdfe-annot-dot" aria-hidden="true" style={{ "background-color": cssOf(c()) }} />}</Show>
@@ -390,7 +390,7 @@ export function PdfThumbRail(props: {
                                 remove(untrack(r), Math.max(0, all.indexOf(e.currentTarget.closest(".pdfe-annot")!)));
                               }}
                             >
-                              <PdfIcon name="trash" />
+                              <Ic i="i-trash" class="pdfe-ic" />
                             </button>
                           </Show>
                         </li>

@@ -1564,6 +1564,7 @@ html[data-mode="paper"] .um-int-tg .um-int-qr {
 .um-int-tg-path .u-ic {
   width: 12px;
   height: 12px;
+  stroke-width: var(--ic-w-s, 2.25);
   margin-inline: 4px;
 }
 .um-int-tg-path .u-ic:is([dir="rtl"], [dir="rtl"] *) {
@@ -1719,9 +1720,7 @@ html[data-u-at="phone"] .um-int-setup-sheet .um-int-way {
   flex: none;
   width: 14px;
   height: 14px;
-}
-.um-int-rise > .u-ic:is([dir="rtl"], [dir="rtl"] *) {
-  transform: scaleX(-1);
+  stroke-width: var(--ic-w-s, 2.25);
 }
 .um-int-rise > strong {
   color: var(--u-text);
@@ -1854,7 +1853,7 @@ html[data-u-at="phone"] .us-row.um-int-segrow > .us-row-e > .u-seg {
   width: 16px;
   height: 16px;
   color: var(--u-text-2);
-  stroke-width: 1.6;
+  stroke-width:var(--ic-w,2);
 }
 .um-int-card .ue-card-t {
   flex: 1 1 auto;
@@ -2253,6 +2252,7 @@ html:not([data-u-at="phone"]) .bd .app:not(.phn) ul.al.akrl > li.akr.um-int-rq >
 .um-int-why-i {
   width: 12px;
   height: 12px;
+  stroke-width: var(--ic-w-s, 2.25);
   transition: transform var(--u-move) var(--u-ease);
 }
 .um-int-why[open] > .um-int-why-t .um-int-why-i {
@@ -2446,6 +2446,7 @@ html[data-u-at="phone"] .us-sec > .um-int-setup-guide {
   flex: none;
   width: 12px;
   height: 12px;
+  stroke-width: var(--ic-w-s, 2.25);
   color: var(--u-text-2);
 }
 .um-int-setup-guide-l:focus-visible {

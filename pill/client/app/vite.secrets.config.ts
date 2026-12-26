@@ -6,15 +6,33 @@
 //   npx vite build -c vite.secrets.config.ts
 
 import solid from "@solidjs/vite-plugin";
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
 
 const here = (p: string) => fileURLToPath(new URL(p, import.meta.url));
+
+/** The app's sprite with the form's own icons alone, each a name its modules say: the rest is none of the form's to send. */
+function ownSprite(): Plugin {
+  return {
+    name: "pill-own-sprite",
+    enforce: "pre",
+    load(id) {
+      if (!id.replaceAll("\\", "/").endsWith("/design/sprite.svg?raw")) return null;
+      const dir = here("./src/secret-form");
+      const said = readdirSync(dir).filter((f) => /\.tsx?$/.test(f)).map((f) => readFileSync(join(dir, f), "utf8")).join("\n");
+      const own = new Set([...said.matchAll(/["'`]([ih]-[a-z][a-z0-9-]*)["'`]/g)].map((m) => m[1]));
+      const sprite = readFileSync(here("./src/design/sprite.svg"), "utf8");
+      return `export default ${JSON.stringify(sprite.replace(/<symbol id="([^"]+)"[\s\S]*?<\/symbol>/g, (all, name: string) => (own.has(name) ? all : "")))};`;
+    },
+  };
+}
 
 export default defineConfig({
   root: here("./secrets"),
   publicDir: here("./secrets/public"),
-  plugins: [solid()],
+  plugins: [ownSprite(), solid()],
   resolve: {
     alias: [
       { find: /^@pill\/sync\/(.+)$/, replacement: `${here("../sync/src/")}$1.ts` },

@@ -37,8 +37,8 @@
 :where(.scr) :where(.th .ask) :where(ul,ol){list-style:none}
 :where(.th .ask) .num,.num:where(.th .ask){font-variant-numeric:tabular-nums}
 
-:where(.th .ask) .ic,.ic:where(.th .ask){width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
-:where(.th .ask) .ic.s,.ic.s:where(.th .ask){width:14px;height:14px;stroke-width:2}
+:where(.th .ask) .ic,.ic:where(.th .ask){width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:var(--ic-w,2);stroke-linecap:round;stroke-linejoin:round}
+:where(.th .ask) .ic.s,.ic.s:where(.th .ask){width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
 
 :where(.th .ask) .q,.q:where(.th .ask){font:var(--u-t-ui);color:var(--u-text-2)}
 :where(.th .ask) .st,.st:where(.th .ask){font:var(--u-t-ui);color:var(--u-text);white-space:nowrap}
@@ -65,7 +65,7 @@
 :where(.th .ask) .one:is(.row :where(.one)),.row .one:where(.th .ask){flex:1}
 
 :where(.th .ask) .mk,.mk:where(.th .ask){display:grid;place-items:center;flex:none;width:16px;height:16px}
-:where(.th .ask) .ic:is(.mk :where(.ic)),.mk .ic:where(.th .ask){width:16px;height:16px;stroke-width:1.9}
+:where(.th .ask) .ic:is(.mk :where(.ic)),.mk .ic:where(.th .ask){width:16px;height:16px;stroke-width:var(--ic-w,2)}
 :where(.th .ask) .l1,.l1:where(.th .ask),:where(.th .ask) .l2,.l2:where(.th .ask),:where(.th .ask) .one,.one:where(.th .ask){display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 :where(.th .ask) .l2,.l2:where(.th .ask){font:var(--u-t-ui);color:var(--u-text-2)}
 :where(.th .ask) b:is(.l2 :where(b)){color:var(--u-text)}
@@ -505,7 +505,7 @@
 :where(.th .ask) .ilb>:first-child,.ilb:where(.th .ask)>:first-child,.ilb>:first-child:where(.th .ask){white-space:nowrap}
 .scr :where(.th .ask) .inf,.scr .inf:where(.th .ask){position:relative;z-index:1;display:inline-grid;place-items:center;flex:none;width:32px;height:32px;margin:-9px -9px -9px -3px;padding:0;border:0;border-radius:var(--u-r-pill);background:none;color:var(--u-text-2);cursor:help}
 .scr :where(.th .ask) .inf:hover,.scr .inf:hover:where(.th .ask){color:var(--u-text)}
-:where(.th .ask) .ic:is(.inf :where(.ic)),.inf .ic:where(.th .ask){width:14px;height:14px}
+:where(.th .ask) .ic:is(.inf :where(.ic)),.inf .ic:where(.th .ask){width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
 .scr :where(.th .ask) .inf:focus-visible,.scr .inf:focus-visible:where(.th .ask){outline-offset:-7px}
 .scr.phn :where(.th .ask) .inf,.scr.phn .inf:where(.th .ask){width:44px;height:44px;margin:-15px -15px -15px -9px}
 .scr.phn :where(.th .ask) .inf:focus-visible,.scr.phn .inf:focus-visible:where(.th .ask){outline-offset:-13px}

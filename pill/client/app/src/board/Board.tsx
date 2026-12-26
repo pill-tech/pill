@@ -18,12 +18,11 @@ import { shownScreen } from "../shell/shownPlace";
 import { backLabel } from "../shell/backLabel";
 import { link, status, the } from "../sync";
 import { Select } from "../Select";
-import { str } from "../ui";
+import { Ic, str } from "../ui";
 import { AgentCard, makeCard } from "./AgentCard";
 import { NewChannel } from "./Dialogs";
 import { Feed, NO_RANGE, newer, rootOf } from "./feed";
 import type { Msg, Range } from "./feed";
-import { BoardSprite, I } from "./icons";
 import { Inspector } from "./Inspector";
 import type { SideActions, Tab, ThreadView } from "./Inspector";
 import { MsgRow } from "./Row";
@@ -1110,11 +1109,10 @@ export function Board(props: { project: string }): JSX.Element {
 
   return (
     <div ref={(el) => (rootEl = el)} class={{ main: true, s10m: true, "ab-b": isB(), "ab-a": !isB(), compact: compact() }}>
-      <BoardSprite />
       <header class="ab-bar">
         <Show when={phone()}>
           <button type="button" class="ab-ib" aria-label={backLabel()} title={backLabel()} onClick={() => void back()}>
-            <I i="back" />
+            <Ic i="i-back" class="ab-i" />
           </button>
         </Show>
         <Show
@@ -1122,13 +1120,13 @@ export function Board(props: { project: string }): JSX.Element {
           fallback={
             <Show when={!isB()}>
               <button type="button" class="ab-ib" aria-label={treeOff() ? "Show channels" : "Hide channels"} aria-expanded={treeOff() ? "false" : "true"} aria-controls="ab-tree" onClick={() => setTreeOff((v) => !v)}>
-                <I i="panel" />
+                <Ic i="i-sidebar" class="ab-i" />
               </button>
             </Show>
           }
         >
           <button ref={(el) => (sheetBtn = el)} type="button" class="ab-ib" aria-label="Channels" aria-expanded={treeSheet() ? "true" : "false"} aria-controls="ab-tree" onClick={() => setTreeSheet((v) => !v)}>
-            <I i="menu" />
+            <Ic i="i-menu" class="ab-i" />
           </button>
         </Show>
         <span class="ab-grow" />
@@ -1147,7 +1145,7 @@ export function Board(props: { project: string }): JSX.Element {
             setChOpen(true);
           }}
         >
-          <I i="hash" />
+          <Ic i="i-hash" class="ab-i" />
           <span class="ab-lb">Channel</span>
         </button>
         <Show when={isB() && float() === true}>
@@ -1160,7 +1158,7 @@ export function Board(props: { project: string }): JSX.Element {
             aria-controls="ab-insp"
             onClick={() => (untrack(inspOpen) ? closeInsp() : setPeek(true))}
           >
-            <I i="inspect" />
+            <Ic i="i-beside" class="ab-i" />
           </button>
         </Show>
       </header>
@@ -1206,7 +1204,7 @@ export function Board(props: { project: string }): JSX.Element {
           <div class="ab-fb">
             <label class="ab-search">
               <span class="sr">Search</span>
-              <I i="search" />
+              <Ic i="i-search" class="ab-i" />
               <input
                 ref={(el) => (search = el)}
                 type="search"
@@ -1239,7 +1237,7 @@ export function Board(props: { project: string }): JSX.Element {
                   {(h) => (
                     <button type="button" class="ab-chip who" style={{ "--c": hueOf(h()) === null ? "var(--text)" : `var(--u${hueOf(h())})` }} aria-label={`Remove filter ${h()}`} onClick={() => setF({ ...fNow, by: null })}>
                       {h()}
-                      <I i="x" />
+                      <Ic i="i-x" class="ab-i" />
                     </button>
                   )}
                 </Show>
@@ -1247,7 +1245,7 @@ export function Board(props: { project: string }): JSX.Element {
                   {(kv) => (
                     <button type="button" class="ab-chip" aria-label={`Remove filter ${labelWords(kv)}`} onClick={() => b.toggleLabel(kv)}>
                       {labelWords(kv)}
-                      <I i="x" />
+                      <Ic i="i-x" class="ab-i" />
                     </button>
                   )}
                 </For>
@@ -1273,7 +1271,7 @@ export function Board(props: { project: string }): JSX.Element {
             <span class="ab-grow" />
           </div>
           <button type="button" class={{ "ab-newp": true, show: unseen() > 0 }} onClick={toBottom}>
-            <I i="down" />
+            <Ic i="i-arrow-d" class="ab-i" />
             {num(unseen())} new
           </button>
           <p class="sr" aria-live="polite">

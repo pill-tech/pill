@@ -290,6 +290,11 @@ const isField = (t: EventTarget | null) => {
   return !!el && (el.tagName === "TEXTAREA" || el.tagName === "INPUT" || el.tagName === "SELECT" || el.isContentEditable);
 };
 
+/** The Shape menu's icons, Order's and the slide layouts', each by its preset. */
+const SHAPE_ICON: Readonly<Record<ShapePreset, string>> = { rect: "i-rect", round_rect: "i-round-rect", ellipse: "i-ellipse", line: "i-line", right_arrow: "i-right-arrow" };
+const ORDER_ICON: Readonly<Record<ZOrder, string>> = { front: "i-z-front", back: "i-z-back", forward: "i-z-forward", backward: "i-z-backward" };
+const LAYOUT_ICON: Readonly<Record<SlideLayout, string>> = { blank: "i-layout-blank", title: "i-layout-title", "title-body": "i-layout-title-body", "two-columns": "i-layout-two-columns", section: "i-layout-section" };
+
 export default function PresentationEditor(props: OfficeEditorProps) {
   const projection = createEngineProjection(undefined, pptxDrawCopy());
   const deck = () => props.api.view().inspection.deck ?? null;
@@ -2977,7 +2982,7 @@ export default function PresentationEditor(props: OfficeEditorProps) {
                     <For each={Z_ORDERS}>
                       {(z) => (
                         <button type="button" class="dlv-tool is-icon dlv-od-step" aria-label={z.label} title={z.label} aria-keyshortcuts={ariaShortcut(z.keys)} disabled={!canOrder(z.id)} onClick={() => reorder(z.id)}>
-                          {orderGlyph(z.id)}
+                          <Ic i={ORDER_ICON[z.id]} />
                         </button>
                       )}
                     </For>
@@ -2999,9 +3004,12 @@ export default function PresentationEditor(props: OfficeEditorProps) {
     );
   };
 
-  /** A menu item with its shortcut said at its end (`mod+shift+z`: ⌘⇧Z on a Mac, Ctrl+Shift+Z elsewhere). */
-  const mi = (value: string, words: string, keys?: string, disabled?: () => boolean) => (
+  /** The tick's room on a row that has none, so a menu with ticks keeps its words in one column. */
+  const noTick = () => <span class="dlv-sp-ind" aria-hidden="true" />;
+  /** A menu item with its shortcut said at its end (`mod+shift+z`: ⌘⇧Z on a Mac, Ctrl+Shift+Z elsewhere). `ticks`: its menu has ticks. */
+  const mi = (value: string, words: string, keys?: string, disabled?: () => boolean, ticks?: boolean) => (
     <MenuItem class="mi dlv-sp-mi" value={value} disabled={disabled?.()} aria-keyshortcuts={keys ? ariaShortcut(keys) : undefined}>
+      <Show when={ticks}>{noTick()}</Show>
       <span class="dlv-sp-mi-w">{words}</span>
       <Show when={keys}>
         <span class="dlv-sp-kbd" aria-hidden="true">
@@ -3055,89 +3063,14 @@ export default function PresentationEditor(props: OfficeEditorProps) {
       </MenuContent>
     </Menu>
   );
-  /** Centre on the slide, across and down: a box on a dashed centre line (no sprite symbol says it). */
-  const centerGlyph = (axis: "h" | "v") => (
-    <svg class="ic dlv-sp-glyph" viewBox="0 0 20 20" aria-hidden="true">
-      <Show
-        when={axis === "h"}
-        fallback={
-          <>
-            <path d="M2 10h16" stroke="currentColor" stroke-width="1.4" stroke-dasharray="2 2" fill="none" />
-            <rect x="5.5" y="6" width="9" height="8" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.6" />
-          </>
-        }
-      >
-        <path d="M10 2v16" stroke="currentColor" stroke-width="1.4" stroke-dasharray="2 2" fill="none" />
-        <rect x="6" y="5.5" width="8" height="9" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.6" />
-      </Show>
-    </svg>
-  );
   /** The alignment in force on the picked shape (read back, or set here), or null while it is unknown. */
   const alignNow = () => TEXT_ALIGNMENTS.find((a) => a.id === look().alignment) ?? null;
-  /** No alignment known: three even lines, dashed, so the button claims none of the four. */
-  const alignUnsetGlyph = () => (
-    <svg class="ic dlv-sp-talign-unset" viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M4.5 7h15M4.5 12h15M4.5 17h15" stroke-dasharray="2.5 2.5" />
-    </svg>
-  );
-  const textGlyph = () => (
-    <span class="dlv-sp-a" aria-hidden="true">
-      A
-    </span>
-  );
-  /** The shapes' own glyphs, in the sprite's stroke (it carries none of them); `shapes`: the Shape menu's own. */
-  const shapeGlyph = (id: ShapePreset | "shapes") => (
-    <svg class="ic dlv-sp-shape-g" viewBox="0 0 24 24" aria-hidden="true">
-      {id === "rect" ? (
-        <rect x="4" y="6" width="16" height="12" rx="1" />
-      ) : id === "round_rect" ? (
-        <rect x="4" y="6" width="16" height="12" rx="4" />
-      ) : id === "ellipse" ? (
-        <ellipse cx="12" cy="12" rx="8.5" ry="6.5" />
-      ) : id === "line" ? (
-        <path d="M5 19 19 5" />
-      ) : id === "right_arrow" ? (
-        <path d="M4 9.5h9V6l7 6-7 6v-3.5H4Z" />
-      ) : (
-        <>
-          <rect x="3.5" y="10" width="9.5" height="9.5" rx="1.5" />
-          <circle cx="15.5" cy="8.5" r="5" />
-        </>
-      )}
-    </svg>
-  );
-  /** Order's glyphs: the shape solid over or under another (front, back); a step up or down (forward, backward). */
-  const orderGlyph = (id: ZOrder) => (
-    <svg class="ic" viewBox="0 0 24 24" aria-hidden="true">
-      {id === "front" ? (
-        <>
-          <path d="M15 8V5.5A1.5 1.5 0 0 0 13.5 4h-8A1.5 1.5 0 0 0 4 5.5v8A1.5 1.5 0 0 0 5.5 15H8" />
-          <rect x="9" y="9" width="11" height="11" rx="1.5" fill="currentColor" stroke="none" />
-        </>
-      ) : id === "back" ? (
-        <>
-          <path d="M4 5.5A1.5 1.5 0 0 1 5.5 4h8A1.5 1.5 0 0 1 15 5.5V9h-4.5A1.5 1.5 0 0 0 9 10.5V15H5.5A1.5 1.5 0 0 1 4 13.5Z" fill="currentColor" stroke="none" />
-          <rect x="9" y="9" width="11" height="11" rx="1.5" />
-        </>
-      ) : id === "forward" ? (
-        <>
-          <rect x="5" y="12" width="14" height="8" rx="1.5" />
-          <path d="M12 9V3.5M9 6.5l3-3 3 3" />
-        </>
-      ) : (
-        <>
-          <rect x="5" y="4" width="14" height="8" rx="1.5" />
-          <path d="M12 15v5.5M9 17.5l3 3 3-3" />
-        </>
-      )}
-    </svg>
-  );
   /** Insert › Shape and the toolbar's Shape menu: each preset by its glyph and name. */
   const shapeItems = () => (
     <For each={SHAPE_PRESETS}>
       {(p) => (
         <MenuItem class="mi dlv-sp-mi" value={`shape:${p.id}`} disabled={!editable() || !slide() || !idle()}>
-          {shapeGlyph(p.id)}
+          <Ic i={SHAPE_ICON[p.id]} class="ic dlv-sp-shape-g" />
           <span class="dlv-sp-mi-w">{p.label}</span>
         </MenuItem>
       )}
@@ -3226,6 +3159,7 @@ export default function PresentationEditor(props: OfficeEditorProps) {
           <span class="dlv-sp-kbd" aria-hidden="true">
             {zoomWord(zoom())}
           </span>
+          <Ic i="i-chev" class="ic s dlv-sp-go" />
         </MenuSubTrigger>
         <MenuSubContent class="pop upop dlv-menu dlv-sp-menu" collisionPadding={8} aria-label="Zoom">
           {zoomRadios()}
@@ -3252,6 +3186,7 @@ export default function PresentationEditor(props: OfficeEditorProps) {
       <MenuSub>
         <MenuSubTrigger class="mi dlv-sp-mi" disabled={!editable() || !slide() || !idle()}>
           Shape
+          <Ic i="i-chev" class="ic s dlv-sp-go" />
         </MenuSubTrigger>
         <MenuSubContent class="pop upop dlv-menu dlv-sp-menu" collisionPadding={8} aria-label="Shape">
           {shapeItems()}
@@ -3278,10 +3213,12 @@ export default function PresentationEditor(props: OfficeEditorProps) {
       <MenuSeparator class="dlv-sp-sep" />
       <MenuSub>
         <MenuSubTrigger class="mi dlv-sp-mi" disabled={!can("textStyleable")}>
+          {noTick()}
           <span class="dlv-sp-mi-w">Font</span>
           <span class="dlv-sp-kbd" aria-hidden="true">
             {look().font_family ?? ""}
           </span>
+          <Ic i="i-chev" class="ic s dlv-sp-go" />
         </MenuSubTrigger>
         <MenuSubContent class="pop upop dlv-menu dlv-sp-menu" collisionPadding={8} aria-label="Font">
           {fontRadios()}
@@ -3289,19 +3226,23 @@ export default function PresentationEditor(props: OfficeEditorProps) {
       </MenuSub>
       <MenuSub>
         <MenuSubTrigger class="mi dlv-sp-mi" disabled={!can("textStyleable")}>
+          {noTick()}
           Align text
+          <Ic i="i-chev" class="ic s dlv-sp-go" />
         </MenuSubTrigger>
         <MenuSubContent class="pop upop dlv-menu dlv-sp-menu" collisionPadding={8} aria-label="Align text">
           {alignRadios()}
         </MenuSubContent>
       </MenuSub>
       <MenuSeparator class="dlv-sp-sep" />
-      {mi("font:up", "Increase font size", "mod+shift+.", () => !canStepFont())}
-      {mi("font:down", "Decrease font size", "mod+shift+,", () => !canStepFont())}
+      {mi("font:up", "Increase font size", "mod+shift+.", () => !canStepFont(), true)}
+      {mi("font:down", "Decrease font size", "mod+shift+,", () => !canStepFont(), true)}
       <MenuSeparator class="dlv-sp-sep" />
       <MenuSub>
         <MenuSubTrigger class="mi dlv-sp-mi" disabled={!can("textStyleable")}>
+          {noTick()}
           Text color
+          <Ic i="i-chev" class="ic s dlv-sp-go" />
         </MenuSubTrigger>
         <MenuSubContent class="pop upop dlv-menu dlv-sp-menu dlv-sp-colormenu" collisionPadding={8} aria-label="Text color">
           {swatchItems("text-color", "Text color", false, () => look().color)}
@@ -3309,7 +3250,9 @@ export default function PresentationEditor(props: OfficeEditorProps) {
       </MenuSub>
       <MenuSub>
         <MenuSubTrigger class="mi dlv-sp-mi" disabled={!can("styleable")}>
+          {noTick()}
           Fill color
+          <Ic i="i-chev" class="ic s dlv-sp-go" />
         </MenuSubTrigger>
         <MenuSubContent class="pop upop dlv-menu dlv-sp-menu dlv-sp-colormenu" collisionPadding={8} aria-label="Fill color">
           {swatchItems("fill", "Fill", true, () => look().fill)}
@@ -3317,7 +3260,9 @@ export default function PresentationEditor(props: OfficeEditorProps) {
       </MenuSub>
       <MenuSub>
         <MenuSubTrigger class="mi dlv-sp-mi" disabled={!can("styleable")}>
+          {noTick()}
           Border color
+          <Ic i="i-chev" class="ic s dlv-sp-go" />
         </MenuSubTrigger>
         <MenuSubContent class="pop upop dlv-menu dlv-sp-menu dlv-sp-colormenu" collisionPadding={8} aria-label="Border color">
           {swatchItems("line", "Border", true, () => look().line_color)}
@@ -3325,7 +3270,9 @@ export default function PresentationEditor(props: OfficeEditorProps) {
       </MenuSub>
       <MenuSub>
         <MenuSubTrigger class="mi dlv-sp-mi" disabled={!can("styleable")}>
+          {noTick()}
           Border weight
+          <Ic i="i-chev" class="ic s dlv-sp-go" />
         </MenuSubTrigger>
         <MenuSubContent class="pop upop dlv-menu dlv-sp-menu" collisionPadding={8} aria-label="Border weight">
           {weightRadios()}
@@ -3338,7 +3285,7 @@ export default function PresentationEditor(props: OfficeEditorProps) {
     <For each={SLIDE_LAYOUTS}>
       {(l) => (
         <MenuItem class="mi dlv-sp-mi" value={`layout:${l.id}`} disabled={!canNewSlide()}>
-          {layoutGlyph(l.id)}
+          <Ic i={LAYOUT_ICON[l.id]} class="ic dlv-sp-shape-g" />
           <span class="dlv-sp-mi-w">{l.label}</span>
         </MenuItem>
       )}
@@ -3359,6 +3306,7 @@ export default function PresentationEditor(props: OfficeEditorProps) {
                 </span>
               )}
             </Show>
+            <Ic i="i-chev" class="ic s dlv-sp-go" />
           </MenuSubTrigger>
           <MenuSubContent class="pop upop dlv-menu dlv-sp-menu" collisionPadding={8} aria-label="New slide">
             {layoutItems()}
@@ -3374,6 +3322,7 @@ export default function PresentationEditor(props: OfficeEditorProps) {
         <MenuSub>
           <MenuSubTrigger class="mi dlv-sp-mi" disabled={!canBackground()}>
             Background
+            <Ic i="i-chev" class="ic s dlv-sp-go" />
           </MenuSubTrigger>
           <MenuSubContent class="pop upop dlv-menu dlv-sp-menu dlv-sp-colormenu" collisionPadding={8} aria-label="Background">
             {backgroundItems()}
@@ -3399,6 +3348,7 @@ export default function PresentationEditor(props: OfficeEditorProps) {
           <MenuSub>
             <MenuSubTrigger class="mi dlv-sp-mi" disabled={!can("transformable")}>
               Align on slide
+              <Ic i="i-chev" class="ic s dlv-sp-go" />
             </MenuSubTrigger>
             <MenuSubContent class="pop upop dlv-menu dlv-sp-menu" collisionPadding={8} aria-label="Align on slide">
               {mi("align:left", "Left", undefined, () => !alignable("left"))}
@@ -3419,6 +3369,7 @@ export default function PresentationEditor(props: OfficeEditorProps) {
       <MenuSub>
         <MenuSubTrigger class="mi dlv-sp-mi" disabled={!can("transformable")}>
           Order
+          <Ic i="i-chev" class="ic s dlv-sp-go" />
         </MenuSubTrigger>
         <MenuSubContent class="pop upop dlv-menu dlv-sp-menu" collisionPadding={8} aria-label="Order">
           {orderItems()}
@@ -3433,6 +3384,7 @@ export default function PresentationEditor(props: OfficeEditorProps) {
     <MenuSub>
       <MenuSubTrigger class="mi dlv-sp-mi" disabled={movers().length < 2 || !can("transformable")}>
         Align
+        <Ic i="i-chev" class="ic s dlv-sp-go" />
       </MenuSubTrigger>
       <MenuSubContent class="pop upop dlv-menu dlv-sp-menu" collisionPadding={8} aria-label="Align">
         {mi("align:left", "Left", undefined, () => !alignable("left"))}
@@ -3450,6 +3402,7 @@ export default function PresentationEditor(props: OfficeEditorProps) {
     <MenuSub>
       <MenuSubTrigger class="mi dlv-sp-mi" disabled={movers().length < MIN_DISTRIBUTE || !can("transformable")}>
         Distribute
+        <Ic i="i-chev" class="ic s dlv-sp-go" />
       </MenuSubTrigger>
       <MenuSubContent class="pop upop dlv-menu dlv-sp-menu" collisionPadding={8} aria-label="Distribute">
         {mi("distribute:horizontal", "Horizontally", undefined, () => !distributable("horizontal"))}
@@ -3457,22 +3410,6 @@ export default function PresentationEditor(props: OfficeEditorProps) {
       </MenuSubContent>
     </MenuSub>
   );
-  /** A layout's glyph: the slide's frame and where its boxes sit, in the menus' stroke. */
-  const layoutGlyph = (id: SlideLayout) => (
-    <svg class="ic dlv-sp-shape-g" viewBox="0 0 24 24" aria-hidden="true">
-      <rect x="3" y="5" width="18" height="14" rx="1.5" />
-      {id === "title" ? (
-        <path d="M7 11h10M9 14h6" />
-      ) : id === "title-body" ? (
-        <path d="M6 8.5h8M6 12h12M6 15h9" />
-      ) : id === "two-columns" ? (
-        <path d="M6 8.5h8M6 12h5M6 15h4M13 12h5M13 15h4" />
-      ) : id === "section" ? (
-        <path d="M6 12h9" />
-      ) : null}
-    </svg>
-  );
-
   /** The menu bar's menus in their familiar order: what the folded Menus button drills into. */
   const slideMenus = (): readonly { id: string; label: string; items: () => JSX.Element }[] => [
     { id: "file", label: "File", items: fileItems },
@@ -3493,14 +3430,15 @@ export default function PresentationEditor(props: OfficeEditorProps) {
       menus={slideMenus()}
       label="Menus"
       triggerClass="dlv-tool is-icon dlv-sp-menus"
-      glyph={
-        <svg class="ic" viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M4 6.5h16M4 12h16M4 17.5h16" />
-        </svg>
-      }
+      glyph={<Ic i="i-menu" />}
       contentClass="pop upop dlv-menu dlv-sp-menu dlv-sp-drill"
       rowClass="mi dlv-sp-mi dlv-sp-sub"
-      row={(m) => <span class="dlv-sp-mi-w">{m.label}</span>}
+      row={(m) => (
+        <>
+          <span class="dlv-sp-mi-w">{m.label}</span>
+          <Ic i="i-chev" class="ic s dlv-sp-go" />
+        </>
+      )}
       backClass="mi dlv-sp-mi dlv-sp-back"
       back={(m) => (
         <>
@@ -3696,7 +3634,7 @@ export default function PresentationEditor(props: OfficeEditorProps) {
               <IconTool icon="i-textbox" label="Text box" keys="T" pressed={mode() === "text"} disabled={props.api.busy() || !slide()} onClick={() => setMode(mode() === "text" ? "select" : "text")} />
               <Menu onAction={run}>
                 <MenuTrigger class="dlv-tool is-icon dlv-sp-shape" aria-label="Shape" title="Shape" disabled={props.api.busy() || !slide()}>
-                  {shapeGlyph("shapes")}
+                  <Ic i="i-shapes" class="ic dlv-sp-shape-g" />
                 </MenuTrigger>
                 <MenuContent class="pop upop dlv-menu dlv-sp-menu" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label="Shape">
                   {shapeItems()}
@@ -3726,7 +3664,7 @@ export default function PresentationEditor(props: OfficeEditorProps) {
                   <ToolSep />
                   <ToolGroup label="Shape">
                     {colorTool("fill", "Fill color", () => <Ic i="i-fill" />, true, () => look().fill)}
-                    {colorTool("line", "Border color", () => <Ic i="i-outline" />, true, () => look().line_color)}
+                    {colorTool("line", "Border color", () => <Ic i="i-round-rect" />, true, () => look().line_color)}
                     <Menu onAction={run}>
                       <MenuTrigger class="dlv-tool dlv-sp-weight" aria-label="Border weight" title="Border weight" disabled={props.api.busy()}>
                         <span class="dlv-sp-weight-lines" aria-hidden="true">
@@ -3805,14 +3743,14 @@ export default function PresentationEditor(props: OfficeEditorProps) {
                     <For each={["bold", "italic", "underline"] as Format[]}>
                       {(f) => <IconTool icon={`i-${f}`} label={f[0]!.toUpperCase() + f.slice(1)} class="dlv-od-fmt" keys={ariaShortcut(`mod+${f[0]}`)} pressed={pressed(f)} disabled={props.api.busy()} onClick={() => format(f)} />}
                     </For>
-                    {colorTool("text-color", "Text color", textGlyph, false, () => look().color)}
+                    {colorTool("text-color", "Text color", () => <Ic i="i-ink" />, false, () => look().color)}
                   </ToolGroup>
                   <ToolSep />
                   {/* One button for the four alignments: the glyph of the one in force; while the deck says none (mixed, or the
                       layout's), the button's own name and an unset glyph, never a guess at Left. */}
                   <Menu onAction={run}>
                     <MenuTrigger class="dlv-tool dlv-sp-talign" aria-label={alignNow() ? `Align text, ${alignNow()!.tool}` : "Align text"} title="Align text" disabled={props.api.busy()} data-unset={alignNow() ? undefined : "true"}>
-                      <Show when={alignNow()} fallback={alignUnsetGlyph()}>
+                      <Show when={alignNow()} fallback={<Ic i="i-align-unset" class="ic dlv-sp-talign-unset" />}>
                         {(a) => <Ic i={a().icon} />}
                       </Show>
                       <Ic i="i-down" />
@@ -3826,10 +3764,10 @@ export default function PresentationEditor(props: OfficeEditorProps) {
                   <ToolSep />
                   <ToolGroup label="Arrange">
                     <button type="button" class="dlv-tool is-icon" aria-label="Center horizontally" title="Center horizontally" disabled={!alignable("center")} onClick={() => alignShape("center")}>
-                      {centerGlyph("h")}
+                      <Ic i="i-center-h" />
                     </button>
                     <button type="button" class="dlv-tool is-icon" aria-label="Center vertically" title="Center vertically" disabled={!alignable("middle")} onClick={() => alignShape("middle")}>
-                      {centerGlyph("v")}
+                      <Ic i="i-center-v" />
                     </button>
                     <Menu onAction={run}>
                       <MenuTrigger class="dlv-tool is-icon dlv-sp-order" aria-label="Order" title="Order" disabled={!Z_ORDERS.some((z) => canOrder(z.id))}>
@@ -4088,6 +4026,7 @@ export default function PresentationEditor(props: OfficeEditorProps) {
                     <MenuSub>
                       <MenuSubTrigger class="mi dlv-sp-mi" disabled={!can("transformable") || !Z_ORDERS.some((z) => canOrder(z.id))}>
                         Order
+                        <Ic i="i-chev" class="ic s dlv-sp-go" />
                       </MenuSubTrigger>
                       <MenuSubContent class="pop upop dlv-menu dlv-sp-menu" collisionPadding={8} aria-label="Order">
                         {orderItems()}

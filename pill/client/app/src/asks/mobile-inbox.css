@@ -301,6 +301,7 @@
 .bd .mbi .mbi-pi > :is(.ic, .pic, .akp-i) {
   width: var(--u-ic-s);
   height: var(--u-ic-s);
+  stroke-width: var(--ic-w, 2);
 }
 .bd .mbi .mbi-pi > .pic {
   border-radius: calc(var(--u-r-hover) / 2);
@@ -393,6 +394,7 @@
   flex: none;
   width: var(--u-ic-s);
   height: var(--u-ic-s);
+  stroke-width: var(--ic-w, 2);
 }
 .bd .mbi .mbi-face > .mbi-pv {
   display: -webkit-box;
@@ -455,6 +457,7 @@
   position: relative;
   width: var(--u-ic-s);
   height: var(--u-ic-s);
+  stroke-width: var(--ic-w, 2);
 }
 @media (hover: hover) {
   .bd .mbi .mbi-r > :is(.mbi-tick, .akd-more):hover {

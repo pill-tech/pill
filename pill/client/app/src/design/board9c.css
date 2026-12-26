@@ -89,8 +89,8 @@ body{margin:0}
 :where(.scr) :where(ul,ol){list-style:none}
 .num{font-variant-numeric:tabular-nums}
 /* icons: one stroke weight on screen, whichever size they are drawn at */
-.ic{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
-.ic.s{width:14px;height:14px;stroke-width:2}
+.ic{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:var(--ic-w,2);stroke-linecap:round;stroke-linejoin:round}
+.ic.s{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
 /* quiet words. And a state, which is its words and nothing before them: the one that needs him in the name's weight */
 .q{font:var(--t-ui);color:var(--text-2)}
 .st{font:var(--t-ui);color:var(--text);white-space:nowrap}
@@ -121,7 +121,7 @@ body{margin:0}
 .row .one{flex:1}
 /* the one mark at the right end of a row: needs you, then stuck or failed, then running */
 .mk{display:grid;place-items:center;flex:none;width:16px;height:16px}
-.mk .ic{width:16px;height:16px;stroke-width:1.9}
+.mk .ic{width:16px;height:16px;stroke-width:var(--ic-w,2)}
 .l1,.l2,.one{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .l2{font:var(--t-ui);color:var(--text-2)}
 .l2 b{color:var(--text)}
@@ -433,7 +433,7 @@ textarea.dr{display:block;width:100%;border:0;color:inherit;resize:none;field-si
 .sel{position:relative;display:inline-flex;max-width:100%}
 .sel select{min-width:0;max-width:calc(100% + 8px);height:32px;margin:0 -4px;padding:0 22px 0 8px;border:4px solid transparent;border-radius:999px;background:var(--step) padding-box;color:var(--text);text-overflow:ellipsis;-webkit-appearance:none;appearance:none;field-sizing:content;cursor:pointer}
 .sel select:hover{opacity:.84}
-.sel .ic{position:absolute;top:50%;right:10px;width:14px;height:14px;translate:0 -50%;pointer-events:none;color:var(--text-2)}
+.sel .ic{position:absolute;top:50%;right:10px;width:14px;height:14px;stroke-width:var(--ic-w-s,2.25);translate:0 -50%;pointer-events:none;color:var(--text-2)}
 /* pieces of a screen, as many side by side as fit */
 .fl{columns:328px;column-gap:16px}
 .fl>*{break-inside:avoid;margin:0 auto 16px}
@@ -643,7 +643,7 @@ textarea.dr{display:block;width:100%;border:0;color:inherit;resize:none;field-si
 .ilb>:first-child{white-space:nowrap}
 .scr .inf{position:relative;z-index:1;display:inline-grid;place-items:center;flex:none;width:32px;height:32px;margin-block:-9px;margin-inline:-3px -9px;padding:0;border:0;border-radius:999px;background:none;color:var(--text-2);cursor:help}
 .scr .inf:hover{color:var(--text)}
-.inf .ic{width:14px;height:14px}
+.inf .ic{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
 .scr .inf:focus-visible{outline-offset:-7px}
 .scr.phn .inf{width:44px;height:44px;margin-block:-15px;margin-inline:-9px -15px}
 .scr.phn .inf:focus-visible{outline-offset:-13px}

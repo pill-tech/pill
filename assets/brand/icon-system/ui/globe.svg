@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="Globe">
+  <circle data-part="body" cx="12" cy="12" r="8.5"/>
+  <path data-part="body" d="M12 3.5c-2.5 2.3-3.75 5.2-3.75 8.5s1.25 6.2 3.75 8.5c2.5-2.3 3.75-5.2 3.75-8.5S14.5 5.8 12 3.5Z"/>
+  <rect data-part="dose" fill="currentColor" stroke="none" x="3.5" y="10" width="17" height="4" rx="2"/>
+</svg>

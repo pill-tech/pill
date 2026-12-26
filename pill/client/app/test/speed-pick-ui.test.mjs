@@ -18,9 +18,9 @@ const J = JSON.stringify;
 const step = (what) => console.log(`step: ${what}`);
 const chip = `document.querySelector('.comp .u-mp-chip')`;
 const SPD = `document.querySelector('${MP} .u-mp-spd')`;
-const segs = `[...document.querySelectorAll('${MP} .u-mp-spd-o')].map((o) => [o.textContent.trim(), o.getAttribute('aria-checked'), o.querySelectorAll('svg path').length])`;
+const segs = `[...document.querySelectorAll('${MP} .u-mp-spd-o')].map((o) => [o.textContent.trim(), o.getAttribute('aria-checked'), o.querySelectorAll('svg use').length])`;
 const seg = (word) => `[...document.querySelectorAll('${MP} .u-mp-spd-o')].find((o) => o.textContent.trim() === ${J(word)})`;
-const chipSpeed = (c = chip) => `(() => { const s = ${c}?.querySelector('.u-mp-chip-s'); return s ? [s.querySelector('span')?.textContent ?? '', s.querySelectorAll('svg path').length] : null; })()`;
+const chipSpeed = (c = chip) => `(() => { const s = ${c}?.querySelector('.u-mp-chip-s'); return s ? [s.querySelector('span')?.textContent ?? '', s.querySelectorAll('svg use').length] : null; })()`;
 const room = `(() => { const b = document.querySelector('${MP}'); const d = b.querySelector('.u-mp-dock'); return { box: Math.round(b.getBoundingClientRect().height), dock: d.hidden ? 0 : Math.round(d.getBoundingClientRect().height), prop: b.style.getPropertyValue('--u-mp-dock'), tap: parseFloat(getComputedStyle(b).getPropertyValue('--u-tap')) }; })()`;
 
 /** The app again at a width (and a finger's pointer), in a mode, on the New thread screen outside any project. */

@@ -334,15 +334,16 @@ test("round 2: the drawings are generated from the official files and are curren
     assert.equal(readFileSync(path, "utf8"), text, `current: ${path} (run node scripts/gen-share-assets.mjs)`);
   }
   assert.deepEqual(MARKS.map((m) => m.crop), [[76, 6, 360, 500], [91, 25, 330, 466]], "Glossy Buddy's view boxes");
-  assert.deepEqual(ICONS.map((i) => `${i.symbol}@${i.stroke}`), ["i-x@2.1", "i-doc@1.7", "i-mic@1.7", "i-link@1.7", "i-words@1.7", "i-img@1.7", "i-bubble@1.7", "i-search@1.7", "i-back@2.1", "i-x@2.6"]);
+  assert.deepEqual(ICONS.map((i) => `${i.symbol}@${i.stroke}`), ["i-x", "i-doc", "i-mic", "i-link", "i-words", "i-img", "i-bubble", "i-search", "i-back", "i-x"].map((i) => `${i}@2`), "the icon system's one line");
   assert.equal(glyphs().length, 22);
   // N6's own paths only: Wave N7b's widget assets are never written here.
   for (const path of files.keys()) noMatch(path, /PillWidgets|widget_|widgets-brand/, `${path}: an N7b path`);
   for (const path of files.keys()) {
     if (!path.endsWith(".xml") || !/share_(icon|glyph)_/.test(path)) continue;
     const xml = readFileSync(path, "utf8");
-    match(xml, /android:viewportWidth="24"[\s\S]*android:viewportHeight="24"/, path);
-    match(xml, /strokeLineCap="round"[\s\S]*strokeLineJoin="round"/, path);
+    match(xml, /android:viewportWidth="(24|48)"\s+android:viewportHeight="\1"/, path);
+    // Each path is a line with round ends, a solid part, or both (`sprite-glyph.test.mjs` draws them).
+    for (const p of xml.match(/<path\s[^>]*\/>/g)) match(p, /strokeLineCap="round"\s+android:strokeLineJoin="round"|fillColor="#FF000000"/, path);
   }
   // AGP 8's R ids are not final: a `const val` of one is not a constant (it crashed at runtime: no getBUDDY_SMALL()).
   noMatch(read(`${KOTLIN}/share/ShareGlyphs.kt`), /const\s+val\s+\w+\s*=\s*R\./, "ShareGlyphs: no const val on an R id");

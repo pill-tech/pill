@@ -166,15 +166,28 @@ test("Base 1: the stylesheet loads once, right after design/app.css", () => {
   assert.equal(imports.filter((f) => f === "unified.css").length, 1);
 });
 
-test("Base 3: the sprite carries i-drive, i-usb, i-eject and i-netdrive on the 24px grid, each id once", () => {
-  const ids = [...sprite.matchAll(/<symbol id="([^"]+)"/g)].map((m) => m[1]);
+test("Base 3: the sprite is the icon system's: each id once, a line icon one line and one solid pill, a hallmark solid", () => {
+  const symbols = [...sprite.matchAll(/<symbol id="([^"]+)" viewBox="([^"]+)">([\s\S]*?)<\/symbol>/g)].map(([, id, box, body]) => ({ id, box, body }));
+  const ids = symbols.map((s) => s.id);
+  assert.equal(ids.length, (sprite.match(/<symbol\b/g) ?? []).length, "every symbol is read");
   assert.equal(new Set(ids).size, ids.length, "no id twice");
-  for (const id of ["i-drive", "i-usb", "i-eject", "i-netdrive"]) {
-    const m = new RegExp(`<symbol id="${id}" viewBox="0 0 24 24">([\\s\\S]*?)</symbol>`).exec(sprite);
-    assert.ok(m, `${id} on a 24px grid`);
-    // No fill of its own: the stroke style is the sprite's (.ic: stroke 1.6, round caps and joins).
-    assert.doesNotMatch(m[1], /fill="(?!none)/, `${id} has no fill`);
-    assert.doesNotMatch(m[1], /stroke="/, `${id} takes the text's colour`);
+  for (const id of ["i-drive", "i-usb", "i-netdrive", "i-home", "i-lock", "i-plug"]) assert.ok(ids.includes(id), `the permission row's ${id}`);
+  for (const id of ["i-eject", "i-new", "i-cbx", "i-para-add"]) assert.ok(!ids.includes(id), `${id} is retired`);
+  const lines = symbols.filter((s) => s.id.startsWith("i-")), marks = symbols.filter((s) => s.id.startsWith("h-"));
+  assert.deepEqual(marks.map((s) => s.id).sort(), ["h-deliverable", "h-hive", "h-inbox", "h-outcome", "h-sandbox", "h-vault", "h-wiki"]);
+  for (const { id, box, body } of [...lines, ...marks]) {
+    // The text's colour alone, whatever is drawn: no colour of its own, so no Signal inside the app.
+    for (const [, paint] of body.matchAll(/(?:fill|stroke)="([^"]+)"/g)) assert.ok(paint === "none" || paint === "currentColor", `${id} is painted ${paint}`);
+    // The only styles are the system's own hooks: an open icon's body, an empty page's.
+    for (const [, style] of body.matchAll(/style="([^"]+)"/g)) assert.match(style, /^(fill:var\(--ic-body,none\)|opacity:var\(--ic-back,1\)|fill:var\(--ic-dose,none\))$/, id);
+    assert.equal(box, id.startsWith("h-") ? "0 0 48 48" : "0 0 24 24", `${id}'s grid`);
   }
-  assert.ok(ids.includes("i-home") && ids.includes("i-lock") && ids.includes("i-plug"), "the permission row's other icons are there");
+  // A line icon's one solid part is its pill (a bare sign has none); every stroke is `.ic`'s, but a sign's heavier one.
+  // Love alone is whole: two capsules crossed. As one pill and a line, its other lobe closed to a nick at a tapback's 14px.
+  const whole = new Set(["i-love"]);
+  for (const { id, body } of lines) {
+    assert.equal((body.match(/fill="currentColor"/g) ?? []).length <= 1, !whole.has(id), `${id} has one pill at most, and Love is whole`);
+    for (const [, w] of body.matchAll(/stroke-width="([^"]+)"/g)) assert.ok(Number(w) >= 2 && Number(w) <= 3, `${id}: a line ${w} wide`);
+  }
+  for (const { id, body } of marks) assert.doesNotMatch(body, /stroke-width/, `${id} is solid`);
 });

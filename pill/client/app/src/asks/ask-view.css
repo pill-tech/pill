@@ -50,9 +50,9 @@
    one of them where it is an icon too. */
 .bd .akv-acts>.akv-sz{justify-content:center;width:var(--u-tap);padding:0;background:none;color:var(--u-text-2)}
 .bd .akv-acts>.akv-sz:is(:hover,[aria-expanded=true]){background:var(--u-step);color:var(--u-text)}
-.bd .akv-acts>.akv-sz .ic.s,.bd :is(.pgh,.akv-m)>.akv-acts>.btn .ic.s{width:16px;height:16px;stroke-width:1.8}
-@container (max-width:599.98px){.bd .akv-tr>.akv-acts>.btn .ic.s{width:16px;height:16px;stroke-width:1.8}}
-.bd .akv-acts :is(.akd-more .ic.s,.akv-pop .ic.s,.akn-ways .u-ic){width:18px;height:18px;stroke-width:1.6}
+.bd .akv-acts>.akv-sz .ic.s,.bd :is(.pgh,.akv-m)>.akv-acts>.btn .ic.s{width:16px;height:16px;stroke-width:var(--ic-w,2)}
+@container (max-width:599.98px){.bd .akv-tr>.akv-acts>.btn .ic.s{width:16px;height:16px;stroke-width:var(--ic-w,2)}}
+.bd .akv-acts :is(.akd-more .ic.s,.akv-pop .ic.s,.akn-ways .u-ic){width:18px;height:18px;stroke-width:var(--ic-w,2)}
 .bd .akv-acts .akn-ways .u-ib:not(:hover,[aria-expanded=true]){color:var(--u-text-2)}
 
 /* Where it came from: its state, its project, who asked in which thread about which task, on one line. Each name gives

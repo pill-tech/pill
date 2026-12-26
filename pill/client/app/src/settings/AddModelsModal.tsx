@@ -245,13 +245,12 @@ export function AddModelsModal(props: {
   );
 }
 
-/** A row's tick, drawn: an open circle to fill, then the filled one with its check. */
+/** A row's tick: an open circle to fill, then the filled one with the app's check in it. */
 function Tick(): JSX.Element {
   return (
-    <svg class="am-ck" viewBox="0 0 20 20" aria-hidden="true">
-      <circle cx="10" cy="10" r="9.200" />
-      <path d="m5.900 10.300 2.800 2.800 5.400-5.900" />
-    </svg>
+    <span class="am-ck" aria-hidden="true">
+      <Ic i="i-check" class="u-ic" />
+    </span>
   );
 }
 

@@ -23,16 +23,6 @@ export function I(props: { i: string; s?: boolean }): JSX.Element {
   return <Ic i={props.i} class={props.s ? "onb-ic s" : "onb-ic"} />;
 }
 
-/** The one icon the app's sprite does not have: a phone, drawn in the sprite's own line. */
-export function PhoneIcon(props: { s?: boolean; /** Outside the guide: the sprite's own class. */ class?: string }): JSX.Element {
-  return (
-    <svg class={props.class ?? (props.s ? "onb-ic s" : "onb-ic")} viewBox="0 0 24 24" aria-hidden="true">
-      <rect x="7" y="3.5" width="10" height="17" rx="2.5" />
-      <path d="M11 17.5h2" />
-    </svg>
-  );
-}
-
 /** The lanes mark: one short bar per part. `d` done, `c` current, `` still to come. */
 export function Lanes(props: { states: string[]; label: string }): JSX.Element {
   return (

@@ -246,8 +246,8 @@ li.trw > .row[data-u-marked="plate"] ~ .ra {
   :root:not([data-u-still]) .aop .aop-o {
     transition: background-color var(--u-fast) linear;
   }
-  :root:not([data-u-still]) .aop .aop-m :is(circle, rect) {
-    transition: fill var(--u-fast) linear;
+  :root:not([data-u-still]) .aop .aop-m::before {
+    transition: background-color var(--u-fast) linear;
   }
 
   /* ── A highlight: there at once, gone softly ─────────────────────────────────────────────────────────────────── */

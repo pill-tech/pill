@@ -263,6 +263,10 @@ html[data-u-at="phone"] .u-more .u-sheet-b {
 .u-more .u-more-b > .u-ic.fi {
   color: var(--u-fault, var(--fault));
 }
+/* The pulse is a line in a fault too, as in the sidebar's foot (health.css): `.fi` alone fills it in. */
+.u-more .u-more-b > .u-ic.fi {
+  fill: none;
+}
 .u-more .u-more-b > .u-more-chv {
   width: 16px;
   height: 16px;

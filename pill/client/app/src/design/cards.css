@@ -73,6 +73,7 @@ html[data-mode="paper"] {
   flex: none;
   width: 14px;
   height: 14px;
+  stroke-width: var(--ic-w-s, 2.25);
 }
 .iac-card-hd {
   display: grid;
@@ -702,7 +703,7 @@ html[data-mode="paper"] .iac-frame iframe {
 .iac-q-mk .ic.xs {
   width: 12px;
   height: 12px;
-  stroke-width: 2.4;
+  stroke-width: var(--ic-w-s, 2.25);
 }
 /* A step: its mark, what it is, and when at the end, so words and dates each keep one edge down the card. */
 .iac-q-tl li {

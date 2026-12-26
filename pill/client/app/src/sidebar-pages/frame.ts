@@ -10,7 +10,7 @@
 // sees or stops them.
 
 import { makeCharts } from "./charts";
-import { defineIcons, ICONS } from "./icons";
+import { defineIcons, ICON_BOXES, ICONS } from "./icons";
 import { tendSwitches } from "./switches";
 import { makeUi } from "./ui";
 import type { Frame, Mode, Pointer } from "./types";
@@ -40,8 +40,9 @@ export function bootFrame(
   cfg: BootConfig,
   charts: () => unknown,
   ui: () => unknown,
-  icons: (set: Record<string, string>, win?: typeof globalThis) => void,
+  icons: (set: Record<string, string>, win?: typeof globalThis, boxes?: Record<string, string>) => void,
   iconSet: Record<string, string>,
+  iconBoxes: Record<string, string>,
   switches: () => void,
 ): void {
   "use strict";
@@ -818,11 +819,11 @@ export function bootFrame(
     icons: freeze(keys(iconSet)),
   });
   define(win, "pill", { value: pill, writable: false, configurable: false, enumerable: true });
-  icons(iconSet, win);
+  icons(iconSet, win, iconBoxes);
   switches();
 }
 
 /** The bootstrap's source, for a `<script nonce>` that runs before anything of the Page. */
 export function frameScript(cfg: BootConfig): string {
-  return `"use strict";(${bootFrame.toString()})(${inScript(cfg)}, ${makeCharts.toString()}, ${makeUi.toString()}, ${defineIcons.toString()}, ${inScript(ICONS)}, ${tendSwitches.toString()});`;
+  return `"use strict";(${bootFrame.toString()})(${inScript(cfg)}, ${makeCharts.toString()}, ${makeUi.toString()}, ${defineIcons.toString()}, ${inScript(ICONS)}, ${inScript(ICON_BOXES)}, ${tendSwitches.toString()});`;
 }

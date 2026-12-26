@@ -74,7 +74,10 @@ html[data-mode="paper"] .dlv-bottom{--dlv-track:color-mix(in srgb,var(--u-text) 
 .dlv-title:focus{outline:0}
 /* The surface's icons: the sprite's outline at 16px (18px under a finger), in the ink of the control that holds one;
    in the bar, quieter than the name until pointed at or pressed. */
-.dlv-bar .ic,:is(.dlv-tool,.dlv-btn,.dlv-icon-btn,.dlv-tab,.dlv-link,.dlv-chip-x)>.ic{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.dlv-bar .ic,:is(.dlv-tool,.dlv-btn,.dlv-icon-btn,.dlv-tab,.dlv-link,.dlv-chip-x)>.ic{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:var(--ic-w,2);stroke-linecap:round;stroke-linejoin:round}
+/* A tool that opens a list ends on one arrow, the same in Docs, Sheets and Slides: 14px, 16 under a finger. */
+:is(.dlv-docs-zoom,.dlv-office-style,.dlv-docs-font,.dlv-sheet-numfmt,.dlv-sheet-font,.dlv-sheet-size,.dlv-tool-drop,.dlv-sp-zoom,.dlv-sp-family,.dlv-sp-font-menu,.dlv-sp-talign,.dlv-sp-new-menu).dlv-tool>.ic:last-child{width:14px;height:14px;flex:none;stroke-width:var(--ic-w-s,2.25)}
+@media (pointer:coarse){:is(.dlv-docs-zoom,.dlv-office-style,.dlv-docs-font,.dlv-sheet-numfmt,.dlv-sheet-font,.dlv-sheet-size,.dlv-tool-drop,.dlv-sp-zoom,.dlv-sp-family,.dlv-sp-font-menu,.dlv-sp-talign,.dlv-sp-new-menu).dlv-tool>.ic:last-child{width:16px;height:16px;stroke-width:var(--ic-w,2)}}
 .dlv-bar .dlv-icon-btn{color:var(--u-text-2)}
 .dlv-bar .dlv-icon-btn:is(:active,[aria-expanded=true],[aria-pressed=true]){color:var(--u-text)}
 @media (hover:hover){.dlv-bar .dlv-icon-btn:hover{color:var(--u-text)}}
@@ -542,9 +545,15 @@ html[data-mode="paper"] .dlv .dlv-note.is-selected .dlv-btn{--dlv-over:color-mix
 /* A note, a reply or the words with Send are of any length (#37386): the field stops growing at a bounded height and
    scrolls inside itself, never past the rail's width. */
 textarea.dlv-input{max-height:min(320px,calc(var(--app-h,100dvh) * .4));overflow-y:auto;overscroll-behavior:contain;overflow-wrap:anywhere}
-/* A search field's clear is the sprite's own cross in the field's ink, never the browser's (a blue cross in Light, no
-   part of the kit; the kit's search field draws its own too). A filter list's field stands on the page's body. */
-:is(.dlv input[type=search],.dlv-filter-search)::-webkit-search-cancel-button{-webkit-appearance:none;appearance:none;width:16px;height:16px;margin:0 0 0 6px;background:currentColor;opacity:.6;cursor:pointer;-webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='m7 7 10 10M17 7 7 17' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round'/%3E%3C/svg%3E") center/16px no-repeat;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='m7 7 10 10M17 7 7 17' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round'/%3E%3C/svg%3E") center/16px no-repeat}
+/* A search field's clear is the sprite's own cross in the field's ink (`FieldClear`), never the browser's (a blue cross
+   in Light, no part of the kit). It stands inside the field's end, which keeps room for it, while the field holds words. */
+:is(.dlv input[type=search],.dlv-filter-search)::-webkit-search-cancel-button{display:none}
+.dlv-filter-q{position:relative;display:flex;align-items:center}
+.dlv-clear{position:absolute;inset-inline-end:6px;top:50%;display:grid;place-items:center;width:20px;height:20px;margin:0;padding:0;border:0;border-radius:var(--u-r-pill);background:none;color:inherit;opacity:.6;translate:0 -50%;cursor:pointer}
+.dlv-clear>.ic{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:var(--ic-w-s,2.25);stroke-linecap:round;stroke-linejoin:round}
+@media (hover:hover){.dlv-clear:hover{opacity:1}}
+input:placeholder-shown~.dlv-clear{display:none}
+:is(.dlv,.dlv-filter-q) input[type=search]:has(~.dlv-clear){padding-inline-end:28px}
 
 /* ------------------------------------------------------------------------------------------------ the foot (7) */
 .dlv-foot{border-top:1px solid var(--u-rule);background:var(--u-ground)}
@@ -565,7 +574,7 @@ textarea.dlv-input{max-height:min(320px,calc(var(--app-h,100dvh) * .4));overflow
 .dlv-chip-x{display:inline-grid;place-items:center;min-width:24px;min-height:24px;padding:0;border:0;border-radius:12px;background:none;color:var(--u-text-2)}
 .dlv-chip-x:active{color:var(--u-text)}
 @media (hover:hover){.dlv-chip-x:hover{color:var(--u-text)}}
-.dlv-chip-x>.ic{width:12px;height:12px;stroke-width:2}
+.dlv-chip-x>.ic{width:12px;height:12px;stroke-width:var(--ic-w-s,2.25)}
 /* Every chip is one 28px pill, a × or none (Whole file, Region ×, S!A1 ×; #38404): the ×'s mark 6px after the
    words and 10px in from the chip's end (its centre); its press reaches back over the words' last 2px, never past the
    chip's end. Under a finger the press is 44 by 44 inside the same pill (touch, below). */
@@ -635,7 +644,7 @@ textarea.dlv-input{max-height:min(320px,calc(var(--app-h,100dvh) * .4));overflow
 .dlv-state-shell[data-placement=fullpage] .dlv-title,.dlv-state-shell[data-placement=compare] .dlv-title{font:var(--u-t-title)}
 .dlv-fallback{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 12px;justify-items:start;align-content:start;align-self:start;width:min(520px,calc(100% - 2*var(--u-gutter)));max-width:520px;margin:24px auto;padding:20px;border-radius:var(--u-r-panel);background:var(--u-panel)}
 /* The file's glyph stands beside what the card says; its kind, size and Download line up under those words. */
-.dlv-fallback>.dlv-fallback-i{grid-row:1;grid-column:1;width:18px;height:18px;margin-top:1px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;color:var(--u-text-2)}
+.dlv-fallback>.dlv-fallback-i{grid-row:1;grid-column:1;width:18px;height:18px;margin-top:1px;fill:none;stroke:currentColor;stroke-width:var(--ic-w,2);stroke-linecap:round;stroke-linejoin:round;color:var(--u-text-2)}
 .dlv-fallback>:not(.dlv-fallback-i){grid-column:2}
 .dlv-fallback-meta{display:flex;gap:0;margin:0;color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums}
 .dlv-fallback-meta>span+span::before{content:"·";margin-inline:6px}
@@ -716,13 +725,13 @@ textarea.dlv-input{max-height:min(320px,calc(var(--app-h,100dvh) * .4));overflow
 .dlv-prov-row .dlv-prov-conflict{display:inline-flex;align-items:center;gap:5px;box-sizing:border-box;height:28px;padding:0 8px;border:0;border-radius:var(--u-r-pill);background-color:transparent;color:var(--u-fault);box-shadow:none;font:var(--u-t-small);font-weight:500;cursor:pointer}
 @media (hover:hover){.dlv-prov-row .dlv-prov-conflict:hover{background-color:var(--dlv-over)}}
 .dlv-prov-row .dlv-prov-conflict:active{background-color:var(--dlv-on)}
-.dlv-prov-row .ic{flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
-.dlv-prov-row .dlv-prov-conflict>.ic{width:14px;height:14px}
+.dlv-prov-row .ic{flex:none;fill:none;stroke:currentColor;stroke-width:var(--ic-w,2);stroke-linecap:round;stroke-linejoin:round}
+.dlv-prov-row .dlv-prov-conflict>.ic{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
 .dlv-prov-error{flex-basis:100%;margin:0;color:var(--u-text);font:var(--u-t-small)}
 /* The mode: one inline switcher, its words in the ink and a quiet chevron, no box at rest. Its words stand where the
    row's first letter would (the hover's pill breathes 6px past them); open, the pressed pill. */
 .dlv-prov-row .dlv-prov-mode{flex:none;display:inline-flex;align-items:center;gap:4px;box-sizing:border-box;height:28px;margin-inline-start:-8px;padding:0 8px;border:0;border-radius:var(--u-r-pill);background-color:transparent;box-shadow:none;color:var(--u-text);font:var(--u-t-small);font-weight:500;white-space:nowrap;cursor:pointer}
-.dlv-prov-row .dlv-prov-mode>.ic{width:14px;height:14px;color:var(--u-text-2)}
+.dlv-prov-row .dlv-prov-mode>.ic{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25);color:var(--u-text-2)}
 @media (hover:hover){.dlv-prov-row .dlv-prov-mode:hover:not([aria-expanded=true]){background-color:var(--dlv-over)}}
 .dlv-prov-row .dlv-prov-mode[aria-expanded=true]{background-color:var(--dlv-on)}
 .dlv-prov-mode-row{display:flex;align-items:center;gap:8px}
@@ -731,7 +740,7 @@ textarea.dlv-input{max-height:min(320px,calc(var(--app-h,100dvh) * .4));overflow
 .dlv-prov-row .dlv-btn{box-sizing:border-box;gap:5px;height:28px;min-height:28px;padding:0 8px;border:0;border-radius:var(--u-r-pill);background-color:transparent;box-shadow:none;color:var(--u-text-2);font:var(--u-t-small);font-weight:500;text-decoration:none}
 .dlv-prov-row .dlv-btn>.ic{width:15px;height:15px}
 .dlv-prov-row .dlv-btn.is-primary{padding:0 6px;background-color:transparent;color:var(--u-text);font-weight:600}
-.dlv-prov-row .dlv-btn.is-primary>.ic{width:14px;height:14px}
+.dlv-prov-row .dlv-btn.is-primary>.ic{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
 .dlv-prov-row .dlv-btn.is-blocked{background-color:transparent;color:var(--u-text-2);font-weight:500}
 .dlv-prov-row .dlv-btn[aria-disabled=true]{cursor:default}
 @media (hover:hover){
@@ -780,11 +789,11 @@ textarea.dlv-input{max-height:min(320px,calc(var(--app-h,100dvh) * .4));overflow
   .dlv-row>.dlv-prov-row{min-height:44px}
   .dlv-prov-actions{gap:0;margin-inline-end:-14px}
   .dlv-prov-row .dlv-btn{height:44px;min-height:44px;border:6px solid transparent;border-radius:var(--u-r-pill);background-clip:padding-box}
-  .dlv-prov-row .dlv-btn>.ic,.dlv-prov-row .dlv-btn.is-primary>.ic{width:16px;height:16px}
+  .dlv-prov-row .dlv-btn>.ic,.dlv-prov-row .dlv-btn.is-primary>.ic{width:16px;height:16px;stroke-width:var(--ic-w,2)}
   .dlv-prov-row .dlv-prov-conflict{height:44px;min-height:44px;border:6px solid transparent;border-radius:var(--u-r-pill);background-clip:padding-box}
-  .dlv-prov-row .dlv-prov-conflict>.ic{width:16px;height:16px}
+  .dlv-prov-row .dlv-prov-conflict>.ic{width:16px;height:16px;stroke-width:var(--ic-w,2)}
   .dlv-prov-row .dlv-prov-mode{height:44px;min-height:44px;margin-inline-start:-14px;border:6px solid transparent;border-radius:var(--u-r-pill);background-clip:padding-box}
-  .dlv-prov-row .dlv-prov-mode>.ic{width:16px;height:16px}
+  .dlv-prov-row .dlv-prov-mode>.ic{width:16px;height:16px;stroke-width:var(--ic-w,2)}
   @container dlv (max-width:679px){
     .dlv-prov-row .dlv-prov-pull:not(.is-primary),.dlv-prov-row[data-syncs] .dlv-prov-open{width:44px;min-width:44px}
   }
@@ -884,8 +893,8 @@ html[data-u-at="phone"] .dlv-tray-foot .dlv-btn.is-primary{height:auto;min-heigh
 @media (hover:hover){.dlv .vb>.ib:hover{background:var(--dlv-over,var(--u-hover));color:var(--u-text)}}
 .dlv .vb>.ib:active:not(:disabled){background:var(--dlv-over,var(--u-hover));color:var(--u-text)}
 .dlv .vb>.ib:disabled{opacity:.52;cursor:default}
-.dlv .vb .ic{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
-.dlv .vb .ic.s{width:14px;height:14px;stroke-width:2}
+.dlv .vb .ic{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:var(--ic-w,2);stroke-linecap:round;stroke-linejoin:round}
+.dlv .vb .ic.s{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
 .dlv .vb .ic.sq{fill:currentColor;stroke:none}
 .dlv .vb.on>.ib:last-of-type{background:var(--u-text);color:var(--u-ground)}
 .dlv .vb.busy>.ib{opacity:.55}
@@ -985,7 +994,9 @@ html[data-u-at="phone"] .dlv-tray-foot .dlv-btn.is-primary{height:auto;min-heigh
   .dlv-grid th,.dlv-grid tbody th{z-index:3}
   .dlv-grid .dlv-corner{z-index:4}
   /* A finger's clear: the same cross, with more of the field's end to press. */
-  :is(.dlv input[type=search],.dlv-filter-search)::-webkit-search-cancel-button{width:32px;height:32px;margin:0 -6px 0 2px;-webkit-mask-size:18px;mask-size:18px}
+  .dlv-clear{inset-inline-end:2px;width:32px;height:32px}
+  .dlv-clear>.ic{width:16px;height:16px;stroke-width:var(--ic-w,2)}
+  :is(.dlv,.dlv-filter-q) input[type=search]:has(~.dlv-clear){padding-inline-end:34px}
   .dlv-grid td{height:36px}
   .dlv-grid td{padding-bottom:var(--cell-foot,clamp(1px,17.5px - .65em,8.5px))}
   /* Chrome is pressed, never selected: a held finger opens no selection and no callout on the bar, a tool row, the
@@ -1019,13 +1030,13 @@ html[data-u-platform="android"] .bd .app.r27:not(.phn)>.main.dlv-page{padding-bo
    a step up, as the bar's other pills (no ring). */
 .dlv-rev.dlv-rev-btn{display:inline-flex;align-items:center;gap:2px;height:var(--u-tap);padding-block:0;padding-inline:10px 6px;border:0;border-radius:var(--u-r-pill);background-color:transparent;color:var(--u-text-2);font:var(--u-t-small);line-height:normal;font-variant-numeric:tabular-nums;cursor:pointer;overflow:visible}
 .dlv-rev-word{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.dlv-bar .dlv-rev-btn>.ic{width:14px;height:14px;flex:none}
+.dlv-bar .dlv-rev-btn>.ic{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25);flex:none}
 .dlv-rev-btn:is([aria-expanded=true],:active){background-color:var(--dlv-on);box-shadow:none;color:var(--u-text)}
 @media (hover:hover){.dlv-rev-btn:hover:not([aria-expanded=true]){background-color:var(--dlv-over);color:var(--u-text)}}
 .dlv .dlv-rev-btn:focus-visible{outline:0;background-color:var(--dlv-over);color:var(--u-text)}
 @media (pointer:coarse){
   .dlv-rev.dlv-rev-btn{min-height:44px;padding-inline:12px 8px}
-  .dlv-bar .dlv-rev-btn>.ic{width:16px;height:16px}
+  .dlv-bar .dlv-rev-btn>.ic{width:16px;height:16px;stroke-width:var(--ic-w,2)}
 }
 /* The list: held inside the window and scrolled inside itself, never past the screen's foot; each row one line (the
    check, `Rev N`, its state word, then who and when at the end in the second colour). A proposal that was rejected or
@@ -1037,7 +1048,7 @@ html[data-u-platform="android"] .bd .app.r27:not(.phn)>.main.dlv-page{padding-bo
 .dlv-rev-what{flex:0 0 100%;box-sizing:border-box;min-width:0;padding-inline-start:24px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--u-text-2);font:400 13px/18px var(--u-sans)}
 .dlv-rev-row[data-highlighted] .dlv-rev-what{color:var(--u-text)}
 .dlv-rev-menu .mi.dlv-rev-row:focus-visible{outline:0}
-.dlv-rev-row>.ic,.dlv-rev-check .ic{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.dlv-rev-row>.ic,.dlv-rev-check .ic{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:var(--ic-w,2);stroke-linecap:round;stroke-linejoin:round}
 .dlv-rev-row>.ic{color:var(--u-text-2)}
 /* Back to latest points back along the line of reading: the other way in right to left. */
 .dlv-rev-back>.ic:is([dir=rtl],[dir=rtl] *){transform:scaleX(-1)}
@@ -1135,7 +1146,7 @@ html[data-mode="paper"] .dlv :is(.dlv-office-viewswitch>.dlv-tool,.dla-seg>.dla-
 /* A native picker: the platform's list, the layer's face. Its arrow stands clear of the pill's round end. */
 .dlv .dlv-pick{position:relative}
 .dlv .dlv-pick>select{-webkit-appearance:none;appearance:none;padding-inline:14px 34px;cursor:pointer}
-.dlv .dlv-pick::after{content:"";position:absolute;inset-block-start:calc(50% - 5px);inset-inline-end:16px;box-sizing:border-box;inline-size:7px;block-size:7px;border:solid var(--u-text-2);border-width:0 1.5px 1.5px 0;transform:rotate(45deg);pointer-events:none}
+.dlv .dlv-pick>.ic{position:absolute;inset-block-start:calc(50% - 7px);inset-inline-end:13px;inline-size:14px;block-size:14px;stroke-width:var(--ic-w-s,2.25);color:var(--u-text-2);pointer-events:none}
 /* Read only (a proposal, an older revision, no right to edit): said once, a quiet token, never a sentence or a pill. */
 .dlv-view-only{flex:none;display:inline-flex;align-items:center;height:24px;margin-inline:auto 4px;padding:0 6px;color:var(--u-text-2);font:var(--u-t-small);white-space:nowrap}
 .dlv-view-only+*{margin-inline-start:4px}
@@ -1291,14 +1302,14 @@ html[data-mode="paper"] .dlv-bar :is(.dlv-head-btn,.dlv-step-pill){--dlv-over:co
 /* A Deliverable's working assets: one folded line under its bar; opened, a row each with Preview. */
 .dlv-banner.dlv-was{display:grid;grid-template-columns:minmax(0,1fr);align-items:stretch;gap:0;padding:0}
 .dlv-was-h{display:flex;align-items:center;gap:8px;min-width:0;min-height:calc(var(--u-tap) + 12px);padding:0 var(--u-gutter);border:0;background:none;color:var(--u-text);font:var(--u-t-name);text-align:start;cursor:pointer}
-.dlv-was-chv{flex:none;width:16px;height:16px;color:var(--u-text-2);fill:none;stroke:currentColor;stroke-width:1.6;transition:transform var(--u-fast) var(--u-ease-out)}
+.dlv-was-chv{flex:none;width:16px;height:16px;color:var(--u-text-2);fill:none;stroke:currentColor;stroke-width:var(--ic-w,2);transition:transform var(--u-fast) var(--u-ease-out)}
 .dlv-was[data-open] .dlv-was-chv{transform:rotate(90deg)}
 .dlv-was-n{color:var(--u-text-2);font-variant-numeric:tabular-nums}
 @media (hover:hover){.dlv-was-h:hover{background-color:var(--dlv-over,var(--u-hover))}}
 .dlv-was-h:focus-visible{background-color:var(--dlv-over,var(--u-hover))}
 .dlv-was-l{display:grid;gap:2px;margin:0;padding:0 8px 8px;list-style:none}
 .dlv-was-r{display:flex;align-items:center;gap:12px;min-width:0;min-height:calc(var(--u-tap) + 8px);padding:4px 0 4px 8px}
-.dlv-was-i{flex:none;width:16px;height:16px;color:var(--u-text-2);fill:none;stroke:currentColor;stroke-width:1.6}
+.dlv-was-i{flex:none;width:16px;height:16px;color:var(--u-text-2);fill:none;stroke:currentColor;stroke-width:var(--ic-w,2)}
 .dlv-was-t{display:flex;align-items:baseline;gap:12px;flex:1 1 auto;min-width:0}
 .dlv-was-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dlv-was-kind{flex:none;color:var(--u-text-2);font:var(--u-t-small)}
@@ -1423,7 +1434,7 @@ html[data-mode="paper"] .dlv[data-placement=mobile][data-short-wide=true]>.dlv-b
    under a finger here grows with a control's height (`--u-tap`: 32px, 44px on a phone and under a finger). */
 .dlv-sig-btn{flex:none;display:inline-flex;align-items:center;min-width:0;min-height:var(--u-tap);margin:0;padding:0;border:0;border-radius:var(--u-r-pill);background:none;color:var(--u-text);cursor:pointer}
 .dlv-sig-face{display:inline-flex;align-items:center;gap:6px;box-sizing:border-box;height:24px;padding-inline:8px 10px;border-radius:var(--u-r-pill);background-color:color-mix(in srgb,var(--u-text) 7%,transparent);font:500 11.5px/16px var(--u-sans);letter-spacing:.01em;white-space:nowrap;font-variant-numeric:tabular-nums}
-.dlv-bar .dlv-sig-ic{width:14px;height:14px;color:var(--u-text-2)}
+.dlv-bar .dlv-sig-ic{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25);color:var(--u-text-2)}
 .dlv-sig-btn.is-ok .dlv-sig-ic{color:var(--u-text)}
 .dlv-sig-btn.is-fault,.dlv-sig-btn.is-fault .dlv-sig-ic{color:var(--u-fault)}
 .dlv-sig-n{color:var(--u-text-2)}
@@ -1473,7 +1484,7 @@ html[data-mode="paper"] .dlv[data-placement=mobile][data-short-wide=true]>.dlv-b
      whose words still start under the name's: the same edge on every side, all of it drawn back past the start. */
   .dlv-bar:has(.dlv-sig-btn) .dlv-rev:not(.dlv-rev-btn){height:var(--u-tap);padding:0;background-color:transparent;font:var(--u-t-small);line-height:var(--u-tap)}
   .dlv-bar:has(.dlv-sig-btn) .dlv-rev.dlv-rev-btn{--_edge:calc(var(--_more) / 2);margin-inline:calc(-6px - var(--_edge)) calc(4px - var(--_more) / 3);padding-inline:6px 4px;border:var(--_edge) solid transparent;background-clip:padding-box}
-  .dlv-bar:has(.dlv-sig-btn) .dlv-rev.dlv-rev-btn>.ic{width:14px;height:14px}
+  .dlv-bar:has(.dlv-sig-btn) .dlv-rev.dlv-rev-btn>.ic{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
 }
 /* The grip of a file dragged out, where it is drawn: a mouse's alone (files-native.css). */
 @media (any-hover) and (pointer:fine){
@@ -1544,8 +1555,8 @@ html[data-mode="paper"] .dlv[data-placement=mobile][data-short-wide=true]>.dlv-b
 .dlv-sig-state.is-fault{color:var(--u-fault)}
 .dlv-sig-acts{display:flex;flex-wrap:wrap;gap:8px}
 .dlv-sig-act{display:inline-flex;align-items:center;gap:6px;height:var(--u-tap);margin:0;padding-inline:calc(10px + (var(--u-tap) - 32px) / 3) calc(14px + (var(--u-tap) - 32px) / 3);border:0;border-radius:var(--u-r-pill);background:var(--u-step);color:var(--u-text);font:var(--u-t-ui);cursor:pointer}
-.dlv-sig-pop .ic{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
-.dlv-sig-state>.ic{width:14px;height:14px}
+.dlv-sig-pop .ic{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:var(--ic-w,2);stroke-linecap:round;stroke-linejoin:round}
+.dlv-sig-state>.ic{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
 .dlv-sig-act:disabled{color:var(--u-text-2);cursor:default}
 .dlv-sig-act:not(:disabled):active{background:color-mix(in srgb,var(--u-text) 14%,var(--u-control))}
 @media (hover:hover){.dlv-sig-act:not(:disabled):hover{background:color-mix(in srgb,var(--u-text) 10%,var(--u-control))}}

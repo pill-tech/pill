@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="Zoom in">
+  <circle data-part="body" cx="9.5" cy="9.5" r="6.5"/>
+  <path data-part="body" d="M9.5 7v5M7 9.5h5"/>
+  <path data-part="dose" fill="currentColor" stroke="none" d="M15.89 18.71a2 2 0 0 1 2.82-2.82l2.2 2.2a2 2 0 0 1-2.82 2.82Z"/>
+</svg>

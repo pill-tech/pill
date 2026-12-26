@@ -31,8 +31,9 @@ pub const SUMMARY: &str = "Text your assistant right inside Pill.";
 const VERSION: &str = "1.0.0";
 /// Where its package is: in the hub's own process.
 pub const PACKAGE: &str = "in-process://dev.pill.inapp";
-/// Its mark, a speech bubble drawn in the current colour.
-pub const ICON_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4.5c-4.69 0-8.5 3.02-8.5 6.75 0 2.08 1.19 3.94 3.06 5.18-.13 1.27-.66 2.43-1.56 3.32 1.86-.12 3.48-.8 4.67-1.86.75.15 1.53.23 2.33.23 4.69 0 8.5-3.02 8.5-6.75S16.69 4.5 12 4.5z"/></svg>"#;
+/// Its mark, a speech bubble in the current colour: the icon system's
+/// `ui/threads`, exactly as drawn (assets/brand/icon-system).
+pub const ICON_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4h6a6 6 0 0 1 6 6v1a6 6 0 0 1-6 6H9.5L5.7 20.1A.7.7 0 0 1 4.5 19.6V15a6 6 0 0 1-1.5-4v-1A6 6 0 0 1 9 4Z"/><rect fill="currentColor" stroke="none" x="8" y="8.5" width="8" height="4" rx="2"/></svg>"#;
 /// The prefix of every message id on it.
 pub const ID_PREFIX: &str = "inapp_";
 

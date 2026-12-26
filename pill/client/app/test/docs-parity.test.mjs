@@ -518,9 +518,10 @@ test("the toolbar: Docs' order, every tool through the same path as its key, ali
   assert.match(kit, /ro\.observe\(el, \{ box: "border-box" \}\);\s*watched\.add\(el\);/);
   const surface = readFileSync(resolve(OFFICE, "../deliverables.css"), "utf8");
   assert.match(surface, /\.dlv \[data-strip\]:is\(\[dir=rtl\],\[dir=rtl\] \*\)\{-webkit-mask-image:linear-gradient\(to left,/);
-  // No Unicode glyph stands in for an icon: the two the sprite lacks are drawn.
+  // No Unicode glyph stands in for an icon, and none is drawn here: each is the sprite's.
   assert.doesNotMatch(src, /T̸|≡|•/);
-  assert.match(src, /function Glyph\(props: \{ name: "bullets" \| "clear" \| "menus" \}\)/);
+  assert.match(tools, /<Ic i="i-bullets" \/>/);
+  assert.match(tools, /<Ic i="i-clear-fmt" \/>/);
 });
 
 test("shortcuts: the input-method guard first; heard first and kept, so the sidebar and a toast never take them; no repeats", () => {
@@ -871,8 +872,8 @@ test("1E in the view: every tool through the session as one step; the table tool
   // Readback: the paragraph drawn with its own spacing and indent, a rule as a rule.
   assert.match(src, /style=\{paragraphCss\(engine\(\), ownFormat\(b\)\)\}/);
   assert.match(src, /"is-rule": isRule\(b, engine\(\)\)/);
-  // The 1E glyphs are drawn, never a Unicode stand-in; the original three glyphs' signature is untouched.
-  assert.match(src, /function Glyph1E\(props: \{ d: string \}\)/);
+  // The 1E tools' icons are the sprite's, never drawn here nor a Unicode stand-in.
+  for (const i of ["i-indent-more", "i-indent-less", "i-spacing", "i-highlight", "i-rule", "i-row-above", "i-row-below", "i-row-del", "i-col-left", "i-col-right", "i-col-del", "i-bullets", "i-clear-fmt", "i-menu"]) assert.ok(src.includes(`"${i}"`), i);
   // No prose in the chrome: the new words are labels.
   for (const w of ["font", "highlight", "lineSpacing", "indentMore", "indentLess", "insertTable", "rule", "rowAbove", "rowBelow", "rowDelete", "colLeft", "colRight", "colDelete"]) {
     const m = new RegExp(`\\b${w}: "([^"]+)"`).exec(src);

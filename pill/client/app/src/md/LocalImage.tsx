@@ -31,6 +31,7 @@ import { blobOfDataUrl } from "../deliverables/overlayStore";
 import { SOURCE_OFFLINE, mediaErrorText } from "../asks/askMedia";
 import { IMG_HOST, INLINE_AUTO_MOST, INLINE_MOST, SVG, WIKI_ASSET_SCHEME, dropUrl, imageRef, inlineAutoMost, pictureCaption, pictureLabel, pictureType, readWikiAsset, srcOfMarker, svgUrl } from "./imageRef";
 import type { ImageRef, WikiAssetRead } from "./imageRef";
+import { Ic } from "../ui";
 
 // ------------------------------------------------------------------ attachments
 
@@ -451,23 +452,10 @@ const RETRY_HOLD_MS = 380;
 const RETRYING = "Retrying";
 
 /** A picture with a stroke through it: what the tile shows in place of the picture. */
-const PictureOff = (): JSX.Element => (
-  <svg class="limg-err-i" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-    <path d="M4.5 2.5h8a1 1 0 0 1 1 1v8M13.5 13.5h-10a1 1 0 0 1-1-1v-9" />
-    <path d="m2.5 11 3-3 2.5 2.5" />
-    <circle cx="10.5" cy="5.5" r="1" />
-    <path d="m1.5 1.5 13 13" />
-  </svg>
-);
+const PictureOff = (): JSX.Element => <Ic i="i-img-off" class="limg-err-i" />;
 
 /** A picture, whole: one that is only not read by itself here. */
-const PictureMark = (): JSX.Element => (
-  <svg class="limg-err-i" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-    <rect x="2.5" y="2.5" width="11" height="11" rx="1" />
-    <path d="m2.5 11 3-3 2.5 2.5 1.5-1.5 4 4" />
-    <circle cx="10.5" cy="5.5" r="1" />
-  </svg>
-);
+const PictureMark = (): JSX.Element => <Ic i="i-img" class="limg-err-i" />;
 
 /**
  * One picture.

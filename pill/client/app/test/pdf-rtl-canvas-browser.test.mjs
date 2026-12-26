@@ -677,7 +677,7 @@ describe("a PDF in a right-to-left app", { skip: !process.env.CHROME && !process
           const { next, arrows } = await p.evaluate(`(() => {
             const way = (x, y) => (Math.abs(x) > Math.abs(y) ? (x > 0 ? "right" : "left") : y > 0 ? "down" : "up");
             const mid = (i) => { const r = document.querySelector('.pdfe-thumb[data-page="' + i + '"]').getBoundingClientRect(); return [(r.left + r.right) / 2, (r.top + r.bottom) / 2]; };
-            const points = (b) => { const g = b.querySelector("path"), n = g.getTotalLength(); let x = 0, y = 0; for (let k = 0; k <= 200; k++) { const q = g.getPointAtLength((n * k) / 200); x += q.x - 10; y += q.y - 10; } const t = getComputedStyle(b.querySelector("svg")).transform, m = new DOMMatrix(t === "none" ? "" : t); return way(m.a * x + m.c * y, m.b * x + m.d * y); };
+            const points = (b) => { const g = document.querySelector(b.querySelector("use").getAttribute("href") + " path"), n = g.getTotalLength(); let x = 0, y = 0; for (let k = 0; k <= 200; k++) { const q = g.getPointAtLength((n * k) / 200); x += q.x - 12; y += q.y - 12; } const t = getComputedStyle(b.querySelector("svg")).transform, m = new DOMMatrix(t === "none" ? "" : t); return way(m.a * x + m.c * y, m.b * x + m.d * y); };
             const a = mid(0), b = mid(1);
             return { next: way(b[0] - a[0], b[1] - a[1]), arrows: [0, 1, 2].map((i) => ["earlier", "later"].map((w) => points(document.querySelector('[aria-label="Move page ' + (i + 1) + ' ' + w + '"]')))) };
           })()`);

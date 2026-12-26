@@ -48,6 +48,7 @@
 .u-set-col .dcx-pin > .u-ic {
   width: 14px;
   height: 14px;
+  stroke-width: var(--ic-w-s, 2.25);
 }
 /* Where it points: whole at any width, on a second line before it is ever cut. */
 .u-set-col .dcx-h .u-toggle-s.mono {

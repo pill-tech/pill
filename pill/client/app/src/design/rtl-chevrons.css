@@ -1,22 +1,35 @@
 /* Right to left, a directional mark points the way the page reads (itm_01MADYCBPSW7G1PF692D8NJ60M, waves/active #48844
-   Workstream B). The sprite's `i-chev`, `i-back`, `i-forward` and `i-arrow-l`, and the agent board's own Back
-   (`bi-back`), are drawn for left to right: under a `dir="rtl"` they turn by `scale: -1 1`, the individual transform
-   property, so whatever `transform` a rule already sets on the mark composes with it rather than being replaced. The
-   scale is applied after (outside) that transform:
+   Workstream B). The sprite's `i-chev`, `i-back` and `i-forward` are drawn for left to right:
+   under a `dir="rtl"` they turn by `scale: -1 1`, the individual transform property, so whatever `transform` a rule
+   already sets on the mark composes with it rather than being replaced. The scale is applied after (outside) that
+   transform:
      - a closed fold or a row that opens a page (`i-chev`, no transform) points left, the way its page lies;
      - an open fold (`i-chev`, `transform: rotate(90deg)`) still points down: a mirrored "down" is "down";
-     - Back (`i-back`, `i-arrow-l`, `bi-back`) points right, where the page came from; `i-forward` left.
+     - Back (`i-back`) points right, where the page came from; `i-forward` left.
    By the `dir` attribute, never `:dir()`, which the build lowers to a dead `:lang()` list (css-dir-lowering.test.mjs).
    Deliverables keep their own right-to-left marks (src/deliverables/, itm_01MADA8BN7MW90Z5YV7A3CZ1EA): nothing under
-   a `dlv` class is turned here. They say so by a value their marks inherit (`--mark-turn`), never by a selector that
-   asks a mark what stands round it: with `:not(:where([class^="dlv"] *))` here, any class changed on an element had
-   Chrome style all it holds again, on a left to right page too (the list of a long thread, on the first wheel up: 6,100
-   elements, 150 ms and more). Specificity (0,2,2): below every rule that already mirrors its mark (below). */
+   a `dlv` class is turned here. Specificity (0,2,2): below every rule that already mirrors its mark (below).
+   A deliverable says so to the marks inside it (`--mark-turn`), never the mark's rule by a `:not()` over the classes
+   round it: with that, any class changed on the message list had Chrome style all that is in it again, some 200 ms on a
+   long thread's first wheel up, on a left to right page too.
+   Which marks turn is said by the mark itself (`data-turns`, turns.ts), never asked of an icon with a `:has()`. */
 [class^="dlv"], [class*=" dlv"] {
   --mark-turn: none;
 }
-svg:is([dir=rtl],[dir=rtl] *):has(> use:is([href="#i-chev"], [href="#i-back"], [href="#i-forward"], [href="#i-arrow-l"], [href="#bi-back"])) {
+html svg[data-turns]:is([dir=rtl],[dir=rtl] *) {
   scale: var(--mark-turn, -1 1);
+}
+
+/* The rest of the icon system's marks that lie along the line of reading (assets/brand/icon-system/README.md, "Right to
+   left"): what goes on, out or back, a reply, a pane at one side, a list's lead, a bubble's tail. No surface turned these
+   for itself, so they turn everywhere, a deliverable's tools too. */
+html svg[data-turns="all"]:is([dir=rtl],[dir=rtl] *) {
+  scale: -1 1;
+}
+/* Slides' Position rail moves a shape to a side of the slide, not along the words: it is laid left to right on any page
+   (`dir="ltr"`), and its arrows point where the shape goes. */
+.dlv-od-seg[dir=ltr] svg[data-turns] {
+  scale: none;
 }
 
 /* Marks that already turn by a rule of their own right to left, `transform: scaleX(-1)` or half a turn, each beside its
@@ -26,7 +39,8 @@ svg:is([dir=rtl],[dir=rtl] *):has(> use:is([href="#i-chev"], [href="#i-back"], [
    the sheets both ways: a mark that turns itself and is missing here, or one here that no longer turns itself. */
 :is(.fh > .chv, .cl-h .hf > .chv, .th .wkh > .fold.wk > .chv, .th .hseam-btn > .chv, .ia-card > .ia-chev, .bd .rq-step .ic, .te-rj svg,
     .cxm-i .cxm-c, .cxm-back .cxm-ic, :is(.upa, .upr, .upw) .pfn-cv,
-    .um-int-tg-path .u-ic, .um-int-way > .u-ic, .vt-pv-go):is([dir=rtl],[dir=rtl] *) {
+    .um-int-tg-path .u-ic, .um-int-way > .u-ic, .vt-pv-go,
+    .hv-src > .hv-ic, .th .run-asked .act-i):is([dir=rtl],[dir=rtl] *) {
   scale: none;
 }
 
@@ -34,30 +48,29 @@ svg:is([dir=rtl],[dir=rtl] *):has(> use:is([href="#i-chev"], [href="#i-back"], [
    places2.css), the right-to-left translate already said there as the mirror of left to right's. Turning the `<svg>`
    would turn the `<use>`'s own x axis with it, so its `translate: -4px` would move the ink 4px right, into the row,
    instead of onto the edge. Here the `<use>` itself turns, about its box's middle: its `translate` is applied outside
-   its scale, so it still moves the ink the way it says. A detail page's row (`.nvr`) turns the same way. The one place
+   its scale, so it still moves the ink the way it says. Every mark that turns does (`data-turns`): a row's chevron, and
+   the arrow of one that opens elsewhere. A detail page's row (`.nvr`) turns the same way. The one place
    these are turned: no other sheet turns them again. A Settings row's and a Places phone row's pair each a rule of its
    own: no `.plc2` rule ever reaches a Settings row's parts (uux-wave5-c sandboxes P1-4). */
 :is(.us-row-e > .ic, .us-row-go > .ic, .nvr > .nvv):is([dir=rtl],[dir=rtl] *) {
   scale: none;
 }
-:is(.us-row-e > .ic, .us-row-go > .ic, .nvr > .nvv):is([dir=rtl],[dir=rtl] *) > use:is([href="#i-chev"], [href="#i-back"], [href="#i-forward"], [href="#i-arrow-l"], [href="#bi-back"]) {
+:is(.us-row-e > .ic, .us-row-go > .ic, .nvr > .nvv)[data-turns]:is([dir=rtl],[dir=rtl] *) > use {
   scale: -1 1;
   transform-origin: 50% 50%;
 }
 .plc2 .pls-nodes .nds > li.ndr-p .an > .cv:is([dir=rtl],[dir=rtl] *) {
   scale: none;
 }
-.plc2 .pls-nodes .nds > li.ndr-p .an > .cv:is([dir=rtl],[dir=rtl] *) > use:is([href="#i-chev"], [href="#i-back"], [href="#i-forward"], [href="#i-arrow-l"], [href="#bi-back"]) {
+.plc2 .pls-nodes .nds > li.ndr-p .an > .cv[data-turns]:is([dir=rtl],[dir=rtl] *) > use {
   scale: -1 1;
   transform-origin: 50% 50%;
 }
 
-/* A kit fold's CSS-drawn mark (sidebar-pages/kit.css), and the price editor's (r5b-accounts-usage.css): closed it points the words' way, open it points down. */
-.r5p-more > summary:is([dir=rtl],[dir=rtl] *)::before,
+/* A kit fold's CSS-drawn mark (sidebar-pages/kit.css): closed it points the words' way, open it points down. */
 .u-fold > summary:is([dir=rtl],[dir=rtl] *)::before {
   transform: rotate(135deg);
 }
-.r5p-more[open] > summary:is([dir=rtl],[dir=rtl] *)::before,
 .u-fold[open] > summary:is([dir=rtl],[dir=rtl] *)::before {
   transform: rotate(45deg);
 }

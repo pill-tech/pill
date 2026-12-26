@@ -74,7 +74,11 @@ test("message-actions.css: the rows' 44px finger boxes, their icons placed towar
   assert.equal([...css.matchAll(/--ag-tl-x:/g)].length, 2, "--ag-tl-x is set only after work");
   const app = readFileSync(resolve(SRC, "design/app.css"), "utf8");
   assert.match(app, /\.th \.alh\{display:grid;grid-template-columns:20px minmax\(0,1fr\) auto;[^}]*padding:6px 8px;/, "a line's mark cell (20px) and inset (8px) the 11px is made of");
-  assert.match(app, /\.th \.alc>\.ic,\.th \.alc>svg\{width:14px;height:14px;margin:0\}/);
+  assert.match(app, /^\.th \.alc>\.ic,\.th \.alc>svg\{width:14px;height:14px;margin:0\}$/m);
+  // The small cut is for Pill's own marks: an integration's (`svg.int-ic`) and a password manager's keep their makers' line.
+  assert.match(app, /^\.th \.alc>\.ic\{stroke-width:var\(--ic-w-s,2\.25\)\}$/m);
+  assert.doesNotMatch(app, /\.alc>svg[^{}]*\{[^}]*stroke-width/);
+  assert.doesNotMatch(readFileSync(resolve(SRC, "design/vault.css"), "utf8"), /\.vt-gl > svg \{[^}]*stroke-width/);
   // A lone action's card bleeds out past the words by --al-bleed and its line is padded in by as much: no inset of its
   // own on any pointer, its mark 3px in.
   assert.match(app, /^\.th \.btw-one>\.wl-one\{--al-bleed:10px;width:auto;margin:0 calc\(var\(--al-bleed\) \* -1\)\}$/m);

@@ -19,13 +19,13 @@ import type { Setup } from "./live";
 import { setProgress } from "./live";
 import { setViaPick, viaPick } from "./pick";
 import { PAIR_MOVE, fallbackWay, pairMove } from "./state";
-import { I, Pane, PhoneIcon, openOnboarding } from "./parts";
+import { I, Pane, openOnboarding } from "./parts";
 import { ModeBand } from "./ModeBand";
 
 /** A device's icon: a phone or a tablet as a phone, anything else as a computer. */
 export function DeviceIcon(props: { os: string }): JSX.Element {
   return <Show when={/ios|ipados|android|iphone|ipad/i.test(props.os)} fallback={<I i="i-laptop" />}>
-    <PhoneIcon />
+    <I i="i-phone" />
   </Show>;
 }
 

@@ -187,7 +187,7 @@
 @media (hover:hover){.dlv-notes-list .dlv-att-clip:hover:not(:disabled){background:var(--dlv-over,var(--u-hover));color:var(--u-text)}}
 .dlv-notes-list .dlv-att-clip:active:not(:disabled){background:var(--dlv-over,var(--u-hover));color:var(--u-text)}
 .dlv-notes-list .dlv-att-clip:disabled{opacity:.52;cursor:default}
-.dlv-notes-list .dlv-att-clip>.ic{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.dlv-notes-list .dlv-att-clip>.ic{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:var(--ic-w,2);stroke-linecap:round;stroke-linejoin:round}
 /* In a composer's toolbar the clip is first, the mic after it: the clip takes the mic's own step in, the mic sits close
    beside it. */
 .dlv-notes-list :is(.dlv-row-actions,.dlv-compose-acts)>.dlv-att-clip:first-child{margin-inline-start:-4px}
@@ -204,7 +204,7 @@
 .dlv-notes-list .dlv-att-o[aria-busy="true"]{opacity:.6;cursor:progress}
 .dlv-notes-list :is(.dlv-att-th,.dlv-att-k){flex:none;box-sizing:border-box;width:24px;height:24px;border-radius:var(--u-r-pill)}
 .dlv-notes-list .dlv-att-th{object-fit:cover;background:var(--u-panel)}
-.dlv-notes-list .dlv-att-k{padding:4px;background:var(--u-panel);color:var(--u-text-2);fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.dlv-notes-list .dlv-att-k{padding:4px;background:var(--u-panel);color:var(--u-text-2);fill:none;stroke:currentColor;stroke-width:var(--ic-w,2);stroke-linecap:round;stroke-linejoin:round}
 .dlv-notes-list .dlv-att-n{display:flex;flex:0 1 auto;align-items:baseline;gap:6px;min-width:0}
 .dlv-notes-list .dlv-att-nm{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dlv-notes-list .dlv-att-s{flex:none;color:var(--u-text-2);font-variant-numeric:tabular-nums}
@@ -217,7 +217,7 @@
 .dlv-notes-list .dlv-att-x{display:inline-grid;place-items:center;flex:none;box-sizing:border-box;width:32px;height:32px;min-width:32px;padding:0;border:0;border-radius:var(--u-r-pill);background:transparent;color:var(--u-text-2);cursor:pointer}
 @media (hover:hover){.dlv-notes-list .dlv-att-x:hover:not(:disabled){background:var(--dlv-over,var(--u-hover));color:var(--u-text)}}
 .dlv-notes-list .dlv-att-x:disabled{opacity:.52;cursor:default}
-.dlv-notes-list .dlv-att-x>.ic{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.dlv-notes-list .dlv-att-x>.ic{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:var(--ic-w-s,2.25);stroke-linecap:round;stroke-linejoin:round}
 .dlv-notes-list .dlv-att-r{flex:none;box-sizing:border-box;min-height:32px;padding:0 10px;border:0;border-radius:var(--u-r-pill);background:var(--u-panel);color:var(--u-text);font:var(--u-t-small);cursor:pointer}
 @media (hover:hover){.dlv-notes-list .dlv-att-r:hover{background:var(--dlv-over,var(--u-hover))}}
 /* Read back under a note's or a reply's words: on the card's one inner edge, where the words start. */
@@ -260,8 +260,8 @@
 /* The bar's Cancel and Done, and their marks, drawn here as the app's squares are: Notes may stand outside the app's
    frame (a sheet over the page), where the frame's own `.ib` and `.ic` never reach. */
 .dlv-notes-list .vcb>.ib{display:grid;place-items:center;padding:0;border:0;border-radius:var(--u-r-pill);cursor:pointer}
-.dlv-notes-list .vcb>.ib>.ic{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
-.dlv-notes-list .vcb>.ib>.ic.s{width:14px;height:14px;stroke-width:2}
+.dlv-notes-list .vcb>.ib>.ic{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:var(--ic-w,2);stroke-linecap:round;stroke-linejoin:round}
+.dlv-notes-list .vcb>.ib>.ic.s{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
 
 /* Where the keyboard is: one tone for every quiet button in the rail, whatever card it sits on. It is deeper than any
    button's rest, so a focused Edit or Resolve never reads as a Reply at rest. The send steps as the app's primaries do. */

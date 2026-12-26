@@ -580,7 +580,7 @@ test("the shell, a thread that streams, a queued message and an ask answered", a
     const usTitle = `document.querySelector('.us-page #us-t')?.textContent.trim()`;
     await app.until(`location.hash.startsWith('#/settings') && ${usTitle} === 'General'`, 15_000);
     assert.equal(await app.run(`!!document.querySelector('.dp, .sysw')`), false, "no window");
-    const parts = await app.run(`[...document.querySelectorAll('.us-side .us-side-g[role=group] .us-side-row > span:first-child')].map((e) => e.textContent.trim())`);
+    const parts = await app.run(`[...document.querySelectorAll('.us-side .us-side-g[role=group] .us-side-row > span:not(.us-side-n)')].map((e) => e.textContent.trim())`);
     assert.deepEqual(parts, ["General", "Notifications", "Models", "Skills", "Integrations", "Memory", "Vault", "Voice", "Places", "Devices", "Updates"], JSON.stringify(parts));
     // The system's own work is Models' "Defaults": the default model and naming threads, no other job (7.12, Models).
     await app.run(`(location.hash = '#/settings/models', true)`);

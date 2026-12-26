@@ -33,7 +33,7 @@
    middle's fill. The mark stands on the disc's middle, however little of its box is left past the edge. */
 .te-rail>.te-step::before{inset:auto;width:var(--_disc);height:var(--_disc)}
 .te-rail>.te-step{flex:none;align-content:center;height:var(--_step)}
-.te-rail>.te-step>.ic{width:var(--_ic);height:var(--_ic);stroke-width:2}
+.te-rail>.te-step>.ic{width:var(--_ic);height:var(--_ic);stroke-width:var(--ic-w,2)}
 .te-step[data-dir="back"]{padding-block-start:var(--_edge)}
 .te-step[data-dir="on"]{padding-block-end:var(--_edge)}
 .te-rail>.te-step[data-dir="back"]::before{inset-block-start:calc(var(--_cap) + 2px)}
@@ -152,7 +152,7 @@ html[data-mode="paper"] .th>.te-ol:is([data-mode="over"],[data-mode="sheet"]),ht
 .te-no,.te-mk,.te-earlier{color:var(--u-text-2,var(--text-2))}
 .te-no{transition:color 120ms var(--u-ease,ease)}
 .te-mk{display:flex;flex:none;align-items:center;gap:6px;height:20px}
-.te-ol .te-ri{width:14px;height:14px}
+.te-ol .te-ri{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
 .te-ol .te-tk{padding-block-start:1px;font:500 11px/20px var(--u-sans);color:inherit}
 /* Show earlier, for turns not read in yet: a row of the same grid, its arrow where a number would be (its stroke, not
    its box, on the numbers' line). */
@@ -203,7 +203,7 @@ html[data-mode="paper"] .th>.te-ol:is([data-mode="over"],[data-mode="sheet"]),ht
 /* The drawer's search: a soft well with its glass inside, no box, a little deeper while typed in. */
 .te-qw{display:grid;flex:none;padding-block:2px 8px;padding-inline:12px}
 .te-qw>*{grid-area:1/1}
-.te-qw .te-qi{align-self:center;justify-self:start;width:14px;height:14px;margin-inline-start:10px;color:var(--u-text-2,var(--text-2));opacity:.55;pointer-events:none}
+.te-qw .te-qi{align-self:center;justify-self:start;width:14px;height:14px;stroke-width:var(--ic-w-s,2.25);margin-inline-start:10px;color:var(--u-text-2,var(--text-2));opacity:.55;pointer-events:none}
 .te-q{box-sizing:border-box;width:100%;height:32px;margin:0;padding-inline:32px 10px;border:0;border-radius:var(--u-r-pill,999px);background:color-mix(in srgb,var(--u-text,var(--text)) 5%,transparent);color:var(--u-text,var(--text));font:var(--u-t-ui,500 13px/20px var(--u-sans));transition:background-color 120ms var(--u-ease,ease)}
 .te-q:focus{background:color-mix(in srgb,var(--u-text,var(--text)) 8%,transparent)}
 .te-q::placeholder{color:var(--u-text-2,var(--text-2))}

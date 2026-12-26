@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48" fill="currentColor" role="img" aria-label="Outcome">
+  <g data-part="body">
+    <path d="M18 6A3 3 0 0 1 24 6V27.1C33.5 28 42.4 33 44.9 41.9A2.35 2.35 0 0 1 42.6 45H5.4A2.35 2.35 0 0 1 3.1 41.9C5.2 34.5 10.8 29 18 27.2Z"/>
+  </g>
+  <rect data-part="dose" x="27" y="3" width="18" height="9" rx="4.5"/>
+</svg>

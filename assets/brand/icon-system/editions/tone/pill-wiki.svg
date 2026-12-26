@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48" fill="currentColor" role="img" aria-label="Wiki">
+  <g data-part="body" opacity=".4">
+    <path d="M9 6H10.5C14.8 6 18.4 7.5 21 10.5V43.5C18.4 40.5 14.8 39 10.5 39H9A6 6 0 0 1 3 33V12A6 6 0 0 1 9 6Z"/>
+    <path fill-rule="evenodd" d="M24 10.5C26.6 7.5 30.2 6 34.5 6H39A6 6 0 0 1 45 12V33A6 6 0 0 1 39 39H34.5C30.2 39 26.6 40.5 24 43.5ZM34.5 12A4.5 4.5 0 0 0 30 16.5V25.5A4.5 4.5 0 0 0 39 25.5V16.5A4.5 4.5 0 0 0 34.5 12Z"/>
+  </g>
+  <rect data-part="dose" data-cut="true" x="30" y="12" width="9" height="18" rx="4.5" fill="currentColor"/>
+</svg>

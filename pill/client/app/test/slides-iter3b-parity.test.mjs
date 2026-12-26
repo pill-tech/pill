@@ -823,8 +823,8 @@ describe("3B: the editor's source and CSS", () => {
     assert.match(src, /if \(k === "a" && !e\.shiftKey && !inFilm\(e\.target\) && slide\(\)\) \{/);
     assert.match(src, /mi\("select-all", "Select all", "mod\+a"/);
     assert.match(src, /lines: snapLines\(s, size\(\), group \? new Set\(group\.map\(\(m\) => m\.key\)\) : h\.key\)/, "a group snaps by its box, none of it its own guide");
-    assert.match(src, /<MenuSubTrigger[^>]*>\s*Distribute\s*<\/MenuSubTrigger>/);
-    assert.match(src, /<MenuSubTrigger[^>]*>\s*Align\s*<\/MenuSubTrigger>/);
+    assert.match(src, /<MenuSubTrigger[^>]*>\s*Distribute\s*<Ic i="i-chev" class="ic s dlv-sp-go" \/>\s*<\/MenuSubTrigger>/);
+    assert.match(src, /<MenuSubTrigger[^>]*>\s*Align\s*<Ic i="i-chev" class="ic s dlv-sp-go" \/>\s*<\/MenuSubTrigger>/);
     assert.match(src, /<Show when=\{multi\(\)\}>\s*\{alignSub\(\)\}\s*\{distributeSub\(\)\}\s*<\/Show>/, "the canvas menu on many");
     assert.match(src, /<div class="dlv-sp-group" role="presentation"/);
     assert.match(src, /<div class="dlv-sp-marquee" role="presentation"/);
@@ -861,7 +861,7 @@ describe("3B: the editor's source and CSS", () => {
   });
 
   test("New slide: Slide › New slide and the strip's foot (kept out of the drop slots), the layouts one menu", () => {
-    assert.match(src, /<MenuSubTrigger class="mi dlv-sp-mi" disabled=\{!canNewSlide\(\)\} aria-describedby=\{newOff\(\) \? offId : undefined\}>\s*<span class="dlv-sp-mi-w">New slide<\/span>\s*<Show when=\{newOff\(\)\}>\s*\{\(why\) => \(\s*<span class="dlv-sp-off" id=\{offId\}>\s*\{why\(\)\}\s*<\/span>\s*\)\}\s*<\/Show>\s*<\/MenuSubTrigger>\s*<MenuSubContent[^>]*aria-label="New slide">\s*\{layoutItems\(\)\}/);
+    assert.match(src, /<MenuSubTrigger class="mi dlv-sp-mi" disabled=\{!canNewSlide\(\)\} aria-describedby=\{newOff\(\) \? offId : undefined\}>\s*<span class="dlv-sp-mi-w">New slide<\/span>\s*<Show when=\{newOff\(\)\}>\s*\{\(why\) => \(\s*<span class="dlv-sp-off" id=\{offId\}>\s*\{why\(\)\}\s*<\/span>\s*\)\}\s*<\/Show>\s*<Ic i="i-chev" class="ic s dlv-sp-go" \/>\s*<\/MenuSubTrigger>\s*<MenuSubContent[^>]*aria-label="New slide">\s*\{layoutItems\(\)\}/);
     // Its own id where each menu draws it (the menu bar's, the folded Menus'): never one id twice.
     assert.match(src, /const offId = `\$\{drillMark\}-new-off-\$\{\+\+offSeq\}`;/);
     assert.match(src, /<li class="dlv-sp-new-li">/);
@@ -883,7 +883,7 @@ describe("3B: the editor's source and CSS", () => {
     assert.match(css, /\.dlv-sp-off\{flex:none;margin-inline-start:auto;color:var\(--u-text-2\);font:var\(--u-t-small\);white-space:nowrap\}/);
     // In a menu the item's words fade, never the reason (a finger has no title to read it from).
     assert.match(css, /\.dlv-sp-mi:is\(\[aria-disabled=true\],\[data-disabled\]\):has\(>\.dlv-sp-off\)\{opacity:1\}/);
-    assert.match(css, /\.dlv-sp-mi:is\(\[aria-disabled=true\],\[data-disabled\]\):has\(>\.dlv-sp-off\)>\.dlv-sp-mi-w\{opacity:\.45\}/);
+    assert.match(css, /\.dlv-sp-mi:is\(\[aria-disabled=true\],\[data-disabled\]\):has\(>\.dlv-sp-off\)>:is\(\.dlv-sp-mi-w,\.dlv-sp-go\)\{opacity:\.45\}/);
     // The slide in view kept in the strip's view, clear of New slide pinned at its end.
     assert.match(css, /\.dlv-od-film\{scroll-padding-block-end:calc\(var\(--u-tap\) \+ 16px\)\}/);
     assert.match(css, /@container deck \(max-width:600px\)\{[\s\S]*?\.dlv-od-film>li\.dlv-sp-new-li\{align-self:stretch;height:auto;margin-block:-6px;border-inline-start:1px solid var\(--u-rule\);background:var\(--u-panel\)\}\s*\.dlv-od-film\{scroll-padding-block-end:0;scroll-padding-inline-end:calc\(var\(--u-tap\) \* 2 \+ 24px\)\}/);

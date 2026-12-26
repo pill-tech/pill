@@ -5,6 +5,7 @@
 import { For, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Choice } from "./quick";
+import { Ic } from "../ui";
 
 export function Options(props: {
   /** The group's name, unique on the page. */
@@ -40,12 +41,9 @@ export function Options(props: {
               <>
               <label class="aop-o" data-on={on() ? "" : undefined}>
                 <input type={props.several ? "checkbox" : "radio"} name={props.name} value={c.id} checked={on()} onChange={(e) => toggle(c.id, e.currentTarget.checked)} />
-                <svg class="aop-m" viewBox="0 0 18 18" aria-hidden="true">
-                  <Show when={props.several} fallback={<circle cx="9" cy="9" r="7.25" />}>
-                    <rect x="1.75" y="1.75" width="14.5" height="14.5" rx="4" />
-                  </Show>
-                  <path d="m5.2 9.3 2.5 2.5 5.1-5.4" />
-                </svg>
+                <span class="aop-m" aria-hidden="true">
+                  <Ic i="i-check" />
+                </span>
                 <span class="aop-t">
                   <span class="aop-l">
                     <b>{c.label}</b>

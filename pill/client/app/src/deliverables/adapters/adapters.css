@@ -23,7 +23,7 @@
 .dla-tool.is-icon:active:not(:disabled){color:var(--u-text)}
 @media (prefers-reduced-motion:no-preference){.dla-tool:not(.is-icon):active:not(:disabled,.dla-seg>.dla-tool){transform:scale(.97);transition:transform 80ms var(--u-ease-out)}}
 .dla-tool.is-icon[aria-pressed="true"]{background-color:var(--dlv-on,var(--u-control));color:var(--u-text)}
-.dla :is(.dla-tool,.dla-field,.dla-grid-h)>.ic{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.dla :is(.dla-tool,.dla-field,.dla-grid-h)>.ic{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:var(--ic-w,2);stroke-linecap:round;stroke-linejoin:round}
 .dla-group{display:inline-flex;flex:none;align-items:center;gap:2px}
 .dla-sep{flex:none;align-self:center;width:1px;height:16px;margin:0 6px;background:var(--u-rule)}
 /* A value between its two steps (a page of its count, a zoom): one well, a pill (deliverables.css draws it, at
@@ -156,12 +156,12 @@
 .dla-cut{--_ink:rgb(18 19 17 / .36);position:absolute;inset-block:0;width:0;outline:0;cursor:ew-resize;touch-action:none}
 .dla-cut::before{content:"";position:absolute;inset-block:0;left:calc(-2px / var(--dla-zoom,1));width:calc(4px / var(--dla-zoom,1));background:linear-gradient(90deg,var(--_ink) 25%,#fff 25% 75%,var(--_ink) 75%)}
 .dla-cut-grip{position:absolute;top:50%;left:0;display:grid;place-items:center;width:44px;height:44px;border-radius:var(--u-r-pill);background:radial-gradient(closest-side,#fff calc(100% - 1px),var(--_ink) calc(100% - 1px));color:#121311;transform-origin:0 0;transform:scale(calc(1 / var(--dla-zoom,1))) translate(-50%,-50%)}
+.dla-cut-grip>.ic{width:20px;height:20px}
 .dla-cut:focus-visible .dla-cut-grip{background:#121311;color:#fff}
 .dla-cut-word{position:absolute;top:0;height:24px;padding:0 10px;border-radius:var(--u-r-pill);background:rgb(18 19 17 / .72);color:#fff;font:var(--u-t-small);line-height:24px;white-space:nowrap;pointer-events:none;transition:opacity var(--u-fast) linear}
 .dla-cut-word[data-side=before]{left:0;transform-origin:0 0;transform:scale(calc(1 / var(--dla-zoom,1))) translate(12px,12px)}
 .dla-cut-word[data-side=after]{right:0;transform-origin:100% 0;transform:scale(calc(1 / var(--dla-zoom,1))) translate(-12px,12px)}
 .dla-cut-word[data-off]{opacity:0}
-.dla-img-wait .dla-media-wait-i svg{margin-left:0}
 /* A card's crop is a glimpse (spec 11.1): the view is the crop (152px, 132px on a phone), never its 240px floor, and
    the picture fits it edge to edge. */
 .dla-image[data-placement="inline"] .dla-viewport{min-height:0;height:100%}
@@ -256,7 +256,7 @@
    can draw, the player's black is back. */
 .dla-media-v:not([data-ready]) .dla-video,.dla-media-v:not([data-ready]) .dla-video-stage{background:transparent}
 .dla-media-wait-i{display:grid;place-items:center;width:36px;height:36px;border-radius:999px;background:color-mix(in srgb,var(--u-text) 24%,var(--u-panel));color:var(--u-text-2)}
-.dla-media-wait-i svg{display:block;margin-left:2px}
+.dla-media-wait-i svg{display:block;width:18px;height:18px}
 .dla-media-wait-bar{display:block;width:64px;height:6px;border-radius:999px;background:color-mix(in srgb,var(--u-text) 28%,var(--u-panel))}
 @media (prefers-reduced-motion:no-preference){.dla-media-wait{animation:dla-wait-pulse 1.6s ease-in-out infinite}}
 @keyframes dla-wait-pulse{50%{background:color-mix(in srgb,var(--u-text) 6%,var(--u-panel))}}
@@ -296,7 +296,7 @@ html[data-mode="paper"] .dla-review-chip{--dlv-over:color-mix(in srgb,var(--u-te
    stages line up. */
 .dla-review-spacer{min-height:var(--u-tap,32px);visibility:hidden}
 .dla-media-badge{position:absolute;right:8px;bottom:8px;display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 8px;border-radius:999px;background:rgb(0 0 0/.66);color:#fff;font:var(--u-t-small);font-variant-numeric:tabular-nums;pointer-events:none}
-.dla-media-badge-i{display:block;flex:none}
+.dla-media-badge-i{display:block;flex:none;width:12px;height:12px;fill:none;stroke:currentColor;stroke-width:var(--ic-w-s,2.25);stroke-linecap:round;stroke-linejoin:round}
 .dla-audio{display:none}
 .dla-wave{display:flex;align-items:center;gap:2px;height:96px;padding:0 2px}
 /* Expanded, the waveform is the page's one picture: taller with the screen (to 200px), never a thin line on an empty
@@ -336,7 +336,7 @@ html[data-mode="paper"] .dla-review-chip{--dlv-over:color-mix(in srgb,var(--u-te
 .dla-grid-head{position:sticky;top:0;z-index:2;box-sizing:content-box;height:var(--u-tap);min-width:100%;background:var(--u-panel);border-bottom:1px solid var(--u-line)}
 .dla-grid-h{position:absolute;top:0;display:flex;align-items:center;gap:4px;height:100%;padding:0 8px;border:0;border-right:1px solid var(--u-line);background:none;color:var(--u-text);font:var(--u-t-name);text-align:left;cursor:pointer;overflow:hidden}
 .dla-grid-hn{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.dla-grid-h>.ic.dla-grid-sort{width:14px;height:14px;color:var(--u-text-2)}
+.dla-grid-h>.ic.dla-grid-sort{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25);color:var(--u-text-2)}
 /* A column of numbers stands against its end edge, its header with it, so the digits line up under one another. */
 .dla-grid-c[data-num],.dla-grid-h[data-num]{justify-content:flex-end}
 .dla-grid-body{position:relative;min-width:100%}
@@ -698,7 +698,7 @@ html[data-mode="paper"] .dla-zoom-over{--dlv-over:color-mix(in srgb,var(--u-text
   .dla .dla-tools .dla-seg>.dla-tool{border-block:8px solid transparent;border-inline:2px solid transparent;border-radius:16px/22px;padding-inline:10px}
   /* A picker in the row (a recording's speed) is one of its tools: the same 32px face, never a slab beside Play. */
   .dla .dla-tools .dlv-pick>select{box-sizing:border-box;border:6px solid transparent;background-clip:padding-box}
-  .dla .dla-tools .dlv-pick::after{inset-inline-end:22px}
+  .dla .dla-tools .dlv-pick>.ic{inset-inline-end:19px}
 }
 /* A finger's reach on a note's pin: under a finger, and in a phone's window (600px or less, route.ts `phone`) wherever any
    pointer is a finger, a touch laptop's narrow window too, whose pins paint 22px as a phone's do. */

@@ -44,7 +44,7 @@ const panel = (name) => `document.querySelector('.us-page .acx .acx-acct[aria-la
 const AREAS = ["General", "Notifications", "Models", "Skills", "Integrations", "Memory", "Vault", "Voice", "Places", "Devices", "Updates"];
 /** The list of areas: the sidebar's body on the desktop, `#/settings` itself on the phone. */
 const areaNames = `(() => {
-  const side = [...document.querySelectorAll('.us-side .us-side-g[role=group] .us-side-row > span:first-child')];
+  const side = [...document.querySelectorAll('.us-side .us-side-g[role=group] .us-side-row > span:not(.us-side-n)')];
   if (side.length) return side.map((e) => e.textContent.trim());
   return [...document.querySelectorAll('.us-root .us-row-n')].map((e) => e.textContent.trim()).slice(0, ${AREAS.length});
 })()`;

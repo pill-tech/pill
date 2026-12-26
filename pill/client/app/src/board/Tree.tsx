@@ -9,8 +9,7 @@ import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { Listbox, ListboxGroup, ListboxGroupLabel, ListboxItem } from "@ui-sdk/solid/listbox";
 import { Popover, PopoverClose, PopoverContent, PopoverTitle, PopoverTrigger, createPopoverController } from "@ui-sdk/solid/popover";
-import { str } from "../ui";
-import { I } from "./icons";
+import { Ic, str } from "../ui";
 import type { Scope } from "./words";
 import { ALL, inScope, num } from "./words";
 
@@ -95,7 +94,7 @@ export function Tree(props: { listing: Listing | null; scope: Scope; pick: (scop
                   >
                     <span class="ab-nm" dir="auto">{it().name}</span>
                     <Show when={it().channel?.pinned && g.label?.text !== "Pinned"}>
-                      <I i="pin" class="ab-pin" />
+                      <Ic i="i-pin" class="ab-i ab-pin" />
                     </Show>
                     <span class={{ "ab-ct": true, num: true, unread: it().unread > 0 }}>
                       {it().unread > 0 ? (it().unread > 999 ? "999+" : num(it().unread)) : it().count ? num(it().count) : ""}
@@ -121,7 +120,7 @@ export function Tree(props: { listing: Listing | null; scope: Scope; pick: (scop
             onPointerEnter={() => setHot(it().value)}
             onPointerLeave={() => setHot("")}
           >
-            <I i="dots" />
+            <Ic i="i-more" class="ab-i" />
           </PopoverTrigger>
         )}
       </For>

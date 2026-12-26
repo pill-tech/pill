@@ -25,7 +25,7 @@
 .dlv-office-diff summary{display:flex;gap:8px;align-items:center;min-height:var(--u-tap);cursor:pointer;font-weight:600;list-style:none}
 .dlv-office-diff summary::-webkit-details-marker{display:none}
 .dlv-office-diff-sum{font-weight:400;color:var(--u-text-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
-.dlv-office-diff-i{flex:none;width:16px;height:16px;margin-inline-start:auto;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;color:var(--u-text-2)}
+.dlv-office-diff-i{flex:none;width:16px;height:16px;margin-inline-start:auto;fill:none;stroke:currentColor;stroke-width:var(--ic-w,2);stroke-linecap:round;stroke-linejoin:round;color:var(--u-text-2)}
 .dlv-office-diff[open] .dlv-office-diff-i{transform:rotate(180deg)}
 .dlv-office-diff ul{margin:4px 0 0;padding:0 0 0 18px;display:grid;gap:4px}
 .dlv-office-diff-more{margin:6px 0 0;color:var(--u-text-2)}

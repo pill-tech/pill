@@ -649,7 +649,7 @@ test("Review 2 P1-A: the Details chevron is drawn in lines, as every sprite icon
   const chev = rules(".u-toast-chev");
   assert.match(chev, /fill: none;/);
   assert.match(chev, /stroke: currentColor;/);
-  assert.match(chev, /stroke-width: 1\.6;/);
+  assert.match(chev, /stroke-width: var\(--ic-w-s, 2\.25\);/);
   assert.match(chev, /width: 13px;\s*height: 13px;/);
   assert.match(rules(".u-toast-item[data-open] .u-toast-chev"), /transform: rotate\(180deg\);/);
 });

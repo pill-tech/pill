@@ -478,7 +478,7 @@ test("sidebar: one Back in the header on a desktop and an iPad, never on a phone
   assert.doesNotMatch(sb, /sh-nav|i-forward|FORWARD_KEY|goForward|canGoForwardHistory|forwardLabel/, "no Forward button, no muted pair");
   assert.doesNotMatch(sb, /disabled=\{!canGoBackHistory\(\)\}/, "never drawn muted");
   const sprite = source("design/sprite.svg");
-  assert.match(sprite, /<symbol id="i-back" viewBox="0 0 24 24"><path d="m14\.5 5\.5-6\.5 6\.5 6\.5 6\.5"\/><\/symbol>/);
+  assert.match(sprite, /<symbol id="i-back" viewBox="0 0 24 24"><path d="M14\.5 5\.5 8 12l6\.5 6\.5"\/><\/symbol>/);
   // #35548 M3: no Forward button in the sidebar, so no reactive Forward label (the pure one stays). The arrow stays in
   // the sprite: other screens draw it (Quick review's Next ask, the palette's Move thread to…).
   assert.match(sprite, /id="i-forward"/);

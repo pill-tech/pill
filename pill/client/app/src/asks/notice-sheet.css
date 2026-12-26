@@ -26,6 +26,7 @@
 .u-sheet.mbi-sheet .mbi-pi > :is(.ic, .pic, .akp-i) {
   width: var(--u-ic-s);
   height: var(--u-ic-s);
+  stroke-width: var(--ic-w, 2);
 }
 .u-sheet.mbi-sheet .mbi-pi > .pic {
   border-radius: calc(var(--u-r-hover) / 2);

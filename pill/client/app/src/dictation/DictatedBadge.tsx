@@ -11,18 +11,9 @@ import { Ic } from "../ui";
 export const DICTATED_HEAD = "Sent with dictation";
 export const DICTATED_BODY = "The agent was told this message was spoken, so it can infer speech-to-text typos and ask if anything is unclear.";
 
-/** Four bars, outlined, in the text's own colour: a waveform at a glance. */
+/** Four bars, the tall one the pill, in the text's own colour: a waveform at a glance. */
 export function WaveMark(props: { class?: string }): JSX.Element {
-  return (
-    <svg class={props.class ?? "wvm"} viewBox="0 0 14 14" width="14" height="14" aria-hidden="true">
-      <g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round">
-        <path d="M2.5 5.5v3" />
-        <path d="M5.5 3v8" />
-        <path d="M8.5 4.5v5" />
-        <path d="M11.5 6v2" />
-      </g>
-    </svg>
-  );
+  return <Ic i="i-wave" class={props.class ?? "wvm"} />;
 }
 
 let made = 0;

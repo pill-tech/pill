@@ -232,10 +232,12 @@ function fakeDoc() {
         attrs: {},
         style: { props: {}, setProperty: (k, v) => (el.style.props[k] = v) },
         setAttribute: (k, v) => (el.attrs[k] = v),
+        append: () => {},
         remove: () => body.children.splice(body.children.indexOf(el), 1),
       };
       return el;
     },
+    createElementNS: () => doc.createElement(),
     addEventListener: (type, fn, opts) => (handlers[type] ??= []).push({ fn, opts }),
     removeEventListener: (type, fn) => (handlers[type] = (handlers[type] ?? []).filter((h) => h.fn !== fn)),
     handlers,

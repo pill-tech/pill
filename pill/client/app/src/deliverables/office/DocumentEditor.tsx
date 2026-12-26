@@ -350,38 +350,14 @@ function repaintLinkTarget(): void {
   else reg.delete("dlv-doclink-target");
 }
 
-/** The 1E tools' glyphs the boards' sprite does not carry (Iter 2C), drawn as it draws: a 24-unit box, its stroke. */
-const GLYPHS_1E = {
-  indentMore: "M4 5.5h16M11 10h9M11 14h9M4 18.5h16M4.5 9.5 7.5 12l-3 2.5",
-  indentLess: "M4 5.5h16M11 10h9M11 14h9M4 18.5h16M7.5 9.5 4.5 12l3 2.5",
-  spacing: "M11 6h9M11 12h9M11 18h9M6.5 4.5v15M4 7l2.5-2.5L9 7M4 17l2.5 2.5L9 17",
-  highlight: "m13.5 4.5 5 5-7.5 7.5H6v-5l7.5-7.5ZM10 8l5 5",
-  rule: "M3.5 12h17M7 7h10M7 17h10",
-  rowAbove: "M4.5 12.5h15v7h-15zM12 3.5v6M9 6.5h6",
-  rowBelow: "M4.5 4.5h15v7h-15zM12 14.5v6M9 17.5h6",
-  rowDelete: "M3.5 8.5h11v7h-11zM17 10l3.5 3.5m0-3.5L17 13.5",
-  colLeft: "M12.5 4.5h7v15h-7zM3.5 12h6M6.5 9v6",
-  colRight: "M4.5 4.5h7v15h-7zM14.5 12h6M17.5 9v6",
-  colDelete: "M8.5 3.5h7v11h-7zM10.25 17l3.5 3.5m0-3.5-3.5 3.5",
-} as const;
-
-/** One of `GLYPHS_1E`, styled as the sprite's icons are (`.ic` in a tool). */
-function Glyph1E(props: { d: string }) {
-  return (
-    <svg class="ic" viewBox="0 0 24 24" aria-hidden="true">
-      <path d={props.d} />
-    </svg>
-  );
-}
-
 /** A table's row and column tools, in Docs' order: what each stages, its words and its glyph. */
 const TABLE_TOOLS = [
-  { id: "row-above", label: DOCS_WORDS.rowAbove, d: GLYPHS_1E.rowAbove },
-  { id: "row-below", label: DOCS_WORDS.rowBelow, d: GLYPHS_1E.rowBelow },
-  { id: "row-delete", label: DOCS_WORDS.rowDelete, d: GLYPHS_1E.rowDelete },
-  { id: "col-left", label: DOCS_WORDS.colLeft, d: GLYPHS_1E.colLeft },
-  { id: "col-right", label: DOCS_WORDS.colRight, d: GLYPHS_1E.colRight },
-  { id: "col-delete", label: DOCS_WORDS.colDelete, d: GLYPHS_1E.colDelete },
+  { id: "row-above", label: DOCS_WORDS.rowAbove, icon: "i-row-above" },
+  { id: "row-below", label: DOCS_WORDS.rowBelow, icon: "i-row-below" },
+  { id: "row-delete", label: DOCS_WORDS.rowDelete, icon: "i-row-del" },
+  { id: "col-left", label: DOCS_WORDS.colLeft, icon: "i-col-left" },
+  { id: "col-right", label: DOCS_WORDS.colRight, icon: "i-col-right" },
+  { id: "col-delete", label: DOCS_WORDS.colDelete, icon: "i-col-del" },
 ] as const;
 type TableTool = (typeof TABLE_TOOLS)[number]["id"];
 
@@ -395,30 +371,6 @@ const RULER_TICKS = Array.from({ length: 67 }, (_, k) => {
 const composing = (e: KeyboardEvent) => e.isComposing || e.keyCode === 229;
 
 const plural = (n: number, one: string, many = `${one}s`) => `${countWord(n)} ${n === 1 ? one : many}`;
-
-/** Bulleted list and Clear formatting: the two glyphs the boards' sprite does not carry, drawn in its stroke. */
-function Glyph(props: { name: "bullets" | "clear" | "menus" }) {
-  return (
-    <svg class="ic" viewBox="0 0 24 24" aria-hidden="true">
-      <Show when={props.name !== "menus"} fallback={<path d="M4 6.5h16M4 12h16M4 17.5h16" />}>
-      <Show
-        when={props.name === "bullets"}
-        fallback={
-          <>
-            <path d="M6 5.5h11M11.5 5.5V19" />
-            <path d="m5 4.5 14 15" />
-          </>
-        }
-      >
-        <path d="M10 6.5h10M10 12h10M10 17.5h10" />
-        <circle cx="5.25" cy="6.5" r="1.35" fill="currentColor" stroke="none" />
-        <circle cx="5.25" cy="12" r="1.35" fill="currentColor" stroke="none" />
-        <circle cx="5.25" cy="17.5" r="1.35" fill="currentColor" stroke="none" />
-      </Show>
-      </Show>
-    </svg>
-  );
-}
 
 export const VIEW_WORDS = {
   group: "Document view",
@@ -3765,6 +3717,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
               <span class="dlv-docs-check" aria-hidden="true" />
               {DOCS_WORDS.zoom}
               <span class="dlv-docs-hint dlv-docs-num">{zoomWord(zoom())}</span>
+              <Ic i="i-chev" class="ic s dlv-docs-go" />
             </MenuSubTrigger>
             <MenuSubContent class="pop upop dlv-menu dlv-docs-pop" sideOffset={2} collisionPadding={8}>
               {zoomItems()}
@@ -3836,7 +3789,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
     <For each={TABLE_TOOLS}>
       {(t) => (
         <MenuItem class="mi" destructive={t.id.endsWith("delete")} disabled={tableToolOff(t.id)} onSelect={() => void tableTool(t.id)}>
-          <Glyph1E d={t.d} />
+          <Ic i={t.icon} />
           {t.label}
         </MenuItem>
       )}
@@ -3867,6 +3820,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
             <MenuSub>
               <MenuSubTrigger class="mi dlv-docs-sub dlv-docs-table-item" disabled={noInsert()}>
                 {DOCS_WORDS.table}
+                <Ic i="i-chev" class="ic s dlv-docs-go" />
               </MenuSubTrigger>
               <MenuSubContent class="pop upop dlv-menu dlv-docs-pop dlv-docs-tablepick" sideOffset={2} collisionPadding={8} aria-label={DOCS_WORDS.insertTable}>
                 {tablePicker()}
@@ -3888,6 +3842,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
             <MenuSub>
               <MenuSubTrigger class="mi dlv-docs-sub" disabled={noTools() || pagesOn()}>
                 {DOCS_WORDS.text}
+                <Ic i="i-chev" class="ic s dlv-docs-go" />
               </MenuSubTrigger>
               <MenuSubContent class="pop upop dlv-menu dlv-docs-pop" sideOffset={2} collisionPadding={8}>
                 <MenuItem class="mi" shortcut="mod+b" onSelect={() => void act("bold")}>
@@ -3914,6 +3869,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
             <MenuSub>
               <MenuSubTrigger class="mi dlv-docs-sub" disabled={noTools() || pagesOn()}>
                 {DOCS_WORDS.styles}
+                <Ic i="i-chev" class="ic s dlv-docs-go" />
               </MenuSubTrigger>
               <MenuSubContent class="pop upop dlv-menu dlv-docs-pop" sideOffset={2} collisionPadding={8}>
                 {styleItems(true)}
@@ -3922,6 +3878,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
             <MenuSub>
               <MenuSubTrigger class="mi dlv-docs-sub" disabled={noTools() || pagesOn()}>
                 {DOCS_WORDS.align}
+                <Ic i="i-chev" class="ic s dlv-docs-go" />
               </MenuSubTrigger>
               <MenuSubContent class="pop upop dlv-menu dlv-docs-pop" sideOffset={2} collisionPadding={8}>
                 <For each={ALIGNMENTS}>
@@ -3937,6 +3894,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
             <MenuSub>
               <MenuSubTrigger class="mi dlv-docs-sub" disabled={noTools() || pagesOn()}>
                 {DOCS_WORDS.lists}
+                <Ic i="i-chev" class="ic s dlv-docs-go" />
               </MenuSubTrigger>
               <MenuSubContent class="pop upop dlv-menu dlv-docs-pop" sideOffset={2} collisionPadding={8}>
                 <MenuItem class="mi" shortcut="mod+shift+8" disabled={!listReady("bullet")} title={listMissing("bullet") ? DOCS_WORDS.noBullets : undefined} onSelect={() => void act("list-bullet")}>
@@ -3954,22 +3912,22 @@ export default function DocumentEditor(props: OfficeEditorProps) {
             <MenuSub>
               <MenuSubTrigger class="mi dlv-docs-sub" disabled={noTools() || pagesOn()}>
                 {DOCS_WORDS.lineSpacing}
+                <Ic i="i-chev" class="ic s dlv-docs-go" />
               </MenuSubTrigger>
               <MenuSubContent class="pop upop dlv-menu dlv-docs-pop" sideOffset={2} collisionPadding={8}>
                 {spacingItems()}
               </MenuSubContent>
             </MenuSub>
             <MenuItem class="mi" disabled={noTools() || pagesOn()} onSelect={() => void keep(() => indentBy(1))}>
-              <Glyph1E d={GLYPHS_1E.indentMore} />
               {DOCS_WORDS.indentMore}
             </MenuItem>
             <MenuItem class="mi" disabled={noTools() || pagesOn() || toolIndent() <= 0} onSelect={() => void keep(() => indentBy(-1))}>
-              <Glyph1E d={GLYPHS_1E.indentLess} />
               {DOCS_WORDS.indentLess}
             </MenuItem>
             <MenuSub>
               <MenuSubTrigger class="mi dlv-docs-sub" disabled={!tableAt() || noInsert()}>
                 {DOCS_WORDS.table}
+                <Ic i="i-chev" class="ic s dlv-docs-go" />
               </MenuSubTrigger>
               <MenuSubContent class="pop upop dlv-menu dlv-docs-pop" sideOffset={2} collisionPadding={8}>
                 {tableItems()}
@@ -4125,11 +4083,16 @@ export default function DocumentEditor(props: OfficeEditorProps) {
       menus={docMenus()}
       label={DOCS_WORDS.menus}
       triggerClass="dlv-tool is-icon dlv-docs-menus"
-      glyph={<Glyph name="menus" />}
+      glyph={<Ic i="i-menu" />}
       contentClass="pop upop dlv-menu dlv-docs-pop dlv-docs-drill"
       side={phone() ? "top" : "bottom"}
       rowClass="mi dlv-docs-sub"
-      row={(m) => m.label}
+      row={(m) => (
+        <>
+          {m.label}
+          <Ic i="i-chev" class="ic s dlv-docs-go" />
+        </>
+      )}
       backClass="mi dlv-docs-back"
       back={(m) => (
         <>
@@ -4261,7 +4224,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
         {/* Highlight: a marker over a bar of the highlight in force (none: an empty bar); Word's five and None. */}
         <Menu>
           <MenuTrigger class="dlv-tool is-icon dlv-docs-color dlv-docs-highlight" disabled={noTools()} aria-label={DOCS_WORDS.highlight} title={DOCS_WORDS.highlight} data-unset={highlightHex() ? undefined : "true"}>
-            <Glyph1E d={GLYPHS_1E.highlight} />
+            <Ic i="i-highlight" />
             <span class="dlv-docs-colorbar" aria-hidden="true" style={{ background: highlightHex() ? `#${highlightHex()}` : "transparent" }} />
           </MenuTrigger>
           <MenuContent class="pop upop dlv-menu dlv-docs-pop dlv-docs-palette dlv-docs-hlpalette" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label={DOCS_WORDS.highlight}>
@@ -4294,17 +4257,17 @@ export default function DocumentEditor(props: OfficeEditorProps) {
       <ToolGroup label={DOCS_WORDS.paragraph} class="dlv-docs-para">
         <Menu>
           <MenuTrigger class="dlv-tool is-icon dlv-docs-spacing" disabled={noTools()} aria-label={DOCS_WORDS.lineSpacing} title={DOCS_WORDS.lineSpacing}>
-            <Glyph1E d={GLYPHS_1E.spacing} />
+            <Ic i="i-spacing" />
           </MenuTrigger>
           <MenuContent class="pop upop dlv-menu dlv-docs-pop dlv-docs-spacings" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label={DOCS_WORDS.lineSpacing}>
             {spacingItems()}
           </MenuContent>
         </Menu>
         <button type="button" class="dlv-tool is-icon" aria-label={DOCS_WORDS.indentLess} title={DOCS_WORDS.indentLess} disabled={noTools() || toolIndent() <= 0} onClick={() => void keep(() => indentBy(-1))}>
-          <Glyph1E d={GLYPHS_1E.indentLess} />
+          <Ic i="i-indent-less" />
         </button>
         <button type="button" class="dlv-tool is-icon" aria-label={DOCS_WORDS.indentMore} title={DOCS_WORDS.indentMore} disabled={noTools()} onClick={() => void keep(() => indentBy(1))}>
-          <Glyph1E d={GLYPHS_1E.indentMore} />
+          <Ic i="i-indent-more" />
         </button>
       </ToolGroup>
       <ToolSep />
@@ -4318,7 +4281,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
           disabled={noTools() || !listReady("bullet")}
           onClick={() => void act("list-bullet")}
         >
-          <Glyph name="bullets" />
+          <Ic i="i-bullets" />
         </button>
         <IconTool
           icon="i-list"
@@ -4328,7 +4291,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
           onClick={() => void act("list-number")}
         />
         <button type="button" class="dlv-tool is-icon" aria-label={DOCS_WORDS.clear} title={keyTip(DOCS_WORDS.clear, "mod+\\")} disabled={noTools()} onClick={() => void act("clear")}>
-          <Glyph name="clear" />
+          <Ic i="i-clear-fmt" />
         </button>
       </ToolGroup>
       <ToolSep />
@@ -4343,7 +4306,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
           </MenuContent>
         </Menu>
         <button type="button" class="dlv-tool is-icon dlv-docs-ruletool" aria-label={DOCS_WORDS.rule} title={DOCS_WORDS.rule} disabled={noInsert()} onClick={() => void keep(() => insertRule())}>
-          <Glyph1E d={GLYPHS_1E.rule} />
+          <Ic i="i-rule" />
         </button>
         <Show when={!coarse()}>{linkTool()}</Show>
       </ToolGroup>
@@ -4354,7 +4317,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
           <For each={TABLE_TOOLS}>
             {(t) => (
               <button type="button" class="dlv-tool is-icon" data-table-tool={t.id} aria-label={t.label} title={t.label} disabled={tableToolOff(t.id)} onClick={() => void tableTool(t.id)}>
-                <Glyph1E d={t.d} />
+                <Ic i={t.icon} />
               </button>
             )}
           </For>

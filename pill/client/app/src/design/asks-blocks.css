@@ -208,7 +208,7 @@
    under the pointer; it never competes with the blocks above it. */
 .ak-raw>summary{display:inline-flex;align-items:center;gap:6px;min-height:28px;cursor:pointer;color:var(--u-text-2);list-style:none;transition:color var(--u-fast,120ms) ease}
 .ak-raw>summary::-webkit-details-marker{display:none}
-.ak-raw>summary>.ak-raw-c{flex:none;width:14px;height:14px;transition:transform var(--u-fast,120ms) ease}
+.ak-raw>summary>.ak-raw-c{flex:none;width:14px;height:14px;stroke-width:var(--ic-w-s,2.25);transition:transform var(--u-fast,120ms) ease}
 .ak-raw[open]>summary>.ak-raw-c{transform:rotate(180deg)}
 @media (hover:hover){.ak-raw>summary:hover{color:var(--u-text)}}
 .ak-raw>summary:focus-visible{outline:2px solid var(--u-text);outline-offset:2px;border-radius:4px}

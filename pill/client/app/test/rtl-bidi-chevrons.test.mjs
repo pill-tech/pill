@@ -3,7 +3,7 @@
 //   A. Words that keep their own order: a label of Latin, numbers and punctuation ("8 s ago", "0 of 8 active",
 //      "Cobalt, Hive", "+14155550100", "14 shards can't fit the runner budget") in an inline isolate (`<bdi>`, or a
 //      `dir="auto"` part), never a block turned left to right, so the line keeps its page's start edge.
-//   B. A directional mark (`i-chev`, `i-back`, `i-forward`, `i-arrow-l`) points the way the page reads: a closed fold
+//   B. A directional mark (`i-chev`, `i-back`, `i-forward`, and the rest `turns.ts` names) points the way the page reads: a closed fold
 //      and a row that opens a page point left, an open fold down, Back right; never turned twice; a row's chevron
 //      drawn onto the column's end edge by its `<use>`'s translate stays on that edge.
 //   C. Spacing by the words' direction (Review 1 N1, #48516), and code and changes left to right on any page.
@@ -25,7 +25,8 @@ const css = (p) => flat(raw(p));
 /** Every rule (selector, body) of a flattened sheet whose selector matches `sel`. */
 const rules = (text, sel) => [...text.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, s, b]) => [s.trim(), b.trim()]).filter(([s]) => sel.test(s));
 const RTL = ":is([dir=rtl],[dir=rtl] *)";
-const MARKS = ['[href="#i-chev"]', '[href="#i-back"]', '[href="#i-forward"]', '[href="#i-arrow-l"]', '[href="#bi-back"]'];
+/** The marks a deliverable's own sheets turn; the rest that turn do everywhere. */
+const MARKS = ["i-chev", "i-back", "i-forward"];
 const SHEETS = readdirSync(SRC, { recursive: true })
   .filter((f) => f.endsWith(".css") && !f.split(/[\\/]/).includes("deliverables"))
   .map((f) => [relative(SRC, resolve(SRC, f)).split("\\").join("/"), css(f)]);
@@ -39,12 +40,48 @@ test("B: right to left, every sprite chevron, Back and Forward turns by `scale: 
   const t = css("design/rtl-chevrons.css");
   assert.doesNotMatch(t, /:dir\(/, "never :dir() (css-dir-lowering.test.mjs)");
   assert.doesNotMatch(t, /text-align\s*:\s*(?:left|right)/, "no physical alignment (wip/app-rtl-text-align)");
-  const [[sel, body]] = rules(t, /^svg:is\(\[dir=rtl\]/);
-  for (const m of MARKS) assert.ok(sel.includes(m), `the generic rule names ${m}`);
+  const [[sel, body], [all, allBody]] = rules(t, /^html svg\[data-turns/);
   assert.ok(sel.includes(RTL), "by the dir attribute");
-  // Nothing under a deliverable: a value its marks inherit, never a selector that asks a mark what stands round it (css-has-perf.test.mjs).
-  assert.deepEqual(rules(t, /^\[class/), [['[class^="dlv"], [class*=" dlv"]', "--mark-turn: none;"]], "nothing under a deliverable");
+  assert.equal(sel, `html svg[data-turns]${RTL}`, "no class round the mark is asked: a class changed on a list would style all in it again");
+  // Nothing under a deliverable: it says so itself, and what is inside it inherits that.
+  assert.deepEqual(rules(t, /^\[class\^="dlv"\]/), [['[class^="dlv"], [class*=" dlv"]', "--mark-turn: none;"]]);
   assert.equal(body, "scale: var(--mark-turn, -1 1);", "the individual transform property: a rule's own `transform` (an open fold's turn) composes with it");
+  // The rest that lie along the line of reading turn everywhere, a deliverable's tools too: the same weight, and later.
+  assert.equal(all, `html svg[data-turns="all"]${RTL}`);
+  assert.equal(allBody, "scale: -1 1;");
+  // Which marks turn: the same wherever the app draws the sprite, said on the `<svg>`; no `:has()` asks an icon.
+  assert.doesNotMatch(t, /:has\(/);
+  const sets = (f) => [...raw(f).matchAll(/new Set\(\[([^\]]*)\]\)/g)].map((m) => [...m[1].matchAll(/"(i-[\w-]+)"/g)].map((x) => x[1])).filter((x) => x.length);
+  const [few, rest] = sets("turns.ts");
+  assert.deepEqual(few, MARKS);
+  assert.ok(rest.length > 15 && new Set([...few, ...rest]).size === few.length + rest.length, "each mark named once");
+  assert.deepEqual(sets("deliverables/adapters/shared.tsx"), [few, rest], "the deliverables' copy of the two sets");
+  const sprite = raw("design/sprite.svg");
+  for (const id of [...few, ...rest]) assert.ok(sprite.includes(`id="${id}"`), `${id} is in the sprite`);
+  assert.match(raw("ui.tsx"), /data-turns=\{turns\(props\.i\)\} aria-hidden="true">\s*<use href=\{`#\$\{props\.i\}`\} \/>/);
+  for (const f of ["attach/drag.ts", "attach/entityMarks.ts", "shell/swipeBack.ts"]) assert.match(raw(f), /if \(turn !== undefined\) svg\.setAttribute\("data-turns", turn\);/, f);
+  // Every other `<use>` in the app names a mark that never turns (a brand's, Pause, a change's kind), or is the secret
+  // form's own page (no right to left sheet).
+  const drawn = readdirSync(SRC, { recursive: true }).map((f) => String(f).split("\\").join("/")).filter((f) => /\.tsx?$/.test(f) && /<use href|createElementNS\([^)]*"use"\)/.test(raw(f))).sort();
+  assert.deepEqual(drawn, ["attach/drag.ts", "attach/entityMarks.ts", "chat/ChannelChat.tsx", "deliverables/adapters/shared.tsx", "secret-form/bits.tsx", "settings/integrations/SetupKinds.tsx", "shell/swipeBack.ts", "thread/Changes.tsx", "ui.tsx"], "a new place that draws the sprite: give it `data-turns`");
+});
+
+test("B: a pair that points apart left to right does right to left, on a page and in a deliverable; digits are never mirrored", async () => {
+  const { turns } = await import("../src/turns.ts");
+  // Where each stands: "" is held still in a deliverable, "all" turns there too. A pair split between the two would point one way.
+  for (const [a, b] of [["i-arrow-l", "i-go"], ["i-back", "i-forward"], ["i-undo", "i-redo"], ["i-indent-less", "i-indent-more"]]) assert.ok(turns(a) !== undefined && turns(a) === turns(b), `${a} and ${b}: ${turns(a)}, ${turns(b)}`);
+  assert.equal(turns("i-arrow-l"), "all");
+  // A numbered list shows a 1 and a 2; a bulleted one no words at all.
+  assert.deepEqual([turns("i-list"), turns("i-bullets")], [undefined, "all"]);
+  // Slides' three pairs: Previous and Next in a show, Move slide left and right, and Position, which moves to a side of
+  // the slide, so its rail is laid left to right on any page and its arrows are held as drawn.
+  const deck = raw("deliverables/office/PresentationEditor.tsx");
+  assert.match(deck, /aria-label="Previous slide"[^\n]*>\n\s*<Ic i="i-arrow-l" \/>[\s\S]{0,500}?aria-label="Next slide"[^\n]*>\n\s*<Ic i="i-go" \/>/);
+  assert.match(deck, /icon: "i-arrow-l", label: "Move slide left" \} : \{ icon: "i-go", label: "Move slide right"/);
+  assert.match(deck, /<div class="dlv-od-seg" dir="ltr" role="group" aria-label="Position">\s*<IconTool icon="i-arrow-l" label="Move shape left"[^\n]*\n\s*<IconTool icon="i-go" label="Move shape right"/);
+  // A file's foot, over an ask: Previous and Next among its files.
+  assert.match(raw("deliverables/DeliverableOverlay.tsx"), /<IconBtn icon="i-arrow-l" label="Previous"[^\n]*\n[^\n]*\n\s*<IconBtn icon="i-go" label="Next"/);
+  assert.deepEqual(rules(css("design/rtl-chevrons.css"), /^\.dlv-od-seg/), [[".dlv-od-seg[dir=ltr] svg[data-turns]", "scale: none;"]]);
 });
 
 test("B: a mark that already turns by its own scaleX(-1) right to left is never turned twice (every such rule, every sheet)", () => {
@@ -83,10 +120,9 @@ test("B: a mark that already turns by its own scaleX(-1) right to left is never 
           for (const one of each(subj)) found.push([f, one]);
         }
   }
-  // Marks the generic rule never reaches, so nothing to reset: not the sprite's (the edge pull's own drawn chevron, a
-  // chat bubble's tail, a View's text arrow "→"), or a sprite glyph it does not turn (`i-from`: the
-  // provenance strip's, and the "Asked by" row's in Thread.tsx; `i-go`: a raised level's, in SetupSheet.tsx).
-  const NOT_SPRITE = new Set([".bd .app.r27>.sb-pull>.sb-grip>svg", ".s10k .rn[data-side=out] .cctail", ".vw-marr", ".hv-src>.hv-ic", ".th .run-asked .act-i", ".um-int-rise>.u-ic"]);
+  // Marks the generic rule never reaches, so nothing to reset: not the sprite's (a chat bubble's
+  // tail).
+  const NOT_SPRITE = new Set([".s10k .rn[data-side=out] .cctail"]);
   const missing = found.filter(([, s]) => !NOT_SPRITE.has(s) && !covered.includes(s)).map(([f, s]) => `${f}: ${s}`);
   assert.deepEqual([...new Set(missing)], [], "a mirrored mark the reset misses: it would point back");
   // And the other way: a mark the list stands aside for that no longer turns itself would point as left to right does.
@@ -96,7 +132,7 @@ test("B: a mark that already turns by its own scaleX(-1) right to left is never 
   assert.deepEqual(stale(listed, own), [], "a mark the reset lists with no turn of its own left: take it off the list");
   // The marks this sheet turns itself, by their `<use>`: their reset has that turn beside it, and no other sheet turns
   // them again, by any property (`transform: scaleX(-1)` there would compose with this sheet's `scale` and undo it).
-  const byUse = rules(t, /^(?!svg:).*> use:is\(/).flatMap(([s, b]) => (assert.match(b, /^scale: -1 1;/, s), each(s.replaceAll(RTL, "").replace(/ > use:is\(.*$/, " > use"))));
+  const byUse = rules(t, /> use$/).flatMap(([s, b]) => (assert.match(b, /^scale: -1 1;/, s), each(s.replaceAll(RTL, "").replace("[data-turns]", ""))));
   assert.deepEqual([...byUse].sort(), covered.filter((s) => !listed.includes(s)).sort(), "each reset row's `<use>` turned, and no other's");
   const twice = (turns) => turns.filter(([, s]) => byUse.includes(s)).map(([f, s]) => `${f}: ${s}`);
   assert.deepEqual(twice([["x.css", ".us-row-e>.ic"], ["x.css", ".fh>.chv"]]), ["x.css: .us-row-e>.ic"], "the guard's own measure");
@@ -108,13 +144,14 @@ test("B: a mark that already turns by its own scaleX(-1) right to left is never 
 test("B: a row whose chevron's ink a <use> translate draws onto the end edge turns its <use>, never its <svg> (the translate stays the way it says)", () => {
   const t = css("design/rtl-chevrons.css");
   // A Settings row's pair and a Places phone row's pair, each its own rule (no `.plc2` rule on a Settings row's parts).
-  for (const head of [/^:is\(\.us-row-e > \.ic, \.us-row-go > \.ic, \.nvr > \.nvv\):is/, /^\.plc2 \.pls-nodes \.nds > li\.ndr-p \.an > \.cv:is/]) {
+  for (const head of [/^:is\(\.us-row-e > \.ic, \.us-row-go > \.ic, \.nvr > \.nvv\)/, /^\.plc2 \.pls-nodes \.nds > li\.ndr-p \.an > \.cv/]) {
     const svgReset = rules(t, head).find(([s]) => !s.includes("> use"));
     const useTurn = rules(t, head).find(([s]) => s.includes("> use"));
     assert.ok(svgReset && useTurn, String(head));
     assert.equal(svgReset[1], "scale: none;");
     assert.equal(useTurn[1], "scale: -1 1; transform-origin: 50% 50%;");
-    for (const m of MARKS) assert.ok(useTurn[0].includes(m), m);
+    // Any mark that turns, the arrow of a row that opens elsewhere (`i-open`) too; never a tick or a choice's arrow.
+    assert.ok(useTurn[0].includes(`[data-turns]${RTL} > use`), useTurn[0]);
   }
   // Every right-to-left `<use>` translate in the app is one of those rows' (a new one would need the same care).
   const seen = [];

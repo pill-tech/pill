@@ -6,9 +6,12 @@
     android:viewportWidth="24"
     android:viewportHeight="24">
     <path
-        android:pathData="M12 4.5c-4.7 0-8.5 3.100-8.5 7 0 2 1 3.800 2.700 5.100L5.500 20l4-1.400c.8.200 1.600.300 2.500.300 4.700 0 8.500-3.100 8.500-7s-3.800-7-8.500-7Z"
+        android:pathData="M9 4h6a6 6 0 0 1 6 6v1a6 6 0 0 1-6 6H9.5L5.7 20.1A.7.7 0 0 1 4.5 19.6V15a6 6 0 0 1-1.5-4v-1A6 6 0 0 1 9 4Z"
         android:strokeColor="#FF000000"
-        android:strokeWidth="1.7"
+        android:strokeWidth="2"
         android:strokeLineCap="round"
         android:strokeLineJoin="round"/>
+    <path
+        android:pathData="M10 8.5h4a2 2 0 0 1 2 2v0a2 2 0 0 1 -2 2h-4a2 2 0 0 1 -2 -2v0a2 2 0 0 1 2 -2Z"
+        android:fillColor="#FF000000"/>
 </vector>

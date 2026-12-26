@@ -624,7 +624,7 @@ html[data-u-at="phone"] {
   flex: none;
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.6;
+  stroke-width:var(--ic-w,2);
   stroke-linecap: round;
   stroke-linejoin: round;
 }
@@ -803,6 +803,7 @@ html[data-u-at="phone"] .u-btn {
 .u-chip > .u-ic {
   width: 14px;
   height: 14px;
+  stroke-width: var(--ic-w-s, 2.25);
 }
 
 .u-kbd {
@@ -1643,6 +1644,7 @@ html[data-u-at="phone"] input.u-input:not(.mono, .np-name, .lnnum > .u-input)::p
 .u-field-h > .u-ic {
   width: 14px;
   height: 14px;
+  stroke-width: var(--ic-w-s, 2.25);
   margin-top: 1px;
   color: var(--u-fault);
 }
@@ -2411,6 +2413,7 @@ html[data-u-at="phone"] .u-code pre,
 .u-search-x > .u-ic {
   width: 14px;
   height: 14px;
+  stroke-width: var(--ic-w-s, 2.25);
 }
 .u-search-x:focus-visible {
   outline: 2px solid var(--u-text);
@@ -2758,7 +2761,7 @@ html[data-mode="paper"] .u-toasts {
   flex: none;
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.6;
+  stroke-width:var(--ic-w-s,2.25);
   stroke-linecap: round;
   stroke-linejoin: round;
 }
@@ -2902,6 +2905,7 @@ html[data-mode="paper"] .u-toasts {
 .u-toast-x .u-toast-ic {
   width: 13px;
   height: 13px;
+  stroke-width: var(--ic-w-s, 2.25);
 }
 /* 2. Details: one calm recessed panel, full width, above the footer; its trace under a hairline, never a box in a box. */
 .u-toast-details {
@@ -3005,7 +3009,7 @@ html[data-mode="paper"] .u-toasts {
   height: 13px;
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.6;
+  stroke-width: var(--ic-w-s, 2.25);
   stroke-linecap: round;
   stroke-linejoin: round;
   transition: transform var(--u-move) var(--u-toast-spring);

@@ -38,7 +38,7 @@ import { deliverableExt } from "../office/officeFormats";
 import { CARD_MOST, SVG, imagePlan, isSvgBytes, svgBytes } from "./safety";
 import { dropLocalFile, holdLocalFile, localRangeOf } from "../localBytes";
 import { emitIfValid, geometrySelector } from "./selectors";
-import { DROPPED, DroppedCard, FileTile, Notice, Streaming, Tool, ToolGroup, ToolSep, fetchBounded, fractionIn, isControl, notesOfKind, useReread, useStream, useViewerSaveState } from "./shared";
+import { DROPPED, DroppedCard, FileTile, Glyph, Notice, Streaming, Tool, ToolGroup, ToolSep, fetchBounded, fractionIn, isControl, notesOfKind, useReread, useStream, useViewerSaveState } from "./shared";
 import type { ReadBytes, Stream } from "./shared";
 import { fileUrl } from "../../md/imageRef";
 import { typingIn } from "../../shell/typing";
@@ -735,11 +735,7 @@ function ImageView(props: DeliverableAdapterProps): JSX.Element {
             <Streaming name={props.deliverable.name} progress={progress()} onCancel={cancel} inline={props.placement === "inline"} wait={
             <div class="dla-media-wait dla-img-wait" role="status" aria-label="Loading picture">
               <span class="dla-media-wait-i" aria-hidden="true">
-                <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
-                  <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2" />
-                  <circle cx="5.75" cy="6.25" r="1.25" fill="currentColor" stroke="none" />
-                  <path d="M2.5 12l3.75-3.75 2.5 2.5 2-2 3 3" />
-                </svg>
+                <Glyph i="i-img" />
               </span>
               <span class="dla-media-wait-bar" aria-hidden="true" />
             </div>
@@ -805,9 +801,7 @@ function ImageView(props: DeliverableAdapterProps): JSX.Element {
                         }}
                       >
                         <span class="dla-cut-grip" aria-hidden="true">
-                          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                            <path d="m9 7-5 5 5 5M15 7l5 5-5 5" />
-                          </svg>
+                          <Glyph i="i-code" />
                         </span>
                       </div>
                     </>

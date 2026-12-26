@@ -1,0 +1,19 @@
+{
+  "why": "Drawings in the app's sprite that are not Pill's to redraw: harness marks (pg-), channel marks (mk-), demo project art (pj-) and demo pictures (ph-). Each is let in by its id and the hash of its drawing, never by how its name begins.",
+  "symbols": {
+    "pg-claude": "0fed4fb9e7b8",
+    "pg-codex": "5e50d2ebf041",
+    "pg-opencode": "31e55fdc4200",
+    "pg-mac": "69de23708add",
+    "pj-cobalt": "c189f2bafe38",
+    "pg-dec": "263b93403eea",
+    "ph-shot1": "4a713660ccfe",
+    "ph-shot2": "67784477a59f",
+    "ph-board": "e8a42ff60334",
+    "ph-video": "2e0227f29647",
+    "ph-page": "2875e0d402ba",
+    "ph-page2": "6993224fefb8",
+    "ph-video-f": "a86eaf6fa719",
+    "mk-imessage": "77e03c641ddb"
+  }
+}

@@ -22,14 +22,9 @@
   transition: background var(--u-fast, 120ms) var(--u-ease-out, ease-out), color var(--u-fast, 120ms) var(--u-ease-out, ease-out);
   pointer-events: none;
 }
-.u-swb::before {
-  content: "";
-  width: 10px;
-  height: 10px;
-  margin-left: 4px;
-  border-left: 2px solid currentColor;
-  border-bottom: 2px solid currentColor;
-  transform: rotate(45deg);
+.u-swb > .u-ic {
+  width: 20px;
+  height: 20px;
 }
 /* The pill comes in from its own width, not the round mark's 44px, so its chevron is never cut at the edge while its
    words already show: hidden past the edge at the start, 12px in once let go would go back. */
@@ -37,11 +32,11 @@
   transform: translateX(calc((-100% - 4px) * (1 - var(--swb-p)) + 12px * var(--swb-p))) scale(calc(0.9 + var(--swb-p) * 0.1));
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   box-sizing: border-box;
   width: auto;
   max-width: 180px;
-  padding: 0 14px 0 12px;
+  padding: 0 14px 0 8px;
   font: var(--u-t-ui);
 }
 .u-swb-l {
@@ -70,18 +65,14 @@
   left:auto;
   transform:translateX(calc(44px - var(--swb-p) * 56px)) scale(calc(0.8 + var(--swb-p) * 0.2));
 }
-.u-swb:is([dir=rtl],[dir=rtl] *)::before,.u-swb[data-rtl]::before{
-  margin-right:4px;
-  margin-left:0;
-  transform:rotate(-135deg);
-}
-.u-swb[data-label]:is([dir=rtl],[dir=rtl] *),.u-swb[data-label][data-rtl]{padding:0 12px 0 14px;transform:translateX(calc((100% + 4px) * (1 - var(--swb-p)) - 12px * var(--swb-p))) scale(calc(0.9 + var(--swb-p) * 0.1))}
+/* `data-turns` turns the chevron under a `dir`; a page right to left by its style alone says it here. */
+.u-swb[data-rtl]>.u-ic{scale:-1 1}
+.u-swb[data-label]:is([dir=rtl],[dir=rtl] *),.u-swb[data-label][data-rtl]{padding:0 8px 0 14px;transform:translateX(calc((100% + 4px) * (1 - var(--swb-p)) - 12px * var(--swb-p))) scale(calc(0.9 + var(--swb-p) * 0.1))}
 /* Less motion: the pill comes in without growing, from its own width. */
 @media (prefers-reduced-motion:reduce){
   .u-swb[data-label]{transform:translateX(calc((-100% - 4px) * (1 - min(1, var(--swb-p) * 2)) + 12px * min(1, var(--swb-p) * 2)))}
   .u-swb[data-label]:is([dir=rtl],[dir=rtl] *),.u-swb[data-label][data-rtl]{transform:translateX(calc((100% + 4px) * (1 - min(1, var(--swb-p) * 2)) - 12px * min(1, var(--swb-p) * 2)))}
 }
-.u-swb[data-label]::before{flex:none}
 
 /* The screen following the finger (shell/swipeBack.ts `trackPane`): the pane in front moves aside 1:1, drawn on the GPU,
    over the screen behind it, dimmed. How far each part is, and its spring once let go, are written on the part itself

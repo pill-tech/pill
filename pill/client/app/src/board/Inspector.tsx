@@ -7,11 +7,10 @@ import type { Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@ui-sdk/solid/tabs";
-import { str } from "../ui";
+import { Ic, str } from "../ui";
 import { fullTime, isoTime } from "../times";
 import { plainReason } from "../attach/format";
 import type { Msg } from "./feed";
-import { I } from "./icons";
 import type { BoardCtx } from "./Row";
 import { Author, DataChip, Handle, Labels, MsgRow, Words } from "./Row";
 import { HOLDS, clock, left, num, scheduleWhere, titleOf } from "./words";
@@ -176,7 +175,7 @@ function ThreadPart(props: { b: BoardCtx; view: Accessor<ThreadView | null>; now
                 <bdi>{n() === 1 ? "1 reply" : `${num(n())} replies`}</bdi>
               </span>
               <button type="button" class="ab-rep" onClick={() => props.act.copyLink(root().seq)}>
-                <I i="link" />
+                <Ic i="i-link" class="ab-i" />
                 Copy link
               </button>
             </p>
@@ -321,7 +320,7 @@ export function Inspector(props: {
         <Show when={props.close}>
           {(close) => (
             <button type="button" class="ab-ib ab-x" aria-label="Close" onClick={() => close()()}>
-              <I i="x" />
+              <Ic i="i-x" class="ab-i" />
             </button>
           )}
         </Show>

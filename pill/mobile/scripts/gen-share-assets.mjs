@@ -2,10 +2,10 @@
 // The share sheet's drawings (Wave N6 round 2, waves/active #41744 section 6), written from the official files, never
 // drawn by hand: Glossy Buddy's two cuts (the small one from the web app's own `client/app/src/design/`, the full one
 // copied verbatim from the brand kit into `pill/mobile/share-brand/`), each cropped to the spec's view box, and the
-// sheet's glyphs lifted from the web app's sprite (`client/app/src/design/sprite.svg`): seven of its own (`i-x` at
-// stroke 2.1; `i-doc`, `i-mic`, `i-link`, `i-words`, `i-img`, `i-bubble`, `i-search` at 1.7; `i-back` at 2.1; `i-x` again
-// as Clear at 2.6) and the 22 project glyphs of
-// `GLYPH_DRAWINGS` (ui.tsx) at 1.7. Round caps and joins, 24-unit drawings scaled to their box.
+// sheet's glyphs lifted from the web app's sprite (`client/app/src/design/sprite.svg`): ten of its own (`i-x`
+// twice: Close, and Clear) and the 22 project glyphs of `GLYPH_DRAWINGS` (ui.tsx), all at the icon system's one line
+// (`LINE`), but a bare sign's own heavier one (`i-x` carries 2.5): `sprite-glyph.mjs` reads each symbol and writes it for each platform, its lines as
+// lines with round caps and joins, its solid parts solid.
 //
 //   node scripts/gen-share-assets.mjs           writes them
 //   node scripts/gen-share-assets.mjs --check   exits 1 when a written file differs from what it would write
@@ -19,6 +19,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { androidGlyph, attrs, fmt, iosGlyph, num, pathOf, symbolOf } from "./sprite-glyph.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const MOBILE = resolve(HERE, "..");
@@ -37,19 +38,21 @@ export const MARKS = [
   { name: "buddy_full", path: join(MOBILE, "share-brand/pill-dev-mascot.svg"), from: "share-brand/pill-dev-mascot.svg", crop: [91, 25, 330, 466] },
 ];
 
+/** The icon system's one line, on its 24 grid (assets/brand/icon-system/README.md). */
+const LINE = 2;
 /** The sheet's own glyphs: its name, the sprite symbol, the stroke. */
 export const ICONS = [
-  { name: "close", symbol: "i-x", stroke: 2.1 },
-  { name: "doc", symbol: "i-doc", stroke: 1.7 },
-  { name: "mic", symbol: "i-mic", stroke: 1.7 },
-  { name: "link", symbol: "i-link", stroke: 1.7 },
-  { name: "words", symbol: "i-words", stroke: 1.7 },
-  { name: "img", symbol: "i-img", stroke: 1.7 },
-  { name: "bubble", symbol: "i-bubble", stroke: 1.7 },
+  { name: "close", symbol: "i-x", stroke: LINE },
+  { name: "doc", symbol: "i-doc", stroke: LINE },
+  { name: "mic", symbol: "i-mic", stroke: LINE },
+  { name: "link", symbol: "i-link", stroke: LINE },
+  { name: "words", symbol: "i-words", stroke: LINE },
+  { name: "img", symbol: "i-img", stroke: LINE },
+  { name: "bubble", symbol: "i-bubble", stroke: LINE },
   // Seven or more places (#43189): `All projects` and the list's field, its Back, and Clear (at 12 in a 28 circle).
-  { name: "search", symbol: "i-search", stroke: 1.7 },
-  { name: "back", symbol: "i-back", stroke: 2.1 },
-  { name: "clear", symbol: "i-x", stroke: 2.6 },
+  { name: "search", symbol: "i-search", stroke: LINE },
+  { name: "back", symbol: "i-back", stroke: LINE },
+  { name: "clear", symbol: "i-x", stroke: LINE },
 ];
 
 /** The project glyph names the app draws (`GLYPH_DRAWINGS` in ui.tsx) and their sprite symbols, read from the source. */
@@ -61,41 +64,7 @@ export function glyphs() {
   return out;
 }
 
-function symbolBody(sprite, id) {
-  const m = new RegExp(`<symbol id="${id}" viewBox="0 0 24 24">(.*?)</symbol>`).exec(sprite);
-  if (!m) throw new Error(`no symbol ${id} in sprite.svg`);
-  return m[1];
-}
-
 // ---------------------------------------------------------------------------------------------------- SVG reading
-
-const attrs = (tag) => Object.fromEntries([...tag.matchAll(/([a-zA-Z][a-zA-Z0-9:-]*)="([^"]*)"/g)].map((m) => [m[1], m[2]]));
-const num = (v) => {
-  const n = Number(v);
-  if (!Number.isFinite(n)) throw new Error(`not a number: ${v}`);
-  return n;
-};
-const fmt = (n) => {
-  const r = Math.round(n * 1000) / 1000;
-  return Object.is(r, -0) ? "0" : String(r);
-};
-
-/** An element's outline as path data: `path` as written, the rest as the same shape in arcs and lines. */
-function pathOf(kind, a) {
-  if (kind === "path") return a.d;
-  if (kind === "circle" || kind === "ellipse") {
-    const cx = num(a.cx ?? 0), cy = num(a.cy ?? 0);
-    const rx = num(kind === "circle" ? a.r : a.rx), ry = num(kind === "circle" ? a.r : a.ry);
-    return `M${fmt(cx - rx)} ${fmt(cy)}a${fmt(rx)} ${fmt(ry)} 0 1 0 ${fmt(2 * rx)} 0a${fmt(rx)} ${fmt(ry)} 0 1 0 ${fmt(-2 * rx)} 0Z`;
-  }
-  if (kind === "rect") {
-    const x = num(a.x ?? 0), y = num(a.y ?? 0), w = num(a.width), h = num(a.height);
-    const r = Math.min(num(a.rx ?? a.ry ?? 0), w / 2, h / 2);
-    if (!r) return `M${fmt(x)} ${fmt(y)}h${fmt(w)}v${fmt(h)}h${fmt(-w)}Z`;
-    return `M${fmt(x + r)} ${fmt(y)}h${fmt(w - 2 * r)}a${fmt(r)} ${fmt(r)} 0 0 1 ${fmt(r)} ${fmt(r)}v${fmt(h - 2 * r)}a${fmt(r)} ${fmt(r)} 0 0 1 ${fmt(-r)} ${fmt(r)}h${fmt(-(w - 2 * r))}a${fmt(r)} ${fmt(r)} 0 0 1 ${fmt(-r)} ${fmt(-r)}v${fmt(-(h - 2 * r))}a${fmt(r)} ${fmt(r)} 0 0 1 ${fmt(r)} ${fmt(-r)}Z`;
-  }
-  throw new Error(`cannot convert <${kind}>`);
-}
 
 /** The bounding box of path data (endpoints and arc extremes, enough for these marks' gradients). */
 function bbox(d) {
@@ -207,27 +176,11 @@ ${paths.join("\n")}
 `;
 }
 
-function androidGlyph(name, body, stroke) {
-  const paths = [...body.matchAll(/<(path|circle|ellipse|rect)\b([^>]*?)\/>/g)].map((m) => pathOf(m[1], attrs(m[2])));
-  return `<?xml version="1.0" encoding="utf-8"?>
-<!-- Generated by pill/mobile/scripts/gen-share-assets.mjs from sprite.svg (${name}). Do not edit; tinted by the share sheet. -->
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="24dp"
-    android:height="24dp"
-    android:viewportWidth="24"
-    android:viewportHeight="24">
-${paths.map((d) => `    <path\n        android:pathData="${d}"\n        android:strokeColor="#FF000000"\n        android:strokeWidth="${stroke}"\n        android:strokeLineCap="round"\n        android:strokeLineJoin="round"/>`).join("\n")}
-</vector>
-`;
-}
-
 const iosMarkSvg = (mark) => {
   const text = readFileSync(mark.path, "utf8").trim();
   const [x, y, w, h] = mark.crop;
   return text.replace(/viewBox="[^"]*" width="[^"]*" height="[^"]*"/, `viewBox="${x} ${y} ${w} ${h}" width="${w}" height="${h}"`).replace(/<title>.*?<\/title>/, "") + "\n";
 };
-const iosGlyphSvg = (body, stroke) =>
-  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#000000" stroke-width="${stroke}" stroke-linecap="round" stroke-linejoin="round">${body}</svg>\n`;
 const imageset = (file, template) =>
   JSON.stringify({ images: [{ filename: file, idiom: "universal" }], info: { author: "xcode", version: 1 }, properties: { "preserves-vector-representation": true, ...(template ? { "template-rendering-intent": "template" } : { "template-rendering-intent": "original" }) } }, null, 2) + "\n";
 
@@ -291,9 +244,9 @@ ${projectGlyphs.map((g) => `        "${g.name}" to R.drawable.share_glyph_${g.na
 
 // ---------------------------------------------------------------------------------------------------- run
 
-export function plan() {
+/** Every file and what it holds, its glyphs drawn from `sprite` (the app's, unless a test brings another). */
+export function plan(sprite = readFileSync(SPRITE, "utf8")) {
   const files = new Map();
-  const sprite = readFileSync(SPRITE, "utf8");
   files.set(join(XCASSETS, "Contents.json"), JSON.stringify({ info: { author: "xcode", version: 1 } }, null, 2) + "\n");
   for (const mark of MARKS) {
     const set = `Share${camel(mark.name)}.imageset`;
@@ -304,13 +257,13 @@ export function plan() {
   const projectGlyphs = glyphs();
   const all = [
     ...ICONS.map((i) => ({ file: `share_icon_${i.name}`, set: `ShareIcon${camel(i.name)}`, symbol: i.symbol, stroke: i.stroke })),
-    ...projectGlyphs.map((g) => ({ file: `share_glyph_${g.name}`, set: `ShareGlyph${camel(g.name)}`, symbol: g.symbol, stroke: 1.7 })),
+    ...projectGlyphs.map((g) => ({ file: `share_glyph_${g.name}`, set: `ShareGlyph${camel(g.name)}`, symbol: g.symbol, stroke: LINE })),
   ];
   for (const g of all) {
-    const body = symbolBody(sprite, g.symbol);
-    files.set(join(XCASSETS, `${g.set}.imageset`, `${g.file}.svg`), iosGlyphSvg(body, g.stroke));
+    const symbol = symbolOf(sprite, g.symbol);
+    files.set(join(XCASSETS, `${g.set}.imageset`, `${g.file}.svg`), iosGlyph(symbol, g.stroke));
     files.set(join(XCASSETS, `${g.set}.imageset`, "Contents.json"), imageset(`${g.file}.svg`, true));
-    files.set(join(DRAWABLE, `${g.file}.xml`), androidGlyph(g.symbol, body, g.stroke));
+    files.set(join(DRAWABLE, `${g.file}.xml`), androidGlyph(symbol, g.stroke, `Generated by pill/mobile/scripts/gen-share-assets.mjs from sprite.svg (${g.symbol}). Do not edit; tinted by the share sheet.`));
   }
   files.set(SWIFT, swiftMap(ICONS, projectGlyphs));
   files.set(KOTLIN, kotlinMap(ICONS, projectGlyphs));

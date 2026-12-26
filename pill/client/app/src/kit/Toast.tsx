@@ -658,11 +658,11 @@ function Parts(props: { parts: ToastPart[] }): JSX.Element {
       <For each={view().shown}>
         {(p) => (
           <li class="u-toast-part" data-done={p.done ? "1" : undefined}>
-            <svg class="u-toast-part-mark" viewBox="0 0 14 14" aria-hidden="true">
-              <Show when={p.done} fallback={<circle cx="7" cy="7" r="4.5" />}>
-                <path d="M2.8 7.3 5.7 10.2 11.4 4.2" />
+            <span class="u-toast-part-mark" aria-hidden="true">
+              <Show when={p.done}>
+                <Ic i="i-check" class="u-ic" />
               </Show>
-            </svg>
+            </span>
             <span class="u-toast-part-l">
               <span class="u-sr">{p.done ? "Answered: " : "Still asked: "}</span>
               {p.label}

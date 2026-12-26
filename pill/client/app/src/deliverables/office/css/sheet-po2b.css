@@ -6,16 +6,15 @@
 .dlv-sheet-filtered{display:inline-flex;align-items:center;gap:8px;flex:none;min-width:0}
 .dlv-grid th.has-filter{padding-inline-end:22px}
 .dlv-filter-btn{position:absolute;inset-block:0;inset-inline-end:1px;display:inline-grid;place-items:center;inline-size:20px;block-size:20px;margin:auto 0;padding:0;border:0;border-radius:var(--u-r-pill);background:var(--_face,none);color:#6B6D66;cursor:pointer}
-.dlv-filter-btn svg{inline-size:12px;block-size:12px;fill:none;stroke:currentColor;stroke-width:1.2;stroke-linejoin:round}
+.dlv-filter-btn svg{inline-size:13px;block-size:13px;fill:none;stroke:currentColor;stroke-width:var(--ic-w-s,2.25);stroke-linecap:round;stroke-linejoin:round}
 /* Pressed, or reached by the keys, the step a pointer on it shows; one whose column is filtered, a step on from its blue. */
 .dlv-filter-btn:is(:active,:focus-visible){--_face:#E1E1DA;color:#121311}
 @media (hover:hover){.dlv-filter-btn:hover{--_face:#E1E1DA;color:#121311}}
 .dlv-filter-btn.is-active{--_face:#3A6DB8;color:#FFFFFF}
 .dlv-filter-btn.is-active:focus-visible{--_face:#2F5A9B}
-.dlv-filter-btn.is-active svg{fill:currentColor}
 .pop.upop.dlv-filter-pop{display:flex;flex-direction:column;gap:10px;inline-size:min(280px,calc(100vw - 32px));max-block-size:min(420px,var(--u-pop-room,calc(var(--app-h,100dvh) - 16px)));padding:12px}
 .dlv-filter-title{display:flex;align-items:center;gap:6px;min-width:0;margin:0;font:var(--u-t-name)}
-.dlv-filter-title>.ic{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;color:var(--u-text-2)}
+.dlv-filter-title>.ic{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:var(--ic-w,2);stroke-linecap:round;stroke-linejoin:round;color:var(--u-text-2)}
 .dlv-filter-title-n{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dlv-filter-title-c{flex:none;color:var(--u-text-2);font:var(--u-t-small)}
 .dlv-filter-search{inline-size:100%}
@@ -63,7 +62,7 @@
 .dlv-list-btn{position:absolute;inset-block:1px;inset-inline-end:1px;display:inline-grid;place-items:center;inline-size:20px;padding:0;border:0;border-radius:var(--u-r-pill);background:#E8E8E2;color:#44463F;cursor:pointer}
 .dlv-list-btn:is(:active,:focus-visible){background:#DADAD3;color:#121311}
 @media (hover:hover){.dlv-list-btn:hover{background:#DADAD3;color:#121311}}
-.dlv-list-btn svg{inline-size:12px;block-size:12px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+.dlv-list-btn svg{inline-size:12px;block-size:12px;fill:none;stroke:currentColor;stroke-width:var(--ic-w-s,2.25);stroke-linecap:round;stroke-linejoin:round}
 .dlv-list-menu{max-block-size:min(320px,var(--u-pop-room,calc(var(--app-h,100dvh) - 16px)));overflow:auto}
 .dlv-list-menu .mi.is-current{font-weight:600}
 /* A refused entry stays marked while its cell is selected (over the selection's own outline). */

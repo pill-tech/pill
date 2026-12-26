@@ -251,7 +251,11 @@ test("every built-in's icon: drawn from the build's data, one for each manifest,
   // A member's plugin icon is read and drawn as data too (iconParse.ts, thread/integrationIcon.ts), never as HTML.
   for (const src of [parts, area, ints, source("settings/integrations/iconParse.ts"), source("thread/integrationIcon.ts")]) assert.doesNotMatch(src, /innerHTML|outerHTML|insertAdjacentHTML|dangerouslySetInnerHTML|DOMParser|createContextualFragment/);
   assert.match(parts, /export function IntegrationIcon\(props: \{ id\?: string; kind\?: IconKind; svg\?: string; size\?: 20 \| 26 \| 28 \| 32 \| 36 \}\)/);
-  for (const k of ["plugin:", "legacy:", "git:", "retired:"]) assert.ok(parts.includes(`  ${k} { attrs: LINE`), `the ${k} glyph`);
+  // What has no mark of its own wears Pill's icon for it, from the sprite.
+  for (const k of ["plugin", "legacy", "git", "retired", "blank"]) {
+    assert.ok(parts.includes(`  ${k}: "i-${k}",`), `the ${k} icon`);
+    assert.ok(source("design/sprite.svg").includes(`<symbol id="i-${k}"`), `i-${k} is in the sprite`);
+  }
   // The generator refuses anything outside the allowlist.
   const H = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor">';
   for (const bad of [`${H}<script>x</script></svg>`, `${H}<foreignObject/></svg>`, `${H}<style>*{}</style></svg>`, `${H}<path d="M0 0" onload="x"/></svg>`, `${H}<path d="M0 0" fill="url(#a)"/></svg>`, `${H}<use href="#a"/></svg>`, `${H}text</svg>`, `${H}<path d="M0 0&#60;"/></svg>`, `${H}<path d="M0 0"/></path></svg>`, `${H}<g opacity="0.5"><path d="M0 0"/></g></svg>`, `${H}<path d="M0 0" constructor="x"/></svg>`])

@@ -1117,7 +1117,7 @@ export function startMotion(doc: Document = document): () => void {
     // Taken or let go of, it ticks as a native one does, under the finger that did it alone: a click a script made, or a
     // change it told of, is felt by no one.
     if (hand.touch && handled() && handOn(i)) hapticTick();
-    if (i.checked) pop(i.closest("label")?.querySelector("svg, .adot, .cbx"));
+    if (i.checked) pop(i.closest("label")?.querySelector(".aop-m, svg, .adot, .cbx"));
   };
   const submit = (e: Event) => {
     if (e.target instanceof Element && !still()) launch(e.target);

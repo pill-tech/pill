@@ -391,7 +391,10 @@ test("a model named by hand that its provider has already is left as it is there
 test("Add models draws its tick, never a box's ring, and every length it names is set", () => {
   const css = readFileSync(new URL("../src/design/add-models.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
   assert.doesNotMatch(css, /box-shadow|\bborder: 1px|\binset 0/, "no ring, box line or shadow of its own");
-  assert.match(css, /\.am-ck > circle \{\s*stroke: var\(--u-text-2\)/, "an unticked row is an open circle, drawn");
+  assert.match(css, /\.am-ck \{[^}]*color: var\(--u-text-2\)/, "an unticked row is an open circle in the second colour");
+  assert.match(css, /\.am-ck::before \{\s*background: radial-gradient\(closest-side, transparent [^;]*currentColor/, "open: the row shows through it");
+  assert.match(css, /@media \(forced-colors: active\) \{\s*\.am-ck \{\s*forced-color-adjust: none;\s*color: CanvasText;\s*\}\s*\.am-row\[aria-selected="true"\] > \.am-ck \{\s*color: Highlight;\s*\}\s*\.am-ck > \.u-ic \{\s*color: HighlightText;/);
+  assert.match(readFileSync(new URL("../src/settings/AddModelsModal.tsx", import.meta.url), "utf8"), /<span class="am-ck" aria-hidden="true">\s*<Ic i="i-check" class="u-ic" \/>/, "its check is the sprite's");
   for (const [, own] of css.matchAll(/var\((--am-[\w-]+)/g)) assert.match(css, new RegExp(`${own}:`), `${own} is set in the sheet that reads it`);
 });
 

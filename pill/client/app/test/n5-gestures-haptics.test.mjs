@@ -157,6 +157,7 @@ function shellDoc({ reduced = false, rtl = false, pane: hasPane = true } = {}) {
     activeElement: null,
     querySelectorAll: (sel) => (sel === SB.PANE && hasPane ? [pane] : []),
     createElement: () => fakeEl(),
+    createElementNS: () => fakeEl(),
     addEventListener: (type, fn) => (handlers[type] ??= []).push(fn),
     removeEventListener: (type, fn) => (handlers[type] = (handlers[type] ?? []).filter((f) => f !== fn)),
     fire: (type, e) => [...(handlers[type] ?? [])].forEach((f) => f(e)),
@@ -576,7 +577,8 @@ test("swipe back to a screen other than the list (#45371): no peek, no pane move
   quiet.doc.fire("touchmove", touchEv("touchmove", 30, 400, 16));
   quiet.doc.fire("touchmove", touchEv("touchmove", 185, 400, 32));
   const bare = quiet.body.children.find((c) => c.className === "u-swb");
-  assert.ok(bare && !("label" in bare.dataset) && bare.children.length === 0, "no words, no pill");
+  assert.ok(bare && !("label" in bare.dataset) && !bare.children.some((c) => c.className === "u-swb-l"), "no words, no pill");
+  assert.deepEqual(bare.children.map((c) => [c.attrs.class, c.attrs["data-turns"], c.children[0]?.attrs.href]), [["u-ic", "", "#i-back"]], "the app's own Back, that turns right to left");
   quiet.doc.fire("touchend", touchEv("touchend", 185, 400, 48));
   assert.equal(q.said.back, 1);
   const broken = shellDoc();

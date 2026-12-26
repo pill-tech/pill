@@ -1,7 +1,7 @@
 /* Where a thread, a discussion or a task runs (thread/ExecBadge.tsx): an outline mark and a few words in the time
    weight, ink only, under the title or on a task's row. A long node name is cut short, never wraps or widens a header. */
 .exl{display:inline-flex;align-items:center;gap:4px;min-width:0;max-width:100%;font:var(--t-time);color:var(--text-2);white-space:nowrap;vertical-align:middle}
-.exl>.ic{flex:none;width:14px;height:14px;stroke-width:1.6}
+.exl>.ic{flex:none;width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
 .exl-t{min-width:0;overflow:hidden;text-overflow:ellipsis}
 
 /* The thread's header: its own line under the title, as wide as the title may be. */

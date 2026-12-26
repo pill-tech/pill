@@ -70,6 +70,7 @@
 .dcs .dcs-clear > svg {
   inline-size: 14px;
   block-size: 14px;
+  stroke-width: var(--ic-w-s, 2.25);
 }
 .dcs .dcs-acts {
   display: inline-flex;
@@ -148,9 +149,8 @@ html[data-tray] body {
 }
 .tpop-mark {
   flex: none;
-  inline-size: 18px;
-  block-size: 18px;
-  color: var(--u-text);
+  inline-size: 20px;
+  block-size: 20px;
 }
 .tpop-name {
   flex: 1;
@@ -268,6 +268,7 @@ html[data-tray] body {
   flex: none;
   inline-size: 14px;
   block-size: 14px;
+  stroke-width: var(--ic-w-s, 2.25);
   pointer-events: none;
 }
 .tpop .tpop-sel {
@@ -445,6 +446,7 @@ html[data-tray] body {
   flex: none;
   inline-size: 14px;
   block-size: 14px;
+  stroke-width: var(--ic-w-s, 2.25);
   margin-inline-end: -5px;
   color: var(--u-text-2);
   opacity: 0.7;

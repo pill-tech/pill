@@ -25,7 +25,7 @@ import type { PdfTextItemLike } from "textglide";
 import type { DeliverableAdapter, DeliverableAdapterProps, NormalizedRect, OutlineItem } from "./types";
 import { capabilitiesFor, handles } from "./routing";
 import { emitIfValid, pageSelector, rectFrom } from "./selectors";
-import { Glyph, Notice, Tool, ToolGroup, fractionIn, isControl, notesOfKind } from "./shared";
+import { FieldClear, Glyph, Notice, Tool, ToolGroup, fractionIn, isControl, notesOfKind } from "./shared";
 import { MAX_CANVAS_PIXELS } from "./safety";
 import { typingIn } from "../../shell/typing";
 import { reachTracker } from "./pinReach";
@@ -1138,6 +1138,7 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
             root?.querySelector<HTMLButtonElement>(".dla-tools-end > .dla-tool")?.focus();
           }}
         />
+        <FieldClear />
       </label>
       <Show when={hits()}>{(h) => <span class="dla-readout">{h().length === 0 ? "No matches" : `${h().length} pages`}</span>}</Show>
       <Show when={hits() && hits()!.length > 1}>

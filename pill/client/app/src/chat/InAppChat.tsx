@@ -76,47 +76,10 @@ function Tail(): JSX.Element {
   );
 }
 
-/** A tapback's mark: drawn, one weight, never an emoji character. */
+/** A tapback's mark: the sprite's, one weight, never an emoji character. */
+const TAP_ICONS: Readonly<Record<Tapback, string>> = { love: "i-love", like: "i-like", dislike: "i-dislike", laugh: "i-laugh", emphasize: "i-emphasize", question: "i-question" };
 export function TapMark(props: { t: Tapback }): JSX.Element {
-  return (
-    <Switch>
-      <Match when={props.t === "love"}>
-        <svg class="iac-tm" viewBox="0 0 16 16" aria-hidden="true">
-          <path d="M8 14s-5.7-3.4-5.7-7.7C2.3 3.9 4.1 2.2 6.2 2.2c1.2 0 2.1.6 1.8 1.5-.3-.9.6-1.5 1.8-1.5 2.1 0 3.9 1.7 3.9 4.1C13.7 10.6 8 14 8 14Z" />
-        </svg>
-      </Match>
-      <Match when={props.t === "like"}>
-        <svg class="iac-tm" viewBox="0 0 16 16" aria-hidden="true">
-          <path d="M5.6 7.1 8.1 2.4c.5-.8 1.8-.4 1.8.6v2.7h3.1c1 0 1.7.9 1.4 1.9l-1 4.2c-.2.9-1 1.5-1.9 1.5H5.6V7.1ZM2 7.2h2.2v6.1H2a.8.8 0 0 1-.8-.8V8c0-.4.4-.8.8-.8Z" />
-        </svg>
-      </Match>
-      <Match when={props.t === "dislike"}>
-        <svg class="iac-tm" viewBox="0 0 16 16" aria-hidden="true">
-          <path d="M10.4 8.9 7.9 13.6c-.5.8-1.8.4-1.8-.6v-2.7H3c-1 0-1.7-.9-1.4-1.9l1-4.2c.2-.9 1-1.5 1.9-1.5h5.9v6.2ZM14 8.8h-2.2V2.7H14c.4 0 .8.4.8.8V8c0 .4-.4.8-.8.8Z" />
-        </svg>
-      </Match>
-      <Match when={props.t === "laugh"}>
-        <svg class="iac-tm iac-tm-ha" viewBox="0 0 16 16" aria-hidden="true">
-          <text x="8" y="7.1" text-anchor="middle">
-            HA
-          </text>
-          <text x="8" y="14.1" text-anchor="middle">
-            HA
-          </text>
-        </svg>
-      </Match>
-      <Match when={props.t === "emphasize"}>
-        <svg class="iac-tm" viewBox="0 0 16 16" aria-hidden="true">
-          <path d="M4.3 2.2h2.4l-.4 8.1H4.7l-.4-8.1Zm5 0h2.4l-.4 8.1H9.7l-.4-8.1ZM5.5 11.4a1.2 1.2 0 1 1 0 2.4 1.2 1.2 0 0 1 0-2.4Zm5 0a1.2 1.2 0 1 1 0 2.4 1.2 1.2 0 0 1 0-2.4Z" />
-        </svg>
-      </Match>
-      <Match when={props.t === "question"}>
-        <svg class="iac-tm" viewBox="0 0 16 16" aria-hidden="true">
-          <path d="M8.1 1.8c2.3 0 4 1.4 4 3.4 0 1.5-.8 2.3-1.9 3-.9.6-1.2.9-1.2 1.7v.4H6.8v-.6c0-1.3.5-2 1.6-2.7.9-.6 1.3-.9 1.3-1.6 0-.8-.7-1.3-1.6-1.3-1 0-1.7.6-1.8 1.6H3.9c.1-2.4 1.8-3.9 4.2-3.9Zm-.2 10.1a1.3 1.3 0 1 1 0 2.6 1.3 1.3 0 0 1 0-2.6Z" />
-        </svg>
-      </Match>
-    </Switch>
-  );
+  return <Ic i={TAP_ICONS[props.t]} class="iac-tm" />;
 }
 
 /**

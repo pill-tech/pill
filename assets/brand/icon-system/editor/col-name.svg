@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="Rename column">
+  <rect data-part="body" x="3" y="3" width="6.5" height="18" rx="3"/>
+  <path data-part="dose" fill="currentColor" stroke="none" d="M15.66 17.16a2 2 0 0 1-2.83-2.83l5.25 -5.25a2 2 0 0 1 2.83 2.83Z"/>
+  <path data-part="body" d="M14 20.5h7"/>
+</svg>

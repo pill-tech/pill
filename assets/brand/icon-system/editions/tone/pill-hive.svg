@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48" fill="currentColor" role="img" aria-label="Hive">
+  <g data-part="body" opacity=".4">
+    <path d="M12 9A6 6 0 0 1 18 3H30A6 6 0 0 1 36 9Z"/>
+    <rect x="6" y="12" width="36" height="9" rx="4.5"/>
+    <path d="M7.5 24H40.5A4.5 4.5 0 0 1 40.5 33H30A6 6 0 0 0 18 33H7.5A4.5 4.5 0 0 1 7.5 24Z"/>
+    <path d="M18 36V45H10.5A4.5 4.5 0 0 1 10.5 36ZM30 36V45H37.5A4.5 4.5 0 0 0 37.5 36Z"/>
+  </g>
+  <rect data-part="dose" x="21" y="33" width="6" height="12" rx="3" fill="currentColor"/>
+</svg>

@@ -445,6 +445,7 @@ html[data-u-at="phone"] .u-set-bar {
   inset-inline: auto 10px;
   width: 14px;
   height: 14px;
+  stroke-width: var(--ic-w-s, 2.25);
   translate: 0 -50%;
   pointer-events: none;
   color: var(--u-text-2);

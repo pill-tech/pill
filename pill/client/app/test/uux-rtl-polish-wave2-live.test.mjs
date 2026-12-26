@@ -139,9 +139,10 @@ const CODE = (sel) => `(() => { ${LIB}
 const FOLDS = `(() => { ${LIB}
   const bad = [], all = [...document.querySelectorAll('.us-page .r5p-ed details.r5p-more')].filter(seen);
   for (const d of all) {
-    const [, a, b] = /matrix\\(([^,]+),([^,]+)/.exec(getComputedStyle(d.querySelector('summary'), '::before').transform) ?? [], deg = Math.round((Math.atan2(+b, +a) * 180) / Math.PI);
-    const want = d.open ? 45 : rtl ? 135 : -45;
-    if (deg !== want) bad.push(JSON.stringify(d.querySelector('summary').textContent) + (d.open ? ' open' : ' closed') + ': turned ' + deg + ', not ' + want);
+    // The sprite's chevron, drawn pointing right: open it is turned to point down, and right to left mirrored about that.
+    const s = getComputedStyle(d.querySelector('summary > .ic')), [, a, b] = /matrix\\(([^,]+),([^,]+)/.exec(s.transform) ?? [0, 1, 0], deg = Math.round((Math.atan2(+b, +a) * 180) / Math.PI);
+    const got = deg + ' ' + s.scale, want = (d.open ? 90 : 0) + ' ' + (rtl ? '-1 1' : 'none');
+    if (got !== want) bad.push(JSON.stringify(d.querySelector('summary').textContent) + (d.open ? ' open' : ' closed') + ': turned ' + got + ', not ' + want);
   }
   return { bad, open: all.filter((d) => d.open).length, closed: all.filter((d) => !d.open).length };
 })()`;

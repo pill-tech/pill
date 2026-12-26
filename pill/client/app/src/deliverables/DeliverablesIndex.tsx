@@ -233,7 +233,7 @@ export function DeliverablesIndex(props: { project: string | null }): JSX.Elemen
             when={all().length || narrowed()}
             fallback={
               <Empty
-                icon={failed() ? "i-warn" : "i-doc"}
+                icon={failed() ? "i-warn" : "h-deliverable"}
                 title={failed() ? "Couldn't read the deliverables" : "Nothing delivered yet"}
                 text={failed() ? "The hub did not answer. It is asked again on its own." : "Files and documents delivered in threads are kept here."}
               />

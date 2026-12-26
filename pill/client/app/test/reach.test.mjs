@@ -69,7 +69,7 @@ const SAID = "mac-mini.local would leave out the thread Deploy through its place
  */
 async function placePage(app, name) {
   await app.run(`document.querySelector('.sft .wsb').click()`);
-  const area = `[...document.querySelectorAll('.us-side .us-side-row > span:first-child')].find((n) => n.textContent.trim() === 'Places')?.closest('button')`;
+  const area = `[...document.querySelectorAll('.us-side .us-side-row > span:not(.us-side-n)')].find((n) => n.textContent.trim() === 'Places')?.closest('button')`;
   await app.until(`!!${area}`);
   await app.run(`${area}.click()`);
   const row = `[...document.querySelectorAll('.us-page section[data-sec-name="Other machines"] .us-rows > li')].find((li) => li.querySelector('.us-row-n')?.textContent.trim() === ${J(name)})`;

@@ -16,7 +16,7 @@ import type { JSX } from "@solidjs/web";
 import { nameDir } from "../../hive/provenance";
 import type { PdfWords } from "../adapters/pdfWords";
 import type { PdfEditController, PdfFieldValue, PdfTyping } from "./pdfEditController";
-import { PdfIcon } from "./pdfIcons";
+import { Ic } from "../../ui";
 import { PDF_COLORS, addInkPoint, boxStyle, cssOf, fieldLabel, fieldValues, fillable, fillsInSheet, inkPath, marksAfter, movable, pointRects, rectBetween, redactionPreview, selectionRects, shifted, toPoint, tooSmall } from "./pdfEditModel";
 import { FSHEET_INPUT } from "./PdfFormFieldSheet";
 import { NOTE_SIZE, PDF_OBJECT_WORDS, TEXT_LEADING, TEXT_PAD, boxOf, canMove, handlesOf, hasWords, objectWord, resized, shownHandles, stampMetrics, translated, typedWords, unsupportedChar, type PdfHandle, type PdfObject } from "./pdfObjects";
@@ -861,11 +861,11 @@ export function PdfPageOverlay(props: { ctl: PdfEditController; words: PdfWords;
                 >
                   <Show when={a().editable && (a().subtype === "Text" || a().subtype === "FreeText")}>
                     <button type="button" class="pdfe-act" aria-label={PDF_OVERLAY_WORDS.editNote} title={`${PDF_OVERLAY_WORDS.editNote} (Enter)`} onClick={() => c.editWords(a().id)}>
-                      <PdfIcon name="edit" />
+                      <Ic i="i-edit" class="pdfe-ic" />
                     </button>
                   </Show>
                   <button type="button" class="pdfe-act" data-danger="" aria-label={PDF_OVERLAY_WORDS.delete} title={`${PDF_OVERLAY_WORDS.delete} (Del)`} onClick={() => c.deleteSelected()}>
-                    <PdfIcon name="trash" />
+                    <Ic i="i-trash" class="pdfe-ic" />
                   </button>
                 </div>
               </Show>
@@ -904,16 +904,16 @@ export function PdfPageOverlay(props: { ctl: PdfEditController; words: PdfWords;
                   >
                     <Show when={hasWords(op())}>
                       <button type="button" class="pdfe-act" aria-label={PDF_OVERLAY_WORDS.edit} title={`${PDF_OVERLAY_WORDS.edit} (Enter)`} onClick={() => c.editWords(o().oid)}>
-                        <PdfIcon name="text" />
+                        <Ic i="i-text" class="pdfe-ic" />
                       </button>
                     </Show>
                     <Show when={canMove(op())}>
                       <button type="button" class="pdfe-act" aria-label={PDF_OVERLAY_WORDS.duplicate} title={`${PDF_OVERLAY_WORDS.duplicate} (⌘D)`} onClick={() => void c.duplicateSelected()}>
-                        <PdfIcon name="copy" />
+                        <Ic i="i-copy" class="pdfe-ic" />
                       </button>
                     </Show>
                     <button type="button" class="pdfe-act" data-danger="" aria-label={PDF_OVERLAY_WORDS.delete} title={`${PDF_OVERLAY_WORDS.delete} (Del)`} onClick={() => c.deleteSelected()}>
-                      <PdfIcon name="trash" />
+                      <Ic i="i-trash" class="pdfe-ic" />
                     </button>
                   </div>
                 </Show>
@@ -1168,16 +1168,16 @@ export function PdfPageOverlay(props: { ctl: PdfEditController; words: PdfWords;
               onMouseDown={(e) => e.preventDefault()}
             >
               <button type="button" class="pdfe-act" aria-label={PDF_OVERLAY_WORDS.highlight} title={PDF_OVERLAY_WORDS.highlight} style={{ "--pdfe-ink": ink("highlight") }} onClick={() => markPicked("highlight")}>
-                <PdfIcon name="highlight" />
+                <Ic i="i-highlight" class="pdfe-ic" />
               </button>
               <button type="button" class="pdfe-act" aria-label={PDF_OVERLAY_WORDS.underline} title={PDF_OVERLAY_WORDS.underline} style={{ "--pdfe-ink": ink("underline") }} onClick={() => markPicked("underline")}>
-                <PdfIcon name="underline" />
+                <Ic i="i-underline" class="pdfe-ic" />
               </button>
               <button type="button" class="pdfe-act" aria-label={PDF_OVERLAY_WORDS.strike} title={PDF_OVERLAY_WORDS.strike} style={{ "--pdfe-ink": ink("strike") }} onClick={() => markPicked("strike")}>
-                <PdfIcon name="strike" />
+                <Ic i="i-strike" class="pdfe-ic" />
               </button>
               <button type="button" class="pdfe-act" aria-label={PDF_OVERLAY_WORDS.copy} title={PDF_OVERLAY_WORDS.copy} onClick={() => void copyPicked()}>
-                <PdfIcon name="copy" />
+                <Ic i="i-copy" class="pdfe-ic" />
               </button>
               <span class="pdfe-pop-sep" aria-hidden="true" />
               <div class="pdfe-pop-inks" role="radiogroup" aria-label="Colour">

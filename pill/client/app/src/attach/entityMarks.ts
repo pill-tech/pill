@@ -17,6 +17,7 @@ import type { ChipState } from "./entityMeta";
 import { status, the } from "../sync";
 import { KIND_WORDS } from "../thread/composerModel";
 import { go } from "../route";
+import { turns } from "../turns";
 
 const SVG = "http://www.w3.org/2000/svg";
 
@@ -27,6 +28,8 @@ function icon(name: string): SVGSVGElement {
   const svg = document.createElementNS(SVG, "svg");
   svg.setAttribute("class", "ic s");
   svg.setAttribute("aria-hidden", "true");
+  const turn = turns(name);
+  if (turn !== undefined) svg.setAttribute("data-turns", turn);
   const use = document.createElementNS(SVG, "use");
   use.setAttribute("href", `#${name}`);
   svg.append(use);

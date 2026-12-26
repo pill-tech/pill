@@ -352,60 +352,81 @@ html[data-u-at="phone"] .am .am-filters > button {
   .am-row:hover {
     background: var(--u-hover);
   }
-  .am-row:hover > .am-ck > circle {
-    stroke: var(--u-text);
+  .am-row:hover > .am-ck {
+    color: var(--u-text);
   }
   .am .am-filters > button:hover {
     color: var(--u-text);
   }
 }
-/* The tick, a drawing and never a box's ring: an open circle in the second colour (over 5 to 1 on the sheet, Dark and
-   Light), then the same circle filled with the text's, its check the sheet's own. */
+/* The tick, never a box's ring: an open circle in the second colour (over 5 to 1 on the sheet, Dark and Light), then the
+   same circle filled with the text's, the app's check in it the sheet's own. */
 .am-ck {
+  position: relative;
+  display: grid;
   flex: none;
+  place-items: center;
   width: 20px;
   height: 20px;
-  overflow: visible;
-  fill: none;
-  stroke-width: 1.6;
-  stroke-linecap: round;
-  stroke-linejoin: round;
+  color: var(--u-text-2);
 }
-.am-ck > circle {
-  stroke: var(--u-text-2);
+.am-ck::before,
+.am-ck::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: var(--u-r-pill);
 }
-.am-ck > path {
-  stroke: transparent;
-  stroke-width: 1.8;
+.am-ck::before {
+  background: radial-gradient(closest-side, transparent calc(100% - 2.1px), currentColor calc(100% - 1.6px));
 }
-.am-row[aria-selected="true"] > .am-ck > circle {
-  fill: var(--u-text);
-  stroke: var(--u-text);
+.am-ck::after {
+  background: currentColor;
+  opacity: 0;
 }
-.am-row[aria-selected="true"] > .am-ck > path {
-  stroke: var(--u-panel);
+.am-ck > .u-ic {
+  position: relative;
+  z-index: 1;
+  width: 14px;
+  height: 14px;
+  stroke-width: var(--ic-w-s, 2.25);
+  color: var(--u-panel);
+  opacity: 0;
+}
+.am-row[aria-selected="true"] > .am-ck {
+  color: var(--u-text);
+}
+.am-row[aria-selected="true"] > .am-ck::after,
+.am-row[aria-selected="true"] > .am-ck > .u-ic {
+  opacity: 1;
 }
 @media (prefers-reduced-motion: no-preference) {
-  .am-ck > * {
+  .am-ck,
+  .am-ck::after,
+  .am-ck > .u-ic {
     transition:
-      fill var(--u-fast) linear,
-      stroke var(--u-fast) linear;
+      color var(--u-fast) linear,
+      opacity var(--u-fast) linear;
   }
 }
 html[data-u-at="phone"] .am-ck {
   width: 22px;
   height: 22px;
 }
+html[data-u-at="phone"] .am-ck > .u-ic {
+  width: 15px;
+  height: 15px;
+}
 @media (forced-colors: active) {
-  .am-ck > circle {
-    stroke: CanvasText;
+  .am-ck {
+    forced-color-adjust: none;
+    color: CanvasText;
   }
-  .am-row[aria-selected="true"] > .am-ck > circle {
-    fill: Highlight;
-    stroke: Highlight;
+  .am-row[aria-selected="true"] > .am-ck {
+    color: Highlight;
   }
-  .am-row[aria-selected="true"] > .am-ck > path {
-    stroke: HighlightText;
+  .am-ck > .u-ic {
+    color: HighlightText;
   }
 }
 /* Two columns: the model's name over what it is, and at the row's end where it comes from over how much it holds. */

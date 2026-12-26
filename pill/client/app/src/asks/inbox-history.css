@@ -587,6 +587,7 @@ html[data-u-at="phone"] .ih-sheet .u-sheet-f > .u-btn {
   display: inline-flex;
   width: var(--u-ic-s);
   height: var(--u-ic-s);
+  stroke-width: var(--ic-w, 2);
 }
 .ih .ih-mark .mbi-pi > .pic {
   align-items: center;

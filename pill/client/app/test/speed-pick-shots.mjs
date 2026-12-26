@@ -280,7 +280,7 @@ for (const d of DEVICES) {
         const over = (e) => !!e && e.scrollWidth > e.clientWidth;
         const [cb, pb, tb, qb, rb] = [c, p, t, q, r].map(box);
         const words = [...p.querySelectorAll('.qxl, .qxs > span')].map((e) => e.textContent).join(' ');
-        return { tag: c.tagName, says: words, full: c.getAttribute('aria-label'), bolts: p.querySelectorAll('.qxb path').length, mark: !!p.querySelector('.pg'), cut: over(l) || over(s) || pb.r > qb.r + 0.5, message: [tb.w, t.scrollWidth, qb.w], left: Math.round(tb.l * 2) / 2, under: pb.t >= tb.b - 1, beside: pb.l >= tb.r, inRow: pb.t >= rb.t && pb.b <= rb.b && tb.t >= rb.t, chip: [pb.w, pb.h], press: [cb.w, cb.h], row: rb.h };
+        return { tag: c.tagName, says: words, full: c.getAttribute('aria-label'), bolts: p.querySelectorAll('svg.qxb, .qxb > svg').length, mark: !!p.querySelector('.pg'), cut: over(l) || over(s) || pb.r > qb.r + 0.5, message: [tb.w, t.scrollWidth, qb.w], left: Math.round(tb.l * 2) / 2, under: pb.t >= tb.b - 1, beside: pb.l >= tb.r, inRow: pb.t >= rb.t && pb.b <= rb.b && tb.t >= rb.t, chip: [pb.w, pb.h], press: [cb.w, cb.h], row: rb.h };
       })`);
       await shot("14-queue-speed-dropped", { said });
       const bad = [];

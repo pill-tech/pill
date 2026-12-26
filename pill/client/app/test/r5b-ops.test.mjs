@@ -67,7 +67,7 @@ function relayHub() {
  * the page on show that leads into a page inside it ("Connection" in Places, "Pair a device" in Devices).
  */
 async function part(app, name) {
-  const AREA = `[...document.querySelectorAll('.us-side .us-side-row > span:first-child, .us-root .us-row .us-row-n')].find((n) => n.textContent.trim() === ${J(name)})?.closest('button')`;
+  const AREA = `[...document.querySelectorAll('.us-side .us-side-row > span:not(.us-side-n), .us-root .us-row .us-row-n')].find((n) => n.textContent.trim() === ${J(name)})?.closest('button')`;
   const INSIDE = `[...(${PART}?.querySelectorAll('.us-row .us-row-n, button') ?? [])].find((n) => n.textContent.trim() === ${J(name)})?.closest('button')`;
   if (!(await app.run(`!!(${INSIDE})`))) {
     // The workspace button at the sidebar's foot; where the sidebar draws none (a phone), Settings' own address.

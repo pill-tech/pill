@@ -7,7 +7,7 @@
    for one line, the actions take the next (a web page's across its whole width, below). */
 .pgr-h{container:pgrh/inline-size;display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0}
 .pgr .pgr-t{display:flex;align-items:center;gap:6px;flex:0 1 auto;min-width:0;min-height:32px;margin:0;font:var(--u-t-name,600 13px/20px var(--u-sans));color:var(--u-text)}
-.pgr .pgr-t>.ic{flex:none;width:16px;height:16px;stroke-width:1.6;color:var(--u-text-2)}
+.pgr .pgr-t>.ic{flex:none;width:16px;height:16px;stroke-width:var(--ic-w,2);color:var(--u-text-2)}
 .pgr-t>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .pgr-b{flex:none;padding:0 7px;border-radius:var(--u-r-pill,999px);background:var(--step);color:var(--u-text-2);font:600 11px/18px var(--u-sans)}
 .pgr-a{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-left:auto}
@@ -21,7 +21,7 @@
 .pgr-a.is-view{--vt-h:32px;--vt-pad:calc((var(--u-tap,32px) - var(--vt-h)) / 2);--vt-track:var(--step,var(--u-step));--vt-on:var(--surf,var(--u-surf))}
 :where(html[data-u-at="phone"],.phn) .pgr-a.is-view{--vt-h:44px}
 .pgr-a.is-view>.btn{box-sizing:border-box;height:auto;min-height:var(--u-tap,32px);border:solid transparent;border-width:var(--vt-pad) 0;background-clip:padding-box}
-.pgr-a .btn:is(.pgr-note,.pgr-full)>.ic{width:16px;height:16px;stroke-width:1.6}
+.pgr-a .btn:is(.pgr-note,.pgr-full)>.ic{width:16px;height:16px;stroke-width:var(--ic-w,2)}
 /* One line too narrow for the name and the tools: the tools take the next, the page's whole width, the tracks at its
    start under the name and Note and Full screen at its end; Full screen is then its glyph alone. */
 @container pgrh (max-width:600px){

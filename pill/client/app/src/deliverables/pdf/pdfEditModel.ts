@@ -16,32 +16,32 @@ export type PdfTool = "select" | "highlight" | "underline" | "strike" | "ink" | 
 export type PdfToolGroup = "select" | "text" | "note" | "mark" | "draw" | "stamp" | "sign" | "form" | "redact";
 
 export const TOOL_GROUPS: readonly { id: PdfToolGroup; label: string; icon: string; tools: readonly PdfTool[] }[] = [
-  { id: "select", label: "Select", icon: "select", tools: ["select"] },
-  { id: "text", label: "Text box", icon: "text", tools: ["text"] },
-  { id: "note", label: "Note", icon: "note", tools: ["note"] },
-  { id: "mark", label: "Mark text", icon: "mark", tools: ["highlight", "underline", "strike"] },
-  { id: "draw", label: "Draw", icon: "draw", tools: ["ink", "rect", "arrow"] },
-  { id: "stamp", label: "Stamp", icon: "stamp", tools: ["stamp"] },
-  { id: "sign", label: "Sign", icon: "sign", tools: ["sign"] },
-  { id: "form", label: "Fill form", icon: "form", tools: ["form"] },
-  { id: "redact", label: "Redact", icon: "redact", tools: ["redact"] },
+  { id: "select", label: "Select", icon: "i-pick", tools: ["select"] },
+  { id: "text", label: "Text box", icon: "i-text", tools: ["text"] },
+  { id: "note", label: "Note", icon: "i-note", tools: ["note"] },
+  { id: "mark", label: "Mark text", icon: "i-highlight", tools: ["highlight", "underline", "strike"] },
+  { id: "draw", label: "Draw", icon: "i-draw", tools: ["ink", "rect", "arrow"] },
+  { id: "stamp", label: "Stamp", icon: "i-stamp", tools: ["stamp"] },
+  { id: "sign", label: "Sign", icon: "i-sign", tools: ["sign"] },
+  { id: "form", label: "Fill form", icon: "i-form", tools: ["form"] },
+  { id: "redact", label: "Redact", icon: "i-redact", tools: ["redact"] },
 ];
 
 /** Each tool's name, glyph, one-line hint and its key (pressed alone while editing, as in Acrobat and Preview). */
 export const TOOL_WORDS: Readonly<Record<PdfTool, { label: string; icon: string; hint: string; key?: string }>> = {
-  select: { label: "Select", icon: "select", hint: "Choose a mark to move, resize or delete it", key: "V" },
-  highlight: { label: "Highlight", icon: "highlight", hint: "Select words to highlight them", key: "H" },
-  underline: { label: "Underline", icon: "underline", hint: "Select words to underline them", key: "U" },
-  strike: { label: "Strike through", icon: "strike", hint: "Select words to strike them through", key: "K" },
-  ink: { label: "Pen", icon: "ink", hint: "Draw on the page", key: "D" },
-  rect: { label: "Box", icon: "rect", hint: "Drag to draw a box", key: "R" },
-  arrow: { label: "Arrow", icon: "arrow", hint: "Drag from the tail to the point", key: "A" },
-  text: { label: "Text box", icon: "text", hint: "Click or drag where the text goes", key: "T" },
-  note: { label: "Note", icon: "note", hint: "Click where the note goes", key: "N" },
-  stamp: { label: "Stamp", icon: "stamp", hint: "Click where the stamp goes" },
-  sign: { label: "Sign", icon: "sign", hint: "Drag where your signature goes" },
-  form: { label: "Fill form", icon: "form", hint: "Type into the fields on the page" },
-  redact: { label: "Redact", icon: "redact", hint: "Drag over what to remove. It's removed when you apply redactions." },
+  select: { label: "Select", icon: "i-pick", hint: "Choose a mark to move, resize or delete it", key: "V" },
+  highlight: { label: "Highlight", icon: "i-highlight", hint: "Select words to highlight them", key: "H" },
+  underline: { label: "Underline", icon: "i-underline", hint: "Select words to underline them", key: "U" },
+  strike: { label: "Strike through", icon: "i-strike", hint: "Select words to strike them through", key: "K" },
+  ink: { label: "Pen", icon: "i-draw", hint: "Draw on the page", key: "D" },
+  rect: { label: "Box", icon: "i-rect", hint: "Drag to draw a box", key: "R" },
+  arrow: { label: "Arrow", icon: "i-arrow", hint: "Drag from the tail to the point", key: "A" },
+  text: { label: "Text box", icon: "i-text", hint: "Click or drag where the text goes", key: "T" },
+  note: { label: "Note", icon: "i-note", hint: "Click where the note goes", key: "N" },
+  stamp: { label: "Stamp", icon: "i-stamp", hint: "Click where the stamp goes" },
+  sign: { label: "Sign", icon: "i-sign", hint: "Drag where your signature goes" },
+  form: { label: "Fill form", icon: "i-form", hint: "Type into the fields on the page" },
+  redact: { label: "Redact", icon: "i-redact", hint: "Drag over what to remove. It's removed when you apply redactions." },
 };
 
 /** The tool a key chooses (V, T, N, H, U, K, D, R, A), if any. */
@@ -173,8 +173,8 @@ export function inkPath(points: readonly Point[]): string {
  * one is "Solid", not "Pen": the tool beside it already is the Pen.
  */
 export const INK_NIBS: readonly { id: "solid" | "marker"; label: string; icon: string; opacity: number }[] = [
-  { id: "solid", label: "Solid", icon: "ink", opacity: 1 },
-  { id: "marker", label: "Marker", icon: "marker", opacity: 0.4 },
+  { id: "solid", label: "Solid", icon: "i-draw", opacity: 1 },
+  { id: "marker", label: "Marker", icon: "i-highlight", opacity: 0.4 },
 ];
 /** The nib an ink opacity is (a marker below full, else solid). */
 export const nibOf = (opacity: number | undefined) => ((opacity ?? 1) < 0.99 ? "marker" : "solid");
@@ -249,18 +249,18 @@ export type PdfAnnotKind = "highlight" | "underline" | "strike" | "note" | "text
 
 /** Each kind's word and glyph in the list (the editor's own tool glyphs). */
 export const ANNOT_KINDS: Readonly<Record<PdfAnnotKind, { label: string; icon: string }>> = {
-  highlight: { label: "Highlight", icon: "highlight" },
-  underline: { label: "Underline", icon: "underline" },
-  strike: { label: "Strike through", icon: "strike" },
-  note: { label: "Note", icon: "note" },
-  text: { label: "Text", icon: "text" },
-  ink: { label: "Ink", icon: "ink" },
-  shape: { label: "Shape", icon: "rect" },
-  arrow: { label: "Arrow", icon: "arrow" },
-  stamp: { label: "Stamp", icon: "stamp" },
-  redact: { label: "Redact", icon: "redact" },
-  signature: { label: "Signature", icon: "sign" },
-  file: { label: "File", icon: "pages" },
+  highlight: { label: "Highlight", icon: "i-highlight" },
+  underline: { label: "Underline", icon: "i-underline" },
+  strike: { label: "Strike through", icon: "i-strike" },
+  note: { label: "Note", icon: "i-note" },
+  text: { label: "Text", icon: "i-text" },
+  ink: { label: "Ink", icon: "i-draw" },
+  shape: { label: "Shape", icon: "i-rect" },
+  arrow: { label: "Arrow", icon: "i-arrow" },
+  stamp: { label: "Stamp", icon: "i-stamp" },
+  redact: { label: "Redact", icon: "i-redact" },
+  signature: { label: "Signature", icon: "i-sign" },
+  file: { label: "File", icon: "i-pages" },
 };
 
 /**

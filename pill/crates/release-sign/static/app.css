@@ -58,7 +58,7 @@ label, dt, p { color: var(--text-2); font-size: 14px; line-height: 20px; }
 ul, ol { list-style: none; padding: 0; }
 /* No ligatures: a key's `==` is two characters. */
 code, pre { font: 400 13px/20px var(--mono); font-variant-ligatures: none; }
-.i { flex: none; width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.i { flex: none; width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 
 .panel { background: var(--panel); border-radius: 16px; padding: 20px; }
 .ask { gap: 8px; }
@@ -137,7 +137,7 @@ button:disabled { background: var(--control); color: var(--text-2); cursor: defa
 .mark b { font-weight: inherit; }
 .mark .i, .done .mark b { display: none; }
 .done .mark { color: var(--text); }
-.done .mark .i { display: block; width: 18px; height: 18px; stroke-width: 2; }
+.done .mark .i { display: block; width: 18px; height: 18px; }
 [aria-current] > .mark { background: var(--button); color: var(--on-button); }
 .head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-width: 0; min-height: 44px; align-content: center; }
 .step:not(.done, [aria-current]) h2 { color: var(--text-2); }

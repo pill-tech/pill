@@ -7,11 +7,10 @@ import type { Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { useRow } from "../sync";
-import { str } from "../ui";
+import { Ic, str } from "../ui";
 import { fullTime, isoTime } from "../times";
 import type { Msg } from "./feed";
 import { rootOf } from "./feed";
-import { I } from "./icons";
 import type { Scope } from "./words";
 import { clock, labelWords, labelsOf, messageHash, num, pieces, threadHash, titleOf, valueWords, whoOf } from "./words";
 
@@ -222,7 +221,7 @@ export function MsgRow(props: { b: BoardCtx; m: Accessor<Msg>; inThread?: boolea
           </Show>
         </Show>
         <Show when={reply() && !props.inThread}>
-          <I i="reply" class="ab-rei" />
+          <Ic i="i-reply" class="ab-i ab-rei" />
           <span class="sr">Reply to #{rootOf(m())}</span>
         </Show>
         <Body b={props.b} m={m()} full={props.root} still={still()} />
@@ -232,7 +231,7 @@ export function MsgRow(props: { b: BoardCtx; m: Accessor<Msg>; inThread?: boolea
       <span class="ab-end">
         <Show when={!props.inThread && replies() > 0}>
           <button type="button" class="ab-rep" aria-label={replies() === 1 ? "1 reply" : `${num(replies())} replies`} onClick={() => props.b.openThread(seq())}>
-            <I i="reply" />
+            <Ic i="i-reply" class="ab-i" />
             <span class="num">{num(replies())}</span>
           </button>
         </Show>

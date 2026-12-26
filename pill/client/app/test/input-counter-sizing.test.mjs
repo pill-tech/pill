@@ -129,7 +129,7 @@ test("At once in a ledger row (.nst): the count's own proportions, mouse and fin
 test("stepper.css (Roles, New project): 36 painted in 44 under a finger, 14px glyphs, the number or No limit drawn at rest", () => {
   // An ask's proposed role (`.aki-ctl`, asks/ProposalEditor.tsx) draws the same stepper, so its overlay too.
   // Places' ledger row sizes its own glyphs (settings2.css): no `.plc` rule lays out the kit's `.u-ic` (uux-wave5-c P1-4).
-  assert.match(stepper, /:is\(\.rlp,\.np-sh,\.rl-sh,\.aki-ctl\) \.nst-b>:is\(\.ic,\.u-ic\)\{width:14px;height:14px\}/);
+  assert.match(stepper, /:is\(\.rlp,\.np-sh,\.rl-sh,\.aki-ctl\) \.nst-b>:is\(\.ic,\.u-ic\)\{width:14px;height:14px;stroke-width:var\(--ic-w-s,2\.25\)\}/);
   assert.match(s2, /\.us-rows \.us-row > \.us-row-e > \.nst \.nst-b > \.u-ic \{\s*width: 14px;\s*height: 14px;/);
   assert.match(stepper, /:is\(\.rlp,\.plc,\.np-sh,\.rl-sh,\.aki-ctl\) \.nst-v\{display:none\}/);
   assert.doesNotMatch(stepper, /:is\(\.rlp,\.plc,\.np-sh\) /, "every rule names the ask's stepper too");

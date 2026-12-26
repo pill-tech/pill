@@ -38,7 +38,7 @@
 :where(.scr) :where(.s10h) :where(h1,h2,h3,h4,small){font:inherit}
 :where(.scr) :where(.s10h) b{font-weight:600}
 :where(.s10h) .num,.num:where(.s10h){font-variant-numeric:tabular-nums}
-:where(.s10h) .ic,.ic:where(.s10h){width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+:where(.s10h) .ic,.ic:where(.s10h){width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:var(--ic-w,2);stroke-linecap:round;stroke-linejoin:round}
 :where(.s10h) .ic.s,.ic.s:where(.s10h){width:16px;height:16px}
 :where(.s10h) .cv,.cv:where(.s10h){transition:transform .12s ease-out}
 :where(.s10h) [aria-expanded=true]>.cv,[aria-expanded=true]:where(.s10h)>.cv,[aria-expanded=true]>.cv:where(.s10h){transform:rotate(90deg)}
@@ -718,8 +718,8 @@
 :where(.scr) :where(.s10e) :where(ul,ol){list-style:none}
 :where(.s10e) .num,.num:where(.s10e){font-variant-numeric:tabular-nums}
 
-:where(.s10e) .ic,.ic:where(.s10e){width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
-:where(.s10e) .ic.s,.ic.s:where(.s10e){width:14px;height:14px;stroke-width:2}
+:where(.s10e) .ic,.ic:where(.s10e){width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:var(--ic-w,2);stroke-linecap:round;stroke-linejoin:round}
+:where(.s10e) .ic.s,.ic.s:where(.s10e){width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
 
 :where(.s10e) .q,.q:where(.s10e){font:var(--t-ui);color:var(--text-2)}
 :where(.s10e) .st,.st:where(.s10e){font:var(--t-ui);color:var(--text);white-space:nowrap}
@@ -746,7 +746,7 @@
 :where(.s10e) .one:is(.row :where(.one)),.row .one:where(.s10e){flex:1}
 
 :where(.s10e) .mk,.mk:where(.s10e){display:grid;place-items:center;flex:none;width:16px;height:16px}
-:where(.s10e) .ic:is(.mk :where(.ic)),.mk .ic:where(.s10e){width:16px;height:16px;stroke-width:1.9}
+:where(.s10e) .ic:is(.mk :where(.ic)),.mk .ic:where(.s10e){width:16px;height:16px;stroke-width:var(--ic-w,2)}
 :where(.s10e) .l1,.l1:where(.s10e),:where(.s10e) .l2,.l2:where(.s10e),:where(.s10e) .one,.one:where(.s10e){display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 :where(.s10e) .l2,.l2:where(.s10e){font:var(--t-ui);color:var(--text-2)}
 :where(.s10e) b:is(.l2 :where(b)){color:var(--text)}
@@ -1271,7 +1271,7 @@
 .scr :where(.s10e) .inf:focus-visible,.scr .inf:focus-visible:where(.s10e){outline-offset:-7px}
 .scr.phn :where(.s10e) .inf:focus-visible,.scr.phn .inf:focus-visible:where(.s10e){outline-offset:-13px}
 :where(.s10e) .inf,.inf:where(.s10e){display:inline-grid;place-items:center;width:32px;height:32px;margin:-9px -9px -9px -3px;padding:0;border:0;border-radius:999px;background:none;color:var(--text-2);cursor:help}
-:where(.s10e) .ic:is(.inf :where(.ic)),.inf .ic:where(.s10e){width:14px;height:14px}
+:where(.s10e) .ic:is(.inf :where(.ic)),.inf .ic:where(.s10e){width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
 .phn :where(.s10e) .inf,.phn .inf:where(.s10e){width:44px;height:44px;margin:-15px -15px -15px -9px}
 :where(.s10e) .fd:has(.inf),.fd:has(.inf):where(.s10e){position:relative}
 :where(.s10e) .tip,.tip:where(.s10e){display:none;position:absolute;z-index:3;top:calc(100% - 4px);left:0;width:max-content;max-width:min(280px,100%);padding:8px 12px;border-radius:12px;background:var(--control);color:var(--text);font:var(--t-ui);white-space:normal;box-shadow:0 1px 2px var(--shade),0 8px 16px -8px var(--shade)}
@@ -1637,7 +1637,7 @@
 :where(.scr) :where(.s10g) :where(ul,ol){list-style:none}
 :where(.scr) :where(.s10g) :where(h1,h2,h3,h4){font:inherit}
 :where(.s10g) .num,.num:where(.s10g){font-variant-numeric:tabular-nums}
-:where(.s10g) .ic,.ic:where(.s10g){width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+:where(.s10g) .ic,.ic:where(.s10g){width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:var(--ic-w,2);stroke-linecap:round;stroke-linejoin:round}
 :where(.s10g) .ic.s,.ic.s:where(.s10g){width:16px;height:16px}
 :where(.s10g) .cv,.cv:where(.s10g){transition:transform .12s ease-out}
 .bd:not(.rdy) :where(.s10g) .cv,.bd:not(.rdy) .cv:where(.s10g){transition:none}
@@ -1841,7 +1841,7 @@
 :where(.s10g) .main.nar>*,.main.nar:where(.s10g)>*,.main.nar>:where(.s10g){width:100%;max-width:752px;justify-self:center}
 
 :where(.s10g) .inf,.inf:where(.s10g){display:inline-grid;place-items:center;flex:none;width:32px;height:32px;margin:-9px -9px -9px -3px;padding:0;border:0;border-radius:999px;background:none;color:var(--text-2);cursor:help}
-:where(.s10g) .ic:is(.inf :where(.ic)),.inf .ic:where(.s10g){width:14px;height:14px}
+:where(.s10g) .ic:is(.inf :where(.ic)),.inf .ic:where(.s10g){width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
 .phn :where(.s10g) .inf,.phn .inf:where(.s10g){width:44px;height:44px;margin:-15px -15px -15px -9px}
 .scr :where(.s10g) .inf:focus-visible,.scr .inf:focus-visible:where(.s10g){outline-offset:-7px}
 .scr.phn :where(.s10g) .inf:focus-visible,.scr.phn .inf:focus-visible:where(.s10g),.phn :where(.s10g) .inf:focus-visible,.phn .inf:focus-visible:where(.s10g){outline-offset:-13px}

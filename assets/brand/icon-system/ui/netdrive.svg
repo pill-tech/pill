@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="Network drive">
+  <rect data-part="body" x="3.5" y="2.5" width="17" height="9.5" rx="3.5"/>
+  <path data-part="body" d="M12 12v5M3 19.25h6.75M14.25 19.25H21"/>
+  <circle data-part="body" cx="12" cy="19.25" r="2.25"/>
+  <rect data-part="dose" fill="currentColor" stroke="none" x="7" y="5.25" width="8" height="4" rx="2"/>
+</svg>

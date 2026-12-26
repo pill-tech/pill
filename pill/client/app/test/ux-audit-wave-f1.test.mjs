@@ -96,7 +96,7 @@ test("UX-45 wiki.css: a short trail part's press area is the tap's width too, re
   assert.match(coarse, /\.wk \.wk-tp:first-child>\.wk-tl\{min-width:calc\(var\(--u-tap\) - 8px\)\}/);
   assert.match(coarse, /\.wk \.wk-tp:first-child>\.wk-tl::before\{left:0\}/);
   // The chevron between two parts is 16 wide: two areas reaching 8 each meet over it and never cross.
-  assert.match(css, /\.wk \.wk-tp\+\.wk-tp::before\{content:"";flex:none;width:16px;/);
+  assert.match(css, /\.wk \.wk-tc\{flex:none;width:14px;height:14px;margin-inline:1px;/);
 });
 
 // ------------------------------------------------------------------ the folded residuals

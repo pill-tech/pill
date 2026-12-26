@@ -459,13 +459,13 @@ html[data-mode="paper"] {
 }
 .iac-tm {
   display: block;
-  width: 13px;
-  height: 13px;
-  fill: currentColor;
-}
-.iac-tm-ha text {
-  font: 800 6.6px/1 var(--u-sans);
-  letter-spacing: -0.02em;
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: var(--ic-w-s, 2.25);
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 /* React and Reply, beside a bubble on hover (a mouse only). */
@@ -586,8 +586,9 @@ html[data-mode="paper"] {
   cursor: pointer;
 }
 .iac-opt .iac-tm {
-  width: 15px;
-  height: 15px;
+  width: 18px;
+  height: 18px;
+  stroke-width: var(--ic-w, 2);
 }
 /* The keyboard on a tapback (the bar's and the sheet's): a text-mixed tint that reads on the bar's and the sheet's own
    ground (--u-hover all but vanishes on --u-control), a deeper blue on the one in force; a fill, never a ring
@@ -941,9 +942,6 @@ html[data-u-kb] .phn .iac-foot {
     opacity: 1;
   }
 }
-.iac-send .ic {
-  stroke-width: 2.2;
-}
 
 /* A finger: 44px targets, and the bubbles a little wider of the column. */
 @media (pointer: coarse) {
@@ -1000,8 +998,8 @@ html[data-u-kb] .phn .iac-foot {
   height: 44px;
 }
 .iac-sh-taps .iac-opt .iac-tm {
-  width: 18px;
-  height: 18px;
+  width: 22px;
+  height: 22px;
 }
 .iac-sh-acts {
   display: flex;
@@ -1065,6 +1063,7 @@ html[data-u-kb] .phn .iac-foot {
 .ia-card > .ia-mark > .ic {
   width: 14px;
   height: 14px;
+  stroke-width: var(--ic-w-s, 2.25);
 }
 /* The card is a way in, not a picture to keep: a right-click or a long press on it is the card's, never "Save image". */
 .ia-card > .aav.ia-aav > img {
@@ -1097,6 +1096,7 @@ html[data-u-kb] .phn .iac-foot {
   flex: none;
   width: 14px;
   height: 14px;
+  stroke-width: var(--ic-w-s, 2.25);
   color: var(--u-text-2);
   transition: color var(--u-fast) var(--u-ease-out);
 }
@@ -1289,7 +1289,7 @@ html[data-u-kb] .phn .iac-foot {
 .ntp-lead > .ic.ic {
   width: 14px;
   height: 14px;
-  stroke-width: 1.8;
+  stroke-width:var(--ic-w-s,2.25);
 }
 .ntp-lead.ntp-lead > .ntp-pic.ltr {
   display: grid;
@@ -1352,7 +1352,7 @@ html[data-u-kb] .phn .iac-foot {
 .ntp-pill > .ntp-lead > .ic.ic {
   width: 12px;
   height: 12px;
-  stroke-width: 2;
+  stroke-width:var(--ic-w-s,2.25);
 }
 .ntp-pn {
   min-width: 0;
@@ -1564,7 +1564,7 @@ html[data-u-kb] .phn .iac-foot {
   .ntp-pill > .ntp-lead > .ic.ic {
     width: 14px;
     height: 14px;
-    stroke-width: 1.8;
+    stroke-width:var(--ic-w-s,2.25);
   }
   .ntp-s {
     height: 44px;
@@ -1663,6 +1663,7 @@ html[data-u-at="phone"] .u-sheet.u-sheet-in.ntp-sheet > .u-sheet-b {
 .ntp-sheet .ntp .ntp-lead > .ic.ic {
   width: 16px;
   height: 16px;
+  stroke-width: var(--ic-w, 2);
 }
 .ntp-sheet .ntp .ntp-lead.ntp-lead > .ntp-pic.ltr {
   font-size: 13px;

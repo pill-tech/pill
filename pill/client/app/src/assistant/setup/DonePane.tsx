@@ -9,6 +9,7 @@ import type { JSX } from "@solidjs/web";
 import { Btn } from "../../kit/Button";
 import { Seg } from "../../kit/Field";
 import { phone } from "../../kit/frame";
+import { Ic } from "../../ui";
 import type { UnknownMode } from "../logic";
 import { Seal } from "../../kit/Seal";
 import { plays } from "../../kit/pieces";
@@ -42,10 +43,7 @@ export function DonePane(props: {
           when={plays("seal")}
           fallback={
             <span class="uw-mark" aria-hidden="true">
-              <svg viewBox="0 0 48 48">
-                <circle cx="24" cy="24" r="21" />
-                <path d="M15 24.5l6.2 6.2L33.5 18" />
-              </svg>
+              <Ic i="i-check" class="u-ic" />
             </span>
           }
         >

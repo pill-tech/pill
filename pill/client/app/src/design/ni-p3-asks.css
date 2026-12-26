@@ -224,6 +224,7 @@
 .nip-x > .u-ic {
   width: 14px;
   height: 14px;
+  stroke-width: var(--ic-w-s, 2.25);
 }
 .nip-body {
   min-width: 0;
@@ -933,6 +934,7 @@ button.nip-file:hover {
 .nip-od .od-round > .u-ic {
   width: 14px;
   height: 14px;
+  stroke-width: var(--ic-w-s, 2.25);
 }
 .nip-od .od-round:disabled {
   opacity: var(--u-dim);

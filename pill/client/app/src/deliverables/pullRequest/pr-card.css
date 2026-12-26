@@ -45,11 +45,16 @@ html[data-mode=paper] .pd[data-mode=ink] :is(.fpr,.fpr-delta){--fpr-go:#3fcf8e;-
 .fpr-2{color:var(--u-text-2)}
 
 /* The marks: a glyph in the text's colour, a disc in its hue with its mark cut out of it. */
-.fpr-mk,.fpr-glyph{fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round}
-.fpr-disc{overflow:visible}
-.fpr-disc-g{fill:var(--c)}
-.fpr-disc-m{fill:none;stroke:var(--u-ground);stroke-width:2.750;stroke-linecap:round;stroke-linejoin:round}
-.fpr-disc-m[data-m=merge]{stroke-width:1.900}
+.fpr-glyph{fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round}
+/* `--d` is how large a disc is; its mark, from the sprite, has air round it. A gate's stands clear of what it lies over by
+   a rim of the ground (`--rim`), and so does a verdict's, small enough to take its mark whole. */
+.fpr-disc{--d:20px;--rim:transparent;position:relative;isolation:isolate;display:inline-grid;flex:none;place-items:center;width:var(--d);height:var(--d);border-radius:var(--u-r-pill);color:var(--u-ground)}
+.fpr-disc::before,.fpr-disc::after{content:"";position:absolute;z-index:-1;inset:0;border-radius:inherit;background:var(--c)}
+.fpr-disc::before{z-index:-2;inset:-10.400%;background:var(--rim)}
+.fpr-disc>.u-ic{width:82%;height:82%;stroke-width:var(--ic-w-s)}
+.fpr-disc>.fpr-git{width:100%;height:100%;stroke-width:2.750}
+.fpr-disc>.fpr-git[data-m=merge]{stroke-width:1.900}
+.fpr-tally>.u-ic{stroke-width:var(--ic-w-s)}
 .fpr-live{animation:fpr-turn 1.400s linear infinite}
 
 /* Which one it is: its state's emblem, its state and whose it is, Refresh and Open on the forge at the line's end, then
@@ -92,17 +97,15 @@ html[data-mode=paper] .pd[data-mode=ink] :is(.fpr,.fpr-delta){--fpr-go:#3fcf8e;-
 .fpr-face{--cut:0px;position:relative;display:inline-grid;flex:none;place-items:center;box-sizing:border-box;width:calc(var(--s) + 2*var(--cut));height:calc(var(--s) + 2*var(--cut));border-radius:var(--u-r-pill);background:var(--at);color:color-mix(in srgb,var(--fpr-p,var(--u-text-2)) 42%,var(--u-text));font:var(--u-t-small);font-weight:600;font-size:max(10px,calc(var(--s)*.38));line-height:1;letter-spacing:.01em}
 .fpr-face::before{content:"";position:absolute;inset:var(--cut);border-radius:inherit;background:color-mix(in srgb,var(--fpr-p,var(--u-text-2)) 30%,var(--at))}
 .fpr-face-l{position:relative}
-.fpr-face-v{position:absolute;width:calc(var(--s)*.42 + 2px);height:calc(var(--s)*.42 + 2px);inset-inline-end:calc(var(--cut) - 5px);inset-block-end:calc(var(--cut) - 5px)}
-.fpr-face-v .fpr-disc-g{stroke:var(--at);stroke-width:5;paint-order:stroke}
-.fpr-face-v .fpr-disc-m{stroke-width:3.500}
+.fpr-face-v{--d:calc(var(--s)*.42 + 2px);--rim:var(--at);position:absolute;inset-inline-end:calc(var(--cut) - 5px);inset-block-end:calc(var(--cut) - 5px)}
+.fpr-face-v>.u-ic{width:108%;height:108%}
 .fpr-faces{display:inline-flex;align-items:center;margin-inline-start:-2px}
 .fpr-faces>.fpr-face{--cut:2px}
 .fpr-faces>.fpr-face:not(:first-child){margin-inline-start:calc(var(--s)*-.040)}
 .fpr-face-more{isolation:isolate;color:var(--u-text)}
 .fpr-face-more::before{z-index:-1}
-.fpr-seat{color:var(--u-text-2);opacity:.7}
-.fpr-seat svg{fill:none;stroke:currentColor;stroke-width:1.500;stroke-linecap:round}
-.fpr-seat circle{stroke-dasharray:4 3.850}
+.fpr-seat{display:inline-grid;flex:none;place-items:center;width:var(--s);height:var(--s);border-radius:var(--u-r-pill);background:color-mix(in srgb,var(--u-text-2) 16%,var(--u-ground));color:var(--u-text-2)}
+.fpr-seat>.u-ic{width:58%;height:58%;stroke-width:var(--ic-w-s)}
 
 /* Two halves of one capsule. `--gap` is what is between them: nothing once sealed. What Git wrote (a branch, a commit)
    keeps to its half's start whichever way the page reads, its own end the one cut short. */
@@ -121,11 +124,11 @@ html[data-mode=paper] .pd[data-mode=ink] :is(.fpr,.fpr-delta){--fpr-go:#3fcf8e;-
 /* What stands in the way stands between them: a gate of its own in the gap. */
 .fpr-cap:is([data-tone=blocked],[data-tone=waiting],[data-tone=closed])>.fpr-seam{margin-inline:4px;border-radius:var(--in);background:color-mix(in srgb,var(--c) 26%,var(--u-ground))}
 .fpr-cap:is([data-tone=ready],[data-tone=merged]) .fpr-disc{margin-inline:-14px}
-.fpr-cap[data-tone=ready] .fpr-disc-g{stroke:var(--u-surf);stroke-width:5;paint-order:stroke}
+.fpr-cap[data-tone=ready] .fpr-disc{--rim:var(--u-surf)}
 .fpr-two{display:grid;gap:2px;min-width:0}
 .fpr-br{justify-self:start;min-width:0;max-width:100%;overflow:hidden;color:var(--u-text);font:var(--u-t-code);font-size:13px;font-weight:600;line-height:18px;text-overflow:ellipsis;white-space:nowrap}
 .fpr-by{display:flex;align-items:center;gap:8px;min-width:0;color:color-mix(in srgb,var(--u-text) 74%,transparent);font:var(--u-t-small)}
-.fpr-by>.u-ic{width:14px;height:14px}
+.fpr-by>.u-ic{width:14px;height:14px;stroke-width:var(--ic-w-s)}
 .fpr-author{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .fpr-sha{flex:none;font:var(--u-t-code);font-size:12px;line-height:16px}
 .fpr-word{color:var(--ci);font:var(--u-t-small);font-weight:600}
@@ -231,7 +234,7 @@ a.fpr-chip:focus-visible{background:color-mix(in srgb,var(--u-text) 8%,var(--at)
   .fpr-br{font-size:12px}
   /* A gate's disc keeps clear of its sides. The commit is drawn where it fits beside the whole of its author's name, and
      drops out of the line where it does not (a reader hears it with the capsule all the same). */
-  .fpr-cap:is([data-tone=blocked],[data-tone=waiting],[data-tone=closed]) .fpr-disc{width:22px;height:22px}
+  .fpr-cap:is([data-tone=blocked],[data-tone=waiting],[data-tone=closed]) .fpr-disc{--d:22px!important}
   .fpr-by{flex-wrap:wrap;gap:0 6px;height:16px;overflow:hidden}
   .fpr-sha{order:1}
   .fpr-tile{padding:12px}
@@ -380,7 +383,7 @@ a.fpr-chip:focus-visible{background:color-mix(in srgb,var(--u-text) 8%,var(--at)
 @media (forced-colors:active){
   :is(.fpr,.fpr-delta,.fpr-bar){--u-ground:Canvas;--u-surf:Canvas;--u-step:Canvas;--at:Canvas;--u-text:CanvasText;--u-text-2:CanvasText;--u-fault:CanvasText;--fpr-go:CanvasText!important;--fpr-go-i:CanvasText!important;--fpr-stop:Highlight!important;--fpr-stop-i:CanvasText!important;--fpr-run:LinkText!important;--fpr-run-i:LinkText!important;--fpr-done:CanvasText!important;--fpr-done-i:CanvasText!important;--fpr-line:inset 0 0 0 1px CanvasText;forced-color-adjust:none}
   :is(.fpr,.fpr-delta) .fpr-arc[data-hue=rest]{stroke:GrayText}
-  :is(.fpr,.fpr-delta) :is(.fpr-half,.fpr-seam,.fpr-mini>i,.fpr-place,.fpr-chip,.fpr-badge,.fpr-commit,.fpr-emblem,.fpr-tile){background:Canvas;box-shadow:var(--fpr-line)}
+  :is(.fpr,.fpr-delta) :is(.fpr-half,.fpr-seam,.fpr-mini>i,.fpr-place,.fpr-chip,.fpr-badge,.fpr-commit,.fpr-emblem,.fpr-seat,.fpr-tile){background:Canvas;box-shadow:var(--fpr-line)}
   :is(.fpr,.fpr-delta) .fpr-face{color:CanvasText}
   :is(.fpr,.fpr-delta) .fpr-face::before{background:Canvas;box-shadow:var(--fpr-line)}
   .fpr .fpr-cap:not([data-tone=blocked],[data-tone=waiting],[data-tone=closed])>.fpr-seam{background:none;box-shadow:none}

@@ -54,9 +54,9 @@
 .bd article.ask.ask>p.dsc>.ask-trail{margin-left:0}
 /* Copy ID ends the card's head: its icon on the card's own text edge, over Dismiss's end, and its box taking no height of
    the title's line, so the origin stands as near under it for a finger (a real 44px box) as for a mouse. */
-.bd article.ask.ask .ask-copy{flex:none;width:28px;height:28px;min-height:0;margin-block:-4px;margin-inline-end:-9px;color:var(--u-text-2)}
+.bd article.ask.ask .ask-copy{flex:none;width:28px;height:28px;min-height:0;margin-block:-4px;margin-inline-end:-8px;color:var(--u-text-2)}
 @media (any-hover:none),(pointer:coarse){
-  .bd .app.r27 .th article.ask.ask .ask-copy.ib{width:44px;height:44px;min-height:44px;margin-block:-12px;margin-inline-end:-17px}
+  .bd .app.r27 .th article.ask.ask .ask-copy.ib{width:44px;height:44px;min-height:44px;margin-block:-12px;margin-inline-end:-16px}
 }
 /* The kind is said, not drawn: its words alone, which take no room in the row. */
 .bd article.ask.ask .ask-end>.hx{display:contents}

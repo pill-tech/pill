@@ -338,12 +338,46 @@ export function FileTile(props: { kind: string; size: number | null; icon?: stri
 /** Whether a label is only a symbol (`+`, `‹`, `−`): such a button is named by its `title`; a word names itself. */
 const symbolOnly = (label: string): boolean => !/[\p{L}\p{N}]/u.test(label);
 
+/** The marks that point somewhere (`turns.ts`, said here again: this layer imports nothing outside it). */
+const TURNS = new Set(["i-chev", "i-back", "i-forward"]);
+const TURNS_ALL = new Set([
+  "i-go", "i-arrow-l", "i-open", "i-open-app", "i-out", "i-from", "i-fork", "i-pass", "i-reply", "i-undo", "i-redo", "i-sidebar",
+  "i-beside", "i-menu", "i-words", "i-wrap", "i-bullets", "i-outline", "i-indent-less", "i-indent-more", "i-bubble",
+]);
+
 /** One of the sprite's icons (`design/sprite.svg`), drawn as the app draws them: this layer imports nothing outside it. */
 export function Glyph(props: { i: string; class?: string }): JSX.Element {
   return (
-    <svg class={props.class ?? "ic"} aria-hidden="true">
+    <svg class={props.class ?? "ic"} data-turns={TURNS.has(props.i) ? "" : TURNS_ALL.has(props.i) ? "all" : undefined} aria-hidden="true">
       <use href={`#${props.i}`} />
     </svg>
+  );
+}
+
+/**
+ * A search field's clear, right after its `<input>` in the same box: there while the field holds words (its placeholder
+ * is gone, deliverables.css). A pointer's alone, as the browser's own is, which this stands in for: the keys clear a
+ * field as they always do, so it takes no focus and is not read out.
+ */
+export function FieldClear(): JSX.Element {
+  return (
+    <button
+      type="button"
+      class="dlv-clear"
+      tabindex={-1}
+      aria-hidden="true"
+      onMouseDown={(e: MouseEvent) => e.preventDefault()}
+      onClick={(e: MouseEvent) => {
+        e.preventDefault();
+        const field = (e.currentTarget as HTMLElement).parentElement?.querySelector("input");
+        if (!field) return;
+        field.value = "";
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+        field.focus({ preventScroll: true });
+      }}
+    >
+      <Glyph i="i-x" />
+    </button>
   );
 }
 

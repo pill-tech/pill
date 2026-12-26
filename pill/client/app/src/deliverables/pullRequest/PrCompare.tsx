@@ -17,7 +17,7 @@ interface Sides {
 }
 
 /** What stands between a small capsule's halves. */
-const MARK: Readonly<Record<PrTone, Mark>> = { ready: "check", merged: "merge", blocked: "bar", waiting: "hands", closed: "x", open: "up", draft: "bar" };
+const MARK: Readonly<Record<PrTone, Mark>> = { ready: "check", merged: "merge", blocked: "bar", waiting: "clock", closed: "x", open: "up", draft: "bar" };
 const lines = (s: PullRequestSnapshotV1) => s.additions + s.deletions;
 
 /** A small capsule: the card's own two halves without their words, apart, touching or sealed. */

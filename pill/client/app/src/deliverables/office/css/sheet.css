@@ -34,7 +34,7 @@
 /* The View-only strip's View menu: its word and a chevron, as Number format is. */
 .dlv-sheet-tools .dlv-sheet-viewmenu{gap:2px;padding-inline:10px 6px}
 .dlv-sheet-viewmenu>.ic{color:var(--u-text-2)}
-.dlv-sheet-find-i{position:absolute;inset-inline-start:18px;top:50%;width:16px;height:16px;margin-top:-8px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;color:var(--u-text-2);pointer-events:none}
+.dlv-sheet-find-i{position:absolute;inset-inline-start:18px;top:50%;width:16px;height:16px;margin-top:-8px;fill:none;stroke:currentColor;stroke-width:var(--ic-w,2);stroke-linecap:round;stroke-linejoin:round;color:var(--u-text-2);pointer-events:none}
 /* A cell being typed in: the words at rest stay in the cell, unseen, with the cell's own padding, so neither its column
    nor its row moves as the editor opens, is typed in or closes, whatever is typed. The editor lies over them, out of the
    flow: across the whole cell, one line tall, where the first line of the words stands (its place in the flow, which

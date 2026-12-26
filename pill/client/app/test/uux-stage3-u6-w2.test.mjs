@@ -147,7 +147,7 @@ test("Wiki 4: a list row is one row high (32px, 44px under a finger) and ends in
   has(row, "min-height", "var(--u-row)");
   assert.match(row, /padding-block:0;padding-inline:calc\(12px \+ var\(--wk-base, 0px\) \+ var\(--wk-step\) \* 12px\) 12px/);
   // M9: a pinned page that is not fresh shows both its pin and its word.
-  assert.match(folderSrc, /<Show when=\{pinned\(\) && !props\.word\}>\s*<Pin class="ic wk-pi" \/>[\s\S]{0,120}<\/Show>\s*<Show when=\{f\(\) !== "fresh"\}>/);
+  assert.match(folderSrc, /<Show when=\{pinned\(\) && !props\.word\}>\s*<Ic i="i-pin" class="ic wk-pi" \/>[\s\S]{0,120}<\/Show>\s*<Show when=\{f\(\) !== "fresh"\}>/);
   assert.deepEqual(W.FRESHNESS_WORDS, { fresh: "Fresh", aging: "Aging", stale: "Stale", needs_review: "Needs review" });
 });
 

@@ -44,6 +44,7 @@
 .mvr-files > .ic {
   width: 14px;
   height: 14px;
+  stroke-width: var(--ic-w-s, 2.25);
 }
 .mvr-why {
   margin: 0;

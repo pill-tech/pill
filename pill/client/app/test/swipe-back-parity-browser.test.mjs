@@ -148,3 +148,27 @@ test("gate item 3: the phone's Home Inbox, Settings list and project's list, ope
     await app.close();
   }
 });
+
+test("the mark a held swipe draws is the app's own Back: a line in the pill's ink, never a filled shape", { skip }, async (ctx) => {
+  const { app, touch, go } = await phoneApp(ctx);
+  try {
+    // From Model prices, so Back leads to a screen: over the list the pane itself follows the finger, with no mark.
+    const title = (words) => `document.querySelector('.us-page #us-t')?.textContent.trim() === ${J(words)}`;
+    await app.run(`(location.hash = "#/settings/models/prices", true)`);
+    await app.until(title("Model prices"), 20_000);
+    await go({ project: null, screen: { kind: "settings-page", area: "vault" } }, title("Vault"));
+    await touch("touchStart", 6, 420);
+    for (let i = 1; i <= 10; i++) {
+      await touch("touchMove", 6 + 17 * i, 420);
+      await sleep(16);
+    }
+    await app.until(`!!document.querySelector('.u-swb[data-armed]')`, 5_000);
+    // Past the mark's own change of colour as it arms.
+    await sleep(400);
+    const mark = await app.run(`(() => { const m = document.querySelector('.u-swb'), v = m.querySelector('svg'), c = getComputedStyle(v), r = v.getBoundingClientRect(); return { fill: c.fill, stroke: c.stroke, ink: getComputedStyle(m).color, line: parseFloat(c.strokeWidth), size: [Math.round(r.width), Math.round(r.height)], use: v.querySelector('use').getAttribute('href') }; })()`);
+    assert.deepEqual({ fill: mark.fill, stroke: mark.stroke, line: mark.line, size: mark.size, use: mark.use }, { fill: "none", stroke: mark.ink, line: 2, size: [20, 20], use: "#i-back" }, J(mark));
+    await touch("touchEnd");
+  } finally {
+    await app.close();
+  }
+});

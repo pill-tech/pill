@@ -269,9 +269,11 @@ export const FACTS = `(() => {
       return [...ol.querySelectorAll('.te-row, .te-earlier')].flatMap((x) => { const b = x.getBoundingClientRect(), seen = Math.min(b.bottom, l.bottom) - Math.max(b.top, l.top); return seen > 8.5 && seen < b.height - 0.5 ? [Math.round(seen * 10) / 10] : []; });
     })(), grid: (() => {
       // Where what is read starts and ends, from the Outline's own start and end edges (right to left turned round), inside
-      // the frame High Contrast draws round it: the words' column by its box (cut words run on past it), Show earlier's arrow by its stroke, the rest as drawn.
+      // the frame High Contrast draws round it: the words' column by its box (cut words run on past it), Show earlier's
+      // arrow by its stroke (its use's box is in the svg's own pixels, the line's width in the symbol's 24), the rest as
+      // drawn.
       const b = ol.getBoundingClientRect(), left = b.left + ol.clientLeft, o = { left, right: left + ol.clientWidth }, rtl = getComputedStyle(ol).direction === 'rtl';
-      const at = (el) => { if (!el) return null; let b; if (el.matches('.te-rn')) b = el.getBoundingClientRect(); else if (el instanceof SVGElement) { b = el.getBoundingClientRect(); if (el.closest('.te-earlier')) { const k = b.width / 24, g = (el.querySelector('use') ?? el).getBBox(), w = parseFloat(getComputedStyle(el).strokeWidth) / 2; b = { left: b.left + (g.x - w) * k, right: b.right - (g.x - w) * k }; } } else { const g = document.createRange(); g.selectNodeContents(el); b = g.getBoundingClientRect(); } const x = (v) => Math.round(v * 10) / 10; return rtl ? { s: x(o.right - b.right), e: x(b.left - o.left) } : { s: x(b.left - o.left), e: x(o.right - b.right) }; };
+      const at = (el) => { if (!el) return null; let b; if (el.matches('.te-rn')) b = el.getBoundingClientRect(); else if (el instanceof SVGElement) { b = el.getBoundingClientRect(); if (el.closest('.te-earlier')) { const k = b.width / 24, g = (el.querySelector('use') ?? el).getBBox(), w = parseFloat(getComputedStyle(el).strokeWidth) / 2; b = { left: b.left + g.x - w * k, right: b.right - g.x + w * k }; } } else { const g = document.createRange(); g.selectNodeContents(el); b = g.getBoundingClientRect(); } const x = (v) => Math.round(v * 10) / 10; return rtl ? { s: x(o.right - b.right), e: x(b.left - o.left) } : { s: x(b.left - o.left), e: x(o.right - b.right) }; };
       const all = (sel) => [...ol.querySelectorAll(sel)].filter(visible).map(at);
       const seg = [...ol.querySelectorAll('.te-seg > .te-pill')];
       return {

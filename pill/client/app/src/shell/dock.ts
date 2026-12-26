@@ -9,7 +9,7 @@ import type { Place } from "../route";
 export type DockTab = "home" | "needs" | "new" | "search" | "more";
 export const DOCK_TABS: ReadonlyArray<{ tab: DockTab; label: string; icon: string }> = [
   { tab: "home", label: "Home", icon: "i-home" },
-  { tab: "needs", label: "Inbox", icon: "i-ask" },
+  { tab: "needs", label: "Inbox", icon: "h-inbox" },
   { tab: "new", label: "New", icon: "i-compose" },
   { tab: "search", label: "Search", icon: "i-search" },
   { tab: "more", label: "More", icon: "i-more" },

@@ -88,8 +88,8 @@ body{margin:0}
 /* icons: one stroke weight on screen, whichever size they are drawn at. board9c carries the same rules with its later
    fixes and loads after this board (main.tsx), so where both reach 9c's win; these are the only ones where 9c's scope
    stops (a thread, Home's threads) */
-.ic{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
-.ic.s{width:14px;height:14px;stroke-width:2}
+.ic{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:var(--ic-w,2);stroke-linecap:round;stroke-linejoin:round}
+.ic.s{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
 /* quiet meta is --t-ui in --text-2. A state is its words and nothing before them: a lesser warning in --text,
    one that needs attention in --text at 600 (--t-name) */
 .q{color:var(--text-2)}

@@ -19,6 +19,7 @@ import { ModelContext, makeModel, useModel } from "../model";
 import { status, the, useRow, useRows } from "../sync";
 import { hashOf, settingsAt } from "../route";
 import { mode } from "../theme";
+import mascot from "../design/pill-dev-mascot-small.svg?url";
 import { ASSISTANT_NAME, Ic, str } from "../ui";
 import { answerOf } from "../asks/answerRows";
 import { sendRow } from "../asks/sendRow";
@@ -54,14 +55,9 @@ const NO_SHELL: Pick<CompanionApi, "openMain" | "hide" | "quit" | "onFocusCompos
   onFocusComposer: () => () => {},
 };
 
-/** The Pill mark: a capsule on the diagonal, its two halves apart. */
+/** The brand's small cut, the buddy alone (as the sidebar's head and the In-app chat draw it): never a capsule redrawn. */
 function Mark(): JSX.Element {
-  return (
-    <svg class="tpop-mark" viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M7.2 16.8a4.2 4.2 0 0 1 0-5.94l2.97-2.97 5.94 5.94-2.97 2.97a4.2 4.2 0 0 1-5.94 0Z" fill="currentColor" />
-      <path d="M11.02 7.04l2.97-2.97a4.2 4.2 0 0 1 5.94 5.94l-2.97 2.97Z" fill="currentColor" opacity="0.45" />
-    </svg>
-  );
+  return <img class="tpop-mark" src={mascot} alt="" />;
 }
 
 export function TrayPopover(): JSX.Element {

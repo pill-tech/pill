@@ -181,6 +181,6 @@
 .awir.awcmp .sel.pd-sel.asel{display:flex;width:100%;min-width:0}
 /* Its words end on the field's end edge: the padding hangs past it (inline end only, never the start). */
 .awir.awcmp .amng{height:24px;margin-inline-end:-6px;padding:0 6px;border-radius:6px;color:var(--text-2);font:var(--t-time,500 12px/16px var(--pd-sans))}
-.awir.awcmp .amng .ic{width:14px;height:14px}
+.awir.awcmp .amng .ic{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
 html[data-u-at="phone"] .awir.awcmp .amng{height:44px;min-height:44px;margin-inline-end:-8px;padding:0 8px}
 @media (pointer:coarse){.awir.awcmp .amng{height:44px;min-height:44px;margin-inline-end:-8px;padding:0 8px}}

@@ -248,7 +248,7 @@ export async function openChanges(app, project, thread) {
 async function ownMarks(app) {
   await dropOwnMarks(app);
   await app.run(`(() => {
-    const chev = (c) => '<svg class="ic s ' + c + '" viewBox="0 0 24 24"><use href="#i-chev"></use></svg>';
+    const chev = (c) => '<svg class="ic s ' + c + '" data-turns viewBox="0 0 24 24"><use href="#i-chev"></use></svg>';
     const fold = (open) => '<details class="pfn-g upw-c"' + (open ? ' open' : '') + '><summary>' + chev('pfn-cv') + '</summary></details>';
     const d = document.createElement('div');
     d.className = 'plc';
@@ -428,7 +428,7 @@ export const TELEGRAM = (node) => [
 /** In the page: every directional mark's tip vector, ink box and row box (marks kept in `__rtlMarks` for the pair). */
 const MARKS = (first) => `(() => {
   // Each glyph's tip and its middle, in its own viewBox's units.
-  const TIPS = { 'i-chev': [15, 12, 12, 12], 'i-forward': [16, 12, 12, 12], 'i-back': [8, 12, 12, 12], 'i-arrow-l': [4.5, 12, 12, 12], 'bi-back': [5.5, 8, 8, 8] };
+  const TIPS = { 'i-chev': [15, 12, 12, 12], 'i-forward': [16, 12, 12, 12], 'i-back': [8, 12, 12, 12], 'i-arrow-l': [4.5, 12, 12, 12] };
   if (!document.getElementById('rtl-probe-still')) {
     const st = document.createElement('style');
     st.id = 'rtl-probe-still';

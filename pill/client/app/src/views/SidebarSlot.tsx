@@ -15,17 +15,16 @@ import type { JSX } from "@solidjs/web";
 import { phone, place } from "../route";
 import { announce } from "../shell/Announcer";
 import { toast } from "../kit/Toast";
-import { ICONS, ICON_NAMES } from "../sidebar-pages/icons";
+import { ICON_NAMES, ICON_SYMBOLS } from "../sidebar-pages/icons";
+import { Ic } from "../ui";
 import { iconOf, pinnedIn, reorderOf, slotOf, stepOf, titleOf, viewCap, type ViewRow } from "./model";
 import { openView, openViews, useOpenView, useWikiSlugs } from "./data";
 import { reorderView } from "./commands";
 import { nameDir } from "../hive/provenance";
 
-/** A stroke icon from the kit's 24 (never a picture, never an emoji): drawn inline, in the text colour. */
+/** One of the kit's icons (never a picture, never an emoji), in the text colour: the symbol its `<pill-icon>` copies. */
 export function ViewIcon(props: { name: string; class?: string }): JSX.Element {
-  // The bodies are the kit's own constants, never a View's words.
-  const body = () => ICONS[props.name] ?? ICONS["layout-dashboard"]!;
-  return <svg class={props.class ?? "vw-ic"} viewBox="0 0 24 24" aria-hidden="true" innerHTML={body()} />;
+  return <Ic i={ICON_SYMBOLS[props.name] ?? "i-overview"} class={props.class ?? "vw-ic"} />;
 }
 
 /**
@@ -204,7 +203,7 @@ export function SidebarSlot(props: { project: string | null; views: Accessor<Vie
           <button type="button" class="row vw-row" aria-current={place().screen.kind === "views" && (place().project ?? null) === props.project ? "page" : undefined} onClick={() => openViews(props.project)}>
             <span class="one" dir="ltr">{`All views (${slot().all})`}</span>
             <span class="vw-trail" aria-hidden="true">
-              <ViewIcon name="layers" />
+              <Ic i="i-layers" class="vw-ic" />
             </span>
           </button>
         </li>

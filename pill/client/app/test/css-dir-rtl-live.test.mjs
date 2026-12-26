@@ -27,9 +27,16 @@ const PROBES = [
   { name: "deliverable back chevron", html: `<div class="dlv-rev-back"><span class="ic" data-p></span></div>`, prop: "transform", rtl: (v) => v === MIRROR },
   { name: "settings More dots", html: `<button class="us-more u-ib"><span class="u-ic" data-p></span></button>`, prop: "translate", rtl: (v) => v === "-4px" },
   { name: "settings row chevron", html: `<div class="us-row-go"><svg class="ic"><use data-p></use></svg></div>`, prop: "translate", rtl: (v) => v === "-8px" },
-  { name: "settings row chevron's way", html: `<div class="us-row-go"><svg class="ic"><use href="#i-chev" data-p></use></svg></div>`, prop: "scale", rtl: (v) => v === "-1 1" },
-  { name: "settings row end chevron's way", html: `<span class="us-row-e"><svg class="ic"><use href="#i-chev" data-p></use></svg></span>`, prop: "scale", rtl: (v) => v === "-1 1" },
-  { name: "nav row chevron's way", html: `<button class="nvr"><svg class="ic nvv"><use href="#i-chev" data-p></use></svg></button>`, prop: "scale", rtl: (v) => v === "-1 1" },
+  { name: "settings row chevron's way", html: `<div class="us-row-go"><svg class="ic" data-turns><use href="#i-chev" data-p></use></svg></div>`, prop: "scale", rtl: (v) => v === "-1 1" },
+  { name: "settings row end chevron's way", html: `<span class="us-row-e"><svg class="ic" data-turns><use href="#i-chev" data-p></use></svg></span>`, prop: "scale", rtl: (v) => v === "-1 1" },
+  { name: "nav row chevron's way", html: `<button class="nvr"><svg class="ic nvv" data-turns><use href="#i-chev" data-p></use></svg></button>`, prop: "scale", rtl: (v) => v === "-1 1" },
+  { name: "a Settings row's arrow out", html: `<span class="us-row-e"><svg class="ic s" data-turns="all"><use href="#i-open" data-p></use></svg></span>`, prop: "scale", rtl: (v) => v === "-1 1" },
+  { name: "a page's arrow out", html: `<svg class="ic s" data-turns="all" data-p></svg>`, prop: "scale", rtl: (v) => v === "-1 1" },
+  // Slides' own pairs, inside a deliverable: Previous and Next point apart right to left too, never both one way.
+  ...["i-arrow-l", "i-go"].flatMap((i) => [
+    { name: `Slides, the show's ${i}`, html: `<div class="dlv-sp-show" data-open="true"><div class="dlv-sp-show-bar"><button class="dlv-sp-show-btn"><svg class="ic" data-turns="all" data-p><use href="#${i}"></use></svg></button></div></div>`, prop: "scale", rtl: (v) => v === "-1 1" },
+    { name: `Slides, Move slide's ${i}`, html: `<div class="dlv dlv-deck dlv-office-deck"><button class="dlv-tool is-icon"><svg class="ic" data-turns="all" data-p><use href="#${i}"></use></svg></button></div>`, prop: "scale", rtl: (v) => v === "-1 1" },
+  ]),
   { name: "outcome strip", html: `<div class="s10e"><div class="cnt oc-strip" data-p></div></div>`, prop: "background-position", rtl: (v) => /^0(?:px|%) 100%$/.test(v) },
   { name: "sidebar row actions fade", html: `<div class="col"><ul><li class="trw"><span class="ra" data-p></span></li></ul></div>`, prop: "background-image", rtl: (v) => v.startsWith("linear-gradient(270deg") },
   { name: "integration tabs end fade", html: `<div class="um-int-tabs" data-fade="end" data-p></div>`, prop: "mask-image", rtl: (v) => v.startsWith("linear-gradient(270deg") },
@@ -46,7 +53,8 @@ const PROBES = [
 const STILL = [
   { name: "a ticked row's check", html: `<ul class="us-rows us-checks"><li><button class="us-row"><span class="us-row-e"><svg class="ic"><use href="#i-check" data-p></use></svg></span></button></li></ul>`, prop: "scale" },
   { name: "a choice's arrow", html: `<span class="us-row-e"><svg class="ic us-pick-c"><use href="#i-down" data-p></use></svg></span>`, prop: "scale" },
-  { name: "a link's open mark", html: `<span class="us-row-e"><svg class="ic"><use href="#i-open" data-p></use></svg></span>`, prop: "scale" },
+  // Moves a shape to a side of the slide: laid left to right on any page, its arrows as they are drawn.
+  ...["i-arrow-l", "i-go"].map((i) => ({ name: `Slides, Position's ${i}`, html: `<div class="dlv dlv-deck dlv-office-deck"><div class="dlv-od-seg" dir="ltr"><button class="dlv-tool is-icon"><svg class="ic" data-turns="all" data-p><use href="#${i}"></use></svg></button></div></div>`, prop: "scale" })),
 ];
 const ALL = [...PROBES, ...STILL];
 

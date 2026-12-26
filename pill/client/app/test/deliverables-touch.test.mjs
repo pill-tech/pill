@@ -355,15 +355,19 @@ describe("the Deliverable Surface under a finger", () => {
   });
 
   test("a search field's clear is the surface's own cross, never the browser's", () => {
-    const rule = surface.match(/\n:is\(\.dlv input\[type=search\],\.dlv-filter-search\)::-webkit-search-cancel-button\{([^}]*)\}/)?.[1] ?? "";
-    for (const part of ["-webkit-appearance:none", "appearance:none", "width:16px;height:16px", "background:currentColor", "opacity:.6"]) assert.ok(rule.includes(part), `the clear's rule says ${part}: ${rule.slice(0, 200)}`);
-    // The sprite's own cross (design/sprite.svg `i-x`), drawn as the mask.
-    const cross = read("design/sprite.svg").match(/<symbol id="i-x" viewBox="0 0 24 24"><path d="([^"]+)"\/>/)?.[1];
-    assert.equal(cross, "m7 7 10 10M17 7 7 17");
-    assert.equal(rule.split(`d='${cross}'`).length - 1, 2, "the mask, and its prefixed twin");
+    assert.match(surface, /\n:is\(\.dlv input\[type=search\],\.dlv-filter-search\)::-webkit-search-cancel-button\{display:none\}/);
+    // The sprite's own cross (`FieldClear`), in the field's ink, there only while the field holds words.
+    assert.match(read("deliverables/adapters/shared.tsx"), /export function FieldClear\(\)[\s\S]*?tabindex=\{-1\}\s*aria-hidden="true"[\s\S]*?<Glyph i="i-x" \/>/);
+    assert.match(surface, /\n\.dlv-clear\{[^}]*color:inherit;opacity:\.6;/);
+    assert.match(surface, /\ninput:placeholder-shown~\.dlv-clear\{display:none\}/);
     // Under a finger it is larger to press.
     const coarse = surface.slice(surface.indexOf("@media (pointer:coarse){"));
-    assert.match(coarse, /\n {2}:is\(\.dlv input\[type=search\],\.dlv-filter-search\)::-webkit-search-cancel-button\{width:32px;height:32px;/);
+    assert.match(coarse, /\n {2}\.dlv-clear\{inset-inline-end:2px;width:32px;height:32px\}/);
+    // Every search field has one right after it.
+    for (const f of ["adapters/PdfAdapter.tsx", "adapters/DataGridAdapter.tsx", "office/SpreadsheetEditor.tsx"]) {
+      const code = read(`deliverables/${f}`);
+      assert.equal((code.match(/<FieldClear \/>/g) ?? []).length, (code.match(/type="search"/g) ?? []).length, f);
+    }
     // Every search field of the layer is under one of the two names.
     assert.match(read("deliverables/office/SpreadsheetEditor.tsx"), /<input class="dlv-input dlv-filter-search" type="search"/);
   });

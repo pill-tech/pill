@@ -1,0 +1,447 @@
+{
+  "masters": {
+    "editor/actual": [
+      "i-actual"
+    ],
+    "editor/align-unset": [
+      "i-align-unset"
+    ],
+    "editor/allow": [
+      "i-allow"
+    ],
+    "editor/arrow": [
+      "i-arrow"
+    ],
+    "editor/border-all": [
+      "i-border-all"
+    ],
+    "editor/border-bottom": [
+      "i-border-bottom"
+    ],
+    "editor/border-none": [
+      "i-border-none"
+    ],
+    "editor/border-outer": [
+      "i-border-outer"
+    ],
+    "editor/border-top": [
+      "i-border-top"
+    ],
+    "editor/bullets": [
+      "i-bullets"
+    ],
+    "editor/card": [
+      "i-card"
+    ],
+    "editor/center-h": [
+      "i-center-h"
+    ],
+    "editor/center-v": [
+      "i-center-v"
+    ],
+    "editor/checker": [
+      "i-checker"
+    ],
+    "editor/clear-fmt": [
+      "i-clear-fmt"
+    ],
+    "editor/col-add": [
+      "i-col-add"
+    ],
+    "editor/col-del": [
+      "i-col-del"
+    ],
+    "editor/col-left": [
+      "i-col-left"
+    ],
+    "editor/col-name": [
+      "i-col-name"
+    ],
+    "editor/col-right": [
+      "i-col-right"
+    ],
+    "editor/contact": [
+      "i-contact"
+    ],
+    "editor/dec-less": [
+      "i-dec-less"
+    ],
+    "editor/dec-more": [
+      "i-dec-more"
+    ],
+    "editor/dislike": [
+      "i-dislike"
+    ],
+    "editor/dot": [
+      "i-dot"
+    ],
+    "editor/ellipse": [
+      "i-ellipse"
+    ],
+    "editor/emphasize": [
+      "i-emphasize"
+    ],
+    "editor/extract": [
+      "i-extract"
+    ],
+    "editor/fill": [
+      "i-fill"
+    ],
+    "editor/fit": [
+      "i-fit"
+    ],
+    "editor/fit-w": [
+      "i-fit-w"
+    ],
+    "editor/font-less": [
+      "i-font-less"
+    ],
+    "editor/font-more": [
+      "i-font-more"
+    ],
+    "editor/form": [
+      "i-form"
+    ],
+    "editor/grid-add": [
+      "i-grid-add"
+    ],
+    "editor/highlight": [
+      "i-highlight"
+    ],
+    "editor/indent-less": [
+      "i-indent-less"
+    ],
+    "editor/indent-more": [
+      "i-indent-more"
+    ],
+    "editor/ink": [
+      "i-ink"
+    ],
+    "editor/laugh": [
+      "i-laugh"
+    ],
+    "editor/layout-blank": [
+      "i-layout-blank"
+    ],
+    "editor/layout-section": [
+      "i-layout-section"
+    ],
+    "editor/layout-title": [
+      "i-layout-title"
+    ],
+    "editor/layout-title-body": [
+      "i-layout-title-body"
+    ],
+    "editor/layout-two-columns": [
+      "i-layout-two-columns"
+    ],
+    "editor/like": [
+      "i-like"
+    ],
+    "editor/line": [
+      "i-line"
+    ],
+    "editor/list": [
+      "i-list"
+    ],
+    "editor/love": [
+      "i-love"
+    ],
+    "editor/mail": [
+      "i-mail"
+    ],
+    "editor/merge": [
+      "i-merge"
+    ],
+    "editor/mesh": [
+      "i-mesh"
+    ],
+    "editor/page-add": [
+      "i-page-add"
+    ],
+    "editor/pages": [
+      "i-pages"
+    ],
+    "editor/question": [
+      "i-question"
+    ],
+    "editor/rect": [
+      "i-rect"
+    ],
+    "editor/redact": [
+      "i-redact"
+    ],
+    "editor/right-arrow": [
+      "i-right-arrow"
+    ],
+    "editor/rotl": [
+      "i-rotl"
+    ],
+    "editor/rotr": [
+      "i-rotr"
+    ],
+    "editor/round-rect": [
+      "i-round-rect"
+    ],
+    "editor/row-above": [
+      "i-row-above"
+    ],
+    "editor/row-add": [
+      "i-row-add"
+    ],
+    "editor/row-below": [
+      "i-row-below"
+    ],
+    "editor/row-copy": [
+      "i-row-copy"
+    ],
+    "editor/row-del": [
+      "i-row-del"
+    ],
+    "editor/rule": [
+      "i-rule"
+    ],
+    "editor/save": [
+      "i-save"
+    ],
+    "editor/shapes": [
+      "i-shapes"
+    ],
+    "editor/sigma": [
+      "i-sigma"
+    ],
+    "editor/sign": [
+      "i-sign"
+    ],
+    "editor/sort-asc": [
+      "i-sort-asc"
+    ],
+    "editor/sort-desc": [
+      "i-sort-desc"
+    ],
+    "editor/spacing": [
+      "i-spacing"
+    ],
+    "editor/spknotes": [
+      "i-spknotes"
+    ],
+    "editor/stamp": [
+      "i-stamp"
+    ],
+    "editor/text": [
+      "i-text"
+    ],
+    "editor/textbox": [
+      "i-textbox"
+    ],
+    "editor/thumbs": [
+      "i-thumbs"
+    ],
+    "editor/v-bottom": [
+      "i-v-bottom"
+    ],
+    "editor/v-center": [
+      "i-v-center"
+    ],
+    "editor/v-top": [
+      "i-v-top"
+    ],
+    "editor/z-back": [
+      "i-z-back"
+    ],
+    "editor/z-backward": [
+      "i-z-backward"
+    ],
+    "editor/z-forward": [
+      "i-z-forward"
+    ],
+    "editor/z-front": [
+      "i-z-front"
+    ],
+    "editor/zoom-in": [
+      "i-zoom-in"
+    ],
+    "editor/zoom-out": [
+      "i-zoom-out"
+    ]
+  },
+  "retired": {
+    "i-para-add": "Nothing uses it"
+  },
+  "sources": {
+    "design/sprite.svg": {
+      "i-allow": "i-allow",
+      "i-sign": "i-sign",
+      "i-card": "i-card",
+      "i-contact": "i-contact",
+      "i-mail": "i-mail",
+      "i-list": "i-list",
+      "i-save": "i-save",
+      "i-textbox": "i-textbox",
+      "i-spknotes": "i-spknotes",
+      "i-fill": "i-fill",
+      "i-ink": "i-ink",
+      "i-grid-add": "i-grid-add",
+      "i-row-copy": "i-row-copy",
+      "i-row-add": "i-row-add",
+      "i-row-del": "i-row-del",
+      "i-col-add": "i-col-add",
+      "i-col-name": "i-col-name",
+      "i-checker": "i-checker",
+      "i-mesh": "i-mesh",
+      "i-fit-w": "i-fit-w",
+      "i-fit": "i-fit",
+      "i-actual": "i-actual",
+      "i-zoom-in": "i-zoom-in",
+      "i-zoom-out": "i-zoom-out"
+    },
+    "deliverables/pdf/pdfIcons.tsx": {
+      "edit": "i-edit",
+      "select": "i-pick",
+      "mark": "i-highlight",
+      "draw": "i-draw",
+      "text": "i-text",
+      "note": "i-note",
+      "stamp": "i-stamp",
+      "sign": "i-sign",
+      "form": "i-form",
+      "redact": "i-redact",
+      "pages": "i-pages",
+      "undo": "i-undo",
+      "redo": "i-redo",
+      "close": "i-x",
+      "trash": "i-trash",
+      "rotl": "i-rotl",
+      "rotr": "i-rotr",
+      "up": "i-up",
+      "down": "i-arrow-d",
+      "copy": "i-copy",
+      "plus": "i-plus",
+      "highlight": "i-highlight",
+      "underline": "i-underline",
+      "strike": "i-strike",
+      "ink": "i-draw",
+      "rect": "i-rect",
+      "arrow": "i-arrow",
+      "align-left": "i-al-l",
+      "align-center": "i-al-c",
+      "align-right": "i-al-r",
+      "minus": "i-minus",
+      "page-add": "i-page-add",
+      "discard": null,
+      "caret": "i-down",
+      "grip": "i-grip",
+      "tick": "i-check",
+      "extract": "i-extract",
+      "thumbs": "i-thumbs",
+      "prev": "i-upc",
+      "next": "i-down",
+      "marker": "i-highlight",
+      "preview": "i-eye"
+    },
+    "deliverables/office/SpreadsheetEditor.tsx": {
+      "vTop": "i-v-top",
+      "vCenter": "i-v-center",
+      "vBottom": "i-v-bottom",
+      "wrap": "i-wrap",
+      "sortAsc": "i-sort-asc",
+      "sortDesc": "i-sort-desc",
+      "sigma": "i-sigma",
+      "decLess": "i-dec-less",
+      "decMore": "i-dec-more",
+      "check": "i-check",
+      "dot": "i-dot",
+      "menus": "i-menu",
+      "merge": "i-merge",
+      "borders": "i-border-all",
+      "fontLess": "i-font-less",
+      "fontMore": "i-font-more",
+      "column filter (12 grid svg)": "i-filter",
+      "list arrow (12 grid svg)": "i-down"
+    },
+    "deliverables/office/DocumentEditor.tsx": {
+      "indentMore": "i-indent-more",
+      "indentLess": "i-indent-less",
+      "spacing": "i-spacing",
+      "highlight": "i-highlight",
+      "rule": "i-rule",
+      "rowAbove": "i-row-above",
+      "rowBelow": "i-row-below",
+      "rowDelete": "i-row-del",
+      "colLeft": "i-col-left",
+      "colRight": "i-col-right",
+      "colDelete": "i-col-del",
+      "bullets": "i-bullets",
+      "clear": "i-clear-fmt",
+      "menus": "i-menu"
+    },
+    "deliverables/office/PresentationEditor.tsx": {
+      "center-h": "i-center-h",
+      "center-v": "i-center-v",
+      "align-unset": "i-align-unset",
+      "rect": "i-rect",
+      "round-rect": "i-round-rect",
+      "ellipse": "i-ellipse",
+      "line": "i-line",
+      "right-arrow": "i-right-arrow",
+      "shapes": "i-shapes",
+      "front": "i-z-front",
+      "back": "i-z-back",
+      "forward": "i-z-forward",
+      "backward": "i-z-backward",
+      "layout-blank": "i-layout-blank",
+      "layout-title": "i-layout-title",
+      "layout-title-body": "i-layout-title-body",
+      "layout-two-columns": "i-layout-two-columns",
+      "layout-section": "i-layout-section",
+      "menus": "i-menu",
+      "textGlyph (a letter A in a span)": "i-ink"
+    },
+    "deliverables/office/sheetEditorModel.ts": {
+      "border-all": "i-border-all",
+      "border-outer": "i-border-outer",
+      "border-top": "i-border-top",
+      "border-bottom": "i-border-bottom",
+      "border-none": "i-border-none"
+    },
+    "chat/InAppChat.tsx": {
+      "love": "i-love",
+      "like": "i-like",
+      "dislike": "i-dislike",
+      "laugh": "i-laugh",
+      "emphasize": "i-emphasize",
+      "question": "i-question"
+    }
+  },
+  "unused": {
+    "deliverables/pdf/pdfIcons.tsx#discard": "Drawn nowhere: the PDF editor's Discard is a text link. Delete it with the file."
+  },
+  "from_track_1": [
+    "i-al-c",
+    "i-al-l",
+    "i-al-r",
+    "i-arrow-d",
+    "i-check",
+    "i-copy",
+    "i-down",
+    "i-draw",
+    "i-edit",
+    "i-eye",
+    "i-filter",
+    "i-grip",
+    "i-menu",
+    "i-minus",
+    "i-note",
+    "i-pick",
+    "i-plus",
+    "i-redo",
+    "i-strike",
+    "i-trash",
+    "i-underline",
+    "i-undo",
+    "i-up",
+    "i-upc",
+    "i-wrap",
+    "i-x"
+  ]
+}

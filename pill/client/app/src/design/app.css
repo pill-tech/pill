@@ -724,7 +724,7 @@ html[data-u-kb] .bd .hp.upop.pksh{padding-bottom:16px}
 .pkp-lock .pklk > div{display:contents}
 .pkp-lock .pklk dt{min-height:28px;display:flex;align-items:center;color:var(--u-text-2)}
 .pkp-lock .pklk dd{min-height:28px;display:flex;align-items:center;gap:6px;min-width:0;margin:0}
-.pkp-lock .pklk dd > .ic{flex:none;width:14px;height:14px;color:var(--u-text-2)}
+.pkp-lock .pklk dd > .ic{flex:none;width:14px;height:14px;stroke-width:var(--ic-w-s,2.25);color:var(--u-text-2)}
 
 /* A draft to send, edited where it is shown: each message its own field, in the draft's own look (.dr on a card,
    .rp-p.drf on the ask's own screen). Several messages stack with their order between them; the tools sit beside each. */
@@ -804,8 +804,7 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
    to left) after the time it wakes at; Don't auto settle carries a tick at its end while it is on. */
 .upop.rmn .mi.rmn-sub{justify-content:flex-start;gap:12px}
 .upop.rmn .mi.rmn-sub>span:first-child{margin-inline-end:auto}
-.upop.rmn .mi.rmn-sub::after{content:"";flex:none;width:6px;height:6px;margin-inline-end:2px;border:solid var(--text-2);border-width:1.5px 1.5px 0 0;transform:rotate(45deg)}
-.upop.rmn .mi.rmn-sub:is([dir=rtl],[dir=rtl] *)::after{transform:rotate(-135deg)}
+.upop.rmn .mi.rmn-sub>.ic{flex:none;margin-inline-end:var(--ic-go);color:var(--text-2)}
 .upop.rmn .mi.rmn-sub:is([data-highlighted],[aria-expanded=true]){background:var(--step)}
 .upop .mi>.chk-i{display:flex;align-items:center;color:var(--text)}
 /* a thread's state under its title, and its clock marked while it sleeps */
@@ -912,7 +911,7 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 .s10g .stf .sel select{min-width:0;max-width:calc(100% + 4px);height:32px;margin:0;padding:0 26px 0 12px;border:4px solid transparent;border-inline-width:0;border-radius:999px;background:var(--ctl,var(--step)) padding-box;color:var(--text);font:var(--t-ui);text-overflow:ellipsis;-webkit-appearance:none;appearance:none;field-sizing:content;cursor:pointer}
 .s10g .stf .sel select:hover{opacity:.84}
 .s10g .stf .sel select:focus-visible{outline:2px solid var(--text);outline-offset:0}
-.s10g .stf .sel .ic{position:absolute;top:50%;right:10px;width:14px;height:14px;translate:0 -50%;pointer-events:none;color:var(--text-2)}
+.s10g .stf .sel .ic{position:absolute;top:50%;right:10px;width:14px;height:14px;stroke-width:var(--ic-w-s,2.25);translate:0 -50%;pointer-events:none;color:var(--text-2)}
 .s10g .stf .fld{height:32px;gap:8px}
 .s10g .stf .fld input{height:100%;font:var(--t-ui)}
 .s10g .stf .fld.cd input{font:var(--t-code)}
@@ -926,7 +925,7 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 .scr :is(.db,.psb) .inf{color:var(--text-2);transition:color .16s cubic-bezier(.2,.7,.2,1)}
 .scr :is(.db,.psb) .inf:is(:hover,:focus-visible,[data-open]){color:var(--text)}
 /* the help mark: one crisp weight everywhere, Places and Devices included */
-.scr .inf .ic,.scr .ic.inf{width:14px;height:14px;opacity:1;stroke-width:1.7}
+.scr .inf .ic,.scr .ic.inf{width:14px;height:14px;opacity:1;stroke-width:var(--ic-w-s,2.25)}
 /* ...always on its label's line, centred beside it (an add row's label too, which 10g otherwise stacks). */
 :is(.db,.psb) :is(.ilb,.hlp):has(>.inf),.s10g .srcadd.stad>.ilb:has(>.inf){display:flex;flex-wrap:nowrap;align-items:center;gap:0;min-width:0}
 /* Its label on one line: the label says it holds a tip (`data-has-inf`, settings/Form.tsx), never a `:has(>.inf)` left
@@ -1151,7 +1150,7 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 .pri-st>li[data-state=wait] .pri-t{font:var(--t-ui)}
 .pri-s{display:inline-flex;align-items:center;gap:6px;font:var(--t-ui);color:var(--text-2);white-space:nowrap}
 .pri-st>li[data-state=next] .pri-s{color:var(--text)}
-.pri-s .ic{width:14px;height:14px}
+.pri-s .ic{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
 .pri-mv{display:inline-flex}
 .bd .pri-mv .ib{width:32px;height:32px;min-height:32px;color:var(--text-2)}
 .bd .pri-mv .ib:hover{color:var(--text)}
@@ -1199,8 +1198,7 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 .s10m{--ab-surface:var(--pd-ink-2);--ab-raised:var(--pd-ink-3);--ab-hover:#1A1B18;--ab-float:0 12px 32px rgba(0,0,0,.45);--ab-sel:color-mix(in srgb,var(--text) 22%,transparent)}
 .scr[data-mode=paper] .s10m{--ab-surface:var(--pd-paper-2);--ab-raised:#DADAD3;--ab-hover:#ECECE8;--ab-float:0 12px 32px rgba(18,19,17,.16)}
 .bd .app.r27>.main.s10m,.bd .app.r27.phn>.main.s10m{display:grid;grid-template-rows:auto minmax(0,1fr);gap:0;align-content:stretch;height:100%;min-height:0;padding:0;margin:0;overflow:hidden;container:board/inline-size;font:400 14px/1.5 var(--pd-sans);color:var(--text)}
-.s10m .ab-sprite{position:absolute;width:0;height:0;overflow:hidden}
-.s10m .ab-i,.s10m .ab-card .ab-i{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round}
+.s10m .ab-i,.s10m .ab-card .ab-i{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:var(--ic-w,2);stroke-linecap:round;stroke-linejoin:round}
 .s10m .ab-mono{font-family:var(--pd-mono)}
 .s10m .num{font-variant-numeric:tabular-nums}
 .s10m :focus-visible{outline:2px solid var(--text);outline-offset:2px;border-radius:6px}
@@ -1245,7 +1243,7 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 .s10m .ab-li .ab-nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .s10m .ab-li .ab-ct{color:var(--text-2);font:var(--t-time)}
 .s10m .ab-li .ab-ct.unread{color:var(--text);font-weight:600}
-.s10m .ab-pin{width:12px;height:12px;color:var(--text-2)}
+.s10m .ab-pin{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25);color:var(--text-2)}
 .s10m .ab-more{grid-column:2;display:inline-grid;place-items:center;width:26px;height:26px;padding:0;border:0;border-radius:999px;background:none;color:var(--text-2);opacity:0;cursor:pointer}
 .s10m .ab-more:is(.on,:focus-visible,[data-open]){opacity:1}
 .s10m .ab-more:hover{background:var(--ab-surface);color:var(--text)}
@@ -1274,7 +1272,7 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 .s10m .ab-stats b{color:var(--text);font-weight:600}
 .s10m .ab-fb{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:4px 16px 8px}
 .s10m .ab-search{position:relative;flex:0 1 280px;min-width:160px}
-.s10m .ab-search .ab-i{position:absolute;inset-inline-start:11px;top:50%;width:14px;height:14px;transform:translateY(-50%);color:var(--text-2);pointer-events:none}
+.s10m .ab-search .ab-i{position:absolute;inset-inline-start:11px;top:50%;width:14px;height:14px;stroke-width:var(--ic-w-s,2.25);transform:translateY(-50%);color:var(--text-2);pointer-events:none}
 .s10m .ab-search input{box-sizing:border-box;width:100%;height:32px;padding-block:0;padding-inline:32px 12px;border:0;border-radius:999px;background:var(--ab-surface);color:var(--text);font:var(--t-ui);outline:0}
 .s10m .ab-search input::placeholder{color:var(--text-2)}
 .s10m .ab-search input:focus-visible{outline:2px solid var(--text);outline-offset:0}
@@ -1283,7 +1281,7 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 .s10m .ab-chips{display:flex;flex-wrap:wrap;gap:6px}
 .s10m .ab-chip{display:inline-flex;align-items:center;gap:4px;height:26px;padding-block:0;padding-inline:10px 6px;border:0;border-radius:999px;background:var(--ab-raised);color:var(--text);font:500 12px/1 var(--pd-mono);cursor:pointer}
 .s10m .ab-chip.who{color:var(--c)}
-.s10m .ab-chip .ab-i{width:12px;height:12px}
+.s10m .ab-chip .ab-i{width:12px;height:12px;stroke-width:var(--ic-w-s,2.25)}
 
 .s10m .ab-logw{min-height:0;overflow-y:auto;overscroll-behavior:contain;overflow-anchor:none;contain:strict}
 .s10m .ab-top{height:1px}
@@ -1309,7 +1307,7 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 .s10m .ab-chn:hover,.s10m a.ab-chl:hover{color:var(--text)}
 .s10m a.ab-chl{color:inherit;text-decoration:underline;text-decoration-color:var(--text-2);text-underline-offset:3px}
 .s10m span.ab-chl{color:var(--text-2)}
-.s10m .ab-rei{width:13px;height:13px;margin-inline-end:6px;vertical-align:-2px;color:var(--text-2)}
+.s10m .ab-rei{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25);margin-inline-end:6px;vertical-align:-2px;color:var(--text-2)}
 .s10m .ab-row.notice .ab-body{color:var(--text-2)}
 .s10m .ab-task-title{font-weight:600}
 .s10m .ab-gone{color:var(--text-2)}
@@ -1327,7 +1325,7 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 .s10m .ab-end{display:flex;justify-content:flex-end}
 .s10m .ab-rep{display:inline-flex;align-items:center;gap:4px;height:21px;padding:0 6px;border:0;border-radius:999px;background:none;color:var(--text-2);font:400 12px/1 var(--pd-sans);white-space:nowrap;cursor:pointer}
 .s10m .ab-rep:hover{background:var(--ab-surface);color:var(--text)}
-.s10m .ab-rep .ab-i{width:13px;height:13px}
+.s10m .ab-rep .ab-i{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
 .s10m .ab-empty{margin:0;padding:24px 16px;color:var(--text-2)}
 .s10m .ab-foot{display:flex;align-items:center;gap:10px;min-height:44px;padding:8px 16px 10px;color:var(--text-2);font:var(--t-ui)}
 .s10m .ab-newp{position:absolute;left:50%;bottom:52px;display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 14px;border:0;border-radius:999px;background:var(--text);color:var(--ground);font:600 13px/1 var(--pd-sans);box-shadow:var(--ab-float);opacity:0;visibility:hidden;transform:translate(-50%,12px);transition:opacity .16s ease-out,transform .2s cubic-bezier(.2,.8,.2,1),visibility 0s linear .2s;cursor:pointer}
@@ -1749,6 +1747,8 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 .th .alh:focus-visible{outline:2px solid var(--text);outline-offset:-2px}
 .th .alc{display:grid;place-items:center;height:20px}
 .th .alc>.ic,.th .alc>svg{width:14px;height:14px;margin:0}
+/* Pill's own marks alone: an integration's (`.int-ic`) keeps the line its maker drew. */
+.th .alc>.ic{stroke-width:var(--ic-w-s,2.25)}
 /* An integration's own icon (Thread.tsx `int-ic`, never `.ic`: its fill and stroke would wipe a brand's colours). */
 .th .alc>svg.int-ic{display:block;flex:none}
 .th .alh>.ax{display:block;min-width:0}
@@ -1822,7 +1822,7 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 .limg-w>.limg-w-p{position:absolute;inset:0}
 .limg-w>.limg-w-bar{--u-stream-track:color-mix(in srgb,var(--u-text) 10%,transparent);position:absolute;right:14px;bottom:12px;left:14px;width:auto}
 .limg-err{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;box-sizing:border-box;width:min(100%,440px);min-width:0;max-width:100%;min-height:48px;margin:0;padding-block:8px;padding-inline:12px 8px;border:0;border-radius:var(--u-r-panel);background:var(--u-panel);color:var(--u-text-2);font:var(--u-t-ui);text-align:start;vertical-align:middle}
-.limg-err-i{flex:none;width:16px;height:16px;color:var(--u-text-2)}
+.limg-err-i{flex:none;width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:var(--ic-w,2);stroke-linecap:round;stroke-linejoin:round;color:var(--u-text-2)}
 .limg-err-t{display:flex;flex:1 1 120px;flex-direction:column;min-width:0}
 .limg-err-n{min-width:0;overflow:hidden;color:var(--u-text);font:var(--u-t-name);white-space:nowrap;text-overflow:ellipsis}
 .limg-err-s{color:var(--u-text-2);font:var(--u-t-small)}

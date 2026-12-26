@@ -6,6 +6,7 @@
 import { PILL_MIME_PREFIX, REF_MIME, readRefPayload, refIcon, refPayload } from "./format";
 import type { PendingRef } from "./format";
 import { rememberTitle } from "./entities";
+import { turns } from "../turns";
 
 const escapeHtml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
@@ -285,6 +286,8 @@ function ghostOf(ref: PendingRef): HTMLElement {
   g.dataset.kind = ref.kind;
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("class", "ic");
+  const turn = turns(refIcon(ref.kind));
+  if (turn !== undefined) svg.setAttribute("data-turns", turn);
   const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
   use.setAttribute("href", `#${refIcon(ref.kind)}`);
   svg.append(use);

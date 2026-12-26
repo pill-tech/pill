@@ -157,7 +157,7 @@
 /* On the phone each step is as wide as its words, spread across the column: thirds broke "Downloading 34%" in two. */
 html[data-u-at="phone"] .upu .upst{grid-auto-columns:auto;justify-content:space-between}
 .upu .upst-m{flex:none;display:inline-grid;place-items:center;width:22px;height:22px;border:1px solid color-mix(in srgb,var(--u-text-2) 55%,transparent);border-radius:999px;box-sizing:border-box;color:var(--u-text-2);font:var(--u-t-ui);font-size:12px;line-height:1}
-.upu .upst-m .ic{width:14px;height:14px}
+.upu .upst-m .ic{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
 .upu .upst>li[data-state=active]>.upst-m{border-color:var(--u-text);color:var(--u-text)}
 .upu .upst>li[data-state=stopped]>.upst-m{border-color:var(--u-text-2);color:var(--u-text)}
 .upu .upst>li[data-state=done]>.upst-m{border-color:var(--u-text);background:var(--u-text);color:var(--ground)}
@@ -215,7 +215,7 @@ html[data-u-at="phone"] .upu .upst{grid-auto-columns:auto;justify-content:space-
 html[data-u-at="phone"] :is(.upr,.upw) .pfn-cv{margin-inline-end:-4px}
 /* On the desktop and the tablet it stands where a row's own does (settings2.css: 14, its box 11 in from the edge, 7 after
    what it follows): the count ends where the values of Earlier updates end, and the marks read down one column. */
-html:not([data-u-at="phone"]) :is(.upr,.upw) .pfn-cv{width:14px;height:14px;margin-inline:-3px 11px}
+html:not([data-u-at="phone"]) :is(.upr,.upw) .pfn-cv{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25);margin-inline:-3px 11px}
 :is(.upa,.upr,.upw) .pfn-g>summary:hover .pfn-cv{color:var(--text)}
 :is(.upa,.upr,.upw) .pfn-g[open]>summary .pfn-cv{transform:rotate(90deg)}
 :is(.upa,.upr,.upw) .pfn-gb{display:grid;gap:12px;min-width:0;padding:4px 0 16px}
@@ -234,7 +234,6 @@ html:not([data-u-at="phone"]) :is(.upr,.upw) .pfn-cv{width:14px;height:14px;marg
 .upx-b::after{content:"";position:absolute;inset:-14px 0}
 .upx-b:focus-visible{outline:2px solid var(--u-text);outline-offset:4px}
 .upx-c.ic{color:var(--u-text-2);transition:transform .2s cubic-bezier(.16,1,.3,1)}
-.upx-c.ic:is([dir=rtl] *){transform:scaleX(-1)}
 .upx[data-open] .upx-c.ic{transform:rotate(90deg)}
 @media (hover:hover){.upx-b:hover .upx-c.ic{color:var(--u-text)}}
 @media (prefers-reduced-motion:reduce){.upx-c.ic{transition:none}}
@@ -456,7 +455,7 @@ html[data-u-at="phone"] .plc2 .pls-nodes .nds>li.ndr-p .pnm-p>.us-more{align-sel
 .plc2 .pls-nodes .pmeta .pacc{display:inline-flex;align-items:center;gap:4px;min-width:0;max-width:28ch;white-space:nowrap}
 /* The words in a span of their own: an ellipsis applies to a box's text, never to bare text in a flex row. */
 .plc2 .pls-nodes .pmeta .pacc-t{min-width:0;overflow:hidden;text-overflow:ellipsis}
-.plc2 .pls-nodes .pmeta .pacc .ic{flex:none;width:13px;height:13px;color:var(--u-text-2)}
+.plc2 .pls-nodes .pmeta .pacc .ic{flex:none;width:13px;height:13px;stroke-width:var(--ic-w-s,2.25);color:var(--u-text-2)}
 /* Remote commands (RC-2). Facts said apart by space alone, never a mid-dot: two or more values in one cell or row
    end (On and 2 approvals; 3 runs and 3 s ago) stand 12px apart, on one line while they fit. */
 .plc2 .rcf{display:inline-flex;flex-wrap:wrap;justify-content:flex-end;gap:0 12px;min-width:0}

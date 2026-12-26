@@ -31,6 +31,7 @@
   flex: none;
   width: 14px;
   height: 14px;
+  stroke-width: var(--ic-w-s, 2.25);
   transition: transform var(--u-fast) var(--u-ease-out);
 }
 .adv-t[aria-expanded="true"] > .u-ic {

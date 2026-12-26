@@ -12,7 +12,8 @@ import { Doc } from "./sidebar-pages-dom.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const KIT = readFileSync(resolve(HERE, "../src/sidebar-pages/kit.css"), "utf8");
-const { ICONS, ICON_NAMES, defineIcons } = await load("sidebar-pages/icons");
+const SPRITE = readFileSync(resolve(HERE, "../src/design/sprite.svg"), "utf8");
+const { ICONS, ICON_BOXES, ICON_NAMES, ICON_SYMBOLS, defineIcons } = await load("sidebar-pages/icons");
 const { tokensFor, TOKEN_NAMES, PUSHED_TOKENS, PALETTES, tokensCss } = await load("sidebar-pages/tokens");
 const { KIT_VERSION } = await load("sidebar-pages/types");
 
@@ -101,14 +102,17 @@ test("tokens: the canonical 22 (wiki v2) all in the kit; every pushed one in eac
   assert.equal(KIT_VERSION, 2);
 });
 
-test("icons: exactly the curated 27 (wiki v2, book-open for a pinned Wiki doc, shield and message for Built-In Views), outline strokes only", () => {
+test("icons: exactly the curated 27 (wiki v2, book-open for a pinned Wiki doc, shield and message for Built-In Views), each the sprite's own symbol", () => {
   assert.deepEqual([...ICON_NAMES], ["layout-dashboard", "bar-chart", "table", "kanban", "inbox", "bug", "git-pull-request", "wallet", "calendar", "check-square", "terminal", "activity", "database", "layers", "sliders", "compass", "file-text", "clock", "tag", "bookmark", "search", "folder", "globe", "users", "book-open", "shield", "message"]);
   for (const [name, body] of Object.entries(ICONS)) {
     const tags = [...body.matchAll(/<([a-z]+)\b/g)].map((m) => m[1]);
-    assert.ok(tags.length > 0 && tags.every((t) => ["path", "rect", "circle", "ellipse"].includes(t)), name);
-    assert.ok(!/fill=|stroke=|style=|color|<script|on\w+=/.test(body), name);
+    assert.ok(tags.length > 0 && tags.every((t) => ["path", "rect", "circle", "ellipse", "g"].includes(t)), name);
+    assert.ok(!/style=|<script|on\w+=/.test(body), name);
+    // The symbol the app draws for the same name, on that symbol's grid, at rest: without the app's own hooks.
+    const symbol = SPRITE.match(new RegExp(`<symbol id="${ICON_SYMBOLS[name]}" viewBox="${ICON_BOXES[name] ?? "0 0 24 24"}">(.*?)</symbol>`))?.[1];
+    assert.equal(body, symbol?.replace(/ style="(?:fill:var\(--ic-body,none\)|opacity:var\(--ic-back,1\))"/g, "").replace(/ style="fill:var\(--ic-dose,none\)"/g, ' fill="none"'), name);
   }
-  assert.match(KIT, /pill-icon > svg \{ width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 1\.6;/);
+  assert.match(KIT, /pill-icon > svg \{ width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 2;/);
 });
 
 test("<pill-icon>: a known name draws its SVG; an unknown one draws nothing and says so once", () => {
@@ -119,7 +123,7 @@ test("<pill-icon>: a known name draws its SVG; an unknown one draws nothing and 
   console.warn = (m) => warned.push(m);
   try {
     class Base {}
-    defineIcons(ICONS, { customElements: { get: (n) => defined.get(n), define: (n, c) => defined.set(n, c) }, HTMLElement: Base });
+    defineIcons(ICONS, { customElements: { get: (n) => defined.get(n), define: (n, c) => defined.set(n, c) }, HTMLElement: Base }, ICON_BOXES);
     defineIcons(ICONS, { customElements: { get: (n) => defined.get(n), define: () => assert.fail("defined twice") }, HTMLElement: Base });
     const Icon = defined.get("pill-icon");
     assert.deepEqual(Icon.observedAttributes, ["name", "label"]);
@@ -134,6 +138,10 @@ test("<pill-icon>: a known name draws its SVG; an unknown one draws nothing and 
     k.connectedCallback();
     assert.match(k.innerHTML, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" viewBox="0 0 24 24" focusable="false"><rect /);
     assert.equal(k.getAttribute("aria-hidden"), "true");
+    // Pill's own mark is on its own grid.
+    const box = make("inbox");
+    box.connectedCallback();
+    assert.match(box.innerHTML, /viewBox="0 0 48 48"/);
     const r = make("rocket");
     r.connectedCallback();
     r.connectedCallback();

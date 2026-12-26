@@ -957,15 +957,15 @@ export const SETTINGS_AREAS: readonly SettingsArea[] = [
   { id: "updates", name: "Updates", group: "System" },
 ];
 const AREA_NAME = new Map(SETTINGS_AREAS.map((a) => [a.id, a.name]));
-/** Each area's mark on the list, from the app's one sprite. */
+/** Each area's mark on the list, from the app's one sprite: a hallmark for what is Pill's own (the Vault), a line icon for the rest. */
 const AREA_ICON: Readonly<Record<string, string>> = {
   general: "i-gear",
   notifications: "i-bell",
-  models: "i-layers",
-  skills: "i-book",
+  models: "i-models",
+  skills: "i-skills",
   integrations: "i-plug",
   memory: "i-memory",
-  vault: "i-key",
+  vault: "h-vault",
   voice: "i-mic",
   places: "i-server",
   devices: "i-laptop",

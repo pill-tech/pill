@@ -28,6 +28,11 @@ test("the secret form builds into a bundle of its own, holding nothing of the ap
   for (const app of ["Pill-E", "pill.hub", "Search settings", "class Engine", "MultiLine"]) assert.ok(!js.includes(app), `the bundle holds ${app}`);
   // What it is for: the end-to-end client and the form.
   for (const own of ["secret_intake", "cc-number", "otpauth"]) assert.ok(js.includes(own), `the bundle holds ${own}`);
+  // Every icon it draws, and no other of the app's.
+  const named = readdirSync(join(APP, "src/secret-form")).filter((f) => /\.tsx?$/.test(f)).flatMap((f) => [...readFileSync(join(APP, "src/secret-form", f), "utf8").matchAll(/["'`]([ih]-[a-z][a-z0-9-]*)["'`]/g)].map((m) => m[1]));
+  const drawn = [...js.matchAll(/<symbol id=\\?"([^"\\]+)/g)].map((m) => m[1]);
+  assert.ok(drawn.length > 5 && new Set(drawn).size === drawn.length, `${drawn.length} icons, each once`);
+  assert.deepEqual(drawn.toSorted(), [...new Set(named)].toSorted(), "the icons the form names are the ones it brings");
   // Its own strict policy beside it.
   const headers = readFileSync(join(DIST, "_headers"), "utf8");
   for (const rule of ["default-src 'none'", "script-src 'self'", "worker-src 'none'", "form-action 'none'", "frame-ancestors 'none'", "Referrer-Policy: no-referrer", "Cache-Control: no-store"]) assert.ok(headers.includes(rule), rule);

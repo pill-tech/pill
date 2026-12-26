@@ -193,6 +193,13 @@ test("M4, M5, M6: a disabled link does nothing, a sheet finds its opener in Safa
   assert.match(read("kit/model-picker.css"), /--sheet-backdrop: var\(--u-scrim\);/);
 });
 
+test("a starred model's star is whole: its body takes the ink by --ic-body, which a fill on the svg never reaches", () => {
+  const p = read("kit/model-picker.css");
+  assert.match(p, /\.u-mp-star\[aria-pressed="true"\] \.u-ic \{\s*--ic-body: currentColor;\s*\}/);
+  assert.match(p, /\.u-mp-view\[aria-checked="true"\] \.u-mp-st \{\s*--ic-body: currentColor;\s*\}/);
+  assert.match(read("design/sprite.svg"), /<symbol id="i-star"[^>]*><path style="fill:var\(--ic-body,none\)"/);
+});
+
 test("M7: a finger on the desktop frame presses 44px on the toast's action, Clear search and a menu's item", () => {
   assert.match(rules(".u-menu-i"), /min-height: var\(--u-tap\);/);
   // The toast's buttons keep their size; a finger gets an invisible 44px around each (owner's amendment, #12974).

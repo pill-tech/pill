@@ -86,7 +86,7 @@ describe("1 · the app's sidebar folds for focus while a file is Expanded", () =
     assert.match(surface, /<Show when=\{props\.appSidebar && props\.placement !== "mobile" && props\.placement !== "panel" && props\.placement !== "inline"\}>\s*<button\s+type="button"\s+class="dlv-icon-btn dlv-sb-toggle"\s+aria-label="Sidebar"/);
     assert.match(surface, /aria-pressed=\{props\.appSidebar!\.open \? "true" : "false"\}/);
     assert.match(surface, /<Ic i="i-sidebar" \/>/, "the sprite's icon");
-    assert.match(readFileSync(resolve(SRC, "design/sprite.svg"), "utf8"), /<symbol id="i-sidebar" viewBox="0 0 24 24"><rect x="3\.500" y="5" width="17" height="14" rx="2"\/><path d="M9\.500 5v14"\/><\/symbol>/);
+    assert.match(readFileSync(resolve(SRC, "design/sprite.svg"), "utf8"), /<symbol id="i-sidebar" viewBox="0 0 24 24">/);
     assert.ok(surface.indexOf("dlv-sb-toggle") < surface.indexOf('class="dlv-icon-btn dlv-back"'), "first in the bar's start");
   });
 });

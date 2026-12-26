@@ -5,14 +5,14 @@
    room and under it where there is not. Dismiss sits on the first line, 28px, a finger's 44. */
 :is(.dlv-notes-list,.dlv-tray-foot)>.dlv-refused{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:start;gap:0 8px;box-sizing:border-box;flex:none;min-width:0;padding:8px 4px 8px 12px;border-radius:var(--u-r-panel);background:color-mix(in srgb,var(--u-fault) 13%,var(--u-ground));color:var(--u-text)}
 html[data-mode="paper"] :is(.dlv-notes-list,.dlv-tray-foot)>.dlv-refused{background:color-mix(in srgb,var(--u-fault) 10%,var(--u-ground))}
-.dlv-refused>.ic{width:16px;height:16px;margin-top:2px;flex:none;color:var(--u-fault);fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.dlv-refused>.ic{width:16px;height:16px;margin-top:2px;flex:none;color:var(--u-fault);fill:none;stroke:currentColor;stroke-width:var(--ic-w,2);stroke-linecap:round;stroke-linejoin:round}
 .dlv-refused>.dlv-refused-t{display:flex;flex-wrap:wrap;gap:0 8px;min-width:0;margin:0;font:var(--u-t-ui);overflow-wrap:anywhere;text-wrap:balance}
 .dlv-refused .dlv-refused-what{color:var(--u-fault);font:var(--u-t-name)}
 .dlv-refused .dlv-error{min-width:0;margin:0;color:inherit;font:inherit}
 .dlv-refused>.dlv-refused-x{display:inline-grid;place-items:center;box-sizing:border-box;width:28px;height:28px;margin-block:-4px;padding:0;border:0;border-radius:var(--u-r-pill);background:transparent;color:color-mix(in srgb,var(--u-text) 72%,transparent);cursor:pointer}
 @media (hover:hover){.dlv-refused>.dlv-refused-x:hover{background:color-mix(in srgb,var(--u-text) 10%,transparent);color:var(--u-text)}}
 .dlv-refused>.dlv-refused-x:is(:active,:focus-visible){background:color-mix(in srgb,var(--u-text) 10%,transparent);color:var(--u-text)}
-.dlv-refused>.dlv-refused-x>.ic{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.dlv-refused>.dlv-refused-x>.ic{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:var(--ic-w-s,2.25);stroke-linecap:round;stroke-linejoin:round}
 /* The tray refused: the callout has a line of its own over what waits and Send, as wide as its words (the surface's
    width on a phone), so neither the count nor the button ever gives way to it. */
 .dlv-tray-foot.is-refused{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px}

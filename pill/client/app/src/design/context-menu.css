@@ -25,13 +25,13 @@
 .cxm-i[data-hl]:not(:disabled),.cxm-i[aria-expanded="true"]{background:var(--u-step)}
 .cxm-i:disabled{opacity:var(--u-dim,.45);cursor:default}
 /* The menu sits on the body, outside the boards' scoped .ic rule (board9c.css @scope .bd): its icons are lines here too. */
-.cxm .ic{fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.cxm .ic{fill:none;stroke:currentColor;stroke-width:var(--ic-w,2);stroke-linecap:round;stroke-linejoin:round}
 .cxm-i .cxm-ic{flex:none;width:16px;height:16px;color:var(--u-text-2)}
 .cxm-l{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
 .cxm-h{flex:none;color:var(--u-text-2);font:var(--u-t-small)}
-.cxm-i .cxm-c{flex:none;width:14px;height:14px;color:var(--u-text-2);margin-inline-end:-2px;stroke-width:2}
+.cxm-i .cxm-c{flex:none;width:14px;height:14px;color:var(--u-text-2);margin-inline-end:var(--ic-go);stroke-width:var(--ic-w-s,2.25)}
 /* A toggle on (Don't auto settle): its tick at the row's end, as the row's More shows it. */
-.cxm-i .cxm-chk{flex:none;width:16px;height:16px;margin-inline-start:auto;color:var(--u-text);stroke-width:2}
+.cxm-i .cxm-chk{flex:none;width:16px;height:16px;margin-inline-start:auto;color:var(--u-text);stroke-width:var(--ic-w,2)}
 [dir="rtl"] .cxm-i .cxm-c,[dir="rtl"] .cxm-back .cxm-ic{transform:scaleX(-1)}
 .cxm-i.danger,.cxm-i.danger .cxm-ic{color:var(--u-fault)}
 .cxm-back{color:var(--u-text-2);font:var(--u-t-name)}

@@ -4,7 +4,7 @@
 /* impeccable-disable overused-font -- on the page, Helvetica is the PDF's own base-14 face: the engine bakes text boxes,
    notes and fields in it, so the live marks drawn here match the saved file to the point. Chrome keeps the unified type. */
 
-.pdfe-ic{width:var(--u-ic,18px);height:var(--u-ic,18px);flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.pdfe-ic{width:var(--u-ic,18px);height:var(--u-ic,18px);flex:none;fill:none;stroke:currentColor;stroke-width:var(--ic-w,2);stroke-linecap:round;stroke-linejoin:round}
 
 /* ---------------------------------------------------------------- Edit, in the surface's tool slot */
 /* Edit, Undo, Redo and Save are the surface's own icon tools (ChromeTools.tsx, deliverables.css `.dlv-tool.is-icon`):
@@ -243,7 +243,7 @@
 /* ---------------------------------------------------------------- the view's zoom menu, Find while editing, Thumbnails */
 /* The zoom readout is the menu's button: flat at rest, its value and a caret, in the stepper between − and +. */
 .dla-tool.pdfe-zoom-pick{gap:0;min-width:56px;height:calc(var(--u-tap,32px) - 4px);padding:0 2px 0 8px;background-color:transparent;color:var(--u-text);font:var(--u-t-small);font-variant-numeric:tabular-nums}
-.pdfe-zoom-pick .pdfe-ic{width:14px;height:14px;color:var(--u-text-2)}
+.pdfe-zoom-pick .pdfe-ic{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25);color:var(--u-text-2)}
 @media (hover:hover){.dla-tool.pdfe-zoom-pick:hover:not([aria-expanded="true"]){background-color:var(--dlv-over,var(--u-control))}}
 .dla-tool.pdfe-zoom-pick[aria-expanded="true"]{background-color:var(--dlv-on,var(--u-control))}
 .pdfe-menu{position:absolute;z-index:40;display:grid;min-width:148px;padding:4px;border-radius:var(--u-r-panel);background:var(--u-panel);color:var(--u-text);box-shadow:var(--u-shadow-pop,0 8px 24px rgba(0,0,0,.2));-webkit-user-select:none;user-select:none}
@@ -251,7 +251,7 @@
 @media (hover:hover){.pdfe-menu-item:hover{background:var(--dlv-over,var(--u-control))}}
 .pdfe-menu-item:focus{background-color:var(--dlv-over,var(--u-control))}
 .pdfe-menu-tick{display:inline-grid;place-items:center;width:16px;visibility:hidden}
-.pdfe-menu-tick .pdfe-ic{width:14px;height:14px}
+.pdfe-menu-tick .pdfe-ic{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
 .pdfe-menu-item[aria-checked="true"] .pdfe-menu-tick{visibility:visible}
 .pdfe-menu-sep{height:1px;margin:4px 6px;background:var(--u-line)}
 @media (pointer:coarse){.pdfe-menu-item{height:44px}}
@@ -391,7 +391,7 @@ html[data-mode="paper"] .pdfe-thumb[data-chosen]{--dlv-on:color-mix(in srgb,var(
 .pdfe-thumb-check{position:absolute;left:0;bottom:0;display:grid;place-items:center;width:28px;height:28px;cursor:pointer}
 .pdfe-thumb-check input{width:16px;height:16px;margin:0;color-scheme:light;accent-color:#121311;cursor:pointer}
 .pdfe-thumb-grip{position:absolute;top:2px;right:2px;display:grid;place-items:center;width:24px;height:24px;border-radius:var(--u-r-pill);background:#121311;color:#FFFFFF;cursor:grab;touch-action:none}
-.pdfe-thumb-grip .pdfe-ic{width:14px;height:14px}
+.pdfe-thumb-grip .pdfe-ic{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
 @media (hover:hover){
   .pdfe-thumbs:not(:has(.pdfe-thumb[data-chosen])) .pdfe-thumb:not(:hover):not(:focus-within) .pdfe-thumb-check{opacity:0}
   .pdfe-thumb:not(:hover) .pdfe-thumb-grip{opacity:0}

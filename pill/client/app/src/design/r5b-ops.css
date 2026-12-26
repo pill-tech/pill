@@ -5,7 +5,7 @@
 .scr .hp .hl.hfl>.hfx{grid-column:2;justify-self:end;width:28px;height:28px}
 .hl>.hfx{display:grid;place-items:center;color:var(--text-2)}
 .hl>.hfx:hover{color:var(--text)}
-.hl>.hfx>.ic{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.hl>.hfx>.ic{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:var(--ic-w,2);stroke-linecap:round;stroke-linejoin:round}
 .scr .hp.pksh .hl.hfl>.hfx,.scr.phn .hp .hl.hfl>.hfx{width:44px;height:44px}
 /* A finger on a tablet (or any touch screen past the phone layout) gets the phone's 44px Fix too; a mouse keeps 28px. */
 @media (pointer:coarse){
@@ -116,7 +116,7 @@ html[data-u-at="phone"] .mmqd>.fld{width:100%;min-width:0}
 .apv{display:grid;gap:10px;min-width:0}
 .apc{display:grid;gap:0;margin:0;padding:4px 12px;border-radius:10px;background:var(--ctl,var(--control));list-style:none}
 .apc>li{display:grid;grid-template-columns:16px minmax(0,1fr);column-gap:10px;row-gap:2px;align-items:start;padding:8px 0}
-.apc>li>.ic{margin-top:3px;width:14px;height:14px}
+.apc>li>.ic{margin-top:3px;width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
 .apc>li.ok>.ic{color:var(--text)}
 .apc>li.bad>.ic{color:var(--fault)}
 .apcn>b{font:var(--t-name)}
@@ -142,7 +142,7 @@ html[data-u-at="phone"] .mmqd>.fld{width:100%;min-width:0}
 .rlyn{display:grid;gap:2px;min-width:0}
 .rlyn>b{font:var(--t-name)}
 .rlys{display:inline-flex;align-items:center;gap:6px;font:var(--t-ui);color:var(--text-2);white-space:nowrap}
-.rlyi{flex:none;width:14px;height:14px}
+.rlyi{flex:none;width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
 .rly[data-tone=ok] .rlys{color:var(--text)}
 .rly[data-tone=bad] .rlys{color:var(--fault)}
 .rlyx{margin:0 0 0 32px;font:var(--t-ui);overflow-wrap:anywhere}
@@ -261,7 +261,7 @@ html[data-u-at="phone"] .us-page .sbxs>.us-rows+.us-rows{margin-top:8px}
 .bwz-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 16px;min-width:0}
 .bwz-head>.bwz-t{flex:1 1 auto;min-width:0;margin:0;color:var(--u-text);font:var(--u-t-name);letter-spacing:normal;text-transform:none;overflow-wrap:anywhere}
 .bwz-head>.u-btn.bwz-dash{text-decoration:none}
-.bwz-head>.u-btn.bwz-dash>.ic{width:14px;height:14px;color:var(--u-text-2)}
+.bwz-head>.u-btn.bwz-dash>.ic{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25);color:var(--u-text-2)}
 .stf.bwz>.stfb.bwz-fields{display:grid;grid-template-columns:minmax(0,1fr);gap:20px;margin-top:20px;min-width:0}
 .bwf{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;min-width:0}
 .bwf-l{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 8px;min-width:0}
@@ -269,9 +269,9 @@ html[data-u-at="phone"] .us-page .sbxs>.us-rows+.us-rows{margin-top:8px}
 .bwf-o{color:var(--u-text-2);font:var(--u-t-small)}
 .bwf>.u-input{width:100%}
 .bwf>.bww{display:flex;flex-wrap:wrap;align-items:center;gap:2px 4px;margin:0;color:var(--u-text-2);font:var(--u-t-small)}
-.bwf>.bww>.ic{flex:none;width:12px;height:12px;color:var(--u-text-2)}
+.bwf>.bww>.ic{flex:none;width:12px;height:12px;stroke-width:var(--ic-w-s,2.25);color:var(--u-text-2)}
 .bwf-e{display:flex;align-items:flex-start;gap:6px;margin:0;color:var(--u-text);font:var(--u-t-small)}
-.bwf-e>.u-ic{flex:none;width:14px;height:14px;margin-top:1px;color:var(--u-fault)}
+.bwf-e>.u-ic{flex:none;width:14px;height:14px;stroke-width:var(--ic-w-s,2.25);margin-top:1px;color:var(--u-fault)}
 /* Heavy jobs: its name over its line of help on the start edge, the switch centred on the end edge, never wrapped. */
 .stf .u-toggle.bwz-heavy{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;column-gap:16px;margin:24px 0 0;padding:0;border:0}
 .stf .u-toggle.bwz-heavy>.u-toggle-t{gap:2px}
@@ -282,7 +282,7 @@ html[data-u-at="phone"] .us-page .sbxs>.us-rows+.us-rows{margin-top:8px}
 .stf.bwz>.set.stfa.bwz-foot{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-start;gap:12px;margin:24px 0 0;padding:0;border:0}
 .bwz-foot>.sp{flex:1}
 .bwz-foot>.bwv{display:inline-flex;align-items:center;gap:6px;min-width:0;color:var(--u-text-2);font:var(--u-t-small)}
-.bwz-foot>.bwv>.u-ic{flex:none;width:14px;height:14px;color:var(--u-text-2)}
+.bwz-foot>.bwv>.u-ic{flex:none;width:14px;height:14px;stroke-width:var(--ic-w-s,2.25);color:var(--u-text-2)}
 .bwz-foot>.u-btn.pri{min-width:120px;padding-inline:16px}
 /* An action that cannot be pressed yet reads as such in Ink and Paper alike, the same on every form here (Connect,
    Save, Validate, Attach, the Credentials sheet's Save): the control's own grey with its words in the second colour

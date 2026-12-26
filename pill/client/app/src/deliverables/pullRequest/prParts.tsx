@@ -18,40 +18,44 @@ const STATE_HUE: Readonly<Record<PrState, Hue>> = { open: "go", draft: "rest", m
 export const CHECK_HUE: Readonly<Record<PrCheckState, Hue>> = { passed: "go", failed: "stop", running: "run", queued: "rest", cancelled: "rest", skipped: "rest" };
 export const VERDICT_HUE: Readonly<Record<PrVerdict, Hue>> = { approved: "go", changes_requested: "stop", commented: "rest" };
 
-/** Marks on a 24 grid, each one path so that a line of any weight draws it. */
+/** The marks, from the app's one sprite. */
 const MARKS = {
-  check: "m6 12.500 4 4 8-9",
-  x: "m7.500 7.500 9 9M16.500 7.500l-9 9",
-  bar: "M7 12h10",
-  clock: "M12 4.500a7.500 7.500 0 1 0 0 15 7.500 7.500 0 0 0 0-15ZM12 8v4.250l2.750 1.500",
-  hands: "M12 6v6.500l4 2.500",
-  run: "M12 5.500a6.500 6.500 0 1 1-6.500 6.500",
+  check: "i-check",
+  x: "i-x",
+  bar: "i-minus",
+  clock: "i-clock",
+  run: "i-ring",
+  words: "i-words",
+  up: "i-up",
+} as const;
+/** The two Git has a sign of its own for, on the same 24 grid: a check passed over, and a branch that joined its base. */
+const GIT_MARKS = {
   skip: "m7 7 5 5-5 5M16 7v10",
-  words: "M7 9.500h10M7 14h6",
-  up: "M12 17V7M7.500 11.500 12 7l4.500 4.500",
   merge: "M8 5.750a2 2 0 1 0 0 4 2 2 0 0 0 0-4ZM16 13.500a2 2 0 1 0 0 4 2 2 0 0 0 0-4ZM8 9.750v8.500M8 9.750c.250 3.500 2.500 5.750 6 5.750",
 } as const;
-export type Mark = keyof typeof MARKS;
+export type Mark = keyof typeof MARKS | keyof typeof GIT_MARKS;
 
 export const CHECK_MARK: Readonly<Record<PrCheckState, Mark>> = { passed: "check", failed: "x", running: "run", queued: "clock", cancelled: "bar", skipped: "skip" };
 const VERDICT_MARK: Readonly<Record<PrVerdict, Mark>> = { approved: "check", changes_requested: "x", commented: "words" };
 
-/** One mark in the text's colour. */
-function MarkIc(props: { m: Mark; size: number; weight: number }): JSX.Element {
+/** One mark in the text's colour, as large as what holds it says. */
+function MarkIc(props: { m: Mark; class?: string }): JSX.Element {
+  const git = () => (GIT_MARKS as Partial<Record<Mark, string>>)[props.m];
   return (
-    <svg class="fpr-mk" data-m={props.m} viewBox="0 0 24 24" width={props.size} height={props.size} stroke-width={props.weight} aria-hidden="true">
-      <path d={MARKS[props.m]} />
-    </svg>
+    <Show when={git()} fallback={<Ic i={MARKS[props.m as keyof typeof MARKS]} class={props.class ?? "u-ic"} />}>
+      <svg class={`${props.class ?? "u-ic"} fpr-git`} data-m={props.m} viewBox="0 0 24 24" aria-hidden="true">
+        <path d={git()} />
+      </svg>
+    </Show>
   );
 }
 
 /** A disc in a role's hue with its mark cut out of it: what a gate, a verdict or a check says. */
 export function Disc(props: { hue: Hue; m: Mark; size?: number; class?: string }): JSX.Element {
   return (
-    <svg class={["fpr-disc", props.class ?? ""]} data-hue={props.hue} viewBox="0 0 24 24" width={props.size ?? 20} height={props.size ?? 20} aria-hidden="true">
-      <path class="fpr-disc-g" d="M12 0a12 12 0 1 0 0 24 12 12 0 0 0 0-24Z" />
-      <path class="fpr-disc-m" data-m={props.m} d={MARKS[props.m]} />
-    </svg>
+    <span class={["fpr-disc", props.class ?? ""]} data-hue={props.hue} style={props.size ? { "--d": `${props.size}px` } : undefined} aria-hidden="true">
+      <MarkIc m={props.m} />
+    </span>
   );
 }
 
@@ -123,10 +127,7 @@ export function Faces(props: { reviews: readonly PrReviewSnapshot[]; hues: Reado
       </Show>
       <Show when={!props.reviews.length}>
         <span class="fpr-seat" aria-hidden="true">
-          <svg viewBox="0 0 28 28" width={props.size} height={props.size}>
-            <circle cx="14" cy="14" r="12.500" />
-            <path d="M14 8.500a2.750 2.750 0 1 0 0 5.500 2.750 2.750 0 0 0 0-5.500ZM8.750 19.500c.600-2.500 2.700-3.500 5.250-3.500s4.650 1 5.250 3.500" />
-          </svg>
+          <Ic i="i-user" class="u-ic" />
         </span>
       </Show>
     </span>
@@ -140,7 +141,7 @@ export function Tally(props: { t: PrTally }): JSX.Element {
   const key = () => props.t.key;
   return (
     <span class="fpr-tally" data-hue={TALLY_HUE[key()]} title={props.t.words}>
-      <Switch fallback={<MarkIc m={(CHECK_MARK as Record<string, Mark>)[key()] ?? (VERDICT_MARK as Record<string, Mark>)[key()] ?? "bar"} size={14} weight={2.5} />}>
+      <Switch fallback={<MarkIc m={(CHECK_MARK as Record<string, Mark>)[key()] ?? (VERDICT_MARK as Record<string, Mark>)[key()] ?? "bar"} class="u-ic s" />}>
         <Match when={key() === "files"}>
           <Ic i="i-doc" class="u-ic s" />
         </Match>

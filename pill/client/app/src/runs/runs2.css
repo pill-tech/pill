@@ -1201,6 +1201,7 @@ html[data-u-at="phone"] .rt-comp > textarea {
 .rt-time-x > .u-ic {
   width: 14px;
   height: 14px;
+  stroke-width: var(--ic-w-s, 2.25);
 }
 .rt-every > .u-input {
   flex: 0 0 160px;

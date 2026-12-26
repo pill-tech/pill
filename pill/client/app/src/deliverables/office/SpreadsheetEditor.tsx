@@ -33,6 +33,7 @@ import { typingIn } from "../../shell/typing";
 import { useDeliverableHost } from "../hostContext";
 import { Popover, PopoverClose, PopoverContent, PopoverTitle, PopoverTrigger, createPopoverController } from "@ui-sdk/solid/popover";
 import { Ic } from "../../ui";
+import { FieldClear } from "../adapters/shared";
 import type { DeliverableSurfaceNote } from "../adapterContract";
 import { commitChain, idleStage } from "./idleStage";
 import { IconTool, StripHome, ToolGroup, ToolSep, watchScrollEnds } from "../ChromeTools";
@@ -305,42 +306,10 @@ function clientBox(el: Element | null | undefined): { left: number; top: number;
   return { left, top, right: left + el.clientWidth, bottom: top + el.clientHeight };
 }
 
-/**
- * The toolbar's glyphs the boards' sprite does not carry, drawn as it draws (a 24-unit box, a 1.6 stroke, round ends):
- * vertical alignment, wrapping, sorting, `∑`, the decimal steps and a menu's check.
- */
-const GLYPHS = {
-  vTop: "M5 4.5h14M12 20V9m-4 4 4-4 4 4",
-  vCenter: "M5 12h14M12 3.5V9m-3-3 3 3 3-3M12 20.5V15m-3 3 3-3 3 3",
-  vBottom: "M5 19.5h14M12 4v11m-4-4 4 4 4-4",
-  wrap: "M4 6h16M4 12h12.5a3.5 3.5 0 0 1 0 7H13m2-2-2 2 2 2M4 18h5",
-  sortAsc: "M4 11l2.5-6.5L9 11M5 8.6h3M4.5 13.5H9l-4.5 6H9M17 5v14m-3-3 3 3 3-3",
-  sortDesc: "M4.5 4.5H9l-4.5 6H9M4 20l2.5-6.5L9 20M5 17.6h3M17 5v14m-3-3 3 3 3-3",
-  sigma: "M17.5 5H7l5.5 7L7 19h10.5",
-  decLess: "M4.5 10.2a.9.9 0 1 0 0 1.8.9.9 0 1 0 0-1.8ZM9.5 4.5c-1.3 0-2 1.4-2 3.5s.7 3.5 2 3.5 2-1.4 2-3.5-.7-3.5-2-3.5ZM20 17.5h-9m3-3-3 3 3 3",
-  decMore: "M3.5 10.2a.9.9 0 1 0 0 1.8.9.9 0 1 0 0-1.8ZM8 4.5c-1.3 0-2 1.4-2 3.5s.7 3.5 2 3.5 2-1.4 2-3.5-.7-3.5-2-3.5ZM14 4.5c-1.3 0-2 1.4-2 3.5s.7 3.5 2 3.5 2-1.4 2-3.5-.7-3.5-2-3.5ZM6 17.5h13m-3-3 3 3-3 3",
-  check: "m5 12.5 4.5 4.5L19 7.5",
-  dot: "M12 10.6a1.4 1.4 0 1 0 0 2.8 1.4 1.4 0 1 0 0-2.8Z",
-  menus: "M4 6.5h16M4 12h16M4 17.5h16",
-  merge: "M4.5 5v14M19.5 5v14M8 12h8m-2.5-2.5L16 12l-2.5 2.5m-3-5L8 12l2.5 2.5",
-  borders: "M4.5 4.5h15v15h-15zM12 4.5v15M4.5 12h15",
-  fontLess: "M3.5 18 8 6l4.5 12M5.2 13.5h5.6M15 9.5h5.5",
-  fontMore: "M3.5 18 8 6l4.5 12M5.2 13.5h5.6M15 9.5h5.5M17.75 6.75v5.5",
-} as const;
-
-/** One of `GLYPHS`, styled as the sprite's icons are (`.ic` in a tool). */
-function SheetGlyph(props: { d: string }) {
-  return (
-    <svg class="ic" viewBox="0 0 24 24" aria-hidden="true">
-      <path d={props.d} />
-    </svg>
-  );
-}
-
 const VALIGNS = [
-  { id: "v-top", label: "Top", d: GLYPHS.vTop },
-  { id: "v-center", label: "Middle", d: GLYPHS.vCenter },
-  { id: "v-bottom", label: "Bottom", d: GLYPHS.vBottom },
+  { id: "v-top", label: "Top", icon: "i-v-top" },
+  { id: "v-center", label: "Middle", icon: "i-v-center" },
+  { id: "v-bottom", label: "Bottom", icon: "i-v-bottom" },
 ] as const;
 
 export default function SpreadsheetEditor(props: OfficeEditorProps) {
@@ -3601,7 +3570,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                       <MenuRadioItem class="mi dlv-mi" value={it.id} disabled={!enabledOf(it.id)} closeOnSelect>
                         <span class="dlv-mi-ck" aria-hidden="true">
                           <MenuItemIndicator class="dlv-mi-ind">
-                            <SheetGlyph d={GLYPHS.dot} />
+                            <Ic i="i-dot" />
                           </MenuItemIndicator>
                         </span>
                         {menuWords(it)}
@@ -3616,7 +3585,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                       <MenuCheckboxItem class="mi dlv-mi" value={it.id} checked={checkedOf(it.id)} disabled={!enabledOf(it.id)} closeOnSelect>
                         <span class="dlv-mi-ck" aria-hidden="true">
                           <MenuItemIndicator class="dlv-mi-ind">
-                            <SheetGlyph d={GLYPHS.check} />
+                            <Ic i="i-check" />
                           </MenuItemIndicator>
                         </span>
                         {menuWords(it)}
@@ -3722,14 +3691,14 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
               menus={SHEET_MENUS}
               label="Menus"
               triggerClass="dlv-tool is-icon dlv-mb-compact"
-              glyph={<SheetGlyph d={GLYPHS.menus} />}
+              glyph={<Ic i="i-menu" />}
               contentClass="pop upop dlv-menu dlv-mb-pop dlv-mb-drill"
               rowClass="mi dlv-mi dlv-mi-sub"
               row={(m) => (
                 <>
                   <span class="dlv-mi-ck" aria-hidden="true" />
                   <span class="dlv-mi-t">{m.label}</span>
-                  <Ic i="i-chev" class="ic dlv-mi-chev" />
+                  <Ic i="i-chev" class="ic s dlv-mi-chev" />
                 </>
               )}
               backClass="mi dlv-mi dlv-mi-back"
@@ -3757,10 +3726,10 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                 <span aria-hidden="true">%</span>
               </button>
               <button type="button" class="dlv-tool is-icon" aria-label="Decrease decimal places" title="Decrease decimal places" disabled={off() || !numericActive()} onClick={() => stepDecimalsBy(-1)}>
-                <SheetGlyph d={GLYPHS.decLess} />
+                <Ic i="i-dec-less" />
               </button>
               <button type="button" class="dlv-tool is-icon" aria-label="Increase decimal places" title="Increase decimal places" disabled={off() || !numericActive()} onClick={() => stepDecimalsBy(1)}>
-                <SheetGlyph d={GLYPHS.decMore} />
+                <Ic i="i-dec-more" />
               </button>
             </ToolGroup>
             {/* Number format stays at every width (Side Panel and phone too): the one word tool of the row. */}
@@ -3814,7 +3783,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                         <MenuRadioItem class="mi dlv-mi" value={f} closeOnSelect>
                           <span class="dlv-mi-ck" aria-hidden="true">
                             <MenuItemIndicator class="dlv-mi-ind">
-                              <SheetGlyph d={GLYPHS.check} />
+                              <Ic i="i-check" />
                             </MenuItemIndicator>
                           </span>
                           <span class="dlv-mi-t" style={{ "font-family": `"${f}", var(--u-sans)` }}>
@@ -3838,7 +3807,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                         <MenuRadioItem class="mi dlv-mi" value={String(pt)} closeOnSelect>
                           <span class="dlv-mi-ck" aria-hidden="true">
                             <MenuItemIndicator class="dlv-mi-ind">
-                              <SheetGlyph d={GLYPHS.check} />
+                              <Ic i="i-check" />
                             </MenuItemIndicator>
                           </span>
                           <span class="dlv-mi-t dlv-mi-num">{pt}</span>
@@ -3849,10 +3818,10 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                 </MenuContent>
               </Menu>
               <button type="button" class="dlv-tool is-icon dlv-wide-only" aria-label="Decrease font size" title="Decrease font size" disabled={off()} onClick={() => setFontSize(stepSheetFont(selFont().sizePt, -1))}>
-                <SheetGlyph d={GLYPHS.fontLess} />
+                <Ic i="i-font-less" />
               </button>
               <button type="button" class="dlv-tool is-icon dlv-wide-only" aria-label="Increase font size" title="Increase font size" disabled={off()} onClick={() => setFontSize(stepSheetFont(selFont().sizePt, 1))}>
-                <SheetGlyph d={GLYPHS.fontMore} />
+                <Ic i="i-font-more" />
               </button>
             </ToolGroup>
             <ToolSep />
@@ -3912,7 +3881,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                 }}
               >
                 <MenuTrigger class="dlv-tool is-icon dlv-tool-drop dlv-sheet-borders" aria-label="Borders" title="Borders" disabled={off()} data-on={Object.values(bordersOf(selCss())).some(Boolean) ? "" : undefined}>
-                  <SheetGlyph d={GLYPHS.borders} />
+                  <Ic i="i-border-all" />
                   <Ic i="i-down" class="ic dlv-drop-i" />
                 </MenuTrigger>
                 <MenuContent class="pop upop dlv-menu dlv-mb-pop" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label="Borders">
@@ -3921,7 +3890,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                       {(b) => (
                         <MenuItem class="mi dlv-mi" value={`border-${b.id}`}>
                           <span class={["dlv-mi-ck dlv-mi-glyph", { "is-none": b.id === "none" }]} aria-hidden="true">
-                            <SheetGlyph d={b.d} />
+                            <Ic i={b.icon} />
                           </span>
                           <span class="dlv-mi-t">{b.label}</span>
                         </MenuItem>
@@ -3936,7 +3905,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                           <MenuRadioItem class="mi dlv-mi" value={w.id} closeOnSelect={false}>
                             <span class="dlv-mi-ck" aria-hidden="true">
                               <MenuItemIndicator class="dlv-mi-ind">
-                                <SheetGlyph d={GLYPHS.dot} />
+                                <Ic i="i-dot" />
                               </MenuItemIndicator>
                             </span>
                             <span class="dlv-mi-t">{w.label}</span>
@@ -3949,7 +3918,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                 </MenuContent>
               </Menu>
               <Toggle class="dlv-tool is-icon dlv-sheet-merge" aria-label={mergedHere() ? "Unmerge cells" : "Merge cells"} title={mergedHere() ? "Unmerge cells" : "Merge cells"} disabled={!enabledOf("merge")} pressed={mergedHere()} onPressedChange={() => toggleMerge()}>
-                <SheetGlyph d={GLYPHS.merge} />
+                <Ic i="i-merge" />
               </Toggle>
             </ToolGroup>
             <ToolSep />
@@ -3963,7 +3932,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
               </For>
               <Menu onAction={(v: string) => runFromMenu(v)}>
                 <MenuTrigger class="dlv-tool is-icon dlv-tool-drop dlv-wide-only" aria-label="Vertical align" title="Vertical align" disabled={off()}>
-                  <SheetGlyph d={VALIGNS.find((v) => v.id === `v-${valign()}`)?.d ?? GLYPHS.vBottom} />
+                  <Ic i={VALIGNS.find((v) => v.id === `v-${valign()}`)?.icon ?? "i-v-bottom"} />
                   <Ic i="i-down" class="ic dlv-drop-i" />
                 </MenuTrigger>
                 <MenuContent class="pop upop dlv-menu dlv-mb-pop" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label="Vertical align">
@@ -3971,7 +3940,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                     {(v) => (
                       <MenuItem class="mi dlv-mi" value={v.id} aria-current={valign() === v.id.slice(2) ? "true" : undefined}>
                         <span class="dlv-mi-ck dlv-mi-glyph" aria-hidden="true">
-                          <SheetGlyph d={v.d} />
+                          <Ic i={v.icon} />
                         </span>
                         <span class="dlv-mi-t">{v.label}</span>
                       </MenuItem>
@@ -3980,20 +3949,20 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                 </MenuContent>
               </Menu>
               <Toggle class="dlv-tool is-icon dlv-wide-only" aria-label="Wrap text" title="Wrap text" disabled={off()} pressed={wrapped()} onPressedChange={(on: boolean) => format({ wrap_text: on }, "Wrapping")}>
-                <SheetGlyph d={GLYPHS.wrap} />
+                <Ic i="i-wrap" />
               </Toggle>
             </ToolGroup>
             <ToolSep />
             <ToolGroup label="Data" class="dlv-wide-only">
               <button type="button" class="dlv-tool is-icon" aria-label="Sort A to Z" title="Sort A → Z" disabled={off()} onClick={() => run("sort-asc")}>
-                <SheetGlyph d={GLYPHS.sortAsc} />
+                <Ic i="i-sort-asc" />
               </button>
               <button type="button" class="dlv-tool is-icon" aria-label="Sort Z to A" title="Sort Z → A" disabled={off()} onClick={() => run("sort-desc")}>
-                <SheetGlyph d={GLYPHS.sortDesc} />
+                <Ic i="i-sort-desc" />
               </button>
               <Menu onAction={(fn: string) => quickFunction(fn as QuickFunction)}>
                 <MenuTrigger class="dlv-tool is-icon dlv-tool-drop" aria-label="Functions" title="Functions" disabled={off()}>
-                  <SheetGlyph d={GLYPHS.sigma} />
+                  <Ic i="i-sigma" />
                   <Ic i="i-down" class="ic dlv-drop-i" />
                 </MenuTrigger>
                 <MenuContent class="pop upop dlv-menu dlv-mb-pop" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label="Functions">
@@ -4052,6 +4021,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                   }
                 }}
               />
+              <FieldClear />
               <Show when={found()}>
                 {(f) => (
                   <span class="dlv-tool-word dlv-readout" role="status" aria-live="polite">
@@ -4375,9 +4345,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                       </Show>
                       <Show when={filterable(c)}>
                         <PopoverTrigger controller={filterPop} payload={c} class={["dlv-filter-btn", { "is-active": filteredCol(c) }]} aria-label={`Filter column ${colName(c)}`} aria-pressed={filteredCol(c) ? "true" : "false"}>
-                          <svg viewBox="0 0 12 12" aria-hidden="true">
-                            <path d="M1.5 2.5h9L7 6.6v3.2l-2 1V6.6z" />
-                          </svg>
+                          <Ic i="i-filter" />
                         </PopoverTrigger>
                       </Show>
                     </th>
@@ -4565,9 +4533,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                                 <Show when={listHere()}>
                                   <Menu open={ruleOpen()} onOpenChange={(o: boolean) => setRuleOpen(o)} onAction={(v: string) => chooseFromList(Number(v))}>
                                     <MenuTrigger class="dlv-list-btn" tabindex={-1} aria-label={`Choose a value for ${a1Of(r, c)}`} aria-keyshortcuts="Alt+ArrowDown" onMouseDown={(e: MouseEvent) => e.stopPropagation()}>
-                                      <svg viewBox="0 0 12 12" aria-hidden="true">
-                                        <path d="M3 4.5 6 7.5 9 4.5" />
-                                      </svg>
+                                      <Ic i="i-down" />
                                     </MenuTrigger>
                                     <MenuContent class="pop upop dlv-menu dlv-list-menu" side="bottom" align="end" sideOffset={4} collisionPadding={8} aria-label={`Values for ${a1Of(r, c)}`}>
                                       <For each={(rule()?.values ?? []).map((v, i) => ({ v, i }))}>
@@ -4623,7 +4589,10 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                     </Show>
                   </PopoverTitle>
                   <Show when={d().values.length > FILTER_SEARCH_FROM}>
-                    <input class="dlv-input dlv-filter-search" type="search" autocorrect="off" spellcheck="false" aria-label="Search values" placeholder="Search" value={d().query} onInput={(e) => editFilter((x) => ({ ...x, query: e.currentTarget.value }))} />
+                    <span class="dlv-filter-q">
+                      <input class="dlv-input dlv-filter-search" type="search" autocorrect="off" spellcheck="false" aria-label="Search values" placeholder="Search" value={d().query} onInput={(e) => editFilter((x) => ({ ...x, query: e.currentTarget.value }))} />
+                      <FieldClear />
+                    </span>
                   </Show>
                   <div class="dlv-filter-bulk">
                     <button type="button" class="dlv-link" onClick={() => editFilter((x) => ({ ...x, keep: new Set(x.values) }))}>
@@ -4816,7 +4785,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                             <MenuItem class="mi dlv-mi" value={p.id} aria-current={p.id === lead() ? "true" : undefined}>
                               <span class="dlv-mi-ck" aria-hidden="true">
                                 <Show when={p.id === lead()}>
-                                  <SheetGlyph d={GLYPHS.check} />
+                                  <Ic i="i-check" />
                                 </Show>
                               </span>
                               <span class="dlv-mi-t">{p.name}</span>

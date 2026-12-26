@@ -72,7 +72,7 @@
 .sel.pd-sel.pd-sel>select:focus-visible{outline:2px solid var(--text);outline-offset:1px}
 .sel.pd-sel.pd-sel>select:disabled{opacity:.55;cursor:default}
 .sel.pd-sel.pd-sel :is(option,optgroup){background:var(--panel);color:var(--text)}
-.sel.pd-sel.pd-sel>.ic{position:absolute;top:50%;bottom:auto;inset-inline:auto 11px;width:14px;height:14px;margin:0;translate:0 -50%;pointer-events:none;color:var(--text-2)}
+.sel.pd-sel.pd-sel>.ic{position:absolute;top:50%;bottom:auto;inset-inline:auto 11px;width:14px;height:14px;stroke-width:var(--ic-w-s,2.25);margin:0;translate:0 -50%;pointer-events:none;color:var(--text-2)}
 .sel.pd-sel.pd-sel[data-fixed]>select:disabled{padding-inline:12px;opacity:1;color:var(--text-2)}
 /* contextual sizes and backgrounds */
 /* The harness API-provider picker (Settings → Harnesses `.acx`, a harness's page `.s10g`): the pill and its select

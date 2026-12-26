@@ -476,8 +476,10 @@ test("the theme commands draw the theme glyph, a half-filled circle the sprite h
   const sprite = read("design/sprite.svg");
   const sym = sprite.match(/<symbol id="i-theme" viewBox="0 0 24 24">([\s\S]*?)<\/symbol>/)?.[1];
   assert.ok(sym, "i-theme is in the sprite");
-  assert.match(sym, /<circle cx="12" cy="12" r="8"\/>/);
-  assert.match(sym, /<path d="M12 4a8 8 0 0 1 0 16Z" fill="currentColor" stroke="none"\/>/);
+  // A disc in the line, and its one solid part on one side of it.
+  assert.match(sym, /<circle [^>]*cx="12" cy="12" r="8\.5"\/>/);
+  const pill = sym.match(/<rect fill="currentColor" stroke="none" x="([\d.]+)"/);
+  assert.ok(pill && Number(pill[1]) >= 12, "its dark half is the end side's");
 });
 
 test("words find commands by their names' words and keywords, best first; the toggle never shows for words", () => {

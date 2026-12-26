@@ -107,7 +107,7 @@
    off whatever it is on (the panel, a picked row, the phone's ground) as far in Ink as in Paper. Owner sits on the
    button colour; one not settled yet (Pre-approved, a claim) is said in the second colour. */
 .atb{display:inline-flex;align-items:center;gap:5px;flex:none;height:22px;padding:0 9px 0 7px;border:0;border-radius:999px;background:color-mix(in srgb,var(--text) 11%,transparent);color:var(--text);font:500 12px/18px var(--pd-sans);white-space:nowrap}
-.atb .ic{width:13px;height:13px}
+.atb .ic{width:13px;height:13px;stroke-width:var(--ic-w-s,2.25)}
 .atb.k-owner{background:var(--text);color:var(--ground)}
 .atb:is(.k-blocked,.k-pre,.k-claim){color:var(--text-2)}
 
@@ -128,7 +128,7 @@
 .aerr{margin-top:10px!important;color:var(--fault)}
 .amng{display:inline-flex;align-items:center;gap:4px;height:32px;padding:0 4px;border:0;background:none;color:var(--text-2);font:var(--t-ui);cursor:pointer}
 .amng:hover{color:var(--text)}
-.amng .ic{width:14px;height:14px}
+.amng .ic{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
 
 /* messages as they came */
 .amsgs,.amsg{display:grid;gap:6px;justify-items:start}
@@ -164,7 +164,7 @@
 .atl{color:var(--text-2);text-wrap:pretty}
 .acks{display:grid;gap:4px;margin-top:4px}
 .acks li{display:grid;grid-template-columns:16px minmax(0,1fr);gap:8px;align-items:start;text-wrap:pretty}
-.acks .ic{width:14px;height:14px;margin-top:3px}
+.acks .ic{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25);margin-top:3px}
 .acks .an{color:var(--text-2)}
 .acks .an .ic{color:var(--fault)}
 /* Its rows' rule is the text's colour thinned: --line's own tone on the panel, and still there on the card's step,
@@ -229,7 +229,7 @@
    Every `.asel` is a Select (`.sel.pd-sel.asel`, parts.tsx), so the kit's heavier base (0,3,1) says each of these
    again; they keep its values (32px for the chevron) so a reader of this sheet sees what the page draws. */
 .asel select{appearance:none;max-width:100%;height:32px;padding-block:0;padding-inline:12px 32px;border:0;border-radius:999px;background:var(--step);color:var(--text);font:var(--t-ui);cursor:pointer}
-.asel .ic{position:absolute;top:50%;inset-inline:auto 11px;width:14px;height:14px;translate:0 -50%;color:var(--text-2);pointer-events:none}
+.asel .ic{position:absolute;top:50%;inset-inline:auto 11px;width:14px;height:14px;stroke-width:var(--ic-w-s,2.25);translate:0 -50%;color:var(--text-2);pointer-events:none}
 .asel select:disabled{opacity:.45;cursor:not-allowed}
 .aseg,.asx [data-slot=segmented-control].aseg{display:inline-flex;flex:none;flex-wrap:wrap;max-width:100%;padding:2px;gap:2px;border-radius:999px;background:var(--step)}
 .aseg>button,.aseg>[data-slot=segmented-control-item]{display:grid;place-items:center;height:28px;padding:0 12px;border:0;border-radius:999px;background:none;color:var(--text-2);font:var(--t-ui);white-space:nowrap;cursor:pointer}

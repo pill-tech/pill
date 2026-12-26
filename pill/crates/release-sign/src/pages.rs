@@ -25,11 +25,11 @@ fn escape(text: &str) -> String {
 
 /// Pill's own icons (client/app/src/design/sprite.svg), drawn by [`icon`].
 const ICONS: &str = r#"<svg width="0" height="0" hidden>
-<symbol id="i-back" viewBox="0 0 24 24"><path d="m14.5 5.5-6.5 6.5 6.5 6.5"/></symbol>
-<symbol id="i-check" viewBox="0 0 24 24"><path d="m5.5 12.5 4.5 4.5 8.5-9.5"/></symbol>
-<symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2.5"/><path d="M15.5 8.5V6.5a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/></symbol>
-<symbol id="i-down" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></symbol>
-<symbol id="i-fault" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.75"/><path d="M12 7.6v5.4"/><path d="M12 16.4h.01"/></symbol>
+<symbol id="i-back" viewBox="0 0 24 24"><path d="M14.5 5.5 8 12l6.5 6.5"/></symbol>
+<symbol id="i-check" viewBox="0 0 24 24"><path d="m5.5 12.5 4.25 4.25L18.5 8" stroke-width="2.5"/></symbol>
+<symbol id="i-copy" viewBox="0 0 24 24"><path d="M16 8V6a3 3 0 0 0-3-3H6a3 3 0 0 0-3 3v7a3 3 0 0 0 3 3h2"/><rect x="8" y="8" width="13" height="13" rx="3.5"/><rect fill="currentColor" stroke="none" x="10.5" y="12.5" width="8" height="4" rx="2"/></symbol>
+<symbol id="i-down" viewBox="0 0 24 24"><path d="m6.5 9.5 5.5 5.5 5.5-5.5"/></symbol>
+<symbol id="i-fault" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.75"/><path d="M12 17.25h.01" stroke-width="2.5"/><rect fill="currentColor" stroke="none" x="10" y="6" width="4" height="8" rx="2"/></symbol>
 </svg>"#;
 
 fn icon(name: &str) -> String {

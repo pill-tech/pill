@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48" fill="#F4F4F1" role="img" aria-label="Sandbox">
+  <g data-part="body">
+    <path d="M3 24A21 21 0 0 1 45 24V36H39V24A15 15 0 0 0 9 24V36H3Z"/>
+    <rect x="3" y="39" width="42" height="6" rx="3"/>
+  </g>
+  <rect data-part="dose" x="18" y="12" width="12" height="24" rx="6" fill="#FF4019"/>
+</svg>

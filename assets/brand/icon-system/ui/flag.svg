@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="Flag">
+  <path data-part="body" d="M6 5L17.63 5A1 1 0 0 1 18.46 6.55L16.68 9.22A0.5 0.5 0 0 0 16.68 9.78L18.46 12.45A1 1 0 0 1 17.63 14L6 14Z"/>
+  <rect data-part="dose" fill="currentColor" stroke="none" x="4" y="3" width="4" height="18" rx="2"/>
+</svg>

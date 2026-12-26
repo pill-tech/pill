@@ -443,6 +443,11 @@ function HomeThreads(): JSX.Element {
                               settleSaid(key, str(row().title) || undefined);
                             }}
                           />
+                          <Show when={sweep.swept().has(key)}>
+                            <span class="swp-ck" aria-hidden="true">
+                              <Ic i="i-check" />
+                            </span>
+                          </Show>
                         </li>
                       );
                     }}

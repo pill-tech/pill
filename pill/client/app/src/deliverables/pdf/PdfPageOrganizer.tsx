@@ -10,7 +10,7 @@
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, onSettled, untrack } from "solid-js";
 import type { Accessor } from "solid-js";
 import type { PDFDocumentProxy } from "pdfjs-dist";
-import { PdfIcon } from "./pdfIcons";
+import { Ic } from "../../ui";
 import type { PdfEditController } from "./pdfEditController";
 import { blockMovedOrder, deletedOrder, deletedPagesOrder, duplicatedOrder, keptOrder } from "./pdfEditModel";
 import { pullToClose } from "./pdfSheet";
@@ -240,7 +240,7 @@ export function PdfPageOrganizer(props: { ctl: PdfEditController; doc: Accessor<
         <h2>Pages</h2>
         <span class="pdfe-count">{count()}</span>
         <button type="button" class="pdfe-tool" aria-label="Close pages" title="Close pages" onClick={() => c.setOrganizer(false)}>
-          <PdfIcon name="close" />
+          <Ic i="i-x" class="pdfe-ic" />
         </button>
       </header>
       <Show when={chosen().size > 0}>
@@ -250,15 +250,15 @@ export function PdfPageOrganizer(props: { ctl: PdfEditController; doc: Accessor<
             <bdi>{PDF_ORGANIZER_WORDS.chosen(chosen().size)}</bdi>
           </span>
           <button type="button" class="pdfe-tool pdfe-pick-act" aria-label={PDF_ORGANIZER_WORDS.keepTip} title={PDF_ORGANIZER_WORDS.keepTip} disabled={!c.canEdit() || !keepOrder()} onClick={() => void stageOrder(keepOrder(), "Extract pages")}>
-            <PdfIcon name="extract" />
+            <Ic i="i-extract" class="pdfe-ic" />
             <span class="pdfe-tool-word">{PDF_ORGANIZER_WORDS.keep}</span>
           </button>
           <button type="button" class="pdfe-tool pdfe-pick-act" aria-label={PDF_ORGANIZER_WORDS.deleteTip} title={PDF_ORGANIZER_WORDS.deleteTip} disabled={!c.canEdit() || !dropOrder()} onClick={() => void stageOrder(dropOrder(), "Delete pages")}>
-            <PdfIcon name="trash" />
+            <Ic i="i-trash" class="pdfe-ic" />
             <span class="pdfe-tool-word">{PDF_ORGANIZER_WORDS.delete}</span>
           </button>
           <button type="button" class="pdfe-tool" aria-label={PDF_ORGANIZER_WORDS.clear} title={PDF_ORGANIZER_WORDS.clear} onClick={clearChosen}>
-            <PdfIcon name="close" />
+            <Ic i="i-x" class="pdfe-ic" />
           </button>
         </div>
       </Show>
@@ -291,32 +291,32 @@ export function PdfPageOrganizer(props: { ctl: PdfEditController; doc: Accessor<
                 </label>
                 <Show when={count() > 1}>
                   <span class="pdfe-thumb-grip" title="Drag to move" aria-hidden="true">
-                    <PdfIcon name="grip" />
+                    <Ic i="i-grip" class="pdfe-ic" />
                   </span>
                 </Show>
               </div>
               <div class="pdfe-thumb-tools" role="group" aria-label={`Page ${i + 1}`}>
                 <button type="button" class="pdfe-mini" aria-label={`Turn page ${i + 1} left`} title="Turn left" disabled={!c.canEdit()} onClick={() => void c.stage({ op: "rotate", pages: [i], degrees: -90 })}>
-                  <PdfIcon name="rotl" />
+                  <Ic i="i-rotl" class="pdfe-ic" />
                 </button>
                 <button type="button" class="pdfe-mini" aria-label={`Turn page ${i + 1} right`} title="Turn right" disabled={!c.canEdit()} onClick={() => void c.stage({ op: "rotate", pages: [i], degrees: 90 })}>
-                  <PdfIcon name="rotr" />
+                  <Ic i="i-rotr" class="pdfe-ic" />
                 </button>
                 <button type="button" class="pdfe-mini" aria-label={`Repeat page ${i + 1}`} title="Duplicate" disabled={!c.canEdit()} onClick={() => void stageOrder(duplicatedOrder(count(), i), "Repeat page")}>
-                  <PdfIcon name="copy" />
+                  <Ic i="i-copy" class="pdfe-ic" />
                 </button>
                 <button type="button" class="pdfe-mini" aria-label={`Add a blank page after page ${i + 1}`} title="Blank page after" disabled={!c.canEdit()} onClick={() => void c.stage({ op: "insert_blank", at: i + 1, count: 1 })}>
-                  <PdfIcon name="plus" />
+                  <Ic i="i-plus" class="pdfe-ic" />
                 </button>
                 <Show when={count() > 1}>
                   <button type="button" class="pdfe-mini pdfe-move" aria-label={`Move page ${i + 1} earlier`} title="Move earlier" disabled={i === 0 || !c.canEdit()} onClick={() => void stageOrder(blockMovedOrder(count(), [i], i - 1), "Move page")}>
-                    <PdfIcon name="up" />
+                    <Ic i="i-up" class="pdfe-ic" />
                   </button>
                   <button type="button" class="pdfe-mini pdfe-move" aria-label={`Move page ${i + 1} later`} title="Move later" disabled={i === count() - 1 || !c.canEdit()} onClick={() => void stageOrder(blockMovedOrder(count(), [i], i + 2), "Move page")}>
-                    <PdfIcon name="down" />
+                    <Ic i="i-arrow-d" class="pdfe-ic" />
                   </button>
                   <button type="button" class="pdfe-mini" aria-label={`Delete page ${i + 1}`} title="Delete page" disabled={!c.canEdit()} onClick={() => void stageOrder(deletedOrder(count(), i), "Delete page")}>
-                    <PdfIcon name="trash" />
+                    <Ic i="i-trash" class="pdfe-ic" />
                   </button>
                 </Show>
               </div>

@@ -111,15 +111,36 @@ html[data-mode="paper"] .u-toasts {
   font-weight: 400;
 }
 .u-toast-part-mark {
+  display: grid;
   flex: none;
-  width: 13px;
-  height: 13px;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  opacity: 0.7;
+}
+/* Still asked: an open ring where the tick will stand. */
+.u-toast-part:not([data-done]) > .u-toast-part-mark::before {
+  content: "";
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1.5px currentColor;
+}
+/* High Contrast takes every shadow away: there the ring is said in the system's colour. */
+@media (forced-colors: active) {
+  .u-toast-part-mark {
+    forced-color-adjust: none;
+    color: CanvasText;
+  }
+}
+.u-toast-part-mark > svg {
+  width: 14px;
+  height: 14px;
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.8;
+  stroke-width: var(--ic-w-s, 2.25);
   stroke-linecap: round;
   stroke-linejoin: round;
-  opacity: 0.7;
 }
 .u-toast-part[data-done] .u-toast-part-mark {
   color: var(--u-toast-part-ok);
@@ -132,7 +153,7 @@ html[data-mode="paper"] .u-toasts {
   white-space: nowrap;
 }
 .u-toast-part-more {
-  padding-left: 19px;
+  padding-left: 20px;
   color: var(--u-text-2);
   font-weight: 400;
 }

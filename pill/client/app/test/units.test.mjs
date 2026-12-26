@@ -353,16 +353,17 @@ test("Set up Pill offers only harnesses Pill supports: never one it does not shi
   assert.deepEqual(installedHarnesses([{ harnesses: [{ harness: "mock", installed: true }, { harness: "hermes", installed: true, usage_only: true }] }], () => false, () => true), []);
 });
 
-// The sprite is written by hand here and by tools/boards.py elsewhere: a regenerated copy must not drop the icons the
-// screens use now (needs, plugins, More's Overview), bring back the filled fault, or restore i-info, which nothing draws.
-test("the sprite holds i-ask, i-wrench, i-overview and an outline i-fault, and no i-info", () => {
+// The sprite is written by assets/brand/icon-system/tools/build.mjs: a rebuilt one must not drop the icons the
+// screens use now (needs, plugins, More's Overview), or restore i-info, which nothing draws.
+test("the sprite holds i-ask, i-wrench, i-overview and i-fault, and no i-info", () => {
   const svg = readFileSync(new URL("../src/design/sprite.svg", import.meta.url), "utf8");
   const symbol = (id) => svg.match(new RegExp(`<symbol id="${id}"[^>]*>([\\s\\S]*?)</symbol>`))?.[1] ?? null;
   for (const id of ["i-ask", "i-wrench", "i-overview", "i-fault"]) assert.ok(symbol(id), `${id} is in the sprite`);
   assert.equal(symbol("i-info"), null, "i-info is gone");
   const fault = symbol("i-fault");
-  assert.doesNotMatch(fault, /fill="(?!none")[^"]*"/, "i-fault draws in strokes only: no shape filled");
-  assert.doesNotMatch(fault, /fill:\s*(?!none)/, "i-fault draws in strokes only: no fill in a style");
+  // A ring in the line, its body never filled at rest; only the mark's stem, the icon's one pill, is solid.
+  assert.match(fault, /^<circle style="fill:var\(--ic-body,none\)"/, "i-fault's ring is a line");
+  assert.equal((fault.match(/fill="currentColor"/g) ?? []).length, 1, "i-fault has one solid part");
 });
 
 // The Desk (thread/deskState.ts): where a thread's owner stands, and the one line beside it.

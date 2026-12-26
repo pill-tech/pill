@@ -26,9 +26,11 @@
 // alone, Chrome reads it as its own Back and loads the page before this one, whatever `overscroll-behavior` says.
 
 import type { PlatformKind } from "../platform/types";
+import { turns } from "../turns";
 import { POP_PARALLAX, cancelSpatialTransitions, clearSwipeBackCommit, markSwipeBackCommitted } from "./spatialTransition";
 import { lessMotion } from "../appearance/motion";
 
+const SVG = "http://www.w3.org/2000/svg";
 /** How near the left edge a swipe may begin. */
 export const EDGE_PX = 40;
 /** How far the finger moves before the move is read as a swipe or a scroll. */
@@ -515,6 +517,18 @@ export function installSwipeBack(opts: SwipeBackOptions): () => void {
     return (b.dx - a.dx) / (b.t - a.t);
   };
 
+  /** The mark's chevron, the app's own Back: the kit's class, for `.ic` is drawn inside the app alone and this is on the body. */
+  const chevron = (): SVGSVGElement => {
+    const svg = doc.createElementNS(SVG, "svg");
+    svg.setAttribute("class", "u-ic");
+    svg.setAttribute("aria-hidden", "true");
+    const turn = turns("i-back");
+    if (turn !== undefined) svg.setAttribute("data-turns", turn);
+    const use = doc.createElementNS(SVG, "use");
+    use.setAttribute("href", "#i-back");
+    svg.append(use);
+    return svg;
+  };
   const draw = () => {
     // The pane following the finger over the list Back goes to says it all: no mark over it.
     if (track?.onPeek) return;
@@ -524,6 +538,7 @@ export function installSwipeBack(opts: SwipeBackOptions): () => void {
       mark.setAttribute("aria-hidden", "true");
       mark.style.setProperty("--swb-y", `${y0}px`);
       if (rtl) mark.dataset.rtl = "";
+      mark.append(chevron());
       const said = (() => {
         try {
           return opts.label?.().trim() ?? "";

@@ -1006,9 +1006,10 @@ test("the strip's tab: docked on the edge mid-height, a finger's 26x56 and a mou
   assert.match(ux, /@media not all and \(pointer:coarse\)\{\s*\.bd \.app\.r27>\.sb-pull:is\(:hover,:focus-visible\)>\.sb-grip,:root\[data-resizing=sidebar\] \.bd \.app\.r27>\.sb-pull>\.sb-grip\{width:15px;height:52px\}/, "1px short of the pane past the 16px strip");
   const coarse = ux.slice(ux.indexOf("@media (pointer:coarse){\n  .bd .app.r27>.sb-pull{width:44px}"));
   assert.ok(coarse.includes(".bd .app.r27>.sb-pull>.sb-grip{width:26px;height:56px;border-start-end-radius:12px;border-end-end-radius:12px}"), "a finger's tab, on the same --u-control-g");
-  assert.ok(ux.includes(".bd .app.r27>.sb-pull>.sb-grip>svg:is([dir=rtl],[dir=rtl] *){transform:scaleX(-1)}"), "right to left its chevron points into the window, leftward");
+  // Right to left its chevron, the sprite's own, points into the window by the rule every `i-chev` turns by.
+  assert.doesNotMatch(ux, /\.sb-grip>svg:is\(\[dir=rtl\]/, "never turned twice");
   assert.ok(coarse.includes(".bd .app.r27>.sb-pull>.sb-grip>svg{width:14px;height:14px}"), "a finger's chevron");
-  assert.ok(ux.includes(".bd .app.r27>.sb-pull>.sb-grip>svg{display:block;width:10px;height:10px;pointer-events:none}"), "a mouse's chevron");
+  assert.ok(ux.includes(".bd .app.r27>.sb-pull>.sb-grip>svg{display:block;width:12px;height:12px;stroke-width:var(--ic-w-s,2.25);pointer-events:none}"), "a mouse's chevron");
   assert.ok(ux.includes(".bd .app.r27:not(.sb-off)>.sb-pull>.sb-grip{opacity:0}"), "previewed open, the tab is gone");
   assert.ok(ux.includes(":root[data-resizing=sidebar] .bd .app.r27>.sb-pull>.sb-grip{transition-property:width,height,background-color,color,opacity}"), "under a pull it follows at once");
   assert.ok(ux.includes(".bd .app.r27>.sb-pull:focus-visible>.sb-grip{outline:2px solid var(--text);outline-offset:-2px}"), "the focus ring inside the tab, never over the pane");

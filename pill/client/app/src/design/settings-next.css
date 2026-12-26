@@ -14,7 +14,7 @@ html[data-u-at="desk"] .main.us-main {
 }
 .us-page .u-set-col .u-row-e > .u-ic,
 .u-page .pjr-e > .u-ic {
-  stroke-width: 2;
+  stroke-width: var(--ic-w, 2);
 }
 /* What a search does not find is said where the rows' words start. */
 .us-side > .us-none {

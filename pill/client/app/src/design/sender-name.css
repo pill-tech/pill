@@ -10,7 +10,7 @@
 .sn-b.sn-b{position:relative;display:inline-flex;align-items:center;gap:4px;min-width:0;max-width:calc(100% + 16px);margin:0 -8px;padding:0 8px;border:0;border-radius:var(--u-r-pill,999px);background:none;color:var(--text-2);font:inherit;text-align:start;cursor:pointer;-webkit-tap-highlight-color:transparent}
 .sn-b.sn-b>b{min-width:0;overflow:hidden;color:inherit;font:inherit;text-overflow:ellipsis;white-space:nowrap}
 .atmh .sn-b.sn-b>b.anon{color:inherit;font:var(--t-ui)}
-.sn-b.sn-b>.ic{flex:none;width:12px;height:12px}
+.sn-b.sn-b>.ic{flex:none;width:12px;height:12px;stroke-width:var(--ic-w-s,2.25)}
 :root[data-kbd] .sn-b.sn-b:focus-visible{background:color-mix(in srgb,var(--text) 10%,transparent);color:var(--text)}
 @media (hover:hover){.sn-b.sn-b:hover{background:color-mix(in srgb,var(--text) 10%,transparent);color:var(--text)}}
 /* A finger always sees the pencil. A mouse sees it over the messages it is for, or with the keyboard on it: a chat of

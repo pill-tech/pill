@@ -313,6 +313,7 @@ function PriceEditor(props: {
         <Show when={props.owns.length}>
           <details class="r5p-more" open={props.owns.length > 1 || !d().own}>
             <summary>
+              <Ic i="i-chev" class="ic s" />
               <span>Dated prices</span>
               <span class="num q">{props.owns.length}</span>
             </summary>
@@ -350,6 +351,7 @@ function PriceEditor(props: {
 
         <details class="r5p-more" open={d().tiers.length > 0}>
           <summary>
+            <Ic i="i-chev" class="ic s" />
             <span>Context-length tiers</span>
             <Show when={d().tiers.length}>
               <span class="num q">{d().tiers.length}</span>
@@ -380,6 +382,7 @@ function PriceEditor(props: {
 
         <details class="r5p-more" open={d().windows.length > 0}>
           <summary>
+            <Ic i="i-chev" class="ic s" />
             <span>Peak and off-peak hours</span>
             <Show when={d().windows.length}>
               <span class="num q">{d().windows.length}</span>

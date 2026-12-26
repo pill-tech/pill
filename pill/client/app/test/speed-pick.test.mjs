@@ -6,6 +6,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { load } from "./ts.mjs";
 
 const P = await load("kit/modelPick");
@@ -342,4 +343,13 @@ test("an ask's model: the asker's suggestion is always Standard; the member's ow
   assert.deepEqual(A.modelAnswer(part, { model: "sol", harness: "codex", effort: null, speed: "ultrafast" }), { kind: "model", model: { model: "sol", harness: "codex", speed: "ultrafast" } });
   assert.deepEqual(A.pickOf({ model: "sol", speed: "standard" }), { model: "sol", harness: null, effort: null });
   assert.equal(A.modelWords({ model: "sol", effort: "high", speed: "fast" }), "sol, high, Fast");
+});
+
+test("a narrow line hides the speed's word and never its bolts: no mark of theirs is a <span>, which is what it hides", () => {
+  const src = (p) => readFileSync(new URL(`../src/${p}`, import.meta.url), "utf8");
+  assert.match(src("design/picker-rows.css"), /> \.u-mp-chip-s > span \{\s*display: none;/);
+  const picker = src("kit/ModelPicker.tsx");
+  const bolts = picker.slice(picker.indexOf("export function Bolts"), picker.indexOf("\n}\n", picker.indexOf("export function Bolts")));
+  assert.equal((bolts.match(/<Ic i="i-bolt"/g) ?? []).length, 3, "one for Fast, two for Ultra Fast");
+  assert.doesNotMatch(bolts, /<span/);
 });

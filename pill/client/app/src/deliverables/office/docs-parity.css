@@ -52,8 +52,10 @@ html[data-mode="paper"] .dlv .dlv-docs-menubar{--dlv-over:color-mix(in srgb,var(
 .dlv-docs-pop :is([data-slot="menu-shortcut"],ui-menu-shortcut),.dlv-docs-hint{margin-inline-start:auto;padding-inline-start:16px;color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums}
 .dlv-docs-check{display:inline-grid;place-items:center;flex:none;width:16px;height:16px;color:var(--u-text)}
 .dlv-docs-check:not([data-checked]) .ic{visibility:hidden}
-.dlv-docs-sub::after{content:"";flex:none;width:6px;height:6px;margin-inline-start:12px;border:solid var(--u-text-2);border-width:1.5px 1.5px 0 0;transform:rotate(45deg)}
-[dir=rtl] .dlv-docs-sub::after{transform:rotate(-135deg)}
+/* A menu that opens another says so at its end, after a hint where it has one, on the edge the keys end on. */
+.dlv-docs-sub>.dlv-docs-go{margin-inline:auto var(--ic-go)}
+.dlv-docs-hint+.dlv-docs-go{margin-inline-start:0}
+[dir=rtl] .dlv-docs-go{transform:scaleX(-1)}
 .dlv-docs-sub .dlv-docs-hint{padding-inline-start:12px}
 /* The style menu shows each style as it looks. */
 .dlv-docs-style-item.is-title{font-size:20px;line-height:1.3}

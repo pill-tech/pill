@@ -7,7 +7,7 @@
 
 .scp{display:flex;align-items:stretch;gap:0;box-sizing:border-box;min-width:0;max-width:100%;height:var(--u-tap,32px);overflow:hidden;border:0;border-radius:var(--u-r-pill,999px);background:var(--u-control-g,var(--control-g));color:var(--u-text,var(--text));font:var(--u-t-ui,500 13px/20px var(--u-sans))}
 .scp .one{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.scp .ic,.scp-pop .ic{flex:none;width:16px;height:16px;stroke-width:1.6;color:var(--u-text-2,var(--text-2))}
+.scp .ic,.scp-pop .ic{flex:none;width:16px;height:16px;stroke-width:var(--ic-w,2);color:var(--u-text-2,var(--text-2))}
 
 /* The body: what runs and for how long, a target of its own (its thread, or the list of several). Its hover a wash of
    the text's own colour, so it shows on the capsule's ground in both themes. Focus rings are inset: the capsule clips. */
@@ -19,7 +19,7 @@
 /* A stop that failed: one quiet word in the fault's colour, the reason in its title; never a fill, a border or a dot. */
 .scp-f{flex:none;padding:0;background:transparent;color:var(--u-fault,var(--fault));font:var(--u-t-small,500 12px/16px var(--u-sans))}
 /* The list's chevron: turns over while the list is open. */
-.scp .scp-chev{width:14px;height:14px;margin-inline-start:2px;transition:transform var(--u-fast,120ms) ease-out}
+.scp .scp-chev{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25);margin-inline-start:2px;transition:transform var(--u-fast,120ms) ease-out}
 .scp-b[aria-expanded="true"]>.scp-chev{transform:rotate(180deg)}
 .scp-row-x[aria-disabled="true"],.scp-all[aria-disabled="true"]{opacity:var(--u-dim,.45);cursor:default}
 

@@ -4,13 +4,14 @@ import type { JSX } from "@solidjs/web";
 import onDark from "./design/pill-dev-lockup-on-dark.svg?raw";
 import onLight from "./design/pill-dev-lockup-on-light.svg?raw";
 import { usePicture } from "./pictures";
+import { turns } from "./turns";
 import { GEMINI_D, ICONS, MUSE_D, PI_D } from "./board/pillPal/icons";
 import { clock, dur, fullTime, isoDuration, isoTime, known, spanTitle } from "./times";
 
 /** An icon from the boards' sprite. */
 export function Ic(props: { i: string; class?: string }): JSX.Element {
   return (
-    <svg class={props.class ?? "ic"} aria-hidden="true">
+    <svg class={`${props.class ?? "ic"}${props.i.startsWith("h-") ? " ic-hm" : ""}`} data-turns={turns(props.i)} aria-hidden="true">
       <use href={`#${props.i}`} />
     </svg>
   );

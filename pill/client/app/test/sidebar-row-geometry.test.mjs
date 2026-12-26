@@ -147,13 +147,16 @@ const TOOLS = `
 
 const REST = `(() => { ${TOOLS}
   const start = [], end = [];
+  // A place's icon and a section's stand first, their words after them: the icon's 18px slot is what starts on the edge
+  // (a hallmark is drawn 16 in it, 1 in from each side). No icon, as on a finger's wide column's sections: the words do.
+  const lead = (words, icon) => { if (!seen(icon)) return text(words); const b = box(icon), less = (18 - b.width) / 2; return { left: b.left - less, right: b.right + less }; };
   const S = (what, b) => b && start.push([what, from(b)]), E = (what, b, less = 0) => b && end.push([what, r1(to(b) + less)]);
   S('project', text(col.querySelector(':scope > .pj .pjn')));
-  for (const h of col.querySelectorAll('.cl-h .hf > .one')) if (seen(h)) S('heading ' + h.textContent, text(h));
+  for (const h of col.querySelectorAll('.cl-h .hf > .one')) if (seen(h)) S('heading ' + h.textContent, lead(h, h.parentElement.querySelector(':scope > .nvi')));
   for (const row of col.querySelectorAll('li > .row')) {
     if (!seen(row) || row.closest('.tfl-body')) continue;
     const one = row.querySelector(':scope > .one'), name = one.textContent.trim().slice(0, 18), more = row.matches('.sb-more');
-    S(name, more ? box(row.querySelector('.sb-more-ic')) : text(one));
+    S(name, more ? box(row.querySelector('.sb-more-ic')) : lead(one, row.querySelector(':scope > .nvi')));
     for (const x of row.querySelectorAll(':scope > :is(.sb-unread, .sb-meta, .vw-trail)')) if (seen(x)) E('end of ' + name, box(x));
     if (row.parentElement.matches('${COL} > ul:not(.ndl) > li')) for (const n of row.querySelectorAll(':scope > :is(.rc, .np)')) if (seen(n)) E('count of ' + name, box(n));
   }

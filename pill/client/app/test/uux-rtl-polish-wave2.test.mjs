@@ -61,9 +61,10 @@ test("an ask's and a notice's title is cut at its own end right to left, and its
 test("a Settings note reads its own way right to left, and the price editor's closed fold points the words' way", () => {
   assert.deepEqual(rules("design/accounts.css", /^:is\(\.u-set-lead,\.u-set-none/), [[":is(.u-set-lead,.u-set-none,.u-set-lead>span,.u-set-none>span):is([dir=rtl],[dir=rtl] *)", "unicode-bidi:plaintext;text-align:right"]]);
   const css = flat("design/rtl-chevrons.css");
-  for (const [open, deg] of [["", 135], ["[open]", 45]]) assert.ok(css.includes(`.r5p-more${open} > summary:is([dir=rtl],[dir=rtl] *)::before, .u-fold${open} > summary:is([dir=rtl],[dir=rtl] *)::before { transform: rotate(${deg}deg); }`), `${open || "closed"}`);
-  const [[, mark]] = rules("design/r5b-accounts-usage.css", /^\.r5p-more>summary::before$/);
-  assert.match(mark, /margin-block:0;margin-inline:2px 4px;/);
+  // The fold's mark is the sprite's chevron: it turns as every one does, and no rule of the editor's own turns it again.
+  assert.doesNotMatch(css, /r5p-more/);
+  assert.equal(raw("usage/UsageSettings.tsx").match(/<details class="r5p-more"[^\n]*>\n\s*<summary>\s*<Ic i="i-chev" class="ic s" \/>/g)?.length, 3);
+  assert.deepEqual(rules("design/r5b-accounts-usage.css", /^\.r5p-more(?:\[open\])?>summary>\.ic$/).map(([, b]) => b), ["flex:none;color:var(--text-2);transition:transform .18s cubic-bezier(.16,1,.3,1)", "transform:rotate(90deg)", "transition:none"]);
 });
 
 test("a line cut right to left is cut by its own words' box, at its own end: a price, a one-line Inbox preview; an ask's part keeps its mark", () => {

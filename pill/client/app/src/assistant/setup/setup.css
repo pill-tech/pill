@@ -332,6 +332,7 @@ html[data-u-at="phone"] .uw-rows {
 .uw-cur > .u-ic {
   width: 14px;
   height: 14px;
+  stroke-width: var(--ic-w-s, 2.25);
 }
 .uw-prov-top {
   display: flex;
@@ -610,6 +611,7 @@ html[data-u-at="phone"] .uw .u-phone-foot > :is(.u-btn, a.u-btn) {
 .uw-line-m > .u-ic {
   width: 14px;
   height: 14px;
+  stroke-width: var(--ic-w-s, 2.25);
   visibility: hidden;
 }
 .uw-line[aria-checked="true"] .uw-line-m {
@@ -735,12 +737,35 @@ html[data-u-at="phone"] .uw-quiet {
   margin: 0;
   font: var(--u-t-title);
 }
-.uw-mark svg {
+.uw-mark {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
   width: 32px;
   height: 32px;
+  color: var(--u-text);
+}
+.uw-mark::before {
+  content: "";
+  position: absolute;
+  inset: 1px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 2px currentColor;
+}
+/* High Contrast takes every shadow away: there the ring is said in the system's colour. */
+@media (forced-colors: active) {
+  .uw-mark {
+    forced-color-adjust: none;
+    color: CanvasText;
+  }
+}
+.uw-mark > svg {
+  width: 20px;
+  height: 20px;
   fill: none;
-  stroke: var(--u-text);
-  stroke-width: 2.5;
+  stroke: currentColor;
+  stroke-width: var(--ic-w, 2);
   stroke-linecap: round;
   stroke-linejoin: round;
 }

@@ -20,7 +20,7 @@
 .wk:where(:not(.scr *)) ::selection,.wkr:where(:not(.scr *)) ::selection{background:color-mix(in srgb,var(--text) 22%,transparent);color:var(--text)}
 .wk :is(h1,h2,h3,p,ul,ol){margin:0}
 .wk :is(ul,ol){padding:0;list-style:none}
-.wk .ic,.wkr .ic{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+.wk .ic,.wkr .ic{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:var(--ic-w,2);stroke-linecap:round;stroke-linejoin:round}
 .wk .num,.wkr .num{font-variant-numeric:tabular-nums}
 .wk .wk-mono{font-family:var(--pd-mono)} /* taste-skill-ignore: slugs, paths and the Markdown source are literal code */
 .wk .wk-grow{flex:1}
@@ -48,7 +48,7 @@
 .wk .wk-bn{flex:0 1 auto;min-width:0;overflow:hidden;font:var(--t-name);text-overflow:ellipsis;white-space:nowrap}
 .wk .wk-bc{flex:0 1 auto;min-width:0;overflow:hidden;color:var(--text-2);font:var(--t-ui);text-overflow:ellipsis;white-space:nowrap}
 /* Hive Review: the grey pill at the end of the list's part; a loop before its words while a schedule is on */
-.wk .wk-hive .wk-loop{width:14px;height:14px}
+.wk .wk-hive .wk-loop{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
 
 /* ---- buttons ---- */
 .wk .wk-btn,.wkr .wk-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;flex:none;height:var(--u-tap);padding:0 14px;border:0;border-radius:999px;font:var(--t-name);white-space:nowrap;cursor:pointer;transition:transform .12s ease-out,opacity .12s ease-out}
@@ -60,7 +60,7 @@
 .wkr .wk-btn.sec{background:var(--control);color:var(--text)}
 .wk .wk-btn.sec:hover:not(:disabled){background:color-mix(in srgb,var(--text) 12%,var(--wk-fill))}
 .wk .wk-btn.sec[aria-expanded=true],.wk .wk-btn.sec[aria-pressed=true]{background:var(--text);color:var(--ground)}
-.wk .wk-btn .ic{width:14px;height:14px}
+.wk .wk-btn .ic{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
 .wk .wk-ib{display:inline-grid;place-items:center;flex:none;width:var(--u-tap);height:var(--u-tap);padding:0;border:0;border-radius:999px;background:none;color:var(--text-2);cursor:pointer}
 .wk .wk-ib:hover,.wk .wk-ib[aria-expanded=true],.wk .wk-ib[data-open]{background:var(--wk-hover);color:var(--text)}
 .wk .wk-lk,.wkr .wk-lk{padding:0;border:0;background:none;color:var(--text);font:var(--t-ui);text-decoration:underline;text-decoration-color:var(--text-2);text-underline-offset:3px;cursor:pointer}
@@ -73,7 +73,7 @@
 .wk .wk-nav{display:flex;flex-direction:column;gap:4px;min-width:0;min-height:0;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;padding-block:0 16px;padding-inline:16px 8px}
 .wk .wk-tools{display:flex;align-items:center;gap:8px;min-width:0;max-width:100%;position:sticky;top:0;z-index:1;padding-bottom:4px;background:var(--ground)}
 .wk .wk-search{position:relative;flex:1 1 auto;min-width:0}
-.wk .wk-search .ic{position:absolute;inset-inline-start:11px;top:50%;width:14px;height:14px;transform:translateY(-50%);color:var(--text-2);pointer-events:none}
+.wk .wk-search .ic{position:absolute;inset-inline-start:11px;top:50%;width:14px;height:14px;stroke-width:var(--ic-w-s,2.25);transform:translateY(-50%);color:var(--text-2);pointer-events:none}
 .wk .wk-search input{box-sizing:border-box;width:100%;height:var(--u-tap);margin:0;padding-block:0;padding-inline:32px 12px;border:0;border-radius:999px;background:var(--wk-fill);color:var(--text);font:var(--t-ui);caret-color:var(--text)}
 .wk .wk-search input::placeholder{color:var(--text-2)}
 .wk .wk-search input::-webkit-search-cancel-button{display:none}
@@ -95,7 +95,7 @@
 .wk .wk-row:focus-visible{outline:2px solid var(--text);outline-offset:-2px}
 .wk .wk-rt{display:grid;grid-template-columns:minmax(0,1fr);flex:1 1 auto;min-width:0}
 .wk .wk-rn{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.wk .wk-pi{width:14px;height:14px;color:var(--text-2)}
+.wk .wk-pi{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25);color:var(--text-2)}
 .wk .wk-rk{display:inline-flex;align-items:center;gap:8px;flex:none;margin-left:auto}
 .wk .wk-rs{min-width:0;overflow:hidden;color:var(--text-2);font:var(--t-ui);text-overflow:ellipsis;white-space:nowrap}
 .wk .wk-v{flex:none;color:var(--text-2);font:var(--t-code)}
@@ -138,10 +138,10 @@
 /* freshness, in words: the ones that want a look carry the mark and the full text colour */
 .wk .wk-fr{display:inline-flex;align-items:center;gap:4px;flex:none;height:22px;padding:0 8px;border-radius:999px;background:var(--wk-fill);color:var(--text-2);font:var(--t-ui);white-space:nowrap}
 .wk .wk-row[aria-current=page] .wk-fr{background:var(--ground)}
-.wk .wk-fr .ic{width:13px;height:13px}
+.wk .wk-fr .ic{width:13px;height:13px;stroke-width:var(--ic-w-s,2.25)}
 .wk .wk-fr:is([data-f=stale],[data-f=needs_review]){background:color-mix(in srgb,var(--text) 14%,transparent);color:var(--text);font:var(--t-name)}
 .wk .wk-tag{display:inline-flex;align-items:center;gap:4px;color:var(--text-2);white-space:nowrap}
-.wk .wk-tag .ic{width:14px;height:14px}
+.wk .wk-tag .ic{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
 
 /* Windows' High Contrast drops the step the open doc stands on (a sub-wiki's own row too): there it is the system's
    selection, with all it holds in the selection's ink, its freshness a bare word as no chip's tone shows. The search is a
@@ -176,7 +176,7 @@
    and quiet, each part 24px high; it wraps where it must, and a part alone wider than the column is cut ---- */
 .wk .wk-trail ol{display:flex;flex-wrap:wrap;align-items:center;gap:0;min-width:0;margin:0;padding:0;list-style:none;color:var(--u-text-2);font:var(--u-t-small)}
 .wk .wk-tp{display:inline-flex;align-items:center;min-width:0;max-width:100%}
-.wk .wk-tp+.wk-tp::before{content:"";flex:none;width:16px;height:16px;background:currentColor;-webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M6 4l4 4-4 4' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/16px no-repeat;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M6 4l4 4-4 4' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/16px no-repeat}
+.wk .wk-tc{flex:none;width:14px;height:14px;margin-inline:1px;stroke-width:var(--ic-w-s,2.25)}
 .wk .wk-tl{display:inline-flex;align-items:center;min-width:0;max-width:100%;height:24px;padding:0 2px;border:0;border-radius:4px;background:none;color:var(--u-text-2);font:var(--u-t-small);text-decoration:none;cursor:pointer}
 .wk .wk-tt{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .wk a.wk-tl:hover,.wk .wk-tf:hover{color:var(--u-text);text-decoration:underline;text-underline-offset:3px}
@@ -503,7 +503,7 @@
 .wk .wk-rm{display:flex;gap:.25em;min-width:0;overflow:hidden;color:var(--text-2);white-space:nowrap}
 .wk .wk-rw{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .wk .wk-rm>.num{flex:none}
-.wk .wk-chv{width:14px;height:14px;color:var(--text-2);transition:transform .12s ease-out}
+.wk .wk-chv{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25);color:var(--text-2);transition:transform .12s ease-out}
 .wk .wk-rev[aria-expanded=true] .wk-chv{transform:rotate(90deg)}
 .wk .wk-sup{padding:0 8px;color:var(--text-2);text-wrap:pretty}
 .wk .wk-sup b{color:var(--text);font:var(--t-name)}
@@ -574,13 +574,13 @@
 .wk .wk-ups{display:grid;gap:4px}
 .wk .wk-up{display:flex;align-items:center;gap:8px;min-width:0;color:var(--text-2);font:var(--t-ui);overflow-wrap:anywhere}
 .wk .wk-up[data-failed]{color:var(--wk-fault)}
-.wk .wk-up .ic{width:14px;height:14px}
+.wk .wk-up .ic{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
 .wk .wk-up .wk-lk{flex:none;margin-left:auto}
 
 /* ---- no pages yet ---- */
 .wk .wk-empty{display:grid;justify-items:center;align-content:center;gap:12px;padding:32px 16px 80px;text-align:center}
 .wk .wk-empty p{color:var(--text-2);font:var(--t-read)}
-.wk .wk-eic{width:28px;height:28px;color:var(--text-2);stroke-width:1.2}
+.wk .wk-eic{width:28px;height:28px;color:var(--text-2)}
 .wk .wk-empty .wk-acts{justify-content:center}
 
 /* ---- the pane's own breakpoints (slices Wiki 4 and 5; the lab's more/wiki.css:124-156) ----
@@ -683,7 +683,7 @@ html[data-u-at="phone"] .wk.wk-ph .wk-arch .u-switch{margin-block:10px}
 .wkm .wkm-d{color:var(--text-2);font:var(--t-read);text-wrap:pretty}
 .wkm .wk-mono{font-family:var(--pd-mono)} /* taste-skill-ignore: an address part is literal code */
 .wkm .wkm-find{position:relative;display:block}
-.wkm .wkm-find .ic{position:absolute;inset-inline-start:11px;top:50%;width:14px;height:14px;transform:translateY(-50%);color:var(--text-2);pointer-events:none}
+.wkm .wkm-find .ic{position:absolute;inset-inline-start:11px;top:50%;width:14px;height:14px;stroke-width:var(--ic-w-s,2.25);transform:translateY(-50%);color:var(--text-2);pointer-events:none}
 .wkm .wkm-find input{box-sizing:border-box;width:100%;height:var(--u-tap);margin:0;padding-block:0;padding-inline:32px 12px;border:0;border-radius:999px;background:var(--control);color:var(--text);font:var(--t-ui)}
 .wkm .wkm-places{display:grid;gap:0;min-width:0;margin:0;padding:0;border:0}
 /* a place: 32px, its name stepping in as in the list; the chosen one on the step ground with a small check at its end */
@@ -695,7 +695,7 @@ html[data-u-at="phone"] .wk.wk-ph .wk-arch .u-switch{margin-block:10px}
 .wkm .wkm-pt{display:grid;flex:1 1 auto;min-width:0}
 .wkm .wkm-pn{min-width:0;overflow-wrap:anywhere}
 .wkm .wkm-ps{color:var(--text-2);font:var(--t-data)}
-.wkm .wkm-ck{flex:none;width:14px;height:14px}
+.wkm .wkm-ck{flex:none;width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
 .wkm .wkm-new{color:var(--text-2)}
 .wkm .wkm-add{padding:4px 0}
 .wkm .wk-fld{display:grid;gap:6px;min-width:0}
@@ -729,7 +729,7 @@ html[data-u-at="phone"] .wk.wk-ph .wk-arch .u-switch{margin-block:10px}
 .wkr{display:grid;gap:0;min-width:0;color:var(--text);font:var(--t-ui)}
 .wkr :is(h2,p,ul){margin:0}
 .wkr ul{padding:0;list-style:none}
-.wkr .ic{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+.wkr .ic{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:var(--ic-w,2);stroke-linecap:round;stroke-linejoin:round}
 .wkr .wkr-does{display:grid;gap:8px}
 .wkr .wkr-does li{display:flex;gap:10px;align-items:flex-start;font:var(--t-read);text-wrap:pretty}
 .wkr .wkr-does .ic{margin-top:3px;color:var(--text-2)}
@@ -741,7 +741,7 @@ html[data-u-at="phone"] .wk.wk-ph .wk-arch .u-switch{margin-block:10px}
 .wkr .wk-btn:focus-visible{outline:2px solid var(--text);outline-offset:2px}
 .wkr .wkr-said{display:flex;align-items:center;gap:6px;min-height:16px;margin-top:4px;color:var(--text-2);font:var(--u-t-small)}
 .wkr .wkr-said[data-failed]{color:var(--text)}
-.wkr .wkr-fault{width:14px;height:14px;color:var(--wk-fault)}
+.wkr .wkr-fault{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25);color:var(--wk-fault)}
 .wkr .wkr-sch{display:grid;gap:0;margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
 .wkr .wkr-sch h2{padding-bottom:4px;font:var(--t-name)}
 .wkr .wkr-row{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:44px;border-bottom:1px solid color-mix(in srgb,var(--text) 10%,transparent)}

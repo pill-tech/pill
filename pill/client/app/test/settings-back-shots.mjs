@@ -42,7 +42,7 @@ const listBack = onScreen(".us-side .us-side-name .u-ib");
 /** "Settings" and the first row's words: where each starts, or null without the list. */
 const starts = `(() => {
   const h = document.querySelector('.us-side .us-side-name > h2');
-  const w = document.querySelector('.us-side .us-side-row > span');
+  const w = document.querySelector('.us-side .us-side-row > .u-ic');
   if (!h || !w) return null;
   const r = document.createRange();
   r.selectNodeContents(h);

@@ -121,7 +121,7 @@ function Identity(props: { s: PullRequestSnapshotV1; refreshing: boolean; onRefr
 // ------------------------------------------------------------------------------------------------------ the capsule
 
 /** What holds the halves apart, or together: nothing for a draft and for one the forge has not judged yet. */
-const SEAM: Readonly<Partial<Record<PrTone, Mark>>> = { ready: "check", merged: "merge", blocked: "bar", waiting: "hands", closed: "x" };
+const SEAM: Readonly<Partial<Record<PrTone, Mark>>> = { ready: "check", merged: "merge", blocked: "bar", waiting: "clock", closed: "x" };
 
 /** The head branch and its base as the two halves of a capsule: see the file's head. A reader hears it whole (`capsuleWords`). */
 function Capsule(props: { s: PullRequestSnapshotV1; hues: ReadonlyMap<string, number> }): JSX.Element {

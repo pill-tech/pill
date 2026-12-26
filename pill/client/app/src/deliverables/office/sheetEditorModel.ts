@@ -1206,12 +1206,12 @@ export function keyLabel(keys: string, mac: boolean): string {
 
 /** The Borders tool's presets, in Sheets' order. */
 export type BorderPreset = "all" | "outer" | "top" | "bottom" | "none";
-export const BORDER_PRESETS: readonly { id: BorderPreset; label: string; d: string }[] = [
-  { id: "all", label: "All borders", d: "M4.5 4.5h15v15h-15zM12 4.5v15M4.5 12h15" },
-  { id: "outer", label: "Outer borders", d: "M4.5 4.5h15v15h-15z" },
-  { id: "top", label: "Top border", d: "M4.5 4.5h15" },
-  { id: "bottom", label: "Bottom border", d: "M4.5 19.5h15" },
-  { id: "none", label: "No borders", d: "M4.5 4.5h3m3 0h3m3 0h3v3m0 3v3m0 3v3h-3m-3 0h-3m-3 0h-3v-3m0-3v-3m0-3V4.5" },
+export const BORDER_PRESETS: readonly { id: BorderPreset; label: string; icon: string }[] = [
+  { id: "all", label: "All borders", icon: "i-border-all" },
+  { id: "outer", label: "Outer borders", icon: "i-border-outer" },
+  { id: "top", label: "Top border", icon: "i-border-top" },
+  { id: "bottom", label: "Bottom border", icon: "i-border-bottom" },
+  { id: "none", label: "No borders", icon: "i-border-none" },
 ];
 export type BorderWeight = "thin" | "medium";
 

@@ -280,9 +280,7 @@ export function makeOverlays(): Overlays {
                       <span class="vw-mv">
                         <Show when={f.before !== null}>
                           <del class="vw-mold">{f.before || "Empty"}</del>
-                          <span class="vw-marr" aria-hidden="true">
-                            →
-                          </span>
+                          <Ic i="i-go" class="ic s vw-marr" />
                         </Show>
                         <ins class="vw-mnew">{f.after || "Empty"}</ins>
                       </span>

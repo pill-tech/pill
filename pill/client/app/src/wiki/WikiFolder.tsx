@@ -26,15 +26,6 @@ import { land } from "./WikiMove";
 import { FOLDER_INDEX, FRESHNESS_WORDS, PLAYBOOKS, folderIndex, freshness, holdsWords, isRules, listedPages, subName, trailOf, withoutTitle } from "./words";
 import type { Folder, FolderFacts, Freshness } from "./words";
 
-/** The pin: the one mark the sprite has no drawing for. */
-export function Pin(props: { class?: string }): JSX.Element {
-  return (
-    <svg class={props.class ?? "ic"} viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M9.5 3.5h5l-.8 5.2 3.3 3.3v1.8H7v-1.8l3.3-3.3-.8-5.2ZM12 13.8v6.7" />
-    </svg>
-  );
-}
-
 /** A link that opens a sub-wiki's screen: an address (so a new tab opens it too), and in place. */
 export function FolderLink(props: { scope: WikiScope; folder: string; class?: string; children: JSX.Element; current?: boolean; title?: string; label?: string; onOpen?: () => void; id?: string }): JSX.Element {
   return (
@@ -79,7 +70,7 @@ export function Marks(props: { page: Row; word?: boolean; rules?: boolean }): JS
       >
         {/* A pinned page that is not fresh shows both: its pin never hides its freshness (Review 1 M9). */}
         <Show when={pinned() && !props.word}>
-          <Pin class="ic wk-pi" />
+          <Ic i="i-pin" class="ic wk-pi" />
           <span class="sr">, pinned</span>
         </Show>
         <Show when={f() !== "fresh"}>
@@ -95,8 +86,11 @@ export function Marks(props: { page: Row; word?: boolean; rules?: boolean }): JS
 /** The trail above a page (`path` its slug) or a sub-wiki (its path): the sub-wikis it sits in, from the top down. */
 export function Trail(props: { scope: WikiScope; path: string }): JSX.Element {
   const t = () => trailOf(props.path);
-  const Part = (p: { name: string; folder: string }) => (
+  const Part = (p: { name: string; folder: string; first?: boolean }) => (
     <li class="wk-tp">
+      <Show when={!p.first}>
+        <Ic i="i-chev" class="ic wk-tc" />
+      </Show>
       <FolderLink scope={props.scope} folder={p.folder} class="wk-tl" title={p.name}>
         <span class="wk-tt">{p.name}</span>
       </FolderLink>
@@ -106,9 +100,10 @@ export function Trail(props: { scope: WikiScope; path: string }): JSX.Element {
     <Show when={t().head.length}>
       <nav class="wk-trail" aria-label="Sub-wikis above">
         <ol>
-          <For each={t().head}>{(p) => <Part name={p.name} folder={p.folder} />}</For>
+          <For each={t().head}>{(p, i) => <Part name={p.name} folder={p.folder} first={i() === 0} />}</For>
           <Show when={t().folded.length}>
             <li class="wk-tp">
+              <Ic i="i-chev" class="ic wk-tc" />
               <Menu
                 label={`${t().folded.length} more sub-wikis`}
                 trigger={<span aria-hidden="true">…</span>}

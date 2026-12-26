@@ -103,6 +103,7 @@ test("More keeps its places, then under a rule Health and the member; Health ope
   assert.match(more, /class="u-more-l u-more-foot"/);
   assert.match(more, /class=\{!well\(\) \? "u-more-b u-more-health bad" : "u-more-b u-more-health"\}/);
   assert.match(more, /<Ic i="i-pulse" class=\{!well\(\) \? "u-ic fi" : "u-ic"\} \/>/);
+  assert.match(source("shell/dock.css"), /\.u-more \.u-more-b > \.u-ic\.fi \{\s*fill: none;/, "the pulse stays a line in a fault");
   assert.match(more, /<span>Health<\/span>/);
   assert.match(more, /const said = \(\) => \(!well\(\) \? faultText\(\) \|\| "Needs attention" : \(note\(\) \?\? "All well"\)\);/, "unhealthy, syncing and well each said");
   assert.match(more, /class=\{!well\(\) \? "u-more-v bad" : note\(\) \? "u-more-v num" : "u-more-v"\}/);

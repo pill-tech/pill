@@ -401,7 +401,6 @@ test("the sidebar's frame right to left: head, column, foot, edge, strip and the
     "top:var(--u-safe-t);bottom:0;inset-inline:var(--u-safe-start) auto;z-index:3;",
     "top:50%;inset-inline-start:0;display:grid;place-items:center;box-sizing:border-box;width:12px;height:44px;border:1px solid var(--u-rule);border-inline-start:0;border-start-start-radius:0;border-end-start-radius:0;border-start-end-radius:8px;border-end-end-radius:8px;",
     ".bd .app.r27>.sb-pull>.sb-grip{width:26px;height:56px;border-start-end-radius:12px;border-end-end-radius:12px}",
-    ".bd .app.r27>.sb-pull>.sb-grip>svg:is([dir=rtl],[dir=rtl] *){transform:scaleX(-1)}",
     ".bd .app.r27.phn>.col{margin-inline:-12px;padding-inline:0}",
   ])
     assert.ok(ux.includes(r), r);
@@ -584,11 +583,11 @@ test("a Settings page: its words, its tables' cells and an update's bar by the w
   // A closed part of the notes points the words' way, and down once open (the open rule outweighs it).
   assert.ok(up.includes(":is(.upa,.upr,.upw) .pfn-cv:is([dir=rtl],[dir=rtl] *){transform:rotate(180deg)}"));
   // A row that leads on ends in a chevron that points the words' way too, beside those parts: the glyph is turned about
-  // its own middle, so the rules that place it stand. Only the chevron, by name: never a check (a list of ticks), a
-  // choice's arrow or the open mark. rtl-chevrons.css alone says it; settings2.css turns nothing.
+  // its own middle, so the rules that place it stand. Only a mark that turns (`data-turns`): the chevron, and the arrow of
+  // a row that opens elsewhere; never a check (a list of ticks) or a choice's arrow. rtl-chevrons.css alone says it; settings2.css turns nothing.
   const turned = rules(css("design/rtl-chevrons.css"), /^:is\(\.us-row-e > \.ic, \.us-row-go > \.ic, \.nvr > \.nvv\).*> use/);
   assert.equal(turned.length, 1, "one rule turns every row's chevron");
-  assert.match(turned[0][0], /^:is\(\.us-row-e > \.ic, \.us-row-go > \.ic, \.nvr > \.nvv\):is\(\[dir=rtl\],\[dir=rtl\] \*\) > use:is\(\[href="#i-chev"\]/);
+  assert.match(turned[0][0], /^:is\(\.us-row-e > \.ic, \.us-row-go > \.ic, \.nvr > \.nvv\)\[data-turns\]:is\(\[dir=rtl\],\[dir=rtl\] \*\) > use$/);
   assert.equal(turned[0][1].trim(), "scale: -1 1; transform-origin: 50% 50%;");
   for (const [sel, body] of rules(set, /rtl/)) assert.doesNotMatch(body, /scale|rotate|matrix/, `${sel}: a second turn in settings2.css`);
   // Words written in their own language keep its order: a sentence never starts with its full stop.

@@ -326,8 +326,8 @@ describe("the view's contract", () => {
     assert.match(src, /format\(\{ number_format: CURRENCY_FORMAT \}, "Currency"\)/);
     assert.match(src, /format\(\{ number_format: PERCENT_FORMAT \}, "Percent"\)/);
     assert.match(src, /quickFunctionPlan\(fn, s, \(r, c\) => cellAt\(r, c\)\?\.\[3\] === 1\)/);
-    // A glyph the sprite lacks is drawn as its icons are, never a character standing in for one.
-    assert.match(src, /<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">/);
+    // Every glyph is the sprite's: none drawn here, never a character standing in for one.
+    assert.doesNotMatch(src, /<svg\b/);
   });
 
   test("a right-click menu on cells and heads; heads select their row or column and drag their size", () => {

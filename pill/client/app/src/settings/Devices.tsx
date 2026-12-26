@@ -6,7 +6,6 @@
 
 import { REVIEW, plays, samplePaired } from "../kit/pieces";
 import { Seal } from "../kit/Seal";
-import { PhoneIcon } from "../onboarding/parts";
 import { For, Show, createEffect, createMemo, createRoot, runWithOwner, createSignal, onCleanup, onSettled, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
@@ -382,7 +381,7 @@ function Joined(props: { device: Row; onAnother: () => void }): JSX.Element {
       <div class="ppj-c">
         <Seal class="lg" words={() => [...(words?.children ?? [])]}>
           <Show when={phoneLike} fallback={<Ic i="i-laptop" class="ic" />}>
-            <PhoneIcon class="ic" />
+            <Ic i="i-phone" />
           </Show>
         </Seal>
       </div>
