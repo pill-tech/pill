@@ -973,6 +973,138 @@ fn handle_on(ctx: &Ctx, line: &Channel, text: &str) -> R<ChannelAddress> {
     }
 }
 
+/// Whether a line's people write from addresses of a kind: one its plugin
+/// uses, or any kind there is where it names none.
+fn kind_used(plugin: Option<&Plugin>, kind: &str) -> bool {
+    ADDRESS_KINDS.contains(&kind) && plugin.is_none_or(|p| p.offers.addresses.is_empty() || p.offers.addresses.iter().any(|k| k == kind))
+}
+
+/// The kind of a linked agent's address given with none: what it reads as
+/// on its line, where the line's people write from that kind, else the one
+/// kind they do. None where neither says: a plain `handle` is no answer on
+/// a line that does not name it, as it would never match who writes.
+fn kind_left_out(plugin: Option<&Plugin>, takes: HandleKind, text: &str) -> Option<String> {
+    let named = plugin.is_some_and(|p| !p.offers.addresses.is_empty());
+    let reads_as = normal_handle(takes, text).ok().map(|address| address.kind);
+    reads_as.filter(|kind| kind_used(plugin, kind) && (named || kind != "handle")).or_else(|| only_kind(plugin))
+}
+
+/// An address as one of `kind` is kept, none where it could never match who
+/// writes: Pill's own spelling on a line whose form Pill knows (Telegram's
+/// people write from a number), as it was given on any other, whose plugin
+/// alone says how its addresses are written.
+fn written_as(takes: HandleKind, kind: &str, text: &str) -> Option<String> {
+    match (takes, kind) {
+        (HandleKind::PhoneOrAppleId | HandleKind::Phone, "phone") => normal_phone(text),
+        (HandleKind::PhoneOrAppleId | HandleKind::Email, "email") => normal_email(text),
+        (HandleKind::Username, "username") => normal_username(text),
+        (HandleKind::Username, "user_id") => (!text.starts_with('0') && !text.is_empty() && text.chars().all(|c| c.is_ascii_digit())).then(|| text.to_owned()),
+        _ => Some(text.to_owned()),
+    }
+}
+
+/// A linked agent's address as it is kept: held to what a contact's is
+/// (`channel::contact_address`), and always of a kind its line's people
+/// write from, so the gate knows the agent and nobody spelled like it.
+fn agent_address(ctx: &Ctx, at: &Address) -> R<Address> {
+    let line = line_named(ctx, &at.channel)?;
+    let plugin = super::channel::plugin_of(ctx, &line)?;
+    let takes = handle_kind(ctx, &line)?;
+    let (text, on) = (at.address.trim(), line_label(&line.name));
+    let kind = match at.kind.as_deref().map(str::trim).filter(|kind| !kind.is_empty()) {
+        Some(kind) => kind.to_owned(),
+        None => match kind_left_out(plugin.as_ref(), takes, text) {
+            Some(kind) => kind,
+            None => {
+                // Not written as anything the line takes: said in its words.
+                handle_on(ctx, &line, text)?;
+                let kinds: Vec<&str> = ADDRESS_KINDS.into_iter().filter(|kind| *kind != "group_id" && kind_used(plugin.as_ref(), kind)).collect();
+                if kinds.is_empty() {
+                    return invalid(format!("{on} takes only groups: no agent writes on it"));
+                }
+                return invalid(format!("say what kind of address {text} is on {on}: {}", kinds.join(" or ")));
+            }
+        },
+    };
+    let mut address = Address { channel: line.name.clone(), address: text.to_owned(), kind: Some(kind.clone()) };
+    super::channel::contact_address(ctx, &address)?;
+    if kind == "group_id" {
+        return invalid(format!("{text} on {on} is a group: an agent is linked by the address it writes from"));
+    }
+    let Some(canonical) = written_as(takes, &kind, text) else {
+        return invalid(format!("{text} on {on} is not written as a {kind} address"));
+    };
+    address.address = canonical;
+    Ok(address)
+}
+
+/// The kind the gate gives a linked agent's address kept from before
+/// [`agent_address`] checked it (or put back by an undo): the one filled in
+/// now where it has none, one there is none of, or a plain `handle` its line
+/// does not name. None for any other, a real kind the line's people do not
+/// write from included: the owner said it, so its sender is held, never
+/// taken for another kind's. None too where nothing says the kind.
+fn mended_kind(plugin: Option<&Plugin>, takes: HandleKind, at: &Address) -> Option<String> {
+    let unclear = match at.kind.as_deref() {
+        None | Some("") => true,
+        Some("handle") => !kind_used(plugin, "handle"),
+        Some(kind) => !ADDRESS_KINDS.contains(&kind),
+    };
+    if !unclear || plugin.is_some_and(|p| p.offers.audience == Audience::SelfOnly) {
+        return None;
+    }
+    let text = at.address.trim();
+    kind_left_out(plugin, takes, text).filter(|kind| written_as(takes, kind, text).is_some())
+}
+
+/// Gives the linked agents on a line the kind their address was kept
+/// without ([`mended_kind`]), so each is heard again and nobody spelled like
+/// it is. One whose kind nothing says is left as it is, and held.
+fn mend_agents(ctx: &mut Ctx, line: &Channel, contacts: &mut [Contact]) -> R<()> {
+    let linked = |c: &Contact| c.access.as_ref().and_then(|a| a.agent.as_ref()).is_some_and(|agent| agent.addresses.iter().any(|at| at.channel == line.name));
+    if !contacts.iter().any(linked) {
+        return Ok(());
+    }
+    let plugin = super::channel::plugin_of(ctx, line)?;
+    let takes = handle_kind(ctx, line)?;
+    for contact in contacts.iter_mut().filter(|c| linked(c)) {
+        let Some(agent) = contact.access.as_mut().and_then(|a| a.agent.as_mut()) else { continue };
+        let mut mended = false;
+        for at in agent.addresses.iter_mut().filter(|at| at.channel == line.name) {
+            if let Some(kind) = mended_kind(plugin.as_ref(), takes, at) {
+                at.kind = Some(kind);
+                mended = true;
+            }
+        }
+        if mended {
+            ctx.put(contact)?;
+        }
+    }
+    Ok(())
+}
+
+/// A contact as a change left it, with the kinds the gate has given its
+/// linked agent's addresses since ([`mend_agents`]): traffic, which blocks
+/// no undo. Any other change of a kind stays one, made by someone.
+fn with_mended_kinds(ctx: &Ctx, after: &Value, now: &Value) -> R<Value> {
+    const AT: &str = "/access/agent/addresses";
+    let mut after = after.clone();
+    let Some(now) = now.pointer(AT).and_then(Value::as_array) else { return Ok(after) };
+    if let Some(then) = after.pointer_mut(AT).and_then(Value::as_array_mut) {
+        for (then, now) in then.iter_mut().zip(now).filter(|(then, now)| *then != *now) {
+            let Ok(mut at) = serde_json::from_value::<Address>(then.clone()) else { continue };
+            let Some(line) = ctx.get::<Channel>(&at.channel)? else { continue };
+            let Some(kind) = mended_kind(super::channel::plugin_of(ctx, &line)?.as_ref(), handle_kind(ctx, &line)?, &at) else { continue };
+            at.kind = Some(kind);
+            let mended = json!(at);
+            if mended == *now {
+                *then = mended;
+            }
+        }
+    }
+    Ok(after)
+}
+
 /// Refuses a line whose plugin reaches only the member's own line: no
 /// handle is added or pre-approved there, as no contact is reached on it
 /// (the record's rule for contacts, `channel::contact_address`).
@@ -1426,6 +1558,7 @@ pub(crate) fn audit_undo(ctx: &mut Ctx, a: &AuditUndo) -> R<Output> {
     for row in &undo.rows {
         let moved = match &row.after {
             Some(after) => match row_json(ctx.conn, &row.row)? {
+                Some(now) if row.row.kind == RowKind::Contact => touched(row.row.kind, &now) != touched(row.row.kind, &with_mended_kinds(ctx, after, &now)?),
                 Some(now) => touched(row.row.kind, &now) != touched(row.row.kind, after),
                 None => true,
             },
@@ -1627,6 +1760,12 @@ fn earlier(n: usize) -> String {
     if n == 1 { "1 earlier message".into() } else { format!("{n} earlier messages") }
 }
 
+/// Held messages left out as they were released ([`Released::unanswered`]),
+/// in an audit line's words; none when none were.
+fn left_out(unanswered: usize) -> Option<String> {
+    (unanswered > 0).then(|| format!("{} not delivered: the line doesn't answer them", earlier(unanswered)))
+}
+
 impl Settled {
     /// What became of the waiting requests, in words: only what was
     /// delivered is said released.
@@ -1635,9 +1774,7 @@ impl Settled {
         if self.delivered > 0 {
             words.push(format!("released {}", earlier(self.delivered)));
         }
-        if self.unanswered > 0 {
-            words.push(format!("{} not delivered: the line doesn't answer them", earlier(self.unanswered)));
-        }
+        words.extend(left_out(self.unanswered));
         if self.empty > 0 {
             words.push(format!("{} had nothing kept to deliver", earlier(self.empty)));
         }
@@ -2057,7 +2194,7 @@ pub(crate) fn gate(ctx: &mut Ctx, line: &mut Channel, from_member: bool, a: &Cha
     if line.line.paused {
         return Ok(Gate::Stop(Output::Skipped { reason: format!("{} is disabled", line.name) }));
     }
-    let contacts = ctx.list::<Contact>("1", &[])?;
+    let mut contacts = ctx.list::<Contact>("1", &[])?;
     let group = is_group(a);
     let policy = unknown_policy(ctx)?;
     // A line still being set up is closed to everyone but the owner: every
@@ -2122,6 +2259,7 @@ pub(crate) fn gate(ctx: &mut Ctx, line: &mut Channel, from_member: bool, a: &Cha
         }
         return Ok(Gate::Contact(contact.clone(), false));
     }
+    mend_agents(ctx, line, &mut contacts)?;
     if let Some(contact) = contacts.iter().find(|c| c.agent_at(&line.name, &a.from)) {
         if contact.tier() == Tier::Blocked {
             return Ok(Gate::Stop(Output::Skipped { reason: "blocked".into() }));
@@ -2167,7 +2305,7 @@ pub(crate) fn gate(ctx: &mut Ctx, line: &mut Channel, from_member: bool, a: &Cha
     // One the owner gave on a line of no known form is kept as a plain
     // `handle` (`normal_handle`): it is of the one kind the line's people
     // have. Where they have several, a name someone picks could be another's
-    // id, so they are held for the owner to approve.
+    // id, so they are held, with it offered for the owner to confirm (`hold`).
     let only = only_kind(super::channel::plugin_of(ctx, line)?.as_ref());
     let given = |h: &ChannelAddress| match &only {
         Some(kind) if h.kind == "handle" => ChannelAddress { kind: kind.clone(), address: h.address.clone() },
@@ -2259,15 +2397,20 @@ fn from_preapproval(ctx: &mut Ctx, mut pre: Preapproval, line: &Channel, from: &
         .filter(|r| r.state == RequestState::Waiting && matches!(r.conversation, Conversation::Direct) && same_handle(&r.from, from))
         .collect();
     let mut released = Vec::new();
+    let mut not_answered = 0;
     for mut request in waiting {
         if !proven(ctx, &contact, &request)? {
             continue;
         }
         changed.push(snap(&request));
-        let Released { thread, parts, .. } = release(ctx, line, &mut request, &contact, &[])?;
+        let Released { thread, parts, unanswered, .. } = release(ctx, line, &mut request, &contact, &[])?;
+        not_answered += unanswered;
         released.push((request, thread, parts));
     }
-    let summary = format!("{} wrote first and was approved as {} (pre-approved)", contact.name, contact.tier().label());
+    let mut summary = format!("{} wrote first and was approved as {} (pre-approved)", contact.name, contact.tier().label());
+    if let Some(words) = left_out(not_answered) {
+        summary = format!("{summary}, {words}");
+    }
     audit(ctx, summary, about_contact(&contact), "hub.channel_received", changed)?;
     for (request, thread, parts) in released {
         ctx.emit(
@@ -2450,23 +2593,25 @@ fn hold(ctx: &mut Ctx, line: &Channel, a: &ChannelReceived, known: bool) -> R<Ga
         let extra = request.held.len() - HELD_MOST;
         request.held.drain(..extra);
     }
-    // A name-only pre-approval they may be, or one for the number an SMS
-    // came from: shown for one-tap confirmation, never granted by either.
-    if request.maybe.is_none() && group.is_none() {
-        let sms = a.transport == Some(Transport::Basic);
-        let pre = ctx
+    // A pre-approval they may be: shown for one-tap confirmation, never
+    // granted by itself. First one kept as a plain `handle` written as their
+    // address, which the gate takes from no one where the line's people have
+    // several kinds, or one for the number an SMS came from; else a name-only
+    // one. Looked for each time they write: one the owner has changed or added
+    // since may be another's, or theirs.
+    if group.is_none() {
+        let waiting: Vec<Preapproval> = ctx
             .list::<Preapproval>("line = ? AND state = 'waiting'", &[Sql::Text(line.name.clone())])?
             .into_iter()
-            .find(|p| {
-                p.live(ctx.now)
-                    && !request.not_them.contains(&p.id)
-                    && match (&p.handle, &p.name_hint, &request.name) {
-                        (Some(handle), ..) => sms && same_handle(handle, &a.from),
-                        (None, Some(hint), Some(name)) => hint.trim().eq_ignore_ascii_case(name.trim()),
-                        _ => false,
-                    }
-            });
-        request.maybe = pre.map(|p| p.id);
+            .filter(|p| p.live(ctx.now) && !request.not_them.contains(&p.id))
+            .collect();
+        let sms = request.held.iter().any(|m| m.transport == Some(Transport::Basic));
+        let by_handle = |p: &&Preapproval| p.handle.as_ref().is_some_and(|h| written_as_theirs(h, &a.from) || (sms && same_handle(h, &a.from)));
+        let by_name = |p: &&Preapproval| {
+            p.handle.is_none() && p.name_hint.as_ref().zip(request.name.as_ref()).is_some_and(|(hint, name)| hint.trim().eq_ignore_ascii_case(name.trim()))
+        };
+        let pre = waiting.iter().find(by_handle).or_else(|| waiting.iter().find(by_name)).map(|p| p.id.clone());
+        request.maybe = pre;
     }
     ctx.put(&mut request)?;
     ctx.emit(
@@ -2478,6 +2623,12 @@ fn hold(ctx: &mut Ctx, line: &Channel, a: &ChannelReceived, known: bool) -> R<Ga
         notify_owner(ctx, &mut request, fresh_request)?;
     }
     Ok(Gate::Stop(Output::Done))
+}
+
+/// Whether a pre-approval's plain `handle` is written as a sender's address,
+/// whatever kind they write from: enough to offer it, never to let them in.
+fn written_as_theirs(handle: &ChannelAddress, from: &ChannelAddress) -> bool {
+    handle.kind == "handle" && same_handle_text(&handle.address, &from.address)
 }
 
 /// Has the owner told of a new sender, outside quiet hours and at most once
@@ -2591,6 +2742,11 @@ pub(crate) fn approve(ctx: &mut Ctx, a: &ContactApprove) -> R<Output> {
         let mut pre: Preapproval = need_reached::<Preapproval>(ctx, pre_id.as_str(), |ctx, p| open_line_name_on(ctx.conn, &p.line))?;
         if !pre.live(ctx.now) {
             return conflict("that pre-approval has expired or was revoked");
+        }
+        // Given a handle since it was suggested by its name: it is for
+        // whoever has that one, never for someone who only shares the name.
+        if pre.handle.as_ref().is_some_and(|h| !written_as_theirs(h, &request.from) && !same_handle(h, &request.from)) {
+            return conflict(format!("{} is pre-approved by another handle: this sender is not shown to be them", preapproval_name(&pre)));
         }
         changed.push(snap(&pre));
         pre.state = PreapprovalState::Used;
@@ -2751,11 +2907,11 @@ pub(crate) fn approve(ctx: &mut Ctx, a: &ContactApprove) -> R<Output> {
     // What they have, which for another line of someone known may be what
     // they had already.
     let tier = contact.tier();
-    let Released { thread, parts, .. } = release(ctx, &line, &mut request, &contact, &a.messages)?;
+    let Released { thread, parts, unanswered, .. } = release(ctx, &line, &mut request, &contact, &a.messages)?;
     // Where they run now: yours where you do, as when a handle added under
     // You takes them; someone kept as they were, where they ran.
     let runs_at = contact.access.as_ref().and_then(|x| x.runs_at.clone());
-    let summary = if tier == Tier::Owner {
+    let mut summary = if tier == Tier::Owner {
         format!("Approved {} as yours on {}", handle.address, line_label(&line.name))
     } else {
         let how = if tier == Tier::Custom { "Fine-tuned".to_string() } else { tier.label().to_string() };
@@ -2764,7 +2920,12 @@ pub(crate) fn approve(ctx: &mut Ctx, a: &ContactApprove) -> R<Output> {
             None => format!("Approved {} as {how} on {}", contact.name, line_label(&line.name)),
         }
     };
-    let summary = if sms_on { format!("{summary}, SMS from their number let in") } else { summary };
+    if sms_on {
+        summary = format!("{summary}, SMS from their number let in");
+    }
+    if let Some(words) = left_out(unanswered) {
+        summary = format!("{summary}, {words}");
+    }
     let audit_id = audit(ctx, summary, about_contact(&contact), "assistant.contact.approve", changed)?;
     ctx.emit(
         EventKind::AssistantRequestReleased,
@@ -3019,16 +3180,17 @@ pub(crate) fn update(ctx: &mut Ctx, a: &ContactAssistantUpdate) -> R<Output> {
         }
     }
     if let Some(agent) = &a.agent {
-        if let Some(agent) = agent {
-            for at in &agent.addresses {
-                let line = line_named(ctx, &at.channel)?;
-                handle_on(ctx, &line, &at.address)?;
+        access.agent = match agent {
+            Some(agent) => {
+                let addresses = agent.addresses.iter().map(|at| agent_address(ctx, at)).collect::<R<Vec<Address>>>()?;
+                said.push("linked their agent".into());
+                Some(LinkedAgent { addresses, note: agent.note.clone() })
             }
-            said.push("linked their agent".into());
-        } else {
-            said.push("unlinked their agent".into());
-        }
-        access.agent = agent.clone();
+            None => {
+                said.push("unlinked their agent".into());
+                None
+            }
+        };
     }
     let mut added: Vec<Address> = Vec::new();
     for at in &a.add_addresses {
@@ -3257,7 +3419,7 @@ pub(crate) fn revealed(ctx: &mut Ctx, a: &RequestRevealed) -> R<Output> {
     Ok(Output::Done)
 }
 
-/// The owner says a waiting sender is not the one a name-only
+/// The owner says a waiting sender is not the one a suggested
 /// pre-approval names: the match goes, and that pre-approval is never
 /// suggested for them again.
 pub(crate) fn dismiss_match(ctx: &mut Ctx, a: &RequestDismissMatch) -> R<Output> {

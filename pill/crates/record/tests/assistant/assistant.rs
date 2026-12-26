@@ -5846,7 +5846,40 @@ fn a_held_groups_messages_are_released_by_who_wrote_each() {
         let released = events_of(&applied.events, EventKind::AssistantRequestReleased);
         let parts = released[0].detail["parts"].as_array().unwrap();
         assert_eq!(parts.iter().map(|p| p["message"].as_str().unwrap()).collect::<Vec<_>>(), [format!("m{ON}")], "{first} first: no file of theirs is fetched");
+        let entry = latest_audit(&s.w, |e| e.command == "assistant.contact.approve").unwrap();
+        assert!(entry.summary.ends_with(", 1 earlier message not delivered: the line doesn't answer them"), "{first} first: {}", entry.summary);
     }
+}
+
+/// Messages left out as a sender is approved are said in the approval's
+/// audit line: a group whose one message was from someone switched off, and
+/// a pre-approved person switched off before they wrote again. An approval
+/// that leaves none out says nothing of it.
+#[test]
+fn an_approval_says_how_many_messages_it_left_out() {
+    const LEFT_OUT: &str = ", 1 earlier message not delivered: the line doesn't answer them";
+    let off = |matches: &str| Command::ChannelRuleSet(ChannelRuleSet { channel: "imessage".into(), matches: matches.into(), project: None, place: None, on: false, reply: String::new() });
+    let mut s = setup();
+    s.w.ok(s.w.member(), off("+15550121"));
+    s.w.ok(Actor::Hub, group("imessage", at("phone", "+15550121"), "grp-1", &["+15550120", "+15550121"], "dinner?"));
+    let req = requests(&s.w).remove(0).id;
+    approve(&mut s, &req, Tier::Trusted, "Weekend");
+    let said = |w: &World, command: &str| latest_audit(w, |e| e.command == command).unwrap().summary;
+    let weekend = said(&s.w, "assistant.contact.approve");
+    assert!(weekend.starts_with("Approved Weekend as Trusted on iMessage, runs on ") && weekend.ends_with(LEFT_OUT), "{weekend}");
+
+    s.w.ok(Actor::Hub, received("imessage", at("phone", "+12025550100"), "it's Omar"));
+    s.w.ok(s.w.member(), off("+12025550100"));
+    let place = s.place.clone();
+    s.w.ok(s.w.member(), preapprove("imessage", Some("+12025550100"), Some("Omar"), &place));
+    s.w.ok(Actor::Hub, received("imessage", at("phone", "+12025550100"), "hello?"));
+    assert_eq!(said(&s.w, "hub.channel_received"), format!("Omar wrote first and was approved as Trusted (pre-approved){LEFT_OUT}"));
+
+    s.w.ok(Actor::Hub, received("imessage", at("phone", "+15550130"), "hi"));
+    let req = requests(&s.w).into_iter().find(|r| r.from.address == "+15550130").unwrap().id;
+    approve(&mut s, &req, Tier::Trusted, "Noor");
+    let noor = said(&s.w, "assistant.contact.approve");
+    assert!(noor.starts_with("Approved Noor") && !noor.contains("not delivered"), "{noor}");
 }
 
 /// A linked agent is known by the kind it was linked as: a username spelled
@@ -5879,6 +5912,325 @@ fn a_username_spelled_as_a_linked_agents_number_is_held() {
     assert!(requests(&s.w).iter().any(|r| r.line == "both" && r.from.kind == "username" && r.state == RequestState::Waiting), "held");
     s.w.ok(Actor::Hub, received("both", at("phone", "+1 202 555 0199"), "it really is"));
     assert_eq!(heard(&s.w), 1, "the agent itself is heard");
+}
+
+/// A line on a plugin of its own whose people write from these kinds.
+fn line_of(s: &mut Setup, name: &str, kinds: &[&str]) {
+    let id = format!("dev.example.{name}");
+    s.w.ok(s.w.member(), Command::PluginInstall(plugin(&id, name, kinds, PluginSource::File { path: format!("/Users/me/{name}.zip") })));
+    s.w.ok(s.w.member(), Command::ChannelAdd(ChannelAdd { name: name.into(), plugin: Some(id), ..ChannelAdd::default() }));
+}
+
+fn link_agent(contact: &ContactId, line: &str, address: &str, kind: Option<&str>) -> Command {
+    Command::AssistantContactUpdate(ContactAssistantUpdate {
+        contact: contact.clone(),
+        name: None,
+        runs_at: None,
+        agent: Some(Some(LinkedAgent { addresses: vec![Address { channel: line.into(), address: address.into(), kind: kind.map(Into::into) }], note: None })),
+        add_addresses: Vec::new(),
+        remove_addresses: Vec::new(),
+        sms: None,
+        member_names: Vec::new(),
+    })
+}
+
+/// Where a contact's agent is linked, as it is kept: address and kind.
+fn agent_kept(w: &World, contact: &ContactId) -> (String, Option<String>) {
+    let row = w.store.find::<Contact>(contact.as_str()).unwrap().unwrap();
+    let at = row.access.unwrap().agent.unwrap().addresses.remove(0);
+    (at.address, at.kind)
+}
+
+/// Whether a contact's agent has a conversation with the assistant.
+fn agent_heard(w: &World, contact: &ContactId) -> bool {
+    threads(w).iter().any(|t| t.assistant.as_ref().is_some_and(|tag| tag.agent && &tag.contact_id == contact))
+}
+
+/// An agent linked with no kind is kept with the one its address reads as on
+/// the line, else the one kind the line's people write from: it is heard,
+/// and a username spelled as its number is held.
+#[test]
+fn an_agent_linked_with_no_kind_is_kept_with_the_lines() {
+    let mut s = setup();
+    line_of(&mut s, "both", &["phone", "username"]);
+    line_of(&mut s, "ids", &["user_id", "group_id"]);
+    telegram_line(&mut s);
+    let maya = contact(&mut s, "Maya", "+15550111", Tier::Trusted);
+    s.w.ok(s.w.member(), link_agent(&maya, "both", "+1 202 555 0199", None));
+    assert_eq!(agent_kept(&s.w, &maya), ("+1 202 555 0199".into(), Some("phone".into())), "as given: the plugin says how it writes them");
+    s.w.ok(Actor::Hub, received("both", at("username", "+12025550199"), "it's Maya's agent"));
+    assert!(!agent_heard(&s.w, &maya), "a username spelled as its number");
+    assert!(requests(&s.w).iter().any(|r| r.line == "both" && r.from.kind == "username" && r.state == RequestState::Waiting), "held");
+    s.w.ok(Actor::Hub, received("both", at("phone", "+12025550199"), "it really is"));
+    assert!(agent_heard(&s.w, &maya));
+    // Telegram's people write from a number, though its line takes a
+    // `@username` for a pre-approval.
+    for (name, line) in [("Noor", "ids"), ("Omar", "tg")] {
+        let id = contact(&mut s, name, if name == "Noor" { "+15550112" } else { "+15550113" }, Tier::Trusted);
+        s.w.ok(s.w.member(), link_agent(&id, line, "100001", None));
+        assert_eq!(agent_kept(&s.w, &id), ("100001".into(), Some("user_id".into())), "{line}");
+        s.w.ok(Actor::Hub, received(line, at("user_id", "100001"), "hello"));
+        assert!(agent_heard(&s.w, &id), "{line}");
+    }
+}
+
+/// An agent is never linked by an address that could not be the one it
+/// writes from: a kind there is none of, one the line's people never write
+/// from, an address not written as its kind, a group, or one whose kind the
+/// line leaves open. Each refusal says why, and links nothing.
+#[test]
+fn an_agent_linked_with_a_wrong_kind_is_refused_and_says_why() {
+    let mut s = setup();
+    line_of(&mut s, "mixed", &["user_id", "username"]);
+    line_of(&mut s, "groups", &["group_id"]);
+    telegram_line(&mut s);
+    self_only_line(&mut s);
+    let maya = contact(&mut s, "Maya", "+15550111", Tier::Trusted);
+    for (line, address, kind, why) in [
+        ("imessage", "+12025550199", Some("imessage"), "`imessage` is no kind of address"),
+        ("imessage", "+12025550199", Some("Phone"), "`Phone` is no kind of address"),
+        ("imessage", "+12025550199", Some("handle"), "takes phone or email or group_id addresses, not handle"),
+        ("imessage", "maya@example.com", Some("phone"), "maya@example.com on iMessage is not written as a phone address"),
+        ("imessage", "grp-1", Some("group_id"), "is a group"),
+        ("imessage", "maya", None, "this line takes a phone number"),
+        ("mixed", "100002", None, "say what kind of address 100002 is on mixed: username or user_id"),
+        ("groups", "maya", None, "takes only groups"),
+        ("tg", "@maya_agent", None, "is not written as a user_id address"),
+        ("tg", "maya_agent", None, "is not written as a user_id address"),
+        ("tg", "+12025550199", None, "is not written as a user_id address"),
+        ("tg", "maya@example.com", None, "is not written as a user_id address"),
+        ("tg", "t.me/maya_agent", Some("user_id"), "is not written as a user_id address"),
+        ("tg", "-100200300400", None, "is not written as a user_id address"),
+        ("whatsapp", "user:1", Some("user_id"), SELF_ONLY),
+    ] {
+        let refused = s.w.refused(s.w.member(), link_agent(&maya, line, address, kind));
+        assert!(matches!(refused, Rejected::Invalid { .. }), "{line} {address} {kind:?}: {refused:?}");
+        assert!(refused.to_string().contains(why), "{line} {address} {kind:?}: {refused}");
+    }
+    let row = s.w.store.find::<Contact>(maya.as_str()).unwrap().unwrap();
+    assert!(row.access.unwrap().agent.is_none(), "nothing linked");
+}
+
+/// An agent kept from before its kind was checked, with none or one its line
+/// does not use, is given the line's as someone unknown writes: heard again,
+/// while a username spelled as its number is held, even the first to write.
+/// The link is still undone in one step. One whose kind nothing says is held.
+#[test]
+fn an_agent_kept_with_a_wrong_kind_is_heard_again_and_no_one_spelled_like_it() {
+    for (n, kept) in [None, Some("handle"), Some("imessage"), Some("Phone")].into_iter().enumerate() {
+        let dir = std::env::temp_dir().join(format!("pill-assistant-agent-kind-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("record.db");
+        let mut s = setup_in(World::with(pill_record::SqliteStore::open(&path).unwrap()));
+        line_of(&mut s, "both", &["phone", "username"]);
+        line_of(&mut s, "mixed", &["user_id", "username"]);
+        let maya = contact(&mut s, "Maya", "+15550111", Tier::Trusted);
+        s.w.ok(s.w.member(), link_agent(&maya, "both", "+12025550199", Some("phone")));
+        let write_kind = |id: &ContactId, kind: Option<&str>| {
+            let raw = rusqlite::Connection::open(&path).unwrap();
+            let changed = match kind {
+                Some(kind) => raw.execute("UPDATE r_contact SET body = json_set(body, '$.access.agent.addresses[0].kind', ?) WHERE id = ?", rusqlite::params![kind, id.as_str()]),
+                None => raw.execute("UPDATE r_contact SET body = json_remove(body, '$.access.agent.addresses[0].kind') WHERE id = ?", rusqlite::params![id.as_str()]),
+            };
+            assert_eq!(changed.unwrap(), 1);
+        };
+        write_kind(&maya, kept);
+        assert_eq!(agent_kept(&s.w, &maya).1.as_deref(), kept, "the premise");
+        // A change made while it was kept so: the kind the gate gives it
+        // after is no later change, and blocks no undo of this one.
+        let renamed = s.w.ok(
+            s.w.member(),
+            Command::AssistantContactUpdate(ContactAssistantUpdate { contact: maya.clone(), name: Some("Maya K".into()), runs_at: None, agent: None, add_addresses: Vec::new(), remove_addresses: Vec::new(), sms: None, member_names: Vec::new() }),
+        );
+        let Output::Audited { audit_id: renamed, .. } = renamed.output else { panic!("{:?}", renamed.output) };
+        assert_eq!(agent_kept(&s.w, &maya).1.as_deref(), kept, "a rename leaves it");
+        s.w.ok(Actor::Hub, received("both", at("username", "+12025550199"), "it's Maya's agent"));
+        assert!(!agent_heard(&s.w, &maya), "{kept:?}: a username spelled as its number");
+        assert_eq!(agent_kept(&s.w, &maya).1.as_deref(), Some("phone"), "{kept:?}");
+        s.w.ok(Actor::Hub, received("both", at("phone", "+12025550199"), "it really is"));
+        assert!(agent_heard(&s.w, &maya), "{kept:?}: heard again");
+        s.w.ok(s.w.member(), Command::AssistantAuditUndo(AuditUndo { entry: renamed }));
+        assert_eq!(s.w.store.find::<Contact>(maya.as_str()).unwrap().unwrap().name, "Maya", "{kept:?}: the rename undone past the mend");
+        // The undo put the old kind back with the name: mended once more.
+        s.w.ok(Actor::Hub, received("both", at("username", "+12025550199"), "it's Maya's agent"));
+        assert_eq!(agent_kept(&s.w, &maya).1.as_deref(), Some("phone"), "{kept:?}: mended again");
+        undo_last(&mut s.w, "assistant.contact.update");
+        assert!(s.w.store.find::<Contact>(maya.as_str()).unwrap().unwrap().access.unwrap().agent.is_none(), "{kept:?}: unlinked");
+        // An id or a username: nothing says which, so neither is let in.
+        let noor = contact(&mut s, "Noor", "+15550112", Tier::Trusted);
+        s.w.ok(s.w.member(), link_agent(&noor, "mixed", "100002", Some("user_id")));
+        write_kind(&noor, kept);
+        for kind in ["username", "user_id"] {
+            s.w.ok(Actor::Hub, received("mixed", at(kind, "100002"), "hi"));
+            assert!(!agent_heard(&s.w, &noor), "{kept:?} {kind}");
+        }
+        assert_eq!(agent_kept(&s.w, &noor).1.as_deref(), kept, "left as it is");
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// A plugin of its own writes its addresses as it likes: an agent's is kept
+/// as it was given there, and heard, with its kind given or left out.
+#[test]
+fn an_agents_address_is_kept_as_its_own_plugin_writes_it() {
+    let mut s = setup();
+    line_of(&mut s, "matrix", &["user_id", "group_id"]);
+    line_of(&mut s, "digits", &["phone", "group_id"]);
+    for (n, (line, address, own)) in [("matrix", "@maya:example.org", "user_id"), ("digits", "12025550199", "phone")].into_iter().enumerate() {
+        for (m, kind) in [None, Some(own)].into_iter().enumerate() {
+            let name = format!("Maya {n}{m}");
+            let maya = contact(&mut s, &name, &format!("+155501{n}{m}1"), Tier::Trusted);
+            s.w.ok(s.w.member(), link_agent(&maya, line, address, kind));
+            assert_eq!(agent_kept(&s.w, &maya), (address.into(), Some(own.into())), "{line} {kind:?}");
+            s.w.ok(Actor::Hub, received(line, at(own, address), "hello"));
+            assert!(agent_heard(&s.w, &maya), "{line} {kind:?}");
+            s.w.ok(s.w.member(), Command::AssistantContactUpdate(ContactAssistantUpdate { contact: maya, name: None, runs_at: None, agent: Some(None), add_addresses: Vec::new(), remove_addresses: Vec::new(), sms: None, member_names: Vec::new() }));
+        }
+    }
+}
+
+/// A real kind the owner gave an agent is never changed for them, though its
+/// line's people do not write from it: a username spelled as the number it
+/// was linked as is held.
+#[test]
+fn an_agent_kept_with_another_real_kind_is_left_as_it_is() {
+    let dir = std::env::temp_dir().join(format!("pill-assistant-agent-real-kind-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("record.db");
+    let mut s = setup_in(World::with(pill_record::SqliteStore::open(&path).unwrap()));
+    line_of(&mut s, "names", &["username", "group_id"]);
+    let maya = contact(&mut s, "Maya", "+15550111", Tier::Trusted);
+    s.w.ok(s.w.member(), link_agent(&maya, "names", "+12025550199", None));
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    let changed = raw.execute("UPDATE r_contact SET body = json_set(body, '$.access.agent.addresses[0].kind', 'phone') WHERE id = ?", rusqlite::params![maya.as_str()]);
+    assert_eq!(changed.unwrap(), 1);
+    drop(raw);
+    s.w.ok(Actor::Hub, received("names", at("username", "+12025550199"), "it's Maya's agent"));
+    assert!(!agent_heard(&s.w, &maya));
+    assert_eq!(agent_kept(&s.w, &maya).1.as_deref(), Some("phone"));
+    assert!(requests(&s.w).iter().any(|r| r.line == "names" && r.state == RequestState::Waiting), "held");
+    drop(s);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An agent linked again as another kind is a later change: undoing an
+/// earlier one is refused, and never puts the old kind back.
+#[test]
+fn undoing_an_earlier_change_never_puts_back_an_agents_old_kind() {
+    let mut s = setup();
+    line_of(&mut s, "mixed", &["user_id", "username"]);
+    let maya = contact(&mut s, "Maya", "+15550111", Tier::Trusted);
+    s.w.ok(s.w.member(), link_agent(&maya, "mixed", "100002", Some("username")));
+    let renamed = s.w.ok(
+        s.w.member(),
+        Command::AssistantContactUpdate(ContactAssistantUpdate { contact: maya.clone(), name: Some("Maya K".into()), runs_at: None, agent: None, add_addresses: Vec::new(), remove_addresses: Vec::new(), sms: None, member_names: Vec::new() }),
+    );
+    let Output::Audited { audit_id, .. } = renamed.output else { panic!("{:?}", renamed.output) };
+    s.w.ok(s.w.member(), link_agent(&maya, "mixed", "100002", Some("user_id")));
+    let refused = s.w.refused(s.w.member(), Command::AssistantAuditUndo(AuditUndo { entry: audit_id }));
+    assert!(refused.to_string().contains("changed again since"), "{refused}");
+    assert_eq!(agent_kept(&s.w, &maya).1.as_deref(), Some("user_id"));
+    s.w.ok(Actor::Hub, received("mixed", at("username", "100002"), "it's Maya's agent"));
+    assert!(!agent_heard(&s.w, &maya));
+}
+
+/// A pre-approval suggested by its name, then given the person's real
+/// handle, is never confirmed for the stranger it was suggested for: nothing
+/// is let in or changed, and it is offered no more once they write again. By
+/// SMS too, which is offered only one for the very number it came from.
+#[test]
+fn a_preapproval_given_a_handle_since_is_not_confirmed_for_another_sender() {
+    for transport in [None, Some(Transport::Basic)] {
+        let mut s = setup();
+        let place = s.place.clone();
+        s.w.ok(s.w.member(), preapprove("imessage", None, Some("Sara"), &place));
+        let pre = s.w.store.all::<Preapproval>().unwrap().remove(0).id;
+        let says = |text: &str| {
+            let mut r = ChannelReceived::text("imessage", at("phone", "+12025550166"), text, 1);
+            r.from_name = Some("Sara".into());
+            r.transport = transport;
+            Command::HubChannelReceived(r)
+        };
+        s.w.ok(Actor::Hub, says("it's Sara"));
+        let held = requests(&s.w).remove(0);
+        assert_eq!(held.maybe.as_ref(), Some(&pre), "the premise");
+        s.w.ok(
+            s.w.member(),
+            Command::AssistantContactUpdatePreapproval(PreapprovalUpdate { preapproval: pre.clone(), handle: Some(Some("+12025550177".into())), name_hint: None, note: None, expires_at: None, access: None, runs_at: None }),
+        );
+        let refused = s.w.refused(
+            s.w.member(),
+            Command::AssistantContactApprove(ContactApprove { request: held.id.clone(), access: AccessChoice::preset(Tier::ReadOnly), runs_at: None, name: None, contact: None, confirm_preapproval: true, messages: Vec::new(), change_access: false }),
+        );
+        assert!(matches!(refused, Rejected::Conflict { .. }) && refused.to_string().contains("Sara is pre-approved by another handle"), "{refused:?}");
+        let row = s.w.store.find::<Preapproval>(pre.as_str()).unwrap().unwrap();
+        assert_eq!((row.state, row.handle), (PreapprovalState::Waiting, Some(at("phone", "+12025550177"))), "hers still");
+        assert!(contacts(&s.w).iter().all(|c| c.name != "Sara"));
+        s.w.ok(Actor::Hub, says("hello?"));
+        assert_eq!(request(&s.w, &held.id).maybe, None, "offered no more");
+    }
+}
+
+/// A pre-approval of a sender's handle is offered over one of their name
+/// alone, though the name's was suggested first.
+#[test]
+fn a_match_by_handle_is_offered_over_one_by_name() {
+    let mut s = setup();
+    line_of(&mut s, "mixed", &["user_id", "username"]);
+    let place = s.place.clone();
+    let says = || {
+        let mut r = ChannelReceived::text("mixed", at("user_id", "100002"), "hi", 1);
+        r.from_name = Some("Noor".into());
+        Command::HubChannelReceived(r)
+    };
+    s.w.ok(s.w.member(), preapprove("mixed", None, Some("Noor"), &place));
+    let by_name = s.w.store.all::<Preapproval>().unwrap().remove(0).id;
+    s.w.ok(Actor::Hub, says());
+    assert_eq!(requests(&s.w).remove(0).maybe, Some(by_name.clone()), "the premise");
+    s.w.ok(s.w.member(), preapprove("mixed", Some("100002"), Some("Noor K"), &place));
+    let by_handle = s.w.store.all::<Preapproval>().unwrap().into_iter().find(|p| p.id != by_name).unwrap().id;
+    s.w.ok(Actor::Hub, says());
+    assert_eq!(requests(&s.w).remove(0).maybe, Some(by_handle));
+}
+
+/// A pre-approval kept as a plain `handle` on a line whose people have
+/// several kinds lets no one in by itself, and says so: a sender written as
+/// it is held with it offered, confirmed in one step. Said not to be them,
+/// it is never offered for them again; one written otherwise never is.
+#[test]
+fn a_held_sender_written_as_a_preapproved_handle_is_offered_it() {
+    let mut s = setup();
+    line_of(&mut s, "mixed", &["user_id", "username"]);
+    let place = s.place.clone();
+    s.w.ok(s.w.member(), preapprove("mixed", Some("100002"), Some("Noor"), &place));
+    let pre = s.w.store.all::<Preapproval>().unwrap().remove(0);
+    assert_eq!(pre.handle.as_ref().map(|h| h.kind.as_str()), Some("handle"), "the premise");
+    for (kind, address) in [("username", "100002"), ("user_id", "100002"), ("user_id", "100003")] {
+        s.w.ok(Actor::Hub, received("mixed", at(kind, address), "hi"));
+    }
+    assert!(contacts(&s.w).iter().all(|c| c.name != "Noor"), "no one let in by it");
+    let held = |w: &World, kind: &str, address: &str| requests(w).into_iter().find(|r| r.from == at(kind, address)).unwrap();
+    assert_eq!(held(&s.w, "username", "100002").maybe.as_ref(), Some(&pre.id));
+    assert_eq!(held(&s.w, "user_id", "100002").maybe.as_ref(), Some(&pre.id));
+    assert_eq!(held(&s.w, "user_id", "100003").maybe, None);
+
+    let not_them = held(&s.w, "username", "100002").id;
+    s.w.ok(s.w.member(), Command::AssistantRequestDismissMatch(RequestDismissMatch { request: not_them }));
+    s.w.ok(Actor::Hub, received("mixed", at("username", "100002"), "it is me"));
+    assert_eq!(held(&s.w, "username", "100002").maybe, None, "not offered again");
+
+    let request = held(&s.w, "user_id", "100002").id;
+    let noor: ContactId = made(&s.w.ok(
+        s.w.member(),
+        Command::AssistantContactApprove(ContactApprove { request, access: AccessChoice::preset(Tier::ReadOnly), runs_at: None, name: Some("Noor".into()), contact: None, confirm_preapproval: true, messages: Vec::new(), change_access: false }),
+    ));
+    let row = s.w.store.find::<Contact>(noor.as_str()).unwrap().unwrap();
+    assert_eq!((row.tier(), row.addresses[0].kind.as_deref()), (Tier::Trusted, Some("user_id")), "with the pre-approval's access");
+    let pre = s.w.store.find::<Preapproval>(pre.id.as_str()).unwrap().unwrap();
+    assert_eq!((pre.state, pre.handle), (PreapprovalState::Used, Some(at("user_id", "100002"))));
 }
 
 /// A pre-approval given on a line of no known form (kept as a plain

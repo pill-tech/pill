@@ -28,8 +28,13 @@ export interface FixtureOptions {
   noProviders?: boolean;
   /** No node reports an isolated VM. */
   noVm?: boolean;
-  /** A sender who says she's Sara, matching the name-only pre-approval. */
-  claim?: boolean | "name";
+  /** A sender who says she's Sara, matching the name-only pre-approval. `handle`: she was pre-approved by a plain handle
+   * instead, and two senders have it, one as a username and one as an account's ID. `moved`: matched by her name, before
+   * her pre-approval was given a phone number that is not this sender's. `name`: by name only, though `sms`.
+   * `handle` with `sms`: one sender, whose number she was pre-approved by with no kind given. */
+  claim?: boolean | "name" | "handle" | "moved";
+  /** Where Sara's pre-approval runs is gone from Places (its sandbox provider removed since). */
+  lostPlace?: boolean;
   /** Nothing waiting and no one pre-approved. */
   empty?: boolean;
   /** The hub refuses every change to a contact, a pre-approval (a new one too) or the New senders rule, in its own words. */
@@ -41,7 +46,8 @@ export interface FixtureOptions {
   /** The Assistant's model on this harness (its pal wears it, and over 96px its Crown Halo); left out, no model set. */
   harness?: string;
   /** Requests left waiting from before their handle was someone's: Sam's, yours, the blocked one's, an address-book
-   * contact's with no access yet, and a group's that shares your handle. */
+   * contact's with no access yet, and a group's that shares your handle. With `claim: true`, Sam's still names Sara's
+   * pre-approval, from before too. */
   stale?: boolean;
   /**
    * SMS, which anyone can send in someone's name. `stale`'s from your handle and Sam's came by it, this many each (`true`:
@@ -374,7 +380,24 @@ function build(opts: FixtureOptions): Fixture {
           first_seen: today(8, 50),
           last_seen: today(8, 50),
         },
-        ...(opts.claim
+        ...(opts.claim === "handle" && !opts.sms
+          ? [
+              { n: 4, kind: "username", text: "Hi, it's Sara about the sofa delivery", at: today(9, 46) },
+              { n: 5, kind: "user_id", text: "Sara here, is Thursday still fine?", at: today(9, 45) },
+            ].map((x) => ({
+              id: id("arq", x.n),
+              line: "Telegram",
+              conversation: { kind: "direct" },
+              from: { kind: x.kind, address: "100002" },
+              name: "Sara",
+              state: "waiting",
+              maybe: APV_SARA,
+              held: [{ id: `m${++made}`, at: x.at, from: { kind: x.kind, address: "100002" }, text: x.text }],
+              first_seen: x.at,
+              last_seen: x.at,
+            }))
+          : []),
+        ...(opts.claim && (opts.claim !== "handle" || opts.sms)
           ? [
               {
                 id: id("arq", 4),
@@ -432,6 +455,7 @@ function build(opts: FixtureOptions): Fixture {
               conversation: { kind: "direct" },
               from: { kind: "phone", address: x.from },
               state: "waiting",
+              ...(opts.claim === true && x.n === 5 ? { maybe: APV_SARA } : {}),
               held: !opts.sms || x.n === 7 ? [held(x.text, x.at, x.from)] : [x.text, x.next].slice(0, opts.sms === true ? (x.n === 6 ? 2 : 1) : opts.sms).map((text) => ({ ...held(text, x.at, x.from), transport: "basic" })),
               first_seen: x.at,
               last_seen: x.at,
@@ -466,7 +490,7 @@ function build(opts: FixtureOptions): Fixture {
   const preapprovals: Row[] = opts.empty
     ? []
     : [
-        { id: APV_SARA, line: "iMessage", ...(opts.sms && opts.claim !== "name" ? { handle: { kind: "phone", address: "+15550100188" } } : {}), name_hint: "Sara", note: "Interior designer, sofa delivery", expires_at: now + 7 * DAY - HOUR, tier: "trusted", caps: capsOf("trusted"), runs_at: opts.noProviders ? SAFE : `sandbox:${SBX_HOME}`, state: "waiting", at: ago(1, 18, 0) },
+        { id: APV_SARA, line: opts.claim === "handle" && !opts.sms ? "Telegram" : "iMessage", ...(opts.claim === "handle" ? { handle: { kind: "handle", address: opts.sms ? "+15550100188" : "100002" } } : opts.claim === "moved" ? { handle: { kind: "phone", address: "+15550100177" } } : opts.sms && opts.claim !== "name" ? { handle: { kind: "phone", address: "+15550100188" } } : {}), name_hint: "Sara", note: "Interior designer, sofa delivery", expires_at: now + 7 * DAY - HOUR, tier: "trusted", caps: capsOf("trusted"), runs_at: opts.lostPlace ? `sandbox:${id("sbx", 9)}` : opts.noProviders ? (SAFE ?? `node:${NOD_HOME}`) : `sandbox:${SBX_HOME}`, state: "waiting", at: ago(1, 18, 0) },
         { id: APV_HADDAD, line: "iMessage", handle: { kind: "phone", address: "+15550100177" }, name_hint: "Haddad Dental", note: "Appointment reminders", expires_at: now + 6 * DAY - HOUR, tier: "read_only", caps: capsOf("read_only"), runs_at: SAFE, state: "waiting", at: ago(1, 18, 5) },
       ];
   const routine = (n: number, name: string, when: Row, owner: string | null, line: string, on: boolean, last: number | null): Row => ({
@@ -547,6 +571,7 @@ function build(opts: FixtureOptions): Fixture {
         if (r.maybe && !a.confirm_preapproval && !a.access) return no("Confirm the handle first.");
         // As the hub: a pre-approval confirmed gives its own access and place, whatever the page had chosen.
         const p = r.maybe && a.confirm_preapproval ? find("preapproval", String(r.maybe)) : null;
+        if (a.confirm_preapproval && !p) return no("No pre-approval matches this sender.");
         const acc = accessOf(p ?? a.access);
         // As the hub (`reduce/assistant.rs` approve): a place is needed only by one who gets access here, someone new
         // or a holder with none yet; You, and a holder who keeps their access, run where they run.

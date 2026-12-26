@@ -184,7 +184,7 @@ test("R3 Where it runs: a native select in three groups, Manage in Places after 
 
 test("R3 a request: every shipped control, in order, with one filled button", () => {
   const req = fn(REQUESTS, "function Request(");
-  const order = ["Could be {preName(claim()!)}.", "You pre-approved them by name only.", "Yes, it's", "Not them", "<Held ", "<h3>Access</h3>", "place(false)", "approveButton()", "Reply once", "<DoNow label=\"Block\""];
+  const order = ["Could be {preName(matched()!)}.", "You pre-approved them by name only.", "Yes gives them", "From {kindOf(props.r)}", "kind not given", "If yes, runs on", "Yes, it's", "Not them", "<Held ", "<h3>Access</h3>", "place(false)", "approveButton()", "Reply once", "<DoNow label=\"Block\""];
   let at = 0;
   for (const word of order) {
     const i = req.indexOf(word, at);
@@ -192,6 +192,7 @@ test("R3 a request: every shipped control, in order, with one filled button", ()
     at = i;
   }
   assert.equal((req.match(/class="btn pri" data-act="approve"/g) ?? []).length, 1, "one filled Approve");
+  assert.doesNotMatch(req, /\bclaim\(\)!/, "a match gone while its page is open is never read as one there");
   assert.match(req, /\{approveWord\(draft\(\)\.tier\)\}/);
   assert.match(req, /They stay waiting\./);
   assert.match(req, /Send once/);

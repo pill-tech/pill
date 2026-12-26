@@ -868,8 +868,10 @@ pub fn normal_handle(kind: HandleKind, text: &str) -> Result<ChannelAddress, Str
 /// phone numbers by their digits, emails and usernames case-folded. A
 /// username spelled as someone's number is never theirs. An address kept
 /// with no kind (an empty one) never said what it is, and matches by its
-/// words alone: a contact kept so before kinds were, blocked or not, is
-/// still known. Who writes always has a kind: the line's plugin says it.
+/// words alone, so such a contact, blocked or not, is still known: the
+/// address book (`contact.add`, `contact.update`) still keeps one given
+/// with no kind so. A linked agent's always has one ([`crate::Contact::agent_at`]).
+/// Who writes always has a kind: the line's plugin says it.
 /// What only ever refuses or finds someone taken asks [`same_handle_text`].
 pub fn same_handle(a: &ChannelAddress, b: &ChannelAddress) -> bool {
     if !a.kind.is_empty() && !b.kind.is_empty() && a.kind != b.kind {
@@ -1382,8 +1384,10 @@ pub struct AssistantRequest {
     pub last_seen: Millis,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notified_at: Option<Millis>,
-    /// A name-only pre-approval this sender may be: waits for the owner's
-    /// one-tap handle confirmation, never granted by the name alone.
+    /// A pre-approval this sender may be: by its name alone, by a plain
+    /// `handle` written as their address where the line's people have
+    /// several kinds, or by the number an SMS came from. Waits for the
+    /// owner's one-tap confirmation, never granted by any of them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub maybe: Option<PreapprovalId>,
     /// Once approved: the contact, kept while more from there waits.
@@ -1391,8 +1395,8 @@ pub struct AssistantRequest {
     pub contact: Option<ContactId>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replied_once: Vec<ReplyOnce>,
-    /// Name-only pre-approvals the owner said this sender is not (Not
-    /// them): never suggested for them again.
+    /// Pre-approvals the owner said this sender is not (Not them): never
+    /// suggested for them again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub not_them: Vec<PreapprovalId>,
     pub rev: Revision,
@@ -2681,7 +2685,7 @@ pub struct ContactApprove {
     /// instead of making a new one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contact: Option<ContactId>,
-    /// For a request a name-only pre-approval may be: confirm the handle
+    /// For a request a pre-approval may be (`maybe`): confirm the handle
     /// is theirs, approving with the pre-approval's settings.
     #[serde(default)]
     pub confirm_preapproval: bool,
@@ -2851,7 +2855,7 @@ pub struct AssistantAttached {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct AssistantFlush {}
 
-/// The owner says a waiting sender is not the one a name-only
+/// The owner says a waiting sender is not the one a suggested
 /// pre-approval names.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RequestDismissMatch {

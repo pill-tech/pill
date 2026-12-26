@@ -1313,11 +1313,16 @@ impl Contact {
     }
 
     /// Whether an address on a line is their linked agent's: of the kind it
-    /// was linked as, so a username spelled as its number is never it.
+    /// was linked as, so a username spelled as its number is never it. One
+    /// kept with no kind (linked before kinds were checked) is nobody's
+    /// until the record's gate works its kind out.
     pub fn agent_at(&self, channel: &str, address: &ChannelAddress) -> bool {
         self.access.as_ref().and_then(|a| a.agent.as_ref()).is_some_and(|agent| {
             agent.addresses.iter().any(|at| {
-                at.channel == channel && crate::assistant::same_handle(&ChannelAddress { kind: at.kind.clone().unwrap_or_default(), address: at.address.clone() }, address)
+                at.channel == channel
+                    && at.kind.as_ref().filter(|kind| !kind.is_empty()).is_some_and(|kind| {
+                        crate::assistant::same_handle(&ChannelAddress { kind: kind.clone(), address: at.address.clone() }, address)
+                    })
             })
         })
     }

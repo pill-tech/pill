@@ -920,6 +920,12 @@ test("the Assistant's edges: a name-only match confirmed in one tap, and where i
     step("a sender who could be the pre-approved Sara: Read only on the safest place, whatever her pre-approval says");
     await fresh(app, { opts: { claim: true }, tab: "requests", sel: asId("arq", 4) });
     await app.until(`!!document.querySelector('.asx .adp .aflag')`);
+    const claimSays = () => app.run(`document.querySelector('.asx .adp .aflag').innerText`);
+    assert.ok((await claimSays()).includes("Could be Sara. You pre-approved them by name only. Yes gives them Trusted access."), await claimSays());
+    // What a tap gives, before it: the pre-approval's access and place, not the ones chosen below.
+    const factsSaid = () => app.run(`[...document.querySelectorAll('.asx .adp .aflag dl>div')].map((x) => [...x.children].map((y) => y.textContent.trim()))`);
+    const runsOn = ["If yes, runs on", "Home Offbox"];
+    assert.deepEqual(await factsSaid(), [runsOn]);
     assert.equal(await accessOf(app), "read_only");
     assert.ok(await app.run(`[...document.querySelectorAll('.asx .adp .aacts button')].some((b) => b.textContent.trim() === 'Approve as Read only')`));
     assert.ok(!(await app.run(`document.querySelector('.asx .adp').innerText`)).includes("Approve as Trusted"));
@@ -932,6 +938,11 @@ test("the Assistant's edges: a name-only match confirmed in one tap, and where i
     // The hub gives the pre-approval's own access there, so that is what the page and its toast say.
     const TOLD = `[...document.querySelectorAll('.u-toast-item[data-toast="assistant-status"]:not([data-leaving]) .u-toast-t')].at(-1)?.textContent`;
     await app.until(`${TOLD} === 'Sara approved as Trusted'`);
+    // And kept so by the hub's stand-in, which grants as the hub does.
+    await go(app, "approved");
+    await app.run(`[...document.querySelectorAll('.asx .alp .ait')].find((x) => x.textContent.includes('Sara'))?.click()`);
+    await app.until(`!!document.querySelector('.asx .alp .ait[aria-current=true]')?.textContent.includes('Sara') && !!document.querySelector('.asx .adp [data-sec=access] .aacc')`);
+    assert.equal(await accessOf(app), "trusted");
 
     step("the number Sara was pre-approved by, by SMS: said, with what Yes gives, and she is named as she was pre-approved");
     await fresh(app, { opts: { claim: true, sms: true }, tab: "requests", sel: asId("arq", 4) });
@@ -981,12 +992,69 @@ test("the Assistant's edges: a name-only match confirmed in one tap, and where i
     await app.until(`__pill.assistant.sent().at(-1)?.args?.request === ${J(asId("arq", 2))}`);
     assert.equal((await lastSent(app)).args.messages, undefined, "a group's are all let in");
 
+    step("no place chosen, as there is no safe one: the pre-approval has its own, so none is asked for");
+    await fresh(app, { opts: { claim: true, noProviders: true, noVm: true }, tab: "requests", sel: asId("arq", 4) });
+    await app.until(`!!document.querySelector('.asx .adp .aflag')`);
+    assert.equal(await placeOf(app), "");
+    assert.ok(await press(app, ".asx .adp .aflag", "Yes, it's Sara"));
+    await app.until(`document.querySelector('.u-toast-item[data-toast="assistant-status"]:not([data-leaving]) .u-toast-t')?.textContent.trim() === 'Sara approved as Trusted'`);
+    assert.equal((await lastSent(app)).args.runs_at, undefined);
+
     step("Not them is the hub's to keep");
     await fresh(app, { opts: { claim: true }, tab: "requests", sel: asId("arq", 4) });
     await app.until(`!!document.querySelector('.asx .adp .aflag')`);
     assert.ok(await press(app, ".asx .adp .aflag", "Not them"));
     assert.deepEqual(await lastSent(app), { name: "assistant.request.dismiss_match", args: { request: asId("arq", 4) } });
     await app.until(`!document.querySelector('.asx .adp .aflag') && !document.querySelector('.asx .alp [data-id="${asId("arq", 4)}"] .atb.k-claim')`);
+
+    step("matched by a plain handle: two senders have it, each told apart by what they write from");
+    for (const [n, kind] of [[4, "username"], [5, "account ID"]]) {
+      await fresh(app, { opts: { claim: "handle" }, tab: "requests", sel: asId("arq", n) });
+      await app.until(`!!document.querySelector('.asx .adp .aflag')`);
+      assert.ok((await claimSays()).includes("Could be Sara. Yes gives them Trusted access."), await claimSays());
+      assert.deepEqual(await factsSaid(), [[`From ${kind}`, "100002"], ["You pre-approved", "100002, kind not given"], runsOn]);
+      // Said in the list too, where both read "Could be Sara", and never bare in the page's head as well.
+      assert.deepEqual(await app.run(`[4, 5].map((n) => [...document.querySelectorAll('.asx .alp [data-id$="' + n + '"] .al3>*')].map((e) => e.textContent.trim()))`), [["Could be Sara", "From username"], ["Could be Sara", "From account ID"]]);
+      assert.ok(!(await app.run(`document.querySelector('.asx .adp .adh').innerText`)).includes("100002"));
+    }
+    await fresh(app, { opts: { claim: "handle" }, tab: "requests", sel: asId("arq", 4) });
+    await app.until(`!!document.querySelector('.asx .adp .aflag')`);
+    assert.ok(await press(app, ".asx .adp .aflag", "Not them"));
+    await app.until(`!document.querySelector('.asx .adp .aflag') && document.querySelector('.asx .adp .adh').innerText.includes('100002')`);
+
+    step("matched by a plain handle, by SMS: what an SMS is worth is said, and the facts under it");
+    await fresh(app, { opts: { claim: "handle", sms: true }, tab: "requests", sel: asId("arq", 4) });
+    await app.until(`!!document.querySelector('.asx .adp .aflag')`);
+    assert.match(await claimSays(), /^Could be Sara\. This came by SMS from their number\. Anyone can send an SMS in their name\. Yes gives them Trusted access and lets in their later SMS\./);
+    assert.deepEqual(await factsSaid(), [["From phone number", "+1 555 010 0188"], ["You pre-approved", "+15550100188, kind not given"], runsOn]);
+
+    step("where the pre-approval runs is gone from Places: said, never left out");
+    await fresh(app, { opts: { claim: true, lostPlace: true }, tab: "requests", sel: asId("arq", 4) });
+    await app.until(`!!document.querySelector('.asx .adp .aflag')`);
+    assert.deepEqual(await factsSaid(), [["If yes, runs on", "No longer available"]]);
+
+    step("her pre-approval was given another handle since: a sender with only her name is no match");
+    for (const sms of [false, true]) {
+      await fresh(app, { opts: { claim: "moved", sms }, tab: "requests", sel: asId("arq", 4) });
+      assert.equal(await app.run(`document.querySelectorAll('.asx .adp .aflag, .asx .atb.k-claim').length`), 0, sms ? "nor by SMS" : "");
+    }
+
+    step("a match gone while its page is open: the banner and the badge go, and the page still follows");
+    for (const claim of [true, "handle"]) {
+      await fresh(app, { opts: { claim }, tab: "requests", sel: asId("arq", 4) });
+      await app.until(`!!document.querySelector('.asx .adp .aflag') && !!document.querySelector('.asx .alp .atb.k-claim')`);
+      await app.run(`__pill.assistant.fixture({ claim: "moved" })`);
+      await app.until(`!document.querySelector('.asx .adp .aflag') && !document.querySelector('.asx .alp .atb.k-claim')`);
+      await go(app, "requests", asId("arq", 3));
+      await app.until(`document.querySelector('.asx .adp .adh h2')?.textContent.trim() === '@k_rahimi'`);
+    }
+
+    step("a handle someone has already is theirs: its request says no match in the list either, though it still names one");
+    await fresh(app, { opts: { claim: true, stale: true }, tab: "requests", sel: asId("arq", 5) });
+    await app.until(`!!document.querySelector('.asx .adp [data-sec="holder"]')`);
+    assert.equal(await app.run(`document.querySelectorAll('.asx .adp .aflag').length`), 1, "only whose it is");
+    // Sara's own request, beside it, still says so.
+    assert.deepEqual(await app.run(`[...document.querySelectorAll('.asx .alp .ait:has(.atb.k-claim)')].map((e) => e.dataset.id)`), [asId("arq", 4)]);
 
     step("no sandbox provider: this machine's VM is chosen");
     await fresh(app, { opts: { noProviders: true }, tab: "requests", sel: asId("arq", 1) });

@@ -149,6 +149,14 @@
 /* On the flag's step a plain button takes the surface under it, or it draws nothing. */
 .aflag .btn:not(.pri){background-color:var(--surf)}
 .aflag .aacts{margin-top:10px}
+/* Its facts: each value beside its label at every width, never at the card's far edge. */
+.aflag dl{display:grid;grid-template-columns:fit-content(50%) minmax(0,1fr);gap:4px 16px;margin:8px 0 0}
+.aflag dl>div{display:contents}
+.aflag dt{color:var(--text-2)}
+.aflag dd{min-width:0;margin:0;overflow-wrap:anywhere}
+.aflag dd>span{white-space:nowrap}
+.aflag dd.alost{color:var(--fault)}
+.aflag dl+.aacts{margin-top:12px}
 .asafe{display:grid;grid-template-columns:18px minmax(0,1fr);gap:10px;align-items:start;margin-top:12px;padding:12px 14px;border-radius:12px;background:var(--step);text-wrap:pretty}
 .asafe .ic,.aflag .ic{width:18px;height:18px;margin-top:1px}
 .arpo{display:grid;gap:8px;margin-top:12px}
