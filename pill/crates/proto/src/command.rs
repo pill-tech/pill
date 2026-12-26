@@ -1635,8 +1635,8 @@ pub struct ThingReport {
     pub state: Option<String>,
     #[serde(default)]
     pub version: Option<String>,
-    /// The name of an event that happened to the thing. Never `ask.answered`
-    /// or `ask.answered:<ask>`: only the hub fires those, and they are refused.
+    /// The name of an event that happened to the thing. Never `ask.answered`,
+    /// `job.ended` or `item.closed`, alone or with an id: the hub fires them.
     #[serde(default)]
     pub event: Option<String>,
     /// The result of a named check on the thing, at the version reported.
@@ -8046,7 +8046,7 @@ commands! {
     "item.wait" => ItemWait(ItemWait), Anyone, None, "Set several waits on an item (`on`: items, times, events, room, holds; `replace` drops the others). A single one: `wait_add`.";
     "item.stuck" => ItemStuck(ItemStuck), Anyone, None, "Say an item is stuck, with the reason in words. Its holder or the project's Hive says so; the reason is shown as the cause until the item next moves.";
     "item.rank" => ItemRank(ItemRank), Anyone, None, "Move an item within its outcome.";
-    "item.park" => ItemPark(ItemPark), Anyone, None, "Put an item off until a time or an event. Give `until` (epoch ms), `event` or both, whichever comes first: at least one is required. Name an ask's answer or a job's end by id (`ask.answered:<ask>`, `job.ended:<job>`); bare names are refused. `item_resume` brings it back early. Parking again replaces its earlier park and any `wake_set` wake. To freeze several together: `hold_set`.";
+    "item.park" => ItemPark(ItemPark), Anyone, None, "Put an item off until a time or an event. Give `until` (epoch ms), `event` or both, whichever comes first: at least one is required. Name an event by id: `ask.answered:<ask>`, `job.ended:<job>`, `item.closed:<item>`; bare names are refused. `item_resume` brings it back early. Parking again replaces its earlier park and any `wake_set` wake. To freeze several together: `hold_set`.";
     "item.resume" => ItemResume(OnItem), Anyone, None, "Bring a parked item (`item_park`) back to open now. To take off one wait: `wait_remove`.";
     "item.close" => ItemClose(ItemClose), Anyone, None, "Close an item with its proof. The proof must be what the item closes on, for the right version.";
     "item.reopen" => ItemReopen(ItemNote), Anyone, None, "Reopen a closed or dropped item as a new round.";
@@ -8063,7 +8063,7 @@ commands! {
     "playbook.file" => PlaybookFile(PlaybookFile), Anyone, None, "Start an outcome from a playbook, as a Hive thread of its project or the member: its steps are filed as items under the outcome, each waiting on the steps it names (the one before, when it names none). The outcome records the playbook; each change to its plan after is a line in its history.";
     "hold.set" => HoldSet(HoldSet), Anyone, None, "Freeze or park a selection of items behind one hold, released by an item, a time or a member's go. A `go` hold can only be released by a member directly; use `time` or `item` when a thread may release it early.";
     "hold.release" => HoldRelease(OnHold), Anyone, Some("the hold is released by a member's go"), "Release a hold and every item waiting on it. Only `time` or `item` holds can be released by a thread; `go` holds require the member.";
-    "wait.add" => WaitAdd(WaitAdd), Anyone, None, "Add one wait on an item or routine (paired with `wait_remove`): another item here or elsewhere, a place, connection, account, or event (`job.ended:<job>`). For multiple waits on one item at once, use `item_wait`. Place/connection/account waits stay open while down.";
+    "wait.add" => WaitAdd(WaitAdd), Anyone, None, "Add one wait on an item or routine (paired with `wait_remove`): an item, place, connection, account, or event (`ask.answered:<ask>`, `job.ended:<job>`, `item.closed:<item>`). Several at once: `item_wait`. Place/connection/account waits stay open while down.";
     "wait.remove" => WaitRemove(WaitRemove), Anyone, None, "Take a wait off an item or a routine.";
 
     "thing.upsert" => ThingUpsert(ThingUpsert), Anyone, None, "Record a thing work is about, or update it. Its key is normalized so two reports of one thing match.";
@@ -8180,7 +8180,7 @@ commands! {
     "threads.settle_idle" => ThreadsSettleIdle(ThreadsSettleIdle), Member, None, "Settle every idle thread in Home (`project` left out) or one project's discussions now, as auto-settle would, leaving out the `exclude`d threads and any with something open or waiting (asks, background work, jobs, helpers, peers, claims, replies, watches, wakes, routines). Gives the threads settled.";
     "discussion.create" => DiscussionCreate(DiscussionCreate), Anyone, None, "Start a discussion with a project's Hive, from a thread of any project (or by the member); sealed work opens one only in its own compartment. It links back to the thread it came from, says who started it and where, and opens with `first_message`, queued for that Hive, tagging the roles or projects in `mentions`.";
 
-    "wake.set" => WakeSet(WakeSet), Anyone, None, "Wake an item or a thread at `due_at` or on `event`; with both, whichever comes first. At least one is required. `job.ended:<job>` fires once that job ends (at once if it has); never set timed wakes to poll a job.";
+    "wake.set" => WakeSet(WakeSet), Anyone, None, "Wake an item or a thread at `due_at` or on `event`, whichever comes first; at least one is required. `job.ended:<job>`, `ask.answered:<ask>`, `item.closed:<item>` fire at once if already so; never poll by time.";
     "wake.cancel" => WakeCancel(OnWake), Anyone, None, "Cancel a wake.";
 
     "routine.propose" => RoutinePropose(RoutineCreate), Anyone, None, "Propose a routine with sensible defaults: Hive for a project, Home for workspace (`change` ask; accepted, made on; declined, not re-offered). `when.kind:\"at\"`: `at:{times:[min],days:[...]}`. Polling: `gate`. Report updates where the member reads them.";

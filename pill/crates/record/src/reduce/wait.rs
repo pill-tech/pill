@@ -150,6 +150,17 @@ pub(crate) fn add(ctx: &mut Ctx, a: &WaitAdd) -> R<Output> {
                 )?,
                 _ => None,
             };
+            // On `item.closed:<item>` alike: an item whose close reaches it.
+            let closed = match &a.on {
+                WaitOn::Event { pattern } => hub::item_closed_on_set(
+                    ctx,
+                    pattern,
+                    &WakeTarget::Item {
+                        item: row.id.clone(),
+                    },
+                )?,
+                _ => None,
+            };
             if super::item::needed_place_ok(ctx, &a.on, row.target.as_ref())? {
                 super::item::item_placed_by_caller(ctx, &mut row);
             }
@@ -184,6 +195,9 @@ pub(crate) fn add(ctx: &mut Ctx, a: &WaitAdd) -> R<Output> {
             }
             if let Some(job) = ended {
                 hub::fire_job_ended_already(ctx, &job)?;
+            }
+            if let Some(other) = closed {
+                hub::fire_item_closed_already(ctx, &other)?;
             }
             // A wait on an item settles what nobody had decided between
             // the two as a queue (`item::settle_queued_overlaps`).

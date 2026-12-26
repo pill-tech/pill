@@ -4705,11 +4705,20 @@ pub(crate) fn wake_set(ctx: &mut Ctx, a: &WakeSet) -> R<Output> {
         Some(event) => hub::job_ended_on_set(ctx, event, &a.target)?,
         None => None,
     };
+    // On `item.closed:<item>`: an item whose close reaches the target,
+    // fired at once when it is closed already.
+    let closed = match &a.event {
+        Some(event) => hub::item_closed_on_set(ctx, event, &a.target)?,
+        None => None,
+    };
     if let Some(ask) = answered {
         hub::fire_answered_already(ctx, &ask)?;
     }
     if let Some(job) = ended {
         hub::fire_job_ended_already(ctx, &job)?;
+    }
+    if let Some(item) = closed {
+        hub::fire_item_closed_already(ctx, &item)?;
     }
     Ok(output)
 }

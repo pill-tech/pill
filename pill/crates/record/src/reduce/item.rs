@@ -617,6 +617,12 @@ fn file_item_inner(ctx: &mut Ctx, a: &ItemFile, dedup_retry: bool) -> R<(Output,
                 json!(pattern)
             ));
         }
+        if hub::is_item_event(pattern) {
+            return invalid(format!(
+                "an item never closes on the event {}: only the hub fires it, when an item closes; to go on when an item closes, wait on that item (`item_wait`), or wake on it (`wake_set` with `item.closed:<item_id>`)",
+                json!(pattern)
+            ));
+        }
         if hub::is_reserved_event(pattern) {
             return invalid(format!(
                 r#"an item never closes on the event {}: only the hub fires it, when an ask is answered; to close the item when an ask is answered, use closes_on: {{"kind": "answer"}} (with "ask" naming the ask)"#,
@@ -1023,6 +1029,12 @@ fn file_item_inner(ctx: &mut Ctx, a: &ItemFile, dedup_retry: bool) -> R<(Output,
     } else {
         Vec::new()
     };
+    // And on `item.closed:<item>`.
+    let closed = if item.state.owed() {
+        items_closed_on(ctx, &id, &item.waits_on)?
+    } else {
+        Vec::new()
+    };
     for (thing, relation) in &things {
         link(ctx, &id, &thing.id, relation)?;
     }
@@ -1042,6 +1054,9 @@ fn file_item_inner(ctx: &mut Ctx, a: &ItemFile, dedup_retry: bool) -> R<(Output,
     }
     for job in &ended {
         hub::fire_job_ended_already(ctx, job)?;
+    }
+    for other in &closed {
+        hub::fire_item_closed_already(ctx, other)?;
     }
 
     // The decision is recorded on both items, but on the existing one only
@@ -2426,6 +2441,7 @@ pub(crate) fn wait(ctx: &mut Ctx, a: &ItemWait) -> R<Output> {
     // at once below when it is answered already.
     let answered = asks_answered_on(ctx, &item.id, &added)?;
     let ended = jobs_ended_on(ctx, &item.id, &added)?;
+    let closed = items_closed_on(ctx, &item.id, &added)?;
     if a.replace {
         let now = ctx.now;
         let mut dropped = Vec::new();
@@ -2475,6 +2491,9 @@ pub(crate) fn wait(ctx: &mut Ctx, a: &ItemWait) -> R<Output> {
     }
     for job in &ended {
         hub::fire_job_ended_already(ctx, job)?;
+    }
+    for other in &closed {
+        hub::fire_item_closed_already(ctx, other)?;
     }
     // Each item it waits on now, among those named (added or kept): what
     // was undecided between the two is settled as a queue.
@@ -2745,6 +2764,25 @@ fn asks_answered_on(ctx: &Ctx, item: &ItemId, waits: &[Wait]) -> R<Vec<Ask>> {
     Ok(answered)
 }
 
+/// Checks an item's event waits on `item.closed:<item>` (see
+/// [`hub::item_closed_on_set`]), and returns the items among them that are
+/// closed already, each once.
+fn items_closed_on(ctx: &Ctx, item: &ItemId, waits: &[Wait]) -> R<Vec<Item>> {
+    let mut closed: Vec<Item> = Vec::new();
+    for wait in waits {
+        let WaitOn::Event { pattern } = &wait.on else {
+            continue;
+        };
+        let target = WakeTarget::Item { item: item.clone() };
+        if let Some(other) = hub::item_closed_on_set(ctx, pattern, &target)? {
+            if !closed.iter().any(|i| i.id == other.id) {
+                closed.push(other);
+            }
+        }
+    }
+    Ok(closed)
+}
+
 pub(crate) fn rank(ctx: &mut Ctx, a: &ItemRank) -> R<Output> {
     let mut item: Item = ctx.need(a.item.as_str())?;
     own_project(ctx, &item, "ranks")?;
@@ -2786,7 +2824,8 @@ pub(crate) fn park(ctx: &mut Ctx, a: &ItemPark) -> R<Output> {
         // sight): parked on either, the item comes back only when some
         // other ask its claim reached is answered, or some other job its
         // claim ran ends, and the park has just cleared that claim, so it
-        // most likely never does. `item.wait` and `wake.set` keep them.
+        // most likely never does. `item.wait` and `wake.set` keep them, but
+        // for the bare `item.closed`, which nothing fires anywhere.
         if event.trim() == hub::ASK_ANSWERED {
             return invalid(
                 "bare `ask.answered` on item.park misses asks on other items and already-answered races; name the ask as `ask.answered:<ask_id>`",
@@ -2796,6 +2835,9 @@ pub(crate) fn park(ctx: &mut Ctx, a: &ItemPark) -> R<Output> {
             return invalid(
                 "bare `job.ended` on item.park misses jobs after the claim is cleared; name the job as `job.ended:<job_id>`",
             );
+        }
+        if event.trim() == hub::ITEM_CLOSED {
+            return invalid("bare `item.closed` on item.park names no item; name it as `item.closed:<item_id>`");
         }
     }
     let target = WakeTarget::Item {
@@ -2835,6 +2877,10 @@ pub(crate) fn park(ctx: &mut Ctx, a: &ItemPark) -> R<Output> {
         Some(event) => hub::job_ended_on_set(ctx, event, &target)?,
         None => None,
     };
+    let closed = match &a.event {
+        Some(event) => hub::item_closed_on_set(ctx, event, &target)?,
+        None => None,
+    };
     ctx.emit(
         EventKind::ItemParked,
         ctx::row_ref(&item),
@@ -2845,6 +2891,9 @@ pub(crate) fn park(ctx: &mut Ctx, a: &ItemPark) -> R<Output> {
     }
     if let Some(job) = ended {
         hub::fire_job_ended_already(ctx, &job)?;
+    }
+    if let Some(other) = closed {
+        hub::fire_item_closed_already(ctx, &other)?;
     }
     Ok(Output::Done)
 }

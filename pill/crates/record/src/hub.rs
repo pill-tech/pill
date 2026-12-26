@@ -21,7 +21,7 @@ use crate::derive;
 use crate::may;
 use crate::reduce::channel::SEALED_SEND_SEGMENT;
 use crate::reduce::item::{reporter_owns, reporter_owns_thread};
-use crate::reduce::sight::{answer_reaches, ask_on_one_wall, item_wall, ItemPlace, Sight, Viewer};
+use crate::reduce::sight::{actor_sees_item, answer_reaches, ask_on_one_wall, item_wall, ItemPlace, Sight, Viewer};
 
 // ------------------------------------------------------- paused and stopped
 
@@ -61,9 +61,24 @@ pub(crate) fn add_wake(
     due_at: Option<Millis>,
     event: Option<String>,
 ) -> R<Wake> {
-    let id = ctx.new_id(RowKind::Wake, &id)?;
     // Set on a routine's run's doing: what it wakes is that run's too.
     let from_routine = crate::reduce::routine::routine_mark(ctx, &ctx.actor.clone())?;
+    let local_key = crate::reduce::direct::by_local_key(ctx)?;
+    add_wake_with_marks(ctx, id, target, due_at, event, local_key, from_routine)
+}
+
+/// [`add_wake`], marked as given, never as whoever acts: a wake that stands
+/// in for another ([`let_go_of_event`]) keeps that one's marks, or none.
+fn add_wake_with_marks(
+    ctx: &mut Ctx,
+    id: Option<WakeId>,
+    target: WakeTarget,
+    due_at: Option<Millis>,
+    event: Option<String>,
+    local_key: bool,
+    from_routine: Option<RoutineId>,
+) -> R<Wake> {
+    let id = ctx.new_id(RowKind::Wake, &id)?;
     let mut wake = Wake {
         id,
         target,
@@ -72,7 +87,7 @@ pub(crate) fn add_wake(
         state: WakeState::Pending,
         fired_at: None,
         from_routine,
-        local_key: crate::reduce::direct::by_local_key(ctx)?,
+        local_key,
         rev: Revision::ZERO,
         created_rev: Revision::ZERO,
     };
@@ -107,69 +122,139 @@ pub(crate) fn cancel_item_wakes(ctx: &mut Ctx, item: &ItemId) -> R<()> {
     Ok(())
 }
 
-/// What still waits on the answer of `ask`, withdrawn, let go: it will
-/// never be answered. Run by every withdrawal ([`withdraw_ask_as`]), once.
-/// Each pending wake on `ask.answered:<ask>` its answer would reach is
-/// cancelled; an item's wake that was also due at a time (`item.park` with
-/// both `until` and the ask) keeps that time as a wake of its own: the
-/// park was for whichever came first, and the ask never will (a second
-/// `item.park` replaces the first's wakes, never adds to them). Each item waiting on it has that wait
-/// resolved as `withdrawn`, so it goes on (or Hive places it), before any
-/// parked item comes back, so an item both waiting on and parked on it is
-/// placed once. An item parked (`Later`) with no park wake left comes back
-/// open (`ItemWoken`, `why: ask_withdrawn`), its stuck word cleared; the
-/// wakes its waits, a time hold and what it closes on need are not park
-/// wakes ([`park_wakes_of`]). Who is told, once each, is
-/// [`tell_ask_withdrawn`]'s to say. An item's wait in an archived project
-/// is resolved all the same (nothing of it is told: [`tell_hive_of_item`]).
-/// A wake or wait the answer would never have reached is left as it was,
-/// as the answer leaves it ([`fire_ask_answered`]). The thread that holds
-/// an open item, whose wake on the answer alone went, is told as one whose
-/// own wake went is ([`claimer_told_of_ask`]).
+/// What still waits on the answer of `ask`, withdrawn, let go
+/// ([`let_go_of_event`], its waits resolved as `withdrawn`): it will never
+/// be answered. Run by every withdrawal ([`withdraw_ask_as`]), once. Who is
+/// told, once each, is [`tell_ask_withdrawn`]'s to say. A wake or wait the
+/// answer would never have reached is left as it was, as the answer leaves
+/// it ([`fire_ask_answered`]).
 fn cancel_ask_wakes(ctx: &mut Ctx, ask: &Ask, why: &str, tell_asker: bool, explicit: bool) -> R<()> {
-    let name = format!("{ASK_ANSWERED}:{}", ask.id);
+    let gone = EventGone {
+        name: &format!("{ASK_ANSWERED}:{}", ask.id),
+        cancelled: json!({ "why": why, "ask": ask.id }),
+        resolved: "withdrawn",
+        woken: json!({ "why": "ask_withdrawn", "ask": ask.id }),
+        keep_thread_times: false,
+        tells_actor: false,
+    };
+    let woken = let_go_of_event(ctx, &gone, &|ctx, target| ask_reaches(ctx, ask, true, target))?;
+    tell_ask_withdrawn(ctx, ask, why, &woken, tell_asker, explicit)
+}
+
+/// An event only the hub fires that will never come now (an ask withdrawn,
+/// an item dropped or gone), and what is said of what waited on it.
+struct EventGone<'a> {
+    /// The event's name, as wakes and waits name it.
+    name: &'a str,
+    /// What each cancelled wake's `WakeCancelled` says.
+    cancelled: serde_json::Value,
+    /// How each item's wait on it is resolved.
+    resolved: &'a str,
+    /// What a parked item's `ItemWoken` says: its `why` is one
+    /// [`woken_directly`] places.
+    woken: serde_json::Value,
+    /// Whether a thread's wake keeps its time half too, as an item's does:
+    /// only where nobody tells the thread its wake was cancelled, so it is
+    /// never left asleep past the time it set. The acting thread's own is
+    /// kept whatever this says, unless `tells_actor`.
+    keep_thread_times: bool,
+    /// Whether the acting thread is told of its own wake as any other is:
+    /// what it did had the hub end this by rule. Otherwise it is told
+    /// nothing of its own doing ([`queue_told`]), so its time half stays.
+    tells_actor: bool,
+}
+
+/// Whether what is let go is a wake of the acting thread's own that nobody
+/// tells it of ([`EventGone::tells_actor`]): its time half is kept, or it
+/// would sleep past the time it set. Not one archived (a thread settling
+/// itself withdraws its asks), which has nothing left to wake.
+fn untold_actor(ctx: &Ctx, gone: &EventGone, target: &WakeTarget) -> R<bool> {
+    match target {
+        WakeTarget::Thread { thread } if !gone.tells_actor && ctx.actor.thread() == Some(thread) => {
+            Ok(ctx.get::<Thread>(thread.as_str())?.is_some_and(|row| row.state != ThreadState::Archived))
+        }
+        _ => Ok(false),
+    }
+}
+
+/// What still waits on an event that will never come, let go, for each
+/// target the event would have reached (`reaches`); answers the threads
+/// whose wakes were cancelled, once each, for the caller to tell: a thread's
+/// own, and the thread at work on an open item whose wake on the event alone
+/// went ([`claimer_reached`]).
+/// Each pending wake on it is cancelled; an item's wake that was also due
+/// at a time (`item.park` with both `until` and the event) keeps that time
+/// as a wake of its own: the park was for whichever came first, and the
+/// event never will (a second `item.park` replaces the first's wakes, never
+/// adds to them). So does the acting thread's own wake, when it is not told
+/// of it ([`untold_actor`]). Each item waiting on it has that wait resolved,
+/// so it goes on (or Hive places it), before any parked item comes back, so
+/// an item both waiting on and parked on it is placed once. An item parked
+/// (`Later`) with no park wake left comes back open (`ItemWoken`), its
+/// stuck word cleared; the wakes its waits, a time hold and what it closes
+/// on need are not park wakes ([`park_wakes_of`]). An item's wait in an
+/// archived project is resolved all the same (nothing of it is told:
+/// [`tell_hive_of_item`]).
+fn let_go_of_event(ctx: &mut Ctx, gone: &EventGone, reaches: &dyn Fn(&Ctx, &WakeTarget) -> R<bool>) -> R<Vec<ThreadId>> {
+    let name = gone.name;
     let mut woken: Vec<ThreadId> = Vec::new();
-    let mut items: Vec<ItemId> = Vec::new();
-    for mut wake in ctx.list::<Wake>("state = 'pending' AND event = ?", &[Sql::Text(name.clone())])? {
-        if !ask_reaches(ctx, ask, true, &wake.target)? {
+    // Each item a wake went of, whether one of them goes back to the hub's
+    // local key, and the routine whose run set one.
+    let mut items: Vec<(ItemId, bool, Option<RoutineId>)> = Vec::new();
+    for mut wake in ctx.list::<Wake>("state = 'pending' AND event = ?", &[Sql::Text(name.to_owned())])? {
+        if !reaches(ctx, &wake.target)? {
             continue;
+        }
+        // Its time half stands on its own, with the marks of the wake it was
+        // half of and no other's: a routine's run's (invariant 9) or the
+        // hub's local key's ([`Wake::local_key`]) only where that one was,
+        // whoever lets go of it now. Added first: the cancelled wake then
+        // never leaves a joined helper settled while it still has a time to
+        // come.
+        let keeps_time = gone.keep_thread_times || matches!(wake.target, WakeTarget::Item { .. }) || untold_actor(ctx, gone, &wake.target)?;
+        if let (Some(due), true) = (wake.due_at, keeps_time) {
+            let (target, local_key, mark) = (wake.target.clone(), wake.local_key, wake.from_routine.clone());
+            with_acting_for(ctx, mark.clone(), |ctx| add_wake_with_marks(ctx, None, target, Some(due), None, local_key, mark))?;
         }
         wake.state = WakeState::Cancelled;
         ctx.put(&mut wake)?;
-        ctx.emit(EventKind::WakeCancelled, ctx::row_ref(&wake), json!({ "why": why, "ask": ask.id }));
+        ctx.emit(EventKind::WakeCancelled, ctx::row_ref(&wake), gone.cancelled.clone());
         match &wake.target {
             WakeTarget::Thread { thread } if !woken.contains(thread) => woken.push(thread.clone()),
             WakeTarget::Item { item } => {
-                // Its time half stands on its own: the park was for
-                // whichever came first, and the ask never will.
-                if let Some(due) = wake.due_at {
-                    add_wake(ctx, None, wake.target.clone(), Some(due), None)?;
-                } else if let Some(claimer) = claimer_told_of_ask(ctx, ask, item)? {
-                    // The thread at work on it was to be woken by it.
-                    if !woken.contains(&claimer) {
+                // The thread at work on it was to be woken by it: told, unless
+                // its time half still will.
+                if wake.due_at.is_none() {
+                    if let Some(claimer) = claimer_reached(ctx, item, reaches)?.filter(|claimer| !woken.contains(claimer)) {
                         woken.push(claimer);
                     }
                 }
-                if !items.contains(item) {
-                    items.push(item.clone());
+                match items.iter_mut().find(|(id, ..)| id == item) {
+                    Some((_, local_key, mark)) => {
+                        *local_key |= wake.local_key;
+                        if mark.is_none() {
+                            *mark = wake.from_routine.clone();
+                        }
+                    }
+                    None => items.push((item.clone(), wake.local_key, wake.from_routine.clone())),
                 }
             }
             _ => {}
         }
     }
-    for waiter in waiters(ctx, "event", &name)? {
+    for waiter in waiters(ctx, "event", name)? {
         let Ok(item) = waiter.parse::<ItemId>() else {
             continue;
         };
-        if ask_reaches(ctx, ask, true, &WakeTarget::Item { item })? {
-            resolve_waits(ctx, &waiter, "withdrawn", &|on| matches!(on, WaitOn::Event { pattern } if *pattern == name))?;
+        if reaches(ctx, &WakeTarget::Item { item })? {
+            resolve_waits(ctx, &waiter, gone.resolved, &|on| matches!(on, WaitOn::Event { pattern } if pattern == name))?;
         }
     }
-    // An item parked on the answer would stay parked for good: with no park
+    // An item parked on the event would stay parked for good: with no park
     // wake left, it comes back open now, and is placed as a fired wake's
     // item is (`react`). One with another park wake left (a time) stays
     // parked until that one; only when it is due moves.
-    for item in &items {
+    for (item, local_key, mark) in &items {
         let Some(mut row) = ctx.get::<Item>(item.as_str())? else {
             continue;
         };
@@ -187,36 +272,46 @@ fn cancel_ask_wakes(ctx: &mut Ctx, ask: &Ask, why: &str, tell_asker: bool, expli
             row.state = ItemState::Open;
             row.stuck = None;
             row.wake_due = wake_due;
-            ctx.put_item(&mut row)?;
-            ctx.emit(EventKind::ItemWoken, ctx::row_ref(&row), json!({ "why": "ask_withdrawn", "ask": ask.id }));
+            // As the wake, fired, would have it ([`fire_wake_as`]): the
+            // worker started on it now is the run's whose wake it was, and
+            // coming back is said on that run's behalf (invariant 9).
+            if mark.is_some() {
+                row.from_routine = mark.clone();
+            }
+            row.local_key |= local_key;
+            with_acting_for(ctx, mark.clone(), |ctx| {
+                ctx.put_item(&mut row)?;
+                ctx.emit(EventKind::ItemWoken, ctx::row_ref(&row), gone.woken.clone());
+                Ok(())
+            })?;
         } else if row.wake_due != wake_due {
             row.wake_due = wake_due;
             ctx.put_item(&mut row)?;
         }
     }
-    tell_ask_withdrawn(ctx, ask, why, &woken, tell_asker, explicit)
+    Ok(woken)
 }
 
-/// The thread that hears an open item's wake on `ask`, withdrawn, was
-/// cancelled: its live claimer ([`live_claimer`]), which the wake would have
-/// woken. Only one the ask reaches itself, as its own wake on it would have
-/// to be: what it is told names the ask by its title, and the item's work
-/// may see an ask its claimer does not.
-fn claimer_told_of_ask(ctx: &Ctx, ask: &Ask, item: &ItemId) -> R<Option<ThreadId>> {
+/// The thread that hears an open item's wake on an event that will never
+/// come was cancelled: its live claimer ([`live_claimer`]), which the wake
+/// would have woken. Only one the event reaches itself (`reaches`), as its
+/// own wake on it would have to be: what it is told names the ask or the
+/// item by its title, and the item's work may see one its claimer does not.
+fn claimer_reached(ctx: &Ctx, item: &ItemId, reaches: &dyn Fn(&Ctx, &WakeTarget) -> R<bool>) -> R<Option<ThreadId>> {
     let Some(row) = ctx.get::<Item>(item.as_str())?.filter(|row| row.state == ItemState::Open) else {
         return Ok(None);
     };
     let Some(claimer) = live_claimer(ctx, &row)? else {
         return Ok(None);
     };
-    let reached = ask_reaches(ctx, ask, true, &WakeTarget::Thread { thread: claimer.id.clone() })?;
+    let reached = reaches(ctx, &WakeTarget::Thread { thread: claimer.id.clone() })?;
     Ok(reached.then_some(claimer.id))
 }
 
 /// Who is told of a withdrawn ask, once each (never the one acting:
 /// [`queue_told`]; never an archived thread, nor a thread of an archived
 /// or gone project, which has nobody to run a turn for:
-/// [`may_be_told_of_ask`]). Each thread whose wake on the answer was
+/// [`may_hear_of_cancelled`]). Each thread whose wake on the answer was
 /// cancelled (`woken`) is told, so a thread waiting on the ask is never
 /// left asleep for good, but for the threads its caller tells itself
 /// (`asker`, below). With `askers`, the record's withdrawals that explain
@@ -244,12 +339,12 @@ fn tell_ask_withdrawn(ctx: &mut Ctx, ask: &Ask, why: &str, woken: &[ThreadId], a
     if askers {
         if let Some(asker) = &ask.thread {
             let line = if woken.contains(asker) { cancelled.clone() } else { said.clone() };
-            if may_be_told_of_ask(ctx, asker)? {
+            if may_hear_of_cancelled(ctx, asker)? {
                 queue_told(ctx, asker, &line)?;
             }
         }
         for thread in woken.iter().filter(|thread| Some(*thread) != ask.thread.as_ref()) {
-            if may_be_told_of_ask(ctx, thread)? {
+            if may_hear_of_cancelled(ctx, thread)? {
                 queue_told(ctx, thread, &cancelled)?;
             }
         }
@@ -263,19 +358,19 @@ fn tell_ask_withdrawn(ctx: &mut Ctx, ask: &Ask, why: &str, woken: &[ThreadId], a
     });
     let spoken_for = |thread: &ThreadId| asker.as_ref() == Some(thread) || (explicit && ask.merged.iter().any(|m| m.thread.as_ref() == Some(thread)));
     for thread in woken.iter().filter(|thread| !spoken_for(thread)) {
-        if may_be_told_of_ask(ctx, thread)? {
+        if may_hear_of_cancelled(ctx, thread)? {
             queue_told(ctx, thread, &cancelled)?;
         }
     }
     Ok(())
 }
 
-/// Whether a thread whose wake on a withdrawn ask was cancelled may be told
-/// of it: not one of a project archived or gone, which runs no turn and
-/// has no Hive to tell (as [`tell_ask_thread`] has it; a project archived
-/// takes back its asks as it ends, and its threads are told nothing more).
-/// Its wake is cancelled all the same.
-fn may_be_told_of_ask(ctx: &Ctx, thread: &ThreadId) -> R<bool> {
+/// Whether a thread whose wake was cancelled (its ask withdrawn, its item
+/// dropped) may be told of it: not one of a project archived or gone, which
+/// runs no turn and has no Hive to tell (as [`tell_ask_thread`] has it; a
+/// project archived takes back its asks as it ends, and its threads are
+/// told nothing more). Its wake is cancelled all the same.
+fn may_hear_of_cancelled(ctx: &Ctx, thread: &ThreadId) -> R<bool> {
     let Some(row) = ctx.get::<Thread>(thread.as_str())? else {
         return Ok(false);
     };
@@ -1281,19 +1376,20 @@ fn wake_fired(ctx: &mut Ctx, event: &Event) -> R<()> {
 
 /// An item came back open with no wake fired for it ([`EventKind::ItemWoken`]
 /// with no `WakeFired` after it): resumed by hand (`item.resume`), or its
-/// last wake cancelled as the ask it was parked on was withdrawn
-/// ([`cancel_ask_wakes`]). Placed as a fired wake's item is ([`item_woken`]).
+/// last wake cancelled as what it was parked on will never come: the ask
+/// withdrawn, the item dropped or gone ([`let_go_of_event`]). Placed as a
+/// fired wake's item is ([`item_woken`]).
 fn woken_directly(ctx: &mut Ctx, event: &Event) -> R<()> {
-    if event.detail["resumed"] == true || event.detail["why"] == "ask_withdrawn" {
+    if event.detail["resumed"] == true || matches!(event.detail["why"].as_str(), Some("ask_withdrawn" | "item_dropped" | "item_gone")) {
         return item_woken(ctx, &event.row.id, "item_woken");
     }
     Ok(())
 }
 
 /// An item woken (a wake fired, resumed by hand, or let go by a withdrawn
-/// ask): one nobody holds by name is started by the hub itself when it may
-/// ([`auto_dispatch`]), else Hive is told, to place it, if the project's
-/// work sees it. `trigger` names why, for the sweep.
+/// ask or a dropped item): one nobody holds by name is started by the hub
+/// itself when it may ([`auto_dispatch`]), else Hive is told, to place it,
+/// if the project's work sees it. `trigger` names why, for the sweep.
 fn item_woken(ctx: &mut Ctx, id: &str, trigger: &str) -> R<()> {
     let Some(it) = ctx.get::<Item>(id)? else {
         return Ok(());
@@ -1431,7 +1527,8 @@ fn overlap_settled(ctx: &mut Ctx, event: &Event) -> R<()> {
 
 /// An item closed (`closed`) or dropped: by hand, or skipped by the hub
 /// (`skipped`, [`auto_skip_item`]). What waited on it goes on, by the
-/// conditions and skip rules its waits name; holds it releases are
+/// conditions and skip rules its waits name; what waits on the event
+/// `item.closed:<item>` fires, or is let go; holds it releases are
 /// released, and check-in holds it ends are ended, before anything is
 /// started or Hive is told.
 fn item_done(ctx: &mut Ctx, id: &str, closed: bool, skipped: bool) -> R<()> {
@@ -1485,6 +1582,14 @@ fn item_done(ctx: &mut Ctx, id: &str, closed: bool, skipped: bool) -> R<()> {
         if closed && !skip {
             started |= ctx.get::<Item>(&waiter)?.map_or(Ok(false), |w| pending_by_rule(ctx, &w))?;
         }
+    }
+    // What waits on `item.closed:<item>` fires, or is let go when it never
+    // will: before the hub starts what it can, so what that readies is swept
+    // with the rest.
+    if closed {
+        item_closed_wakes(ctx, &item)?;
+    } else {
+        cancel_item_closed_wakes(ctx, &item, if skipped { "skipped" } else { "dropped" }, skipped)?;
     }
     // What a released hold held, now waiting on nothing but rule-driven
     // work, goes on by rule too.
@@ -1603,15 +1708,22 @@ fn skip_words(upstream: &Item, closed: bool) -> String {
 /// ([`item_done`]).
 pub(crate) fn auto_skip_item(ctx: &mut Ctx, id: &str, why: &str) -> R<()> {
     // The hub skips it, by rule: what the skip withdraws, cancels and says
-    // is the hub's, never whoever closed what it waited on.
+    // is the hub's, never whoever closed what it waited on. Read before the
+    // hub acts, which has neither: whose run's doing it goes back to
+    // (invariant 9), and whether to the hub's local key.
+    let mark = crate::reduce::routine::routine_mark(ctx, &ctx.actor.clone())?;
+    let by_key = crate::reduce::direct::by_local_key(ctx)?;
     let by = std::mem::replace(&mut ctx.actor, Actor::Hub);
-    let done = skip_as_hub(ctx, id, why);
+    let done = skip_as_hub(ctx, id, why, mark, by_key);
     ctx.actor = by;
     done
 }
 
-/// [`auto_skip_item`], with the hub as the actor.
-fn skip_as_hub(ctx: &mut Ctx, id: &str, why: &str) -> R<()> {
+/// [`auto_skip_item`], with the hub as the actor. What the withdrawal of its
+/// asks tells other threads carries the marks of whoever set the skip off,
+/// as what the skip itself tells does ([`cancel_item_closed_wakes`]):
+/// routine `mark`'s run's, and the hub's local key's (`by_key`).
+fn skip_as_hub(ctx: &mut Ctx, id: &str, why: &str, mark: Option<RoutineId>, by_key: bool) -> R<()> {
     let Some(mut item) = ctx.get::<Item>(id)? else {
         return Ok(());
     };
@@ -1641,9 +1753,10 @@ fn skip_as_hub(ctx: &mut Ctx, id: &str, why: &str) -> R<()> {
     // never this row as it was.
     ctx.put_item(&mut item)?;
     let note = format!("its item was skipped: {why}");
-    for mut ask in going {
-        withdraw_ask_telling_asker(ctx, &mut ask, &note)?;
-    }
+    let local_key = std::mem::replace(&mut ctx.local_key, by_key);
+    let withdrawn = with_acting_for(ctx, mark, |ctx| going.iter_mut().try_for_each(|ask| withdraw_ask_telling_asker(ctx, ask, &note)));
+    ctx.local_key = local_key;
+    withdrawn?;
     touch_things(ctx, &item.id)?;
     ctx.emit(
         EventKind::ItemDropped,
@@ -2866,10 +2979,12 @@ pub(crate) fn ask_named_by(event: &str) -> Option<&str> {
 }
 
 /// Whether `event` is a name only the hub fires: `ask.answered` and any
-/// `ask.answered:<ask>` (an empty ask too). What waits on one is reached
-/// only by an ask's answer, as [`ask_reaches`] allows, never by a report.
+/// `ask.answered:<ask>` (an empty ask too), and a job's end or an item's
+/// close alike ([`is_job_event`], [`is_item_event`]). What waits on one is
+/// reached only by the answer, end or close it names, as [`ask_reaches`],
+/// [`job_reaches`] and [`item_reaches`] allow, never by a report.
 pub(crate) fn is_reserved_event(event: &str) -> bool {
-    event == ASK_ANSWERED || ask_named_by(event).is_some() || is_job_event(event)
+    event == ASK_ANSWERED || ask_named_by(event).is_some() || is_job_event(event) || is_item_event(event)
 }
 
 /// Refuses a report naming an event only the hub fires, before anything
@@ -2879,6 +2994,10 @@ pub(crate) fn reject_reserved_event(event: Option<&str>) -> R<()> {
     match event {
         Some(name) if is_job_event(name) => ctx::invalid(format!(
             "`{}` is an event only the hub fires, when a job ends; report another event name",
+            as_data(name)
+        )),
+        Some(name) if is_item_event(name) => ctx::invalid(format!(
+            "`{}` is an event only the hub fires, when an item closes; report another event name",
             as_data(name)
         )),
         Some(name) if is_reserved_event(name) => ctx::invalid(format!(
@@ -3127,6 +3246,16 @@ pub(crate) fn fire_answered_already(ctx: &mut Ctx, ask: &Ask) -> R<()> {
     deliver_thread_wakes(ctx, deliveries)
 }
 
+/// The names of a range that wakes still pending wait on: through the
+/// pending wakes, or the events' range where statistics say it is smaller.
+pub(crate) const PENDING_WAKES_ON: &str =
+    "SELECT DISTINCT event FROM r_wake WHERE gone = 0 AND state = 'pending' AND event >= ?1 AND event < ?2";
+
+/// The names of a range that items' open event waits are on: that range of
+/// the edges' index.
+pub(crate) const EVENT_WAITS_ON: &str =
+    "SELECT DISTINCT on_id FROM wait_edge WHERE on_kind = 'event' AND on_id >= ?1 AND on_id < ?2";
+
 /// Fires what still waits on `ask.answered:<ask>` for an ask answered
 /// already: a wait or wake set before the hub fired these (a record from
 /// before it did), one that raced the answer, or one a paused project
@@ -3139,16 +3268,12 @@ pub(crate) fn sweep_answered_asks(ctx: &mut Ctx) -> R<()> {
     let high = format!("{ASK_ANSWERED};");
     let mut names = BTreeSet::new();
     {
-        let mut stmt = ctx.conn.prepare_cached(
-            "SELECT DISTINCT event FROM r_wake WHERE gone = 0 AND state = 'pending' AND event >= ?1 AND event < ?2",
-        )?;
+        let mut stmt = ctx.conn.prepare_cached(PENDING_WAKES_ON)?;
         let mut rows = stmt.query([low.as_str(), high.as_str()])?;
         while let Some(row) = rows.next()? {
             names.insert(row.get::<_, String>(0)?);
         }
-        let mut stmt = ctx.conn.prepare_cached(
-            "SELECT DISTINCT on_id FROM wait_edge WHERE on_kind = 'event' AND on_id >= ?1 AND on_id < ?2",
-        )?;
+        let mut stmt = ctx.conn.prepare_cached(EVENT_WAITS_ON)?;
         let mut rows = stmt.query([low.as_str(), high.as_str()])?;
         while let Some(row) = rows.next()? {
             names.insert(row.get::<_, String>(0)?);
@@ -3358,16 +3483,12 @@ pub(crate) fn sweep_ended_jobs(ctx: &mut Ctx) -> R<()> {
     let high = format!("{JOB_ENDED};");
     let mut names = BTreeSet::new();
     {
-        let mut stmt = ctx.conn.prepare_cached(
-            "SELECT DISTINCT event FROM r_wake WHERE gone = 0 AND state = 'pending' AND event >= ?1 AND event < ?2",
-        )?;
+        let mut stmt = ctx.conn.prepare_cached(PENDING_WAKES_ON)?;
         let mut rows = stmt.query([low.as_str(), high.as_str()])?;
         while let Some(row) = rows.next()? {
             names.insert(row.get::<_, String>(0)?);
         }
-        let mut stmt = ctx.conn.prepare_cached(
-            "SELECT DISTINCT on_id FROM wait_edge WHERE on_kind = 'event' AND on_id >= ?1 AND on_id < ?2",
-        )?;
+        let mut stmt = ctx.conn.prepare_cached(EVENT_WAITS_ON)?;
         let mut rows = stmt.query([low.as_str(), high.as_str()])?;
         while let Some(row) = rows.next()? {
             names.insert(row.get::<_, String>(0)?);
@@ -3413,6 +3534,222 @@ pub(crate) fn let_go_of_ended_jobs(ctx: &mut Ctx) -> R<()> {
         }
     }
     Ok(())
+}
+
+// --------------------------------------------------- an item's close, as an event
+
+/// The stem of the name a thread or item waits on for an item's close:
+/// `item.closed:<item>`. The bare name is never one to wait on: no item is
+/// the waiter's own as an ask or a job is.
+pub(crate) const ITEM_CLOSED: &str = "item.closed";
+
+/// The item `item.closed:<item>` names, if the event is one.
+pub(crate) fn item_named_by(event: &str) -> Option<&str> {
+    event.strip_prefix(ITEM_CLOSED).and_then(|rest| rest.strip_prefix(':'))
+}
+
+/// Whether `event` is `item.closed` or an `item.closed:<item>` (an empty
+/// item too): a name only the hub fires, as an item closes.
+pub(crate) fn is_item_event(event: &str) -> bool {
+    event == ITEM_CLOSED || item_named_by(event).is_some()
+}
+
+/// Whether an item's close reaches a wake's target (an item waiting on an
+/// event is reached as a wake on that item): a thread that sees the item
+/// ([`Viewer::sees_item`]), never a contact's conversation, which is told
+/// nothing of the workspace's work; and an item every side of whose place
+/// sees it ([`ItemPlace::sees_item`]), never the item itself. So a close is
+/// never told across a sealed compartment's wall, nor to what the assistant
+/// holds it from.
+fn item_reaches(ctx: &Ctx, item: &Item, target: &WakeTarget) -> R<bool> {
+    match target {
+        WakeTarget::Thread { thread } => {
+            let Some(row) = ctx.get::<Thread>(thread.as_str())? else {
+                return Ok(false);
+            };
+            if is_contact_wake_thread(ctx, &row)? {
+                return Ok(false);
+            }
+            Viewer::thread(ctx, &row)?.sees_item(ctx, item)
+        }
+        WakeTarget::Item { item: target } => {
+            if *target == item.id {
+                return Ok(false);
+            }
+            let Some(row) = ctx.get::<Item>(target.as_str())? else {
+                return Ok(false);
+            };
+            ItemPlace::of(ctx, &row)?.sees_item(ctx, item)
+        }
+    }
+}
+
+/// A wake or a wait is set on `event` for `target`. The bare `item.closed`
+/// is refused: nothing would ever fire it. On `item.closed:<item>` the item
+/// must be one the caller sees and whose close reaches the target: any
+/// other, one not there or the target itself, is refused alike, word for
+/// word and whatever its state, so nothing is learned of an item out of
+/// sight. One dropped is refused: it would never fire. Returns the item
+/// when it is closed already, for [`fire_item_closed_already`] once the
+/// wake or wait is set.
+pub(crate) fn item_closed_on_set(ctx: &Ctx, event: &str, target: &WakeTarget) -> R<Option<Item>> {
+    // Read with the space around it cut, so ` item.closed:<item>` is never
+    // kept as a name of its own that nothing fires.
+    let name = event.trim();
+    if name == ITEM_CLOSED {
+        return ctx::invalid("bare `item.closed` is not a wake event; name the item as `item.closed:<item_id>`");
+    }
+    let Some(id) = item_named_by(name) else {
+        return Ok(None);
+    };
+    // Seen and reaching, checked before its state.
+    let item = match ctx.get::<Item>(id)? {
+        Some(item) if name == event && actor_sees_item(ctx, &item)? && item_reaches(ctx, &item, target)? => item,
+        _ => {
+            return ctx::invalid(format!(
+                "`{}` names no item whose close reaches it: name another item in sight",
+                as_data(event)
+            ))
+        }
+    };
+    match item.state {
+        ItemState::Dropped => ctx::conflict(format!("{id} was dropped and will never close; wait on something else")),
+        ItemState::Closed => Ok(Some(item)),
+        ItemState::Open | ItemState::Later => Ok(None),
+    }
+}
+
+/// Fires the pending wakes on `item.closed:<item>` that the close reaches,
+/// and resolves the open event waits on it of the items it reaches. Only
+/// pending wakes and open waits are matched, so one that fired never fires
+/// twice; one a paused or stopped project holds stays pending, for
+/// [`sweep_closed_items`] once it runs again. What the wakes' threads are
+/// told is added to `deliveries`, for [`deliver_thread_wakes`].
+fn fire_item_closed(ctx: &mut Ctx, item: &Item, deliveries: &mut Vec<WakeDelivery>) -> R<()> {
+    let name = format!("{ITEM_CLOSED}:{}", item.id);
+    for wake in ctx.list::<Wake>("state = 'pending' AND event = ?", &[Sql::Text(name.clone())])? {
+        if !item_reaches(ctx, item, &wake.target)? {
+            continue;
+        }
+        let Some(delivery) = fire_wake_into(ctx, wake, Some(&name), None, None)? else {
+            continue;
+        };
+        // It reaches the waiting item's work; the thread at work on that
+        // hears of it only when the close reaches the thread itself: the
+        // wake's event names the item.
+        if delivery.item.is_none() || item_reaches(ctx, item, &WakeTarget::Thread { thread: delivery.thread.clone() })? {
+            deliveries.push(delivery);
+        }
+    }
+    for waiter in waiters(ctx, "event", &name)? {
+        let Ok(target) = waiter.parse::<ItemId>() else {
+            continue;
+        };
+        if item_reaches(ctx, item, &WakeTarget::Item { item: target })? {
+            resolve_waits(ctx, &waiter, "arrived", &|on| matches!(on, WaitOn::Event { pattern } if *pattern == name))?;
+        }
+    }
+    Ok(())
+}
+
+/// An item closed: what waits on `item.closed:<item>` fires, each thread
+/// told once however many of its wakes fired.
+fn item_closed_wakes(ctx: &mut Ctx, item: &Item) -> R<()> {
+    let mut deliveries = Vec::new();
+    fire_item_closed(ctx, item, &mut deliveries)?;
+    deliver_thread_wakes(ctx, deliveries)
+}
+
+/// A wake or wait set on an item closed already fires at once, as it would
+/// have when the item closed.
+pub(crate) fn fire_item_closed_already(ctx: &mut Ctx, item: &Item) -> R<()> {
+    item_closed_wakes(ctx, item)
+}
+
+/// What still waits on `item.closed:<item>` for an item dropped, let go
+/// ([`let_go_of_event`], its waits resolved as `why`: `dropped`, or
+/// `skipped` when the hub skipped it): it will never close. Each thread
+/// whose wake was cancelled, or that is at work on an item whose wake was,
+/// is told, once, so none is left asleep for good: never an archived one,
+/// nor one of an archived or gone project ([`may_hear_of_cancelled`]). The
+/// one that dropped it is not told, and keeps its own wake's time half
+/// ([`untold_actor`]); skipped by the hub (`by_rule`, [`auto_skip_item`]),
+/// whoever closed what it waited on dropped nothing, and is told as any
+/// other. It stays the one acting throughout, so what is told carries its
+/// marks (a routine's run's, the local key's), and a Hive thread is not
+/// told by a check-in of the waits it resolved ([`resolve_waits`]). A wake
+/// or wait the close would never have reached is left as it was, as the
+/// close leaves it ([`fire_item_closed`]).
+fn cancel_item_closed_wakes(ctx: &mut Ctx, item: &Item, why: &str, by_rule: bool) -> R<()> {
+    let name = format!("{ITEM_CLOSED}:{}", item.id);
+    let gone = EventGone {
+        name: &name,
+        cancelled: json!({ "why": why, "item": item.id }),
+        resolved: why,
+        woken: json!({ "why": "item_dropped", "item": item.id }),
+        keep_thread_times: false,
+        tells_actor: by_rule,
+    };
+    let woken = let_go_of_event(ctx, &gone, &|ctx, target| item_reaches(ctx, item, target))?;
+    let line = format!("Item \u{201c}{}\u{201d} ({}) was {why} and will never close. Your wake on `{name}` was cancelled.", as_data(&item.title), item.id);
+    for thread in &woken {
+        if !may_hear_of_cancelled(ctx, thread)? {
+            continue;
+        }
+        if by_rule {
+            told_anyway(ctx, thread, &[&line], true, &[])?;
+        } else {
+            queue_told(ctx, thread, &line)?;
+        }
+    }
+    Ok(())
+}
+
+/// Fires, or lets go of, what still waits on `item.closed:<item>` for an
+/// item that is over already: a wake or wait set before the hub fired these
+/// (a record from before it did), or one a paused project held. A closed
+/// item's fire; a dropped one's are let go; those naming no item there is
+/// (one removed, or a name that never was one) are let go with nobody told,
+/// a thread's wake keeping its time half. Run on every tick; each read goes
+/// by an index ([`PENDING_WAKES_ON`], [`EVENT_WAITS_ON`]), and a row it
+/// settles is read no more. One the close does not reach is left pending, as
+/// [`sweep_answered_asks`] leaves its own.
+pub(crate) fn sweep_closed_items(ctx: &mut Ctx) -> R<()> {
+    let low = format!("{ITEM_CLOSED}:");
+    let high = format!("{ITEM_CLOSED};");
+    let mut names = BTreeSet::new();
+    for sql in [PENDING_WAKES_ON, EVENT_WAITS_ON] {
+        let mut stmt = ctx.conn.prepare_cached(sql)?;
+        let mut rows = stmt.query([low.as_str(), high.as_str()])?;
+        while let Some(row) = rows.next()? {
+            names.insert(row.get::<_, String>(0)?);
+        }
+    }
+    let mut deliveries = Vec::new();
+    for name in names {
+        let Some(id) = item_named_by(&name) else {
+            continue;
+        };
+        match ctx.get::<Item>(id)? {
+            Some(item) => match item.state {
+                ItemState::Closed => fire_item_closed(ctx, &item, &mut deliveries)?,
+                ItemState::Dropped => cancel_item_closed_wakes(ctx, &item, "dropped", false)?,
+                ItemState::Open | ItemState::Later => {}
+            },
+            None => {
+                let gone = EventGone {
+                    name: &name,
+                    cancelled: json!({ "why": "item_gone", "item": id }),
+                    resolved: "gone",
+                    woken: json!({ "why": "item_gone", "item": id }),
+                    keep_thread_times: true,
+                    tells_actor: false,
+                };
+                let_go_of_event(ctx, &gone, &|_, _| Ok(true))?;
+            }
+        }
+    }
+    deliver_thread_wakes(ctx, deliveries)
 }
 
 /// Whether a paused or stopped project holds a thread's turns now.
@@ -7415,6 +7752,7 @@ pub struct HubTickTiming {
     pub fire_due_wakes_ms: u64,
     pub sweep_answered_asks_ms: u64,
     pub sweep_ended_jobs_ms: u64,
+    pub sweep_closed_items_ms: u64,
     pub let_go_of_ended_jobs_ms: u64,
     pub release_due_holds_ms: u64,
     pub resume_due_outcomes_ms: u64,
@@ -7434,13 +7772,14 @@ pub struct HubTickTiming {
 
 impl HubTickTiming {
     /// Each phase by name, in the order the tick runs them.
-    pub fn phases(&self) -> [(&'static str, u64); 20] {
+    pub fn phases(&self) -> [(&'static str, u64); 21] {
         [
             ("lapse_leases", self.lapse_leases_ms),
             ("lapse_resource_leases", self.lapse_resource_leases_ms),
             ("fire_due_wakes", self.fire_due_wakes_ms),
             ("sweep_answered_asks", self.sweep_answered_asks_ms),
             ("sweep_ended_jobs", self.sweep_ended_jobs_ms),
+            ("sweep_closed_items", self.sweep_closed_items_ms),
             ("let_go_of_ended_jobs", self.let_go_of_ended_jobs_ms),
             ("release_due_holds", self.release_due_holds_ms),
             ("resume_due_outcomes", self.resume_due_outcomes_ms),
@@ -7479,6 +7818,7 @@ pub(crate) fn tick_timed(ctx: &mut Ctx, sweep_idle: bool, check_ins: &mut CheckI
     timed(&mut t.fire_due_wakes_ms, || fire_due_wakes(ctx))?;
     timed(&mut t.sweep_answered_asks_ms, || sweep_answered_asks(ctx))?;
     timed(&mut t.sweep_ended_jobs_ms, || sweep_ended_jobs(ctx))?;
+    timed(&mut t.sweep_closed_items_ms, || sweep_closed_items(ctx))?;
     timed(&mut t.let_go_of_ended_jobs_ms, || let_go_of_ended_jobs(ctx))?;
     timed(&mut t.release_due_holds_ms, || release_due_holds(ctx))?;
     timed(&mut t.resume_due_outcomes_ms, || resume_due_outcomes(ctx))?;
@@ -15877,12 +16217,12 @@ mod reserved_event_tests {
     }
 
     #[test]
-    fn the_reserved_names_are_the_asks_answer_a_jobs_end_and_nothing_else() {
-        for name in ["ask.answered", "ask.answered:ask_01ARZ3NDEKTSV4RRFFQ69G5FAV", "ask.answered:", "job.ended", "job.ended:job_01ARZ3NDEKTSV4RRFFQ69G5FAV", "job.ended:"] {
+    fn the_reserved_names_are_the_asks_answer_a_jobs_end_an_items_close_and_nothing_else() {
+        for name in ["ask.answered", "ask.answered:ask_01ARZ3NDEKTSV4RRFFQ69G5FAV", "ask.answered:", "job.ended", "job.ended:job_01ARZ3NDEKTSV4RRFFQ69G5FAV", "job.ended:", "item.closed", "item.closed:itm_01ARZ3NDEKTSV4RRFFQ69G5FAV", "item.closed:"] {
             assert!(is_reserved_event(name), "{name}");
             assert!(matches!(reject_reserved_event(Some(name)), Err(Stop::No(Rejected::Invalid { .. }))), "{name}");
         }
-        for name in ["ci.passed", "ask.answered.later", "ask.answeredx", "Ask.Answered", " ask.answered", "", "job.endedx", "job.ended.later", "Job.Ended"] {
+        for name in ["ci.passed", "ask.answered.later", "ask.answeredx", "Ask.Answered", " ask.answered", "", "job.endedx", "job.ended.later", "Job.Ended", "item.closedx", "item.closed.later", "Item.Closed"] {
             assert!(!is_reserved_event(name), "{name}");
             assert!(reject_reserved_event(Some(name)).is_ok(), "{name}");
         }
@@ -16558,6 +16898,64 @@ mod wake_line_tests {
         }
         assert_eq!(wake_text(&on_item(due), None, None), "Your wake wak_01JD0000000000000000000000 fired (for itm_01JD0000000000000000000000): it was set for 2027-01-15 08:00:00 UTC.");
         assert_eq!(wake_text(&on_item(None), None, None), "Your wake wak_01JD0000000000000000000000 fired (for itm_01JD0000000000000000000000).");
+    }
+}
+
+#[cfg(test)]
+mod event_sweep_plan_tests {
+    //! What each tick reads to find the events only the hub fires that
+    //! something still waits on ([`super::sweep_closed_items`], and the
+    //! answers' and jobs' sweeps alike) keeps to its indexes, with no
+    //! statistics (as every live record runs) and with them.
+
+    use pill_proto::Actor;
+    use rusqlite::Connection;
+
+    use super::{EVENT_WAITS_ON, PENDING_WAKES_ON};
+
+    /// Wakes nearly all long fired, and waits on items and events, as a
+    /// busy record keeps them.
+    fn seed(conn: &Connection) {
+        let mut wake = conn
+            .prepare("INSERT INTO r_wake (id, rev, created_rev, gone, body, state, target_kind, target_id, due_at, event) VALUES (?1, 1, 1, 0, '{}', ?2, 'thread', 'thr_1', NULL, ?3)")
+            .unwrap();
+        let mut edge = conn.prepare("INSERT INTO wait_edge (item, on_kind, on_id) VALUES (?1, ?2, ?3)").unwrap();
+        for k in 0..3_000 {
+            let state = if k % 50 == 0 { "pending" } else { "fired" };
+            let event = format!("{}:x{k:05}", ["ask.answered", "job.ended", "item.closed"][k % 3]);
+            wake.execute(rusqlite::params![format!("wak_01JD00000000000000000{k:05}"), state, event]).unwrap();
+            edge.execute(rusqlite::params![format!("itm_01JD00000000000000000{k:05}"), if k % 2 == 0 { "item" } else { "event" }, event]).unwrap();
+        }
+    }
+
+    fn steps(conn: &Connection, sql: &str) -> Vec<String> {
+        let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        let rows = stmt.query_map(["item.closed:", "item.closed;"], |row| row.get::<_, String>(3)).unwrap();
+        rows.collect::<Result<_, _>>().unwrap()
+    }
+
+    #[test]
+    fn the_sweeps_read_no_table_whole() {
+        let mut store = crate::SqliteStore::in_memory().unwrap();
+        store
+            .with_ctx(Actor::Hub, 1_000, |ctx| {
+                seed(ctx.conn);
+                for when in ["without statistics", "analyzed"] {
+                    if when == "analyzed" {
+                        ctx.conn.execute_batch("ANALYZE").unwrap();
+                    }
+                    for (sql, table) in [(PENDING_WAKES_ON, "r_wake"), (EVENT_WAITS_ON, "wait_edge")] {
+                        let steps = steps(ctx.conn, sql);
+                        eprintln!("{table} {when}: {steps:?}");
+                        let through = |index: &str| steps.iter().any(|s| s.starts_with(&format!("SEARCH {table} USING ")) && s.contains(&format!("INDEX {index}")));
+                        let indexes = if table == "r_wake" { ["r_wake_i0 (state=?)", "r_wake_i2 (event>? AND event<?)"] } else { ["wait_edge_on (on_kind=? AND on_id>? AND on_id<?)"; 2] };
+                        assert!(indexes.iter().any(|index| through(index)), "{table} {when} reads through {indexes:?}: {steps:?}");
+                        assert!(!steps.iter().any(|s| s.starts_with("SCAN")), "{table} {when} scans: {steps:?}");
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
     }
 }
 

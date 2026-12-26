@@ -1188,3 +1188,61 @@ fn the_local_key_leaves_no_note_for_a_threads_next_session() {
     as_him(&mut w, &Shown::LocalKey, command("thread.rotate", json!({ "thread": work, "handoff": "Mind the deploy" })));
     assert_eq!(note(&w, &work).as_deref(), Some("Mind the deploy"));
 }
+
+/// A wake or a park the local key set keeps its mark when the event it
+/// waited for will never come (an item dropped, an ask withdrawn): on the
+/// time half that stands alone, and on the parked item that comes back,
+/// whose worker goes back to that key. Set from the device, neither is
+/// marked. Who says so changes neither: one of his devices, the key itself,
+/// or a thread on a turn the key set off.
+#[test]
+fn what_an_event_that_never_comes_leaves_of_the_local_keys_wake_keeps_its_mark() {
+    for (keys, dropped, by) in [true, false].into_iter().flat_map(|keys| [true, false].map(|dropped| (keys, dropped))).flat_map(|(keys, dropped)| ["phone", "key", "thread"].map(|by| (keys, dropped, by))) {
+        let (mut w, _, work, phone) = desk();
+        let project = w.project("Spring launch");
+        let outcome = w.outcome(&project, "The kit ships");
+        let mut file = |title: &str| w.file(w.member(), item_under(&outcome, title)).0;
+        let (dep, timed, parked) = (file("Print the kit"), file("Ship the kit"), file("Send the invoice"));
+        let asker = w.thread(Some(&project), "Asking");
+        let (event, over) = if dropped {
+            (format!("item.closed:{dep}"), command("item.drop", json!({ "item": dep, "note": "Not needed" })))
+        } else {
+            let ask: AskId = made(&w.ok(
+                World::agent(&asker),
+                command(
+                    "ask.raise",
+                    json!({
+                        "thread": asker,
+                        "title": "Which venue for the launch?",
+                        "context": "The launch needs a venue booked this week; the answer decides where the stalls go.",
+                        "parts": [{ "id": "p1", "kind": "text", "question": "Which venue?" }],
+                    }),
+                ),
+            ));
+            (format!("ask.answered:{ask}"), command("ask.withdraw", json!({ "ask": ask, "note": "" })))
+        };
+        let shown = if keys { Shown::LocalKey } else { phone.clone() };
+        let until = w.now + DAY;
+        as_him(&mut w, &shown, command("wake.set", json!({ "target": { "kind": "item", "item": timed }, "due_at": until, "event": event })));
+        as_him(&mut w, &shown, command("item.park", json!({ "item": parked, "event": event })));
+        assert!(!w.item(&timed).local_key && !w.item(&parked).local_key, "the premise: the items themselves are unmarked");
+
+        match by {
+            "phone" => drop(as_him(&mut w, &phone, over)),
+            "key" => drop(as_him(&mut w, &Shown::LocalKey, over)),
+            _ => {
+                told(&mut w, &Shown::LocalKey, &asker, "That is off");
+                assert!(row(&w, &asker).local_key, "the premise: on the key's turn");
+                w.ok(World::agent(&asker), over);
+            }
+        }
+        let what = format!("the key's: {keys}, dropped: {dropped}, by the {by}");
+        let kept: Vec<Wake> = w.store.all::<Wake>().unwrap().into_iter().filter(|wake| wake.state == WakeState::Pending).collect();
+        assert_eq!(kept.iter().map(|wake| (wake.due_at, wake.event.clone(), wake.local_key)).collect::<Vec<_>>(), [(Some(until), None, keys)], "{what}");
+        assert_eq!((w.item(&parked).state, w.item(&parked).local_key), (ItemState::Open, keys), "{what}");
+        w.now = until;
+        w.tick();
+        assert_eq!(w.item(&timed).local_key, keys, "{what}: as it fires");
+        assert!(!row(&w, &work).local_key);
+    }
+}
