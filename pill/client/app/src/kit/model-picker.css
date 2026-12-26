@@ -747,7 +747,7 @@ html[data-u-at="desk"] .u-mp-row:is(:hover, :has(:focus-visible), .u-mp-pt, .u-m
   stroke-linecap: round;
   stroke-linejoin: round;
 }
-.u-mp-2 > svg + svg {
+.u-mp-2 > svg:is(svg):where(:not(:first-child)) {
   margin-inline-start: -6px;
 }
 @media (hover: hover) {

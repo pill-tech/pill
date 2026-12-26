@@ -238,10 +238,10 @@
 
 /* Find's matches on the paper (white in both themes): every one a soft amber, the current one a deeper amber, as Docs
    marks them; the words stay their own colour. */
-::highlight(dlv-docfind){background-color:#FCE8B2}
-::highlight(dlv-docfind-on){background-color:#F6B93B;color:#1A1A17}
+:where(.dlv-office-doc *)::highlight(dlv-docfind){background-color:#FCE8B2}
+:where(.dlv-office-doc *)::highlight(dlv-docfind-on){background-color:#F6B93B;color:#1A1A17}
 /* The words a link is being made on, while its address is typed: a selection's blue on the paper, apart from Find's amber. */
-::highlight(dlv-doclink-target){background-color:rgba(17,85,204,0.22)}
+:where(.dlv-office-doc *)::highlight(dlv-doclink-target){background-color:rgba(17,85,204,0.22)}
 /* A selection on the paper: that same blue, the words keeping their own ink, so a link stays blue and a colour its
    colour while selected, in the paragraph's box and a cell's too. The app's own selection grounds itself in the theme's
    text colour and inks in its ground: near-white on this white paper in Dark, and the words' colours lost in both. Two

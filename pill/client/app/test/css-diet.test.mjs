@@ -198,6 +198,16 @@ test("nothing drawn over the whole window is mounted in a turn, and no `:has()` 
 function sheets(dir = SRC) {
   return readdirSync(dir, { withFileTypes: true }).flatMap((d) => (d.isDirectory() ? sheets(join(dir, d.name)) : d.name.endsWith(".css") ? [[join(dir, d.name).slice(SRC.length + 1), readFileSync(join(dir, d.name), "utf8").replace(/\/\*[\s\S]*?\*\//g, "")]] : []));
 }
+/** A sheet without its `@media (forced-colors: active)` blocks, whatever stands in them. */
+function outsideForced(css) {
+  let out = css;
+  for (let at; (at = out.search(/@media[^{}]*\(forced-colors:\s*active\)/)) >= 0; ) {
+    let k = out.indexOf("{", at) + 1;
+    for (let depth = 1; depth && k < out.length; k++) depth += out[k] === "{" ? 1 : out[k] === "}" ? -1 : 0;
+    out = out.slice(0, at) + out.slice(k);
+  }
+  return out;
+}
 /** Splits at the characters `at` says, outside brackets. */
 function outside(text, at) {
   const out = [];
@@ -228,7 +238,7 @@ function compounds(sel) {
 }
 
 test("no sheet has every turn on the page styled again as one is drawn or let go of", () => {
-  // Three ways a rule, wherever it is meant for, does that to every list on the page (what each costs was measured with the
+  // Five ways a rule, wherever it is meant for, does that to every list on the page (what each costs was measured with the
   // thread's own rules and turns, one turn put in and taken out: waves/active #55513):
   // - Chrome: a sibling rule with no class, id or attribute on either side (`.dph>*+*`, `tr+tr>*`). It is kept as one
   //   that any added child may match, and what it styles as anything at all: all of the list. `>:where(:not(:first-child))`
@@ -237,19 +247,46 @@ test("no sheet has every turn on the page styled again as one is drawn or let go
   // - WebKit: how far from the end a child is, asked of the thread's own children (thread/paneMarks.ts marks the last).
   //   Only where nothing hovers (a phone, a tablet): with a pointer the last reply's row is in the flow by it, which must
   //   be so in the very change that draws it (design/message-actions.css).
+  // - Chrome: the same where what is styled is a bare tag (`.x>span+span`, `.x>:focus-visible+span`): every such tag in the list.
+  //   `li+li` and a table's cells were measured too, and cost next to nothing (waves/active #76454).
+  // - Chrome: a `::highlight()` said of any element: each element drawn is given its own. It is held to the part it marks,
+  //   and never to the thread, which costs more than said of any element. So the thread's own Find's two stay bare
+  //   (thread/search/search.css): they alone cost little, and held to the thread, or put on while Find is open, more.
+  const FINDS = new Set(["::highlight(pill-find)", "::highlight(pill-find-current)"]);
   const FROM_END = /:(?:nth-last-child|nth-last-of-type|last-of-type|only-of-type)\b/;
   const without = (c) => c.replace(/:not\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)/g, "");
   const held = (c) => /[.#[]/.test(without(c));
   const asked = (c) => /^\.th(?![\w-])/.test(c) && /:has\(/.test(c) && !/\.(?:fresh|home-th)(?![\w-])/.test(without(c));
   for (const c of [".th:has(>.term)", ".th:not(.fresh):has(>.term)", ".th:not(.home-th,.fresh):not(:has(>.term))"]) assert.ok(asked(c), c);
   for (const c of [".th.fresh[data-calm]:has(>.sy-off:not([hidden]))", ".th.home-th:has(.x)", ".th:not(.fresh)", ".thh:has(.x)"]) assert.ok(!asked(c), c);
+  const TAGS_FREE = /^(?:li|td|th)(?![\w-])/i;
+  const taggedSibling = (sel) => {
+    const parts = compounds(sel);
+    const styled = parts.at(-1)?.[1] ?? "";
+    return !held(styled) && /^[a-z]/i.test(styled) && !TAGS_FREE.test(styled) && parts.some(([how, c], i) => i > 0 && /[+~]/.test(how) && !held(parts[i - 1][1]) && !held(c));
+  };
+  for (const s of [".x>span+span", ".x > span + span::before", ".x>:focus-visible+span", ".x>span~b", ".x h3+ul>span"]) assert.ok(taggedSibling(s), s);
+  for (const s of [".x>span:is(span):where(:not(:first-child))", ".x>:where([type=checkbox]):focus-visible+span", ".x>li+li", ".x tbody th+td", ".x>span+.y", ".x>.y+span", ".x h3+ul>li:first-child"]) assert.ok(!taggedSibling(s), s);
+  // The scope of a highlight: what it is held to, never nothing and never what a turn stands in or is.
+  const wideHighlight = (sel) => {
+    if (!sel.includes("::highlight(")) return false;
+    const scope = sel.slice(0, sel.indexOf("::highlight("));
+    if (FINDS.has(sel.trim())) return false;
+    return !/[.#[]/.test(without(scope)) || /\.(?:th|msgs|me|ag|main|app|scr|pd|bd|phn)(?![\w-])/.test(scope);
+  };
+  for (const s of ["::highlight(x)", "*::highlight(x)", ":root::highlight(x)", ".th ::highlight(x)", ".msgs ::highlight(x)", ":where(.th *)::highlight(x)", ":where(.th *)::highlight(pill-find)"]) assert.ok(wideHighlight(s), s);
+  for (const s of [":where(.dlv *)::highlight(x)", ".dla-pdf-page ::highlight(x)", ":where(.rte,.rte *)::highlight(x)", "::highlight(pill-find)", ".th ::selection"]) assert.ok(!wideHighlight(s), s);
+  // What a sheet says under Windows' High Contrast alone (no-focus-outline.css) costs nothing anywhere else.
   const bad = [];
   for (const [file, css] of sheets()) {
+    const calm = outsideForced(css);
     const hovers = [...css.matchAll(/@media \(any-hover:hover\)\{((?:[^{}]|\{[^{}]*\})*)\}/g)].flatMap(([, b]) => [...b.matchAll(/([^{};]+)\{/g)].flatMap(([, l]) => split(l).map((x) => x.trim())));
     for (const [, list] of css.matchAll(/([^{};]+)\{/g)) {
       if (list.trim().startsWith("@")) continue;
       for (const sel of split(list)) {
         const parts = compounds(sel);
+        if (taggedSibling(sel) && calm.includes(sel.trim())) bad.push(`${file}: any child, any of a tag: ${sel.trim().slice(0, 140)}`);
+        if (wideHighlight(sel)) bad.push(`${file}: a highlight of every element: ${sel.trim().slice(0, 140)}`);
         for (const [, c] of parts) if (asked(c)) bad.push(`${file}: asked of the pane: ${sel.trim().slice(0, 140)}`);
         const subject = parts.at(-1)?.[1] ?? "";
         parts.forEach(([how, c], i) => {

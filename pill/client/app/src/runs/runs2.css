@@ -1261,7 +1261,7 @@ html[data-u-at="phone"] .rt-comp > textarea {
   margin-top: 2px;
   font: var(--u-t-ui);
 }
-.rt-prev-n > span + span::before {
+.rt-prev-n > span:is(span):where(:not(:first-child))::before {
   content: "\00b7";
   margin-inline: 6px;
   color: var(--u-text-2);

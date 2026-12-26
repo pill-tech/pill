@@ -434,8 +434,8 @@ html[data-mode="paper"] .dla-review-chip{--dlv-over:color-mix(in srgb,var(--u-te
 .dla-md-sheet{position:relative;flex:none;box-sizing:border-box;width:100%;max-width:760px;margin:0 auto}
 .dla-md-sheet[data-marked]{padding-inline-start:clamp(0px,12px - (100% - 760px)/2,12px)}
 .dla-md-sheet[data-marked]>.dla-md-body{padding-inline-start:28px}
-::highlight(dlv-note){background-color:color-mix(in srgb,var(--u-text) 9%,transparent);text-decoration:underline 1.5px color-mix(in srgb,var(--u-text) 55%,transparent)}
-::highlight(dlv-note-on){background-color:color-mix(in srgb,var(--u-text) 24%,transparent);text-decoration:underline 1.5px var(--u-text)}
+:where(.dla-md-sheet *)::highlight(dlv-note){background-color:color-mix(in srgb,var(--u-text) 9%,transparent);text-decoration:underline 1.5px color-mix(in srgb,var(--u-text) 55%,transparent)}
+:where(.dla-md-sheet *)::highlight(dlv-note-on){background-color:color-mix(in srgb,var(--u-text) 24%,transparent);text-decoration:underline 1.5px var(--u-text)}
 .dla-md-sheet .dla-mk{position:absolute;display:inline-grid;place-items:center;min-width:20px;height:20px;padding:0 5px;border:0;border-radius:var(--u-r-pill);background:var(--u-button);color:var(--u-on-button);font:var(--u-t-small);font-variant-numeric:tabular-nums;transform:translateY(-50%);cursor:pointer}
 .dla-md-sheet .dla-mk[data-resolved]{background:color-mix(in srgb,var(--u-text) 14%,var(--u-ground));color:var(--u-text-2)}
 /* Its note open: a size up. The keys on it: the number at its full strength on a plate of its own, 6px of tone all round,

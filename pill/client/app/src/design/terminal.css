@@ -172,7 +172,7 @@
 .tm-words > span:first-child {
   max-width: var(--tm-name-max, 16ch);
 }
-.tm-words > span + span {
+.tm-words > span:is(span):where(:not(:first-child)) {
   color: var(--u-text-2);
 }
 /* The folder alone shrinks: another word made to give even a part of a pixel loses its last letters to an ellipsis. */
@@ -688,7 +688,7 @@
   height: 16px;
   color: var(--u-text-2);
 }
-.tm-sess .tm-words > span + span {
+.tm-sess .tm-words > span:is(span):where(:not(:first-child)) {
   font: var(--u-t-ui);
 }
 .tm-n {

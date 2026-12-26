@@ -58,7 +58,7 @@ test("the blue is named with the paper's colours, and is the one that marks the 
   const paper = DOC.filter((r) => r.sel === ".dlv-office-doc" && named(r.body, "--doc-cell-at"));
   assert.equal(paper.length, 1, "the paper names its colours once");
   assert.equal(named(paper[0].body, "--doc-select"), BLUE);
-  const target = DOC.find((r) => r.sel === "::highlight(dlv-doclink-target)");
+  const target = DOC.find((r) => r.sel === ":where(.dlv-office-doc *)::highlight(dlv-doclink-target)");
   assert.ok(target, "the words a link is being made on are painted");
   assert.equal(target.body, `background-color:${BLUE}`, "the same blue: those words read as selected while the address is typed, and after");
 });

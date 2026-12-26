@@ -24,7 +24,7 @@
 .phn .comp .rte{min-height:44px;margin:0;padding:10px 0}
 
 /* Code where it is typed, inline and fenced: marked without touching the words (CSS Custom Highlight API). */
-::highlight(pill-code){background-color:var(--control);color:var(--text)}
+:where(.rte,.rte *)::highlight(pill-code){background-color:var(--control);color:var(--text)}
 
 /* A chip in the field: one piece the caret steps over. A capsule, as a sent message's file is (canvas.css `.ach`). At its
    widest it is the line less its own margins: any more and the space after it wraps, onto a line of its own. Its margins

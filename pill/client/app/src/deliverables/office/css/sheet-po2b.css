@@ -55,7 +55,7 @@
 @media (hover:none){
   .dlv-filter-pop .dlv-filter-item,.dlv-filter-pop.pksh .dlv-filter-item{padding-inline:0}
   .dlv-filter-item:has(>:focus-visible){background:none}
-  .dlv-filter-item>:focus-visible+span{margin:-7px -8px;padding:7px 8px;border-radius:var(--u-r-window);background:var(--dlv-over)}
+  .dlv-filter-item>:where([type=checkbox]):focus-visible+span{margin:-7px -8px;padding:7px 8px;border-radius:var(--u-r-window);background:var(--dlv-over)}
 }
 .dlv-filter-pop.pksh .dlv-filter-actions>.dlv-btn{flex:1 1 0}
 .dlv-grid td.has-list{padding-inline-end:24px}

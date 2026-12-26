@@ -294,7 +294,7 @@ describe("Find's one tint (unified.css --u-find-*)", () => {
     ]);
     for (const r of rules) assert.ok(css.includes(r), r);
     // The bare rules (every file's) take the tokens alone; only a PDF's page says its own tint (the next test).
-    assert.doesNotMatch(noComments(css), /(^|[}\n])::highlight\(dlv-find[^)]*\)\{[^}]*color-mix/);
+    assert.doesNotMatch(noComments(css), /(^|[}\n])(?::where\(\.dlv \*\))?::highlight\(dlv-find[^)]*\)\{[^}]*color-mix/);
   });
   test("a PDF's white page: see-through ink in Dark and in Light, its canvas glyphs never covered (P2-2)", () => {
     const css = noComments(read("deliverables/deliverables.css"));

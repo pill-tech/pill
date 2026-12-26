@@ -226,9 +226,10 @@ html[data-mode="paper"] .dlv :is(.dlv-docfind,.dlv-ss-find,.dlv-sp-find){--dlv-o
 html[data-mode="paper"] .dlv :is(.dlv-docfind,.dlv-ss-find,.dlv-sp-find):not(.dlv-mfind){--dlv-over:color-mix(in srgb,var(--u-text) 14%,var(--u-ground));--dlv-on:color-mix(in srgb,var(--u-text) 22%,var(--u-ground))}
 .dlv-find-input{width:min(280px,40cqi)}
 .dlv-input.dlv-find-input{padding-inline:14px;border-radius:var(--u-r-pill)}
-/* Find's one tint (unified.css `--u-find-*`), as a thread's and a Wiki doc's; findInFile.ts FIND_SHADOW_CSS says the same, verbatim. */
-::highlight(dlv-find){background-color:var(--u-find-bg)}
-::highlight(dlv-find-current){background-color:var(--u-find-current-bg);color:var(--u-find-current-fg)}
+/* Find's one tint (unified.css `--u-find-*`), as a thread's and a Wiki doc's; findInFile.ts FIND_SHADOW_CSS says the same, verbatim.
+   Held to the surface: a highlight said of the whole page has every turn of a thread styled again as one is drawn. */
+:where(.dlv *)::highlight(dlv-find){background-color:var(--u-find-bg)}
+:where(.dlv *)::highlight(dlv-find-current){background-color:var(--u-find-current-bg);color:var(--u-find-current-fg)}
 /* A PDF's page is white paper in Dark and in Light, its words drawn on the canvas under a see-through text layer: Find's
    tint is the page's own ink (`--dla-mark`, adapters.css) laid over it, see-through, so the drawn glyphs stay crisp under
    a match (20%) and the current one (45%), never covered by an opaque fill or lost white on white. Said on the page (the
@@ -659,7 +660,7 @@ input:placeholder-shown~.dlv-clear{display:none}
 .dlv-fallback>.dlv-fallback-i{grid-row:1;grid-column:1;width:18px;height:18px;margin-top:1px;fill:none;stroke:currentColor;stroke-width:var(--ic-w,2);stroke-linecap:round;stroke-linejoin:round;color:var(--u-text-2)}
 .dlv-fallback>:not(.dlv-fallback-i){grid-column:2}
 .dlv-fallback-meta{display:flex;gap:0;margin:0;color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums}
-.dlv-fallback-meta>span+span::before{content:"·";margin-inline:6px}
+.dlv-fallback-meta>span:is(span):where(:not(:first-child))::before{content:"·";margin-inline:6px}
 .dlv-fallback-why{margin:0;font:var(--u-t-name)}
 /* An Office file that never opens says why and what to do, on the same card in the editor's place: its own height, never
    the editor's (`.dlv-office>:last-child` fills). */
