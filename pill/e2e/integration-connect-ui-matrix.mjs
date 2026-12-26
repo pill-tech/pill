@@ -15,6 +15,9 @@
 //   say plainly that they need a Mac, never offer a Connect that cannot run.
 // - Phase "macos": a stand-in node that says it is macOS ("Mac stand-in", the stand-in node's `--os`) is paired, and
 //   every manifest whose systems leave out Linux is driven through its sheet again.
+// - One the app shows under another's entry (`UNIFIED_UNDER`: Dia, under Your Browser) opens that one's page and sheet.
+//   In phase "linux" the page offers Connect for its own sake: neither it nor its sheet may offer the child. In phase
+//   "macos" the Mac and the child are chosen in the sheet, and the child's own body is what every check runs on.
 //
 // The calls a machine (or a vendor) answers are answered in the page, on its line to the sync worker, as
 // integrations-stand-in.mjs and integrations-remote-mcp-oauth-shots.mjs do: `install`, the profile's secrets, its
@@ -58,7 +61,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { availableParallelism, tmpdir, totalmem } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { DEFAULT_TRACK, heldBack, offeredAuth, trackOf } from "./lib/integration-matrix/catalog.mjs";
+import { DEFAULT_TRACK, heldBack, offeredAuth, trackOf, unifiedUnder } from "./lib/integration-matrix/catalog.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const PILL = resolve(here, "..");
@@ -100,7 +103,7 @@ export const RAW = [
 
 /** Every built-in manifest, as the matrix reads it, for a hub that offers `features`. */
 export function manifests(features = TRACK.features) {
-  return readdirSync(PLUGINS)
+  const all = readdirSync(PLUGINS)
     .filter((d) => existsSync(join(PLUGINS, d, "pill-plugin.json")))
     .sort()
     .map((dir) => {
@@ -124,9 +127,17 @@ export function manifests(features = TRACK.features) {
         mac: !os.length || os.includes("macos"),
         steps: (m.setup_steps ?? []).length,
         mode: m.runtime?.mode ?? "",
+        program: m.binary_name ?? m.runtime?.command ?? "",
         samples: samplesOf(m),
       };
     });
+  // One shown under another's entry: `under`, the entry its page and its sheet are.
+  for (const [child, parent] of Object.entries(unifiedUnder())) {
+    const [c, p] = [child, parent].map((id) => all.find((m) => m.id === id));
+    if (!c || !p) throw new Error(`UNIFIED_UNDER: ${child} under ${parent}, and ${c ? parent : child} is no built-in`);
+    c.under = { id: p.id, name: p.name, linux: p.linux };
+  }
+  return all;
 }
 
 /**
@@ -561,6 +572,7 @@ async function runCell(cell, picked, opts) {
     const macOnly = picked.filter((m) => !m.linux);
     if (macOnly.length) {
       mac = await macStandIn(app, live);
+      ctx.mac = { id: mac.id, name: MAC_NAME };
       await sleep(1500);
       notes.push(`machines (macos phase): ${J(machinesAt())}`);
       await openHome();
@@ -606,9 +618,12 @@ export function leftoverRecords(left, cell) {
   });
 }
 
+/** What the stand-in Mac is called. */
+const MAC_NAME = "Mac stand-in";
+
 /** A stand-in node that says it is macOS, paired to the hub: `{ id, stop() }`. */
 async function macStandIn(app, live) {
-  const paired = JSON.parse(execFileSync(live.HUB, ["pair", "Mac stand-in", "--data", app.hub]).toString());
+  const paired = JSON.parse(execFileSync(live.HUB, ["pair", MAC_NAME, "--data", app.hub]).toString());
   if (!paired.ok || !paired.node) throw new Error(`pair the Mac stand-in: ${J(paired)}`);
   const addr = readFileSync(join(app.hub, "nodes.addr"), "utf8").trim();
   const child = spawn(STAND_IN, ["--hub", addr, "--node", paired.node, "--key", paired.key, "--os", "macOS 26.1", "--machine", "Mac mini"], { stdio: ["pipe", "ignore", "ignore"] });
@@ -662,6 +677,11 @@ async function sweepOne(ctx, m, { phase, expectOffer }) {
     }
     // Invariant 1a: offered where a machine can keep it; said plainly where none can.
     rec.checks.offer = pre.connectBtn ? pre.connectBtn.label : "";
+    if (!expectOffer && m.under?.linux) {
+      // Its page is its parent's, which Linux runs: that one's Connect is right, and must not lead to the child.
+      await childNotOffered(ctx, rec, m, pre);
+      return rec;
+    }
     if (!expectOffer) {
       rec.checks.unsupported = pre.stuck;
       if (pre.connectBtn) find("P1", "offers-unrunnable", `offers "${pre.connectBtn.label}" though no machine the member has can run it (${m.os.join(", ")})`);
@@ -674,6 +694,7 @@ async function sweepOne(ctx, m, { phase, expectOffer }) {
       await snap(ctx, rec, "no-connect", true);
       return rec;
     } else if (pre.connectBtn.disabled) find("P1", "connect-disabled", `"${pre.connectBtn.label}" is disabled on its page`);
+    if (m.under && !(await inTime(app, `(${runsChild(m)})(${WHAT_RUNS})`, DRAWN_MS))) find("P1", "child-not-offered", `${m.under.name}'s page does not say ${m.name} under What runs, though ${ctx.mac?.name} can run it`);
     rec.claims = claims(pre.pageWords);
     if (rec.claims) rec.ux.push({ code: "connected-word-idle", what: `its page says Connected or Signed in ${rec.claims}x before anything is set up (its own copy?)` });
 
@@ -709,6 +730,8 @@ async function goDetail(ctx, m) {
   const { app } = ctx;
   await closeAnySheet(app);
   await app.run(`(__pill.go({ project: null, screen: ${J({ kind: "settings-page", area: "integrations", path: [m.id] })} }), true)`);
+  // One shown under another's entry opens that one's page: read only once the address is that page's.
+  if (m.under && !(await inTime(app, `location.hash.endsWith(${J(`/integrations/${m.under.id}`)})`, 15_000))) return null;
   const ok = await app.until(`!!document.querySelector('.us-page #us-t')?.textContent && (!!document.querySelector('.us-page .um-int-connect') || !!document.querySelector('.us-page .um-int-stuck') || !!document.querySelector('.us-page .um-int-intro'))`, 15_000).then(
     () => true,
     () => false,
@@ -718,6 +741,78 @@ async function goDetail(ctx, m) {
   await app.until(`!!document.querySelector('.us-page .um-int-connect') || !!document.querySelector('.us-page .um-int-stuck')`, 4000).catch(() => {});
   await sleep(250);
   return app.run(INSPECT);
+}
+
+// ------------------------------------------------------------------ one shown under another's entry (`under`)
+
+/** In the page: the rows of the page's "What runs", each as its words. */
+const WHAT_RUNS = `[...document.querySelectorAll('.us-page section[aria-labelledby="int-runs"] li')].filter((e) => e.getClientRects().length).map((e) => e.innerText.replace(/\\s+/g, ' ').trim())`;
+
+/** Whether rows of "What runs" name the child `m`: its program, or a "Tool for" row of its own. A function's source, for the page. */
+export const runsChild = (m) => `(rows) => rows.some((r) => r.includes(${J(m.program)}) || r.startsWith(${J(`Tool for ${m.name.replace(/ Browser$/, "")}`)}))`;
+
+/** In the page: the top sheet's browser choice, once the machine has said what it has: the ids offered, else null. */
+const CHOICE = `(() => { const c = [...document.querySelectorAll('.u-sheet')].at(-1)?.querySelector('.um-int-chips:not([data-wait])'); return c?.getClientRects().length ? [...c.querySelectorAll('[data-browser]')].map((b) => b.dataset.browser) : null; })()`;
+
+/**
+ * What is wrong with a parent's page and sheet where no machine can run the child: `[{ sev, code, what }]`, none where
+ * the child is offered in neither. `runs` is WHAT_RUNS, `choice` CHOICE with every browser shown. Either one not drawn
+ * is a finding of its own: what was never read never passes for a child not offered.
+ */
+export function childOffers(m, { runs, choice }) {
+  const out = [];
+  const add = (code, what) => out.push({ sev: "P1", code, what });
+  const none = `though no machine the member has can run it (${m.os.join(", ")})`;
+  if (!runs?.length) add("what-runs-missing", `${m.under.name}'s page has no What runs, so whether it names ${m.name} is not known`);
+  else if (new Function(`return ${runsChild(m)}`)()(runs)) add("offers-unrunnable", `${m.under.name}'s page names ${m.name} under What runs ${none}`);
+  if (!choice?.length) add("browser-choice-missing", `${m.under.name}'s sheet offers no browser, so whether it offers ${m.name} is not known`);
+  else if (choice.includes(m.id)) add("offers-unrunnable", `${m.under.name}'s sheet offers ${m.name} ${none}`);
+  return out;
+}
+
+/** Phase linux of a child whose parent Linux runs: the parent's page and sheet open, and offer the child in neither. */
+async function childNotOffered(ctx, rec, m, pre) {
+  const { app } = ctx;
+  const find = (sev, code, what) => rec.findings.push({ sev, code, what });
+  if (!pre.connectBtn || pre.connectBtn.disabled) {
+    find("P1", pre.connectBtn ? "connect-disabled" : "no-connect", `${m.under.name}'s page ${pre.connectBtn ? `has "${pre.connectBtn.label}" disabled` : `offers no Connect${pre.stuck ? `: "${pre.stuck}"` : ""}`}`);
+    await snap(ctx, rec, "no-connect", true);
+    return;
+  }
+  rec.claims = claims(pre.pageWords);
+  const runs = await app.run(WHAT_RUNS);
+  if (!(await openConnect(ctx, rec, { attempt: 1, of: 1, method: "x" }))) return;
+  let choice = null;
+  if (await inTime(app, `!!${CHOICE}`, DRAWN_MS)) {
+    // Every browser it has, those under "Other browsers" too.
+    await app.run(`(() => { const b = [...document.querySelectorAll('.u-sheet')].at(-1)?.querySelector('.um-int-chips-more[aria-expanded="false"]'); b?.click(); return true; })()`);
+    await inTime(app, `!document.querySelector('.u-sheet .um-int-chips-more[aria-expanded="false"]')`, 4000);
+    choice = await app.run(CHOICE);
+  }
+  rec.checks.under = { parent: m.under.id, runs, choice };
+  const wrong = childOffers(m, { runs, choice });
+  rec.findings.push(...wrong);
+  await atRest(app);
+  await snap(ctx, rec, "unsupported", wrong.length > 0);
+  rec.closes.push(await closeAndCheck(ctx, rec, m, "x"));
+}
+
+/**
+ * The child `m` chosen in its parent's open sheet, as a person does: `mac` (`{ id, name }`) under Runs on, then its
+ * chip, which that machine alone offers. The machine first: the child's own check begins as its body is drawn, and
+ * begins again on another machine. "" once the child's own body is up on that Mac (a local permission's rows, "What Dia
+ * needs on Mac stand-in"), else what never came: the parent's body is never read as the child's.
+ */
+export async function chooseChild(app, m, mac, ms = DRAWN_MS) {
+  const inSheet = (body) => `(() => { const s = [...document.querySelectorAll('.u-sheet')].at(-1); if (!s) return false; ${body} })()`;
+  // Each looks, and presses only while it is not chosen yet; so asked again, it changes nothing.
+  const machine = inSheet(`const on = s.querySelector('[data-k="on"]'); const sel = on?.querySelector('select'); if (!sel) return on?.querySelector('.um-int-v')?.textContent.trim() === ${J(mac.name)}; if (sel.value === ${J(mac.id)}) return true; if (![...sel.options].some((o) => o.value === ${J(mac.id)} && !o.disabled)) return false; sel.value = ${J(mac.id)}; for (const e of ['input', 'change']) sel.dispatchEvent(new Event(e, { bubbles: true })); return false;`);
+  if (!(await inTime(app, machine, ms))) return `Runs on never offers ${mac.name}`;
+  const chip = inSheet(`const c = s.querySelector('.um-int-chips:not([data-wait]) [data-browser=${J(m.id)}]'); if (!c) return false; if (c.getAttribute('aria-checked') === 'true') return true; c.click(); return false;`);
+  if (!(await inTime(app, chip, ms))) return `it is never among the browsers on ${mac.name}`;
+  if (m.flow !== "local_permission") return "";
+  const body = inSheet(`return [...s.querySelectorAll('ul[aria-label]')].some((u) => u.getClientRects().length && /^What .+ needs on /.test(u.getAttribute('aria-label')) && u.getAttribute('aria-label').endsWith(${J(` needs on ${mac.name}`)}));`);
+  return (await inTime(app, body, ms)) ? "" : `chosen on ${mac.name}, its permissions are never drawn`;
 }
 
 async function closeAnySheet(app) {
@@ -791,10 +886,10 @@ export const refusalSettled = (app, ms = DRAWN_MS) =>
   inTime(app, `!!document.querySelector('.u-sheet .u-note.fault') || ![...document.querySelectorAll('.u-sheet .um-int-wait, .u-sheet .u-spin')].some((e) => e.getClientRects().length)`, ms);
 
 /**
- * Opens its sheet from the page's own Connect, picks the first way where there are several, fills what it asks with
- * made-up values, and presses the primary: the state then, or null where it could not go on.
+ * Its sheet opened from the page's own Connect (or, `already`, opened for it), its sign-in options in: whether it can be
+ * read; a finding says why not.
  */
-async function pressThrough(ctx, rec, m, { snapIdle, snapChallenge, fail = false, opened: already = false, opening = { attempt: 1, of: 1, method: "" } }) {
+async function openConnect(ctx, rec, opening, already = false) {
   const { app } = ctx;
   const find = (sev, code, what, state = "", more = {}) => rec.findings.push({ sev, code, what, ...(state ? { state } : {}), ...more });
   if (!already) await markSent(app, rec);
@@ -806,7 +901,7 @@ async function pressThrough(ctx, rec, m, { snapIdle, snapChallenge, fail = false
   if (!opened) {
     find("P1", "sheet-not-open", `pressing Connect opened no sheet in ${DRAWN_MS / 1000}s`);
     await snap(ctx, rec, "sheet-not-open", true);
-    return null;
+    return false;
   }
   const options = await optionsIn(app);
   rec.checks.optionsMs = Math.max(rec.checks.optionsMs ?? 0, options.ms);
@@ -818,9 +913,30 @@ async function pressThrough(ctx, rec, m, { snapIdle, snapChallenge, fail = false
       const late = { ...opening, optionsMs: Date.now() - pressed };
       find("P1", "options-not-loaded", `its sign-in options never loaded, ${tried} (${openingAt(late)})`, "", late);
       await snap(ctx, rec, `options-not-loaded-${opening.attempt}-${opening.method || "open"}`, true);
-      return null;
+      return false;
     }
     rec.ux.push({ code: "options-retried", what: `its sign-in options did not load at first; ${tried}, ${options.settled ? "in" : "still loading"} after ${options.ms}ms (${openingWords(opening)})` });
+  }
+  return true;
+}
+
+/**
+ * Opens its sheet from the page's own Connect, picks the first way where there are several, fills what it asks with
+ * made-up values, and presses the primary: the state then, or null where it could not go on.
+ */
+async function pressThrough(ctx, rec, m, { snapIdle, snapChallenge, fail = false, opened: already = false, opening = { attempt: 1, of: 1, method: "" } }) {
+  const { app } = ctx;
+  const find = (sev, code, what, state = "", more = {}) => rec.findings.push({ sev, code, what, ...(state ? { state } : {}), ...more });
+  if (!(await openConnect(ctx, rec, opening, already))) return null;
+  // One shown under another's entry: chosen in that one's sheet, so what follows is its own way in and never its parent's.
+  if (m.under) {
+    const why = await chooseChild(app, m, ctx.mac);
+    (rec.checks.under ??= { parent: m.under.id, on: ctx.mac.name, chosen: 0 }).chosen += why ? 0 : 1;
+    if (why) {
+      find("P1", "child-not-offered", `${m.under.name}'s sheet does not set it up: ${why} (${openingWords(opening)})`);
+      await snap(ctx, rec, `child-not-offered-${opening.attempt}-${opening.method || "open"}`, true);
+      return null;
+    }
   }
   // Measured once the sheet has come to rest (a phone's slides up from below the screen).
   await atRest(app);
@@ -1081,11 +1197,13 @@ async function closeAndCheck(ctx, rec, m, method) {
     await closeAnySheet(app);
   }
   // Invariant 2: what the sheet made is taken back (its calls may still be in flight: up to 8 s).
+  // One shown under another's entry shares its sheet: a row of either is that sheet's.
+  const ours = (r) => r.integration_id === m.id || r.integration_id === m.under?.id;
   let conns = [];
   let profs = [];
   for (let i = 0; i < 32; i++) {
-    conns = ctx.rows("integration_connection").filter((c) => c.integration_id === m.id);
-    profs = ctx.rows("integration_profile").filter((p) => p.integration_id === m.id);
+    conns = ctx.rows("integration_connection").filter(ours);
+    profs = ctx.rows("integration_profile").filter(ours);
     if (!conns.length && !profs.length) break;
     await sleep(250);
   }

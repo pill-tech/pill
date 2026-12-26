@@ -7,7 +7,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, 
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { PILL_ROOT } from "../lib/hub.mjs";
-import { DEV_CLIS, TRACKS, describe, heldBack, loadCatalog, offeredAuth, planFor, staticAudit, trackFeatures, trackOf } from "../lib/integration-matrix/catalog.mjs";
+import { DEV_CLIS, TRACKS, describe, heldBack, loadCatalog, offeredAuth, planFor, staticAudit, trackFeatures, trackOf, unifiedUnder } from "../lib/integration-matrix/catalog.mjs";
 import { builtInHelpers, errorJargon, execRootCause, fakeField, fakeSecret, installRootCause, literalPrefix, moreBin, nodePath, runnable, versionProbe } from "../lib/integration-matrix/probes.mjs";
 import { gateBreaches, secretEchoes, verdict } from "../lib/integration-matrix/verdict.mjs";
 import { profileState, stateOf } from "../integration-connect-matrix.mjs";
@@ -27,6 +27,20 @@ test("the shipped catalog loads and splits by OS", () => {
   assert.ok(other.every((m) => !m.os.includes("linux")));
   assert.deepEqual(planFor(cat, { os: "linux", only: ["github"] }).eligible.map((m) => m.id), ["github"]);
   for (const m of cat) assert.equal(m.manifest_id, `dev.pill.${m.id}`);
+});
+
+test("the built-ins shown under another's entry are read from the app's source, each a shipped manifest", () => {
+  const under = unifiedUnder();
+  const ids = loadCatalog(join(PILL_ROOT, "plugins", "integrations")).map((m) => m.id);
+  assert.equal(under.dia, "your-browser");
+  for (const id of Object.entries(under).flat()) assert.ok(ids.includes(id), `${id} is shipped`);
+  const map = (body) => `// UNIFIED_UNDER = { no: "x" };\nexport const UNIFIED_UNDER: Readonly<Record<string, string>> = {${body}};\nexport const after = { z: "z" };`;
+  assert.deepEqual(unifiedUnder(map(' dia: "your-browser" ')), { dia: "your-browser" });
+  assert.deepEqual(unifiedUnder(map('\n  dia: "your-browser", // a: "b"\n  "b-c": "d",\n')), { dia: "your-browser", "b-c": "d" });
+  assert.deepEqual(unifiedUnder(map("")), {}, "none folded: every one has a page of its own");
+  assert.throws(() => unifiedUnder(map(' dia: "your-browser" ').replace("export const UNIFIED_UNDER", "export const FOLDED_UNDER")), /no UNIFIED_UNDER/);
+  assert.throws(() => unifiedUnder(""), /no UNIFIED_UNDER/);
+  for (const odd of ["dia: PARENT", "...OTHERS", "dia", "[DIA.id]: \"your-browser\"", 'a: "b",, c: "d"']) assert.throws(() => unifiedUnder(map(` ${odd} `)), /is not read: /, odd);
 });
 
 test("the built-ins the hub holds back are read from its source, each a shipped manifest, and never tried", async () => {

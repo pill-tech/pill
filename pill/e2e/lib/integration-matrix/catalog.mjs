@@ -39,6 +39,30 @@ export function heldBack(features = trackOf().features, source = readFileSync(HU
   return new Set([...list("HIDDEN_BUILT_IN_INTEGRATIONS"), ...(features.includes(DEV_CLIS) ? [] : list("STAGED_BUILT_IN_INTEGRATIONS"))]);
 }
 
+/** The app's integrations catalog, which names the built-ins it shows under another's entry. */
+const APP_CATALOG_SOURCE = fileURLToPath(new URL("../../../client/app/src/settings/integrations/catalog.ts", import.meta.url));
+
+/**
+ * The built-ins the app shows under another's entry, child id to parent id: its `UNIFIED_UNDER` (Dia, a browser chosen
+ * from Your Browser). A child's own page opens its parent's, whose sheet sets either up. Read from the app's source, so
+ * one folded or let go is tried that way with no change here; throws where the map, or any entry of it, cannot be read,
+ * so a rename never quietly tries a child as if it had a page of its own.
+ */
+export function unifiedUnder(source = readFileSync(APP_CATALOG_SOURCE, "utf8")) {
+  const body = /^export const UNIFIED_UNDER\b[^=\n]*= \{([^}]*)\};/m.exec(source)?.[1];
+  if (body == null) throw new Error("no UNIFIED_UNDER in client/app/src/settings/integrations/catalog.ts");
+  const entries = body.replace(/\/\/.*/g, "").split(",").map((e) => e.trim());
+  // The comma after the last entry.
+  if (entries.at(-1) === "") entries.pop();
+  return Object.fromEntries(
+    entries.map((e) => {
+      const [, quoted, bare, parent] = /^(?:"([^"]+)"|([A-Za-z_]\w*))\s*:\s*"([^"]+)"$/.exec(e) ?? [];
+      if (!parent) throw new Error(`an entry of UNIFIED_UNDER in client/app/src/settings/integrations/catalog.ts is not read: ${e || "(empty)"}`);
+      return [quoted ?? bare, parent];
+    }),
+  );
+}
+
 /** The hub's table of the gated parts of the app, each with the stage it has reached. */
 const FEATURES_SOURCE = fileURLToPath(new URL("../../../crates/proto/src/features.rs", import.meta.url));
 

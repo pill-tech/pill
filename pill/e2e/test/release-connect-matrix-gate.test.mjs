@@ -10,10 +10,10 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SKIP_MESSAGE, TRIGGER_PATHS, changedPaths, decide, main, matchTrigger, normalizePath, INERT, builtInCatalog, parseArgs, parseFileList, visibleBuiltIns } from "../lib/integration-matrix/gate-paths.mjs";
-import { heldBack, trackOf } from "../lib/integration-matrix/catalog.mjs";
+import { heldBack, trackOf, unifiedUnder } from "../lib/integration-matrix/catalog.mjs";
 import { builtInHelpers } from "../lib/integration-matrix/probes.mjs";
 import { UNWAIVABLE, checkDist, distDigest, expectedBuiltIns, gateReport, installersOf, isUnwaivable, judgeTier, parseWaivers, readBinManifest, receiptProblems, releaseManifest, stageBins, tier1Coverage, tierBreaches } from "../lib/integration-matrix/gate-verdict.mjs";
-import { AT_REST, CELLS, CHALLENGE_MS, DRAWN_MS, OPTIONS_LOST, OPTIONS_MS, OPTIONS_TRIES, REST_FRAMES, STUB, UNANSWERED, blockedSince, challengeShown, challengeTimes, coverageOf, gateBlocking, jobsOf, leftoverRecords, machineBlocked, manifests, markSent, markdown, mergeParts, optionsIn, optionsWait, refusalSettled, secretEcho, secretsTyped, shardOf, sheetOpened, syntheticSecret, uiPlan } from "../integration-connect-ui-matrix.mjs";
+import { AT_REST, CELLS, CHALLENGE_MS, DRAWN_MS, OPTIONS_LOST, OPTIONS_MS, OPTIONS_TRIES, REST_FRAMES, STUB, UNANSWERED, blockedSince, challengeShown, challengeTimes, childOffers, chooseChild, coverageOf, gateBlocking, jobsOf, leftoverRecords, machineBlocked, manifests, markSent, markdown, mergeParts, optionsIn, optionsWait, refusalSettled, secretEcho, secretsTyped, shardOf, sheetOpened, syntheticSecret, uiPlan } from "../integration-connect-ui-matrix.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const GATE = resolve(here, "../scripts/release-connect-matrix-gate.sh");
@@ -1221,6 +1221,61 @@ test("Tier 2: a sheet, or the end of a refused call's spinner, drawn late on a c
   assert.equal(await refusalSettled(real, 120_000), true);
 });
 
+test("Tier 2: one shown under another's entry is tried in that one's sheet, in both phases still", () => {
+  const all = manifests();
+  assert.deepEqual(Object.fromEntries(all.filter((m) => m.under).map((m) => [m.id, m.under.id])), unifiedUnder());
+  const dia = all.find((m) => m.id === "dia");
+  assert.deepEqual([dia.under, dia.linux, dia.flow, dia.program], [{ id: "your-browser", name: "Your Browser", linux: true }, false, "local_permission", "pill-dia-mcp"]);
+  const two = pick("dia", "your-browser");
+  assert.deepEqual(coverageOf(swept(two), two, CELLS), { ok: true, expected: 18, swept: 18, missing: [], duplicate: [], unexpected: [] });
+});
+
+test("Tier 2: a child no machine can run is a breach where its parent's page or sheet offers it, and where either was not read", () => {
+  const [dia] = pick("dia");
+  const runs = ["Tool By browserskill bsk", "Extension BrowserSkill Updated by the browser", "Source MIT"];
+  const choice = ["chrome", "edge", "arc"];
+  const codes = (o) => childOffers(dia, { runs, choice, ...o }).map((f) => `${f.sev} ${f.code}`);
+  assert.deepEqual(codes({}), [], "the parent's own Connect is no breach");
+  assert.deepEqual(codes({ runs: [...runs, "Tool for Dia By pill.dev Pill"] }), ["P1 offers-unrunnable"]);
+  assert.deepEqual(codes({ runs: [...runs, "Tool pill-dia-mcp"] }), ["P1 offers-unrunnable"]);
+  assert.deepEqual(codes({ choice: [...choice, "dia"] }), ["P1 offers-unrunnable"]);
+  for (const none of [[], null, undefined]) assert.deepEqual(codes({ runs: none, choice: none }), ["P1 what-runs-missing", "P1 browser-choice-missing"]);
+});
+
+/** Your Browser's sheet as `chooseChild` reads it: Runs on, the chips its machine offers, and the body of the one chosen. */
+function browserSheet({ machines = ["linux", "mac"], chips = (on) => (on === "mac" ? ["chrome", "dia"] : ["chrome"]), body = (on, chip) => (chip === "dia" ? `What Dia needs on ${on === "mac" ? "Mac stand-in" : "Live studio"}` : "") } = {}) {
+  let on = "linux";
+  let chip = "chrome";
+  let want = on;
+  const log = [];
+  const sel = { options: machines.map((value) => ({ value, disabled: false })), get value() { return want; }, set value(v) { want = v; }, dispatchEvent: (e) => { if (e.type === "change") (on = want), (chip = "chrome"), log.push(`on:${on}`); } };
+  const chipOf = (id) => ({ getAttribute: () => String(chip === id), click: () => { chip = id; log.push(`chip:${id}`); } });
+  const sheet = {
+    querySelector: (q) => (q === '[data-k="on"]' ? { querySelector: (x) => (x === "select" ? sel : null) } : chips(on).map((id) => (q.endsWith(`[data-browser="${id}"]`) ? chipOf(id) : null)).find(Boolean) ?? null),
+    querySelectorAll: () => [body(on, chip)].filter(Boolean).map((label) => ({ getClientRects: () => [1], getAttribute: () => label })),
+  };
+  const document = { querySelectorAll: () => [sheet] };
+  const until = async (expression) => {
+    for (let i = 0; i < 5; i++) if (new Function("document", "Event", `return ${expression}`)(document, Event)) return true;
+    throw new Error("not in time");
+  };
+  return { until, log };
+}
+
+test("Tier 2: a child is tried on the Mac, in its own body: never its parent's read as its own", async () => {
+  const [dia] = pick("dia");
+  const mac = { id: "mac", name: "Mac stand-in" };
+  const choose = (o) => {
+    const app = browserSheet(o);
+    return chooseChild(app, dia, mac, 1).then((why) => ({ why, log: app.log }));
+  };
+  assert.deepEqual(await choose(), { why: "", log: ["on:mac", "chip:dia"] }, "the machine, then the browser, each pressed once");
+  assert.match((await choose({ machines: ["linux"] })).why, /Runs on never offers Mac stand-in/);
+  assert.match((await choose({ chips: () => ["chrome"] })).why, /never among the browsers on Mac stand-in/);
+  assert.match((await choose({ body: () => "" })).why, /its permissions are never drawn/, "Dia chosen, Chrome's body still up");
+  assert.match((await choose({ body: () => "What Dia needs on Live studio" })).why, /its permissions are never drawn/, "Dia's body, on another machine");
+});
+
 test("the help says a macOS-only built-in is swept once a phase, as the README does", () => {
   const help = spawnSync("bash", [GATE, "--help"], { encoding: "utf8" }).stdout.replace(/\s+/g, " ");
   assert.match(help, /exactly once in Tier 1, and once in each cell and phase of Tier 2/);
@@ -1480,6 +1535,8 @@ function gateTree({ system = "Linux", cargo = null } = {}) {
   putBins(join(pill, "scripts"), ["boat-rust-tools.sh", "boat-rust-env.sh"], ":");
   mkdirSync(join(pill, "client/app/dist"), { recursive: true });
   writeFileSync(join(pill, "client/app/dist/index.html"), "<!doctype html>");
+  // The app's source: the verdict reads which built-ins are shown under another's (`unifiedUnder`).
+  symlinkSync(join(PILL, "client/app/src"), join(pill, "client/app/src"));
   writeFileSync(join(dir, "tier.mjs"), TIER_STUB);
   const home = join(dir, "home");
   const bin = join(home, ".cargo/bin");

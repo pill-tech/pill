@@ -143,7 +143,7 @@ export const KINDS = [
   { id: "bitwarden", kind: "session_vault", press: /^Sign in$/, name: "Bitwarden", next: /Testing/ },
   { id: "uber", kind: "browser_session, its companion", press: /^Add Web Browser$/, name: "Web Browser", next: /Added/ },
   { id: "wacli", kind: "qr_code", press: /^Show a QR code$/, name: "WhatsApp", next: /Generating QR code/, stops: true },
-  { id: "dia", kind: "local_permission", press: /^Install & check$/, name: "Dia Browser", missing: true, next: /Allowed|Not allowed yet|Unchecked|Checking/ },
+  { id: "dia", kind: "local_permission", press: /^Install & check$/, name: "Dia", missing: true, next: /Allowed|Not allowed yet|Unchecked|Checking/ },
   { id: "your-browser", kind: "extension_pair", press: /^Continue$/, name: "BrowserSkill", next: /turn on its connection/ },
 ];
 
