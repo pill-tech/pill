@@ -336,6 +336,19 @@ exits "cask, verified: refused, over a cask there already" 1 cv_run --out "$cv/o
 [ "$(cat "$cv/out/kept.rb")" = old ] && [ "$(ls -A "$cv/out")" = kept.rb ] && ok "  ... which is kept" || bad "  ... $(ls -lA "$cv/out")"
 rm "$cv/gh-refuses"; rm -f "$cv/out/kept.rb"
 exits "cask: --out a folder" 2 "$bash_bin" "$cask" --version 1.2.3 --sha256 "$sha" --out "$cv/out"
+# Nor is a link or a pipe there replaced by a file.
+co="$tmp/cask-out"
+mkdir "$co"
+echo old >"$co/target.rb"; ln -s target.rb "$co/link.rb"; ln -s none.rb "$co/dangling.rb"; mkfifo "$co/pipe.rb"
+co_was="$(ls -A "$co")"
+for f in link dangling pipe; do
+  exits "cask: --out a $f" 2 "$bash_bin" "$cask" --version 1.2.3 --sha256 "$sha" --out "$co/$f.rb"
+  grep -qF "$co/$f.rb is there and is not a regular file" "$tmp/err" && ok "  ... said" || bad "  ... said: $(cat "$tmp/err")"
+done
+[ "$(readlink "$co/link.rb")" = target.rb ] && [ "$(readlink "$co/dangling.rb")" = none.rb ] && [ -p "$co/pipe.rb" ] \
+  && [ "$(cat "$co/target.rb")" = old ] && [ "$(ls -A "$co")" = "$co_was" ] && ok "  ... each left as it was, nothing written" || bad "  ... $(ls -lA "$co")"
+check "cask: --out a regular file there already" "$bash_bin" "$cask" --version 1.2.3 --sha256 "$sha" --out "$co/target.rb"
+grep -qF 'version "1.2.3"' "$co/target.rb" && ok "  ... is replaced" || bad "  ... is not replaced"
 exits "cask, verified: another version than asked for" 1 cv_run --version 1.2.4; cv_none
 echo 1.2.4 >"$cv/version"
 exits "cask, verified: a manifest of another version than the disk image's" 1 cv_run; cv_none

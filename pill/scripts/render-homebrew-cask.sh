@@ -39,8 +39,9 @@
 # --sums takes the release's SHA256SUMS and reads the line of
 # Pill-v<version>-macos-universal.dmg. Neither verifies anything.
 #
-# Without --out the cask goes to stdout. Exits 2 on a bad argument, 1 when
-# the checksum cannot be found or anything does not verify; no cask is
+# Without --out the cask goes to stdout; an --out that is there already must
+# be a regular file (no link, pipe or folder). Exits 2 on a bad argument, 1
+# when the checksum cannot be found or anything does not verify; no cask is
 # written then.
 set -euo pipefail
 export LC_ALL=C
@@ -162,6 +163,10 @@ if grep -q '@[A-Z0-9_]*@' <<<"$rendered"; then
 fi
 if [ -n "$out" ]; then
   [ ! -d "$out" ] || bad_use "$out is a folder"
+  # Moved into place, the cask would replace a link or a pipe, not write to it.
+  if [ -e "$out" ] || [ -L "$out" ]; then
+    [ -f "$out" ] && [ ! -L "$out" ] || bad_use "$out is there and is not a regular file"
+  fi
   mkdir -p "$(dirname "$out")"
   # Whole or not at all: written beside it, then moved into place.
   new="$(mktemp "$(dirname "$out")/.pill-cask.XXXXXX")"
