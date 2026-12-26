@@ -662,7 +662,7 @@ test("T11: More holds one Move to item, which opens one window and sends the shi
   // back takes a following screen forward again.
   assert.match(mv, /const following = showingThread\(went, thread\);/);
   assert.match(mv, /if \(following\) go\(threadIn\(to\.id, thread\), \{ replace: true \}\);/);
-  assert.match(mv, /showingThread\(to\.id, thread\) \? undefined : \{ label: "Open", run: \(\) => openThread\(thread, to\.id\) \}/);
+  assert.match(mv, /showingThread\(to\.id, thread\) \? undefined : \{ label: "Open", run: \(\) => openThread\(thread, to\.id, \{ under: null \}\) \}/);
   assert.match(mv, /toast\(\{ text: `Moved back to \$\{to\.name\}`, subtitle: title, \.\.\.\(action \? \{ action \} : \{\}\) \}\)/);
   assert.match(mv, /if \(following && showingThread\(to\.id, thread\)\) go\(threadIn\(went, thread\), \{ replace: true \}\);/);
   // OPT-1: moved at once; a refusal turns the same toast to a fault (never an alert in a window already closed).

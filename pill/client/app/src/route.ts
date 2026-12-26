@@ -417,9 +417,16 @@ const [place, setPlace] = createSignal<Place>(parse(location.hash), { ownedWrite
  * 2.0), and a `popstate` and its `hashchange` land in the same turn, so the second must find the first's place there.
  */
 let shown = write(place());
+/**
+ * What the shown screen was opened under as its stack was let go under it (an address typed): a no gives it back
+ * (`revertTo`), once. Let go as another screen is put up (`show`).
+ */
+let letGoUnder: { at: string; under: Under } | null = null;
 /** Puts `next` up as the screen shown. */
 function show(next: Place): void {
-  shown = write(next);
+  const at = write(next);
+  if (at !== shown) letGoUnder = null;
+  shown = at;
   setPlace(next);
 }
 /**
@@ -471,6 +478,35 @@ export { place, drawer, setDrawer, phone };
 export { parse as parseHash, write as hashOf };
 
 /**
+ * What a screen was opened under, when that is not its default parent: an ask opened from the thread that raised it, a
+ * file from its ask (`shell/breadcrumbs.ts`, "Opened under"). Addresses only, never a title. `under`: what `at` itself was
+ * opened under, `UNDER_MAX` deep in all.
+ */
+export interface Under {
+  at: Place;
+  under?: Under;
+}
+/** How many screens deep `Under` nests: a file under an ask under a discussion under an ask. */
+export const UNDER_MAX = 4;
+
+/** What the app's structure says to the router (`shell/breadcrumbs.ts`): the screens above one, and what a move opens under. */
+export interface Structure {
+  /** The screens above `p`, nearest first. `under`: what its entry was opened under. */
+  above(p: Place, under: Under | null): Place[];
+  /** What `to`, opened from `from` (itself under `under`), stands under; null: its default parent. */
+  under(to: Place, how: { from: Place; under: Under | null; replace: boolean }): Under | null;
+}
+let structure: Structure | null = null;
+/**
+ * The structure registers itself as its module loads: this module never imports it, as it reads names and rows that
+ * import this one (module cycles, test/module-init-cycles.test.mjs). With none (a unit test of the router alone) a
+ * screen's parent is what it said (`setUpPlace`), else what its address tells (`parentOf`).
+ */
+export function registerStructure(s: Structure): void {
+  structure = s;
+}
+
+/**
  * The in-session Back/Forward stack: every address this page load showed, in the order the browser's history holds
  * them, and where the screen shown stands in it. Each entry the app writes carries its place in the stack in its
  * state (`pillIdx`, this load's `pillLoad`), so a Back or Forward the browser takes (its buttons, a phone's edge swipe,
@@ -496,6 +532,9 @@ let cursor = 0;
 let high = 0;
 /** The entries opened by a jump across the app (Search, a link in a thread or a doc, an ask's card), by absolute index. */
 const jumped = new Set<number>();
+/** What each entry was opened under, by absolute index: only those not opened under their default parent (`Under`). */
+const beneath = new Map<number, Under>();
+const setBeneath = (i: number, u: Under | null | undefined): void => void (u ? beneath.set(i, u) : beneath.delete(i));
 const entryAt = (i: number): string | undefined => entries[i - base];
 /**
  * Where an entry of a stack let go stood among the browser's entries, by the index it was given as the browser came back to
@@ -527,8 +566,12 @@ const ours = (): NavState | null => {
 /** A stack of one: the address shown, its entry stamped as this load's first. */
 function freshStack(hash: string): void {
   const url = hash || "#/";
+  const own = beneath.get(cursor);
+  // Only the shown screen's own entry says it: a second address typed over the first, before the answer, keeps it.
+  if (entryAt(cursor) === shown) letGoUnder = own ? { at: shown, under: own } : null;
   entries = [norm(url)];
   jumped.clear();
+  beneath.clear();
   base = cursor = ++high;
   history.replaceState(stamp(url), "", url);
 }
@@ -553,17 +596,20 @@ function synced(): void {
   told();
 }
 /** A new entry after the shown one: what was ahead of it let go, the oldest let go past the cap. */
-function pushed(at: string, jump = false): void {
+function pushed(at: string, jump = false, under: Under | null = null): void {
   entries = entries.slice(0, cursor - base + 1);
   for (const i of jumped) if (i > cursor) jumped.delete(i);
+  for (const i of beneath.keys()) if (i > cursor) beneath.delete(i);
   entries.push(at);
   cursor++;
   high = Math.max(high, cursor);
   stood.delete(cursor);
   if (jump) jumped.add(cursor);
+  setBeneath(cursor, under);
   if (entries.length > NAV_CAP) {
     entries.shift();
     jumped.delete(base);
+    beneath.delete(base);
     base++;
   }
   history.pushState(stamp(at), "", at);
@@ -588,7 +634,19 @@ export function replaceAddress(url: string): void {
  * stack of one, as before. Nothing kept, or no storage (a private window, a unit test): a stack of one.
  */
 const NAV_KEY = "pill.nav.stack.v1";
-type KeptStack = { opened: string; entries: string[]; base: number; cursor: number; high: number; jumped: number[] };
+/** `under`: what an entry was opened under, by its index, as addresses nearest first (left out by an older copy). */
+type KeptStack = { opened: string; entries: string[]; base: number; cursor: number; high: number; jumped: number[]; under?: Array<[number, string[]]> };
+/** `Under` as the addresses it holds, nearest first, and back: at most `UNDER_MAX`. */
+function underAddresses(u: Under | null | undefined): string[] {
+  const out: string[] = [];
+  for (let x = u; x && out.length < UNDER_MAX; x = x.under) out.push(write(x.at));
+  return out;
+}
+function underOfAddresses(all: readonly string[]): Under | null {
+  let u: Under | null = null;
+  for (const at of all.slice(0, UNDER_MAX).reverse()) u = { at: parse(at), ...(u ? { under: u } : {}) };
+  return u;
+}
 function storage(): Storage | null {
   try {
     return (globalThis as { sessionStorage?: Storage }).sessionStorage ?? null;
@@ -599,7 +657,7 @@ function storage(): Storage | null {
 function persist(): void {
   if (!entries.length) return;
   try {
-    storage()?.setItem(NAV_KEY, JSON.stringify({ opened, entries, base, cursor, high, jumped: [...jumped] } satisfies KeptStack));
+    storage()?.setItem(NAV_KEY, JSON.stringify({ opened, entries, base, cursor, high, jumped: [...jumped], under: [...beneath].map(([i, u]): [number, string[]] => [i, underAddresses(u)]) } satisfies KeptStack));
   } catch {
     // Full or refused: the stack lives on in this load alone.
   }
@@ -643,6 +701,12 @@ function hydrate(): boolean {
   if (navigationType() === "back_forward") entries = entries.slice(0, cursor - base + 1);
   jumped.clear();
   for (const i of k.jumped) if (Number.isSafeInteger(i) && i >= base && i < base + entries.length) jumped.add(i);
+  beneath.clear();
+  for (const e of Array.isArray(k.under) ? k.under : []) {
+    const [i, all] = Array.isArray(e) ? e : [NaN, null];
+    if (!Number.isSafeInteger(i) || i < base || i >= base + entries.length) continue;
+    if (Array.isArray(all) && all.length && all.every((a) => typeof a === "string" && a.startsWith("#/"))) setBeneath(i, underOfAddresses(all));
+  }
   return true;
 }
 
@@ -653,6 +717,11 @@ rewrite(place());
 if (!hydrated) freshStack(location.hash);
 persist();
 
+/** The screen this session's stack starts at: a pop-out's own, the one it was opened on. */
+export function firstPlace(): Place | null {
+  navTick();
+  return entries.length ? parse(entries[0]!) : null;
+}
 /** The screen Back returns to: the entry before the shown one, in this session. Null at the start of the stack. */
 export function previousPlace(): Place | null {
   navTick();
@@ -681,14 +750,21 @@ export function currentEntryIsJump(): boolean {
  * step lands on, the screen has its own from the start: an ask closed back to never fills the page for a moment, then
  * is made again beside its list.
  */
-export function shownEntry(): { previous: Place | null; jump: boolean } {
+export function shownEntry(): { previous: Place | null; jump: boolean; under?: Under } {
   navTick();
   const s = stepping;
   // Only once the place is where the step goes; a Back whose screen is not up yet is read where it stands.
   const landing = !!s && s.left && s.on !== undefined && shown === (s.then ?? s.to);
   const at = landing ? s.on! : cursor;
   const behind = at > base ? entryAt(at - 1) : undefined;
-  return { previous: behind === undefined ? null : parse(behind), jump: !(landing && s.then !== undefined && !s.kept) && jumped.has(at) };
+  // The entry it lands on is written over once it does (`closeTo` over a flow): what is written there is the shown one's.
+  const over = landing && s.then !== undefined && !s.kept;
+  const under = over ? s.under : beneath.get(at);
+  return { previous: behind === undefined ? null : parse(behind), jump: !over && jumped.has(at), ...(under ? { under } : {}) };
+}
+/** What the screen shown was opened under (`Under`), when it is not its default parent. */
+export function currentUnder(): Under | null {
+  return shownEntry().under ?? null;
 }
 /** Whether there is an entry of this session behind the shown one. */
 export function canGoBackHistory(): boolean {
@@ -724,6 +800,8 @@ export function goBack(fallback?: Place | null): boolean {
   goUp(up);
   return true;
 }
+/** Whether a flow holds the screen of an entry, told with what that entry was opened under. */
+type Owns = (p: Place, under: Under | null) => boolean;
 /**
  * Out of a flow of several screens to where it was entered from (an outcome and the tasks opened on it, the Settings
  * pages walked through, a contact's wiki docs): the contiguous entries behind the shown one that `owns` claims are
@@ -732,7 +810,7 @@ export function goBack(fallback?: Place | null): boolean {
  * them. Otherwise `target` is written over the shown entry. Only a Close or a Back of the flow's own runs it: no move
  * the member did not ask for steps back through the history.
  */
-export function closeTo(target: Place, owns: (p: Place) => boolean): void {
+export function closeTo(target: Place, owns: Owns): void {
   if (stepping) return;
   const next = moved(target);
   const k = ownedRun(owns);
@@ -752,25 +830,26 @@ const overFlow = (k: number, next: Place): boolean => k >= 2 && !(phone() && doc
  * over are never drawn), the screen is left once, and the pop is said only now. The stack read again: changed while
  * the guard was asked, the close is the plain one.
  */
-function closeOverFlow(target: Place, owns: (p: Place) => boolean): void {
+function closeOverFlow(target: Place, owns: Owns): void {
   if (stepping) return;
   const k = ownedRun(owns);
   const next = moved(target);
   if (!overFlow(k, next)) return goUpNow(target, Math.max(k, 1));
   const at = write(next);
   const first = cursor - k + 1;
+  const under = underFor(next, place(), beneath.get(cursor) ?? null, true);
   leaving(next, true);
   if (next.project !== place().project) the().view(next.project);
   navigated(place(), next, { back: true });
   show(next);
-  stepping = { to: entryAt(first)!, timer: setTimeout(landed, 1500), left: true, then: at, by: first - cursor, on: first };
+  stepping = { to: entryAt(first)!, timer: setTimeout(landed, 1500), left: true, then: at, by: first - cursor, on: first, under };
   history.go(first - cursor);
 }
 
 /** How many entries, from the shown one back, a flow owns (`closeTo`): 0 when the shown one is not the flow's. */
-function ownedRun(owns: (p: Place) => boolean): number {
+function ownedRun(owns: Owns): number {
   let k = 0;
-  while (cursor - k >= base && owns(parse(entryAt(cursor - k)!))) k++;
+  while (cursor - k >= base && owns(parse(entryAt(cursor - k)!), beneath.get(cursor - k) ?? null)) k++;
   return k;
 }
 
@@ -778,7 +857,7 @@ function ownedRun(owns: (p: Place) => boolean): number {
  * The screen just before a flow's entries (`owns`, as `closeTo` walks them) in this session: where leaving the flow
  * goes, and what its Back says. Null when the flow starts the stack (opened from outside, a reload).
  */
-export function beforeFlow(owns: (p: Place) => boolean): Place | null {
+export function beforeFlow(owns: Owns): Place | null {
   navTick();
   const k = ownedRun(owns);
   const at = k > 0 ? entryAt(cursor - k) : undefined;
@@ -927,9 +1006,44 @@ export function setUpPlace(up: Place | null, at: Place = place()): void {
   else return;
   told();
 }
-/** The screen above `p`: its own say (`setUpPlace`), else `parentOf`. */
-export function upOf(p: Place): Place | null {
-  return upSet && upSet.at === write(p) ? upSet.up : parentOf(p);
+/** The place `p`'s own screen said is above it (`setUpPlace`), if it did. */
+export function saidUp(p: Place): Place | null {
+  return upSet && upSet.at === write(p) ? upSet.up : null;
+}
+/** How many screens up from one are read. */
+const ABOVE_MAX = 16;
+/**
+ * The screens above `p`, nearest first: the app's structure (`registerStructure`), else each one's own say or its address,
+ * a loop never followed. A structure that could not be read never keeps a Back from going.
+ */
+function aboveOf(p: Place, under: Under | null): Place[] {
+  if (structure) {
+    try {
+      return structure.above(p, under);
+    } catch (err) {
+      console.error("The screens above could not be read:", err);
+    }
+  }
+  const out: Place[] = [];
+  const seen = new Set<string>([write(p)]);
+  for (let at = saidUp(p) ?? parentOf(p); at && out.length < ABOVE_MAX && !seen.has(write(at)); at = saidUp(at) ?? parentOf(at)) {
+    seen.add(write(at));
+    out.push(at);
+  }
+  return out;
+}
+/** What `to` stands under, opened from `from` (`Structure.under`): none where there is no structure, or it fails. */
+function underFor(to: Place, from: Place, under: Under | null, replace: boolean): Under | null {
+  try {
+    return structure?.under(to, { from, under, replace }) ?? null;
+  } catch (err) {
+    console.error("What a screen was opened under could not be read:", err);
+    return null;
+  }
+}
+/** The screen above `p`. `under`: what it was opened under; left out, the shown screen's own when `p` is that one. */
+export function upOf(p: Place, under: Under | null = write(p) === shown ? currentUnder() : null): Place | null {
+  return aboveOf(p, under)[0] ?? null;
 }
 
 /**
@@ -1011,21 +1125,10 @@ export function onNavTransition(fn: NavListener): () => void {
 export function navTransition(): NavDir {
   return lastNav;
 }
-/** Whether `to` is a screen above `from` (`upOf`, climbed; 8 at most, a loop never followed): a move there goes back. */
-export function isAncestor(to: Place, from: Place): boolean {
+/** Whether `to` is a screen above `from` (`upOf`, climbed; 16 at most, a loop never followed): a move there goes back. */
+export function isAncestor(to: Place, from: Place, under: Under | null = write(from) === shown ? currentUnder() : null): boolean {
   const target = write(to);
-  const seen = new Set<string>([write(from)]);
-  let at: Place | null = from;
-  for (let d = 0; at && d < 8; d++) {
-    const up: Place | null = upOf(at);
-    if (!up) return false;
-    const k = write(up);
-    if (k === target) return true;
-    if (seen.has(k)) return false;
-    seen.add(k);
-    at = up;
-  }
-  return false;
+  return aboveOf(from, under).some((p) => write(p) === target);
 }
 /**
  * A Back the browser drew itself (`PopStateEvent.hasUAVisualTransition`: Safari's own edge swipe in a tab, Chrome's
@@ -1058,7 +1161,7 @@ function navigated(from: Place, to: Place, { at = cursor, ...how }: { step?: num
   uaTransition = false;
   let dir: NavDir = "none";
   try {
-    dir = classifyNav({ phone: phone(), reduced: reducedMotion(), from: write(from), to: write(to), fromRoot: isRoot(from), toRoot: isRoot(to), toIsAncestor: isAncestor(to, from), ...how });
+    dir = classifyNav({ phone: phone(), reduced: reducedMotion(), from: write(from), to: write(to), fromRoot: isRoot(from), toRoot: isRoot(to), toIsAncestor: isAncestor(to, from, beneath.get(at) ?? null), ...how });
   } catch {
     dir = "none";
   }
@@ -1087,8 +1190,9 @@ function navigated(from: Place, to: Place, { at = cursor, ...how }: { step?: num
 /** `then`: the address written over the entry the step lands on (`closeTo` stepping back over a flow onto its first). */
 /** `kept`: `then` is that same entry's own address said better (`replacePlace`): a jump's entry stays one. */
 /** `on`: the absolute index of the entry it lands on. */
+/** `under`: what `then` stands under (`Under`), written with it. */
 /** `reset`: a phone's root on its way to the stack's first entry (`toRoot`): `then` is the whole stack once it lands. */
-let stepping: { to: string; timer: ReturnType<typeof setTimeout>; left: boolean; then?: string; kept?: boolean; by?: number; on?: number; reset?: boolean } | null = null;
+let stepping: { to: string; timer: ReturnType<typeof setTimeout>; left: boolean; then?: string; kept?: boolean; by?: number; on?: number; reset?: boolean; under?: Under | null } | null = null;
 let waiting: Array<[Place, GoOpts | undefined]> = [];
 /** Whether a step through the history is on its way: the address (never the place) still reads as it was. */
 export function stepInFlight(): boolean {
@@ -1111,7 +1215,7 @@ function landed(): void {
   }
   if (!stepping) return;
   clearTimeout(stepping.timer);
-  const { to, then, kept, left, reset } = stepping;
+  const { to, then, kept, left, reset, under } = stepping;
   stepping = null;
   if (then !== undefined && norm(location.hash) === to) {
     // On the stack's first entry: a phone's root is written over it, and is all the stack holds.
@@ -1119,7 +1223,10 @@ function landed(): void {
     else {
       // Landed on the flow's first entry: it becomes the screen already shown, written over where it stands.
       entries[cursor - base] = then;
-      if (!kept) jumped.delete(cursor);
+      if (!kept) {
+        jumped.delete(cursor);
+        setBeneath(cursor, under);
+      }
       history.replaceState(stamp(then), "", then);
     }
   }
@@ -1218,6 +1325,7 @@ const toFirst = (): number => (cursor - base >= history.length ? 0 : base - curs
 function onlyEntry(at: string): void {
   entries = [at];
   jumped.clear();
+  beneath.clear();
   history.replaceState(stamp(at), "", at);
 }
 /**
@@ -1505,6 +1613,8 @@ function revertTo(was: number): void {
     return comeBack();
   }
   entries[cursor - base] = shown;
+  setBeneath(cursor, letGoUnder?.at === shown ? letGoUnder.under : null);
+  letGoUnder = null;
   history.replaceState(stamp(shown), "", shown);
   told();
   cameBack();
@@ -1575,7 +1685,8 @@ if (typeof document !== "undefined") {
     const m = linkMove(e);
     if (!m) return;
     e.preventDefault();
-    go(m.to, m.via ? { via: m.via } : undefined);
+    // A link in a screen's words, or beside it, is no step down its structure: what it opens stands under its default parent.
+    go(m.to, { ...(m.via ? { via: m.via } : {}), under: null });
   });
 }
 
@@ -1841,11 +1952,18 @@ export type GoOpts = {
   via?: "jump";
   /** Runs as the move is taken, before its screen is put up; never for a move a leave guard holds or drops (`guarded`). */
   taken?: () => void;
+  /**
+   * What the screen is opened under (`Under`); null: its default parent. Left out, the structure says it from the screen
+   * it is opened from (`Structure.under`). Whatever opens a screen from outside the one shown (a notification, the
+   * system, the tray, the sidebar, the dock, a toast, a pill) says null: the screen under it is not where it came from.
+   */
+  under?: Under | null;
 };
 let jumping = 0;
 /**
  * Runs `fn` as a jump across the app: every move it makes is opened `via: "jump"` (Search's results, a link in a
- * thread, a doc or a notice, which reach their screen through helpers of their own).
+ * thread, a doc or a notice, which reach their screen through helpers of their own). What it opens stands under its
+ * default parent, never under the screen it was found from.
  */
 export function asJump<T>(fn: () => T): T {
   jumping++;
@@ -1861,7 +1979,7 @@ export function asJump<T>(fn: () => T): T {
  * sidebar's for it, #38479: `shell/wideBack.ts`.)
  */
 export function go(to: Place, opts?: GoOpts, behind = 1): void {
-  if (jumping > 0 && !opts?.replace && !opts?.via) opts = { ...opts, via: "jump" };
+  if (jumping > 0 && !opts?.replace) opts = { under: null, ...opts, via: "jump" };
   // A step in flight: the move either joins it (the step's own guards said go on) or waits for it, and is asked then.
   if (stepping) return goNow(to, opts, behind);
   const o = opts;
@@ -1899,6 +2017,9 @@ function goNow(to: Place, opts?: GoOpts, behind = 1): void {
   const root = phone() && docked(next);
   // A replace onto the screen `behind` entries back (the one behind, or past a flow `closeTo` closes) steps back to it.
   const onto = at !== from && !!opts?.replace && cursor - behind >= base && entryAt(cursor - behind) === at && (!root || cursor - behind === base);
+  // Read before the screen left is told: it takes back what it said as it goes. A step back onto an entry keeps that one's.
+  const own = beneath.get(cursor) ?? null;
+  const under = at === from ? own : root || onto ? null : opts?.under !== undefined ? opts.under : underFor(next, parse(from), own, !!opts?.replace);
   leaving(next, at !== from, cursor, onto ? cursor - behind : null);
   if (next.screen.kind === "thread") {
     marks.asked = performance.now();
@@ -1925,8 +2046,9 @@ function goNow(to: Place, opts?: GoOpts, behind = 1): void {
   show(next);
   if (onto) return void stepBy(-behind, true);
   if (root) return toRoot(at);
-  if (at !== from && !opts?.replace) pushed(at, opts?.via === "jump");
+  if (at !== from && !opts?.replace) pushed(at, opts?.via === "jump", under);
   else {
+    setBeneath(cursor, under);
     // The same address again, or a screen that becomes another in place: the entry is written over, where it stands.
     // Another screen written over it is a jump only if this move is one (a closed outcome's parent is not).
     if (at !== from) {
@@ -1980,8 +2102,8 @@ export function replacePlace(to: Place): void {
   told();
 }
 
-export function openThread(id: string, project: string | null): void {
-  go({ project, screen: { kind: "thread", id } });
+export function openThread(id: string, project: string | null, opts?: GoOpts): void {
+  go({ project, screen: { kind: "thread", id } }, opts);
 }
 
 /** A contact's conversation on a channel (board 10k), from Home. */
@@ -2006,5 +2128,5 @@ export function discuss(ask: string, project: string | null): void {
 
 // For the tests only.
 if ((globalThis as { __PILL_TEST__?: boolean }).__PILL_TEST__) {
-  (globalThis as { __pillRoute?: unknown }).__pillRoute = { parseHash: parse, hashOf: write, place, previousPlace, backTarget, nextPlace, canGoBackHistory, canGoForwardHistory, currentEntryIsJump, navTransition, isAncestor };
+  (globalThis as { __pillRoute?: unknown }).__pillRoute = { parseHash: parse, hashOf: write, place, previousPlace, backTarget, nextPlace, canGoBackHistory, canGoForwardHistory, currentEntryIsJump, currentUnder, navTransition, isAncestor, back };
 }

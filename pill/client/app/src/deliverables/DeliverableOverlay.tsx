@@ -7,9 +7,9 @@
 // them at once, or on a thread's draft. Its foot says how many there are, steps through a gallery (`< 1 of N >`), and
 // Done goes back.
 
-import { Show, createMemo, createSignal, onSettled } from "solid-js";
+import { Show, createMemo, createSignal, onCleanup, onSettled } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { phone } from "../route";
+import { onLeave, phone } from "../route";
 import { toast } from "../kit/Toast";
 import { Btn, IconBtn } from "../kit/Button";
 import { PinFrame } from "../asks/PinFrame";
@@ -17,6 +17,7 @@ import { allowZoom } from "../shell/viewport";
 import { DeliverableView } from "./DeliverableView";
 import type { DeliverablePlacement } from "./adapterContract";
 import type { DeliverableSaveCheck } from "./DeliverableSurface";
+import { guardInPlace } from "./inPlaceLeave";
 import { noteCount } from "./noteSinkBridge";
 import { closeDeliverableOverlay, overlayOpen, overlayShown, type OverlayOpen } from "./overlayStore";
 import { giveFocusBack } from "../shell/focusBack";
@@ -62,6 +63,8 @@ function OverlayFrame(props: { open: OverlayOpen }): JSX.Element {
   let check: (() => Promise<boolean>) | null = null;
   /** Its save state: null when nothing in it is unsaved. */
   let save: DeliverableSaveCheck | null = null;
+  /** The screen under it was left, and the file with it. */
+  let left = false;
   let leaving = false;
   const leave = async (done: boolean) => {
     if (leaving) return;
@@ -74,10 +77,22 @@ function OverlayFrame(props: { open: OverlayOpen }): JSX.Element {
     } finally {
       leaving = false;
     }
+    // Its screen left while the steps ran (the browser's Back): closed with it already, and Done leads nowhere more.
+    if (left) return;
     const n = sink ? noteCount(sink) : 0;
     closeDeliverableOverlay(o);
     if (done && n > 0) o.after?.();
   };
+  // Whichever way the screen under it is left (the browser's Back, a link), its close steps run first.
+  onCleanup(guardInPlace({ open: () => true, save: () => save, check: () => check }));
+  // Left all the same, the file goes with that screen: it was opened from there, its notes go there, and what it would
+  // shrink onto or give the focus back to is on its way out.
+  onCleanup(
+    onLeave(() => {
+      left = true;
+      closeDeliverableOverlay(o, { landed: true });
+    }),
+  );
   /** The surface's own Back ran its close steps already. */
   const back = () => closeDeliverableOverlay(o);
   const step = (by: number, from?: "Previous" | "Next") => {
@@ -138,7 +153,7 @@ function OverlayFrame(props: { open: OverlayOpen }): JSX.Element {
   // never while another file is opened in its place (a gallery's step), nor to a composer's words where that raises the
   // software keyboard (a chip pressed leaves the focus in the words, so they are its opener).
   onSettled(() => () => {
-    if (overlayOpen()) return;
+    if (left || overlayOpen()) return;
     queueMicrotask(() => giveFocusBack(o.back));
   });
   // The arrow keys step through a gallery, never out of a field, a control or the file itself (a PDF's pages).

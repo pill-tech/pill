@@ -154,9 +154,10 @@ function Move(props: { m: Moving; close: () => void }): JSX.Element {
     return r.path;
   };
 
-  // Its project's Inbox, open on the ask the move waits on when the hub named it.
+  // Its project's Inbox, open on the ask the move waits on when the hub named it. Never under the screen shown: the toast
+  // that offers it is over any (`GoOpts.under`).
   const project = props.m.scope.kind === "project" ? props.m.scope.project : null;
-  const toInbox = (ask: string | null) => go({ project, screen: ask ? { kind: "needs", ask } : { kind: "needs" } });
+  const toInbox = (ask: string | null) => go({ project, screen: ask ? { kind: "needs", ask } : { kind: "needs" } }, { under: null });
   /** Said when the sheet is gone by the time a move waits for approval: what waits, and where. */
   const sentToast = (ask: string | null) => {
     const where = project ? str(the().row("project", project)?.name).trim() : "";

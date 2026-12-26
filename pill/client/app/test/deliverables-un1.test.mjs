@@ -468,8 +468,8 @@ describe("in the source (#19158)", () => {
     // Each pinned file's surface hands its save state to the ask, by deliverable; gone with its surface.
     assert.match(a, /const saves = new Map<string, DeliverableSaveCheck>\(\);/);
     assert.match(a, /onSaveCheck=\{\(c\) => void \(c \? saves\.set\(id, c\) : saves\.delete\(id\)\)\}/);
-    assert.match(a, /const saveCheck = saveCheckOf\(\);\s*return \(\s*<DeliverableView/);
-    assert.match(a, /closeCheck=\{\(c\) => \(check = c\)\}\s*saveCheck=\{saveCheck\}/);
+    assert.match(a, /const saveCheck = saveCheckOf\(\);\s*const closeCheck = closeCheckOf\(\);\s*return \(\s*<DeliverableView/);
+    assert.match(a, /closeCheck=\{closeCheck\}\s*saveCheck=\{saveCheck\}/);
     // The ask's screen runs the carry with nothing awaited before it, on both of its answers (one verdict; the bar's).
     const v = read("asks/AskView.tsx");
     const submit = v.slice(v.indexOf("const submit = async (e: MouseEvent"), v.indexOf("// One question: its answer, as its own button sends it."));

@@ -20,6 +20,7 @@ import { Ic } from "../ui";
 import { readPage } from "../asks/pageCache";
 import { pageKindOf } from "../asks/pageKind";
 import { discussBrief } from "../route";
+import { useCrumbName } from "../shell/crumbNames";
 import { mode } from "../theme";
 import type { DeliverablePlacement } from "./adapterContract";
 import { DeliverableSurface, type DeliverableSurfaceProps, type StartThreadOptions, type SurfaceContext } from "./DeliverableSurface";
@@ -794,6 +795,11 @@ export function DeliverableView(props: DeliverableViewProps) {
     if (!r || !isDeliverable() || r.archived || !hubHoldsEdits()) return null;
     return heldEditsSummary(heldEdits(), revisions(), returnedRevision(r.id));
   });
+  // No device holds a deliverable's row: a crumb and a Back to it read the name its surface says here.
+  useCrumbName(
+    (id) => ({ kind: "deliverable", id }),
+    () => [record()?.id ?? "", record()?.name ?? ""],
+  );
   /** Tells the host what is shown, and again whenever the notes or revisions are read again. */
   const tellLoaded = () => {
     const r = untrack(record);

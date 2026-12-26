@@ -30,7 +30,7 @@ import { clearFind, findCount, paintFind, stepMatch } from "./findInFile";
 import { isPlatformFindKey, ownsFindKey } from "../kit/findInDoc";
 import { localRangeOf } from "./localBytes";
 import type { DeliverableImageNotes } from "./noteSinkBridge";
-import { DeliverableHostContext, runCloseGuards, type ConfirmDiscard, type DeliverableFindHandler, type DeliverableHost, type DeliverableSaveSink } from "./hostContext";
+import { DeliverableHostContext, oneAtATime, runCloseGuards, type ConfirmDiscard, type DeliverableFindHandler, type DeliverableHost, type DeliverableSaveSink } from "./hostContext";
 import { queueReply as queueReplyFor, queuedAttached, queuedReplies, renameQueuedReply, reopenReplies, spokenReplies, takeBatchReplies, type ReplyAttached, type ReservedReplies } from "./replyQueue";
 import { fadesWhenCut, watchCut } from "./inlineClip";
 import { NotesOverlay } from "./notes/NotesOverlay";
@@ -691,7 +691,8 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
     closeApproved = false;
     clearTimeout(approvedTimer);
   };
-  const closeSteps = async (): Promise<boolean> => {
+  // Asked again while they run (Escape's save question up as the browser's Back is pressed): the one answer, for both.
+  const closeSteps = oneAtATime(async (): Promise<boolean> => {
     if (closeApproved) return true;
     const dirty = guards.size > 0 && unsavedNow() !== null;
     const ok = await runCloseGuards(guards);
@@ -701,7 +702,7 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
       approvedTimer = setTimeout(forgetApproval, CLOSE_APPROVED_MS);
     }
     return ok;
-  };
+  });
   props.closeCheck?.(closeSteps);
   onCleanup(() => {
     forgetApproval();

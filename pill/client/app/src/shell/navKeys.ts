@@ -1,5 +1,5 @@
-// The keyboard's Back and Forward, everywhere in the app: Cmd+[ and Cmd+] (a Mac, an iPad's keyboard), and Alt with
-// the left or right arrow (every keyboard). Each runs the app's one Back (`back`, as the header's Back and an edge swipe
+// The keyboard's and the mouse's Back and Forward, everywhere in the app: Cmd+[ and Cmd+] (a Mac, an iPad's keyboard), Alt
+// with the left or right arrow (every keyboard), and a mouse's fourth and fifth buttons. Each runs the app's one Back (`back`, as the header's Back and an edge swipe
 // do) or its Forward (`goForward`), never the browser's own on top of it. Never while words are being typed (a field,
 // an editor: there Alt+Left moves by a word), while a sheet, dialog or menu is open over the screen (its own keys and
 // Escape are its), nor for a key something nearer already took (`defaultPrevented`). Pure over what it is handed, so the
@@ -25,6 +25,10 @@ export function navKeyOf(e: Pick<KeyboardEvent, "key" | "code" | "metaKey" | "ct
   }
   return null;
 }
+
+/** What a mouse button asks of the app's history: its fourth (`button` 3) Back, its fifth (4) Forward. With a key held, the browser's. */
+export const navButtonOf = (e: Pick<MouseEvent, "button" | "defaultPrevented" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey">): NavKey | null =>
+  e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey ? null : e.button === 3 ? "back" : e.button === 4 ? "forward" : null;
 
 /** Where words are typed: a field, an editor, a text box of a widget's own. */
 const TYPING = 'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"]';
@@ -96,11 +100,33 @@ export function installNavKeys(win: Pick<Window, "addEventListener" | "removeEve
     }
   };
   const letGo = () => void (held = null);
+  // A mouse's own Back and Forward: one step a press, taken as the button comes up, where a browser takes its own step; a
+  // press it had nowhere to go for stays the browser's. In a field too (nothing is typed with them). Under a sheet, a
+  // dialog or a menu it goes nowhere: neither the app nor the browser moves the screen behind it.
+  let pressed: { button: number; taken: boolean } | null = null;
+  const onButton = (e: MouseEvent) => {
+    // `auxclick` follows the same press's `mouseup`, whoever took that one; where only the click comes, it is the press.
+    if (e.type === "auxclick" && pressed?.button === e.button) {
+      if (pressed.taken) e.preventDefault();
+      pressed = null;
+      return;
+    }
+    const k = navButtonOf(e);
+    if (k && !act.paused?.() && (overlayOpen(doc) !== null || popoverOpen(doc) || (k === "back" ? act.back() : act.forward()))) e.preventDefault();
+    if (e.type === "mouseup") pressed = { button: e.button, taken: e.defaultPrevented };
+  };
+  const onDown = () => void (pressed = null);
+  win.addEventListener("mousedown", onDown);
+  win.addEventListener("mouseup", onButton as EventListener);
+  win.addEventListener("auxclick", onButton as EventListener);
   win.addEventListener("keydown", onKey as EventListener);
   win.addEventListener("keyup", letGo);
   win.addEventListener("blur", letGo);
   return () => {
     win.removeEventListener("keydown", onKey as EventListener);
+    win.removeEventListener("mousedown", onDown);
+    win.removeEventListener("mouseup", onButton as EventListener);
+    win.removeEventListener("auxclick", onButton as EventListener);
     win.removeEventListener("keyup", letGo);
     win.removeEventListener("blur", letGo);
   };

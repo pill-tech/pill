@@ -48,7 +48,7 @@ function copy() {
 }
 
 const STUBS = {
-  "solid-js": `import { createSignal, getObserver, onCleanup, runWithOwner } from ${JSON.stringify(SOLID)};`,
+  "solid-js": `import { createEffect, createMemo, createSignal, getObserver, onCleanup, runWithOwner } from ${JSON.stringify(SOLID)};`,
   "../route": "const previousPlace = () => null, nextPlace = () => null, place = () => ({ project: null, screen: { kind: 'none' } }), upOf = () => null;",
   "../sync": "const the = () => { if (!globalThis.__copy) throw new Error('not started'); return globalThis.__copy; };",
 };
@@ -266,4 +266,101 @@ test("a Back to a group's page says its name as the page draws it: Group chat fo
   const bl = readFileSync(resolve(SRC, "shell/backLabel.ts"), "utf8");
   assert.match(bl, /import \{ chatTitle \} from "\.\.\/chat\/names";/);
   assert.doesNotMatch(readFileSync(resolve(SRC, "chat/names.ts"), "utf8"), /from "\.\.?\/(ui|chat\/parts)"/, "names.ts pulls in no screen");
+});
+
+test("an ask by its title, a notice by its first line, in plain words; a kind's word while neither is here", async () => {
+  const L = await fresh();
+  const c = (globalThis.__copy = copy());
+  const to = (screen) => () => P(null, { kind: "needs", ...screen });
+  const ask = draw(L, to({ ask: "ask_1" }));
+  const notice = draw(L, to({ notice: "ntc_1" }));
+  assert.deepEqual([ask.last(), notice.last()], ["Back to Ask", "Back to Notice"]);
+  c.put("ask", "ask_1", { id: "ask_1", title: "Sign off `shots.pdf`" });
+  c.put("notice", "ntc_1", { id: "ntc_1", text: "**Wave 1** is in\n\nWhat changed." });
+  flush();
+  assert.deepEqual([ask.last(), notice.last()], ["Back to Sign off shots.pdf", "Back to Wave 1 is in"]);
+  ask.dispose();
+  notice.dispose();
+});
+
+test("what no device holds, or holds no longer, by the name its own screen said: a deliverable, an answered ask, a closed task", async () => {
+  const [L, N, H] = await loadMany(["shell/backLabel", "shell/crumbNames", "shell/hubSwitch"], STUBS);
+  const c = (globalThis.__copy = copy());
+  const places = { file: P("prj_1", { kind: "deliverable", id: "del_1" }), ask: P(null, { kind: "needs", ask: "ask_1" }), task: P("prj_1", { kind: "outcome", id: "out_1", item: "itm_1" }) };
+  const said = Object.fromEntries(Object.entries(places).map(([k, p]) => [k, draw(L, () => p)]));
+  const all = () => Object.values(said).map((d) => d.last());
+  // A synced row that is no deliverable of the app's: never read for one.
+  c.put("deliverable", "del_1", { id: "del_1", title: "Not this" });
+  flush();
+  assert.deepEqual(all(), ["Back to Deliverable", "Back to Ask", "Back to Task"]);
+  const back = N.nameCrumb(places.file, "shots.pdf");
+  N.nameCrumb(P(null, { kind: "needs", ask: "ask_1" }), "  Sign \n off ");
+  N.nameCrumb(P(null, { kind: "outcome", id: "", item: "itm_1" }), "Step 1");
+  N.nameCrumb(places.task, "");
+  flush();
+  assert.deepEqual(all(), ["Back to shots.pdf", "Back to Sign off", "Back to Step 1"], "one line each; an empty name says nothing");
+  // The row, while the device holds it, over what was said before.
+  c.put("ask", "ask_1", { id: "ask_1", title: "Sign off again" });
+  flush();
+  assert.equal(said.ask.last(), "Back to Sign off again");
+  // Taken back only by who said it last.
+  N.nameCrumb(places.file, "shots v2.pdf");
+  back();
+  flush();
+  assert.equal(said.file.last(), "Back to shots v2.pdf");
+  H.hubSwitched();
+  flush();
+  assert.equal(said.file.last(), "Back to Deliverable", "another hub's names are none of this one's");
+  for (const d of Object.values(said)) d.dispose();
+});
+
+test("the names said are bounded: the oldest goes first", async () => {
+  const [N] = await loadMany(["shell/crumbNames"], STUBS);
+  const at = (i) => P(null, { kind: "deliverable", id: `del_${i}` });
+  for (let i = 0; i <= N.NAMES_KEPT_MOST; i++) N.nameCrumb(at(i), `File ${i}`);
+  flush();
+  assert.equal(N.saidName(at(0)), "");
+  assert.equal(N.saidName(at(1)), "File 1");
+  assert.equal(N.saidName(at(N.NAMES_KEPT_MOST)), `File ${N.NAMES_KEPT_MOST}`);
+});
+
+test("a surface names what it shows by the row's own id: said again as either changes, never the next one by the last", async () => {
+  const [N] = await loadMany(["shell/crumbNames"], STUBS);
+  const file = (id) => ({ kind: "deliverable", id });
+  const name = (id) => N.saidName(P(null, file(id)));
+  const [row, setRow] = createSignal({ id: "del_1", name: "Budget" });
+  let dispose;
+  createRoot((d) => {
+    dispose = d;
+    N.useCrumbName(file, () => [row()?.id ?? "", row()?.name ?? ""]);
+  });
+  flush();
+  assert.equal(name("del_1"), "Budget");
+  // The next file in the same place, called just the same.
+  setRow({ id: "del_2", name: "Budget" });
+  flush();
+  assert.deepEqual([name("del_1"), name("del_2")], ["Budget", "Budget"]);
+  setRow({ id: "del_2", name: "Budget v2" });
+  flush();
+  assert.deepEqual([name("del_1"), name("del_2")], ["Budget", "Budget v2"]);
+  setRow(null);
+  flush();
+  dispose();
+  flush();
+  assert.equal(name("del_2"), "Budget v2", "kept once it is gone");
+  const says = { "deliverables/DeliverableView.tsx": /\(\) => \[record\(\)\?\.id \?\? "", record\(\)\?\.name \?\? ""\]/, "asks/AskView.tsx": /\(\) => \[str\(ask\(\)\?\.id\), ask\(\) \?/, "asks/NoticeView.tsx": /\(\) => \[str\(notice\(\)\?\.id\), parts\(\)\.title\]/, "outcome/Task.tsx": /\(\) => \[str\(i\(\)\?\.id\), parseTaskTitle\(str\(i\(\)\?\.title\)\)\.title\]/ };
+  for (const [path, rule] of Object.entries(says)) assert.match(readFileSync(resolve(SRC, path), "utf8"), rule, path);
+});
+
+test("a task by its title without the code it opens with, as its page's own title is", async () => {
+  const L = await fresh();
+  const c = (globalThis.__copy = copy());
+  const back = draw(L, () => P("prj_1", { kind: "outcome", id: "out_1", item: "itm_1" }));
+  c.put("item", "itm_1", { id: "itm_1", title: "[DUR-4] Fix the reconnect" });
+  flush();
+  assert.equal(back.last(), "Back to Fix the reconnect");
+  c.put("item", "itm_1", { id: "itm_1", title: "[x] Done" });
+  flush();
+  assert.equal(back.last(), "Back to [x] Done", "a list's mark is no code");
+  back.dispose();
 });

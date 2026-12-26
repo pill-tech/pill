@@ -29,6 +29,7 @@ import type { Row } from "@pill/sync";
 import { discussBrief, go, goBack, phone, place, previousPlace } from "../route";
 import { wideDetailBack } from "../shell/wideBack";
 import { backLabelFor, liveNames } from "../shell/backLabel";
+import { useCrumbName } from "../shell/crumbNames";
 import { toast } from "../kit/Toast";
 import { Confirm } from "../kit/Sheet";
 import { Words } from "../md/Words";
@@ -50,6 +51,7 @@ import { prCardHidden } from "../deliverables/pullRequest/prFeature";
 import { providerNameOf } from "../deliverables/providerUrl";
 import type { DeliverablePlacement } from "../deliverables/adapterContract";
 import { placementCloses } from "../deliverables/surfaceModel";
+import { guardInPlace } from "../deliverables/inPlaceLeave";
 import type { DeliverablePinRecord, DeliverableRevisionRecord } from "../deliverables/types";
 import type { DeliverablePending, DeliverableSaveCheck } from "../deliverables/DeliverableSurface";
 import { filesPlaceAt } from "../files/threadFile";
@@ -303,6 +305,11 @@ export function NoticeView(props: { id: string }): JSX.Element {
   const focus = () => opened() ?? sole();
   /** The notice's title and body as its sheet reads them: one read of its words for the head and the body alike. */
   const parts = createMemo(() => noticeSheetParts(str(notice()?.text)));
+  // Dismissed, it leaves the device's copy: a crumb and a Back to it read the title said here.
+  useCrumbName(
+    (id) => ({ kind: "needs", notice: id }),
+    () => [str(notice()?.id), parts().title],
+  );
   const fromThread = () => str((notice()?.from as { thread?: unknown } | undefined)?.thread) || str(notice()?.thread) || (sole() ? loadedOf(sole()!.deliverable)?.deliverable.thread : null) || null;
   const thread = useRow("thread", fromThread);
   /** The thread the notice itself names (who posted it, else what it is about), never a file's. */
@@ -977,6 +984,8 @@ function NoticeFile(props: {
     if (check && !(await check())) return;
     back();
   };
+  // Open over the notice, the file is left with it: its close steps run first, whichever way the notice is left.
+  onCleanup(guardInPlace({ open: () => props.placement !== "panel", save: () => save, check: () => check }));
   /** The placement the surface is given: a phone keeps Compare, drawn for its width, as an ask's pin does (`AskPin`). */
   const surfacePlacement = (): DeliverablePlacement => (phone() && props.placement !== "panel" && props.placement !== "compare" ? "mobile" : props.placement);
   // Gone, its checks go with it: Dismiss never waits on a file no longer drawn.

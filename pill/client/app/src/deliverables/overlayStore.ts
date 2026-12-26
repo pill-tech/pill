@@ -116,7 +116,8 @@ export const overlaysOpened = (): number => seq;
 
 /**
  * Closes the overlay: the one named only while it is the one open (a slow close never closes a newer one). `landed`: a
- * finger has carried it back to what opened it already, so no silhouette shows it going there again.
+ * finger has carried it back to what opened it already, or the screen that holds that is left, so no silhouette shows it
+ * going there.
  */
 export function closeDeliverableOverlay(which?: OverlayOpen | null, how: { landed?: boolean } = {}): void {
   if (which && current !== which) return;

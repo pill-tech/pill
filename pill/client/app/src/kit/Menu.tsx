@@ -19,6 +19,8 @@ export interface MenuChoice {
   icon?: string;
   /** A drawn mark in the icon's place, for one the sprite does not hold (a View's own icon). */
   mark?: JSX.Element;
+  /** What it leads with in place of both, made as the row is drawn (a crumb's own icon, a project's). */
+  lead?: () => JSX.Element;
   /** A quiet word at the end, such as a key. */
   hint?: string;
   checked?: boolean;
@@ -42,6 +44,8 @@ export interface MenuProps {
   side?: "top" | "bottom";
   align?: "start" | "end";
   disabled?: boolean;
+  /** A class of its own on what opens, beside the kit's. */
+  menuClass?: string;
 }
 
 export function Menu(props: MenuProps): JSX.Element {
@@ -52,7 +56,7 @@ export function Menu(props: MenuProps): JSX.Element {
       <MenuTrigger class={props.triggerClass ?? "u-ib"} aria-label={props.label} title={props.label} disabled={props.disabled}>
         {props.trigger}
       </MenuTrigger>
-      <MenuContent class={phone() ? "u-menu u-menu-sheet u-on-float" : "u-menu u-on-float"} side={props.side ?? "bottom"} align={props.align ?? "start"} sideOffset={4} collisionPadding={8}>
+      <MenuContent class={`${phone() ? "u-menu u-menu-sheet u-on-float" : "u-menu u-on-float"}${props.menuClass ? ` ${props.menuClass}` : ""}`} side={props.side ?? "bottom"} align={props.align ?? "start"} sideOffset={4} collisionPadding={8}>
         {/* Rows by position, not by the line's identity: items computed again (a status that moved) keep each row, so the
             focused one is never destroyed under the keyboard. */}
         <For each={props.items} keyed={false}>
@@ -61,8 +65,15 @@ export function Menu(props: MenuProps): JSX.Element {
             return (
               <Show when={line() !== "-"} fallback={<MenuSeparator class="u-menu-r" />}>
                 <MenuItem class={it().danger ? "u-menu-i danger" : "u-menu-i"} value={it().value} disabled={it().disabled}>
-                  <Show when={it().icon} fallback={it().mark}>
-                    {(i) => <Ic i={i()} class="u-ic" />}
+                  <Show
+                    when={it().lead}
+                    fallback={
+                      <Show when={it().icon} fallback={it().mark}>
+                        {(i) => <Ic i={i()} class="u-ic" />}
+                      </Show>
+                    }
+                  >
+                    {(lead) => lead()()}
                   </Show>
                   <span class="u-menu-l">
                     {it().label}

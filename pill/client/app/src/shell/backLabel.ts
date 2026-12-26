@@ -12,6 +12,10 @@ import { the } from "../sync";
 import { inboxHistoryActive } from "../asks/historyOffered";
 import { terminalAway } from "../terminal/offered";
 import { chatTitle } from "../chat/names";
+import { titleOf as askTitle } from "../asks/askTitle";
+import { noticeSheetParts } from "../asks/mobileInbox";
+import { parseTaskTitle } from "../outcome/title";
+import { nameCrumb, saidName } from "./crumbNames";
 import { settingsPageName } from "./settingsPageNames";
 import { shownPreviousPlace, shownUpOf } from "./shownPlace";
 import { viewName } from "../views/model";
@@ -29,6 +33,9 @@ export interface Names {
   item?: (id: string) => string;
   routine?: (id: string) => string;
   contact?: (id: string) => string;
+  /** An ask's title, and a notice's first line. */
+  ask?: (id: string) => string;
+  notice?: (id: string) => string;
   deliverable?: (id: string) => string;
   /** A View's title, by its slug in its project (Home's: `null`). */
   view?: (slug: string, project: string | null) => string;
@@ -94,8 +101,8 @@ export function placeLabel(p: Place, names: Names = {}): string {
     case "new":
       return p.project ? "New discussion" : "New thread";
     case "needs":
-      if (s.ask) return "Ask";
-      if (s.notice) return "Notice";
+      if (s.ask) return names.ask?.(s.ask) || "Ask";
+      if (s.notice) return names.notice?.(s.notice) || "Notice";
       if (inboxHistoryActive(s)) return "Inbox history";
       return "Inbox";
     case "runs":
@@ -212,7 +219,7 @@ const release = (key: string, held: HeldRow): void => {
  * to Noor", never stuck on "Back to Contact"); read untracked (a click, a component's body), it is the copy as it is.
  * Throws when the app is not started.
  */
-const heldRow = (kind: string, id: string): unknown => {
+export const heldRow = (kind: string, id: string): unknown => {
   const p = the();
   if (!getObserver() || typeof p.watchRow !== "function") return p.row(kind, id);
   const key = `${kind}\u0000${id}`;
@@ -258,48 +265,64 @@ const rowName = (kind: string, field: string) => (id: string): string => {
   }
 };
 
-/** The title of the row of `kind` listed under `where` whose fields match `match`; empty when none is held. */
-const listedTitle = (kind: string, where: Record<string, string> | undefined, match: (row: Record<string, unknown>) => boolean): string => {
+/** A row's name as `words` reads it; empty when the copy does not hold it. */
+const rowWords = (kind: string, words: (row: Row) => string) => (id: string): string => {
+  try {
+    const row = heldRow(kind, id) as Row | null | undefined;
+    return row ? words(row).trim() : "";
+  } catch {
+    return "";
+  }
+};
+
+/** The first row of `kind` listed under `where` that `match` takes; null when none is held. */
+export const listedRow = (kind: string, where: Record<string, string> | undefined, match: (row: Row) => boolean): Row | null => {
   try {
     const ids = the().list({ kind, ...(where ? { where } : {}) }) ?? [];
     for (const id of ids) {
-      const row = the().row(kind, id) as Record<string, unknown> | null | undefined;
-      if (row && match(row) && typeof row.title === "string" && row.title.trim()) return row.title.trim();
+      const row = the().row(kind, id) as Row | null | undefined;
+      if (row && match(row)) return row;
     }
   } catch {
-    // Not started yet: the slug's own words.
+    // Not started yet.
   }
-  return "";
+  return null;
 };
 
-/** Runs' tasks the screens shown know (a nested run's parent run), by thread and run address; each kept with who named it. */
-const [runTasks, setRunTasks] = createSignal<ReadonlyMap<string, { task: string; by: object }>>(new Map(), { ownedWrite: true });
-const runKey = (thread: string, run: string): string => `${thread} ${run}`;
+/** The title of the row of `kind` listed under `where` whose fields match `match`; empty when none is held. */
+const listedTitle = (kind: string, where: Record<string, string> | undefined, match: (row: Row) => boolean): string => {
+  const titled = (row: Row): string => (typeof row.title === "string" ? row.title.trim() : "");
+  const row = listedRow(kind, where, (r) => match(r) && !!titled(r));
+  return row ? titled(row) : "";
+};
 
 /**
- * Names a run by its task while the screen that knows it is shown; the function returned takes the name back, unless a
- * screen shown since has named it again (a sibling run opened from this one, whose parent is the same).
+ * Names a run by its task while the screen that knows it is shown (`nameCrumb`); the function returned takes the name
+ * back, unless a screen shown since has named it again (a sibling run opened from this one, whose parent is the same).
  */
 export function nameRun(thread: string, run: string, task: string): () => void {
-  const key = runKey(thread, run);
-  const by = {};
-  setRunTasks((m) => new Map(m).set(key, { task, by }));
-  return () =>
-    setRunTasks((m) => {
-      if (m.get(key)?.by !== by) return m;
-      const left = new Map(m);
-      left.delete(key);
-      return left;
-    });
+  return nameCrumb({ project: null, screen: { kind: "thread", id: thread, run } }, task);
 }
 
-/** The names the device's copy holds. */
+const placed = (screen: Place["screen"]): string => saidName({ project: null, screen });
+/** A row's name in the device's copy, else the one its own screen said this session (`nameCrumb`). */
+const nameOr = (row: (id: string) => string, screen: (id: string) => Place["screen"]) => (id: string): string => row(id) || placed(screen(id));
+
+/** The names the device's copy holds, else those the screens that showed them said. */
 export const liveNames: Names = {
   project: rowName("project", "name"),
-  thread: rowName("thread", "title"),
-  run: (thread, run) => runTasks().get(runKey(thread, run))?.task ?? "",
+  thread: nameOr(rowName("thread", "title"), (id) => ({ kind: "thread", id })),
+  run: (id, run) => placed({ kind: "thread", id, run }),
   outcome: rowName("outcome", "title"),
-  item: rowName("item", "title"),
+  // Held while it is open: a closed task is named by the screen that showed it.
+  // Without the code it opens with, as its page's own title is drawn.
+  item: nameOr(rowWords("item", (i) => parseTaskTitle(typeof i.title === "string" ? i.title : "").title), (item) => ({ kind: "outcome", id: "", item })),
+  // An answered ask and a dismissed notice leave the copy; an ask's title and a notice's first line as their pages say them.
+  ask: nameOr(rowWords("ask", askTitle), (ask) => ({ kind: "needs", ask })),
+  notice: nameOr(
+    rowWords("notice", (n) => noticeSheetParts(typeof n.text === "string" ? n.text : "").title),
+    (notice) => ({ kind: "needs", notice }),
+  ),
   routine: rowName("routine", "name"),
   // A contact's name as its page draws it: a group with no title of its own, or one that is only a member's number or
   // a provider's id, is "Group chat" (G44, `chat/names.ts`), never "Back to +1 (555) 010-0199".
@@ -311,7 +334,8 @@ export const liveNames: Names = {
       return "";
     }
   },
-  deliverable: rowName("deliverable", "title"),
+  // No device holds a deliverable's row: its surface says its name as it loads it (`DeliverableView`).
+  deliverable: (id) => placed({ kind: "deliverable", id }),
   // An address its area does not know ("Not found") is named by its words instead.
   settings: settingsPageName,
   // A View's title as the app shows it (`views/model.ts`): hidden characters dropped, so one of only those is "View".

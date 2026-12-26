@@ -39,7 +39,7 @@ export function MoreSheet(props: { open: boolean; onClose: () => void; summary: 
   const pick = (p: MorePlace) => {
     props.onClose();
     if (p.to === "settings") return openSystem();
-    go(p.to);
+    go(p.to, { under: null });
   };
   // The view changes under the focused button: the focus goes to the other view's first control, never to the page.
   const view = (showHealth: boolean) => {

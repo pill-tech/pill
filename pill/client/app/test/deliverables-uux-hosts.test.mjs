@@ -87,9 +87,9 @@ describe("a pinned file over the window", () => {
       const v = code(read(f));
       assert.match(v, /<PinFrame placement=/, f);
       assert.match(v, /if \(check && !\(await check\(\)\)\) return;/, `${f}: the close steps first`);
-      // Notice Focus hands each file's close steps up from its newest mount alone (`newest`), Dismiss running them all.
+      // Each host keeps the close steps of its newest mount alone; Notice Focus hands them up (`newest`), Dismiss running them all.
       if (f === "asks/NoticeView.tsx") assert.match(v, /const closeOf = newest<\(\) => Promise<boolean>>\(\(c\) => \{\s*check = c;/, f);
-      else assert.match(v, /closeCheck=\{\(c\) => \(check = c\)\}/, f);
+      else assert.match(v, /if \(c\) mine = check = c;\s*else if \(mine && check === mine\) check = null;[\s\S]*?const closeCheck = closeCheckOf\(\);[\s\S]*?closeCheck=\{closeCheck\}/, f);
       assert.match(v, /const back = \(\) => \{\s*props\.onOpen\("panel"\);\s*setMount\(\(n\) => n \+ 1\);/, `${f}: mounted again after Compare's close steps, no frame latched to a released session`);
       // Expanded and back is the one mount (#59658): no close step, and nothing mounted again.
       assert.match(v, /const collapse = \(\) => props\.onOpen\("panel"\);/, f);

@@ -110,15 +110,15 @@ function DockBar(): JSX.Element {
       const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
       if (list && list.scrollTop > 0) return list.scrollTo({ top: 0, behavior: still ? "auto" : "smooth" });
     }
-    go(homeOf(p));
+    go(homeOf(p), { under: null });
   };
   const press = (tab: DockTab) => {
     // A tab pressed clicks under the finger, as a native tab bar's does.
     hapticTick();
     const p = place();
     if (tab === "home") return home();
-    if (tab === "needs") return go({ project: p.project, screen: { kind: "needs" } });
-    if (tab === "new") return go({ project: p.project, screen: { kind: "new" } });
+    if (tab === "needs") return go({ project: p.project, screen: { kind: "needs" } }, { under: null });
+    if (tab === "new") return go({ project: p.project, screen: { kind: "new" } }, { under: null });
     if (tab === "search") return setSearching(true);
     setMore(true);
   };

@@ -68,7 +68,7 @@ test("phone Home: More and the dock go exactly where Home's column rows go", asy
   // The dock's Inbox is scoped to the place shown, as the column's Inbox row was: Home at Home, the project inside one.
   const dock = source("shell/Dock.tsx");
   assert.match(dock, /inboxCountAt\(inbox\(\), place\(\)\.project\)/, "the dock's Inbox count is scoped by place().project");
-  assert.match(dock, /go\(\{ project: p\.project, screen: \{ kind: "needs" \} \}\)/, "the dock's Inbox goes to the place's own Inbox");
+  assert.match(dock, /go\(\{ project: p\.project, screen: \{ kind: "needs" \} \}, \{ under: null \}\)/, "the dock's Inbox goes to the place's own Inbox");
   assert.match(col, /go\(\{ project: place\(\)\.project, screen: \{ kind: "needs" \} \}\)/, "the column's Inbox went to the same place");
 });
 

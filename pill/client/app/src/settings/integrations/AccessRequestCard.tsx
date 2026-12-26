@@ -252,7 +252,7 @@ function answeredToast(q: Told, d: AccessDecision, was: AccessPolicyRow | undefi
   const profiles = q.profiles();
   const failed = (a: { ok: boolean }) => void (a.ok || toast({ text: UNDO_FAILED, tone: "fault" }));
   if (d === "deny") {
-    toast({ text: `${q.name()} access denied`, actions: thread ? [{ label: "Open thread", phoneLabel: "Thread", run: () => openThread(thread, project) }] : [] });
+    toast({ text: `${q.name()} access denied`, actions: thread ? [{ label: "Open thread", phoneLabel: "Thread", run: () => openThread(thread, project, { under: null }) }] : [] });
     return;
   }
   const undo =
@@ -268,7 +268,7 @@ function answeredToast(q: Told, d: AccessDecision, was: AccessPolicyRow | undefi
     subtitle: d === "allow_once" ? "This thread only" : levelWord(r.requested_tier) || undefined,
     actions: [
       ...(path.length ? [{ label: "Manage", primary: true, run: () => openIntegrations(...path) }] : []),
-      ...(thread ? [{ label: "Thread", quiet: true, run: () => openThread(thread, project) }] : []),
+      ...(thread ? [{ label: "Thread", quiet: true, run: () => openThread(thread, project, { under: null }) }] : []),
       // A grant's Undo writes back the access read before it: only when that read had come, never an empty guess
       // that would wipe the place's other grants (M7). Allow once's Undo revokes its own grant, whatever was read.
       ...(d === "allow_once" || known ? [{ label: "Undo", undo: true, run: undo }] : []),
@@ -600,7 +600,7 @@ export async function answerRequests(requests: readonly AccessRequestRow[], ctx:
           const thread = str(r.thread);
           return {
             label: [q.name(), levelWord(r.requested_tier), places && q.place()].filter(Boolean).join(", "),
-            actions: thread ? [{ label: "Thread", run: () => openThread(thread, q.projectId() || null) }] : [],
+            actions: thread ? [{ label: "Thread", run: () => openThread(thread, q.projectId() || null, { under: null }) }] : [],
           };
         }),
       },
