@@ -2767,4 +2767,545 @@ mod real_git {
         assert_eq!(setting(&read, "remote.origin.url"), Some("https://example.com/own.git"));
         assert!(settings_in(Path::new("git"), tmp, &common, "none").unwrap().is_empty());
     }
+
+    // ------------------------------- looked through in its folders held open
+
+    /// What is in a folder held open is told of that one, a link as a link,
+    /// and no more names than asked.
+    #[test]
+    fn a_folder_held_open_tells_what_is_in_it() {
+        let dir = Dir::new();
+        let at = dir.0.join("at");
+        std::fs::create_dir_all(at.join("folder/in")).unwrap();
+        std::fs::write(at.join("file"), "x").unwrap();
+        let long = "l".repeat(1000);
+        for (name, to) in [("to-folder", "folder"), ("to-none", "none"), ("to-long", &*long)] {
+            symlink(to, at.join(name)).unwrap();
+        }
+        let _socket = std::os::unix::net::UnixListener::bind(at.join("s")).unwrap();
+        assert!(Command::new("mkfifo").arg(at.join("pipe")).status().unwrap().success());
+        let folder = Folder::open(&at).unwrap();
+        // (Another is in its place by now.)
+        std::fs::rename(&at, dir.0.join("aside")).unwrap();
+        std::fs::create_dir(&at).unwrap();
+        std::fs::write(at.join("another"), "x").unwrap();
+        let sorted = |mut all: Vec<(OsString, Kind)>| {
+            all.sort_by(|one, other| one.0.cmp(&other.0));
+            all
+        };
+        let all = [("file", Kind::File), ("folder", Kind::Folder), ("pipe", Kind::Other), ("s", Kind::Socket), ("to-folder", Kind::Link), ("to-long", Kind::Link), ("to-none", Kind::Link)];
+        assert_eq!(sorted(folder.entries(100).unwrap()), all.map(|(name, kind)| (name.into(), kind)));
+        assert_eq!(folder.entries(3).unwrap().len(), 3);
+        assert_eq!(folder.entries(100).unwrap().len(), all.len(), "from its first name each time");
+        for (name, kind) in all {
+            assert_eq!(folder.kind(OsStr::new(name)).unwrap(), kind, "{name}");
+        }
+        assert_eq!(folder.kind(OsStr::new("another")).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        assert_eq!(folder.link(OsStr::new("to-long")).unwrap(), Path::new(&long));
+        assert_eq!(folder.link(OsStr::new("to-none")).unwrap(), Path::new("none"));
+        for name in ["file", "folder", "none", "..", "folder/in"] {
+            assert!(folder.link(OsStr::new(name)).is_err(), "{name}");
+        }
+        assert!(folder.inner(OsStr::new("to-folder")).is_err());
+        assert!(folder.read(OsStr::new("to-none"), 9).unwrap_err().to_string().contains("not a regular file"));
+    }
+
+    /// A link is let be where it leads to a file of the repository's own, by
+    /// any way that keeps to it, and refused where it leads anywhere else, to
+    /// nothing or round, and among the logs and the worktrees always.
+    #[test]
+    fn a_link_is_followed_in_the_repositorys_own_folders_alone() {
+        let dir = Dir::new();
+        let out = repo(&dir.0, "out");
+        let own = repo(&dir.0, "own");
+        let git_dir = own.join(".git");
+        std::fs::create_dir(git_dir.join("more")).unwrap();
+        symlink(&out, git_dir.join("hooks/way")).unwrap();
+        for n in 0..LINKS_MOST + 1 {
+            symlink(if n == 0 { "../HEAD".to_owned() } else { format!("{}", n - 1) }, git_dir.join("hooks").join(n.to_string())).unwrap();
+        }
+        symlink("round", git_dir.join("hooks/round")).unwrap();
+        symlink("there", git_dir.join("hooks/back")).unwrap();
+        symlink("back", git_dir.join("hooks/there")).unwrap();
+        let whole = |at: &str| own.join(at).display().to_string();
+        let name = |n: usize| format!("../hooks/{n}");
+        let kept = ["../HEAD".to_owned(), "../refs/heads/main".into(), "./../refs/../HEAD".into(), "../../.git/HEAD".into(), "../../../own/.git/HEAD".into(), whole(".git/HEAD"), whole(".git/refs/heads/main"), name(0), name(LINKS_MOST - 2)];
+        let refused_ones = [
+            "../../f".to_owned(),
+            "../../../out/.git/HEAD".into(),
+            out.join(".git/HEAD").display().to_string(),
+            whole("f"),
+            whole(".git/../f"),
+            "../../../out/../own/.git/HEAD".into(),
+            "/dev/null".into(),
+            "../hooks/way/f".into(),
+            "../hooks/way/../own/.git/HEAD".into(),
+            "../refs".into(),
+            "../HEAD/../HEAD".into(),
+            "../none".into(),
+            "..".into(),
+            "/".into(),
+            "../hooks/round".into(),
+            "../hooks/back".into(),
+            name(LINKS_MOST),
+        ];
+        let at = git_dir.join("more/link");
+        for (to, fine) in kept.iter().map(|to| (to, true)).chain(refused_ones.iter().map(|to| (to, false))) {
+            symlink(to, &at).unwrap();
+            if fine {
+                assert!(run(&own, &["status"]).0, "{to}");
+            } else {
+                let why = refused(&own, &["status"]);
+                assert!(why.contains("more/link is a link that leads out of"), "{to}: {why}");
+            }
+            std::fs::remove_file(&at).unwrap();
+        }
+        // An old `HEAD`. (By its full path it is let be, though git takes no
+        // such one.)
+        for to in [git_dir.join("refs/heads/main"), "refs/heads/main".into()] {
+            std::fs::remove_file(git_dir.join("HEAD")).unwrap();
+            symlink(to, git_dir.join("HEAD")).unwrap();
+            assert!(held(&own, &["log", "-1"]).is_ok());
+        }
+        for folder in ["logs", "worktrees"] {
+            let at = git_dir.join(folder).join("in");
+            std::fs::create_dir_all(&at).unwrap();
+            symlink("../../refs/heads/main", at.join("x")).unwrap();
+            assert!(refused(&own, &["status"]).contains("leads out of"), "{folder}");
+            std::fs::remove_file(at.join("x")).unwrap();
+            assert!(run(&own, &["status"]).0, "{folder}");
+        }
+    }
+
+    /// A worktree's link may lead to its own git folder and no other's.
+    #[test]
+    fn a_worktrees_folders_are_both_looked_through() {
+        let dir = Dir::new();
+        let own = repo(&dir.0, "own");
+        let tree = dir.0.join("tree");
+        good(&own, &["worktree", "add", "-q", "--detach", tree.to_str().unwrap()]);
+        assert!(run(&tree, &["status"]).0);
+        let admin = own.join(".git/worktrees/tree");
+        symlink("HEAD", admin.join("x")).unwrap();
+        assert!(refused(&tree, &["status"]).contains("leads out of"), "among the worktrees");
+        std::fs::remove_file(admin.join("x")).unwrap();
+        // Where the two are apart, a link may lead from one to the other.
+        let (common, git_dir) = (dir.0.join("common"), dir.0.join("git-dir"));
+        for at in [&common, &git_dir] {
+            std::fs::create_dir(at).unwrap();
+            std::fs::write(at.join("file"), "x").unwrap();
+        }
+        symlink("../common/file", git_dir.join("x")).unwrap();
+        symlink(git_dir.join("file"), common.join("x")).unwrap();
+        let at = Repo { git_dir: git_dir.clone(), common_dir: common.clone(), work_tree: None };
+        let (common, held) = (Folder::open(&common).unwrap(), Folder::open(&git_dir).unwrap());
+        looked_through(&at, &common, &held, false).unwrap();
+        symlink("../own/f", git_dir.join("y")).unwrap();
+        assert!(looked_through(&at, &common, &held, false).unwrap_err().contains("git-dir/y is a link"));
+    }
+
+    #[test]
+    fn a_repository_too_deep_to_be_looked_through_is_refused() {
+        let dir = Dir::new();
+        let own = repo(&dir.0, "own");
+        let mut at = own.join(".git");
+        for _ in 0..DEPTH_MOST {
+            at.push("d");
+        }
+        std::fs::create_dir_all(&at).unwrap();
+        std::fs::write(at.join("file"), "x").unwrap();
+        assert!(run(&own, &["status"]).0);
+        std::fs::create_dir(at.join("d")).unwrap();
+        std::fs::write(at.join("d/file"), "x").unwrap();
+        assert!(refused(&own, &["status"]).contains("holds too much"));
+    }
+
+    /// Has the repository at `at` hold what is refused, each by a name with
+    /// `hidden` in it or of a kind its own has none of.
+    fn unfit_within(at: &Path) {
+        good(at, &["branch", "hidden/branch"]);
+        std::fs::create_dir_all(at.join(".git/logs/refs/heads/hidden")).unwrap();
+        std::fs::write(at.join(".git/logs/refs/heads/hidden/branch"), "").unwrap();
+        std::fs::write(at.join(".git/objects/info/alternates"), "/hidden/objects\n").unwrap();
+        symlink("/hidden", at.join(".git/hidden-link")).unwrap();
+        symlink("/hidden", at.join(".git/refs/heads/hidden/link")).unwrap();
+        std::fs::write(at.join(".git/HEAD"), "ref: hidden/ref\n").unwrap();
+    }
+
+    /// A repository found is the one looked through, though its folder is a
+    /// link to another by then: nothing of that one is told, and it is not
+    /// taken for the one found where that one is unfit.
+    #[test]
+    fn a_repository_is_looked_through_in_the_folders_held_open() {
+        let dir = Dir::new();
+        let tmp = &dir.0;
+        let (own, out) = (repo(tmp, "own"), repo(tmp, "out"));
+        unfit_within(&out);
+        // (`own` is fit, then it is `out` that is held, and `own` in its place.)
+        for (at, other, fit) in [(&own, &out, true), (&out, &own, false)] {
+            let git_dir = at.join(".git");
+            let found = Repo { git_dir: git_dir.clone(), common_dir: git_dir.clone(), work_tree: Some(at.clone()) };
+            let held = Folder::open(&git_dir).unwrap();
+            let aside = tmp.join("aside");
+            std::fs::rename(at, &aside).unwrap();
+            symlink(other, at).unwrap();
+            assert_eq!(looked_through(&found, &held, &held, false).is_ok(), fit);
+            assert_eq!(looked_through(&found, &held, &held, true).is_ok(), fit);
+            assert_eq!(head_in_refs(&held, &held).is_ok(), fit);
+            assert_eq!(contained(&found, &held, &held).is_ok(), fit);
+            for name in ["hidden-link", "refs/heads/hidden/link"] {
+                let _ = std::fs::remove_file(aside.join(".git").join(name));
+            }
+            // Its links gone, what it borrows is told.
+            let why = contained(&found, &held, &held);
+            assert!(if fit { why.is_ok() } else { why.as_ref().is_err_and(|why| why.contains("borrows objects")) }, "{why:?}");
+            assert!(Folder::open(&git_dir).is_err(), "nor is it opened anew");
+            std::fs::remove_file(at).unwrap();
+            std::fs::rename(&aside, at).unwrap();
+        }
+    }
+
+    /// A link put on the way to a ref after the look is not taken for nothing
+    /// being there.
+    #[test]
+    fn a_ref_is_not_followed_through_a_link_on_the_way() {
+        let dir = Dir::new();
+        let (own, out) = (repo(&dir.0, "own"), repo(&dir.0, "out"));
+        let git_dir = own.join(".git");
+        let held = Folder::open(&git_dir).unwrap();
+        head_in_refs(&held, &held).unwrap();
+        std::fs::remove_dir_all(git_dir.join("refs/heads")).unwrap();
+        head_in_refs(&held, &held).unwrap();
+        symlink(out.join(".git/refs/heads"), git_dir.join("refs/heads")).unwrap();
+        assert!(head_in_refs(&held, &held).unwrap_err().contains("a link is on the way"));
+        std::fs::remove_file(git_dir.join("HEAD")).unwrap();
+        symlink(out.join(".git/HEAD"), git_dir.join("HEAD")).unwrap();
+        assert!(head_in_refs(&held, &held).unwrap_err().contains("no file of its repository"));
+    }
+
+    /// Where a folder leads out of the one a run is kept to, nothing there is
+    /// read to say so; the top of a repository that one is a part of is in no
+    /// way out.
+    #[test]
+    fn a_folder_that_leads_out_is_refused_unread() {
+        let dir = Dir::new();
+        let tmp = &dir.0;
+        let own = repo(tmp, "own");
+        let out = tmp.join("out");
+        std::fs::create_dir(&out).unwrap();
+        std::fs::write(out.join(".git"), "gitdir: /hidden/worktrees/x\n").unwrap();
+        symlink(&out, own.join("link")).unwrap();
+        std::fs::create_dir(own.join("part")).unwrap();
+        assert!(find_repo(&own.join("link")).unwrap_err().contains("hidden"), "read, it is told");
+        let git = Path::new("git");
+        for why in [hold_reading(git, &own, &own.join("link"), &["status"]).map(drop), hold_within(git, &own, &own.join("link"), &["status"]).map(drop), common_folder(&own.join("link"), Some(&own)).map(drop)] {
+            let why = why.unwrap_err();
+            assert!(why.contains("is outside") && why.contains(REFUSED) && !why.contains("hidden"), "{why}");
+        }
+        let part = own.join("part");
+        for at in [&own, &part] {
+            assert!(hold_reading(git, &part, at, &["status"]).is_ok() && common_folder(at, Some(&part)).is_ok(), "{}", at.display());
+        }
+        // The file `.git` is its own folder's, not one a link there leads to.
+        std::fs::rename(&own, tmp.join("aside")).unwrap();
+        symlink(&out, &own).unwrap();
+        assert!(!Folder::open(&own).unwrap_err().to_string().contains("hidden"));
+        assert!(gitfile(&own.join(".git")).unwrap().starts_with("/hidden"), "by its path it is");
+    }
+
+    /// Nor is it where that folder is swapped later: before a checkout is
+    /// asked for, or as a submodule's superproject is looked for above it.
+    #[test]
+    fn a_folder_that_leads_out_by_then_is_refused_unread() {
+        let dir = Dir::new();
+        let tmp = &dir.0;
+        let (own, out) = (tmp.join("own"), tmp.join("out"));
+        std::fs::create_dir(&own).unwrap();
+        repo(&own, "gd");
+        for at in [own.join("a/sub"), out.join("sub")] {
+            std::fs::create_dir_all(&at).unwrap();
+            std::fs::write(at.join(".git"), "gitdir: ../../gd/.git\n").unwrap();
+        }
+        std::fs::write(out.join(".git"), "gitdir: /hidden/worktrees/x\n").unwrap();
+        let (a, sub) = (own.join("a"), own.join("a/sub"));
+        let git_dir = own.join("gd/.git");
+        let found = Repo { git_dir: git_dir.clone(), common_dir: git_dir, work_tree: Some(sub.clone()) };
+        assert!(names_back(&found, &sub, Some(&own)).unwrap_err().contains("not known to be a checkout of"));
+        std::fs::rename(&a, tmp.join("aside")).unwrap();
+        symlink(&out, &a).unwrap();
+        assert!(names_back(&found, &sub, None).unwrap_err().contains("hidden"), "read, it is told");
+        for why in [names_back(&found, &sub, Some(&own)), may_check_out(&a, &own), may_check_out(&sub, &own)] {
+            let why = why.unwrap_err();
+            assert!(why.contains("is outside") && why.contains(REFUSED) && !why.contains("hidden"), "{why}");
+        }
+    }
+
+    /// A git folder a link leads out to is refused before it is asked whether
+    /// it is one: its `commondir` is not read.
+    #[test]
+    fn a_git_folder_a_link_leads_out_to_is_not_read() {
+        let dir = Dir::new();
+        let tmp = &dir.0;
+        let (own, out) = (repo(tmp, "own"), repo(tmp, "out"));
+        // (Read, it would be no git folder, and passed over.)
+        std::fs::write(out.join(".git/commondir"), "/hidden\n").unwrap();
+        let part = own.join("part");
+        std::fs::create_dir(&part).unwrap();
+        symlink(out.join(".git"), part.join(".git")).unwrap();
+        for why in [find_repo(&part).map(drop), hold_reading(Path::new("git"), &own, &part, &["log"]).map(drop)] {
+            let why = why.unwrap_err();
+            assert!(why.contains("through a link") && why.contains(REFUSED) && !why.contains("hidden"), "{why}");
+        }
+        // One to a git folder in it is followed, one to nothing passed over.
+        for (to, found) in [("gd", part.join("gd")), ("none", own.join(".git"))] {
+            std::fs::remove_file(part.join(".git")).unwrap();
+            symlink(to, part.join(".git")).unwrap();
+            if to == "gd" {
+                good(&part, &["init", "-q", "--bare", "gd"]);
+            }
+            assert_eq!(find_repo(&part).unwrap().unwrap().git_dir, found, "{to}");
+        }
+        // (A folder swapped after it was found is not opened.)
+        std::fs::rename(&own, tmp.join("aside")).unwrap();
+        symlink(&out, &own).unwrap();
+        assert!(Folder::open(&own.join(".git")).is_err());
+    }
+
+    /// A repository in the working tree is looked for in the folder held open:
+    /// one only another repository has, whose folder is in its place as git
+    /// lists it, is neither come upon nor told.
+    #[test]
+    fn a_nested_repository_is_looked_for_in_the_working_tree_held_open() {
+        let dir = Dir::new();
+        let tmp = &dir.0;
+        let own = tmp.join("own");
+        std::fs::create_dir(&own).unwrap();
+        let (at, out) = (repo(&own, "repo"), repo(tmp, "out"));
+        // Theirs has one, and one that is unfit; its own has an unfit one too.
+        for (top, name) in [(&out, "hidden-sub"), (&out, "f-too/hidden-sub"), (&at, "sub")] {
+            std::fs::create_dir_all(top.join(name)).unwrap();
+            repo(&top.join(name), "in");
+            std::fs::rename(top.join(name).join("in/.git"), top.join(name).join(".git")).unwrap();
+            symlink("/", top.join(name).join(".git/refs/out")).unwrap();
+            let some = good(top, &["rev-parse", "HEAD"]);
+            good(top, &["update-index", "--add", "--cacheinfo", &format!("160000,{},{name}", some.trim())]);
+        }
+        std::fs::create_dir(at.join("f-too")).unwrap();
+        symlink(&out, at.join("way")).unwrap();
+        let run = hold(Path::new("git"), &at, &["log"]).unwrap();
+        let confined = run.confined.as_ref().unwrap();
+        let top = confined.work_tree.as_ref().unwrap();
+        let aside = own.join("aside");
+        for swapped in [false, true] {
+            if swapped {
+                std::fs::rename(&at, &aside).unwrap();
+                symlink(&out, &at).unwrap();
+                assert!(at.join("hidden-sub/.git").exists());
+            }
+            for none in ["hidden-sub", "hidden-sub/", "f-too/hidden-sub", "f", "f/x", "way", "way/none"] {
+                confined.nested_at(top, none.as_bytes()).unwrap_or_else(|why| panic!("{none}: {why}"));
+            }
+            assert!(confined.nested_at(top, b"sub").unwrap_err().contains(REFUSED), "its own is found all the same");
+            // What is wrong is told of what is there, never by the name listed.
+            for name in [format!("f-too/{}", "hidden".repeat(50)), "../hidden".into()] {
+                let why = confined.nested_at(top, name.as_bytes()).unwrap_err();
+                assert!(why.contains(REFUSED) && !why.contains("hidden"), "{why}");
+            }
+        }
+        std::fs::remove_file(&at).unwrap();
+        std::fs::rename(&aside, &at).unwrap();
+        let why = confined.nested_at(top, b"way/hidden-sub").unwrap_err();
+        assert!(why.contains("repo/way: ") && why.contains("link in the working tree leads to") && !why.contains("hidden"), "{why}");
+
+        // The same by a git in whose way the folder is swapped as it lists.
+        good(&at, &["update-index", "--force-remove", "sub"]);
+        std::fs::remove_dir_all(at.join("sub")).unwrap();
+        let git = tmp.join("git");
+        let met = tmp.join("met");
+        let body = format!(
+            "#!/bin/sh\ncase \" $* \" in *\" ls-files \"*) if ! [ -L '{0}' ]; then mv '{0}' '{1}' && ln -s '{2}' '{0}'; fi; cd '{0}'; git \"$@\" | tr '\\0' '\\n' >> '{3}' ;; esac\nexec git \"$@\"\n",
+            at.display(),
+            aside.display(),
+            out.display(),
+            met.display()
+        );
+        assert!(Command::new("/bin/sh").args(["-c", "printf %s \"$2\" > \"$1\" && chmod 755 \"$1\"", "sh"]).arg(&git).arg(body).status().unwrap().success());
+        let checkout = ["checkout", "--quiet", "--detach", "HEAD", "--"];
+        for (args, reading) in [(&["status"][..], false), (&checkout, false), (&["status"], true)] {
+            let _ = std::fs::remove_file(&met);
+            let told = if reading { hold_reading(&git, &own, &at, args) } else { hold_within(&git, &own, &at, args) };
+            assert!(at.is_symlink() && std::fs::read_to_string(&met).unwrap().contains("hidden-sub"), "{args:?}: another's were listed");
+            if let Err(why) = told {
+                assert!(!why.contains("hidden"), "{args:?}: {why}");
+            }
+            std::fs::remove_file(&at).unwrap();
+            std::fs::rename(&aside, &at).unwrap();
+        }
+    }
+
+    /// Its folder swapped for a link to another and back as it is looked
+    /// through, a moment later each time, a run is held in its own repository
+    /// or refused: no name in the other is told, and nothing it borrows or
+    /// links to is read.
+    #[test]
+    fn a_folder_swapped_as_it_is_looked_through_tells_nothing_of_another() {
+        let dir = Dir::new();
+        let tmp = &dir.0;
+        let own = tmp.join("own");
+        std::fs::create_dir(&own).unwrap();
+        let (at, out) = (repo(&own, "repo"), repo(tmp, "out"));
+        // (Enough of the one for the look to take a while.)
+        let commit = good(&at, &["rev-parse", "HEAD"]);
+        for n in 0..200 {
+            let folder = at.join(format!(".git/refs/heads/b{n}"));
+            std::fs::create_dir(&folder).unwrap();
+            std::fs::write(folder.join("b"), &commit).unwrap();
+        }
+        unfit_within(&out);
+        let begun = Instant::now();
+        assert!(hold_reading(Path::new("git"), &own, &at, &["cat-file", "-e", "HEAD"]).is_ok());
+        let look = begun.elapsed().clamp(Duration::from_micros(200), Duration::from_millis(20));
+        const ROUNDS: u32 = 300;
+        let aside = own.join("aside");
+        let mut held = 0;
+        for round in 0..ROUNDS {
+            let ready = std::sync::Barrier::new(2);
+            let told = std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    ready.wait();
+                    let until = Instant::now() + look * 2 * round / ROUNDS;
+                    while Instant::now() < until {
+                        std::hint::spin_loop();
+                    }
+                    std::fs::rename(&at, &aside).unwrap();
+                    symlink(&out, &at).unwrap();
+                    std::thread::sleep(look / 8);
+                    std::fs::remove_file(&at).unwrap();
+                    std::fs::rename(&aside, &at).unwrap();
+                });
+                ready.wait();
+                hold_reading(Path::new("git"), &own, &at, &["cat-file", "-e", "HEAD"])
+            });
+            match told {
+                Ok(run) => {
+                    // (None is there between the two.)
+                    let Some(confined) = &run.confined else { continue };
+                    held += 1;
+                    let ours = &confined.outer.0;
+                    assert!(run.reads().unwrap().iter().all(|folder| folder.path().starts_with(&own) || folder.path() == ours), "round {round}");
+                }
+                Err(why) => assert!(!["hidden", "borrows", "leads out of", "names a ref"].iter().any(|told| why.contains(told)), "round {round}: {why}"),
+            }
+        }
+        assert!(held > 0, "some of them met it as it was");
+    }
+
+    /// A folder of the working tree that was moved, a link to it left in its
+    /// place: a repository in it is looked at where it is, and is let be or
+    /// refused for what is in it.
+    #[test]
+    fn a_link_that_stays_in_the_working_tree_is_no_way_out() {
+        let dir = Dir::new();
+        let tmp = &dir.0;
+        let (from, own) = (repo(tmp, "from"), repo(tmp, "own"));
+        good(&own, &["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", from.to_str().unwrap(), "vendor/sub"]);
+        std::fs::create_dir(own.join("vendor/whole")).unwrap();
+        good(&own, &["init", "-q", "-b", "main", "vendor/whole"]);
+        let some = good(&own, &["rev-parse", "HEAD"]);
+        good(&own, &["update-index", "--add", "--cacheinfo", &format!("160000,{},vendor/whole", some.trim())]);
+        good(&own, &["commit", "-q", "-m", "vendored"]);
+        std::fs::rename(own.join("vendor"), own.join("third")).unwrap();
+        symlink("third", own.join("vendor")).unwrap();
+        let looks: [&[&str]; 3] = [&["status", "--porcelain"], &["diff", "HEAD"], &["add", "-u"]];
+        // (By one more link, and by a way that goes out and comes back.)
+        for to in ["third", "./third", "../own/third"] {
+            std::fs::remove_file(own.join("vendor")).unwrap();
+            symlink(to, own.join("vendor")).unwrap();
+            for args in looks {
+                assert!(held(&own, args).is_ok(), "{to}, {args:?}: {:?}", held(&own, args).err());
+            }
+        }
+        for name in ["third/whole/.git/refs/out", ".git/modules/vendor/sub/refs/out"] {
+            symlink("/", own.join(name)).unwrap();
+            for args in looks {
+                let why = refused(&own, args);
+                assert!(why.contains("refs/out is a link that leads out of"), "{name}, {args:?}: {why}");
+            }
+            std::fs::remove_file(own.join(name)).unwrap();
+        }
+        // One that leads out is refused as ever.
+        std::fs::remove_file(own.join("vendor")).unwrap();
+        std::fs::rename(own.join("third"), tmp.join("third")).unwrap();
+        symlink("../third", own.join("vendor")).unwrap();
+        assert!(refused(&own, &["status"]).contains("own/vendor: is the way to a repository a link in the working tree leads to"));
+    }
+
+    /// What git says where the folder is by then a stale checkout, whose `.git`
+    /// names a folder of another repository, is not told: neither as it lists
+    /// the member's config nor as it lists the files.
+    #[test]
+    fn what_git_says_of_a_checkout_put_in_the_way_is_not_told() {
+        let dir = Dir::new();
+        let tmp = &dir.0;
+        let (own, out) = (tmp.join("own"), tmp.join("out"));
+        for dir in [&own, &out] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        let at = repo(&own, "repo");
+        std::fs::write(out.join(".git"), "gitdir: /hidden/worktrees/x\n").unwrap();
+        let aside = own.join("aside");
+        let swap = format!("[ -L '{0}' ] || {{ mv '{0}' '{1}' && ln -s '{2}' '{0}'; }}", at.display(), aside.display(), out.display());
+        let back = || {
+            assert!(at.is_symlink(), "it was swapped");
+            std::fs::remove_file(&at).unwrap();
+            std::fs::rename(&aside, &at).unwrap();
+        };
+
+        // The member's config is listed all the same, in a repository of ours.
+        let global = "[core]\n\tautocrlf = input\n";
+        let held = common_folder(&at, Some(&own)).unwrap();
+        let read = told_of(&as_the_member_has_it(tmp, global, &swap), tmp, &held).unwrap();
+        assert_eq!(setting(&read, "core.autocrlf"), Some("input"));
+        back();
+        let why = hold_reading(&as_the_member_has_it(tmp, global, &swap), &own, &at, &["status"]).map(drop).unwrap_err();
+        assert!(why.contains("could not be listed: git ended with") && !why.contains("hidden"), "{why}");
+        back();
+        // (What is wrong with their own config is said.)
+        let why = told_of(&as_the_member_has_it(tmp, "[broken\n", ":"), tmp, &held).unwrap_err();
+        assert!(why.contains("your own git config could not be read") && why.contains("bad config"), "{why}");
+
+        let git = tmp.join("git");
+        let body = format!("#!/bin/sh\ncase \" $* \" in *\" ls-files \"*) {swap}; cd '{}' ;; esac\nexec git \"$@\"\n", at.display());
+        assert!(Command::new("/bin/sh").args(["-c", "printf %s \"$2\" > \"$1\" && chmod 755 \"$1\"", "sh"]).arg(&git).arg(body).status().unwrap().success());
+        let checkout = ["checkout", "--quiet", "--detach", "HEAD", "--"];
+        let runs: [(&str, Result<Held, String>); 4] = ["plain", "status", "checkout", "reading"].map(|name| {
+            let held = match name {
+                "plain" => hold(&git, &at, &["status"]),
+                "status" => hold_within(&git, &own, &at, &["status"]),
+                "checkout" => hold_within(&git, &own, &at, &checkout),
+                _ => hold_reading(&git, &own, &at, &["status"]),
+            };
+            back();
+            (name, held)
+        });
+        for (name, held) in runs {
+            let why = held.map(drop).unwrap_err();
+            assert!(why.contains("could not be listed"), "{name}: {why}");
+            assert_eq!(why.contains("hidden"), name == "plain", "{name}: {why}");
+        }
+    }
+
+    /// (A caller goes by these words, to say that there is none.)
+    #[test]
+    fn a_git_file_that_names_a_file_names_no_repository() {
+        let dir = Dir::new();
+        for (name, to) in [("file", "f"), ("folder", "d")] {
+            let at = dir.0.join(name);
+            std::fs::create_dir_all(at.join("d")).unwrap();
+            std::fs::write(at.join("f"), "x").unwrap();
+            std::fs::write(at.join(".git"), format!("gitdir: {to}\n")).unwrap();
+            let why = find_repo(&at).unwrap_err();
+            assert!(why.contains(&format!("not a git repository: {}", at.join(to).display())), "{why}");
+        }
+    }
 }

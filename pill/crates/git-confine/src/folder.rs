@@ -2,13 +2,39 @@
 //! put in its place, or on the way to it, leads. (Windows: told by its path
 //! before each call, as nothing here is held open there.)
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 
 #[cfg(unix)]
 use crate::at;
+
+/// What is at a name in a folder: a link is one, whatever it leads to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(crate) enum Kind {
+    Folder,
+    File,
+    Link,
+    Socket,
+    Other,
+}
+
+#[cfg(not(unix))]
+impl Kind {
+    fn of(is: std::fs::FileType) -> Kind {
+        if is.is_symlink() {
+            Kind::Link
+        } else if is.is_dir() {
+            Kind::Folder
+        } else if is.is_file() {
+            Kind::File
+        } else {
+            Kind::Other
+        }
+    }
+}
 
 #[derive(Debug)]
 pub struct Folder {
@@ -52,6 +78,21 @@ impl Folder {
         at::is_empty(&self.fd)
     }
 
+    /// The names in it, no more than `most` of them, and what is at each.
+    pub(crate) fn entries(&self, most: usize) -> io::Result<Vec<(OsString, Kind)>> {
+        at::entries(&self.fd, most)
+    }
+
+    /// What is at `name` in it.
+    pub(crate) fn kind(&self, name: &OsStr) -> io::Result<Kind> {
+        at::kind(&self.fd, name)
+    }
+
+    /// What the link `name` in it says.
+    pub(crate) fn link(&self, name: &OsStr) -> io::Result<PathBuf> {
+        at::read_link(&self.fd, name)
+    }
+
     /// The same folder, held open by another descriptor.
     pub fn try_clone(&self) -> io::Result<Folder> {
         Ok(Folder { path: self.path.clone(), fd: self.fd.try_clone()? })
@@ -60,7 +101,8 @@ impl Folder {
     /// The file `name` in it, never where a link there leads: an error for
     /// one of more than `most` bytes, or anything but a file.
     pub fn read(&self, name: &OsStr, most: u64) -> io::Result<Vec<u8>> {
-        let file = at::open_file(&self.fd, name)?;
+        // (A link is said to be one by an error that names a loop.)
+        let file = at::open_file(&self.fd, name).map_err(|e| if e.raw_os_error() == Some(libc::ELOOP) { io::Error::other("not a regular file") } else { e })?;
         if !file.metadata()?.is_file() {
             return Err(io::Error::other("not a regular file"));
         }
@@ -131,6 +173,18 @@ impl Folder {
 
     pub fn is_empty(&self) -> io::Result<bool> {
         Ok(std::fs::read_dir(&self.path)?.next().is_none())
+    }
+
+    pub(crate) fn entries(&self, most: usize) -> io::Result<Vec<(OsString, Kind)>> {
+        std::fs::read_dir(&self.path)?.take(most).map(|entry| entry.and_then(|entry| Ok((entry.file_name(), Kind::of(entry.file_type()?))))).collect()
+    }
+
+    pub(crate) fn kind(&self, name: &OsStr) -> io::Result<Kind> {
+        Ok(Kind::of(self.path.join(name).symlink_metadata()?.file_type()))
+    }
+
+    pub(crate) fn link(&self, name: &OsStr) -> io::Result<PathBuf> {
+        std::fs::read_link(self.path.join(name))
     }
 
     pub fn try_clone(&self) -> io::Result<Folder> {

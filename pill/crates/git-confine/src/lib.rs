@@ -26,8 +26,11 @@
 //! link in it leads out of it, it borrows no objects at all, its refs are in
 //! files ([`refs_elsewhere`]), and a `.git` that leads elsewhere is believed
 //! only where that place, which its writer does not write, names this folder
-//! back ([`find_repo`]). What is checked can still be changed before git
-//! reads it; its config alone cannot matter, nor where it says its refs are.
+//! back ([`find_repo`]). It is looked through in its folders held open, so that
+//! a link put in the place of one, or on the way to it, has no other repository
+//! looked at, nor a name in one told. What is checked can still be changed
+//! before git reads it; its config alone cannot matter, nor where it says its
+//! refs are.
 //!
 //! That last is of the repository git is run in. The refs of another *in* its
 //! working tree (a submodule, or any repository where a tracked file was or
@@ -66,6 +69,7 @@ mod folder;
 pub mod testing;
 
 pub use folder::Folder;
+use folder::Kind;
 
 /// The most of a repository's config that is read.
 const CONFIG_MOST: u64 = 1 << 20;
@@ -74,6 +78,10 @@ const CONFIG_MOST: u64 = 1 << 20;
 /// deep: one with more is refused.
 const ENTRIES_MOST: usize = 1_000_000;
 const DEPTH_MOST: usize = 64;
+
+/// The most links followed, one to another, to a file of a repository's own.
+#[cfg(unix)]
+const LINKS_MOST: usize = 8;
 
 /// Written in our config, over the member's own: none of these is wanted in a
 /// run made for them in the background, and a relative path in one would be
@@ -160,42 +168,113 @@ pub struct Repo {
 /// the folder it is in to a repository that does not name that folder back:
 /// whoever writes the folder may point it at any repository of this machine.
 pub fn find_repo(dir: &Path) -> Result<Option<Repo>, String> {
+    find_repo_in(dir, None)
+}
+
+/// [`find_repo`] for a caller that keeps to the folder `within`: where `dir`
+/// is by now neither in it nor a folder it is in, nothing there is read.
+fn find_repo_in(dir: &Path, within: Option<&Path>) -> Result<Option<Repo>, String> {
     let dir = dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?;
+    of_within(&dir, within)?;
+    // (Each is opened before anything in it is read, and never through a link:
+    // one put in its place since leads to no other repository.)
+    let open = |at: &Path| Folder::open(at).map_err(|e| not_told(at, &e));
     for at in dir.ancestors() {
-        let dot_git = at.join(".git");
-        if let Ok(meta) = std::fs::metadata(&dot_git) {
-            let git_dir = if meta.is_file() { Some(gitfile(&dot_git)?) } else { Some(dot_git.clone()).filter(|p| is_git_dir(p)) };
-            if let Some(git_dir) = git_dir {
-                let git_dir = git_dir.canonicalize().map_err(|e| format!("{}: {e}", git_dir.display()))?;
-                if !is_git_dir(&git_dir) {
-                    return Err(format!("not a git repository: {}", git_dir.display()));
-                }
-                let repo = Repo { common_dir: common_of(&git_dir)?, git_dir, work_tree: Some(at.to_path_buf()) };
-                if !repo.git_dir.starts_with(at) || !repo.common_dir.starts_with(at) {
-                    names_back(&repo, at)?;
-                }
+        if at.join(".git").symlink_metadata().is_ok() {
+            if let Some(repo) = checkout_at(&open(at)?, within)? {
                 return Ok(Some(repo));
             }
         }
-        if is_git_dir(at) {
-            let common_dir = common_of(at)?;
-            if !common_dir.starts_with(at) && at.parent() != Some(&common_dir.join("worktrees")) {
-                return Err(format!("{}: its `commondir` leads to a repository it is not of ({})", at.display(), common_dir.display()));
+        if at.join("HEAD").symlink_metadata().is_ok() {
+            let held = open(at)?;
+            if is_git_dir(&held) {
+                let common_dir = common_of(&held)?;
+                if !common_dir.starts_with(at) && at.parent() != Some(&common_dir.join("worktrees")) {
+                    return Err(format!("{}: its `commondir` leads to a repository it is not of ({})", at.display(), common_dir.display()));
+                }
+                return Ok(Some(Repo { common_dir, git_dir: at.to_path_buf(), work_tree: None }));
             }
-            return Ok(Some(Repo { common_dir, git_dir: at.to_path_buf(), work_tree: None }));
         }
     }
     Ok(None)
+}
+
+/// The repository the folder `held` is a checkout of, by the `.git` in it.
+/// None where there is none, or it is no repository's and no file that says
+/// it is.
+fn checkout_at(held: &Folder, within: Option<&Path>) -> Result<Option<Repo>, String> {
+    let at = held.path();
+    let Some((kind, led)) = dot_git_in(held)? else { return Ok(None) };
+    if matches!(kind, Kind::Socket | Kind::Other) {
+        return Ok(None);
+    }
+    let git_dir = match git_folder(held, kind, &led)? {
+        Ok(git_dir) => git_dir,
+        Err(e) if kind == Kind::File => return Err(format!("{}: {e}", led.display())),
+        Err(_) => return Ok(None),
+    };
+    if !is_git_dir(&git_dir) {
+        return if kind == Kind::File { Err(format!("not a git repository: {}", git_dir.path().display())) } else { Ok(None) };
+    }
+    let repo = Repo { common_dir: common_of(&git_dir)?, git_dir: git_dir.path().to_path_buf(), work_tree: Some(at.to_path_buf()) };
+    if !repo.git_dir.starts_with(at) || !repo.common_dir.starts_with(at) {
+        names_back(&repo, at, within)?;
+    }
+    Ok(Some(repo))
+}
+
+/// What the `.git` in the folder `at` is, and the path of the git folder it is
+/// or leads to, as it says it; none where nothing is there.
+fn dot_git_in(at: &Folder) -> Result<Option<(Kind, PathBuf)>, String> {
+    let name = OsStr::new(".git");
+    let dot_git = at.path().join(name);
+    let said = |e: std::io::Error| format!("{}: {e}", dot_git.display());
+    let kind = match at.kind(name) {
+        Err(e) if is_gone(&e) => return Ok(None),
+        kind => kind.map_err(said)?,
+    };
+    let led = match kind {
+        Kind::File => led_by(&dot_git, at.read(name, 64 << 10))?,
+        Kind::Link => at.path().join(at.link(name).map_err(said)?),
+        _ => dot_git,
+    };
+    Ok(Some((kind, led)))
+}
+
+/// The git folder that the `.git` in `at` is or leads to ([`dot_git_in`]), held
+/// open; within, why its path could not be followed. Refused, before anything
+/// in it is read, where it is not in `at` and no file says so: none names back
+/// a link.
+fn git_folder(at: &Folder, kind: Kind, led: &Path) -> Result<std::io::Result<Folder>, String> {
+    if kind == Kind::Folder {
+        return at.inner(OsStr::new(".git")).map(Ok).map_err(|e| not_told(led, &e));
+    }
+    let git_dir = match led.canonicalize() {
+        Ok(git_dir) => git_dir,
+        Err(e) => return Ok(Err(e)),
+    };
+    if kind != Kind::File && !git_dir.starts_with(at.path()) {
+        return Err(leads_to(at.path(), &git_dir, "through a link or a `commondir`"));
+    }
+    if kind == Kind::File && !git_dir.is_dir() {
+        return Err(format!("not a git repository: {}, so {REFUSED}", git_dir.display()));
+    }
+    Folder::open(&git_dir).map(Ok).map_err(|e| not_told(&git_dir, &e))
+}
+
+fn leads_to(at: &Path, led: &Path, why: &str) -> String {
+    format!("{}: its `.git` leads to {}, {why}; {REFUSED}", at.display(), led.display())
 }
 
 /// Whether the repository outside `at` that its `.git` leads to is one it is
 /// a checkout of, by what is outside it alone: a linked worktree's, whose
 /// record there names `at` (and which is the one noted beside `at` as it was
 /// made, where the node noted it), or its superproject's own `modules`
-/// (whose config must name `at` too: [`hold`] reads it).
-fn names_back(repo: &Repo, at: &Path) -> Result<(), String> {
+/// (whose config must name `at` too: [`hold`] reads it). That one is looked for
+/// as [`find_repo_in`] does, by a caller that keeps to `within`.
+fn names_back(repo: &Repo, at: &Path, within: Option<&Path>) -> Result<(), String> {
     let led = if repo.git_dir.starts_with(at) { &repo.common_dir } else { &repo.git_dir };
-    let refused = |why: &str| Err(format!("{}: its `.git` leads to {}, {why}; {REFUSED}", at.display(), led.display()));
+    let refused = |why: &str| Err(leads_to(at, led, why));
     let dot_git = at.join(".git");
     if !dot_git.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
         return refused("through a link or a `commondir`");
@@ -220,7 +299,7 @@ fn names_back(repo: &Repo, at: &Path) -> Result<(), String> {
         return Ok(());
     }
     if repo.common_dir == repo.git_dir {
-        let outer = at.parent().map_or(Ok(None), find_repo)?;
+        let outer = at.parent().map_or(Ok(None), |above| find_repo_in(above, within))?;
         if outer.is_some_and(|outer| [&outer.git_dir, &outer.common_dir].iter().any(|dir| repo.git_dir.starts_with(dir.join("modules")))) {
             return Ok(());
         }
@@ -231,7 +310,12 @@ fn names_back(repo: &Repo, at: &Path) -> Result<(), String> {
 /// Refuses a repository that is not in the folder `within`, nor one `within`
 /// is itself in. (One its `.git` leads out to names it back: [`find_repo`].)
 fn kept_within(repo: &Repo, within: Option<&Path>) -> Result<(), String> {
-    let at = repo.work_tree.as_deref().unwrap_or(&repo.git_dir);
+    of_within(repo.work_tree.as_deref().unwrap_or(&repo.git_dir), within)
+}
+
+/// Refuses a folder that is neither in `within` nor one `within` is in (the
+/// top of a repository it is a part of, say).
+fn of_within(at: &Path, within: Option<&Path>) -> Result<(), String> {
     match within {
         Some(within) if !at.starts_with(within) && !within.starts_with(at) => Err(not_told(at, &format!("is outside {}", within.display()))),
         _ => Ok(()),
@@ -256,21 +340,21 @@ fn checkout_kept(repo: &Repo, within: &Path) -> Result<(), String> {
 /// Whether [`hold_within`] would let a `checkout` be run in `dir`, for a
 /// caller to say so before it does anything there: why not, where not.
 pub fn may_check_out(dir: &Path, within: &Path) -> Result<(), String> {
-    find_repo(dir)?.map_or(Ok(()), |repo| checkout_kept(&repo, within))
+    find_repo_in(dir, Some(within))?.map_or(Ok(()), |repo| checkout_kept(&repo, within))
 }
 
 /// The common folder of the repository `dir` is in, held open: where its
 /// `shallow` is, for a caller that writes that itself. As [`hold_within`]
 /// where `within` is given.
 pub fn common_folder(dir: &Path, within: Option<&Path>) -> Result<Folder, String> {
-    let repo = find_repo(dir)?.ok_or_else(|| format!("not a git repository: {}", dir.display()))?;
+    let repo = find_repo_in(dir, within)?.ok_or_else(|| format!("not a git repository: {}", dir.display()))?;
     kept_within(&repo, within)?;
     Folder::open(&repo.common_dir).map_err(|e| not_told(&repo.common_dir, &e))
 }
 
 /// As git tells one: a `HEAD`, and `objects` and `refs` in its common folder.
-fn is_git_dir(dir: &Path) -> bool {
-    dir.join("HEAD").symlink_metadata().is_ok() && common_of(dir).is_ok_and(|common| common.join("objects").is_dir() && common.join("refs").is_dir())
+fn is_git_dir(dir: &Folder) -> bool {
+    dir.kind(OsStr::new("HEAD")).is_ok() && common_of(dir).is_ok_and(|common| common.join("objects").is_dir() && common.join("refs").is_dir())
 }
 
 /// A small file's bytes: never through a link, never a pipe or a device,
@@ -317,6 +401,16 @@ fn read_all(file: std::fs::File, most: u64) -> std::io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// Whether git may come upon a repository at `at`, a path with a link on the
+/// way: yes where that cannot be told.
+fn may_be_one(at: &Path) -> bool {
+    match at.symlink_metadata() {
+        Err(e) => !is_gone(&e),
+        Ok(meta) if meta.is_file() || (cfg!(not(windows)) && meta.is_symlink()) => false,
+        Ok(_) => !at.join(".git").metadata().is_err_and(|e| is_gone(&e)),
+    }
+}
+
 #[cfg(windows)]
 const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -347,7 +441,12 @@ fn is_gone(e: &std::io::Error) -> bool {
 }
 
 fn gitfile(file: &Path) -> Result<PathBuf, String> {
-    let bytes = small_file(file, 64 << 10).map_err(|e| format!("{}: {e}", file.display()))?;
+    led_by(file, small_file(file, 64 << 10))
+}
+
+/// Where `read`, the bytes of the `.git` that is `file`, leads.
+fn led_by(file: &Path, read: std::io::Result<Vec<u8>>) -> Result<PathBuf, String> {
+    let bytes = read.map_err(|e| format!("{}: {e}", file.display()))?;
     // git reads no further than one: its path is another than ours.
     if bytes.contains(&0) {
         return Err(format!("{}: a NUL in it", file.display()));
@@ -356,11 +455,12 @@ fn gitfile(file: &Path) -> Result<PathBuf, String> {
     Ok(path_in(named, file.parent().unwrap_or(Path::new("/"))))
 }
 
-fn common_of(git_dir: &Path) -> Result<PathBuf, String> {
-    let file = git_dir.join("commondir");
-    match small_file(&file, 64 << 10) {
-        Ok(bytes) => path_in(&bytes, git_dir).canonicalize().map_err(|e| format!("{}: {e}", file.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(git_dir.to_path_buf()),
+/// The common folder of the git folder `git_dir`.
+fn common_of(git_dir: &Folder) -> Result<PathBuf, String> {
+    let file = git_dir.path().join("commondir");
+    match git_dir.read(OsStr::new("commondir"), 64 << 10) {
+        Ok(bytes) => path_in(&bytes, git_dir.path()).canonicalize().map_err(|e| format!("{}: {e}", file.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(git_dir.path().to_path_buf()),
         Err(e) => Err(format!("{}: {e}", file.display())),
     }
 }
@@ -409,82 +509,173 @@ pub fn refs_in_files(git_dir: &Path, common_dir: &Path) -> bool {
 pub const MADE_WITH: [(&str, Option<&str>); 2] = [("GIT_DEFAULT_REF_FORMAT", Some("files")), ("GIT_REFERENCE_BACKEND", None)];
 
 /// Refuses a repository some part of which is not in it: git reads and writes
-/// through a link as if what it leads to were there.
-fn contained(repo: &Repo) -> Result<(), String> {
-    looked_through(repo, false)?;
-    let out = |at: &Path, why: &str| Err(format!("{} {why}, so {REFUSED}", at.display()));
-    let unread = |at: &Path, e: std::io::Error| format!("{}: {e}", at.display());
+/// through a link as if what it leads to were there. `common` and `git_dir`
+/// are its two folders, held open.
+fn contained(repo: &Repo, common: &Folder, git_dir: &Folder) -> Result<(), String> {
+    looked_through(repo, common, git_dir, false)?;
     // Objects borrowed from another repository are that one's. None may be
     // borrowed from a folder of its own either: git goes on to what that one
     // borrows, `git fetch` starts a git in it that reads its config, and
     // which folder a line leads to is git's and the disk's to say, not ours.
     // (A line is taken whole, a `\r` at its end too, as git takes it.)
-    let info = repo.common_dir.join("objects").join("info");
+    let info = match common.inner(OsStr::new("objects")).and_then(|objects| objects.inner(OsStr::new("info"))) {
+        Ok(info) => info,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(unread(&common.path().join("objects").join("info"), &e)),
+    };
     for name in ["alternates", "http-alternates"] {
-        let alternates = info.join(name);
-        let borrowed = match small_file(&alternates, CONFIG_MOST) {
+        let borrowed = match info.read(OsStr::new(name), CONFIG_MOST) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(unread(&alternates, e)),
+            Err(e) => return Err(unread(&info.path().join(name), &e)),
         };
         if borrowed.split(|b| *b == b'\n').any(|line| !line.is_empty() && !line.starts_with(b"#")) {
-            return out(&alternates, "borrows objects from another folder");
+            return Err(unfit(&info.path().join(name), "borrows objects from another folder"));
         }
     }
     Ok(())
 }
 
+fn unread(at: &Path, e: &std::io::Error) -> String {
+    format!("{}: {e}", at.display())
+}
+
+fn unfit(at: &Path, why: &str) -> String {
+    format!("{} {why}, so {REFUSED}", at.display())
+}
+
 /// Refuses a repository with a link out of it, a pipe, or a reftable, among
 /// the files its refs and the rest are read from. (`nested`: one in another's
 /// working tree, none of whose objects are read.)
-fn looked_through(repo: &Repo, nested: bool) -> Result<(), String> {
-    let out = |at: &Path, why: &str| Err(format!("{} {why}, so {REFUSED}", at.display()));
-    let unread = |at: &Path, e: std::io::Error| format!("{}: {e}", at.display());
-    let inside = |led: &Path| led.starts_with(&repo.common_dir) || led.starts_with(&repo.git_dir);
-    // A link to a file of its own is one git may have made (an old `HEAD`).
-    let to_own_file = |at: &Path| at.canonicalize().is_ok_and(|led| inside(&led) && led.is_file());
-    let mut bases = vec![&repo.common_dir];
+fn looked_through(repo: &Repo, common: &Folder, git_dir: &Folder, nested: bool) -> Result<(), String> {
+    let mut own = vec![common];
     if repo.git_dir != repo.common_dir {
-        bases.push(&repo.git_dir);
+        own.push(git_dir);
     }
-    // Every folder of it is looked through, whatever its name: git reads more
-    // of them than it is given links to (a rebase's, a merge's), and a disk
-    // that ignores case (a Mac's, Windows's) opens `REFS` as `refs`.
-    let mut looked = 0usize;
-    let mut folders: Vec<(PathBuf, usize, bool)> = bases.into_iter().map(|base| (base.clone(), 0, false)).collect();
-    while let Some((folder, depth, no_links)) = folders.pop() {
-        for entry in std::fs::read_dir(&folder).map_err(|e| unread(&folder, e))? {
-            let entry = entry.map_err(|e| unread(&folder, e))?;
-            let at = entry.path();
-            let kind = entry.file_type().map_err(|e| unread(&at, e))?;
-            looked += 1;
-            if looked > ENTRIES_MOST || depth > DEPTH_MOST {
-                return Err(format!("{} holds too much to be looked through, so {REFUSED}", repo.common_dir.display()));
+    let mut look = Look { own: &own, nested, looked: 0 };
+    own.iter().try_for_each(|base| look.through(base, 0, false))
+}
+
+/// A look through a repository's own folders ([`looked_through`]).
+struct Look<'a> {
+    /// Its common folder, and its git folder where that is another.
+    own: &'a [&'a Folder],
+    nested: bool,
+    /// How many entries were looked at.
+    looked: usize,
+}
+
+impl Look<'_> {
+    /// Every folder of it is looked through, whatever its name: git reads more
+    /// of them than it is given links to (a rebase's, a merge's), and a disk
+    /// that ignores case (a Mac's, Windows's) opens `REFS` as `refs`. Each is
+    /// opened in the one it is in, once that one's list is closed: no more are
+    /// open at a time than this one is deep.
+    fn through(&mut self, folder: &Folder, depth: usize, no_links: bool) -> Result<(), String> {
+        let mut folders: Vec<(OsString, bool)> = Vec::new();
+        // (One more than may be looked at: it is refused for that one.)
+        for (name, kind) in folder.entries(ENTRIES_MOST + 1 - self.looked).map_err(|e| unread(folder.path(), &e))? {
+            self.looked += 1;
+            if self.looked > ENTRIES_MOST || depth > DEPTH_MOST {
+                return Err(format!("{} holds too much to be looked through, so {REFUSED}", self.own[0].path().display()));
             }
-            let named = |name: &str| depth == 0 && entry.file_name().eq_ignore_ascii_case(name);
+            let named = |known: &str| depth == 0 && name.eq_ignore_ascii_case(known);
             if named("reftable") {
-                return Err(refs_elsewhere(&folder, "reftable"));
+                return Err(refs_elsewhere(folder.path(), "reftable"));
             }
             // Its hooks are not run; a submodule's own git folder is looked
             // through when git is run in that one. (Nor do a nested one's refs
             // lead into any of these: [`head_in_refs`].)
-            if named("hooks") || (named("modules") && kind.is_dir()) || (nested && named("objects") && kind.is_dir()) {
+            if named("hooks") || (named("modules") && kind == Kind::Folder) || (self.nested && named("objects") && kind == Kind::Folder) {
                 continue;
             }
-            if kind.is_dir() {
-                folders.push((at, depth + 1, no_links || named("logs") || named("worktrees")));
-            } else if kind.is_symlink() {
-                if no_links || !to_own_file(&at) {
-                    return out(&at, "is a link that leads out of its repository");
+            match kind {
+                Kind::Folder => {
+                    let no_links = no_links || named("logs") || named("worktrees");
+                    folders.push((name, no_links));
                 }
-            } else if !kind.is_file() && !is_socket(&kind) {
-                // (A pipe is waited on for ever. git's own file watcher
-                // leaves a socket there.)
-                return out(&at, "is not a regular file");
+                // A link to a file of its own is one git may have made (an old
+                // `HEAD`).
+                Kind::Link => {
+                    let at = folder.path().join(&name);
+                    if no_links || own_file(self.own, &at).is_none() {
+                        return Err(unfit(&at, "is a link that leads out of its repository"));
+                    }
+                }
+                // (git's own file watcher leaves a socket there.)
+                Kind::File | Kind::Socket => {}
+                // (A pipe is waited on for ever.)
+                Kind::Other => return Err(unfit(&folder.path().join(&name), "is not a regular file")),
+            }
+        }
+        for (name, no_links) in folders {
+            let inner = folder.inner(&name).map_err(|e| unread(&folder.path().join(&name), &e))?;
+            self.through(&inner, depth + 1, no_links)?;
+        }
+        Ok(())
+    }
+}
+
+/// The file that `at`, a full path in one of the folders `own`, is or leads to
+/// by links: the folder it is in, held open, and its name there. None where
+/// that is no file in any of `own`, or the way to it goes by a folder that is
+/// neither in one of them nor one they are in.
+///
+/// Each part is looked at in the folder before it, held open, from one of
+/// `own` on: no other folder is ever opened. Those they are in are told by
+/// name alone, as they were no links when these were opened.
+#[cfg(unix)]
+fn own_file(own: &[&Folder], at: &Path) -> Option<(Folder, OsString)> {
+    // What is still to be gone through, its first part last.
+    let parts = |path: &Path| path.components().rev().map(|part| part.as_os_str().to_owned()).collect::<Vec<_>>();
+    let mut todo = parts(at);
+    let mut here = PathBuf::new();
+    // From one of `own` to `here`; empty where `here` is in none.
+    let mut held: Vec<Folder> = Vec::new();
+    let mut links = 0;
+    while let Some(part) = todo.pop() {
+        if part == "/" {
+            here = PathBuf::from("/");
+            held.clear();
+        } else if part == ".." {
+            here.pop();
+            held.pop();
+        } else if part != "." {
+            here.push(&part);
+            let Some(folder) = held.last() else {
+                if let Some(base) = own.iter().find(|base| base.path() == here) {
+                    held.push(base.try_clone().ok()?);
+                } else if !own.iter().any(|base| base.path().starts_with(&here)) {
+                    return None;
+                }
+                continue;
+            };
+            match folder.kind(&part).ok()? {
+                Kind::File if todo.is_empty() => return Some((held.pop()?, part)),
+                // (None is deeper that may be looked through.)
+                Kind::Folder if held.len() <= DEPTH_MOST => {
+                    let inner = folder.inner(&part).ok()?;
+                    held.push(inner);
+                }
+                Kind::Link if links < LINKS_MOST => {
+                    links += 1;
+                    todo.extend(parts(&folder.link(&part).ok()?));
+                    here.pop();
+                }
+                _ => return None,
             }
         }
     }
-    Ok(())
+    None
+}
+
+#[cfg(not(unix))]
+fn own_file(own: &[&Folder], at: &Path) -> Option<(Folder, OsString)> {
+    let led = at.canonicalize().ok()?;
+    if !own.iter().any(|base| led.starts_with(base.path())) || !led.is_file() {
+        return None;
+    }
+    Some((Folder::open(led.parent()?).ok()?, led.file_name()?.to_owned()))
 }
 
 fn not_told(at: &Path, why: &dyn std::fmt::Display) -> String {
@@ -498,30 +689,29 @@ const SYMREFS_MOST: usize = 5;
 /// is not in its `refs`: git opens a name as a file of the git folder,
 /// whichever folder of it that is in, and not all are looked through
 /// ([`looked_through`], which is asked first: no link in `refs` leads out).
-fn head_in_refs(repo: &Repo) -> Result<(), String> {
+fn head_in_refs(common: &Folder, git_dir: &Folder) -> Result<(), String> {
     let in_refs = |name: &[u8]| name.strip_prefix(b"refs/").is_some_and(|rest| rest.split(|b| *b == b'/').all(|part| !part.is_empty() && part[0] != b'.' && part.iter().all(|b| *b > b' ' && !matches!(b, b'\\' | b':' | 0x7f))));
     let mut names = std::collections::BTreeSet::from([b"HEAD".to_vec()]);
     for _ in 0..=SYMREFS_MOST {
         let mut next = std::collections::BTreeSet::new();
         // (Some are read from the one folder, some from the other: each is
         // looked for in both.)
-        for at in names.iter().flat_map(|name| [&repo.git_dir, &repo.common_dir].map(|dir| dir.join(path_of(name)))) {
-            let file = match at.symlink_metadata() {
-                Err(e) if is_gone(&e) => continue,
-                Err(e) => return Err(not_told(&at, &e)),
-                Ok(meta) if meta.is_dir() => continue,
+        for (name, base) in names.iter().flat_map(|name| [git_dir, common].map(|base| (name, base))) {
+            let at = base.path().join(path_of(name));
+            let (folder, file) = match ref_in(base, name).map_err(|e| not_told(&at, &e))? {
+                None | Some((_, _, Kind::Folder)) => continue,
                 // By its text if that is a name, else by what it leads to.
-                Ok(meta) if meta.is_symlink() => {
-                    let led = std::fs::read_link(&at).map_err(|e| not_told(&at, &e))?;
+                Some((folder, file, Kind::Link)) => {
+                    let led = folder.link(&file).map_err(|e| not_told(&at, &e))?;
                     let led = led.as_os_str().as_encoded_bytes();
                     if led.starts_with(b"refs/") {
                         next.insert(led.to_vec());
                     }
-                    at.canonicalize().map_err(|e| not_told(&at, &e))?
+                    own_file(&[common, git_dir], &at).ok_or_else(|| not_told(&at, &"leads to no file of its repository"))?
                 }
-                Ok(_) => at.clone(),
+                Some((folder, file, _)) => (folder, file),
             };
-            let bytes = small_file(&file, 64 << 10).map_err(|e| not_told(&at, &e))?;
+            let bytes = folder.read(&file, 64 << 10).map_err(|e| not_told(&at, &e))?;
             if let Some(name) = bytes.strip_prefix(b"ref:") {
                 next.insert(name.trim_ascii().to_vec());
             }
@@ -534,16 +724,30 @@ fn head_in_refs(repo: &Repo) -> Result<(), String> {
         }
         names = next;
     }
-    Err(not_told(&repo.git_dir.join("HEAD"), &"leads from ref to ref without end"))
+    Err(not_told(&git_dir.path().join("HEAD"), &"leads from ref to ref without end"))
 }
 
-#[cfg(unix)]
-fn is_socket(kind: &std::fs::FileType) -> bool {
-    std::os::unix::fs::FileTypeExt::is_socket(kind)
-}
-#[cfg(not(unix))]
-fn is_socket(_kind: &std::fs::FileType) -> bool {
-    false
+/// What is at the ref `name` in `base`, with the folder it is in and its name
+/// there; none where nothing is. An error where a link is on the way to it:
+/// git goes through that one.
+fn ref_in(base: &Folder, name: &[u8]) -> std::io::Result<Option<(Folder, OsString, Kind)>> {
+    let mut folder = base.try_clone()?;
+    let mut parts = name.split(|b| *b == b'/').map(|part| path_of(part).into_os_string()).peekable();
+    while let Some(part) = parts.next() {
+        let kind = match folder.kind(&part) {
+            Err(e) if is_gone(&e) => return Ok(None),
+            kind => kind?,
+        };
+        if parts.peek().is_none() {
+            return Ok(Some((folder, part, kind)));
+        }
+        folder = match kind {
+            Kind::Folder => folder.inner(&part)?,
+            Kind::Link => return Err(std::io::Error::other("a link is on the way to it")),
+            _ => return Ok(None),
+        };
+    }
+    Ok(None)
 }
 
 /// A setting carried over from the repository, as it is written in ours;
@@ -723,9 +927,12 @@ const NOT_TOLD: [&str; 5] = ["http.", "url.", "credential.", "sendemail.", "imap
 /// which may lead to another repository's by then. So where any is there, git
 /// is asked again in a repository of ours that has this one's `HEAD`, read in
 /// the folder held open, and that answer is taken: `gitdir:` is of none then.
+/// So it is where the first ended badly: that may be of another repository's
+/// folder, and what git said of it is not told.
 fn member_config(git: &Path, git_dir: &Folder, outer: &Path, own: &Path) -> Result<String, String> {
     let said = |e: &dyn std::fmt::Display| format!("your own git config could not be read: {e}");
-    let list = |git_dir: &Path, common: Option<&Path>| -> Result<Settings, String> {
+    // (Within: what a git that ended badly said.)
+    let list = |git_dir: &Path, common: Option<&Path>| -> Result<Result<Settings, String>, String> {
         let mut command = Command::new(git);
         quiet(&mut command);
         for (var, _) in scrubbed() {
@@ -738,24 +945,27 @@ fn member_config(git: &Path, git_dir: &Folder, outer: &Path, own: &Path) -> Resu
         // (`HEAD` may be a pipe by now, waited on for ever.)
         let out = ended_within(&mut command, LISTED_WAIT).map_err(|e| said(&e))?;
         if !out.status.success() {
-            return Err(said(&String::from_utf8_lossy(&out.stderr).trim()));
+            return Ok(Err(said(&String::from_utf8_lossy(&out.stderr).trim())));
         }
-        Ok(listed_settings(&out.stdout))
+        Ok(Ok(listed_settings(&out.stdout)))
     };
     let head = match git_dir.read(OsStr::new("HEAD"), 64 << 10) {
         Ok(head) => head,
         // An old `HEAD`, a link to its branch: said to be on none.
-        Err(_) if git_dir.path().join("HEAD").symlink_metadata().is_ok_and(|meta| meta.is_symlink()) => b"ref: refs/none\n".to_vec(),
+        Err(_) if git_dir.kind(OsStr::new("HEAD")).is_ok_and(|kind| kind == Kind::Link) => b"ref: refs/none\n".to_vec(),
         Err(e) => return Err(not_told(&git_dir.path().join("HEAD"), &e)),
     };
-    let mut listed = list(git_dir.path(), Some(own))?;
     // (Each is listed whether or not it holds.)
-    if listed.iter().any(|(key, _)| key.starts_with("includeif.onbranch:")) {
+    let by_branch = |listed: &Settings| listed.iter().any(|(key, _)| key.starts_with("includeif.onbranch:"));
+    let by_path = list(git_dir.path(), Some(own))?.ok().filter(|listed| !by_branch(listed));
+    let listed = if let Some(listed) = by_path {
+        listed
+    } else {
         let ours = outer.join("told");
         let made = ["objects", "refs"].iter().try_for_each(|name| std::fs::create_dir_all(ours.join(name))).and_then(|()| std::fs::write(ours.join("HEAD"), head));
         made.map_err(|e| said(&e))?;
-        listed = list(&ours, None)?;
-    }
+        list(&ours, None)??
+    };
     let attributes = member_attributes(git, &listed, outer, member_folder())?;
     let told = |key: &str| !key.starts_with("include.") && !key.starts_with("includeif.") && key != "core.attributesfile" && !NOT_TOLD.iter().any(|section| key.starts_with(section));
     let mut text: String = listed.iter().filter(|(key, _)| told(key)).filter_map(|(key, value)| written(key, value.as_deref().unwrap_or("true"))).collect();
@@ -1102,21 +1312,32 @@ struct Confined {
     /// It only reads: the member's own config is the file `.gitconfig` in
     /// `outer`.
     reading: bool,
+    /// It is kept to a folder.
+    kept: bool,
     /// The repository's common folder, held open since it was found: what is
     /// brought there once git has ended goes there, not where a link put in
     /// its place leads.
     common: Folder,
+    /// Its git folder, as well.
+    git_dir: Folder,
+    /// And its working tree, where it has one: what is in it is looked at
+    /// there ([`Confined::nested_at`]).
+    work_tree: Option<Folder>,
 }
 
 impl Confined {
     /// For a run in `dir`, by the git at `git` (which reads the settings
     /// that are carried over). None when it is in no repository.
     fn open(git: &Path, dir: &Path, asks: Asks<'_>, adds: Option<PathBuf>, keep: Option<Keep<'_>>, command: &str) -> Result<Option<Confined>, String> {
-        let Some(repo) = find_repo(dir)? else { return Ok(None) };
-        kept_within(&repo, keep.map(|keep| keep.within))?;
+        let within = keep.map(|keep| keep.within);
+        let Some(repo) = find_repo_in(dir, within)? else { return Ok(None) };
+        kept_within(&repo, within)?;
         let reading = keep.is_some_and(|keep| keep.reading);
         let common = Folder::open(&repo.common_dir).map_err(|e| not_told(&repo.common_dir, &e))?;
-        contained(&repo)?;
+        let linked = repo.git_dir != repo.common_dir;
+        let git_dir = if linked { Folder::open(&repo.git_dir) } else { common.try_clone() }.map_err(|e| not_told(&repo.git_dir, &e))?;
+        let work_tree = repo.work_tree.as_deref().map(|at| Folder::open(at).map_err(|e| not_told(at, &e))).transpose()?;
+        contained(&repo, &common, &git_dir)?;
         let outer = Private::make()?;
         let own = outer.0.join(".git");
         std::fs::create_dir(&own).map_err(|e| format!("{}: {e}", own.display()))?;
@@ -1131,8 +1352,6 @@ impl Confined {
         if let Some(kept) = setting(&read, "extensions.refstorage").filter(|kept| *kept != "files") {
             return Err(refs_elsewhere(&repo.common_dir, kept));
         }
-        let linked = repo.git_dir != repo.common_dir;
-        let git_dir = if linked { Folder::open(&repo.git_dir) } else { common.try_clone() }.map_err(|e| not_told(&repo.git_dir, &e))?;
         // Its word on where its working tree is may be any folder of this
         // machine. (A linked worktree's is never asked, by git either.)
         if let (Some(work_tree), false) = (&repo.work_tree, linked) {
@@ -1156,15 +1375,16 @@ impl Confined {
             config.push_str(&written("lfs.storage", &plain(&outer.0.join("lfs")).to_string_lossy()).unwrap_or_default());
         }
         if adds.is_some() {
-            match std::fs::create_dir(repo.common_dir.join("worktrees")) {
-                Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(failed("worktrees", e)),
-                _ => {}
-            }
+            let worktrees = OsStr::new("worktrees");
+            let made = match common.make(worktrees) {
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => common.inner(worktrees),
+                made => made,
+            };
+            made.map_err(|e| failed("worktrees", e))?;
         }
         for name in DIRS {
-            let to = repo.common_dir.join(name);
-            if to.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
-                link(&to, &own.join(name), true).map_err(|e| failed(name, e))?;
+            if common.kind(OsStr::new(name)).is_ok_and(|kind| kind == Kind::Folder) {
+                link(&repo.common_dir.join(name), &own.join(name), true).map_err(|e| failed(name, e))?;
             }
         }
         for name in ["HEAD"].iter().chain(FILES) {
@@ -1176,7 +1396,7 @@ impl Confined {
         }
         std::fs::write(own.join("config"), &config).map_err(|e| failed("config", e))?;
         let copied = if cfg!(windows) { FILES.iter().map(|name| (*name, std::fs::read(own.join(name)).ok())).collect() } else { Vec::new() };
-        Ok(Some(Confined { git: git.to_path_buf(), repo, outer, own, copied, config, adds, reading, common }))
+        Ok(Some(Confined { git: git.to_path_buf(), repo, outer, own, copied, config, adds, reading, kept: keep.is_some(), common, git_dir, work_tree }))
     }
 
     /// Refuses a repository in this one's working tree whose refs git may open
@@ -1184,8 +1404,9 @@ impl Confined {
     /// one's own config, `commondir` and links, and by its `.git` wherever it
     /// leads.
     fn nested(&self, looks: &Looks, env: &[(OsString, OsString)]) -> Result<(), String> {
-        let (Some(top), true) = (&self.repo.work_tree, *looks != Looks::Nowhere) else { return Ok(()) };
-        let all = |paths: &[u8]| paths.split(|b| *b == 0).filter(|path| !path.is_empty()).try_for_each(|path| self.nested_at(top, path));
+        let (Some(held), true) = (&self.work_tree, *looks != Looks::Nowhere) else { return Ok(()) };
+        let top = held.path();
+        let all = |paths: &[u8]| paths.split(|b| *b == 0).filter(|path| !path.is_empty()).try_for_each(|path| self.nested_at(held, path));
         all(&self.listed(top, &["ls-files", "-z", "--cached"], env)?)?;
         let others: &[&str] = match looks {
             Looks::Everywhere { ignored: true } => &["ls-files", "-z", "--others"],
@@ -1201,11 +1422,13 @@ impl Confined {
             Looks::Tracked | Looks::Nowhere => return Ok(()),
         };
         // (A repository among them is said by its folder, `at/`.)
-        self.listed(top, others, env)?.split(|b| *b == 0).filter(|path| path.ends_with(b"/")).try_for_each(|path| self.nested_at(top, path))
+        self.listed(top, others, env)?.split(|b| *b == 0).filter(|path| path.ends_with(b"/")).try_for_each(|path| self.nested_at(held, path))
     }
 
     /// What git lists at the working tree's top, by a command that opens no
     /// other repository's refs. Not waited for longer than [`LISTED_WAIT`].
+    /// Where the run is kept to a folder, what git said as it ended badly is
+    /// not told: it may be of another repository, whose folder is there by then.
     fn listed(&self, top: &Path, args: &[&str], env: &[(OsString, OsString)]) -> Result<Vec<u8>, String> {
         let mut command = Command::new(&self.git);
         quiet(&mut command);
@@ -1218,6 +1441,9 @@ impl Confined {
         command.env("GIT_OPTIONAL_LOCKS", "0").envs(env.iter().map(|(var, value)| (var, value)));
         let failed = |e: &dyn std::fmt::Display| format!("the files of {} could not be listed: {e}", top.display());
         let out = ended_within(command.args(args).current_dir(plain(top)), LISTED_WAIT).map_err(|e| failed(&e))?;
+        if !out.status.success() && self.kept {
+            return Err(failed(&format!("git ended with {}", out.status)));
+        }
         if !out.status.success() {
             return Err(failed(&String::from_utf8_lossy(&self.named(&out.stderr)).trim()));
         }
@@ -1230,54 +1456,73 @@ impl Confined {
     /// `objects` in the common folder it was given: ours). So there is none
     /// only where nothing is there ([`is_gone`]): anything else that cannot be
     /// told, git may tell otherwise, and is refused.
-    fn nested_at(&self, top: &Path, path: &[u8]) -> Result<(), String> {
+    ///
+    /// git lists `path` by the working tree's own path, where another
+    /// repository's may be by then. So it is gone to a part at a time from the
+    /// folder held open, and never told: only what is found there is.
+    fn nested_at(&self, top: &Folder, path: &[u8]) -> Result<(), String> {
         let path = path_of(path);
-        let at = top.join(&path);
         // (An index may be written with any name in it: git checks none.)
         if !path.components().all(|part| matches!(part, std::path::Component::Normal(_))) {
-            return Err(not_told(&at, &"is listed as a file of it, and is out of it"));
+            return Err(not_told(top.path(), &"a name listed as a file of it is out of it"));
         }
-        match at.symlink_metadata() {
-            Err(e) if is_gone(&e) => return Ok(()),
-            Err(e) => return Err(not_told(&at, &e)),
-            // A link is one to git, whatever it leads to. (Not so on Windows,
-            // where git takes a junction for the folder it leads to.)
-            Ok(meta) if meta.is_file() || (cfg!(not(windows)) && meta.is_symlink()) => return Ok(()),
-            Ok(_) => {}
+        self.nested_by(top, &path, false)
+    }
+
+    /// [`Confined::nested_at`], by a path of names alone. `followed`: it is
+    /// where one with a link on the way led, and is to have none.
+    fn nested_by(&self, top: &Folder, path: &Path, followed: bool) -> Result<(), String> {
+        let open = |at: &Path| Folder::open(at).map_err(|e| not_told(at, &e));
+        let again = |held: &Folder| held.try_clone().map_err(|e| not_told(held.path(), &e));
+        let mut at = again(top)?;
+        let mut parts = path.iter().peekable();
+        while let Some(part) = parts.next() {
+            match at.kind(part) {
+                Ok(Kind::Folder) => at = at.inner(part).map_err(|e| not_told(&at.path().join(part), &e))?,
+                // A link is one to git, whatever it leads to. (Not so on
+                // Windows, where git takes a junction for the folder it leads
+                // to.)
+                Ok(Kind::Link) if cfg!(not(windows)) && parts.peek().is_none() && !followed => return Ok(()),
+                // One on the way is gone through by some commands. Where it
+                // leads to a folder of this working tree (one that was moved,
+                // say), that one is looked at, by its own path from the top.
+                Ok(Kind::Link) if followed || may_be_one(&top.path().join(path)) => {
+                    let led = top.path().join(path).canonicalize().ok().filter(|_| !followed);
+                    return match led.as_deref().and_then(|led| led.strip_prefix(top.path()).ok()) {
+                        Some(led) => self.nested_by(top, led, true),
+                        None => Err(not_told(&at.path().join(part), &"is the way to a repository a link in the working tree leads to")),
+                    };
+                }
+                Ok(_) => return Ok(()),
+                Err(e) if is_gone(&e) => return Ok(()),
+                Err(e) => return Err(not_told(at.path(), &e)),
+            }
         }
-        let dot_git = at.join(".git");
-        let meta = match std::fs::metadata(&dot_git) {
+        let Some((kind, led)) = dot_git_in(&at).map_err(|e| format!("{e}, so {REFUSED}"))? else { return Ok(()) };
+        let git_dir = match git_folder(&at, kind, &led)? {
             Err(e) if is_gone(&e) => return Ok(()),
-            Err(e) => return Err(not_told(&dot_git, &e)),
-            Ok(meta) => meta,
+            git_dir => git_dir.map_err(|e| not_told(&led, &e))?,
         };
-        let at = at.canonicalize().map_err(|e| not_told(&at, &e))?;
-        if !at.starts_with(top) {
-            return Err(not_told(&at, &"is a repository a link in the working tree leads to"));
+        let at = at.path();
+        let repo = Repo { common_dir: common_of(&git_dir).map_err(|e| format!("{e}, so {REFUSED}"))?, git_dir: git_dir.path().to_path_buf(), work_tree: Some(at.to_path_buf()) };
+        if !repo.git_dir.starts_with(at) || !repo.common_dir.starts_with(at) {
+            names_back(&repo, at, Some(top.path()))?;
         }
-        let git_dir = if meta.is_file() { gitfile(&dot_git).map_err(|e| format!("{e}, so {REFUSED}"))? } else { dot_git };
-        let git_dir = match git_dir.canonicalize() {
-            Err(e) if is_gone(&e) => return Ok(()),
-            Err(e) => return Err(not_told(&git_dir, &e)),
-            Ok(git_dir) => git_dir,
-        };
-        let repo = Repo { common_dir: common_of(&git_dir).map_err(|e| format!("{e}, so {REFUSED}"))?, git_dir, work_tree: Some(at.clone()) };
-        if !repo.git_dir.starts_with(&at) || !repo.common_dir.starts_with(&at) {
-            names_back(&repo, &at)?;
-        }
-        looked_through(&repo, true)?;
-        head_in_refs(&repo)?;
+        let common = if repo.git_dir == repo.common_dir { again(&git_dir)? } else { open(&repo.common_dir)? };
+        looked_through(&repo, &common, &git_dir, true)?;
+        head_in_refs(&common, &git_dir)?;
         let config = repo.common_dir.join("config");
-        let bytes = match small_file(&config, CONFIG_MOST) {
-            Ok(bytes) => String::from_utf8_lossy(&bytes).to_ascii_lowercase(),
+        let bytes = match common.read(OsStr::new("config"), CONFIG_MOST) {
+            Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(format!("{}: {e}, so {REFUSED}", config.display())),
         };
         let usual = |line: &str| matches!(&*line.split_whitespace().collect::<String>(), "repositoryformatversion=0" | "repositoryformatversion=1");
-        if !bytes.contains("extensions") && bytes.lines().filter(|line| line.contains("repositoryformatversion")).all(usual) {
+        let text = String::from_utf8_lossy(&bytes).to_ascii_lowercase();
+        if !text.contains("extensions") && text.lines().filter(|line| line.contains("repositoryformatversion")).all(usual) {
             return Ok(());
         }
-        let read = settings(&self.git, &self.outer.0, &config).map_err(|e| format!("{e}, so {REFUSED}"))?;
+        let read = settings_of(&self.git, &self.outer.0, &config, Ok(bytes)).map_err(|e| format!("{e}, so {REFUSED}"))?;
         if let Some(kept) = setting(&read, "extensions.refstorage").filter(|kept| *kept != "files") {
             return Err(refs_elsewhere(&repo.common_dir, kept));
         }
@@ -1291,7 +1536,7 @@ impl Confined {
             Some("objectformat") => version == "1" && matches!(value.as_deref(), Some("sha1" | "sha256")),
             Some(_) => false,
         };
-        if !(matches!(version, "0" | "1") && read.iter().all(known)) && self.repo.git_dir.join("modules").symlink_metadata().is_ok() {
+        if !(matches!(version, "0" | "1") && read.iter().all(known)) && self.git_dir.kind(OsStr::new("modules")).is_ok() {
             return Err(format!("{} is of a format git may not know, so {REFUSED}", repo.common_dir.display()));
         }
         Ok(())
@@ -1781,7 +2026,7 @@ impl Made {
     /// What git made, put in its place: never over what has come there, nor
     /// where a link there leads. (An empty folder is nothing.)
     fn settle(&self) -> Result<(), String> {
-        if !is_git_dir(&self.from) {
+        if !Folder::open(&self.from).is_ok_and(|made| is_git_dir(&made)) {
             return Err(format!("git made no repository in {}", self.into.display()));
         }
         let placed = match self.moved() {
