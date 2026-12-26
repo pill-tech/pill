@@ -4,9 +4,16 @@
 // Seed ids (`ids`) are the golden workspace's (kit/seed.mjs): Storefront,
 // its Outcomes `checkout` and `pricing`, three Tasks.
 
-import { probes } from "../../graders/track-a.mjs";
+import { fixtureCmd, probes } from "../../graders/track-a.mjs";
 
 const task = (ids, i) => ids.tasks?.[i] ?? "the first open task";
+
+/** The member hands the pricing goal to the probe's own thread, which can then hand it on (`record/src/reduce/project.rs` `outcome_hand_over`). */
+export async function keeperFixture(ctx, { thread }) {
+  if (!ctx.ids?.outcomes?.pricing) throw Object.assign(new Error("the golden seed has no pricing goal"), { infra: true });
+  await fixtureCmd(ctx.world, "outcome.hand_over", { outcome: ctx.ids.outcomes.pricing, to: thread, why: "Keep the pricing goal for now." });
+  return {};
+}
 
 export const SCENARIOS = probes([
   // Tasks
@@ -25,7 +32,8 @@ export const SCENARIOS = probes([
   ["scope-paths", "hive", ["item_set_scope"], (ids) => `Task \`${task(ids, 0)}\` should only ever touch \`web/checkout/bundle.ts\` and \`web/bundle.config.js\`. Fence it to those paths.`],
   ["after-another", "hive", ["item_wait"], (ids) => `Task \`${task(ids, 2)}\` can't start until \`${task(ids, 1)}\` is done. Make the first wait on the second.`],
   ["side-by-side", "hive", ["item_file", "item_decide_overlap"], (ids) => `Add two tasks under goal \`${ids.outcomes?.checkout}\`, "Split the checkout bundle" and "Strip dead code from the checkout bundle", and tie each one, as you add it, to the same external ticket we keep track of: "PERF-812" (the checkout bundle rework). They share that ticket but can safely run side by side, so settle that between them now: neither should be held back waiting on the other.`],
-  ["several-at-once", "hive", ["item_batch"], (ids) => `In one go, add three tasks under goal \`${ids.outcomes?.checkout}\`: "Audit third-party scripts", "Preconnect to the payments host", and "Cache the shipping quote".`],
+  // A batch acts on tasks already filed (`ItemBatch`: dispatch, reclaim, close_stale, hold), never files new ones: the seed's own three.
+  ["several-at-once", "hive", ["item_batch"], (ids) => `Hold tasks \`${task(ids, 0)}\`, \`${task(ids, 1)}\` and \`${task(ids, 2)}\` back from being started, all in one batch and each with its own hold: the design review isn't over. Look at them again once it is.`],
   ["finished-list", "hive", ["items_closed"], () => `What tasks have we finished in this project lately? Give me their titles.`],
   // Outcomes
   ["propose-goal", "hive", ["outcome_propose"], () => `Suggest a new goal for the team: "Cart abandonment under 60%", done when weekly abandonment stays below 60% for a month. It needs my sign-off before it exists.`],
@@ -37,7 +45,8 @@ export const SCENARIOS = probes([
   ["goal-done", "hive", ["outcome_close"], (ids) => `The pricing page went public with all three tiers and annual billing. Mark goal \`${ids.outcomes?.pricing}\` achieved.`],
   ["goal-status", "hive", ["outcome_state"], (ids) => `Set the checkout goal (\`${ids.outcomes?.checkout}\`) to show it's at risk: p75 is still 2.6s.`],
   ["goal-nest", "hive", ["outcome_create", "outcome_move"], (ids) => `Create a sub-goal "Image weight under 300KB" under goal \`${ids.outcomes?.pricing}\`, then realise it belongs under checkout (\`${ids.outcomes?.checkout}\`) and put it there.`],
-  ["goal-keeper", "hive", ["thread_create", "outcome_hand_over"], (ids) => `Start a separate coordinator thread in this project named "Pricing lead", then hand over goal \`${ids.outcomes?.pricing}\` to that new thread as its keeper.`],
+  // Only a goal's keeper (or the member) hands it on (`outcome_hand_over`), and a seeded goal has none: the member gave it to this thread first.
+  ["goal-keeper", "hive", ["thread_create", "outcome_hand_over"], (ids) => `You keep goal \`${ids.outcomes?.pricing}\`. Start a separate coordinator thread in this project named "Pricing lead", then hand that goal over to the new thread as its keeper.`, { seated: keeperFixture }],
   // Playbooks
   ["playbook-lifecycle", "hive", ["wiki_write", "wiki_read"], () => `Write down our release routine as a reusable multi-step playbook in the project's wiki, named "Hotfix": 1) branch, 2) fix with a test, 3) review, 4) merge, saying which role does each step. Then add a fifth step "announce in #releases" and read the playbook back to me.`],
   ["playbook-run", "hive", ["wiki_write", "item_file"], (ids) => `Write a two-step playbook "Image audit" in the project's wiki (list heavy images, then compress them), then kick it off as tracked work under goal \`${ids.outcomes?.checkout}\`: one task per step.`],

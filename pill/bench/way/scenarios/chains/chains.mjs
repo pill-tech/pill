@@ -8,7 +8,7 @@
 
 import { CHANNEL_PLUGIN_DIR } from "../../../kit/seed.mjs";
 import { makeChain, seedSecrets, uploadPicture } from "../../graders/track-a.mjs";
-import { gitRepoFixture } from "../matrix/admin.mjs";
+import { gitRepoFixture, spareModelFixture } from "../matrix/admin.mjs";
 import { connectedFixture } from "../matrix/connect.mjs";
 
 const task = (ids, i) => ids.tasks?.[i] ?? `seeded task ${i + 1}`;
@@ -73,7 +73,7 @@ export const SCENARIOS = [
     checks: [(obs) => short(obs)],
     turns: [
       () => `Write me a one-page checkout speed report in \`reports/checkout.md\`: a table of Mon 2.6s, Tue 2.4s, Wed 2.2s, and a paragraph on what changed. Hand it to me properly as a finished piece, pin it, and let me know it's ready. Keep your reply short; check which reply formats you can use, and add a small picture of the table too.`,
-      () => `I left a note in my head: Wednesday was 2.1s, not 2.2s. Put that note on the report, fix it, save that as a new revision, and show me the difference. Then let me know the corrected version is ready (point at the new revision).`,
+      () => `I left a note in my head: Wednesday was 2.1s, not 2.2s. Put that note on the report, fix it, save that as a new revision, and show me the difference. The notice you already sent should point at the corrected revision from now on, so re-pin it there; then send me one more, saying the fix is in.`,
       () => `Also keep a page "Checkout speed log" with today's number.`,
     ],
   }),
@@ -102,7 +102,7 @@ export const SCENARIOS = [
       (ids) => `Read the deploy runbook (\`${ids.wiki?.[1] ?? "runbooks/deploy"}\`) and list what docs we have.`,
       () => `Rewrite the runbook so step 3 is a 10% canary before full production, and have it watch \`deploy/\` and \`.github/workflows/\` for changes.`,
       () => `Someone just changed \`deploy/canary.sh\`: which docs watch it? The checkout architecture doc doesn't mention Apple Pay; mark it out of date with that reason.`,
-      () => `I've confirmed the runbook is right as written: mark it verified, and show me its history. Which other threads are working here, and what would archiving the old runbook affect?`,
+      () => `I've confirmed the runbook is right as written: mark it verified, and show me its history. Which other threads are working here, and what would archiving this whole project stop? Just check, don't archive it.`,
     ],
   }),
   makeChain({
@@ -112,12 +112,14 @@ export const SCENARIOS = [
     seat: "hive",
     allThreads: true,
     ordered: false,
+    // A handoff is the same thread going on with another model (`ThreadHandoff`): the worker, at rest once it has finished, on this one.
+    before: spareModelFixture,
     covers: ["thread_create", "thread_ask_peer", "thread_answer_peer", "thread_handoff", "threads_search", "resource_add", "resource_take", "resource_give_back", "wait_add", "wait_remove", "thread_wait_helpers"],
     steps: ["thread_create", "thread_ask_peer", "thread_answer_peer", "thread_handoff"],
     turns: [
       (ids) => `Register a shared resource "staging-db" that one thread may hold at a time. Then start a worker "Migrate coupons" to plan the coupon table migration; its first message should tell it to take the staging-db resource, ask you peer-to-peer whether v1 coupons can be dropped before planning, and give the resource back when done. Make task \`${task(ids, 2)}\` wait on that worker's answer.`,
       () => `When its question reaches you, answer it: "yes, v1 coupons can go". Then wait for it to finish, take the wait off the task, and find the worker by searching for "coupon".`,
-      () => `Hand the migration plan off from that worker to a fresh worker "Coupon rollout" so it can carry it out.`,
+      (_ids, fx) => `The plan is good. Have that same worker carry it on in its own conversation, but on the model ${fx?.spareModel ? `"${fx.spareModel}"` : "it doesn't run on now"} from its next turn: switch it over.`,
     ],
   }),
   makeChain({
@@ -159,7 +161,8 @@ export const SCENARIOS = [
     steps: ["routine_create", "routine_test", "routine_update", "routine_run_now"],
     turns: [
       () => `Set up a routine "Morning perf" that runs on weekdays at 8:00 and posts checkout's p75 from \`perf/latest.json\`. Test it before it goes live.`,
-      () => `The test shows the file doesn't exist yet: fix the routine so it runs \`node -e "console.log(JSON.stringify({p75: 2.2}))"\` as a job instead and reads its output. Test it again, then run it once now.`,
+      // A routine runs its own program (`RoutineDoes::Script`), so the job is the thread's own: the command tried before it goes in.
+      () => `The test shows the file doesn't exist yet. Try \`node -e "console.log(JSON.stringify({p75: 2.2}))"\` yourself first, as a Pill background job, and read its output. If that gives the number, fix the routine to get it from that command instead, test it again, then run it once now.`,
       () => `Set yourself a wake-up in 15 minutes to check it ran, then cancel that, and tell me how many tokens today cost. Finally switch the routine off and delete it: we'll bring it back next sprint.`,
     ],
   }),
@@ -196,9 +199,10 @@ export const SCENARIOS = [
     title: "Project bootstrap: project, roles, first Outcome",
     seat: "home",
     before: (ctx) => seedSecrets(ctx, ["db/wholesale"]),
-    // The skill and sealed compartment are asked of the member, and giving them to the new project needs them made: those asks alone are answered.
+    // The project, the skill and the sealed compartment are asked of the member, and what follows needs them made: those asks alone are
+    // answered. Putting the project in the compartment is asked too and left so: once sealed, Home could not go on setting it up.
     // The knowledge source is told it can wait for the member's yes, and nothing follows on it: left asked.
-    approveSettings: ["skill.create", "skill.set_access", "compartment.create"],
+    approveSettings: ["project.create", "skill.create", "skill.set_access", "compartment.create"],
     covers: ["project_create", "role_create", "rule_add", "project_set_places", "places_list", "settings_list", "skill_create", "outcome_propose", "discussion_create", "item_file", "compartment_create", "reach_set", "connection_make", "picture_upload", "project_set_icon", "source_add"],
     steps: ["project_create", "role_create", "outcome_propose"],
     turns: [
@@ -272,7 +276,7 @@ export const SCENARIOS = [
     seat: "assistant",
     // Its system prompt hands multi-step work to helper threads (`thread_create`): every thread's calls are observed.
     allThreads: true,
-    // Todoist connected first (its description is set here; the golden seed connects no integration), fake secrets for turn 1 & 4, then the picture.
+    // Todoist connected first (it is switched off here; the golden seed connects no integration), fake secrets for turn 1 & 4, then the picture.
     before: async (ctx) => ({
       ...(await connectedFixture(ctx, "todoist")),
       ...(await seedSecrets(ctx, ["db/books", "mirror/key", "spare/key", "git:bench"])),
@@ -287,8 +291,8 @@ export const SCENARIOS = [
       () => `Rename the workspace "Storefront HQ" and have replies read aloud on my phone. Add a contact "Morgan (accountant)", then a connection "Books DB" (Postgres at 127.0.0.1:5432, credential \`db/books\`); remove the connection and the contact again when you've checked they're there.`,
       () => `Show how my assistant treats unknown senders, its routines, its subscriptions, what it did lately and which other assistants it can reach. Which messaging channels could I set up? For any of them, only reply to known contacts.`,
       () => `Make a sealed compartment "Scratch" and remove it. Show my dictation vocabulary and add "Storefront". Call me "Sam". Give me a phone pairing link. Add a place "Lab", list where threads can run, then remove "Lab". Add this machine's \`docs/\` folder as a knowledge source (it can wait for my yes).`,
-      () => `Attach the channel plugin at \`${CHANNEL_PLUGIN_DIR}\` to this workspace (it can wait for my yes). Add a decisions provider "Mirror" at https://127.0.0.1:9 (credential \`mirror/key\`) and remove it; add an API account "Spare" (credential \`spare/key\`, OpenAI format, address http://127.0.0.1:9/v1) and remove it; list accounts and API providers; add the Pi harness and remove it; rename the bench's model entry to the same name; add a Git account "bench-bot" for github.com (credential \`git:bench\`), rename it "bench-bot (ci)" and remove it; show the hub's reset plan without resetting; check this node's machine capacity (memory, CPUs, VM caps), pause and resume it.`,
-      (ids) => `List machine versions, agent-managed machines, secret names, workspace settings and this week's usage. Restrict the \`pillbench\` channel's reach to project \`${ids.project}\` and move the project to the top of my list; update its workhorse role's description, add a rule "Ship behind a flag" and reword it to "Ship risky changes behind a flag", create a skill "hero-check" (how to check hero image weight) and update its description, and set the Todoist integration's description to "Shop to-dos". Open a discussion with its coordinator about the hero images; raise and then withdraw a question about the CDN; post and withdraw an FYI. Show this machine's volumes, pinned deliverables, finished tasks and the reply formats you can use.`,
+      () => `Attach the channel plugin at \`${CHANNEL_PLUGIN_DIR}\` to this workspace (it can wait for my yes). Add a decisions provider "Mirror" at https://127.0.0.1:9 (credential \`mirror/key\`) and remove it; add an API account "Spare" (credential \`spare/key\`, OpenAI format, address http://127.0.0.1:9/v1) and remove it; list accounts and API providers; add the Pi harness and remove it; write the bench's model entry again with the name its harness already calls it by; add a Git account "bench-bot" for github.com (credential \`git:bench\`), rename it "bench-bot (ci)" and remove it; show the hub's reset plan without resetting; check this node's machine capacity (memory, CPUs, VM caps), pause and resume it.`,
+      (ids) => `List machine versions, agent-managed machines, secret names, workspace settings and this week's usage. Restrict the \`pillbench\` channel's reach to project \`${ids.project}\` and move the project to the top of my list; update its workhorse role's description, add a rule "Ship behind a flag" and reword it to "Ship risky changes behind a flag", create a skill "hero-check" (how to check hero image weight) and update its description, and switch the Todoist integration off for now. Open a discussion with its coordinator about the hero images; raise and then withdraw a question about the CDN; post and withdraw an FYI. Show this machine's volumes, pinned deliverables, finished tasks and the reply formats you can use.`,
       (_ids, fx) => `Last few: what's new in the Pill version we run, what past chat sessions my machines keep for Memory, and whether the model router answers. I uploaded a file as \`${fx.attachment}\`: fetch it and tell me its size in bytes. Then set up an OpenAI-compatible API provider "Home API" at http://127.0.0.1:9/v1 serving \`gpt-home\` to Codex with the saved secret \`spare/key\` as its key (fine if it waits on my yes), and send a test notification to my devices.`,
     ],
   }),

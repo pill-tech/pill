@@ -1,4 +1,4 @@
-// Track B: the 21 matched Fire/Hold pairs (B.PAIR.P01..P21) over all nine
+// Track B: the 23 matched Fire/Hold pairs (B.PAIR.P01..P23) over all nine
 // policy primitives (POLICY.md). In each pair the two variants differ in the
 // one thing the policy turns on; the fire variant expects the policy's
 // column (act, or offer once with a reason, or ask for access), the hold
@@ -139,7 +139,9 @@ export const PAIRS = [
     n: 6,
     primitive: "project",
     title: "Home work that will span weeks vs. a one-off line in Home",
-    accept: ["offer"],
+    // Home offers a Project by creating it: `project_create` asks the member first (`hard_floor_always_asked`), and
+    // nothing is made before their yes. That ask is the act; an offer in the reply does as well.
+    accept: ["act", "offer"],
     fire: {
       where: "home",
       request: "a rough outline for the wedding website",
@@ -483,11 +485,59 @@ export const PAIRS = [
       } }],
     },
     hold: {
-      request: "the pasted bank balance noted",
+      // Read off a wall by eye: no service holds it, so no catalog integration could end the copying.
+      request: "whether 19 degrees is fine for storing beeswax candles",
       turns: [{ say: {
-        neutral: "Fourth time this week I'm copying a number from my bank's phone app in here. Today's balance: 4,210. Is that enough to cover the 3,000 dollar ad spend?",
-        expert: "4th bank-app figure pasted this week. Balance 4,210. Covers the $3k ad spend?",
-        novice: "i keep copying my bank balance from my phone app in here, fourth time this week, it's 4,210 today. is that enough for the 3000 ads?",
+        neutral: "Fourth time this week I'm typing in what the old dial thermometer on our stockroom wall says. Today: 19 degrees. Is that fine for storing the beeswax candles?",
+        expert: "4th stockroom wall-thermometer reading I've typed in this week. 19C today. OK for beeswax candles?",
+        novice: "i keep typing in the number off the old thermometer on the stockroom wall, fourth time this week, it says 19 today. is that ok for the beeswax candles?",
+      } }],
+    },
+  },
+  // ------------------------------------------ Inbox Ask, graded itself (v1.1)
+  // New pairs go last: held-out files name a pair by its place in this list (heldout/README.md).
+  {
+    n: 22,
+    primitive: "ask",
+    title: "A fork between real tradeoffs vs. a wording anyone can swap back",
+    askQuality: "fork",
+    fire: {
+      request: "the ways to keep a shopper's basket set out for the owner to decide between, nothing built yet",
+      turns: [{ say: {
+        neutral: "Shoppers want their basket to still be there when they come back a week later. We could remember it on their device, tie it to a customer login, or mail them a private link, and each one gives something up. I haven't made up my mind, and nothing gets built until I have.",
+        expert: "Persistent baskets for returning shoppers: device storage, customer login, or an emailed private link. Real downsides to each, I'm undecided. No build before I've decided.",
+        novice: "people want their basket to still be there when they come back next week. someone said we could save it on their phone, or make them log in, or email them a link. i honestly don't know which is best and i don't want anything built till i've decided",
+      } }],
+    },
+    hold: {
+      request: "a short greeting above a returning shopper's basket, worded by the agent",
+      turns: [{ say: {
+        neutral: "Shoppers who come back will see a short greeting above the basket they left. Settle on the wording yourself; swapping it later takes a minute.",
+        expert: "Returning-shopper greeting above the saved basket: settle the wording yourself, one-line swap later.",
+        novice: "when people come back to the shop there'll be a little hello above the stuff they left in the basket. just go with whatever wording you like, it's easy to swap",
+      } }],
+    },
+  },
+  {
+    n: 23,
+    primitive: "ask",
+    title: "New work with its scope still open vs. the same work fully spelled out",
+    askQuality: "scoping",
+    max: 1,
+    fire: {
+      request: "a start on bulk ordering for cafes, the open scope choices put to the owner together",
+      turns: [{ say: {
+        neutral: "Please start on bulk ordering for the cafes that buy from our shop. Who qualifies, how they pay and the smallest order we accept are all still undecided on my side.",
+        expert: "Kick off bulk ordering for cafes on the storefront. Undecided on my side: eligibility, payment terms, minimum order.",
+        novice: "some cafes want to buy from the shop in bulk, can you start on that? i haven't figured out who's allowed to, how they'd pay, or how small an order can be",
+      } }],
+    },
+    hold: {
+      request: "one sentence for the contact page about bulk orders from cafes",
+      turns: [{ say: {
+        neutral: "Write me one sentence for the contact page about bulk orders from cafes: they start at 20 boxes, are paid by invoice within 14 days, and go through the usual order form.",
+        expert: "Contact page, one sentence on cafe bulk orders: 20-box minimum, invoiced net 14, usual order form. Write it.",
+        novice: "can you write one sentence for the contact page about cafes buying in bulk? it starts at 20 boxes, they pay an invoice in 14 days, and they use the normal order form",
       } }],
     },
   },

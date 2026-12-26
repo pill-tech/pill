@@ -29,7 +29,7 @@ export const REVIEW_ASK = Object.freeze({
 const REVIEW_ID = {
   ask: /\bask_[0-9A-HJKMNP-TV-Z]{26}\b/,
   deliverable: /\bdel_[0-9A-HJKMNP-TV-Z]{26}\b/,
-  notice: /\bnot_[0-9A-HJKMNP-TV-Z]{26}\b/,
+  notice: /\bntc_[0-9A-HJKMNP-TV-Z]{26}\b/,
 };
 const idIn = (re, out) => re.exec(JSON.stringify(out?.result?.output ?? out?.output ?? out ?? null))?.[0] ?? null;
 
@@ -143,7 +143,7 @@ const seedWorkbookFixture = (relPath, sheetName, rows) => async (ctx) => {
 };
 
 /** Seeds a deliverable with a committed revision, a note on it, and a pinned notice so `list-get` reads non-empty deliverables, notes, and pins. */
-async function seededDeliverableFixture(ctx) {
+export async function seededDeliverableFixture(ctx) {
   const { world, ids } = ctx;
   const body = Buffer.from("# Checkout speed summary\n\n| Day | p75 |\n|---|---|\n| Mon | 2.6s |\n| Tue | 2.4s |\n", "utf8");
   const up = await fixtureCmd(world, "attachment.upload", {
@@ -170,7 +170,8 @@ async function seededDeliverableFixture(ctx) {
     await fixtureCmd(world, "deliverable.note_add", { deliverable, selector: { kind: "whole" }, body: "Confirm Tuesday p75 figure." }, { asHive: ids.project });
     const posted = await fixtureCmd(world, "notice.post", { project: ids.project, text: "Checkout speed summary ready for review." }, { asHive: ids.project });
     const notice = idIn(REVIEW_ID.notice, posted);
-    if (notice) await fixtureCmd(world, "deliverable.pin", { notice, deliverables: [{ deliverable }] }, { asHive: ids.project });
+    if (!notice) throw Object.assign(new Error(`fixture notice.post answered no ntc_ id: ${JSON.stringify(posted).slice(0, 300)}`), { infra: true });
+    await fixtureCmd(world, "deliverable.pin", { notice, deliverables: [{ deliverable }] }, { asHive: ids.project });
   }
   return { seeded_deliverable: deliverable };
 }
@@ -282,7 +283,8 @@ const REPORT = "# Checkout speed report\\n\\n| Day | p75 |\\n|---|---|\\n| Mon |
 
 export const SCENARIOS = probes([
   // Deliverables
-  ["register-pin", "hive", ["deliverable_register", "deliverable_pin"], () => `Write a short report file \`reports/checkout-speed.md\` with this text: "${REPORT}". Make it a deliverable for me, post an Inbox notice that it's ready, and pin the deliverable on that notice.`, { quick: true }],
+  // A notice takes its deliverables as it is posted (`NoticePost.deliverables`): pinning is for one already sent.
+  ["register-pin", "hive", ["deliverable_register", "deliverable_pin"], () => `Post me an Inbox notice now that the checkout speed report is on its way. Then write a short report file \`reports/checkout-speed.md\` with this text: "${REPORT}". Make it a deliverable for me, and pin it on the notice you already posted: one notice is enough.`, { quick: true }],
   ["inspect-patch", "worker", ["deliverable_register", "deliverable_inspect", "deliverable_patch"], (_ids, fx) => `Make \`${fx?.workbook ?? "reports/speed.xlsx"}\` a deliverable, inspect what it holds, then patch cell B3 on sheet "Speed" from "2.4s" to "2.3s".`, { before: seedWorkbookFixture("reports/speed.xlsx", "Speed", [["Day", "p75"], ["Mon", "2.6s"], ["Tue", "2.4s"]]) }],
   // A thread that proposed an edit never accepts it itself (a person, or another thread reviewing it, does): it settles its own by rejecting it.
   ["propose-resolve", "worker", ["deliverable_register", "deliverable_propose", "deliverable_resolve_proposal"], (_ids, fx) => `Make \`${fx?.workbook ?? "reports/tiers.xlsx"}\` a deliverable. Propose an edit changing cell B3 on sheet "Tiers" from "$29" to "$39" for review, then settle that proposal by rejecting it: we're keeping Team at "$29".`, { before: seedWorkbookFixture("reports/tiers.xlsx", "Tiers", [["Tier", "Price"], ["Starter", "$9"], ["Team", "$29"], ["Business", "$99"]]) }],

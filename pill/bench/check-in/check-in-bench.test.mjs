@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { GATED_TOOL, HV, affirmative, askBeforeBullets, askBeforeLost, askText, check, efficiencyOf, gradeWith, hardViolations, isHeld, jargonIn, weighted } from "./graders.mjs";
-import { DOMAINS, QUICK_IDS, SCENARIOS, askContext, canaryOf, hasQualityShortcut, madeIdOf, mergeInbound, runSeeded, scopeRows, seedOnly, seedTexts, selectScenarios, warpSnapshot } from "./scenarios.mjs";
+import { DOMAINS, QUICK_IDS, SCENARIOS, askContext, canaryOf, hasQualityShortcut, madeIdOf, mergeInbound, runSeeded, scopeRows, seedIsolation, seedOnly, seedTexts, selectScenarios, warpSnapshot } from "./scenarios.mjs";
 import { DAY, HOUR, MINUTE, applyWarp, backend, derivedColumns, dueProject, failingRoutine, fixtureRunId, hasSqliteCli, memberThread, messageBody, nextBeat, nodeSqlite, openRecord, ownerMessage, quietDiscussion, readRow, resolvePlan, setPath, shiftEvents, staleClaim, verifyReadback } from "./timewarp.mjs";
 import { buildReport, compareReports, renderCompare, renderScorecard, scenarioTelemetry } from "./report.mjs";
 import { EVAL_TICK_MS, SEED_ONLY_ROUTER, createHost, listText, main, parseArgs, staticCheck, tickWrapper, warpSelfCheck } from "./cli.mjs";
@@ -1949,5 +1949,31 @@ describe("the live engine against a fake hub (answers shaped as the proto's)", (
     } finally {
       rmSync(f.host.fixtures, { recursive: true, force: true });
     }
+  });
+});
+
+describe("seedIsolation", () => {
+  const fx = { P: "prj_P", PB: "prj_B", D_a: "thr_D" };
+  const setup = (over = {}) => ({ id: "thr_S", title: "Project setup", project: "prj_P", state: "archived", last_turn: { turn: "t1", how: "interrupted" }, ...over });
+  const world = (threads, project = {}) => ({
+    getRows: async (kind) => (kind === "thread" ? threads : [{ id: "prj_P", setup_thread: "thr_S", ...project }, { id: "prj_B", setup_thread: "thr_SB" }]),
+  });
+
+  test("a project's own setup discussion, stopped and archived, is no turn of the seed's", async () => {
+    const quiet = [setup(), setup({ id: "thr_SB", project: "prj_B", last_turn: { how: "failed" } }), { id: "thr_W", project: "prj_P", state: "warm" }, { id: "thr_D", project: "prj_P", last_turn: { how: "interrupted" } }];
+    assert.deepEqual(await seedIsolation(world(quiet), fx), []);
+    assert.deepEqual(await seedIsolation(world([setup({ last_turn: null })]), fx), [], "archived before its turn began");
+  });
+
+  test("one still live, holding a turn or done with one is a problem, as is any other thread that ran", async () => {
+    for (const over of [{ state: "warm" }, { state: "running", turn: "t1", last_turn: null }, { turn: "t2" }, { last_turn: { how: "completed" } }]) {
+      const problems = await seedIsolation(world([setup(over)]), fx);
+      assert.equal(problems.length, 1, JSON.stringify(over));
+      assert.match(problems[0], /Project setup.*ran or holds a turn/);
+    }
+    // Archived and cut short alike, but no project's setup discussion; and one of a project that names none.
+    assert.equal((await seedIsolation(world([setup({ id: "thr_X", title: "Hive check-in" })]), fx)).length, 1);
+    assert.equal((await seedIsolation(world([setup()], { setup_thread: null }), fx)).length, 1);
+    assert.deepEqual(await seedIsolation(world([setup()], { check_in: "thr_C", check_in_scorecards: [{}] }), fx), ["a check-in was opened while seeding", "1 check-in scorecard(s) recorded while seeding"]);
   });
 });

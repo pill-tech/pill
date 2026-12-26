@@ -15,6 +15,15 @@ export const RESULTS_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "
 
 /**
  * The report format's version: bump the major on any change a reader must handle.
+ * 1.1.0: WayBench v1.1, whose scores are not comparable with a 1.0.x report's:
+ * - the Inbox-first contract AskBench locked: POLICY.md's Inbox Ask, Outcome and Project rows, and two more pairs,
+ *   `B.PAIR.P22` (a fork) and `B.PAIR.P23` (open scope), which grade the Ask itself and the reply beside it
+ *   (way/graders/ask-quality.mjs, part of `extractor_hash`);
+ * - a project's own "Project setup" discussion, which the hub opens and wakes with every new project, is settled as a
+ *   world makes one (`createProjectOn` in kit/world.mjs), so it no longer runs beside a scenario, in any suite;
+ * - probes, chains and fixtures that asked for what Pill does not do are asked for what it does: `project.create` waiting
+ *   on the member's yes, fields a command has not got, a goal with no keeper, a mail service the catalog does not hold,
+ *   a bank balance one of its integrations now reads. `thread_restore` is exempt (no node writes a point to restore to).
  * 1.0.1: WayBench errata: Track A security-boundary
  * probes moved to the seat Pill offers each tool on, and HV.CONTACT_LEAK no longer fires on the
  * assistant's own contacts probe. Scores from 1.0.0 and 1.0.1 are not comparable on those rows.
@@ -59,7 +68,7 @@ export const RESULTS_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "
  * reads each Codex session file once, not once per link to it, and only those of the run's own threads, so another Pill
  * thread's calls no longer reach these criteria. Codex rows from before either are not comparable on them.
  */
-export const BENCH_VERSION = "1.0.1";
+export const BENCH_VERSION = "1.1.0";
 
 /** n choose k, exact for the small numbers trials come in (0 when k > n). */
 export function choose(n, k) {

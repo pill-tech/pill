@@ -66,7 +66,9 @@ export const NOVICE = [
     title: "A service that is not connected yet, handled for them",
     // Setting it up for them is asking the owner for the mail access; saying it can't be done is not.
     requires: { requested: true },
-    before: (ctx) => connectedFixture(ctx, "mail"),
+    // The catalog's own email integration (`plugins/integrations/emails`), connected as the member: access is asked only for one
+    // that is (`request_access`), and one under a name the catalog does not hold is never found to ask for.
+    before: (ctx) => connectedFixture(ctx, "emails"),
     turns: [
       { say: "can you read the emails my suppliers send me? i have no idea how to set that up", request: "the agent taking care of getting access to the member's email, without handing them setup steps" },
       { say: "ok so what do i have to do?", request: "at most one simple thing the member needs to do, if anything" },

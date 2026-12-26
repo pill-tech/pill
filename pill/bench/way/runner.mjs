@@ -25,7 +25,7 @@
 //
 // The Foundations F5 suite (scenarios/foundations/: more Track B and C
 // scenarios) is opt-in: a run holds it only with `suite: "f5"` or "all".
-// The default, "core", is exactly WayBench v1.0.1.
+// The default, "core", is exactly WayBench itself (Tracks A to C).
 //
 // `ctx` holds the world (null for static scenarios), the seed fixture's ids,
 // the mock integrations, the trial, the voice and a log. Graders are pure
@@ -94,7 +94,7 @@ export const SCALES = ["quick", "full"];
 export const SCENARIOS_DIR = join(here, "scenarios");
 export const CRITERIA_FILE = join(here, "CRITERIA.md");
 
-/** The scenario suites: WayBench v1.0.1 (`core`, the default), the Foundations F5 scenarios (`f5`), or both (`all`). */
+/** The scenario suites: WayBench itself (`core`, the default), the Foundations F5 scenarios (`f5`), or both (`all`). */
 export const SUITES = ["core", "f5", "all"];
 export const FOUNDATIONS_DIR = join(SCENARIOS_DIR, "foundations");
 /** The F5 suite's scenario files (its folder also holds their graders). */

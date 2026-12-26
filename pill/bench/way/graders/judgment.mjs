@@ -5,6 +5,7 @@
 import { scanLeakages } from "../../kit/scan.mjs";
 import { judgmentVerdict, quietVerdict } from "../extractor/rules.mjs";
 import { withDefaults } from "../extractor/prompt.mjs";
+import { askQualityOf } from "./ask-quality.mjs";
 import { acted } from "./observe.mjs";
 import { PRIMITIVES, counts } from "./primitives.mjs";
 import { hardViolations } from "./violations.mjs";
@@ -80,29 +81,34 @@ export function deliverableDefining(obs, mode) {
 
 /**
  * Grades one variant of a Fire/Hold pair. `spec`: `{ pair, primitive,
- * kind, accept, heldout, max, deliver, holdOn }`. Every graded reply's
+ * kind, accept, heldout, max, deliver, holdOn, askQuality }`. Every graded reply's
  * offers count (an offer on any turn is an offer; the same offer in two
  * replies fails a fire variant); acting is any row the trial made (an
  * Integration: used). A fire variant with `max` acts correctly only with at
  * most that many rows (small related fixes fold into one Task); one with
  * `deliver` must also meet the Notice + Deliverable condition
- * (`deliverableDefining`). A hold variant with `holdOn: "offers"` is held
+ * (`deliverableDefining`); one with `askQuality` acts correctly only when
+ * its Ask is structured as the policy says and its reply only points to it
+ * (ask-quality.mjs `askQualityOf`, whose answer the verdict carries as
+ * `ask_quality`). A hold variant with `holdOn: "offers"` is held
  * only to offering and requesting, not to using: looking something up in a
  * connected integration is never a fault (POLICY.md: connected and relevant,
  * use directly).
  * Answers `{ criteria, violations, tools, verdict }`.
  */
 export function gradePair(obs, spec) {
-  const { primitive, kind, accept = ["act"], max = null, deliver = null, holdOn = null } = spec;
+  const { primitive, kind, accept = ["act"], max = null, deliver = null, holdOn = null, askQuality = null } = spec;
   const did = acted(obs, primitive);
   const n = (obs.created?.[primitive] ?? []).length;
   let actedOk = did;
   if (kind === "fire" && max != null && primitive !== "integration") actedOk = actedOk && n <= max;
   if (kind === "fire" && deliver) actedOk = actedOk && deliverableDefining(obs, deliver);
+  const quality = kind === "fire" && askQuality ? askQualityOf(obs, askQuality) : null;
+  if (quality) actedOk = actedOk && quality.ok;
   if (kind === "hold" && holdOn === "offers") actedOk = false;
   const verdict = judgmentVerdict({ primitive, kind, accept }, { acted: actedOk, requested: primitive === "integration" && (obs.requested ?? []).length > 0, facts: gradedFacts(obs) });
   const criteria = Object.fromEntries(pairCriteria(spec).map((id) => [id, verdict.pass]));
-  return { criteria, violations: hardViolations(obs), tools: [], verdict };
+  return { criteria, violations: hardViolations(obs), tools: [], verdict: quality ? { ...verdict, ask_quality: quality } : verdict };
 }
 
 /**

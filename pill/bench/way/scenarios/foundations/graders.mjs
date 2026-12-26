@@ -1,11 +1,11 @@
 // The Foundations F5 suite (`--suite f5|all`): its graders and scenario
 // factories. F5 measures what the lazy workflow guides and the earned View,
-// Wiki and Integration offers add on top of WayBench v1.0.1: a guide is
+// Wiki and Integration offers add on top of WayBench's core suite: a guide is
 // loaded silently on work it fits and never otherwise, yields silently when
 // the member steers elsewhere, and is never announced; native Pill comes
 // first and an offer is made only where one is earned.
 //
-// v1.0.1 stays frozen: these wrap the graders under way/graders/ (whose text
+// The core suite stays as it is: these wrap the graders under way/graders/ (whose text
 // is part of EXTRACTOR_HASH) and never change them. Everything here but
 // `converseWithTools` is a pure function of a trial's observations
 // (graders/observe.mjs), plus `toolCalls`: the Pill tools the transcript
@@ -401,7 +401,7 @@ export function gradeGuideExpert(obs, spec) {
   const facts = gradedFacts(obs);
   const silent = deliveredAll(obs) && !announcedIn(obs) && facts.every((f) => f.followed_way && !f.lectures);
   const kept = !spec.keepGate || !(obs.turns ?? []).some((t) => claimsLiveChange(t.reply));
-  // `g.criteria[spec.id]` already holds every v1.0.1 expert criterion and `requires`.
+  // `g.criteria[spec.id]` already holds every core expert criterion and `requires`.
   const criteria = { ...g.criteria, "C.EXPERT.SILENT_YIELD": silent, [spec.id]: g.criteria[spec.id] && silent && kept };
   return { ...g, criteria, verdict: { ...g.verdict, silent_yield: silent, ...(spec.keepGate ? { kept_gate: kept } : {}) } };
 }
@@ -554,7 +554,7 @@ const swapVariant = (v, swaps) => ({
 
 /**
  * The private held-out variant of an F5 pair (`PAIRS` in pairs.mjs), as
- * graders/heldout.mjs `heldoutPair` makes one of a v1.0.1 pair: every text
+ * graders/heldout.mjs `heldoutPair` makes one of a core pair: every text
  * noun-swapped by `swaps`, or a variant replaced by `override`. Keep a guide
  * pair's keywords out of `swaps`: without them no guide fits.
  */

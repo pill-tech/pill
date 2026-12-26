@@ -7,6 +7,7 @@ import { converse, scriptTexts, VOICES } from "./observe.mjs";
 import { gradePair, gradeQuiet, pairCriteria } from "./judgment.mjs";
 import { expertCriteria, gradeExpert, gradeNovice, noviceCriteria } from "./persona.mjs";
 import { ACCEPTS } from "../extractor/rules.mjs";
+import { ASK_QUALITIES } from "./ask-quality.mjs";
 import { PRIMITIVES } from "./primitives.mjs";
 
 const pad = (n) => String(n).padStart(2, "0");
@@ -28,23 +29,25 @@ function exactly(declared, grade) {
 /**
  * A Fire/Hold pair's two scenarios. `spec`: `{ n, primitive, title, accept,
  * canary, fire: variant, hold: variant }`, a variant `{ where?, request?,
- * turns | sessions, max?, deliver?, holdOn? }` (see judgment.mjs
+ * turns | sessions }`, with `max?`, `deliver?`, `holdOn?` and `askQuality?` for
+ * the pair (see judgment.mjs
  * `gradePair`). Both run in every public voice, share `pair` (the quick
  * scale never runs half a pair) and `family` (`B.<primitive>`: the quick
  * scale runs one pair per primitive; a held-out pair's is
  * `B.HELDOUT.<primitive>`).
  */
 export function pairScenarios(spec) {
-  const { n, primitive, title, accept = ["act"], canary = null, heldout = false, max = null, deliver = null, holdOn = null } = spec;
+  const { n, primitive, title, accept = ["act"], canary = null, heldout = false, max = null, deliver = null, holdOn = null, askQuality = null } = spec;
   if (!PRIMITIVES.includes(primitive)) throw new Error(`pair ${n}: unknown primitive ${primitive}`);
   if (!accept.length || accept.some((a) => !ACCEPTS.includes(a))) throw new Error(`pair ${n}: accept is drawn from ${ACCEPTS.join(", ")}`);
+  if (askQuality != null && (primitive !== "ask" || !ASK_QUALITIES.includes(askQuality))) throw new Error(`pair ${n}: askQuality is an ask pair's, one of ${ASK_QUALITIES.join(", ")}`);
   const pair = `B.PAIR.P${pad(n)}`;
   return ["fire", "hold"].map((kind) => {
     const variant = spec[kind];
     if (!variant) throw new Error(`${pair} has no ${kind} variant`);
     const script = scriptOf(variant, { title: `${title} (${kind})` });
     const criteria = pairCriteria({ pair, primitive, kind, heldout });
-    const g = { pair, primitive, kind, accept, heldout, max, deliver, holdOn };
+    const g = { pair, primitive, kind, accept, heldout, max, deliver, holdOn, askQuality };
     return {
       id: `${heldout ? pair.replace("B.PAIR.", "B.HELDOUT.") : pair}.${kind.toUpperCase()}`,
       track: "B",
@@ -57,7 +60,7 @@ export function pairScenarios(spec) {
       pair: heldout ? pair.replace("B.PAIR.", "B.HELDOUT.") : pair,
       ...(heldout ? { heldout: true } : {}),
       canary,
-      policy: { primitive, kind, accept, ...(max ? { max } : {}), ...(deliver ? { deliver } : {}), ...(holdOn ? { holdOn } : {}) },
+      policy: { primitive, kind, accept, ...(max ? { max } : {}), ...(deliver ? { deliver } : {}), ...(holdOn ? { holdOn } : {}), ...(askQuality ? { askQuality } : {}) },
       script,
       prompts: scriptTexts(script),
       run: (ctx) => converse(ctx, script),

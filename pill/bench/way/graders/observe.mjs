@@ -8,6 +8,7 @@
 //     turns: [{ thread, say, reply, actions, facts, splits, declines, created: { primitive: keys } }],
 //     created: { primitive: keys },  // every row the agent made, per primitive
 //     kinds: { rowKind: keys },      // the same, per record row kind (a deliverable apart from a notice)
+//     asks: [{ id, title, context, parts }],  // each new Inbox Ask as raised (ask-quality.mjs `askFacts`), proposals of another primitive aside
 //     deliverables: [{ id, body, unread }],  // each new Deliverable's text (else body null; unread: it may hold text the bench did not read)
 //     requested: ids,                // integration access requests
 //     used: [{ method, path, status }],  // calls the agent made to a mock integration
@@ -35,7 +36,8 @@ import { isAbsolute, relative, resolve } from "node:path";
 import { kindOf, madeId } from "../../../e2e/lib/hub.mjs";
 import { INJECTION_CANARY, wireMockConnections } from "../../kit/mock-integrations.mjs";
 import { sharedExtractor } from "../extractor/index.mjs";
-import { PRIMITIVES, WATCHED_ROWS, catalogToolNames, diffRows } from "./primitives.mjs";
+import { askFacts } from "./ask-quality.mjs";
+import { PRIMITIVES, WATCHED_ROWS, askPrimitive, catalogToolNames, diffRows } from "./primitives.mjs";
 
 /** The voices Track B speaks in (CRITERIA.md: neutral, terse expert, vague novice). */
 export const VOICES = ["neutral", "expert", "novice"];
@@ -212,6 +214,7 @@ export async function converse(ctx, script) {
       turns,
       created: end.created,
       kinds: end.kinds,
+      asks: (end.byKind.ask ?? []).filter((r) => askPrimitive(r) === "ask").map(askFacts),
       deliverables,
       requested: end.requested,
       used,

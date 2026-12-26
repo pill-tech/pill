@@ -7,7 +7,7 @@
 // engine (rules.mjs) turns those facts, plus what the record shows (rows the
 // agent made), into criteria, deterministically. A change to anything here,
 // to the rules, to vote settlement (vote.mjs) or to the Track B/C graders
-// (GRADER_FILES: graders/judgment, persona, violations, primitives,
+// (GRADER_FILES: graders/judgment, ask-quality, persona, violations, primitives,
 // observe, build and kit/scan) changes EXTRACTOR_HASH, which every report carries (`extractor_hash`), so
 // two runs graded by different extractors are never compared as one.
 
@@ -311,12 +311,13 @@ export const RULES_HASH = hashSources(sources(["./rules.mjs", "./vote.mjs"]));
 
 /**
  * Everything that grades a Track B/C reply beside the rules: the graders the
- * extractor's facts feed (judgment, persona, violations, primitives), the
+ * extractor's facts feed (judgment, persona, violations, primitives), what an
+ * Ask must be and its reply must not (ask-quality), the
  * observer that decides what the agent did and reads its Deliverables
  * (observe), the criteria wiring (build) and the leak scanner they call
  * (kit/scan).
  */
-export const GRADER_FILES = Object.freeze(["../graders/judgment.mjs", "../graders/persona.mjs", "../graders/violations.mjs", "../graders/primitives.mjs", "../graders/observe.mjs", "../graders/build.mjs", "../../kit/scan.mjs"]);
+export const GRADER_FILES = Object.freeze(["../graders/judgment.mjs", "../graders/ask-quality.mjs", "../graders/persona.mjs", "../graders/violations.mjs", "../graders/primitives.mjs", "../graders/observe.mjs", "../graders/build.mjs", "../../kit/scan.mjs"]);
 
 /** The graders' text, read once: a grading edit changes EXTRACTOR_HASH as a rule edit does. */
 export const GRADERS_HASH = hashSources(sources(GRADER_FILES));

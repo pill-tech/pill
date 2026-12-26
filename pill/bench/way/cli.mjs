@@ -12,7 +12,7 @@
 // A full, unfiltered run also grades A1.INVOKED: every tool coverage.json
 // maps had at least one successful call somewhere in the run.
 //
-// `--suite` picks the scenarios: `core` (the default) is WayBench v1.0.1,
+// `--suite` picks the scenarios: `core` (the default) is WayBench itself,
 // `f5` the Foundations F5 scenarios alone (Tracks B and C, no A1.INVOKED),
 // `all` both. A report of any but `core` says so (`suite_profile`).
 //
@@ -131,7 +131,7 @@ export async function addHeldout(registry, dir) {
 /**
  * Loads the held-out variants (`loadHeldout`'s `opts`) of a suite into
  * `registry`: a private F5 pair (`B.HELDOUT.F5_nn`) never runs in `core`,
- * nor a v1.0.1 one in `f5`. Answers how many were added.
+ * nor a core one in `f5`. Answers how many were added.
  */
 export async function addSuiteHeldout(registry, suite, opts = {}) {
   const found = createRegistry(registry.catalog);
@@ -310,7 +310,7 @@ export async function main(argv, { outRoot, env = process.env, extractor: makeEx
     report = withInvoked(run.report, { calls, coverage: loadCoverage(), graded: !o.staticOnly && o.scale === "full" && !o.only?.length && o.suite !== "f5", harness: meta.harness, surface: o.surface });
     report.finished = new Date().toISOString();
     if (ex) report.extractor_panel = ex.panel ?? null;
-    // The report's builder is v1.0.1's and keeps only the fields it knows; a static core report stays as it was.
+    // The report's builder is the core suite's and keeps only the fields it knows; a static core report stays as it was.
     if (o.suite !== "core") report.suite_profile = o.suite;
     stampRecordModel(report, o);
     if (o.staticOnly) {

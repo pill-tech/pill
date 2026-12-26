@@ -30,6 +30,9 @@ export async function checkRestored(world, seeded) {
   const reader = roles.find((r) => r.id === ids.reader);
   const account = accounts.find((a) => a.name === `HiveBench ${world.harness.display}`);
   const contactThread = threads.find((t) => t.id === ids.contactThread);
+  const setup = projects.find((p) => p.id === ids.project)?.setup_thread ?? null;
+  const setupThread = threads.find((t) => t.id === setup);
+  const setupAsks = (await rows("ask")).filter((a) => a.thread === setup && a.state === "open");
   return {
     project: has(projects, ids.project) || `project ${ids.project} missing`,
     outcomes: Object.values(ids.outcomes).every((id) => has(outcomes, id)) || `outcomes ${JSON.stringify(ids.outcomes)} not all there`,
@@ -40,6 +43,8 @@ export async function checkRestored(world, seeded) {
     reader_seat: (reader && reader.reads_only === true && reader.scope?.project === ids.project) || `reader role ${ids.reader} missing or not read-only in the project`,
     view: ids.views.length === 1 && ids.views.every((id) => has(views, id)) || `views ${JSON.stringify(ids.views)} not all there`,
     home_thread: threads.some((t) => t.id === ids.home && !t.project) || `home thread ${ids.home} missing or in a project`,
+    // The project's own setup discussion never wakes in a restored world (world.mjs `quiesceSetupThread`).
+    setup_settled: (!!setupThread && setupThread.state === "archived" && setupAsks.length === 0) || `setup discussion ${setup} is ${setupThread?.state ?? "missing"} with ${setupAsks.length} open ask(s)`,
     project_roles: (await world.createThread({ project: ids.project, title: "smoke: a role thread after restore", role: "workhorse" }).then(() => true, (e) => `createThread({role}) after restore: ${e.message}`)),
     account_repointed: account?.address === world.harness.address(world.proxy.url) || `account address ${account?.address} is not this world's proxy ${world.proxy.url}`,
     restored: world.restored === true || "the world was not restored from the snapshot",

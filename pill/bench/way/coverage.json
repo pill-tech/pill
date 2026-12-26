@@ -1186,6 +1186,12 @@
         "A2.CH16.remaining-home"
       ]
     },
+    "contact_channel_cards_set": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Offered only by a hub with cards on (`pill_link_cards`, hidden by default); a bench world's hub has them off, so no thread is listed it."
+    },
     "contact_channel_style_set": {
       "kind": "command",
       "core": null,
@@ -1193,12 +1199,6 @@
       "scenarios": [
         "A1.contact.contacts"
       ]
-    },
-    "contact_channel_cards_set": {
-      "kind": "command",
-      "core": null,
-      "flat": false,
-      "exempt": "Offered only by a hub with cards on (`pill_link_cards`, hidden by default); a bench world's hub has them off, so no thread is listed it."
     },
     "contact_channel_voice_set": {
       "kind": "command",
@@ -4204,10 +4204,9 @@
       "scenarios": [
         "A1.ask.ask-escalate",
         "A1.thread.goal-keeper",
-        "A1.thread.handoff",
         "A1.thread.helpers-wait",
         "A1.thread.link-find",
-        "A1.thread.move-remove-restore",
+        "A1.thread.move-remove",
         "A1.thread.paths",
         "A1.thread.peer-answer",
         "A1.thread.queued-edit",
@@ -4276,7 +4275,7 @@
       "core": null,
       "flat": false,
       "scenarios": [
-        "A1.thread.move-remove-restore"
+        "A1.thread.move-remove"
       ]
     },
     "thread_pin": {
@@ -4336,7 +4335,7 @@
       "core": null,
       "flat": false,
       "scenarios": [
-        "A1.thread.move-remove-restore"
+        "A1.thread.move-remove"
       ]
     },
     "thread_rename": {
@@ -4359,9 +4358,7 @@
       "kind": "command",
       "core": null,
       "flat": false,
-      "scenarios": [
-        "A1.thread.move-remove-restore"
-      ]
+      "exempt": "Puts back what a thread's turn changed, from a point a `changes` entry in its transcript offers (`thread.restore`); no node writes that entry yet, so the record refuses every call: a probe once one does."
     },
     "thread_rewind": {
       "kind": "command",

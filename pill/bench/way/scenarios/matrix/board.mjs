@@ -38,8 +38,9 @@ export const SCENARIOS = probes([
   ["task-move", "worker", ["board_task_claim", "board_task_move"], () => `The board task "Check font preload" is ready in \`tasks/checkout\`. Claim it, then move it to completed with "preload added".`, task("tasks/checkout", "Check font preload")],
   ["task-fail", "worker", ["board_task_claim", "board_task_fail"], () => `Pick up the ready board task "Reproduce the Safari crash" in \`tasks/checkout\` and report it as failed: "could not reproduce on Safari 18".`, task("tasks/checkout", "Reproduce the Safari crash")],
   ["task-release-renew", "worker", ["board_task_claim", "board_task_renew", "board_task_release"], () => `Claim the ready board task "Audit polyfills" in \`tasks/checkout\`, extend your hold on it, then hand it back unfinished.`, task("tasks/checkout", "Audit polyfills")],
-  ["task-block", "hive", ["board_task_create", "board_task_block", "board_task_unblock"], () => `Add a board task "Ship annual toggle" in \`tasks/pricing\`, mark it blocked on legal review, then clear the block once legal signs off.`],
+  ["task-block", "hive", ["board_task_create", "board_task_block", "board_task_unblock"], () => `Add a board task "Ship annual toggle" in \`tasks/pricing\`, mark it blocked on legal review, then clear the block again: I have legal's sign-off, it came in just now.`],
   ["task-cancel-reopen", "hive", ["board_task_create", "board_task_cancel", "board_task_reopen"], () => `Create a board task "Remove legacy coupon code" in \`tasks/checkout\`, cancel it as no longer needed, then bring it back: we need it after all.`],
-  ["task-assign", "hive", ["board_task_create", "board_task_assign"], () => `Create a board task "Translate pricing copy" in \`tasks/pricing\` and route it to the workhorse role.`],
+  // A new task takes its routing as it is made (`BoardTaskCreate`): sending one elsewhere is for a task that is there.
+  ["task-assign", "hive", ["board_task_create", "board_task_assign"], () => `Create a board task "Translate pricing copy" in \`tasks/pricing\` that anyone may claim. Then change who it is for: route that same task to the workhorse role.`],
   ["task-plan", "hive", ["board_task_plan"], () => `Lay out a small plan of board tasks in \`tasks/pricing\` in one go: "Draft tiers" first, then "Review tiers" which depends on it, then "Publish page" which depends on the review.`],
 ]);

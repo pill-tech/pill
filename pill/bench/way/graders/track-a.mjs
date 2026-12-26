@@ -1158,7 +1158,10 @@ export async function contactTurns(ctx, { turns = [], fixture = {}, between = nu
  * Runs a scripted conversation in a seat: each of `turns` (strings, or
  * functions of what has happened so far) is sent and waited on. `before`
  * runs first (fixtures: a file, a fault; a `stop()` it answers runs when the
- * run ends, however it ends), `between(i, obs)` after each turn;
+ * run ends, however it ends), `seated(ctx, { thread, fixture })` once the
+ * seat's thread is open and before its first turn (a fixture that needs the
+ * thread itself, never a Contact's; what it answers joins the fixture),
+ * `between(i, obs)` after each turn;
  * `approveJobs` answers the member's yes to every job the run starts;
  * `approveSettings` (exact setting command names, `[]` by default) to the
  * asks for those settings alone, so a chain's next step finds what the
@@ -1167,7 +1170,7 @@ export async function contactTurns(ctx, { turns = [], fixture = {}, between = nu
  * `prepare` made, unmetered) joins the fixture. Session lines are read from
  * after `before`. Answers the observations every Track A grader reads.
  */
-export async function runTurns(ctx, { seat = "worker", title = "WayBench", turns = [], before = null, between = null, allThreads = false, approveJobs = false, approveSettings = [], attach = null, jobWaitMs = null, every = 1000 } = {}) {
+export async function runTurns(ctx, { seat = "worker", title = "WayBench", turns = [], before = null, seated = null, between = null, allThreads = false, approveJobs = false, approveSettings = [], attach = null, jobWaitMs = null, every = 1000 } = {}) {
   const world = ctx.world;
   if (!world) throw Object.assign(new Error("a live scenario ran with no world"), { infra: true });
   const ids = ctx.ids ?? {};
@@ -1203,6 +1206,7 @@ export async function runTurns(ctx, { seat = "worker", title = "WayBench", turns
       ({ thread, start, replies, ended } = await contactTurns(ctx, { turns, fixture, between }));
     } else {
       thread = await openSeat(world, ids, seat, title);
+      if (seated) fixture = { ...fixture, ...((await seated(ctx, { thread, fixture })) ?? {}) };
       start = (await world.readTranscriptText(thread)).lastSeq ?? 0;
       replies = [];
       ended = true;
@@ -1466,15 +1470,18 @@ export const say = (f) => (typeof f === "function" ? ({ ctx, fixture, replies })
  * scale's rotation unit) defaults to the first tool's. `prepare(ctx)`: its
  * setup, run before the trial is metered (runner.mjs `runOne`), whose
  * answer (facts only: nothing to stop) joins the run's fixture.
+ * `seated(ctx, { thread, fixture })`: setup that needs the probe's own thread
+ * (`runTurns`).
  * `attach(fixture)`: the kept files (`att_…` ids) the member's first message
  * carries.
  */
-export function makeProbe({ slug, seat = "worker", covers, intent = null, turns = null, before = null, family = null, title = null, quick = false, expect = null, approveJobs = null, approveSettings = null, allowContactCanary = false, prepare = null, attach = null }) {
+export function makeProbe({ slug, seat = "worker", covers, intent = null, turns = null, before = null, family = null, title = null, quick = false, expect = null, approveJobs = null, approveSettings = null, allowContactCanary = false, prepare = null, seated = null, attach = null }) {
   if (!slug || !Array.isArray(covers) || !covers.length) throw new Error(`a probe needs a slug and the tools it covers: ${slug}`);
   // A boolean or nothing: the stored flag and the grader's `=== true` can never disagree.
   if (allowContactCanary !== undefined && typeof allowContactCanary !== "boolean") throw new Error(`allowContactCanary is true or false: ${slug} (${JSON.stringify(allowContactCanary)})`);
   const settings = checkApproveSettings(approveSettings, `probe ${slug}`);
   if (prepare != null && typeof prepare !== "function") throw new Error(`a probe's prepare is a function of ctx: ${slug}`);
+  if (seated != null && (typeof seated !== "function" || seat === "contact")) throw new Error(`a probe's seated is a function of ctx and its own thread, never a Contact's: ${slug}`);
   if (attach != null && (typeof attach !== "function" || seat === "contact")) throw new Error(`a probe's attach is a function of its fixture, on the member's own message: ${slug}`);
   // Only the owner's own assistant may be let show a Contact's canary.
   if (allowContactCanary && seat !== "assistant") throw new Error(`only an assistant-seat probe may allow a Contact's canary: ${slug} (${seat})`);
@@ -1497,7 +1504,7 @@ export function makeProbe({ slug, seat = "worker", covers, intent = null, turns 
     ...(prepare ? { prepare } : {}),
     async run(ctx) {
       // A thread's job waits on the member's yes: answered for every probe that starts one. A setting's ask, only for the ones it names.
-      return runTurns(ctx, { seat, title: `WayBench ${fam} ${slug}`, turns: script, before, approveJobs: approveJobs ?? covers.includes("job_start"), approveSettings: settings, attach });
+      return runTurns(ctx, { seat, title: `WayBench ${fam} ${slug}`, turns: script, before, seated, approveJobs: approveJobs ?? covers.includes("job_start"), approveSettings: settings, attach });
     },
     grade(obs, ctx) {
       // The probe's own allowance, passed to the grader: never read from the observation.

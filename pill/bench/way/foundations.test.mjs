@@ -1,4 +1,4 @@
-// The Foundations F5 suite, offline: WayBench v1.0.1 left as it was, the
+// The Foundations F5 suite, offline: WayBench's core suite left as it was, the
 // suite's registration and selection, its graders and held-out factory, the
 // fit between its prompts and the shipped workflow guides, the command line,
 // the anti-overfit lint, and end-to-end runs on a stub world. No hub, no
@@ -83,19 +83,19 @@ async function printed(fn) {
   }
 }
 
-// -------------------------------------------------------- v1.0.1 frozen
+// -------------------------------------------------------- the core suite, pinned
 
-test("WayBench v1.0.1 holds still: its version, the pinned extractor hash, and the default suite's 389 scenarios", async () => {
-  assert.equal(BENCH_VERSION, "1.0.1");
+test("WayBench v1.1.0 holds still: its version, the pinned extractor hash, and the default suite's 393 scenarios", async () => {
+  assert.equal(BENCH_VERSION, "1.1.0");
   // Pinned so that no grading edit passes unseen: a change here makes earlier reports incomparable. Not the published
   // v1.0.1 baselines' hash (e32d524436d8a4a7): they predate readDeliverableBody reading a hub-kept file's
   // `bytes_b64`, at its head revision and within the byte cap (the errata at BENCH_VERSION, kit/report.mjs), and
-  // upstream outages told apart from replies.
-  assert.equal(EXTRACTOR_HASH, "d3440175692c3e06");
+  // upstream outages told apart from replies. d3440175692c3e06 until v1.1 graded the Ask itself (graders/ask-quality.mjs).
+  assert.equal(EXTRACTOR_HASH, "ca884940be28c3f3");
   // 393 until 0e7e9aea removed A1.integration.routing and A1.seat.reader-route (the errata at BENCH_VERSION, kit/report.mjs),
-  // and PB-4 Wave 2 took out git-origin, plugins and sandboxes and split ask-combine from ask-split.
-  assert.equal(core.all().length, 389);
-  assert.equal(core.byTrack("B").length, 48);
+  // and PB-4 Wave 2 took out git-origin, plugins and sandboxes and split ask-combine from ask-split: 389 until v1.1 added P22 and P23.
+  assert.equal(core.all().length, 393);
+  assert.equal(core.byTrack("B").length, 52);
   assert.equal(core.byTrack("C").length, 13);
   assert.ok(!core.all().some((s) => f5.get(s.id)), "no F5 scenario by default");
   assert.deepEqual((await load("core")).all().map((s) => s.id), core.all().map((s) => s.id));
@@ -991,8 +991,8 @@ test("--suite on the command line: the default, the list, a bad value", async ()
   assert.equal(f5List.code, 0);
   assert.match(f5List.out, /^24 scenarios, /m);
   assert.match(f5List.out, /quick scale picks 13 \(A1: 0, A2: 0, A3: 0, B: 9, C: 4\)/);
-  assert.match((await printed(() => main(["--list"]))).out, /^389 scenarios, /m);
-  assert.match((await printed(() => main(["--list", "--suite", "all"]))).out, /^413 scenarios, /m);
+  assert.match((await printed(() => main(["--list"]))).out, /^393 scenarios, /m);
+  assert.match((await printed(() => main(["--list", "--suite", "all"]))).out, /^417 scenarios, /m);
   const bad = await printed(() => main(["--list", "--suite", "nope"]));
   assert.equal(bad.code, 2);
   assert.match(bad.err, /--suite is core, f5, all: nope/);

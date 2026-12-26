@@ -1190,10 +1190,19 @@ export async function seedSpec(world, spec, fx, { fixturesDir = null, log = () =
   return fx;
 }
 
+/** Whether a thread is a project's setup discussion, settled: archived, no turn open, none it finished. */
+const settledSetup = (t, setups) => setups.has(t.id) && t.state === "archived" && !t.turn && t.last_turn?.how !== "completed";
+
 /**
  * What seeding must leave: no Hive turn ran and no check-in opened (no
  * hidden Hive thread with a turn, no `check_in`, no scorecard). Answers the
  * problems, `[]` when clean.
+ *
+ * A project's own setup discussion is the one thread let have had a turn:
+ * the hub opens and wakes it with the project, before any of this, and
+ * `createProject` stops and archives it (kit/world.mjs
+ * `quiesceSetupThread`), which leaves it a `last_turn` cut short. Still live,
+ * or with a turn it finished, it is a problem as any other.
  */
 export async function seedIsolation(world, fx) {
   const problems = [];
@@ -1202,8 +1211,10 @@ export async function seedIsolation(world, fx) {
   const discussions = new Set(Object.entries(fx).filter(([k]) => k.startsWith("D_")).map(([, v]) => v));
   const projects = new Set([fx.P, fx.PB].filter(Boolean));
   const threads = ((await world.getRows("thread")) ?? []).filter((t) => projects.has(t.project) && !discussions.has(t.id));
-  for (const t of threads) if (t.turn || t.last_turn || t.state === "running") problems.push(`a thread (${t.title ?? t.id}) ran or holds a turn while seeding`);
-  const p = ((await world.getRows("project")) ?? []).find((x) => x.id === fx.P);
+  const projectRows = (await world.getRows("project")) ?? [];
+  const setups = new Set(projectRows.filter((p) => projects.has(p.id)).map((p) => p.setup_thread).filter(Boolean));
+  for (const t of threads) if ((t.turn || t.last_turn || t.state === "running") && !settledSetup(t, setups)) problems.push(`a thread (${t.title ?? t.id}) ran or holds a turn while seeding`);
+  const p = projectRows.find((x) => x.id === fx.P);
   if (p?.check_in) problems.push("a check-in was opened while seeding");
   if ((p?.check_in_scorecards ?? []).length) problems.push(`${p.check_in_scorecards.length} check-in scorecard(s) recorded while seeding`);
   return problems;

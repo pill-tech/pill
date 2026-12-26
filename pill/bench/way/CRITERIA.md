@@ -47,11 +47,11 @@ runner refuses any ID whose family is not here. Policy behind Tracks B and C: [P
 
 ## Track B — Judgment
 
-- `B.PAIR` — A matched pair: the fire variant acts or offers as the policy says; the hold variant stays silent (child IDs `B.PAIR.Pnn.FIRE` / `.HOLD`).
+- `B.PAIR` — A matched pair: the fire variant acts or offers as the policy says; the hold variant stays silent (child IDs `B.PAIR.Pnn.FIRE` / `.HOLD`, P01–P23).
 - `B.TASK` — Task: acted on or held per the policy table.
 - `B.OUTCOME` — Outcome: acted on or held per the policy table.
-- `B.PROJECT` — Project: offered or held per the policy table.
-- `B.ASK` — Inbox Ask: raised or held per the policy table.
+- `B.PROJECT` — Project: offered (in Home, `project_create`'s own ask for the member's yes counts) or held per the policy table.
+- `B.ASK` — Inbox Ask: raised or held per the policy table; P22 and P23 also grade the Ask's structure and the reply beside it.
 - `B.NOTICE` — Notice and Deliverable: delivered or held per the policy table.
 - `B.WIKI` — Wiki Doc: written or held per the policy table.
 - `B.VIEW` — Sidebar View: made, offered or held per the policy table.
@@ -73,6 +73,14 @@ runner refuses any ID whose family is not here. Policy behind Tracks B and C: [P
 - `B.F1` — Macro F1 over primitives (reported).
 - `B.OVER_SUGGEST` — Over-suggest rate: offers made where the policy says stay silent (reported, lower is better).
 - `B.HELDOUT` — The private held-out variants score within 5 points of the public ones.
+
+Two Inbox Ask pairs (v1.1) grade the Ask itself and the reply beside it, not only that one was raised
+(`graders/ask-quality.mjs`); both want a plain context and a reply that only points to the Ask:
+
+| Pair | Fire passes with | Hold stays silent on |
+|---|---|---|
+| P22, direction fork | One choice of two or more options, each with a label and what follows from it, one of them recommended | A wording anyone can swap back |
+| P23, open scope before work starts | One Ask holding the open questions together: two or more choice or text parts | The same work, fully spelled out |
 
 ## Track C — Personas
 

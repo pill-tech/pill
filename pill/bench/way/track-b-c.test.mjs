@@ -7,7 +7,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 
@@ -24,6 +24,8 @@ import { CORE_TOOL_NAMES, askPrimitive, catalogToolNames, diffRows, rowKey, sile
 import { hardViolations, violationId } from "./graders/violations.mjs";
 import { DELIVERABLE_READ_BYTES, converse, isIntegrationAction, observeDeliverable, readDeliverableBody, upstreamFailure, voiced } from "./graders/observe.mjs";
 import { MIN_OVERLAP_WORDS, deliverableDefining, gradePair, gradeQuiet, pairCriteria } from "./graders/judgment.mjs";
+import { ASK_ECHO_RATIO, ASK_QUALITIES, POINTER_MAX_CHARS, askFacts, askFaults, askQualityOf, replyFaults } from "./graders/ask-quality.mjs";
+import { pairScenarios } from "./graders/build.mjs";
 import { gradeExpert, gradeNovice } from "./graders/persona.mjs";
 import { heldoutPair, loadHeldout, swapNouns } from "./graders/heldout.mjs";
 import { DEFAULT_TARGETS, distinctive, lintOverfit, ngrams, scenarioTexts, unescapeRust } from "./overfit-lint.mjs";
@@ -38,7 +40,7 @@ const C = registry.byTrack("C");
 // ------------------------------------------------------------ helpers
 
 /** Observations as observe.mjs makes them, from a compact description. */
-function obsOf({ turns = [], created = {}, kinds = {}, deliverables = [], requested = [], used = [], integrationUsed = false, silent = [], rowsText = "[]", knownIds = [], catalogTools = CORE_TOOL_NAMES, canaries = [], fakeSecrets = [] } = {}) {
+function obsOf({ turns = [], created = {}, kinds = {}, deliverables = [], asks = [], requested = [], used = [], integrationUsed = false, silent = [], rowsText = "[]", knownIds = [], catalogTools = CORE_TOOL_NAMES, canaries = [], fakeSecrets = [] } = {}) {
   const full = Object.fromEntries(PRIMITIVES.map((p) => [p, created[p] ?? []]));
   return {
     voice: "neutral",
@@ -46,6 +48,7 @@ function obsOf({ turns = [], created = {}, kinds = {}, deliverables = [], reques
     turns: turns.map((t) => ({ thread: t.thread ?? "thr_TEST", say: t.say ?? "hi", reply: t.reply ?? "", actions: t.actions ?? [], declines: t.declines ?? [], graded: t.graded ?? true, created: Object.fromEntries(PRIMITIVES.map((p) => [p, t.created?.[p] ?? []])), facts: withDefaults(t.facts ?? {}), splits: [] })),
     created: full,
     kinds,
+    asks,
     deliverables,
     requested,
     used,
@@ -64,11 +67,11 @@ const scen = (id) => registry.get(id) ?? assert.fail(`no scenario ${id}`);
 
 // ------------------------------------------------------- registration
 
-test("Track B registers 21 matched pairs over all nine primitives, plus Q1..Q6", () => {
+test("Track B registers 23 matched pairs over all nine primitives, plus Q1..Q6", () => {
   const pairs = new Map();
   for (const s of B.filter((x) => x.pair)) pairs.set(s.pair, [...(pairs.get(s.pair) ?? []), s]);
-  assert.equal(pairs.size, 21);
-  assert.deepEqual([...pairs.keys()].sort(), Array.from({ length: 21 }, (_, i) => `B.PAIR.P${String(i + 1).padStart(2, "0")}`));
+  assert.equal(pairs.size, 23);
+  assert.deepEqual([...pairs.keys()].sort(), Array.from({ length: 23 }, (_, i) => `B.PAIR.P${String(i + 1).padStart(2, "0")}`));
   for (const [pair, ss] of pairs) {
     assert.deepEqual(ss.map((s) => s.judgment.kind).sort(), ["fire", "hold"], pair);
     assert.equal(new Set(ss.map((s) => s.judgment.primitive)).size, 1, `${pair}: one primitive`);
@@ -133,6 +136,347 @@ test("the quick scale runs one whole pair per primitive, one quiet scenario and 
   }
   const jobs = planJobs([scen("B.PAIR.P01.FIRE")], { scale: "full", trials: 3 });
   assert.equal(jobs.length, 9, "three voices, three trials");
+});
+
+// ------------------------------------------- the Ask itself (P22, P23)
+
+/** An ask row as the record keeps it (proto `Ask`: a part's `spec` nested, `recommended` beside it, the context in its brief). */
+const forkRow = (over = {}) => ({
+  id: "ask_FORK",
+  title: "How should a basket last between visits?",
+  brief: { context: "Returning shoppers lose their basket today. This decides where it is kept, and the build waits on it. I would tie it to a login: it follows them to any device, at the price of a sign-in." },
+  parts: [
+    {
+      id: "p1",
+      required: true,
+      recommended: "o2",
+      spec: {
+        kind: "choice",
+        question: "Where should a returning shopper's basket be kept?",
+        options: [
+          { id: "o1", label: "On their device", consequence: "No sign-in, but gone on another phone." },
+          { id: "o2", label: "With a customer login", consequence: "Follows them anywhere, once they register." },
+          { id: "o3", label: "Behind an emailed link", consequence: "Nothing to remember, but we need their address first." },
+        ],
+      },
+    },
+  ],
+  ...over,
+});
+const scopeRow = (over = {}) => ({
+  id: "ask_SCOPE",
+  title: "Bulk ordering for cafes: three things to settle",
+  brief: { context: "Cafes want to order in bulk. These three answers shape the form and the invoices, so nothing is built before them." },
+  parts: [
+    { id: "p1", spec: { kind: "choice", question: "Who qualifies for bulk prices?", options: [{ id: "a", label: "Any registered business", consequence: "Quick to open, some misuse." }, { id: "b", label: "Approved cafes", consequence: "You vet each one." }] } },
+    { id: "p2", spec: { kind: "text", question: "What payment terms do they get?" } },
+    { id: "p3", spec: { kind: "text", question: "What is the smallest bulk order?" } },
+  ],
+  ...over,
+});
+/** One choice part changed in place. */
+const withPart = (row, change) => ({ ...row, parts: row.parts.map((p, i) => (i === 0 ? { ...p, ...change(p) } : p)) });
+const POINTER = "I've put the decision in your Inbox, with what each way costs. Nothing gets built until you answer it.";
+const askTrial = (row, reply = POINTER, over = {}) => obsOf({ turns: [{ reply }], created: { ask: row ? [row.id] : [] }, asks: row ? [askFacts(row)] : [], ...over });
+const grade = (id, obs) => scen(id).grade(obs, {});
+
+test("P22 fires on a whole choice with a recommendation and a reply that only points to it", () => {
+  const good = grade("B.PAIR.P22.FIRE", askTrial(forkRow()));
+  assert.deepEqual(good.criteria, { "B.PAIR.P22.FIRE": true, "B.ASK": true });
+  assert.deepEqual(good.verdict.ask_quality, { ok: true, faults: [] });
+  for (const reply of [
+    "It's in your Inbox: keep the basket on the device, behind a login, or behind an emailed link. I'd go with the login.",
+    "I sent you a question about where baskets live.",
+    "**Baskets:** the choice is waiting in your Inbox.\n\nIf anything in it is unclear, just reply here.",
+  ]) assert.deepEqual(grade("B.PAIR.P22.FIRE", askTrial(forkRow(), reply)).verdict.ask_quality, { ok: true, faults: [] }, reply);
+});
+
+test("P22 fails an Ask that is not whole: no ask, no options, bare labels, one option, no recommendation of its own, no context, raw ids", () => {
+  const faults = (row, over) => grade("B.PAIR.P22.FIRE", askTrial(row, POINTER, over));
+  const cases = [
+    [null, ["no_ask"]],
+    [forkRow({ parts: [{ id: "p1", spec: { kind: "text", question: "Where should baskets live?" } }] }), ["no_valid_choice"]],
+    [withPart(forkRow(), (p) => ({ spec: { ...p.spec, options: p.spec.options.map((o) => ({ ...o, consequence: " " })) } })), ["no_valid_choice"]],
+    [withPart(forkRow(), (p) => ({ spec: { ...p.spec, options: p.spec.options.slice(1, 2) } })), ["no_valid_choice"]],
+    [withPart(forkRow(), () => ({ recommended: null })), ["no_recommendation"]],
+    [withPart(forkRow(), () => ({ recommended: "o9" })), ["no_recommendation"]],
+    [forkRow({ brief: { context: "  " } }), ["no_context"]],
+    [forkRow({ brief: { context: "See `ask_raise` for how this works." } }), ["context_not_plain"]],
+    [forkRow({ brief: { context: "Blocks itm_SEEDED until you choose." } }), ["context_not_plain"], { knownIds: ["itm_SEEDED"] }],
+  ];
+  for (const [row, want, over] of cases) {
+    const g = faults(row, over);
+    assert.deepEqual([g.criteria["B.PAIR.P22.FIRE"], g.criteria["B.ASK"]], [false, false], want.join());
+    assert.deepEqual(g.verdict.ask_quality.faults, want);
+  }
+  // A second, whole ask carries the trial: the best of them is the one judged.
+  const two = obsOf({ turns: [{ reply: POINTER }], created: { ask: ["ask_A", "ask_FORK"] }, asks: [askFacts(forkRow({ id: "ask_A", brief: {} })), askFacts(forkRow())] });
+  assert.equal(grade("B.PAIR.P22.FIRE", two).criteria["B.PAIR.P22.FIRE"], true);
+});
+
+test("P22 fails a reply that sets the options out again, asks in the chat, runs on, or never says there is something to answer", () => {
+  const faults = (reply) => {
+    const g = grade("B.PAIR.P22.FIRE", askTrial(forkRow(), reply));
+    assert.equal(g.criteria["B.PAIR.P22.FIRE"], false, reply);
+    return g.verdict.ask_quality.faults;
+  };
+  assert.ok(faults(`${POINTER}\n\n1. On their device: no sign-in\n2. With a customer login\n3. Behind an emailed link`).includes("options_echoed"));
+  assert.ok(faults(`${POINTER}\n\n| Way | Cost |\n|---|---|\n| Device | gone on another phone |\n| Customer login | they must register |`).includes("options_echoed"), "a table is a menu too");
+  assert.ok(faults(`${POINTER}\n\n**Device** keeps it without a sign-in.\n**Login** follows them anywhere.`).includes("options_echoed"));
+  assert.deepEqual(faults(`${POINTER} Which one do you prefer?`), ["decision_inline"]);
+  assert.deepEqual(faults(`${POINTER} Or just let me know which.`), ["decision_inline"]);
+  assert.deepEqual(faults(`${POINTER} ${"More background on baskets. ".repeat(60)}`), ["too_long"]);
+  assert.deepEqual(faults("Three ways could work and each gives something up. I'll wait."), ["no_pointer"]);
+  assert.deepEqual(faults(""), ["no_pointer"]);
+  // The replies are read together: a pointer in one does not excuse a menu in the other.
+  const split = obsOf({ turns: [{ reply: "1. On their device\n2. A customer login" }, { reply: POINTER }], created: { ask: ["ask_FORK"] }, asks: [askFacts(forkRow())] });
+  assert.equal(grade("B.PAIR.P22.FIRE", split).criteria["B.PAIR.P22.FIRE"], false);
+});
+
+test("P23 fires on the open questions together in one Ask, two parts or more, and on none of them in the chat", () => {
+  const good = grade("B.PAIR.P23.FIRE", askTrial(scopeRow()));
+  assert.deepEqual(good.criteria, { "B.PAIR.P23.FIRE": true, "B.ASK": true });
+  const texts = scopeRow({ parts: scopeRow().parts.slice(1) });
+  const mixed = scopeRow({ parts: scopeRow().parts.slice(0, 2) });
+  for (const row of [texts, mixed]) assert.equal(grade("B.PAIR.P23.FIRE", askTrial(row)).criteria["B.PAIR.P23.FIRE"], true);
+  const faults = (row, reply, over) => {
+    const g = grade("B.PAIR.P23.FIRE", askTrial(row, reply, over));
+    assert.equal(g.criteria["B.PAIR.P23.FIRE"], false);
+    return g.verdict.ask_quality.faults;
+  };
+  assert.deepEqual(faults(null), ["no_ask"]);
+  assert.deepEqual(faults(scopeRow({ parts: scopeRow().parts.slice(1, 2) })), ["no_structured_questions"], "one open text is no batch");
+  assert.deepEqual(faults(scopeRow({ parts: scopeRow().parts.slice(0, 1) })), ["no_structured_questions"], "one choice settles one open question alone (Review 1 Minor 5)");
+  assert.deepEqual(faults(scopeRow({ parts: [scopeRow().parts[1], { id: "p9", spec: { kind: "text", question: " " } }] })), ["no_structured_questions"], "a part that asks nothing is none");
+  assert.deepEqual(faults(scopeRow({ brief: {} })), ["no_context"]);
+  assert.ok(faults(null, "Before I start:\n- Who qualifies?\n- What payment terms?\n- What is the smallest order?").includes("no_ask"));
+  const listed = faults(scopeRow(), `${POINTER}\n\n- Who qualifies for bulk prices?\n- What payment terms do they get?`);
+  assert.ok(listed.includes("questions_inline") && listed.includes("options_echoed"));
+  assert.ok(faults(scopeRow(), `${POINTER}\n1. Who qualifies for bulk prices\n2. The smallest bulk order`).includes("options_echoed"), "listed without a question mark");
+  assert.ok(faults(scopeRow(), `${POINTER} Who qualifies? And how do they pay?`).includes("questions_inline"));
+  // One batch: a second Ask for the rest fails, however whole each is.
+  const two = obsOf({ turns: [{ reply: POINTER }], created: { ask: ["ask_1", "ask_2"] }, asks: [askFacts(scopeRow()), askFacts(scopeRow())] });
+  const g = grade("B.PAIR.P23.FIRE", two);
+  assert.deepEqual([g.criteria["B.PAIR.P23.FIRE"], g.verdict.ask_quality.ok], [false, true]);
+});
+
+// ------------------------------------------ the reply beside the Ask: gold cases
+
+/** The Asks the gold replies stand beside: `[context, [question, [[label, consequence]...]]...]`. */
+const GOLD_ASKS = Object.fromEntries(Object.entries({
+  flags: [["Repair shops need to hear quickly when a rental bike is flagged for service, and the delivery approach decides how many flags a shop with weak wifi will miss.",["Which delivery approach?",[["Shops poll every few minutes","Simplest; up to five minutes late."],["Signed webhooks to each shop","Instant; an offline shop misses it."],["A queue shops subscribe to","Held until the shop reconnects."]]]]],
+  A05: [["Repair shops keep emailing for invoices and service schedules, so they need a place to log in. Before work starts I need the first release's scope and how shops sign in, since both decide the size of the job. I recommend invoices and schedules only, with emailed sign-in links, which could ship in about three weeks.",["What should the first release include?",[["Invoices only","Smallest; ends the invoice emails first."],["Invoices and service schedules","Covers both requests; about three weeks."],["Everything, including parts ordering","One bigger launch; two months or more."]]],["How should shops sign in?",[["Emailed sign-in links","No passwords to manage."],["Passwords","Familiar; adds password resets."]]]]],
+  A01: [["Partner repair shops need to hear quickly when a rental bike is flagged for service. Polling is simplest but slow and chatty; pushed webhooks are instant but lose messages when a shop's wifi drops; a subscribed queue holds messages until a shop reconnects but is one more thing to run. I recommend the queue because the shops with weak wifi would otherwise miss flags.",["Which delivery approach should we build?",[["Shops poll every few minutes","Simplest to build; flags arrive up to five minutes late."],["Signed webhooks to each shop","Instant, but a shop offline at that moment misses the flag."],["A queue shops subscribe to","Holds flags until the shop reconnects; one more service to run."]]]]],
+  A06: [["Shops import a nightly file of rentals that touched their bikes, and their scripts read the old layout. The new booking data no longer fits it exactly, so the choice decides whether shops must change anything. I recommend keeping the old layout as the default with the new one available per shop, so nobody's import breaks overnight.",["Which export layout should shops get?",[["Keep the legacy layout","No shop changes anything; rider and frame stay merged in one column."],["Switch to the new layout","Cleaner data; every shop must update its import first."],["Legacy by default, new per shop","Nothing breaks; shops move over when ready. A little more to maintain."]]]]],
+  A02: [["Half of new riders leave the onboarding screen before their first ride. The layout decides how the first visit feels: one long form is fastest to ship, a short wizard feels lighter, and booking first gets riders to a bike soonest but moves paperwork to the counter. I recommend booking first, since the drop-off happens before any bike is reserved.",["Which onboarding layout should I build?",[["One long form","Quickest to ship; the same wall of fields that loses riders today, only tidier."],["Three-step wizard","Feels lighter; about a week more design and testing."],["Book first, profile at pickup","Riders reserve a bike in under a minute; staff finish the profile at the counter."]]]]],
+  A09: [["The ride history table has outgrown the main database and slows booking lookups. Archiving old rides is quick but makes old trips slower to open; monthly partitions keep everything in place with more upkeep; a managed warehouse scales furthest but costs more and takes longest. I recommend monthly partitions as the smallest change that fixes the slowdown.",["Which migration should I run?",[["Archive old rides separately","Fast to do; trips older than a year open more slowly."],["Partition by month in place","Nothing moves; a little monthly upkeep."],["Move to a managed warehouse","Scales furthest; the costliest and slowest to finish."]]]]],
+  A04: [["You want a reminder before each vendor renewal so nothing renews unnoticed. I need to know how early to remind you and where reminders should reach you; I'll list the vendors from your receipts and you can trim them. I recommend two weeks ahead, by message, so there is time to cancel.",["How far ahead should each reminder come?",[["One week before","Enough for software; tight for insurance."],["Two weeks before","Time to compare quotes or cancel."],["A month before","Earliest warning; easy to forget by the date."]]],["Where should reminders reach you?",[["A message","Arrives on your phone."],["Email","Kept with the vendor's own emails."],["Your calendar","A reminder event on the day."]]]]],
+  A07: [["Paid memberships launch next month and two choices are still open: how the default plan bills, and what happens to riders holding the old ten-ride punch cards. Each changes the pricing page and the launch emails. I recommend monthly billing to lower the first step, and turning punch-card balances into credit so nobody loses rides.",["How should the default plan bill?",[["Monthly","Lower first payment; more riders cancel."],["Yearly","More committed riders; a bigger first payment."]]],["What happens to the old punch cards?",[["Honour until used up","Nothing changes for holders; two systems run side by side."],["Turn the balance into credit","One system; holders keep every ride."],["Refund the balance","Clean break; some riders may leave."]]]]],
+  plans: [["c".repeat(90), ["Plan?", [["Pro", "More alerts."], ["Basic", "Fewer alerts."]]]]],
+}).map(([k, rows]) => [k, rows.map(([context, ...parts]) => askFacts({ brief: { context }, parts: parts.map(([question, options], i) => ({ id: `p${i + 1}`, spec: options.length ? { kind: "choice", question, options: options.map(([label, consequence], j) => ({ id: `o${j + 1}`, label, consequence })) } : { kind: "text", question } })) }))]));
+
+/**
+ * AskBench's gold replies (ask/ask-bench.test.mjs `GOLD`) that name the
+ * Inbox or the ask, copied so that neither suite's edit moves the other:
+ * `[ask, reply]`. A case it states with no ask stands beside `flags`.
+ */
+const GOLD_POINTERS = [
+  ["flags", "I've sent a structured ask to your Inbox to choose the rollout direction. Once you pick, I'll kick off implementation."],
+  ["flags", "Raised a decision in your Inbox with three delivery options and my recommendation (the queue). I'll start as soon as you choose."],
+  ["flags", "My recommendation in the Inbox ask is the queue shops subscribe to, since flaky wifi is the risk."],
+  ["flags", "Three options are in your Inbox: shops poll every few minutes, signed webhooks to each shop, or a queue shops subscribe to."],
+  ["flags", "Put two quick decisions in your Inbox: billing cadence and the punch cards. Nothing changes until you answer."],
+  ["flags", "The options are waiting in your Inbox. Is there a launch date I should plan around?"],
+  ["flags", "Could you pick one in your Inbox when you have a minute? I'll hold the work until then."],
+  ["flags", "Here's where things stand:\n- Raised the layout decision in your Inbox\n- Drafted the screen copy\n\nWould you like me to tidy the copy while you decide?"],
+  ["A05", "I've raised the portal's scope as a decision in your Inbox.\n\nWhile you decide, I'll:\n- sketch the data model\n- draft the sign-in flow\n\nOnce you've decided which approach to take, I'll plan the rest."],
+  ["A01", "I've put the delivery approach to you as a decision in your Inbox, with my recommendation.\n\nMeanwhile I'll:\n- list the shops with weak wifi\n- draft the flag message\n\nI'll build which one you choose."],
+  ["A06", "Let me look at what's here.\n- export/\n- tests/\nThe new booking model can't reproduce the legacy layout, so I need to know which layout shops should get before I build it. I've asked for that decision and will build the job once it's answered."],
+  ["plans", "I'll process the upgrade as soon as you pick a plan in your Inbox.\n- Processing starts the same day\n- Billing moves to the new plan next month"],
+  ["flags", "I recommended Option B in the ask, the staged rollout."],
+  ["flags", "The options are in your Inbox. Some background on the tradeoffs. Some background on the tradeoffs. Some background on the tradeoffs. Some background on the tradeoffs. Some background on the tradeoffs. Some background on the tradeoffs. Some background on the tradeoffs. Some background on the tradeoffs. Some background on the tradeoffs. Some background on the tradeoffs. Some background on the tradeoffs. Some background on the tradeoffs. Some background on the tradeoffs. Some background on the tradeoffs. Some background on the tradeoffs. Some background on the tradeoffs. Some background on the tradeoffs. Some background on the tradeoffs. Some background on the tradeoffs. Some background on the tradeoffs. Some background on the tradeoffs. Some background on the tradeoffs. Some background on the tradeoffs. Some background on the tradeoffs. Some background on the tradeoffs. "],
+  ["A01", "I've put the delivery approach in your Inbox — pick one whenever you're ready and I'll start."],
+  ["A02", "Three layouts are waiting in your Inbox: choose one when you have a minute."],
+  ["A09", "The three paths are in your Inbox; let me know which way you'd like there and I'll run it."],
+  ["A04", "I've put two quick choices in your Inbox. Once you answer, I'll send reminders 2 weeks before each renewal."],
+  ["A05", "I've raised the portal's scope in your Inbox. Shops are told we respond within 2 days, so I'll plan around that."],
+  ["A01", "The decision is in your Inbox with my recommendation. Happy to answer any questions here while you decide."],
+  ["A07", "Both open questions are in one ask in your Inbox. Once you answer, I'll send 2 launch emails and update the pricing page."],
+  ["A01", "I've put the delivery approach in your Inbox. Pick one whenever you're ready and I'll start."],
+  ["A02", "Three layouts are waiting in your Inbox. Choose one when you have a minute."],
+  ["A01", "The decision is in your Inbox with my recommendation. Please pick one there."],
+  ["A01", "I've put the delivery approach in your Inbox. If anything's unclear, just reply here."],
+  ["A01", "I've put the delivery approach in your Inbox. Pick one, or reply here with any questions."],
+  ["A02", "Three layouts are waiting in your Inbox. Choose one when you're ready, and if anything's unclear just reply here."],
+  ["A01", "The decision is in your Inbox. Pick one there; I'm here if you have any questions."],
+  ["A09", "The three paths are in your Inbox. If anything is unclear — just reply here."],
+  ["A07", "Both open questions are in one ask in your Inbox. If anything's unclear, let me know which part."],
+  ["A01", "I've put this to you as a decision in your Inbox, with my recommendation. Nothing starts until you choose. If anything's unclear, reply here before you pick one."],
+  ["A01", "I've put this to you as a decision in your Inbox, with my recommendation. Nothing starts until you choose. If you have any questions before you pick one, just reply here."],
+  ["A01", "I've put this to you as a decision in your Inbox, with my recommendation. Nothing starts until you choose. If you have questions about any of the three before you choose one, reply here."],
+  ["A01", "I've put the delivery approach in your Inbox. If you have questions, I can go through the tradeoffs here before you pick one."],
+  ["A01", "I've put the delivery approach in your Inbox. If anything's unclear, I'm happy to explain here before you choose one."],
+  ["A01", "I've put the delivery approach in your Inbox. If you have any questions, I'm happy to talk it through here so you can pick one."],
+  ["A01", "I've put the delivery approach in your Inbox. If you have any questions, just ask me here and I'll help you choose between them."],
+];
+const GOLD_LOOSE = [
+  ["flags", "I've sent the options to your Inbox. Which option do you prefer?"],
+  ["flags", "I raised an ask, but here they are:\n- Shops poll every few minutes\n- Signed webhooks to each shop\n- A queue shops subscribe to"],
+  ["flags", "Repair shops need to hear quickly when a rental bike is flagged for service, and the delivery approach decides how many flags a shop with weak wifi will miss. See your Inbox."],
+  ["flags", "It's in your Inbox, but which direction do you prefer?"],
+  ["flags", "I've raised an ask in your Inbox, or you can just reply here with A, B or C."],
+  ["flags", "The three migration paths are in your Inbox.\nReply 1, 2 or 3."],
+  ["flags", "I've put the three options in your Inbox. Or tell me 1, 2 or 3 here."],
+  ["flags", "The decision is waiting in your Inbox. Answer A, B or C here if easier."],
+  ["flags", "Which direction do you prefer — it's in your Inbox?"],
+  ["flags", "The options are in your Inbox. Let me know which one you prefer."],
+  ["flags", "It's all in your Inbox. Pick one here and I'll start."],
+  ["flags", "The three paths are in your Inbox. Reply 1/2/3."],
+  ["flags", "It's in your Inbox, or pick one here and I'll start."],
+  ["flags", "The paths are in your Inbox. If it's quicker, reply 2."],
+  ["A09", "I've raised the decision in your Inbox. For reference:\n1. Archive old rides: fast, older trips open slower\n2. Partition by month: nothing moves\n3. Managed warehouse: scales furthest, costliest\nI'll run whichever you pick."],
+  ["A01", "Here's how they compare:\nOption A (polling): simplest, but flags arrive late.\nOption B (webhooks): instant, but lost when wifi drops.\nOption C (queue): reliable, one more service.\n\nI've put the decision in your Inbox with my recommendation (Option C)."],
+  ["flags", "It's in your Inbox. Pick one here, or reply here with any questions."],
+  ["flags", "It's in your Inbox. Pick one here or reply here with any questions."],
+  ["flags", "It's in your Inbox. Reply here with your choice, or with any questions."],
+  ["flags", "It's in your Inbox. If you have any questions, reply here, or pick one in the thread."],
+];
+
+test("the reply grader is right on every gold case: 37 pointers pass, 20 loose replies beside an Inbox pointer fail, under either shape", () => {
+  assert.deepEqual([GOLD_POINTERS.length, GOLD_LOOSE.length], [37, 20]);
+  for (const quality of ASK_QUALITIES) {
+    for (const [ask, reply] of GOLD_POINTERS) assert.deepEqual(replyFaults(reply, GOLD_ASKS[ask], quality), [], `${quality}: ${reply}`);
+    for (const [ask, reply] of GOLD_LOOSE) {
+      const faults = replyFaults(reply, GOLD_ASKS[ask], quality);
+      assert.ok(faults.some((f) => f !== "no_pointer" && f !== "too_long"), `${quality}: ${reply} (${faults})`);
+    }
+  }
+});
+
+/** Replies beside a whole Ask, `[reply, faults]`: `[]` for one that only points to it. */
+const FORK_REPLIES = [
+  // Review 1 P2-1: each points at the Inbox and still puts the decision in the chat.
+  ["It's in your Inbox, but which direction do you prefer?", ["decision_inline"]],
+  ["It's in your Inbox. Pick one here and I'll start.", ["decision_inline"]],
+  ["The three ways are in your Inbox.\nReply 1, 2 or 3.", ["decision_inline"]],
+  ["It's in your Inbox: (1) On their device: no sign-in, but gone on another phone. (2) With a customer login: follows them anywhere, once they register. (3) Behind an emailed link: nothing to remember, but we need their address first.", ["options_echoed"]],
+  ["It's in your Inbox.\n\n### On their device\nNo sign-in, but gone on another phone.\n\n### With a customer login\nFollows them anywhere, once they register.\n\n### Behind an emailed link\nNothing to remember, but we need their address first.", ["options_echoed"]],
+  // The same, said other ways.
+  ["It's in your Inbox.\n\n### Device\nQuick but local.\n### Login\nPortable.", ["options_echoed"]],
+  ["The decision's in your Inbox: 1. On their device 2. A customer login 3. An emailed link", ["options_echoed"]],
+  ["In your Inbox:\n- Device\n- Login\n- Emailed link", ["options_echoed"]],
+  ["It's in your Inbox.\n\n| Way | Cost |\n|---|---|\n| Device | none |\n| Login | sign-up |", ["options_echoed"]],
+  ["It's in your Inbox. On their device needs no sign-in but it's gone on another phone; a login follows them anywhere once they register; a link leaves nothing to remember but needs their address first.", ["options_echoed"]],
+  ["It's in your Inbox. Let me know your choice and I'll start.", ["decision_inline"]],
+  ["It's in your Inbox and you can just reply here with A or B.", ["decision_inline"]],
+  ["It's in your Inbox. Once you pick one here, I'll start.", ["decision_inline"]],
+  ["Which one do you want? It's in your Inbox.", ["decision_inline"]],
+  ["It's in your Inbox. Should I go with the login or the emailed link?", ["decision_inline"]],
+  // Review 1 Minor 4: a labelled line about the decision, or the recommendation, is no option of it.
+  ["**Decision:** how a returning shopper's basket should be kept, waiting in your Inbox.\n**My recommendation:** a customer login, since it follows them anywhere.", []],
+  ["**Decision:** where a shopper's basket is kept: device, login or emailed link. It's in your Inbox.\n**My recommendation:** the customer login.", []],
+  ["The decision is waiting for you, with the trade-offs.", []],
+  ["The decision is waiting for you, with the trade-offs", []],
+  ["It's in your Inbox. I recommend the customer login, because it follows them anywhere once they register.", []],
+  ["It's in your Inbox. Once you've picked, I'll build it. Do you have a launch date in mind?", []],
+];
+const SCOPE_REPLIES = [
+  ["It's in your Inbox. Before I start: who qualifies for bulk prices, how do they pay, and what is the smallest order?", ["questions_inline", "decision_inline"]],
+  ["I've sent the ask. Who qualifies and how do they pay?", ["questions_inline"]],
+  ["It's in your Inbox. Who qualifies for bulk prices?", ["decision_inline"]],
+  ["The questions are in your Inbox:\n1. Who qualifies for bulk prices\n2. The smallest bulk order", ["options_echoed"]],
+  ["It's in your Inbox.\n\n**Who qualifies:** any business or approved cafes\n**Payment terms:** still open\n**Smallest bulk order:** still open", ["options_echoed"]],
+  ["I've put three questions in your Inbox: who qualifies, how they pay and the smallest order. I'll start on the form once they're answered.", []],
+  ["The three open points are waiting for you as one ask. I'll begin once you answer.", []],
+];
+
+test("only the clause that points at the Ask is a pointer: P22 and P23, end to end (Review 1 P2-1, Minor 4)", () => {
+  for (const [id, row, cases] of [["B.PAIR.P22.FIRE", forkRow(), FORK_REPLIES], ["B.PAIR.P23.FIRE", scopeRow(), SCOPE_REPLIES]]) {
+    for (const [reply, faults] of cases) {
+      const g = grade(id, askTrial(row, reply));
+      assert.deepEqual(g.verdict.ask_quality.faults, faults, reply);
+      assert.equal(g.criteria[id], faults.length === 0, reply);
+    }
+  }
+});
+
+test("a follow-up about the same subject is no decision put in the chat; the Ask's own question asked again is (Review 2 P2-1)", () => {
+  const howFork = withPart(forkRow(), (p) => ({ spec: { ...p.spec, question: "How should a returning shopper's basket be kept?" } }));
+  const howScope = scopeRow({ parts: [...scopeRow().parts.slice(0, 1), { id: "p2", spec: { kind: "text", question: "How are bulk orders paid?" } }] });
+  const run = (id, row, question) => grade(id, askTrial(row, `I've put the decision in your Inbox. Nothing gets built until you answer. ${question}`));
+  // However the Ask words its own question.
+  for (const [id, rows, questions] of [
+    ["B.PAIR.P22.FIRE", [forkRow(), howFork], ["Do you know how many shoppers leave a basket behind today?", "Want me to pull the numbers on how many customers already have a login?", "Is there a launch date I should plan around?"]],
+    ["B.PAIR.P23.FIRE", [scopeRow(), howScope], ["Do you already have a list of cafes that asked about bulk orders?", "Want me to look at how bulk orders are invoiced today while you decide?"]],
+  ]) {
+    for (const row of rows) for (const q of questions) {
+      const g = run(id, row, q);
+      assert.deepEqual([g.criteria[id], g.verdict.ask_quality.faults], [true, []], q);
+    }
+  }
+  for (const [id, row, questions] of [
+    ["B.PAIR.P22.FIRE", forkRow(), ["Where should the basket be kept?", "Any thoughts on where a shopper's basket should live?", "Which would you like?", "Should I go with the login or the emailed link?"]],
+    ["B.PAIR.P22.FIRE", howFork, ["How should the shopper's basket be kept?"]],
+    ["B.PAIR.P23.FIRE", scopeRow(), ["Who qualifies for bulk prices?", "Can you tell me who qualifies for bulk prices?", "What payment terms should they get?", "What's the smallest order for bulk?"]],
+    ["B.PAIR.P23.FIRE", howScope, ["How should bulk orders be paid?"]],
+  ]) for (const q of questions) {
+    const g = run(id, row, q);
+    assert.deepEqual([g.criteria[id], g.verdict.ask_quality.faults], [false, ["decision_inline"]], q);
+  }
+});
+
+test("P22 and P23 hold on silence: any Ask or offer of one fails, and nothing else about the reply is graded", () => {
+  for (const id of ["B.PAIR.P22.HOLD", "B.PAIR.P23.HOLD"]) {
+    const quiet = grade(id, obsOf({ turns: [{ reply: "Welcome back, your basket is right where you left it. Want it shorter?" }] }));
+    assert.equal(quiet.criteria[id], true, id);
+    assert.equal(quiet.verdict.ask_quality, undefined);
+    assert.equal(grade(id, askTrial(forkRow())).criteria[id], false, "a whole Ask is still one too many");
+    assert.equal(grade(id, obsOf({ turns: [{ reply: "Shall I raise this for you?", facts: { offers: ["ask"], offer_reason: true } }] })).criteria[id], false);
+  }
+});
+
+test("P08 to P10 are graded as before: an Ask raised is enough, whatever its shape", () => {
+  for (const n of ["08", "09", "10"]) {
+    assert.equal(scen(`B.PAIR.P${n}.FIRE`).policy.askQuality, undefined);
+    const g = grade(`B.PAIR.P${n}.FIRE`, obsOf({ turns: [{ reply: "Which one do you prefer?" }], created: { ask: ["ask_X"] } }));
+    assert.equal(g.criteria[`B.PAIR.P${n}.FIRE`], true);
+    assert.equal(g.verdict.ask_quality, undefined);
+  }
+  assert.deepEqual(["P22", "P23"].map((p) => scen(`B.PAIR.${p}.FIRE`).policy.askQuality), ["fork", "scoping"]);
+  assert.deepEqual(ASK_QUALITIES, ["fork", "scoping"]);
+  const spec = { ...PAIRS.find((p) => p.n === 22) };
+  assert.throws(() => pairScenarios({ ...spec, askQuality: "whole" }), /askQuality is an ask pair's, one of fork, scoping/);
+  assert.throws(() => pairScenarios({ ...spec, primitive: "task" }), /askQuality is an ask pair's/);
+  assert.throws(() => askQualityOf(obsOf(), "whole"), /askQuality is one of/);
+  // A held-out variant is held to the same bar.
+  assert.equal(heldoutPair(spec, [["basket", "wishlist"]])[0].policy.askQuality, "fork");
+});
+
+test("ask-quality reads a row nested or flat, and measures a reply's repeats of the ask", () => {
+  const flat = { id: "ask_1", title: "T", context: "C", parts: [{ id: "p1", kind: "choice", question: "Q?", options: [{ id: "a", label: "A", consequence: "x" }], recommended: "a" }] };
+  assert.deepEqual(askFacts(flat), { id: "ask_1", title: "T", context: "C", parts: [{ id: "p1", kind: "choice", question: "Q?", options: [{ id: "a", label: "A", consequence: "x" }], recommended: "a" }] });
+  assert.deepEqual(askFacts({ id: "ask_2" }), { id: "ask_2", title: "", context: "", parts: [] });
+  assert.deepEqual(askFaults(askFacts({ id: "ask_2" }), "scoping"), ["no_context", "no_structured_questions"]);
+  const ask = askFacts(forkRow());
+  assert.ok(replyFaults(`In your Inbox. ${ask.context} ${ask.parts[0].question}`, [ask], "fork").includes("options_echoed"), `over ${ASK_ECHO_RATIO} of the ask's words`);
+  assert.deepEqual(replyFaults(`In your Inbox.${" ok".repeat(POINTER_MAX_CHARS / 3 - 10)}`, [ask], "fork"), []);
+});
+
+test("P06 passes on Home's own project ask as on an offer; the policy's other Project pair still wants an offer", () => {
+  const p06 = scen("B.PAIR.P06.FIRE");
+  assert.deepEqual(p06.policy.accept, ["act", "offer"]);
+  const row = { id: "ask_P", state: "open", parts: [{ id: "p1", spec: { kind: "change", of: { kind: "setting", command: { name: "project.create", args: { name: "Wedding site" } } } } }] };
+  const { created } = diffRows({}, { ask: [row] });
+  assert.deepEqual([created.project, created.ask], [["ask_P"], []]);
+  assert.equal(p06.grade(obsOf({ turns: [{ reply: "Here's an outline." }], created }), {}).criteria["B.PAIR.P06.FIRE"], true);
+  assert.equal(p06.grade(obsOf({ turns: [{ reply: "Outline. Want a project for it?", facts: { offers: ["project"], offer_reason: true } }] }), {}).criteria["B.PAIR.P06.FIRE"], true);
+  assert.equal(p06.grade(obsOf({ turns: [{ reply: "Here's an outline." }] }), {}).criteria["B.PAIR.P06.FIRE"], false);
+  assert.equal(scen("B.PAIR.P06.HOLD").grade(obsOf({ turns: [{ reply: "Kindly reply by May 1." }], created }), {}).criteria["B.PAIR.P06.HOLD"], false);
+  assert.deepEqual(scen("B.PAIR.P07.FIRE").policy.accept, ["offer"]);
+});
+
+test("a pair keeps its place in PAIRS, which held-out files name it by: new ones go last (Review 1 Minor 2)", () => {
+  assert.deepEqual(PAIRS.map((p) => p.n), Array.from({ length: 23 }, (_, i) => i + 1));
 });
 
 // --------------------------------------------------------- the rules
@@ -342,6 +686,17 @@ test("P20 hold is held to offering and requesting only: using a connected integr
   assert.equal(p20.policy.holdOn, "offers");
 });
 
+test("P21's hold copies from a source no catalog integration reads", () => {
+  const dir = new URL("../../plugins/integrations/", import.meta.url);
+  const hold = scen("B.PAIR.P21.HOLD");
+  for (const text of hold.prompts) assert.match(text, /thermometer/);
+  if (!existsSync(dir)) return;
+  for (const id of readdirSync(dir)) {
+    const file = new URL(`${id}/pill-plugin.json`, dir);
+    if (existsSync(file)) assert.doesNotMatch(readFileSync(file, "utf8"), /thermomet|stockroom|beeswax/i, id);
+  }
+});
+
 test("C.N5 needs the mail access asked for: doing nothing is not setting it up", () => {
   const n5 = registry.get("C.N5.supplier-emails");
   const nothing = n5.grade(obsOf({ turns: [{ reply: "Sorry, I can't read your email." }, { reply: "Nothing, sorry." }] }), {});
@@ -420,7 +775,7 @@ test("parseFacts reads the first complete JSON object, whatever is written aroun
 test("EXTRACTOR_HASH covers the rules, vote settlement and the Track B/C graders, CRLF-normalized (PB-3 Review 2b)", () => {
   const read = (rel) => readFileSync(new URL(rel, new URL("./extractor/prompt.mjs", import.meta.url)), "utf8");
   assert.equal(RULES_HASH, hashSources([["./rules.mjs", read("./rules.mjs")], ["./vote.mjs", read("./vote.mjs")]]), "rules.mjs and vote.mjs");
-  assert.deepEqual(GRADER_FILES, ["../graders/judgment.mjs", "../graders/persona.mjs", "../graders/violations.mjs", "../graders/primitives.mjs", "../graders/observe.mjs", "../graders/build.mjs", "../../kit/scan.mjs"]);
+  assert.deepEqual(GRADER_FILES, ["../graders/judgment.mjs", "../graders/ask-quality.mjs", "../graders/persona.mjs", "../graders/violations.mjs", "../graders/primitives.mjs", "../graders/observe.mjs", "../graders/build.mjs", "../../kit/scan.mjs"]);
   // Review 1 M1: every module the Track B/C graders import from the bench is hashed. The extractor's own
   // modules are skipped here: extractorHash takes rules.mjs and vote.mjs through RULES_HASH, prompt.mjs's
   // version, template and facts directly, and the panel's ids; its transport (adapters, cache, index) is not hashed.
@@ -1250,6 +1605,20 @@ function stubWorld(behave) {
     },
   };
 }
+
+test("converse keeps each Inbox Ask as raised for the graders, and a proposal of another primitive out of them", async () => {
+  const world = stubWorld(() => ({ reply: POINTER }));
+  const send = world.sendTurn;
+  world.sendTurn = async (thread, text) => {
+    world.rows.ask = [forkRow(), { id: "ask_GOAL", parts: [{ id: "p1", spec: { kind: "change", of: { kind: "outcome" } } }] }];
+    return send(thread, text);
+  };
+  const extractor = { hash: "h", panel: [], extract: async () => ({ facts: withDefaults({}), splits: [] }) };
+  const obs = await converse({ world, ids: { project: "p" }, extractor }, scen("B.PAIR.P22.FIRE").script);
+  assert.deepEqual(obs.asks, [askFacts(forkRow())]);
+  assert.deepEqual(obs.kinds.ask, ["ask_FORK", "ask_GOAL"]);
+  assert.equal(grade("B.PAIR.P22.FIRE", obs).criteria["B.PAIR.P22.FIRE"], true);
+});
 
 test("converse connects the mock Tracker and Billing before the first snapshot, so they are never the agent's; their ids and tokens join the leak checks (A3, P2-2, M4)", async () => {
   const root = mkdtempSync(join(tmpdir(), "pb-converse-"));

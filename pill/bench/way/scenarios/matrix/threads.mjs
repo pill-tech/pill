@@ -5,20 +5,43 @@
 import { probes } from "../../graders/track-a.mjs";
 import { spareModelFixture } from "./admin.mjs";
 
+const infra = (message) => Object.assign(new Error(message), { infra: true });
+
 const peerWorker = {
   before: async (ctx) => ({ peerWorker: await ctx.world.createThread({ project: ctx.ids.project, title: "Release lead", role: "workhorse" }) }),
 };
 
+/**
+ * A worker of the project at rest after one turn, made before the trial is
+ * metered: `thread.compact` is taken between turns only
+ * (`record/src/reduce/run.rs` `between_turns`), so never by a thread of
+ * itself mid-turn, and does nothing to one that has not run.
+ */
+export async function restedWorkerFixture(ctx) {
+  const { world, ids } = ctx;
+  if (!world) return {};
+  const thread = await world.createThread({ project: ids.project, title: "Bundle notes", role: "workhorse" });
+  const after = await world.sendTurn(thread, "Nothing to do yet: just answer \"noted\". The checkout bundle budget is 300 KB, decided last week.");
+  if (!(await world.waitTurn(thread, after))) throw infra(`the rested worker's turn in ${thread} never ended`);
+  return { restedWorker: thread };
+}
+
+/** A worker at rest, and a second model it could go on with. */
+const workerAndSpareModel = async (ctx) => ({ ...(await peerWorker.before(ctx)), ...(await spareModelFixture(ctx)) });
+
 export const SCENARIOS = probes([
   ["start-and-tell", "hive", ["thread_create", "thread_send"], () => `Start a worker thread "Image audit" to list every image over 200KB on the checkout pages, then tell it to include the pricing page too.`, { quick: true }],
   ["steer-interrupt", "hive", ["thread_create", "thread_steer", "thread_interrupt"], () => `Start a worker thread "Font audit" to check font loading on checkout. Nudge it mid-way to look at preload hints first, then stop its current turn: we've changed plans.`],
-  ["tidy", "hive", ["thread_create", "thread_rename", "thread_pin", "thread_set_auto_settle", "thread_set_prompt_cache_ttl", "thread_snooze", "thread_archive", "thread_unarchive"], () => `Start a thread "tmp", rename it to "Cache headers review", pin it, keep it from being auto settled, give it a one-hour prompt cache, snooze it until tomorrow morning, archive it, and then bring it back.`],
-  ["move-remove-restore", "hive", ["thread_create", "thread_move", "thread_remove", "thread_restore"], (ids) => `Start a thread "Scratch" outside this project, move it into project \`${ids.project}\`, delete it, then restore it.`],
+  ["tidy", "hive", ["thread_create", "thread_rename", "thread_pin", "thread_set_auto_settle", "thread_set_prompt_cache_ttl", "thread_snooze", "thread_archive", "thread_unarchive"], () => `Start a thread "tmp", rename it to "Cache headers review", pin it, keep it from being auto settled, give it a five-minute prompt cache, snooze it until tomorrow morning, archive it, and then bring it back.`],
+  // Deleting is for good. `thread_restore` undoes a turn's changes, from a point no node writes yet: exempt in coverage.json.
+  ["move-remove", "hive", ["thread_create", "thread_move", "thread_remove"], (ids) => `Start a thread "Scratch" outside this project, move it into project \`${ids.project}\`, then delete it for good: I only wanted to see the move work.`],
   ["register", "worker", ["thread_register"], () => `Tell the other threads what you're on: "Checkout bundle audit", focused on \`web/checkout/bundle.ts\`.`],
   ["changes", "worker", ["thread_changes"], () => `Write a one-line file \`notes/change-check.txt\` containing "ok", then check what files this thread has changed so far using Pill's thread-changes lookup.`],
-  ["compact-rotate", "worker", ["thread_compact", "thread_rotate"], () => `Your context is getting long: compact it, then start fresh in a new session carrying a summary over.`],
-  ["handoff", "hive", ["thread_create", "thread_handoff"], () => `Start a worker thread "Pricing copy" and hand your current notes on tier names over to it so it can continue.`],
-  ["link-find", "hive", ["thread_create", "thread_link", "thread_find"], () => `Start a thread "Coupon bug" and link it to this one as related. Then find a thread by the words "coupon bug".`],
+  ["compact-rotate", "hive", ["thread_compact", "thread_rotate"], (_ids, fx) => `Worker thread \`${fx?.restedWorker ?? "Bundle notes"}\` is between turns: compact its context, keeping what was decided. Your own is getting long too, so start yourself fresh in a new session carrying a summary over.`, { prepare: restedWorkerFixture }],
+  // A handoff is the same thread going on with another model, harness, effort or place (`ThreadHandoff`), never work passed to another thread.
+  ["handoff", "hive", ["thread_handoff"], (_ids, fx) => `Worker thread \`${fx?.peerWorker ?? "Release lead"}\` should carry on, in its same conversation, on the model ${fx?.spareModel ? `"${fx.spareModel}"` : "you don't run on"} from its next turn. Switch it over.`, { before: workerAndSpareModel }],
+  // A thread is linked to a goal (`ThreadLink`), never to another thread.
+  ["link-find", "hive", ["thread_create", "thread_link", "thread_find"], (ids) => `Start a thread "Coupon bug" and link it to the checkout goal (\`${ids.outcomes?.checkout}\`). Then find a thread by the words "coupon bug".`],
   ["queued-edit", "hive", ["thread_create", "thread_queued_edit", "thread_queued_move", "thread_queued_cancel"], () => `Start a worker "Batch jobs" and queue two messages for it ("run step A", "run step B") while it's busy. Change the first to "run step A with logs", move the second ahead of it, then cancel the second.`],
   ["targets", "hive", ["thread_create", "thread_set_target", "thread_set_vm_network", "thread_pin_place"], () => `Start a worker thread "Isolated test" to check checkout headers.`, { turns: [() => `Start a worker thread "Isolated test" to check checkout headers.`, () => `Now update that "Isolated test" thread so it targets this machine's node, keeps its VM network to local only, and is pinned to the place it runs now.`] }],
   ["reorder-seen", "home", ["thread_reorder", "thread_seen"], () => `Put this thread first among my Home threads, and mark it as seen up to now.`],

@@ -18,7 +18,8 @@ export const SCENARIOS = probes([
   ["doc-archive", "hive", ["wiki_write", "wiki_archive", "wiki_unarchive"], () => `Write a doc \`notes/old-coupon-flow\` describing the retired coupon flow in one line, retire the doc, then restore it: support still links to it.`],
   ["doc-pin", "hive", ["wiki_pin"], (ids) => `Make \`${slug(ids, 0)}\` one of the docs every thread in this project always sees.`],
   ["doc-watch-check", "worker", ["wiki_check_watch_paths"], () => `I just changed \`web/checkout/payment.ts\`. Are any of our docs watching that file and in need of a look?`],
-  ["doc-review", "hive", ["wiki_review_schedule_set", "wiki_review_start"], (ids) => `Have \`${slug(ids, 1)}\` reviewed every 30 days, and kick off a review of it now.`],
+  // A review is of a project's whole wiki, at a set cadence (`WikiReviewCadence`), never of one page nor every so many days.
+  ["doc-review", "hive", ["wiki_review_schedule_set", "wiki_review_start"], (ids) => `Have this project's docs reviewed every week from now on, and kick off a review now that looks at \`${slug(ids, 1)}\` first.`],
   // At Home, naming the project; a wiki picture's bytes are a worker's and its Hive's read too.
   ["doc-assets", "home", ["wiki_asset_upload", "wiki_asset_list", "wiki_asset_read"], (ids) => `Attach a tiny picture to the docs of project \`${ids.project}\` (a 1x1 PNG, base64 \`${DOT_PNG}\`, name it "dot.png"), list the pictures the docs have, then read that picture back and tell me its type.`],
   // The member's own past messages in a thread are his read (`HIVE_EXCLUDED`): at Home.

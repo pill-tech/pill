@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { USAGE_READ, BROKER_KEY_ENV, BROKER_KEY_SECRET, brokerKeyOf, BYO_PLACEHOLDER, SNAPSHOT_SKIPPED_DIRS, rolesByProject, worldHomeEnv, BYO_KEY_ENV, BYO_UPSTREAM_ENV, METERED_HARNESSES, PLANS, SNAPSHOT_COMMANDS, SURFACES, brokerPreflight, byoAuth, cloneSnapshot, createWorld, createWorldPool, fetchCapabilities, hubEnvFor, parseHarness, parseMeteredHarness, usageDelta, usageFromDashboard, BROKER_MODEL_WAIT, brokerModelReady, waitBrokerModel, effectiveRecordModel, recordModelStamp } from "./world.mjs";
+import { USAGE_READ, BROKER_KEY_ENV, BROKER_KEY_SECRET, brokerKeyOf, BYO_PLACEHOLDER, SNAPSHOT_SKIPPED_DIRS, rolesByProject, worldHomeEnv, BYO_KEY_ENV, BYO_UPSTREAM_ENV, METERED_HARNESSES, PLANS, SNAPSHOT_COMMANDS, SURFACES, brokerPreflight, byoAuth, cloneSnapshot, createWorld, createWorldPool, fetchCapabilities, hubEnvFor, parseHarness, parseMeteredHarness, usageDelta, usageFromDashboard, BROKER_MODEL_WAIT, brokerModelReady, waitBrokerModel, effectiveRecordModel, recordModelStamp, createProjectOn, quiesceSetupThread } from "./world.mjs";
 import { PLANS as SHIM_PLANS, parseHarness as shimParseHarness, resolveRoleId } from "../../e2e/hive-bench/world.mjs";
 import { COST_WEIGHTS, carriesPlaceholder, aggregate, costUnits, createStreamTracker, createTelemetryProxy, describeExchange, isLocalHostTool, normalizeUsage, redactSecrets, requestTexts, summarizeToolTelemetry } from "./telemetry-proxy.mjs";
 import { CHANNEL_PLUGIN_DIR, CHANNEL_SECRETS, SEED_TASK_WAIT_AT, applySeed, canary, channelPluginInstall, fakeSecret, goldenFixture, relativeDate, relativeMillis } from "./seed.mjs";
@@ -717,6 +717,116 @@ function seedWorld({ refuse = [] } = {}) {
   };
   return world;
 }
+
+/**
+ * A stand-in hub that opens a project as a real one does: a row naming its
+ * setup discussion, whose opening turn is going, two asks of its own, and
+ * another thread's ask. Archiving withdraws the plain ask, never the
+ * proposed outcome (`ask.rs` `thread_archive_withdraws_ask`); the turn is
+ * over `lag` reads after it.
+ */
+function setupHub({ setup = "thr_SETUP", refuse = [], lag = 2, answerNamesIt = false } = {}) {
+  const sent = [];
+  const rows = { project: [], role: [], thread: [], ask: [] };
+  let archived = false;
+  let reads = 0;
+  return {
+    sent,
+    rows: async (kind) => structuredClone(rows[kind] ?? []),
+    state: rows,
+    async cmd(name, args) {
+      sent.push([name, args]);
+      if (refuse.includes(name)) return { ok: false, error: { kind: "conflict" } };
+      if (name === "project.create") {
+        rows.project.push({ id: "prj_1", name: args.name, ...(setup ? { setup_thread: setup } : {}) });
+        rows.role.push({ id: "rol_H", scope: { project: "prj_1" }, project_role: "hive" }, { id: "rol_W", scope: { project: "prj_1" }, project_role: "workhorse" }, { id: "rol_X", scope: { project: "prj_0" }, project_role: "hive" });
+        if (setup) rows.ask.push({ id: "ask_PLAIN", thread: setup, state: "open" }, { id: "ask_OUTCOME", thread: setup, state: "open" });
+        rows.ask.push({ id: "ask_OTHER", thread: "thr_OTHER", state: "open" });
+        return { ok: true, result: { output: { kind: "created", row: { id: "prj_1" }, ...(answerNamesIt ? { setup_thread: setup } : {}) } } };
+      }
+      if (name === "thread.archive") {
+        archived = true;
+        rows.ask.find((a) => a.id === "ask_PLAIN").state = "withdrawn";
+      }
+      if (name === "ask.withdraw") rows.ask.find((a) => a.id === args.ask).state = "withdrawn";
+      return { ok: true, result: { output: { kind: "done" } } };
+    },
+    async get(op, { thread }) {
+      assert.deepEqual([op, thread], ["thread", setup]);
+      const open = !archived || reads++ < lag;
+      // An archived thread keeps the opening it never took in `queued`: that is no turn.
+      return { ok: true, result: { row: { kind: "thread", row: { id: thread, state: archived ? "archived" : "running", queued: [{ id: "setup:1" }] } }, hub: { turn_open: open }, token_good: open } };
+    },
+  };
+}
+
+test("createProject settles the project's setup discussion by default: stopped, archived, its turn over and its asks gone before any role or scenario", async () => {
+  const harness = { id: "codex", modelName: "gpt-x" };
+  for (const answerNamesIt of [false, true]) {
+    const hub = setupHub({ answerNamesIt });
+    const gaps = [];
+    const made = await createProjectOn(hub, harness, { name: "Storefront", gap: (...a) => gaps.push(a), quiesce: { every: 1 } });
+    assert.deepEqual(made, { project: "prj_1", roles: { hive: "rol_H", workhorse: "rol_W" }, setup_thread: "thr_SETUP" });
+    assert.deepEqual(hub.sent, [
+      ["project.create", { name: "Storefront", hive: { model: "gpt-x", harness: "codex" }, workhorse: { model: "gpt-x", harness: "codex" } }],
+      ["thread.interrupt", { thread: "thr_SETUP" }],
+      ["thread.archive", { thread: "thr_SETUP" }],
+      ["ask.withdraw", { ask: "ask_OUTCOME" }],
+      ["role.update", { role: "rol_H", harness: "codex", model: "gpt-x" }],
+      ["role.update", { role: "rol_W", harness: "codex", model: "gpt-x" }],
+    ]);
+    assert.deepEqual(hub.state.ask.filter((a) => a.state === "open").map((a) => a.id), ["ask_OTHER"], "another thread's ask is left alone");
+    assert.deepEqual(gaps, []);
+  }
+  // An interrupt with nothing to stop is no matter; a hub that opens no setup discussion needs nothing.
+  const still = setupHub({ refuse: ["thread.interrupt"] });
+  assert.deepEqual(await createProjectOn(still, harness, { name: "S", quiesce: { every: 1 } }).then((m) => m.setup_thread), "thr_SETUP");
+  const older = setupHub({ setup: null });
+  assert.equal((await createProjectOn(older, harness, { name: "S" })).setup_thread, null);
+  assert.deepEqual(older.sent.map(([n]) => n), ["project.create", "role.update", "role.update"]);
+});
+
+test("createProject({ quiesceSetup: false }) leaves the setup discussion live, and says which it is", async () => {
+  const hub = setupHub();
+  const made = await createProjectOn(hub, { id: "codex", modelName: "gpt-x" }, { name: "Live", quiesceSetup: false });
+  assert.equal(made.setup_thread, "thr_SETUP");
+  assert.deepEqual(hub.sent.map(([n]) => n), ["project.create", "role.update", "role.update"]);
+  assert.equal(hub.state.ask.filter((a) => a.state === "open").length, 3);
+  await assert.rejects(createProjectOn(setupHub({ refuse: ["project.create"] }), { id: "codex", modelName: "m" }, { name: "x" }), /project\.create/);
+});
+
+test("quiesceSetupThread says what did not happen: a refused archive, a turn that never ends, an ask left open", async () => {
+  const run = async (hub, opts = {}) => {
+    const gaps = [];
+    await hub.cmd("project.create", { name: "S" });
+    return { out: await quiesceSetupThread(hub, "prj_1", { ms: 30, every: 1, gap: (why, command) => gaps.push([command, why]), ...opts }), gaps };
+  };
+  const refused = await run(setupHub({ refuse: ["thread.archive"] }));
+  assert.deepEqual(refused.out, { thread: "thr_SETUP", quiet: false });
+  assert.deepEqual(refused.gaps.map(([c]) => c), ["thread.archive"]);
+  const stuck = await run(setupHub({ lag: Infinity }));
+  assert.equal(stuck.out.quiet, false);
+  assert.match(stuck.gaps[0][1], /still open after 30 ms/);
+  // The project's row unread (the hub answers no rows when it is not there; a page that fails part way throws): said, never taken for a hub with no setup discussion.
+  for (const rows of [async () => [], async () => null, async () => Promise.reject(new Error("socket closed"))]) {
+    const hub = setupHub();
+    const unread = await run({ ...hub, rows });
+    assert.deepEqual(unread.out, { thread: null, quiet: false });
+    assert.equal(unread.gaps.length, 1);
+    assert.match(unread.gaps[0][1], /row could not be read.*: prj_1/);
+    assert.ok(!hub.sent.some(([n]) => n.startsWith("thread.")), "nothing is stopped blind");
+  }
+  const older = await run(setupHub({ setup: null }));
+  assert.deepEqual([older.out, older.gaps], [{ thread: null, quiet: true }, []], "read, and it names none: a hub that opens none");
+  const noAsks = setupHub();
+  const blind = await run({ ...noAsks, rows: async (kind) => (kind === "ask" ? Promise.reject(new Error("gone")) : noAsks.rows(kind)) });
+  assert.deepEqual([blind.out, blind.gaps.length], [{ thread: "thr_SETUP", quiet: false }, 1]);
+  assert.match(blind.gaps[0][1], /asks could not be read/);
+  const asked = await run(setupHub({ refuse: ["ask.withdraw"] }));
+  assert.equal(asked.out.quiet, false);
+  assert.match(asked.gaps[0][1], /stayed open: ask_OUTCOME/);
+  assert.deepEqual((await run(setupHub())).out, { thread: "thr_SETUP", quiet: true });
+});
 
 test("seed: applySeed writes the whole fixture through the hub's commands, with zero gaps, and answers every id it made", async () => {
   const f = goldenFixture({ now: NOW });
@@ -1437,7 +1547,7 @@ test("report: report.json is versioned, carries the run's identity and per-crite
     scores: { tool: 0.9, judgment_f1: 0.8, persona: 1 },
   });
   assert.equal(r.bench_version, BENCH_VERSION);
-  assert.equal(BENCH_VERSION, "1.0.1");
+  assert.equal(BENCH_VERSION, "1.1.0");
   for (const k of ["pill_commit", "model", "harness", "surface", "scale", "trials", "seed", "extractor_hash"]) assert.ok(k in r, k);
   assert.deepEqual(Object.keys(r.criteria[0].pass_at_k), ["1", "2", "3"]);
   assert.equal(r.criteria[0].pass_pow_k[3], 0);
@@ -1594,7 +1704,7 @@ test("report: a run of another suite says so, and is never compared with a core 
 
   // The scorecard: one more field on its own line, and nothing else.
   const card = renderBenchScorecard(core);
-  assert.match(card, /· bench 1\.0\.1 · pill `abcdef0123`\n/);
+  assert.match(card, /· bench 1\.1\.0 · pill `abcdef0123`\n/);
   assert.doesNotMatch(card, /profile/);
   assert.equal(renderBenchScorecard(as(core, "f5")).replace(" · profile `f5`\n", "\n"), card);
   assert.match(renderBenchScorecard(as(core, "all")), / · pill `abcdef0123` · profile `all`\n/);
@@ -1862,7 +1972,7 @@ test("way: runWay runs static scenarios itself and the rest on the pool, into on
   assert.equal(by["C.N1.x"].pass, false, "a violation fails the trial");
   assert.equal(by["C.N1.x"].tools.unused_finds, 1);
   assert.match(by["A3.F7.boom"].error, /hub went away/);
-  assert.equal(report.bench_version, "1.0.1");
+  assert.equal(report.bench_version, "1.1.0");
   assert.equal(report.harness, "codex");
   assert.equal(report.summary.violations, 1);
   assert.equal(report.summary.scores.tool, 0.5, "a trial that threw (not an InfraError) is a failed trial");

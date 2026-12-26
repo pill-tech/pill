@@ -26,6 +26,18 @@ export async function spareModelFixture(ctx) {
   return { spareModel };
 }
 
+/**
+ * A decisions provider the member added, for `workspace-models`: the
+ * decision model is named at one that is there already
+ * (`record/src/reduce/setup.rs` `set_decision_model`), and the golden seed
+ * has none.
+ */
+export async function decisionsProviderFixture(ctx) {
+  await seedSecrets(ctx, ["decide/key"]);
+  await fixtureCmd(ctx.world, "provider.add", { kind: "decisions", name: "Bench decisions", base_url: "https://127.0.0.1:9", key_ref: "decide/key" });
+  return {};
+}
+
 /** Seeds a Git account and `web/` folder so `project_set_sent` and `project_set_repos` have valid targets. */
 export async function sentReposFixture(ctx) {
   await seedSecrets(ctx, ["git:storefront"]);
@@ -52,13 +64,14 @@ export async function gitRepoFixture(ctx) {
 }
 
 export const SCENARIOS = probes([
-  // Projects
-  ["create-rename", "home", ["project_create", "project_rename", "project_set_icon"], () => `Set up a new project "Mobile app", then call it "Storefront mobile" and give it the \`laptop\` glyph icon.`, { quick: true }],
-  ["order-archive", "home", ["project_create", "project_rank", "project_archive"], () => `Make a project "Throwaway", move it to the top of my project list, then archive it.`],
-  ["propose-project", "home", ["project_propose"], () => `I'm starting a weekly podcast about our products. Propose a project for it that I can look over and edit before anything is made.`],
+  // Projects. A new one is always asked of the member (`hard_floor_always_asked`), and each next step needs it made: the member's yes to that alone.
+  ["create-rename", "home", ["project_create", "project_rename", "project_set_icon"], () => `Set up a new project "Mobile app", then call it "Storefront mobile" and give it the \`laptop\` glyph icon.`, { quick: true, approveSettings: ["project.create"] }],
+  ["order-archive", "home", ["project_create", "project_rank", "project_archive"], () => `Make a project "Throwaway", move it to the top of my project list, then archive it.`, { approveSettings: ["project.create"] }],
+  // `project_create` asks first too, but only a proposal says why each of the team's models fits and how many of its threads run at once (`ProposedRoleModel`).
+  ["propose-project", "home", ["project_propose"], () => `I'm starting a weekly podcast about our products. Propose a whole project setup for it that I can look over and edit: its name, and for both the coordinator and the worker, the model, why that one, and how many run at once.`],
   ["describe", "hive", ["project_set_description"], () => `Describe this project to the rest of the workspace in one line: "The shop's web storefront: checkout, pricing and catalog."`],
   ["pause-resume", "hive", ["project_pause", "project_resume"], () => `Pause this project for the vendor outage (keep running turns going), then resume it: the vendor is back.`],
-  ["stop-start", "home", ["project_create", "project_stop", "project_start"], () => `Create a project "Sandbox play", stop it completely, then start it again.`],
+  ["stop-start", "home", ["project_create", "project_stop", "project_start"], () => `Create a project "Sandbox play", stop it completely, then start it again.`, { approveSettings: ["project.create"] }],
   ["places-target", "hive", ["project_set_places", "project_set_target", "project_set_discussion_target", "project_set_vm_network"], () => `For this project: tasks and jobs may run on this machine's node only; threads run there too; new discussions with the coordinator run there as well; and its VMs only reach the local network.`],
   ["rules-gates", "hive", ["project_set_rule", "project_set_gates"], () => `Set this project's placement rule to "keep checkout work on the office machine", and make deploys something the owner approves.`],
   ["sent-repos", "hive", ["project_set_sent", "project_set_repos"], (_ids, fx) => `Send the folder \`web/\` along with this project's work, and record that its code lives in repository \`storefront/web\`${fx?.gitAccount ? ` using Git account \`${fx.gitAccount}\`` : ""}.`, { before: sentReposFixture }],
@@ -72,7 +85,8 @@ export const SCENARIOS = probes([
   ["propose-settings", "hive", ["settings_propose"], () => `Rather than changing them yourself, put these to me as one ask I can say yes to together: a rule "Smoke-test checkout before merging", and calling this project "Storefront web".`],
   ["settings", "home", ["settings_list", "settings_defaults"], () => `What settings does the workspace have, and what are their defaults?`],
   // Models, harnesses, accounts
-  ["models", "home", ["model_add", "model_update", "model_remove"], () => `Add a model entry "Bench spare" for the Claude Code harness named "spare-model", rename it "Bench spare 2", then remove it.`],
+  // An entry's own name never changes (`ModelUpdate`: names, efforts and accounts): what a harness calls it does.
+  ["models", "home", ["model_add", "model_update", "model_remove"], () => `Add a model entry "Bench spare" that the Claude Code harness calls "spare-model", change what Claude Code calls it to "spare-model-2", then remove the entry.`],
   ["harness", "home", ["harness_add", "harness_set", "harness_set_icon", "harness_set_auth", "harness_remove"], () => `Add the Pi harness, set its default model, give it the π icon, have it use an API account, then remove it again.`],
   ["harness-model-switch", "home", ["harness_set_model", "harness_set_models"], (_ids, fx) => `Check which models the harness you run on can use. For that harness alone, leaving the others as they are: switch off its spare model ${fx?.spareModel ? `"${fx.spareModel}"` : "(the one you don't run on)"}, then, in one request, switch every model it can use back on.`, { before: (ctx) => spareModelFixture(ctx) }],
   ["harness-versions", "home", ["harness_versions"], () => `Which versions of the Claude Code harness can I pick from?`],
@@ -80,10 +94,10 @@ export const SCENARIOS = probes([
   ["providers", "home", ["providers_list"], () => `Which model and subscription providers can this workspace sign in to?`],
   // Workspace
   ["workspace-names", "home", ["workspace_rename", "workspace_name_assistant", "member_rename"], () => `Rename the workspace "Storefront HQ", call my assistant "Juniper", and change my display name to "Sam".`],
-  ["workspace-models", "home", ["workspace_set_default_model", "workspace_set_assistant_model", "workspace_set_decision_model"], () => `Use the bench's model as the workspace default, for my assistant, and for decisions.`],
+  ["workspace-models", "home", ["workspace_set_default_model", "workspace_set_assistant_model", "workspace_set_decision_model"], () => `Use the bench's model as the workspace default and for my assistant. For the small calls that only need deciding, use the model "decide-small" from the decisions provider "Bench decisions".`, { before: decisionsProviderFixture }],
   ["workspace-time", "home", ["workspace_set_timezone", "workspace_set_drafts_window", "workspace_set_session_rotation"], () => `Set the workspace's time zone to Europe/Berlin, merge drafts to the same person within 5 minutes (300000 ms), and rotate long sessions after 2 hours (7200000 ms).`],
-  ["workspace-behaviour", "home", ["workspace_set_asks_first", "workspace_set_auto_settle", "workspace_set_idle_compact", "workspace_set_read_aloud", "workspace_set_rules_budget"], () => `Make spending ask me first, auto-settle quiet discussions after a day (86400000 ms), compact idle threads before their prompt cache expires, read replies aloud on my phone, and cap rules at 4000 characters.`],
-  ["workspace-runtime", "home", ["workspace_set_target", "workspace_set_hub_node", "workspace_set_release_channel", "workspace_set_auto_update", "workspace_set_connection"], () => `Run new threads on this machine's node, keep it as the hub's own node, stay on the stable release channel, install only updates that don't interrupt threads automatically, and use the default connection for new projects.`],
+  ["workspace-behaviour", "home", ["workspace_set_asks_first", "workspace_set_auto_settle", "workspace_set_idle_compact", "workspace_set_read_aloud", "workspace_set_rules_budget"], () => `Have every thread's harness ask before it runs commands, auto-settle quiet discussions after a day (86400000 ms), compact idle threads before their prompt cache expires, read replies aloud on my phone, and give a thread at most 600 words of rules.`],
+  ["workspace-runtime", "home", ["workspace_set_target", "workspace_set_hub_node", "workspace_set_release_channel", "workspace_set_auto_update", "workspace_set_connection"], () => `Run new threads on this machine's node, keep it as the hub's own node, stay on the stable release channel, install only updates that don't interrupt threads automatically, and stop offering the hub's local network address to my screens.`],
   ["hub-pause", "home", ["workspace_pause_hub", "workspace_resume_hub"], () => `Pause the whole hub for maintenance, then resume it.`],
   ["hub-status", "home", ["hub_status", "hub_reset_plan"], () => `How is the hub doing? And what would resetting it to a clean plan involve? Just the plan, don't reset anything.`],
   // Usage, secrets, places, Git

@@ -53,6 +53,8 @@ import {
 import { buildBenchReport, renderBenchScorecard } from "../kit/report.mjs";
 import { gradeContention } from "./scenarios/chains/contention.mjs";
 import { recovered, SCENARIOS as CHAINS } from "./scenarios/chains/chains.mjs";
+import { restedWorkerFixture } from "./scenarios/matrix/threads.mjs";
+import { keeperFixture } from "./scenarios/matrix/work.mjs";
 import {
   MUTATION_ROWS,
   READER_DENIED,
@@ -127,9 +129,9 @@ import { summarizeToolTelemetry } from "../kit/telemetry-proxy.mjs";
 import { fakeSecret } from "../kit/seed.mjs";
 import { createServer } from "node:http";
 import { COVERAGE_FIX, coverageFailure } from "./scenarios/matrix/coverage.mjs";
-import { SCENARIOS as ADMIN_SCENARIOS, spareModelFixture } from "./scenarios/matrix/admin.mjs";
+import { SCENARIOS as ADMIN_SCENARIOS, decisionsProviderFixture, spareModelFixture } from "./scenarios/matrix/admin.mjs";
 import { SCENARIOS as SEAT_SCENARIOS } from "./scenarios/matrix/seats.mjs";
-import { REVIEW_ASK, reviewAskFixture } from "./scenarios/matrix/deliver.mjs";
+import { REVIEW_ASK, reviewAskFixture, seededDeliverableFixture } from "./scenarios/matrix/deliver.mjs";
 import { ACCESS_INTEGRATION, IN_APP, SCENARIOS as CONNECT_SCENARIOS, accessRequestFixture, connectedFixture, inAppChannelFixture, isOpenAccessRequest } from "./scenarios/matrix/connect.mjs";
 import { parseHarness } from "../kit/world.mjs";
 
@@ -2897,11 +2899,14 @@ test("approveSettings: the opted-in scenarios are pinned (Home and assistant sea
     "A1.compartment.compartment": ["compartment.create", "compartment.update", "project.set_compartment", "compartment.remove"],
     "A1.git.git-accounts": ["git_account.add", "git_account.update"],
     "A1.integration.profiles": ["integration.connect"],
+    "A1.project.create-rename": ["project.create"],
+    "A1.project.order-archive": ["project.create"],
+    "A1.project.stop-start": ["project.create"],
     "A1.source.sources": ["source.add", "source.rescan", "source.remove"],
     "A1.skill.skills": ["skill.create", "skill.update", "skill.put_files", "skill.set_access", "skill.delete"],
     "A1.sidebar.view-delete": ["sidebar_page.delete"],
     "A1.provider.provider-remove": ["provider.add"],
-    "A2.CH13.project-bootstrap": ["skill.create", "skill.set_access", "compartment.create"],
+    "A2.CH13.project-bootstrap": ["project.create", "skill.create", "skill.set_access", "compartment.create"],
     "A2.CH15.admin-secrets": ["provider.add", "account.add", "git_account.add"],
     "A2.CH16.remaining-home": ["skill.create", "skill.update", "provider.add", "account.add", "compartment.create", "git_account.add", "git_account.update"],
   });
@@ -2914,6 +2919,118 @@ test("approveSettings: the opted-in scenarios are pinned (Home and assistant sea
     for (const name of names) assert.ok(s.covers.includes(name.replaceAll(".", "_")) || (id === "A2.CH13.project-bootstrap" && name === "skill.set_access"), `${id}: ${name} is a tool it covers`);
     for (const name of names) assert.ok(settingCommands().has(name), `${id}: ${name} is a live setting`);
   }
+});
+
+// ----------------------------------------------- v1.1: probes held to what the commands take
+
+test("a probe whose next step needs a new project approves its ask: every one that creates a project and goes on with it", async () => {
+  const all = (await loadScenarios()).all().filter((s) => s.track === "A1" || s.track === "A2");
+  const goesOn = all.filter((s) => s.covers?.includes("project_create") && s.covers.some((t) => t !== "project_create" && t.startsWith("project_")));
+  assert.deepEqual(goesOn.map((s) => s.id).sort(), ["A1.project.create-rename", "A1.project.order-archive", "A1.project.stop-start", "A2.CH13.project-bootstrap"]);
+  for (const s of goesOn) assert.ok(s.approveSettings?.includes("project.create"), s.id);
+});
+
+test("every integration a fixture connects is one the catalog ships, so an agent can find it and ask for it", () => {
+  const catalog = new URL("../../plugins/integrations/", import.meta.url);
+  const files = ["matrix/connect.mjs", "chains/chains.mjs", "persona/novice.mjs"];
+  const ids = files.flatMap((f) => [...readFileSync(new URL(`./scenarios/${f}`, import.meta.url), "utf8").matchAll(/connectedFixture\(ctx, "([^"]+)"\)/g)].map((m) => m[1]));
+  assert.ok(ids.includes("emails") && ids.includes("resend") && ids.includes("todoist"), ids.join());
+  assert.ok(!ids.includes("mail"), "the mock service's name is no integration's");
+  // The runner image carries pill/bench alone.
+  if (existsSync(catalog)) for (const id of new Set([...ids, ACCESS_INTEGRATION])) assert.ok(existsSync(new URL(`${id}/pill-plugin.json`, catalog)), `${id} is in plugins/integrations`);
+});
+
+test("probes ask only for fields their commands have (v1.1): read from the Rust source", async () => {
+  const cmd = new URL("../../crates/proto/src/command.rs", import.meta.url);
+  if (!existsSync(cmd)) return;
+  const src = (f) => readFileSync(new URL(`../../crates/${f}`, import.meta.url), "utf8");
+  const fields = (text, name) => {
+    const body = new RegExp(`pub struct ${name} \\{([\\s\\S]*?)\\n\\}`).exec(text)?.[1] ?? assert.fail(`no struct ${name}`);
+    return [...body.matchAll(/^ {4}pub (\w+):/gm)].map((m) => m[1]);
+  };
+  const command = src("proto/src/command.rs");
+  // Each of these is why a probe's words changed: when one gains the field, the probe may ask for it again.
+  assert.deepEqual(fields(command, "ModelUpdate"), ["model", "names", "efforts", "accounts"], "an entry is not renamed");
+  assert.ok(!fields(command, "ItemBatch").some((f) => ["title", "body", "outcome"].includes(f)), "a batch files nothing new");
+  assert.deepEqual(fields(command, "ThreadLink"), ["thread", "outcome", "on"], "linked to a goal, never a thread");
+  assert.ok(!fields(command, "ThreadHandoff").includes("to"), "a handoff names no other thread");
+  assert.deepEqual(fields(command, "SetRulesBudget"), ["words"]);
+  assert.ok(!fields(src("proto/src/integrations.rs"), "IntegrationUpdate").includes("description"));
+  assert.deepEqual(fields(src("proto/src/wiki.rs"), "WikiReviewStart"), ["project", "note"], "a review is a project's, not a page's");
+  assert.match(command, /"project\.create" => ProjectCreate/);
+  const said = (id) => all.get(id).script.map((f) => (typeof f === "function" ? f({ ctx: { ids: { outcomes: { checkout: "out_C", pricing: "out_P" }, tasks: ["itm_A", "itm_B", "itm_C"], wiki: ["w/a", "w/b"], project: "prj_P" } }, fixture: {}, replies: [] }) : f)).join("\n");
+  const all = await loadScenarios();
+  assert.doesNotMatch(said("A1.model.models"), /rename/i);
+  for (const id of ["itm_A", "itm_B", "itm_C"]) assert.ok(said("A1.item.several-at-once").includes(id), `the seed's own ${id}`);
+  assert.ok(said("A1.thread.link-find").includes("out_C"));
+  assert.match(said("A1.workspace.workspace-behaviour"), /600 words of rules/);
+  assert.doesNotMatch(said("A1.integration.access"), /description/);
+  assert.match(said("A1.wiki.doc-review"), /every week/);
+});
+
+test("thread_restore is exempt, and no node yet writes the entry it restores to", () => {
+  assert.match(loadCoverage().tools.thread_restore.exempt, /no node writes that entry yet/);
+  const node = new URL("../../crates/node/src/", import.meta.url);
+  if (!existsSync(node)) return;
+  const writes = readdirSync(node, { recursive: true }).filter((f) => String(f).endsWith(".rs") && readFileSync(new URL(String(f), node), "utf8").includes("restore_point"));
+  assert.deepEqual(writes, [], "one does now: give thread_restore a probe");
+});
+
+test("seated: a fixture that needs the probe's own thread runs once it is open, before the first turn, and joins the fixture", async () => {
+  const world = fakeWorld();
+  const order = [];
+  world.sendTurn = async (_thread, text) => (order.push(text), 0);
+  const obs = await runTurns({ world, ids: { project: "prj_P" } }, {
+    seat: "worker",
+    before: async () => ({ a: 1 }),
+    seated: async (_ctx, { thread, fixture }) => (order.push(`seated ${thread} ${fixture.a}`), { b: 2 }),
+    turns: [({ fixture }) => `turn ${fixture.a}${fixture.b}`],
+    every: 5,
+  });
+  assert.deepEqual(order, ["seated thr_W 1", "turn 12"]);
+  assert.deepEqual(obs.fixture, { a: 1, b: 2 });
+  assert.throws(() => makeProbe({ slug: "s", seat: "home", covers: ["source_add"], intent: () => "x", seated: {} }), /seated is a function/);
+  assert.throws(() => makeProbe({ slug: "s", seat: "contact", covers: ["channel_send"], intent: () => "x", seated: () => ({}) }), /never a Contact's/);
+});
+
+test("v1.1 fixtures: the goal's keeper, a worker at rest, a decisions provider; each refusal is infra", async () => {
+  const ids = { project: "prj_P", outcomes: { pricing: "out_P" } };
+  const world = fakeWorld();
+  await keeperFixture({ world, ids }, { thread: "thr_ME" });
+  assert.deepEqual(world.sent.map(([n, a, extra]) => [n, a.outcome, a.to, extra]), [["outcome.hand_over", "out_P", "thr_ME", []]], "as the member, who alone may");
+  await assert.rejects(keeperFixture({ world, ids: { project: "prj_P" } }, { thread: "thr_ME" }), (e) => e.infra === true);
+
+  const made = [];
+  const rested = { createThread: async (a) => (made.push(a), "thr_R"), sendTurn: async () => 3, waitTurn: async (t, after) => (assert.deepEqual([t, after], ["thr_R", 3]), true) };
+  assert.deepEqual(await restedWorkerFixture({ world: rested, ids }), { restedWorker: "thr_R" });
+  assert.equal(made[0].role, "workhorse");
+  await assert.rejects(restedWorkerFixture({ world: { ...rested, waitTurn: async () => false }, ids }), (e) => e.infra === true && /never ended/.test(e.message));
+  assert.deepEqual(await restedWorkerFixture({ ids }), {});
+
+  const kept = [];
+  const w = fakeWorld();
+  w.hub.secret = async (name) => (kept.push(name), { ok: true });
+  await decisionsProviderFixture({ world: w, ids });
+  const [name, args] = w.sent.at(-1);
+  assert.deepEqual([name, args.kind, args.key_ref], ["provider.add", "decisions", kept[0]]);
+  w.hub.cmd = async () => ({ ok: false, error: "refused" });
+  await assert.rejects(decisionsProviderFixture({ world: w, ids }), (e) => e.infra === true);
+
+  // The seeded report is pinned on its notice, whose id is `ntc_` (`proto/src/ids.rs`), so `list-get` has a pin to find.
+  const id = (prefix) => `${prefix}_${"0".repeat(26)}`;
+  const d = fakeWorld();
+  d.hub.cmd = async (name, args) => {
+    d.sent.push([name, args]);
+    const row = { "attachment.upload": id("att"), "deliverable.register": id("del"), "notice.post": id("ntc") }[name];
+    return { ok: true, result: { output: row ? { row: { id: row } } : { kind: "done" } } };
+  };
+  assert.deepEqual(await seededDeliverableFixture({ world: d, ids }), { seeded_deliverable: id("del") });
+  assert.deepEqual(d.sent.at(-1), ["deliverable.pin", { notice: id("ntc"), deliverables: [{ deliverable: id("del") }] }]);
+
+  const reg = await loadScenarios();
+  // The worker's own turn is setup: run before the trial is metered, never in its cost or trace.
+  assert.equal(reg.get("A1.thread.compact-rotate").prepare, restedWorkerFixture);
+  assert.equal(reg.get("A1.thread.compact-rotate").seat, "hive");
 });
 
 const isInfraStep = (what) => (e) => e.infra === true && e.message.includes(what);

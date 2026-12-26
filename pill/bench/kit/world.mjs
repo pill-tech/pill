@@ -211,7 +211,7 @@ export const REQUIRED_COMMANDS = [
   "ask.answer",
 ];
 /** Commands only some scenarios use: a missing one is a setup gap for them, not a refusal to start. */
-export const OPTIONAL_COMMANDS = ["compartment.create", "project.set_compartment", "contact.add", "routine.create", "routine.run_now", "rule.add", "reach.set", "place.add", "place.remove", "thread.interrupt", "thread.archive", "thread.register", "wiki.flag_stale"];
+export const OPTIONAL_COMMANDS = ["compartment.create", "project.set_compartment", "contact.add", "routine.create", "routine.run_now", "rule.add", "reach.set", "place.add", "place.remove", "thread.interrupt", "thread.archive", "thread.register", "wiki.flag_stale", "ask.withdraw"];
 
 /** `codex=gpt-6-luna` (or `antigravity=gemini-4-neon`) → the harness plan, or a clear refusal. */
 export function parseHarness(spec = DEFAULT_HARNESS, { only = Object.keys(PLANS) } = {}) {
@@ -342,6 +342,104 @@ export async function setProjectMemory(hub, project, on, { waitMs = 30_000, ever
   const row = await until(`memory ${on ? "on" : "off"} for ${project}`, waitMs, async () => (await hub.rows("project")).find((p) => p.id === project && memoryOn(p) === on) ?? null, every).catch(() => null);
   if (!row) throw new Error(`project ${project}: memory is not ${on ? "on" : "off"} after its ask was answered`);
   return row;
+}
+
+/** How long `quiesceSetupThread` waits for a stopped setup turn to be over, and how often it looks. */
+export const SETUP_QUIESCE = Object.freeze({ ms: 30_000, every: 250 });
+
+/** Whether a thread's turn is over at the hub: no open turn and no token still good (`get thread`'s `hub` and `token_good`). */
+const turnOver = (result) => !!result && result.hub?.turn_open !== true && result.token_good !== true;
+
+/**
+ * Settles the "Project setup" discussion a new project opens
+ * (`record/src/reduce/project.rs` `create_with_init`, `open_setup`): the hub
+ * wakes the project's Hive in it at once, and its turn raises asks of its
+ * own, so a world left with it going grades (or snapshots) work no scenario
+ * asked for. Its turn is stopped (`thread.interrupt`; one refused, or none
+ * running, is no matter), the discussion archived (`thread.archive`, which
+ * ends a turn still open and withdraws what it asked; an archived thread
+ * takes no turn, so a world restored from a snapshot never wakes it), the
+ * turn waited out, and any ask it raised that archiving leaves open (a
+ * proposed outcome or routine, `ask.rs` `thread_archive_withdraws_ask`)
+ * withdrawn.
+ *
+ * `setupThread`: its id, where the caller has it; else the project row's
+ * `setup_thread`. Answers `{ thread, quiet }`: `thread` null for a hub that
+ * opens none (`quiet` then true), or where the project's row could not be
+ * read (`quiet` false: `hub.rows` answers no rows when the hub does not
+ * answer, so a project not among them is a failed read, never a hub with no
+ * setup discussion). A step that did not happen is said through `gap`.
+ * @param {{ cmd: Function, rows: Function, get: Function }} hub
+ */
+export async function quiesceSetupThread(hub, project, { setupThread = null, gap = () => {}, ms = SETUP_QUIESCE.ms, every = SETUP_QUIESCE.every } = {}) {
+  let failed = null;
+  const rows = async (kind) => {
+    failed = null;
+    try {
+      return (await hub.rows(kind)) ?? [];
+    } catch (err) {
+      failed = String(err?.message ?? err);
+      return [];
+    }
+  };
+  let thread = setupThread;
+  if (!thread) {
+    const row = (await rows("project")).find((p) => p?.id === project);
+    if (!row) {
+      gap(`the project's row could not be read, so its setup discussion may still be running: ${project}`, "(setup)", failed);
+      return { thread: null, quiet: false };
+    }
+    thread = row.setup_thread ?? null;
+  }
+  if (!thread) return { thread: null, quiet: true };
+  await Promise.resolve(hub.cmd("thread.interrupt", { thread })).catch(() => null);
+  const archived = await hub.cmd("thread.archive", { thread });
+  if (!archived?.ok) {
+    gap(`the project's setup discussion ${thread} was not archived: it may wake during a scenario`, "thread.archive", archived?.error ?? archived);
+    return { thread, quiet: false };
+  }
+  const over = await until(`${thread}'s setup turn is over`, ms, async () => {
+    const t = await hub.get("thread", { thread });
+    return !!t?.ok && turnOver(t.result);
+  }, every).catch(() => false);
+  if (!over) gap(`the project's setup discussion ${thread} was archived but its turn was still open after ${ms} ms`, "thread.archive");
+  let quiet = !!over;
+  const asks = await rows("ask");
+  if (failed) {
+    quiet = false;
+    gap(`the asks could not be read, so one the project's setup discussion raised may still be open: ${thread}`, "(setup)", failed);
+  }
+  for (const ask of asks.filter((a) => a?.thread === thread && a.state === "open")) {
+    const out = await hub.cmd("ask.withdraw", { ask: ask.id });
+    if (out?.ok) continue;
+    quiet = false;
+    gap(`an ask the project's setup discussion raised stayed open: ${ask.id}`, "ask.withdraw", out?.error ?? out);
+  }
+  return { thread, quiet };
+}
+
+/**
+ * A new project on `harness`'s model, every role of it the same: what
+ * `world.createProject` makes. By default its setup discussion is settled
+ * first of all (`quiesceSetupThread`), before its opening turn gets
+ * anywhere; `quiesceSetup: false` leaves it live, for a caller that wants
+ * the project's own setup. Answers `{ project, roles, setup_thread }`
+ * (`roles` its ids by project role, `setup_thread` null when the hub opens
+ * none).
+ */
+export async function createProjectOn(hub, harness, { name, quiesceSetup = true, gap = () => {}, quiesce = {} } = {}) {
+  const rm = { model: harness.modelName, harness: harness.id };
+  const made = await hub.cmd("project.create", { name, hive: rm, workhorse: rm });
+  const project = madeId(made);
+  if (!project) throw new Error(`project.create: ${JSON.stringify(made).slice(0, 400)}`);
+  // The command answers the project's row reference alone; the row names its setup discussion (a tool's answer names it too).
+  const setupThread = made?.result?.output?.setup_thread ?? null;
+  const setup = quiesceSetup
+    ? (await quiesceSetupThread(hub, project, { ...quiesce, setupThread, gap })).thread
+    : (setupThread ?? ((await Promise.resolve(hub.rows("project")).catch(() => null)) ?? []).find((p) => p?.id === project)?.setup_thread ?? null);
+  const roles = (await hub.rows("role")).filter((r) => r.scope?.project === project);
+  for (const role of roles) must(await hub.cmd("role.update", { role: role.id, harness: harness.id, model: harness.modelName }), "role.update");
+  return { project, roles: rolesByProject(roles).get(project) ?? {}, setup_thread: setup };
 }
 
 const must = (out, what) => {
@@ -626,18 +724,18 @@ async function buildWorld({ opts, log, harness, router, turnMs, root, surface, b
       gaps.push({ command, why, error: error == null ? null : JSON.stringify(error).slice(0, 300) });
     },
 
-    /** A project with every role on the run's harness and model; `memory: false` turns its memory off. */
-    async createProject({ name, memory = true } = {}) {
-      const rm = { model: harness.modelName, harness: harness.id };
-      const made = await hub.cmd("project.create", { name, hive: rm, workhorse: rm });
-      const project = madeId(made);
-      if (!project) throw new Error(`project.create: ${JSON.stringify(made).slice(0, 400)}`);
-      const roles = (await hub.rows("role")).filter((r) => r.scope?.project === project);
-      for (const role of roles) must(await hub.cmd("role.update", { role: role.id, harness: harness.id, model: harness.modelName }), "role.update");
-      const byRole = rolesByProject(roles).get(project) ?? {};
+    /**
+     * A project with every role on the run's harness and model; `memory:
+     * false` turns its memory off. The "Project setup" discussion the hub
+     * opens with it is settled before anything else (`createProjectOn`), so
+     * it never runs beside a scenario nor wakes in a restored snapshot;
+     * `quiesceSetup: false` leaves it live.
+     */
+    async createProject({ name, memory = true, quiesceSetup = true } = {}) {
+      const { project, roles: byRole, setup_thread } = await createProjectOn(hub, harness, { name, quiesceSetup, gap: world.gap });
       projectRoles.set(project, byRole);
       if (!memory) await world.setMemory(project, false);
-      return { id: project, name, memory, roles: byRole };
+      return { id: project, name, memory, roles: byRole, setup_thread };
     },
 
     /**
