@@ -149,7 +149,7 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // Kept for parts of the app still being built.
     hidden("typed_inbox_parts", "Asks raised with typed pre-flight and secret-lease parts"),
     hidden("terminal", "Terminal: a screen of its own, and its launchers"),
-    hidden("vault_sync_ui", "Password manager sync in Settings, Vault"),
+    redpill("vault_sync_ui", "Password manager sync in Settings, Vault"),
     // The hub waits for it too: where it is unsaid, Dashlane is neither found,
     // added nor synced (`pill-hub`'s `vault_sync::DASHLANE_FEATURE`).
     hidden("vault_sync_dashlane", "Dashlane password manager sync (gated until live E2E passes)"),
@@ -445,6 +445,23 @@ mod tests {
             assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == id).map(|feature| feature.stage), Some(FeatureStage::Redpill), "{id}");
             assert!(offers("1.0.1-redpill.1", None, id) && !offers("1.0.1-redpill.1", Some(&format!("-{id}")), id), "{id}");
             assert!(!offers("1.0.0", None, id) && offers("1.0.0", Some(id), id) && !offers("1.0.0", Some(other), id), "{id}");
+        }
+    }
+
+    /// Lived with on Redpill first: a public build's Vault draws no password
+    /// manager sync unless told to, and Dashlane, still hidden, does not come
+    /// with it on either.
+    #[test]
+    fn vault_sync_ui_is_offered_by_a_redpill_build_and_no_public_one() {
+        assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == "vault_sync_ui").map(|feature| feature.stage), Some(FeatureStage::Redpill));
+        let offers = |version: &str, told: Option<&str>, id: &str| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.contains(&format!("{FEATURE_PREFIX}{id}"));
+        for redpill in ["0.1.1-redpill.1", "0.1.1-redpill.50", "1.0.1-redpill.6"] {
+            assert!(offers(redpill, None, "vault_sync_ui") && !offers(redpill, Some("-vault_sync_ui"), "vault_sync_ui"), "{redpill}");
+            assert!(!offers(redpill, None, "vault_sync_dashlane"), "{redpill}");
+        }
+        for public in ["0.1.1", "1.0.0", "1.0.1", "0.1.0-0123456789ab"] {
+            assert!(!offers(public, None, "vault_sync_ui") && offers(public, Some("vault_sync_ui"), "vault_sync_ui"), "{public}");
+            assert!(!offers(public, Some("vault_sync_ui"), "vault_sync_dashlane"), "{public}");
         }
     }
 
