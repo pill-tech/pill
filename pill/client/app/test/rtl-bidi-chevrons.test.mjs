@@ -362,7 +362,7 @@ test("A: Pre-approve, the board, Usage, a path, a page's lead and Agent Activity
     ["usage/Usage.tsx", ["<Note>\n          <bdi>", "{iso(s.value)}", "{iso(s.second)}"]],
     ["usage/UsageRhythm.tsx", ["{iso(f.value)}</dd>", "{iso(f.second)}", "trail={iso(f.value)}"]],
     ["settings/DetailParts.tsx", ['<p class="us-lead">{iso(props.lead)}</p>']],
-    ["agents/AgentDiscussions.tsx", ["<bdi>{when()}</bdi></time>", '<td class="ags-c ags-c1" dir="auto">', '<td class="ags-c ags-c2" dir="auto">{by()}</td>', "<bdi>{count()}</bdi>", '<span class="ags-t" dir="auto">{title()}</span>', '<span class="ags-by" dir="auto">{by()}</span>']],
+    ["agents/AgentDiscussions.tsx", ["<bdi>{when()}</bdi></time>", '<td class="ags-c ags-c1" dir={nameDir(title())}>', '<td class="ags-c ags-c2" dir={nameDir(by())}>{by()}</td>', "<bdi>{count()}</bdi>", '<span class="ags-t" dir={nameDir(title())}>{title()}</span>', '<span class="ags-l2" dir={nameDir(by())}>', '<span class="ags-by">{by()}</span>']],
   ])
     for (const s of all) assert.ok(raw(f).includes(s), `${f}: ${s}`);
   assert.match(raw("board/Inspector.tsx"), /<h3 class="ab-th">\s*<span dir="auto">[\s\S]*?<p class="ab-brief">\s*<span dir="auto">/, "a task's title and its brief");
@@ -370,7 +370,12 @@ test("A: Pre-approve, the board, Usage, a path, a page's lead and Agent Activity
   for (const [f, c] of [["board/Tree.tsx", "ab-nm"], ["board/Board.tsx", "ab-topic"], ["agents/AgentDiscussions.tsx", "ags-t"], ["asks/InboxHistory.tsx", "ih-nw"]]) assert.doesNotMatch(raw(f), new RegExp(`class="${c}"[^>]*>\\s*<bdi>`), `${f}: .${c}`);
   const PARENT = "text-align:-webkit-match-parent;text-align:match-parent";
   assert.ok(css("design/app.css").includes(`.s10m :is(.ab-nm,.ab-sh h1,.ab-topic)[dir]{${PARENT}}`), "the board's cut words on their line's start edge");
-  assert.ok(css("agents/agents.css").includes(".ags :is(.ags-c1, .ags-c2, .ags-t, .ags-by)[dir] { text-align: -webkit-match-parent; text-align: match-parent; }"));
+  assert.ok(css("agents/agents.css").includes(".ags :is(.ags-c1, .ags-c2, .ags-t)[dir] { text-align: -webkit-match-parent; text-align: match-parent; }"));
+  // Two lines: who started it and when are one line of words, turned as a whole and put on the row's start edge.
+  assert.match(css("agents/agents.css"), /\.ags \.ags-r2 \.ags-l2 \{ display: flex; justify-self: start; min-width: 0; max-width: 100%;/);
+  // The comma is the words' own, so it is cut with them; a long swipe left, which hides the time, takes it off.
+  assert.ok(css("agents/agents.css").includes('.ags .ags-r2 .ags-by:not(:last-child)::after { content: ","; }'));
+  assert.ok(css("design/swipe-row.css").includes(".bd .app li.ags-r2[data-sw-dir=left][data-sw-full] .ags-by::after{content:none}"));
   assert.ok(css("design/assistant.css").includes(`.ait :is(.anm,.al2)[dir]{${PARENT}}`), "a contact's name and last words");
   assert.ok(css("design/assistant.css").includes(`.apd .ainp[dir]{${PARENT}}`) && !/match-parent/.test(raw("assistant/Preapprove.tsx")), "Pre-approve's field, in its sheet");
   const row = raw("board/Row.tsx");
@@ -380,6 +385,15 @@ test("A: Pre-approve, the board, Usage, a path, a page's lead and Agent Activity
   // The gap after a channel's name, a reply's mark and before a message's labels follows the words' direction.
   for (const [s, b] of rules(css("design/app.css"), /\.ab-(?:chn|rei|lbls|data)$/)) assert.doesNotMatch(b, /margin-(?:left|right)/, `${s}: a physical side in ${b}`);
   assert.match(raw("files/MidPath.tsx"), /dir="ltr"\s*style=\{WRAP\}/, "a path reads left to right on any page");
+});
+
+test("A: an integration's sentences and states each read their own way, on the edge their part puts them on (Wave 2 leftovers)", () => {
+  // Every selector, those Telegram's live scenes never draw too: the "Use ... instead" card, a fault, a machine's refusal.
+  assert.ok(
+    css("design/integrations.css").includes(
+      `:is(.um-int-lead, .um-int-say, .um-int-qr-lead, .um-int-qr-sub, .um-int-tg-sub, .um-int-tg-next, .um-int-row-s, .um-int-setup-guide-n, .um-int-instead-t, .um-int-instead-s, :is(.um-int-wait, .um-int-status, .um-int-foot-status, .um-int-qr-wait, .um-int-qr-loading, .um-int-stuck, .um-int-fault-b, .um-int-scopes > li, .um-int-why-t) > span, .um-int-steps > li > div > span:not([class]), :is(.um-int-acc-g, [data-acc-place]) .us-row-n, .um-int-sheet :is(.u-note > span, .u-field-h)):is([dir=rtl], [dir=rtl] *) { unicode-bidi: plaintext; text-align: -webkit-match-parent; text-align: match-parent; }`,
+    ),
+  );
 });
 
 test("A: Markdown's blocks take their words' own order, on the page's edge and never turned; figures and code keep theirs (#54803)", () => {

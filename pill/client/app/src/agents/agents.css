@@ -160,15 +160,18 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* A title and who started it are each written their own way (`dir="auto"`, AgentDiscussions.tsx), in the table and in two
+/* A title and who started it are each written their own way (their `dir`, AgentDiscussions.tsx), in the table and in two
    lines: one cut short is cut at its own end, standing on its start edge either way. */
-.ags :is(.ags-c1, .ags-c2, .ags-t, .ags-by)[dir] {
+.ags :is(.ags-c1, .ags-c2, .ags-t)[dir] {
   text-align: -webkit-match-parent;
   text-align: match-parent;
 }
+/* As wide as its words, up to the row's: the row puts it on its own start edge, whichever way the words run. */
 .ags .ags-r2 .ags-l2 {
   display: flex;
+  justify-self: start;
   min-width: 0;
+  max-width: 100%;
   font: var(--u-t-small);
   white-space: nowrap;
 }
@@ -177,6 +180,10 @@
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+/* The comma before the time belongs to the words: cut short, they end in the ellipsis alone. */
+.ags .ags-r2 .ags-by:not(:last-child)::after {
+  content: ",";
 }
 .ags .ags-r2 .ags-at {
   flex: none;

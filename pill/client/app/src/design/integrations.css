@@ -1130,7 +1130,8 @@ html[data-u-at="phone"] .um-int-f > :is(.u-seg, .u-select) {
   content: none;
 }
 /* A step's last line is never one word alone. */
-.um-int-guide > li > div > span {
+.um-int-guide > li > div > span,
+.um-int-steps > li > div > span:not([class]) {
   text-wrap: pretty;
 }
 /* A step's page is read whole: it wraps between its names, its mark beside the last one. */
@@ -2606,6 +2607,7 @@ html[data-u-at="phone"] .us-sec > .um-int-setup-guide {
   color: var(--u-text);
   font: var(--u-t-ui);
   overflow-wrap: anywhere;
+  text-wrap: pretty;
 }
 /* The steps' toggle at the start, the way to its page at the end of the same line. The steps open under both: they span
    the row, and the link stands over the empty end of the toggle's line. */
@@ -2754,4 +2756,19 @@ html[data-u-at="phone"] .um-int-instead > .u-btn {
   border-block: 4px solid transparent;
   border-radius: 18px / 22px;
   background-clip: padding-box;
+}
+
+/* ── right to left ──────────────────────────────────────────────────────────────────────────────────────────────── */
+/* The area's sentences and states, each read its own way on a right-to-left page: an English one keeps its full stop (or
+   "Waiting for scan…" its dots) at its end, an Arabic one runs right to left. The page's direction is never turned, and
+   by `match-parent` a line stands where its part puts it: on the start edge, or centred under a QR. Words alone: never a
+   box with uneven room of its own, whose sides WebKit would swap. */
+:is(.um-int-lead, .um-int-say, .um-int-qr-lead, .um-int-qr-sub, .um-int-tg-sub, .um-int-tg-next, .um-int-row-s, .um-int-setup-guide-n, .um-int-instead-t, .um-int-instead-s,
+  :is(.um-int-wait, .um-int-status, .um-int-foot-status, .um-int-qr-wait, .um-int-qr-loading, .um-int-stuck, .um-int-fault-b, .um-int-scopes > li, .um-int-why-t) > span,
+  .um-int-steps > li > div > span:not([class]),
+  :is(.um-int-acc-g, [data-acc-place]) .us-row-n,
+  .um-int-sheet :is(.u-note > span, .u-field-h)):is([dir=rtl], [dir=rtl] *) {
+  unicode-bidi: plaintext;
+  text-align: -webkit-match-parent;
+  text-align: match-parent;
 }

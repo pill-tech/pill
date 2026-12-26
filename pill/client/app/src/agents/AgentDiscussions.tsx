@@ -13,6 +13,7 @@ import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { SegmentedControl, SegmentedControlItem } from "@ui-sdk/solid/segmented-control";
+import { nameDir } from "../hive/provenance";
 import { useModel } from "../model";
 import { goBack, openThread, phone, type Place } from "../route";
 import { liveNames, placeLabel } from "../shell/backLabel";
@@ -149,12 +150,14 @@ function AgentRow(props: { id: string; picked: Row; project: string; needs: Read
             <SwipeLead thread={props.id} name={title()} pinned={row().pinned === true} row={row()} />
           </Show>
           <a class="ags-a" href={href()} onClick={open}>
-            <span class="ags-t" dir="auto">{title()}</span>
-            <span class="ags-l2">
-              <span class="ags-by" dir="auto">{by()}</span>
+            <span class="ags-t" dir={nameDir(title())}>{title()}</span>
+            {/* The line runs its words' way as a whole, so when it last moved comes after who started it. The comma between
+                them is `.ags-by`'s own (agents.css), so a long one cut short takes it along. */}
+            <span class="ags-l2" dir={nameDir(by())}>
+              <span class="ags-by">{by()}</span>
               <Show when={when()}>
                 <span class="ags-at num">
-                  {", "}
+                  {" "}
                   <bdi>{when()}</bdi>
                 </span>
               </Show>
@@ -169,12 +172,12 @@ function AgentRow(props: { id: string; picked: Row; project: string; needs: Read
       }
     >
       <tr class="ags-r" data-id={props.id}>
-        <td class="ags-c ags-c1" dir="auto">
+        <td class="ags-c ags-c1" dir={nameDir(title())}>
           <a class="ags-a ags-t" href={href()} onClick={open}>
             {title()}
           </a>
         </td>
-        <td class="ags-c ags-c2" dir="auto">{by()}</td>
+        <td class="ags-c ags-c2" dir={nameDir(by())}>{by()}</td>
         <td class={faultWord(word()) ? "ags-c ags-c3 fault" : "ags-c ags-c3"}>{word()}</td>
         <td class="ags-c ags-c4 num">
           <Show when={at()}>{(t) => <time title={lastTurnTitle(t())}><bdi>{when()}</bdi></time>}</Show>

@@ -17,6 +17,11 @@
 //   own     Words that may be cut, each written its own way (`dir="auto"`): a cut one shows its first letters and is cut
 //           at its own end, one that fits stands on its box's start edge right to left, its characters in their order.
 //   sides   A sheet's head and body, a table's cells: the room each keeps at its start and its end, mirrored as a page's is.
+//   stand   A box no wider than its words, on its row's own start edge either way the words run.
+//   ends    Every line of Latin words under a part, whatever its class: opened on its first character and closed by its last
+//           ("Waiting for scan…", never "…Waiting for scan"), a paragraph's last line on the page's start edge.
+//   comma   Agent Activity's second line: the comma before its time drawn by the words it follows, so it is cut with them,
+//           and gone with the time on a long swipe left.
 //   todo    A to-do list's boxes: in one column on the list's start edge right to left, English and Arabic items alike, as
 //           high in their line and as near their words as left to right.
 //   fit     A chart's own numbers inside its plot, never run off the page's edge ("$40" cut to "40").
@@ -32,7 +37,7 @@ import { execFileSync } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
-import { SHEET, offerInAppLogin, openSheet, press, telegramNode } from "./integrations-telegram-live.mjs";
+import { CODE as TG_CODE, PASSWORD, PHONE, SHEET, field, offerInAppLogin, openSheet, passwordField, press, sheetText, telegramNode, type, typePassword, until } from "./integrations-telegram-live.mjs";
 import { rows } from "./deliverables-seed.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -290,22 +295,77 @@ async function closeSheet(app) {
   await app.run(`(${SHEET}?.querySelector('.u-sheet-x')?.click(), true)`);
   await app.until(`!document.querySelector('.u-sheet')`, 5_000);
 }
-/** Telegram's sheet on the machine: `steps`, the code to scan with the way to it on the phone; else the pasted session,
- *  over the way back. */
-const openTelegram = (node, steps) => async (app) => {
-  if (await app.run(`!!${SHEET}`)) await closeSheet(app);
-  // A QR that waits for its scan the whole scene, so the sheet stays as it was opened.
-  node.scenario({ qr: ["approve"], ttl: 300 });
-  await openSheet(app, { node: node.id });
-  if (steps) {
+/** Telegram's page as it stands before a sign-in, its setup's steps unfolded. */
+async function openTelegramPage(app) {
+  await app.until(`!!document.querySelector('.us-page .um-int-setup-guide-x')`, 20_000);
+  await app.run(`(document.querySelector('.us-page .um-int-setup-guide-x').open = true, true)`);
+}
+/** Telegram's sheet on the machine, at one step of its sign-in: each comes to as a member does, on the real node. */
+const TELEGRAM_AT = {
+  /** The code to scan, with the way to it on the phone. It waits for its scan the whole scene. */
+  async steps(app) {
     await press(app, /^QR code$/);
     await press(app, /^Show a QR code$/);
-    await app.until(`!!document.querySelector('.um-int-tg-path .u-ic')`, 30_000);
-  } else {
+    await app.until(`!!document.querySelector('.um-int-tg-path .u-ic') && !!document.querySelector('.um-int-qr svg')`, 60_000);
+  },
+  async stopped(app) {
+    await TELEGRAM_AT.steps(app);
+    await press(app, /^Stop waiting$/);
+    await app.until(`!!document.querySelector('.um-int-status')`, 10_000);
+  },
+  /** Signed in: its profile to name, and who may use it. */
+  async named(app, node) {
+    node.scenario({ qr: ["approve"], ttl: 300 });
+    await TELEGRAM_AT.steps(app);
+    node.scan();
+    if (!(await until(async () => /Profile name/.test(await sheetText(app)), 60_000))) throw new Error(`not signed in: ${await sheetText(app)}`);
+  },
+  /** Its page, connected. */
+  async connected(app, node) {
+    await TELEGRAM_AT.named(app, node);
+    await press(app, /^Done$/);
+    await app.until(`!document.querySelector('.u-sheet') && !!document.querySelector('.us-page #int-health')`, 20_000);
+  },
+  /** The pasted session, over the way back. */
+  async back(app) {
     await press(app, /^Use a session string instead$/);
     await app.until(`!!document.querySelector('.um-int-way[data-back] > .u-ic')`, 10_000);
-  }
+  },
+  /** The number, sent with nothing typed: why not, under its field. */
+  async phone(app) {
+    await press(app, /^Phone & code$/);
+    await press(app, /^Send code$/);
+    await app.until(`!!${SHEET}.querySelector('.u-field[data-state=error] .u-field-h')`, 10_000);
+  },
+  async code(app) {
+    await press(app, /^Phone & code$/);
+    await type(app, "Phone number", PHONE);
+    await press(app, /^Send code$/);
+    if (!(await until(() => field(app, "Code"), 60_000))) throw new Error(`no code asked for: ${await sheetText(app)}`);
+  },
+  /** The account's cloud password, a wrong one answered. */
+  async password(app) {
+    await TELEGRAM_AT.code(app);
+    await type(app, "Code", TG_CODE);
+    await press(app, /^Continue$/);
+    await until(() => passwordField(app), 30_000);
+    await typePassword(app, "a wrong one");
+    await press(app, /^Continue$/);
+    if (!(await until(async () => /not right/.test(await sheetText(app)), 30_000))) throw new Error(`no wrong password said: ${await sheetText(app)}`);
+  },
 };
+const openTelegram = (node, step) => async (app) => {
+  if (await app.run(`!!${SHEET}`)) await closeSheet(app);
+  node.scenario({ qr: ["approve"], ttl: 300, phone: "15555550100", code: TG_CODE, password: PASSWORD, hint: "my dog", delivery: "SentCodeTypeApp" });
+  await openSheet(app, { node: node.id });
+  await TELEGRAM_AT[step](app, node);
+};
+/** Takes back what a finished sign-in made, so the next scene starts with none. */
+async function forgetTelegram(app) {
+  if (await app.run(`!!${SHEET}`)) await closeSheet(app);
+  for (const p of rows(app.hub, "integration_profile").filter((x) => x.integration_id === "telegram")) cmd(app.hub, "integration.profile_remove", { profile: p.id });
+  for (const c of rows(app.hub, "integration_connection").filter((x) => x.integration_id === "telegram")) cmd(app.hub, "integration.disconnect", { connection: c.id });
+}
 
 /** The code page at its table and its to-do lists, under the first screen's words. */
 async function openLists(app) {
@@ -313,14 +373,57 @@ async function openLists(app) {
   await app.run(`(document.querySelector('.wk-md .pz-tw').scrollIntoView({ block: 'start' }), true)`);
 }
 
+/** A thread's last words, told by its machine: its preview, and when it last moved. */
+async function tell(app, thread, line) {
+  const said = await fetch(`http://127.0.0.1:${app.port}/__demo/say`, { method: "POST", body: J({ thread, entries: [{ kind: "text", text: line }] }) }).then((r) => r.json());
+  if (!said.ok) throw new Error(`nothing said in ${thread}: ${J(said)}`);
+}
+
+/** Home's threads, one for each way a preview's words may start: long and English (cut), Arabic, and opened by a mark. */
+const HOME_THREADS = [
+  ["Who signs off each release, and what has to be green before the next one goes out to every machine in the fleet?", "Batching these saves a round trip on every page load, so the list opens at once; the slow path stays only for the first visit, and the numbers from the last three nightly test requests."],
+  ["\u062e\u0637\u0629 \u0627\u0644\u0625\u0637\u0644\u0627\u0642", "\u0634\u063a\u0651\u0644 \u0627\u0644\u0623\u0645\u0631 build \u0645\u0631\u0629 \u0648\u0627\u062d\u062f\u0629."],
+  ["(Draft) Is the edge back?", "(3 of 4 done) Ask again at 9."],
+];
+async function openHome(app) {
+  // A phone's Home lists its threads in rows of its own, with no preview.
+  if (await app.run(`!!document.querySelector('.phn')`)) return;
+  const top = () => app.run(`(document.querySelector('.ht-h')?.scrollIntoView({ block: 'start' }), true)`);
+  const drawn = `(() => { const said = [...document.querySelectorAll('.htr .ht-line')].map((e) => e.textContent); return ${J(HOME_THREADS.map(([, line]) => line.slice(0, 12)))}.every((w) => said.some((x) => x.startsWith(w))); })()`;
+  await app.until(`!!document.querySelector('.htr')`, 20_000);
+  if (await app.run(drawn)) return top();
+  for (const [title, line] of HOME_THREADS) {
+    let id = rows(app.hub, "thread").find((t) => t.title === title)?.id;
+    if (!id) {
+      const made = await app.run(`(async () => { const p = __pill.the(), id = p.newId('thr_'); const a = await p.send('thread.create', { id, title: ${J(title)} }).answer; return { ...a, id }; })()`);
+      if (made?.ok === false) throw new Error(`no thread at Home: ${J(made)}`);
+      id = made.id;
+    }
+    await tell(app, id, line);
+  }
+  await app.until(drawn, 20_000);
+  await top();
+}
+
 /** Agent Activity with a discussion Pill opened, its title longer than the desktop's wide column: the seed opens none. */
 const AGENT_TITLE = "Reliability and incident response: who takes the next roll, when it starts, which three machines move first, who says that the edge is back, and what each team has to hear before the old version goes away?";
+/** And two an agent opened: from a project's thread, its role and title longer than a phone's line, and from one of Home's
+ *  titled in Arabic, with no role before it. */
+const AGENT_FROM = ["Checkout redesign: the address form, the saved cards and the receipts we send after", "\u062e\u0637\u0629 \u0627\u0644\u0641\u0631\u064a\u0642"];
 async function openAgents(app, project) {
-  const there = `[...document.querySelectorAll('.ags *')].some((e) => !e.childElementCount && e.textContent.includes(${J(AGENT_TITLE)}))`;
+  const there = `[${J(AGENT_TITLE)}, ...${J(AGENT_FROM)}].every((w) => [...document.querySelectorAll('.ags *')].some((e) => !e.childElementCount && e.textContent.includes(w)))`;
   await wait(600);
   if (await app.run(there)) return;
-  const made = await app.run(`(async () => { const p = __pill.the(); return await p.send('thread.create', { id: p.newId('thr_'), project: ${J(project)}, title: ${J(AGENT_TITLE)}, origin: { kind: 'hub', why: 'Stale work to look at' } }).answer; })()`);
-  if (made?.ok === false) throw new Error(`no discussion to list: ${J(made)}`);
+  const make = async (title, more) => {
+    const made = await app.run(`(async () => { const p = __pill.the(), id = p.newId('thr_'); const a = await p.send('thread.create', { id, title: ${J(title)}, ...${J(more)} }).answer; return { ...a, id }; })()`);
+    if (made?.ok === false) throw new Error(`no discussion to list: ${J(made)}`);
+    return made.id;
+  };
+  await make(AGENT_TITLE, { project, origin: { kind: "hub", why: "Stale work to look at" } });
+  for (const [i, title] of AGENT_FROM.entries()) {
+    const from = await make(title, i === 0 ? { project } : {});
+    await tell(app, await make(`Second look ${i + 1}`, { project, origin: { kind: "thread", thread: from } }), "Looked again.");
+  }
   await app.until(there, 15_000);
 }
 
@@ -395,7 +498,7 @@ export const SURFACES = (project, thread, task = null, post = null) => [
   { name: "history", hash: "/inbox/history", ready: ".ih-row", words: [".ih-at", ".ih-status", ".ih-kind"], own: [".ih-title", ".ih-prw", ".ih-who", ".ih-nl"], must: () => [".ih-at", ".ih-who", ".ih-nl"], cut: (view) => (view.name === "desktop" ? [".ih-who", ".ih-prw"] : [".ih-prw"]) },
   { name: "history-stale", hash: "/inbox/history", ready: ".ih-row", words: [], own: [".ih-nl"], must: () => [".ih-nl"], cut: (view) => (view.name === "desktop" ? [".ih-nl"] : []), open: openStaleHistory, close: closeStaleHistory, probeOnly: true },
   // Home: the overview's parts over its threads; on a phone Home is the list of threads, and the parts its overview (below).
-  { name: "home", hash: "/", ready: ".gl-r, .phn", words: OVERVIEW.words, own: OVERVIEW.own, must: (view) => (view.name === "phone" ? [] : [".gl-t", ".gl-a"]) },
+  { name: "home", hash: "/", ready: ".gl-r, .phn", words: OVERVIEW.words, own: [...OVERVIEW.own, ".ht-name", ".ht-line"], open: openHome, must: (view) => (view.name === "phone" ? [] : [".gl-t", ".gl-a", ".ht-name", ".ht-line"]), cut: (view) => (view.name === "phone" ? [] : [".ht-line"]), arabic: (view) => (view.name === "phone" ? [] : [".ht-name", ".ht-line"]) },
   { name: "preapprove", hash: "/assistant/requests", ready: ".apreb", words: [".asafe > span", ".apf .aseg [data-slot=segmented-control-item]"], ...SHEET_PARTS, open: openPreapprove, close: closePreapprove, must: () => [".asafe > span", ".u-sheet-h > h2"] },
   { name: "usage", hash: "/usage", ready: ".uu-rh-foot, .uu-stats", words: [".uu-v", ".uu-s", ".uu-notes .u-note > span"], fit: [".uu-svg .uu-tick", ".uu-svg .uu-peak"], must: (view) => (view.name === "phone" ? [".uu-notes .u-note > span"] : [".uu-v", ".uu-s"]) },
   { name: "board", hash: `/p/${encodeURIComponent(project)}/board`, ready: ".ab-stream", words: [".ab-wide", ".ab-chn"], own: [".ab-nm", ".ab-topic", "#ab-title"], must: (view) => [".ab-chn", ".ab-topic", "#ab-title", ...(view.name === "desktop" ? [".ab-nm"] : [])], cut: (view) => (view.name === "desktop" ? [".ab-nm"] : []) },
@@ -403,7 +506,7 @@ export const SURFACES = (project, thread, task = null, post = null) => [
   { name: "board-channel", hash: `/p/${encodeURIComponent(project)}/board/${encodeURIComponent(BOARD_CHANNEL)}`, ready: ".ab-topic", words: [], own: [".ab-topic", "#ab-title"], must: () => [".ab-topic", "#ab-title"], cut: () => [".ab-topic"] },
   { name: "board-task", hash: post ? `/p/${encodeURIComponent(project)}/board/${encodeURIComponent(BOARD_CHANNEL)}/m${post}` : `/p/${encodeURIComponent(project)}/board`, ready: ".ab-th", words: [".ab-th", ".ab-brief", ".ab-meta .ab-chn", ".ab-meta .num"], must: () => [".ab-th", ".ab-brief", ".ab-meta .ab-chn"] },
   // Agent Activity: its titles and who started each, in a wide pane's table and in two lines, cut at their own end.
-  { name: "agents", hash: `/p/${encodeURIComponent(project)}/agents`, ready: ".ags", words: [], own: [".ags-c1", ".ags-c2", ".ags-r2 .ags-t", ".ags-r2 .ags-by"], open: (app) => openAgents(app, project), must: (view) => (view.name === "desktop" ? [".ags-c1", ".ags-c2"] : [".ags-r2 .ags-t", ".ags-r2 .ags-by"]), cut: (view) => (view.name === "desktop" ? [".ags-c1"] : [".ags-r2 .ags-t"]) },
+  { name: "agents", hash: `/p/${encodeURIComponent(project)}/agents`, ready: ".ags", words: [], own: [".ags-c1", ".ags-c2", ".ags-r2 .ags-t", ".ags-r2 .ags-by", ".ags-r2 .ags-l2"], stand: [".ags-r2 .ags-l2"], comma: (view) => view.name !== "desktop", open: (app) => openAgents(app, project), must: (view) => (view.name === "desktop" ? [".ags-c1", ".ags-c2"] : [".ags-r2 .ags-t", ".ags-r2 .ags-by", ".ags-r2 .ags-l2"]), arabic: (view) => (view.name === "desktop" ? [".ags-c2"] : [".ags-r2 .ags-l2"]), cut: (view) => (view.name === "desktop" ? [".ags-c1"] : [".ags-r2 .ags-t", ...(view.name === "phone" ? [".ags-r2 .ags-by"] : [])]) },
   // Six managers: Dashlane is offered only where the hub says `vault_sync_dashlane`, which the demo hub does not.
   { name: "vault-wizard", hash: "/settings/vault", ready: ".vt-root", words: [], ...SHEET_PARTS, open: openVaultWizard, close: closeSheet, must: () => [".vt-pv-go", ".u-sheet-h > h2"], mark: "vt-pv-go", marks: 6 },
   { name: "changes", hash: "/", ready: ".app", words: [".chg .pzn.mine > span"], shadow: true, open: (app) => openChanges(app, project, thread), probeOnly: true },
@@ -418,11 +521,22 @@ export const SURFACES = (project, thread, task = null, post = null) => [
   { name: "outcome", hash: task ?? "/", ready: ".app > .main.s10e.tko", words: [], panesOnly: true, uneven: (view) => view.name !== "phone", probeOnly: true },
 ];
 
-/** Telegram's sheet, on a machine that can sign in to it (`openSeeded({ telegram: true })`): the steps to the phone's
- *  setting, whose chevrons point on, and the pasted way's line back, which points back. */
+/** What each of Telegram's scenes shares, and a step of its page's setup guide. */
+const TG = { hash: "/settings/integrations/telegram", ready: ".us-page", ends: [".u-sheet"], close: closeSheet };
+const TG_GUIDE = ".um-int-setup-guide-x > .um-int-steps > li > div > span:first-child";
+/** Telegram's page, and its sheet at each step on a machine that can sign in to it (`openSeeded({ telegram: true })`): the
+ *  way to the phone's setting, whose chevrons point on, and the pasted way's line back, which points back; and in each,
+ *  every line's full stop at its own end. */
 export const TELEGRAM = (node) => [
-  { name: "telegram-steps", hash: "/settings/integrations/telegram", ready: ".us-page", words: [], sides: SHEET_PARTS.sides, open: openTelegram(node, true), close: closeSheet, must: () => [".um-int-tg-path .u-ic"], mark: "um-int-tg-path", marks: 2 },
-  { name: "telegram-back", hash: "/settings/integrations/telegram", ready: ".us-page", words: [], open: openTelegram(node, false), close: closeSheet, must: () => [".um-int-way > .u-ic"], mark: "um-int-way", points: "right" },
+  { name: "telegram-page", ...TG, ends: [".us-page"], words: [".um-int-lead", ".um-int-about", ".um-int-setup-guide-n", TG_GUIDE], own: [".um-int-lead", ".um-int-about"], open: openTelegramPage, close: undefined, must: () => [".um-int-lead", ".um-int-about", ".um-int-setup-guide-n", TG_GUIDE] },
+  { name: "telegram-steps", ...TG, words: [".um-int-qr-lead", ".um-int-tg-next", ".um-int-foot-status > span:last-child"], sides: SHEET_PARTS.sides, open: openTelegram(node, "steps"), must: (view) => [".um-int-tg-path .u-ic", ".um-int-qr-lead", ".um-int-tg-next", ...(view.name === "phone" ? [] : [".um-int-foot-status > span:last-child"])], mark: "um-int-tg-path", marks: 2 },
+  { name: "telegram-stopped", ...TG, words: [".um-int-status > span", ".um-int-row-s"], open: openTelegram(node, "stopped"), must: () => [".um-int-status > span"] },
+  { name: "telegram-back", ...TG, words: [".um-int-setup .u-field-h"], open: openTelegram(node, "back"), must: () => [".um-int-way > .u-ic", ".um-int-setup .u-field-h"], mark: "um-int-way", points: "right" },
+  { name: "telegram-phone", ...TG, words: [".um-int-tg .u-field-h"], open: openTelegram(node, "phone"), must: () => [".um-int-tg .u-field-h"] },
+  { name: "telegram-code", ...TG, words: [".um-int-tg .u-field-h"], open: openTelegram(node, "code"), must: () => [".um-int-tg .u-field-h"] },
+  { name: "telegram-password", ...TG, words: [".um-int-tg-sub", ".um-int-tg-line"], open: openTelegram(node, "password"), must: () => [".um-int-tg-sub", ".um-int-tg-line"] },
+  { name: "telegram-named", ...TG, words: [".um-int-setup .um-int-say"], open: openTelegram(node, "named"), close: forgetTelegram, must: () => [".um-int-setup .um-int-say"] },
+  { name: "telegram-connected", ...TG, ends: [".us-page"], words: [".um-int-lead", ".um-int-about", ".us-page .us-row-s"], open: openTelegram(node, "connected"), close: forgetTelegram, must: () => [".um-int-lead", ".us-page .us-row-s"] },
 ];
 
 /** In the page: every directional mark's tip vector, ink box and row box (marks kept in `__rtlMarks` for the pair). */
@@ -513,7 +627,7 @@ const CHARS = `const charsOf = (el) => {
         const r = document.createRange();
         r.setStart(t, i); r.setEnd(t, i + 1);
         const b = r.getBoundingClientRect();
-        if (b.width > 0) out.push({ c: t.textContent[i], l: b.left, r: b.right, t: b.top, b: b.bottom });
+        if (b.width > 0) out.push({ e: t.parentElement, c: t.textContent[i], l: b.left, r: b.right, t: b.top, b: b.bottom });
       }
     }
     return out;
@@ -521,26 +635,102 @@ const CHARS = `const charsOf = (el) => {
   const RTLCH = /[\\u0590-\\u08FF\\uFB1D-\\uFDFF\\uFE70-\\uFEFF]/;
   const same = (a, b) => a.t < b.b - 2 && b.t < a.b - 2;`;
 
-/** In the page, right to left: words that may be cut show their first letters, in order, on the page's edge. */
+/** In the page, right to left: words that may be cut show their first letters, in order, on the page's edge. Arabic ones
+ *  open on the box's right edge too, and are cut at their left. */
 const OWN = (sels) => `(() => {
   ${CHARS}
-  const out = { by: {}, cut: {}, bad: [] };
+  const out = { by: {}, cut: {}, arabic: {}, bad: [] };
   for (const sel of ${J(sels)})
     for (const el of [...document.querySelectorAll(sel)].filter((e) => e.getClientRects().length).slice(0, 24)) {
-      const cs = getComputedStyle(el), box = el.getBoundingClientRect(), chars = charsOf(el);
-      if (chars.length < 2 || chars.some((x) => RTLCH.test(x.c))) continue;
+      const cs = getComputedStyle(el), box = el.getBoundingClientRect();
+      // What a part inside it cuts off is not on its line.
+      const all = charsOf(el), chars = all.filter((x) => { if (x.e === el || getComputedStyle(x.e).overflowX === 'visible') return true; const b = x.e.getBoundingClientRect(); return x.l >= b.left - 1 && x.r <= b.right + 1; });
+      if (chars.length < 2) continue;
+      const letter = chars.find((x) => /\\p{L}/u.test(x.c)), arabic = !!letter && RTLCH.test(letter.c);
+      if (!arabic && chars.some((x) => RTLCH.test(x.c))) continue;
       const left = box.left + parseFloat(cs.paddingLeft) + parseFloat(cs.borderLeftWidth), right = box.right - parseFloat(cs.paddingRight) - parseFloat(cs.borderRightWidth);
       const label = sel + ' "' + el.textContent.trim().replace(/\\s+/g, ' ').slice(0, 48) + '"';
       const line = chars.filter((x) => same(x, chars[0])), end = line.at(-1);
-      const cut = Math.max(...line.map((x) => x.r)) > right + 1 || Math.min(...line.map((x) => x.l)) < left - 1;
+      const cut = chars.length < all.length || Math.max(...line.map((x) => x.r)) > right + 1 || Math.min(...line.map((x) => x.l)) < left - 1;
+      if (arabic) {
+        out.arabic[sel] = (out.arabic[sel] ?? 0) + 1;
+        if (Math.abs(chars[0].r - right) > 1.5 || line.some((x) => x.r > chars[0].r + 0.5)) out.bad.push(label + ': Arabic words off their start edge (' + Math.round(chars[0].r) + ' of ' + Math.round(right) + ')');
+        if (line.length === chars.length && !cut && (RTLCH.test(end.c) || end.c === '.' ? line.some((x) => x.l < end.l - 0.5) : end.r > chars[0].l)) out.bad.push(label + ': Arabic words, out of order');
+        continue;
+      }
       out.by[sel] = (out.by[sel] ?? 0) + 1;
       if (cut) out.cut[sel] = (out.cut[sel] ?? 0) + 1;
       // A box turned with its words takes its own uneven sides (a hairline, its room) to the wrong end.
       if (el.hasAttribute('dir') && (cs.borderLeftWidth !== cs.borderRightWidth || cs.paddingLeft !== cs.paddingRight)) out.bad.push(label + ': its box turned with its words, sides ' + [cs.borderLeftWidth, cs.paddingLeft, cs.paddingRight, cs.borderRightWidth].join(' '));
       if (chars[0].l < left - 1 || chars[0].r > right + 1) out.bad.push(label + ': cut at its first letters');
       if (line.some((x) => x.l < chars[0].l - 0.5) || line.some((x) => x.r > end.r + 0.5)) out.bad.push(label + ': out of order');
-      if (!cut && line.length === chars.length && Math.abs(end.r - right) > 1.5) out.bad.push(label + ': off its start edge (' + Math.round(end.r) + ' of ' + Math.round(right) + ')');
+      // What the box draws after its words (::after, the comma of who started it) stands between them and its edge.
+      const drawn = /^"(.+)"$/.exec(getComputedStyle(el, '::after').content), pen = document.createElement('canvas').getContext('2d');
+      pen.font = cs.font;
+      if (!cut && line.length === chars.length && Math.abs(end.r + (drawn ? pen.measureText(drawn[1]).width : 0) - right) > 1.5) out.bad.push(label + ': off its start edge (' + Math.round(end.r) + ' of ' + Math.round(right) + ')');
     }
+  return out;
+})()`;
+
+/** In the page: how far a box as wide as its words stands from its parent's start edge. */
+const STAND = (sels) => `(() => {
+  const rtl = getComputedStyle(document.documentElement).direction === 'rtl';
+  return ${J(sels)}.flatMap((sel) => [...document.querySelectorAll(sel)].filter((e) => e.getClientRects().length).slice(0, 24).map((e) => {
+    const r = e.getBoundingClientRect(), p = e.parentElement.getBoundingClientRect(), c = getComputedStyle(e.parentElement);
+    return { sel, words: e.textContent.trim().slice(0, 40), off: rtl ? p.right - parseFloat(c.paddingRight) - r.right : r.left - p.left - parseFloat(c.paddingLeft), over: r.width - p.width };
+  }));
+})()`;
+
+/** In the page: each two-line row's comma. The time opens on a space; who started it draws the comma, only before a time;
+ *  marked as a long swipe left marks it (kit/swipeRow.ts), a row draws neither. */
+const COMMA = `(() => {
+  const out = { timed: 0, untimed: 0, cut: 0, bad: [] };
+  for (const li of [...document.querySelectorAll('.ags .ags-r2')].filter((e) => e.getClientRects().length)) {
+    const by = li.querySelector('.ags-by'), at = li.querySelector('.ags-at'), after = () => getComputedStyle(by, '::after').content;
+    const label = '"' + li.querySelector('.ags-l2').textContent.trim().slice(0, 48) + '"';
+    out[at ? 'timed' : 'untimed']++;
+    if (at && by.scrollWidth > by.clientWidth + 1) out.cut++;
+    if (at && !/^ [^ ,]/.test(at.textContent)) out.bad.push(label + ': its time opens on ' + JSON.stringify(at.textContent.slice(0, 2)));
+    if (/[,\\u060C]\\s*$/.test(by.textContent)) out.bad.push(label + ': the comma among its words');
+    if (at ? after() !== '","' : after() !== 'none') out.bad.push(label + ': draws ' + after() + (at ? ' before its time' : ' with no time'));
+    const was = ['data-sw-dir', 'data-sw-full'].map((n) => [n, li.getAttribute(n)]);
+    li.setAttribute('data-sw-dir', 'left'); li.setAttribute('data-sw-full', '');
+    if (after() !== 'none' || (at && at.checkVisibility())) out.bad.push(label + ': swiped long, still draws ' + after());
+    for (const [n, v] of was) v === null ? li.removeAttribute(n) : li.setAttribute(n, v);
+  }
+  return out;
+})()`;
+
+/** In the page, right to left: every block of Latin words under these parts (a block: what its words' lines are laid out
+ *  in), its first character leading its first line and its last closing its last; one that starts on the page's edge
+ *  (not centred, not beside an icon) has its last line there too. */
+const ENDS = (roots) => `(() => {
+  ${CHARS}
+  const out = { read: 0, closed: 0, bad: [] };
+  const hosts = new Set();
+  for (const root of ${J(roots)}.flatMap((r) => [...document.querySelectorAll(r)].filter((e) => e.getClientRects().length))) {
+    const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let t = walk.nextNode(); t; t = walk.nextNode()) {
+      if (!t.textContent.trim() || t.parentElement.closest('.sr, .u-sr, svg, [hidden], [inert]') || !t.parentElement.getClientRects().length) continue;
+      let host = t.parentElement;
+      while (/^(inline|contents)$/.test(getComputedStyle(host).display)) host = host.parentElement;
+      hosts.add(host);
+    }
+  }
+  for (const el of hosts) {
+    // Its own words: a block inside it is read by itself.
+    const inner = [...hosts].filter((h) => h !== el && el.contains(h));
+    const all = charsOf(el), theirs = inner.flatMap(charsOf), chars = all.filter((x) => !theirs.some((y) => y.l === x.l && y.t === x.t && y.c === x.c));
+    if (chars.length < 2 || chars.some((x) => RTLCH.test(x.c)) || !chars.some((x) => /[A-Za-z0-9]/.test(x.c))) continue;
+    const cs = getComputedStyle(el), end = chars.at(-1), first = chars.filter((x) => same(x, chars[0])), last = chars.filter((x) => same(x, end));
+    const label = (el.className ? '.' + String(el.className).trim().replace(/\\s+/g, '.') : el.parentElement.className + ' > ' + el.tagName.toLowerCase()) + ' "' + el.textContent.trim().replace(/\\s+/g, ' ').slice(0, 60) + '"';
+    out.read++;
+    if (/[^A-Za-z0-9]/.test(end.c)) out.closed++;
+    if (first.some((x) => x.l < chars[0].l - 0.5)) out.bad.push(label + ': does not open on its first character');
+    if (last.some((x) => x.r > end.r + 0.5)) out.bad.push(label + ': "' + end.c + '" is not at its end');
+    const right = el.getBoundingClientRect().right - parseFloat(cs.paddingRight) - parseFloat(cs.borderRightWidth);
+    if (cs.direction === 'rtl' && /^(block|list-item|inline-block|flow-root)$/.test(cs.display) && /^(start|right)$/.test(cs.textAlign) && !inner.length && Math.abs(Math.max(...last.map((x) => x.r)) - right) > 1.5) out.bad.push(label + ': its last line off the start edge (' + Math.round(end.r) + ' of ' + Math.round(right) + ')');
+  }
   return out;
 })()`;
 
@@ -779,10 +969,28 @@ export async function runProbes({ only = null, telegram = false, signal = null }
           }
           if (s.own) {
             const o = await app.run(OWN(s.own));
-            said(`${where}: ${J(o.by)} written their own way, cut ${J(o.cut)}`);
+            said(`${where}: ${J(o.by)} written their own way, cut ${J(o.cut)}, in Arabic ${J(o.arabic)}`);
             for (const m of s.must?.(view) ?? []) if (s.own.includes(m) && !o.by[m]) failures.push(`${where}: no ${m} on the page to read`);
             for (const m of s.cut?.(view) ?? []) if (!o.cut[m]) failures.push(`${where}: no ${m} longer than its room, so none to see cut`);
+            for (const m of s.arabic?.(view) ?? []) if (!o.arabic[m]) failures.push(`${where}: no ${m} in Arabic to read`);
             failures.push(...o.bad.map((b) => `${where}: ${b}`));
+          }
+          if (s.stand) {
+            const st = await app.run(STAND(s.stand));
+            said(`${where}: ${st.length} boxes on their row's start edge`);
+            for (const x of st) if (Math.abs(x.off) > 1 || x.over > 1) failures.push(`${where}: ${x.sel} "${x.words}" stands ${x.off.toFixed(1)}px off its row's start edge${x.over > 1 ? `, ${x.over.toFixed(1)}px wider than it` : ""}`);
+          }
+          if (s.comma?.(view)) {
+            const c = await app.run(COMMA);
+            said(`${where}: commas ${J({ timed: c.timed, untimed: c.untimed, cut: c.cut })}`);
+            if (!c.timed || !c.untimed || !c.cut) failures.push(`${where}: no row with a time, without one or cut before it: ${J(c)}`);
+            failures.push(...c.bad.map((b) => `${where}: ${b}`));
+          }
+          if (s.ends) {
+            const e = await app.run(ENDS(s.ends));
+            said(`${where}: ${e.read} blocks of words, ${e.closed} closed by a mark`);
+            if (e.read < 4) failures.push(`${where}: too few words to read: ${J(e)}`);
+            failures.push(...e.bad.map((b) => `${where}: ${b}`));
           }
           if (s.prose) {
             const p = await app.run(PROSE);

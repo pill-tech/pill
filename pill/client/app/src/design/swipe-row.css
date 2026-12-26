@@ -21,10 +21,11 @@
 html[data-u-at="phone"] .bd .app li.ags-r2[data-sw-dir=left]{--_ags-start:var(--u-gutter);--_ags-end:var(--u-gutter)}
 .bd .app li.ags-r2[data-sw-dir=left]:is([data-sw=open],[data-sw=close]){transition:padding-inline-end .22s cubic-bezier(.16,1,.3,1),background-color .22s ease-out}
 /* A long swipe takes most of the row: the state word and Pin (a narrow pane's, an iPad's in portrait) give their columns
-   up to the title, one column then, as a column row's mark does; and the time gives its room to who started it, so the
-   second line ends in one ellipsis. */
+   up to the title, one column then, as a column row's mark does; and the time gives its room to who started it, its
+   comma too, so the second line ends in one ellipsis. */
 .bd .app li.ags-r2[data-sw-dir=left][data-sw-full]{grid-template-columns:minmax(0,1fr)}
 .bd .app li.ags-r2[data-sw-dir=left][data-sw-full]>:is(.ags-w,.ags-pin),.bd .app li.ags-r2[data-sw-dir=left][data-sw-full] .ags-at{display:none}
+.bd .app li.ags-r2[data-sw-dir=left][data-sw-full] .ags-by::after{content:none}
 /* A narrow pane (an iPad's Split View beside the sidebar) has no room for them beside the open tray either: Pin gives up
    its column first (the tray's Pin is a swipe right away), then, narrower still, the state word, so the title keeps its
    start and nothing stands under More. The pane's own width: the phone's rows have no Pin, and keep their word. */
