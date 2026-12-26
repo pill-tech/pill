@@ -192,8 +192,8 @@ fn identity_center_is_a_second_way_in_and_old_profiles_keep_their_key() {
         let words: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
         assert!(manifest.runtime.blocked_subcommands.iter().any(|prefix| prefix == &words), "{words:?}");
     }
-    // Identity Center is offered first, as `setup_note` leads with it; its
-    // check runs in the profile's own region (`AWS_REGION`), never a fixed one.
+    // Identity Center is offered first, with no key to copy; its check runs
+    // in the profile's own region (`AWS_REGION`), never a fixed one.
     assert_eq!(manifest.auth.providers.first().map(|way| way.id.as_str()), Some("sso"));
     assert!(!sso.test_args.iter().any(|arg| arg == "--region"), "{:?}", sso.test_args);
 }

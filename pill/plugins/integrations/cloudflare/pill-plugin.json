@@ -12,7 +12,6 @@
   "about": "Covers every Cloudflare product, from DNS records and cache purges to Workers deploys, R2 buckets and firewall rules.",
   "tags": ["cloudflare", "dns", "workers", "r2", "d1", "kv", "cdn", "zero-trust", "domains", "tunnels", "waf", "pages", "cache"],
   "setup_url": "https://dash.cloudflare.com",
-  "setup_note": "Sign in with your Cloudflare account in your browser, or paste an API token.",
   "category": "software_cloud",
   "subcategory": "cloud_servers",
   "tier": "open_source_cli",

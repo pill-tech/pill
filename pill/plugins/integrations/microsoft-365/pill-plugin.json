@@ -35,7 +35,6 @@
     "sharepoint"
   ],
   "setup_url": "https://microsoft.com/devicelogin",
-  "setup_note": "Pick your account type, then enter the code Pill shows on Microsoft's sign-in page.",
   "tips": [
     {
       "title": "Work accounts may need an admin",

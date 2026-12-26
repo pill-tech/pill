@@ -23,10 +23,10 @@ type Branded = Partial<Pick<Entry, "id" | "name" | "auth" | "runs">>;
 
 /**
  * Whether there is anything to say. A page alone is a guide for a member's own plugin only, and only where it is linked
- * (`guideLink`): a built-in has to name one (`setup_url`), so one that writes no line and no steps says its ways guide
- * themselves (Email's seven providers).
+ * (`guideLink`), so not where the form under the guide links to it already (`formLinks`): a built-in has to name one
+ * (`setup_url`), so one that writes no line and no steps says its ways guide themselves (Email's providers, AWS's two).
  */
-export const guided = (e: Guided): boolean => !!e.setupNote || !!e.setupStepItems.length || (!!e.plugin && !!guideLink(e));
+export const guided = (e: Guided, formLinks: readonly string[] = []): boolean => !!e.setupNote || !!e.setupStepItems.length || (!!e.plugin && !!guideLink(e, formLinks));
 
 /**
  * Whether the kind's own body draws the steps (waves/active #57526): a hosted server's sign-in with the member's own
@@ -49,12 +49,13 @@ const LED: ReadonlySet<string> = new Set(["device_code", "qr_code", "local_permi
  * - Where the kind's body leads the member through it (a code to paste back from its page too), the line alone, and only
  *   until it waits (`working`): what it shows then (the code, the QR, the code's field) is the one thing to look at.
  * - Nothing where the kind draws the steps. Asked after the one above: a code pasted back is `oauth_pkce` as well.
+ * - Nothing where its page is all there is and the way's form links to it (`formLinks`).
  */
-export function guideOnSheet(e: Guided, way: RawWay, at: { working: boolean; before: boolean }): "whole" | "line" | "" {
+export function guideOnSheet(e: Guided, way: RawWay, at: { working: boolean; before: boolean }, formLinks: readonly string[] = []): "whole" | "line" | "" {
   if (at.before) return "";
   if (LED.has(way.flow ?? "") || pastesCode(way)) return e.setupNote && !at.working ? "line" : "";
   if (hasInlineSetupGuide(e, way)) return "";
-  return guided(e) ? "whole" : "";
+  return guided(e, formLinks) ? "whole" : "";
 }
 
 /** Where a link goes, by its site: "Open docs.stripe.com". */
@@ -108,7 +109,7 @@ export function guideLink(e: Pick<Entry, "setupUrl"> & Branded, formLinks: reado
 export const stepSays = (s: { text: string; copy?: string }): { text: string; copy?: string } =>
   s.copy && /\{[^{}]*\}/.test(s.copy) ? { text: s.text.replace(/:\s*$/, ", shown when you connect.") } : { text: s.text, copy: s.copy };
 
-/** The guide. `formLinks`: the pages the form under it links to. `brief`: its line alone. */
+/** The guide, or nothing where it has nothing to say. `formLinks`: the pages the form under it links to. `brief`: its line alone. */
 export function SetupGuide(props: { entry: Guided; formLinks?: readonly string[]; brief?: boolean }): JSX.Element {
   // On a hub that catches returns, in its words: nothing is carried back by hand.
   const caught = () => captureOffered() === true && !!props.entry.name;
@@ -122,53 +123,55 @@ export function SetupGuide(props: { entry: Guided; formLinks?: readonly string[]
     return href === link() ? "" : href;
   };
   return (
-    <div class={steps().length ? "um-int-setup-guide um-int-setup-guide-steps" : "um-int-setup-guide"}>
-      <Show when={note()}>{(n) => <p class="um-int-setup-guide-n">{n()}</p>}</Show>
-      <Show when={steps().length || link()}>
-        <div class="um-int-setup-guide-a">
-          <Show when={steps().length}>
-            <details class="um-int-setup-guide-x">
-              <summary class="um-int-why-t">
-                <span>{count(steps().length, "step")}</span>
-                <Ic i="i-chev" class="ic s um-int-why-i" />
-              </summary>
-              <ol class="um-int-steps">
-                <For each={steps()}>
-                  {(s) => (
-                    <li>
-                      <div>
-                        <span>{stepSays(s).text}</span>
-                        <Show when={stepSays(s).copy}>
-                          {(v) => (
-                            <span class="um-int-setup-guide-v">
-                              <code dir="ltr">{v()}</code>
-                              <CopyButton text={v} label="Copy" />
-                            </span>
-                          )}
-                        </Show>
-                        <Show when={stepLink(s.url)}>
-                          {(href) => (
-                            <OutLink class="um-int-setup-guide-l" href={href()}>
-                              <span title={href()}>{openSays(href())}</span>
-                            </OutLink>
-                          )}
-                        </Show>
-                      </div>
-                    </li>
-                  )}
-                </For>
-              </ol>
-            </details>
-          </Show>
-          <Show when={link()}>
-            {(href) => (
-              <OutLink class="um-int-setup-guide-l um-int-setup-guide-u" href={href()}>
-                <span title={href()}>{openSays(href())}</span>
-              </OutLink>
-            )}
-          </Show>
-        </div>
-      </Show>
-    </div>
+    <Show when={note() || steps().length || link()}>
+      <div class={steps().length ? "um-int-setup-guide um-int-setup-guide-steps" : "um-int-setup-guide"}>
+        <Show when={note()}>{(n) => <p class="um-int-setup-guide-n">{n()}</p>}</Show>
+        <Show when={steps().length || link()}>
+          <div class="um-int-setup-guide-a">
+            <Show when={steps().length}>
+              <details class="um-int-setup-guide-x">
+                <summary class="um-int-why-t">
+                  <span>{count(steps().length, "step")}</span>
+                  <Ic i="i-chev" class="ic s um-int-why-i" />
+                </summary>
+                <ol class="um-int-steps">
+                  <For each={steps()}>
+                    {(s) => (
+                      <li>
+                        <div>
+                          <span>{stepSays(s).text}</span>
+                          <Show when={stepSays(s).copy}>
+                            {(v) => (
+                              <span class="um-int-setup-guide-v">
+                                <code dir="ltr">{v()}</code>
+                                <CopyButton text={v} label="Copy" />
+                              </span>
+                            )}
+                          </Show>
+                          <Show when={stepLink(s.url)}>
+                            {(href) => (
+                              <OutLink class="um-int-setup-guide-l" href={href()}>
+                                <span title={href()}>{openSays(href())}</span>
+                              </OutLink>
+                            )}
+                          </Show>
+                        </div>
+                      </li>
+                    )}
+                  </For>
+                </ol>
+              </details>
+            </Show>
+            <Show when={link()}>
+              {(href) => (
+                <OutLink class="um-int-setup-guide-l um-int-setup-guide-u" href={href()}>
+                  <span title={href()}>{openSays(href())}</span>
+                </OutLink>
+              )}
+            </Show>
+          </div>
+        </Show>
+      </div>
+    </Show>
   );
 }

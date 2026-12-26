@@ -30,7 +30,6 @@
     "sync"
   ],
   "setup_url": "https://vdirsyncer.pimutils.org/en/stable/tutorial.html",
-  "setup_note": "Choose where your calendars and contacts live, then sign in. With Google, a browser opens twice on the machine this runs on: approve Calendar, then Contacts.",
   "category": "everyday_personal",
   "tier": "open_source_cli",
   "license": "BSD-3-Clause",

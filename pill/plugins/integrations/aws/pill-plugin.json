@@ -12,7 +12,6 @@
   "about": "Reaches every Amazon Web Services product, from S3 buckets and EC2 instances to Lambda functions and cost checks.",
   "tags": ["aws", "amazon-web-services", "cloud", "s3", "ec2", "iam", "lambda", "cloudformation", "cloudwatch", "ecs", "eks", "servers", "buckets"],
   "setup_url": "https://console.aws.amazon.com/iam/home#/security_credentials",
-  "setup_note": "Sign in through your AWS access portal (IAM Identity Center), or paste an access key for a scoped IAM user.",
   "category": "software_cloud",
   "subcategory": "cloud_servers",
   "tier": "open_source_cli",
@@ -573,7 +572,6 @@
             "label": "Access key ID",
             "env": "AWS_ACCESS_KEY_ID",
             "placeholder": "AKIA...",
-            "hint": "Prefer a key for an IAM user scoped to what agents should do, not the root user.",
             "code": true,
             "create_url": "https://console.aws.amazon.com/iam/home#/security_credentials",
             "create_label": "Create an access key",
@@ -591,8 +589,8 @@
           {
             "name": "session_token",
             "env": "AWS_SESSION_TOKEN",
-            "label": "Session token (temporary credentials only)",
-            "hint": "Only for temporary ASIA... keys from STS; leave empty for a long-term key. For IAM Identity Center, connect with it instead.",
+            "label": "Session token",
+            "hint": "Only for temporary ASIA... keys from STS. For IAM Identity Center, connect with it instead.",
             "required": false
           }
         ],

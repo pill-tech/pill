@@ -288,7 +288,56 @@ test("the guide: an address that is not safe is never a link, and its step keeps
   const page = { setupUrl: "https://example.com", setupStepItems: [] };
   assert.equal(S.guided(page), false);
   assert.equal(S.guided({ ...page, plugin: true }), true);
-  assert.deepEqual(CAT.filter((e) => !S.guided(e)).map((e) => e.id), ["emails"], "every other built-in has guidance");
+  assert.deepEqual(CAT.filter((e) => !S.guided(e)).map((e) => e.id).sort(), ["aws", "cloudflare", "emails", "gitlab", "microsoft-365"], "every other built-in has guidance");
+});
+
+test("a plugin whose page is all it says gets no empty guide where its form links to that page", () => {
+  const page = "https://example.com/settings/tokens";
+  const own = (more) => ({ plugin: true, setupUrl: page, setupStepItems: [], ...more });
+  const key = { flow: "api_key_guided", secrets: [{ name: "token", create_url: page }] };
+  const on = (e, way = key) => [S.guideOnSheet(e, way, IDLE, formOf(way)), guide(e, formOf(way))];
+  assert.deepEqual(on(own()), ["", []], "nothing left to say, nothing drawn");
+  assert.deepEqual(on(own(), { flow: "api_key_guided", fields: [{ name: "id", create_url: page }] }), ["", []], "a plain input's page counts too");
+  // A page the form does not link to, a line or a step is still said, in one panel.
+  for (const [e, way, says] of [
+    [own({ setupUrl: "https://docs.example.com/start" }), key, "Open docs.example.com"],
+    [own(), { flow: "api_key_guided", secrets: [{ name: "token" }] }, "Open example.com"],
+    [own({ setupNote: "Make a read-only token." }), key, "Make a read-only token."],
+    [own({ setupStepItems: [{ text: "Open Tokens." }] }), key, "1 stepOpen Tokens."],
+  ]) {
+    const [at, drawn] = on(e, way);
+    assert.equal(at, "whole", says);
+    assert.equal(drawn.length, 1, says);
+    assert.equal(words(drawn), says);
+  }
+  // Its own page has no form, so the page is linked there.
+  assert.equal(S.guided(own()), true);
+  assert.equal(words(guide(own())), "Open example.com");
+  // Nothing at all to say, whoever asks: no panel, its line alone (`brief`) included.
+  assert.deepEqual(guide({ setupStepItems: [] }), []);
+  assert.deepEqual(guide(own(), [], true), []);
+  assert.match(source(`${DIR}/SetupSheet.tsx`), /guideOnSheet\(e, wayOf\(provider\(\)\), \{[^}]*\}, formLinks\(\)\)/, "the sheet asks with its form's own links");
+});
+
+test("built-ins whose ways each say their own setup have no line over them all (#75467)", () => {
+  // Read from the manifest: vdirsyncer is held back from the catalog (`HIDDEN_CATALOG_IDS`).
+  const shipped = (id) => C.toEntry(BUNDLED_MANIFESTS.find((m) => m.folder === id));
+  for (const id of ["aws", "cloudflare", "gitlab", "microsoft-365", "vdirsyncer"]) {
+    const e = shipped(id);
+    assert.equal(e.setupNote, undefined, id);
+    assert.equal(S.guided(e), false, `${id}: no Setup section on its page`);
+    assert.ok(waysOf(e).length > 1, id);
+    for (const w of waysOf(e)) assert.equal(S.guideOnSheet(e, w, IDLE, formOf(w)), "", `${id}:${w.id}`);
+  }
+  // What only one way needs is said on that way.
+  const twice = waysOf(shipped("vdirsyncer")).filter((w) => [...(w.fields ?? []), ...(w.secrets ?? [])].some((d) => /A browser opens twice on the machine this runs on: approve Calendar, then Contacts\./.test(d.create_note ?? "")));
+  assert.deepEqual(twice.map((w) => w.id), ["google"]);
+  // Beside the link that makes the key, and not again under its field.
+  const [key] = waysOf(byId("aws")).find((w) => w.id === "access_key").fields;
+  assert.equal(key.name, "access_key_id");
+  assert.match(key.create_note, /IAM user scoped/);
+  assert.equal(key.hint, undefined);
+  assert.match(waysOf(byId("gitlab"))[0].fields[0].hint, /own GitLab/);
 });
 
 test("Email's ways guide themselves, and a recommendation never stands over a guide: one panel at most (#57499)", () => {

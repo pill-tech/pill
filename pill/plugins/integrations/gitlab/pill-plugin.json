@@ -12,7 +12,6 @@
   "about": "Works with gitlab.com or your own server, from merge request reviews to pipeline job logs and releases.",
   "tags": ["gitlab", "git", "merge-requests", "issues", "pipelines", "ci", "releases", "code-review", "source-control", "mr", "repos", "cd"],
   "setup_url": "https://gitlab.com/users/sign_in",
-  "setup_note": "Sign in through your browser, or paste a personal access token. Both work with gitlab.com or your own GitLab server.",
   "category": "software_cloud",
   "subcategory": "code",
   "tier": "open_source_cli",

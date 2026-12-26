@@ -8671,8 +8671,14 @@ fn calendars_and_contacts_render_their_config_per_way_with_no_secret_and_no_inje
     for host in ["icloud.com.evil.example", "evilicloud.com", "apple.com", "www.fastmail.com", "evil.googleusercontent.com"] {
         assert!(!reached(host), "{host}");
     }
-    let note = dav.setup_note.as_deref().unwrap();
-    assert!(!note.contains(".vdirsyncer") && !note.contains("password.fetch"), "no config by hand: {note}");
+    // Each way says its own setup, so no line stands over them all; that a
+    // browser opens twice is said on Google's way alone.
+    assert_eq!(dav.setup_note, None);
+    for way in &dav.auth.providers {
+        let said = serde_json::to_string(way).unwrap();
+        assert_eq!(said.contains("A browser opens twice on the machine this runs on: approve Calendar, then Contacts."), way.id == "google", "{}", way.id);
+        assert!(!said.contains(".vdirsyncer") && !said.contains("password.fetch"), "no config by hand: {said}");
+    }
 }
 
 /// Email: Himalaya v3 reads the profile's own config on macOS and Linux

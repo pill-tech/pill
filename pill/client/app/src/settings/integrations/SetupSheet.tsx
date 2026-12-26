@@ -2452,7 +2452,7 @@ function Frame(props: FrameProps): JSX.Element {
   /** What is drawn of how it is set up: nothing while a raise is waited on, which is the one thing asked then. */
   // Your Browser's sheet draws none: its chips and its consent say it already, naming the machine (its lines say "this
   // Mac", which a phone reading them is not) and what Standard does to Dia (they say it is never restarted).
-  const guide = () => (listing() || stage() === "done" || gone() || wayGone || !raiseSettled() || uni ? "" : guideOnSheet(e, wayOf(provider()), { working: stage() === "working", before: !!again?.health_last_ok_at }));
+  const guide = () => (listing() || stage() === "done" || gone() || wayGone || !raiseSettled() || uni ? "" : guideOnSheet(e, wayOf(provider()), { working: stage() === "working", before: !!again?.health_last_ok_at }, formLinks()));
 
   const sheetTitle = () => (
     <span class="um-int-sheet-t">
