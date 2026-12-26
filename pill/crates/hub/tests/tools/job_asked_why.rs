@@ -5,6 +5,9 @@
 //! not open carries none either: `tools`' own unit test.)
 //!
 //! Run with `cargo test -p pill-hub --test tools job_asked_why::`.
+//!
+//! Unix only: its stand-in sandbox provider is a `/bin/sh` script.
+#![cfg(unix)]
 
 use crate::common;
 

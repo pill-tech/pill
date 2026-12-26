@@ -4507,7 +4507,7 @@ impl Jobs {
     }
 
     /// The sandboxes asked for its jobs, to be asked for one in a test.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn creating_for_tests(&self) -> &crate::sandboxes::PendingCreates {
         &self.sandboxes.get().expect("its sandbox jobs set up").creating
     }
