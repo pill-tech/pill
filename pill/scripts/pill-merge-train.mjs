@@ -81,7 +81,9 @@
 //      runs it after), the prebuilt Office and PDF WASMs' SHA256SUMS + SOURCES
 //      checks (each crate's client-wasm-sources.sh --check, no build, <1 s)
 //      when a file one is built from changed (touchesOfficeWasm,
-//      touchesPdfWasm), and clippy + tests for only the Rust crates the
+//      touchesPdfWasm; with the PDF one, its fonts' upstream pins,
+//      pack-assets.py --check), the client's bundled licences against their
+//      sources when either changed (touchesClientLicenses), and clippy + tests for only the Rust crates the
 //      batch touched (untouched crates keep their Step 4 receipts).
 //   7. Red: bisect the stack (smallest failing prefix), eject only the
 //      culprit with the failing log, and verify what is left. Repeat until
@@ -238,6 +240,10 @@ export const PDF_WASM_SOURCES = "pill/crates/pdf-wasm/scripts/client-wasm-source
 export const PDF_WASM_SOURCES_TEST = "pill/scripts/tests/pdf-wasm-sources.sh";
 /** The prebuilt PDF WASM's folder in the app. */
 export const PDF_WASM_PREBUILT = "pill/client/app/src/deliverables/pdf/wasm/";
+/** Holds the PDF engine's fonts and their licences to their publishers' sha256s (`--check`: offline, no build). */
+export const PDF_FONT_PINS = "pill/crates/pdf-wasm/scripts/pack-assets.py";
+/** Holds the licence texts and notices the client ships to their sources (`--check`: offline, no build). */
+export const CLIENT_LICENSES = "pill/scripts/client-licenses.mjs";
 const PRIORITY_RANK = { p0: 0, p1: 1, p2: 2 }; // unlabelled ranks 3, p3 and lower after it
 /** Labels a coordinator puts on a root to keep it out of a batch for now. */
 export const HOLD_LABELS = Object.freeze(["hold", "release_hold", "release_gate", "merge_after"]);
@@ -1511,6 +1517,15 @@ export function planVerification(files, fs, plan = {}) {
       add({ name: "pill/scripts: pdf-wasm-sources.sh", cwd: ".", cmd: `bash ${sh(PDF_WASM_SOURCES_TEST)}`, keys: ["scripts:pdf-wasm-sources"] });
     }
   }
+  // Beside it, the crate's fonts and licences against their publishers' sha256s: the check above only says the copies
+  // are the crate's.
+  if (touchesPdfWasm(files) && fs.exists(PDF_FONT_PINS)) {
+    add({ name: "pdf: fonts are their publishers'", cwd: ".", cmd: `python3 -I ${sh(PDF_FONT_PINS)} --check`, keys: ["pdf:font-pins"] });
+  }
+  // The client's bundled licence texts and notices, against what they are copies of.
+  if (touchesClientLicenses(files) && fs.exists(CLIENT_LICENSES)) {
+    add({ name: "client: bundled licences match their sources", cwd: ".", cmd: `node ${sh(CLIENT_LICENSES)} --check`, keys: ["client:licenses"] });
+  }
 
   // Rust: clippy + tests for only the crates touched, grouped by workspace.
   const workspaces = new Map();
@@ -2169,6 +2184,23 @@ export function touchesOfficeWasm(files) {
  */
 export function touchesPdfWasm(files) {
   return files.some((f) => (f.startsWith("pill/crates/pdf-wasm/") && !neverCompiledIn(f)) || f === "rust-toolchain.toml" || f.startsWith(PDF_WASM_PREBUILT));
+}
+
+/**
+ * Whether `files` touch the licence texts and notices the client ships
+ * (public/licenses), what they are copies of (client-licenses.mjs says which:
+ * the repository's notices, and the texts beside the fonts and the PDF
+ * engine's data), or that script.
+ */
+export function touchesClientLicenses(files) {
+  return files.some(
+    (f) =>
+      f === "THIRD_PARTY_NOTICES.md" ||
+      f === "NOTICE" ||
+      f === CLIENT_LICENSES ||
+      f.startsWith("pill/client/app/public/licenses/") ||
+      /^pill\/(?:client\/app\/(?:public|src\/deliverables\/office)\/fonts|crates\/pdf-wasm\/assets(?:\/stamp-fonts)?)\/(?:OFL|LICENSE)-[^/]+\.txt$/.test(f),
+  );
 }
 
 /**

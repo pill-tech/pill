@@ -46,7 +46,14 @@ adaptations, bundled libraries such as three.js, fonts and icons) keep their
 own licenses. They are listed in THIRD_PARTY_NOTICES.md, and some carry their
 license file beside them (pill/client/app/src/board/pillPal/vendor/LICENSE for
 three.js; the SIL Open Font License files in pill/client/app/public/fonts/ for
-Instrument Sans and JetBrains Mono).
+Instrument Sans and JetBrains Mono). The web, desktop, iOS and Android apps
+carry, in their licenses/ folder (pill/client/app/public/licenses/), this file,
+THIRD_PARTY_NOTICES.md, the full SIL Open Font License 1.1 text of every font
+the web client bundles, and the full license or notice texts for its bundled
+copyleft (LGPL-3.0 with GPL-3.0), EPL-2.0, Apache-2.0, Unicode-3.0 and vendored
+BSD components. They do not carry a separate license text for every npm, Rust
+or Android library: pill/docs/licenses.md and the lock files named below are
+the inventory of those.
 
 pill/vendor/pill-link holds the source of the pill.link relay and its client
 crates, vendored at commit 77ad9c1 and synced since (latest 7bc0476;
@@ -86,9 +93,15 @@ keeps its own license. pill/docs/licenses.md has the full inventory. In short:
   crates.io at the versions in the lock files.
 - The web client bundles @pierre/diffs, @pierre/highlights, @pierre/theme,
   @pierre/theming, @pierre/trees and @pierre/words (Apache-2.0); several carry
-  a NOTICE.md that applies to the built client. The other packages the client
-  ships are under MIT, Apache-2.0, ISC or BSD-3-Clause, except libheif-js
-  (below). lightningcss (MPL-2.0) is a build tool only and is not shipped.
+  a NOTICE.md that applies to the built client, given in full in
+  THIRD_PARTY_NOTICES.md. The other packages the client ships are under MIT,
+  Apache-2.0, ISC, BSD-3-Clause or the Unlicense (robust-predicates), except
+  libheif-js (LGPL-3.0, below) and elkjs (used under EPL-2.0), the layout
+  engine inside Mermaid's standalone bundle; its text ships as licenses/EPL-2.0.txt. Two of them also carry
+  Unicode, Inc. data and code under Unicode-3.0: @f-office/core (the ICU4X
+  crates) and @ironcalc/wasm-xlsx (CLDR locale data); that text ships as
+  licenses/LICENSE-Unicode-3.0.txt. lightningcss (MPL-2.0) is a build tool only
+  and is not shipped.
 - The web client's PDF editor (pill/crates/pdf-wasm, built to WebAssembly in
   pill/client/app/src/deliverables/pdf/wasm/) links, unmodified, Darkline's
   reader-ops, reader-core and reader-3d (https://github.com/anomalyco/darkline,
@@ -127,8 +140,9 @@ keeps its own license. pill/docs/licenses.md has the full inventory. In short:
   loaded only inside the client's HEIC decode worker, when a photo needs
   decoding; no other code of the client is linked into it, and that chunk can
   be replaced with another build of the same interface. Its license texts and
-  copyright notices are in the package's libheif-wasm/LICENSE and at
-  https://www.gnu.org/licenses/lgpl-3.0.html. See THIRD_PARTY_NOTICES.md and
+  copyright notices are in the package's libheif-wasm/LICENSE, and the LGPL-3.0
+  and GPL-3.0 texts ship in the client's licenses/ (LICENSE-LGPL-3.0.txt,
+  LICENSE-GPL-3.0.txt). See THIRD_PARTY_NOTICES.md and
   pill/docs/licenses.md.
 
 -------------------------------------------------------------------------------

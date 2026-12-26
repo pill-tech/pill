@@ -34,6 +34,9 @@ import {
   PDF_WASM_SOURCES,
   PDF_WASM_SOURCES_TEST,
   touchesPdfWasm,
+  CLIENT_LICENSES,
+  PDF_FONT_PINS,
+  touchesClientLicenses,
   ROSTER_GEN,
   ROSTER_PATH,
   ROSTER_STEP,
@@ -658,6 +661,33 @@ test("planVerification: a change to pill-pdf-wasm, its prebuilt files or the too
   const groups = (group) => warmEntries(both).filter((e) => e.group === group).map((e) => e.name);
   assert.deepEqual(groups("rust"), ["rust: clippy pill-pdf-wasm", "rust: tests pill-pdf-wasm"]);
   for (const name of [want.name, "pill/client/app: build"]) assert.ok(groups("other").includes(name), `${name} in ${groups("other").join(", ")}`);
+});
+
+test("planVerification: a change to pill-pdf-wasm or its prebuilt files checks its fonts against their publishers' sha256s", () => {
+  const want = { name: "pdf: fonts are their publishers'", cwd: ".", cmd: "python3 -I pill/crates/pdf-wasm/scripts/pack-assets.py --check", keys: ["pdf:font-pins"] };
+  const fs = fakeFs({ [PDF_FONT_PINS]: "", "pill/crates/pdf-wasm/Cargo.toml": '[workspace]\n\n[package]\nname = "pill-pdf-wasm"\n' });
+  for (const file of [PDF_FONT_PINS, "pill/crates/pdf-wasm/assets/stamp-fonts/Carlito-Bold.ttf.z", "pill/crates/pdf-wasm/assets/LICENSE-Vazirmatn.txt", `${PDF_WASM_PREBUILT}SHA256SUMS`]) {
+    assert.deepEqual(planVerification([file], fs).filter((s) => s.name === want.name), [want], file);
+  }
+  assert.ok(!planVerification(["pill/client/app/src/main.tsx", "docs/x.md"], fs).some((s) => s.name === want.name));
+  assert.ok(!planVerification([`${PDF_WASM_PREBUILT}SHA256SUMS`], fakeFs({})).some((s) => s.name === want.name), "a tree without the script");
+});
+
+test("planVerification: a change to the client's bundled licences or to what they are copies of checks one against the other", async () => {
+  const want = { name: "client: bundled licences match their sources", cwd: ".", cmd: "node pill/scripts/client-licenses.mjs --check", keys: ["client:licenses"] };
+  const fs = fakeFs({ [CLIENT_LICENSES]: "" });
+  // Every file the script reads, by its own list: a new source it learns of must plan the check too.
+  const { copies, LICENSES_DIR, STANDARD_TEXTS } = await import("../client-licenses.mjs");
+  const sources = [...copies().values()].flat();
+  assert.ok(sources.includes("THIRD_PARTY_NOTICES.md") && sources.includes("NOTICE"));
+  for (const file of [CLIENT_LICENSES, ...sources, ...[...copies().keys(), ...Object.keys(STANDARD_TEXTS)].map((n) => `${LICENSES_DIR}/${n}`)]) {
+    assert.ok(touchesClientLicenses([file]), file);
+    assert.deepEqual(planVerification([file], fs).filter((s) => s.name === want.name), [want], file);
+  }
+  for (const file of ["LICENSE", "pill/client/app/public/fonts/Inter-latin.woff2", "pill/crates/pdf-wasm/assets/SOURCES.txt", "pill/packaging/cua-driver.THIRD_PARTY_NOTICES.md", "docs/NOTICE"]) {
+    assert.ok(!touchesClientLicenses([file]), file);
+  }
+  assert.ok(!planVerification(["NOTICE"], fakeFs({})).some((s) => s.name === want.name), "a tree without the script");
 });
 
 test("planVerification: a change to pill-deploy, macos-sign.sh, boat-rust-env.sh, the entitlements, install.mjs or the suite runs pill-deploy.test.mjs", () => {

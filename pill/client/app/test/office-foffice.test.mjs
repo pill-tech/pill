@@ -454,7 +454,8 @@ describe("the Office font pack", () => {
     }
     for (const lic of LICENSES) assert.match(readFileSync(join(FONTS, lic), "utf8"), /SIL Open Font License/i, lic);
     // The licences ship beside the app (public/licenses), byte for byte the pack's own, outside public/fonts/office.
-    assert.deepEqual(readdirSync(resolve(APP, "public/licenses")).filter((f) => f.startsWith("OFL-")).sort(), [...LICENSES].sort());
+    // (licenses.test.mjs holds the folder's other texts.)
+    assert.deepEqual(readdirSync(FONTS).filter((f) => f.startsWith("OFL-")).sort(), [...LICENSES].sort());
     for (const lic of LICENSES) assert.ok(readFileSync(resolve(APP, "public/licenses", lic)).equals(readFileSync(join(FONTS, lic))), `public/licenses/${lic} is the pack's`);
     // The Compatifont twins stay the exact files F-Office knows (SOURCES.txt says why): TTFs, by the sha256 F-Office names.
     for (const [f, sum] of [

@@ -1679,6 +1679,48 @@ fn hebrew_is_drawn_in_liberation_sans() {
 }
 
 #[test]
+fn pointed_hebrew_is_drawn_in_liberation_sans() {
+    // Every point and mark the face has, each on a letter: Reader-ops'
+    // cut-down copy had none of them.
+    let points =
+        ('\u{5B0}'..='\u{5BD}').chain("\u{5BF}\u{5C1}\u{5C2}\u{5C4}\u{5C5}\u{5C7}".chars());
+    for point in points {
+        let text = format!("\u{5D1}{point}");
+        let out = fill(&text_field(), text.as_str());
+        assert_eq!(stored(&out), text, "{point:?}");
+        assert_eq!(drawn(&out), text, "{point:?}");
+        all_in(&out, "+LiberationSans");
+    }
+    // Shalom, its shin's vowel before its dot (as Unicode orders them) and after
+    // (as typed): each letter with its points, right to left.
+    for (text, shin) in [
+        (
+            "\u{5E9}\u{5B8}\u{5C1}\u{5DC}\u{5D5}\u{5B9}\u{5DD}",
+            "\u{5E9}\u{5B8}\u{5C1}",
+        ),
+        (
+            "\u{5E9}\u{5C1}\u{5B8}\u{5DC}\u{5D5}\u{5B9}\u{5DD}",
+            "\u{5E9}\u{5C1}\u{5B8}",
+        ),
+    ] {
+        let out = fill(&text_field(), text);
+        assert_eq!(stored(&out), text);
+        assert_eq!(drawn(&out), format!("\u{5DD}\u{5D5}\u{5B9}\u{5DC}{shin}"));
+        all_in(&out, "+LiberationSans");
+
+        // In cells its letters go right to left from the last one, as without
+        // points. (What the points' own glyphs read as there is not held to.)
+        let comb = field_pdf(json!({ "text": { "comb": true, "max_len": 8 } }), None);
+        let out = fill(&comb, text);
+        assert_eq!(stored(&out), text);
+        all_in(&out, "+LiberationSans");
+        let seen = glyphs(&out).into_iter().map(|(_, _, t)| t);
+        let letters: String = seen.filter(|t| "שלום".contains(t.as_str())).collect();
+        assert_eq!(letters, reversed("שלום"));
+    }
+}
+
+#[test]
 fn cells_fill_from_the_right_for_arabic() {
     let comb = field_pdf(json!({ "text": { "comb": true, "max_len": 8 } }), None);
     let out = fill(&comb, "شركة");

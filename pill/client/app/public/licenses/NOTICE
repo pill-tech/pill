@@ -1,0 +1,251 @@
+pill.dev
+Copyright (c) 2026 pill.dev contributors
+
+This product is licensed under the MIT License (see LICENSE).
+
+-------------------------------------------------------------------------------
+Zeron
+-------------------------------------------------------------------------------
+
+pill.dev is built on Zeron (https://github.com/zeronsh/zeron), the Rust thread
+engine by Wing, released under the MIT License.
+
+The engine crates under crates/ (cli, doc, engine, harness, launch, mcp, notify,
+orb, plugin-guard, preview, preview-label, proto, rpc, sync, term-link, theme,
+update, visual, voice-media and voice-session) are derived from Zeron at
+upstream commit 09766b396. pill-node (pill/crates/node) links them in process.
+pill.dev has modified some of those files; its changes are kept few, each
+with its reason.
+
+  Copyright (c) 2026 Wing
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in
+  all copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+
+-------------------------------------------------------------------------------
+Third-party code and data
+-------------------------------------------------------------------------------
+
+Third-party code, data and assets carried in this repository (theme palette
+adaptations, bundled libraries such as three.js, fonts and icons) keep their
+own licenses. They are listed in THIRD_PARTY_NOTICES.md, and some carry their
+license file beside them (pill/client/app/src/board/pillPal/vendor/LICENSE for
+three.js; the SIL Open Font License files in pill/client/app/public/fonts/ for
+Instrument Sans and JetBrains Mono). The web, desktop, iOS and Android apps
+carry, in their licenses/ folder (pill/client/app/public/licenses/), this file,
+THIRD_PARTY_NOTICES.md, the full SIL Open Font License 1.1 text of every font
+the web client bundles, and the full license or notice texts for its bundled
+copyleft (LGPL-3.0 with GPL-3.0), EPL-2.0, Apache-2.0, Unicode-3.0 and vendored
+BSD components. They do not carry a separate license text for every npm, Rust
+or Android library: pill/docs/licenses.md and the lock files named below are
+the inventory of those.
+
+pill/vendor/pill-link holds the source of the pill.link relay and its client
+crates, vendored at commit 77ad9c1 and synced since (latest 7bc0476;
+pill/vendor/pill-link/README.md says which commit and how it is kept). They are pill.dev's own, under the same MIT License
+(pill/vendor/pill-link/LICENSE).
+
+-------------------------------------------------------------------------------
+Dependencies
+-------------------------------------------------------------------------------
+
+Rust, npm and Go dependencies are not copied into this repository. Their exact
+versions and sources are pinned in Cargo.lock, pill/Cargo.lock,
+pill/crates/node/Cargo.lock, pill/crates/node/vm/krun/Cargo.lock,
+pill/desktop/Cargo.lock, pill/client/app/package-lock.json,
+pill/client/sync/package-lock.json and pill/crates/node/vm/net/go.sum, and each
+keeps its own license. pill/docs/licenses.md has the full inventory. In short:
+
+- libgit2 1.9.7 is compiled into the engine and every pill-node (crates/engine
+  -> fff-search -> git2 with vendored-libgit2 -> libgit2-sys). libgit2 is
+  under GPL-2.0-only with the libgit2 linking exception, which allows linking
+  it into a program under any license. Its bundled LibXDiff (deps/xdiff) is
+  under LGPL-2.1-or-later. Their source is libgit2 1.9.7 as vendored by
+  libgit2-sys 0.18.8+1.9.7 on crates.io.
+- No other dependency linked into pill.dev is under the GPL, the AGPL or the
+  LGPL. A crate offered under a choice that includes the LGPL (r-efi) is used
+  under MIT or Apache-2.0. (The Isolated VM's guest kernel, under
+  GPL-2.0-only, is a separate program; see below. The web client's HEIC
+  decoder, libheif-js under LGPL-3.0, is linked into nothing: it is loaded as
+  a separate file; see below.)
+- Most are under MIT, Apache-2.0 or both. Others are under BSD-2-Clause,
+  BSD-3-Clause, ISC, Zlib, 0BSD, CC0-1.0, BSL-1.0, Unicode-3.0, bzip2-1.0.6
+  and CDLA-Permissive-2.0 (webpki-roots, the Mozilla CA list).
+- A few unmodified crates are under the Mozilla Public License 2.0: im,
+  sized-chunks and bitmaps (through loro, in the engine), option-ext (through
+  dirs), and cssparser, cssparser-macros, selectors and dtoa-short (through
+  Tauri, in the desktop app). Their source is available, unchanged, from
+  crates.io at the versions in the lock files.
+- The web client bundles @pierre/diffs, @pierre/highlights, @pierre/theme,
+  @pierre/theming, @pierre/trees and @pierre/words (Apache-2.0); several carry
+  a NOTICE.md that applies to the built client, given in full in
+  THIRD_PARTY_NOTICES.md. The other packages the client ships are under MIT,
+  Apache-2.0, ISC, BSD-3-Clause or the Unlicense (robust-predicates), except
+  libheif-js (LGPL-3.0, below) and elkjs (used under EPL-2.0), the layout
+  engine inside Mermaid's standalone bundle; its text ships as licenses/EPL-2.0.txt. Two of them also carry
+  Unicode, Inc. data and code under Unicode-3.0: @f-office/core (the ICU4X
+  crates) and @ironcalc/wasm-xlsx (CLDR locale data); that text ships as
+  licenses/LICENSE-Unicode-3.0.txt. lightningcss (MPL-2.0) is a build tool only
+  and is not shipped.
+- The web client's PDF editor (pill/crates/pdf-wasm, built to WebAssembly in
+  pill/client/app/src/deliverables/pdf/wasm/) links, unmodified, Darkline's
+  reader-ops, reader-core and reader-3d (https://github.com/anomalyco/darkline,
+  commit 4f4f23da47df2237f3922386529af3288b98d0f4, MIT OR Apache-2.0, used
+  under MIT) and Darkline's patched hayro crates (The Hayro Authors,
+  MIT OR Apache-2.0) and zune-jpeg (MIT OR Apache-2.0 OR Zlib). It carries
+  PDFium's Foxit standard fonts and Adobe's CMap resources, both BSD-3-Clause;
+  their texts are in THIRD_PARTY_NOTICES.md. It also carries, for form fields,
+  Liberation Sans 2.1.5 and Vazirmatn 33.003, and beside it, for stamps,
+  Liberation Sans, Serif and Mono 2.1.5, Carlito and Caladea (the last two
+  from https://github.com/google/fonts, ofl/carlito and ofl/caladea): each the
+  upstream TTF, unmodified but zlib-compressed, under the SIL Open Font
+  License 1.1. Their texts, with their copyright and Reserved Font Name
+  notices, are in pill/crates/pdf-wasm/assets/ (LICENSE-Liberation.txt,
+  LICENSE-Vazirmatn.txt) and its stamp-fonts/ (LICENSE-Liberation.txt,
+  LICENSE-Carlito.txt, LICENSE-Caladea.txt). It links jpeg-encoder
+  ((MIT OR Apache-2.0) AND IJG): this software is based in part on the work
+  of the Independent JPEG Group.
+- The web client ships libheif-js 1.23.7
+  (https://github.com/catdad-experiments/libheif-js, tag 1.23.7, commit
+  58e82602; npm libheif-js-1.23.7.tgz), under the GNU Lesser General Public
+  License v3.0 (LGPL-3.0). It is an unmodified Emscripten build of libheif
+  1.23.7 (https://github.com/strukturag/libheif, LGPL-3.0) with the libde265
+  1.0.15 HEVC decoder (https://github.com/strukturag/libde265, LGPL-3.0). No
+  AV1 decoder (such as dav1d) and no JPEG 2000 decoder (such as OpenJPEG) is
+  built in. Its Corresponding Source, at these exact commits:
+  catdad-experiments/libheif-emscripten release v1.23.7 (commit 6feffc96, its
+  libheif submodule at 12a259a5), which built the WebAssembly with
+  scripts/run-ci.sh and build-emscripten.sh (USE_WASM=1 USE_UNSAFE_EVAL=0
+  USE_TYPESCRIPT=1) on Emscripten 3.1.61; strukturag/libheif tag v1.23.7
+  (12a259a5); strukturag/libde265 tag v1.0.15 (17bb8d9f); and
+  catdad-experiments/libheif-js tag 1.23.7 (58e82602). Its self-contained
+  module (libheif-wasm/libheif-bundle.mjs) is used unmodified, bundled by the
+  client's build into a JavaScript chunk of its own among the client's assets;
+  the WebAssembly in it is byte-identical to the published package's. It is
+  loaded only inside the client's HEIC decode worker, when a photo needs
+  decoding; no other code of the client is linked into it, and that chunk can
+  be replaced with another build of the same interface. Its license texts and
+  copyright notices are in the package's libheif-wasm/LICENSE, and the LGPL-3.0
+  and GPL-3.0 texts ship in the client's licenses/ (LICENSE-LGPL-3.0.txt,
+  LICENSE-GPL-3.0.txt). See THIRD_PARTY_NOTICES.md and
+  pill/docs/licenses.md.
+
+-------------------------------------------------------------------------------
+Cua Driver (cua-driver and cua-cursor-theme, built-in computer use)
+-------------------------------------------------------------------------------
+
+Release builds and the desktop app ship Cua Driver (https://github.com/trycua/cua,
+the cua-driver-rs release pinned in pill/packaging/cua-driver.json), unmodified:
+the upstream binaries cua-driver and cua-cursor-theme, each checked against the
+pinned SHA-256, in a folder of pill's own (cua/ in release tarballs, installed
+to share/pill/cua; Contents/Helpers in Pill.app; /usr/lib/pill in the Linux
+packages). On macOS they
+are re-signed with pill.dev's Developer ID; their code is not changed. They are
+separate programs pill-node runs, never linked into pill. Cua Driver is
+licensed under the MIT License; its license (LICENSE-cua-driver) and
+upstream's third-party notice, verbatim (THIRD_PARTY_NOTICES-cua-driver.md,
+also in pill/packaging/), are shipped with it (cua/ in tarballs;
+Contents/Resources in Pill.app; /usr/share/doc/pill in the Linux packages).
+That notice covers what upstream's binaries contain besides Cua Driver's own
+code, each under its own license, with its license text or where to find it:
+
+  - code from MIT-licensed projects (trope-cua, Interface-Agent, yabai,
+    QuickJS-ng, rquickjs, T3 Code);
+  - the Inter typeface, version 4.001 (SIL Open Font License 1.1), embedded
+    in the agent cursor's session badge;
+  - on Linux only, Wayland client bindings generated from protocol
+    definitions vendored unmodified: virtual-keyboard-unstable-v1 (MIT),
+    hyprland-toplevel-export-v1 (BSD-3-Clause) and KDE
+    plasma-wayland-protocols' keystate.xml (org_kde_kwin_keystate,
+    LGPL-2.1-or-later);
+  - unmodified Rust crates under the Mozilla Public License 2.0, statically
+    linked: uniffi, uniffi_core and uniffi_pipeline 0.31.0 (all targets) and
+    option-ext 0.2.0 (Linux); their source is on crates.io at those versions
+    (https://crates.io/crates/uniffi/0.31.0 and so on) and at
+    https://github.com/mozilla/uniffi-rs and https://github.com/soc/option-ext.
+
+The complete source of each pinned release, the vendored protocol definitions
+included, is the matching cua-driver-rs-v<version> tag of
+https://github.com/trycua/cua (libs/cua-driver/rust).
+
+Upstream's release archives also hold cua_driver_node_runtime.node (a Node.js
+runtime under the MPL-2.0, with libffi under the MIT License); pill.dev does
+not extract or ship it: only cua-driver and cua-cursor-theme are taken from
+the archive.
+
+  Copyright (c) 2025 Cua AI, Inc.
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in
+  all copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+
+Cua Driver's optional Cua Perception extension (its OmniParser detector is
+AGPL-3.0-only) is a separate download upstream and is not shipped by pill.dev.
+
+-------------------------------------------------------------------------------
+libkrun (the Isolated VM's helper, pill-vm-krun)
+-------------------------------------------------------------------------------
+
+Release builds ship libkrun (https://github.com/libkrun/libkrun), version and
+commit pinned in pill/crates/node/vm/krun/libkrun.lock, dynamically linked by
+pill-vm-krun. pill modifies it: the patches in pill/crates/node/vm/krun/patches
+(virtio-fs looks a name up again on each use; a guest's names stay inside the
+folders it was given; on macOS an append goes to the file's end; a host that
+closes its end of a vsock connection is told at once), each saying what it
+changes and why, applied by libkrun.sh before the build. libkrun is licensed
+under the Apache License, Version 2.0; its license and a notice naming the exact
+source and the modification are shipped beside it (lib/LICENSE-libkrun,
+lib/NOTICE-libkrun).
+
+  Copyright the libkrun authors
+
+-------------------------------------------------------------------------------
+pill-vm-net (the Isolated VM's network process)
+-------------------------------------------------------------------------------
+
+pill-vm-net (pill/crates/node/vm/net) is built from gvisor-tap-vsock
+(https://github.com/containers/gvisor-tap-vsock, Apache-2.0) and gVisor
+(https://gvisor.dev, Apache-2.0), linked unmodified, with the Go modules
+pinned in pill/crates/node/vm/net/go.sum (Apache-2.0, BSD-3-Clause and MIT)
+and the Go standard library (BSD-3-Clause). Its gateway's DHCP and DNS
+servers, network stack setup and the stack's Windows clock (read from
+QueryPerformanceCounter), in pill/crates/node/vm/net/internal/vnet, are
+adapted from gvisor-tap-vsock (Apache-2.0), with modifications; each
+adapted file says so and what it changed. Every module linked into it, with
+its license text, is listed in LICENSES-pill-vm-net.txt, shipped beside it.
+
+The Isolated VM's guest image is a separate program the VMs run, never linked
+into pill: a Linux kernel (GPL-2.0-only), Debian packages (each under its own
+license) and Node.js (MIT). Every release publishes, beside each image, where
+their sources are (pill-vm-source-v<version>-linux-<arch>.json); the kernel's
+config and the image's build are in pill/crates/node/vm/image/. libkrunfw is
+not shipped: pill boots its own kernel.

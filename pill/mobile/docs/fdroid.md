@@ -189,8 +189,9 @@ module. In that APK the four `.wasm` files also have a `.br` copy beside them.
   `packages/words`, written as WebAssembly text and built with `packages/wat-tools` (wabt, which `wat2wasm` is part of, and
   Binaryen). Which commits our pinned
   versions were built from is not worked out yet.
-- Licenses are covered already: `libheif-js` (LGPL-3.0, section 4) in `THIRD_PARTY_NOTICES.md`, `NOTICE` and
-  `pill/docs/licenses.md`; the `@pierre/*` packages (Apache-2.0) in the last two.
+- Licenses are covered already: `libheif-js` (LGPL-3.0, section 4) and the `@pierre/*` packages (Apache-2.0) in
+  `THIRD_PARTY_NOTICES.md`, `NOTICE` and `pill/docs/licenses.md`; the first two and the license texts are in the app itself,
+  in its web client's `licenses/`.
 
 For each module there are two ways: build it from its source in the recipe, or leave its feature out of a foss web build. PDF
 and Office editing, formulas, page layout and HEIC are each loaded only when used, so they can be left out one at a time. Code

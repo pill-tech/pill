@@ -533,3 +533,13 @@ jobs:
         if: ${{ !cancelled() }}
         working-directory: pill
         run: bash crates/pdf-wasm/scripts/client-wasm-sources.sh --check
+      # Its fonts and their licences are their publishers' own files, by
+      # sha256 (the check above only says the copies match the crate's).
+      - name: The PDF fonts are their publishers' files
+        if: ${{ !cancelled() }}
+        run: python3 -I pill/crates/pdf-wasm/scripts/pack-assets.py --check
+      # What every client ships in its licenses/ folder: THIRD_PARTY_NOTICES.md,
+      # NOTICE and each licence text, byte for byte their sources'.
+      - name: The client's bundled licences match their sources
+        if: ${{ !cancelled() }}
+        run: node pill/scripts/client-licenses.mjs --check

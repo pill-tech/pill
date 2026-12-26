@@ -85,18 +85,24 @@ twenty faces stamps are drawn in: Liberation Sans, Serif and Mono 2.1.5, Carlito
 last two from google/fonts). All of these fonts are the upstream TTFs, unmodified but
 zlib-compressed: section 3 of the license lets no modified version keep a Reserved Font Name
 ("Liberation", "Carlito"). `pill/crates/pdf-wasm/scripts/pack-assets.py` pins each by sha256, and
-the build fails on any other.
+the build and CI fail on any other.
 
 ## npm packages
 
 - **`pill/client/app`.** At the 2026-12-07 audit it shipped 65 packages in the built client, under
   MIT, ISC, BSD-3-Clause or Apache-2.0. Since then `libheif-js` (LGPL-3.0, below) was added. That
-  audit did not name `mermaid`'s dependency `elkjs` (`EPL-2.0 OR GPL-3.0-or-later`); the next full
-  audit covers it.
+  audit did not name `mermaid`'s dependency `elkjs` (`EPL-2.0 OR GPL-3.0-or-later`), built into the
+  Mermaid bundle the client ships and used under EPL-2.0, whose text ships as `licenses/EPL-2.0.txt`.
+  Nor did it name the Unicode-3.0 parts of two WebAssembly packages: the ICU4X crates in
+  `@f-office/core`, and the CLDR locale data in `@ironcalc/wasm-xlsx`. That text ships as
+  `licenses/LICENSE-Unicode-3.0.txt`, and IronCalc's own copy of the notice is in
+  `THIRD_PARTY_NOTICES.md`.
   - The Apache-2.0 packages are `@pierre/diffs`, `@pierre/highlights`, `@pierre/theme`,
     `@pierre/theming`, `@pierre/trees`, `@pierre/words`, `@ui-sdk/core` and `@ui-sdk/solid`.
   - `@pierre/highlights`, `@pierre/theme`, `@pierre/trees` and `@pierre/words` include a
-    `NOTICE.md`. Apache-2.0 §4(d) asks that its contents travel with the built client.
+    `NOTICE.md`, and so does `@svta/cml-error-codes` (through Video.js). Apache-2.0 §4(d) asks that
+    its contents travel with the built client: `THIRD_PARTY_NOTICES.md` has each in full, and
+    `pill/client/app/test/licenses.test.mjs` fails when an installed Apache-2.0 package's is not there.
   - `lightningcss` (MPL-2.0) is a build tool only and is not shipped.
   - `libheif-js` 1.23.7 (**LGPL-3.0**; [catdad-experiments/libheif-js](https://github.com/catdad-experiments/libheif-js),
     tag `1.23.7`, commit `58e82602`; `https://registry.npmjs.org/libheif-js/-/libheif-js-1.23.7.tgz`),
@@ -122,7 +128,8 @@ the build fails on any other.
       interface.
     - What LGPL-3.0 asks, and how it is met: §4(a) and §4(b), the notice that the library is used
       under the LGPL and the GPL-3.0 and LGPL-3.0 texts beside it (`NOTICE`,
-      `THIRD_PARTY_NOTICES.md` and the package's `libheif-wasm/LICENSE`); and §4(d)(0), the
+      `THIRD_PARTY_NOTICES.md`, `LICENSE-GPL-3.0.txt` and `LICENSE-LGPL-3.0.txt`, all in the built
+      client's `licenses/`); and §4(d)(0), the
       Minimal Corresponding Source (the upstream sources above, at those commits) and the
       Corresponding Application Code (the client's own source, MIT, in this repository), from
       which the client can be rebuilt against a modified libheif.
@@ -168,6 +175,13 @@ What ships with each release:
 | The macOS app (`Pill.app/Contents/Resources`) | `LICENSE`, `NOTICE`, `THIRD_PARTY_NOTICES.md`, `LICENSES-pill-vm-net.txt`, `LICENSE-libkrun`, `NOTICE-libkrun`, `LICENSE-cua-driver`, `THIRD_PARTY_NOTICES-cua-driver.md` |
 | The Linux packages (`/usr/share/doc/pill`, in the .deb, .rpm and .AppImage) | The same files as the macOS app |
 
+Every client (the web app, the desktop app, and the iOS and Android apps, `play` and `foss`) also
+carries `licenses/`, from `pill/client/app/public/licenses/`: `THIRD_PARTY_NOTICES.md`, `NOTICE`
+(also as `NOTICE.txt`, since Capacitor serves no path without an extension), the license text of
+every font and of the PDF engine's data files, and the Apache-2.0, EPL-2.0, GPL-3.0, LGPL-3.0 and
+Unicode-3.0 texts. They are copies: change the original, then run `node pill/scripts/client-licenses.mjs`. Its `--check` runs in
+CI and fails on a copy that is missing, empty, changed or of no known source.
+
 The desktop app's files are listed in `pill/desktop/tauri.macos.conf.json` and
 `pill/desktop/tauri.linux.conf.json`. `pill/e2e/test/desktop-licenses.test.mjs` checks that every
 file they name is in the repository or staged by the release workflow. `LICENSES-pill-vm-net.txt`
@@ -181,7 +195,8 @@ Still to do:
    `pill`, the desktop app), listing every Rust crate it links with its license text (for example
    `cargo about generate`), with clarifications for `libgit2-sys` and `lmdb-master-sys`, whose
    license fields don't name the C code they bundle.
-2. A `licenses.txt` for the web client, emitted by its build and served beside `index.html`,
-   including the `@pierre/*` `NOTICE.md` contents and `libheif-js`'s `libheif-wasm/LICENSE`
-   (the LGPL-3.0 and GPL-3.0 texts).
+2. The license texts of the web client's other npm packages (MIT, ISC and BSD-3-Clause ones not in
+   `THIRD_PARTY_NOTICES.md`), of the Rust crates in the WebAssembly it bundles (IronCalc's are in its
+   package's `THIRD-PARTY-NOTICES.md`), and of the Android app's other libraries, among its bundled
+   licenses.
 3. `cargo deny check licenses` in CI, so a crate under an unlisted license fails the build.
