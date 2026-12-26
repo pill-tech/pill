@@ -27,27 +27,63 @@ use LocalKeyHold::{DeviceOnly, HubsMachineOnly};
 /// the change itself where it is made (the last device's revoke, a note for
 /// a thread's next session, a job's or a routine's program's machine).
 const COMMANDS_HELD: &[(&str, LocalKeyHold)] = &[
+    ("account.add", DeviceOnly),
+    ("account.update", DeviceOnly),
+    ("api_provider.add", DeviceOnly),
+    ("api_provider.update", DeviceOnly),
     ("ask.answer", DeviceOnly),
     ("ask.answer_many", DeviceOnly),
+    ("channel.check", DeviceOnly),
     ("device.approve_pairing", DeviceOnly),
     ("device.pair", DeviceOnly),
     ("device.pair_link", DeviceOnly),
     ("device.revoke", DeviceOnly),
+    ("dictation.set_transcription", DeviceOnly),
+    ("git_account.add", DeviceOnly),
+    ("git_account.update", DeviceOnly),
     ("integration.plugin_approve", DeviceOnly),
     ("integration.pr_action", DeviceOnly),
+    ("integration.profile_add", DeviceOnly),
+    ("integration.profile_secret_set", DeviceOnly),
+    ("integration.profile_update", DeviceOnly),
     ("integration.secret_lease_unlock", DeviceOnly),
     ("integration.web_deploy_rollback", DeviceOnly),
     ("job.start", HubsMachineOnly),
     ("media_render.approve", DeviceOnly),
     ("media_render.upsert", DeviceOnly),
     ("node.remote_commands_configure", DeviceOnly),
+    ("pill_router.connect", DeviceOnly),
+    ("pill_router.update", DeviceOnly),
+    ("provider.add", DeviceOnly),
     ("routine.create", HubsMachineOnly),
     ("routine.update", HubsMachineOnly),
     ("rule.add", DeviceOnly),
     ("rule.edit", DeviceOnly),
+    ("sandbox_provider.update", DeviceOnly),
+    ("secret.card_fill", DeviceOnly),
+    ("secret.delete", DeviceOnly),
+    ("secret.intake_link", DeviceOnly),
+    ("secret.login_fill", DeviceOnly),
+    ("secret.restore_version", DeviceOnly),
+    ("secret.save", DeviceOnly),
+    ("secret.set_owner", DeviceOnly),
+    ("secret.set_policy", DeviceOnly),
+    ("secret.totp_code", DeviceOnly),
     ("thread.compact", DeviceOnly),
     ("thread.respond", DeviceOnly),
     ("thread.rotate", DeviceOnly),
+    ("vault.conflict_resolve", DeviceOnly),
+    ("vault.password_change", DeviceOnly),
+    ("vault.password_disable", DeviceOnly),
+    ("vault.password_enable", DeviceOnly),
+    ("vault.password_set_options", DeviceOnly),
+    ("vault.settings_unlock", DeviceOnly),
+    ("vault.source_add", DeviceOnly),
+    ("vault.source_delete", DeviceOnly),
+    ("vault.source_probe", DeviceOnly),
+    ("vault.source_sync", DeviceOnly),
+    ("vault.source_update", DeviceOnly),
+    ("vault.unlock_for_ask", DeviceOnly),
     ("workspace.set_connection", DeviceOnly),
 ];
 
@@ -78,14 +114,14 @@ const READS_HELD: &[(&str, LocalKeyHold)] = &[
 /// Commands the local key may send, whatever they name.
 #[rustfmt::skip]
 const COMMANDS_OPEN: &[&str] = &[
-    "account.add", "account.cancel_sign_in", "account.discover_models", "account.finish_sign_in", "account.remove", "account.remove_model", "account.set_model", "account.sign_in", "account.spend_reset", "account.spend_when_best", "account.turn_off", "account.turn_on", "account.update", "account.warm_up",
+    "account.cancel_sign_in", "account.discover_models", "account.finish_sign_in", "account.remove", "account.remove_model", "account.set_model", "account.sign_in", "account.spend_reset", "account.spend_when_best", "account.turn_off", "account.turn_on", "account.warm_up",
     "agent_node.detach",
-    "api_provider.add", "api_provider.remove", "api_provider.remove_model", "api_provider.set_model", "api_provider.test", "api_provider.update",
+    "api_provider.remove", "api_provider.remove_model", "api_provider.set_model", "api_provider.test",
     "ask.combine", "ask.edit", "ask.escalate", "ask.raise", "ask.split", "ask.take_back", "ask.update", "ask.withdraw",
     "assistant.a2a.reply", "assistant.a2a.send", "assistant.contact.block", "assistant.contact.preapprove", "assistant.contact.remove_owner_line", "assistant.contact.revoke_preapproval", "assistant.contact.set_tier", "assistant.contact.update_preapproval", "assistant.line.update", "assistant.note.resolve", "assistant.note.write", "assistant.request.dismiss_match", "assistant.request.reply_once", "assistant.request.reveal", "assistant.routine.toggle", "assistant.routine.upsert", "assistant.subscription.remove", "assistant.subscription.upsert",
     "attachment.upload",
     "board.channel_pref", "board.channel_update", "board.create_channel", "board.delete", "board.edit", "board.grant_set", "board.label", "board.mark_read", "board.post", "board.post_many", "board.react", "board.reply", "board.schedule", "board.schedule_cancel", "board.schema_register", "board.task_assign", "board.task_block", "board.task_cancel", "board.task_claim", "board.task_complete", "board.task_create", "board.task_fail", "board.task_move", "board.task_plan", "board.task_release", "board.task_renew", "board.task_reopen", "board.task_unblock", "board.unwatch", "board.watch",
-    "channel.check", "channel.edit", "channel.in_app_react", "channel.in_app_send", "channel.location_request", "channel.pair_cancel", "channel.pair_finish", "channel.react", "channel.remove", "channel.rule_set", "channel.send", "channel.style_set", "channel.unsend",
+    "channel.edit", "channel.in_app_react", "channel.in_app_send", "channel.location_request", "channel.pair_cancel", "channel.pair_finish", "channel.react", "channel.remove", "channel.rule_set", "channel.send", "channel.style_set", "channel.unsend",
     "compartment.create", "compartment.remove", "compartment.update",
     "composer_draft.clear", "composer_draft.transfer",
     "connection.remove", "connection.sign_in",
@@ -95,13 +131,13 @@ const COMMANDS_OPEN: &[&str] = &[
     "decision.record", "decision.retract",
     "deliverable.answer_review", "deliverable.archive", "deliverable.commit_revision", "deliverable.note_add", "deliverable.note_discard", "deliverable.note_send_batch", "deliverable.note_update", "deliverable.pin", "deliverable.promote", "deliverable.register", "deliverable.resolve_proposal",
     "device.deny_pairing", "device.rename", "device.set_push_meta",
-    "dictation.local_model_download", "dictation.local_model_remove", "dictation.set_cleanup", "dictation.set_transcription", "dictation.vocab_add", "dictation.vocab_import_csv", "dictation.vocab_remove",
+    "dictation.local_model_download", "dictation.local_model_remove", "dictation.set_cleanup", "dictation.vocab_add", "dictation.vocab_import_csv", "dictation.vocab_remove",
     "discussion.create",
     "fleet.update_cancel", "fleet.update_pause", "fleet.update_resume", "fleet.update_start",
-    "git_account.add", "git_account.remove", "git_account.update",
+    "git_account.remove",
     "harness.remove", "harness.set_auth", "harness.set_icon", "harness.set_model", "harness.set_models", "harness.set_sources", "harness.sign_in", "harness.update",
     "hold.release", "hold.set",
-    "integration.connect", "integration.disconnect", "integration.install", "integration.plugin_add", "integration.plugin_remove", "integration.profile_add", "integration.profile_remove", "integration.profile_secret_clear", "integration.profile_secret_set", "integration.profile_update", "integration.revoke_once", "integration.session_stop", "integration.set_access", "integration.update",
+    "integration.connect", "integration.disconnect", "integration.install", "integration.plugin_add", "integration.plugin_remove", "integration.profile_remove", "integration.profile_secret_clear", "integration.revoke_once", "integration.session_stop", "integration.set_access", "integration.update",
     "item.batch", "item.claim", "item.close", "item.decide_overlap", "item.drop", "item.file", "item.hold", "item.move", "item.park", "item.rank", "item.release", "item.renew", "item.reopen", "item.resume", "item.set_scope", "item.stuck", "item.wait",
     "job.stop",
     "mcp_server.remove",
@@ -115,13 +151,13 @@ const COMMANDS_OPEN: &[&str] = &[
     "outward.record",
     "page.add_version", "page.create", "page.sign_off",
     "picture.upload",
-    "pill_router.connect", "pill_router.disconnect", "pill_router.set_model", "pill_router.sync", "pill_router.update",
+    "pill_router.disconnect", "pill_router.set_model", "pill_router.sync",
     "place.add", "place.remove", "place.update",
     "playbook.copy", "playbook.create", "playbook.file", "playbook.remove", "playbook.update",
     "plugin.install", "plugin.remove",
     "pr.link", "pr.unlink",
     "project.archive", "project.create", "project.pause", "project.propose", "project.rank", "project.rename", "project.resume", "project.set_check_in_ledger", "project.set_check_in_policy", "project.set_compartment", "project.set_description", "project.set_discussion_target", "project.set_gates", "project.set_hive_heartbeat", "project.set_icon", "project.set_memory", "project.set_memory_filters", "project.set_notifications", "project.set_places", "project.set_repos", "project.set_rule", "project.set_stuck_if_silent", "project.set_target", "project.set_vm_network", "project.start", "project.stop",
-    "provider.add", "provider.install", "provider.remove",
+    "provider.install", "provider.remove",
     "queue.cancel", "queue.move", "queue.run_next",
     "reach.set",
     "resource.add", "resource.give_back", "resource.remove", "resource.take", "resource.update",
@@ -129,8 +165,8 @@ const COMMANDS_OPEN: &[&str] = &[
     "routine.propose", "routine.remove", "routine.reset_position", "routine.run_now", "routine.test", "routine.turn_off", "routine.turn_on",
     "rule.mark", "rule.remove",
     "sandbox.stop", "sandbox.wake",
-    "sandbox_provider.remove", "sandbox_provider.reorder", "sandbox_provider.update",
-    "secret.card_fill", "secret.delete", "secret.intake_link", "secret.login_fill", "secret.restore_version", "secret.save", "secret.set_owner", "secret.set_policy", "secret.store", "secret.totp_code",
+    "sandbox_provider.remove", "sandbox_provider.reorder",
+    "secret.store",
     "settings.propose",
     "sidebar_page.archive", "sidebar_page.auth_disconnect", "sidebar_page.dataset_put", "sidebar_page.delete", "sidebar_page.ready_ack", "sidebar_page.report_error", "sidebar_page.revert", "sidebar_page.store_set", "sidebar_page.unarchive", "sidebar_page.update_meta",
     "skill.create", "skill.delete", "skill.put_files", "skill.set_access", "skill.update",
@@ -141,7 +177,7 @@ const COMMANDS_OPEN: &[&str] = &[
     "threads.settle_idle",
     "token.revoke",
     "usage.set_settings",
-    "vault.conflict_resolve", "vault.lock_status", "vault.password_change", "vault.password_disable", "vault.password_enable", "vault.password_set_options", "vault.settings_lock", "vault.settings_unlock", "vault.source_add", "vault.source_delete", "vault.source_probe", "vault.source_sync", "vault.source_update", "vault.unlock_for_ask",
+    "vault.lock_status", "vault.settings_lock",
     "wait.add", "wait.remove",
     "wake.cancel", "wake.set",
     "wiki.archive", "wiki.asset_upload", "wiki.check_watch_paths", "wiki.flag_stale", "wiki.move", "wiki.pin", "wiki.review_schedule_set", "wiki.review_start", "wiki.split", "wiki.unarchive", "wiki.verify", "wiki.write",
@@ -245,7 +281,7 @@ const VERBS: &[(&str, Verb)] = &[
     ("requests", Verb::Open),
     ("row", Verb::Open),
     ("rows", Verb::Open),
-    ("secret", Verb::Open),
+    ("secret", Verb::Held(DeviceOnly)),
     ("secrets", Verb::Open),
     ("session", Verb::Held(HubsMachineOnly)),
     ("sessions", Verb::Open),
@@ -367,6 +403,18 @@ fn whatever_no_record_command_is_and_is_held_is_held_by_name() {
     let recorded: Vec<&str> = pill_proto::registry().into_iter().map(|spec| spec.name).collect();
     for (name, _) in COMMANDS_HELD {
         assert!(recorded.contains(name) || crate::socket::HELD_BY_NAME.contains(name), "`{name}` is no record command: the socket holds it by its name alone (`HELD_BY_NAME`)");
+    }
+}
+
+/// The hub answers the Vault's commands before the record is asked
+/// (`WayIn::vault`), so one held is held by its name: neither the record nor
+/// [`crate::socket::WEIGHED`] alone would hold it.
+#[test]
+fn whatever_of_the_vaults_is_held_is_held_by_name() {
+    let vaults: Vec<&str> = commands_held().into_iter().map(|(name, _)| name).filter(|name| name.starts_with("secret.") || name.starts_with("vault.")).collect();
+    assert_eq!(vaults.len(), 21, "{vaults:?}");
+    for name in vaults {
+        assert!(crate::socket::HELD_BY_NAME.contains(&name), "`{name}` is the Vault's and said to be held: add it to the socket's `HELD_BY_NAME`");
     }
 }
 

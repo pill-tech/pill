@@ -949,9 +949,9 @@ pill-hub threads index ['<args as JSON>']       the work registry (threads.index
 pill-hub threads register '<args as JSON>'      register a thread (thread.register)
 pill-hub get <row|rows|thread|transcript|changes|events|queue|nodes|status|commands|secrets|requests|gateway|tools|devices|clients|reads> ['<JSON>']
 pill-hub follow [<rev>] [--events]
-pill-hub secret <name> [--drop]      (the value is read from standard input)
+pill-hub secret <name> [--drop]      (before the first device is paired; the value is read from standard input)
 pill-hub vault-import <name> --kind <generic|api_key|password|totp|card|custom> [--label <label>] [--owner workspace|project:<id>] [--replace]
-                                     (the typed secret is read from standard input, never shown)
+                                     (before the first device is paired; the typed secret is read from standard input, never shown)
 pill-hub usage [--range 24h|7d|30d|90d|all] [--tz <IANA>] [--group-by model|provider|harness|role|project|thread|outcome] [--json]
 pill-hub usage rebuild               build the usage rollups again from the events kept
 pill-hub usage demo [--days N]       the demo workspace's usage (a hub run with PILL_HUB_USAGE_DEMO=1)

@@ -1033,6 +1033,37 @@ these from a caller that shows the local key alone, and takes them only from a s
   request, approved or merged as you (`integration.pr_action`), to a vault opened for a secret an agent asked for
   (`integration.secret_lease_unlock`), or to a plugin of your own that agents may then use
   (`integration.plugin_approve`). So is rolling Production back (`integration.web_deploy_rollback`);
+- anything in the Vault that is yours alone. A refusal comes before what was sent is read, so it says nothing of
+  what the Vault holds:
+  - keeping, replacing or deleting a secret, putting an earlier version back, and saying whose it is or who may
+    use it (`secret.save`, `secret.delete`, `secret.restore_version`, `secret.set_owner`, `secret.set_policy`,
+    and the socket's own `secret`, which `pill-hub secret` uses. `pill-hub vault-import` sends `secret.save`);
+  - using one as you, whom no grant limits: filling a card or a login, reading a sign-in code, or making a link
+    to type a secret into (`secret.card_fill`, `secret.login_fill`, `secret.totp_code`, `secret.intake_link`). A
+    thread's own calls of these are not held here, even one the local key started. They follow what that thread
+    may reach, your policy for the item and your approvals. Two of them ask for no grant: the code of a sign-in
+    key you kept by hand and set no policy for, and a link for you to type a secret into;
+  - the Vault password, and what it unlocks (`vault.password_enable`, `vault.password_change`,
+    `vault.password_disable`, `vault.password_set_options`, `vault.settings_unlock`, `vault.unlock_for_ask`).
+    Knowing the password is not enough, and saying no to an unlock is held too;
+  - a password manager's sync (`vault.source_probe`, `vault.source_add`, `vault.source_update`,
+    `vault.source_delete`, `vault.source_sync`, `vault.conflict_resolve`);
+- handing a secret you keep to something else, where its value could be read. That is naming a kept one in any of
+  these, or sending one that is already in use to another address or program:
+  - a model provider or account: `api_provider.add`, `api_provider.update`, `account.add`, `account.update`,
+    `pill_router.connect`, `pill_router.update`, `provider.add` and `dictation.set_transcription`. A new address
+    for a key already kept is held too;
+  - a channel's check (`channel.check`), for a kept secret or a channel that has its own;
+  - a Git account or a forge profile: `git_account.add`, `git_account.update`, `integration.profile_add`,
+    `integration.profile_update` (another host for a profile that signs in with a token kept on the hub, too),
+    and checking a kept token with `git.verify`;
+  - an integration profile's secret (`integration.profile_secret_set` with a `secret_ref`);
+  - a cloud sandbox provider (`sandbox_provider.add`, `sandbox_provider.update`);
+  - a connection with a credential: making one, or changing what it runs or where (`connection.make`,
+    `connection.update`), on the hub's own machine too;
+  - a job given secrets, on the hub's own machine or in a cloud sandbox (`job.start`);
+  - a routine whose watcher, script or gate is given secrets: making one, or changing any of the three
+    (`routine.create`, `routine.update`);
 - making a standing approval, or changing what one covers (`rule.add`, `rule.edit`);
 - revoking the last paired device (`device.revoke`), which would open all of the above again.
 
@@ -1049,14 +1080,15 @@ the local key can still do these, some of which reach another machine or somethi
   reads files as any of your threads does. What that message may not do as you is below;
 - set up integrations, which runs an integration's CLI on the machine it is set up on:
   - connect one, change it, and choose who gets it (`integration.connect`, `integration.set_access` and the
-    others that change a connection or a profile);
+    others that change a connection or a profile, including changing the host of a forge profile whose token
+    is kept on its machine rather than on the hub);
   - install it, sign it in and check it (`integration.install`, `integration.profile_test`,
     `integration.owner_step`, `integration.owner_step_start`, `integration.owner_step_poll`,
     `integration.owner_step_input`, `integration.owner_step_cancel`, `integration.remote_mcp_oauth_start`,
     `integration.remote_mcp_oauth_poll`, `integration.remote_mcp_oauth_finish`,
     `integration.remote_mcp_oauth_cancel`, `integration.extension_pair`, `integration.open_privacy_pane`);
-  - set or clear a profile's secrets (`integration.profile_secret_set`, `integration.profile_secret_clear`,
-    `integration.profile_secret_import`);
+  - set a profile's secrets to values it sends, or clear them (`integration.profile_secret_set`,
+    `integration.profile_secret_clear`, `integration.profile_secret_import`);
   - read, add or remove a plugin of your own (`integration.plugin_check`, `integration.plugin_add`,
     `integration.plugin_remove`). No agent can use one until you approve it;
 - change what an integration keeps for you, short of a yes: rename a wallet's card or make it the default
@@ -1064,17 +1096,19 @@ the local key can still do these, some of which reach another machine or somethi
   (`integration.spend_check`, `integration.pr_refresh`, `media_render.cancel`), have you asked about a deploy
   (`integration.web_deploy_promote_ask`), and end a vault's lease (`integration.secret_lease_lock`,
   `integration.secret_lease_revoke`);
-- keep, replace or delete a secret under a name, and see the names, never the values (`secret.save`,
-  `secret.delete`, and the socket's `secret` and `secrets`);
+- see which secrets are kept, by name, kind and earlier version, never a value (`secrets.list`, `secret.history`,
+  and the socket's `secrets`), see whether a Vault password is on (`vault.lock_status`), and lock Settings' Vault
+  again (`vault.settings_lock`);
 - start a harness's sign-in or update on a machine (`harness.sign_in`, `harness.update`), and roll out Pill's
   own updates (`fleet.update_start`);
 - choose the skills a machine has (`node.set_skills`), write skills agents follow (`skill.create`,
   `skill.update`), and install a channel's plugin (`plugin.install`);
 - search the past sessions the hub has indexed, whichever machine they came from (the socket's `sessions`
   search and `recall.search`), and read every thread and its transcript, and the rest of the record;
-- point model traffic somewhere else (`pill_router.connect`, `pill_router.update`, `api_provider.add`,
-  `api_provider.update`), and set up a password manager's sync on a machine (`vault.source_add`,
-  `vault.source_update`, `vault.source_probe`);
+- point model traffic somewhere else, with a key it sends itself or none (`pill_router.connect`,
+  `pill_router.update`, `api_provider.add`, `api_provider.update`). It cannot send a key you keep there;
+- run or turn on a routine you already have, which is given the secrets you gave it (`routine.run_now`,
+  `routine.turn_on`), and have a thread do work that uses the secrets that thread may already use;
 - change how work is placed and checked: a project's gates (`project.set_gates`), how much agents ask first
   (`workspace.set_asks_first`), roles, compartments and reach, where threads run, and rewinding a thread
   with its files (`thread.rewind`).
@@ -1083,7 +1117,8 @@ Closing these is tracked work, not a promise that they are safe.
 
 The hub weighs a change as it makes it (one to pairing, the connection, remote commands, asks or standing
 approvals, and one that would run a program, ask a machine or keep a pasted secret, just before too), so a device paired or a thread moved at the same moment is not missed, and two
-revokes at once cannot leave none. It weighs a read as the read begins.
+revokes at once cannot leave none. It weighs a read as the read begins. The Vault's commands, the commands
+that hand on a kept secret, and the hub's own that give a yes are weighed once, just before they are done.
 
 The local key can still send an agent a message, as you or as an outside caller (`--as-outside`), but that
 message does not count as yours. On a turn it starts or joins, and on later turns until you write there from a
@@ -1123,11 +1158,6 @@ is not listed here, such as starting work on a thread. An agent also reads what 
 so treat what is in such a thread as you would any text from outside. That agent still has the tools its
 thread has, reading files on your machines among them, and the local key can read the thread's transcript. To
 hold threads to the folders you name, set folder access to fine-grained.
-
-It can also keep, delete and hand on secrets in the Vault, put an agent-made one's earlier version back, and
-change who may use one without asking (`secret.save`, `secret.delete`, `secret.set_owner`,
-`secret.restore_version`, `secret.set_policy`). No device is asked for there either. With a Vault password set,
-all five also need Settings unlocked with it, which the local key alone cannot do.
 
 `PILL_HUB_DEMO_SEATS=1` in the hub's own environment turns the check off, along with letting the
 local key speak as any thread. It is for demos and tests. Nothing Pill ships sets it, the desktop app
