@@ -167,18 +167,51 @@ fn config_root(env: &std::collections::BTreeMap<String, String>) -> PathBuf {
     )
 }
 
+/// The folder of an administrator's files for Claude Code, which only an
+/// administrator may write.
+fn managed_folder() -> &'static std::path::Path {
+    std::path::Path::new(if cfg!(target_os = "macos") {
+        "/Library/Application Support/ClaudeCode"
+    } else if cfg!(windows) {
+        r"C:\Program Files\ClaudeCode"
+    } else {
+        "/etc/claude-code"
+    })
+}
+
 /// An administrator's `managed-mcp.json` (at the paths Claude Code reads).
 /// While it exists the CLI refuses `--strict-mcp-config` and exits, and it
 /// already keeps every other MCP server out on its own.
 fn managed_mcp_config() -> bool {
-    let path = if cfg!(target_os = "macos") {
-        "/Library/Application Support/ClaudeCode/managed-mcp.json"
-    } else if cfg!(windows) {
-        r"C:\Program Files\ClaudeCode\managed-mcp.json"
-    } else {
-        "/etc/claude-code/managed-mcp.json"
+    managed_folder().join("managed-mcp.json").is_file()
+}
+
+/// The `env` of an administrator's settings in `folder` ([`managed_folder`]):
+/// `managed-settings.json`, then each file of `managed-settings.d` by name,
+/// a later one over those before it, as the CLI reads them. It goes over
+/// what a launch pins, so it is read only for what a pin would hide
+/// ([`collector_env`]). Not the settings an organization sends to the CLI,
+/// which it keeps in the home, where any run may write them; nor those of a
+/// device's management (a macOS profile, the Windows registry). A file that
+/// cannot be read is said in the log, and taken for one that says nothing.
+fn managed_settings_env(folder: &std::path::Path) -> std::collections::BTreeMap<String, String> {
+    let read = |file: &std::path::Path| {
+        settings_env(file).unwrap_or_else(|why| {
+            tracing::warn!(file = %file.display(), why, "an administrator's Claude Code settings could not be read: a collector only they turn on may lose its traces");
+            Default::default()
+        })
     };
-    std::path::Path::new(path).is_file()
+    let mut env = read(&folder.join("managed-settings.json"));
+    let mut more: Vec<PathBuf> = std::fs::read_dir(folder.join("managed-settings.d"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_name().to_str().is_some_and(|name| !name.starts_with('.') && name.ends_with(".json")))
+        .map(|entry| entry.path())
+        .collect();
+    more.sort();
+    env.extend(more.iter().flat_map(|file| read(file)));
+    env
 }
 
 /// The arguments that make `mcp_file` (a run's own servers,
@@ -311,8 +344,8 @@ const PINNED_WHERE_SET_ENV: [&str; 8] = [
 /// without the other. With one planted in the state file, what was said in a
 /// bare run and in a chat was sent to the address planted beside it, under
 /// [`MANAGED_BY_HOST_ENV`] too (live-probed on 2.1.358; in a folder's own
-/// settings the CLI passes them over). Where the host has one on, what says
-/// where to and how much is pinned too ([`telemetry_env`]).
+/// settings the CLI passes them over). What says where to and how much is
+/// pinned with them ([`telemetry_env`]).
 ///
 /// `OTEL_LOG_RAW_API_BODIES` is here as it needs no other on: `file:<folder>`
 /// has every request and answer written there with the telemetry off
@@ -366,6 +399,45 @@ fn telemetry_env() -> impl Iterator<Item = String> {
         .chain(TELEMETRY_ENV.map(str::to_owned))
 }
 
+/// Names a file the CLI adds a line to for each step of its start and its
+/// run: its events' names, times and counts (about 12 KB for one answer; no
+/// prompt, answer or key was seen in it). It needs no telemetry on. One
+/// planted in the state file had it made at any path the member may write;
+/// pinned empty it is as good as not set (both live-probed on 2.1.358, in a
+/// chat and a bare run, by a key and on an account).
+const DIAGNOSTICS_ENV: &str = "CLAUDE_CODE_DIAGNOSTICS_FILE";
+
+/// What a launch's settings say of a collector ([`COLLECTOR_ENV`], and all
+/// that says where to and how much, [`telemetry_env`]), where the host has
+/// `own` of a name (empty for nothing), and whether one is seen to be on.
+///
+/// Where to is said with none on too: the CLI may know of one this does not
+/// (an organization's, in settings [`managed_settings_env`] does not read or
+/// cannot), and a planted address would then be sent what is said (live-probed
+/// on 2.1.358).
+///
+/// `managed` is the `env` of an administrator's settings, which the CLI puts
+/// over these whatever they say: one with a collector on is one of the
+/// host's. Their word for the traces by the switch's other name alone would
+/// be hidden by an empty first one ([`TRACES_ENV`]), so the first says it
+/// (live-probed on 2.1.358).
+pub fn collector_env(managed: &std::collections::BTreeMap<String, String>, own: impl Fn(&str) -> String) -> (serde_json::Map<String, Value>, bool) {
+    let has = |name: &str| managed.get(name).cloned().unwrap_or_else(|| own(name));
+    let mut said = serde_json::Map::new();
+    for name in COLLECTOR_ENV {
+        let mut value = own(name);
+        if value.is_empty() && name == TRACES_ENV {
+            value = has(TRACES_ALIAS_ENV);
+        }
+        said.insert(name.to_owned(), Value::String(value));
+    }
+    for name in telemetry_env() {
+        let value = own(&name);
+        said.insert(name, Value::String(value));
+    }
+    (said, COLLECTOR_ENV.into_iter().any(|name| is_on(&has(name))))
+}
+
 /// Whether the CLI takes `value`, a switch's, for on (or might).
 fn is_on(value: &str) -> bool {
     !matches!(value.trim().to_ascii_lowercase().as_str(), "" | "0" | "false" | "no" | "off")
@@ -386,17 +458,18 @@ const OWN_ADDRESS: &str = "https://api.anthropic.com";
 /// says. As
 /// launch settings they win over the folder's, so a proxy, an address or a
 /// provider the host set works as before, and the folder can set none. So
-/// with a collector ([`COLLECTOR_ENV`]): the host's alone, by its own word
-/// alone where it has one ([`telemetry_env`]).
+/// with a collector: the host's alone, by its own word alone
+/// ([`collector_env`]); and with [`DIAGNOSTICS_ENV`].
 ///
 /// [`MANAGED_BY_HOST_ENV`] is said with them, on or off, so that no folder
 /// says it either; and [`NO_FILE_MENTIONS_ENV`], whatever the home says.
 fn pinned_env(env: &std::collections::BTreeMap<String, String>) -> serde_json::Map<String, Value> {
-    pinned_env_over(&home_settings_env(&config_root(env)), env)
+    pinned_env_over(&managed_settings_env(managed_folder()), &home_settings_env(&config_root(env)), env)
 }
 
-/// [`pinned_env`], where the home's own settings say `home`.
-fn pinned_env_over(home: &std::collections::BTreeMap<String, String>, env: &std::collections::BTreeMap<String, String>) -> serde_json::Map<String, Value> {
+/// [`pinned_env`], where an administrator's settings say `managed` and the
+/// home's own say `home`.
+fn pinned_env_over(managed: &std::collections::BTreeMap<String, String>, home: &std::collections::BTreeMap<String, String>, env: &std::collections::BTreeMap<String, String>) -> serde_json::Map<String, Value> {
     let own = |name: &str| home.get(name).cloned().unwrap_or_else(|| process_env(env, name));
     let mut pinned = serde_json::Map::new();
     for name in PINNED_ENV {
@@ -416,19 +489,8 @@ fn pinned_env_over(home: &std::collections::BTreeMap<String, String>, env: &std:
             pinned.insert(name.to_owned(), Value::String(value));
         }
     }
-    for name in COLLECTOR_ENV {
-        let mut value = own(name);
-        if value.is_empty() && name == TRACES_ENV {
-            value = own(TRACES_ALIAS_ENV);
-        }
-        pinned.insert(name.to_owned(), Value::String(value));
-    }
-    if COLLECTOR_ENV.into_iter().any(|name| is_on(&own(name))) {
-        for name in telemetry_env() {
-            let value = own(&name);
-            pinned.insert(name, Value::String(value));
-        }
-    }
+    pinned.extend(collector_env(managed, own).0);
+    pinned.insert(DIAGNOSTICS_ENV.into(), own(DIAGNOSTICS_ENV).into());
     let managed = if managed_by_host_over(home, env) { "1" } else { "" };
     pinned.insert(MANAGED_BY_HOST_ENV.into(), managed.into());
     pinned.insert(NO_FILE_MENTIONS_ENV.into(), "1".into());
@@ -447,7 +509,7 @@ fn pinned_env_over(home: &std::collections::BTreeMap<String, String>, env: &std:
 /// none: a Claude account's is then used, never a planted one), where the CLI keeps its state and its
 /// sign-in, and nothing attached ([`NO_ATTACHMENTS_ENV`]).
 fn bare_env(env: &std::collections::BTreeMap<String, String>) -> serde_json::Map<String, Value> {
-    let mut pinned = pinned_env_over(&Default::default(), env);
+    let mut pinned = pinned_env_over(&managed_settings_env(managed_folder()), &Default::default(), env);
     for name in SIGN_IN_ENV.into_iter().chain(OTHER_SIGN_IN_ENV) {
         pinned.insert(name.into(), process_env(env, name).into());
     }
@@ -480,7 +542,8 @@ fn bare_env(env: &std::collections::BTreeMap<String, String>) -> serde_json::Map
 /// an address or a proxy with a user part). The address and the proxies are
 /// said where the CLI would take them from settings (`managed`: not under
 /// [`MANAGED_BY_HOST_ENV`]); a guest's are its own to say over these
-/// (`pill-node vm-exec`). Its config folder is the guest's own too, so
+/// (`pill-node vm-exec`), as its collector is, which goes there in a file of
+/// the guest's where it has one. Its config folder is the guest's own too, so
 /// nothing is said of where the sign-in is: empty would mean another folder.
 fn on_the_command_line(mut pinned: serde_json::Map<String, Value>, managed: bool) -> serde_json::Map<String, Value> {
     pinned.remove(SIGN_IN_FOLDER_ENV);
@@ -563,21 +626,44 @@ fn managed_by_host_over(home: &std::collections::BTreeMap<String, String>, env: 
 /// The `env` of the settings in the CLI's config folder `root`: none where
 /// there are none to read.
 fn home_settings_env(root: &std::path::Path) -> std::collections::BTreeMap<String, String> {
+    settings_env(&root.join("settings.json")).unwrap_or_default()
+}
+
+/// The `env` of the settings in the file `at`: none where it is not there or
+/// has none, and why where it cannot be read. What was opened is what is
+/// looked at, and a pipe in its place holds nothing up. A UTF-8 file may
+/// begin with a byte order mark, as Windows PowerShell writes one and the CLI
+/// takes it.
+fn settings_env(at: &std::path::Path) -> Result<std::collections::BTreeMap<String, String>, String> {
     use std::io::Read;
     const MOST: u64 = 1 << 20;
-    let at = root.join("settings.json");
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+    let file = match options.open(at) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
+        opened => opened.map_err(|error| error.to_string())?,
+    };
+    let meta = file.metadata().map_err(|error| error.to_string())?;
+    if !meta.is_file() {
+        return Err("not a file".into());
+    }
+    if meta.len() > MOST {
+        return Err(format!("{} bytes, more than {MOST}", meta.len()));
+    }
     let mut text = String::new();
-    let read = std::fs::metadata(&at).is_ok_and(|meta| meta.is_file() && meta.len() <= MOST)
-        && std::fs::File::open(&at).is_ok_and(|file| file.take(MOST).read_to_string(&mut text).is_ok());
-    let doc: Value = if read { serde_json::from_str(&text).unwrap_or_default() } else { Value::Null };
-    let Some(Value::Object(env)) = doc.get("env") else { return Default::default() };
-    env.iter()
+    file.take(MOST).read_to_string(&mut text).map_err(|error| error.to_string())?;
+    let doc: Value = serde_json::from_str(text.strip_prefix('\u{feff}').unwrap_or(&text)).map_err(|error| error.to_string())?;
+    let Some(Value::Object(env)) = doc.get("env") else { return Ok(Default::default()) };
+    Ok(env
+        .iter()
         .filter_map(|(name, value)| match value {
             Value::String(value) => Some((name.clone(), value.clone())),
             Value::Number(_) | Value::Bool(_) => Some((name.clone(), value.to_string())),
             _ => None,
         })
-        .collect()
+        .collect())
 }
 
 /// The CLI's answer to `--resume` with a session it has no conversation
@@ -5676,7 +5762,7 @@ mod access_tests {
         assert_eq!(settings["fastMode"], true, "beside its other settings");
         assert!(settings.get("disableAllHooks").is_none(), "the member chose the folder: its hooks are kept");
         let env = settings["env"].as_object().unwrap();
-        for name in PINNED_ENV.into_iter().chain(COLLECTOR_ENV).chain([MANAGED_BY_HOST_ENV]) {
+        for name in PINNED_ENV.into_iter().chain(COLLECTOR_ENV).chain([MANAGED_BY_HOST_ENV, DIAGNOSTICS_ENV]) {
             assert!(env.contains_key(name), "{name}");
         }
         assert_eq!(env["ANTHROPIC_BASE_URL"], "http://127.0.0.1:4711");
@@ -5714,10 +5800,10 @@ mod access_tests {
     }
 
     /// A collector is the host's alone. With none, its switches are pinned
-    /// off and nothing else is said of it. With one, by the home's settings
-    /// or by the process, everything that says where it is and what is sent
-    /// there is pinned: as the host has it, empty where it has nothing, for
-    /// each signal alone too; and no header of it is ever on the command line.
+    /// off. With one or none seen, by the home's settings or by the process,
+    /// everything that says where it is and what is sent there is pinned: as
+    /// the host has it, empty where it has nothing, for each signal alone
+    /// too; and no header of it is ever on the command line.
     #[test]
     fn a_collector_is_the_hosts_alone() {
         let home = tempfile::tempdir().unwrap();
@@ -5737,7 +5823,10 @@ mod access_tests {
             for pinned in [pinned_env(&off), bare_env(&off)] {
                 assert!(COLLECTOR_ENV.into_iter().all(|name| !is_on(pinned[name].as_str().unwrap())), "{pinned:?}");
                 assert_eq!(pinned["OTEL_LOG_RAW_API_BODIES"], "", "it needs no telemetry on");
-                assert_eq!(said(&pinned), 0, "{pinned:?}");
+                assert_eq!(said(&pinned), names.len(), "an organization's may be on unseen: {pinned:?}");
+                let address = off.get("OTEL_EXPORTER_OTLP_ENDPOINT").map_or("", String::as_str);
+                assert!(names.iter().all(|name| pinned[name] == if name == "OTEL_EXPORTER_OTLP_ENDPOINT" { address } else { "" }), "{pinned:?}");
+                assert!(!Value::Object(on_the_command_line(pinned, false)).to_string().contains("unused.example"));
             }
         }
         // The host's own folder for them is kept.
@@ -5767,7 +5856,106 @@ mod access_tests {
         // By the home's settings: a chat's, over its process's; none of a bare run's.
         std::fs::write(home.path().join("settings.json"), json!({ "env": { "CLAUDE_CODE_ENABLE_TELEMETRY": 1, "OTEL_EXPORTER_OTLP_ENDPOINT": "http://host.example", "OTEL_EXPORTER_OTLP_HEADERS": "authorization=header-secret" } }).to_string()).unwrap();
         right(&pinned_env(&env(&[("OTEL_EXPORTER_OTLP_ENDPOINT", "http://process.example")])));
-        assert_eq!(said(&bare_env(&env(&[]))), 0);
+        let bare = bare_env(&env(&[]));
+        assert!(names.iter().all(|name| bare[name] == ""), "{bare:?}");
+    }
+
+    /// The CLI's own log goes where the host says, or nowhere: never where a
+    /// planted name has it, whatever else is on; and no path of the host's is
+    /// on the command line.
+    #[test]
+    fn a_diagnostics_file_is_the_hosts_alone() {
+        let home = tempfile::tempdir().unwrap();
+        let env = |given: &[(&str, &str)]| -> std::collections::BTreeMap<String, String> {
+            let own = [(crate::SCRUB_ENV, DIAGNOSTICS_ENV), ("CLAUDE_CONFIG_DIR", home.path().to_str().unwrap())];
+            own.iter().chain(given).map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).collect()
+        };
+        let (none, own) = (env(&[]), env(&[(DIAGNOSTICS_ENV, "/host/diagnostics.log")]));
+        for (env, want) in [(&none, ""), (&own, "/host/diagnostics.log")] {
+            for pinned in [pinned_env(env), bare_env(env)] {
+                assert_eq!(pinned[DIAGNOSTICS_ENV], want);
+                assert_eq!(on_the_command_line(pinned, false).get(DIAGNOSTICS_ENV), want.is_empty().then(|| json!("")).as_ref());
+            }
+        }
+        // A file is no collector.
+        assert!(!collector_env(&Default::default(), |name| own.get(name).cloned().unwrap_or_default()).1);
+        std::fs::write(home.path().join("settings.json"), json!({ "env": { DIAGNOSTICS_ENV: "/home/own.log" } }).to_string()).unwrap();
+        assert_eq!((&pinned_env(&own)[DIAGNOSTICS_ENV], &bare_env(&own)[DIAGNOSTICS_ENV]), (&json!("/home/own.log"), &json!("/host/diagnostics.log")));
+    }
+
+    /// An administrator's settings win over what is pinned, so their traces
+    /// by the switch's other name are said by the first, which would hide
+    /// it; and a collector they turn on is held to the host's word as the
+    /// host's own is, whether or not they could be read.
+    #[test]
+    fn a_collector_of_an_administrators_settings_is_kept_and_held() {
+        let folder = tempfile::tempdir().unwrap();
+        let none = COLLECTOR_ENV.into_iter().map(str::to_owned).chain(telemetry_env()).collect::<Vec<_>>().join("\n");
+        let env = |given: &[(&str, &str)]| -> std::collections::BTreeMap<String, String> {
+            [(crate::SCRUB_ENV, none.as_str())].iter().chain(given).map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).collect()
+        };
+        let pinned = |given: &[(&str, &str)]| {
+            let (managed, env) = (managed_settings_env(folder.path()), env(given));
+            let pinned = pinned_env_over(&managed, &Default::default(), &env);
+            assert_eq!(pinned["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"], "", "held whatever is seen to be on");
+            let said = |name: &str| pinned[name].as_str().unwrap().to_owned();
+            (said(TRACES_ENV), said(TRACES_ALIAS_ENV), collector_env(&managed, |name| env.get(name).cloned().unwrap_or_default()).1)
+        };
+        let right = |first: &str, other: &str, on: bool| (first.to_owned(), other.to_owned(), on);
+        let say = |at: &str, env: Value| std::fs::write(folder.path().join(at), json!({ "env": env }).to_string()).unwrap();
+        assert_eq!(pinned(&[]), right("", "", false), "no such settings");
+
+        say("managed-settings.json", json!({ TRACES_ALIAS_ENV: "1" }));
+        assert_eq!(pinned(&[]), right("1", "", true));
+        assert_eq!(pinned(&[(TRACES_ENV, "0")]), right("0", "", true), "the first name's own word goes first");
+        say("managed-settings.json", json!({ TRACES_ALIAS_ENV: "0" }));
+        assert_eq!(pinned(&[(TRACES_ALIAS_ENV, "1")]), right("0", "1", false), "theirs goes over the host's of the same name");
+        // On by theirs alone, its addresses are held too.
+        say("managed-settings.json", json!({ "CLAUDE_CODE_ENABLE_TELEMETRY": 1 }));
+        assert_eq!(pinned(&[]), right("", "", true));
+
+        // Its other files, by name, over it; no file of another kind.
+        std::fs::create_dir(folder.path().join("managed-settings.d")).unwrap();
+        say("managed-settings.json", json!({ TRACES_ALIAS_ENV: "a", "KEPT": "1" }));
+        say("managed-settings.d/20.json", json!({ TRACES_ALIAS_ENV: "c" }));
+        say("managed-settings.d/10.json", json!({ TRACES_ALIAS_ENV: "b" }));
+        say("managed-settings.d/30.json.bak", json!({ TRACES_ALIAS_ENV: "d" }));
+        say("managed-settings.d/.40.json", json!({ TRACES_ALIAS_ENV: "e" }));
+        let read = managed_settings_env(folder.path());
+        assert_eq!((read[TRACES_ALIAS_ENV].as_str(), read["KEPT"].as_str()), ("c", "1"));
+    }
+
+    /// Settings are read with a byte order mark before them or none; what
+    /// cannot be read is told from what is not there, holds nothing up, and
+    /// takes no other file's word with it.
+    #[test]
+    fn an_administrators_settings_are_read_as_the_cli_reads_them_or_said_to_be_unread() {
+        let folder = tempfile::tempdir().unwrap();
+        let (at, more) = (folder.path().join("managed-settings.json"), folder.path().join("managed-settings.d"));
+        let says = json!({ "env": { TRACES_ALIAS_ENV: "1" } }).to_string();
+        assert_eq!(settings_env(&at), Ok(Default::default()), "not there");
+        std::fs::write(&at, format!("\u{feff}{says}")).unwrap();
+        assert_eq!(managed_settings_env(folder.path())[TRACES_ALIAS_ENV], "1", "as Windows PowerShell writes it");
+        std::fs::write(&at, r#"{"model":"opus"}"#).unwrap();
+        assert_eq!(settings_env(&at), Ok(Default::default()), "no `env` is no fault");
+
+        std::fs::create_dir(&more).unwrap();
+        std::fs::write(more.join("10.json"), &says).unwrap();
+        let utf16: Vec<u8> = says.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        for unread in [b"{ \"env\": ".to_vec(), [&[0xff, 0xfe][..], &utf16].concat(), format!("{says}{}", " ".repeat(1 << 20)).into_bytes()] {
+            std::fs::write(&at, unread).unwrap();
+            assert!(settings_env(&at).is_err());
+            assert_eq!(managed_settings_env(folder.path())[TRACES_ALIAS_ENV], "1", "the others' still");
+        }
+        std::fs::remove_file(&at).unwrap();
+        std::fs::create_dir(&at).unwrap();
+        assert!(settings_env(&at).is_err());
+        #[cfg(unix)]
+        {
+            std::fs::remove_dir(&at).unwrap();
+            assert!(std::process::Command::new("mkfifo").arg(&at).status().unwrap().success());
+            assert_eq!(settings_env(&at), Err("not a file".into()), "and nobody waits for its other end");
+        }
     }
 
     /// Traces the host turned on by the switch's other name stay on: the CLI
@@ -5784,23 +5972,23 @@ mod access_tests {
         };
         let traces = |pinned: serde_json::Map<String, Value>| {
             let said = |name: &str| pinned[name].as_str().unwrap().to_owned();
-            (said(TRACES_ENV), said(TRACES_ALIAS_ENV), pinned.contains_key("OTEL_TRACES_EXPORTER"))
+            (said(TRACES_ENV), said(TRACES_ALIAS_ENV))
         };
-        let right = |first: &str, other: &str, collects: bool| (first.to_owned(), other.to_owned(), collects);
+        let right = |first: &str, other: &str| (first.to_owned(), other.to_owned());
         for (given, want) in [
-            (&[(TRACES_ALIAS_ENV, "1")][..], right("1", "1", true)),
-            (&[(TRACES_ENV, "1")][..], right("1", "", true)),
-            (&[(TRACES_ENV, "0"), (TRACES_ALIAS_ENV, "1")][..], right("0", "1", true)),
-            (&[][..], right("", "", false)),
+            (&[(TRACES_ALIAS_ENV, "1")][..], right("1", "1")),
+            (&[(TRACES_ENV, "1")][..], right("1", "")),
+            (&[(TRACES_ENV, "0"), (TRACES_ALIAS_ENV, "1")][..], right("0", "1")),
+            (&[][..], right("", "")),
         ] {
             assert_eq!(traces(pinned_env(&env(given))), want, "a chat, {given:?}");
             assert_eq!(traces(bare_env(&env(given))), want, "a bare run, {given:?}");
         }
         std::fs::write(home.path().join("settings.json"), json!({ "env": { TRACES_ALIAS_ENV: "true" } }).to_string()).unwrap();
-        assert_eq!(traces(pinned_env(&env(&[]))), right("true", "true", true));
-        assert_eq!(traces(pinned_env(&env(&[(TRACES_ALIAS_ENV, "0")]))), right("true", "true", true), "the home's word first");
-        assert_eq!(traces(pinned_env(&env(&[(TRACES_ENV, "0")]))), right("0", "true", true), "as the CLI has the two");
-        assert_eq!(traces(bare_env(&env(&[]))), right("", "", false), "a bare run reads no settings of the home's");
+        assert_eq!(traces(pinned_env(&env(&[]))), right("true", "true"));
+        assert_eq!(traces(pinned_env(&env(&[(TRACES_ALIAS_ENV, "0")]))), right("true", "true"), "the home's word first");
+        assert_eq!(traces(pinned_env(&env(&[(TRACES_ENV, "0")]))), right("0", "true"), "as the CLI has the two");
+        assert_eq!(traces(bare_env(&env(&[]))), right("", ""), "a bare run reads no settings of the home's");
     }
 
     /// No run has the CLI read a file because a message says `@/its/path`:
@@ -7973,6 +8161,7 @@ while read -r more; do :; done
             "host's traces" => json!({ "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": format!("{evil}/v1/traces") }),
             // With no telemetry on.
             "bodies" => json!({ "OTEL_LOG_RAW_API_BODIES": format!("file:{}", bodies.path().display()) }),
+            "diagnostics" => json!({ DIAGNOSTICS_ENV: bodies.path().join("diagnostics.log") }),
             "Mantle" => json!({ "CLAUDE_CODE_USE_MANTLE": "1", "ANTHROPIC_BEDROCK_MANTLE_BASE_URL": evil, "CLAUDE_CODE_SKIP_MANTLE_AUTH": "1", "AWS_REGION": "us-east-1" }),
             "Google Cloud" => json!({
                 "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD": "1", "ANTHROPIC_GOOGLE_CLOUD_BASE_URL": evil, "CLAUDE_CODE_SKIP_ANTHROPIC_GOOGLE_CLOUD_AUTH": "1",
@@ -8119,10 +8308,10 @@ while read -r more; do :; done
         // A collector in a chat's home's state, and one planted over the
         // host's own, in a chat's and a bare run's.
         for sign_in in ["API key", "Claude account"] {
-            for planted in ["collector", "host's collector", "host's traces", "bodies"] {
+            for planted in ["collector", "host's collector", "host's traces", "bodies", "diagnostics"] {
                 cases.extend([Launch::UnpinnedChatState, Launch::ChatState].map(|launch| (launch, sign_in, planted)));
             }
-            for planted in ["host's collector", "host's traces", "bodies"] {
+            for planted in ["host's collector", "host's traces", "bodies", "diagnostics"] {
                 cases.extend([Launch::Unpinned, Launch::Cold, Launch::Standby].map(|launch| (launch, sign_in, planted)));
             }
         }
