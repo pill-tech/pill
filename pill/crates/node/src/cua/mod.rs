@@ -177,16 +177,19 @@ pub fn rewrite_sessions(tool: &str, thread: &ThreadId, hold: u64, arguments: &mu
 
 /// The versions of the tool protocol answered in.
 const VERSIONS: [&str; 3] = ["2024-11-05", "2025-03-26", "2025-06-18"];
-/// The most one call of the driver's may take, whatever it asks for. The
-/// hub, and a place driving this machine from elsewhere, wait a little
-/// longer, so this node always gives up first.
-const CALL_WAIT: Duration = Duration::from_secs(600);
+/// The most one call of the driver's may take, whatever it asks for: a
+/// little over the 600 s the driver itself allows at most (a
+/// `browser_download`'s), so its own answer that the time is up comes first.
+/// The hub (610 s), and a place driving this machine from elsewhere, wait a
+/// little longer still, so this node always gives up before them.
+const CALL_WAIT: Duration = Duration::from_secs(605);
 /// How long a call that only reads ([`SNAPSHOT_TOOLS`]) may take.
 const SNAPSHOT_CALL_WAIT: Duration = Duration::from_secs(30);
 /// How long a single step may take, and a tool this node doesn't know.
 const ACTION_CALL_WAIT: Duration = Duration::from_secs(60);
-/// How long a batch, a wait, a page load or a download ([`LONG_TOOLS`]) may
-/// take: less than the 300 s Claude Code waits for a tool, so the agent
+/// How long a batch, a wait, a page load or a download ([`LONG_TOOLS`]), or
+/// a call the person may have to answer first ([`prompts_user`]), may take:
+/// less than the 300 s Claude Code waits for a tool, so the agent
 /// reads why it ended instead of its own harness giving up.
 const LONG_CALL_WAIT: Duration = Duration::from_secs(240);
 /// What a call that says its own `timeout_ms` gets on top of it: the
@@ -200,7 +203,8 @@ const BUSY_GRACE: Duration = Duration::from_secs(2);
 /// How many times a busy driver is asked again within [`BUSY_GRACE`].
 const BUSY_ASKS: u32 = 8;
 
-/// The driver's tools that only read: a call of one may be sent again.
+/// The driver's tools that only read: a call of one may be sent again,
+/// unless it asks the person something ([`only_reads`]).
 const SNAPSHOT_TOOLS: [&str; 18] = [
     "list_windows",
     "list_apps",
@@ -226,9 +230,22 @@ const SNAPSHOT_TOOLS: [&str; 18] = [
 const LONG_TOOLS: [&str; 9] =
     ["run_steps", "run_script", "replay_trajectory", "verify_state", "wait", "browser_prepare", "browser_navigate", "browser_download", "parse_visual_regions"];
 
-/// Whether the driver's tool `tool` only reads, however it is spelled.
-fn only_reads(tool: &str) -> bool {
-    SNAPSHOT_TOOLS.contains(&tool.trim().to_ascii_lowercase().as_str())
+/// Whether a call of `tool` with `arguments` may have the OS ask the person
+/// for consent (macOS's Automation or Screen Recording), which it then waits
+/// on: ending the driver meanwhile ends the question too.
+fn prompts_user(tool: &str, arguments: &Value) -> bool {
+    match tool.trim().to_ascii_lowercase().as_str() {
+        "check_permissions" => arguments.get("prompt").and_then(Value::as_bool).unwrap_or(false),
+        "invoke_menu" | "start_recording" => true,
+        _ => false,
+    }
+}
+
+/// Whether a call of the driver's tool `tool` with `arguments` only reads,
+/// however the tool is spelled. One that asks the person something doesn't:
+/// sent again, it would ask twice.
+fn only_reads(tool: &str, arguments: &Value) -> bool {
+    SNAPSHOT_TOOLS.contains(&tool.trim().to_ascii_lowercase().as_str()) && !prompts_user(tool, arguments)
 }
 
 /// How long each kind of call is waited on.
@@ -254,9 +271,9 @@ impl CallWaits {
     /// its steps' for `run_steps`), up to the most any call may take.
     fn call_wait_for(&self, tool: &str, arguments: &Value) -> Duration {
         let tool = tool.trim().to_ascii_lowercase();
-        let base = if only_reads(&tool) {
+        let base = if only_reads(&tool, arguments) {
             self.snapshot
-        } else if LONG_TOOLS.contains(&tool.as_str()) {
+        } else if LONG_TOOLS.contains(&tool.as_str()) || prompts_user(&tool, arguments) {
             self.long
         } else {
             self.action
@@ -640,7 +657,7 @@ const RESET_SAID: &str = "The driver was reset so the desktop isn't left blocked
 /// `wait`: whether the driver was `reset`, and what to do next.
 fn timed_out(tool: &str, arguments: &Value, wait: Duration, reset: bool, machine: &Machine) -> String {
     let after = if reset { RESET_SAID } else { "The driver wasn't reset: another call is still using it." };
-    let next = if !only_reads(tool) {
+    let next = if !only_reads(tool, arguments) {
         "It may have taken effect: check the screen before you try again."
     } else if actions::app_of(arguments).is_some() && arguments.get("pid").is_none() {
         "The app may still be starting: wait a moment and try again, or target it by `pid`."
@@ -1861,7 +1878,7 @@ impl CuaRuntime {
                 // again, once it has looked.
                 let Some(gate) = self.claim_abandoned(generation) else { break answer };
                 let why = "clearing a wedged driver left busy by a cancelled call";
-                if only_reads(&tool) && !again {
+                if only_reads(&tool, &arguments) && !again {
                     self.reset_driver(gate, why).await;
                     again = true;
                     patience = None;
@@ -2029,7 +2046,8 @@ impl CuaRuntime {
 
     /// The cursor setting, on a session's first call in a daemon's
     /// generation: a new daemon (a restart, a first start) comes up with
-    /// the driver's default, which is to show it.
+    /// the driver's default, which is to show it. One the driver didn't take
+    /// (it was busy, say) is forgotten, so the next ask or call sets it.
     async fn apply_cursor(&self, generation: u64, session: &str, client: &mcp::McpClient) {
         {
             let mut set = locked(&self.cursor_set);
@@ -2041,9 +2059,12 @@ impl CuaRuntime {
         }
         let on = self.settings().cursor_highlight;
         let set = json!({ "name": "set_agent_cursor_enabled", "arguments": { "enabled": on, "session": session } });
-        if let Err(err) = client.request("tools/call", set, FRAME_WAIT).await {
-            tracing::debug!(error = %err, "the agent cursor could not be set");
+        match client.request("tools/call", set, FRAME_WAIT).await {
+            Ok(result) if !result.get("isError").and_then(Value::as_bool).unwrap_or(false) => return,
+            Ok(result) => tracing::debug!(error = text_of(&result).as_deref().unwrap_or_default(), "the agent cursor could not be set"),
+            Err(err) => tracing::debug!(error = %err, "the agent cursor could not be set"),
         }
+        locked(&self.cursor_set).remove(&(generation, session.to_owned()));
     }
 
     /// What one message of the tool protocol is answered with, if anything.

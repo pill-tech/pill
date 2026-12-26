@@ -45,7 +45,9 @@ elif args and args[0] == "mcp":
     # and has not ended. A `hang-<tool>` file in the log folder makes the
     # next call of that tool hang (the file is taken, so a new driver's does
     # not): for good, or, with an `unwinds` file, until that many seconds
-    # after it is cancelled. A `busy` file has every call refused.
+    # after it is cancelled. A `busy` file has every call refused; a
+    # `refuse-<tool>` file only the next call of that tool, and a
+    # `fail-<tool>` file has it answered as failed (each file is taken).
     hung = {}
     def refused(i, why):
         send({"jsonrpc": "2.0", "id": i, "error": {"code": -32000, "message": why + " No actions queued."}})
@@ -81,12 +83,18 @@ elif args and args[0] == "mcp":
                 return refused(i, "Previous call still stopping.")
             if hung or os.path.exists(os.path.join(log, "busy")):
                 return refused(i, "A call is in progress.")
+            if os.path.exists(os.path.join(log, "refuse-" + name)):
+                os.remove(os.path.join(log, "refuse-" + name))
+                return refused(i, "Previous call still stopping.")
             with open(os.path.join(log, "ran.log"), "a") as f:
                 f.write(name + "\n")
             if os.path.exists(os.path.join(log, "hang-" + name)):
                 hung["id"] = i
                 os.remove(os.path.join(log, "hang-" + name))
                 return
+            if os.path.exists(os.path.join(log, "fail-" + name)):
+                os.remove(os.path.join(log, "fail-" + name))
+                return send({"jsonrpc": "2.0", "id": i, "result": {"content": [{"type": "text", "text": name + " failed"}], "isError": True}})
             session = (p.get("arguments") or {}).get("session")
             if name == "end_session":
                 ended.add(session)
@@ -1600,7 +1608,7 @@ fn a_call_is_waited_on_for_as_long_as_its_kind_takes() {
     }
     for tool in super::LONG_TOOLS {
         assert_eq!(secs(tool, json!({})), 240, "{tool}");
-        assert!(!super::only_reads(tool), "{tool} is never sent twice");
+        assert!(!super::only_reads(tool, &json!({})), "{tool} is never sent twice");
     }
     // Its own time, with a margin for the driver to say it is up; never
     // less than its kind's, never more than the most.
@@ -1608,8 +1616,8 @@ fn a_call_is_waited_on_for_as_long_as_its_kind_takes() {
     assert_eq!(secs("click", json!({ "timeout_ms": 90_000.0 })), 105);
     assert_eq!(secs("list_windows", json!({ "timeout_ms": 1_000 })), 30);
     assert_eq!(secs("wait", json!({ "timeout_ms": 300_000 })), 315);
-    assert_eq!(secs("wait", json!({ "timeout_ms": 3_600_000 })), 600);
-    assert_eq!(secs("wait", json!({ "timeout_ms": u64::MAX })), 600);
+    assert_eq!(secs("wait", json!({ "timeout_ms": 3_600_000 })), 605);
+    assert_eq!(secs("wait", json!({ "timeout_ms": u64::MAX })), 605);
     for odd in [json!(0), json!(-5), json!("90000"), Value::Null] {
         assert_eq!(secs("click", json!({ "timeout_ms": odd })), 60, "{odd}");
     }
@@ -1618,8 +1626,55 @@ fn a_call_is_waited_on_for_as_long_as_its_kind_takes() {
     assert_eq!(secs("run_steps", steps.clone()), 315);
     assert_eq!(secs("click", steps), 60);
     assert_eq!(secs("run_steps", json!({ "timeout_ms": 400_000, "steps": [{ "timeout_ms": 1_000 }] })), 415);
-    assert_eq!(secs("run_steps", json!({ "steps": [{ "timeout_ms": u64::MAX }, { "timeout_ms": 5 }] })), 600);
+    assert_eq!(secs("run_steps", json!({ "steps": [{ "timeout_ms": u64::MAX }, { "timeout_ms": 5 }] })), 605);
     assert_eq!(secs("run_steps", json!({ "steps": "none" })), 240);
+}
+
+/// The longest download the driver allows (600 s) still has the driver's own
+/// answer come first, and this node's before the hub gives up (610 s).
+#[test]
+fn the_longest_download_ends_after_the_driver_and_before_the_hub() {
+    let wait = CallWaits::default().call_wait_for("browser_download", &json!({ "timeout_ms": 600_000 }));
+    assert_eq!(wait, Duration::from_secs(605));
+    assert!(wait > Duration::from_secs(600) && wait < Duration::from_secs(610));
+}
+
+/// A call the OS may ask the person about is given the time to be answered,
+/// and is never one to send again by itself; `check_permissions` only when
+/// told to ask.
+#[test]
+fn a_call_that_may_ask_the_person_waits_for_them_and_is_never_a_read() {
+    use super::{Machine, only_reads, timed_out};
+    let waits = CallWaits::default();
+    let secs = |tool: &str, arguments: &Value| waits.call_wait_for(tool, arguments).as_secs();
+    for arguments in [json!({}), json!({ "prompt": false }), json!({ "prompt": null }), json!({ "prompt": "true" }), Value::Null] {
+        for tool in ["check_permissions", " Check_Permissions "] {
+            assert_eq!(secs(tool, &arguments), 30, "{tool} {arguments}");
+            assert!(only_reads(tool, &arguments), "{tool} {arguments}");
+        }
+    }
+    let prompt = json!({ "prompt": true });
+    for (tool, arguments) in [
+        ("check_permissions", &prompt),
+        (" Check_Permissions ", &prompt),
+        ("invoke_menu", &json!({})),
+        ("\tInvoke_Menu", &json!({ "path": ["File", "Save"] })),
+        ("start_recording", &json!({})),
+        ("START_RECORDING\n", &json!({ "record_video": true })),
+    ] {
+        assert_eq!(secs(tool, arguments), 240, "{tool:?}");
+        assert!(!only_reads(tool, arguments), "{tool:?}");
+        let said = timed_out(tool, arguments, Duration::from_secs(240), true, &Machine::Here);
+        assert!(said.contains("It may have taken effect"), "{said}");
+    }
+    // Its own time still counts, up to the most.
+    assert_eq!(secs("check_permissions", &json!({ "prompt": true, "timeout_ms": 1_000 })), 240);
+    assert_eq!(secs("invoke_menu", &json!({ "timeout_ms": 300_000 })), 315);
+    assert_eq!(secs("start_recording", &json!({ "timeout_ms": 3_600_000 })), 605);
+    // Another tool's `prompt` means nothing here.
+    assert_eq!(secs("list_windows", &prompt), 30);
+    assert!(only_reads("list_windows", &prompt));
+    assert_eq!(secs("click", &prompt), 60);
 }
 
 /// Waits short enough for a test, the kinds still told apart.
@@ -1844,6 +1899,87 @@ async fn a_step_after_a_cancelled_call_resets_the_stuck_driver_and_is_never_run(
     assert_eq!(abandoned(&runtime), 0);
     assert_eq!(text(&runtime.call(&thread(1), json!({ "name": "click", "arguments": { "x": 1, "y": 2 } })).await), "click done");
     assert_eq!(runtime.status().generation, 2);
+}
+
+/// `check_permissions` told to ask the person is a step that acts: after the
+/// stuck driver is reset it is never sent again by itself, which would ask
+/// twice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_permission_prompt_after_a_cancelled_call_is_never_sent_again() {
+    let Some(mock) = Mock::new("cancelled-prompt") else { return };
+    let (runtime, _recorded) = runtime_waiting(&mock, short_grace()).await;
+    cancel_a_hung_call(&mock, &runtime).await;
+    let refused = runtime.call(&thread(1), json!({ "name": "check_permissions", "arguments": { "prompt": true } })).await;
+    assert_eq!(refused["isError"], true);
+    let said = text(&refused);
+    assert!(said.starts_with("check_permissions wasn't run on this machine: the driver was still busy with an earlier call that was cancelled. The driver was reset"), "{said}");
+    assert_eq!(abandoned(&runtime), 0);
+    assert!(!runtime.status().running, "reset, and not started again for it");
+    let serves = mock.serves();
+    assert_eq!(serves.len(), 1);
+    assert!(!alive(serves[0]["pid"].as_u64().unwrap()));
+}
+
+/// Told not to ask, it only reads: sent again once the driver is reset.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_permission_check_after_a_cancelled_call_is_sent_again() {
+    let Some(mock) = Mock::new("cancelled-check") else { return };
+    let (runtime, _recorded) = runtime_waiting(&mock, short_grace()).await;
+    cancel_a_hung_call(&mock, &runtime).await;
+    let read = runtime.call(&thread(1), json!({ "name": "check_permissions", "arguments": { "prompt": false } })).await;
+    assert_ne!(read["isError"], true, "{read}");
+    assert_eq!(read["structuredContent"]["accessibility"], true, "{read}");
+    assert!(texts(&read).contains("any recording has stopped"), "what the reset lost is said: {read}");
+    assert_eq!(runtime.status().generation, 2);
+    assert_eq!(abandoned(&runtime), 0);
+}
+
+/// A cursor setting the driver refused, or failed to make, is not taken as
+/// made: the session's next call makes it, and then no other does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cursor_setting_the_driver_did_not_take_is_made_at_the_next_call() {
+    const CURSOR: &str = "set_agent_cursor_enabled";
+    for how in ["refuse", "fail"] {
+        let Some(mock) = Mock::new(&format!("cursor-{how}")) else { return };
+        let (runtime, _recorded) = runtime(&mock).await;
+        runtime.apply_settings(ComputerUseSettings { cursor_highlight: false, ..ComputerUseSettings::default() }).await;
+        let once = mock.dir.join("log").join(format!("{how}-{CURSOR}"));
+        std::fs::write(&once, "").unwrap();
+        let driving = thread(1);
+        let click = || runtime.call(&driving, json!({ "name": "click", "arguments": {} }));
+        assert_eq!(text(&click().await), "click done", "{how}: the call itself runs");
+        assert!(!once.exists(), "{how}");
+        assert_eq!(count(&mock, CURSOR), 1, "{how}");
+        assert!(locked(&runtime.cursor_set).is_empty(), "{how}: not taken as made");
+
+        assert_eq!(text(&click().await), "click done");
+        assert_eq!(count(&mock, CURSOR), 2, "{how}: made again");
+        let made = HashSet::from([(1, super::session_for(&thread(1), 1, None))]);
+        assert_eq!(*locked(&runtime.cursor_set), made, "{how}");
+
+        assert_eq!(text(&click().await), "click done");
+        assert_eq!(count(&mock, CURSOR), 2, "{how}: once it is made, never again");
+        let sent: Vec<Value> = mock.calls_with().into_iter().filter(|call| call["name"] == CURSOR).collect();
+        assert!(sent.iter().all(|call| call["arguments"]["enabled"] == false), "{how}: {sent:?}");
+    }
+}
+
+/// Refused by a busy driver along with the call it comes before, it is made
+/// as that call is asked again: the step never runs with the cursor shown.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cursor_setting_refused_as_busy_is_made_before_the_step_runs() {
+    const CURSOR: &str = "set_agent_cursor_enabled";
+    let Some(mock) = Mock::new("cursor-busy") else { return };
+    let (runtime, _recorded) = runtime_waiting(&mock, CallWaits { grace: Duration::from_secs(8), ..CallWaits::default() }).await;
+    for tool in [CURSOR, "click"] {
+        std::fs::write(mock.dir.join("log").join(format!("refuse-{tool}")), "").unwrap();
+    }
+    assert_eq!(text(&runtime.call(&thread(1), json!({ "name": "click", "arguments": {} })).await), "click done");
+    assert_eq!((count(&mock, CURSOR), count(&mock, "click")), (2, 2), "each refused once, and asked again");
+    let ran = std::fs::read_to_string(mock.dir.join("log/ran.log")).unwrap();
+    let order: Vec<&str> = ran.lines().filter(|tool| [CURSOR, "click"].contains(tool)).collect();
+    assert_eq!(order, [CURSOR, "click"]);
+    assert_eq!(locked(&runtime.cursor_set).len(), 1);
 }
 
 /// A cancelled call that ends within the grace (it lets go of a button, or
