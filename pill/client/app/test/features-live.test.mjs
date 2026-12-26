@@ -135,9 +135,10 @@ async function walk(app) {
     await sleep(500);
   }
   said.slotAnswered = await app.run("window.__slotRead.includes(true)");
-  // Over the whole walk: the thread and the Deliverable opened, then the asks that pin it.
+  // The Terminal's address: its screen, or Home where it is not offered.
   await go(null, { kind: "terminal" });
   said.terminalPage = await app.until("!!document.querySelector('.tm-host')", 5_000).then(() => true, () => false);
+  // Over the whole walk: signatures asked for by the thread and the Deliverable opened, slots by the View.
   said.signatureReads = (await asked("deliverables.signature_status")) > 0;
   said.slotReads = await app.run("window.__asked.some((n) => n.startsWith('view_contract.'))");
 
@@ -197,8 +198,9 @@ const SHOWN = {
   coldHistoryPage: "history",
   phoneHistoryLink: true,
 };
-// Every hub offers all of it but signatures, which it neither says nor asks for, and says no unfinished part. Background auto-compact is on by default (`wire.rs`), so its
-// off switch is there.
+// Told nothing, a hub says neither what is unfinished (signatures, `Hidden`), which is not asked for either, nor, on
+// Stable, what is only on Redpill (the Terminal): STABLE leaves out both, REDPILL signatures alone. Background
+// auto-compact is on by default (`wire.rs`), so its off switch is there.
 const STABLE = { ...SHOWN, features: saidAt("Stable"), signatureReads: false, terminalPage: false };
 const REDPILL = { ...SHOWN, features: saidAt("Stable", "Redpill"), signatureReads: false };
 

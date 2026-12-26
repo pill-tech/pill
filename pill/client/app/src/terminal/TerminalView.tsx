@@ -31,7 +31,7 @@ import { Ic } from "../ui";
 import { takeCopies } from "./clipboard";
 import { muteHostQueries, stripHostReplies, typedOnly } from "./hostReplies";
 import { ViewerInput, arrowKey, binaryBytes, fromBase64, inputPieces, sizeToSend, textBytes, withModifiers } from "./input";
-import { Watch, exitOf, paneAfter, paneOf } from "./pane";
+import { LateFit, Watch, exitOf, paneAfter, paneOf } from "./pane";
 import type { Pane } from "./pane";
 import { NODE_TOO_OLD, REMOTE_OFF, isGone, reasonOf, wordOf } from "./reasons";
 import { Replay } from "./replay";
@@ -44,8 +44,6 @@ import { prefsInForce } from "../appearance/store";
 
 /** How long a pane's size is still before it is fitted and sent. */
 export const RESIZE_MS = 100;
-/** How long a pane put back waits for what its terminal missed before it is fitted without it. */
-const MISSED_MS = 1000;
 
 /** A whole reset (`ESC c`), in the line with the output: what was written before it is drawn first, then gone. */
 const RESET = Uint8Array.of(0x1b, 0x63);
@@ -127,7 +125,7 @@ export function TerminalView(props: {
   let sent: { cols: number; rows: number } | null = null;
   // Watched (`on`): a resize the hub takes (it refuses one from a line that has not subscribed yet).
   const watch = new Watch((reason) => {
-    mayFit = true;
+    fitting.allow();
     fitNow();
     props.onGone?.(reason);
   });
@@ -150,10 +148,10 @@ export function TerminalView(props: {
   // What its node kept is drawn first at the size it was written for, and only then fitted to this pane, so xterm.js
   // wraps its lines again itself. Written straight into a narrower pane, a prompt the shell had drawn over in place
   // (each time its window changed) wrapped onto a second row and was left behind, once for each redraw.
-  let mayFit = false;
+  const fitting = new LateFit();
   /** The pane fitted, and its size sent when it changed. */
   const fitNow = () => {
-    if (!mayFit) return;
+    if (!fitting.may) return;
     if (!term || !fit || !host || host.clientWidth === 0 || host.clientHeight === 0) return;
     try {
       fit.fit();
@@ -343,7 +341,9 @@ export function TerminalView(props: {
     // Being watched again after the line or its machine was away: what comes was said meanwhile, not now.
     let resuming = false;
     /** Output from before is all given: once it is drawn, what comes is said now, and the pane may be fitted. */
-    const endReplay = () => replay.end((drawn) => write("", drawn), () => ((mayFit = true), fitNow()));
+    const endReplay = () => replay.end((drawn) => write("", drawn), () => (fitting.allow(), fitNow()));
+    /** Output from before is held up: fitted without it, as a pane that stayed is. What comes is from before all the same. */
+    const fitLate = () => write("", () => (fitting.allow(), fitNow()));
     const heard = (k: HeldEvent) => {
       if (k.kind === "over") {
         // Ended and let go of: all it said is given, and no `resubscribed` follows.
@@ -352,6 +352,7 @@ export function TerminalView(props: {
         return endReplay();
       }
       stand(paneAfter(now, k));
+      fitting.heard(k.kind, fitLate);
       if (k.kind === "data") write(fromBase64(k.data_b64));
       else if (k.kind === "exit") patchSession(node, id, { exited: true, busy: false, exit_code: k.exit_code });
       else if (k.kind === "status") {
@@ -379,10 +380,9 @@ export function TerminalView(props: {
     };
     const hold = terminals().hold(node, id, heard);
     resuming ||= hold.resuming;
-    // Put back, what it missed may be still to come, or be asked for again before what was kept is drawn: that is waited
-    // for, as any output from before is, but not for as long as its machine may be away. Fitted then as a pane that
-    // stayed is; it is drawn as from before all the same.
-    const late = !hold.first ? setTimeout(() => !mayFit && write("", () => ((mayFit = true), fitNow())), MISSED_MS) : undefined;
+    // Put back while what it missed is still to come: that is waited for, as any output from before is, but not for as
+    // long as its machine may be away.
+    fitting.held(hold, fitLate);
     if (hold.catchingUp || hold.waiting) stand({ ...now, catching: hold.catchingUp, offline: hold.waiting });
     const caughtUp = t.onWriteParsed(() => {
       if (!missed) return;
@@ -412,7 +412,7 @@ export function TerminalView(props: {
         stand(watch.refused(now, reason));
         if (isGone(reason)) return watch.over(reason);
         // For now: the client asks again on its own, and says `resubscribed`.
-        mayFit = true;
+        fitting.allow();
         fitNow();
       },
     );
@@ -492,7 +492,7 @@ export function TerminalView(props: {
       host?.removeEventListener("touchmove", onTouchMove);
       host?.removeEventListener("touchend", onTouchEnd);
       if (fitTimer !== undefined) clearTimeout(fitTimer);
-      if (late !== undefined) clearTimeout(late);
+      fitting.clearLate();
       ro.disconnect();
       hold.release();
       typed.dispose();

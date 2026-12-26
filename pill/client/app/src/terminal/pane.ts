@@ -3,6 +3,7 @@
 
 import type { TerminalEvent } from "@pill/sync";
 import { REMOTE_OFF, isGone } from "./reasons";
+import type { Hold } from "./registry";
 
 export interface Pane {
   /** Lagged: its output comes again from the start. */
@@ -40,6 +41,9 @@ export function paneAfter(p: Pane, k: TerminalEvent["event"]): Pane {
       return { ...p, catching: false, offline: false, gone: null, exited: p.exited ?? (k.session.exited ? { code: k.session.exit_code ?? null } : null) };
     case "node_state":
       return { ...p, offline: !k.online };
+    case "reconnecting":
+      // Asked for again and refused for now: said at each try, and nothing new after the first.
+      return p.offline ? p : { ...p, offline: true };
     case "input_refused":
       return k.reason.includes(REMOTE_OFF) ? { ...p, refusedOff: true } : p;
     case "gone":
@@ -61,6 +65,51 @@ export function paneRefused(p: Pane, reason: string): Pane {
   if (isGone(reason)) return { ...p, gone: p.gone ?? reason };
   if (reason.includes(REMOTE_OFF)) return { ...p, refusedOff: true };
   return { ...p, offline: true };
+}
+
+/** How long a pane waits for output from before that is held up, before it is fitted without it. */
+export const MISSED_MS = 1000;
+
+/**
+ * Whether a pane may be fitted yet: once what its node kept is drawn, or `MISSED_MS` after that is known to be held up
+ * (its terminal lagging, asked for again, or its machine away), whichever comes first. An answer merely still to come
+ * is no hold-up: fitted ahead of it, the lines kept would be drawn into another width than they were written for.
+ * Being fitted late ends no replay: what comes then is still drawn as from before.
+ */
+export class LateFit {
+  /** It may be fitted. */
+  may = false;
+  private late: ReturnType<typeof setTimeout> | undefined;
+
+  /** The pane may be fitted from now on. */
+  allow(): void {
+    this.may = true;
+    this.clearLate();
+  }
+
+  /** Runs `due` in a while, unless it may be fitted by then. One wait at a time. */
+  armLate(due: () => void): void {
+    if (this.may || this.late !== undefined) return;
+    this.late = setTimeout(() => {
+      this.late = undefined;
+      if (!this.may) due();
+    }, MISSED_MS);
+  }
+
+  clearLate(): void {
+    if (this.late !== undefined) clearTimeout(this.late);
+    this.late = undefined;
+  }
+
+  /** The pane took its terminal: held up already, for a pane put back meanwhile. */
+  held(hold: Pick<Hold, "catchingUp" | "resuming" | "waiting">, due: () => void): void {
+    if (hold.catchingUp || hold.resuming || hold.waiting) this.armLate(due);
+  }
+
+  /** An event of its terminal: one that cuts short what was being drawn holds it up. */
+  heard(kind: string, due: () => void): void {
+    if (kind === "resubscribing" || kind === "lagged") this.armLate(due);
+  }
 }
 
 /** A pane's own watch of its terminal, from its first subscribe to its leaving: which late word still counts. */

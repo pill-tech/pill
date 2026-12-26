@@ -9,7 +9,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { FEATURES_RS, hubTable, saidAt } from "./product-features.mjs";
-import { loadMany } from "./ts.mjs";
+import { MODEL_STUBS, loadMany } from "./ts.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const source = (path) => readFileSync(resolve(HERE, "../src", path), "utf8");
@@ -101,6 +101,58 @@ test("hasFeature reads the line's status as it is now", () => {
   globalThis.__features.status = { features: WIRE };
   assert.equal(F.hasFeature("inbox_history"), false, "moved to a hub that does not say it");
   globalThis.__features.status = null;
+});
+
+test("the Terminal is the workspace's owner's alone, as the hub holds it: gone for anyone else, and while who they are is not read yet", async () => {
+  const [me, setMe] = createSignal(undefined);
+  const [line, setLine] = createSignal(null);
+  globalThis.__me = { me, line, asked: [] };
+  const [model, , { terminalAway, terminalOffered }, dock] = await loadMany(["model", "features", "terminal/offered", "shell/dock"], {
+    ...MODEL_STUBS,
+    "./sync": "const status = () => globalThis.__me.line(), useRow = (kind, key) => (globalThis.__me.asked.push([kind, key]), globalThis.__me.me), useRows = () => () => [], useRowsOf = () => () => [];",
+  });
+  const at = { kind: "terminal" };
+  const now = () => [terminalOffered(), !terminalAway(at), dock.morePlaces().some((p) => p.label === "Terminal")];
+  const ALL = [true, true, true];
+  const NONE = [false, false, false];
+  const set = (fn) => (fn(), flush());
+  // The app's own model says who they are (Solid as node is given it: what it reads is read as asked).
+  const solid = await import("solid-js");
+  solid.createRoot(() => model.makeModel());
+  const [kind, key] = globalThis.__me.asked.find(([k]) => k === "member");
+  assert.equal(kind, "member");
+  assert.equal(key(), null, "no line yet");
+  set(() => setLine({ member: "mem_1", features: ["feat:terminal"] }));
+  assert.equal(key(), "mem_1", "the member signed in");
+
+  for (const [name, row, want] of [
+    ["not read yet", undefined, NONE],
+    ["none there", null, NONE],
+    ["a member", { role: "member", revoked: false }, NONE],
+    ["an owner revoked", { role: "owner", revoked: true }, NONE],
+    ["the owner", { role: "owner", revoked: false }, ALL],
+    ["the owner, as a row that leaves out what is false", { role: "owner" }, ALL],
+  ]) {
+    set(() => setMe(row));
+    assert.deepEqual(now(), want, name);
+    assert.equal(terminalAway({ kind: "files" }), false, name);
+  }
+  // Theirs only where the hub offers it.
+  set(() => setLine({ member: "mem_1", features: [] }));
+  assert.deepEqual(now(), NONE, "the owner, on a hub that does not offer it");
+
+  // Followed as it changes, with no reload: read, then taken away, then given back.
+  set(() => (setLine({ member: "mem_1", features: ["feat:terminal"] }), setMe(undefined)));
+  const seen = [];
+  const stop = createRoot((dispose) => {
+    createEffect(terminalOffered, (on) => void seen.push(on));
+    return dispose;
+  });
+  flush();
+  for (const row of [{ role: "owner" }, { role: "member" }, { role: "owner" }, { role: "owner", revoked: true }]) set(() => setMe(row));
+  assert.deepEqual(seen, [false, true, false, true, false]);
+  stop();
+  delete globalThis.__me;
 });
 
 test("The composer's citations, a finger's button for them and its expanded draft each wait for the hub's word; the rest of it does not", () => {

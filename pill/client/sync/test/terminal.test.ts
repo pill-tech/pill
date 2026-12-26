@@ -321,7 +321,7 @@ test("a terminal refused as its node is offline is asked for again until the nod
   // Back.
   deliver({ op: "reply", req: lastAsk(sent).req, value: session });
   await tick();
-  assert.deepEqual(seen.map((e) => e.event), [{ kind: "resubscribing" }, { kind: "resubscribing" }, { kind: "resubscribed", session }]);
+  assert.deepEqual(seen.map((e) => e.event), [{ kind: "resubscribing" }, { kind: "reconnecting", reason: "This machine is offline" }, { kind: "resubscribing" }, { kind: "resubscribed", session }], "its first refusal is the caller's answer; each one after it is said");
   assert.deepEqual(inputs(sent), [1]);
   deliver({ op: "reply", req: lastAsk(sent).req, value: null });
   await typed;
@@ -343,13 +343,65 @@ test("a terminal refused as its node is offline is asked for again until the nod
   assert.equal(asksOf(), before + 1);
 });
 
+test("a machine that goes offline while the line is down is said to be away once the line is back, and what is typed goes once it is watched again", async () => {
+  const { pill, sent, deliver, seen } = await watching();
+  deliver(event("pty-1", { kind: "data", seq: 3, data_b64: "aGk=" }));
+  const kinds = () => seen.splice(0).map((e) => e.event.kind);
+  kinds();
+  const drop = () => deliver({ op: "status", status: { ...pill.status, line: "dialling" } });
+  // A quick drop of the line alone: nothing says it is away.
+  drop();
+  deliver(open(pill));
+  deliver({ op: "reply", req: lastAsk(sent).req, value: session });
+  await tick();
+  assert.deepEqual(kinds(), ["resubscribing", "resubscribed"]);
+
+  // The machine went too, with no line to say so on: the hub refuses, makes no viewer, and never sends a `node_state`.
+  drop();
+  deliver(open(pill));
+  assert.deepEqual(kinds(), ["resubscribing"], "asked for, not yet known to be away");
+  deliver({ op: "reply", req: lastAsk(sent).req, failed: "This machine is offline" });
+  await tick();
+  assert.deepEqual(seen.splice(0).map((e) => e.event), [{ kind: "reconnecting", reason: "This machine is offline" }]);
+  const typed = pill.terminalInput({ node: NODE, terminalId: "pty-1", viewerId: "tab", seq: 1, dataB64: "aw==" });
+  assert.deepEqual(inputs(sent), [], "it waits");
+
+  // The line goes as it is asked for again: said still, and asked for again once the line opens, not before.
+  await new Promise((r) => setTimeout(r, 400));
+  drop();
+  deliver({ op: "reply", req: lastAsk(sent).req, failed: "the line dropped" });
+  await tick();
+  assert.deepEqual(kinds(), ["resubscribing", "reconnecting"]);
+  const before = gets(sent).length;
+  await new Promise((r) => setTimeout(r, 1_000));
+  assert.equal(gets(sent).length, before, "asked with no line to ask on");
+
+  // Both back: watched from where it was, and what was typed goes.
+  deliver(open(pill));
+  assert.deepEqual(lastAsk(sent).ask, { what: "terminal_subscribe", node: NODE, terminal_id: "pty-1", after_seq: 3 });
+  deliver({ op: "reply", req: lastAsk(sent).req, value: session });
+  await tick();
+  assert.deepEqual(kinds(), ["resubscribing", "resubscribed"]);
+  assert.deepEqual(inputs(sent), [1]);
+  deliver({ op: "reply", req: lastAsk(sent).req, value: null });
+  await typed;
+
+  // Refused for good, it is gone, never away.
+  drop();
+  deliver(open(pill));
+  deliver({ op: "reply", req: lastAsk(sent).req, failed: "Terminal not found" });
+  await tick();
+  assert.deepEqual(kinds(), ["resubscribing", "gone"]);
+});
+
 test("M12: an event of a kind this client does not know reads as unknown", async () => {
   const { deliver, seen } = await watching();
   deliver({ op: "terminal_event", frame: { node: NODE, terminal_id: "pty-1", event: { kind: "bell" } as unknown as TerminalEventKind } });
   deliver({ op: "terminal_event", frame: { node: NODE, terminal_id: "pty-1", event: { kind: "gone", reason: "spoofed" } as unknown as TerminalEventKind } });
+  deliver({ op: "terminal_event", frame: { node: NODE, terminal_id: "pty-1", event: { kind: "reconnecting", reason: "spoofed" } as unknown as TerminalEventKind } });
   deliver(event("pty-1", { kind: "input_refused", viewer_id: "tab", seq: 2, reason: "Remote commands are off on this machine" }));
   assert.deepEqual(
     seen.map((e) => e.event.kind),
-    ["unknown", "unknown", "input_refused"],
+    ["unknown", "unknown", "unknown", "input_refused"],
   );
 });

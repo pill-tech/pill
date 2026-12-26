@@ -1067,8 +1067,9 @@ export class Pill {
    * Watch a terminal from now on: its output after `afterSeq` (all its node holds, up to 1 MiB, when none) comes first
    * as events, then each live event, to `onTerminalEvent`. Resolves with the terminal once what it lacked was sent.
    * Watched again by this client on its own after the line or the node comes back: its listeners are told
-   * `resubscribed` once it is, or `gone` (and it is watched no longer) when it can't be (closed, not the owner's, its
-   * node too old). Input typed meanwhile waits and goes once it is watched again (`terminalInput`).
+   * `resubscribed` once it is, `reconnecting` each time it is refused for now, or `gone` (and it is watched no longer)
+   * when it can't be (closed, not the owner's, its node too old). Input typed meanwhile waits and goes once it is
+   * watched again (`terminalInput`).
    */
   terminalSubscribe(req: { node: string; terminalId: string; afterSeq?: number }): Promise<TerminalSessionInfo> {
     const key = terminalKey(req.node, req.terminalId);
@@ -1127,12 +1128,14 @@ export class Pill {
         if (TERMINAL_GONE.some((gone) => reason.includes(gone))) {
           this.letTerminalGo(watched, reason);
           this.tellTerminal(watched, { kind: "gone", reason });
-        } else if (this.status.line === "open" || !TERMINAL_WAITS_FOR_NODE.some((wait) => reason.includes(wait))) {
-          // Passing: asked again a little later, an offline node's too. The hub tells `node_state` only to a line that
-          // watches the terminal, and one refused while its node is away never came to. With the line itself down,
-          // the line opening again asks (`resubscribeTerminals`).
-          this.resubscribe(watched, this.nextRetry(watched));
+          return;
         }
+        // The hub tells `node_state` only to a line that watches the terminal, and one refused while its node is away
+        // never came to: what was watched before is said to be away from here.
+        if (again) this.tellTerminal(watched, { kind: "reconnecting", reason });
+        // Passing: asked again a little later, an offline node's too. With the line itself down, the line opening again
+        // asks (`resubscribeTerminals`).
+        if (this.status.line === "open" || !TERMINAL_WAITS_FOR_NODE.some((wait) => reason.includes(wait))) this.resubscribe(watched, this.nextRetry(watched));
       },
     );
     return asked;
@@ -2133,11 +2136,12 @@ function pageAuthAt(opts: { page?: string; scope?: PageAuthScope }): { page?: st
 
 /**
  * What this client itself says of a terminal it watches: asked for again on its own after the line, its node or a lag
- * (`resubscribing`: output until the next word of it was said before), watched again
+ * (`resubscribing`: output until the next word of it was said before), refused for now when asked for again
+ * (`reconnecting`: its node still away, say; asked for again later, input waiting meanwhile), watched again
  * (`resubscribed`, with how it stands), or not any more because it can't be (`gone`: closed, not the owner's, its node
  * too old; input still waiting for it is refused).
  */
-export type TerminalLocalEvent = { kind: "resubscribing" } | { kind: "resubscribed"; session: TerminalSessionInfo } | { kind: "gone"; reason: string };
+export type TerminalLocalEvent = { kind: "resubscribing" } | { kind: "reconnecting"; reason: string } | { kind: "resubscribed"; session: TerminalSessionInfo } | { kind: "gone"; reason: string };
 
 /** One event of a terminal this client watches (`terminal_event`, or this client's own), as `onTerminalEvent` is told it. */
 export type TerminalEvent = { node: string; terminal_id: string; event: TerminalEventKind | TerminalLocalEvent };

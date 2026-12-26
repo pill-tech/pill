@@ -24,7 +24,7 @@ export const SYNC_FRAMES = { "@pill/sync": 'import { startOf } from "../../../sy
  */
 export const MODEL_STUBS = {
   "./pictures": "const warmPicture = () => {};",
-  "./sync": "const useRows = () => () => [], useRowsOf = () => () => [];",
+  "./sync": "const status = () => null, useRow = () => () => undefined, useRows = () => () => [], useRowsOf = () => () => [];",
   "./ui": "const str = (v) => (typeof v === 'string' ? v : '');",
   "./shell/grouping": "const snoozedUntil = () => 0;",
   "./shell/wake": "const wakeAt = () => {}, wakeNow = () => 0;",

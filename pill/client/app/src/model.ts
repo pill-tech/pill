@@ -5,12 +5,13 @@ import { createContext, createEffect, createMemo, onCleanup, useContext } from "
 import type { Accessor } from "solid-js";
 import type { Row } from "@pill/sync";
 import { warmPicture } from "./pictures";
-import { useRows, useRowsOf } from "./sync";
+import { status, useRow, useRows, useRowsOf } from "./sync";
 import { str } from "./ui";
 import { vaultLockFrom } from "./settings/vaultLock";
 import { snoozedUntil } from "./shell/grouping";
 import { wakeAt, wakeNow } from "./shell/wake";
 import { makeSeen } from "./seen";
+import { terminalOwnerBy } from "./terminal/offered";
 import type { Seen } from "./seen";
 import { reviewQueueHasActed, syncReviewQueueRejoin } from "./asks/reviewQueue";
 import { registerQuickReviewPaletteCommand } from "./asks/reviewQueuePalette";
@@ -94,6 +95,12 @@ export function makeModel(): Model {
   const ws = useRows("workspace", () => ({ kind: "workspace" }));
   // Whether a Vault password is on, for what answers an ask and for Settings' Vault.
   vaultLockFrom(() => ws()[0]);
+  // Whether the member may have the Terminal: the owner alone, as the hub holds it. Not until their row is read.
+  const me = useRow("member", () => status()?.member ?? null);
+  terminalOwnerBy(() => {
+    const m = me();
+    return m?.role === "owner" && !m.revoked;
+  });
   const seen = makeSeen();
   // Quick review in the ⌘K palette, from any screen: its count read from these asks as the palette draws.
   onCleanup(registerQuickReviewPaletteCommand({ asks, askThreads, projectOf }));

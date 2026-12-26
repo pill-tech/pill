@@ -55,7 +55,7 @@ interface Entry {
   catchingUp: boolean;
   /** Being watched again by the client (`resubscribing` until `resubscribed`): output that comes is what was missed. */
   resuming: boolean;
-  /** Its machine is away (`node_state`), until that is back or it is watched again. */
+  /** Its machine is away (`node_state`, or `reconnecting`: refused as it was asked for again), till back or watched again. */
   away: boolean;
   /** It ended while a screen had it: kept to read, whatever becomes of it on its machine, until it is closed here. */
   ended: boolean;
@@ -135,6 +135,8 @@ export function createRegistry(client: TerminalClient, opts: { graceMs?: number;
         e.away = !k.online;
       } else if (k.kind === "resubscribing") {
         e.resuming = true;
+      } else if (k.kind === "reconnecting") {
+        if (!e.over) e.away = true;
       } else if (k.kind === "resubscribed") {
         e.catchingUp = false;
         e.resuming = false;

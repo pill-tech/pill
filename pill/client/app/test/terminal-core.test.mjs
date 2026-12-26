@@ -34,7 +34,7 @@ const { Replay } = await load("replay.ts");
 const { OWED_FIRST_MS, OWED_FOR_MS, OWED_MOST_MS, createOwed } = await load("owed.ts");
 const { GONE, isAway, isGone, wordOf } = await load("reasons.ts");
 const { DISCONNECTED, LostSandboxes, awayWords, nodesAway, readSandboxes, sandboxStand, sandboxTerminal } = await load("sandboxes.ts");
-const { Watch, exitOf, paneAfter, paneOf: paneFor, paneRefused } = await load("pane.ts");
+const { LateFit, MISSED_MS, Watch, exitOf, paneAfter, paneOf: paneFor, paneRefused } = await load("pane.ts");
 const { createCloser, createSlots, doneWithin, oneAtATime } = await load("screen.ts");
 const { SessionList } = await load("sessionList.ts");
 const { INPUT_BYTES_MOST, ViewerInput, inputPieces, sizeToSend, textBytes, toBase64, fromBase64, withModifiers, arrowKey } = await load("input.ts");
@@ -906,6 +906,160 @@ test("registry (M3): put back while its machine is away, a screen is told so, ti
     c.say("n", "t", { kind: "exit", seq: 1, exit_code: 0 });
     reg.drop("n", "t");
   }
+});
+
+test("a machine away, known by a refusal alone (reconnecting): Reconnecting on every pane of it, put back too, till it is watched again", async () => {
+  const live = paneFor({ exited: false });
+  const away = paneAfter(live, { kind: "reconnecting", reason: "This machine is offline" });
+  assert.deepEqual(away, { ...live, offline: true });
+  assert.equal(paneAfter(away, { kind: "reconnecting", reason: "This machine is offline" }), away, "each later try changes nothing");
+  assert.deepEqual(paneAfter(away, { kind: "resubscribed", session: { exited: false } }), live);
+  assert.equal(paneAfter(away, { kind: "node_state", online: true }).offline, false);
+
+  for (const back of [{ kind: "node_state", online: true }, { kind: "resubscribed", session: {} }]) {
+    const c = fakeClient();
+    const reg = createRegistry(c);
+    const seen = [];
+    const h = reg.hold("n", "t", (e) => seen.push(e.kind));
+    await h.ready;
+    c.say("n", "t", { kind: "resubscribing" });
+    assert.equal(reg.hold("n", "t", () => {}).waiting, false, "asked for again is not away");
+    c.say("n", "t", { kind: "reconnecting", reason: "This machine is offline" });
+    assert.deepEqual(seen, ["resubscribing", "reconnecting"]);
+    h.release();
+    assert.equal(reg.hold("n", "t", () => {}).waiting, true, "put back");
+    c.say("n", "t", { kind: "resubscribing" });
+    assert.equal(reg.hold("n", "t", () => {}).waiting, true, "asked for once more, still away");
+    c.say("n", "t", back);
+    assert.equal(reg.hold("n", "t", () => {}).waiting, false, back.kind);
+    // Ended and let go of, there is nothing to wait for, whatever is said late.
+    c.say("n", "t", { kind: "reconnecting", reason: "This machine is offline" });
+    c.say("n", "t", { kind: "exit", seq: 1, exit_code: 0 });
+    assert.equal(reg.hold("n", "t", () => {}).waiting, false, "over");
+    c.say("n", "t", { kind: "reconnecting", reason: "This machine is offline" });
+    assert.equal(reg.hold("n", "t", () => {}).waiting, false, "still over");
+    reg.drop("n", "t");
+  }
+});
+
+/** A pane's fitting as `TerminalView` wires it, over a terminal of `reg`: what is written is drawn when the test says. */
+function fittingPane(reg) {
+  const line = [];
+  const fitting = new LateFit();
+  const replay = new Replay();
+  let resuming = false;
+  const p = { fits: 0, first: false, replay, fitting, draw: () => line.splice(0).forEach((drawn) => drawn()) };
+  const fit = () => (fitting.allow(), p.fits++);
+  const fitLate = () => line.push(fit);
+  const endReplay = () => replay.end((drawn) => line.push(drawn), fit);
+  const hold = reg.hold("n", "t", (k) => {
+    fitting.heard(k.kind, fitLate);
+    if (k.kind === "resubscribing") ((resuming = true), replay.begin());
+    else if (k.kind === "lagged") replay.begin();
+    else if (k.kind === "resubscribed") ((resuming = false), endReplay());
+  });
+  resuming ||= hold.resuming;
+  p.first = hold.first;
+  fitting.held(hold, fitLate);
+  hold.ready.then(() => !resuming && !hold.catchingUp && endReplay(), () => fit());
+  p.leave = () => (fitting.clearLate(), hold.release());
+  return p;
+}
+const settle = async () => {
+  for (let i = 0; i < 5; i++) await Promise.resolve();
+};
+
+test("a pane put back before its terminal's first answer waits for it, however long: fitted ahead of it, what is kept would wrap", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const c = refusingClient();
+  const reg = createRegistry(c);
+  reg.hold("n", "t", () => {}).release();
+  const p = fittingPane(reg);
+  assert.equal(p.first, false);
+  t.mock.timers.tick(MISSED_MS * 5);
+  p.draw();
+  assert.equal(p.fits, 0, "fitted before what is kept came");
+  c.asks[0].yes({ id: "t" });
+  await settle();
+  p.draw();
+  assert.deepEqual([p.fits, p.replay.running], [1, false]);
+});
+
+test("a pane put back while its terminal lags, is asked for again or is away is fitted in a while, what comes still from before", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const held of [{ kind: "lagged", earliest_seq: 1 }, { kind: "resubscribing" }, { kind: "node_state", online: false }, { kind: "reconnecting", reason: "This machine is offline" }]) {
+    const c = refusingClient();
+    const reg = createRegistry(c);
+    reg.hold("n", "t", () => {});
+    c.say("n", "t", held);
+    const p = fittingPane(reg);
+    t.mock.timers.tick(MISSED_MS - 1);
+    p.draw();
+    assert.equal(p.fits, 0, `${held.kind}: at once`);
+    t.mock.timers.tick(1);
+    assert.equal(p.fits, 0, `${held.kind}: ahead of what is still to be drawn`);
+    p.draw();
+    assert.deepEqual([p.fits, p.replay.running], [1, true], held.kind);
+    // Watched again: that alone ends what is from before.
+    c.say("n", "t", { kind: "resubscribed", session: { id: "t" } });
+    p.draw();
+    assert.equal(p.replay.running, false, held.kind);
+    p.leave();
+    reg.drop("n", "t");
+  }
+});
+
+test("a first pane whose drawing is cut short (the line dropped, a lag) is fitted in a while too, once", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const cut of [{ kind: "resubscribing" }, { kind: "lagged", earliest_seq: 1 }]) {
+    const c = refusingClient();
+    const reg = createRegistry(c);
+    const p = fittingPane(reg);
+    assert.equal(p.first, true);
+    c.asks[0].yes({ id: "t" });
+    await settle();
+    // Answered, and not drawn yet as it is cut short: the end it had put in the line is no end now.
+    c.say("n", "t", cut);
+    p.draw();
+    assert.equal(p.fits, 0, cut.kind);
+    // Said again meanwhile (each try): the wait is still from the first.
+    t.mock.timers.tick(MISSED_MS / 2);
+    c.say("n", "t", { kind: "resubscribing" });
+    t.mock.timers.tick(MISSED_MS / 2);
+    p.draw();
+    assert.deepEqual([p.fits, p.replay.running], [1, true], cut.kind);
+    c.say("n", "t", { kind: "resubscribing" });
+    t.mock.timers.tick(MISSED_MS * 3);
+    p.draw();
+    assert.equal(p.fits, 1, `${cut.kind}: fitted already`);
+    p.leave();
+    reg.drop("n", "t");
+  }
+});
+
+test("a late fit is let go of once the pane may be fitted, or is taken away", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const how of ["fitted", "taken away"]) {
+    let late = 0;
+    const f = new LateFit();
+    f.heard("resubscribing", () => late++);
+    f.heard("lagged", () => late++);
+    if (how === "fitted") f.allow();
+    else f.clearLate();
+    t.mock.timers.tick(MISSED_MS * 2);
+    assert.deepEqual([late, f.may], [0, how === "fitted"], how);
+  }
+  const f = new LateFit();
+  f.allow();
+  f.heard("lagged", () => assert.fail("fitted already: nothing holds it up"));
+  f.held({ catchingUp: true, resuming: true, waiting: true }, () => assert.fail("fitted already"));
+  t.mock.timers.tick(MISSED_MS * 2);
+  // As the view has it: armed by how its terminal stands, never by its being put back alone; let go of as it leaves.
+  const view = readFileSync(resolve(SRC, "TerminalView.tsx"), "utf8");
+  assert.match(view, /fitting\.held\(hold, fitLate\);/);
+  assert.match(view, /fitting\.heard\(k\.kind, fitLate\);/);
+  assert.match(view, /const fitLate = \(\) => write\("", \(\) => \(fitting\.allow\(\), fitNow\(\)\)\);/, "it ends no replay");
+  assert.match(view, /return \(\) => \{[\s\S]*fitting\.clearLate\(\);[\s\S]*hold\.release\(\);/);
 });
 
 test("registry (M4): one that ended on a screen keeps its output, tab to tab and once its machine has let go of it, until it is dropped", async () => {
