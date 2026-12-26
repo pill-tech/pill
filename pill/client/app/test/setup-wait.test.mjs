@@ -19,7 +19,7 @@ const { modelView, setupSays } = await load("dictation/models");
 test("a run is the tool first, then the sign-in: each part named as it begins, the slow word held 650ms", () => {
   assert.match(SHEET, /export const INSTALL_SLOW_MS = 650;/);
   const run = SHEET.slice(SHEET.indexOf("const run = async"), SHEET.indexOf("const answer = async"));
-  const order = ['f.phase?.("install")', "await install()", "await connection()", 'f.phase?.("import")', 'f.phase?.("login")', "runOwnerStepStream(", 'f.phase?.("test")'].map((s) => run.indexOf(s));
+  const order = ['f.phase?.("install")', "await install(", "await connection(", 'f.phase?.("import")', 'f.phase?.("login")', "runOwnerStepStream(", 'f.phase?.("test")'].map((s) => run.indexOf(s));
   assert.ok(order.every((n, i) => n > 0 && (!i || n > order[i - 1])), String(order));
   assert.match(run, /const adds = !again && e\.tier !== "remote";/, "a profile signed in again, and a hosted server, put nothing on a machine");
   // Every end of a stage ends its install's words too, and an install overtaken has none to end.
