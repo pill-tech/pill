@@ -53,6 +53,8 @@ export interface FixtureOptions {
    * called "Sendblue", which would read "iMessage" like the first.
    */
   opaque?: boolean;
+  /** Someone with no name who wrote from an email address too long for a phone's bar. */
+  longEmail?: boolean;
   /** The member's In-app channel (`dev.pill.inapp`): texting the assistant inside Pill. */
   inApp?: boolean;
 }
@@ -393,6 +395,20 @@ function build(opts: FixtureOptions): Fixture {
               first_seen: x.at,
               last_seen: x.at,
             }))
+          : []),
+        ...(opts.longEmail
+          ? [
+              {
+                id: id("arq", 12),
+                line: "iMessage",
+                conversation: { kind: "direct" },
+                from: { kind: "email", address: "notifications-long-alias@sub.company-domain.example.com" },
+                state: "waiting",
+                held: [held("Your booking is confirmed for Friday. Could you tell us when you expect to arrive?", today(9, 42), "notifications-long-alias@sub.company-domain.example.com")],
+                first_seen: today(9, 42),
+                last_seen: today(9, 42),
+              },
+            ]
           : []),
         ...(opts.stale
           ? [

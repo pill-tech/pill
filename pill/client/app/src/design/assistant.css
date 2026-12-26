@@ -114,7 +114,9 @@
 /* the detail: its header, then sections */
 .adh{display:grid;grid-template-columns:auto minmax(0,1fr) auto;column-gap:12px;align-items:center;padding:20px 24px 16px}
 .adh h2{font:var(--t-title);letter-spacing:-.01em;overflow-wrap:anywhere}
-.adh .ameta{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;margin-top:2px;color:var(--text-2)}
+.adh .ameta{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;margin-top:2px;color:var(--text-2);overflow-wrap:anywhere}
+/* On a phone, an address its bar cuts, whole and first on a line of its own (Requests.tsx `under`). */
+.asx.aphn .adh .ameta>.afrom{flex:0 0 100%;min-width:0;color:var(--text);font:var(--t-ui)}
 /* a narrow detail: its switch goes under the picture and name, never beside them off the edge */
 @container (max-width:559px){.adh{grid-template-columns:auto minmax(0,1fr);row-gap:12px}.adh>.aseg{grid-column:1/-1;justify-self:start}}
 .ads{padding:16px 24px;border-top:1px solid var(--line)} /* taste-skill-ignore: the locked draft's one rule between sections (board --line, existing system) */
@@ -280,6 +282,8 @@
 .atmh b{color:var(--text);font:var(--t-name)}
 .atmh b.own{font-weight:700}
 .atmh b.prov{color:var(--text-2)}
+/* No one has named them (Someone, or a bare handle): quieter than a name. Named from here: sender-name.css. */
+.atmh b.anon{color:var(--text-2);font:var(--t-ui)}
 .atm .abub.amine{background:var(--step)}
 /* Ink's --step is the incoming bubble's own tone on the panel: there the outgoing one takes the ground, a step the other way. */
 .scr[data-mode=ink] .asx:not(.aphn) .atm .abub.amine{background:var(--ground)}

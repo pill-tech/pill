@@ -93,8 +93,12 @@ html[data-mode="paper"] .s10k{--cc-out:#0068db;--cc-in:#e5e5e0}
 /* in a group, who wrote the run, once, over its first bubble; a run going on the same member's cluster keeps it for a reader only */
 .s10k .rn>.by{max-width:min(72%,520px);margin:0;padding-inline-start:14px;overflow:hidden;color:var(--u-text-2);font:var(--u-t-small);text-overflow:ellipsis;white-space:nowrap}
 .s10k .rn[data-cont]>.by{position:absolute;width:1px;height:1px;padding:0;overflow:hidden;clip-path:inset(50%)}
+/* A name the owner or their contacts give reads as one; a name they gave the line themselves by weight alone; no name
+   (Someone, a bare handle) as quiet as the times: the Assistant's chat's own four (assistant.css .atmh b). */
+.s10k .rn>.by.named{color:var(--u-text);font-weight:600}
+.s10k .rn>.by.prov{font-weight:600}
 /* the owner, writing in the group from their own phone: still on the people's side, set apart by weight */
-.s10k .rn>.by.own{color:var(--u-text,var(--text));font-weight:600}
+.s10k .rn>.by.own{color:var(--u-text,var(--text));font-weight:700}
 .s10k .bu.fl{display:inline-flex;align-items:center;gap:8px}
 .s10k .bu.fl .ic{width:16px;height:16px;flex:none;color:inherit;opacity:.85}
 /* the assistant writing: a pill of three soft dots that breathe, still where motion is asked to be less */

@@ -438,7 +438,7 @@ test("Assistant 3: a group's People, named only where the hub takes member_names
   const member = fn(APPROVED, "function MemberName(");
   assert.match(member, /props\.known \? "Rename" : "Name"/);
   // One G44 check, the chat's (P2-5), and no People section that promises names the hub cannot give (P2-6).
-  assert.match(APPROVED, /import \{ isGroup, listedMembers, memberNamesOf, namesMembers, sendersOf \} from "\.\.\/chat\/parts";/);
+  assert.match(APPROVED, /import \{ isGroup, listedMembers, memberNamesOf, namesMembers, namesSender, sendersOf \} from "\.\.\/chat\/parts";/);
   assert.doesNotMatch(APPROVED, /const namesMembers =/);
   assert.doesNotMatch(APPROVED, /once they write/);
   assert.match(people, /<Show when=\{members\(\)\.length > 0\}>/, "left out with no one to list");

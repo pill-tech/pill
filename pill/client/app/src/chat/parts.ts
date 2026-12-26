@@ -12,7 +12,7 @@ import { str } from "../ui";
 import { wordsAndFiles } from "./files";
 import { sameHandle, senderKey } from "./group";
 import { SOMEONE, isGroup, opaqueAddress } from "./names";
-import type { ChannelAddress } from "./group";
+import type { ChannelAddress, SenderLabel } from "./group";
 
 export type Side = "in" | "out";
 
@@ -389,6 +389,12 @@ export function memberNamesOf(contact: Row | null | undefined): Map<string, stri
  * one G44 check, for the chat and the group's page alike.
  */
 export const namesMembers = (contact: Row | null | undefined): boolean => !!contact && ((!!contact.member_names && typeof contact.member_names === "object") || Array.isArray(contact.members));
+
+/**
+ * Whether a message's sender is named from its own header: only one nothing names yet (Someone, or a bare handle), in a
+ * group whose hub keeps names. A name given, a contact's, You, and one they gave the line are changed in People.
+ */
+export const namesSender = (contact: Row | null | undefined, who: SenderLabel | null | undefined): boolean => !!who && !who.is_owner && who.source === "address" && namesMembers(contact);
 
 /**
  * A group's members as the hub's row lists them (gap G44: the contact's `members`, else a request's `participants`), each

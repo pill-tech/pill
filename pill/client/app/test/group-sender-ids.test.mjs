@@ -30,7 +30,7 @@ const SAID = [
 ];
 
 test("a group's message headers never hold a provider's id, in the Assistant's chat and the channel's", async (t) => {
-  const app = await openApp({ plugins: true, width: 1440, height: 900, signal: t.signal });
+  const app = await openApp({ width: 1440, height: 900, signal: t.signal });
   try {
     const gym = await seedSenders(app);
 

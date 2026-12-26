@@ -10,7 +10,7 @@ import { SYNC_FRAMES, load } from "./ts.mjs";
 
 const G = await load("chat/group");
 const { read } = await load("thread/blocks", SYNC_FRAMES);
-const { partsOf, stitch } = await load("chat/parts", { "../ui": 'const str = (v) => (typeof v === "string" ? v : v == null ? "" : String(v));' });
+const { partsOf, stitch, namesSender } = await load("chat/parts", { "../ui": 'const str = (v) => (typeof v === "string" ? v : v == null ? "" : String(v));' });
 const { readHub, messageSender } = await load("../../sync/src/frames");
 const L = await load("assistant/logic");
 const { speakerWord, hitsOf } = await load("settings/memoryWords");
@@ -89,7 +89,7 @@ test("naming someone in the group shows on every message of theirs at once", () 
   const before = group([{ channel: LINE, address: "+15550188", kind: "phone", seen_name: "Sam" }]);
   const sender = { via_from: phone("+15550188"), sender_name: "Sam" };
   // A name they gave the line themselves is never vouched for: marked, with their handle beside it.
-  assert.deepEqual(G.senderLabel(before, [before], line, LINE, sender), { key: "+15550188", name: "Sam", shown: "~Sam", handle: "+15550188", is_owner: false, source: "provider" });
+  assert.deepEqual(G.senderLabel(before, [before], line, LINE, sender), { key: "+15550188", name: "Sam", shown: "~Sam", handle: "+15550188", is_owner: false, source: "provider", nameless: false, target: { channel: LINE, address: "+15550188", kind: "phone" } });
   assert.equal(G.senderWords(G.senderLabel(before, [before], line, LINE, sender)), "Sam (unverified, +15550188)");
   const after = group([{ channel: LINE, address: "+15550188", kind: "phone", seen_name: "Sam", name: "Coach" }]);
   const named = G.senderLabel(after, [after], line, LINE, sender);
@@ -142,6 +142,42 @@ test("a provider's own id is never in a group message's header: not as the name,
   assert.equal(label(uid("@kai", "username")).shown, "@kai");
   assert.equal(G.senderHover(label(phone("+15550188"), "Sam")), "+15550188");
   assert.equal(G.senderHover(null), undefined);
+});
+
+test("a sender nothing names is told apart (`nameless`), and carries who a name is saved for (`target`), which no word of the header holds", () => {
+  const uid = (address, kind = "user_id") => ({ kind, address });
+  const g = group([
+    { channel: LINE, address: "7123456702", kind: "user_id" },
+    { channel: LINE, address: "7123456703", kind: "user_id", name: "Coach" },
+    { channel: LINE, address: "+1 555 0166", kind: "phone" },
+  ]);
+  const label = (via_from, sender_name, of = g) => G.senderLabel(of, [of, you, ali], line, LINE, { via_from, ...(sender_name ? { sender_name } : {}) });
+  // Someone: named by the id the hub knows them by, which is in nothing the header shows, on hover or says.
+  for (const from of [uid("7123456702"), uid("7123456702", ""), uid("7123456705"), uid("user:5550777", "")]) {
+    const who = label(from);
+    assert.equal(who.nameless, true, from.address);
+    assert.equal(who.target.address, from.address);
+    assert.equal(who.target.channel, LINE);
+    assert.ok(![who.name, who.shown, who.handle, G.senderWords(who), G.senderAside(who), G.senderHover(who) ?? ""].some((w) => w.includes(from.address)), `${from.address} is in no word`);
+  }
+  // The row says the kind a message left out.
+  assert.deepEqual(label(uid("7123456702", "")).target, { channel: LINE, address: "7123456702", kind: "user_id" });
+  // Someone the group keeps is named as it writes them, however the message did.
+  assert.deepEqual(label(phone("+15550166")).target, { channel: LINE, address: "+1 555 0166", kind: "phone" });
+  // Named, by a name they gave the line, or by a handle a person reads: not nameless.
+  for (const who of [label(uid("7123456703")), label(uid("7123456702"), "Rami"), label(phone("+15550199")), label(phone("+15550100")), label(phone("+15550112"))]) assert.equal(who.nameless, false, who.shown);
+  // What naming them sends, through `memberNameArgs`: nothing for an empty name.
+  assert.deepEqual(G.memberNameArgs(GROUP, label(uid("7123456702")).target, "  Nadia "), { contact: GROUP, member_names: [{ channel: LINE, address: "7123456702", kind: "user_id", name: "Nadia" }] });
+  assert.equal(G.memberNameArgs(GROUP, label(uid("7123456702")).target, "  "), null);
+  // The name given shows for them alone: the other one nothing names is still Someone.
+  const after = group([{ channel: LINE, address: "7123456702", kind: "user_id", name: "Nadia" }]);
+  assert.deepEqual([label(uid("7123456702"), "", after), label(uid("7123456705"), "", after)].map((w) => [w.shown, w.nameless]), [["Nadia", false], ["Someone", true]]);
+  // Named from the header: only one nothing names, where the hub keeps a group's names; never the owner, a contact, a
+  // name given, or one they gave the line.
+  assert.deepEqual([uid("7123456702"), phone("+15550199")].map((f) => namesSender(g, label(f))), [true, true]);
+  assert.deepEqual([label(uid("7123456703")), label(uid("7123456702"), "Rami"), label(phone("+15550100")), label(phone("+15550112")), null].map((w) => namesSender(g, w)), [false, false, false, false, false]);
+  const older = contact(GROUP, "Weekend", "grp-1", "trusted", "group_id");
+  assert.equal(namesSender(older, label(uid("7123456702"), "", older)), false, "a hub that keeps no names for a group's people");
 });
 
 // ----------------------------------------------------------------------------------------- runs, one person each

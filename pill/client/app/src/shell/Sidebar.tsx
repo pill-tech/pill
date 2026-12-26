@@ -1403,9 +1403,15 @@ function Fold(props: { name: string; count: number; keys: string[]; page?: PageH
       opening.scoped();
       if (!untrack(open)) return;
       if (untrack(() => props.keys.length) > 0) opening.drew();
-      // Left open as the column moves to another project's list: that list's first page is read too, as if opened
-      // there. `first`, not `more`: a list read already is asked nothing, now or after a reconnect.
-      props.page?.first();
+    },
+  );
+  // Left open as the column moves to another project's list: that list's first page is read too, as if opened there. And
+  // left open before the hub's first welcome, when nothing is paged yet (`paged`): read once it is. `first`, not `more`:
+  // a list read already is asked nothing, now or after a reconnect.
+  createEffect(
+    () => (open() && paged() ? `1:${props.scope ?? ""}` : null),
+    (on) => {
+      if (on !== null) props.page?.first();
     },
   );
   createEffect(

@@ -57,6 +57,7 @@ import "./design/copy-id.css";
 import "./design/exec-location.css";
 import "./design/sidebar-ux.css";
 import "./design/inline-rename.css";
+import "./design/sender-name.css";
 import "./design/structured-content.css";
 import "./design/whats-new.css";
 import "./design/entity-hover.css";
