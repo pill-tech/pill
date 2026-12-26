@@ -1011,15 +1011,21 @@ const beforeMark = (li, rtl) => `(() => { const l = ${li}; l.removeAttribute('da
 for (const [what, width, height] of [["phone", 390, 844], ["iPad in portrait", 834, 1194]]) {
   test(`Agent Activity on ${what === "phone" ? "a" : "an"} ${what}, a row swiped left: its title stays at the start edge, cut at the end; the state word clear of the tray; a long swipe gives the title the room`, async (t) => {
     // With room for its turn to run: a thread still queued has no time on its second line, and the long swipe hides it.
-    const app = await openAppWithRoom({ width, height, signal: t.signal });
+    const app = await openAppWithRoom({ width, height, quiet: true, signal: t.signal });
     try {
       await touchOnly(app);
       const project = app.world.projects[0];
       const TITLE = "Quarterly review of the release checklist and the nightly rebuild";
-      await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "agent-discussions" } })`);
-      const id = await app.until(`[...document.querySelectorAll('.main.ags li.ags-r2')].find((l) => l.querySelector('.ra .stl') && l.querySelector('.ags-at'))?.dataset.id`, 40_000);
+      // A thread of the test's own, its one turn told and the demo at rest: no row changes place under the finger.
+      const id = ownAgentThread(app, project, "Release checklist");
+      const thread = () => rows(app.hub, "thread").find((t) => t.id === id);
+      cmd(app.hub, "thread.send", { thread: id, text: "Go through the checklist." });
+      await waitFor("its turn told", () => thread()?.last_turn && !thread().turn && thread().state !== "running" && thread().state !== "queued", 60_000);
       cmd(app.hub, "thread.rename", { thread: id, title: TITLE });
+      await demoAtRest(app);
+      await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "agent-discussions" } })`);
       const li = `document.querySelector('.main.ags li.ags-r2[data-id="${id}"]')`;
+      await app.until(`!!${li}?.querySelector('.ra .stl') && !!${li}.querySelector('.ags-at')`, 40_000);
       for (const dir of ["ltr", "rtl"]) {
         const rtl = dir === "rtl";
         await app.run(`(document.documentElement.dir = ${J(dir)}, true)`);
@@ -1066,7 +1072,7 @@ for (const [what, width, height] of [["phone", 390, 844], ["iPad in portrait", 8
         const back = await app.run(now);
         assert.ok(back.start === rest.start && back.h === rest.h && back.wordShown && back.at && back.pin === rest.pin && back.sw === null, `shut, back as it was: ${J({ rest, back })}`);
       }
-      assert.notEqual(rows(app.hub, "thread").find((t) => t.id === id)?.state, "archived", "nothing settled");
+      assert.notEqual(thread()?.state, "archived", "nothing settled");
     } finally {
       await app.close();
     }
@@ -1475,8 +1481,13 @@ async function picture(app, name, clip = null, scale = 1) {
 }
 /** The box round an element, `by` px more on each side, for a picture close up. */
 const around = (el, by = 12) => `(() => { const r = (${el}).getBoundingClientRect(); return { x: Math.max(0, r.left - ${by}), y: Math.max(0, r.top - ${by}), width: r.width + ${2 * by}, height: r.height + ${2 * by} }; })()`;
+/**
+ * The pointer over an element, brought into view. In a thread, a wheel up comes first, as the reader's own scroll does:
+ * a thread just opened holds its end every frame until then (follow.ts) and would scroll the element away again. Where
+ * it stands is read a frame later, once the scroll has settled.
+ */
 const pointAt = async (app, el, block = "nearest") => {
-  const at = await app.run(`(() => { const e = ${el}; e.scrollIntoView({ block: ${J(block)}, inline: 'nearest' }); const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+  const at = await app.run(`(async () => { const e = ${el}; e.closest('.th .msgs')?.dispatchEvent(new WheelEvent('wheel', { deltaY: -1, bubbles: true })); e.scrollIntoView({ block: ${J(block)}, inline: 'nearest' }); await new Promise((f) => requestAnimationFrame(f)); const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
   await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...at });
   await sleep(350);
 };
