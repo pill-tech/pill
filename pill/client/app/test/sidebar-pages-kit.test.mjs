@@ -56,13 +56,16 @@ test("density follows the frame and the pointer, never the width; columns reflow
   assert.match(KIT, /\ninput, select, textarea \{ font-size: var\(--u-fs-input\); \}/, "and so do bare, unclassed controls");
 });
 
-test("flat: no gradients, no fixed positions, no 100vh; the one shadow is autofill's repaint", () => {
+test("flat: no gradients, no fixed positions, no 100vh; no shadow but autofill's repaint and, in WebKit, a table row's own tone", () => {
   // The one gradient is a mask, which paints nothing: the fade at the end of a switch too wide for its place.
   assert.ok(!/gradient\(/.test(KIT.replace(/(?:-webkit-)?mask-image: linear-gradient\([^;]*;/g, "")));
   assert.ok(!/position:\s*fixed/.test(KIT));
   assert.ok(!/100vh/.test(KIT));
   const shadows = [...KIT.matchAll(/[\w-]*box-shadow:[^;]*/g)].map((m) => m[0]);
-  assert.deepEqual(shadows, ["-webkit-box-shadow: 0 0 0 1000px var(--u-panel) inset"]);
+  // The second is no depth: a cell's own tone, unblurred and moved sideways alone, to reach past the words where WebKit
+  // places nothing against a table's row.
+  assert.deepEqual(shadows, ["-webkit-box-shadow: 0 0 0 1000px var(--u-panel) inset", "box-shadow: var(--_rs, 0 0) var(--_rc, var(--_tone)), var(--_re) var(--_rc, var(--_tone))"]);
+  for (const [, v] of KIT.matchAll(/--_r[se]: ([^;]*);/g)) assert.match(v, /^(?:initial|(?:var\(--_r[xj]\)|calc\(-1 \* var\(--_rx\)\)) 0)$/, "sideways alone");
   assert.match(KIT, /\.u-panel \.u-panel \{ background: transparent; padding: 0; border-radius: 0; \}/, "never a panel inside a panel");
 });
 

@@ -43,6 +43,10 @@ export interface ViewVersion {
   by_thread: string | null;
   note: string | null;
   reverted_from: number | null;
+  /** It declared Data sources: they are read for the live version alone, so it has no preview. */
+  slots: boolean;
+  /** The datasets its actions filled, by name. */
+  datasets: string[];
 }
 
 export interface ViewApproval {
@@ -99,6 +103,9 @@ const sn = (v: unknown): string | null => (typeof v === "string" && v ? v : null
 const nn = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
 const arr = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? (v.filter((x) => x && typeof x === "object") as Record<string, unknown>[]) : []);
 
+/** The datasets a list of actions fills, by name. */
+const filledBy = (actions: unknown): string[] => arr(actions).map((a) => s(a.dataset)).filter(Boolean);
+
 /** A synced `sidebar_page` row as the screens read it; null for anything that is not one. */
 export function viewOf(row: Loose): ViewRow | null {
   if (!row || typeof row !== "object") return null;
@@ -134,7 +141,7 @@ export function viewOf(row: Loose): ViewRow | null {
     created_by_thread: sn(row.created_by_thread),
     created_at: n(row.created_at),
     updated_at: n(row.updated_at),
-    versions: arr(row.versions).map((v) => ({ version: n(v.version), at: n(v.at), by_thread: sn(v.by_thread), note: sn(v.note), reverted_from: nn(v.reverted_from) })),
+    versions: arr(row.versions).map((v) => ({ version: n(v.version), at: n(v.at), by_thread: sn(v.by_thread), note: sn(v.note), reverted_from: nn(v.reverted_from), slots: arr(v.contracts).length > 0, datasets: filledBy(v.actions) })),
     approved: arr(row.approved).map((a) => ({ closure_sha256: s(a.closure_sha256), node: s(a.node) })),
     contracts: arr(row.contracts)
       .filter((c) => s(c.slot) && s(c.contract))
@@ -592,3 +599,89 @@ export function pageAttribution(raised: Loose, rows: readonly ViewRow[]): { titl
 
 /** `via view "Habits"`, or `via a view` when the View is not known here. */
 export const viaWords = (title: string): string => (title ? `via view “${title}”` : "via a view");
+
+// ---- All views: which rows the sidebar draws, and finding one ----
+
+/** All views' groups, in the order drawn: what the sidebar shows, what is pinned past its fold, suggested, hidden. */
+export type ViewGroup = "sidebar" | "more" | "draft" | "archived";
+
+/**
+ * A scope's rows as All views groups them. The sidebar draws its first `cap` pinned rows (`slotOf`), so the rest are
+ * pinned and yet not in sight: they are told apart here, each still in the sidebar's own order.
+ */
+export function groupsOf(rows: readonly ViewRow[], project: string | null, cap: number): Array<{ group: ViewGroup; rows: ViewRow[] }> {
+  const all = allIn(rows, project);
+  const pinned = all.filter((v) => v.status === "pinned");
+  return [
+    { group: "sidebar" as const, rows: pinned.slice(0, Math.max(0, cap)) },
+    { group: "more" as const, rows: pinned.slice(Math.max(0, cap)) },
+    { group: "draft" as const, rows: all.filter((v) => v.status === "draft") },
+    { group: "archived" as const, rows: all.filter((v) => v.status === "archived") },
+  ].filter((g) => g.rows.length > 0);
+}
+
+export type ViewKind = "view" | "deliverable" | "wiki";
+export const kindOf = (v: PinKind): ViewKind => (isWikiPin(v) ? "wiki" : v.deliverable ? "deliverable" : "view");
+
+/** Whether a row answers what was typed (every word somewhere in its title or its address) and the kind picked. */
+export function viewMatches(v: Pick<ViewRow, "title" | "slug"> & PinKind, typed: string, kind: ViewKind | "all" = "all"): boolean {
+  if (kind !== "all" && kindOf(v) !== kind) return false;
+  const words = typed.toLowerCase().split(/\s+/).filter(Boolean);
+  const said = `${titleOf(v)} ${v.slug}`.toLowerCase();
+  return words.every((w) => said.includes(w));
+}
+
+// ---- The data a View shows: its datasets as `sidebar_page.read` tells them ----
+
+export type DataState = "fresh" | "stale" | "refreshing" | "failed" | "never-ran";
+const DATA_STATES: readonly DataState[] = ["fresh", "stale", "refreshing", "failed", "never-ran"];
+
+/** One of a View's datasets: how it stands, when it was last filled, and what it waits for. */
+export interface ViewDataset {
+  name: string;
+  state: DataState;
+  /** When its data was last filled; 0 for never. */
+  at: number;
+  /** It waits for its machine to be back. */
+  waiting: boolean;
+}
+
+/** The datasets in a `sidebar_page.read` answer; none for a View that keeps none, or an answer that is not one. */
+export function datasetsOf(answer: unknown): ViewDataset[] {
+  const list = answer && typeof answer === "object" ? (answer as { datasets?: unknown }).datasets : null;
+  return arr(list)
+    .filter((d) => s(d.name))
+    .map((d) => {
+      const good = d.last_good && typeof d.last_good === "object" ? (d.last_good as Record<string, unknown>) : null;
+      const state = s(d.state) as DataState;
+      return { name: s(d.name), state: DATA_STATES.includes(state) ? state : "never-ran", at: n(good?.at), waiting: !!sn(d.waiting) };
+    });
+}
+
+/**
+ * The datasets the live version shows. The hub keeps each one a View ever filled, so one that a kept earlier version's
+ * actions fill and the live version's do not is left out: nothing refreshes it any more. One no action names stays, as an
+ * agent fills it.
+ */
+export function liveDatasets(sets: readonly ViewDataset[], view: Pick<ViewRow, "actions" | "versions">): ViewDataset[] {
+  const live = new Set(view.actions.map((a) => a.dataset));
+  const was = new Set(view.versions.flatMap((v) => v.datasets));
+  return sets.filter((d) => live.has(d.name) || !was.has(d.name));
+}
+
+/**
+ * How a View's data stands as one fact, for its bar: the worst of its datasets, and the age of the oldest data shown (a
+ * View is as old as its oldest number). Null for a View with no dataset: nothing is said of data it does not keep.
+ */
+export function dataNow(sets: readonly ViewDataset[]): { state: DataState; at: number } | null {
+  if (!sets.length) return null;
+  const order: readonly DataState[] = ["failed", "never-ran", "stale", "refreshing", "fresh"];
+  const state = order.find((x) => sets.some((d) => d.state === x)) ?? "fresh";
+  const filled = sets.map((d) => d.at).filter((at) => at > 0);
+  return { state, at: filled.length ? Math.min(...filled) : 0 };
+}
+
+/** A data state in the app's words. */
+export function dataWord(state: DataState): string {
+  return state === "failed" ? "Refresh failed" : state === "stale" ? "Out of date" : state === "refreshing" ? "Refreshing" : state === "never-ran" ? "No data yet" : "Up to date";
+}

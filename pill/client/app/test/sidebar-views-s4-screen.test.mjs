@@ -276,7 +276,7 @@ test("Wave 2: a View that fails to start shows its last good version under a bar
   await go({ kind: "view", slug: w.crash });
   // Past the runtime's 5 s for `pill.ready()`, then v1 read and mounted in its place.
   await app.until("!!document.querySelector('.vw-stage[data-state=ready] .vw-fellback') && !!document.querySelector('.vw-canvas > iframe')", 25_000);
-  assert.equal(await text(".vw-fellback-t"), "v2 failed to load · showing v1");
+  assert.equal(await text(".vw-fellback-t"), "v2 failed Showing v1");
   assert.equal(await app.run("!!document.querySelector('.vw-fault')"), false, "no full fallback while v1 shows");
   const buttons = await app.run("[...document.querySelectorAll('.vw-fellback button')].map((b) => b.textContent.trim())");
   assert.deepEqual(buttons, ["Retry", "Fix with agent"]);
@@ -296,7 +296,7 @@ test("Wave 2: a View that fails to start shows its last good version under a bar
   await sleep(200);
   assert.equal(await app.run("!!document.querySelector('.vw-fellback')"), false, "Retry takes the bar away while v2 starts");
   await app.until("!!document.querySelector('.vw-stage[data-state=ready] .vw-fellback')", 25_000);
-  assert.equal(await text(".vw-fellback-t"), "v2 failed to load · showing v1");
+  assert.equal(await text(".vw-fellback-t"), "v2 failed Showing v1");
   assert.equal(await app.run("document.querySelector('.vw-fellback-t')?.getAttribute('role') ?? ''"), "status", "the words are the live region, never the buttons");
   // Fix with agent from the bar: a brief for v2's failure (it did not finish loading), never v1's.
   await app.run("([...document.querySelectorAll('.vw-fellback button')].find((b) => b.textContent.trim() === 'Fix with agent').click(), true)");
@@ -504,7 +504,7 @@ test("Wave 2 follow-up: a version published while the frame is still being read 
 });
 
 test("Wave 2 follow-up: a new measure while the last good version shows mounts it again under the bar, or waits while it holds unsaved work", async () => {
-  const bar = "v2 failed to load · showing v1";
+  const bar = "v2 failed Showing v1";
   const marked = "document.querySelector('.vw-canvas > iframe')?.dataset.s4 === 'before'";
   const mark = "(document.querySelector('.vw-canvas > iframe').dataset.s4 = 'before', true)";
   // Clean: the frame goes and v1 comes back at once in the new measure.
@@ -605,7 +605,7 @@ test("Views residuals: a version read twice, its measure changed meanwhile, is l
 });
 
 test("Views residuals: a second read of a version that failed meanwhile never mounts it again, nor says it waits", async () => {
-  const bar = "v2 failed to load · showing v1";
+  const bar = "v2 failed Showing v1";
   for (const { slug, dirty } of [
     { slug: "late-clean", dirty: false },
     { slug: "late-dirty", dirty: true },

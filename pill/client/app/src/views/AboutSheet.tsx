@@ -1,5 +1,6 @@
 // About this view (Sidebar Pages S4, Surface 3): where it sits, its address, its version and when it last changed, the
-// thread that made it (opened by its name), its datasets and its actions with whether each may run on its machine.
+// thread that made it (opened by its name), its datasets with how each stands, and its actions with whether each may run
+// on its machine.
 // Labelled rows, never prose; no id is shown but through Copy ID.
 
 import { For, Show, createMemo } from "solid-js";
@@ -14,16 +15,17 @@ import { openThread } from "../route";
 import { useRow, useRows } from "../sync";
 import { fullTime } from "../times";
 import { now, str } from "../ui";
-import { pendingActions, titleOf, whenWords, type ViewRow } from "./model";
+import { dataWord, pendingActions, titleOf, whenWords, type ViewDataset, type ViewRow } from "./model";
 
-export function AboutSheet(props: { open: boolean; view: ViewRow; onClose: () => void }): JSX.Element {
+/** `sets`: the View's datasets and how each stands; with none (not read yet, never filled, or a hub that offers none of it) they are only named. */
+export function AboutSheet(props: { open: boolean; view: ViewRow; sets: readonly ViewDataset[] | null; onClose: () => void }): JSX.Element {
   const m = useModel();
   const nodes = useRows("node", () => ({ kind: "node" }));
   const thread = useRow("thread", () => props.view.created_by_thread);
   const machine = (id: string | null) => (id ? str(nodes().find((n) => n.id === id)?.name) || "A machine" : "No machine");
   const sidebar = () => (props.view.project ? str(m.projects().find((p) => p.id === props.view.project)?.name) || "A project" : "Home");
   const waiting = createMemo(() => new Set(pendingActions(props.view).map((a) => a.name)));
-  const datasets = () => props.view.actions.map((a) => a.dataset).filter((d): d is string => !!d);
+  const named = () => props.view.actions.map((a) => a.dataset).filter((d): d is string => !!d);
   const facts = (): Fact[] => [
     { k: "Sidebar", v: sidebar() },
     { k: "Address", v: <code class="vw-code">{props.view.slug}</code> },
@@ -41,12 +43,32 @@ export function AboutSheet(props: { open: boolean; view: ViewRow; onClose: () =>
           },
         ]
       : []),
-    { k: "Data", v: datasets().length ? datasets().join(", ") : "None" },
+    ...(props.sets?.length ? [] : [{ k: "Data", v: named().join(", ") || "None" }]),
   ];
   const copyId = async () => toast((await copyText(props.view.id)) ? "Copied" : "Copying did not work. Select it and copy by hand.");
   return (
     <Sheet open={props.open} title="About this view" label={`About ${titleOf(props.view)}`} onClose={props.onClose} class="vw-sheet vw-about" foot={<Btn icon="i-copy" onClick={() => void copyId()}>Copy ID</Btn>}>
       <Facts facts={facts()} label="About this view" />
+      <Show when={props.sets?.length}>
+        <h3 class="vw-h3">Data</h3>
+        <ul class="u-list vw-ledger" aria-label="Data">
+          <For each={props.sets ?? []} keyed={(d) => d.name}>
+            {(d) => (
+              <li class="vw-lrow">
+                <span class="vw-lt">
+                  <span class="vw-ln">{d().name}</span>
+                  <span class="vw-ls">{d().waiting ? "Waits for its machine" : dataWord(d().state)}</span>
+                </span>
+                <span class="vw-le">
+                  <span class="vw-tag" title={d().at ? fullTime(d().at) : undefined}>
+                    {whenWords(d().at, now())}
+                  </span>
+                </span>
+              </li>
+            )}
+          </For>
+        </ul>
+      </Show>
       <Show when={props.view.actions.length}>
         <h3 class="vw-h3">Actions</h3>
         <ul class="u-list vw-ledger" aria-label="Actions">

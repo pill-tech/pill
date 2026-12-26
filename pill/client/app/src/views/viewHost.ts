@@ -397,3 +397,39 @@ export function makeHost(d: HostDeps): HostApi {
       : {}),
   };
 }
+
+/** The longest a browser counts a press as active (`navigator.userActivation`). */
+const PRESS_MS = 5000;
+
+/**
+ * The host of an earlier version shown as a preview: what it draws comes from the same reads, and nothing it does is
+ * kept. No tool call, no action run, no store write, no sign-in, no slot and no discussion: each is a method left out,
+ * which the bridge answers `unsupported`. Each one it has is named here, so one added to a live View's host reaches no
+ * preview by itself. Its route is its own to read and never writes the address. Old code never writes over what the live
+ * version keeps.
+ *
+ * It copies, exports and opens only from a press, and never from the one that opened the preview: that press still
+ * counts as active while the old code starts, so none is taken until it has run out.
+ */
+export function readOnlyHost(h: HostApi, now: () => number = () => performance.now()): HostApi {
+  const from = userActive() ? now() + PRESS_MS : 0;
+  const pressed = () => userActive() && now() >= from;
+  const only = (what: string) => {
+    if (!pressed()) throw new Error(`pill.${what} works in a preview only from a tap or a key press in the View`);
+  };
+  const { data, files, actions, store, route, export: out, clipboard, open } = h;
+  return {
+    ...(data ? { data: { list: data.list, subscribe: data.subscribe } } : {}),
+    ...(files ? { files: { list: files.list, read: files.read } } : {}),
+    actions: { cached: actions?.cached, subscribe: actions?.subscribe },
+    store: { get: store?.get, subscribe: store?.subscribe },
+    route: { get: route?.get, subscribe: route?.subscribe, set: () => null },
+    ...(out?.csv ? { export: { csv: (o) => (only("export.csv"), out.csv!(o)) } } : {}),
+    ...(clipboard ? { clipboard: { write: (text) => (pressed() ? clipboard.write(text) : false) } } : {}),
+    ...(open ? { open: (target) => (only("open"), open(target)) } : {}),
+    menu: h.menu,
+    confirm: h.confirm,
+    select: h.select,
+    toast: h.toast,
+  };
+}

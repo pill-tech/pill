@@ -26,6 +26,7 @@ export const PRODUCT_FEATURE_IDS = [
   "folder_access_policy",
   "deliverables_full_list",
   "pill_link_cards",
+  "views_ux_v2",
   "typed_inbox_parts",
   "terminal",
   "vault_sync_ui",

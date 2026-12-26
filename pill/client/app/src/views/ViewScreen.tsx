@@ -9,8 +9,11 @@
 // toasts, and its approval prompt for an action its machine's owner has not approved. A new version reloads it in
 // place, or waits as "New version ready" while something typed in it is unsaved. A crash, or no `pill.ready()` in
 // 5 s, is told against the version that failed; then the last good version is shown in its place, under a bar that
-// names both (`v3 failed to load · showing v2`, Retry, Fix with agent). The full fallback (Roll back to the last good
+// names both (`v3 failed`, `Showing v2`, Retry, Fix with agent). The full fallback (Roll back to the last good
 // version, or Fix with agent: an unsent brief) is shown only with no other version to show, or when that one fails too.
+//
+// An earlier version may be looked at in the frame's place (History, Preview): read only, under a bar that names it, with
+// nothing acked, reported, leased or kept of it. Its host answers reads alone (`readOnlyHost`).
 //
 // The View is never handed the member's sidebar (#19528 Note 4): its host (`viewHost.ts`) knows this View alone.
 
@@ -42,7 +45,9 @@ import { KIT_VERSION } from "../sidebar-pages/types";
 import { viewDiscussion } from "./discuss";
 import { ICON_NAMES } from "../sidebar-pages/icons";
 import { ViewIcon } from "./SidebarSlot";
-import { makeHost, notApproved } from "./viewHost";
+import { makeHost, notApproved, readOnlyHost } from "./viewHost";
+import { DataAge, useDatasets } from "./DataAge";
+import { ViewSwitcher } from "./ViewSwitcher";
 import { makeOverlays } from "./HostOverlays";
 import { HistorySheet } from "./HistorySheet";
 import { AboutSheet } from "./AboutSheet";
@@ -54,7 +59,7 @@ import type { Contracts } from "./contracts";
 import { editViewBrief, fixViewBrief, type FaultKind } from "./briefs";
 import { approveAction, deleteView, hideView, pinView, readyAck, reportError, revertView } from "./commands";
 import { viewPlace, viewsPlace } from "./data";
-import { iconOf, layoutCss, pendingActions, refreshable, runRefresh, titleOf, VIEW_READY_MS, type ViewLayout, type ViewRow } from "./model";
+import { dataNow, iconOf, layoutCss, pendingActions, refreshable, runRefresh, titleOf, VIEW_READY_MS, type ViewLayout, type ViewRow } from "./model";
 import { frameFonts } from "./fonts";
 import { takeUpdate, stockUpdateToast, useStockUpdates } from "./stockUpdates";
 
@@ -129,12 +134,18 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
   const [fellBack, setFellBack] = createSignal<{ failed: number; good: number; fault: Fault; html?: string } | null>(null);
   // A new version waiting while something typed in the View is unsaved: its HTML and its number, mounted on a press.
   const [fresh, setFresh] = createSignal<{ html: string; version: number } | null>(null);
+  // An earlier version looked at in the live one's place, read only, and whether it is being reverted to now.
+  const [preview, setPreview] = createSignal<number | null>(null);
+  const [reverting, setReverting] = createSignal(false);
   const [picking, setPicking] = createSignal(false);
   const [sheet, setSheet] = createSignal<null | "history" | "about" | "rename" | "move" | "sources" | "delete">(null);
   const [asked, setAsked] = createSignal<string | null>(null);
   const [refreshing, setRefreshing] = createSignal(false);
   const [deleting, setDeleting] = createSignal(false);
   const overlays = makeOverlays();
+  // Another View from this one's name, its data's age, and an earlier version looked at: only on a hub that offers them.
+  const viewsV2 = createMemo(() => hasFeature("views_ux_v2"));
+  const data = useDatasets(v, viewsV2);
   const stops: Array<() => void> = [];
   let canvas: HTMLDivElement | undefined;
   let mount: PageMount | null = null;
@@ -150,6 +161,8 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
   // Data sources, and everything the View's slots do (`contracts.ts`): only on a hub that offers them.
   const dataSources = createMemo(() => hasFeature("view_data_contracts"));
   const prime = () => {
+    // An earlier version looked at holds no lease: the hub leases slots for the live one alone.
+    if (untrack(preview) !== null) return;
     if (untrack(dataSources) && untrack(v).contracts.length) contracts?.prime();
   };
   // Moved on by every start the member, a new version or a fallback asks for: a read answered after a newer one began
@@ -297,6 +310,7 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
     setFault(null);
     // Made for a newer kit than this app has (its helpers would be missing): say so, never mount it to break.
     if (view.kit_version > KIT_VERSION) {
+      setPreview(null);
       setFellBack(null);
       return void setState("newer");
     }
@@ -322,18 +336,20 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
         html,
         kitCss: kitCss + layoutCss(at.layout),
         fontCss: fonts,
-        host,
+        host: untrack(preview) === null ? host : readOnlyHost(host),
         theme: themeNow(),
         title: titleOf(view),
         localStorage: ls,
         memberStore: member,
-        pageAuth: the().hasFeature("sidebar_page_auth"),
+        pageAuth: untrack(preview) === null && the().hasFeature("sidebar_page_auth"),
         pageId: view.id,
         readyMs: VIEW_READY_MS,
         onReady: () => {
           if (gone) return;
           readied = true;
           setState("ready");
+          // An earlier version looked at: never told as the last that worked.
+          if (untrack(preview) !== null) return;
           const at = untrack(v);
           if (acked !== mounted && at.last_good_version !== mounted) {
             acked = mounted;
@@ -347,6 +363,11 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
             console.warn("[view] sandbox host fault:", f.detail);
             setFellBack(null);
             return void setState("failed");
+          }
+          // An earlier version looked at: back to the live one, and nothing told against it.
+          if (untrack(preview) !== null) {
+            toast(readied ? `v${mounted} stopped working` : `v${mounted} did not load`);
+            return endPreview();
           }
           const failed = mounted;
           const booted = readied;
@@ -370,6 +391,8 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
           setState("fault");
         },
         onDirty: (d) => {
+          // An earlier version looked at keeps nothing, so what is typed in it holds no reload.
+          if (untrack(preview) !== null) return;
           if (d && !unhold) unhold = holdReload();
           if (!d && unhold) (unhold(), (unhold = null));
         },
@@ -387,6 +410,7 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
     // any new version is, never left behind the one just mounted. The version that failed, its good one shown in its
     // place, waits for Retry.
     const live = untrack(v).version;
+    if (untrack(preview) !== null) return;
     if (live !== mounted && live !== untrack(fellBack)?.failed) follow();
   };
   onSettled(() => void start());
@@ -417,6 +441,8 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
   // frame's own version stays the one it shows, so a fault of it is told against that one). Also run once a frame
   // mounts, for a version published while there was none.
   function follow() {
+    // An earlier version is looked at: a new live one never takes its place. The one a revert from it made does.
+    if (untrack(preview) !== null) return void (untrack(reverting) && endPreview());
     const { version, layout } = untrack(v);
     const fb = untrack(fellBack);
     // A frame let go on a failure (its fallback not read, or the full fallback after it): a new version starts anew.
@@ -443,6 +469,8 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
     bundleOf(view).then(
       (html) => {
         if (gone || !mount || untrack(v).version !== version) return;
+        // An earlier version was opened while this one was read: the live one never loads in its frame, under its bar.
+        if (untrack(preview) !== null) return;
         // Shown already, by another read of the same version (its measure changed while this one was read): neither
         // loaded again nor said to be waiting.
         if (version === mounted && untrack(v).layout === mountedLayout) return;
@@ -467,6 +495,10 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
     if (!on) contracts?.drop();
     else if (mount) prime();
   });
+  // A welcome of a hub that does not offer the preview: back to the live version.
+  createEffect(viewsV2, (on) => {
+    if (!on && untrack(preview) !== null) endPreview();
+  });
 
   onCleanup(() => {
     gone = true;
@@ -480,9 +512,62 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
 
   const tryAgain = () => {
     boot++;
+    // Always the live version: an earlier one looked at is let go with its frame.
+    setPreview(null);
+    setReverting(false);
     setFellBack(null);
     drop();
     void start();
+  };
+  /** Shows a kept version in the live one's place, read only. */
+  const startPreview = async (version: number) => {
+    if (!untrack(viewsV2)) return;
+    // The live frame would go with what was typed in it: kept until that is saved, as a new version waits for it. An
+    // earlier version looked at keeps nothing, so from one to another nothing is lost.
+    if (untrack(preview) === null && mount?.dirty) return void toast("Something typed in this view is not saved yet");
+    const at = ++boot;
+    setFellBack(null);
+    setPicking(false);
+    setPreview(version);
+    setState("loading");
+    drop();
+    // The live version's lease goes with its frame: none is held while an earlier one is looked at.
+    contracts?.drop();
+    let kept: { html: string; slots: boolean } | null = null;
+    try {
+      kept = await bundleAt(untrack(v).id, version);
+    } catch {
+      kept = null;
+    }
+    if (gone || at !== boot) return;
+    // Slots are leased for the live version alone, so one that declares any would show nothing of its data.
+    if (!kept || kept.slots) {
+      toast(kept ? `v${version} uses Data sources and has no preview` : `v${version} could not be loaded`);
+      return endPreview();
+    }
+    void start({ html: kept.html, version });
+  };
+  /** Back to the live version, as it is now. */
+  function endPreview() {
+    tryAgain();
+  }
+  /** Reverted (from the bar, or in History) while an earlier version is looked at: on to the live one that made. */
+  const reverted = (was: number) => {
+    if (gone || untrack(preview) === null) return;
+    // The new version may have been heard already; else `follow` ends the preview as it is.
+    if (untrack(v).version !== was) endPreview();
+    else setReverting(true);
+  };
+  const revertToPreview = async () => {
+    const to = untrack(preview);
+    if (to === null) return;
+    const was = untrack(v).version;
+    setReverting(true);
+    const done = await revertView(untrack(v).id, to);
+    toast(done.ok ? `Reverted to v${to}` : done.why);
+    if (gone) return;
+    if (done.ok) reverted(was);
+    else setReverting(false);
   };
   const loadFresh = () => {
     const next = fresh();
@@ -498,7 +583,8 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
     discussBrief(fixViewBrief(v(), projectName(), faultKind(f), f && f.kind !== "navigation" && f.kind !== "host" ? f.errors : []));
   };
   const editWithAgent = () => {
-    if (mount?.ready) {
+    // An earlier version is looked at: its parts are not the live one's, so none is picked from it.
+    if (mount?.ready && preview() === null) {
       setPicking(true);
       mount.pick(true);
     } else discussBrief(editViewBrief(v(), projectName(), null));
@@ -519,6 +605,7 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
       asked: (action) => setAsked(action),
     });
     setRefreshing(false);
+    void data.reload();
     if (said) toast(said);
   };
   const copyLink = async () => {
@@ -542,9 +629,10 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
   };
 
   // A newer version of a built-in View, unedited: its new version is then shown as any is (at once, or waiting as "New
-  // version ready" while something typed in it is unsaved), the one before kept in History.
+  // version ready" while something typed in it is unsaved), the one before kept in History. None while an earlier
+  // version is looked at, read only: neither the bar's Update nor a phone's menu has it then, as the bar has no Refresh.
   const updates = useStockUpdates(() => [v()]);
-  const update = () => updates(v());
+  const update = () => (preview() === null ? updates(v()) : null);
   const [updating, setUpdating] = createSignal(false);
   const updateNow = async () => {
     const to = update();
@@ -613,9 +701,14 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
       deskBack={wideBack()}
       backLabel={placeLabel(backTarget() ?? viewsPlace(v().project ?? null), liveNames)}
       titleEnd={
-        <span class="vw-bar-ic" aria-hidden="true">
-          <ViewIcon name={iconOf(v(), ICON_NAMES)} />
-        </span>
+        <>
+          <span class="vw-bar-ic" aria-hidden="true">
+            <ViewIcon name={iconOf(v(), ICON_NAMES)} />
+          </span>
+          <Show when={viewsV2()}>
+            <ViewSwitcher id={v().id} project={v().project ?? null} />
+          </Show>
+        </>
       }
       tools={
         <>
@@ -627,7 +720,10 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
               </Btn>
             )}
           </Show>
-          <Show when={refreshable(v()).length}>
+          <Show when={viewsV2() && !phone()}>
+            <DataAge sets={data.sets()} onOpen={() => setSheet("about")} />
+          </Show>
+          <Show when={refreshable(v()).length && preview() === null}>
             <IconBtn icon="i-loop" label={refreshing() ? "Refreshing" : "Refresh"} disabled={refreshing()} aria-busy={refreshing() ? "true" : undefined} onClick={() => void refresh()} />
           </Show>
           <Menu label="View actions" trigger={<Ic i="i-more" class="u-ic" />} items={items()} onSelect={onItem} align="end" />
@@ -635,6 +731,12 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
       }
     >
       <div class="vw-stage" data-layout={v().layout} data-state={state()}>
+        {/* A phone's bar has no room beside its centred name: only a refresh that failed earns a line there. */}
+        <Show when={viewsV2() && phone() && dataNow(data.sets())?.state === "failed"}>
+          <div class="vw-dataline">
+            <DataAge sets={data.sets()} onOpen={() => setSheet("about")} />
+          </div>
+        </Show>
         <Show when={pending().length}>
           <div class="vw-approve" role="status">
             <span class="vw-approve-t">Needs approval</span>
@@ -666,13 +768,28 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
             </span>
           </div>
         </Show>
+        <Show when={preview() !== null}>
+          <div class="vw-fellback">
+            <span class="vw-fellback-t vw-previewing" role="status">
+              <Ic i="i-clock" class="u-ic" />
+              <b>v{preview()}</b> <span>Preview, read only</span>
+            </span>
+            <span class="vw-pickbar-a">
+              <Btn kind="quiet" onClick={endPreview}>
+                Back to v{v().version}
+              </Btn>
+              <Btn aria-busy={reverting() ? "true" : undefined} disabled={reverting()} onClick={() => void revertToPreview()}>
+                Revert to v{preview()}
+              </Btn>
+            </span>
+          </div>
+        </Show>
         <Show when={fellBack()}>
           <div class="vw-fellback">
             <span class="vw-fellback-t" role="status">
               <Ic i="i-fault" class="u-ic" />
-              <span>
-                v{fellBack()?.failed} failed to load · showing v{fellBack()?.good}
-              </span>
+              <b>v{fellBack()?.failed} failed</b>{" "}
+              <span>Showing v{fellBack()?.good}</span>
             </span>
             <span class="vw-pickbar-a">
               <Btn kind="quiet" onClick={tryAgain}>
@@ -740,8 +857,8 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
           <div class="vw-edge" aria-hidden="true" />
         </Show>
       </div>
-      <HistorySheet open={sheet() === "history"} view={v()} onClose={() => setSheet(null)} />
-      <AboutSheet open={sheet() === "about"} view={v()} onClose={() => setSheet(null)} />
+      <HistorySheet open={sheet() === "history"} view={v()} onClose={() => setSheet(null)} onReverted={reverted} previewing={preview()} onPreview={viewsV2() ? (n) => void startPreview(n) : undefined} />
+      <AboutSheet open={sheet() === "about"} view={v()} sets={viewsV2() ? data.sets() : null} onClose={() => setSheet(null)} />
       <Show when={sheet() === "sources" && dataSources()}>
         <DataSourcesSheet open view={v()} onClose={() => setSheet(null)} />
       </Show>

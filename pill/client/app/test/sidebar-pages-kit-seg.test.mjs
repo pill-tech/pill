@@ -202,6 +202,11 @@ test("a list's and a table's words line up with the heading, straight on the pag
   assert.deepEqual([valuesOf(plain, "margin-inline"), tokenOf(plain, "--_in")], [["calc(-1 * var(--_in))"], ["8px"]]);
   const straight = ".u-table:where(.u-page > *, .u-page > .u-sec > *)";
   assert.deepEqual([".u-table", straight].map((s) => [tokenOf(s, "--_out"), tokenOf(s, "--_pad")]), [[["0px"], ["12px"]], [["8px"], ["0px"]]]);
+  // On a panel too, unless it has a class or a style of its own: it may have no padding to line up with.
+  // An empty style is none: `style.display` set and cleared leaves one.
+  const bare = '[class="u-panel"]:is(:not([style]), [style=""])';
+  const held = `.u-table:where(${bare} > *, ${bare} > .u-sec > *)`;
+  assert.deepEqual([tokenOf(held, "--_out"), tokenOf(held, "--_pad")], [["8px"], ["0px"]]);
   // The list itself keeps its box.
   assert.deepEqual([valuesOf(".u-list", "margin"), valuesOf(".u-list", "margin-inline")], [["0"], []]);
 });

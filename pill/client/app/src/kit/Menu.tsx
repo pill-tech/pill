@@ -17,6 +17,8 @@ export interface MenuChoice {
   label: string;
   sub?: string;
   icon?: string;
+  /** A drawn mark in the icon's place, for one the sprite does not hold (a View's own icon). */
+  mark?: JSX.Element;
   /** A quiet word at the end, such as a key. */
   hint?: string;
   checked?: boolean;
@@ -59,7 +61,9 @@ export function Menu(props: MenuProps): JSX.Element {
             return (
               <Show when={line() !== "-"} fallback={<MenuSeparator class="u-menu-r" />}>
                 <MenuItem class={it().danger ? "u-menu-i danger" : "u-menu-i"} value={it().value} disabled={it().disabled}>
-                  <Show when={it().icon}>{(i) => <Ic i={i()} class="u-ic" />}</Show>
+                  <Show when={it().icon} fallback={it().mark}>
+                    {(i) => <Ic i={i()} class="u-ic" />}
+                  </Show>
                   <span class="u-menu-l">
                     {it().label}
                     <Show when={it().sub}>

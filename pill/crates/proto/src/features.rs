@@ -142,6 +142,10 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // Also what a hub's agents are offered: with it unsaid, no card tool
     // (`pill-hub`'s `WayIn::cards_enabled`).
     redpill("pill_link_cards", "Interactive pill.link cards"),
+    // Read from what the hub has long answered (a View's kept versions and
+    // its datasets, `sidebar_page.read`): unsaid, All views and a View's
+    // screen draw none of the four, and ask for none of it.
+    redpill("views_ux_v2", "Views: another View from the open one's name, how old its data is, an earlier version previewed, and shapes a new one starts from"),
     // Kept for parts of the app still being built.
     hidden("typed_inbox_parts", "Asks raised with typed pre-flight and secret-lease parts"),
     hidden("terminal", "Terminal: a screen of its own, and its launchers"),
