@@ -6324,8 +6324,21 @@ struct Told {
 /// Whether a member's answer to a part goes ahead with what it asked, and
 /// so carries his direct word to the asker's next turn: a yes, a choice,
 /// words where words were asked, a secret or files handed over. Never his
-/// No, nor words given instead of a yes or a no to leave, a spend, a
-/// sign-off, a draft or a change (read as no yes at all: fail closed).
+/// No, nor words given to any other part: they are never a yes
+/// (`PartSpec::takes`), and are the only no some parts take ("I don't have
+/// it yet" to an upload, "keep it private" to a key). Words of his own in
+/// place of the options offered carry none either: he took none of them,
+/// and nothing here tells "neither, leave it" from an option he wrote in.
+/// The asker is told the words all the same, and asks for what it then
+/// changes.
+///
+/// An option chosen carries it whichever it is, one that reads as a "don't"
+/// too: its label and consequence are words the asker wrote, so nothing here
+/// tells a refusal among them, and the pick is the member's own instruction
+/// as those words typed to the thread would be. The asker is told the option
+/// by name and is held to it. An ask that needs a no kept apart is one with
+/// a yes or a no (`approve`); a card's share, whose choices are the hub's
+/// own, is left out by [`hands_word`].
 pub(crate) fn carries_word(part: &Part, given: &PartAnswer) -> bool {
     // A command on another machine: the member's yes runs that one
     // command, never a word carried on to the asker's next turn, which
@@ -6333,23 +6346,33 @@ pub(crate) fn carries_word(part: &Part, given: &PartAnswer) -> bool {
     if remote_job_part(part) {
         return false;
     }
-    !matches!(
-        (&given.value, &part.spec),
-        (AnswerValue::No, _)
-            | (
-                AnswerValue::Text { .. },
-                PartSpec::Approve { .. }
-                    | PartSpec::Spend { .. }
-                    | PartSpec::SignOff { .. }
-                    | PartSpec::Draft { .. }
-                    | PartSpec::Change { .. }
-                    | PartSpec::ComputerUse { .. }
-                    | PartSpec::OutwardDraft { .. }
-                    | PartSpec::PreflightApproval { .. }
-                    | PartSpec::SecretLease { .. }
-                    | PartSpec::VaultUnlock { .. }
-            )
-    )
+    // Every answer and every part named, so a new one is weighed here
+    // before it carries anything.
+    match &given.value {
+        AnswerValue::No => false,
+        AnswerValue::Text { .. } => match &part.spec {
+            PartSpec::Text { .. } => true,
+            PartSpec::Choice { .. }
+            | PartSpec::Pick { .. }
+            | PartSpec::Draft { .. }
+            | PartSpec::Approve { .. }
+            | PartSpec::SignOff { .. }
+            | PartSpec::Spend { .. }
+            | PartSpec::Private { .. }
+            | PartSpec::Secret { .. }
+            | PartSpec::Change { .. }
+            | PartSpec::Connect { .. }
+            | PartSpec::Page { .. }
+            | PartSpec::File { .. }
+            | PartSpec::Model { .. }
+            | PartSpec::ComputerUse { .. }
+            | PartSpec::OutwardDraft { .. }
+            | PartSpec::PreflightApproval { .. }
+            | PartSpec::SecretLease { .. }
+            | PartSpec::VaultUnlock { .. } => false,
+        },
+        AnswerValue::Yes | AnswerValue::Always { .. } | AnswerValue::Chosen { .. } | AnswerValue::Given { .. } | AnswerValue::Files { .. } | AnswerValue::Model { .. } => true,
+    }
 }
 
 /// Whether a member's answer hands his direct word to the asker's next turn:

@@ -4371,8 +4371,9 @@ pub(crate) fn asks_for_secret(command: &Command) -> bool {
 /// (the rows it names, a contact tied to other projects, a rule's answers,
 /// a role's change, the proposal's own fields, [`directed_allows`]), and
 /// failing closed: anything `by_thread` would refuse or ask reads as None.
-/// The hub's door refuses the command still if the record asks after all
-/// (`way_in`).
+/// The word may come or go before the record weighs it itself, so the hub
+/// says what it did (`Shown::HubActed`, `Shown::HubHeldOff`), and
+/// `by_thread` asks nothing it acted on and applies nothing it held off from.
 pub(crate) fn would_apply_directly(ctx: &Ctx, row: &Thread, command: &Command) -> R<Option<DirectAuth>> {
     if command.caller() != Caller::Member || !pill_proto::thread_may_send(command.name()) || pill_proto::hard_floor_always_asked(command) || asks_for_secret(command) {
         return Ok(None);
@@ -5115,7 +5116,13 @@ pub(crate) fn by_thread(ctx: &mut Ctx, command: &Command) -> R<Output> {
     // What his word does not carry ([`directed_allows`]) his turn does not
     // either: it is asked below (`always_ask`), never applied in scope.
     let carried = directed_allows(ctx, &row, command)?;
+    // What the hub acts on first, and held off from at its door: a word
+    // that came since (his steer, his yes to another ask) applies nothing
+    // here, or the hub's part of it would never be done. He is asked, and
+    // his yes has the hub act.
+    let held_off = ctx.shown == pill_proto::Shown::HubHeldOff;
     let directed = if !enters_secret
+        && !held_off
         && !each_command
         && secret.is_none()
         && secret_asked.is_none()
@@ -5149,6 +5156,7 @@ pub(crate) fn by_thread(ctx: &mut Ctx, command: &Command) -> R<Output> {
     let always_ask = always_asked(command)
         || pill_proto::hard_floor_always_asked(command)
         || !carried
+        || held_off
         || !unasked
         || runs_new_code(ctx, command)?
         || sends_new_folders(ctx, command)?
@@ -5210,6 +5218,16 @@ pub(crate) fn by_thread(ctx: &mut Ctx, command: &Command) -> R<Output> {
     if let Some(auth) = directed {
         asked_rows_seen(ctx, &row, command)?;
         return apply_directed(ctx, &row, &thread, command, auth);
+    }
+    // The hub took it up already, on a word that no longer holds (his turn
+    // ended meanwhile, or another steered it): refused, never asked, so no
+    // ask waits for his yes to what is done and none is raised twice. Some
+    // are done by then (a sandbox stopped), others only checked, and the
+    // record cannot tell which: it says neither.
+    if ctx.shown == pill_proto::Shown::HubActed {
+        return no(Rejected::Conflict {
+            reason: format!("the member's direct word no longer holds for `{}`: nothing was recorded, and he was not asked. The hub may already have done its part: check before sending it again, which asks him", command.name()),
+        });
     }
     // A command on another machine, every wall passed (`job::checked`):
     // run unasked under a standing approval for that machine where one

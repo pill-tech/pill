@@ -2211,9 +2211,9 @@ pub(crate) fn declined_or_withdrawn(ctx: &mut Ctx, id: &str, withdrawn: bool) ->
     let Some(about) = ask.item.clone().filter(|_| ask.blocking) else {
         return Ok(());
     };
-    // Any part asked answered with no yes in it: a No, or words given
-    // instead of a yes to a leave, a spend, a sign-off, a draft or a change
-    // (`reduce::ask::carries_word`, failing closed as the record does).
+    // Any part asked answered with no yes in it: a No, or words given to a
+    // part that asked for anything but words (a page or a sign-in, a file, a
+    // choice; `reduce::ask::carries_word`, failing closed as the record does).
     let declined = || ask.active_parts().iter().any(|p| p.answer.as_ref().is_some_and(|a| !crate::reduce::ask::carries_word(p, a)));
     if !withdrawn && !declined() {
         return Ok(());

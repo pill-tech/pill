@@ -8640,7 +8640,8 @@ pub struct Envelope {
 
 /// What a command's sender showed the hub to be let in ([`Envelope::shown`]).
 /// A member's commands say the same `Actor` however they came, and some
-/// ask for more than the hub's local key.
+/// ask for more than the hub's local key. Of a thread's command the hub acts
+/// on first, what the hub did with it at its door.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Shown {
     /// Nothing of note: the hub's own doing, a thread's, or a member's by a
@@ -8652,6 +8653,18 @@ pub enum Shown {
     LocalKey,
     /// The token of one of the member's paired devices.
     Device(DeviceId),
+    /// A thread's command the hub acts on first (`hub_acts_first`), acted
+    /// on already at its door, on the member's direct word: the record
+    /// applies it on that word or refuses it, and never asks him for what
+    /// is done. It names no member: what the hub does first
+    /// (`places::before`) is the same whoever's word it was, and the record
+    /// weighs whose holds now. Should that ever depend on the member, name
+    /// him here and have the record hold it to him.
+    HubActed,
+    /// One the hub held off from, the door seeing no word of the member's
+    /// to act on: the record asks him, and never applies it on a word that
+    /// came meanwhile, since the hub's part of it would be left undone.
+    HubHeldOff,
 }
 
 impl Envelope {

@@ -468,6 +468,79 @@ fn picks(w: &mut World, ask: &AskId, part: &str, option: &str) {
     w.ok(w.member(), command("ask.answer", serde_json::json!({ "ask": ask, "part": part, "value": { "kind": "chosen", "options": [option] } })));
 }
 
+/// Words given instead of a sign-off of a page, or instead of a sign-in, are
+/// no yes and carry nothing to the asker's next turn, as on any part that
+/// takes a yes or a no; his yes to the page does.
+#[test]
+fn words_instead_of_a_pages_sign_off_or_a_sign_in_carry_no_word() {
+    let mut w = World::new();
+    let p = w.project("Launch");
+    let talk = w.discussion(&p, "Press kit");
+    let worker = w.thread(Some(&p), "Quotes");
+    let page: PageId = made(&w.ok(
+        World::agent(&talk),
+        command("page.create", serde_json::json!({ "thread": talk, "title": "kit.md", "kind": "markdown", "blob": format!("sha256:{}", "0".repeat(64)) })),
+    ));
+    let tool: ConnectionId = made(&w.ok(
+        w.member(),
+        command("connection.make", serde_json::json!({ "name": "Shared tool", "runs_on": { "on": "kind", "kind": "any" }, "backend": { "type": "cli", "program": "shared-tool" } })),
+    ));
+    let words = || AnswerValue::Text { text: "Hold off until Friday.".into() };
+    for (kind, value, carries) in [(PartKind::Page, words(), false), (PartKind::Connect, words(), false), (PartKind::Page, AnswerValue::Yes, true)] {
+        let how = format!("{} answered {value:?}", kind.as_str());
+        w.ok(World::agent(&worker), send(&talk, "Get the kit signed off"));
+        woken(&mut w, &talk);
+        assert_eq!(row(&w, &talk).directed_by, None, "the premise: no word of his");
+        let mut part = kind.example();
+        part["id"] = "p1".into();
+        if kind == PartKind::Page {
+            part["page"] = serde_json::json!(page);
+        }
+        if kind == PartKind::Connect {
+            part["connection"] = serde_json::json!(tool);
+        }
+        let ask = raised(&w.ok(World::agent(&talk), command("ask.raise", serde_json::json!({ "title": "The press kit", "context": "The press kit goes out once this is settled: the member says whether it may.", "parts": [part] }))));
+        ended(&mut w, &talk);
+        w.ok(w.member(), answer(&ask, value));
+        woken(&mut w, &talk);
+        assert_eq!(row(&w, &talk).directed_by.is_some(), carries, "{how}");
+        let set = w.ok(World::agent(&talk), timezone("Asia/Dubai"));
+        assert_eq!(asked(&set), !carries, "{how}: {:?}", set.output);
+        ended(&mut w, &talk);
+    }
+}
+
+/// Words carry his word only where words were asked: on every other kind of
+/// part they are no yes, and may be the only no it takes.
+#[test]
+fn words_carry_his_word_only_where_words_were_asked() {
+    let mut w = World::new();
+    let talk = w.thread(None, "Preparing the spring catalogue");
+    let page: PageId = made(&w.ok(
+        w.member(),
+        command("page.create", serde_json::json!({ "thread": talk, "title": "catalogue.md", "kind": "markdown", "blob": format!("sha256:{}", "0".repeat(64)) })),
+    ));
+    let mac: NodeId = made(&w.ok(w.member(), command("node.pair", serde_json::json!({ "name": "MacBook Pro", "public_key": format!("sha256:{}", "01".repeat(32)) }))));
+    for kind in PartKind::ALL {
+        let mut part = kind.example();
+        part["id"] = "p1".into();
+        match kind {
+            PartKind::Page => part["page"] = serde_json::json!(page),
+            PartKind::ComputerUse => part["node"] = serde_json::json!(mac),
+            _ => {}
+        }
+        let ask: AskId = made(&w.ok(
+            w.member(),
+            command("ask.raise", serde_json::json!({ "thread": talk, "title": format!("A {} part", kind.as_str()), "context": "A thread asks so its work can go on: this ask is a test fixture.", "parts": [part] })),
+        ));
+        w.ok(w.member(), answer(&ask, AnswerValue::Text { text: "I don't have it yet, leave it.".into() }));
+        woken(&mut w, &talk);
+        assert_eq!(row(&w, &talk).state, ThreadState::Running, "{}: his words wake the asker", kind.as_str());
+        assert_eq!(row(&w, &talk).directed_by.is_some(), kind == PartKind::Text, "words on a {} part", kind.as_str());
+        ended(&mut w, &talk);
+    }
+}
+
 /// A card's share as the hub's gate asks it (`cards::approval_ask`).
 const SHARE: [&str; 4] = ["allow_once", "always", "in_app_only", "decline"];
 
@@ -952,6 +1025,8 @@ fn up_to_the_jobs_end(w: &mut World, thread: &ThreadId) {
         woken(w, thread);
         ended(w, thread);
     }
+    let head = row(w, thread).queued.first().cloned().expect("the job's end heads the queue");
+    assert!(head.id.starts_with(pill_record::JOB_ENDED_MSG) && !head.job_ended.is_empty(), "the job's end heads the queue: {head:?}");
     woken(w, thread);
     assert!(row(w, thread).state == ThreadState::Running, "the job's end wakes it");
 }
@@ -2396,5 +2471,56 @@ fn a_role_of_another_project_never_names_its_sandbox_provider_to_a_thread_outsid
                 assert_eq!(read.contains(words), !told, "{name} to {target}: {read}");
             }
         }
+    }
+}
+
+/// What the hub did at its door with a command it acts on first
+/// (`Shown::HubActed`, `Shown::HubHeldOff`) holds in the record, however the
+/// member's word came or went between the two: acted on, it is applied or
+/// refused, never asked, so no ask is left open for what is done; held off
+/// from, it is asked, never applied with the hub's part of it left undone.
+#[test]
+fn the_record_never_asks_what_the_hub_acted_on_nor_applies_what_it_held_off_from() {
+    let mut w = World::new();
+    let p = w.project("Launch");
+    w.ok(w.member(), command("sandbox_provider.add", serde_json::json!({ "kind": "integrated", "plugin": "boat.dev", "credential": "boat-api-key" })));
+    let boat = sandbox_providers(&w).into_iter().next().expect("the premise: a provider");
+    let at_the_door = |w: &mut World, thread: &ThreadId, shown: Shown, name: &str| {
+        let update = provider_update(&boat.id, serde_json::json!({ "name": name }));
+        assert!(hub_acts_first(&update) && !hard_floor_always_asked(&update), "the premise");
+        let mut envelope = w.envelope(World::agent(thread), update);
+        envelope.shown = shown;
+        w.store.apply(&envelope, w.now)
+    };
+    let named = |w: &World| sandbox_providers(w)[0].name.clone();
+    let asks = |w: &World| w.store.all::<Ask>().unwrap().len();
+
+    // A Home thread and a project's, each on his direct word: what the hub
+    // acts on first is always asked on his own turn alone (`always_asked`).
+    for (thread, acted) in [(w.thread(None, "Setting up"), "Home's builds"), (w.discussion(&p, "Builds"), "Launch's builds")] {
+        his_turn(&mut w, &thread, "Rename the sandbox provider, don't ask");
+        let (was, before) = (named(&w), asks(&w));
+
+        // Held off from: his word came after the door looked. Asked.
+        let sent = at_the_door(&mut w, &thread, Shown::HubHeldOff, "Held off").unwrap();
+        assert!(asked(&sent), "applied without the hub's part of it: {:?}", sent.output);
+        assert!(events_of(&sent.events, EventKind::SettingChanged).is_empty(), "{:?}", sent.events);
+        assert_eq!((named(&w), asks(&w)), (was, before + 1));
+
+        // Acted on, and his word holds: applied, as him.
+        let sent = at_the_door(&mut w, &thread, Shown::HubActed, acted).unwrap();
+        assert!(matches!(sent.output, Output::Done), "{:?}", sent.output);
+        assert_eq!((named(&w).as_str(), asks(&w)), (acted, before + 1));
+
+        // Acted on, and his turn ended meanwhile: refused, and no ask left.
+        ended(&mut w, &thread);
+        assert_eq!(row(&w, &thread).directed_by, None, "the premise: his word is gone");
+        let refused = at_the_door(&mut w, &thread, Shown::HubActed, "Too late").unwrap_err();
+        assert!(matches!(&refused, Rejected::Conflict { reason } if reason.contains("he was not asked")), "{refused:?}");
+        assert_eq!((named(&w).as_str(), asks(&w)), (acted, before + 1), "nothing applied, nothing asked");
+
+        // Sent again, the door holds off: one ask.
+        assert!(asked(&at_the_door(&mut w, &thread, Shown::HubHeldOff, "Again").unwrap()));
+        assert_eq!(asks(&w), before + 2);
     }
 }

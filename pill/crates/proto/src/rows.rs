@@ -7124,14 +7124,6 @@ pub const LINEAGE_DEPTH_MOST: u8 = 4;
 /// again. Carried only on the same request (his message, its job's end,
 /// its helpers, a peer's answer, his answer to its ask), never by a
 /// routine, a timer, a watch, a contact or an unsolicited peer.
-/// The member's word a helper whose answer waits for the last of all
-/// carried up when it ended ([`Thread::helper_answers_pending_directed`]).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct HelperDirected {
-    pub helper: ThreadId,
-    pub directed_by: DirectAuth,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DirectAuth {
     pub member: MemberId,
@@ -7165,6 +7157,14 @@ impl DirectAuth {
     pub fn up(&self) -> Option<DirectAuth> {
         Some(DirectAuth { member: self.member.clone(), depth: self.depth.checked_sub(1)?, root_thread: self.root_thread.clone() })
     }
+}
+
+/// The member's word a helper whose answer waits for the last of all
+/// carried up when it ended ([`Thread::helper_answers_pending_directed`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HelperDirected {
+    pub helper: ThreadId,
+    pub directed_by: DirectAuth,
 }
 
 /// A question one thread asked another directly. Hive is not told.
