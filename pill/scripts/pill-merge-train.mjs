@@ -1727,6 +1727,7 @@ export const COMPILED_IN_ELSEWHERE = Object.freeze([
   ["pill/plugins/template-channel/", ["pill/crates/hub", "pill/crates/plugin"]],
   ["pill/plugins/sendblue/pill-plugin.json", ["pill/crates/plugin"]],
   ["pill/plugins/integrations/aws/pill-plugin.json", ["pill/crates/node"]],
+  ["pill/plugins/integrations/telegram/pill-plugin.json", ["pill/crates/node"]],
   ["pill/plugins/integrations/wacli/pill-plugin.json", ["pill/crates/node"]],
   ["pill/docs/plugins/", ["pill/crates/plugin"]],
   ["pill/client/sync/frames/", ["pill/crates/proto"]],
@@ -1745,6 +1746,7 @@ export const COMPILED_IN_ELSEWHERE = Object.freeze([
   ["pill/scripts/install.ps1", ["pill/crates/release"]],
   ["pill/crates/build_version.rs", ["pill/crates/hub", "pill/crates/node", "pill/crates/plugin"]],
   ["pill/vendor/pill-link/web/test/vectors.json", ["pill/vendor/pill-link/crates/crypto"]],
+  ["pill/vendor/pill-link/web/test/vectors-v2.json", ["pill/vendor/pill-link/crates/crypto"]],
   // In another crate.
   ["crates/proto/src/agent.rs", ["pill/crates/hub"]],
   ["crates/harness/src/acp/mod.rs", ["pill/crates/hub"]],
@@ -2015,9 +2017,10 @@ export const COMPILED_IN_DIRS = /(^|\/)(assets|fixtures|templates|migrations|sch
 /**
  * Files their own crate compiles in though their kind never is
  * (neverCompiledIn): Pill.app's entitlements, which a test in pill-desktop's
- * permissions.rs holds to the four it needs.
+ * permissions.rs holds to the four it needs, and the vendored keepass's
+ * README, its crate docs.
  */
-export const COMPILED_IN_FILES = Object.freeze(["pill/desktop/Pill.entitlements"]);
+export const COMPILED_IN_FILES = Object.freeze(["pill/desktop/Pill.entitlements", "pill/vendor/keepass/README.md"]);
 
 /**
  * A file in a crate that is never compiled in: its Markdown docs, git's own

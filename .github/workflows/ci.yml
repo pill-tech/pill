@@ -336,6 +336,21 @@ jobs:
           set -euo pipefail
           npm --prefix pill/client/sync ci --ignore-scripts --no-audit --no-fund
           npm --prefix pill/client/sync run build
+      # The pill.link client against the vectors its Rust side is pinned to
+      # (versions 1 and 2), and its handshake, fallbacks and lines. Only the
+      # test left out by name starts a relay and a hub (Rust builds); renamed,
+      # it runs here and fails for want of them.
+      - name: Sync client pill.link tests (no hub)
+        working-directory: pill/client/sync
+        run: |
+          set -euo pipefail
+          tests=(dist/test/pill-link-v2-vectors.test.js dist/test/relay.test.js dist/test/relay-v2.test.js)
+          # node --test skips a missing path in silence when others exist.
+          for f in "${tests[@]}"; do
+            [ -f "$f" ] || { echo "missing test file: $f" >&2; exit 1; }
+          done
+          node --test --test-concurrency=1 --test-timeout=120000 --test-reporter=spec \
+            --test-skip-pattern='through the real relay and the real hub' "${tests[@]}"
       # The skill external agents pair with a hub by: its one built file is
       # committed (the hub and pill.link serve it), so it is checked to be
       # what the sources build, here and in client/sync, which it takes in.
