@@ -180,13 +180,14 @@ changes since the earlier copy:
   `no-transform` on cards and downloads, with their parts of
   `docs/protocol.md`.
 - Not copied either, though it matters for cards and downloads too: a `Debug`
-  that leaves out tokens, queries, header values and downloads' filenames, on
-  `CardRequestHead`
-  ([`f5a0363`](https://github.com/pill-tech/pill-link/commit/f5a03634a0f25e663e92b9720bfc28812cbd0bd2))
-  and `CardResponseHead`
-  ([`79bf9f8`](https://github.com/pill-tech/pill-link/commit/79bf9f8530c9303e50cb884ecd002f1f4b32ef58))
-  in `crates/protocol/src/card.rs`. This copy still derives `Debug` for both,
-  so never log either; take the change at the next sync.
+  in `crates/protocol/src/card.rs` that leaves out what must not be logged.
+  [`f5a0363`](https://github.com/pill-tech/pill-link/commit/f5a03634a0f25e663e92b9720bfc28812cbd0bd2)
+  leaves out `CardRequestHead`'s token, query and header values, but still
+  prints a download's filename.
+  [`79bf9f8`](https://github.com/pill-tech/pill-link/commit/79bf9f8530c9303e50cb884ecd002f1f4b32ef58)
+  leaves out that filename too, and `CardResponseHead`'s header values. This
+  copy still derives `Debug` for both, so never log either; take both commits
+  at the next sync.
 
 ## Since then: the stack wipe is upstream (pill-link `25532ed`)
 
@@ -202,6 +203,14 @@ using a key leaves copies of it on the stack, which dropping the cipher or the
 secret does not wipe. It is best effort, and the comments there say what it
 does not cover. A test checks that the largest frames still seal and open on a
 128 KiB stack; `pill/scripts/pill-link-stack-scan` checks the wipe itself.
+
+## Since then: a test that a device's secret stays boxed (pill-link `5922668`)
+
+`crates/crypto` is pill-link's at
+[`5922668`](https://github.com/pill-tech/pill-link/commit/5922668842d95fa7eb56df6dc03a1874b5dff097),
+but for its `Cargo.toml` (adapted as before). Only tests changed: a new one in
+`handshake.rs` checks that `Initiator` holds its secret behind a pointer, and a
+comment on one in `channel.rs` is corrected. The rest is as above.
 
 ## What changed in the copy
 
@@ -250,10 +259,20 @@ shares with `connect_device_url` belong in `pill-tech/pill-link` itself
 
 Once `pill-tech/pill-link` is published **with `accept_direct`** (see above)
 **and the stack wipe** (`25532ed` or later: the hub builds without it, so
-nothing else would show it was lost), delete this folder and point the
-`pill-link-*` entries of `[workspace.dependencies]` in `pill/Cargo.toml` at it
-instead (a `git = "https://github.com/pill-tech/pill-link", rev = "…"`
-dependency, or the crates.io release), and drop the four
-`vendor/pill-link/crates/*` workspace members. A release without
-`accept_direct` would drop the hub's `/e2e`: the hub no longer builds, as
-`crates/hub/src/e2e.rs` calls it.
+nothing else would show it was lost), first move what else reads this folder:
+
+- `pill/scripts/pill-link-stack-scan` builds from it, and exits 2 without it.
+  Point the two `path`s in its `Cargo.toml` and the `#[path]` of `channel.rs`
+  in its `src/main.rs` at a pill-link checkout, at the commit Pill will use,
+  and run it.
+- The TypeScript tests in `pill/client/sync/test` and `pill/client/app/test`
+  read `web/test/vectors.json` and `web/test/vectors-v2.json`. Keep both files
+  in this repository, and point the tests at them.
+
+`git grep vendor/pill-link` finds the rest, mostly comments that name
+`docs/protocol.md`. Then delete this folder, point the `pill-link-*` entries of
+`[workspace.dependencies]` in `pill/Cargo.toml` at pill-link itself (a
+`git = "https://github.com/pill-tech/pill-link", rev = "…"` dependency, or the
+crates.io release), and drop the four `vendor/pill-link/crates/*` workspace
+members. A release without `accept_direct` would drop the hub's `/e2e`: the hub
+no longer builds, as `crates/hub/src/e2e.rs` calls it.

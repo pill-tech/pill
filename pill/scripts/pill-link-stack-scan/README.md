@@ -40,6 +40,31 @@ If the aarch64 link does not find `rust-lld`, set
 `CARGO_PROFILE_RELEASE_OPT_LEVEL`, `_LTO` and `_CODEGEN_UNITS` try other
 settings.
 
+## On a pill-link checkout
+
+[`pill-tech/pill-link`](https://github.com/pill-tech/pill-link) has the same
+`channel.rs` and `handshake.rs`, but no scan. To scan a commit of it, lay it
+out as this repository is, with its own `Cargo.lock` and Rust toolchain. With
+qemu installed as above, from the root of this repository:
+
+```sh
+link=../pill-link # a checkout, at the commit to scan
+dir="$(mktemp -d)"
+mkdir -p "$dir/pill/vendor/pill-link"
+git archive HEAD pill/scripts/pill-link-stack-scan | tar -x -C "$dir"
+git -C "$link" archive HEAD | tar -x -C "$dir/pill/vendor/pill-link"
+cd "$dir/pill"
+cp vendor/pill-link/Cargo.lock vendor/pill-link/rust-toolchain.toml .
+rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+export TARGETS="x86_64-unknown-linux-musl aarch64-unknown-linux-musl"
+bash scripts/pill-link-stack-scan/run.sh
+CARGO_PROFILE_RELEASE_LTO=thin CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
+  bash scripts/pill-link-stack-scan/run.sh
+```
+
+The second run has pill-link's own release settings, all but
+`panic = "abort"`: the panic case needs unwinding.
+
 ## Reading it
 
 - Exit 0: every scan ran, and every case was `clean`. Exit 1: some case `LEFT`
