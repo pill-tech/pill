@@ -835,18 +835,17 @@ impl Keys {
     /// Writes the lock rewrapped ([`LockRow::rewrap`]) over the one it was
     /// made from, every item sealed anew where the vault's key is another
     /// (`vsk`: the one before, which opens them), and ends every unlock in
-    /// the same step. Refused when that one changed, or went, meanwhile.
+    /// the same step. Refused when that one changed, or went, meanwhile, or
+    /// `vsk` is not the key the file locks to now: nothing is sealed anew
+    /// before both are known.
     pub(crate) fn vault_lock_change(&self, was: &LockRow, next: &LockRow, vsk: &VaultSecretKey) -> Result<i64, String> {
         let mut conn = self.conn();
         let _ = conn.pragma_update(None, "secure_delete", "ON");
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|err| format!("keys.db: {err}"))?;
-        if generation_of(&tx)? != Some(was.lock_gen) {
+        if generation_of(&tx)? != Some(was.lock_gen) || vpk_of(&tx)? != Some(vsk.public()) || was.vpk != vsk.public() {
             return Err(LOCK_CHANGED.into());
         }
         if next.vpk != was.vpk {
-            if vsk.public() != was.vpk {
-                return Err(LOCK_CHANGED.into());
-            }
             for (name, sealed, version) in sealed_rows(&tx)? {
                 let value = self.opened(&sealed, &name, version, Some(vsk))?;
                 let outer = self.kek.seal(&seal_item(&next.vpk, value.as_bytes(), &name, version)?, &seal::secret_aad(&name, version))?;
@@ -1456,6 +1455,36 @@ mod tests {
         assert_eq!(keys.secret("GIT_KEY").unwrap().0, "git-1");
         keys.put_typed_secret("C", "value-c", 30, None, &typed(SecretKind::ApiKey), true).unwrap();
         assert_eq!(keys.open_vault_secret("C", &now).unwrap().unwrap().0.as_str(), "value-c");
+    }
+
+    /// A change goes by the key the file locks to as it is written, not the
+    /// one the lock was read with: where the two are not the same (the file
+    /// written over beside the hub), nothing is sealed anew, neither an item
+    /// nor an earlier version, whether or not the vault's key is to change.
+    #[test]
+    fn a_change_over_another_vault_key_than_the_files_is_refused() {
+        let dir = scratch("rekey-another");
+        let keys = opened(&dir);
+        keys.put_typed_secret("A", "one", 1, None, &typed(SecretKind::ApiKey), false).unwrap();
+        let (row, key, ..) = lock(&keys, &[]);
+        let another = VaultSecretKey::random().unwrap();
+        let write = |vpk: [u8; 32]| assert_eq!(keys.conn().execute("UPDATE vault_lock SET vpk = ?1", [vpk.to_vec()]).unwrap(), 1);
+        write(another.public());
+        let was = (keys.sealed_row("A"), keys.vault_lock_row().unwrap().unwrap());
+        assert_eq!(was.1.lock_gen, row.lock_gen, "the premise: the lock is the same one, by its number");
+        for rotate in [false, true] {
+            let (next, _) = row.rewrap(&key, "another password", rotate, 20).unwrap();
+            for vsk in [&key, &another] {
+                assert_eq!(keys.vault_lock_change(&row, &next, vsk).unwrap_err(), LOCK_CHANGED, "rotate: {rotate}");
+            }
+        }
+        assert!(keys.sealed_row("A") == was.0 && keys.vault_lock_row().unwrap().unwrap().vpk == was.1.vpk, "nothing written");
+        // As it was, the same change is made.
+        write(row.vpk);
+        let (next, _) = row.rewrap(&key, "another password", true, 20).unwrap();
+        keys.vault_lock_change(&row, &next, &key).unwrap();
+        let now = keys.vault_lock_row().unwrap().unwrap().open(&pw("another password")).unwrap();
+        assert_eq!(keys.open_vault_secret("A", &now).unwrap().unwrap().0.as_str(), "one");
     }
 
     /// Review 1 P2-1: a key the vault had before opens nothing and says so as

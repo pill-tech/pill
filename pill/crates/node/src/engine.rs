@@ -2169,16 +2169,10 @@ pub fn asks_leave(origin: QuestionOrigin, header: &str, text: &str, options: &[S
         }
 }
 
-/// The tool server and the tool, when a question is leave to call that
-/// tool and comes as a request of the server's own: the header names the
-/// server and the text asks to let it run the tool
-/// (`crates/harness/src/codex/elicitation.rs`, with the words of the
-/// harness that asks this way).
-pub fn tool_server_leave<'a>(header: &'a str, text: &'a str) -> Option<(&'a str, &'a str)> {
-    let server = header.strip_suffix(" asks").filter(|server| !server.is_empty())?;
-    let tool = text.strip_prefix("Allow the ")?.strip_prefix(server)?.strip_prefix(" MCP server to run tool \"")?.strip_suffix("\"?")?;
-    Some((server, tool))
-}
+/// The tool server and the tool, when a question is leave to call that tool
+/// and comes as a request of the server's own: the engine's reading of it,
+/// which leaves those words as they are when it seals a question.
+pub use zeron_engine::sealed_events::tool_server_leave;
 
 /// The tool of the engine's own tool server that a call is of, as it
 /// appears in a tool call of the journal.

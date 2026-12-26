@@ -31,7 +31,7 @@ pub const NOT_OFFERED: &str = "agents' vault writes are not turned on for this h
 pub const TOOL: &str = "secret_store";
 /// A call of it from a shell is refused: what a command line holds is kept
 /// in the thread's transcript, and seen by every program beside it.
-pub const NEVER_FROM_A_SHELL: &str = "a secret is never sent from a command line, where it is kept and seen: call the `secret_store` tool (found with `tool_find`)";
+pub use pill_proto::sealed_args::NEVER_FROM_A_SHELL;
 
 /// Whether `command` is one of these.
 pub(crate) fn is_store_command(command: &Command) -> bool {
@@ -185,7 +185,7 @@ impl WayIn {
             return Err(Rejected::not_allowed("a payment card is the owner's alone to keep: ask for it with `secret_intake_link`"));
         }
         let Actor::Thread { thread: id } = actor else {
-            return Err(Rejected::not_allowed("`secret.store` is a thread's: the owner keeps a secret with `secret.save`"));
+            return Err(Rejected::not_allowed(pill_proto::sealed_args::A_THREADS_ALONE));
         };
         // Never a contact's conversation (nor, below, a helper of one).
         let caller = self.vault_caller(actor).await?;
@@ -244,6 +244,8 @@ impl WayIn {
         drop(value);
         let (owner, first) = first_access(&name, store.kind, scope);
         let write = AgentWrite { name: &name, value: &parsed.value, typed: &parsed.typed, thread: id, project: scope.project.as_ref(), owner: &owner, replace: store.replace, new: !kept, infra: Some(&infra), now: self.clock.now() };
+        // From before its policy is kept until the secret is, or is not.
+        let _writing = self.vault_writing().await?;
         // A new one's policy is there before it is, in place of any left
         // under the name by one gone before: there is no moment it can be
         // used by another's word, or by none, and no word of the owner's on
@@ -316,6 +318,7 @@ impl WayIn {
             return Err(Rejected::invalid(format!("`{name}` is a secret the hub keeps for itself")));
         }
         let infra = crate::reads::secret_infra_while_locked(&self.record, &self.keys).await.map_err(failed)?;
+        let _writing = self.vault_writing().await?;
         let put = self.keys.restore_secret_version(name, restore.version, key, infra.as_ref(), self.clock.now()).map_err(failed)?;
         let Some((version, typed)) = put else {
             return Err(Rejected::invalid(format!("no version {} of `{name}` is kept", restore.version)));
@@ -341,6 +344,7 @@ impl WayIn {
             return Err(Rejected::invalid(format!("`{name}` is synced from a password manager: it is the workspace's")));
         }
         self.project_is_there(&owner).await?;
+        let _writing = self.vault_writing().await?;
         if !self.keys.set_secret_owner(name, &owner).map_err(failed)? {
             return Ok(self.vault_done(Output::Skipped { reason: "it is that already".into() }));
         }

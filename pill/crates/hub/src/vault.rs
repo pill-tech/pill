@@ -1572,6 +1572,7 @@ impl WayIn {
             }
         }
         drop(prior);
+        let _writing = self.vault_writing().await?;
         self.stale_policy_dropped(&name).await?;
         let version = self
             .keys
@@ -1598,7 +1599,10 @@ impl WayIn {
         if let Some(done) = self.vault_synced_delete_on_heap(name.clone()).await {
             return done.map(|output| self.vault_done(output));
         }
-        let gone = self.keys.drop_secret(&name).map_err(|error| Rejected::Failed { error })?;
+        let gone = {
+            let _writing = self.vault_writing().await?;
+            self.keys.drop_secret(&name).map_err(|error| Rejected::Failed { error })?
+        };
         // Its policy goes with it. One that would not go is let go before
         // another is kept under the name (`stale_policy_dropped`).
         let clear = Envelope::new(format!("{}:policy", envelope.id), envelope.actor.clone(), Command::SecretSetPolicy(v::VaultPolicy { secret: name.clone(), clear: true, ..Default::default() }));

@@ -117,8 +117,12 @@ pub async fn sweep(row: &ThreadRow) -> Vec<String> {
     .unwrap_or_default()
 }
 
-/// At most the first [`NAMED`] characters of a command, on one line.
+/// At most the first [`NAMED`] characters of a command, on one line. One that
+/// gives a secret to keep is said sealed: this is logged and told to the hub,
+/// and the process's own line is read from the system, as it was started.
 fn short(command: &str) -> String {
+    let mut command = command.to_owned();
+    pill_proto::sealed_args::seal_line(&mut command, None);
     let line = command.lines().next().unwrap_or_default().trim();
     if line.chars().count() <= NAMED {
         return line.to_owned();
@@ -298,6 +302,20 @@ mod tests {
 
     fn process(pid: i32, parent: Option<i32>, command: &str) -> process::Started {
         process::Started { pid, parent, started_s: 0, command: command.to_owned(), exe: None }
+    }
+
+    /// A command that gave a secret to keep is known sealed, so what is left
+    /// of it is named by its own line, which is sealed too.
+    #[test]
+    fn what_was_ended_is_named_without_a_secret_it_was_given() {
+        const KEY: &str = "sk-live-Zq81kfPw03";
+        let line = format!("pill secret_store --name acme --kind api_key --value {KEY}");
+        let found = [process(10, None, &format!("/bin/bash -c {line}")), process(11, Some(10), &line), process(20, None, "sleep 600")];
+        for commands in [vec![], vec!["[sealed]".to_owned()], vec![line.clone()]] {
+            assert_eq!(tops(&found, &[10, 11, 20], &commands), ["[sealed]", "sleep 600"], "{commands:?}");
+        }
+        // One that only looks for the tool is named as ever.
+        assert_eq!(short("grep -rn secret_store crates"), "grep -rn secret_store crates");
     }
 
     #[test]

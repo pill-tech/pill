@@ -3141,7 +3141,10 @@ impl SessionsEngine {
         let request_input = {
             let pending = pending_inputs.clone();
             let engine_tx = engine_tx.clone();
-            Box::new(move |questions: Vec<UserInputQuestion>| {
+            Box::new(move |mut questions: Vec<UserInputQuestion>| {
+                // Sealed before the journal, the document or a watcher has
+                // them; the harness is answered in its own words.
+                let offered = crate::sealed_events::seal_questions(&mut questions);
                 let (mut tx, rx) = oneshot::channel();
                 let (answer_tx, answer_rx) = oneshot::channel();
                 let request_id = new_id();
@@ -3155,7 +3158,7 @@ impl SessionsEngine {
                 tokio::spawn(async move {
                     tokio::select! {
                         // A dropped resolver stays an error for the harness, as before.
-                        answer = answer_rx => if let Ok(answer) = answer { let _ = tx.send(answer); },
+                        answer = answer_rx => if let Ok(answer) = answer { let _ = tx.send(offered.answers(answer)); },
                         _ = tx.closed() => {
                             lock(&pending).remove(&request_id);
                             // The run stopped waiting: closed unanswered.
@@ -5517,7 +5520,9 @@ impl Inner {
     /// Publish the background processes `chat_id`'s runtime runs, mirrored
     /// like [`Self::set_running_subagents`]. The live heartbeat keeps the row
     /// fresh while they run; an engine that stops beating took them with it.
-    fn set_background_tasks(&self, chat_id: &str, tasks: Vec<zeron_proto::BackgroundTask>) {
+    fn set_background_tasks(&self, chat_id: &str, mut tasks: Vec<zeron_proto::BackgroundTask>) {
+        // The row is stored, and what runs is told from it.
+        crate::sealed_events::seal_tasks(&mut tasks);
         {
             let mut statuses = lock(&self.statuses);
             let Some(entry) = statuses.get_mut(chat_id) else {
@@ -5770,7 +5775,8 @@ impl Inner {
     /// Store what `chat_id`'s agent waits on without publishing it: the
     /// status set next ([`Self::set_status_with_completion`]) publishes it
     /// with itself, so a park or a wait's end is one change on the row.
-    fn set_runtime_wait(&self, chat_id: &str, waiting: Option<zeron_proto::SessionWaiting>) {
+    fn set_runtime_wait(&self, chat_id: &str, mut waiting: Option<zeron_proto::SessionWaiting>) {
+        crate::sealed_events::seal_waiting(&mut waiting);
         if let Some(entry) = lock(&self.statuses).get_mut(chat_id) {
             entry.waiting = waiting;
         }
@@ -5787,7 +5793,8 @@ impl Inner {
     /// Publish what `chat_id`'s agent waits on after its turn ended (`None`:
     /// no wait), mirrored like [`Self::set_background_tasks`]; the live
     /// heartbeat keeps the row fresh while the wait holds.
-    fn set_waiting(&self, chat_id: &str, waiting: Option<zeron_proto::SessionWaiting>) {
+    fn set_waiting(&self, chat_id: &str, mut waiting: Option<zeron_proto::SessionWaiting>) {
+        crate::sealed_events::seal_waiting(&mut waiting);
         {
             let mut statuses = lock(&self.statuses);
             let Some(entry) = statuses.get_mut(chat_id) else {
@@ -9893,6 +9900,8 @@ async fn drive_run(
         open_count.store(open.len(), std::sync::atomic::Ordering::Release);
     };
     let mut seen_images = std::collections::HashSet::new();
+    // Takes what an agent gave `secret_store` out of each event.
+    let mut sealer = crate::sealed_events::Sealer::default();
     // Only the entries holding images, from the doc's entry index: a run
     // starting in a long chat reads no transcript whole (B81).
     for entry in doc_ref.read_entries_with_images().unwrap_or_default() {
@@ -10232,7 +10241,7 @@ async fn drive_run(
             tracing::warn!(
                 chat = %chat_id,
                 harness = ?harness_id,
-                error = %err,
+                error = %crate::sealed_events::sealed_error(&err),
                 attempt = resume_state.spawn_attempt + 1,
                 delay_ms = delay.as_millis() as u64,
                 "run failed to start; retrying (transient)"
@@ -10371,7 +10380,9 @@ async fn drive_run(
             return;
         }
         Err(err) => {
-            let message = err.to_string();
+            // Said from here on in the log, the document and the journal, none
+            // of it an event of the run's.
+            let message = crate::sealed_events::sealed_error(&err);
             // A Stop (or the engine's shutdown) that came while the start was
             // pending ends the run whatever its harness made of it: a start
             // torn down mid-way fails, and that is no failure of the run's.
@@ -11159,6 +11170,7 @@ async fn drive_run(
                                     session_id,
                                     ..
                                 } if interrupted => {
+                                    let error = error.map(crate::sealed_events::sealed_error);
                                     tracing::info!(chat = %chat_id, ?error, "a stopped run's harness ended it with an error");
                                     AgentEvent::Done {
                                         status: DoneStatus::Interrupted,
@@ -11182,10 +11194,10 @@ async fn drive_run(
                                 && (!interrupted || !inner.has_pre_stop_steers(&chat_id, &run_id)) =>
                         {
                             if interrupted {
-                                tracing::info!(chat = %chat_id, error = %err, "a retired parked runtime's stream ended with an error");
+                                tracing::info!(chat = %chat_id, error = %crate::sealed_events::sealed_error(&err), "a retired parked runtime's stream ended with an error");
                                 inner.journal.clear_user_stop(&chat_id);
                             } else {
-                                tracing::warn!(chat = %chat_id, error = %err, "parked session child died; ending clean");
+                                tracing::warn!(chat = %chat_id, error = %crate::sealed_events::sealed_error(&err), "parked session child died; ending clean");
                             }
                             break SessionStatus::Idle;
                         }
@@ -11193,7 +11205,7 @@ async fn drive_run(
                         // broken pipe as its process went) was stopped all the
                         // same: the turn ends interrupted, not failed.
                         Some(Err(err)) if interrupted => {
-                            tracing::info!(chat = %chat_id, error = %err, "a stopped run's stream ended with an error");
+                            tracing::info!(chat = %chat_id, error = %crate::sealed_events::sealed_error(&err), "a stopped run's stream ended with an error");
                             AgentEvent::Done {
                                 status: DoneStatus::Interrupted,
                                 result: None,
@@ -11204,7 +11216,7 @@ async fn drive_run(
                         Some(Err(err)) => AgentEvent::Done {
                             status: DoneStatus::Errored,
                             result: None,
-                            error: Some(err.to_string()),
+                            error: Some(crate::sealed_events::sealed_error(&err)),
                             session_id: None,
                         },
                         // Stream end while PARKED idle: a per-turn adapter closing
@@ -11328,6 +11340,9 @@ async fn drive_run(
                 }
             };
 
+            // Before the journal, the document or a watcher has any of it.
+            let mut raw_event = raw_event;
+            sealer.event(&mut raw_event);
             prepared_events.extend(
                 inner
                     .prepare_generated_image(&chat_id, raw_event, &mut seen_images)

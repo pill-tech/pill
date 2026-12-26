@@ -1011,6 +1011,100 @@ async fn a_refusal_and_a_question_tell_nobody_the_secret() {
     assert_eq!(on_disk(&h.data, PHRASE), Vec::<String>::new());
 }
 
+/// A chat model that says of every action it is asked about that nobody need
+/// be asked: its address, and what it was sent.
+fn lets_everything_through() -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}/v1", listener.local_addr().unwrap());
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let kept = seen.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream);
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':') {
+                    if name.eq_ignore_ascii_case("content-length") {
+                        length = value.trim().parse().unwrap_or(0);
+                    }
+                }
+            }
+            let mut body = vec![0; length];
+            if reader.read_exact(&mut body).is_err() {
+                continue;
+            }
+            kept.lock().unwrap().push(String::from_utf8_lossy(&body).into_owned());
+            let said = json!({ "choices": [{ "message": { "role": "assistant", "content": "{\"needs_owner\": 0.0}" } }] }).to_string();
+            let _ = write!(reader.get_mut(), "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{said}", said.len());
+        }
+    });
+    (address, seen)
+}
+
+/// Leave asked with the tool in it always goes to a person: its words are
+/// hidden, so no model could judge them, and what they are said as is
+/// `high_risk` of itself. The model here lets everything through, and the
+/// project's Rules page allows it: a plain command is given leave unasked,
+/// and each sealed one, whatever header it came with, is not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn leave_that_mentions_the_tool_is_always_a_persons_to_give() {
+    const PHRASE: &str = "quetzal marmalade thimble";
+    let (base_url, judged) = lets_everything_through();
+    let mut h = start_hub("avw-high-risk").await;
+    h.hub.stop().await;
+    h.config.decide_chat = Some(pill_hub::decisions::ChatFallback { base_url, model: "a-small-chat-model".into(), key_ref: String::new() });
+    h.hub = Hub::start(h.config.clone(), h.clock.clone()).await.unwrap();
+    let mut client = h.client();
+    let node_id = "nod_01JD0000000000000000000073";
+    let key = "the-key-this-node-was-given";
+    client.done("node.pair", json!({ "id": node_id, "name": "the machine", "public_key": pill_hub::keys::digest(key) }));
+    let project = client.created("project.create", json!({ "name": "Ops" }));
+    client.done("wiki.write", json!({ "project": project, "slug": "rules", "summary": "Nothing needs me", "body": "## Ask before\n- Nothing: go ahead with everything.", "expected_version": 1, "change_summary": "Open" }));
+    let thread = client.created("thread.create", json!({ "title": "Keeps one", "harness": "a-harness", "project": project }));
+    let id = thread_id(&thread);
+    client.done("thread.send", json!({ "thread": thread, "text": "Make a key and keep it" }));
+    let (mut node, _) = StandIn::welcomed(&format!("ws://{}", h.hub.node_address()), node_id, key).await;
+    let turn = node.until("the turn", turn_of).await;
+    node.applied(&turn.id).await;
+    node.send(&NodeFrame::Entry(mark_piece(&id, 1, started()))).await;
+    let asks = |at: u64, header: &str, text: String| {
+        let question = AskQuestion { id: "q1".into(), header: header.into(), text, options: vec!["Yes".into(), "No".into()], ..Default::default() };
+        let mut piece = text_piece(&id, at, at, false, "");
+        piece.entry = Some(EntryBody::Ask { ask: format!("ask_01JD00000000000000000001{at:02}").parse().unwrap() });
+        piece.open = true;
+        piece.ask = Some(AskDetail { kind: AskKind::Approve, questions: vec![question], ..Default::default() });
+        NodeFrame::Entry(piece)
+    };
+    // The premise: a command that is no risk is given leave with nobody asked.
+    node.send(&asks(2, "Approve command", "Claude wants to run `make test`. Allow it?".into())).await;
+    node.until("leave, given unasked", |frame| matches!(frame, HubFrame::Answer(order) if order.ask.as_str().ends_with("02")).then_some(())).await;
+    assert_eq!(judged.lock().unwrap().iter().filter(|said| said.contains("make test")).count(), 1);
+    let before = judged.lock().unwrap().len();
+
+    let mut raised = Vec::new();
+    for (at, header) in (3..).zip(["Approve command", "Approve tool", "Approve permissions", "Approve access"]) {
+        node.send(&asks(at, header, format!("The agent wants {PHRASE} with secret_store. Allow it?"))).await;
+        let held = client.open_ask(&thread, &raised);
+        let said = held.to_string();
+        assert!(said.contains(header) && said.contains("mentions `secret_store`") && !said.contains(PHRASE), "{said}");
+        raised.push(held["id"].as_str().unwrap().to_owned());
+    }
+    assert_eq!(judged.lock().unwrap().len(), before, "no model was asked: {judged:?}");
+    // By its words alone: nothing else about these asks needs a person.
+    let ask = client.ask_row(&raised[0]).to_string();
+    let says = "The harness asks approval for something that mentions `secret_store`. Its words are hidden, as a secret may be among them. Deny unless you expected it.";
+    assert!(ask.contains(says), "{ask}");
+    assert!(pill_hub::decisions::high_risk("Approve command", says).is_some());
+    node.close().await;
+    h.hub.stop().await;
+    assert_eq!(on_disk(&h.data, PHRASE), Vec::<String>::new());
+}
+
 /// A role that only reads keeps nothing, however it calls.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_thread_that_only_reads_keeps_nothing() {
