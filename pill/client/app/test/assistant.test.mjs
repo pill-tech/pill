@@ -950,17 +950,27 @@ test("the Assistant's edges: a name-only match confirmed in one tap, and where i
 
     step("a stranger's SMS: approving names what was shown, and says what more than Read only lets in");
     await fresh(app, { opts: { sms: true }, tab: "requests", sel: asId("arq", 1) });
-    const NOTE = `document.querySelector('.asx .adp [data-sec="access"] [data-note="sms"]')`;
+    const NOTE = `document.querySelector('.asx .adp [data-note="sms"]')`;
     await app.until(`!!document.querySelector('.asx .adp [data-act="approve"]')`);
     assert.equal(await app.run(`!!${NOTE}`), false, "Read only lets nothing more in");
     assert.ok(await pickAccess(app, ".asx .adp", "trusted"));
     await app.until(`!!${NOTE}`);
     assert.equal(await app.run(`${NOTE}.textContent`), "These came by SMS. Approving lets in their later SMS too, and anyone can send one in their name.");
+    assert.equal(await app.run(`document.getElementById(document.querySelector('.asx .adp [data-act="approve"]').getAttribute('aria-describedby')) === ${NOTE}`), true, "a screen reader hears it on Approve");
     for (const word of await app.run(`[...document.querySelectorAll('.asx .adp')].map((e) => e.innerText)`)) assert.deepEqual(L.hygiene(word), []);
     await app.run(`document.querySelector('.asx .adp [data-act="approve"]').click()`);
     await app.until(`__pill.assistant.sent().at(-1)?.name === 'assistant.contact.approve'`);
     const stranger = (await lastSent(app)).args;
     assert.deepEqual([stranger.confirm_preapproval, stranger.messages.length, new Set(stranger.messages).size], [undefined, 2, 2]);
+    // On a phone Approve is pinned over the page: what it lets in is in sight above it the moment Trusted is picked.
+    await fresh(app, { width: 390, height: 844, opts: { sms: true }, tab: "requests", sel: asId("arq", 1) });
+    await app.until(`!!document.querySelector('.u-phone-foot.arqf [data-act="approve"]')`);
+    assert.ok(await pickAccess(app, ".asx .adp", "trusted"));
+    await app.until(`!!${NOTE}`);
+    assert.ok(
+      await app.run(`(() => { const n = ${NOTE}.getBoundingClientRect(); const b = document.querySelector('.asx .adp [data-act="approve"]').getBoundingClientRect(); return n.height > 0 && n.top >= 0 && n.bottom <= b.top && b.bottom <= innerHeight && ${NOTE}.contains(document.elementFromPoint(n.left + 20, n.top + 8)); })()`),
+      "nothing covers it, and it is right over Approve",
+    );
     await fresh(app, { tab: "requests", sel: asId("arq", 1) });
     await app.until(`!!document.querySelector('.asx .adp [data-act="approve"]')`);
     assert.ok(await pickAccess(app, ".asx .adp", "trusted"));

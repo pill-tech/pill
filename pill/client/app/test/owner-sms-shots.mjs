@@ -1,6 +1,7 @@
 // Pictures of SMS sent in someone's name, in the running app. On the Assistant's stand-in: one held in the owner's name
 // (`owner-one`, and `owner-several` with an Add beside each), in a contact's (`contact`, `contact-several`), from the
-// number someone was pre-approved by (`preapproved`), the switches that let them in (`senders`, `senders-on`,
+// number someone was pre-approved by (`preapproved`; `preapproved-name`, by name only), from someone new once Trusted is
+// picked (`new-sender`), the switches that let them in (`senders`, `senders-on`,
 // `contact-switch`, `contact-switch-on`), and a group's chat with two nothing proves (`group`). On the demo's own hub:
 // the same in a group's channel chat (`live-group`, one under a name too long for a phone's line), and one in the owner's
 // name, posted to its iMessage channel as a provider would, and held (`live-owner`). At a computer's 1440x900 with a mouse, a
@@ -42,6 +43,9 @@ const STATES = [
   { name: "contact", opts: { stale: true, sms: true }, screen: ask(asId("arq", 5)), part: HELD },
   { name: "contact-several", opts: { stale: true, sms: 2 }, screen: ask(asId("arq", 5)), part: HELD, also: at('[data-sec="held"]') },
   { name: "preapproved", opts: { claim: true, sms: true }, screen: ask(asId("arq", 4)), part: `${at(".aflag")}?.closest('.ads')` },
+  { name: "preapproved-name", opts: { claim: "name", sms: true }, screen: ask(asId("arq", 4)), part: `${at(".aflag")}?.closest('.ads')` },
+  // Trusted picked, then nothing scrolled on a phone: what Approve lets in is in sight over it.
+  { name: "new-sender", opts: { sms: true }, screen: ask(asId("arq", 1)), pick: `[...document.querySelectorAll('.asx .adp .aacs [data-slot=segmented-control-item]')].find((b) => b.textContent.trim() === 'Trusted')`, part: at('[data-note="sms"]'), also: at('[data-act="approve"]') },
   { name: "senders", opts: { stale: true, sms: true }, screen: ask("new-senders"), part: `${MINE}?.closest('.ads')` },
   { name: "senders-on", opts: { stale: true, sms: true }, screen: ask("new-senders"), part: `${MINE}?.closest('.ads')`, on: MINE },
   { name: "contact-switch", opts: { sms: true }, screen: known(asId("ctc", 2)), part: at('[data-sec="sms"]') },
@@ -70,7 +74,7 @@ const READ = (s, finger) => `(() => {
       if (b.left < p.left - 1 || b.right > p.right + 1) bad.push('past the pane: ' + e.className);
       if (e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).overflowX !== 'visible') bad.push('cut: ' + e.textContent.trim().slice(0, 40));
     }
-    for (const b of el.querySelectorAll('button')) {
+    for (const b of el.matches('button') ? [el] : el.querySelectorAll('button')) {
       const box = b.getBoundingClientRect();
       const x = box.left + box.width / 2;
       const y = box.top + box.height / 2;
@@ -171,6 +175,10 @@ for (const d of DEVICES) {
             const tab = `[...document.querySelectorAll('.asx .adp .aviewh [data-slot=segmented-control-item]')].find((b) => b.textContent.trim() === 'Chat')`;
             await app.until(`!!${tab}`, 20_000);
             await app.run(`(${tab}.click(), true)`);
+          }
+          if (s.pick) {
+            await app.until(`!!(${s.pick})`, 20_000);
+            await app.run(`((b) => { b.scrollIntoView({ block: 'center' }); b.click(); return true; })(${s.pick})`);
           }
           await app.until(`!!(${s.part}) && (${s.until ?? "true"})`, 60_000);
           if (s.on) {

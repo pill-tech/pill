@@ -320,9 +320,17 @@ function Request(props: { r: Row }): JSX.Element {
       onPick={(v) => void (setDraft((d) => ({ ...d, runs: v })), setWhy(""))}
     />
   );
+  /** More than Read only takes their later SMS as theirs too: said right over Approve, which on a phone is pinned over
+   * the page, so it is never pressed with this out of sight. */
+  const smsNoted = () => !holder() && bySms() && !isGroup(props.r) && draft().tier !== "read_only";
+  const smsNote = () => (
+    <Show when={smsNoted()}>
+      <p class="aq" id={`asmn-${id()}`} data-note="sms"><bdi>{came()} by SMS. Approving lets in their later SMS too, and anyone can send one in their name.</bdi></p>
+    </Show>
+  );
   const approveButton = () => (
     <Show when={!holder()}>
-      <button type="button" class="btn pri" data-act="approve" disabled={busy() || !ready()} onClick={() => void approve()}>
+      <button type="button" class="btn pri" data-act="approve" aria-describedby={smsNoted() ? `asmn-${id()}` : undefined} disabled={busy() || !ready()} onClick={() => void approve()}>
         {approveWord(draft().tier)}
       </button>
     </Show>
@@ -461,9 +469,6 @@ function Request(props: { r: Row }): JSX.Element {
         <div class="ads" data-sec="access">
           <h3>Access</h3>
           <AccessChoice name={`tier-${id()}`} tier={draft().tier} caps={draft().caps} who={first()} onTier={setTier} onCap={setCap} />
-          <Show when={bySms() && !isGroup(props.r) && draft().tier !== "read_only"}>
-            <p class="aq" data-note="sms"><bdi>{came()} by SMS. Approving lets in their later SMS too, and anyone can send one in their name.</bdi></p>
-          </Show>
         </div>
       </Show>
       <Show when={(!holder() || holderNeedsPlace()) && !phone()}>
@@ -476,6 +481,7 @@ function Request(props: { r: Row }): JSX.Element {
           when={phone()}
           fallback={
             <>
+              {smsNote()}
               <div class="aacts">
                 {approveButton()}
                 <button type="button" class="btn" aria-expanded={replying() ? "true" : "false"} aria-controls={`rof-${id()}`} onClick={() => setReplying(!replying())}>
@@ -514,6 +520,7 @@ function Request(props: { r: Row }): JSX.Element {
       <Show when={phone()}>
         <PhoneFoot keepDock label={`Answer ${name()}`} class="arqf">
           <Show when={!holder() || holderNeedsPlace()}>{place(true)}</Show>
+          {smsNote()}
           {approveButton()}
           <DoNow label="Block" onAct={block} />
         </PhoneFoot>
