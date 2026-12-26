@@ -22,7 +22,7 @@
 // one declined on its third revision, one voided, one with an Arabic name): their cards, their bars and popovers, the
 // drawer, a page read right to left, the fullest bar (Save failed beside Undo and Redo), an older revision, a proposal
 // waiting and one in view, and a paid session running with the sidebar away. Left out, the sheet is the same 16 surfaces
-// as ever. A signed file's bar is pressed point by point in every shot under a finger: 44px that answer for each button.
+// as ever, and a signed file's bar with Find open on a phone held upright. A signed file's bar is pressed point by point in every shot under a finger: 44px that answer for each button.
 //
 // Needs the release hub and the stand-in node built from this branch (`cargo build --release -p pill-hub` and
 // `cargo build --release -p pill-sync --example stand_in_node`, or `npm -C ../sync run stand-in`) and the app built
@@ -438,6 +438,8 @@ for (const finger of [false, true]) {
       signed: registerKept(app.hub, { project, thread: docsThread, name: "Mutual NDA.pdf", mime: "application/pdf", bytes: textPdf("Mutual non-disclosure agreement", ["Between Northfield Supply and pill.dev", "Term: 2 years"]) }),
     };
     const money = { thread: thread("December close") };
+    // A file with no signature: its bar is one line, Find's row under it.
+    docs.plain = registerKept(app.hub, { project, thread: money.thread, name: "Offsite agenda.pdf", mime: "application/pdf", bytes: textPdf("Offsite agenda", ["Day one: planning", "Day two: review"]) });
     const asks = seedPreflights(app.hub, { project, docs, money });
     const ledger = envelopeLedger({ docs, project, ask: asks.docusign.id });
     const edgeThread = EXTRA ? thread("Vendor renewals") : null;
@@ -491,9 +493,9 @@ for (const finger of [false, true]) {
       await app.run(`${cardOfDoc(id)}.querySelector(${J(by)}).click()`);
       await app.until(`!!document.querySelector('.dlv .dlv-sig-btn')`, 20_000);
     };
-    const openExpanded = async (id) => {
+    const openExpanded = async (id, drawn = ".dlv .dlv-sig-btn") => {
       await go({ project, screen: { kind: "deliverable", id } });
-      await app.until(`!!document.querySelector('.dlv .dlv-sig-btn')`, 20_000);
+      await app.until(`!!document.querySelector(${J(drawn)})`, 20_000);
     };
     // Pressed as a person presses it (a mouse, or a finger's tap): a script's click() reads as the keyboard's, and the
     // popover's first control would be drawn focused.
@@ -508,6 +510,17 @@ for (const finger of [false, true]) {
     const popOpen = async () => {
       await press(".dlv .dlv-sig-btn");
       await app.until(`!!document.querySelector('.dlv-sig-pop .dlv-sig-row')`, 5_000);
+    };
+    /** Find opened from More, as a person on a phone opens it, and a word looked for. */
+    const findOpen = async (words) => {
+      const item = `[...document.querySelectorAll('[role=menuitem]')].find((i) => i.textContent.trim().startsWith('Find in file'))`;
+      await press('.dlv > .dlv-bar [aria-label="More"]');
+      await app.until(`(() => { const i = ${item}; if (i) i.dataset.w6 = 'find'; return !!i; })()`, 10_000);
+      await press("[data-w6=find]");
+      await app.until("!!document.querySelector('.dlv > .dlv-bar > .dlv-find-row .dlv-find-input')", 10_000);
+      await app.run("document.querySelector('.dlv-find-row .dlv-find-input').focus()");
+      await app.send("Input.insertText", { text: words });
+      await sleep(600);
     };
     /** The page read right to left, as an Arabic or Hebrew app is. */
     const rightToLeft = async () => {
@@ -614,6 +627,9 @@ for (const finger of [false, true]) {
       ["expanded-signed", () => openExpanded(docs.signed)],
       ["expanded-signed-pop", async () => (await openExpanded(docs.signed), await popOpen())],
       ["expanded-sent-pop", async () => (await openExpanded(docs.sent), await popOpen())],
+      ["find-signed", async () => (await openExpanded(docs.signed), await findOpen("Northfield")), ["phone", "phone-s", "phone-xs"]],
+      ["find-sent", async () => (await openExpanded(docs.sent), await findOpen("Annual")), ["phone", "phone-s", "phone-xs"]],
+      ["find-unsigned", async () => (await openExpanded(docs.plain, '.dlv > .dlv-bar [aria-label="More"]'), await findOpen("planning")), ["phone", "phone-s", "phone-xs"]],
       ["assets-drawer", async () => {
         await go({ project, screen: { kind: "thread", id: docs.thread } });
         await app.until(`!!document.querySelector('.te-ab')`, 20_000);
@@ -643,6 +659,7 @@ for (const finger of [false, true]) {
             ["edge-older", async () => (await openPanel(more.edges.declined, edgeThread), await older(1))],
             ["edge-older-full", async () => (await openPanel(more.edges.declined, edgeThread), await older(1), await fullBar({ failed: false }))],
             ["edge-proposal", waiting],
+            ["edge-find-proposal", async () => (await waiting(), await findOpen("Term")), ["phone", "phone-s", "phone-xs"]],
             ["edge-proposal-full", async () => (await waiting(), await fullBar())],
             ["edge-undo-proposal", async () => (await waiting(), await fullBar({ failed: false }))],
             ["edge-proposal-older", async () => (await waiting(), await older(1))],
@@ -673,7 +690,33 @@ for (const finger of [false, true]) {
         : []),
     ].filter(([n]) => !ONLY.length || ONLY.includes(n));
     // Checks on what each shot must show, beyond the common measure.
+    // Find open under a signed file's two lines: Back, then the name, then the actions on the first; the signature's line;
+    // then Find's row, whole, edge to edge, over none of them, its field and its close in sight. The field's face is a 32px
+    // pill in its 44px target, starting on Back's edge. A file with no signature has the one line over it.
+    const find = (signed) => `(() => {
+      const out = [], bar = document.querySelector('.dlv > .dlv-bar'), at = (q) => bar.querySelector(q)?.getBoundingClientRect();
+      const b = bar.getBoundingClientRect(), row = at('.dlv-find-row'), back = at('.dlv-back'), name = at('.dlv-title'), more = at('[aria-label="More"]'), sig = at('.dlv-sig-face'), field = at('.dlv-find-input');
+      if (!row || !back || !name || !more || !field || !sig === ${signed}) return ['find: a part of the bar is not drawn'];
+      const mid = (r) => (r.top + r.bottom) / 2;
+      if (Math.abs(mid(back) - mid(name)) > 12 || Math.abs(mid(name) - mid(more)) > 12) out.push('find: Back, the name and More are not one line');
+      if (!(back.right <= name.left + 1 && name.right <= more.left + 1)) out.push('find: Back, the name and More are not in order');
+      if (sig && sig.top < name.top + 12) out.push('find: the signature is not under the name');
+      const over = sig ?? name;
+      if (row.top < over.bottom - 1) out.push('find: its row is ' + Math.round(over.bottom - row.top) + 'px over ' + (sig ? 'the signature' : 'the name'));
+      if (Math.abs(row.left - b.left) > 1 || Math.abs(row.right - b.right) > 1) out.push('find: its row is not edge to edge');
+      if (row.bottom > b.bottom + 1) out.push('find: its row runs past the bar');
+      if (field.width < 80) out.push('find: the field has ' + Math.round(field.width) + 'px');
+      const css = getComputedStyle(bar.querySelector('.dlv-find-input')), face = field.height - parseFloat(css.borderTopWidth) - parseFloat(css.borderBottomWidth);
+      if (Math.abs(field.height - 44) > 0.5 || Math.abs(face - 32) > 0.5 || css.backgroundClip !== 'padding-box') out.push('find: the field is ' + field.height + 'px with a face of ' + face + 'px (' + css.backgroundClip + ')');
+      const below = bar.nextElementSibling?.getBoundingClientRect();
+      if (below && below.height && below.top < b.bottom - 1) out.push('find: the file is under the bar');
+      return out;
+    })()`;
     const EXPECT = {
+      "find-signed": find(true),
+      "find-sent": find(true),
+      "find-unsigned": find(false),
+      "edge-find-proposal": find(true),
       "inbox-bigcapital-unbalanced": `(() => { const b = document.querySelector('.nip-pf .nip-acts .u-btn.pri'); return b && b.disabled && /Out of balance/.test(document.querySelector('.nip-pf .nip-bal')?.textContent || '') ? [] : ['an out-of-balance journal is approvable or says no fault']; })()`,
       "inbox-bigcapital-balanced": `(() => { const b = document.querySelector('.nip-pf .nip-acts .u-btn.pri'); return b && !b.disabled && /Balanced/.test(document.querySelector('.nip-pf .nip-bal')?.textContent || '') ? [] : ['a balanced journal is not approvable']; })()`,
       "thread-cards": `${tokenSeen(docs.sent)} ? [] : ["the card's signature token is not in view"]`,

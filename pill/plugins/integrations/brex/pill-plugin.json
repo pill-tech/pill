@@ -171,7 +171,8 @@
       "Closed-source hosted server: whatever is sent through it leaves this workspace for Brex.",
       "Approving or rejecting expenses and reimbursements acts as the signed-in reviewer, and rejecting a card expense asks the cardholder to repay: show the expense, amount and person and confirm first.",
       "create_*_card, cancel_card and create_spend_limit issue or end real cards and limits; cancel_card can't be undone. Name the person, limit and amount and confirm each call.",
-      "Brex never returns card numbers, CVVs or expiry dates over this server: never ask for them."
+      "Brex never returns card numbers, CVVs or expiry dates over this server: never ask for them.",
+      "Pill holds every approval, rejection, card, spend limit and other change until the member approves a pre-flight: raise an Inbox Ask with a `preflight_approval` part (`category: \"finance\"`, `integration_id: \"brex\"`, an `action` that begins with what it does (`Lock Dana's card`), `totals` with a `currency` and the exact amount in minor units (no `total` where the call moves none), and each value the call carries in `facts` under the call's own name for it, plus `target` and `undo`; the refusal lists them), wait for the yes, then call once. Each yes covers one call. approve_reimbursement, submit_reimbursement and a new amount for a card or a spend limit are never run from Pill: Brex does not publish what they pay or the currency they are in, so do them in Brex. Any other amount needs its currency in the call. Reads, create_reimbursement_draft, adding a receipt and update_expense_memo need none."
     ]
   },
   "permissions": {

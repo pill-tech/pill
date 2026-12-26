@@ -46,6 +46,7 @@ import { ProposalEditor, ProposalText, blocksBeside, editorShown, editsInPlace }
 import { OWN } from "./ownParts";
 import { ProposalActions, ProposalCard } from "./ProposalCard";
 import { cardKind } from "./proposalFacts";
+import { minorWords } from "./currency";
 import { SPEND_PART_HEADING, SpendApprovalPart, isLinkSpendPart } from "./SpendApprovalPart";
 import { VaultUnlockPart } from "./VaultUnlockPart";
 import { readVaultUnlock, unlockHeading } from "./vaultUnlock";
@@ -66,17 +67,7 @@ const kindOf = (p: Row) => str(spec(p).kind);
 export const VERDICTS = VERDICT_KINDS;
 
 /** A spend's amount, kept in minor units, in its currency: `$12.50`. */
-export function spendAmount(amount: unknown, currency: string): string {
-  if (typeof amount !== "number") return "";
-  const code = currency.trim().toUpperCase();
-  try {
-    const f = new Intl.NumberFormat(undefined, { style: "currency", currency: code || "USD" });
-    const digits = f.resolvedOptions().maximumFractionDigits ?? 2;
-    return code ? f.format(amount / 10 ** digits) : (amount / 100).toFixed(2);
-  } catch {
-    return `${(amount / 100).toFixed(2)} ${code}`.trim();
-  }
-}
+export const spendAmount = (amount: unknown, currency: string): string => (typeof amount === "number" ? minorWords(amount, currency) : "");
 
 /** A question's heading: what it asks, or for a part that shows something to judge, what that is. */
 export function headingOf(p: Row): string {

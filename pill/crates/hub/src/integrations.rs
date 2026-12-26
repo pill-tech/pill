@@ -2812,7 +2812,7 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
             return Err(format!("{} `{}` takes no secret lease: it signs in as its profile alone", need.integration, need.op));
         }
         if !way.outbox.connected(&host) {
-            return Err(format!("{} is away: the approval is kept for when it is back", files.name_of(&host)));
+            return Err(format!("{} is away: nothing was run and no approval was used. Retry once it is back.", files.name_of(&host)));
         }
         files.integration_gates(&host, &op)?;
     }

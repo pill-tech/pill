@@ -235,6 +235,8 @@ html[data-mode="paper"] .dlv :is(.dlv-docfind,.dlv-ss-find,.dlv-sp-find):not(.dl
 .dlv-bar>.dlv-find-row::before{content:"";position:absolute;inset-inline:0;top:0;height:1px;background:var(--u-rule)}
 .dlv-find-row .dlv-find{flex:1 1 auto;margin:0}
 .dlv-find-row .dlv-find-input{flex:1 1 0;width:auto;min-width:0}
+/* Its face is a 32px pill in the 44px target, as every Find's under a finger, starting on the edge the tools under it do. */
+.dlv-find-row .dlv-find-input{--_edge:calc((var(--u-tap) - 32px)/2);margin-inline:calc(-1*var(--_edge));padding-block:0;border:var(--_edge) solid transparent;background-clip:padding-box}
 .dlv-find-line{display:contents}
 .dlv-find-line>.dlv-readout{margin-inline:6px 2px}
 .dlv-own-row{justify-content:flex-start}
@@ -1417,6 +1419,8 @@ html[data-mode="paper"] .dlv[data-placement=mobile][data-short-wide=true]>.dlv-b
   /* A paid session running with the sidebar away (SessionChromePill.tsx): at the second line's end, so the name keeps the
      first; short of room it is what gives way. */
   .dlv-bar:has(.dlv-sig-btn)>.scp-at>.scp{order:5;flex:1 1 44px;max-width:max-content;margin-block-start:calc(-1 * var(--_up));margin-inline:auto 0}
+  /* A phone's Find, opened: its row stays the bar's last line, under both of these. */
+  .dlv>.dlv-bar:has(.dlv-sig-btn)>.dlv-find-row{order:6}
   .dlv>.dlv-bar:has(.dlv-sig-btn)>.scp-at+.dlv-bar-slot{margin-inline-start:auto}
   .dlv>.dlv-bar:has(.dlv-sig-btn)>.dlv-bar-slot[data-slot=center]:has(.dlv-tools>*,.dlv-find,.dlv-stepper)+.scp-at+.dlv-bar-slot{margin-inline-start:0}
   .dlv-bar:has(.dlv-sig-btn)>.dlv-bar-slot[data-slot=left]>:where(.dlv-sb-toggle,.dlv-back,.dlv-drag-handle,.dlv-title,.dlv-prov-badge,.dlv-rev,.dlv-rev-menu,.dlv-sig-btn,.dlv-sig-pop,.dlv-proposal-pill,.dlv-head-btn,.dlv-save){order:4;margin-block-start:calc(-1 * var(--_up))}

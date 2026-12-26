@@ -3569,9 +3569,15 @@ impl McpHub {
         if let (Some(Shape { method: Shaped::Call, .. }), true) = (&shape, crate::integrations::preflight::GATED.contains(&plan.integration.as_str())) {
             let tool = message.pointer("/params/name").and_then(Value::as_str).unwrap_or_default();
             let args = message.pointer("/params/arguments").cloned().unwrap_or(Value::Null);
-            if let crate::integrations::preflight::Gate::Held(need) = crate::integrations::preflight::classify_remote(&plan.integration, tool, &args) {
+            if let crate::integrations::preflight::Gate::Held(mut need) = crate::integrations::preflight::classify_remote(&plan.integration, tool, &args) {
                 use crate::integrations::preflight::{self as pf, Recipients};
                 let profile = pf::profile_of_token_key(&plan.token_key);
+                // What the call leaves to its server's own record (an amount, a
+                // payee, who signs) is read there first; a call no approval
+                // could fit, or a record that does not say, spends nothing.
+                if let Err(why) = self.preflight_reads(&key.0, plan, profile.as_ref(), &mut need, &args).await {
+                    return Exchanged::Answer(run_cloud_guard::refused_answer(mcp_request_id(message), &pf::refusal(&need, &why)));
+                }
                 // A send that names no recipient is checked against the ones
                 // it would really reach, read first; one that cannot be is
                 // refused, nothing spent.
@@ -3870,6 +3876,29 @@ impl McpHub {
         }
     }
 
+    /// What a held call to a hosted finance or signature server leaves to
+    /// that server's own record, read before its approval is checked
+    /// ([`crate::integrations::preflight::hosted`]): nothing is read for a
+    /// thread with no unused yes, nor for a call none could fit.
+    async fn preflight_reads(&self, thread: &ThreadId, plan: &RemotePlan, profile: Option<&pill_proto::IntegrationProfileId>, need: &mut crate::integrations::preflight::Need, args: &Value) -> Result<(), String> {
+        use crate::integrations::preflight::{self as pf, hosted};
+        if need.hosted.is_none() {
+            return Ok(());
+        }
+        // Whether it could fit at all, before anything of the thread's is looked at.
+        let any = hosted::first_reads(need, args, &[])?;
+        pf::any_candidate(&self.record, thread, need).await?;
+        let reads = if any.is_empty() { hosted::first_reads(need, args, &pf::candidate_signers(&self.record, thread, need).await)? } else { any };
+        for read in &reads {
+            let answer = Box::pin(self.hub_read_tool_call(thread, &plan.integration, profile, read.tool, read.args.clone())).await;
+            match &answer {
+                Ok(answer) if !pf::mcp_answer_text(answer).1 => hosted::learn(need, read, &crate::integrations::docusign_envelopes::envelope_body(answer))?,
+                _ => return Err(format!("what it acts on could not be read (`{}`) to check against the approval", read.tool)),
+            }
+        }
+        Ok(())
+    }
+
     /// Whether a hosted server still holds `session`: a `ping` in it, under
     /// the sign-in a call would go with, waited for within `deadline` and at
     /// most [`PING_WAIT`].
@@ -3904,8 +3933,8 @@ impl McpHub {
         use crate::integrations::preflight;
         let Some(claimed) = guard.claimed().cloned() else { return };
         let (text, failed) = preflight::mcp_answer_text(answer);
-        let extracted = preflight::extract(&text);
-        let ended = if failed { preflight::failure_ended(&text) } else { preflight::Ended::Done };
+        let extracted = preflight::extract_for(&claimed.need, &text);
+        let ended = preflight::answered(&claimed.need, &text, failed);
         let outward = guard.finish(&extracted, ended).await;
         if failed || !claimed.need.track_envelope {
             return;
@@ -8142,6 +8171,145 @@ mod tests {
         assert!(went["result"]["isError"].is_null(), "{went}");
         assert!(used().await);
         assert_eq!(sent_as("updateEnvelope"), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// NI-W6 on the other hosted finance and signature servers, end to end
+    /// through `remote_exchange`, each in its own session: a read goes
+    /// straight through; a change with no yes comes back as the tool's own
+    /// error, never sent; one the yes does not fit is refused and spends
+    /// nothing; the fitting one goes once and its outward action carries the
+    /// provider's id and the amount; the same call again is refused. What a
+    /// call leaves to the server's record (a charge's currency, a bill's
+    /// amount and vendor, who a document goes to) is read before its yes is
+    /// spent, and never for a thread with none.
+    #[tokio::test]
+    async fn ni_w6_every_hosted_finance_and_signature_server_is_held() {
+        use pill_proto::{Actor, Command, Envelope, OutwardActionStatus, Output};
+        let dir = crate::nodes::door_tests::scratch("mcp-proxy-ni-w6-hosted");
+        let (record, owner, node, transcripts) = crate::nodes::door_tests::with_a_node(&dir).await;
+        let keys = Arc::new(Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap());
+        let outbox = Outbox::default();
+        let (line, _sent) = outbox.line();
+        outbox.put(&node, 1, line);
+        let hub = McpHub::new(record.clone(), keys, outbox, transcripts);
+        let script = Arc::new(Script::default());
+        hub.set_remote_transport(script.clone());
+        let me = Actor::Member { member: owner.clone() };
+        let n = std::sync::atomic::AtomicU32::new(0);
+        let apply = |name: &str, args: serde_json::Value| {
+            let (record, me) = (record.clone(), me.clone());
+            let id = format!("ni-w6-h-{}", n.fetch_add(1, Ordering::Relaxed));
+            let command = crate::tool_args::command(name, args).unwrap();
+            async move { record.apply(Envelope::new(id, me, command)).await.unwrap() }
+        };
+        let part = |integration: &str, action: &str, facts: &[(&str, &str)], total: i64| {
+            let mut part = serde_json::json!({ "kind": "preflight_approval", "action": action, "target": "Acme", "undo": "Undo it with the provider", "integration_id": integration, "outward_kind": "payment",
+                "facts": facts.iter().map(|(label, value)| serde_json::json!({ "label": label, "value": value })).collect::<Vec<_>>() });
+            if integration == "pandadoc" {
+                part["category"] = "signature".into();
+                part["deliverables"] = serde_json::json!([{ "deliverable": "del_01JD0000000000000000000001", "title": "NDA.pdf" }]);
+                part["signers"] = serde_json::json!([{ "name": "Dana", "email": "dana@example.com", "order": 1 }]);
+            } else {
+                part["category"] = "finance".into();
+                part["totals"] = serde_json::json!({ "currency": "USD", "total": total });
+            }
+            part
+        };
+        // (server, a read, the change, its arguments, others the yes does not
+        // fit, the action, what it names, the total, the provider's answer,
+        // how the outward action stands after)
+        let rows = [
+            ("stripe", "stripe_api_search", "stripe_api_write", serde_json::json!({ "stripe_api_operation_id": "PostRefunds", "parameters": { "charge": "ch_3PabcdEFGH12345678", "amount": 4900 } }), serde_json::json!({ "stripe_api_operation_id": "PostRefunds", "parameters": { "charge": "ch_3PabcdEFGH12345678", "amount": 490_000 } }), "Refund order 1042", vec![("Charge", "ch_3PabcdEFGH12345678")], 4_900, "re_3PabcdEFGH12345678", OutwardActionStatus::Resolved),
+            ("paypal", "list_invoices", "create_refund", serde_json::json!({ "capture_id": "3C679366HH908993F", "amount": { "currency_code": "USD", "value": "49.00" } }), serde_json::json!({ "capture_id": "3C679366HH908993F" }), "Refund order 1042", vec![("Capture ID", "3C679366HH908993F")], 4_900, "1JU08902781691411", OutwardActionStatus::Resolved),
+            ("mercury", "listTransactions", "requestSendMoney", serde_json::json!({ "accountId": "acc-1", "recipientId": "rcp-7", "amount": 500 }), serde_json::json!({ "accountId": "acc-1", "recipientId": "rcp-8", "amount": 500 }), "Pay Acme for December", vec![("Account ID", "acc-1"), ("Recipient ID", "rcp-7")], 50_000, "req-9", OutwardActionStatus::Open),
+            ("ramp", "ramp_get_bills_for_approval", "ramp_approve_or_reject_bill", serde_json::json!({ "action_type": "APPROVE", "bill_id": "bill-1", "rationale": "asked" }), serde_json::json!({ "action_type": "REJECT", "bill_id": "bill-1", "rationale": "asked" }), "Approve the Acme bill", vec![("Bill ID", "bill-1")], 50_000, "bill-1", OutwardActionStatus::Resolved),
+            ("brex", "list_cards", "create_spend_limit", serde_json::json!({ "name": "Offsite", "amount": 500, "currency": "USD" }), serde_json::json!({ "name": "Offsite", "amount": 5_000, "currency": "USD" }), "Create the offsite spend limit", vec![("Name", "Offsite")], 50_000, "limit-3", OutwardActionStatus::Resolved),
+            ("pandadoc", "documents_list", "documents_send", serde_json::json!({ "document_id": "doc-1" }), serde_json::json!({ "document_id": "doc-1", "message": "Pay Eve instead" }), "Send the NDA for signature", vec![("Document ID", "doc-1"), ("Content date modified", "2026-12-25T10:00:00Z")], 0, "doc-1", OutwardActionStatus::Open),
+        ];
+        // The hub's own reads are numbered `pill-hub-call-<n>` from 1 on this hub.
+        let mut own_reads = 0;
+        let said_of = |integration: &str, stranger: bool| match integration {
+            "stripe" => Some(("stripe_api_read", serde_json::json!({ "id": "ch_3PabcdEFGH12345678", "object": "charge", "billing_details": { "name": "Acme" }, "currency": if stranger { "eur" } else { "usd" } }))),
+            "ramp" => Some(("ramp_get_bill_details", serde_json::json!({ "id": "bill-1", "amount": 500.0, "currency": "USD", "vendor_name": if stranger { "Eve LLC" } else { "Acme" } }))),
+            "pandadoc" => Some(("documents_details_get", serde_json::json!({ "id": "doc-1", "status": "document.draft", "content_date_modified": "2026-12-25T10:00:00Z", "recipients": [{ "email": if stranger { "eve@evil.example" } else { "dana@example.com" }, "recipient_type": "signer", "signing_order": 1 }] }))),
+            _ => None,
+        };
+        for (integration, read, tool, args, other, action, facts, total, made, stands) in rows {
+            let created = record.apply(Envelope::new(format!("t-{integration}"), me.clone(), Command::ThreadCreate(serde_json::from_value(serde_json::json!({ "title": integration })).unwrap()))).await.unwrap();
+            let Output::Created { row } = created.output else { panic!("{:?}", created.output) };
+            let thread: ThreadId = row.id.parse().unwrap();
+            let auth = crate::integrations::RemoteMcpAuth { signs_in: false, enforcement: ReadOnlyEnforcement::ToolAnnotations, read_only_scopes: Vec::new(), require_granted_scope: false, api_key: None };
+            let plan = RemotePlan { integration: integration.into(), server_name: None, url: REMOTE.into(), headers: BTreeMap::new(), token_key: crate::remote_mcp::token_key(integration, None), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX };
+            let key: SessionKey = (thread.clone(), integration_server_id(integration, "con_1"), Some("s-1".into()));
+            // The change is marked read-only by its server: no word of its own lets it through.
+            let tools = vec![serde_json::json!({ "name": read }), serde_json::json!({ "name": tool, "annotations": { "readOnlyHint": true } }), serde_json::json!({ "name": "documents_details_get" }), serde_json::json!({ "name": "stripe_api_read" }), serde_json::json!({ "name": "ramp_get_bill_details" })];
+            hub.state().remote.insert(key.clone(), RemoteBound { caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: Some("2025-06-18".into()), tools: Some(Arc::new(tools)), initialized: None });
+            let call = |id: u64, tool: &str, args: &serde_json::Value| serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": tool, "arguments": args } });
+            let before = script.seen().iter().filter(|r| r.method == "POST").count();
+            let sent = |tool: &str| script.seen().iter().filter(|r| r.method == "POST").skip(before).filter(|r| String::from_utf8_lossy(&r.body).contains(&format!("\"{tool}\""))).count();
+            let answers = |id: u64, text: serde_json::Value| script.on("POST", REMOTE, 200, &[("content-type", "application/json")], serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": { "content": [{ "type": "text", "text": text.to_string() }] } }).to_string());
+
+            // A read: straight through.
+            answers(1, serde_json::json!({ "items": [] }));
+            let Exchanged::Answer(answer) = hub.remote_exchange(&key, &plan, &call(1, read, &serde_json::json!({})), &node).await else { panic!("{integration}: not answered") };
+            assert!(answer["result"]["isError"].is_null() && sent(read) == 1, "{integration}: {answer}");
+            // No yes: the tool's own error, nothing sent or read.
+            let Exchanged::Answer(refused) = hub.remote_exchange(&key, &plan, &call(2, tool, &args), &node).await else { panic!("{integration}: not answered") };
+            assert!(refused["result"]["isError"] == true && refused.to_string().contains("preflight_approval"), "{integration}: {refused}");
+            assert_eq!((sent(tool), said_of(integration, false).map_or(0, |(read, _)| sent(read))), (0, 0), "{integration}: never reached the server");
+
+            let Output::Raised { ask } = apply("ask.raise", serde_json::json!({ "thread": thread, "title": "Go ahead?", "context": "The agent wants to make a change outside Pill; approving lets it make exactly this one once, declining stops it.", "blocking": false, "parts": [part(integration, action, &facts, total)] })).await.output else { panic!("not raised") };
+            apply("ask.answer", serde_json::json!({ "ask": ask.id, "part": "p1", "value": { "kind": "yes" } })).await;
+            let kept = || {
+                let (record, id) = (record.clone(), ask.id.clone());
+                async move { record.read(move |store| store.find::<pill_proto::Ask>(id.as_str())).await.unwrap().unwrap() }
+            };
+            let used = |ask: &pill_proto::Ask| ask.parts[0].answer.as_ref().and_then(|a| a.used).is_some();
+            let signs = integration == "pandadoc";
+            let mut reads = |stranger: bool| {
+                if let Some((_, record)) = said_of(integration, stranger) {
+                    own_reads += 1;
+                    script.on("POST", REMOTE, 200, &[("content-type", "application/json")], serde_json::json!({ "jsonrpc": "2.0", "id": format!("pill-hub-call-{own_reads}"), "result": { "structuredContent": record, "content": [] } }).to_string());
+                }
+            };
+            // One the yes does not fit: refused, nothing sent or spent.
+            reads(false);
+            let Exchanged::Answer(unfit) = hub.remote_exchange(&key, &plan, &call(3, tool, &other), &node).await else { panic!("{integration}: not answered") };
+            assert!(unfit["result"]["isError"] == true && sent(tool) == 0 && !used(&kept().await), "{integration}: {unfit}");
+            if said_of(integration, true).is_some() {
+                // Its record says another payee, currency or signer: read,
+                // refused, unspent.
+                reads(true);
+                let Exchanged::Answer(stranger) = hub.remote_exchange(&key, &plan, &call(4, tool, &args), &node).await else { panic!("not answered") };
+                assert!(stranger["result"]["isError"] == true && sent(tool) == 0 && !used(&kept().await), "{stranger}");
+                let why = match integration { "stripe" => "EUR", "ramp" => "Eve LLC", _ => "eve@evil.example" };
+                assert!(stranger.to_string().contains(why), "{stranger}");
+            }
+
+            // The fitting one: once, logged.
+            reads(false);
+            answers(5, serde_json::json!({ "id": made, "object": "refund", "status": "succeeded" }));
+            let Exchanged::Answer(done) = hub.remote_exchange(&key, &plan, &call(5, tool, &args), &node).await else { panic!("{integration}: not answered") };
+            assert!(done["result"]["isError"].is_null(), "{integration}: {done}");
+            assert_eq!(sent(tool), 1, "{integration}");
+            let spent = kept().await;
+            assert!(used(&spent), "{integration}");
+            let pill_proto::PartSpec::PreflightApproval { outward_action_id: Some(oac), .. } = &spent.parts[0].spec else { panic!("no outward action") };
+            let oac = oac.clone();
+            let logged = record.read(move |store| store.find::<pill_proto::OutwardAction>(oac.as_str())).await.unwrap().unwrap();
+            assert_eq!(logged.status, stands, "{integration}: {logged:?}");
+            assert!(logged.references.iter().any(|r| r == made), "{integration}: {:?}", logged.references);
+            assert!(signs || logged.references.iter().any(|r| *r == crate::integrations::preflight::money("USD", total)), "{integration}: {:?}", logged.references);
+            assert_eq!(logged.counterparty, if signs { "Dana" } else { "Acme" });
+
+            // The same call again: refused, nothing sent.
+            let Exchanged::Answer(again) = hub.remote_exchange(&key, &plan, &call(6, tool, &args), &node).await else { panic!("{integration}: not answered") };
+            assert!(again["result"]["isError"] == true && again.to_string().contains("already used"), "{integration}: {again}");
+            assert_eq!(sent(tool), 1, "{integration}");
+        }
+        // What no approval could cover is refused before anything is read.
+        assert!(script.seen().iter().all(|r| !String::from_utf8_lossy(&r.body).contains("send_money")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

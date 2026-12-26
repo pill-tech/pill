@@ -124,7 +124,8 @@
       "accept_dispute_claim is irreversible: it refunds the buyer and closes the case. It is refused on a Read-only grant; on Standard, show the dispute, amount and deadline and run it only after the member says yes.",
       "Refunds, sending or cancelling invoices, captures, subscriptions and shipment tracking updates act on a live account with real money: confirm with the member first. Prefer the Sandbox environment for trials.",
       "Never assemble or submit dispute evidence without the member reviewing it: a submission can't be withdrawn.",
-      "On a Read-only grant only tools PayPal marks read-only can run; Pill's remote engine refuses the rest. Hosted server: what is sent leaves this workspace."
+      "On a Read-only grant only tools PayPal marks read-only can run; Pill's remote engine refuses the rest. Hosted server: what is sent leaves this workspace.",
+      "Pill holds every call that is not a read or a new draft (create_invoice and create_recurring_series stay drafts) until the member approves a pre-flight: raise an Inbox Ask with a `preflight_approval` part (`category: \"finance\"`, `integration_id: \"paypal\"`, an `action` that begins with what it does (`Refund order 1042`), `totals` with a `currency` and the exact amount in minor units (no `total` where the call moves none), and each value the call carries in `facts` under the call's own name for it, plus `target` and `undo`; the refusal lists them), wait for the yes, then call once. Each yes covers one call. A refund names its amount: one that names none refunds everything. For an order, an invoice or a dispute given by id, Pill reads its amount and who it is for first."
     ]
   },
   "permissions": {
