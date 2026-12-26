@@ -783,12 +783,12 @@ pub fn signs_in(said: &str) -> bool {
 /// never the passing ones it opens with.
 pub(crate) fn said_first(err: &str, out: &str) -> String {
     let failing = failing_checks(out);
-    let (lead, out) = match &failing {
-        Some(failing) => (failing.as_str(), ""),
-        None => ("", out),
+    // After failing checks, a notice alone on stderr adds nothing.
+    let (lead, lines) = match &failing {
+        Some(failing) => (failing.as_str(), past_notice(err)),
+        None => ("", said_lines(err, out)),
     };
     let mut kept = String::new();
-    let lines = said_lines(err, out);
     for line in lead.lines().chain(lines.iter().map(String::as_str)).take(SIGN_IN_LINES) {
         if kept.len() + line.len() + 1 > SIGN_IN_BYTES {
             let room = SIGN_IN_BYTES.saturating_sub(kept.len());
@@ -843,12 +843,29 @@ pub(crate) fn first_line(err: &str, out: &str) -> Option<String> {
 /// left out, so it never hides why the probe failed; where nothing else was
 /// said, it is kept.
 fn said_lines(err: &str, out: &str) -> Vec<String> {
-    let [err, out] = [err, out].map(|text| text.lines().map(shown_line).filter(|line| !line.is_empty()).collect::<Vec<String>>());
-    let meaningful = |lines: &[String]| -> Vec<String> {
-        lines.iter().map(|line| line.trim_matches(|c| box_drawing(c) || c.is_whitespace())).filter(|line| line.chars().any(char::is_alphanumeric)).map(str::to_owned).collect()
-    };
-    let past = [&err[notice_lines(&err)..], &out[notice_lines(&out)..]].map(meaningful).concat();
-    if past.is_empty() { [&err[..], &out[..]].map(meaningful).concat() } else { past }
+    let past = [past_notice(err), past_notice(out)].concat();
+    if past.is_empty() { [err, out].map(|text| meaningful(&shown_lines(text))).concat() } else { past }
+}
+
+/// The meaningful lines of `text` past the telemetry notice it opens with:
+/// none where it is a notice alone.
+fn past_notice(text: &str) -> Vec<String> {
+    let lines = shown_lines(text);
+    meaningful(&lines[notice_lines(&lines)..])
+}
+
+/// The lines with words in them, without the borders of a box.
+fn meaningful(lines: &[String]) -> Vec<String> {
+    lines.iter().map(|line| line.trim_matches(|c| box_drawing(c) || c.is_whitespace())).filter(|line| has_words(line)).map(str::to_owned).collect()
+}
+
+fn has_words(line: &str) -> bool {
+    line.chars().any(char::is_alphanumeric)
+}
+
+/// Each line of `text` that shows something ([`shown_line`]).
+fn shown_lines(text: &str) -> Vec<String> {
+    text.lines().map(shown_line).filter(|line| !line.is_empty()).collect()
 }
 
 /// A line without its terminal escapes, trimmed. Its other control
@@ -864,23 +881,24 @@ fn box_drawing(c: char) -> bool {
 
 /// How many of `lines` ([`shown_line`]), from the first, are a telemetry
 /// notice: a box that discloses telemetry, or a line that does, and the lines
-/// that go on with it. A line or a box that says something failed is never
-/// one.
+/// that go on with it; the rules drawn around them too (`────`, `+---+`). A
+/// line or a box that says something failed is never one.
 fn notice_lines(lines: &[String]) -> usize {
     let mut at = 0;
+    let mut saw_notice = false;
     while let Some(line) = lines.get(at) {
-        let boxed = box_lines(&lines[at..]);
-        if boxed > 0 {
-            let inside = &lines[at..at + boxed];
-            if !inside.iter().any(|line| discloses_telemetry(line)) || inside.iter().any(|line| says_failure(line)) {
-                break;
-            }
-            at += boxed;
-        } else if !says_failure(line) && (discloses_telemetry(line) || (at > 0 && goes_on_with_notice(line))) {
+        if !has_words(line) {
             at += 1;
-        } else {
+            continue;
+        }
+        let boxed = box_lines(&lines[at..]);
+        let block = &lines[at..at + boxed.max(1)];
+        let told = block.iter().any(|line| discloses_telemetry(line)) || (boxed == 0 && saw_notice && goes_on_with_notice(line));
+        if !told || block.iter().any(|line| says_failure(line)) {
             break;
         }
+        saw_notice = true;
+        at += block.len();
     }
     at
 }
@@ -897,28 +915,84 @@ fn box_lines(lines: &[String]) -> usize {
 /// name them ("Google Analytics Admin API is disabled. Enable it …").
 fn discloses_telemetry(line: &str) -> bool {
     let line = line.to_lowercase();
-    let has = |words: &[&str]| words.iter().any(|word| line.contains(word));
-    (has(&["telemetry"]) && has(&["collect", "opt out", "opt-out", "opt in", "opt-in", "learn more", "read more", "telemetry enable", "telemetry disable", "telemetry --disable", "disable telemetry", "turn off telemetry"]))
-        || (has(&["analytics", "usage data", "usage statistics"]) && has(&["collect"]) && has(&["anonymous", "usage"]))
+    let has = |phrases: &[&str]| phrases.iter().any(|phrase| says_words(&line, phrase));
+    let collects = has(&["collect", "collects", "collected", "collecting", "collection"]);
+    (has(&["telemetry"]) && (collects || says_more(&line) || has(&OPTS) || has(&["telemetry enable", "telemetry disable", "telemetry --disable", "disable telemetry", "turn off telemetry"])))
+        || (has(&["analytics", "usage data", "usage statistics"]) && collects && has(&["anonymous", "usage"]))
 }
 
 /// Whether a line right after a telemetry notice's is more of it: what the
 /// data is for, where to read more, or an address alone.
 fn goes_on_with_notice(line: &str) -> bool {
     let line = line.to_lowercase();
-    let address = line.trim_start_matches(|c: char| !c.is_alphanumeric());
+    let address = from_words(&line);
     (address.starts_with("https://") && !address.contains(char::is_whitespace))
-        || ["helps us", "help us", "help improve", "prioritize features", "learn more", "read more", "opt out", "opt-out", "opt in", "opt-in"].iter().any(|more| line.contains(more))
+        || says_more(&line)
+        || ["helps us", "help us", "help improve", "prioritize features"].iter().chain(&OPTS).any(|phrase| says_words(&line, phrase))
+}
+
+/// How a notice says its telemetry is the reader's choice.
+const OPTS: [&str; 4] = ["opt out", "opt-out", "opt in", "opt-in"];
+
+/// Whether a lower-case line opens by pointing to more to read. Later in a
+/// line, it may follow an error ("You are not signed in. Learn more: …").
+fn says_more(line: &str) -> bool {
+    let start = from_words(line);
+    let start = ["to ", "you can "].iter().find_map(|lead| start.strip_prefix(lead)).unwrap_or(start);
+    ["learn more", "read more"].iter().any(|more| start.starts_with(more))
+}
+
+/// Whether a lower-case line has `phrase` as whole words (`collect`, not
+/// `collector`), and not within a path (`/opt in …`).
+fn says_words(line: &str, phrase: &str) -> bool {
+    let in_word = |c: char| c.is_alphanumeric() || c == '_';
+    line.match_indices(phrase).any(|(at, _)| {
+        let before = &line[..at];
+        let path = before.rsplit(char::is_whitespace).next().is_some_and(|word| word.trim_start_matches(['"', '\'', '`', '(']).starts_with(['/', '~', '.']));
+        !path && !before.ends_with(in_word) && !line[at + phrase.len()..].starts_with(in_word)
+    })
+}
+
+/// A line from its first letter or digit.
+fn from_words(line: &str) -> &str {
+    line.trim_start_matches(|c: char| !c.is_alphanumeric())
 }
 
 /// Whether a line says something failed. `errors` alone does not: a notice
-/// tells of the "usage and errors" it collects.
+/// tells of the "usage and errors" it collects. Its words for a sign-in that
+/// ended are ones the hub reads as such (`AUTH_ENDED`).
 fn says_failure(line: &str) -> bool {
     let line = line.to_lowercase();
-    let start = line.trim_start_matches(|c: char| !c.is_alphanumeric());
+    const SAYS: [&str; 24] = [
+        "error:",
+        "error[",
+        "exception",
+        "fail",
+        "denied",
+        "invalid",
+        "expired",
+        "forbidden",
+        "refused",
+        "revoked",
+        "timed out",
+        "could not",
+        "unable to",
+        "not found",
+        "not allowed",
+        "not authorized",
+        "not signed in",
+        "signed out",
+        "no credentials",
+        "not running",
+        "unreachable",
+        "unavailable",
+        "missing",
+        "403",
+    ];
     signs_in(&line)
-        || ["error ", "fatal", "panic", "cannot ", "can't "].iter().any(|word| start.starts_with(word))
-        || ["error:", "error[", "exception", "fail", "denied", "invalid", "expired", "forbidden", "refused", "timed out", "could not", "unable to", "not found", "not allowed", "missing", "403"].iter().any(|word| line.contains(word))
+        || says_words(&line, "error")
+        || ["fatal", "panic", "cannot ", "can't "].iter().any(|word| from_words(&line).starts_with(word))
+        || SAYS.iter().any(|word| line.contains(word))
 }
 
 /// Read up to [`OUTPUT_MOST`] bytes, and the rest to nowhere, so the
@@ -2097,5 +2171,56 @@ done"#;
         // An escape or a carriage return joins no words, and splits no secret
         // from its key.
         assert_eq!(clean(&said_first("wait\rError:\u{1b}[31m token=\u{1b}[1mabcd1234\u{1b}[0m\n", "")), "wait Error: token=[hidden]");
+    }
+
+    #[test]
+    fn an_error_that_reads_like_a_telemetry_notice_is_kept() {
+        // None of these is a notice: each is what is said first.
+        for said in [
+            "[ERROR] telemetry collector is down",
+            "2026-12-26 10:00:00 - acme - ERROR - telemetry collector is not running",
+            "OpenTelemetry collector at localhost:4317 is unreachable",
+            "OpenTelemetry collector at localhost:4317 did not answer",
+            "The telemetry collector did not answer",
+            "Telemetry endpoint did not answer. Learn more: https://acme.example.com/docs",
+        ] {
+            assert_eq!(first_line(&format!("{said}\nExiting.\n"), "").as_deref(), Some(said));
+            assert_eq!(said_first(&format!("{said}\nExiting.\n"), ""), format!("{said}\nExiting.\n"));
+        }
+        // Nor are these, right after one.
+        for said in [
+            "You are not signed in. Learn more: https://acme.example.com/login",
+            "No credentials found. Read more at https://acme.example.com/auth",
+            "Your session ended. Learn more: https://acme.example.com/login",
+            "Your key was revoked, opt in again",
+            "Run acme help users",
+            "No config under /opt in this container",
+            "No config under /var/opt in this container",
+        ] {
+            let err = format!("Acme collects anonymous telemetry.\nLearn more: https://acme.example.com/telemetry\n{said}\nExiting.\n");
+            assert_eq!(first_line(&err, "").as_deref(), Some(said));
+            assert_eq!(said_first(&err, ""), format!("{said}\nExiting.\n"));
+        }
+    }
+
+    #[test]
+    fn a_telemetry_notice_is_known_between_rules_and_adds_nothing_to_failing_checks() {
+        let failed = "Error: 401 Unauthorized";
+        for rule in ["────────", "--------", "+------+", "========"] {
+            for err in [
+                format!("{rule}\nAcme collects telemetry.\n{rule}\n{failed}\n"),
+                format!("Acme collects telemetry.\n{rule}\nLearn more: https://acme.example.com/telemetry\n{failed}\n"),
+            ] {
+                assert_eq!(first_line(&err, "").as_deref(), Some(failed), "{err}");
+                assert_eq!(said_first(&err, ""), format!("{failed}\n"), "{err}");
+            }
+            // A rule alone is no notice: what follows it does not go on with one.
+            let more = "Learn more: https://acme.example.com/errors";
+            assert_eq!(first_line(&format!("{rule}\n{more}\n{failed}\n"), "").as_deref(), Some(more));
+        }
+        let checks = r#"[{"name":"api","ok":false}]"#;
+        let notice = "╭────╮\n│ Acme collects telemetry. │\n╰────╯\n";
+        assert_eq!(said_first(notice, checks), "api\n");
+        assert_eq!(said_first(&format!("{notice}port busy\n"), checks), "api\nport busy\n");
     }
 }
