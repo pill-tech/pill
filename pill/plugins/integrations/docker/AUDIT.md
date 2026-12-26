@@ -117,7 +117,11 @@ off with the "Other machines and sandboxes" switch in Settings.
 
 ## Triggers
 
-None (not assigned).
+None yet. `containers.status_changed`, a stream of `docker events --format json`, is held back.
+
+- **It cannot run as a trigger does.** Pill runs a trigger confined, and a confined program opens no unix socket, which is how `docker` reaches its daemon.
+- `docker ps --format json` would not do either: it prints one object per line, and a polled state is one JSON value.
+- **For when it returns.** `--filter container=<name>` matches the start of a name or an id, so `db` also passes `db-backup` (moby `daemon/events/filter.go`, `FuzzyMatch`). A parameter for it must say so; `Actor.Attributes.name` as a filter field matches one name whole. An event carries the container's name, image and labels, never its environment.
 
 ## Agent safety
 

@@ -22,7 +22,18 @@
 - **Blocked flags.** `--as-user` (switches to another configured user and its token) and `--token` (a token on argv, for `configure`). argparse's `allow_abbrev` (`linodecli/__init__.py:65`) still lets `--as-` through `--as-use` past the runner's exact-name match. They are inert: with `LINODE_CLI_TOKEN` set, `get_token()` always returns it (`configuration/config.py:153`), and the per-profile config holds no other user. `--token` is read as a literal `sys.argv` word (`config.py:59`), so no abbreviation reaches it.
 - **Hosts.** The API host is fixed unless `LINODE_CLI_API_HOST`, `LINODE_CLI_API_VERSION`, `LINODE_CLI_API_SCHEME` or `LINODE_CLI_CA` are set; none reaches the program under pill. `permissions.network` names `api.linode.com` and `*.linodeobjects.com` (image uploads and Object Storage).
 - **Plugins shipped.** `ssh` is blocked (above). `get-kubeconfig` writes a kubeconfig where told, `metadata` reads the Metadata service from inside a Linode, `image-upload` uploads to a pre-signed Object Storage address. None listens.
-- **No triggers.** The manifest declares none.
+
+## Triggers
+
+One poll. No webhook.
+
+| Trigger | Command | Every | Known by |
+|---|---|---|---|
+| `linodes.status_changed` | `linode-cli linodes list --all-rows --json` | 60 s | `id`; watches `status` |
+
+- **A list compared with the last one.** The first poll takes note; then each item is `added`, `changed` or `removed`. A removal has only `previous`, so a filter on `current` or `snapshot` never passes one on. Over 1,000 items the poll fails rather than miss any.
+- **Every page is read** with `--all-rows`; without it, the first 100. An empty account prints `[]`. Run on 5.70.0 against a local stand-in for the API.
+- The whole item reaches whoever waits on it in `snapshot`, as it reaches an agent that runs the command. It stays on the routine's run; the machine keeps only the watched fields.
 
 ## Levels
 

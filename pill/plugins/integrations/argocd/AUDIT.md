@@ -90,6 +90,13 @@ Argo CD's server components, not the CLI.
 None. No triggers; `admin dashboard` (the one local listener) is blocked with
 `admin`.
 
+## Triggers
+
+None yet. `apps.status_changed`, a poll of `argocd app list -o json`, is held back.
+
+- It prints whole apps. Their Helm `parameters`, `values` and `valuesObject` and their plugins' `env` can hold secrets in clear, and the app's history repeats them. `-o` takes `wide`, `name`, `json` or `yaml` alone, so nothing leaves them out.
+- It waits until a trigger can name the fields it passes on: `metadata`, `spec.project`, `status.sync.status` and `status.health.status`.
+
 ## Profiles
 
 Each profile has its own XDG folders and its own `ARGOCD_CONFIG_DIR`, so nothing

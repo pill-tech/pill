@@ -114,7 +114,16 @@ So `isolation: xdg_env` (no `config_dir_env`). The real separation is:
 
 ## Triggers
 
-None (not assigned).
+One poll. No webhook.
+
+| Trigger | Command | Every | Known by |
+|---|---|---|---|
+| `instances.status_changed` | `aliyun ecs DescribeInstances --region {param:region} --MaxResults 100 --pager path=Instances.Instance` | 60 s | `InstanceId`; watches `Status` |
+
+- **A list compared with the last one.** The first poll takes note; then each item is `added`, `changed` or `removed`. A removal has only `previous`, so a filter on `current` or `snapshot` never passes one on. Over 1,000 items the poll fails rather than miss any.
+- **Every page is read.** `DescribeInstances` alone returns 10 instances. `--pager` follows `NextToken` and prints one `{"Instances":{"Instance":[...]}}` (`openapi/pager.go`). Run on the pinned 3.6.3 against a local stand-in for the API: two pages came back as one list, and an empty account as `null`, which reads as an empty list.
+- One region a routine: the API has no call for all of them.
+- The whole item reaches whoever waits on it in `snapshot`, as it reaches an agent that runs the command. It stays on the routine's run; the machine keeps only the watched fields.
 
 ## Agent safety
 

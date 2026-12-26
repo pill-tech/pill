@@ -198,6 +198,13 @@ machine that keeps it until that is supported.
 
 None. No triggers; the commands that listen are blocked above.
 
+## Triggers
+
+None yet. `logs.error` (`gcloud logging read severity>=ERROR`) and `instances.status_changed` (`gcloud compute instances list`) are held back.
+
+- **They cannot run as a trigger does.** Pill runs a trigger confined, as it does a call from another machine, and such a run cannot start gcloud's Python (Runs from another machine, above).
+- **For when they return.** `logging read` needs a `--limit`, or it reads every entry of the last day. The VM list needs `--format=json(id,name,status,...)`: plain `json` prints an instance's metadata, its startup script and SSH keys included.
+
 ## Profiles
 
 Each profile has its own XDG folders and its own `CLOUDSDK_CONFIG`, so nothing

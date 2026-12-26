@@ -458,7 +458,7 @@ fn triggers_policy_says_what_triggers_does() {
         let refused = with(policy.clone(), reason.clone(), triggers).expect_err(words);
         assert!(refused.contains(words), "{policy} {reason}: {refused}");
     }
-    for id in ["wacli", "imessage", "zoho-cliq", "github", "uber", "emails", "forgejo", "apple-calendar", "apple-reminders", "cloudflare"] {
+    for id in ["wacli", "imessage", "zoho-cliq", "github", "uber", "emails", "forgejo", "apple-calendar", "apple-reminders", "cloudflare"].into_iter().chain(CLOUD_CALLS.iter().map(|call| call.0)) {
         assert_eq!(bundled(id)["triggers_policy"], "enabled", "{id}");
     }
 }
@@ -584,4 +584,123 @@ fn a_live_subscription_plans_a_subscription_only_trigger_and_a_routine_still_nev
     assert!(args.windows(2).any(|w| w == ["--repo", "octo/app"]), "{args:?}");
     assert!(github.plan_subscription_trigger("prs.opened", &params(&[("repo", "octo")]), None).is_err(), "held to its pattern");
     assert!(checked(bundled("notion")).unwrap().subscription_trigger("pages.updated").unwrap_err().contains("remote MCP server"));
+}
+
+// --------------------------------------------- cloud and hosting CLIs
+
+/// The whole call each trigger of the cloud and hosting CLIs makes, with
+/// what it needs and may take set: the words its AUDIT.md proves on the
+/// pinned program.
+const CLOUD_CALLS: &[Call] = &[
+    ("alibaba-cloud", "instances.status_changed", 60, &[("region", "cn-hangzhou")], &["ecs", "DescribeInstances", "--region", "cn-hangzhou", "--MaxResults", "100", "--pager", "path=Instances.Instance"]),
+    ("azure", "resources.changed", 300, &[("group", "my-rg_(eu).1")], &["resource", "list", "--resource-group", "my-rg_(eu).1", "--output", "json"]),
+    ("contabo", "instances.status_changed", 60, &[], &["get", "instances", "-o", "json"]),
+    ("digitalocean", "droplets.status_changed", 60, &[], &["compute", "droplet", "list", "--output", "json"]),
+    ("flyctl", "releases.new", 60, &[("app", "my-app")], &["releases", "-a", "my-app", "--json"]),
+    ("heroku", "releases.new", 60, &[("app", "my-app")], &["releases", "--app", "my-app", "--num", "100", "--json"]),
+    ("heroku", "dynos.state_changed", 30, &[("app", "my-app")], &["ps", "--app", "my-app", "--json"]),
+    ("hetzner-cloud", "servers.status_changed", 60, &[], &["server", "list", "-o", "json"]),
+    ("hostinger", "vps.state_changed", 120, &[], &["vps", "virtual-machines", "list", "--format", "json", "--no-input"]),
+    ("linode", "linodes.status_changed", 60, &[], &["linodes", "list", "--all-rows", "--json"]),
+];
+
+#[test]
+fn the_cloud_clis_triggers_run_read_only_words_of_their_own() {
+    use pill_plugin::integration::CapabilityTier;
+    use pill_proto::integrations_exec::{escapes_with, EscapeOptions};
+    for (folder, id, every, given, argv) in CLOUD_CALLS {
+        let of = checked(bundled(folder)).unwrap_or_else(|why| panic!("{folder}: {why}"));
+        let trigger = of.routine_trigger(id, None, true).unwrap_or_else(|why| panic!("{folder}: {why}"));
+        assert_eq!((trigger.kind, trigger.poll_interval_secs), (TriggerKind::Poll, Some(*every)), "{folder} {id}");
+        assert!(trigger.dedupe_key.is_some(), "{folder} {id}: its items are told apart");
+        assert_eq!(of.trigger_args(trigger, &params(given), None).unwrap_or_else(|why| panic!("{folder}: {why}")), words(argv), "{folder} {id}");
+        // Azure's and Heroku's lists name these; the others keep no list.
+        assert!(of.runtime.tier_allows(CapabilityTier::ReadOnly, &words(argv)), "{folder} {id}: Read-only may run it");
+        // It runs confined to the hosts its manifest names, so it names some.
+        assert!(of.permissions.files.is_empty() && !of.permissions.network.is_empty(), "{folder}: confined, with its vendor's hosts to reach");
+        for word in *argv {
+            assert!(!escapes_with(word, EscapeOptions::default()), "{folder} {id}: {word:?} names no path");
+        }
+        // One it needs is asked for; one it may take goes, its flag with it.
+        for (name, spec) in &trigger.params {
+            let without: BTreeMap<_, _> = params(given).into_iter().filter(|(set, _)| set != name).collect();
+            match of.trigger_args(trigger, &without, None) {
+                Err(refused) => assert!(spec.required && refused.contains(&format!("needs the parameter `{name}`")), "{folder} {id}: {refused}"),
+                Ok(left) => assert!(!spec.required && left.len() + 2 == argv.len(), "{folder} {id}: {left:?}"),
+            }
+        }
+        for field in &trigger.filter_fields {
+            assert!(of.trigger_args(trigger, &params(given), Some(&filter(field))).is_ok(), "{folder} {id}: {field}");
+        }
+        assert!(of.trigger_args(trigger, &params(given), Some(&filter("nothing.like.it"))).is_err(), "{folder} {id}");
+    }
+    // Every trigger they declare is one of these: Azure's activity log, whose
+    // entries can hold a request's body, and DigitalOcean's apps are not.
+    for folder in CLOUD_CALLS.iter().map(|call| call.0) {
+        let known = CLOUD_CALLS.iter().filter(|call| call.0 == folder).count();
+        assert_eq!(bundled(folder)["triggers"].as_array().unwrap().len(), known, "{folder}");
+    }
+}
+
+#[test]
+fn a_cloud_clis_parameter_is_never_a_flag_a_path_or_another_word() {
+    for (folder, id, name, bad) in [
+        ("alibaba-cloud", "instances.status_changed", "region", &["-x", "cn hangzhou", "../x", "CN", "a.b", ""][..]),
+        ("azure", "resources.changed", "group", &["-g", "a b", "../x", "a/b", "@file", ""]),
+        ("flyctl", "releases.new", "app", &["-x", "a b", "a/b", "../x", ""]),
+        ("heroku", "releases.new", "app", &["-x", "a b", "a/b", "a?x=1", "../x", ""]),
+        ("heroku", "dynos.state_changed", "app", &["-x", "a b", "a/b", "../x", ""]),
+    ] {
+        let of = checked(bundled(folder)).unwrap();
+        let trigger = of.triggers.iter().find(|t| t.id == id).unwrap();
+        for value in bad {
+            assert!(of.trigger_args(trigger, &params(&[(name, value)]), None).is_err(), "{folder} {id}: {name} {value:?}");
+        }
+    }
+}
+
+/// An event hands on the whole item its command printed, whatever fields the
+/// trigger watches. So a command known to print configured values in clear is
+/// not polled; what a kept one prints is said in its AUDIT.md (a dyno's
+/// command line is among it).
+#[test]
+fn the_cloud_clis_triggers_poll_no_command_known_to_print_configured_values() {
+    for (folder, never) in [
+        ("azure", &["activity-log"][..]),
+        // An app's `spec` holds its environment.
+        ("digitalocean", &["apps"]),
+        // A Machine's `config` holds its environment and files.
+        ("flyctl", &["status", "machine", "machines"]),
+        // Every config var.
+        ("heroku", &["releases:info", "config"]),
+    ] {
+        for trigger in &checked(bundled(folder)).unwrap().triggers {
+            assert!(!trigger.command_args.iter().any(|word| never.contains(&word.as_str())), "{folder} {}: {:?}", trigger.id, trigger.command_args);
+        }
+    }
+}
+
+/// Held back, each for what its AUDIT.md says: it cannot run confined, as a
+/// trigger does, or it prints values no trigger can leave out yet. Its
+/// manifest says nothing of triggers, and never that it has none for good.
+#[test]
+fn a_cloud_cli_whose_triggers_wait_says_so_in_its_audit_alone() {
+    for (folder, waits_for) in [
+        ("docker", "opens no unix socket"),
+        ("kubectl", "kubeconfig is out of reach"),
+        ("helm", "kubeconfig is out of reach"),
+        ("proxmox", "public addresses on ports 80 and 443 alone"),
+        ("gcp", "cannot start gcloud's Python"),
+        ("argocd", "name the fields it passes on"),
+        ("vultr", "name the fields it passes on"),
+    ] {
+        let raw = bundled(folder);
+        for key in ["triggers", "triggers_policy", "triggers_none_reason"] {
+            assert!(raw.get(key).is_none(), "{folder}: `{key}`");
+        }
+        let audit = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations").join(folder).join("AUDIT.md")).unwrap();
+        let (_, section) = audit.split_once("\n## Triggers\n").unwrap_or_else(|| panic!("{folder}: its AUDIT.md says why"));
+        let section = section.split("\n## ").next().unwrap();
+        assert!(section.trim_start().starts_with("None yet.") && section.contains(waits_for), "{folder}: {section}");
+    }
 }

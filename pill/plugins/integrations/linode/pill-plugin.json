@@ -3,7 +3,7 @@
   "id": "dev.pill.linode",
   "name": "Linode",
   "aliases": ["Akamai Cloud", "linode-cli"],
-  "version": "0.1.1",
+  "version": "0.2.0",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -75,6 +75,44 @@
     ],
     "test_args": ["profile", "view", "--json"]
   },
+  "triggers_policy": "enabled",
+  "triggers": [
+    {
+      "kind": "poll",
+      "id": "linodes.status_changed",
+      "name": "Linode status changed",
+      "description": "A Linode boots, shuts down or changes status, or is created or deleted.",
+      "command_args": ["linodes", "list", "--all-rows", "--json"],
+      "poll_interval_secs": 60,
+      "dedupe_key": "id",
+      "diff_fields": ["status"],
+      "filter_fields": ["change", "changed_fields", "current.status", "previous.status", "snapshot.id", "snapshot.label", "snapshot.region"],
+      "event_schema": {
+        "type": "object",
+        "required": ["previous", "current", "changed_fields", "snapshot"],
+        "properties": {
+          "change": { "enum": ["added", "changed", "removed"], "description": "What happened to it." },
+          "previous": { "type": ["object", "null"], "description": "The watched fields before; null for one that was not listed." },
+          "current": { "type": ["object", "null"], "description": "The watched fields now; null for one no longer listed." },
+          "changed_fields": { "type": "array", "items": { "type": "string" } },
+          "snapshot": {
+            "type": ["object", "null"],
+            "description": "All of it now; null for one no longer listed.",
+            "properties": {
+              "id": { "type": "integer" },
+              "label": { "type": "string" },
+              "status": { "type": "string", "description": "Such as running, offline, booting, shutting_down, provisioning or rebuilding." },
+              "region": { "type": "string" },
+              "type": { "type": "string" },
+              "image": { "type": ["string", "null"] },
+              "ipv4": { "type": "array", "items": { "type": "string" } }
+            }
+          }
+        }
+      },
+      "filter_script_supported": true
+    }
+  ],
   "agent_hints": {
     "summary_line": "Linode (Akamai Cloud): create, resize, rebuild and delete Linodes, firewalls, volumes, NodeBalancers, LKE and DNS.",
     "recommend_when": "Use for Linode (Akamai Cloud): create, resize, rebuild or delete Linodes, manage Cloud Firewalls, block storage volumes, NodeBalancers, LKE Kubernetes clusters, domains and images. Not for Akamai's CDN or edge services, nor for Hetzner, DigitalOcean or Vultr.",

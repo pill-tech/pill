@@ -3,7 +3,7 @@
   "id": "dev.pill.flyctl",
   "name": "Fly.io",
   "aliases": ["flyctl", "Fly Machines"],
-  "version": "0.2.0",
+  "version": "0.3.0",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -110,6 +110,47 @@
     ],
     "test_args": ["auth", "whoami", "--json"]
   },
+  "triggers_policy": "enabled",
+  "triggers": [
+    {
+      "kind": "poll",
+      "id": "releases.new",
+      "name": "New release",
+      "description": "A new release of one app: a deploy, or a change of secrets or settings. It reads the newest 25.",
+      "command_args": ["releases", "-a", "{param:app}", "--json"],
+      "poll_interval_secs": 60,
+      "cursor_field": "CreatedAt",
+      "dedupe_key": "ID",
+      "order": "newest_first",
+      "params": {
+        "app": { "type": "string", "description": "The app's name.", "required": true, "pattern": "[a-z0-9][a-z0-9-]*", "max_len": 63, "flag": "-a" }
+      },
+      "filter_fields": ["Status", "Description", "User.Email"],
+      "event_schema": {
+        "type": "object",
+        "required": ["ID", "Version", "CreatedAt"],
+        "properties": {
+          "ID": { "type": "string" },
+          "Version": { "type": "integer" },
+          "Status": { "type": "string", "description": "Such as complete or failed, as it was when first seen." },
+          "Description": { "type": "string" },
+          "Reason": { "type": "string" },
+          "Stable": { "type": "boolean" },
+          "User": {
+            "type": "object",
+            "properties": {
+              "ID": { "type": "string" },
+              "Name": { "type": "string" },
+              "Email": { "type": "string" }
+            }
+          },
+          "ImageRef": { "type": "string", "description": "The image it runs, by its registry name." },
+          "CreatedAt": { "type": "string" }
+        }
+      },
+      "filter_script_supported": true
+    }
+  ],
   "agent_hints": {
     "summary_line": "Fly.io: deploy apps, scale Machines, read logs, manage secrets, volumes and certificates.",
     "recommend_when": "Use for apps on Fly.io: deploy, scale Machines across regions, tail logs, set secrets, manage volumes, certificates and Postgres clusters. Not for Vercel, Netlify or Railway deploys.",

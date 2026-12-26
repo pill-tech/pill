@@ -2,7 +2,7 @@
   "spec": 1,
   "id": "dev.pill.heroku",
   "name": "Heroku",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -710,6 +710,91 @@
       "auth:whoami"
     ]
   },
+  "triggers_policy": "enabled",
+  "triggers": [
+    {
+      "kind": "poll",
+      "id": "releases.new",
+      "name": "New release",
+      "description": "A new release of one app: a deploy, a rollback, or a change of config vars or add-ons.",
+      "command_args": ["releases", "--app", "{param:app}", "--num", "100", "--json"],
+      "poll_interval_secs": 60,
+      "cursor_field": "created_at",
+      "dedupe_key": "id",
+      "order": "newest_first",
+      "params": {
+        "app": { "type": "string", "description": "The app's name.", "required": true, "pattern": "[a-z0-9][a-z0-9-]*", "max_len": 64, "flag": "--app" }
+      },
+      "filter_fields": ["status", "description", "user.email"],
+      "event_schema": {
+        "type": "object",
+        "required": ["id", "version", "created_at"],
+        "properties": {
+          "id": { "type": "string" },
+          "version": { "type": "integer" },
+          "status": { "type": "string", "description": "pending, succeeded or failed, as it was when first seen." },
+          "description": { "type": "string", "description": "Such as Deploy 1a2b3c4d. A config change names the vars, never their values." },
+          "user": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string" },
+              "email": { "type": "string" }
+            }
+          },
+          "current": { "type": "boolean" },
+          "created_at": { "type": "string" },
+          "updated_at": { "type": "string" }
+        }
+      },
+      "filter_script_supported": true
+    },
+    {
+      "kind": "poll",
+      "id": "dynos.state_changed",
+      "name": "Dyno state changed",
+      "description": "A dyno of one app starts, crashes, goes idle or is replaced.",
+      "command_args": ["ps", "--app", "{param:app}", "--json"],
+      "poll_interval_secs": 30,
+      "dedupe_key": "id",
+      "diff_fields": ["state"],
+      "params": {
+        "app": { "type": "string", "description": "The app's name.", "required": true, "pattern": "[a-z0-9][a-z0-9-]*", "max_len": 64, "flag": "--app" }
+      },
+      "filter_fields": ["change", "changed_fields", "current.state", "previous.state", "snapshot.name", "snapshot.type"],
+      "event_schema": {
+        "type": "object",
+        "required": ["previous", "current", "changed_fields", "snapshot"],
+        "properties": {
+          "change": { "enum": ["added", "changed", "removed"], "description": "What happened to it." },
+          "previous": { "type": ["object", "null"], "description": "The watched fields before; null for one that was not listed." },
+          "current": { "type": ["object", "null"], "description": "The watched fields now; null for one no longer listed." },
+          "changed_fields": { "type": "array", "items": { "type": "string" } },
+          "snapshot": {
+            "type": ["object", "null"],
+            "description": "All of it now; null for one no longer listed.",
+            "properties": {
+              "id": { "type": "string" },
+              "name": { "type": "string", "description": "Such as web.1." },
+              "type": { "type": "string" },
+              "state": { "type": "string", "description": "Such as starting, up, crashed, idle or down." },
+              "size": { "type": "string" },
+              "command": { "type": "string" },
+              "release": {
+                "type": "object",
+                "properties": {
+                  "id": { "type": "string" },
+                  "version": { "type": "integer" }
+                }
+              },
+              "created_at": { "type": "string" },
+              "updated_at": { "type": "string" }
+            }
+          }
+        }
+      },
+      "filter_script_supported": true
+    }
+  ],
   "agent_hints": {
     "summary_line": "Heroku: apps, dynos, releases, logs, config vars, add-ons, Postgres and pipelines.",
     "recommend_when": "Use for apps on Heroku: deploys and releases, rollbacks, dyno scaling and restarts, logs, config vars, add-ons, Heroku Postgres and Redis, and pipeline promotions. Not for Vercel, Netlify, Fly.io or Railway hosting.",
