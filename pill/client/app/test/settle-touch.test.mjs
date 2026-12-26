@@ -10,7 +10,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { openApp, openAppWithRoom } from "./browser.mjs";
+import { demoAtRest, openApp, openAppWithRoom } from "./browser.mjs";
 import { hubRead, registerKept } from "./deliverables-seed.mjs";
 
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
@@ -1128,6 +1128,16 @@ async function underFinger(app) {
   await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
   await app.send("Emulation.setEmulatedMedia", { features: [{ name: "hover", value: "none" }, { name: "pointer", value: "coarse" }, { name: "any-hover", value: "none" }, { name: "any-pointer", value: "coarse" }] });
 }
+/** A discussion of the test's own that the project's Hive opened, so Agent Activity lists it: its id. */
+function ownAgentThread(app, project, title) {
+  const hive = rows(app.hub, "role").find((r) => r.project_role === "hive" && r.scope?.project === project)?.id;
+  const from = rows(app.hub, "thread").find((t) => t.project === project && t.role === hive && t.state !== "archived")?.id;
+  assert.ok(hive && from, J({ hive, from }));
+  const made = madeId(cmdAs(app.hub, "thread.create", { project, title, role: hive }, from));
+  const row = rows(app.hub, "thread").find((t) => t.id === made);
+  assert.ok(row?.role === hive && row?.origin?.kind === "thread", `an agent's own discussion: ${J(row)}`);
+  return made;
+}
 /** A touch elsewhere, which shuts any row left open. */
 async function shutRows(app) {
   await app.run(`document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch' }))`);
@@ -1208,12 +1218,8 @@ for (const [width, height] of [[390, 844], [834, 1194]])
       await underFinger(app);
       const f = fingers(app);
       const project = app.world.projects[0];
-      const hive = rows(app.hub, "role").find((r) => r.project_role === "hive" && r.scope?.project === project)?.id;
-      const from = rows(app.hub, "thread").find((t) => t.project === project && t.role === hive && t.state !== "archived")?.id;
-      assert.ok(hive && from, J({ hive, from }));
-      const made = madeId(cmdAs(app.hub, "thread.create", { project, title: "Settled under a finger", role: hive }, from));
+      const made = ownAgentThread(app, project, "Settled under a finger");
       const thread = () => rows(app.hub, "thread").find((t) => t.id === made);
-      assert.ok(thread()?.role === hive && thread()?.origin?.kind === "thread", `an agent's own discussion: ${J(thread())}`);
       const li = `document.querySelector('.main.ags li.ags-r2[data-id="${made}"]')`;
       const word = `${li}?.querySelector('.ags-w')?.textContent`;
       const settle = async (on) => {
@@ -1600,6 +1606,8 @@ test("the desktop Inbox, a project with no icon: its letter's tile, an answer's 
       for (const [when, parts] of Object.entries(at)) {
         for (const [what, m] of Object.entries(parts)) {
           if (!(m.off >= (when === "rest" ? 1.11 : 1.12) && m.words >= 4.5 && !m.border && m.shadow === "none")) faults.push(`${mode} ${when}, the ${what}: ${J(m)}`);
+          // The page's own colour stands far enough off a lit row in Paper to pass the ratio, and is a hole in it.
+          if (String(m.face) === String(m.ground)) faults.push(`${mode} ${when}, the ${what} is the page's colour, a hole in the row: ${J(m)}`);
         }
       }
       await app.run(`(document.querySelector('.main.akv .akv-x').click(), true)`);
@@ -1609,6 +1617,62 @@ test("the desktop Inbox, a project with no icon: its letter's tile, an answer's 
   } finally {
     await app.close();
   }
+});
+
+// The same letter on a row under a finger: swiped either way it once kept its tile's resting colour, 1.04:1 on the lit row.
+test("the Inbox by finger, a project with no icon: its letter's tile stands off a swiped row, either way, on a desktop's width, a tablet and a phone, in Ink and Paper; back as it was once shut", async (t) => {
+  const faults = [];
+  for (const [what, width, height] of [["desktop", 1440, 900], ["tablet", 834, 1194], ["phone", 390, 844]]) {
+    const app = await openAppWithRoom({ width, height, quiet: true, signal: t.signal });
+    try {
+      await touchOnly(app);
+      const project = madeId(cmd(app.hub, "project.create", { name: "Fieldwork" }));
+      const ids = ["Order the ramp's second coat", "Book the second visit", "Hire the crate lift for Friday"].map((title) => {
+        const thread = madeId(cmd(app.hub, "thread.create", { project, title: `${title}: plan`, harness: "claude-code" }));
+        cmdAs(app.hub, "ask.raise", { title, context: "The crew is free on Friday morning, and the ramp has to be dry by then.", parts: [{ kind: "approve", action: title, does: "Books the crew.", where: "The booking page", undo: "Cancel within a day." }] }, thread);
+        return rows(app.hub, "ask").find((a) => a.title === title && a.thread === thread)?.id;
+      });
+      assert.ok(ids.every(Boolean), J(ids));
+      await demoAtRest(app);
+      const li = `document.querySelector('.main :is(li.akr, li.mbi-r)[data-ask-id="${ids[1]}"]')`;
+      const tile = `${li}?.querySelector(':scope > :is(.ar, .mbi-m) > :is(.akr-pi, .mbi-pi) > .pic.ltr')`;
+      for (const mode of ["ink", "paper"]) {
+        const at = `${what} ${mode}`;
+        await step(at);
+        await inMode(app, mode);
+        await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "needs" } })`);
+        await app.until(`!!${tile}`, 20_000);
+        await app.run(reveal(li));
+        await sleep(800);
+        const rest = await app.run(fillOf(tile));
+        const b = await app.run(`(() => { const r = (${li}).getBoundingClientRect(); return { left: r.left, width: r.width }; })()`);
+        const seen = { rest };
+        for (const [way, x, dx] of [["left", b.left + Math.min(220, b.width * 0.6), -110], ["right", b.left + Math.min(220, b.width / 3), 110]]) {
+          await swipeAt(app, li, x, dx);
+          assert.equal(await app.run(`${li}.dataset.swDir`), way, `${at}: swiped ${way}`);
+          const m = (seen[way] = await app.run(fillOf(tile)));
+          await picture(app, `8-${what}-${mode}-letter-swiped-${way}`);
+          await picture(app, `8-zoom-${what}-${mode}-letter-swiped-${way}`, await app.run(around(li, 8)));
+          if (process.env.SETTLE_SHOTS && way === "left") {
+            // The same row as it was before: the tile in its resting colour.
+            await app.run(`(() => { const s = document.createElement('style'); s.id = 'was'; s.textContent = '.bd .app li[data-sw]>.ar.ar.ar .pic.ltr.ltr,.bd .app li[data-sw]>.mbi-m.mbi-m.mbi-m .pic.ltr.ltr{background:var(--control-g)}'; document.head.append(s); return true; })()`);
+            await picture(app, `8-zoom-${what}-${mode}-letter-before`, await app.run(around(li, 8)));
+            seen.before = await app.run(fillOf(tile));
+            await app.run(`(document.getElementById('was').remove(), true)`);
+          }
+          if (!(m.off >= 1.12 && m.words >= 4.5 && !m.border && m.shadow === "none")) faults.push(`${at}, swiped ${way}: ${J(m)}`);
+          if (String(m.face) === String(m.ground)) faults.push(`${at}, swiped ${way}: the page's colour, a hole in the row: ${J(m)}`);
+          await shutRow(app);
+        }
+        await app.until(`getComputedStyle(${tile}).backgroundColor === ${J(rest.bg)}`, 3000);
+        console.log(`swiped letter ${at} ${J(seen)}`);
+      }
+      assert.ok(ids.every((id) => rows(app.hub, "ask").find((a) => a.id === id)?.state === "open"), "nothing answered");
+    } finally {
+      await app.close();
+    }
+  }
+  assert.deepEqual(faults, []);
 });
 
 // Every kit icon button under an iPad's trackpad: the fill a mouse's hover has, in the circle it paints, its icon bright.
@@ -1820,14 +1884,19 @@ for (const [what, width, height] of [["phone", 390, 844], ["tablet", 834, 1194]]
 // An iPad's Split View with the sidebar beside a list under 305px: the open tray left the title nothing, and Pin and the
 // state word stood under More. A wider window's pane keeps the word, Pin alone giving way; an iPad's in portrait both.
 test("Agent Activity in an iPad's Split View, a row swiped open: no Pin or word under More, its title read; Pin back once shut", async (t) => {
-  const app = await openAppWithRoom({ width: 601, height: 1194, signal: t.signal });
+  const app = await openAppWithRoom({ width: 601, height: 1194, quiet: true, signal: t.signal });
   try {
     await touchOnly(app);
     const project = app.world.projects[0];
     const TITLE = "Quarterly review of the release checklist and the nightly rebuild";
-    await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "agent-discussions" } })`);
-    const id = await app.until(`[...document.querySelectorAll('.main.ags li.ags-r2')].find((l) => l.querySelector('.ra .stl') && l.querySelector('.ags-at'))?.dataset.id`, 40_000);
-    cmd(app.hub, "thread.rename", { thread: id, title: TITLE });
+    // A thread of the test's own, its one turn told and the demo at rest: no row changes place or state under the finger,
+    // so whatever changes on this one is the swipe's doing.
+    const id = ownAgentThread(app, project, TITLE);
+    const thread = () => rows(app.hub, "thread").find((t) => t.id === id);
+    cmd(app.hub, "thread.send", { thread: id, text: "Go through the checklist." });
+    await waitFor("its turn told", () => thread()?.last_turn && !thread().turn && thread().state !== "running" && thread().state !== "queued", 60_000);
+    await demoAtRest(app);
+    const { state } = thread();
     const li = `document.querySelector('.main.ags li.ags-r2[data-id="${id}"]')`;
     for (const [width, mode, dir] of [[601, "ink", "ltr"], [601, "paper", "ltr"], [601, "ink", "rtl"], [680, "ink", "ltr"]]) {
       const rtl = dir === "rtl", way = rtl ? 1 : -1, at = `${width} ${mode} ${dir}`;
@@ -1839,35 +1908,35 @@ test("Agent Activity in an iPad's Split View, a row swiped open: no Pin or word 
       await app.until(`${li}?.querySelector('.ags-t')?.textContent === ${J(TITLE)}`, 40_000);
       await app.run(reveal(li));
       await sleep(1200);
-      await whileListStands(app, at, async () => {
-        const now = activityNow(li, rtl);
-        const b = await app.run(`(() => { const r = (${li}).getBoundingClientRect(); return { left: r.left, right: r.right, width: r.width }; })()`);
-        const from = (px) => (rtl ? b.left + px : b.right - px);
-        const rest = await app.run(now);
-        await swipeAt(app, li, from(100), way * 110);
-        const open = await app.run(now);
-        const over = await app.run(`(() => { const l = ${li}, hit = (a, c) => a.left < c.right - 0.5 && c.left < a.right - 0.5; const pills = [...l.querySelectorAll(':scope > .ra button')].filter((e) => e.checkVisibility()).map((e) => e.getBoundingClientRect()); return [...l.querySelectorAll(':scope > .ags-pin, :scope > .ags-w, .ags-t')].filter((e) => e.checkVisibility() && pills.some((p) => hit(e.getBoundingClientRect(), p))).map((e) => e.className); })()`);
-        console.log(`split view ${at} ${J({ rest, open, over })}`);
-        await picture(app, `5-ipad-splitview-${width}-${mode}-${dir}-agents-open`);
-        if (width === 601) assert.ok(rest.list < 305, `a list under 305px: ${J(rest)}`);
-        assert.equal(rest.pin, true, `Pin at rest: ${J(rest)}`);
-        assert.deepEqual(over, [], `${at}: nothing under the pills`);
-        assert.ok(!open.pin && open.w >= 100 && open.clear >= 4, `${at}: the title read, clear of More: ${J(open)}`);
-        assert.equal(open.wordShown, width !== 601, `${at}: the state word: ${J(open)}`);
-        assert.ok(Math.abs(open.start - rest.start) <= 1 && open.h === rest.h && open.row === rest.row, `${at}: where it stood: ${J({ rest, open })}`);
-        await shutRow(app);
-        const finger = await swipeAt(app, li, from(6), way * Math.round(b.width - 10), { hold: true });
-        await app.until(`${li}?.dataset.swFull !== undefined`, 3000);
-        const full = await app.run(now);
-        await finger.back(way * 14);
-        await finger.lift();
-        await app.until(`!document.querySelector('li[data-sw]')`, 3000);
-        const back = await app.run(now);
-        console.log(`split view ${at} full ${J({ full, back })}`);
-        assert.ok(!full.pin && !full.wordShown && !full.at && full.row === rest.row, `${at}: held long, the title alone: ${J(full)}`);
-        // Its task may end meanwhile: another state's word ("Settled") leaves the title another width.
-        assert.ok(back.pin && back.wordShown && (back.word !== rest.word || back.w === rest.w), `${at}: shut, as it was: ${J({ rest, back })}`);
-      });
+      const now = activityNow(li, rtl);
+      const b = await app.run(`(() => { const r = (${li}).getBoundingClientRect(); return { left: r.left, right: r.right, width: r.width }; })()`);
+      const from = (px) => (rtl ? b.left + px : b.right - px);
+      const rest = await app.run(now);
+      await swipeAt(app, li, from(100), way * 110);
+      const open = await app.run(now);
+      const over = await app.run(`(() => { const l = ${li}, hit = (a, c) => a.left < c.right - 0.5 && c.left < a.right - 0.5; const pills = [...l.querySelectorAll(':scope > .ra button')].filter((e) => e.checkVisibility()).map((e) => e.getBoundingClientRect()); return [...l.querySelectorAll(':scope > .ags-pin, :scope > .ags-w, .ags-t')].filter((e) => e.checkVisibility() && pills.some((p) => hit(e.getBoundingClientRect(), p))).map((e) => e.className); })()`);
+      console.log(`split view ${at} ${J({ rest, open, over })}`);
+      await picture(app, `5-ipad-splitview-${width}-${mode}-${dir}-agents-open`);
+      if (width === 601) assert.ok(rest.list < 305, `a list under 305px: ${J(rest)}`);
+      assert.ok(rest.pin && rest.at && rest.word !== "Settled", `Pin, a time and an open thread's word at rest: ${J(rest)}`);
+      assert.deepEqual(over, [], `${at}: nothing under the pills`);
+      assert.ok(!open.pin && open.w >= 100 && open.clear >= 4, `${at}: the title read, clear of More: ${J(open)}`);
+      assert.equal(open.wordShown, width !== 601, `${at}: the state word: ${J(open)}`);
+      assert.ok(Math.abs(open.start - rest.start) <= 1 && open.h === rest.h && open.row === rest.row, `${at}: where it stood: ${J({ rest, open })}`);
+      await shutRow(app);
+      const finger = await swipeAt(app, li, from(6), way * Math.round(b.width - 10), { hold: true });
+      await app.until(`${li}?.dataset.swFull !== undefined`, 3000);
+      const full = await app.run(now);
+      await finger.back(way * 14);
+      await finger.lift();
+      await app.until(`!document.querySelector('li[data-sw]')`, 3000);
+      const back = await app.run(now);
+      console.log(`split view ${at} full ${J({ full, back })}`);
+      assert.ok(!full.pin && !full.wordShown && !full.at && full.row === rest.row, `${at}: held long, the title alone: ${J(full)}`);
+      // Time for a settle to reach the hub, were the long swipe not taken back.
+      await sleep(400);
+      assert.equal(thread()?.state, state, `${at}: nothing settled`);
+      assert.ok(back.pin && back.wordShown && back.word === rest.word && back.w === rest.w, `${at}: shut, as it was: ${J({ rest, back })}`);
     }
   } finally {
     await app.close();
