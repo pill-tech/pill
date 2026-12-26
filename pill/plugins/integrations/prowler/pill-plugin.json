@@ -26,7 +26,7 @@
     "audit"
   ],
   "setup_url": "https://docs.prowler.com/getting-started/basic-usage/prowler-cli",
-  "setup_note": "Nothing to sign in to here. Scans use the machine's own cloud sign-in (AWS profile, Azure CLI, gcloud, kubeconfig), so give it a read-only role.",
+  "setup_note": "Nothing to sign in to here. Scans use the machine's own cloud sign-in (AWS profile, Azure CLI, gcloud, kubeconfig), so give it a read-only role. Scans of code folders and container images also need Trivy on that machine: add the Trivy integration there.",
   "category": "security_privacy",
   "subcategory": "compliance_audits",
   "tier": "open_source_cli",
@@ -862,7 +862,7 @@
       "A full scan can take a long time: narrow it with --service, --check, --compliance or --region and give it a long timeout.",
       "Read-only callers cannot send findings anywhere (Security Hub, S3, Slack, Prowler Cloud, Shodan), validate found secrets or load a mutelist (-w; an AWS Lambda ARN mutelist invokes the function); --fixer (changes resources) and --kubeconfig-file (a kubeconfig can run commands) are admin only.",
       "Exit code 3 means checks failed (findings), not that the run broke.",
-      "The iac and image providers need Trivy on the PATH; the dashboard and custom check folders are blocked."
+      "The iac and image providers need Trivy on the same machine: the Trivy integration installed there, or trivy on its PATH. The dashboard and custom check folders are blocked."
     ]
   },
   "permissions": {

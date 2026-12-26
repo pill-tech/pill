@@ -1507,6 +1507,53 @@ async fn a_lost_pairing_signs_its_profile_out_but_never_one_moved_meanwhile() {
     }
 }
 
+/// A live test opens a window in any connected browser, paired or not: one
+/// that passes signs its profile in only where the browser tested is paired
+/// (Wave L7-B). A profile bound to a browser that is not is signed out, or
+/// left so; one not bound yet, as a new browser's is while it is set up, is
+/// left unchecked until the browser it tests is paired. One paired again with
+/// another browser tests that one while still bound to the one before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_passed_test_signs_a_profile_in_only_where_its_browser_is_paired() {
+    use pill_proto::integrations_exec::{ConnectedBrowser, ExtensionPairStatus};
+    let mut w = World::open("integrations-proxy-pair-unpaired", &[INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE], Runs::Laptop).await;
+    let studio = w.studio_id.clone();
+    w.client.done("integration.connect", json!({ "integration_id": "your-browser", "default_node": studio }));
+    // `b-1` is connected; `paired` are those the helper keeps paired.
+    let pairings = |paired: &[&str]| {
+        let browsers = vec![ConnectedBrowser { browser_id: Some("b-1".into()), paired: paired.contains(&"b-1"), ..ConnectedBrowser::default() }];
+        IntegrationResult::PairStatus(ExtensionPairStatus { helper_installed: true, daemon_running: true, extension_connected: true, paired: !paired.is_empty(), browsers, paired_ids: Some(paired.iter().map(|id| (*id).to_owned()).collect()), ..ExtensionPairStatus::default() })
+    };
+    let unread = || IntegrationResult::Refused { reason: "the helper did not answer".into() };
+    // The browser the profile is bound to (`b-1` is tested), whether it was
+    // signed in, what the pairings read after the test say, and how it then
+    // stands.
+    let cases = [
+        ("signed-out", Some("b-1"), false, pairings(&["another"]), "expired"),
+        ("signed-in", Some("b-1"), true, pairings(&["another"]), "expired"),
+        ("paired", Some("b-1"), false, pairings(&["b-1"]), "ok"),
+        ("unread", Some("b-1"), false, unread(), "unchecked"),
+        ("setup-unpaired", None, false, pairings(&["another"]), "unchecked"),
+        ("setup-paired", None, false, pairings(&["b-1"]), "ok"),
+        ("again-unpaired", Some("b-0"), false, pairings(&["another"]), "expired"),
+        ("again-paired", Some("b-0"), false, pairings(&["b-1"]), "ok"),
+    ];
+    for (slug, bound, signed_in, read, stands) in cases {
+        let fields = bound.map_or_else(|| json!({}), |id| json!({ "browser_id": id }));
+        let id = w.client.created("integration.profile_add", json!({ "integration_id": "your-browser", "name": slug, "slug": slug, "account_label": slug, "capability_tier": "standard", "node": studio, "fields": fields }));
+        if signed_in {
+            w.hub.signed_in(&id);
+        }
+        let asked = w.pair_cmd(json!({ "integration": "your-browser", "step": "test", "profile": slug, "browser_id": "b-1" }));
+        w.studio_answers(IntegrationResult::PairTested { ok: true, reason: None }).await;
+        let poll = w.studio_answers(read).await;
+        assert!(matches!(poll.op, IntegrationOp::ExtensionPairPoll { .. }), "{slug}: {:?}", poll.op);
+        assert!(asked.await.unwrap().is_ok(), "{slug}: the browser answered");
+        let row = w.client.get("row", json!({ "kind": "integration_profile", "id": id }))["row"].clone();
+        assert_eq!(row["auth_state"], stands, "{slug}: {row}");
+    }
+}
+
 /// A new browser's checklist is read on a machine named outright, before
 /// anything is connected there, so the sheet offers the browsers it has;
 /// never on a machine that is not the workspace's or was removed, never

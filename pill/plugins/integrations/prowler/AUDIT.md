@@ -90,7 +90,7 @@ No inbound listener. `dashboard`, the only server, is blocked; the manifest decl
 
 ## Helpers
 
-The `iac` and `image` providers run `trivy` as a child (`prowler/providers/iac/iac_provider.py`, `prowler/providers/image/image_provider.py`), so `exec_helpers` names `trivy`. Trivy must be on the machine's `PATH` for those providers. What each passes it:
+The `iac` and `image` providers run `trivy` as a child (`prowler/providers/iac/iac_provider.py`, `prowler/providers/image/image_provider.py`), so `exec_helpers` names `trivy`. Trivy must be on the same machine for those providers: Pill's own Trivy install, which a run that names it as a helper finds last on its `PATH` (`Runner::path_for`), or one on the machine's `PATH`. With both, a run on the machine itself starts the machine's, and a call from elsewhere starts Pill's, the only one its sandbox allows. What each passes it:
 
 - `iac`: only `PATH`, `HOME`, `TMPDIR`/`TMP`/`TEMP`, `LANG`, `LC_ALL`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `XDG_CACHE_HOME`, `XDG_DATA_HOME` and every `TRIVY_*` variable, plus fixed git settings and the proxy variables of its outbound proxy (`_TRIVY_INHERITED_ENV`, `_trivy_environment`). Cloud credentials are not passed.
 - `image`: the whole environment (`_build_trivy_env` copies `os.environ`), so the machine's cloud and registry credentials reach Trivy, plus any registry user name, password or token given to Prowler as `REGISTRY_USERNAME`, `REGISTRY_PASSWORD` or `REGISTRY_TOKEN` (its command line has no flags for them), which Prowler forwards to Trivy as `TRIVY_USERNAME` and `TRIVY_PASSWORD`, or `TRIVY_REGISTRY_TOKEN`.

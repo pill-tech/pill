@@ -761,7 +761,7 @@ async fn checked_once(way: &WayIn, entry: &Entry, row: &IntegrationProfileRow, n
     match files.integration(node, op, wait + ANSWER_GRACE).await {
         Ok(probed) => {
             super::oauth_pkce::missed(way, node, &probed);
-            classify(entry, row.provider.as_deref(), &super::pair_checked(Some(row), probed, true), true)
+            classify(entry, row.provider.as_deref(), &super::app_named(entry, super::pair_checked(Some(row), probed, true)), true)
         }
         Err(why) => Found::Broken { state: ProfileAuthState::Unreachable, transient: true, reason: format!("its machine did not answer the check: {why}") },
     }
@@ -1900,6 +1900,34 @@ mod tests {
             assert_eq!(classify_reason(&burp, None, "Burp's REST API at http://127.0.0.1:1337: connection refused", background), (ProfileAuthState::Unreachable, true));
             assert_eq!(classify_reason(&burp, None, "Operation not permitted: Full Disk Access is needed", background), (ProfileAuthState::PermissionRevoked, false));
         }
+    }
+
+    /// An app or server of the member's own that is closed (ComfyUI's, Burp
+    /// Suite's, by what each check really says) is a passing outage in the
+    /// member's own test too, as it is for a tool that signs in. By design:
+    /// one failure is told by the test itself and kept as the profile's last
+    /// error, and the profile stays usable; the second in a row, the next
+    /// background check's at the latest, makes it `unreachable`
+    /// (`pill_record`'s `health_found`), and one incident.
+    #[test]
+    fn a_members_own_server_that_is_closed_is_a_passing_outage() {
+        let comfy_said = r#"{"schema": "envelope/1", "type": "envelope", "ok": false, "command": "system-stats", "version": "1.32.0", "where": "local", "data": null, "error": {"code": "server_not_running", "message": "could not reach ComfyUI during system-stats: <urlopen error [Errno 111] Connection refused>", "hint": "run `comfy launch` to start a local server; if you have not installed ComfyUI yet, run `comfy install` first", "details": null}}"#;
+        let (comfy, burp) = (entry("comfyui"), entry("burp-suite"));
+        assert_eq!(comfy.manifest.way(None).map(|way| way.flow), Ok(AuthFlow::None));
+        let closed = IntegrationResult::Probed { found: true, ok: false, reason: Some(pill_proto::integrations_exec::local_app_closed("127.0.0.1:9876")) };
+        let IntegrationResult::Probed { reason: Some(burp_said), .. } = super::super::app_named(&burp, closed) else { panic!("a reason") };
+        assert_eq!(burp_said, "Burp Suite is not running, or its server is off: nothing answers at 127.0.0.1:9876. Open it there, then test again");
+        for background in [true, false] {
+            assert_eq!(classify_reason(&comfy, None, comfy_said, background), (ProfileAuthState::Unreachable, true));
+            assert_eq!(classify_reason(&burp, None, &burp_said, background), (ProfileAuthState::Unreachable, true));
+        }
+        // Usable while it is so, and looked at again as soon as a healthy one.
+        assert!(ProfileAuthState::Unreachable.usable());
+        assert_eq!(interval(&comfy, None, ProfileAuthState::Ok), LOCAL_EVERY);
+        assert_eq!(interval(&comfy, None, ProfileAuthState::Unreachable), LOCAL_EVERY);
+        // Any other answer is left as it is.
+        let other = IntegrationResult::Probed { found: true, ok: false, reason: Some("its server exited before answering".into()) };
+        assert_eq!(super::super::app_named(&burp, other.clone()), other);
     }
 
     /// Real lines: Microsoft Sentinel's, Zoho Cliq's, Dropbox Sign's and

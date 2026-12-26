@@ -9,7 +9,10 @@
 //! manifest says what the tool's answer must say (`auth.test_json_match`),
 //! its text is read as JSON and held to it, failing closed: a server that
 //! hands back its own error as an ordinary answer (InBody's
-//! `{"status": "error"}` with `isError: false`) fails. The server is ended
+//! `{"status": "error"}` with `isError: false`) fails. A server that only
+//! passes calls on to an app on this machine (Burp Suite's), and fails with
+//! nothing listening at the app's address, says the app is closed, never its
+//! own log ([`closed_app`]). The server is ended
 //! after, its whole process group, whatever it answered.
 
 use std::collections::BTreeMap;
@@ -17,7 +20,7 @@ use std::collections::BTreeMap;
 use std::process::Stdio;
 use std::time::Duration;
 
-use pill_proto::integrations_exec::{expect_json_matches, McpProbe, McpProbeTool};
+use pill_proto::integrations_exec::{expect_json_matches, local_app_closed, McpProbe, McpProbeTool};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufRead, AsyncReadExt, AsyncWrite, BufReader};
 
@@ -28,6 +31,9 @@ use crate::connections::{answer_line, drain, first_line, initialize, initialized
 const STDERR_MOST: usize = 8 * 1024;
 /// How long the rest of its stderr is waited for once it is ended.
 const STDERR_GRACE: Duration = Duration::from_millis(300);
+/// How long an app's address on this machine is waited on ([`closed_app`]):
+/// refused at once, but for Windows, which tries a closed port for about 2s.
+const APP_WAIT: Duration = Duration::from_secs(4);
 /// How long a server ended is waited for to be gone.
 const GONE_WAIT: Duration = Duration::from_secs(2);
 /// The id of the test tool's call: after every `tools/list` page's.
@@ -72,6 +78,10 @@ pub(super) async fn check(prepared: &Prepared, probe: &McpProbe, expect_json: &B
         Ok(Err(Failed::Server(why))) => why,
         Err(_) => format!("its server did not answer within {}", said_wait(wait)),
     };
+    if let Some(at) = closed_app(&prepared.args).await {
+        errors.abort();
+        return Err(local_app_closed(&at));
+    }
     let stderr = match tokio::time::timeout(STDERR_GRACE, &mut errors).await {
         Ok(Ok(bytes)) => String::from_utf8_lossy(&bytes).into_owned(),
         _ => {
@@ -83,6 +93,26 @@ pub(super) async fn check(prepared: &Prepared, probe: &McpProbe, expect_json: &B
         Some(line) => format!("{failed} ({line})"),
         None => failed,
     })
+}
+
+/// The address, on this machine, of the app a server's own `args` name (Burp
+/// Suite's `http://127.0.0.1:9876/mcp`), where it refuses a connection: no
+/// app is open there. Asked only once the server failed, and of a loopback
+/// address alone. None where they name none, or it answers or is slow to:
+/// then the server's own words say why.
+async fn closed_app(args: &[String]) -> Option<String> {
+    for url in args.iter().filter_map(|arg| reqwest::Url::parse(arg).ok()).filter(|url| matches!(url.scheme(), "http" | "https")) {
+        let (Some(host), Some(port)) = (url.host_str(), url.port_or_known_default()) else { continue };
+        let bare = host.trim_start_matches('[').trim_end_matches(']');
+        if bare != "localhost" && !bare.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback()) {
+            continue;
+        }
+        let asked = tokio::time::timeout(APP_WAIT, tokio::net::TcpStream::connect((bare, port))).await;
+        if matches!(asked, Ok(Err(err)) if err.kind() == std::io::ErrorKind::ConnectionRefused) {
+            return Some(format!("{host}:{port}"));
+        }
+    }
+    None
 }
 
 /// Why a check failed: the server itself (its stderr may say more), or
@@ -238,6 +268,20 @@ mod tests {
         assert!(answer_matches(&tool, &json!({ "content": [] }), &expect).unwrap_err().contains("its answer is not one JSON value"), "an empty answer fails");
         // With no check, any answer that is not an error passes, as before.
         assert_eq!(answer_matches(&tool, &answer("12 scans"), &BTreeMap::new()), Ok(()));
+    }
+
+    /// Only a loopback address that refuses a connection is an app closed:
+    /// one that answers, one elsewhere and a word that is no address are not.
+    #[tokio::test]
+    async fn an_app_is_closed_only_where_its_own_address_here_refuses() {
+        let open = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let there = open.local_addr().unwrap();
+        let args = |words: &[&str]| words.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>();
+        let url = format!("http://{there}/mcp");
+        assert_eq!(closed_app(&args(&["--transport=streamablehttp", &url])).await, None, "open");
+        drop(open);
+        assert_eq!(closed_app(&args(&["--transport=streamablehttp", &url])).await, Some(there.to_string()), "closed");
+        assert_eq!(closed_app(&args(&["--stdio", "127.0.0.1", "http://192.0.2.1:9/mcp", "file:///127.0.0.1"])).await, None, "none of this machine's");
     }
 
     #[test]

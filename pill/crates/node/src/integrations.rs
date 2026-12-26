@@ -2192,6 +2192,27 @@ impl Runner {
         Ok(Some(real))
     }
 
+    /// The `PATH` a run is given: the node's own, and last on it the folder
+    /// of the node's own installs where a helper program its manifest names
+    /// (`runtime.exec_helpers`) is installed there. Prowler runs `trivy` by
+    /// name, so Pill's own Trivy is found as one on the `PATH` is.
+    ///
+    /// On it too where the machine has a copy of its own: a run on this
+    /// machine starts that one, first on the `PATH`; a call from elsewhere is
+    /// refused it, and goes on to the one its sandbox lets it start, which is
+    /// Pill's ([`crate::integration_egress::find_on_path`]). What that
+    /// sandbox allows is unchanged: the helpers named, and nothing else of
+    /// that folder ([`crate::integration_egress::helpers_found`]).
+    fn path_for(&self, run: &IntegrationRunSpec) -> OsString {
+        let bin = self.bin();
+        let installed_here = |name: &String| !crate::integration_egress::is_secret_env_helper(Path::new(name)) && crate::setup::runnable_as(bin.join(name)).is_some();
+        if !run.exec_helpers.iter().any(installed_here) {
+            return self.path.clone();
+        }
+        // A folder whose name no `PATH` can hold is left off it.
+        std::env::join_paths(std::env::split_paths(&self.path).chain([bin.clone()])).unwrap_or_else(|_| self.path.clone())
+    }
+
     /// Where an interpreter is whose manifest pins the script or module it
     /// runs ([`interpreter_pinned`]: `node ./server.js`, `python3 -m
     /// tool`): on the `PATH` alone (none is ever installed in the node's
@@ -2628,7 +2649,7 @@ impl Runner {
             private_dir(folder)?;
         }
 
-        let mut env = passthrough_env(&self.path, |name| std::env::var(name).ok());
+        let mut env = passthrough_env(&self.path_for(run), |name| std::env::var(name).ok());
         // Empty host variables are dropped above; a manifest's `""` here is kept on purpose (an
         // opt-out such as `*PAGER=`): a proxied caller's word naming one where the program
         // expands its arguments is refused below ([`proxied_empty_env_ref`]).
@@ -11425,6 +11446,86 @@ esac
         assert_eq!(ghostscript, Ok(false));
     }
 
+    /// Prowler's `trivy`: a helper program that is one of Pill's own installs
+    /// is found by its name, on this machine's own run and on a call from
+    /// elsewhere, whose sandbox still starts no other program of that
+    /// folder. The `PATH` is the node's own where no helper needs more.
+    #[tokio::test]
+    async fn a_run_finds_a_helper_that_is_one_of_pills_own_installs() {
+        // Never a temporary folder, where no helper is run from: beside this
+        // test program, as an install is.
+        let dir = std::env::current_exe().unwrap().parent().unwrap().join(format!("pill-own-helper-{}", uuid::Uuid::new_v4().simple()));
+        let runner = runner(&dir, "scan", "#!/bin/sh\nfor name in pill-test-helper pill-test-other; do\nif \"$name\" --version >/dev/null 2>&1; then echo \"$name=ran\"; else echo \"$name=refused\"; fi\ndone\n");
+        // A program of its own, as Trivy is: a helper is never a shell's script.
+        let program = ["/usr/bin/grep", "/bin/grep"].into_iter().map(Path::new).find(|file| file.exists()).expect("a grep");
+        for name in ["pill-test-helper", "pill-test-other"] {
+            crate::test_files::write_executable(&runner.bin().join(name), std::fs::read(program).unwrap());
+        }
+        let mut run = spec("scan", &[]);
+        assert_eq!(runner.path_for(&run), runner.path, "no helper named");
+        run.exec_helpers = vec!["pill-test-missing".into()];
+        assert_eq!(runner.path_for(&run), runner.path, "none installed");
+        run.exec_helpers = vec!["cat".into()];
+        assert_eq!(runner.path_for(&run), runner.path, "the machine's own alone");
+        crate::test_files::write_executable(&runner.bin().join("cat"), "#!/bin/sh\n");
+        for helper in ["cat", "pill-test-helper"] {
+            run.exec_helpers = vec![helper.into()];
+            let given = runner.path_for(&run);
+            assert_eq!(std::env::split_paths(&given).collect::<Vec<_>>(), [PathBuf::from("/usr/bin"), PathBuf::from("/bin"), runner.bin()], "{helper}: last, so the machine's own come first");
+        }
+
+        // Run on Linux alone: macOS may end a copy of its own signed programs.
+        if cfg!(target_os = "linux") {
+            let here = ran(&runner, run.clone()).await;
+            assert!(here.stdout.contains("pill-test-helper=ran"), "{here:?}");
+            if confinable() {
+                run.proxied = true;
+                let held = ran(&runner, run).await;
+                assert!(held.stdout.contains("pill-test-helper=ran"), "{held:?}");
+                assert!(held.stdout.contains("pill-test-other=refused"), "only the helper named: {held:?}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A helper both on the machine's `PATH` and among Pill's own installs
+    /// (Homebrew's Trivy beside Pill's): this machine's own run starts the
+    /// machine's, and a call from elsewhere, refused that one, starts Pill's.
+    /// Started from Python, as Prowler starts it: a shell stops at the first
+    /// on the `PATH`, refused or not.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_helper_installed_in_both_places_starts_here_and_from_elsewhere() {
+        let python = Path::new("/usr/bin/python3");
+        if !python.exists() {
+            return eprintln!("a_helper_installed_in_both_places: skipped, no {}", python.display());
+        }
+        let dir = std::env::current_exe().unwrap().parent().unwrap().join(format!("pill-both-helper-{}", uuid::Uuid::new_v4().simple()));
+        let script = format!("#!{}\nimport subprocess\nprint(subprocess.run(['pill-test-helper', '--version'], capture_output=True, text=True).stdout)\n", python.display());
+        let mut runner = runner(&dir, "scan", &script);
+        let tools = dir.join("tools");
+        std::fs::create_dir_all(&tools).unwrap();
+        // Two programs told apart by what they say: the machine's is `sed`.
+        for (folder, program) in [(&tools, "sed"), (&runner.bin(), "grep")] {
+            let program = ["/usr/bin", "/bin"].into_iter().map(|bin| Path::new(bin).join(program)).find(|file| file.exists()).expect(program);
+            crate::test_files::write_executable(&folder.join("pill-test-helper"), std::fs::read(program).unwrap());
+        }
+        runner.path = std::env::join_paths([tools.as_path(), Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
+        let mut run = spec("scan", &[]);
+        run.exec_helpers = vec!["pill-test-helper".into()];
+
+        let here = ran(&runner, run.clone()).await;
+        assert!(here.exit_code == Some(0) && here.stdout.contains("GNU sed"), "the machine's own: {here:?}");
+        let confined = confinable();
+        eprintln!("a_helper_installed_in_both_places: confinable() = {confined}");
+        if confined {
+            run.proxied = true;
+            let held = ran(&runner, run).await;
+            assert!(held.exit_code == Some(0) && held.stdout.contains("GNU grep"), "Pill's: {held:?}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// A call from elsewhere reads its config file's folder, never writes it.
     #[test]
     fn a_proxied_run_reads_its_secret_config_file_and_never_writes_it() {
@@ -11738,6 +11839,31 @@ esac
             IntegrationResult::Probed { ok: true, reason: Some(reason), .. } => assert!(reason.contains("cleanup did not finish"), "{reason}"),
             other => panic!("{other:?}"),
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Burp Suite closed: its bridge (`mcp-proxy` 0.15.2) ends with its log
+    /// and a traceback, and the check says to open the app instead. With the
+    /// app open, a bridge that fails says why itself.
+    #[tokio::test]
+    async fn a_bridge_to_a_closed_app_says_to_open_it_never_its_log() {
+        let dir = scratch("mcp-bridge");
+        let bridge = "#!/bin/sh\nread -r line\necho '[I 2026-12-26 19:51:53.654 mcp_proxy.httpx_client] HTTP Request: POST http://127.0.0.1:9876/mcp' >&2\necho '  + Exception Group Traceback (most recent call last):' >&2\nexit 1\n";
+        let runner = runner(&dir, "mcp-proxy", bridge);
+        let app = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = app.local_addr().unwrap();
+        let mut run = spec("mcp-proxy", &[]);
+        run.fixed_args = vec!["--transport=streamablehttp".into(), format!("http://{at}/mcp")];
+        let probe = || IntegrationOp::Probe { run: run.clone(), timeout_ms: 5_000, cleanup_args: Vec::new(), http: None, mcp: Some(McpProbe::default()), expect_json: Default::default() };
+        let failed = |result: IntegrationResult| match result {
+            IntegrationResult::Probed { found: true, ok: false, reason: Some(reason) } => reason,
+            other => panic!("not failed: {other:?}"),
+        };
+        let said = failed(runner.answer(probe()).await);
+        assert!(said.starts_with("its server ") && said.contains("HTTP Request"), "open: the bridge's own words: {said}");
+        drop(app);
+        let said = failed(runner.answer(probe()).await);
+        assert_eq!(said, pill_proto::integrations_exec::local_app_closed(&at.to_string()));
         let _ = std::fs::remove_dir_all(dir);
     }
 

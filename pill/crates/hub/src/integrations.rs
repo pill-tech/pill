@@ -1934,6 +1934,16 @@ pub fn pair_checked(row: Option<&IntegrationProfileRow>, answered: IntegrationRe
     if background { IntegrationResult::Refused { reason: closed } } else { said(true, closed) }
 }
 
+/// A check's answer that an app on the machine is closed
+/// ([`pill_proto::integrations_exec::local_app_closed`]), by the app's own
+/// name, which its machine does not know; any other answer as it is.
+pub fn app_named(entry: &Entry, answered: IntegrationResult) -> IntegrationResult {
+    match answered {
+        IntegrationResult::Probed { found, ok: false, reason: Some(reason) } => IntegrationResult::Probed { found, ok: false, reason: Some(pill_proto::integrations_exec::local_app_named(reason, entry.name())) },
+        other => other,
+    }
+}
+
 /// The host's check of a profile's sign-in ([`plan_probe`]), for the owner
 /// alone, on the machine that keeps it.
 pub async fn probe(way: &WayIn, actor: &Actor, node: &NodeId, op: IntegrationOp) -> Result<IntegrationResult, String> {
@@ -6083,22 +6093,16 @@ pub async fn pair_command(way: &WayIn, actor: &Actor, args: &Value) -> Result<pi
         return Err(Rejected::invalid("the checklist is read, not sent: the `integration.extension_pair` read with `\"step\": \"poll\"`"));
     }
     let proof = text_arg(args, "host_proof").map(|p| HostProof(p.to_owned()));
-    let tested = matches!(step, PairStep::Test { .. });
+    let tested = match &step {
+        PairStep::Test { browser } => Some(browser.clone()),
+        _ => None,
+    };
     let result = extension_pair_step(way, actor, &integration, text_arg(args, "profile"), step, proof).await.map_err(|why| if why.contains("owner's alone") { Rejected::not_allowed(why) } else { Rejected::Failed { error: why } })?;
-    // A browser's live test that passed signs its profile in: a new
-    // browser's profile starts unchecked, and is said to be paired only now.
-    if tested && matches!(result, IntegrationResult::PairTested { ok: true, .. }) {
-        if let Some(named) = text_arg(args, "profile") {
-            pair_tested(way, &integration, named).await;
-        }
-    }
-    // One that failed because the browser's pairing is gone (revoked, or let
-    // go in the browser) signs its profile out, so it is offered to pair
-    // again; a browser that is only closed is left as it was.
-    if tested && matches!(result, IntegrationResult::PairTested { ok: false, .. }) {
-        if let Some(named) = text_arg(args, "profile") {
-            pair_lost(way, actor, &integration, named).await;
-        }
+    // What a browser's live test says of the profile it named: signed in
+    // where it passed and that browser is paired; signed out where the
+    // profile's own browser's pairing is gone; else left as it was.
+    if let (Some(browser), IntegrationResult::PairTested { ok, .. }, Some(named)) = (tested, &result, text_arg(args, "profile")) {
+        pair_tested(way, actor, &integration, named, browser, *ok).await;
     }
     let failed = |reason: Option<String>, said: &str| Err(Rejected::Failed { error: reason.unwrap_or_else(|| said.to_owned()) });
     let output = match result {
@@ -6113,20 +6117,6 @@ pub async fn pair_command(way: &WayIn, actor: &Actor, args: &Value) -> Result<pi
         other => return Err(Rejected::Failed { error: format!("the machine answered something else: {}", kind(&other)) }),
     };
     Ok(Applied { revision: way.record.revision(), events: Vec::new(), output, replayed: false })
-}
-
-/// A browser's live test that passed (`PairTested { ok: true }`), kept on the
-/// profile it named (`hub.integration_profile_checked`: `ok`), so a new
-/// browser's profile, which starts unchecked, is said to be paired once it
-/// answered and never before (`itm_01MA7KBN3MNKNZXSTJW38FBPSA`). Best
-/// effort: the step's answer stands whatever this does.
-async fn pair_tested(way: &WayIn, integration: &str, named: &str) {
-    let Some((row, _)) = pair_row(way, integration, named).await else { return };
-    let command = Command::HubIntegrationProfileChecked(pill_proto::IntegrationProfileChecked::found(row.id.clone(), pill_proto::ProfileAuthState::Ok, None));
-    let id = way.command_id("integration-pair-tested", row.id.as_str());
-    if let Err(err) = way.record.hub(id, command).await {
-        eprintln!("pill-hub: profile {}'s passed test could not be kept: {err}", row.id);
-    }
 }
 
 /// The profile a step of an extension's setup named, and where it stood as
@@ -6145,18 +6135,46 @@ async fn pair_row(way: &WayIn, integration: &str, named: &str) -> Option<(Integr
         .flatten()
 }
 
-/// After a live test that failed: the profile it named, bound to a browser
-/// whose pairing is gone, kept as signed out ([`pair_checked`]). Best
-/// effort, and nothing for a browser still paired, one being set up, or a
-/// profile moved since it was read here ([`checked`]).
-async fn pair_lost(way: &WayIn, actor: &Actor, integration: &str, named: &str) {
-    let Some((row, at)) = pair_row(way, integration, named).await.filter(|(row, _)| row.fields.contains_key("browser_id")) else { return };
+/// After a browser's live test, what it says of the profile it named, by
+/// which browsers are paired now: a test opens a window in any connected
+/// browser, paired or not, so one that `passed` is no proof of a pairing.
+///
+/// - Passed, and the browser tested (`browser`, else the profile's own) is
+///   paired: signed in. The browser tested, never the profile's alone: a
+///   new browser's profile starts unchecked and is bound to its browser
+///   only after its test (`itm_01MA7KBN3MNKNZXSTJW38FBPSA`).
+/// - Else, bound to a browser whose pairing is gone ([`pair_checked`]):
+///   signed out, so it is offered to pair again.
+/// - Else (only closed, being set up, the pairings not read): left as it was.
+///
+/// Best effort: the step's answer stands whatever this does. A profile
+/// moved since it was read here is left alone ([`checked`]).
+async fn pair_tested(way: &WayIn, actor: &Actor, integration: &str, named: &str, browser: Option<String>, passed: bool) {
+    let Some((row, at)) = pair_row(way, integration, named).await else { return };
+    let own = row.fields.get("browser_id");
+    if !passed && own.is_none() {
+        return;
+    }
     let Some(node) = at.node.clone() else { return };
     let Some(entry) = way.custom_plugins.for_owner().get(&integration.trim().to_lowercase()).cloned() else { return };
     let Ok(status) = extension_pair_step(way, actor, integration, Some(row.id.as_str()), PairStep::Poll, None).await else { return };
-    let probed = pair_checked(Some(&row), status, false);
-    if matches!(health::classify(&entry, row.provider.as_deref(), &probed, false), health::Found::Broken { state: pill_proto::ProfileAuthState::Expired, .. }) {
+    let IntegrationResult::PairStatus(pairings) = &status else { return };
+    let signed_in = passed && browser_paired(pairings, browser.as_ref().or(own).map(String::as_str));
+    let probed = if signed_in { IntegrationResult::Probed { found: true, ok: true, reason: None } } else { pair_checked(Some(&row), status, false) };
+    let signed_out = || own.is_some() && matches!(health::classify(&entry, row.provider.as_deref(), &probed, false), health::Found::Broken { state: pill_proto::ProfileAuthState::Expired, .. });
+    if signed_in || signed_out() {
         checked(way, &Target { entry, row: Some(row), node, at: Some(at) }, &probed).await;
+    }
+}
+
+/// Whether the browser `id` is paired, as its helper lists it. None: the
+/// test named no browser (a helper from before per-browser tests), so
+/// whether its one browser is.
+fn browser_paired(status: &pill_proto::integrations_exec::ExtensionPairStatus, id: Option<&str>) -> bool {
+    let Some(id) = id else { return status.paired };
+    match &status.paired_ids {
+        Some(ids) => ids.iter().any(|paired| paired == id),
+        None => status.browsers.iter().any(|b| b.paired && b.browser_id.as_deref() == Some(id)),
     }
 }
 
@@ -7512,7 +7530,7 @@ async fn setup_command(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> 
             };
             let op = plan_probe(&target.entry, target.row.as_ref(), EXEC_TIMEOUT_DEFAULT_MS).map_err(Rejected::invalid)?;
             let probed = match fresh {
-                Ok(()) => pair_checked(target.row.as_ref(), probe(way, actor, &target.node, op).await.map_err(failed)?, false),
+                Ok(()) => app_named(&target.entry, pair_checked(target.row.as_ref(), probe(way, actor, &target.node, op).await.map_err(failed)?, false)),
                 Err(reason) => IntegrationResult::Refused { reason },
             };
             oauth_pkce::missed(way, &target.node, &probed);
@@ -7597,7 +7615,7 @@ async fn setup_command(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> 
                 // where it has not yet; a look of the sheet's own never does.
                 let press = args.get("ask_permission").and_then(Value::as_bool);
                 let probed = asked_first(way, actor, &target, provider, op, probed, press).await.map_err(failed)?;
-                let probed = pair_checked(target.row.as_ref(), probed, false);
+                let probed = app_named(&target.entry, pair_checked(target.row.as_ref(), probed, false));
                 checked(way, &target, &probed).await;
                 let output = match probed {
                     IntegrationResult::Probed { found, ok, reason } => {

@@ -74,7 +74,7 @@ Single profile, `xdg_env`, `per_machine`: it reaches the Burp open on the machin
 
 ## Connect check
 
-`auth.flow` is `none` and no `test_mcp_tool` is set: a setup check may only call a tool its server marks read-only, and Burp marks none. Connect runs the MCP handshake (`initialize`, `tools/list`) through the bridge, which needs Burp open with the extension enabled. With nothing on `127.0.0.1:9876` the bridge exits with a connection error instead of waiting (see [Checks](#checks)).
+`auth.flow` is `none` and no `test_mcp_tool` is set: a setup check may only call a tool its server marks read-only, and Burp marks none. Connect runs the MCP handshake (`initialize`, `tools/list`) through the bridge, which needs Burp open with the extension enabled. With nothing on `127.0.0.1:9876` the bridge exits with a connection error instead of waiting (see [Checks](#checks)), and the check says to open Burp Suite instead of the bridge's log: once a server fails, `mcp_probe`'s `closed_app` asks whether the loopback address in its own arguments refuses a connection.
 
 ## Advisories
 

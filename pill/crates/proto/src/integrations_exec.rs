@@ -807,6 +807,28 @@ pub const LOCAL_PERMISSION_ASK_DEADLINE_MS: u64 = 70_000;
 /// Read by the hub and by the setup sheet (`isNotAskedReason`).
 pub const LOCAL_PERMISSION_NOT_ASKED: &str = "has not asked for";
 
+/// What a stdio MCP server's check calls the app on its machine that the
+/// server only passes calls on to: its machine knows it by address alone
+/// ([`local_app_closed`]), and the hub says its name ([`local_app_named`]).
+const LOCAL_APP: &str = "The app it connects to";
+
+/// Why a check of a server that passes calls on to an app on its own machine
+/// (Burp Suite's) did not pass, where nothing listens at the app's address:
+/// what to do, never the server's own log. "is not running" is what the hub
+/// reads as an outage that may pass by itself, as any app closed is.
+pub fn local_app_closed(at: &str) -> String {
+    format!("{LOCAL_APP} is not running, or its server is off: nothing answers at {at}. Open it there, then test again")
+}
+
+/// [`local_app_closed`]'s words with the app's `name` in them; any other
+/// reason as it is.
+pub fn local_app_named(reason: String, name: &str) -> String {
+    match reason.strip_prefix(LOCAL_APP) {
+        Some(rest) => format!("{name}{rest}"),
+        None => reason,
+    }
+}
+
 /// The owner's one click that opens a pane of Privacy & Security on a Mac
 /// of the owner's ([`IntegrationOp::OpenPrivacyPane`]): answered once and
 /// never kept for a replay (a replay would open it with nobody watching).
