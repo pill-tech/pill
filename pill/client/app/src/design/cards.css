@@ -59,9 +59,12 @@ html[data-mode="paper"] {
 .iac-card.fresh {
   background: color-mix(in srgb, var(--iac-blue) 12%, var(--iac-card));
 }
-.iac-card.off > .iac-card-bd,
-.iac-card.off > .iac-card-hd {
+.iac-card.off > .iac-card-bd {
   opacity: 0.55;
+}
+/* Its title is quieter by colour, never by opacity: still read (4.5:1) on either mode's panel. */
+.iac-card.off > .iac-card-hd {
+  color: var(--u-text-2);
 }
 /* The icons a card, its sheet and the ledger draw: beside 12px and 13px words. */
 .iac-card .ic.xs,
@@ -1073,6 +1076,32 @@ html[data-u-at="desk"] .pjp .shl-r {
   margin-inline-start: -12px;
   white-space: nowrap;
 }
+/* Terms on their way: each value a still bar on its own line (as `.iac-card-ph`), so the rows stand as they will. */
+.capr[data-waiting] > .nip-kv dd::before,
+.capr-does dd.capr-w::before {
+  content: "";
+  display: inline-block;
+  width: 72px;
+  height: 8px;
+  border-radius: var(--u-r-pill);
+  background: var(--u-step);
+  vertical-align: middle;
+}
+/* Its terms not read: the way on is a link, on the line's own height; what its target takes past that is given back. */
+.capr > .nip-why:has(> .lk) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 8px;
+}
+.capr > .nip-why > .lk {
+  min-height: var(--u-tap);
+  margin-block: calc((16px - var(--u-tap)) / 2);
+  color: var(--u-text);
+  font: var(--u-t-small);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
 .capr-dot {
   display: inline-block;
   width: 12px;
@@ -1097,6 +1126,19 @@ html[data-u-at="desk"] .pjp .shl-r {
 /* Where the answers would wrap (a phone, the chat's bubble) they are whole rows of one width: four as two and two, three
    in one. What ends a card's row (Open thread, Dismiss) stands under them, on the text's edge. */
 @container (max-width: 440px) {
+  /* Always its two lines here, so "and password" coming in as one is typed moves no answer. */
+  .capr > .capr-who {
+    flex-direction: column;
+  }
+  .capr-who > .capr-e2e {
+    margin-inline-start: 0;
+  }
+  .capr-who > .capr-e2e::first-letter {
+    text-transform: uppercase;
+  }
+  .capr-dot {
+    display: none;
+  }
   .capr > .nip-acts {
     display: grid;
     grid-template-columns: repeat(2, minmax(max-content, 1fr));
@@ -1111,6 +1153,10 @@ html[data-u-at="desk"] .pjp .shl-r {
     grid-column: 1 / -1;
     justify-self: start;
   }
+}
+/* Once answered, on the ask's page: its answer on the terms' own size of words, over the card's rows. */
+.capr-done > .akv-dec > .dec {
+  font: var(--u-t-read);
 }
 .iac-appr > .capr {
   padding: 0 14px 14px;

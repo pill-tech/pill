@@ -5,7 +5,7 @@
 // The password lives in this component alone while it is typed: never held (`held.ts`), never kept on the device, never
 // in an `ask.answer`. With one, Allow goes by `cards.approve`; without, every button is a plain answer.
 
-import { For, Show, createEffect, createSignal, onCleanup, untrack } from "solid-js";
+import { For, Show, createEffect, createSignal, onCleanup, onSettled, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { approveShare, shareTerms } from "../chat/cardsData";
@@ -16,9 +16,10 @@ import { str } from "../ui";
 import { plainWords } from "../shell/refusals";
 import type { BeforeSend } from "./AskCard";
 import { Facts, answerOnce } from "./PreflightApprovalPart";
-import { TERMS_AGAIN, alwaysLabel, answerNotes, guarded, maybeYet, noTerms, offersAlways, shareDone, shareHeading, termRows, waitingRows } from "./cardApproval";
-import type { ShareChoice, ShareTerms } from "./cardApproval";
+import { SETTLED, TERMS_AGAIN, alwaysLabel, answerNotes, answeredRows, guarded, maybeYet, noTerms, offersAlways, readsLive, shareChoiceOf, shareDone, shareHeading, termRows, waitingNotes, waitingRows } from "./cardApproval";
+import type { LinkOut, ShareChoice, ShareTerms } from "./cardApproval";
 import { expectRev } from "./expect";
+import { clickStart, forgetPlace, moved, onceCounts, pressCounts, standsAt } from "./focusQueue";
 import { refusedAsRewritten } from "./held";
 import { REWRITTEN, isRewrittenRefusal } from "./refusal";
 
@@ -54,9 +55,57 @@ export function CardApprovalPart(props: {
   const [shown, setShown] = createSignal(false, { ownedWrite: true });
   /** Asked for and not answered, the line being down: its terms are not on their way. */
   const [away, setAway] = createSignal(false, { ownedWrite: true });
+  /** Its terms are on their way: the room they take is kept. */
+  const waiting = () => state() === "loading" && !away();
   const [busy, setBusy] = createSignal<ShareChoice | "">("", { ownedWrite: true });
   const [why, setWhy] = createSignal("", { ownedWrite: true });
   const [tries, setTries] = createSignal(0);
+  let gone = false;
+  // Where the answers stand (`focusQueue.ts`). The room kept while the terms are read is a guess: a title or a password's
+  // line that wraps, a field's fault, the ask's words back over it, each moves them. A press begun on where another stood
+  // is not taken; nor is a yes begun before its terms could be read. While either is so, what is held is drawn so.
+  const place = `share:${id}`;
+  const yesPlace = `${place}:yes`;
+  let formEl: HTMLDivElement | undefined;
+  let actsEl: HTMLDivElement | undefined;
+  let stood: number | null = null;
+  const [shifted, setShifted] = createSignal(false, { ownedWrite: true });
+  /** A yes may be pressed: its terms have been there a moment. */
+  const [ripe, setRipe] = createSignal(false, { ownedWrite: true });
+  const shift = () => {
+    moved([place]);
+    setShifted(true);
+    onceCounts(place, () => setShifted(false), () => gone);
+  };
+  /** Its terms are here (or it has none): a yes counts from a moment later. */
+  const landed = () => {
+    setRipe(false);
+    moved([yesPlace]);
+    onceCounts(yesPlace, () => setRipe(true), () => gone);
+  };
+  /** The bubble, the card or the page the answers stand in. */
+  const within = () => formEl?.closest<HTMLElement>(".iac-appr, article.ask, .akv") ?? null;
+  const settle = () => {
+    const box = within();
+    if (!box || !actsEl) return;
+    const now = standsAt(actsEl, box);
+    const was = stood;
+    // Kept as it was over a pixel's rounding: a move made of many small steps is still one.
+    if (was !== null && Math.abs(now - was) <= 1) return;
+    stood = now;
+    if (was !== null) shift();
+  };
+  onSettled(() => {
+    const box = within();
+    if (!box || !formEl) return;
+    // Whatever comes in over the answers makes one of the boxes round them taller, its padding (a toast that stays) too.
+    const watch = new ResizeObserver(settle);
+    for (let p: Element | null = formEl; p; p = p.parentElement) {
+      watch.observe(p, { box: "border-box" });
+      if (p === box) break;
+    }
+    return () => watch.disconnect();
+  });
   let read = "";
   createEffect(
     // One key of primitives: the line's status said again reads nothing.
@@ -65,6 +114,7 @@ export function CardApprovalPart(props: {
       const ask = key.split(" ")[0]!;
       if (ask !== read) {
         // Another ask in this place: nothing of the one before it, its password above all.
+        if (read) shift();
         read = ask;
         setTerms(null);
         setPassword("");
@@ -81,6 +131,7 @@ export function CardApprovalPart(props: {
           (t) => {
             if (left) return;
             setTerms(t);
+            landed();
             setState("ready");
           },
           (e: unknown) => {
@@ -90,7 +141,10 @@ export function CardApprovalPart(props: {
             // Raised a moment ago, its terms not kept yet: asked again before it is taken to have none.
             const wait = maybeYet(reason) ? TERMS_AGAIN[nth] : undefined;
             if (wait !== undefined) again = setTimeout(() => look(nth + 1), wait);
-            else setState(noTerms(reason) ? "none" : "failed");
+            else {
+              landed();
+              setState(noTerms(reason) ? "none" : "failed");
+            }
           },
         );
       look(0);
@@ -101,7 +155,7 @@ export function CardApprovalPart(props: {
     },
   );
   createEffect(
-    () => !!terms() || (state() === "loading" && !away()),
+    () => !!terms() || waiting(),
     (told) => {
       props.onTerms?.(told);
     },
@@ -110,11 +164,17 @@ export function CardApprovalPart(props: {
     if (now !== "loading") props.onLoad?.();
   });
   const trouble = () => passwordTrouble(password());
-  /** Whether a yes can go now: the terms read (or none to read), and no password too short. */
-  const canAllow = () => busy() === "" && (state() === "ready" || state() === "none") && !trouble();
+  /** Whether a yes can go now: the terms read (or none to read) a moment ago, and no password too short. */
+  const canAllow = () => busy() === "" && (state() === "ready" || state() === "none") && ripe() && !trouble();
   // An answer is drawn before the hub takes it, which takes this off the screen: a refusal is then said in a toast.
-  let gone = false;
-  onCleanup(() => (gone = true));
+  onCleanup(() => {
+    gone = true;
+    forgetPlace(place);
+    forgetPlace(yesPlace);
+  });
+
+  /** Whether the link is out now. Not known until its terms are read; an ask that has none is a plain choice. */
+  const out = (): LinkOut => (state() === "loading" || state() === "failed" ? "unknown" : !!terms()?.alreadyPublic);
 
   const act = async (choice: ShareChoice, e: Event) => {
     if (busy()) return;
@@ -123,7 +183,7 @@ export function CardApprovalPart(props: {
     if (yes && !canAllow()) return;
     const given = yes && state() === "ready" ? password() : "";
     const told = props.onAnswer;
-    told?.(shareDone(choice, !!given, terms()?.alreadyPublic));
+    told?.(shareDone(choice, !!given, out()));
     setBusy(choice);
     setWhy("");
     let refused = "";
@@ -146,14 +206,27 @@ export function CardApprovalPart(props: {
   };
   const inProject = () => !!str(props.ask.project);
   /** What an answer does past its button's words. None for an ask that is only shaped as a share's: its own words say. */
-  const notes = () => (state() === "none" ? [] : answerNotes(terms(), offersAlways(props.part), inProject()));
+  const notes = () => {
+    const always = offersAlways(props.part);
+    if (state() === "none") return [];
+    if (waiting()) return readsLive(props.part) ? waitingNotes(always, inProject()) : answerNotes(false, always, inProject());
+    return answerNotes(out(), always, inProject());
+  };
+  const isYes = (choice: ShareChoice) => choice === "allow_once" || choice === "always";
   const Act = (p: { choice: ShareChoice; pri?: boolean; children: JSX.Element }) => (
     <Btn
       kind={p.pri ? "pri" : undefined}
       aria-busy={busy() === p.choice ? "true" : undefined}
       aria-describedby={notes().some((n) => n.choice === p.choice) ? `${id}-${p.choice}` : undefined}
-      disabled={p.choice === "allow_once" || p.choice === "always" ? !canAllow() : busy() !== ""}
-      onClick={(e) => void act(p.choice, e)}
+      disabled={isYes(p.choice) ? !canAllow() : busy() !== ""}
+      // One that only moved keeps the keyboard, which `disabled` would take from it.
+      aria-disabled={shifted() ? "true" : undefined}
+      onClick={(e) => {
+        // Moved since it was last drawn: the press was meant for what stood there.
+        settle();
+        const from = clickStart(e);
+        if (pressCounts(place, from) && (!isYes(p.choice) || pressCounts(yesPlace, from))) void act(p.choice, e);
+      }}
     >
       {p.children}
     </Btn>
@@ -168,14 +241,16 @@ export function CardApprovalPart(props: {
   };
   const rows = () => {
     const t = terms();
-    return t ? termRows(t, password(), props.headed) : state() === "loading" && !away() ? waitingRows(props.headed) : [];
+    return t ? termRows(t, password(), props.headed) : waiting() ? waitingRows(props.headed, readsLive(props.part)) : [];
   };
   const form = () => (
     <div
+      ref={(el: HTMLDivElement) => (formEl = el)}
       class={{ nip: true, capr: true, "nip-inl": !!props.inline, "u-on-panel": !!props.inline }}
       data-part={pid()}
       data-kind="card_approval"
       data-terms={state()}
+      data-waiting={waiting() ? "" : undefined}
       role="group"
       aria-labelledby={props.headed ? `${id}-h` : undefined}
       // In the chat's live log: its terms change as a password is typed, and are not read out each time.
@@ -190,7 +265,7 @@ export function CardApprovalPart(props: {
       <Facts facts={rows().map((f) => ({ ...f, tone: "normal" as const }))} label="The link" />
       <Show when={state() === "failed"}>
         <p class="nip-why" role="alert">
-          Couldn't load the link's terms{" "}
+          <span>Couldn't load link details</span>
           <button type="button" class="lk" onClick={() => setTries((n) => n + 1)}>
             Try again
           </button>
@@ -222,13 +297,13 @@ export function CardApprovalPart(props: {
             {(n) => (
               <div>
                 <dt>{n().label}</dt>
-                <dd id={`${id}-${n().choice}`}>{n().value}</dd>
+                <dd id={`${id}-${n().choice}`} class={n().value.trim() ? undefined : "capr-w"}>{n().value}</dd>
               </div>
             )}
           </For>
         </dl>
       </Show>
-      <div class="nip-acts" data-n={offersAlways(props.part) ? 4 : 3}>
+      <div ref={(el: HTMLDivElement) => (actsEl = el)} class="nip-acts" data-n={offersAlways(props.part) ? 4 : 3}>
         <Act choice="allow_once" pri>
           Allow once
         </Act>
@@ -257,5 +332,72 @@ export function CardApprovalPart(props: {
       </Show>
       {form()}
     </>
+  );
+}
+
+/**
+ * A share once answered, on the ask's own page: the answer, then the card and its link by the hub's own words, never its
+ * four options and a paragraph of terms again. `words`: the ask's own, drawn while the hub's are not to be had (it has
+ * none, they were not read, the line is down): asked again once the line is back. `onTerms`: which of the two is drawn.
+ */
+export function CardAnsweredPart(props: { ask: Row; part: Row; id: string; heading: string; decided: JSX.Element; words: JSX.Element; onTerms: (told: boolean) => void }): JSX.Element {
+  const [state, setState] = createSignal<"loading" | "ready" | "none">("loading", { ownedWrite: true });
+  const [terms, setTerms] = createSignal<ShareTerms | null>(null, { ownedWrite: true });
+  const [settled, setSettled] = createSignal(false, { ownedWrite: true });
+  let read = "";
+  createEffect(
+    // Read again on another answer, and once the line is back.
+    () => `${str(props.ask.id)} ${shareChoiceOf(props.part) ?? ""} ${status()?.line === "open" ? 1 : 0}`,
+    (key) => {
+      const ask = key.split(" ")[0]!;
+      if (ask !== read) {
+        // Another ask in this place: nothing of the one before it.
+        read = ask;
+        setTerms(null);
+        setState("loading");
+      }
+      setSettled(false);
+      let left = false;
+      let again: ReturnType<typeof setTimeout> | undefined;
+      const look = (last: boolean) =>
+        void shareTerms(ask).then(
+          (t) => {
+            if (left) return;
+            setTerms(t);
+            setSettled(last);
+            setState(t ? "ready" : "none");
+            if (t && !last) again = setTimeout(() => look(true), SETTLED);
+          },
+          () => {
+            if (!left && !untrack(terms)) setState("none");
+          },
+        );
+      look(Date.now() - Number((untrack(() => props.part.answer) as Row | undefined)?.at ?? 0) >= SETTLED);
+      return () => {
+        left = true;
+        clearTimeout(again);
+      };
+    },
+  );
+  createEffect(
+    () => state() !== "none",
+    (told) => {
+      props.onTerms(told);
+    },
+  );
+  return (
+    <Show when={state() !== "none"} fallback={props.words}>
+      <section class="akv-pt akq akq-capr" data-part={str(props.part.id)} aria-labelledby={`${props.id}-h`}>
+        <h2 class="akq-h" id={`${props.id}-h`} tabindex="-1">
+          <span class="akv-q u-sr">{props.heading}</span>
+        </h2>
+        <div class="akq-b">
+          <div class="nip capr capr-done" data-part={str(props.part.id)} data-kind="card_answered" data-terms={state()} data-waiting={terms() ? undefined : ""}>
+            <div class="akv-dec">{props.decided}</div>
+            <Facts facts={answeredRows(terms(), shareChoiceOf(props.part) ?? "decline", settled()).map((f) => ({ ...f, tone: "normal" as const }))} label="The link" />
+          </div>
+        </div>
+      </section>
+    </Show>
   );
 }

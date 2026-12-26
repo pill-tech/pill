@@ -1484,6 +1484,9 @@ struct Terms<'a> {
     /// The card's link is out and live now. Shown to the member, never in
     /// the digest: the same terms, approved, are the same link.
     already_public: bool,
+    /// The link keeps the end it has: not put out by this, nor given
+    /// another. Its time left runs on while the ask waits.
+    keeps_expiry: bool,
 }
 
 impl Terms<'_> {
@@ -1526,14 +1529,64 @@ impl SameCard {
     }
 }
 
+/// The days a link has left, to the nearest one: none once it has ended.
+fn days_left(at: Millis, now: Millis) -> i64 {
+    ((at.saturating_sub(now) as f64 / 86_400_000.0).round() as i64).max(0)
+}
+
+/// The whole hours a link has left where its days would say none: under
+/// twelve hours, 0 in its last one, -1 once it has ended (from the very
+/// moment, as [`Card::status`] has it).
+fn hours_left(at: Millis, now: Millis) -> Option<i64> {
+    match at.saturating_sub(now) {
+        ..=0 => Some(-1),
+        left => (left < 43_200_000).then_some(left / 3_600_000),
+    }
+}
+
+/// When a link ends, in the ask's words.
+fn expiry_words(expires: Option<Millis>, now: Millis) -> String {
+    let Some(at) = expires else { return "never expires".into() };
+    match (hours_left(at, now), days_left(at, now)) {
+        (Some(..0), _) => "has expired".into(),
+        (Some(0), _) => "expires in under 1 hour".into(),
+        (Some(1), _) => "expires in 1 hour".into(),
+        (Some(h), _) => format!("expires in {h} hours"),
+        (None, 1) => "expires in 1 day".into(),
+        (None, d) => format!("expires in {d} days"),
+    }
+}
+
+/// The terms an approval ask asked about, as the app is told them now
+/// (`cards.approval`): what was asked, but whether the card's link is out,
+/// and the time left on an end the link keeps, as its card stands
+/// (`card`: the one the ask is about). With none, a card still to be made or
+/// an ask kept before its card was, as it was asked.
+fn terms_now(asked: store::AskedTerms, card: Option<&Card>, now: Millis) -> Value {
+    let mut asked = asked;
+    if let Some(card) = card {
+        asked.already_public = link_is_out(card, now);
+    }
+    let ends = card.filter(|_| asked.keeps_expiry).map(|card| card.expires_at);
+    if let Some(at) = ends {
+        asked.expires_in_days = at.map(|at| days_left(at, now));
+    }
+    let mut said = json!(asked);
+    if let Some(hours) = ends.flatten().and_then(|at| hours_left(at, now)) {
+        said["expires_in_hours"] = json!(hours);
+    }
+    said
+}
+
+/// Whether anyone can open the card's link now. One past its expiry answers
+/// nobody: put out again, never "already" public.
+fn link_is_out(card: &Card, now: Millis) -> bool {
+    card.visibility == CardVisibility::PublicLink && card.status(now) == CardStatus::Active
+}
+
 /// The approval ask for a share.
 fn approval_ask(caller: &Caller, terms: &Terms<'_>, expires: Option<Millis>, now: Millis) -> Value {
-    let days = expires.map(|at| ((at - now) as f64 / 86_400_000.0).round() as i64);
-    let expiry = match days {
-        Some(1) => "expires in 1 day".to_owned(),
-        Some(d) => format!("expires in {d} days"),
-        None => "never expires".to_owned(),
-    };
+    let expiry = expiry_words(expires, now);
     let scope = if caller.project.is_some() { "in this project" } else { "from your Assistant" };
     let out = terms.already_public;
     let option = |id: &str, label: &str, consequence: &str| ChoiceOption { id: id.into(), label: label.into(), consequence: consequence.into(), blocks: Vec::new() };
@@ -1861,11 +1914,12 @@ async fn gate(way: &WayIn, cards: &Cards, caller: &Caller, explicit: bool, blank
     let asked = store::AskedTerms {
         title: terms.title.to_owned(),
         kind: terms.kind.to_owned(),
-        expires_in_days: expires.map(|at| ((at - now) as f64 / 86_400_000.0).round() as i64),
+        expires_in_days: expires.map(|at| days_left(at, now)),
         password: terms.password_by,
         replaces_yours: terms.replaces_yours,
         preview_hidden: terms.og == CardOgMode::Minimal || terms.password_by.is_some(),
         already_public: terms.already_public,
+        keeps_expiry: terms.keeps_expiry,
     };
     let about = CardId::parse(terms.target).ok();
     cards.blocking(move |store| store.record_approval(&id, &thread, &digest, &asked, about.as_ref(), same_card.content.as_deref(), now)).await??;
@@ -2363,7 +2417,7 @@ async fn create(way: &WayIn, cards: &Cards, caller: &Caller, actor: &Actor, a: C
     let mut members_password = None;
     if visibility == CardVisibility::PublicLink {
         let kind = payload.subkind().unwrap_or(payload.kind());
-        let terms = Terms { target: "new", title: payload.title(), kind, expires_in_days: a.expires_in_days, no_expiry: a.no_expiry, password_by: a.password.as_ref().map(|_| PasswordBy::Agent), replaces_yours: false, og: og_mode, already_public: false };
+        let terms = Terms { target: "new", title: payload.title(), kind, expires_in_days: a.expires_in_days, no_expiry: a.no_expiry, password_by: a.password.as_ref().map(|_| PasswordBy::Agent), replaces_yours: false, og: og_mode, already_public: false, keeps_expiry: false };
         let (shown, html) = (payload.clone(), a.html.clone());
         let content = cards.blocking(move |_| content_digest(&shown, html.as_deref())).await??;
         // A link that never expires needs the member's own word or his
@@ -2629,9 +2683,8 @@ async fn update(way: &WayIn, cards: &Cards, caller: &Caller, a: CardUpdate, now:
         } else {
             None
         };
-        // One past its expiry answers nobody: put out again, never "already".
-        let already_public = card.visibility == CardVisibility::PublicLink && card.status(now) == CardStatus::Active;
-        let terms = Terms { target: &target, title: card.payload.title(), kind: &kind, expires_in_days: a.expires_in_days, no_expiry: a.no_expiry, password_by, replaces_yours, og: og_after, already_public };
+        let already_public = link_is_out(&card, now);
+        let terms = Terms { target: &target, title: card.payload.title(), kind: &kind, expires_in_days: a.expires_in_days, no_expiry: a.no_expiry, password_by, replaces_yours, og: og_after, already_public, keeps_expiry: !publishing && new_expiry.is_none() };
         let expires = new_expiry.unwrap_or(if publishing { expiry_of(None, false, CardVisibility::PublicLink, now)? } else { card.expires_at });
         // Loosening a link that is out, or dropping its expiry, needs the
         // member's word or answer; blanket approval covers a new link alone,

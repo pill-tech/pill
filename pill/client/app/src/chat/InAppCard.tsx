@@ -47,7 +47,7 @@ import {
   typeWord,
 } from "./cards";
 import type { Big, CardContent, CardTable, CardView, FeedCard, Row } from "./cards";
-import { cardAction, changedOf, getCard, revokeCard, shareCard } from "./cardsData";
+import { FILES_RELEASED, cardAction, changedOf, getCard, revokeCard, shareCard, whyNotDrawn } from "./cardsData";
 import type { Got } from "./cardsData";
 
 /** How many rows, items or steps a card shows in the chat before Expand shows them all. */
@@ -88,7 +88,7 @@ export function InAppCard(props: { card: FeedCard; thread: string | null; onLoad
           }
           queueMicrotask(() => props.onLoad?.());
         })
-        .catch((e: unknown) => !left && setFailed(lineDown(e) ? "Offline" : "Couldn't load this card"));
+        .catch((e: unknown) => !left && setFailed(whyNotDrawn(e)));
       return () => {
         left = true;
       };
@@ -139,7 +139,8 @@ export function InAppCard(props: { card: FeedCard; thread: string | null; onLoad
         </Match>
         <Match when={content()}>{(c) => <CardBody content={c()} thread={props.thread} id={props.card.id} inline drawnIn={props.drawnIn} onLoad={props.onLoad} onExpand={() => setExpanded(true)} />}</Match>
       </Switch>
-      <Show when={view()}>{(v) => <CardStrip view={v()} content={content()} onExpand={v().status !== "revoked" && expandable(content()) ? () => setExpanded(true) : undefined} />}</Show>
+      {/* Its files let go, it says so itself: no "Link expired" under it, nor an Expand of what is gone. */}
+      <Show when={failed() !== FILES_RELEASED && view()}>{(v) => <CardStrip view={v()} content={content()} onExpand={v().status !== "revoked" && expandable(content()) ? () => setExpanded(true) : undefined} />}</Show>
       <Sheet open={expanded() && !!content()} title={title()} wide onClose={() => setExpanded(false)} class="iac-card-sheet">
         <Show when={content()}>{(c) => <CardBody content={c()} thread={props.thread} id={props.card.id} inline={false} drawnIn={props.drawnIn} />}</Show>
       </Sheet>

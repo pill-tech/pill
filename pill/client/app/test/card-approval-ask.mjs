@@ -23,8 +23,8 @@ export function approvalAsk({ title = "December payroll", project = true, always
   };
 }
 
-/** What `cards.approval` says of one. */
-export const approvalTerms = ({ title = "December payroll", kind = "stat", days = 7, by = null, replaces = false, hidden = false, live = false } = {}) => ({ title, kind, expires_in_days: days, password: by, replaces_yours: replaces, preview_hidden: hidden || !!by, already_public: live });
+/** What `cards.approval` says of one, in one object: its terms, and whether the hub knows its card and used the answer. */
+export const approvalTerms = ({ title = "December payroll", kind = "stat", days = 7, by = null, replaces = false, hidden = false, live = false, hours = null, known = live, used = false } = {}) => ({ title, kind, expires_in_days: days, ...(hours === null ? {} : { expires_in_hours: hours }), password: by, replaces_yours: replaces, preview_hidden: hidden || !!by, already_public: live, card_known: known, used });
 
 /** The ask's one part as its row keeps it. */
 export function approvalPart(opts) {

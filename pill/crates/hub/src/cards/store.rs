@@ -106,6 +106,10 @@ pub struct AskedTerms {
     /// out as it is, and only keeping the card in Pill takes it down.
     #[serde(default)]
     pub already_public: bool,
+    /// The link keeps the end its card has: the days asked are only what
+    /// was left of it then.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keeps_expiry: bool,
 }
 
 /// Who set a link's password.
@@ -1231,7 +1235,7 @@ mod tests {
         assert_eq!(store.approval(&ask(1)).unwrap().unwrap().password, Some(ApprovedPassword { hash: "h".into(), command: "c".into() }));
         assert_eq!((store.asks_about(&ask(1)).unwrap(), store.asked_about_cards().unwrap()), (None, Vec::new()), "it names no card");
         // One kept since does, till it is spent.
-        let asked = AskedTerms { title: "Weight".into(), kind: "stat".into(), expires_in_days: Some(7), password: None, replaces_yours: false, preview_hidden: false, already_public: false };
+        let asked = AskedTerms { title: "Weight".into(), kind: "stat".into(), expires_in_days: Some(7), password: None, replaces_yours: false, preview_hidden: false, already_public: false, keeps_expiry: false };
         let c = card(1, None, 5);
         store.record_approval(&ask(2), &thread, "digest", &asked, Some(&c.id), None, 6).unwrap();
         assert_eq!((store.asks_about(&ask(2)).unwrap(), store.asked_about_cards().unwrap()), (Some(c.id.clone()), vec![ask(2)]));
@@ -1253,7 +1257,7 @@ mod tests {
         let store = Store::open(&dir).unwrap();
         let ask = |n: u8| AskId::parse(&format!("ask_01JD00000000000000000000{n:02}")).unwrap();
         let thread = ThreadId::parse("thr_01JD0000000000000000000001").unwrap();
-        let asked = AskedTerms { title: "Weight".into(), kind: "stat".into(), expires_in_days: Some(7), password: None, replaces_yours: false, preview_hidden: false, already_public: false };
+        let asked = AskedTerms { title: "Weight".into(), kind: "stat".into(), expires_in_days: Some(7), password: None, replaces_yours: false, preview_hidden: false, already_public: false, keeps_expiry: false };
         let (out, other) = (card(1, None, 10), card(2, None, 10));
         for (n, about) in [(1, &out), (2, &out), (3, &other)] {
             store.put(about, Some(&[])).unwrap();
@@ -1308,7 +1312,7 @@ mod tests {
         let store = Store::open(&dir).unwrap();
         let ask = AskId::parse("ask_01JD0000000000000000000001").unwrap();
         let thread = ThreadId::parse("thr_01JD0000000000000000000001").unwrap();
-        let asked = AskedTerms { title: "Weight".into(), kind: "stat".into(), expires_in_days: Some(7), password: Some(PasswordBy::Agent), replaces_yours: false, preview_hidden: true, already_public: false };
+        let asked = AskedTerms { title: "Weight".into(), kind: "stat".into(), expires_in_days: Some(7), password: Some(PasswordBy::Agent), replaces_yours: false, preview_hidden: true, already_public: false, keeps_expiry: false };
         store.record_approval(&ask, &thread, "digest", &asked, None, Some("one"), 5).unwrap();
         let kept = store.approval(&ask).unwrap().unwrap();
         assert_eq!((kept.asked, kept.content.as_deref()), (Some(asked), Some("one")));
@@ -1328,7 +1332,7 @@ mod tests {
         // Those a link opened over: the thread's own for these terms that
         // hold no password, spent with the card, one spent already no fault.
         let more: Vec<AskId> = (2..=4).map(|n| AskId::parse(&format!("ask_01JD000000000000000000000{n}")).unwrap()).collect();
-        let asked = AskedTerms { title: "Weight".into(), kind: "stat".into(), expires_in_days: Some(7), password: None, replaces_yours: false, preview_hidden: false, already_public: false };
+        let asked = AskedTerms { title: "Weight".into(), kind: "stat".into(), expires_in_days: Some(7), password: None, replaces_yours: false, preview_hidden: false, already_public: false, keeps_expiry: false };
         for (ask, terms, at) in [(&more[0], "digest", 7), (&more[1], "digest", 6), (&more[2], "other", 5)] {
             store.record_approval(ask, &thread, terms, &asked, None, Some(if at == 7 { "two" } else { "one" }), at).unwrap();
         }

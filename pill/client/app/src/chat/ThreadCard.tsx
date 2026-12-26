@@ -11,7 +11,7 @@ import { Match, Switch, createEffect, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { useRow } from "../sync";
 import { InAppCard } from "./InAppCard";
-import { readCardIn, whyNotDrawn } from "./cardsData";
+import { FILES_RELEASED, readCardIn, whyNotDrawn } from "./cardsData";
 import type { Got } from "./cardsData";
 import type { CardView } from "./cards";
 
@@ -126,7 +126,7 @@ export function ThreadCard(props: { id: string; thread: string; messageable?: bo
         <Match when={why()}>
           {(w) => (
             <div class="iac-card">
-              <p class="iac-card-gone">{w()}</p>
+              <p class="iac-card-gone">{w() === FILES_RELEASED ? "Card expired \u00b7 files removed" : w()}</p>
             </div>
           )}
         </Match>

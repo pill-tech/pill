@@ -36,6 +36,7 @@ import { VoiceBar, VoiceNotice, dictatingIn, useVoiceHost } from "../dictation/v
 import { signAnswer, wordsDecision } from "./dictatedAnswer";
 import { NOTE_UPLOADING, noteCarried, noteGoing } from "./noteWords";
 import { expectRev } from "./expect";
+import { shareSaid } from "./cardApproval";
 import { contextOf, joinWords, noteWith, sourceThread, takesNote, trailAt } from "./lead";
 import { AskOrigin, OpenThread } from "./AskOrigin";
 import { Lead, NoteField, NoteToggle, SavedNote, SURFACE as CARD_SURFACE, noting } from "./Note";
@@ -1047,7 +1048,7 @@ function OpenSetup(props: { part: Row }): JSX.Element {
 }
 
 /** The sent answer: its decision line, the note given with it, then its reasons and conditions folded. */
-export function Decided(props: { part: Row; key: string; full?: boolean }): JSX.Element {
+export function Decided(props: { part: Row; key: string; full?: boolean; line?: string }): JSX.Element {
   const d = createMemo(() => decision(props.part));
   // On the ask's own screen an answer in words is read whole, as it was written, never folded under Why.
   const whole = () => {
@@ -1098,7 +1099,7 @@ export function Decided(props: { part: Row; key: string; full?: boolean }): JSX.
     >
       <p class="dec">
         {/* Files are named on their own chips under it: the line only says they went. */}
-        <b>{files() ? "Uploaded" : d().line}</b>
+        <b>{files() ? "Uploaded" : (props.line ?? d().line)}</b>
         <Show when={by()}>
           <span class="q num">{by()}</span>
         </Show>
@@ -1471,7 +1472,7 @@ function Part(props: { ask: string; askRow?: Row; title: string; part: Row; firs
           <p class="q">Not answered</p>
         </Show>
       </Show>
-      <Show when={!props.part.answer} fallback={<Decided part={props.part} key={`${props.ask}-${id()}`} />}>
+      <Show when={!props.part.answer} fallback={<Decided part={props.part} key={`${props.ask}-${id()}`} line={drawsCardApproval(props.part) ? shareSaid(props.part, !!str(props.askRow?.project)) : undefined} />}>
         <Show when={props.live && !props.pending}>
           {/* On the record's own asks, what the part would do as blocks, drawn here: they stand for its plain words
               (`nat`), whole under "Full change", unless one was cut, when the words are drawn as well. Its fields open,

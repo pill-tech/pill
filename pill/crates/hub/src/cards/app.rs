@@ -25,6 +25,11 @@
 //!
 //! - `cards.approval {ask}`: the link's terms a share's approval ask asked
 //!   about, from the hub's own record of it; refused for any other ask.
+//!   Whether the link is out already (`already_public`), and the time left
+//!   on an end it keeps (`expires_in_days`, with `expires_in_hours` under
+//!   twelve hours, -1 once ended), are the card's as it stands now, where
+//!   the hub knows the card it is about (`card_known`). `used`: the answer
+//!   was carried out on it.
 //! - `cards.approve {ask, choice, password, expect_rev?}`: *Allow once* or
 //!   *Always allow* on a share's approval ask, with the password the member
 //!   sets for its link: its hash is kept beside the approval, then the ask
@@ -272,7 +277,12 @@ pub async fn read(way: &WayIn, actor: &Actor, name: &str, args: Value) -> Result
             let a: OnAsk = args_of(name, args)?;
             let kept = approval_of(&cards, &a.ask).await?;
             ask_of(way, actor, &a.ask).await?;
-            Ok(json!({ "terms": kept.asked, "used": kept.used_by.is_some() }))
+            let used = kept.used_by.is_some();
+            let ask = a.ask;
+            let card = cards.blocking(move |store| store.asks_about(&ask)?.map_or(Ok(None), |id| store.get(&id))).await??;
+            let terms = kept.asked.map(|asked| super::terms_now(asked, card.as_ref(), now));
+            // Of no card it knows, `already_public` is only as it was asked.
+            Ok(json!({ "terms": terms, "used": used, "card_known": card.is_some() }))
         }
         APPROVE_READ => {
             let a: ApproveArgs = args_of(name, args)?;

@@ -32,7 +32,8 @@ import { CONNECT_PART_HEADING, ConnectHeading, ConnectPart, drawsAsConnect } fro
 import { OutwardDraftPart, isOutwardDraftPart } from "./OutwardDraftPart";
 import { outwardDraftsOffered } from "./outwardDraftOffered";
 import { PreflightApprovalPart, isPreflightPart } from "./PreflightApprovalPart";
-import { CardApprovalPart } from "./CardApprovalPart";
+import { CardAnsweredPart, CardApprovalPart } from "./CardApprovalPart";
+import { shareChoiceOf, shareSaid } from "./cardApproval";
 import { drawsCardApproval } from "../chat/cardsData";
 import { SecretLeasePart, isSecretLeasePart } from "./SecretLeasePart";
 import { PageReview, PageView } from "./PageReview";
@@ -196,7 +197,7 @@ function ReadPart(props: { ask: Row; part: Row; id: string; n: number | null; th
         <Switch>
           <Match when={answer()}>
             <div class="rd-dec akv-dec">
-              <Decided part={props.part} key={`akv-${str(props.ask.id)}-${pid()}`} full />
+              <Decided part={props.part} key={`akv-${str(props.ask.id)}-${pid()}`} full line={drawsCardApproval(props.part) ? shareSaid(props.part, !!str(props.ask.project)) : undefined} />
             </div>
           </Match>
           <Match when={str(props.ask.state) === "answered"}>
@@ -360,6 +361,10 @@ function AskOfRecord(props: { id: string }): JSX.Element {
    */
   const [termsTold, setTermsTold] = createSignal(true, { ownedWrite: true });
   const shareTold = createMemo(() => termsTold() && answerable() && shown().length === 1 && !shown()[0]!.answer && drawsCardApproval(shown()[0]!));
+  /** The page is one share answered with a button: the answer and the hub's terms for it, in place of the ask's words
+   *  (`answeredTold`: while those terms are to be had). */
+  const [answeredTold, setAnsweredTold] = createSignal(true, { ownedWrite: true });
+  const shareAnswered = createMemo(() => member() && !open() && shown().length === 1 && !!shareChoiceOf(shown()[0]!) && drawsCardApproval(shown()[0]!));
   const numbers = createMemo(() => new Map(shown().length > 1 ? shown().map((p, i) => [str(p.id), i + 1] as const) : []));
   const openParts = createMemo(() => shown().filter((p) => !p.answer));
   // Asked when the ask was first drawn: any other arrived by an answer picked since.
@@ -1551,7 +1556,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
       <Dismissed ask={ask()!} id={`akv-${props.id}-wd`} class="akv-wd">
         {(note) => <Words text={note} id={`akv-${props.id}-wn`} class="akm" />}
       </Dismissed>
-      <Ledger ask={ask()!} id={`akv-${props.id}-l`} questions={shown().length > 1 ? shown().map((p) => ({ part: str(p.id), n: numbers().get(str(p.id))!, heading: headingOf(p) })) : []} onJump={jump} told={shareTold()} changesOpen={changesOpen()} noteTo={noteTo()} />
+      <Ledger ask={ask()!} id={`akv-${props.id}-l`} questions={shown().length > 1 ? shown().map((p) => ({ part: str(p.id), n: numbers().get(str(p.id))!, heading: headingOf(p) })) : []} onJump={jump} told={shareTold() || (shareAnswered() && answeredTold())} changesOpen={changesOpen()} noteTo={noteTo()} />
       {/* A revision the ask pins (DELIVERABLES_UNIFIED_SPEC 11.4): the file itself, between the facts and the question. */}
       <AskPin ask={props.id}
         askRev={ask()?.rev as number | string | undefined}
@@ -1821,6 +1826,20 @@ function AskOfRecord(props: { id: string }): JSX.Element {
               }
             >
             <Show
+              when={!shareAnswered()}
+              fallback={
+                <CardAnsweredPart
+                  ask={ask()!}
+                  part={p()}
+                  id={`akv-${props.id}-${str(p().id)}`}
+                  heading={headingOf(p())}
+                  decided={<Decided part={p()} key={`akv-${props.id}-${str(p().id)}`} full line={shareSaid(p(), !!str(ask()?.project))} />}
+                  words={<ReadPart ask={ask()!} part={p()} id={`akv-${props.id}-${str(p().id)}`} n={numbers().get(str(p().id)) ?? null} thread={threadId()} watch={() => ask()?.rev} />}
+                  onTerms={setAnsweredTold}
+                />
+              }
+            >
+            <Show
               when={partLive(p())}
               fallback={<ReadPart ask={ask()!} part={p()} id={`akv-${props.id}-${str(p().id)}`} n={numbers().get(str(p().id)) ?? null} thread={threadId()} watch={() => ask()?.rev} />}
             >
@@ -1839,6 +1858,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
                 notes={notesFor(p())}
                 rqOptTarget={rqOn() && optTarget() === str(p().id)}
               />
+            </Show>
             </Show>
             </Show>
             </Show>

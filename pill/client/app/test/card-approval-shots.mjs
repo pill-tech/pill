@@ -13,7 +13,20 @@
 //   inbox-live         A change to a link that is out already: its status, and what each no leaves of it.
 //   thread-live        The same change as its card in its thread.
 //   chat-live          The same change in the In-app chat.
-//   chat-kept          Keep in-app pressed there: the line in its place, the link not said to be down yet.
+//   chat-kept          Keep in-app pressed there: the line in its place, the link taken down.
+//   chat-failed        A change whose terms the hub could not read: what each no does of any live link.
+//   chat-moved         On a phone, as its details land and move its answers: all four held, for about half a second.
+//   inbox-hours        A live link that ends within hours: how many, never "In 0 days".
+//   inbox-kept         That ask's page once answered.
+//   inbox-allowed      A share's page once allowed.
+//   inbox-declined     A live link's change declined: its page, the link still public.
+//   inbox-always       A project's share always allowed: its page. (inbox-always-home: the Assistant's.)
+//   inbox-loading      A live link's change, its terms on their way: a still bar for each value.
+//   answered-loading   An answered share's page, its terms on their way.
+//   inbox-long         A card whose title wraps. (thread-long: in its thread.)
+//   inbox-failed       Its terms not read: the ask's own words back over it. (thread-failed: in its thread.)
+//   chat-expired       An expired card whose files were let go, in the chat.
+//   thread-expired     The same card named in a thread.
 //   thread-waiting     A thread opened cold with its hub away, no welcome yet: the quiet place where a card is named.
 //   thread             The same ask as its card in the project thread.
 //   chat               The In-app chat: the assistant's share, asked for in a bubble.
@@ -31,6 +44,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
 import { approvalAsk, approvalTerms } from "./card-approval-ask.mjs";
+import { pub, view } from "./cards-fixture.mjs";
 
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
 const out = resolve(process.argv[2] ?? "card-approval-shots");
@@ -53,6 +67,22 @@ const NAMES = {
   "thread-live": "In the thread, already public",
   "chat-live": "In-app chat, already public",
   "chat-kept": "In-app chat, kept in-app",
+  "chat-failed": "In-app chat, details not loaded",
+  "chat-moved": "In-app chat, just moved",
+  "inbox-hours": "Inbox, ends within hours",
+  "inbox-kept": "Inbox, answered: kept in-app",
+  "inbox-allowed": "Inbox, answered: allowed",
+  "inbox-declined": "Inbox, answered: declined",
+  "inbox-always": "Inbox, answered: always, project",
+  "inbox-always-home": "Inbox, answered: always, Assistant",
+  "inbox-loading": "Inbox, link details loading",
+  "answered-loading": "Inbox, answered, loading",
+  "inbox-long": "Inbox, long title",
+  "thread-long": "In the thread, long title",
+  "inbox-failed": "Inbox, details not loaded",
+  "thread-failed": "In the thread, details not loaded",
+  "chat-expired": "In-app chat, card expired",
+  "thread-expired": "In the thread, card expired",
   "thread-waiting": "A card while connecting",
   "inbox-row": "Inbox, its row",
   "inbox-split": "Inbox, beside the list",
@@ -67,8 +97,9 @@ const NAMES = {
   "chat-answered": "In-app chat, allowed",
 };
 
-/** What the chat says once a live link's card is kept in Pill: its link on the way down, never down already. */
-const KEPT = "Kept in-app \u00b7 link coming down";
+/** What the chat says once a live link's card is kept in Pill, and what a card whose files were let go says. */
+const KEPT = "Kept in-app \u00b7 link taken down";
+const RELEASED = "Expired \u00b7 files removed";
 /** A card a thread's words name, and those words. */
 const CARD = "crd_01JDPC30000000000000000012";
 const NAMED = (member) => [
@@ -106,18 +137,18 @@ const READ = (root, finger) => `(() => {
   for (const x of el.querySelectorAll('*:not(.capr-e2e, .capr-dot)')) { const b = x.getBoundingClientRect(); if (b.width && (b.right > r.right + 1 || b.left < r.left - 1)) found.push('past the edge: ' + (x.className || x.tagName)); }
   const buttons = [...el.querySelectorAll('.u-btn')];
   for (const b of buttons) { const c = b.getBoundingClientRect(), s = b.querySelector('span'); if (${finger} && c.height < 44) found.push(b.textContent + ' ' + Math.round(c.height) + 'px'); if (s && s.scrollWidth > s.clientWidth + 1) found.push(b.textContent + ' is cut'); if (parseFloat(getComputedStyle(b).borderRadius) < c.height / 2 - 1) found.push(b.textContent + ' is no pill'); }
-  const input = el.querySelector('input'); if (${finger} && input.getBoundingClientRect().height < 44) found.push('field under 44px');
+  const input = el.querySelector('input'); if (${finger} && input && input.getBoundingClientRect().height < 44) found.push('field under 44px');
   const lines = new Map(); for (const b of buttons) { const t = Math.round(b.getBoundingClientRect().top); lines.set(t, [...(lines.get(t) ?? []), b.textContent.trim()]); }
   if (lines.size > 1 && [...lines.values()].some((l) => l.length === 1)) found.push('a button alone on its line: ' + JSON.stringify([...lines.values()]));
   if (/An agent wants to share/.test(document.querySelector('.main.akv, .th article.ask')?.innerText ?? '')) found.push('the terms are said twice');
   const alone = document.querySelector('.main.akv .akq-capr'), over = alone ? Math.round(alone.querySelector('.akq-b').getBoundingClientRect().top - alone.getBoundingClientRect().top) : 0; if (over) found.push(over + 'px kept over the terms for a question that is not shown');
-  const eye = el.querySelector('.u-reveal-b')?.getBoundingClientRect(), field = input.getBoundingClientRect(); if (!eye || eye.right > field.right + 1 || eye.left < field.left || (${finger} && Math.min(eye.width, eye.height) < 44)) found.push('Show is not in its field, or under 44px');
-  const who = el.querySelector('.capr-who'), dot = el.querySelector('.capr-dot').getBoundingClientRect(), [one, two] = [...who.children].map((x) => x.getBoundingClientRect()); if (two.top > one.top + 2 ? dot.right > who.getBoundingClientRect().left + 1 : dot.left < one.right - 13) found.push('the dot hangs, or stands on a word');
+  const eye = el.querySelector('.u-reveal-b')?.getBoundingClientRect(), field = input?.getBoundingClientRect(); if (field && (!eye || eye.right > field.right + 1 || eye.left < field.left || (${finger} && Math.min(eye.width, eye.height) < 44))) found.push('Show is not in its field, or under 44px');
+  const who = el.querySelector('.capr-who'); if (who) { const dot = el.querySelector('.capr-dot').getBoundingClientRect(), [one, two] = [...who.children].map((x) => x.getBoundingClientRect()); if (two.top > one.top + 2 ? dot.right > who.getBoundingClientRect().left + 1 : dot.left < one.right - 13) found.push('the dot hangs, or stands on a word'); }
   const last = buttons.at(-1).getBoundingClientRect(); if (last.bottom > innerHeight || r.top < 0) found.push('not whole in view: ' + Math.round(r.top) + '..' + Math.round(last.bottom) + ' of ' + innerHeight);
   const log = el.closest('.iac-log'); if (log && last.bottom > log.getBoundingClientRect().bottom + 1) found.push('its answers are under the composer by ' + Math.round(last.bottom - log.getBoundingClientRect().bottom) + 'px');
   const edges = [...el.querySelectorAll('.nip-kv dd, .capr-does dd')].map((x) => x.getBoundingClientRect().left); if (Math.max(...edges) - Math.min(...edges) > 1) found.push('its values stand on two edges: ' + [...new Set(edges.map(Math.round))]);
   for (const x of el.querySelectorAll('.capr-does dd')) if (x.getBoundingClientRect().height > 17) found.push('wraps: ' + x.textContent);
-  const first = el.querySelector('.nip-kv dd'), f = first.getBoundingClientRect(); if (!first.contains(document.elementFromPoint(f.left + 4, f.top + f.height / 2))) found.push('its first term is covered');
+  const first = el.querySelector('.nip-kv dd, .capr-does dd'), f = first.getBoundingClientRect(); if (!first.contains(document.elementFromPoint(f.left + 4, f.top + f.height / 2))) found.push('its first term is covered');
   if (!buttons.at(-1).contains(document.elementFromPoint(last.left + last.width / 2, last.bottom - 4))) found.push('its answers are covered');
   return { found, words: buttons.map((b) => b.textContent.trim()), facts: [...el.querySelectorAll('.nip-kv > div')].map((d) => [...d.children].map((c) => c.textContent.trim()).join(' ')), does: [...el.querySelectorAll('.capr-does > div')].map((d) => [...d.children].map((c) => c.textContent.trim()).join(' ')), held: buttons.filter((b) => b.disabled).map((b) => b.textContent.trim()), hint: el.querySelector('.u-field-h')?.textContent.trim(), who: el.querySelector('.iac-share-note')?.textContent.trim() ?? '', lines: [...lines.values()] };
 })()`;
@@ -222,12 +253,108 @@ for (const d of DEVICES) {
         await shot("inbox-replaces", ".main.akv", (s, found) => same(found, "password", s.facts[3], "Password Set by the agent, in place of yours"));
         const changes = (s, found) => {
           same(found, "status", s.facts[0], "Status Already public");
-          same(found, "what each answer does", s.does.slice(-2), ["Keep in-app Agent takes the link down", "Decline Link stays public"]);
+          same(found, "what each answer does", s.does.slice(-2), ["Keep in-app Takes down the link", "Decline Leaves the link public"]);
         };
         await go({ project: null, screen: { kind: "needs", ask: live } });
         await app.until(`document.querySelector('.main.akv .capr .nip-kv')?.innerText.includes('Already public')`, 30_000);
         await center(".main.akv");
         await shot("inbox-live", ".main.akv", changes);
+        // Raised anew in each mode, as each is answered: one that ends within hours, kept in-app; and one allowed.
+        const soon = raise(await thread({ project, title: "Rent reminder" }), { title: "Rent, January", live: true, expires: "expires in 5 hours" });
+        const plain = raise(await thread({ project, title: "Weekly numbers" }), { title: "Weekly numbers" });
+        const longer = raise(await thread({ project, title: "Roadmap link" }), { title: "Roadmap", live: true, expires: "expires in 30 days" });
+        await app.run(`__pill.inApp.cards(${J({ cards: [], approvals: { [soon]: approvalTerms({ title: "Rent, January", days: 0, hours: 5, live: true }), [plain]: approvalTerms({ title: "Weekly numbers" }), [longer]: approvalTerms({ title: "Roadmap", days: 30, live: true }), [live]: approvalTerms({ days: 30, live: true }), [asked]: approvalTerms() } })})`);
+        const answer = async (ask, word) => {
+          await go({ project: null, screen: { kind: "needs", ask } });
+          await app.until(`!!document.querySelector('.main.akv .capr[data-terms="ready"] input')`, 30_000);
+          await center(".main.akv");
+          if (ask === soon) await shot("inbox-hours", ".main.akv", (s, found) => {
+            changes(s, found);
+            if (!s.facts.includes("Expires In 5 hours")) found.push(`ends ${J(s.facts)}`);
+          });
+          await wait(900);
+          await app.run(`([...document.querySelectorAll('.main.akv .capr .u-btn')].find((b) => b.textContent.trim() === ${J(word)}).click(), true)`);
+          for (let i = 0; i < 50 && rows().find((a) => a.id === ask).state === "open"; i++) await wait(200);
+        };
+        const ANSWERED = `(() => { const el = document.querySelector('.main.akv'); return { found: document.documentElement.scrollWidth > innerWidth + 1 ? ['the page scrolls sideways'] : [], facts: [...el.querySelectorAll('.capr-done .nip-kv > div')].map((d) => [...d.children].map((c) => c.textContent.trim()).join(' ')), words: el.innerText.replace(/\\s+/g, ' ').trim() }; })()`;
+        for (const [ask, word, scene, want] of [[soon, "Keep in-app", "inbox-kept", "Card Rent, January|Type Stat|Link Not public"], [plain, "Allow once", "inbox-allowed", "Card Weekly numbers|Type Stat|Link Public"], [longer, "Decline", "inbox-declined", "Card Roadmap|Type Stat|Link Public"]]) {
+          await answer(ask, word);
+          await go({ project: null, screen: { kind: "usage" } });
+          await app.until(`!document.querySelector('.main.akv')`, 15_000);
+          // As the hub says each once its answer is carried out: kept, its link is down; allowed, its card is out.
+          if (ask !== longer) await app.run(`__pill.inApp.cards(${J({ cards: [], approvals: { [soon]: approvalTerms({ title: "Rent, January", days: 0, hours: 5, known: true }), [plain]: approvalTerms({ title: "Weekly numbers", live: true }), [longer]: approvalTerms({ title: "Roadmap", days: 30, live: true }), [live]: approvalTerms({ days: 30, live: true }), [asked]: approvalTerms() } })})`);
+          await go({ project: null, screen: { kind: "needs", ask } });
+          await app.until(`!!document.querySelector('.main.akv') && !!document.querySelector('.main.akv .capr-done[data-terms="ready"]')`, 30_000);
+          await shot(scene, null, async (s, found) => {
+            const got = await app.run(ANSWERED);
+            found.push(...got.found);
+            s.words = got.words;
+            same(found, "its rows", got.facts.join("|"), want);
+            if (/An agent wants|Recommended/.test(got.words)) found.push("the ask's own words again");
+          });
+        }
+        // Always, in a project and in the Assistant; then its page opened with its terms still on their way.
+        const always = raise(await thread({ project, title: "Team numbers" }), { title: "Team numbers" });
+        const alwaysHome = raise(await thread({ title: "Trip plans" }), { title: "Lisbon trip", project: false });
+        const LONG = "December payroll for the Dubai, Tallinn and Karachi teams, with the late bonuses and two November corrections";
+        const longIn = await thread({ project, title: "Payroll, all teams" });
+        const long = raise(longIn, { title: LONG });
+        const unreadIn = await thread({ project, title: "Budget link" });
+        const failed = raise(unreadIn, { title: "Budget", live: true });
+        const terms = { [always]: approvalTerms({ title: "Team numbers", live: true, used: true }), [alwaysHome]: approvalTerms({ title: "Lisbon trip", live: true, used: true }), [long]: approvalTerms({ title: LONG }), [live]: approvalTerms({ days: 30, live: true }), [asked]: approvalTerms() };
+        const cards = (more) => app.run(`(__pill.inApp.cards({ cards: [], approvals: { ...${J(terms)}, ${more} } }), true)`);
+        const COMING = "new Promise(() => {})";
+        const LOST = "Promise.reject(new Error('database is locked'))";
+        const afresh = async (place, until) => {
+          await go({ project: null, screen: { kind: "usage" } });
+          await app.until(`!document.querySelector('.main.akv, .th')`, 15_000);
+          await go(place);
+          await app.until(until, 30_000);
+        };
+        const needs = (ask) => ({ project: null, screen: { kind: "needs", ask } });
+        const BARS = (root) => `(() => { const el = document.querySelector(${J(root)}), v = [...el.querySelectorAll('.nip-kv dd, .capr-does dd.capr-w')], bar = getComputedStyle(v[0], '::before'); return v.length && v.every((d) => !d.textContent.trim() && getComputedStyle(d, '::before').width === '72px') && parseFloat(bar.borderRadius) >= 4 && bar.backgroundColor !== 'rgba(0, 0, 0, 0)' ? [] : ['no bar for each value']; })()`;
+        /** What its scene is about is there: the ask's own words are said again, and it may be longer than the screen. */
+        const wordsBack = (found) => found.splice(0, found.length, ...found.filter((f) => !/^(the terms are said twice|not whole in view|its first term is covered|its answers are)/.test(f)));
+        await cards("");
+        for (const [ask, scene, said] of [[always, "inbox-always", "Always allowed in project"], [alwaysHome, "inbox-always-home", "Always allowed in Assistant"]]) {
+          await answer(ask, scene === "inbox-always" ? "Always in project" : "Always in Assistant");
+          await afresh(needs(ask), `!!document.querySelector('.main.akv .capr-done[data-terms="ready"]')`);
+          await shot(scene, null, async (s, found) => {
+            const got = await app.run(ANSWERED);
+            found.push(...got.found);
+            s.words = got.words;
+            if (!got.words.includes(said) || !got.facts.includes("Link Public")) found.push(`says ${J(got)}`);
+          });
+        }
+        await cards(`${J(live)}: ${COMING}, ${J(always)}: ${COMING}`);
+        await afresh(needs(live), `!!document.querySelector('.main.akv .capr[data-waiting]')`);
+        await center(".main.akv");
+        await shot("inbox-loading", ".main.akv", async (s, found) => {
+          found.push(...(await app.run(BARS(".main.akv .capr"))));
+          same(found, "held", s.held, ["Allow once", "Always in project"]);
+        });
+        await afresh(needs(always), `!!document.querySelector('.main.akv .capr-done[data-waiting]')`);
+        await shot("answered-loading", null, async (s, found) => found.push(...(await app.run(BARS(".main.akv .capr-done")))));
+        await cards(`${J(failed)}: ${LOST}`);
+        await afresh(needs(long), `document.querySelector('.main.akv .capr .nip-kv')?.innerText.includes('Karachi')`);
+        await center(".main.akv");
+        await shot("inbox-long", ".main.akv", (s, found) => same(found, "card", s.facts[0], `Card ${LONG}`));
+        await afresh({ project, screen: { kind: "thread", id: longIn } }, `document.querySelector('.th article.ask .capr .nip-kv')?.innerText.includes('Karachi')`);
+        await center(".th article.ask");
+        await shot("thread-long", ".th article.ask", (_, found) => wordsBack(found));
+        await cards(`${J(failed)}: ${LOST}`);
+        const notRead = (s, found) => {
+          wordsBack(found);
+          same(found, "what each no does", s.does.slice(-2), ["Keep in-app Takes down any live link", "Decline Leaves any live link public"]);
+          same(found, "held", s.held, ["Allow once", "Always in project"]);
+        };
+        await afresh(needs(failed), `!!document.querySelector('.main.akv .capr[data-terms="failed"]')`);
+        await shot("inbox-failed", ".main.akv", notRead);
+        await cards(`${J(failed)}: ${LOST}`);
+        await afresh({ project, screen: { kind: "thread", id: unreadIn } }, `!!document.querySelector('.th article.ask .capr[data-terms="failed"]')`);
+        await center(".th article.ask");
+        await shot("thread-failed", ".th article.ask", notRead);
+        await cards("");
         await go({ project, screen: { kind: "thread", id: extend } });
         await app.until(`document.querySelector('.th article.ask .capr .nip-kv')?.innerText.includes('Already public')`, 30_000);
         // From its question down where its answers fit under it, else (a phone) from its status. The log follows its end
@@ -250,6 +377,37 @@ for (const d of DEVICES) {
         await center(".th article.ask");
         await shot("thread", ".th article.ask");
 
+        if (d.name === "phone") {
+          // The moment itself, on a chat of its own: taken only if all four were held both before the picture and after.
+          const moving = await thread({ title: "Assistant" });
+          const said = [
+            { message_id: "o1", side: "out", text: "Can you send Lina the December payroll?", at: Date.now() - 240_000, read_at: Date.now() - 234_000 },
+            { message_id: "i1", side: "in", text: "Made it a card. It needs your OK before it goes out as a link.", at: Date.now() - 180_000 },
+          ];
+          await app.run(`__pill.inApp.standIn(${J({ feed: { rev: 1, thread: moving, typing: false, reactions: {}, messages: said } })})`);
+          await go({ project: null, screen: { kind: "in-app" } });
+          const HELD = `(() => { const b = [...document.querySelectorAll('.iac-appr .capr[data-terms="ready"] .nip-acts .u-btn')]; return b.length === 4 && b.every((x) => x.disabled || x.getAttribute('aria-disabled') === 'true'); })()`;
+          const file = `${d.name}-${mode === "ink" ? "dark" : "light"}-chat-moved.png`;
+          let taken = false;
+          for (let i = 0; i < 5 && !taken; i++) {
+            const ask = raise(moving, { project: false });
+            await app.run(`(__pill.inApp.cards({ cards: [], approvals: { ${J(ask)}: new Promise((yes) => { window.__come = yes; }) } }), true)`);
+            await app.until(`!!document.querySelector('.iac-appr .capr[data-terms="loading"]')`, 20_000);
+            await wait(900);
+            await app.run(`new Promise((done) => { __come(${J(approvalTerms())}); const look = () => (${HELD} ? requestAnimationFrame(() => done(true)) : requestAnimationFrame(look)); look(); })`);
+            const picture = await app.send("Page.captureScreenshot", { format: "png", optimizeForSpeed: true });
+            taken = await app.run(HELD);
+            if (taken) writeFileSync(join(out, file), Buffer.from(picture.data, "base64"));
+            else {
+              await app.run(`__pill.the().send("ask.withdraw", ${J({ ask })}).answer.then(() => true, () => true)`);
+              await app.until(`!document.querySelector('.iac-appr')`, 10_000);
+            }
+          }
+          if (taken) {
+            tiles.push({ scene: "chat-moved", file });
+            screens.push({ file, found: [] });
+          } else notes.push(`${file}: all four were not held for as long as a picture takes`);
+        }
         const inChat = raise(chat, { project: false });
         await app.run(`__pill.inApp.cards(${J({ cards: [], approvals: { [inChat]: approvalTerms() } })})`);
         const now = Date.now();
@@ -282,6 +440,33 @@ for (const d of DEVICES) {
         await app.run(`([...document.querySelectorAll('.iac-appr .u-btn')].find((b) => b.textContent.trim() === 'Keep in-app').click(), true)`);
         await app.until(`!document.querySelector('.iac-appr') && [...document.querySelectorAll('.iac-stamp')].some((p) => p.textContent === ${J(KEPT)})`, 15_000);
         await shot("chat-kept", null);
+        // The hub's terms refused: raised as a change, and in the chat nothing else says what a no leaves.
+        const unread = raise(chat, { project: false, live: true });
+        await app.run(`(__pill.inApp.cards({ cards: [], approvals: { ${J(unread)}: Promise.reject(new Error("database is locked")) } }), true)`);
+        await app.until(`!!document.querySelector('.iac-appr .capr[data-terms="failed"]')`, 20_000);
+        await shot("chat-failed", ".iac-appr", (s, found) => {
+          same(found, "what each no does", s.does.slice(-2), ["Keep in-app Takes down any live link", "Decline Leaves any live link public"]);
+          same(found, "held", s.held, ["Allow once", "Always in Assistant"]);
+        });
+        await app.run(`([...document.querySelectorAll('.iac-appr .u-btn')].find((b) => b.textContent.trim() === 'Decline').click(), true)`);
+        await app.until(`!document.querySelector('.iac-appr')`, 15_000);
+
+        // A card past its end, its files let go: in the chat under its title, and where a thread names it.
+        const ended = { ...view(12, "interactive_html", null, "Team lunch vote"), ...pub(12, -1), id: CARD, status: "expired" };
+        await app.run(`(__pill.inApp.cards(${J({ cards: [{ card: ended }], released: [CARD] })}), true)`);
+        const closed = [messages[0], { message_id: "i2", side: "in", text: "", at: at(2), card: { id: CARD, title: ended.title, view: ended } }];
+        await app.run(`__pill.inApp.standIn(${J({ feed: { rev: 2, thread: chat, typing: false, reactions: {}, messages: closed } })})`);
+        await app.until(`document.querySelector('.iac-card[data-card="${CARD}"]')?.innerText.includes(${J(RELEASED)})`, 15_000);
+        await shot("chat-expired", null, async (s, found) => {
+          s.words = await app.run(`document.querySelector('.iac-card[data-card="${CARD}"]').innerText.replace(/\\s+/g, ' ').trim()`);
+          same(found, "the card says", s.words, `${ended.title} ${RELEASED}`);
+        });
+        await go({ project, screen: { kind: "thread", id: named } });
+        await app.until(`document.querySelectorAll('.th .tcard .iac-card-gone').length === 2`, 30_000);
+        await shot("thread-expired", null, async (s, found) => {
+          s.words = await app.run(`[...document.querySelectorAll('.th .tcard')].map((c) => c.innerText.trim())`);
+          same(found, "the cards say", s.words, [`Card ${RELEASED[0].toLowerCase()}${RELEASED.slice(1)}`, `Card ${RELEASED[0].toLowerCase()}${RELEASED.slice(1)}`]);
+        });
         if (rows().find((a) => a.id === inChat)?.state !== "answered") notes.push(`${d.name} ${mode}: the chat's answer did not reach the hub`);
 
         // Opened cold with its hub away (as one updating is), from what the page keeps on the device, written up to a
