@@ -789,7 +789,7 @@ fn a_thread_on_a_sandboxs_node_approves_only_what_runs_in_it() {
     let node = pair(&mut w, owner.clone(), "Studio", 1);
     let provider = cloud(&mut w);
     let boxed = pair(&mut w, owner, "bt-1f2e", 2);
-    w.hub(Command::HubNodeReported(NodeReported { node: boxed.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(provider), capacity: None })).unwrap();
+    w.hub(Command::HubNodeReported(NodeReported { node: boxed.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(provider), capacity: None, threads_dir: None })).unwrap();
     let launch = w.project("Spring launch");
     let thread = w.thread(Some(&launch), "On the sandbox's node");
     turn_on(&mut w, &thread, Some(&boxed), None);
@@ -802,7 +802,7 @@ fn a_thread_on_a_sandboxs_node_approves_only_what_runs_in_it() {
 /// A node a sandbox of `provider` runs, joined as the hub reports it.
 fn sandbox_node(w: &mut World, name: &str, key: u64, provider: &SandboxProviderId) -> NodeId {
     let node = pair(w, w.member(), name, key);
-    w.hub(Command::HubNodeReported(NodeReported { node: node.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(provider.clone()), capacity: None })).unwrap();
+    w.hub(Command::HubNodeReported(NodeReported { node: node.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(provider.clone()), capacity: None, threads_dir: None })).unwrap();
     node
 }
 
