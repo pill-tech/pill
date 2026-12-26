@@ -172,6 +172,8 @@ const SCENES = [
   // Words changed and not yet saved: Cancel and Save inside the words' own container.
   { name: "words", role: "Writer", go: async () => (await rolePage("Writer"), await app.run(`(() => { const e = document.querySelector('.rlp .rp-when textarea'); e.value += ' Never before the owner has read them.'; e.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`), app.until(`document.querySelectorAll('.rlp .rp-foot button').length === 2`)) },
   { name: "still-in-use", go: () => stillUsed() },
+  // One with a limit and nothing running: its meter empty beside its settings.
+  { name: "role-idle", role: "Gate auditor", frames: ["desktop"], go: () => rolePage("Gate auditor") },
   // How a role spends its tokens, under Advanced: shut, saying what is set, and open; on Claude Code, and on Codex.
   { name: "advanced-shut", role: "Reviewer", go: async () => (await rolePage("Reviewer"), advanced(false)) },
   { name: "advanced", role: "Reviewer", go: async () => (await rolePage("Reviewer"), advanced(true)) },

@@ -379,6 +379,8 @@ html[data-u-at="phone"] .rx-sh.u-sheet-in .u-sheet-b{padding-bottom:28px;scroll-
 .rlp .rp-g>.adv>.adv-t{background-color:var(--rl-tint)}
 .rlp .rp-g>.adv>.adv-t:focus-visible{background-color:var(--rl-tint-3)}
 @media (hover:hover){.rlp .rp-g>.adv>.adv-t:hover{background-color:var(--rl-tint-2)}}
+/* Shut, its pill keeps under it what a row keeps under its control, so the next group stands as far off as when it is open. */
+.rlp .rp-g>.adv:not([data-open]){padding-bottom:calc(10px - var(--rl-clear))}
 .rx-sh.rx-sh .adv-b{padding-block:4px 0}
 :is(.rlp,.rx-sh) .rp-sw>.u-toggle{min-height:52px}
 /* What is written on the page: one soft container, no field inside it, Cancel and Save at its own foot. */
@@ -415,7 +417,7 @@ html[data-u-at="phone"] .rx-sh.u-sheet-in .u-sheet-b{padding-bottom:28px;scroll-
 .rlp .rp-of{display:flex;align-items:baseline;gap:8px;min-width:0}
 .rlp .rp-of>b{color:var(--u-text);font:var(--u-t-page);font-variant-numeric:tabular-nums}
 .rlp .rp-fig>.rx-wait{margin-inline-start:auto}
-.rlp .rp-now>.rx-tr{height:4px;margin-top:8px;background:var(--rl-tint-2)}
+.rlp .rp-now>.rx-tr{height:4px;margin-top:8px}
 .rlp .rp-now[data-full] .rx-in{background:var(--u-text)}
 .rlp .rp-now>h3{margin:16px 0 0;color:var(--u-text-2);font:var(--u-t-small)}
 .rlp .rp-now>ul{margin:0;padding:0;list-style:none}

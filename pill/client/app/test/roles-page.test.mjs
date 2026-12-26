@@ -236,6 +236,11 @@ test("a role's page against a real hub: its group, its live threads, its fallbac
     assert.deepEqual(await app.run(`(({ unicodeBidi, textAlign }) => [unicodeBidi, textAlign])(getComputedStyle(document.querySelector('.rlp .rp-when textarea')))`), ["plaintext", "right"]);
     await app.run(`document.documentElement.removeAttribute('dir'); true`);
 
+    step("its meter's track is the list's own tone, so an idle role's reads as an empty meter here too");
+    const tint = (sel) => app.run(`(() => { const e = document.querySelector(${J(sel)}), probe = document.createElement('i'); probe.style.background = 'var(--rl-tint-4)'; e.append(probe); const out = [getComputedStyle(e).backgroundColor, getComputedStyle(probe).backgroundColor]; probe.remove(); return out; })()`);
+    const [track, tone4] = await tint(".rlp .rp-now > .rx-tr");
+    assert.equal(track, tone4);
+
     step("in forced colors, how full a role is still shows, full or not");
     await app.send("Emulation.setEmulatedMedia", { features: [{ name: "forced-colors", value: "active" }] });
     const bar = (sel) => app.run(`(() => { const f = (e) => getComputedStyle(e).backgroundColor, i = document.querySelector(${J(sel)}), t = getComputedStyle(i.parentElement); return { fill: f(i), track: f(i.parentElement), edge: parseFloat(t.borderTopWidth) > 0 ? t.borderTopColor : 'none', ground: f(document.body) }; })()`);
@@ -891,6 +896,15 @@ test("a role's Advanced on its page: shut it says what is set, open each is save
       [`${FRESH} for Hive`, "0", ["Never", "120k tokens", "150k tokens", "200k tokens", "300k tokens"]],
     ]);
     assert.deepEqual([await quiet(CACHE), await quiet(FRESH)], [true, true]);
+
+    step("shut or open, the next group stands as far under its last pill");
+    const under = () => app.run(`(() => { const adv = ${trigger}.closest('.adv'), pill = [...adv.querySelectorAll('select')].at(-1) ?? ${trigger}, h = adv.closest('.rp-g').nextElementSibling.querySelector('h2'); return h.getBoundingClientRect().top - pill.getBoundingClientRect().bottom; })()`);
+    const open = await under();
+    await app.run(`${trigger}.click()`);
+    await app.until(`!${select(FRESH)}`);
+    assert.ok(Math.abs((await under()) - open) <= 1, `${await under()} shut, ${open} open`);
+    await app.run(`${trigger}.click()`);
+    await app.until(`!!${select(CACHE)} && !!${select(FRESH)}`);
 
     step("each saved as it is picked, alone; then said on the pill once it is shut, and nowhere twice");
     await choose(CACHE, "1h");
