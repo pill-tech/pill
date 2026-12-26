@@ -103,7 +103,9 @@ pub const FEW_FILES_READERS: usize = 2;
 /// waits by key) and `record.rows` of one item by its `id` (the caller, the
 /// item, and by key what it names and at most `reads::BEHIND_BY_KEY_MOST`
 /// items waiting behind it; the few lines' reach where a message reported
-/// it), each seen through the caller's sight of only the threads
+/// it) or of one job by its `id` that names no routine (the caller, the job,
+/// at most `reads::NAMED_BY_KEY_MOST` threads told of it and the few others
+/// it names by key; the places' reach), each seen through the caller's sight of only the threads
 /// it names (`reads::sight_among_bounded`: never every thread, contact or
 /// line). Never an unbounded scan (events since
 /// revision zero, every row of a large kind such as every wiki's pages or
@@ -1435,7 +1437,7 @@ impl Record {
     /// unfiltered page), the parity reads' bounded paths
     /// (`reads::held_from_thread`; `reply.formats`, `page.read`,
     /// `device.pairing_requests`, `job.find_verified`, `job.output` and
-    /// `record.rows` of one item read through the caller's sight of only
+    /// `record.rows` of one item or job read through the caller's sight of only
     /// the threads they name), as [`FAST_READERS`] lists them. Never an unbounded scan (events since revision zero,
     /// every row of a large kind, a search): a long read here holds up
     /// every short one.

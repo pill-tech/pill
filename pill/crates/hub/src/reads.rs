@@ -1021,10 +1021,10 @@ pub async fn read(record: &Record, with: &ReadWith<'_>, actor: &Actor, name: &st
     let mut keyed = Keyed::Untried;
     if let Actor::Thread { thread } = actor {
         if name == "record.rows" {
-            match built_on_heap(|| item_bounded(record, with, thread, &args)).await {
-                ItemBounded::Answered(answer) => return answer,
-                ItemBounded::NotByKey => keyed = Keyed::Left,
-                ItemBounded::Unread => {}
+            match built_on_heap(|| row_bounded(record, with, thread, &args)).await {
+                RowBounded::Answered(answer) => return answer,
+                RowBounded::NotByKey => keyed = Keyed::Left,
+                RowBounded::Unread => {}
             }
         } else if let Some(answer) = built_on_heap(|| read_bounded(record, with, actor, thread, name, &args)).await {
             return answer;
@@ -1090,45 +1090,49 @@ enum Verified {
 /// whether who stopped it is told, and whether the caller may read it.
 type OutputFound = (ThreadId, pill_proto::Job, bool, bool, Result<(), String>);
 
-/// What a thread's `record.rows` came to on the fast readers
-/// ([`item_bounded`]).
-enum ItemBounded {
+/// What a thread's `record.rows` of one item or job came to on the fast
+/// readers ([`row_bounded`]).
+enum RowBounded {
     /// Answered, or refused, as its whole sight would have it.
     Answered(Result<Value, String>),
-    /// One item, which keys alone do not tell ([`ItemFound::NotByKey`]):
+    /// One item, which keys alone do not tell ([`RowFound::NotByKey`]):
     /// not to be looked up by them again ([`Keyed::Left`]).
     NotByKey,
     /// Not looked up so, or decided only by the caller's whole sight.
     Unread,
 }
 
-/// A thread's `record.rows` of one item by its `id`, on the fast readers as
-/// [`read_bounded`] answers the others ([`item_for_thread`]): word for word
-/// what its whole sight is told. Anything else asked of `record.rows` is
-/// left to that sight, unread.
-async fn item_bounded(record: &Record, with: &ReadWith<'_>, thread: &ThreadId, args: &Value) -> ItemBounded {
+/// A thread's `record.rows` of one item or job by its `id`, on the fast
+/// readers as [`read_bounded`] answers the others ([`item_for_thread`],
+/// [`job_for_thread`]): word for word what its whole sight is told. Anything
+/// else asked of `record.rows` is left to that sight, unread.
+async fn row_bounded(record: &Record, with: &ReadWith<'_>, thread: &ThreadId, args: &Value) -> RowBounded {
     let mut args = if args.is_null() { json!({}) } else { args.clone() };
-    let Ok(inferred) = crate::tool_aliases::record_rows_collection(&mut args) else { return ItemBounded::Unread };
-    let Ok(asked) = crate::tool_args::from_args::<RecordRowsArgs>(args) else { return ItemBounded::Unread };
-    let Some(id) = asked.id.clone().filter(|_| asked.collection == RowCollection::Items) else { return ItemBounded::Unread };
+    let Ok(inferred) = crate::tool_aliases::record_rows_collection(&mut args) else { return RowBounded::Unread };
+    let Ok(asked) = crate::tool_args::from_args::<RecordRowsArgs>(args) else { return RowBounded::Unread };
+    let of = asked.collection;
+    let Some(id) = asked.id.clone().filter(|_| matches!(of, RowCollection::Items | RowCollection::Jobs)) else { return RowBounded::Unread };
     let me = thread.clone();
     let read = record
         .read_fast(move |store| {
             let Some(caller) = store.find::<Thread>(me.as_str())? else { return Ok(None) };
-            item_for_thread(store, &caller, &id).map(Some)
+            match of {
+                RowCollection::Jobs => job_for_thread(store, &caller, &id),
+                _ => item_for_thread(store, &caller, &id),
+            }
+            .map(Some)
         })
         .await;
     match read {
-        Err(err) => ItemBounded::Answered(Err(store_err(err))),
-        Ok(None) => ItemBounded::Answered(Err(format!("thread {thread} does not exist"))),
-        Ok(Some(ItemFound::BySight)) => ItemBounded::Unread,
-        Ok(Some(ItemFound::NotByKey)) => ItemBounded::NotByKey,
-        Ok(Some(ItemFound::Told(sight, read))) => ItemBounded::Answered(record_rows_from(record, *sight, asked, with.now, true, with.transcripts, Keyed::Read(read), NodeUpdates::new()).await.map(|mut answer| {
-            if inferred.is_some() {
-                answer["collection_from"] = json!("id");
-            }
-            answer
-        })),
+        Err(err) => RowBounded::Answered(Err(store_err(err))),
+        Ok(None) => RowBounded::Answered(Err(format!("thread {thread} does not exist"))),
+        Ok(Some(RowFound::BySight)) => RowBounded::Unread,
+        Ok(Some(RowFound::NotByKey)) => RowBounded::NotByKey,
+        Ok(Some(RowFound::Told(sight, read))) => RowBounded::Answered(
+            record_rows_from(record, *sight, asked, with.now, true, with.transcripts, Keyed::Read(read), NodeUpdates::new())
+                .await
+                .map(|answer| rows_answer_said(answer, inferred.is_some(), of == RowCollection::Jobs)),
+        ),
     }
 }
 
@@ -1138,7 +1142,7 @@ async fn item_bounded(record: &Record, with: &ReadWith<'_>, thread: &ThreadId, a
 /// which reads every thread on the shared queue): `reply.formats`,
 /// `page.read`, `device.pairing_requests`, `job.find_verified` and
 /// `job.output` of a job that is there and was not stopped by a routine
-/// (`record.rows` of one item by its `id` is [`item_bounded`]'s).
+/// (`record.rows` of one item or job by its `id` is [`row_bounded`]'s).
 /// Each is answered exactly as [`read_seen`] answers it, refusals word for
 /// word: a missing caller as [`sight`] refuses it, then the same checks in
 /// the same order. `None`: left to the whole sight (any other read; one
@@ -1421,16 +1425,23 @@ async fn record_rows_read(record: &Record, with: &ReadWith<'_>, sight: Sight, na
     }
     let job_by_id = asked.collection == RowCollection::Jobs && asked.id.is_some();
     let updates = if asked.collection == RowCollection::Nodes { node_updates(with.way) } else { NodeUpdates::new() };
-    let mut answer = built_on_heap(|| record_rows(record, sight, asked, with.now, with.transcripts, keyed, updates)).await?;
-    if inferred.is_some() {
+    let answer = built_on_heap(|| record_rows(record, sight, asked, with.now, with.transcripts, keyed, updates)).await?;
+    Ok(rows_answer_said(answer, inferred.is_some(), job_by_id))
+}
+
+/// `record.rows`' answer with what is said beside its rows: that its
+/// collection was read from the `id` (`inferred`), and, of one job by its
+/// `id` (`job_by_id`) with no row, where to look for it. A job a thread
+/// asked for has no row until the member's yes starts it: `job_output` tells
+/// how such a one stands.
+fn rows_answer_said(mut answer: Value, inferred: bool, job_by_id: bool) -> Value {
+    if inferred {
         answer["collection_from"] = json!("id");
     }
-    // A job a thread asked for has no row until the member's yes starts it:
-    // `job_output` tells how such a one stands.
     if job_by_id && answer["total"].as_u64() == Some(0) {
         answer["hint"] = json!(JOB_NOT_YET_HINT);
     }
-    Ok(answer)
+    answer
 }
 
 /// What the hub holds now of its nodes' updates, by node
@@ -3443,8 +3454,17 @@ const BEHIND_BY_KEY_MOST: u64 = 64;
 /// The most overlaps and sources, counted together, one item may name and
 /// be read by its key on the fast readers ([`point_rows`]): each is looked
 /// up by its own key, and each thread among them has its parents walked.
-/// Past it, the shared readers tell the item ([`listed`]).
+/// Past it, the shared readers tell the item ([`listed`]). As many threads
+/// told of a job's end, too ([`job_for_thread`]).
 const NAMED_BY_KEY_MOST: usize = 64;
+
+/// Whether a job's row names a routine anywhere the caller's sight of it
+/// decides what is told ([`Seer::scrub_job`]): the one it came from, the one
+/// that stopped it, or either as who did so. Only a whole sight tells those
+/// (a partial one decides no routine: [`Sight::sees_routine`]).
+fn job_names_routine(row: &Value) -> bool {
+    ["from_routine", "stopped_by_routine"].iter().any(|key| !row[*key].is_null()) || ["by", "stopped_by"].iter().any(|key| row[*key]["kind"] == "routine")
+}
 
 /// Which of [`About`]'s maps a read of rows uses.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -3747,6 +3767,15 @@ impl About {
             about.things = store.all::<pill_proto::Thing>()?.into_iter().map(|thing| (thing.id.to_string(), thing.wall.map(|wall| wall.to_string()))).collect();
         }
         Ok(about)
+    }
+
+    /// Reads one thread's project, by its key, as [`AboutNeeds::threads`]
+    /// reads every thread's: one that is not there is left out.
+    fn place_thread(&mut self, store: &SqliteStore, thread: &str) -> Result<(), StoreError> {
+        if let Some(thread) = store.find::<Thread>(thread)? {
+            self.threads.insert(thread.id.to_string(), thread.project.map(|p| p.to_string()));
+        }
+        Ok(())
     }
 
     /// What a thread's sight of these thread and job rows reads beside them
@@ -4661,9 +4690,15 @@ impl<'a> Seer<'a> {
         }
         // A partial sight ([`sight_among`]) holds back only the threads it
         // was told of: a routine, notice or thread row naming another would
-        // read as seen (as would a job's, a run's or a rule use's routine).
-        // Never asked; refused if so.
-        if self.sight.partial && matches!(collection, C::Routines | C::Notices | C::Threads | C::Jobs | C::Runs | C::RuleUses) {
+        // read as seen (as would a run's or a rule use's routine, and a
+        // job's, where it names one: [`job_names_routine`]). Never asked;
+        // refused if so.
+        let undecided = match collection {
+            C::Routines | C::Notices | C::Threads | C::Runs | C::RuleUses => true,
+            C::Jobs => job_names_routine(&row),
+            _ => false,
+        };
+        if self.sight.partial && undecided {
             debug_assert!(false, "a partial sight never decides {collection:?}");
             return None;
         }
@@ -6552,7 +6587,9 @@ fn row_key(collection: RowCollection, row: &Value) -> Option<String> {
 /// Whether `record.rows` reads its one row by its key ([`point_row`]): one
 /// item by its `id`, the member's or a thread's, a `project` named or not
 /// (what it is seen and placed by is read by key beside it,
-/// [`About::beside_items`]); and the member's (no thread's sight, which
+/// [`About::beside_items`]); the member's one job, a `project` named or not
+/// (its thread is read by key beside it; a thread's own is
+/// [`job_for_thread`]'s); and the member's (no thread's sight, which
 /// weighs asks as read and reads beside them) one ask, notice or page, with
 /// no `project` (which reads every item and thread beside it). Its answer is
 /// the general read's, row for row: only where the row comes from differs.
@@ -6560,6 +6597,7 @@ fn point_read(sight: &Sight, asked: &RecordRowsArgs) -> bool {
     asked.id.is_some()
         && match asked.collection {
             RowCollection::Items => true,
+            RowCollection::Jobs => sight.thread.is_none(),
             RowCollection::Asks | RowCollection::Notices | RowCollection::Pages => sight.thread.is_none() && asked.project.is_none(),
             _ => false,
         }
@@ -6575,6 +6613,7 @@ fn point_row(store: &SqliteStore, collection: RowCollection, id: &str) -> Result
     match collection {
         // Only one still owed is ever a row ([`rows_of`]).
         RowCollection::Items => Ok(store.find::<pill_proto::Item>(id)?.filter(|item| item.state.owed()).into_iter().map(|row| serde_json::to_value(row).unwrap_or(Value::Null)).collect()),
+        RowCollection::Jobs => one::<pill_proto::Job>(store, id),
         RowCollection::Asks => one::<pill_proto::Ask>(store, id),
         RowCollection::Notices => one::<pill_proto::Notice>(store, id),
         RowCollection::Pages => one::<pill_proto::Page>(store, id),
@@ -6593,6 +6632,10 @@ struct RowsRead {
     memory: Option<HashMap<ProjectId, Option<pill_proto::Millis>>>,
     /// The threads, not yet rows (else none).
     threads: Vec<Thread>,
+    /// The thread whose jobs this read already found the caller may read
+    /// ([`may_read_job_in`], in [`job_for_thread`] alone), so that is not
+    /// read again ([`rows_whole`]). None: nothing was decided here.
+    jobs_readable: Option<ThreadId>,
 }
 
 /// The one row [`point_read`] lets through, with what it is seen by, each
@@ -6609,10 +6652,17 @@ fn point_rows(store: &SqliteStore, member: bool, collection: RowCollection, id: 
         }
         About::beside_items(store, member, &rows)?
     } else {
-        // The member's sight with no project reads nothing beside the row.
-        Some(About::read_for(store, AboutNeeds::default())?)
+        // The member's sight with no project reads nothing beside the row;
+        // a job's project, where one is named, is its thread's.
+        let mut about = About::read_for(store, AboutNeeds::default())?;
+        if collection == RowCollection::Jobs {
+            for thread in rows.iter().filter_map(|row| row["thread"].as_str()) {
+                about.place_thread(store, thread)?;
+            }
+        }
+        Some(about)
     };
-    Ok(about.map(|about| RowsRead { rev: store.revision(), rows, about, memory: None, threads: Vec::new() }))
+    Ok(about.map(|about| RowsRead { rev: store.revision(), rows, about, memory: None, threads: Vec::new(), jobs_readable: None }))
 }
 
 /// What looking up the one row `record.rows` asks for by its key came to.
@@ -6627,14 +6677,14 @@ enum Keyed {
     Left,
 }
 
-/// One item for a thread, as the fast readers found it
-/// ([`item_for_thread`]).
-enum ItemFound {
-    /// The item, and the sight of only the threads that decide it.
+/// One item or job for a thread, as the fast readers found it
+/// ([`item_for_thread`], [`job_for_thread`]).
+enum RowFound {
+    /// The row, and the sight of only the threads that decide it.
     Told(Box<Sight>, Box<RowsRead>),
     /// Only the caller's whole sight decides it; its key still tells it.
     BySight,
-    /// Not told by keys alone ([`point_rows`]).
+    /// An item not told by keys alone ([`point_rows`]).
     NotByKey,
 }
 
@@ -6643,15 +6693,44 @@ enum ItemFound {
 /// read beside it, a page's a note names, and those its `sources` name. An
 /// item a routine's run reported is left to its whole sight (a partial one
 /// decides no routine).
-fn item_for_thread(store: &SqliteStore, caller: &Thread, id: &str) -> Result<ItemFound, StoreError> {
-    let Some(read) = point_rows(store, false, RowCollection::Items, id)? else { return Ok(ItemFound::NotByKey) };
+fn item_for_thread(store: &SqliteStore, caller: &Thread, id: &str) -> Result<RowFound, StoreError> {
+    let Some(read) = point_rows(store, false, RowCollection::Items, id)? else { return Ok(RowFound::NotByKey) };
     if !read.about.runs.is_empty() {
-        return Ok(ItemFound::BySight);
+        return Ok(RowFound::BySight);
     }
     let sources = read.rows.iter().filter_map(|row| row["sources"].as_array()).flatten().filter_map(|source| source["from"]["thread"].as_str());
     let named: HashSet<ThreadId> = read.about.threads.keys().map(String::as_str).chain(sources).filter_map(|id| ThreadId::parse(id).ok()).collect();
     let sight = sight_among_bounded(store, caller, named)?;
-    Ok(ItemFound::Told(Box::new(sight), Box::new(read)))
+    Ok(RowFound::Told(Box::new(sight), Box::new(read)))
+}
+
+/// One job for the thread `caller`, seen through its sight of only the
+/// threads the job names ([`sight_among_bounded`]): the one it runs for, the
+/// one its end wakes, those told of it, and who started and stopped it. Told
+/// only where the caller may read it ([`may_read_job_in`]); one it may not
+/// read, or not there, is no row, alike. A job that names a routine
+/// ([`job_names_routine`]), or was told to more threads than a fast reader
+/// looks up ([`NAMED_BY_KEY_MOST`]), is left to the caller's whole sight.
+fn job_for_thread(store: &SqliteStore, caller: &Thread, id: &str) -> Result<RowFound, StoreError> {
+    let told = |sight: Sight, rows: Vec<Value>, about: About, jobs_readable: Option<ThreadId>| {
+        RowFound::Told(Box::new(sight), Box::new(RowsRead { rev: store.revision(), rows, about, memory: None, threads: Vec::new(), jobs_readable }))
+    };
+    let Some(job) = store.find::<pill_proto::Job>(id)? else {
+        return Ok(told(sight_among_bounded(store, caller, [])?, Vec::new(), About::read_for(store, AboutNeeds::default())?, None));
+    };
+    let row = serde_json::to_value(&job).unwrap_or(Value::Null);
+    if job_names_routine(&row) || job.notified_threads.len() > NAMED_BY_KEY_MOST {
+        return Ok(RowFound::BySight);
+    }
+    let actors = [&job.by, &job.stopped_by].into_iter().flatten().filter_map(Actor::thread);
+    let named: HashSet<ThreadId> = std::iter::once(&job.thread).chain(&job.notify_thread).chain(&job.notified_threads).chain(actors).cloned().collect();
+    let sight = sight_among_bounded(store, caller, named)?;
+    if may_read_job_in(store, &sight, &job.thread, &job.id)?.is_err() {
+        return Ok(told(sight, Vec::new(), About::read_for(store, AboutNeeds::default())?, None));
+    }
+    let mut about = About::read_for(store, AboutNeeds { places: true, ..AboutNeeds::default() })?;
+    about.place_thread(store, job.thread.as_str())?;
+    Ok(told(sight, vec![row], about, Some(job.thread)))
 }
 
 /// A thread's row as JSON, as it stands now (what the transcripts hold of
@@ -6693,7 +6772,7 @@ async fn rows_whole(record: &Record, sight: &Sight, asked: &RecordRowsArgs, stat
     // Only the asks the read could tell are weighed: one its `id` or
     // `state` leaves out is never told, and one not weighed is held anyway.
     let (only_id, only_state) = (asked.id.clone(), state_filter.map(str::to_owned));
-    let RowsRead { rev, rows, about, memory, threads } = match read {
+    let RowsRead { rev, rows, about, memory, threads, jobs_readable } = match read {
         Some(read) => read,
         None => record
             .read_bulk("record_rows", move |store| {
@@ -6726,7 +6805,7 @@ async fn rows_whole(record: &Record, sight: &Sight, asked: &RecordRowsArgs, stat
                 if !needs_member && collection == RowCollection::Items {
                     about.load_item_sources(store, &rows)?;
                 }
-                Ok(RowsRead { rev: store.revision(), rows, about, memory, threads })
+                Ok(RowsRead { rev: store.revision(), rows, about, memory, threads, jobs_readable: None })
             })
             .await
             .map_err(store_err)?,
@@ -6749,8 +6828,9 @@ async fn rows_whole(record: &Record, sight: &Sight, asked: &RecordRowsArgs, stat
         row["state"].as_str().or_else(|| row["status"].as_str()).map(str::to_ascii_lowercase)
     };
     let mut out = Vec::new();
-    // Whether the caller may read the jobs of each thread ([`may_read_job`]).
-    let mut job_readable: HashMap<ThreadId, bool> = HashMap::new();
+    // Whether the caller may read the jobs of each thread ([`may_read_job`]):
+    // the one the read of the row itself found it may, not asked again.
+    let mut job_readable: HashMap<ThreadId, bool> = jobs_readable.into_iter().map(|thread| (thread, true)).collect();
     for (row, said_at) in rows {
         let Some(mut row) = seer.see(collection, row) else { continue };
         if let (Some(me), Some(memory)) = (&sight.thread, &memory) {
@@ -7030,7 +7110,8 @@ async fn record_rows_by(record: &Record, sight: Sight, asked: RecordRowsArgs, no
 
 /// [`record_rows`], with `by_key` false reading every row whole, and what
 /// looking its one row up by its key came to (`keyed`), where a thread's one
-/// item was, with the sight it is told by ([`item_for_thread`]). A node's
+/// item or job was, with the sight it is told by ([`item_for_thread`],
+/// [`job_for_thread`]). A node's
 /// row is told with what `updates` says of it, as `update`: put on the rows
 /// the caller sees alone, and before brief and `fields`, as any key.
 #[allow(clippy::too_many_arguments)]
@@ -7065,7 +7146,7 @@ async fn record_rows_from(record: &Record, sight: Sight, asked: RecordRowsArgs, 
     // A thread's list, or a brief one a member asked for, is held near the
     // cap.
     let capped = list && (agent || asked.view == Some(pill_proto::reads::ReadView::Brief));
-    // One item by its `id`, or the member's one ask, notice or page (an
+    // One item by its `id`, or the member's one job, ask, notice or page (an
     // answer, a dismissal, a page's card read back at once): looked up by
     // its key on the fast readers, never behind the shared queue's long
     // reads nor a whole kind read for one row. What it is told is decided
@@ -11538,6 +11619,39 @@ mod sight_among_parity {
         let thread = rows_of(&r.store, RowCollection::Threads).unwrap().into_iter().find(|t| t["id"] == planning.as_str()).unwrap();
         assert_eq!(Seer::new(&point, &about).see(RowCollection::Threads, thread), None, "a release build refuses it");
     }
+
+    /// A partial sight decides a job's row only where it names no routine,
+    /// in any of the four places a job may name one: asked of one that does
+    /// is a bug, caught at once in a debug build and refused in a release
+    /// one.
+    #[test]
+    fn a_partial_sight_decides_no_job_that_names_a_routine() {
+        let mut store = SqliteStore::in_memory().unwrap();
+        let owner = store.init("A workspace", "The owner", NOW).unwrap();
+        let mut r = Rec { store, owner: Actor::Member { member: owner }, sent: 0, path: std::path::PathBuf::new() };
+        let open = r.member("project.create", json!({ "name": "Spring launch" }));
+        let planning = r.member("thread.create", json!({ "project": open, "title": "Planning" }));
+        let point = sight_among(&r.store, &r.thread(&planning), std::iter::empty()).unwrap();
+        assert!(point.partial);
+        let about = About::read(&r.store).unwrap();
+        let routine = "rtn_01JD0000000000000000000001";
+        let job = |more: Value| {
+            let mut row = json!({ "id": "job_01JD0000000000000000000001", "thread": planning, "command": "make", "state": "done", "by": { "kind": "thread", "thread": planning }, "from_routine": null });
+            row.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            row
+        };
+        let told = |row: Value| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Seer::new(&point, &about).see(RowCollection::Jobs, row)));
+        assert!(told(job(json!({}))).unwrap().is_some(), "one that names none is told");
+        for named in [
+            json!({ "from_routine": routine }),
+            json!({ "stopped_by_routine": routine }),
+            json!({ "by": { "kind": "routine", "routine": routine } }),
+            json!({ "stopped_by": { "kind": "routine", "routine": routine } }),
+        ] {
+            let told = told(job(named.clone()));
+            assert!(if cfg!(debug_assertions) { told.is_err() } else { told.unwrap().is_none() }, "{named}");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -12781,9 +12895,9 @@ mod tp2_record_rows_walls {
             let (of, me) = (id.clone(), ours.clone());
             let found = w.record.read(move |store| item_for_thread(store, &store.find::<Thread>(&me)?.unwrap(), &of)).await.unwrap();
             let as_said = match found {
-                ItemFound::Told(..) => ![&ran, &releasing, &crowded].contains(&id),
-                ItemFound::BySight => id == &ran,
-                ItemFound::NotByKey => [&releasing, &crowded].contains(&id),
+                RowFound::Told(..) => ![&ran, &releasing, &crowded].contains(&id),
+                RowFound::BySight => id == &ran,
+                RowFound::NotByKey => [&releasing, &crowded].contains(&id),
             };
             assert!(as_said, "{id}");
         }
@@ -13000,6 +13114,207 @@ mod tp2_record_rows_walls {
         w.finish();
     }
 
+    /// One job by its `id` is told a thread, through its sight of only the
+    /// threads the job names, and the member, by its key, as reading every
+    /// job tells it, to the byte: its own, a peer's, one under it, another
+    /// project's, one behind the wall, one whose thread is gone and one never
+    /// there; whoever started, stopped, waits on or was told of it, on either
+    /// side of the wall; with a project, a state, a view and fields named.
+    /// Only a job that names a routine, or was told to more threads than are
+    /// looked up, is left to the caller's whole sight.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn one_job_by_its_key_reads_as_every_job_read_does() {
+        let mut w = World::start("rows-job-by-key");
+        let launch = w.member("project.create", json!({ "name": "Spring launch" })).await;
+        let books = w.member("project.create", json!({ "name": "Client books" })).await;
+        let secret = w.member("project.create", json!({ "name": "The merger" })).await;
+        let vault = w.member("compartment.create", json!({ "name": "Vault", "sealed": true })).await;
+        w.member("project.set_compartment", json!({ "project": secret, "compartment": vault })).await;
+        let ours = w.member("thread.create", json!({ "project": launch, "title": "Print run" })).await;
+        let peer = w.member("thread.create", json!({ "project": launch, "title": "Posters" })).await;
+        let under = w.member("thread.create", json!({ "project": books, "title": "Invoices", "parent": { "thread": ours, "as": "handoff" } })).await;
+        let theirs = w.member("thread.create", json!({ "project": books, "title": "Ledger" })).await;
+        let sealed = w.member("thread.create", json!({ "project": secret, "title": "Term sheet" })).await;
+        let loose = w.member("thread.create", json!({ "title": "Odds and ends" })).await;
+        let his = w.assistant().await;
+        let gone = "thr_01JD0000000000000000000099";
+        let routine = w.member("routine.create", json!({ "name": "Nightly", "scope": { "kind": "project", "project": launch }, "when": { "kind": "manual" }, "does": { "kind": "turn", "text": "Look" } })).await;
+
+        // Each a real job's row, kept again under an id of its own.
+        let first = w.member("job.start", json!({ "thread": ours, "command": "curl https://me:hunter2@example.com/feed" })).await;
+        w.hub("hub.job_state", json!({ "job": first, "state": "running" })).await;
+        w.hub("hub.job_state", json!({ "job": first, "state": "failed", "exit_code": 1, "reason": "no answer from https://me:hunter2@example.com", "output_bytes": 64, "output_tail": "GET https://me:hunter2@example.com 404" })).await;
+        let of = first.clone();
+        let base = w.record.read(move |store| Ok(serde_json::to_value(store.find::<pill_proto::Job>(&of)?.unwrap()).unwrap())).await.unwrap();
+        let by = |thread: &str| json!({ "kind": "thread", "thread": thread });
+        let as_routine = json!({ "kind": "routine", "routine": routine });
+        let everyone = json!([ours, peer, theirs, under, sealed, his, loose, gone]);
+        let kept = [
+            ("own", &ours, json!({ "by": by(&ours), "notify_thread": ours, "secrets": { "KEY": "a-secret" }, "place": "plc_01JD0000000000000000000099" })),
+            ("a peer's, named across the wall", &peer, json!({ "by": by(&sealed), "stopped_by": by(&his), "notify_thread": sealed, "notified_threads": everyone })),
+            ("a peer's, named by one gone", &peer, json!({ "by": by(gone), "stopped_by": by(&theirs), "notify_thread": gone, "state": "stopped" })),
+            ("one under it", &under, json!({ "by": by(&ours), "stopped_by": by(&loose), "notified_threads": everyone })),
+            ("another project's", &theirs, json!({ "by": by(&ours), "notify_thread": ours })),
+            ("the wall's", &sealed, json!({ "by": by(&ours), "notify_thread": ours, "notified_threads": everyone })),
+            ("in no project", &loose, json!({ "by": { "kind": "hub" } })),
+            ("his", &his, json!({ "notified_threads": everyone })),
+            ("a gone thread's", &gone.to_owned(), json!({ "notify_thread": ours })),
+            ("as many told as are looked up", &ours, json!({ "notified_threads": vec![&sealed; NAMED_BY_KEY_MOST] })),
+            ("one more told", &ours, json!({ "notified_threads": vec![&sealed; NAMED_BY_KEY_MOST + 1] })),
+            ("from a routine", &ours, json!({ "from_routine": routine })),
+            ("stopped by a routine's turn", &ours, json!({ "stopped_by": by(&peer), "stopped_by_routine": routine })),
+            ("started by a routine", &ours, json!({ "by": as_routine })),
+            ("stopped by a routine", &peer, json!({ "stopped_by": as_routine })),
+            ("the wall's, from a routine", &sealed, json!({ "from_routine": routine })),
+        ];
+        let mut every = vec![("never there", "job_01JD0000000000000000000099".to_owned()), ("the first", first.clone())];
+        for (n, (what, thread, more)) in kept.iter().enumerate() {
+            let mut row = base.clone();
+            let id = format!("job_01JD00000000000000000001{n:02}");
+            (row["id"], row["thread"]) = (json!(id), json!(thread));
+            row.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            serde_json::from_value::<pill_proto::Job>(row.clone()).unwrap_or_else(|err| panic!("{what}: {err}"));
+            w.keep("job", &row);
+            every.push((what, id));
+        }
+        let id_of = |what: &str| every.iter().find(|(named, _)| *named == what).unwrap_or_else(|| panic!("no {what}")).1.clone();
+
+        let with = ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
+        // The revision aside: the record's own tick may move it between two.
+        let compared = |answer: Result<Value, String>| {
+            answer.map(|mut answer| {
+                answer.as_object_mut().unwrap().remove("rev");
+                answer.to_string()
+            })
+        };
+        let mut readers = vec![w.me.clone()];
+        readers.extend([&ours, &peer, &under, &theirs, &sealed, &loose, &his].map(|thread| thread_actor(thread)));
+        for reader in &readers {
+            let whole_sight = sight(&w.record, reader).await.unwrap();
+            for (what, id) in &every {
+                for more in [
+                    json!({}),
+                    json!({ "project": launch }),
+                    json!({ "project": books }),
+                    json!({ "project": secret }),
+                    json!({ "state": "failed" }),
+                    json!({ "state": "running" }),
+                    json!({ "view": "brief" }),
+                    json!({ "view": "full" }),
+                    json!({ "fields": ["id", "state", "by", "stopped_by", "notified_threads"] }),
+                    json!({ "fields": ["no_such_field"] }),
+                    json!({ "cursor": "offset:1" }),
+                    json!({ "cursor": "nowhere" }),
+                ] {
+                    let mut args = more.clone();
+                    (args["collection"], args["id"]) = (json!("jobs"), json!(id));
+                    let every_row = record_rows_by(&w.record, whole_sight.clone(), asked(args.clone()), with.now, false, None).await;
+                    let by_key = record_rows_by(&w.record, whole_sight.clone(), asked(args.clone()), with.now, true, None).await;
+                    assert_eq!(compared(by_key), compared(every_row.clone()), "{reader:?}, its whole sight, {what}: {args}");
+                    for inferred in [false, true] {
+                        if inferred {
+                            args.as_object_mut().unwrap().remove("collection");
+                        }
+                        let want = every_row.clone().map(|answer| rows_answer_said(answer, inferred, true));
+                        let answered = read(&w.record, &with, reader, "record.rows", args.clone()).await;
+                        assert_eq!(compared(answered), compared(want), "{reader:?}, {what}: {args}");
+                    }
+                }
+            }
+        }
+
+        // What it tells: the walls hold, by key too.
+        let as_ours = thread_actor(&ours);
+        for what in ["never there", "another project's", "the wall's", "in no project", "his", "a gone thread's", "the wall's, from a routine"] {
+            let answer = w.rows(&as_ours, json!({ "id": id_of(what) })).await;
+            assert_eq!((&answer["total"], &answer["hint"], &answer["collection_from"]), (&json!(0), &json!(JOB_NOT_YET_HINT), &json!("id")), "{what}: {answer}");
+        }
+        for what in ["own", "a peer's, named across the wall", "a peer's, named by one gone", "one under it"] {
+            let answer = w.rows(&as_ours, json!({ "collection": "jobs", "id": id_of(what), "view": "full" })).await;
+            assert_eq!(answer["total"], json!(1), "{what}: {answer}");
+            for unsaid in [sealed.as_str(), his.as_str(), gone, "hunter2", "a-secret", "plc_01JD0000000000000000000099"] {
+                assert!(!answer.to_string().contains(unsaid), "{what} says {unsaid}: {answer}");
+            }
+        }
+        let row = w.rows(&as_ours, json!({ "collection": "jobs", "id": id_of("one under it") })).await["rows"][0].clone();
+        assert_eq!((&row["by"], &row["stopped_by"]), (&by(&ours), &by(&loose)), "{row}");
+        assert_eq!(row["notified_threads"], json!([ours, peer, theirs, under, loose]), "{row}");
+        let row = w.rows(&as_ours, json!({ "collection": "jobs", "id": id_of("from a routine") })).await["rows"][0].clone();
+        assert_eq!(row["from_routine"], json!(routine), "its own project's routine is told, by its whole sight: {row}");
+        let refused = read(&w.record, &with, &as_ours, "record.rows", json!({ "collection": "jobs", "id": id_of("own"), "project": secret })).await;
+        assert_eq!(refused, Err(NOT_SEEN.to_owned()));
+
+        // Which are told on the fast readers alone.
+        for (what, id) in &every {
+            let (of, me) = (id.clone(), ours.clone());
+            let found = w.record.read(move |store| job_for_thread(store, &store.find::<Thread>(&me)?.unwrap(), &of)).await.unwrap();
+            let by_sight = what.contains("routine") || *what == "one more told";
+            match found {
+                RowFound::Told(sight, _) => assert!(!by_sight && sight.partial, "{what}"),
+                RowFound::BySight => assert!(by_sight, "{what}"),
+                RowFound::NotByKey => panic!("{what}: a job is always told by its key"),
+            }
+        }
+        w.finish();
+    }
+
+    /// One job by its `id` waits for none of the shared readers: with every
+    /// one of them held, a thread and the member are answered all the same,
+    /// in one read, whether it is theirs to read, held from them or not
+    /// there, and with a project named.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn one_job_by_its_key_waits_for_no_shared_reader() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let mut w = World::start("rows-job-fast");
+        let launch = w.member("project.create", json!({ "name": "Spring launch" })).await;
+        let books = w.member("project.create", json!({ "name": "Client books" })).await;
+        let ours = w.member("thread.create", json!({ "project": launch, "title": "Print run" })).await;
+        let theirs = w.member("thread.create", json!({ "project": books, "title": "Ledger" })).await;
+        let own = w.member("job.start", json!({ "thread": ours, "command": "make" })).await;
+        let held_from_it = w.member("job.start", json!({ "thread": theirs, "command": "make" })).await;
+        let missing = "job_01JD0000000000000000000099".to_owned();
+
+        let (release, holding) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
+        let mut held = Vec::new();
+        for _ in 0..w.record.readers() {
+            let (record, release, holding) = (w.record.clone(), release.clone(), holding.clone());
+            held.push(tokio::spawn(async move {
+                record
+                    .read(move |_| {
+                        holding.fetch_add(1, Ordering::SeqCst);
+                        let began = std::time::Instant::now();
+                        while !release.load(Ordering::SeqCst) && began.elapsed() < Duration::from_secs(60) {
+                            std::thread::sleep(Duration::from_millis(2));
+                        }
+                        Ok(())
+                    })
+                    .await
+            }));
+        }
+        let began = std::time::Instant::now();
+        while holding.load(Ordering::SeqCst) < w.record.readers() {
+            assert!(began.elapsed() < Duration::from_secs(10), "every shared reader is taken");
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        assert!(tokio::time::timeout(Duration::from_millis(200), w.record.read(|_| Ok(()))).await.is_err(), "the premise: a shared read waits");
+
+        let with = ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
+        let as_ours = thread_actor(&ours);
+        for (who, job, total) in [(&as_ours, &own, 1), (&as_ours, &held_from_it, 0), (&as_ours, &missing, 0), (&w.me, &own, 1), (&w.me, &held_from_it, 1), (&w.me, &missing, 0)] {
+            for (args, total) in [(json!({ "id": job }), total), (json!({ "collection": "jobs", "id": job, "project": launch }), if job == &own { 1 } else { 0 })] {
+                let reading = read(&w.record, &with, who, "record.rows", args.clone());
+                let (reads, answer) = w.reads_of(tokio::time::timeout(Duration::from_secs(20), reading)).await;
+                let answer = answer.unwrap_or_else(|_| panic!("{who:?} waits on a shared reader: {args}")).unwrap();
+                assert_eq!((reads, answer["total"].as_u64()), (1, Some(total)), "{who:?}: {args}: {answer}");
+            }
+        }
+        release.store(true, Ordering::SeqCst);
+        for read in held {
+            read.await.unwrap().unwrap();
+        }
+        w.finish();
+    }
+
     /// Who stopped a job is told only where its reader sees them. A thread's
     /// open Home parent stops its job, and their project is put in a sealed
     /// compartment before the job's end is in: a peer in that project reads
@@ -13144,7 +13459,7 @@ mod tp2_record_rows_walls {
 #[cfg(test)]
 mod rows_by_key {
     //! The member's one ask, notice or page by its `id` (and anyone's one
-    //! item, held to it in [`super::tp2_record_rows_walls`]) is read by its key
+    //! item or job, held to it in [`super::tp2_record_rows_walls`]) is read by its key
     //! on the fast readers ([`point_read`], [`point_row`]): its answer is
     //! the general read's, word for word, whatever `state`, `view` or
     //! `fields` it names, for a row that is there, one that is closed, one
@@ -13268,6 +13583,11 @@ mod rows_by_key {
             assert!(point_read(sight, &rows_args(json!({ "collection": "items", "id": "itm_01JD0000000000000000000099", "project": project }))));
             assert!(!point_read(sight, &rows_args(json!({ "collection": "items", "project": project }))));
         }
+        // One job is, for the member alone, a project named or not.
+        for args in [json!({ "collection": "jobs", "id": "job_01JD0000000000000000000099" }), json!({ "collection": "jobs", "id": "job_01JD0000000000000000000099", "project": project })] {
+            assert!(point_read(&sight, &rows_args(args.clone())) && !point_read(&theirs, &rows_args(args)));
+        }
+        assert!(!point_read(&sight, &rows_args(json!({ "collection": "jobs" }))));
         let with_project = rows_args(json!({ "collection": "asks", "id": open, "project": project }));
         let told = record_rows_by(&record, sight.clone(), with_project, now, true, None).await.unwrap();
         assert_eq!(told["total"].as_u64(), Some(1), "{told}");
