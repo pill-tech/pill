@@ -15,6 +15,8 @@ import androidx.activity.enableEdgeToEdge
 import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import com.getcapacitor.BridgeActivity
+import com.getcapacitor.ServerPath
+import com.getcapacitor.plugin.WebView as CapacitorWebView
 import dev.pill.app.share.ShareTargetActivity
 
 /**
@@ -45,7 +47,12 @@ class MainActivity : BridgeActivity() {
         // Debug builds only: the share sheet's visual preview, taken off the launch intent before the page could see it.
         val preview = if (BuildConfig.DEBUG) debugSharePreviewTheme(intent) else null
         if (BuildConfig.DEBUG && preview != null) intent = withoutLink(intent)
+        // An in-app UI update in use: the first page loads from its folder. Capacitor would otherwise take any folder kept
+        // in its own settings, and those can be written from the page.
+        getSharedPreferences(CapacitorWebView.WEBVIEW_PREFS_NAME, MODE_PRIVATE).edit().remove(CapacitorWebView.CAP_SERVER_PATH).apply()
+        PillOta.firstFolder(this)?.let { bridgeBuilder.setServerPath(ServerPath(ServerPath.PathType.BASE_PATH, it)) }
         super.onCreate(savedInstanceState)
+        getBridge()?.let(PillOta::attach)
         if (BuildConfig.DEBUG && preview != null) openDebugSharePreview(preview)
         // The page is https://localhost and loads nothing in the clear but from this phone itself: a hub at
         // http://100.x.y.z:7420 (its web sockets too) is reached through LoopbackHubBridge, on 127.0.0.1, which
@@ -68,6 +75,16 @@ class MainActivity : BridgeActivity() {
         // Two fingers over an HTML file's sandboxed frame: its page keeps those touches, so the shell hands the pinch on.
         getBridge()?.webView?.let { FramePinchBridge(it).install() }
         PillNotifications.ensureChannels(this)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        PillOta.enteredForeground(this)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        PillOta.enteredBackground(this)
     }
 
     /** The page's items in the toolbar over selected words; `PillNative.setSelectionActions` says which. */

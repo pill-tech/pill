@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Checks that a foss build carries nothing of Google's proprietary code, and none of the build metadata that F-Droid
-# refuses or that would keep two builds of the same source from being the same file.
+# Checks that a foss build carries nothing of Google's proprietary code, no updater of its own, and none of the build
+# metadata that F-Droid refuses or that would keep two builds of the same source from being the same file.
 #
 #   scripts/check-foss-apk.sh <file.apk|file.aab>
 #
 # Fails on: a dex that names any class under com.google.firebase, com.google.mlkit, or com.google.android's gms, play or
-# datatransport (a mention is enough, not only a class it defines); the firebase-*.properties and play-services-*.properties
-# those libraries leave in an APK; the dependency list (0x504b4453 in the APK's signing block, dependencies.pb in a
+# datatransport (a mention is enough, not only a class it defines); a dex that names any of the in-app updater's classes
+# (src/play's `Ota*`) or an address it asks, which a minified build still says where it renames the class; the
+# firebase-*.properties and play-services-*.properties those libraries leave in an APK; the dependency list (0x504b4453 in the APK's signing block, dependencies.pb in a
 # bundle); the Git commit (version-control-info); a signing block that cannot be read, or that holds no signature of
 # scheme v2 or v3 (the older v1 does not cover the whole file). An unsigned APK has no signing block, so only a signed one
 # proves the dependency list is off, and the report says which.
@@ -19,6 +20,9 @@ from collections import Counter
 
 path = sys.argv[1]
 BANNED = re.compile(rb"L(com/google/(?:firebase|mlkit|android/gms|android/play|android/datatransport)/[\w/$]+);")
+# All of src/play's `Ota*`, whatever it gains: main's own seam (`OtaBridge`) is the only one a foss build has.
+UPDATER = re.compile(rb"L(dev/pill/app/Ota(?!Bridge(?:Kt)?[;$])[\w/$]*);")
+ADDRESSES = [b"releases.pill.dev", b"release-assets.githubusercontent.com", b"objects.githubusercontent.com", b"pill-tech/pill/releases/download"]
 problems = []
 try:
     archive = zipfile.ZipFile(path)
@@ -36,9 +40,14 @@ with archive:
         problems.append(f"more than one {name}")
     for dex in dexes:
         name = dex.filename
-        found = sorted({m.decode() for m in BANNED.findall(archive.read(dex))})
-        if found:
-            problems.append(f"{name} names {len(found)} Google classes: {', '.join(found[:5])}{' ...' if len(found) > 5 else ''}")
+        code = archive.read(dex)
+        for what, banned in (("Google", BANNED), ("updater", UPDATER)):
+            found = sorted({m.decode() for m in banned.findall(code)})
+            if found:
+                problems.append(f"{name} names {len(found)} {what} classes: {', '.join(found[:5])}{' ...' if len(found) > 5 else ''}")
+        for address in ADDRESSES:
+            if address in code:
+                problems.append(f"{name} names an updater's address: {address.decode()}")
     for name in names:
         if re.search(r"dependencies\.pb$|version-control-info", name):
             problems.append(f"build metadata: {name}")
@@ -85,5 +94,5 @@ if problems:
     print(f"check-foss-apk: {path}", *problems, sep="\n  ", file=sys.stderr)
     sys.exit(1)
 signed = "not signed: no signing block to check" if blocks is None else "signing block: " + ", ".join(f"0x{b:08x}" for b in blocks)
-print(f"check-foss-apk: {len(dexes)} dex, no Google classes, no build metadata ({signed})")
+print(f"check-foss-apk: {len(dexes)} dex, no Google classes, no updater, no build metadata ({signed})")
 PY

@@ -17,6 +17,12 @@
 # stores without them, as Pill-foss.apk or Pill-foss.aab, checked by scripts/check-foss-apk.sh. The default, play, is
 # the build with push that Google Play and dogfood installs take.
 #
+# --ota-channel redpill (or PILL_OTA_CHANNEL=redpill) builds a dogfood APK whose in-app UI updates come from the redpill
+# channel, trusting that channel's root alone. For play APKs only: an App Bundle and foss refuse it. The default, stable,
+# is what every store build takes; foss has no in-app updates at all. A play build ends with scripts/check-ota-channel.sh on
+# its output. One that ships (redpill, an App Bundle, or signed) refuses a web build that does not say its version
+# (PILL_APP_VERSION), which could never take an update; a local one only warns.
+#
 # --tag mobile-v1.2.0 (or PILL_ANDROID_VERSION_TAG) takes the version name and code from a release tag, and --tag HEAD
 # from the tag on this commit: scripts/android-version.sh. PILL_ANDROID_VERSION_NAME and PILL_ANDROID_VERSION_CODE each
 # win over it. No tag is read unless asked: the version is then 1.0 (1), unless those variables say otherwise.
@@ -39,23 +45,23 @@ fail() {
   exit 1
 }
 
-command -v npm >/dev/null || fail "npm not found: install Node 22.4 or newer"
-command -v java >/dev/null || fail "java not found: install a JDK (21)"
-[[ -f "$DIST/index.html" ]] || fail "no web build at $DIST: run \`npm ci && npm run build\` in pill/client/app first"
-[[ -d "$MOBILE/node_modules/@capacitor/android" ]] || fail "Capacitor is not installed: run \`npm ci\` in pill/mobile first"
-
 format="${PILL_ANDROID_FORMAT:-apk}"
 flavor="${PILL_ANDROID_FLAVOR:-play}"
 tag="${PILL_ANDROID_VERSION_TAG:-}"
+ota_channel="${PILL_OTA_CHANNEL:-stable}"
 release=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --bundle | --aab) format=aab ;;
     --apk) format=apk ;;
     --release) release=1 ;;
-    --flavor | --tag)
+    --flavor | --tag | --ota-channel)
       [[ -n "${2:-}" ]] || fail "$1 needs a value"
-      if [[ "$1" == --tag ]]; then tag="$2"; else flavor="$2"; fi
+      case "$1" in
+        --tag) tag="$2" ;;
+        --flavor) flavor="$2" ;;
+        --ota-channel) ota_channel="$2" ;;
+      esac
       shift
       ;;
     *) fail "unknown argument: $1 (use --bundle for an App Bundle)" ;;
@@ -68,6 +74,17 @@ case "$flavor" in
   foss) task=Foss name=Pill-foss ;;
   *) fail "the flavor must be play or foss, not $flavor" ;;
 esac
+[[ "$ota_channel" == stable || "$ota_channel" == redpill ]] || fail "the update channel must be stable or redpill, not $ota_channel"
+if [[ "$ota_channel" == redpill ]]; then
+  [[ "$format" == apk ]] || fail "--ota-channel redpill is for dogfood APKs: an App Bundle goes to Google Play, which takes stable alone"
+  [[ "$flavor" == play ]] || fail "--ota-channel redpill does not go with foss, which has no in-app updates"
+fi
+export PILL_OTA_CHANNEL="$ota_channel"
+
+command -v npm >/dev/null || fail "npm not found: install Node 22.4 or newer"
+command -v java >/dev/null || fail "java not found: install a JDK (21)"
+[[ -f "$DIST/index.html" ]] || fail "no web build at $DIST: run \`npm ci && npm run build\` in pill/client/app first"
+[[ -d "$MOBILE/node_modules/@capacitor/android" ]] || fail "Capacitor is not installed: run \`npm ci\` in pill/mobile first"
 
 if [[ -n "$tag" ]]; then
   version="$("$MOBILE/scripts/android-version.sh" "$tag")" || exit 1
@@ -84,6 +101,13 @@ if [[ -n "${PILL_ANDROID_KEYSTORE:-}" || -n "${PILL_ANDROID_KEYSTORE_PASSWORD:-}
     fail "a release build needs PILL_ANDROID_KEYSTORE, PILL_ANDROID_KEYSTORE_PASSWORD and PILL_ANDROID_KEYSTORE_ALIAS together"
   [[ -f "$PILL_ANDROID_KEYSTORE" ]] || fail "no keystore at $PILL_ANDROID_KEYSTORE"
   release=1 signed=1
+fi
+
+# An in-app update is a UI newer than the app's own, so the app's own has to say its version (pill/client/app/vite.config.ts).
+if [[ "$flavor" == play ]] && ! grep -Eq '"app_version":"v?[0-9]+\.[0-9]+\.[0-9]+' "$DIST/pill-build.json" 2>/dev/null; then
+  unversioned="the web build does not say its version, so this app would take no in-app UI update: build pill/client/app with PILL_APP_VERSION set"
+  [[ "$ota_channel" == stable && "$format" == apk && "$signed" == 0 ]] || fail "$unversioned"
+  echo "build-android: warning: $unversioned" >&2
 fi
 
 echo "==> Syncing the web build into the Android app"
@@ -121,8 +145,11 @@ fi
 cp "$BUILT" "$TARGET"
 
 if [[ "$flavor" == foss ]]; then
-  echo "==> Checking for Google code and build metadata"
+  echo "==> Checking for Google code, an updater and build metadata"
   "$MOBILE/scripts/check-foss-apk.sh" "$TARGET" || fail "$TARGET is not fit for a foss store"
+else
+  echo "==> Checking the channel of its in-app updates"
+  "$MOBILE/scripts/check-ota-channel.sh" "$TARGET" "$ota_channel" || fail "$TARGET does not take in-app updates from $ota_channel"
 fi
 
 if [[ "${PILL_ANDROID_SKIP_ELF_CHECK:-0}" != 1 ]]; then

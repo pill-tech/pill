@@ -1575,6 +1575,26 @@ class PillNativePlugin : Plugin() {
         call.resolve(JSObject().put("ok", true))
     }
 
+    // --- In-app UI update --------------------------------------------------------------------------------------------
+
+    private fun emitOtaChanged(state: JSObject) = notifyListeners("otaStateChanged", state)
+
+    @PluginMethod
+    fun otaGetState(call: PluginCall) = call.resolve(PillOta.state(context))
+
+    /** Answers once the check is over, a newer UI staged or not: what went wrong is the state's `lastError`. */
+    @PluginMethod
+    fun otaCheckNow(call: PluginCall) = PillOta.checkNow(context) { call.resolve(it) }
+
+    @PluginMethod
+    fun otaApplyStaged(call: PluginCall) = PillOta.applyStaged(context) { call.resolve(JSObject().put("applied", it)) }
+
+    @PluginMethod
+    fun otaConfirmBoot(call: PluginCall) = call.resolve(JSObject().put("confirmed", PillOta.confirmBoot(context)))
+
+    @PluginMethod
+    fun otaRollbackToBundled(call: PluginCall) = PillOta.rollbackToBundled(context) { call.resolve(JSObject().put("rolledBack", it)) }
+
     /** Capacitor's four states as the web's three: "may be asked again" is still `prompt`. */
     private fun stateOf(alias: String): String = when (getPermissionState(alias)) {
         PermissionState.GRANTED -> "granted"
@@ -1620,6 +1640,11 @@ class PillNativePlugin : Plugin() {
         /** An item of the page's chosen in the toolbar over its selected words. */
         fun onSelectionAction(action: String) {
             instance?.get()?.emitSelectionAction(action)
+        }
+
+        /** What the page is told of in-app UI updates has changed. */
+        fun onOtaChanged(state: JSObject) {
+            instance?.get()?.emitOtaChanged(state)
         }
 
         /** Forwards a rotated FCM token to the running app, if any. */

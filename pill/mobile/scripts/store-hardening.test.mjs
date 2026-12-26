@@ -29,14 +29,19 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { swiftCode } from "./swift-source.mjs";
+import { OTA_ROOTS } from "./sync-web.mjs";
 import { atsProblems } from "./transport-rules.mjs";
 
 const MOBILE = resolve(import.meta.dirname, "..");
 const read = (rel) => readFileSync(join(MOBILE, rel), "utf8");
+/** A web build's stamp, as `PILL_APP_VERSION` has it. */
+const STAMP = '{"commit":null,"dirty":null,"app_version":"1.0.1-redpill.4+0123456789ab"}\n';
+/** A release channel's root, as a play build's code holds it. */
+const otaRoot = (channel) => readFileSync(OTA_ROOTS[channel], "utf8");
 const CAPACITOR_IOS = join(MOBILE, "node_modules/@capacitor/ios");
 
 /** The `{ … }` body after the first match of `decl` in blanked code (from just after `{` to its `}`), or null. */
@@ -430,7 +435,10 @@ function iosBuild(t, { args = [], env = {}, failMethod = "", files = {}, relativ
   if (!bare) {
     for (const dir of ["pill/mobile/node_modules/@capacitor/ios", "pill/client/app/dist"]) mkdirSync(join(root, dir), { recursive: true });
     writeFileSync(join(root, "pill/client/app/dist/index.html"), "");
+    writeFileSync(join(root, "pill/client/app/dist/pill-build.json"), STAMP);
   }
+  mkdirSync(join(root, "pill/crates/release/keys"), { recursive: true });
+  for (const name of ["root", "redpill-root"]) writeFileSync(join(root, `pill/crates/release/keys/${name}.json`), `the ${name}\n`);
   writeFileSync(join(root, "key.p8"), "KEY-CONTENTS");
   copyFileSync(join(MOBILE, "scripts/build-ios-ipa.sh"), join(mobile, "scripts/build-ios-ipa.sh"));
   for (const [rel, text] of Object.entries(files)) {
@@ -439,8 +447,12 @@ function iosBuild(t, { args = [], env = {}, failMethod = "", files = {}, relativ
   }
   const tool = (name, body) => writeFileSync(join(root, "bin", name), `#!/usr/bin/env bash\n${body}\n`, { mode: 0o755 });
   tool("uname", "echo Darwin");
-  // The app and its extensions, as folders in $1.
+  // The app and its extensions, as folders in $1, with the update channel xcodebuild was given and the root npm's sync put there.
   tool("bundles", `mkdir -p "$1/App.app/PlugIns/"{PillNotificationService,PillShareExtension,PillWidgets}.appex
+said="$(cat "$HOME/said-channel" 2>/dev/null || echo stable)" root="$(cat "$HOME/synced-channel" 2>/dev/null || true)"
+printf '<plist version="1.0"><dict><key>PillOtaEnabled</key><%s/><key>PillOtaReleasesBase</key><string>%s</string><key>PillOtaChannel</key><string>%s</string></dict></plist>' "\${STUB_OTA_ENABLED:-true}" "\${STUB_OTA_BASE:-https://releases.pill.dev}" "\${STUB_SAID_CHANNEL:-$said}" >"$1/App.app/Info.plist"
+[[ "\${STUB_ROOT:-$root}" == redpill ]] && root=redpill-root || root=root
+cp "$HOME/pill/crates/release/keys/$root.json" "$1/App.app/pill-ota-root.json"
 [[ -z "\${STUB_MISSING:-}" ]] || find "$1" -depth -name "$STUB_MISSING" -exec rm -r {} \\;`);
   // As the real one: the entitlements on stdout (nothing when there are none), the rest on stderr.
   tool("codesign", `bundle="\${@: -1}" name="$(basename "\${@: -1}")"
@@ -461,11 +473,12 @@ EOF`);
   if (!realUnzip) tool("unzip", `[[ "$1 $3" == "-q -d" ]] && grep -qx built "$2" || exit 9
 bundles "$4/Payload"`);
   if (!bare) {
-    tool("npm", "exit 0");
+    tool("npm", 'printf %s "$PILL_OTA_CHANNEL" >"$HOME/synced-channel"');
     tool("xcodegen", "exit 0");
     // Records its arguments, then does as an archive does, or an export: writes App.ipa, or nothing for an upload.
     tool("xcodebuild", `printf '%s\\0' "$@" >"$STUB_CALLS/$(ls "$STUB_CALLS" | wc -l | tr -d ' ')"
 if [[ "$1" == archive ]]; then
+  for arg in "$@"; do [[ "$arg" != PILL_OTA_CHANNEL=* ]] || printf %s "\${arg#*=}" >"$HOME/said-channel"; done
   while [[ "$1" != -archivePath ]]; do shift; done
   exec bundles "$2/Products/Applications"
 fi
@@ -506,7 +519,7 @@ test("the iOS build is ad hoc by default, exactly as before the App Store option
   assert.equal(b.status, 0, b.output);
   const out = join(b.mobile, "build/ios");
   assert.deepEqual(b.calls, [
-    ["archive", "-project", join(b.mobile, "ios/App/App.xcodeproj"), "-scheme", "App", "-configuration", "Release", "-destination", "generic/platform=iOS", "-archivePath", join(out, "Pill.xcarchive"), "-allowProvisioningUpdates", "DEVELOPMENT_TEAM=TEAM123456", "PILL_IOS_BUNDLE_ID=dev.pill.app", "PILL_IOS_APP_GROUP=group.dev.pill.app"],
+    ["archive", "-project", join(b.mobile, "ios/App/App.xcodeproj"), "-scheme", "App", "-configuration", "Release", "-destination", "generic/platform=iOS", "-archivePath", join(out, "Pill.xcarchive"), "-allowProvisioningUpdates", "DEVELOPMENT_TEAM=TEAM123456", "PILL_IOS_BUNDLE_ID=dev.pill.app", "PILL_IOS_APP_GROUP=group.dev.pill.app", "PILL_OTA_CHANNEL=stable"],
     ["-exportArchive", "-archivePath", join(out, "Pill.xcarchive"), "-exportPath", join(out, "export"), "-exportOptionsPlist", join(out, "ExportOptions-release-testing.plist"), "-allowProvisioningUpdates"],
   ]);
   assert.deepEqual(b.plists, {
@@ -529,6 +542,87 @@ test("the iOS build is ad hoc by default, exactly as before the App Store option
 `,
   });
   assert.equal(b.file("build/ios/Pill.ipa"), "built\n");
+});
+
+/** A web build made without PILL_APP_VERSION. */
+const UNVERSIONED = { "pill/client/app/dist/pill-build.json": '{"commit":null,"dirty":null,"app_version":""}\n' };
+
+test("a dogfood build takes its in-app updates from redpill under its root alone, and every other from stable", (t) => {
+  const dogfood = iosBuild(t, { args: ["--ota-channel", "redpill"] });
+  assert.equal(dogfood.status, 0, dogfood.output);
+  assert.ok(dogfood.calls[0].includes("PILL_OTA_CHANNEL=redpill"));
+  assert.match(dogfood.output, /takes in-app UI updates from redpill/);
+  assert.doesNotMatch(dogfood.output, /warning/);
+  // A channel left in the environment changes no build.
+  for (const args of [[], ["--app-store"], ["--ota-channel", "stable"]]) {
+    const b = iosBuild(t, { args, env: { PILL_OTA_CHANNEL: "redpill" } });
+    assert.equal(b.status, 0, b.output);
+    assert.ok(b.calls[0].includes("PILL_OTA_CHANNEL=stable"));
+    assert.match(b.output, /takes in-app UI updates from stable/);
+  }
+  // The app itself is read: another channel in it, or another's root, is never exported.
+  for (const [env, why] of [[{ STUB_SAID_CHANNEL: "redpill" }, /from redpill, not stable/], [{ STUB_ROOT: "redpill" }, /does not hold the stable channel's root/],
+    [{ STUB_OTA_ENABLED: "false" }, /PillOtaEnabled is not true/], [{ STUB_OTA_BASE: "https://releases.pill.dev.example" }, /PillOtaReleasesBase is 'https:\/\/releases\.pill\.dev\.example'/]]) {
+    const b = iosBuild(t, { args: ["--app-store"], env });
+    assert.deepEqual([b.status, b.calls.length, b.file("build/ios/Pill-AppStore.ipa")], [1, 1, null], b.output);
+    assert.match(b.output, why);
+  }
+});
+
+test("a build that ships says its web client's version, or it could never take an update", (t) => {
+  const store = { PILL_IOS_BUILD_NUMBER: "42" };
+  for (const how of [{ args: ["--ota-channel", "redpill"] }, { args: ["--app-store"] }, { args: ["--app-store", "--upload"], env: store }, { env: { ...store, PILL_IOS_EXPORT_METHOD: "app-store-connect", PILL_IOS_UPLOAD: "1" } }]) {
+    const b = iosBuild(t, { ...how, files: UNVERSIONED });
+    assert.deepEqual([b.status, b.calls.length], [1, 0], JSON.stringify(how));
+    assert.match(b.output, /build pill\/client\/app with PILL_APP_VERSION set/);
+  }
+  const adHoc = iosBuild(t, { files: UNVERSIONED });
+  assert.equal(adHoc.status, 0, adHoc.output);
+  assert.match(adHoc.output, /warning: the web build does not say its version/);
+
+  for (const [args, env] of [[["--bundle"], {}], [["--aab"], {}], [[], { PILL_ANDROID_FORMAT: "aab" }], [["--ota-channel", "redpill"], {}], [[], KEYSTORE]]) {
+    const b = androidBuild(t, args, { ...env, STUB_UNVERSIONED: "1" });
+    assert.deepEqual([b.status, b.gradle], [1, undefined], args.join(" "));
+    assert.match(b.output, /build pill\/client\/app with PILL_APP_VERSION set/);
+  }
+  const local = androidBuild(t, [], { STUB_UNVERSIONED: "1" });
+  assert.equal(local.status, 0, local.output);
+  assert.match(local.output, /warning: the web build does not say its version/);
+  // foss takes no updates, so it has nothing to say.
+  const foss = androidBuild(t, ["--flavor", "foss", "--bundle"], { STUB_UNVERSIONED: "1" });
+  assert.equal(foss.status, 0, foss.output);
+  assert.doesNotMatch(foss.output, /does not say its version/);
+});
+
+test("a built play app is read for the channel it takes updates from, a foss one for any updater", (t) => {
+  const dex = (channel) => realZip({ "classes.dex": otaRoot(channel) });
+  const redpill = androidBuild(t, ["--ota-channel", "redpill"], {}, dex("redpill"));
+  assert.equal(redpill.status, 0, redpill.output);
+  assert.match(redpill.output, /in-app updates from redpill, under its 1 keys alone/);
+  for (const [args, apk, why] of [
+    [[], dex("redpill"), /it lacks the stable key yubikey-primary[\s\S]*it holds the redpill key redpill-release-primary/],
+    [["--bundle"], dex("redpill"), /is no stable build/],
+    [["--ota-channel", "redpill"], dex("stable"), /it holds the stable key yubikey-web-backup/],
+    [[], realZip({ "classes.dex": otaRoot("stable"), "classes2.dex": otaRoot("redpill") }), /it holds the redpill key/],
+  ]) {
+    const b = androidBuild(t, args, {}, apk);
+    assert.equal(b.status, 1, args.join(" "));
+    assert.match(b.output, why);
+    assert.match(b.output, /does not take in-app updates from/);
+  }
+  for (const [text, why] of [
+    ["Ldev/pill/app/OtaManager;", /names 1 updater classes: dev\/pill\/app\/OtaManager/],
+    ["Ldev/pill/app/OtaZip$Entry;", /updater classes/],
+    ["https://releases.pill.dev/", /names an updater's address: releases\.pill\.dev/],
+    ["https://release-assets.githubusercontent.com/", /updater's address/],
+    ["https://objects.githubusercontent.com/", /updater's address/],
+  ]) {
+    const b = androidBuild(t, ["--flavor", "foss"], {}, realZip({ "classes.dex": text }));
+    assert.equal(b.status, 1, text);
+    assert.match(b.output, why);
+  }
+  const seam = androidBuild(t, ["--flavor", "foss"], {}, realZip({ "classes.dex": "Ldev/pill/app/OtaBridge; Ldev/pill/app/OtaBridge$DefaultImpls; Ldev/pill/app/OtaBridgeKt; Ldev/pill/app/PillOta;" }));
+  assert.equal(seam.status, 0, seam.output);
 });
 
 test("an older Xcode still gets the ad-hoc method; a failed App Store export is not tried again", (t) => {
@@ -743,7 +837,16 @@ test("--verify-ipa checks an .ipa with no team, Xcode or web build", (t) => {
   assert.equal(ok.status, 0, ok.output);
   assert.match(ok.output, /signed with the App Group group\.dev\.pill\.app\n/);
   assert.equal(verify("cuts/My App.ipa", { PILL_IOS_APP_GROUP: "group.example.pill", STUB_APP_GROUP: "group.example.pill" }).status, 0);
+  assert.match(ok.output, /takes in-app UI updates from stable/);
+  const dogfood = verify("cuts/My App.ipa", { STUB_SAID_CHANNEL: "redpill", STUB_ROOT: "redpill" });
+  assert.equal(dogfood.status, 0, dogfood.output);
+  assert.match(dogfood.output, /takes in-app UI updates from redpill/);
   for (const [path, env, re] of [
+    ["cuts/My App.ipa", { STUB_SAID_CHANNEL: "redpill" }, /does not hold the redpill channel's root/],
+    ["cuts/My App.ipa", { STUB_ROOT: "redpill" }, /does not hold the stable channel's root/],
+    ["cuts/My App.ipa", { STUB_SAID_CHANNEL: "beta" }, /names no channel/],
+    ["cuts/My App.ipa", { STUB_OTA_ENABLED: "false" }, /PillOtaEnabled is not true/],
+    ["cuts/My App.ipa", { STUB_OTA_BASE: "http://releases.pill.dev" }, /PillOtaReleasesBase is/],
     ...BUNDLES.map((bundle) => ["cuts/My App.ipa", { STUB_OMIT_APP_GROUP: bundle }, lacks(bundle)]),
     ["cuts/My App.ipa", { PILL_IOS_APP_GROUP: "group.example.pill" }, lacks("App.app", "group.example.pill")],
     ["cuts/My App.ipa", { STUB_MISSING: "App.app" }, /no Payload\/App\.app in/],
@@ -793,7 +896,11 @@ sys.stdout.buffer.write(out.getvalue())`], { input: JSON.stringify(entries) });
 
 /** A real .ipa of the app and its extensions but `without`, as bytes. */
 const realIpa = (without = "") =>
-  realZip(Object.fromEntries(BUNDLES.filter((b) => b !== without).map((b) => [`Payload/App.app/${b === "App.app" ? "" : `PlugIns/${b}/`}Info.plist`, ""])));
+  realZip({
+    ...Object.fromEntries(BUNDLES.filter((b) => b !== without).map((b) => [`Payload/App.app/${b === "App.app" ? "" : `PlugIns/${b}/`}Info.plist`, ""])),
+    "Payload/App.app/Info.plist": '<plist version="1.0"><dict><key>PillOtaEnabled</key><true/><key>PillOtaReleasesBase</key><string>https://releases.pill.dev</string><key>PillOtaChannel</key><string>stable</string></dict></plist>',
+    "Payload/App.app/pill-ota-root.json": "the root\n",
+  });
 
 const noUnzip = spawnSync("unzip", ["-v"]).error ? "no unzip on this machine" : false;
 test("--verify-ipa checks the .ipa it was given, never one its name matches as a pattern", { skip: noUnzip }, (t) => {
@@ -934,8 +1041,8 @@ const filesUnder = (rel) => readdirSync(join(MOBILE, rel), { recursive: true, wi
 test("Firebase and Google Play services reach the play flavor alone", () => {
   const app = noComments(read("android/app/build.gradle.kts"));
   assert.match(app, /flavorDimensions \+= "store"/);
-  assert.match(app, /create\("play"\) \{\s*dimension = "store"\s*isDefault = true\s*\}/);
-  assert.match(app, /create\("foss"\) \{\s*dimension = "store"\s*\}/);
+  assert.match(app, /create\("play"\) \{\s*dimension = "store"\s*isDefault = true\s*(buildConfigField\(.*\)\s*)*\}/);
+  assert.match(app, /create\("foss"\) \{\s*dimension = "store"\s*((for \(name in .*\) )?buildConfigField\(.*\)\s*)*\}/);
   const google = app.split("\n").filter((l) => GOOGLE.test(l)).map((l) => l.trim());
   assert.equal(google.length, 3, google.join("\n"));
   assert.match(google[0], /^"playImplementation"\(platform\("com\.google\.firebase:firebase-bom:/);
@@ -1123,16 +1230,18 @@ test("HEAD reads the tag on the commit, a mobile-v one first, and never guesses"
 
 /** Runs `build-android.sh` in a copy of its folders, with stand-ins for npm, java and Gradle, which writes the file its
  *  task would and records its arguments and version. `apk` is what that file holds. */
-function androidBuild(t, args = [], env = {}, apk = realZip({ "classes.dex": "" })) {
+function androidBuild(t, args = [], env = {}, apk = realZip({ "classes.dex": otaRoot("stable") })) {
   const root = mkdtempSync(join(tmpdir(), "pill-android-build-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const mobile = join(root, "pill/mobile");
   for (const dir of ["bin", "pill/client/app/dist", "pill/mobile/scripts", "pill/mobile/android", "pill/mobile/node_modules/@capacitor/android"]) mkdirSync(join(root, dir), { recursive: true });
-  for (const name of ["build-android.sh", "android-version.sh", "check-foss-apk.sh"]) {
+  cpSync(join(MOBILE, "../crates/release/keys"), join(root, "pill/crates/release/keys"), { recursive: true });
+  for (const name of ["build-android.sh", "android-version.sh", "check-foss-apk.sh", "check-ota-channel.sh"]) {
     copyFileSync(join(MOBILE, "scripts", name), join(mobile, "scripts", name));
     chmodSync(join(mobile, "scripts", name), 0o755);
   }
   writeFileSync(join(root, "pill/client/app/dist/index.html"), "");
+  if (!env.STUB_UNVERSIONED) writeFileSync(join(root, "pill/client/app/dist/pill-build.json"), STAMP);
   writeFileSync(join(root, "release.jks"), "");
   writeFileSync(join(root, "built"), apk);
   const tool = (rel, body) => writeFileSync(join(root, rel), `#!/usr/bin/env bash\n${body}\n`, { mode: 0o755 });

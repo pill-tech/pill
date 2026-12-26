@@ -46,7 +46,7 @@ if want swift; then
   step "swift: PillCore swift test (swift:6.1)"
   docker_cmd=(docker)
   docker info >/dev/null 2>&1 || docker_cmd=(sudo docker)
-  "${docker_cmd[@]}" run --rm -v "$PILL/mobile:/mobile" -w /mobile/ios/PillCore swift:6.1 \
+  "${docker_cmd[@]}" run --rm -v "$PILL:/pill" -w /pill/mobile/ios/PillCore swift:6.1 \
     bash -lc 'swift test 2>&1 | tail -n 120; exit ${PIPESTATUS[0]}'
   echo "== swift: ok"
 fi
@@ -119,6 +119,9 @@ PY
   bash "$PILL/mobile/scripts/check-release-dex.sh" "$apks/play/release/app-play-release-unsigned.apk"
   bash "$PILL/mobile/scripts/check-release-dex.sh" "$apks/foss/release/app-foss-release-unsigned.apk"
   bash "$PILL/mobile/scripts/check-foss-apk.sh" "$apks/foss/release/app-foss-release-unsigned.apk"
+  # Not minified: here the updater's classes would still have their names.
+  bash "$PILL/mobile/scripts/check-foss-apk.sh" "$apks/foss/debug/app-foss-debug.apk"
+  bash "$PILL/mobile/scripts/check-ota-channel.sh" "$apks/play/release/app-play-release-unsigned.apk" stable
   echo "== android: ok"
 fi
 

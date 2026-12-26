@@ -26,6 +26,8 @@ ext {
     zxingCoreVersion = '3.5.4'
     tinkAndroidVersion = '1.24.0'
     kotlinxCoroutinesVersion = '1.11.0'
+    // The play flavor's in-app UI updates (`OtaHttpFetcher`).
+    okhttpVersion = '5.5.1'
     orgJsonVersion = '20261213'
     // Home screen widgets (Wave N7b): Jetpack Glance, pinned exactly.
     glanceVersion = '1.2.0'

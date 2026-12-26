@@ -1,6 +1,7 @@
 // The Capacitor shell around the web client. Connect-only and bundled: the app loads `pill/client/app/dist` from
-// inside its own binary (never a remote `server.url`), pairs with a hub the way a browser does, and has no in-app UI
-// update in v1.0 (the web client changes only with a new store build). No node and no agent harness run on the phone.
+// inside its own binary (never a remote `server.url`) and pairs with a hub the way a browser does. A newer web client
+// is taken only from Pill's own signed release (`OtaManager`, never in the foss flavor), unpacked on the phone. No node
+// and no agent harness run on the phone.
 import type { CapacitorConfig } from "@capacitor/cli";
 
 const config: CapacitorConfig = {

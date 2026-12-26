@@ -180,6 +180,13 @@ final class MainViewController: CAPBridgeViewController {
         UNUserNotificationCenter.current().delegate = QuickApproveHandler.shared
     }
 
+    /// Where the first page loads from, asked once the bridge is made and before `viewDidLoad` loads it: an in-app UI update
+    /// in use, else the app's own bundle. In place of Capacitor's, which would take any folder kept in its settings, and
+    /// those can be written from the page.
+    override func updateAppLocationIfNeeded() {
+        PillOta.shared.attach(self)
+    }
+
     /// Puts `BridgeMessageGuard` in front of Capacitor's "bridge" script message handler. WebKit hands that handler
     /// messages from every frame, and Capacitor (pinned at 9.1.1) checks neither the frame nor its origin, so a sandboxed
     /// `HtmlView` iframe could otherwise call `PillNative`. Capacitor registers the handler on its delegation handler's

@@ -5,8 +5,8 @@ every browser runs (`pill/client/app/dist`), bundled into the binary, plus a thi
 cannot do (push decryption, lock-screen answers, the Keychain / Keystore, the camera, biometrics, the share sheet).
 
 **Connect-only.** The app pairs with a hub the way a browser does (pill.link E2EE relay or a direct / Tailscale
-address). It never runs `pill-node`, never runs an agent harness, and has no in-app UI update in v1.0: the web client
-ships inside the binary and changes only with a new store build.
+address). It never runs `pill-node` and never runs an agent harness. The web client ships inside the binary; a newer one comes
+with a store build, or as a signed in-app UI update (below).
 
 ```
 mobile/
@@ -14,6 +14,8 @@ mobile/
   scripts/sync-web.mjs                 check the web build, then `cap sync` it into both apps
   scripts/gen-push-vectors.mjs         write / check test-vectors/push-e2e-vectors.json (node:crypto)
   test-vectors/push-e2e-vectors.json   pill.push.v1 vectors every implementation must match byte for byte
+  test-vectors/ota-zip-vectors.json    archives the update's unzippers take or refuse (scripts/gen-ota-zip-vectors.py)
+  test-vectors/ota-page-vectors.json   pages an update's index.html may and may not be, as pack-web-ui.py and sync-web.mjs read them
   test-vectors/ota-verify-vectors.json signed manifests an in-app web UI update takes or refuses (written by pill/crates/release/tests/ota_vectors.rs)
   ios/                                 Swift: app, PillNative plugin, notification service + share extensions
   android/                             Kotlin: app, PillNative plugin, FCM service (play flavor), quick-approve receiver
@@ -68,6 +70,28 @@ key and manual signing.
 Every iOS build stops unless `App.app` and its three extensions are signed with the App Group
 (`com.apple.security.application-groups`), which a wildcard provisioning profile cannot carry; the archive is checked
 before any upload. `scripts/build-ios-ipa.sh --verify-ipa <path>` makes the same check of an `.ipa` already built.
+
+## In-app UI updates
+
+Between store builds the app can take a newer web client alone (never native code) from Pill's own release server. It
+fetches the channel's release manifest and its signature from `releases.pill.dev`, takes it only when the release root in
+this build signed those exact bytes, then downloads that release's `pill-web-ui-v<version>.zip`, checks its size and
+SHA-256, unpacks it beside the app's data and waits. It is loaded when the person says so. If the page has not said it
+runs (`otaConfirmBoot`) 12 seconds later, or the app died before it did, the app goes back to the UI before it and never
+takes that one again. A newer app from the store always starts on its own UI.
+
+- Engine: `ios/PillCore/Sources/PillCore/Ota{Verifier,Zip,Manager}.swift` and `PillOta.swift`; `Ota{Verifier,Zip,Manager}.kt`
+  and `PillOta.kt` in Android's `src/play`. Both follow `pill/crates/release` and share the vectors in `test-vectors/`.
+- **Channel:** a build trusts one channel and holds that channel's root alone. It is `stable`, but for a dogfood build:
+  `scripts/build-ios-ipa.sh --ota-channel redpill` or `scripts/build-android.sh --ota-channel redpill`. App Store builds,
+  App Bundles and foss refuse `redpill`.
+- **foss** has no updater compiled in: F-Droid updates the app whole. `src/foss` answers the page that there is none, and
+  `scripts/check-foss-apk.sh` fails a build that names an updater's class or address.
+- Every built app is read for it: `verify_ota_channel` in `build-ios-ipa.sh` (`--verify-ipa` too), and
+  `scripts/check-ota-channel.sh <apk|aab> <stable|redpill>`.
+- The web build must say its version (`PILL_APP_VERSION` when `pill/client/app` is built): with none the app cannot tell
+  what is newer, and takes nothing. The build scripts refuse one that ships (App Store, App Bundle, signed APK, `redpill`)
+  and warn for a local one.
 
 ## `pill.push.v1`
 
@@ -240,6 +264,11 @@ Both apps register one Capacitor plugin, `PillNative`, with the same methods; th
 | `appUrlOpen` | `{}` | `{ url: string \| null }` (the launch link, taken once) |
 | `widgetsSync` | `{ snapshot: string }` (the widgets' JSON, `platform/widgetSnapshot.ts`) | `{ ok: boolean }` (decoded and checked again natively, then the sanitized form written: iOS to the App Group's `pill-widgets/snapshot.json`, protected until first unlock and never backed up, Android to `noBackupFilesDir/pill-widgets/snapshot.json`; the widgets reloaded. `ok: false` for anything not a version 1 snapshot) |
 | `widgetsClear` | `{}` | `{ ok: true }` (the snapshot deleted and the widgets drawn empty: sign-out, Sign in again) |
+| `otaGetState` | `{}` | the update's whole state: `{ enabled, channel, nativeVersion, bundledVersion, activeVersion, usingOta, checking, staged: { version, commit, manifestSeq, headline, notes, publishedAt } \| null, lastCheckedAt, lastError, rolledBackFrom }` (times in Unix seconds; `lastError` a short code such as `network` or `bad_signature`; `enabled: false`, and nothing ever done, in foss or a build with no root) |
+| `otaCheckNow` | `{}` | the same, once the check is over and a newer UI, if any, is staged (never rejects: see `lastError`) |
+| `otaApplyStaged` | `{}` | `{ applied: boolean }` (then the page is loaded anew from the staged UI; `false` with none staged, or while the one in use has not said it runs) |
+| `otaConfirmBoot` | `{}` | `{ confirmed: boolean }` (this page runs: call it on every load. The first in a process also lets the app check by itself, about 2 seconds later and on each return to the front 5 minutes or more after the last) |
+| `otaRollbackToBundled` | `{}` | `{ rolledBack: boolean }` (then the page is loaded anew from the app's own UI) |
 | `setAppearance` | `{ mode: "ink" \| "paper", followsSystem?: boolean }` | `{}` (status / navigation bar icons and the ground behind the web view follow the page's Dark or Light theme; `followsSystem`, the page on System: iOS leaves its interface style unpinned so the web view keeps reading the phone's scheme, Android keeps it with the mode to read the phone's scheme at the next cold launch; both keep the last call and wear it from the next cold launch (iOS `UserDefaults`, Android `SharedPreferences` `pill.appearance`, painted by `MainActivity` before the page loads) until the page calls again, Dark before it ever has; rejects any other mode) |
 | `setSelectionActions` | `{ cite: boolean, vocab: boolean }` | `{ supported: true }` (what the system's edit menu over the page's selected words offers beside Copy, until it is called again: Cite, and Add to vocabulary; iOS in the context edit menu only, never the menu bar, Android in the WebView's floating toolbar; both off when the page loads anew, and on iOS as the app resigns active, so the page calls again after `resume`; an app from before it rejects `UNIMPLEMENTED` and the page keeps a toolbar of its own) |
 | `fileSaveFromUrl` | `{ url, name, mime?, shareMime? }` | `{ completed: boolean, destination: "downloads" \| "share" }` (`url` only the hub's `http(s)://…/files/stream/<hex ticket>`, else rejects `BAD_URL`; fetched by the app to `pill-downloads/<id>/<name>`, redirects only to the same origin's file address, kept only on a 200 with `Content-Disposition`, else rejects `FETCH`; then iOS shows the share sheet, Android 10+ writes into Downloads (`IS_PENDING` until whole), Android 8-9 or a MediaStore failure shares it through the FileProvider, as `shareMime` (the file's own type, sent when `mime` is plain bytes to keep Downloads from adding an ending; else `mime`); that sheet or chooser rejects `BUSY`, the file let go, while another of the app's is up or on its way; iOS also rejects `BUSY` when the system drops the present, and `UNAVAILABLE` with no view in a window to present from) |
@@ -253,7 +282,7 @@ Both apps register one Capacitor plugin, `PillNative`, with the same methods; th
 | `oauthCaptureCancel` | `{ id }` | `{ cancelled: boolean }` (its port is free once this answers; `false` for one that ended already) |
 | `oauthAuthSessionStart` | `{ authorize_url, callback_scheme: "pill" }` | `{ status: "caught", query }`, `{ status: "cancelled" }` or `{ status: "error", detail }` (for a provider that comes back to `pill://oauth-callback`: iOS `ASWebAuthenticationSession` with Safari's own sign-ins, Android a Custom Tab; no listener. `authorize_url` must carry one `state`, and only a return with it is caught) |
 
-Events (`addListener`): `appUrlOpen` `{ url }`, `keyboardInset` `{ height, duration?, bar? }` (`duration`: the keyboard's own animation in ms, 0 to 1000, sent as it starts so the page slides with it: iOS from its keyboard notification, Android 11+ from `WindowInsetsAnimationCompat` `onStart`, and at its `onEnd` where the keys came to rest (`duration` 0) when that differs; left out when the keys moved without animating, such as a hardware keyboard, a resize or an animation Android cancelled before it started; `bar`, iOS only: `true` when the height is the keyboard's bottom accessory alone (an iPad's Shortcuts Bar, or a hardware keyboard's) rather than the full keyboard, and the page marks it `data-u-kb-bar="native"`; Android leaves it out), `resume` `{ fromBackground }` (`true`: the app was put away and is back; `false`: something only lay over it, such as Notification Center or the notification shade; left out by an app from before it, read as `true`), `quickReply` `{}` (a reply was typed on a notification: read them), `oauthCapture` `{ id, kind, query?, detail? }` (how a sign-in's capture ended, once: `kind` `caught` with the return's `query` as the browser sent it, `timeout`, `cancelled` (also when the person closes the sign-in page) or `error`; none once the page that asked has been reloaded), `selectionAction` `{ action: "cite" | "vocab" }` (one of `setSelectionActions` chosen in the edit menu, for the words selected then), `fileSaveReady` `{}` (once per save, and the page takes its "Preparing…" down: iOS once the share sheet is shown with the saved file, Android once it is in Downloads or its chooser opens; never for a save refused `BUSY`), and on Android
+Events (`addListener`): `appUrlOpen` `{ url }`, `keyboardInset` `{ height, duration?, bar? }` (`duration`: the keyboard's own animation in ms, 0 to 1000, sent as it starts so the page slides with it: iOS from its keyboard notification, Android 11+ from `WindowInsetsAnimationCompat` `onStart`, and at its `onEnd` where the keys came to rest (`duration` 0) when that differs; left out when the keys moved without animating, such as a hardware keyboard, a resize or an animation Android cancelled before it started; `bar`, iOS only: `true` when the height is the keyboard's bottom accessory alone (an iPad's Shortcuts Bar, or a hardware keyboard's) rather than the full keyboard, and the page marks it `data-u-kb-bar="native"`; Android leaves it out), `resume` `{ fromBackground }` (`true`: the app was put away and is back; `false`: something only lay over it, such as Notification Center or the notification shade; left out by an app from before it, read as `true`), `quickReply` `{}` (a reply was typed on a notification: read them), `oauthCapture` `{ id, kind, query?, detail? }` (how a sign-in's capture ended, once: `kind` `caught` with the return's `query` as the browser sent it, `timeout`, `cancelled` (also when the person closes the sign-in page) or `error`; none once the page that asked has been reloaded), `selectionAction` `{ action: "cite" | "vocab" }` (one of `setSelectionActions` chosen in the edit menu, for the words selected then), `otaStateChanged` (the state `otaGetState` answers, when `checking`, `staged` or `lastError` changes), `fileSaveReady` `{}` (once per save, and the page takes its "Preparing…" down: iOS once the share sheet is shown with the saved file, Android once it is in Downloads or its chooser opens; never for a save refused `BUSY`), and on Android
 `pushToken` `{ token }` when FCM rotates the token (the web side registers again).
 
 A saved file's name is cleaned the same way on all three sides (`cleanFileName` in `platform/native.ts`,

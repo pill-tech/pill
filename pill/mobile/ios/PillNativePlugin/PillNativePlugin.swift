@@ -58,6 +58,11 @@ public class PillNativePlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "oauthAuthSessionStart", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "widgetsSync", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "widgetsClear", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "otaGetState", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "otaCheckNow", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "otaApplyStaged", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "otaConfirmBoot", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "otaRollbackToBundled", returnType: CAPPluginReturnPromise),
     ]
 
     private let store = AppGroupKeychain.shared
@@ -145,6 +150,7 @@ public class PillNativePlugin: CAPPlugin, CAPBridgedPlugin {
         center.addObserver(self, selector: #selector(backgroundExpiring(_:)), name: BackgroundSync.expiring, object: nil)
         // A reply typed on the lock screen waits: the page reads the replies (`quickReply`).
         center.addObserver(self, selector: #selector(quickReplyTyped(_:)), name: QuickReplyRelay.typed, object: nil)
+        center.addObserver(self, selector: #selector(otaChanged(_:)), name: PillOtaEngine.changed, object: nil)
         // `load()` runs on the main thread, from `MainViewController.capacitorDidLoad()`.
         PillLinks.shared.plugin = self
         // Haptics warm from the start: the first tap is felt as promptly as the next.
@@ -1403,6 +1409,39 @@ public class PillNativePlugin: CAPPlugin, CAPBridgedPlugin {
     @objc private func enteringForeground(_ note: Notification) {
         releaseSignInGrace()
         oauthCapture.enteringForeground()
+    }
+
+    // MARK: - In-app UI update
+
+    @objc private func otaChanged(_ note: Notification) {
+        guard let state = note.object as? [String: Any] else { return }
+        notifyListeners("otaStateChanged", data: state)
+    }
+
+    @objc func otaGetState(_ call: CAPPluginCall) {
+        call.resolve(PillOtaEngine.manager.state().json)
+    }
+
+    /// Answers once the check is over, a newer UI staged or not: what went wrong is the state's `lastError`.
+    @objc func otaCheckNow(_ call: CAPPluginCall) {
+        PillOtaEngine.manager.checkNow { call.resolve($0.json) }
+    }
+
+    /// The page is loaded anew right after it is answered.
+    @objc func otaApplyStaged(_ call: CAPPluginCall) {
+        let folder = PillOtaEngine.manager.applyStaged()
+        call.resolve(["applied": folder != nil])
+        if let folder { DispatchQueue.main.async { PillOta.shared.load(folder) } }
+    }
+
+    @objc func otaConfirmBoot(_ call: CAPPluginCall) {
+        call.resolve(["confirmed": PillOtaEngine.manager.confirmBoot()])
+    }
+
+    @objc func otaRollbackToBundled(_ call: CAPPluginCall) {
+        let was = PillOtaEngine.manager.rollbackToBundled()
+        call.resolve(["rolledBack": was])
+        if was { DispatchQueue.main.async { PillOta.shared.load(nil) } }
     }
 
     // MARK: - Widgets

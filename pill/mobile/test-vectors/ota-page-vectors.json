@@ -1,0 +1,39 @@
+{
+ "about": "Pages an update's index.html may not be (they may run code that is not the app's own), and pages it may be: the lists pill/scripts/tests/pack-web-ui.sh holds pack-web-ui.py and sync-web.mjs to. ota-contract.test.mjs checks this copy against sync-web.mjs.",
+ "refused": [
+  "<script src=\"https://x.example/a.js\"></script>",
+  "<script defer src='//x.example/a.js'></script>",
+  "<LINK rel=stylesheet HREF=http://x.example/a.css>",
+  "<link\n rel=\"preload\"\n href = \"https://x.example/a\">",
+  "<script src=\" https://x.example/a.js\"></script>",
+  "<script src=\"\t//x.example/a.js\"></script>",
+  "<link rel=\"stylesheet\" href=\" https://x.example/a.css\">",
+  "<script src=\"&#x68;ttps://x.example/a.js\"></script>",
+  "<script data-x=\"a>b\" src=\"https://x.example/a.js\"></script>",
+  "<script src=\"\\\\x.example/a.js\"></script>",
+  "<base href=\"https://x.example/\">",
+  "<script type=\"module\">import(\"https://x.example/a.js\")</script>",
+  "<script src=\"/\\x.example/a.js\"></script>",
+  "<script src=\"/\t/x.example/a.js\"></script>",
+  "<script src=\"data:text/javascript,1\"></script>",
+  "<script src=\"/a.js\" src=\"https://x.example/a.js\"></script>",
+  "<script src=\"\"></script>",
+  "<script/src=https://x.example/a.js></script>",
+  "<script a=\"1\"src=\"https://x.example/a.js\"></script>",
+  "<script src=\"https://x.example/a.js",
+  "<script>let a = 1;</script>",
+  "<svg><script href=\"https://x.example/a.js\"/></svg>",
+  "<svg><script xlink:href=\"https://x.example/a.js\"/></svg>",
+  "<!--><script src=\"https://x.example/a.js\"></script>-->",
+  "<img src=\"/a.png\" onerror=\"import('https://x.example/a.js')\">",
+  "<iframe srcdoc=\"x\"></iframe>",
+  "<object data=\"https://x.example/a\"></object>"
+ ],
+ "taken": [
+  "<script type=\"module\" crossorigin src=\"/assets/index-Bjo1OBDU.js\"></script>",
+  "<script src=assets/a.js></script><script src='./a.js'></script>",
+  "<link rel=\"icon\" href=\"/favicon-32x32.png\" sizes=\"32x32\"><link rel=\"x\">",
+  "<a href=\"https://pill.dev\">Pill</a><p>1 < 2, a<b</p><!-- a script, never inline -->",
+  "<style>a::after{content:'<'}</style><meta name=\"viewport\" content=\"width=device-width\" />"
+ ]
+}

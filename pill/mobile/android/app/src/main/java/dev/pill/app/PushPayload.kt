@@ -211,8 +211,15 @@ object StrictJson {
 
     private val NUMBER = Regex("-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
 
-    fun parse(text: String): Any? {
-        val r = Reader(text)
+    /** Deeper nesting is refused rather than risking the stack, as on iOS. */
+    private const val MAX_DEPTH = 256
+
+    /**
+     * [uniqueKeys] refuses an object that says one key twice, where two readers could each take another (what a signature
+     * is checked by: `OtaVerifier`).
+     */
+    fun parse(text: String, uniqueKeys: Boolean = false): Any? {
+        val r = Reader(text, uniqueKeys)
         r.skipSpace()
         val value = r.value()
         r.skipSpace()
@@ -220,8 +227,9 @@ object StrictJson {
         return value
     }
 
-    private class Reader(val s: String) {
+    private class Reader(val s: String, val uniqueKeys: Boolean) {
         var i = 0
+        var depth = 0
 
         fun skipSpace() {
             while (i < s.length) {
@@ -235,14 +243,19 @@ object StrictJson {
         fun value(): Any? {
             if (i >= s.length) throw Malformed("unexpected end")
             return when (s[i]) {
-                '{' -> obj()
-                '[' -> arr()
+                '{' -> nested(::obj)
+                '[' -> nested(::arr)
                 '"' -> str()
                 't' -> literal("true", true)
                 'f' -> literal("false", false)
                 'n' -> literal("null", null)
                 else -> num()
             }
+        }
+
+        private fun nested(read: () -> Any?): Any? {
+            if (++depth > MAX_DEPTH) throw Malformed("too deep")
+            return read().also { depth-- }
         }
 
         private fun literal(word: String, v: Any?): Any? {
@@ -274,7 +287,9 @@ object StrictJson {
                 if (i >= s.length || s[i] != ':') throw Malformed("expected ':'")
                 i++
                 skipSpace()
-                out[key] = value() // a repeated key: the last value wins, as in JSON.parse
+                val value = value()
+                if (uniqueKeys && key in out) throw Malformed("a key said twice")
+                out[key] = value // a repeated key: the last value wins, as in JSON.parse
                 skipSpace()
                 if (i >= s.length) throw Malformed("unexpected end")
                 when (s[i]) {

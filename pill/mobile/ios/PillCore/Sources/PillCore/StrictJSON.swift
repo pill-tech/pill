@@ -29,27 +29,31 @@ public enum StrictJSON {
     /// Deeper nesting is refused rather than risking the stack; no payload comes close.
     static let maxDepth = 256
 
-    public static func parse(_ text: String) -> JSONValue? {
-        var reader = Reader(units: Array(text.utf16))
+    /// `uniqueKeys` refuses an object that says one key twice, where two readers could each take another (what a
+    /// signature is checked by: `OtaVerifier`).
+    public static func parse(_ text: String, uniqueKeys: Bool = false) -> JSONValue? {
+        var reader = Reader(units: Array(text.utf16), uniqueKeys: uniqueKeys)
         reader.skipSpace()
         guard let value = reader.value(depth: 0) else { return nil }
         reader.skipSpace()
         return reader.at == reader.units.count ? value : nil
     }
 
-    public static func parse(_ data: Data) -> JSONValue? {
+    public static func parse(_ data: Data, uniqueKeys: Bool = false) -> JSONValue? {
         // The envelope's plaintext is already strict UTF-8 (PushCrypto.open); anything else is refused.
         let text = String(decoding: data, as: UTF8.self)
         guard Data(text.utf8) == data else { return nil }
-        return parse(text)
+        return parse(text, uniqueKeys: uniqueKeys)
     }
 
     private struct Reader {
         let units: [UInt16]
+        let uniqueKeys: Bool
         var at = 0
 
-        init(units: [UInt16]) {
+        init(units: [UInt16], uniqueKeys: Bool) {
             self.units = units
+            self.uniqueKeys = uniqueKeys
         }
 
         private func peek() -> UInt16? {
@@ -100,6 +104,7 @@ public enum StrictJSON {
                 guard eat(":") else { return nil }
                 skipSpace()
                 guard let value = value(depth: depth + 1) else { return nil }
+                if uniqueKeys, out[key] != nil { return nil }
                 out[key] = value
                 skipSpace()
                 if eat(",") { continue }

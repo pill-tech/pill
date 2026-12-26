@@ -65,6 +65,12 @@
 	<string>Pill uses the microphone when you dictate a message to your Hub.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Pill saves images you choose to your photo library.</string>
+	<key>PillOtaChannel</key>
+	<string>$(PILL_OTA_CHANNEL)</string>
+	<key>PillOtaEnabled</key>
+	<true/>
+	<key>PillOtaReleasesBase</key>
+	<string>https://releases.pill.dev</string>
 	<key>PillAppGroup</key>
 	<string>$(PILL_APP_GROUP)</string>
 	<key>UIApplicationSceneManifest</key>

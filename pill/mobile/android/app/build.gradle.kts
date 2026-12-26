@@ -17,6 +17,26 @@ val releaseKeystore: String? = System.getenv("PILL_ANDROID_KEYSTORE")?.takeIf { 
 fun setting(env: String, property: String): String? =
     System.getenv(env)?.takeIf { it.isNotEmpty() } ?: (findProperty(property) as String?)?.takeIf { it.isNotEmpty() }
 
+// In-app UI updates (`OtaVerifier.kt`): the one release channel this build takes them from, and that channel's root alone.
+// `redpill` is for dogfood APKs of the play flavor: never a bundle (Google Play's), never foss.
+val otaChannel: String = setting("PILL_OTA_CHANNEL", "pillOtaChannel") ?: "stable"
+if (otaChannel != "stable" && otaChannel != "redpill") {
+    throw GradleException("PILL_OTA_CHANNEL (or the Gradle property pillOtaChannel) must be stable or redpill, not \"$otaChannel\"")
+}
+if (otaChannel == "redpill") {
+    val refused = Regex("(package|sign|bundle)(Play|Foss)(Debug|Release)?Bundle|bundle(Play|Foss)?(Debug|Release)?|(package|assemble)Foss(Debug|Release)")
+    gradle.taskGraph.whenReady {
+        if (allTasks.any { refused.matches(it.name) }) throw GradleException("PILL_OTA_CHANNEL=redpill is for play APKs alone, never an App Bundle or foss")
+    }
+}
+
+/** The channel's root (`pill/crates/release/keys`), its JSON on one line. */
+fun otaRoot(): String =
+    groovy.json.JsonOutput.toJson(groovy.json.JsonSlurper().parse(rootDir.resolve("../../crates/release/keys/${if (otaChannel == "redpill") "redpill-root" else "root"}.json")))
+
+/** A Java string literal, for BuildConfig. */
+fun literal(text: String): String = "\"" + text.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+
 // A store build's version: each Play upload needs a higher code. Unset or empty keeps the default.
 // `scripts/android-version.sh` works both out from a release tag.
 val appVersionCode: Int = setting("PILL_ANDROID_VERSION_CODE", "pillVersionCode")?.let {
@@ -49,8 +69,16 @@ android {
         create("play") {
             dimension = "store"
             isDefault = true
+            buildConfigField("boolean", "PILL_OTA_ENABLED", "true")
+            buildConfigField("String", "PILL_OTA_CHANNEL", literal(otaChannel))
+            buildConfigField("String", "PILL_OTA_ROOT", literal(otaRoot()))
+            buildConfigField("String", "PILL_OTA_RELEASES_BASE", literal("https://releases.pill.dev"))
         }
-        create("foss") { dimension = "store" }
+        create("foss") {
+            dimension = "store"
+            // F-Droid updates the app whole: no updater (`src/foss`), no root and no address.
+            buildConfigField("boolean", "PILL_OTA_ENABLED", "false")
+        }
     }
     // Off, so a build of the same source is the same file: the list of dependencies (encrypted to Google's key, in the
     // APK's signing block and the bundle) and the Git commit.
@@ -112,7 +140,9 @@ dependencies {
     // Push: FCM only (no Analytics), in the play flavor alone. It stays dormant until the user registers for push.
     "playImplementation"(platform("com.google.firebase:firebase-bom:${libVersion("firebaseBomVersion")}"))
     "playImplementation"("com.google.firebase:firebase-messaging")
-    // X25519 for pill.push.v1; the rest is javax.crypto.
+    // In-app UI updates, in the play flavor alone: an HTTP client that shares no cookies with the web view.
+    "playImplementation"("com.squareup.okhttp3:okhttp:${libVersion("okhttpVersion")}")
+    // X25519 for pill.push.v1, Ed25519 for a release's signature; the rest is javax.crypto.
     implementation("com.google.crypto.tink:tink-android:${libVersion("tinkAndroidVersion")}")
     implementation("androidx.biometric:biometric:${libVersion("androidxBiometricVersion")}")
     // Custom Tabs: a sign-in page in the browser's own tab, over the app.

@@ -30,6 +30,9 @@ settings:
     PILL_BUNDLE_ID: $(PILL_BUNDLE_ID_OVERRIDE:default=dev.pill.app)
     PILL_APP_GROUP_OVERRIDE: ${PILL_IOS_APP_GROUP}
     PILL_APP_GROUP: $(PILL_APP_GROUP_OVERRIDE:default=group.dev.pill.app)
+    # The release channel in-app UI updates come from. Only `scripts/build-ios-ipa.sh --ota-channel redpill` says another,
+    # on xcodebuild's command line, and puts that channel's root in the app with it (App/pill-ota-root.json).
+    PILL_OTA_CHANNEL: stable
     DEVELOPMENT_TEAM: ${PILL_IOS_TEAM_ID}
     CODE_SIGN_STYLE: Automatic
     MARKETING_VERSION: "1.0"
@@ -63,6 +66,7 @@ targets:
         excludes:
           - public
           - capacitor.config.json
+          - pill-ota-root.json
           - config.xml
           - "*.entitlements"
       # Written by `cap sync`: the web build, and the Capacitor config it reads at launch.
@@ -71,6 +75,10 @@ targets:
         buildPhase: resources
         optional: true
       - path: App/capacitor.config.json
+        buildPhase: resources
+        optional: true
+      # The root in-app UI updates are signed under: one channel's alone, put there by `scripts/sync-web.mjs`.
+      - path: App/pill-ota-root.json
         buildPhase: resources
         optional: true
       - path: ../PillNativePlugin

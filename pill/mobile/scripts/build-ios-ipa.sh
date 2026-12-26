@@ -7,6 +7,7 @@
 #   PILL_IOS_TEAM_ID=ABCDE12345 scripts/build-ios-ipa.sh --app-store           App Store Connect, written to disk
 #   PILL_IOS_TEAM_ID=ABCDE12345 PILL_IOS_BUILD_NUMBER=42 scripts/build-ios-ipa.sh --app-store --upload
 #                                                                              sent to App Store Connect, no .ipa kept
+#   PILL_IOS_TEAM_ID=ABCDE12345 scripts/build-ios-ipa.sh --ota-channel redpill ad hoc, its in-app UI updates from redpill
 #   scripts/build-ios-ipa.sh --verify-ipa <path>                               only checks an .ipa already built
 #
 # Every build stops unless the app and its three extensions are signed with the App Group (PILL_IOS_APP_GROUP): without
@@ -14,6 +15,11 @@
 # provisioning profile cannot carry one. The archive is checked before it is exported or uploaded, and the exported
 # .ipa, which the export signs again, before it reaches its place. --verify-ipa makes the same check of any .ipa, and
 # needs no team, Xcode project or web build.
+#
+# In-app UI updates come from one release channel, whose root alone is in the app: stable, unless --ota-channel redpill
+# makes a dogfood build. App Store Connect builds refuse redpill, and a web build that does not say its version
+# (PILL_APP_VERSION), which could never take an update. The archive and the .ipa are checked for it too, as --verify-ipa
+# does: updates on, from releases.pill.dev, on the channel Info.plist names, with that channel's root and no other's.
 #
 # Signing is Xcode's automatic signing (`-allowProvisioningUpdates`) under the team in PILL_IOS_TEAM_ID, with the
 # account already signed in to Xcode; this script holds no credentials. Optional overrides, as in ios/project.yml:
@@ -42,6 +48,7 @@ IOS="$MOBILE/ios"
 DIST="$MOBILE/../client/app/dist"
 OUT="$MOBILE/build/ios"
 ARCHIVE="$OUT/Pill.xcarchive"
+KEYS="$MOBILE/../crates/release/keys"
 
 fail() {
   echo "build-ios-ipa: $*" >&2
@@ -83,13 +90,38 @@ if not isinstance(groups, list) or sys.argv[1] not in groups:
   echo "==> App.app and its extensions are signed with the App Group $PILL_IOS_APP_GROUP"
 }
 
-# verify_ipa_entitlements IPA: the same check of the app inside an .ipa. A subshell, so its trap removes the unpacked
+# verify_ota_channel APP [CHANNEL]: stops unless App.app takes in-app UI updates from releases.pill.dev, on CHANNEL (left
+# out: whichever of the two it names), and holds that channel's root alone.
+verify_ota_channel() {
+  local app="$1" channel="${2:-}" root=root said
+  said="$(python3 -I -c '
+import plistlib, sys
+try:
+    with open(sys.argv[1], "rb") as file:
+        info = plistlib.load(file)
+except Exception as error:
+    sys.exit(f"build-ios-ipa: {error}")
+if info.get("PillOtaEnabled") is not True:
+    sys.exit("build-ios-ipa: PillOtaEnabled is not true")
+if info.get("PillOtaReleasesBase") != "https://releases.pill.dev":
+    sys.exit("build-ios-ipa: PillOtaReleasesBase is %r, not https://releases.pill.dev" % (info.get("PillOtaReleasesBase"),))
+print(info.get("PillOtaChannel"))
+' "$app/Info.plist")" || fail "the Info.plist of $(basename "$app") is not one of an app that takes in-app updates"
+  [[ "$said" == stable || "$said" == redpill ]] || fail "the app names no channel for in-app updates (PillOtaChannel is $said)"
+  [[ -z "$channel" || "$said" == "$channel" ]] || fail "the app takes in-app updates from $said, not $channel"
+  channel="$said"
+  [[ "$channel" != redpill ]] || root=redpill-root
+  cmp -s "$app/pill-ota-root.json" "$KEYS/$root.json" || fail "the app does not hold the $channel channel's root (crates/release/keys/$root.json)"
+  echo "==> App.app takes in-app UI updates from $channel, signed under its root alone"
+}
+
+# verify_ipa_entitlements IPA [CHANNEL]: the same checks of the app inside an .ipa. A subshell, so its trap removes the unpacked
 # copy however it ends and leaves the script's own exit alone. unzip is given a link with a plain name, not the .ipa's
 # own: it takes [ ] * ? in an archive's name as a pattern, so `Pill [1].ipa` could unpack `Pill 1.ipa` beside it, and it
 # tries NAME.zip when NAME is not a zip, so a corrupt `Pill.ipa` could unpack `Pill.ipa.zip`. Escaping stops only the
 # first.
 verify_ipa_entitlements() (
-  ipa="$1"
+  ipa="$1" channel="${2:-}"
   [[ "$ipa" == /* ]] || ipa="$PWD/$ipa"
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/pill-ipa.XXXXXX")" || fail "could not make a temporary folder"
   trap 'rm -rf "$tmp"' EXIT
@@ -97,23 +129,30 @@ verify_ipa_entitlements() (
   unzip -q "$tmp/checked.ipa" -d "$tmp/unpacked" || fail "could not unpack $1"
   [[ -d "$tmp/unpacked/Payload/App.app" ]] || fail "no Payload/App.app in $1"
   verify_app_group_entitlements "$tmp/unpacked/Payload/App.app"
+  verify_ota_channel "$tmp/unpacked/Payload/App.app" "$channel"
 )
 
 method="${PILL_IOS_EXPORT_METHOD:-release-testing}"
 upload="${PILL_IOS_UPLOAD:-0}"
+ota_channel=stable
 verify_ipa=""
 build_flag=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --app-store) method=app-store-connect build_flag="$1" ;;
     --upload) upload=1 build_flag="$1" ;;
+    --ota-channel)
+      [[ "${2:-}" == stable || "${2:-}" == redpill ]] || fail "--ota-channel is stable or redpill"
+      ota_channel="$2" build_flag="$1"
+      shift
+      ;;
     --verify-ipa)
       [[ -z "$verify_ipa" ]] || fail "--verify-ipa takes one .ipa"
       [[ $# -ge 2 && -n "$2" && "$2" != -* ]] || fail "--verify-ipa needs the path of an .ipa"
       verify_ipa="$2"
       shift
       ;;
-    *) fail "unknown argument: $1 (use --app-store, and --upload with it, or --verify-ipa <path>)" ;;
+    *) fail "unknown argument: $1 (use --app-store, and --upload with it, --ota-channel redpill, or --verify-ipa <path>)" ;;
   esac
   shift
 done
@@ -131,6 +170,8 @@ fi
 [[ "$upload" == 0 || "$upload" == 1 ]] || fail "PILL_IOS_UPLOAD must be 0 or 1, not $upload"
 [[ "$upload" == 0 || "$method" == app-store-connect ]] || fail "--upload needs --app-store: an ad hoc build is not uploaded"
 [[ "$upload" == 0 || -z "${PILL_IOS_OUT:-}" ]] || fail "PILL_IOS_OUT has no use with --upload, which keeps no .ipa"
+[[ "$ota_channel" == stable || ("$method" == release-testing && "$upload" == 0) ]] ||
+  fail "--ota-channel redpill is for ad hoc dogfood builds: an App Store build takes in-app updates from stable alone"
 # Names apart, so an App Store build is never taken for the ad hoc one that goes to devices.
 ipa_name=Pill.ipa
 [[ "$method" != app-store-connect ]] || ipa_name=Pill-AppStore.ipa
@@ -209,11 +250,18 @@ require_verify_tools
 [[ -f "$DIST/index.html" ]] || fail "no web build at $DIST: run \`npm ci && npm run build\` in pill/client/app first"
 [[ -d "$MOBILE/node_modules/@capacitor/ios" ]] || fail "Capacitor is not installed: run \`npm ci\` in pill/mobile first"
 
+# An in-app update is a UI newer than the app's own, so the app's own has to say its version (pill/client/app/vite.config.ts).
+if ! grep -Eq '"app_version":"v?[0-9]+\.[0-9]+\.[0-9]+' "$DIST/pill-build.json" 2>/dev/null; then
+  unversioned="the web build does not say its version, so this app would take no in-app UI update: build pill/client/app with PILL_APP_VERSION set"
+  [[ "$ota_channel" == stable && "$method" == release-testing ]] || fail "$unversioned"
+  echo "build-ios-ipa: warning: $unversioned" >&2
+fi
+
 export PILL_IOS_TEAM_ID
 export PILL_IOS_BUNDLE_ID="${PILL_IOS_BUNDLE_ID:-dev.pill.app}"
 
 echo "==> Syncing the web build into the iOS app"
-(cd "$MOBILE" && npm run sync:ios)
+(cd "$MOBILE" && PILL_OTA_CHANNEL="$ota_channel" npm run sync:ios)
 
 echo "==> Generating App/App.xcodeproj"
 (cd "$IOS" && xcodegen generate --spec project.yml --project-root App --project App)
@@ -233,9 +281,11 @@ xcodebuild archive \
   DEVELOPMENT_TEAM="$PILL_IOS_TEAM_ID" \
   PILL_IOS_BUNDLE_ID="$PILL_IOS_BUNDLE_ID" \
   PILL_IOS_APP_GROUP="$PILL_IOS_APP_GROUP" \
+  PILL_OTA_CHANNEL="$ota_channel" \
   ${settings[@]+"${settings[@]}"} \
   || fail "the archive failed (see the xcodebuild output above)"
 verify_app_group_entitlements "$ARCHIVE/Products/Applications/App.app"
+verify_ota_channel "$ARCHIVE/Products/Applications/App.app" "$ota_channel"
 
 xml_text() {
   printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'
@@ -333,7 +383,7 @@ fi
 
 IPA="$(find "$OUT/export" -maxdepth 1 -name '*.ipa' -print -quit)"
 [[ -n "$IPA" ]] || fail "the export wrote no .ipa into $OUT/export"
-verify_ipa_entitlements "$IPA" || exit 1
+verify_ipa_entitlements "$IPA" "$ota_channel" || exit 1
 mkdir -p "$(dirname "$IPA_OUT")"
 mv -f "$IPA" "$IPA_OUT"
 echo "==> $IPA_OUT"

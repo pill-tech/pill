@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 // Puts the web client into the apps: checks `../client/app/dist` is a whole, self-contained build, runs
 // `cap sync` (which copies it into `ios/App/App/public` and `android/app/src/main/assets/public`, with the config
-// beside it), then checks what Capacitor wrote: bundled assets only, no remote `server.url`.
+// beside it), then checks what Capacitor wrote: bundled assets only, no remote `server.url`. The iOS app also gets the
+// root its in-app UI updates are signed under, the stable channel's unless PILL_OTA_CHANNEL=redpill (Android's comes
+// from Gradle).
 //
 //   node scripts/sync-web.mjs            both apps
 //   node scripts/sync-web.mjs ios        one
@@ -9,7 +11,7 @@
 // It never builds the web client itself: `npm run build` in pill/client/app does, on the build sandbox.
 
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { copyFileSync, existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -22,6 +24,13 @@ export const GENERATED = {
   ios: resolve(MOBILE, "ios/App/App/capacitor.config.json"),
   android: resolve(MOBILE, "android/app/src/main/assets/capacitor.config.json"),
 };
+
+/** Each channel's root, and where the iOS app carries the one it trusts (ios/project.yml). */
+export const OTA_ROOTS = {
+  stable: resolve(MOBILE, "../crates/release/keys/root.json"),
+  redpill: resolve(MOBILE, "../crates/release/keys/redpill-root.json"),
+};
+const IOS_OTA_ROOT = resolve(MOBILE, "ios/App/App/pill-ota-root.json");
 
 // The start of a tag, one attribute of it (its name, then its value quoted either way or not at all), and an address
 // that is a plain path of the app's own: pack-web-ui.py's TAG, ATTRIBUTE and OWN_PATH, letter for letter, read by the
@@ -103,7 +112,7 @@ export function configProblems(text) {
     if (config[p]?.webContentsDebuggingEnabled !== false) problems.push(`${p}.webContentsDebuggingEnabled is not false`);
   }
   for (const [name, plugin] of Object.entries(config.plugins ?? {})) {
-    if (/update|live|ota|deploy/i.test(name)) problems.push(`plugin ${name} looks like an in-app update: none in v1.0`);
+    if (/update|live|ota|deploy/i.test(name)) problems.push(`plugin ${name} looks like an in-app update: Pill's own is the only one`);
     if (plugin && typeof plugin === "object" && "url" in plugin) problems.push(`plugin ${name} names a url`);
   }
   return problems;
@@ -119,6 +128,8 @@ function main(args) {
   for (const p of platforms) if (!(p in GENERATED)) fail([`unknown platform ${p}: ios or android`]);
   const problems = webBuildProblems(DIST);
   if (problems.length) fail(problems);
+  const channel = process.env.PILL_OTA_CHANNEL || "stable";
+  if (!Object.hasOwn(OTA_ROOTS, channel)) fail([`PILL_OTA_CHANNEL is stable or redpill, not ${channel}`]);
   const cap = resolve(MOBILE, "node_modules/.bin/cap");
   if (!existsSync(cap)) fail(["no Capacitor CLI: run `npm ci` in pill/mobile first"]);
   for (const p of platforms) {
@@ -127,6 +138,7 @@ function main(args) {
     if (!existsSync(GENERATED[p])) fail([`cap sync ${p} wrote no ${GENERATED[p]}`]);
     const bad = configProblems(readFileSync(GENERATED[p], "utf8"));
     if (bad.length) fail(bad.map((b) => `${p}: ${b}`));
+    if (p === "ios") copyFileSync(OTA_ROOTS[channel], IOS_OTA_ROOT);
     console.log(`sync-web: ${p} has the bundled web client`);
   }
 }
