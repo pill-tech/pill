@@ -262,12 +262,35 @@ Once `pill-tech/pill-link` is published **with `accept_direct`** (see above)
 nothing else would show it was lost), first move what else reads this folder:
 
 - `pill/scripts/pill-link-stack-scan` builds from it, and exits 2 without it.
-  Point the two `path`s in its `Cargo.toml` and the `#[path]` of `channel.rs`
-  in its `src/main.rs` at a pill-link checkout, at the commit Pill will use,
-  and run it.
+  Leave its three paths into this folder as they are: "On a pill-link checkout"
+  in its `README.md` puts a checkout where they point. Run that for the commit
+  Pill will use, with Pill's `Cargo.lock`, Rust toolchain and optimisation
+  level as it says there, and say in its "How" that this is now the only way to
+  run it.
 - The TypeScript tests in `pill/client/sync/test` and `pill/client/app/test`
   read `web/test/vectors.json` and `web/test/vectors-v2.json`. Keep both files
   in this repository, and point the tests at them.
+- What names the crates only by package needs them to be workspace members.
+  `git grep -nE 'pill-link-(protocol|crypto|client|server)'` finds it:
+  - `pill/client/sync/package.json` (`stand-in`, which `npm test` runs first),
+    `pill/desktop/scripts/desk-live.sh` and
+    `pill/scripts/bench-file-transfer/verify.sh` build the relay,
+    `pill-link`, with `-p pill-link-server`. Build it from pill-link instead,
+    at the commit Pill will use, and put it where they and the tests look for
+    it, `pill/target/release/pill-link`:
+
+    ```sh
+    # from the root of this repository
+    cargo install --locked --git https://github.com/pill-tech/pill-link \
+      --rev "$rev" --root "$dir" pill-link-server
+    mkdir -p pill/target/release
+    cp "$dir/bin/pill-link" pill/target/release/
+    ```
+  - `verify.sh` also tests `pill-link-crypto` and `pill-link-client`, and
+    `pill/scripts/ci/check-windows-msvc.sh` and `pill/.config/hakari.toml` list
+    all four crates. Take them out there: pill-link runs their tests itself,
+    but not on Windows, so the Windows compile of their tests and the `--clippy`
+    lint there are lost. `pill-hub` still compiles the library code it uses.
 
 `git grep vendor/pill-link` finds the rest, mostly comments that name
 `docs/protocol.md`. Then delete this folder, point the `pill-link-*` entries of

@@ -25,9 +25,15 @@ On a Linux build box (it builds in release, with the versions in
 ```sh
 apt-get install -y qemu-user-static
 rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
-TARGETS="x86_64-unknown-linux-musl aarch64-unknown-linux-musl" \
+CARGO_PROFILE_RELEASE_OPT_LEVEL=s \
+  TARGETS="x86_64-unknown-linux-musl aarch64-unknown-linux-musl" \
   bash pill/scripts/pill-link-stack-scan/run.sh
 ```
+
+`s` is the `opt-level` Pill ships, from `[profile.release]` in
+`pill/Cargo.toml`: check it there. The scan is a workspace of its own and does
+not inherit it: without the variable it builds at 3. The first line of each scan
+says which it was.
 
 Use an x86_64 machine with AVX-512 and VAES (`avx512f` and `vaes` in
 `/proc/cpuinfo`): there AES-256-GCM leaves its keys deepest, and qemu does not
@@ -47,12 +53,20 @@ settings.
 With `CARGO_PROFILE_RELEASE_LTO` set, making an X25519 public key may leave
 nothing to find on the stack. The control for it then says so and does not fail,
 and `device: make` shows only that the wipe ran. Without LTO it must be found.
+Set LTO only with that variable: the scan does not notice it in a Cargo config
+file or `--config`. Its first line then says `LTO false`, which is wrong, and
+the run exits 2 if that control finds nothing.
 
 With Pill's `Cargo.lock` and Rust toolchain, two settings still exit 2 on
 aarch64 with AES instructions: `CARGO_PROFILE_RELEASE_LTO=true`, and `thin` with
-`CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1`. Sealing and opening then leave nothing
-for their controls to find. `true` also reports 8 B of the hub's identity key
-`LEFT`, 40 B down, in `hub: respond, seal, drop`, for a reason not yet known.
+`CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1`. Both were seen at `opt-level` 3, and
+have not been tried at `s`. Sealing and opening then leave nothing for their
+controls to find. `true` also reports 8 B of the hub's identity key `LEFT`, 40 B
+down, in `hub: respond, seal, drop`. That is a false alarm: they are in register
+`x23` before the case starts, from the scan's own earlier work with the key. A
+function must save `x23` before it uses it, which is most likely how they reach
+the stack, above what the wipe clears.
+
 Pill's releases build the hub, which uses this crate, without LTO.
 
 ## On a pill-link checkout
@@ -79,6 +93,18 @@ CARGO_PROFILE_RELEASE_LTO=thin CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
 
 The second run has pill-link's own release settings, all but
 `panic = "abort"`: the panic case needs unwinding.
+
+To scan that commit as Pill would build it, use Pill's `Cargo.lock`, Rust
+toolchain and optimisation level instead. Before `cd "$dir/pill"`, run
+
+```sh
+cp pill/Cargo.lock rust-toolchain.toml "$dir/pill"
+export CARGO_PROFILE_RELEASE_OPT_LEVEL=s # [profile.release] in pill/Cargo.toml
+```
+
+and leave out the `cp` after it, and the second run: Pill's releases build the
+hub without LTO, and with Pill's toolchain that run exits 2 at `opt-level` 3
+(see "How").
 
 ## Reading it
 
