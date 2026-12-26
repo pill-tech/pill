@@ -1294,7 +1294,7 @@ impl Sessions {
                 if failed && !says_gone(&error_message(answer)) {
                     return;
                 }
-                for row in self.run_cloud_rows(plan, thread, named.as_deref()).await {
+                for row in self.ending_rows(plan, thread, named.as_deref()).await {
                     self.ended_by_agent(&row.id, IntegrationSessionStopReason::Manual).await;
                 }
             }
@@ -1309,6 +1309,14 @@ impl Sessions {
                     self.frames_in(&row, &result, Some(&tool)).await;
                 }
             }
+            // A look that says it ended: kept stopped as its provider's, its
+            // live view wiped, as the hub's own look would.
+            "get_simulator" if simulator_ended(answer) => {
+                for row in self.ending_rows(plan, thread, named.as_deref()).await {
+                    self.wipe_live_view(&row.id);
+                    self.ended_by_agent(&row.id, IntegrationSessionStopReason::ProviderClosed).await;
+                }
+            }
             _ => {
                 let mut rows = self.run_cloud_rows(plan, thread, named.as_deref()).await;
                 // A simulator the hub did not see start, worked on now: by a
@@ -1320,15 +1328,6 @@ impl Sessions {
                     if let Some(sim) = named.as_deref() {
                         rows.extend(self.keep_simulator(thread, plan, sim, &args, &result, plain.as_deref()).await);
                     }
-                }
-                // A look that says it ended: kept stopped as its provider's,
-                // its live view wiped, as the hub's own look would.
-                if tool == "get_simulator" && simulator_ended(answer) {
-                    for row in rows {
-                        self.wipe_live_view(&row.id);
-                        self.ended_by_agent(&row.id, IntegrationSessionStopReason::ProviderClosed).await;
-                    }
-                    return;
                 }
                 for row in rows {
                     self.hold_plan(&row.id, plan);
@@ -1494,8 +1493,9 @@ impl Sessions {
     /// it runs, renews its live view (each read may give a new one), and
     /// ends it when it says it ended; `stop_session` ends it (`strategy:
     /// "task"` stops its task alone: it stays, idle);
-    /// `get_session_messages` touches it. `list_sessions` and
-    /// `list_browser_profiles` only look. A failed call is no activity.
+    /// `get_session_messages` touches it. `list_sessions` ends the ones kept
+    /// that it says ended, and keeps none; `list_browser_profiles` only
+    /// looks. A failed call is no activity.
     pub async fn browser_use_cloud_answered(&self, thread: &ThreadId, plan: &crate::mcp_proxy::RemotePlan, message: &Value, answer: &Value) {
         let Some((tool, args)) = tool_call(message) else { return };
         let failed = answer.get("error").is_some() || answer.pointer("/result/isError").and_then(Value::as_bool) == Some(true);
@@ -1517,12 +1517,12 @@ impl Sessions {
                 if failed && !says_gone(&error_message(answer)) {
                     return;
                 }
-                for row in self.browser_use_rows(plan, thread, named.as_deref()).await {
+                for row in self.ending_rows(plan, thread, named.as_deref()).await {
                     self.ended_by_agent(&row.id, IntegrationSessionStopReason::Manual).await;
                 }
             }
             "get_session" if browser_use_ended(answer) => {
-                for row in self.browser_use_rows(plan, thread, named.as_deref()).await {
+                for row in self.ending_rows(plan, thread, named.as_deref()).await {
                     self.ended_by_agent(&row.id, IntegrationSessionStopReason::ProviderClosed).await;
                 }
             }
@@ -1563,7 +1563,20 @@ impl Sessions {
                     self.touched(&row.id, 0, None).await;
                 }
             }
-            // `list_sessions`, `list_browser_profiles`: looks alone.
+            // A look that keeps nothing: only what is kept already, under the
+            // same sign-in, and is said to have ended, ends.
+            "list_sessions" => {
+                let ended = browser_use_listed_ended(&result);
+                if ended.is_empty() {
+                    return;
+                }
+                let profile = profile_of(&plan.token_key);
+                let rows = self.rows().await.into_iter().filter(|row| row.state.live() && row.integration_id == plan.integration && row.profile_id == profile && ended.contains(&row.provider_session_id));
+                for row in rows {
+                    self.ended_by_agent(&row.id, IntegrationSessionStopReason::ProviderClosed).await;
+                }
+            }
+            // `list_browser_profiles`: a look alone.
             _ => {}
         }
     }
@@ -1635,6 +1648,22 @@ impl Sessions {
     /// thread, under the same sign-in (profile).
     async fn active_anywhere(&self, integration: &str, profile: Option<&IntegrationProfileId>, provider: &str) -> Vec<IntegrationSessionRow> {
         self.rows().await.into_iter().filter(|row| row.state == IntegrationSessionState::Active && row.integration_id == integration && row.profile_id.as_ref() == profile && row.provider_session_id == provider).collect()
+    }
+
+    /// The sessions a call that says one ended is about: still running, or
+    /// owing a stop (one under way, or one that failed), and kept under the
+    /// call's own sign-in: another profile's "not found" says nothing of it.
+    /// By the id it names, in any thread; when it names none, the thread's
+    /// only running one, else its only one.
+    async fn ending_rows(&self, plan: &crate::mcp_proxy::RemotePlan, thread: &ThreadId, named: Option<&str>) -> Vec<IntegrationSessionRow> {
+        let profile = profile_of(&plan.token_key);
+        let rows = self.rows().await.into_iter().filter(|row| row.state.live() && row.integration_id == plan.integration && row.profile_id == profile);
+        let Some(id) = named else {
+            let (running, owing): (Vec<_>, Vec<_>) = rows.filter(|row| row.thread_id.as_ref() == Some(thread)).partition(|row| row.state == IntegrationSessionState::Active);
+            let mine = if running.is_empty() { owing } else { running };
+            return if mine.len() == 1 { mine } else { Vec::new() };
+        };
+        rows.filter(|row| row.provider_session_id == id).collect()
     }
 
     /// The plan a session's stop would go through, as held: for tests.
@@ -2059,6 +2088,17 @@ pub fn browser_use_ended(answer: &Value) -> bool {
         return says_gone(&error_message(answer));
     }
     answer.get("result").and_then(browser_use_status).is_some_and(|status| browser_use_terminal(&status))
+}
+
+/// The ids of the sessions Browser Use Cloud's `list_sessions` says ended
+/// ([`browser_use_terminal`]).
+pub fn browser_use_listed_ended(result: &Value) -> HashSet<String> {
+    let said = structured(result);
+    let listed = said.iter().filter_map(|v| v.as_array().or_else(|| field(v, &["sessions"]).and_then(Value::as_array))).flatten();
+    listed
+        .filter(|one| field(one, &["status", "state"]).and_then(Value::as_str).is_some_and(|status| browser_use_terminal(&status.to_ascii_lowercase())))
+        .filter_map(|one| field(one, &["session_id", "sessionId", "sessionID", "id"]).and_then(Value::as_str).map(provider_session_id).filter(|id| !id.is_empty()))
+        .collect()
 }
 
 /// A cloud browser's label from its proxy's country: `Cloud Browser (US)`.
@@ -2528,6 +2568,14 @@ mod tests {
         assert!(browser_use_ended(&status("timed_out")) && !browser_use_ended(&status("idle")));
         assert!(browser_use_ended(&json!({ "jsonrpc": "2.0", "id": 1, "error": { "code": -32602, "message": "Session not found" } })));
         assert!(!browser_use_ended(&json!({ "jsonrpc": "2.0", "id": 404, "error": { "code": -32603, "message": "internal error" } })));
+        // A list's ended ones alone, however it is said.
+        let one = |id: &str, status: &str| json!({ "session_id": id, "status": status });
+        let list = json!({ "sessions": [one("s-1", "Stopped"), one("s-2", "running"), one("s-3", "timed_out"), one("", "stopped"), { "id": "s-4", "state": "expired" }, { "id": "s-5" }] });
+        let ended: HashSet<String> = ["s-1", "s-3", "s-4"].map(str::to_owned).into();
+        assert_eq!(browser_use_listed_ended(&json!({ "structuredContent": list })), ended);
+        assert_eq!(browser_use_listed_ended(&json!({ "content": [{ "type": "text", "text": list.to_string() }] })), ended);
+        assert_eq!(browser_use_listed_ended(&json!({ "content": [{ "type": "text", "text": list["sessions"].to_string() }] })), ended, "a bare list");
+        assert!(browser_use_listed_ended(&json!({ "content": [{ "type": "text", "text": "s-1 stopped" }] })).is_empty());
         assert_eq!(cloud_browser_label(&json!({ "proxy_country": "ae" })).as_deref(), Some("Cloud Browser (AE)"));
         assert_eq!(cloud_browser_label(&json!({ "proxy_country": null })), None);
         assert_eq!(cloud_browser_label(&json!({ "proxy_country": "usa" })), None);

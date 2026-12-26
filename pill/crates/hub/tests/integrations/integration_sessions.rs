@@ -1292,3 +1292,188 @@ async fn integration_session_an_agents_look_that_says_ended_ends_the_simulator()
     assert_eq!((ended.state, ended.stop_reason), (IntegrationSessionState::Stopped, Some(IntegrationSessionStopReason::ProviderClosed)));
     assert_eq!(sessions.live_view_url(&row.id), None, "its view wiped, never the one the ended look carried");
 }
+
+/// A session whose stop its provider refused, left `teardown_failed`.
+async fn stuck(w: &World, sessions: &Sessions, id: &IntegrationSessionId) {
+    sessions.finish(id.clone(), IntegrationSessionStopReason::IdleTtl).await;
+    assert_eq!(w.session(id).await.state, IntegrationSessionState::TeardownFailed);
+}
+
+async fn cloud_browser(w: &World, sessions: &Sessions, thread: &ThreadId, plan: &RemotePlan, sid: &str) -> IntegrationSessionId {
+    sessions.browser_use_cloud_answered(thread, plan, &call("run_session", json!({ "task": "x" })), &bu(json!({ "session_id": sid, "status": "running" }))).await;
+    let live = w.sessions().await.into_iter().find(|row| row.provider_session_id == sid && row.state == IntegrationSessionState::Active);
+    live.expect("the cloud browser is kept").id
+}
+
+/// itm_01MASYN0SSX4K92ERSNQ1TZRXY: one whose stop failed ends by a later
+/// stop, or a look that says it ended, from its own thread or another; a
+/// look that says it still runs leaves it as it is.
+#[tokio::test]
+async fn integration_session_a_failed_teardown_ends_by_a_later_stop_or_look() {
+    let w = world("failed-ends");
+    let sessions = w.supervise(config(), Mock::answering(vec![Err("500 upstream".into())]));
+    let (a, b) = (w.thread("A").await, w.thread("B").await);
+    let bu_plan = browser_use_plan();
+    for (n, by) in [&a, &b].into_iter().enumerate() {
+        for (tool, status, reason) in [("get_session", "stopped", IntegrationSessionStopReason::ProviderClosed), ("stop_session", "stopped", IntegrationSessionStopReason::Manual)] {
+            let sid = format!("s-{n}-{tool}");
+            let id = cloud_browser(&w, &sessions, &a, &bu_plan, &sid).await;
+            stuck(&w, &sessions, &id).await;
+            // Its task alone stopped is no end of it.
+            sessions.browser_use_cloud_answered(by, &bu_plan, &call("stop_session", json!({ "session_id": sid, "strategy": "task" })), &bu(json!({ "status": "idle" }))).await;
+            assert_eq!(w.session(&id).await.state, IntegrationSessionState::TeardownFailed);
+            sessions.browser_use_cloud_answered(by, &bu_plan, &call(tool, json!({ "session_id": sid })), &bu(json!({ "session_id": sid, "status": status }))).await;
+            let row = w.session(&id).await;
+            assert_eq!((row.state, row.stop_reason, row.error), (IntegrationSessionState::Stopped, Some(reason), None), "{sid}");
+        }
+        for (tool, reason) in [("get_simulator", IntegrationSessionStopReason::ProviderClosed), ("stop_simulator", IntegrationSessionStopReason::Manual)] {
+            let sim = format!("sim-{n}-{tool}");
+            let id = start_sim(&w, &sessions, &a, &sim).await;
+            stuck(&w, &sessions, &id).await;
+            sessions.run_cloud_answered(by, &plan(), &call(tool, json!({ "simulatorId": sim })), &sim_answer(&sim, "stopped"), None).await;
+            let row = w.session(&id).await;
+            assert_eq!((row.state, row.stop_reason, row.error), (IntegrationSessionState::Stopped, Some(reason), None), "{sim}");
+        }
+    }
+}
+
+/// A call that names no session ends the thread's only running one, though
+/// one whose stop failed is there too; never either of two.
+#[tokio::test]
+async fn integration_session_an_unnamed_stop_is_the_running_ones_before_a_failed_ones() {
+    let w = world("unnamed-stop");
+    let sessions = w.supervise(config(), Mock::answering(vec![Err("500 upstream".into())]));
+    let thread = w.thread("QA").await;
+    let failed = start_sim(&w, &sessions, &thread, "sim_failed").await;
+    stuck(&w, &sessions, &failed).await;
+    let running = start_sim(&w, &sessions, &thread, "sim_running").await;
+    let stop = || call("stop_simulator", json!({}));
+    let stopped = answer(json!({ "content": [] }));
+    sessions.run_cloud_answered(&thread, &plan(), &stop(), &stopped, None).await;
+    assert_eq!((w.session(&running).await.state, w.session(&failed).await.state), (IntegrationSessionState::Stopped, IntegrationSessionState::TeardownFailed));
+    sessions.run_cloud_answered(&thread, &plan(), &stop(), &stopped, None).await;
+    assert_eq!(w.session(&failed).await.state, IntegrationSessionState::Stopped, "the only one left");
+}
+
+/// `list_sessions` ends the ones kept under its own sign-in that it says
+/// ended, running or stuck; it keeps none, touches none that run, and never
+/// ends another profile's.
+#[tokio::test]
+async fn integration_session_a_list_ends_what_it_says_ended_and_keeps_nothing() {
+    let w = world("bu-list");
+    let sessions = w.supervise(config(), Mock::answering(vec![Err("500 upstream".into())]));
+    let (a, b) = (w.thread("A").await, w.thread("B").await);
+    let of = |profile: &str| RemotePlan { token_key: pill_hub::remote_mcp::token_key("browser-use-cloud", Some(profile)), ..browser_use_plan() };
+    let (mine, others) = (of("ipf_01JD0000000000000000000001"), of("ipf_01JD0000000000000000000002"));
+    let active = cloud_browser(&w, &sessions, &a, &mine, "s-active").await;
+    let failed = cloud_browser(&w, &sessions, &a, &mine, "s-failed").await;
+    stuck(&w, &sessions, &failed).await;
+    let running = cloud_browser(&w, &sessions, &a, &mine, "s-running").await;
+    let elsewhere = cloud_browser(&w, &sessions, &a, &others, "s-elsewhere").await;
+    assert_ne!(w.session(&elsewhere).await.profile_id, w.session(&active).await.profile_id);
+    let before = w.session(&running).await;
+
+    let listed = json!({ "sessions": [
+        { "session_id": "s-active", "status": "stopped", "live_url": null },
+        { "session_id": "s-failed", "status": "timed_out" },
+        { "session_id": "s-running", "status": "running" },
+        { "session_id": "s-elsewhere", "status": "stopped" },
+        { "session_id": "s-unseen", "status": "running" },
+        { "session_id": "s-unseen-too", "status": "stopped" },
+    ], "total": 6, "page": 1, "page_size": 20 });
+    // A list that failed says nothing.
+    let refused = json!({ "jsonrpc": "2.0", "id": 7, "result": { "isError": true, "content": [{ "type": "text", "text": listed.to_string() }] } });
+    sessions.browser_use_cloud_answered(&b, &mine, &call("list_sessions", json!({})), &refused).await;
+    assert_eq!(w.session(&active).await.state, IntegrationSessionState::Active);
+
+    w.clock.advance(11_000);
+    sessions.browser_use_cloud_answered(&b, &mine, &call("list_sessions", json!({})), &bu(listed)).await;
+    for id in [&active, &failed] {
+        let row = w.session(id).await;
+        assert_eq!((row.state, row.stop_reason), (IntegrationSessionState::Stopped, Some(IntegrationSessionStopReason::ProviderClosed)));
+    }
+    assert_eq!(w.session(&running).await, before, "one that runs is left as it was");
+    assert_eq!(w.session(&elsewhere).await.state, IntegrationSessionState::Active, "another profile's");
+    assert_eq!(w.sessions().await.len(), 4, "none kept from a list");
+}
+
+fn not_found() -> Value {
+    json!({ "jsonrpc": "2.0", "id": 7, "result": { "isError": true, "content": [{ "type": "text", "text": "Session not found" }] } })
+}
+
+/// One whose stop is still under way (its provider away), or failed, ends as
+/// well by its provider's word that it is gone.
+#[tokio::test]
+async fn integration_session_one_owing_a_stop_ends_when_its_provider_says_it_is_gone() {
+    for (said, owing) in [("the machine is away", IntegrationSessionState::Stopping), ("500 upstream", IntegrationSessionState::TeardownFailed)] {
+        let w = world(&format!("owing-{}", owing.as_str()));
+        let sessions = w.supervise(config(), Mock::answering(vec![Err(said.into())]));
+        let thread = w.thread("QA").await;
+        let bu_plan = browser_use_plan();
+        for (tool, reason) in [("get_session", IntegrationSessionStopReason::ProviderClosed), ("stop_session", IntegrationSessionStopReason::Manual)] {
+            for (n, says) in [not_found(), bu(json!({ "status": "stopped" }))].into_iter().enumerate() {
+                let sid = format!("s-{tool}-{n}");
+                let id = cloud_browser(&w, &sessions, &thread, &bu_plan, &sid).await;
+                sessions.finish(id.clone(), IntegrationSessionStopReason::IdleTtl).await;
+                assert_eq!(w.session(&id).await.state, owing, "{sid}");
+                sessions.browser_use_cloud_answered(&thread, &bu_plan, &call(tool, json!({ "session_id": sid })), &says).await;
+                let row = w.session(&id).await;
+                assert_eq!((row.state, row.stop_reason, row.error), (IntegrationSessionState::Stopped, Some(reason), None), "{sid}");
+            }
+        }
+        let sim = start_sim(&w, &sessions, &thread, "sim_gone").await;
+        sessions.finish(sim.clone(), IntegrationSessionStopReason::IdleTtl).await;
+        assert_eq!(w.session(&sim).await.state, owing);
+        sessions.run_cloud_answered(&thread, &plan(), &call("stop_simulator", json!({ "simulatorId": "sim_gone" })), &not_found(), None).await;
+        assert_eq!(w.session(&sim).await.state, IntegrationSessionState::Stopped);
+    }
+}
+
+/// Two profiles on one thread: what one's account does not know, or stops
+/// without naming it, says nothing of the other's, which may still run (and
+/// be billed) there.
+#[tokio::test]
+async fn integration_session_another_profiles_not_found_ends_nothing_on_the_same_thread() {
+    let w = world("two-profiles");
+    let sessions = w.supervise(config(), Mock::answering(vec![Err("500 upstream".into())]));
+    let thread = w.thread("QA").await;
+    let of = |plan: RemotePlan, profile: &str| RemotePlan { token_key: pill_hub::remote_mcp::token_key(&plan.integration, Some(profile)), ..plan };
+    let (a, b) = ("ipf_01JD0000000000000000000001", "ipf_01JD0000000000000000000002");
+
+    let (bu_a, bu_b) = (of(browser_use_plan(), a), of(browser_use_plan(), b));
+    let failed = cloud_browser(&w, &sessions, &thread, &bu_a, "s-failed").await;
+    stuck(&w, &sessions, &failed).await;
+    let active = cloud_browser(&w, &sessions, &thread, &bu_a, "s-active").await;
+    for tool in ["get_session", "stop_session"] {
+        for args in [json!({ "session_id": "s-failed" }), json!({ "session_id": "s-active" }), json!({})] {
+            sessions.browser_use_cloud_answered(&thread, &bu_b, &call(tool, args), &not_found()).await;
+        }
+    }
+    assert_eq!((w.session(&active).await.state, w.session(&failed).await.state), (IntegrationSessionState::Active, IntegrationSessionState::TeardownFailed));
+
+    let (rc_a, rc_b) = (of(plan(), a), of(plan(), b));
+    let start = |sim: &'static str| (call("start_simulator", json!({ "platform": "ios" })), sim_answer(sim, "running"));
+    for sim in ["sim_failed", "sim_active"] {
+        let (message, said) = start(sim);
+        sessions.run_cloud_answered(&thread, &rc_a, &message, &said, None).await;
+        if sim == "sim_failed" {
+            let id = w.sessions().await.into_iter().find(|row| row.provider_session_id == sim).expect("kept").id;
+            stuck(&w, &sessions, &id).await;
+        }
+    }
+    for args in [json!({ "simulatorId": "sim_failed" }), json!({ "simulatorId": "sim_active" }), json!({})] {
+        sessions.run_cloud_answered(&thread, &rc_b, &call("stop_simulator", args), &not_found(), None).await;
+    }
+    let state = |rows: &[IntegrationSessionRow], sim: &str| rows.iter().find(|row| row.provider_session_id == sim).map(|row| row.state);
+    let rows = w.sessions().await;
+    assert_eq!((state(&rows, "sim_active"), state(&rows, "sim_failed")), (Some(IntegrationSessionState::Active), Some(IntegrationSessionState::TeardownFailed)));
+
+    // Its own profile's word ends each.
+    for sid in ["s-failed", "s-active"] {
+        sessions.browser_use_cloud_answered(&thread, &bu_a, &call("get_session", json!({ "session_id": sid })), &not_found()).await;
+    }
+    for sim in ["sim_failed", "sim_active"] {
+        sessions.run_cloud_answered(&thread, &rc_a, &call("stop_simulator", json!({ "simulatorId": sim })), &not_found(), None).await;
+    }
+    assert!(w.sessions().await.iter().all(|row| row.state == IntegrationSessionState::Stopped));
+}
