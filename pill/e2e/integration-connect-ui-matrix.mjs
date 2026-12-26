@@ -739,6 +739,32 @@ export async function optionsWait(app, most = OPTIONS_MS) {
   return { ms: Date.now() - t, settled };
 }
 
+/** What a sheet says where its sign-in options did not come (`CatalogWait`, SetupSheet.tsx), over its own "Try again". */
+export const OPTIONS_LOST = "Sign-in options did not load.";
+/** How many times "Try again" is pressed for them: a crowded hub answers one of these, a broken one none. */
+export const OPTIONS_TRIES = 3;
+
+const LOST = `(() => { const s = [...document.querySelectorAll('.u-sheet')].at(-1); return !!s && [...s.querySelectorAll('.u-note.fault')].some((e) => e.getClientRects().length && e.textContent.includes(${J(OPTIONS_LOST)})); })()`;
+const TRY_AGAIN = `(() => { const b = ${LOST} && [...[...document.querySelectorAll('.u-sheet')].at(-1).querySelectorAll('.u-sheet-f .u-btn.pri')].find((b) => /^Try again$/.test(b.textContent.trim())); if (!b) return false; b.click(); return true; })()`;
+
+/**
+ * `optionsWait`, and past the sheet's own fault where the options did not come: "Try again" is pressed as a person
+ * would, and they are waited for anew, up to `tries` times. `{ ms, settled, retries, lost }`: `ms` in all, `lost` when
+ * the fault still stands. Never read as the sheet's form: its primary is that "Try again", with nothing to fill.
+ */
+export async function optionsIn(app, { most = OPTIONS_MS, tries = OPTIONS_TRIES, pause = 500 } = {}) {
+  const t = Date.now();
+  let retries = 0;
+  for (let k = 0; ; k++) {
+    const { settled } = await optionsWait(app, most);
+    const lost = settled && !!(await app.run(LOST));
+    if (!lost || k >= tries) return { ms: Date.now() - t, settled, retries, lost };
+    // Not pressed where the options came by themselves just now: the next look finds them.
+    if (await app.run(TRY_AGAIN)) retries++;
+    await sleep(pause);
+  }
+}
+
 /**
  * The longest the page may take to draw what it owes at once (the sheet a press opens, the end of a refused call's
  * spinner): a crowded machine draws it late, and one never drawn is a P1. A page on time is never waited on.
@@ -776,9 +802,20 @@ async function pressThrough(ctx, rec, m, { snapIdle, snapChallenge, fail = false
     await snap(ctx, rec, "sheet-not-open", true);
     return null;
   }
-  const options = await optionsWait(app);
+  const options = await optionsIn(app);
   rec.checks.optionsMs = Math.max(rec.checks.optionsMs ?? 0, options.ms);
   if (!options.settled) rec.checks.optionsLate = true;
+  if (options.retries || options.lost) {
+    (rec.checks.optionsLost ??= []).push({ ...opening, ms: options.ms, retries: options.retries, loaded: options.settled && !options.lost });
+    const tried = `"Try again" pressed ${options.retries}x`;
+    if (options.lost) {
+      const late = { ...opening, optionsMs: Date.now() - pressed };
+      find("P1", "options-not-loaded", `its sign-in options never loaded, ${tried} (${openingAt(late)})`, "", late);
+      await snap(ctx, rec, `options-not-loaded-${opening.attempt}-${opening.method || "open"}`, true);
+      return null;
+    }
+    rec.ux.push({ code: "options-retried", what: `its sign-in options did not load at first; ${tried}, ${options.settled ? "in" : "still loading"} after ${options.ms}ms (${openingWords(opening)})` });
+  }
   // Measured once the sheet has come to rest (a phone's slides up from below the screen).
   await atRest(app);
   await sleep(250);
@@ -863,7 +900,8 @@ async function pressThrough(ctx, rec, m, { snapIdle, snapChallenge, fail = false
   else {
     const missing = want.check(ch);
     if (missing) {
-      find(want.sev, "challenge-missing", `${missing} (${openingWords(opening)}, ${shown.ms}ms after the press)`, "challenge", { ...opening, challengeMs: shown.ms, seen: summarize(ch) });
+      const late = { ...opening, challengeMs: shown.ms };
+      find(want.sev, "challenge-missing", `${missing} (${openingAt(late)})`, "challenge", { ...late, seen: summarize(ch) });
       await snap(ctx, rec, `challenge-missing-${opening.attempt}-${opening.method || "open"}`, true);
     }
     if (!ch.widgets.wait.length && !ch.widgets.spin && !ch.widgets.code && !ch.widgets.qr && !ch.widgets.asked && !ch.widgets.fault.length) find("P2", "no-progress", `after "${ready.primary.label}" nothing shows it is waiting, and nothing says what to do`, "challenge");
@@ -883,6 +921,9 @@ async function pressThrough(ctx, rec, m, { snapIdle, snapChallenge, fail = false
 /** Which of a record's openings, in words: "opening 3 of 5, closed by esc". */
 const openingWords = (o) => `opening ${o.attempt} of ${o.of}${o.method ? `, closed by ${o.method}` : ""}`;
 
+/** Which opening a finding is of and how long after its press, in words; "" for one that is of no single opening. */
+const openingAt = (f) => (f.attempt ? `${openingWords(f)}, ${f.challengeMs ?? f.optionsMs}ms after the press` : "");
+
 /** The nearest-rank percentile of numbers sorted low to high; 0 of none. */
 const rank = (sorted, p) => sorted[Math.max(0, Math.ceil((p / 100) * sorted.length) - 1)] ?? 0;
 
@@ -893,8 +934,11 @@ export function challengeTimes(records) {
   return { openings: all.length, shown: ms.length, p50: rank(ms, 50), p95: rank(ms, 95), max: ms.at(-1) ?? 0 };
 }
 
-/** The longest a challenge is waited for: a crowded machine draws one late, and one never drawn is a P1. */
-export const CHALLENGE_MS = 20_000;
+/**
+ * The longest a challenge is waited for: a crowded machine draws one late (17.5 s, six workers at a load of 41), and one
+ * never drawn is a P1. One on time is never waited on.
+ */
+export const CHALLENGE_MS = 45_000;
 
 /**
  * The sheet once the primary was pressed: `{ ch, moved, up, ms }`, `moved` when it only readied a next step (a new
@@ -1265,8 +1309,12 @@ export function markdown(report) {
   for (const r of records)
     for (const f of r.findings) {
       const key = `${f.sev}|${r.id}|${f.code}`;
-      const g = grouped.get(key) ?? { sev: f.sev, id: r.id, kind: r.kind, code: f.code, what: f.what, state: f.state ?? "", cells: new Set(), shots: new Set() };
-      g.cells.add(`${r.cell}${r.phase === "macos" ? "(mac)" : ""}`);
+      const g = grouped.get(key) ?? { sev: f.sev, id: r.id, kind: r.kind, code: f.code, what: f.what, state: f.state ?? "", cells: new Map(), shots: new Set() };
+      // Each opening that failed is said beside its own cell, never the first one's for them all.
+      const at = openingAt(f);
+      if (at) g.what = g.what.replace(` (${at})`, "");
+      const cell = `${r.cell}${r.phase === "macos" ? "(mac)" : ""}`;
+      g.cells.set(cell, [...(g.cells.get(cell) ?? []), ...(at ? [at] : [])]);
       for (const s of r.shots ?? []) if (s.includes(f.state?.replace(/:.*/, "") ?? "~")) g.shots.add(s);
       grouped.set(key, g);
     }
@@ -1278,7 +1326,7 @@ export function markdown(report) {
     for (const g of gs) byCode.set(g.code, [...(byCode.get(g.code) ?? []), g]);
     for (const [code, xs] of byCode) {
       lines.push(`- **${code}** (${xs.length} manifest${xs.length > 1 ? "s" : ""})`);
-      for (const g of xs.slice(0, 40)) lines.push(`  - \`${g.id}\` (${g.kind}) ${g.state ? `[${g.state}] ` : ""}${g.what} — ${[...g.cells].join(", ")}`);
+      for (const g of xs.slice(0, 40)) lines.push(`  - \`${g.id}\` (${g.kind}) ${g.state ? `[${g.state}] ` : ""}${g.what} — ${[...g.cells].map(([cell, at]) => (at.length ? `${cell} (${at.join("; ")})` : cell)).join(", ")}`);
       if (xs.length > 40) lines.push(`  - … ${xs.length - 40} more in the JSON`);
     }
     lines.push("");
