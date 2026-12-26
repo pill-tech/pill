@@ -195,6 +195,7 @@ pub(crate) use retry::{
     resume_wait,
     transient_resume,
     transient_resume_kind,
+    stream_chunk_headline,
     poisoned_history,
     mcp_init_failure,
     ContextRejections,

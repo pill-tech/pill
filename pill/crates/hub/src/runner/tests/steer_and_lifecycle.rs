@@ -1819,8 +1819,14 @@ fn the_hubs_words_are_zeron_protos() {
     assert_eq!(POISONED_HISTORY, protos_list("POISONED_HISTORY_SAID"));
     assert_eq!(POISONED_HISTORY.len(), 29);
     assert_eq!(PERMANENT.len(), 54);
-    assert_eq!(MCP_INIT_TRANSIENT.len(), 30);
+    assert_eq!(MCP_INIT_TRANSIENT.len(), 37);
+    // The words Pill's own MCP proxies fail with are among them.
+    for said in [crate::mcp_proxy::NO_ANSWER, crate::mcp_proxy::TOO_SLOW, crate::mcp_proxy::BUSY, crate::mcp_proxy::REMOTE_AWAY] {
+        let said = said.to_lowercase();
+        assert!(MCP_INIT_TRANSIENT.iter().any(|passing| said.starts_with(passing)), "{said}");
+    }
     assert_eq!(MCP_INIT_CONTEXT_CUT, protos_list("MCP_INIT_CONTEXT_CUT"));
+    assert_eq!(MCP_INIT_NO_ANSWER, protos_str("MCP_INIT_NO_ANSWER"));
     // B96 follow-up 9: the engine retires an Antigravity session on a
     // file-decode refusal by these words and vetoes; the hub runs the turn
     // again on exactly what it retires the session for.
@@ -2001,6 +2007,7 @@ fn the_hubs_own_texts_each_have_their_own_summary() {
     // B96 follow-up 9: a file its provider could not decode is no passing
     // provider error: told as a thread resumed after an error.
     assert_eq!(system_summary(FILE_DECODE_AGAIN), "Thread was resumed after error");
+    assert_eq!(system_summary(CONTENT_BLOCKED_AGAIN), "Thread was resumed after error");
     for (text, summary) in said {
         assert_eq!(system_summary(text), summary, "{text}");
     }

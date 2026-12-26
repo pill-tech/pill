@@ -705,8 +705,9 @@ impl RunJournal {
     }
 
     /// Whether `session_id`'s last `limit` turn-ends in `chat_id`'s journal
-    /// were all an MCP server failing to start for a passing reason
-    /// ([`zeron_proto::is_transient_mcp_init_error`]), with none of its turns
+    /// were all an MCP server failing to start for a passing reason of its
+    /// own ([`zeron_proto::is_session_mcp_init_error`]: never Pill's own
+    /// proxy to it away or busy), with none of its turns
     /// completing since (B97): Antigravity's session can keep failing that
     /// way once its on-disk state is poisoned. Read exactly as
     /// [`Self::is_session_silence_retired`] reads silences.
@@ -716,7 +717,7 @@ impl RunJournal {
         session_id: &str,
         limit: usize,
     ) -> Result<bool, JournalError> {
-        self.is_session_retired_by(chat_id, session_id, limit, zeron_proto::is_transient_mcp_init_error)
+        self.is_session_retired_by(chat_id, session_id, limit, zeron_proto::is_session_mcp_init_error)
     }
 
     /// Whether `session_id` replayed a persisted stale error once
@@ -2286,6 +2287,23 @@ mod tests {
             journal.append(chat, &completed("s1")).unwrap();
             journal.append(chat, &failed(EOF, "s1")).unwrap();
             assert!(!retired("s1"), "a completed turn ends the streak");
+        }
+    }
+
+    /// A hub restarting (the node's `NO_HUB`), or a machine busy, fails any
+    /// session's servers alike: however often, it retires none, though the
+    /// hub runs the turn again on it as on any passing MCP failure.
+    #[test]
+    fn a_hub_away_retires_no_session() {
+        for cause in zeron_proto::MCP_INIT_PILL_PROXY_SAID {
+            let error = format!("Antigravity ended the turn on a provider error: The MCP server 'better-stack' failed to initialize: calling \"initialize\": {cause}: try again shortly. Fix the MCP server, or remove it from your configuration and start a new session, to continue.");
+            assert!(zeron_proto::is_transient_mcp_init_error(&error), "{error}");
+            let dir = tempfile::tempdir().unwrap();
+            let journal = RunJournal::open(dir.path()).unwrap();
+            for _ in 0..4 {
+                journal.append("chat", &turn_end(DoneStatus::Errored, Some(&error), "s1")).unwrap();
+            }
+            assert!(!journal.is_session_mcp_init_retired("chat", "s1", 2).unwrap(), "{error}");
         }
     }
 

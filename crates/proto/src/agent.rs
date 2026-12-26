@@ -2157,17 +2157,84 @@ pub const CONTENT_BLOCKED_SAID: &str = "the response was blocked by content safe
 /// it there: the turn runs again once, then fails as a rejected context.
 pub const CONTENT_BLOCKED_CODE: &str = "content_blocked";
 
-/// `text`, trimmed, when it is agy's error-as-reply for a reply Google's
-/// content safety filters blocked and nothing else: exactly
-/// [`CONTENT_BLOCKED_SAID`] (any case, with or without its full stop),
-/// maybe behind agy's warning sign or its `Agent execution error:`. Prose
-/// that quotes or explains it never is one.
+/// agy's other words, lowercase, for the same block, after its optional
+/// [`MODEL_OUTPUT_ERROR_SAID`]: a full stop or nothing follows, or a colon
+/// and why (`: The prompt is blocked due to safety.`).
+const OUTPUT_BLOCKED_SAID: &str = "response blocked by content safety filters";
+
+/// How agy opens [`OUTPUT_BLOCKED_SAID`], lowercase.
+const MODEL_OUTPUT_ERROR_SAID: &str = "model output error:";
+
+/// The line agy adds below a blocked reply, lowercase, without its full
+/// stop: its own instruction to the model, streamed with the error.
+const CONTENT_POLICY_FOLLOW_UP: &str = "please provide a response that complies with content policies, or briefly explain to the user why you cannot help with this request";
+
+/// The most words, and bytes, of the reason a content block gives
+/// ([`is_block_reason`]): `The prompt is blocked due to safety` has seven.
+const BLOCK_REASON_WORDS: usize = 12;
+const BLOCK_REASON_CAP: usize = 80;
+
+/// Words, lowercase, no reason of Google's holds and an agent's own account
+/// of a block does ([`is_block_reason`]).
+const OWN_ACCOUNT_WORDS: &[&str] = &["i", "me", "my", "we", "us", "our", "so", "but", "then"];
+
+/// Whether `why` (lowercase, trimmed), what follows the colon of agy's
+/// content block, is a reason and no prose: one short clause of plain words
+/// (`the prompt is blocked due to safety.`, `recitation`,
+/// `prohibited_content`), its full stop optional, no other punctuation, none
+/// of [`OWN_ACCOUNT_WORDS`]. Where nothing else on the reply is agy's own
+/// (`signed` false: no `Agent execution error:`, no follow-up line), only a
+/// single word, or a clause that says what was blocked (`the <what> is
+/// blocked …`, `the <what> was blocked …`).
+fn is_block_reason(why: &str, signed: bool) -> bool {
+    let clause = why.strip_suffix('.').unwrap_or(why);
+    let words: Vec<&str> = clause.split_whitespace().collect();
+    let plain = !words.is_empty()
+        && words.len() <= BLOCK_REASON_WORDS
+        && clause.len() <= BLOCK_REASON_CAP
+        && clause.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'_' | b'-'))
+        && !words.iter().any(|word| OWN_ACCOUNT_WORDS.contains(word));
+    plain && (signed || words.len() == 1 || matches!(words.as_slice(), ["the", _, "is" | "was", "blocked", ..]))
+}
+
+/// `text`, trimmed, when it is agy's error-as-reply for a reply (or a
+/// prompt) Google's content safety filters blocked and nothing else, at
+/// most [`BARE_REFUSAL_CAP`] bytes and with no code fence. Its first line,
+/// any case, maybe behind agy's warning sign and its `Agent execution
+/// error:`, is one of:
+///
+/// - exactly [`CONTENT_BLOCKED_SAID`], with or without its full stop;
+/// - `response blocked by content safety filters`, maybe behind `model
+///   output error:`, with or without its full stop, or with a colon and a
+///   short reason (`: The prompt is blocked due to safety.`,
+///   [`is_block_reason`]).
+///
+/// Its only other line, if any, is agy's own follow-up (`Please provide a
+/// response that complies with content policies, …`). Prose that quotes or
+/// explains it, or goes on after it, never is one.
 pub fn bare_content_block(text: &str) -> Option<&str> {
     let text = text.trim();
+    if text.len() > BARE_REFUSAL_CAP || text.contains("```") {
+        return None;
+    }
     let lower = strip_warning_sign(text).to_ascii_lowercase();
+    let mut lines = lower.lines().map(str::trim);
+    let first = lines.next()?;
+    let follow_up = lines.next();
+    if lines.next().is_some() || follow_up.is_some_and(|line| line.strip_suffix('.').unwrap_or(line) != CONTENT_POLICY_FOLLOW_UP) {
+        return None;
+    }
     let wrapper = AGENT_EXECUTION_ERROR_SAID.to_ascii_lowercase();
-    let said = lower.strip_prefix(wrapper.as_str()).map_or(lower.as_str(), str::trim_start);
-    (said.strip_suffix('.').unwrap_or(said) == CONTENT_BLOCKED_SAID).then_some(text)
+    let wrapped = first.strip_prefix(wrapper.as_str());
+    let said = wrapped.map_or(first, str::trim_start);
+    if said.strip_suffix('.').unwrap_or(said) == CONTENT_BLOCKED_SAID {
+        return Some(text);
+    }
+    let said = said.strip_prefix(MODEL_OUTPUT_ERROR_SAID).map_or(said, str::trim_start);
+    let after = said.strip_prefix(OUTPUT_BLOCKED_SAID)?;
+    let signed = wrapped.is_some() || follow_up.is_some();
+    let blocked = matches!(after, "" | ".") || after.strip_prefix(':').is_some_and(|why| is_block_reason(why.trim(), signed));
+    blocked.then_some(text)
 }
 
 /// Whether lowercase `error` holds one of the hub `transient_resume`'s
@@ -2328,6 +2395,130 @@ pub fn bare_request_failed(text: &str) -> Option<&str> {
     let status = REQUEST_FAILED_STATUSES.iter().find(|code| rest.starts_with(**code))?;
     let body = rest[status.len()..].strip_prefix("):")?;
     (!body.trim().is_empty()).then_some(text)
+}
+
+/// How agy's words for a model reply stream that opened with a raw HTTP
+/// answer instead of a chunk begin, lowercase, after its `Agent execution
+/// error:`: that answer's status line follows, then its header lines. Go
+/// wraps the error in itself, so the whole of it may be said again after
+/// `: `.
+const INVALID_STREAM_CHUNK_SAID: &str = "iterateresponsestream: invalid stream chunk: ";
+
+/// The most words, and bytes, a status line's reason phrase holds
+/// ([`stream_chunk_status`]): `Internal Server Error`, `Web server is down`.
+const REASON_PHRASE_WORDS: usize = 4;
+const REASON_PHRASE_CAP: usize = 40;
+
+/// HTTP header names, lowercase, a gateway's failed answer carries: a line
+/// opening with any other word and a colon (`Note: …`) is the agent's own
+/// ([`is_answer_header`]).
+const ANSWER_HEADERS: &[&str] = &[
+    "accept-ranges",
+    "age",
+    "alt-svc",
+    "cache-control",
+    "connection",
+    "date",
+    "etag",
+    "expires",
+    "keep-alive",
+    "last-modified",
+    "nel",
+    "permissions-policy",
+    "pragma",
+    "proxy-authenticate",
+    "proxy-connection",
+    "proxy-status",
+    "ratelimit",
+    "referrer-policy",
+    "report-to",
+    "reporting-endpoints",
+    "request-id",
+    "retry-after",
+    "server",
+    "server-timing",
+    "set-cookie",
+    "strict-transport-security",
+    "timing-allow-origin",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+    "vary",
+    "via",
+    "www-authenticate",
+];
+
+/// Families of header names, lowercase, read as [`ANSWER_HEADERS`] are.
+const ANSWER_HEADER_FAMILIES: &[&str] = &["access-control-", "anthropic-", "cf-", "content-", "cross-origin-", "ratelimit-", "x-"];
+
+/// Whether `line` (lowercase) is a header of a gateway's HTTP answer:
+/// `<name>:` with a name of [`ANSWER_HEADERS`] or [`ANSWER_HEADER_FAMILIES`],
+/// and its value; or `link:` with its target in angle brackets, as every
+/// `Link` header has it (`Link: see the docs` is the agent's own).
+fn is_answer_header(line: &str) -> bool {
+    let Some((name, value)) = line.split_once(':') else { return false };
+    if name == "link" {
+        return value.trim_start().starts_with('<') && value.contains('>');
+    }
+    name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        && (ANSWER_HEADERS.contains(&name)
+            || ANSWER_HEADER_FAMILIES.iter().any(|family| name.strip_prefix(family).is_some_and(|rest| !rest.is_empty())))
+}
+
+/// The passing status ([`REQUEST_FAILED_STATUSES`]) of `line` (lowercase)
+/// when it is an HTTP status line and nothing else: `http/1.0 502 bad
+/// gateway`, its version `1.0`, `1.1`, `2` or the like, its reason phrase
+/// optional and at most a few plain words (`GATEWAY_TIMEOUT` among them), or
+/// the `<none>` of a status with no name.
+fn stream_chunk_status(line: &str) -> Option<&'static str> {
+    let (version, rest) = line.strip_prefix("http/")?.split_once(' ')?;
+    let (major, minor) = version.split_once('.').unwrap_or((version, "0"));
+    let numbered = [major, minor].iter().all(|part| part.len() == 1 && part.bytes().all(|b| b.is_ascii_digit()));
+    let status = REQUEST_FAILED_STATUSES.iter().find(|code| rest.starts_with(**code))?;
+    let reason = &rest[status.len()..];
+    let phrase = reason.is_empty()
+        || reason == " <none>"
+        || (reason.starts_with(' ')
+            && reason.len() <= REASON_PHRASE_CAP
+            && reason.split_whitespace().count() <= REASON_PHRASE_WORDS
+            && reason.bytes().all(|b| b.is_ascii_alphabetic() || matches!(b, b' ' | b'-' | b'_')));
+    (numbered && phrase).then_some(*status)
+}
+
+/// `text`, trimmed, when it is agy's error-as-reply for a model reply
+/// stream its gateway answered with a passing HTTP failure, and nothing
+/// else: `Agent execution error: iterateResponseStream: invalid stream
+/// chunk: HTTP/1.0 502 Bad Gateway` (any case, maybe behind agy's warning
+/// sign), its status one of [`REQUEST_FAILED_STATUSES`], then that answer's
+/// header lines (`\r\n` or `\n`, [`is_answer_header`]), if any; and the
+/// same said again after `: `, as Go wraps the error, any number of times,
+/// always of the same status. At most [`BARE_REQUEST_FAILED_CAP`] bytes, no
+/// code fence.
+///
+/// agy streams it as the reply, after tool calls too, and settles the turn
+/// `end_turn`. The status stays in the words, so the hub reads it as the
+/// limit or the passing fault it is, and it poisons no session. A blank
+/// line, any line that is no header, a refusal (`400`, `401`, `403`), or
+/// prose before or after it, and it never is one.
+pub fn bare_invalid_stream_chunk(text: &str) -> Option<&str> {
+    let text = text.trim();
+    if text.len() > BARE_REQUEST_FAILED_CAP || text.contains("```") {
+        return None;
+    }
+    let lower = strip_warning_sign(text).to_ascii_lowercase();
+    let said = lower.strip_prefix(AGENT_EXECUTION_ERROR_SAID.to_ascii_lowercase().as_str())?.trim_start();
+    let mut answers = said.strip_prefix(INVALID_STREAM_CHUNK_SAID)?.split(INVALID_STREAM_CHUNK_SAID).peekable();
+    let mut status = None;
+    while let Some(answer) = answers.next() {
+        // What another follows ends in the `: ` Go joins them with.
+        let answer = if answers.peek().is_some() { answer.strip_suffix(": ")? } else { answer };
+        let mut lines = answer.lines();
+        let this = stream_chunk_status(lines.next()?.trim_end())?;
+        if *status.get_or_insert(this) != this || !lines.all(is_answer_header) {
+            return None;
+        }
+    }
+    Some(text)
 }
 
 /// How Google's words for a model it has no capacity to serve right now
@@ -2622,7 +2813,9 @@ pub fn is_cancelled_mcp_init_error(error: &str) -> bool {
 /// blocked), its bare
 /// execution error ([`bare_execution_error`]), its bare executor fault
 /// ([`bare_executor_fault`], B129), its request failure with a passing
-/// status behind its warning sign ([`bare_request_failed`]), or (B97) its
+/// status behind its warning sign ([`bare_request_failed`]), its reply
+/// stream answered with a passing HTTP failure
+/// ([`bare_invalid_stream_chunk`]), or (B97) its
 /// words for an MCP server that failed to start ([`bare_mcp_init_failure`],
 /// any cause).
 ///
@@ -2639,6 +2832,7 @@ pub fn is_bare_provider_error(text: &str) -> bool {
         || bare_execution_error(text).is_some()
         || bare_executor_fault(text).is_some()
         || bare_request_failed(text).is_some()
+        || bare_invalid_stream_chunk(text).is_some()
         || bare_mcp_init_failure(text).is_some()
 }
 
@@ -2963,7 +3157,8 @@ fn trailing_refusal_own_line(raw_line: &str) -> Option<&str> {
     let said = lower.trim_end_matches('.').trim_end();
     let invalid = said == INVALID_ARGUMENT_SAID;
     let decode = FILE_DECODE_PHRASES.contains(&said) && is_file_decode_error(line);
-    let blocked = bare_content_block(line).is_some();
+    // Its exact sentence alone: agy's other words for it are the whole reply.
+    let blocked = lower.strip_suffix('.').unwrap_or(&lower) == CONTENT_BLOCKED_SAID;
     (invalid || decode || blocked).then_some(line)
 }
 
@@ -3313,6 +3508,31 @@ pub const MCP_INIT_TRANSIENT: &[&str] = &[
     "context cancelled",
     "rejected by transport",
     "client connection lost",
+    // Pill's own proxy to the server away or busy for a moment
+    // ([`MCP_INIT_PILL_PROXY_SAID`]).
+    "the hub cannot be reached now",
+    "this mcp server took too long to answer",
+    "this mcp server's machine is busy",
+    "this mcp server's session ended",
+    "this mcp server gave no answer",
+    "too many mcp calls are under way",
+    "this hosted mcp server could not be reached",
+];
+
+/// The passing words of Pill's own MCP proxy, lowercase, for a server it
+/// could not open: `pill-node`'s `mcp_proxy` (`NO_HUB`, `NO_ANSWER`, a busy
+/// machine, a session ended, no answer) and `pill-hub`'s (`BUSY`,
+/// `REMOTE_AWAY`). The end of [`MCP_INIT_TRANSIENT`], so the hub runs the
+/// turn again on them; never proof of a poisoned session
+/// ([`is_session_mcp_init_error`]).
+pub const MCP_INIT_PILL_PROXY_SAID: &[&str] = &[
+    MCP_INIT_HUB_UNREACHABLE,
+    "this mcp server took too long to answer",
+    "this mcp server's machine is busy",
+    "this mcp server's session ended",
+    "this mcp server gave no answer",
+    "too many mcp calls are under way",
+    "this hosted mcp server could not be reached",
 ];
 
 /// The words of a cut `initialize` context ([`MCP_INIT_TRANSIENT`]): read
@@ -3321,6 +3541,13 @@ pub const MCP_INIT_TRANSIENT: &[&str] = &[
 /// ([`INVALID_ARGUMENT_PERMANENT`]) stand for. The hub's
 /// `MCP_INIT_CONTEXT_CUT` holds the same ones.
 pub const MCP_INIT_CONTEXT_CUT: &[&str] = &["context canceled", "context cancelled"];
+
+/// Pill's own words, lowercase, for an MCP server that did not answer in
+/// time ([`MCP_INIT_PILL_PROXY_SAID`]): a passing cause, whose `too long` is
+/// never the overlong context the permanent words
+/// ([`INVALID_ARGUMENT_PERMANENT`]) stand for. The hub's
+/// `MCP_INIT_NO_ANSWER` is the same.
+pub const MCP_INIT_NO_ANSWER: &str = "this mcp server took too long to answer";
 
 /// The words, in lowercase, that say an MCP server reached through Pill's
 /// hub failed to start only because the hub could not be reached (spec
@@ -3490,10 +3717,11 @@ pub fn is_transient_mcp_init_error(error: &str) -> bool {
     }
     // Words in what its user named it, or in its address, are no cause.
     let error = mask_mcp_names(&error);
-    // A cut `initialize` context is no stop asked for: its `canceled` is
-    // read as no permanent word.
+    // A cut `initialize` context is no stop asked for, nor a server slow to
+    // answer a context too long: neither is read as a permanent word.
     let uncut = MCP_INIT_CONTEXT_CUT
         .iter()
+        .chain([&MCP_INIT_NO_ANSWER])
         .fold(error.clone(), |error, cut| error.replace(cut, " "));
     if INVALID_ARGUMENT_PERMANENT
         .iter()
@@ -3510,6 +3738,23 @@ pub fn is_transient_mcp_init_error(error: &str) -> bool {
         || MCP_INIT_TRANSIENT_STATUSES
             .iter()
             .any(|code| names_status_code(&error, code))
+}
+
+/// Whether a turn's error is a passing MCP start failure
+/// ([`is_transient_mcp_init_error`]) that two in a row of say Antigravity's
+/// session itself is broken: one with a passing cause besides the words of
+/// Pill's own proxy ([`MCP_INIT_PILL_PROXY_SAID`]). A hub restarting, or a
+/// machine busy, fails any session's servers alike: retiring the session for
+/// it would lose its history for nothing. A server's `session ended before
+/// it answered` counts, as it always has.
+pub fn is_session_mcp_init_error(error: &str) -> bool {
+    let lower = error.to_lowercase();
+    if lower.contains("session ended before it answered") {
+        return is_transient_mcp_init_error(&lower);
+    }
+    // A space, so the words either side of a phrase never run together.
+    let rest = MCP_INIT_PILL_PROXY_SAID.iter().fold(lower, |rest, said| rest.replace(said, " "));
+    is_transient_mcp_init_error(&rest)
 }
 
 /// The normalized streaming event every harness emits.
@@ -5836,6 +6081,87 @@ mod turn_silence_tests {
         }
     }
 
+    /// agy's other words for a content block, as streamed live with and
+    /// without a reason, its instruction to the model below: the bare
+    /// refusal as its first words are; prose, a colon with no reason, other
+    /// lines or a fence never are, nor is it read below the agent's prose.
+    #[test]
+    fn agys_model_output_error_for_a_content_block_is_one() {
+        const FOLLOW_UP: &str = "Please provide a response that complies with content policies, or briefly explain to the user why you cannot help with this request.";
+        let prompt = format!("Agent execution error: model output error: response blocked by content safety filters: The prompt is blocked due to safety.\n{FOLLOW_UP}");
+        let no_reason = format!("Agent execution error: model output error: response blocked by content safety filters.\n{FOLLOW_UP}");
+        for bare in [
+            prompt.clone(),
+            no_reason.clone(),
+            prompt.replace('\n', "\r\n"),
+            format!("\u{26a0}\u{fe0f} {prompt}\n"),
+            prompt.to_uppercase(),
+            "Agent execution error: model output error: response blocked by content safety filters: The prompt is blocked due to safety.".into(),
+            "model output error: response blocked by content safety filters: recitation".into(),
+            "response blocked by content safety filters: PROHIBITED_CONTENT".into(),
+            "Response blocked by content safety filters: The candidate was blocked due to safety.".into(),
+            "Agent execution error: model output error: response blocked by content safety filters: Prohibited content in the candidate.".into(),
+            format!("model output error: response blocked by content safety filters: image safety\n{FOLLOW_UP}"),
+            "response blocked by content safety filters: The prompt is blocked due to safety.".into(),
+            "Response blocked by content safety filters.".into(),
+            "response blocked by content safety filters".into(),
+            format!("The response was blocked by content safety filters.\n{FOLLOW_UP}"),
+        ] {
+            assert_eq!(bare_content_block(&bare), Some(bare.trim()), "{bare:?}");
+            assert_eq!(bare_refusal(&bare), Some(bare.trim()), "{bare:?}");
+            assert!(is_bare_provider_error(&bare), "{bare:?}");
+        }
+        for prose in [
+            "response blocked by content safety filters:".to_owned(),
+            "response blocked by content safety filters:  \n".into(),
+            format!("response blocked by content safety filters:\n{FOLLOW_UP}"),
+            "response blocked by content safety filters, so I reworded it.".into(),
+            "The last one said: response blocked by content safety filters.".into(),
+            "response blocked by content safety filters: see `agent.rs`".into(),
+            // Review 1 P2-1: a finished answer that opens with the words.
+            "Response blocked by content safety filters: I reworded the merge summary, sent it again, and it went through.".into(),
+            "Response blocked by content safety filters: this is the false positive from #60506. I traced it to the two-line wording, added a matcher and tests, and pushed the branch; \u{2026}".into(),
+            "Model output error: response blocked by content safety filters: that is what the last turn died on, so I shortened the quote and carried on.".into(),
+            // Short enough, yet the agent's own.
+            "Response blocked by content safety filters: I reworded it and carried on.".into(),
+            "Response blocked by content safety filters: this is a false positive.".into(),
+            "Response blocked by content safety filters: the merge summary went through.".into(),
+            "Response blocked by content safety filters: the prompt was blocked, now fixed.".into(),
+            format!("Response blocked by content safety filters: we sent it again\n{FOLLOW_UP}"),
+            FOLLOW_UP.into(),
+            format!("{no_reason}\nI'll reword it."),
+            format!("{no_reason}\n\nI'll reword it."),
+            "response blocked by content safety filters.\nI'll reword it.".into(),
+            format!("```\n{no_reason}\n```"),
+            format!("I hit this:\n{prompt}"),
+            format!("response blocked by content safety filters: {}", "x".repeat(BARE_REFUSAL_CAP)),
+        ] {
+            assert_eq!(bare_content_block(&prose), None, "{prose:?}");
+            assert!(!is_bare_provider_error(&prose), "{prose:?}");
+        }
+        // agy's wrapper lets no prose through as a block: such a line is at
+        // most its bare execution error, read in a tool-free message alone.
+        for why in [
+            "I reworded it and carried on.",
+            "it said that. The merge is done.",
+            "one two three four five six seven eight nine ten eleven twelve thirteen",
+        ] {
+            let wrapped = format!("Agent execution error: response blocked by content safety filters: {why}");
+            assert_eq!(bare_content_block(&wrapped), None, "{wrapped:?}");
+            assert_eq!(bare_refusal(&wrapped), None, "{wrapped:?}");
+        }
+        for line in ["Response blocked by content safety filters.", "model output error: response blocked by content safety filters: x"] {
+            assert_eq!(trailing_refusal_line(line), None, "an agent may write it below its own prose: {line}");
+        }
+        for said in [prompt, no_reason] {
+            let error = format!("{CONTENT_BLOCKED_CODE}: Antigravity ended the turn on a provider error: {said}");
+            for harness_id in HarnessId::ALL {
+                assert!(!is_poisoned_session_error_for(harness_id, &error), "{harness_id:?}");
+                assert!(!is_first_strike_poisoned_error(harness_id, &error), "{harness_id:?}");
+            }
+        }
+    }
+
     /// Google's bare `No capacity available for model … on the server`, on
     /// its own or behind `Agent execution error:`, is agy's bare refusal (a
     /// bare provider error the engine's replay drops); prose quoting it, a
@@ -6684,9 +7010,14 @@ mod turn_silence_tests {
             "emfile", "bad gateway", "service unavailable", "gateway timeout", "gateway time-out",
             "server_error", "session ended before it answered", "context canceled", "context cancelled",
             "rejected by transport", "client connection lost",
+            "the hub cannot be reached now", "this mcp server took too long to answer",
+            "this mcp server's machine is busy", "this mcp server's session ended",
+            "this mcp server gave no answer", "too many mcp calls are under way",
+            "this hosted mcp server could not be reached",
         ];
         assert_eq!(MCP_INIT_PERMANENT, HUB_MCP_PERMANENT);
         assert_eq!(MCP_INIT_TRANSIENT, HUB_MCP_TRANSIENT);
+        assert_eq!(MCP_INIT_TRANSIENT[30..], *MCP_INIT_PILL_PROXY_SAID);
         assert_eq!(MCP_INIT_TRANSIENT_STATUSES, ["500", "502", "503", "504"]);
         let wrapped = |said: &str| format!("The MCP server 'docs' failed to initialize: {said}: EOF");
         assert!(is_transient_mcp_init_error(&wrapped("rejected by transport")));
@@ -6697,6 +7028,136 @@ mod turn_silence_tests {
         for said in HUB_MCP_TRANSIENT {
             let error = format!("The MCP server 'docs' failed to initialize: {said}");
             assert!(is_transient_mcp_init_error(&error), "{said}");
+        }
+    }
+
+    /// The live failure of `0.1.1-redpill.50`'s hub restart, and every other
+    /// passing word of Pill's own MCP proxy: passing, unless something
+    /// permanent is beside it; a server merely named so is not.
+    #[test]
+    fn pills_own_mcp_proxy_away_is_a_passing_failure() {
+        const FIX_IT: &str = "Fix the MCP server, or remove it from your configuration and start a new session, to continue.";
+        let no_hub = format!("Antigravity ended the turn on a provider error: The MCP server 'better-stack' failed to initialize: calling \"initialize\": the hub cannot be reached now, or does not carry MCP servers: try again shortly. {FIX_IT}");
+        assert!(is_transient_mcp_init_error(&no_hub));
+        assert_eq!(mcp_init_failure_in_error(&no_hub), Some(McpInitFailure { server: "better-stack".into(), transient: true }));
+        assert!(!is_session_mcp_init_error(&no_hub), "no proof of a broken session");
+        // As pill-node's and pill-hub's `mcp_proxy` say them.
+        for said in [
+            "this MCP server took too long to answer",
+            "this MCP server's machine is busy: try again shortly",
+            "this MCP server's session ended",
+            "this MCP server's session ended and was never opened: start it again",
+            "this MCP server's session ended and could not be opened again",
+            "this MCP server gave no answer",
+            "too many MCP calls are under way: try again shortly",
+            "this hosted MCP server could not be reached, or answered with an error: try again shortly",
+        ] {
+            let error = |cause: &str| format!("The MCP server 'docs' failed to initialize: calling \"initialize\": {cause}. {FIX_IT}");
+            assert!(is_transient_mcp_init_error(&error(said)), "{said}");
+            assert!(!is_session_mcp_init_error(&error(said)), "{said}");
+            for permanent in ["401 Unauthorized", "invalid config", "permission denied"] {
+                assert!(!is_transient_mcp_init_error(&error(&format!("{said}: {permanent}"))), "{said}: {permanent}");
+            }
+            assert!(!is_transient_mcp_init_error(&error(&format!("{said}: the prompt is too long"))), "{said}");
+            // Beside a cause of the server's own, it counts as that did.
+            assert!(is_session_mcp_init_error(&error(&format!("connection closed: {said}"))), "{said}");
+        }
+        assert!(is_session_mcp_init_error("MCP load failed for docs: calling \"initialize\": this MCP server's session ended before it answered"));
+        for named in MCP_INIT_PILL_PROXY_SAID {
+            let error = format!("The MCP server '{}' failed to initialize: the server said no. {FIX_IT}", named.replace('\'', ""));
+            assert!(!is_transient_mcp_init_error(&error), "{error}");
+        }
+        assert!(!is_transient_mcp_init_error("the hub cannot be reached now"), "no MCP server's failure");
+    }
+
+    /// agy's live reply for a gateway's `502`, after tool calls: CRLF
+    /// headers, the whole said twice.
+    const STREAM_502: &str = "Agent execution error: iterateResponseStream: invalid stream chunk: HTTP/1.0 502 Bad Gateway\r\nServer: BaseHTTP/0.6 Python/3.14.8\r\nDate: Thu, 24 Dec 2026 07:14:47 GMT\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 20: iterateResponseStream: invalid stream chunk: HTTP/1.0 502 Bad Gateway\r\nServer: BaseHTTP/0.6 Python/3.14.8\r\nDate: Thu, 24 Dec 2026 07:14:47 GMT\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 20";
+
+    #[test]
+    fn a_reply_stream_answered_with_a_passing_status_is_a_bare_provider_error() {
+        const HEAD: &str = "Agent execution error: iterateResponseStream: invalid stream chunk:";
+        let mut bare = vec![
+            STREAM_502.to_owned(),
+            STREAM_502.replace("\r\n", "\n"),
+            format!("\n{STREAM_502}\r\n"),
+            format!("\u{26a0}\u{fe0f} {STREAM_502}"),
+            STREAM_502.to_lowercase(),
+            format!("{HEAD} HTTP/1.0 502 Bad Gateway\r\nServer: BaseHTTP/0.6 Python/3.14.8\r\nContent-Length: 20"),
+            format!("{HEAD} HTTP/1.1 502 Bad Gateway"),
+            format!("{HEAD} HTTP/1.1 502 Bad Gateway: iterateResponseStream: invalid stream chunk: HTTP/1.1 502 Bad Gateway"),
+            format!("{HEAD} HTTP/2 503\nretry-after: 30\nx-request-id: r1\ncf-ray: 1-DXB"),
+            format!("{HEAD} HTTP/1.1 504 Gateway Time-out\nVia: 1.1 edge"),
+            format!("{HEAD} HTTP/2.0 502 Bad Gateway"),
+            format!("{HEAD} HTTP/1.1 504 GATEWAY_TIMEOUT\nServer: x"),
+            format!("{HEAD} HTTP/1.1 529 <none>\nServer: x"),
+        ];
+        // Headers a gateway, a proxy or a provider's edge adds.
+        for header in [
+            "RateLimit: limit=10, remaining=0, reset=30",
+            "RateLimit-Limit: 10",
+            "RateLimit-Policy: 10;w=60",
+            "Proxy-Status: edge; error=connection_timeout",
+            "Link: <https://status.example.com>; rel=\"help\"",
+            "anthropic-ratelimit-requests-remaining: 0",
+            "anthropic-organization-id: o1",
+        ] {
+            bare.push(format!("{HEAD} HTTP/1.1 429 Too Many Requests\r\n{header}\r\nContent-Length: 20"));
+        }
+        for code in REQUEST_FAILED_STATUSES {
+            bare.push(STREAM_502.replace("502 Bad Gateway", &format!("{code} Said So")));
+        }
+        for said in &bare {
+            assert_eq!(bare_invalid_stream_chunk(said), Some(said.trim()), "{said:?}");
+            assert!(is_bare_provider_error(said), "{said:?}");
+            let error = format!("Antigravity ended the turn on a provider error: {}", said.trim());
+            for harness_id in HarnessId::ALL {
+                assert!(!is_poisoned_session_error_for(harness_id, &error), "{error}");
+                assert!(!is_first_strike_poisoned_error(harness_id, &error), "{error}");
+            }
+        }
+        for other in [
+            String::new(),
+            // Prose before, after or in place of a header.
+            format!("The turn ended with: {STREAM_502}"),
+            format!("{STREAM_502}\nI'll try again."),
+            format!("{STREAM_502}\n\nI'll try again."),
+            format!("{STREAM_502}\r\nNote: the gateway was down, so I carried on."),
+            format!("{STREAM_502}\r\nNext-step: restart the gateway."),
+            STREAM_502.replace("Server: ", "The server said "),
+            format!("{HEAD} HTTP/1.0 502 Bad Gateway is what the proxy said\nServer: x"),
+            format!("{HEAD} HTTP/1.0 502 Bad Gateway. Retrying\nServer: x"),
+            format!("{HEAD} HTTP/1.0 502 Bad Gateway\n\nServer: x"),
+            format!("{HEAD} HTTP/1.0 502 Bad Gateway\nServer: x iterateResponseStream: invalid stream chunk: HTTP/1.0 502 Bad Gateway"),
+            // Quoted or fenced.
+            format!("`{STREAM_502}`"),
+            format!("```\n{STREAM_502}\n```"),
+            format!("> {STREAM_502}"),
+            // No answer, no passing one, or two that disagree.
+            format!("{HEAD} \nServer: x"),
+            format!("{HEAD} HTTP/1.0 5020 x\nServer: x"),
+            format!("{HEAD} HTTP/ 502 x\nServer: x"),
+            format!("{HEAD} HTTP/1. 502 Bad Gateway\nServer: x"),
+            format!("{HEAD} HTTP/.1 502 Bad Gateway\nServer: x"),
+            format!("{HEAD} HTTP/11 502 Bad Gateway\nServer: x"),
+            format!("{HEAD} HTTP/1.1.1 502 Bad Gateway\nServer: x"),
+            format!("{HEAD} HTTP/1.1 529 <none> given\nServer: x"),
+            format!("{HEAD} HTTP/1.1 529 <b>\nServer: x"),
+            // Words that only open like those headers.
+            format!("{HEAD} HTTP/1.1 502 Bad Gateway\nLink: see the status page"),
+            format!("{HEAD} HTTP/1.1 502 Bad Gateway\nRatelimited: I waited"),
+            format!("{HEAD} HTTP/1.1 502 Bad Gateway\nAnthropic: it was down"),
+            STREAM_502.replacen("502 Bad Gateway", "503 Service Unavailable", 1),
+            STREAM_502.replace("502 Bad Gateway", "400 Bad Request"),
+            STREAM_502.replace("502 Bad Gateway", "401 Unauthorized"),
+            STREAM_502.replace("502 Bad Gateway", "403 Forbidden"),
+            STREAM_502.replace("502 Bad Gateway", "200 OK"),
+            // Without agy's wrapper, or past the cap.
+            STREAM_502.replacen("Agent execution error: ", "", 1),
+            format!("{STREAM_502}\r\nX-Filler: {}", "x".repeat(BARE_REQUEST_FAILED_CAP)),
+        ] {
+            assert_eq!(bare_invalid_stream_chunk(&other), None, "{other:?}");
+            assert!(!is_bare_provider_error(&other), "{other:?}");
         }
     }
 

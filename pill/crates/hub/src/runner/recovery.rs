@@ -117,8 +117,11 @@ fn has_word(text: &str, word: &str) -> bool {
 /// out instead), a refused sign-in, an MCP server that failed to start, a
 /// context the provider rejects, a harness that is not there, an Isolated VM
 /// that cannot run it as the machine is set up ([`VM_REFUSED`]), a
-/// configuration or model refused, or a stop someone asked for.
+/// configuration or model refused, or a stop someone asked for. A reply
+/// stream answered with an HTTP failure is read by its status line alone
+/// ([`stream_chunk_headline`]).
 pub(crate) fn is_unplanned_crash(error: &str) -> bool {
+    let error = stream_chunk_headline(error).unwrap_or(error);
     let error = error.to_lowercase();
     if error.trim().is_empty() || is_context_poison_or_refusal(&error) || VM_REFUSED.iter().any(|said| error.contains(said)) {
         return false;
@@ -321,9 +324,10 @@ pub(super) fn recovery_order(mut threads: Vec<RecoveryRank>) -> Vec<ThreadId> {
 /// while the hub was away), on the terms of [`unhandled_transient_end`]:
 /// only the running turn's own end, never one told already or one a
 /// passing provider fault or a file its provider could not decode
-/// ([`file_decode_refusal`]) runs again.
+/// ([`file_decode_refusal`]) runs again, nor a blocked reply's
+/// ([`content_blocked`]).
 pub(super) fn unhandled_crash_end<'a>(view: &'a ThreadView, turn: Option<&pill_proto::TurnId>, last_turn: Option<&pill_proto::TurnOver>) -> Option<&'a str> {
-    unhandled_end_where(view, turn, last_turn, |error| !transient_resume(error) && !file_decode_refusal(error) && is_unplanned_crash(error))
+    unhandled_end_where(view, turn, last_turn, |error| !transient_resume(error) && !file_decode_refusal(error) && !content_blocked(error) && is_unplanned_crash(error))
 }
 
 /// Whether the end its node shows is the running turn's own, cut under it
@@ -427,10 +431,11 @@ pub(super) fn leading_carry_on(text: &str, prompts: &[String]) -> Option<usize> 
 
 /// The hub's carry-ons, as `config` says them ([`Runner::carry_ons`]): what
 /// a cut, a crash or a restart's pickup, a passing provider fault, a
-/// refused sign-in and a file its provider could not decode
-/// ([`FILE_DECODE_AGAIN`]) are told.
-pub(crate) fn carry_ons_of(config: &crate::config::Config) -> [String; 4] {
-    [config.carry_on.clone(), config.transient_again.clone(), config.signin_again.clone(), FILE_DECODE_AGAIN.to_owned()]
+/// refused sign-in, a file its provider could not decode
+/// ([`FILE_DECODE_AGAIN`]) and a blocked reply ([`CONTENT_BLOCKED_AGAIN`])
+/// are told.
+pub(crate) fn carry_ons_of(config: &crate::config::Config) -> [String; 5] {
+    [config.carry_on.clone(), config.transient_again.clone(), config.signin_again.clone(), FILE_DECODE_AGAIN.to_owned(), CONTENT_BLOCKED_AGAIN.to_owned()]
 }
 
 /// Whether `message` is the hub's carry-on ([`hub_prompt_rest`]), with
@@ -1633,9 +1638,10 @@ impl Runner {
     /// The hub's carry-ons, as its settings say them: what a cut, a crash
     /// or a restart's pickup ([`Config::carry_on`]), a passing provider
     /// fault ([`Config::transient_again`]), a refused sign-in
-    /// ([`Config::signin_again`]) and a file its provider could not decode
-    /// ([`FILE_DECODE_AGAIN`]) are told.
-    pub(super) fn carry_ons(&self) -> [String; 4] {
+    /// ([`Config::signin_again`]), a file its provider could not decode
+    /// ([`FILE_DECODE_AGAIN`]) and a blocked reply
+    /// ([`CONTENT_BLOCKED_AGAIN`]) are told.
+    pub(super) fn carry_ons(&self) -> [String; 5] {
         carry_ons_of(&self.config)
     }
 

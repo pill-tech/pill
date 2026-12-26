@@ -2327,6 +2327,103 @@ fn a_permanent_mcp_init_failure_is_never_the_models() {
     assert!(retryable("429 Too Many Requests\nThe MCP server 'docs' failed to initialize: EOF"));
 }
 
+/// The live failure of `0.1.1-redpill.50`'s hub restart
+/// (`pill-node`'s `mcp_proxy::NO_HUB`, as agy says it), and the other
+/// passing words of Pill's own MCP proxies: run again on a fresh process,
+/// told or found by a reconcile, never an outage, a limit or an account's
+/// fault; a permanent cause beside them wins, and a server's name is none.
+#[test]
+fn pills_own_mcp_proxy_away_runs_the_turn_again() {
+    const FIX_IT: &str = "Fix the MCP server, or remove it from your configuration and start a new session, to continue.";
+    let error = |server: &str, cause: &str| format!("Antigravity ended the turn on a provider error: The MCP server '{server}' failed to initialize: calling \"initialize\": {cause}. {FIX_IT}");
+    let turn: pill_proto::TurnId = IdGen::new().id(1);
+    for cause in [
+        "the hub cannot be reached now, or does not carry MCP servers: try again shortly",
+        "this MCP server took too long to answer",
+        "this MCP server's machine is busy: try again shortly",
+        "this MCP server's session ended",
+        "this MCP server's session ended and could not be opened again",
+        "this MCP server gave no answer",
+        "too many MCP calls are under way: try again shortly",
+        "this hosted MCP server could not be reached, or answered with an error: try again shortly",
+    ] {
+        // Pill's own `pill` too, which no engine leaves out.
+        for server in ["better-stack", "pill"] {
+            let said = error(server, cause);
+            assert_eq!(transient_resume_kind(&said), Some(ResumeKind::Provider), "{said}");
+            assert!(!retryable(&said) && !signin_refused(&said) && !is_unplanned_crash(&said), "{said}");
+            assert!(!outage_stop(&said) && !limit_stop(&said) && stop_kind_of(&said).is_none(), "{said}");
+            assert!(crate::grant_broker::outcome_of(&said).is_none() && !crate::grant_broker::invalid_argument(&said), "{said}");
+            let view = ThreadView { ended_seq: 5, started_seq: 3, outcome: Some(TurnOutcome::Failed), error: Some(said.clone()), sent: sent_value(Some(&turn), "m1"), ..ThreadView::default() };
+            assert_eq!(unhandled_transient_end(&view, Some(&turn), None), Some(said.as_str()));
+        }
+        for permanent in ["401 Unauthorized", "403 Forbidden", "invalid config", "permission denied", "the prompt is too long"] {
+            assert!(!transient_resume(&error("docs", &format!("{cause}: {permanent}"))), "{cause}: {permanent}");
+        }
+    }
+    for named in ["the hub cannot be reached now", "too many mcp calls are under way"] {
+        assert!(!transient_resume(&error(named, "the server said no")), "a name is no cause: {named}");
+    }
+    assert!(!transient_resume(&format!("Claude stopped: the model returned an error.\n{}", error("docs", "the hub cannot be reached now"))), "a tool's words");
+}
+
+/// A model reply stream a gateway answered with an HTTP failure, as agy
+/// says it (its headers below, all said twice): its status decides, a `500`,
+/// `502` or `504` run again, a `429`, `503` or `529` held for as long as its
+/// `Retry-After` says. Its headers are no cause, whatever words or numbers
+/// they hold.
+#[test]
+fn a_reply_stream_answered_with_an_http_failure_is_read_by_its_status() {
+    let failed = |status: &str, headers: &str| {
+        let answer = format!("iterateResponseStream: invalid stream chunk: HTTP/1.0 {status}\r\nServer: BaseHTTP/0.6 Python/3.14.8\r\nDate: Thu, 24 Dec 2026 07:14:47 GMT\r\nContent-Type: text/plain; charset=utf-8{headers}\r\nContent-Length: 20");
+        format!("Antigravity ended the turn on a provider error: Agent execution error: {answer}: {answer}")
+    };
+    const HEADERS: &[&str] = &[
+        "",
+        "\r\nContent-Length: 404",
+        "\r\nContent-Length: 429",
+        "\r\nContent-Length: 503",
+        "\r\nPermissions-Policy: payment=(), camera=()",
+        "\r\nX-RateLimit-Remaining: 5\r\nX-Quota-Project: p1",
+        "\r\nX-Error: unauthorized, permission_denied",
+        "\r\nX-Error: invalid_grant, token expired, tos_violation",
+        "\r\nX-Error: oauth token has expired",
+        "\r\nX-Upstream: worker exited unexpectedly, killed by signal 9",
+    ];
+    for headers in HEADERS {
+        for status in ["500 Internal Server Error", "502 Bad Gateway", "504 Gateway Timeout"] {
+            let error = failed(status, headers);
+            assert_eq!(transient_resume_kind(&error), Some(ResumeKind::Provider), "{error}");
+            assert!(!retryable(&error) && !signin_refused(&error) && !limit_of_account(&error), "{error}");
+            assert!(!is_unplanned_crash(&error), "{error}");
+            assert_eq!(crate::grant_broker::outcome_of(&error), None, "no account's fault: {error}");
+            assert_eq!(stop_kind_of(&error), Some(crate::limit_watch::StopKind::Outage), "{error}");
+            assert_eq!(antigravity_runs_again(Some("antigravity"), None, &error), None, "taken up as a passing fault: {error}");
+        }
+        for status in ["503 Service Unavailable", "529 Overloaded"] {
+            let error = failed(status, headers);
+            assert!(retryable(&error) && !transient_resume(&error) && !limit_of_account(&error), "{error}");
+            assert!(!signin_refused(&error) && !is_unplanned_crash(&error), "{error}");
+            assert_eq!(crate::grant_broker::outcome_of(&error), None, "no account's fault: {error}");
+        }
+        let limited = failed("429 Too Many Requests", headers);
+        assert!(retryable(&limited) && !transient_resume(&limited) && limit_stop(&limited) && !outage_stop(&limited), "{limited}");
+        assert!(!signin_refused(&limited) && !is_unplanned_crash(&limited), "{limited}");
+        // The account's limit, for as long as it says: never its quota spent,
+        // its token refused or a ban, whatever its headers hold.
+        for (wait, secs) in [("", None), ("\r\nRetry-After: 30", Some(30)), ("\r\nRetry-After: 600", Some(600))] {
+            let error = failed("429 Too Many Requests", &format!("{headers}{wait}"));
+            assert_eq!(crate::grant_broker::outcome_of(&error), Some(crate::grant_broker::Outcome { outcome: "rate_limited", retry_after_secs: secs, banned: false }), "{error}");
+        }
+    }
+    assert_eq!(retry_after(&failed("429 Too Many Requests", "\r\nRetry-After: 30")), Some(Duration::from_secs(30)));
+    // agy's words as streamed, headers and all: nothing of its own written.
+    let error = failed("502 Bad Gateway", "");
+    assert_eq!(streamed_error(&error), error.strip_prefix("Antigravity ended the turn on a provider error: "));
+    // Said by anything else, the lines below still count.
+    assert!(!transient_resume("iterateResponseStream: invalid stream chunk: HTTP/1.0 502 Bad Gateway\nContent-Length: 404"));
+}
+
 /// B69 Review 1, P2-2: the first run again goes at once; those after
 /// it wait the hub's least wait, doubled each time, a little different
 /// from thread to thread, and never past the most.
@@ -5166,6 +5263,53 @@ fn a_blocked_reply_runs_again_once_on_antigravity_alone() {
         assert!(!content_blocked(other), "{other}");
         assert_eq!(antigravity_runs_again(Some("antigravity"), None, other), None, "{other}");
     }
+}
+
+/// agy's two-line words for a block: a reply blocked with no reason, or one
+/// that says nothing of the prompt, runs again once; a blocked prompt never
+/// does, though it is a rejected context all the same.
+#[test]
+fn a_blocked_prompt_never_runs_again_by_itself() {
+    const FOLLOW_UP: &str = "Please provide a response that complies with content policies, or briefly explain to the user why you cannot help with this request.";
+    let blocked = |why: &str| format!("content_blocked: Antigravity ended the turn on a provider error: Agent execution error: model output error: response blocked by content safety filters{why}\n{FOLLOW_UP}");
+    let prompt = blocked(": The prompt is blocked due to safety.");
+    let turn: pill_proto::TurnId = IdGen::new().id(1);
+    for (error, kind) in [
+        (blocked("."), Some(ResumeKind::ContentBlocked)),
+        (blocked(": The candidate was blocked due to safety."), Some(ResumeKind::ContentBlocked)),
+        (format!("{}\nThe prompt is blocked due to safety.", blocked(".")), Some(ResumeKind::ContentBlocked)),
+        (prompt.clone(), None),
+        (prompt.to_uppercase(), None),
+        (format!("\n{prompt}"), None),
+    ] {
+        assert_eq!(antigravity_runs_again(Some("antigravity"), None, &error), kind, "{error}");
+        assert_eq!(prompt_blocked(&error), kind.is_none(), "{error}");
+        assert!(content_blocked(&error) && is_context_poison_or_refusal(&error), "{error}");
+        assert!(!retryable(&error) && !transient_resume(&error) && !file_decode_refusal(&error) && !signin_refused(&error), "{error}");
+        assert!(!outage_stop(&error) && !limit_stop(&error) && !is_unplanned_crash(&error), "{error}");
+        assert!(crate::grant_broker::outcome_of(&error).is_none(), "{error}");
+        let view = ThreadView { ended_seq: 5, started_seq: 3, outcome: Some(TurnOutcome::Failed), error: Some(error.clone()), sent: sent_value(Some(&turn), "m1"), ..ThreadView::default() };
+        assert_eq!(unhandled_crash_end(&view, Some(&turn), None), None, "{error}");
+    }
+    assert!(!prompt_blocked("502 Bad Gateway: the prompt is blocked"), "no content block");
+    assert_eq!(streamed_error(&prompt), prompt.strip_prefix("content_blocked: Antigravity ended the turn on a provider error: "));
+}
+
+/// The run-again prompt after a blocked reply is one of the hub's own, as
+/// the file-decode one is, and each kind of run again is told its own.
+#[test]
+fn the_content_blocked_run_again_prompt_is_one_of_the_hubs_own() {
+    assert_eq!(system_summary(CONTENT_BLOCKED_AGAIN), "Thread was resumed after error");
+    let config = crate::config::Config::at("/nowhere");
+    let prompts = run_again_prompts_of(&config);
+    assert!(is_run_again_prompt(&prompts, CONTENT_BLOCKED_AGAIN));
+    assert!(coalesces_run_again(&prompts, &config.transient_again, None, &hubs("again-1", CONTENT_BLOCKED_AGAIN), true));
+    let carry_ons = carry_ons_of(&config);
+    assert!(is_hub_carry_on(&hubs("again-1", CONTENT_BLOCKED_AGAIN), &carry_ons));
+    assert_eq!(hub_prompt_rest(&format!("{CONTENT_BLOCKED_AGAIN}\n\nShip it"), &carry_ons).as_deref(), Some("Ship it"));
+    assert_eq!(run_again_words(ResumeKind::ContentBlocked, &config), CONTENT_BLOCKED_AGAIN);
+    assert_eq!(run_again_words(ResumeKind::FileDecode, &config), FILE_DECODE_AGAIN);
+    assert_eq!(run_again_words(ResumeKind::Provider, &config), config.transient_again);
 }
 
 /// A reconcile runs again an unhandled blocked reply of the running turn,

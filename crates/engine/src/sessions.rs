@@ -15843,6 +15843,8 @@ mod tests {
             "The MCP server 'acme-logs' failed to initialize: calling \"initialize\": sending \"initialize\": rejected by transport: Post \"http://127.0.0.1:40999/mcp/acme-logs\": EOF. Fix the MCP server, or remove it from your configuration and start a new session, to continue.",
             "Agent execution error: MCP load failed for docs: read: EOF",
             "The provided file is malformed or corrupted and could not be decoded.",
+            "Agent execution error: model output error: response blocked by content safety filters.\nPlease provide a response that complies with content policies, or briefly explain to the user why you cannot help with this request.",
+            "Agent execution error: iterateResponseStream: invalid stream chunk: HTTP/1.0 502 Bad Gateway\r\nServer: BaseHTTP/0.6 Python/3.14.8\r\nContent-Length: 20: iterateResponseStream: invalid stream chunk: HTTP/1.0 502 Bad Gateway\r\nServer: BaseHTTP/0.6 Python/3.14.8\r\nContent-Length: 20",
         ];
         for error in ERRORS {
             assert!(zeron_proto::is_bare_provider_error(error), "{error}");

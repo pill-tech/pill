@@ -6391,8 +6391,9 @@ const BETTER_STACK_NOT_REACHED: &str = "The tool server better-stack could not b
 #[tokio::test]
 async fn an_mcp_server_the_hub_could_not_reach_is_left_out_at_once_and_never_cools_down() {
     use Agy::*;
-    assert!(!zeron_proto::mcp_init_failure_in_error(PERPLEXITY_NO_HUB).expect("an MCP start failure").transient);
-    assert!(zeron_proto::mcp_init_failure_in_error(PERPLEXITY_NO_HUB_CLOSED).expect("an MCP start failure").transient, "would be kept for one more try");
+    for said in [PERPLEXITY_NO_HUB, PERPLEXITY_NO_HUB_CLOSED] {
+        assert!(zeron_proto::mcp_init_failure_in_error(said).expect("an MCP start failure").transient, "would be kept for one more try: {said}");
+    }
     let tmp = tempfile::tempdir().unwrap();
     let dir = data_dir(&tmp);
     let requests: RequestLog = Default::default();

@@ -443,13 +443,19 @@ pub struct Outcome {
 /// error's headline ([`is_local_lease_expired`]): the account is healthy,
 /// so pill-router is never told it was refused and it is never set aside.
 /// Google's validation and bans are read first, wherever they are.
+///
+/// A model reply stream a gateway answered with an HTTP failure is read by
+/// its status line alone ([`crate::runner::stream_chunk_headline`]): what its
+/// headers hold (`X-Quota-Project`, `X-Error: invalid_grant`) is no word on
+/// the account. How long to wait is still read from them (`Retry-After`).
 pub fn outcome_of(error: &str) -> Option<Outcome> {
-    let lower = error.to_lowercase();
+    let said = crate::runner::stream_chunk_headline(error).unwrap_or(error);
+    let lower = said.to_lowercase();
     let first_line = lower.lines().next().unwrap_or_default();
     if crate::runner::mcp_init_failure(first_line) {
         return None;
     }
-    if validation_required(error) {
+    if validation_required(said) {
         return Some(Outcome { outcome: "validation_required", retry_after_secs: None, banned: true });
     }
     // A file's "permission denied" (with a space) is not Google's.
