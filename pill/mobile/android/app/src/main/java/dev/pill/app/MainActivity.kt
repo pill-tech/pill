@@ -6,6 +6,8 @@ import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.Bundle
+import android.view.ActionMode
+import android.view.Menu
 import android.view.WindowManager
 import android.webkit.WebSettings
 import androidx.activity.SystemBarStyle
@@ -65,6 +67,30 @@ class MainActivity : BridgeActivity() {
         // Two fingers over an HTML file's sandboxed frame: its page keeps those touches, so the shell hands the pinch on.
         getBridge()?.webView?.let { FramePinchBridge(it).install() }
         PillNotifications.ensureChannels(this)
+    }
+
+    /** The page's items in the toolbar over selected words; `PillNative.setSelectionActions` says which. */
+    internal val selectionToolbar = SelectionToolbar { PillNativePlugin.onSelectionAction(it) }
+
+    private var selectionMode: ActionMode? = null
+
+    override fun onActionModeStarted(mode: ActionMode?) {
+        super.onActionModeStarted(mode)
+        if (mode == null || mode.type != ActionMode.TYPE_FLOATING) return
+        selectionMode = mode
+        selectionToolbar.started(object : SelectionToolbar.Mode {
+            override val menu: Menu get() = mode.menu
+            override fun invalidate() = mode.invalidate()
+            override fun finish() = mode.finish()
+        })
+    }
+
+    override fun onActionModeFinished(mode: ActionMode?) {
+        super.onActionModeFinished(mode)
+        // An earlier one's end, told after the next has started, takes nothing from it.
+        if (mode == null || mode !== selectionMode) return
+        selectionMode = null
+        selectionToolbar.finished()
     }
 
     private fun savedAppearanceIsLight(): Boolean {

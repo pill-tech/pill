@@ -1,0 +1,6 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <!-- The page's own items in the toolbar over selected words (SelectionToolbar). -->
+    <item name="selection_cite" type="id" />
+    <item name="selection_vocab" type="id" />
+</resources>

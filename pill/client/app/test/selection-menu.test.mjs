@@ -9,8 +9,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { load } from "./ts.mjs";
 import { openApp } from "./browser.mjs";
+import { CHAT, bring, calm, finger, nativeApp, openChat, openTall, openThread, pick, reopen, seedChat, selectWord, work, WORK } from "./selection-menu-lib.mjs";
 
 const { samePick } = await load("thread/samePick");
+const { docked } = await load("thread/placed");
+const { createNativeSelection, LET_GO_MS } = await load("thread/nativeSelectionMenu", { "../platform": "const getPlatform = () => ({});", "../shell/viewport": "const activeField = () => null;" });
 
 test("the same selection read twice is the same pick; another, or none, is not", () => {
   const a = {}, b = {};
@@ -195,6 +198,360 @@ test("an added term's menu goes by itself, whatever reads the selection meanwhil
     await sleep(1_000);
     assert.equal(await app.run(`getSelection().toString()`), fourth, "the timer cleared a selection made just before it");
     await app.until(`!!${menu} && ${status} === ''`, 5_000);
+  } finally {
+    await app.close();
+  }
+});
+
+// ------------------------------------------------------------------ the system's edit menu (nativeSelectionMenu.ts)
+
+/** Elements enough for the registry: each holds those inside it. */
+const el = (name, inside = []) => ({ name, nodeType: 1, isContentEditable: false, contains(x) { return x === this || inside.some((i) => i.contains(x)); } });
+/** A page with one selection, an app that takes `setActions` (`supported` its answer), and a clock. */
+function stage({ supported = true } = {}) {
+  const on = new Map();
+  const it = { told: [], said: [], now: 0, sel: null, field: null, press: null, resume: null, frame: null };
+  const page = {
+    addEventListener: (e, fn) => on.set(e, fn),
+    removeEventListener: (e, fn) => on.get(e) === fn && on.delete(e),
+    getSelection: () => (it.sel ? { isCollapsed: false, rangeCount: 1, toString: () => it.sel.text, getRangeAt: () => ({ commonAncestorContainer: it.sel.at, intersectsNode: (n) => it.sel.at.contains(n), cloneRange: () => ({ of: it.sel.text }) }) } : null),
+  };
+  const menu = { setActions: async (a) => (it.told.push(a), supported), onAction: (fn) => ((it.press = fn), () => (it.press = null)) };
+  it.registry = createNativeSelection({ page, menu, onResume: (fn) => ((it.resume = fn), () => (it.resume = null)), onFrame: (fn) => ((it.frame = fn), () => (it.frame = null)), field: () => it.field, now: () => it.now, said: (v) => it.said.push(v) });
+  it.fire = (e) => on.get(e)?.();
+  it.select = (at, text = "gateway") => ((it.sel = at && { at, text }), it.fire("selectionchange"));
+  it.listening = () => on.size;
+  it.owner = (root, offers = { cite: true, vocab: true }) => {
+    const o = { acts: [], within: () => root, offers: () => offers, act: (action, held) => o.acts.push([action, held.text]) };
+    o.leave = it.registry.join(o);
+    return o;
+  };
+  return it;
+}
+const NONE = { cite: false, vocab: false };
+const BOTH = { cite: true, vocab: true };
+
+test("the app is told on the selection's own event, once for the same answer, and asked before the first", async () => {
+  const s = stage();
+  const word = el("word");
+  const thread = el("thread", [word]);
+  s.owner(thread);
+  assert.deepEqual(s.told, [NONE], "asked at once: whether it can is known before any words are selected");
+  await null;
+  assert.deepEqual(s.said, [true]);
+  s.select(word);
+  assert.deepEqual(s.told, [NONE, BOTH], "no wait");
+  s.select(word, "gateways");
+  s.select(word, "gateway");
+  assert.equal(s.told.length, 2, "the same answer is not sent again as the handles move");
+  s.select(null);
+  assert.deepEqual(s.told.at(-1), NONE);
+});
+
+test("words in a field, or outside every menu's place, are offered nothing", () => {
+  const s = stage();
+  const field = el("field");
+  const word = el("word");
+  const line = el("line", [field]);
+  s.owner(el("thread", [word, line]));
+  s.select(word);
+  assert.deepEqual(s.told.at(-1), BOTH);
+  s.field = field;
+  s.fire("focusin");
+  assert.deepEqual(s.told.at(-1), NONE, "gone the moment a field takes the focus");
+  s.select(line);
+  assert.deepEqual(s.told.at(-1), NONE, "a field's own words are told as a range at the field");
+  s.select(word);
+  assert.deepEqual(s.told.at(-1), BOTH, "words elsewhere, a field still focused");
+  const editor = { ...el("editor"), isContentEditable: true };
+  s.owner(editor);
+  s.select(editor);
+  assert.deepEqual(s.told.at(-1), NONE);
+  s.select(el("sidebar"));
+  assert.deepEqual(s.told.at(-1), NONE);
+});
+
+test("of several menus the one the words are in owns the system's, and alone hears it", () => {
+  const s = stage();
+  const [a, b, inner] = [el("a"), el("b"), el("inner")];
+  const ask = el("ask", [inner]);
+  const left = s.owner(el("left", [a, ask]));
+  const right = s.owner(el("right", [b]), { cite: false, vocab: true });
+  const nested = s.owner(ask, { cite: true, vocab: false });
+  s.select(a);
+  assert.deepEqual(s.told.at(-1), BOTH, "the others never clear it");
+  s.press("cite");
+  s.select(b, "relay");
+  assert.deepEqual(s.told.at(-1), { cite: false, vocab: true });
+  s.press("cite");
+  s.press("vocab");
+  s.select(inner, "why");
+  s.press("cite");
+  assert.deepEqual([left.acts, right.acts, nested.acts], [[["cite", "gateway"]], [["vocab", "relay"]], [["cite", "why"]]], "and what it does not offer is not done");
+  right.leave();
+  assert.deepEqual(s.told.at(-1), { cite: true, vocab: false }, "one that goes without the words takes nothing");
+  nested.leave();
+  assert.deepEqual(s.told.at(-1), BOTH, "the words are the thread's now");
+  left.leave();
+  assert.deepEqual(s.told.at(-1), NONE, "the owner gone, so are its actions");
+  assert.equal(s.listening(), 0);
+  assert.equal(s.press, null);
+});
+
+test("words let go as the menu closes are still the ones acted on, for a moment", () => {
+  const s = stage();
+  const word = el("word");
+  const o = s.owner(el("thread", [word]));
+  s.select(word);
+  s.select(null);
+  s.now = LET_GO_MS - 1;
+  s.press("cite");
+  assert.deepEqual(o.acts, [["cite", "gateway"]]);
+  s.press("cite");
+  assert.equal(o.acts.length, 1, "once");
+  s.select(word);
+  s.select(null);
+  s.now += LET_GO_MS + 1;
+  s.press("cite");
+  assert.equal(o.acts.length, 1, "not later");
+});
+
+test("an embedded view taking the focus takes the offer with it, until the page has the focus again or words on it are selected", () => {
+  const s = stage();
+  const word = el("word");
+  const o = s.owner(el("thread", [word]));
+  s.select(word);
+  s.frame(true);
+  assert.deepEqual(s.told.at(-1), NONE, "the words are still selected, but not what the person selects now");
+  s.press("cite");
+  assert.deepEqual(o.acts, [], "nor in the moment a menu closing would have");
+  s.resume();
+  s.owner(el("sheet"));
+  assert.deepEqual(s.told.at(-1), NONE, "nor told again as the app comes back, or another menu does");
+  s.select(word, "relay");
+  assert.deepEqual(s.told.at(-1), BOTH);
+  s.press("cite");
+  assert.deepEqual(o.acts, [["cite", "relay"]]);
+  // Back from the view with the same words still selected: no selectionchange says so.
+  s.frame(true);
+  assert.deepEqual(s.told.at(-1), NONE);
+  s.frame(false);
+  assert.deepEqual(s.told.at(-1), BOTH, "offered again");
+  s.press("cite");
+  assert.equal(o.acts.length, 2);
+  const n = s.told.length;
+  s.frame(false);
+  assert.equal(s.told.length, n, "a focus after no view is nothing to say");
+  o.leave();
+});
+
+test("back in front, the app is told again; an app that refuses is not taken to have the items", async () => {
+  const s = stage();
+  const word = el("word");
+  s.owner(el("thread", [word]));
+  s.select(word);
+  const n = s.told.length;
+  s.resume();
+  assert.deepEqual(s.told.slice(n), [BOTH], "it forgot them as it left");
+  const old = stage({ supported: false });
+  old.owner(el("thread"));
+  await null;
+  assert.deepEqual(old.said, [false]);
+});
+
+test("the dock stands on the middle of the row at the pane's foot, or at the screen's foot with none", () => {
+  const pane = { left: 0, right: 390 };
+  assert.deepEqual(docked(pane, { top: 760, height: 44 }), { mid: 195, top: 760 });
+  assert.deepEqual(docked(pane, { top: 760, height: 60 }), { mid: 195, top: 768 }, "a taller row");
+  assert.deepEqual(docked(pane), { mid: 195, top: null });
+  assert.equal(docked(pane, { top: 0, height: 0 }).top, null, "a row that is not drawn is none");
+  assert.equal(docked({ left: 300, right: 834 }).mid, 567, "the pane's middle, beside a sidebar");
+});
+
+const clear = (m) => m.words.b <= m.box.t || m.words.t >= m.box.b;
+/** What holds for a docked toolbar anywhere: one capsule of the floating tone, in the foot row's place, centred, and clear of the words and of Jump to latest. */
+const holds = (m, say) => {
+  assert.ok(m.cls.split(" ").includes("slm-dock") && m.dock === "", `docked, and told: ${say}`);
+  assert.ok(clear(m), `clear of the words: ${say}`);
+  assert.ok(m.box.t >= m.pane.b, `off the pane, over none of its words: ${say}`);
+  assert.ok(m.box.l >= m.card.l && m.box.r <= m.card.r && m.box.b <= m.card.b, `inside the composer or the chat's foot: ${say}`);
+  assert.ok(Math.abs((m.box.l + m.box.r) / 2 - (m.pane.l + m.pane.r) / 2) <= 1, `centred on the pane: ${say}`);
+  assert.ok(Math.abs((m.box.t + m.box.b) / 2 - (m.row.box.t + m.row.box.b) / 2) <= 1 && !m.row.seen, `in the row's place, the row hidden: ${say}`);
+  assert.ok(m.buttons.length && m.buttons.every((b) => b.h >= 44 && b.radius >= 18) && m.radius >= 18 && m.box.b - m.box.t === 44, `pills a finger can press: ${say}`);
+  assert.deepEqual([m.tone, m.bare, m.shadow, m.border, m.edge, m.clip], [m.float, true, "none", "4px", "rgba(0, 0, 0, 0)", "padding-box"], `one capsule, drawn 36px, its buttons bare: ${say}`);
+  if (m.jump) assert.ok(m.jump.b <= m.box.t || m.jump.l >= m.box.r, `clear of Jump to latest: ${say}`);
+};
+
+test("under a finger the toolbar docks clear of the words in a browser and an older app, and is the system's in the app", { timeout: 300_000 }, async (t) => {
+  const app = await openApp({ width: 390, height: 844, threads: 1, signal: t.signal });
+  try {
+    const thread = app.world.threads[0];
+    await finger(app);
+
+    const dockedAs = async (what) => {
+      for (const which of ["first", "last"]) {
+        const { m } = await pick(app, which);
+        const say = `${what}, ${which}: ${JSON.stringify(m)}`;
+        holds(m, say);
+        assert.ok(m.jump, `Jump to latest is there to keep clear of: ${say}`);
+        assert.deepEqual(m.buttons.map((b) => b.text), ["Cite", "Add to vocabulary"]);
+      }
+    };
+
+    // A browser.
+    await openThread(app, thread);
+    await dockedAs("a browser");
+    await app.run(`[...document.querySelectorAll('.slm button')].find((b) => b.textContent.trim() === 'Cite').click()`);
+    await app.until(`document.activeElement?.matches('.slm.cit:not(.slm-dock) .slc textarea')`, 5_000);
+    const back = `(() => { const th = document.querySelector('.th'); return { dock: th.dataset.selDock ?? null, row: getComputedStyle(th.querySelector(':scope > .cmp > .comp > .comp-r')).visibility }; })()`;
+    assert.deepEqual(await app.run(back), { dock: null, row: "visible" }, "the composer's row is back once the cite box is open");
+
+    // An app from before the system's menu had them.
+    let undo = await reopen(app, nativeApp("ios", { old: true }), thread);
+    await dockedAs("an older app");
+    await undo();
+
+    for (const kind of ["ios", "android"]) {
+      undo = await reopen(app, nativeApp(kind), thread);
+      await app.run(HOLD);
+      await bring(app);
+      const told = `window.__told.at(-1)`;
+      // Told before the page's own menu would even have read the words (120ms).
+      const word = await app.run(`(async () => { const at = performance.now(); const w = ${selectWord()}; while (!${told}?.cite && performance.now() - at < 2000) await new Promise((r) => setTimeout(r, 1)); window.__late = ${told}?.at - at; return w; })()`);
+      assert.deepEqual(await app.run(`({ cite: ${told}.cite, vocab: ${told}.vocab })`), { cite: true, vocab: true }, kind);
+      assert.ok((await app.run(`window.__late`)) < 110, `${kind}: told in ${await app.run(`window.__late`)}ms`);
+      await sleep(500);
+      assert.equal(await app.run(menu), null, `${kind}: no toolbar of the page's`);
+      assert.equal(await app.run(`document.querySelector('.th').dataset.selDock ?? null`), null, `${kind}: and nothing hidden for one`);
+      assert.equal(await app.run(`getSelection().toString()`), word);
+
+      // The window's focus gone elsewhere (the system's own menu, another app) leaves the offer; gone to an embedded view, it goes.
+      await app.run(`(window.dispatchEvent(new Event('blur')), true)`);
+      assert.equal(await app.run(`${told}.cite`), true, `${kind}: kept on a blur that is no iframe's`);
+      // The browser's own focus and blur, in a page it takes for the front one.
+      await app.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+      await app.run(`(() => { const f = document.createElement('iframe'); f.id = 'probe'; f.srcdoc = '<p>View</p>'; document.body.append(f); return new Promise((r) => (f.onload = () => (f.contentWindow.focus(), r(true)))); })()`);
+      await app.until(`document.activeElement.id === 'probe' && !${told}.cite && !${told}.vocab`, 5_000).catch(() => assert.fail(`${kind}: still offered over an embedded view`));
+      // Back on the page, the same words still selected: offered again, with no new selection to say so.
+      await app.run(`(window.focus(), true)`);
+      await app.until(`${told}.cite && ${told}.vocab`, 5_000).catch(() => assert.fail(`${kind}: not offered again, back from the view`));
+      assert.equal(await app.run(`getSelection().toString()`), word);
+      await app.run(`(document.querySelector('#probe').remove(), true)`);
+      await app.send("Emulation.setFocusEmulationEnabled", { enabled: false });
+
+      // Cite there, the words let go as the menu closes (Android): the cite box, its field focused, on those words.
+      await app.run(`(getSelection().removeAllRanges(), true)`);
+      await sleep(30);
+      assert.equal(await app.run(`window.__fire('selectionAction', { action: 'cite' })`), 1);
+      await app.until(`document.activeElement?.matches('.slm.cit .slc textarea')`, 5_000);
+      assert.equal(await app.run(`document.querySelector('.slm .ctq').textContent`), word);
+      assert.equal(await app.run(`${told}.cite || ${told}.vocab`), false, `${kind}: nothing offered for the comment's own words`);
+      await app.run(`document.querySelector('.slm textarea').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+      await app.until(`!${menu}`, 5_000);
+
+      // Add to vocabulary there: said in a toast, the words let go once added.
+      const term = await app.run(selectWord());
+      await app.until(`${told}.vocab`, 5_000);
+      await app.run(`window.__fire('selectionAction', { action: 'vocab' })`);
+      await app.until(`window.__adds.at(-1) === ${JSON.stringify(term)}`, 5_000);
+      await app.run(`window.__answer()`);
+      await app.until(`(document.querySelector('.u-toasts')?.textContent ?? '').includes('Added to vocabulary')`, 5_000);
+      await app.until(`getSelection().isCollapsed`, 5_000);
+      assert.equal(await app.run(menu), null);
+      await undo();
+    }
+  } finally {
+    await app.close();
+  }
+});
+
+test("an iPad's trackpad selection keeps the page's menu beside the words; a finger's there is the system's", { timeout: 300_000 }, async (t) => {
+  const app = await openApp({ width: 1194, height: 834, threads: 1, hover: true, signal: t.signal });
+  try {
+    await reopen(app, nativeApp("ios"), app.world.threads[0]);
+    await bring(app);
+    await app.run(selectWord("first", { event: "mouse" }));
+    await app.until(`!!document.querySelector('.slm:not(.slm-dock) .slb')`, 5_000);
+    assert.equal(await app.run(`window.__told.at(-1).cite`), true, "a right-click's menu has them too");
+    await app.run(`(getSelection().removeAllRanges(), true)`);
+    await app.until(`!${menu}`, 5_000);
+    await app.run(selectWord("first", { event: "touch" }));
+    await app.until(`window.__told.at(-1).cite`, 5_000);
+    await sleep(400);
+    assert.equal(await app.run(menu), null);
+    // A pen's selection has the system's menu too: never both.
+    await app.run(`(getSelection().removeAllRanges(), true)`);
+    await app.run(selectWord("first", { event: "mouse" }));
+    await app.until(`!!${menu}`, 5_000);
+    await app.run(`(getSelection().removeAllRanges(), true)`);
+    await app.until(`!${menu}`, 5_000);
+    await app.run(selectWord("first", { event: "pen" }));
+    await app.until(`window.__told.at(-1).cite`, 5_000);
+    await sleep(400);
+    assert.equal(await app.run(menu), null, "a pen's");
+  } finally {
+    await app.close();
+  }
+});
+
+test("the dock has one place: at every width, at the thread's end, and while the agent works", { timeout: 300_000 }, async (t) => {
+  const app = await openApp({ width: 390, height: 844, threads: 1, room: 48, signal: t.signal });
+  try {
+    await finger(app);
+    await openThread(app, app.world.threads[0]);
+    const at = async (what, which, words) => {
+      const { m } = await pick(app, which, words);
+      const say = `${what}: ${JSON.stringify(m)}`;
+      holds(m, say);
+      return [m, say];
+    };
+    const letGo = async () => {
+      await app.run(`(getSelection().removeAllRanges(), true)`);
+      await app.until(`!${menu}`, 5_000);
+    };
+    const sized = async (width, height) => {
+      await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile: width <= 600 });
+      await sleep(500);
+    };
+    for (const [width, height] of [[390, 780], [375, 780], [360, 780], [320, 640], [834, 1194], [1194, 834]]) {
+      await sized(width, height);
+      const [m, say] = await at(`${width} wide`, "first");
+      assert.ok(m.jump || width > 600, `Jump to latest showing: ${say}`);
+      await letGo();
+    }
+    await sized(390, 844);
+    await openTall(app);
+    const [end, said] = await at("at the thread's end", "end", { at: WORK });
+    assert.equal(end.jump, null, `no Jump to latest there: ${said}`);
+    await letGo();
+    await work(app);
+    await bring(app, "first", WORK);
+    await app.until(`!!document.querySelector('.th .desk-band.over > .desk-st')`, 10_000);
+    const [m, say] = await at("working", "first", { at: WORK });
+    assert.ok(m.status?.text && m.status.seen, `what the agent does is still said: ${say}`);
+  } finally {
+    await app.close();
+  }
+});
+
+test("in a channel chat the toolbar docks at its foot, and there is none with nothing to offer", { timeout: 300_000 }, async (t) => {
+  const app = await openApp({ width: 390, height: 844, threads: 1, signal: t.signal });
+  try {
+    await finger(app);
+    await openChat(app, await seedChat(app));
+    await calm(app);
+    for (const which of ["first", "last"]) {
+      const { m } = await pick(app, which, { at: CHAT });
+      const say = `${which}: ${JSON.stringify(m)}`;
+      holds(m, say);
+      assert.deepEqual(m.buttons.map((b) => b.text), ["Add to vocabulary"]);
+    }
+    // Several messages at once: too long for the vocabulary, and nothing to cite into here.
+    await app.run(`(() => { const s = getSelection(); s.removeAllRanges(); const r = document.createRange(); r.selectNodeContents(document.querySelector('.cctr > .trx .cccol')); s.addRange(r); return true; })()`);
+    await app.until(`!${menu}`, 5_000);
+    await sleep(500);
+    assert.equal(await app.run(menu), null, "no empty pill");
+    assert.deepEqual(await app.run(`(() => { const c = document.querySelector('.cctr'); return [c.dataset.selDock ?? null, getComputedStyle(c.querySelector('.ccfoot p')).visibility]; })()`), [null, "visible"], "and its foot is back");
   } finally {
     await app.close();
   }

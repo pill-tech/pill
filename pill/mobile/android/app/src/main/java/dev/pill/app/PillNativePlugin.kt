@@ -300,10 +300,14 @@ class PillNativePlugin : Plugin() {
         // Added once the bridge is made: making it replaces the listeners added while its plugins load.
         main.post {
             bridge.addWebViewListener(object : WebViewListener() {
-                override fun onPageStarted(webView: WebView) = signInPageLeft()
+                override fun onPageStarted(webView: WebView) {
+                    signInPageLeft()
+                    offerSelectionActions(SelectionActions.NONE)
+                }
 
                 override fun onRenderProcessGone(webView: WebView, detail: RenderProcessGoneDetail): Boolean {
                     signInPageLeft()
+                    offerSelectionActions(SelectionActions.NONE)
                     return false
                 }
             })
@@ -342,6 +346,7 @@ class PillNativePlugin : Plugin() {
     override fun handleOnDestroy() {
         super.handleOnDestroy()
         signInPageLeft()
+        offerSelectionActions(SelectionActions.NONE)
     }
 
     override fun handleOnNewIntent(intent: Intent) {
@@ -1499,6 +1504,27 @@ class PillNativePlugin : Plugin() {
         }
     }
 
+    // ------------------------------------------------------------------------------------------ selected words
+
+    /** What the toolbar over the page's selected words offers beside Copy (`SelectionToolbar`), until it is said again. */
+    @PluginMethod
+    fun setSelectionActions(call: PluginCall) {
+        val next = SelectionActions(cite = call.getBoolean("cite", false) == true, vocab = call.getBoolean("vocab", false) == true)
+        bridge.executeOnMainThread {
+            offerSelectionActions(next)
+            call.resolve(JSObject().put("supported", true))
+        }
+    }
+
+    /** Main thread only. */
+    private fun offerSelectionActions(next: SelectionActions) {
+        (activity as? MainActivity)?.selectionToolbar?.offer(next)
+    }
+
+    private fun emitSelectionAction(action: String) {
+        notifyListeners("selectionAction", JSObject().put("action", action))
+    }
+
     // ---------------------------------------------------------------------------------------------- links
 
     @PluginMethod
@@ -1572,6 +1598,11 @@ class PillNativePlugin : Plugin() {
             plugin.emitQuickReply()
             wakeSync()
             return true
+        }
+
+        /** An item of the page's chosen in the toolbar over its selected words. */
+        fun onSelectionAction(action: String) {
+            instance?.get()?.emitSelectionAction(action)
         }
 
         /** Forwards a rotated FCM token to the running app, if any. */

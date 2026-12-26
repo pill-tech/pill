@@ -273,6 +273,13 @@ export interface KeyboardInsetMeta {
   bar?: boolean;
 }
 
+/** What the page adds to the system's edit menu for the words selected: `SelectionMenu`'s Cite and Add to vocabulary. */
+export interface SelectionActions {
+  cite: boolean;
+  vocab: boolean;
+}
+export type SelectionAction = keyof SelectionActions;
+
 /** What the screens ask of the device. Every method resolves (never rejects) with a plain "no" where unsupported. */
 export interface PlatformBridge {
   readonly kind: PlatformKind;
@@ -411,6 +418,16 @@ export interface PlatformBridge {
   widgets?: {
     sync(snapshotJson: string): Promise<boolean>;
     clear(): Promise<boolean>;
+  };
+
+  /**
+   * The system's own edit menu over selected words (Copy, Look Up), where the page can add to it: the iOS and Android
+   * apps. Left out in a browser and the desktop app.
+   */
+  selectionMenu?: {
+    /** What the menu offers for the words selected now. False where the app is too old to add anything. */
+    setActions(actions: SelectionActions): Promise<boolean>;
+    onAction(listener: (action: SelectionAction) => void): Unlisten;
   };
 
   /**

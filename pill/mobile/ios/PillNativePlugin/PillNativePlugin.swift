@@ -46,6 +46,7 @@ public class PillNativePlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "voiceRequestPermission", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "appUrlOpen", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setAppearance", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setSelectionActions", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "fileSaveFromUrl", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "fileSaveBegin", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "fileSaveChunk", returnType: CAPPluginReturnPromise),
@@ -124,12 +125,16 @@ public class PillNativePlugin: CAPPlugin, CAPBridgedPlugin {
         center.addObserver(self, selector: #selector(keyboardWillChange(_:)), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
         center.addObserver(self, selector: #selector(keyboardWillHide(_:)), name: UIResponder.keyboardWillHideNotification, object: nil)
         center.addObserver(self, selector: #selector(didBecomeActive(_:)), name: UIApplication.didBecomeActiveNotification, object: nil)
+        center.addObserver(self, selector: #selector(resigningActive(_:)), name: UIApplication.willResignActiveNotification, object: nil)
         center.addObserver(self, selector: #selector(enteredBackground(_:)), name: UIApplication.didEnterBackgroundNotification, object: nil)
         center.addObserver(self, selector: #selector(enteringForeground(_:)), name: UIApplication.willEnterForegroundNotification, object: nil)
         // A new page in the old one's place (a reload too, not a route the app changes itself): its sign-in goes with it.
         // Not `isLoading`, which an iframe's load turns on too.
         if let webView = bridge?.webView {
-            let watch = MainFrameNavigationWatch(before: webView.navigationDelegate) { [weak self] in self?.signInPageLeft() }
+            let watch = MainFrameNavigationWatch(before: webView.navigationDelegate) { [weak self] in
+                self?.signInPageLeft()
+                self?.offerSelectionActions(.none)
+            }
             webView.navigationDelegate = watch
             navigationWatch = watch
         }
@@ -1092,6 +1097,27 @@ public class PillNativePlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
+    // MARK: - Selected words
+
+    /// What the system's edit menu over the page's selected words offers beside Copy (`MainViewController.buildMenu`),
+    /// until it is said again.
+    @objc func setSelectionActions(_ call: CAPPluginCall) {
+        let next = SelectionActions(cite: call.getBool("cite") ?? false, vocab: call.getBool("vocab") ?? false)
+        DispatchQueue.main.async {
+            self.offerSelectionActions(next)
+            call.resolve(["supported": true])
+        }
+    }
+
+    /// Main thread only.
+    private func offerSelectionActions(_ next: SelectionActions) {
+        (bridge?.viewController as? MainViewController)?.offerSelectionActions(next)
+    }
+
+    func selectionActionChosen(_ action: String) {
+        notifyListeners("selectionAction", data: ["action": action])
+    }
+
     // MARK: - Media proxy
 
     /// The loopback media proxy (`PillCore.LoopbackMediaProxy`): `{ port, token }` for `http://127.0.0.1:<port>/m/<id>?t=`
@@ -1354,6 +1380,11 @@ public class PillNativePlugin: CAPPlugin, CAPBridgedPlugin {
         openPendingWidgetLink()
         // Back in front: the Taptic Engine let its preparation go meanwhile, so the next tap is warmed again.
         warmHaptics()
+    }
+
+    /// The page says again what its selected words may do once it is back (`resume`).
+    @objc private func resigningActive(_ note: Notification) {
+        offerSelectionActions(.none)
     }
 
     @objc private func enteredBackground(_ note: Notification) {

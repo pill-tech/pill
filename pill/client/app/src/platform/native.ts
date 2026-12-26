@@ -10,7 +10,7 @@ import { SAFE_ID, isNotificationLink, parseDeepLink } from "./deepLink";
 import { FALLBACK_TITLE, computePushKeyId } from "./pushCrypto";
 import { CLIENT_MSG_ID, MOST_REPLIES, REPLY_HUB_ID, checkReplies, replyChannel } from "./quickReply";
 import { VAULT_KEY } from "./web";
-import type { BiometricKind, DeepLinkTarget, FileSaveResult, IntentAction, LocalNotice, PendingAppIntent, PendingShare, PermissionState, PlatformBridge, PushRegistration, QrScanFault, QuickAnswer, QuickReply, ShareDestination, SharePayload, ShareTargets, Unlisten } from "./types";
+import type { BiometricKind, DeepLinkTarget, FileSaveResult, IntentAction, LocalNotice, PendingAppIntent, PendingShare, PermissionState, PlatformBridge, PushRegistration, QrScanFault, QuickAnswer, QuickReply, SelectionAction, SelectionActions, ShareDestination, SharePayload, ShareTargets, Unlisten } from "./types";
 import { QrScanError } from "./types";
 
 /** A listener's handle as Capacitor returns it. */
@@ -679,6 +679,22 @@ export function createNativeBridge(kind: "ios" | "android", plugin: PillNativePl
                 // No page to tell (the tests).
               }
               return (await call("widgetsClear"))?.ok === true;
+            },
+          },
+        }
+      : {}),
+    // Capacitor's proxy answers every name, so an app from before this is offered it too: its call is refused, read as
+    // not supported, and the page keeps a menu of its own.
+    ...(typeof plugin?.setSelectionActions === "function"
+      ? {
+          selectionMenu: {
+            async setActions({ cite, vocab }: SelectionActions) {
+              return (await call("setSelectionActions", { cite: cite === true, vocab: vocab === true }))?.supported === true;
+            },
+            onAction(listener: (action: SelectionAction) => void) {
+              return listen(plugin, "selectionAction", (d) => {
+                if (d.action === "cite" || d.action === "vocab") listener(d.action);
+              });
             },
           },
         }

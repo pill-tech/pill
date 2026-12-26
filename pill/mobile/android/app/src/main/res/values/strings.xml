@@ -24,6 +24,10 @@
     <string name="channel_assistant">Assistant messages</string>
     <string name="channel_assistant_quiet">Assistant messages (quiet)</string>
 
+    <!-- Added to the system's toolbar over words selected in the page. -->
+    <string name="selection_cite">Cite</string>
+    <string name="selection_vocab">Add to vocabulary</string>
+
     <string name="biometric_title">Unlock Pill</string>
     <string name="biometric_cancel">Cancel</string>
 
