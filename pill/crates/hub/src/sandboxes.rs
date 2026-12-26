@@ -3686,7 +3686,9 @@ enum Halt {
 
 /// What a job's command came to in its sandbox.
 enum Came {
-    Exited(i32),
+    /// It exited, with its code. Why, only of one that failed as a process
+    /// of it ran out of memory ([`diagnose_exited_oom`]).
+    Exited(i32, Option<String>),
     /// The folder sent could not be unpacked, so the command never ran.
     NotUnpacked,
     /// It failed (`why`). `transient`: its sandbox only did not answer
@@ -3972,7 +3974,7 @@ _pill_kills=$({ cat /sys/fs/cgroup/memory.events || cat /sys/fs/cgroup/memory/me
 const NOTE_CGROUP: &str = r#"_pill_cg=$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null | tr -cd '0-9A-Za-z._/@:-'); \
 case "$_pill_cg" in ''|/) ;; *) { printf '%s\n' "$_pill_cg" > "$d/cgroup"; } 2>/dev/null ;; esac; "#;
 
-/// How long the look at why a command is lost or gone may take: it is
+/// How long the look at why a command is lost, gone or failed may take: it is
 /// asked once, of a job that has failed already.
 const DIAG_WITHIN: Duration = Duration::from_secs(10);
 
@@ -3992,8 +3994,8 @@ const OOM_LOG_SLACK_S: u64 = 5;
 /// long it has been up is said, not which.
 const FRESH_UPTIME_S: u64 = 60;
 
-/// The line that looks once at why a command is lost or gone, before its
-/// sandbox is let go: the signs its start read ([`START_SIGNS`]), how long
+/// The line that looks once at why a command is lost, gone or failed, before
+/// its sandbox is let go: the signs its start read ([`START_SIGNS`]), how long
 /// the sandbox has been up, how much memory it used and may use, how often
 /// it could start no more processes, how much memory the machine has left,
 /// whether `state_dir` (where jobs' files are) is there and has room,
@@ -4422,26 +4424,47 @@ fn diagnose_signalled(base: Option<&StartBaseline>, made: bool, seen: &PostMorte
     format!("the job was killed by {by} {}", in_brackets(words))
 }
 
-/// Looks once, briefly, into a sandbox whose command is lost or gone, while
-/// it is still there ([`diagnose_line`]); where it does not answer, its
-/// provider is asked its state. Never fails: only a stop asked meanwhile
-/// ends it early, as a job out of time has failed for its command's sake
-/// already.
+/// Why a command that exited with a code of its own, not 0, failed, in
+/// words: only where a process ran out of memory while it ran; none of any
+/// other failure, which is the command's own to say.
+fn diagnose_exited_oom(base: Option<&StartBaseline>, made: bool, probe: &Probe) -> Option<String> {
+    let it = Compared::new(base, made, probe);
+    let oom = it.oom_words();
+    // As [`diagnose_dead`]: never of a kernel started since.
+    if oom.is_empty() || !matches!(it.restart, None | Some(Restart::Container)) {
+        return None;
+    }
+    let memory = it.memory_words();
+    // Its cgroup says nothing of its memory (a whole machine's): how much
+    // is left, or, as what was killed has given its own back, how much
+    // there is.
+    let machine = if memory.is_none() { it.machine_memory_words(true).or_else(|| probe.mem_total_kib.map(|total| format!("sandbox RAM {}", kib_words(total)))) } else { None };
+    let words = oom.into_iter().chain(memory).chain(it.limit_words()).chain(machine).chain(it.scope_words());
+    Some(format!("a process ran out of memory while the command ran {}", in_brackets(words)))
+}
+
+/// Looks once, briefly, into a job's sandbox while it is still there
+/// ([`diagnose_line`]); none where it does not answer in time. Only a stop
+/// asked meanwhile fails it.
+async fn probe_sandbox(run: &JobRun, id: &str, stop: &mut tokio::sync::watch::Receiver<bool>, until: tokio::time::Instant) -> Result<Option<Probe>, Halt> {
+    let probe = match halting(job_exec(run, id, diagnose_line(&run.state_dir, &run.dir()), None, DIAG_WITHIN, Vec::new()), stop, until).await {
+        Ok(Ok(c)) if c.code == Some(0) => Probe::read(&c.out),
+        Ok(_) | Err(Halt::TimedOut) => None,
+        Err(Halt::Stopped) => return Err(Halt::Stopped),
+    };
+    // What another wrote in the sandbox: a secret in it hidden before any of
+    // it is cut, one already cut short held back.
+    let redacted = |line: String| Redactor::new(&run.hidden).push(line.as_bytes(), false);
+    Ok(probe.map(|probe| Probe { dmesg_oom: probe.dmesg_oom.map(redacted), scope_log: probe.scope_log.map(redacted), ..probe }))
+}
+
+/// Looks once into a sandbox whose command is lost or gone
+/// ([`probe_sandbox`]); where it does not answer, its provider is asked its
+/// state. Never fails: only a stop asked meanwhile ends it early, as a job
+/// out of time has failed for its command's sake already.
 async fn post_mortem(run: &JobRun, id: &str, stop: &mut tokio::sync::watch::Receiver<bool>, until: tokio::time::Instant) -> Result<PostMortem, Halt> {
-    match halting(job_exec(run, id, diagnose_line(&run.state_dir, &run.dir()), None, DIAG_WITHIN, Vec::new()), stop, until).await {
-        Ok(Ok(c)) if c.code == Some(0) => {
-            if let Some(mut probe) = Probe::read(&c.out) {
-                // What another wrote in the sandbox: a secret in it hidden
-                // before any of it is cut, one already cut short held back.
-                let redacted = |line: String| Redactor::new(&run.hidden).push(line.as_bytes(), false);
-                probe.dmesg_oom = probe.dmesg_oom.map(redacted);
-                probe.scope_log = probe.scope_log.map(redacted);
-                return Ok(PostMortem::Probed(Box::new(probe)));
-            }
-        }
-        Ok(_) => {}
-        Err(Halt::TimedOut) => return Ok(PostMortem::Unanswered(None)),
-        Err(halt) => return Err(halt),
+    if let Some(probe) = probe_sandbox(run, id, stop, until).await? {
+        return Ok(PostMortem::Probed(Box::new(probe)));
     }
     match halting(tokio::time::timeout(DIAG_WITHIN, job_sandbox_state(run, id)), stop, until).await {
         Ok(state) => Ok(PostMortem::Unanswered(state.ok().and_then(Result::ok))),
@@ -6351,9 +6374,9 @@ fn classify_reached(phase: StartPhase, made: bool, came: &Came) -> Reached {
     match came {
         Came::Failed { .. } if made && phase == StartPhase::BeforeStart => Reached::SandboxFailed,
         Came::Failed { .. } | Came::NotUnpacked | Came::Unsent(_) => Reached::Neither,
-        Came::Exited(_) | Came::Halted(_) | Came::PullFailed(_) if phase == StartPhase::Running => Reached::Started,
+        Came::Exited(..) | Came::Halted(_) | Came::PullFailed(_) if phase == StartPhase::Running => Reached::Started,
         Came::PullFailed(_) => Reached::Neither,
-        Came::Exited(_) | Came::Halted(_) => Reached::Neither,
+        Came::Exited(..) | Came::Halted(_) => Reached::Neither,
     }
 }
 
@@ -6416,7 +6439,7 @@ pub async fn run_in_reached(run: &JobRun, id: String, made: bool, until: tokio::
     // nothing noted, so the next one sent says so rather than miss them.
     if phase != StartPhase::BeforeStart {
         match (&upload, notes) {
-            (Some(upload), _) if matches!(came, Came::Exited(_)) => {
+            (Some(upload), _) if matches!(came, Came::Exited(..)) => {
                 if let Some(&started) = upload.started.get() {
                     upload.ledger.note_upload_end(&run.provider_id, &id, &upload.curr, started);
                 }
@@ -6472,7 +6495,7 @@ async fn finish_in(run: &JobRun, id: &str, made: bool, phase: StartPhase, mut ca
     // from a command that exited 0. Once it is on the hub, a hub that
     // restarts hands it on from there ([`ActivePhase::DeliveringPull`]).
     let mut delivering = false;
-    if matches!(came, Came::Exited(0)) && run.asked.pull.is_some() {
+    if matches!(came, Came::Exited(0, _)) && run.asked.pull.is_some() {
         match pull_back(run, id, stop, hidden).await {
             Ok(said) => {
                 say(said);
@@ -6486,7 +6509,7 @@ async fn finish_in(run: &JobRun, id: &str, made: bool, phase: StartPhase, mut ca
     // that restarts from here ends it so. All it printed is on the hub's
     // disk first, so that hub still shows the last of it.
     let exited = match &came {
-        Came::Exited(code) => Some(*code),
+        Came::Exited(code, _) => Some(*code),
         Came::PullFailed(_) => Some(0),
         _ => None,
     };
@@ -6510,7 +6533,7 @@ async fn finish_in(run: &JobRun, id: &str, made: bool, phase: StartPhase, mut ca
     // A command that may still run is ended, in a sandbox kept or not: one
     // destroyed lazily stops billing no later. One whose files could not
     // be brought back had exited already.
-    if may_run && !matches!(came, Came::Exited(_) | Came::PullFailed(_)) {
+    if may_run && !matches!(came, Came::Exited(..) | Came::PullFailed(_)) {
         let _ = call_env(&run.program, &["exec", "--", id, "sh", "-c", end_line(&run.dir()).as_str()], &run.env, &timed(EXEC_WITHIN), EXEC_WITHIN, None).await;
     }
     // A sandbox made for it that failed before its start was asked is
@@ -6561,16 +6584,16 @@ async fn finish_in(run: &JobRun, id: &str, made: bool, phase: StartPhase, mut ca
                 ledger.keep(&run.provider_id, id);
             }
         }
-        if may_run && matches!(came, Came::Exited(_) | Came::PullFailed(_)) {
+        if may_run && matches!(came, Came::Exited(..) | Came::PullFailed(_)) {
             let _ = call_env(&run.program, &["exec", "--", id, "sh", "-c", end_line(&run.dir()).as_str()], &run.env, &timed(EXEC_WITHIN), EXEC_WITHIN, None).await;
         }
         say(kept_line(run, id, made));
     }
     let reached = classify_reached(phase, made, &came);
     let mut end = match came {
-        Came::Exited(0) => JobEnd { state: JobState::Done, exit_code: Some(0), reason: None, fail_over: false, timed_out: false, sandbox_destroyed: false, retry_fresh: false, not_given: false },
+        Came::Exited(0, _) => JobEnd { state: JobState::Done, exit_code: Some(0), reason: None, fail_over: false, timed_out: false, sandbox_destroyed: false, retry_fresh: false, not_given: false },
         Came::NotUnpacked => JobEnd { state: JobState::Failed, exit_code: Some(UNPACK_FAILED), reason: Some("The folder could not be unpacked in the sandbox".into()), fail_over: false, timed_out: false, sandbox_destroyed: false, retry_fresh: false, not_given: false },
-        Came::Exited(code) => JobEnd { state: JobState::Failed, exit_code: Some(code), reason: None, fail_over: false, timed_out: false, sandbox_destroyed: false, retry_fresh: false, not_given: false },
+        Came::Exited(code, reason) => JobEnd { state: JobState::Failed, exit_code: Some(code), reason, fail_over: false, timed_out: false, sandbox_destroyed: false, retry_fresh: false, not_given: false },
         // Never started, in a sandbox made for it (one it was to keep too,
         // destroyed above all the same and never told as the one it keeps):
         // the provider's fault, and nothing of it ran, so another may run
@@ -7736,7 +7759,23 @@ async fn drive_looks(run: &JobRun, id: &str, made: bool, baseline: Option<&Start
             if seen["unpack_failed"] == true {
                 return (StartPhase::Running, Came::NotUnpacked);
             }
-            return (StartPhase::Running, code.map(Came::Exited).unwrap_or_else(|| Came::failed("the command ended and gave no exit code".into())));
+            return match code {
+                None => (StartPhase::Running, Came::failed("the command ended and gave no exit code".into())),
+                Some(0) => (StartPhase::Running, Came::Exited(0, None)),
+                // Failed by itself, maybe for a process of its own killed
+                // for want of memory (a compiler, say), which it only says
+                // was killed: looked into once. It exited all the same: no
+                // answer, nor a stop asked meanwhile, takes its code away.
+                Some(code) => {
+                    let probe = probe_sandbox(run, id, stop, until).await.ok().flatten();
+                    let why = probe.and_then(|probe| diagnose_exited_oom(baseline, made, &probe)).map(|why| redact(&why, hidden));
+                    if let Some(why) = &why {
+                        let apart = if err_nl { "" } else { "\n" };
+                        printed(JobStream::Stderr, format!("{apart}sandbox: {why}\n"));
+                    }
+                    (StartPhase::Running, Came::Exited(code, why))
+                }
+            };
         }
         if seen["dead"] == true {
             let at = crate::job_output::now_ms();
@@ -8751,7 +8790,7 @@ mod tests {
     /// read is noted in `reads`. `no-muxer` puts `no-muxer-bin` first on
     /// the `PATH` of what it runs ([`no_muxers`]). A start answers what
     /// `start-says` holds, once it started; the look at why a command is
-    /// lost or gone is noted in `diagnosed`, and answers what `diag-says`
+    /// lost, gone or failed is noted in `diagnosed`, and answers what `diag-says`
     /// holds, fails where `diag-fails` is there, and hangs where
     /// `diag-hangs` is.
     const MOCK: &str = r#"#!/bin/sh
@@ -10584,9 +10623,10 @@ esac
             (StartAsked, true, Came::Halted(Halt::TimedOut), Reached::Neither, "out of time while its start was asked"),
             (StartAsked, true, pull_failed(), Reached::Neither, "a pull failed while its start was asked"),
             // It ran.
-            (Running, true, Came::Exited(0), Reached::Started, "ran and exited 0"),
-            (Running, true, Came::Exited(3), Reached::Started, "ran and exited 3"),
-            (Running, false, Came::Exited(1), Reached::Started, "ran and exited 1, given"),
+            (Running, true, Came::Exited(0, None), Reached::Started, "ran and exited 0"),
+            (Running, true, Came::Exited(3, None), Reached::Started, "ran and exited 3"),
+            (Running, true, Came::Exited(101, Some("a process ran out of memory".into())), Reached::Started, "ran and exited 101, out of memory"),
+            (Running, false, Came::Exited(1, None), Reached::Started, "ran and exited 1, given"),
             (Running, true, Came::Halted(Halt::Stopped), Reached::Started, "stopped once it ran"),
             (Running, true, Came::Halted(Halt::TimedOut), Reached::Started, "out of time once it ran"),
             (Running, true, failed(), Reached::Neither, "lost or gone once it ran"),
@@ -12045,6 +12085,53 @@ esac
         assert_eq!(dead(Some(&base), true, json!({ "boot_id": "", "oom_kills": "3" })), gone("it was killed, or ran out of memory"));
     }
 
+    /// A command that failed by itself is told out of memory only where a
+    /// process was killed for it while it ran: any other failure says
+    /// nothing, whatever its sandbox says of its memory.
+    #[test]
+    fn a_failed_command_is_told_out_of_memory_only_where_something_was_killed_for_it() {
+        let base = base_of("b1", "7", "3", 30);
+        let failed = |base: Option<&StartBaseline>, made: bool, over: Value| diagnose_exited_oom(base, made, &Probe::read(&probe_said(over)).unwrap());
+        let told = |words: &str| Some(format!("a process ran out of memory while the command ran ({words})"));
+        let mib = |n: u64| (n * 1024 * 1024).to_string();
+        let gib = |n: u64| (n * 1024 * 1024).to_string();
+        // None killed since it started.
+        for made in [true, false] {
+            assert_eq!(failed(Some(&base), made, json!({ "oom_kills": "3" })), None);
+            assert_eq!(failed(Some(&base), made, json!({ "oom_kills": "3", "oom": "4", "mem_peak": mib(8192), "mem_max": mib(8192), "dmesg_oom": OOM_LINE, "scope_log": "x.scope: Failed with result 'oom-kill'." })), None);
+            assert_eq!(failed(Some(&base), made, json!({ "oom_kills": "3", "mem_avail_kib": "1024", "mem_total_kib": gib(8) })), None, "low, and nothing killed");
+        }
+        // On a kernel started since, or that may have: not of this command.
+        assert_eq!(failed(Some(&base), true, json!({ "boot_id": "b2", "uptime_s": "12", "oom_kills": "1", "dmesg_oom": "[    3.5] Out of memory: Killed process 9 (init)" })), None);
+        assert_eq!(failed(Some(&base), true, json!({ "boot_id": "", "init_start": "9", "oom_kills": "4" })), None);
+        // A sandbox used before, nothing noted of it at the start.
+        assert_eq!(failed(None, false, json!({ "oom_kills": "5", "oom": "5", "mem_peak": mib(8192), "mem_max": mib(8192), "dmesg_oom": OOM_LINE })), None);
+        // Killed since, in a sandbox made for it and in one used before,
+        // whose own figures may be older than the command.
+        let hit = json!({ "oom_kills": "4", "oom": "2", "mem_peak": mib(8190), "mem_max": mib(8192) });
+        assert_eq!(failed(Some(&base), true, hit.clone()), told("1 OOM kill; peak 8190 of 8192 MiB; memory limit hit 2 times"));
+        assert_eq!(failed(Some(&base), false, hit.clone()), told("1 OOM kill; peak 8190 of 8192 MiB since the sandbox started; memory limit hit 2 times since the sandbox started"));
+        let mut own = hit;
+        own["own"] = json!("oom mem_peak");
+        assert_eq!(failed(Some(&base), false, own), told("1 OOM kill; peak 8190 of 8192 MiB; memory limit hit 2 times"));
+        // All it says, in order; a container restarted counts on.
+        assert_eq!(
+            failed(Some(&base), true, json!({ "init_start": "9", "oom_kills": "5", "oom": "1", "mem_peak": mib(10), "dmesg_oom": OOM_LINE, "scope_log": "x.scope: Failed with result 'oom-kill'." })),
+            told("2 OOM kills; kernel: Out of memory: Killed process 42 (chrome) total-vm:9000kB; peak 10 MiB; memory limit hit 1 time; scope: x.scope: Failed with result 'oom-kill'.")
+        );
+        assert_eq!(failed(Some(&base), true, json!({ "oom_kills": "4", "mem_max": mib(512), "mem_total_kib": gib(8) })), told("1 OOM kill; limit 512 MiB"));
+        // A whole machine, whose cgroup says nothing: its memory, given
+        // back by what was killed, or still low.
+        assert_eq!(failed(Some(&base), true, json!({ "oom_kills": "4", "mem_avail_kib": gib(7), "mem_total_kib": gib(8) })), told("1 OOM kill; sandbox RAM 8.0 GiB"));
+        assert_eq!(failed(Some(&base), true, json!({ "oom_kills": "4", "mem_avail_kib": "409600", "mem_total_kib": gib(8) })), told("1 OOM kill; memory: 400 MiB of 8.0 GiB free"));
+        assert_eq!(failed(Some(&base), true, json!({ "oom_kills": "4" })), told("1 OOM kill"));
+        // Only the job's own cgroup counts it, or only the kernel's log
+        // says it.
+        assert_eq!(failed(None, true, json!({ "oom_kills": "", "job_oom_kills": "1" })), told("1 OOM kill"));
+        assert_eq!(failed(Some(&base_of("b1", "7", "", 30)), true, json!({ "oom_kills": "", "job_oom_kills": "2" })), told("2 OOM kills"));
+        assert_eq!(failed(Some(&base_of("b1", "7", "", 30)), false, json!({ "oom_kills": "", "dmesg_oom": OOM_LINE })), told("kernel: Out of memory: Killed process 42 (chrome) total-vm:9000kB"));
+    }
+
     /// What else a look found is said beside why, each only where it tells
     /// something: a limit on processes, memory left where no cgroup says
     /// any, no room or a half-written exit, and what systemd said.
@@ -12447,6 +12534,90 @@ esac
         let why = "the command is gone and never said how it ended: killed without an OOM event (same boot, up 100s)";
         assert_eq!((end.state, end.reason.as_deref()), (JobState::Failed, Some(why)), "{}", seen.all());
         said_gone(&seen, "died", &end);
+    }
+
+    /// A command that fails by itself as a process of its own ran out of
+    /// memory keeps its exit code and says why, on a line of its own before
+    /// its sandbox is destroyed, a secret hidden in both. One that fails
+    /// otherwise says nothing more, and one that passes is never looked into.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_command_says_when_it_ran_out_of_memory_and_keeps_its_exit_code() {
+        let (dir, plugin) = script("pill-sandbox-mock", MOCK);
+        let start = json!({ "started": true, "boot_id": "b1", "init_start": "7", "oom_kills": "1" });
+        std::fs::write(dir.0.join("start-says"), start.to_string()).unwrap();
+        let hidden = "a-kept-key-only-the-job-hides";
+        let mib = |n: u64| (n * 1024 * 1024).to_string();
+        let log = format!("[   99.5] Out of memory: Killed process 42 ({hidden})");
+        std::fs::write(dir.0.join("diag-says"), probe_said(json!({ "oom_kills": "2", "oom": "1", "mem_peak": mib(8190), "mem_max": mib(8192), "dmesg_oom": log })).to_string()).unwrap();
+        let mut run = job_run(&plugin, "printf 'no line end' >&2; exit 101", pill_proto::JobSandbox::default());
+        run.hidden.push(hidden.into());
+        let id = create_sandbox(&run).await.unwrap_or_else(|_| panic!("not made"));
+        let seen = Seen::default();
+        let into = seen.clone();
+        let printed = move |stream: pill_proto::wire::JobStream, text: String| into.0.lock().unwrap().push((stream, text));
+        let (reached, end) = run_in_reached(&run, id, true, job_deadline(&run.asked), &printed, no_stop(), None).await;
+        let why = format!("a process ran out of memory while the command ran (1 OOM kill; kernel: Out of memory: Killed process 42 ({REDACTED}); peak 8190 of 8192 MiB; memory limit hit 1 time)");
+        assert_eq!((end.state, end.exit_code, end.reason.as_deref()), (JobState::Failed, Some(101), Some(why.as_str())), "{}", seen.all());
+        assert!(!end.fail_over && !end.timed_out && !end.retry_fresh, "{end:?}");
+        assert_eq!(reached, Reached::Started);
+        let stderr = seen.text(Stderr);
+        let at = stderr.find(&format!("no line end\nsandbox: {why}\n")).unwrap_or_else(|| panic!("never said: {stderr}"));
+        assert!(at < stderr.find("sandbox: destroyed ").unwrap(), "{stderr}");
+        assert_eq!(stderr.matches("ran out of memory").count(), 1, "{stderr}");
+        assert!(!seen.all().contains(hidden), "{}", seen.all());
+        assert_eq!(lines(&dir.0.join("diagnosed")).len(), 1, "looked into once");
+        // Failed, and nothing killed for want of memory.
+        std::fs::write(dir.0.join("diag-says"), probe_said(json!({ "oom_kills": "1", "mem_peak": mib(8190), "mem_max": mib(8192), "dmesg_oom": log })).to_string()).unwrap();
+        let (end, seen) = run_seen(&job_run(&plugin, "exit 1", pill_proto::JobSandbox::default()), no_stop(), None).await;
+        assert_eq!((end.state, end.exit_code, end.reason.as_deref()), (JobState::Failed, Some(1), None), "{}", seen.all());
+        assert!(!seen.all().contains("ran out of memory"), "{}", seen.all());
+        assert_eq!(lines(&dir.0.join("diagnosed")).len(), 2);
+        // Passed, though something was killed meanwhile: never looked into.
+        std::fs::write(dir.0.join("diag-says"), probe_said(json!({ "oom_kills": "2" })).to_string()).unwrap();
+        let (end, seen) = run_seen(&job_run(&plugin, "true", pill_proto::JobSandbox::default()), no_stop(), None).await;
+        assert_eq!((end.state, end.exit_code, end.reason.as_deref()), (JobState::Done, Some(0), None), "{}", seen.all());
+        assert!(!seen.all().contains("ran out of memory"), "{}", seen.all());
+        assert_eq!(lines(&dir.0.join("diagnosed")).len(), 2, "passed, never looked into");
+    }
+
+    /// A failed command whose sandbox cannot be looked into, or that is
+    /// asked to stop meanwhile, ends as it exited, its provider never asked
+    /// its sandbox's state for it.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_command_keeps_its_exit_code_when_its_sandbox_cannot_be_looked_into() {
+        let (dir, plugin) = script("pill-sandbox-mock", MOCK);
+        // Noted in `said-states` when asked, once a look was.
+        std::fs::write(dir.0.join("status-says"), "stopped").unwrap();
+        let ended_as_it_exited = |end: &JobEnd, code: i32, seen: &Seen| {
+            assert_eq!(*end, JobEnd { state: JobState::Failed, exit_code: Some(code), reason: None, fail_over: false, timed_out: false, sandbox_destroyed: false, retry_fresh: false, not_given: false }, "{}", seen.all());
+            assert!(!seen.all().contains("ran out of memory"), "{}", seen.all());
+            assert!(lines(&dir.0.join("said-states")).is_empty(), "its state was asked");
+        };
+        std::fs::write(dir.0.join("diag-fails"), "").unwrap();
+        let (end, seen) = run_seen(&job_run(&plugin, "exit 101", pill_proto::JobSandbox::default()), no_stop(), None).await;
+        ended_as_it_exited(&end, 101, &seen);
+        assert_eq!(lines(&dir.0.join("diagnosed")).len(), 1);
+        // Stopped while it is looked into.
+        std::fs::remove_file(dir.0.join("diag-fails")).unwrap();
+        std::fs::remove_file(dir.0.join("diagnosed")).unwrap();
+        std::fs::remove_file(dir.0.join("looked")).unwrap();
+        std::fs::write(dir.0.join("diag-hangs"), "").unwrap();
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        let diagnosed = dir.0.join("diagnosed");
+        tokio::spawn(async move {
+            while !diagnosed.exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            let _ = stop.send(true);
+            // Held open until the job has seen it.
+            tokio::time::sleep(Duration::from_secs(20)).await;
+        });
+        let begun = Instant::now();
+        let (end, seen) = run_seen(&job_run(&plugin, "exit 7", pill_proto::JobSandbox::default()), stopped, None).await;
+        ended_as_it_exited(&end, 7, &seen);
+        assert!(begun.elapsed() < DIAG_WITHIN, "{:?}", begun.elapsed());
     }
 
     /// A job that sends `signal` to all of itself, as from outside, once its
