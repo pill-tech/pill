@@ -1,0 +1,77 @@
+# Maintainer: pill.dev contributors <https://github.com/pill-tech/pill>
+# Rendered by pill/scripts/render-aur-pkgbuild.sh for the AUR's pill-bin; do
+# not edit the rendered file by hand.
+pkgname=pill-bin
+pkgver=@VERSION@
+pkgrel=@PKGREL@
+pkgdesc="Self-hosted workspace where every project is its own AI hive mind"
+arch=('x86_64' 'aarch64')
+url="https://pill.dev"
+license=('MIT')
+# What the programs link (cua-driver: the X11 ones), the tray's library,
+# which is opened as the app runs, and the icons' folder.
+depends=(
+  'cairo'
+  'dbus'
+  'gcc-libs'
+  'gdk-pixbuf2'
+  'glib2'
+  'glibc'
+  'gtk3'
+  'hicolor-icon-theme'
+  'libayatana-appindicator'
+  'libsoup3'
+  'libx11'
+  'libxi'
+  'libxkbcommon'
+  'libxtst'
+  'webkit2gtk-4.1'
+)
+optdepends=(
+  'libsecret: OS keyring integration for device token and vault key'
+  'apparmor: Isolated VM AppArmor confinement'
+)
+provides=('pill')
+conflicts=('pill')
+# The programs stay as they were built, signed for and attested.
+options=('!strip' '!debug')
+source_x86_64=("Pill-v${pkgver}-linux-x86_64.deb::https://releases.pill.dev/v${pkgver}/Pill-v${pkgver}-linux-x86_64.deb")
+source_aarch64=("Pill-v${pkgver}-linux-aarch64.deb::https://releases.pill.dev/v${pkgver}/Pill-v${pkgver}-linux-aarch64.deb")
+noextract=("Pill-v${pkgver}-linux-x86_64.deb" "Pill-v${pkgver}-linux-aarch64.deb")
+sha256sums_x86_64=('@SHA256_X86_64@')
+sha256sums_aarch64=('@SHA256_AARCH64@')
+
+package() {
+  local deb="${srcdir}/Pill-v${pkgver}-linux-${CARCH}.deb"
+  local data="${srcdir}/deb-data" f
+
+  # A .deb is an ar archive; the files it installs are its data.tar, whatever
+  # that is compressed with.
+  rm -rf "${data}"
+  mkdir "${data}"
+  bsdtar -xf "${deb}" -C "${data}" 'data.tar*'
+  bsdtar --no-same-owner -xpf "${data}"/data.tar* -C "${pkgdir}"
+
+  # Pill's own Cua Driver stays in /usr/lib/pill: /usr/bin is for a person's.
+  if [[ -e "${pkgdir}/usr/bin/cua-driver" ]]; then
+    echo "the .deb puts cua-driver in /usr/bin" >&2
+    return 1
+  fi
+  for f in usr/bin/pill-desktop usr/bin/pill-hub usr/bin/pill-node usr/lib/pill/cua-driver usr/lib/pill/cua-cursor-theme; do
+    if [[ ! -f "${pkgdir}/${f}" || ! -x "${pkgdir}/${f}" ]]; then
+      echo "the .deb has no program /${f}" >&2
+      return 1
+    fi
+  done
+
+  # The window's class, so that a dock or a bar shows it under its launcher.
+  sed -i -e '/^StartupWMClass=/d' -e '/^\[Desktop Entry\]$/a StartupWMClass=pill-desktop' \
+    "${pkgdir}"/usr/share/applications/*.desktop
+
+  install -Dm644 "${pkgdir}/usr/share/doc/pill/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+  for f in "${pkgdir}"/usr/share/doc/pill/{LICENSE-,LICENSES-,NOTICE,THIRD_PARTY_NOTICES}*; do
+    if [[ -f "${f}" ]]; then
+      install -Dm644 -t "${pkgdir}/usr/share/licenses/${pkgname}/" "${f}"
+    fi
+  done
+}
