@@ -49,7 +49,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use common::*;
-use pill_git_handoff::{unique_name, ApplyRequest, BridgeFiles, ExportRequest, Git};
+use pill_git_handoff::{unique_name, ApplyRequest, BridgeFiles, BridgePackFile, ExportRequest, Git};
 use pill_proto::wire::{
     Carries, ForgeFrame, GitBundleApplied, GitBundleBaseChecked, GitBundleExported, GitBundlePiece, GitBundleStaged, GitPayload, HarnessState, HubFrame, NodeFrame, StartTurn, ToolCallFrame, ToolResult, TurnOutcome, GIT_FETCH_REFS_FEATURE, GIT_HANDOFF_FEATURE,
     GIT_HANDOFF_INLINE_MOST,
@@ -219,7 +219,9 @@ impl Node {
                 };
                 let bundle = file(&o.bundle);
                 let pack = o.bridge.as_ref().map(|b| file(&b.pack));
-                let bridge = o.bridge.as_ref().zip(pack.as_ref()).map(|(b, pack)| BridgeFiles { pack, sha256: &b.pack.sha256, new_shallow_roots: &b.new_shallow_roots, drop_shallow_roots: &b.drop_shallow_roots });
+                let extra: Vec<(PathBuf, &str)> = o.bridge.iter().flat_map(|b| &b.extra_packs).map(|payload| (file(payload), payload.sha256.as_str())).collect();
+                let extra_packs: Vec<BridgePackFile<'_>> = extra.iter().map(|(pack, sha256)| BridgePackFile { pack, sha256 }).collect();
+                let bridge = o.bridge.as_ref().zip(pack.as_ref()).map(|(b, pack)| BridgeFiles { pack, sha256: &b.pack.sha256, extra_packs: &extra_packs, new_shallow_roots: &b.new_shallow_roots, drop_shallow_roots: &b.drop_shallow_roots });
                 if bridge.is_some() {
                     self.orders.push("bridge".into());
                 }

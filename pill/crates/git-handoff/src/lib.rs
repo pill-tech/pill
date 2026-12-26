@@ -16,9 +16,9 @@
 //!   boundary.
 //! - **Bridge** ([`Git::build_bridge_for`], on the hub): for a receiver
 //!   (a `--depth=1` sandbox) whose history lacks the base or another commit
-//!   the bundle needs, a pack of the history up to each of them, cut from
-//!   the hub's own cache of `origin`,
-//!   and how the receiver's shallow boundary moves, so both
+//!   the bundle needs, a pack of the history up to each of them (several,
+//!   when it is past what one carries: [`BridgeLimits`]), cut from the
+//!   hub's own cache of `origin`, and how the receiver's shallow boundary moves, so both
 //!   `git diff <base>..<commit>` and `git merge-base` work there.
 //! - **Apply** ([`Git::apply`], on the receiver's node): the bundle and any
 //!   bridge checked against their digests, the bridge installed, the bundle
@@ -63,7 +63,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use pill_proto::wire::{check_commit_sha, check_git_ref_name, check_handoff_target_ref, check_sha256_hex, git_url_without_credentials, GitCheckpointBranch, GitExportInfo, GIT_CHECKPOINT_BRANCHES_MOST, GIT_CHECKPOINT_OMITTED_MOST, GIT_HANDOFF_FILES_MOST, GIT_HANDOFF_PREREQUISITES_MOST, GIT_HANDOFF_REF_PREFIX, GIT_HANDOFF_SHALLOW_ROOTS_MOST, GIT_HANDOFF_SUBJECTS_MOST};
+use pill_proto::wire::{check_commit_sha, check_git_ref_name, check_handoff_target_ref, check_sha256_hex, git_url_without_credentials, GitCheckpointBranch, GitExportInfo, GIT_CHECKPOINT_BRANCHES_MOST, GIT_CHECKPOINT_OMITTED_MOST, GIT_HANDOFF_BRIDGE_MOST, GIT_HANDOFF_BRIDGE_PACKS_MOST, GIT_HANDOFF_BRIDGE_SINGLE_MOST, GIT_HANDOFF_BRIDGE_TOTAL_MOST, GIT_HANDOFF_FILES_MOST, GIT_HANDOFF_PREREQUISITES_MOST, GIT_HANDOFF_REF_PREFIX, GIT_HANDOFF_SHALLOW_ROOTS_MOST, GIT_HANDOFF_SUBJECTS_MOST};
 use sha2::{Digest, Sha256};
 
 mod walls;
@@ -347,7 +347,6 @@ enum Input<'a> {
 /// What a command's standard output goes to.
 enum Output<'a> {
     Capture,
-    File(&'a Path),
     /// A file never written past so many bytes: past them the command is
     /// ended at once, the file left short of them, and its run said to
     /// have overflowed ([`Ran::overflowed`]).
@@ -561,13 +560,72 @@ pub struct BaseCheck {
     pub root_dir: String,
 }
 
-/// A bridge pack built on the hub for a receiver.
+/// What one bridge may carry: how many commits, and how many packs of what
+/// size.
+#[derive(Clone, Copy, Debug)]
+pub struct BridgeLimits {
+    pub max_commits: usize,
+    /// The most one pack takes, and the size a larger bridge is split at
+    /// (git splits at 1 MiB at the least).
+    pub max_pack_bytes: u64,
+    /// The most a pack of a split bridge takes: past `max_pack_bytes` only
+    /// when one object in it is.
+    pub max_single_pack_bytes: u64,
+    /// The most every pack takes together.
+    pub max_total_bytes: u64,
+    pub max_packs: usize,
+}
+
+impl BridgeLimits {
+    /// One pack of at most `max_bytes`: for a receiver from before
+    /// [`pill_proto::wire::GIT_BRIDGE_MULTIPACK_FEATURE`].
+    pub fn single(max_commits: usize, max_bytes: u64) -> BridgeLimits {
+        BridgeLimits { max_commits, max_pack_bytes: max_bytes, max_single_pack_bytes: max_bytes, max_total_bytes: max_bytes, max_packs: 1 }
+    }
+
+    /// As many packs as a receiver with
+    /// [`pill_proto::wire::GIT_BRIDGE_MULTIPACK_FEATURE`] takes.
+    pub fn multipack(max_commits: usize) -> BridgeLimits {
+        BridgeLimits {
+            max_commits,
+            max_pack_bytes: GIT_HANDOFF_BRIDGE_MOST,
+            max_single_pack_bytes: GIT_HANDOFF_BRIDGE_SINGLE_MOST,
+            max_total_bytes: GIT_HANDOFF_BRIDGE_TOTAL_MOST,
+            max_packs: GIT_HANDOFF_BRIDGE_PACKS_MOST,
+        }
+    }
+}
+
+/// How each refusal of a bridge past its [`BridgeLimits`] ends, in bytes or
+/// in the packs they take.
+const PAST_SENT: &str = " the hub sends";
+
+/// Whether a bridge was refused for its bytes: it is past what its
+/// [`BridgeLimits`] carry.
+pub fn is_past_bridge_bytes(why: &str) -> bool {
+    why.contains(PAST_SENT) || why.contains(" MiB the hub carries")
+}
+
+/// One pack of a bridge, as the hub keeps it until it is sent.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BridgePack {
+    pub path: PathBuf,
+    pub bytes: u64,
+    pub sha256: String,
+}
+
+/// A bridge built on the hub for a receiver.
 #[derive(Clone, Debug, Default)]
 pub struct BridgePlan {
+    /// Its packs, one at the least: every commit in the first, which is
+    /// installed last ([`Git::apply_prechecked`]).
+    pub packs: Vec<BridgePack>,
     pub new_shallow_roots: Vec<String>,
     pub drop_shallow_roots: Vec<String>,
     pub commits: usize,
+    /// What its packs take together.
     pub bytes: u64,
+    /// Its first pack's digest.
     pub sha256: String,
     /// The base is an ancestor of what the receiver holds (its history
     /// drifted past the base): the whole way between them is carried.
@@ -579,13 +637,30 @@ pub struct BridgePlan {
     pub unjoined_beside: bool,
 }
 
-/// A bridge pack to install on the receiver before its bundle.
+/// A bridge to install on the receiver before its bundle.
 #[derive(Clone, Debug)]
 pub struct BridgeFiles<'a> {
+    /// The pack that holds every commit of the bridge.
     pub pack: &'a Path,
     pub sha256: &'a str,
+    /// Its other packs: all installed before `pack`, the last first.
+    pub extra_packs: &'a [BridgePackFile<'a>],
     pub new_shallow_roots: &'a [String],
     pub drop_shallow_roots: &'a [String],
+}
+
+/// One more pack of a bridge, and the digest it must have.
+#[derive(Clone, Copy, Debug)]
+pub struct BridgePackFile<'a> {
+    pub pack: &'a Path,
+    pub sha256: &'a str,
+}
+
+impl<'a> BridgeFiles<'a> {
+    /// Every pack, the one with the commits first.
+    fn packs(&self) -> impl DoubleEndedIterator<Item = BridgePackFile<'a>> + 'a {
+        std::iter::once(BridgePackFile { pack: self.pack, sha256: self.sha256 }).chain(self.extra_packs.iter().copied())
+    }
 }
 
 /// A handoff to fetch into a repository.
@@ -610,13 +685,14 @@ pub struct ApplyRequest<'a> {
 pub struct Prechecked {
     bundle: PathBuf,
     bundle_sha256: String,
-    bridge: Option<(PathBuf, String)>,
+    /// Every pack of the bridge, in order.
+    bridge: Option<Vec<(PathBuf, String)>>,
 }
 
 impl ApplyRequest<'_> {
     /// Every refusal that needs no repository: the names and commits it
-    /// gives, a reader asking to check out, and the bundle's and bridge
-    /// pack's digests. A caller that makes a repository for a handoff
+    /// gives, a reader asking to check out, the bundle's digest, and the
+    /// size and digest of every pack of the bridge. A caller that makes a repository for a handoff
     /// (`branch_fetch` into a new folder) asks this first, so a request
     /// sure to be refused never touches the disk.
     pub fn precheck(&self) -> Result<Prechecked, String> {
@@ -626,10 +702,26 @@ impl ApplyRequest<'_> {
         }
         let bridge = match &self.bridge {
             Some(bridge) => {
-                if sha256_file(bridge.pack)? != bridge.sha256 {
-                    return Err("the bridge pack's digest does not match what the hub sent: nothing was fetched".into());
+                // Every one sized before any is read whole.
+                let mut total = 0u64;
+                for BridgePackFile { pack, .. } in bridge.packs() {
+                    let bytes = std::fs::metadata(pack).map_err(|e| format!("the bridge pack: {e}"))?.len();
+                    total = total.saturating_add(bytes);
+                    if bytes > GIT_HANDOFF_BRIDGE_SINGLE_MOST {
+                        return Err(format!("a bridge pack is {} MiB, past the {} MiB one may be: nothing was fetched", bytes.div_ceil(1 << 20), GIT_HANDOFF_BRIDGE_SINGLE_MOST >> 20));
+                    }
                 }
-                Some((bridge.pack.to_path_buf(), bridge.sha256.to_owned()))
+                if total > GIT_HANDOFF_BRIDGE_TOTAL_MOST {
+                    return Err(format!("the bridge's packs are {} MiB, past the {} MiB one bridge may be: nothing was fetched", total.div_ceil(1 << 20), GIT_HANDOFF_BRIDGE_TOTAL_MOST >> 20));
+                }
+                let mut packs = Vec::new();
+                for BridgePackFile { pack, sha256 } in bridge.packs() {
+                    if sha256_file(pack)? != sha256 {
+                        return Err("the bridge pack's digest does not match what the hub sent: nothing was fetched".into());
+                    }
+                    packs.push((pack.to_path_buf(), sha256.to_owned()));
+                }
+                Some(packs)
             }
             None => None,
         };
@@ -647,7 +739,13 @@ impl ApplyRequest<'_> {
             return Err("this thread only reads: a handoff is fetched for it, never checked out (leave `checkout` off)".into());
         }
         if let Some(bridge) = &self.bridge {
-            check_sha256_hex(bridge.sha256)?;
+            let packs = 1 + bridge.extra_packs.len();
+            if packs > GIT_HANDOFF_BRIDGE_PACKS_MOST {
+                return Err(format!("a bridge comes in at most {GIT_HANDOFF_BRIDGE_PACKS_MOST} packs, not {packs}"));
+            }
+            for pack in bridge.packs() {
+                check_sha256_hex(pack.sha256)?;
+            }
             for root in bridge.new_shallow_roots.iter().chain(bridge.drop_shallow_roots) {
                 check_commit_sha(root)?;
             }
@@ -660,7 +758,7 @@ impl ApplyRequest<'_> {
     fn is_prechecked_by(&self, checked: &Prechecked) -> bool {
         let bridge = match (&self.bridge, &checked.bridge) {
             (None, None) => true,
-            (Some(bridge), Some((pack, sha256))) => bridge.pack == pack.as_path() && bridge.sha256 == sha256,
+            (Some(bridge), Some(checked)) => bridge.packs().map(|p| (p.pack, p.sha256)).eq(checked.iter().map(|(pack, sha256)| (pack.as_path(), sha256.as_str()))),
             _ => false,
         };
         bridge && self.bundle == checked.bundle.as_path() && self.bundle_sha256 == checked.bundle_sha256
@@ -1086,6 +1184,34 @@ pub fn private_dir(path: &Path) -> Result<(), String> {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).map_err(|e| format!("{}: {e}", path.display()))?;
     }
     Ok(())
+}
+
+/// Removes a folder git wrote packs in (they are read-only, which keeps
+/// Windows from removing them until they are not), as far as it can.
+pub fn remove_packs_dir(path: &Path) {
+    #[cfg(windows)]
+    {
+        #[allow(clippy::permissions_set_readonly_false)] // not Unix: opens it to no one else
+        fn writable(dir: &Path) {
+            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                // A link is removed as it is: what it leads to is left alone.
+                let Ok(kind) = entry.file_type() else { continue };
+                if kind.is_symlink() {
+                    continue;
+                }
+                let Ok(meta) = entry.metadata() else { continue };
+                if meta.is_dir() {
+                    writable(&entry.path());
+                } else if meta.permissions().readonly() {
+                    let mut permissions = meta.permissions();
+                    permissions.set_readonly(false);
+                    let _ = std::fs::set_permissions(entry.path(), permissions);
+                }
+            }
+        }
+        writable(path);
+    }
+    let _ = std::fs::remove_dir_all(path);
 }
 
 /// The time, in unix seconds.
@@ -1528,7 +1654,6 @@ impl Git {
         let mut capped = None;
         command.stdout(match &output {
             Output::Capture => Stdio::piped(),
-            Output::File(path) => Stdio::from(create_private(path)?),
             Output::FileMost(path, most) => {
                 capped = Some((create_private(path)?, *most));
                 Stdio::piped()
@@ -2459,9 +2584,18 @@ impl Git {
                 }
                 can_shallow = true;
             }
-            let ran = self.run(Some(root), &os(&["index-pack", "--stdin", "--fix-thin"]), Input::File(bridge.pack), Output::Capture, &[], false)?;
-            if !ran.ok {
-                return Err(format!("the bridge pack could not be installed: {}", said(&ran.stderr)));
+            // The pack with the commits last: `rev-list --objects` lists
+            // them before all else, so a split puts them in the first pack
+            // ([`Git::pack_several`]). An install that ends midway then
+            // leaves files no commit names, and the commits still read as
+            // missing ([`Git::has_connected_commit`] looks for no file under
+            // them), so asked again they are bridged again, whole. The
+            // boundary moves once every pack is in.
+            for BridgePackFile { pack, .. } in bridge.packs().rev() {
+                let ran = self.run(Some(root), &os(&["index-pack", "--stdin", "--fix-thin"]), Input::File(pack), Output::Capture, &[], false)?;
+                if !ran.ok {
+                    return Err(format!("the bridge pack could not be installed: {}", said(&ran.stderr)));
+                }
             }
             let new_roots = self.roots_not_held_below(root, bridge.new_shallow_roots);
             self.move_shallow(root, &new_roots, bridge.drop_shallow_roots)?;
@@ -4195,6 +4329,16 @@ impl Git {
     /// together) or `max_bytes`.
     #[allow(clippy::too_many_arguments)]
     pub fn build_bridge_for(&self, cache: &Path, targets: &[String], primary_base: Option<&str>, receiver: &BaseCheck, max_commits: usize, max_bytes: u64, out: &Path) -> Result<BridgePlan, String> {
+        self.build_bridge_for_with_limits(cache, targets, primary_base, receiver, BridgeLimits::single(max_commits, max_bytes), out, Path::new(""))
+    }
+
+    /// [`Git::build_bridge_for`] within `limits`: one pack at `out` when it
+    /// fits, else (where `limits` allow several) split into packs that each
+    /// stand alone, in a folder made in `packs_dir`, which is the caller's to
+    /// remove ([`remove_packs_dir`]).
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_bridge_for_with_limits(&self, cache: &Path, targets: &[String], primary_base: Option<&str>, receiver: &BaseCheck, limits: BridgeLimits, out: &Path, packs_dir: &Path) -> Result<BridgePlan, String> {
+        let max_commits = limits.max_commits;
         let targets = unique(targets);
         if targets.is_empty() {
             return Err("there is nothing between the receiver and the handoff's base to bridge".into());
@@ -4227,13 +4371,12 @@ impl Git {
             args.extend(against.iter().map(|sha| format!("^{sha}")));
             let set = self.commits_of(cache, &args, max_commits, true)?;
             let revs: String = targets.iter().map(|t| format!("{t}\n")).chain(against.iter().map(|sha| format!("^{sha}\n"))).collect();
-            let _ = std::fs::remove_file(out);
-            let packed = self.run(Some(cache), &os(&["pack-objects", "--revs", "--thin", "--stdout", "-q"]), Input::Bytes(revs.into_bytes()), Output::File(out), &[], false)?;
-            if !packed.ok {
-                let _ = std::fs::remove_file(out);
-                return Err(format!("the bridge could not be packed: {}", said(&packed.stderr)));
-            }
-            return self.finish_bridge(out, max_bytes, Vec::new(), Vec::new(), set.len(), false);
+            let packs = match self.pack_one(cache, &["--revs", "--thin"], &revs, limits.max_pack_bytes, out)? {
+                Some(pack) => vec![pack],
+                None if limits.max_packs <= 1 => return Err(past_one_pack(limits.max_pack_bytes)),
+                None => self.pack_several(cache, &["--revs"], &revs, self.disk_usage(cache, &revs), limits, packs_dir)?,
+            };
+            return Ok(BridgePlan::of(packs, Vec::new(), Vec::new(), set.len(), false));
         }
         // A boundary commit the receiver names but is itself asked for (a
         // target), or the base it says it lacks, is not held: an older node
@@ -4359,14 +4502,106 @@ impl Git {
             }
         }
         let wanted: String = listed.text().lines().filter(|line| line.split_whitespace().next().is_some_and(|oid| !owned.contains(oid))).map(|line| format!("{line}\n")).collect();
+        let packs = match self.pack_one(cache, &[], &wanted, limits.max_pack_bytes, out)? {
+            Some(pack) => vec![pack],
+            None if limits.max_packs <= 1 => return Err(past_one_pack(limits.max_pack_bytes)),
+            None => self.pack_several(cache, &[], &wanted, self.objects_disk(cache, &wanted), limits, packs_dir)?,
+        };
+        Ok(BridgePlan { unjoined_beside, ..BridgePlan::of(packs, new_roots, drop_roots, merged.len(), ancestor) })
+    }
+
+    /// Packs what `input` names (`pack-objects` with `args`) into `out`,
+    /// never written past `max_bytes`: git is ended the moment its pack would
+    /// pass them, `out` removed, and none given back.
+    fn pack_one(&self, cache: &Path, args: &[&str], input: &str, max_bytes: u64, out: &Path) -> Result<Option<BridgePack>, String> {
         let _ = std::fs::remove_file(out);
-        let packed = self.run(Some(cache), &os(&["pack-objects", "--stdout", "-q"]), Input::Bytes(wanted.into_bytes()), Output::File(out), &[], false)?;
-        if !packed.ok {
+        let packed = self.run(Some(cache), &os(&[&["pack-objects"], args, &["--stdout", "-q"]].concat()), Input::Bytes(input.as_bytes().to_vec()), Output::FileMost(out, max_bytes), &[], false);
+        let made = match packed {
+            Ok(packed) if packed.overflowed => Ok(None),
+            Ok(packed) if !packed.ok => Err(format!("the bridge could not be packed: {}", said(&packed.stderr))),
+            Ok(_) => std::fs::metadata(out).map_err(|e| format!("the bridge pack: {e}")).and_then(|meta| Ok(Some(BridgePack { path: out.to_path_buf(), bytes: meta.len(), sha256: sha256_file(out)? }))),
+            Err(e) => Err(e),
+        };
+        if !matches!(made, Ok(Some(_))) {
             let _ = std::fs::remove_file(out);
-            return Err(format!("the bridge could not be packed: {}", said(&packed.stderr)));
         }
-        let plan = self.finish_bridge(out, max_bytes, new_roots, drop_roots, merged.len(), ancestor)?;
-        Ok(BridgePlan { unjoined_beside, ..plan })
+        made
+    }
+
+    /// Packs what `input` names, past what one pack carries, into several in
+    /// a folder of its own in `packs_dir`: each of whole objects or deltas on
+    /// its own (git never splits a thin pack), so any one installs without
+    /// the others. git packs in the order it is told: `input` names every
+    /// commit first, and so the first pack holds them all, as its receiver
+    /// counts on ([`Git::apply_prechecked`]). Refused before anything is written when `disk` (what it
+    /// takes in the cache, where git can say) is past twice what they may
+    /// take together, and after when they are past `limits`; nothing is left
+    /// then.
+    fn pack_several(&self, cache: &Path, args: &[&str], input: &str, disk: Option<u64>, limits: BridgeLimits, packs_dir: &Path) -> Result<Vec<BridgePack>, String> {
+        let total_most = limits.max_total_bytes >> 20;
+        if let Some(disk) = disk.filter(|disk| *disk > limits.max_total_bytes.saturating_mul(2)) {
+            return Err(format!("the bridge would be \u{2248}{} MiB, past the {total_most} MiB the hub sends", disk.div_ceil(1 << 20)));
+        }
+        let absolute = |path: &Path| std::path::absolute(path).map_err(|e| format!("{}: {e}", path.display()));
+        private_dir(packs_dir)?;
+        let dir = absolute(packs_dir)?.join("split");
+        // What an earlier try left.
+        remove_packs_dir(&dir);
+        let made = (|| -> Result<Vec<BridgePack>, String> {
+            private_dir(&dir)?;
+            // git writes each pack among the repository's objects before it
+            // moves it here: among objects of our own that borrow the
+            // cache's, so a run ended midway leaves nothing in the cache.
+            let ours = dir.join("objects");
+            std::fs::create_dir_all(ours.join("info")).map_err(|e| format!("{}: {e}", ours.display()))?;
+            let objects = absolute(cache)?.join("objects");
+            let borrowed = alternate_line(&objects).ok_or("the hub's cache is in a folder Git cannot borrow from")?;
+            write_private(&ours.join("info/alternates"), format!("{borrowed}\n").as_bytes(), 0o600)?;
+            let split = format!("--max-pack-size={}", limits.max_pack_bytes);
+            let mut command = os(&[&["pack-objects"], args, &[&split, "-q"]].concat());
+            command.push(dir.join("p").into_os_string());
+            let packed = self.run(Some(cache), &command, Input::Bytes(input.as_bytes().to_vec()), Output::Capture, &[("GIT_OBJECT_DIRECTORY".into(), ours.into_os_string())], false)?;
+            if !packed.ok {
+                return Err(format!("the bridge could not be packed: {}", said(&packed.stderr)));
+            }
+            let names: Vec<String> = packed.text().lines().map(str::to_owned).collect();
+            if names.is_empty() {
+                return Err("the bridge could not be packed: git named no pack".into());
+            }
+            if names.len() > limits.max_packs {
+                return Err(format!("the bridge takes {} packs, past the {} the hub sends", names.len(), limits.max_packs));
+            }
+            let mut packs = Vec::new();
+            for name in &names {
+                check_commit_sha(name).map_err(|_| "the bridge could not be packed: git named a pack oddly".to_owned())?;
+                let path = dir.join(format!("p-{name}.pack"));
+                let bytes = std::fs::metadata(&path).map_err(|e| format!("the bridge pack: {e}"))?.len();
+                if bytes > limits.max_single_pack_bytes {
+                    return Err(format!("one file in the bridge packs to {} MiB, past the {} MiB the hub sends in one pack", bytes.div_ceil(1 << 20), limits.max_single_pack_bytes >> 20));
+                }
+                packs.push(BridgePack { path, bytes, sha256: String::new() });
+            }
+            let total: u64 = packs.iter().map(|pack| pack.bytes).sum();
+            if total > limits.max_total_bytes {
+                return Err(format!("the bridge's packs are {} MiB, past the {total_most} MiB the hub sends", total.div_ceil(1 << 20)));
+            }
+            for pack in &mut packs {
+                pack.sha256 = sha256_file(&pack.path)?;
+            }
+            Ok(packs)
+        })();
+        if made.is_err() {
+            remove_packs_dir(&dir);
+        }
+        made
+    }
+
+    /// What the objects `wanted` names (`<oid> <path>` a line) take on disk
+    /// in `cache`; none when git cannot say.
+    fn objects_disk(&self, cache: &Path, wanted: &str) -> Option<u64> {
+        let asked: String = wanted.lines().filter_map(|line| line.split(' ').next()).map(|oid| format!("{oid}\n")).collect();
+        let ran = self.run(Some(cache), &os(&["cat-file", "--batch-check=%(objectsize:disk)"]), Input::Bytes(asked.into_bytes()), Output::Capture, &[], false).ok().filter(|ran| ran.ok)?;
+        ran.text().lines().map(|line| line.parse::<u64>().ok()).sum()
     }
 
     /// For a target `t` the boundary commits `tips` (one at least) of a
@@ -4505,6 +4740,15 @@ impl Git {
         }
     }
 
+    /// Whether what the cache knows of `receiver` is all origin could tell it,
+    /// so that a bridge cut from it past its [`BridgeLimits`] would be past
+    /// them after a sync too: each boundary commit of a shallow one, and of a
+    /// full one every commit it shares with origin (the cache behind on one
+    /// may carry what that one would leave out).
+    pub fn cache_knows_all_of(&self, cache: &Path, receiver: &BaseCheck) -> bool {
+        self.cache_knows_receiver(cache, receiver) && (receiver.is_shallow || receiver.known_commits.iter().take(KNOWN_COMMITS_MOST).all(|sha| check_commit_sha(sha).is_ok() && self.has_commit(cache, sha)))
+    }
+
     /// Whether a bridge for `receiver` can still be cut from what the hub's
     /// cache holds when origin cannot be reached: every one of `targets` and
     /// `primary_base` held, and a full receiver sharing a commit with it
@@ -4555,6 +4799,16 @@ impl Git {
     /// is held as what its HEAD reaches is, so no window is ever cut there.
     #[allow(clippy::too_many_arguments)]
     pub fn build_unshallow_bridge_from(&self, cache: &Path, targets: &[String], receiver: &BaseCheck, base: Option<&str>, max_commits: usize, max_bytes: u64, out: &Path) -> Result<BridgePlan, String> {
+        self.build_unshallow_bridge_from_with_limits(cache, targets, receiver, base, BridgeLimits::single(max_commits, max_bytes), out, Path::new(""))
+    }
+
+    /// [`Git::build_unshallow_bridge_from`] within `limits`. Each window is
+    /// still one pack at `out`; only when not even the least one (the targets,
+    /// and one boundary commit's parents) fits in one does it come in several,
+    /// in `packs_dir` as [`Git::build_bridge_for_with_limits`] leaves them.
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_unshallow_bridge_from_with_limits(&self, cache: &Path, targets: &[String], receiver: &BaseCheck, base: Option<&str>, limits: BridgeLimits, out: &Path, packs_dir: &Path) -> Result<BridgePlan, String> {
+        let (max_commits, max_bytes) = (limits.max_commits, limits.max_pack_bytes);
         if !receiver.is_shallow {
             return Err("this checkout is not shallow: it has no boundary to unshallow".into());
         }
@@ -4611,30 +4865,14 @@ impl Git {
             // git that cannot say leaves it to the cap on the pack itself.
             let disk = if max_bytes > 0 && !tips.is_empty() { self.disk_usage(cache, &revs) } else { None };
             if disk.is_none_or(|disk| disk <= max_bytes.saturating_mul(2)) {
-                let _ = std::fs::remove_file(out);
-                // Never written past the bytes the hub carries: git is ended
-                // the moment its pack would pass them.
-                let packed = match self.run(Some(cache), &os(&["pack-objects", "--revs", "--stdout", "-q"]), Input::Bytes(revs.into_bytes()), Output::FileMost(out, max_bytes), &[], false) {
-                    Ok(packed) => packed,
-                    Err(e) => {
-                        let _ = std::fs::remove_file(out);
-                        return Err(e);
-                    }
-                };
-                if !packed.ok && !packed.overflowed {
-                    let _ = std::fs::remove_file(out);
-                    return Err(format!("the bridge could not be packed: {}", said(&packed.stderr)));
+                if let Some(pack) = self.pack_one(cache, &["--revs"], &revs, max_bytes, out)? {
+                    return Ok(BridgePlan::of(vec![pack], Vec::new(), held, count, false));
                 }
-                let fits = !packed.overflowed && std::fs::metadata(out).is_ok_and(|m| m.len() <= max_bytes);
-                if fits {
-                    return self.finish_bridge(out, max_bytes, Vec::new(), held, count, false);
-                }
-                let _ = std::fs::remove_file(out);
             }
         }
         // Counted from here: the boundary's parents are judged under the
         // cache's lock too, before any pack is cut.
-        self.deepen_unshallow(cache, &targets, &held, receiver, base, max_commits, max_bytes, out, Tries::new(self.wait))
+        self.deepen_unshallow(cache, &targets, &held, receiver, base, limits, out, packs_dir, Tries::new(self.wait))
     }
 
     /// What a history's objects take on disk in `cache`, from `revs` (one
@@ -4661,9 +4899,12 @@ impl Git {
     /// boundary commit's parents fit beside `targets`, in commits or in
     /// bytes, or when no window is cut within [`DEEPEN_PACK_TRIES_MOST`]
     /// packs and the git's own wait (`tries`, counted from before the
-    /// boundary commits' parents are judged).
+    /// boundary commits' parents are judged). Where `limits` allow several
+    /// packs, bytes refuse the parents of a boundary commit only past what
+    /// those carry together.
     #[allow(clippy::too_many_arguments)]
-    fn deepen_unshallow(&self, cache: &Path, targets: &[String], held: &[String], receiver: &BaseCheck, base: Option<&str>, max_commits: usize, max_bytes: u64, out: &Path, mut tries: Tries) -> Result<BridgePlan, String> {
+    fn deepen_unshallow(&self, cache: &Path, targets: &[String], held: &[String], receiver: &BaseCheck, base: Option<&str>, limits: BridgeLimits, out: &Path, packs_dir: &Path, mut tries: Tries) -> Result<BridgePlan, String> {
+        let (max_commits, max_bytes) = (limits.max_commits, limits.max_pack_bytes);
         let too_many = || format!("unshallowing this repository would carry more than {max_commits} commits (the hub's bridge limit); clone with full history where origin's key is (e.g., CI fetch-depth: 0)");
         let carried = max_bytes >> 20;
         if targets.len() > max_commits {
@@ -4700,7 +4941,9 @@ impl Git {
         // As many groups as fit in bytes: all first, then fewer.
         let mut take = groups.len();
         loop {
-            let disk = match self.deepen_window(cache, targets, held, &groups[..take], &parents, &owned, &view, max_commits, max_bytes, out, &mut tries)? {
+            // The fewest there are: in several packs, if it takes them.
+            let several = (take <= 1 && limits.max_packs > 1).then_some(packs_dir);
+            let disk = match self.deepen_window(cache, targets, held, &groups[..take], &parents, &owned, &view, limits, out, several, &mut tries)? {
                 Ok(plan) => return Ok(plan),
                 Err(disk) => disk,
             };
@@ -4722,8 +4965,9 @@ impl Git {
     /// One try of [`Git::deepen_unshallow`] with the boundary commits of
     /// `groups` deepened: the bridge (`Ok(Ok)`), or, when even its least
     /// window (every target and every parent of `groups` the receiver
-    /// lacks) passes `max_bytes`, or `tries` run out first, what that window
-    /// takes on disk where git said (`Ok(Err)`).
+    /// lacks) passes one pack, or `tries` run out first, what that window
+    /// takes on disk where git said (`Ok(Err)`). With `several` (a folder for
+    /// them), a least window past one pack comes in several instead.
     #[allow(clippy::too_many_arguments)]
     fn deepen_window(
         &self,
@@ -4734,11 +4978,12 @@ impl Git {
         parents: &dyn Fn(&str) -> Vec<String>,
         owned: &HashSet<String>,
         view: &ReceiverView<'_>,
-        max_commits: usize,
-        max_bytes: u64,
+        limits: BridgeLimits,
         out: &Path,
+        several: Option<&Path>,
         tries: &mut Tries,
     ) -> Result<Result<BridgePlan, Option<u64>>, String> {
+        let (max_commits, max_bytes) = (limits.max_commits, limits.max_pack_bytes);
         // First every target, then every parent of each group's boundary
         // commit the receiver lacks: any window at least this long carries
         // them all.
@@ -4781,7 +5026,7 @@ impl Git {
             Some((_, cumulative)) => {
                 let at = |k: usize| if k == 0 { 0 } else { cumulative[k - 1] };
                 let least_disk = at(least);
-                if least_disk > max_bytes.saturating_mul(2) {
+                if least_disk > max_bytes.saturating_mul(2) && several.is_none() {
                     return Ok(Err(Some(least_disk)));
                 }
                 // The longest window whose objects fit on disk, at least the
@@ -4795,8 +5040,9 @@ impl Git {
             None => (window.len(), None),
         };
         let lines = sized.map(|(lines, _)| lines);
-        loop {
-            let _ = std::fs::remove_file(out);
+        // Far past one pack: not tried in one.
+        let far_past = least_disk.is_some_and(|disk| disk > max_bytes.saturating_mul(2));
+        let packs = loop {
             if !tries.take() {
                 return Ok(Err(least_disk));
             }
@@ -4814,27 +5060,26 @@ impl Git {
                 },
             };
             // A pack of its own objects alone (never thin), never written
-            // past the bytes the hub carries.
-            let packed = match self.run(Some(cache), &os(&["pack-objects", "--stdout", "-q"]), Input::Bytes(input.into_bytes()), Output::FileMost(out, max_bytes), &[], false) {
-                Ok(packed) => packed,
-                Err(e) => {
-                    let _ = std::fs::remove_file(out);
-                    return Err(e);
+            // past the bytes one carries.
+            if !far_past {
+                if let Some(pack) = self.pack_one(cache, &[], &input, max_bytes, out)? {
+                    break vec![pack];
                 }
-            };
-            if !packed.ok && !packed.overflowed {
-                let _ = std::fs::remove_file(out);
-                return Err(format!("the bridge could not be packed: {}", said(&packed.stderr)));
             }
-            if !packed.overflowed && std::fs::metadata(out).is_ok_and(|m| m.len() <= max_bytes) {
-                break;
+            if k > least {
+                k = least + (k - least) / 2;
+                continue;
             }
-            let _ = std::fs::remove_file(out);
-            if k <= least {
-                return Ok(Err(least_disk));
-            }
-            k = least + (k - least) / 2;
-        }
+            let Some(packs_dir) = several else { return Ok(Err(least_disk)) };
+            let disk = least_disk.or_else(|| self.objects_disk(cache, &input));
+            // Listed commit by commit, each before its files: the commits
+            // moved before them all, for the first pack.
+            let commits: HashSet<&str> = window[..k].iter().map(|(c, _)| c.as_str()).collect();
+            let (mut input, files): (Vec<&str>, Vec<&str>) = input.lines().partition(|line| commits.contains(line.split(' ').next().unwrap_or_default()));
+            input.extend(files);
+            let input: String = input.iter().map(|line| format!("{line}\n")).collect();
+            break self.pack_several(cache, &[], &input, disk, limits, packs_dir).map_err(|why| if why.contains(PAST_SENT) { format!("unshallowing this repository: {why}; unshallow where origin's key is (e.g., CI fetch-depth: 0)") } else { why })?;
+        };
         let window = &window[..k];
         let in_window: HashSet<&str> = window.iter().map(|(c, _)| c.as_str()).collect();
         // Carried, or held: a boundary commit of its own, or (past the
@@ -4845,7 +5090,7 @@ impl Git {
         let grouped: HashSet<&str> = groups.iter().map(|r| r.as_str()).collect();
         let new_shallow_roots: Vec<String> = window.iter().filter(|(_, ps)| !ps.iter().all(|p| reached(p, true))).map(|(c, _)| c.clone()).collect();
         let drop_shallow_roots: Vec<String> = held.iter().filter(|r| !new_shallow_roots.contains(r) && parents(r).iter().all(|p| reached(p, grouped.contains(r.as_str())))).cloned().collect();
-        self.finish_bridge(out, max_bytes, new_shallow_roots, drop_shallow_roots, window.len(), false).map(Ok)
+        Ok(Ok(BridgePlan::of(packs, new_shallow_roots, drop_shallow_roots, window.len(), false)))
     }
 
     /// Every object of `commits` (each commit and its whole tree, no
@@ -5055,15 +5300,20 @@ impl Git {
     fn commits_of(&self, cache: &Path, args: &[String], most: usize, full: bool) -> Result<Vec<(String, Vec<String>)>, String> {
         within(self.rev_list(cache, args)?, most, full)
     }
+}
 
-    fn finish_bridge(&self, out: &Path, max_bytes: u64, new_shallow_roots: Vec<String>, drop_shallow_roots: Vec<String>, commits: usize, ancestor: bool) -> Result<BridgePlan, String> {
-        let bytes = std::fs::metadata(out).map(|m| m.len()).map_err(|e| format!("the bridge pack: {e}"))?;
-        if bytes > max_bytes {
-            let _ = std::fs::remove_file(out);
-            return Err(format!("the bridge pack is {} MiB, past the {} MiB the hub sends", bytes.div_ceil(1 << 20), max_bytes >> 20));
-        }
-        Ok(BridgePlan { new_shallow_roots, drop_shallow_roots, commits, bytes, sha256: sha256_file(out)?, ancestor, unjoined_beside: false })
+impl BridgePlan {
+    /// A bridge of `packs`, one at the least.
+    fn of(packs: Vec<BridgePack>, new_shallow_roots: Vec<String>, drop_shallow_roots: Vec<String>, commits: usize, ancestor: bool) -> BridgePlan {
+        let bytes = packs.iter().map(|pack| pack.bytes).sum();
+        let sha256 = packs.first().map(|pack| pack.sha256.clone()).unwrap_or_default();
+        BridgePlan { packs, new_shallow_roots, drop_shallow_roots, commits, bytes, sha256, ancestor, unjoined_beside: false }
     }
+}
+
+/// Why a bridge that must be one pack is refused past `max_bytes`.
+fn past_one_pack(max_bytes: u64) -> String {
+    format!("the bridge pack is past the {} MiB the hub sends", max_bytes >> 20)
 }
 
 /// Commits `rev-list --parents` listed, each with its parents.
@@ -5694,12 +5944,12 @@ mod tests {
             // A stale pack where this one goes: taken out all the same.
             let out = dir.0.join(unique_name("bridge-"));
             std::fs::write(&out, b"stale").unwrap();
-            let why = git.deepen_unshallow(&repo, &[], std::slice::from_ref(&tip), &receiver, None, 100, 1 << 30, &out, tries).unwrap_err();
+            let why = git.deepen_unshallow(&repo, &[], std::slice::from_ref(&tip), &receiver, None, BridgeLimits::single(100, 1 << 30), &out, Path::new(""), tries).unwrap_err();
             assert!(why.contains(&format!("would take more than the hub spends on one fetch (at most {DEEPEN_PACK_TRIES_MOST} packs in {} s, judging its history included)", git.wait.as_secs())) && why.contains("fetch-depth: 0"), "{why}");
             assert!(!out.exists(), "no pack is left behind");
         }
         let out = dir.0.join(unique_name("bridge-"));
-        let plan = git.deepen_unshallow(&repo, &[], std::slice::from_ref(&tip), &receiver, None, 100, 1 << 30, &out, Tries::new(long)).unwrap();
+        let plan = git.deepen_unshallow(&repo, &[], std::slice::from_ref(&tip), &receiver, None, BridgeLimits::single(100, 1 << 30), &out, Path::new(""), Tries::new(long)).unwrap();
         assert_eq!((plan.new_shallow_roots, plan.drop_shallow_roots, plan.commits), (Vec::new(), vec![tip], 3));
         assert!(out.exists());
     }

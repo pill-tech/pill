@@ -333,6 +333,9 @@ pub struct Files {
     /// Whether each node said it lists what a checkpoint keeps
     /// ([`pill_proto::wire::GIT_CHECKPOINT_BRANCHES_FEATURE`]).
     git_checkpoint_branches: Mutex<HashMap<NodeId, bool>>,
+    /// Whether each node said it takes a bridge of several packs
+    /// ([`pill_proto::wire::GIT_BRIDGE_MULTIPACK_FEATURE`]).
+    git_bridge_multipack: Mutex<HashMap<NodeId, bool>>,
     /// Which nodes said they check a stdio MCP server's sign-in themselves
     /// ([`pill_proto::integrations_exec::INTEGRATION_MCP_PROBE_FEATURE`]).
     integration_mcp_probe: Mutex<HashMap<NodeId, bool>>,
@@ -550,6 +553,7 @@ impl Files {
             git_handoff: Mutex::new(HashMap::new()),
             git_fetch_refs: Mutex::new(HashMap::new()),
             git_checkpoint_branches: Mutex::new(HashMap::new()),
+            git_bridge_multipack: Mutex::new(HashMap::new()),
             integration_mcp_probe: Mutex::new(HashMap::new()),
             integration_mcp_json_probe: Mutex::new(HashMap::new()),
             integration_custom_plugins: Mutex::new(HashMap::new()),
@@ -1030,6 +1034,8 @@ impl Files {
         self.git_fetch_refs.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), fetch_refs);
         let checkpoint_branches = handoffs && features.iter().any(|feature| feature == pill_proto::wire::GIT_CHECKPOINT_BRANCHES_FEATURE);
         self.git_checkpoint_branches.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), checkpoint_branches);
+        let bridge_multipack = handoffs && features.iter().any(|feature| feature == pill_proto::wire::GIT_BRIDGE_MULTIPACK_FEATURE);
+        self.git_bridge_multipack.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), bridge_multipack);
         let mcp_probes = features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_MCP_PROBE_FEATURE);
         self.integration_mcp_probe.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), mcp_probes);
         let mcp_json_probes = features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_MCP_JSON_PROBE_FEATURE);
@@ -1148,6 +1154,7 @@ impl Files {
         drop_from(&self.git_handoff, node);
         drop_from(&self.git_fetch_refs, node);
         drop_from(&self.git_checkpoint_branches, node);
+        drop_from(&self.git_bridge_multipack, node);
         drop_from(&self.integration_mcp_probe, node);
         drop_from(&self.integration_mcp_json_probe, node);
         drop_from(&self.integration_custom_plugins, node);
@@ -1225,6 +1232,7 @@ impl Files {
             || has(&self.git_handoff, node)
             || has(&self.git_fetch_refs, node)
             || has(&self.git_checkpoint_branches, node)
+            || has(&self.git_bridge_multipack, node)
             || has(&self.integration_owner_step_stream, node)
             || has(&self.integration_owner_step_input, node)
             || has(&self.integration_exec_stdin, node)
@@ -3874,6 +3882,15 @@ impl Files {
     /// checkpointed.
     pub fn takes_git_checkpoint_branches(&self, node: &NodeId) -> bool {
         self.takes_git_handoff(node) && self.git_checkpoint_branches.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false)
+    }
+
+    /// Whether `node` is connected now and said, at its last welcome, that
+    /// it takes a bridge of several packs
+    /// ([`pill_proto::wire::GIT_BRIDGE_MULTIPACK_FEATURE`]), beside branch
+    /// handoffs. One without it is sent a single pack of at most
+    /// [`pill_proto::wire::GIT_HANDOFF_BRIDGE_MOST`].
+    pub fn takes_git_bridge_multipack(&self, node: &NodeId) -> bool {
+        self.takes_git_handoff(node) && self.git_bridge_multipack.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false)
     }
 
     /// The name a node goes by, for what is said to a thread.
@@ -7096,7 +7113,7 @@ mod waiting_tests {
     /// let go with the node.
     #[test]
     fn a_nodes_git_fetch_refs_is_taken_beside_handoffs_and_let_go_with_it() {
-        use pill_proto::wire::{GIT_CHECKPOINT_BRANCHES_FEATURE, GIT_FETCH_REFS_FEATURE, GIT_HANDOFF_FEATURE};
+        use pill_proto::wire::{GIT_BRIDGE_MULTIPACK_FEATURE, GIT_CHECKPOINT_BRANCHES_FEATURE, GIT_FETCH_REFS_FEATURE, GIT_HANDOFF_FEATURE};
         let dir = std::env::temp_dir().join(format!("pill-files-fetch-refs-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -7125,6 +7142,12 @@ mod waiting_tests {
         assert!(!files.takes_git_checkpoint_branches(&node), "never without handoffs");
         files.note_features(&node, &said(&[GIT_HANDOFF_FEATURE, GIT_CHECKPOINT_BRANCHES_FEATURE]), true);
         assert!(files.takes_git_checkpoint_branches(&node));
+        // And `git_bridge_multipack`.
+        assert!(!files.takes_git_bridge_multipack(&node), "a node from before it");
+        files.note_features(&node, &said(&[GIT_BRIDGE_MULTIPACK_FEATURE]), false);
+        assert!(!files.takes_git_bridge_multipack(&node), "never without handoffs");
+        files.note_features(&node, &said(&[GIT_HANDOFF_FEATURE, GIT_BRIDGE_MULTIPACK_FEATURE]), false);
+        assert!(files.takes_git_bridge_multipack(&node));
         files.forget_node(&node);
         assert!(!files.holds(&node), "let go with the node");
         let _ = std::fs::remove_dir_all(&dir);

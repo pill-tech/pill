@@ -317,6 +317,7 @@ pub const WIRE_FEATURES: &[&str] = &[
     GIT_HANDOFF_FEATURE,
     GIT_FETCH_REFS_FEATURE,
     GIT_CHECKPOINT_BRANCHES_FEATURE,
+    GIT_BRIDGE_MULTIPACK_FEATURE,
     CROSS_HARNESS_HANDOFF_FEATURE,
     DRAINING_SLOTS_FEATURE,
     crate::integrations_exec::INTEGRATION_MCP_PROBE_FEATURE,
@@ -8250,10 +8251,26 @@ pub const GIT_CHECKPOINT_BRANCHES_MOST: usize = 16;
 /// ([`GitCheckpointBranchesResult::omitted`]).
 pub const GIT_CHECKPOINT_OMITTED_MOST: usize = 256;
 
+/// `git_bridge_multipack`: the node takes a bridge of several packs
+/// ([`GitBridge::extra_packs`]), each staged file of kind
+/// [`GitStageKind::BridgePack`] up to [`GIT_HANDOFF_BRIDGE_SINGLE_MOST`]. A
+/// node without it is sent one pack of at most [`GIT_HANDOFF_BRIDGE_MOST`]
+/// alone, and the hub says to update it for more.
+pub const GIT_BRIDGE_MULTIPACK_FEATURE: &str = "git_bridge_multipack";
+
 /// The largest handoff bundle: 32 MiB.
 pub const GIT_HANDOFF_BUNDLE_MOST: u64 = 32 << 20;
-/// The largest bridge pack the hub sends a shallow receiver: 128 MiB.
+/// The largest bridge the hub sends in one pack: 128 MiB. Past it, a node
+/// with [`GIT_BRIDGE_MULTIPACK_FEATURE`] is sent several, split at this size.
 pub const GIT_HANDOFF_BRIDGE_MOST: u64 = 128 << 20;
+/// The largest staged [`GitStageKind::BridgePack`] file a node with
+/// [`GIT_BRIDGE_MULTIPACK_FEATURE`] takes: 512 MiB. A pack passes
+/// [`GIT_HANDOFF_BRIDGE_MOST`] only when one object in it does.
+pub const GIT_HANDOFF_BRIDGE_SINGLE_MOST: u64 = 512 << 20;
+/// The most bytes all the packs of one [`GitBridge`] take: 1 GiB.
+pub const GIT_HANDOFF_BRIDGE_TOTAL_MOST: u64 = 1024 << 20;
+/// The most packs in one [`GitBridge`], its first counted.
+pub const GIT_HANDOFF_BRIDGE_PACKS_MOST: usize = 32;
 /// A bundle (or pack) this small rides inline in its order or answer;
 /// larger ones go in pieces of at most [`ATTACHMENT_PIECE_MOST`].
 pub const GIT_HANDOFF_INLINE_MOST: u64 = 512 << 10;
@@ -8485,7 +8502,15 @@ pub struct GitPayload {
 /// missing history and how its shallow boundary moves.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct GitBridge {
+    /// The pack that holds every commit of the bridge.
     pub pack: GitPayload,
+    /// The packs of what those commits name that `pack` has no room for,
+    /// at most [`GIT_HANDOFF_BRIDGE_PACKS_MOST`] with it: all installed
+    /// before `pack`, the last first, so an install that ends midway leaves
+    /// no commit without its files. Sent only to a node with
+    /// [`GIT_BRIDGE_MULTIPACK_FEATURE`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_packs: Vec<GitPayload>,
     #[serde(default)]
     pub new_shallow_roots: Vec<String>,
     #[serde(default)]
@@ -8890,7 +8915,7 @@ mod git_handoff_wire_tests {
                 folder: None,
                 branch: "feat/x".into(),
                 bundle: GitPayload { base64: Some("YWJj".into()), token: None, sha256: "b".repeat(64) },
-                bridge: Some(GitBridge { pack: GitPayload { base64: None, token: Some("t".into()), sha256: "c".repeat(64) }, new_shallow_roots: vec!["a".repeat(40)], drop_shallow_roots: vec![] }),
+                bridge: Some(GitBridge { pack: GitPayload { base64: None, token: Some("t".into()), sha256: "c".repeat(64) }, extra_packs: vec![], new_shallow_roots: vec!["a".repeat(40)], drop_shallow_roots: vec![] }),
                 target_ref: "refs/pill/handoffs/feat/x".into(),
                 expected_commit: "d".repeat(40),
                 checkout: false,
@@ -8935,6 +8960,24 @@ mod git_handoff_wire_tests {
         let NodeFrame::GitBundleBaseChecked(old) = serde_json::from_value::<NodeFrame>(answered).unwrap() else { panic!("a base check's answer") };
         assert!(old.missing_prerequisites.is_empty() && !old.prerequisites_checked && old.has_base);
         assert!(WIRE_FEATURES.contains(&GIT_HANDOFF_FEATURE) && known_features().contains(&GIT_HANDOFF_FEATURE));
+    }
+
+    /// A bridge of one pack reads as it did before there were more; those
+    /// after the first come in order, and only a node that says it takes
+    /// them is sent any.
+    #[test]
+    fn a_bridges_extra_packs_are_left_out_when_there_are_none() {
+        let payload = |token: &str, digit: &str| GitPayload { base64: None, token: Some(token.into()), sha256: digit.repeat(64) };
+        let one = GitBridge { pack: payload("t", "c"), extra_packs: vec![], new_shallow_roots: vec!["a".repeat(40)], drop_shallow_roots: vec![] };
+        let said = serde_json::to_value(&one).unwrap();
+        assert_eq!(said, serde_json::json!({ "pack": { "token": "t", "sha256": "c".repeat(64) }, "new_shallow_roots": ["a".repeat(40)], "drop_shallow_roots": [] }));
+        assert_eq!(serde_json::from_value::<GitBridge>(said).unwrap(), one);
+        let several = GitBridge { extra_packs: vec![payload("u", "d"), payload("v", "e")], ..one };
+        let said = serde_json::to_value(&several).unwrap();
+        assert_eq!((said["extra_packs"][0]["token"].as_str(), said["extra_packs"][1]["token"].as_str()), (Some("u"), Some("v")));
+        assert_eq!(serde_json::from_value::<GitBridge>(said).unwrap(), several);
+        assert!(WIRE_FEATURES.contains(&GIT_BRIDGE_MULTIPACK_FEATURE) && known_features().contains(&GIT_BRIDGE_MULTIPACK_FEATURE));
+        const { assert!(GIT_HANDOFF_BRIDGE_MOST < GIT_HANDOFF_BRIDGE_SINGLE_MOST && GIT_HANDOFF_BRIDGE_SINGLE_MOST < GIT_HANDOFF_BRIDGE_TOTAL_MOST) };
     }
 
     /// The commit an export names is left out when there is none, so an

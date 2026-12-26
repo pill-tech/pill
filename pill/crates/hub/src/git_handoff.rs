@@ -26,9 +26,11 @@
 //!   and sends the receiver a pack of the history up to every commit it
 //!   lacks first ([`pill_git_handoff::Git::build_bridge_for`]), so the bundle
 //!   verifies and `git diff <base>..<commit>` and `git merge-base` both work
-//!   there. A base on a branch beside the checkout's, further from where
-//!   they meet than a bridge carries, comes alone: the diff works, and a
-//!   warning says the two histories are not joined.
+//!   there. Past what one pack carries it is sent as several, to a machine
+//!   that takes them ([`pill_proto::wire::GIT_BRIDGE_MULTIPACK_FEATURE`]).
+//!   A base on a branch beside the checkout's, further from where they meet
+//!   than a bridge carries, comes alone: the diff works, and a warning says
+//!   the two histories are not joined.
 //! - **Stacked on handoffs never pushed.** A handoff built on another of
 //!   its project's and repository's that origin lacks (a fix round's delta)
 //!   is bridged, pushed and tagged with those under it, down to origin
@@ -135,10 +137,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
-use pill_git_handoff::{check_lease, is_local_origin_url, is_protected_branch, is_protected_tag, named_branch, named_tag, origin_branch, pushable_tag, release_tag_refused, sha256_file, unique_name, Auth, BaseCheck, BundleImport, Git, Joined, PushOptions, Remote, BRIDGE_COMMITS_MOST, DELETE_BATCH_MOST, DROPPED_PIN_TTL, JOINED_PREFIX, UNSHALLOW_COMMITS_MOST, ZERO_OID};
+use pill_git_handoff::{check_lease, is_local_origin_url, is_past_bridge_bytes, is_protected_branch, is_protected_tag, named_branch, named_tag, origin_branch, pushable_tag, release_tag_refused, remove_packs_dir, sha256_file, unique_name, Auth, BaseCheck, BridgeLimits, BundleImport, Git, Joined, PushOptions, Remote, BRIDGE_COMMITS_MOST, DELETE_BATCH_MOST, DROPPED_PIN_TTL, JOINED_PREFIX, UNSHALLOW_COMMITS_MOST, ZERO_OID};
 use pill_proto::wire::{
     check_commit_prefix, check_commit_sha, check_git_ref_name, check_handoff_target_ref, check_sha256_hex, git_url_without_credentials, needs_git_fetch_refs, GitBridge, GitBundleApply, GitBundleCheckBase, GitBundleExport, GitBundleReadPiece, GitBundleStagePiece, GitCheckpointBranch, GitCheckpointBranches, GitExportInfo, GitPayload, GitStageKind, HubFrame,
-    NodeFrame, ToolSpec, ATTACHMENT_PIECE_MOST, GIT_CHECKPOINT_BRANCHES_MOST, GIT_CHECKPOINT_OMITTED_MOST, GIT_HANDOFF_BRIDGE_MOST, GIT_HANDOFF_BUNDLE_MOST, GIT_HANDOFF_INLINE_MOST, GIT_HANDOFF_KNOWN_COMMITS_MOST, GIT_HANDOFF_PREREQUISITES_MOST, GIT_HANDOFF_REF_PREFIX, GIT_HANDOFF_SHALLOW_ROOTS_MOST,
+    NodeFrame, ToolSpec, ATTACHMENT_PIECE_MOST, GIT_CHECKPOINT_BRANCHES_MOST, GIT_CHECKPOINT_OMITTED_MOST, GIT_HANDOFF_BRIDGE_MOST, GIT_HANDOFF_BRIDGE_SINGLE_MOST, GIT_HANDOFF_BRIDGE_TOTAL_MOST, GIT_HANDOFF_BUNDLE_MOST, GIT_HANDOFF_INLINE_MOST, GIT_HANDOFF_KNOWN_COMMITS_MOST, GIT_HANDOFF_PREREQUISITES_MOST, GIT_HANDOFF_REF_PREFIX, GIT_HANDOFF_SHALLOW_ROOTS_MOST,
 };
 use pill_proto::{Actor, NodeId, ProjectId, ThreadId};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -163,8 +165,10 @@ pub const DB_FILE: &str = "git_handoffs.sqlite3";
 pub const TTL_MS: i64 = 14 * 24 * 60 * 60 * 1000;
 // What origin drops is known for longer than any handoff kept by then is.
 const _: () = assert!(DROPPED_PIN_TTL.as_millis() > TTL_MS as u128);
-/// How long what a transfer or a git run left behind is kept.
-const STALE: Duration = Duration::from_secs(60 * 60);
+/// How long what a transfer or a git run left behind is kept: as long as a
+/// node keeps what it is sent (its `STAGED_TTL`), for the packs of a bridge
+/// still on their way.
+const STALE: Duration = Duration::from_secs(2 * 60 * 60);
 /// How often kept handoffs are swept.
 pub const SWEEP_EVERY: Duration = Duration::from_secs(60 * 60);
 /// How long a machine may take to bundle, check or fetch a handoff.
@@ -747,7 +751,12 @@ impl Store {
         let old = |entry: &std::fs::DirEntry| entry.metadata().and_then(|m| m.modified()).ok().and_then(|at| at.elapsed().ok()).is_some_and(|age| age > STALE);
         if let Ok(entries) = std::fs::read_dir(self.root.join("tmp")) {
             for entry in entries.flatten().filter(|entry| old(entry)) {
-                let _ = std::fs::remove_file(entry.path());
+                // A folder: a bridge's packs.
+                if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    remove_packs_dir(&entry.path());
+                } else {
+                    let _ = std::fs::remove_file(entry.path());
+                }
             }
         }
         if let Ok(projects) = std::fs::read_dir(self.root.join("cache")) {
@@ -3108,6 +3117,9 @@ pub(crate) struct Flow<'a> {
     /// call the branch the Hive's own.
     pub capped: Option<&'static str>,
     pub now: i64,
+    /// Its machine takes a bridge of several packs
+    /// ([`pill_proto::wire::GIT_BRIDGE_MULTIPACK_FEATURE`]).
+    pub takes_bridge_multipack: bool,
     pub node: &'a dyn NodeLink,
     pub remotes: &'a dyn Remotes,
 }
@@ -3239,7 +3251,7 @@ async fn flow_call(way: &WayIn, thread: &ThreadId, tool: &str, args: &Value) -> 
     // The machine first: one from before handoffs is told so, and no store
     // is made for it. A push, a deletion, origin's refs and its tags ask
     // none.
-    let mut takes_refs = false;
+    let (mut takes_refs, mut takes_bridge_multipack) = (false, false);
     let link = if !runs_on_machine(tool) {
         None
     } else {
@@ -3248,6 +3260,7 @@ async fn flow_call(way: &WayIn, thread: &ThreadId, tool: &str, args: &Value) -> 
         }
         let (node, files) = node_of(way, thread).await?;
         takes_refs = files.takes_git_fetch_refs(&node);
+        takes_bridge_multipack = files.takes_git_bridge_multipack(&node);
         Some(WayNode { files, node })
     };
     let store = store_of(way)?;
@@ -3262,6 +3275,7 @@ async fn flow_call(way: &WayIn, thread: &ThreadId, tool: &str, args: &Value) -> 
         lineage: who.lineage,
         capped: who.capped,
         now: now_of(way),
+        takes_bridge_multipack,
         node: link.as_ref().map_or(&NoNode as &dyn NodeLink, |link| link as &dyn NodeLink),
         remotes: &remotes,
     };
@@ -3307,6 +3321,15 @@ struct Removed(PathBuf);
 impl Drop for Removed {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// A folder of packs removed when this goes, however a flow ends.
+struct RemovedDir(PathBuf);
+
+impl Drop for RemovedDir {
+    fn drop(&mut self) {
+        remove_packs_dir(&self.0);
     }
 }
 
@@ -4015,6 +4038,9 @@ pub(crate) async fn fetch_with(flow: &Flow<'_>, args: &Value) -> Result<Value, S
     if applied.bridged {
         out["bridged_commits"] = json!(delivered.bridged_commits);
     }
+    if delivered.bridged_packs > 1 {
+        out["bridged_packs"] = json!(delivered.bridged_packs);
+    }
     out["root_dir"] = json!(applied.root_dir);
     out["diff"] = json!(format!("git diff {}..{}", &handoff.base_commit, &handoff.commit));
     let warnings: Vec<String> = delivered.warning.map(|warning| warning.text()).into_iter().chain(beside).collect();
@@ -4051,12 +4077,14 @@ pub(crate) struct Delivery<'d> {
 }
 
 /// How a bundle landed: the node's answer, how many commits a bridge
-/// carried before it, a warning when that bridge was cut from the hub's
-/// cache because origin could not be reached, and whether it left the base
-/// unjoined to the receiver's history.
+/// carried before it and in how many packs, a warning when that bridge was
+/// cut from the hub's cache because origin could not be reached, and whether
+/// it left the base unjoined to the receiver's history.
 pub(crate) struct Delivered {
     pub applied: pill_proto::wire::GitBundleApplied,
     pub bridged_commits: usize,
+    /// How many packs it came in: none with no bridge.
+    pub bridged_packs: usize,
     pub warning: Option<Unreached>,
     /// The base is on a branch beside the receiver's history, further from
     /// where they meet than a bridge carries: it was given cut off at a
@@ -4142,7 +4170,7 @@ pub(crate) async fn deliver(flow: &Flow<'_>, d: Delivery<'_>) -> Result<Delivere
     } else {
         None
     };
-    let mut bridged_commits = 0usize;
+    let (mut bridged_commits, mut bridged_packs) = (0usize, 0usize);
     let mut warning = None;
     let mut unjoined_beside = None;
     let mut unshallow_partial = false;
@@ -4163,6 +4191,7 @@ pub(crate) async fn deliver(flow: &Flow<'_>, d: Delivery<'_>) -> Result<Delivere
         let note = if remote.auth.is_none() { token_note } else { None };
         let cache = flow.store.cache_path(flow.project.as_str(), &remote.url);
         let pack = Removed(flow.store.scratch()?.join(unique_name("bridge-")));
+        let packs = RemovedDir(flow.store.scratch()?.join(unique_name("bridge-packs-")));
         let receiver = BaseCheck {
             has_base: checked.has_base,
             head_commit: checked.head_commit.clone().filter(|sha| check_commit_sha(sha).is_ok()),
@@ -4173,7 +4202,9 @@ pub(crate) async fn deliver(flow: &Flow<'_>, d: Delivery<'_>) -> Result<Delivere
             origin_url: None,
             root_dir: String::new(),
         };
-        let bridge_most = bridge_commits_most(&remote.url);
+        let multipack = flow.takes_bridge_multipack;
+        let limits = bridge_limits(&remote.url, multipack);
+        let bridge_most = limits.max_commits;
         // Each boundary commit once, as the bridge reads them.
         let roots_named = receiver.shallow_roots.iter().collect::<std::collections::HashSet<_>>().len();
         let (plan, warned) = {
@@ -4181,15 +4212,19 @@ pub(crate) async fn deliver(flow: &Flow<'_>, d: Delivery<'_>) -> Result<Delivere
             // while the pack goes to a machine.
             let lock = cache_lock(&cache);
             let _held = lock.lock().await;
-            let (base, out, git) = (base_commit.to_owned(), pack.0.clone(), git_for(&remote.url));
+            let (base, out, packs_dir, git) = (base_commit.to_owned(), pack.0.clone(), packs.0.clone(), git_for(&remote.url));
             let (tip, landing) = (commit.to_owned(), target.to_owned());
             let (store, handoff, now) = (flow.store.clone(), handoff.cloned(), flow.now);
             blocking(move || {
                 if needs_unshallow {
-                    return unshallow_bridge(&git, &cache, &remote, &receiver, missing, &needs, &base, &out, allowed, note.as_deref()).map(|plan| (plan, None));
+                    return unshallow_bridge(&git, &cache, &remote, &receiver, missing, &needs, &base, unshallow_limits(&remote.url, multipack), &out, &packs_dir, allowed, note.as_deref()).map(|plan| (plan, None));
                 }
-                let cut_from = |git: &Git, at: &Path, missing: &[String]| git.build_bridge_for(at, missing, Some(&base), &receiver, bridge_most, GIT_HANDOFF_BRIDGE_MOST, &out);
+                let cut_from = |git: &Git, at: &Path, missing: &[String]| git.build_bridge_for_with_limits(at, missing, Some(&base), &receiver, limits, &out, &packs_dir);
                 let cut = |missing: &[String]| cut_from(&git, &cache, missing);
+                // A bridge past what is sent, where no sync would make it
+                // less: said now, never cut again nor hidden behind origin's
+                // own failure.
+                let stands = |git: &Git, at: &Path, why: &str| is_past_bridge_bytes(why) && git.cache_knows_all_of(at, &receiver);
                 let wanted = missing.clone().unwrap_or_else(|| needs.clone());
                 let joined = |look_into: bool| match &handoff {
                     Some(handoff) => stack_joined(&store, &git, &cache, handoff, &wanted, now, look_into),
@@ -4205,8 +4240,10 @@ pub(crate) async fn deliver(flow: &Flow<'_>, d: Delivery<'_>) -> Result<Delivere
                     match warm {
                         Some(missing) if missing.is_empty() => return Ok((None, None)),
                         Some(missing) => {
-                            if let Ok(plan) = cut(&missing) {
-                                return Ok((Some(plan), None));
+                            match cut(&missing) {
+                                Ok(plan) => return Ok((Some(plan), None)),
+                                Err(why) if stands(&git, &cache, &why) => return Err(why),
+                                Err(_) => {}
                             }
                         }
                         // Warm but for the handoffs it is stacked on, found by
@@ -4224,11 +4261,11 @@ pub(crate) async fn deliver(flow: &Flow<'_>, d: Delivery<'_>) -> Result<Delivere
                                     };
                                     match missing {
                                         Ok(missing) if missing.is_empty() => return Ok((None, None)),
-                                        Ok(missing) => {
-                                            if let Ok(plan) = cut_from(git, at, &missing) {
-                                                return Ok((Some(plan), None));
-                                            }
-                                        }
+                                        Ok(missing) => match cut_from(git, at, &missing) {
+                                            Ok(plan) => return Ok((Some(plan), None)),
+                                            Err(why) if stands(git, at, &why) => return Err(why),
+                                            Err(_) => {}
+                                        },
                                         Err(_) => {}
                                     }
                                 }
@@ -4293,18 +4330,28 @@ pub(crate) async fn deliver(flow: &Flow<'_>, d: Delivery<'_>) -> Result<Delivere
                 }
                 Ok((Some(plan), Some(warned)))
             })
-            .await?
+            .await
+            .map_err(|why| if !multipack && is_past_bridge_bytes(&why) { format!("{why}; {}", update_for_multipack(format!("up to {} MiB of missing history", GIT_HANDOFF_BRIDGE_TOTAL_MOST >> 20))) } else { why })?
         };
         warning = warned;
         match plan {
             Some(plan) => {
-                bridged_commits = plan.commits;
+                (bridged_commits, bridged_packs) = (plan.commits, plan.packs.len());
                 unjoined_beside = plan.unjoined_beside.then_some(bridge_most);
                 // A new boundary, or one of those it named left: deepened,
                 // not yet whole.
                 unshallow_partial = needs_unshallow && (!plan.new_shallow_roots.is_empty() || plan.drop_shallow_roots.len() < roots_named);
-                let sent = send_file(|order| flow.ask(order), &flow.thread, GitStageKind::BridgePack, &pack.0).await?;
-                Some(GitBridge { pack: sent, new_shallow_roots: plan.new_shallow_roots, drop_shallow_roots: plan.drop_shallow_roots })
+                let mut sent = Vec::new();
+                for made in &plan.packs {
+                    let payload = send_file(|order| flow.ask(order), &flow.thread, GitStageKind::BridgePack, &made.path).await?;
+                    if payload.sha256 != made.sha256 {
+                        return Err("the bridge changed on the hub while it was sent: fetch again".into());
+                    }
+                    sent.push(payload);
+                }
+                let mut sent = sent.into_iter();
+                let first = sent.next().ok_or("the hub cut a bridge of no pack")?;
+                Some(GitBridge { pack: first, extra_packs: sent.collect(), new_shallow_roots: plan.new_shallow_roots, drop_shallow_roots: plan.drop_shallow_roots })
             }
             None => None,
         }
@@ -4334,7 +4381,7 @@ pub(crate) async fn deliver(flow: &Flow<'_>, d: Delivery<'_>) -> Result<Delivere
         return Err("the machine fetched another commit than the one sent".into());
     }
     let capped_roots = needs_unshallow && checked.shallow_roots.len() >= GIT_HANDOFF_SHALLOW_ROOTS_MOST;
-    Ok(Delivered { applied, bridged_commits, warning, unjoined_beside, unshallowed: needs_unshallow && !unshallow_partial && !capped_roots, capped_roots, unshallow_partial })
+    Ok(Delivered { applied, bridged_commits, bridged_packs, warning, unjoined_beside, unshallowed: needs_unshallow && !unshallow_partial && !capped_roots, capped_roots, unshallow_partial })
 }
 
 /// The hub's cache with the live handoffs `handoff` is stacked on joined to
@@ -4415,6 +4462,42 @@ fn bridge_commits_most(url: &str) -> usize {
     BRIDGE_COMMITS_MOST
 }
 
+/// What one bridge from `url` carries ([`Git::build_bridge_for`]) to a
+/// machine that takes several packs (`takes_multipack`), or one alone.
+fn bridge_limits(url: &str, takes_multipack: bool) -> BridgeLimits {
+    limits_of(bridge_commits_most(url), bridge_pack_most(url), takes_multipack)
+}
+
+/// [`bridge_limits`] for an unshallowing one ([`unshallow_most`]).
+fn unshallow_limits(url: &str, takes_multipack: bool) -> BridgeLimits {
+    let (commits, bytes) = unshallow_most(url);
+    limits_of(commits, bytes, takes_multipack)
+}
+
+fn limits_of(commits: usize, pack_bytes: u64, takes_multipack: bool) -> BridgeLimits {
+    if takes_multipack {
+        BridgeLimits { max_pack_bytes: pack_bytes, ..BridgeLimits::multipack(commits) }
+    } else {
+        BridgeLimits::single(commits, pack_bytes)
+    }
+}
+
+/// The most one pack of a bridge from `url` takes before it is split.
+fn bridge_pack_most(url: &str) -> u64 {
+    #[cfg(test)]
+    if let Some(most) = tests::bridge_pack_most(url) {
+        return most;
+    }
+    let _ = url;
+    GIT_HANDOFF_BRIDGE_MOST
+}
+
+/// What a machine that takes one pack alone is told of a fetch past it:
+/// `takes`, what it would take once updated.
+fn update_for_multipack(takes: String) -> String {
+    format!("this machine runs a pill.dev from before {}: update it to take {takes}", pill_proto::wire::GIT_BRIDGE_MULTIPACK_FEATURE)
+}
+
 /// The most commits and bytes one unshallowing bridge from `url` carries
 /// ([`Git::build_unshallow_bridge`]): past either, it deepens a window at a
 /// time.
@@ -4429,14 +4512,19 @@ fn unshallow_most(url: &str) -> (usize, u64) {
 
 /// The most bytes the one commit `git_fetch` carries from `url` may take:
 /// past a handoff's ([`GIT_HANDOFF_BUNDLE_MOST`]), as a repository begun
-/// from one whole commit is.
-fn fetch_bundle_most(url: &str) -> u64 {
+/// from one whole commit is; more for a machine that takes a larger file
+/// staged ([`GIT_HANDOFF_BRIDGE_SINGLE_MOST`], `takes_multipack`).
+fn fetch_bundle_most(url: &str, takes_multipack: bool) -> u64 {
     #[cfg(test)]
-    if let Some((most, _)) = tests::fetch_limits(url) {
+    if let Some(most) = tests::fetch_most(url, takes_multipack) {
         return most;
     }
     let _ = url;
-    GIT_HANDOFF_BRIDGE_MOST
+    if takes_multipack {
+        GIT_HANDOFF_BRIDGE_SINGLE_MOST
+    } else {
+        GIT_HANDOFF_BRIDGE_MOST
+    }
 }
 
 /// The bytes past which `git_fetch`'s bundle from `url` is staged as
@@ -4463,15 +4551,14 @@ fn bundle_stage_threshold(url: &str) -> u64 {
 /// judge is judged after the sync, as an ordinary bridge is. A fresh `git
 /// init` given a root commit has nothing to carry.
 #[allow(clippy::too_many_arguments)]
-fn unshallow_bridge(git: &Git, cache: &Path, remote: &Remote, receiver: &BaseCheck, missing: Option<Vec<String>>, needs: &[String], base: &str, out: &Path, allowed: bool, note: Option<&str>) -> Result<Option<pill_git_handoff::BridgePlan>, String> {
+fn unshallow_bridge(git: &Git, cache: &Path, remote: &Remote, receiver: &BaseCheck, missing: Option<Vec<String>>, needs: &[String], base: &str, limits: BridgeLimits, out: &Path, packs_dir: &Path, allowed: bool, note: Option<&str>) -> Result<Option<pill_git_handoff::BridgePlan>, String> {
     let nothing_to_carry = |missing: &[String]| missing.is_empty() && receiver.shallow_roots.is_empty() && receiver.head_commit.is_none() && !receiver.has_base;
     let infer = || git.infer_missing_prerequisites(cache, needs, base, receiver.has_base, receiver);
     let cut = |missing: &[String]| -> Result<Option<pill_git_handoff::BridgePlan>, String> {
         if nothing_to_carry(missing) {
             return Ok(None);
         }
-        let (max_commits, max_bytes) = unshallow_most(&remote.url);
-        git.build_unshallow_bridge_from(cache, missing, receiver, Some(base), max_commits, max_bytes, out).map(Some)
+        git.build_unshallow_bridge_from_with_limits(cache, missing, receiver, Some(base), limits, out, packs_dir).map(Some)
     };
     // Warm: the cache holds every commit the pack is cut from.
     if allowed && git.cache_holds_unshallow_inputs(cache, missing.as_deref().unwrap_or(needs), receiver) {
@@ -5457,6 +5544,7 @@ pub(crate) async fn git_fetch_with(flow: &Flow<'_>, args: &Value, reads_only: bo
     // cache held, which may be behind origin (a tag never moves again once
     // a node holds it): origin's failure is said instead.
     let origin_target = named_target.as_deref().filter(|target| needs_git_fetch_refs(target)).map(str::to_owned);
+    let multipack = flow.takes_bridge_multipack;
     let (fetched, base, sha256, needs, stale, bundle_stage) = {
         let lock = cache_lock(&cache);
         let _held = lock.lock().await;
@@ -5498,9 +5586,10 @@ pub(crate) async fn git_fetch_with(flow: &Flow<'_>, args: &Value, reads_only: bo
             let base = git.bundle_commit(&cache, &fetched.commit, &carried, &out)?;
             // Sized before a node is sent any of it, as a publish is.
             let bytes = std::fs::metadata(&out).map_err(|e| format!("the fetch's bundle: {e}"))?.len();
-            let most = fetch_bundle_most(&remote.url);
+            let most = fetch_bundle_most(&remote.url, multipack);
             if bytes > most {
-                return Err(format!("origin's {} is one commit of {} MiB, over the {} MiB a fetch carries: fetch it with git where origin's key is", fetched.remote_ref, bytes.div_ceil(1 << 20), most.div_ceil(1 << 20)));
+                let update = if !multipack && bytes <= fetch_bundle_most(&remote.url, true) { format!("; or {}", update_for_multipack(format!("one commit of up to {} MiB", GIT_HANDOFF_BRIDGE_SINGLE_MOST >> 20))) } else { String::new() };
+                return Err(format!("origin's {} is one commit of {} MiB, over the {} MiB a fetch carries: fetch it with git where origin's key is{update}", fetched.remote_ref, bytes.div_ceil(1 << 20), most.div_ceil(1 << 20)));
             }
             // Past what a machine takes staged as a handoff's bundle, staged
             // as a bridge's pack: it opens either the same, so one from
@@ -5540,6 +5629,9 @@ pub(crate) async fn git_fetch_with(flow: &Flow<'_>, args: &Value, reads_only: bo
     });
     if applied.bridged {
         out["bridged_commits"] = json!(delivered.bridged_commits);
+    }
+    if delivered.bridged_packs > 1 {
+        out["bridged_packs"] = json!(delivered.bridged_packs);
     }
     if stale.is_some() {
         out["stale_cache"] = json!(true);

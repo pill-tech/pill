@@ -1,7 +1,7 @@
 //! Branch handoffs on this node, for the hub (`branch_publish`,
 //! `branch_fetch`, `git_fetch`): a thread's committed branch bundled and
 //! read back in pieces, whether its repository holds a handoff's base, and
-//! a verified handoff (with the hub's bridge pack, for a shallow checkout)
+//! a verified handoff (with the hub's bridge, of one pack or several, for a shallow checkout)
 //! fetched into it. The same on a machine and in a cloud sandbox: the
 //! sandbox server is this node.
 //!
@@ -37,10 +37,10 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use pill_git_confine::Folder;
-use pill_git_handoff::{checked_prerequisites, is_local_origin_url, local_origin_path, unique_name, ApplyRequest, BridgeFiles, ExportRequest, Git};
+use pill_git_handoff::{checked_prerequisites, is_local_origin_url, local_origin_path, unique_name, ApplyRequest, BridgeFiles, BridgePackFile, ExportRequest, Git};
 use pill_proto::wire::{
     GitBundleApplied, GitBundleApply, GitBundleBaseChecked, GitBundleCheckBase, GitBundleExport, GitBundleExported, GitBundlePiece, GitBundleReadPiece, GitBundleStagePiece, GitBundleStaged, GitCheckpointBranches, GitCheckpointBranchesResult, GitPayload, GitStageKind, HubFrame, NodeFrame,
-    check_commit_sha, ATTACHMENT_PIECE_MOST, GIT_HANDOFF_BRIDGE_MOST, GIT_HANDOFF_BUNDLE_MOST, GIT_HANDOFF_INLINE_MOST,
+    check_commit_sha, ATTACHMENT_PIECE_MOST, GIT_HANDOFF_BRIDGE_PACKS_MOST, GIT_HANDOFF_BRIDGE_SINGLE_MOST, GIT_HANDOFF_BUNDLE_MOST, GIT_HANDOFF_INLINE_MOST,
 };
 use pill_proto::ThreadId;
 
@@ -51,8 +51,9 @@ use crate::sessions::expand;
 /// remote the first was cloned from ([`resolve_local_origin_within`]).
 pub const MAX_LOCAL_ORIGIN_HOPS: usize = 4;
 
-/// How long a staged bundle or piece is kept unused.
-pub const STAGED_TTL: Duration = Duration::from_secs(30 * 60);
+/// How long a staged bundle or piece is kept unused: a bridge's first pack
+/// waits for all the others, up to 1 GiB over a slow link.
+pub const STAGED_TTL: Duration = Duration::from_secs(2 * 60 * 60);
 
 /// Whether a frame is a handoff's: taken by [`take`].
 pub fn is_order(frame: &HubFrame) -> bool {
@@ -852,7 +853,7 @@ pub fn check_target(git: &Git, target: &FetchTarget, base_commit: &str, prerequi
 fn stage_most(kind: GitStageKind) -> u64 {
     match kind {
         GitStageKind::Bundle => GIT_HANDOFF_BUNDLE_MOST,
-        GitStageKind::BridgePack => GIT_HANDOFF_BRIDGE_MOST,
+        GitStageKind::BridgePack => GIT_HANDOFF_BRIDGE_SINGLE_MOST,
     }
 }
 
@@ -956,18 +957,26 @@ fn apply_with(git: &Git, dir: &Path, reads_only: bool, order: &GitBundleApply, l
     let mut made: Vec<PathBuf> = Vec::new();
     let mut landed: Option<Landing> = None;
     let done = (|| -> Result<GitBundleApplied, String> {
+        // Counted before any is written or opened.
+        if let Some(packs) = order.bridge.as_ref().map(|bridge| 1 + bridge.extra_packs.len()).filter(|packs| *packs > GIT_HANDOFF_BRIDGE_PACKS_MOST) {
+            return Err(format!("a bridge comes in at most {GIT_HANDOFF_BRIDGE_PACKS_MOST} packs, not {packs}"));
+        }
         let bundle = payload_file(dir, &order.bundle, &mut made)?;
-        let pack = match &order.bridge {
-            Some(bridge) => Some(payload_file(dir, &bridge.pack, &mut made)?),
-            None => None,
-        };
+        let (mut pack, mut extra) = (None, Vec::new());
+        if let Some(bridge) = &order.bridge {
+            pack = Some(payload_file(dir, &bridge.pack, &mut made)?);
+            for payload in &bridge.extra_packs {
+                extra.push(payload_file(dir, payload, &mut made)?);
+            }
+        }
+        let extra_packs: Vec<BridgePackFile<'_>> = order.bridge.iter().flat_map(|bridge| &bridge.extra_packs).zip(&extra).map(|(payload, pack)| BridgePackFile { pack, sha256: &payload.sha256 }).collect();
         let bridge = match (&order.bridge, &pack) {
-            (Some(bridge), Some(pack)) => Some(BridgeFiles { pack, sha256: &bridge.pack.sha256, new_shallow_roots: &bridge.new_shallow_roots, drop_shallow_roots: &bridge.drop_shallow_roots }),
+            (Some(bridge), Some(pack)) => Some(BridgeFiles { pack, sha256: &bridge.pack.sha256, extra_packs: &extra_packs, new_shallow_roots: &bridge.new_shallow_roots, drop_shallow_roots: &bridge.drop_shallow_roots }),
             _ => None,
         };
         // A refusal sure to come (a reader asking to check out, a name or
-        // digest that is wrong) comes before any folder or repository is
-        // made for it.
+        // digest that is wrong, a bridge past what one may be) comes before
+        // any folder or repository is made for it.
         let checked = request(order, dir, &bundle, bridge.clone(), reads_only).precheck()?;
         let folder = landed.insert(landing()?).folder.clone();
         let applied = git.apply_prechecked(&request(order, &folder, &bundle, bridge, reads_only), &checked)?;
@@ -986,6 +995,17 @@ fn apply_with(git: &Git, dir: &Path, reads_only: bool, order: &GitBundleApply, l
     done
 }
 
+/// Removes every file staged for `order`, whether or not it got as far as
+/// opening it.
+fn drop_staged(dir: &Path, order: &GitBundleApply) {
+    let packs = order.bridge.iter().flat_map(|bridge| std::iter::once(&bridge.pack).chain(&bridge.extra_packs));
+    for token in std::iter::once(&order.bundle).chain(packs).filter_map(|payload| payload.token.as_deref()) {
+        if let Ok(path) = staged(dir, token, "in") {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 fn apply(node: &Node, dir: &Path, order: &GitBundleApply) -> GitBundleApplied {
     let done = own_of(node, &order.thread).and_then(|own| {
         let target = within_for_fetch(&own, order.folder.as_deref())?;
@@ -993,12 +1013,7 @@ fn apply(node: &Node, dir: &Path, order: &GitBundleApply) -> GitBundleApplied {
         apply_to(dir, &own, &target, reads_only, order)
     });
     if done.is_err() {
-        // Nothing staged for it is kept, whether or not it got that far.
-        for token in [order.bundle.token.as_deref(), order.bridge.as_ref().and_then(|b| b.pack.token.as_deref())].into_iter().flatten() {
-            if let Ok(path) = staged(dir, token, "in") {
-                let _ = std::fs::remove_file(path);
-            }
-        }
+        drop_staged(dir, order);
     }
     done.unwrap_or_else(|why| GitBundleApplied { id: order.id.clone(), error: Some(why), ..Default::default() })
 }
@@ -1006,7 +1021,7 @@ fn apply(node: &Node, dir: &Path, order: &GitBundleApply) -> GitBundleApplied {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pill_proto::wire::{GitBridge, GIT_HANDOFF_PREREQUISITES_MOST, GIT_HANDOFF_REF_PREFIX};
+    use pill_proto::wire::{GitBridge, GIT_HANDOFF_BRIDGE_MOST, GIT_HANDOFF_PREREQUISITES_MOST, GIT_HANDOFF_REF_PREFIX};
 
     fn tmp(what: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(unique_name(&format!("pill-node-gho-{what}-")));
@@ -1289,8 +1304,116 @@ mod tests {
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "nothing kept after it landed");
         // A staged bridge pack named by a token that is gone is refused.
         let mut with_bridge = order(info.bundle_sha256.clone());
-        with_bridge.bridge = Some(GitBridge { pack: GitPayload { base64: None, token: Some(unique_name("gh-")), sha256: "0".repeat(64) }, new_shallow_roots: vec![], drop_shallow_roots: vec![] });
+        with_bridge.bridge = Some(GitBridge { pack: GitPayload { base64: None, token: Some(unique_name("gh-")), sha256: "0".repeat(64) }, extra_packs: vec![], new_shallow_roots: vec![], drop_shallow_roots: vec![] });
         assert!(apply_in(&dir, &dst, true, &with_bridge).unwrap_err().contains("gone"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A staged pack of a bridge takes more than a bundle does, and no more
+    /// than one pack may.
+    #[test]
+    fn a_staged_bridge_pack_holds_up_to_what_one_pack_may() {
+        assert_eq!((stage_most(GitStageKind::Bundle), stage_most(GitStageKind::BridgePack)), (GIT_HANDOFF_BUNDLE_MOST, GIT_HANDOFF_BRIDGE_SINGLE_MOST));
+        let dir = tmp("stage-most");
+        let token = unique_name("gh-");
+        let path = staged(&dir, &token, "in").unwrap();
+        let piece = |offset: u64| GitBundleStagePiece { id: "s".into(), thread: thread(), kind: GitStageKind::BridgePack, token: Some(token.clone()), offset, base64: "YQ==".into() };
+        // (Sparse: nothing that large is written.)
+        std::fs::File::create(&path).unwrap().set_len(GIT_HANDOFF_BRIDGE_SINGLE_MOST - 1).unwrap();
+        assert_eq!(stage_in(&dir, &piece(GIT_HANDOFF_BRIDGE_SINGLE_MOST - 1)).unwrap().received, GIT_HANDOFF_BRIDGE_SINGLE_MOST);
+        assert!(stage_in(&dir, &piece(GIT_HANDOFF_BRIDGE_SINGLE_MOST)).unwrap_err().contains("at most 512 MiB"));
+        assert!(!path.exists(), "nothing of it is kept");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A bridge of several staged packs is installed whole, in order; one
+    /// refused, for a pack changed on the way or more packs than a bridge
+    /// has, touches no repository. Nothing staged is kept either way.
+    #[test]
+    fn a_bridge_of_several_packs_lands_whole_or_not_at_all_and_keeps_nothing_staged() {
+        let root = tmp("several");
+        let (dir, own, src) = (root.join("staging"), root.join("own"), root.join("src"));
+        for at in [&own.join("empty"), &src] {
+            std::fs::create_dir_all(at).unwrap();
+        }
+        sh(&src, &["init", "-q", "-b", "main"]);
+        let mut seed = 7u64;
+        for n in 0..3 {
+            let noise: Vec<u8> = std::iter::repeat_with(|| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                (seed >> 24) as u8
+            })
+            .take(700 << 10)
+            .collect();
+            std::fs::write(src.join(format!("big{n}")), noise).unwrap();
+        }
+        sh(&src, &["add", "."]);
+        sh(&src, &["commit", "-q", "-m", "base"]);
+        let b0 = sh(&src, &["rev-parse", "HEAD"]);
+        sh(&src, &["checkout", "-q", "-b", "feat/n"]);
+        std::fs::write(src.join("b"), "b\n").unwrap();
+        sh(&src, &["add", "b"]);
+        sh(&src, &["commit", "-q", "-m", "C1"]);
+        let c1 = sh(&src, &["rev-parse", "HEAD"]);
+        let out = root.join("n.bundle");
+        let info = git().export(&ExportRequest { folder: &src, branch: None, commit: None, base: Some("main"), max_bytes: GIT_HANDOFF_BUNDLE_MOST, skip_dirty: false, out: &out }).unwrap();
+        let nothing = check_target(&git(), &FetchTarget::EmptyDir(own.join("empty")), &b0, std::slice::from_ref(&b0)).unwrap();
+        let cache = root.join("cache.git");
+        sh(&root, &["clone", "-q", "--bare", src.to_str().unwrap(), cache.to_str().unwrap()]);
+        let limits = pill_git_handoff::BridgeLimits { max_pack_bytes: 1 << 20, ..pill_git_handoff::BridgeLimits::multipack(1000) };
+        let plan = git().build_bridge_for_with_limits(&cache, std::slice::from_ref(&b0), Some(&b0), &nothing, limits, &root.join("one.pack"), &root.join("packs")).unwrap();
+        assert!(plan.packs.len() > 1, "{plan:?}");
+        std::fs::create_dir_all(&dir).unwrap();
+        let stage = |from: &Path| {
+            let token = unique_name("gh-");
+            std::fs::copy(from, staged(&dir, &token, "in").unwrap()).unwrap();
+            token
+        };
+        // (As the node stages them: its own to write and remove.)
+        let order = || {
+            let mut packs = plan.packs.iter().map(|pack| GitPayload { base64: None, token: Some(stage(&pack.path)), sha256: pack.sha256.clone() });
+            GitBundleApply {
+                id: "a".into(),
+                thread: thread(),
+                folder: None,
+                branch: "feat/n".into(),
+                bundle: GitPayload { base64: None, token: Some(stage(&out)), sha256: info.bundle_sha256.clone() },
+                bridge: Some(GitBridge { pack: packs.next().unwrap(), extra_packs: packs.collect(), new_shallow_roots: plan.new_shallow_roots.clone(), drop_shallow_roots: vec![] }),
+                target_ref: format!("{GIT_HANDOFF_REF_PREFIX}feat/n"),
+                expected_commit: c1.clone(),
+                checkout: false,
+            }
+        };
+        let empty = within_for_fetch(&own, Some("empty")).unwrap();
+        let kept = || std::fs::read_dir(&dir).unwrap().count();
+        let untouched = || std::fs::read_dir(own.join("empty")).unwrap().count() == 0;
+
+        // One changed on the way: the last, so every one is read first.
+        let mut changed = order();
+        changed.bridge.as_mut().unwrap().extra_packs.last_mut().unwrap().sha256 = "0".repeat(64);
+        assert!(apply_to(&dir, &own, &empty, true, &changed).unwrap_err().contains("digest"));
+        assert_eq!((kept(), untouched()), (0, true));
+        // One gone: what was staged after it goes too.
+        let gone = order();
+        std::fs::remove_file(staged(&dir, gone.bridge.as_ref().unwrap().pack.token.as_deref().unwrap(), "in").unwrap()).unwrap();
+        assert!(apply_to(&dir, &own, &empty, true, &gone).unwrap_err().contains("gone"));
+        drop_staged(&dir, &gone);
+        assert_eq!((kept(), untouched()), (0, true));
+        // More than a bridge has: counted before any is opened.
+        let mut many = order();
+        let bridge = many.bridge.as_mut().unwrap();
+        bridge.extra_packs.resize(GIT_HANDOFF_BRIDGE_PACKS_MOST, bridge.pack.clone());
+        assert!(apply_to(&dir, &own, &empty, true, &many).unwrap_err().contains("at most 32 packs, not 33"));
+        drop_staged(&dir, &many);
+        assert_eq!((kept(), untouched()), (0, true));
+
+        let applied = apply_to(&dir, &own, &empty, true, &order()).unwrap();
+        assert_eq!((applied.bridged, applied.commit.as_str(), kept()), (true, c1.as_str(), 0));
+        let repo = own.join("empty");
+        sh(&repo, &["fsck", "--full", "--no-progress"]);
+        assert_eq!(sh(&repo, &["diff", "--name-only", &format!("{b0}..{c1}")]), "b");
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -1484,7 +1607,7 @@ mod tests {
             folder: None,
             branch: "feat/n".into(),
             bundle: GitPayload { base64: Some(encode(&bytes)), token: None, sha256: sha.to_owned() },
-            bridge: Some(GitBridge { pack: GitPayload { base64: Some(encode(&pack_bytes)), token: None, sha256: plan.sha256.clone() }, new_shallow_roots: plan.new_shallow_roots.clone(), drop_shallow_roots: vec![] }),
+            bridge: Some(GitBridge { pack: GitPayload { base64: Some(encode(&pack_bytes)), token: None, sha256: plan.sha256.clone() }, extra_packs: vec![], new_shallow_roots: plan.new_shallow_roots.clone(), drop_shallow_roots: vec![] }),
             target_ref: format!("{GIT_HANDOFF_REF_PREFIX}feat/n"),
             expected_commit: c1.clone(),
             checkout,
@@ -1581,7 +1704,7 @@ mod tests {
                 folder: None,
                 branch: "feat/n".into(),
                 bundle: GitPayload { base64: Some(encode(&self.bundle)), token: None, sha256: bundle_sha256.to_owned() },
-                bridge: Some(GitBridge { pack: GitPayload { base64: Some(encode(&self.pack)), token: None, sha256: self.pack_sha256.clone() }, new_shallow_roots: self.new_shallow_roots.clone(), drop_shallow_roots: vec![] }),
+                bridge: Some(GitBridge { pack: GitPayload { base64: Some(encode(&self.pack)), token: None, sha256: self.pack_sha256.clone() }, extra_packs: vec![], new_shallow_roots: self.new_shallow_roots.clone(), drop_shallow_roots: vec![] }),
                 target_ref: target_ref.to_owned(),
                 expected_commit: expected.to_owned(),
                 checkout,

@@ -8,10 +8,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use pill_git_handoff::{
-    bundle_header, check_lease, is_protected_branch, is_protected_tag, named_branch, origin_branch, parse_ls_remote, rewritable_branch, sha256_file, unique_name, ApplyRequest, BaseCheck, BridgeFiles, BridgePlan, BundleImport, Deleted, ExportRequest, Git, PushOptions, Pushed, Remote, TagDeleted, BRIDGE_COMMITS_MOST,
+    bundle_header, check_lease, is_protected_branch, is_protected_tag, named_branch, origin_branch, parse_ls_remote, rewritable_branch, sha256_file, unique_name, ApplyRequest, BaseCheck, BridgeFiles, BridgeLimits, BridgePackFile, BridgePlan, BundleImport, Deleted, ExportRequest, Git, PushOptions, Pushed, Remote, TagDeleted, BRIDGE_COMMITS_MOST,
     DELETE_BATCH_MOST, DROPPED_PIN_TTL, UNSHALLOW_COMMITS_MOST, ZERO_OID,
 };
-use pill_proto::wire::{GIT_HANDOFF_BRIDGE_MOST, GIT_HANDOFF_BUNDLE_MOST};
+use pill_proto::wire::{GIT_HANDOFF_BRIDGE_MOST, GIT_HANDOFF_BRIDGE_PACKS_MOST, GIT_HANDOFF_BRIDGE_SINGLE_MOST, GIT_HANDOFF_BUNDLE_MOST};
 
 /// A folder removed when the test ends.
 struct Dir(PathBuf);
@@ -131,7 +131,7 @@ fn fetch_by(applies: &Git, git: &Git, tmp: &Dir, cache: &Path, bare: &Path, repo
         Some(git.build_bridge_for(cache, &checked.missing_prerequisites, Some(&info.base_commit), &checked, most, GIT_HANDOFF_BRIDGE_MOST, &pack)?)
     };
     let target = format!("refs/pill/handoffs/{}", info.branch);
-    let bridge = plan.as_ref().map(|plan| BridgeFiles { pack: &pack, sha256: &plan.sha256, new_shallow_roots: &plan.new_shallow_roots, drop_shallow_roots: &plan.drop_shallow_roots });
+    let bridge = plan.as_ref().map(|plan| BridgeFiles { pack: &pack, sha256: &plan.sha256, extra_packs: &[], new_shallow_roots: &plan.new_shallow_roots, drop_shallow_roots: &plan.drop_shallow_roots });
     let applied = applies.apply(&ApplyRequest { folder: repo, branch: &info.branch, bundle, bundle_sha256: &info.bundle_sha256, bridge, target_ref: &target, expected_commit: &info.commit, checkout: false, reads_only: true })?;
     Ok((applied, plan))
 }
@@ -406,7 +406,7 @@ fn tampered_bundles_unsafe_names_and_empty_branches_are_refused() {
             branch: "feat/empty",
             bundle: &bundle,
             bundle_sha256: &info.bundle_sha256,
-            bridge: Some(BridgeFiles { pack: &pack, sha256: &"0".repeat(64), new_shallow_roots: &roots, drop_shallow_roots: &[] }),
+            bridge: Some(BridgeFiles { pack: &pack, sha256: &"0".repeat(64), extra_packs: &[], new_shallow_roots: &roots, drop_shallow_roots: &[] }),
             target_ref: "refs/pill/handoffs/other",
             expected_commit: &c1,
             checkout: false,
@@ -488,7 +488,7 @@ fn a_full_checkout_with_its_own_head_is_bridged_thin_and_never_made_shallow() {
             branch: "feat/z",
             bundle: &bundle,
             bundle_sha256: &info.bundle_sha256,
-            bridge: Some(BridgeFiles { pack: &tmp.at("p.pack"), sha256: &sha256_file(&tmp.at("p.pack")).unwrap(), new_shallow_roots: &roots, drop_shallow_roots: &[] }),
+            bridge: Some(BridgeFiles { pack: &tmp.at("p.pack"), sha256: &sha256_file(&tmp.at("p.pack")).unwrap(), extra_packs: &[], new_shallow_roots: &roots, drop_shallow_roots: &[] }),
             target_ref: "refs/pill/handoffs/other",
             expected_commit: &c1,
             checkout: false,
@@ -969,7 +969,7 @@ fn a_full_repo_on_an_orphan_branch_is_not_empty_and_never_made_shallow() {
             branch: &info.branch,
             bundle: &bundle,
             bundle_sha256: &info.bundle_sha256,
-            bridge: Some(BridgeFiles { pack: &pack, sha256: &sha, new_shallow_roots: &roots, drop_shallow_roots: &[] }),
+            bridge: Some(BridgeFiles { pack: &pack, sha256: &sha, extra_packs: &[], new_shallow_roots: &roots, drop_shallow_roots: &[] }),
             target_ref: "refs/pill/handoffs/feat/o",
             expected_commit: &c1,
             checkout: false,
@@ -1031,7 +1031,7 @@ fn a_base_named_in_the_shallow_file_without_its_objects_is_bridged_whole() {
             branch: &info.branch,
             bundle: &bundle,
             bundle_sha256: &info.bundle_sha256,
-            bridge: Some(BridgeFiles { pack: &pack, sha256: &plan.sha256, new_shallow_roots: &plan.new_shallow_roots, drop_shallow_roots: &plan.drop_shallow_roots }),
+            bridge: Some(BridgeFiles { pack: &pack, sha256: &plan.sha256, extra_packs: &[], new_shallow_roots: &plan.new_shallow_roots, drop_shallow_roots: &plan.drop_shallow_roots }),
             target_ref: &target,
             expected_commit: &info.commit,
             checkout: false,
@@ -2526,7 +2526,7 @@ fn an_origin_ref_lands_on_a_remote_tracking_ref_or_a_tag_and_a_held_tag_never_mo
         let pack = tmp.at(&unique_name("bridge-"));
         let plan = if checked.missing_prerequisites.is_empty() { None } else { Some(git.build_bridge_for(&cache, &checked.missing_prerequisites, Some(&base), &checked, BRIDGE_COMMITS_MOST, GIT_HANDOFF_BRIDGE_MOST, &pack).unwrap()) };
         let sha = sha256_file(&out).unwrap();
-        let bridge = plan.as_ref().map(|p| BridgeFiles { pack: &pack, sha256: &p.sha256, new_shallow_roots: &p.new_shallow_roots, drop_shallow_roots: &p.drop_shallow_roots });
+        let bridge = plan.as_ref().map(|p| BridgeFiles { pack: &pack, sha256: &p.sha256, extra_packs: &[], new_shallow_roots: &p.new_shallow_roots, drop_shallow_roots: &p.drop_shallow_roots });
         git.apply(&ApplyRequest { folder: &repo, branch, bundle: &out, bundle_sha256: &sha, bridge, target_ref: target, expected_commit: commit, checkout: false, reads_only: true })
     };
     let landed = deliver(&a1, "pill-fetch/a", "refs/remotes/origin/feat/a").unwrap();
@@ -3301,7 +3301,7 @@ fn deliver_bundle(git: &Git, tmp: &Dir, cache: &Path, repo: &Path, bundle: &Path
     let pack = tmp.at(&unique_name("bridge-"));
     let plan = if checked.missing_prerequisites.is_empty() { None } else { Some(git.build_bridge_for(cache, &checked.missing_prerequisites, Some(base), &checked, BRIDGE_COMMITS_MOST, GIT_HANDOFF_BRIDGE_MOST, &pack)?) };
     let sha = sha256_file(bundle)?;
-    let bridge = plan.as_ref().map(|p| BridgeFiles { pack: &pack, sha256: &p.sha256, new_shallow_roots: &p.new_shallow_roots, drop_shallow_roots: &p.drop_shallow_roots });
+    let bridge = plan.as_ref().map(|p| BridgeFiles { pack: &pack, sha256: &p.sha256, extra_packs: &[], new_shallow_roots: &p.new_shallow_roots, drop_shallow_roots: &p.drop_shallow_roots });
     let target = format!("refs/pill/handoffs/{branch}");
     git.apply(&ApplyRequest { folder: repo, branch, bundle, bundle_sha256: &sha, bridge, target_ref: &target, expected_commit: commit, checkout: false, reads_only: true }).map(drop)
 }
@@ -3458,7 +3458,7 @@ fn unshallow_within(git: &Git, tmp: &Dir, cache: &Path, bare: &Path, repo: &Path
     let pack = tmp.at(&unique_name("bridge-"));
     let plan = if nothing { None } else { Some(git.build_unshallow_bridge_from(cache, &checked.missing_prerequisites, &checked, Some(base.as_str()), max_commits, max_bytes, &pack)?) };
     let sha = sha256_file(&out)?;
-    let bridge = plan.as_ref().map(|p| BridgeFiles { pack: &pack, sha256: &p.sha256, new_shallow_roots: &p.new_shallow_roots, drop_shallow_roots: &p.drop_shallow_roots });
+    let bridge = plan.as_ref().map(|p| BridgeFiles { pack: &pack, sha256: &p.sha256, extra_packs: &[], new_shallow_roots: &p.new_shallow_roots, drop_shallow_roots: &p.drop_shallow_roots });
     let target = format!("refs/remotes/origin/{branch}");
     let applied = git.apply(&ApplyRequest { folder: repo, branch: &carried, bundle: &out, bundle_sha256: &sha, bridge, target_ref: &target, expected_commit: commit, checkout: false, reads_only: true })?;
     Ok((applied, plan))
@@ -3996,7 +3996,7 @@ fn a_new_shallow_root_over_parents_the_receiver_holds_is_never_cut() {
     pack_of(&cache, &format!("{x}\n{w2}\n^{b1}\n^{w1}\n"), &pack);
     let roots = vec![x.clone(), w2.clone()];
     let pack_sha = sha256_file(&pack).unwrap();
-    let bridge = BridgeFiles { pack: &pack, sha256: &pack_sha, new_shallow_roots: &roots, drop_shallow_roots: &[] };
+    let bridge = BridgeFiles { pack: &pack, sha256: &pack_sha, extra_packs: &[], new_shallow_roots: &roots, drop_shallow_roots: &[] };
     let carried = unique_name("pill-fetch/");
     let out = tmp.at("y.bundle");
     git.bundle_commit(&cache, &y, &carried, &out).unwrap();
@@ -4048,7 +4048,7 @@ fn a_new_root_over_a_dangling_commit_is_put_in_however_deep_its_history_is_missi
     let roots = vec![a[7].clone(), a9.clone()];
     let drop = vec![a[8].clone()];
     let pack_sha = sha256_file(&pack).unwrap();
-    let bridge = BridgeFiles { pack: &pack, sha256: &pack_sha, new_shallow_roots: &roots, drop_shallow_roots: &drop };
+    let bridge = BridgeFiles { pack: &pack, sha256: &pack_sha, extra_packs: &[], new_shallow_roots: &roots, drop_shallow_roots: &drop };
     let carried = unique_name("pill-fetch/");
     let out = tmp.at("a9.bundle");
     git.bundle_commit(&cache, &a9, &carried, &out).unwrap();
@@ -5067,7 +5067,7 @@ fn a_handoff_on_an_unpushed_one_is_bridged_from_a_joined_cache_left_as_it_was() 
             joined.git().build_bridge(joined.path(), &c2, &checked, BRIDGE_COMMITS_MOST, GIT_HANDOFF_BRIDGE_MOST, &pack).unwrap()
         };
         assert_eq!(beside(&cache), before, "{name}: nothing left beside the cache, nor a ref in it");
-        let bridge = BridgeFiles { pack: &pack, sha256: &plan.sha256, new_shallow_roots: &plan.new_shallow_roots, drop_shallow_roots: &plan.drop_shallow_roots };
+        let bridge = BridgeFiles { pack: &pack, sha256: &plan.sha256, extra_packs: &[], new_shallow_roots: &plan.new_shallow_roots, drop_shallow_roots: &plan.drop_shallow_roots };
         git.apply(&ApplyRequest { folder: &repo, branch: "feat/x", bundle: &second_bundle, bundle_sha256: &second.bundle_sha256, bridge: Some(bridge), target_ref: "refs/pill/handoffs/feat/x", expected_commit: &c3, checkout: false, reads_only: true }).unwrap();
         assert_eq!(sh(&repo, &["merge-base", "HEAD", "refs/pill/handoffs/feat/x"]), b0, "{name}");
         assert_eq!(sh(&repo, &["diff", "--name-only", &format!("{c2}..{c3}")]), "new.txt", "{name}");
@@ -5285,4 +5285,336 @@ fn what_leaves_the_cache_outside_a_sync_is_kept_too() {
     assert_eq!(pinned(&cache), sorted(vec![one.clone(), two.clone(), seen.clone()]), "and not `wip/merged`, which main has");
     sh(&cache, &["gc", "-q", "--prune=now"]);
     assert!([&one, &two, &seen].iter().all(|sha| git.has_commit(&cache, sha) && !git.is_on_origin(&cache, sha).unwrap()));
+}
+
+// ------------------------------------------------- a bridge of several packs
+
+/// Split at 1 MiB (the least git splits at).
+fn split() -> BridgeLimits {
+    BridgeLimits { max_pack_bytes: 1 << 20, ..BridgeLimits::multipack(BRIDGE_COMMITS_MOST) }
+}
+
+/// Origin's `main` `n` commits on, each with a new 700 KiB file that will
+/// not compress: its tip.
+fn grow(dev: &Path, n: u64) -> String {
+    for i in 0..n {
+        commit_bytes(dev, &format!("clip{i}.bin"), &noise(700 << 10, 40 + i), &format!("M{i}"));
+    }
+    sh(dev, &["push", "-q", "origin", "main"]);
+    sh(dev, &["rev-parse", "HEAD"])
+}
+
+/// What a receiver is sent for origin's `commit`, as the hub makes it.
+struct Sent {
+    commit: String,
+    carried: String,
+    bundle: PathBuf,
+    plan: BridgePlan,
+}
+
+/// Cuts it for `repo`, in one pack at `<tmp>/one` or several in
+/// `<tmp>/packs`.
+fn cut_for(git: &Git, tmp: &Dir, bare: &Path, repo: &Path, commit: &str, limits: BridgeLimits, unshallow: bool) -> Result<Sent, String> {
+    let cache = tmp.at("cache.git");
+    git.sync_cache(&cache, &local(bare))?;
+    let bundle = tmp.at(&unique_name("fetch-"));
+    let carried = unique_name("pill-fetch/");
+    let base = git.bundle_commit(&cache, commit, &carried, &bundle)?;
+    let (needs, _) = bundle_header(&bundle)?;
+    let checked = git.check_prerequisites(repo, &base, &needs)?;
+    let (one, packs) = (tmp.at("one"), tmp.at("packs"));
+    let plan = if unshallow {
+        git.build_unshallow_bridge_from_with_limits(&cache, &checked.missing_prerequisites, &checked, Some(&base), limits, &one, &packs)?
+    } else {
+        git.build_bridge_for_with_limits(&cache, &checked.missing_prerequisites, Some(&base), &checked, limits, &one, &packs)?
+    };
+    Ok(Sent { commit: commit.to_owned(), carried, bundle, plan })
+}
+
+/// Lands it in `repo`, its packs those of `packs`.
+fn land(git: &Git, repo: &Path, sent: &Sent, packs: &[(PathBuf, String)]) -> Result<pill_git_handoff::Applied, String> {
+    let extra_packs: Vec<BridgePackFile<'_>> = packs[1..].iter().map(|(pack, sha256)| BridgePackFile { pack, sha256 }).collect();
+    let bridge = BridgeFiles { pack: &packs[0].0, sha256: &packs[0].1, extra_packs: &extra_packs, new_shallow_roots: &sent.plan.new_shallow_roots, drop_shallow_roots: &sent.plan.drop_shallow_roots };
+    let sha = sha256_file(&sent.bundle)?;
+    git.apply(&ApplyRequest { folder: repo, branch: &sent.carried, bundle: &sent.bundle, bundle_sha256: &sha, bridge: Some(bridge), target_ref: "refs/remotes/origin/main", expected_commit: &sent.commit, checkout: false, reads_only: true })
+}
+
+fn bridge_packs(plan: &BridgePlan) -> Vec<(PathBuf, String)> {
+    plan.packs.iter().map(|pack| (pack.path.clone(), pack.sha256.clone())).collect()
+}
+
+/// Whether nothing of a refused bridge is left: no pack, and nothing git was
+/// writing in the hub's cache.
+fn nothing_left(tmp: &Dir) -> bool {
+    let empty = |at: PathBuf| std::fs::read_dir(at).map_or(true, |mut entries| entries.next().is_none());
+    let writing = std::fs::read_dir(tmp.at("cache.git/objects/pack")).unwrap().flatten().any(|entry| entry.file_name().to_string_lossy().starts_with("tmp_"));
+    !tmp.at("one").exists() && empty(tmp.at("packs")) && !writing
+}
+
+/// A bridge past one pack comes in several, to a shallow checkout and a full
+/// one: each stands alone, and once they are in the history is whole.
+#[test]
+fn a_bridge_past_one_pack_lands_from_several_in_a_shallow_and_a_full_checkout() {
+    let tmp = Dir::new("several");
+    let git = Git::default();
+    let (bare, dev, b0) = origin(&tmp);
+    let shallow = sandbox(&tmp, "shallow", &bare);
+    let full = full_clone(&tmp, "full", &bare);
+    let tip = grow(&dev, 4);
+    for (repo, was_shallow) in [(&shallow, true), (&full, false)] {
+        let sent = cut_for(&git, &tmp, &bare, repo, &tip, split(), false).unwrap();
+        let plan = &sent.plan;
+        assert_eq!((plan.packs.len(), plan.commits), (3, 3), "a file a pack: {plan:?}");
+        assert_eq!((plan.bytes, plan.sha256.as_str()), (plan.packs.iter().map(|p| p.bytes).sum(), plan.packs[0].sha256.as_str()));
+        for pack in &plan.packs {
+            assert!(pack.bytes <= 1 << 20 && std::fs::metadata(&pack.path).unwrap().len() == pack.bytes);
+            assert_eq!(sha256_file(&pack.path).unwrap(), pack.sha256);
+            // Alone in an empty repository: no delta on another pack's.
+            let alone = tmp.at(&unique_name("alone-"));
+            sh(&tmp.0, &["init", "-q", "--bare", alone.to_str().unwrap()]);
+            sh(&alone, &["index-pack", "-o", alone.join("x.idx").to_str().unwrap(), pack.path.to_str().unwrap()]);
+        }
+        assert!(!tmp.at("one").exists(), "the pack given up on is gone");
+        // Cut again over what is there, as a hub that tries again does.
+        let sent = cut_for(&git, &tmp, &bare, repo, &tip, split(), false).unwrap();
+        let applied = land(&git, repo, &sent, &bridge_packs(&sent.plan)).unwrap();
+        assert!(applied.bridged && applied.commit == tip);
+        sh(repo, &["fsck", "--full", "--no-progress"]);
+        assert_eq!(is_shallow(repo), was_shallow);
+        assert_eq!(sh(repo, &["merge-base", "HEAD", "refs/remotes/origin/main"]), b0);
+        assert_eq!(sh(repo, &["diff", "--name-only", "HEAD..refs/remotes/origin/main"]).lines().count(), 4);
+        assert_eq!(sh(repo, &["log", "--format=%s", "HEAD..refs/remotes/origin/main"]), "M3\nM2\nM1\nM0");
+    }
+}
+
+/// Within one pack it is one, as ever; and a receiver that takes one alone
+/// is refused past it, with nothing written for several.
+#[test]
+fn a_bridge_within_one_pack_is_one_and_past_it_is_refused_to_a_receiver_of_one() {
+    let tmp = Dir::new("one-pack");
+    let git = Git::default();
+    let (bare, dev, _) = origin(&tmp);
+    let shallow = sandbox(&tmp, "shallow", &bare);
+    let full = full_clone(&tmp, "full", &bare);
+    let tip = grow(&dev, 3);
+    for repo in [&shallow, &full] {
+        let why = cut_for(&git, &tmp, &bare, repo, &tip, BridgeLimits::single(BRIDGE_COMMITS_MOST, 1 << 20), false).err().unwrap();
+        assert!(why.contains("past the 1 MiB the hub sends") && pill_git_handoff::is_past_bridge_bytes(&why), "{why}");
+        assert!(nothing_left(&tmp) && !tmp.at("packs").exists());
+        let sent = cut_for(&git, &tmp, &bare, repo, &tip, BridgeLimits::multipack(BRIDGE_COMMITS_MOST), false).unwrap();
+        assert_eq!((sent.plan.packs.len(), &sent.plan.packs[0].path), (1, &tmp.at("one")));
+        assert!(!tmp.at("packs").exists());
+        land(&git, repo, &sent, &bridge_packs(&sent.plan)).unwrap();
+        std::fs::remove_file(tmp.at("one")).unwrap();
+    }
+}
+
+/// One file larger than a pack is split at comes in a pack of its own, up to
+/// the most one pack may be; past that, or past what they may take together
+/// or number, the bridge is refused and nothing is left.
+#[test]
+fn a_file_past_the_split_has_a_pack_of_its_own_and_every_limit_refuses_cleanly() {
+    let tmp = Dir::new("limits");
+    let git = Git::default();
+    let (bare, dev, _) = origin(&tmp);
+    let repos = [sandbox(&tmp, "shallow", &bare), full_clone(&tmp, "full", &bare)];
+    commit_bytes(&dev, "film.bin", &noise(3 << 20, 9), "film");
+    let tip = grow(&dev, 3);
+    // The bridge: 3 MiB, and two of 700 KiB.
+    for repo in &repos {
+        for (limits, said) in [
+            (BridgeLimits { max_single_pack_bytes: 2 << 20, ..split() }, "one file in the bridge packs to 4 MiB, past the 2 MiB the hub sends in one pack"),
+            // Known from the cache's disk, before a pack is written.
+            (BridgeLimits { max_total_bytes: 2 << 20, ..split() }, "the bridge would be \u{2248}5 MiB, past the 2 MiB the hub sends"),
+            (BridgeLimits { max_total_bytes: 3 << 20, ..split() }, "the bridge's packs are 5 MiB, past the 3 MiB the hub sends"),
+            (BridgeLimits { max_packs: 2, ..split() }, "past the 2 the hub sends"),
+        ] {
+            let why = cut_for(&git, &tmp, &bare, repo, &tip, limits, false).err().unwrap();
+            assert!(why.contains(said), "{why}");
+            assert!(nothing_left(&tmp), "{said}");
+        }
+        let sent = cut_for(&git, &tmp, &bare, repo, &tip, split(), false).unwrap();
+        assert_eq!(sent.plan.packs.iter().filter(|pack| pack.bytes > 3 << 20).count(), 1, "{:?}", sent.plan);
+        land(&git, repo, &sent, &bridge_packs(&sent.plan)).unwrap();
+        sh(repo, &["fsck", "--full", "--no-progress"]);
+        pill_git_handoff::remove_packs_dir(&tmp.at("packs"));
+        assert!(!tmp.at("packs").exists());
+    }
+}
+
+/// Every pack is checked before the repository is touched: one changed, one
+/// too large, all too large together, or too many. One git cannot read, its
+/// digest right, leaves the shallow boundary where it was.
+#[test]
+fn a_bridge_with_one_bad_pack_leaves_the_checkout_as_it_was() {
+    let tmp = Dir::new("bad-pack");
+    let git = Git::default();
+    let (bare, dev, _) = origin(&tmp);
+    let repo = sandbox(&tmp, "shallow", &bare);
+    let tip = grow(&dev, 4);
+    let sent = cut_for(&git, &tmp, &bare, &repo, &tip, split(), false).unwrap();
+    let good = bridge_packs(&sent.plan);
+    let held = || (sh(&repo, &["count-objects", "-v"]), shallow_of(&repo));
+    let before = held();
+
+    for i in 0..good.len() {
+        let mut packs = good.clone();
+        packs[i].1 = "0".repeat(64);
+        assert!(land(&git, &repo, &sent, &packs).unwrap_err().contains("digest does not match"), "pack {i}");
+        assert_eq!(held(), before);
+    }
+    let named = |sha: &str| vec![good[0].clone(), (good[1].0.clone(), sha.to_owned())];
+    assert!(land(&git, &repo, &sent, &named("not a digest")).is_err());
+    // (Sparse: nothing that large is written.)
+    let sparse = |name: &str, bytes: u64| {
+        let at = tmp.at(name);
+        std::fs::File::create(&at).unwrap().set_len(bytes).unwrap();
+        (at, "0".repeat(64))
+    };
+    let large = sparse("large", GIT_HANDOFF_BRIDGE_SINGLE_MOST + 1);
+    assert!(land(&git, &repo, &sent, &[good[0].clone(), large]).unwrap_err().contains("is 513 MiB, past the 512 MiB"));
+    let half = sparse("half", GIT_HANDOFF_BRIDGE_SINGLE_MOST);
+    assert!(land(&git, &repo, &sent, &[good[0].clone(), half.clone(), half]).unwrap_err().contains("past the 1024 MiB"));
+    let many = vec![good[0].clone(); GIT_HANDOFF_BRIDGE_PACKS_MOST + 1];
+    assert!(land(&git, &repo, &sent, &many).unwrap_err().contains("at most 32 packs, not 33"));
+    assert_eq!(held(), before);
+
+    // The one with the commits, installed last: every other is in by then.
+    let junk = tmp.at("junk");
+    std::fs::write(&junk, "not a pack").unwrap();
+    let mut packs = good.clone();
+    packs[0] = (junk.clone(), sha256_file(&junk).unwrap());
+    assert!(land(&git, &repo, &sent, &packs).unwrap_err().contains("could not be installed"));
+    assert_eq!(shallow_of(&repo), before.1);
+    sh(&repo, &["rev-list", "--objects", "--quiet", "HEAD"]);
+    // And the right ones land over what that left.
+    land(&git, &repo, &sent, &good).unwrap();
+    sh(&repo, &["fsck", "--full", "--no-progress"]);
+}
+
+/// Every point an install of several packs may end at, short of the last,
+/// leaves what it was for still missing: asked again it is bridged again, and
+/// is whole. `receiver` makes a checkout of the name it is given.
+fn ends_midway_and_is_bridged_again(tmp: &Dir, bare: &Path, tip: &str, unshallow: bool, receiver: &dyn Fn(&str) -> PathBuf) {
+    let git = Git::default();
+    let cache = tmp.at("cache.git");
+    let junk = tmp.at("junk");
+    std::fs::write(&junk, "not a pack").unwrap();
+    let many = cut_for(&git, tmp, bare, &receiver("counted"), tip, split(), unshallow).unwrap().plan.packs.len();
+    assert!(many > 2, "enough to end between: {many}");
+    for bad in 0..many {
+        let repo = receiver(&format!("ends-at-{bad}"));
+        let sent = cut_for(&git, tmp, bare, &repo, tip, split(), unshallow).unwrap();
+        let holds_commit = |pack: &Path| sh(&cache, &["verify-pack", "-v", pack.to_str().unwrap()]).lines().any(|line| line.split_whitespace().nth(1) == Some("commit"));
+        let with_commits: Vec<bool> = sent.plan.packs.iter().map(|pack| holds_commit(&pack.path)).collect();
+        assert!(with_commits[0] && !with_commits[1..].contains(&true), "every commit in the first pack: {with_commits:?}");
+        let (needs, _) = bundle_header(&sent.bundle).unwrap();
+        let base = sh(&cache, &["rev-parse", &format!("{tip}^1")]);
+        let asked = || {
+            let checked = git.check_prerequisites(&repo, &base, &needs).unwrap();
+            (checked.has_base, checked.missing_prerequisites, checked.shallow_roots)
+        };
+        let held = || std::fs::read_dir(repo.join(".git/objects/pack")).unwrap().flatten().filter(|entry| entry.path().extension().is_some_and(|ext| ext == "pack")).count();
+        let (before, packs_before) = (asked(), held());
+        assert!(!before.1.is_empty());
+
+        // One git cannot read in this pack's place: those after it are in.
+        let mut packs = bridge_packs(&sent.plan);
+        packs[bad] = (junk.clone(), sha256_file(&junk).unwrap());
+        assert!(land(&git, &repo, &sent, &packs).unwrap_err().contains("could not be installed"));
+        assert_eq!(held() - packs_before, many - 1 - bad, "installed from the last to the first");
+        assert_eq!(asked(), before, "ended at {bad}: still missing");
+
+        // Asked and cut again, as the hub does, never the old plan.
+        for again in 0.. {
+            assert!(again < 5, "it deepens each time");
+            let sent = cut_for(&git, tmp, bare, &repo, tip, split(), unshallow).unwrap();
+            land(&git, &repo, &sent, &bridge_packs(&sent.plan)).unwrap();
+            if !unshallow || !is_shallow(&repo) {
+                break;
+            }
+        }
+        sh(&repo, &["fsck", "--full", "--no-progress"]);
+        sh(&repo, &["rev-list", "--objects", "--quiet", "refs/remotes/origin/main"]);
+        assert_eq!(sh(&repo, &["rev-parse", "refs/remotes/origin/main"]), tip);
+    }
+}
+
+#[test]
+fn an_install_ended_midway_is_bridged_again_in_a_shallow_and_a_full_checkout() {
+    let tmp = Dir::new("midway");
+    let (bare, dev, _) = origin(&tmp);
+    // Origin as it was, for checkouts from before.
+    let early = tmp.at("early.git");
+    sh(&tmp.0, &["clone", "-q", "--bare", &file_url(&bare), early.to_str().unwrap()]);
+    let tip = grow(&dev, 4);
+    // (git packs a tagged commit before others that are not.)
+    sh(&dev, &["tag", "v1", "HEAD~2"]);
+    sh(&dev, &["push", "-q", "origin", "v1"]);
+    ends_midway_and_is_bridged_again(&tmp, &bare, &tip, false, &|name| sandbox(&tmp, &format!("shallow-{name}"), &early));
+    ends_midway_and_is_bridged_again(&tmp, &bare, &tip, false, &|name| full_clone(&tmp, &format!("full-{name}"), &early));
+}
+
+/// So for an unshallowing over a merge of two commits each with files of its
+/// own, which are listed commit by commit.
+#[test]
+fn an_unshallow_ended_midway_is_bridged_again() {
+    let tmp = Dir::new("midway-deep");
+    let (bare, dev, b0) = origin(&tmp);
+    let clips = |name: &str, seed: u64| {
+        for n in 0..2 {
+            std::fs::write(dev.join(format!("{name}{n}.bin")), noise(700 << 10, seed + n)).unwrap();
+        }
+        sh(&dev, &["add", "."]);
+        sh(&dev, &["commit", "-q", "-m", name]);
+    };
+    clips("clip-main", 80);
+    sh(&dev, &["checkout", "-q", "-b", "side", &b0]);
+    clips("clip-side", 90);
+    sh(&dev, &["checkout", "-q", "main"]);
+    sh(&dev, &["merge", "-q", "--no-ff", "--no-commit", "side"]);
+    sh(&dev, &["rm", "-q", "-f", "clip*.bin"]);
+    sh(&dev, &["commit", "-q", "-m", "merged"]);
+    sh(&dev, &["push", "-q", "origin", "main"]);
+    let tip = sh(&dev, &["rev-parse", "HEAD"]);
+    ends_midway_and_is_bridged_again(&tmp, &bare, &tip, true, &|name| sandbox(&tmp, name, &bare));
+}
+
+/// A checkout over one commit past what a pack carries is unshallowed all
+/// the same, that commit's window alone in several packs; to a receiver of
+/// one pack it is refused as ever.
+#[test]
+fn an_unshallow_over_a_commit_past_one_pack_carries_it_in_several() {
+    // A little past one pack, and past twice it (told from the disk alone).
+    for files in [2u64, 4] {
+        let tmp = Dir::new("giant");
+        let git = Git::default();
+        let (bare, dev, _) = origin(&tmp);
+        for n in 0..files {
+            std::fs::write(dev.join(format!("clip{n}.bin")), noise(700 << 10, 60 + n)).unwrap();
+        }
+        sh(&dev, &["add", "."]);
+        sh(&dev, &["commit", "-q", "-m", "giant"]);
+        sh(&dev, &["rm", "-q", "clip*.bin"]);
+        let tip = commit_file(&dev, "after.txt", "x\n", "after");
+        sh(&dev, &["push", "-q", "origin", "main"]);
+        let repo = sandbox(&tmp, "recv", &bare);
+        let why = cut_for(&git, &tmp, &bare, &repo, &tip, BridgeLimits::single(UNSHALLOW_COMMITS_MOST, 1 << 20), true).err().unwrap();
+        assert!(why.contains("would exceed the 1 MiB the hub carries") && pill_git_handoff::is_past_bridge_bytes(&why), "{why}");
+        let small = BridgeLimits { max_total_bytes: 1 << 20, ..split() };
+        let why = cut_for(&git, &tmp, &bare, &repo, &tip, small, true).err().unwrap();
+        assert!(why.contains("past the 1 MiB the hub sends") && why.contains("fetch-depth: 0"), "{why}");
+        assert!(nothing_left(&tmp));
+
+        let mut cuts = Vec::new();
+        while is_shallow(&repo) {
+            assert!(cuts.len() < 5, "it deepens each time: {cuts:?}");
+            let sent = cut_for(&git, &tmp, &bare, &repo, &tip, split(), true).unwrap();
+            land(&git, &repo, &sent, &bridge_packs(&sent.plan)).unwrap();
+            sh(&repo, &["fsck", "--full", "--no-progress"]);
+            cuts.push(sent.plan.packs.len());
+        }
+        assert!(cuts[0] > 1 && cuts[1..].iter().all(|packs| *packs == 1), "the giant commit's window alone is split: {cuts:?}");
+        assert_eq!(count(&repo, "HEAD"), 4);
+    }
 }

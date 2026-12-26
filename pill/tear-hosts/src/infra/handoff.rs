@@ -275,7 +275,7 @@ impl GitApp {
                 self.git.sync_cache(&self.cache, &self.remote())?;
                 Some(self.git.build_bridge_for(&self.cache, &checked.missing_prerequisites, Some(&info.base_commit), &checked, BRIDGE_COMMITS_MOST, GIT_HANDOFF_BRIDGE_MOST, &pack)?)
             };
-            let bridge = plan.as_ref().map(|plan| BridgeFiles { pack: &pack, sha256: &plan.sha256, new_shallow_roots: &plan.new_shallow_roots, drop_shallow_roots: &plan.drop_shallow_roots });
+            let bridge = plan.as_ref().map(|plan| BridgeFiles { pack: &pack, sha256: &plan.sha256, extra_packs: &[], new_shallow_roots: &plan.new_shallow_roots, drop_shallow_roots: &plan.drop_shallow_roots });
             let applied = self.git.apply(&ApplyRequest { folder: &self.receiver, branch: BRANCH, bundle: &arrived, bundle_sha256: &info.bundle_sha256, bridge, target_ref: TARGET, expected_commit: &info.commit, checkout: false, reads_only: true });
             let _ = std::fs::remove_file(&pack);
             applied.map(|applied| applied.bridged)
