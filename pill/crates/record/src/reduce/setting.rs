@@ -5052,13 +5052,23 @@ pub(crate) fn by_thread(ctx: &mut Ctx, command: &Command) -> R<Output> {
     };
     // A heavy job sent to a sandbox runs on no machine of the member's: it
     // runs unasked only when it does no more than the thread could do
-    // itself (`job::sandbox_unasked` says when), and is asked otherwise. It
+    // itself (`job::sandbox_unasked_reason` says when), and is asked otherwise. It
     // is the thread's own, so the record keeps it as the thread's.
+    // What holds one that is asked is kept with its `setting.asked`, for the
+    // thread to read: never which place, provider or compartment it is.
+    let mut sandbox_why: Option<String> = None;
     if let Command::JobStart(a) = command {
         if let Some(sandbox) = &a.sandbox {
-            // Never one that packs or unpacks on a machine the thread, kept
-            // in a cloud sandbox, may not act on itself.
-            if !uncovered && super::containment::allows(ctx, &row, command)? && super::job::sandbox_unasked(ctx, &row, a, sandbox)? {
+            sandbox_why = if uncovered {
+                Some("a named target, place, or sandbox provider is outside this thread's reach".to_owned())
+            } else if !super::containment::allows(ctx, &row, command)? {
+                // Never one that packs or unpacks on a machine the thread,
+                // kept in a cloud sandbox, may not act on itself.
+                Some("this thread runs in a cloud sandbox and cannot pack or unpack on that machine unasked".to_owned())
+            } else {
+                super::job::sandbox_unasked_reason(ctx, &row, a, sandbox)?
+            };
+            if sandbox_why.is_none() {
                 return super::run(ctx, command);
             }
         }
@@ -5356,6 +5366,9 @@ pub(crate) fn by_thread(ctx: &mut Ctx, command: &Command) -> R<Output> {
         let mut detail = json!({ "command": command.name(), "by": Actor::Thread { thread: thread.clone() }, "role": row.role, "ask": ask.id });
         if let Some(themes) = themes {
             detail[THEMES_SAID] = themes;
+        }
+        if let Some(why) = sandbox_why {
+            detail["why"] = json!(why);
         }
         ctx.emit(EventKind::SettingAsked, ctx::row_ref(&row), detail);
     }

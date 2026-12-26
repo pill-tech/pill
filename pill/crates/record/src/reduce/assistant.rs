@@ -3878,7 +3878,7 @@ const SEALED_ASSISTANT: &str = "the owner's assistant thread is in a sealed comp
 
 /// Whether the owner's assistant reaches a thread: one with no side (itself,
 /// a parent or its root) in a sealed compartment.
-fn open_thread(ctx: &Ctx, thread: &Thread) -> R<bool> {
+pub(crate) fn open_thread(ctx: &Ctx, thread: &Thread) -> R<bool> {
     open_thread_on(ctx.conn, thread)
 }
 

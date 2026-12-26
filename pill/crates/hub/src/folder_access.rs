@@ -323,3 +323,33 @@ impl Files {
         Some(home)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::file_write::Home;
+    use serde_json::json;
+
+    /// Held to folders on its machine, a Home thread uses none the owner's
+    /// assistant alone gave it: only the member's yes opens one. With every
+    /// folder allowed it is among those given it, as a job's folder is
+    /// weighed (`given`).
+    #[test]
+    fn a_folder_the_owners_assistant_gave_opens_nothing_on_a_fine_grained_machine() {
+        let mut home = Home::new("allowed-on", true);
+        let given = home.given.clone();
+        let studio = home.machine("Studio", 1);
+        home.set("r_thread", &given, "node", json!(studio));
+        let (id, node): (ThreadId, NodeId) = (given.parse().unwrap(), studio.parse().unwrap());
+        let allowed = |home: &Home, given: bool| allowed_on(&home.store, &id, &node, false, given).unwrap();
+        assert_eq!(allowed(&home, false), None, "every folder allowed");
+        assert_eq!(allowed(&home, true), Some(vec![Home::FOLDER.to_owned()]));
+
+        home.member(json!({ "name": "node.set_folder_access", "args": { "node": studio, "mode": "fine_grained" } }));
+        for as_given in [false, true] {
+            assert_eq!(allowed(&home, as_given), Some(Vec::new()), "held to folders, given none");
+        }
+        home.member(json!({ "name": "thread.allow_paths", "args": { "thread": given, "paths": [Home::FOLDER], "node": studio } }));
+        assert_eq!(allowed(&home, false), Some(vec![Home::FOLDER.to_owned()]), "the member's to give");
+    }
+}

@@ -628,6 +628,9 @@ fn a_cloud_sandboxs_hive_packs_and_unpacks_on_no_closed_machine() {
             if remote {
                 r.applies(&what, job(sandbox));
             } else {
+                // Why, naming neither the machine nor whose it is.
+                let applied = r.w.ok(World::agent(&r.talk), job(sandbox.clone()));
+                assert_eq!(events_of(&applied.events, EventKind::SettingAsked)[0].detail["why"], "this thread runs in a cloud sandbox and cannot pack or unpack on that machine unasked", "{what}");
                 r.asks(&what, job(sandbox));
                 assert_eq!(r.w.store.all::<Job>().unwrap().len(), jobs, "{what}: none was started");
             }

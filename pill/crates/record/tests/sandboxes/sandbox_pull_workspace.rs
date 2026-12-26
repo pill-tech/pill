@@ -172,6 +172,22 @@ fn a_folder_the_thread_was_given_is_never_widened_to_the_sandbox_workspace() {
     assert_eq!(b.tried(&t, pull(&["dist"], Some("/workspace"))), "asked");
 }
 
+/// A pull asked for in such a turn is told the sandbox's workspace among
+/// the folders it could land in.
+#[test]
+fn a_pull_asked_in_a_sandbox_turn_is_told_its_workspace() {
+    let mut b = bench();
+    let t = b.thread(None);
+    b.runs_in(&t, Some("/workspace"));
+    let applied = b.w.ok(World::agent(&t), in_sandbox(&t, pull(&["dist"], Some("/srv/other"))));
+    let said = events_of(&applied.events, EventKind::SettingAsked);
+    let own = format!("~/.pill/node/threads/{t}");
+    assert_eq!(
+        said[0].detail["why"],
+        format!("pull destination `/srv/other` is outside this thread's unasked write roots (`{own}`, sandbox workspace `/workspace`; this thread has no registered working folder \u{2014} pass `pull.to: \"{own}\"` to land in this thread's own folder unasked)")
+    );
+}
+
 /// Spec 3: once the turn ends, or for a turn on a real node, the workspace
 /// is gone and trusted no more.
 #[test]

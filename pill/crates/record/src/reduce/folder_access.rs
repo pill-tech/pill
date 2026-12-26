@@ -215,7 +215,7 @@ pub(crate) fn allowed_there(ctx: &Ctx, thread: &Thread, node: &NodeId) -> R<Vec<
     let line: Vec<&str> = line.iter().map(String::as_str).collect();
     let mut out = pill_proto::folders_granted_on(thread, project.as_ref().map(|project| &project.settings), node, &line);
     if !in_cloud(ctx, thread)? && machine_of(ctx, thread)?.as_ref() == Some(node) {
-        if let Some(folder) = trusted_folder(ctx, thread, 0)?.filter(|folder| !out.contains(folder)) {
+        if let Some(folder) = trusted_folder(ctx, thread)?.filter(|folder| !out.contains(folder)) {
             out.push(folder);
         }
     }
@@ -257,13 +257,24 @@ fn seen_lineage(ctx: &Ctx, thread: &Thread) -> R<Vec<String>> {
     Ok(seen)
 }
 
-/// The folder `thread` works in, when the member, the hub or its project's
-/// Hive gave it, or it lies in one the thread that started it was given:
-/// never one a thread named past its own. As `hub::file_write::trusted_folder`
+/// The folder `thread` works in, when the member, the hub, its project's
+/// Hive or, outside projects, the owner's assistant ([`assistant_gave`])
+/// gave it, or it lies in one the thread that started it was given: never
+/// one any other thread named past its own. As `hub::file_write::trusted_folder`
 /// reads it, a helper's in its starter's own folder in Pill's state too. What
 /// a sandbox job may bring files back into, and what a thread held to folders
 /// uses beside those it was allowed.
-pub(crate) fn trusted_folder(ctx: &Ctx, thread: &Thread, depth: usize) -> R<Option<String>> {
+pub(crate) fn trusted_folder(ctx: &Ctx, thread: &Thread) -> R<Option<String>> {
+    trusted_from(ctx, thread, 0, Some(thread))
+}
+
+/// [`trusted_folder`], `depth` starters up. `at_home`: the thread the walk
+/// began at, while every one since, it included, is outside projects and no
+/// contact's conversation. The owner's assistant gives a folder only there
+/// ([`assistant_gave`]), so nothing it gave a Home thread crosses into a
+/// project by a discussion or a helper that thread started in one.
+fn trusted_from(ctx: &Ctx, thread: &Thread, depth: usize, at_home: Option<&Thread>) -> R<Option<String>> {
+    let at_home = at_home.filter(|_| thread.project.is_none() && !thread.contact_conversation());
     let Some(folder) = thread.folder.as_deref().filter(|folder| !folder.trim().is_empty()) else { return Ok(None) };
     let line = seen_lineage(ctx, thread)?;
     let line: Vec<&str> = line.iter().map(String::as_str).collect();
@@ -277,14 +288,54 @@ pub(crate) fn trusted_folder(ctx: &Ctx, thread: &Thread, depth: usize) -> R<Opti
             None => false,
             Some(starter) if !pill_proto::sees_thread(&super::reach::reaching(ctx, thread)?, &super::reach::reaching(ctx, &starter)?) => false,
             Some(starter) if starter.project.is_some() && starter.project == thread.project && super::job::is_hive(ctx, &starter)? => true,
+            Some(starter) if gave_at_home(ctx, at_home, thread, &starter)? => true,
             Some(starter) => {
-                trusted_folder(ctx, &starter, depth + 1)?.is_some_and(|theirs| path_within(&folder, &[theirs]))
+                trusted_from(ctx, &starter, depth + 1, at_home)?.is_some_and(|theirs| path_within(&folder, &[theirs]))
                     || (pill_proto::own_thread_workspace_path(&folder, starter.id.as_str()) && !super::ask::reads_only(ctx, &starter.id)?)
             }
         },
         _ => false,
     };
     Ok(trusted.then_some(folder))
+}
+
+/// Whether `starter` gave `thread` its folder as the owner's assistant
+/// ([`assistant_gave`]), for the thread the walk began at (`at_home`, none
+/// once it left Home): never where either is held to folders
+/// ([`fine_held_for_home`]), as only the member gives one there.
+fn gave_at_home(ctx: &Ctx, at_home: Option<&Thread>, thread: &Thread, starter: &Thread) -> R<bool> {
+    let Some(root) = at_home else { return Ok(false) };
+    Ok(assistant_gave(ctx, thread, starter)? && !fine_held_for_home(ctx, root)? && !fine_held_for_home(ctx, thread)?)
+}
+
+/// Whether `thread`, outside every project, is or may come to be held to
+/// folders ([`FolderAccessMode::FineGrained`]) where it runs: on its
+/// machine, else its place's; on none yet, where the workspace or any
+/// machine of it is. A machine the record has no row for is as the
+/// workspace says. The record's side of `hub::file_write::fine_held_for_home`,
+/// by the same rules.
+fn fine_held_for_home(ctx: &Ctx, thread: &Thread) -> R<bool> {
+    let workspace = ctx.get::<Workspace>(WORKSPACE_KEY)?.map(|row| row.folder_access).unwrap_or_default();
+    let fine = |node: &Node| effective_folder_access(workspace, node, None) == FolderAccessMode::FineGrained;
+    Ok(match machine_of(ctx, thread)? {
+        Some(node) => ctx.get::<Node>(node.as_str())?.map_or(workspace == FolderAccessMode::FineGrained, |node| fine(&node)),
+        None => workspace == FolderAccessMode::FineGrained || ctx.list::<Node>("1", &[])?.iter().any(|node| node.is_machine() && fine(node)),
+    })
+}
+
+/// Whether `starter`, which started `thread`, is the owner's assistant
+/// giving a thread of its own its folder, as a project's Hive gives its
+/// workers theirs: both outside every project, neither a contact's
+/// conversation, `starter` the one the workspace names now, with no side in
+/// a sealed compartment, and not one that only reads. The record's side of
+/// `hub::file_write::assistant_gave`, by the same rules.
+fn assistant_gave(ctx: &Ctx, thread: &Thread, starter: &Thread) -> R<bool> {
+    if thread.project.is_some() || starter.project.is_some() || thread.contact_conversation() || starter.contact_conversation() {
+        return Ok(false);
+    }
+    Ok(crate::hub::owners_assistant_in(ctx.conn)?.as_ref() == Some(&starter.id)
+        && super::assistant::open_thread(ctx, starter)?
+        && !super::ask::reads_only(ctx, &starter.id)?)
 }
 
 /// Whether a job of `target`'s that `caller` starts may take `folder` off
@@ -351,4 +402,188 @@ pub(crate) fn held_in(ctx: &Ctx, settings: Option<&ProjectSettings>, node: Optio
         Some(node) => ctx.get::<Node>(node.as_str())?.as_ref().is_some_and(fine),
         None => ctx.list::<Node>("1", &[])?.iter().any(fine),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    //! What [`trusted_folder`] says of a Home thread the owner's assistant
+    //! started, on rows no command makes (its assistant reading only, or
+    //! under sealed work): each fails closed on its own.
+
+    use pill_proto::command::{Command, CompartmentCreate, ProjectCreate, ProjectSetCompartment, RoleCreate, ThreadCreate};
+    use pill_proto::*;
+    use serde_json::{json, Value};
+
+    use super::{allowed_there, trusted_folder};
+    use crate::ctx::Ctx;
+    use crate::reduce::job::{pull_lands_unasked, sandbox_unasked_reason};
+    use crate::{RecordStore, SqliteStore};
+
+    const FOLDER: &str = "/srv/guide";
+
+    fn read<T: serde::de::DeserializeOwned>(value: Value) -> T {
+        serde_json::from_value(value).unwrap()
+    }
+
+    fn done(store: &mut SqliteStore, n: &str, by: &Actor, command: Command) -> String {
+        match store.apply(&Envelope::new(n, by.clone(), command), 1_000).unwrap_or_else(|why| panic!("{n}: {why:?}")).output {
+            Output::Created { row } => row.id,
+            _ => String::new(),
+        }
+    }
+
+    fn contact(tier: Tier) -> AssistantSession {
+        AssistantSession { session_context: SessionContext::MessageAssistant, contact_id: IdGen::new().id(1), contact_name: "Noor".into(), contact_tier: tier, line: "iMessage".into(), agent: false, stored: false, reads: false }
+    }
+
+    #[test]
+    fn the_owners_assistant_gives_a_home_thread_its_folder_and_fails_closed() {
+        let mut store = SqliteStore::in_memory().unwrap();
+        let me = Actor::Member { member: store.init("A workspace", "The owner", 1_000).unwrap() };
+        let assistant = done(&mut store, "assistant", &me, Command::ThreadCreate(read::<ThreadCreate>(json!({ "title": "Assistant" }))));
+        let by = Actor::Thread { thread: assistant.parse().unwrap() };
+        let thread = done(&mut store, "thread", &by, Command::ThreadCreate(read::<ThreadCreate>(json!({ "title": "Guide", "folder": FOLDER }))));
+        let vault = done(&mut store, "vault", &me, Command::ProjectCreate(read::<ProjectCreate>(json!({ "name": "Vault" }))));
+        let wall = done(&mut store, "wall", &me, Command::CompartmentCreate(read::<CompartmentCreate>(json!({ "name": "A", "sealed": true }))));
+        done(&mut store, "sealed", &me, Command::ProjectSetCompartment(read::<ProjectSetCompartment>(json!({ "project": vault, "compartment": wall }))));
+        let sealed_work = done(&mut store, "work", &me, Command::ThreadCreate(read::<ThreadCreate>(json!({ "title": "Sealed work", "project": vault }))));
+        let reader = done(&mut store, "reader", &me, Command::RoleCreate(read::<RoleCreate>(json!({ "scope": { "kind": "project", "project": vault }, "name": "reader", "reads_only": true }))));
+
+        store
+            .in_test_ctx(by, |ctx| {
+                let started: Thread = ctx.need(&thread)?;
+                let starter: Thread = ctx.need(&assistant)?;
+                let starter_row = starter.clone();
+                let names = |ctx: &mut Ctx, id: Option<&str>| {
+                    let mut workspace: Workspace = ctx.need(WORKSPACE_KEY).unwrap();
+                    workspace.assistant_thread = id.map(|id| id.parse().unwrap());
+                    ctx.put(&mut workspace).unwrap();
+                };
+                // Each row as changed, then put back.
+                let trusts = |ctx: &mut Ctx, thread: &Thread, starter: &Thread| -> bool {
+                    for row in [thread, starter] {
+                        ctx.put(&mut row.clone()).unwrap();
+                    }
+                    let found = trusted_folder(ctx, thread).unwrap();
+                    assert!(found.is_none() || found.as_deref() == thread.folder.as_deref(), "{found:?}");
+                    for row in [&started, &starter_row] {
+                        ctx.put(&mut row.clone()).unwrap();
+                    }
+                    found.is_some()
+                };
+
+                assert!(!trusts(ctx, &started, &starter), "a Home thread that is not the assistant");
+                names(ctx, Some(&thread));
+                assert!(!trusts(ctx, &started, &starter), "another thread is the assistant");
+                names(ctx, Some(&assistant));
+                assert!(trusts(ctx, &started, &starter));
+                assert!(trusts(ctx, &started, &Thread { assistant: Some(contact(Tier::Owner)), ..starter.clone() }), "tagged with the owner's own contact");
+
+                assert!(!trusts(ctx, &Thread { folder: None, ..started.clone() }, &starter), "no folder");
+                assert!(!trusts(ctx, &Thread { assistant: Some(contact(Tier::Trusted)), ..started.clone() }, &starter), "a contact's conversation");
+                assert!(!trusts(ctx, &started, &Thread { assistant: Some(contact(Tier::Trusted)), ..starter.clone() }), "started by one");
+                assert!(!trusts(ctx, &started, &Thread { role: Some(reader.parse().unwrap()), ..starter.clone() }), "a starter that only reads");
+                let project: Option<ProjectId> = Some(vault.parse().unwrap());
+                assert!(!trusts(ctx, &started, &Thread { project: project.clone(), ..starter.clone() }), "the assistant in a sealed project");
+                assert!(!trusts(ctx, &Thread { project, ..started.clone() }, &starter), "a thread in a project");
+                // Both under the same sealed work, so they see each other:
+                // the assistant is not open, and gives nothing from there.
+                let under = Some(rows::ThreadParent { thread: sealed_work.parse().unwrap(), parent_as: ParentAs::Helper });
+                let (inside, behind) = (Thread { parent: under.clone(), ..started.clone() }, Thread { parent: under, ..starter.clone() });
+                for row in [&inside, &behind] {
+                    ctx.put(&mut row.clone())?;
+                }
+                assert!(sees_thread(&super::super::reach::reaching(ctx, &inside)?, &super::super::reach::reaching(ctx, &behind)?), "the premise: on one side of the wall");
+                assert!(!trusts(ctx, &inside, &behind), "the assistant under sealed work");
+                assert!(trusts(ctx, &started, &starter), "put back");
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// Fine-grained folder access stays the member's to open: a folder the
+    /// owner's assistant alone gave is neither trusted nor among those
+    /// allowed where the thread, or the one it had it from, is or may come
+    /// to be held to folders. As `hub::file_write`'s test of the same cases.
+    #[test]
+    fn the_owners_assistant_gives_no_folder_where_a_thread_is_held_to_folders() {
+        use FolderAccessMode::{AllFolders, FineGrained};
+        let mut store = SqliteStore::in_memory().unwrap();
+        let me = Actor::Member { member: store.init("A workspace", "The owner", 1_000).unwrap() };
+        let assistant = done(&mut store, "assistant", &me, Command::ThreadCreate(read::<ThreadCreate>(json!({ "title": "Assistant" }))));
+        let by = Actor::Thread { thread: assistant.parse().unwrap() };
+        let given = done(&mut store, "given", &by, Command::ThreadCreate(read::<ThreadCreate>(json!({ "title": "Guide", "folder": FOLDER }))));
+        let child = done(&mut store, "child", &Actor::Thread { thread: given.parse().unwrap() }, Command::ThreadCreate(read::<ThreadCreate>(json!({ "title": "Child" }))));
+        let mut pair = |name: &str, key: &str| -> NodeId { done(&mut store, name, &me, read(json!({ "name": "node.pair", "args": { "name": name, "public_key": format!("sha256:{}", key.repeat(32)) } }))).parse().unwrap() };
+        let (studio, laptop) = (pair("Studio", "01"), pair("Laptop", "02"));
+        let unknown: NodeId = IdGen::new().id(99);
+        store
+            .in_test_ctx(by, |ctx| {
+                let mut workspace: Workspace = ctx.need(WORKSPACE_KEY)?;
+                workspace.assistant_thread = Some(assistant.parse().unwrap());
+                ctx.put(&mut workspace)?;
+                let at_studio = ctx.list::<Place>("1", &[])?.into_iter().find(|place| place.node.as_ref() == Some(&studio)).expect("its place").id;
+                let (nowhere, on) = ((None, None), |node: &NodeId| (Some(node.clone()), None));
+                // The workspace's word, the studio's own, where each thread
+                // is, and whether each is given the folder.
+                for (what, mode, own, given_at, child_at, given_trusted, child_trusted) in [
+                    ("every folder, everywhere", AllFolders, None, nowhere.clone(), nowhere.clone(), true, true),
+                    ("on no machine yet, one of them fine-grained", AllFolders, Some(FineGrained), nowhere.clone(), nowhere.clone(), false, false),
+                    ("on no machine yet, the workspace fine-grained", FineGrained, Some(AllFolders), nowhere.clone(), nowhere.clone(), false, false),
+                    ("on the fine-grained one", AllFolders, Some(FineGrained), on(&studio), on(&studio), false, false),
+                    ("its place on the fine-grained one", AllFolders, Some(FineGrained), (None, Some(at_studio.clone())), (None, Some(at_studio)), false, false),
+                    ("on the other one", AllFolders, Some(FineGrained), on(&laptop), on(&laptop), true, true),
+                    ("only the child on the fine-grained one", AllFolders, Some(FineGrained), on(&laptop), on(&studio), true, false),
+                    ("only its starter on the fine-grained one", AllFolders, Some(FineGrained), on(&studio), on(&laptop), false, false),
+                    ("on one opened in a fine-grained workspace", FineGrained, Some(AllFolders), on(&studio), on(&studio), true, true),
+                    ("on one with no row", AllFolders, None, on(&unknown), on(&unknown), true, true),
+                    ("on one with no row, the workspace fine-grained", FineGrained, None, on(&unknown), on(&unknown), false, false),
+                ] {
+                    let mut workspace: Workspace = ctx.need(WORKSPACE_KEY)?;
+                    workspace.folder_access = mode;
+                    ctx.put(&mut workspace)?;
+                    let mut node: Node = ctx.need(studio.as_str())?;
+                    node.folder_access = own;
+                    ctx.put(&mut node)?;
+                    for (id, (node, place)) in [(&given, given_at), (&child, child_at)] {
+                        let mut row: Thread = ctx.need(id)?;
+                        (row.node, row.place) = (node, place);
+                        ctx.put(&mut row)?;
+                    }
+                    for (id, trusted) in [(&given, given_trusted), (&child, child_trusted)] {
+                        let row: Thread = ctx.need(id)?;
+                        assert_eq!(trusted_folder(ctx, &row)?.is_some(), trusted, "{what}: {}", row.title);
+                        if let Some(node) = super::machine_of(ctx, &row)? {
+                            assert_eq!(allowed_there(ctx, &row, &node)?.contains(&FOLDER.to_owned()), trusted, "{what}: {}", row.title);
+                        }
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// What holds a contact's conversation's job (refused before any
+    /// reducer, so weighed straight), and what is kept of a path that would
+    /// hide or break the line it is said on.
+    #[test]
+    fn a_contacts_job_and_an_odd_path_are_said_plainly() {
+        let mut store = SqliteStore::in_memory().unwrap();
+        let me = Actor::Member { member: store.init("A workspace", "The owner", 1_000).unwrap() };
+        let id = done(&mut store, "thread", &me, Command::ThreadCreate(read::<ThreadCreate>(json!({ "title": "Guide", "folder": FOLDER }))));
+        let job: pill_proto::command::JobStart = read(json!({ "thread": id, "command": "make", "sandbox": { "upload": false, "pull": { "paths": ["out"], "to": "/srv/`other`\n\u{202E}x" } } }));
+        let sandbox = job.sandbox.clone().unwrap();
+        store
+            .in_test_ctx(Actor::Thread { thread: id.parse().unwrap() }, |ctx| {
+                let row: Thread = ctx.need(&id)?;
+                assert!(!pull_lands_unasked(ctx, &row, &sandbox)?);
+                let said = sandbox_unasked_reason(ctx, &row, &job, &sandbox)?.expect("asked");
+                assert!(said.starts_with("pull destination `/srv/'other'x` is outside") && !said.contains(char::is_control), "{said:?}");
+                let hers = Thread { assistant: Some(contact(Tier::Trusted)), ..row };
+                let said = sandbox_unasked_reason(ctx, &hers, &job, &sandbox)?;
+                assert_eq!(said.as_deref(), Some("contact conversations require approval for sandbox jobs"), "none of her paths");
+                Ok(())
+            })
+            .unwrap();
+    }
 }

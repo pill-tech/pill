@@ -6142,6 +6142,25 @@ pub(crate) fn command_note(tool: &str, applied: &pill_proto::Applied) -> Option<
     answer_note(tool, &applied.output).map(|note| (note.to_owned(), false))
 }
 
+/// Why a thread's sandbox job was asked first, and of whom, as the record
+/// kept it with the ask (`setting.asked`'s `why`): said in the answer, so
+/// the thread can start it again another way instead of waiting. None for a
+/// job that started, an ask that is held or not open (it reaches nobody),
+/// or one with no reason kept (a job in no sandbox).
+fn job_asked_note(tool: &str, applied: &pill_proto::Applied) -> Option<String> {
+    let pill_proto::Output::Raised { ask } = &applied.output else { return None };
+    if tool != "job_start" || ask.state != AskState::Open || ask.held.is_some() {
+        return None;
+    }
+    let why = applied
+        .events
+        .iter()
+        .filter(|event| event.kind == pill_proto::EventKind::SettingAsked && event.detail["ask"] == ask.id.as_str())
+        .find_map(|event| event.detail["why"].as_str())?;
+    let dest = if ask.for_hive.is_some() { "Hive" } else { "Inbox" };
+    Some(format!("Sent to {dest} for approval: {}.", why.trim_end_matches('.')))
+}
+
 /// The provider a thread's `sandbox_provider.update` gives the heavy jobs
 /// to with no word of how big one may be: what [`larger_jobs_note`] is
 /// said of. None for any other call.
@@ -8213,6 +8232,10 @@ impl Tools {
                         }
                         answer["note"] = json!(note);
                     }
+                    // A sandbox job asked first: why, and of whom.
+                    if let Some(note) = job_asked_note(&frame.tool, &applied) {
+                        add_note(&mut answer, &note);
+                    }
                     if let pill_proto::Output::Deliverable {
                         deliverable:
                             pill_proto::DeliverableOut::Registered { deliverable, .. }
@@ -10067,6 +10090,38 @@ mod tests {
         replayed.replayed = true;
         assert_eq!(command_note("ask_raise", &replayed), Some((ASK_RAISED_NOTE.to_owned(), false)));
         assert_eq!(command_note("item_close", &applied(Output::Done, Vec::new())), None);
+    }
+
+    /// A sandbox job asked first says why and of whom, by the record's own
+    /// word for that ask; nothing for an ask that reaches nobody, one with
+    /// no reason kept, another ask's reason, or another tool.
+    #[test]
+    fn a_sandbox_job_asked_first_says_why_and_of_whom() {
+        use pill_proto::{Applied, EventKind, Output, Revision};
+        let ask = |more: Value| -> pill_proto::Ask {
+            let mut row = json!({ "id": "ask_01JD0000000000000000000001", "title": "Run a job", "state": "open", "parts": [], "raised": { "by": { "kind": "hub" }, "at": 1_900_000_000_000_u64 }, "rev": 7, "created_rev": 7 });
+            row.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            serde_json::from_value(row).expect("an ask")
+        };
+        let asked = |detail: Value| -> pill_proto::Event {
+            serde_json::from_value(json!({ "seq": 1, "rev": 7, "at": 1, "actor": { "kind": "hub" }, "cause": { "kind": "tick" }, "kind": EventKind::SettingAsked.as_str(), "row": { "kind": "thread", "id": "thr_01JD0000000000000000000001" }, "detail": detail })).expect("an event")
+        };
+        let why = |ask: &str| asked(json!({ "command": "job.start", "ask": ask, "why": "it is outside." }));
+        let applied = |ask: pill_proto::Ask, events: Vec<pill_proto::Event>| Applied { revision: Revision(7), events, output: Output::Raised { ask: Box::new(ask) }, replayed: false };
+        let own = "ask_01JD0000000000000000000001";
+
+        let raised = applied(ask(json!({})), vec![why("ask_01JD0000000000000000000002"), why(own)]);
+        assert_eq!(job_asked_note("job_start", &raised).as_deref(), Some("Sent to Inbox for approval: it is outside."));
+        assert_eq!(job_asked_note("ask_raise", &raised), None, "another tool");
+        let hives = applied(ask(json!({ "for_hive": "thr_01JD0000000000000000000009" })), vec![why(own)]);
+        assert_eq!(job_asked_note("job_start", &hives).as_deref(), Some("Sent to Hive for approval: it is outside."));
+        assert_eq!(job_asked_note("job_start", &applied(ask(json!({ "held": 5 })), vec![why(own)])), None, "held: it reaches nobody");
+        assert_eq!(job_asked_note("job_start", &applied(ask(json!({ "state": "withdrawn" })), vec![why(own)])), None, "answered by a standing approval");
+        for events in [Vec::new(), vec![why("ask_01JD0000000000000000000002")], vec![asked(json!({ "ask": own }))]] {
+            assert_eq!(job_asked_note("job_start", &applied(ask(json!({})), events)), None, "no reason kept of it");
+        }
+        let started = Applied { revision: Revision(7), events: vec![why(own)], output: Output::Created { row: pill_proto::RowRef::new(pill_proto::RowKind::Job, "job_01JD0000000000000000000001") }, replayed: false };
+        assert_eq!(job_asked_note("job_start", &started), None);
     }
 
     /// Heavy jobs given to a provider with no word of how big one may be:

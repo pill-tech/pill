@@ -12,6 +12,7 @@ mod eval_tool_surface;
 mod feature_gates;
 mod hillclimb_20b;
 mod hillclimb_5c;
+mod job_asked_why;
 mod served_schemas;
 mod telemetry;
 mod tool_budgets;

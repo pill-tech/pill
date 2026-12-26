@@ -281,12 +281,13 @@ struct Granted {
 /// task's paths, the paths of items it filed or claimed, its project's
 /// shared folders, what it was let read on a node.
 pub(crate) fn writable_roots(store: &pill_record::SqliteStore, row: &Thread) -> Result<Vec<String>, pill_record::StoreError> {
-    Ok(trusted_folder(store, row, 0)?.into_iter().collect())
+    Ok(trusted_folder(store, row)?.into_iter().collect())
 }
 
 /// The folder `row` works in, when it may write it: one the member or the
 /// hub gave it (a thread they started), or its project's Hive did (a
-/// thread Hive started); else one inside a folder the thread that started
+/// thread Hive started), or, outside projects, the owner's assistant
+/// ([`assistant_gave`]); else one inside a folder the thread that started
 /// it may write, looked up its starters at most [`HELPER_WALK_LIMIT`]
 /// deep (past that, none: fail closed). Never one a thread widened.
 ///
@@ -297,7 +298,17 @@ pub(crate) fn writable_roots(store: &pill_record::SqliteStore, row: &Thread) -> 
 /// gave it a folder of its own (that folder alone: `<W>/notes.xlsx` beside
 /// it stays the starter's). A starter across a sealed wall from it trusts
 /// nothing: the walk fails closed.
-fn trusted_folder(store: &pill_record::SqliteStore, row: &Thread, depth: usize) -> Result<Option<String>, pill_record::StoreError> {
+fn trusted_folder(store: &pill_record::SqliteStore, row: &Thread) -> Result<Option<String>, pill_record::StoreError> {
+    trusted_from(store, row, 0, Some(row))
+}
+
+/// [`trusted_folder`], `depth` starters up. `at_home`: the thread the walk
+/// began at, while every one since, it included, is outside projects and no
+/// contact's conversation. The owner's assistant gives a folder only there
+/// ([`assistant_gave`]), so nothing it gave a Home thread crosses into a
+/// project by a discussion or a helper that thread started in one.
+fn trusted_from(store: &pill_record::SqliteStore, row: &Thread, depth: usize, at_home: Option<&Thread>) -> Result<Option<String>, pill_record::StoreError> {
+    let at_home = at_home.filter(|_| row.project.is_none() && !row.contact_conversation());
     let line = crate::files::seen_workspace_lineage(store, row)?;
     let Some(folder) = crate::files::works_in_line(row.folder.as_deref(), &line) else { return Ok(None) };
     if depth >= HELPER_WALK_LIMIT {
@@ -309,14 +320,58 @@ fn trusted_folder(store: &pill_record::SqliteStore, row: &Thread, depth: usize) 
             None => false,
             Some(starter) if !pill_proto::sees_thread(&crate::reach::reaching(store, row)?, &crate::reach::reaching(store, &starter)?) => false,
             Some(starter) if is_projects_hive(store, &starter, row.project.as_ref())? => true,
+            Some(starter) if gave_at_home(store, at_home, row, &starter)? => true,
             Some(starter) => {
-                trusted_folder(store, &starter, depth + 1)?.is_some_and(|theirs| pill_proto::path_within(&folder, &[theirs]))
+                trusted_from(store, &starter, depth + 1, at_home)?.is_some_and(|theirs| pill_proto::path_within(&folder, &[theirs]))
                     || (pill_proto::own_thread_workspace_path(&folder, starter.id.as_str()) && !crate::runner::reads_only_of(store, &starter)?)
             }
         },
         _ => false,
     };
     Ok(trusted.then_some(folder))
+}
+
+/// Whether `starter` gave `row` its folder as the owner's assistant
+/// ([`assistant_gave`]), for the thread the walk began at (`at_home`, none
+/// once it left Home): never where either is held to folders
+/// ([`fine_held_for_home`]), as only the member gives one there.
+fn gave_at_home(store: &pill_record::SqliteStore, at_home: Option<&Thread>, row: &Thread, starter: &Thread) -> Result<bool, pill_record::StoreError> {
+    let Some(root) = at_home else { return Ok(false) };
+    Ok(assistant_gave(store, row, starter)? && !fine_held_for_home(store, root)? && !fine_held_for_home(store, row)?)
+}
+
+/// Whether `row`, outside every project, is or may come to be held to
+/// folders ([`pill_proto::FolderAccessMode::FineGrained`]) where it runs: on its
+/// machine, else its place's; on none yet, where the workspace or any
+/// machine of it is. A machine the record has no row for is as the
+/// workspace says. The hub's side of
+/// `record::reduce::folder_access::fine_held_for_home`, by the same rules.
+fn fine_held_for_home(store: &pill_record::SqliteStore, row: &Thread) -> Result<bool, pill_record::StoreError> {
+    let workspace = store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)?.map(|row| row.folder_access).unwrap_or_default();
+    let fine = |node: &pill_proto::Node| pill_proto::effective_folder_access(workspace, node, None) == pill_proto::FolderAccessMode::FineGrained;
+    let machine = match (&row.node, &row.place) {
+        (Some(node), _) => Some(node.clone()),
+        (None, Some(place)) => store.find::<Place>(place.as_str())?.and_then(|place| place.node),
+        (None, None) => None,
+    };
+    Ok(match machine {
+        Some(node) => store.find::<pill_proto::Node>(node.as_str())?.map_or(workspace == pill_proto::FolderAccessMode::FineGrained, |node| fine(&node)),
+        None => workspace == pill_proto::FolderAccessMode::FineGrained || store.all::<pill_proto::Node>()?.iter().any(|node| node.is_machine() && fine(node)),
+    })
+}
+
+/// Whether `starter`, which started `row`, is the owner's assistant giving
+/// a thread of its own its folder, as a project's Hive gives its workers
+/// theirs: both outside every project, neither a contact's conversation,
+/// `starter` the one the workspace names now, with no side in a sealed
+/// compartment, and not one that only reads. The hub's side of
+/// `record::reduce::folder_access::assistant_gave`, by the same rules.
+fn assistant_gave(store: &pill_record::SqliteStore, row: &Thread, starter: &Thread) -> Result<bool, pill_record::StoreError> {
+    if row.project.is_some() || starter.project.is_some() || row.contact_conversation() || starter.contact_conversation() {
+        return Ok(false);
+    }
+    let named = store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)?.and_then(|workspace| workspace.assistant_thread);
+    Ok(named.as_ref() == Some(&starter.id) && store.assistant_thread_open(starter)? && !crate::runner::reads_only_of(store, starter)?)
 }
 
 /// Whether `thread` is a discussion with `project`'s Hive: in that
@@ -1880,6 +1935,102 @@ impl Writes<'_> {
     }
 }
 
+/// A record on disk with the owner's assistant and a Home thread it started
+/// in a folder, for the tests of what that thread may write
+/// (`folder_access`'s among them). Rows no command makes are written
+/// straight, on a connection of their own.
+#[cfg(test)]
+pub(crate) struct Home {
+    pub(crate) store: pill_record::SqliteStore,
+    db: rusqlite::Connection,
+    dir: std::path::PathBuf,
+    me: Actor,
+    said: usize,
+    pub(crate) assistant: String,
+    pub(crate) given: String,
+}
+
+#[cfg(test)]
+impl Home {
+    pub(crate) const FOLDER: &'static str = "/srv/guide";
+
+    /// `named`: the workspace names the assistant as it does his own.
+    pub(crate) fn new(name: &str, named: bool) -> Home {
+        let dir = std::env::temp_dir().join(format!("pill-home-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("record.db");
+        let mut store = pill_record::SqliteStore::open(&path).unwrap();
+        let me = Actor::Member { member: store.init("A workspace", "The owner", Home::NOW).unwrap() };
+        let db = rusqlite::Connection::open(&path).unwrap();
+        let mut home = Home { store, db, dir, me, said: 0, assistant: String::new(), given: String::new() };
+        home.assistant = home.member(serde_json::json!({ "name": "thread.create", "args": { "title": "Assistant" } }));
+        home.given = home.thread(&home.assistant.clone(), serde_json::json!({ "title": "Guide", "folder": Home::FOLDER }));
+        if named {
+            home.names(&home.assistant.clone());
+        }
+        home
+    }
+
+    const NOW: i64 = 1_800_000_000_000;
+
+    /// `actor`'s command, taken: the id of what it made, if anything.
+    fn apply(&mut self, actor: Actor, command: serde_json::Value) -> String {
+        use pill_record::RecordStore;
+        self.said += 1;
+        let parsed: pill_proto::Command = serde_json::from_value(command.clone()).unwrap_or_else(|why| panic!("{command}: {why}"));
+        match self.store.apply(&pill_proto::Envelope::new(format!("c{}", self.said), actor, parsed), Home::NOW).unwrap_or_else(|why| panic!("{command}: {why:?}")).output {
+            pill_proto::Output::Created { row } => row.id,
+            pill_proto::Output::Raised { ask } => panic!("{command}: asked: {}", ask.title),
+            _ => String::new(),
+        }
+    }
+
+    pub(crate) fn member(&mut self, command: serde_json::Value) -> String {
+        self.apply(self.me.clone(), command)
+    }
+
+    pub(crate) fn by(&mut self, thread: &str, command: serde_json::Value) -> String {
+        self.apply(Actor::Thread { thread: thread.parse().unwrap() }, command)
+    }
+
+    /// A thread `starter` starts.
+    pub(crate) fn thread(&mut self, starter: &str, args: serde_json::Value) -> String {
+        self.by(starter, serde_json::json!({ "name": "thread.create", "args": args }))
+    }
+
+    /// A machine the member pairs.
+    pub(crate) fn machine(&mut self, name: &str, key: u8) -> String {
+        self.member(serde_json::json!({ "name": "node.pair", "args": { "name": name, "public_key": format!("sha256:{}", format!("{key:02x}").repeat(32)) } }))
+    }
+
+    /// A row's field, written straight.
+    pub(crate) fn set(&self, table: &str, id: &str, field: &str, value: serde_json::Value) {
+        let changed = self.db.execute(&format!("UPDATE {table} SET body = json_set(body, ?1, json(?2)) WHERE id = ?3"), rusqlite::params![format!("$.{field}"), value.to_string(), id]).unwrap();
+        assert_eq!(changed, 1, "{table} {id}");
+    }
+
+    /// The workspace names `thread` as the owner's assistant.
+    pub(crate) fn names(&self, thread: &str) {
+        self.set("r_workspace", pill_proto::WORKSPACE_KEY, "assistant_thread", serde_json::json!(thread));
+    }
+
+    pub(crate) fn row(&self, thread: &str) -> Thread {
+        self.store.find::<Thread>(thread).unwrap().unwrap()
+    }
+
+    pub(crate) fn roots(&self, thread: &str) -> Vec<String> {
+        writable_roots(&self.store, &self.row(thread)).unwrap()
+    }
+}
+
+#[cfg(test)]
+impl Drop for Home {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2091,6 +2242,124 @@ mod tests {
         assert!(roots(&store, &across).is_empty(), "never across a sealed wall");
         assert_eq!(crate::files::seen_workspace_lineage(&store, &row(&store, &across)).unwrap(), vec![across.clone()], "its line, held to what it sees");
         assert_eq!(crate::files::seen_workspace_lineage(&store, &row(&store, &helper)).unwrap(), vec![helper.clone(), given.to_string()]);
+    }
+
+    /// The owner's assistant gives a Home thread it starts its folder to
+    /// write, by the rules the record holds a sandbox job's pull to
+    /// (`record::reduce::folder_access`'s test of the same cases): never one
+    /// of a contact's, in a project, or started by an assistant that only
+    /// reads, is under sealed work or in a project, or is not the one the
+    /// workspace names. Rows no command makes are written straight.
+    #[test]
+    fn a_home_thread_writes_the_folder_the_owners_assistant_gave_it_and_fails_closed() {
+        use pill_proto::Tier;
+        use serde_json::{json, Value};
+
+        let mut home = Home::new("gave", false);
+        let (assistant, given) = (home.assistant.clone(), home.given.clone());
+        let inside = home.thread(&given, json!({ "title": "Inside", "folder": "/srv/guide/site" }));
+        let apart = home.thread(&given, json!({ "title": "Apart", "folder": "/srv/elsewhere" }));
+        let bare = home.thread(&assistant, json!({ "title": "No folder" }));
+        let vault = home.member(json!({ "name": "project.create", "args": { "name": "Vault" } }));
+        let wall = home.member(json!({ "name": "compartment.create", "args": { "name": "A", "sealed": true } }));
+        home.member(json!({ "name": "project.set_compartment", "args": { "project": vault, "compartment": wall } }));
+        let sealed_work = home.member(json!({ "name": "thread.create", "args": { "title": "Sealed work", "project": vault } }));
+        let reader = home.member(json!({ "name": "role.create", "args": { "scope": { "kind": "project", "project": vault }, "name": "reader", "reads_only": true } }));
+        let contact = |tier: Tier| {
+            json!(pill_proto::AssistantSession { session_context: pill_proto::SessionContext::MessageAssistant, contact_id: pill_proto::IdGen::new().id(1), contact_name: "Noor".into(), contact_tier: tier, line: "iMessage".into(), agent: false, stored: false, reads: false })
+        };
+
+        assert!(home.roots(&given).is_empty(), "a Home thread that is not the assistant");
+        home.names(&bare);
+        assert!(home.roots(&given).is_empty(), "another thread is the assistant");
+        home.names(&assistant);
+        assert_eq!(home.roots(&given), vec![Home::FOLDER.to_owned()]);
+        assert_eq!(home.roots(&inside), vec!["/srv/guide/site".to_owned()], "inside its starter's");
+        assert!(home.roots(&apart).is_empty(), "a folder its starter, no assistant, named");
+        assert!(home.roots(&bare).is_empty(), "no folder");
+
+        let under_sealed = json!({ "thread": sealed_work, "as": "helper" });
+        for (what, trusted, changes) in [
+            ("tagged with the owner's own contact", true, vec![(&assistant, "assistant", contact(Tier::Owner))]),
+            ("a contact's conversation", false, vec![(&given, "assistant", contact(Tier::Trusted))]),
+            ("started by a contact's conversation", false, vec![(&assistant, "assistant", contact(Tier::Trusted))]),
+            ("a starter that only reads", false, vec![(&assistant, "role", json!(reader))]),
+            ("the assistant in a sealed project", false, vec![(&assistant, "project", json!(vault))]),
+            ("a thread in a project", false, vec![(&given, "project", json!(vault))]),
+            ("both under the same sealed work", false, vec![(&assistant, "parent", under_sealed.clone()), (&given, "parent", under_sealed)]),
+        ] {
+            for (id, field, value) in &changes {
+                home.set("r_thread", id, field, value.clone());
+            }
+            assert_eq!(!home.roots(&given).is_empty(), trusted, "{what}");
+            for (id, field, _) in &changes {
+                home.set("r_thread", id, field, Value::Null);
+            }
+            assert_eq!(home.roots(&given), vec![Home::FOLDER.to_owned()], "{what}: put back");
+        }
+    }
+
+    /// What the owner's assistant gave a Home thread never crosses into a
+    /// project: not by a discussion that thread starts there, which takes
+    /// its folder, nor by a thread it started that is moved there.
+    #[test]
+    fn a_folder_the_owners_assistant_gave_never_crosses_into_a_project() {
+        use serde_json::json;
+
+        let mut home = Home::new("crossing", true);
+        let given = home.given.clone();
+        let project = home.member(json!({ "name": "project.create", "args": { "name": "Film" } }));
+        let talk = home.by(&given, json!({ "name": "discussion.create", "args": { "project": project, "title": "Cut", "first_message": "Which cut?", "from_thread": given } }));
+        let child = home.thread(&given, json!({ "title": "Child" }));
+        for id in [&talk, &child] {
+            assert_eq!(home.row(id).folder.as_deref(), Some(Home::FOLDER), "the premise: it takes its starter's folder");
+        }
+        assert!(home.roots(&talk).is_empty(), "a discussion in a project");
+        assert_eq!(home.roots(&child), vec![Home::FOLDER.to_owned()], "the premise: written while at home");
+        home.member(json!({ "name": "thread.move", "args": { "thread": child, "project": project } }));
+        assert_eq!(home.row(&child).project.as_ref().map(ToString::to_string), Some(project), "the premise: moved");
+        assert!(home.roots(&child).is_empty(), "a thread moved into a project");
+        assert_eq!(home.roots(&given), vec![Home::FOLDER.to_owned()], "its starter, still at home");
+    }
+
+    /// Fine-grained folder access stays the member's to open: a folder the
+    /// owner's assistant alone gave is no root where the thread, or the one
+    /// it had it from, is or may come to be held to folders.
+    #[test]
+    fn the_owners_assistant_gives_no_folder_where_a_thread_is_held_to_folders() {
+        use serde_json::{json, Value};
+
+        let mut home = Home::new("fine", true);
+        let given = home.given.clone();
+        let child = home.thread(&given, json!({ "title": "Child" }));
+        let (studio, laptop) = (home.machine("Studio", 1), home.machine("Laptop", 2));
+        let at_studio = home.store.all::<Place>().unwrap().into_iter().find(|place| place.node.as_ref().is_some_and(|node| node.as_str() == studio)).unwrap().id;
+        let unknown: NodeId = pill_proto::IdGen::new().id(99);
+        // The workspace's word, the studio's own, where each thread is, and
+        // whether each writes the folder. The laptop says nothing of its own.
+        let (all, fine) = (json!("all_folders"), json!("fine_grained"));
+        for (what, workspace, own, given_at, child_at, given_writes, child_writes) in [
+            ("every folder, everywhere", &all, Value::Null, None, None, true, true),
+            ("on no machine yet, one of them fine-grained", &all, fine.clone(), None, None, false, false),
+            ("on no machine yet, the workspace fine-grained", &fine, all.clone(), None, None, false, false),
+            ("on the fine-grained one", &all, fine.clone(), Some(("node", studio.as_str())), Some(("node", studio.as_str())), false, false),
+            ("its place on the fine-grained one", &all, fine.clone(), Some(("place", at_studio.as_str())), Some(("place", at_studio.as_str())), false, false),
+            ("on the other one", &all, fine.clone(), Some(("node", laptop.as_str())), Some(("node", laptop.as_str())), true, true),
+            ("only the child on the fine-grained one", &all, fine.clone(), Some(("node", laptop.as_str())), Some(("node", studio.as_str())), true, false),
+            ("only its starter on the fine-grained one", &all, fine.clone(), Some(("node", studio.as_str())), Some(("node", laptop.as_str())), false, false),
+            ("on one opened in a fine-grained workspace", &fine, all.clone(), Some(("node", studio.as_str())), Some(("node", studio.as_str())), true, true),
+            ("on one with no row", &all, Value::Null, Some(("node", unknown.as_str())), Some(("node", unknown.as_str())), true, true),
+            ("on one with no row, the workspace fine-grained", &fine, Value::Null, Some(("node", unknown.as_str())), Some(("node", unknown.as_str())), false, false),
+        ] {
+            home.set("r_workspace", pill_proto::WORKSPACE_KEY, "folder_access", workspace.clone());
+            home.set("r_node", &studio, "folder_access", own);
+            for (id, at) in [(&given, given_at), (&child, child_at)] {
+                for field in ["node", "place"] {
+                    home.set("r_thread", id, field, at.filter(|(named, _)| *named == field).map_or(Value::Null, |(_, id)| json!(id)));
+                }
+            }
+            assert_eq!((!home.roots(&given).is_empty(), !home.roots(&child).is_empty()), (given_writes, child_writes), "{what}");
+        }
     }
 
     /// P1-1: what a thread may write is what the member, the hub or its

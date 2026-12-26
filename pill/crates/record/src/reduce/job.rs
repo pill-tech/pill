@@ -10,7 +10,7 @@
 //! folder of logins, for a thread of the owner's; its own, for anyone),
 //! runs unasked when the
 //! thread may do as much itself (it reads and writes, and its approvals ask
-//! nothing first: [`sandbox_unasked`]); a project's Hive runs such a job
+//! nothing first: [`sandbox_unasked_reason`]); a project's Hive runs such a job
 //! for a thread under it so too. A thread under a Hive that may asks Hive
 //! instead of the member for such a job (`setting::asks_member`).
 //! `job.stop` is the member's, the thread's it runs for, or a thread's over
@@ -853,7 +853,7 @@ fn check_place(ctx: &Ctx, a: &JobStart, thread: &Thread, target: Option<&ExecTar
 /// the thread it runs for is a contact's conversation, and neither only
 /// reads; the job makes a sandbox of its own and lets it be destroyed once
 /// it ends, or keeps it bounded (`ttl_s` of eight hours at most, on
-/// providers each known to end it then, [`kept_bounded`]: one kept with
+/// providers each known to end it then, [`kept_unbounded`]: one kept with
 /// none runs on, and bills, until someone destroys it); or it runs in a
 /// sandbox a job kept that the caller owns ([`owns_kept_sandbox`]), never
 /// one of another thread's or project's; the folder it sends, and the one
@@ -864,19 +864,29 @@ fn check_place(ctx: &Ctx, a: &JobStart, thread: &Thread, target: Option<&ExecTar
 /// such jobs for the threads under it, one of a thread under it (one it
 /// answers for, `check`). Anything else is asked, naming what the job
 /// would do.
-pub(crate) fn sandbox_unasked(ctx: &Ctx, caller: &Thread, a: &JobStart, sandbox: &JobSandbox) -> R<bool> {
+///
+/// None where it runs unasked, else the first thing that holds it, for the
+/// thread that asks to read: one check for both, so what is said is what
+/// held it. It names nothing but the caller's own: never whose a sandbox is
+/// or where, another thread's folders, a provider or a compartment.
+pub(crate) fn sandbox_unasked_reason(ctx: &Ctx, caller: &Thread, a: &JobStart, sandbox: &JobSandbox) -> R<Option<String>> {
+    const CONTACTS: &str = "contact conversations require approval for sandbox jobs";
+    const KEPT: &str = "reusing this kept sandbox requires approval (it must be owned by this thread and timeout_s must fit within its remaining lifetime)";
+    let asked = |why: &str| Ok(Some(why.to_owned()));
     if caller.contact_conversation() {
-        return Ok(false);
+        return asked(CONTACTS);
     }
     let Some(target) = ctx.get::<Thread>(a.thread.as_str())? else {
-        return Ok(false);
+        return asked("target thread was not found");
     };
-    if sandbox.keep && !kept_bounded(ctx, sandbox, &super::reach::reaching(ctx, &target)?)? {
-        return Ok(false);
+    if sandbox.keep {
+        if let Some(why) = kept_unbounded(ctx, sandbox, &super::reach::reaching(ctx, &target)?)? {
+            return asked(why);
+        }
     }
     if let Some(id) = &sandbox.sandbox {
         if !owns_kept_sandbox(ctx, caller, sandbox, id)? {
-            return Ok(false);
+            return asked(KEPT);
         }
         // Never unasked in a kept sandbox it would outlive (`check` refuses
         // it outright), on the provider it runs on.
@@ -889,28 +899,77 @@ pub(crate) fn sandbox_unasked(ctx: &Ctx, caller: &Thread, a: &JobStart, sandbox:
             },
         };
         if outlives_kept(ctx, &providers, Some(caller), on.as_ref(), sandbox, id)?.is_some() {
-            return Ok(false);
+            return asked(KEPT);
         }
     }
     if target.contact_conversation() {
-        return Ok(false);
+        return asked(CONTACTS);
     }
     let own = a.thread == caller.id;
     if !own && !is_hive(ctx, caller)? {
-        return Ok(false);
+        return asked("starting a sandbox job for another thread requires approval");
     }
     if super::ask::reads_only(ctx, &caller.id)? || (!own && super::ask::reads_only(ctx, &target.id)?) {
-        return Ok(false);
+        return asked("read-only threads require approval for sandbox jobs");
     }
     if !upload_unasked(ctx, caller, &target, sandbox)? {
-        return Ok(false);
+        return asked("uploading the requested folder is outside the folders this thread may send unasked");
     }
     // Files brought back are written on the thread's machine: unasked only
     // where the thread may write ([`pull_lands_unasked`]).
     if sandbox.pull.is_some() && !pull_lands_unasked(ctx, &target, sandbox)? {
-        return Ok(false);
+        if !own {
+            return asked("pull destination is outside the target thread's unasked write roots");
+        }
+        return Ok(Some(pull_asked_reason(ctx, &target, sandbox)?));
     }
-    asks_nothing_first(ctx, caller)
+    if !asks_nothing_first(ctx, caller)? {
+        return asked("this thread's approval policy requires asking before running sandbox jobs");
+    }
+    Ok(None)
+}
+
+/// Whether [`sandbox_unasked_reason`] finds nothing to ask for.
+#[cfg(test)]
+fn sandbox_unasked(ctx: &Ctx, caller: &Thread, a: &JobStart, sandbox: &JobSandbox) -> R<bool> {
+    Ok(sandbox_unasked_reason(ctx, caller, a, sandbox)?.is_none())
+}
+
+/// Why `row`'s own job is asked for where its `pull` lands
+/// ([`pull_lands_unasked`]): where that is, and the folders it could land in
+/// unasked, each as the record names it (so `~/x` is seen beside a
+/// `/Users/...` that is not taken for it). Said to `row` alone, of its own
+/// folders.
+fn pull_asked_reason(ctx: &Ctx, row: &Thread, sandbox: &JobSandbox) -> R<String> {
+    let own = format!("~/.pill/node/threads/{}", row.id);
+    let threads_dir = super::item::threads_dir_of(ctx, row)?;
+    // Where its machine keeps it, when a pull there does land unasked.
+    let own = match &threads_dir {
+        Some(dir) => Some(format!("{}/{}", dir.trim_end_matches('/'), row.id)).filter(|there| pill_proto::own_thread_workspace_path_under(there, row.id.as_str(), Some(dir))).unwrap_or(own),
+        None => own,
+    };
+    let own = said_path(&own);
+    let to = said_path(sandbox.pull_to().unwrap_or("the thread's folder"));
+    let works_in = row.folder.as_deref().map(said_path).filter(|folder| !folder.is_empty());
+    let workspace = turn_workspace(ctx, row)?.map(|workspace| format!(", sandbox workspace `{}`", said_path(&workspace))).unwrap_or_default();
+    let outside = format!("pull destination `{to}` is outside this thread's unasked write roots");
+    if let Some(trusted) = super::folder_access::trusted_folder(ctx, row)? {
+        return Ok(format!("{outside} (`{own}`, working folder `{}`{workspace})", said_path(&trusted)));
+    }
+    let works_in = match works_in {
+        Some(works_in) => format!("working folder `{works_in}` is not a trusted write root"),
+        None => "this thread has no registered working folder".to_owned(),
+    };
+    // Told where to land it instead only where that is asked nothing more.
+    let instead = if asks_nothing_first(ctx, row)? { format!(" \u{2014} pass `pull.to: \"{own}\"` to land in this thread's own folder unasked") } else { String::new() };
+    Ok(format!("{outside} (`{own}`{workspace}; {works_in}{instead})"))
+}
+
+/// A path as a reason says it, in backticks: on one line, with nothing that
+/// would hide or reorder it ([`super::remote::odd_char`]) or end the
+/// backticks early.
+fn said_path(path: &str) -> String {
+    path.trim().chars().filter(|c| !super::remote::odd_char(*c)).map(|c| if c == '`' { '\'' } else { c }).collect()
 }
 
 /// Whether the files a job of `target`'s brings back land, unasked, where
@@ -932,7 +991,7 @@ pub(crate) fn pull_lands_unasked(ctx: &Ctx, target: &Thread, sandbox: &JobSandbo
 /// given: the one its turn runs in now, or one an ask to Hive kept from
 /// such a turn ([`Ask::for_hive_sandbox`], `setting::hive_may_start`).
 pub(crate) fn pull_lands_unasked_in(ctx: &Ctx, target: &Thread, sandbox: &JobSandbox, workspace: Option<String>) -> R<bool> {
-    let trusted = super::folder_access::trusted_folder(ctx, target, 0)?;
+    let trusted = super::folder_access::trusted_folder(ctx, target)?;
     Ok(match sandbox.pull_to() {
         Some(to) => {
             pill_proto::own_thread_workspace_path_under(to, target.id.as_str(), super::item::threads_dir_of(ctx, target)?.as_deref())
@@ -1045,23 +1104,22 @@ pub(crate) fn may_run_in(ctx: &Ctx, row: &Thread, provider: &SandboxProviderId) 
     Ok(false)
 }
 
-/// Whether a sandbox a job keeps is bounded: it is set a time to live
-/// (`ttl_s`, eight hours at most, [`JobSandbox::check`]) and every provider
-/// the job may run on is known to end its sandboxes when it runs out
-/// ([`SandboxProvider::sets_ttl`]), so a failover never keeps one unbounded.
-/// `reaching`: its thread's work, so a provider whose reach leaves it out,
-/// which the job never runs on, never makes it asked.
-fn kept_bounded(ctx: &Ctx, sandbox: &JobSandbox, reaching: &Reaching) -> R<bool> {
-    let Some(ttl) = sandbox.ttl_s else {
-        return Ok(false);
-    };
-    if ttl > pill_proto::sandbox_jobs::SANDBOX_TTL_MOST_S {
-        return Ok(false);
+/// Why a sandbox a job keeps is not bounded, or none where it is: it is set
+/// a time to live (`ttl_s`, eight hours at most, [`JobSandbox::check`]) and
+/// every provider the job may run on is known to end its sandboxes when it
+/// runs out ([`SandboxProvider::sets_ttl`]), so a failover never keeps one
+/// unbounded. `reaching`: its thread's work, so a provider whose reach
+/// leaves it out, which the job never runs on, never makes it asked. No
+/// provider is named, and one out of reach reads as one that is not there.
+fn kept_unbounded(ctx: &Ctx, sandbox: &JobSandbox, reaching: &Reaching) -> R<Option<&'static str>> {
+    if !sandbox.ttl_s.is_some_and(|ttl| (1..=pill_proto::sandbox_jobs::SANDBOX_TTL_MOST_S).contains(&ttl)) {
+        return Ok(Some("keeping a sandbox without a bounded ttl_s requires approval"));
     }
     let providers = ctx.get::<Workspace>(WORKSPACE_KEY)?.map(|w| w.sandbox_providers).unwrap_or_default();
     Ok(match pill_proto::sandbox_jobs::job_providers_for(&providers, sandbox, Some(reaching)) {
-        Ok(found) => found.iter().all(|p| p.sets_ttl()),
-        Err(_) => false,
+        Ok(found) if !found.is_empty() && found.iter().all(|p| p.sets_ttl()) => None,
+        Ok(_) => Some("keeping a sandbox requires approval because an eligible sandbox provider does not enforce automatic ttl_s expiry"),
+        Err(_) => Some("keeping a sandbox requires approval"),
     })
 }
 
@@ -2475,6 +2533,54 @@ mod tests {
                 Ok(())
             })
             .unwrap();
+    }
+
+    /// A kept sandbox is asked for what is so of it: no bounded time to
+    /// live, or a provider not known to end it then; and where no provider
+    /// may take the job, one its work does not reach reads as one that is
+    /// not there.
+    #[test]
+    fn a_kept_sandbox_is_asked_for_what_is_so_of_it() {
+        use super::sandbox_unasked_reason;
+        use pill_proto::command::{Command, JobStart, ReachSet};
+
+        let (mut store, thread, owner) = owned_store_with_thread("/srv/work/app", &[]);
+        let me = Actor::Member { member: owner };
+        let mut n = 0;
+        let mut said = |store: &mut SqliteStore, command: Command| {
+            n += 1;
+            store.apply(&Envelope::new(format!("kept-{n}"), me.clone(), command), 1_000).unwrap().output
+        };
+        let named = |value: serde_json::Value| serde_json::from_value::<Command>(value).unwrap();
+        let Output::Created { row: project } = said(&mut store, named(serde_json::json!({ "name": "project.create", "args": { "name": "Ops" } }))) else { panic!("no project") };
+        said(&mut store, named(serde_json::json!({ "name": "sandbox_provider.add", "args": { "kind": "integrated", "plugin": "boat.dev", "credential": "boat-api-key", "use_for_heavy_jobs": true } })));
+        said(&mut store, named(serde_json::json!({ "name": "sandbox_provider.add", "args": { "kind": "custom", "plugin": "/opt/lab", "name": "Lab", "fields": {} } })));
+        let providers = store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers;
+        let of = |name: &str| providers.iter().find(|p| p.name == name).unwrap().id.clone();
+        let (boat, lab) = (of("boat.dev"), of("Lab"));
+        let missing = SandboxProviderId::parse("sbx_01ARZ3NDEKTSV4RRFFQ69G5F01").unwrap();
+        let why = |store: &mut SqliteStore, provider: Option<&SandboxProviderId>, ttl_s: Option<u32>| {
+            let sandbox = JobSandbox { keep: true, ttl_s, provider: provider.cloned(), ..JobSandbox::default() };
+            let job = JobStart { secrets: Default::default(), id: None, thread: thread.clone(), command: "make".into(), place: None, sandbox: Some(sandbox.clone()), notify_on_end: None, node: None, folder: None };
+            store
+                .in_test_ctx(Actor::Thread { thread: thread.clone() }, |ctx| {
+                    let row: Thread = ctx.need(thread.as_str())?;
+                    sandbox_unasked_reason(ctx, &row, &job, &sandbox)
+                })
+                .unwrap()
+        };
+        for provider in [None, Some(&boat), Some(&lab), Some(&missing)] {
+            for ttl in [None, Some(0), Some(pill_proto::sandbox_jobs::SANDBOX_TTL_MOST_S + 1)] {
+                assert_eq!(why(&mut store, provider, ttl).as_deref(), Some("keeping a sandbox without a bounded ttl_s requires approval"), "{provider:?} {ttl:?}");
+            }
+        }
+        assert_eq!(why(&mut store, None, Some(10_800)), None, "boat.dev alone may run it");
+        assert_eq!(why(&mut store, Some(&lab), Some(10_800)).as_deref(), Some("keeping a sandbox requires approval because an eligible sandbox provider does not enforce automatic ttl_s expiry"));
+        let only = Reach { projects: ProjectReach::Only { projects: vec![project.id.parse().unwrap()] }, ..Reach::nowhere() };
+        said(&mut store, Command::ReachSet(ReachSet { target: ReachTarget::SandboxProvider { provider: lab.clone() }, reach: Some(only), force: true, inherit: false }));
+        for provider in [&lab, &missing] {
+            assert_eq!(why(&mut store, Some(provider), Some(10_800)).as_deref(), Some("keeping a sandbox requires approval"), "out of reach reads as not there");
+        }
     }
 
     /// Each word that a thread is in a cloud sandbox stands on its own; a

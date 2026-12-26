@@ -270,7 +270,7 @@ fn a_kept_sandbox_is_run_in_again_unasked_by_its_owner_alone() {
 /// `refused`.
 fn tried(w: &mut World, by: &ThreadId, sandbox: JobSandbox) -> &'static str {
     let n = w.store.all::<Job>().unwrap().len() + w.store.all::<Ask>().unwrap().len();
-    match w.store.apply(&Envelope::new(format!("try-{n}-{sandbox:?}"), World::agent(by), in_sandbox(by, sandbox)), w.now) {
+    match w.store.apply(&Envelope::new(format!("try-{n}-{by}-{sandbox:?}"), World::agent(by), in_sandbox(by, sandbox)), w.now) {
         Ok(applied) => outcome(&applied),
         Err(Rejected::Invalid { .. }) => "refused",
         Err(other) => panic!("{other:?}"),
@@ -1062,4 +1062,322 @@ fn a_sandbox_kept_with_no_time_to_live_keeps_its_job_until_destroyed() {
     assert_eq!(w.store.retire_jobs_and_runs(w.now, 1_000).unwrap().0, 1, "once destroyed, it goes");
     assert!(w.store.find::<Job>(keeper.as_str()).unwrap().is_none());
     assert!(w.store.kept_sandbox_jobs("sb-forever").unwrap().is_empty());
+}
+
+/// Why a job was asked first, as the record keeps it for the thread that
+/// asked (`setting.asked`'s `why`, of that very ask).
+fn why_asked(applied: &Applied) -> String {
+    let ask = raised_ask(applied);
+    let said = events_of(&applied.events, EventKind::SettingAsked);
+    assert_eq!(said.len(), 1, "{:?}", applied.events);
+    assert_eq!(said[0].detail["ask"], ask.id.as_str());
+    said[0].detail["why"].as_str().unwrap_or_else(|| panic!("no reason kept: {}", said[0].detail)).to_owned()
+}
+
+/// Why `by`'s own job is asked first.
+fn why(w: &mut World, by: &ThreadId, sandbox: JobSandbox) -> String {
+    why_asked(&w.ok(World::agent(by), in_sandbox(by, sandbox)))
+}
+
+fn pulls(folder: Option<&str>, to: Option<&str>) -> JobSandbox {
+    JobSandbox { folder: folder.map(str::to_owned), pull: Some(JobPull { paths: vec!["out".into()], to: to.map(str::to_owned) }), ..JobSandbox::default() }
+}
+
+/// A thread `by` starts in `folder`, outside every project.
+fn at_home(w: &mut World, by: Actor, folder: Option<&str>) -> ThreadId {
+    let mut create = new_thread(None, "At home");
+    create.folder = folder.map(str::to_owned);
+    made(&w.ok(by, Command::ThreadCreate(create)))
+}
+
+const GUIDE: &str = "/Users/ardud/Documents/assistant/housekeeper-guide";
+
+/// The owner's assistant gives a Home thread it starts its folder, as a
+/// project's Hive gives its workers theirs: what the thread's jobs bring
+/// back lands there unasked, and nowhere beside it. A thread that one
+/// starts in turn is held to a folder inside.
+#[test]
+fn a_folder_the_owners_assistant_gives_a_home_thread_takes_its_pulls_unasked() {
+    let mut w = World::new();
+    boat(&mut w);
+    crate::remote_commands::imessage(&mut w);
+    let assistant = crate::remote_commands::owners_assistant(&mut w);
+    let t = at_home(&mut w, World::agent(&assistant), Some(GUIDE));
+    let (inside, sent) = (format!("{GUIDE}/build"), format!("{GUIDE}/site"));
+    for sandbox in [pulls(None, None), pulls(None, Some(GUIDE)), pulls(None, Some(&inside)), pulls(Some(&sent), None)] {
+        assert_eq!(tried(&mut w, &t, sandbox.clone()), "ran", "{sandbox:?}");
+    }
+    let said = why(&mut w, &t, pulls(None, Some("/tmp/out")));
+    assert_eq!(said, format!("pull destination `/tmp/out` is outside this thread's unasked write roots (`~/.pill/node/threads/{t}`, working folder `{GUIDE}`)"));
+    // Beside it, or only named like it: asked.
+    for to in ["/Users/ardud/Documents/assistant", "/Users/ardud/Documents/assistant/housekeeper-guide-2"] {
+        assert_eq!(tried(&mut w, &t, pulls(None, Some(to))), "asked", "{to}");
+    }
+    let deeper = at_home(&mut w, World::agent(&t), Some(&inside));
+    assert_eq!(tried(&mut w, &deeper, pulls(None, None)), "ran", "inside its starter's");
+    let apart = at_home(&mut w, World::agent(&t), Some("/srv/elsewhere"));
+    assert_eq!(tried(&mut w, &apart, pulls(None, None)), "asked", "named by a thread that is not the assistant");
+}
+
+/// Fails closed: a Home thread another Home thread started in a folder of
+/// its choosing, one with no folder, and one whose starter is the owner's
+/// assistant no longer at home (moved into a project, open or sealed).
+#[test]
+fn a_folder_no_one_trusted_gave_a_home_thread_never_takes_its_pulls_unasked() {
+    let mut w = World::new();
+    boat(&mut w);
+    crate::remote_commands::imessage(&mut w);
+    let assistant = crate::remote_commands::owners_assistant(&mut w);
+    let own = |t: &ThreadId| format!("~/.pill/node/threads/{t}");
+
+    let plain = w.thread(None, "Plain");
+    let t = at_home(&mut w, World::agent(&plain), Some(GUIDE));
+    let said = why(&mut w, &t, pulls(None, Some(&format!("{GUIDE}/build"))));
+    let root = own(&t);
+    assert_eq!(said, format!("pull destination `{GUIDE}/build` is outside this thread's unasked write roots (`{root}`; working folder `{GUIDE}` is not a trusted write root \u{2014} pass `pull.to: \"{root}\"` to land in this thread's own folder unasked)"));
+    assert!(why(&mut w, &t, pulls(None, None)).starts_with("pull destination `the thread's folder` is outside"));
+    assert_eq!(tried(&mut w, &t, pulls(None, Some(&root))), "ran", "as it was told");
+
+    // No folder of its own: whoever started it.
+    for by in [w.member(), World::agent(&assistant)] {
+        let t = at_home(&mut w, by, None);
+        let root = own(&t);
+        let said = why(&mut w, &t, pulls(None, Some(GUIDE)));
+        assert_eq!(said, format!("pull destination `{GUIDE}` is outside this thread's unasked write roots (`{root}`; this thread has no registered working folder \u{2014} pass `pull.to: \"{root}\"` to land in this thread's own folder unasked)"));
+        assert_eq!(tried(&mut w, &t, pulls(None, Some(&root))), "ran", "as it was told");
+    }
+
+    // `~` is never taken for a home named in full: whose it is, no one said.
+    let tilde = at_home(&mut w, World::agent(&assistant), Some("~/Documents/foo"));
+    assert_eq!(tried(&mut w, &tilde, pulls(None, Some("~/Documents/foo/out"))), "ran", "the premise: trusted as named");
+    let said = why(&mut w, &tilde, pulls(None, Some("/Users/ardud/Documents/foo")));
+    assert!(said.contains("`/Users/ardud/Documents/foo` is outside") && said.contains("working folder `~/Documents/foo`)"), "{said}");
+
+    // The assistant moved into a project, then into a sealed one: neither
+    // gives a Home thread anything.
+    let given = at_home(&mut w, World::agent(&assistant), Some(GUIDE));
+    assert_eq!(tried(&mut w, &given, pulls(None, None)), "ran", "the premise: trusted while it is at home");
+    let (open, vault) = (w.project("Office"), w.project("Vault"));
+    let wall: CompartmentId = made(&w.ok(w.member(), Command::CompartmentCreate(CompartmentCreate { id: None, name: "Client A".into(), sealed: true })));
+    w.ok(w.member(), Command::ProjectSetCompartment(ProjectSetCompartment { project: vault.clone(), compartment: Some(wall) }));
+    for project in [open, vault] {
+        w.ok(w.member(), Command::ThreadMove(ThreadMove { thread: assistant.clone(), project: Some(project.clone()) }));
+        assert_eq!(w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().assistant_thread.as_ref(), Some(&assistant), "the premise: still the one named");
+        let said = why(&mut w, &given, pulls(None, None));
+        assert!(said.contains("is not a trusted write root"), "{said}");
+        assert!(!said.contains("Office") && !said.contains("Vault") && !said.contains("Client A"), "{said}");
+    }
+}
+
+/// What a machine says of where it keeps its threads' own folders is where
+/// a thread is told to land instead.
+#[test]
+fn a_pulls_reason_names_the_threads_own_folder_where_its_machine_keeps_it() {
+    let mut w = World::new();
+    boat(&mut w);
+    let node: NodeId = made(&w.ok(w.member(), Command::NodePair(NodePair { id: None, name: "Studio".into(), public_key: format!("sha256:{}", "1a".repeat(32)) })));
+    let mut create = new_thread(None, "Stills");
+    create.place = Some(w.store.all::<Place>().unwrap().into_iter().find(|place| place.node.as_ref() == Some(&node)).expect("its place").id);
+    let t: ThreadId = made(&w.ok(w.member(), Command::ThreadCreate(create)));
+    let threads = "/var/lib/pill-hub/local-node/data/threads";
+    w.hub(Command::HubNodeReported(NodeReported { node, os: "Linux".into(), sandbox: None, capacity: None, threads_dir: Some(threads.into()) })).unwrap();
+    let said = why(&mut w, &t, pulls(None, Some("/srv/out")));
+    assert!(said.contains(&format!("pass `pull.to: \"{threads}/{t}\"`")) && !said.contains("~/.pill"), "{said}");
+    assert_eq!(tried(&mut w, &t, pulls(None, Some(&format!("{threads}/{t}")))), "ran", "as it was told");
+}
+
+/// Each thing that holds a sandbox job says so in its own words, and tells
+/// a thread nothing it may not know: a sandbox another project's job kept
+/// reads as one no job kept, and a Hive's worker's folders are not named.
+#[test]
+fn an_asked_sandbox_job_says_what_held_it_and_nothing_of_others() {
+    const KEPT: &str = "reusing this kept sandbox requires approval (it must be owned by this thread and timeout_s must fit within its remaining lifetime)";
+    let mut w = World::new();
+    let on = boat(&mut w);
+    let (web, hive, worker) = project(&mut w, "Web");
+    let (_, stranger, _) = project(&mut w, "Ops");
+
+    assert_eq!(why(&mut w, &worker, JobSandbox { keep: true, ..JobSandbox::default() }), "keeping a sandbox without a bounded ttl_s requires approval");
+    assert_eq!(tried(&mut w, &worker, kept_for(10_800)), "ran", "bounded, on boat.dev alone");
+
+    keeps(&mut w, &hive, &hive, &on, "sb-theirs");
+    let foreign = why(&mut w, &stranger, running("sb-theirs"));
+    let never = why(&mut w, &stranger, running("sb-never"));
+    assert_eq!((foreign.as_str(), never.as_str()), (KEPT, KEPT), "one no job kept reads the same");
+
+    let by_a_starter = {
+        let lead = w.thread(None, "Lead");
+        let helper = at_home(&mut w, World::agent(&lead), None);
+        why_asked(&w.ok(World::agent(&lead), in_sandbox(&helper, JobSandbox::default())))
+    };
+    assert_eq!(by_a_starter, "starting a sandbox job for another thread requires approval");
+
+    let reader = w.role("Reader", |r| {
+        r.scope = Scope::Project { project: web.clone() };
+        r.reads_only = true;
+    });
+    let reads = w.thread_in(&web, &reader, "Reads");
+    assert_eq!(why(&mut w, &reads, JobSandbox::default()), "read-only threads require approval for sandbox jobs");
+    assert_eq!(why_asked(&w.ok(World::agent(&hive), in_sandbox(&reads, JobSandbox::default()))), "read-only threads require approval for sandbox jobs");
+
+    assert_eq!(why(&mut w, &worker, JobSandbox { folder: Some("~/.codex".into()), ..JobSandbox::default() }), "uploading the requested folder is outside the folders this thread may send unasked");
+
+    let mut create = new_thread(Some(&web), "Cut");
+    create.role = Some(w.project_role(&web, ProjectRole::Workhorse));
+    create.folder = Some("/srv/secret-cut".into());
+    let cut: ThreadId = made(&w.ok(World::agent(&hive), Command::ThreadCreate(create)));
+    let said = why_asked(&w.ok(World::agent(&hive), in_sandbox(&cut, pulls(None, Some("/srv/out")))));
+    assert_eq!(said, "pull destination is outside the target thread's unasked write roots");
+
+    // Bounded as it may be: what holds it is a provider it may run on.
+    let lab = custom(&mut w, true);
+    assert_eq!(why(&mut w, &worker, kept_for(10_800)), "keeping a sandbox requires approval because an eligible sandbox provider does not enforce automatic ttl_s expiry");
+    // A provider kept for other work, named: refused or asked, never named
+    // back.
+    let ops = w.store.find::<Thread>(stranger.as_str()).unwrap().unwrap().project.unwrap();
+    only_for(&mut w, &lab, &ops);
+    let named = JobSandbox { provider: Some(lab.clone()), ..JobSandbox::default() };
+    match w.send(World::agent(&worker), in_sandbox(&worker, named)) {
+        Ok(applied) => {
+            let said = why_asked(&applied);
+            assert!(!said.contains("Lab") && !said.contains(lab.as_str()), "{said}");
+        }
+        Err(refused) => assert!(!refused.to_string().contains("Lab"), "{refused}"),
+    }
+
+    w.ok(w.member(), Command::WorkspaceSetAsksFirst(SetAsksFirst { asks_first: AsksFirst::Commands }));
+    assert_eq!(why(&mut w, &worker, JobSandbox::default()), "this thread's approval policy requires asking before running sandbox jobs");
+    // A job in no sandbox is asked as before, with no such reason kept.
+    let plain = Command::JobStart(JobStart { secrets: Default::default(), id: None, thread: worker.clone(), command: "ls".into(), place: None, sandbox: None, notify_on_end: None, node: None, folder: None });
+    let applied = w.ok(World::agent(&worker), plain);
+    for said in events_of(&applied.events, EventKind::SettingAsked) {
+        assert!(said.detail.get("why").is_none(), "{}", said.detail);
+    }
+}
+
+/// Told where else to land a pull only where that asks nothing more: a
+/// thread whose approvals ask first would be asked again.
+#[test]
+fn a_pulls_reason_points_to_its_own_folder_only_where_that_runs_unasked() {
+    let mut w = World::new();
+    boat(&mut w);
+    let plain = w.thread(None, "Plain");
+    let named = at_home(&mut w, World::agent(&plain), Some(GUIDE));
+    let bare = w.thread(None, "Bare");
+    w.ok(w.member(), Command::WorkspaceSetAsksFirst(SetAsksFirst { asks_first: AsksFirst::Commands }));
+    for (t, what) in [(&named, format!("working folder `{GUIDE}` is not a trusted write root")), (&bare, "this thread has no registered working folder".to_owned())] {
+        let said = why(&mut w, t, pulls(None, Some("/srv/out")));
+        assert_eq!(said, format!("pull destination `/srv/out` is outside this thread's unasked write roots (`~/.pill/node/threads/{t}`; {what})"));
+        assert_eq!(why(&mut w, t, pulls(None, Some(&format!("~/.pill/node/threads/{t}")))), "this thread's approval policy requires asking before running sandbox jobs", "so it is not told it runs unasked");
+    }
+}
+
+/// What the owner's assistant gave a Home thread never crosses into a
+/// project: not by a discussion that thread starts there, which takes its
+/// folder, nor by a thread it started that is moved there.
+#[test]
+fn a_folder_the_owners_assistant_gave_never_crosses_into_a_project() {
+    let mut w = World::new();
+    boat(&mut w);
+    crate::remote_commands::imessage(&mut w);
+    let assistant = crate::remote_commands::owners_assistant(&mut w);
+    let p = w.project("Film");
+    let b = at_home(&mut w, World::agent(&assistant), Some(GUIDE));
+    let discuss = Command::DiscussionCreate(DiscussionCreate { project: p.clone(), title: "Cut".into(), first_message: "Which cut?".into(), from_thread: Some(b.clone()), mentions: Vec::new() });
+    let talk: ThreadId = made(&w.ok(World::agent(&b), discuss));
+    let child = at_home(&mut w, World::agent(&b), None);
+    let folder = |w: &World, t: &ThreadId| w.store.find::<Thread>(t.as_str()).unwrap().unwrap().folder;
+    for t in [&talk, &child] {
+        assert_eq!(folder(&w, t).as_deref(), Some(GUIDE), "the premise: it takes its starter's folder");
+    }
+    assert_eq!(tried(&mut w, &child, pulls(None, None)), "ran", "the premise: trusted while at home");
+    w.ok(w.member(), Command::ThreadMove(ThreadMove { thread: child.clone(), project: Some(p) }));
+    for t in [&talk, &child] {
+        for to in [None, Some(GUIDE)] {
+            let said = why(&mut w, t, pulls(None, to));
+            assert!(said.contains(&format!("working folder `{GUIDE}` is not a trusted write root")), "{said}");
+        }
+    }
+    assert_eq!(tried(&mut w, &b, pulls(None, None)), "ran", "its starter, still at home");
+}
+
+/// Fine-grained folder access stays the member's to open: on a machine held
+/// to folders, or on none yet where one is, what the owner's assistant alone
+/// gave takes no pull and lets nothing out unasked. What the member gave
+/// does, and so does a machine with every folder allowed.
+#[test]
+fn a_folder_the_owners_assistant_gave_is_none_on_a_fine_grained_machine() {
+    let mut w = World::new();
+    boat(&mut w);
+    crate::remote_commands::imessage(&mut w);
+    let assistant = crate::remote_commands::owners_assistant(&mut w);
+    let mut pair = |name: &str, key: &str| -> (NodeId, PlaceId) {
+        let node: NodeId = made(&w.ok(w.member(), Command::NodePair(NodePair { id: None, name: name.into(), public_key: format!("sha256:{}", key.repeat(32)) })));
+        let place = w.store.all::<Place>().unwrap().into_iter().find(|place| place.node.as_ref() == Some(&node)).expect("its place").id;
+        (node, place)
+    };
+    let ((studio, at_studio), (_, at_laptop)) = (pair("Studio", "1a"), pair("Laptop", "2b"));
+    let start = |w: &mut World, by: Actor, place: Option<&PlaceId>| -> ThreadId {
+        let mut create = new_thread(None, "Guide");
+        create.folder = Some(GUIDE.into());
+        create.place = place.cloned();
+        made(&w.ok(by, Command::ThreadCreate(create)))
+    };
+    let by = World::agent(&assistant);
+    let (held, open, anywhere) = (start(&mut w, by.clone(), Some(&at_studio)), start(&mut w, by.clone(), Some(&at_laptop)), start(&mut w, by, None));
+    let me = w.member();
+    let members = start(&mut w, me, Some(&at_studio));
+    // Brings files back and sends nothing; sends a folder and brings
+    // nothing back; sends the one it works in.
+    let pull = || JobSandbox { upload: false, ..pulls(None, Some(GUIDE)) };
+    let upload = || JobSandbox { folder: Some(format!("{GUIDE}/site")), ..JobSandbox::default() };
+    for t in [&held, &open, &anywhere, &members] {
+        for sandbox in [pull(), upload(), JobSandbox::default()] {
+            assert_eq!(tried(&mut w, t, sandbox), "ran", "every folder allowed");
+        }
+    }
+    w.ok(w.member(), Command::NodeSetFolderAccess(NodeSetFolderAccess { node: studio, mode: Some(FolderAccessMode::FineGrained) }));
+    // Past where the same job is taken for a retry: each is a new one.
+    w.pass(2 * MINUTE);
+    let jobs = w.store.all::<Job>().unwrap().len();
+    for t in [&held, &anywhere] {
+        let said = why(&mut w, t, pull());
+        assert!(said.contains(&format!("working folder `{GUIDE}` is not a trusted write root")), "{said}");
+        for sandbox in [upload(), JobSandbox::default()] {
+            assert_eq!(why(&mut w, t, sandbox), "uploading the requested folder is outside the folders this thread may send unasked");
+        }
+        assert_eq!(tried(&mut w, t, JobSandbox { upload: false, ..pulls(None, Some(&format!("~/.pill/node/threads/{t}"))) }), "ran", "its own folder still");
+    }
+    for t in [&open, &members] {
+        for sandbox in [pull(), upload(), JobSandbox::default()] {
+            assert_eq!(tried(&mut w, t, sandbox), "ran", "every folder there, or the member's to give");
+        }
+    }
+    assert_eq!(w.store.all::<Job>().unwrap().len(), jobs + 8, "each a job of its own");
+}
+
+/// A sandbox job that names a place out of its work's reach is refused
+/// before anything is asked, as one naming any place is: nothing of the
+/// place, or of who it is kept for, is said.
+#[test]
+fn a_sandbox_job_at_a_place_out_of_reach_is_refused_and_told_nothing_of_it() {
+    let mut w = World::new();
+    boat(&mut w);
+    let (_, _, worker) = project(&mut w, "Web");
+    let (ops, _, _) = project(&mut w, "Ops");
+    let (theirs, shared) = (w.place("Quiet room", 2), w.place("Shared room", 2));
+    let reach = Reach { projects: ProjectReach::Only { projects: vec![ops] }, ..Reach::nowhere() };
+    w.ok(w.member(), Command::ReachSet(ReachSet { target: ReachTarget::Place { place: theirs.clone() }, reach: Some(reach), force: true, inherit: false }));
+    let asks = w.store.all::<Ask>().unwrap().len();
+    for upload in [true, false] {
+        let mut refusals = Vec::new();
+        for place in [&theirs, &shared] {
+            let Command::JobStart(mut job) = in_sandbox(&worker, JobSandbox { upload, ..JobSandbox::default() }) else { unreachable!() };
+            job.place = Some(place.clone());
+            refusals.push(w.refused(World::agent(&worker), Command::JobStart(job)).to_string());
+        }
+        assert_eq!(refusals[0], refusals[1], "one in reach reads the same");
+        assert!(refusals[0].contains("`place` can't be set on a sandbox job") && !refusals[0].contains("Quiet room") && !refusals[0].contains("Ops"), "{refusals:?}");
+    }
+    assert_eq!(w.store.all::<Ask>().unwrap().len(), asks, "nothing was asked");
 }
