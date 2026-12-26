@@ -2329,6 +2329,51 @@ mod tests {
         created(&made.output).parse().unwrap()
     }
 
+    /// A thread in a cloud sandbox lives on no node, so an action it names no
+    /// machine for is the hub's own machine's: its publish reaches that
+    /// machine neither ahead nor after, until its owner approves it.
+    #[tokio::test]
+    async fn an_action_a_sandboxed_thread_names_no_machine_for_waits_for_the_hubs_owner() {
+        let s = setup("sandbox-default-node", |_| {}).await;
+        let member = Actor::Member { member: s.owner.clone() };
+        let pages = SidebarPages::new(s.dir.join("sidebar_pages"));
+        s.record.apply(Envelope::new("local", Actor::Hub, Command::HubLocalNode(pill_proto::command::HubLocalNode { node: s.node.clone() }))).await.unwrap();
+        s.record.apply(Envelope::new("provider", member.clone(), Command::SandboxProviderAdd(serde_json::from_value(json!({ "kind": "integrated", "plugin": "boat.dev", "credential": "boat-api-key" })).unwrap()))).await.unwrap();
+        let project = page_row(&s).await.project.expect("a project's view");
+        // The premise on the machine itself, then the same from a sandbox.
+        for (n, target, own) in [("bare", None, true), ("boxed", Some("sandbox:auto"), false)] {
+            let mut made = json!({ "title": n, "project": project });
+            if let Some(target) = target {
+                made["target"] = json!(target);
+            }
+            let by = Actor::Thread { thread: thread_made(&s, n, member.clone(), made).await };
+            let before = s.link.calls();
+            let mut up = Command::SidebarPageUpsert(SidebarPageUpsert {
+                page: Some(s.page.clone()),
+                actions: Some(vec![SidebarPageAction { name: n.into(), script: Some(format!("#!/bin/sh\necho '\"{n}\"'\n")), ..Default::default() }]),
+                ..Default::default()
+            });
+            let staged = crate::sidebar_pages::stage(&s.record, &pages, &by, &mut up).await.unwrap().expect("a View's publish");
+            before_publish(Some(&s.actions), &s.record, &by, &up, &staged).await.unwrap();
+            assert_eq!(s.link.calls() - before, usize::from(own), "{n}: its preflight on the machine");
+            s.record.apply(Envelope::new(format!("publish-{n}"), by, up)).await.unwrap();
+            staged.commit().unwrap();
+            let row = page_row(&s).await;
+            let action = row.action(n).unwrap();
+            assert_eq!(action.target_node.as_ref(), Some(&s.node), "{n}: the hub's own machine");
+            assert_eq!(row.approves(&action.closure_sha256, &s.node), own, "{n}");
+        }
+        let before = s.link.calls();
+        let refused = s.actions.run(&s.page, "boxed", json!({}), Asker::Member(s.owner.clone())).await.unwrap_err();
+        assert!(refused.contains("not approved") && refused.contains("Studio"), "{refused}");
+        assert_eq!(s.link.calls(), before, "nothing reached the machine");
+        let approve = Command::SidebarPageActionApprove(pill_proto::SidebarPageActionApprove { page: s.page.clone(), action: "boxed".into() });
+        s.record.apply(Envelope::new("approve", member, approve)).await.unwrap();
+        s.actions.run(&s.page, "boxed", json!({}), Asker::Member(s.owner.clone())).await.unwrap();
+        assert_eq!(s.link.calls(), before + 1);
+        let _ = std::fs::remove_dir_all(&s.dir);
+    }
+
     /// P2-6: a thread that sees the View runs an action its node's owner
     /// approved, noted as the thread's run (N5); never one not approved,
     /// never one given a member's sign-in, never a View it does not see
