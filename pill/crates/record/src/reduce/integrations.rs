@@ -779,16 +779,20 @@ pub(crate) fn profile_checked(ctx: &mut Ctx, a: &IntegrationProfileChecked) -> R
         }
     }
     let passed = a.auth_state == ProfileAuthState::Ok;
+    let label = a.account_label.as_deref().map(str::trim).filter(|label| passed && *label != row.account_label).map(str::to_owned);
     let reason = a.reason.as_deref().map(str::trim).filter(|r| !r.is_empty()).map(health_words);
     let found = health_found(&row, a.auth_state, a.transient);
     // Each check is when it was last tested (Wave B), even one that finds
     // it as it was; the same check at the same moment changes nothing but
     // an ask raised since it was found good, which a pass answers.
-    if row.auth_state == found.auth_state && row.auth_reason == found.reason(&row, reason.as_ref()) && row.last_tested_at == Some(ctx.now) && row.health_consecutive_failures == found.failures {
+    if label.is_none() && row.auth_state == found.auth_state && row.auth_reason == found.reason(&row, reason.as_ref()) && row.last_tested_at == Some(ctx.now) && row.health_consecutive_failures == found.failures {
         if passed && super::ask::integration_profile_healthy(ctx, &row)? {
             return Ok(Output::Done);
         }
         return skipped("it was found so already");
+    }
+    if let Some(label) = label {
+        row.account_label = label;
     }
     let before = row.auth_state;
     // A profile from before this was kept, good at its last check with no

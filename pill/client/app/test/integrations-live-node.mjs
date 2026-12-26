@@ -228,7 +228,7 @@ async function relayTo(addr) {
 
 /**
  * Pairs and starts a real `pill-node` named "Live studio" (or `name`) with the demo's hub (`app.hub`), its stand-in
- * programs in place, and waits until the hub has it on its line. `{ id, dir, data, stop() }`. `env`: more variables for
+ * programs in place, and waits until the hub has it on its line. `{ id, dir, data, home, stop() }`. `env`: more variables for
  * the node; `prepare(marks)`: what else it finds, given the folder the stand-ins write in, answering the folders to
  * look for programs in before the PATH's. `relay`: its line goes through a relay of this process, which `cut()` breaks
  * (and refuses anew) and `mend()` lets through again, the node running all along.
@@ -297,6 +297,8 @@ export async function liveNode(app, { name: called = "Live studio", env: more = 
     id: paired.node,
     dir: marks,
     data,
+    // The person's own home there, where their CLIs keep their files.
+    home,
     log: () => log,
     approve: (file = "approve") => writeFileSync(join(marks, file), "yes"),
     cut: () => line?.cut(),

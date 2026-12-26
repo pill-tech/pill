@@ -1628,6 +1628,34 @@ pub enum Output {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         account_label: Option<String>,
     },
+    /// `integration.local_signin_detect`: whether the built-in's own CLI or
+    /// app is signed in on the machine, whose it is and the way in it would
+    /// use; never a secret or a path.
+    IntegrationLocalSigninDetected {
+        found: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source_label: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account_hint: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider_hint: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<crate::integrations_exec::LocalSigninDetail>,
+    },
+    /// `integration.profile_local_signin_adopt`: whether that sign-in is now
+    /// the profile's, its live check passed; else why not, in plain words,
+    /// with the profile as it was.
+    IntegrationLocalSigninAdopted {
+        ok: bool,
+        saved_keys: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account_label: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// `integration.profile_local_signin_cancel`: whether that press was
+    /// stopped; not where the profile had its sign-in already.
+    IntegrationLocalSigninCancelled { stopped: bool },
     /// `integration.profile_secret_clear`: the secrets it kept that were
     /// forgotten, by the manifest's names.
     IntegrationSecretsCleared { ok: bool, cleared_keys: Vec<String> },

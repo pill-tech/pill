@@ -181,7 +181,7 @@ impl Drop for Found {
 }
 
 /// Overwrites a value's bytes before it is let go.
-fn wipe(value: &mut String) {
+pub(super) fn wipe(value: &mut String) {
     let mut bytes = std::mem::take(value).into_bytes();
     for byte in bytes.iter_mut() {
         // SAFETY: `byte` is a valid, aligned, exclusive reference into a

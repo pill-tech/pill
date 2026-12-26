@@ -227,6 +227,9 @@ impl Runner {
         if wipes_of(self, &run.integration_id, &run.profile) != wipes {
             return refused(PROFILE_REMOVED);
         }
+        if let Err(why) = super::local_signin::close_open(self, &run.integration_id, &run.profile) {
+            return refused(&why);
+        }
         // Its secrets folder and file are checked before anything starts.
         let kept = match self.secrets_file(&run.integration_id, &run.profile).and_then(|file| read_secrets(&file)) {
             Ok(kept) => kept,
@@ -317,7 +320,11 @@ impl Runner {
             let _turn = self.profile_lock(&run.integration_id, &run.profile).lock_owned().await;
             // A wipe counts under this same lock, so a wiped profile's file
             // is never made again.
-            still_wanted().and_then(|()| self.keep_token(run, &oauth.token_env, Some(&token)).map_err(failed))
+            // Closed again, in the turn it is kept in: it may have waited
+            // minutes on its owner, and an adoption been left open since.
+            still_wanted()
+                .and_then(|()| super::local_signin::close_open(self, &run.integration_id, &run.profile).map_err(failed))
+                .and_then(|()| self.keep_token(run, &oauth.token_env, Some(&token)).map_err(failed))
         };
         if let Err(ended) = kept {
             // A token no profile keeps is not left working at the service;
@@ -355,7 +362,10 @@ impl Runner {
             Err(why) => return refused(&why),
         };
         let token = {
-            let _turn = self.profile_lock(&run.integration_id, &run.profile).lock_owned().await;
+            let _turn = match self.sign_in_turn(&run.integration_id, &run.profile).await {
+                Ok(turn) => turn,
+                Err(why) => return refused(&why),
+            };
             let kept = match self.secrets_file(&run.integration_id, &run.profile).and_then(|file| read_secrets(&file)) {
                 Ok(kept) => kept,
                 Err(why) => return refused(&why),

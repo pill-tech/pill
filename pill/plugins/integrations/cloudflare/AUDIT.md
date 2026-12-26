@@ -211,7 +211,7 @@ The verdicts above were written when an integration was reached from other machi
   - Any SQL: `d1 query` and `d1 raw`. `d1 migrations list` too, as how it handles its bookkeeping table was not checked.
 
   What stays listed can still show text as its author wrote it: DNS record values, a key's or an object's own metadata (`kv keys list`, `kv metadata get`, `r2 objects list`), a custom hostname's metadata, a tunnel's metadata and origin settings, page rule targets, and build logs (`builds logs`, `pages deployments history logs get`), which hold whatever the build printed. `hyperdrive` never returns its password or client secret, and `workers secrets list` gives names alone. `auth whoami` prints the account's email address, and `user get` the person's email address, name, telephone, country and postcode.
-- **A sign-in already on the machine.** cf keeps its own in `~/.config/cloudflare/config/default.json`, or, on its default settings with a keychain present, in `default.enc` beside it with the key in the OS keychain (service `cloudflare`). Pill does not read either. The refresh token in it is the person's own, and two programs refreshing one could end each other's session.
+- **A sign-in already on the machine.** cf keeps its own in `~/.config/cloudflare/config/default.json`, or, on its default settings with a keychain present, in `default.enc` beside it with the key in the OS keychain (service `cloudflare`). Pill never reads the second. It reads the first for **Use existing sign-in**, and never offers or copies one that holds a refresh token, which `cf auth login`'s does: that token is the person's own, and two programs refreshing one could end each other's session.
 
 ## 1.4.0 and parallel calls (2026-12-24)
 

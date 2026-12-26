@@ -98,6 +98,7 @@ mod oauth_device;
 mod imagemagick_policy;
 mod local_permission;
 mod local_import;
+mod local_signin;
 mod mcp_probe;
 mod owner_step;
 pub(crate) use owner_step::callback_for;
@@ -287,6 +288,10 @@ pub fn start(data: &Path) {
     if swept > 0 {
         tracing::info!(swept, "downloads and stagings of releases left behind were removed");
     }
+    let swept = local_signin::sweep(data);
+    if swept > 0 {
+        tracing::info!(swept, "sign-ins cut short as they were copied were put right");
+    }
     if let Err(why) = renew_host_proof(data) {
         tracing::warn!("no host proof was made, so no browser is set up from this machine's screen until the node starts again: {why}");
     }
@@ -363,6 +368,10 @@ fn kind_of(result: &IntegrationResult) -> &'static str {
         IntegrationResult::SecretsStatus { .. } => "secrets_status",
         IntegrationResult::SecretsSaved { .. } => "secrets_saved",
         IntegrationResult::SecretImported { .. } => "secret_imported",
+        IntegrationResult::LocalSigninDetected { .. } => "local_signin_detected",
+        IntegrationResult::LocalSigninAdopted { adopted: true, .. } => "local_signin_adopted",
+        IntegrationResult::LocalSigninAdopted { .. } => "local_signin_not_adopted",
+        IntegrationResult::LocalSigninCancelled { .. } => "local_signin_cancelled",
         IntegrationResult::SecretsCleared { .. } => "secrets_cleared",
         IntegrationResult::ProfileWiped { .. } => "profile_wiped",
         IntegrationResult::ThreadSessionsPurged { .. } => "thread_sessions_purged",
@@ -1012,6 +1021,22 @@ impl Runner {
             Wanting(waiting.clone())
         });
         self.profile_lock(integration, profile).lock_owned().await
+    }
+
+    /// [`Runner::change_turn`] for an order that signs a profile in or out by
+    /// its secrets: what an adoption left open of it is closed first
+    /// ([`local_signin::close_open`]), in this one turn, so the change is
+    /// made with nothing between the two. Refused where the profile was
+    /// removed while it waited: the change would make it again. (Only of what
+    /// can be adopted: any other's is as it was.)
+    async fn sign_in_turn(&self, integration: &str, profile: &str) -> Result<tokio::sync::OwnedMutexGuard<()>, String> {
+        let wipes = local_import::wipes_of(self, integration, profile);
+        let turn = self.change_turn(integration, profile).await;
+        if local_signin::adoptable(integration) && local_import::wipes_of(self, integration, profile) != wipes {
+            return Err(owner_step::PROFILE_REMOVED.to_owned());
+        }
+        local_signin::close_open(self, integration, profile)?;
+        Ok(turn)
     }
 
     /// The lock one version of an integration is installed under.
@@ -1922,6 +1947,9 @@ impl Runner {
                 if local_import::wipes_of(self, &run.integration_id, &run.profile) != wipes {
                     return refused(owner_step::PROFILE_REMOVED);
                 }
+                if let Err(why) = local_signin::close_open(self, &run.integration_id, &run.profile) {
+                    return refused(&why);
+                }
                 self.owner_step_complete(&run, &code, timeout_ms).await
             }
             IntegrationOp::OwnerStep { code: Some(_), .. } => refused("only a sign-in's second step takes a code"),
@@ -1987,11 +2015,17 @@ impl Runner {
             // One profile's kept secrets and folder are changed by one order
             // at a time: two saves never lose one another's keys.
             IntegrationOp::ProfileSecretSet { integration_id, profile, secrets } => {
-                let _turn = self.change_turn(&integration_id, &profile).await;
+                let _turn = match self.sign_in_turn(&integration_id, &profile).await {
+                    Ok(turn) => turn,
+                    Err(why) => return refused(&why),
+                };
                 self.secrets_set(&integration_id, &profile, &secrets).unwrap_or_else(|why| refused(&why))
             }
             IntegrationOp::ProfileSecretClear { integration_id, profile, keys } => {
-                let _turn = self.change_turn(&integration_id, &profile).await;
+                let _turn = match self.sign_in_turn(&integration_id, &profile).await {
+                    Ok(turn) => turn,
+                    Err(why) => return refused(&why),
+                };
                 // A vault open for it is open no more ([`vault_lease`]).
                 vault_lease::forget(self, &integration_id, &profile);
                 self.secrets_clear(&integration_id, &profile, &keys).unwrap_or_else(|why| refused(&why))
@@ -2003,6 +2037,14 @@ impl Runner {
             // prompt), under no lock; the profile's lock is taken only to
             // keep what was read in time.
             IntegrationOp::ProfileSecretImport { integration_id, profile, source, env, pattern } => local_import::import(self, &integration_id, &profile, source, &env, pattern.as_deref()).await,
+            // A sign-in the built-in's own CLI or app keeps here: looked for,
+            // or copied into a profile once its live check passes
+            // ([`local_signin`]).
+            IntegrationOp::LocalSigninDetect { integration_id, source } => local_signin::detect(self, &integration_id, source).await,
+            IntegrationOp::ProfileLocalSigninAdopt { run, source, timeout_ms, expect_json, attempt } => local_signin::adopt(self, run, source, timeout_ms, &expect_json, &attempt).await,
+            // The press canceled: under no lock, for its check may hold one a
+            // while; whichever of the two is settled first stands.
+            IntegrationOp::ProfileLocalSigninCancel { integration_id, profile, attempt } => local_signin::cancel(self, &integration_id, &profile, &attempt),
             IntegrationOp::ProfileWipe { integration_id, profile } => {
                 let _turn = self.change_turn(&integration_id, &profile).await;
                 // Held back first: a trigger's read or a run finishing
@@ -2017,7 +2059,13 @@ impl Runner {
                 // A sign-in under way for it is ended before its folder goes,
                 // so none writes a login back there ([`owner_step`]).
                 owner_step::end_removed(self, &integration_id, &profile).await;
-                let result = self.profile_wipe(&integration_id, &profile).unwrap_or_else(|why| refused(&why));
+                // What an adoption cut short still keeps of it goes too
+                // ([`local_signin`]), said on the disk to be never put back
+                // before any of the profile is touched.
+                let result = local_signin::forget(self, &integration_id, &profile)
+                    .and_then(|left| self.profile_wipe(&integration_id, &profile).and_then(|wiped| left.map_or(Ok(wiped), Err)))
+                    .unwrap_or_else(|why| refused(&why));
+                // However it ended: its MCP servers may start again.
                 if let Some(change) = change {
                     change.finish().await;
                 }
@@ -2690,8 +2738,9 @@ impl Runner {
         }
         // A program missing a secret its way in requires never runs as
         // nobody, or as whoever the host's own files sign in (`~/.netrc`).
-        if require_secrets {
-            check_required_secrets(run, &kept)?;
+        if require_secrets && let Err(why) = check_required_secrets(run, &kept) {
+            // Unless its own files sign it in: scrubbed as a secret is.
+            secrets.extend(local_signin::in_place_of_secrets(run, &dir).ok_or(why)?);
         }
         for name in &run.secret_envs {
             // An IAM Identity Center session reaches every role its person
@@ -3001,6 +3050,13 @@ impl Runner {
         if local_import::wipes_of(self, &run.integration_id, &run.profile) != wipes {
             return refused(owner_step::PROFILE_REMOVED);
         }
+        // Signed in or out some other way: no adoption left open is put back
+        // over it. In the turn it starts in.
+        if step != pill_proto::integrations_exec::OwnerStep::Probe
+            && let Err(why) = local_signin::close_open(self, &run.integration_id, &run.profile)
+        {
+            return refused(&why);
+        }
         let under_way = owner_step::OneShot::new(self, run);
         let prepared = match self.prepare_async(run, &run.argv, true, step == pill_proto::integrations_exec::OwnerStep::Probe).await {
             Ok(prepared) => prepared,
@@ -3207,7 +3263,10 @@ impl Runner {
         // MCP server runs.
         if !run.required_secret_envs.is_empty() {
             let checked = self.secrets_file(&run.integration_id, &run.profile).and_then(|file| read_secrets(&file)).and_then(|kept| check_required_secrets(run, &kept));
-            if let Err(why) = checked {
+            let own_files = || self.profile_dir(&run.integration_id, &run.profile).ok().and_then(|dir| local_signin::in_place_of_secrets(run, &dir));
+            if let Err(why) = checked
+                && own_files().is_none()
+            {
                 return IntegrationResult::Probed { found: true, ok: false, reason: Some(why) };
             }
         }
@@ -6636,6 +6695,11 @@ fn gh_profile_token(file: &Path) -> Result<Option<String>, String> {
 /// tab, an anchor) is none, never a guess. A token is a word of letters,
 /// digits, `_`, `-` and `.`, long enough to be scrubbed ([`MIN_SECRET_LEN`]).
 fn gh_hosts_token(text: &str) -> Option<String> {
+    gh_hosts_signin(text).map(|(_, token)| token)
+}
+
+/// [`gh_hosts_token`], and the user it is, where the file names one.
+fn gh_hosts_signin(text: &str) -> Option<(Option<String>, String)> {
     let mut path: Vec<(usize, String)> = Vec::new();
     let (mut user, mut host_token) = (None::<String>, None::<String>);
     let mut user_tokens: Vec<(String, String)> = Vec::new();
@@ -6671,8 +6735,9 @@ fn gh_hosts_token(text: &str) -> Option<String> {
         }
     }
     let token_ok = |token: &String| (MIN_SECRET_LEN..=1024).contains(&token.len()) && token.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'));
-    let active = user.and_then(|user| user_tokens.into_iter().rev().find(|(login, _)| *login == user).map(|(_, token)| token));
-    active.filter(token_ok).or_else(|| host_token.filter(token_ok))
+    let active = user.as_ref().and_then(|user| user_tokens.into_iter().rev().find(|(login, _)| login == user).map(|(_, token)| token));
+    let token = active.filter(token_ok).or_else(|| host_token.filter(token_ok))?;
+    Some((user, token))
 }
 
 /// What a key of a block mapping holds, as [`yaml_key_value`] reads it.

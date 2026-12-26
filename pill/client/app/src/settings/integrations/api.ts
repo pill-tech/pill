@@ -33,6 +33,7 @@ import { autoReauthAdd, autoReauthRules, autoReauthState, buildCatalog, hostedBy
 import { LEVELS } from "./types";
 import { bounceCallbackOrigin, oauthStateOf, onOauthBounceCallback } from "./oauthBounce";
 import { LINK_ID, readMethod, readWallet } from "./stripeLink";
+import type { LocalSigninSaid } from "./localAdopt";
 import type { PaymentMethod, WalletProfile } from "./stripeLink";
 import type { AccessDecision, AccessPolicyRow, ConnectionRow, Entry, Level, Machine, PairStatus, PairStep, Place, PluginEgressPort, PluginRow, PluginRuns, PluginSignIn, ProfileRow, RawManifest, ThreadGrantRow, AccessRequestRow, GitProfileConfig } from "./types";
 
@@ -145,6 +146,8 @@ export interface NodeCapabilities {
   telegram_default_app: boolean;
   /** It can run Telegram's own sign-in (`integration_telegram_auth`): false only where the hub says so, a Pill from before it. */
   telegram_auth: boolean;
+  /** It looks for a sign-in already on it, and uses one (`integration_local_signin_adopt`): asked of no other. */
+  local_signin_adopt: boolean;
   os: string;
   online: boolean;
 }
@@ -245,7 +248,7 @@ export function readCatalogAnswer(raw: unknown): CatalogAnswer {
   const capabilities: CatalogAnswer["capabilities"] = {};
   for (const [node, caps] of Object.entries(obj(o.node_capabilities))) {
     const c = obj(caps);
-    capabilities[node] = { sandboxes_integrations: c.sandboxes_integrations === true, sandboxes_offline_integrations: (c.sandboxes_offline_integrations ?? c.sandboxes_integrations) === true, profiles_v2: c.profiles_v2 === true, custom_plugins: c.custom_plugins === true, telegram_default_app: c.telegram_default_app === true, telegram_auth: c.telegram_auth !== false, os: str(c.os), online: c.online === true };
+    capabilities[node] = { sandboxes_integrations: c.sandboxes_integrations === true, sandboxes_offline_integrations: (c.sandboxes_offline_integrations ?? c.sandboxes_integrations) === true, profiles_v2: c.profiles_v2 === true, custom_plugins: c.custom_plugins === true, telegram_default_app: c.telegram_default_app === true, telegram_auth: c.telegram_auth !== false, local_signin_adopt: c.local_signin_adopt === true, os: str(c.os), online: c.online === true };
   }
   return { manifests, plugins, capabilities, listsPlugins: Array.isArray(o.plugins) };
 }
@@ -1251,6 +1254,26 @@ export const profileSecretImport = (a: { integration: string; profile: string; n
     ...(a.node ? { node_id: a.node } : {}),
     ...(a.provider ? { provider: a.provider } : {}),
   });
+
+/** Looks on a machine for a sign-in the integration's own CLI or app keeps there: reads, and keeps nothing (`localAdopt.ts`). */
+export const localSigninDetect = (a: { integration: string; node: string }) => call<LocalSigninSaid>("integration.local_signin_detect", { integration_id: a.integration, node_id: a.node });
+
+/**
+ * Has the profile's machine copy that sign-in into the profile, once the integration's live check passes with it. Nothing
+ * secret is sent or answered; where it does not pass, the profile is as it was and `error` says why, plainly. `attempt`
+ * names this press alone, for `profileLocalSigninCancel`.
+ */
+export const profileLocalSigninAdopt = (a: { integration: string; profile: string; node: string; attempt: string }) =>
+  owned<{ kind?: "integration_local_signin_adopted"; ok: boolean; saved_keys?: string[]; account_label?: string; error?: string }>("integration.profile_local_signin_adopt", {
+    integration_id: a.integration,
+    profile_id: a.profile,
+    node_id: a.node,
+    attempt: a.attempt,
+  });
+
+/** Cancels that press on its machine: `stopped`, unless the profile had its sign-in already. */
+export const profileLocalSigninCancel = (a: { integration: string; profile: string; node: string; attempt: string }) =>
+  call<{ stopped?: boolean }>("integration.profile_local_signin_cancel", { integration_id: a.integration, profile_id: a.profile, node_id: a.node, attempt: a.attempt });
 
 /** Forgets a profile's secrets on its machine: the ones named, or every one. */
 export const profileSecretClear = (a: { integration: string; profile: string; node?: string; keys?: string[] }) =>

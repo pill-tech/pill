@@ -5,6 +5,7 @@
 // ExtensionPairSetup.tsx), and what it asks for is drawn from the manifest's lists (SetupFields.tsx).
 //
 //   div.um-int-setup
+//     section.um-int-adopt     a sign-in already on the machine chosen, where one was found (LocalAdoptPanel.tsx)
 //     div.um-int-setup-top     the way in, where there are several, before anything waits
 //     div.um-int-setup-main    a fault's note, how it is set up (SetupGuide.tsx), then the kind's own body (or the last step)
 //     div.um-int-setup-on      "Runs on" (or "Sign-in kept on"), and Ruling 36's switch, while nothing waits
@@ -49,6 +50,8 @@ import {
   nodeCapabilities,
   pairPoll,
   profileAdd,
+  profileLocalSigninAdopt,
+  profileLocalSigninCancel,
   profileSecretClear,
   profileSecretImport,
   profileSecretSet,
@@ -78,6 +81,8 @@ import { LinkScopes } from "./StripeLinkWallet";
 import { isLinkScoped } from "./stripeLink";
 import { clampOffered, grantsOf, wholeStart } from "./AccessSheet";
 import { KindBody } from "./SetupKinds";
+import { useLocalAdopt } from "./LocalAdoptPanel";
+import { adoptAccount, attemptId } from "./localAdopt";
 import { entryLetsIn } from "./Detail";
 import { finishOthers, sheetEnd, testFailWords } from "./setupEnd";
 import { AUTH_KINDS } from "./types";
@@ -146,6 +151,8 @@ export interface Made {
   closes?: boolean;
   profile?: string;
   connection?: string;
+  /** The hub kept the account with the check that passed (a sign-in already on the machine): the sheet writes none. */
+  accountKept?: boolean;
 }
 
 /** A sign-in run through the hub's calls, as a kind asks for it. */
@@ -185,6 +192,20 @@ export interface Flow {
   imports?: boolean;
   /** Where a one-click sign-in has got to: the machine reading the app, then the test. */
   phase?: (p: "import" | "test") => void;
+  /**
+   * The machine copies a sign-in its own CLI keeps into the profile, and checks it live before it does (`localAdopt.ts`):
+   * `way`, the way in the profile signs in with ("" for the integration's own, or the one kept from before its ways);
+   * `node`, the machine it was found on and the press named: every step is there or none is, whatever connects meanwhile.
+   */
+  adopts?: {
+    way: string;
+    node: string;
+    verifying: () => void;
+    /** It is the profile's: what follows is drawn as after any other sign-in of its way. */
+    kept: () => void;
+    /** Why it was not used, said beside it: the ways in are back as they were, never as a try of theirs that failed. */
+    missed: (why: string, details: string) => void;
+  };
   /** Empties every sealed field, once the secrets are handed over. */
   clear?: () => void;
   /** Non-secret values the profile keeps, by input name (6.6 rule 9). */
@@ -874,6 +895,8 @@ function Frame(props: FrameProps): JSX.Element {
   let madeName = "";
   /** Ends the live sign-in running on the machine, where one runs (§15.3). */
   let endStream: (() => void) | undefined;
+  /** The press being checked on its machine (`f.adopts`), for a cancel to name. */
+  let adopting: { integration: string; profile: string; node: string; attempt: string } | undefined;
   /** Answers it, while it runs. */
   let answerStream: OwnerStepRun["answer"] | undefined;
   const stopStream = () => {
@@ -1077,19 +1100,20 @@ function Frame(props: FrameProps): JSX.Element {
   const faultDetails = () => raws.get(fault()) ?? "";
 
   // ---------------------------------------------------------------- the hub's calls, in the order a sign-in needs them
-  const install = async (): Promise<string> => {
+  const install = async (at = host()): Promise<string> => {
     if (e.tier === "remote") return "";
-    const a = await installCall(e.id, host());
+    const a = await installCall(e.id, at);
     return a.ok ? "" : toolWords(a.reason, `${e.name} could not be added to ${hostName()}.`);
   };
-  const connection = async (): Promise<{ id: string } | { reason: string }> => {
+  const connection = async (way?: string, at?: string): Promise<{ id: string } | { reason: string }> => {
     // Your Browser's other body gave way with rows it is taking back: those go first, so this one never builds on them.
     if (props.unified) await props.unified.settled();
     // One this sheet took back is never built on, even while the rows still list it.
     const k = conn();
     if (k && !ours.tookBack(k.id)) return { id: k.id };
     if (ours.connection) return { id: ours.connection };
-    const a = await inFlight.track(connectCall({ integration_id: e.id, ...(host() ? { default_node: host() } : {}), ...(provider() ? { way: provider() } : {}) }));
+    const [by, node] = [way ?? provider(), at ?? host()];
+    const a = await inFlight.track(connectCall({ integration_id: e.id, ...(node ? { default_node: node } : {}), ...(by ? { way: by } : {}) }));
     if (!a.ok) {
       if (cancelled) undo();
       return { reason: words(a.reason, `${e.name} did not connect.`) };
@@ -1121,7 +1145,7 @@ function Frame(props: FrameProps): JSX.Element {
     // Nothing was sent, nothing is kept: a way with no secret of its own (a vendor's sign-in) is asked to forget none.
     forget: (id) => (handed ? profileSecretClear({ integration: e.id, profile: id, node: host() }) : Promise.resolve({ ok: true, output: {} })),
   };
-  const profile = async (o: { name?: string; account?: string; node?: string; fields?: Record<string, string> } = {}): Promise<{ id: string } | { reason: string }> => {
+  const profile = async (o: { name?: string; account?: string; node?: string; fields?: Record<string, string>; way?: string } = {}): Promise<{ id: string } | { reason: string }> => {
     const fields = o.fields ?? askedNow(valuesNow());
     // A kind that says which values it uses (`o.fields`) may leave out one the profile kept: that one goes.
     const write = Object.keys(fields).length > 0 || (!!o.fields && !!again && !sameValues(fields, again.fields ?? {}));
@@ -1155,7 +1179,7 @@ function Frame(props: FrameProps): JSX.Element {
       if (cancelled) undo();
       return a;
     };
-    const way = provider();
+    const way = o.way ?? provider();
     const now: Written = { way, name: o.name ?? ownName(way), level: level(), fields };
     if (ours.profile) {
       // Kept from a try that failed once its secrets were handed over: this one signs in the way and at the level
@@ -1167,7 +1191,7 @@ function Frame(props: FrameProps): JSX.Element {
       const remakes = {
         remove: async (old: string): Promise<Answer<unknown>> => {
           if (cancelled) return CALLED_OFF;
-          const a = await inFlight.track(removeProfile(e.id, { id: old, node_id: host() }, { node: host() }));
+          const a = await inFlight.track(removeProfile(e.id, { id: old, node_id: o.node ?? host() }, { node: o.node ?? host() }));
           // Gone already: one before it went through, its answer lost.
           if (!a.ok && !goneAlready(a.reason, old)) return a;
           removedDrafts.add(old);
@@ -1179,7 +1203,7 @@ function Frame(props: FrameProps): JSX.Element {
         add: async (w: Written) => (cancelled ? CALLED_OFF : add(w)),
         track: inFlight.track,
       };
-      const recreate = providerSwitchForbidden(wayOf(madeAs.way), wayOf(way)) || swapsAccount(e.raw.profiles?.account_fields, madeAs, now);
+      const recreate = o.way !== undefined || providerSwitchForbidden(wayOf(madeAs.way), wayOf(way)) || swapsAccount(e.raw.profiles?.account_fields, madeAs, now);
       const mended = await mendMade({ ...writes, ...remakes }, id, madeAs, way === madeAs.way ? { ...now, name: madeAs.name } : now, { recreate });
       // Closed meanwhile: what the sheet still holds goes now that nothing is on its way.
       if (cancelled) undo();
@@ -1199,7 +1223,12 @@ function Frame(props: FrameProps): JSX.Element {
     // profile about to go (Review 1 P2-1), however fast it follows "Stop waiting".
     await ours.settled();
     if (!live(my)) return;
-    const fail = (w: string) => live(my) && to("failed", w);
+    const fail = (w: string) => {
+      if (!live(my)) return;
+      if (!f.adopts) return to("failed", w);
+      f.adopts.missed(w, raws.get(w) ?? "");
+      to("idle", w);
+    };
     const failSays = () => f.fail?.() ?? parts.fail?.() ?? `${e.name} did not connect.`;
     /** Fails with the hub's word, or `w`; `more` is said after it. */
     const no = (r: string, w = failSays(), more = "") => fail(more ? `${words(r, w).replace(/\.$/, "")}. ${more}` : words(r, w));
@@ -1213,16 +1242,22 @@ function Frame(props: FrameProps): JSX.Element {
       if (!again) ours.fall();
       then();
     };
-    const added = again ? "" : await install();
+    const at = f.adopts?.node;
+    // The machine pressed for is not the one the sheet is on any more: nothing is read from either.
+    const strayed = () => at !== undefined && host() !== at;
+    const STRAYED = "The machine changed before it finished. Check again, or sign in below.";
+    if (strayed()) return void fail(STRAYED);
+    const added = again ? "" : await install(at);
     if (!live(my)) return;
     if (added) return void fail(added);
-    const k = await connection();
+    if (strayed()) return void fail(STRAYED);
+    const k = await connection(f.adopts?.way, at);
     if (!live(my)) return;
     if ("reason" in k) return void fail(k.reason);
     let id = "";
     let imported = "";
     if (!f.noProfile) {
-      const p = await profile({ fields: f.fields?.(), ...(f.name ? { name: f.name() } : {}) });
+      const p = await profile({ fields: f.fields?.(), ...(f.name ? { name: f.name() } : {}), ...(f.adopts ? { way: f.adopts.way, node: f.adopts.node } : {}) });
       if (!live(my)) return;
       if ("reason" in p) return void fail(p.reason);
       id = p.id;
@@ -1248,6 +1283,22 @@ function Frame(props: FrameProps): JSX.Element {
         if (!s.ok) return fell(() => fail(importRefusal(s.reason).words || words(s.reason, f.fail?.() ?? parts.fail?.() ?? `${e.name} did not connect.`)));
         ours.handed(id);
         imported = accountWords(s.output.account_label);
+      }
+      // A sign-in the machine's own CLI keeps: copied and checked there in one step, so a copy that does not pass is never
+      // the profile's. What the sheet made for it goes, as any first try's that failed does.
+      if (f.adopts) {
+        if (strayed()) return fell(() => fail(STRAYED));
+        f.adopts.verifying();
+        const press = { integration: e.id, profile: id, node: f.adopts.node, attempt: attemptId() };
+        adopting = press;
+        const s = await profileLocalSigninAdopt(press);
+        if (adopting === press) adopting = undefined;
+        if (!live(my)) return;
+        if (!s.ok) return fell(() => no(s.reason));
+        handed = true;
+        ours.handed(id);
+        imported = adoptAccount(s.output.account_label);
+        f.adopts.kept();
       }
     }
     if (f.step) {
@@ -1348,7 +1399,7 @@ function Frame(props: FrameProps): JSX.Element {
     const m: Made = f.made?.(account) ?? {};
     // One browser among Your Browser's keeps the browser's name it was made with ("Dia"): what is a machine's own is
     // else named after the machine, which its row already says under the name.
-    await finish({ ...m, ...(props.unified && m.given ? { given: madeName || e.name } : {}), account: account || undefined, profile: id || undefined, connection: k.id });
+    await finish({ ...m, ...(props.unified && m.given ? { given: madeName || e.name } : {}), ...(f.adopts ? { accountKept: true } : {}), account: account || undefined, profile: id || undefined, connection: k.id });
   };
 
   const answer = async (kind: PromptKind, value: string): Promise<string> => {
@@ -1378,7 +1429,7 @@ function Frame(props: FrameProps): JSX.Element {
     const id = m.profile ?? ours.profile;
     // The account that answered is kept on the profile, a first sign-in's and one signed in again alike (the account
     // behind a refreshed token may be another, or named now where it was not before).
-    if (id && m.account && (!again || m.account !== again.account_label)) await profileUpdate({ profile: id, account_label: m.account });
+    if (id && m.account && !m.accountKept && (!again || m.account !== again.account_label)) await profileUpdate({ profile: id, account_label: m.account });
     // A raise agreed to here is kept only now that its sign-in has answered. A hosted server's was raised by the hub as it
     // signed in; any other way's is written here. One raised further meanwhile is never lowered.
     if (again && raiseTarget && raiseConfirmed() && rankOf(profiles().find((p) => p.id === again.id)?.capability_tier ?? keptLevel) < rankOf(raiseTarget)) {
@@ -1449,11 +1500,30 @@ function Frame(props: FrameProps): JSX.Element {
   const fall = () => {
     if (!again) ours.fall();
   };
+  /**
+   * A press of "Use existing sign-in" still being checked on its machine is stopped there: a profile signed in again has
+   * no row to take back, and would be given the sign-in once its check passed, after the member had said no. One the
+   * machine had kept already is said, never passed over.
+   */
+  const stopAdopting = () => {
+    const press = adopting;
+    adopting = undefined;
+    if (!press) return;
+    void profileLocalSigninCancel(press).then((a) => {
+      if (!again || (a.ok && a.output.stopped)) return;
+      toast(
+        a.ok
+          ? { text: "Too late to cancel", subtitle: `${again.name} signed in again` }
+          : { text: "Cancel not confirmed", subtitle: `${again.name} may have signed in again on ${machineIn(props.machines(), press.node)}`, tone: "fault" },
+      );
+    });
+  };
   /** The kind ends what it began, and what was made is taken back, a row a call still in flight makes included. */
   const letGo = () => {
     cancelled = true;
     gen++;
     stopStream();
+    stopAdopting();
     // The kind's own step may name what the sheet made (a browser's profile): that goes back once the step is done.
     const ending = (parts.cancel ?? kindCancel)?.();
     if (ending instanceof Promise) void ending.catch(() => undefined).finally(undo);
@@ -1704,6 +1774,50 @@ function Frame(props: FrameProps): JSX.Element {
       choose(id);
     },
   );
+
+  // ---------------------------------------------------------------- a sign-in already on the machine (localAdopt.ts)
+  const adopt = useLocalAdopt({
+    // Your Browser's sheet looks for none: its chips say already which browsers the machine has, Dia among them.
+    integration: props.unified ? "" : e.id,
+    name: e.name,
+    again,
+    ownWay,
+    legacyWay: ways ? (e.setup.legacy_provider ?? undefined) : undefined,
+    host,
+    hostName,
+    // Nor while a raise is waited on (`raiseSettled`): it signs in at the new level too, so it is offered once that is agreed to.
+    idle: () => stage() !== "working" && stage() !== "done" && raiseSettled() && !nowhere() && !gone() && !wayGone,
+    wayOf,
+    run: (f, phase, missed) => {
+      // The machine pressed for is the sheet's from here on: one that connects meanwhile never takes its place.
+      setPicked(f.node);
+      // From the list of ways in: on the one it signs in with, so what follows is drawn as after any other sign-in.
+      const listed = listing();
+      if (listed && f.way) setProvider(f.way);
+      return run({
+        adopts: {
+          // The way a pasted token goes in is left unsaid: a profile naming none signs in that way, and is not asked for
+          // the values typed beside a pasted one (AWS's key ID, sealed with its key).
+          way: f.way && f.way !== e.setup.legacy_provider ? f.way : "",
+          node: f.node,
+          verifying: () => phase("verify"),
+          // Pressed from inside another way in: the sheet moves to the one it signed in with only now, so a press that
+          // was not used leaves what was typed there as it was.
+          kept: () => {
+            if (f.way && provider() !== f.way) setProvider(f.way);
+          },
+          missed: (why, details) => {
+            if (listed) setProvider("");
+            missed(why, details);
+          },
+        },
+        fields: () => ({}),
+        noTest: true,
+        // A machine's own service goes by the machine, as it does added the usual way.
+        ...(kindOf(wayOf(f.way || provider())) === "none" ? { name: hostName, made: () => ({ given: hostName() }) } : {}),
+      });
+    },
+  });
 
   // ---------------------------------------------------------------- the parts of the column
   /** Its form is on show: nothing waits, nothing is done, and no raise is asked. The way in and Runs on go with it. */
@@ -2175,6 +2289,7 @@ function Frame(props: FrameProps): JSX.Element {
         </>
       );
     }
+    if (adopt.running()) return <Btn onClick={close}>Cancel</Btn>;
     // The kept level is not offered any more: the raise is agreed to before anything signs in.
     if (!raiseSettled()) {
       return (
@@ -2251,7 +2366,9 @@ function Frame(props: FrameProps): JSX.Element {
     </span>
   );
   const body = () => (
-      <div class="um-int-setup">
+      <div class="um-int-setup" data-adopting={adopt.running() ? "" : undefined}>
+        {/* While a sign-in already on the machine is used the ways in are out of sight, what was typed kept for the way back. */}
+        <adopt.Panel />
         <Show when={top()}>
           <div class="um-int-setup-top">{top()}</div>
         </Show>

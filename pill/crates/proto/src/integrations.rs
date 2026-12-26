@@ -1418,6 +1418,13 @@ pub struct IntegrationProfileChecked {
     /// the place it left. None: not compared.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checked_at: Option<IntegrationCheckedAt>,
+    /// Whose sign-in passed, where the check was of one just put in the
+    /// profile's place: kept in the same write as the pass, so the profile
+    /// is never said good under the account before. Empty for one that does
+    /// not say, which clears it. None, and for any check that did not pass:
+    /// left as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_label: Option<String>,
 }
 
 /// The machine a profile runs on (its own, else its connection's) and the
@@ -1440,7 +1447,7 @@ impl IntegrationCheckedAt {
 impl IntegrationProfileChecked {
     /// What one check found: neither transient nor a mark of an incident told.
     pub fn found(profile: IntegrationProfileId, auth_state: ProfileAuthState, reason: Option<String>) -> IntegrationProfileChecked {
-        IntegrationProfileChecked { profile, auth_state, reason, transient: false, notified_epoch: None, quiet: false, checked_at: None }
+        IntegrationProfileChecked { profile, auth_state, reason, transient: false, notified_epoch: None, quiet: false, checked_at: None, account_label: None }
     }
 
     /// [`IntegrationProfileChecked::found`] of the member's own doing

@@ -2126,7 +2126,7 @@ async fn the_owner_sets_an_integration_up_through_the_hub_and_no_secret_is_kept_
     let ids: Vec<&str> = catalog["entries"].as_array().unwrap().iter().map(|entry| entry["id"].as_str().unwrap()).collect();
     assert_eq!(ids, ["aws", "better-stack", "contabo", "docker", "github", "gitlab", "stripe-link", "your-browser"], "sorted by id");
     let caps = &catalog["node_capabilities"];
-    assert_eq!(caps[&studio], json!({ "sandboxes_integrations": true, "sandboxes_offline_integrations": true, "egress_confinement": true, "exec_helpers": false, "egress_ports": false, "confinement_tier": null, "profiles_v2": true, "custom_plugins": false, "telegram_auth": false, "telegram_default_app": false, "os": caps[&studio]["os"], "online": true }));
+    assert_eq!(caps[&studio], json!({ "sandboxes_integrations": true, "sandboxes_offline_integrations": true, "egress_confinement": true, "exec_helpers": false, "egress_ports": false, "confinement_tier": null, "profiles_v2": true, "custom_plugins": false, "telegram_auth": false, "telegram_default_app": false, "local_signin_adopt": false, "os": caps[&studio]["os"], "online": true }));
     assert_eq!(catalog["plugins"], json!([]), "always said, so a screen knows this hub lists plugins");
     assert_eq!(caps[&w.laptop_id]["egress_confinement"].as_bool(), Some(false));
     assert_eq!((caps[&w.laptop_id]["sandboxes_integrations"].as_bool(), caps[&w.laptop_id]["profiles_v2"].as_bool()), (Some(false), Some(false)));
@@ -5908,4 +5908,229 @@ async fn a_seeded_profile_is_never_moved_to_another_account() {
     let rows = w.client.get("rows", json!({ "kind": "integration_profile" }));
     let row = rows.as_array().unwrap().iter().map(|row| &row["row"]).find(|row| row["id"] == home.as_str()).unwrap_or_else(|| panic!("{rows}"));
     assert_eq!((row["provider"].as_str(), row["fields"]["username"].as_str(), row["fields"]["carddav_url"].as_str()), (Some("custom"), Some("jane"), Some("https://dav.example.com/a/")));
+}
+
+/// Wave 4B: a sign-in already on a machine is looked for and used only for
+/// the owner, only where the hub offers it, only on a machine that says it
+/// can, and only for the built-in it is; and a profile reads signed in only
+/// on that machine's word that the live check passed with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sign_in_already_on_a_machine_is_used_only_once_its_check_passes_there() {
+    use pill_proto::integrations_exec::{LocalSigninDetail, LocalSigninFault, LocalSigninSource, INTEGRATION_LOCAL_SIGNIN_ADOPT_FEATURE};
+    const NOW: &[&str] = &[INTEGRATION_EXEC_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE, INTEGRATION_LOCAL_SIGNIN_ADOPT_FEATURE];
+    const BEFORE: &[&str] = &[INTEGRATION_EXEC_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE];
+    let start = |name: &str, features: &str| {
+        let scratch = Scratch::new(name);
+        let root = scratch.dir.join("plugins");
+        for id in ["aws", "github", "cloudflare", "tailscale", "dia", "planetscale", "flyctl", "gitlab"] {
+            let to = root.join("integrations").join(id);
+            std::fs::create_dir_all(&to).unwrap();
+            std::fs::copy(plugins().join("integrations").join(id).join("pill-plugin.json"), to.join("pill-plugin.json")).unwrap();
+        }
+        let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_PLUGINS", root.to_str().unwrap()), ("PILL_HUB_CLIENTS", "127.0.0.1:0"), ("PILL_HUB_FEATURES", features)]);
+        (scratch, hub)
+    };
+    async fn hello(hub: &HubProcess, id: &str, key: &str, features: &[&str]) -> StandIn {
+        match StandIn::hello_os(&hub.address(), id, key, features, "macOS 27").await {
+            Greeted::Welcomed(stand, _) => stand,
+            Greeted::Refused(why) => panic!("not welcomed: {why}"),
+        }
+    }
+    async fn next(stand: &mut StandIn, result: IntegrationResult) -> IntegrationOp {
+        let order = tokio::time::timeout(QUICK, stand.until("the machine's order", order_of)).await.expect("the machine is asked");
+        stand.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id, result })).await;
+        order.op
+    }
+    async fn quiet(stand: &mut StandIn, why: &str) {
+        assert!(tokio::time::timeout(Duration::from_millis(400), stand.until("an order it was never sent", order_of)).await.is_err(), "{why}");
+    }
+    const DETECT: &str = "integration.local_signin_detect";
+    const ADOPT: &str = "integration.profile_local_signin_adopt";
+    const CANCEL: &str = "integration.profile_local_signin_cancel";
+
+    // Not offered: refused, with no machine asked.
+    let (_off, hub) = start("integrations-local-signin-off", "stable,-local_signin_adopt");
+    let mut client = hub.client();
+    let (id, key) = hub.pair("Studio");
+    let mut studio = hello(&hub, &id, &key, NOW).await;
+    for name in [DETECT, ADOPT, CANCEL] {
+        let refused = client.cmd(name, json!({ "integration_id": "github", "node_id": id, "attempt": "press-0001" })).unwrap_err();
+        assert!(refused.to_string().contains("not turned on"), "{refused}");
+    }
+    quiet(&mut studio, "a hub that does not offer it").await;
+    drop(hub);
+
+    // PlanetScale and Fly.io are offered by a part of their own.
+    let (_on, hub) = start("integrations-local-signin", "local_signin_adopt,integration_dev_clis_native_login");
+    let mut client = hub.client();
+    let (id, key) = hub.pair("Studio");
+    let (old_id, old_key) = hub.pair("Attic");
+    let mut studio = hello(&hub, &id, &key, NOW).await;
+    let mut old = hello(&hub, &old_id, &old_key, BEFORE).await;
+    let send = |name: &'static str, args: Value| {
+        let mut client = hub.client();
+        tokio::task::spawn_blocking(move || client.cmd(name, args))
+    };
+    let caps = client.try_get("read", json!({ "name": "integration.catalog", "args": { "only": "node_capabilities" } })).unwrap()["node_capabilities"].clone();
+    assert_eq!((&caps[&id]["local_signin_adopt"], &caps[&old_id]["local_signin_adopt"]), (&json!(true), &json!(false)));
+
+    // Looked for: the hub names the source, and says back only what it holds
+    // to be a name.
+    let asked = send(DETECT, json!({ "integration_id": "aws", "node_id": id }));
+    let op = next(&mut studio, IntegrationResult::LocalSigninDetected { found: true, account_hint: Some("/Users/jane/.aws/credentials".into()), detail: Some(LocalSigninDetail::Temporary) }).await;
+    assert_eq!(op, IntegrationOp::LocalSigninDetect { integration_id: "aws".into(), source: LocalSigninSource::AwsLocalConfig });
+    assert_eq!(asked.await.unwrap().unwrap()["output"], json!({ "kind": "integration_local_signin_detected", "found": true, "source_label": "AWS CLI", "provider_hint": "access_key", "detail": "temporary" }));
+    let asked = send(DETECT, json!({ "integration_id": "github", "node_id": id, "source": "github_local_config" }));
+    next(&mut studio, IntegrationResult::LocalSigninDetected { found: false, account_hint: Some("octocat".into()), detail: None }).await;
+    assert_eq!(asked.await.unwrap().unwrap()["output"], json!({ "kind": "integration_local_signin_detected", "found": false }));
+    for (args, why) in [
+        (json!({ "integration_id": "gitlab", "node_id": id }), "no sign-in of its own"),
+        (json!({ "integration_id": "github", "node_id": id, "source": "aws_local_config" }), "not GitHub's own"),
+        (json!({ "integration_id": "github", "node_id": id, "source": "/etc/passwd" }), "not GitHub's own"),
+        (json!({ "integration_id": "github" }), "node_id"),
+        (json!({ "integration_id": "github", "node_id": old_id }), "Attic runs a pill.dev from before"),
+    ] {
+        let refused = client.cmd(DETECT, args.clone()).unwrap_err();
+        assert!(refused.to_string().contains(why), "{args}: {refused}");
+    }
+    quiet(&mut old, "a machine from before").await;
+
+    // Used for a new profile: planned with the way's own check, and signed in
+    // only on the machine's word that it passed.
+    let mut made = |integration: &str, name: &str, provider: Option<&str>| {
+        if name == "Work" {
+            client.done("integration.connect", json!({ "integration_id": integration, "default_node": id }));
+        }
+        let mut args = json!({ "integration_id": integration, "name": name, "slug": name.to_lowercase() });
+        if let Some(provider) = provider {
+            args["provider"] = json!(provider);
+        }
+        client.created("integration.profile_add", args)
+    };
+    let (cloudflare, aws, typed, planetscale, tailscale) = (made("cloudflare", "Work", Some("oauth")), made("aws", "Work", None), made("cloudflare", "Token", Some("api_token")), made("planetscale", "Work", None), made("tailscale", "Work", None));
+    let row = |profile: &str| hub.client().get("row", json!({ "kind": "integration_profile", "id": profile }))["row"].clone();
+    let state = |profile: &str| row(profile)["auth_state"].as_str().unwrap_or_default().to_owned();
+    let account = |profile: &str| row(profile)["account_label"].as_str().unwrap_or_default().to_owned();
+    assert_eq!(state(&cloudflare), "unchecked");
+    let not = |fault: LocalSigninFault| IntegrationResult::LocalSigninAdopted { adopted: false, saved: Vec::new(), account_label: None, fault: Some(fault) };
+    let asked = send(ADOPT, json!({ "integration_id": "cloudflare", "profile_id": cloudflare }));
+    let IntegrationOp::ProfileLocalSigninAdopt { run, source, expect_json, .. } = next(&mut studio, not(LocalSigninFault::Unreachable)).await else { panic!("an adoption") };
+    assert_eq!((run.argv, run.profile.as_str(), source), (words(&["auth", "whoami", "--json"]), "work", LocalSigninSource::CloudflareLocalConfig));
+    assert_eq!(expect_json, [("authenticated".to_owned(), json!(true)), ("tokenValid".to_owned(), json!(true))].into());
+    let said = asked.await.unwrap().unwrap()["output"].clone();
+    assert!(said["ok"] == false && said["error"].as_str().unwrap().starts_with("Pill couldn't reach"), "{said}");
+    assert_eq!(state(&cloudflare), "unchecked", "nothing was found of it");
+    let asked = send(ADOPT, json!({ "integration_id": "cloudflare", "profile_id": cloudflare }));
+    next(&mut studio, not(LocalSigninFault::Rejected)).await;
+    let said = asked.await.unwrap().unwrap()["output"].clone();
+    assert_eq!(said["error"], "The Cloudflare CLI sign-in on Studio has expired or was revoked. Renew it there, or sign in below.");
+    // The profile's own page has nothing "below".
+    assert_eq!((state(&cloudflare).as_str(), row(&cloudflare)["auth_reason"].as_str()), ("expired", Some("The Cloudflare CLI sign-in on Studio has expired or was revoked.")));
+    // A check that did not finish says nothing of the sign-in.
+    let asked = send(ADOPT, json!({ "integration_id": "cloudflare", "profile_id": typed }));
+    assert!(asked.await.unwrap().unwrap_err().to_string().contains("signs in another way"));
+    let asked = send(ADOPT, json!({ "integration_id": "aws", "profile_id": aws }));
+    next(&mut studio, not(LocalSigninFault::CheckFailed)).await;
+    let said = asked.await.unwrap().unwrap()["output"].clone();
+    assert!(said["error"].as_str().unwrap().starts_with("Pill couldn't check the AWS CLI sign-in on Studio."), "{said}");
+    assert_eq!(state(&aws), "unchecked");
+    let asked = send(ADOPT, json!({ "integration_id": "cloudflare", "profile_id": cloudflare }));
+    next(&mut studio, IntegrationResult::LocalSigninAdopted { adopted: true, saved: vec!["SOMETHING_ELSE".into()], account_label: Some("jane.doe@mail.example.com".into()), fault: None }).await;
+    assert_eq!(asked.await.unwrap().unwrap()["output"], json!({ "kind": "integration_local_signin_adopted", "ok": true, "saved_keys": [], "account_label": "jane.doe@mail.example.com" }));
+    // Whose it is, kept by the hub as it is said good: no sheet writes it.
+    assert_eq!((state(&cloudflare).as_str(), account(&cloudflare).as_str()), ("ok", "jane.doe@mail.example.com"));
+
+    // Signed in again and canceled while its machine checks: the machine is
+    // told which press, and the profile is left as it was, no check asked.
+    let asked = send(ADOPT, json!({ "integration_id": "cloudflare", "profile_id": cloudflare, "attempt": "press-0001" }));
+    let order = tokio::time::timeout(QUICK, studio.until("the adoption", order_of)).await.unwrap();
+    assert!(matches!(&order.op, IntegrationOp::ProfileLocalSigninAdopt { attempt, .. } if attempt == "press-0001"), "{order:?}");
+    let canceled = send(CANCEL, json!({ "integration_id": "cloudflare", "profile_id": cloudflare, "node_id": id, "attempt": "press-0001" }));
+    let op = next(&mut studio, IntegrationResult::LocalSigninCancelled { stopped: true }).await;
+    assert_eq!(op, IntegrationOp::ProfileLocalSigninCancel { integration_id: "cloudflare".into(), profile: "work".into(), attempt: "press-0001".into() });
+    assert_eq!(canceled.await.unwrap().unwrap()["output"], json!({ "kind": "integration_local_signin_cancelled", "stopped": true }));
+    studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id, result: not(LocalSigninFault::Cancelled) })).await;
+    assert_eq!(asked.await.unwrap().unwrap()["output"]["error"], "Sign-in was canceled before it finished.");
+    quiet(&mut studio, "a canceled press asks for no check").await;
+    assert_eq!((state(&cloudflare).as_str(), account(&cloudflare).as_str()), ("ok", "jane.doe@mail.example.com"));
+    for (args, why) in [
+        (json!({ "integration_id": "cloudflare", "profile_id": cloudflare }), "attempt"),
+        (json!({ "integration_id": "cloudflare", "profile_id": cloudflare, "attempt": "../../x" }), "attempt"),
+        (json!({ "integration_id": "cloudflare", "attempt": "press-0001" }), "profile_id"),
+    ] {
+        let refused = client.cmd(CANCEL, args.clone()).unwrap_err();
+        assert!(refused.to_string().contains(why), "{args}: {refused}");
+    }
+    // One kept as another account's is that account's at once.
+    let asked = send(ADOPT, json!({ "integration_id": "cloudflare", "profile_id": cloudflare }));
+    next(&mut studio, IntegrationResult::LocalSigninAdopted { adopted: true, saved: Vec::new(), account_label: Some("octo-home".into()), fault: None }).await;
+    asked.await.unwrap().unwrap();
+    assert_eq!(account(&cloudflare), "octo-home");
+    // One signed in already that is not replaced stays so only on a check of
+    // its own.
+    let asked = send(ADOPT, json!({ "integration_id": "cloudflare", "profile_id": cloudflare }));
+    next(&mut studio, not(LocalSigninFault::Rejected)).await;
+    assert!(matches!(next(&mut studio, IntegrationResult::Probed { found: true, ok: true, reason: None }).await, IntegrationOp::Probe { .. }));
+    assert_eq!(asked.await.unwrap().unwrap()["output"]["ok"], false);
+    assert_eq!(state(&cloudflare), "ok");
+    let asked = send(ADOPT, json!({ "integration_id": "cloudflare", "profile_id": cloudflare }));
+    next(&mut studio, not(LocalSigninFault::Rejected)).await;
+    next(&mut studio, IntegrationResult::Probed { found: true, ok: false, reason: Some("its test failed: not signed in".into()) }).await;
+    asked.await.unwrap().unwrap();
+    assert_eq!(state(&cloudflare), "expired");
+
+    // AWS's key ID is sealed on its machine: planned as a secret there, for
+    // the check and every run after. It does not say whose it is, so the
+    // name of the one before goes.
+    client.done("integration.profile_update", json!({ "profile": aws, "account_label": "the-account-before" }));
+    let asked = send(ADOPT, json!({ "integration_id": "aws", "profile_id": aws }));
+    let saved = words(&["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"]);
+    let IntegrationOp::ProfileLocalSigninAdopt { run, .. } = next(&mut studio, IntegrationResult::LocalSigninAdopted { adopted: true, saved: saved.clone(), account_label: None, fault: None }).await else { panic!("an adoption") };
+    assert!(saved.iter().all(|name| run.secret_envs.contains(name)) && !run.profile_env.contains_key("AWS_ACCESS_KEY_ID"), "{run:?}");
+    assert_eq!(asked.await.unwrap().unwrap()["output"]["saved_keys"], json!(saved));
+    assert_eq!((state(&aws).as_str(), account(&aws).as_str()), ("ok", ""));
+    client.done("integration.profile_update", json!({ "profile": aws, "provider": "access_key", "fields": { "access_key_id": "AKIAEXAMPLE000000001" } }));
+    client.done("integration.profile_update", json!({ "profile": planetscale, "fields": { "organization": "acme", "service_token_id": "abc" } }));
+    for (integration, profile, why) in [("aws", &aws, "values of its own"), ("planetscale", &planetscale, "values of its own"), ("cloudflare", &typed, "signs in another way")] {
+        let refused = client.cmd(ADOPT, json!({ "integration_id": integration, "profile_id": profile })).unwrap_err();
+        assert!(refused.to_string().contains(why), "{integration}: {refused}");
+    }
+    // Beside a sign-in of its own, a copied token goes where a pasted one
+    // does: a profile naming no way takes it, one that signs in the other
+    // way never.
+    let asked = send(DETECT, json!({ "integration_id": "flyctl", "node_id": id }));
+    next(&mut studio, IntegrationResult::LocalSigninDetected { found: true, account_hint: None, detail: None }).await;
+    assert_eq!(asked.await.unwrap().unwrap()["output"]["provider_hint"], "api_token");
+    client.done("integration.connect", json!({ "integration_id": "flyctl", "default_node": id }));
+    let mut fly = |name: &str, provider: Option<&str>| {
+        let mut args = json!({ "integration_id": "flyctl", "name": name, "slug": name.to_lowercase() });
+        if let Some(provider) = provider {
+            args["provider"] = json!(provider);
+        }
+        client.created("integration.profile_add", args)
+    };
+    let (copied, browser) = (fly("Copied", None), fly("Browser", Some("browser")));
+    let asked = send(ADOPT, json!({ "integration_id": "flyctl", "profile_id": copied }));
+    let IntegrationOp::ProfileLocalSigninAdopt { run, .. } = next(&mut studio, IntegrationResult::LocalSigninAdopted { adopted: true, saved: words(&["FLY_API_TOKEN"]), account_label: None, fault: None }).await else { panic!("an adoption") };
+    assert_eq!(run.required_secret_envs, words(&["FLY_API_TOKEN"]));
+    assert_eq!(asked.await.unwrap().unwrap()["output"]["ok"], true);
+    let refused = client.cmd(ADOPT, json!({ "integration_id": "flyctl", "profile_id": browser })).unwrap_err();
+    assert!(refused.to_string().contains("signs in another way"), "{refused}");
+    // Tailscale's own check runs nothing: its machine's word alone.
+    let asked = send(ADOPT, json!({ "integration_id": "tailscale", "profile_id": tailscale }));
+    next(&mut studio, not(LocalSigninFault::NotFound)).await;
+    assert_eq!(asked.await.unwrap().unwrap()["output"]["ok"], false);
+    assert_ne!(state(&tailscale), "ok");
+    // Up, then once not answering: that may pass, so it stays as it was,
+    // whatever the words shown for it.
+    let asked = send(ADOPT, json!({ "integration_id": "tailscale", "profile_id": tailscale }));
+    next(&mut studio, IntegrationResult::LocalSigninAdopted { adopted: true, saved: Vec::new(), account_label: None, fault: None }).await;
+    asked.await.unwrap().unwrap();
+    assert_eq!(state(&tailscale), "ok");
+    let asked = send(ADOPT, json!({ "integration_id": "tailscale", "profile_id": tailscale }));
+    next(&mut studio, not(LocalSigninFault::Unreachable)).await;
+    let said = asked.await.unwrap().unwrap()["output"].clone();
+    assert!(said["error"].as_str().unwrap().contains("Check again") && !said["error"].as_str().unwrap().contains("Try again"), "{said}");
+    assert_eq!((state(&tailscale).as_str(), row(&tailscale)["health_consecutive_failures"].as_u64()), ("ok", Some(1)));
+    quiet(&mut studio, "nothing more was asked").await;
 }

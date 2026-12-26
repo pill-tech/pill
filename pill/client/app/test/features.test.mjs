@@ -62,6 +62,7 @@ test("Inbox History, Background auto-compact (on by default there, so its off sw
     { id: "composer_superpowers", stage: "Stable" },
     { id: "routines_ux_v2", stage: "Redpill" },
     { id: "onboarding_flow", stage: "Stable" },
+    { id: "local_signin_adopt", stage: "Redpill" },
     { id: "settings_search_ask_agent", stage: "Redpill" },
     { id: "deliverable_image_compare_slider", stage: "Redpill" },
     { id: "deliverable_thread_stepper", stage: "Redpill" },

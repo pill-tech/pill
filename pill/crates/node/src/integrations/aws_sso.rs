@@ -441,6 +441,9 @@ impl Runner {
         if wipes_of(self, &run.integration_id, &run.profile) != wipes {
             return refused(PROFILE_REMOVED);
         }
+        if let Err(why) = super::local_signin::close_open(self, &run.integration_id, &run.profile) {
+            return refused(&why);
+        }
         // Its secrets folder and file are checked before anything starts.
         let kept = match self.secrets_file(&run.integration_id, &run.profile).and_then(|file| read_secrets(&file)) {
             Ok(kept) => kept,
@@ -573,6 +576,9 @@ impl Runner {
         // is kept (a wipe counts under this same lock): nothing written, so
         // a wiped profile's file is never made again.
         still_wanted()?;
+        // Again, in the turn it is kept in: it may have waited minutes on its
+        // owner, and an adoption been left open since it started.
+        super::local_signin::close_open(self, &run.integration_id, &run.profile).map_err(failed)?;
         let mut kept = read_secrets(&file).map_err(failed)?;
         keep(&mut kept, &session, Some(&creds)).map_err(failed)?;
         self.write_secrets(&file, &kept).map_err(failed)?;
@@ -590,7 +596,10 @@ impl Runner {
         if let Err(why) = aws_sso_run_check(sso) {
             return refused(&why);
         }
-        let _turn = self.profile_lock(&run.integration_id, &run.profile).lock_owned().await;
+        let _turn = match self.sign_in_turn(&run.integration_id, &run.profile).await {
+            Ok(turn) => turn,
+            Err(why) => return refused(&why),
+        };
         let file = match self.secrets_file(&run.integration_id, &run.profile) {
             Ok(file) => file,
             Err(why) => return refused(&why),

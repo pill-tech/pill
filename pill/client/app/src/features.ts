@@ -58,6 +58,7 @@ export const PRODUCT_FEATURE_IDS = [
   "routines_ux_v2",
   "answered_ask_parts",
   "onboarding_flow",
+  "local_signin_adopt",
   "oauth_loopback_capture",
   "onboarding_memory_import",
   "deliverable_signature_status",

@@ -282,7 +282,7 @@ test("a browser window's login runs live, and a first sign-in that fails takes b
   // Every way the step or the test fails after the profile was made goes through `fell`: never a profile left
   // reading "Connected" behind a failed sheet. Taken back before it says so, so trying again starts clean.
   const run = SHEET.slice(SHEET.indexOf("const run = async (f: Flow)"), SHEET.indexOf("const finish = async"));
-  assert.equal((run.match(/if \(!s\.ok\) return fell\(\(\) => no\(s\.reason\)\);/g) ?? []).length, 3, "the secrets handed over, a pasted code's second step, and the one-shot step");
+  assert.equal((run.match(/if \(!s\.ok\) return fell\(\(\) => no\(s\.reason\)\);/g) ?? []).length, 4, "the secrets handed over, a sign-in already on the machine, a pasted code's second step, and the one-shot step");
   assert.match(run, /if \(!t\.ok\) return fell\(\(\) => no\(t\.reason, testFailWords\(\{ step: f\.step, name: e\.name, fail: failSays\(\) \}\), f\.untested\?\.\(\)\)\);/, "the test");
   assert.match(run, /else if \(end\.state === "expired"\) return fell\(\(\) => to\("expired"\)\);/, "a live step that ran out");
   assert.match(run, /else if \(end\.state !== "done"\) return fell\(\(\) => no\(bareExit\(end\.reason\) \? "" : end\.reason\)\);/, "a live step that failed");
@@ -297,7 +297,7 @@ test("a browser window's login runs live, and a first sign-in that fails takes b
   // Review 1 P2-1: every try first waits for each take-back begun before it ("Stop waiting", then the next try at
   // once), and a connection the sheet took back is never built on, even while the rows still list it.
   assert.match(run, /^const run = async \(f: Flow\): Promise<void> => \{\n\s*to\("working"\);\n\s*const my = gen;\n(\s*\/\/[^\n]*\n)*\s*await ours\.settled\(\);\n\s*if \(!live\(my\)\) return;\n/);
-  assert.ok(run.indexOf("await ours.settled();") < run.indexOf("await install()"), "before anything is built");
+  assert.ok(run.indexOf("await ours.settled();") < run.indexOf("await install(at)") && run.includes("await install(at)"), "before anything is built");
   assert.match(SHEET, /const k = conn\(\);\n\s*if \(k && !ours\.tookBack\(k\.id\)\) return \{ id: k\.id \};/);
   // The kind's take-back: a create still on its way lands first, then what was made goes, and it ends once every
   // take-back before it has. Closing the sheet takes back what it made, as before (`callOff` → `letGo` → `undo`).

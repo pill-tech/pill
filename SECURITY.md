@@ -611,6 +611,21 @@ shell: a thread that runs on your machine itself reads what your user can there.
 any other folder asks you, never your assistant. Its folder is checked again right before it is sent,
 so one still waiting when you narrow access stays on your machine, unless you let it out yourself.
 
+## Sign-ins already on your machine
+
+Opening the Connect sheet of AWS, GitHub, Cloudflare, Google Cloud, Vercel, Fly.io, Railway, Netlify,
+Heroku or PlanetScale has the machine you pick read the file that tool's own CLI keeps its sign-in in, to
+offer **Use existing sign-in**. For Tailscale it runs `tailscale status`, and for Dia it looks for the app.
+Nothing is copied or sent anywhere until you press it. Then that machine makes a copy for the integration,
+checks it with the service as any sign-in is checked, and keeps it only if it passes. Cancel while it is
+checked and nothing is kept: a profile you were signing in again stays as it was. The hub and your screen
+are told whether one was found and the account's name, never the secret, and no Keychain is read.
+
+Some tools' sign-ins renew themselves with a token that works once. Two programs that share one sign each
+other out, so Pill never offers or copies such a sign-in. That covers Cloudflare's and Vercel's usual
+sign-ins and the one `railway login` gives now: sign in to those the usual way, and your own CLI's stays
+yours alone.
+
 ## Looking for past sessions
 
 To offer your past sessions to Memory, a machine's node counts the files in each harness's own folder
@@ -983,6 +998,10 @@ these from a caller that shows the local key alone, and takes them only from a s
   itself, uploads included. One that names no machine is refused if it would go to another, or be looked for
   on several. If the hub runs no node of its own, only the files it keeps can be read. `git.detect` and
   `memory.detect` tell of the hub's own machine alone;
+- looking on a machine, the hub's own included, for the sign-in a tool's own CLI keeps there
+  (`integration.local_signin_detect`), copying it into a profile, where an agent you give the profile to acts
+  with it (`integration.profile_local_signin_adopt`), or calling that off (`integration.profile_local_signin_cancel`).
+  A thread started on that machine can still read the same files itself, as below;
 - widening which folders threads read and write (`workspace.set_folder_access`, `node.set_folder_access`,
   `project.set_folder_access`, `thread.allow_paths`), and sending a folder, a credential or a connection with a
   project's work that it did not send before (`project.set_sent`). Sending less is not held;

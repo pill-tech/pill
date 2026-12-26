@@ -896,3 +896,47 @@ async fn the_session_is_never_a_programs_variable() {
     run.secret_envs.push(SESSION_KEY.into());
     assert!(runner.prepare(&run, &[], false, true).err().unwrap().contains("cannot carry a secret"));
 }
+
+/// What an adoption cut short left open of a profile is closed in the very
+/// turn an IAM Identity Center sign-in starts in, is kept in, or a sign-out
+/// is made in: no later start puts what was before over it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_adoption_left_open_is_closed_as_identity_center_signs_in_or_out() {
+    use super::super::local_signin::{sweep, tests::left_open};
+    let region = "zz-adopted-1";
+    let dir = scratch("adopted");
+    let runner = runner(&dir);
+    let hold = Arc::new(tokio::sync::Notify::new());
+    let mock = serve(region, Mock { hold_role: Some(hold.clone()), ..Mock::default() }).await;
+    let other = ("EXAMPLE_OTHER".to_owned(), "kept-other-value".to_owned());
+    runner.write_secrets(&runner.secrets_file("aws", "work").unwrap(), &[other.clone()].into()).unwrap();
+    // Left open before it starts, and again while it waits.
+    let before = left_open(&runner, "aws", "work");
+    let id = start(&runner, region).await;
+    assert!(!before.exists() && kept(&runner) == [other.clone()].into(), "put back before it starts");
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+    while mock.lock().unwrap().roles == 0 {
+        assert!(tokio::time::Instant::now() < deadline, "the role was never asked for");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let meanwhile = left_open(&runner, "aws", "work");
+    hold.notify_one();
+    assert_eq!(follow(&id, region).await.0, OwnerStepSessionState::Done);
+    assert!(!meanwhile.exists() && sweep(&runner.data) == 0);
+    let signed_in = kept(&runner);
+    assert!(signed_in.contains_key(SESSION_KEY) && signed_in.contains_key(&other.0) && !signed_in.contains_key("AN_ADOPTED_KEY"));
+    // Signed out over one left open.
+    let last = left_open(&runner, "aws", "work");
+    let sign_out = || runner.answer(IntegrationOp::OwnerStep { run: spec(region), step: OwnerStep::Logout, timeout_ms: 10_000, code: None });
+    assert!(matches!(sign_out().await, IntegrationResult::Ran(_)));
+    assert!(!last.exists() && sweep(&runner.data) == 0);
+    assert_eq!(kept(&runner), [other].into());
+    // And one that waits while the profile is removed changes nothing.
+    let lock = runner.profile_lock("aws", "work");
+    let turn = lock.clone().lock_owned().await;
+    let mut waiting = Box::pin(sign_out());
+    assert!(tokio::time::timeout(std::time::Duration::from_millis(50), &mut waiting).await.is_err());
+    super::super::local_import::note_wipe(&runner, "aws", "work");
+    drop(turn);
+    assert_eq!(waiting.await, IntegrationResult::Refused { reason: PROFILE_REMOVED.to_owned() });
+}

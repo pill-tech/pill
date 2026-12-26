@@ -1677,6 +1677,7 @@ async function againSheet(setup, fields, provider) {
     "./SetupFields": { waysMode: () => "seg", quietWay: () => undefined },
     "./stripeLink": { isLinkScoped: () => false },
     "./localImport": { againWays: (ways) => ways, waysByMachine: () => false },
+    "./LocalAdoptPanel": { useLocalAdopt: () => ({ found: () => null, running: () => false, press: () => {}, Panel: () => null }) },
     "./types": { AUTH_KINDS: ["remote_mcp_oauth", "api_key_guided"] },
     "./profileWrites": writes,
     "./SetupKinds": { KindBody },
@@ -1782,6 +1783,7 @@ async function raiseSheet({ levels = ["standard"], tier, level, isNew = false, p
   const Show = (p, ...kids) => (p.when ? kids.map((k) => (typeof k === "function" ? k(() => p.when) : k)) : (p.fallback ?? null));
   let kinds = 0;
   let frame;
+  let adopts;
   const h = (type, props, ...kids) => {
     const p = props ?? {};
     if (type === For || type === Show) return type(p, ...kids);
@@ -1821,6 +1823,7 @@ async function raiseSheet({ levels = ["standard"], tier, level, isNew = false, p
     "./SetupFields": { waysMode: () => "", quietWay: () => undefined },
     "./stripeLink": { isLinkScoped: () => false },
     "./localImport": { againWays: (ways) => ways, waysByMachine: () => false },
+    "./LocalAdoptPanel": { useLocalAdopt: (o) => ((adopts = o), { found: () => null, running: () => false, press: () => {}, Panel: () => null }) },
     "./types": { AUTH_KINDS: ["remote_mcp_oauth"] },
     "./failureCopy": { failureCopy: (reason, fallback) => ({ summary: reason || fallback }) },
     "./profileWrites": writes,
@@ -1842,6 +1845,8 @@ async function raiseSheet({ levels = ["standard"], tier, level, isNew = false, p
   return {
     frame, row, sent, toasts, said,
     kinds: () => kinds,
+    /** Whether a sign-in already on the machine may be offered and pressed now (`useLocalAdopt`). */
+    adoptable: () => adopts.idle(),
     foot: () => buttons(frame.foot()),
     labels: () => buttons(frame.foot()).map((b) => (b.pri ? `*${b.label}` : b.label)),
     body: () => words(frame.Raise()).replace(/\s+/g, " "),
@@ -1882,6 +1887,15 @@ test("a legacy Read-only profile signed in again where only Standard is offered:
   });
   // Said in the profile page's own words, but for whose it is: that page has its name at the top.
   assert.match(PROFILE, /is no longer offered\. Agents cannot use this profile until you raise it\./);
+});
+
+test("no sign-in already on the machine is offered while the raise is asked, and one is once it is agreed to", async () => {
+  await onRaise({ tier: "read_only" }, async (s) => {
+    assert.equal(s.adoptable(), false, "it would sign in at a level nobody agreed to");
+    s.press("Raise to Standard");
+    assert.equal(s.adoptable(), true);
+  });
+  for (const o of [{ tier: "standard" }, { isNew: true }]) await onRaise(o, async (s) => assert.equal(s.adoptable(), true, JSON.stringify(o)));
 });
 
 test("the raise lists the new level's own permissions where its way names them, never the kept one's", async () => {

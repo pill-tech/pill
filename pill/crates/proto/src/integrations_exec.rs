@@ -271,7 +271,7 @@ impl CallsHeld {
 /// are too: each waits on the forge in a task of its own, and none is kept
 /// for a replay (a merge asked again is asked of the forge again, which
 /// says it is merged).
-pub const UNRECORDED_SETUP_COMMANDS: [&str; 24] = [
+pub const UNRECORDED_SETUP_COMMANDS: [&str; 27] = [
     "integration.install",
     "integration.profile_secret_set",
     "integration.profile_secret_clear",
@@ -290,6 +290,9 @@ pub const UNRECORDED_SETUP_COMMANDS: [&str; 24] = [
     SECRET_LEASE_LOCK_COMMAND,
     SECRET_LEASE_REVOKE_COMMAND,
     PROFILE_SECRET_IMPORT_COMMAND,
+    LOCAL_SIGNIN_DETECT_COMMAND,
+    PROFILE_LOCAL_SIGNIN_ADOPT_COMMAND,
+    PROFILE_LOCAL_SIGNIN_CANCEL_COMMAND,
     OWNER_STEP_INPUT_COMMAND,
     OPEN_PRIVACY_PANE_COMMAND,
     PR_REFRESH_COMMAND,
@@ -385,40 +388,24 @@ pub const UNRECORDED_PLUGIN_COMMANDS: [&str; 4] = ["integration.plugin_check", "
 /// [`UNRECORDED_SETUP_COMMANDS`], [`UNRECORDED_PLUGIN_COMMANDS`] and a
 /// metered render's approval, cancel and the member's own upsert
 /// ([`crate::media_render::MEDIA_RENDER_COMMANDS`], NI-W7).
-pub const UNRECORDED_INTEGRATION_COMMANDS: [&str; 32] = [
-    EXTENSION_PAIR_COMMAND,
-    UNRECORDED_SETUP_COMMANDS[0],
-    UNRECORDED_SETUP_COMMANDS[1],
-    UNRECORDED_SETUP_COMMANDS[2],
-    UNRECORDED_SETUP_COMMANDS[3],
-    UNRECORDED_SETUP_COMMANDS[4],
-    UNRECORDED_SETUP_COMMANDS[5],
-    UNRECORDED_SETUP_COMMANDS[6],
-    UNRECORDED_SETUP_COMMANDS[7],
-    UNRECORDED_SETUP_COMMANDS[8],
-    UNRECORDED_SETUP_COMMANDS[9],
-    UNRECORDED_SETUP_COMMANDS[10],
-    UNRECORDED_SETUP_COMMANDS[11],
-    UNRECORDED_SETUP_COMMANDS[12],
-    UNRECORDED_SETUP_COMMANDS[13],
-    UNRECORDED_SETUP_COMMANDS[14],
-    UNRECORDED_SETUP_COMMANDS[15],
-    UNRECORDED_SETUP_COMMANDS[16],
-    UNRECORDED_SETUP_COMMANDS[17],
-    UNRECORDED_SETUP_COMMANDS[18],
-    UNRECORDED_SETUP_COMMANDS[19],
-    UNRECORDED_SETUP_COMMANDS[20],
-    UNRECORDED_SETUP_COMMANDS[21],
-    UNRECORDED_SETUP_COMMANDS[22],
-    UNRECORDED_SETUP_COMMANDS[23],
-    UNRECORDED_PLUGIN_COMMANDS[0],
-    UNRECORDED_PLUGIN_COMMANDS[1],
-    UNRECORDED_PLUGIN_COMMANDS[2],
-    UNRECORDED_PLUGIN_COMMANDS[3],
-    crate::media_render::MEDIA_RENDER_COMMANDS[0],
-    crate::media_render::MEDIA_RENDER_COMMANDS[1],
-    crate::media_render::MEDIA_RENDER_COMMANDS[2],
-];
+///
+/// Built from the lists themselves, so a command added to one is never left
+/// out here.
+pub const UNRECORDED_INTEGRATION_COMMANDS: [&str; 1 + UNRECORDED_SETUP_COMMANDS.len() + UNRECORDED_PLUGIN_COMMANDS.len() + crate::media_render::MEDIA_RENDER_COMMANDS.len()] = {
+    let mut all = [EXTENSION_PAIR_COMMAND; 1 + UNRECORDED_SETUP_COMMANDS.len() + UNRECORDED_PLUGIN_COMMANDS.len() + crate::media_render::MEDIA_RENDER_COMMANDS.len()];
+    let lists: [&[&str]; 3] = [&UNRECORDED_SETUP_COMMANDS, &UNRECORDED_PLUGIN_COMMANDS, &crate::media_render::MEDIA_RENDER_COMMANDS];
+    let (mut at, mut list) = (1, 0);
+    while list < lists.len() {
+        let mut n = 0;
+        while n < lists[list].len() {
+            all[at] = lists[list][n];
+            at += 1;
+            n += 1;
+        }
+        list += 1;
+    }
+    all
+};
 
 /// The feature that says a node runs what Wave A3b-2 and Wave B add to a
 /// run, on any system: a profile's seed files, extra folders, file secrets
@@ -861,6 +848,226 @@ impl LocalSecretSource {
             Self::Unknown => None,
         }
     }
+}
+
+/// The node looks for a sign-in a built-in's own CLI or app already keeps on
+/// that machine ([`IntegrationOp::LocalSigninDetect`]) and, on the owner's
+/// one click, takes a copy into a profile once the integration's live check
+/// passes with it ([`IntegrationOp::ProfileLocalSigninAdopt`]), unless the
+/// owner cancels it first ([`IntegrationOp::ProfileLocalSigninCancel`]). A
+/// node without it is never sent any of them
+/// ([`IntegrationOp::needs_local_signin_adopt_feature`]).
+pub const INTEGRATION_LOCAL_SIGNIN_ADOPT_FEATURE: &str = "integration_local_signin_adopt";
+
+/// The product feature (`feat:local_signin_adopt`) the hub offers these
+/// commands under: unsaid, it refuses them.
+pub const LOCAL_SIGNIN_ADOPT_PRODUCT_FEATURE: &str = "local_signin_adopt";
+
+/// Looks for a sign-in already on a machine, for the owner's Connect sheet:
+/// reads, keeps nothing, and is never kept for a replay.
+pub const LOCAL_SIGNIN_DETECT_COMMAND: &str = "integration.local_signin_detect";
+/// The owner's one click that uses it: answered once and never kept for a
+/// replay (a replay would copy a sign-in with nobody watching).
+pub const PROFILE_LOCAL_SIGNIN_ADOPT_COMMAND: &str = "integration.profile_local_signin_adopt";
+/// That click canceled while its check still runs: the profile keeps what it
+/// had. Never kept for a replay either: it is of the one press it names.
+pub const PROFILE_LOCAL_SIGNIN_CANCEL_COMMAND: &str = "integration.profile_local_signin_cancel";
+
+/// Whether `attempt` may name one press of "Use existing sign-in" (the
+/// sheet's own random word for it, so a cancel stops that press and no
+/// other): 8 to 64 letters, digits and hyphens.
+pub fn local_signin_attempt_ok(attempt: &str) -> bool {
+    (8..=64).contains(&attempt.len()) && attempt.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// Whose sign-in a node may look for on its machine: a closed list, each
+/// one's files known to the node's own code. Never a path from a client or
+/// a hub.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalSigninSource {
+    AwsLocalConfig,
+    GithubLocalConfig,
+    CloudflareLocalConfig,
+    GcpLocalConfig,
+    VercelLocalConfig,
+    FlyctlLocalConfig,
+    RailwayLocalConfig,
+    NetlifyLocalConfig,
+    HerokuLocalConfig,
+    PlanetscaleLocalConfig,
+    /// The machine's own Tailscale: nothing is copied.
+    TailscaleLocalDaemon,
+    /// The Dia app: looked for, never adopted (it signs in by macOS's own
+    /// permission).
+    DiaLocalApp,
+    /// A source from a newer hub or client: refused.
+    #[serde(other)]
+    Unknown,
+}
+
+impl LocalSigninSource {
+    pub const ALL: [LocalSigninSource; 12] = [
+        Self::AwsLocalConfig,
+        Self::GithubLocalConfig,
+        Self::CloudflareLocalConfig,
+        Self::GcpLocalConfig,
+        Self::VercelLocalConfig,
+        Self::FlyctlLocalConfig,
+        Self::RailwayLocalConfig,
+        Self::NetlifyLocalConfig,
+        Self::HerokuLocalConfig,
+        Self::PlanetscaleLocalConfig,
+        Self::TailscaleLocalDaemon,
+        Self::DiaLocalApp,
+    ];
+
+    /// The one built-in it is for, by catalog id.
+    pub fn integration_id(self) -> Option<&'static str> {
+        Some(match self {
+            Self::AwsLocalConfig => "aws",
+            Self::GithubLocalConfig => "github",
+            Self::CloudflareLocalConfig => "cloudflare",
+            Self::GcpLocalConfig => "gcp",
+            Self::VercelLocalConfig => "vercel",
+            Self::FlyctlLocalConfig => "flyctl",
+            Self::RailwayLocalConfig => "railway",
+            Self::NetlifyLocalConfig => "netlify",
+            Self::HerokuLocalConfig => "heroku",
+            Self::PlanetscaleLocalConfig => "planetscale",
+            Self::TailscaleLocalDaemon => "tailscale",
+            Self::DiaLocalApp => "dia",
+            Self::Unknown => return None,
+        })
+    }
+
+    /// The source a built-in's sign-in is looked for in, if any.
+    pub fn of_integration(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|source| source.integration_id() == Some(id))
+    }
+
+    /// What it is, as the sheet names it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::AwsLocalConfig => "AWS CLI",
+            Self::GithubLocalConfig => "GitHub CLI",
+            Self::CloudflareLocalConfig => "Cloudflare CLI",
+            Self::GcpLocalConfig => "Google Cloud CLI",
+            Self::VercelLocalConfig => "Vercel CLI",
+            Self::FlyctlLocalConfig => "Fly.io CLI",
+            Self::RailwayLocalConfig => "Railway CLI",
+            Self::NetlifyLocalConfig => "Netlify CLI",
+            Self::HerokuLocalConfig => "Heroku CLI",
+            Self::PlanetscaleLocalConfig => "PlanetScale CLI",
+            Self::TailscaleLocalDaemon => "Tailscale",
+            Self::DiaLocalApp => "Dia",
+            Self::Unknown => "",
+        }
+    }
+
+    /// The way in an adopted profile signs in with, where the integration
+    /// has more than one.
+    pub fn provider(self) -> Option<&'static str> {
+        match self {
+            Self::AwsLocalConfig => Some("access_key"),
+            Self::CloudflareLocalConfig => Some("oauth"),
+            _ => None,
+        }
+    }
+
+    /// Whether a click may adopt it. Dia's own setup asks macOS instead.
+    pub fn adopts(self) -> bool {
+        !matches!(self, Self::DiaLocalApp | Self::Unknown)
+    }
+
+    /// The variables its copy may be sealed as: nothing else is ever kept.
+    pub fn sealed_envs(self) -> &'static [&'static str] {
+        match self {
+            Self::AwsLocalConfig => &AWS_SSO_CREDENTIAL_ENVS,
+            Self::FlyctlLocalConfig => &["FLY_API_TOKEN"],
+            Self::RailwayLocalConfig => &["RAILWAY_API_TOKEN"],
+            Self::NetlifyLocalConfig => &["NETLIFY_AUTH_TOKEN"],
+            Self::HerokuLocalConfig => &["HEROKU_API_KEY"],
+            _ => &[],
+        }
+    }
+
+    /// Variables a profile's own typed values go in that would stand
+    /// against an adopted sign-in: a profile that sets one is never adopted
+    /// into.
+    pub fn typed_envs(self) -> &'static [&'static str] {
+        match self {
+            Self::AwsLocalConfig => &["AWS_ACCESS_KEY_ID"],
+            Self::PlanetscaleLocalConfig => &["PLANETSCALE_SERVICE_TOKEN_ID"],
+            _ => &[],
+        }
+    }
+}
+
+/// What more a node says of a sign-in it found: a closed list, never words
+/// of a program's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalSigninDetail {
+    /// Short-lived keys, which end by themselves.
+    Temporary,
+    /// The machine's own service, running and signed in.
+    Running,
+    /// The app is on the machine, never opened by this person yet.
+    Installed,
+    /// The app is on the machine and has been set up.
+    SetUp,
+    #[serde(other)]
+    Unknown,
+}
+
+/// Why a sign-in was not adopted: a closed list, so neither a program's
+/// output nor a path ever leaves the machine. Nothing was changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalSigninFault {
+    /// Not there any more, or not one this node takes.
+    NotFound,
+    /// There, and refused: a link, not a plain file, too large, another
+    /// person's, or open to others to change.
+    Unreadable,
+    /// The service said in the live check that the sign-in is over: expired
+    /// or revoked.
+    Rejected,
+    /// The live check could not reach the service.
+    Unreachable,
+    /// The live check did not finish for another reason (the service failed
+    /// or was asked too often, the program did not run): nothing is said of
+    /// the sign-in.
+    CheckFailed,
+    /// The integration's program is not on the machine.
+    NotInstalled,
+    /// The check passed and the copy could not be kept.
+    NotKept,
+    /// The profile was removed meanwhile.
+    Removed,
+    /// The owner canceled it meanwhile.
+    Cancelled,
+    /// Not a source this node adopts, or not this integration's.
+    Unsupported,
+    #[serde(other)]
+    Unknown,
+}
+
+/// An account's name a CLI keeps, made safe to show: no control or
+/// direction characters, spaces folded, at most [`ACCOUNT_LABEL_MOST`]
+/// characters; none for a path or anything that reads like a token. An
+/// address (`jane.doe@mail.example.com`) is kept, dots and all.
+pub fn local_signin_account(raw: &str) -> Option<String> {
+    let invisible = |c: char| c.is_control() || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}');
+    let cleaned: String = raw.chars().map(|c| if invisible(c) { ' ' } else { c }).collect();
+    let folded = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    if folded.is_empty() || folded.chars().count() > ACCOUNT_LABEL_MOST || folded.contains(['/', '\\']) {
+        return None;
+    }
+    let address = folded.split_once('@').is_some_and(|(who, at)| !who.is_empty() && at.contains('.') && !at.contains('@') && !folded.contains(' '));
+    let token_like = folded.starts_with("eyJ") || (!folded.contains(' ') && (folded.matches('.').count() >= 2 || folded.len() > 40));
+    (address || !token_like).then_some(folded)
 }
 
 /// The most characters of an account's name a machine says back after an
@@ -2617,6 +2824,36 @@ pub enum IntegrationOp {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pattern: Option<String>,
     },
+    /// Look for a sign-in the built-in's own CLI or app keeps on this
+    /// machine: a bounded read that writes nothing, runs nothing but the
+    /// machine's own `tailscale status`, and never asks a Keychain. Answered
+    /// [`IntegrationResult::LocalSigninDetected`]. The owner's alone, only
+    /// to a node with [`INTEGRATION_LOCAL_SIGNIN_ADOPT_FEATURE`].
+    LocalSigninDetect { integration_id: String, source: LocalSigninSource },
+    /// Copy that sign-in into the profile `run` names, once the check in
+    /// `run` (its `argv`, and `expect_json` where the way in says what it
+    /// must answer) passes with it: read, kept in a folder of its own and
+    /// checked there, then moved into the profile. One that does not pass
+    /// leaves the profile as it was. Answered
+    /// [`IntegrationResult::LocalSigninAdopted`]. The owner's own click
+    /// alone, only to a node with
+    /// [`INTEGRATION_LOCAL_SIGNIN_ADOPT_FEATURE`].
+    ProfileLocalSigninAdopt {
+        run: IntegrationRunSpec,
+        source: LocalSigninSource,
+        timeout_ms: u64,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        expect_json: BTreeMap<String, Value>,
+        /// The press it is ([`local_signin_attempt_ok`]), for a cancel to
+        /// name; one with none is never canceled.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        attempt: String,
+    },
+    /// Cancel that press for that profile, whether it has come yet or not:
+    /// one not kept so far never is. Answered at once, whatever its check
+    /// waits for ([`IntegrationResult::LocalSigninCancelled`]). The owner's
+    /// alone, only to a node with [`INTEGRATION_LOCAL_SIGNIN_ADOPT_FEATURE`].
+    ProfileLocalSigninCancel { integration_id: String, profile: String, attempt: String },
     /// Ask macOS for what a built-in needs on this machine, where it has not
     /// been asked yet: its own question, on this Mac's screen, waited on for
     /// a bounded time. For Apple Calendar, Reminders and Notes the only
@@ -2796,6 +3033,13 @@ impl IntegrationOp {
         matches!(self, IntegrationOp::ProfileSecretImport { .. })
     }
 
+    /// Whether only a node with [`INTEGRATION_LOCAL_SIGNIN_ADOPT_FEATURE`]
+    /// may be sent it: a sign-in on that machine looked for, adopted, or its
+    /// adoption canceled.
+    pub fn needs_local_signin_adopt_feature(&self) -> bool {
+        matches!(self, IntegrationOp::LocalSigninDetect { .. } | IntegrationOp::ProfileLocalSigninAdopt { .. } | IntegrationOp::ProfileLocalSigninCancel { .. })
+    }
+
     /// Whether only a node with [`INTEGRATION_VAULT_LEASE_FEATURE`] may be
     /// sent it: a vault opened, read or locked for a lease, or a run given a
     /// leased value.
@@ -2906,6 +3150,7 @@ impl IntegrationOp {
             | IntegrationOp::OwnerStep { run, .. }
             | IntegrationOp::OwnerStepStart { run, .. }
             | IntegrationOp::Probe { run, .. }
+            | IntegrationOp::ProfileLocalSigninAdopt { run, .. }
             | IntegrationOp::VaultUnlock { run, .. }
             | IntegrationOp::VaultFetchItem { run, .. }
             | IntegrationOp::VaultLock { run, .. } => Some(run),
@@ -2993,7 +3238,7 @@ impl IntegrationOp {
     pub fn needs_profiles_v2_feature(&self) -> bool {
         match self {
             IntegrationOp::Probe { run, cleanup_args, http, .. } => run.needs_profiles_v2_feature() || !cleanup_args.is_empty() || http.is_some(),
-            IntegrationOp::Install { .. } | IntegrationOp::ProfileSecretsStatus { .. } | IntegrationOp::ProfileSecretSet { .. } | IntegrationOp::ProfileSecretClear { .. } | IntegrationOp::ProfileSecretImport { .. } | IntegrationOp::ProfileWipe { .. } => true,
+            IntegrationOp::Install { .. } | IntegrationOp::ProfileSecretsStatus { .. } | IntegrationOp::ProfileSecretSet { .. } | IntegrationOp::ProfileSecretClear { .. } | IntegrationOp::ProfileSecretImport { .. } | IntegrationOp::ProfileLocalSigninAdopt { .. } | IntegrationOp::ProfileWipe { .. } => true,
             other => other.run().is_some_and(IntegrationRunSpec::needs_profiles_v2_feature),
         }
     }
@@ -3004,7 +3249,7 @@ impl IntegrationOp {
     /// sign-out step. Never dropped by a node that does not know them.
     pub fn needs_runtime_v3_feature(&self) -> bool {
         match self {
-            IntegrationOp::Probe { expect_json, .. } if !expect_json.is_empty() => true,
+            IntegrationOp::Probe { expect_json, .. } | IntegrationOp::ProfileLocalSigninAdopt { expect_json, .. } if !expect_json.is_empty() => true,
             IntegrationOp::OwnerStep { step: OwnerStep::Logout, .. } | IntegrationOp::OwnerStepStart { step: OwnerStep::Logout, .. } => true,
             other => other.run().is_some_and(IntegrationRunSpec::needs_runtime_v3_feature),
         }
@@ -3555,6 +3800,30 @@ pub enum IntegrationResult {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         account_label: Option<String>,
     },
+    /// Whether a sign-in is on the machine, whose, and what more is known
+    /// of it: never a secret, a file's contents or a path.
+    LocalSigninDetected {
+        found: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account_hint: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<LocalSigninDetail>,
+    },
+    /// Whether a sign-in found on the machine is now the profile's, which it
+    /// is only once the live check passed with it: the variables sealed, and
+    /// whose it is; or why not, with the profile as it was.
+    LocalSigninAdopted {
+        adopted: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        saved: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account_label: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fault: Option<LocalSigninFault>,
+    },
+    /// Whether that press was stopped: not where its sign-in was the
+    /// profile's already.
+    LocalSigninCancelled { stopped: bool },
     /// The variables just forgotten (those it kept).
     SecretsCleared { cleared: Vec<String> },
     /// What of a removed profile was there and is gone.
@@ -15275,6 +15544,75 @@ mod tests {
         assert_eq!(INTEGRATION_LOCAL_SECRET_IMPORT_FEATURE, "integration_local_secret_import");
         assert_eq!(PROFILE_SECRET_IMPORT_COMMAND, "integration.profile_secret_import");
         assert!(UNRECORDED_SETUP_COMMANDS.contains(&PROFILE_SECRET_IMPORT_COMMAND) && UNRECORDED_INTEGRATION_COMMANDS.contains(&PROFILE_SECRET_IMPORT_COMMAND));
+    }
+
+    /// A sign-in on a machine is named by a closed source, never a path; a
+    /// newer hub's is read as unknown; and what comes back holds no secret,
+    /// no path and no program's words.
+    #[test]
+    fn a_local_signin_names_a_closed_source_and_answers_in_closed_words() {
+        let detect = IntegrationOp::LocalSigninDetect { integration_id: "github".into(), source: LocalSigninSource::GithubLocalConfig };
+        let said = serde_json::to_value(&detect).unwrap();
+        assert_eq!(said, json!({ "op": "local_signin_detect", "integration_id": "github", "source": "github_local_config" }));
+        assert_eq!(serde_json::from_value::<IntegrationOp>(said).unwrap(), detect);
+        let run = IntegrationRunSpec { integration_id: "cloudflare".into(), profile: "work".into(), program: "cf".into(), argv: vec!["auth".into(), "whoami".into()], ..IntegrationRunSpec::default() };
+        let adopt = IntegrationOp::ProfileLocalSigninAdopt { run, source: LocalSigninSource::CloudflareLocalConfig, timeout_ms: 60_000, expect_json: [("tokenValid".to_owned(), json!(true))].into(), attempt: "press-0001".into() };
+        let said = serde_json::to_value(&adopt).unwrap();
+        assert_eq!((said["op"].as_str(), said["source"].as_str()), (Some("profile_local_signin_adopt"), Some("cloudflare_local_config")));
+        assert_eq!(serde_json::from_value::<IntegrationOp>(said).unwrap(), adopt);
+        let cancel = IntegrationOp::ProfileLocalSigninCancel { integration_id: "cloudflare".into(), profile: "work".into(), attempt: "press-0001".into() };
+        let said = serde_json::to_value(&cancel).unwrap();
+        assert_eq!(said, json!({ "op": "profile_local_signin_cancel", "integration_id": "cloudflare", "profile": "work", "attempt": "press-0001" }));
+        assert_eq!(serde_json::from_value::<IntegrationOp>(said).unwrap(), cancel);
+        for op in [&detect, &adopt, &cancel] {
+            assert!(op.needs_local_signin_adopt_feature() && !op.needs_local_secret_import_feature());
+        }
+        for (attempt, ok) in [("press-0001", true), ("0123456789abcdef0123456789abcdef", true), ("", false), ("short", false), ("../../etc/passwd", false), (&*"a".repeat(65), false)] {
+            assert_eq!(local_signin_attempt_ok(attempt), ok, "{attempt}");
+        }
+        assert!(adopt.needs_profiles_v2_feature() && adopt.needs_runtime_v3_feature());
+        assert!(!IntegrationOp::PluginCheck { file: "/x".into() }.needs_local_signin_adopt_feature());
+        let newer: IntegrationOp = serde_json::from_value(json!({ "op": "local_signin_detect", "integration_id": "x", "source": "/etc/passwd" })).unwrap();
+        assert!(matches!(newer, IntegrationOp::LocalSigninDetect { source: LocalSigninSource::Unknown, .. }));
+        for (kind, back) in [
+            ("local_signin_detected", IntegrationResult::LocalSigninDetected { found: true, account_hint: Some("jane".into()), detail: Some(LocalSigninDetail::Temporary) }),
+            ("local_signin_adopted", IntegrationResult::LocalSigninAdopted { adopted: false, saved: Vec::new(), account_label: None, fault: Some(LocalSigninFault::CheckFailed) }),
+            ("local_signin_cancelled", IntegrationResult::LocalSigninCancelled { stopped: true }),
+        ] {
+            let wire = serde_json::to_value(&back).unwrap();
+            assert_eq!(wire["kind"], kind);
+            assert_eq!(serde_json::from_value::<IntegrationResult>(wire).unwrap(), back);
+        }
+        assert_eq!(serde_json::from_value::<LocalSigninFault>(json!("a_newer_one")).unwrap(), LocalSigninFault::Unknown);
+        assert!(crate::wire::WIRE_FEATURES.contains(&INTEGRATION_LOCAL_SIGNIN_ADOPT_FEATURE));
+        assert!(crate::features::PRODUCT_FEATURES.iter().any(|feature| feature.id == LOCAL_SIGNIN_ADOPT_PRODUCT_FEATURE && feature.stage == crate::features::FeatureStage::Redpill));
+        for command in [LOCAL_SIGNIN_DETECT_COMMAND, PROFILE_LOCAL_SIGNIN_ADOPT_COMMAND, PROFILE_LOCAL_SIGNIN_CANCEL_COMMAND] {
+            assert!(UNRECORDED_SETUP_COMMANDS.contains(&command) && UNRECORDED_INTEGRATION_COMMANDS.contains(&command), "{command}");
+        }
+    }
+
+    #[test]
+    fn every_local_signin_source_is_one_built_ins() {
+        let mut ids = std::collections::BTreeSet::new();
+        for source in LocalSigninSource::ALL {
+            let id = source.integration_id().unwrap();
+            assert!(ids.insert(id), "{id} twice");
+            assert_eq!(LocalSigninSource::of_integration(id), Some(source));
+            assert!(!source.label().is_empty());
+            assert!(source.sealed_envs().iter().all(|name| env_name_ok(name) && !env_reserved(name)));
+        }
+        assert!(LocalSigninSource::Unknown.integration_id().is_none() && !LocalSigninSource::Unknown.adopts() && !LocalSigninSource::DiaLocalApp.adopts());
+        assert_eq!(LocalSigninSource::of_integration("flighty"), None);
+    }
+
+    #[test]
+    fn a_local_signins_account_is_a_name_or_an_address_never_a_token_or_a_path() {
+        for (raw, shown) in [("  octo\u{202E}cat ", Some("octo cat")), ("jane.doe@mail.example.com", Some("jane.doe@mail.example.com")), ("Ada Lovelace", Some("Ada Lovelace"))] {
+            assert_eq!(local_signin_account(raw).as_deref(), shown, "{raw:?}");
+        }
+        for raw in ["", " \n", "eyJhbGciOi", "aaa.bbb.ccc", "/home/jane", "C:\\Users\\jane", "gho_0123456789012345678901234567890123456789", &"a b".repeat(60)] {
+            assert_eq!(local_signin_account(raw), None, "{raw:?}");
+        }
     }
 
     /// F9 (NI-W4): the one check of a vault's server, the hub's and the

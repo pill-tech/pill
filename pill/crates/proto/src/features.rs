@@ -227,6 +227,9 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // them once the ask is answered, so the app offers them only where said.
     hidden("answered_ask_parts", "On an answered ask, a draft still waiting edited, and a vault unlocked for a lease still waiting"),
     stable("onboarding_flow", "The rebuilt setup guide: five screens over one capsule, in place of the tour and its sample workspace"),
+    // The hub refuses both commands where this is unsaid, and the app asks
+    // for neither.
+    redpill("local_signin_adopt", "Use existing sign-in on a machine, in an integration's setup"),
     // The hub catches nothing where this is unsaid: no machine is sent a
     // listener, and every address is pasted as before.
     hidden("oauth_loopback_capture", "Automatic local OAuth loopback callback capture across Desktop, Web/Node, Mobile, and pill.link"),

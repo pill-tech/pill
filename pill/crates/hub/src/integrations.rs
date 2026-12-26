@@ -77,6 +77,7 @@ pub mod health;
 pub mod oauth_broker;
 pub mod oauth_pkce;
 pub mod media_render;
+pub mod local_signin;
 mod owner_step;
 pub mod reconcile;
 pub mod outward_email_cal;
@@ -1447,6 +1448,7 @@ pub fn plan_profile_with_provider(entry: &Entry, row: Option<&IntegrationProfile
         }
         run.egress_ports = manifest.egress_ports(provider, fields);
         plan_aws_sso(entry, provider, fields, &mut run)?;
+        local_signin::plan_sealed_fields(entry, provider, &mut run);
     }
     let spec = manifest.profile_spec();
     // `HOME` of the profile's own on macOS too (`profiles.isolate_home`).
@@ -3024,6 +3026,9 @@ fn kind(result: &IntegrationResult) -> &'static str {
         IntegrationResult::SecretsStatus { .. } => "a profile's kept secrets",
         IntegrationResult::SecretsSaved { .. } => "secrets kept",
         IntegrationResult::SecretImported { .. } => "a secret read on its machine",
+        IntegrationResult::LocalSigninDetected { .. } => "a sign-in looked for",
+        IntegrationResult::LocalSigninAdopted { .. } => "a sign-in on its machine used",
+        IntegrationResult::LocalSigninCancelled { .. } => "a sign-in on its machine canceled",
         IntegrationResult::SecretsCleared { .. } => "secrets forgotten",
         IntegrationResult::ProfileWiped { .. } => "a profile wiped",
         IntegrationResult::ThreadSessionsPurged { .. } => "threads' sessions purged",
@@ -5647,6 +5652,11 @@ pub const TEST_COMMAND: &str = "integration.profile_test";
 /// A profile's one secret read by its machine from an app signed in there
 /// (a built-in way's `local_secret_import`), never crossing the wire.
 pub const SECRET_IMPORT_COMMAND: &str = pill_proto::integrations_exec::PROFILE_SECRET_IMPORT_COMMAND;
+/// A sign-in a built-in's own CLI or app keeps on a machine, looked for;
+/// used for a profile; and that canceled ([`local_signin`]).
+pub const LOCAL_SIGNIN_DETECT_COMMAND: &str = pill_proto::integrations_exec::LOCAL_SIGNIN_DETECT_COMMAND;
+pub const LOCAL_SIGNIN_ADOPT_COMMAND: &str = pill_proto::integrations_exec::PROFILE_LOCAL_SIGNIN_ADOPT_COMMAND;
+pub const LOCAL_SIGNIN_CANCEL_COMMAND: &str = pill_proto::integrations_exec::PROFILE_LOCAL_SIGNIN_CANCEL_COMMAND;
 /// Opens one pane of Privacy & Security on a Mac of the owner's.
 pub const OPEN_PRIVACY_PANE_COMMAND: &str = pill_proto::integrations_exec::OPEN_PRIVACY_PANE_COMMAND;
 /// One of the manifest's own setup commands (`login`, `probe`).
@@ -5884,7 +5894,9 @@ async fn node_capabilities(way: &WayIn, actor: &Actor) -> Result<serde_json::Map
         // build from source holds none).
         let telegram_auth = files.is_some_and(|files| files.signs_in_telegram(&node.id));
         let telegram_app = files.is_some_and(|files| files.holds_telegram_app(&node.id));
-        capabilities.insert(node.id.to_string(), json!({ "sandboxes_integrations": sandboxes, "sandboxes_offline_integrations": sandboxes_offline, "egress_confinement": egress, "exec_helpers": exec_helpers, "egress_ports": egress_ports, "confinement_tier": tier, "profiles_v2": profiles_v2, "custom_plugins": custom_plugins, "telegram_auth": telegram_auth, "telegram_default_app": telegram_app, "os": node.os, "online": online }));
+        // Whether it looks for a sign-in already there: a sheet asks no other.
+        let local_signin = files.is_some_and(|files| files.adopts_local_signins(&node.id));
+        capabilities.insert(node.id.to_string(), json!({ "sandboxes_integrations": sandboxes, "sandboxes_offline_integrations": sandboxes_offline, "egress_confinement": egress, "exec_helpers": exec_helpers, "egress_ports": egress_ports, "confinement_tier": tier, "profiles_v2": profiles_v2, "custom_plugins": custom_plugins, "telegram_auth": telegram_auth, "telegram_default_app": telegram_app, "local_signin_adopt": local_signin, "os": node.os, "online": online }));
     }
     Ok(capabilities)
 }
@@ -6368,6 +6380,7 @@ async fn unrecorded_step(way: &WayIn, actor: &Actor, name: &str, args: &Value) -
     let done = match name {
         PAIR_COMMAND => pair_command(way, actor, args).await,
         INSTALL_COMMAND | SECRET_SET_COMMAND | SECRET_CLEAR_COMMAND | SECRET_IMPORT_COMMAND | TEST_COMMAND | OWNER_STEP_COMMAND => setup_command(way, actor, name, args).await,
+        LOCAL_SIGNIN_DETECT_COMMAND | LOCAL_SIGNIN_ADOPT_COMMAND | LOCAL_SIGNIN_CANCEL_COMMAND => Box::pin(local_signin::command(way, actor, name, args)).await,
         OPEN_PRIVACY_PANE_COMMAND => open_privacy_pane(way, actor, args).await,
         OWNER_STEP_START_COMMAND | OWNER_STEP_POLL_COMMAND | OWNER_STEP_CANCEL_COMMAND | OWNER_STEP_INPUT_COMMAND => owner_step::command(way, actor, name, args).await,
         pill_proto::integrations_exec::WALLET_UPDATE_COMMAND | pill_proto::integrations_exec::SPEND_CHECK_COMMAND => return Box::pin(stripe_link::command(way, actor, name, args)).await,
@@ -7185,10 +7198,17 @@ fn chosen_way(entry: &Entry, provider: Option<&str>) -> Result<(), pill_proto::R
 /// nothing is kept of a profile moved since `target` was read. Best effort:
 /// the check's answer stands whatever this does.
 async fn checked(way: &WayIn, target: &Target, probed: &IntegrationResult) {
-    let (Some(row), Some(at)) = (&target.row, &target.at) else { return };
+    let Some(row) = &target.row else { return };
     let found = health::settled(&way.record, row, health::classify(&target.entry, row.provider.as_deref(), probed, false)).await;
+    checked_as(way, target, found, None).await;
+}
+
+/// [`checked`] of what is known already, with whose sign-in it is where the
+/// profile's was just replaced ([`local_signin`]): one write for both.
+async fn checked_as(way: &WayIn, target: &Target, found: health::Found, account_label: Option<String>) {
+    let (Some(row), Some(at)) = (&target.row, &target.at) else { return };
     let Some(checked) = found.command_at(&row.id, at.clone()) else { return };
-    let command = Command::HubIntegrationProfileChecked(checked);
+    let command = Command::HubIntegrationProfileChecked(pill_proto::IntegrationProfileChecked { account_label, ..checked });
     // A fresh ULID, never the clock alone: two checks in one millisecond
     // are two state changes, never one taken for a replay of the other.
     let id = way.command_id("integration-checked", row.id.as_str());

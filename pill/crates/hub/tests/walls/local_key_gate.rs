@@ -1059,6 +1059,11 @@ async fn the_local_key_says_yes_by_none_of_the_hubs_own_commands() {
         ("integration.web_deploy_rollback", json!({ "deliverable": "del_01ARZ3NDEKTSV4RRFFQ69G5FAV" })),
         ("integration.secret_lease_unlock", json!({ "ask": "ask_01ARZ3NDEKTSV4RRFFQ69G5FAV", "part": "p1", "verified_via": "passkey" })),
         ("integration.plugin_approve", json!({ "plugin": "me.weatherdesk" })),
+        // Whether a tool's own CLI is signed in on a machine, and whose it
+        // is; that sign-in used for a profile; and that use called off.
+        ("integration.local_signin_detect", json!({ "integration_id": "github", "node_id": "nod_01ARZ3NDEKTSV4RRFFQ69G5FAV" })),
+        ("integration.profile_local_signin_adopt", json!({ "integration_id": "github", "profile_id": "ipr_01ARZ3NDEKTSV4RRFFQ69G5FAV" })),
+        ("integration.profile_local_signin_cancel", json!({ "integration_id": "github", "profile_id": "ipr_01ARZ3NDEKTSV4RRFFQ69G5FAV", "attempt": "press-0001" })),
     ];
     for (name, args) in &held {
         // Whatever it says: none is read as a record command is.

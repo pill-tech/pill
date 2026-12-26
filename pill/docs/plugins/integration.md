@@ -1771,6 +1771,48 @@ beside it. The way's test still runs, as for any `api_key_guided` way. Only
 a machine whose Pill says `integration_local_secret_import` is asked to read
 one; an older one is told to update first.
 
+No manifest says anything of **Use existing sign-in**: it is Pill's own, for
+twelve built-ins alone. As the Connect sheet of one opens, the machine
+chosen looks for the sign-in that built-in's own CLI or app keeps there, and
+the sheet offers it. Nothing is copied until the owner presses. Then the
+machine copies the sign-in into a profile folder of its own, runs the way's
+own test there, and makes it the profile's only if the test passes; a copy
+that does not pass is deleted and the profile is as it was. So is it where
+the owner cancels meanwhile (`integration.profile_local_signin_cancel`, by
+the press's own `attempt`), and where the machine stops half way: it is put
+right at the next start. Whose sign-in it is goes on the profile in the same
+write as the check that passed. No secret, path or program output leaves the
+machine, and no Keychain is asked: a CLI that keeps its sign-in there reads
+as not signed in.
+
+| Built-in | Read on the machine | Not taken |
+|---|---|---|
+| AWS | The `default` profile's key in `~/.aws/credentials`, else `~/.aws/config`; sealed | A profile that either file gives a role, IAM Identity Center or a credential program; anything set in either file's `[DEFAULT]`, which every profile shares; files the AWS CLI itself could not read |
+| GitHub | The active `github.com` account in `gh/hosts.yml` | Other hosts and accounts |
+| Cloudflare | `cloudflare/config/default.json`, where it holds no `refresh_token` | A sign-in that renews itself, which is what `cf auth login` gives; named profiles |
+| Google Cloud | The active account in `gcloud`'s `credentials.db`, with its project, region and zone | Other accounts; one that impersonates a service account or reads its credentials elsewhere |
+| Vercel | `com.vercel.cli/auth.json`, where it holds no `refreshToken` | A sign-in that renews itself, which is what `vercel login` gives now |
+| Fly.io | `access_token` in `~/.fly/config.yml`; sealed | |
+| Railway | `user.token` in `~/.railway/config.json`; sealed | The hour-long token `railway login` gives now |
+| Netlify | The current user's token in `netlify/config.json`; sealed | |
+| Heroku | `api.heroku.com` in `~/.netrc`; sealed | |
+| PlanetScale | `~/.config/planetscale/access-token`, on Linux | |
+| Tailscale | Nothing: `tailscale status` must say it is running | |
+| Dia | Nothing: said to be there, and set up by its macOS permission | |
+
+A sign-in whose refresh token is replaced as it is used (Cloudflare,
+Vercel, Railway's hour-long one) is never offered: Pill checks a profile
+about every 15 minutes, and the first program to renew a shared one signs the
+other out.
+
+Each file must be a plain one of the owner's own that nobody else may write
+(gcloud's two settings files may be their group's to write, but only where
+that is still the owner alone: a group of their own with nobody else in it, or
+a folder on the way that lets nobody else through), reached through no link from the home folder on. gcloud's database is
+read from a private copy of the files that were checked, the log SQLite keeps
+beside it included. Only a hub that offers `feat:local_signin_adopt`
+asks, and only a machine whose Pill says `integration_local_signin_adopt`.
+
 A live sign-in may ask its owner for something: a poll's `parsed.prompt` says what (`phone`,
 `code` or `password`), and `integration.owner_step_input` (`integration_owner_step_input` for a
 thread, never with a password) answers it. The answer goes to the sign-in's own machine and is

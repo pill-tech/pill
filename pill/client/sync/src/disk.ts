@@ -120,6 +120,11 @@ const KEPT_OFF: readonly string[] = [
   // A profile's secret read on its machine from an app signed in there (Flighty on a Mac), on the owner's one click:
   // replayed after a reload it would read the account's token again with nobody watching.
   "integration.profile_secret_import",
+  // A sign-in already on a machine looked for, and used on the owner's press: replayed after a reload it would copy one
+  // with nobody watching. Its cancel is of the one press it names.
+  "integration.local_signin_detect",
+  "integration.profile_local_signin_adopt",
+  "integration.profile_local_signin_cancel",
   // A pane of Privacy & Security opened on a Mac: replayed after a reload it would open there with nobody watching.
   "integration.open_privacy_pane",
   // A machine's cleanup run now, or its disk measured afresh (GC-3): each means something only as it is pressed.

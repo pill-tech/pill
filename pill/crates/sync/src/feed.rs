@@ -3721,6 +3721,10 @@ mod held_aside_tests {
             // Flighty's one-click sign-in: a replay would read the app's
             // sign-in again with nobody watching.
             "integration.profile_secret_import",
+            // A sign-in on a machine looked for, or used: as above.
+            "integration.local_signin_detect",
+            "integration.profile_local_signin_adopt",
+            "integration.profile_local_signin_cancel",
         ] {
             assert!(held_aside(name), "{name}");
             assert!(UNRECORDED_SETUP.contains(&name), "{name}: a task of its own");

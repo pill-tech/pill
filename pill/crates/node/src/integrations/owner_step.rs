@@ -405,6 +405,13 @@ impl Runner {
         if wipes_of(self, &run.integration_id, &run.profile) != wipes {
             return refused(PROFILE_REMOVED);
         }
+        // In the turn it starts in: no adoption left open is put back over
+        // what it signs in or out.
+        if step != OwnerStep::Probe
+            && let Err(why) = super::local_signin::close_open(self, &run.integration_id, &run.profile)
+        {
+            return refused(&why);
+        }
         let store = sessions();
         store.sweep();
         let prepared = match self.prepare(run, &run.argv, true, step == OwnerStep::Probe) {

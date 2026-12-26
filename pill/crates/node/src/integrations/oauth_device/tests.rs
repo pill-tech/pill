@@ -499,3 +499,44 @@ async fn a_run_out_of_its_bounds_is_refused_here_too() {
         other => panic!("{other:?}"),
     }
 }
+
+/// What an adoption cut short left open of a profile is closed in the very
+/// turn a device sign-in starts in, its token is kept in, or a sign-out is
+/// made in: no later start puts what was before over it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_adoption_left_open_is_closed_as_a_device_sign_in_starts_is_kept_or_ends() {
+    use super::super::local_signin::{sweep, tests::left_open};
+    let host = "adopted.example.com";
+    let runner = runner("adopted");
+    // PlanetScale's: signed in so, and one whose own CLI's sign-in is adopted.
+    let run = || IntegrationRunSpec { integration_id: "planetscale".into(), ..spec(host) };
+    let file = runner.secrets_file("planetscale", "work").unwrap();
+    let kept = || read_secrets(&file).unwrap();
+    let other = ("EXAMPLE_OTHER".to_owned(), "kept-before".to_owned());
+    runner.write_secrets(&file, &[other.clone()].into()).unwrap();
+    let answer = Arc::new(tokio::sync::Notify::new());
+    let mock = serve(host, Mock { hold: Some(("/oauth/token", answer.clone())), ..Mock::default() }).await;
+    // Left open before it starts, and again while it waits.
+    let before = left_open(&runner, "planetscale", "work");
+    let id = start(&runner, run()).await;
+    assert!(!before.exists() && kept() == [other.clone()].into(), "put back before it starts");
+    asked_for(&mock, "/oauth/token").await;
+    let meanwhile = left_open(&runner, "planetscale", "work");
+    answer.notify_one();
+    assert_eq!(follow(&id).await.state, OwnerStepSessionState::Done);
+    assert!(!meanwhile.exists() && sweep(&runner.data) == 0);
+    assert_eq!(kept(), [other.clone(), (TOKEN_ENV.to_owned(), TOKEN.to_owned())].into());
+    // Signed out over one left open.
+    let last = left_open(&runner, "planetscale", "work");
+    let sign_out = || runner.answer(IntegrationOp::OwnerStep { run: run(), step: OwnerStep::Logout, timeout_ms: 10_000, code: None });
+    assert!(matches!(sign_out().await, IntegrationResult::Ran(_)));
+    assert!(!last.exists() && sweep(&runner.data) == 0);
+    assert_eq!(kept(), [other].into());
+    // And one that waits while the profile is removed changes nothing.
+    let turn = runner.profile_lock("planetscale", "work").lock_owned().await;
+    let mut waiting = Box::pin(sign_out());
+    assert!(tokio::time::timeout(Duration::from_millis(50), &mut waiting).await.is_err());
+    super::super::local_import::note_wipe(&runner, "planetscale", "work");
+    drop(turn);
+    assert_eq!(waiting.await, IntegrationResult::Refused { reason: PROFILE_REMOVED.to_owned() });
+}

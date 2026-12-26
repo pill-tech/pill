@@ -243,6 +243,10 @@ pub const BULK_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 /// (Flighty for macOS) and keeps it sealed there
 /// ([`crate::integrations_exec::INTEGRATION_LOCAL_SECRET_IMPORT_FEATURE`]).
 /// Said on every system: one the source is not for refuses it in words.
+/// `integration_local_signin_adopt`: the node looks for a sign-in a
+/// built-in's own CLI or app keeps on that machine, and copies it into a
+/// profile on the owner's click once its live check passes
+/// ([`crate::integrations_exec::INTEGRATION_LOCAL_SIGNIN_ADOPT_FEATURE`]).
 /// `integration_telegram_auth`: the node signs a profile in to Telegram
 /// itself, by a QR or a phone number and code, and takes the owner's
 /// answers to a live session's prompts
@@ -338,6 +342,7 @@ pub const WIRE_FEATURES: &[&str] = &[
     crate::integrations_exec::INTEGRATION_TELEGRAM_AUTH_FEATURE,
     crate::storage::NODE_STORAGE_GC_FEATURE,
     crate::integrations_exec::INTEGRATION_LOCAL_PERMISSION_NATIVE_FEATURE,
+    crate::integrations_exec::INTEGRATION_LOCAL_SIGNIN_ADOPT_FEATURE,
     OAUTH_CALLBACK_DELIVER_FEATURE,
     crate::integrations_exec::INTEGRATION_ISOLATE_HOME_FEATURE,
     crate::integrations_exec::INTEGRATION_OAUTH_DEVICE_FEATURE,

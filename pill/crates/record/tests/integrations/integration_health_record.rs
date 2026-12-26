@@ -873,3 +873,33 @@ fn an_unchecked_profile_macos_has_not_asked_for_is_never_sent_to_a_test() {
     assert!(said.contains("Allow access") && said.contains("a test never has macOS ask"), "{said}");
     assert!(!said.contains("run Test connection") && !said.contains("integration_profile_test"), "{said}");
 }
+
+/// A sign-in just put in a profile's place names whose it is in the very
+/// write that says it passed: the account before is never read beside it.
+/// One that names none clears it; a check that did not pass, or of a
+/// profile moved since, changes no name.
+#[test]
+fn a_passed_checks_account_is_kept_in_the_same_write() {
+    let mut w = World::new();
+    let mac = machine(&mut w, "Mac", 1);
+    let studio = machine(&mut w, "Studio", 2);
+    let connection = uber_on(&mut w, &mac);
+    let home = uber_profile(&mut w, "Home", None);
+    let found = |state: ProfileAuthState, label: Option<&str>, at: Option<IntegrationCheckedAt>| {
+        let reason = (state != ProfileAuthState::Ok).then(|| "not signed in".to_owned());
+        Command::HubIntegrationProfileChecked(IntegrationProfileChecked { account_label: label.map(str::to_owned), checked_at: at, ..IntegrationProfileChecked::found(home.clone(), state, reason) })
+    };
+    let here = IntegrationCheckedAt::of(w.store.find::<IntegrationConnectionRow>(connection.as_str()).unwrap().as_ref(), &profile(&w, &home));
+    let elsewhere = IntegrationCheckedAt { node: Some(studio), ..here.clone() };
+    for (state, label, at, after) in [
+        (ProfileAuthState::Ok, Some(" octo-work "), Some(here.clone()), "octo-work"),
+        (ProfileAuthState::Ok, None, None, "octo-work"),
+        (ProfileAuthState::Expired, Some("octo-home"), None, "octo-work"),
+        (ProfileAuthState::Ok, Some("octo-home"), Some(elsewhere), "octo-work"),
+        (ProfileAuthState::Ok, Some("octo-home"), Some(here.clone()), "octo-home"),
+        (ProfileAuthState::Ok, Some(""), Some(here), ""),
+    ] {
+        w.hub(found(state, label, at)).unwrap();
+        assert_eq!(profile(&w, &home).account_label, after, "{state:?} {label:?}");
+    }
+}

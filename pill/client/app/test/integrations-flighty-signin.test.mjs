@@ -174,7 +174,7 @@ test("a one-click run: the profile, the app read on its machine, its take-back, 
 
 test("the account that answered is kept on the profile, a first sign-in's and one signed in again alike", () => {
   const sheet = code("settings/integrations/SetupSheet.tsx");
-  assert.match(sheet, /if \(id && m\.account && \(!again \|\| m\.account !== again\.account_label\)\) await profileUpdate\(\{ profile: id, account_label: m\.account \}\);/);
+  assert.match(sheet, /if \(id && m\.account && !m\.accountKept && \(!again \|\| m\.account !== again\.account_label\)\) await profileUpdate\(\{ profile: id, account_label: m\.account \}\);/);
   assert.doesNotMatch(sheet, /if \(id && m\.account && !again\) await profileUpdate/, "no longer a first sign-in's alone");
 });
 

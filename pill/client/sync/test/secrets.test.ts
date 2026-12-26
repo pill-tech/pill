@@ -119,6 +119,14 @@ test("a profile's secret read on its machine from an app is sent from memory onl
   assert.ok(!keptOffDevice("integration.profile_secret_importx", args), "only that one");
 });
 
+// A sign-in already on a machine (localAdopt.ts): looked for as a sheet opens and used on the member's press alone.
+test("a sign-in on a machine is looked for and used from memory only", () => {
+  for (const name of ["integration.local_signin_detect", "integration.profile_local_signin_adopt", "integration.profile_local_signin_cancel"]) {
+    assert.ok(keptOffDevice(name, { integration_id: "github", profile_id: "ipr_1", node_id: "nod_1" }), name);
+    assert.ok(!keptOffDevice(`${name}x`, {}), "only that one");
+  }
+});
+
 // A metered session's stop is meant for the session running now: kept in the outbox and sent again after a reload, it
 // would stop one started since.
 test("a live session's stop is sent from memory only", () => {

@@ -683,6 +683,122 @@ html[data-mode="paper"] .um-int-qr {
   --u-facts-k: 72px;
   gap: 12px;
 }
+/* A sign-in already on the machine chosen (LocalAdoptPanel.tsx), over the sheet's own ways in: one step of tone off the
+   sheet, as the guide's note under it is, and its button a step back. No line and no shadow. */
+.um-int-adopt {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+  padding: 16px;
+  border-radius: var(--u-r-panel);
+  background: var(--u-step);
+  animation: um-int-adopt-in 400ms linear;
+}
+/* It comes once the machine has answered, over ways in already on screen: a press on its way to one of those as it lands
+   is never taken as this one's. */
+@keyframes um-int-adopt-in {
+  0%,
+  99% {
+    pointer-events: none;
+  }
+}
+.um-int-setup .um-int-adopt > :not(.u-btn) {
+  --u-step: var(--u-panel);
+}
+.um-int-adopt-h {
+  margin: 0;
+  color: var(--u-text);
+  font: var(--u-t-name);
+  overflow-wrap: anywhere;
+}
+/* The usual ways in, under it: another way, never its next step. */
+.um-int-adopt-or {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.um-int-adopt-or::before,
+.um-int-adopt-or::after {
+  content: "";
+  flex: 1;
+  border-top: 1px solid var(--u-rule);
+}
+/* One panel in the sheet: the guide's words stand on the sheet itself there, its pills a step off it. */
+.um-int-adopt ~ .um-int-setup-main .um-int-setup-guide {
+  padding: 0;
+  background: none;
+}
+.um-int-adopt ~ .um-int-setup-main .um-int-setup-guide > * {
+  --u-step: var(--u-control);
+}
+.um-int-adopt ~ .um-int-setup-main .um-int-setup-guide:not(:last-child) {
+  margin-block-end: 0;
+}
+.um-int-setup[data-adopting] > .um-int-setup-main {
+  display: none;
+}
+.um-int-adopt .u-facts {
+  --u-facts-k: 72px;
+  gap: 8px;
+}
+/* What is agreed to reads the same on a phone: the kit's phone facts are a settings page's rows (a finger's height, the
+   value muted at the end), and these are read, not pressed. */
+html[data-u-at="phone"] .um-int-adopt .u-facts {
+  gap: 8px;
+}
+html[data-u-at="phone"] .um-int-adopt .u-facts > div {
+  grid-template-columns: var(--u-facts-k) minmax(0, 1fr);
+  align-items: start;
+  min-height: 0;
+  padding-block: 0;
+}
+html[data-u-at="phone"] .um-int-adopt .u-facts dt {
+  color: var(--u-text-2);
+}
+html[data-u-at="phone"] .um-int-adopt .u-facts dd {
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  text-align: start;
+}
+.um-int-setup .um-int-adopt > .um-int-fault {
+  margin-block-end: 0;
+}
+/* A long machine's name wraps in it, never past it. */
+.um-int-setup .um-int-adopt > .um-int-adopt-go.u-btn {
+  justify-self: start;
+  max-width: 100%;
+  height: auto;
+  min-height: var(--u-tap);
+  padding-block: 6px;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+  white-space: normal;
+}
+/* A step up from its panel, over the sheet's small pills and under its one solid button. High Contrast keeps the kit's. */
+@media (forced-colors: none) {
+  .um-int-setup .um-int-adopt > .um-int-adopt-go.u-btn {
+    --u-step: color-mix(in srgb, var(--u-text) 12%, transparent);
+  }
+}
+/* A finger's 44px round a 36px face (40 the width of a phone's panel, settings2.css): the clear part is given back. */
+@media (pointer: coarse) {
+  .um-int-setup .um-int-adopt > .um-int-adopt-go.u-btn {
+    min-height: 44px;
+    margin-block: -4px;
+  }
+}
+html[data-u-at="phone"] .um-int-setup .um-int-adopt > .um-int-adopt-go.u-btn {
+  justify-self: stretch;
+  height: auto;
+  min-height: 44px;
+  margin-block: -2px;
+  border-block-width: 2px;
+  border-radius: 20px / 22px;
+}
 /* What a machine the way does not run on needs, said as a chip in the facts, its step under it. */
 .um-int-import .um-int-needs {
   color: var(--u-text);

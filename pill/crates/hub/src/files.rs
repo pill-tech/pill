@@ -406,6 +406,9 @@ pub struct Files {
     /// signed in there
     /// ([`pill_proto::integrations_exec::INTEGRATION_LOCAL_SECRET_IMPORT_FEATURE`]).
     integration_local_secret_import: Mutex<HashMap<NodeId, bool>>,
+    /// Whether each node looks for and adopts a sign-in already on it
+    /// ([`pill_proto::integrations_exec::INTEGRATION_LOCAL_SIGNIN_ADOPT_FEATURE`]).
+    integration_local_signin_adopt: Mutex<HashMap<NodeId, bool>>,
     /// Which nodes said they open a vault for one secret lease and give a
     /// run a leased value
     /// ([`pill_proto::integrations_exec::INTEGRATION_VAULT_LEASE_FEATURE`]).
@@ -559,6 +562,7 @@ impl Files {
             integration_appdrop: Mutex::new(HashMap::new()),
             integration_git_token: Mutex::new(HashMap::new()),
             integration_local_secret_import: Mutex::new(HashMap::new()),
+            integration_local_signin_adopt: Mutex::new(HashMap::new()),
             integration_vault_lease: Mutex::new(HashMap::new()),
             integration_local_permission: Mutex::new(HashMap::new()),
             scopes: Mutex::new(VecDeque::new()),
@@ -1061,6 +1065,9 @@ impl Files {
         self.integration_git_token.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), git_token);
         let local_secret_import = features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_LOCAL_SECRET_IMPORT_FEATURE);
         self.integration_local_secret_import.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), local_secret_import);
+        // Never a cloud sandbox's link: a person is signed in on no such machine.
+        let local_signin = !sandbox && features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_LOCAL_SIGNIN_ADOPT_FEATURE);
+        self.integration_local_signin_adopt.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), local_signin);
         let vault_lease = !sandbox && features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_VAULT_LEASE_FEATURE);
         self.integration_vault_lease.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), vault_lease);
         // Never a cloud sandbox's link: a permission is a Mac's own.
@@ -1150,6 +1157,7 @@ impl Files {
         drop_from(&self.integration_appdrop, node);
         drop_from(&self.integration_git_token, node);
         drop_from(&self.integration_local_secret_import, node);
+        drop_from(&self.integration_local_signin_adopt, node);
         drop_from(&self.integration_vault_lease, node);
         drop_from(&self.integration_local_permission, node);
         self.roots_named.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|(at, _), _| at != node);
@@ -1229,6 +1237,7 @@ impl Files {
             || has(&self.integration_appdrop, node)
             || has(&self.integration_git_token, node)
             || has(&self.integration_local_secret_import, node)
+            || has(&self.integration_local_signin_adopt, node)
             || has(&self.integration_vault_lease, node)
             || has(&self.integration_local_permission, node)
             || self.roots_named.lock().unwrap_or_else(std::sync::PoisonError::into_inner).keys().any(|(at, _)| at == node)
@@ -4115,6 +4124,13 @@ impl Files {
         self.integration_local_secret_import.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false)
     }
 
+    /// Whether `node` said, at its last welcome, that it looks for a
+    /// sign-in already on that machine and adopts one
+    /// ([`pill_proto::integrations_exec::INTEGRATION_LOCAL_SIGNIN_ADOPT_FEATURE`]).
+    pub fn adopts_local_signins(&self, node: &NodeId) -> bool {
+        self.integration_local_signin_adopt.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false)
+    }
+
     /// Whether `node` said it opens a vault for one secret lease and gives a
     /// run a leased value. Not known is no: nothing leased is sent to it.
     pub fn opens_vault_leases(&self, node: &NodeId) -> bool {
@@ -4272,6 +4288,7 @@ impl Files {
         // An older node would refuse the order as one it cannot read: said
         // plainly, with the way that works there.
         local_secret_import_gate(op, self.imports_local_secrets(node))?;
+        local_signin_gate(op, self.adopts_local_signins(node), &self.name_of(node))?;
         // An older node would not know a vault order, and would drop a
         // leased value without a word: never sent one (fails closed).
         if op.needs_vault_lease_feature() && !self.opens_vault_leases(node) {
@@ -8687,6 +8704,16 @@ pub fn local_secret_import_gate(op: &pill_proto::integrations_exec::IntegrationO
     Ok(())
 }
 
+/// Whether a node that said `integration_local_signin_adopt` (or not) may
+/// be sent `op`, or, for one from before, that it must be updated
+/// ([`pill_proto::integrations_exec::IntegrationOp::needs_local_signin_adopt_feature`]).
+pub fn local_signin_gate(op: &pill_proto::integrations_exec::IntegrationOp, adopts: bool, machine: &str) -> Result<(), String> {
+    if op.needs_local_signin_adopt_feature() && !adopts {
+        return Err(format!("{machine} runs a pill.dev from before it could use a sign-in already there: update pill.dev on that machine, or sign in the usual way"));
+    }
+    Ok(())
+}
+
 /// Whether a node that said `integration_local_permission_native` (or not)
 /// may be sent `op`, or, for one from before, that it must be updated
 /// ([`pill_proto::integrations_exec::IntegrationOp::needs_local_permission_native_feature`]).
@@ -8711,6 +8738,22 @@ pub fn appdrop_reach_gate(op: &pill_proto::integrations_exec::IntegrationOp, onl
 #[cfg(test)]
 mod integration_gate_tests {
     use super::{appdrop_gate, appdrop_reach_gate, egress_ports_gate, integration_gate, isolate_home_gate, local_permission_gate, local_secret_import_gate, owner_step_terminal_gate, runtime_v3_gate, secret_config_file_gate, LOCAL_SECRET_IMPORT_UPDATE};
+
+    /// A sign-in already on a machine: looked for, used and canceled only on
+    /// a node that said it can; one from before is told to update.
+    #[test]
+    fn a_local_signin_order_goes_only_to_a_node_that_said_it_takes_one() {
+        use pill_proto::integrations_exec::{IntegrationOp, IntegrationRunSpec, LocalSigninSource};
+        let source = LocalSigninSource::GithubLocalConfig;
+        let detect = IntegrationOp::LocalSigninDetect { integration_id: "github".into(), source };
+        let adopt = IntegrationOp::ProfileLocalSigninAdopt { run: IntegrationRunSpec::default(), source, timeout_ms: 1, expect_json: Default::default(), attempt: String::new() };
+        let cancel = IntegrationOp::ProfileLocalSigninCancel { integration_id: "github".into(), profile: "work".into(), attempt: "press-0001".into() };
+        for op in [&detect, &adopt, &cancel] {
+            assert!(super::local_signin_gate(op, true, "Studio").is_ok());
+            assert!(super::local_signin_gate(op, false, "Studio").unwrap_err().starts_with("Studio runs a pill.dev from before"));
+        }
+        assert!(super::local_signin_gate(&IntegrationOp::PluginCheck { file: "/x".into() }, false, "Studio").is_ok());
+    }
 
     /// Flighty's one-click sign-in: the order goes only to a node that said
     /// it reads an app's sign-in; one from before is told, in the sheet's

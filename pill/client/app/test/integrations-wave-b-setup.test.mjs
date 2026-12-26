@@ -81,6 +81,8 @@ const byId = (id) => CAT.find((e) => e.id === id);
 /** A shipped manifest's entry, one held back from the catalog too (`HIDDEN_CATALOG_IDS`): its form is still kept. */
 const shipped = (id) => C.toEntry(BUNDLED_MANIFESTS.find((m) => m.folder === id));
 const real = { "./catalog": C, "./types": T, "./browserPick": await load(`${DIR}/browserPick`) };
+/** No sign-in already on the machine: the sheet as it is without one (integrations-local-adopt.test.mjs has its own). */
+const NO_ADOPT = { useLocalAdopt: () => ({ found: () => null, running: () => false, press: () => {}, Panel: () => null }) };
 const F = await loadTsx(`${DIR}/SetupFields`, real);
 const S = await loadTsx(`${DIR}/SetupSheet`, real);
 const K = await loadTsx(`${DIR}/SetupKinds`, real);
@@ -143,7 +145,7 @@ test("the owner's step runs as the hub's wire has it: login for a sign-in, probe
   assert.match(KINDS, /step: "probe"/);
   assert.match(SHEET, /readStepOutput\(s\.output\)/);
   assert.match(SHEET, /profileTest\(e\.id, id, host\(\)\)/, "then the profile is tested");
-  assert.match(SHEET, /installCall\(e\.id, host\(\)\)/, "the tool is added before it connects");
+  assert.match(SHEET, /const install = async \(at = host\(\)\)[\s\S]{0,120}installCall\(e\.id, at\)/, "the tool is added before it connects");
 });
 
 test("addresses outside Pill open only in a new tab, only where they are https", () => {
@@ -1848,6 +1850,8 @@ let hubNow = {};
 const did = { calls: [], at: "", connect: null, hub: undefined, request: null };
 const note = (name, out) => (...a) => (did.calls.push([name, ...a]), out);
 const hubCall = (name) => async (...args) => (did.calls.push([name, ...args]), (did.hub ?? hubNow)[name](...args));
+/** The sheet's look for a sign-in already on the machine: none, but where a test gives it the real one. */
+let adoptWith = NO_ADOPT.useLocalAdopt;
 const FR = await loadTsx(
   `${DIR}/SetupSheet`,
   {
@@ -1862,6 +1866,8 @@ const FR = await loadTsx(
     // Which way a sheet starts on, for real: a stand-in here would give an integration of one way a provider it has not.
     "./SetupFields": F,
     "./localImport": await load(`${DIR}/localImport`),
+    "./localAdopt": await load(`${DIR}/localAdopt`),
+    "./LocalAdoptPanel": { useLocalAdopt: (o) => adoptWith(o) },
     "./stripeLink": await load(`${DIR}/stripeLink`),
     "./api": {
       ...Object.fromEntries(["install", "connect", "profileAdd", "profileUpdate", "profileSecretSet", "profileSecretClear", "removeProfile", "profileTest", "updateConnection", "disconnect", "ownerStepComplete"].map((name) => [name, hubCall(name)])),
@@ -1894,7 +1900,7 @@ const FR = await loadTsx(
 const MAC = { id: "m", name: "Mac Studio", os: "macOS", connected: true, hub: false, sandboxes: true, screen: true };
 
 /** The sheet for GitHub from a remote thread (the switch offered), on Mac Studio, with a stand-in page for the focus. */
-function frameRig({ machines: start = [MAC], entry = "github", request: asks = {}, connections = [], profiles = [], catalog, hub } = {}) {
+function frameRig({ machines: start = [MAC], entry = "github", request: asks = {}, connections = [], profiles = [], catalog, hub, unified } = {}) {
   const { createRoot, createSignal } = SOLID;
   const r = { frames: [], focused: null, toggle: null };
   const [machines, setMachines] = createSignal(start);
@@ -1951,6 +1957,7 @@ function frameRig({ machines: start = [MAC], entry = "github", request: asks = {
       model: null,
       open,
       setOpen,
+      unified,
     });
   });
   r.entry = e;
@@ -2517,6 +2524,54 @@ test("the values that name an account are the ones each manifest writes into a p
   assert.deepEqual(BUNDLED_MANIFESTS.filter((m) => m.profiles?.account_fields).map((m) => m.folder).sort(), ["emails", "vdirsyncer"]);
 });
 
+test("Your Browser's sheet asks no machine for a sign-in of Dia's, and draws none", async () => {
+  const asked = [];
+  const panel = await loadTsx(`${DIR}/LocalAdoptPanel`, {
+    "solid-js": SOLID,
+    "../../features": { hasFeature: () => true },
+    "./localAdopt": await load(`${DIR}/localAdopt`),
+    "./api": {
+      nodeCapabilities: () => ({ local_signin_adopt: true, online: true }),
+      localSigninDetect: async (a) => (asked.push(a), { ok: true, output: { found: true, source_label: "Dia", detail: "set_up" } }),
+    },
+  });
+  let adopt;
+  adoptWith = (o) => (adopt = panel.useLocalAdopt(o));
+  const unifiedIn = (backend) => ({
+    parent: shipped("your-browser"),
+    backend: () => backend,
+    pick: () => (backend === "dia" ? "dia" : "chrome"),
+    choose: () => {},
+    detected: () => ["chrome", "dia"],
+    setDetected: () => {},
+    offersDia: () => true,
+    fixed: false,
+    diaOn: () => undefined,
+    settle: () => {},
+    settled: async () => {},
+    gone: new Set(),
+    drawn: () => `${backend}#0`,
+    redraw: () => {},
+  });
+  const opened = async (entry, unified) => {
+    asked.length = 0;
+    const r = frameRig({ entry, unified });
+    try {
+      await r.settle();
+      return { asked: [...asked], found: adopt.found()?.label ?? null };
+    } finally {
+      r.dispose();
+    }
+  };
+  try {
+    // Alone, the same machine is asked and what it found is drawn: the look is live here, so none below is no accident.
+    assert.deepEqual(await opened("dia"), { asked: [{ integration: "dia", node: "m" }], found: "Dia" });
+    for (const id of ["dia", "your-browser"]) assert.deepEqual(await opened(id, unifiedIn(id)), { asked: [], found: null }, id);
+  } finally {
+    adoptWith = NO_ADOPT.useLocalAdopt;
+  }
+});
+
 // ------------------------------------------------------------------ another way chosen after a failed check
 // The hub moves no profile to or from a way whose session its machine keeps (`provider_switch_ok`: IAM Identity Center,
 // a Microsoft account). The sheet's own Frame, on Solid's real core, against a hub that keeps the real one's rules; its
@@ -2535,6 +2590,8 @@ const SW = await loadTsx(
     "./inFlight": await load(`${DIR}/inFlight`),
     "./profileWrites": await load(`${DIR}/profileWrites`),
     "./localImport": await load(`${DIR}/localImport`),
+    "./localAdopt": await load(`${DIR}/localAdopt`),
+    "./LocalAdoptPanel": NO_ADOPT,
     "./stripeLink": { isLinkScoped: () => false },
     "./failureCopy": { failureCopy: (reason, fallback) => ({ summary: reason || fallback }) },
     "./api": {
