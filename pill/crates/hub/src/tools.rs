@@ -9164,6 +9164,43 @@ fn split_images(tool: &str, content: &mut String) -> Vec<ToolResultImage> {
 mod tests {
     use super::*;
 
+    /// A hub whose tool list is still being made (its first thread starts)
+    /// keeps no other hub of the process from what it offers: what they
+    /// share ([`crate::runner::prompt::offered_by`]) is never held meanwhile.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_hub_making_its_tools_holds_up_no_other_hub() {
+        use std::sync::mpsc;
+        let dir = std::env::temp_dir().join(format!("pill-hub-offered-by-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+        let config = crate::Config::at(&dir);
+        crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock).await.unwrap();
+        let of = hub.tools.clone();
+        let (begun, making) = mpsc::channel::<()>();
+        let (finish, finished) = mpsc::channel::<()>();
+        let finished = Mutex::new(finished);
+        let slow = Tools::lazy(of.way.clone(), of.transcripts.clone(), of.outbox.clone(), of.past.clone(), of.decider.clone(), move || {
+            let _ = begun.send(());
+            let _ = finished.lock().unwrap().recv();
+            Catalog::build(None)
+        }, of.surfaces);
+        let thread = ThreadId::parse("thr_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
+        let first = std::thread::spawn({ let (slow, thread) = (slow.clone(), thread.clone()); move || crate::runner::prompt::offered_by(&slow, &thread) });
+        making.recv_timeout(std::time::Duration::from_secs(60)).expect("the first look makes the list");
+        let (say, said) = mpsc::channel();
+        let second = std::thread::spawn(move || { let _ = say.send(Arc::strong_count(&crate::runner::prompt::offered_by(&of, &thread))); });
+        let answered = said.recv_timeout(std::time::Duration::from_secs(60));
+        assert!(!slow.catalog_is_made(), "the first is still at it");
+        finish.send(()).unwrap();
+        first.join().unwrap();
+        second.join().unwrap();
+        assert!(answered.is_ok(), "the second hub waited for the first one's list");
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// VP-1: a hub with no Vault password lists its tools without a word of
     /// it; one with it, `ask_raise`'s part and the link's `mode`. Nothing
     /// else of any tool differs, and what a call is read against never does.

@@ -134,9 +134,12 @@ impl<T: Offers> Offers for Arc<T> {
 pub(crate) fn offered_by(tools: &Tools, thread: &ThreadId) -> Arc<Offered> {
     static KEPT: Mutex<Option<(String, Arc<Offered>)>> = Mutex::new(None);
     let (cards_enabled, vault_password, vault_in_use) = (tools.way().cards_enabled(), tools.vault_password(), tools.vault_in_use());
+    // Read before the lock is taken: a hub's first look makes its whole list
+    // ([`Tools::lazy`]), and every hub of this process would wait for it.
+    let now = tools.digest();
     let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some((digest, offered)) = kept.as_ref() {
-        if digest == tools.digest() && offered.surfaces == tools.surfaces() && offered.cards_enabled == cards_enabled && offered.vault_password == vault_password && offered.vault_in_use == vault_in_use {
+        if digest == now && offered.surfaces == tools.surfaces() && offered.cards_enabled == cards_enabled && offered.vault_password == vault_password && offered.vault_in_use == vault_in_use {
             return offered.clone();
         }
     }
@@ -146,7 +149,7 @@ pub(crate) fn offered_by(tools: &Tools, thread: &ThreadId) -> Arc<Offered> {
         _ => HashSet::new(),
     };
     let offered = Arc::new(Offered { names, surfaces: tools.surfaces(), cards_enabled, vault_password, vault_in_use });
-    *kept = Some((tools.digest().to_owned(), offered.clone()));
+    *kept = Some((now.to_owned(), offered.clone()));
     offered
 }
 
