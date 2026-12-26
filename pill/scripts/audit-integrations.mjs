@@ -846,6 +846,8 @@ const POLICIES = {
       const filters = args.filter((a) => /^--filter-?output\b/i.test(a));
       const fields = args[args.indexOf('--filter-output') + 1]?.split(',') ?? [];
       if (!deepEqual(filters, ['--filter-output']) || !fields.every((f) => PLAIN.includes(f)) || args.some((a) => /^--include\b/i.test(a))) err(`Stripe Link trigger ${t.id} prints only plain fields (--filter-output once, of ${PLAIN.join(', ')}), never a card, a payment token or an approval page`);
+      // A request settles: a routine would go on reading it every few seconds, around the clock.
+      if (t.subscription_only !== true) err(`Stripe Link trigger ${t.id} is not subscription_only: a routine would go on polling a settled request`);
     }
     // Card numbers and codes are scrubbed from every run's output.
     if (!(m.runtime?.output_redaction?.presets ?? []).includes('payment_card')) err('Stripe Link scrubs card numbers and codes from every run: runtime.output_redaction.presets ["payment_card"]');
@@ -5027,6 +5029,9 @@ async function selfTest() {
       other.triggers[0].command_args.splice(0, 2, ...words);
       ok(linkSays(other).some((w) => w.includes('runs spend-request retrieve alone')), `a Stripe Link trigger that runs ${words.join(' ')} is caught`);
     }
+    const forRoutines = copy();
+    delete forRoutines.triggers[0].subscription_only;
+    ok(linkSays(forRoutines).some((w) => w.includes('is not subscription_only')), 'a Stripe Link trigger a routine could run is caught');
     const elsewhere = copy();
     elsewhere.runtime.blocked_flags = elsewhere.runtime.blocked_flags.map((f) => (f.flag === '--include' ? { ...f, subcommand: ['spend-request', 'create'] } : f));
     ok(linkSays(elsewhere).some((w) => w.includes('--include blocked at read_only')), 'Stripe Link blocking --include under another subcommand is caught');

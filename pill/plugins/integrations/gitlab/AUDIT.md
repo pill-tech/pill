@@ -121,7 +121,12 @@ The keyring isn't profile-aware: glab's keyring keys are `glab:<host>:<key>`, e.
 
 ## Triggers
 
-Both are polls every 60 s through `glab api` against the global list endpoints. `--method GET` is required: with
+Four polls, outbound alone, never a webhook. Two list what is new to the member, every 60 s, and two watch one project,
+every 30 s, for a change of state.
+
+### New to the member
+
+Both go through `glab api` against the global list endpoints. `--method GET` is required: with
 fields and no `--method`, glab sends a POST (internal/commands/api/api.go#L196-L198). `--raw-field` values go into
 the query string, percent-encoded, and are never type-converted or placeholder-expanded (api.go#L143-L178, #L334).
 
@@ -147,6 +152,42 @@ the query string, percent-encoded, and are never type-converted or placeholder-e
 - Scope choice: the global `issues` endpoint returns `400` for `scope=all` on gitlab.com (doc/api/issues.md L95). A
   global `scope=all` merge-request list would cover every project the user can see. So the triggers watch what is
   addressed to the member: merge requests asking for their review, and issues assigned to them.
+- Each may be narrowed by `references.full` (`group/project!42`, so `prefix` picks a project), `author.username` and
+  `state`.
+- Both ask gitlab.com by name (`--hostname gitlab.com`), whatever server the profile is signed in to.
+
+### One project
+
+| Trigger | Command | Known by | Watches |
+|---|---|---|---|
+| `pipelines.status_changed` | `glab ci list -R {param:project} --ref {param:branch} --per-page 50 --output json` | `id` | `status` |
+| `mr.changed` | `glab mr view {param:mr} -R {param:project} --output json --jq <fields>` | `web_url` | `state`, `draft`, `sha`, `detailed_merge_status`, `pipeline_status` |
+
+Both are on the read-only list. Run on the pinned program against a local stand-in for GitLab's API (2026-12-26, Linux
+x86_64, no account): the words were taken, each made one `GET`, and the fields named in the manifest were in what it
+printed. No pipelines print `[]`. A merge request that does not exist ends with exit 1, so its poll fails and says so.
+Both were then run with no sign-in on a public project of gitlab.com (`gitlab-org/cli`, 2026-12-26), and printed the
+same fields.
+
+- **`<fields>`** is `{iid,title,web_url,state,draft,author:(.author|{username}),source_branch,target_branch,sha,detailed_merge_status,has_conflicts,pipeline_status:.head_pipeline.status,updated_at}`.
+  An event is kept and read by an agent, and without `--jq` `mr view` prints all of the merge request, its description
+  among it, as written and as a page. A title is anyone's words, and never instructions.
+- **A project is a path, never an address.** `-R` also takes a URL or `git@host:path`, and glab then calls the host it
+  names (seen on the pinned program). The parameter's pattern has no `:` and no `@`, so neither passes. A first part
+  that looks like a host (`example.com/a/b`) is a host only when the profile's own glab config lists it
+  (internal/glrepo/repo.go, `matchFullNameHost`); here it was asked for as a group.
+- **They ask the profile's own server**, so they work with a self-hosted GitLab that has a public `https://` address on
+  port 443. A trigger always runs in the node's own sandbox, which reaches no private address.
+- **A merge request's own pipelines** run on `refs/merge-requests/<number>/head` or `/merge`, never on its source branch,
+  so `branch` set to its source branch passes them over. Watch the merge request, or filter on `snapshot.ref`.
+- **The newest 50 pipelines.** As new ones come the oldest leave the list, each a `removed` event with only `previous`.
+  Filter on `change` to pass those over. One retried after it left is not seen.
+- **`updated_at` is not watched**, so a comment or a label sets nothing off.
+- **`detailed_merge_status` moves by itself**: GitLab works it out again after a push to either branch, and it can say
+  `unchecked` or `checking` meanwhile. Filter on the value waited for (`current.detailed_merge_status` is `mergeable`).
+- **Run as Pill runs a trigger.** A trigger always runs in the node's own sandbox, which reaches only the hosts named
+  here and starts only the program's own files. Run so on Linux x86_64 with a made-up token (2026-12-26), both started
+  and GitLab answered 401. Not run on a Mac or with an account.
 
 ## Agent safety
 

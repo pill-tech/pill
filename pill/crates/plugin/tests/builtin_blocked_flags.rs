@@ -493,6 +493,7 @@ fn the_manifests_own_calls_pass() {
                 (_, "repo") => "octo/app",
                 ("circleci", "project") => "gh/octo/app",
                 ("firebase", "app") => "1:123:android:0a1b",
+                ("gitlab", "project") => "octo/app",
                 ("stripe-link", "request") => "lsrq_app",
                 _ => "app",
             }.to_owned())).collect();

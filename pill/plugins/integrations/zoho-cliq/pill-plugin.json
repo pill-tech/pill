@@ -6,7 +6,7 @@
     "Zoho",
     "Cliq"
   ],
-  "version": "0.4.0",
+  "version": "0.4.1",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -269,7 +269,8 @@
         "chat_name",
         "sender_id",
         "sender_name",
-        "type"
+        "type",
+        "text"
       ],
       "event_schema": {
         "type": "object",

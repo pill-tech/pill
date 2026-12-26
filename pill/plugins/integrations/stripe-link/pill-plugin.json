@@ -2,7 +2,7 @@
   "spec": 1,
   "id": "dev.pill.stripe-link",
   "name": "Stripe Link",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -333,6 +333,7 @@
           }
         }
       },
+      "subscription_only": true,
       "filter_script_supported": true
     }
   ],

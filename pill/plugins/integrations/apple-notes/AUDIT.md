@@ -43,3 +43,12 @@ Upstream's writing options can't run without a person at a terminal. `--add` and
 `memo rem` (upstream's Apple Reminders commands, also prompt-driven) is blocked. Apple Reminders has its own integration.
 
 Locked notes: Notes doesn't return the body of a password-protected note to AppleScript, so their text is out of reach.
+
+## Triggers
+
+None yet. A poll of `memo notes` for new and changed notes is held back.
+
+- **It prints no JSON.** `memo` 0.7.1 has no option for it: a listing is numbered lines of text (`1. Folder - Title`), and `--view N` is Markdown. A poll reads JSON alone.
+- **Nothing in it tells notes apart or says one changed.** The number is a note's place in the listing, which moves as notes come and go, and there is no id and no date.
+- **A refusal would read as every note deleted**, since a denied Automation permission prints an empty library and exits 0 (Runtime review).
+- It waits for an upstream that prints each note's id and modification date as JSON.

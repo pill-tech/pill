@@ -2,7 +2,7 @@
   "spec": 1,
   "id": "dev.pill.resend",
   "name": "Resend",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -111,6 +111,7 @@
       "--json"
     ]
   },
+  "triggers_policy": "enabled",
   "triggers": [
     {
       "kind": "stream",
@@ -126,6 +127,7 @@
         "15"
       ],
       "dedupe_key": "id",
+      "filter_fields": ["from", "to", "subject"],
       "event_schema": {
         "type": "object",
         "required": [
@@ -146,6 +148,48 @@
           },
           "created_at": {
             "type": "string"
+          }
+        }
+      },
+      "filter_script_supported": true
+    },
+    {
+      "kind": "poll",
+      "id": "emails.status_changed",
+      "name": "Sent email status changed",
+      "description": "An email you sent is delivered, bounces, is marked as spam, is opened or changes status in another way. It watches the newest 100.",
+      "command_args": ["emails", "list", "--limit", "100", "--json"],
+      "poll_interval_secs": 120,
+      "dedupe_key": "id",
+      "items_path": "data",
+      "diff_fields": ["last_event"],
+      "filter_fields": ["change", "changed_fields", "current.last_event", "previous.last_event", "snapshot.id", "snapshot.from", "snapshot.to", "snapshot.subject"],
+      "event_schema": {
+        "type": "object",
+        "required": ["previous", "current", "changed_fields", "snapshot"],
+        "properties": {
+          "change": { "enum": ["added", "changed", "removed"], "description": "What happened to it." },
+          "previous": { "type": ["object", "null"], "description": "The watched fields before; null for one that was not listed." },
+          "current": { "type": ["object", "null"], "description": "The watched fields now; null for one no longer listed." },
+          "changed_fields": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "snapshot": {
+            "type": ["object", "null"],
+            "description": "All of it now, never its text; null for one no longer listed.",
+            "properties": {
+              "id": { "type": "string" },
+              "from": { "type": "string" },
+              "to": {
+                "type": "array",
+                "items": { "type": "string" }
+              },
+              "subject": { "type": "string" },
+              "last_event": { "type": ["string", "null"], "description": "queued, scheduled, sent, delivered, delivery_delayed, bounced, complained, suppressed, failed, canceled, opened or clicked." },
+              "created_at": { "type": "string" },
+              "scheduled_at": { "type": ["string", "null"] }
+            }
           }
         }
       },

@@ -146,7 +146,7 @@ One poll every 10 s, on the read-only list: `spend_request.status_changed`, `lin
 - **A request that does not exist** ends with exit 1 (`NOT_FOUND`), so the poll fails and says so.
 - **Every way in may name it, two can run it.** A profile signed in under Insights only has no spend requests, and its poll fails. A manifest cannot tie a trigger to a way in.
 - The hub's own follow-up of a request an agent makes (Known gaps, 7) is apart from this and unchanged.
-- It goes on polling after the request settles. Wait on it with a live subscription, which ends by itself, or turn its routine off then.
+- **For a live subscription alone** (`subscription_only`). A request settles, and a routine would go on reading it every 10 s, around the clock; a subscription ends by itself. The audit script refuses the trigger without it.
 - **Run as Pill runs a trigger.** A trigger always runs in the node's own sandbox, which reaches only the hosts named here and starts only the program's own files. Run so on Linux x86_64 with a made-up sign-in (2026-12-26), it started and Link's sign-in server refused the session. The request itself was not reached. Not run on a Mac.
 
 ## Network

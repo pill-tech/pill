@@ -3,7 +3,7 @@
   "id": "dev.pill.gitlab",
   "name": "GitLab",
   "aliases": ["Git"],
-  "version": "0.2.0",
+  "version": "0.3.0",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -173,6 +173,7 @@
       }
     ]
   },
+  "triggers_policy": "enabled",
   "triggers": [
     {
       "kind": "poll",
@@ -183,6 +184,7 @@
       "poll_interval_secs": 60,
       "cursor_field": "created_at",
       "dedupe_key": "web_url",
+      "filter_fields": ["references.full", "author.username", "state"],
       "event_schema": {
         "type": "object",
         "required": ["id", "iid", "project_id", "title", "web_url", "created_at"],
@@ -222,6 +224,7 @@
       "poll_interval_secs": 60,
       "cursor_field": "created_at",
       "dedupe_key": "web_url",
+      "filter_fields": ["references.full", "author.username", "state"],
       "event_schema": {
         "type": "object",
         "required": ["id", "iid", "project_id", "title", "web_url", "created_at"],
@@ -244,6 +247,129 @@
             "type": "object",
             "properties": {
               "full": { "type": "string" }
+            }
+          }
+        }
+      },
+      "filter_script_supported": true
+    },
+    {
+      "kind": "poll",
+      "id": "pipelines.status_changed",
+      "name": "Pipeline status changed",
+      "description": "A CI/CD pipeline of one project starts, changes status or ends, on any branch or on one. It watches the newest 50.",
+      "command_args": ["ci", "list", "-R", "{param:project}", "--ref", "{param:branch}", "--per-page", "50", "--output", "json"],
+      "poll_interval_secs": 30,
+      "dedupe_key": "id",
+      "params": {
+        "project": {
+          "type": "string",
+          "description": "The project's path with its groups, such as group/subgroup/project; never an address.",
+          "required": true,
+          "pattern": "[A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)+",
+          "max_len": 255,
+          "flag": "-R"
+        },
+        "branch": {
+          "type": "string",
+          "description": "Only pipelines on this branch or tag. A merge request's own pipelines run on refs/merge-requests/<number>/head or /merge, not on its branch. Left out: all of them.",
+          "pattern": "[\\p{L}\\p{N}_][\\p{L}\\p{N}_./#+@-]*",
+          "max_len": 255,
+          "flag": "--ref"
+        }
+      },
+      "diff_fields": ["status"],
+      "filter_fields": ["change", "changed_fields", "current.status", "previous.status", "snapshot.id", "snapshot.ref", "snapshot.source", "snapshot.sha"],
+      "event_schema": {
+        "type": "object",
+        "required": ["previous", "current", "changed_fields", "snapshot"],
+        "properties": {
+          "change": { "enum": ["added", "changed", "removed"], "description": "What happened to it." },
+          "previous": { "type": ["object", "null"], "description": "The watched fields before; null for one that was not listed." },
+          "current": { "type": ["object", "null"], "description": "The watched fields now; null for one no longer listed." },
+          "changed_fields": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "snapshot": {
+            "type": ["object", "null"],
+            "description": "All of it now; null for one no longer listed.",
+            "properties": {
+              "id": { "type": "integer" },
+              "iid": { "type": "integer", "description": "Its number in the project." },
+              "project_id": { "type": "integer" },
+              "status": { "type": "string", "description": "created, pending, running, success, failed, canceled, skipped, manual and others." },
+              "source": { "type": "string", "description": "What started it, such as push, schedule or merge_request_event." },
+              "ref": { "type": "string", "description": "Its branch or tag, or refs/merge-requests/<number>/head or /merge." },
+              "sha": { "type": "string" },
+              "name": { "type": "string" },
+              "web_url": { "type": "string" },
+              "created_at": { "type": "string" },
+              "updated_at": { "type": "string" }
+            }
+          }
+        }
+      },
+      "filter_script_supported": true
+    },
+    {
+      "kind": "poll",
+      "id": "mr.changed",
+      "name": "One merge request changed",
+      "description": "One merge request is pushed to, merged, closed or reopened, leaves or enters draft, its pipeline moves on, or whether it can merge changes. A comment alone sets nothing off.",
+      "command_args": ["mr", "view", "{param:mr}", "-R", "{param:project}", "--output", "json", "--jq", "{iid,title,web_url,state,draft,author:(.author|{username}),source_branch,target_branch,sha,detailed_merge_status,has_conflicts,pipeline_status:.head_pipeline.status,updated_at}"],
+      "poll_interval_secs": 30,
+      "dedupe_key": "web_url",
+      "params": {
+        "project": {
+          "type": "string",
+          "description": "The project's path with its groups, such as group/subgroup/project; never an address.",
+          "required": true,
+          "pattern": "[A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)+",
+          "max_len": 255,
+          "flag": "-R"
+        },
+        "mr": {
+          "type": "integer",
+          "description": "The merge request's number.",
+          "required": true
+        }
+      },
+      "diff_fields": ["state", "draft", "sha", "detailed_merge_status", "pipeline_status"],
+      "filter_fields": ["changed_fields", "current.state", "current.draft", "current.sha", "current.detailed_merge_status", "current.pipeline_status", "previous.state", "previous.detailed_merge_status", "previous.pipeline_status"],
+      "event_schema": {
+        "type": "object",
+        "required": ["previous", "current", "changed_fields", "snapshot"],
+        "properties": {
+          "change": { "const": "changed" },
+          "previous": { "type": ["object", "null"], "description": "The watched fields before; null for one that was not listed." },
+          "current": { "type": ["object", "null"], "description": "The watched fields now; null for one no longer listed." },
+          "changed_fields": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "snapshot": {
+            "type": ["object", "null"],
+            "description": "What is read of it, now.",
+            "properties": {
+              "iid": { "type": "integer", "description": "Its number in the project." },
+              "title": { "type": "string" },
+              "web_url": { "type": "string" },
+              "state": { "type": "string", "description": "opened, closed, locked or merged." },
+              "draft": { "type": "boolean" },
+              "author": {
+                "type": "object",
+                "properties": {
+                  "username": { "type": "string" }
+                }
+              },
+              "source_branch": { "type": "string" },
+              "target_branch": { "type": "string" },
+              "sha": { "type": "string", "description": "The commit it is at." },
+              "detailed_merge_status": { "type": "string", "description": "mergeable, not_approved, ci_still_running, conflict and others; unchecked or checking while GitLab works it out." },
+              "has_conflicts": { "type": "boolean" },
+              "pipeline_status": { "type": ["string", "null"], "description": "Its newest pipeline's status; null with none." },
+              "updated_at": { "type": "string" }
             }
           }
         }
