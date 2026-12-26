@@ -1,11 +1,12 @@
 //! One draft release, from its check to its publication:
 //!
 //! 1. checked: it is a draft; its commit is the full one it was built from
-//!    and is on the default branch; every file is in `SHA256SUMS` and as it
-//!    says; every artifact's SLSA provenance is `release.yml`'s, of that
-//!    commit; the commit's own What's New names the version. The checks on
-//!    the files, and the manifest, are `pill-release sign`'s (`--unsigned`):
-//!    the one program that makes a manifest, whoever signs it.
+//!    and is on the default branch or its `release/vX.Y.Z` branch; every
+//!    file is in `SHA256SUMS` and as it says; every artifact's SLSA
+//!    provenance is `release.yml`'s, of that commit; the commit's own What's
+//!    New names the version. The checks on the files, and the manifest, are
+//!    `pill-release sign`'s (`--unsigned`): the one program that makes a
+//!    manifest, whoever signs it.
 //! 2. its manifest signed, then its What's New: a tap of the YubiKey each,
 //!    checked against the root as every install will check them before it is
 //!    kept.
@@ -365,6 +366,32 @@ async fn draft_commit(app: &App, tag: &str) -> Result<String, String> {
     Ok(commit)
 }
 
+/// Whether `commit` is on the default branch, `main`, or on the protected
+/// branch `release/<tag>`, which carries a release cut from an earlier commit
+/// of `main`. GitHub is asked of `refs/heads/…` alone: a bare name could be a
+/// tag's.
+async fn on_a_release_line(app: &App, commit: &str, main: &str, tag: &str) -> Result<(), String> {
+    let (gh, repo, work) = (app.config.gh.as_path(), &app.config.repo, app.config.work.as_path());
+    let compare = |branch: &str| format!("repos/{repo}/compare/{commit}...refs%2Fheads%2F{}", branch.replace('/', "%2F"));
+    let neither = || format!("{commit} is not on {main} or release/{tag}");
+    // With no history in common GitHub answers 404, which ends it here: no
+    // release branch makes up for that.
+    let status = run(gh, &["api", &compare(main), "--jq", ".status"], work, QUICK).await?;
+    match String::from_utf8_lossy(&status).trim() {
+        "ahead" | "identical" => return Ok(()),
+        "diverged" | "behind" => {}
+        _ => return Err(neither()),
+    }
+    let on_branch = run_any(gh, &["api", &compare(&format!("release/{tag}")), "--jq", ".status"], work, QUICK).await?;
+    match on_branch.code {
+        Some(0) if matches!(String::from_utf8_lossy(&on_branch.stdout).trim(), "ahead" | "identical") => Ok(()),
+        Some(0) => Err(neither()),
+        // No such branch. Any other failure is no answer.
+        _ if ["HTTP 404", "HTTP 422"].iter().any(|none| on_branch.stderr.contains(none)) => Err(neither()),
+        _ => Err(format!("could not ask GitHub whether {commit} is on release/{tag}: {}", on_branch.stderr.trim())),
+    }
+}
+
 /// Every check of a draft release, and its unsigned manifest.
 async fn check(app: &App, id: &str, version: &str, wanted: Wanted) -> Result<Open, String> {
     let config = &app.config;
@@ -375,13 +402,10 @@ async fn check(app: &App, id: &str, version: &str, wanted: Wanted) -> Result<Ope
     let commit = draft_commit(app, &tag).await?;
     let main = run(gh, &["api", &format!("repos/{repo}"), "--jq", ".default_branch"], &config.work, QUICK).await?;
     let main = String::from_utf8_lossy(&main).trim().to_owned();
-    if main.is_empty() || !main.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'/')) {
+    if main.is_empty() || main.contains("..") || !main.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'/')) {
         return Err("GitHub named no default branch".into());
     }
-    let ahead = run(gh, &["api", &format!("repos/{repo}/compare/{commit}...{main}"), "--jq", ".status"], &config.work, QUICK).await?;
-    if !matches!(String::from_utf8_lossy(&ahead).trim(), "ahead" | "identical") {
-        return Err(format!("{commit} is not on {main}"));
-    }
+    on_a_release_line(app, &commit, &main, &tag).await?;
 
     let dir = WorkDir::new(&config.work, &format!("{tag}-{}", &random_id().map_err(|e| e.error)?[..12]))?;
     say("Reading the live release");

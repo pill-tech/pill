@@ -34,40 +34,51 @@
 # drafts needs it to have succeeded (pill/scripts/tests/release-workflows.sh
 # walks the graph).
 #
-# Push of a signed tag vX.Y.Z on the default branch: everything, ending in a
-# draft release whose notes are a Download & Install block for its installers
-# and the tag's entry in pill/changelog/stable.json (`pill-release
-# github-notes`); a tag missing from it is refused.
+# Push of a signed tag vX.Y.Z on the default branch or on release/vX.Y.Z:
+# everything, ending in a draft release whose notes are a Download & Install
+# block for its installers and the tag's entry in pill/changelog/stable.json
+# (`pill-release github-notes`); a tag missing from it is refused.
 # workflow_dispatch, mode dry_run (the default): a dry run of the same build
 # and checks, with no attestation, no Apple signing and no release (a version
 # missing from stable.json warns); its macOS tarballs are the build's, as
 # reproduce checked them.
 # workflow_dispatch, mode release: the same release as a tag's, started with
-# no tag, from a phone or a tablet. It runs from the default branch alone, for
-# the very commit it is given (`commit_sha`, which must be the commit it runs
-# on), and is held to every check a tag build is but the tag's signature. In
-# its place are the release-trigger environment's reviewer, before anything
-# runs, and the YubiKey's signature over the manifest, which names the commit:
-# mirror.yml and deploy-app-pages.yml take the unsigned tag for that alone.
-# draft-release makes the tag, on that commit, before it drafts: it is public
-# from then on, and a run whose draft is thrown away leaves it to delete.
+# no tag, from a phone or a tablet. It runs from the default branch or from
+# release/vX.Y.Z alone, for the very commit it is given (`commit_sha`, which
+# must be the commit it runs on), and is held to every check a tag build is but
+# the tag's signature. In its place are the release-trigger environment's
+# reviewer, before anything runs, and the YubiKey's signature over the
+# manifest, which names the commit: mirror.yml and deploy-app-pages.yml take
+# the unsigned tag for that alone. draft-release makes the tag, on that commit,
+# before it drafts: it is public from then on, and a run whose draft is thrown
+# away leaves it to delete.
+#
+# release/vX.Y.Z is how a release is cut from an earlier commit of the default
+# branch, one that has been run, without what has landed since: a protected
+# branch from that commit, with the release's own few commits on it. It is
+# named exactly as the tag it releases, and releases no other. It must share
+# history with the default branch, whose maintainers_allowed_signers is the one
+# read, never the branch's own. A Redpill tag is never released from one.
 #
 # GITHUB_TOKEN may never change a workflow file, and GitHub counts making a
-# tag (or a release that makes one) on a commit as that once main, the only
-# branch the commit is on, has other workflow files: likely over the hours a
-# run takes. It does not when a branch or tag is at that very commit. So
+# tag (or a release that makes one) on a commit as that once main, when it is
+# the only branch the commit is on, has other workflow files: likely over the
+# hours a run takes. It does not when a branch or tag is at that very commit. So
 # hold-commit puts a branch there, release-hold/vX.Y.Z, as soon as prepare has
 # passed, and draft-release removes it once the tag is there. (GitHub does not
 # document that rule: https://github.com/swarm-routing/ns3-tools/issues/105.)
 #
 # Environments this needs (Settings, Environments), each with Abdullah1738 as
 # required reviewer:
-# - release-trigger: deployment branches "Selected branches: main". Holds no
-#   secret. prepare names it, for mode release alone. GitHub makes a missing
-#   environment with no rules on first use: set it up before the first release.
-# - apple-signing: "Selected branches and tags: v*.*.*, main" (main for mode
-#   release). The Developer ID's secrets: desktop's macOS leg and
-#   sign-macos-tarballs.
+# - release-trigger: deployment branches "Selected branches: main, release/v*".
+#   Holds no secret. prepare names it, for mode release alone. GitHub makes a
+#   missing environment with no rules on first use: set it up before the first
+#   release.
+# - apple-signing: "Selected branches and tags: v*.*.*, main, release/v*" (the
+#   branches for mode release). The Developer ID's secrets: desktop's macOS leg
+#   and sign-macos-tarballs.
+# A ruleset keeps release/v* branches to the maintainers: who may make, move or
+# delete one.
 #
 # Runners: prepare, app, connect-matrix and the Linux x86_64 legs of build,
 # rebuild and desktop run on Boat CI's boat-xlarge (16 vCPU, 32 GB), public or private.
@@ -127,7 +138,7 @@ on:
         required: false
         default: ""
       commit_sha:
-        description: "Release only: the full commit to release (40 hex), the default branch's head"
+        description: "Release only: the full commit to release (40 hex), the head of the branch it runs from (the default branch or release/vX.Y.Z)"
         required: false
         default: ""
 
@@ -203,9 +214,12 @@ jobs:
             version="${INPUT_VERSION#v}"; tag="v$version"; dry=false
             [ -n "$version" ] || { echo "::error::mode release needs a version"; exit 1; }
             [[ "$(tr '[:upper:]' '[:lower:]' <<<"$version")" != *redpill* ]] || { echo "::error::$version is a Redpill build's: those are not released here"; exit 1; }
-            [ "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH" ] || { echo "::error::mode release runs from $DEFAULT_BRANCH, not $GITHUB_REF"; exit 1; }
+            [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]] || { echo "::error::$version is not a version"; exit 1; }
+            # The default branch, or the one release branch named as this tag.
+            [ "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH" ] || [ "$GITHUB_REF" = "refs/heads/release/$tag" ] \
+              || { echo "::error::mode release runs from $DEFAULT_BRANCH or release/$tag, not $GITHUB_REF"; exit 1; }
             [[ "$INPUT_COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::commit_sha is the full commit, 40 lowercase hex digits"; exit 1; }
-            [ "$INPUT_COMMIT" = "$GITHUB_SHA" ] || { echo "::error::commit_sha is $INPUT_COMMIT, but this run is of $GITHUB_SHA: $DEFAULT_BRANCH has moved, or the commit is not its head"; exit 1; }
+            [ "$INPUT_COMMIT" = "$GITHUB_SHA" ] || { echo "::error::commit_sha is $INPUT_COMMIT, but this run is of $GITHUB_SHA: $GITHUB_REF has moved, or the commit is not its head"; exit 1; }
           elif [ "$INPUT_MODE" != dry_run ]; then
             echo "::error::mode is dry_run or release, not $INPUT_MODE"; exit 1
           else
@@ -213,7 +227,7 @@ jobs:
             [ -n "$version" ] || version="$(sed -n 's/^version = "\(.*\)"$/\1/p' pill/Cargo.toml | head -n 1)"
             tag="v$version"; dry=true
           fi
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "::error::$version is not a version"; exit 1; }
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]] || { echo "::error::$version is not a version"; exit 1; }
           # Every program says the tag's version (`pill --version`), and
           # install.sh and the updates refuse a release whose programs say
           # another: the workspace, the node's own workspace and the desktop
@@ -321,27 +335,38 @@ jobs:
                   fail(f"no entry for {version}: add its What's New before tagging")
           PY
 
-      - name: The tag is signed by a maintainer and on the default branch
+      - name: The tag is signed by a maintainer and on the default branch or its release branch
         if: github.event_name == 'push'
         env:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]] || { echo "::error::$GITHUB_REF_NAME is not a release tag"; exit 1; }
           git fetch --no-tags origin "+refs/heads/$DEFAULT_BRANCH:refs/remotes/origin/$DEFAULT_BRANCH"
-          # The keys come from the default branch, never from the tag being released.
+          # The keys come from the default branch, never from the tag being
+          # released nor its release branch.
           signers="$RUNNER_TEMP/maintainers_allowed_signers"
-          git show "origin/$DEFAULT_BRANCH:pill/scripts/maintainers_allowed_signers" >"$signers"
+          git show "refs/remotes/origin/$DEFAULT_BRANCH:pill/scripts/maintainers_allowed_signers" >"$signers"
           grep -qv '^\s*\(#\|$\)' "$signers" || { echo "::error::no maintainer key in pill/scripts/maintainers_allowed_signers on $DEFAULT_BRANCH"; exit 1; }
           [ "$(git cat-file -t "refs/tags/$GITHUB_REF_NAME")" = tag ] || { echo "::error::$GITHUB_REF_NAME is a lightweight tag; sign it (git tag -s)"; exit 1; }
           git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile="$signers" verify-tag "$GITHUB_REF_NAME" \
             || { echo "::error::$GITHUB_REF_NAME's signature does not verify against the maintainers' keys"; exit 1; }
-          git merge-base --is-ancestor "$GITHUB_SHA" "origin/$DEFAULT_BRANCH" \
-            || { echo "::error::$GITHUB_REF_NAME is not on $DEFAULT_BRANCH"; exit 1; }
+          # On the default branch, or on the release branch named as the tag.
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" "refs/remotes/origin/$DEFAULT_BRANCH"; then
+            [[ "$(tr '[:upper:]' '[:lower:]' <<<"$GITHUB_REF_NAME")" != *redpill* ]] || { echo "::error::$GITHUB_REF_NAME is a Redpill build's, and not on $DEFAULT_BRANCH"; exit 1; }
+            git fetch --no-tags origin "+refs/heads/release/$GITHUB_REF_NAME:refs/remotes/origin/release/$GITHUB_REF_NAME" \
+              || { echo "::error::$GITHUB_REF_NAME is not on $DEFAULT_BRANCH, and origin has no release/$GITHUB_REF_NAME"; exit 1; }
+            git merge-base --is-ancestor "$GITHUB_SHA" "refs/remotes/origin/release/$GITHUB_REF_NAME" \
+              || { echo "::error::$GITHUB_REF_NAME is not on $DEFAULT_BRANCH or release/$GITHUB_REF_NAME"; exit 1; }
+            git merge-base "refs/remotes/origin/$DEFAULT_BRANCH" "$GITHUB_SHA" >/dev/null \
+              || { echo "::error::release/$GITHUB_REF_NAME shares no history with $DEFAULT_BRANCH"; exit 1; }
+          fi
           [ "$(git rev-parse "refs/tags/$GITHUB_REF_NAME^{commit}")" = "$GITHUB_SHA" ] || { echo "::error::the tag moved"; exit 1; }
 
-      # A release with no tag yet: the commit is the default branch's, and the
+      # A release with no tag yet: the commit is on the branch this runs from
+      # (the default one, or the release branch named as the tag), and the
       # version is not another commit's already.
-      - name: The commit is on the default branch and the version is free
+      - name: The commit is on the default branch or its release branch and the version is free
         if: github.event_name == 'workflow_dispatch' && inputs.mode == 'release'
         env:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
@@ -349,9 +374,22 @@ jobs:
         run: |
           set -euo pipefail
           [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ] || { echo "::error::the checkout is not of $GITHUB_SHA"; exit 1; }
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]] || { echo "::error::$TAG is not a release tag"; exit 1; }
+          [[ "$(tr '[:upper:]' '[:lower:]' <<<"$TAG")" != *redpill* ]] || { echo "::error::$TAG is a Redpill build's: those are not released here"; exit 1; }
           git fetch --no-tags origin "+refs/heads/$DEFAULT_BRANCH:refs/remotes/origin/$DEFAULT_BRANCH"
-          git merge-base --is-ancestor "$GITHUB_SHA" "origin/$DEFAULT_BRANCH" \
-            || { echo "::error::$GITHUB_SHA is not on $DEFAULT_BRANCH"; exit 1; }
+          if [ "${GITHUB_REF:-}" = "refs/heads/$DEFAULT_BRANCH" ]; then
+            git merge-base --is-ancestor "$GITHUB_SHA" "refs/remotes/origin/$DEFAULT_BRANCH" \
+              || { echo "::error::$GITHUB_SHA is not on $DEFAULT_BRANCH"; exit 1; }
+          elif [ "${GITHUB_REF:-}" = "refs/heads/release/$TAG" ]; then
+            git fetch --no-tags origin "+refs/heads/release/$TAG:refs/remotes/origin/release/$TAG" \
+              || { echo "::error::origin has no release/$TAG"; exit 1; }
+            git merge-base --is-ancestor "$GITHUB_SHA" "refs/remotes/origin/release/$TAG" \
+              || { echo "::error::$GITHUB_SHA is not on release/$TAG"; exit 1; }
+            git merge-base "refs/remotes/origin/$DEFAULT_BRANCH" "$GITHUB_SHA" >/dev/null \
+              || { echo "::error::release/$TAG shares no history with $DEFAULT_BRANCH"; exit 1; }
+          else
+            echo "::error::mode release runs from $DEFAULT_BRANCH or release/$TAG, not ${GITHUB_REF:-<unset>}"; exit 1
+          fi
           # What origin has at the tag: nothing, or this commit and no tag
           # object (a signed tag is a tag push's to release).
           refs="$(git ls-remote --tags origin)" || { echo "::error::could not ask origin whether $TAG exists"; exit 1; }

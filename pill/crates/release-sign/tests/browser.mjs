@@ -48,7 +48,7 @@ case "$1 $2" in
   "release edit" | "attestation verify") ;;
   "api repos/pill-tech/pill") echo main ;;
   "api repos/pill-tech/pill/commits/"*) echo "HTTP 422" >&2; exit 1 ;;
-  "api repos/pill-tech/pill/compare/"*) echo identical ;;
+  "api repos/pill-tech/pill/compare/${COMMIT}...refs%2Fheads%2Fmain") echo identical ;;
   "api --paginate") echo v1.2.3 ;;
   "api -H") case "$4" in *wire.rs*) cat '${join(pill, "crates/proto/src/wire.rs")}' ;; *) cat '${at("gh/stable.json")}' ;; esac ;;
   *) exit 9 ;;

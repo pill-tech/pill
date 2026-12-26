@@ -75,7 +75,9 @@ fn site(name: &str) -> Site {
     }
     let (gh, d) = (dir.join("gh"), dir.display());
     std::fs::write(gh.join("view"), json!({ "tagName": "v1.2.3", "isDraft": true, "isPrerelease": false, "targetCommitish": COMMIT }).to_string()).unwrap();
+    // Of the default branch, and of release/v1.2.3, which there is none of.
     std::fs::write(gh.join("compare"), "ahead\n").unwrap();
+    std::fs::write(gh.join("compare-release"), "HTTP 404\n").unwrap();
     std::fs::write(gh.join("releases"), "v1.2.4\nv1.2.3\nv1.2.2\n").unwrap();
     std::fs::write(gh.join("wire.rs"), "pub const WIRE_VERSION: u32 = 1;\npub const WIRE_MIN_VERSION: u32 = 1;\n").unwrap();
     let feed = json!({ "schema": 1, "channel": "stable", "releases": [{ "version": "1.2.3", "released_at": "2026-12-23", "title": "Smoother updates", "summary": "Updates arrive on their own.",
@@ -90,6 +92,7 @@ fn site(name: &str) -> Site {
         &format!(
             r#"#!/bin/sh
 echo "$*" >>'{d}/calls'
+compared() {{ case "$(cat "$1")" in HTTP*) echo "gh: $(cat "$1")" >&2; exit 1 ;; *) cat "$1" ;; esac; }}
 case "$1 $2" in
   "release view") cat '{d}/gh/view' ;;
   "release download") cp '{d}/gh/dist/'* "$7" ;;
@@ -99,7 +102,8 @@ case "$1 $2" in
   "api repos/pill-tech/pill") echo main ;;
   "api repos/pill-tech/pill/commits/tags/v1.2.3")
     if [ -e '{d}/gh/tag' ]; then cat '{d}/gh/tag'; else echo "gh: No commit found (HTTP 422)" >&2; exit 1; fi ;;
-  "api repos/pill-tech/pill/compare/"*) cat '{d}/gh/compare' ;;
+  "api repos/pill-tech/pill/compare/{COMMIT}...refs%2Fheads%2Fmain") compared '{d}/gh/compare' ;;
+  "api repos/pill-tech/pill/compare/{COMMIT}...refs%2Fheads%2Frelease%2Fv1.2.3") compared '{d}/gh/compare-release' ;;
   "api --paginate") cat '{d}/gh/releases' ;;
   "api -H") case "$4" in
     *"/contents/pill/changelog/stable.json?ref={COMMIT}") cat '{d}/gh/stable.json' ;;
@@ -566,11 +570,62 @@ async fn the_protocol_signed_for_is_the_releases_own() {
     assert_eq!((manifest.protocol_range.min, manifest.protocol_range.max), (905, 907));
 }
 
+/// Has the stand-in name another default branch.
+fn default_branch(gh: &Path, name: &str) {
+    let path = gh.join("../bin/gh");
+    let text = std::fs::read_to_string(&path).unwrap().replace("echo main ;;", &format!("echo '{name}' ;;"));
+    std::fs::write(path, text.replace("refs%2Fheads%2Fmain", &format!("refs%2Fheads%2F{}", name.replace('/', "%2F")))).unwrap();
+}
+
+/// What GitHub was asked to compare the commit with.
+fn compared(site: &Site) -> Vec<String> {
+    let asked = format!("api repos/pill-tech/pill/compare/{COMMIT}...");
+    site.calls().lines().filter_map(|l| l.strip_prefix(&asked)).map(str::to_owned).collect()
+}
+
+#[tokio::test]
+async fn a_draft_is_of_the_default_branch_or_of_its_own_release_branch() {
+    let (main, release) = ("refs%2Fheads%2Fmain --jq .status", "refs%2Fheads%2Frelease%2Fv1.2.3 --jq .status");
+    for (n, (on_main, on_release, asked)) in [
+        ("ahead", "HTTP 503", vec![main]),
+        ("identical", "HTTP 503", vec![main]),
+        ("diverged", "identical", vec![main, release]),
+        ("behind", "identical", vec![main, release]),
+        ("diverged", "ahead", vec![main, release]),
+        ("behind", "ahead", vec![main, release]),
+    ].into_iter().enumerate() {
+        let site = site(&format!("line-{n}"));
+        std::fs::write(site.dir.join("gh/compare"), on_main).unwrap();
+        std::fs::write(site.dir.join("gh/compare-release"), on_release).unwrap();
+        let said = site.prepare(json!({})).await;
+        assert_eq!((&said["stage"], &said["summary"]["commit"]), (&json!("sign_manifest"), &json!(COMMIT)), "{on_main}, {on_release}: {said}");
+        assert_eq!(compared(&site), asked, "{on_main}, {on_release}");
+    }
+    // A commit with none of main's history is asked about no further.
+    let orphan = site("line-orphan");
+    std::fs::write(orphan.dir.join("gh/compare"), "HTTP 404").unwrap();
+    std::fs::write(orphan.dir.join("gh/compare-release"), "identical").unwrap();
+    assert_eq!(orphan.prepare(json!({})).await["stage"], "failed");
+    assert_eq!(compared(&orphan), [main]);
+    // A default branch with a slash is still one name.
+    let slash = site("line-slash");
+    default_branch(&slash.dir.join("gh"), "team/main");
+    let said = slash.prepare(json!({})).await;
+    assert_eq!(said["stage"], "sign_manifest", "{said}");
+    assert_eq!(compared(&slash), ["refs%2Fheads%2Fteam%2Fmain --jq .status"]);
+}
+
 #[tokio::test]
 async fn a_draft_that_is_not_right_is_never_offered_to_sign() {
     type Break = Box<dyn Fn(&Path)>;
     let view = |key: &'static str, value: Value| -> Break { Box::new(move |gh| set_view(gh, key, value.clone())) };
     let write = |file: &'static str, text: String| -> Break { Box::new(move |gh| std::fs::write(gh.join(file), &text).unwrap()) };
+    let lines = |main: &'static str, release: &'static str| -> Break {
+        Box::new(move |gh| {
+            std::fs::write(gh.join("compare"), main).unwrap();
+            std::fs::write(gh.join("compare-release"), release).unwrap();
+        })
+    };
     let other = "f".repeat(40);
     let cases: Vec<(&str, Break, &str)> = vec![
         ("published", view("isDraft", json!(false)), "not a draft"),
@@ -586,7 +641,15 @@ async fn a_draft_that_is_not_right_is_never_offered_to_sign() {
             let text = std::fs::read_to_string(gh.join("../bin/gh")).unwrap().replace("HTTP 422", "HTTP 503");
             std::fs::write(gh.join("../bin/gh"), text).unwrap();
         }), "could not ask GitHub"),
-        ("side-branch", write("compare", "diverged\n".into()), "is not on main"),
+        ("side-branch", write("compare", "diverged\n".into()), "is not on main or release/v1.2.3"),
+        ("off-its-release-branch", lines("diverged", "diverged"), "is not on main or release/v1.2.3"),
+        ("past-its-release-branch", lines("behind", "behind"), "is not on main or release/v1.2.3"),
+        ("no-such-release-branch", lines("behind", "HTTP 422"), "is not on main or release/v1.2.3"),
+        ("no-answer-of-its-release-branch", lines("diverged", "HTTP 503"), "is on release/v1.2.3: gh: HTTP 503"),
+        ("no-history-of-mains", lines("HTTP 404", "identical"), "HTTP 404"),
+        ("no-answer-of-main", lines("HTTP 503", "identical"), "HTTP 503"),
+        ("no-status-of-main", lines("", "identical"), "is not on main or release/v1.2.3"),
+        ("a-default-branch-that-climbs", Box::new(|gh| default_branch(gh, "a/../main")), "named no default branch"),
         ("a-file-more", write("dist/extra.sh", "x".into()), "extra.sh"),
         ("a-file-changed", write("dist/Pill-v1.2.3-macos-universal.dmg", "x".into()), "SHA-256"),
         ("unattested", write("unattested", String::new()), "attestation"),

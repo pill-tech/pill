@@ -2,18 +2,19 @@
 # endpoint every install and update reads first. GitHub Releases stays the
 # source of truth and the fallback.
 #
-# Nothing from the tag is trusted to check the tag. The tooling and the keys
-# come from the default branch: the tag's signature is checked against the
-# default branch's maintainer keys (or, for a tag GitHub made on publishing a
-# release started by hand, which has none, the signed manifest must name the
-# tag's own commit), pill-release is built from the default
-# branch, and the manifest is verified under the default branch's
-# keys/root.json (the YubiKey signature, channel, expiry), then every artifact
-# it names against its SHA-256 and size, and its SLSA provenance: built by
-# release.yml, from the tag's commit (and attested on a GitHub-hosted runner,
-# once the repository is public). The channel file moves last, only
-# forward (a higher manifest_seq, a version not below the one it names), once
-# everything it names is in place.
+# Nothing from the tag is trusted to check the tag, which must be on the
+# default branch or on the protected release/vX.Y.Z branch named as it is. The
+# tooling and the keys come from the default branch, whichever the tag is on:
+# the tag's signature is checked against the default branch's maintainer keys
+# (or, for a tag GitHub made on publishing a release started by hand, which
+# has none, the signed manifest must name the tag's own commit), pill-release
+# is built from the default branch, and the manifest is verified under the
+# default branch's keys/root.json (the YubiKey signature, channel, expiry),
+# then every artifact it names against its SHA-256 and size, and its SLSA
+# provenance: built by release.yml, from the tag's commit (and attested on a
+# GitHub-hosted runner, once the repository is public). The channel file moves
+# last, only forward (a higher manifest_seq, a version not below the one it
+# names), once everything it names is in place.
 #
 # Runs on GitHub's hosted ubuntu-24.04 once the repository is public (free;
 # the job is light), on a Boat CI VM (boat) while it is private, so it spends
@@ -107,19 +108,30 @@ jobs:
           bash pill/scripts/ci/setup-gh.sh
           bash pill/scripts/ci/setup-awscli.sh
 
-      - name: The tag is on the default branch, and signed by a maintainer if signed at all
+      - name: The tag is on the default branch or its release branch, and signed by a maintainer if signed at all
         id: signed
         env:
           TAG: ${{ steps.tag.outputs.tag }}
         run: |
           set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]] || { echo "::error::$TAG is not a release tag"; exit 1; }
           git fetch --no-tags origin "+refs/tags/$TAG:refs/tags/$TAG"
           signers="$RUNNER_TEMP/maintainers_allowed_signers"
           cp pill/scripts/maintainers_allowed_signers "$signers"
           grep -qv '^\s*\(#\|$\)' "$signers" || { echo "::error::no maintainer key in pill/scripts/maintainers_allowed_signers on the default branch"; exit 1; }
-          git merge-base --is-ancestor "refs/tags/$TAG^{commit}" HEAD || { echo "::error::$TAG is not on the default branch"; exit 1; }
           tag_sha="$(git rev-parse "refs/tags/$TAG^{commit}")"
           [[ "$tag_sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::$TAG is no commit"; exit 1; }
+          # On the default branch (HEAD here), or on the protected release
+          # branch named as the tag, which shares its history.
+          if ! git merge-base --is-ancestor "$tag_sha" HEAD; then
+            [[ "$(tr '[:upper:]' '[:lower:]' <<<"$TAG")" != *redpill* ]] || { echo "::error::$TAG is a Redpill build's, and not on the default branch"; exit 1; }
+            git fetch --no-tags origin "+refs/heads/release/$TAG:refs/remotes/origin/release/$TAG" \
+              || { echo "::error::$TAG is not on the default branch, and origin has no release/$TAG"; exit 1; }
+            git merge-base --is-ancestor "$tag_sha" "refs/remotes/origin/release/$TAG" \
+              || { echo "::error::$TAG is not on the default branch or release/$TAG"; exit 1; }
+            git merge-base HEAD "$tag_sha" >/dev/null \
+              || { echo "::error::release/$TAG shares no history with the default branch"; exit 1; }
+          fi
           # An unsigned tag is one GitHub made on publishing a release started
           # by hand (release.yml, mode release): it is taken only for a
           # manifest the YubiKey signed that names this very commit, checked
