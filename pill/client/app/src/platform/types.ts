@@ -286,6 +286,29 @@ export interface SelectionActions {
 }
 export type SelectionAction = keyof SelectionActions;
 
+/** One sign-in's return to catch on this device's loopback: the redirect address's parts, and the `state` it must name. */
+export interface OauthCaptureRequest {
+  host: "127.0.0.1" | "localhost";
+  /** 0: one the device picks. */
+  port: number;
+  path: string;
+  state: string;
+  ttl_ms?: number;
+  /** The provider's page, opened by the device once it listens, over the app: only where `oauthCaptureOpens`. */
+  authorize_url?: string;
+}
+
+/** How a catcher started. `unavailable`: this device has none (a browser, an app from before it). */
+export type OauthCaptureStarted = { status: "listening"; id: string; port: number } | { status: "port_in_use" } | { status: "error"; detail: string } | { status: "unavailable" };
+
+/** How a catcher ended, once. `query`: only when caught, as the browser sent it, with no `?`. */
+export interface OauthCaptureEvent {
+  id: string;
+  kind: "caught" | "timeout" | "cancelled" | "error";
+  query?: string;
+  detail?: string;
+}
+
 /** What the screens ask of the device. Every method resolves (never rejects) with a plain "no" where unsupported. */
 export interface PlatformBridge {
   readonly kind: PlatformKind;
@@ -422,6 +445,21 @@ export interface PlatformBridge {
     launch(): Promise<DeepLinkTarget | null>;
     onOpen(listener: (target: DeepLinkTarget) => void): Unlisten;
   };
+
+  /**
+   * Catches one sign-in's return on this device's own loopback, so nobody pastes an address (the desktop app; the iOS
+   * and Android apps that have it). Called only where the hub said `feat:oauth_loopback_capture`. Listen with
+   * `onOauthCapture` before starting one: it ends once, in one event, and only a caught one carries anything.
+   */
+  oauthCaptureStart(req: OauthCaptureRequest): Promise<OauthCaptureStarted>;
+  /**
+   * Whether the device opens the provider's page itself (iOS and Android): a phone puts an app away with the browser in
+   * front, and its listener with it, so the page comes up over the app. Closed by the person, the catcher is `cancelled`.
+   */
+  readonly oauthCaptureOpens?: boolean;
+  /** Stops it; its port is free once this resolves. False for one that ended already. */
+  oauthCaptureCancel(id: string): Promise<{ cancelled: boolean }>;
+  onOauthCapture(listener: (event: OauthCaptureEvent) => void): Unlisten;
 
   /**
    * The Home Screen and Lock Screen widgets (iOS and Android): the snapshot they draw (`platform/widgetSnapshot.ts`),

@@ -2989,9 +2989,9 @@ mod tests {
         }
     }
 
-    const HUB_TAGS: [&str; 59] = [
+    const HUB_TAGS: [&str; 60] = [
         "welcome", "rows", "caught_up", "behind", "done", "refused", "pieces", "piece", "warm", "detail", "got",
-        "files", "page_read", "picture_read", "settings", "failed", "pong", "bye", "health", "sign_in_link",
+        "files", "page_read", "picture_read", "settings", "failed", "pong", "bye", "health", "sign_in_link", "oauth_capture",
         "found", "changes", "since_seen", "channel_sent", "board_got", "board_frame", "board_gap", "board", "providers", "paired", "pair_waiting", "read_got", "usage_dashboard",
         "usage_tick", "usage_settings", "dictation_result", "dictation_status", "harness_sign_in", "harness_updates", "cua_pip",
         "notify", "notify_dismiss",
@@ -3469,6 +3469,8 @@ mod tests {
                 "from": {"kind": "thread", "thread": THR}, "text": "The launch plan is ready.", "key": null, "project": PRJ, "thread": THR, "at": 1794873600000u64, "past": false,
                 "pinned_deliverables_count": 0, "rev": 22200, "created_rev": 22200}}, {"kind": "thread", "row": thread_row}], "total": 1421, "has_more": false})),
             ("hub-sign_in_link", json!({"t": "sign_in_link", "account": "gemini", "link": "https://accounts.example/sign-in?client=pill", "code": "ABCD-1234"})),
+            ("hub-oauth_capture", json!({"t": "oauth_capture", "account": "codex", "state": "port_in_use", "port": 1455})),
+            ("hub-oauth_capture-flow", json!({"t": "oauth_capture", "flow_id": "rmo_1", "state": "listening", "port": 51180})),
             ("hub-health", json!({"t": "health", "row": {"well": false, "at": 1794873600000u64,
                 "recall": {"known": false, "behind_s": null, "answering": null, "last_answered": null},
                 "harnesses": [{"name": "a harness", "working": false, "why": "the provider answered 429 (rate limited)", "errors_last_hour": 3,

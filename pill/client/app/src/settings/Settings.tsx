@@ -53,6 +53,7 @@ import { nameSettingsPages } from "../shell/settingsPageNames";
 import { rootBack, rootBackTo, wideBack, wideDetailBack } from "../shell/wideBack";
 import { closeDetail } from "./detail";
 import { signInLinkStays } from "./harnessAuth";
+import { hearCapture, heardLink, lineOpened } from "./accountCapture";
 import type { Place, Screen, SettingsArea as RouteArea } from "../route";
 import { ProjectPage } from "./ProjectParts";
 import { lineDown, link, send, status, the, useListLoaded, useRow, useRows, useRowsOf } from "../sync";
@@ -1526,11 +1527,16 @@ export function SettingsNotFound(props: { go: GoTo }): JSX.Element {
 // ------------------------------------------------------------ sign-in links
 
 /** Sign-in links as the hub sends them: the page of the account whose sign-in waits on the member. */
-let listening = false;
+let listening: ReturnType<typeof the> | null = null;
 function listenForSignIns() {
-  if (listening) return;
-  listening = true;
-  the().onSignInLink((l) => {
+  // Once for each engine: one started on another hub, with no reload, is heard too.
+  const from = the();
+  if (listening === from) return;
+  listening = from;
+  from.onOauthCapture(hearCapture);
+  from.onLineOpen(lineOpened);
+  from.onSignInLink((l) => {
+    heardLink(l.account, l.link);
     setLinks({ ...links(), [l.account]: { link: l.link, ...(l.code ? { code: l.code } : {}) } });
     // The member started it and it waits on them: the account's page, unless they are already where it goes on (its
     // harness's page or its own, or onboarding), where the sign-in panel they pressed shows it.
@@ -1758,6 +1764,7 @@ export function SettingsHost(): JSX.Element {
   createEffect(placeHash, () => closeDetail());
   signInLinks();
   onSettled(() => listenForSignIns());
+  createEffect(link, () => listenForSignIns());
   return null as unknown as JSX.Element;
 }
 

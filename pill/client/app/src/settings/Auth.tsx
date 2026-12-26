@@ -26,11 +26,14 @@ import { reachOf, resetsOf } from "@pill/sync";
 import { plainWords } from "../shell/refusals";
 import { link as hubLine, send, the, useRow, useRows } from "../sync";
 import { hasFeature } from "../features";
+import { onHubSwitch } from "../shell/hubSwitch";
 import { useModel } from "../model";
 import { Select } from "../Select";
 import { Ic, now, str } from "../ui";
 import { FormRow, Picks, SelectIn, Sheet, TextIn, Why, uid, useAct } from "./Form";
 import { Btn } from "../kit/Button";
+import { Sheet as KitSheet } from "../kit/Sheet";
+import { phone } from "../kit/frame";
 import { Row as LRow, Sec } from "../kit/Row";
 import { Confirm } from "./Overlay";
 import { closeDetail, openDetail } from "./detail";
@@ -65,6 +68,10 @@ import {
 } from "./authModel";
 import type { ApiPresetInfo, ApiWire, CatalogEntry, ModelCapsPatch, ProviderField, ProviderInfo, ProvidersList, SignInMode, SignInWay } from "./authModel";
 import { copyText } from "../clipboard";
+import { CaptureStatus, NotWorking, PasteHelp, helpTitle } from "./CaptureStatus";
+import { accountCapture, captureOffered, followFinish, forgetCapture, holdAccount, openCaught, opensHere, pageOpened, startCaught } from "./accountCapture";
+import type { StartedSignIn } from "./accountCapture";
+import { finishedElsewhere, linkMiss, linkRefused, loopbackOf, offersHelp, openPage } from "./oauthCapture";
 import { LEASED_WORDS, accountProviderOf, authKey, authOf, hadSignIn, isAiLabSignIn, isApiProvider, isLeased, isSignIn, keptAnswers, onOffArgs, providerLabel, providerNames, providerOf, scopedHarnesses, signInOf, signInSteps, signOutWords, signedIn, speaks } from "./harnessAuth";
 import type { Auth, HubAuth, KeptAnswer } from "./harnessAuth";
 import { routingRead, sourcesOn } from "./sourcesOn";
@@ -437,25 +444,36 @@ export function scopeShown(w: Row): string {
  * the page to open, and the code to enter there. Held for this session only: the account's `sign_in` row says how
  * the sign-in stands.
  */
-export const [links, setLinks] = createSignal<Record<string, { link: string; code?: string }>>({});
+export const [links, setLinks] = createSignal<Record<string, { link: string; code?: string }>>({}, { ownedWrite: true });
+// Another hub's accounts may go by the same names.
+onHubSwitch(() => setLinks({}));
 
 /** Forgets the page and code kept for an account removed here. */
 function forgetLink(account: string): void {
   const { [account]: _gone, ...rest } = links();
   setLinks(rest);
+  void forgetCapture(account);
 }
 
-/** Starts (or starts again) an account's sign-in, keeping the page and code its answer carries for this device. */
-export async function startSignIn(account: string, shape?: string): Promise<string> {
-  try {
-    const a = await send("account.sign_in", { account, ...(shape ? { shape } : {}) }).answer;
-    if (!a.ok) return plainWords((a as { reason?: unknown }).reason, "Not signed in") || "Not signed in";
-    const out = (a.output ?? {}) as Row;
-    if (str(out.link)) setLinks({ ...links(), [account]: { link: str(out.link), ...(str(out.code) ? { code: str(out.code) } : {}) } });
-    return "";
-  } catch {
-    return "Couldn't reach your hub. Try again.";
-  }
+/**
+ * Starts (or starts again) an account's sign-in, keeping the page and code its answer carries for this device.
+ * `provider`: its hub id, by which this device knows the port to catch its return on (`startCaught`); a device code has
+ * none to catch.
+ */
+export async function startSignIn(account: string, shape?: string, provider?: string): Promise<string> {
+  const start = async (port?: number, still: () => boolean = () => true): Promise<StartedSignIn> => {
+    try {
+      const a = await send("account.sign_in", { account, ...(shape ? { shape } : {}), ...(port ? { redirect_port: port } : {}) }).answer;
+      if (!a.ok) return { why: plainWords((a as { reason?: unknown }).reason, "Not signed in") || "Not signed in" };
+      const out = (a.output ?? {}) as Row;
+      // Called off or started again meanwhile: its page is no longer the one to open.
+      if (str(out.link) && still()) setLinks({ ...links(), [account]: { link: str(out.link), ...(str(out.code) ? { code: str(out.code) } : {}) } });
+      return { why: "", link: str(out.link), lapsesAt: Number(out.lapses_at ?? 0) };
+    } catch {
+      return { why: "Couldn't reach your hub. Try again." };
+    }
+  };
+  return shape === "device_code" ? (await start()).why : startCaught(account, provider, start);
 }
 
 // ------------------------------------------------------------ signing in
@@ -483,6 +501,9 @@ export function subOf(a: Row, subs: Sub[] = subscriptions()): Sub | undefined {
 /** The words on the button that opens a provider's own sign-in page. */
 const openWords = (sub: Sub | undefined) => (sub?.id.startsWith("google-") ? "Open Google sign-in" : "Open the sign-in page");
 
+/** A sign-in with nothing to catch: a code, a token. */
+const NOT_CAUGHT: ReturnType<typeof accountCapture> = { phase: "off", word: "", asking: false, why: "", help: false };
+
 /** How an account's waiting sign-in finishes here. */
 export function modeOf(sub: Sub | undefined, row: Row | undefined, code: string | undefined): SignInMode {
   return signInMode({ ways: sub?.ways, landsOn: sub?.landsOn, shape: str(row?.shape), code, oauth: sub?.signIn === "oauth" });
@@ -506,7 +527,11 @@ export function SignInPanel(props: { account: Row; sub: Sub | undefined; row: Ro
   const [tokenUrl, setTokenUrl] = createSignal("");
   const [byFile, setByFile] = createSignal(false);
   const [again, setAgain] = createSignal({ busy: false, why: "" });
-  const { why, busy, act } = useAct("Not signed in", (r) => plainWords(r, ""));
+  // What the hub refused the paste with, as it said it.
+  let refusal = "";
+  // Whether it was the link the browser landed on, of a sign-in whose return is caught: refused in a link's own words.
+  let byLink = false;
+  const { why, busy, act, setWhy } = useAct("Not signed in", (r) => ((refusal = r), (byLink && linkRefused(r)) || plainWords(r, "")));
   const off = useAct("Not called off", (r) => plainWords(r, ""));
   const id = uid("si");
   // Copy says Copied for a moment once the code is on the clipboard (the app's own copy, with its fallback for a plain
@@ -522,18 +547,78 @@ export function SignInPanel(props: { account: Row; sub: Sub | undefined; row: Ro
       copiedFor = setTimeout(() => setCopied(false), COPIED_MS);
     });
   const paste = () => mode() === "paste";
-  const pasted = () => (paste() || byFile() ? file() : landed()).trim();
-  const clear = () => (setLanded(""), setFile(""), setRefresh(""), setTokenUrl(""));
+  // How its return stands to be caught, and this device listening for it as long as this is shown.
+  const capture = createMemo(() => (mode() === "browser_address" ? accountCapture(name(), link()?.link) : NOT_CAUGHT));
+  const auto = () => capture().phase !== "off";
+  createEffect(name, (account) => holdAccount(account));
+  /** Whether there is a link to paste at all: not once its return is here, nor of a sign-in that is over. */
+  const pastable = () => capture().phase !== "finishing" && capture().phase !== "ended" && !capture().asking;
+  /** Asked for in the form itself: nothing listens, or one begun there is not finished. */
+  const pasteShown = () => pastable() && (capture().phase === "paste" || !!landed());
+  // "Not working?": how to paste the link instead, over the panel, which goes on waiting under it. Closed by the member it
+  // calls nothing off; it goes by itself once there is nothing to paste, or the sign-in is another.
+  const [asked, setAsked] = createSignal(false);
+  const [linkBack, setLinkBack] = createSignal("");
+  const [miss, setMiss] = createSignal("");
+  const helping = () => asked() && auto() && pastable();
+  // How often it was closed: what the hub says of a link sent before the last time is nobody's to read any more.
+  let closed = 0;
+  const closeHelp = () => {
+    closed += 1;
+    setAsked(false);
+    setLinkBack("");
+    setMiss("");
+    setWhy("");
+  };
+  // Keyed on a memo, as an effect never compares: read straight off the rows, each sync of the account would close it.
+  const helpedWith = createMemo(() => `${pastable()} ${name()} ${link()?.link ?? ""}`);
+  createEffect(helpedWith, () => void (captureOffered() && closeHelp()), { defer: true });
+  // What was pasted in the form is of the sign-in it was pasted for, never of one started since.
+  const signInNow = createMemo(() => `${name()} ${link()?.link ?? ""}`);
+  createEffect(signInNow, () => void (captureOffered() && setLanded("")), { defer: true });
+  let helpField: HTMLElement | undefined;
+  const pasted = () => (paste() || byFile() ? file() : pastable() ? landed() : "").trim();
+  const clear = () => (setLanded(""), setFile(""), setRefresh(""), setTokenUrl(""), closeHelp());
   const save = async () => {
+    const landedOn = auto() && !paste() && !byFile();
+    const wrong = landedOn ? wrongWith(pasted()) : "";
+    setMiss(wrong);
+    if (wrong) return;
     const args: Record<string, unknown> = { account: name(), pasted: pasted() };
     if ((paste() || byFile()) && refresh().trim()) args.refresh_token = refresh().trim();
     if (paste() && tokenUrl().trim()) args.token_url = tokenUrl().trim();
-    if (await act("account.finish_sign_in", args)) clear();
+    await hand(args, landedOn);
+  };
+  const wrongWith = (back: string) => linkMiss(back, loopbackOf(link()?.link)?.redirect);
+  /** The link pasted over the panel: what is plainly wrong with it is said at once, the rest is the hub's to say. */
+  const finishLink = async () => {
+    if (busy()) return;
+    const back = linkBack().trim();
+    const wrong = wrongWith(back);
+    setMiss(wrong);
+    if (wrong) return void helpField?.querySelector("input")?.focus({ preventScroll: true });
+    const sentAt = closed;
+    await hand({ account: name(), pasted: back }, true);
+    if (closed !== sentAt) return void setWhy("");
+    // Refused: the field was held while it was out, which drops a caret in it.
+    if (helping() && !phone()) requestAnimationFrame(() => helpField?.querySelector("input")?.focus({ preventScroll: true }));
+  };
+  const hand = async (args: Record<string, unknown>, link: boolean) => {
+    refusal = "";
+    byLink = link;
+    if (await act("account.finish_sign_in", args)) return clear();
+    // Its return was caught as this was pasted: that one finishes it, and nothing went wrong here.
+    if (captureOffered() && finishedElsewhere({ ok: false, reason: refusal })) {
+      setWhy("");
+      clear();
+      followFinish(name());
+    }
   };
   // Cancel calls the sign-in off; a first one (nothing signed in before) takes its account with it, so no row is left
   // standing that was never signed in.
   const cancel = () => {
     clear();
+    void forgetCapture(name());
     const first = !hadSignIn(props.account);
     void off.act("account.cancel_sign_in", { account: name() }).then((ok) => {
       if (!ok || !first) return;
@@ -550,7 +635,7 @@ export function SignInPanel(props: { account: Row; sub: Sub | undefined; row: Ro
   // No page on this device (another device started it, or the page was loaded since): the hub sends a new one.
   const fresh = async (shape?: string) => {
     setAgain({ busy: true, why: "" });
-    setAgain({ busy: false, why: await startSignIn(name(), shape) });
+    setAgain({ busy: false, why: await startSignIn(name(), shape, props.sub?.id) });
   };
   const token = () => (
     <>
@@ -563,6 +648,67 @@ export function SignInPanel(props: { account: Row; sub: Sub | undefined; row: Ro
       <FormRow label="Refresh token" id={`${id}-r`}>
         <TextIn id={`${id}-r`} type="password" value={refresh()} onInput={setRefresh} placeholder="Optional" code />
       </FormRow>
+    </>
+  );
+  // The one thing to press, until what it brings back is here.
+  const strong = () => !pasted();
+  const opener = () => (
+    <Show
+      when={capture().phase === "ended" ? undefined : link()}
+      fallback={
+        <button type="button" class={strong() ? "btn pri acx-go" : "btn acx-go"} disabled={again().busy} onClick={() => void fresh()}>
+          {capture().phase === "ended" ? "Try again" : openWords(props.sub)}
+        </button>
+      }
+    >
+      {(l) => (
+        <Show
+          when={!capture().asking}
+          fallback={
+            <button type="button" class="btn pri acx-go" disabled>
+              {openWords(props.sub)}
+            </button>
+          }
+        >
+          <a
+            class={strong() ? "btn pri acx-go" : "btn acx-go"}
+            href={l().link}
+            target="_blank"
+            rel="noreferrer noopener"
+            onClick={(e) => {
+              const page = l().link;
+              if (!auto()) return;
+              if (!opensHere(page)) return pageOpened(name());
+              // A phone's app opens it over itself, listening; one that can't after all opens it as the link does.
+              e.preventDefault();
+              openAgain(page);
+            }}
+          >
+            {openWords(props.sub)}
+          </a>
+        </Show>
+      )}
+    </Show>
+  );
+  /** Its page once more: over the app where the device opens it itself, listening, else in the browser. */
+  const openAgain = (page: string) => {
+    if (opensHere(page)) return void openCaught(name(), page).then((ok) => ok || openPage(page));
+    pageOpened(name());
+    openPage(page);
+  };
+  const landing = () => (
+    <>
+      <span class="sr" id={`${id}-a`}>
+        {mode() === "browser_code" ? "Code from the sign-in page" : auto() ? "Link you land on" : "Address you land on"}
+      </span>
+      <TextIn
+        id={`${id}-a`}
+        inputMode={mode() === "browser_code" ? "text" : "url"}
+        value={landed()}
+        onInput={(v) => (setLanded(v), setMiss(""))}
+        placeholder={mode() === "browser_code" ? "Paste the code" : auto() ? "Paste the link you land on" : "Paste the address you land on"}
+        code
+      />
     </>
   );
   return (
@@ -614,36 +760,38 @@ export function SignInPanel(props: { account: Row; sub: Sub | undefined; row: Ro
         </div>
       }
     >
-      <Sheet label={`Finish signing in to ${shown()}`} ok="Sign in" why={why() || again().why || off.why()} busy={busy() || off.busy()} can={!!pasted()} onSubmit={() => void save()} onCancel={cancel}>
+      <Sheet class={auto() ? "oac-f" : undefined} label={`Finish signing in to ${shown()}`} ok="Sign in" why={(helping() ? "" : miss() || why()) || again().why || off.why()} busy={busy() || off.busy()} can={!!pasted()} noOk={auto() && !byFile() && !pasted() && !pasteShown()} onSubmit={() => void save()} onCancel={cancel}>
         <Show when={!paste()} fallback={token()}>
           <Show when={!byFile()}>
-            <div class="acx-open">
-              <Show
-                when={link()}
-                fallback={
-                  <button type="button" class={pasted() ? "btn acx-go" : "btn pri acx-go"} disabled={again().busy} onClick={() => void fresh()}>
-                    {openWords(props.sub)}
-                  </button>
-                }
-              >
-                {(l) => (
-                  <a class={pasted() ? "btn acx-go" : "btn pri acx-go"} href={l().link} target="_blank" rel="noreferrer noopener">
-                    {openWords(props.sub)}
-                  </a>
-                )}
-              </Show>
-              <span class="sr" id={`${id}-a`}>
-                {mode() === "browser_code" ? "Code from the sign-in page" : "Address you land on"}
-              </span>
-              <TextIn
-                id={`${id}-a`}
-                inputMode={mode() === "browser_code" ? "text" : "url"}
-                value={landed()}
-                onInput={setLanded}
-                placeholder={mode() === "browser_code" ? "Paste the code" : "Paste the address you land on"}
-                code
-              />
-            </div>
+            <Show
+              when={auto()}
+              fallback={
+                <div class="acx-open">
+                  {opener()}
+                  {landing()}
+                </div>
+              }
+            >
+              <div class="oac">
+                <div class="oac-go">
+                  <Show when={capture().phase !== "finishing"}>{opener()}</Show>
+                  <div class="oac-line" data-bare={capture().word || offersHelp(capture()) ? undefined : ""}>
+                    <CaptureStatus view={capture()} />
+                    <Show when={offersHelp(capture())}>
+                      <NotWorking dialog shown={capture().help && !pasteShown()} onClick={() => setAsked(true)} />
+                    </Show>
+                  </div>
+                  <Show when={capture().phase === "ended" && capture().why}>
+                    <p class="oac-why" role="alert">
+                      {capture().why}
+                    </p>
+                  </Show>
+                </div>
+                <Show when={pasteShown()}>
+                  <div class="acx-open">{landing()}</div>
+                </Show>
+              </div>
+            </Show>
           </Show>
           <details class="psx" onToggle={(e) => setByFile(e.currentTarget.open)}>
             <summary>
@@ -667,6 +815,37 @@ export function SignInPanel(props: { account: Row; sub: Sub | undefined; row: Ro
           </details>
         </Show>
       </Sheet>
+      {/* Beside the form, never in it: Enter in its field would send both. */}
+      <KitSheet
+        class="oac-help"
+        open={helping()}
+        title={helpTitle(false)}
+        onClose={closeHelp}
+        initialFocus={phone() ? undefined : ".u-input"}
+        foot={
+          <>
+            <Btn onClick={closeHelp}>Keep waiting</Btn>
+            <Btn kind="pri" aria-busy={busy() ? "true" : undefined} aria-disabled={busy() ? "true" : undefined} onClick={() => void finishLink()}>
+              Finish
+            </Btn>
+          </>
+        }
+      >
+        <PasteHelp
+          site={((at) => (at ? `${at.host}:${at.port}` : ""))(loopbackOf(link()?.link))}
+          value={linkBack()}
+          onInput={(v) => {
+            setLinkBack(v);
+            setMiss("");
+            setWhy("");
+          }}
+          error={miss() || why()}
+          busy={busy()}
+          onOpen={() => (link() ? openAgain(link()!.link) : void fresh())}
+          onFinish={() => void finishLink()}
+          field={(el) => (helpField = el)}
+        />
+      </KitSheet>
     </Show>
   );
 }
@@ -1447,7 +1626,7 @@ export function AccountPanel(props: {
       // Added already, elsewhere or by a press whose answer was lost: signed in all the same.
       else if (add.rejected() !== "exists") return void setStarting({ busy: false, why: add.why() });
     }
-    setStarting({ busy: false, why: await startSignIn(target) });
+    setStarting({ busy: false, why: await startSignIn(target, undefined, s?.id) });
   };
   const signOut = async () => {
     if (await act("account.remove", { account: name() })) {
@@ -1487,6 +1666,12 @@ export function AccountPanel(props: {
       {label}
     </Btn>
   );
+  /** Whether the panel under the row says how its sign-in stands: said there, never beside its name as well. */
+  const panelSays = () => {
+    if (mode() !== "browser_address") return false;
+    const { phase, word } = accountCapture(name(), link()?.link);
+    return phase !== "off" && phase !== "paste" && (phase !== "idle" || !!word);
+  };
   const line = (): { line: string; bad?: boolean; act?: JSX.Element } => {
     const a = account();
     if (starting().why) return { line: starting().why, bad: true, act: signInButton(a ? "Try again" : "Sign in", !a) };
@@ -1498,6 +1683,7 @@ export function AccountPanel(props: {
     if (w && w.state === "checking")
       return Number(w.lapses_at ?? 0) > 0 && Number(w.lapses_at) <= now() ? { line: "The sign-in lapsed", bad: true, act: signInButton("Sign in") } : { line: "Signing in…", act: signInButton("Try again") };
     // A device code is shown large under it: the row says what to do, never the code again.
+    if (w && panelSays()) return { line: "" };
     if (w) return { line: mode() === "device" ? (link()?.code ? "Finish signing in" : "Waiting for the code") : mode() === "paste" ? "Paste the token" : "Finish signing in" };
     const r = result();
     if (r?.state === "done") return { line: "Signed in" };
@@ -1554,9 +1740,11 @@ export function AccountPanel(props: {
             second={
               props.source ? (
                 <span class="ms-says" id={props.source.id}>
-                  <span class={line().bad && !idle() ? "acx-why fault" : "ms-tok"} role="status">
-                    {line().line}
-                  </span>
+                  <Show when={line().line}>
+                    <span class={line().bad && !idle() ? "acx-why fault" : "ms-tok"} role="status">
+                      {line().line}
+                    </span>
+                  </Show>
                   <For each={[str(account()?.plan), ...props.source.notes].filter(Boolean)}>{(n) => <span class="ms-tok">{n}</span>}</For>
                 </span>
               ) : (

@@ -700,6 +700,18 @@ export interface HealthFrame { t: "health"; row: Row }
  */
 export interface SignInLink { t: "sign_in_link"; account: string; link: string; code?: string }
 /**
+ * How the catchers of a sign-in's return stand (`OauthCaptureSaid`): `none`, `starting`, `listening`, `port_in_use`,
+ * `unavailable` or `caught`; open, for a newer hub's.
+ */
+export type OauthCaptureState = "none" | "starting" | "listening" | "port_in_use" | "unavailable" | "caught" | (string & {});
+/**
+ * How the member's own machines stand to catch the browser's return of one sign-in: an account's (`account`), or an
+ * integration's (`flow_id`), and the port it comes to. Never the return itself. Sent to that member's connected
+ * devices as it changes, and as one connects (an account's); kept nowhere (not in the copy).
+ */
+export interface OauthCapture { t: "oauth_capture"; account?: string; flow_id?: string; state: OauthCaptureState; port?: number }
+export type OauthCaptureSaid = Omit<OauthCapture, "t">;
+/**
  * One key of a View's store as it is now: a key of the member's own store
  * (`scope: "member"`, the View's `window.localStorage` under `__ls__:` keys)
  * sent to that member's connected devices alone, or of the View's shared
@@ -1024,7 +1036,7 @@ export interface Unknown { t: "unknown" }
 export type HubFrame =
   | Welcome | Rows | CaughtUp | Behind | Done | Refused | Pieces | OnePiece | Warm | DetailReply | Got | FilesGot | PageRead | PictureRead | SettingsGot
   | Failed
-  | Pong | Bye | HealthFrame | SignInLink | FoundGot | ChangesGot | SinceSeenGot | ChannelSentGot | BoardGot | BoardFrame | BoardGap | BoardChanged | ProvidersGot | Paired | PairWaiting | SecretIntakeReply | ReadGot
+  | Pong | Bye | HealthFrame | SignInLink | OauthCapture | FoundGot | ChangesGot | SinceSeenGot | ChannelSentGot | BoardGot | BoardFrame | BoardGap | BoardChanged | ProvidersGot | Paired | PairWaiting | SecretIntakeReply | ReadGot
   | UsageDashboardGot | UsageTickFrame | UsageSettingsGot | DictationResultGot | DictationStatusGot | HarnessSignInGot | HarnessUpdatesGot | CuaPipFrame | IntegrationPipFrame | IntegrationSessionFramesGot | IntegrationSessionLiveUrlFrame | NotifyFrame | NotifyDismissFrame | SidebarPageStoreChanged | ViewContractChanged | SidebarPageAuthGot | SidebarPageAuthChanged | PageGot
   | TerminalOpenedGot | TerminalListedGot | TerminalSubscribedGot | TerminalStatusGot | TerminalAckGot | TerminalEventFrame | Unknown;
 
@@ -1074,6 +1086,7 @@ export const HUB_FIELDS: Readonly<Record<Exclude<HubFrame["t"], "unknown">, read
   bye: ["why", "reason", "to"],
   health: ["row"],
   sign_in_link: ["account", "link", "code"],
+  oauth_capture: ["account", "flow_id", "state", "port"],
   found: ["req", "found"],
   changes: ["req", "thread", "branch", "files", "additions", "deletions", "truncated", "notes"],
   since_seen: ["req", "project", "lines", "since"],

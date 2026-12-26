@@ -273,6 +273,37 @@ test("a sign-in address from the hub reaches the page as it came and is kept now
   }
 });
 
+test("how a sign-in's catchers stand reaches the page as the hub says it, of an account or a flow, and is kept nowhere", async () => {
+  const hub = await StandIn.start();
+  try {
+    const { pill, engine, close } = await startLocal({ url: hub.url, token: hub.token, ...quick });
+    try {
+      await until(() => pill.status.caughtUp, 5_000, "the first catch-up");
+      const before = engine.digest().digest;
+      const got: unknown[] = [];
+      const stop = pill.onOauthCapture((s) => got.push(s));
+      await until(async () => (await hub.ask("oauth_capture", { account: "codex", state: "listening", port: 1455 })).sent > 0, 5_000, "a connected device");
+      await hub.ask("oauth_capture", { account: "codex", state: "caught", port: 1455 });
+      await hub.ask("oauth_capture", { flow_id: "rmo_1", state: "from_a_later_hub" });
+      await until(() => got.length > 2, 5_000, "all three on the page");
+      assert.deepEqual(got, [
+        { account: "codex", state: "listening", port: 1455 },
+        { account: "codex", state: "caught", port: 1455 },
+        { flow_id: "rmo_1", state: "from_a_later_hub" },
+      ]);
+      assert.equal(engine.digest().digest, before);
+      stop();
+      await hub.ask("oauth_capture", { account: "codex", state: "none" });
+      await sleep(50);
+      assert.equal(got.length, 3, "let go, nothing more is heard");
+    } finally {
+      await close();
+    }
+  } finally {
+    await hub.stop();
+  }
+});
+
 test("a change of a View's store from the hub reaches the page as it came and is kept nowhere", async () => {
   const hub = await StandIn.start();
   try {

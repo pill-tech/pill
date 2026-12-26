@@ -13,6 +13,7 @@ import { plainWords } from "../shell/refusals";
 import { Why, uid, useAct } from "../settings/Form";
 import { toast } from "../kit/Toast";
 import { AccountPanel, AddProviderFlow, ApiPicker, readAccounts } from "../settings/Auth";
+import { captureOffered } from "../settings/accountCapture";
 import { AddressProblem, useRouterConnect } from "../settings/PillRouter";
 import { accountCapable, apiProvidersFor, harnessRowWords, hasToggle, isCodexSecurity, isLeased, offWords, ownSignInOnly, pillRouterMeta, pillRouterRoutable, setAuthArgs, signInOf, wayInCommand } from "../settings/harnessAuth";
 import { HARNESSES, shippedHarness } from "./data";
@@ -409,7 +410,7 @@ export function HarnessRow(props: { h: RowItem; s: Setup; open: boolean; onToggl
   const sub = () => {
     if (ready()) return auth().mode === "api" ? "On an API provider" : auth().mode === "pill_router" ? "On pill-router" : "Signed in";
     if (switchedOff()) return harnessRowWords(auth(), s.pillRouter(), null, { harness: name(), accounts: s.accounts() }).words;
-    if (added()) return waiting() ? "Waiting for you to sign in" : ownSignInOnly(h().id) ? "Signs in on each machine" : "Not set up";
+    if (added()) return waiting() ? (props.open && captureOffered() ? "" : "Waiting for you to sign in") : ownSignInOnly(h().id) ? "Signs in on each machine" : "Not set up";
     if (h().here) return h().signedInHere ? "Installed and signed in here" : "Installed here";
     if (ownSignInOnly(h().id)) return "Signs in on each machine";
     // Every way in it can take, none pushed over the others; pill-router only once it is connected.

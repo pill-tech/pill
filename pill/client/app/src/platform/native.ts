@@ -12,7 +12,7 @@ import { SAFE_ID, isNotificationLink, parseDeepLink } from "./deepLink";
 import { FALLBACK_TITLE, computePushKeyId } from "./pushCrypto";
 import { CLIENT_MSG_ID, MOST_REPLIES, REPLY_HUB_ID, checkReplies, replyChannel } from "./quickReply";
 import { VAULT_KEY } from "./web";
-import type { BiometricKind, DeepLinkTarget, FileSaveResult, IntentAction, LocalNotice, PendingAppIntent, PendingShare, PermissionState, PlatformBridge, PushRegistration, QrScanFault, QuickAnswer, QuickReply, SelectionAction, SelectionActions, ShareDestination, SharePayload, ShareTargets, Unlisten } from "./types";
+import type { BiometricKind, DeepLinkTarget, FileSaveResult, IntentAction, LocalNotice, OauthCaptureEvent, OauthCaptureRequest, OauthCaptureStarted, PendingAppIntent, PendingShare, PermissionState, PlatformBridge, PushRegistration, QrScanFault, QuickAnswer, QuickReply, SelectionAction, SelectionActions, ShareDestination, SharePayload, ShareTargets, Unlisten } from "./types";
 import { QrScanError } from "./types";
 
 /** A listener's handle as Capacitor returns it. */
@@ -86,6 +86,11 @@ export interface PillDesktopApi {
     set(key: string, value: string): Promise<boolean | void>;
     delete(key: string): Promise<boolean | void>;
   };
+  /** Catches one sign-in's return on this machine's loopback (`pill/desktop/src/oauth_capture.rs`). */
+  oauthCaptureStart?(req: OauthCaptureRequest): Promise<unknown>;
+  oauthCaptureCancel?(id: string): Promise<unknown>;
+  /** `{ id, kind, query?, detail? }` as one ends. Its undo may return a promise. */
+  onOauthCapture?(cb: (payload: unknown) => void): () => unknown;
   launchUrl?(): Promise<string | null> | string | null;
   onDeepLink?(fn: (url: string) => void): Unlisten;
   share?(payload: SharePayload): Promise<boolean> | boolean;
@@ -249,6 +254,32 @@ export function pendingIntentOf(v: unknown): PendingAppIntent | null {
   const prompt = action === "ask" && typeof v.prompt === "string" ? v.prompt.trim().slice(0, INTENT_PROMPT_MOST) : "";
   const destination = action === "inbox" ? undefined : destinationOf(v.destination);
   return { action, ...(prompt ? { prompt } : {}), ...(destination ? { destination } : {}) };
+}
+
+/** The longest query a catcher hands over (the hub's `OAUTH_CAPTURE_QUERY_MOST`). */
+const CAPTURE_QUERY_MOST = 8 * 1024;
+const CAPTURE_KINDS: readonly OauthCaptureEvent["kind"][] = ["caught", "timeout", "cancelled", "error"];
+
+/** How a catcher started, as native code says it, checked; anything else is an error. */
+export function captureStartedOf(v: unknown): OauthCaptureStarted {
+  if (isObj(v)) {
+    const { status, id, port, detail } = v;
+    if (status === "listening" && typeof id === "string" && id && typeof port === "number" && Number.isInteger(port) && port > 0 && port < 65536) return { status, id, port };
+    if (status === "port_in_use" || status === "unavailable") return { status };
+    if (status === "error") return { status, detail: typeof detail === "string" ? detail : "" };
+  }
+  return { status: "error", detail: "" };
+}
+
+/** How a catcher ended, checked; null when it is no such event. A caught one with no query (or too long) is an error. */
+export function captureEventOf(v: unknown): OauthCaptureEvent | null {
+  if (!isObj(v) || typeof v.id !== "string" || !v.id) return null;
+  const kind = CAPTURE_KINDS.find((k) => k === v.kind);
+  if (!kind) return null;
+  if (kind !== "caught") return { id: v.id, kind, ...(typeof v.detail === "string" ? { detail: v.detail } : {}) };
+  // With no `?` of its own: it is put after the redirect address's.
+  const query = typeof v.query === "string" ? v.query.replace(/^\?+/, "") : "";
+  return query && query.length <= CAPTURE_QUERY_MOST ? { id: v.id, kind, query } : { id: v.id, kind: "error" };
 }
 
 /** A registration from native code when it is whole and its key id is its key's: null otherwise. */
@@ -706,6 +737,21 @@ export function createNativeBridge(kind: "ios" | "android", plugin: PillNativePl
           },
         }
       : {}),
+    // `call` answers null where the app has no such method (one from before it): no catcher, never an error.
+    async oauthCaptureStart(req) {
+      const got = await call("oauthCaptureStart", { ...req });
+      return got ? captureStartedOf(got) : { status: "unavailable" };
+    },
+    oauthCaptureOpens: typeof plugin?.oauthCaptureStart === "function",
+    async oauthCaptureCancel(id) {
+      return { cancelled: (await call("oauthCaptureCancel", { id }))?.cancelled === true };
+    },
+    onOauthCapture(listener) {
+      return listen(plugin, "oauthCapture", (d) => {
+        const e = captureEventOf(d);
+        if (e) listener(e);
+      });
+    },
     onResume(listener) {
       // An app from before it said how is taken as back from the background: the whole wake, as it always was.
       return listen(plugin, "resume", (d) => listener({ fromBackground: Boolean(d?.fromBackground ?? true) }));
@@ -970,6 +1016,36 @@ export function createDesktopBridge(desktop: PillDesktopApi | undefined, web: Pl
           return false;
         }
       },
+    },
+    async oauthCaptureStart(req) {
+      if (!d.oauthCaptureStart || !d.oauthCaptureCancel || !d.onOauthCapture) return { status: "unavailable" };
+      try {
+        return captureStartedOf(await d.oauthCaptureStart(req));
+      } catch {
+        // Refused (another window than the main one, a page not the hub's): it catches nothing here.
+        return { status: "unavailable" };
+      }
+    },
+    async oauthCaptureCancel(id) {
+      if (!d.oauthCaptureCancel) return { cancelled: false };
+      try {
+        const got = await d.oauthCaptureCancel(id);
+        return { cancelled: isObj(got) && got.cancelled === true };
+      } catch {
+        return { cancelled: false };
+      }
+    },
+    onOauthCapture(listener) {
+      if (!d.onOauthCapture) return () => {};
+      try {
+        const undo = d.onOauthCapture((p) => {
+          const e = captureEventOf(p);
+          if (e) listener(e);
+        });
+        return () => void Promise.resolve(typeof undo === "function" ? undo() : undefined).catch(() => {});
+      } catch {
+        return () => {};
+      }
     },
     links: {
       async launch() {

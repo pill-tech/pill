@@ -258,6 +258,16 @@ export function createWebBridge(env: WebEnv = globalThis as unknown as WebEnv): 
         return () => {};
       },
     },
+    // A page listens on no port: the return is caught by the member's own machines, as the hub says, or pasted.
+    async oauthCaptureStart() {
+      return { status: "unavailable" };
+    },
+    async oauthCaptureCancel() {
+      return { cancelled: false };
+    },
+    onOauthCapture(): Unlisten {
+      return () => {};
+    },
     onResume(listener): Unlisten {
       const doc = env.document;
       if (!doc) return () => {};

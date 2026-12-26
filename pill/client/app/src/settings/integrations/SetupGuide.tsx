@@ -12,6 +12,8 @@ import type { JSX } from "@solidjs/web";
 import { CopyButton } from "../../kit";
 import { Ic } from "../../ui";
 import { OutLink } from "../DetailParts";
+import { captureOffered } from "../accountCapture";
+import { caughtSteps, caughtWords } from "../oauthCapture";
 import { brokered, count, hubSignIn, linkLabel, pastesCode, setupHref } from "./catalog";
 import type { Entry, RawWay } from "./types";
 
@@ -108,7 +110,10 @@ export const stepSays = (s: { text: string; copy?: string }): { text: string; co
 
 /** The guide. `formLinks`: the pages the form under it links to. `brief`: its line alone. */
 export function SetupGuide(props: { entry: Guided; formLinks?: readonly string[]; brief?: boolean }): JSX.Element {
-  const steps = () => (props.brief ? [] : props.entry.setupStepItems);
+  // On a hub that catches returns, in its words: nothing is carried back by hand.
+  const caught = () => captureOffered() === true && !!props.entry.name;
+  const steps = () => (props.brief ? [] : caught() ? caughtSteps(props.entry.setupStepItems, props.entry.name!) : props.entry.setupStepItems);
+  const note = () => (caught() ? caughtWords(props.entry.setupNote ?? "", props.entry.name!) : props.entry.setupNote);
   const link = () => (props.brief ? "" : guideLink(props.entry, props.formLinks));
   // A page is linked once: by the form, else beside the steps, else in its step. A step says what to do at its page, so
   // it keeps its link whoever's page that is.
@@ -118,7 +123,7 @@ export function SetupGuide(props: { entry: Guided; formLinks?: readonly string[]
   };
   return (
     <div class={steps().length ? "um-int-setup-guide um-int-setup-guide-steps" : "um-int-setup-guide"}>
-      <Show when={props.entry.setupNote}>{(n) => <p class="um-int-setup-guide-n">{n()}</p>}</Show>
+      <Show when={note()}>{(n) => <p class="um-int-setup-guide-n">{n()}</p>}</Show>
       <Show when={steps().length || link()}>
         <div class="um-int-setup-guide-a">
           <Show when={steps().length}>

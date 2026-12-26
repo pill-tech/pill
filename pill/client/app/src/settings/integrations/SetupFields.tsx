@@ -715,11 +715,15 @@ export function Inputs(props: InputsProps): JSX.Element {
 
 // ------------------------------------------------------------------ shared by the kinds
 
-/** What a sheet waits for, beside the kit's spinner. */
-export function Wait(props: { children: JSX.Element; label?: string }): JSX.Element {
+/** What a sheet waits for, beside the kit's spinner. `quiet`: what it stands in is read out itself, so the spinner is not too. */
+export function Wait(props: { children: JSX.Element; label?: string; quiet?: boolean }): JSX.Element {
   return (
     <p class="um-int-wait">
-      <Spin label={props.label ?? "Waiting"} />
+      <Show when={props.quiet} fallback={<Spin label={props.label ?? "Waiting"} />}>
+        <span class="u-spin" aria-hidden="true">
+          <i />
+        </span>
+      </Show>
       <span>{props.children}</span>
     </p>
   );

@@ -147,7 +147,7 @@
 .ofl .acx-one>.acx-said:empty{position:absolute;width:1px;height:1px;margin:0;overflow:hidden;clip-path:inset(50%)}
 .ofl .acx-one>:is(.stf,.acx-dev,.why){flex:1 1 100%}
 .ofl .acx .acx-one>.u-set-foot{display:contents}
-.ofl .acx .acx-one :is(.u-btn,.btn.acx-go){height:40px;padding:0 20px;font:600 14px/20px var(--u-sans)}
+.ofl .acx .acx-one :is(.u-btn,.btn.acx-go):where(:not(.oac-help *)){height:40px;padding:0 20px;font:600 14px/20px var(--u-sans)}
 .ofl .onb-hx .onb-btn.q.onb-way{height:40px;padding:0 14px;font:500 14px/20px var(--u-sans)}
 .ofl .onb-ways{display:flex;flex-wrap:wrap;gap:4px;margin:-6px 0 0 -14px}
 
@@ -290,7 +290,7 @@ html[data-u-kb] .ofl .ofl-acts{position:static}
 @media (pointer:coarse){
   .ofl :is(.ofl-st,.ofl-ib,.ofl-later){height:44px}
   .ofl .ofl-ib{width:44px}
-  .ofl .ofl-ideas>.onb-chip,.ofl :is(.onb-hr,.ofl-kv) .onb-btn.sm,.ofl .onb-hx .onb-btn.q.onb-way,.ofl .acx .acx-one :is(.u-btn,.btn.acx-go){height:44px}
+  .ofl .ofl-ideas>.onb-chip,.ofl :is(.onb-hr,.ofl-kv) .onb-btn.sm,.ofl .onb-hx .onb-btn.q.onb-way,.ofl .acx .acx-one :is(.u-btn,.btn.acx-go):where(:not(.oac-help *)){height:44px}
   .ofl .ofl-pic{width:44px;height:44px}
   .ofl .ofl-quiet{height:44px}
   .ofl .ofl-have{padding-block:12px;margin-top:2px}

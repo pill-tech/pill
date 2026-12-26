@@ -2113,3 +2113,69 @@ test("the system's edit menu: said and heard through the app, refused by one fro
   for (const answer of [unimplemented, {}, { supported: "true" }]) assert.equal(await native.createNativeBridge("ios", mockPlugin({ setSelectionActions: answer }).plugin).selectionMenu.setActions({ cite: true, vocab: true }), false);
   for (const b of [native.createNativeBridge("ios", null), native.createNativeBridge("android", mockPlugin().plugin), web.createWebBridge({}), native.createDesktopBridge({}, web.createWebBridge({}))]) assert.equal(b.selectionMenu, undefined);
 });
+
+test("a sign-in's return caught on the device: the desktop's own bridge, each answer checked; no catcher anywhere else", async () => {
+  const req = { host: "localhost", port: 1455, path: "/auth/callback", state: "s", ttl_ms: 600_000 };
+  const asked = [];
+  let hear = null;
+  let undone = 0;
+  let answer = { status: "listening", id: "c1", port: 1455 };
+  const desktop = {
+    oauthCaptureStart: async (r) => (asked.push(r), answer),
+    oauthCaptureCancel: async (id) => ({ cancelled: id === "c1" }),
+    onOauthCapture: (fn) => ((hear = fn), () => void undone++),
+  };
+  // Under its real name: a page with another global has no catcher.
+  const b = platform.createPlatform({ ...mockWeb().env, __PILL_DESKTOP__: desktop });
+  assert.deepEqual(await platform.createPlatform({ ...mockWeb().env, __pillDesktop: desktop }).oauthCaptureStart(req), { status: "unavailable" });
+  assert.deepEqual(await b.oauthCaptureStart(req), answer);
+  assert.deepEqual(asked, [req]);
+  for (const [said, read] of [
+    [{ status: "port_in_use" }, { status: "port_in_use" }],
+    [{ status: "error", detail: "too many" }, { status: "error", detail: "too many" }],
+    [{ status: "listening", port: 1 }, { status: "error", detail: "" }],
+    [{ status: "listening", id: "c", port: 70_000 }, { status: "error", detail: "" }],
+    [null, { status: "error", detail: "" }],
+  ]) {
+    answer = said;
+    assert.deepEqual(await b.oauthCaptureStart(req), read, JSON.stringify(said));
+  }
+  assert.deepEqual(await b.oauthCaptureCancel("c1"), { cancelled: true });
+  assert.deepEqual(await b.oauthCaptureCancel("c2"), { cancelled: false });
+  const got = [];
+  const off = b.onOauthCapture((e) => got.push(e));
+  hear({ id: "c1", kind: "caught", query: "code=c&state=s", extra: 1 });
+  hear({ id: "c1", kind: "caught", query: "?code=c&state=s" });
+  hear({ id: "c1", kind: "caught", query: "?" });
+  hear({ id: "c1", kind: "caught" });
+  hear({ id: "c1", kind: "caught", query: "x".repeat(8193) });
+  hear({ id: "c1", kind: "timeout" });
+  hear({ id: "c1", kind: "later" });
+  hear({ kind: "caught", query: "code=c" });
+  hear(null);
+  assert.deepEqual(got, [{ id: "c1", kind: "caught", query: "code=c&state=s" }, { id: "c1", kind: "caught", query: "code=c&state=s" }, { id: "c1", kind: "error" }, { id: "c1", kind: "error" }, { id: "c1", kind: "error" }, { id: "c1", kind: "timeout" }]);
+  off();
+  assert.equal(undone, 1);
+  // A shell from before it, one that refuses the window, a browser, and a phone's app without the method: a plain no.
+  const refuses = { ...desktop, oauthCaptureStart: async () => Promise.reject("not allowed"), oauthCaptureCancel: async () => Promise.reject("x"), onOauthCapture: () => { throw new Error("x"); } };
+  const webBridge = web.createWebBridge(mockWeb().env);
+  for (const none of [native.createDesktopBridge({}, webBridge), native.createDesktopBridge(refuses, webBridge), webBridge, native.createNativeBridge("ios", null), native.createNativeBridge("android", { oauthCaptureStart: async () => Promise.reject(new Error("not implemented")) })]) {
+    assert.deepEqual(await none.oauthCaptureStart(req), { status: "unavailable" });
+    assert.deepEqual(await none.oauthCaptureCancel("c1"), { cancelled: false });
+    none.onOauthCapture(() => assert.fail("nothing to hear"))();
+  }
+  // The phone's plugin, once it has the methods: the same shapes, its event `oauthCapture`.
+  const events = {};
+  const phone = native.createNativeBridge("ios", {
+    oauthCaptureStart: async (r) => (assert.deepEqual(r, req), { status: "listening", id: "p1", port: 1455 }),
+    oauthCaptureCancel: async ({ id }) => ({ cancelled: id === "p1" }),
+    addListener: async (name, fn) => ((events[name] = fn), { remove() {} }),
+  });
+  assert.deepEqual(await phone.oauthCaptureStart(req), { status: "listening", id: "p1", port: 1455 });
+  assert.deepEqual([phone, native.createNativeBridge("ios", null), b, webBridge].map((p) => p.oauthCaptureOpens === true), [true, false, false, false], "only a phone opens the page itself");
+  assert.deepEqual(await phone.oauthCaptureCancel("p1"), { cancelled: true });
+  const heard = [];
+  phone.onOauthCapture((e) => heard.push(e));
+  events.oauthCapture({ id: "p1", kind: "caught", query: "code=c" });
+  assert.deepEqual(heard, [{ id: "p1", kind: "caught", query: "code=c" }]);
+});

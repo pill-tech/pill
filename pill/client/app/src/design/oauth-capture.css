@@ -1,0 +1,161 @@
+/* A sign-in's return caught on the member's own machine (settings/CaptureStatus.tsx): quiet words while it works, a chip
+   for what stands in its way, and "Not working?" once it takes too long. Flat steps, no lines round anything. */
+.oac {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.oac-st {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 24px;
+}
+.oac-st:empty {
+  display: none;
+}
+.oac-say {
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+/* A start that is quick shows no spinner at all. */
+.oac-st > .u-spin {
+  animation: oac-late 120ms linear 300ms backwards;
+}
+@keyframes oac-late {
+  from {
+    opacity: 0;
+  }
+}
+/* The line it stands on, as high as "Not working?" from the start: nothing moves as that comes. */
+.oac-line,
+.oac-wait {
+  display: flex;
+  align-items: center;
+  gap: 8px 12px;
+  min-width: 0;
+  min-height: var(--u-tap);
+}
+/* Nothing to say yet, or said beside it (why it ended). */
+.oac-line[data-bare] {
+  display: none;
+}
+.oac-says {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+}
+.oac-late {
+  flex: none;
+  visibility: hidden;
+  opacity: 0;
+}
+.oac-late[data-on] {
+  visibility: visible;
+  opacity: 1;
+  transition: opacity 180ms var(--u-ease);
+}
+.oac-only {
+  margin: 0;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  text-wrap: pretty;
+}
+/* The sheet turned to that help: how the integration is set up is out of sight. */
+.um-int-setup[data-over] .um-int-setup-guide {
+  display: none;
+}
+/* That help over an account, wherever it opens: under a finger its buttons are a Settings page's (settings2.css: 36 drawn
+   in the 44 that takes the tap), which no page but that gives them. Its foot has the rest of a foot's from there. */
+@media (pointer: coarse) {
+  :root .oac-help .u-btn {
+    min-width: 56px;
+    padding-inline: 14px;
+  }
+  :root .oac-help .um-int-steps .u-btn {
+    box-sizing: border-box;
+    height: 44px;
+    min-height: 44px;
+    border-block: 4px solid transparent;
+    border-radius: 18px/22px;
+    background-clip: padding-box;
+  }
+}
+html[data-u-at="phone"] .oac-help .u-btn {
+  min-width: 56px;
+  padding-inline: 14px;
+}
+html[data-u-at="phone"] .oac-help .um-int-steps .u-btn {
+  box-sizing: border-box;
+  height: 44px;
+  min-height: 44px;
+  border-block: 4px solid transparent;
+  border-radius: 18px/22px;
+  background-clip: padding-box;
+}
+/* Why it ended, where the spinner was. */
+.oac-why {
+  margin: 0;
+  min-width: 0;
+  color: var(--u-fault);
+  font: var(--u-t-small);
+  overflow-wrap: anywhere;
+}
+/* The form's quiet line, the token's. */
+.oac-f .psx > summary {
+  padding-inline-end: 8px;
+  border-radius: var(--u-r-pill);
+}
+.oac-f .psx > summary:focus-visible {
+  outline: 2px solid var(--u-text);
+  outline-offset: 2px;
+}
+@media (hover: hover) {
+  .oac-f .psx > summary:hover {
+    color: var(--u-text);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .oac-late[data-on] {
+    transition: none;
+  }
+}
+/* An account's: the provider's page, then how its return stands beside it. Cancel is on the form's own edge, as under a
+   device code, and stays put as Sign in comes beside it. */
+.acx .stf.oac-f > .set.stfa {
+  justify-content: flex-start;
+}
+/* A phone's rows push a button that stands alone to their end (screens.css). */
+.acx .stf.oac-f > .set.stfa > .btn {
+  margin-inline: 0;
+}
+.bd .stf.stf.oac-f {
+  max-width: none;
+}
+.oac-go {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  min-width: 0;
+}
+:is(.phn, .phw) .oac-go > :is(.btn.acx-go, .oac-line) {
+  flex: 1 1 100%;
+}
+/* At the row's far end, under a thumb: a sheet's, and an account's on a phone. */
+:is(.oac-wait, :is(.phn, .phw) .oac-line) > .oac-late {
+  margin-inline-start: auto;
+}
+@media (max-width: 699px) {
+  .onb .onb-hx .acx .oac-go > :is(.btn.acx-go, .oac-line) {
+    flex: 1 1 100%;
+  }
+  .onb .oac-line > .oac-late {
+    margin-inline-start: auto;
+  }
+}

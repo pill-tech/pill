@@ -150,7 +150,7 @@ export function Why(props: { why: string }): JSX.Element {
  * A form that adds or changes one thing: its rows, a refusal, Cancel and its own button. `class`: its own, after `stf`.
  * `holdCancel`: Cancel waits too, while what was sent must finish where it was started (Connect pill-router's moves).
  */
-export function Sheet(props: { title?: string; label: string; ok: string; why: string; busy?: boolean; can?: boolean; class?: string; onSubmit: () => void; onCancel?: () => void; holdCancel?: boolean; children: JSX.Element }): JSX.Element {
+export function Sheet(props: { title?: string; label: string; ok: string; why: string; busy?: boolean; can?: boolean; class?: string; onSubmit: () => void; onCancel?: () => void; holdCancel?: boolean; noOk?: boolean; children: JSX.Element }): JSX.Element {
   return (
     <form
       class={props.class ? `stf ${props.class}` : "stf"}
@@ -171,9 +171,11 @@ export function Sheet(props: { title?: string; label: string; ok: string; why: s
             Cancel
           </button>
         </Show>
-        <button type="submit" class="btn pri" disabled={props.busy || props.can === false}>
-          {props.ok}
-        </button>
+        <Show when={!props.noOk}>
+          <button type="submit" class="btn pri" disabled={props.busy || props.can === false}>
+            {props.ok}
+          </button>
+        </Show>
       </div>
     </form>
   );

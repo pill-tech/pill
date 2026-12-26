@@ -52,6 +52,9 @@ test("a frame or a field this side does not know is left out, and a message it c
     kind: "reset",
     generation: 2,
   });
+  // How a sign-in's catchers stand: its four fields alone, never a return or a `state` token beside them.
+  assert.deepEqual(readHub({ t: "oauth_capture", account: "codex", state: "caught", port: 1455, query: "code=c&state=s" }), { t: "oauth_capture", account: "codex", state: "caught", port: 1455 });
+  assert.deepEqual(readHub({ t: "oauth_capture", flow_id: "rmo_1", state: "none" }), { t: "oauth_capture", flow_id: "rmo_1", state: "none" });
   assert.deepEqual(readHub({ t: "pong", n: 3, later: true }), { t: "pong", n: 3 });
   const deflated = new Uint8Array(
     await new Response(

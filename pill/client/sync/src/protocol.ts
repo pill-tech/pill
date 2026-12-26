@@ -2,7 +2,7 @@
 // frame: it asks for what it draws, and the worker sends it, and sends it
 // again whenever it changes.
 
-import type { TerminalEventFrame, TerminalGet } from "./frames.js";
+import type { OauthCaptureSaid, TerminalEventFrame, TerminalGet } from "./frames.js";
 import type { AnyRow, Expect, ThreadPageBucket, HarnessSignInAction, HarnessUpdatesAction, PageAuthClientAction, PageAuthScope, PageAuthStatus, Json, Piece, Rejected, Row, UsageChange, UsageFilter, UsageGroup, UsageRange, UsageTickFrame, CuaPipFrame, IntegrationPipFrameEvent, IntegrationSessionLiveUrlEvent, NotifyFrame, NotifyDismissFrame, RegisterPushFrame } from "./frames.js";
 import type { LineState } from "./line.js";
 import type { ListSpec } from "./lists.js";
@@ -467,6 +467,8 @@ export type ToPage =
   | { op: "board_gap"; project: string; rev: number; from: number; to: number }
   /** A sign-in address from the hub (`sign_in_link`): passed on as it came, kept nowhere. */
   | { op: "sign_in_link"; account: string; link: string; code?: string }
+  /** How a sign-in's catchers stand (`oauth_capture`): passed on as it came, kept nowhere. */
+  | { op: "oauth_capture"; said: OauthCaptureSaid }
   /** One key of a View's store changed (`sidebar_page_store_changed`): passed on as it came, kept nowhere. */
   | { op: "sidebar_page_store_changed"; change: SidebarPageStoreChange }
   /** One of the member's sign-ins for Views changed (`sidebar_page_auth_changed`): metadata alone, kept nowhere. */

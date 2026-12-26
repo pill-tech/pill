@@ -107,6 +107,8 @@ export interface Act {
    * the button is marked in place; read as `act` is made, the button would be drawn anew and its focus lost.
    */
   busy?: boolean;
+  /** Nothing has to be pressed now: the primary's place, drawn as a plain one. */
+  quiet?: boolean;
 }
 
 /** What a kind gives the frame. Each is read as the stage changes; none is required. */
@@ -131,6 +133,11 @@ export interface KindParts {
   onlyCloses?: () => boolean;
   /** What the step waits on, at the foot's start before its buttons ("Waiting for scan…"), where the kind says it there. */
   status?: () => JSX.Element | null;
+  /**
+   * The sheet turned to something of the kind's own for a while (help with a sign-in that waits), under that title. Then
+   * ×, Escape and the backdrop go `back`, and end nothing; leaving the page still closes it.
+   */
+  over?: () => { title: string; back: () => void } | null;
 }
 
 /** What a sign-in that answered hands the frame for its last step. */
@@ -737,9 +744,9 @@ function UnifiedSheet(props: FrameProps & { parent: Entry; child: Entry }): JSX.
 }
 
 /** The kit's sheet, marked as this pass's. */
-function SheetShell(props: { open: boolean; title: JSX.Element; onClose: () => void; foot: JSX.Element; inPlace?: boolean; children: JSX.Element }): JSX.Element {
+function SheetShell(props: { open: boolean; title: JSX.Element; onClose: () => void; onAway?: () => void; canDrag?: () => boolean; foot: JSX.Element; inPlace?: boolean; children: JSX.Element }): JSX.Element {
   return (
-    <KitSheet open={props.open} title={props.title} onClose={props.onClose} class={props.inPlace ? "um-int-sheet um-int-setup-sheet um-int-in-place" : "um-int-sheet um-int-setup-sheet"} foot={props.foot}>
+    <KitSheet open={props.open} title={props.title} onClose={props.onClose} onAway={props.onAway} canDrag={props.canDrag} class={props.inPlace ? "um-int-sheet um-int-setup-sheet um-int-in-place" : "um-int-sheet um-int-setup-sheet"} foot={props.foot}>
       {props.children}
     </KitSheet>
   );
@@ -2016,6 +2023,8 @@ function Frame(props: FrameProps): JSX.Element {
     const target = ins && entryOf(props.catalog(), ins.id);
     return target ? { target, says: ins.says } : null;
   });
+  /** What the kind turned the sheet to, if anything: its title and its body, with nothing else beside them. */
+  const over = () => (ver(), parts.over?.() ?? null);
   const runsLabel = () => (e.tier === "remote" || kind() === "remote_mcp_oauth" ? "Sign-in kept on" : "Runs on");
   const kept = () => {
     ver();
@@ -2288,7 +2297,7 @@ function Frame(props: FrameProps): JSX.Element {
   const btn = (a: Act | null | undefined, pri: boolean) =>
     a ? (
       <Btn
-        kind={pri ? "pri" : ""}
+        kind={pri && !a.quiet ? "pri" : ""}
         icon={a.icon}
         disabled={!!a.disabled}
         aria-busy={a.busy ? "true" : undefined}
@@ -2439,11 +2448,11 @@ function Frame(props: FrameProps): JSX.Element {
   const sheetTitle = () => (
     <span class="um-int-sheet-t">
       <IntegrationIcon id={uni ? uni.parent.id : e.id} size={26} />
-      <span>{title()}</span>
+      <span>{over()?.title ?? title()}</span>
     </span>
   );
   const body = () => (
-      <div class="um-int-setup" data-adopting={adopt.running() ? "" : undefined}>
+      <div class="um-int-setup" data-adopting={adopt.running() ? "" : undefined} data-over={over() ? "" : undefined}>
         {/* While a sign-in already on the machine is used the ways in are out of sight, what was typed kept for the way back. */}
         <adopt.Panel />
         <Show when={top()}>
@@ -2519,7 +2528,9 @@ function Frame(props: FrameProps): JSX.Element {
       open={props.open()}
       inPlace={props.inPlace}
       title={sheetTitle()}
-      onClose={close}
+      onClose={() => (over()?.back ?? close)()}
+      onAway={close}
+      canDrag={() => !over()}
       foot={foot()}
     >
       {body()}

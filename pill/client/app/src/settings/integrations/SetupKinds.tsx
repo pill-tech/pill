@@ -38,6 +38,11 @@ import type { SealedSecretFieldHandle } from "./secretField";
 import type { Act, FlowPhase, Setup } from "./SetupSheet";
 import type { Entry, RawWay, SetupStepItem } from "./types";
 import { hasFeature } from "../../features";
+import { getPlatform } from "../../platform";
+import { NotWorking, PasteHelp, helpTitle } from "../CaptureStatus";
+import { browsesElsewhere, captureOffered, onFlowCapture } from "../accountCapture";
+import { FOLLOW_MOST_MS, STARTING_MOST_MS, captureStands, caughtSteps, catchReturn, chipOf, finishedElsewhere, helpClock, linkMiss, linkRefused, loopbackOf, offersHelp, pageIsUp, portFor, returnedTo } from "../oauthCapture";
+import type { CaptureView, Catcher, Loopback, OwnWord } from "../oauthCapture";
 
 /** What a step's output showed. */
 type Found = StepFound;
@@ -174,7 +179,7 @@ const readsAs = (url: string): string => Object.values(linkLabel(url)).join("");
  * it: a page that follows a choice (PagerDuty's region) cannot be written in the manifest as a step's own.
  */
 const guideOf = (x: Setup): SetupStepItem[] => {
-  const steps = x.entry.setupStepItems;
+  const steps = captureOffered() === true ? caughtSteps(x.entry.setupStepItems, x.entry.name) : x.entry.setupStepItems;
   const page = pagesOf(x.way)[0];
   return !page || steps.some((s) => s.url === page) ? steps : steps.map((s, i) => (i || s.url ? s : { ...s, url: page }));
 };
@@ -1163,6 +1168,31 @@ function VaultKind(p: { x: Setup }): JSX.Element {
 export const toolAnnotationsReadOnly = (way: RawWay | undefined): boolean =>
   way?.flow === "remote_mcp_oauth" && (way.remote_mcp_oauth?.read_only_enforcement ?? "tool_annotations") === "tool_annotations";
 
+/** Two things to undo, as one. */
+const both = (a: (() => void) | undefined, b: () => void) => () => (a?.(), b());
+
+/** What a waiting sign-in knows of its catchers: this device's own, and the member's machines by the hub's word. */
+interface Catching {
+  at: Loopback;
+  own?: OwnWord;
+  hub?: string;
+  slow?: boolean;
+  finishing?: boolean;
+}
+
+/**
+ * The loopback port a hosted sign-in or a program's own comes back to, as far as the sheet can tell before it starts:
+ * the one its manifest pins, else the one an address is pasted back from (`any`: the hub moves it where the vendor's
+ * client may be sent to another). None where the hub takes the return itself, or a port the hub lets no caller name.
+ */
+export function listenAt(way: RawWay, cli: boolean, hubOrigin: string | undefined): { host: "127.0.0.1" | "localhost"; port: number; any?: boolean } | null {
+  const pinned = cli ? undefined : way.remote_mcp_oauth?.redirect_uri;
+  const to = pinned ?? (cli ? cliRedirect(way, hubOrigin, REMOTE_MCP_CALLBACK_PATH) : hubOrigin ? "" : REMOTE_MCP_PASTE_REDIRECT);
+  const m = /^http:\/\/(127\.0\.0\.1|localhost):(\d{4,5})(?:\/|$)/.exec(to);
+  if (!m || Number(m[2]) < 1024 || to.endsWith(REMOTE_MCP_CALLBACK_PATH)) return null;
+  return { host: m[1] as "127.0.0.1" | "localhost", port: Number(m[2]), ...(pinned ? {} : { any: true }) };
+}
+
 /**
  * A hosted MCP server's sign-in, run by the hub itself (Bridge 2): no machine runs anything. The way's own inputs (a
  * region, the member's own OAuth client and its secret, with the links to make one) are asked first; the hub then
@@ -1199,6 +1229,59 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
   let field: HTMLElement | undefined;
   let flow: RemoteMcpOauthWait | undefined;
   let unlisten: (() => void) | undefined;
+  /** Whether the hub catches returns (`feat:oauth_loopback_capture`): without it the sheet is as it was before. */
+  const auto = () => captureOffered() === true;
+  const [catching, setCatching] = createSignal<Catching | null>(null, { ownedWrite: true });
+  /** Its return is taken, by whichever way it came: only the end of it is waited on. */
+  const [landed, setLanded] = createSignal(false, { ownedWrite: true });
+  const note = (more: Partial<Catching>) => void setCatching((was) => was && { ...was, ...more });
+  const view = (): CaptureView => {
+    if (!auto()) return { phase: "off", word: "" };
+    if (landed()) return captureStands({ finishing: true });
+    const s = started();
+    if (!s) return captureStands({ own: "starting" });
+    const c = catching();
+    if (c) return captureStands({ ...c, port: c.at.port, elsewhere: browsesElsewhere() });
+    // Come back to the hub itself or to the app's own page, it is waited on as one listened for; to a fixed address that
+    // nothing here can listen on, it is pasted.
+    return captureStands({ own: s.callback_mode === "paste" ? "unavailable" : "listening" });
+  };
+  /** The return came to the app's own page (`oauthBounce.ts`), which leaves nothing to paste. */
+  const bounces = () => started()?.callback_mode === "bounce";
+  /** "Not working?" has come, and was pressed: the sheet is turned to how the link is pasted instead. */
+  const [late, setLate] = createSignal(false, { ownedWrite: true });
+  const [turned, setTurned] = createSignal(false, { ownedWrite: true });
+  const clock = helpClock(() => setLate(true));
+  const helping = () => {
+    const { phase } = view();
+    return turned() && phase !== "off" && phase !== "finishing" && phase !== "ended";
+  };
+  /** Back to waiting, with nothing called off. */
+  const turnBack = () => {
+    setTurned(false);
+    setPasted("");
+    setMiss("");
+  };
+  /** The vendor's page was opened by the member: help is offered a while from here. Opened again is what helps a bounce. */
+  const pageOpened = () => {
+    if (bounces()) (turnBack(), setLate(false));
+    clock.again(bounces());
+  };
+  /** Whether the link is asked for in the sheet itself. */
+  const asks = (): boolean => {
+    const { phase } = view();
+    if (phase === "off") return pasting();
+    if (phase === "paste") return !helping();
+    // Its return is here, or it is over: there is no link to ask for. One begun is not taken away.
+    return phase !== "finishing" && phase !== "ended" && !helping() && !!pasted();
+  };
+  /** The vendor's page was opened: only then is there something to approve. */
+  const [opened, setOpened] = createSignal(false, { ownedWrite: true });
+  let catcher: Catcher | undefined;
+  let slowly: ReturnType<typeof setTimeout> | undefined;
+  let following: ReturnType<typeof setTimeout> | undefined;
+  /** This device's last catcher stopped: its port is free once this is done. */
+  let freed: Promise<void> = Promise.resolve();
   /**
    * The last take-back of what a try made, still on its way: the stage moves on at once (a hub gone quiet never holds
    * the sheet on "Waiting…"), and the next try waits for it, so it never builds on a connection about to go.
@@ -1211,9 +1294,94 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
     flow = undefined;
     unlisten?.();
     unlisten = undefined;
+    clearTimeout(slowly);
+    clearTimeout(following);
+    clock.stop();
+    setTurned(false);
+    if (catcher) freed = catcher.stop();
+    catcher = undefined;
     f?.cancel();
   };
   onCleanup(drop);
+  /** The sign-in waited on failed after its return: said on the failed screen, as one its poll says failed is. */
+  const failed = (reason: string, words = remoteFinishWords(reason, who, membersApp(x.way))) => {
+    x.to("failed", words === lost || words === NOT_APPROVED ? words : x.saidAs(reason, words));
+    takeBack();
+  };
+  /**
+   * Hands this device's own catch to the hub, as a pasted address is. Refused, the sign-in is over: a code goes to the
+   * vendor once. One finished by another way back meanwhile is no refusal, and the poll says how it ends, in time.
+   */
+  const handOver = async (w: RemoteMcpOauthWait, address: string) => {
+    note({ finishing: true });
+    const said = await w.finish(address);
+    if (!said || flow !== w) return;
+    if (finishedElsewhere({ ok: false, reason: said })) {
+      following = setTimeout(() => {
+        if (flow !== w) return;
+        drop();
+        failed("");
+      }, FOLLOW_MOST_MS);
+      return;
+    }
+    drop();
+    failed(said, said === lost ? lost : undefined);
+  };
+  /** A catcher that is only starting is waited on for so long, each time one starts. */
+  const boundStarting = () => {
+    note({ slow: false });
+    clearTimeout(slowly);
+    slowly = setTimeout(() => note({ slow: true }), STARTING_MOST_MS);
+  };
+  /** What the hub says of the member's machines, on its feed or, `again` each time it is asked, in a poll. */
+  const hearHub = (w: RemoteMcpOauthWait, hub: string | undefined, again: boolean) => {
+    if (flow !== w || (again && catching()?.hub === hub)) return;
+    note({ hub, slow: false });
+    if (hub === "starting") boundStarting();
+    if (hub === "listening" && !browsesElsewhere()) clock.begin();
+    // Caught by one of the member's machines: the poll finishes it.
+    if (hub === "caught" && !again) w.poke();
+  };
+  /** Listens on this device, where it can. True once the device has opened the vendor's page itself. */
+  const catchHere = async (w: RemoteMcpOauthWait, at: Loopback, s: RemoteMcpOauthStarted): Promise<boolean> => {
+    const say = (word: OwnWord, query?: string) => {
+      if (flow !== w) return;
+      note({ own: word });
+      if (word === "listening") clock.begin();
+      // Its page closed under it: there is nothing to wait a minute for.
+      if (word === "cancelled") clock.now();
+      if (query) void handOver(w, returnedTo(at, query));
+      // Its time is the hub's own: asked at once, the sheet goes to where one that ran out does.
+      if (word === "timeout") w.poke();
+    };
+    catcher = catchReturn(getPlatform(), at, s.expires_in_secs * 1000, say, s.authorize_url);
+    boundStarting();
+    return pageIsUp(await catcher.started) && getPlatform().oauthCaptureOpens === true;
+  };
+  /** The vendor's page once more: over the app, listening afresh, where the device opens it itself. */
+  let opening = false;
+  const openAgain = async () => {
+    // A second press while the first is on its way: one catcher at a time has the port.
+    if (opening) return;
+    opening = true;
+    try {
+      await openOnce();
+    } finally {
+      opening = false;
+    }
+  };
+  const openOnce = async () => {
+    const [s, c, w] = [started(), catching(), flow];
+    pageOpened();
+    if (s && c && w && getPlatform().oauthCaptureOpens === true) {
+      const was = catcher;
+      catcher = undefined;
+      await was?.stop();
+      if (flow !== w) return;
+      if ((await catchHere(w, c.at, s)) || flow !== w) return;
+    }
+    openOut(s?.authorize_url);
+  };
   const go = async () => {
     if (!f.check()) return;
     // Read now, while the sealed field is on the page: "working" takes it off, and its cleanup empties it. Emptied here
@@ -1227,6 +1395,10 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
       setPasted("");
       setMiss("");
       setSending(false);
+      setCatching(null);
+      setLanded(false);
+      setLate(false);
+      setOpened(false);
       x.to("working");
       const gen = x.gen();
       // Setting up from the press on, a take-back still going included, as the sheet's own run is.
@@ -1255,10 +1427,23 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
         return takeBack();
       }
       const fields = valuesSent(x, x.values());
+      // Tried before the start, which alone gives the `state` to listen for: a port taken here is never asked for, and
+      // no client is registered twice for it.
+      let redirectPort: number | undefined;
+      /** Why this device is not to listen: its port is taken here, or it has no catcher. Never asked of it twice. */
+      let without: OwnWord | undefined;
+      const wants = auto() ? listenAt(x.way, cli, hubCallbackOrigin()) : null;
+      if (wants) {
+        await freed;
+        const found = await portFor(getPlatform(), wants);
+        if (!x.live(gen)) return;
+        if (found && "port" in found) redirectPort = found.port;
+        else without = found ? "port_in_use" : "unavailable";
+      }
       // The one copy goes into the start, and is let go here before the hub has answered.
       const startSecrets = secrets ?? {};
       secrets = undefined;
-      const sent = remoteMcpOauthStart({ integration: x.entry.id, profile: made.id, provider: x.provider || undefined, fields, secrets: startSecrets, tier: x.level(), origin: hubCallbackOrigin() });
+      const sent = remoteMcpOauthStart({ integration: x.entry.id, profile: made.id, provider: x.provider || undefined, fields, secrets: startSecrets, tier: x.level(), origin: hubCallbackOrigin(), redirectPort });
       const a = await sent;
       if (!x.live(gen)) return void (a.ok && remoteMcpOauthCancel(a.output.flow_id));
       if (!a.ok) {
@@ -1266,28 +1451,34 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
         return takeBack();
       }
       const s = a.output;
+      const at = auto() && s.callback_mode === "paste" ? loopbackOf(s.authorize_url, s.redirect_uri) : null;
+      if (at) setCatching({ at, own: without });
       setStarted(s);
       setPasting(s.callback_mode === "paste");
-      openOut(s.authorize_url);
-      const w = waitRemoteMcpOauth(s.flow_id, undefined, s.expires_in_secs);
+      const w: RemoteMcpOauthWait = waitRemoteMcpOauth(s.flow_id, undefined, s.expires_in_secs, (hub) => hearHub(w, hub, true));
       flow = w;
       unlisten = onRemoteMcpCallback(w.poke);
+      if (at) unlisten = both(unlisten, onFlowCapture(s.flow_id, (said) => hearHub(w, said.state, false)));
+      // Listening, or known not to be, before the page opens.
+      const up = !!at && !without && (await catchHere(w, at, s));
+      if (!x.live(gen)) return;
+      if (!up) openOut(s.authorize_url);
+      setOpened(true);
+      clock.again();
       const end = await w.done;
       if (flow === w) drop();
       if (!x.live(gen) || end.state === "cancelled") return;
       if (end.state === "expired" || end.state === "failed") {
         if (end.state === "expired") x.to("expired");
-        else {
-          const said = end.away ? lost : remoteFinishWords(end.reason, who, membersApp(x.way));
-          // Their own no needs no Details: the hub's words only say it again.
-          x.to("failed", end.away || said === NOT_APPROVED ? said : x.saidAs(end.reason, said));
-        }
+        // Their own no needs no Details: the hub's words only say it again.
+        else return failed(end.reason, end.away ? lost : undefined);
         return takeBack();
       }
       // Signed in, by the address pasted or the vendor's own way back: nothing is left to paste while it is finished,
       // and an address refused before it is put right.
       setSending(true);
       setMiss("");
+      setLanded(true);
       if (cli) {
         // The hub handed the machine its token: the program's own test, there.
         const t = await profileTest(x.entry.id, made.id, x.host());
@@ -1309,8 +1500,9 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
   const toField = () => field?.querySelector("input")?.focus({ preventScroll: true });
   const paste = async () => {
     const url = pasted().trim();
-    if (!url) {
-      setMiss("Paste the whole address from the address bar.");
+    const wrong = auto() ? linkMiss(url, started()?.redirect_uri) : url ? "" : "Paste the whole address from the address bar.";
+    if (wrong) {
+      setMiss(wrong);
       return void toField();
     }
     if (!flow || sending()) return;
@@ -1322,7 +1514,9 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
     // again meanwhile: this answer is not the new try's.
     if (!said || !x.live(gen)) return;
     setSending(false);
-    setMiss(asSentence(pasteMissWords(said, who, membersApp(x.way))));
+    // Gone back to waiting meanwhile: the link and what was wrong with it went with the field.
+    if (!asks() && !helping()) return;
+    setMiss((auto() && linkRefused(said)) || asSentence(pasteMissWords(said, who, membersApp(x.way))));
     // The field was held while the address was out, which drops a caret in it: given back, never taken from a control
     // the member has moved to.
     requestAnimationFrame(() => {
@@ -1331,8 +1525,28 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
     });
   };
   // As PasteKind's: the address is pasted at once, and a phone's keyboard is not raised over the page it leaves for.
-  createEffect(pasting, (now) => {
-    if (now && !phone()) requestAnimationFrame(toField);
+  // As it comes to be asked for, never each time how the return stands is said again: an effect never compares.
+  let wasAsking = false;
+  createEffect(asks, (now) => {
+    const comes = now && !wasAsking;
+    wasAsking = now;
+    if (comes && !phone()) requestAnimationFrame(toField);
+  });
+  // The sheet turned to help, and back: what had the focus went with it. Into the field, but on a phone, whose keyboard
+  // would cover the steps; back to "Not working?" where it still stands.
+  let wasHelping = false;
+  createEffect(helping, (now) => {
+    if (now === wasHelping) return;
+    wasHelping = now;
+    requestAnimationFrame(() => {
+      if (now && !phone() && !bounces()) return toField();
+      const sheet = document.querySelector(".um-int-setup-sheet");
+      const at = document.activeElement;
+      // Handed on already, with the stage it moved to.
+      if (!now && at && at !== sheet && sheet?.contains(at)) return;
+      const to = (!now && sheet?.querySelector<HTMLElement>(".oac-late[data-on] button")) || sheet?.querySelector<HTMLElement>(".u-sheet-x");
+      to?.focus({ preventScroll: true });
+    });
   });
   /** The steps at the vendor are drawn where the member brings a client of their own, and has not yet signed in with it. */
   const hasGuide = showsInlineSetupGuide(x.entry, x.way);
@@ -1399,8 +1613,10 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
       if (working(x)) {
         const s = started();
         if (!s) return null;
+        // A bounce has nothing to paste: its page once more is the one next step.
+        if (helping() && bounces()) return { label: "Open the page again", icon: "i-open", on: () => void openAgain() };
         // While the address is asked for, handing it over is the one next step; the page is one press away under the field.
-        if (pasting())
+        if (asks() || helping())
           return {
             label: "Finish",
             on: () => void paste(),
@@ -1408,28 +1624,73 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
               return sending();
             },
           };
-        return { label: "Open the page again", icon: "i-open", on: () => void openOut(s.authorize_url) };
+        // Its return is here: there is nothing left to do at the vendor.
+        const { phase } = view();
+        if (phase === "finishing") return null;
+        if (phase === "ended") return { label: "Try again", on: () => void go() };
+        // While one listens, the page is open and nothing has to be pressed here.
+        return { label: "Open the page again", icon: "i-open", quiet: phase === "starting" || phase === "listening", on: () => void openAgain() };
       }
       if (x.stage() === "failed" || x.stage() === "expired") return { label: "Try again", on: () => void go() };
-      return { label: `Continue to ${who}`, icon: "i-open", on: () => void go() };
+      return { label: auto() ? `Connect ${who}` : `Continue to ${who}`, icon: "i-open", on: () => void go() };
     },
     // While it waits, it can always be stopped: the sign-in ends on the hub too. It stands in for Cancel then.
-    alt: () =>
-      working(x)
-        ? {
-            label: "Stop waiting",
-            on: () => {
-              drop();
-              setSending(false);
-              x.to("idle");
-              // A create still on its way lands first and goes with the rest (`Setup.takeBack`).
-              takeBack();
-              x.say("Stopped waiting");
-            },
-          }
-        : null,
+    alt: () => {
+      if (!working(x)) return null;
+      if (helping()) return { label: "Keep waiting", on: turnBack };
+      return {
+        label: "Stop waiting",
+        on: () => {
+          drop();
+          setSending(false);
+          x.to("idle");
+          // A create still on its way lands first and goes with the rest (`Setup.takeBack`).
+          takeBack();
+          x.say("Stopped waiting");
+        },
+      };
+    },
     replacesCancel: () => working(x),
+    over: () => (working(x) && helping() ? { title: helpTitle(bounces()), back: turnBack } : null),
   });
+  /** Whether a return may still be caught: nothing is asked of the member meanwhile. */
+  const waits = () => view().phase === "starting" || view().phase === "listening";
+  /** The address pasted by hand, and the vendor's page once more. */
+  const address = () => (
+    <>
+      {/* Enter finishes, as the primary does. */}
+      <div
+        ref={(el: HTMLElement) => (field = el)}
+        onKeyDown={(ev: KeyboardEvent) => {
+          if (ev.key !== "Enter" || ev.isComposing) return;
+          ev.preventDefault();
+          void paste();
+        }}
+      >
+        <Field
+          label={auto() ? "Link you landed on" : "Address you were sent to"}
+          value={pasted()}
+          onInput={(v) => {
+            setPasted(v);
+            setMiss("");
+          }}
+          type="url"
+          mono
+          placeholder={siteOf(started()?.redirect_uri) ? `Starts with ${siteOf(started()?.redirect_uri)}` : undefined}
+          // Asked for by the hub, the browser is sent where nothing may answer: its error page is no failure.
+          // While a return may still be caught, nothing has to be copied.
+          hint={waits() ? undefined : started()?.callback_mode === "paste" ? `After you approve, the page may not load. Copy its ${auto() ? "link" : "address"} from the address bar.` : "Copy it from the address bar after you approve."}
+          error={miss() || undefined}
+          disabled={sending()}
+        />
+      </div>
+      <div class="um-int-f">
+        <Btn icon="i-open" onClick={() => void openAgain()}>
+          Open the page again
+        </Btn>
+      </div>
+    </>
+  );
   return (
     <Show
       when={working(x)}
@@ -1465,10 +1726,47 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
       }
     >
       {/* Until the vendor's page is open (a take-back still going, the start on its way) there is nothing to approve. */}
-      <SettingUp x={x}>
-        <Wait>{started() ? `Waiting for you to approve in ${who}.` : `Waiting for ${who}.`}</Wait>
-      </SettingUp>
-      <Show when={started()}>
+      <Show when={!auto()}>
+        <SettingUp x={x}>
+          <Wait>{started() ? `Waiting for you to approve in ${who}.` : `Waiting for ${who}.`}</Wait>
+        </SettingUp>
+      </Show>
+      <Show when={auto() && helping()}>
+        <PasteHelp
+          bounce={bounces()}
+          site={siteOf(started()?.redirect_uri)}
+          value={pasted()}
+          onInput={(v) => {
+            setPasted(v);
+            setMiss("");
+          }}
+          error={miss()}
+          busy={sending()}
+          onOpen={() => void openAgain()}
+          onFinish={() => void paste()}
+          field={(el) => (field = el)}
+        />
+      </Show>
+      <Show when={auto() && !helping()}>
+        <SettingUp x={x}>
+          <div class="oac" data-k="paste">
+            <div class="oac-wait">
+              {/* One place is read out as it changes: the wait's line and what stands in its way, together. */}
+              <div class="oac-says" role="status">
+                <Show when={view().phase !== "idle" && view().phase !== "ended"}>
+                  <Wait quiet>{view().phase === "finishing" ? `Connecting to ${who}` : opened() ? "Waiting for sign-in" : `Waiting for ${who}`}</Wait>
+                </Show>
+                <Show when={chipOf(view())}>{(word) => <Chip>{word()}</Chip>}</Show>
+              </div>
+              <Show when={offersHelp(view())}>
+                <NotWorking shown={late() && !asks()} onClick={() => setTurned(true)} />
+              </Show>
+            </div>
+            <Show when={asks()}>{address()}</Show>
+          </div>
+        </SettingUp>
+      </Show>
+      <Show when={started() && !auto()}>
         <Show
           when={pasting()}
           fallback={
@@ -1477,38 +1775,7 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
             </div>
           }
         >
-          <div class="um-int-group" data-k="paste">
-            {/* Enter finishes, as the primary does. */}
-            <div
-              ref={(el: HTMLElement) => (field = el)}
-              onKeyDown={(ev: KeyboardEvent) => {
-                if (ev.key !== "Enter" || ev.isComposing) return;
-                ev.preventDefault();
-                void paste();
-              }}
-            >
-              <Field
-                label="Address you were sent to"
-                value={pasted()}
-                onInput={(v) => {
-                  setPasted(v);
-                  setMiss("");
-                }}
-                type="url"
-                mono
-                placeholder={siteOf(started()?.redirect_uri) ? `Starts with ${siteOf(started()?.redirect_uri)}` : undefined}
-                // Asked for by the hub, the browser is sent where nothing may answer: its error page is no failure.
-                hint={started()?.callback_mode === "paste" ? "After you approve, the page may not load. Copy its address from the address bar." : "Copy it from the address bar after you approve."}
-                error={miss() || undefined}
-                disabled={sending()}
-              />
-            </div>
-            <div class="um-int-f">
-              <Btn icon="i-open" onClick={() => void openOut(started()?.authorize_url)}>
-                Open the page again
-              </Btn>
-            </div>
-          </div>
+          <div class="um-int-group" data-k="paste">{address()}</div>
         </Show>
       </Show>
     </Show>

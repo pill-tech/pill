@@ -44,6 +44,9 @@
 //!   are cut with `reason`, and it is let in no more.
 //! - `sign_in_link`: a sign-in address (`account`, `link`, `code?`) to the
 //!   owner's connected devices, as a harness's sign-in on a node gives one.
+//! - `oauth_capture`: how the catchers of a sign-in's return stand
+//!   (`account?`, `flow_id?`, `state`, `port?`) to the owner's connected
+//!   devices, as the hub says it.
 //! - `sidebar_page_store_changed`: one key of a View's store as it is now
 //!   (`page`, `scope`, `key`, `value?`, `entry_rev`, `removed`,
 //!   `updated_at`) to the owner's connected devices, as the hub sends a
@@ -372,6 +375,13 @@ async fn handle(state: &mut State, request: Value) -> Result<Value, String> {
                 serde_json::from_value(request.clone()).map_err(|e| format!("the link: {e}"))?;
             let hub = state.hub();
             let sent = hub.feed.to_member(&hub.record.owner, &pill_proto::client::FeedFrame::SignInLink(link));
+            Ok(json!({ "sent": sent }))
+        }
+        "oauth_capture" => {
+            let said: pill_proto::client::OauthCaptureSaid =
+                serde_json::from_value(request.clone()).map_err(|e| format!("how it stands: {e}"))?;
+            let hub = state.hub();
+            let sent = hub.feed.to_member(&hub.record.owner, &pill_proto::client::FeedFrame::OauthCapture(said));
             Ok(json!({ "sent": sent }))
         }
         "sidebar_page_store_changed" => {

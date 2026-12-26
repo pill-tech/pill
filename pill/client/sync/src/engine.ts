@@ -2104,6 +2104,12 @@ export class Engine {
         // It can carry a secret: to the screen as it came, not into the copy.
         this.post({ op: "sign_in_link", account: frame.account, link: frame.link, ...(frame.code ? { code: frame.code } : {}) });
         break;
+      case "oauth_capture": {
+        // How a sign-in under way stands now: to the screen as it came, not into the copy.
+        const { t: _t, ...said } = frame;
+        this.post({ op: "oauth_capture", said });
+        break;
+      }
       case "sidebar_page_store_changed":
         // A member's own state for a View: to the screen as it came, not into the copy.
         this.post({

@@ -13,7 +13,7 @@ import { RELAY_DIAL_MOST, relayLineUrl, relaySocket } from "./relay.js";
 import type { HubConnection, RelayPairLink, RelayTarget, TunnelOptions } from "./relay.js";
 import { HEALTH_KEY, MIN_VERSION, VERSION } from "./frames.js";
 import type { ChangesGot, ChannelSentGot, Expect, HarnessSignInAction, HarnessUpdatesAction, PageAuthBundle, PageAuthScope, PageAuthStatus, Json, NodeHarnessSignIn, NodeHarnessUpdate, Provider, Row, UsageChange, UsageTickFrame, WeekDay, CuaPipFrame, IntegrationPipFrameEvent, IntegrationSessionLiveUrlEvent, NotifyFrame, NotifyDismissFrame, RegisterPushFrame } from "./frames.js";
-import type { TerminalEventFrame, TerminalEventKind, TerminalNodeNote, TerminalSessionInfo } from "./frames.js";
+import type { OauthCaptureSaid, TerminalEventFrame, TerminalEventKind, TerminalNodeNote, TerminalSessionInfo } from "./frames.js";
 import { rowId, ulid } from "./ids.js";
 import { decode, encode } from "./wire.js";
 import { specKey } from "./lists.js";
@@ -357,6 +357,7 @@ export class Pill {
   private caughtUpListeners = new Set<() => void>();
   private refusalListeners = new Set<(answer: Answer & { ok: false }) => void>();
   private signInListeners = new Set<(link: SignInLinkGiven) => void>();
+  private captureListeners = new Set<(said: OauthCaptureSaid) => void>();
   private storeListeners = new Set<(change: SidebarPageStoreChange) => void>();
   private authListeners = new Set<(change: PageAuthChange) => void>();
   private contractListeners = new Set<(change: ViewContractChange) => void>();
@@ -731,6 +732,9 @@ export class Pill {
         break;
       case "sign_in_link":
         for (const fn of this.signInListeners) fn({ account: message.account, link: message.link, ...(message.code ? { code: message.code } : {}) });
+        break;
+      case "oauth_capture":
+        for (const fn of this.captureListeners) fn({ ...message.said });
         break;
       case "sidebar_page_store_changed":
         for (const fn of this.storeListeners) fn({ ...message.change });
@@ -1366,6 +1370,15 @@ export class Pill {
   onSignInLink(fn: (link: SignInLinkGiven) => void): () => void {
     this.signInListeners.add(fn);
     return () => this.signInListeners.delete(fn);
+  }
+
+  /**
+   * How the catchers of a sign-in's return stand, each time the hub says it: of an account's sign-in or of an
+   * integration's flow. Kept nowhere; the return itself never comes here.
+   */
+  onOauthCapture(fn: (said: OauthCaptureSaid) => void): () => void {
+    this.captureListeners.add(fn);
+    return () => this.captureListeners.delete(fn);
   }
 
   /**

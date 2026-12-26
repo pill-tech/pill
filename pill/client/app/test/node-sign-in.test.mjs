@@ -153,7 +153,7 @@ test("onboarding's rows say each way a harness can get in, none pushed over the 
   assert.equal(of("pi").account, undefined, "Pi runs on an API provider alone");
   const step = read("onboarding/HarnessesStep.tsx");
   // Added, not able to run yet: Not set up (never "Not signed in", which pushes a subscription).
-  assert.match(step, /waiting\(\) \? "Waiting for you to sign in" : ownSignInOnly\(h\(\)\.id\) \? "Signs in on each machine" : "Not set up"/);
+  assert.match(step, /waiting\(\) \? \(props\.open && captureOffered\(\) \? "" : "Waiting for you to sign in"\) : ownSignInOnly\(h\(\)\.id\) \? "Signs in on each machine" : "Not set up"/);
   // Not added: every way it can take, pill-router among them only once it is connected.
   assert.match(step, /if \(s\.pillRouter\(\) && pillRouterRoutable\(h\(\)\.id\)\) return accountCapable\(h\(\)\.id\) \? "pill-router, account, or API" : "pill-router or API";/);
   assert.doesNotMatch(step, /Signs in with \$\{|"Not signed in"|"Choose provider"|Sign in with the subscription/);

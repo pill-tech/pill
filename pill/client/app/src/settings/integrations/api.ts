@@ -1712,6 +1712,8 @@ export interface RemoteMcpOauthState {
   tool_count?: number;
   profile?: string;
   integration?: string;
+  /** While `pending`, on a hub that catches returns: how the member's machines stand to (`oauth_capture`'s states). */
+  capture?: string;
 }
 
 /**
@@ -1749,8 +1751,9 @@ const bouncing = new Map<string, string>();
 /**
  * Starts a hosted MCP server's sign-in on the hub: the profile's non-secret values and, for the member's own OAuth
  * client, its secret (read from the sealed field at the press, sent once, never kept here) at the level asked for.
+ * `redirectPort`: the loopback port this device listens on itself for the return (`oauthCapture.ts`).
  */
-export const remoteMcpOauthStart = async (a: { integration: string; profile?: string; provider?: string; fields?: Record<string, string>; secrets?: Record<string, string>; tier?: Level; origin?: string }) => {
+export const remoteMcpOauthStart = async (a: { integration: string; profile?: string; provider?: string; fields?: Record<string, string>; secrets?: Record<string, string>; tier?: Level; origin?: string; redirectPort?: number }) => {
   const bounce = a.origin ? undefined : bounceCallbackOrigin();
   const answer = await call<RemoteMcpOauthStarted>("integration.remote_mcp_oauth_start", {
     integration_id: a.integration,
@@ -1760,6 +1763,7 @@ export const remoteMcpOauthStart = async (a: { integration: string; profile?: st
     ...(a.secrets && Object.keys(a.secrets).length ? { secrets: a.secrets } : {}),
     ...(a.tier ? { tier: a.tier } : {}),
     ...(a.origin ? { callback_origin: a.origin } : {}),
+    ...(a.redirectPort ? { redirect_port: a.redirectPort } : {}),
     ...(bounce ? { bounce_origin: bounce } : {}),
   });
   const state = answer.ok && answer.output.callback_mode === "bounce" ? oauthStateOf(answer.output.authorize_url) : undefined;
@@ -1805,8 +1809,10 @@ export interface RemoteMcpOauthWait {
  * Waits on a hub's sign-in: asks every `everyMs`, and at once when poked. A refusal ends it (the hub has let the sign-in
  * go); a poll that never reached the hub is tried again twice before it is given up on. One that comes back to the app's
  * own static page is finished as that page hands its return over; another sign-in's, in another tab, is left to it.
+ * `onCapture` hears what each pending poll says of the catchers (undefined: a hub that says nothing, so the address is
+ * pasted).
  */
-export function waitRemoteMcpOauth(flow: string, everyMs = REMOTE_MCP_POLL_MS, expiresInSecs?: number): RemoteMcpOauthWait {
+export function waitRemoteMcpOauth(flow: string, everyMs = REMOTE_MCP_POLL_MS, expiresInSecs?: number, onCapture?: (state: string | undefined) => void): RemoteMcpOauthWait {
   let settle: (e: RemoteMcpOauthEnd) => void = () => undefined;
   const done = new Promise<RemoteMcpOauthEnd>((r) => (settle = r));
   let ended = false;
@@ -1842,6 +1848,7 @@ export function waitRemoteMcpOauth(flow: string, everyMs = REMOTE_MCP_POLL_MS, e
     misses = 0;
     if (a.output.state === "done") end({ state: "done", reason: "", done: a.output });
     else if (a.output.state === "expired") end({ state: "expired", reason: "" });
+    else onCapture?.(a.output.capture);
     return ended;
   };
   const later = () => {
