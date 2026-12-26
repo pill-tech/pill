@@ -73,10 +73,10 @@ export function sizeWord(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-/** A paste's facts for its chip: `84 lines · 4.2 KB`. */
+/** A paste's facts for its chip: `84 lines, 4.2 KB`. */
 export function pasteMetrics(text: string): string {
   const n = lineCount(text);
-  return `${n} ${n === 1 ? "line" : "lines"} · ${sizeWord(new TextEncoder().encode(text).length)}`;
+  return `${n} ${n === 1 ? "line" : "lines"}, ${sizeWord(new TextEncoder().encode(text).length)}`;
 }
 
 /** The first line with words in it, cut to `most` characters: what a chip is known by. */
@@ -85,10 +85,10 @@ export function pastePreview(text: string, most = 80): string {
   return line.length > most ? `${line.slice(0, most - 1).trimEnd()}…` : line;
 }
 
-/** What a paste's chip is called: its kind and its lines (`Log · 84 lines`). */
+/** What a paste's chip is called: its kind and its lines (`Log, 84 lines`). */
 export function pasteLabel(text: string): string {
   const n = lineCount(text);
-  return `${detectPasteKind(text)} · ${n} ${n === 1 ? "line" : "lines"}`;
+  return `${detectPasteKind(text)}, ${n} ${n === 1 ? "line" : "lines"}`;
 }
 
 /** A paste's chip, for the composer's words. */

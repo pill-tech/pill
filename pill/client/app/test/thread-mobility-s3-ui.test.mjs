@@ -14,7 +14,7 @@ import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { openApp } from "./browser.mjs";
+import { openApp, openComposer } from "./browser.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const HUB = resolve(here, "../../../target/release/pill-hub");
@@ -422,6 +422,7 @@ test("Thread Mobility S3: Isolated VM and provider access, the mid-thread picker
 
         await openThread(app, homeThread);
         await app.until(`!!document.querySelector('.comp .pkc.plc')`, 20_000);
+        await openComposer(app);
         await app.run(`document.querySelector('.comp .pkc.plc').click(); true`);
         await app.until(`!!document.querySelector('.pkp.plp [role=listbox]')`, 15_000);
         await pause(300);
@@ -432,6 +433,7 @@ test("Thread Mobility S3: Isolated VM and provider access, the mid-thread picker
 
         await openThread(app, discussion);
         await app.until(`!!document.querySelector('.comp .pkc-lock')`, 20_000);
+        await openComposer(app);
         const fit = await app.run(`(() => { const c = document.querySelector('.comp .pkc-lock'), r = c.getBoundingClientRect(); return { inside: r.left >= 0 && r.right <= innerWidth, h: Math.round(r.height) }; })()`);
         assert.equal(fit.inside, true, `${tag}: the locked chip inside the screen`);
         if (v.finger) assert.ok(fit.h >= 40, `${tag}: the locked chip takes a finger: ${fit.h}`);
@@ -465,6 +467,7 @@ test("Thread Mobility S3: Isolated VM and provider access, the mid-thread picker
       await at(app, v, mode);
       await openThread(app, homeThread);
       await app.until(`!!document.querySelector('.comp .pkc-lock[data-locked=vm]') && !!document.querySelector('.comp .u-mp-chip')`, 20_000);
+      await openComposer(app);
       await pause(300);
       await app.shot(join(SHOTS, `08-composer-locked-vm-beside-model-${tag}.png`));
       const { cut, ...rest } = await app.run(REST);
@@ -546,6 +549,7 @@ test("a contact on the hub's own machine, named by its container: their conversa
         await at(app, v, mode);
         await openThread(app, talk());
         await app.until(`!!document.querySelector('.comp .pkc-lock[data-locked=contact]')`, 20_000);
+        await openComposer(app);
         // At rest first: on a phone the open sheet covers the composer.
         await pause(300);
         await app.shot(join(SHOTS, `08-composer-locked-contact-rest-${tag}.png`));

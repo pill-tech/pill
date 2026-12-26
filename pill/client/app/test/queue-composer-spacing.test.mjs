@@ -53,11 +53,11 @@ test("sidebar-ux.css: the pane starts on the sidebar's end, s10h pages keep the 
   // ... and outranks the column rules it floors: board9a's `.th` and the lineage's beside rule (0,5,0).
   assert.match(source("design/board9a.css"), /\.th\{position:relative;min-width:0;display:flex;flex-direction:column;padding:18px max\(0px,calc\(\(100% - 768px\)\/2\)\) 0\}/);
   assert.match(source("thread/thread-lineage.css"), /^\.app\.r27>\.th\.pane\[data-lin="beside"\]\{padding-inline:/m);
-  // The composer stands on the column's two edges (board9a's 8px on its start edge gone), and the queued messages' strip
-  // over it is inset 12px on both of its edges (board9a's 20 on the start edge gone).
+  // The composer stands on the column's two edges (board9a's 8px on its start edge gone), and the queued messages are its
+  // own top (composer-next.css): as wide as it is, no strip set in over it.
   assert.match(s2, /^\.bd \.app\.r27:not\(\.phn\)>\.th>\.cmp>\.comp\{margin-left:0\}$/m);
-  assert.match(s2, /^\.bd \.app\.r27:not\(\.phn\)>\.th>\.cmp>\.qs\{margin-left:12px\}$/m);
-  assert.match(source("design/board9a.css"), /^\.qs\{margin:0 12px -1px 20px;/m);
+  assert.doesNotMatch(s2, /\.cmp>\.qs\{margin/);
+  assert.match(source("design/composer-next.css"), /\.cmp\.cmp-one\.cmp-one>:is\(\.qs,\.brc,\.acs,\.cmp-up,\.cmp-ed\)\{box-sizing:border-box;width:auto;margin:0;/);
   // Each new rule is the desktop's alone: none reaches the phone.
   const desktopRules = s2.match(/^\.bd \.app\.r27[^{]*\{(?:margin-(?:left|inline-start):0|padding-inline:[^}]*|padding-bottom:calc\(var\(--u-gutter[^}]*)\}$/gm) ?? [];
   assert.ok(desktopRules.length >= 5, J(desktopRules));
@@ -92,7 +92,7 @@ test("the thread's composer is the pane's own child: no split wrapper stands bet
   // The Composer, the Desk that measures it and the lineage panel are all drawn inside the section.
   const sec = thread.slice(thread.indexOf('class="th pane"'));
   assert.ok(sec.indexOf("<Composer") > 0 && sec.indexOf("<LineageFrame") > sec.indexOf("<Composer"));
-  assert.match(source("thread/Composer.tsx"), /<div class="cmp" data-more=/);
+  assert.match(source("thread/Composer.tsx"), /<div class=\{\["cmp cmp-one", editing\(\) \? "cmp-editing" : "", [^\n]* data-more=/);
   // The Desk reads the composer where it is drawn, so the composer's new floor moves the owner with it.
   assert.match(source("thread/Desk.tsx"), /querySelector<HTMLElement>\(":scope>\.cmp \.comp"\)/);
   const app = source("App.tsx");
@@ -307,17 +307,19 @@ test("tablet 834x1194 to a finger: the composer keeps the gutter on every side, 
   }
 });
 
-/** The queued messages' strip against the composer under it: how far in it stands from each of the composer's edges. */
+/** The queued messages against the composer under them: how far each edge stands from the composer's, the gap between, and their grounds. */
 const STRIP = `(() => {
   const q = document.querySelector('.app.r27>.th>.cmp>.qs');
   const f = document.querySelector('.app.r27>.th>.cmp>.comp');
   if (!q || !f) return null;
   const qr = q.getBoundingClientRect(), fr = f.getBoundingClientRect();
-  return { L: Math.round((qr.left - fr.left) * 10) / 10, R: Math.round((fr.right - qr.right) * 10) / 10 };
+  const c = getComputedStyle(q), d = getComputedStyle(f);
+  return { L: Math.round((qr.left - fr.left) * 10) / 10, R: Math.round((fr.right - qr.right) * 10) / 10, gap: Math.round((fr.top - qr.bottom) * 10) / 10,
+    ground: c.backgroundColor === d.backgroundColor, top: [c.borderTopLeftRadius, d.borderTopLeftRadius], foot: [c.borderBottomLeftRadius, d.borderBottomLeftRadius], edge: [c.borderTopWidth, d.borderTopWidth, c.boxShadow, d.boxShadow] };
 })()`;
 
 for (const [width, height, finger] of [[1440, 900, false], [834, 1194, true]]) {
-  test(`${width}x${height}${finger ? " to a finger" : ""}: the queued messages' strip is inset the same on both edges of the composer`, { skip: !live && "CHROME is not set" }, async (t) => {
+  test(`${width}x${height}${finger ? " to a finger" : ""}: the queued messages are the composer's own top, one shape with it`, { skip: !live && "CHROME is not set" }, async (t) => {
     const { openApp } = await import("./browser.mjs");
     const app = await openApp({ width, height, signal: t.signal });
     try {
@@ -336,7 +338,11 @@ for (const [width, height, finger] of [[1440, 900, false], [834, 1194, true]]) {
       for (const mode of ["ink", "paper"]) {
         await app.run(`(() => { document.documentElement.dataset.mode = ${J(mode)}; document.querySelector('.scr.pd.app')?.setAttribute('data-mode', ${J(mode)}); return true; })()`);
         const strip = await at(app, t.project, { kind: "thread", id: t.id }, STRIP, 20_000);
-        assert.ok(Math.abs(strip.L - strip.R) <= 1 && Math.abs(strip.L - 12) <= 1, `${width} ${mode}: the strip 12px in from both of the composer's edges ${J(strip)}`);
+        assert.ok(Math.abs(strip.L) <= 0.5 && Math.abs(strip.R) <= 0.5 && Math.abs(strip.gap) <= 0.5, `${width} ${mode}: as wide as the composer and on it ${J(strip)}`);
+        assert.ok(strip.ground, `${width} ${mode}: on its tone ${J(strip)}`);
+        // One round-cornered shape: the queue has its top's corners, the words its foot's.
+        assert.deepEqual([strip.top, strip.foot], [["16px", "0px"], ["0px", "16px"]], `${width} ${mode}: ${J(strip)}`);
+        assert.deepEqual(strip.edge, ["0px", "0px", "none", "none"], `${width} ${mode}: no outline or shadow ${J(strip)}`);
       }
     } finally {
       await app.close();

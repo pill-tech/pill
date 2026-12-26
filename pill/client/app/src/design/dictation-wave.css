@@ -12,8 +12,9 @@
 }
 
 /* ---------- the words' row taken over
-   The field stays in the page, hidden, with its words, caret, chips, undo and uploads; Attach, the mic and Send step
-   aside for the bar, which fills the row at the row's own height (32, 44 under a finger or on a phone).
+   The field stays in the page with its words, caret, chips, undo and uploads, hidden (the composer's stays in view, over
+   its row: composer-next.css); Attach, the mic and Send step aside for the bar, which fills the row at the row's own
+   height (32, 44 under a finger or on a phone).
    The composer's row (thread/Composer.tsx) first; then every other field that takes spoken words the same way
    (dictation/voiceHost.tsx): an ask's comment (.anote), a comment
    box (form.cmb), the cite box (.slr), an Inbox ask's field (.akf-r), a card's answer in words (.comp-t), a notice's
@@ -268,15 +269,15 @@ html[data-u-at="phone"] .vcb > .ib:is(.vcb-cancel, .vcb-done) {
 }
 
 /* ---------- the spoken draft's pill, at the end of the picker's row */
-.bd .comp > .comp-r.has-vcd {
+.bd .comp .comp-r.has-vcd {
   flex-wrap: wrap;
 }
 /* Wrapped under the chips (a phone), the pill's row stands 12px off theirs: its ×'s finger area (12px past its circle)
    never reaches the place chip above it. */
-.bd .comp > .comp-r.has-vcd {
+.bd .comp .comp-r.has-vcd {
   row-gap: 12px;
 }
-.bd .comp > .comp-r > .vcd-pill {
+.bd .comp .comp-r > .vcd-pill {
   display: inline-flex;
   flex: none;
   align-items: center;
@@ -291,17 +292,17 @@ html[data-u-at="phone"] .vcb > .ib:is(.vcb-cancel, .vcb-done) {
   font: var(--u-t-small, var(--t-ui));
   white-space: nowrap;
 }
-.bd .comp > .comp-r > .vcd-pill > .wvm {
+.bd .comp .comp-r > .vcd-pill > .wvm {
   flex: none;
   width: 14px;
   height: 14px;
 }
-.bd .comp > .comp-r > .vcd-pill > .vcd-l {
+.bd .comp .comp-r > .vcd-pill > .vcd-l {
   color: var(--u-text, var(--text));
 }
 /* Its ×: a 20px circle drawn, the finger's 44 taken by its ::before. Over the coarse sheet's 44px squares. */
-.bd .app.r27 .comp > .comp-r > .vcd-pill > .ib.vcd-x,
-.bd .app .comp > .comp-r > .vcd-pill > .ib.vcd-x {
+.bd .app.r27 .comp .comp-r > .vcd-pill > .ib.vcd-x,
+.bd .app .comp .comp-r > .vcd-pill > .ib.vcd-x {
   position: relative;
   display: grid;
   place-items: center;
@@ -316,21 +317,21 @@ html[data-u-at="phone"] .vcb > .ib:is(.vcb-cancel, .vcb-done) {
 /* Grown evenly about its centre (the finger's 44 each way), and kept inside the pill by the pill's end padding: nothing
    may stand past the row's end edge, where the picker reads an overflow (thread/Picker.tsx `data-pk-fit`) and would cut
    the place's name. */
-.bd .app .comp > .comp-r > .vcd-pill > .ib.vcd-x::before {
+.bd .app .comp .comp-r > .vcd-pill > .ib.vcd-x::before {
   content: "";
   position: absolute;
   inset: -6px;
 }
 @media (pointer: coarse) {
-  .bd .app .comp > .comp-r > .vcd-pill {
+  .bd .app .comp .comp-r > .vcd-pill {
     padding-inline-end: 14px;
   }
-  .bd .app .comp > .comp-r > .vcd-pill > .ib.vcd-x::before {
+  .bd .app .comp .comp-r > .vcd-pill > .ib.vcd-x::before {
     inset: -12px;
   }
 }
 @media (hover: hover) {
-  .bd .app .comp > .comp-r > .vcd-pill > .ib.vcd-x:hover {
+  .bd .app .comp .comp-r > .vcd-pill > .ib.vcd-x:hover {
     background: color-mix(in srgb, var(--u-text, var(--text)) 10%, transparent);
     color: var(--u-text, var(--text));
   }

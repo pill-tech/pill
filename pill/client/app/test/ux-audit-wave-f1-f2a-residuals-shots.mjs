@@ -33,7 +33,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { WAKE_ROOM, openApp } from "./browser.mjs";
+import { WAKE_ROOM, openApp, openComposer } from "./browser.mjs";
 
 const J = JSON.stringify;
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
@@ -361,6 +361,7 @@ export async function overlays(app, d, mode, thread, shot = null, project = null
   // Where it runs (Picker.tsx): a project thread's place chip, its picker a sheet on a phone, a popover elsewhere.
   if (where) {
     await app.run(`(__pill.go({ project: ${J(where.project)}, screen: { kind: "thread", id: ${J(where.thread)} } }), true)`);
+    await openComposer(app).catch(() => {});
     const chip = `[...document.querySelectorAll('.th .comp .pkc.plc')].find((e) => e.getClientRects().length > 0)`;
     await app.until(`!!${chip}`, 20_000).catch(() => {});
     await settle(app);

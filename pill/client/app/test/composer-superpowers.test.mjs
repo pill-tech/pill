@@ -86,7 +86,7 @@ test("registry: the built-in commands follow the context, and each does its one 
     const { fx, calls } = effects();
     fx.pickerOpens = false;
     byId(R.slashCommands(ctx()), "model").run(ctx(), fx);
-    assert.deepEqual(calls, [["model"], ["toast", "Role-managed model · tag @role"]]);
+    assert.deepEqual(calls, [["model"], ["toast", "Role-managed model, tag @role"]]);
   }
   assert.ok(R.HANDOFF_SCAFFOLD.includes("{{cursor}}") && R.BRIEF_SCAFFOLD.includes("{{cursor}}"));
 });
@@ -247,15 +247,15 @@ test("smart paste: more than 40 lines, its kind and facts, kept with the draft a
   assert.equal(P.sizeWord(812), "812 B");
   assert.equal(P.sizeWord(4300), "4.2 KB");
   assert.equal(P.sizeWord(1.3 * 1024 * 1024), "1.3 MB");
-  assert.match(P.pasteMetrics(lines(84)), /^84 lines · \d+ B$/);
-  assert.match(P.pasteMetrics(lines(84, (i) => `2026-12-21T10:00:00Z INFO hub: a longer line of log ${i}`)), /^84 lines · \d+\.\d KB$/);
-  assert.equal(P.pasteMetrics("one"), "1 line · 3 B");
+  assert.match(P.pasteMetrics(lines(84)), /^84 lines, \d+ B$/);
+  assert.match(P.pasteMetrics(lines(84, (i) => `2026-12-21T10:00:00Z INFO hub: a longer line of log ${i}`)), /^84 lines, \d+\.\d KB$/);
+  assert.equal(P.pasteMetrics("one"), "1 line, 3 B");
   assert.equal(P.pastePreview("\n\n   first words  \nsecond"), "first words");
   assert.equal(P.pastePreview("x".repeat(100), 10), `${"x".repeat(9)}…`);
 
   // Labels: kind and lines, never a sentence.
-  assert.equal(P.pasteLabel(lines(84, (i) => `2026-12-21T10:00:00Z INFO hub: tick ${i}`)), "Log · 84 lines");
-  assert.equal(P.pasteLabel("one"), "Text · 1 line");
+  assert.equal(P.pasteLabel(lines(84, (i) => `2026-12-21T10:00:00Z INFO hub: tick ${i}`)), "Log, 84 lines");
+  assert.equal(P.pasteLabel("one"), "Text, 1 line");
   assert.deepEqual(P.pasteIdsIn("a [[pill:paste:sp_a]] b [[pill:paste:sp_b]] [[pill:paste:sp_a]] [[pill:paste:no id]]"), ["sp_a", "sp_b"]);
 
   // Each paste in place of its chip, where it stands, a blank line apart from the words around it; none no chip names.
@@ -282,7 +282,7 @@ test("smart paste: more than 40 lines, its kind and facts, kept with the draft a
   P.changePaste(key, one.id, "changed");
   assert.equal(P.pastesFor(key)[0].text, "changed");
   assert.equal(P.pasteOf(one.id).text, "changed");
-  assert.equal(P.pasteInfo(one.id).label, "Text · 1 line");
+  assert.equal(P.pasteInfo(one.id).label, "Text, 1 line");
   assert.equal(P.pasteChipFor(one).type, "paste");
   const gone = P.dropPaste(key, one.id);
   assert.equal(gone.at, 0);
@@ -331,11 +331,11 @@ test("smart paste: more than 40 lines, its kind and facts, kept with the draft a
   // The token model: a paste's token, its chip, and words where this device holds no such paste.
   assert.deepEqual(CM.readToken("paste", "sp_x1"), { t: "paste", id: "sp_x1" });
   assert.equal(CM.readToken("paste", "not an id"), null);
-  const chip = CM.pasteChip("sp_x1", "Log · 2 lines");
+  const chip = CM.pasteChip("sp_x1", "Log, 2 lines");
   const ser = CM.serialize(["a ", chip, " b"]);
   assert.equal(ser.text, "a [[pill:paste:sp_x1]] b");
   assert.deepEqual([ser.refs, ser.attachments, ser.files], [[], [], []], "never sent as a reference, an upload or a file");
-  const parsed = CM.makeCodec(() => "", (id) => (id === "sp_x1" ? { label: "Log · 2 lines" } : null)).parse("a [[pill:paste:sp_x1]] b [[pill:paste:sp_zz]]");
+  const parsed = CM.makeCodec(() => "", (id) => (id === "sp_x1" ? { label: "Log, 2 lines" } : null)).parse("a [[pill:paste:sp_x1]] b [[pill:paste:sp_zz]]");
   assert.equal(parsed.length, 3);
   assert.equal(parsed[1].type, "paste");
   assert.equal(parsed[2], " b [[pill:paste:sp_zz]]", "a paste not held stays words");
@@ -343,9 +343,9 @@ test("smart paste: more than 40 lines, its kind and facts, kept with the draft a
 
   // A draft's line and a queued strip read a chip by its name, never its token.
   const held = P.addPaste("thr_line", lines(84, (i) => `2026-12-21T10:00:00Z INFO hub: tick ${i}`));
-  assert.equal(UT.plainOf(`Look: [[pill:paste:${held.id}]] ok`), "Look: Log · 84 lines ok");
+  assert.equal(UT.plainOf(`Look: [[pill:paste:${held.id}]] ok`), "Look: Log, 84 lines ok");
   assert.equal(UT.plainOf("Look: [[pill:paste:sp_nothere]]"), "Look: Pasted text");
-  assert.equal(UT.gistOf(`[[pill:paste:${held.id}]] then words`).words, "Log · 84 lines then words");
+  assert.equal(UT.gistOf(`[[pill:paste:${held.id}]] then words`).words, "Log, 84 lines then words");
 });
 
 test("held drafts: in this page's memory alone, by draft, until let go", () => {
@@ -667,7 +667,7 @@ test("in the app: / commands, snippets and Smart Paste in a project's discussion
     await app.run(paste(JSONP));
     await app.until(`document.querySelectorAll('.rte .ich[data-type="paste"]').length === 2`).catch((e) => fail(e, "the second chip"));
     const chips = await app.run(`[...document.querySelectorAll('.rte .ich[data-type="paste"]')].map((c) => c.querySelector('.icht').textContent)`);
-    assert.deepEqual(chips, ["Log · 84 lines", `JSON · ${JSONP.split("\n").length} lines`]);
+    assert.deepEqual(chips, ["Log 84 lines", `JSON ${JSONP.split("\n").length} lines`]);
     const words = await app.run(value);
     assert.match(words, /^This is Log A: \[\[pill:paste:sp_[a-z0-9]+\]\] and this is Log B: \[\[pill:paste:sp_[a-z0-9]+\]\] ?$/, J(words));
     assert.equal((await app.run(`JSON.parse(localStorage.getItem(${J(`pill:pastes:new:${project}`)}) ?? '[]')`)).length, 2, "kept with the draft");
@@ -697,10 +697,10 @@ test("in the app: / commands, snippets and Smart Paste in a project's discussion
     await app.run(`document.querySelector('.rte .ich[data-type="paste"]').click()`);
     await app.until(`!!document.querySelector('.pm-sheet .pm-t')`).catch((e) => fail(e, "the paste's editor"));
     assert.equal(await app.run(`document.querySelector('.pm-sheet .pm-t').value`), LOG);
-    assert.match(await app.run(`document.querySelector('.pm-sheet .pm-m').textContent`), /^84 lines · \d+\.\d KB$/);
+    assert.match(await app.run(`document.querySelector('.pm-sheet .pm-m').textContent`), /^84 lines, \d+\.\d KB$/);
     await app.run(`(() => { const t = document.querySelector('.pm-sheet .pm-t'); const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set; set.call(t, t.value + '\\nEDITED LAST LINE'); t.dispatchEvent(new InputEvent('input', { bubbles: true })); return true; })()`);
     await app.run(`document.querySelector('.pm-sheet .pm-save').click()`);
-    await app.until(`!document.querySelector('.pm-sheet') && document.querySelector('.rte .ich[data-type="paste"] .icht').textContent === 'Log · 85 lines'`).catch((e) => fail(e, "saved"));
+    await app.until(`!document.querySelector('.pm-sheet') && document.querySelector('.rte .ich[data-type="paste"] .icht').textContent === 'Log 85 lines'`).catch((e) => fail(e, "saved"));
 
     step("sent with each paste in place of its chip, a blank line apart; the pastes go with the send");
     // The editor's close gives the focus back to the words on the next frame (`closePaste`): Enter waits for it there.
@@ -737,7 +737,7 @@ test("in the app: / commands, snippets and Smart Paste in a project's discussion
     const waitingSel = `document.querySelector('.th .msgs .me-up, .cmp-up-i')`;
     await app.until(`!!${waitingSel}`, 5_000).catch((e) => fail(e, "the waiting message"));
     const waiting = await app.run(`${waitingSel}.textContent`);
-    assert.ok(/Log · 42 lines/.test(waiting) && !waiting.includes("[[pill:"), J(waiting));
+    assert.ok(/Log, 42 lines/.test(waiting) && !waiting.includes("[[pill:"), J(waiting));
     await app.run(ungate);
     await app.until(`window.__sent.some(([n, a]) => (n === 'thread.send_attached' || n === 'thread.send') && a.text?.includes('trace 41: waiting on the upload'))`, 15_000).catch((e) => fail(e, "sent once the upload was kept"));
     const went = await app.run(`window.__sent.find(([n, a]) => a?.text?.includes('trace 41: waiting on the upload'))[1].text`);
@@ -768,7 +768,7 @@ test("in the app: / commands, snippets and Smart Paste in a project's discussion
     await app.until(`!${chip1}`);
     await app.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "z", code: "KeyZ", modifiers: 2, windowsVirtualKeyCode: 90, nativeVirtualKeyCode: 90 });
     await app.send("Input.dispatchKeyEvent", { type: "keyUp", key: "z", code: "KeyZ", modifiers: 2, windowsVirtualKeyCode: 90, nativeVirtualKeyCode: 90 });
-    await app.until(`!!${chip1} && ${chip1}.querySelector('.icht').textContent === 'Text · 45 lines'`).catch((e) => fail(e, "the chip back by undo"));
+    await app.until(`!!${chip1} && ${chip1}.querySelector('.icht').textContent === 'Text 45 lines'`).catch((e) => fail(e, "the chip back by undo"));
 
 
     step("a secret in a pasted chip is held by the secret guard while a secret ask is open, never sent");
@@ -817,7 +817,7 @@ test("in the app: / commands, snippets and Smart Paste in a project's discussion
     await app.until(`!${chip1} && !${value}.includes('[[pill:paste:')`).catch((e) => fail(e, "taken off by a finger"));
     await app.until(`[...document.querySelectorAll('.u-toast-item')].some((t) => t.textContent.includes('Paste removed'))`, 5_000).catch((e) => fail(e, "the Paste removed toast"));
     await app.run(undo);
-    await app.until(`!!${chip1} && ${chip1}.querySelector('.icht').textContent === 'Text · 45 lines' && ${value}.includes('[[pill:paste:')`, 5_000).catch((e) => fail(e, "the chip back by the toast's Undo"));
+    await app.until(`!!${chip1} && ${chip1}.querySelector('.icht').textContent === 'Text 45 lines' && ${value}.includes('[[pill:paste:')`, 5_000).catch((e) => fail(e, "the chip back by the toast's Undo"));
     assert.equal(await app.run(`[...document.querySelectorAll('.u-toast-item')].some((t) => t.textContent.includes('Undo unavailable'))`), false, "the Undo applied");
   } finally {
     await app.close();
@@ -1136,13 +1136,13 @@ test("on a hub that does not offer it: / is a character, a long paste is words, 
     await app.until(`${chipCount} === 1`, 15_000).catch((e) => fail(e, "the draft's chip"));
     await app.until("__pill.the().status.caughtUp === true && Array.isArray(__pill.the().status.features)", 30_000);
     assert.equal(await app.run(offeredNow), false);
-    assert.equal(await app.run(`document.querySelector('.rte .ich[data-type="paste"] .icht').textContent`), "Log · 84 lines");
+    assert.equal(await app.run(`document.querySelector('.rte .ich[data-type="paste"] .icht').textContent`), "Log 84 lines");
     assert.ok(!(await app.run(`document.querySelector('.cmp').textContent`)).includes("[[pill:"), "never a raw token on the screen");
     await app.run(`document.querySelector('.rte .ich[data-type="paste"]').click()`);
     await app.until(`document.querySelector('.pm-sheet .pm-t')?.value === ${J(LOG)}`).catch((e) => fail(e, "the paste's editor"));
     await app.run(`(() => { const t = document.querySelector('.pm-sheet .pm-t'); const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set; set.call(t, t.value + '\\nONE MORE LINE'); t.dispatchEvent(new InputEvent('input', { bubbles: true })); return true; })()`);
     await app.run(`document.querySelector('.pm-sheet .pm-save').click()`);
-    await app.until(`!document.querySelector('.pm-sheet') && document.querySelector('.rte .ich[data-type="paste"] .icht')?.textContent === 'Log · 85 lines'`).catch((e) => fail(e, "saved"));
+    await app.until(`!document.querySelector('.pm-sheet') && document.querySelector('.rte .ich[data-type="paste"] .icht')?.textContent === 'Log 85 lines'`).catch((e) => fail(e, "saved"));
     await app.until(`document.activeElement === document.querySelector('#msg')`, 5_000).catch((e) => fail(e, "the focus back in the words"));
     await key(app, "Enter");
     await app.until(`window.__sent.some(([n, a]) => n === 'thread.send' && a.text?.includes('ONE MORE LINE'))`, 15_000).catch((e) => fail(e, "the send"));
@@ -1264,7 +1264,7 @@ test("a composer left open follows the hub's word: / and Smart Paste come with a
     assert.equal(await app.run(`document.querySelector('.pm-sheet .pm-t')?.value === ${J(LOG)}`), true, "the editor still open");
     await app.run(`(() => { const t = document.querySelector('.pm-sheet .pm-t'); const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set; set.call(t, t.value + '\\nSAVED WHILE OFF'); t.dispatchEvent(new InputEvent('input', { bubbles: true })); return true; })()`);
     await app.run(`document.querySelector('.pm-sheet .pm-save').click()`);
-    await app.until(`!document.querySelector('.pm-sheet') && document.querySelector('.rte .ich[data-type="paste"] .icht')?.textContent === 'Log · 85 lines'`).catch((e) => fail(e, "saved"));
+    await app.until(`!document.querySelector('.pm-sheet') && document.querySelector('.rte .ich[data-type="paste"] .icht')?.textContent === 'Log 85 lines'`).catch((e) => fail(e, "saved"));
     await app.until(`document.activeElement === document.querySelector('#msg')`, 5_000).catch((e) => fail(e, "the focus back in the words"));
     // A second long paste, now that it is not offered: words, beside the chip.
     const SECOND = Array.from({ length: 41 }, (_, i) => `second ${i}: words in the field`).join("\n");
@@ -1353,7 +1353,7 @@ test("a long paste with a secret in it, while a secret is asked for in its threa
     const T = await open("Paste and speak");
     await typed(app, "Deploy log: ");
     await app.run(paste(WITH));
-    await app.until(`${label} === 'Log · 85 lines'`).catch((e) => fail(e, "the chip"));
+    await app.until(`${label} === 'Log 85 lines'`).catch((e) => fail(e, "the chip"));
     assert.ok((await app.run(pastesOf(T)))?.includes(SECRET), "kept with the draft while no secret is asked for");
     await app.run(`__pill.dictation.stage("recording")`);
     await app.until(`!!document.querySelector('form.comp.comp-rec .vcb')`);
@@ -1363,7 +1363,7 @@ test("a long paste with a secret in it, while a secret is asked for in its threa
     await app.until(`!document.querySelector('form.comp.comp-rec') && !!${bubble}`).catch((e) => fail(e, "the bubble"));
     assert.equal(await app.run(chipCount), 0);
     const waiting = await app.run(`${bubble}.innerText`);
-    assert.ok(waiting.includes("Deploy log:") && waiting.includes("Log · 85 lines") && !waiting.includes("[[pill:"), J(waiting));
+    assert.ok(waiting.includes("Deploy log:") && waiting.includes("Log, 85 lines") && !waiting.includes("[[pill:"), J(waiting));
 
     step("a secret asked for before the words come: held, with Edit and no Retry, nothing sent");
     await askSecret(T, "paste-held-token");
@@ -1378,21 +1378,21 @@ test("a long paste with a secret in it, while a secret is asked for in its threa
 
     step("Edit: the words, the chip and what was said are back, and none of it is kept on the device");
     await press(".th .msgs article.me-up .me-up-b");
-    await app.until(`!${bubble} && ${label} === 'Log · 85 lines' && ${value}.includes('from the build box')`, 5_000).catch((e) => fail(e, "back in the composer"));
+    await app.until(`!${bubble} && ${label} === 'Log 85 lines' && ${value}.includes('from the build box')`, 5_000).catch((e) => fail(e, "back in the composer"));
     assert.ok((await app.run(value)).startsWith("Deploy log: [[pill:paste:"), J(await app.run(value)));
     await clean(T, "after Edit");
     await app.run(`(document.querySelector('#msg').focus(), true)`);
     await more(app, " today");
     await app.until(`${value}.includes('today')`);
     await clean(T, "typed on");
-    await rewrite(`${WITH}\nONE MORE LINE`, "Log · 86 lines");
+    await rewrite(`${WITH}\nONE MORE LINE`, "Log 86 lines");
     await clean(T, "the paste changed in its editor");
 
     step("Send: the guard holds it, chip and all; Send as words sends every word of it, signed as spoken");
     await key(app, "Enter");
     await app.until(`!!${guard}`, 5_000).catch((e) => fail(e, "the guard"));
     assert.deepEqual(await app.run(messages), []);
-    assert.equal(await app.run(label), "Log · 86 lines");
+    assert.equal(await app.run(label), "Log 86 lines");
     await clean(T, "held by the guard");
     await press(".um-secret-cg .um-secret-acts .u-btn:not(.pri)");
     await app.until(`${messages}.length === 1`, 15_000).catch((e) => fail(e, "the send"));
@@ -1405,19 +1405,19 @@ test("a long paste with a secret in it, while a secret is asked for in its threa
     const T2 = await open("Kept before");
     await typed(app, "See ");
     await app.run(paste(WITH));
-    await app.until(`${label} === 'Log · 85 lines' && ${pastesOf(T2)}?.includes(${J(SECRET)}) && ${draftOf(T2)}?.includes('[[pill:paste:')`).catch((e) => fail(e, "kept"));
+    await app.until(`${label} === 'Log 85 lines' && ${pastesOf(T2)}?.includes(${J(SECRET)}) && ${draftOf(T2)}?.includes('[[pill:paste:')`).catch((e) => fail(e, "kept"));
     await askSecret(T2, "paste-kept-token");
     await app.run("(window.__wrote = [], document.querySelector('#msg').focus(), true)");
     await key(app, "Enter");
     await app.until(`!!${guard}`, 5_000).catch((e) => fail(e, "the guard"));
-    assert.equal(await app.run(label), "Log · 85 lines");
+    assert.equal(await app.run(label), "Log 85 lines");
     await clean(T2, "held by the guard");
 
     step("the secret taken out in the paste's editor: the draft is kept again, whole; put back, it goes again");
-    await rewrite(LOG, "Log · 84 lines");
+    await rewrite(LOG, "Log 84 lines");
     await app.until(`${pastesOf(T2)}?.includes('sync tick 83') && ${draftOf(T2)}?.includes('[[pill:paste:')`, 5_000).catch((e) => fail(e, "kept again"));
     assert.deepEqual(await app.run("window.__wrote"), [], "never with the words as they were");
-    await rewrite(WITH, "Log · 85 lines");
+    await rewrite(WITH, "Log 85 lines");
     await clean(T2, "put back");
 
     step("Move it to the secret field: all of the words go there, and the composer keeps nothing");
@@ -1503,7 +1503,7 @@ test("a paste's chip follows its draft: changed or thrown away in another tab, a
     const withChip = async (lead) => {
       await typed(app, lead);
       await app.run(paste(LOG));
-      await app.until(`${label} === 'Log · 84 lines'`).catch((e) => fail(e, "the chip"));
+      await app.until(`${label} === 'Log 84 lines'`).catch((e) => fail(e, "the chip"));
     };
     await app.until(offeredNow, 30_000);
     await show(app);
@@ -1512,12 +1512,12 @@ test("a paste's chip follows its draft: changed or thrown away in another tab, a
     try {
       step("changed in another tab: the chip here says so, and opens on the changed words");
       await show(tab);
-      await tab.until(`${label} === 'Log · 84 lines'`);
+      await tab.until(`${label} === 'Log 84 lines'`);
       await tab.run(`(${chip}.click(), true)`);
       await tab.until(`!!${editor}`);
       await tab.run(append("FROM THE OTHER TAB"));
       await tab.run(press(".pm-sheet .pm-save"));
-      await app.until(`${label} === 'Log · 85 lines'`).catch((e) => fail(e, "the chip follows"));
+      await app.until(`${label} === 'Log 85 lines'`).catch((e) => fail(e, "the chip follows"));
       await app.run(`(${chip}.click(), true)`);
       await app.until(`${editor}?.value.endsWith('FROM THE OTHER TAB')`).catch((e) => fail(e, "opened on them"));
 
@@ -1527,7 +1527,7 @@ test("a paste's chip follows its draft: changed or thrown away in another tab, a
       assert.equal(await app.run(`!!${editor} && !!${chip}`), true, "nothing taken from under the editor");
       await app.run(append("SAVED HERE"));
       await app.run(press(".pm-sheet .pm-save"));
-      await app.until(`!${editor} && ${label} === 'Log · 86 lines'`).catch((e) => fail(e, "saved"));
+      await app.until(`!${editor} && ${label} === 'Log 86 lines'`).catch((e) => fail(e, "saved"));
       await app.until(`${words}?.includes('[[pill:paste:') && ${kept}?.includes('SAVED HERE')`).catch((e) => fail(e, "both kept again"));
 
       step("thrown away there, the editor let go here with nothing changed: the field empties, and nothing is kept again");
@@ -1566,7 +1566,7 @@ test("a paste's chip follows its draft: changed or thrown away in another tab, a
     await withChip("Newer: ");
     await app.until(`${journaled}.then((r) => !!r[${J(names[0])}]?.includes('[[pill:paste:') && !!r[${J(names[1])}])`);
     await startOn(was);
-    await app.until(`${label} === 'Log · 84 lines' && ${value}.startsWith('Newer: ')`).catch((e) => fail(e, "given back"));
+    await app.until(`${label} === 'Log 84 lines' && ${value}.startsWith('Newer: ')`).catch((e) => fail(e, "given back"));
     await app.run(spy);
     await app.run(`(document.querySelector('#msg').focus(), true)`);
     was = await copy();
@@ -1606,7 +1606,7 @@ function secretPaste(app) {
   const kept = async (hands, id) => {
     await typed(app, "See ");
     await app.run(paste(WITH));
-    await app.until(`${label} === 'Log · 85 lines' && ${hands.pastesOf(id)}?.includes(${J(SECRET)}) && ${hands.draftOf(id)}?.includes('[[pill:paste:')`).catch((e) => fail(e, "kept with the draft"));
+    await app.until(`${label} === 'Log 85 lines' && ${hands.pastesOf(id)}?.includes(${J(SECRET)}) && ${hands.draftOf(id)}?.includes('[[pill:paste:')`).catch((e) => fail(e, "kept with the draft"));
   };
   return { SECRET, WITH, chip, label, editor, guard, messages, fail, undo, goTo, kept, hands: secretHands(app, SECRET, fail) };
 }
@@ -1623,7 +1623,7 @@ test("while a secret is asked for: a paste's chip taken out takes its words off 
     assert.deepEqual(await app.run("window.__wrote"), [], `never written: ${what}`);
   };
   const back = async (id, what) => {
-    await app.until(`${label} === 'Log · 85 lines' && ${value}.includes('[[pill:paste:')`, 5_000).catch((e) => fail(e, what));
+    await app.until(`${label} === 'Log 85 lines' && ${value}.includes('[[pill:paste:')`, 5_000).catch((e) => fail(e, what));
     await clean(id, what);
     await app.run(`(${chip}.click(), true)`);
     await app.until(`${editor}?.value.includes(${J(SECRET)})`, 5_000).catch((e) => fail(e, `${what}, whole`));
@@ -1692,7 +1692,7 @@ test("a draft held off the device while a secret is asked for: there again on co
   const { SECRET, label, guard, messages, fail, goTo, kept, hands } = secretPaste(app);
   const { press, open, askSecret, draftOf, clean, watchWrites } = hands;
   const held = async (id, words, what) => {
-    await app.until(`${label} === 'Log · 85 lines' && ${words.map((w) => `${value}.includes(${J(w)})`).join(" && ")}`, 10_000).catch((e) => fail(e, what));
+    await app.until(`${label} === 'Log 85 lines' && ${words.map((w) => `${value}.includes(${J(w)})`).join(" && ")}`, 10_000).catch((e) => fail(e, what));
     await clean(id, what);
   };
   const empty = async (what) => {
@@ -1811,7 +1811,7 @@ test("a refused send gives its paste's chip back, whole: kept with the draft, or
     assert.equal(sentAs, name);
     assert.ok(args.text.includes(SECRET) && !args.text.includes("[[pill:paste:"), "every word of the paste went");
     await app.until(`/refused for the test/i.test(document.querySelector('.cmp .cmpw[data-refused]')?.textContent ?? '')`, 10_000).catch((e) => fail(e, "why it was refused"));
-    await app.until(`${label} === 'Log · 85 lines' && ${value}.startsWith('See') && ${value}.includes('[[pill:paste:')`, 5_000).catch((e) => fail(e, "the words and the chip back"));
+    await app.until(`${label} === 'Log 85 lines' && ${value}.startsWith('See') && ${value}.includes('[[pill:paste:')`, 5_000).catch((e) => fail(e, "the words and the chip back"));
   };
   const whole = async () => {
     await app.run(`(${chip}.click(), true)`);
@@ -1862,7 +1862,7 @@ test("a held draft's dictated mark: with it across threads and a refused send, n
   const { press, open, askSecret, clean, watchWrites } = hands;
   const pill = `!!document.querySelector('form.comp .vcd-pill')`;
   const marked = async (id, what) => {
-    await app.until(`${label} === 'Log · 85 lines' && ${value}.includes('spoken here') && ${pill}`, 10_000).catch((e) => fail(e, what));
+    await app.until(`${label} === 'Log 85 lines' && ${value}.includes('spoken here') && ${pill}`, 10_000).catch((e) => fail(e, what));
     await clean(id, what);
     assert.deepEqual(await app.run("window.__marks"), [], `the mark never written: ${what}`);
   };
@@ -1913,7 +1913,7 @@ test("a held draft's dictated mark: with it across threads and a refused send, n
       await app.until(`!${pill}`, 5_000).catch((e) => fail(e, "taken off"));
       await goTo(AWAY);
       await goTo(T);
-      await app.until(`${label} === 'Log · 85 lines' && ${value}.includes('spoken here')`, 10_000).catch((e) => fail(e, "the words, unmarked"));
+      await app.until(`${label} === 'Log 85 lines' && ${value}.includes('spoken here')`, 10_000).catch((e) => fail(e, "the words, unmarked"));
       assert.equal(await app.run(pill), false, "still off");
       await clean(T, "unmarked");
     }

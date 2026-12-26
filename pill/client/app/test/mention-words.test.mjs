@@ -1,5 +1,5 @@
 // How the composer reads tags from the words, with no page: the longest name first, in any case the member types it,
-// after what ui-sdk's @ list opens after, and a tag taken out without touching a longer one that starts the same.
+// after what ui-sdk's @ list opens after, and where each tag stands, which the field draws a capsule under.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -23,20 +23,28 @@ assert.ok(!source.includes('from "./modelHarnesses"'), "the harnesses import is 
 const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText;
 const out = join(mkdtempSync(join(tmpdir(), "pill-mention-words-")), "mentions.mjs");
 writeFileSync(out, js);
-const { mentionsIn, withoutTag, piecesOf, unshown } = await import(pathToFileURL(out).href);
+const { mentionsIn, tagPlaces, piecesOf, unshown } = await import(pathToFileURL(out).href);
 
 const model = (name, harness = "codex") => ({ key: `model:${harness}\u0001${name}`, label: name, mention: { kind: "model", model: name, harness }, hint: harness, harness, hue: 0, group: harness });
 const role = (id, name) => ({ key: `role:${id}`, label: name, mention: { kind: "role", role: id, name }, hint: "", harness: null, hue: 1, group: "" });
 const gpt = model("GPT-6");
 const sol = model("GPT-6 Sol");
 
-test("taking out @GPT-6 leaves @GPT-6 Sol whole", () => {
+/** The words under each capsule the field draws. */
+const drawn = (text, all, picked) => tagPlaces(text, all, picked).map((p) => text.slice(p.start, p.end));
+
+test("@GPT-6 and @GPT-6 Sol are each drawn as their own", () => {
   const text = "Compare @GPT-6 and @GPT-6 Sol drafts";
-  assert.equal(withoutTag(text, "GPT-6", ["GPT-6", "GPT-6 Sol"]), "Compare and @GPT-6 Sol drafts");
-  assert.equal(withoutTag(text, "GPT-6 Sol", ["GPT-6", "GPT-6 Sol"]), "Compare @GPT-6 and drafts");
-  // Where @GPT-6 Sol stands alone, taking out @GPT-6 changes nothing.
-  assert.equal(withoutTag("Ask @GPT-6 Sol", "GPT-6", ["GPT-6", "GPT-6 Sol"]), "Ask @GPT-6 Sol");
-  assert.deepEqual(mentionsIn("Compare @GPT-6 and @GPT-6 Sol drafts", [gpt, sol]).map((t) => t.label), ["GPT-6", "GPT-6 Sol"]);
+  assert.deepEqual(tagPlaces(text, [gpt, sol]), [{ start: 8, end: 14 }, { start: 19, end: 29 }]);
+  assert.deepEqual(drawn("Ask @GPT-6 Sol", [gpt, sol]), ["@GPT-6 Sol"], "never the start of the longer one");
+  assert.deepEqual(mentionsIn(text, [gpt, sol]).map((t) => t.label), ["GPT-6", "GPT-6 Sol"]);
+});
+
+test("a tag is drawn at every place it stands, and is sent once", () => {
+  const review = role("rol_1", "Review");
+  assert.deepEqual(drawn("@Review first, then @review again", [review]), ["@Review", "@review"]);
+  assert.equal(mentionsIn("@Review first, then @review again", [review]).length, 1);
+  for (const none of ["", "no tag here", "me@Review.example", "@Reviewer"]) assert.deepEqual(tagPlaces(none, [review]), [], none);
 });
 
 test("a tag typed in any case is the tag, under its own name", () => {
@@ -49,7 +57,7 @@ test("a tag typed in any case is the tag, under its own name", () => {
       ["GPT-6 Sol", 17],
     ],
   );
-  assert.equal(withoutTag("have @REVIEW look", "Review"), "have look");
+  assert.deepEqual(drawn("have @REVIEW look", [review]), ["@REVIEW"]);
   assert.deepEqual(unshown("have @review look", [{ kind: "role", role: "rol_1", name: "Review" }]), []);
   assert.deepEqual(
     piecesOf("ask @review", [{ kind: "role", role: "rol_1", name: "Review" }]).map((p) => p.text ?? `@${p.tag}`),
@@ -168,24 +176,16 @@ test("a picked @GPT-6 keeps to where it stands alone, so @GPT-6 Sol typed beside
   assert.deepEqual(mentionsIn("Ask @GPT-6 Sol", [gpt, sol], [gpt.key, sol.key]).map((t) => t.label), ["GPT-6 Sol"]);
 });
 
-test("a picked tag shown is the one taken out, and nothing else", () => {
-  const labels = ["Security", "Security report"];
-  // The chip shown for a picked @Security goes with its words; the words after it stay.
-  assert.equal(withoutTag("@Security report on login", "Security", labels, ["Security"]), "report on login");
-  // Not picked, @Security report stands and taking out @Security changes nothing.
-  assert.equal(withoutTag("@Security report on login", "Security", labels), "@Security report on login");
-  assert.equal(withoutTag("@Security report on login", "Security report", labels), "on login");
-  // Both picked: the longest name is the tag shown.
-  assert.equal(withoutTag("@Security report on login", "Security", labels, labels), "@Security report on login");
-  assert.equal(withoutTag("@Security report on login", "Security report", labels, labels), "on login");
-  // A picked @GPT-6 standing alone is taken out there; @GPT-6 Sol is never touched.
-  const models = ["GPT-6", "GPT-6 Sol"];
-  assert.equal(withoutTag("Compare @GPT-6 and @GPT-6 Sol drafts", "GPT-6", models, ["GPT-6"]), "Compare and @GPT-6 Sol drafts");
-  assert.equal(withoutTag("Compare @GPT-6 and @GPT-6 Sol drafts", "GPT-6 Sol", models, ["GPT-6"]), "Compare @GPT-6 and drafts");
-  assert.equal(withoutTag("Ask @GPT-6 Sol", "GPT-6", models, ["GPT-6"]), "Ask Sol");
-  // What the words then hold reads as the member left it.
+test("the capsule is under the tag that is sent: the one picked, and nothing after it", () => {
   const security = role("rol_sec", "Security");
   const report = project("prj_report", "Security report");
-  const left = withoutTag("@Security report on login", "Security", labels, ["Security"]);
-  assert.deepEqual(mentionsIn(left, [security, report], []), []);
+  const all = [security, report];
+  const text = "@Security report on login";
+  assert.deepEqual(drawn(text, all, [security.key]), ["@Security"], "picked: the words after it stay words");
+  assert.deepEqual(drawn(text, all), ["@Security report"]);
+  assert.deepEqual(drawn(text, all, [security.key, report.key]), ["@Security report"]);
+  assert.deepEqual(drawn("Compare @GPT-6 and @GPT-6 Sol drafts", [gpt, sol], [gpt.key]), ["@GPT-6", "@GPT-6 Sol"]);
+  assert.deepEqual(drawn("Ask @GPT-6 Sol", [gpt, sol], [gpt.key]), ["@GPT-6"]);
+  // Where it stands is where `mentionsIn` reads it.
+  for (const picks of [[], [security.key], [report.key]]) assert.equal(tagPlaces(text, all, picks)[0].start, mentionsIn(text, all, picks)[0].at);
 });

@@ -1,6 +1,6 @@
 // Tags in the composer, against a real hub: @ in a project's discussion lists the project's roles, @ in a thread
 // outside any project lists the models, and either lists the projects it can see under a group of their own; the keyboard moves through the list and takes a tag without sending, the
-// tag shows above the field and takes itself out, and what is sent carries the tags as data, drawn in the message
+// tag is drawn once, a capsule under its own letters in the field, and what is sent carries the tags as data, drawn in the message
 // as chips with no id. At the phone's width the list fits the screen with rows a thumb can take.
 
 import { test } from "node:test";
@@ -36,6 +36,29 @@ const optionsIn = (label) =>
 const namesIn = (label) => `(${optionsIn(label)}).map((o) => o.querySelector('.pkn')?.textContent ?? '')`;
 const groups = `[...document.querySelectorAll('[data-slot=trigger-menu-content] .mng:not([hidden]) .mng-lbl')].map((l) => l.textContent)`;
 const listOpen = `!!document.querySelector('[data-slot=trigger-menu-content][data-open]')`;
+/**
+ * The words under each capsule drawn in the field, in order: every letter whose middle is on it, less the 1px it stands
+ * past its tag at either end (a part of the space beside it). A capsule is the tag as
+ * it was written, whole, and nothing beside it; one cut over two lines is two.
+ */
+const tagged = `(() => {
+  const t = document.querySelector('#msg');
+  const caps = [...t.closest('.rte-w').querySelectorAll('.rte-tag')].map((e) => { const r = e.getBoundingClientRect(); return { left: r.left + 1, right: r.right - 1, top: r.top, bottom: r.bottom }; });
+  const out = caps.map(() => '');
+  const w = document.createTreeWalker(t, NodeFilter.SHOW_TEXT);
+  for (let n; (n = w.nextNode()); ) for (let i = 0; i < n.length; i++) {
+    const g = document.createRange();
+    g.setStart(n, i), g.setEnd(n, i + 1);
+    const b = g.getBoundingClientRect(), x = (b.left + b.right) / 2, y = (b.top + b.bottom) / 2;
+    const k = b.width ? caps.findIndex((c) => x >= c.left && x <= c.right && y >= c.top && y <= c.bottom) : -1;
+    if (k >= 0) out[k] += n.data[i];
+  }
+  return out;
+})()`;
+/** Waits for the capsules drawn to be exactly these. */
+const drawnAs = (app, tags) => app.until(`JSON.stringify(${tagged}) === ${J(J(tags))}`, 5_000).catch(async (e) => { throw new Error(`${e.message}: drawn ${J(await app.run(tagged))}, not ${J(tags)}`); });
+/** Nothing above the field says a tag a second time. */
+const NO_STRIP = `!document.querySelector('.cmp [aria-label=Tagged], .cmp > .mns')`;
 const spy = `(() => { const p = __pill.the(); if (p.__spy) return true; const o = p.send.bind(p); p.__spy = true; window.__sent = []; p.send = (n, a, x) => { window.__sent.push([n, a]); return o(n, a, x); }; return true; })()`;
 
 async function key(app, key, code = key) {
@@ -89,7 +112,8 @@ test("@ tags a project's roles in its discussion, and a model in a thread outsid
     await app.until(`document.querySelector('#msg').value === 'Have @Review '`);
     await app.until(`!(${listOpen})`);
     assert.equal(await app.run(`window.__sent.length`), before, "taking a tag sends nothing");
-    assert.deepEqual(await app.run(`[...document.querySelectorAll('.mns .mnl')].map((e) => e.textContent)`), ["@Review"]);
+    await drawnAs(app, ["@Review"]);
+    assert.ok(await app.run(NO_STRIP), "drawn once, where it was written");
 
     step("Escape closes the list and keeps the words; a name nobody has closes it");
     await typed(app, "Have @Review and @");
@@ -103,7 +127,7 @@ test("@ tags a project's roles in its discussion, and a model in a thread outsid
 
     step("sent, the discussion's message carries the role as data and draws it as a chip");
     await typed(app, "Have @Review check the press kit");
-    await app.until(`[...document.querySelectorAll('.mns .mnl')].map((e) => e.textContent).join() === '@Review'`);
+    await drawnAs(app, ["@Review"]);
     await key(app, "Enter");
     await app.until(`window.__sent.some(([n, a]) => n === 'thread.send' && a.mentions?.length)`, 15_000);
     const sent = await app.run(`window.__sent.find(([n, a]) => n === 'thread.send' && a.mentions?.length)[1]`);
@@ -144,15 +168,22 @@ test("@ tags a project's roles in its discussion, and a model in a thread outsid
     await key(app, "Tab");
     await app.until(`document.querySelector('#msg').value === 'Compare @GPT-6 Sol '`);
 
-    step("the chip's x takes the tag out, words and all; editing the words away does too");
-    await app.until(`[...document.querySelectorAll('.mns .mnl')].map((e) => e.textContent).join() === '@GPT-6 Sol'`);
-    await app.run(`document.querySelector('.mns .mnx').click()`);
-    await app.until(`!document.querySelector('.mns')`);
-    assert.equal(await app.run(`document.querySelector('#msg').value`), "Compare ");
+    step("a tag is its words: a letter taken off it and it is none, whole again and it is one");
+    await drawnAs(app, ["@GPT-6 Sol"]);
+    for (let i = 0; i < 2; i++) {
+      await app.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 });
+      await app.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 });
+    }
+    await app.until(`document.querySelector('#msg').value === 'Compare @GPT-6 So'`);
+    await app.until(`!(${tagged}).includes('@GPT-6 Sol')`);
+    await key(app, "Escape");
+    await typed(app, "Compare @GPT-6 Sol");
+    await drawnAs(app, ["@GPT-6 Sol"]);
+    await key(app, "Escape");
     await typed(app, "Ask @Haiku 5.5 and @Sonnet 5.5 to compare");
-    await app.until(`document.querySelectorAll('.mns .mnc').length === 2`);
+    await drawnAs(app, ["@Haiku 5.5", "@Sonnet 5.5"]);
     await typed(app, "Ask @Haiku 5. and @Sonnet 5.5 to compare");
-    await app.until(`[...document.querySelectorAll('.mns .mnl')].map((e) => e.textContent).join() === '@Sonnet 5.5'`);
+    await drawnAs(app, ["@Sonnet 5.5"]);
 
     step("sent, the thread's message carries the model with its harness");
     // The thread runs on a model an account serves, picked as a member picks it, so its turn starts.
@@ -203,8 +234,8 @@ test("@ lists the projects under their own group, in a discussion and outside an
     assert.equal(await app.run(`[...document.querySelectorAll('[data-slot=trigger-menu-content] .mng')].filter((g) => g.getBoundingClientRect().height > 0).length`), 1);
     await key(app, "Enter");
     await app.until(`document.querySelector('#msg').value === 'Ask @Security report '`);
-    await app.until(`[...document.querySelectorAll('.mns .mnl')].map((e) => e.textContent).join() === '@Security report'`);
-    assert.ok(await app.run(`!!document.querySelector('.mns .mnc > .mnp-ic')`), "the chip leads with the project's icon");
+    await drawnAs(app, ["@Security report"]);
+    assert.ok(await app.run(NO_STRIP), "drawn once, where it was written");
 
     step("sent, the message carries the project as data and draws it as a pill that opens it");
     await typed(app, "Ask @Security report about the audit");
@@ -301,99 +332,51 @@ test("at the phone's width the @ list fits the screen, its rows a thumb can take
       assert.ok(box.rows.length > 0 && box.rows.every((h) => h >= 44), J(box));
       assert.ok(!/rgba\(0, 0, 0, 0\)/.test(box.bg), `the list has its own ground in ${mode}: ${box.bg}`);
       await key(app, "Enter");
-      await app.until(`document.querySelectorAll('.mns .mnc').length === 1`);
-      // The chip stands clear of the screen's edge (never pulled out to it as a phone's other chips are).
-      const left = await app.run(`document.querySelector('.mns .mnc').getBoundingClientRect().left`);
-      assert.ok(left >= 8, `the chip is ${left}px from the edge`);
-      // The chip's x is a full target on the phone.
-      const x = await app.run(`(() => { const r = document.querySelector('.mns .mnx').getBoundingClientRect(); return [r.width, r.height]; })()`);
-      assert.ok(x[0] >= 44 && x[1] >= 44, J(x));
-      await app.run(`document.querySelector('.mns .mnx').click()`);
-      await app.until(`!document.querySelector('.mns')`);
+      await app.until(`(${tagged}).length === 1 && document.querySelector('#msg').value === 'Ask ' + (${tagged})[0] + ' '`).catch(async (e) => { throw new Error(`${e.message}: ${J(await app.run(tagged))} ${await app.run(state)}`); });
+      // The capsule stands on the screen, in the field, on a ground of its own that tells it from the words beside it.
+      const cap = await app.run(`(() => { const e = document.querySelector('#msg').closest('.rte-w').querySelector('.rte-tag'), r = e.getBoundingClientRect(), f = document.querySelector('form.comp').getBoundingClientRect(); return { l: r.left - f.left, r: f.right - r.right, h: r.height, radius: getComputedStyle(e).borderTopLeftRadius, bg: getComputedStyle(e).backgroundColor, box: getComputedStyle(document.querySelector('form.comp')).backgroundColor }; })()`);
+      assert.ok(cap.l >= 8 && cap.r >= 8 && cap.h >= 16, `${mode}: ${J(cap)}`);
+      assert.ok(cap.radius === "999px" && cap.bg !== cap.box && !/rgba\(0, 0, 0, 0\)/.test(cap.bg), `${mode}: ${J(cap)}`);
     }
   } finally {
     await app.close();
   }
 });
 
-/** The tag strip's boxes, rounded to a tenth: the strip, each tag, and each tag's x, with the rows they make. */
-const stripBoxes = `(() => {
-  const box = (e) => { const r = e.getBoundingClientRect(); return { l: Math.round(r.left * 10) / 10, r: Math.round(r.right * 10) / 10, t: Math.round(r.top * 10) / 10, b: Math.round(r.bottom * 10) / 10, w: Math.round(r.width * 10) / 10, h: Math.round(r.height * 10) / 10 }; };
-  const s = document.querySelector('.mns');
-  const chips = [...s.querySelectorAll('.mnc')].map((c) => ({ chip: box(c), x: box(c.querySelector('.mnx')) }));
-  return { strip: box(s), scroll: [s.scrollLeft, s.scrollTop, s.scrollWidth - s.clientWidth, s.scrollHeight - s.clientHeight], phn: !!document.querySelector('.app.phn'), chips };
+/** The capsules against the field: each's box, the field's, and whether a press on it lands in the words. */
+const capBoxes = `(() => {
+  const box = (e) => { const r = e.getBoundingClientRect(); return { l: r.left, r: r.right, t: r.top, b: r.bottom }; };
+  const t = document.querySelector('#msg');
+  return { field: box(t), wide: box(document.querySelector('form.comp')), caps: [...t.closest('.rte-w').querySelectorAll('.rte-tag')].map((e) => { const r = e.getBoundingClientRect(); const hit = document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2); return { ...box(e), words: !!hit?.closest('#msg') }; }) };
 })()`;
 const overlaps = (a, b) => a.l < b.r - 0.5 && b.l < a.r - 0.5 && a.t < b.b - 0.5 && b.t < a.b - 0.5;
-/** Asserts the strip of four wrapped tags: each inside the strip, 6 apart in a row, its x a `min` square inside its
- * own tag and the strip, and no x over another tag or another x (waves/active #29183). */
-function assertStrip(m, min, where) {
-  const say = `${where}: ${J(m)}`;
-  assert.equal(m.chips.length, 4, say);
-  assert.deepEqual(m.scroll.slice(0, 2), [0, 0], say);
-  const rows = [];
-  for (const c of m.chips) {
-    const row = rows.find((r) => Math.abs(r[0].chip.t - c.chip.t) < 1);
-    row ? row.push(c) : rows.push([c]);
-    assert.ok(c.chip.l >= m.strip.l - 0.5 && c.chip.r <= m.strip.r + 0.5, `a tag inside the strip, ${say}`);
-    assert.ok(c.x.w >= min && c.x.h >= min, `a ${min} x, ${say}`);
-    assert.ok(c.x.l >= c.chip.l - 0.5 && c.x.r <= c.chip.r + 0.5, `the x inside its own tag's width, ${say}`);
-    assert.ok(c.x.l >= m.strip.l - 0.5 && c.x.r <= m.strip.r + 0.5 && c.x.t >= m.strip.t - 0.5 && c.x.b <= m.strip.b + 0.5, `the x inside the strip, ${say}`);
-  }
-  for (const row of rows) for (let i = 1; i < row.length; i++) assert.ok(row[i].chip.l - row[i - 1].chip.r >= 5.5, `6 between tags, ${say}`);
-  for (const [i, a] of m.chips.entries()) for (const [j, b] of m.chips.entries()) {
-    if (i === j) continue;
-    assert.ok(!overlaps(a.x, b.chip), `tag ${i}'s x over tag ${j}, ${say}`);
-    assert.ok(!overlaps(a.x, b.x), `tag ${i}'s x over tag ${j}'s x, ${say}`);
-  }
-  return rows.length;
-}
+const FINGER = [{ name: "hover", value: "none" }, { name: "any-hover", value: "none" }, { name: "pointer", value: "coarse" }, { name: "any-pointer", value: "coarse" }];
 
-/** Each tag's x as a finger meets it: what `elementFromPoint` finds 1px inside each of its four corners and at its
- * middle is that x (inside it), never the next tag, the wrapped row, the strip's edge or the Desk under the composer.
- * Returns the points that missed, with what they hit. `only` takes the first n tags; `corners` false (a mouse's round
- * 24px x, its corners not its own) tries the middle alone. */
-const xHits = (only = 99, corners = true) => `(() => {
-  const missed = [];
-  [...document.querySelectorAll('.mns .mnx')].slice(0, ${only}).forEach((x, i) => {
-    const r = x.getBoundingClientRect();
-    const mid = [(r.left + r.right) / 2, (r.top + r.bottom) / 2];
-    const pts = ${corners} ? [[r.left + 1, r.top + 1], [r.right - 1, r.top + 1], [r.left + 1, r.bottom - 1], [r.right - 1, r.bottom - 1], mid] : [mid];
-    for (const [px, py] of pts) {
-      const e = document.elementFromPoint(px, py);
-      if (e?.closest('.mnx') !== x) missed.push({ tag: i, at: [Math.round(px), Math.round(py)], hit: e ? e.tagName.toLowerCase() + '.' + [...e.classList].join('.') : null, desk: !!e?.closest('.desk') });
-    }
-  });
-  return missed;
-})()`;
-
-test("four tags wrap in the strip under a finger: each whole, 6 apart, its x a 44 square over no other tag or row", async (t) => {
+test("four tags in a line of words, wrapped or not: each its own capsule in the field, none over another, a press on one still in the words", async (t) => {
   for (const [width, height, phone] of [[375, 667, true], [390, 844, true], [834, 1194, false], [1440, 900, false]]) {
     const touch = width < 1440;
     const app = await openApp({ width, height, hover: !touch, signal: t.signal });
     try {
       if (touch) {
         await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
-        await app.send("Emulation.setEmulatedMedia", { features: [{ name: "hover", value: "none" }, { name: "any-hover", value: "none" }, { name: "pointer", value: "coarse" }, { name: "any-pointer", value: "coarse" }] });
+        await app.send("Emulation.setEmulatedMedia", { features: FINGER });
       }
       await discussionOf(app);
       for (const mode of ["ink", "paper"]) {
+        const where = `${width}x${height} ${touch ? "coarse" : "mouse"} ${mode}`;
         await app.run(`document.querySelector('.scr')?.setAttribute('data-mode', ${J(mode)})`);
         await typed(app, "Have @Hive @Workhorse @Review @Deploy look");
-        await app.until(`document.querySelectorAll('.mns .mnc').length === 4`);
-        await new Promise((r) => setTimeout(r, 150));
-        const m = await app.run(stripBoxes);
-        const where = `${width}x${height} ${touch ? "coarse" : "mouse"} ${mode}`;
-        assert.equal(m.phn, phone, where);
-        const rows = assertStrip(m, touch ? 44 : 24, where);
-        if (phone) assert.ok(rows >= 2, `four tags wrap on a phone, ${where}: ${J(m)}`);
-        // Under a finger every x is hit at all four corners and its middle (hit-tested, not only measured); a mouse's
-        // round 24px x at its middle.
-        assert.deepEqual(await app.run(xHits(99, touch)), [], `each x hit at its ${touch ? "corners" : "middle"}, ${where}`);
-        // What a finger finds at the first x's bottom-right corner (a mouse: its middle) takes that tag out.
-        if (mode === "paper") {
-          await app.run(`(() => { const r = document.querySelector('.mns .mnx').getBoundingClientRect(); document.elementFromPoint(${touch} ? r.right - 1 : (r.left + r.right) / 2, ${touch} ? r.bottom - 1 : (r.top + r.bottom) / 2).closest('.mnx').click(); return true; })()`);
-          await app.until(`document.querySelectorAll('.mns .mnc').length === 3`);
+        await drawnAs(app, ["@Hive", "@Workhorse", "@Review", "@Deploy"]);
+        const m = await app.run(capBoxes);
+        assert.equal(await app.run(`!!document.querySelector('.app.phn')`), phone, where);
+        for (const [i, c] of m.caps.entries()) {
+          assert.ok(c.l >= m.wide.l && c.r <= m.wide.r && c.t >= m.field.t - 1 && c.b <= m.field.b + 1, `in the box: ${where}: ${J(m)}`);
+          assert.ok(c.words, `a press on tag ${i} puts the caret in it: ${where}: ${J(m)}`);
+          for (const d of m.caps.slice(i + 1)) assert.ok(!overlaps(c, d), `none over another: ${where}: ${J(m)}`);
         }
+        // Typed on: the capsules stay under their own words.
+        await app.send("Input.insertText", { text: " over it, then @Review again" });
+        await drawnAs(app, ["@Hive", "@Workhorse", "@Review", "@Deploy", "@Review"]);
       }
     } finally {
       await app.close();
@@ -401,40 +384,32 @@ test("four tags wrap in the strip under a finger: each whole, 6 apart, its x a 4
   }
 });
 
-test("squeezed on a phone SE (a 15-line draft, the thread cut to 236px): the tag strip scrolls at its 44 floor, its x a finger's", async (t) => {
+test("a draft scrolled in its box takes its capsules with it, and one out of sight is never drawn over the controls", async (t) => {
   const app = await openApp({ width: 375, height: 667, signal: t.signal });
   try {
     await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
-    await app.send("Emulation.setEmulatedMedia", { features: [{ name: "hover", value: "none" }, { name: "any-hover", value: "none" }, { name: "pointer", value: "coarse" }, { name: "any-pointer", value: "coarse" }] });
+    await app.send("Emulation.setEmulatedMedia", { features: FINGER });
     await discussionOf(app);
-    const lines = ["Have @Hive @Workhorse @Review @Deploy look over the launch notes"];
-    for (let i = 2; i <= 15; i++) lines.push(`line ${i} of the draft`);
+    const lines = ["Have @Review look over the launch notes"];
+    for (let i = 2; i <= 30; i++) lines.push(`line ${i} of the draft`);
+    lines.push("and @Deploy after");
     await typed(app, lines.join("\n"));
-    await app.until(`document.querySelectorAll('.mns .mnc').length === 4`);
-    // The thread made too short for all of it (as native-sheets-keyboard-shots.mjs does at the floor): the strips over
-    // the box give up height first, so the two rows of tags scroll inside a strip at its 44 floor.
-    await app.run(`(() => { const th = document.querySelector('.app.r27>.th'); th.style.height = '236px'; th.style.maxHeight = '236px'; return true; })()`);
-    await new Promise((r) => setTimeout(r, 250));
-    const m = await app.run(stripBoxes);
-    const say = J(m);
-    assert.ok(m.phn, say);
-    assert.ok(m.scroll[3] > 0, `squeezed: the strip scrolls its second row: ${say}`);
-    assert.ok(m.strip.h >= 43.5 && m.strip.h < 50, `squeezed to its floor, a 44 row: ${say}`);
-    const top = Math.min(...m.chips.map((c) => c.chip.t));
-    for (const c of m.chips.filter((c) => Math.abs(c.chip.t - top) < 1)) {
-      assert.ok(c.x.w >= 44 && c.x.h >= 44, `a 44 x: ${say}`);
-      assert.ok(c.x.l >= m.strip.l - 0.5 && c.x.r <= m.strip.r + 0.5 && c.x.t >= m.strip.t - 0.5 && c.x.b <= m.strip.b + 0.5, `row 1's x inside the strip's box: ${say}`);
+    await drawnAs(app, ["@Review", "@Deploy"]);
+    const at = `(() => { const t = document.querySelector('#msg'); return [t.scrollTop, t.scrollHeight - t.clientHeight]; })()`;
+    assert.ok((await app.run(at))[1] > 100, `a draft past its box: ${J(await app.run(at))}`);
+    for (const top of [0, 60, 100_000]) {
+      await app.run(`(document.querySelector('#msg').scrollTop = ${top}, true)`);
+      await drawnAs(app, ["@Review", "@Deploy"]);
     }
-    const row1 = m.chips.filter((c) => Math.abs(c.chip.t - top) < 1).length;
-    const missed = await app.run(xHits(row1));
-    assert.deepEqual(missed, [], `row 1's x is the finger's, never the Desk's: ${J(missed)} ${say}`);
-    await app.run(`(() => { const th = document.querySelector('.app.r27>.th'); th.style.height = ''; th.style.maxHeight = ''; return true; })()`);
+    // Their layer is cut to the field's own box, which ends above the row of controls.
+    const layer = await app.run(`(() => { const l = document.querySelector('#msg').closest('.rte-w').querySelector('.rte-tags'); const r = l.getBoundingClientRect(), b = document.querySelector('form.comp > .comp-bar').getBoundingClientRect(); return { cut: getComputedStyle(l).overflow, foot: r.bottom, bar: b.top, events: getComputedStyle(l).pointerEvents }; })()`);
+    assert.ok(layer.cut === "hidden" && layer.foot <= layer.bar + 1 && layer.events === "none", J(layer));
   } finally {
     await app.close();
   }
 });
 
-test("on a tablet with a finger the @ list's rows and a chip's x are a thumb's size", async (t) => {
+test("on a tablet with a finger the @ list's rows are a thumb's size", async (t) => {
   const app = await openApp({ width: 834, height: 1194, signal: t.signal });
   try {
     await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
@@ -450,27 +425,25 @@ test("on a tablet with a finger the @ list's rows and a chip's x are a thumb's s
     const rows = await app.run(`[...document.querySelectorAll('[data-slot=trigger-menu-content] [role=option]:not([hidden])')].map((o) => o.offsetHeight)`);
     assert.ok(rows.length > 0 && rows.every((h) => h >= 44), J(rows));
     await key(app, "Enter");
-    await app.until(`document.querySelectorAll('.mns .mnc').length === 1`);
-    const x = await app.run(`(() => { const b = document.querySelector('.mns .mnx'); return [b.offsetWidth, b.offsetHeight]; })()`);
-    assert.ok(x[0] >= 44 && x[1] >= 44, J(x));
+    await app.until(`(${tagged}).length === 1`);
   } finally {
     await app.close();
   }
 });
 
 /**
- * Where the tags, the @ list and the composer's box are: the composer's host (`.cmp`, its ground and padding), its box
- * (`.comp`), the first tag, the open @ list and, on the project page, its header (`.mh`), rounded to a tenth.
+ * Where the @ list and the composer's box are: the composer's host (`.cmp`, its ground and padding), its box (`.comp`),
+ * the open @ list and, on the project page, its header (`.mh`), rounded to a tenth.
  */
 const lineUp = `(() => {
   const box = (e) => { if (!e) return null; const r = e.getBoundingClientRect(); return { l: Math.round(r.left * 10) / 10, t: Math.round(r.top * 10) / 10, b: Math.round(r.bottom * 10) / 10 }; };
   const t = document.querySelector('#msg'), cmp = t.closest('.cmp'), comp = t.closest('.comp'), c = getComputedStyle(cmp);
   const dk = cmp.parentElement.matches('.main.dk');
-  return { host: cmp.parentElement.className, dk, cmp: box(cmp), comp: box(comp), chip: box(cmp.querySelector(':scope > .mns .mnc')), mnp: box(document.querySelector('.mnp[data-open]')),
+  return { host: cmp.parentElement.className, dk, cmp: box(cmp), comp: box(comp), mnp: box(document.querySelector('.mnp[data-open]')),
     mh: dk ? box(cmp.parentElement.querySelector(':scope > .mh')) : null, bg: c.backgroundColor, pad: parseFloat(c.paddingLeft), phn: !!document.querySelector('.app.phn') };
 })()`;
 
-test("the @ list and a tag line up with the composer's box on every screen it is on, the box 6 under the tags, on a desktop, an iPad either way up and a phone", async (t) => {
+test("the @ list lines up with the composer's box on every screen it is on, a tag in the words putting nothing over it, on a desktop, an iPad either way up and a phone", async (t) => {
   const devices = [["desktop", 1440, 900, false], ["ipad-portrait", 834, 1194, true], ["ipad-landscape", 1194, 834, true], ["phone", 390, 844, true]];
   const seen = [];
   const wrong = [];
@@ -501,21 +474,17 @@ test("the @ list and a tag line up with the composer's box on every screen it is
             await typed(app, "Ask @Field");
             await app.until(`${listOpen} && (${options}).includes('Field notes')`).catch(async (e) => { throw new Error(`${at}: ${e.message}: ${await app.run(state)}`); });
             await key(app, "Enter");
-            await app.until(`document.querySelectorAll('.mns .mnc').length === 1`);
-            // A second @ after the tag: the list open over the tag, both measured against the box.
+            await drawnAs(app, ["@Field notes"]);
+            // A second @ after the tag: the list open over the words, measured against the box.
             await app.send("Input.insertText", { text: "and @" });
             await app.until(`${listOpen} && !document.querySelector('[data-slot=trigger-menu-content][data-starting-style]')`).catch(async (e) => { throw new Error(`${at}: ${e.message}: ${await app.run(state)}`); });
             await new Promise((r) => setTimeout(r, 250));
             const m = { where: at, ...(await app.run(lineUp)) };
             seen.push(m);
             const no = (what) => wrong.push(`${at}: ${what}`);
-            if (!m.chip || !m.mnp) no(`no ${m.chip ? "@ list" : "tag"}`);
-            else {
-              if (Math.abs(m.chip.l - m.comp.l) > 0.5) no(`the tag ${m.chip.l} off the box's edge ${m.comp.l}`);
-              if (Math.abs(m.mnp.l - m.comp.l) > 0.5) no(`the @ list ${m.mnp.l} off the box's edge ${m.comp.l}`);
-              const gap = m.comp.t - m.chip.b;
-              if (gap < 5 || gap > 7) no(`the box ${gap} under the tag, not 6`);
-            }
+            if (!m.mnp) no("no @ list");
+            else if (Math.abs(m.mnp.l - m.comp.l) > 0.5) no(`the @ list ${m.mnp.l} off the box's edge ${m.comp.l}`);
+            if (!(await app.run(NO_STRIP))) no("a tag said a second time over the box");
             if (where === "project overview") {
               if (!m.dk) no(`the composer is not the project page's (${m.host})`);
               // One box: the host has no ground or padding of its own, the box on the header's edge.
@@ -524,9 +493,8 @@ test("the @ list and a tag line up with the composer's box on every screen it is
               if (!m.mh || Math.abs(m.comp.l - m.mh.l) > 0.5) no(`the box ${m.comp.l} off the header's edge ${m.mh?.l}`);
             }
             await key(app, "Escape");
-            await app.run(`document.querySelector('.mns .mnx')?.click()`);
             await app.run(`(() => { const t = document.querySelector('#msg'); t.focus(); t.value = ''; t.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward' })); return true; })()`);
-            await app.until(`!document.querySelector('.mns') && document.querySelector('#msg').value === ''`);
+            await app.until(`document.querySelector('#msg').value === '' && (${tagged}).length === 0`);
           }
         }
       } finally {

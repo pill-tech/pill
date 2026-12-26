@@ -73,10 +73,11 @@ const toolLabels = () => ["Attach"];
 
 /**
  * The composer's tools drawn (a finger's size on a phone), each the top thing at its centre, on the row Send is on
- * unless the row is busy (`sameRow` false: Queue, Stop and Send may drop under the words), and nothing past the
- * window's edge: the page, and the composer's own row. Gives each button's centre, and what was measured.
+ * (Queue, Stop and Steer stand on it too, a turn running), the words over them at the composer's whole width (beside
+ * them where a phone's composer rests as one line), and nothing past the window's edge: the page, and the composer's own
+ * row. Gives each button's centre, and what was measured.
  */
-async function toolsShown(app, phone, where, sameRow = true) {
+async function toolsShown(app, phone, where) {
   const got = await app.run(`(() => {
     const tools = ${J(toolLabels())}.map((label) => {
       const b = document.querySelector('form.comp .comp-t .tools button[aria-label="' + label + '"]');
@@ -89,11 +90,14 @@ async function toolsShown(app, phone, where, sameRow = true) {
     const labels = [...document.querySelectorAll('form.comp .comp-t .tools button')].map((b) => b.getAttribute('aria-label'));
     const tl = document.querySelector('form.comp .comp-t .tools');
     const icons = { plus: tl.querySelectorAll('button[aria-label="Attach"] use[href="#i-plus"]').length, link: tl.querySelectorAll('use[href="#i-link"]').length, clip: tl.querySelectorAll('use[href="#i-clip"]').length, atf: tl.querySelectorAll(':scope > .atf button[aria-label="Attach"]').length, other: document.querySelectorAll('form.comp [aria-label="Attach file"], form.comp button[aria-label="Attach reference"]').length };
-    const row = document.querySelector('form.comp .comp-t').getBoundingClientRect();
+    const row = document.querySelector('form.comp').getBoundingClientRect();
     const past = [...document.querySelector('form.comp .comp-t').children].map((c) => ({ c: c.className, r: c.getBoundingClientRect().right })).filter((c) => c.r > row.right + 0.5);
     const mid = (el) => { const r = el.getBoundingClientRect(); return Math.round(r.top + r.height / 2); };
     const sendc = document.querySelector('form.comp .comp-t .sendc');
-    return { tools, labels, icons, sw: document.documentElement.scrollWidth, w: innerWidth, past, toolsMid: mid(document.querySelector('form.comp .comp-t .tools')), sendMid: mid(sendc), busy: !!sendc.querySelector('[aria-label="Stop"], [aria-label="Stopping"]'), desk: !!document.querySelector('form.comp.desk-in'), form: Math.round(document.querySelector('form.comp').getBoundingClientRect().height), words: Math.round(document.querySelector('form.comp .rte-w').getBoundingClientRect().width) };
+    const form = document.querySelector('form.comp'), words = form.querySelector('.rte-w').getBoundingClientRect(), box = form.getBoundingClientRect(), bar = form.querySelector('.comp-t');
+    const rest = form.classList.contains('comp-rest');
+    const over = rest ? null : { over: Math.round(bar.getBoundingClientRect().top - words.bottom), room: Math.round(box.width - words.width) };
+    return { rest, over, tools, labels, icons, sw: document.documentElement.scrollWidth, w: innerWidth, past, toolsMid: mid(document.querySelector('form.comp .comp-t .tools')), sendMid: mid(sendc), busy: !!sendc.querySelector('[aria-label="Stop"], [aria-label="Stopping"]'), desk: !!document.querySelector('form.comp.desk-in'), form: Math.round(document.querySelector('form.comp').getBoundingClientRect().height), words: Math.round(document.querySelector('form.comp .rte-w').getBoundingClientRect().width) };
   })()`);
   console.log(`measured: ${where}: ${J({ desk: got.desk, busy: got.busy, form: got.form, words: got.words, toolsMid: got.toolsMid, sendMid: got.sendMid, sw: got.sw, w: got.w })}`);
   assert.deepEqual(got.labels, toolLabels(), `${where}: the composer's tools`);
@@ -103,7 +107,9 @@ async function toolsShown(app, phone, where, sameRow = true) {
     assert.ok(t.top && t.l >= 0 && t.r <= got.w + 0.5, `${where}: ${t.label} on the screen and on top: ${J(t)}`);
     if (phone) assert.ok(t.w >= 44 && t.h >= 44, `${where}: ${t.label} a finger's size: ${J(t)}`);
   }
-  if (sameRow) assert.ok(Math.abs(got.sendMid - got.toolsMid) <= 4, `${where}: Send on the tools' row: ${J(got)}`);
+  assert.ok(Math.abs(got.sendMid - got.toolsMid) <= 4, `${where}: Send on the tools' row: ${J(got)}`);
+  // Never narrower than the box by more than its two sides' room (and a rested pal's pocket).
+  if (!got.rest) assert.ok(got.over.over >= -1 && got.over.room <= (got.desk ? 88 : 40), `${where}: the words over the controls, at the composer's whole width: ${J(got)}`);
   assert.ok(got.sw <= got.w, `${where}: nothing past the window's edge: ${J(got)}`);
   assert.deepEqual(got.past, [], `${where}: the composer's row in its box`);
   return { ...Object.fromEntries(got.tools.map((t) => [t.label, t])), busy: got.busy, desk: got.desk };
@@ -139,15 +145,14 @@ async function chooseFile(app, phone, t) {
 }
 
 /** A thread's composer, its tools used by a pointer: Attach opens the file picker. */
-async function useTools(app, phone, where, sameRow) {
-  const t = await toolsShown(app, phone, where, sameRow);
+async function useTools(app, phone, where) {
+  const t = await toolsShown(app, phone, where);
   await chooseFile(app, phone, t);
   return t;
 }
 
 /**
- * Existing threads' composers, their tools used by a pointer, nothing past the edge. At rest Send stays on the
- * words' row; a running thread's Queue, Stop and Send may drop under the words. On a phone, also an idle thread: the
+ * Existing threads' composers, their tools used by a pointer, nothing past the edge. On a phone, also an idle thread: the
  * owner never rests in a phone's composer, so its row keeps the composer's full width.
  */
 async function threadTools(app, phone) {
@@ -161,7 +166,7 @@ async function threadTools(app, phone) {
   for (const thread of app.world.threads.slice(0, 2)) {
     step(`a thread's composer at ${phone ? "a phone's" : "this"} width: ${toolLabels().join(" and ")}`);
     const busy = await open(thread);
-    await useTools(app, phone, `thread ${thread}${busy ? " (running)" : ""}`, !busy);
+    await useTools(app, phone, `thread ${thread}${busy ? " (running)" : ""}`);
   }
   if (!phone) return;
   step("an idle thread on a phone: no pal in the composer, Attach, the words and Send on one row at its full width");
@@ -192,7 +197,7 @@ async function threadTools(app, phone) {
   await sleep(1_500);
   const pal = await app.run(`({ in: !!document.querySelector('.th form.comp.desk-in'), rest: !!document.querySelector('.th form.comp .desk-rest'), band: !!document.querySelector('.th .desk .desk-band'), own: !!document.querySelector('.th .desk .desk-own') })`);
   assert.deepEqual(pal, { in: false, rest: false, band: false, own: false }, `a phone at rest: no pal in or on the composer: ${J(pal)}`);
-  const t = await useTools(app, phone, `thread ${rested} (at rest)`, true);
+  const t = await useTools(app, phone, `thread ${rested} (at rest)`);
   assert.equal(t.desk, false, "still no pal in the composer");
 }
 

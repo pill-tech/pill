@@ -20,6 +20,11 @@ export function shouldSubmitOnEnter(event: EnterKeys, touchOnly: boolean): boole
   return !event.shiftKey;
 }
 
+/** Whether this key press queues the message for the next turn (Cmd/Ctrl+Shift+Enter): never the Enter that ends a composed word. */
+export function shouldQueueOnEnter(event: EnterKeys): boolean {
+  return event.key === "Enter" && event.shiftKey && (event.metaKey || event.ctrlKey) && !event.altKey && !event.isComposing && event.keyCode !== 229;
+}
+
 type MatchMedia = (query: string) => { matches: boolean };
 
 /** Whether the only pointer is a finger: coarse, and nothing that hovers. `false` where there is no `matchMedia`. */

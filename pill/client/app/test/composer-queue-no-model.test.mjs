@@ -1,6 +1,7 @@
 // While a turn runs on the Assistant's own thread, its model stops being one the hub can run: Queue is held back (a
 // queued message starts a turn of its own, on that model), its words kept and another asked for; a working one picked
-// clears the notice, and the same words then queue for it. On the real app over a real hub.
+// clears the notice, and the same words then queue for it. Stop is no part of what was held back, and a message queued
+// before stands over the notice as a shape of its own. On the real app over a real hub.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -9,6 +10,7 @@ import { J, cmd, rows, sleep, waitFor } from "./asks-interactive-world.mjs";
 import { chipOf, closePicker, openPicker, pickRow } from "./model-picker-ui.mjs";
 
 const ROW = `document.querySelector('.cmp-model')`;
+const QUEUE = `document.querySelector('.cmp > .qs')`;
 const FIELD = `document.querySelector('.comp [contenteditable]')`;
 const queueBtn = `[...document.querySelectorAll('.comp .sendc button')].find((b) => b.textContent.trim() === 'Queue')`;
 
@@ -33,6 +35,14 @@ test("queued mid-turn on a model that cannot run: held back, and a working one p
     // demo/seed.mjs: a reply told over minutes, so the turn runs for as long as this takes.
     cmd(hub, "thread.send", { thread: own, text: "show me a long stream 600" });
     await app.until(`!!(${queueBtn})`, 60_000);
+    // The hub says it runs before it has its account's key, and one turned off until then ends the turn: only a turn the
+    // node has told something of runs on without its account.
+    await app.until(`(__pill.the().thread(${J(own)})?.pieces ?? []).some((p) => ["thinking", "text"].includes(p.entry?.kind))`, 60_000);
+    await app.run(`(${FIELD}.focus(), true)`);
+    await app.send("Input.insertText", { text: "queued before" });
+    await app.run(`((${queueBtn}).click(), true)`);
+    const before = await waitFor("a message queued while its model runs", () => (queued().length ? queued() : null));
+    await app.until(`!!${QUEUE}`, 10_000);
     cmd(hub, "account.turn_off", { account: "Anthropic" });
     await app.until(`__pill.the().read("settings.defaults", {}).then((d) => d.assistant_own_runs === false && !!d.runs_on)`, 20_000);
     assert.equal(row().model, "Sonnet 5.5", "the premise: its row still names it");
@@ -42,10 +52,18 @@ test("queued mid-turn on a model that cannot run: held back, and a working one p
     await app.send("Input.insertText", { text: "after this turn" });
     // The page reads the defaults again as the account's row comes to it: a moment for that, then one press.
     await sleep(1_500);
-    await app.run(`((${queueBtn}).click(), true)`);
+    // Stop pressed right after it is asked for: the press before it sent nothing, so it is no second tap of that one. It
+    // is refused here, so the turn runs on.
+    await app.run(`(() => { const p = __pill.the(), o = p.send.bind(p); window.__stops = 0; p.send = (n, a, x) => (n === "thread.interrupt" ? (window.__stops++, { answer: Promise.resolve({ ok: false }) }) : o(n, a, x)); return true; })()`);
+    await app.run(`((${queueBtn}).click(), document.querySelector('.comp .sendc .stp').click(), true)`);
     await app.until(`!!${ROW}`, 10_000).catch(() => null);
     assert.match(await app.run(`${ROW}?.textContent ?? ''`), /^Model unavailable/, `held back: ${J(queued())}`);
-    assert.deepEqual(queued(), [], "nothing is queued");
+    const round = await app.run(`[${ROW}, document.querySelector('.cmp form.comp')].map((e) => getComputedStyle(e).borderRadius)`);
+    assert.equal(round[0], round[1], "said on a shape as round as the composer's under it");
+    assert.equal(await app.run("window.__stops"), 1, "Stop answers at once after a press held back");
+    const stood = await app.run(`[${QUEUE}, ${ROW}, document.querySelector('.cmp form.comp')].map((e) => { const r = e.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, round: getComputedStyle(e).borderRadius }; })`);
+    assert.deepEqual([stood[0].round, stood[1].top - stood[0].bottom, stood[2].top - stood[1].bottom], [round[1], 8, 8], `the queue is whole too, each as far from the next: ${J(stood)}`);
+    assert.deepEqual(queued(), before, "nothing more is queued");
     assert.match(await app.run(`${FIELD}.textContent`), /after this turn/, "its words stay");
 
     await closePicker(app);
@@ -53,9 +71,10 @@ test("queued mid-turn on a model that cannot run: held back, and a working one p
     await pickRow(app, "Gemini 3 Pro");
     await closePicker(app);
     await app.until(`!${ROW}`, 10_000);
+    assert.deepEqual(await app.run(`[${QUEUE}, document.querySelector('.cmp form.comp')].map((e) => getComputedStyle(e).borderRadius)`), ["16px 16px 0px 0px", "0px 0px 16px 16px"], "one shape again");
     assert.equal(row().state, "running", "all of it while the turn runs");
     await app.run(`((${queueBtn}).click(), true)`);
-    const [sent] = await waitFor("the message queued", () => (queued().length ? queued() : null));
+    const sent = await waitFor("the message queued", () => queued()[before.length]);
     assert.deepEqual(sent, { text: "after this turn", model: "Gemini 3 Pro" });
     cmd(hub, "thread.interrupt", { thread: own });
   } finally {

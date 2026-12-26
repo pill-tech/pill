@@ -126,7 +126,6 @@
      touch pill's height, settings2.css), so a place's name sits in a pill nearer its width (the phone's, picker-rows.css).
      That edge is the gap to the words' row, so the row takes none of its own. Its ends round by 18 across and 22 down:
      less the 4px edge, the painted pill's ends are 18px circles (a 999px radius would draw them 22 wide by 18 tall). */
-  .bd .app.r27:not(.phn) .comp>.comp-r{margin-top:0}
   .bd .app.r27:not(.phn) .comp .comp-r .u-btn:is(.u-mp-chip,.u-mp-place):not(.pkp *){height:44px;border-block:4px solid transparent;border-inline:0;border-radius:18px/22px;background-clip:padding-box}
 }
 /* The kit's model and place chips (`--u-tap`, 44 under a finger) keep the composer's 32px row on that short window too;

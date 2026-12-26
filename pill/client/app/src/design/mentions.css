@@ -1,11 +1,11 @@
-/* Tags (@): the list that opens at the caret over the composer, the tags a message being written carries, and the tags
-   in a sent message. A role reads as its initial in one of the ten user hues on its own tint; a model as its harness's
+/* Tags (@): the list that opens at the caret over the composer, and the tags in a sent message (one being written is drawn
+   under its own letters: composer-next.css). A role reads as its initial in one of the ten user hues on its own tint; a model as its harness's
    mark; a project as its own icon (its picture, glyph or initial). Type is the interface's (--t-ui), names in --t-name, and the list's look is the model picker's. */
 
 /* the mark: a role's initial, 20 square (never a bare dot), or a harness's mark at 16 */
 .mna{display:inline-grid;place-items:center;flex:none;width:20px;height:20px;border-radius:6px;
   background:color-mix(in srgb,var(--c) 18%,transparent);color:var(--c);font:var(--t-name);font-size:11px;line-height:1}
-.mnp .pg,.mns .pg,.mnt .pg{width:16px;height:16px;flex:none;color:var(--text-2)}
+.mnp .pg,.mnt .pg{width:16px;height:16px;flex:none;color:var(--text-2)}
 .mnt .pg{vertical-align:-3px}
 
 /* the list over the composer, at the caret */
@@ -52,35 +52,9 @@
 span.mnp-ic{display:inline-grid;place-items:center;background:color-mix(in srgb,var(--text) 10%,transparent);color:var(--text-2);
   font:var(--t-name);font-size:11px;line-height:1}
 svg.mnp-ic{padding:2px;color:var(--text-2)}
-.mnc>.mnp-ic{margin-left:4px}
 @media (prefers-reduced-motion:reduce){.mnp{transition:none}}
 
-/* the tags a message being written carries: above the field, as citations are; each takes itself out */
-.mns{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 6px;padding:0;list-style:none}
-.chip.mnc{height:28px;gap:6px;margin:0;padding:0 2px 0 4px;border:0;background:var(--step);max-width:100%}
-.mnc .mnl{min-width:0;overflow:hidden;text-overflow:ellipsis;font:var(--t-name)}
-.mnc>.pg{margin-left:4px}
-.mnc .mnx{width:24px;height:24px;border-radius:999px;color:var(--text-2)}
-.mnc .mnx:hover{color:var(--text);background:var(--control)}
-.mnc .mnx:focus-visible{outline:2px solid var(--text);outline-offset:-2px}
-/* Under a finger (a phone, or a coarse pointer on the desktop frame) each tag's x is a 44 square laid out inside its tag:
-   over the label's last 8, flush with the tag's right edge, its mark 8 in from it, never hung past the tag. A hung x sat
-   under the next tag and under the wrapped row, and the phone's chip edge (board9a.css `.phn .chip{height:44px;
-   margin-inline:-10px;border-width:10px}`, (0,2,0), winning over `.chip.mnc` by its `@scope (.bd)` proximity; board9c's
-   scope stops at `.th`) hung every tag 10 past its edge, the first one cut by the strip (it scrolls, app.css)
-   (waves/active #29183). A tag is its own box on the line and the rows keep 12 between them, so a 44 x meets no other
-   tag's and no other row's. The strip's own room for the x's 6 above and below, and its 44 floor, are app.css's
-   (`.bd .app.r27>.th>.cmp>:is(.acs,.mns)`). The x is square under a finger: a round one is hit only inside its circle,
-   so its 44 box's corners were the strip's. */
-.phn .mns{row-gap:12px}
-.phn .mns>.chip.mnc{height:32px;margin:0;border:0}
-.phn .mns .mnc .mnx{width:44px;height:44px;margin:-6px -2px -6px -14px;padding:0 8px 0 0;border-radius:0;justify-items:end}
-.phn .mns .mnc .mnx:hover{background:none}
 @media (pointer:coarse){
-  .bd .app.r27:not(.phn) .mns{row-gap:12px}
-  .bd .app.r27:not(.phn) .mns>.chip.mnc{height:32px;margin:0;border:0}
-  .bd .app.r27:not(.phn) .mns .mnc .mnx{width:44px;height:44px;margin:-6px -2px -6px -14px;padding:0 8px 0 0;border-radius:0;justify-items:end}
-  .bd .app.r27:not(.phn) .mns .mnc .mnx:hover{background:none}
   /* a finger on a tablet as on a phone: the @ list's rows a thumb can take */
   .mni{min-height:44px}
 }

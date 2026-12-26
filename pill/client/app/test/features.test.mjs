@@ -61,6 +61,7 @@ test("Inbox History, Background auto-compact (on by default there, so its off sw
     { id: "integration_subscriptions", stage: "Redpill" },
     { id: "composer_superpowers", stage: "Stable" },
     { id: "routines_ux_v2", stage: "Redpill" },
+    { id: "composer_ux_v2", stage: "Redpill" },
     { id: "onboarding_flow", stage: "Stable" },
     { id: "local_signin_adopt", stage: "Redpill" },
     { id: "settings_search_ask_agent", stage: "Redpill" },
@@ -95,6 +96,27 @@ test("hasFeature reads the line's status as it is now", () => {
   globalThis.__features.status = { features: WIRE };
   assert.equal(F.hasFeature("inbox_history"), false, "moved to a hub that does not say it");
   globalThis.__features.status = null;
+});
+
+test("The composer's citations, a finger's button for them and its expanded draft each wait for the hub's word; the rest of it does not", () => {
+  const src = source("thread/Composer.tsx");
+  assert.match(src, /const uxV2 = createMemo\(\(\) => hasFeature\("composer_ux_v2"\)\);/);
+  assert.equal((src.match(/composer_ux_v2"/g) ?? []).length, 1, "asked in one place");
+  // Threads, outcomes and tasks: nothing is read, listed or taken without it.
+  // And only for the @ list: a `/` list reads none of it.
+  assert.match(src, /const citing = createMemo\(\(\) => \(text\(\), uxV2\(\) && listing\(\) && menu\.getMatch\(\)\?\.trigger === "@" && !editing\(\)\)\);/);
+  assert.match(src, /usePicksLoaded\(\(\) => \(citing\(\) \? \{ kind: "item"[^\n]* : null\), \["title", "project", "state"\]\);/);
+  for (const kind of ["thread", "outcome"]) assert.match(src, new RegExp(`useRowsLoaded\\("${kind}", \\(\\) => \\(citing\\(\\) \\? \\{ kind: "${kind}"[^\n]* : null\\)\\);`), kind);
+  assert.match(src, /usePage\("items", \(\) => \(citing\(\) \? \{\} : null\)\);/);
+  assert.equal((src.match(/citeGroupsOf\(/g) ?? []).length, 1);
+  assert.match(src, /if \(!citeReady\(\)\) return \(citeShown = \[\]\);\s*const groups = citeGroupsOf\([\s\S]{0,700}?const held = heldOrder\(was \?\? \[\], groups\);/);
+  assert.match(src, /<Show when=\{uxV2\(\) && touchOnly\(\) && !editing\(\)\}>\s*<button type="button" class="ib comp-at"/);
+  // The expanded draft: its two states are read through the word, so a welcome that takes it back closes the box.
+  assert.match(src, /const tall = \(\) => uxV2\(\) && longDraft\(\);\s*const expanded = \(\) => uxV2\(\) && opened\(\);/);
+  // Measured only with it, and never while the box is opened.
+  assert.match(src, /if \(!el \|\| !uxV2\(\) \|\| opened\(\) \|\| !text\(\)\) return;/);
+  assert.equal((src.match(/\b(?:longDraft|opened)\(\)/g) ?? []).length, 3, "never read past it");
+  assert.equal((src.match(/(?<!-)\buxV2\b/g) ?? []).length, 9, "its own line and eight readers");
 });
 
 test("Inbox History's address is the Inbox until a welcome says otherwise, and what reads it follows each welcome", () => {

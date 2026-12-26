@@ -817,6 +817,16 @@ export async function openApp({ quiet = false, long = 0, entries = 0, threads = 
   };
 }
 
+/**
+ * A phone's thread nobody writes in rests its composer as one line (`.comp-rest`), its model and place chips put away:
+ * its words given the focus, as a tap gives it, and the row of controls waited for. Nothing on a wider frame.
+ */
+export async function openComposer(app) {
+  await app.until(`!!document.querySelector('.cmp > form.comp #msg')`, 15_000);
+  await app.run(`(document.querySelector('.app.phn .cmp > form.comp #msg')?.focus(), true)`);
+  await app.until(`!document.querySelector('form.comp.comp-rest')`, 5_000);
+}
+
 /** The `room` for a test or a screenshot script that wakes turns: the lean seed's first turns and its own, at once. */
 export const WAKE_ROOM = 48;
 /**

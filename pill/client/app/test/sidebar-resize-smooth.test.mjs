@@ -498,7 +498,7 @@ test("a thread's breakpoint is a token: no container query on the pane's parts g
   assert.ok(agAll > agStep, "board9a's `.ag>:not(.hd){margin-left:0}`, after the step, in its @scope, under no @container or @media");
   assert.match(stripCss(src("design/mobile-composer-fixes.css")), /\.bd form\.comp \.comp-t>\.tools\{display:inline-flex[;}]/, "the composer's tools at every width");
   const comp = src("thread/Composer.tsx");
-  assert.match(comp, /<div class="comp-t">\s*<span class="tools">/, "a thread's `.tools`: the composer's, right in `.comp-t`");
+  assert.match(comp, /<div class="comp-t comp-bar">\s*<span class="tools">/, "a thread's `.tools`: the composer's, right in `.comp-t`");
   for (const f of readdirSync(resolve(here, "../src/thread"), { recursive: true }).map(String).filter((f) => f.endsWith(".tsx"))) {
     const tsx = readFileSync(resolve(here, "../src/thread", f), "utf8");
     assert.doesNotMatch(tsx, /class(?:List)?=\{?["'`][^"'`]*(?<![\w-])chips(?![\w-])/, `thread/${f} draws no .chips`);

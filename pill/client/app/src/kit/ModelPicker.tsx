@@ -362,7 +362,8 @@ export function ModelPicker(props: ModelPickerProps): JSX.Element {
         <Show when={value().model && (markIdOf(chipHarness()) || chipIcon())}>
           <HarnessMark harness={chipHarness()} icon={chipIcon()} />
         </Show>
-        <span class="u-mp-chip-n">{face().name}</span>
+        {/* What it is called with no room for either a name or its mark (`data-short`, a composer's narrowest row). */}
+        <span class="u-mp-chip-n" data-short={value().model ? undefined : W.title}>{face().name}</span>
         <Show when={face().source}>
           <ChipSource name={face().source} />
         </Show>

@@ -207,8 +207,13 @@ function hostBeforeCaret(root: HTMLElement): HTMLElement | null {
 
 /** Ranges over the field's code, inline and fenced. */
 function codeRanges(root: HTMLElement): Range[] {
-  const { text, nodes } = wordsOf(root);
-  if (!text.includes("`") && !text.includes("~~~")) return [];
+  const words = wordsOf(root);
+  if (!words.text.includes("`") && !words.text.includes("~~~")) return [];
+  return rangesAt(words, codeSpans(words.text));
+}
+
+/** Ranges over places in the field's words, as the reader counts them (`wordsOf`). */
+function rangesAt({ nodes }: { nodes: Array<{ node: Text; at: number }> }, places: readonly { start: number; end: number }[]): Range[] {
   const out: Range[] = [];
   const point = (offset: number): [Text, number] | null => {
     let lo = 0;
@@ -223,7 +228,7 @@ function codeRanges(root: HTMLElement): Range[] {
     const { node, at } = nodes[best]!;
     return [node, Math.min(offset - at, node.data.length)];
   };
-  for (const s of codeSpans(text)) {
+  for (const s of places) {
     const a = point(s.start);
     const b = point(s.end);
     if (!a || !b) continue;
@@ -342,8 +347,8 @@ function ChipView(props: { token: Token; /** How the file goes, where that is kn
     const p = t().type === "paste" ? pasteOf(t().value) : null;
     if (!p) return null;
     const label = pasteLabel(p.text);
-    const at = label.indexOf(" · ");
-    return { label, kind: label.slice(0, at), count: label.slice(at), icon: PASTE_ICON[detectPasteKind(p.text)], title: `${pasteMetrics(p.text)} · ${pastePreview(p.text, 80)}` };
+    const at = label.indexOf(", ");
+    return { label, kind: label.slice(0, at), count: label.slice(at + 1), icon: PASTE_ICON[detectPasteKind(p.text)], title: `${pasteMetrics(p.text)}\n${pastePreview(p.text, 80)}` };
   });
   // A vault entry's chip: its kind's mark, from the chip as it was put in, else (a draft given back) from the vault.
   const vaultKind = useVaultKind(() => (t().type === "vault" ? t().value : null));
@@ -392,7 +397,7 @@ function ChipView(props: { token: Token; /** How the file goes, where that is kn
         <Show
           when={t().type === "ref"}
           fallback={
-            // A paste's kind as the noun, its lines quieter; read whole as `Log · 84 lines`.
+            // A paste's kind as the noun, its lines quieter; read whole as `Log 84 lines`.
             <Show when={paste()} fallback={t().label}>
               {(p) => (
                 <>
@@ -570,6 +575,11 @@ export function RichEditor(props: {
    * nothing in), false leaves it to the field as any paste (Smart Paste, `smartPaste.ts`).
    */
   onTextPaste?: (text: string) => boolean;
+  /**
+   * Where the tags (`@Review`) stand in the field's words: each is drawn there as a capsule, under its own letters, so a
+   * tag reads as one where it was written and nowhere else. They stay words: typed, cut and sent as before.
+   */
+  tagsIn?: (words: string) => readonly { start: number; end: number }[];
   children?: JSX.Element;
 }): JSX.Element {
   const ctl = createTokenInputController();
@@ -812,10 +822,34 @@ export function RichEditor(props: {
     props.onFiles?.(files);
   };
 
+  // The tags' capsules: one box a drawn line of each, in the words' own coordinates, on a layer under them.
+  let caps: HTMLElement | undefined;
+  const paintTags = () => {
+    if (!el || !caps) return;
+    const words = props.tagsIn ? wordsOf(el) : null;
+    const at = words ? (props.tagsIn!(words.text) ?? []) : [];
+    if (!at.length) {
+      if (caps.firstChild) caps.replaceChildren();
+      return;
+    }
+    const box = (caps.parentElement ?? el).getBoundingClientRect();
+    const put: HTMLElement[] = [];
+    for (const r of rangesAt(words!, at))
+      for (const b of r.getClientRects()) {
+        if (b.width < 1) continue;
+        const cap = document.createElement("i");
+        cap.className = "rte-tag";
+        cap.style.cssText = `left:${b.left - box.left}px;top:${b.top - box.top + el.scrollTop}px;width:${b.width}px;height:${b.height}px`;
+        put.push(cap);
+      }
+    caps.replaceChildren(...put);
+    caps.style.transform = `translateY(${-el.scrollTop}px)`;
+  };
   const mark = () => {
     if (!el) return;
     marked.set(api, codeRanges(el));
     paintMarks();
+    paintTags();
   };
   let marking = 0;
   const markSoon = () => {
@@ -827,6 +861,16 @@ export function RichEditor(props: {
     marked.delete(api);
     paintMarks();
   });
+  // The tags follow what makes one (the roles read in, a tag picked), the field's width and its scroll.
+  createEffect(
+    () => props.tagsIn,
+    () => markSoon(),
+  );
+  const onFieldScroll = () => {
+    if (caps && el) caps.style.transform = `translateY(${-el.scrollTop}px)`;
+  };
+  const sized = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => markSoon());
+  onCleanup(() => sized?.disconnect());
 
   /** A paste's ids that resolve, made chips in place: one undo step, so Cmd+Z gives the raw ids back. */
   const chipPaste = (before: Value, after: Value) => {
@@ -1417,6 +1461,9 @@ export function RichEditor(props: {
         d.addEventListener("input", dropPlaceholder, true);
       }}
     >
+      <span class="rte-tags" aria-hidden="true">
+        <span ref={(e: HTMLElement) => (caps = e)} />
+      </span>
       <TokenInput
         controller={ctl}
         codec={codec}
@@ -1519,6 +1566,8 @@ export function RichEditor(props: {
               s?.removeAllRanges();
               s?.addRange(r);
             };
+            e.addEventListener("scroll", onFieldScroll, { passive: true });
+            sized?.observe(e);
             queueMicrotask(mark);
             queueMicrotask(() => sayFiles());
           }}

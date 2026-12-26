@@ -71,14 +71,19 @@ for (const [view, width, height, finger] of VIEWS) {
       await go({ project, screen: { kind: "new" } });
       assert.equal(await app.run(`!!document.querySelector('.comp .u-mp-chip')`), false, "no model chip in a project");
       const alone = await app.run(LOOK);
-      assert.deepEqual(alone, { name: "Home Sandbox", badge: "+3 failovers", word: true, cut: false, inside: true, tall: 18, centred: true, fit: "0", spill: false, label: SAID, title: SAID });
-      // Narrower than its words: the word goes, the name is still whole. Narrower still: only then the name is cut.
+      // A phone's row holds Attach, Speak and Send beside it: the count alone there.
+      const room = view !== "phone";
+      assert.deepEqual(alone, { name: "Home Sandbox", badge: "+3 failovers", word: room, cut: false, inside: true, tall: 18, centred: true, fit: room ? "0" : "1", spill: false, label: SAID, title: SAID });
+      // Narrower than its words: the word goes, the name is still whole. Narrower still, never a stub of it: its mark for
+      // its name, the count beside it all the same.
       const tight = await narrow(finger ? 180 : 170);
       assert.deepEqual([tight.word, tight.cut, tight.inside, tight.fit, tight.spill], [false, false, true, "1", false], J(tight));
       const tighter = await narrow(110);
-      assert.deepEqual([tighter.word, tighter.cut, tighter.inside, tighter.fit, tighter.spill], [false, true, true, "1", false], J(tighter));
+      assert.deepEqual([tighter.word, tighter.cut, tighter.inside, tighter.fit, tighter.spill], [false, false, true, "1", false], J(tighter));
+      const drawn = await app.run(`(() => { const on = (q) => !!${CHIP}.querySelector(q)?.getClientRects().length; return [on('.u-mp-place-n'), on('.u-mp-place-i'), on('.u-mp-place-b')]; })()`);
+      assert.deepEqual(drawn, [false, true, true], "its mark and its count");
       const wide = await narrow(0);
-      assert.deepEqual([wide.word, wide.cut, wide.fit], [true, false, "0"], "the word is back with the room");
+      assert.deepEqual([wide.word, wide.cut, wide.fit], [room, false, room ? "0" : "1"], "the word is back with the room");
 
       // The open list: the inherited row and the auto row by the first and its count, the rest in order under it.
       await app.run(`${CHIP}.click()`);
@@ -210,7 +215,7 @@ for (const [view, width, height, finger] of VIEWS) {
         await app.run(`__pill.go(${J({ project, screen: { kind: "new" } })})`);
         await app.until(`!!${CHIP}?.querySelector('.u-mp-place-b')`, 25_000);
         await settled();
-        await reads(`${CHIP}.querySelector('.u-mp-place-b')`, CHIP, COUNT, `${dir}, the chip`);
+        await reads(`${CHIP}.querySelector('.u-mp-place-b')`, CHIP, view === "phone" ? "+3" : COUNT, `${dir}, the chip`);
         await app.run(`${CHIP}.click()`);
         await app.until(`document.querySelectorAll('.pkp.plp .u-mp-order').length === 2`, 10_000);
         await settled();

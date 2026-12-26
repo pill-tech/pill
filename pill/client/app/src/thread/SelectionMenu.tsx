@@ -50,7 +50,11 @@ const CITE_TALLEST = 220;
 
 /** The thread or channel chat a selection's words are in, and the row at its foot the dock stands in for. */
 const hostOf = (root: HTMLElement) => root.closest<HTMLElement>(".th,.cctr");
-const footRow = (root: HTMLElement) => hostOf(root)?.querySelector(":scope>.cmp>.comp>.comp-r,:scope>.ccfoot")?.getBoundingClientRect();
+const footRow = (root: HTMLElement) => {
+  const row = hostOf(root)?.querySelector(":scope>.cmp>.comp>.comp-bar,:scope>.ccfoot");
+  // A phone's composer at rest has no row of its own (`comp-rest`, composer-next.css): its one line is the whole box.
+  return (row?.closest(".comp-rest") ?? row)?.getBoundingClientRect();
+};
 
 /** A reason a vocabulary term was not added, as the member reads it. */
 function notAdded(a: { ok: boolean; output?: unknown; reason?: unknown }): string {

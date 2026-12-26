@@ -73,7 +73,10 @@ function NoteChip(props: { draft: string; note: PendingNote }): JSX.Element {
               }}
             >
               <Ic i={props.note.voice ? "i-mic" : "i-note"} class="ic s" />
-              <span class="acw">{where()}</span>
+              {/* The file's own name and its line: a path cut at its end lost the line, which is what tells two apart. */}
+              <span class="acw" title={where()}>
+                {where().replace(/^.*\//, "")}
+              </span>
               <span class="acm">{props.note.text}</span>
             </button>
             <button type="button" class="ib" aria-label={`Remove the comment on ${where()}`} onClick={remove}>

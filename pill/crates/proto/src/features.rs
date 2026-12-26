@@ -222,6 +222,10 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // redesign (the list's groups, a routine's page, its form's order) is
     // drawn on every hub.
     redpill("routines_ux_v2", "Routines UX v2: All projects on Home's list, Duplicate routine, safe one-shot Test run, next-runs preview with daily-limit warning, and unsaved draft restore"),
+    // The rest of the composer's redesign is drawn on every hub: these two
+    // are lived with first. What they put in the words is a reference as a
+    // drag makes, which a hub from before takes too.
+    redpill("composer_ux_v2", "The composer's @ citing threads, outcomes and tasks, and a long draft expanded to the thread's height"),
     // The hub takes both whatever is said here (`ask.edit` of an outward
     // draft, `integration.secret_lease_unlock`); one from before refuses
     // them once the ask is answered, so the app offers them only where said.

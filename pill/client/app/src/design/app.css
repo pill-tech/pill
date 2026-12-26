@@ -77,13 +77,13 @@ html[data-mode=paper],html[data-mode=paper] body{background:#F4F4F1;color-scheme
    under a long outcome list: the header and list take their content's height, and the composer's row (the composer
    `align-self:end` in it) is at least the composer's height, so it sits under the list, never over its last rows */
 .bd .app.r27>.main.dk{grid-template-rows:max-content max-content minmax(max-content,1fr)}
-/* The project page's composer is a thread's: one box (the form), its tags and @ list on the box's edge and 6 over it,
+/* The project page's composer is a thread's: one box (the form), its strips and @ list on the box's edge and 6 over it,
    never board10e's panel round an inset step (screens.css `.cmp`/`.comp` :where(.s10e)), which a task's note input
    (`.itm .comp`) keeps. The page is not drawn on a phone. (itm_01MA7M89RHVATHK4CCDFE089JT) */
 .bd .app.r27>.main.dk>.cmp{position:relative;display:flex;flex-direction:column;padding:0;border-radius:0;background:none;--step:var(--panel);--surf:var(--ground)}
 .bd .app.r27>.main.dk>.cmp>.comp{display:flex;flex-direction:column;margin-left:0;padding:8px;border-radius:12px;background:var(--panel);--step:var(--control);--surf:var(--panel)}
-.bd .app.r27>.main.dk>.cmp>:is(.acs,.mns){position:relative;z-index:2;min-height:40px;padding:6px 10px 6px 4px;margin-block:-6px 0;margin-inline:-4px -10px}
-@media (pointer:coarse){.bd .app.r27>.main.dk>.cmp>:is(.acs,.mns){min-height:44px}}
+.bd .app.r27>.main.dk>.cmp>.acs{position:relative;z-index:2;min-height:40px;padding:6px 10px 6px 4px;margin-block:-6px 0;margin-inline:-4px -10px}
+@media (pointer:coarse){.bd .app.r27>.main.dk>.cmp>.acs{min-height:44px}}
 /* a screen drawn by its own board (`.s10e`...) sits outside 9c's scope, which is what gives `.main` its grid area */
 .bd .app.r27>.main{grid-area:main;grid-row:1/-1}
 /* the thread takes the main pane's place; its turns scroll, its header and composer stay */
@@ -156,12 +156,12 @@ html[data-u-kb] .bd .app.r27>.th>.desk[data-desk=new]~.cmp{--_cmp-desk:20px}
 /* And structurally bounded where those fall short (a short window with the keys up, two queued messages and a wrapped
    row of chips, waves/active #26622 P2-4): the turns give up their room first (their flex basis is 0, so they never
    share a shrink with the composer), then the composer itself, inside which only the strips over the box (the queued
-   strip, the attached chips, the tags) give up height, each kept to a row and scrolling in itself. The box (the words
+   strip, the attached chips) give up height, each kept to a row and scrolling in itself. The box (the words
    at their cap, the model row, its corners) never does: it stays whole inside the thread, above the keys. */
 .bd .app.r27>.th>.cmp{display:flex;flex-direction:column;max-height:100%}
 .bd .app.r27>.th>.cmp[data-more]{flex:0 1 auto;min-height:0}
 .bd .app.r27>.th>.cmp>*{flex:none}
-.bd .app.r27>.th>.cmp>:is(.qs,.acs,.mns){flex:0 1 auto;min-height:32px;overflow-y:auto;overscroll-behavior:contain}
+.bd .app.r27>.th>.cmp>:is(.qs,.acs){flex:0 1 auto;min-height:32px;overflow-y:auto;overscroll-behavior:contain}
 /* A brief over the box gives up height the same way, down to its own folded line (a 36px row in 4px either side, 44px
    on a phone): unfolded, that line stays and what is under it scrolls (r5a-core.css), so the message and Start are
    never pushed out of the thread. It is clipped only while unfolded: as it folds, its line glides down from above the
@@ -169,20 +169,18 @@ html[data-u-kb] .bd .app.r27>.th>.desk[data-desk=new]~.cmp{--_cmp-desk:20px}
 .bd .app.r27>.th>.cmp>.brc{box-sizing:border-box;display:flex;flex-direction:column;flex:0 1 auto;min-height:44px}
 .bd .app.r27>.th>.cmp>.brc:has(.brt[aria-expanded=true]){overflow:clip}
 .bd .app.r27.phn>.th>.cmp>.brc{min-height:52px}
-/* A strip that scrolls clips what stands past its box, whether it scrolls or not: the phone's 44px Remove on a 32px tag
-   (mentions.css `.phn .mns .mnc .mnx`, 6px over its top and bottom, flush with its end) and a chip's focus ring. The chips'
-   strips keep that room inside their own box (padding), given back by margins: laid out where they were, the whole
-   44px hit and the ring drawn. Over the Desk (`z-index: 1`, its pal's feet on the composer's top edge on a new
-   discussion), or the Remove's top would be the Desk's to a finger. 4px at its start for an attachment's ring
-   (`.acb:focus-visible`); the 10px at its end is for the attachments' strip (`.acs`, its last remove's ring), the tags'
-   x ending flush inside its tag. Squeezed (a short window, the keys up), its floor is still a whole 32px row inside that room
+/* A strip that scrolls clips what stands past its box, whether it scrolls or not: a chip's 44px Remove under a finger and
+   its focus ring. The chips' strip keeps that room inside its own box (padding), given back by margins: laid out where it
+   was, the whole 44px hit and the ring drawn. Over the Desk (`z-index: 1`, its pal's feet on the composer's top edge on a
+   new discussion), or the Remove's top would be the Desk's to a finger. 4px at its start for an attachment's ring
+   (`.acb:focus-visible`), 10px at its end for its last remove's. Squeezed (a short window, the keys up), its floor is still a whole 32px row inside that room
    (44px with it), as it was before the room. The queued strip keeps its own 4px for its rows' rings.
-   (itm_01MA5VY7PV0YMF07E4EFJAN3RH). Under a mouse the room is 40px, a 28px tag and its 6px either side, so the box sits
-   6 under the tags as it does under a finger's 44 (a 32px tag); a phone and a finger keep the 44px hit.
+   (itm_01MA5VY7PV0YMF07E4EFJAN3RH). Under a mouse the room is 40px, a 28px chip and its 6px either side; a phone and a
+   finger keep the 44px hit.
    (itm_01MA7M89RHVATHK4CCDFE089JT) */
-.bd .app.r27>.th>.cmp>:is(.acs,.mns){position:relative;z-index:2;min-height:40px;padding:6px 10px 6px 4px;margin-block:-6px 0;margin-inline:-4px -10px}
-.bd .app.r27.phn>.th>.cmp>:is(.acs,.mns){min-height:44px}
-@media (pointer:coarse){.bd .app.r27:not(.phn)>.th>.cmp>:is(.acs,.mns){min-height:44px}}
+.bd .app.r27>.th>.cmp>.acs{position:relative;z-index:2;min-height:40px;padding:6px 10px 6px 4px;margin-block:-6px 0;margin-inline:-4px -10px}
+.bd .app.r27.phn>.th>.cmp>.acs{min-height:44px}
+@media (pointer:coarse){.bd .app.r27:not(.phn)>.th>.cmp>.acs{min-height:44px}}
 .bd .app.r27>.th>.cmp>.comp{display:flex;flex-direction:column}
 /* The kit menu's sheet under the library's pointer driver (a mouse or a trackpad at a phone's width: a finger always
    gets its scroll-snap driver, @ui-sdk/core sheet.js `usesScrollSnap`) stands in its host, as the model picker's
@@ -250,7 +248,6 @@ html:is([data-u-kb],[data-u-kb-bar]) [popover]:not([data-keyboard]):has(>.u-menu
 .comp-r{position:relative}
 /* the model chip keeps 12 clear of the composer it is drawn on, 8 on a phone (clear76, pill-lint): board 9a's foot
    painted it 8 and 4 in (the composer's padding) */
-.comp>.comp-r{padding-left:4px}
 /* the picker: wide, a popover over its chip (16a, 680 at most); on a phone one sheet from the bottom (16a "Open on a
    phone: one sheet"), its body scrolling */
 .bd .pkp.upop:not(.hdp,.dmp,.adf){width:min(680px,calc(100vw - 16px));max-height:min(560px,calc(100dvh - 16px));overflow-y:auto}

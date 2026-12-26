@@ -7,7 +7,7 @@
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import { Portal, type JSX } from "@solidjs/web";
 import type { Json, Row } from "@pill/sync";
-import { lineReady, send, status, the, useHealth, useRow, useRows, useRowsLoaded } from "../sync";
+import { lineReady, send, status, the, useHealth, usePage, usePicksLoaded, useRow, useRows, useRowsLoaded } from "../sync";
 import { sendSaid } from "../shell/sendSaid";
 import { needsPinOnReply, noteJoined } from "./messageable";
 import { effectiveThreadRole, inheritedTarget, placeWaitsOnRole, projectHiveRole } from "./execLocation";
@@ -25,7 +25,7 @@ import {
   TriggerMenuStatus,
   createTriggerMenuController,
 } from "@ui-sdk/solid/trigger-menu";
-import { mentionsIn, modelCandidates, projectCandidates, roleCandidates, withoutTag } from "./mentions";
+import { mentionsIn, modelCandidates, projectCandidates, roleCandidates, tagPlaces } from "./mentions";
 import type { Candidate, Mention } from "./mentions";
 import { brief, go, phone, place, setBrief } from "../route";
 import type { Brief } from "../route";
@@ -60,6 +60,8 @@ import { Bolts } from "../kit/ModelPicker";
 import { fallbacksOf } from "../settings/effortPick";
 import type { SetWith, SpeedWith } from "./effortChoice";
 import { useChosenThreads, useThreadReaching } from "../settings/Reach";
+import { citeGroupsOf, citeWaits, heldOrder, isCiteKey } from "./citable";
+import type { Cite, CiteGroup } from "./citable";
 import { VoiceButton } from "../dictation/VoiceButton";
 import { dictatingIn, useVoiceHost } from "../dictation/voiceHost";
 import { VoiceComposerBar } from "../dictation/VoiceComposerBar";
@@ -93,6 +95,7 @@ import { MODIFIERS, focusGivenBack, watchKeysTaken } from "./keysTaken";
 import { MODAL } from "../shell/WhatsNew";
 import { holdReload } from "../shell/unsaved";
 import { openedByKey } from "../shell/focusBack";
+import { isApplePlatform } from "../shell/newShortcut";
 import { openSystem } from "../settings/Settings";
 import { useAuthOf } from "../settings/Auth";
 import { useHubSetup } from "../shell/hub";
@@ -125,12 +128,13 @@ import { queuePlan, runOnPick, sameTarget, sendRuns, sourceWaits, stampOf, steer
 import type { ExecutionTarget, QueueStep, SendHow, Target } from "./handoffHints";
 import { clampTop, hubPlace, movable, reorder, slotAt, stepTo } from "./queuedOrder";
 import type { Pending, SteerAnswer } from "./pending";
-import { shouldSubmitOnEnter, useTouchOnlyPointer } from "./composerKeys";
+import { shouldQueueOnEnter, shouldSubmitOnEnter, useTouchOnlyPointer } from "./composerKeys";
 import { isStopping, requestStop } from "./stopping";
 import { SecretComposerGuard, calmSecretGuard, guardSecretWords } from "./SecretComposerGuard";
 import { fillSecretInThread, handOverToAsk, hasOpenSecret, secretAskBlocked } from "../asks/SecretPart";
 import { looksSecret } from "../asks/secretGuard";
 import { openAsk } from "../asks/openAsk";
+import { Kbd } from "../kit/Button";
 import { toast } from "../kit/Toast";
 import { IDLE, browsing, draftAfterMove, historyBlocked, historyKey, historyMoved, mayEnter, movesCaret, prependOlder } from "./composerHistory";
 import type { HistoryState, Step } from "./composerHistory";
@@ -204,6 +208,13 @@ function plain(full: string, allowBrief = true, allowAttached = true, allowInlin
     .join(" ");
 }
 
+/** Queue's key, as this machine writes it. */
+const QUEUE_KEYS = isApplePlatform() ? "\u2318\u21E7\u21B5" : "Ctrl+Shift+Enter";
+/** How long a phone's composer keeps its controls open once the words let the focus go. */
+const REST_AFTER_MS = 300;
+/** How long after a send a press on Stop is still that send's second tap. */
+const STOP_AFTER_SEND_MS = 600;
+
 /** How far a pointer goes before a press on a queued row becomes a drag (a click or a tap stays one). */
 const DRAG_SLOP = 4;
 /** How near the list's top or bottom edge a dragged row scrolls it, and how far it scrolls a frame at most. */
@@ -256,8 +267,11 @@ function Queued(props: {
   /** Send now taken by the running turn: the reader's own say, as a Send is (the thread goes to its end). */
   onSent?: () => void;
 }): JSX.Element {
-  // Folded until it is opened (T5): its head says how many wait.
+  // Folded until it is opened (T5): its head says how many wait, and what goes next.
   const [open, setOpen] = createSignal(false);
+  // Under a finger a row ends in one More, as a phone's: three 44px controls a row leave a tablet's message no room.
+  const touchOnly = useTouchOnlyPointer();
+  const inMenu = () => phone() || touchOnly();
   // What the strip draws for a drag: the row lifted, its top in the list, and the slot it would land in.
   const [drag, setDrag] = createSignal<{ id: string; top: number; height: number; slot: number } | null>(null, { ownedWrite: true });
   // The order a move just drew, held (grid order, no row moved in the page) until the queue draws it: the queue's
@@ -287,7 +301,9 @@ function Queued(props: {
   // Edited back into the composer as its words alone: never one carrying comments or references (its words would drop
   // them), nor the device's own copy of one sent with what it carries (`carries`), on its way to the hub, whose uploads
   // and references the hub has not kept yet.
-  const editable = (m: Row) => m.carries !== true && !(mayCarryAttached(m) && readAttached(str(m.text)));
+  // Nor any of the device's own copies (`local`): the hub gives the message an id of its own, and an edit named by this one
+  // is refused, its words lost. The button comes with the hub's row.
+  const editable = (m: Row) => m.local !== true && m.carries !== true && !(mayCarryAttached(m) && readAttached(str(m.text)));
   // Where a queued message runs, moved (`thread.queued_edit` with its words as they are, so nothing it says is lost):
   // onto the picker's target, or back to wherever the line runs before it (none). Only the member's own words from the
   // app: an edit forgets a joined channel message's parts (`via_parts`), and one carrying comments or references is sent
@@ -331,7 +347,7 @@ function Queued(props: {
         if (rev < c.rev) continue;
         done.push(id);
         const kept = all.find((q) => str(q.id) === id);
-        if (kept && !targetTook(targetOf(kept), c.asked)) toast("Switch not saved · Hub update needed");
+        if (kept && !targetTook(targetOf(kept), c.asked)) toast("Switch not saved, hub update needed");
       }
       if (done.length) setChecking((was) => {
         const next = new Map(was);
@@ -576,10 +592,17 @@ function Queued(props: {
         <span class="qi">
           <Ic i="i-chev" class="ic s chv" />
         </span>
-        <span>Queued</span>
-        <span class="qe">
-          <span class="qn">{props.items.length}</span>
+        <span class="qhl">
+          Queued <span class="qn">{props.items.length}</span>
         </span>
+        {/* Folded, the line says what goes next: the first message's own words, cut to the line. */}
+        <Show when={!open() && props.items[0]}>
+          {(m) => (
+            <span class="qhp" title={plain(str(m().text), mayCarryBrief(m()), mayCarryAttached(m()), mayCarryInline(m()), mayCarryDictated(m()))}>
+              {plain(str(m().text), mayCarryBrief(m()), mayCarryAttached(m()), mayCarryInline(m()), mayCarryDictated(m()))}
+            </span>
+          )}
+        </Show>
       </button>
       <Show when={open()}>
         <ol
@@ -624,6 +647,9 @@ function Queued(props: {
                     onKeyDown={(e) => onKey(e, m())}
                   >
                     <Ic i="i-grip" class="ic s" />
+                    <span class="qgn num" aria-hidden="true">
+                      {props.items.findIndex((x) => str(x.id) === id()) + 1}
+                    </span>
                   </button>
                   <span class={{ qc: true, "qc-x": !!props.plan.get(id())?.switches }}>
                     <Show when={dictatedText(str(m().text), mayCarryBrief(m()), mayCarryAttached(m()), mayCarryDictated(m()))}>
@@ -690,7 +716,7 @@ function Queued(props: {
                   </span>
                   {/* On the phone the row ends in one thing, "More": a menu titled with the message, which holds the row's
                       actions, so the message keeps its one line and the row its 44px (T5). */}
-                  <Show when={phone()}>
+                  <Show when={inMenu()}>
                     <span class="qa qa-more">
                       <Menu
                         onAction={(v) => {
@@ -731,7 +757,7 @@ function Queued(props: {
                       </Menu>
                     </span>
                   </Show>
-                  <Show when={!phone()}>
+                  <Show when={!inMenu()}>
                   <span class="qa">
                     {/* A message carrying comments or references is sent as it is: its words alone would drop them. */}
                     <Show when={editable(m())}>
@@ -789,8 +815,6 @@ export function TagMark(props: { role: boolean; label: string; harness: string |
     </Show>
   );
 }
-
-const markOf = (c: Candidate) => ({ role: c.mention.kind === "role", project: c.mention.kind === "project", icon: c.icon, label: c.label, harness: c.harness, hue: c.hue });
 
 /** What leads a suggestion in the @ list: a role's own Pill Pal (its small cut, 28 tall), a model's harness mark, a project's icon. */
 function SuggestionMark(props: { c: Candidate; project: string | null }): JSX.Element {
@@ -938,6 +962,8 @@ export function Composer(props: {
   };
   // Whether the queued message edited was read before a brief (`queuedParts`): its edit is re-signed there.
   let editBriefed = false;
+  /** Where the message edited stands in the queue shown, from 1; 0 once it is gone from it. */
+  const editingAt = () => queued().findIndex((q) => str(q.id) === editing()) + 1;
   const [choice, setChoice] = createSignal<Choice>({ model: null, harness: null, effort: null, place: null, target: null });
   // A new discussion starts where the project's discussions run, until somewhere else is picked.
   const [picked, setPicked] = createSignal(false);
@@ -1068,6 +1094,23 @@ export function Composer(props: {
       queueMicrotask(() => autoFocus(0));
     },
   );
+  // A phone's composer rests as one line while nobody writes in it, and opens its row of controls once the words have
+  // the focus. A press on one of them takes the focus off the words (iOS gives it to no button), so it closes a moment
+  // later, and never while something the composer opened is up.
+  const [writing, setWriting] = createSignal(false, { ownedWrite: true });
+  let restTimer = 0;
+  onCleanup(() => clearTimeout(restTimer));
+  const wrote = () => (clearTimeout(restTimer), setWriting(true));
+  const restSoon = () => {
+    clearTimeout(restTimer);
+    restTimer = window.setTimeout(() => {
+      if (!box?.isConnected) return;
+      // The focus still in it: its own leaving asks again. A picker or a list of its open: until that closes.
+      if (box.contains(document.activeElement)) return;
+      if (box.querySelector("[aria-expanded=true]")) return restSoon();
+      setWriting(false);
+    }, REST_AFTER_MS);
+  };
   const boxAnchor = { getBoundingClientRect: () => box?.getBoundingClientRect() ?? new DOMRect() };
   // Files pasted anywhere on the page outside a field come here, while chips may be added.
   const taker: PasteTaker = {
@@ -1367,7 +1410,7 @@ export function Composer(props: {
       }),
     );
   });
-  const compartments = useRows("compartment", () => ({ kind: "compartment" }));
+  const { rows: compartments, loaded: compartmentsLoaded } = useRowsLoaded("compartment", () => ({ kind: "compartment" }));
   const firstCandidates = createMemo(() =>
     inProject()
       ? roleCandidates(roles(), projectId())
@@ -1386,6 +1429,12 @@ export function Composer(props: {
   const [tagPicks, setTagPicks] = createSignal<string[]>([], { ownedWrite: true });
   const tags = createMemo(() => mentionsIn(text(), candidates(), tagPicks()));
   const mentions = (): Mention[] => tags().map((t) => t.mention);
+  // Where the tags stand in the words, drawn there (`RichEditor` `tagsIn`): a new reader whenever what makes a tag changes.
+  const tagsIn = createMemo(() => {
+    const all = candidates();
+    const picks = tagPicks();
+    return (words: string) => tagPlaces(words, all, picks);
+  });
   /** The words to send, with the tags they carry when they carry any. */
   const said = (thread: string, words: string): Record<string, Json> => {
     const out: Record<string, Json> = { thread, text: words };
@@ -1399,6 +1448,94 @@ export function Composer(props: {
   // as words are typed), else as last said.
   const listing = () => menu.isOpen() || listingSig();
   const draftKey = () => props.thread ?? newDraftKey(props.project ?? null);
+  // Whether this hub offers what the redesigned composer is lived with first (`feat:composer_ux_v2`): the @ list's
+  // threads, outcomes and tasks with a finger's button for it, and a long draft expanded. Followed as each welcome says it.
+  const uxV2 = createMemo(() => hasFeature("composer_ux_v2"));
+  // What the @ list can put in the words beside a tag: a thread, an outcome or a task, as the chip a drag makes. Read
+  // only while the list is up, and offered only where the hub lets this thread carry it (`refScope`), as
+  // Attach reference is (`attach/Chips.tsx`).
+  // For the @ list alone: a `/` list cites nothing. Which list it is, the menu says (read again as words are typed: one
+  // may take the other's place without closing).
+  const citing = createMemo(() => (text(), uxV2() && listing() && menu.getMatch()?.trigger === "@" && !editing()));
+  // Every thread, though only the latest are offered: a helper's sealed work is found up its parents, however old.
+  const citeThreads = useRowsLoaded("thread", () => (citing() ? { kind: "thread", order: [{ field: "last_at", desc: true }] } : null));
+  const citeOutcomes = useRowsLoaded("outcome", () => (citing() ? { kind: "outcome", order: [{ field: "rank" }, { field: "created_rev" }] } : null));
+  // Every open task too, and never only the latest: those this thread may cite (a sealed compartment's, its own project's)
+  // may all be older than sixty of the others'. `citeGroupsOf` keeps the most offered, once it knows which may be.
+  const citeItems = usePicksLoaded(() => (citing() ? { kind: "item", where: { state: "open" }, order: [{ field: "created_rev", desc: true }] } : null), ["title", "project", "state"]);
+  usePage("items", () => (citing() ? {} : null));
+  // Nothing before the sealed compartments, the threads and the thread written to are known (one offered across a seal,
+  // then taken back); then ready until the list shuts, so a row that comes in meanwhile never empties it.
+  let citeLatched = false;
+  const citeReady = createMemo(() => (citeLatched = citing() && (citeLatched || (compartmentsLoaded() && citeThreads.loaded() && (!props.thread || !!props.row)))));
+  // Every kind read, and from then on until the list shuts: what matches nothing by now matches nothing.
+  let readLatched = false;
+  const citeRead = createMemo(() => (readLatched = citeReady() && (readLatched || (citeOutcomes.loaded() && citeItems.loaded()))));
+  // Those last offered, for the one chosen (`onSelect`, as the list shuts).
+  let citeShown: Cite[] = [];
+  const citeGroups = createMemo((was?: CiteGroup[]): CiteGroup[] => {
+    // A kind once it is read whole, and from then on: one more of it, not read yet, never takes the rest away.
+    const whole = (kind: string, read: { rows: () => Row[]; loaded: () => boolean }) => (was?.some((g) => g.label === kind) || read.loaded() ? read.rows() : []);
+    if (!citeReady()) return (citeShown = []);
+    const groups = citeGroupsOf(
+      { project: projectId(), row: props.row ?? null, self: props.thread },
+      { threads: citeThreads.rows(), outcomes: whole("Outcomes", citeOutcomes), items: whole("Tasks", citeItems), projects: m.projects(), compartments: compartments(), ownAssistant: str(m.workspace()?.assistant_thread) || null },
+    );
+    // In the order the list opened with.
+    const held = heldOrder(was ?? [], groups);
+    citeShown = held.flatMap((g) => g.items);
+    return held;
+  });
+  /** How many rows this composer's open list shows (the field names its list while it is open). */
+  const rowsShown = () => document.getElementById(field?.element()?.getAttribute("aria-controls") ?? "")?.querySelectorAll("[role=option]:not([hidden], .mni-more)").length ?? 0;
+  // The list says how many it holds as it opens and as a name is typed, never as these come in under it: said here. One
+  // held open for them (`status`) that still shows nothing shuts: the menu looks again only at the next key.
+  createEffect(citeRead, (read) => {
+    if (!read) return;
+    const f = requestAnimationFrame(() => {
+      const n = rowsShown();
+      if (n) announce(`${n} ${n === 1 ? "suggestion" : "suggestions"}. Up and Down to choose, Enter to insert`);
+      else if (menu.isOpen()) menu.close();
+    });
+    return () => cancelAnimationFrame(f);
+  });
+  /** The keys the menu takes for its rows while it is open: Enter, and those that step through them (Ctrl+N and Ctrl+P on
+   *  Apple's alone, as the menu has it: elsewhere Ctrl+N is a new thread's). */
+  const isListKey = (e: KeyboardEvent) =>
+    ["Enter", "ArrowUp", "ArrowDown", "PageUp", "PageDown"].includes(e.key) || (isApplePlatform() && e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && (e.key === "n" || e.key === "p"));
+  // It takes them even with no row to put in or step to: one held open for what is still read, which nobody sees, shuts
+  // first, so Enter sends (or starts a line under a finger) and the rest move the caret. Heard on the window, before the
+  // menu's own on the document.
+  const enterPast = (e: KeyboardEvent) => {
+    if (!isListKey(e) || e.isComposing || e.keyCode === 229 || !menu.isOpen()) return;
+    if (field?.element()?.contains(e.target as Node) && !rowsShown()) menu.close();
+  };
+  /** Whether the list keeps this key. By the menu's own word for its own keys: `enterPast` may have shut it in this same press. */
+  const listKeeps = (e: KeyboardEvent) => (isListKey(e) ? menu.isOpen() : listing());
+  window.addEventListener("keydown", enterPast, true);
+  onCleanup(() => window.removeEventListener("keydown", enterPast, true));
+  /**
+   * The list's own keys stop on every row it holds, those that wait for a name (`citeWaits`) too, which nobody sees: a
+   * step that ended on one (the list has moved by now, `data-highlighted`) is taken again, the same way, until it ends on
+   * a row that is seen. To the very last is to the last one seen. Heard on the box, past the list: the field's own keys
+   * (`RichEditor` `onKeyDown`) never hear one the list took.
+   */
+  let stepping = false;
+  const pastWaiting = (e: KeyboardEvent) => {
+    const onWaiting = () => !!document.querySelector(".mnp-c .mni-more[data-highlighted]");
+    if (stepping || !uxV2() || !onWaiting()) return;
+    const down = e.key === "ArrowDown" ? !e.metaKey : e.key === "PageDown" || (e.ctrlKey && e.key === "n");
+    const up = e.key === "ArrowUp" || e.key === "PageUp" || (e.key === "ArrowDown" && e.metaKey) || (e.ctrlKey && e.key === "p");
+    if (!down && !up) return;
+    // One after another, never one inside the last: a browser stops scripts called some forty deep, short of a long kind's end.
+    stepping = true;
+    try {
+      for (let left = document.querySelectorAll(".mnp-c .mni-more").length; left > 0 && onWaiting(); left--)
+        e.target?.dispatchEvent(new KeyboardEvent("keydown", { key: down ? "ArrowDown" : "ArrowUp", bubbles: true, cancelable: true }));
+    } finally {
+      stepping = false;
+    }
+  };
   // Counted as shown while it is (`draftShown`): one more for each composer showing it, one less as it goes or moves on.
   createEffect(draftKey, (key) => {
     shownDrafts.set(key, (shownDrafts.get(key) ?? 0) + 1);
@@ -1637,7 +1774,7 @@ export function Composer(props: {
     field.insertPaste(pasteChipFor(p));
     unmark?.();
     calmSecretGuard(props.thread ?? null);
-    announce(`Paste kept · ${pasteMetrics(words)}`);
+    announce(`Paste kept, ${pasteMetrics(words)}`);
     return true;
   };
   // The paste open in its editor (`PasteModal`): its id, and its chip's own (one paste may have two chips).
@@ -1712,7 +1849,7 @@ export function Composer(props: {
       closePaste();
       const undo = field.replacePasteChip(at.id, words, at.tokenId);
       sync();
-      toast({ text: "Paste expanded", subtitle: pasteMetrics(words), actions: [{ label: "Undo", run: () => void (undo() ? sync() : toast("Edited since · Undo unavailable")) }], undoShortcut: true });
+      toast({ text: "Paste expanded", subtitle: pasteMetrics(words), actions: [{ label: "Undo", run: () => void (undo() ? sync() : toast("Edited since, undo unavailable")) }], undoShortcut: true });
     },
     remove: () => removeOpenPaste(),
   };
@@ -1724,16 +1861,19 @@ export function Composer(props: {
     closePaste();
     const undo = field.removePasteChip(at.id, at.tokenId);
     sync();
-    toast({ text: "Paste removed", subtitle: p ? pasteMetrics(p.text) : undefined, actions: [{ label: "Undo", run: () => void (undo() ? sync() : toast("Edited since · Undo unavailable")) }], undoShortcut: true });
+    toast({ text: "Paste removed", subtitle: p ? pasteMetrics(p.text) : undefined, actions: [{ label: "Undo", run: () => void (undo() ? sync() : toast("Edited since, undo unavailable")) }], undoShortcut: true });
   }
   // Stepping through the member's past messages (Up and Down, `composerHistory.ts`): read as keys come, never drawn.
   // While a past message is shown, the draft is the one stashed as the history was entered, not what the field holds.
   let hist: HistoryState = IDLE;
   // Whether a past message is shown (Up), as a signal too: the Dictated pill is the draft's, never a past message's.
   const [browsingNow, setBrowsingNow] = createSignal(false, { ownedWrite: true });
+  // How many messages back the one shown is (1: the last one sent), for the row to say.
+  const [histBack, setHistBack] = createSignal(0, { ownedWrite: true });
   const setHist = (h: HistoryState) => {
     hist = h;
     setBrowsingNow(browsing(h));
+    setHistBack(browsing(h) ? h.snapshot.length - h.index : 0);
   };
   // Counts what may make an answer the hub gives the history late stale: any key but a modifier, an edit, another
   // draft, a send, a press in the words. An answer is used only if nothing counted since it was asked for.
@@ -1878,6 +2018,43 @@ export function Composer(props: {
   // Comments and references waiting in the draft: sent with the words as one message.
   const extras = () => (editing() ? { notes: [], refs: [] } : { notes: notesFor(draftKey()), refs: refsFor(draftKey()) });
   const hasExtras = () => extras().notes.length + extras().refs.length > 0;
+  // A long draft: whether its words are past what the box shows, and whether the box was opened up to the thread's own
+  // height to write it. Closed again by Escape, the same button, or the words going; neither on a hub that does not
+  // offer it.
+  const [longDraft, setTall] = createSignal(false, { ownedWrite: true });
+  const [opened, setExpanded] = createSignal(false, { ownedWrite: true });
+  const tall = () => uxV2() && longDraft();
+  const expanded = () => uxV2() && opened();
+  // Measured against the box's own cap, so never while it is opened (the cap is the thread's then): as its words change,
+  // as it is closed again, and as the box is resized (`measureSoon`, from its observer).
+  let measureFrame = 0;
+  onCleanup(() => cancelAnimationFrame(measureFrame));
+  const measureSoon = () => {
+    cancelAnimationFrame(measureFrame);
+    measureFrame = requestAnimationFrame(() => {
+      const el = field?.element();
+      if (!el || !uxV2() || opened() || !text()) return;
+      // Against its cap, not its own height: a chip's edge stands a few px past a short draft's lines.
+      setTall(el.scrollHeight > parseFloat(getComputedStyle(el).maxHeight) + 1);
+    });
+  };
+  createEffect(
+    () => [text(), expanded()] as const,
+    ([words]) => {
+      if (!words) (setTall(false), setExpanded(false));
+      measureSoon();
+    },
+  );
+  const toggleTall = () => {
+    setExpanded(!expanded());
+    field?.focus(true);
+    // A project's page scrolls, with the composer at its end: kept in view as it grows.
+    const page = box?.closest(".main.dk");
+    if (page) requestAnimationFrame(() => (page.scrollTop = page.scrollHeight));
+  };
+  /** A phone's thread nobody writes in now (nor picks a vault item or a snippet for), nothing in its words and its model known (or its
+   *  project's to pick). */
+  const rests = () => phone() && !!props.thread && !writing() && !over() && !text().trim() && !hasExtras() && !editing() && !vaultOpen() && !snippetsOpen() && !voiceOn() && !whySent() && !openSecretAsk() && (inProject() || !!current().model);
   // Attach is the system file chooser itself: each chosen file goes up at the caret, and the input is cleared for the next pick.
   const fileInput = createFileInputController();
   const [over, setOver] = createSignal(false);
@@ -1973,18 +2150,6 @@ export function Composer(props: {
     if (g.notes.length || g.refs.length) restoreAttached(draftKey(), g.notes, g.refs);
     field?.load(words);
   });
-  // Takes a tag out: its words from the text, and the pick.
-  const untag = (key: string, label: string) => {
-    if (!field) return;
-    // An edit of the message shown: it is the draft from here on.
-    setHist(IDLE);
-    histGen++;
-    field.load(withoutTag(field.value, label, candidates().map((c) => c.label), candidates().filter((c) => tagPicks().includes(c.key)).map((c) => c.label)));
-    setText(field.value);
-    if (!editing()) keepTyped(field.value);
-    setTagPicks(tagPicks().filter((k) => k !== key));
-    field.focus();
-  };
   /**
    * The hub refused a new thread's first message: the thread is left with nothing in it and goes, so no empty "New
    * thread" stays behind. Only ever on the hub's explicit no, never on an error of the page's own; and only while it
@@ -2236,11 +2401,6 @@ export function Composer(props: {
   );
   // "Send as words" pressed: the next send goes past the guard once.
   let pastGuard = false;
-  /**
-   * `take`: Send pressed on this composer's own recording (the bar's Send while it is written down, or the tick swiped
-   * up while it records): the recording is taken from the mic (`detach`, `stopAndDetach`) only once nothing else holds
-   * the send back, and the message waits on it as on a file (`sendLater`), the composer free at once.
-   */
   /** What is missing outside a project, in words: the model its picker shows cannot run, or none is picked. */
   const unpickedWords = () => (current().model ? "Model unavailable" : "No model picked");
   /** Nothing to run on: what to do about it, in reach of the words, which stay. Nothing is sent. */
@@ -2254,6 +2414,17 @@ export function Composer(props: {
     announce(unpickedWords());
     openPicker?.();
   };
+  // When Send, Steer or Queue was last pressed: Stop takes Steer's seat once the words are gone, so a second tap of the
+  // same press must never stop the turn it was just sent into. Told by when the tap was made, not by when it is heard: one
+  // kept waiting while a slow phone draws what was sent is no later press. That is its `pointerdown`'s time: iOS stamps
+  // the click itself when the page gets to it. A key's click, or a script's, has no press before it and is its own time.
+  let pressedAt = -Infinity;
+  let stopDownAt: number | null = null;
+  /**
+   * `take`: Send pressed on this composer's own recording (the bar's Send while it is written down, or the tick swiped
+   * up while it records): the recording is taken from the mic (`detach`, `stopAndDetach`) only once nothing else holds
+   * the send back, and the message waits on it as on a file (`sendLater`), the composer free at once.
+   */
   const submit = (how: "send" | "queue", take?: () => DictationHandle | null): boolean | void => {
     histGen++;
     // The hub is swapping its binary: what was typed stays, and goes once it is back.
@@ -2319,6 +2490,8 @@ export function Composer(props: {
       }
       setUnpicked(null);
     }
+    // Past every guard: a press that sent nothing never holds Stop back.
+    if (take || text().trim() || hasExtras()) pressedAt = performance.now();
     const lane = props.thread ?? leadFor(draftKey())?.id ?? null;
     if (take) {
       if (!field) return;
@@ -2475,7 +2648,7 @@ export function Composer(props: {
         // Kept once the draft holds the words, so its own loading never lets them go (`dropKeptTail`).
         if (empty && b) keepBriefTail(id, briefHead(b), tail);
         const lost = empty ? "" : b ? "Brief not restored" : "";
-        const told = [why, lost].filter(Boolean).join(" · ");
+        const told = [why, lost].filter(Boolean).join(". ");
         if (mounted && draftKey() === id) setWhySent(told);
         else noteSendError(id, told);
       };
@@ -2970,10 +3143,10 @@ export function Composer(props: {
   sayNote(whyTarget);
   sayNote(whySent, (w) => w !== STILL_SENDING);
   sayNote(() => (!voiceOn() && dictationSaid()?.owner === mic ? dictationSaid()!.why : ""));
-  /** A strip or a brief stands over the box (the queued messages, the tags, the chips): the pane's styles make room for it (app.css). */
-  const more = createMemo(() => (!!props.thread && queued().length > 0) || tags().length > 0 || !!carried() || carriesChips(draftKey()));
+  /** A strip or a brief stands over the box (the queued messages, a brief, the chips): the pane's styles make room for it (app.css). */
+  const more = createMemo(() => (!!props.thread && queued().length > 0) || !!carried() || carriesChips(draftKey()));
   return (
-    <div class="cmp" data-more={more() ? "" : undefined}>
+    <div class={["cmp cmp-one", editing() ? "cmp-editing" : "", expanded() ? "cmp-tall" : ""].filter(Boolean).join(" ")} data-more={more() ? "" : undefined}>
       <Show when={props.thread && queued().length > 0}>
         <Queued
           thread={props.thread!}
@@ -3011,24 +3184,6 @@ export function Composer(props: {
             }
           }}
         />
-      </Show>
-      <Show when={tags().length > 0}>
-        <ul class="mns" aria-label="Tagged">
-          <For each={tags()} keyed={(t) => t.key}>
-            {(t) => {
-              const c = () => candidates().find((x) => x.key === t().key);
-              return (
-                <li class="chip mnc">
-                  <Show when={c()}>{(cc) => <TagMark {...markOf(cc())} />}</Show>
-                  <span class="mnl">@{t().label}</span>
-                  <button type="button" class="ib mnx" aria-label={`Remove @${t().label}`} onClick={() => untag(t().key, t().label)}>
-                    <Ic i="i-x" class="ic s" />
-                  </button>
-                </li>
-              );
-            }}
-          </For>
-        </ul>
       </Show>
       <Show when={setup()}>
         {(n) => (
@@ -3087,6 +3242,22 @@ export function Composer(props: {
           submit("send");
         }}
       />
+      {/* A queued message taken into the words: said over them, with its place in the line and the way out, and the button
+          that ends it is Save. The queue itself folds away until then. */}
+      <Show when={editing()}>
+        <div class="cmp-ed">
+          <Ic i="i-edit" class="ic s" />
+          <span class="cmp-edt">Editing queued message</span>
+          <Show when={queued().length > 1 && editingAt() > 0}>
+            <span class="cmp-edn num">
+              {editingAt()} of {queued().length}
+            </span>
+          </Show>
+          <button type="button" class="btn cmp-edx" title="Cancel (Esc)" onClick={() => (clear(), field?.focus(true))}>
+            Cancel
+          </button>
+        </div>
+      </Show>
       <form
         ref={(el: HTMLFormElement) => {
           box = el;
@@ -3099,6 +3270,8 @@ export function Composer(props: {
           // the caret inside a past message shown: Up and Down go between its lines until its edge.
           const used = (e: Event) => {
             usedLast(taker);
+            if (e.type === "focusin" || writing()) wrote();
+            if (e.type === "pointerdown") restSoon();
             if (e.type === "pointerdown" && field?.element()?.contains(e.target as Node)) (histGen++, setHist(historyMoved(hist)));
           };
           // The focus gone from the words (a press elsewhere, a shortcut, another pane): what the hub gives the history
@@ -3106,15 +3279,21 @@ export function Composer(props: {
           const left = (e: FocusEvent) => {
             const words = field?.element();
             if (words?.contains(e.target as Node) && !words.contains(e.relatedTarget as Node | null)) histGen++;
+            restSoon();
           };
           // A reference dragged on the pointer (iPadOS, where the sidebar's rows start no drag of their own).
           refDropTarget(el, { accepts: takesRef, over: setOver, drop: takeRef });
+          el.addEventListener("keydown", pastWaiting);
+          const sized = new ResizeObserver(measureSoon);
+          sized.observe(el);
           el.addEventListener("pointerdown", used, true);
           el.addEventListener("focusin", used, true);
           el.addEventListener("focusout", left, true);
           window.addEventListener("drop", unring, true);
           window.addEventListener("dragend", unring, true);
           unbox = () => {
+            el.removeEventListener("keydown", pastWaiting);
+            sized.disconnect();
             el.removeEventListener("pointerdown", used, true);
             el.removeEventListener("focusin", used, true);
             el.removeEventListener("focusout", left, true);
@@ -3123,7 +3302,7 @@ export function Composer(props: {
             window.removeEventListener("dragend", unring, true);
           };
         }}
-        class={[over() ? "comp drop" : "comp", props.palIn ? "desk-in" : "", voiceOn() ? "comp-rec" : ""].filter(Boolean).join(" ")}
+        class={[over() ? "comp drop" : "comp", props.palIn ? "desk-in" : "", voiceOn() ? "comp-rec" : "", steers() || props.ranAhead || stopping() ? "comp-run" : "", hasExtras() ? "comp-has" : "", rests() ? "comp-rest" : "", expanded() ? "comp-tall" : "", tall() || expanded() ? "comp-long" : ""].filter(Boolean).join(" ")}
         data-voice-phase={voiceOn() ? voicePhase() : undefined}
         onDragEnter={dragOver}
         onDragOver={dragOver}
@@ -3164,25 +3343,14 @@ export function Composer(props: {
             {props.pal}
           </span>
         </Show>
-        <div class="comp-t">
-          <span class="tools">
-            {/* One Attach at every width: it opens the system file chooser in the same press, many files at once.
-                References come in by dragging them onto the composer. */}
-            <FileInput
-              class="atf"
-              controller={fileInput}
-              multiple
-              disabled={!!editing()}
-              onValueChange={(files: File[], d: { cancel: () => void }) => {
-                for (const f of files) field?.upload(f);
-                d.cancel();
-              }}
-            >
-              <FileInputTrigger class="ib" aria-label="Attach" title="Upload files">
-                <Ic i="i-plus" />
-              </FileInputTrigger>
-            </FileInput>
-          </span>
+        {/* The words have the composer's whole width; every control stands in the one row under them. */}
+        <div class="comp-w">
+          {/* Offered once the words are past what the box shows, and while it is open. */}
+          <Show when={(tall() || expanded()) && !voiceOn()}>
+            <button type="button" class="ib comp-full" aria-label="Expanded" aria-pressed={expanded() ? "true" : "false"} title={expanded() ? "Smaller (Esc)" : "Expanded"} onClick={toggleTall}>
+              <Ic i={expanded() ? "i-small" : "i-full"} class="ic s" />
+            </button>
+          </Show>
           <RichEditor
             id="msg"
             label={`Message ${props.name}`}
@@ -3223,18 +3391,18 @@ export function Composer(props: {
             onRefDrop={takesRef}
             onTextPaste={takePaste}
             onOpenPaste={openPaste}
-            onPasteRemoved={(undo) => void toast({ text: "Paste removed", actions: [{ label: "Undo", run: () => void (undo() ? sync() : toast("Edited since · Undo unavailable")) }], undoShortcut: true })}
+            onPasteRemoved={(undo) => void toast({ text: "Paste removed", actions: [{ label: "Undo", run: () => void (undo() ? sync() : toast("Edited since, undo unavailable")) }], undoShortcut: true })}
             touchOnly={touchOnly()}
             enterkeyhint={touchOnly() ? "enter" : undefined}
             onKeyDown={(e) => {
               // While the @ list is open, its keys are the list's: Enter and Tab take a tag, Escape closes it.
-              if (listing()) return;
+              if (listKeeps(e)) return;
               // Up and Down through the member's past messages here; Escape gives the draft back (`composerHistory.ts`).
               // Any key but a modifier makes what the hub gives the history late stale.
               if (!MODIFIERS.has(e.key)) histGen++;
               if (movesCaret(e.key)) setHist(historyMoved(hist));
               // A file still uploading in the draft is not stashed: its chip would not come back.
-              else if (field && (props.history || props.historyPage) && !historyBlocked(e, { listing: listing(), editing: !!editing(), thread: !!props.thread }) && (browsing(hist) || !field.serialized().pending)) {
+              else if (field && (props.history || props.historyPage) && !historyBlocked(e, { listing: listKeeps(e), editing: !!editing(), thread: !!props.thread }) && (browsing(hist) || !field.serialized().pending)) {
                 // Read only to enter it, with the caret where it may (never on a line move inside a draft): once in, the
                 // history is the one entered (`snapshot`).
                 const caret = field.caretPosition();
@@ -3257,6 +3425,11 @@ export function Composer(props: {
                   return;
                 }
               }
+              // Cmd/Ctrl+Shift+Enter: Queue's own key, where a turn runs.
+              if (shouldQueueOnEnter(e) && steers() && !editing()) {
+                e.preventDefault();
+                return void submit("queue");
+              }
               // On a phone Enter starts a new line and Send sends; Cmd/Ctrl+Enter sends everywhere (`composerKeys.ts`).
               if (shouldSubmitOnEnter(e, touchOnly())) {
                 e.preventDefault();
@@ -3264,22 +3437,30 @@ export function Composer(props: {
                 if (!e.metaKey && !e.ctrlKey && field?.inOpenFence()) return void field.newline();
                 submit("send");
               }
-              if (e.key === "Escape" && editing()) clear();
+              // Never the Escape that ends a composed word (229: one the IME holds).
+              if (e.key !== "Escape" || e.isComposing || e.keyCode === 229) return;
+              // Taken: the page's own Escape (a sidebar's picked rows let go) is not this press.
+              if (expanded()) return void (e.preventDefault(), setExpanded(false));
+              if (editing()) clear();
             }}
             onError={setWhySent}
             onFiles={setFiles}
             byPath={sentByPath()}
             chips={!editing()}
+            tagsIn={tagsIn()}
           >
             <TriggerMenu
               triggers={[
-                { char: "@", spaces: 3, maxLength: 48, insert: (item: { label: string }) => `@${item.label} ` },
+                // A tag is put in as its words; a thread, an outcome or a task as a chip (`onSelect`), its `@name` taken out.
+                { char: "@", spaces: 3, maxLength: 48, insert: (item: { label: string; value: string }) => (isCiteKey(item.value) ? "" : `@${item.label} `) },
                 // `/` at the start or after a space (never inside a word, a path or an address), one word long: a
                 // command, a snippet or the snippets' actions. What it does takes the `/query` out (`insert`), never a token.
                 // Last, and only where the hub offers it: without it a `/` is a character like any other.
                 ...(superpowers() ? [{ char: "/", boundary: "word" as const, maxLength: 32, pattern: /[a-z0-9-]/i, items: slashData(), filter: slashOffered, insert: () => "" }] : []),
               ]}
               controller={menu}
+              // Until every kind is read once, a name nothing matches yet keeps the list up rather than shut.
+              status={citeRead() || !citing() ? "idle" : "loading"}
               onOpenChange={(open: boolean, details: { trigger: string | null; cancel: () => void }) => {
                 // Inside a fenced block still open, a `/` is the code's own.
                 if (open && details.trigger === "/" && field?.inOpenFence()) return void details.cancel();
@@ -3287,6 +3468,11 @@ export function Composer(props: {
               }}
               onSelect={(key: string, details: { trigger: string }) => {
                 if (details.trigger === "/") return void queueMicrotask(() => runSlash(key));
+                if (isCiteKey(key)) {
+                  const ref = citeShown.find((c) => c.key === key)?.ref;
+                  if (ref) queueMicrotask(() => field?.insertChip(refChip(ref.kind, ref.id, ref.title)));
+                  return;
+                }
                 if (!tagPicks().includes(key)) setTagPicks([...tagPicks(), key]);
               }}
             >
@@ -3297,7 +3483,7 @@ export function Composer(props: {
               </Portal>
               {/* Over the composer, its start edge on the composer's: never chasing the caret off the box. */}
               <TriggerMenuContent
-                class={(st: { trigger: string | null }) => (st.trigger === "/" ? "mnp upop slp" : "mnp upop")}
+                class={(st: { trigger: string | null }) => (st.trigger === "/" ? "mnp upop slp" : uxV2() ? "mnp upop mnp-c" : "mnp upop")}
                 container={document.querySelector(".bd > .scr")}
                 anchor={boxAnchor}
                 side="top"
@@ -3305,8 +3491,8 @@ export function Composer(props: {
                 sideOffset={8}
                 collisionPadding={8}
               >
-                <TriggerMenuList class="mnli" aria-label={slashListing() ? "Commands and snippets" : inProject() ? "Roles and projects" : "Models and projects"}>
-                  {(st: { trigger: string | null; items: unknown }) => {
+                <TriggerMenuList class="mnli" aria-label={slashListing() ? "Commands and snippets" : `${inProject() ? "Roles" : "Models"}${uxV2() ? ", projects, threads, outcomes and tasks" : " and projects"}`}>
+                  {(st: { trigger: string | null; query: string; items: unknown }) => {
                     // Which list is open, for the list's name: the menu's own state, followed.
                     createEffect(
                       () => st.trigger === "/",
@@ -3314,6 +3500,7 @@ export function Composer(props: {
                     );
                     return (
                     <Show when={st.trigger === "/"} fallback={
+                      <>
                   <For each={tagGroups()} keyed={(g) => g.label}>
                     {(g) => (
                       <TriggerMenuGroup class="mng">
@@ -3332,6 +3519,25 @@ export function Composer(props: {
                       </TriggerMenuGroup>
                     )}
                   </For>
+                  <For each={citeGroups()} keyed={(g) => g.label}>
+                    {(g) => (
+                      <TriggerMenuGroup class="mng">
+                        <TriggerMenuGroupLabel class="mng-lbl">{g().label}</TriggerMenuGroupLabel>
+                        <For each={g().items} keyed={(c) => c.key}>
+                          {(c, at) => (
+                            <TriggerMenuItem class={citeWaits(at(), st.query) ? "mni mni-ref mni-more" : "mni mni-ref"} value={c().key} label={c().ref.title} disabled={citeWaits(at(), st.query)}>
+                              <span class="mnm" aria-hidden="true">
+                                <Ic i={c().icon} class="ic s" />
+                              </span>
+                              <span class="pkn">{c().ref.title}</span>
+                              <span class="pka">{c().where}</span>
+                            </TriggerMenuItem>
+                          )}
+                        </For>
+                      </TriggerMenuGroup>
+                    )}
+                  </For>
+                      </>
                     }>
                       <For each={st.items as SlashData} keyed={(g) => g.label}>
                         {(g) => (
@@ -3366,6 +3572,88 @@ export function Composer(props: {
               </TriggerMenuContent>
             </TriggerMenu>
           </RichEditor>
+        </div>
+        <Show when={whyHandoff()}>
+          <p class="why cmpw">
+            {whyHandoff()}
+          </p>
+        </Show>
+        <Show when={whyTarget()}>
+          <p class="why cmpw">
+            {whyTarget()}
+          </p>
+        </Show>
+        <Show when={whySent() === STILL_SENDING}>
+          <p class="why cmpw cmpi">
+            {whySent()}
+          </p>
+        </Show>
+        <Show when={whySent() && whySent() !== STILL_SENDING}>
+          <p class="why cmpw" data-refused="">
+            {whySent()}
+          </p>
+        </Show>
+        <Show when={!voiceOn() && dictationSaid()?.owner === mic}>
+          <p class="why cmpw vcw">
+            {dictationSaid()!.why}
+          </p>
+        </Show>
+        <div class="comp-t comp-bar">
+          <span class="tools">
+            {/* One Attach at every width: it opens the system file chooser in the same press, many files at once.
+                References come in by dragging them onto the composer. */}
+            <FileInput
+              class="atf"
+              controller={fileInput}
+              multiple
+              disabled={!!editing()}
+              onValueChange={(files: File[], d: { cancel: () => void }) => {
+                for (const f of files) field?.upload(f);
+                d.cancel();
+              }}
+            >
+              <FileInputTrigger class="ib" aria-label="Attach" title="Upload files">
+                <Ic i="i-plus" />
+              </FileInputTrigger>
+            </FileInput>
+            {/* A finger's way to the @ list, whose key is two layers down a phone's keyboard. */}
+            <Show when={uxV2() && touchOnly() && !editing()}>
+              <button type="button" class="ib comp-at" aria-label="Tag or cite" title="Tag or cite" onClick={() => (field?.focus(true), void menu.open({ trigger: "@" }))}>
+                <Ic i="i-at" />
+              </button>
+            </Show>
+          </span>
+          <Show when={!props.thread || (props.row && runsAsKnown())}>
+            <div class={dictated() && !voiceOn() && !browsingNow() ? "comp-r has-vcd" : "comp-r"}>
+              <Picker
+                value={current()}
+                onChange={change}
+                allowSource={sourcesOn()}
+                modelless={inProject()}
+                reaching={threadReach().reaching}
+                reachingIncomplete={threadReach().incomplete}
+                where={where()}
+                opener={(open) => (openPicker = open)}
+                // Opened by `/model`: once it closes, the words have the focus again, the caret where it was.
+                onClose={() => {
+                  if (!pickerBySlash) return;
+                  pickerBySlash = false;
+                  requestAnimationFrame(() => field?.focus(true));
+                }}
+              />
+              <Show when={dictated() && !voiceOn() && !browsingNow()}>
+                <DictatedPill onRemove={() => (setDictated(false), field?.focus(true))} />
+              </Show>
+            </div>
+          </Show>
+          {/* Up brought a past message back: said, with how far back it is and the key that gives the draft back. */}
+          <Show when={browsingNow() && !voiceOn()}>
+            <span class="comp-hst num">
+              <span>Past message</span>
+              <span class="comp-hsn">{histBack()} back</span>
+              <Kbd keys={["esc"]} />
+            </span>
+          </Show>
           <VoiceButton
             id={mic}
             quiet
@@ -3395,40 +3683,67 @@ export function Composer(props: {
             />
           </Show>
           <span class="sendc">
-            <Show when={steers() && !queuesInstead()}>
-              <button type="button" class="btn" disabled={hubUpdating()} onClick={() => submit("queue")}>
-                Queue
-              </button>
-            </Show>
             {/* A turn run ahead of the queue takes no steer (what is sent waits for its admitted turn), but stops; once
                 stopped, Stop rests until its end comes, the thread warm or queued again meanwhile. */}
             <Show when={steers() || !!props.ranAhead || stopping()}>
               <button
                 type="button"
-                class="ib tn"
+                class="ib tn stp"
+                title="Stop"
                 aria-label={stopping() ? "Stopping" : "Stop"}
                 disabled={stopping()}
                 aria-busy={stopping() ? "true" : undefined}
-                onClick={() => props.thread && requestStop(props.thread, turnId(), send, undefined, props.ranAhead ? (props.openSeq ?? null) : null)}
+                onPointerDown={(e) => (stopDownAt = e.timeStamp)}
+                onPointerCancel={() => (stopDownAt = null)}
+                onClick={(e) => {
+                  const made = e.detail > 0 ? (stopDownAt ?? e.timeStamp) : e.timeStamp;
+                  stopDownAt = null;
+                  if (props.thread && made - pressedAt > STOP_AFTER_SEND_MS) requestStop(props.thread, turnId(), send, undefined, props.ranAhead ? (props.openSeq ?? null) : null);
+                }}
               >
                 <Ic i="i-stop" class="ic sq" />
+              </button>
+            </Show>
+            <Show when={steers() && !queuesInstead() && !editing()}>
+              <button type="button" class="btn snd-w" disabled={hubUpdating()} title={`Queue for the next turn (${QUEUE_KEYS})`} aria-keyshortcuts="Meta+Shift+Enter Control+Shift+Enter" onClick={() => submit("queue")}>
+                Queue
               </button>
             </Show>
             <Show
               when={carried()}
               fallback={
                 <Show
-                  when={queuesInstead()}
+                  when={!editing()}
                   fallback={
-                    <button type="submit" class="ib tn snd" aria-label="Send" disabled={hubUpdating()} aria-busy={sending() ? "true" : undefined}>
-                      <Ic i="i-up" />
+                    <button type="submit" class="btn pri snd-sv" disabled={hubUpdating()} title="Save (Enter)">
+                      Save
                     </button>
                   }
                 >
+                <Show
+                  when={queuesInstead()}
+                  fallback={
+                    <Show
+                      when={steers()}
+                      fallback={
+                        <button type="submit" class="ib tn snd" aria-label="Send" disabled={hubUpdating()} aria-busy={sending() ? "true" : undefined}>
+                          <Ic i="i-up" />
+                        </button>
+                      }
+                    >
+                      {/* Into the turn that runs: said by its name, so Queue beside it is the other choice and not a riddle. */}
+                      <button type="submit" class="ib tn snd snd-w snd-st" aria-label="Steer" title="Send into this turn (Enter)" disabled={hubUpdating()} aria-busy={sending() ? "true" : undefined}>
+                        <Ic i="i-up" />
+                        <span class="snd-l">Steer</span>
+                      </button>
+                    </Show>
+                  }
+                >
                   {/* A pick staged for another target: what is sent waits for its own turn there, never steered. */}
-                  <button type="submit" class="btn pri snd-q" disabled={hubUpdating()} aria-label={`Queue for ${targetLabel(staged() ?? threadTarget())}`} title={`Queue · ${targetLabel(staged() ?? threadTarget())}`}>
+                  <button type="submit" class="btn pri snd-q snd-w" disabled={hubUpdating()} aria-label={`Queue for ${targetLabel(staged() ?? threadTarget())}`} title={`Queue for ${targetLabel(staged() ?? threadTarget())}`}>
                     Queue
                   </button>
+                </Show>
                 </Show>
               }
             >
@@ -3438,54 +3753,6 @@ export function Composer(props: {
             </Show>
           </span>
         </div>
-        <Show when={whyHandoff()}>
-          <p class="why cmpw">
-            {whyHandoff()}
-          </p>
-        </Show>
-        <Show when={whyTarget()}>
-          <p class="why cmpw">
-            {whyTarget()}
-          </p>
-        </Show>
-        <Show when={whySent() === STILL_SENDING}>
-          <p class="why cmpw cmpi">
-            {whySent()}
-          </p>
-        </Show>
-        <Show when={whySent() && whySent() !== STILL_SENDING}>
-          <p class="why cmpw" data-refused="">
-            {whySent()}
-          </p>
-        </Show>
-        <Show when={!voiceOn() && dictationSaid()?.owner === mic}>
-          <p class="why cmpw vcw">
-            {dictationSaid()!.why}
-          </p>
-        </Show>
-        <Show when={!props.thread || (props.row && runsAsKnown())}>
-          <div class={dictated() && !voiceOn() && !browsingNow() ? "comp-r has-vcd" : "comp-r"}>
-            <Picker
-              value={current()}
-              onChange={change}
-              allowSource={sourcesOn()}
-              modelless={inProject()}
-              reaching={threadReach().reaching}
-              reachingIncomplete={threadReach().incomplete}
-              where={where()}
-              opener={(open) => (openPicker = open)}
-              // Opened by `/model`: once it closes, the words have the focus again, the caret where it was.
-              onClose={() => {
-                if (!pickerBySlash) return;
-                pickerBySlash = false;
-                requestAnimationFrame(() => field?.focus(true));
-              }}
-            />
-            <Show when={dictated() && !voiceOn() && !browsingNow()}>
-              <DictatedPill onRemove={() => (setDictated(false), field?.focus(true))} />
-            </Show>
-          </div>
-        </Show>
       </form>
       <PasteModal
         paste={((at) => (at ? pasteOf(at.id) : null))(pasteOpen())}

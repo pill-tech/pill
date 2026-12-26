@@ -98,7 +98,7 @@ test("source: no blur trap, one shared editor (a quote's popover and a file's no
   assert.match(sm, /Math\.max\(EDGE, Math\.min\(p\.below \? p\.y : p\.foot \+ 8, window\.innerHeight - EDGE - CITE_TALLEST\)\)/, "the cite box below a tall selection is held whole on the screen (m1)");
   assert.match(SRC("thread/NoteEditCard.tsx"), /if \(closed\) return;\n\s*if \(words\(\) !== original && keepable\(words\(\)\)\) save\("flush"\);/, "a flush judges against what it opened with (P1-A, m4)");
   const app = SRC("design/app.css");
-  assert.match(app, /\.bd \.app\.r27>\.th>\.cmp>:is\(\.qs,\.acs,\.mns\)\{flex:0 1 auto;min-height:32px;overflow-y:auto;/);
+  assert.match(app, /\.bd \.app\.r27>\.th>\.cmp>:is\(\.qs,\.acs\)\{flex:0 1 auto;min-height:32px;overflow-y:auto;/);
   const css = SRC("design/dictation.css");
   assert.doesNotMatch(css, /\.cts[-{ .>:]/, "no rule of the tray is left");
   assert.doesNotMatch(css, /\.cte\{/, "a sent quote is drawn by inline-composer.css alone");
@@ -232,7 +232,7 @@ test("browser: quotes in the words, a quote's comment in its popover, a file's n
     await pressQuote(app, 1);
     await app.until(`!!document.querySelector('.icq-pop .nec textarea')`);
     await app.run(typeInto(".icq-pop .nec textarea", "Unsaved but sent"));
-    await app.run(`document.querySelector('.cmp button[aria-label=Send]').click()`);
+    await app.run(`document.querySelector('.cmp .sendc button.snd').click()`);
     await app.until(`window.__sent.some((s) => s.includes('Unsaved but sent'))`, 15_000);
     await app.until(`${QUOTES}.length === 0 && !document.querySelector('.icq-pop')`);
 
@@ -337,7 +337,7 @@ test("browser (fix round): the focus stays where it went, typed words survive a 
     await sleep(150);
     assert.equal(await app.run(openQuote), "Second passage", "the switch waits for the recording");
     await app.run(`(() => { const p = __pill.the(); if (p.__spy) return true; const o = p.send.bind(p); p.__spy = true; window.__sent = []; p.send = (n, a, x) => { window.__sent.push(JSON.stringify([n, a])); return o(n, a, x); }; return true; })()`);
-    await app.run(`window.__sent.length = 0; document.querySelector('.cmp button[aria-label=Send]')?.click(); true`);
+    await app.run(`window.__sent.length = 0; document.querySelector('.cmp .sendc button.snd')?.click(); true`);
     await sleep(300);
     assert.ok(await app.run(`!window.__sent.some((s) => s.includes('thread.send') || s.includes('Second passage'))`), "nothing sent from under the recording");
     assert.equal(await app.run(`${QUOTES}.length`), 2, "the quotes still there");
@@ -436,7 +436,7 @@ test("browser (Step 4b): words kept by a pagehide while the editor stays open su
     await app.run(typeInto(".icq-pop .nec textarea", "Typed, hidden, then sent"));
     await app.run(pagehide);
     await app.until(`${stored(0)} === 'Typed, hidden, then sent'`, 5_000);
-    await app.run(`window.__sent.length = 0; document.querySelector('.cmp button[aria-label=Send]').click(); true`);
+    await app.run(`window.__sent.length = 0; document.querySelector('.cmp .sendc button.snd').click(); true`);
     await app.until(`window.__sent.some((s) => s.includes('Typed, hidden, then sent'))`, 15_000);
     assert.ok(await app.run(`window.__sent.some((s) => s.includes('second, saved'))`), "the other quote's comment goes too");
     await app.until(`${QUOTES}.length === 0`);

@@ -153,7 +153,8 @@ for (const d of DEVICES) {
         assert.equal(folded.phn, d.phn, where("the phone's frame"));
         assert.equal(folded.coarse, d.finger, where("the pointer"));
         reachable(folded, where("folded"));
-        assert.ok(folded.brc.h <= 52.5 && folded.brc.h >= 43.5, where(`one line ${J(folded.brc)}`));
+        // Its line, 36 or 44 high, in 4 over and 5 under: the composer's own top, its hairline the last of those.
+        assert.ok(folded.brc.h <= 53.5 && folded.brc.h >= 44.5, where(`one line ${J(folded.brc)}`));
 
         // ---- unfolded
         await fold(true);

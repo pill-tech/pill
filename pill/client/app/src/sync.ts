@@ -699,6 +699,30 @@ export function usePicks(spec: () => ListSpec | null, fields: string[]): Accesso
   return value;
 }
 
+/**
+ * A few fields of every row a list holds (`id` among them), in its order, and whether the list has loaded: the copy has
+ * caught up with the hub and the worker has answered. `useRowsLoaded` for a long list read for its names alone, with no
+ * subscription per row.
+ */
+export function usePicksLoaded(spec: () => ListSpec | null, fields: string[]): { rows: Accessor<Row[]>; loaded: Accessor<boolean> } {
+  const asked = useSpec(spec);
+  const [value, setValue] = createSignal<Picks | undefined>(undefined, { ownedWrite: true });
+  createEffect(
+    () => asked(),
+    (s) => {
+      if (!s) {
+        setValue(undefined);
+        return;
+      }
+      const p = the();
+      setValue(() => p.picks(s, fields));
+      return p.watchPicks(s, fields, (v) => setValue(() => v));
+    },
+  );
+  const rows = createMemo(() => (value()?.keys ?? []).map((id) => ({ ...value()!.picked[id], id }) as Row));
+  return { rows, loaded: () => !!status()?.caughtUp && value() !== undefined };
+}
+
 /** Every row a list holds, each kept current: for lists a screen shows whole (asks, outcomes). */
 export function useRows(kind: string, spec: () => ListSpec | null): Accessor<Row[]> {
   return useRowsOf(kind, useList(spec));

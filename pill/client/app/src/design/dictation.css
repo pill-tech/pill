@@ -232,8 +232,9 @@ html[data-u-kb] .slm.cit{top:auto !important;bottom:calc(var(--kb,0px) + 8px);tr
 .slm-dock>.slb{gap:0;padding:0;background-color:var(--u-float);box-shadow:none;-webkit-user-select:none;user-select:none}
 .slm-dock>.slb .btn{min-height:44px;margin-block:-4px;padding-inline:12px;background-color:transparent;color:var(--u-text);white-space:nowrap}
 .slm-dock>.slb .btn:active{background-color:var(--u-float-step)}
-/* The row it stands in for is hidden meanwhile (SelectionMenu.tsx sets `data-sel-dock`), keeping its room: nothing moves. */
-.th[data-sel-dock]>.cmp>.comp>.comp-r,.cctr[data-sel-dock]>.ccfoot>*{visibility:hidden}
+/* The row it stands in for is hidden meanwhile (SelectionMenu.tsx sets `data-sel-dock`), keeping its room: nothing moves.
+   A phone's composer at rest is one line, its empty words in it. */
+.th[data-sel-dock]>.cmp>.comp>.comp-bar,.th[data-sel-dock]>.cmp>.comp-rest>.comp-w,.cctr[data-sel-dock]>.ccfoot>*{visibility:hidden}
 .slc{flex-direction:column;align-items:stretch;gap:8px;width:100%;padding:10px}
 .slc .ctq{white-space:normal;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical}
 .slr{display:flex;align-items:center;gap:4px}

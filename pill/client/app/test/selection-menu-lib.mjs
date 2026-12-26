@@ -154,7 +154,7 @@ export const selectWord = (which = "first", { event = "touch", at = THREAD } = {
 })()`;
 
 /** The toolbar as drawn, against the words selected, the pane they are in, and what a docked one stands beside or over:
- *  Jump to latest, the band's words, and the row at the pane's foot (`card`: the composer it is in). */
+ *  Jump to latest, the band's words, and the row at the pane's foot (`card`: the composer it is in, at rest the row itself). */
 export const MENU = `(() => {
   const m = document.querySelector('.slm');
   if (!m) return null;
@@ -164,7 +164,7 @@ export const MENU = `(() => {
   const seen = (e) => !!e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden';
   const pane = document.querySelector('.th .msgs, .cctr > .trx');
   const host = pane.closest('.th, .cctr');
-  const [jump, st, row] = [host.querySelector('.desk-band > .desk-dn'), host.querySelector('.desk-band > .desk-st'), host.querySelector(':scope > .cmp > .comp > .comp-r, :scope > .ccfoot')];
+  const [jump, st, row] = [host.querySelector('.desk-band > .desk-dn'), host.querySelector('.desk-band > .desk-st'), host.querySelector(':scope > .cmp > .comp-rest, :scope > .cmp > .comp > .comp-bar, :scope > .ccfoot')];
   const probe = m.appendChild(document.createElement('i'));
   probe.style.background = 'var(--u-float)';
   const float = getComputedStyle(probe).backgroundColor;
@@ -173,7 +173,7 @@ export const MENU = `(() => {
     cls: m.className, box: box(m), pane: box(pane), words: s.rangeCount && !s.isCollapsed ? box(s.getRangeAt(0)) : null,
     buttons: [...m.querySelectorAll('button')].map((b) => ({ text: b.textContent.trim(), h: Math.round(b.getBoundingClientRect().height), radius: parseFloat(getComputedStyle(b).borderRadius) })),
     dock: host.dataset.selDock ?? null, jump: jump && box(jump), card: box(row?.closest('.comp') ?? host),
-    status: st && { text: st.textContent.trim(), seen: seen(st) }, row: row && { box: box(row), seen: seen(row.matches('.ccfoot') ? row.querySelector('p') : row) },
+    status: st && { text: st.textContent.trim(), seen: seen(st) }, row: row && { box: box(row), seen: [...row.querySelectorAll(row.matches('.ccfoot') ? 'p' : 'button, .rte')].some(seen) },
     tone: cs.backgroundColor, float, bare: [...m.querySelectorAll('button')].every((b) => getComputedStyle(b).backgroundColor === 'rgba(0, 0, 0, 0)'),
     border: cs.borderTopWidth, edge: cs.borderTopColor, clip: cs.backgroundClip, shadow: cs.boxShadow, radius: parseFloat(cs.borderRadius), w: innerWidth, h: innerHeight,
   };

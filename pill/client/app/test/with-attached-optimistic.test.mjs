@@ -288,6 +288,6 @@ test("Composer: a message with what it carries is drawn as sent only where the n
 });
 
 test("Composer: Edit is offered by one rule on the phone and beside the row: never the device's own copy, nor a block its hub wrote", () => {
-  assert.match(composer, /const editable = \(m: Row\) => m\.carries !== true && !\(mayCarryAttached\(m\) && readAttached\(str\(m\.text\)\)\);/);
+  assert.match(composer, /const editable = \(m: Row\) => m\.local !== true && m\.carries !== true && !\(mayCarryAttached\(m\) && readAttached\(str\(m\.text\)\)\);/);
   assert.equal(composer.match(/<Show when=\{editable\(m\(\)\)\}>/g)?.length, 2);
 });

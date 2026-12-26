@@ -273,27 +273,39 @@ test("on a phone it is a sheet titled Model with Close that holds the page behin
     await app.until(`!${isOpen}`, 20_000);
     await app.send("Emulation.setTouchEmulationEnabled", { enabled: false });
 
-    step("390: squeezed, the chips give way in order; at the last step the name ellipsizes, its mark and chevron inside the pill");
+    step("390: squeezed, the chips give way in order: the place to its mark alone, then the model's chevron, and at that last step its name ellipsizes, its own mark inside the pill");
     await at(app, 390, 844);
     await app.until(`!!document.querySelector('.comp-r .pkc.plc')`, 15_000);
-    // The chip names the model a new thread starts on, its mark with it. A phone's two chips at their least (this one a
-    // mark, a chevron and no name; the place's name cut to five letters) take 166, so 150 would hold neither whole: 180
-    // is still past the last step, and far under any phone's own row.
+    // The chip names the model a new thread starts on, its mark with it.
     await app.until(`!!${chip}?.querySelector('.u-mp-mk')`, 15_000);
-    await app.run(`(document.querySelector('.comp-r').style.maxWidth = '180px', true)`);
-    await app.until(`document.querySelector('.comp-r').dataset.pkFit === '3'`, 20_000).catch(async () => assert.fail(`never at the last step: ${await app.run(`document.querySelector('.comp-r').dataset.pkFit`)}`));
-    const inside = (c) => `(() => { const c = ${c}; const r = c.getBoundingClientRect(); const ok = (e) => { if (!e) return true; const b = e.getBoundingClientRect(); return b.left >= r.left - 0.5 && b.right <= r.right + 0.5; }; const n = c.querySelector('.u-mp-chip-n'); return { ellipsis: getComputedStyle(n).textOverflow, cut: n.scrollWidth > n.clientWidth, mark: ok(c.querySelector('.u-mp-mk')), chevron: ok(c.querySelector(':scope > .u-ic')) }; })()`;
-    const squeezed = await app.run(inside(chip));
-    assert.deepEqual(squeezed, { ellipsis: "ellipsis", cut: true, mark: true, chevron: true }, `squeezed: ${J(squeezed)}`);
+    const row = `document.querySelector('.comp-r')`;
+    const squeezed = `(() => { const c = ${chip}, r = c.getBoundingClientRect(), n = c.querySelector('.u-mp-chip-n'), on = (e) => !!e?.getClientRects().length; const inside = (e) => { const b = e.getBoundingClientRect(); return b.left >= r.left - 0.5 && b.right <= r.right + 0.5; }; return { fit: ${row}.dataset.pkFit, w: r.width, mark: on(c.querySelector('.u-mp-mk')) && inside(c.querySelector('.u-mp-mk')), chevron: on(c.querySelector(':scope > .u-ic')), name: on(n) ? n.clientWidth : 0, cut: on(n) && n.scrollWidth > n.clientWidth + 1, ellipsis: getComputedStyle(n).textOverflow, spill: ${row}.scrollWidth > ${row}.clientWidth + 1, called: c.getAttribute('aria-label') }; })()`;
+    const steps = [];
+    for (let width = 220; width >= 100; width -= 6) {
+      await app.run(`(${row}.style.maxWidth = '${width}px', new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true)))))`);
+      await app.until(`${row}.clientWidth <= ${width}`, 5_000);
+      await new Promise((r) => setTimeout(r, 120));
+      steps.push({ width, ...(await app.run(squeezed)) });
+    }
+    for (const s of steps) {
+      assert.ok(s.mark && !s.spill, `its mark inside the pill, nothing past the row: ${J(s)}`);
+      if (s.cut) assert.ok(s.name >= 64 && s.fit === "3" && !s.chevron && s.ellipsis === "ellipsis", `cut last, after its chevron, and never to a stub: ${J(s)}`);
+    }
+    const least = steps.at(-1);
+    assert.deepEqual([least.fit, least.name, least.chevron, least.w], ["3", 0, false, 44], `at the last its mark alone, a finger's 44: ${J(least)}`);
+    assert.equal(least.called, steps[0].called, "called by its whole name all the while");
+    // The place is one mark, a finger's 44 across, its name still what it is called.
+    const place = await app.run(`(() => { const p = document.querySelector('.comp-r .pkc.plc'), r = p.getBoundingClientRect(); const drawn = [...p.children].filter((e) => e.getClientRects().length); return { w: r.width, marks: drawn.length, icon: drawn[0]?.classList.contains('u-mp-place-i') ?? false, lines: (() => { const c = drawn[0] && getComputedStyle(drawn[0]); return !!c && c.fill === 'none' && c.stroke !== 'none'; })(), name: p.getAttribute('aria-label') }; })()`);
+    assert.ok(place.w >= 44 && place.marks === 1 && place.icon && place.lines && /^Where it runs: ./.test(place.name), J(place));
     await app.run(`(document.querySelector('.comp-r').style.maxWidth = '', true)`);
 
     step("390: the Assistant's header chip, capped in width, keeps its mark and chevron inside the pill");
     await app.run(`__pill.go({ project: null, screen: { kind: "assistant" } })`);
     const head = `document.querySelector('.asx .amh .amm .u-mp-chip')`;
     await app.until(`!!${head}`, 20_000);
-    const capped = await app.run(inside(head));
+    const capped = await app.run(`(() => { const c = ${head}, r = c.getBoundingClientRect(), n = c.querySelector('.u-mp-chip-n'); const ok = (e) => { if (!e) return true; const b = e.getBoundingClientRect(); return b.width > 0 && b.left >= r.left - 0.5 && b.right <= r.right + 0.5; }; return { ellipsis: getComputedStyle(n).textOverflow, mark: ok(c.querySelector('.u-mp-mk')), chevron: ok(c.querySelector(':scope > .u-ic')) }; })()`);
     assert.equal(capped.ellipsis, "ellipsis", `the name can give way: ${J(capped)}`);
-    assert.ok(capped.mark && capped.chevron, `mark and chevron inside: ${J(capped)}`);
+    assert.ok(capped.mark === true && capped.chevron === true, `mark and chevron inside: ${J(capped)}`);
 
     step("desktop: a popover, and the page behind live");
     await at(app, 1440, 900);

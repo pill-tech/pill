@@ -46,6 +46,8 @@ const measure = `(() => {
     const el = pane.querySelector(sel);
     if (!el) { bad.push(sel + ' missing'); continue; }
     const r = el.getBoundingClientRect();
+    // A phone's thread nobody writes in rests as one line: its chips come with the focus.
+    if (sel === '.comp-r' && pane.querySelector('form.comp-rest')) { if (r.height > 0) bad.push(sel + ' drawn at rest'); continue; }
     if (r.height === 0) { bad.push(sel + ' not drawn'); continue; }
     if (r.top < -0.5 || r.bottom > H + 0.5) bad.push(sel + ' ' + Math.round(r.top) + '..' + Math.round(r.bottom) + ' past the window (' + H + ')');
   }

@@ -139,11 +139,11 @@ test("Composer: every queued row's words, title, labels, menu, dictated mark and
   // Both gates, each in its own slot (#39137's brief, #39885's block): neither call site may drop one.
   assert.match(c, /function plain\(full: string, allowBrief = true, allowAttached = true, allowInline = true, allowDictated = true\): string \{\s*const text = allowBrief \? stripBriefContext\(full\)\.shown : full;\s*const a = allowAttached \? readAttached\(text\) : null;/);
   assert.match(c, /function dictatedText\(text: string, allowBrief = true, allowAttached = true, allowDictated = true\): boolean \{\s*if \(!allowDictated\) return false;\s*const shown = allowBrief \? stripBriefContext\(text\)\.shown : text;\s*return queuedParts\(\(allowAttached \? readAttached\(shown\)\?\.words : undefined\) \?\? shown\)\.dictated;/);
-  assert.equal(c.match(/plain\(str\(m\(\)\.text\), mayCarryBrief\(m\(\)\), mayCarryAttached\(m\(\)\), mayCarryInline\(m\(\)\), mayCarryDictated\(m\(\)\)\)/g)?.length, 6);
-  assert.equal(c.match(/plain\(str\(m\(\)\.text\)/g)?.length, 6, "no plain(...) call with fewer gates");
+  assert.equal(c.match(/plain\(str\(m\(\)\.text\), mayCarryBrief\(m\(\)\), mayCarryAttached\(m\(\)\), mayCarryInline\(m\(\)\), mayCarryDictated\(m\(\)\)\)/g)?.length, 8, "the row's six, and what goes next on the folded head, shown and in its tooltip");
+  assert.equal(c.match(/plain\(str\(m\(\)\.text\)/g)?.length, 8, "no plain(...) call with fewer gates");
   assert.equal(c.match(/dictatedText\(str\(m\(\)\.text\), mayCarryBrief\(m\(\)\), mayCarryAttached\(m\(\)\), mayCarryDictated\(m\(\)\)\)/g)?.length, 1);
   assert.equal(c.match(/dictatedText\(str\(m\(\)\.text\)/g)?.length, 1);
-  assert.match(c, /const editable = \(m: Row\) => m\.carries !== true && !\(mayCarryAttached\(m\) && readAttached\(str\(m\.text\)\)\);/);
+  assert.match(c, /const editable = \(m: Row\) => m\.local !== true && m\.carries !== true && !\(mayCarryAttached\(m\) && readAttached\(str\(m\.text\)\)\);/);
   assert.equal(c.match(/<Show when=\{editable\(m\(\)\)\}>\s*<(?:MenuItem class="mi" value="edit"|button type="button" class="qb" aria-label="Edit in the composer")/g)?.length, 2, "both Edits: the desktop's button, the phone's menu");
   assert.doesNotMatch(c, /<Show when=\{!readAttached\(str\(m\(\)\.text\)\)\}>/);
 });

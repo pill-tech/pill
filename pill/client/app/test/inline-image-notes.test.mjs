@@ -101,7 +101,8 @@ test("the AskNoteChips, the draft's chips and the sent message's chips read the 
   // The draft's chip reads its place once (`where`), for its words and both buttons' names.
   const draftChips = src("attach/Chips.tsx");
   assert.match(draftChips, /const where = \(\) => notePlace\(props\.note\.anchor, props\.note\.title\);/);
-  assert.match(draftChips, /<span class="acw">\{where\(\)\}<\/span>/);
+  // Shown by the file's own name and its line (the folders before it gone), whole in its tooltip.
+  assert.match(draftChips, /<span class="acw" title=\{where\(\)\}>\s*\{where\(\)\.replace\(\/\^\.\*\\\/\/, ""\)\}\s*<\/span>/);
   assert.doesNotMatch(draftChips, /placeOf\(/);
   assert.match(src("attach/Sent.tsx"), /<code>\{notePlace\(n\.anchor\)\}<\/code>/);
 });

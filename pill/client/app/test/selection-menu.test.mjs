@@ -403,7 +403,7 @@ test("under a finger the toolbar docks clear of the words in a browser and an ol
     await dockedAs("a browser");
     await app.run(`[...document.querySelectorAll('.slm button')].find((b) => b.textContent.trim() === 'Cite').click()`);
     await app.until(`document.activeElement?.matches('.slm.cit:not(.slm-dock) .slc textarea')`, 5_000);
-    const back = `(() => { const th = document.querySelector('.th'); return { dock: th.dataset.selDock ?? null, row: getComputedStyle(th.querySelector(':scope > .cmp > .comp > .comp-r')).visibility }; })()`;
+    const back = `(() => { const th = document.querySelector('.th'); return { dock: th.dataset.selDock ?? null, row: [...new Set([...th.querySelectorAll(':scope > .cmp > .comp :is(button, .rte)')].map((e) => getComputedStyle(e).visibility))].join() }; })()`;
     assert.deepEqual(await app.run(back), { dock: null, row: "visible" }, "the composer's row is back once the cite box is open");
 
     // An app from before the system's menu had them.

@@ -21,7 +21,7 @@ import type { OutgoingSend, UploadHandle } from "./uploadSend";
 
 /** The words a waiting message shows: its own, with entities and node files in place; its uploads are drawn apart. */
 function wordsOf(value: Value): string {
-  // A long paste's chip by its name (`Log · 84 lines`), never its token: its words go in its place only as it is sent.
+  // A long paste's chip by its name (`Log, 84 lines`), never its token: its words go in its place only as it is sent.
   const shown: Value = [];
   for (const seg of value) {
     if (!isChip(seg)) shown.push(seg);

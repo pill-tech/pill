@@ -205,18 +205,11 @@ export function mentionsIn(text: string, all: Candidate[], picked: string[] = []
   return found;
 }
 
-/**
- * `text` with the tag `@label` taken out where it stands, and the space after it. `labels` are every tag the text may
- * hold: where a longer one stands (`@GPT-6 Sol`), its start is not `@GPT-6`'s, unless `@GPT-6` was picked from the
- * list and stands nowhere else (`picked`, the labels picked, as `mentionsIn` reads them): then it is the tag shown.
- */
-export function withoutTag(text: string, label: string, labels: string[] = [label], picked: string[] = []): string {
-  let out = text;
-  const mine = label.toLowerCase();
-  for (const sp of spans(text, [...labels, label], picked).filter((x) => x.label.toLowerCase() === mine).reverse()) {
-    out = out.slice(0, sp.s) + out.slice(out[sp.e] === " " ? sp.e + 1 : sp.e);
-  }
-  return out;
+/** Where each tag of `text` stands, every one of them (a role tagged twice is two places), for drawing it in the field. */
+export function tagPlaces(text: string, all: Candidate[], picked: string[] = []): { start: number; end: number }[] {
+  if (!text.includes("@")) return [];
+  const labels = all.filter((c) => picked.includes(c.key)).map((c) => c.label);
+  return spans(text, all.map((c) => c.label), labels).map((sp) => ({ start: sp.s, end: sp.e }));
 }
 
 /** What a tag reads as, without the @. */

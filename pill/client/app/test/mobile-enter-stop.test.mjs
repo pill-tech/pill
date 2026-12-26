@@ -10,7 +10,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
 
-const { shouldSubmitOnEnter, isTouchOnlyPointer } = await load("thread/composerKeys");
+const { shouldQueueOnEnter, shouldSubmitOnEnter, isTouchOnlyPointer } = await load("thread/composerKeys");
 const { requestStop, isStopping, settleStop } = await load("thread/stopping");
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const source = (path) => readFileSync(resolve(SRC, path), "utf8");
@@ -37,6 +37,23 @@ test("finger only: Enter and Shift+Enter are a new line, Cmd/Ctrl+Enter sends", 
   assert.equal(shouldSubmitOnEnter(key({ metaKey: true, isComposing: true }), true), false, "an IME composing");
   assert.equal(shouldSubmitOnEnter(key({ ctrlKey: true, keyCode: 229 }), true), false, "a key the IME holds");
   assert.equal(shouldSubmitOnEnter(key({ metaKey: true, altKey: true }), true), false, "Alt held");
+});
+
+test("Cmd/Ctrl+Shift+Enter queues, and nothing near it does", () => {
+  assert.equal(shouldQueueOnEnter(key({ metaKey: true, shiftKey: true })), true, "Cmd+Shift+Enter");
+  assert.equal(shouldQueueOnEnter(key({ ctrlKey: true, shiftKey: true })), true, "Ctrl+Shift+Enter");
+  for (const [over, what] of [
+    [{}, "Enter"],
+    [{ shiftKey: true }, "Shift+Enter"],
+    [{ metaKey: true }, "Cmd+Enter"],
+    [{ metaKey: true, shiftKey: true, altKey: true }, "Alt held"],
+    [{ metaKey: true, shiftKey: true, isComposing: true }, "an IME composing"],
+    [{ metaKey: true, shiftKey: true, keyCode: 229 }, "a key the IME holds"],
+    [{ metaKey: true, shiftKey: true, key: "a", keyCode: 65 }, "another key"],
+  ]) assert.equal(shouldQueueOnEnter(key(over)), false, what);
+  // Read before Send's own rule, which Ctrl+Shift+Enter also is under a finger; and only where a turn runs.
+  const c = source("thread/Composer.tsx");
+  assert.ok(c.indexOf("if (shouldQueueOnEnter(e) && steers() && !editing())") > 0 && c.indexOf("shouldQueueOnEnter(e)") < c.indexOf("shouldSubmitOnEnter(e, touchOnly())"));
 });
 
 /** A `matchMedia` that answers `(pointer: coarse)` and `(any-hover: hover)` as told. */
@@ -145,7 +162,8 @@ test("the composer and the comment box send on Enter by shouldSubmitOnEnter, wit
   }
   // The @ list keeps Enter to take a tag.
   const c = source("thread/Composer.tsx");
-  assert.ok(c.indexOf("if (listing()) return;") < c.indexOf("shouldSubmitOnEnter(e, touchOnly())"));
+  const kept = c.indexOf("if (listKeeps(e)) return;");
+  assert.ok(kept > 0 && kept < c.indexOf("shouldSubmitOnEnter(e, touchOnly())"));
 });
 
 test("every Stop goes through requestStop and rests while stopping", () => {

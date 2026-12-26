@@ -16,9 +16,9 @@
 .bd .app.r27:not(.phn)>.th.fresh[data-calm]>.thh>.sy-st{line-height:var(--u-tap,32px)}
 .bd .app.r27:not(.phn)>.th.fresh[data-calm]>.thh>.scp-at:has(>.scp)+.sy-st{inset-block-start:calc(12px + var(--u-tap,32px))}
 .bd .app.r27:not(.phn)>.th.fresh[data-calm]>.cmp{padding-block-end:0}
-/* With no strip over the box it keeps its height; with one (attached chips, tags), the strip gives up height first
-   (app.css), so a short window never pushes the title out of the pane. */
-.bd .app.r27:not(.phn)>.th.fresh[data-calm]>.cmp:not([data-more]){flex:none}
+/* With no strip over the box it keeps its height; with one (attached chips), the strip gives up height first
+   (app.css), and a long draft opened up (composer-next.css) its words, so a short window never pushes the title out of the pane. */
+.bd .app.r27:not(.phn)>.th.fresh[data-calm]>.cmp:not(.cmp-tall,[data-more]){flex:none}
 /* Offline: this screen has no header, so its bar is the pane's own top row (on the reading rail, as in every thread),
    hung from the edge with its foot's corners round, and the corners' controls under it: never between the title and the
    box, and a toast that stays, put under the bar's foot (unified.css), is clear of the box too. As much room again gives

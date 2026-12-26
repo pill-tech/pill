@@ -390,9 +390,6 @@ html:is([data-u-kb],[data-u-kb-bar]) .bd .app.r27:not(.phn)>.th>.term~.cmp{paddi
 /* The composer stands on that column's two edges, as its messages do: the boards' 8px on its start edge (board9a
    `.comp`) set it 8px in from the left and flush on the right (25 and 16 at 834 with a finger). */
 .bd .app.r27:not(.phn)>.th>.cmp>.comp{margin-left:0}
-/* The queued messages' strip over it (board9a `.qs`, 20px in on the start edge and 12 on the end) is inset the same
-   12px on both edges of the composer it sits on. */
-.bd .app.r27:not(.phn)>.th>.cmp>.qs{margin-left:12px}
 .bd .app.r27:not(.phn)>.th.pane[data-lin="beside"]{padding-inline:max(var(--u-gutter,16px),calc((100% - var(--u-ctx,320px) - 768px) / 2)) calc(var(--u-ctx,320px) + max(var(--u-gutter,16px),calc((100% - var(--u-ctx,320px) - 768px) / 2)))}
 @media (pointer:coarse){
   .bd .app.r27:not(.phn){--side-end:max(0px,20px - var(--sb-gap,0px))}

@@ -1,6 +1,6 @@
 // The composer while the member speaks, and a dictated message once sent (waves/active #19297), against a real hub
-// (demo/run.mjs) at 1440 and 390: the recording takes the words' row over with the field kept mounted (its typed words
-// back whole after), Escape cancels and Enter in the bar finishes, the words landed mark the draft Dictated (its ×
+// (demo/run.mjs) at 1440 and 390: the recording takes the row of controls over, the words typed before it in view above
+// it, Escape cancels and Enter in the bar finishes, the words landed mark the draft Dictated (its ×
 // takes the mark off), Send signs the words for the agent (the signature after the words and never in the title), and
 // the sent bubble shows the Dictated mark, never the signature, with its word a press away. The recording is staged
 // (`__pill.dictation.stage`) with a stand-in voice: no microphone in a headless Chrome.
@@ -29,7 +29,7 @@ test("dictation takes the composer over, signs what is sent, and marks the bubbl
     await app.until(`!!document.querySelector('form.comp [data-mic]') && (document.querySelector('form.comp .rte')?.textContent ?? '').includes('typed first')`, 20_000);
     await app.run(`__pill.dictation.levels("demo")`);
 
-    // Recording: the bar takes the row; the field stays mounted, hidden, with its words.
+    // Recording: the bar takes the row of controls; the field stays over it, in view, with its words.
     assert.equal(await app.run(`__pill.dictation.stage("recording")`), true);
     await app.until(`!!document.querySelector('form.comp.comp-rec[data-voice-phase=recording] .vcb canvas.vcb-wave')`);
     await sleep(400);
@@ -38,13 +38,14 @@ test("dictation takes the composer over, signs what is sent, and marks the bubbl
       const rte = f.querySelector('.rte-w');
       const shown = (sel) => { const e = f.querySelector(sel); return !!e && getComputedStyle(e).display !== 'none'; };
       const c = f.querySelector('.vcb-wave');
-      return { rte: !!rte, hidden: getComputedStyle(rte).display === 'none', words: rte.textContent, send: shown('.sendc'), tools: shown('.tools'), mic: shown('.vb'),
+      const w = rte.getBoundingClientRect(), v = f.querySelector('.vcb').getBoundingClientRect();
+      return { rte: !!rte, shown: w.height > 0 && getComputedStyle(rte).visibility === 'visible' && getComputedStyle(rte).opacity === '1', above: Math.round(v.top - w.bottom), chips: shown('.comp-r'), words: rte.textContent, send: shown('.sendc'), tools: shown('.tools'), mic: shown('.vb'),
         canvas: [c.width, c.height, Math.round(c.getBoundingClientRect().width)], timer: f.querySelector('.vcb-time')?.textContent, done: !f.querySelector('.vcb-done').disabled,
         focus: !!document.activeElement?.closest?.('.vcb') };
     })()`);
-    assert.ok(rec.rte && rec.hidden, J(rec));
+    assert.ok(rec.rte && rec.shown && rec.above >= -1, `the words in view over the wave: ${J(rec)}`);
     assert.ok(rec.words.includes("typed first"), J(rec));
-    assert.deepEqual([rec.send, rec.tools, rec.mic], [false, false, false], "Attach, the mic and Send step aside");
+    assert.deepEqual([rec.send, rec.tools, rec.mic, rec.chips], [false, false, false, false], "Attach, the chips, the mic and Send step aside");
     assert.ok(rec.canvas[0] >= rec.canvas[2] && rec.canvas[2] > 200, `the wave fills the row: ${J(rec.canvas)}`);
     assert.match(rec.timer, /^0:0\d$/);
     assert.ok(rec.done);
@@ -58,17 +59,17 @@ test("dictation takes the composer over, signs what is sent, and marks the bubbl
     await app.until(`!document.querySelector('form.comp.comp-rec') && !document.querySelector('.vcb')`);
     assert.ok(await app.run(`getComputedStyle(document.querySelector('form.comp .rte-w')).display !== 'none' && document.querySelector('form.comp .rte').textContent.includes('typed first')`));
 
-    // Escape meant for an overlay is the overlay's: the place picker opened while it records closes, the recording goes on.
+    // Escape meant for an overlay is the overlay's: the thread's menu opened while it records closes, the recording goes on.
     await app.run(`__pill.dictation.stage("recording")`);
     await app.until(`!!document.querySelector('form.comp.comp-rec .vcb')`);
     const overlay = `[...document.querySelectorAll('[role="dialog"], [role="menu"], [role="listbox"], [data-slot="popover-content"], .upop')].some((e) => e.getClientRects().length > 0)`;
-    await app.run(`(document.querySelector('form.comp .comp-r .u-mp-place, form.comp .comp-r .u-mp-chip').click(), true)`);
+    await app.run(`(document.querySelector('.app.r27>.th>.thh [aria-label=More]').click(), true)`);
     await app.until(overlay);
     await app.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
     await app.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
     await app.until(`!(${overlay})`);
     await sleep(200);
-    assert.ok(await app.run(`!!document.querySelector('form.comp.comp-rec[data-voice-phase=recording]')`), "the recording went on under the picker's Escape");
+    assert.ok(await app.run(`!!document.querySelector('form.comp.comp-rec[data-voice-phase=recording]')`), "the recording went on under the menu's Escape");
     // Then Escape, with nothing open, cancels it.
     await app.run(`document.querySelector('.vcb').focus()`);
     await app.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
@@ -86,7 +87,7 @@ test("dictation takes the composer over, signs what is sent, and marks the bubbl
     // The words land: the draft is Dictated, the pill in the picker's row; its × takes the mark off, a new landing puts it back.
     await app.run(`(() => { const m = document.querySelector('form.comp [data-mic]').dataset.mic; return __pill.dictation.stage(null, { who: m, text: 'ship the fix tonight' }); })()`);
     await app.until(`!!document.querySelector('form.comp .comp-r .vcd-pill') && document.querySelector('form.comp .rte').textContent.includes('ship the fix tonight')`);
-    // Given while it was still written down (the field hidden), the words land in the field, which takes the focus back.
+    // Given while it was still written down, the words land in the field, which takes the focus back.
     await app.until(`!!document.activeElement?.closest?.('form.comp .rte-w')`, 3_000);
     assert.equal(await app.run(`localStorage.getItem('pill:dictated:' + ${J(T)})`), "1", "kept with the draft");
     await app.run(`(document.querySelector('form.comp .vcd-x').click(), true)`);

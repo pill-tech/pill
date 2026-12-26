@@ -281,11 +281,12 @@ test("the pane draws the wait only with nothing open, and the composer's Stop st
   assert.match(composer, /ranAhead\?: boolean;/);
   assert.match(composer, /openSeq\?: number \| null;/);
   // Queue only for a turn the record runs (a steer); Stop for that one or one run ahead, wired to `requestStop`.
-  // A pick staged for another harness makes Send itself queue (NH-4): the second Queue goes then.
-  assert.match(composer, /<Show when=\{steers\(\)(?: && !queuesInstead\(\))?\}>\s*<button[^>]*onClick=\{\(\) => submit\("queue"\)\}>\s*Queue\s*<\/button>\s*<\/Show>/);
+  // A pick staged for another harness makes Send itself queue (NH-4): the second Queue goes then, as it does while a queued
+  // message is edited (Save). Stop lets a send's own second tap go by, never a press of its own.
+  assert.match(composer, /<Show when=\{steers\(\) && !queuesInstead\(\) && !editing\(\)\}>\s*<button[^\n]*onClick=\{\(\) => submit\("queue"\)\}>\s*Queue\s*<\/button>\s*<\/Show>/);
   assert.match(
     composer,
-    /<Show when=\{steers\(\) \|\| !!props\.ranAhead \|\| stopping\(\)\}>\s*<button[\s\S]*?aria-label=\{stopping\(\) \? "Stopping" : "Stop"\}\s*disabled=\{stopping\(\)\}\s*aria-busy=\{stopping\(\) \? "true" : undefined\}\s*onClick=\{\(\) => props\.thread && requestStop\(props\.thread, turnId\(\), send, undefined, props\.ranAhead \? \(props\.openSeq \?\? null\) : null\)\}/,
+    /<Show when=\{steers\(\) \|\| !!props\.ranAhead \|\| stopping\(\)\}>\s*<button[\s\S]*?aria-label=\{stopping\(\) \? "Stopping" : "Stop"\}\s*disabled=\{stopping\(\)\}\s*aria-busy=\{stopping\(\) \? "true" : undefined\}\s*onPointerDown=\{\(e\) => \(stopDownAt = e\.timeStamp\)\}\s*onPointerCancel=\{\(\) => \(stopDownAt = null\)\}\s*onClick=\{\(e\) => \{\s*const made = e\.detail > 0 \? \(stopDownAt \?\? e\.timeStamp\) : e\.timeStamp;\s*stopDownAt = null;\s*if \(props\.thread && made - pressedAt > STOP_AFTER_SEND_MS\) requestStop\(props\.thread, turnId\(\), send, undefined, props\.ranAhead \? \(props\.openSeq \?\? null\) : null\);\s*\}\}/,
   );
   assert.match(composer, /isStopping\(props\.thread, !!props\.running, turnId\(\), props\.openSeq\)/);
 

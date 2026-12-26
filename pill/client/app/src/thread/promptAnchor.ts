@@ -192,7 +192,7 @@ export function measure(s: PromptAnchor, m: AnchorMeasure): AnchorStep {
       if (m.height > Math.max(s.reach, m.scrollTop + view) + SLOP) return { next: IDLE, scrollTo: null, parked: true };
       return measure({ phase: s.phase, key: s.key, reach: s.reach, live: s.live }, m);
     }
-    // The scroller grew taller since the last look (the composer's running row gone as the turn ends, a keyboard put
+    // The scroller grew taller since the last look (a phone's composer closed to one line as the turn ends, a keyboard put
     // away) and the scroll fell to the very end (further than the screen grew where the turns' end shrank with it, the
     // turn's live row gone as it ends): the room, sized for the shorter screen, let the end clamp the scroll. Reached
     // to the taller screen's foot and the scroll put back, before the frame is drawn: nothing moves. Never a scroll up

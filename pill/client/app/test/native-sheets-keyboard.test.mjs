@@ -94,7 +94,7 @@ test("the composer's words are measured against the thread, the composer bounded
   assert.match(app, /\.bd \.app\.r27\.phn>\.th>\.cmp\.cmp\[data-more\]\{flex:0 1 auto;min-height:0\}/, "a phone's too");
   assert.match(app, /\.bd \.app\.r27>\.th>\.cmp>\.brc\{[^}]*flex:0 1 auto;min-height:44px\}/, "a brief gives up height down to its own line, unclipped as it folds");
   assert.match(app, /\.bd \.app\.r27>\.th>\.cmp>\.brc:has\(\.brt\[aria-expanded=true\]\)\{overflow:clip\}/, "clipped only while unfolded, and never scrolled by a focus");
-  assert.match(app, /\.bd \.app\.r27>\.th>\.cmp>:is\(\.qs,\.acs,\.mns\)\{flex:0 1 auto;min-height:32px;overflow-y:auto;/, "the strips over the box give up height first (quotes are in the words now, Track 5)");
+  assert.match(app, /\.bd \.app\.r27>\.th>\.cmp>:is\(\.qs,\.acs\)\{flex:0 1 auto;min-height:32px;overflow-y:auto;/, "the strips over the box give up height first (quotes are in the words now, Track 5)");
   assert.match(app, /\.bd \.app\.r27>\.th>\.cmp>\.comp>\*\{flex:none\}/, "the box never does");
   assert.match(app, /\.bd \.app\.r27\.phn>\.th>\.msgs,\.bd \.app\.r27\.phn>\.th>\.home-msgs\{flex:1 1 0;/, "the turns never share a shrink with the composer");
   assert.match(app, /\.bd \.hp\.upop\.pksh::before\{grid-column:1\/-1;justify-self:center\}/, "Health's grab centred across its grid");

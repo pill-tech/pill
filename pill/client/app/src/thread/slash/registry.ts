@@ -132,7 +132,7 @@ export const BUILT_IN_SLASH: readonly SlashCommand[] = [
     describe: (c) => (c.inProject ? { title: "Where it runs", meta: "Role-managed" } : {}),
     run: (c, fx) => {
       if (fx.openModelPicker()) return;
-      fx.toast(c.inProject ? "Role-managed model · tag @role" : "Model picker unavailable");
+      fx.toast(c.inProject ? "Role-managed model, tag @role" : "Model picker unavailable");
     },
   },
   {

@@ -32,7 +32,6 @@
 /* Attach's `FileInput` wrapper adds no width or gap of its own: its button (`.ib`) keeps the row's size, 32px for a
    pointer and 44px for a finger, and the hidden file input is placed within it. */
 .bd form.comp .comp-t>.tools>.atf{display:inline-flex;align-items:center;flex:none;position:relative}
-.bd form.comp .comp-t>.rte-w{flex:1 1 120px;min-width:120px}
 
 /* ---------- Attach, opened from an ask's note (attach/Chips.tsx `RefPicker`, asks/NoteAttach.tsx)
    Its window is placed on the window itself, never where the composer happens to be: a centred window, on a phone a
@@ -82,9 +81,6 @@ html[data-u-kb] .bd .rfw .srp.rfs{padding-bottom:8px}
 .bd .mnp .mni>.pka{flex:1 1 auto;min-width:0;text-align:end}
 .bd .phn .mnp .mni:not([hidden]){min-height:44px}
 @media (pointer:coarse){.bd .mnp .mni:not([hidden]){min-height:44px}}
-/* the tags above a phone's field: clear of the screen's edge, not pulled out to it as a phone's other chips are
-   (`.phn :is(.chip,…)`'s negative margin) */
-.bd .phn .mns .chip.mnc{margin:0;border:0;height:32px}
 /* its groups (Roles or Models, then Projects): a block each, the heading on the mark's edge */
 .bd .mnp .mng:not([hidden]){display:block}
 .bd .mnp .mng-lbl{padding:0 12px 0 8px}

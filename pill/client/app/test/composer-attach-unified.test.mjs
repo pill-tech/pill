@@ -11,12 +11,13 @@ import { fileURLToPath } from "node:url";
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const read = (p) => readFileSync(resolve(SRC, p), "utf8");
 
-/** The composer's tools: from `<span class="tools">` to the words' field after them, whatever the tools nest. */
+/** The composer's tools: from `<span class="tools">` to the model and place chips after them, on the row under the words. */
 function toolsOf(src) {
   const at = src.indexOf('<span class="tools">');
   assert.ok(at >= 0, "the composer's tools");
-  const end = src.indexOf("<RichEditor", at);
-  assert.ok(end > at, "the words' field after the tools");
+  assert.ok(src.lastIndexOf("<RichEditor", at) > 0 && src.indexOf("<RichEditor", at) < 0, "the words' field before the tools");
+  const end = src.indexOf("<Picker", at);
+  assert.ok(end > at, "the chips after the tools");
   return src.slice(at, end);
 }
 
@@ -25,7 +26,9 @@ test("Composer: one Attach (+) at every width, the file chooser itself", () => {
   const tools = toolsOf(src);
   assert.equal(tools.match(/<FileInput\b/g)?.length, 1, `one file input in the tools: ${tools}`);
   assert.equal(tools.match(/<FileInputTrigger\b/g)?.length, 1, `one trigger in the tools: ${tools}`);
-  assert.ok(!/<button\b/.test(tools), `no other button in the tools: ${tools}`);
+  // The one other button is a finger's way to the @ list, only where the hub offers what it lists.
+  assert.equal(tools.match(/<button\b/g)?.length, 1, `one other button in the tools: ${tools}`);
+  assert.match(tools, /<Show when=\{uxV2\(\) && touchOnly\(\) && !editing\(\)\}>\s*<button type="button" class="ib comp-at" aria-label="Tag or cite"/);
   assert.match(tools, /<FileInput\s+class="atf"\s+controller=\{fileInput\}\s+multiple\s+disabled=\{!!editing\(\)\}/, "many files, disabled while a queued message is edited");
   assert.match(tools, /<FileInputTrigger class="ib" aria-label="Attach" title="Upload files">\s*<Ic i="i-plus" \/>\s*<\/FileInputTrigger>/);
   assert.match(tools, /onValueChange=\{\(files: File\[\], d: \{ cancel: \(\) => void \}\) => \{[\s\S]*?for \(const f of files\) field\?\.upload\(f\);\s*d\.cancel\(\);/, "each file uploaded at the caret, then the input cleared");

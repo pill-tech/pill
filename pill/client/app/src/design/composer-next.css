@@ -1,0 +1,265 @@
+/* The composer as one shape (thread/Composer.tsx): the words have its whole width, and every control stands in the one
+   row under them. Imported after every sheet but the last (main.tsx): its few layout rules are the last word on the composer's box. `form.comp` is
+   the composer's own form only; an ask's field, a note's and the design boards keep theirs. */
+
+/* ------------------------------------------------------------ C1: words on top, one row of controls */
+.bd .cmp-one>form.comp{border-radius:var(--u-r-window,16px)}
+/* Said over it, with nothing to run on (composer-model.css): as round as the shape under it. */
+.bd .cmp-one>.cmp-model{border-radius:var(--u-r-window,16px)}
+.bd form.comp>.comp-w{display:flex;flex:none;min-width:0;padding-inline:8px}
+.bd form.comp>.comp-w>.rte-w{position:relative;flex:1 1 auto;min-width:0}
+.bd form.comp>.comp-w .rte{margin:0}
+.bd form.comp>.comp-bar{display:flex;flex-wrap:nowrap;align-items:center;gap:4px;min-width:0;margin-top:4px}
+.bd form.comp>.comp-bar>.tools{display:inline-flex;align-items:center;flex:none}
+/* The model and place chips take what the buttons leave, and step in as they always have (`data-pk-fit`). */
+.bd form.comp>.comp-bar>.comp-r{display:flex;flex:1 1 0;align-items:center;gap:4px;min-width:0;margin:0;padding:0}
+.bd form.comp>.comp-bar>.comp-r:empty{display:none}
+/* Drawn as the kit draws its icons, its class its own: the chip's first `.u-ic` is its chevron. */
+.u-mp-place>.u-mp-place-i{display:none;flex:none;width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;color:var(--u-text-2)}
+.bd form.comp>.comp-bar>.comp-r.has-vcd{flex-wrap:nowrap}
+/* Where they do not fit, the place gives up its name for its mark first, then the model's its arrow and its last letters.
+   A place that stands for an order of them keeps how many are behind it beside its mark (thread/FailoverBadge.tsx). Alone
+   in the row, a place's name goes for its mark only once it would be a stub of itself (`data-pk-mark`). */
+.bd form.comp>.comp-bar>[data-pk-fit]:is([data-pk-fit="2"],[data-pk-fit="3"],[data-pk-alone][data-pk-mark])>.u-mp-place:not([data-locked])>.u-mp-place-n,
+.bd form.comp>.comp-bar>[data-pk-fit]:is([data-pk-fit="2"],[data-pk-fit="3"],[data-pk-alone][data-pk-mark])>.u-mp-place:not([data-locked],:has(>.u-mp-place-b))>.u-ic{display:none}
+.bd form.comp>.comp-bar>[data-pk-fit]:is([data-pk-fit="2"],[data-pk-fit="3"],[data-pk-alone][data-pk-mark])>.u-mp-place>.u-mp-place-i{display:block;margin:0}
+.bd form.comp>.comp-bar>[data-pk-fit]:is([data-pk-fit="2"],[data-pk-fit="3"],[data-pk-alone][data-pk-mark])>.u-btn.u-mp-place:not([data-locked],:has(>.u-mp-place-b)){flex:none;justify-content:center;width:40px;min-width:40px;padding-inline:0}
+@media (pointer:coarse){.bd form.comp>.comp-bar>[data-pk-fit]:is([data-pk-fit="2"],[data-pk-fit="3"],[data-pk-alone][data-pk-mark])>.u-btn.u-mp-place:not([data-locked],:has(>.u-mp-place-b)){width:44px;min-width:44px}}
+.bd .phn form.comp>.comp-bar>[data-pk-fit]:is([data-pk-fit="2"],[data-pk-fit="3"],[data-pk-alone][data-pk-mark])>.u-btn.u-mp-place:not([data-locked],:has(>.u-mp-place-b)){width:44px;min-width:44px}
+/* A place that is locked says which it is: the model beside it gives way first (no row with one is stepped). */
+.bd form.comp>.comp-bar>.comp-r:has(>.u-mp-chip)>.u-mp-place[data-locked]{flex:none;max-width:70%}
+.bd form.comp>.comp-bar>.comp-r:has(>[data-locked])>.u-mp-chip{flex:0 1 auto}
+.bd form.comp>.comp-bar>[data-pk-fit="3"]>.u-mp-chip>.u-ic:last-child{display:none}
+/* Its arrow gone, it is padded evenly, and no wider for it. */
+.bd form.comp>.comp-bar>[data-pk-fit="3"]>.u-btn.u-mp-chip{padding-inline:8px}
+.bd .phn form.comp>.comp-bar>[data-pk-fit="3"]>.u-btn.u-mp-chip{padding-inline:12px}
+/* And with no room to say the model's name, never a stub of it: its mark alone, in a pill as the place's is, or with none
+   picked the one word, "Model". Its full name is what it is called either way (`aria-label`). */
+.bd form.comp>.comp-bar>[data-pk-mark]>.u-mp-chip:has(>.u-mp-mk)>:is(.u-mp-chip-n,.u-mp-chip-e,.u-mp-chip-s,.u-mp-chip-src,.u-ic){display:none}
+.bd form.comp>.comp-bar>[data-pk-mark]>.u-btn.u-mp-chip:has(>.u-mp-mk){flex:none;justify-content:center;width:40px;min-width:40px;padding-inline:0}
+@media (pointer:coarse){.bd form.comp>.comp-bar>[data-pk-mark]>.u-btn.u-mp-chip:has(>.u-mp-mk){width:44px;min-width:44px}}
+.bd .phn form.comp>.comp-bar>[data-pk-mark]>.u-btn.u-mp-chip:has(>.u-mp-mk){width:44px;min-width:44px}
+.bd form.comp>.comp-bar>[data-pk-mark]>.u-btn.u-mp-chip:has(>.u-mp-chip-n[data-short]){flex:none;padding-inline:12px}
+.bd form.comp>.comp-bar>[data-pk-mark]>.u-mp-chip>.u-mp-chip-n[data-short]{display:flex;font-size:0}
+.bd form.comp>.comp-bar>[data-pk-mark]>.u-mp-chip>.u-mp-chip-n[data-short]::after{content:attr(data-short);font:var(--t-ui)}
+.bd form.comp>.comp-bar>.vb{flex:none;margin-inline-start:auto}
+.bd form.comp>.comp-bar>.sendc{flex:none;gap:4px}
+.bd form.comp>.cmpw{margin:4px 8px 0}
+
+/* A phone: the words start 16px in, as the turns' do; the row's 44px buttons are painted 36, as its chips are, so
+   everything on the row is one height and nothing touches the box's edge. */
+.bd .phn form.comp>.comp-w{padding-inline:12px}
+.bd .phn form.comp>.comp-w .rte{padding:10px 0 4px;min-height:38px}
+.bd .phn form.comp>.comp-bar{gap:0;margin-top:0}
+.bd .phn form.comp>.comp-bar>.comp-r{gap:4px}
+.bd .phn form.comp>.comp-bar>.sendc{gap:0}
+@media (pointer:coarse){
+  .bd .app.r27:not(.phn) form.comp>.comp-w{padding-inline:12px}
+  .bd .app.r27:not(.phn) form.comp>.comp-w .rte{min-height:38px;padding-block:8px 4px}
+  .bd form.comp>.comp-bar{gap:0;margin-top:0}
+}
+.bd .phn form.comp>.comp-bar>.sendc>.ib.tn{box-sizing:border-box;border:4px solid transparent;border-radius:999px;background-clip:padding-box}
+.bd .phn form.comp>.comp-bar>.sendc>.btn{box-sizing:border-box;height:44px;margin-inline:4px;border-block:4px solid transparent;border-radius:18px/22px;background-clip:padding-box}
+@media (pointer:coarse) and (min-height:501px){
+  .bd form.comp>.comp-bar>.sendc{gap:0}
+  .bd form.comp>.comp-bar>.sendc>.ib.tn{box-sizing:border-box;border:4px solid transparent;border-radius:999px;background-clip:padding-box}
+  .bd form.comp>.comp-bar>.sendc>.btn{box-sizing:border-box;margin-inline:4px;border-block:4px solid transparent;border-radius:18px/22px;background-clip:padding-box}
+}
+
+/* A phone's spoken draft: the wave and its x, no word, and no @ button, so the row keeps its place chip whole. */
+.bd .phn form.comp:has(>.comp-bar>.has-vcd)>.comp-bar>.tools>.comp-at{display:none}
+.bd .phn form.comp>.comp-bar>.comp-r>.vcd-pill>.vcd-l{display:none}
+
+/* Dictation takes the row of controls over, never the words: what was typed stays in view above the wave. */
+.bd form.comp.comp-rec>.comp-w{pointer-events:none}
+.bd form.comp.comp-rec>.comp-bar>.vcb{flex:1 1 auto;min-width:0}
+.bd .app.phn .comp>.comp-t>.vcb>.ib.tn.vcb-done{border:4px solid transparent;background-clip:padding-box}
+@media (pointer:coarse) and (min-height:501px){.bd .app .comp>.comp-t>.vcb>.ib.tn.vcb-done{border:4px solid transparent;background-clip:padding-box}}
+
+/* ------------------------------------------------------------ C2: what goes with the words is part of the same shape */
+/* The queue, a brief, an edit's line, a message still sending and the comments and references: the composer's own top,
+   on its tone and as wide as it is, never boxes of their own over it. The first has the round corners; a hairline inside
+   sets each group off from the words. The marks (a chevron, a number, a pencil) stand over Attach. */
+.bd .app.r27 .cmp.cmp-one.cmp-one>:is(.qs,.brc,.acs,.cmp-up,.cmp-ed){box-sizing:border-box;width:auto;margin:0;border-radius:0;background-color:var(--panel);
+  background-image:linear-gradient(var(--line),var(--line));background-size:calc(100% - 32px) 1px;background-position:50% 100%;background-repeat:no-repeat}
+.bd .app.r27 .cmp.cmp-one.cmp-one>:is(.qs,.brc,.acs,.cmp-up,.cmp-ed):not(:is(.qs,.brc,.acs,.cmp-up,.cmp-ed) ~ *){border-radius:var(--u-r-window,16px) var(--u-r-window,16px) 0 0}
+.bd .app.r27 .cmp.cmp-one>:is(.qs,.brc,.acs,.cmp-up,.cmp-ed)~form.comp{border-radius:0 0 var(--u-r-window,16px) var(--u-r-window,16px)}
+/* What says there is nothing to run on stands between the queue and the box: the queue is then a shape of its own, whole
+   and as far over it as it is over the box, and the box's top starts again under it. */
+.bd .app.r27 .cmp.cmp-one.cmp-one>.qs:has(+:is(.cmp-model,.sub-setup)){margin-bottom:8px;border-radius:var(--u-r-window,16px);background-image:none}
+.bd .app.r27 .cmp.cmp-one.cmp-one>:is(.cmp-model,.sub-setup)~:is(.brc,.acs,.cmp-up,.cmp-ed):not(:is(.cmp-model,.sub-setup)~:is(.brc,.acs,.cmp-up,.cmp-ed)~*){border-radius:var(--u-r-window,16px) var(--u-r-window,16px) 0 0}
+.bd .app.r27 .cmp.cmp-one>:is(.cmp-model,.sub-setup)~form.comp:not(:is(.cmp-model,.sub-setup)~:is(.brc,.acs,.cmp-up,.cmp-ed)~*){border-radius:var(--u-r-window,16px)}
+.bd .app.r27 .cmp.cmp-one.cmp-one>.qs{padding:8px 8px 9px}
+.bd .app.r27 .cmp.cmp-one.cmp-one>.cmp-up{padding:12px 16px 13px}
+/* Comments and references are the message's own: no rule under them, and one line that scrolls sideways where they do
+   not fit, so three comments never push the turns off a phone. */
+.bd .app.r27 .cmp.cmp-one.cmp-one>.acs{display:flex;flex-wrap:nowrap;gap:6px;min-height:0;padding:12px 12px 0;background-image:none;overflow-x:auto;overflow-y:hidden;overscroll-behavior-x:contain;scrollbar-width:none}
+/* One row: it gives up none of its height, as a queue or an unfolded brief beside it does. A comment changed in place is
+   taller than a row, and scrolls where the thread has no room for it. */
+.bd .app.r27>.th>.cmp.cmp-one.cmp-one>.acs{flex:none}
+.bd .app.r27>.th>.cmp.cmp-one.cmp-one>.acs:has(>.ach.is-editing){flex:0 1 auto;min-height:44px;overflow-y:auto}
+/* More past the end: the last 24px fade into the box, over what scrolls and never over the box's own corner. */
+.bd .app.r27 .cmp.cmp-one.cmp-one>.acs::after{content:"";position:sticky;z-index:1;inset-inline-end:-12px;flex:none;align-self:stretch;width:24px;margin-inline:auto -12px;background:linear-gradient(to left,var(--panel) 25%,transparent);pointer-events:none}
+.bd .app.r27 .cmp.cmp-one.cmp-one>.acs:is([dir=rtl],[dir=rtl] *)::after{background-image:linear-gradient(to right,var(--panel) 25%,transparent)}
+.bd .app.r27 .cmp.cmp-one.cmp-one>.acs::-webkit-scrollbar{display:none}
+.bd .app.r27 .cmp>.acs:has(>.ach.is-editing){flex-wrap:wrap}
+/* Nothing scrolls past the end while one is changed in place: no fade, which would hold the editor short of it. */
+.bd .app.r27 .cmp.cmp-one.cmp-one>.acs:has(>.ach.is-editing)::after{display:none}
+.bd .app.r27 .cmp>.acs:not(.sent)>.ach{flex:none;max-width:min(360px,86%);border:0;background:var(--control)}
+.bd .app.r27 .cmp>.acs:not(.sent)>.ach.is-editing{flex:1 1 100%;max-width:100%}
+.bd .app.r27 .cmp>.acs:not(.sent)>.chn>.acb>.acw{flex:none}
+@media (pointer:coarse){.bd .app.r27 .cmp>.acs:not(.sent)>.ach:not(.is-editing){box-sizing:border-box;height:44px;border-block:4px solid transparent;border-radius:18px/22px;background-clip:padding-box}}
+.bd .app.r27.phn .cmp>.acs:not(.sent)>.ach:not(.is-editing){box-sizing:border-box;height:44px;border-block:4px solid transparent;border-radius:18px/22px;background-clip:padding-box}
+@media (pointer:coarse){.bd .app.r27 .cmp.cmp-one.cmp-one>.acs{padding-top:8px}}
+/* A brief: its own line, folded; unfolded, what is under that line scrolls when the thread has no room for it (app.css,
+   r5a-core.css). Never less than that line whole: 36px (44 on a phone) in 4 over and 5 under, the hairline's 1 in it. */
+.bd .app.r27 .cmp.cmp-one.cmp-one>.brc{min-height:45px;padding:4px 8px 5px 16px}
+.bd .app.r27.phn .cmp.cmp-one.cmp-one>.brc{min-height:53px}
+@media (pointer:coarse){.bd .app.r27:not(.phn) .cmp.cmp-one.cmp-one>.brc{padding-inline-start:20px}}
+.bd .app.r27 .cmp>.brc .brk{padding:0;border-radius:0;background:none;color:var(--text-2)}
+.bd .app.r27 .cmp>.brc .brn{height:auto;padding:0;background:none}
+.bd .app.r27 .cmp>.brc .bre{padding:0;border-radius:0;background:none}
+
+/* ------------------------------------------------------------ C3: a queue that reads as a list */
+/* Folded: Queued, how many, and the next message's words. Open: each row its number and its words; its grip and its
+   actions come with the pointer or the focus, so nothing says "Send now" three times. A finger keeps the grip and one
+   More on each row. */
+.bd .app.r27 .cmp>.qs .qh{display:grid;grid-template-columns:32px max-content minmax(0,1fr);column-gap:0}
+.bd .app.r27 .cmp>.qs .qr{column-gap:0}
+.bd .app.r27 .cmp>.qs .qhl{color:var(--text);font:var(--t-name)}
+.bd .app.r27 .cmp>.qs .qhl .qn{margin-inline-start:2px;color:var(--text-2);font:var(--t-ui)}
+.bd .app.r27 .cmp>.qs .qhp{min-width:0;padding-inline:8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bd .app.r27 .cmp>.qs .qr{grid-template-columns:32px minmax(0,1fr) auto}
+.bd .app.r27 .cmp>.qs .qg{position:relative}
+.bd .app.r27 .cmp>.qs .qgn{display:none;color:var(--text-2);font:var(--t-ui)}
+@media (hover:hover) and (pointer:fine){
+  .bd .app.r27 .cmp>.qs .qr:not(:hover,:focus-within,.drag) .qg>.ic{display:none}
+  .bd .app.r27 .cmp>.qs .qr:not(:hover,:focus-within,.drag) .qg>.qgn{display:block}
+  .bd .app.r27 .cmp>.qs .qr:not(:hover,:focus-within,.drag)>.qa{position:absolute;inset-inline-end:0;opacity:0;pointer-events:none}
+  .bd .app.r27 .cmp>.qs .ql:not(.drg) .qr:is(:hover,:focus-within){background:color-mix(in srgb,var(--text) 6%,transparent)}
+  /* Which of its actions the pointer or the keyboard is on: a tone more, a pill as each is. */
+  .bd .app.r27 .cmp>.qs .qr>.qa>.qb:is(:hover,:focus-visible){background:color-mix(in srgb,var(--text) 10%,transparent);color:var(--text)}
+}
+@media (pointer:coarse){.bd .app.r27 .cmp>.qs :is(.qh,.qr){grid-template-columns:44px minmax(0,1fr) auto}.bd .app.r27 .cmp>.qs .qh{grid-template-columns:44px max-content minmax(0,1fr)}
+  .bd .app.r27 .cmp.cmp-one.cmp-one>.qs{padding:4px 4px 5px}}
+.bd .app.r27.phn .cmp>.qs .qh{grid-template-columns:44px max-content minmax(0,1fr)}
+.bd .app.r27.phn .cmp.cmp-one.cmp-one>.qs{padding:4px 4px 5px}
+.bd .app.r27 .cmp>.qs .qsl{background:color-mix(in srgb,var(--text) 6%,transparent)}
+
+/* ------------------------------------------------------------ C4: a tag is drawn once, where it was written */
+.bd .rte-tags{position:absolute;inset:0;overflow:hidden;pointer-events:none}
+.bd .rte-tags>span{position:absolute;inset:0;display:block}
+/* 1px past its words either side, never more: two tags with a space between stay two. */
+.bd .rte-tag{position:absolute;box-sizing:content-box;margin:0 -1px;padding:0 1px;border-radius:999px;background:var(--control)}
+.bd .rte-w token-input-host,.bd .rte-w .rte{position:relative}
+
+/* ------------------------------------------------------------ C5: the row's end holds what can be done now */
+/* While a turn runs and nothing is typed, there is one thing to do: Stop, in the last seat and filled. Words bring Queue
+   and Steer in, and Stop steps back beside them. */
+.bd form.comp.comp-run:not(.comp-has):has(.rte[data-empty])>.comp-bar>.sendc>.snd-w{display:none}
+.bd form.comp.comp-run:not(.comp-has):has(.rte[data-empty])>.comp-bar>.sendc>.stp:not(:disabled){background-color:var(--button);color:var(--on-button)}
+.bd form.comp>.comp-bar>.sendc>.snd-st{display:inline-flex;align-items:center;justify-content:center;gap:4px;width:auto;padding-inline:8px 12px;font:var(--t-name)}
+.bd form.comp>.comp-bar>.sendc>.snd-st>.snd-l{white-space:nowrap}
+@media (pointer:coarse){.bd .app.r27:not(.phn) form.comp>.comp-bar>.sendc>.snd-st{width:auto;padding-inline:10px 14px;border-inline:0;border-radius:18px/22px}}
+/* As far from Queue, and from the row's end, as each button with a clear edge of its own is. */
+@media (pointer:coarse) and (min-height:501px){.bd .app.r27:not(.phn) form.comp>.comp-bar>.sendc>.snd-st{margin-inline:4px}}
+/* Under a finger the @ button steps out for Queue and Steer. A phone's Steer is its word, as Queue beside it is, with no
+   arrow; and where it runs waits while there are words to steer or queue (the model stays: one picked for the next turn
+   is what Queue sends to). Where a model's chip shares a row too narrow for both, Steer is its arrow. */
+.bd form.comp.comp-run:has(.rte:not([data-empty]))>.comp-bar>.tools>.comp-at{display:none}
+.bd .phn form.comp>.comp-bar>.sendc>.ib.tn.snd-st{width:auto;margin-inline:4px;padding-inline:14px;border-inline:0;border-radius:18px/22px}
+.bd .phn form.comp>.comp-bar>.sendc>.snd-st>.ic{display:none}
+@media (max-width:389px){
+  .bd .phn form.comp>.comp-bar:has(>.comp-r>.u-mp-chip)>.sendc>.ib.tn.snd-st{position:relative;width:44px;margin-inline:0;padding:0;border-inline:4px solid transparent;border-radius:999px}
+  .bd .phn form.comp>.comp-bar:has(>.comp-r>.u-mp-chip)>.sendc>.snd-st>.ic{display:block}
+  .bd .phn form.comp>.comp-bar:has(>.comp-r>.u-mp-chip)>.sendc>.snd-st>.snd-l{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+}
+.bd .phn form.comp.comp-run:has(.rte:not([data-empty]))>.comp-bar>.comp-r>.u-mp-place{display:none}
+@media (max-width:359px){.bd .phn form.comp.comp-run:has(.rte:not([data-empty]))>.comp-bar>.comp-r{display:none}}
+
+/* ------------------------------------------------------------ C6: editing a queued message says so */
+.bd .app.r27 .cmp-editing>.qs{display:none}
+/* An edit carries words alone: Attach, which it refuses, is not offered. */
+.bd .cmp-editing>form.comp>.comp-bar>.tools{display:none}
+.bd .app.r27 .cmp.cmp-one.cmp-one>.cmp-ed{display:flex;flex:none;align-items:center;gap:8px;min-height:48px;padding:8px 8px 9px 16px}
+.bd .cmp-ed>.ic{flex:none;color:var(--text-2)}
+.bd .cmp-ed>.cmp-edt{min-width:0;overflow:hidden;color:var(--text);font:var(--t-name);text-overflow:ellipsis;white-space:nowrap}
+.bd .cmp-ed>.cmp-edn{flex:none;color:var(--text-2);font:var(--t-ui)}
+.bd .cmp-ed>.cmp-edx{flex:none;margin-inline-start:auto;background-color:var(--control)}
+@media (pointer:coarse){.bd .app.r27:not(.phn) .cmp.cmp-one.cmp-one>.cmp-ed{padding-inline-start:20px}}
+@media (pointer:coarse){.bd .cmp-ed>.cmp-edx{height:44px;border-block:4px solid transparent;border-radius:18px/22px;background-clip:padding-box}}
+/* With the queue folded away the edit's line is the top of the shape. */
+.bd .app.r27 .cmp-one.cmp-editing.cmp-editing>.qs~.cmp-ed{border-radius:var(--u-r-window,16px) var(--u-r-window,16px) 0 0}
+
+/* ------------------------------------------------------------ C7: a phone's composer rests as one line */
+/* Read, it is one line: Attach, the words, Speak and the end's button. Written in, its row of controls opens under the
+   words. The same elements in the same order: only the box lays them out. */
+.bd .app.r27.phn .cmp>form.comp.comp-rest:has(.rte[data-empty]){flex-direction:row;align-items:center}
+.bd .phn form.comp.comp-rest:has(.rte[data-empty])>.comp-w{order:1;flex:1 1 0;padding-inline:4px}
+.bd .phn form.comp.comp-rest:has(.rte[data-empty])>.comp-w .rte{min-height:44px;padding-block:10px;overflow:hidden;white-space:nowrap}
+.bd .phn form.comp.comp-rest:has(.rte[data-empty])>.comp-bar{display:contents}
+.bd .phn form.comp.comp-rest:has(.rte[data-empty])>.comp-bar>.tools{order:0}
+.bd .phn form.comp.comp-rest:has(.rte[data-empty])>.comp-bar>.comp-r{display:none}
+.bd .phn form.comp.comp-rest:has(.rte[data-empty])>.comp-bar>.vb{order:2}
+.bd .phn form.comp.comp-rest:has(.rte[data-empty])>.comp-bar>.sendc{order:3;margin:0}
+
+/* ------------------------------------------------------------ C8: a past message says it is one */
+.bd form.comp>.comp-bar>.comp-hst{display:inline-flex;flex:none;align-items:center;gap:8px;padding-inline:8px;color:var(--text-2);font:var(--t-ui)}
+.bd form.comp>.comp-bar>.comp-hst>.comp-hsn{color:var(--text)}
+/* In a narrow pane (a phone, a tablet upright, one half of a split) it has a line of its own, on the words' own start edge:
+   the row under it may hold Stop, Queue and Steer, and every control stays where it was. */
+.bd .app.r27>.th:not([data-pw~="ge640"])>.cmp>form.comp>.comp-bar:has(>.comp-hst){flex-wrap:wrap}
+.bd .app.r27>.th:not([data-pw~="ge640"])>.cmp>form.comp>.comp-bar>.comp-hst{order:-1;flex:1 0 100%;min-height:28px}
+.bd .app.r27.phn>.th>.cmp>form.comp>.comp-bar>.comp-hst{padding-inline:12px}
+@media (pointer:coarse){.bd .app.r27>.th:not([data-pw~="ge640"])>.cmp>form.comp>.comp-bar>.comp-hst{padding-inline:12px}}
+
+/* ------------------------------------------------------------ C9: small craft */
+/* Something dragged over it: the whole box steps up a tone, and nothing in it moves; never a ring round it. What stands on
+   it steps up as far, or its chips and buttons would be lost in it: that tone is theirs at rest. */
+.bd form.comp.drop{--control:color-mix(in srgb,var(--text) 14%,var(--panel));box-shadow:none;border-radius:var(--u-r-window,16px);background:color-mix(in srgb,var(--text) 7%,var(--panel))}
+.bd form.comp.drop .u-btn:is(.u-mp-chip,.u-mp-place){--u-step:color-mix(in srgb,var(--u-text) 7%,var(--u-control))}
+/* One tone for every chip in the words, a long paste's too, and its count apart from its kind by a space. */
+.bd .comp .rte .ich[data-type="paste"]:not([data-selected]){background:var(--control)}
+
+/* ------------------------------------------------------------ C10: @ cites as well as it tags */
+/* Roles and projects, then threads, outcomes and tasks: three of each until a name is typed. A little wider than a list
+   of roles, for titles; where each is stands at the row's end and gives way first. */
+/* On a phone it is the composer's own width, edge to edge with it. */
+.bd .mnp.mnp-c{width:min(400px,calc(100vw - 32px))}
+.bd .mnp .mni.mni-ref.mni-more{display:none}
+/* More under the fold fades out at its foot, as the `/` list's does (composer-superpowers.css), never a row cut through. */
+.bd .mnp.mnp-c>.mnli{padding-block-end:12px;scroll-padding-block:4px 12px;-webkit-mask-image:linear-gradient(to bottom,#000 calc(100% - 12px),transparent);mask-image:linear-gradient(to bottom,#000 calc(100% - 12px),transparent)}
+/* Held open for what is still read, with no row yet: nothing is drawn, never an empty strip over the composer. */
+.bd .mnp.mnp-c:not(:has(.mni:not([hidden]))){visibility:hidden}
+.bd .mnp .mni-ref>.mnm>.ic{color:var(--text-2)}
+.bd .mnp .mni-ref>.pkn{flex:1 1 auto}
+.bd .mnp .mni-ref>.pka{flex:0 1 auto;max-width:40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bd .phn form.comp.comp-rest:has(.rte[data-empty])>.comp-bar>.tools>.comp-at{display:none}
+
+/* ------------------------------------------------------------ C11: a long draft gets the thread's height */
+/* The words' cap goes from 240px to what the thread has under its header (`--th-h`, as app.css measures it): the turns
+   give up their room, the row of controls stays where it was. Whatever else stands over the words then (a new
+   discussion's intro, a working Desk, an edit's line) is left its room by the box itself, which gives up height before
+   anything goes under the thread's edge, as a queued strip does (app.css). */
+.bd form.comp>.comp-w{position:relative}
+.bd form.comp>.comp-w>.comp-full{position:absolute;z-index:1;top:0;inset-inline-end:0}
+.bd form.comp.comp-long>.comp-w{padding-inline-end:40px}
+.bd .phn form.comp>.comp-w>.comp-full{width:44px;height:44px}
+.bd .phn form.comp.comp-long>.comp-w{padding-inline-end:44px}
+@media (pointer:coarse){.bd .app.r27:not(.phn) form.comp>.comp-w>.comp-full{width:44px;height:44px}.bd .app.r27:not(.phn) form.comp.comp-long>.comp-w{padding-inline-end:48px}}
+.bd .app.r27>.th>.cmp>form.comp.comp-tall>.comp-w .rte{--_tall:max(120px,calc(var(--th-h,100cqh) - 184px - var(--_cmp-more,0px) - var(--u-safe-b,0px)));min-height:clamp(64px,calc(var(--th-h,100cqh) - var(--_cmp-x) - var(--_cmp-desk,0px) - var(--_cmp-more,0px) - var(--u-safe-b,0px)),420px);max-height:var(--_tall)}
+.bd .app.r27>.th>.cmp.cmp-tall,.bd .app.r27>.th>.cmp.cmp-tall>form.comp,.bd .app.r27>.th>.cmp.cmp-tall>form.comp>.comp-w{flex:0 1 auto;min-height:0}
+/* A brief unfolded over it: each is there to be read, so the two share the thread. The brief has two fifths of it at most
+   and scrolls in that; the words have the rest, down to three lines, and scroll in theirs. */
+.bd .app.r27>.th>.cmp.cmp-tall>.brc:has(.brt[aria-expanded=true]){flex:none;max-height:calc(var(--th-h,100cqh)*.4)}
+.bd .app.r27>.th>.cmp.cmp-tall>.brc:has(.brt[aria-expanded=true])~form.comp.comp-tall>.comp-w .rte{min-height:72px}
+/* Words past the box's foot fade out over it, never cut through a line. */
+.bd .app.r27>.th>.cmp>form.comp.comp-long>.comp-w .rte{-webkit-mask-image:linear-gradient(to bottom,transparent 0,#000 8px,#000 calc(100% - 16px),transparent 100%);mask-image:linear-gradient(to bottom,transparent 0,#000 8px,#000 calc(100% - 16px),transparent 100%);padding-bottom:12px}
+/* A project's page scrolls and is no pane of its own height: opened there, the box takes the room its outcomes leave, to
+   the page's foot, and never less than a good part of the window. The words' own length sizes nothing (`contain`): they
+   scroll in what the box gives them. */
+.bd .app.r27>.main.dk>.cmp.cmp-tall{align-self:stretch}
+.bd .app.r27>.main.dk>.cmp.cmp-tall>form.comp{flex:1 0 auto}
+.bd .app.r27>.main.dk>.cmp.cmp-tall>form.comp>.comp-w{contain:size;flex:1 0 auto;min-height:max(280px,min(480px,calc(var(--app-h,100dvh) - 240px)))}
+.bd .app.r27>.main.dk>.cmp.cmp-tall>form.comp>.comp-w .rte{max-height:none}
+.bd .app.r27>.main.dk>.cmp>form.comp.comp-long>.comp-w .rte{-webkit-mask-image:linear-gradient(to bottom,transparent 0,#000 8px,#000 calc(100% - 16px),transparent 100%);mask-image:linear-gradient(to bottom,transparent 0,#000 8px,#000 calc(100% - 16px),transparent 100%);padding-bottom:12px}

@@ -112,6 +112,8 @@ import "./design/rtl-chevrons.css";
 import "./design/craft.css";
 // The second wave of motion (N9e): an ask handed over, what locks in, a file carried or pulled away.
 import "./design/polish.css";
+// The composer's one shape: after every sheet that lays its rows out.
+import "./design/composer-next.css";
 // The icon system's line, tones and places (assets/brand/icon-system): after every sheet that sizes an icon.
 import "./design/icon-system.css";
 // The app's small motion (Wave N9d, kit/motion.ts): after every sheet whose controls it moves.

@@ -51,6 +51,9 @@ export interface Choice {
   target?: string | null;
 }
 
+/** The least room (px) a model's name, or a lone place's, is cut to on the choice line: some eight letters. With less, its mark says it. */
+const NAME_LEAST = 64;
+
 /**
  * The work the choice of where it runs is for, and the target it inherits when it names none. `home`: where it
  * starts while nothing is picked (a project's new discussions), shown even while that target is unavailable, so
@@ -346,7 +349,8 @@ export function Picker(props: { value: Choice; onChange: (c: Choice) => void; al
   // (and the failovers' word the place's, its count kept), then the place's name is cut to about five letters, and only
   // then the model's name. The row they stand in is stepped through those (`data-pk-fit`, picker-rows.css) until it
   // fits, whenever its width or their words change. Alone (no model to pick) the place's chip is never wider than its
-  // row, so it is its name being cut short that says it does not fit, and the word is the one thing to give.
+  // row, so it is its name being cut short that says it does not fit, and the word is the one thing to give. A model's
+  // name with no room to say it goes last, for its mark.
   createEffect(
     () => (placeShown() ? [props.modelless ? "alone" : "", props.value.model, props.value.effort, props.allowSpeed === false ? null : props.value.speed, props.allowSource ? props.value.source : null, placeChain()?.full ?? placeName()].join("\u0001") : null),
     (words) => {
@@ -356,13 +360,22 @@ export function Picker(props: { value: Choice; onChange: (c: Choice) => void; al
       const row = chip?.parentElement;
       if (!row) return;
       const name = chip.querySelector<HTMLElement>(".u-mp-place-n");
-      const over = () => (alone ? !!name && name.scrollWidth > name.clientWidth : row.scrollWidth > row.clientWidth + 1);
+      const said = () => row.querySelector<HTMLElement>(":scope > .u-mp-chip > .u-mp-chip-n");
+      const cut = (e: HTMLElement | null) => !!e && e.scrollWidth > e.clientWidth + 1;
+      // The model's chip is never wider than its row either: with the place's not drawn beside it (a phone's row while
+      // there are words to steer), its own name being cut is what says so.
+      const over = () => (alone ? !!name && name.scrollWidth > name.clientWidth : row.scrollWidth > row.clientWidth + 1 || (!chip.getClientRects().length && cut(said())));
       const most = alone ? 1 : 3;
       if (alone) row.dataset.pkAlone = "";
+      // Cut to a stub ("Choos…"), the model's name says nothing: its mark stands for it (`data-pk-mark`), in a row that
+      // draws it so (a composer's, composer-next.css). So does the place's for its own, alone in its row.
+      const stub = (e: HTMLElement | null) => cut(e) && e!.clientWidth < NAME_LEAST;
       const fit = () => {
         let n = 0;
         row.dataset.pkFit = "0";
+        delete row.dataset.pkMark;
         while (n < most && over()) row.dataset.pkFit = String(++n);
+        if (alone ? stub(name) : n === 3 && stub(said())) row.dataset.pkMark = "";
       };
       fit();
       // A web font that comes after the first paint changes the chips' widths, not the row's: read again once the faces
@@ -375,6 +388,7 @@ export function Picker(props: { value: Choice; onChange: (c: Choice) => void; al
         ro?.disconnect();
         delete row.dataset.pkFit;
         delete row.dataset.pkAlone;
+        delete row.dataset.pkMark;
       };
     },
   );
@@ -425,6 +439,8 @@ export function Picker(props: { value: Choice; onChange: (c: Choice) => void; al
       <Popover open={popOpen()} onOpenChange={(o: boolean) => (setPopOpen(o), !o && props.onClose?.())}>
         {/* The kit's chip (spec 7.2: named "Where it runs:" and the place), as tall and spaced as the model's beside it. */}
         <PopoverTrigger class="u-btn u-mp-place pkc plc" data-pkline={hold} aria-label={props.modelless && typeof props.label === "string" && props.label ? props.label : placeSaid()} title={placeChain() ? placeSaid() : undefined}>
+          {/* Its mark, for a composer's row too narrow for its name (composer-next.css). */}
+          <Ic i="i-server" class="u-mp-place-i" />
           <span class="u-mp-place-n pkcm">{placeChain()?.primary ?? placeName()}</span>
           <Show when={placeChain()}>{(c) => <FailoverBadge count={c().count} />}</Show>
           <Ic i="i-down" class="u-ic" />

@@ -57,17 +57,9 @@ img.pg.pgi{flex:none;width:16px;height:16px;object-fit:contain}
   --u-step: var(--u-control);
 }
 
-/* The choice line starts on the composer's own inner edge (its padding), as Attach does above it and Send ends on the
-   other side: no 4px more of its own (app.css). */
-.bd .app.r27 .comp > .comp-r {
-  padding-left: 0;
-}
 /* A phone's chips are 44 tall at any pointer (`--u-tap`, its frame's): the painted pill is the touch pill's 36 inside a
-   clear 4px edge above and below, as a tablet's under a finger (tablet-touch.css). That edge is the gap to the words'
-   row, so the row takes none of its own. Its ends round 18 across and 22 down, so less that edge they are 18px circles. */
-.bd .app.r27.phn .comp > .comp-r {
-  margin-top: 0;
-}
+   clear 4px edge above and below, as a tablet's under a finger (tablet-touch.css). Its ends round 18 across and 22 down,
+   so less that edge they are 18px circles. */
 .bd .app.r27.phn .comp .comp-r .u-btn:is(.u-mp-chip, .u-mp-place):not(.pkp *) {
   height: 44px;
   border-block: 4px solid transparent;
