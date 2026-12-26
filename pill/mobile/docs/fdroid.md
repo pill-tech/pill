@@ -192,6 +192,6 @@ F-Droid's own image. Our two modules are known not to come out the same on diffe
    `pill.link/.well-known/assetlinks.json`, or pairing links will not open this build of the app by themselves.
 3. Make a `mobile-v` release tag, with `Pill-foss.apk` attached to its GitHub release, and fill in the recipe's commit.
    Publish that release as **not the latest** (`gh release create --latest=false`): the Linux downloads in `README.md` go to
-   `releases/latest`. `.github/workflows/mirror.yml` and `deploy-app-pages.yml` start on every published release and skip a
-   `mobile-v` one; run by hand, they still refuse its tag.
+   `releases/latest`. `.github/workflows/deploy-app-pages.yml` starts on every published release and skips a `mobile-v` one;
+   run by hand, it still refuses its tag, as `mirror.yml`, which is only ever run by hand, does.
 4. Run the recipe with `fdroid build` on F-Droid's image. It has only been read so far, never run.

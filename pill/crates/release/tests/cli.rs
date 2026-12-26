@@ -240,6 +240,8 @@ fn a_published_github_release_writes_its_notes_before_gh_reads_them() {
     let edit = calls.lines().position(|l| l.starts_with("gh release edit") && l.contains("--notes-file")).expect("gh release edit ran");
     assert!(calls.lines().position(|l| l.starts_with("gh release upload")).is_some_and(|u| u < edit), "{calls}");
     assert!(calls.lines().position(|l| l.contains("channels/redpill.json ")).is_some_and(|c| c > edit), "{calls}");
+    // Its sums go up, and no provenance is asked for: a Redpill build has none.
+    assert!(calls.lines().any(|l| l.starts_with("aws ") && l.contains("/v1.7.0-redpill.4/SHA256SUMS ")) && !calls.contains("attestation"), "{calls}");
     let _ = std::fs::remove_dir_all(dir);
 }
 

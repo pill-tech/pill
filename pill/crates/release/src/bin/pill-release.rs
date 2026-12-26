@@ -803,7 +803,7 @@ fn cmd_publish(args: &Args) -> Result<(), String> {
     // step makes anything public. (A Redpill build has no attestation.)
     let stable = channel == keys::STABLE_CHANNEL;
     let bundle = slsa_bundle(&dist).filter(|_| stable);
-    let sums = Some(dist.join("SHA256SUMS")).filter(|path| path.exists());
+    let sums = Some(dist.join("SHA256SUMS")).filter(|path| path.is_file());
     if stable && !is_commit(&manifest.commit) {
         return Err(format!("manifest.json names no full commit (`{}`), so nothing says what its files were built from: sign it again with --commit", manifest.commit));
     }

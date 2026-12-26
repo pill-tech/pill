@@ -3,10 +3,10 @@
 //! 1. checked: it is a draft; its commit is the full one it was built from
 //!    and is on the default branch or its `release/vX.Y.Z` branch; every
 //!    file is in `SHA256SUMS` and as it says; every artifact's SLSA
-//!    provenance is `release.yml`'s, of that commit; the commit's own What's
-//!    New names the version. The checks on the files, and the manifest, are
-//!    `pill-release sign`'s (`--unsigned`): the one program that makes a
-//!    manifest, whoever signs it.
+//!    provenance is `release.yml`'s, of that commit, made on a GitHub-hosted
+//!    runner; the commit's own What's New names the version. The checks on
+//!    the files, and the manifest, are `pill-release sign`'s (`--unsigned`):
+//!    the one program that makes a manifest, whoever signs it.
 //! 2. its manifest signed, then its What's New: a tap of the YubiKey each,
 //!    checked against the root as every install will check them before it is
 //!    kept.
@@ -261,7 +261,7 @@ pub fn sign(app: &App, version: &str, session: &str, tap: Tap, assertion: &Asser
 pub async fn publish(app: &Arc<App>, version: &str, session: &str, dry_run: bool) -> Result<Value, Refusal> {
     let args = |dir: &std::path::Path| {
         let (dist, feed) = (dir.join("dist"), dir.join("stable.json"));
-        let mut args: Vec<String> = ["publish", &format!("v{version}"), "--dist", &dist.display().to_string(), "--whats-new", &feed.display().to_string(), "--repo", &app.config.repo].map(str::to_owned).into();
+        let mut args: Vec<String> = ["publish", &format!("v{version}"), "--dist", &dist.display().to_string(), "--whats-new", &feed.display().to_string(), "--repo", &app.config.repo, "--deny-self-hosted-runners"].map(str::to_owned).into();
         if let Some(root) = &app.config.root_file {
             args.extend(["--root".to_owned(), root.display().to_string()]);
         }
@@ -436,7 +436,7 @@ async fn check(app: &App, id: &str, version: &str, wanted: Wanted) -> Result<Ope
     say("Checking every file and where it was built");
     let (seq_text, days, feed_text) = (seq.to_string(), wanted.expires_days.unwrap_or(30).to_string(), feed_path.display().to_string());
     let protocol_text = format!("{}..{}", protocol.min, protocol.max);
-    let mut args = vec!["sign", &tag, "--unsigned", "--protocol", &protocol_text, "--dist", &dist_text, "--seq", &seq_text, "--expires-days", &days, "--commit", &commit, "--whats-new", &feed_text, "--repo", repo];
+    let mut args = vec!["sign", &tag, "--unsigned", "--protocol", &protocol_text, "--dist", &dist_text, "--seq", &seq_text, "--expires-days", &days, "--commit", &commit, "--whats-new", &feed_text, "--repo", repo, "--deny-self-hosted-runners"];
     let root = config.root_file.as_ref().map(|p| p.display().to_string());
     if let Some(root) = &root {
         args.extend(["--root", root]);

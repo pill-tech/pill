@@ -4,10 +4,15 @@
 #
 # A backup, run by hand alone: `pill-release publish` (which
 # release-sign.pill.dev runs) uploads a stable release to R2 itself, so
-# publishing one starts nothing here. To mirror a release again, or one whose
-# upload did not finish:
+# publishing one starts nothing here. When that upload did not finish, first
+# run `pill-release publish --deny-self-hosted-runners` again, on the folder
+# release-sign keeps of a publication that failed: it uploads the What's New
+# too, which this never does. This mirrors again the release the channel
+# names, or one signed since:
 #
 #   gh workflow run mirror.yml --ref vX.Y.Z -f tag=vX.Y.Z
+#
+# An older release, its manifest_seq below the channel's, is refused.
 #
 # Nothing from the tag is trusted to check the tag, which must be on the
 # default branch or on the protected release/vX.Y.Z branch named as it is. The

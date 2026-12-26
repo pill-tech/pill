@@ -37,8 +37,7 @@
 # refused unless the ref is that tag. Rollback to an older stable release:
 # the same with `-f rollback=true`, or the Pages dashboard (Deployments,
 # Rollback). A published prerelease, a Redpill build (`-redpill.N`) among
-# them, or a mobile app's release (`mobile-vX.Y.Z`) skips both jobs cleanly,
-# as mirror.yml skips it.
+# them, or a mobile app's release (`mobile-vX.Y.Z`) skips both jobs cleanly.
 
 name: deploy-app-pages
 

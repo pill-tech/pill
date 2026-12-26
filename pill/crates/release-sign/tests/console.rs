@@ -408,7 +408,7 @@ async fn a_draft_is_checked_signed_with_two_taps_and_published_once() {
     assert_eq!((&said["summary"]["seq"], said["summary"]["files"].as_array().unwrap().len()), (&json!(1), 2));
     assert!(said["summary"]["notes"].as_str().unwrap().contains("Smoother updates"));
     let calls = site.calls();
-    assert_eq!(calls.lines().filter(|l| l.starts_with("attestation verify") && l.contains("--signer-workflow pill-tech/pill/.github/workflows/release.yml") && l.ends_with(&format!("--source-digest {COMMIT}"))).count(), 3, "each file and the sums: {calls}");
+    assert_eq!(calls.lines().filter(|l| l.starts_with("attestation verify") && l.contains("--signer-workflow pill-tech/pill/.github/workflows/release.yml") && l.ends_with(&format!("--source-digest {COMMIT} --deny-self-hosted-runners"))).count(), 3, "each file and the sums: {calls}");
     // Its folder is this user's alone.
     let dir = std::fs::read_dir(site.dir.join("work")).unwrap().next().unwrap().unwrap().path();
     assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&dir).unwrap().permissions()) & 0o777, 0o700);
@@ -454,6 +454,10 @@ async fn a_draft_is_checked_signed_with_two_taps_and_published_once() {
     let calls = site.calls();
     assert_eq!(calls.lines().filter(|l| l.starts_with("release edit")).count(), 1, "{calls}");
     assert!(calls.contains("channels/stable.json.sig"), "{calls}");
+    // Asked by `sign`, then again by `publish`: a hosted runner's each time.
+    let asked: Vec<&str> = calls.lines().filter(|l| l.starts_with("attestation verify")).collect();
+    assert_eq!(asked.len(), 6, "each file and the sums, twice: {calls}");
+    assert!(asked.iter().all(|l| l.contains(" --deny-self-hosted-runners")), "{calls}");
     assert_eq!(site.works(), 0, "its folder is gone");
     // What went up is what every install checks.
     let (bytes, sig) = (std::fs::read(site.dir.join("up/manifest.json")).unwrap(), std::fs::read_to_string(site.dir.join("up/manifest.json.sig")).unwrap());
@@ -477,7 +481,7 @@ async fn a_drafts_provenance_bundle_is_checked_and_published_with_it() {
     let key = test::webauthn_primary();
     std::fs::write(site.dir.join("gh/dist/slsa-provenance.sigstore.json"), "{}").unwrap();
     let session = &site.signed(&key).await;
-    let bundled = |calls: &str| calls.lines().filter(|l| l.starts_with("attestation verify") && l.contains(&format!("--source-digest {COMMIT} --bundle ")) && l.ends_with("/dist/slsa-provenance.sigstore.json")).count();
+    let bundled = |calls: &str| calls.lines().filter(|l| l.starts_with("attestation verify") && l.contains(&format!("--source-digest {COMMIT} --deny-self-hosted-runners --bundle ")) && l.ends_with("/dist/slsa-provenance.sigstore.json")).count();
     assert_eq!(bundled(&site.calls()), 1, "the sums: {}", site.calls());
     assert_eq!(site.release("publish", json!({ "session": session, "dry_run": false })).await.0, 200);
     assert_eq!(site.wait(session, "publishing").await["stage"], "published");
