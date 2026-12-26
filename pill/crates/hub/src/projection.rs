@@ -547,9 +547,14 @@ pub fn brief_row_keys(collection: RowCollection) -> Option<&'static [&'static st
 
 /// The keys `fields` may name on a row of `collection` ([`check_fields`]):
 /// its type's own ([`RowCollection::row_keys`]) when full; brief, those of
-/// its brief shape ([`brief_row_keys`]), else its own.
+/// its brief shape ([`brief_row_keys`]), else its own. A node's row may be
+/// told with its `update` under way beside its type's own
+/// (`crate::nodes::update_told`): a key of it whether one is or not.
 pub fn row_entry_keys(collection: RowCollection) -> EntryKeys {
-    let (full, open) = collection.row_keys();
+    let (mut full, open) = collection.row_keys();
+    if collection == RowCollection::Nodes {
+        full.push("update".to_owned());
+    }
     let brief = match brief_row_keys(collection) {
         Some(keys) => keys.iter().map(|key| (*key).to_owned()).collect(),
         None => full.clone(),

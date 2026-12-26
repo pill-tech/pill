@@ -497,6 +497,7 @@ async fn the_node_still_drains_once_swapped_until_its_hold_is_let_go() {
     let held = update::run_cancellable_holding(&install.ctx(&relay), &order("d1", NEW, &rel, signed(&rel.manifest, "primary"), path(&rel)), &report, &|_, _| {}, async {}, &update::Cancel::new()).await;
     let (_plan, draining) = held.expect("swapped");
     assert!(update::draining(), "swapped: still draining while held");
+    assert_eq!(update::draining_detail(1, 0), Some(format!("swapping to {NEW}; restarting momentarily")));
     drop(draining);
     assert!(!update::draining(), "let go: drains no more");
     let mut tampered = rel.tarball.clone();
@@ -511,6 +512,8 @@ async fn the_node_still_drains_once_swapped_until_its_hold_is_let_go() {
     let cancel = update::Cancel::new();
     let drain = async {
         assert!(update::draining());
+        let said = update::draining_detail(1, 2).expect("how the drain stands");
+        assert!(said.starts_with(&format!("draining for {NEW} (waiting on 1 active turn, 2 jobs; up to ~")), "{said}");
         assert!(cancel.cancel(), "called off before it committed");
         std::future::pending::<()>().await
     };

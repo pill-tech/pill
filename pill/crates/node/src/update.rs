@@ -2220,21 +2220,38 @@ impl Cancel {
     }
 }
 
+/// What the node drains for, while it does ([`DRAINING`]).
+struct Drain {
+    /// The version it updates to.
+    version: String,
+    /// When the wait for running work ends at the latest. None once that
+    /// wait is over and the binary is being swapped.
+    until: Option<tokio::time::Instant>,
+}
+
 /// [`DRAINING`] for as long as it is held, cleared however the drain ends:
 /// done, cut at its bound, or called off; once swapped, held until the
 /// restart closes the node ([`run_cancellable_holding`]).
 pub struct Draining(());
 
 impl Draining {
-    fn set() -> Draining {
-        DRAINING.store(true, Ordering::Release);
+    /// The node drains for `version` from now, for at most `bound`.
+    fn begin(version: &str, bound: Duration) -> Draining {
+        *drain_now() = Some(Drain { version: version.to_owned(), until: Some(tokio::time::Instant::now() + bound) });
         Draining(())
+    }
+
+    /// The wait is over: the binary is swapped next.
+    fn swapping(&self) {
+        if let Some(drain) = drain_now().as_mut() {
+            drain.until = None;
+        }
     }
 }
 
 impl Drop for Draining {
     fn drop(&mut self) {
-        DRAINING.store(false, Ordering::Release);
+        *drain_now() = None;
     }
 }
 
@@ -2337,7 +2354,7 @@ pub async fn run_cancellable_holding<D: Future<Output = ()>>(ctx: &Ctx, order: &
     tracing::info!(id = %order.id, version = %order.version, "update staged; draining");
     // Held from here through the swap, and given back with the plan: the
     // node drains until the restart closes it.
-    let draining = Draining::set();
+    let draining = Draining::begin(&order.version, drain_bound());
     progress(NodeUpdateState::Draining, &UpdateProgress::draining(None));
     let drained = tokio::select! {
         biased;
@@ -2358,6 +2375,7 @@ pub async fn run_cancellable_holding<D: Future<Output = ()>>(ctx: &Ctx, order: &
         report(NodeUpdateState::Failed, Some(&failure));
         return None;
     }
+    draining.swapping();
     progress(NodeUpdateState::Swapping, &UpdateProgress::at(UpdateStage::Restarting));
     report(NodeUpdateState::Swapping, None);
     match swap(ctx, order, &staged) {
@@ -2371,16 +2389,46 @@ pub async fn run_cancellable_holding<D: Future<Output = ()>>(ctx: &Ctx, order: &
     }
 }
 
-static DRAINING: AtomicBool = AtomicBool::new(false);
+/// What the node drains for, from the drain's start until the restart
+/// closes it ([`Draining`]).
+static DRAINING: Mutex<Option<Drain>> = Mutex::new(None);
 /// The update under way, if any: its order's id, and what calls it off
 /// until it commits to its swap ([`Cancel`]). Held from the order until
 /// the update ends; one that swapped holds it until the restart.
 static ACTIVE: Mutex<Option<(String, Cancel)>> = Mutex::new(None);
 static RESTART: Mutex<Option<Restart>> = Mutex::new(None);
 
-/// The node is waiting for its turns to end before it swaps.
+fn drain_now() -> std::sync::MutexGuard<'static, Option<Drain>> {
+    DRAINING.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The node is waiting for its turns to end before it swaps, or swaps.
 pub fn draining() -> bool {
-    DRAINING.load(Ordering::Acquire)
+    drain_now().is_some()
+}
+
+/// How the drain under way stands, for whoever a job is refused to
+/// ([`crate::jobs::arrival_refusal`]): the version it is for, the
+/// `active_turns` and `running_jobs` it waits on, and how long it may still
+/// take. None while the node does not drain.
+pub fn draining_detail(active_turns: usize, running_jobs: usize) -> Option<String> {
+    let drain = drain_now();
+    let drain = drain.as_ref()?;
+    let left = drain.until.map(|until| until.saturating_duration_since(tokio::time::Instant::now()));
+    Some(drain_said(&drain.version, left, active_turns, running_jobs))
+}
+
+/// [`draining_detail`]'s words, `left` being how long the drain may still
+/// take: None once the binary is being swapped.
+fn drain_said(version: &str, left: Option<Duration>, active_turns: usize, running_jobs: usize) -> String {
+    let Some(left) = left else { return format!("swapping to {version}; restarting momentarily") };
+    let counted = |count: usize, what: &str| format!("{count} {what}{}", if count == 1 { "" } else { "s" });
+    let left = match left.as_secs() {
+        _ if left.is_zero() => "restart imminent".to_owned(),
+        0..60 => "<1m left".to_owned(),
+        secs => format!("up to ~{}m left", secs.saturating_add(30) / 60),
+    };
+    format!("draining for {version} (waiting on {}, {}; {left}; check record_rows nodes)", counted(active_turns, "active turn"), counted(running_jobs, "job"))
 }
 
 fn active() -> std::sync::MutexGuard<'static, Option<(String, Cancel)>> {
@@ -4107,20 +4155,43 @@ mod tests {
     }
 
     /// [B105] The drain's flag is down however the drain ends, a cancel
-    /// that drops it mid-way too.
+    /// that drops it mid-way too, and what it was for goes with it.
     #[test]
     fn the_drain_flag_is_cleared_however_the_drain_ends() {
+        assert_eq!(draining_detail(1, 1), None, "no drain under way");
         {
-            let _draining = Draining::set();
+            let held = Draining::begin("0.2.0", Duration::from_secs(600));
             assert!(draining());
+            assert_eq!(draining_detail(2, 1).unwrap(), "draining for 0.2.0 (waiting on 2 active turns, 1 job; up to ~10m left; check record_rows nodes)");
+            held.swapping();
+            assert!(draining(), "still said to drain while it swaps");
+            assert_eq!(draining_detail(2, 1).unwrap(), "swapping to 0.2.0; restarting momentarily");
         }
         assert!(!draining());
+        assert_eq!(draining_detail(2, 1), None);
         let result = std::panic::catch_unwind(|| {
-            let _draining = Draining::set();
+            let _draining = Draining::begin("0.2.0", Duration::from_secs(600));
             panic!("cut short");
         });
         assert!(result.is_err());
         assert!(!draining());
+        assert_eq!(draining_detail(0, 0), None);
+    }
+
+    /// What a refused job is told of the time a draining node has left.
+    #[test]
+    fn a_draining_detail_rounds_the_time_left() {
+        for (left, said) in [
+            (Duration::from_secs(600), "up to ~10m left"),
+            (Duration::from_millis(599_900), "up to ~10m left"),
+            (Duration::from_secs(370), "up to ~6m left"),
+            (Duration::from_secs(60), "up to ~1m left"),
+            (Duration::from_secs(59), "<1m left"),
+            (Duration::from_millis(200), "<1m left"),
+            (Duration::ZERO, "restart imminent"),
+        ] {
+            assert_eq!(drain_said("0.2.0", Some(left), 1, 0), format!("draining for 0.2.0 (waiting on 1 active turn, 0 jobs; {said}; check record_rows nodes)"), "{left:?}");
+        }
     }
 
     /// A check after an update says every blocked permission to the hub

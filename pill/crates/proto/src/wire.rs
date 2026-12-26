@@ -2904,7 +2904,8 @@ pub struct JobOut {
 
 /// Why a node refused a job it was sent while it drains for an update
 /// ([`JobOutKind::Failed`]): it never ran, and runs if sent again once the
-/// node is back.
+/// node is back. Said alone, or with how the drain stands after `": "`
+/// ([`job_draining_reason`]).
 pub const JOB_DRAINING_REFUSED: &str = "The machine is restarting for an update; retry once it is back";
 
 /// Why a node that is stopping refused a job, or let go of one it had taken
@@ -2925,6 +2926,12 @@ fn with_why(prefix: &str, why: &str) -> String {
     }
 }
 
+/// [`JOB_DRAINING_REFUSED`], with how the drain stands: the version it is
+/// for, what it waits on, how long it may still take.
+pub fn job_draining_reason(detail: &str) -> String {
+    with_why(JOB_DRAINING_REFUSED, detail)
+}
+
 /// [`JOB_STOPPING_PREFIX`], with why the node stopped.
 pub fn job_stopping_reason(why: &str) -> String {
     with_why(JOB_STOPPING_PREFIX, why)
@@ -2936,12 +2943,12 @@ pub fn job_stopped_reason(why: &str) -> String {
 }
 
 /// Whether a job failed only because its node stopped or drained for an
-/// update ([`JOB_DRAINING_REFUSED`], [`job_stopping_reason`],
+/// update ([`job_draining_reason`], [`job_stopping_reason`],
 /// [`job_stopped_reason`]), never for anything the command did: the hub
 /// may send it again once the node is back.
 pub fn is_node_shutdown_job_failure(why: &str) -> bool {
     let said = |prefix: &str| why == prefix || why.strip_prefix(prefix).is_some_and(|rest| rest.starts_with(": "));
-    why == JOB_DRAINING_REFUSED || said(JOB_STOPPING_PREFIX) || said(JOB_STOPPED_MID_RUN_PREFIX)
+    said(JOB_DRAINING_REFUSED) || said(JOB_STOPPING_PREFIX) || said(JOB_STOPPED_MID_RUN_PREFIX)
 }
 
 #[cfg(test)]
@@ -2955,7 +2962,11 @@ mod job_shutdown_reason_tests {
         assert_eq!(job_stopped_reason(&format!("  {why}\n")), format!("{JOB_STOPPED_MID_RUN_PREFIX}: {why}"));
         assert_eq!(job_stopping_reason(" "), JOB_STOPPING_PREFIX);
         assert_eq!(job_stopped_reason(""), JOB_STOPPED_MID_RUN_PREFIX);
-        for known in [JOB_DRAINING_REFUSED.to_owned(), job_stopping_reason(why), job_stopping_reason(""), job_stopped_reason(why), job_stopped_reason("")] {
+        let drain = "draining for 0.1.1-redpill.40 (waiting on 1 active turn, 0 jobs; up to ~6m left; check record_rows nodes)";
+        assert_eq!(job_draining_reason(drain), format!("{JOB_DRAINING_REFUSED}: {drain}"));
+        // Said alone, it is what a node that says no detail says.
+        assert_eq!(job_draining_reason(""), "The machine is restarting for an update; retry once it is back");
+        for known in [job_draining_reason(drain), job_draining_reason(""), job_stopping_reason(why), job_stopping_reason(""), job_stopped_reason(why), job_stopped_reason("")] {
             assert!(is_node_shutdown_job_failure(&known), "{known}");
         }
         for other in [
@@ -2966,7 +2977,9 @@ mod job_shutdown_reason_tests {
             "The machine stopped while the command was running.",
             "The machine stopped while the command was runningX",
             "The machine was stopping, so the command never ran but",
-            "The machine is restarting for an update; retry once it is back: more",
+            "The machine is restarting for an update; retry once it is backX",
+            "The machine is restarting for an update; retry once it is back:more",
+            "note: The machine is restarting for an update; retry once it is back",
             "note: The machine stopped while the command was running",
         ] {
             assert!(!is_node_shutdown_job_failure(other), "{other}");

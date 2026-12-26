@@ -1123,7 +1123,7 @@ async fn item_bounded(record: &Record, with: &ReadWith<'_>, thread: &ThreadId, a
         Ok(None) => ItemBounded::Answered(Err(format!("thread {thread} does not exist"))),
         Ok(Some(ItemFound::BySight)) => ItemBounded::Unread,
         Ok(Some(ItemFound::NotByKey)) => ItemBounded::NotByKey,
-        Ok(Some(ItemFound::Told(sight, read))) => ItemBounded::Answered(record_rows_from(record, *sight, asked, with.now, true, with.transcripts, Keyed::Read(read)).await.map(|mut answer| {
+        Ok(Some(ItemFound::Told(sight, read))) => ItemBounded::Answered(record_rows_from(record, *sight, asked, with.now, true, with.transcripts, Keyed::Read(read), NodeUpdates::new()).await.map(|mut answer| {
             if inferred.is_some() {
                 answer["collection_from"] = json!("id");
             }
@@ -1420,7 +1420,8 @@ async fn record_rows_read(record: &Record, with: &ReadWith<'_>, sight: Sight, na
         return Err(crate::tools::SNIPPETS_NOT_OFFERED.to_owned());
     }
     let job_by_id = asked.collection == RowCollection::Jobs && asked.id.is_some();
-    let mut answer = built_on_heap(|| record_rows(record, sight, asked, with.now, with.transcripts, keyed)).await?;
+    let updates = if asked.collection == RowCollection::Nodes { node_updates(with.way) } else { NodeUpdates::new() };
+    let mut answer = built_on_heap(|| record_rows(record, sight, asked, with.now, with.transcripts, keyed, updates)).await?;
     if inferred.is_some() {
         answer["collection_from"] = json!("id");
     }
@@ -1430,6 +1431,15 @@ async fn record_rows_read(record: &Record, with: &ReadWith<'_>, sight: Sight, na
         answer["hint"] = json!(JOB_NOT_YET_HINT);
     }
     Ok(answer)
+}
+
+/// What the hub holds now of its nodes' updates, by node
+/// ([`crate::nodes::Nodes::updates_told`]): never the record's.
+type NodeUpdates = HashMap<pill_proto::NodeId, Value>;
+
+/// [`NodeUpdates`] now: none where there is no way in to ask.
+fn node_updates(way: Option<&crate::way_in::WayIn>) -> NodeUpdates {
+    way.and_then(|way| way.places.nodes.get()).map(crate::nodes::Nodes::updates_told).unwrap_or_default()
 }
 
 /// Why a read's arguments could not be read.
@@ -7001,8 +7011,8 @@ fn hide_last_line(me: &Thread, row: &mut Value, said_at: Option<pill_proto::Mill
 /// is told them, not as the record last caught them up. What a caller may
 /// see of it (and, of another thread, its last line as Memory would tell
 /// it) is decided on that.
-async fn record_rows(record: &Record, sight: Sight, asked: RecordRowsArgs, now: pill_proto::Millis, transcripts: Option<&crate::transcripts::Transcripts>, keyed: Keyed) -> Result<Value, String> {
-    record_rows_from(record, sight, asked, now, true, transcripts, keyed).await
+async fn record_rows(record: &Record, sight: Sight, asked: RecordRowsArgs, now: pill_proto::Millis, transcripts: Option<&crate::transcripts::Transcripts>, keyed: Keyed, updates: NodeUpdates) -> Result<Value, String> {
+    record_rows_from(record, sight, asked, now, true, transcripts, keyed, updates).await
 }
 
 /// [`record_rows`], with `by_key` false reading every row of the collection
@@ -7010,13 +7020,16 @@ async fn record_rows(record: &Record, sight: Sight, asked: RecordRowsArgs, now: 
 /// ([`point_read`]) and the lists by their keys ([`listed`]) to.
 #[cfg(test)]
 async fn record_rows_by(record: &Record, sight: Sight, asked: RecordRowsArgs, now: pill_proto::Millis, by_key: bool, transcripts: Option<&crate::transcripts::Transcripts>) -> Result<Value, String> {
-    record_rows_from(record, sight, asked, now, by_key, transcripts, Keyed::Untried).await
+    record_rows_from(record, sight, asked, now, by_key, transcripts, Keyed::Untried, NodeUpdates::new()).await
 }
 
 /// [`record_rows`], with `by_key` false reading every row whole, and what
 /// looking its one row up by its key came to (`keyed`), where a thread's one
-/// item was, with the sight it is told by ([`item_for_thread`]).
-async fn record_rows_from(record: &Record, sight: Sight, asked: RecordRowsArgs, now: pill_proto::Millis, by_key: bool, transcripts: Option<&crate::transcripts::Transcripts>, keyed: Keyed) -> Result<Value, String> {
+/// item was, with the sight it is told by ([`item_for_thread`]). A node's
+/// row is told with what `updates` says of it, as `update`: put on the rows
+/// the caller sees alone, and before brief and `fields`, as any key.
+#[allow(clippy::too_many_arguments)]
+async fn record_rows_from(record: &Record, sight: Sight, asked: RecordRowsArgs, now: pill_proto::Millis, by_key: bool, transcripts: Option<&crate::transcripts::Transcripts>, keyed: Keyed, updates: NodeUpdates) -> Result<Value, String> {
     use crate::projection::{self, AGENT_READ_BYTE_CAP, NOTE_RESERVE};
     if let Some(project) = &asked.project {
         if !sight.sees_project(project) {
@@ -7095,6 +7108,15 @@ async fn record_rows_from(record: &Record, sight: Sight, asked: RecordRowsArgs, 
     }).collect();
     if agent {
         page.iter_mut().for_each(strip_nulls);
+    }
+    if collection == RowCollection::Nodes && !updates.is_empty() {
+        for row in &mut page {
+            // One let go of is updated no more, whatever it last said.
+            let update = row["id"].as_str().and_then(|id| pill_proto::NodeId::parse(id).ok()).and_then(|id| updates.get(&id));
+            if let Some(update) = update.filter(|_| row["revoked"] != true) {
+                row["update"] = update.clone();
+            }
+        }
     }
     // `fields` held to a row's keys: its type's, and those the page's rows
     // hold (a field its schema leaves out, a flattened map), so a key a row
@@ -8270,9 +8292,18 @@ async fn hub_status(record: &Record, way: Option<&crate::way_in::WayIn>, sight: 
     let live: Vec<&pill_proto::Node> = nodes.iter().filter(|n| !n.revoked && sight.machine(&n.id)).collect();
     let local_node = workspace.local_node.as_ref().filter(|n| sight.machine(n));
     let connected = way.map(|way| live.iter().filter(|n| way.outbox.connected(&n.id)).count());
+    // A machine taking an update says so: it is up and connected all the
+    // while, yet refuses commands from elsewhere as it drains.
+    let updates = node_updates(way);
     let states: Vec<Value> = live
         .iter()
-        .map(|n| json!({ "id": n.id, "name": n.name, "state": n.state, "os": n.os, "last_seen": n.last_seen, "connected": way.map(|w| w.outbox.connected(&n.id)) }))
+        .map(|n| {
+            let mut told = json!({ "id": n.id, "name": n.name, "state": n.state, "os": n.os, "last_seen": n.last_seen, "connected": way.map(|w| w.outbox.connected(&n.id)) });
+            if let Some(update) = updates.get(&n.id) {
+                told["update"] = update.clone();
+            }
+            told
+        })
         .collect();
     let paired: Vec<&pill_proto::Device> = devices.iter().filter(|d| !d.revoked).collect();
     // A thread hears of the health of what reaches it; a provider's is the

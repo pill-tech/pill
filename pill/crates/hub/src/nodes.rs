@@ -147,6 +147,24 @@ pub struct NodeNow {
     pub update_report: Option<pill_proto::fleet::UpdateReport>,
 }
 
+/// What a read says of a node's update from its last word on it
+/// (`hub.status`, `record.rows` of `nodes`): its state, the version and how
+/// far it is. None unless one is under way or went wrong, so a node with
+/// nothing to say of one reads as it always did. The node's own words for a
+/// failure stay the hub's log's.
+pub(crate) fn update_told(report: &pill_proto::fleet::UpdateReport) -> Option<serde_json::Value> {
+    use pill_proto::fleet::NodeUpdateState as S;
+    match report.state {
+        S::Staging | S::Draining | S::Swapping | S::Failed | S::RolledBack => {}
+        S::Current | S::Waiting | S::QueuedOffline | S::Done | S::Skipped | S::Unknown => return None,
+    }
+    let mut told = serde_json::json!({ "state": report.state, "version": report.version });
+    if let Some(progress) = &report.progress {
+        told["progress"] = serde_json::json!(progress);
+    }
+    Some(told)
+}
+
 /// A paired node, with how it is now.
 #[derive(Clone, Debug, Serialize)]
 pub struct NodeReport {
@@ -2349,6 +2367,25 @@ impl Nodes {
     pub fn online(&self) -> std::collections::HashSet<NodeId> {
         let now = self.inner.now.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         now.iter().filter(|(_, n)| n.connected).map(|(id, _)| id.clone()).collect()
+    }
+
+    /// What reads say of the nodes' updates now ([`update_told`]), by node:
+    /// only those with one to tell of. A node that went away as it staged or
+    /// drained may have stopped since: neither is said of it until it is
+    /// back and says so. One that went away as it swapped is restarting onto
+    /// the version, which is still said.
+    pub(crate) fn updates_told(&self) -> HashMap<NodeId, serde_json::Value> {
+        use pill_proto::fleet::NodeUpdateState as S;
+        let now = self.inner.now.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        now.iter()
+            .filter_map(|(id, n)| {
+                let report = n.update_report.as_ref()?;
+                if !n.connected && matches!(report.state, S::Staging | S::Draining) {
+                    return None;
+                }
+                Some((id.clone(), update_told(report)?))
+            })
+            .collect()
     }
 
     pub fn list(&self) -> Vec<NodeReport> {

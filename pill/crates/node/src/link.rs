@@ -2630,7 +2630,10 @@ where
                     // the hub to find lost. A stop is taken while it
                     // drains: a job stopped lets the update go sooner.
                     Ok(HubFrame::RunJob(order)) => {
-                        let refused = crate::jobs::arrival_refusal(node.closing.load(Ordering::Acquire), crate::update::draining(), order.remote, || node.stop_why());
+                        // How the drain stands is told from memory alone:
+                        // the threads' states as last said, never the store.
+                        let drain = || crate::update::draining_detail(node.link.active_work_count(), crate::jobs::running_count()).unwrap_or_default();
+                        let refused = crate::jobs::arrival_refusal(node.closing.load(Ordering::Acquire), crate::update::draining(), order.remote, || node.stop_why(), drain);
                         take_run_job(&node.link, order, refused, |order| crate::jobs::run(&node, order));
                     }
                     Ok(HubFrame::StopJob(order)) => {
@@ -4358,19 +4361,20 @@ mod tests {
     /// the hub to find lost once the node is back.
     #[test]
     fn a_job_sent_to_a_stopping_or_draining_node_is_refused_at_once() {
-        use pill_proto::wire::{JOB_DRAINING_REFUSED, job_stopping_reason};
+        use pill_proto::wire::{job_draining_reason, job_stopping_reason};
         let order = |job: JobId, remote: bool| pill_proto::wire::RunJob { job, thread: pill_proto::IdGen::new().id(1_700_000_000_000), command: "true".into(), isolated: false, env: Default::default(), folder: None, remote };
         let link = Link::new();
         let why = "the node is restarting on version 0.1.1-redpill.40";
+        let drain = "swapping to 0.1.1-redpill.40; restarting momentarily";
         let refusals = [
             (id(22), true, false, false, job_stopping_reason(why)),
             (id(23), true, false, true, job_stopping_reason(why)),
             (id(24), true, true, true, job_stopping_reason(why)),
             (id(27), true, true, false, job_stopping_reason(why)),
-            (id(28), false, true, true, JOB_DRAINING_REFUSED.to_owned()),
+            (id(28), false, true, true, job_draining_reason(drain)),
         ];
         for (job, closing, draining, remote, reason) in refusals {
-            let refused = crate::jobs::arrival_refusal(closing, draining, remote, || why.to_owned());
+            let refused = crate::jobs::arrival_refusal(closing, draining, remote, || why.to_owned(), || drain.to_owned());
             take_run_job(&link, order(job.clone(), remote), refused, |_| panic!("a refused job ran"));
             let (frames, _, _) = link.take_jobs();
             assert_eq!(of(&frames), vec![&out(&job, JobOutKind::Failed { reason })]);
@@ -4380,7 +4384,7 @@ mod tests {
         // nor sent while it stops, runs.
         for (job, draining, remote) in [(id(25), false, true), (id(29), false, false), (id(30), true, false)] {
             let mut ran = None;
-            take_run_job(&link, order(job.clone(), remote), crate::jobs::arrival_refusal(false, draining, remote, || unreachable!()), |order| ran = Some(order.job));
+            take_run_job(&link, order(job.clone(), remote), crate::jobs::arrival_refusal(false, draining, remote, || unreachable!(), || unreachable!()), |order| ran = Some(order.job));
             assert_eq!(ran, Some(job), "draining {draining}, remote {remote}");
         }
         assert!(link.jobs_flushed(), "nothing said for a job that runs");

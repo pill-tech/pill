@@ -172,14 +172,15 @@ fn failed(job: JobId, reason: &str) -> JobOut {
 /// node is stopping (`closing`, for `stop_why`), as it never ran; and while
 /// it drains for an update, a remote command (`remote`, for a thread on
 /// another machine), which would hold the drain up or be cut by the
-/// restart. A job of the hub's own for a thread here (bringing back or
+/// restart, saying how the drain stands (`drain`,
+/// [`crate::update::draining_detail`]; empty: nothing more to say). A job of the hub's own for a thread here (bringing back or
 /// packing a sandbox's files, a clean-up) still runs while it drains: the
 /// drain waits for it ([`running_count`]).
-pub fn arrival_refusal(closing: bool, draining: bool, remote: bool, stop_why: impl FnOnce() -> String) -> Option<String> {
+pub fn arrival_refusal(closing: bool, draining: bool, remote: bool, stop_why: impl FnOnce() -> String, drain: impl FnOnce() -> String) -> Option<String> {
     if closing {
         Some(pill_proto::wire::job_stopping_reason(&stop_why()))
     } else if draining && remote {
-        Some(pill_proto::wire::JOB_DRAINING_REFUSED.to_owned())
+        Some(pill_proto::wire::job_draining_reason(&drain()))
     } else {
         None
     }
@@ -1346,12 +1347,16 @@ mod tests {
     fn a_job_is_refused_on_arrival_only_while_the_node_stops_or_for_a_remote_command_while_it_drains() {
         for remote in [false, true] {
             for draining in [false, true] {
-                assert_eq!(arrival_refusal(true, draining, remote, || RESTART.into()), Some(job_stopping_reason(RESTART)), "stopping: remote {remote}, draining {draining}");
+                assert_eq!(arrival_refusal(true, draining, remote, || RESTART.into(), || unreachable!()), Some(job_stopping_reason(RESTART)), "stopping: remote {remote}, draining {draining}");
             }
-            assert_eq!(arrival_refusal(false, false, remote, || unreachable!()), None, "neither: remote {remote}");
+            assert_eq!(arrival_refusal(false, false, remote, || unreachable!(), || unreachable!()), None, "neither: remote {remote}");
         }
-        assert_eq!(arrival_refusal(false, true, true, || unreachable!()).as_deref(), Some(JOB_DRAINING_REFUSED));
-        assert_eq!(arrival_refusal(false, true, false, || unreachable!()), None, "the hub's own job for a thread here runs while it drains");
+        let drain = "draining for 0.1.1-redpill.40 (waiting on 2 active turns, 1 job; up to ~6m left; check record_rows nodes)";
+        let refused = arrival_refusal(false, true, true, || unreachable!(), || drain.into()).unwrap();
+        assert_eq!(refused, format!("{JOB_DRAINING_REFUSED}: {drain}"));
+        assert!(pill_proto::wire::is_node_shutdown_job_failure(&refused), "the hub knows to send it again");
+        assert_eq!(arrival_refusal(false, true, true, || unreachable!(), String::new).as_deref(), Some(JOB_DRAINING_REFUSED), "nothing more to say");
+        assert_eq!(arrival_refusal(false, true, false, || unreachable!(), || unreachable!()), None, "the hub's own job for a thread here runs while it drains");
         assert!(pill_proto::wire::is_node_shutdown_job_failure(&job_stopping_reason(RESTART)));
     }
 

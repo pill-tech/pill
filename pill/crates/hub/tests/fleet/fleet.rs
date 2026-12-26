@@ -584,6 +584,12 @@ fn as_thread(hub: &Hub, thread: &str) -> Client {
 /// Dials the hub's node line and says hello, as a sandbox's node when a
 /// provider is named, and stays on the line.
 async fn on_the_line(address: &str, id: &NodeId, key: &str, sandbox: Option<&SandboxProviderId>) -> tokio::task::JoinHandle<()> {
+    let mut socket = welcomed(address, id, key, sandbox).await;
+    tokio::spawn(async move { while let Some(Ok(_)) = socket.next().await {} })
+}
+
+/// [`on_the_line`], its line given back once the hub welcomed it.
+async fn welcomed(address: &str, id: &NodeId, key: &str, sandbox: Option<&SandboxProviderId>) -> tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>> {
     let (mut socket, _) = tokio_tungstenite::connect_async(address).await.expect("the hub's node line");
     let mut said = hello(id.as_str(), key, FROM, true, None);
     if let Some(provider) = sandbox {
@@ -596,7 +602,7 @@ async fn on_the_line(address: &str, id: &NodeId, key: &str, sandbox: Option<&San
             break;
         }
     }
-    tokio::spawn(async move { while let Some(Ok(_)) = socket.next().await {} })
+    socket
 }
 
 /// A thread reads the versions and updates of the machines its work
@@ -656,6 +662,139 @@ async fn a_thread_never_sees_a_sandbox_node_sealed_work_runs_on() {
         let skipped = client.get("read", json!({ "name": "fleet.status", "args": { "state": "skipped" } }));
         assert_eq!(skipped["nodes"], json!([]), "{skipped}");
     }
+}
+
+/// A machine taking an update says so in `hub.status` and in its row of
+/// `record.rows`, where it reads as running and connected all the while it
+/// refuses commands from elsewhere: its state, the version, how far it is,
+/// never its own words for a failure. One with none under way says nothing
+/// of it, and a thread hears it of the machines its work reaches alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hub_status_and_the_nodes_rows_say_an_update_under_way() {
+    let scratch = Scratch::new("fleet-nodes-update");
+    let data = scratch.dir.join("hub");
+    std::fs::create_dir_all(&data).unwrap();
+    let clock = Arc::new(ManualClock::at(common::now_ms()));
+    let mut config = Config::at(&data);
+    config.tick_ms = 50;
+    let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
+    let hub = Hub::start(config, clock.clone()).await.unwrap();
+    let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
+    let engineering = member.created("project.create", json!({ "name": "Engineering" }));
+    let client_a = member.created("project.create", json!({ "name": "Client A" }));
+    let sealed = member.created("compartment.create", json!({ "name": "A", "sealed": true }));
+    member.done("project.set_compartment", json!({ "project": client_a, "compartment": sealed }));
+    let open = member.created("thread.create", json!({ "title": "Gateway pick", "short_desc": "Restricting gateway pick.", "project": engineering }));
+    let audit = member.created("thread.create", json!({ "title": "Client A audit", "short_desc": "Auditing invoices for client A.", "project": client_a }));
+
+    let mut ids = IdGen::new();
+    let (office, idle): (NodeId, NodeId) = (ids.id(1), ids.id(2));
+    member.done("node.pair", json!({ "id": office, "name": "office", "public_key": pill_hub::keys::digest("office-key") }));
+    member.done("node.pair", json!({ "id": idle, "name": "idle", "public_key": pill_hub::keys::digest("idle-key") }));
+    let address = format!("ws://{}", hub.node_address());
+    let mut line = welcomed(&address, &office, "office-key", None).await;
+    let _idle = on_the_line(&address, &idle, "idle-key", None).await;
+
+    // What `hub.status` and the row say of `node`'s update: None when the
+    // key is not there at all.
+    let in_status = |client: &mut Client, node: &NodeId| {
+        let status = client.get("read", json!({ "name": "hub.status", "args": {} }));
+        let each = status["nodes"]["each"].as_array().unwrap().iter().find(|n| n["id"] == node.as_str()).cloned();
+        each.unwrap_or_else(|| panic!("{node} not in {status}")).get("update").cloned()
+    };
+    let rows = |client: &mut Client, more: Value| {
+        let mut args = json!({ "collection": "nodes" });
+        args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        client.get("read", json!({ "name": "record.rows", "args": args }))
+    };
+    let in_rows = |client: &mut Client, more: Value, node: &NodeId| {
+        let read = rows(client, more);
+        let row = read["rows"].as_array().unwrap().iter().find(|n| n["id"] == node.as_str()).cloned();
+        row.unwrap_or_else(|| panic!("{node} not in {read}")).get("update").cloned()
+    };
+
+    for node in [&office, &idle] {
+        assert_eq!(in_status(&mut member, node), None);
+        assert_eq!(in_rows(&mut member, json!({}), node), None);
+    }
+
+    let word = |state: NodeUpdateState, progress: Option<UpdateProgress>, error: Option<&str>| {
+        let report = UpdateReport { id: "upd-1".into(), version: TO.into(), state, error: error.map(str::to_owned), code: None, progress };
+        Message::Text(serde_json::to_string(&NodeFrame::UpdateState(report)).unwrap())
+    };
+    let shown = [
+        (NodeUpdateState::Staging, Some(UpdateProgress::at(UpdateStage::Unpacking)), None, json!({ "state": "staging", "version": TO, "progress": { "stage": "unpacking" } })),
+        (NodeUpdateState::Swapping, None, None, json!({ "state": "swapping", "version": TO })),
+        (NodeUpdateState::Failed, None, Some("no room in /home/ana"), json!({ "state": "failed", "version": TO })),
+        (NodeUpdateState::RolledBack, None, None, json!({ "state": "rolled_back", "version": TO })),
+        (NodeUpdateState::Draining, Some(UpdateProgress::draining(Some(2))), None, json!({ "state": "draining", "version": TO, "progress": { "stage": "draining", "active_turns": 2 } })),
+    ];
+    for (state, progress, error, want) in shown {
+        line.send(word(state, progress, error)).await.unwrap();
+        wait("the update told in hub.status", Duration::from_secs(20), || (in_status(&mut member, &office).as_ref() == Some(&want)).then_some(()));
+        assert_eq!(in_rows(&mut member, json!({}), &office), Some(want));
+    }
+
+    // Draining now: in every shape of the row, to the member and to a
+    // thread whose work reaches the machine; the other machine says none.
+    let draining = json!({ "state": "draining", "version": TO, "progress": { "stage": "draining", "active_turns": 2 } });
+    let mut worker = as_thread(&hub, &open);
+    for client in [&mut member, &mut worker] {
+        assert_eq!(in_status(client, &office), Some(draining.clone()));
+        assert_eq!(in_status(client, &idle), None);
+        for more in [json!({}), json!({ "id": office }), json!({ "view": "brief" }), json!({ "view": "full" }), json!({ "fields": ["id", "update"] })] {
+            assert_eq!(in_rows(client, more.clone(), &office), Some(draining.clone()), "{more}");
+        }
+        // Asked for by name where there is none: no unknown key, and none.
+        let read = rows(client, json!({ "id": idle, "fields": ["id", "update"] }));
+        assert_eq!((&read["rows"], read.get("unknown_fields")), (&json!([{ "id": idle }]), None), "{read}");
+        // Not asked for: left out.
+        assert_eq!(rows(client, json!({ "id": office, "fields": ["id"] }))["rows"], json!([{ "id": office }]));
+    }
+    let mut sealed_off = as_thread(&hub, &audit);
+    let read = rows(&mut sealed_off, json!({}));
+    assert_eq!(read["rows"], json!([]), "{read}");
+    let status = sealed_off.get("read", json!({ "name": "hub.status", "args": {} }));
+    assert_eq!(status["nodes"]["each"], json!([]), "{status}");
+
+    // Over, or never under way: nothing said again.
+    for state in [NodeUpdateState::Current, NodeUpdateState::Done, NodeUpdateState::Skipped] {
+        line.send(word(NodeUpdateState::Draining, None, None)).await.unwrap();
+        wait("the update told again", Duration::from_secs(20), || in_status(&mut member, &office).map(drop));
+        line.send(word(state, None, None)).await.unwrap();
+        wait("the update no longer told", Duration::from_secs(20), || in_status(&mut member, &office).is_none().then_some(()));
+        assert_eq!(in_rows(&mut member, json!({}), &office), None, "{state:?}");
+    }
+
+    // Away: what it staged or drained may have stopped since, so neither is
+    // said, while one that went as it swapped is restarting onto the version.
+    let connected = |client: &mut Client| {
+        let status = client.get("read", json!({ "name": "hub.status", "args": {} }));
+        status["nodes"]["each"].as_array().unwrap().iter().find(|n| n["id"] == office.as_str()).unwrap()["connected"] == true
+    };
+    let swapping = json!({ "state": "swapping", "version": TO });
+    for (state, away) in [(NodeUpdateState::Staging, None), (NodeUpdateState::Draining, None), (NodeUpdateState::Swapping, Some(swapping.clone()))] {
+        line.send(word(state, None, None)).await.unwrap();
+        wait("the update told while connected", Duration::from_secs(20), || in_status(&mut member, &office).filter(|told| told["state"] == json!(state)));
+        line.close(None).await.unwrap();
+        wait("the machine away", Duration::from_secs(20), || (!connected(&mut member)).then_some(()));
+        wait("what is said of it away", Duration::from_secs(20), || (in_status(&mut member, &office) == away).then_some(()));
+        assert_eq!(in_rows(&mut member, json!({}), &office), away, "{state:?}");
+        // Back: nothing is said until it speaks of one again.
+        line = welcomed(&address, &office, "office-key", None).await;
+        wait("the machine back, nothing said of it", Duration::from_secs(20), || (connected(&mut member) && in_status(&mut member, &office).is_none()).then_some(()));
+    }
+
+    // Let go of as it swapped, which is said of one away: no longer in
+    // `hub.status`, and its row says nothing of an update.
+    line.send(word(NodeUpdateState::Swapping, None, None)).await.unwrap();
+    wait("the swap told", Duration::from_secs(20), || (in_rows(&mut member, json!({}), &office).as_ref() == Some(&swapping)).then_some(()));
+    member.done("node.revoke", json!({ "node": office }));
+    let read = rows(&mut member, json!({ "id": office }));
+    assert_eq!(read["rows"][0]["revoked"], true, "{read}");
+    assert_eq!(read["rows"][0].get("update"), None, "{read}");
+    let status = member.get("read", json!({ "name": "hub.status", "args": {} }));
+    assert!(status["nodes"]["each"].as_array().unwrap().iter().all(|n| n["id"] != office.as_str()), "{status}");
 }
 
 /// The hub started with `redpill_enabled` (as `PILL_HUB_REDPILL` sets it)
