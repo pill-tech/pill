@@ -26,7 +26,7 @@ if [ "${PILL_MATRIX_SKIP_BUILD:-0}" != 1 ]; then
   # The node's BUILT_IN_HELPERS go beside it (without them their installs are refused), in the hub's call: one of
   # their own builds what they share with it again.
   cargo build --release --locked -p pill-hub --bin pill-hub -p pill-plugin --bin pill-quickbooks --bin pill-zoho-cliq >&2
-  cargo build --release --locked --manifest-path crates/node/Cargo.toml --bin pill-node >&2
+  cargo build --release --locked --manifest-path crates/node/Cargo.toml --bin pill-node --bin pill-printenv >&2
   echo "[matrix-boat] build took $(( $(date +%s) - t0 )) s" >&2
 fi
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"

@@ -32,7 +32,7 @@
 //!    `<data>/update-pending.json` is written and synced
 //!    first, saying what is about to be swapped and which file each new one
 //!    is. Then each staged file of the node's runtime ([`swappable`]:
-//!    `pill-node`, `pill-shim`, `pill`, the Isolated VM's helpers and
+//!    `pill-node`, `pill-shim`, `pill-printenv`, `pill`, the Isolated VM's helpers and
 //!    notices, libkrun in `lib/`, Cua Driver in `../share/pill/cua/`; never
 //!    the hub's) is renamed into place ([`runtime_target`]), the old one
 //!    kept as `<name>.prev`; one that was not there yet is added (the CLI
@@ -179,7 +179,8 @@ pub const PROGRESS_EVERY: Duration = Duration::from_secs(30);
 
 /// The node's runtime, the files a node's update may install, by their path
 /// in the release (under its top folder), each with its mode: the node's
-/// own binary, its shim's and the CLI's; the Isolated VM's helpers
+/// own binary, its shim's, its integrations' helpers' and the CLI's; the
+/// Isolated VM's helpers
 /// (`pill-vm-krun`, `pill-vm-darwin`, `pill-vm-net`) and their notices;
 /// libkrun in `lib/` (where `pill-vm-krun`'s rpath finds it,
 /// `@executable_path/lib` or `$ORIGIN/lib`); and Cua Driver in `cua/`, which
@@ -197,6 +198,9 @@ const RUNTIME: &[(&str, u32)] = &[
     // the node.
     ("pill-zoho-cliq", 0o755),
     ("pill-quickbooks", 0o755),
+    // What an integration's config runs to read its secret
+    // (`integrations::pill_printenv_bin`), found beside the node.
+    ("pill-printenv", 0o755),
     ("pill", 0o755),
     ("pill-vm-krun", 0o755),
     ("pill-vm-darwin", 0o755),
@@ -3565,7 +3569,7 @@ mod tests {
 
     #[test]
     fn only_the_nodes_own_binaries_are_ever_swapped() {
-        for name in ["pill-node", "pill-shim", "pill", "pill-zoho-cliq", "pill-quickbooks", "pill-node.exe", "pill-shim.exe", "pill.exe", "pill-zoho-cliq.exe", "pill-quickbooks.exe"] {
+        for name in ["pill-node", "pill-shim", "pill", "pill-zoho-cliq", "pill-quickbooks", "pill-printenv", "pill-node.exe", "pill-shim.exe", "pill.exe", "pill-zoho-cliq.exe", "pill-quickbooks.exe", "pill-printenv.exe"] {
             assert!(swappable(name), "{name}");
         }
         for name in ["pill-hub", "pill-hub.exe", "pill-watchdog", "pill-gateway", "pill-gateway.exe", "pill-hub.prev", "pill-node.prev", "pill-release", ""] {

@@ -690,13 +690,17 @@ cannot hold it there (it never runs one unconfined, and the hub says which machi
   `/bin/sh` hands over to, only when the CLI's own `#!` line names `/bin/sh`, and the tool `xcrun`
   names for an Xcode shim in `/usr/bin` (`/usr/bin/python3`, `/usr/bin/git`; `xcrun` asked once per
   tool, given two seconds, and never for a program that is no shim). A manifest may name helper
-  programs as well (`runtime.exec_helpers`: AppDrop's `node`, Email's `printenv`), each a bare name that is never a
+  programs as well (`runtime.exec_helpers`: AppDrop's `node`, Email's `pill-printenv`), each a bare name that is never a
   shell, a launcher, a remote shell, a network client, version control, a package manager or the
   Keychain's tool, found on the machine's own `PATH` and held to the same rules; a helper that is a
   script whose `#!` line runs a shell or a launcher (`#!/bin/sh`, an asdf or pyenv
   `#!/usr/bin/env bash` shim) refuses the call, as does one that is the same file as `env` (every
   coreutils program in one file, as Ubuntu has since 25.10), and a helper never gets `/bin/sh`'s
-  shell. A
+  shell. Pill's own `pill-printenv`, which hands an integration's config the one variable it names,
+  is taken from beside `pill-node` alone, never the `PATH`, and read and run as that one file: its
+  folder (`~/.pill/bin`, `PillNode.app`) stays closed. It is the one helper let run from a temporary
+  folder, where `pill-node` itself runs from one (an AppImage's mount under `/tmp`), and never from a
+  folder the call writes. A
   chain of links to the program or a helper, through a folder the call may not read (`~/.hermes`,
   `/Volumes`), is looked up link by link, never read or listed. Beyond those, no shell, `ssh`,
   `curl`, `security` or other program from a shared `bin` folder, nor a file it wrote: `execve` of

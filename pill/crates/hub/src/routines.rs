@@ -1992,6 +1992,7 @@ impl Worker {
                 continue;
             }
             let mut watches = want.remove(node).unwrap_or_default();
+            lower_for(&mut watches, now);
             watches.sort_by(|a, b| a.routine.cmp(&b.routine));
             let digest = sync_digest(&watches);
             if sync_due(&self.synced, node, now.welcomes, &digest) {
@@ -3405,6 +3406,22 @@ fn sync_due(synced: &HashMap<NodeId, (u64, String)>, node: &NodeId, welcomes: u6
     synced.get(node).is_none_or(|(told, said)| *told != welcomes || said != digest)
 }
 
+/// What `now`'s node is to run, as it can read it: one without Pill's own
+/// secret helper
+/// ([`pill_proto::integrations_exec::INTEGRATION_SECRET_ENV_HELPER_FEATURE`])
+/// is told of the system's in its place, and could read none of its watchers
+/// otherwise. The last thing before they are sent: their fingerprints stay
+/// those of the trigger as it was planned, so a machine's update never takes
+/// one for another trigger.
+fn lower_for(watches: &mut [RoutineWatchSpec], now: &NodeNow) {
+    if now.capabilities.iter().chain(&now.features).any(|c| c == pill_proto::integrations_exec::INTEGRATION_SECRET_ENV_HELPER_FEATURE) {
+        return;
+    }
+    for run in watches.iter_mut().filter_map(|watch| watch.integration.as_mut()) {
+        run.lower_secret_env_helper();
+    }
+}
+
 /// A digest of a node's watchers, values and all: kept in memory only, to
 /// tell whether a sync is new.
 fn sync_digest(watches: &[RoutineWatchSpec]) -> String {
@@ -3503,6 +3520,43 @@ mod tests {
             assert!(why.contains("port 25 is not one") && why.contains("its profile") && !why.contains("update"), "{why}");
         }
         assert_eq!(wait(&on_25(false), &[]), None);
+    }
+
+    /// A trigger that names Pill's own secret helper is told as it is to a
+    /// machine that has it and as the system's to one from before it, which
+    /// could read none of its watchers otherwise; under the same fingerprint,
+    /// so a machine's update never starts it as another trigger.
+    #[test]
+    fn a_trigger_names_the_secret_helper_only_to_a_machine_that_has_it() {
+        use pill_proto::integrations_exec::{INTEGRATION_EXEC_HELPERS_FEATURE as HELPERS, INTEGRATION_SECRET_ENV_HELPER_FEATURE as SECRET};
+        let run = |part: serde_json::Value, helper: &str| -> IntegrationTriggerRun {
+            serde_json::from_value(serde_json::json!({
+                "run": { "integration_id": "emails", "profile": "me", "program": "himalaya", "proxied": true, "exec_helpers": [helper], "seed_files": [{ "path": "c.toml", "parts": [{ "text": "[\"" }, part, { "text": "\"]" }] }] },
+                "integration_id": "emails", "profile_id": "me", "trigger_id": "messages.new", "kind": "poll"
+            }))
+            .unwrap()
+        };
+        let watch = |integration: Option<IntegrationTriggerRun>| RoutineWatchSpec {
+            routine: "rtn_01J00000000000000000000001".parse().unwrap(),
+            script: RoutineWatchSpec::trigger_placeholder(),
+            fingerprint: "as planned".into(),
+            content_sha256: None,
+            debounce_ms: 1_000,
+            coalesce: true,
+            env: BTreeMap::new(),
+            restart_nonce: 0,
+            integration,
+        };
+        let planned = run(serde_json::json!("secret_env_helper"), "pill-printenv");
+        let lowered = run(serde_json::json!({ "text": "printenv" }), "printenv");
+        let told = |features: &[&str]| {
+            let mut watches = vec![watch(None), watch(Some(planned.clone()))];
+            let now = NodeNow { features: features.iter().map(|f| (*f).to_owned()).collect(), ..NodeNow::default() };
+            lower_for(&mut watches, &now);
+            watches
+        };
+        assert_eq!(told(&[HELPERS, SECRET]), [watch(None), watch(Some(planned.clone()))]);
+        assert_eq!(told(&[HELPERS]), [watch(None), watch(Some(lowered))]);
     }
 
     /// Wave AMN-1b (Review 1 M5): a trigger whose run carries a secret

@@ -26,7 +26,7 @@ use pill_hub::projection::AGENT_READ_BYTE_CAP;
 use pill_proto::integrations_exec::{
     InstallStep, IntegrationAnswer, IntegrationOp, IntegrationOrder, IntegrationResult, IntegrationRunOutput, OwnerStep, OwnerStepChunk, OwnerStepParsed, OwnerStepPrompt, OwnerStepPromptKind, OwnerStepSessionState, OwnerStepStream, RedactionPreset, SecretConfigValue, SecretString, TelegramAuthMode, TelegramAuthRun,
     EgressPort, EgressPortSecurity, INTEGRATION_CUSTOM_PLUGINS_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EGRESS_PORTS_FEATURE, INTEGRATION_EGRESS_USER_NETNS_FEATURE, INTEGRATION_EXEC_FEATURE, INTEGRATION_EXEC_HELPERS_FEATURE, INTEGRATION_EXEC_STDIN_FEATURE, INTEGRATION_OWNER_STEP_INPUT_FEATURE, INTEGRATION_OWNER_STEP_STREAM_FEATURE,
-    INTEGRATION_ISOLATE_HOME_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_SECRET_CONFIG_FILE_FEATURE, INTEGRATION_TELEGRAM_AUTH_FEATURE, INTEGRATION_TELEGRAM_DEFAULT_APP_FEATURE,
+    INTEGRATION_ISOLATE_HOME_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_SECRET_CONFIG_FILE_FEATURE, INTEGRATION_SECRET_ENV_HELPER_FEATURE, INTEGRATION_TELEGRAM_AUTH_FEATURE, INTEGRATION_TELEGRAM_DEFAULT_APP_FEATURE,
 };
 use pill_proto::vm::{VmDriverKind, VmReport};
 use pill_proto::wire::{Carries, HarnessState, HubFrame, NodeFrame, StartTurn, ToolCallFrame, ToolResult};
@@ -1032,7 +1032,8 @@ async fn a_call_naming_a_helper_goes_only_to_a_machine_that_runs_helpers() {
     assert_eq!((caps["exec_helpers"].clone(), caps["confinement_tier"].clone()), (json!(true), json!("user_netns")), "{caps}");
 }
 
-/// The shipped Email called from elsewhere: its order names `printenv`, its
+/// The shipped Email called from elsewhere: its order names Pill's own
+/// `pill-printenv` (to a machine without it, the system's), its
 /// mail ports and those its profile's own server gives, to a machine that
 /// says it reaches them; one from before is told to update, and a profile
 /// whose server is on a port no call may name is refused as that. Neither
@@ -1042,7 +1043,8 @@ async fn emails_ports_go_only_to_a_machine_that_reaches_them() {
     let before = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_EXEC_HELPERS_FEATURE, INTEGRATION_EGRESS_USER_NETNS_FEATURE];
     let now: Vec<&str> = before.iter().copied().chain([INTEGRATION_EGRESS_PORTS_FEATURE]).collect();
     let server = |smtp_port: &str| json!({ "email": "me@example.com", "imap_host": "imap.example.com", "smtp_host": "smtp.example.com", "smtp_port": smtp_port });
-    for (name, features, reaches) in [("integrations-proxy-ports-old", &before[..], false), ("integrations-proxy-ports", &now[..], true)] {
+    let latest: Vec<&str> = now.iter().copied().chain([INTEGRATION_SECRET_ENV_HELPER_FEATURE]).collect();
+    for (name, features, reaches, helper) in [("integrations-proxy-ports-old", &before[..], false, None), ("integrations-proxy-ports", &now[..], true, None), ("integrations-proxy-ports-helper", &latest[..], true, Some("/opt/pill/bin/pill-printenv"))] {
         let mut w = World::open_with(name, features, Runs::Laptop, |hub, plugins, _| {
             with_shipped(plugins, "emails");
             hub.stop();
@@ -1076,7 +1078,12 @@ async fn emails_ports_go_only_to_a_machine_that_reaches_them() {
         let call = w.call(EXEC_TOOL, args("own")).await;
         let order = w.studio_runs("ok\n").await;
         let IntegrationOp::Exec { run, .. } = &order.op else { panic!("{:?}", order.op) };
-        assert!(run.proxied && run.exec_helpers == words(&["printenv"]), "{run:?}");
+        assert!(run.proxied && run.exec_helpers == words(&[if helper.is_some() { "pill-printenv" } else { "printenv" }]), "{run:?}");
+        // Its config names the same program: by where the machine has it, or
+        // the system's by name, with nothing of the machine's to fill in.
+        let config = run.seed_files[0].render_with("/p", helper).unwrap();
+        assert_eq!(config.matches(&format!("command = [\"{}\", \"HIMALAYA_PASSWORD\"]", helper.unwrap_or("printenv"))).count(), 2, "{config}");
+        assert_eq!(run.seed_files[0].render("/p").is_ok(), helper.is_none());
         let port = |port, security| EgressPort { port, security };
         assert_eq!(run.egress_ports, [port(993, EgressPortSecurity::Tls), port(587, EgressPortSecurity::SmtpStarttls), port(2525, EgressPortSecurity::SmtpStarttls)]);
         assert!(["imap.gmail.com", "imap.example.com", "smtp.example.com"].iter().all(|host| run.allowed_hosts.iter().any(|allowed| allowed == host)), "{:?}", run.allowed_hosts);

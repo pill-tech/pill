@@ -1661,7 +1661,7 @@ case "$cmd" in
         cp "$artifact" "$tmp/pill-node"
         # Pill's own helpers for its integrations, where they were put
         # beside the artifact (the app needs them: check-macos-app.sh).
-        for f in pill-zoho-cliq pill-quickbooks; do
+        for f in pill-zoho-cliq pill-quickbooks pill-printenv; do
           [ ! -f "$(dirname "$artifact")/$f" ] || cp -p "$(dirname "$artifact")/$f" "$tmp/$f"
         done
       else
@@ -1677,12 +1677,18 @@ case "$cmd" in
           rsync -rlc --delete --exclude=/target/ --exclude=/pill/target/ --exclude=/pill/crates/node/target/ "$tmp/archive/" "$src/"
         fi
         say "building pill-node from $src_desc"
+        # An app carries pill-printenv too, which hands an integration's config
+        # its secret: built with the node, so both are of one version and what
+        # they share is compiled once.
+        node_bins=(--bin pill-node)
+        [ "$app" != 1 ] || node_bins+=(--bin pill-printenv)
         # From pill/, so pill/.cargo/config.toml (the SQLite flags) applies.
         # The copy too, so a relative CARGO_TARGET_DIR means the same to both.
         (cd "$src/pill" \
           && { if [ -n "$build_version" ]; then export PILL_BUILD_VERSION="$build_version"; else unset PILL_BUILD_VERSION; fi; } \
-          && cargo build --release --locked --manifest-path crates/node/Cargo.toml --bin pill-node >&2 \
-          && cp "${CARGO_TARGET_DIR:-crates/node/target}/release/pill-node" "$tmp/pill-node") \
+          && cargo build --release --locked --manifest-path crates/node/Cargo.toml "${node_bins[@]}" >&2 \
+          && cp "${CARGO_TARGET_DIR:-crates/node/target}/release/pill-node" "$tmp/pill-node" \
+          && { [ "$app" != 1 ] || cp "${CARGO_TARGET_DIR:-crates/node/target}/release/pill-printenv" "$tmp/pill-printenv"; }) \
           || fail "cargo build of pill-node failed"
         # Pill's own helpers the node runs for its Zoho Cliq and QuickBooks
         # integrations, from the main workspace (pill-plugin): PillNode.app
@@ -1722,7 +1728,7 @@ case "$cmd" in
         if [ "$use_staged" = 1 ]; then echo "  stage:    the staged $node_app.new"
         else
           if [ -n "$artifact" ]; then echo "  build:    copy $artifact"
-          else echo "  build:    (cd pill && cargo build --release --locked --manifest-path crates/node/Cargo.toml --bin pill-node), from $src_desc"; fi
+          else echo "  build:    (cd pill && cargo build --release --locked --manifest-path crates/node/Cargo.toml --bin pill-node --bin pill-printenv), from $src_desc"; fi
           [ -z "$build_version" ] || echo "  version:  PILL_BUILD_VERSION=$build_version for cargo; pill-node --version must say pill-node $build_version"
           echo "  make:     pill/scripts/make-macos-node-app.sh: with pill-shim and the VM's programs found beside $bin,"
           echo "            and Cua Driver from ${cua_from:-sync-cua-driver.sh --fetch (pinned, its SHA-256 checked)}"
@@ -1768,13 +1774,13 @@ case "$cmd" in
         mkdir -p "$tmp/bin/cua" "$tmp/app"
         mv "$tmp/pill-node" "$tmp/bin/pill-node"
         # The node's helpers, as the bare node has them beside it.
-        for f in pill-shim pill-zoho-cliq pill-quickbooks pill-vm-krun pill-vm-darwin pill-vm-net LICENSES-pill-vm-net.txt; do
+        for f in pill-shim pill-zoho-cliq pill-quickbooks pill-printenv pill-vm-krun pill-vm-darwin pill-vm-net LICENSES-pill-vm-net.txt; do
           [ ! -f "$(dirname "$bin")/$f" ] || cp -p "$(dirname "$bin")/$f" "$tmp/bin/$f"
         done
         # The helpers just built (or found beside --artifact) over the live
         # ones: they are the node's own release's. Without either, say so here,
         # before the app is made, not as check-macos-app.sh's refusal.
-        for f in pill-zoho-cliq pill-quickbooks; do
+        for f in pill-zoho-cliq pill-quickbooks pill-printenv; do
           if [ -f "$tmp/$f" ]; then mv -f "$tmp/$f" "$tmp/bin/$f"; fi
           [ -f "$tmp/bin/$f" ] || fail "no $f to put in PillNode.app: build without --artifact, or put it beside the artifact; nothing staged"
           chmod 0755 "$tmp/bin/$f"

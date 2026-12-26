@@ -16,7 +16,7 @@ export const PILL_ROOT = resolve(here, "../.."); // pill/
 export const INSTALL_SH = join(PILL_ROOT, "scripts/install.sh");
 export const INSTALL_PS1 = join(PILL_ROOT, "scripts/install.ps1");
 export const CHECK_KEYS = join(PILL_ROOT, "scripts/check-install-keys.sh");
-export const BINARIES = ["pill", "pill-hub", "pill-node", "pill-gateway", "pill-watchdog", "pill-shim", "pill-sendblue", "pill-linq", "pill-zoho-cliq", "pill-quickbooks", "pill-photon", "pill-whatsapp", "pill-telegram", "pill-sandbox-boat", "pill-sandbox-instabox", "pill-sandbox-daytona", "pill-sandbox-e2b", "pill-sandbox-boxd", "pill-sandbox-sprites", "pill-sandbox-modal", "pill-sandbox-blaxel", "pill-sandbox-morph"];
+export const BINARIES = ["pill", "pill-hub", "pill-node", "pill-gateway", "pill-watchdog", "pill-shim", "pill-sendblue", "pill-linq", "pill-zoho-cliq", "pill-quickbooks", "pill-printenv", "pill-photon", "pill-whatsapp", "pill-telegram", "pill-sandbox-boat", "pill-sandbox-instabox", "pill-sandbox-daytona", "pill-sandbox-e2b", "pill-sandbox-boxd", "pill-sandbox-sprites", "pill-sandbox-modal", "pill-sandbox-blaxel", "pill-sandbox-morph"];
 /** Cua Driver: a release's cua/ folder, installed to share/pill/cua/, never beside the binaries. */
 export const CUA = ["cua-driver", "cua-cursor-theme"];
 

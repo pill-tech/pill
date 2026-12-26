@@ -39,6 +39,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
 use crate::installer::{InstallSpec, InstallStrategy};
+use pill_proto::integrations_exec::SECRET_ENV_HELPER_BIN;
 pub use pill_proto::integrations_exec::{is_reserved_built_in_id, reserved_id_refused, RedactionPreset, TriggerOrder, TriggerParamKind, TriggerParamSpec, BUILT_IN_ID_PREFIX};
 use crate::manifest::{check_setup_url, PluginTip, SetupStep, SUMMARY_MOST};
 
@@ -2013,8 +2014,10 @@ pub const FILE_ENVS_MOST: usize = 16;
 /// The most dot paths `auth.test_json_match` names.
 pub const TEST_JSON_MATCH_MOST: usize = pill_proto::integrations_exec::EXPECT_JSON_MOST;
 /// The placeholders a `template` seed file may name, besides
-/// `{{field.<key>}}` and `{{preset.<key>}}`.
-pub const SEED_DIR_PLACEHOLDERS: &[&str] = &["profile", "profile_dir", "config_dir", "data_dir", "cache_dir", "state_dir"];
+/// `{{field.<key>}}` and `{{preset.<key>}}`: the profile's name and folders,
+/// and where the hosting machine has Pill's own program that prints one
+/// variable of the run's ([`pill_proto::integrations_exec::SECRET_ENV_HELPER_BIN`]).
+pub const SEED_DIR_PLACEHOLDERS: &[&str] = &["profile", "profile_dir", "config_dir", "data_dir", "cache_dir", "state_dir", "secret_env_helper"];
 
 /// One file a profile is seeded with (`profiles.seed_files[]`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -2121,6 +2124,7 @@ fn fill_seed_pieces(pieces: Vec<SeedPiece>, values: &BTreeMap<String, String>, p
                 "config_dir" => SeedPart::Dir("config".into()),
                 "data_dir" => SeedPart::Dir("data".into()),
                 "cache_dir" => SeedPart::Dir("cache".into()),
+                "secret_env_helper" => SeedPart::SecretEnvHelper,
                 _ => SeedPart::Dir("state".into()),
             },
             SeedPiece::Value(named) => {
@@ -5856,6 +5860,8 @@ impl IntegrationManifest {
                     wrong.push(format!("runtime.exec_helpers[{i}]: {why}"));
                 } else if runtime.exec_helpers[..i].iter().any(|earlier| earlier.eq_ignore_ascii_case(helper)) {
                     wrong.push(format!("runtime.exec_helpers[{i}] {helper:?} is named twice"));
+                } else if helper != SECRET_ENV_HELPER_BIN && pill_proto::integrations_exec::is_secret_env_helper_name(helper) {
+                    wrong.push(format!("runtime.exec_helpers[{i}] {helper:?} is Pill's own program: write it {SECRET_ENV_HELPER_BIN:?}"));
                 }
             }
         }
@@ -6646,6 +6652,11 @@ impl IntegrationManifest {
                 let pieces = std::mem::replace(&mut found, outer);
                 found.push(SeedPiece::If { key, pieces });
             } else if SEED_DIR_PLACEHOLDERS.contains(&token) {
+                // Only a CLI names helpers: a call from elsewhere may run the
+                // program its file names, and a server's file never does.
+                if token == "secret_env_helper" && !self.runtime.exec_helpers.iter().any(|helper| helper == SECRET_ENV_HELPER_BIN) {
+                    return Err(format!("{{{{{token}}}}} is {SECRET_ENV_HELPER_BIN}, which runtime.exec_helpers does not name: only a runtime.mode cli that names it there may run it"));
+                }
                 found.push(SeedPiece::Dir(token.to_owned()));
             } else {
                 let (name, modifier) = token.split_once('|').map_or((token, None), |(name, modifier)| (name.trim_end(), Some(modifier.trim_start())));
@@ -6936,8 +6947,10 @@ impl IntegrationManifest {
     /// (nothing in it read); a template's pieces in order, each filled once
     /// (a value holding `{...}` is never read again), its fields and presets
     /// with the profile's non-secret values, an `{{#if}}` block left out
-    /// where its field is blank, and its folders left for the hosting
-    /// machine to name ([`pill_proto::integrations_exec::SeedPart::Dir`]).
+    /// where its field is blank, and its folders and `{{secret_env_helper}}`
+    /// left for the hosting machine to name
+    /// ([`pill_proto::integrations_exec::SeedPart::Dir`],
+    /// [`pill_proto::integrations_exec::SeedPart::SecretEnvHelper`]).
     /// A secret is never named, and a value holding any control character or
     /// line separator ([`pill_proto::breaks_line`]) is refused.
     pub fn render_seed_files(&self, provider: Option<&str>, fields: &BTreeMap<String, String>, profile: &str) -> Result<Vec<pill_proto::integrations_exec::SeedFile>, String> {

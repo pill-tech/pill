@@ -293,6 +293,9 @@ pub struct Files {
     /// programs
     /// ([`pill_proto::integrations_exec::INTEGRATION_EXEC_HELPERS_FEATURE`]).
     integration_exec_helpers: Mutex<HashMap<NodeId, bool>>,
+    /// Which nodes said they have Pill's own `pill-printenv` beside them
+    /// ([`pill_proto::integrations_exec::INTEGRATION_SECRET_ENV_HELPER_FEATURE`]).
+    integration_secret_env_helper: Mutex<HashMap<NodeId, bool>>,
     /// Which nodes said they let a call from elsewhere reach the address
     /// ranges its manifest names
     /// ([`pill_proto::integrations_exec::INTEGRATION_EGRESS_CIDRS_FEATURE`]).
@@ -524,6 +527,7 @@ impl Files {
             integration_exec: Mutex::new(HashMap::new()),
             integration_calls_held: Mutex::new(HashMap::new()),
             integration_exec_helpers: Mutex::new(HashMap::new()),
+            integration_secret_env_helper: Mutex::new(HashMap::new()),
             integration_egress_cidrs: Mutex::new(HashMap::new()),
             integration_egress_ports: Mutex::new(HashMap::new()),
             integration_confinement_tier: Mutex::new(HashMap::new()),
@@ -977,6 +981,10 @@ impl Files {
         let confines = held.egress || held.container;
         let helpers = confines && features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_EXEC_HELPERS_FEATURE);
         self.integration_exec_helpers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), helpers);
+        // Whatever it confines: a call from its own machine reads the same
+        // seed files.
+        let secret_env_helper = features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_SECRET_ENV_HELPER_FEATURE);
+        self.integration_secret_env_helper.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), secret_env_helper);
         // Beside egress confinement alone: Windows without its setup reaches
         // no address.
         let cidrs = held.egress && features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_EGRESS_CIDRS_FEATURE);
@@ -1110,6 +1118,7 @@ impl Files {
         drop_from(&self.integration_exec, node);
         drop_from(&self.integration_calls_held, node);
         drop_from(&self.integration_exec_helpers, node);
+        drop_from(&self.integration_secret_env_helper, node);
         drop_from(&self.integration_egress_cidrs, node);
         drop_from(&self.integration_egress_ports, node);
         drop_from(&self.integration_confinement_tier, node);
@@ -1183,6 +1192,7 @@ impl Files {
             || has(&self.integration_exec, node)
             || has(&self.integration_calls_held, node)
             || has(&self.integration_exec_helpers, node)
+            || has(&self.integration_secret_env_helper, node)
             || has(&self.integration_egress_cidrs, node)
             || has(&self.integration_egress_ports, node)
             || has(&self.integration_confinement_tier, node)
@@ -3826,6 +3836,14 @@ impl Files {
         self.integration_exec_helpers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false)
     }
 
+    /// Whether `node` said, at its last welcome, that it has Pill's own
+    /// `pill-printenv` beside it
+    /// ([`pill_proto::integrations_exec::INTEGRATION_SECRET_ENV_HELPER_FEATURE`]).
+    /// Not known is no: it is sent the system's `printenv` in its place.
+    pub fn has_integration_secret_env_helper(&self, node: &NodeId) -> bool {
+        self.integration_secret_env_helper.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false)
+    }
+
     /// Whether `node` said, at its last welcome, that it lets a call from
     /// elsewhere reach the address ranges its manifest names
     /// ([`pill_proto::integrations_exec::INTEGRATION_EGRESS_CIDRS_FEATURE`]),
@@ -4068,9 +4086,14 @@ impl Files {
     /// machine away, gone or silent ([`IntegrationCallError::Transport`],
     /// nothing the call itself did), or anything else (a machine from
     /// before, a refusal, an unexpected answer).
-    pub(crate) async fn integration_checked(&self, node: &NodeId, op: pill_proto::integrations_exec::IntegrationOp, wait: Duration) -> Result<pill_proto::integrations_exec::IntegrationResult, IntegrationCallError> {
+    pub(crate) async fn integration_checked(&self, node: &NodeId, mut op: pill_proto::integrations_exec::IntegrationOp, wait: Duration) -> Result<pill_proto::integrations_exec::IntegrationResult, IntegrationCallError> {
         if !self.outbox.connected(node) {
             return Err(IntegrationCallError::Transport(away(&self.name_of(node))));
+        }
+        // A node without Pill's own secret helper could not read an order
+        // that names it: it is sent the system's, as before there was one.
+        if !self.has_integration_secret_env_helper(node) {
+            op.lower_secret_env_helper();
         }
         if let Err(why) = self.integration_gates(node, &op) {
             // Gone while its gates were read: its absence, not a machine from before.
@@ -7127,6 +7150,71 @@ mod waiting_tests {
                 assert!(matches!(got, Ok(IntegrationResult::Refused { .. })), "{said:?}: {got:?}");
             }
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A seed file that names Pill's own secret helper goes as it is to a
+    /// machine that says it has one, whatever that can confine, and with the
+    /// system's `printenv` in its place to one from before it, whose helper
+    /// programs are still asked of it.
+    #[tokio::test]
+    async fn a_secret_helper_goes_by_name_only_to_a_machine_that_has_it() {
+        use pill_proto::integrations_exec::{
+            IntegrationAnswer, IntegrationOp, IntegrationResult, IntegrationRunSpec, SeedFile, SeedPart, INTEGRATION_EGRESS_CONFINEMENT_FEATURE as EGRESS, INTEGRATION_EXEC_FEATURE as EXEC,
+            INTEGRATION_EXEC_HELPERS_FEATURE as HELPERS, INTEGRATION_PROFILES_V2_FEATURE as PROFILES, INTEGRATION_SANDBOX_FEATURE as SANDBOX, INTEGRATION_SECRET_ENV_HELPER_FEATURE as SECRET,
+        };
+        use pill_proto::wire::NodeFrame;
+        let dir = std::env::temp_dir().join(format!("pill-files-secret-helper-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let keys = Keys::open_with_key(&dir.join("keys.db"), &dir.join("local.key"), Kek::random().unwrap()).unwrap();
+        let node: NodeId = pill_proto::IdGen::new().id(1);
+        let outbox = Outbox::default();
+        let files = Files::new(outbox.clone(), Arc::new(keys));
+        let (line, mut sent) = outbox.line();
+        files.note_agent_managed(&node, None);
+        outbox.put(&node, 1, line);
+        let named = |part: SeedPart, helper: &str, proxied: bool| IntegrationRunSpec {
+            integration_id: "emails".into(),
+            profile: "work".into(),
+            program: "himalaya".into(),
+            proxied,
+            exec_helpers: vec![helper.into()],
+            seed_files: vec![SeedFile { path: "config/c.toml".into(), parts: vec![SeedPart::Text("[\"".into()), part, SeedPart::Text("\"]".into())], overwrite: true, ..SeedFile::default() }],
+            ..IntegrationRunSpec::default()
+        };
+        let exec = |run: IntegrationRunSpec| IntegrationOp::Exec { run, timeout_ms: 5_000, max_output_bytes: 64, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        assert!(!files.has_integration_secret_env_helper(&node), "not known is no");
+        let confines = [EXEC, PROFILES, SANDBOX, EGRESS, HELPERS];
+        for (said, proxied, has) in [
+            (confines.to_vec(), true, false),
+            (confines.iter().copied().chain([SECRET]).collect(), true, true),
+            // One that confines nothing runs its own machine's calls alone,
+            // and has the helper all the same.
+            (vec![EXEC, PROFILES, SECRET], false, true),
+            (vec![EXEC, PROFILES], false, false),
+        ] {
+            files.note_features(&node, &said.iter().map(|f| (*f).to_owned()).collect::<Vec<_>>(), false);
+            assert_eq!(files.has_integration_secret_env_helper(&node), has, "{said:?}");
+            let asked = files.integration(&node, exec(named(SeedPart::SecretEnvHelper, "pill-printenv", proxied)), Duration::from_secs(5));
+            let answer = async {
+                let HubFrame::Integration(order) = next_order(&mut sent).await else { panic!("not an integration order") };
+                files.answered(&node, NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id, result: IntegrationResult::Refused { reason: "heard".into() } }));
+                order.op
+            };
+            let (got, op) = tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(asked, answer) }).await.expect("answered");
+            assert!(matches!(got, Ok(IntegrationResult::Refused { .. })), "{said:?}: {got:?}");
+            let wanted = if has { named(SeedPart::SecretEnvHelper, "pill-printenv", proxied) } else { named(SeedPart::Text("printenv".into()), "printenv", proxied) };
+            assert_eq!(op, exec(wanted), "{said:?}");
+        }
+        // Its helper programs are asked of a machine from before both.
+        files.note_features(&node, &[EXEC, PROFILES, SANDBOX, EGRESS].map(str::to_owned), false);
+        let why = files.integration(&node, exec(named(SeedPart::SecretEnvHelper, "pill-printenv", true)), Duration::from_secs(5)).await.expect_err("never sent");
+        assert!(why.contains("from before integrations' helper programs"), "{why}");
+        assert!(sent.try_recv().is_err(), "nothing went to the machine");
+        files.note_features(&node, &[SECRET.to_owned()], false);
+        files.forget_node(&node);
+        assert!(!files.has_integration_secret_env_helper(&node) && !files.holds(&node), "let go with the node");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

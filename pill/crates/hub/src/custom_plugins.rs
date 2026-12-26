@@ -1856,6 +1856,14 @@ mod tests {
         assert!(why.contains("SCANHELPER") && why.contains("a name of its own"), "{why}");
         custom_entry(&release("scanhelper2").to_string(), &built_ins).unwrap_or_else(|why| panic!("{why}"));
 
+        // Email and Calendar & Contacts name Pill's own `pill-printenv`, and a
+        // machine from before it is sent the system's `printenv`, found in
+        // Pill's installs first: no plugin links either there.
+        for name in ["pill-printenv", "printenv", "PRINTENV.exe"] {
+            let why = custom_entry(&release(name).to_string(), catalog()).unwrap_err();
+            assert!(why.contains("a name of its own"), "{name}: {why}");
+        }
+
         // The planner, however the entry was made.
         let mut posing = custom_entry(&release("ghost").to_string(), catalog()).unwrap();
         posing.manifest.binary_name = Some("gh".into());

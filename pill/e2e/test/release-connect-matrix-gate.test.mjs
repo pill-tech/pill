@@ -46,6 +46,7 @@ const TRIGGERED = [
   "pill/crates/plugin/src/installer.rs",
   "pill/crates/plugin/src/bin/pill-quickbooks.rs",
   "pill/crates/plugin/src/bin/pill-zoho-cliq.rs",
+  "pill/crates/node/src/bin/pill-printenv.rs",
   "pill/crates/record/src/reduce/integrations.rs",
   "pill/client/app/src/settings/integrations/ConnectSheet.tsx",
   "pill/client/app/src/settings/Integrations.tsx",
@@ -284,7 +285,7 @@ test("gate: without --build, a built-in helper missing beside pill-node is exit 
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "gate-helpers-")));
   try {
     const bins = join(dir, "bin");
-    const helpers = [...builtInHelpers()];
+    const helpers = [...builtInHelpers(), "pill-printenv"];
     const run = () => {
       const r = gate(["--force", "--tier1-only", "--os", "linux", "--only", "github", "--bin-dir", bins, "--out", join(dir, "out")]);
       return { ...r, missing: [...r.err.matchAll(/^ {2}tier1: (.*)$/gm)].map((m) => m[1]) };
@@ -726,7 +727,7 @@ test("gate: a tier that crashes fails the gate (exit 3, gate.json pass:false), a
     const bins = join(dir, "bin");
     mkdirSync(bins);
     // A pill-hub that refuses everything: Tier 1 cannot start its hub and exits 2.
-    putBins(bins, ["pill-hub", "pill-node", ...builtInHelpers()], 'echo \'{"ok":false,"error":"stub refuses"}\'\nexit 1');
+    putBins(bins, ["pill-hub", "pill-node", "pill-printenv", ...builtInHelpers()], 'echo \'{"ok":false,"error":"stub refuses"}\'\nexit 1');
     const out = join(dir, "out");
     mkdirSync(out);
     // A passing report left from an earlier run must not decide this one.
@@ -826,7 +827,7 @@ for (const [script, args] of [
 ]) {
   test(`${script}: its build puts the hub, the node and every built-in helper side by side; any one cargo call that fails stops it`, () => {
     const built = buildRun(script, args);
-    assert.deepEqual(built.bins, ["pill-hub", "pill-node", ...builtInHelpers()].sort(), built.err);
+    assert.deepEqual(built.bins, ["pill-hub", "pill-node", "pill-printenv", ...builtInHelpers()].sort(), built.err);
     assert.equal(built.ran, true, built.err);
     assert.ok(built.builds.some((call) => call.includes("-p pill-plugin")));
     // Each call failing alone, those before it having passed: the helpers' and the node's, not only the first.
@@ -1302,7 +1303,7 @@ test("Tier 2 itself: a bad count is refused, and workers that cannot run leave g
 
 const COMMIT = "c7535b37c52f94a1a44e911d7a444d5142cb2e76";
 const sha256 = (file) => createHash("sha256").update(readFileSync(file)).digest("hex");
-const T2_BINS = ["pill-hub", "pill-node", ...builtInHelpers(), "stand_in_node"];
+const T2_BINS = ["pill-hub", "pill-node", "pill-printenv", ...builtInHelpers(), "stand_in_node"];
 
 /** A folder of programs (cargo's layout) and its manifest: `{ bins, manifest, write(change) }`. */
 function bundle(dir) {
@@ -1798,7 +1799,7 @@ test("Mac leg: the build is the hub with Pill's own helpers, then the node, into
   const calls = r.cargo.split("\n").map((line) => line.split("|"));
   assert.deepEqual(calls.slice(0, 2).map(([, , words]) => words), [
     "build --release --locked -p pill-hub --bin pill-hub -p pill-plugin --bin pill-quickbooks --bin pill-zoho-cliq",
-    "build --release --locked --manifest-path crates/node/Cargo.toml --bin pill-node",
+    "build --release --locked --manifest-path crates/node/Cargo.toml --bin pill-node --bin pill-printenv",
   ]);
   assert.ok(calls.every(([target]) => target === r.target));
 });
@@ -1862,7 +1863,7 @@ function macGate({ system = "Darwin", smoke = SMOKE_RAN, smokeExit = 0, tierExit
     // Tier 1 alone is a stand-in, writing its report; the gate's own helpers are the real ones.
     const report = JSON.stringify({ gate: { breaches: tierExit === 1 ? [{ id: "exa", kind: "install_asset_404", severity: "P1" }] : [] }, results: TWO.map((m) => ({ id: m.id })) });
     stub("node", `case "$1" in *integration-connect-matrix.mjs) while [ $# -gt 0 ]; do [ "$1" = --json ] && printf '%s' '${report}' >"$2"; shift; done; exit ${tierExit} ;; esac\nexec "${process.execPath}" "$@"`);
-    for (const b of ["pill-hub", "pill-node", ...builtInHelpers()]) stub(b, "exit 0");
+    for (const b of ["pill-hub", "pill-node", "pill-printenv", ...builtInHelpers()]) stub(b, "exit 0");
     const out = join(dir, "out");
     mkdirSync(out);
     // Left from an earlier run: never this one's.
@@ -2107,6 +2108,7 @@ test("release: a tarball that is not the commit's, names none or lacks a program
       ["no stamp", { stamp: null }],
       ["no pill-node", { less: ["pill-node"] }],
       ["no helper", { less: ["pill-quickbooks"] }],
+      ["no pill-printenv", { less: ["pill-printenv"] }],
     ]) {
       const r = t.call(t.runArgs(releaseTarball(t.dir, options).file));
       assert.deepEqual([r.code, r.ran, existsSync(t.receipt)], [3, [], false], `${why}: ${r.err}`);

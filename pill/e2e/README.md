@@ -323,7 +323,7 @@ bash pill/e2e/scripts/release-connect-matrix-gate.sh --files "$files" \
 
 `bins.json` is `{ "commit", "binaries": { NAME: { "sha256", "relpath"? } },
 "dist"?: { "sha256" } }`, naming `pill-hub`, `pill-node`, `pill-quickbooks`,
-`pill-zoho-cliq` and `stand_in_node`. `--expected-commit` (all 40 characters) is
+`pill-zoho-cliq`, `pill-printenv` and `stand_in_node`. `--expected-commit` (all 40 characters) is
 required with it: hashes alone never say what the programs were built from. Any
 mismatch is exit 3, or with `--build` and without `--require-bin-dir` a fresh
 build. `dist` is the web app's digest, which

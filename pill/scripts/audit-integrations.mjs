@@ -311,7 +311,7 @@ const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'mksh', 'fish', 'csh
 // `LAUNCHERS` is `crates/plugin/src/integration.rs`'s, name for name, in order.
 const LAUNCHERS = new Set([
   'npx', 'pnpx', 'bunx', 'uvx', 'pipx', 'xargs', 'nohup', 'timeout', 'nice', 'ionice', 'sudo', 'doas', 'su', 'runuser', 'script', 'open', 'launchctl', 'setsid', 'stdbuf', 'chroot', 'nsenter', 'unshare', 'exec',
-  'command', 'start', 'cscript', 'wscript', 'mshta', 'rundll32', 'osascript', 'busybox', 'toybox', 'env', 'watch', 'flock', 'strace', 'ltrace', 'gdb', 'lldb', 'time', 'caffeinate', 'systemd-run',
+  'command', 'start', 'cscript', 'wscript', 'mshta', 'rundll32', 'osascript', 'busybox', 'toybox', 'coreutils', 'env', 'watch', 'flock', 'strace', 'ltrace', 'gdb', 'lldb', 'time', 'caffeinate', 'systemd-run',
   'tsx', 'ts-node', 'ts-node-esm', 'ts-node-script', 'ts-node-cwd', 'ts-node-transpile-only', 'ts-script', 'esno', 'esmo', 'babel-node', 'ts-node-dev', 'tsnd', 'vite-node',
   'r', 'erl', 'jshell', 'kotlin', 'kotlinr', 'scala', 'scala-cli',
   'javaw', 'jrunscript', 'jjs', 'jdb',

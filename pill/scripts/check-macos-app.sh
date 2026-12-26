@@ -113,7 +113,7 @@ if [ "$(value_of CFBundleIdentifier)" = dev.pill.node ] || [ "$(basename "$app")
   p="$app/Contents/MacOS/pill-node"
   if [ -f "$p" ] && [ ! -L "$p" ] && [ -x "$p" ]; then pass "Contents/MacOS/pill-node is an executable file"; else fail "Contents/MacOS/pill-node is missing or not an executable file"; fi
   # Pill's own helpers an integration runs, found beside the node.
-  for helper in pill-zoho-cliq pill-quickbooks; do
+  for helper in pill-zoho-cliq pill-quickbooks pill-printenv; do
     p="$app/Contents/MacOS/$helper"
     if [ -f "$p" ] && [ ! -L "$p" ] && [ -x "$p" ]; then pass "Contents/MacOS/$helper is an executable file"; else fail "Contents/MacOS/$helper is missing or not an executable file"; fi
   done

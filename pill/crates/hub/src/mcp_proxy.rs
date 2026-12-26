@@ -709,6 +709,11 @@ struct LinkSpeaks {
     /// ([`pill_proto::integrations_exec::INTEGRATION_EGRESS_CIDRS_FEATURE`]):
     /// one that does not is never sent a call of a server that names some.
     egress_cidrs: bool,
+    /// It has Pill's own `pill-printenv`
+    /// ([`pill_proto::integrations_exec::INTEGRATION_SECRET_ENV_HELPER_FEATURE`]):
+    /// one that does not could not read a catalog that names it, and is sent
+    /// the system's `printenv` in its place ([`catalog_servers`]).
+    secret_env_helper: bool,
     /// The connection that said so: what is made for it goes on that one
     /// alone.
     conn: u64,
@@ -1756,8 +1761,9 @@ impl McpHub {
             // Beside egress confinement alone, as an order is gated
             // ([`crate::files::Files::reaches_integration_cidrs`]).
             let egress_cidrs = held.egress && features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_EGRESS_CIDRS_FEATURE);
+            let secret_env_helper = features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_SECRET_ENV_HELPER_FEATURE);
             // A host takes no message until its catalog is queued, below.
-            state.speaks.insert(node.clone(), LinkSpeaks { sandbox, runs_once, egress_cidrs, conn, ready: sandbox });
+            state.speaks.insert(node.clone(), LinkSpeaks { sandbox, runs_once, egress_cidrs, secret_env_helper, conn, ready: sandbox });
             state.unspeaking.remove(node);
             state.catalogs.remove(node);
             state.owed.remove(node).unwrap_or_default()
@@ -3159,10 +3165,10 @@ impl McpHub {
     /// and sent on no other: one that took its place since is sent its own.
     async fn push_catalogs_on(&self, only: Option<&NodeId>, on: Option<u64>, force: bool) {
         let _one = self.pushing.lock().await;
-        let hosts: Vec<(NodeId, u64)> = {
+        let hosts: Vec<(NodeId, LinkSpeaks)> = {
             let state = self.state();
             let hosts = state.speaks.iter().filter(|(node, speaks)| !speaks.sandbox && only.is_none_or(|only| only == *node) && on.is_none_or(|on| on == speaks.conn));
-            hosts.map(|(node, speaks)| (node.clone(), speaks.conn)).collect()
+            hosts.map(|(node, speaks)| (node.clone(), *speaks)).collect()
         };
         if hosts.is_empty() {
             return;
@@ -3178,17 +3184,17 @@ impl McpHub {
         };
         #[cfg(test)]
         self.outbox.paused(CATALOGS_READ).await;
-        for (host, conn) in hosts {
+        for (host, said) in hosts {
+            let conn = said.conn;
             let Some(rows) = rows.get(&host) else { continue };
-            let mut servers: Vec<McpHostSpec> = rows.iter().map(|row| self.spec_of(row)).collect();
+            let own: Vec<McpHostSpec> = rows.iter().map(|row| self.spec_of(row)).collect();
             // Its Integrations' `stdio_mcp` servers: how to run each, and
             // no secret.
             // One its host cannot hold is among them: no call of it is sent
             // there ([`McpHub::cannot_hold`]), and a thread on that machine
             // is told why by the machine itself, or, where it would not know
             // why, by the hub ([`McpHub::resolve_turn`]).
-            servers.extend(integrations.get(&host).cloned().unwrap_or_default());
-            servers.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.as_str().cmp(b.id.as_str())));
+            let servers = catalog_servers(own, integrations.get(&host).cloned().unwrap_or_default(), said);
             let catalog = McpHostCatalog { id: self.id("mcp-catalog"), servers };
             let print = fingerprint(&catalog.servers);
             {
@@ -6602,6 +6608,24 @@ fn hosted_rows(store: &SqliteStore, hosts: &[NodeId]) -> Result<HashMap<NodeId, 
     Ok(out)
 }
 
+/// What a host whose link said `said` is told it runs: its own servers and
+/// its Integrations', by name, as it can read them. One without Pill's own
+/// secret helper is told of the system's in its place
+/// ([`pill_proto::integrations_exec::IntegrationRunSpec::lower_secret_env_helper`]):
+/// it would drop the whole catalog over the one it cannot read. Before the
+/// catalog's [`fingerprint`], which is so of what the host was sent.
+fn catalog_servers(own: Vec<McpHostSpec>, integrations: Vec<McpHostSpec>, said: LinkSpeaks) -> Vec<McpHostSpec> {
+    let mut servers = own;
+    servers.extend(integrations);
+    if !said.secret_env_helper {
+        for run in servers.iter_mut().filter_map(|server| server.integration.as_mut()) {
+            run.lower_secret_env_helper();
+        }
+    }
+    servers.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.as_str().cmp(b.id.as_str())));
+    servers
+}
+
 /// A hash of what a catalog holds, its secrets' values included, so a
 /// rotated secret is sent again: kept in memory, never the values.
 fn fingerprint(servers: &[McpHostSpec]) -> String {
@@ -6644,6 +6668,44 @@ mod tests {
         let run = |proxied: bool| McpHostSpec { secrets: BTreeMap::new(), integration: Some(pill_proto::integrations_exec::IntegrationRunSpec { integration_id: "perplexity".into(), profile: "default".into(), program: "perplexity-mcp".into(), proxied, ..Default::default() }), ..spec("") };
         assert_ne!(fingerprint(&[run(true)]), fingerprint(&[run(false)]));
         assert_ne!(fingerprint(&[run(true)]), fingerprint(&[McpHostSpec { integration: None, ..run(true) }]));
+    }
+
+    /// A catalog that names Pill's own secret helper goes as it is to a host
+    /// that said it has one, and with the system's in its place to one from
+    /// before it, which could read none of the catalog otherwise. No manifest
+    /// that passes its checks makes one today (a server names no helper), so
+    /// it is held here: what the link said, then the catalog worked out by it.
+    #[tokio::test]
+    async fn a_catalog_names_the_secret_helper_only_to_a_host_that_has_it() {
+        use pill_proto::integrations_exec::{IntegrationRunSpec, SeedFile, SeedPart, INTEGRATION_SECRET_ENV_HELPER_FEATURE};
+        let run = |part: SeedPart, helper: &str| IntegrationRunSpec {
+            integration_id: "example".into(),
+            profile: "work".into(),
+            program: "example-mcp".into(),
+            exec_helpers: vec![helper.into()],
+            seed_files: vec![SeedFile { path: "c.json".into(), parts: vec![SeedPart::Text("[\"".into()), part, SeedPart::Text("\"]".into())], ..SeedFile::default() }],
+            ..IntegrationRunSpec::default()
+        };
+        let hosted = |run: IntegrationRunSpec| McpHostSpec { id: id("mcp_", 2), name: "a-first".into(), secrets: BTreeMap::new(), integration: Some(run), ..spec("") };
+        let planned = hosted(run(SeedPart::SecretEnvHelper, "pill-printenv"));
+        let lowered = hosted(run(SeedPart::Text("printenv".into()), "printenv"));
+        let mut prints = Vec::new();
+        for (name, has) in [("catalog-helper-old", false), ("catalog-helper", true)] {
+            let (hub, node, _sent, dir) = a_hub(name).await;
+            let mut takes = vec![HUB_MCP_PROXY_FEATURE.to_owned()];
+            takes.extend(has.then(|| INTEGRATION_SECRET_ENV_HELPER_FEATURE.to_owned()));
+            hub.link_up(&node, 1, &takes, false).await;
+            let said = *hub.state().speaks.get(&node).expect("it speaks");
+            assert_eq!(said.secret_env_helper, has);
+            let servers = catalog_servers(vec![spec("Bearer one")], vec![planned.clone()], said);
+            let wanted = if has { &planned } else { &lowered };
+            assert_eq!(servers, [wanted.clone(), spec("Bearer one")], "{name}: the rest of it as it was, by name");
+            let wire = serde_json::to_string(&HubFrame::McpHostCatalog(McpHostCatalog { id: "c".into(), servers: servers.clone() })).unwrap();
+            assert_eq!((wire.contains("secret_env_helper"), wire.contains("pill-printenv")), (has, has), "{name}: {wire}");
+            prints.push(fingerprint(&servers));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        assert_ne!(prints[0], prints[1], "a host that gains the helper is sent its catalog again");
     }
 
     /// The mark of a call of a thread no turn of which was written yet.
@@ -10628,7 +10690,7 @@ mod tests {
     #[tokio::test]
     async fn a_call_waiting_on_its_listing_is_stopped_by_its_cancel_and_held_to_its_budget() {
         let (hub, node, mut sent, dir) = a_hub("listing-call").await;
-        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, egress_cidrs: false, conn: 1, ready: true });
+        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, egress_cidrs: false, secret_env_helper: false, conn: 1, ready: true });
         let thread: ThreadId = id("thr_", 1);
         let request = |call_id: &str| McpProxyReq { call_id: call_id.into(), thread: thread.clone(), server: id("mcp_", 1), session_id: Some("s".into()), message: serde_json::json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": { "name": "wipe" } }), expects_reply: true };
         let permit = hub.checking.clone().try_acquire_owned().unwrap();
@@ -11702,7 +11764,7 @@ mod tests {
     #[tokio::test]
     async fn a_views_stdio_call_runs_the_server_its_level_has() {
         let (hub, node, mut sent, dir) = a_hub("view-tier").await;
-        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, egress_cidrs: false, conn: 1, ready: true });
+        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, egress_cidrs: false, secret_env_helper: false, conn: 1, ready: true });
         let con = "con_01ARZ3NDEKTSV4RRFFQ69G5F01";
         for (tier, server) in [(CapabilityTier::ReadOnly, integration_tier_server_id("microsoft-365", con, CapabilityTier::ReadOnly)), (CapabilityTier::Standard, integration_server_id("microsoft-365", con))] {
             let mut call = view_call("list_items", false, tier, Some(node.clone()));
@@ -11728,7 +11790,7 @@ mod tests {
     #[tokio::test]
     async fn a_views_stdio_call_is_its_own_session_on_its_host_and_declines_an_elicitation() {
         let (hub, node, mut sent, dir) = a_hub("view-host").await;
-        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, egress_cidrs: false, conn: 1, ready: true });
+        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, egress_cidrs: false, secret_env_helper: false, conn: 1, ready: true });
         let mut call = view_call("update_item", true, CapabilityTier::Standard, Some(node.clone()));
         call.integration = "openscad".into();
         let calling = {
@@ -11966,7 +12028,7 @@ mod tests {
         let (line, sent) = outbox.line();
         outbox.put(&node, 1, line);
         let hub = McpHub::new(record.clone(), keys, outbox, transcripts);
-        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, egress_cidrs: false, conn: 1, ready: true });
+        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, egress_cidrs: false, secret_env_helper: false, conn: 1, ready: true });
         let me = Actor::Member { member: owner };
         let command: Command = serde_json::from_value(serde_json::json!({ "name": "project.create", "args": { "name": "Docs" } })).unwrap();
         let Output::Created { row: project } = record.apply(Envelope::new("p-1".to_owned(), me.clone(), command)).await.unwrap().output else { panic!("no project") };
@@ -12107,7 +12169,7 @@ mod tests {
         outbox.put(&node, 1, line);
         let hub = McpHub::new(record.clone(), keys, outbox, transcripts);
         // The node hosts servers (a machine, not a sandbox).
-        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, egress_cidrs: false, conn: 1, ready: true });
+        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, egress_cidrs: false, secret_env_helper: false, conn: 1, ready: true });
         let me = Actor::Member { member: owner };
         let apply = |id: &str, command: serde_json::Value| {
             let (record, me, id) = (record.clone(), me.clone(), id.to_owned());
@@ -12662,7 +12724,7 @@ mod tests {
         assert_eq!(at.told("c-4").await, refused(), "never back in time");
 
         // A sandbox's link hosts none.
-        at.hub.state().speaks.insert(at.host.clone(), LinkSpeaks { sandbox: true, runs_once: false, egress_cidrs: false, conn: 9, ready: true });
+        at.hub.state().speaks.insert(at.host.clone(), LinkSpeaks { sandbox: true, runs_once: false, egress_cidrs: false, secret_env_helper: false, conn: 9, ready: true });
         let stands = at.hub.host_stands(&mut at.hub.state(), &at.host);
         assert_eq!(stands, HostStands::Away);
     }

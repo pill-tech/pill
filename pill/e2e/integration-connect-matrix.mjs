@@ -31,7 +31,7 @@
 // Build first (on a cloud sandbox, never a laptop), into pill/target/release, where this looks:
 //   cd pill && unset CARGO_TARGET_DIR && \
 //     cargo build --release -p pill-hub --bin pill-hub -p pill-plugin --bin pill-quickbooks --bin pill-zoho-cliq && \
-//     cargo build --release --manifest-path crates/node/Cargo.toml --bin pill-node --target-dir target
+//     cargo build --release --manifest-path crates/node/Cargo.toml --bin pill-node --bin pill-printenv --target-dir target
 // (or scripts/integration-matrix-boat.sh, which builds them all and runs this)
 
 import { execFileSync } from "node:child_process";

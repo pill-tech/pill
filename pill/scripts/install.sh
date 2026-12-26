@@ -1364,7 +1364,7 @@ place_app() { # <unpacked PillNode.app> <share folder>
 # else in $install_dir or its lib/ is left as it is.
 place_bins() { # <unpacked release> <install dir>
   local from="$1" to="$2" f mode new
-  for f in pill pill-hub pill-node pill-gateway pill-watchdog pill-shim pill-sendblue pill-linq pill-zoho-cliq pill-quickbooks pill-photon pill-whatsapp pill-telegram pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph \
+  for f in pill pill-hub pill-node pill-gateway pill-watchdog pill-shim pill-sendblue pill-linq pill-zoho-cliq pill-quickbooks pill-printenv pill-photon pill-whatsapp pill-telegram pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph \
     lib/libkrun.1.dylib lib/libkrun.so.1 lib/LICENSE-libkrun lib/NOTICE-libkrun pill-vm-krun pill-vm-darwin pill-vm-net LICENSES-pill-vm-net.txt; do
     [ -f "$from/$f" ] || continue
     case "$f" in *LICENSE* | *NOTICE*) mode=644 ;; *) mode=755 ;; esac

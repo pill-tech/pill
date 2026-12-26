@@ -1346,7 +1346,7 @@ mod windows_bundle_tests {
         }
         assert_eq!(win["bundle"]["windows"]["nsis"]["installMode"], "currentUser");
         assert_eq!(win["bundle"]["windows"]["webviewInstallMode"]["type"], "downloadBootstrapper");
-        // Every program the base bundle carries (the 21 sidecars and Cua
+        // Every program the base bundle carries (the 22 sidecars and Cua
         // Driver's two), and the Isolated VM's two.
         let mut want = strings(&base["bundle"]["externalBin"]);
         want.extend(["binaries/pill-vm-krun".to_owned(), "binaries/pill-vm-net".to_owned()]);
@@ -1354,7 +1354,7 @@ mod windows_bundle_tests {
         want.sort();
         have.sort();
         assert_eq!(have, want);
-        assert_eq!(have.len(), 25);
+        assert_eq!(have.len(), 26);
         // The placeholders script makes each one for a Windows triple.
         let script = include_str!("../scripts/placeholders.sh");
         for bin in &have {

@@ -268,7 +268,7 @@ const PAIR_OUTPUT_MOST: usize = 64 * 1024;
 /// Programs that run other programs or code they are given: never run
 /// directly, whatever links lead to them.
 const REFUSED: &[&str] = &[
-    "sh", "bash", "rbash", "bash-static", "zsh", "dash", "ash", "fish", "ksh", "mksh", "csh", "tcsh", "nu", "elvish", "xonsh", "env", "sudo", "doas", "su", "xargs", "nohup", "nice", "timeout", "stdbuf", "busybox", "toybox", "osascript", "open",
+    "sh", "bash", "rbash", "bash-static", "zsh", "dash", "ash", "fish", "ksh", "mksh", "csh", "tcsh", "nu", "elvish", "xonsh", "env", "sudo", "doas", "su", "xargs", "nohup", "nice", "timeout", "stdbuf", "busybox", "toybox", "coreutils", "osascript", "open",
     "npx", "bunx", "pnpx", "cmd", "powershell", "pwsh", "python", "python2", "python3", "pypy", "node", "nodejs", "deno", "bun", "ruby", "perl", "php", "lua", "luajit", "rscript", "r", "java", "tclsh", "wish",
     "awk", "gawk", "mawk", "sed", "expect", "script",
 ];
@@ -2439,6 +2439,12 @@ impl Runner {
     }
 
     fn prepare(&self, run: &IntegrationRunSpec, argv: &[String], owner_step: bool, require_secrets: bool) -> Result<Prepared, String> {
+        self.prepare_with(run, argv, owner_step, require_secrets, pill_printenv_bin().as_deref())
+    }
+
+    /// [`Runner::prepare`], Pill's own `pill-printenv` at `secret_env_helper`
+    /// (none: this machine has none).
+    fn prepare_with(&self, run: &IntegrationRunSpec, argv: &[String], owner_step: bool, require_secrets: bool, secret_env_helper: Option<&Path>) -> Result<Prepared, String> {
         check_argv(argv)?;
         // Its helper programs, checked again here whoever sent them: one
         // that is not a bare helper's name refuses the run.
@@ -2650,7 +2656,7 @@ impl Runner {
         vault_lease::trust_the_hosts_roots(run, &mut env);
         // Its seed files, before the program first runs: non-secret, inside
         // the profile's folder alone, never through a link.
-        seed_profile(&dir, &run.seed_files, &dir_text)?;
+        seed_profile(&dir, &run.seed_files, &dir_text, secret_env_helper)?;
         // Again, last before the program starts: a folder made above (an
         // `extra_dir_envs` folder, another file's folders or a seed's) may
         // now stand where the Git config or a profile's file goes.
@@ -2881,9 +2887,13 @@ impl Runner {
             // installed in the person's home (`~/.nvm`) is found as a
             // program there is.
             let own = both_names(&[root.join(PROFILES), root.join(RUNS), root.join(HOST_PROOF), root.join(SECRETS)]);
-            let helpers = crate::integration_egress::helpers_found(&run.exec_helpers, &self.bin(), &self.path, &write, &own)?;
+            let helpers = crate::integration_egress::helpers_found(&run.exec_helpers, &self.bin(), &self.path, &write, &own, secret_env_helper)?;
+            // Pill's own `pill-printenv` is read as one file: the folder it is
+            // in holds Pill's own programs (`~/.pill/bin`,
+            // `PillNode.app/Contents/MacOS`), and is never opened for it.
+            let (read_files, helpers_with_roots): (Vec<PathBuf>, Vec<PathBuf>) = helpers.iter().cloned().partition(|helper| crate::integration_egress::is_secret_env_helper(helper));
             let mut read: Vec<PathBuf> = std::iter::once(&program)
-                .chain(&helpers)
+                .chain(&helpers_with_roots)
                 .flat_map(|file| program_roots(file, &self.path, &homes))
                 .filter(|dir| !guarded.iter().any(|kept| folded(kept).starts_with(folded(dir))))
                 .fold(Vec::new(), |mut read, dir| {
@@ -2921,7 +2931,7 @@ impl Runner {
             let exec = crate::integration_egress::exec_allow(&program, &helpers, &self.path, &self.data, home.as_deref(), &write);
             (program_chain, helper_chains) = (exec.program_chain, exec.helper_chains);
             let no_read = crate::integration_egress::shared_bin_dirs(&self.data, &self.path, home.as_deref());
-            Some(Confine { write, read, private, exec_files: exec.files, exec_dirs: exec.dirs, no_read, proxy_port: egress.as_ref().and_then(crate::integration_egress::Egress::port), install: self.data.clone() })
+            Some(Confine { write, read, read_files, private, exec_files: exec.files, exec_dirs: exec.dirs, no_read, proxy_port: egress.as_ref().and_then(crate::integration_egress::Egress::port), install: self.data.clone() })
         } else {
             None
         };
@@ -5747,6 +5757,40 @@ fn private_dir_make(dir: &Path) -> Result<(), String> {
 /// there.
 pub const BUILT_IN_HELPERS: &[&str] = &["pill-quickbooks", "pill-zoho-cliq"];
 
+/// Pill's own `pill-printenv`
+/// ([`pill_proto::integrations_exec::SECRET_ENV_HELPER_BIN`]), beside this
+/// node's own program and nowhere else (never the `PATH` nor an install's
+/// folder): with links followed. None where there is none, or it is no
+/// plain file that runs.
+pub fn pill_printenv_bin() -> Option<PathBuf> {
+    pill_printenv_beside(&std::env::current_exe().ok()?)
+}
+
+/// Whether this node has `pill-printenv` and can write where it is into a
+/// config: what its hello says ([`crate::link`]), so the hub never names it
+/// to a node whose own seed files would refuse it.
+pub fn has_pill_printenv() -> bool {
+    pill_printenv_bin().is_some_and(|file| nameable(&file))
+}
+
+/// Whether a seed file can name `file`: text, with nothing in it
+/// [`SeedFile::render_with`] refuses.
+fn nameable(file: &Path) -> bool {
+    file.to_str().is_some_and(|text| !text.chars().any(pill_proto::breaks_line))
+}
+
+/// [`pill_printenv_bin`] beside the program `exe`: where that really is,
+/// else where it was started from. A link in its place is never followed.
+fn pill_printenv_beside(exe: &Path) -> Option<PathBuf> {
+    let name = format!("{}{}", pill_proto::integrations_exec::SECRET_ENV_HELPER_BIN, std::env::consts::EXE_SUFFIX);
+    [std::fs::canonicalize(exe).ok(), Some(exe.to_path_buf())]
+        .into_iter()
+        .flatten()
+        .filter_map(|exe| Some(exe.parent()?.join(&name)))
+        .find(|file| std::fs::symlink_metadata(file).is_ok_and(|meta| meta.is_file()) && crate::setup::runnable(file))
+        .and_then(|file| std::fs::canonicalize(file).ok())
+}
+
 /// The folder this node's own program is in, for one of
 /// [`BUILT_IN_HELPERS`]: where the release puts its helpers, whether or not
 /// that folder is on the `PATH` (a launchd or systemd service's is short).
@@ -6604,14 +6648,15 @@ fn private_dirs_under(dir: &Path, sub: &str) -> Result<PathBuf, String> {
 /// (`renameat`), so a link at its name is replaced, never followed. One
 /// already there is left as the tool keeps it, unless `overwrite`. A static
 /// file is written as it is; a template's parts are filled once
-/// ([`SeedFile::render`]).
-fn seed_profile(dir: &Path, seeds: &[SeedFile], dir_text: &str) -> Result<(), String> {
+/// ([`SeedFile::render_with`]), one that names Pill's own `pill-printenv`
+/// with where it is (`secret_env_helper`), and never written without it.
+fn seed_profile(dir: &Path, seeds: &[SeedFile], dir_text: &str, secret_env_helper: Option<&Path>) -> Result<(), String> {
     for seed in seeds {
         profile_subdir_check(&seed.path)?;
         if seed.path.rsplit('/').next().is_some_and(|name| name.eq_ignore_ascii_case(SECRETS_FILE)) {
             return Err("a seed file is never named as the profile's secrets".into());
         }
-        let content = seed.render(dir_text)?;
+        let content = seed.render_with(dir_text, secret_env_helper.and_then(Path::to_str))?;
         seed_one(dir, &seed.path, content.as_bytes(), seed.overwrite).map_err(|why| format!("the seed file {} could not be written: {why}", seed.path))?;
     }
     Ok(())
@@ -6873,6 +6918,11 @@ pub(crate) struct Confine {
     pub(crate) write: Vec<PathBuf>,
     /// Read, never run from: the program's folders, the run's secret files.
     pub(crate) read: Vec<PathBuf>,
+    /// Read, each the one file alone, never the folder it is in: Pill's own
+    /// `pill-printenv`. Named among `exec_files` too, which is all Landlock
+    /// and an AppContainer need to read it.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) read_files: Vec<PathBuf>,
     /// Never read on macOS, where all else may be (Landlock reads only
     /// what it is given): the person's home, `/Volumes`, the temporary
     /// folders, the system's Keychains and pill's own data; the run's own
@@ -6921,7 +6971,8 @@ fn both_names(paths: &[PathBuf]) -> Vec<PathBuf> {
 /// files: nothing written save its own folders (and the few devices every
 /// program writes); nothing read under the person's home, `/Volumes`, the
 /// temporary folders or pill's data, save its own folders and its
-/// program's (the last rule that matches wins). The folders above its own
+/// program's, and `read_files` one by one (the last rule that matches
+/// wins). The folders above its own
 /// may be looked up (`file-read-metadata`, a path's walk), never listed or
 /// read. Then its network and programs
 /// ([`crate::integration_egress::seatbelt_rules`]): no connection but its
@@ -6936,7 +6987,8 @@ pub(crate) fn seatbelt_profile(confine: &Confine) -> String {
     let subpaths = |paths: &[PathBuf]| both_names(paths).iter().map(|p| format!("(subpath {})", q(p))).collect::<Vec<_>>().join(" ");
     let own: Vec<PathBuf> = confine.write.iter().chain(&confine.read).cloned().collect();
     let mut above: Vec<PathBuf> = Vec::new();
-    for path in both_names(&own) {
+    let read_files = both_names(&confine.read_files);
+    for path in both_names(&own).iter().chain(&read_files) {
         for dir in path.ancestors().skip(1) {
             if !above.iter().any(|known| known == dir) {
                 above.push(dir.to_path_buf());
@@ -6948,7 +7000,7 @@ pub(crate) fn seatbelt_profile(confine: &Confine) -> String {
     // folders above it: looked up (`lstat`, `readlink`), never read or
     // listed, so a chain through a denied folder still resolves
     // (`#18273` S3-1).
-    let linked: Vec<PathBuf> = both_names(&own).iter().chain(&confine.exec_files).chain(&confine.exec_dirs).flat_map(|path| symlink_hops(path)).collect();
+    let linked: Vec<PathBuf> = both_names(&own).iter().chain(&confine.exec_files).chain(&confine.exec_dirs).chain(&confine.read_files).flat_map(|path| symlink_hops(path)).collect();
     for hop in linked {
         for dir in hop.ancestors() {
             if dir.parent().is_some() && !above.iter().any(|known| known == dir) {
@@ -6957,13 +7009,15 @@ pub(crate) fn seatbelt_profile(confine: &Confine) -> String {
         }
     }
     let literals = above.iter().map(|p| format!("(literal {})", q(p))).collect::<Vec<_>>().join(" ");
+    // A file read alone, as itself: no sibling of it.
+    let files: String = read_files.iter().map(|p| format!(" (literal {})", q(p))).collect();
     format!(
         "(version 1)\n(allow default)\n\
          (deny file-write*)\n\
          (allow file-write* (literal \"/dev/null\") (literal \"/dev/zero\") (literal \"/dev/tty\") (literal \"/dev/dtracehelper\") (regex #\"^/dev/fd/\") {write})\n\
          (deny file-read* {private})\n\
          (allow file-read-metadata {literals})\n\
-         (allow file-read* {own})\n\
+         (allow file-read* {own}{files})\n\
          {egress}",
         write = subpaths(&confine.write),
         private = subpaths(&confine.private),
@@ -8424,7 +8478,7 @@ esac
 
     #[test]
     fn launchers_and_interpreters_are_known_by_name() {
-        for name in ["sh", "bash", "python3.12", "node18", "env", "osascript", "x.sh", "NPX", "Python3", "rbash", "bash-static", "toybox", "bash5.exe", "pwsh7.exe"] {
+        for name in ["sh", "bash", "python3.12", "node18", "env", "osascript", "x.sh", "NPX", "Python3", "rbash", "bash-static", "toybox", "coreutils", "COREUTILS", "coreutils.exe", "coreutils-0.0.27", "bash5.exe", "pwsh7.exe"] {
             assert!(refused_name(name), "{name}");
         }
         for name in ["gh", "aws", "bsk", "ba", "docker", "hcloud", "rclone", "vc.js", "cli.js", "run.mjs", "firebase.py"] {
@@ -9690,6 +9744,154 @@ esac
         let dir = runner.profile_dir(integration, profile).unwrap();
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// Pill's own `pill-printenv` is looked for beside the node's own program
+    /// alone, where that really is before where it was started from: a plain
+    /// file that runs, never a link, a folder or one that does not run.
+    #[test]
+    fn pills_own_printenv_is_found_beside_the_nodes_program_alone() {
+        let dir = scratch("printenv-beside");
+        let folder = |name: &str| {
+            let made = dir.join(name);
+            std::fs::create_dir_all(&made).unwrap();
+            crate::test_files::write_executable(&made.join("pill-node"), "a program");
+            made
+        };
+        let (app, linked) = (folder("PillNode.app/Contents/MacOS"), dir.join("bin"));
+        std::fs::create_dir_all(&linked).unwrap();
+        std::os::unix::fs::symlink(app.join("pill-node"), linked.join("pill-node")).unwrap();
+        assert_eq!(pill_printenv_beside(&app.join("pill-node")), None, "there is none");
+        // Beside the link alone: taken, as that is where it was started from.
+        crate::test_files::write_executable(&linked.join("pill-printenv"), "a program");
+        assert_eq!(pill_printenv_beside(&linked.join("pill-node")), Some(linked.join("pill-printenv")));
+        assert_eq!(pill_printenv_beside(&app.join("pill-node")), None);
+        // Beside the program itself: that one first.
+        crate::test_files::write_executable(&app.join("pill-printenv"), "a program");
+        for exe in [&app, &linked] {
+            assert_eq!(pill_printenv_beside(&exe.join("pill-node")), Some(app.join("pill-printenv")));
+        }
+        // A program replaced while it runs (`pill-node (deleted)`) still has
+        // its folder.
+        assert_eq!(pill_printenv_beside(&app.join("pill-node (deleted)")), Some(app.join("pill-printenv")));
+        let (link, not_run, a_folder) = (folder("link"), folder("not-run"), folder("a-folder"));
+        std::os::unix::fs::symlink("/bin/sh", link.join("pill-printenv")).unwrap();
+        std::fs::write(not_run.join("pill-printenv"), "a program").unwrap();
+        std::fs::set_permissions(not_run.join("pill-printenv"), std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::create_dir(a_folder.join("pill-printenv")).unwrap();
+        for at in [link, not_run, a_folder] {
+            assert_eq!(pill_printenv_beside(&at.join("pill-node")), None, "{at:?}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Pill run from a temporary folder (an AppImage's mount, a Mac app opened
+    /// from its download): what its hello says of `pill-printenv` and what a
+    /// call from elsewhere is let run agree. Any other helper there is refused
+    /// as ever, and so is it where a run writes or among pill's own.
+    #[test]
+    fn a_node_in_a_temporary_folder_says_it_has_pills_own_printenv_and_runs_it() {
+        use std::os::unix::ffi::OsStrExt;
+        let mount = scratch(".mount_Pill");
+        let bin = mount.join("usr/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for name in ["pill-node", "pill-printenv", "other-helper"] {
+            crate::test_files::write_executable(&bin.join(name), "a program");
+        }
+        let helper = pill_printenv_beside(&bin.join("pill-node")).expect("beside the node");
+        assert_eq!(helper, bin.join("pill-printenv"));
+        assert!(nameable(&helper), "said in its hello");
+        for unsaid in [&b"/opt/\xff/pill-printenv"[..], b"/opt/a\nb/pill-printenv", "/opt/a\u{2028}b/pill-printenv".as_bytes()] {
+            let file = Path::new(std::ffi::OsStr::from_bytes(unsaid));
+            let seed = SeedFile { path: "c".into(), parts: vec![SeedPart::SecretEnvHelper], ..SeedFile::default() };
+            assert!(!nameable(file) && seed.render_with("/p", file.to_str()).is_err(), "{file:?}: neither said nor written");
+        }
+        if !confinable() {
+            let _ = std::fs::remove_dir_all(mount);
+            return;
+        }
+        let dir = scratch("mounted");
+        let mut runner = runner(&dir, "mail", "#!/bin/sh\nexit 0\n");
+        runner.path = std::env::join_paths([bin.as_path(), Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
+        let mut run = spec("mail", &["list"]);
+        run.proxied = true;
+        run.exec_helpers = vec!["pill-printenv".into()];
+        run.seed_files = vec![SeedFile { path: "config/c.json".into(), parts: vec![SeedPart::Text("[\"".into()), SeedPart::SecretEnvHelper, SeedPart::Text("\"]".into())], overwrite: true, ..SeedFile::default() }];
+        let prepare = |run: &IntegrationRunSpec, helper: &Path| runner.prepare_with(run, &run.argv, false, false, Some(helper));
+        let prepared = prepare(&run, &helper).unwrap_or_else(|why| panic!("{why}"));
+        let confine = prepared.confine.as_ref().expect("held");
+        assert!(confine.exec_files.contains(&helper) && confine.read_files == std::slice::from_ref(&helper), "{confine:?}");
+        assert!(!confine.exec_files.contains(&bin.join("other-helper")), "{confine:?}");
+        for opened in confine.read.iter().chain(&confine.exec_dirs).chain(&confine.write) {
+            assert!(!helper.starts_with(opened), "{opened:?} holds what is beside it: {confine:?}");
+        }
+        // Another helper of the same folder, found on the `PATH`.
+        let other = IntegrationRunSpec { exec_helpers: vec!["other-helper".into()], seed_files: Vec::new(), ..run.clone() };
+        assert!(prepare(&other, &helper).expect_err("refused").contains("a temporary one"));
+        // The run's own profile, and pill's other runs' and secrets' folders.
+        let root = runner.data.join(DIR);
+        for place in [runner.profile_dir("example", "work").unwrap(), root.join(RUNS).join("another"), root.join(SECRETS)] {
+            std::fs::create_dir_all(&place).unwrap();
+            let planted = place.join("pill-printenv");
+            crate::test_files::write_executable(&planted, "a program");
+            let why = prepare(&run, &planted).err().unwrap_or_else(|| panic!("run from {place:?}"));
+            assert!(why.contains("a folder a run writes or pill's own"), "{place:?}: {why}");
+        }
+        for made in [mount, dir] {
+            let _ = std::fs::remove_dir_all(made);
+        }
+    }
+
+    /// A seed file that names Pill's own `pill-printenv` is written with where
+    /// it is, on this machine's own run, the owner's step and a call from
+    /// elsewhere alike, and refuses the run where there is none; one that
+    /// names none never asks. A call from elsewhere is let that one file
+    /// alone, never the folder it is in.
+    #[test]
+    fn a_seed_file_is_given_pills_own_printenv_and_a_held_run_that_file_alone() {
+        // Never a temporary folder, where no helper is run from: beside this
+        // test program, as an install is; its name needs escaping.
+        let dir = std::env::current_exe().unwrap().parent().unwrap().join(format!("pill-secret-\"helper\"-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = std::fs::canonicalize(dir).unwrap();
+        let runner = runner(&dir, "mail", "#!/bin/sh\nexit 0\n");
+        let bin = dir.join("pill/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let helper = bin.join("pill-printenv");
+        crate::test_files::write_executable(&helper, "a program");
+        let config = runner.profile_dir("example", "work").unwrap().join("config/c.json");
+        let mut run = spec("mail", &["list"]);
+        run.exec_helpers = vec!["pill-printenv".into()];
+        run.seed_files = vec![SeedFile { path: "config/c.json".into(), parts: vec![SeedPart::Text("[\"".into()), SeedPart::SecretEnvHelper, SeedPart::Text("\", \"EX_TOKEN\"]".into())], overwrite: true, ..SeedFile::default() }];
+        let mut held = run.clone();
+        held.proxied = true;
+        let ways = [("this machine's own", &run, false), ("the owner's step", &run, true), ("one from elsewhere", &held, false)];
+        for (way, run, owner_step) in ways.into_iter().filter(|(_, run, _)| !run.proxied || confinable()) {
+            let _ = std::fs::remove_file(&config);
+            let why = runner.prepare_with(run, &run.argv, owner_step, false, None).err().unwrap_or_else(|| panic!("{way}: run without it"));
+            assert!(why.contains("pill-printenv") && why.contains("not installed beside pill-node"), "{way}: {why}");
+            assert!(!config.exists(), "{way}: nothing is written");
+            let prepared = runner.prepare_with(run, &run.argv, owner_step, false, Some(&helper)).unwrap_or_else(|why| panic!("{way}: {why}"));
+            let written: Vec<String> = serde_json::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+            assert_eq!(written, [helper.to_str().unwrap(), "EX_TOKEN"], "{way}");
+            let Some(confine) = &prepared.confine else {
+                assert!(!run.proxied, "{way}");
+                continue;
+            };
+            assert_eq!(confine.read_files, std::slice::from_ref(&helper));
+            assert!(confine.exec_files.contains(&helper), "{confine:?}");
+            for opened in confine.read.iter().chain(&confine.exec_dirs).chain(&confine.write) {
+                assert!(!helper.starts_with(opened), "{opened:?} holds what is beside it: {confine:?}");
+            }
+            // Nor is the system's own let in beside it.
+            assert!(!confine.exec_files.iter().any(|file| file.ends_with("printenv")), "{confine:?}");
+        }
+        // One that names none is written whether there is one or not.
+        run.exec_helpers.clear();
+        run.seed_files[0].parts[1] = SeedPart::Text("printenv".into());
+        assert!(runner.prepare_with(&run, &run.argv, false, false, None).is_ok());
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), "[\"printenv\", \"EX_TOKEN\"]");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

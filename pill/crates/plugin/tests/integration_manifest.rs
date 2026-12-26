@@ -1401,7 +1401,7 @@ fn hosts_the_hub_is_sent_to_are_never_this_machine_or_metadata() {
 
 #[test]
 fn interpreters_and_launchers_are_never_open_programs() {
-    for launcher in ["npx", "pnpx", "bunx", "uvx", "pipx", "xargs", "nohup", "timeout", "nice", "sudo", "doas", "script", "open", "launchctl", "env", "busybox"] {
+    for launcher in ["npx", "pnpx", "bunx", "uvx", "pipx", "xargs", "nohup", "timeout", "nice", "sudo", "doas", "script", "open", "launchctl", "env", "busybox", "toybox", "coreutils", "COREUTILS", "coreutils.exe", "coreutils-0.0.27"] {
         let mut manifest = cli_manifest();
         set(&mut manifest, &["runtime", "command"], json!(launcher));
         says(&wrong(manifest), "shell or launcher");
@@ -8273,11 +8273,15 @@ fn values(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
     pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect()
 }
 
+/// Where a hosting machine has Pill's own program that hands a secret over
+/// (`{{secret_env_helper}}`).
+const HELPER: &str = "/opt/pill/bin/pill-printenv";
+
 /// Every line of a rendered config is a table header, a comment, or one
 /// `key = value` whose value is a plain string, `true`, or the argv secret
 /// command: no value may close its string and start a key of its own.
 fn plain_toml_lines(rendered: &str) -> Result<(), String> {
-    let line = regex::Regex::new(r#"^(\[accounts\.main\]|#[^\n]*|[a-z][a-z0-9.-]* = ("[^"\\\n]*"|true|\["printenv", "HIMALAYA_(PASSWORD|ACCESS_TOKEN)"\]))$"#).unwrap();
+    let line = regex::Regex::new(r#"^(\[accounts\.main\]|#[^\n]*|[a-z][a-z0-9.-]* = ("[^"\\\n]*"|true|\["/opt/pill/bin/pill-printenv", "HIMALAYA_(PASSWORD|ACCESS_TOKEN)"\]))$"#).unwrap();
     for text in rendered.lines() {
         if !line.is_match(text) {
             return Err(format!("not one plain TOML line: {text:?}"));
@@ -8319,7 +8323,7 @@ fn vdirsyncer_config(rendered: &str) -> Result<BTreeMap<String, BTreeMap<String,
 }
 
 /// Calendar & Contacts: each way in writes the profile's own vdirsyncer
-/// config, whole and valid, its secret read through `printenv` alone, its
+/// config, whole and valid, its secret read through `pill-printenv` alone, its
 /// state and local copies in the profile's folder, and no value able to add
 /// a line, a key or a section; `VDIRSYNCER_CONFIG` points at it, and no call
 /// names another.
@@ -8359,10 +8363,12 @@ fn calendars_and_contacts_render_their_config_per_way_with_no_secret_and_no_inje
         let seeds = dav.render_seed_files(Some(way), given, "work").unwrap();
         let [seed] = seeds.as_slice() else { panic!("{way}: one config") };
         assert_eq!((seed.path.as_str(), seed.overwrite), (CONFIG, true), "{way}");
-        seed.render(HOME).unwrap()
+        // Named by the hosting machine alone, and never written without it.
+        assert!(seed.render(HOME).unwrap_err().contains("pill-printenv"), "{way}");
+        seed.render_with(HOME, Some(HELPER)).unwrap()
     };
-    let password = json!(["command", "printenv", "VDIRSYNCER_PASSWORD"]);
-    let client_secret = json!(["command", "printenv", "VDIRSYNCER_GOOGLE_CLIENT_SECRET"]);
+    let password = json!(["command", HELPER, "VDIRSYNCER_PASSWORD"]);
+    let client_secret = json!(["command", HELPER, "VDIRSYNCER_GOOGLE_CLIENT_SECRET"]);
     let remote = |kind: &str, url: &str, user: &str| json!({ "type": kind, "url": url, "username": user, "password.fetch": password.clone() });
     let google = |kind: &str| json!({ "type": kind, "token_file": format!("{HOME}/data/{kind}_token"), "client_id": "1234567890-abc123.apps.googleusercontent.com", "client_secret.fetch": client_secret.clone() });
     let custom_calendar = remote("caldav", "https://dav.example.com/calendars/jane/", "jane doe");
@@ -8404,7 +8410,7 @@ fn calendars_and_contacts_render_their_config_per_way_with_no_secret_and_no_inje
 
     // Two profiles share nothing.
     let mine = values(&[("email", "jane@fastmail.com")]);
-    let other = dav.render_seed_files(Some("fastmail"), &mine, "home").unwrap()[0].render("/srv/pill/profiles/dev.pill.vdirsyncer/home").unwrap();
+    let other = dav.render_seed_files(Some("fastmail"), &mine, "home").unwrap()[0].render_with("/srv/pill/profiles/dev.pill.vdirsyncer/home", Some(HELPER)).unwrap();
     assert!(!other.contains(HOME) && !render("fastmail", &mine).contains("/home/"));
 
     // Every value that could close a string, start a line, a key or a
@@ -8500,7 +8506,7 @@ fn calendars_and_contacts_render_their_config_per_way_with_no_secret_and_no_inje
     }
     // `{` never reaches the node's own `{profile_dir}`: parts are filled once.
     let raw = dav.render_seed_files(Some("nextcloud"), &values(&[("server", "https://cloud.example.com"), ("username", "{profile_dir}")]), "work").unwrap();
-    assert!(raw[0].render(HOME).unwrap().contains("username = \"{profile_dir}\""));
+    assert!(raw[0].render_with(HOME, Some(HELPER)).unwrap().contains("username = \"{profile_dir}\""));
     // The reader above does see an injected line, key and section.
     assert!(vdirsyncer_config("[a]\nx = \"1\" y = \"2\"").is_err() && vdirsyncer_config("[a]\nx = 1\nx = 2").is_err() && vdirsyncer_config("[a]\n[a]").is_err() && vdirsyncer_config("[a]\nx = 1\n  2").is_err());
 
@@ -8534,7 +8540,7 @@ fn calendars_and_contacts_render_their_config_per_way_with_no_secret_and_no_inje
 /// Email: Himalaya v3 reads the profile's own config on macOS and Linux
 /// alike, through a pinned `--config=$XDG_CONFIG_HOME/...` it expands
 /// itself; every way renders it from values that cannot escape a TOML
-/// string; the password reaches it only through `printenv`, never a shell
+/// string; the password reaches it only through `pill-printenv`, never a shell
 /// or the file.
 #[test]
 fn email_renders_its_config_per_way_with_no_secret_and_no_injection() {
@@ -8568,8 +8574,8 @@ fn email_renders_its_config_per_way_with_no_secret_and_no_injection() {
     assert_eq!((seed.path.as_str(), seed.overwrite), ("config/himalaya/config.toml", true), "written again before every run");
     assert_eq!(Path::new(&resolved.profile_dir).join(&seed.path), Path::new(&format!("{config_home}/himalaya/config.toml")));
     assert!(!resolved.env.contains_key("HOME"));
-    // The secret is the argv `printenv`, never a shell line or the value.
-    assert!(seed.content.contains(r#".command = ["printenv", "{{preset.sasl_env}}"]"#));
+    // The secret is the argv `pill-printenv`, never a shell line or the value.
+    assert!(seed.content.contains(r#".command = ["{{secret_env_helper}}", "{{preset.sasl_env}}"]"#));
     assert!(!seed.content.contains(r#"command = ""#) && !seed.content.contains("cmd ="), "no shell-line command");
     assert_eq!(email.secret_envs(), std::collections::BTreeSet::from(["HIMALAYA_PASSWORD".to_string(), "HIMALAYA_OAUTH_CLIENT_SECRET".to_string(), "HIMALAYA_ACCESS_TOKEN".to_string()]));
 
@@ -8579,8 +8585,8 @@ fn email_renders_its_config_per_way_with_no_secret_and_no_injection() {
     // An app password's config is the very one written before OAuth came
     // (`login` and `plain` with HIMALAYA_PASSWORD); a Google or Microsoft
     // sign-in's is XOAUTH2 on both, its token from HIMALAYA_ACCESS_TOKEN.
-    let app_password = |email: &str| format!("imap.sasl.login.username = \"{email}\"\nimap.sasl.login.password.command = [\"printenv\", \"HIMALAYA_PASSWORD\"]");
-    let xoauth2 = |email: &str| format!("imap.sasl.xoauth2.username = \"{email}\"\nimap.sasl.xoauth2.token.command = [\"printenv\", \"HIMALAYA_ACCESS_TOKEN\"]");
+    let app_password = |email: &str| format!("imap.sasl.login.username = \"{email}\"\nimap.sasl.login.password.command = [\"{HELPER}\", \"HIMALAYA_PASSWORD\"]");
+    let xoauth2 = |email: &str| format!("imap.sasl.xoauth2.username = \"{email}\"\nimap.sasl.xoauth2.token.command = [\"{HELPER}\", \"HIMALAYA_ACCESS_TOKEN\"]");
     for (way, given, servers) in [
         ("gmail", values(&[("email", "jane.doe+pill@gmail.com")]), ("imaps://imap.gmail.com:993", "smtp://smtp.gmail.com:587")),
         ("google_oauth", values(&[("email", "jane@example.org"), ("client_id", "1234567890-abc123.apps.googleusercontent.com")]), ("imaps://imap.gmail.com:993", "smtp://smtp.gmail.com:587")),
@@ -8591,7 +8597,7 @@ fn email_renders_its_config_per_way_with_no_secret_and_no_injection() {
         ("custom", values(&[("email", "jane@example.org"), ("imap_host", "mail.example.org"), ("smtp_host", "smtp.example.org"), ("smtp_port", "2525")]), ("imaps://mail.example.org:993", "smtp://smtp.example.org:2525")),
     ] {
         assert_eq!(email.check_profile_fields(Some(way), &given), Ok(()), "{way}");
-        let rendered = email.render_seed_files(Some(way), &given, "work").unwrap()[0].render("/srv/pill/profiles/dev.pill.emails/work").unwrap();
+        let rendered = email.render_seed_files(Some(way), &given, "work").unwrap()[0].render_with("/srv/pill/profiles/dev.pill.emails/work", Some(HELPER)).unwrap();
         assert_eq!(plain_toml_lines(&rendered), Ok(()), "{way}:\n{rendered}");
         assert!(rendered.contains(&format!("imap.server = \"{}\"", servers.0)) && rendered.contains(&format!("smtp.server = \"{}\"", servers.1)), "{way}:\n{rendered}");
         assert!(rendered.contains("smtp.starttls = true"), "{way}: never a cleartext submission");
@@ -8599,7 +8605,7 @@ fn email_renders_its_config_per_way_with_no_secret_and_no_injection() {
         assert!(!rendered.contains("{{"), "{way}");
         let oauth = way.ends_with("_oauth");
         assert!(rendered.contains(&if oauth { xoauth2(&given["email"]) } else { app_password(&given["email"]) }), "{way}:\n{rendered}");
-        assert!(rendered.contains(if oauth { "smtp.sasl.xoauth2.token.command = [\"printenv\", \"HIMALAYA_ACCESS_TOKEN\"]" } else { "smtp.sasl.plain.password.command = [\"printenv\", \"HIMALAYA_PASSWORD\"]" }), "{way}:\n{rendered}");
+        assert!(rendered.contains(&if oauth { format!("smtp.sasl.xoauth2.token.command = [\"{HELPER}\", \"HIMALAYA_ACCESS_TOKEN\"]") } else { format!("smtp.sasl.plain.password.command = [\"{HELPER}\", \"HIMALAYA_PASSWORD\"]") }), "{way}:\n{rendered}");
         assert!(!rendered.contains(if oauth { "HIMALAYA_PASSWORD" } else { "HIMALAYA_ACCESS_TOKEN" }), "{way}: one mechanism alone");
         assert!(!rendered.contains("client_id") && !rendered.contains("apps.googleusercontent.com"), "{way}: the OAuth client is the hub's, never the file's");
         // A secret is never a field: the password cannot be kept with the
@@ -8621,7 +8627,7 @@ fn email_renders_its_config_per_way_with_no_secret_and_no_injection() {
     }
     let custom = values(&[("email", "o'brien@example.org"), ("imap_host", "mail.example.org"), ("smtp_host", "smtp.example.org")]);
     assert_eq!(email.check_profile_fields(Some("custom"), &custom), Ok(()), "custom");
-    let rendered = email.render_seed_files(Some("custom"), &custom, "work").unwrap()[0].render("/srv/pill/profiles/dev.pill.emails/work").unwrap();
+    let rendered = email.render_seed_files(Some("custom"), &custom, "work").unwrap()[0].render_with("/srv/pill/profiles/dev.pill.emails/work", Some(HELPER)).unwrap();
     assert_eq!(plain_toml_lines(&rendered), Ok(()), "custom:\n{rendered}");
     // A value that could close a TOML string, start a key, or be expanded by
     // himalaya's shellexpand is refused when the profile is made.

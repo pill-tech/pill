@@ -55,6 +55,8 @@ export const TRIGGER_PATHS = Object.freeze([
   // and neither tier runs one.
   "pill/crates/plugin/src/bin/pill-quickbooks.rs",
   "pill/crates/plugin/src/bin/pill-zoho-cliq.rs",
+  // What hands a config its secret (`{{secret_env_helper}}`), beside the node too.
+  "pill/crates/node/src/bin/pill-printenv.rs",
   "pill/crates/record/src/reduce/integrations",
   "pill/client/app/src/settings/integrations",
   // The integrations wire model: the commands Tier 1 drives, the rows both tiers read.

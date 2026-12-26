@@ -30,6 +30,13 @@ path = "src/main.rs"
 name = "pill-shim"
 path = "src/bin/pill-shim.rs"
 
+# What an integration's seeded config runs to read one variable of its run's
+# (`{{secret_env_helper}}`): `std` alone, found beside `pill-node`
+# (`integrations::pill_printenv_bin`).
+[[bin]]
+name = "pill-printenv"
+path = "src/bin/pill-printenv.rs"
+
 # It is also a program it starts by another name, so it has a `main` of its own.
 [[test]]
 name = "vm_turns_windows"

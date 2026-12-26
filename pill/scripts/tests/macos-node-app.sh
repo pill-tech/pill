@@ -52,6 +52,7 @@ program "$bin/pill-node"
 program "$bin/pill-shim"
 program "$bin/pill-zoho-cliq"
 program "$bin/pill-quickbooks"
+program "$bin/pill-printenv"
 program "$bin/pill-vm-darwin"
 program "$bin/pill-vm-krun"
 program "$bin/pill-vm-net"
@@ -67,7 +68,7 @@ printf 'x' >"$bin/pill-hub"
 exits "made" 0 bash "$here/make-macos-node-app.sh" "$bin" "$tmp/out-dir" --version 0.1.1-redpill.3
 app="$tmp/out-dir/PillNode.app"
 c="$app/Contents"
-for f in MacOS/pill-node MacOS/pill-shim MacOS/pill-zoho-cliq MacOS/pill-quickbooks MacOS/pill-vm-darwin MacOS/pill-vm-krun MacOS/pill-vm-net Helpers/cua-driver Helpers/cua-cursor-theme; do
+for f in MacOS/pill-node MacOS/pill-shim MacOS/pill-zoho-cliq MacOS/pill-quickbooks MacOS/pill-printenv MacOS/pill-vm-darwin MacOS/pill-vm-krun MacOS/pill-vm-net Helpers/cua-driver Helpers/cua-cursor-theme; do
   [ -f "$c/$f" ] && [ -x "$c/$f" ] && ok "  ... $f, executable" || bad "  ... no executable $f"
 done
 [ -f "$c/Frameworks/libkrun.1.dylib" ] && ok "  ... libkrun in Frameworks, as Pill.app has it" || bad "  ... no Frameworks/libkrun.1.dylib"
@@ -184,6 +185,8 @@ mkapp; rm "$broken/Contents/MacOS/pill-zoho-cliq"
 exits "check: no pill-zoho-cliq (Pill's own integration helper) fails" 1 bash "$here/check-macos-app.sh" "$broken"
 mkapp; rm "$broken/Contents/MacOS/pill-quickbooks"
 exits "check: no pill-quickbooks fails" 1 bash "$here/check-macos-app.sh" "$broken"
+mkapp; rm "$broken/Contents/MacOS/pill-printenv"
+exits "check: no pill-printenv fails" 1 bash "$here/check-macos-app.sh" "$broken"
 mkapp; cp "$broken/Contents/Helpers/cua-driver" "$broken/Contents/MacOS/cua-driver"
 exits "check: cua-driver in MacOS fails" 1 bash "$here/check-macos-app.sh" "$broken"
 mkapp; printf 'licence' >"$broken/Contents/MacOS/LICENSES-pill-vm-net.txt"
@@ -262,6 +265,8 @@ if [ "$mac" = 1 ] && command -v cc >/dev/null 2>&1 && command -v plutil >/dev/nu
   cc -o "$tmp/fake-node" "$tmp/node.c"
   cp "$tmp/fake-node" "$dh/.pill/bin/pill-node"
   cp /usr/bin/true "$dh/.pill/bin/pill-shim"
+  # Pill's own helpers, as a build leaves them beside the artifact.
+  for f in pill-zoho-cliq pill-quickbooks pill-printenv; do cp /usr/bin/true "$tmp/$f"; done
   cp /usr/bin/true "$tmp/cua/cua-driver"; cp /usr/bin/true "$tmp/cua/cua-cursor-theme"
   cat >"$plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -410,7 +415,7 @@ if "$gtar" --version 2>/dev/null | grep -q 'GNU tar'; then
   mode_of() { # <path in the app>: its mode string in the tarball
     awk -v p="pill-v0.1.1-redpill.36-macos-aarch64/PillNode.app/Contents/$1" '$NF == p { print $1 }' "$tmp/pkg-list"
   }
-  for f in MacOS/pill-node MacOS/pill-shim MacOS/pill-zoho-cliq MacOS/pill-quickbooks MacOS/pill-vm-darwin MacOS/pill-vm-krun MacOS/pill-vm-net MacOS/pill-new-helper Helpers/cua-driver Helpers/cua-cursor-theme Frameworks/libkrun.1.dylib; do
+  for f in MacOS/pill-node MacOS/pill-shim MacOS/pill-zoho-cliq MacOS/pill-quickbooks MacOS/pill-printenv MacOS/pill-vm-darwin MacOS/pill-vm-krun MacOS/pill-vm-net MacOS/pill-new-helper Helpers/cua-driver Helpers/cua-cursor-theme Frameworks/libkrun.1.dylib; do
     m="$(mode_of "$f")"
     [ "$m" = -rwxr-xr-x ] && ok "  ... $f packed 0755" || bad "  ... $f packed ${m:-not at all}, not -rwxr-xr-x"
   done

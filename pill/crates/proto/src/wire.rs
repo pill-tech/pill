@@ -654,6 +654,8 @@ pub const OAUTH_CALLBACK_DELIVER_FEATURE: &str = "oauth_callback_deliver";
 /// where it can open a terminal for an owner's sign-in, and
 /// [`crate::integrations_exec::INTEGRATION_TELEGRAM_DEFAULT_APP_FEATURE`]
 /// where it holds Pill's own Telegram app, and
+/// [`crate::integrations_exec::INTEGRATION_SECRET_ENV_HELPER_FEATURE`]
+/// where `pill-printenv` is beside it, and
 /// [`crate::vault::VAULT_CARD_FILL_FEATURE`],
 /// [`crate::vault::VAULT_LOGIN_FILL_FEATURE`] and
 /// [`crate::vault::VAULT_FILL_FRAME_HOST_FEATURE`] where a person may browse, and
@@ -671,6 +673,7 @@ pub const HOST_FEATURES: &[&str] = &[
     crate::integrations_exec::INTEGRATION_SANDBOX_FEATURE,
     crate::integrations_exec::INTEGRATION_EGRESS_CONFINEMENT_FEATURE,
     crate::integrations_exec::INTEGRATION_EXEC_HELPERS_FEATURE,
+    crate::integrations_exec::INTEGRATION_SECRET_ENV_HELPER_FEATURE,
     crate::integrations_exec::INTEGRATION_EGRESS_CIDRS_FEATURE,
     crate::integrations_exec::INTEGRATION_EGRESS_PORTS_FEATURE,
     crate::integrations_exec::INTEGRATION_EGRESS_USER_NETNS_FEATURE,
@@ -7768,6 +7771,13 @@ pub struct TriggerStateFrom {
 }
 
 impl IntegrationTriggerRun {
+    /// The same trigger for a node without
+    /// [`crate::integrations_exec::INTEGRATION_SECRET_ENV_HELPER_FEATURE`]
+    /// ([`crate::integrations_exec::IntegrationRunSpec::lower_secret_env_helper`]).
+    pub fn lower_secret_env_helper(&mut self) {
+        self.run.lower_secret_env_helper();
+    }
+
     /// Whether only a node with [`INTEGRATION_TRIGGER_SHARED_FEATURE`] may be
     /// sent it.
     pub fn needs_trigger_shared_feature(&self) -> bool {

@@ -508,6 +508,11 @@ keeps the defaults.
   `#!/usr/bin/env bash`) refuses the call, and so does one that is the same
   file as `env` (`coreutils` or BusyBox under another name); a machine from
   before it is told to update, never sent the call.
+  `pill-printenv` is Pill's own: it prints the one variable it is given,
+  and is found beside `pill-node` alone, never on the `PATH`. Name it when a
+  seed template reads a secret through `{{secret_env_helper}}`
+  (`profiles.seed_files`, below); the run is let that one file, never the
+  folder it is in.
   See [what a call from elsewhere runs](#where-it-runs-nodes-sandboxes-and-the-hub).
 - `egress_ports` (a `cli` only) names the ports a call from elsewhere may
   connect to besides 443, for a tool that speaks a protocol of its own over
@@ -867,7 +872,8 @@ the profile's own values.
 `mode` is `static` (left out: written as it is, nothing read in it) or
 `template`, whose `{{...}}` placeholders are filled first: `{{profile}}`,
 `{{profile_dir}}`, `{{config_dir}}`, `{{data_dir}}`, `{{cache_dir}}`,
-`{{state_dir}}`, `{{field.<key>}}` and `{{preset.<key>}}`, each once, in
+`{{state_dir}}`, `{{secret_env_helper}}`, `{{field.<key>}}` and
+`{{preset.<key>}}`, each once, in
 one pass (a value holding `{...}` is never read again). A field or preset
 may end `|trim_end_slash`, which drops the `/` at its value's end, so
 `{{field.server|trim_end_slash}}/remote.php/dav/` never holds `//`; no
@@ -876,6 +882,23 @@ holds only where that field's value is not blank (an optional address's
 own section); blocks do not nest, and one not closed is refused. A
 placeholder naming a secret, or one not listed, is refused, and so is a
 value holding a control character: a seeded file never holds a secret.
+
+**A config that reads its secret from a program.** Many tools take a command
+in place of a password (`password.command = [...]`). Write
+`{{secret_env_helper}}` as that program and the secret's variable as its one
+argument:
+
+```toml
+password.command = ["{{secret_env_helper}}", "EXAMPLE_PASSWORD"]
+```
+
+The hosting machine fills in the absolute path of Pill's own `pill-printenv`,
+which prints that variable and starts nothing. Keep it inside double quotes,
+in a TOML or JSON string: `\` and `"` in the path are escaped for one. Use it
+only where the tool runs a list of words, never a shell line, and name
+`pill-printenv` in `runtime.exec_helpers`, written just so: a manifest that
+does not is refused, and so is a `stdio_mcp` one, which names no helpers. On a machine whose Pill has no `pill-printenv` yet the hub writes the
+system's `printenv` in both places.
 
 **A template quotes nothing.** Each value is written exactly as the member
 typed it, whatever the file's syntax, so `"` or a bracket in one could end
@@ -2821,7 +2844,8 @@ notes that only what the script prints goes on.
   names one is refused. And it may run only its
   program, that program's interpreter and loader, the folder the package
   was installed in, and the helpers `runtime.exec_helpers` names, found the
-  same way (a helper whose `#!` line runs a shell is refused). A shell,
+  same way (a helper whose `#!` line runs a shell is refused; Pill's own
+  `pill-printenv` is one file beside `pill-node`, let in without its folder). A shell,
   `ssh`, `git` or `curl` from a shared `bin` is refused.
 - **Everything is reached from elsewhere by default.** Every connected
   integration is reached through the hub from other nodes and sandboxes

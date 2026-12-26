@@ -5986,15 +5986,21 @@ fn links_into_bin(manifest: &IntegrationManifest) -> bool {
 /// ([`install_program`]), its `runtime.command`, a system binary's
 /// `package_spec`, and its `runtime.exec_helpers` (a call from elsewhere's
 /// helpers, found in `bin/` first and let into the run's sandbox), each a
-/// bare name, as [`bin_key`]s.
+/// bare name, as [`bin_key`]s. One that names Pill's own `pill-printenv` holds
+/// the system's `printenv` too: a machine from before Pill's own is sent that
+/// name in its place
+/// ([`pill_proto::integrations_exec::IntegrationRunSpec::lower_secret_env_helper`]),
+/// and finds it in `bin/` first.
 fn bin_names(manifest: &IntegrationManifest) -> BTreeSet<String> {
     use pill_plugin::installer::InstallStrategy;
+    use pill_proto::integrations_exec::{is_secret_env_helper_name, SYSTEM_SECRET_ENV_HELPER};
     let system = manifest.install.as_ref().filter(|install| install.strategy == InstallStrategy::SystemBinary).and_then(|install| install.package_spec.clone());
     install_program(manifest)
         .into_iter()
         .chain(manifest.runtime.command.clone())
         .chain(system)
         .chain(manifest.runtime.exec_helpers.iter().cloned())
+        .chain(manifest.runtime.exec_helpers.iter().any(|helper| is_secret_env_helper_name(helper)).then(|| SYSTEM_SECRET_ENV_HELPER.to_owned()))
         .filter(|name| program_check(name).is_ok())
         .map(|name| bin_key(&name))
         .collect()
@@ -10077,7 +10083,7 @@ mod tests {
             assert_eq!(run.profile_env.get("VDIRSYNCER_CONFIG").map(String::as_str), Some("{profile_dir}/config/vdirsyncer/config"), "{provider}");
             let [seed] = run.seed_files.as_slice() else { panic!("{provider}: one config") };
             assert!(seed.path == "config/vdirsyncer/config" && seed.overwrite, "{provider}");
-            let config = seed.render("/p").unwrap();
+            let config = seed.render_with("/p", Some("/opt/pill/bin/pill-printenv")).unwrap();
             assert!(config.contains(says) && !config.contains(never), "{provider}:\n{config}");
         }
         // A value kept from before its field had a pattern never runs.
@@ -10120,7 +10126,7 @@ mod tests {
         assert_eq!((run.program.as_str(), run.argv.clone()), ("vdirsyncer", v(&["discover", "--no-list"])));
         assert_eq!(run.profile_env.get("VDIRSYNCER_CONFIG").map(String::as_str), Some("{profile_dir}/config/vdirsyncer/config"));
         let [seed] = run.seed_files.as_slice() else { panic!("its config") };
-        let config = seed.render("/p").unwrap();
+        let config = seed.render_with("/p", Some("/opt/pill/bin/pill-printenv")).unwrap();
         assert!(config.contains("type = \"google_calendar\"") && config.contains("token_file = \"/p/data/google_calendar_token\""), "{config}");
         assert!(run.secret_envs.contains(&"VDIRSYNCER_GOOGLE_CLIENT_SECRET".to_owned()));
         assert_eq!(run.required_secret_envs, v(&["VDIRSYNCER_GOOGLE_CLIENT_SECRET"]));

@@ -79,7 +79,7 @@ if [ "$1" = --node-app ]; then
     || { echo "macos-sign.sh: $app's Info.plist is not PillNode.app's (dev.pill.node)" >&2; exit 1; }
   bash "$0" --cua-in "$app"
   [ ! -f "$app/Contents/MacOS/pill-shim" ] || bash "$0" "$app/Contents/MacOS/pill-shim"
-  for helper in pill-zoho-cliq pill-quickbooks; do
+  for helper in pill-zoho-cliq pill-quickbooks pill-printenv; do
     [ ! -f "$app/Contents/MacOS/$helper" ] || bash "$0" "$app/Contents/MacOS/$helper"
   done
   identity="${PILL_MACOS_SIGN_IDENTITY:--}"

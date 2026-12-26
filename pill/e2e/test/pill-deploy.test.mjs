@@ -1551,6 +1551,18 @@ test("node builds in pill/, from --dir or from a --ref copied into its cache", {
   assert.ok(existsSync(join(cache, "pill/crates/node/Cargo.toml")));
   assert.match(read(`${r.nodeBin}.new`), /^# fake pill-node new/m);
 
+  // An app's pill-printenv is built with the node, in the one call that says the version; a bare node's build asks for
+  // the node alone, above.
+  const nodeCall = "cargo build --release --locked --manifest-path crates/node/Cargo.toml --bin pill-node --bin pill-printenv";
+  r = nodeRun();
+  const cua = join(r.run, "cua");
+  for (const f of ["cua-driver", "cua-cursor-theme"]) put(cua, f, "cua\n", 0o755);
+  out = deploy(r, ["node", "--app", "--stage-only", "--allow-adhoc", "--dir", r.repo, "--cua-dir", cua, "--dry-run"], { FAKE_UNAME_S: "Darwin" });
+  assert.equal(out.status, 0, out.stderr);
+  assert.ok(out.stdout.includes(`(cd pill && ${nodeCall})`), out.stdout);
+  out = deploy(r, ["node", "--app", "--stage-only", "--allow-adhoc", "--dir", r.repo, "--cua-dir", cua], { FAKE_UNAME_S: "Darwin" });
+  assert.deepEqual(of(r, "cargo"), [`${nodeCall} @ ${r.repo}/pill`, `cargo build --release --locked -p pill-plugin --bin pill-zoho-cliq --bin pill-quickbooks @ ${r.repo}/pill`], out.stderr);
+
   // Not on macOS, only --artifact.
   out = deploy(r, ["node", "--stage-only", "--allow-adhoc", "--dir", r.repo], { FAKE_UNAME_S: "Linux" });
   assert.equal(out.status, 1);

@@ -315,7 +315,7 @@ case "$1" in
       # files, less FAKE_LINUX_MISSING's (what a build that may leave them
       # out did not build).
       mkdir -p "$box/s/$top/cua"; printf 'MIT' >"$box/s/$top/cua/LICENSE-cua-driver"
-      for b in pill pill-hub pill-node pill-shim pill-zoho-cliq pill-quickbooks cua/cua-driver cua/cua-cursor-theme pill-vm-krun pill-vm-net lib/libkrun.so.1 lib/LICENSE-libkrun lib/NOTICE-libkrun LICENSES-pill-vm-net.txt; do
+      for b in pill pill-hub pill-node pill-shim pill-zoho-cliq pill-quickbooks pill-printenv cua/cua-driver cua/cua-cursor-theme pill-vm-krun pill-vm-net lib/libkrun.so.1 lib/LICENSE-libkrun lib/NOTICE-libkrun LICENSES-pill-vm-net.txt; do
         case " ${FAKE_LINUX_MISSING:-} " in *" $b "*) continue ;; esac
         mkdir -p "$(dirname "$box/s/$top/$b")"; printf bin >"$box/s/$top/$b"
       done
@@ -446,7 +446,7 @@ mkdist() { # dir version os-arch app [missing]
   mkdir -p "$tmp/stage/$top/app" "$tmp/stage/$top/cua" "$1"
   printf 'MIT' >"$tmp/stage/$top/cua/LICENSE-cua-driver"
   case "$3" in
-    linux-*) bs+=(pill-shim pill-zoho-cliq pill-quickbooks cua/cua-driver cua/cua-cursor-theme pill-vm-krun pill-vm-net lib/libkrun.so.1 lib/LICENSE-libkrun lib/NOTICE-libkrun LICENSES-pill-vm-net.txt) ;;
+    linux-*) bs+=(pill-shim pill-zoho-cliq pill-quickbooks pill-printenv cua/cua-driver cua/cua-cursor-theme pill-vm-krun pill-vm-net lib/libkrun.so.1 lib/LICENSE-libkrun lib/NOTICE-libkrun LICENSES-pill-vm-net.txt) ;;
     macos-aarch64 | macos-universal) bs+=(cua/cua-driver cua/cua-cursor-theme pill-vm-krun pill-vm-darwin pill-vm-net lib/libkrun.1.dylib lib/LICENSE-libkrun lib/NOTICE-libkrun LICENSES-pill-vm-net.txt) ;;
     macos-x86_64) bs+=(cua/cua-driver cua/cua-cursor-theme pill-vm-darwin pill-vm-net LICENSES-pill-vm-net.txt) ;;
   esac
@@ -677,7 +677,7 @@ exits "a --dist with no file of the version" 1 run --version 0.1.1-redpill.2 --c
 says "  ... checked the tarballs" "$tmp/err" "no release file of v0.1.1-redpill.2"
 
 # ------------------------------------------------- what the tarballs hold
-for missing in pill pill-hub pill-node pill-shim pill-zoho-cliq pill-quickbooks; do
+for missing in pill pill-hub pill-node pill-shim pill-zoho-cliq pill-quickbooks pill-printenv; do
   for allow in "" --allow-missing; do
     rm -rf "$tmp/nodist"; mkdist "$tmp/nodist" 0.1.1-redpill.2 linux-x86_64 0.1.1-redpill.2 "$missing"
     : >"$log"

@@ -199,7 +199,7 @@
     "block_bare_env_vars": true,
     "blocked_arg_substrings": ["${", "$HIMALAYA_", "$NO_PROXY"],
     "exec_helpers": [
-      "printenv"
+      "pill-printenv"
     ],
     "egress_ports": [
       {
@@ -274,7 +274,7 @@
         "path": "config/himalaya/config.toml",
         "mode": "template",
         "overwrite": true,
-        "content": "# Written by pill.dev from this profile's sign-in, again before every run.\n# No password or token is ever in this file: printenv hands it over from the run's own environment.\n[accounts.main]\ndefault = true\nemail = \"{{field.email}}\"\ndownloads-dir = \"$XDG_DATA_HOME/himalaya/downloads\"\nimap.server = \"imaps://{{field.imap_host}}:{{field.imap_port}}\"\nimap.sasl.{{preset.imap_sasl}}.username = \"{{field.email}}\"\nimap.sasl.{{preset.imap_sasl}}.{{preset.sasl_secret}}.command = [\"printenv\", \"{{preset.sasl_env}}\"]\nsmtp.server = \"smtp://{{field.smtp_host}}:{{field.smtp_port}}\"\nsmtp.starttls = true\nsmtp.sasl.{{preset.smtp_sasl}}.username = \"{{field.email}}\"\nsmtp.sasl.{{preset.smtp_sasl}}.{{preset.sasl_secret}}.command = [\"printenv\", \"{{preset.sasl_env}}\"]\n"
+        "content": "# Written by pill.dev from this profile's sign-in, again before every run.\n# No password or token is ever in this file: Pill's own pill-printenv hands it over from the run's own environment.\n[accounts.main]\ndefault = true\nemail = \"{{field.email}}\"\ndownloads-dir = \"$XDG_DATA_HOME/himalaya/downloads\"\nimap.server = \"imaps://{{field.imap_host}}:{{field.imap_port}}\"\nimap.sasl.{{preset.imap_sasl}}.username = \"{{field.email}}\"\nimap.sasl.{{preset.imap_sasl}}.{{preset.sasl_secret}}.command = [\"{{secret_env_helper}}\", \"{{preset.sasl_env}}\"]\nsmtp.server = \"smtp://{{field.smtp_host}}:{{field.smtp_port}}\"\nsmtp.starttls = true\nsmtp.sasl.{{preset.smtp_sasl}}.username = \"{{field.email}}\"\nsmtp.sasl.{{preset.smtp_sasl}}.{{preset.sasl_secret}}.command = [\"{{secret_env_helper}}\", \"{{preset.sasl_env}}\"]\n"
       }
     ]
   },

@@ -106,7 +106,7 @@ while [ "$#" -gt 0 ]; do case "$1" in --target) t="$2"; shift ;; --manifest-path
 where="$(dirname "$m")"
 echo "cargo ${where##*/pill} $t" >>"$CALLS"
 case "$where" in
-  */crates/node) bins="pill-node pill-shim" ;;
+  */crates/node) bins="pill-node pill-shim pill-printenv" ;;
   *) bins="$FAKE_BINS" ;;
 esac
 for b in $bins; do

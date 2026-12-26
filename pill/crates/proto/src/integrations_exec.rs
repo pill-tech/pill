@@ -89,6 +89,36 @@ pub const INTEGRATION_EGRESS_CONFINEMENT_FEATURE: &str = "integration_egress_con
 /// helper).
 pub const INTEGRATION_EXEC_HELPERS_FEATURE: &str = "integration_exec_helpers";
 
+/// The feature that says a node has [`SECRET_ENV_HELPER_BIN`] beside it,
+/// and fills a seed file's [`SeedPart::SecretEnvHelper`] with where it is
+/// ([`crate::wire::HOST_FEATURES`]). Said whatever the node can confine: a
+/// call from its own machine reads the same seed file. One without it (from
+/// before, or installed without the program) is sent the system's
+/// [`SYSTEM_SECRET_ENV_HELPER`] in its place
+/// ([`IntegrationOp::lower_secret_env_helper`]), never refused.
+pub const INTEGRATION_SECRET_ENV_HELPER_FEATURE: &str = "integration_secret_env_helper";
+
+/// Pill's own program that prints one variable of its environment, shipped
+/// beside `pill-node`: what a tool's config runs to read a secret the run
+/// was given (`{{secret_env_helper}}` in a seed template). It starts
+/// nothing and is no other program by another name, as the system's
+/// `printenv` is where coreutils is one file with `env` (Ubuntu since
+/// 25.10, BusyBox).
+pub const SECRET_ENV_HELPER_BIN: &str = "pill-printenv";
+
+/// Whether `name` (a helper's, or a file's) is [`SECRET_ENV_HELPER_BIN`]: in
+/// any case and with or without `.exe`, as a node finds a program. The one
+/// rule the hub lowers and reserves by and the node resolves and confines by;
+/// a manifest writes it as it is.
+pub fn is_secret_env_helper_name(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name.strip_suffix(".exe").unwrap_or(&name) == SECRET_ENV_HELPER_BIN
+}
+
+/// What stands in for [`SECRET_ENV_HELPER_BIN`] on a node without it
+/// ([`INTEGRATION_SECRET_ENV_HELPER_FEATURE`]).
+pub const SYSTEM_SECRET_ENV_HELPER: &str = "printenv";
+
 /// The feature that says a node lets a call from elsewhere reach the public
 /// address ranges its manifest names ([`IntegrationRunSpec::allowed_cidrs`],
 /// `permissions.network_cidrs`), each checked again
@@ -1938,6 +1968,24 @@ impl IntegrationRunSpec {
         self.proxied && !self.exec_helpers.is_empty()
     }
 
+    /// The same run for a node without
+    /// [`INTEGRATION_SECRET_ENV_HELPER_FEATURE`]: its seed files and its
+    /// helper programs name [`SYSTEM_SECRET_ENV_HELPER`] in place of Pill's
+    /// own, as every manifest did before it. Nothing else of it changes, so
+    /// what the run needs of its node stays the same.
+    pub fn lower_secret_env_helper(&mut self) {
+        for part in self.seed_files.iter_mut().flat_map(|seed| &mut seed.parts) {
+            if *part == SeedPart::SecretEnvHelper {
+                *part = SeedPart::Text(SYSTEM_SECRET_ENV_HELPER.to_owned());
+            }
+        }
+        for helper in &mut self.exec_helpers {
+            if is_secret_env_helper_name(helper) {
+                *helper = SYSTEM_SECRET_ENV_HELPER.to_owned();
+            }
+        }
+    }
+
     /// Whether only a node with [`INTEGRATION_EGRESS_PORTS_FEATURE`] may run
     /// it: a call from elsewhere that names ports besides 443. A local run's
     /// network is not held, so it needs nothing new.
@@ -1995,13 +2043,28 @@ pub enum SeedPart {
     /// The profile's own folder (`""`) or one under it (`config`, `data`,
     /// `cache`, `state`), as the hosting node names it.
     Dir(String),
+    /// Where the hosting node has [`SECRET_ENV_HELPER_BIN`], written for
+    /// inside a double-quoted TOML or JSON string. Sent only to a node that
+    /// says [`INTEGRATION_SECRET_ENV_HELPER_FEATURE`]: one from before could
+    /// not read it.
+    SecretEnvHelper,
 }
 
 impl SeedFile {
     /// What the node writes: `content` as it is, or the parts in order,
     /// each folder named under `profile_dir`. A folder part that is not a
-    /// plain path under it is `Err`.
+    /// plain path under it is `Err`, and so is a
+    /// [`SeedPart::SecretEnvHelper`] ([`SeedFile::render_with`] fills it).
     pub fn render(&self, profile_dir: &str) -> Result<String, String> {
+        self.render_with(profile_dir, None)
+    }
+
+    /// [`SeedFile::render`], with where the node has
+    /// [`SECRET_ENV_HELPER_BIN`]: written with `\` and `"` escaped, as a
+    /// double-quoted TOML or JSON string holds them. A file that names it is
+    /// `Err` where the node has none, or where its path holds a control
+    /// character or a line separator.
+    pub fn render_with(&self, profile_dir: &str, secret_env_helper: Option<&str>) -> Result<String, String> {
         if self.parts.is_empty() {
             return Ok(self.content.clone());
         }
@@ -2015,6 +2078,13 @@ impl SeedFile {
                     out.push_str(profile_dir);
                     out.push('/');
                     out.push_str(sub);
+                }
+                SeedPart::SecretEnvHelper => {
+                    let helper = secret_env_helper.filter(|helper| !helper.is_empty()).ok_or_else(|| format!("{SECRET_ENV_HELPER_BIN}, which hands this integration its secret, is not installed beside pill-node on this machine: update or reinstall pill.dev there"))?;
+                    if helper.chars().any(crate::breaks_line) {
+                        return Err(format!("the folder {SECRET_ENV_HELPER_BIN} is in has a control character in its name"));
+                    }
+                    out.push_str(&helper.replace('\\', "\\\\").replace('"', "\\\""));
                 }
             }
         }
@@ -2840,6 +2910,34 @@ impl IntegrationOp {
             | IntegrationOp::ExtensionPairRevoke { pair, .. }
             | IntegrationOp::ExtensionPairCancel { pair, .. } => Some(&pair.run),
             _ => None,
+        }
+    }
+
+    /// [`IntegrationOp::run`], to change.
+    fn run_mut(&mut self) -> Option<&mut IntegrationRunSpec> {
+        match self {
+            IntegrationOp::Exec { run, .. }
+            | IntegrationOp::OwnerStep { run, .. }
+            | IntegrationOp::OwnerStepStart { run, .. }
+            | IntegrationOp::Probe { run, .. }
+            | IntegrationOp::VaultUnlock { run, .. }
+            | IntegrationOp::VaultFetchItem { run, .. }
+            | IntegrationOp::VaultLock { run, .. } => Some(run),
+            IntegrationOp::ExtensionPairStart { pair, .. }
+            | IntegrationOp::ExtensionPairPoll { pair }
+            | IntegrationOp::ExtensionPairTest { pair, .. }
+            | IntegrationOp::ExtensionPairRevoke { pair, .. }
+            | IntegrationOp::ExtensionPairCancel { pair, .. } => Some(&mut pair.run),
+            _ => None,
+        }
+    }
+
+    /// The same order for a node without
+    /// [`INTEGRATION_SECRET_ENV_HELPER_FEATURE`]
+    /// ([`IntegrationRunSpec::lower_secret_env_helper`]).
+    pub fn lower_secret_env_helper(&mut self) {
+        if let Some(run) = self.run_mut() {
+            run.lower_secret_env_helper();
         }
     }
 
@@ -5267,7 +5365,7 @@ pub const SHELLS: &[&str] = &["sh", "bash", "zsh", "dash", "ksh", "mksh", "fish"
 /// Launchers that run whatever their arguments name: never a program.
 pub const LAUNCHERS: &[&str] = &[
     "npx", "pnpx", "bunx", "uvx", "pipx", "xargs", "nohup", "timeout", "nice", "ionice", "sudo", "doas", "su", "runuser", "script", "open", "launchctl", "setsid", "stdbuf", "chroot", "nsenter", "unshare", "exec",
-    "command", "start", "cscript", "wscript", "mshta", "rundll32", "osascript", "busybox", "toybox", "env", "watch", "flock", "strace", "ltrace", "gdb", "lldb", "time", "caffeinate", "systemd-run",
+    "command", "start", "cscript", "wscript", "mshta", "rundll32", "osascript", "busybox", "toybox", "coreutils", "env", "watch", "flock", "strace", "ltrace", "gdb", "lldb", "time", "caffeinate", "systemd-run",
     // TypeScript runners: a pinned `./main.ts` still compiles under the
     // working folder's `tsconfig.json` (`paths`, `ts-node.require`), and the
     // working folder is the profile's. A TypeScript package ships its built
@@ -12925,6 +13023,91 @@ mod tests {
         assert_eq!(serde_json::from_value::<SeedFile>(wire).unwrap(), template);
     }
 
+    /// A template's `{{secret_env_helper}}`: the node's own path to it,
+    /// escaped as a TOML or JSON string holds it, and `Err` with none.
+    #[test]
+    fn a_seed_file_names_the_nodes_secret_env_helper_or_is_not_written() {
+        let seed = SeedFile { path: "c.toml".into(), parts: vec![SeedPart::Text("c = [\"".into()), SeedPart::SecretEnvHelper, SeedPart::Text("\", \"A_TOKEN\"]".into())], ..SeedFile::default() };
+        let wire = serde_json::to_value(&seed).unwrap();
+        assert_eq!(wire["parts"][1], json!("secret_env_helper"));
+        assert_eq!(serde_json::from_value::<SeedFile>(wire).unwrap(), seed);
+        for none in [None, Some("")] {
+            assert!(seed.render_with("/p", none).unwrap_err().contains(SECRET_ENV_HELPER_BIN), "{none:?}");
+        }
+        assert!(seed.render("/p").is_err(), "a caller that knows of none writes none");
+        for path in ["/opt/pill/bin/pill-printenv", "/Users/a b/.pill/bin/pill-printenv", r"C:\Program Files\Pill\pill-printenv.exe", "/odd\"quote\\slash/pill-printenv", "/é/pill-printenv"] {
+            let text = seed.render_with("/p", Some(path)).unwrap();
+            let list = text.strip_prefix("c = ").unwrap();
+            assert_eq!(serde_json::from_str::<Vec<String>>(list).unwrap(), [path, "A_TOKEN"], "{text}");
+        }
+        for bad in ["/a\nb/pill-printenv", "/a\rb", "/a\0b", "/a\tb", "/a\u{7f}b", "/a\u{1b}b"] {
+            assert!(seed.render_with("/p", Some(bad)).unwrap_err().contains("control character"), "{bad:?}");
+        }
+        // A file that names none is written whether there is one or not.
+        let plain = SeedFile { path: "c".into(), content: "x".into(), ..SeedFile::default() };
+        assert_eq!((plain.render_with("/p", None).unwrap(), plain.render_with("/p", Some("/h")).unwrap()), ("x".into(), "x".into()));
+    }
+
+    /// A node from before Pill's own helper is sent the system's in its
+    /// place, in every order that carries a run, and the run needs of it
+    /// just what it did.
+    #[test]
+    fn an_order_is_lowered_to_the_systems_printenv_wherever_it_carries_a_run() {
+        assert_eq!((INTEGRATION_SECRET_ENV_HELPER_FEATURE, SECRET_ENV_HELPER_BIN, SYSTEM_SECRET_ENV_HELPER), ("integration_secret_env_helper", "pill-printenv", "printenv"));
+        assert!(!crate::wire::WIRE_FEATURES.contains(&INTEGRATION_SECRET_ENV_HELPER_FEATURE), "said only by a node that has it");
+        assert!(crate::wire::HOST_FEATURES.contains(&INTEGRATION_SECRET_ENV_HELPER_FEATURE));
+        assert_eq!(exec_helper_check(SECRET_ENV_HELPER_BIN), Ok(()));
+        let seed = |part: SeedPart| SeedFile { path: "c".into(), parts: vec![SeedPart::Text("[\"".into()), part, SeedPart::Text("\"]".into()), SeedPart::Dir("data".into())], ..SeedFile::default() };
+        let fixed = SeedFile { path: "d".into(), content: "pill-printenv".into(), ..SeedFile::default() };
+        let run = IntegrationRunSpec {
+            integration_id: "emails".into(),
+            program: "himalaya".into(),
+            argv: v(&["pill-printenv"]),
+            proxied: true,
+            exec_helpers: v(&["node", "pill-printenv"]),
+            seed_files: vec![seed(SeedPart::SecretEnvHelper), fixed.clone()],
+            ..IntegrationRunSpec::default()
+        };
+        let lowered = IntegrationRunSpec { exec_helpers: v(&["node", "printenv"]), seed_files: vec![seed(SeedPart::Text("printenv".into())), fixed], ..run.clone() };
+        let exec = |run: IntegrationRunSpec| IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let pair = || ExtensionPairSpec { run: run.clone(), ..ExtensionPairSpec::default() };
+        let ops = vec![
+            exec(run.clone()),
+            IntegrationOp::OwnerStep { run: run.clone(), step: OwnerStep::Login, timeout_ms: 1, code: None },
+            IntegrationOp::Probe { run: run.clone(), timeout_ms: 1, cleanup_args: Vec::new(), http: None, mcp: None, expect_json: Default::default() },
+            IntegrationOp::OwnerStepStart { session_id: "s".into(), run: run.clone(), step: OwnerStep::Login, timeout_ms: 1, stdin_pipe: false },
+            IntegrationOp::VaultUnlock { run: run.clone(), vault_kind: VaultKind::Bitwarden, credential: SecretString::new("x"), ttl_secs: 1, server: None },
+            IntegrationOp::VaultFetchItem { run: run.clone(), vault_kind: VaultKind::Bitwarden, item_name: "i".into(), item_ref: None },
+            IntegrationOp::VaultLock { run: run.clone(), vault_kind: VaultKind::Bitwarden },
+            IntegrationOp::ExtensionPairStart { pair: pair(), replace_browser_id: None, host_proof: None },
+            IntegrationOp::ExtensionPairPoll { pair: pair() },
+            IntegrationOp::ExtensionPairTest { pair: pair(), browser_id: None },
+            IntegrationOp::ExtensionPairRevoke { pair: pair(), browser_id: None },
+            IntegrationOp::ExtensionPairCancel { pair: pair(), remove_helper: false, stop_service: true },
+        ];
+        for mut op in ops {
+            assert!(op.needs_exec_helpers_feature());
+            let mut wanted = serde_json::to_value(&op).unwrap();
+            op.lower_secret_env_helper();
+            assert_eq!(op.run(), Some(&lowered), "{op:?}");
+            assert!(op.needs_exec_helpers_feature() && op.needs_profiles_v2_feature());
+            let place = if wanted.get("pair").is_some() { &mut wanted["pair"]["run"] } else { &mut wanted["run"] };
+            *place = serde_json::to_value(&lowered).unwrap();
+            assert_eq!(serde_json::to_value(&op).unwrap(), wanted, "nothing else of it changes");
+        }
+        // However it is spelled, as the node takes it; no other name.
+        for (name, is) in [("pill-printenv", true), ("PILL-PRINTENV", true), ("Pill-Printenv.EXE", true), ("printenv", false), ("pill-printenv2", false), ("pill-printenv.com", false), ("my-pill-printenv", false), ("", false)] {
+            assert_eq!(is_secret_env_helper_name(name), is, "{name}");
+            let mut run = IntegrationRunSpec { exec_helpers: vec![name.into()], ..IntegrationRunSpec::default() };
+            run.lower_secret_env_helper();
+            assert_eq!(run.exec_helpers, [if is { "printenv" } else { name }], "{name}");
+        }
+        let mut none = IntegrationRunSpec { exec_helpers: v(&["node"]), ..IntegrationRunSpec::default() };
+        let before = none.clone();
+        none.lower_secret_env_helper();
+        assert_eq!(none, before);
+    }
+
     #[test]
     fn an_equal_telemetry_switch_is_sent_only_to_a_node_that_takes_it() {
         let run = IntegrationRunSpec { env_defaults: [("DISABLE_TELEMETRY".to_owned(), "true".to_owned())].into(), ..IntegrationRunSpec::default() };
@@ -13237,6 +13420,12 @@ mod tests {
     /// any case or version suffix.
     #[test]
     fn an_exec_helper_is_a_bare_name_never_a_shell_or_a_launcher() {
+        // A coreutils multicall program is a launcher as BusyBox is, however
+        // it is spelled: `env`, `timeout` and `nohup` by one name.
+        for multicall in ["busybox", "toybox", "coreutils", "COREUTILS", "coreutils.exe", "coreutils-0.0.27", "/usr/lib/cargo/bin/coreutils"] {
+            assert!(is_shell(multicall), "{multicall}");
+        }
+        assert!(!is_shell("coreutils-rs") && !is_shell(SECRET_ENV_HELPER_BIN));
         for good in ["node", "python3", "python3.12", "ruby", "java", "deno-x", "my_tool", "N0de"] {
             assert_eq!(exec_helper_check(good), Ok(()), "{good}");
         }

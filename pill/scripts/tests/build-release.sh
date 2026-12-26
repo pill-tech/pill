@@ -629,7 +629,7 @@ says "  ... RANLIB" "$tmp/out" "RANLIB_$lt=$musl_dir/bin/$la-linux-musl-ranlib"
 says "  ... libc++, statically" "$tmp/out" "CXXSTDLIB_$lt=c++"
 says "  ... the linker" "$tmp/out" "CARGO_TARGET_${LT}_LINKER=$musl_dir/bin/$la-linux-musl-cc"
 if grep -q "CARGO_TARGET_$(printf '%s' "$lg" | tr '[:lower:]' '[:upper:]')_RUSTFLAGS\|CC_$lg=" "$tmp/out"; then bad "  ... the hub's glibc target keeps the system's cc and RUSTFLAGS"; else ok "  ... the hub's glibc target keeps the system's cc and RUSTFLAGS"; fi
-says "  ... the node's programs and helpers checked static, and only they" "$tmp/out" "static: pill-node pill-shim pill-zoho-cliq pill-quickbooks (readelf: no INTERP, no NEEDED)"
+says "  ... the node's programs and helpers checked static, and only they" "$tmp/out" "static: pill-node pill-shim pill-printenv pill-zoho-cliq pill-quickbooks (readelf: no INTERP, no NEEDED)"
 exits "macos: the node's targets are the hub's" 0 plan -- 0.1.1 macos
 says "  ... the same" "$tmp/out" "node-targets: aarch64-apple-darwin x86_64-apple-darwin"
 check "  ... a plan installs nothing" test ! -e "$tmp/musl-cache"
@@ -818,19 +818,19 @@ sb_fresh() { # [glibc|musl-hub|musl-hub-shim|musl-node]...: those folders, each 
       # pill-shim, pill-zoho-cliq and pill-quickbooks. pill-node is not the hub's workspace's
       # (pill/crates/node is its own): its glibc copy here is a stray
       # stand-in, there to show the glibc folder is never looked in for it.
-      glibc) for b in pill pill-hub pill-node pill-shim pill-zoho-cliq pill-quickbooks pill-telegram; do echo "glibc $b" >"$tmp/sb/pill/target/$sb_t/release/$b"; done ;;
+      glibc) for b in pill pill-hub pill-node pill-shim pill-printenv pill-zoho-cliq pill-quickbooks pill-telegram; do echo "glibc $b" >"$tmp/sb/pill/target/$sb_t/release/$b"; done ;;
       musl-hub) for b in pill-zoho-cliq pill-quickbooks; do echo "musl-hub $b" >"$tmp/sb/pill/target/$sb_nt/release/$b"; done ;;
       # A static pill-shim in the hub's musl folder too (an earlier build's,
       # say): the node's own must still win, its folder looked in first.
       musl-hub-shim) echo "musl-hub pill-shim" >"$tmp/sb/pill/target/$sb_nt/release/pill-shim" ;;
-      musl-node) for b in pill-node pill-shim; do echo "musl-node $b" >"$tmp/sb/pill/crates/node/target/$sb_nt/release/$b"; done ;;
+      musl-node) for b in pill-node pill-shim pill-printenv; do echo "musl-node $b" >"$tmp/sb/pill/crates/node/target/$sb_nt/release/$b"; done ;;
     esac
   done
 }
 sb() { # os target node-target: stage_bins for x86_64, as build-release.sh calls it
   bash -c 'set -euo pipefail; . "$1"; pill="$2" out="$3" os="$4" exe=""
-    bins=(pill pill-hub pill-node pill-shim pill-zoho-cliq pill-quickbooks pill-telegram)
-    static_bins=(); [ "$os" != linux ] || static_bins=(pill-node pill-shim pill-zoho-cliq pill-quickbooks)
+    bins=(pill pill-hub pill-node pill-shim pill-printenv pill-zoho-cliq pill-quickbooks pill-telegram)
+    static_bins=(); [ "$os" != linux ] || static_bins=(pill-node pill-shim pill-printenv pill-zoho-cliq pill-quickbooks)
     stage_bins "$5" "$6" x86_64' _ "$tmp/stage-bins.sh" "$tmp/sb/pill" "$tmp/sb/out" "$@"
 }
 staged() { # <name> <program> <what it holds, or "none">
@@ -843,6 +843,7 @@ sb_fresh glibc musl-hub musl-node
 exits "linux, every build: staged" 0 sb linux "$sb_t" "$sb_nt"
 staged "  ... pill-node, the node's static one" pill-node "musl-node pill-node"
 staged "  ... pill-shim, the node's static one (not the hub's)" pill-shim "musl-node pill-shim"
+staged "  ... pill-printenv, the node's static one" pill-printenv "musl-node pill-printenv"
 for b in pill-zoho-cliq pill-quickbooks; do staged "  ... $b, the hub's musl one" "$b" "musl-hub $b"; done
 staged "  ... the hub's programs, glibc" pill-hub "glibc pill-hub"
 staged "  ... the CLI, glibc" pill "glibc pill"
@@ -859,6 +860,7 @@ sb_fresh glibc musl-hub
 exits "linux dry run, the node's workspace not built for musl: staged" 0 sb linux "$sb_t" "$sb_nt"
 staged "  ... pill-node left out, never the glibc one" pill-node none
 staged "  ... pill-shim left out, never the glibc one" pill-shim none
+staged "  ... pill-printenv left out, never the glibc one" pill-printenv none
 for b in pill-zoho-cliq pill-quickbooks; do staged "  ... $b, the hub's musl one" "$b" "musl-hub $b"; done
 staged "  ... the hub's programs still packed" pill-hub "glibc pill-hub"
 sb_fresh glibc musl-node
@@ -868,10 +870,10 @@ staged "  ... pill-node, the node's static one" pill-node "musl-node pill-node"
 staged "  ... pill-telegram, glibc" pill-telegram "glibc pill-telegram"
 sb_fresh glibc
 exits "linux dry run, no musl build at all: staged" 0 sb linux "$sb_t" "$sb_nt"
-for b in pill-node pill-shim pill-zoho-cliq pill-quickbooks; do staged "  ... $b left out" "$b" none; done
+for b in pill-node pill-shim pill-printenv pill-zoho-cliq pill-quickbooks; do staged "  ... $b left out" "$b" none; done
 staged "  ... the hub's programs still packed" pill-hub "glibc pill-hub"
 # What static_elf is then given (the loop's own line): only what was staged.
-if [ ! -e "$tmp/sb/out/bin/x86_64/pill-node" ] && [ ! -e "$tmp/sb/out/bin/x86_64/pill-shim" ] && [ ! -e "$tmp/sb/out/bin/x86_64/pill-zoho-cliq" ] && [ ! -e "$tmp/sb/out/bin/x86_64/pill-quickbooks" ]; then
+if [ ! -e "$tmp/sb/out/bin/x86_64/pill-node" ] && [ ! -e "$tmp/sb/out/bin/x86_64/pill-shim" ] && [ ! -e "$tmp/sb/out/bin/x86_64/pill-printenv" ] && [ ! -e "$tmp/sb/out/bin/x86_64/pill-zoho-cliq" ] && [ ! -e "$tmp/sb/out/bin/x86_64/pill-quickbooks" ]; then
   ok "  ... so static_elf is given no glibc twin to refuse"
 else
   bad "  ... so static_elf is given no glibc twin to refuse"
@@ -882,10 +884,12 @@ rm -rf "$tmp/sb"; mkdir -p "$tmp/sb/pill/target/$sb_mac/release" "$tmp/sb/pill/c
 echo "hub pill-shim" >"$tmp/sb/pill/target/$sb_mac/release/pill-shim"
 echo "node pill-shim" >"$tmp/sb/pill/crates/node/target/$sb_mac/release/pill-shim"
 echo "node pill-node" >"$tmp/sb/pill/crates/node/target/$sb_mac/release/pill-node"
+echo "node pill-printenv" >"$tmp/sb/pill/crates/node/target/$sb_mac/release/pill-printenv"
 echo "hub pill-hub" >"$tmp/sb/pill/target/$sb_mac/release/pill-hub"
 exits "macos: staged" 0 sb macos "$sb_mac" "$sb_mac"
 staged "  ... pill-shim, the hub's first" pill-shim "hub pill-shim"
 staged "  ... pill-node, from the node's folder" pill-node "node pill-node"
+staged "  ... pill-printenv, from the node's folder" pill-printenv "node pill-printenv"
 staged "  ... pill-hub" pill-hub "hub pill-hub"
 
 # Antigravity's client secret: check_provider_secrets, taken out of
