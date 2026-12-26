@@ -127,7 +127,7 @@ test("a note on a web page's element is kept on the page; one refused opens its 
   assert.match(add, /if \(alive && !closed && ok\(\) && !picked\(\) && !picking\(\) && !props\.busy && samePageSink\(page, version\)\) \{\s*draft = \{ text, spoken: voice \};\s*setWhy\(refused\);\s*(\/\/.*\n\s*)*setPicked\(\{ \.\.\.p \}\);\s*return;\s*\}/);
   // Otherwise: kept in turn for the page, why said where the page is still on screen, and a toast with View to the ask.
   assert.match(add, /keepRefusedPageNote\(page, \{ picked: p, text, voice, why: refused, ask \}\);\s*(\/\/.*\n\s*)*if \(alive && !closed && !picked\(\) && !picking\(\) && !props\.busy && pageSink\(\)\?\.page === page\) setWhy\(refused\);/, "why said only while no other box is open (Minor 3)");
-  assert.match(add, /toast\(\{\s*text: "Note not added",\s*subtitle: `“\$\{short\(text, 60\)\}” \$\{refused\}`,\s*tone: "fault",\s*actions: ask \? \[\{ label: "View", run: \(\) => openAsk\(ask\) \}\] : undefined,\s*\}\);/);
+  assert.match(add, /toast\(\{\s*text: "Note not added",\s*subtitle: `“\$\{short\(text, 60\)\}” \$\{refused\}`,\s*tone: "fault",\s*actions: ask \? \[\{ label: "View", run: \(\) => openAsk\(ask, \{ under: null \}\) \}\] : undefined,\s*\}\);/);
   // Opened in turn wherever the page's notes go and nothing else is picked or being picked; Cancel clears why (drop).
   // Nor while its host's own note box is open (#48259 N2): `busy`, never two boxes at once.
   assert.match(s, /return ps && ok\(\) && !gone\(\) && !picked\(\) && !picking\(\) && !props\.busy \? \{ page: ps\.page, ask: ps\.ask, rev \} : null;/);

@@ -70,6 +70,10 @@ pub const HUB_OWN_TOOLS: &[&str] = &[
     "integration_exec",
     "integration_suggest",
     "integration_request_access",
+    // A thread's live subscriptions to an integration's trigger.
+    "integration_subscribe",
+    "integration_unsubscribe",
+    "integration_subscriptions",
     "integration_appdrop_publish",
     "integration_appdrop_drops",
     "integration_appdrop_crashes",

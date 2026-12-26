@@ -1526,7 +1526,8 @@ pub struct VaultSourceStatus {
     #[serde(default, skip_serializing_if = "is_zero")]
     pub consecutive_failures: u32,
     /// Stopped trying on its own after an error only the owner can mend
-    /// (a refused credential, a permission, a provider not supported yet):
+    /// (a refused credential, a permission, a provider not supported yet, a
+    /// vault its credential opens no more):
     /// it runs again once the owner changes the source or syncs it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub halted: bool,
@@ -1549,7 +1550,7 @@ pub fn retry_backoff_ms(failures: u32) -> Millis {
 /// scheduler stops trying on its own until the source changes or the owner
 /// syncs it.
 pub fn error_halts(code: &str) -> bool {
-    matches!(code, "bad_credential" | "needs_permission" | "not_yet_implemented" | "source_key_missing")
+    matches!(code, "bad_credential" | "needs_permission" | "not_yet_implemented" | "source_key_missing" | "share_not_found")
 }
 
 /// The most settings one source (or one machine of its pool) names.
@@ -2145,6 +2146,17 @@ pub struct LoginMeta {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What only the owner can mend stops a source; what passes does not.
+    #[test]
+    fn an_error_only_the_owner_can_mend_halts() {
+        for code in ["bad_credential", "needs_permission", "not_yet_implemented", "source_key_missing", "share_not_found"] {
+            assert!(error_halts(code), "{code}");
+        }
+        for code in ["machine_away", "provider_locked", "timed_out", "rate_limited", "server_unreachable", "mass_tombstone_guard", "not_found", "provider_error", ""] {
+            assert!(!error_halts(code), "{code}");
+        }
+    }
 
     /// A fill is given back only for a code known to come before anything is
     /// typed, read whole: never one like it, one not known, or none.

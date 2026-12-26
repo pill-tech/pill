@@ -147,7 +147,7 @@ export function MiniActivityPill(): JSX.Element {
     const t = mini();
     if (!t) return;
     dismissMiniPill();
-    openThread(t.id, str(row()?.project) || t.project);
+    openThread(t.id, str(row()?.project) || t.project, { under: null });
   };
   const openSplit = () => {
     const t = mini();

@@ -3908,6 +3908,35 @@ fn without_unused_defs(root: &mut Value) {
     }
 }
 
+/// `NewPart`'s own schema, with no `change` of a kind another command
+/// raises and no definition nothing uses.
+fn new_part_schema() -> Value {
+    let mut part = schema_value::<NewPart>();
+    without_changes_raised_elsewhere(&mut part);
+    without_unused_defs(&mut part);
+    part
+}
+
+/// The fields `reply_formats` says a part of `kind` is refused without.
+fn needs_said(kind: PartKind) -> &'static [&'static str] {
+    if kind == PartKind::Connect {
+        CONNECT_NEEDS
+    } else {
+        kind.required_fields()
+    }
+}
+
+/// One kind of part, for `reply_formats` asked for it alone: its schema
+/// ([`ask_parts_format`]'s `part`, held to that kind and the definitions it
+/// uses), what it needs and an example. `None`: there is no such kind.
+pub fn ask_part_kind_format(kind: &str) -> Option<Value> {
+    let kind = PartKind::ALL.into_iter().find(|k| k.as_str() == kind)?;
+    let mut part = new_part_schema();
+    part["oneOf"].as_array_mut()?.retain(|of| of["properties"]["kind"]["const"] == kind.as_str());
+    without_unused_defs(&mut part);
+    Some(serde_json::json!({ "kind": kind.as_str(), "part": part, "needs": needs_said(kind), "example": kind.example() }))
+}
+
 /// Every kind of part with its whole schema, for `reply_formats`: what
 /// `ask_raise`'s tool says only flat. Read from `NewPart`'s own schema
 /// (`PartSpec`'s kinds with what each is refused without, and the fields
@@ -3915,11 +3944,8 @@ fn without_unused_defs(root: &mut Value) {
 /// ([`CHANGES_RAISED_ELSEWHERE`]).
 pub fn ask_parts_format() -> Value {
     use serde_json::json;
-    let mut part = schema_value::<NewPart>();
-    without_changes_raised_elsewhere(&mut part);
-    without_unused_defs(&mut part);
-    let needs: serde_json::Map<String, Value> =
-        PartKind::ALL.iter().map(|kind| (kind.as_str().to_owned(), json!(if *kind == PartKind::Connect { CONNECT_NEEDS } else { kind.required_fields() }))).collect();
+    let part = new_part_schema();
+    let needs: serde_json::Map<String, Value> = PartKind::ALL.iter().map(|kind| (kind.as_str().to_owned(), json!(needs_said(*kind)))).collect();
     json!({
         "how": "Each of `ask_raise`'s `parts` is one flat object: its `kind` and the fields of that kind side by side, never nested under `spec`, with `id`, `required`, `recommended`, `on`, `blocks` and `when` beside them. A part that lacks what its kind needs is refused with what is missing and an example. A `connect` part needs its `connection` or its `account`, or, for an integration profile's sign-in, its `integration_id` and `integration_profile`. A `computer_use` part asks the member, in Inbox, to turn on computer use or grant OS `permissions` on a machine (`node`; left out, the asking thread's), and is answered yes by itself once that machine reports it ready: wait for the answer, then use the desktop again. An outcome, a routine, a role, a project's memory or a whole new project's setup is changed through its own command, never a `change` part. A model is asked for with a `model` part: what you suggest goes in `suggested`, never `recommended`. A `text` part may start filled with an editable proposal in `initial`. An ask with a `gate` may come back `withdrawn` at once, naming a standing approval: that is a yes, on that approval's terms. One naming its item's own `gate` needs at least one part that acts (`approve`, `draft`, `spend`, `outward_draft`, `preflight_approval`, `secret_lease` or `vault_unlock`), each such part required; a `choice` may sit beside it, or open it with `when`, since a choice or words alone never lift a gate: leave `gate` out of a plain question. To ask for several of its gates at once, list them in `gates`: a yes lifts each one its answerer decides, and no standing approval answers it or is made from it.",
         "part": part,
@@ -5266,7 +5292,7 @@ mod tests {
             assert_eq!(refusals.len(), 1, "{bad}");
             assert!(refusals[0].missing.iter().any(|m| m.contains(says)), "{bad}: {:?}", refusals[0].missing);
         }
-        let picked = |model: &str| AnswerValue::Model { model: Some(crate::command::RoleModel { model: model.into(), harness: None, effort: None, speed: None }) };
+        let picked = |model: &str| AnswerValue::Model { model: Some(crate::command::RoleModel { model: model.into(), harness: None, effort: None, speed: None, source: None }) };
         assert_eq!(fine.spec.takes(&picked("gpt-6.1-terra")), Ok(()));
         assert!(fine.spec.takes(&picked(" ")).is_err());
         assert!(fine.spec.takes(&AnswerValue::Model { model: None }).unwrap_err().contains("Use default"));
@@ -5280,7 +5306,7 @@ mod tests {
         // Its wire shape: a picked model, and "Use default" as no model.
         assert_eq!(serde_json::to_value(AnswerValue::Model { model: None }).unwrap(), serde_json::json!({ "kind": "model" }));
         let read: AnswerValue = serde_json::from_value(serde_json::json!({ "kind": "model", "model": { "model": "m", "effort": "high" } })).unwrap();
-        assert_eq!(read, AnswerValue::Model { model: Some(crate::command::RoleModel { model: "m".into(), harness: None, effort: Some("high".into()), speed: None }) });
+        assert_eq!(read, AnswerValue::Model { model: Some(crate::command::RoleModel { model: "m".into(), harness: None, effort: Some("high".into()), speed: None, source: None }) });
     }
 
     /// A `text` part may start filled (`initial`) with a hint when empty

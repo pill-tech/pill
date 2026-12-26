@@ -3,7 +3,7 @@
   "id": "dev.pill.hetzner-cloud",
   "name": "Hetzner Cloud",
   "aliases": ["hcloud", "VPS"],
-  "version": "0.3.2",
+  "version": "0.4.0",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -96,6 +96,54 @@
     ],
     "test_args": ["location", "list", "-o", "json"]
   },
+  "triggers_policy": "enabled",
+  "triggers": [
+    {
+      "kind": "poll",
+      "id": "servers.status_changed",
+      "name": "Server status changed",
+      "description": "A Hetzner Cloud server starts, stops or changes status, or is created or deleted.",
+      "command_args": ["server", "list", "-o", "json"],
+      "poll_interval_secs": 60,
+      "dedupe_key": "id",
+      "diff_fields": ["status"],
+      "filter_fields": ["change", "changed_fields", "current.status", "previous.status", "snapshot.id", "snapshot.name", "snapshot.location.name"],
+      "event_schema": {
+        "type": "object",
+        "required": ["previous", "current", "changed_fields", "snapshot"],
+        "properties": {
+          "change": { "enum": ["added", "changed", "removed"], "description": "What happened to it." },
+          "previous": { "type": ["object", "null"], "description": "The watched fields before; null for one that was not listed." },
+          "current": { "type": ["object", "null"], "description": "The watched fields now; null for one no longer listed." },
+          "changed_fields": { "type": "array", "items": { "type": "string" } },
+          "snapshot": {
+            "type": ["object", "null"],
+            "description": "All of it now; null for one no longer listed.",
+            "properties": {
+              "id": { "type": "integer" },
+              "name": { "type": "string" },
+              "status": { "type": "string", "description": "initializing, starting, running, stopping, off, migrating, rebuilding, deleting or unknown." },
+              "created": { "type": "string" },
+              "location": {
+                "type": "object",
+                "properties": {
+                  "name": { "type": "string" }
+                }
+              },
+              "server_type": {
+                "type": "object",
+                "properties": {
+                  "name": { "type": "string" }
+                }
+              },
+              "labels": { "type": "object" }
+            }
+          }
+        }
+      },
+      "filter_script_supported": true
+    }
+  ],
   "agent_hints": {
     "summary_line": "Hetzner Cloud: list, create, resize and delete servers, volumes, networks and firewalls.",
     "recommend_when": "Use for Hetzner Cloud: create, resize, rebuild or delete servers, attach volumes, set up networks, firewalls, floating IPs, load balancers and SSH keys; cheap European VPS hosting. Not for Hetzner dedicated (Robot) servers.",

@@ -43,7 +43,7 @@ step "@pill/sync (npm ci + tsc) and the app's transfer code"
 (
   cd "$PILL/client/sync"
   npm ci --no-audit --no-fund --loglevel=error
-  npx tsc -p .
+  node node_modules/typescript/bin/tsc -p .
 )
 (
   cd "$BENCH"

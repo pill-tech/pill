@@ -25,6 +25,8 @@ import { attached, back, brief, canGoBack, canGoForwardHistory, drawer, go, goFo
 import { installNavKeys } from "./shell/navKeys";
 import { installAppShortcuts } from "./shell/shortcuts";
 import { backLabel } from "./shell/backLabel";
+// Loaded with the app: it tells the router what stands above each screen (`registerStructure`).
+import "./shell/breadcrumbs";
 import { clearShownFrame, publishShownFrame, sameShownFrame, type ShownFrame } from "./shell/shownPlace";
 import type { Screen } from "./route";
 import { Column, Foot, Header, Rail, useChatThreadIds } from "./shell/Sidebar";
@@ -546,7 +548,8 @@ export function App(props: { mode: "ink" | "paper" }): JSX.Element {
   onSettled(() => {
     if (frame) watchPane(frame);
     preloadScreens();
-    // Cmd+[ and Cmd+] (Alt with an arrow): the app's one Back and its Forward, anywhere but in a field or under a sheet.
+    // Cmd+[ and Cmd+] (Alt with an arrow) and a mouse's own Back and Forward: the app's one Back and its Forward, the keys
+    // anywhere but in a field, both never under a sheet.
     stopNavKeys?.();
     stopNavKeys = installNavKeys(window, document, { back, forward: goForward, canBack: canGoBack, canForward: canGoForwardHistory, paused: () => untrack(sync).gate || appLocked() });
     // ⌘1–9 a project, ⌘, Settings, ⌘⇧H / ⌘⇧I / ⌘⇧F Home, Inbox, Files, and the iPad app's key commands (`pill:shortcut`,
@@ -556,11 +559,11 @@ export function App(props: { mode: "ink" | "paper" }): JSX.Element {
       apple: isApplePlatform(),
       paused: () => untrack(sync).gate || appLocked(),
       projects: () => untrack(model.projects).map((p) => ({ id: str(p.id), state: p.state })),
-      openProject: (id) => go({ project: id, screen: { kind: "none" } }),
-      home: () => go({ project: null, screen: { kind: "none" } }),
-      inbox: () => go({ project: untrack(place).project, screen: { kind: "needs" } }),
-      files: () => go({ project: null, screen: { kind: "files" } }),
-      settings: () => go(settingsAt()),
+      openProject: (id) => go({ project: id, screen: { kind: "none" } }, { under: null }),
+      home: () => go({ project: null, screen: { kind: "none" } }, { under: null }),
+      inbox: () => go({ project: untrack(place).project, screen: { kind: "needs" } }, { under: null }),
+      files: () => go({ project: null, screen: { kind: "files" } }, { under: null }),
+      settings: () => go(settingsAt(), { under: null }),
     });
     exposeSessionHooks();
     exposeSplitHooks();
@@ -605,7 +608,7 @@ export function App(props: { mode: "ink" | "paper" }): JSX.Element {
   );
   onSettled(() => startPressTint());
   // Where the desktop shell tells this window to go (a pop-out asked again on another route, "Open in main").
-  onSettled(() => usePopoutNavigation((hash) => go(parseHash(hash))));
+  onSettled(() => usePopoutNavigation((hash) => go(parseHash(hash), { under: null })));
   // ⌘N (Ctrl+N off Apple devices): a new thread, a new discussion in a project (shell/newShortcut.ts).
   onSettled(() => {
     const apple = isApplePlatform();

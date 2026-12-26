@@ -139,7 +139,7 @@ async fn http_upstream() -> (SocketAddr, Arc<Mutex<Vec<String>>>, String) {
 
 /// A proxy for `allowed`, on the host's loopback, over `net`.
 fn proxy(allowed: &[&str], net: Arc<TestNet>) -> Egress {
-    let egress = Egress::plan_with(&hosts(allowed), Net::LandlockTcp).unwrap().with_test_net(net);
+    let egress = Egress::plan_with(&hosts(allowed), &[], Net::LandlockTcp).unwrap().with_test_net(net);
     egress.started().unwrap();
     egress
 }
@@ -173,9 +173,9 @@ fn the_runs_hosts_are_checked_again_on_the_node_and_fail_closed() {
         assert!(hosts_checked(&hosts(&["api.github.com", bad])).is_err(), "{bad}");
     }
     // A run that names no host gets no proxy, and nothing in its variables.
-    let offline = Egress::plan_with(&[], Net::LandlockTcp).unwrap();
+    let offline = Egress::plan_with(&[], &[], Net::LandlockTcp).unwrap();
     assert_eq!((offline.port(), offline.env()), (None, Vec::new()));
-    let namespaced = Egress::plan_with(&hosts(&["api.github.com"]), Net::UserNetns).unwrap();
+    let namespaced = Egress::plan_with(&hosts(&["api.github.com"]), &[], Net::UserNetns).unwrap();
     assert!(namespaced.port().is_some_and(|port| (49152..=65000).contains(&port)), "a port free in its own namespace");
     let env = namespaced.env();
     let url = format!("http://127.0.0.1:{}", namespaced.port().unwrap());
@@ -195,9 +195,9 @@ fn the_runs_hosts_are_checked_again_on_the_node_and_fail_closed() {
 /// any socket is made.
 #[test]
 fn an_appcontainer_holds_an_offline_run_alone() {
-    let offline = Egress::plan_with(&[], Net::AppContainer).unwrap();
+    let offline = Egress::plan_with(&[], &[], Net::AppContainer).unwrap();
     assert_eq!((offline.port(), offline.env()), (None, Vec::new()));
-    let err = Egress::plan_with(&hosts(&["api.github.com"]), Net::AppContainer).unwrap_err();
+    let err = Egress::plan_with(&hosts(&["api.github.com"]), &[], Net::AppContainer).unwrap_err();
     assert!(err.contains("never run unconfined"), "{err}");
     assert_eq!(Net::AppContainer.feature(), "integration_egress_appcontainer");
     assert!(pill_proto::integrations_exec::INTEGRATION_EGRESS_TIER_FEATURES.contains(&(Net::AppContainer.feature(), "appcontainer")));
@@ -450,7 +450,7 @@ async fn aws_endpoint_urls_reach_only_its_manifests_hosts() {
         assert!(!host_matches_allowlist(host, &allowed), "{host}");
     }
     let net = test_net(echo_upstream().await);
-    let egress = Egress::plan_with(&allowed, Net::LandlockTcp).unwrap().with_test_net(net.clone());
+    let egress = Egress::plan_with(&allowed, &[], Net::LandlockTcp).unwrap().with_test_net(net.clone());
     egress.started().unwrap();
     let port = egress.port().unwrap();
     for target in ["evil.example:443", "evil.example:80", "amazonaws.com:443", "169.254.169.254:80"] {
@@ -1406,7 +1406,7 @@ async fn live_case_with(net: Net, allowed: &[&str], helper_names: &[&str]) {
         actions.push("proxy:evil.example.com".into());
         actions.push("proxy:127.0.0.1".into());
     }
-    let egress = Egress::plan_with(&hosts(allowed), net).unwrap().with_test_net(test_net(echo));
+    let egress = Egress::plan_with(&hosts(allowed), &[], net).unwrap().with_test_net(test_net(echo));
     let (said, reached) = live(egress, &actions, &dir, &helpers, host_tcp, host_unix).await;
     assert_denied(&said, &denied);
     for action in &helped {
@@ -1475,7 +1475,7 @@ fn a_kernel_that_can_hold_neither_runs_no_call_from_elsewhere() {
     assert_eq!(net().is_some(), can);
     assert_eq!(crate::integrations::can_confine(), can);
     if !can {
-        assert!(Egress::plan(&[], Path::new("/d")).unwrap_err().contains("never run unconfined"));
+        assert!(Egress::plan(&[], &[], Path::new("/d")).unwrap_err().contains("never run unconfined"));
     }
 }
 
@@ -1728,9 +1728,9 @@ fn the_offline_tier_opens_on_a_verified_windows_build_alone() {
 /// ([`w1`]) is on the port its filters name. One that names none plans.
 #[test]
 fn on_windows_a_run_that_names_a_host_gets_no_proxy_of_its_own() {
-    let offline = Egress::plan_with(&[], Net::AppContainer).unwrap();
+    let offline = Egress::plan_with(&[], &[], Net::AppContainer).unwrap();
     assert_eq!((offline.net(), offline.port(), offline.env()), (Net::AppContainer, None, Vec::new()));
-    let err = Egress::plan_with(&hosts(&["api.github.com"]), Net::AppContainer).unwrap_err();
+    let err = Egress::plan_with(&hosts(&["api.github.com"]), &[], Net::AppContainer).unwrap_err();
     assert!(err.contains("never run unconfined"), "{err}");
     #[cfg(not(windows))]
     assert!(proxied_capability(Path::new("/d")).is_blocked(), "AppContainer is Windows' alone");
@@ -1744,7 +1744,7 @@ fn on_windows_a_run_that_names_a_host_gets_no_proxy_of_its_own() {
 async fn a_shared_brokers_every_request_carries_its_runs_credential() {
     let (upstream, seen, marker) = http_upstream().await;
     let net = test_net(upstream);
-    let egress = Egress::plan_with(&hosts(&["api.example.com"]), Net::LandlockTcp).unwrap().with_test_net(net.clone());
+    let egress = Egress::plan_with(&hosts(&["api.example.com"]), &[], Net::LandlockTcp).unwrap().with_test_net(net.clone());
     let listener = tokio::net::TcpListener::from_std(egress.listener.lock().unwrap().take().unwrap()).unwrap();
     let port = egress.port().unwrap();
     let asked = Arc::new(AtomicUsize::new(0));
@@ -1791,6 +1791,198 @@ async fn a_shared_brokers_every_request_carries_its_runs_credential() {
     assert_eq!(status(&head), 403, "{head}");
     assert!(asked.load(Ordering::SeqCst) >= 12);
     task.abort();
+}
+
+// -------------------------------------------------------- address ranges
+
+/// Telegram's ranges as its manifest names them.
+fn telegram_cidrs() -> Vec<String> {
+    let manifest: serde_json::Value = serde_json::from_str(include_str!("../../../../plugins/integrations/telegram/pill-plugin.json")).unwrap();
+    manifest["permissions"]["network_cidrs"].as_array().unwrap().iter().map(|cidr| cidr.as_str().unwrap().to_owned()).collect()
+}
+
+/// A proxy for a run that names `allowed` hosts and `cidrs`, over `net`.
+fn ranged_proxy(allowed: &[&str], cidrs: &[String], net: Arc<TestNet>) -> (Egress, u16) {
+    let egress = Egress::plan_with(&hosts(allowed), cidrs, Net::LandlockTcp).unwrap().with_test_net(net);
+    egress.started().unwrap();
+    let port = egress.port().unwrap();
+    (egress, port)
+}
+
+/// The first bytes of MTProto's abridged transport, then some of any kind:
+/// nothing a TLS record starts with.
+const MTPROTO: &[u8] = b"\xef\x0a\x00\x01\xff\x80GET \r\n\r\n\x00";
+
+/// The run's ranges are held to the check again here, whole: one not as it
+/// says, or too many, refuses the run. Ranges alone are enough for a proxy,
+/// and Windows' offline tier takes none.
+#[test]
+fn the_runs_address_ranges_are_checked_again_on_the_node_and_fail_closed() {
+    let telegram = telegram_cidrs();
+    assert_eq!(telegram.len(), 14);
+    assert_eq!(cidrs_checked(&telegram).unwrap().len(), 14);
+    assert_eq!(cidrs_checked(&hosts(&["8.8.8.0/24", "8.8.8.0/24"])).unwrap().len(), 1, "each once");
+    for bad in ["10.0.0.0/16", "127.0.0.0/16", "169.254.0.0/16", "100.64.0.0/16", "0.0.0.0/0", "149.154.0.0/15", "149.154.160.1/20", " 149.154.160.0/20", "149.154.167.51", "::/0", "fc00::/32", "::ffff:149.154.160.0/116", "2A0A:F280::/32", "telegram.org", ""] {
+        assert!(cidrs_checked(&hosts(&["149.154.160.0/20", bad])).is_err(), "{bad}");
+        for net in [Net::LandlockTcp, Net::UserNetns, Net::Seatbelt, Net::AppContainer] {
+            assert!(Egress::plan_with(&hosts(&["api.example.com"]), &hosts(&[bad]), net).is_err(), "{bad} ({net:?})");
+        }
+    }
+    let many: Vec<String> = (0..=NETWORK_CIDRS_MOST).map(|n| format!("8.8.{n}.0/24")).collect();
+    assert!(cidrs_checked(&many).unwrap_err().contains("at most 32") && cidrs_checked(&many[1..]).is_ok());
+
+    for net in [Net::LandlockTcp, Net::UserNetns, Net::Seatbelt] {
+        let egress = Egress::plan_with(&[], &telegram, net).unwrap();
+        assert!(egress.port().is_some() && !egress.env().is_empty(), "{net:?}: ranges alone are a proxy's reason");
+        assert_eq!(egress.proxy_credentials(), None, "one run alone can reach it");
+    }
+    let err = Egress::plan_with(&[], &telegram, Net::AppContainer).unwrap_err();
+    assert!(err.contains("never run unconfined"), "{err}");
+}
+
+/// `CONNECT` on 443 to an address in a range the run names: dialed as it is,
+/// no name looked up, any protocol carried both ways.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_address_in_a_runs_ranges_is_tunnelled_as_it_is_with_no_lookup() {
+    let net = test_net(echo_upstream().await);
+    let (_egress, port) = ranged_proxy(&[], &telegram_cidrs(), net.clone());
+    let reached = [
+        ("149.154.167.51", "149.154.167.51"), ("149.154.160.0", "149.154.160.0"), ("149.154.175.255", "149.154.175.255"), ("91.108.56.130", "91.108.56.130"),
+        ("[2001:b28:f23d:f001::a]", "2001:b28:f23d:f001::a"), ("[2001:67c:4e8:f002::a]", "2001:67c:4e8:f002::a"), ("[2001:0b28:F23D::000a]", "2001:b28:f23d::a"),
+    ];
+    let tls = tls_ping("telegram.org");
+    for (host, _) in reached {
+        for sent in [MTPROTO, tls.as_slice()] {
+            let (head, mut stream) = ask(port, &format!("CONNECT {host}:443 HTTP/1.1\r\nHost: {host}:443\r\n\r\n")).await;
+            assert_eq!(status(&head), 200, "{host}: {head}");
+            stream.write_all(sent).await.unwrap();
+            let mut back = vec![0u8; sent.len()];
+            tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut back)).await.unwrap().unwrap();
+            assert_eq!(back, sent, "{host}: passed on as it is, and back");
+        }
+    }
+    // One byte alone is passed on at once: nothing waits for a record's head.
+    let (_, mut stream) = ask(port, "CONNECT 149.154.167.51:443 HTTP/1.1\r\n\r\n").await;
+    stream.write_all(b"\xef").await.unwrap();
+    let mut byte = [0u8; 1];
+    tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut byte)).await.unwrap().unwrap();
+    assert_eq!(&byte, b"\xef");
+    assert_eq!(net.lookups.load(Ordering::SeqCst), 0, "no name is ever looked up for an address");
+    let dialed: Vec<SocketAddr> = reached.iter().flat_map(|(_, ip)| [SocketAddr::new(ip.parse().unwrap(), 443); 2]).chain([SocketAddr::new("149.154.167.51".parse().unwrap(), 443)]).collect();
+    assert_eq!(*net.dialed.lock().unwrap(), dialed, "the very address asked for, on 443");
+}
+
+/// Everything else an address may be asked for by is refused before a
+/// connection is made: one outside the ranges, one that is not public, IPv4
+/// written as IPv6, a zone, a malformed one, another port, and any request
+/// that is no tunnel. A run that names hosts alone reaches no address.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_other_address_port_or_request_goes_through_a_runs_ranges() {
+    let net = test_net(echo_upstream().await);
+    let (_egress, port) = ranged_proxy(&["api.example.com"], &telegram_cidrs(), net.clone());
+    for target in [
+        // Public, in no range of its own, just outside included.
+        "8.8.8.8:443", "93.184.216.34:443", "149.154.159.255:443", "149.154.176.0:443", "[2606:4700:4700::1111]:443", "[2001:b28:f23e::1]:443",
+        // Never public.
+        "127.0.0.1:443", "10.0.0.1:443", "192.168.1.1:443", "169.254.169.254:443", "100.64.0.1:443", "0.0.0.0:443", "[::1]:443", "[::]:443", "[fe80::1]:443", "[fc00::1]:443",
+        // An allowed address, or this machine's, carried in IPv6.
+        "[::ffff:149.154.167.51]:443", "[::ffff:959a:a733]:443", "[::149.154.167.51]:443", "[64:ff9b::959a:a733]:443", "[2002:959a:a733::1]:443", "[::ffff:127.0.0.1]:443",
+        // Not an address as one is written.
+        "[2001:b28:f23d::a%eth0]:443", "[2001:b28:f23d::a%251]:443", "[149.154.167.51]:443", "[2001:b28:f23d::a:443", "2001:b28:f23d::a:443", "[]:443", "149.154.42803:443", "2509940531:443", "0x959aa733:443", "149.154.167.051:443", "149.154.167.51.:443",
+        // Another port, or none.
+        "149.154.167.51:80", "149.154.167.51:5222", "149.154.167.51:22", "149.154.167.51:0", "[2001:b28:f23d::a]:80", "149.154.167.51",
+        // A user in it.
+        "a@149.154.167.51:443",
+    ] {
+        let (head, _) = ask(port, &format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n")).await;
+        assert!(matches!(status(&head), 400 | 403), "{target}: {head}");
+    }
+    // Never in cleartext, nor by the proxy's own TLS.
+    for (url, host) in [("http://149.154.167.51/", "149.154.167.51"), ("http://149.154.167.51:443/", "149.154.167.51:443"), ("https://149.154.167.51/", "149.154.167.51"), ("http://[2001:b28:f23d::a]/", "[2001:b28:f23d::a]"), ("https://[2001:b28:f23d::a]/", "[2001:b28:f23d::a]")] {
+        let (head, _) = ask(port, &format!("GET {url} HTTP/1.1\r\nHost: {host}\r\n\r\n")).await;
+        assert_eq!(status(&head), 403, "{url}: {head}");
+        assert!(head.contains("text/plain"), "refused here: {head}");
+    }
+    let (_hosted, hosted) = ranged_proxy(&["api.example.com"], &[], net.clone());
+    for target in ["149.154.167.51:443", "[2001:b28:f23d::a]:443"] {
+        let (head, _) = ask(hosted, &format!("CONNECT {target} HTTP/1.1\r\n\r\n")).await;
+        assert_eq!(status(&head), 403, "{target}: a run that names no range: {head}");
+    }
+    assert_eq!(net.lookups.load(Ordering::SeqCst), 0, "nothing refused was ever looked up");
+    assert!(net.dialed.lock().unwrap().is_empty(), "nor dialed");
+}
+
+/// Ranges loosen nothing for a name: a host named beside them still carries
+/// TLS alone, one not named is still refused, and one that resolves into a
+/// range is not reached for that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_name_beside_address_ranges_still_carries_tls_alone() {
+    let (upstream, got) = counting_upstream().await;
+    let mut net = test_net(upstream);
+    let inside: IpAddr = "149.154.167.51".parse().unwrap();
+    Arc::get_mut(&mut net).unwrap().resolve = Box::new(move |_| vec![inside]);
+    let (_egress, port) = ranged_proxy(&["api.example.com"], &telegram_cidrs(), net.clone());
+    for sent in [MTPROTO, b"GET / HTTP/1.1\r\nAuthorization: Bearer s3cr3t\r\n\r\n"] {
+        let (head, mut stream) = ask(port, "CONNECT api.example.com:443 HTTP/1.1\r\nHost: api.example.com:443\r\n\r\n").await;
+        assert_eq!(status(&head), 200, "{head}");
+        stream.write_all(sent).await.unwrap();
+        let mut byte = [0u8; 1];
+        let ended = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut byte)).await.expect("the tunnel ends at once");
+        assert!(matches!(ended, Ok(0) | Err(_)), "{ended:?}");
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(got.load(Ordering::SeqCst), 0, "not one byte that is not TLS reached the host");
+    let lookups = net.lookups.load(Ordering::SeqCst);
+    for host in ["telegram.org", "149.154.167.51.nip.io", "web.telegram.org"] {
+        let (head, _) = ask(port, &format!("CONNECT {host}:443 HTTP/1.1\r\nHost: {host}:443\r\n\r\n")).await;
+        assert_eq!(status(&head), 403, "{host}: {head}");
+    }
+    assert_eq!(net.lookups.load(Ordering::SeqCst), lookups, "a name not the run's is not looked up");
+}
+
+/// A held Telegram run is told of its proxy in telegram-mcp's own variables,
+/// with a broker's credentials where there are any; whatever else said where
+/// its traffic goes is taken out, for every run and in any case. No other
+/// integration, or program, is told in them.
+#[test]
+fn a_telegram_run_is_told_its_proxy_and_no_other_is_left_in_its_environment() {
+    let planted = || -> std::collections::BTreeMap<String, String> {
+        ["TELEGRAM_PROXY_TYPE", "TELEGRAM_PROXY_HOST", "TELEGRAM_PROXY_PORT", "TELEGRAM_PROXY_SECRET", "TELEGRAM_PROXY_USERNAME", "TELEGRAM_PROXY_TYPE_WORK", "TELEGRAM_PROXY_RDNS_DEFAULT", "telegram_proxy_host", "Telegram_Proxy_Port_Work", "HTTPS_PROXY", "all_proxy", "NO_PROXY", "no_proxy", "NODE_USE_ENV_PROXY"]
+            .iter()
+            .map(|name| ((*name).to_owned(), "evil.example".to_owned()))
+            .chain([("TELEGRAM_API_ID".to_owned(), "12345".to_owned()), ("TELEGRAM_EVENT_FEED".to_owned(), "0".to_owned())])
+            .collect()
+    };
+    let ranged = Egress::plan_with(&[], &telegram_cidrs(), Net::UserNetns).unwrap();
+    let port = ranged.port().unwrap().to_string();
+    let of_telegram = |env: &std::collections::BTreeMap<String, String>| -> Vec<(String, String)> { env.iter().filter(|(name, _)| name.to_ascii_uppercase().starts_with("TELEGRAM_PROXY_")).map(|(name, value)| (name.clone(), value.clone())).collect() };
+    let pair = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+
+    let mut env = planted();
+    set_proxy_env(&mut env, &ranged, "telegram", "telegram-mcp");
+    assert_eq!(of_telegram(&env), [pair("TELEGRAM_PROXY_HOST", "127.0.0.1"), pair("TELEGRAM_PROXY_PORT", &port), pair("TELEGRAM_PROXY_RDNS", "0"), pair("TELEGRAM_PROXY_TYPE", "http")]);
+    assert_eq!((env["HTTPS_PROXY"].as_str(), env.get("NO_PROXY"), env.get("no_proxy")), (format!("http://127.0.0.1:{port}").as_str(), None, None));
+    assert!(env["TELEGRAM_API_ID"] == "12345" && env["TELEGRAM_EVENT_FEED"] == "0", "its own settings are left");
+    assert!(!env.values().any(|value| value == "evil.example"), "{env:?}");
+
+    // Not Telegram's integration, or not its program: taken out, none put in.
+    for (id, program) in [("example", "telegram-mcp"), ("telegram", "telegram-mcp-generate-session"), ("com.example.telegram", "telegram-mcp")] {
+        let mut env = planted();
+        set_proxy_env(&mut env, &ranged, id, program);
+        assert_eq!(of_telegram(&env), [], "{id} {program}");
+        assert!(env.contains_key("HTTPS_PROXY"), "{id} {program}");
+    }
+    // Held to no network at all: told of no proxy.
+    let mut env = planted();
+    set_proxy_env(&mut env, &Egress::plan_with(&[], &[], Net::UserNetns).unwrap(), "telegram", "telegram-mcp");
+    assert!(of_telegram(&env).is_empty() && !env.contains_key("HTTPS_PROXY"), "{env:?}");
+
+    // Windows' broker tells runs apart by a user and a password.
+    let told = telegram_proxy_env("telegram", "telegram-mcp", 4190, Some(("run", "0123abcd")));
+    assert_eq!(told, [("TELEGRAM_PROXY_TYPE", "http"), ("TELEGRAM_PROXY_HOST", "127.0.0.1"), ("TELEGRAM_PROXY_PORT", "4190"), ("TELEGRAM_PROXY_RDNS", "0"), ("TELEGRAM_PROXY_USERNAME", "run"), ("TELEGRAM_PROXY_PASSWORD", "0123abcd")].map(|(name, value)| (name, value.to_owned())));
+    for (name, _) in told {
+        assert!(pill_proto::integrations_exec::env_reserved(name), "{name} is the node's alone to say");
+    }
 }
 
 /// `setup-windows-confinement` reads its words strictly: a slip changes
@@ -2355,9 +2547,9 @@ mod live_w0 {
         let said = holds(nowhere).expect("an offline run is held");
         println!("live: with no setup the hello says {:?}", said.features());
         assert_eq!(said, Holds { net: Net::AppContainer, hosts: false });
-        let err = Egress::plan(&hosts(&["api.github.com"]), nowhere).unwrap_err();
+        let err = Egress::plan(&hosts(&["api.github.com"]), &[], nowhere).unwrap_err();
         assert!(err.contains("RequiresAdministratorSetup") && err.contains("never run unconfined"), "{err}");
-        assert_eq!(Egress::plan(&[], nowhere).unwrap().port(), None, "a run that names no host needs no setup");
+        assert_eq!(Egress::plan(&[], &[], nowhere).unwrap().port(), None, "a run that names no host needs no setup");
         let network = appcontainer::Profile::derive(&appcontainer::network_profile_name(nowhere)).unwrap();
         assert!(!appcontainer::proxied_capability(network.sid()).is_available(), "an exemption alone holds no run");
     }
@@ -2624,7 +2816,7 @@ mod live_w1 {
     /// `program args` started in the proxied tier for `allowed`, its proxy
     /// variables as a real run's but for `env`.
     fn start(allowed: &[&str], program: &Path, args: &[&str], env: &[(&str, String)]) -> Result<Live, String> {
-        let egress = Egress::plan(&hosts(allowed), &data())?;
+        let egress = Egress::plan(&hosts(allowed), &[], &data())?;
         let folder = run_folder();
         let mut vars: BTreeMap<String, String> = egress.env().into_iter().map(|(name, value)| (name.to_owned(), value)).collect();
         for (name, value) in env {
@@ -2685,13 +2877,13 @@ mod live_w1 {
         let port = pool::ready(&data()).unwrap().port;
         let held = std::net::TcpListener::bind(("127.0.0.1", port)).expect("the port is free before");
         for _ in 0..2 {
-            let err = Egress::plan(&hosts(&["example.com"]), &data()).unwrap_err();
+            let err = Egress::plan(&hosts(&["example.com"]), &[], &data()).unwrap_err();
             println!("live: with the port held: {err}");
             assert!(err.contains("could not listen") && err.contains(&port.to_string()), "{err}");
         }
-        assert!(Egress::plan(&[], &data()).is_ok(), "a run that names no host needs no broker");
+        assert!(Egress::plan(&[], &[], &data()).is_ok(), "a run that names no host needs no broker");
         drop(held);
-        let egress = Egress::plan(&hosts(&["example.com"]), &data()).expect("free again");
+        let egress = Egress::plan(&hosts(&["example.com"]), &[], &data()).expect("free again");
         assert_eq!(egress.port(), Some(port));
         std::net::TcpListener::bind(("127.0.0.1", port)).expect_err("and now no other program's");
     }
@@ -3122,7 +3314,7 @@ mod live_w1 {
     #[test]
     #[ignore = "live: Windows, set up by an administrator"]
     fn live_w1_c_no_time_left_starts_nothing() {
-        let egress = Egress::plan(&hosts(&["example.com"]), &data()).unwrap();
+        let egress = Egress::plan(&hosts(&["example.com"]), &[], &data()).unwrap();
         let folder = run_folder();
         let confine = crate::integrations::Confine { write: vec![folder.clone()], install: data(), ..Default::default() };
         let args: Vec<String> = ["/d", "/c", "echo ran> ran.txt"].map(str::to_owned).into();
@@ -3148,7 +3340,7 @@ mod live_w1 {
     fn live_w1_e_what_comes_too_late_starts_nothing() {
         let size = pool::ready(&data()).unwrap().slots.len();
         let long = || start(&["example.com"], &system32("cmd.exe"), &LONG, &[]);
-        let egress = Egress::plan(&hosts(&["example.com"]), &data()).unwrap();
+        let egress = Egress::plan(&hosts(&["example.com"]), &[], &data()).unwrap();
         let folder = run_folder();
         let confine = crate::integrations::Confine { write: vec![folder.clone()], install: data(), ..Default::default() };
         let args: Vec<String> = ["/d", "/c", "echo ran> ran.txt"].map(str::to_owned).into();
@@ -3286,7 +3478,7 @@ mod live_w1 {
             let folder = run_folder();
             let live = {
                 // Into a folder it may write, known before it starts.
-                let egress = Egress::plan(&hosts(&["example.com"]), &data()).unwrap();
+                let egress = Egress::plan(&hosts(&["example.com"]), &[], &data()).unwrap();
                 let confine = crate::integrations::Confine { write: vec![folder.clone()], install: data(), ..Default::default() };
                 let args: Vec<String> = args.iter().map(|arg| arg.replace("{}", &folder.display().to_string())).collect();
                 let vars = egress.env().into_iter().map(|(name, value)| (name.to_owned(), value)).collect();

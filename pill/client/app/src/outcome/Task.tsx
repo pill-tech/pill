@@ -6,7 +6,7 @@
 // then "Past threads". What a person can do: give it to someone else, put it
 // off, move it, drop it, say it's done (when it closes on his word), reopen it.
 
-import { For, Show, createMemo, createSignal, onSettled } from "solid-js";
+import { For, Show, createMemo, createSignal, onSettled, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { Listbox, ListboxItem } from "@ui-sdk/solid/listbox";
@@ -14,6 +14,7 @@ import { Menu, MenuContent, MenuItem, MenuTrigger } from "@ui-sdk/solid/menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@ui-sdk/solid/popover";
 import { grow } from "../asks/AskCard";
 import { go, openThread, place, taskPlace } from "../route";
+import { useCrumbName } from "../shell/crumbNames";
 import { send, status, useRow, useRows, useRowsOf, useWholeThread } from "../sync";
 import { sendSaid } from "../shell/sendSaid";
 import { Ic, Pg, cap, str } from "../ui";
@@ -429,6 +430,11 @@ export function TaskPanel(props: { id: string; row?: Row; wide: boolean; onClose
   // again for a task that just left the device, the one it had (`shownTask`), so the panel stays mounted across it.
   const held = useRow("item", () => props.id);
   const i = () => held() ?? props.row;
+  // Closed, it leaves the device's copy: a crumb and a Back to it read the title said here.
+  useCrumbName(
+    (id) => ({ kind: "outcome", id: "", item: id }),
+    () => [str(i()?.id), parseTaskTitle(str(i()?.title)).title],
+  );
   const [reopening, setReopening] = createSignal(false);
   const mode = (): Mode => (dropping() === props.id ? "drop" : reopening() ? "reopen" : null);
   const setMode = (m: Mode) => {

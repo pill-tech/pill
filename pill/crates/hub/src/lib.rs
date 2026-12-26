@@ -801,6 +801,7 @@ impl Hub {
             secret_leases: secret_leases::SecretLeaseRegistry::default(),
             approved_uses: vault::ApprovedUses::open(keys.clone(), clock.now())?,
             media_renders: Arc::new(integrations::media_render::MediaRenderRegistry::open(&config.data, clock.now())),
+            subscriptions: Arc::new(integrations::subscriptions::Subscriptions::open(&config.data)),
             advertised_features: offered.clone(),
             remote_mcp_oauth: Arc::new(remote_mcp_oauth::RemoteMcpOauthRegistry::default()),
             oauth_capture: oauth_capture::Captures::default(),
@@ -923,6 +924,10 @@ impl Hub {
         let catalog = if way.offers_feature(integrations::vault_lease::FEATURE) { catalog } else { catalog.without_vault_leases() };
         // Nor of the composer's snippets, nor are their tools listed.
         let catalog = if way.offers_feature(pill_proto::composer::SYNCED_SNIPPETS_FEATURE) { catalog } else { catalog.without_synced_snippets() };
+        // Nor of how the app looks, where no screen sets or draws it.
+        let catalog = if way.offers_feature(pill_proto::ui_prefs::APPEARANCE_FEATURE) { catalog } else { catalog.without_appearance() };
+        // Nor are the tools of live subscriptions, where they are not.
+        let catalog = if way.offers_feature(integrations::subscriptions::FEATURE) { catalog } else { catalog.without_integration_subscriptions() };
         let tools = tools::Tools::with_catalog(way.clone(), transcripts.clone(), outbox.clone(), past.clone(), decider.clone(), catalog, config.tool_surface);
         // A peer's answer an `op_wait` took and dropped unanswered goes back
         // to the runner, which steers it into the asking turn.
@@ -1425,18 +1430,22 @@ impl Hub {
         //
         // A nodes' port that cannot be bound (another hub on it, a process
         // left over) still stops the start here, before a move's one-use
-        // token is spent below: tried, as `Nodes::listen` binds it, and let
-        // go at once, so nothing is let in until binding. A port taken in
-        // the time between this try and the bind in binding (the length of
-        // the start) still fails the start there, after the token is spent;
-        // closing that would mean handing the bound socket to `Nodes`. Port
-        // 0 takes any free port, so it is never tried.
+        // token is spent below. It is held from here on, bound and not
+        // listened on, and that same socket listens in binding: no dial is
+        // taken meanwhile (refused on Linux, left unanswered on macOS), and
+        // once one is taken none is refused after ([`nodes::HeldPort`]). Two
+        // hubs starting at once on Linux can still both hold it, as each
+        // asks to share the address (`SO_REUSEADDR`): the one that listens
+        // second fails the start there, after the token is spent. Port 0
+        // takes any free port, so it is bound only then. A shadow takes no
+        // node: tried, and let go.
         let any_port = config.nodes.parse::<SocketAddr>().is_ok_and(|at| at.port() == 0);
-        if !any_port {
-            if let Err(err) = tokio::net::TcpListener::bind(config.nodes.as_str()).await {
-                return Err(format!("{}: {err}", config.nodes));
-            }
-        }
+        let nodes_port = if any_port {
+            None
+        } else {
+            let held = nodes::HeldPort::hold(&config.nodes).await?;
+            (!shadow).then_some(held)
+        };
 
         // Started at the address a move was under way to, or with the
         // move's token on a new machine: the move is done. A token that is
@@ -1830,7 +1839,7 @@ impl Hub {
         // left behind.
         let routines = if runs_here {
             let every = Duration::from_millis(config.tick_ms.max(1)).min(Duration::from_secs(1));
-            let (routines, running) = routines::Routines::start(record.clone(), nodes.clone(), keys.clone(), clock.clone(), way.custom_plugins.clone(), every, Some((way.view_contracts.clone(), way.lines.clone())));
+            let (routines, running) = routines::Routines::start(record.clone(), nodes.clone(), keys.clone(), clock.clone(), way.custom_plugins.clone(), every, Some((way.view_contracts.clone(), way.lines.clone())), way.offers_feature(integrations::subscriptions::FEATURE).then(|| way.subscriptions.clone()));
             for task in running {
                 stop_on_demotion.push(task.abort_handle());
                 tasks.push(task);
@@ -2154,7 +2163,10 @@ impl Hub {
         let node_address = if shadow {
             SocketAddr::from(([127, 0, 0, 1], 0))
         } else {
-            let (node_address, listening) = nodes.listen(&config.nodes).await?;
+            let (node_address, listening) = match nodes_port {
+                Some(held) => nodes.listen_on(held)?,
+                None => nodes.listen(&config.nodes).await?,
+            };
             tasks.push(listening);
             let _ = std::fs::write(config.data.join(NODES_ADDRESS_FILE), node_address.to_string());
             let _ = places.nodes_at.set(node_address);

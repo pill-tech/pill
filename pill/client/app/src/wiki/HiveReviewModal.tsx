@@ -105,7 +105,7 @@ function Review(props: { project: string; close: () => void }): JSX.Element {
     const t = out.thread;
     return {
       text: out.said === "started" ? "Wiki review started" : startToast(out.said),
-      actions: t ? [{ label: "Open thread", run: () => openThread(t, props.project) }] : undefined,
+      actions: t ? [{ label: "Open thread", run: () => openThread(t, props.project, { under: null }) }] : undefined,
     };
   };
   const last = () => thread() || str(schedule()?.last_thread);

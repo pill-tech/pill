@@ -305,15 +305,35 @@ test("frecency: two tabs never write over each other; another tab's change is re
 
 // ---- commands ----------------------------------------------------------------------------------------------------
 
-test("the built-in commands: the eight of the spec and Add item to vault, theme as three plus the empty open's one toggle", () => {
+test("the built-in commands: the eight of the spec, Add item to vault, Back and Forward, theme as three plus the empty open's one toggle", () => {
   assert.deepEqual(
     C.BUILT_IN.map((c) => c.id),
-    ["thread.pin", "thread.move", "deliverable.panel", "asks.next", "new", "vault.add", "threads.settle-idle", "theme.toggle", "theme.dark", "theme.light", "theme.system", "settings"],
+    ["thread.pin", "thread.move", "deliverable.panel", "asks.next", "new", "vault.add", "threads.settle-idle", "theme.toggle", "theme.dark", "theme.light", "theme.system", "settings", "nav.back", "nav.forward"],
   );
   const b = byId(C.BUILT_IN);
   assert.equal(b.get("theme.toggle").offer, "empty");
   for (const t of ["dark", "light", "system"]) assert.equal(b.get(`theme.${t}`).offer, "query");
   assert.equal(b.get("thread.move").keepOpen, true, "Move thread to… stays in the palette");
+});
+
+test("Back and Forward: found by their names while there is somewhere to go, never on an empty open, each with the keys that run it", () => {
+  C.resetPaletteRegistry();
+  const none = byId(C.paletteCommands(ctxOf()));
+  assert.ok(!none.has("nav.back") && !none.has("nav.forward"), "nowhere to go: not offered");
+  const ctx = ctxOf({ canBack: true, canForward: true, apple: true });
+  const list = C.paletteCommands(ctx);
+  assert.deepEqual(byId(list).get("nav.back").shortcut, ["⌘", "["]);
+  assert.deepEqual(byId(list).get("nav.forward").shortcut, ["⌘", "]"]);
+  const other = byId(C.paletteCommands(ctxOf({ canBack: true, canForward: true, apple: false })));
+  assert.deepEqual([other.get("nav.back").shortcut, other.get("nav.forward").shortcut], [["Alt", "←"], ["Alt", "→"]]);
+  assert.equal(C.matchCommands(list, "back")[0].id, "nav.back");
+  assert.equal(C.matchCommands(list, "forward")[0].id, "nav.forward");
+  assert.ok(!C.emptyActions(list, ctx, new Map([["nav.back", 99]]), 50).some((c) => c.id.startsWith("nav.")), "an empty open is as it was");
+  const ran = [];
+  byId(list).get("nav.back").run(ctx, { back: () => ran.push("back"), forward: () => ran.push("forward") });
+  byId(list).get("nav.forward").run(ctx, { back: () => ran.push("back"), forward: () => ran.push("forward") });
+  assert.deepEqual(ran, ["back", "forward"]);
+  assert.match(readFileSync(resolve(SRC, "search/Search.tsx"), "utf8"), /canBack: canGoBack\(\),\s*canForward: canGoForwardHistory\(\),/);
 });
 
 test("contextual gating: no thread, no pin, move or panel; an Assistant contact's chat is never moved", () => {

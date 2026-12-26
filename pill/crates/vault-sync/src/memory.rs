@@ -169,7 +169,7 @@ impl VaultSyncAdapter for MemoryAdapter {
         }
         vault.pulls += 1;
         let items = vault.items.values().filter(|item| scope_takes(&req.scope, item)).cloned().collect();
-        Ok(PullBatch { items, complete: true, truncated: false, supports_writeback: file_reads_alone(&req.settings).then_some(false) })
+        Ok(PullBatch { items, complete: true, truncated: false, supports_writeback: file_reads_alone(&req.settings).then_some(false), vaults_listed: None })
     }
 
     async fn push(&self, req: &PushRequest) -> Result<PushOutcome, SyncError> {

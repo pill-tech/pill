@@ -16,6 +16,10 @@ export interface PickRow {
   name?: string;
   /** Said quietly after the name, on OpenCode and Pi rows. */
   provider?: string;
+  /** The source it runs on, where its harness runs on several at once: `account`, `pill_router`, `api:<provider>`. */
+  source?: string;
+  /** Another source of its harness runs the same model: the chip names the source too. */
+  doubled?: boolean;
   /** The model's own efforts, low to high. */
   efforts?: readonly string[];
   /**
@@ -34,6 +38,8 @@ export interface PickValue {
   effort: string | null;
   /** The speed (service tier), canonical: `fast`, `ultrafast`. None (`null`, or left out) is Standard. */
   speed?: string | null;
+  /** The source, for a harness on several at once. None: the first of them that runs the model. */
+  source?: string | null;
 }
 
 /** Every string the picker has (spec 5.4, "Words"). */
@@ -71,11 +77,12 @@ export function readValue(v: Partial<PickValue> | null | undefined): PickValue {
   const out: PickValue = { model: v?.model || null, harness: v?.harness || null, effort: v?.effort || null };
   const speed = pickedSpeed(v?.speed);
   if (speed) out.speed = speed;
+  if (v?.source) out.source = v.source;
   return out;
 }
 
 /** Two values choose the same thing (an effort in any case; a speed by its canonical name, Standard as none). */
-export const sameValue = (a: PickValue, b: PickValue) => a.model === b.model && a.harness === b.harness && (a.effort ?? "").toLowerCase() === (b.effort ?? "").toLowerCase() && pickedSpeed(a.speed) === pickedSpeed(b.speed);
+export const sameValue = (a: PickValue, b: PickValue) => a.model === b.model && a.harness === b.harness && (a.effort ?? "").toLowerCase() === (b.effort ?? "").toLowerCase() && pickedSpeed(a.speed) === pickedSpeed(b.speed) && (a.source || null) === (b.source || null);
 
 // ---- speeds (service tiers) -----------------------------------------------------------------------------------------
 
@@ -221,6 +228,8 @@ export function keptEffort(e: string | null | undefined, offered: readonly strin
 
 /** A favourite's key: the harness and the model together (the sync package's `favoriteModelKey`). */
 export const favKey = (harness: string, model: string) => `${harness}\u0001${model}`;
+/** A row's own key in the list: its favourite's, and its source where its harness runs on several (a star is the model's). */
+export const pickKey = (r: Pick<PickRow, "harness" | "model" | "source">) => (r.source ? `${favKey(r.harness, r.model)}\u0001${r.source}` : favKey(r.harness, r.model));
 
 /**
  * What a row says: its name in words. A model listed by its slug alone (pill-router names each by its id) reads as the
@@ -232,10 +241,24 @@ export const rowName = (r: PickRow) => {
 };
 export const harnessName = (r: PickRow) => r.harnessName || r.harness;
 
-/** The row a value stands on: its harness's; a value saved with no harness stands on the first row of its model. */
+/**
+ * The row a value stands on: its harness's, on its source; a value saved with no harness stands on the first row of its
+ * model, and one with no source, or a source that no longer runs the model, on the first that does, as its turn runs.
+ */
 export function rowOf(rows: readonly PickRow[], v: PickValue | null | undefined): PickRow | null {
   if (!v?.model) return null;
-  return rows.find((r) => r.model === v.model && (!v.harness || r.harness === v.harness)) ?? null;
+  const on = (r: PickRow) => r.model === v.model && (!v.harness || r.harness === v.harness);
+  return (v.source ? rows.find((r) => on(r) && r.source === v.source) : undefined) ?? rows.find(on) ?? null;
+}
+
+/** The rows of a screen that takes no source: one a model and harness, the source its turn would run on. */
+export function oneSource(rows: readonly PickRow[]): readonly PickRow[] {
+  if (!rows.some((r) => r.doubled)) return rows;
+  const seen = new Set<string>();
+  return rows.filter((r) => {
+    const k = favKey(r.harness, r.model);
+    return !r.doubled || (!seen.has(k) && !!seen.add(k));
+  });
 }
 
 /** The harnesses in the catalogue's order, once each. */
@@ -250,8 +273,12 @@ export function harnessesOf(rows: readonly PickRow[]): Array<{ id: string; name:
   return out;
 }
 
-/** The rows that run the same model under every harness that runs it. */
-export const twinsOf = (rows: readonly PickRow[], model: string) => rows.filter((r) => r.model === model);
+/** The rows that run the same model, one for each harness that runs it: of a harness on several sources, `cur` or its first. */
+export function twinsOf(rows: readonly PickRow[], model: string, cur?: PickRow | null): PickRow[] {
+  const by = new Map<string, PickRow>();
+  for (const r of rows) if (r.model === model && (!by.has(r.harness) || r === cur)) by.set(r.harness, r);
+  return [...by.values()];
+}
 
 /** The view the picker opens on: the chosen row's harness; with none, Favourites when there are any, else the first harness. */
 export function openingView(rows: readonly PickRow[], v: PickValue, isFav: (key: string) => boolean): string {
@@ -324,10 +351,10 @@ export const rowSpeeds = (r: PickRow | null | undefined, speeds = true): string[
  * speed), or one that more than one harness runs. One pass, no twin search per row.
  */
 export function anyDock(rows: readonly PickRow[], speeds = true): boolean {
-  const seen = new Set<string>();
+  const seen = new Map<string, string>();
   for (const r of rows) {
-    if ((r.efforts?.length ?? 0) > 0 || rowSpeeds(r, speeds).length > 0 || seen.has(r.model)) return true;
-    seen.add(r.model);
+    if ((r.efforts?.length ?? 0) > 0 || rowSpeeds(r, speeds).length > 0 || (seen.get(r.model) ?? r.harness) !== r.harness) return true;
+    seen.set(r.model, r.harness);
   }
   return false;
 }
@@ -378,6 +405,8 @@ export interface ChipFace {
   name: string;
   effort: string;
   speed: string;
+  /** The source, where another of its harness's runs the same model; else nothing. */
+  source: string;
   /** The bolts the speed is drawn with: 0 Standard (or none said), 1 Fast, 2 Ultra Fast; of the very speed said. */
   bolts: 0 | 1 | 2;
   label: string;
@@ -397,24 +426,29 @@ export interface RowIndex {
   byKey: ReadonlyMap<string, PickRow>;
   /** A model's first row: the one a value saved with no harness stands on. */
   byModel: ReadonlyMap<string, PickRow>;
+  /** By `pickKey`, the rows of harnesses on several sources alone. */
+  bySource: ReadonlyMap<string, PickRow>;
 }
 
 /** The catalogue's lookups (`RowIndex`). */
 export function indexRows(rows: readonly PickRow[]): RowIndex {
   const byKey = new Map<string, PickRow>();
   const byModel = new Map<string, PickRow>();
+  const bySource = new Map<string, PickRow>();
   for (const r of rows) {
+    if (r.source) bySource.set(pickKey(r), r);
     const k = favKey(r.harness, r.model);
     if (!byKey.has(k)) byKey.set(k, r);
     if (!byModel.has(r.model)) byModel.set(r.model, r);
   }
-  return { byKey, byModel };
+  return { byKey, byModel, bySource };
 }
 
 /** `rowOf` through the lookups: the same row, with no walk. */
 export function rowIn(index: RowIndex, v: PickValue | null | undefined): PickRow | null {
   if (!v?.model) return null;
-  return (v.harness ? index.byKey.get(favKey(v.harness, v.model)) : index.byModel.get(v.model)) ?? null;
+  const own = v.harness && v.source ? index.bySource.get(pickKey({ harness: v.harness, model: v.model, source: v.source })) : undefined;
+  return own ?? (v.harness ? index.byKey.get(favKey(v.harness, v.model)) : index.byModel.get(v.model)) ?? null;
 }
 
 /** The harness a value is shown under: its own, else its row's (`rowIn`); none where the model has no row. */
@@ -437,7 +471,7 @@ export const chipSpeedWord = (row: PickRow | null, v: PickValue, allowSpeed = tr
  * said only as far as the row's model and harness still offer it (a saved `fast` on a model now offered at Standard
  * alone shows none), and never on a screen that takes none (`allowSpeed` false).
  */
-export function chipFaceOf(row: PickRow | null, v: PickValue, none?: string, label?: string | ((v: PickValue, row: PickRow | null) => string), allowSpeed = true): ChipFace {
+export function chipFaceOf(row: PickRow | null, v: PickValue, none?: string, label?: string | ((v: PickValue, row: PickRow | null) => string), allowSpeed = true, allowSource = true): ChipFace {
   // A saved model that left the catalogue shows by its saved id, in words.
   const name = row ? rowName(row) : v.model ? rowName({ harness: "", model: v.model }) : (none ?? PICK_WORDS.none);
   const effort = v.model ? effortWord(v.effort) : "";
@@ -445,7 +479,10 @@ export function chipFaceOf(row: PickRow | null, v: PickValue, none?: string, lab
   const speed = speedWord(tier);
   const bolts = speed ? speedBolts(tier) : 0;
   const given = typeof label === "function" ? label(v, row) : label;
-  return { row, name, effort, speed, bolts, label: given || [`${PICK_WORDS.title}: ${name}`, effort, speed].filter(Boolean).join(", ") };
+  const source = allowSource && row?.doubled ? (row.provider ?? "") : "";
+  // A screen's own name for the chip says nothing of the source: it is added, so two sources never sound alike.
+  const said = given ? [given, source] : [`${PICK_WORDS.title}: ${name}`, source, effort, speed];
+  return { row, name, effort, speed, source, bolts, label: said.filter(Boolean).join(", ") };
 }
 
 /** The speed a choice carried from another row (as it ran there, `runsAt`) keeps on row `r`: clamped down to what its model and harness offer, never up; none on a screen with no speed. */
@@ -461,6 +498,7 @@ export function pickRow(r: PickRow, effort: string | null, was: PickValue | null
   const out: PickValue = { model: r.model, harness: r.harness, effort: keptEffort(effort, r.efforts ?? []) };
   const kept = was && was.model === r.model ? speedOn(r, was.speed, speeds) : null;
   if (kept) out.speed = kept;
+  if (r.source) out.source = r.source;
   return out;
 }
 
@@ -472,6 +510,7 @@ export function swapHarness(r: PickRow, effort: string | null, speed: string | n
   const out: PickValue = { model: r.model, harness: r.harness, effort: keptEffort(effort, r.efforts ?? []) };
   const kept = speedOn(r, speed, speeds);
   if (kept) out.speed = kept;
+  if (r.source) out.source = r.source;
   return out;
 }
 

@@ -865,6 +865,9 @@ fn last_bytes(text: &str, max: usize) -> &str {
 struct Batch {
     debounce: Duration,
     coalesce: bool,
+    /// Never leaves a line out: what has gathered goes at once when the next
+    /// line would not fit beside it.
+    whole: bool,
     last_flush: Option<Instant>,
     pending: Vec<String>,
     bytes: usize,
@@ -874,7 +877,15 @@ struct Batch {
 
 impl Batch {
     fn new(debounce: Duration, coalesce: bool) -> Self {
-        Self { debounce, coalesce, last_flush: None, pending: Vec::new(), bytes: 0, dropped: 0, deadline: None }
+        Self { debounce, coalesce, whole: false, last_flush: None, pending: Vec::new(), bytes: 0, dropped: 0, deadline: None }
+    }
+
+    /// One that gathers for `debounce` and leaves no line out, however many
+    /// come at once: for a trigger several listen to, whose filters the hub
+    /// reads ([`pill_proto::wire::IntegrationTriggerRun::shared`]). A line
+    /// left out here might be the one another waits for.
+    fn whole(debounce: Duration) -> Self {
+        Self { whole: true, ..Self::new(debounce, true) }
     }
 
     /// A line: what to send now, if anything.
@@ -895,6 +906,13 @@ impl Batch {
         if self.pending.len() < ROUTINE_WATCH_EVENT_PAYLOADS_MAX && self.bytes + payload.len() <= ROUTINE_PAYLOAD_MAX {
             self.bytes += payload.len();
             self.pending.push(payload);
+        } else if self.whole {
+            // Its deadline stands for the line that begins the next.
+            let full = std::mem::replace(&mut self.pending, vec![payload]);
+            self.bytes = self.pending[0].len();
+            self.last_flush = Some(now);
+            self.deadline = Some(now + self.debounce);
+            return Some((full, std::mem::take(&mut self.dropped)));
         } else {
             self.dropped = self.dropped.saturating_add(1);
         }
@@ -1207,6 +1225,15 @@ impl RoutineSupervisor {
         // Every one stopped has ended, its group and folder gone, before
         // anything starts in its place.
         futures::future::join_all(stopping).await;
+        // What a trigger goes on from is taken over before any starts: the
+        // watcher it was kept for may start again on another trigger here.
+        for (routine, spec) in wanted.iter().filter(|(routine, _)| !held.by_routine.contains_key(*routine)) {
+            if let Some(run) = spec.integration.as_ref().filter(|run| !run.adopt.is_empty())
+                && let Err(why) = self.inner.trigger_store().and_then(|store| integration_triggers::adopt(&store, routine.as_str(), run))
+            {
+                tracing::warn!(routine = %routine, "what a trigger kept could not be taken over; it starts afresh: {why}");
+            }
+        }
         for (routine, spec) in wanted {
             if held.by_routine.contains_key(&routine) {
                 continue;
@@ -1813,6 +1840,23 @@ mod tests {
         assert_eq!(batch.flush(start + Duration::from_secs(2)), None);
         // Without coalescing: the first goes, the rest of the window is
         // dropped and counted in the next one sent; nothing waits.
+        // One several listen to leaves nothing out: full, it goes at once.
+        let mut whole = Batch::whole(Duration::from_millis(100));
+        assert_eq!(whole.push("a".into(), start), Some((vec!["a".to_owned()], 0)));
+        let mut sent = Vec::new();
+        for i in 0..(2 * ROUTINE_WATCH_EVENT_PAYLOADS_MAX + 6) {
+            if let Some((lines, dropped)) = whole.push(format!("w{i}"), start + Duration::from_millis(1)) {
+                assert_eq!((lines.len(), dropped), (ROUTINE_WATCH_EVENT_PAYLOADS_MAX, 0));
+                sent.extend(lines);
+            }
+        }
+        let big = "x".repeat(ROUTINE_PAYLOAD_MAX - 10);
+        let (lines, _) = whole.push(big.clone(), start + Duration::from_millis(2)).expect("no room beside it");
+        assert_eq!(lines.len(), 6);
+        sent.extend(lines);
+        sent.extend(whole.flush(start + Duration::from_millis(200)).unwrap().0);
+        assert_eq!(sent, (0..2 * ROUTINE_WATCH_EVENT_PAYLOADS_MAX + 6).map(|i| format!("w{i}")).chain([big]).collect::<Vec<_>>(), "each once, in order");
+
         let mut each = Batch::new(Duration::from_secs(1), false);
         assert_eq!(each.push("a".into(), start), Some((vec!["a".to_owned()], 0)));
         for i in 0..1000 {

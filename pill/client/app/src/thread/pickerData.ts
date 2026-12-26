@@ -17,6 +17,7 @@ import type { Model } from "../model";
 import { useRows } from "../sync";
 import { useAuthOf } from "../settings/Auth";
 import type { Auth } from "../settings/harnessAuth";
+import { routingRead } from "../settings/sourcesOn";
 import { useMemberFavs } from "../kit/ModelPicker";
 import type { Favs } from "../kit/ModelPicker";
 import type { PickRow as KitRow, RowIndex } from "../kit/modelPick";
@@ -71,10 +72,10 @@ function make(m: Model): PickerData {
   const [placed, setPlaced] = createSignal(false, { ownedWrite: true });
   const running = useRows("thread", () => (placed() ? { kind: "thread", where: { state: "running" } } : null));
   const authOf = (harness: string) => auths().get(harness) ?? auth(harness);
-  // Each harness's own choice of models (`routing.harness_models`): the catalogue is worked out again only when that changes,
-  // not on every other change of the workspace's routing.
-  const harnessModelsOf = (r: unknown) => JSON.stringify((r as Row | null | undefined)?.harness_models ?? null);
-  const routing = createMemo(() => (m.workspace()?.routing as unknown) ?? null, { equals: (a, b) => a === b || harnessModelsOf(a) === harnessModelsOf(b) });
+  // Each harness's own choice of models (`routing.harness_models`) and its several sources (`harness_sources`): the
+  // catalogue is worked out again only when one of those changes, not on every other change of the workspace's routing.
+  const harnessModelsOf = (r: unknown) => JSON.stringify([(r as Row | null | undefined)?.harness_models ?? null, (r as Row | null | undefined)?.harness_sources ?? null]);
+  const routing = createMemo(() => routingRead(m.workspace()?.routing) as unknown, { equals: (a, b) => a === b || harnessModelsOf(a) === harnessModelsOf(b) });
   // The catalogue, once for every picker (`pickRows.ts`).
   const cat = makeCatalogue({ models: m.models, added, accounts, authOf, pillRouter, routing });
   return {

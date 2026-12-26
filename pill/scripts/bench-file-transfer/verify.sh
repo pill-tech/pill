@@ -64,7 +64,7 @@ step "@pill/sync stand-ins (release) and the tunnel / pacer / relay-line tests"
     || CARGO_BUILD_JOBS=1 cargo build --quiet --release --locked --manifest-path ../../Cargo.toml -p pill-sync --example stand_in --example stand_in_node >"$log" 2>&1 || { tail -40 "$log"; exit 1; }
   cargo build --quiet --release --locked --manifest-path ../../Cargo.toml -p pill-link-server --bin pill-link >"$log" 2>&1 \
     || CARGO_BUILD_JOBS=1 cargo build --quiet --release --locked --manifest-path ../../Cargo.toml -p pill-link-server --bin pill-link >"$log" 2>&1 || { tail -40 "$log"; exit 1; }
-  npx tsc -p .
+  node node_modules/typescript/bin/tsc -p .
   tests=(relay relay-v2 relay-fragment-liveness relay-pace pace real-hub direct-origin version binary-bytes frames)
   files=()
   for t in "${tests[@]}"; do files+=("dist/test/$t.test.js"); done

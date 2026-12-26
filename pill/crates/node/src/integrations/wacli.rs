@@ -83,9 +83,6 @@ pub(crate) const TAIL_PAGES_MOST: usize = 10;
 /// The most LIDs one `contacts resolve` is asked for; more are asked for in
 /// as many runs as it takes.
 pub(crate) const RESOLVE_MOST: usize = 64;
-/// What a read resolves a LID into: a filter on one of these cannot be read
-/// of an event whose LIDs could not be asked for.
-pub(crate) const JID_FIELDS: [&str; 4] = ["chat_jid", "chat_lid", "sender_jid", "sender_lid"];
 /// What the sync said last, kept to tell why it ended.
 const STDERR_TAIL: usize = 4096;
 /// How long a run waits for the sync to make way.

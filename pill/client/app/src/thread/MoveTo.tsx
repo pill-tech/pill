@@ -78,7 +78,7 @@ function moveBack(thread: string, to: MoveRow, title: string | undefined, first:
   void Promise.all([backMoved, first]).then(([{ ok, reason }, moved]) => {
     if (!moved.ok) return;
     if (ok) {
-      const action: ToastAction | undefined = showingThread(to.id, thread) ? undefined : { label: "Open", run: () => openThread(thread, to.id) };
+      const action: ToastAction | undefined = showingThread(to.id, thread) ? undefined : { label: "Open", run: () => openThread(thread, to.id, { under: null }) };
       return void toast({ text: `Moved back to ${to.name}`, subtitle: title, ...(action ? { action } : {}) });
     }
     const said = reason && reason !== fallback ? reason : "";

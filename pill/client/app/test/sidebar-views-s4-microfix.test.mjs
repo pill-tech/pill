@@ -114,7 +114,8 @@ test("m2 + m3: a typed sign-in adapter, and pageAuth told to the View", () => {
   assert.match(src, /const authClient: AuthClient = \{/);
   for (const call of ["pageAuthStatus", "pageAuthConnect", "pageAuthDisconnect", "onSidebarPageAuthChanged"]) assert.match(src, new RegExp(`${call}: \\([^)]*\\) => the\\(\\)\\.${call}\\(`));
   assert.match(src, /createHostAuth\(\{ client: authClient,/);
-  assert.match(src, /memberStore: member,\s*pageAuth: the\(\)\.hasFeature\("sidebar_page_auth"\),/);
+  // Never told of an earlier version looked at: it is offered no sign-in at all.
+  assert.match(src, /memberStore: member,\s*pageAuth: untrack\(preview\) === null && the\(\)\.hasFeature\("sidebar_page_auth"\),/);
 });
 
 // #50508: the View screen's bar says no "Updated … ago" under its title. That was the View's own edit time, read as

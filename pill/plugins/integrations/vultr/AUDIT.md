@@ -43,6 +43,13 @@ No other flag reaches another host or loads code. `instance create --userdata-fi
 
 None. The manifest declares no triggers, and no subcommand opens an inbound listener or tunnel.
 
+## Triggers
+
+None yet. `instances.status_changed`, a poll of `vultr-cli instance list -o json`, is held back.
+
+- Vultr's API schema gives each listed instance a `default_password`, readable for ten minutes after it is made, and a `kvm` link to its console. `govultr`'s `Instance` has both, and `vultr-cli` prints the whole of it (`cmd/instance/printer.go`, v3.12.0), with no flag that leaves a field out.
+- A trigger hands the whole item on in `snapshot`, so the event for a new instance could carry its root password into a routine. It waits until a trigger can name the fields it passes on.
+
 ## Levels
 
 Vultr API keys are not scoped: a key reaches all its (sub-)user may. `capability_tiers` is `["standard"]`; the sign-in hint points the member at a sub-user with only the permissions agents need, and an IP-restricted key.

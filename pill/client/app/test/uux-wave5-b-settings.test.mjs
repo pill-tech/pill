@@ -38,8 +38,9 @@ const COMMANDS = {
 const commandsOf = (src) => [...new Set([...src.matchAll(/"((?:device|token|workspace|harness|account|api_provider|pill_router|dictation|reach|places|node|fleet)\.[a-z_]+)"/g)].map((m) => m[1]))].sort();
 
 test("each file still sends every command it sent before; Devices adds device.rename, Models the two that moved from the window (Install, Default model) harness.set_model and harness.set (Behavior)", () => {
-  // pill-router's page and its connect page put harnesses on it and take them off (`harness.set_auth`, #39412).
-  const added = { Devices: ["device.rename"], Harnesses: ["harness.add", "harness.set", "harness.set_model", "workspace.set_default_model"], PillRouter: ["harness.set_auth"] };
+  // pill-router's page and its connect page put harnesses on it and take them off (`harness.set_auth`, #39412;
+  // `harness.set_sources` for one on several sources).
+  const added = { Devices: ["device.rename"], Harnesses: ["harness.add", "harness.set", "harness.set_model", "workspace.set_default_model"], PillRouter: ["harness.set_auth", "harness.set_sources"] };
   for (const f of FILES) assert.deepEqual(commandsOf(tsx[f]), [...COMMANDS[f], ...(added[f] ?? [])].sort(), f);
 });
 

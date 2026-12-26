@@ -64,7 +64,9 @@
 //!   hub's program: beside it, in `share/pill`, or in a macOS app's
 //!   `Resources`), `index.html` for a route; the app's sandbox host page
 //!   (`/sandbox/frame.html`) under a policy of its own
-//!   ([`SANDBOX_FRAME_CSP`], [`SANDBOX_FRAME_CONNECTIONS`]). A text file of the app (its
+//!   ([`SANDBOX_FRAME_CSP`], [`SANDBOX_FRAME_CONNECTIONS`]), and the page an
+//!   OAuth server sends a browser back to where the screen has no straight
+//!   line to its hub (`/oauth/callback`, [`OAUTH_BOUNCE_CSP`]). A text file of the app (its
 //!   pages, scripts, styles, SVG, JSON, WebAssembly) or a raw TrueType font
 //!   (`.ttf`, never `.woff2`, which is compressed already) is sent gzipped to a
 //!   browser that takes gzip ([`accepts_gzip`]), and every such answer says
@@ -210,6 +212,18 @@ pub const SANDBOX_FRAME_CONNECTIONS: (&str, &str) = ("connection-allowlist", "()
 
 /// Where the sandbox host page is in the app's folder.
 const SANDBOX_FRAME: [&str; 2] = ["sandbox", "frame.html"];
+
+/// The `content-security-policy` of the static page a sign-in's browser
+/// comes back to ([`OAUTH_BOUNCE`]), as the static host's
+/// (`client/app/public/_headers`): its one script and its style, each pinned
+/// by its hash, and nothing else. It connects nowhere either
+/// ([`SANDBOX_FRAME_CONNECTIONS`]).
+pub const OAUTH_BOUNCE_CSP: &str = "default-src 'none'; script-src 'sha256-EPzktzIsQfZBlnRNhe46HdYnDWpSMPdMyWw4VpgEH7g='; style-src 'sha256-+LmHPUNLcucfvEDrfTU8TpKRchI57qP2Zxh+abRISvc='; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+
+/// Where that page is in the app's folder. Answered at `/oauth/callback`
+/// too ([`crate::remote_mcp_oauth::BOUNCE_CALLBACK_PATH`]), never the app's
+/// own page there: its address holds the one-time code.
+const OAUTH_BOUNCE: [&str; 2] = ["oauth", "callback.html"];
 
 /// Vite's content-hashed files under `/assets/`: a name is never reused for
 /// other bytes, so they are kept for a year and never asked about again.
@@ -806,9 +820,10 @@ struct AppFile {
     /// `/%61ssets/…` are, and `/assets/foo`, which falls back to
     /// `index.html`, is not).
     hashed: bool,
-    /// The sandbox host page ([`SANDBOX_FRAME`]), decided as `hashed` is:
-    /// from where the file is on disk.
-    sandbox_frame: bool,
+    /// One of the app's pages with a policy of its own (the sandbox host
+    /// page, [`SANDBOX_FRAME`]; a sign-in's return, [`OAUTH_BOUNCE`]),
+    /// decided as `hashed` is: from where the file is on disk.
+    own_policy: Option<&'static str>,
 }
 
 /// [`app_file`], saying too whether the file is a hashed asset: decided
@@ -820,8 +835,10 @@ fn resolve_app_file(root: &Path, path: &str) -> Option<AppFile> {
         return None;
     }
     let relative = decoded.trim_start_matches('/');
-    let candidate = root.join(relative);
-    let is_route = relative.is_empty() || Path::new(relative).extension().is_none();
+    let bounce = relative == crate::remote_mcp_oauth::BOUNCE_CALLBACK_PATH.trim_start_matches('/');
+    let candidate = if bounce { root.join(OAUTH_BOUNCE.join("/")) } else { root.join(relative) };
+    // An app built without that page has none: never its own in its place.
+    let is_route = !bounce && (relative.is_empty() || Path::new(relative).extension().is_none());
     let fallback = is_route && !candidate.is_file();
     let file = if fallback { root.join("index.html") } else { candidate };
     // Symlinks out of the folder are not followed out of it.
@@ -832,8 +849,15 @@ fn resolve_app_file(root: &Path, path: &str) -> Option<AppFile> {
     }
     let inside = real.strip_prefix(&base).ok();
     let hashed = !fallback && inside.and_then(|inside| inside.components().next()).is_some_and(|first| first.as_os_str() == "assets");
-    let sandbox_frame = !fallback && inside.is_some_and(|inside| inside.components().map(|c| c.as_os_str()).eq(SANDBOX_FRAME.iter().map(std::ffi::OsStr::new)));
-    Some(AppFile { file: real, hashed, sandbox_frame })
+    let is = |page: [&str; 2]| !fallback && inside.is_some_and(|inside| inside.components().map(|c| c.as_os_str()).eq(page.iter().map(std::ffi::OsStr::new)));
+    let own_policy = if is(SANDBOX_FRAME) {
+        Some(SANDBOX_FRAME_CSP)
+    } else if is(OAUTH_BOUNCE) {
+        Some(OAUTH_BOUNCE_CSP)
+    } else {
+        None
+    };
+    Some(AppFile { file: real, hashed, own_policy })
 }
 
 /// A path or query's `%XX` escapes decoded; none when one is not written
@@ -993,15 +1017,15 @@ impl Front {
                 let Some(root) = &self.app else {
                     return write_response(stream, 404, "text/plain", &[], b"This hub serves no app (PILL_HUB_APP)", head_only, keep_alive).await;
                 };
-                let Some(AppFile { file, hashed, sandbox_frame }) = resolve_app_file(root, path) else {
+                let Some(AppFile { file, hashed, own_policy }) = resolve_app_file(root, path) else {
                     return write_response(stream, 404, "text/plain", &[], b"", head_only, keep_alive).await;
                 };
                 let kind = kind_of(&file);
                 let referrer = ("referrer-policy", "no-referrer");
                 let mut headers = if hashed { vec![("cache-control", ASSET_CACHE), referrer] } else { vec![PAGE_CACHE[0], PAGE_CACHE[1], referrer] };
                 if kind.starts_with("text/html") {
-                    headers.push(("content-security-policy", if sandbox_frame { SANDBOX_FRAME_CSP } else { APP_CSP }));
-                    if sandbox_frame {
+                    headers.push(("content-security-policy", own_policy.unwrap_or(APP_CSP)));
+                    if own_policy.is_some() {
                         headers.push(SANDBOX_FRAME_CONNECTIONS);
                     }
                 }
@@ -1985,6 +2009,46 @@ mod tests {
             let (head, _) = asked(&front, &get("GET", path)).await;
             assert_eq!(policies(&head), [APP_CSP.to_ascii_lowercase()], "{path}: {head}");
             assert!(!head.contains("connection-allowlist"), "the app's own pages are not held to it: {path}: {head}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Where a screen with no straight line to its hub has a sign-in come
+    /// back: the static page, with the code in its address, under its own
+    /// policy and never the app's page.
+    #[tokio::test]
+    async fn a_sign_ins_static_return_page_runs_its_one_script_and_is_never_stored() {
+        use base64::Engine as _;
+        use sha2::Digest as _;
+        let page = include_str!("../../../client/app/public/oauth/callback.html");
+        for tag in ["script", "style"] {
+            let text = page.split_once(&format!("<{tag}>")).unwrap().1.split_once(&format!("</{tag}>")).unwrap().0;
+            let hash = base64::engine::general_purpose::STANDARD.encode(sha2::Sha256::digest(text.as_bytes()));
+            assert!(OAUTH_BOUNCE_CSP.contains(&format!("{tag}-src 'sha256-{hash}';")), "{tag} changed: pin it anew, here and in _headers: {hash}");
+        }
+        assert!(!OAUTH_BOUNCE_CSP.contains("unsafe"));
+        let dir = std::env::temp_dir().join(format!("pill-front-bounce-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("oauth")).unwrap();
+        std::fs::write(dir.join("index.html"), "<html>").unwrap();
+        std::fs::write(dir.join("oauth/callback.html"), page).unwrap();
+        let front = Front { app: Some(dir.clone()), version: "0.0.0".into(), fleet: None, ids: HubIds::default(), streams: None, gzipped: GzipCache::default(), remote_mcp_oauth: None };
+        for path in ["/oauth/callback", "/oauth/callback?code=c&state=s", "/oauth/callback.html?error=access_denied"] {
+            let (head, body) = asked(&front, &get("GET", path)).await;
+            assert!(head.starts_with("http/1.1 200 "), "{path}: {head}");
+            assert_eq!(policies(&head), [OAUTH_BOUNCE_CSP.to_ascii_lowercase()], "{path}: {head}");
+            assert!(has(&head, "cache-control: no-store, no-cache, must-revalidate") && has(&head, "referrer-policy: no-referrer") && has(&head, "connection-allowlist: ()"), "{head}");
+            assert!(body.contains("Sign-in failed"), "{path}");
+        }
+        for path in ["/oauth", "/oauth/other", "/oauth/callback/more"] {
+            assert_eq!(policies(&asked(&front, &get("GET", path)).await.0), [APP_CSP.to_ascii_lowercase()], "{path}");
+        }
+        // An app folder without the page: nothing, never the app's own page
+        // with the code in its address.
+        std::fs::remove_file(dir.join("oauth/callback.html")).unwrap();
+        for path in ["/oauth/callback?code=c&state=s", "/oauth/callback.html?code=c&state=s"] {
+            let (head, body) = asked(&front, &get("GET", path)).await;
+            assert!(head.starts_with("http/1.1 404 ") && body.is_empty(), "{path}: {head}");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

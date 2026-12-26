@@ -4,8 +4,8 @@
 // from the live `place()` meanwhile redrew itself for the thread being moved to, then the thread took its place. Read
 // from here, a screen and its Back stay as they were until the swap.
 //
-// The frame is one value (the place, the entry behind it, whether it was a jump), the main pane's own screen read from
-// it, so a Back never pairs one screen with another's history. It is worked out as the address moves: every move but
+// The frame is one value (the place, the entry behind it, whether it was a jump, what it was opened under), the main pane's
+// own screen read from it, so a Back or a trail never pairs one screen with another's history. It is worked out as the address moves: every move but
 // one to a thread not held yet reads the same as the live place, in the same step. With no main pane mounted (a unit
 // test, a screen drawn alone) each reader is the live one.
 //
@@ -13,20 +13,25 @@
 // the old screen during the wait never writes over the move under way.
 
 import { createSignal, type Accessor } from "solid-js";
-import { canGoBackHistory, currentEntryIsJump, hashOf, place, previousPlace, upOf, type Place, type Screen } from "../route";
+import { canGoBackHistory, currentEntryIsJump, currentUnder, hashOf, place, previousPlace, upOf, type Place, type Screen, type Under } from "../route";
 
-/** What the main pane shows: its place, the entry behind it in this session, and whether it was opened by a jump. */
+/** What the main pane shows: its place, the entry behind it in this session, whether it was opened by a jump, and what under. */
 export interface ShownFrame {
   place: Place;
   previous: Place | null;
   jump: boolean;
+  /** Left out when it is its default parent. */
+  under?: Under;
 }
 
 const key = (p: Place | null): string => (p ? hashOf(p) : "");
 
-/** Two frames that would draw the same: one address, one entry behind, one way in. */
+/** What a screen was opened under, as the addresses it holds. */
+const underKey = (u: Under | null | undefined): string => (u ? `${key(u.at)} ${underKey(u.under)}` : "");
+
+/** Two frames that would draw the same: one address, one entry behind, one way in, opened under the same. */
 export function sameShownFrame(a: ShownFrame, b: ShownFrame): boolean {
-  return key(a.place) === key(b.place) && key(a.previous) === key(b.previous) && a.jump === b.jump;
+  return key(a.place) === key(b.place) && key(a.previous) === key(b.previous) && a.jump === b.jump && underKey(a.under) === underKey(b.under);
 }
 
 const [host, setHost] = createSignal<{ owner: object; frame: Accessor<ShownFrame> } | null>(null, { ownedWrite: true });
@@ -67,16 +72,22 @@ export function shownEntryIsJump(): boolean {
   return h ? h.frame.jump : currentEntryIsJump();
 }
 
+/** What the screen shown was opened under, when that is not its default parent (`currentUnder`). */
+export function shownUnder(): Under | null {
+  const h = held();
+  return h ? (h.frame.under ?? null) : currentUnder();
+}
+
 /**
  * The screen above the one shown (`upOf`). A screen says its own (`setUpPlace`) once it is drawn, which only moves the
  * stack's tick: it is heard here (`canGoBackHistory` reads the tick) without the shown place moving with the live one.
  */
 export function shownUpOf(): Place | null {
   canGoBackHistory();
-  return upOf(shownPlace());
+  return upOf(shownPlace(), shownUnder());
 }
 
 // For the tests only.
 if ((globalThis as { __PILL_TEST__?: boolean }).__PILL_TEST__) {
-  (globalThis as { __pillShown?: unknown }).__pillShown = { shownPlace, shownPreviousPlace, shownEntryIsJump };
+  (globalThis as { __pillShown?: unknown }).__pillShown = { shownPlace, shownPreviousPlace, shownEntryIsJump, shownUnder };
 }

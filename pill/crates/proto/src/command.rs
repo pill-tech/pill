@@ -278,6 +278,10 @@ pub struct RoleModel {
     /// The speed (service tier) it runs at: None, `standard`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speed: Option<String>,
+    // OpenCode or Pi's source, for `project.create` alone. Out of the tool's schema: a member's to choose.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub source: Option<String>,
 }
 
 impl RoleModel {
@@ -319,6 +323,7 @@ impl RoleModel {
                 harness: chosen.harness.clone(),
                 effort: chosen.effort.clone(),
                 speed: None,
+                source: None,
             });
         }
         // A speed is picked for one thread, never carried to another.
@@ -360,6 +365,7 @@ impl RoleModel {
                 harness: chosen.harness.clone(),
                 effort: chosen.effort.clone(),
                 speed: None,
+                source: None,
             });
         }
         Self::workspace_default_with(workspace, harnesses, models, last_used, runs)
@@ -389,6 +395,7 @@ impl RoleModel {
                     harness: Some(harness.name.clone()),
                     effort: None,
                     speed: None,
+                    source: None,
                 });
             }
         }
@@ -405,6 +412,7 @@ impl RoleModel {
                 harness,
                 effort: None,
                 speed: None,
+                source: None,
             })
         })
     }
@@ -8380,7 +8388,7 @@ commands! {
     "member.seen" => MemberSeen(MemberSeen), Member, None, "Mark a list (the Inbox, `needs_you`) read up to a revision, for every device of the member's. `what_changed` is a legacy wire key no screen writes.";
     "member.whats_new_seen" => MemberWhatsNewSeen(MemberWhatsNewSeen), Member, None, "Mark the What's New of a release dismissed, for every device of the member's: the member's own mark, never another's. A release version (semver); the mark only moves forward, an older release is skipped.";
     "member.mark_in_app_read" => MemberMarkInAppRead(MemberMarkInAppRead), Member, None, "Mark the member's In-app chat with his assistant read up to a time, for every device of his: his unread count and badge clear everywhere and the chat's notifications leave his other devices. His own mark, never another's; it only moves forward.";
-    "member.set_ui_prefs" => MemberSetUiPrefs(crate::ui_prefs::MemberSetUiPrefs), Member, None, "Change the member's own UI preferences, for every device of his, never another member's: Search's category order and folding, the sidebar's section order and folding, starred models, whether Settled outcomes, threads and discussions are hidden (Search still finds them), and which sidebar sections show (Waiting, Working, Snoozed). A patch: a field left out stays as it was.\n\nFolding merges by key; an order names each entry once, the rest following in the default order; starred models are the whole list (at most 100).";
+    "member.set_ui_prefs" => MemberSetUiPrefs(crate::ui_prefs::MemberSetUiPrefs), Member, None, "Change the member's own UI preferences, for every device of his, never another member's: Search's category order and folding, the sidebar's section order and folding, starred models, whether Settled outcomes, threads and discussions are hidden (Search still finds them), and which sidebar sections show (Waiting, Working, Snoozed). A patch: a field left out stays as it was.\n\nFolding merges by key; an order names each entry once, the rest following in the default order; starred models are the whole list (at most 100). `appearance` is how the app looks to him (theme, accent, fonts, code line wrap, terminal colors and at most 16 themes of his own): a patch itself, where `null` goes back to the default.";
     "member.set_notification_prefs" => MemberSetNotificationPrefs(crate::notifications::MemberSetNotificationPrefs), Member, None, "Change the member's own notification choices, for every device of his, never another member's: `enabled`, `categories`, `quiet_hours`, `suppress_when_focused_elsewhere` (quiet while another device is in use), `badge_source`, `preview_privacy`, `sound`, `category_sounds`, and per-device and per-project overrides (`null` lets one go). A patch: a field left out stays as it was.\n\nCategories `inbox_notices`, `inbox_asks_blocking`, `thread_done`, `discussion_done` (discussions listed under the member's Discussions, Hive's he took up included) and `agent_pings` are on unless chosen off; `inbox_asks_nonblocking`, `agent_activity` (discussions still under the project's Agent Activity, told quietly once settled) and `task_done` are off unless chosen on. `in_app_assistant` (the assistant's In-app messages) is on by default and Home's alone, never a project's; `quiet_hours.allow_in_app_assistant` lets it through quiet hours.";
     "device.pair" => DevicePair(DevicePair), Member, None, "Pair a device as the member's own: its name and `public_key` (`sha256:` and the digest of its token, in hex).";
     "device.rename" => DeviceRename(DeviceRename), Member, None, "Rename a device.";
@@ -9793,7 +9801,7 @@ mod tests {
     #[test]
     fn the_model_last_used_goes_before_the_hubs_pick_and_after_the_members_choice() {
         let harnesses = [harness("first", HarnessStatus::Added, Some("first-model"), 1)];
-        let used = |model: &str, effort: Option<&str>| RoleModel { model: model.into(), harness: Some("one".into()), effort: effort.map(str::to_owned), speed: Some("fast".into()) };
+        let used = |model: &str, effort: Option<&str>| RoleModel { model: model.into(), harness: Some("one".into()), effort: effort.map(str::to_owned), speed: Some("fast".into()), source: None };
         let last = [used("newest", Some("high")), used("older", None)];
         let pick = |w: Option<&Workspace>, last: &[RoleModel], runs: &dyn Fn(&str) -> bool| RoleModel::workspace_default_with(w, &harnesses, &[], last, |m, _| runs(m));
         assert_eq!(pick(None, &last, &|_| true), Some(RoleModel { speed: None, ..used("newest", Some("high")) }));

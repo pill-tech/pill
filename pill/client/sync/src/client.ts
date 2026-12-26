@@ -38,11 +38,6 @@ export interface Port {
 /** How long `Pill.start` waits for the worker's engine to be ready before it fails (`StartOptions.startTimeoutMs`). */
 export const START_TIMEOUT_MS = 12_000;
 
-/** The time now on a clock the page and its worker share: each one's own `performance.now()` counts from its own start. */
-function sharedNow(): number {
-  return typeof performance !== "undefined" ? performance.timeOrigin + performance.now() : Date.now();
-}
-
 /** A worker's events beside its messages: it would not load, threw, or sent what cannot be read. */
 interface StartEvents {
   addEventListener?(type: "error" | "messageerror", listener: (event: Event) => void): void;
@@ -423,7 +418,9 @@ export class Pill {
   /** Starts the worker on a hub, and resolves once the copy can be drawn from. */
   static async start(opts: StartOptions): Promise<Pill> {
     // Before anything else: the wait for the engine (`START_TIMEOUT_MS`) is counted from here, the worker's load included.
-    const startedAt = sharedNow();
+    // By the wall clock, which the worker reads too. Not `performance.timeOrigin + performance.now()`: Chromium fixes
+    // `timeOrigin` as each context starts, so the clock set, or the device asleep, since the page loaded parts the two.
+    const startedAt = Date.now();
     const pill = new Pill(opts.worker);
     opts.worker.postMessage({
       op: "init",

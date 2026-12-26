@@ -376,7 +376,9 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   (`api.telegram.org`, media included).
 - **Telegram sign-in.** Only when you connect the Telegram integration, the machine you keep it on
   signs in and runs it over MTProto straight to Telegram's own servers, never through one of
-  Pill's. Signing in by QR code or phone uses Pill's own Telegram app: its ID names the app to
+  Pill's; held in that machine's sandbox, it reaches only the address ranges Telegram publishes,
+  through that machine's own local proxy (see "Integrations called from another machine"). Signing
+  in by QR code or phone uses Pill's own Telegram app: its ID names the app to
   Telegram and gives us no way into an account. The session it gets is your whole account: it is
   kept on that machine alone (`0600`), and never sent to the hub, a screen or us. The phone number,
   code and password you type in Settings go through your hub to that machine and are kept nowhere.
@@ -630,10 +632,20 @@ cannot hold it there (it never runs one unconfined, and the hub says which machi
   and ends the tunnel when its `server_name` names another host (one behind the same CDN address),
   is missing or malformed, or is hidden (Encrypted Client Hello). `CONNECT` to port 80 is refused, so Node's `fetch` (undici), which tunnels even a plain
   `http://` request through `CONNECT`, gets `403` for one; the vendor APIs manifests name are
-  HTTPS. Not inspected: a credential a CLI puts in a plain `http://` request's query string or body
+  HTTPS. An address is reached in one case alone. An integration Pill ships may name public address
+  ranges (`permissions.network_cidrs`, at most 32, IPv4 `/16` or narrower and IPv6 `/32` or
+  narrower) where its service is dialed by address and its protocol is not TLS: today Telegram's
+  14 published ranges, for MTProto. For those the proxy opens a `CONNECT` on port 443 to an address
+  inside one, looks up no name, and passes the bytes on as they are, whatever they carry. Every
+  address in a range is checked public before the call starts, by the hub and again by the machine,
+  and the address asked for once more before it is dialed; an IPv4 address written as IPv6 is
+  refused. A host named by name still carries TLS alone, a plain `http://` or whole `https://`
+  request to any address is still refused, and a plugin of your own that names a range is refused.
+  A machine whose Pill is from before this is never sent such a call: the hub says to update it.
+  Not inspected: a credential a CLI puts in a plain `http://` request's query string or body
   (`?private_token=`, `?api_key=`), which the header check never sees. A CLI whose manifest names
-  no host gets no proxy and no network at all. Every other connection is refused by the OS: on
-  macOS by Seatbelt (which also denies the DNS resolver's and the Keychain's services, and reads of
+  no host and no range gets no proxy and no network at all. Every other connection is refused by
+  the OS: on macOS by Seatbelt (which also denies the DNS resolver's and the Keychain's services, and reads of
   `/Library/Keychains`; `HOME` is never moved); on Linux in a user and network namespace of the
   call's own (no interface but its own loopback), or, where the kernel allows no user namespace, by
   Landlock's TCP rules (Linux 6.7 or later), which let it connect to its proxy's port alone. Both
@@ -862,12 +874,16 @@ with `agent_vault_writes` turned on in `PILL_HUB_FEATURES`.
   `secret_store` has its words hidden too, whatever it is about: a command, a file or the call
   itself. You are told that, and the kind of approval where it is one (`Approve command`), so say no
   unless you expected it. The hub can't take back what the agent itself saw or says again later.
-- **On the machine the agent runs on.** Copies of the call, the value in them, stay there: in the
-  agent's own CLI session, and in Pill's node beside it, which writes down each run
-  (`journals/<chat>.jsonl` in its engine's folder), keeps the chat's own document, and keeps what it
-  sends the hub in its `spool` until about ten minutes after the hub has it. They are readable by
-  your user on that machine. The hub is sent the last of them alone, and takes the value out before
-  it keeps or shows it. Taking it out of the node's copies too is to be done before this is offered.
+- **On the machine the agent runs on.** Pill's node takes the value out before it writes anything
+  there: the log of each run (`journals/<chat>.jsonl` in its engine's folder), the chat's own document
+  and its subagents', the list of what the agent left running in the background, and what waits in its
+  `spool` for the hub. A question that mentions `secret_store` is hidden there too, also where the
+  agent's CLI tells of it as a tool call, and what it says of the value is taken out of the questions
+  asked with it. So is an error of the CLI's that names `secret_store`, in Pill's own log as well. What
+  the agent says again in its own words is not, nor what a command that went well printed.
+  The agent's own CLI is another matter: Claude Code, Codex, OpenCode, Pi and the others each keep
+  session files of their own, the call and its value in them, which Pill does not change. They are
+  readable by your user on that machine, for as long as that CLI keeps them.
 - **An older hub.** Put back in front of the same data, a hub from before this keeps Home's own keys
   from every project rather than opening them to all.
 
@@ -943,6 +959,11 @@ so treat what is in such a thread as you would any text from outside.
 
 In particular, the local key can still list, search and read files on your connected machines through the hub
 with the `files.` reads, such as `files.list_on_node` and `files.read_from_node`. No device is asked for yet.
+
+It can also keep, delete and hand on secrets in the Vault, put an agent-made one's earlier version back, and
+change who may use one without asking (`secret.save`, `secret.delete`, `secret.set_owner`,
+`secret.restore_version`, `secret.set_policy`). No device is asked for there either. With a Vault password set,
+all five also need Settings unlocked with it, which the local key alone cannot do.
 
 `PILL_HUB_DEMO_SEATS=1` in the hub's own environment turns the check off, along with letting the
 local key speak as any thread. It is for demos and tests. Nothing Pill ships sets it, the desktop app

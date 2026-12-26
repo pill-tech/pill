@@ -72,6 +72,7 @@ pub mod repos;
 pub mod rpc;
 pub mod run_journal;
 pub mod runner;
+pub mod sealed_events;
 pub mod wake_trace;
 pub mod wake_update;
 pub mod sessions;

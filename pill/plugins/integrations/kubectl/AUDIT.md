@@ -90,6 +90,18 @@ None kept by Pill. kubectl reads the machine's kubeconfig, as Helm does; the clu
 - No TLS downgrades: `--insecure-skip-tls-verify`, `--tls-server-name` and `--insecure-skip-tls-verify-backend` are refused in every spelling, and no `*_INSECURE` or CA-override variable is set.
 - Calls from other machines and sandboxes are allowed by default, like every connected integration, once a project has an access grant; the owner can turn them off with the "Other machines and sandboxes" switch in Settings. Such calls run on the machine that keeps the kubeconfig, which never leaves it.
 
+## Triggers
+
+None yet. `events.warning` (`kubectl events --all-namespaces --types=Warning -o json`) and `pods.status_changed` (`kubectl get pods --all-namespaces`) are held back.
+
+- **They cannot run as a trigger does.** Pill runs a trigger confined to the hosts its manifest names. A cluster's address is the member's own, so none is named, and the machine's kubeconfig is out of reach.
+- **For when they return, pods need a template.** `-o json` prints each container's `env` values in clear, and 12 pods took 140 KB against Pill's 4 MiB for one output. This prints four fields alone, and `{"items":[]}` for no pods. Run on the pinned v1.38.0 against a local stand-in for the API server; not yet tried through Pill's own argument checks:
+
+  ```
+  -o 'go-template={"items":[{{range $i, $p := .items}}{{if $i}},{{end}}{"uid":"{{$p.metadata.uid}}","name":"{{$p.metadata.name}}","namespace":"{{$p.metadata.namespace}}","phase":"{{$p.status.phase}}"}{{end}}]}'
+  ```
+- `events` sorts oldest first and a poll reads 256 items, so it needs `order: newest_first` to read the newest. `get events` lists every kind in order of namespace, and would miss new ones on a busy cluster.
+
 ## Known gaps and design notes
 
 - Custom resources (cert-manager certificates, Argo CD applications and the like) cannot be named one by one, so reading them needs Standard. Standard also reads Secrets.

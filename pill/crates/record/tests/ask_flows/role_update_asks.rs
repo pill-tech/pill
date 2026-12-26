@@ -762,7 +762,7 @@ fn a_refused_yes_never_tells_the_thread_of_a_sealed_project() {
 #[test]
 fn a_new_projects_roles_keep_an_effort_as_a_roles_change_does() {
     let Setup { mut w, .. } = setup();
-    let on = |effort: &str| Some(RoleModel { model: "careful".into(), harness: Some("the first harness".into()), effort: Some(effort.into()), speed: None });
+    let on = |effort: &str| Some(RoleModel { model: "careful".into(), harness: Some("the first harness".into()), effort: Some(effort.into()), speed: None, source: None });
     let create = |name: &str, hive, workhorse| Command::ProjectCreate(ProjectCreate { id: None, name: name.into(), icon: None, description: None, metadata: None, setup_thread: None, rank: None, hive, workhorse });
     let project: ProjectId = made(&w.ok(w.member(), create("Autumn", on("HIGH"), on("  "))));
     let hive = role_row(&w, &w.project_role(&project, ProjectRole::Hive));
@@ -787,7 +787,7 @@ fn a_stale_default_effort_never_stops_a_new_project() {
     w.ok(w.member(), Command::ModelUpdate(ModelUpdate { model: "careful".into(), names: None, efforts: Some(vec!["low".into()]), accounts: None }));
     let stored = w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().default_model.expect("a default model");
     assert_eq!(stored.effort.as_deref(), Some("high"), "the default keeps the effort it was given");
-    let on = |effort: &str| Some(RoleModel { model: "careful".into(), harness: Some("the first harness".into()), effort: Some(effort.into()), speed: None });
+    let on = |effort: &str| Some(RoleModel { model: "careful".into(), harness: Some("the first harness".into()), effort: Some(effort.into()), speed: None, source: None });
     let create = |name: &str, hive, workhorse| Command::ProjectCreate(ProjectCreate { id: None, name: name.into(), icon: None, description: None, metadata: None, setup_thread: None, rank: None, hive, workhorse });
     let project: ProjectId = made(&w.ok(w.member(), create("Autumn", on("high"), on(" HIGH "))));
     let hive = role_row(&w, &w.project_role(&project, ProjectRole::Hive));

@@ -157,6 +157,9 @@ button.vw-lrow.danger {
   font: var(--u-t-small, inherit);
   font-weight: 600;
 }
+.vw-sheet .vw-h3 {
+  margin-top: 20px;
+}
 .vw-code {
   font: var(--u-t-code, inherit);
 }
@@ -172,18 +175,83 @@ button.vw-lrow.danger {
 }
 
 /* ── Surface 2: All views ───────────────────────────────────────────────────────────────────────────────────── */
-.vw-index .vw-group + .vw-group {
-  margin-top: 20px;
+.vw-find {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 20px;
+}
+/* Beside its kinds the field is 360px at most; in a pane too narrow for both on one row (under 520px, an iPad's upright
+   one) it has a row to itself, and takes all of it, as the list under it does. */
+.vw-find > .u-search {
+  flex: 1 1 220px;
+  max-width: max(360px, (520px - 100%) * 999);
+}
+.vw-groups {
+  container: vw-groups / inline-size;
+}
+/* The first group stands at the column's own top, on a phone too (its kit puts 28px over every section). */
+.vw-index .vw-groups > .vw-group.vw-group {
+  margin-top: 0;
+}
+.vw-index .vw-groups > .vw-group + .vw-group.vw-group {
+  margin-top: 28px;
 }
 .vw-index .vw-group > h2 {
-  margin: 12px 0 4px;
+  margin: 0 0 4px;
+  padding-inline-start: 8px;
+}
+html[data-u-at="phone"] .vw-index .vw-group > h2 {
+  padding-inline-start: 0;
+}
+.vw-gn {
+  margin-inline-start: 4px;
+  font: var(--u-t-small, inherit);
+  font-variant-numeric: tabular-nums;
+}
+.vw-ls > span:empty {
+  display: none;
+}
+.vw-ver,
+.vw-when {
+  font-variant-numeric: tabular-nums;
 }
 .vw-irow {
   padding: 0;
 }
-/* On a desktop or an iPad the ledger keeps a reading measure: a row's ⋯ stays near its name. */
-html:not([data-u-at="phone"]) .vw-index .vw-group {
-  max-width: 720px;
+/* With room for them (the pane, not the window), a row's facts are columns of one line: the ledger runs the page's
+   measure and twice the rows are in sight. */
+@container vw-groups (min-width: 720px) {
+  .vw-irow,
+  .vw-irow > .vw-open {
+    min-height: 40px;
+  }
+  .vw-irow .vw-lt {
+    grid-template-columns: minmax(0, 1fr) 120px 56px 160px;
+    align-items: center;
+    column-gap: 16px;
+  }
+  .vw-irow .vw-ls {
+    display: contents;
+    color: var(--u-text-2);
+    font: var(--u-t-small, inherit);
+  }
+  .vw-irow .vw-ls > span {
+    display: block;
+    color: var(--u-text-2);
+    font: var(--u-t-small, inherit);
+  }
+  .vw-irow > .vw-le {
+    justify-content: flex-end;
+    width: 124px;
+  }
+}
+@media (pointer: coarse) {
+  .vw-irow,
+  .vw-irow > .vw-open {
+    min-height: 52px;
+  }
 }
 /* A phone's rows run edge to edge; their hairlines keep both gutters, as every list's do. */
 html[data-u-at="phone"] .vw-index .vw-ledger > li + li {
@@ -227,6 +295,63 @@ html[data-u-at="phone"] .vw-index .vw-ledger > li + li::before {
   height: 20px;
 }
 
+/* What a new View may start from: six shapes, each a flat step to press. */
+.vw-starts {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr));
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.vw-start {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 64px;
+  padding: 12px 16px;
+  border: 0;
+  border-radius: var(--u-r-window, 16px);
+  background: var(--u-step);
+  color: var(--u-text);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+  transition: background-color var(--u-fast, 120ms) ease-out;
+}
+.vw-start > .vw-ic {
+  width: 20px;
+  height: 20px;
+  color: var(--u-text-2);
+}
+.vw-start-t {
+  display: grid;
+  min-width: 0;
+}
+.vw-start-h {
+  overflow: hidden;
+  color: var(--u-text-2);
+  font: var(--u-t-small, inherit);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (hover: hover) {
+  .vw-start:hover {
+    background: color-mix(in srgb, var(--u-text) 6%, var(--u-step));
+  }
+}
+.vw-first {
+  max-width: 720px;
+}
+.vw-first > .u-empty {
+  max-width: none;
+  padding-bottom: 20px;
+}
+.vw-first > .u-btn {
+  margin-top: 12px;
+}
+
 /* ── Surface 3: a View on its own screen ─────────────────────────────────────────────────────────────────────── */
 .vw-screen .u-bar-end:has(> .vw-bar-ic) {
   display: inline-flex;
@@ -236,6 +361,69 @@ html[data-u-at="phone"] .vw-index .vw-ledger > li + li::before {
 .vw-screen .vw-bar-ic {
   display: inline-flex;
   color: var(--u-text-2);
+}
+.vw-screen .u-bar-end > .vw-switch {
+  margin-inline-start: -4px;
+}
+/* The View's icon before its name, the way to another right after it. */
+.vw-screen .u-bar-end:has(.vw-switch) {
+  display: contents;
+}
+.vw-screen .u-bar-who:has(.vw-switch) {
+  align-items: center;
+}
+.vw-screen .u-bar-end > .vw-bar-ic {
+  order: -1;
+}
+.vw-screen .u-bar-end > .vw-switch {
+  order: 1;
+}
+/* How old its data is: one quiet fact in the bar, its word in full ink once something is wrong with it. */
+.vw-data.vw-data {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: var(--u-tap);
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--u-r-pill);
+  background: none;
+  color: var(--u-text-2);
+  font: var(--u-t-small, inherit);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+}
+/* `Data 5 min ago` is one phrase: its two words stand a space apart, not as two facts. */
+.vw-data[data-state="fresh"] {
+  gap: 0.3em;
+}
+.vw-data:not([data-state="fresh"], [data-state="refreshing"]) {
+  background: var(--u-step);
+}
+.vw-data:not([data-state="fresh"], [data-state="refreshing"]) > .vw-data-w {
+  color: var(--u-text);
+}
+.vw-data > .vw-data-at {
+  color: var(--u-text-2);
+}
+.vw-data > .u-ic {
+  width: 16px;
+  height: 16px;
+  color: var(--u-fault);
+}
+@media (hover: hover) {
+  .vw-data:hover {
+    background: var(--u-hover);
+    color: var(--u-text);
+  }
+}
+.vw-dataline {
+  display: flex;
+  padding: 4px calc(var(--u-gutter) - 12px) 0;
+}
+.vw-dataline > .vw-data {
+  margin-inline-start: 12px;
 }
 .vw-stage {
   position: relative;
@@ -284,9 +472,18 @@ html[data-u-at="phone"] .vw-index .vw-ledger > li + li::before {
   align-items: center;
   gap: 8px 16px;
   margin: 8px var(--u-gutter) 0;
-  padding: 8px 8px 8px 12px;
-  border: 1px solid var(--u-rule);
-  border-radius: var(--u-r-panel);
+  padding: 8px 8px 8px 16px;
+  border-radius: var(--u-r-window);
+  background: var(--u-panel);
+}
+/* What stands on one of these flat steps is on a panel: its buttons a step up again, or they would show no face. */
+.vw-approve,
+.vw-pickbar,
+.vw-fellback,
+.vwd {
+  --u-surf: var(--u-panel);
+  --u-step: var(--u-control);
+  --u-hover: color-mix(in srgb, var(--u-control) 60%, transparent);
 }
 .vw-approve-t {
   font-weight: 600;
@@ -327,7 +524,7 @@ html[data-u-at="phone"] .vw-index .vw-ledger > li + li::before {
   gap: 8px;
 }
 /* The live version failed to start and the last good one shows: which and which, Retry and Fix with agent. */
-/* Its words on one line, never broken at the dot: where they and the buttons do not fit, the buttons take a row of
+/* Its two facts on one line, set apart by space: where they and the buttons do not fit, the buttons take a row of
    their own, at the end. */
 .vw-fellback-t {
   display: inline-flex;
@@ -342,8 +539,16 @@ html[data-u-at="phone"] .vw-index .vw-ledger > li + li::before {
   flex: none;
   color: var(--u-fault);
 }
+.vw-previewing > .u-ic {
+  color: var(--u-text-2);
+}
+.vw-fellback-t > b {
+  font: var(--u-t-name, inherit);
+  white-space: nowrap;
+}
 .vw-fellback-t > span {
   overflow: hidden;
+  color: var(--u-text-2);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -357,12 +562,12 @@ html[data-u-at="phone"] .vw-index .vw-ledger > li + li::before {
   z-index: 2;
   transform: translateX(-50%);
   height: var(--u-tap);
-  padding: 0 14px;
-  border: 1px solid var(--u-rule);
+  padding: 0 16px;
+  border: 0;
   border-radius: var(--u-r-pill);
-  background: var(--u-control);
-  color: var(--u-text);
-  font: var(--u-t-ui, inherit);
+  background: var(--u-button);
+  color: var(--u-on-button);
+  font: var(--u-t-name, inherit);
   cursor: pointer;
 }
 /* A phone's swipe back over the frame: a transparent strip at its left edge, under nothing the View draws. */
@@ -392,6 +597,22 @@ html[data-u-at="phone"] .vw-index .vw-ledger > li + li::before {
   padding: 0;
   font: var(--u-t-name);
 }
+.vw-move-find {
+  margin-bottom: 8px;
+}
+.vw-pi {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  color: var(--u-text-2);
+  font: var(--u-t-small, inherit);
+}
+.vw-pi > * {
+  max-width: 20px;
+  max-height: 20px;
+}
 /* Data sources: one group a slot, its heading over its sources, its mode under them. */
 .vw-sources .vw-src + .vw-src {
   margin-top: 24px;
@@ -399,8 +620,8 @@ html[data-u-at="phone"] .vw-index .vw-ledger > li + li::before {
 .vw-src-mode {
   margin-top: 10px;
 }
-/* F3 Data sources: a plain heading per slot over one hairline card of its sources (a check on the one in use), the
-   integrations it could add in a card of their own. */
+/* F3 Data sources: a plain heading per slot over one flat card of its sources, a tone step up from the sheet (a check
+   on the one in use), the integrations it could add in a card of their own. */
 .vw-sources .vw-shead {
   display: flex;
   align-items: baseline;
@@ -418,8 +639,8 @@ html[data-u-at="phone"] .vw-index .vw-ledger > li + li::before {
   font: var(--u-t-small, inherit);
 }
 .vw-card {
-  border: 1px solid var(--u-rule);
   border-radius: var(--u-r-panel, 12px);
+  background: var(--u-control);
   overflow: hidden;
 }
 .vw-card > li + li {
@@ -429,6 +650,10 @@ html[data-u-at="phone"] .vw-index .vw-ledger > li + li::before {
 .vw-card .vw-unavail-row {
   border-radius: 0;
   padding-inline: 12px;
+}
+/* On the card's own tone the sheet's hover would not show: a wash of the ink over it. */
+.vw-card button.vw-lrow:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--u-text) 6%, transparent);
 }
 /* A focus ring inside a card's clipped corners: drawn inside its row, never cut. */
 .vw-card :focus-visible {
@@ -468,11 +693,11 @@ html[data-u-at="phone"] .vw-index .vw-ledger > li + li::before {
   color: var(--u-text-2);
   font: var(--u-t-small, inherit);
 }
-/* F3 change sheet: one hairline card — the item's name, what changes (old → new), the rest of it quietly. Danger is
+/* F3 change sheet: one flat card, a tone step up from the sheet — the item's name, what changes (old → new), the rest of it quietly. Danger is
    the strip's icon and words alone, never a red border or fill. */
 .vw-mcard {
-  border: 1px solid var(--u-rule);
   border-radius: var(--u-r-panel, 12px);
+  background: var(--u-control);
   overflow: hidden;
 }
 .vw-mflag {
@@ -551,22 +776,29 @@ html[data-u-at="phone"] .vw-index .vw-ledger > li + li::before {
   font-weight: 600;
   text-decoration: none;
 }
-/* History: Live ends where Revert's words do (a quiet button's 12px inner edge). */
+/* History: Live ends where Revert's words do (a quiet button's inner edge: 12px, 16px on a phone). */
 .vw-history .vw-le > .vw-tag {
   padding-inline-end: 12px;
+}
+html[data-u-at="phone"] .vw-history .vw-le > .vw-tag {
+  padding-inline-end: 16px;
 }
 .vw-igrid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(40px, 1fr));
   gap: 4px;
 }
+/* A circle, whatever width its column comes to: the chosen one is filled. */
 .vw-ibtn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  justify-self: center;
+  width: 40px;
   height: 40px;
-  border: 1px solid transparent;
-  border-radius: var(--u-r-hover);
+  padding: 0;
+  border: 0;
+  border-radius: var(--u-r-pill);
   background: none;
   color: var(--u-text-2);
   cursor: pointer;
@@ -575,9 +807,10 @@ html[data-u-at="phone"] .vw-index .vw-ledger > li + li::before {
   background: var(--u-hover);
   color: var(--u-text);
 }
-.vw-ibtn[aria-checked="true"] {
-  border-color: var(--u-text);
-  color: var(--u-text);
+.vw-ibtn[aria-checked="true"],
+.vw-ibtn[aria-checked="true"]:hover {
+  background: var(--u-button);
+  color: var(--u-on-button);
 }
 .vw-ibtn .vw-ic {
   width: 20px;
@@ -621,6 +854,7 @@ html[data-u-at="phone"] .vw-unavail-page > .u-bar {
     min-height: 52px;
   }
   .vw-ibtn {
+    width: 44px;
     height: 44px;
   }
   .vw-igrid {
@@ -636,7 +870,7 @@ html[data-u-at="phone"] .vw-unavail-page > .u-bar {
   }
 }
 
-/* ── Surface 6: a View or pin a thread suggested, inline at the end of its flow. Flat: one hairline, no fill, no shadow. */
+/* ── Surface 6: a View or pin a thread suggested, inline at the end of its flow. Flat: one tone step, no line round it, no shadow. */
 .vwd-list {
   display: grid;
   gap: 8px;
@@ -648,11 +882,10 @@ html[data-u-at="phone"] .vw-unavail-page > .u-bar {
   align-items: center;
   column-gap: 12px;
   min-height: var(--u-row-2, 48px);
-  padding: 8px 8px 8px 12px;
-  border: 1px solid var(--u-rule);
-  border-radius: var(--u-r-panel, 12px);
+  padding: 10px 10px 10px 16px;
+  border-radius: var(--u-r-window, 16px);
   color: var(--u-text);
-  background: none;
+  background: var(--u-panel);
 }
 .vwd-ic {
   display: inline-flex;
@@ -875,7 +1108,45 @@ html[data-u-at="phone"] .vw-index .vw-open {
 html[data-u-at="phone"] .vw-index .vw-irow > .vw-le {
   padding-inline-end: calc(var(--u-gutter) - 6px);
 }
-/* A phone's pushed bar centres the title: the View's icon stays in the sidebar row. */
-html[data-u-at="phone"] .vw-screen .u-bar-end:has(> .vw-bar-ic) {
+/* A phone's pushed bar centres the title: the View's icon stays in the sidebar row, the way to another View beside it. */
+html[data-u-at="phone"] .vw-screen .vw-bar-ic {
   display: none;
+}
+html[data-u-at="phone"] .vw-screen .u-bar-who:has(.vw-switch) {
+  grid-template-columns: minmax(0, auto) auto;
+  align-items: center;
+}
+html[data-u-at="phone"] .vw-screen .u-bar-end > .vw-switch {
+  width: 44px;
+  margin-inline: -8px -14px;
+  background: none;
+}
+/* The groups stand in a box of their own, so the phone's edge to edge list is said here too. */
+html[data-u-at="phone"] .vw-index .vw-groups .vw-ledger {
+  margin-inline: calc(var(--u-gutter) * -1);
+}
+/* Beside its name a phone's row has room for the pin's glyph alone; its words stay on one line. */
+html[data-u-at="phone"] .vw-pin1 {
+  width: 44px;
+  min-width: 44px;
+  padding: 0;
+}
+html[data-u-at="phone"] .vw-pin1 > span {
+  display: none;
+}
+html[data-u-at="phone"] .vw-irow .vw-ls {
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
+/* A phone's way to find one is the row's whole width, its kinds under it. */
+html[data-u-at="phone"] .vw-find > .u-search,
+html[data-u-at="phone"] .vw-find > .u-seg {
+  flex: 1 1 100%;
+  max-width: none;
+}
+html[data-u-at="phone"] .vw-starts {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+html[data-u-at="phone"] .vw-start {
+  padding: 12px;
 }

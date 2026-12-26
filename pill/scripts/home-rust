@@ -32,7 +32,8 @@
 #   pill/scripts/home-rust run <id> <command...>
 #       Runs <command> in the source's pill/ on the VM, with boat-rust-env.sh
 #       sourced and sccache on (PILL_HOME_BUILDER_SCCACHE=0 turns it off;
-#       SCCACHE_CACHE_SIZE, default 12G, caps it),
+#       SCCACHE_CACHE_SIZE, default 12G, caps it; PILL_PREFLIGHT=0 runs it
+#       on a full disk too, `cargo clean` say),
 #       detached on the VM and followed from here; prints its output as it
 #       comes and exits with its code.
 #
@@ -357,12 +358,14 @@ case "$cmd" in
     [ $# -ge 2 ] || die "run <id> <command...>"
     id="$1"; shift
     r="run-$(date +%s)-$$"
-    # Both go into a script that runs as root on the VM: checked first.
+    # All three go into a script that runs as root on the VM: checked first.
     sccache_on="${PILL_HOME_BUILDER_SCCACHE:-1}"
     sccache_size="${SCCACHE_CACHE_SIZE:-12G}"
     [[ "$sccache_on" =~ ^[01]$ ]] || die "PILL_HOME_BUILDER_SCCACHE is 0 or 1, not $sccache_on"
+    preflight="${PILL_PREFLIGHT:-1}"
+    [[ "$preflight" =~ ^[01]$ ]] || die "PILL_PREFLIGHT is 0 or 1, not $preflight"
     [[ "$sccache_size" =~ ^[0-9]+[KMGTP]?$ ]] || die "SCCACHE_CACHE_SIZE is a size (12G), not $sccache_size"
-    script="cd $src_root/pill && export PILL_SCCACHE=$sccache_on SCCACHE_CACHE_SIZE=$sccache_size && . scripts/boat-rust-env.sh && $(printf '%q ' "$@")"
+    script="cd $src_root/pill && export PILL_PREFLIGHT=$preflight PILL_SCCACHE=$sccache_on SCCACHE_CACHE_SIZE=$sccache_size && . scripts/boat-rust-env.sh && $(printf '%q ' "$@")"
     vm_sh "$id" "set -euo pipefail; mkdir -p $runs; rm -f $runs/$r.*
       setsid bash -c 'bash -c \"\$1\"; echo \$? >\"\$2.tmp\"; mv \"\$2.tmp\" \"\$2\"' _ $(printf '%q' "$script") $runs/$r.rc >$runs/$r.log 2>&1 </dev/null &
       echo \$! >$runs/$r.pid" >/dev/null || fail "could not start the run on $id"

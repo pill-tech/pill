@@ -4073,8 +4073,9 @@ fn role_rows_seen_in(ctx: &Ctx, row: &Thread, mine: &Reaching, picks_up: Option<
 /// fallbacks, what it may use and pick up), with every row that role
 /// names seen first, and a role's removal (`setup::role_remove_checked`:
 /// never a built-in role, a project's hive or workhorse, or one with
-/// threads, a gate or items), and a project's repositories as written
-/// (`project::repos_ok`: no key in an address). Nothing is written;
+/// threads, a gate or items), a project's repositories as written
+/// (`project::repos_ok`: no key in an address), and a member's own screens
+/// ([`ui_prefs_checked`]). Nothing is written;
 /// anything else is checked by his yes, as before.
 fn proposal_checked(ctx: &Ctx, row: &Thread, mine: &Reaching, command: &Command, directed: bool) -> R<()> {
     match command {
@@ -4124,6 +4125,7 @@ fn proposal_checked(ctx: &Ctx, row: &Thread, mine: &Reaching, command: &Command,
         // of a provider the thread reaches, never told of another.
         Command::SandboxProviderUpdate(a) => super::places::linux_sizing_checked(ctx, mine, a),
         Command::NodeSetSkills(a) => super::upkeep::node_set_skills_checked(a),
+        Command::MemberSetUiPrefs(a) => ui_prefs_checked(ctx, row, a),
         Command::NodeSetMcpServers(a) => super::upkeep::node_set_mcp_servers_checked(a),
         // A speed is the member's alone to pick (`run::may_choose_speed`):
         // never one a thread names, asked (the ask shows the model alone)
@@ -4132,6 +4134,32 @@ fn proposal_checked(ctx: &Ctx, row: &Thread, mine: &Reaching, command: &Command,
         Command::WorkspaceSetAssistantModel(a) if a.speed.as_deref().is_some_and(super::run::non_standard_speed) => no(Rejected::MembersOnly { command: "workspace.set_assistant_model".into() }),
         _ => Ok(()),
     }
+}
+
+/// Whose screens a change `row` asks for would be of: the member's whose
+/// word its turn carries; with no word it is asked of whoever answers, so
+/// any member's.
+pub(super) fn screens_of(ctx: &Ctx, row: &Thread) -> R<Vec<Member>> {
+    Ok(match super::direct::told(ctx, row)? {
+        Some(auth) => vec![ctx.need::<Member>(auth.member.as_str())?],
+        None => ctx.list::<Member>("revoked = 0", &[])?,
+    })
+}
+
+/// A change of a member's own screens, refused before it is asked where
+/// his yes would refuse it (a color that is none, a theme that is not
+/// there), weighed over what he has set: refused only where the yes of none
+/// it may be asked of ([`screens_of`]) could apply it.
+fn ui_prefs_checked(ctx: &Ctx, row: &Thread, a: &pill_proto::ui_prefs::MemberSetUiPrefs) -> R<()> {
+    let members = screens_of(ctx, row)?;
+    let mut why = None;
+    for member in &members {
+        match pill_proto::ui_prefs::apply_patch(member.ui_prefs.as_ref(), a) {
+            Ok(_) => return Ok(()),
+            Err(reason) => why = why.or(Some(reason)),
+        }
+    }
+    why.map_or(Ok(()), invalid)
 }
 
 /// Whether a setting's ask title names the project it is in already

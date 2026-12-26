@@ -341,14 +341,26 @@ html[data-frame="phone"] .u-actionbar > .u-btn { flex: 1 1 0; }
    with the table. A grid's or a long table's own element with a class or a style may be that box: it keeps its tone in.
    An empty style (`style.display` set and cleared leaves one) is none. */
 .u-table { width: 100%; border-collapse: separate; border-spacing: 0; font-variant-numeric: tabular-nums; }
-.u-table, .u-vt { --_out: 0px; --_pad: 12px; }
+.u-table, .u-vt { --_out: 0px; --_pad: 12px; --_t-o: 0px; }
 .u-table:where(.u-page > *, .u-page > .u-sec > *), .u-vt:where(:is(.u-page, .u-page > .u-sec) > [class="u-vt"]:where(:not([style]), [style=""])), .u-dgrid-wrap:where(:is(.u-page, .u-page > .u-sec) > [class="u-dgrid-wrap"]:where(:not([style]), [style=""])) > .u-table { --_out: 8px; --_pad: 0px; }
-.u-table th, .u-table td { height: var(--u-row); padding: 0 12px; text-align: start; border-bottom: 1px solid var(--_line, var(--_hair)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 320px; }
-.u-table th { color: var(--u-text-2); font-weight: 500; font-size: 12px; position: sticky; top: 0; background: var(--_surf); z-index: 1; }
+/* So on a panel, as its list's: the tone stops 4px from the panel's edge. A panel with a class or a style of its own may
+   have no edge of its own to keep the words off (--_t-o: what a panel's two take). */
+.u-table:where([class="u-panel"]:is(:not([style]), [style=""]) > *, [class="u-panel"]:is(:not([style]), [style=""]) > .u-sec > *), .u-vt:where(:is([class="u-panel"]:is(:not([style]), [style=""]), [class="u-panel"]:is(:not([style]), [style=""]) > .u-sec) > [class="u-vt"]:where(:not([style]), [style=""])), .u-dgrid-wrap:where(:is([class="u-panel"]:is(:not([style]), [style=""]), [class="u-panel"]:is(:not([style]), [style=""]) > .u-sec) > [class="u-dgrid-wrap"]:where(:not([style]), [style=""])) > .u-table { --_out: 8px; --_pad: 0px; --_t-o: 24px; }
+.u-table th, .u-table td { height: var(--u-row); padding: 0 var(--_t-gap, 12px); text-align: start; border-bottom: 1px solid var(--_line, var(--_hair)); white-space: var(--_t-ws, nowrap); overflow-wrap: var(--_t-ow, inherit); overflow: hidden; text-overflow: ellipsis; max-width: 320px; }
+.u-table th { height: var(--_t-hh, var(--u-row)); padding-block: var(--_t-hp, 0); color: var(--u-text-2); font-weight: 500; font-size: var(--_t-hz, 12px); position: sticky; top: 0; background: var(--_surf); z-index: 1; overflow-wrap: var(--_t-hw, inherit); max-width: var(--_t-hm, 320px); }
+/* A heading is a word, over numbers too: in the words' face, as the heading beside it, never theirs. */
+:where(.u-table th, .u-vt-head > *).u-num { font-family: inherit; }
+/* What a narrow pane alone sets (below), at no weight: any rule of a View's own is over it. */
+:where(.u-table th) { letter-spacing: var(--_t-hs, inherit); line-height: var(--_t-hl, inherit); vertical-align: var(--_t-hv, inherit); }
+:where(.u-table td) { font-size: var(--_t-fs, inherit); }
+:where(.u-table td.u-num) { word-spacing: var(--_t-fw, inherit); }
 .u-table :is(th, td):where(:first-child) { padding-inline-start: var(--_pad); }
 .u-table :is(th, td):where(:last-child) { padding-inline-end: var(--_pad); }
+.u-table th:where(:last-child) { max-width: var(--_t-he, 320px); }
+.u-table th:where(:first-child) { overflow-wrap: var(--_t-ow, inherit); } /* gives way as the names under it do */
 :where(html[data-pointer="coarse"], html[data-frame="phone"]) .u-table td:where(:has(.u-btn, .u-seg, .u-input, .u-select)) { padding-block: 4px; }
 .u-table td.u-num, .u-table th.u-num { text-align: end; }
+.u-table td:where(.u-num) { white-space: nowrap; }
 .u-table tbody tr, .u-vt-row { --_tone: transparent; --_line: var(--_hair); }
 .u-table tbody tr { position: relative; z-index: 0; }
 .u-table tbody td:first-of-type::before, .u-vt-row::before { content: ""; position: absolute; z-index: -1; inset: -1px calc(-1 * var(--_out)); border-radius: 12px; background: var(--_tone); pointer-events: none; }
@@ -362,23 +374,72 @@ html[data-frame="phone"] .u-actionbar > .u-btn { flex: 1 1 0; }
 .u-table tbody tr:has(+ :is(tr:hover, tr:focus-visible, .u-dgrid tr[aria-selected="true"])), .u-vt-row:has(+ .u-vt-row:is(:hover, :focus-visible)) { --_line: transparent; }
 @container u-page (max-width: 960px) { .u-table [data-prio="3"] { display: none; } }
 @container u-page (max-width: 720px) { .u-table [data-prio="2"] { display: none; } }
+/* A narrow pane draws a row as a card, with room for one number. A table that shows two or more a row (none given a
+   priority to go by) stays a table there (`--_t*`), its head naming each, its cells closer set and its words wrapped: as
+   cards every number of a row would be drawn on one spot. The headings stand on one foot over their numbers, however many
+   lines each takes, and wrap at their spaces: a word is broken only past its share of what the name leaves (`--_t-n`: by
+   how many numbers a row shows; `--_t-k`: what is kept for the name). From four on they are set smaller and closer and
+   the rows in 13px, a number and its unit closer than two columns are, so four of eleven letters stand whole on a 360px
+   phone. Only numbers too wide for the pane by themselves are wider than it.
+   How words wrap is read by the plain cell rules above, never set here: these rules weigh more than a View's own cell
+   (or a grid's), which would lose its wrapping in a table that is not such a one. */
+.u-table { --_t-n: 2; --_t-k: 80px; --_t-g: 6px; --_t-z: 12px; --_t-s: initial; --_t-f: initial; --_t-u: initial; }
+.u-table:has(td:nth-child(3 of .u-num:not([data-prio="2"], [data-prio="3"]))) { --_t-n: 3; --_t-k: 66px; }
+.u-table:has(td:nth-child(4 of .u-num:not([data-prio="2"], [data-prio="3"]))) { --_t-n: 4; --_t-k: 34px; --_t-g: 3px; --_t-z: 11px; --_t-s: -0.02em; --_t-f: min(var(--u-fs), 13px); --_t-u: -0.25em; }
+.u-table:has(td:nth-child(5 of .u-num:not([data-prio="2"], [data-prio="3"]))) { --_t-n: 5; }
+.u-table:has(td:nth-child(6 of .u-num:not([data-prio="2"], [data-prio="3"]))) { --_t-n: 7; }
 @container u-page (max-width: 560px) {
-  .u-table thead { display: none; }
-  .u-table, .u-table tbody { display: block; }
-  .u-table tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; align-items: center; min-height: var(--u-row); padding: 6px var(--_pad); border-bottom: 1px solid var(--_line, var(--_hair)); }
-  .u-table td { display: block; height: auto; padding: 0; border: 0; max-width: none; }
+  .u-table:has(td.u-num:not([data-prio="2"], [data-prio="3"]) ~ td.u-num:not([data-prio="2"], [data-prio="3"])) { --_t: table; --_t-head: table-header-group; --_t-body: table-row-group; --_t-row: table-row; --_t-cell: table-cell; --_t-h: var(--u-row); --_t-gap: var(--_t-g); --_t-pad: 4px var(--_t-g); --_t-edge: var(--_pad); --_t-line: 1px; --_t-ws: normal; --_t-ow: anywhere; --_t-fs: var(--_t-f); --_t-hw: break-word; --_t-fw: var(--_t-u); --_t-hm: calc((100cqi - var(--_t-k) - var(--_t-o) - 4 * var(--_pad)) / var(--_t-n)); --_t-he: calc(var(--_t-hm) + var(--_pad)); --_t-hz: var(--_t-z); --_t-hs: var(--_t-s); --_t-hh: auto; --_t-hp: 8px; --_t-hl: 16px; --_t-hv: bottom; }
+  .u-table thead { display: var(--_t-head, none); }
+  .u-table { display: var(--_t, block); }
+  .u-table tbody { display: var(--_t-body, block); }
+  .u-table tr { display: var(--_t-row, grid); grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; align-items: center; min-height: var(--u-row); padding: 6px var(--_pad); border-bottom: 1px solid var(--_line, var(--_hair)); }
+  .u-table td { display: var(--_t-cell, block); height: var(--_t-h, auto); padding: var(--_t-pad, 0); border: 0 solid var(--_line, var(--_hair)); border-bottom-width: var(--_t-line, 0); max-width: none; }
+  .u-table td:where(:first-child) { padding-inline-start: var(--_t-edge, 0); }
+  .u-table td:where(:last-child) { padding-inline-end: var(--_t-edge, 0); }
   .u-table td:first-child { font-weight: 600; }
   .u-table td:not(:first-child):not(.u-num) { grid-column: 1; color: var(--u-text-2); font-size: 12px; }
   .u-table td.u-num { grid-column: 2; grid-row: 1; }
 }
 html[data-frame="phone"] .u-table [data-prio="2"], html[data-frame="phone"] .u-table [data-prio="3"] { display: none; }
-html[data-frame="phone"] .u-table thead { display: none; }
-html[data-frame="phone"] .u-table, html[data-frame="phone"] .u-table tbody { display: block; }
-html[data-frame="phone"] .u-table tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; align-items: center; min-height: var(--u-row); padding: 6px var(--_pad); border-bottom: 1px solid var(--_line, var(--_hair)); }
-html[data-frame="phone"] .u-table td { display: block; height: auto; padding: 0; border: 0; max-width: none; }
+html[data-frame="phone"] .u-table:has(td.u-num:not([data-prio="2"], [data-prio="3"]) ~ td.u-num:not([data-prio="2"], [data-prio="3"])) { --_t: table; --_t-head: table-header-group; --_t-body: table-row-group; --_t-row: table-row; --_t-cell: table-cell; --_t-h: var(--u-row); --_t-gap: var(--_t-g); --_t-pad: 4px var(--_t-g); --_t-edge: var(--_pad); --_t-line: 1px; --_t-ws: normal; --_t-ow: anywhere; --_t-fs: var(--_t-f); --_t-hw: break-word; --_t-fw: var(--_t-u); --_t-hm: calc((100cqi - var(--_t-k) - var(--_t-o) - 4 * var(--_pad)) / var(--_t-n)); --_t-he: calc(var(--_t-hm) + var(--_pad)); --_t-hz: var(--_t-z); --_t-hs: var(--_t-s); --_t-hh: auto; --_t-hp: 8px; --_t-hl: 16px; --_t-hv: bottom; }
+html[data-frame="phone"] .u-table thead { display: var(--_t-head, none); }
+html[data-frame="phone"] .u-table { display: var(--_t, block); }
+html[data-frame="phone"] .u-table tbody { display: var(--_t-body, block); }
+html[data-frame="phone"] .u-table tr { display: var(--_t-row, grid); grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; align-items: center; min-height: var(--u-row); padding: 6px var(--_pad); border-bottom: 1px solid var(--_line, var(--_hair)); }
+html[data-frame="phone"] .u-table td { display: var(--_t-cell, block); height: var(--_t-h, auto); padding: var(--_t-pad, 0); border: 0 solid var(--_line, var(--_hair)); border-bottom-width: var(--_t-line, 0); max-width: none; }
+html[data-frame="phone"] .u-table td:where(:first-child) { padding-inline-start: var(--_t-edge, 0); }
+html[data-frame="phone"] .u-table td:where(:last-child) { padding-inline-end: var(--_t-edge, 0); }
 html[data-frame="phone"] .u-table td:first-child { font-weight: 600; }
 html[data-frame="phone"] .u-table td:not(:first-child):not(.u-num) { grid-column: 1; color: var(--u-text-2); font-size: 12px; }
 html[data-frame="phone"] .u-table td.u-num { grid-column: 2; grid-row: 1; }
+/* Safari before 26.4 places nothing against a table's row: the first cell's tone would fill the page under the table (and
+   with a transform on the row, take the whole table's height). So in WebKit (alone in knowing hanging-punctuation) each
+   cell draws its own part of the row's tone, the first and the last shown its soft ends, reaching --_out past the words as
+   a shadow of their own shape, and each going 1px under the next, or a zoomed page would show a line between them. A row
+   drawn as a card is no table's row and keeps the first cell's. Of no weight: a View's own cell is over it. Rounded only
+   under a tone: a line would curl up at its ends. A cell's corners cut what it holds as well: so none on a card, which
+   draws no tone in its cells (--_rk), and a cell of two lines, each cut to its own width, cuts nothing itself. The side
+   is the table's own (:dir(), which the build leaves alone here: this file goes to a View as it is written). */
+@supports (hanging-punctuation: first) {
+  .u-table { --_rb: none; --_rc: initial; --_rk: initial; --_rx: calc(-1 * var(--_out)); --_rj: 1px; }
+  .u-table:dir(rtl) { --_rx: var(--_out); --_rj: -1px; }
+  .u-table tbody td:first-of-type::before { content: var(--_rb); }
+  .u-table tbody tr:is(:hover, :focus-visible), .u-dgrid tbody tr[aria-selected="true"] { --_rr: 12px; }
+  .u-dgrid td.u-dgrid-two { overflow: visible; }
+  :where(.u-table tbody td) { --_rs: initial; --_re: var(--_rj) 0; background: var(--_rc, var(--_tone)); box-shadow: var(--_rs, 0 0) var(--_rc, var(--_tone)), var(--_re) var(--_rc, var(--_tone)); }
+  :where(.u-table tbody td:first-of-type) { --_rs: var(--_rx) 0; border-start-start-radius: var(--_rk, var(--_rr, 0)); border-end-start-radius: var(--_rk, var(--_rr, 0)); }
+  :where(.u-table tbody td:last-child) { --_re: calc(-1 * var(--_rx)) 0; border-start-end-radius: var(--_rk, var(--_rr, 0)); border-end-end-radius: var(--_rk, var(--_rr, 0)); }
+  @container u-page (max-width: 960px) { :where(.u-table tbody td:nth-last-child(1 of :not([data-prio="3"]))) { --_re: calc(-1 * var(--_rx)) 0; border-start-end-radius: var(--_rk, var(--_rr, 0)); border-end-end-radius: var(--_rk, var(--_rr, 0)); } }
+  @container u-page (max-width: 720px) { :where(.u-table tbody td:nth-last-child(1 of :not([data-prio="2"], [data-prio="3"]))) { --_re: calc(-1 * var(--_rx)) 0; border-start-end-radius: var(--_rk, var(--_rr, 0)); border-end-end-radius: var(--_rk, var(--_rr, 0)); } }
+  :where(html[data-frame="phone"] .u-table tbody td:nth-last-child(1 of :not([data-prio="2"], [data-prio="3"]))) { --_re: calc(-1 * var(--_rx)) 0; border-start-end-radius: var(--_rk, var(--_rr, 0)); border-end-end-radius: var(--_rk, var(--_rr, 0)); }
+  @container u-page (max-width: 560px) {
+    .u-table { --_rb: ""; --_rc: transparent; --_rk: 0; }
+    .u-table:has(td.u-num:not([data-prio="2"], [data-prio="3"]) ~ td.u-num:not([data-prio="2"], [data-prio="3"])) { --_rb: none; --_rc: initial; --_rk: initial; }
+  }
+  html[data-frame="phone"] .u-table { --_rb: ""; --_rc: transparent; --_rk: 0; }
+  html[data-frame="phone"] .u-table:has(td.u-num:not([data-prio="2"], [data-prio="3"]) ~ td.u-num:not([data-prio="2"], [data-prio="3"])) { --_rb: none; --_rc: initial; --_rk: initial; }
+}
 
 /* Virtual table (pill.ui.virtualTable): rows of one height, drawn only near the screen. Its script draws only the
    columns its width shows (priority as .u-table), so no rule here hides a cell. */
@@ -474,7 +535,7 @@ html[data-frame="phone"] .u-filterbar-tabs { gap: 16px; }
 /* High Contrast drops the tone: there an edge says which row is chosen. */
 @media (forced-colors: active) { .u-dgrid tbody tr[aria-selected="true"] > td:first-child { border-inline-start: 2px solid Highlight; } }
 .u-dgrid td.u-dgrid-two { white-space: normal; }
-.u-dgrid-t, .u-dgrid-s { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.u-dgrid-t, .u-dgrid-s { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: var(--_t-ws, nowrap); overflow-wrap: var(--_t-ow, inherit); }
 .u-dgrid-s { color: var(--u-text-2); font-size: 12px; line-height: 16px; }
 .u-dgrid-empty td { color: var(--u-text-2); }
 html[data-frame="phone"] .u-tl-ev { grid-template-columns: minmax(0, 1fr); row-gap: 2px; }

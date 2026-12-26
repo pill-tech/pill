@@ -2641,7 +2641,7 @@ fn pill(tool: &str, args: &Value, outer: Option<&Value>, who: &dyn Senders) -> S
 /// `integration_request_access` name, and AppDrop for its own tools.
 fn pill_integration(tool: &str, args: &Value) -> Option<String> {
     match tool {
-        "integration_exec" | "integration_request_access" => args.get("integration").and_then(Value::as_str).map(str::to_owned),
+        "integration_exec" | "integration_request_access" | "integration_subscribe" => args.get("integration").and_then(Value::as_str).map(str::to_owned),
         _ if tool.starts_with("integration_appdrop_") => Some("appdrop".into()),
         _ => None,
     }
@@ -2877,6 +2877,9 @@ fn pill_template(tool: &str, args: &Value) -> Option<Said> {
         "integration_exec" => integration_exec(args, None),
         "integration_catalog" => said("Checking integrations", "Checked integrations", C::Integration),
         "integration_suggest" => said("Suggesting integrations", "Suggested integrations", C::Integration),
+        "integration_subscribe" => said("Subscribing to an integration's events", "Subscribed to an integration's events", C::Integration),
+        "integration_unsubscribe" => said("Ending a subscription", "Ended a subscription", C::Integration),
+        "integration_subscriptions" => said("Checking subscriptions", "Checked subscriptions", C::Integration),
         "integration_request_access" => said("Asking for an integration", "Asked for an integration", C::Integration),
         "render_image" => said("Rendering an image", "Rendered an image", C::Media),
         _ => return None,

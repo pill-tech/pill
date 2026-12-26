@@ -105,13 +105,17 @@
 # even if asked for: sccache cannot cache it, and its hit rate is best
 # without it.
 #
-# First it looks at where it is (well under a second; PILL_PREFLIGHT=0 skips
+# It looks at where it is, too (well under a second; PILL_PREFLIGHT=0 skips
 # both looks). Under 5 GiB free on the disk of cargo's target folder
-# (CARGO_TARGET_DIR, or the working folder) it says so and ends with status 1
-# before anything is built, so `. boat-rust-env.sh && cargo ...` runs no
-# cargo; under 20 GiB it warns and carries on. And it warns when sourced from
-# outside pill/: cargo run from there, --manifest-path or not, never reads
-# pill/.cargo/config.toml (the bundled SQLite's flags, the mold link).
+# (CARGO_TARGET_DIR, or the working folder) it says so and ends with status 1,
+# so `. boat-rust-env.sh && cargo ...`, or anything under `set -e`, runs no
+# cargo. It never exits the shell it is sourced in, which may be somebody's
+# own; one that carries on regardless has cargo's jobs held to the memory
+# (below), but sccache is not set up for it, and a RUSTC_WRAPPER already set
+# is left as it was. Under 20 GiB it warns and carries on. And it warns when
+# sourced from outside pill/: cargo run from there, --manifest-path or not,
+# never reads pill/.cargo/config.toml (the bundled SQLite's flags, the mold
+# link).
 #
 # Cargo's jobs are held to the memory. PILL_CARGO_BUILD_MODE says for what:
 # `release` (the default, and what any other word is taken for, said once),
@@ -151,32 +155,6 @@
 # PILL_BOAT_CGROUP_MEM_MAX name other files to read, for tests.
 unset SCCACHE_R2_WRITE_KEY SCCACHE_R2_WRITE_SECRET
 export PATH="$HOME/.local/bin:$PATH"
-if [ "${PILL_PREFLIGHT:-1}" != 0 ]; then
-  # Up from here to the folder whose .cargo/config.toml names scripts/fast-link.
-  case "${PWD:-}" in /*) _pbe_dir=$PWD ;; *) _pbe_dir= ;; esac
-  while [ -n "$_pbe_dir" ]; do
-    if [ -f "$_pbe_dir/.cargo/config.toml" ] && [ -f "$_pbe_dir/scripts/fast-link" ]; then break; fi
-    _pbe_dir=${_pbe_dir%/*}
-  done
-  if [ -z "$_pbe_dir" ]; then
-    echo "boat-rust-env: not in pill/ (${PWD:-?}): cd there before cargo, or pill/.cargo/config.toml (SQLite flags, mold) does not apply" >&2
-  fi
-  _pbe_dir=${CARGO_TARGET_DIR:-.}
-  if [ ! -d "$_pbe_dir" ]; then _pbe_dir=.; fi
-  _pbe_free=$(df -Pk "$_pbe_dir" 2>/dev/null | awk 'NR == 2 { print $4 }' 2>/dev/null || true)
-  # As below: plain digits only; anything else says nothing about the disk.
-  case "$_pbe_free" in '' | *[!0-9]* | 0?*) _pbe_free= ;; esac
-  if [ -n "$_pbe_free" ] && [ "${#_pbe_free}" -le 18 ]; then
-    if [ "$_pbe_free" -lt 5242880 ]; then
-      echo "boat-rust-env: $((_pbe_free / 1048576)) GiB free on the build's disk, under the 5 GiB a build needs: stopping (PILL_PREFLIGHT=0 builds anyway)" >&2
-      unset _pbe_dir _pbe_free SCCACHE_R2_READ_KEY SCCACHE_R2_READ_SECRET
-      return 1
-    elif [ "$_pbe_free" -lt 20971520 ]; then
-      echo "boat-rust-env: only $((_pbe_free / 1048576)) GiB free on the build's disk: a full build or test run may fill it" >&2
-    fi
-  fi
-  unset _pbe_dir _pbe_free
-fi
 # What an earlier sourcing chose is chosen again: the mode may have changed.
 if [ -n "${PILL_CARGO_BUILD_JOBS_AUTO:-}" ] && [ "${CARGO_BUILD_JOBS:-}" = "$PILL_CARGO_BUILD_JOBS_AUTO" ]; then
   unset CARGO_BUILD_JOBS
@@ -232,6 +210,32 @@ if [ -z "${CARGO_INCREMENTAL:-}" ]; then export CARGO_INCREMENTAL=0; fi
 # they are.
 if [ -z "${CARGO_PROFILE_TEST_DEBUG:-}" ] && [ "$(uname -s 2>/dev/null)" = Linux ]; then
   export CARGO_PROFILE_TEST_DEBUG=0
+fi
+if [ "${PILL_PREFLIGHT:-1}" != 0 ]; then
+  # Up from here to the folder whose .cargo/config.toml names scripts/fast-link.
+  case "${PWD:-}" in /*) _pbe_dir=$PWD ;; *) _pbe_dir= ;; esac
+  while [ -n "$_pbe_dir" ]; do
+    if [ -f "$_pbe_dir/.cargo/config.toml" ] && [ -f "$_pbe_dir/scripts/fast-link" ]; then break; fi
+    _pbe_dir=${_pbe_dir%/*}
+  done
+  if [ -z "$_pbe_dir" ]; then
+    echo "boat-rust-env: not in pill/ (${PWD:-?}): cd there before cargo, or pill/.cargo/config.toml (SQLite flags, mold) does not apply" >&2
+  fi
+  _pbe_dir=${CARGO_TARGET_DIR:-.}
+  if [ ! -d "$_pbe_dir" ]; then _pbe_dir=.; fi
+  _pbe_free=$(df -Pk "$_pbe_dir" 2>/dev/null | awk 'NR == 2 { print $4 }' 2>/dev/null || true)
+  # As above: plain digits only; anything else says nothing about the disk.
+  case "$_pbe_free" in '' | *[!0-9]* | 0?*) _pbe_free= ;; esac
+  if [ -n "$_pbe_free" ] && [ "${#_pbe_free}" -le 18 ]; then
+    if [ "$_pbe_free" -lt 5242880 ]; then
+      echo "boat-rust-env: $((_pbe_free / 1048576)) GiB free on the build's disk, under the 5 GiB a build needs: stopping (PILL_PREFLIGHT=0 builds anyway)" >&2
+      unset _pbe_dir _pbe_free SCCACHE_R2_READ_KEY SCCACHE_R2_READ_SECRET
+      return 1
+    elif [ "$_pbe_free" -lt 20971520 ]; then
+      echo "boat-rust-env: only $((_pbe_free / 1048576)) GiB free on the build's disk: a full build or test run may fill it" >&2
+    fi
+  fi
+  unset _pbe_dir _pbe_free
 fi
 # The hub's integration tests keep their folders (each test's hub, with its
 # record and keys stores, and the stand-in programs it runs) in memory on

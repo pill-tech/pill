@@ -16119,7 +16119,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         // A thread's reads (its newest bytes, a bounded cursor) alike too.
         use crate::job_output::{read_chunks, AGENT_READ_DEFAULT};
         use pill_proto::reads::JobOutputFrom;
-        let thread = |after: u64, max_bytes: usize, from: JobOutputFrom| OutputQuery { after, max_bytes, from, grep: None, cursor: true };
+        let thread = |after: u64, max_bytes: usize, from: JobOutputFrom| OutputQuery { after, max_bytes, from, grep: None, cursor: true, bounded: false };
         for query in [thread(0, 7, JobOutputFrom::Tail), thread(0, AGENT_READ_DEFAULT, JobOutputFrom::Tail), thread(first, 5, JobOutputFrom::Head), thread(0, 3, JobOutputFrom::Head)] {
             let memory = read_chunks(chunks.iter().map(|c| (c.at, c.stream, c.text.as_str())), *end, &query);
             assert_eq!(store.read(job.as_str(), &query).unwrap().unwrap(), memory, "{query:?}");

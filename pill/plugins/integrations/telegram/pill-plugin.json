@@ -72,6 +72,7 @@
     "git_rev": "36a598f5abd11036e186bf04ba63a2981d9874d1",
     "allow_scripts": true,
     "constraints": ["telethon>=1.45,<2", "mcp>=1.30,<2", "python-dotenv>=1.2.2,<2", "cryptography>=50"],
+    "with": ["python-socks==3.2.2"],
     "no_auto_update": true
   },
   "runtime": {
@@ -166,6 +167,24 @@
         "test_mcp_tool": { "name": "get_me", "arguments": {} },
         "test_json_match": { "type": "user" }
       }
+    ]
+  },
+  "permissions": {
+    "network_cidrs": [
+      "91.108.56.0/22",
+      "91.108.4.0/22",
+      "91.108.8.0/22",
+      "91.108.16.0/22",
+      "91.108.12.0/22",
+      "149.154.160.0/20",
+      "91.105.192.0/23",
+      "91.108.20.0/22",
+      "185.76.151.0/24",
+      "2001:b28:f23d::/48",
+      "2001:b28:f23f::/48",
+      "2001:67c:4e8::/48",
+      "2001:b28:f23c::/48",
+      "2a0a:f280::/32"
     ]
   },
   "agent_hints": {

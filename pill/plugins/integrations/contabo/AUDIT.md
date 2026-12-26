@@ -71,7 +71,20 @@ The cache can also make a sign-in check pass that should not: `BearerHttpClient`
 
 ## Webhooks and listeners
 
-None. The manifest declares no triggers, and no subcommand opens an inbound listener or tunnel.
+None. No subcommand opens an inbound listener or tunnel.
+
+## Triggers
+
+One poll. No webhook.
+
+| Trigger | Command | Every | Known by |
+|---|---|---|---|
+| `instances.status_changed` | `cntb get instances -o json` | 60 s | `instanceId`; watches `status` |
+
+- **A list compared with the last one.** The first poll takes note; then each item is `added`, `changed` or `removed`. A removal has only `previous`, so a filter on `current` or `snapshot` never passes one on. Over 1,000 items the poll fails rather than miss any.
+- **The first 100.** `get` reads one page of 100 (`--size`), and `cntb` has no flag for every page. In a larger account an instance can leave that page and show as `removed`.
+- **Output** is an array, `[]` when there are none. Run on the pinned v1.7 against a local stand-in for the API.
+- `sshKeys` are ids of stored secrets, never keys. The whole item reaches whoever waits on it in `snapshot`, as it reaches an agent that runs the command. It stays on the routine's run; the machine keeps only the watched fields.
 
 ## Levels
 

@@ -1584,9 +1584,11 @@ jobs:
           SCOPE: ${{ steps.scope.outputs.scope }}
         run: |
           set -euo pipefail
+          # Found before the gate runs other people's programs, not after.
+          node="$(command -v node)"
           bash pill/scripts/release-connect-gate.sh run-apart --user connect-gate --tarball "$RUNNER_TEMP/dist/pill-v$VERSION-linux-x86_64.tar.gz" \
             --commit "$COMMIT" --scope "$SCOPE" --track stable --out "$RUNNER_TEMP/connect-gate"
-          node -e 'const g = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); console.log("```json\n" + JSON.stringify({ pass: g.pass, dist_verified: g.dist_verified, commit: g.bins.commit, tried: g.tried.length, waived: g.waived.length }, null, 2) + "\n```")' \
+          "$node" -e 'const g = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); console.log("```json\n" + JSON.stringify({ pass: g.pass, dist_verified: g.dist_verified, commit: g.bins.commit, tried: g.tried.length, waived: g.waived.length }, null, 2) + "\n```")' \
             "$RUNNER_TEMP/connect-gate/gate.json" >>"$GITHUB_STEP_SUMMARY"
 
   sums:

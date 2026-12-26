@@ -21,6 +21,9 @@
 // (`label`), and Back at once when let go. Let go, it springs on to the edge and goes back, or springs home, in a time
 // read from the finger's speed (`springDuration`). With less motion asked for (`prefers-reduced-motion: reduce`) nothing
 // moves: the mark alone, and Back at once. In a right-to-left page the swipe comes in from the right edge, leftward.
+//
+// Where Back goes nowhere (a phone's root, `can`), the same swipe is still taken from the browser, and does nothing: left
+// alone, Chrome reads it as its own Back and loads the page before this one, whatever `overscroll-behavior` says.
 
 import type { PlatformKind } from "../platform/types";
 import { POP_PARALLAX, cancelSpatialTransitions, clearSwipeBackCommit, markSwipeBackCommitted } from "./spatialTransition";
@@ -456,7 +459,7 @@ export function systemBack(doc: Document, back: () => boolean, after: (ms: numbe
 export interface SwipeBackOptions {
   /** The app's one Back; false when it went nowhere. */
   back(): boolean;
-  /** Whether Back goes anywhere now: a swipe shows itself only then. */
+  /** Whether Back goes anywhere now: a swipe shows itself only then. False: the swipe is held from the browser's own Back. */
   can(): boolean;
   /** A light tap as the swipe crosses the mark (either way). */
   haptic?(): void;
@@ -481,7 +484,10 @@ export function installSwipeBack(opts: SwipeBackOptions): () => void {
   const doc = opts.doc ?? document;
   const view = doc.defaultView;
   let id: number | null = null;
-  let mode: "maybe" | "swipe" | null = null;
+  /** `stay`: a swipe where Back goes nowhere, kept from the browser and otherwise nothing. */
+  let mode: "maybe" | "swipe" | "stay" | null = null;
+  /** Whether Back went anywhere as the finger came down (`can`). */
+  let goes = false;
   let x0 = 0;
   let y0 = 0;
   let dx = 0;
@@ -678,10 +684,11 @@ export function installSwipeBack(opts: SwipeBackOptions): () => void {
     rtl = isRtl(doc);
     const fromEdge = rtl ? width() - t.clientX : t.clientX;
     const path = typeof e.composedPath === "function" ? e.composedPath() : null;
-    if (!mayStart(fromEdge, e.target as Element | null, doc, view, rtl, path) || !opts.can()) return;
+    if (!mayStart(fromEdge, e.target as Element | null, doc, view, rtl, path)) return;
+    goes = opts.can();
     // A screen still sliding in, or a file still growing (Wave N9b), is put where it lands: the finger takes the screen
     // as it stands.
-    cancelSpatialTransitions();
+    if (goes) cancelSpatialTransitions();
     id = t.identifier;
     mode = "maybe";
     x0 = t.clientX;
@@ -708,12 +715,13 @@ export function installSwipeBack(opts: SwipeBackOptions): () => void {
       const read = readMove(dx, t.clientY - y0);
       if (read === "wait") return;
       if (read === "scroll") return reset();
-      mode = "swipe";
+      mode = goes ? "swipe" : "stay";
       // The pane follows the finger only over the list Back goes to; to any other screen, the mark alone.
-      const peeking = opts.peekSide ? safely(opts.peekSide) : true;
+      const peeking = goes && (opts.peekSide ? safely(opts.peekSide) : true);
       track = peeking ? trackPane(doc, rtl, opts.peekSide ? opts.onPeek ?? (() => {}) : undefined) : null;
     }
     if (e.cancelable) e.preventDefault();
+    if (mode === "stay") return;
     sample(dx, e.timeStamp);
     const now = dx >= armAt(width());
     if (now !== armed) {

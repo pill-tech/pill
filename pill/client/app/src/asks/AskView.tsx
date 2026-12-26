@@ -12,6 +12,7 @@ import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { discuss, go, goBack, phone, place, previousPlace } from "../route";
 import { backLabelFor, liveNames, placeLabel } from "../shell/backLabel";
+import { useCrumbName } from "../shell/crumbNames";
 import { wideDetailBack } from "../shell/wideBack";
 import { Words } from "../md/Words";
 import { send } from "../sync";
@@ -255,6 +256,11 @@ function AskOfRecord(props: { id: string }): JSX.Element {
     return !!l && !!k && str(l.state) === "open" && updatesOf(l) > updatesOf(k);
   };
   const ask = () => (waiting() ? kept() : live());
+  // Answered, it leaves the device's copy: a crumb and a Back to it read the title said here.
+  useCrumbName(
+    (id) => ({ kind: "needs", ask: id }),
+    () => [str(ask()?.id), ask() ? titleOf(ask()!) : ""],
+  );
   const [changesOpen, setChangesOpen] = createSignal(false);
   const src = useSource(ask);
   const parts = createMemo(() => ((ask()?.parts as Row[] | undefined) ?? []));

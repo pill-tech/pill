@@ -8,7 +8,7 @@
 // Dark and Light, and Phone 390×844 (coarse) list and detail Dark and Light; the detail is the first row of its split
 // pane opened. Each is taken once the View said `pill.ready()`. Held per View, each miss said as CHECK (the run exits 1
 // when any is): its manifest's closed keys; the kit's lint (`lintPage`, every rule) on its bundle; no sideways overflow
-// in the app or its frame; no status dot, no h1, no orange outside the logo, no raw id, no retired word. With
+// in the app or its frame; no table cell over another, no status dot, no h1, no orange outside the logo, no raw id, no retired word. With
 // TASTE_SKILL and IMPECCABLE_SKILL naming those skills' folders, `taste lint`, `taste inspect --app` and `impeccable
 // detect --json` also run on each View's frame as drawn (their results said, never held: the kit's own rules are).
 
@@ -108,6 +108,7 @@ async function main() {
     const FRAME = `(() => { const d = document.documentElement; const vis = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
       return { overflowX: Math.max(0, d.scrollWidth - d.clientWidth), h1: document.querySelectorAll("h1").length,
         dots: [...document.querySelectorAll("*")].filter(vis).filter((e) => { const r = e.getBoundingClientRect(); const cs = getComputedStyle(e); return r.width <= 10 && r.height <= 10 && Math.abs(r.width - r.height) < 1 && parseFloat(cs.borderRadius) >= r.width / 2 - 0.5 && cs.backgroundColor !== "rgba(0, 0, 0, 0)"; }).length,
+        cellsOver: [...document.querySelectorAll(".u-table tr")].reduce((n, r) => { const c = [...r.cells].map((x) => x.getBoundingClientRect()).filter((x) => x.width > 0 && x.height > 0); return n + c.reduce((m, x, i) => m + c.slice(i + 1).filter((y) => Math.min(x.right, y.right) - Math.max(x.left, y.left) > 0.5 && Math.min(x.bottom, y.bottom) - Math.max(x.top, y.top) > 0.5).length, 0); }, 0),
         detail: document.querySelector(".u-split")?.getAttribute("data-show") ?? null }; })()`;
     const APP = `(() => { const vis = (e) => { const r = e.getBoundingClientRect(); const cs = getComputedStyle(e); return r.width > 0 && r.height > 0 && cs.visibility !== "hidden" && cs.display !== "none"; };
       const words = document.body.innerText;
@@ -166,6 +167,7 @@ async function main() {
             if (f.overflowX) check(who, `${s.file}: ${f.overflowX}px sideways in the app`);
             if (fr?.overflowX) check(who, `${s.file}: ${fr.overflowX}px sideways in the frame`);
             if (fr?.dots) check(who, `${s.file}: ${fr.dots} dot-like marks`);
+            if (fr?.cellsOver) check(who, `${s.file}: ${fr.cellsOver} table cells drawn over another`);
             if (fr?.h1) check(who, `${s.file}: an h1 in the frame`);
             manifest.push({ view: who, device: device.name, mode, file: s.file, facts: f, frame: fr });
             console.log(`SHOT ${s.file} ${J(f)} frame ${J(fr)}`);

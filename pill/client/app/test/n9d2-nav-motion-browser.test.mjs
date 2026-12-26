@@ -292,7 +292,7 @@ test("a thread's row pressed under the mouse: it stays lit until the mark is ove
       assert.ok(seam <= 1, `${at}, ${share}: the ground is one from end to end, not ${seam} of 255 apart where its actions stand`);
     }
     // (A message of the demo's own, sent this moment in the thread opened, grows by its own rule.)
-    lawful((await app.run(SEEN)).filter((x) => !/\bme-snt\b/.test(x.on)));
+    lawful((await app.run(SEEN)).filter((x) => !/\bme-b\b/.test(x.on)));
     // A long name, cut where the plate comes back: nothing of it changes as the mark lands. (Kept to one line: put in once
     // the mark is on its way, a second would make the row grow under it. A name on two lines has the next test.)
     await app.run(`(() => { const o = ${to}.querySelector('.one'); o.textContent = 'A name long enough to run under the actions at the end of its row'; o.style.cssText = 'display:block;overflow:hidden;white-space:nowrap'; return true; })()`);
@@ -510,11 +510,13 @@ test("the first message sent from Home, and from a project's overview: its bubbl
       await app.until(`!${RTE}.hasAttribute('data-empty')`, 5000);
       await app.run(FORGET);
       for (const type of ["keyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, ...(type === "keyDown" ? { text: "\r" } : {}) });
-      await app.until(`window.__n9d.some((a) => /\\bme-snt\\b/.test(a.on))`, 20_000).catch(async () => assert.fail(`${name}: no bubble grew: ${J((await app.run(SEEN)).map((a) => [a.on, a.ms]))}`));
+      await app.until(`window.__n9d.some((a) => /\\bme-b\\b/.test(a.on))`, 20_000).catch(async () => assert.fail(`${name}: no bubble grew: ${J((await app.run(SEEN)).map((a) => [a.on, a.ms]))}`));
       await sleep(600);
       const seen = await app.run(SEEN);
       lawful(seen.filter((a) => !/\bme\b/.test(a.on)));
-      assert.equal(seen.filter((a) => /\bme-snt\b/.test(a.on)).length, 1, `${name}: once`);
+      assert.equal(seen.filter((a) => /\bme-b\b/.test(a.on)).length, 1, `${name}: once`);
+      // On the bubble, never the message's own box: the thread reads where it stands to hold it (prompt-to-top).
+      assert.deepEqual(seen.filter((a) => /\bme-snt\b/.test(a.on)).map((a) => a.on), [], `${name}: the message's own box stands`);
       assert.deepEqual(seen.filter((a) => comesUp(a) || settles(a)).map((a) => a.on), [], `${name}: the screen under it stands`);
       await clean(app);
     }

@@ -2917,17 +2917,23 @@ pub(crate) fn same_speed_pick(was: (Option<&str>, Option<&str>, Option<&str>), n
 /// The model a thread's turns run on: its own, else its role's, else the
 /// Assistant's where it follows the Assistant, else the workspace default.
 pub(crate) fn effective_model(ctx: &Ctx, row: &Thread) -> R<Option<String>> {
-    if let Some(model) = &row.model {
-        return Ok(Some(model.clone()));
-    }
-    if let Some(role) = &row.role {
-        if let Some(model) = ctx.get::<Role>(role.as_str())?.and_then(|r| r.model) {
-            return Ok(Some(model));
-        }
+    if let Some(model) = own_model(ctx, row)? {
+        return Ok(Some(model));
     }
     let Some(workspace) = ctx.get::<Workspace>(WORKSPACE_KEY)? else { return Ok(None) };
     let assistant = workspace.assistant_model.filter(|_| row.follows_assistant == Some(true));
     Ok(assistant.or(workspace.default_model).map(|d| d.model))
+}
+
+/// The model the thread has, else its role's; never the workspace's default.
+fn own_model(ctx: &Ctx, row: &Thread) -> R<Option<String>> {
+    if row.model.is_some() {
+        return Ok(row.model.clone());
+    }
+    Ok(match &row.role {
+        Some(role) => ctx.get::<Role>(role.as_str())?.and_then(|r| r.model),
+        None => None,
+    })
 }
 
 /// The harness a thread's turns run in, as far as its row or its role says
@@ -10226,7 +10232,26 @@ pub(crate) fn thread_handoff(ctx: &mut Ctx, a: &ThreadHandoff) -> R<Output> {
     // else, where the model or the harness moved, none (the first of the
     // harness's sources that serves the model).
     let source = match a.source.as_deref() {
-        Some(given) => super::account::chosen_source(ctx, row.harness.as_deref(), row.model.as_deref(), Some(given))?,
+        // Named for the model the thread has, else its role's: never the
+        // workspace's default in their place, another harness's model
+        // nobody chose here (as [`retarget`] holds it). A model its role or
+        // the default gave it is the thread's own from here, or the source
+        // would never apply ([`pill_proto::api::pinned_source`]).
+        Some(given) => {
+            let model = own_model(ctx, &row)?;
+            let source = super::account::chosen_source(ctx, row.harness.as_deref(), model.as_deref(), Some(given))?;
+            if source.is_some() {
+                if model.is_none() {
+                    return invalid("name the model with its harness");
+                }
+                if !row.chosen || row.model != model {
+                    row.model = model;
+                    row.chosen = true;
+                    changed = true;
+                }
+            }
+            source
+        }
         None if was_model != row.model || !same_harness_id(was_harness.as_deref(), row.harness.as_deref()) => None,
         None => row.source.clone(),
     };

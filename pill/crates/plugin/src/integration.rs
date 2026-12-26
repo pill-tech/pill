@@ -3921,6 +3921,9 @@ pub struct AgentManagedNodeHint {
     pub teardown_command: Option<String>,
 }
 
+/// Why a manifest that is no audited built-in may not name address ranges.
+pub const NETWORK_CIDRS_BUILT_IN_ONLY: &str = "permissions.network_cidrs is only for audited built-in packages Pill ships: a custom manifest names its hosts in permissions.network";
+
 /// What an integration may reach.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -3928,6 +3931,13 @@ pub struct IntegrationPermissions {
     /// Hosts it talks to, e.g. `api.github.com`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub network: Vec<String>,
+    /// Public address ranges it talks to on port 443, for a protocol that
+    /// dials addresses, not names (Telegram's MTProto): `149.154.160.0/20`,
+    /// each as [`pill_proto::integrations_exec::network_cidr_check`] says
+    /// it. Only an audited built-in Pill ships may name one
+    /// ([`NETWORK_CIDRS_BUILT_IN_ONLY`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub network_cidrs: Vec<String>,
     /// Paths it reads or writes outside its profile folder.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<String>,
@@ -3940,7 +3950,7 @@ pub struct IntegrationPermissions {
 
 impl IntegrationPermissions {
     pub fn is_empty(&self) -> bool {
-        self.network.is_empty() && self.files.is_empty() && self.os_permissions.is_empty() && self.public_webhook.is_none()
+        self.network.is_empty() && self.network_cidrs.is_empty() && self.files.is_empty() && self.os_permissions.is_empty() && self.public_webhook.is_none()
     }
 
     /// Whether `network` names `host`: exactly, or under a `*.` name, by
@@ -4780,6 +4790,19 @@ fn check_hosts(network: &[String], wrong: &mut Vec<String>) {
     }
 }
 
+/// `permissions.network_cidrs`: at most
+/// [`pill_proto::integrations_exec::NETWORK_CIDRS_MOST`], each once, each a
+/// public range written its one standard way
+/// ([`pill_proto::integrations_exec::network_cidr_check`]).
+fn check_cidrs(cidrs: &[String], wrong: &mut Vec<String>) {
+    use pill_proto::integrations_exec::{network_cidr_check, NETWORK_CIDRS_MOST};
+    if cidrs.len() > NETWORK_CIDRS_MOST {
+        wrong.push(format!("permissions.network_cidrs names {} ranges: at most {NETWORK_CIDRS_MOST}", cidrs.len()));
+    }
+    unique("permissions.network_cidrs", cidrs, wrong);
+    wrong.extend(cidrs.iter().filter_map(|cidr| network_cidr_check(cidr).err()).map(|why| format!("permissions.network_cidrs: {why}")));
+}
+
 fn check_pattern(field: &str, pattern: Option<&str>, wrong: &mut Vec<String>) {
     if let Some(pattern) = pattern {
         if pattern.is_empty() {
@@ -5074,12 +5097,7 @@ impl IntegrationManifest {
     /// filter script (`filtered`); never one that is `subscription_only`. Checked when a routine is made or
     /// changed, and again every time the hub sends it to its node.
     pub fn routine_trigger(&self, trigger_id: &str, routine_interval: Option<u64>, filtered: bool) -> Result<&TriggerSpec, String> {
-        if self.runtime.mode == RuntimeMode::RemoteMcp {
-            return Err(format!("{} is a remote MCP server: it has no triggers", self.display()));
-        }
-        let Some(trigger) = self.triggers.iter().find(|t| t.id == trigger_id) else {
-            return Err(format!("{} has no trigger `{trigger_id}`", self.display()));
-        };
+        let trigger = self.known_trigger(trigger_id)?;
         if trigger.subscription_only {
             return Err(format!("`{trigger_id}` is only for a live subscription that ends by itself: a routine would run it around the clock"));
         }
@@ -5091,11 +5109,40 @@ impl IntegrationManifest {
             }
             _ => {}
         }
-        if trigger.command_args.is_empty() {
-            return Err(format!("`{trigger_id}` names no command"));
-        }
         if filtered && !trigger.filter_script_supported {
             return Err(format!("`{trigger_id}` hands its events to the agent whole: it takes no filter script"));
+        }
+        Ok(trigger)
+    }
+
+    /// The trigger a live thread subscription names
+    /// (`integration_subscribe`): as [`IntegrationManifest::routine_trigger`],
+    /// but one that is `subscription_only` too, since a subscription ends by
+    /// itself. Never a routine's or a View's way to one.
+    pub fn subscription_trigger(&self, trigger_id: &str) -> Result<&TriggerSpec, String> {
+        self.known_trigger(trigger_id)
+    }
+
+    /// A live subscription's trigger with the words it runs: its parameters
+    /// and its filter held to what the manifest declares
+    /// ([`IntegrationManifest::trigger_args`]).
+    pub fn plan_subscription_trigger(&self, trigger_id: &str, params: &BTreeMap<String, String>, filter: Option<&pill_proto::TriggerMatchFilter>) -> Result<(&TriggerSpec, Vec<String>), String> {
+        let trigger = self.subscription_trigger(trigger_id)?;
+        let args = self.trigger_args(trigger, params, filter)?;
+        Ok((trigger, args))
+    }
+
+    /// One of `triggers[]` that names a command: never a remote MCP
+    /// server's (it has none, and a webhook is never one).
+    fn known_trigger(&self, trigger_id: &str) -> Result<&TriggerSpec, String> {
+        if self.runtime.mode == RuntimeMode::RemoteMcp {
+            return Err(format!("{} is a remote MCP server: it has no triggers", self.display()));
+        }
+        let Some(trigger) = self.triggers.iter().find(|t| t.id == trigger_id) else {
+            return Err(format!("{} has no trigger `{trigger_id}`", self.display()));
+        };
+        if trigger.command_args.is_empty() {
+            return Err(format!("`{trigger_id}` names no command"));
         }
         Ok(trigger)
     }
@@ -5384,6 +5431,12 @@ impl IntegrationManifest {
             wrong.push("agent_hints.safety_notes entries are one line each: no newlines or control characters".into());
         }
         check_hosts(&self.permissions.network, &mut wrong);
+        // A range of addresses is reached with no name checked and no TLS
+        // asked for: only an audited built-in Pill ships may name one.
+        if !self.permissions.network_cidrs.is_empty() && !(allow_built_in && self.built_in && self.tier != IntegrationTier::Custom) {
+            wrong.push(NETWORK_CIDRS_BUILT_IN_ONLY.into());
+        }
+        check_cidrs(&self.permissions.network_cidrs, &mut wrong);
         unique("permissions.os_permissions", &self.permissions.os_permissions, &mut wrong);
         check_public_webhook(self.permissions.public_webhook, &mut wrong);
         if let Some(retention) = &self.retention {

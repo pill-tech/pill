@@ -8,7 +8,7 @@ use crate::common;
 use std::time::Duration;
 
 use common::*;
-use pill_proto::wire::{HelperFrame, HelperGrant, HubFrame, NodeFrame, StartTurn, TurnOutcome};
+use pill_proto::wire::{HelperFrame, HelperGrant, HubFrame, NodeFrame, StartTurn, ToolCallFrame, TurnEnd, TurnMark, TurnOutcome};
 use pill_proto::{IdGen, ThreadId};
 use serde_json::json;
 
@@ -148,4 +148,76 @@ async fn what_is_queued_behind_a_turn_runs_though_its_wait_for_a_resource_was_ca
     piece(&mut node, mark_piece(&wid, 2, ended(TurnOutcome::Completed))).await;
     let next = tokio::time::timeout(QUICK, node.until("the turn for what was queued", turn_of)).await.expect("a turn in time");
     assert_eq!((next.thread.as_str(), next.message.text.as_str()), (waiter.as_str(), "Then bind it"));
+}
+
+/// The node shows a turn of `thread` from `seq` to `seq + 2` that wrote some
+/// words, then failed on a passing fault of its provider.
+async fn faults(node: &mut StandIn, thread: &ThreadId, seq: u64) {
+    piece(node, mark_piece(thread, seq, started())).await;
+    piece(node, text_piece(thread, seq + 1, 1, false, "Working on it")).await;
+    let failed = TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("Request contains an invalid argument.".into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false };
+    piece(node, mark_piece(thread, seq + 2, failed)).await;
+    node.until("the fault, acknowledged", |frame| acked(frame, thread, seq + 2)).await;
+}
+
+/// The next turn of `thread`, taken by its node: within `until`'s 30 s, past
+/// the 10 s a run again waits its moment here.
+async fn takes_a_turn(node: &mut StandIn, thread: &ThreadId) -> StartTurn {
+    let turn = node.until("a turn of the thread", |frame| turn_of(frame).filter(|turn| &turn.thread == thread)).await;
+    node.applied(&turn.id).await;
+    turn
+}
+
+/// The same where the hub itself cancels that place in line: a worker's
+/// turn, to be run again after a passing fault, waits its moment and in line
+/// for a resource as its item is closed. Its run again is let go of, its
+/// place in line with it, and its turn ends; what a peer sent it meanwhile
+/// runs, with nothing new said and the resource still another's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_is_queued_behind_a_fenced_run_again_runs_though_its_wait_for_a_resource_was_cancelled() {
+    let scratch = Scratch::new("resource-wait-fenced");
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_RETRY_LEAST_MS", "10000")]);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let (id, key) = hub.pair("the machine");
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &id, &key).await;
+    // It holds the printer, and is the one to write to the worker: a
+    // member's words would keep the run again from being let go of.
+    let peer = client.created("thread.create", json!({ "title": "Prints the report", "harness": "a-harness" }));
+    let peer_id = thread_id(&peer);
+    client.done("thread.send", json!({ "thread": peer, "text": "Print the report" }));
+    takes_a_turn(&mut node, &peer_id).await;
+    piece(&mut node, mark_piece(&peer_id, 1, started())).await;
+    node.until("its start, acknowledged", |frame| acked(frame, &peer_id, 1)).await;
+    let printer = client.created("resource.add", json!({ "name": "The printer", "at_once": 1 }));
+    client.done("resource.take", json!({ "resource": printer, "by": { "kind": "thread", "thread": peer } }));
+
+    // The worker's first fault is run again at once, its second after a
+    // wait: its turn goes on meanwhile.
+    let worker = client.created("thread.create", json!({ "title": "Prints the plan", "harness": "a-harness" }));
+    let worker_id = thread_id(&worker);
+    let filed = client.done("item.file", json!({ "thread": worker, "title": "Print the plan", "claim": { "thread": worker, "lease": 3_600_000 } }));
+    client.done("thread.send", json!({ "thread": worker, "text": "Print the plan" }));
+    takes_a_turn(&mut node, &worker_id).await;
+    faults(&mut node, &worker_id, 1).await;
+    takes_a_turn(&mut node, &worker_id).await;
+    faults(&mut node, &worker_id, 4).await;
+    wait("its second run again, waiting", QUICK, || {
+        let events = client.events();
+        events_of(&events, "thread.turn_ended", &worker).iter().any(|end| end.to_string().contains("2 of 3")).then_some(())
+    });
+    let took = client.done("resource.take", json!({ "resource": printer, "by": { "kind": "thread", "thread": worker } }));
+    assert_eq!(took["output"]["kind"], "queued", "{took}");
+    let sent = json!({ "thread": worker, "text": "Then bind it" });
+    node.send(&NodeFrame::ToolCall(ToolCallFrame { call: "c-1".into(), thread: peer_id.clone(), tool: "thread_send".into(), arguments: sent, at: now_ms() })).await;
+    let row = wait("the peer's message, queued", QUICK, || Some(client.thread(&worker).0).filter(|row| row["queued"].to_string().contains("Then bind it")));
+    assert_eq!(row["state"], "running", "its turn goes on: {row}");
+
+    client.done("item.close", json!({ "item": filed["output"]["item"], "proof": { "kind": "manual", "note": "Printed elsewhere." } }));
+    let next = takes_a_turn(&mut node, &worker_id).await;
+    assert!(next.message.text.contains("Then bind it") && !next.message.text.contains("passing error"), "{:?}", next.message.text);
+    let (row, _) = client.thread(&worker);
+    assert_eq!(row["last_turn"]["how"], "interrupted", "{row}");
+    assert!(row["last_turn"]["reason"].as_str().is_some_and(|why| why.contains("claim")), "its run again was let go of: {row}");
+    assert_eq!(client.get("queue", json!({})), json!([]), "in line for the printer no more");
 }

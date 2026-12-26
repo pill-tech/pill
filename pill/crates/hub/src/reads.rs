@@ -1157,10 +1157,10 @@ async fn read_bounded(record: &Record, with: &ReadWith<'_>, actor: &Actor, threa
     };
     match name {
         "reply.formats" => {
-            crate::tool_args::from_args::<ReadAll>(args).ok()?;
+            let asked: pill_proto::reads::ReplyFormatsArgs = crate::tool_args::from_args(args).ok()?;
             let read = record.read_fast(move |store| Ok(if caller_of(store)?.is_some() { Bounded::Found(()) } else { Bounded::NoCaller })).await;
             settle(read.map(|found| match found {
-                Bounded::Found(()) => Bounded::Found(Ok(pill_proto::attach::reply_formats())),
+                Bounded::Found(()) => Bounded::Found(pill_proto::attach::reply_formats_asked(asked.section.as_deref(), asked.kind.as_deref(), true)),
                 Bounded::NoCaller => Bounded::NoCaller,
                 Bounded::Whole => Bounded::Whole,
             }))
@@ -1456,7 +1456,7 @@ fn read_seen_here<'a>(record: &'a Record, with: &'a ReadWith<'a>, sight: Box<Sig
         "device.pairing_requests" => built_on_heap(|| answer_device_pairing_requests(record, with, sight, actor, name, args)),
         "job.output" => built_on_heap(|| answer_job_output(record, with, sight, name, args)),
         "job.find_verified" => built_on_heap(|| answer_job_find_verified(record, with, sight, name, args)),
-        "reply.formats" => built_on_heap(|| answer_reply_formats(name, args)),
+        "reply.formats" => built_on_heap(|| answer_reply_formats(sight, name, args)),
         "thread.changes" => built_on_heap(|| answer_thread_changes(record, with, sight, actor, name, args)),
         "thread.rewind_preview" => built_on_heap(|| answer_thread_rewind_preview(record, with, sight, actor, name, args)),
         "items.closed" => built_on_heap(|| answer_items_closed(record, sight, name, args)),
@@ -1858,9 +1858,9 @@ async fn answer_job_find_verified(record: &Record, with: &ReadWith<'_>, sight: B
 }
 
 /// `reply.formats`, for [`read_seen_here`].
-async fn answer_reply_formats(name: &str, args: Value) -> Result<Value, String> {
-    let _: ReadAll = crate::tool_args::from_args(args).map_err(shape(name))?;
-    Ok(pill_proto::attach::reply_formats())
+async fn answer_reply_formats(sight: Box<Sight>, name: &str, args: Value) -> Result<Value, String> {
+    let asked: pill_proto::reads::ReplyFormatsArgs = crate::tool_args::from_args(args).map_err(shape(name))?;
+    pill_proto::attach::reply_formats_asked(asked.section.as_deref(), asked.kind.as_deref(), sight.thread.is_some())
 }
 
 /// `thread.changes`, for [`read_seen_here`].
@@ -9079,8 +9079,9 @@ mod tests {
             show_waiting_section: _,
             hide_working_section: _,
             hide_snoozed_threads: _,
+            appearance: _,
         } = Default::default();
-        const TOLD: &[&str] = &["search_order", "search_collapsed", "sidebar_order", "sidebar_collapsed", "favorite_models", "hide_settled_outcomes", "hide_settled_threads", "hide_settled_discussions", "show_waiting_section", "hide_working_section", "hide_snoozed_threads"];
+        const TOLD: &[&str] = &["search_order", "search_collapsed", "sidebar_order", "sidebar_collapsed", "favorite_models", "hide_settled_outcomes", "hide_settled_threads", "hide_settled_discussions", "show_waiting_section", "hide_working_section", "hide_snoozed_threads", "appearance"];
         let (keys, open) = pill_proto::reads::schema_keys::<pill_proto::ui_prefs::MemberUiPrefs>();
         assert!(!open, "UI preferences hold no key beyond their type's");
         let keys: BTreeSet<&str> = keys.iter().map(String::as_str).collect();
@@ -13823,6 +13824,11 @@ mod bounded_parity_reads {
             (&at_sealed, "record.rows", json!({ "collection": "items", "id": item_sealed })),
             (&at_worker, "record.rows", json!({ "collection": "items", "id": "itm_01JD0000000000000000000099" })),
             (&at_gone, "record.rows", json!({ "collection": "items", "id": item_open })),
+            (&at_worker, "reply.formats", json!({ "section": "ask_parts" })),
+            (&at_worker, "reply.formats", json!({ "section": "ask_parts", "kind": "choice" })),
+            (&at_worker, "reply.formats", json!({ "section": "charts" })),
+            (&at_worker, "reply.formats", json!({ "kind": "choice" })),
+            (&at_gone, "reply.formats", json!({ "section": "charts" })),
         ];
         let with = ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: Some(&hub.way), stores: None, decider: None, outbox: None };
 
@@ -13833,6 +13839,23 @@ mod bounded_parity_reads {
             let whole = compared(whole(&record, &with, actor, name, args.clone()).await);
             assert_eq!(bounded, whole, "{name} {args} as {actor:?}");
             expected.push(bounded);
+        }
+        // `reply.formats`: an index and one section or kind to a thread,
+        // whole to the member; asked wrong, refused naming what there is.
+        let whole_formats = pill_proto::attach::reply_formats();
+        let index = expected[0].as_ref().expect("an index");
+        assert!(index.get("sections").is_some() && index.get("ask_parts").is_none(), "{index}");
+        assert_eq!(read(&record, &with, &me, "reply.formats", json!({})).await.as_ref(), Ok(&whole_formats));
+        assert!(expected[32].as_ref().is_ok_and(|parts| parts["ask_parts"]["part"].is_array()), "{:?}", expected[32]);
+        assert!(expected[33].as_ref().is_ok_and(|part| part["ask_parts"]["kind"] == "choice"), "{:?}", expected[33]);
+        assert!(expected[34].as_ref().is_err_and(|why| why.contains("`charts`") && why.contains("`ask_blocks`")), "{:?}", expected[34]);
+        assert!(expected[35].as_ref().is_err_and(|why| why.contains("`ask_parts`")), "{:?}", expected[35]);
+        assert_eq!(expected[36], expected[1], "a caller not there, before what it asked");
+        for actor in [&at_worker, &me] {
+            for wrong in ["what", "topic"] {
+                let why = read(&record, &with, actor, "reply.formats", json!({ wrong: "ask_parts" })).await.unwrap_err();
+                assert!(why.contains(&format!("`{wrong}`")) && why.contains("`section`") && why.contains("`kind`"), "{why}");
+            }
         }
         // The walls held: a sealed thread's page and job are none to an
         // open one, and the other way round; a caller not there is refused.

@@ -5,6 +5,9 @@
 // `dir="rtl"` page in any other language never matches. Every such rule was dead in the built app. A right-to-left rule
 // says `:is([dir=rtl],[dir=rtl] *)` on the same compound instead: the same specificity as `:dir(rtl)` (one attribute),
 // the element or anything under a `dir="rtl"` one, and passed through by the build untouched.
+//
+// The Views' kit alone may say it: the app takes it as text (`?raw`) and hands it to a View's frame as written, so no
+// build lowers it. The test below holds it to that.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -15,6 +18,8 @@ import { transform } from "lightningcss";
 const APP = join(import.meta.dirname, "..");
 const SRC = join(APP, "src");
 const DIST = join(APP, "dist", "assets");
+/** The one stylesheet the build never reads as one. */
+const RAW = join("src", "sidebar-pages", "kit.css");
 const RTL = ":is([dir=rtl],[dir=rtl] *)";
 /** What Lightning CSS writes for a lowered `:dir()`: a `:lang()` list of right-to-left languages. */
 const LOWERED = /:lang\((?:ae|ar|arc|he|fa)\b/;
@@ -33,10 +38,17 @@ function files(dir, out = []) {
 test("no stylesheet or inline style in the app says :dir(): the build would lower it to a dead :lang() list", () => {
   const found = [];
   for (const p of files(SRC)) {
+    if (p === join(APP, RAW)) continue;
     const text = extname(p) === ".css" ? noComments(readFileSync(p, "utf8")) : readFileSync(p, "utf8");
     for (const m of text.matchAll(/[^\n{};]*:dir\([^)]*\)[^\n{;]*/g)) found.push(`${p.slice(APP.length + 1)}: ${m[0].trim()}`);
   }
   assert.deepEqual(found, []);
+});
+
+test("the kit, which may say :dir(), is only ever taken as text", () => {
+  const taken = files(SRC).filter((p) => extname(p) !== ".css").flatMap((p) => [...readFileSync(p, "utf8").matchAll(/(?:from|import)\s*\(?\s*["']([^"']*\/kit\.css[^"']*)["']/g)].map((m) => `${p.slice(APP.length + 1)}: ${m[1]}`));
+  assert.deepEqual(taken, [`${join("src", "sidebar-pages", "index.ts")}: ./kit.css?raw`]);
+  for (const p of files(SRC).filter((p) => p.endsWith(".css"))) assert.doesNotMatch(noComments(readFileSync(p, "utf8")), /@import[^;]*kit\.css/, p);
 });
 
 test("the right-to-left rules say the dir attribute, on the compound :dir(rtl) stood on", () => {

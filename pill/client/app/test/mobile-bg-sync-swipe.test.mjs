@@ -352,6 +352,31 @@ test("swipe back: never over a sheet, a dialog or a menu, from a field or an ope
   assert.equal(nowhere.doc.body.children.length, 0, "no mark drawn");
 });
 
+test("swipe back: where Back goes nowhere (a phone's root) the swipe is held from the browser's own Back, and does nothing", () => {
+  const root = installed({ can: () => false });
+  const moves = swipe(root.doc, 10, [14, 40, 100, 180]);
+  assert.deepEqual(moves.map((e) => e.defaultPrevented), [false, true, true, true], "held from the move that reads as a swipe");
+  assert.deepEqual(root.said, { back: 0, haptics: 0 });
+  assert.equal(root.doc.body.children.length, 0, "no mark drawn");
+  assert.equal(root.doc.handlers.click?.length ?? 0, 0, "no click taken");
+  // What was never the swipe back's stays the page's: a scroll, a move from further in, a sheet over the root.
+  const down = installed({ can: () => false });
+  assert.ok(swipe(down.doc, 10, [14, 18, 22, 26], { dy: 20 }).every((e) => !e.defaultPrevented), "a scroll");
+  const far = installed({ can: () => false });
+  assert.ok(swipe(far.doc, 48, [60, 120, 200]).every((e) => !e.defaultPrevented), "away from the edge");
+  const sheet = installed({ can: () => false });
+  sheet.doc.overlays = [{ getClientRects: rects(true) }];
+  assert.ok(swipe(sheet.doc, 10, [60, 120, 200]).every((e) => !e.defaultPrevented), "a sheet's own");
+  // Read as each finger comes down: a screen pushed since goes back as ever.
+  let can = false;
+  const pushed = installed({ can: () => can });
+  swipe(pushed.doc, 10, [60, 120, 180]);
+  assert.equal(pushed.said.back, 0);
+  can = true;
+  swipe(pushed.doc, 10, [60, 120, 180]);
+  assert.equal(pushed.said.back, 1);
+});
+
 test("swipe back: a strip scrolled sideways keeps a rightward move as its own scroll back", () => {
   const doc = fakeDoc();
   const strip = { closest: () => null, parentElement: null, scrollLeft: 30, scrollWidth: 600, clientWidth: 300 };

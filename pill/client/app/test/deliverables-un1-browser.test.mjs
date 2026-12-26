@@ -683,6 +683,7 @@ export const send = () => ({ answer: Promise.resolve({ ok: true }) });
 export const the = () => { throw new Error("no line in this test"); };
 `,
   "route.ts": `export const phone = () => false;
+export const beforeLeave = () => () => {};
 `,
   "kit/Toast.tsx": `export const TOAST_HOST = ".u-toasts";
 export function toast(t: any) { (window as any).__toasts.push(typeof t === "string" ? t : t.text); return "toast"; }

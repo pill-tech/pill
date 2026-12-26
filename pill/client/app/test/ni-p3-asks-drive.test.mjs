@@ -380,10 +380,13 @@ test("NI-W5: a row's + opens it whatever is selected on the page; words picked o
       await until(`!document.querySelector(".nip-od .od-row[data-open]")`);
     }
     // Dragged over in the row itself: picked, and the row stays words.
+    // Pressed on a whole pixel: the row starts on a half one, and at some half pixels in a letter Chrome begins the
+    // selection again at every move, so a drag picks nothing (on any page's words, not only these).
     const [x, y, w] = await box(".nip-od .od-row[data-edit] .od-who");
-    await mouse("mousePressed", x + 4, y);
-    await mouse("mouseMoved", x + w / 2, y, { buttons: 1 });
-    await mouse("mouseReleased", x + w / 2, y);
+    const [from, to] = [Math.round(x) + 4, Math.round(x + w / 2)];
+    await mouse("mousePressed", from, y);
+    await mouse("mouseMoved", to, y, { buttons: 1 });
+    await mouse("mouseReleased", to, y);
     await sleep(80);
     assert.ok((await picked()).length > 3, `${surface}: words picked out of the row`);
     assert.ok(await shut(), `${surface}: which stays shut under them`);

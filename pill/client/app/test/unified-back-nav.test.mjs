@@ -177,7 +177,7 @@ test("a link of the app's own is taken by go (stamped), a jump from a screen's c
   // The app's other hash writers go through the router too.
   assert.match(source("main.tsx"), /takeOpenedLink\(location, \(url\) => replaceAddress\(url\)\)/);
   assert.doesNotMatch(source("shell/BridgeRuntime.tsx"), /location\.hash = hash/);
-  assert.match(source("shell/BridgeRuntime.tsx"), /setHashOpener\(\(hash\) => go\(parseHash\(hash\)\)\)/);
+  assert.match(source("shell/BridgeRuntime.tsx"), /setHashOpener\(\(hash\) => go\(parseHash\(hash\), \{ under: null \}\)\)/);
   assert.match(source("platform/web.ts"), /if \(hashOpener\) hashOpener\(hash\)/);
 });
 
@@ -981,7 +981,7 @@ test("P2-6: a jump across the app is kept on its entry, and brings no Back of it
   assert.match(wide, /return !phone\(\) && somewhere\(\) && \(sidebarOff\(\) \|\| !behind\(\) \|\| isPopoutWindow\(\)\);/);
   assert.doesNotMatch(wide, /currentEntryIsJump|shownEntryIsJump|crossJump/);
   assert.match(source("search/Search.tsx"), /asJump\(f\)/);
-  assert.match(source("attach/entities.ts"), /go\(to, \{ via: "jump" \}\)/);
+  assert.match(source("attach/entities.ts"), /go\(to, \{ via: "jump", under: null \}\)/);
   assert.match(source("wiki/WikiBody.tsx"), /\{ via: "jump" \}/);
   assert.match(source("asks/NoticeView.tsx"), /\{ via: "jump" \}/);
   assert.match(source("thread/Thread.tsx"), /\{ via: "jump" \}/);
@@ -1361,7 +1361,7 @@ test("the In-app chat (#31450): named as its sidebar row; its phone Back is the 
   const code = opener.replace(/^\s*\/\/.*$/gm, "").replace(/\n\s*\n/g, "\n");
   assert.match(
     code,
-    /const hash = inAppHashOf\(t\) \?\? hashFor\(t\);\s*const route = linkRoute\(t, hash\);\s*if \(route\?\.to === "hash"\) \{\s*go\(parseHash\(route\.hash\)\);/,
+    /const hash = inAppHashOf\(t\) \?\? hashFor\(t\);\s*const route = linkRoute\(t, hash\);\s*if \(route\?\.to === "hash"\) \{\s*go\(parseHash\(route\.hash\), \{ under: null \}\);/,
     "In-app's address first, through linkRoute, then the router",
   );
   // And linkRoute keeps that address as it is: a broken route can't quietly lose In-app's deep link.

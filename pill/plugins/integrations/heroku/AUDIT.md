@@ -111,7 +111,23 @@ Each listed id is one word, so `apps` never admits `apps:destroy`.
 
 ## Webhooks and listeners
 
-None of its own. The commands that open a local listener (`ps:forward`, `ps:socks`, `local*`) are blocked. The manifest declares no triggers.
+None of its own. The commands that open a local listener (`ps:forward`, `ps:socks`, `local*`) are blocked.
+
+## Triggers
+
+Two polls of one app, both on the read-only list. No webhook.
+
+| Trigger | Command | Every | Known by |
+|---|---|---|---|
+| `releases.new` | `heroku releases --app {param:app} --num 100 --json` | 60 s | `id`, newest first |
+| `dynos.state_changed` | `heroku ps --app {param:app} --json` | 30 s | `id`; watches `state` |
+
+- **Never `releases:info`**, which prints every config var. `releases` prints a change's description, which names the vars and not their values.
+- `releases` asks for 15 by default, newest first (`src/commands/releases/index.ts`, 11.15.0). `--num 100` covers a burst. Read from source, not run against Heroku.
+- **A release's `status` is the one it had when first seen**, often `pending`: its later success or failure is no new event. A release phase's `output_stream_url` is in the event.
+- **`dynos.state_changed` is a list compared with the last one.** The first poll takes note; then each item is `added`, `changed` or `removed`. A removal has only `previous`, so a filter on `current` or `snapshot` never passes one on. Over 1,000 items the poll fails rather than miss any.
+- **A restarted dyno is a new one**, with a new `id`: `removed` and `added`. Heroku restarts each about once a day.
+- A dyno's `command` reaches whoever waits on it.
 
 ## Network
 

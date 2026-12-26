@@ -259,13 +259,13 @@ async fn discover_muse(settings: &Settings, paths: &Paths, harness: &str, limit:
     let Some(exe) = crate::settings::for_harness(&settings, &harness).and_then(|table| table.setup.as_ref()).and_then(crate::setup::find) else {
         return Ok(None);
     };
-    let mut env = signin::cli_env(&settings, &harness, paths, false).map_err(|why| format!("{why:#}"))?;
+    let env = signin::cli_env(&settings, &harness, paths, false).map_err(|why| format!("{why:#}"))?;
     // Its own config root ([`signin::CleanConfig`]): the list is its own
     // sign-in's, never a gateway an API-mode turn left in `settings.json`,
     // and that file is never rewritten under a turn running now.
-    let clean = signin::CleanConfig::for_muse(&mut env)?;
+    let (clean, env) = signin::CleanLook::for_muse(env).await?;
     let listed = model_list(&exe, &env, limit).await;
-    signin::finish_look(clean);
+    clean.end().await;
     // Signed out since (its home left behind): nothing to list.
     let Some(result) = listed? else {
         return Ok(None);
@@ -1338,6 +1338,22 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.dir);
         }
+    }
+
+    /// Muse's look waits on a grant being written off the runtime's threads.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_look_at_muse_waits_on_a_grants_write_off_the_runtime() {
+        let machine = Machine::new("lock");
+        machine.signed_out_home();
+        let (settings, paths) = (machine.settings.clone(), machine.paths.clone());
+        let (began, lock) = (std::time::Instant::now(), crate::grants::write_lock_held_elsewhere(Duration::from_secs(20)));
+        let look = tokio::spawn(async move { discover(&settings, &paths, "muse", LOOK_LASTS).await });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(began.elapsed() < Duration::from_secs(10), "the runtime waited on the lock");
+        assert!(!look.is_finished());
+        drop(lock);
+        assert_eq!(look.await.unwrap(), Ok(None), "signed out");
     }
 
     /// Never signed in here, or not installed: nothing run, nothing made,

@@ -1,10 +1,10 @@
 //! The hub's start lets nodes in last: every part before it is healthy
 //! (the feed, what it finds of its machine, the channels, what it runs by
 //! itself) is done first, each said on the watchdog's status pipe, and the
-//! nodes' port is bound only in `binding:nodes`, right before the local
-//! node and the socket (`binding:local_node`, `binding:socket`), then
-//! `healthy`. A copy a move left turns every node away from the moment that
-//! port is bound. A part past its bound
+//! nodes' port, held from early on, is listened on only in `binding:nodes`,
+//! right before the local node and the socket (`binding:local_node`,
+//! `binding:socket`), then `healthy`. A copy a move left turns every node
+//! away from the moment that port is listened on. A part past its bound
 //! (`PILL_HUB_STARTUP_PLACES_TIMEOUT_MS`,
 //! `PILL_HUB_STARTUP_PLUGINS_INSTALL_TIMEOUT_MS`,
 //! `PILL_HUB_STARTUP_CHANNELS_TIMEOUT_MS`) never holds the start: a channel
@@ -218,8 +218,9 @@ fn fake_tailscale(dir: &Path) -> (String, PathBuf) {
 /// While the hub is held finding Tailscale (a `tailscale` that answers
 /// nothing, as one that hangs), it has said each part up to it, its feed is
 /// up, and nodes are not let in: no `nodes.addr`, nothing on their port,
-/// no `binding`. Once it is past, the port is bound in `binding`, right
-/// before `healthy`.
+/// no `binding`. The port is the hub's all the same: no one else can bind
+/// it. Once it is past, the port is listened on in `binding`, right before
+/// `healthy`.
 #[test]
 fn nodes_are_let_in_only_after_every_part_before_healthy() {
     let _one = one_at_a_time();
@@ -239,12 +240,14 @@ fn nodes_are_let_in_only_after_every_part_before_healthy() {
     let held = Instant::now();
     let nodes_file = data.join(pill_hub::NODES_ADDRESS_FILE).exists();
     let open = port_open(port);
+    let taken = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap().bind(&std::net::SocketAddr::from(([127, 0, 0, 1], port)).into());
     let clients_file = data.join(pill_hub::CLIENTS_ADDRESS_FILE).exists();
     let so_far = said.phases();
     // Looked at well inside the hub's 3 s on that ask, so it was still held.
     assert!(held.elapsed() < Duration::from_millis(2500), "looked too late to know the hub was still held: {:?}", held.elapsed());
     assert!(!nodes_file, "nodes.addr is written only in binding: {so_far:?}");
     assert!(!open, "nothing listens where nodes dial before binding: {so_far:?}");
+    assert_eq!(taken.expect_err("the port is held until then").kind(), std::io::ErrorKind::AddrInUse, "{so_far:?}");
     assert!(clients_file, "the feed is up before nodes are let in");
     assert!(!so_far.iter().any(|said| said.starts_with("binding") || said == "healthy"), "{so_far:?}");
     assert!(so_far.iter().any(|said| said == "booting:clients_feed"), "{so_far:?}");

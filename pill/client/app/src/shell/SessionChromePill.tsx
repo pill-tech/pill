@@ -65,7 +65,7 @@ function ChromePill(props: { at: ChromeAt; live: Accessor<SessionRow[]> }): JSX.
   const jump = (thread: string | null, project: string | null) => {
     if (!thread) return;
     setOpen(false);
-    openThread(thread, project);
+    openThread(thread, project, { under: null });
   };
   const stopOne = (id: string, busy: boolean) => {
     const one = props.live().find((x) => x.id === id);

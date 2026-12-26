@@ -22,6 +22,10 @@
 //!   program's standard input open for the code its page shows the owner
 //!   ([`paste_code`]): written as one line, then closed. The code is one more
 //!   secret scrubbed ([`Session::hide`]) from before it is written.
+//! - **Handed one return, once.** Where its program printed that it listens
+//!   on this machine's loopback for the browser, a return caught on another
+//!   machine is let through to that very address, once and only with the
+//!   `state` it printed ([`callback_for`]): never a port the hub names.
 //! - **Kept briefly, in memory alone.** At most [`OWNER_STEP_RETAINED_MOST`]
 //!   of its output for the polls to come, older pieces first to go; never
 //!   logged, never written. A session that has ended is let go once a poll
@@ -39,9 +43,11 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use pill_proto::integrations_exec::{
-    ansi_hold, cut_outside_patterns, merged_match_intervals, owner_step_code_check, owner_step_idle_limit_ms, owner_step_input_check, owner_step_session_id_check, scrub_forms, scrub_with_forms, secret_hold, strip_ansi, IntegrationResult, IntegrationRunSpec, OwnerStep, OwnerStepChunk, OwnerStepParsed, OwnerStepParser, OwnerStepPromptKind, OwnerStepSessionState, OwnerStepStream, SecretString, OWNER_STEP_CONCURRENT_MOST, OWNER_STEP_IDLE_EXPIRE_MS,
+    ansi_hold, cut_outside_patterns, merged_match_intervals, owner_step_code_check, owner_step_idle_limit_ms, owner_step_input_check, owner_step_session_id_check, scrub_forms, scrub_with_forms, secret_hold, strip_ansi, IntegrationResult, IntegrationRunSpec, OwnerStep, OwnerStepCallback, OwnerStepChunk, OwnerStepParsed, OwnerStepParser, OwnerStepPromptKind, OwnerStepSessionState, OwnerStepStream, SecretString, OWNER_STEP_CONCURRENT_MOST, OWNER_STEP_IDLE_EXPIRE_MS,
     OWNER_STEP_POLL_WAIT_MOST_MS, OWNER_STEP_RETAINED_MOST, OWNER_STEP_SESSION_MAX_MS, REDACTED,
 };
+use pill_proto::wire::{oauth_percent_decode, oauth_state_of, OauthCaptureDeliver, OAUTH_CAPTURE_TTL_MOST_MS};
+use subtle::ConstantTimeEq;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{mpsc, watch, Notify};
 
@@ -195,7 +201,13 @@ struct Shared {
     /// A poll has handed a screen the code, or the page to approve on: the
     /// owner may be there, Pill's page asleep, for as long as it works.
     code_delivered: bool,
+    /// Its one return was let through ([`callback_for`]).
+    returned: bool,
 }
+
+/// A return is let through for as long as its session runs, never longer
+/// than one is caught for.
+const _: () = assert!(OWNER_STEP_SESSION_MAX_MS <= OAUTH_CAPTURE_TTL_MOST_MS);
 
 impl Session {
     fn new(data: PathBuf, integration: &str, profile: &str, program: bool, takes_code: bool) -> Session {
@@ -605,6 +617,46 @@ pub(super) async fn paste_code(session_id: &str, code: &SecretString) -> Integra
         Ok(Ok(())) => IntegrationResult::OwnerStepInputAccepted { session_id: session_id.to_owned() },
         _ => refused("the sign-in ended before it read the code: start it again"),
     }
+}
+
+/// Where the return `order` brings may go: the address the program of the
+/// live session it names printed itself, used up by this. Refused for a
+/// session that has ended, was called off or had its return already, and for
+/// any other address or `state` (compared in constant time) than it printed,
+/// which leaves the true one still to come. Its one-time code is scrubbed
+/// from everything the program prints from before it is sent: a program that
+/// logs its requests says it back.
+pub(crate) fn callback_for(order: &OauthCaptureDeliver) -> Result<OwnerStepCallback, &'static str> {
+    let session = sessions().get(&order.id).ok_or("no such sign-in runs here")?;
+    if *session.cancel.borrow() {
+        return Err("that sign-in was called off");
+    }
+    let to = session.with(|shared| {
+        if shared.state.is_terminal() {
+            return Err("that sign-in has ended");
+        }
+        if shared.returned {
+            return Err("that sign-in had its return already");
+        }
+        let callback = shared.parsed.callback.as_ref().ok_or("that sign-in waits for no return here")?;
+        if (&order.host, order.port, &order.path) != (&callback.host, callback.port, &callback.path) {
+            return Err("that sign-in's program listens elsewhere");
+        }
+        let state = oauth_state_of(&order.query).unwrap_or_default();
+        if !bool::from(state.as_bytes().ct_eq(callback.state.as_bytes())) {
+            return Err("it is another sign-in's return");
+        }
+        shared.returned = true;
+        Ok(callback.clone())
+    })?;
+    for pair in order.query.split('&') {
+        let (key, code) = pair.split_once('=').unwrap_or((pair, ""));
+        if oauth_percent_decode(key) == "code" && !code.is_empty() {
+            session.hide(code);
+            session.hide(&oauth_percent_decode(code));
+        }
+    }
+    Ok(to)
 }
 
 /// A session called off
@@ -1856,6 +1908,171 @@ mod tests {
         assert!(!all.contains("tok_live_abcdef123456") && all.contains("token [REDACTED]"), "{all}");
         // Read once ended, it is let go.
         assert!(matches!(runner.answer(IntegrationOp::OwnerStepPoll { session_id: session.clone(), after_seq: 0, wait_ms: 0 }).await, IntegrationResult::Refused { .. }));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A program that prints where it listens and waits, as `gcloud`,
+    /// `wrangler` and the rest do.
+    #[cfg(unix)]
+    async fn waits_at(dir: &Path, name: &str, host: &str, port: u16) -> (Runner, String) {
+        let program = format!("ex-{name}");
+        let runner = runner(dir, &program, &format!("#!/bin/sh\necho 'Open https://auth.example.com/oauth2/authorize?client_id=cli&redirect_uri=http%3A%2F%2F{host}%3A{port}%2Fcallback&state=st-0123456789'\nsleep 20\n"));
+        let session = id(name);
+        start(&runner, &session, spec(&program), 30_000).await;
+        let (live, _) = poll_until(&runner, &session, |parsed, _| parsed.callback.is_some()).await;
+        assert_eq!(live.parsed.callback.map(|at| (at.host, at.port, at.path)), Some((host.to_owned(), port, "/callback".to_owned())));
+        (runner, session)
+    }
+
+    #[cfg(unix)]
+    fn brings(session: &str, host: &str, port: u16, query: &str) -> OauthCaptureDeliver {
+        OauthCaptureDeliver { id: session.into(), host: host.into(), port, path: "/callback".into(), query: query.into() }
+    }
+
+    /// The program's one request, and the answer it gives.
+    #[cfg(unix)]
+    async fn takes_one(listener: &tokio::net::TcpListener) -> String {
+        let (mut line, _) = tokio::time::timeout(Duration::from_secs(10), listener.accept()).await.expect("it is handed its return").unwrap();
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            assert_ne!(line.read_buf(&mut head).await.unwrap(), 0, "{head:?}");
+        }
+        line.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok").await.unwrap();
+        String::from_utf8(head).unwrap()
+    }
+
+    #[cfg(unix)]
+    async fn handed_nothing(listener: &tokio::net::TcpListener) {
+        assert!(tokio::time::timeout(Duration::from_millis(300), listener.accept()).await.is_err(), "something reached it");
+    }
+
+    /// Its true return is handed to it once, as one plain `GET`; another
+    /// `state`, port, path, host or session, a line end in the query, a
+    /// second return, and one for a session called off never reach it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_programs_own_return_is_handed_to_it_once_and_nothing_else_is() {
+        let dir = scratch("callback");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let other = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let elsewhere = other.local_addr().unwrap().port();
+        let (runner, session) = waits_at(&dir, "waits", "127.0.0.1", port).await;
+        const TRUE: &str = "code=the-code&state=st-0123456789";
+        let good = brings(&session, "127.0.0.1", port, TRUE);
+        for bad in [
+            brings("ostep_none", "127.0.0.1", port, TRUE),
+            brings(&session, "127.0.0.1", elsewhere, TRUE),
+            brings(&session, "localhost", port, TRUE),
+            OauthCaptureDeliver { path: "/admin".into(), ..good.clone() },
+            brings(&session, "127.0.0.1", port, "code=the-code&state=st-0123456780"),
+            brings(&session, "127.0.0.1", port, "code=the-code&state=st"),
+            brings(&session, "127.0.0.1", port, "code=the-code"),
+            brings(&session, "127.0.0.1", port, "code=c&state=st-0123456789&state=st-0123456789"),
+            brings(&session, "127.0.0.1", port, &format!("{TRUE} HTTP/1.1\r\nX-Sent: 1\r\n\r\n")),
+            brings(&session, "127.0.0.1", port, &format!("{TRUE}\n")),
+            brings(&session, "127.0.0.1", port, &format!("{TRUE}#x")),
+            brings(&session, "127.0.0.1", port, &format!("{TRUE}&pad={}", "x".repeat(pill_proto::wire::OAUTH_CAPTURE_QUERY_MOST))),
+        ] {
+            crate::oauth_capture::deliver(bad);
+        }
+        handed_nothing(&listener).await;
+        handed_nothing(&other).await;
+
+        // None of them used it up. Two at once: one is let through.
+        crate::oauth_capture::deliver(good.clone());
+        crate::oauth_capture::deliver(good.clone());
+        assert_eq!(takes_one(&listener).await, format!("GET /callback?{TRUE} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"));
+        handed_nothing(&listener).await;
+        crate::oauth_capture::deliver(good.clone());
+        handed_nothing(&listener).await;
+        assert_eq!(callback_for(&good), Err("that sign-in had its return already"));
+        runner.answer(IntegrationOp::OwnerStepCancel { session_id: session.clone() }).await;
+        assert_eq!(callback_for(&good), Err("no such sign-in runs here"));
+
+        // Called off before it had one, and ended but not read yet.
+        let (runner, session) = waits_at(&dir, "stopped", "127.0.0.1", port).await;
+        let live = sessions().get(&session).unwrap();
+        live.cancel.send_replace(true);
+        assert_eq!(callback_for(&brings(&session, "127.0.0.1", port, TRUE)), Err("that sign-in was called off"));
+        live.ended_by(tokio::time::Instant::now() + Duration::from_secs(10)).await;
+        live.cancel.send_replace(false);
+        assert_eq!(callback_for(&brings(&session, "127.0.0.1", port, TRUE)), Err("that sign-in has ended"));
+        drop(runner);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A program that logs the request it was sent, as many do: its poll
+    /// never says the code back, as it was sent or decoded.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_program_that_logs_its_return_never_says_its_code_back() {
+        const CODE: &str = "4%2F0AbCdEfGh-ijkl_MNOP";
+        const DECODED: &str = "4/0AbCdEfGh-ijkl_MNOP";
+        let dir = scratch("logged");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let log = dir.join("requests.log");
+        let runner = runner(
+            &dir,
+            "ex-logs",
+            &format!(
+                "#!/bin/sh\necho 'Open https://auth.example.com/authorize?redirect_uri=http%3A%2F%2F127.0.0.1%3A{port}%2Fcallback&state=st-0123456789'\nwhile [ ! -e '{0}' ]; do sleep 0.1; done\ncat '{0}'\ncat '{0}' >&2\n",
+                log.display()
+            ),
+        );
+        let session = id("logs");
+        start(&runner, &session, spec("ex-logs"), 30_000).await;
+        poll_until(&runner, &session, |parsed, _| parsed.callback.is_some()).await;
+        crate::oauth_capture::deliver(brings(&session, "127.0.0.1", port, &format!("code={CODE}&state=st-0123456789")));
+        let head = takes_one(&listener).await;
+        let line = head.lines().next().unwrap();
+        assert!(line.contains(CODE), "it is handed the code as it came: {line}");
+        // Whole or not at all: never a part of it read before it is there.
+        let part = dir.join("part");
+        std::fs::write(&part, format!("{line}\ncode was {DECODED}\n")).unwrap();
+        std::fs::rename(&part, &log).unwrap();
+        let (ended, text) = poll_until(&runner, &session, |_, _| false).await;
+        assert_eq!(ended.state, OwnerStepSessionState::Done, "{text}");
+        assert_eq!((text.matches("GET /callback?code=[REDACTED]&state=").count(), text.matches("code was [REDACTED]").count()), (2, 2), "both its outputs: {text}");
+        assert!(!text.contains(CODE) && !text.contains(DECODED) && !text.contains("0AbCdEfGh"), "{text}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// One that names `127.0.0.1` is never looked for on `[::1]`: whatever
+    /// listens there is another program's.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_return_to_127_0_0_1_never_reaches_a_program_on_the_other_loopback() {
+        let Ok(listener) = tokio::net::TcpListener::bind("[::1]:0").await else { return };
+        let port = listener.local_addr().unwrap().port();
+        if tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
+            return;
+        }
+        let dir = scratch("callback4");
+        let (runner, session) = waits_at(&dir, "four", "127.0.0.1", port).await;
+        crate::oauth_capture::deliver(brings(&session, "127.0.0.1", port, "code=the-code&state=st-0123456789"));
+        handed_nothing(&listener).await;
+        runner.answer(IntegrationOp::OwnerStepCancel { session_id: session }).await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A program that listens on `[::1]` alone, as some do for `localhost`,
+    /// is handed its return there.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_program_that_listens_on_the_other_loopback_is_handed_its_return_there() {
+        let Ok(listener) = tokio::net::TcpListener::bind("[::1]:0").await else { return };
+        let port = listener.local_addr().unwrap().port();
+        if tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
+            return;
+        }
+        let dir = scratch("callback6");
+        let (runner, session) = waits_at(&dir, "six", "localhost", port).await;
+        crate::oauth_capture::deliver(brings(&session, "localhost", port, "error=access_denied&state=st-0123456789"));
+        let head = takes_one(&listener).await;
+        assert!(head.starts_with("GET /callback?error=access_denied&state=st-0123456789 HTTP/1.1\r\n") && head.contains(&format!("\r\nHost: localhost:{port}\r\n")), "{head}");
+        runner.answer(IntegrationOp::OwnerStepCancel { session_id: session }).await;
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -1,0 +1,209 @@
+/* The trail (kit/Crumbs.tsx; wiki ux/structured-breadcrumbs, "visual spec"): the screens above, root first, on the title's
+   row (inline) or a row over it (stacked). Words and a tone under the pointer: no border, no ring, no shadow, no underline.
+   A crumb's box starts on the header's label line, where the title's first letter does; the tone under it reaches 6px past
+   its words by a `::before`, never by a margin. The steps of width are the component's (`data-room`), never a container
+   query: WebKit restyles a query container on every frame of a resize (shell/viewport.ts). No `:has()`. */
+
+.u-cr {
+  flex: 0 1 auto;
+  min-width: 0;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+}
+.u-cr > ol {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+/* Beside a title the trail takes half the row at most; over it, all of it. */
+.u-cr[data-shape="inline"] {
+  max-width: 50%;
+}
+.u-cr[data-shape="stacked"] {
+  grid-area: trail;
+  max-width: 100%;
+}
+
+/* What gives way first as the row runs out: the root and those between, to 48px; then the parent; then the title. A name
+   shorter than that is never widened to it. */
+.u-cr-it {
+  display: flex;
+  flex: 0 1000 auto;
+  min-width: 48px;
+}
+.u-cr-it[data-parent] {
+  flex-shrink: 10;
+}
+.u-cr-it[data-short],
+.u-cr-fold {
+  flex-shrink: 0;
+  min-width: 0;
+}
+.u-cr-leaf {
+  flex-shrink: 1;
+  min-width: 72px;
+}
+
+/* One target from its first letter to the next crumb's, its chevron in it: no dead gap between two. */
+.u-cr-a {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  height: 24px;
+  margin: 0;
+  padding: 0;
+  padding-inline-end: 4px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.u-cr-g {
+  position: relative;
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  isolation: isolate;
+}
+.u-cr-g::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: -2px -6px;
+  border-radius: var(--u-r-pill);
+  background: transparent;
+  pointer-events: none;
+}
+.u-cr-l {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.u-cr-leaf > .u-cr-l {
+  color: var(--u-text);
+}
+.u-cr .u-cr-i,
+.u-cr .u-cr-c {
+  flex: none;
+  width: var(--u-ic-s);
+  height: var(--u-ic-s);
+}
+.u-cr .u-cr-c {
+  color: var(--u-text-2);
+}
+
+/* Under the pointer, pressed, reached by a key, and while its menu is open. A tap leaves no tone behind. */
+@media (hover: hover) {
+  .u-cr-a:hover {
+    color: var(--u-text);
+  }
+  .u-cr-a:hover > .u-cr-g::before {
+    background: var(--u-step);
+  }
+}
+.u-cr-a:is(:active, :focus-visible, [data-open], [aria-expanded="true"]) {
+  color: var(--u-text);
+}
+.u-cr-a:is(:active, :focus-visible, [data-open], [aria-expanded="true"]) > .u-cr-g::before {
+  background: var(--u-step);
+}
+
+/* A finger's: 44 by 44 at least, a short name starting where it did; the tone stays 32px high. */
+html[data-u-at="phone"] .u-cr-a {
+  min-width: 44px;
+  height: 44px;
+}
+html[data-u-at="phone"] .u-cr-g::before {
+  inset-block: -6px;
+}
+@media (pointer: coarse) {
+  .u-cr-a {
+    min-width: 44px;
+    height: 44px;
+  }
+  .u-cr-g::before {
+    inset-block: -6px;
+  }
+}
+
+/* A header with its trail over its title. With a mouse the trail has a row of its own; under a finger it shares the tools'
+   row, and the title has the next one whole. */
+.u-trail-h[data-trail="stacked"] {
+  display: grid;
+  grid-template-areas: "trail trail" "who tools";
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.u-trail-h[data-trail="stacked"] > .u-trail-who {
+  grid-area: who;
+}
+.u-trail-h[data-trail="stacked"] > .u-trail-tools {
+  grid-area: tools;
+}
+html[data-u-at="phone"] .u-trail-h[data-trail="stacked"] {
+  grid-template-areas: "trail tools" "who who";
+}
+@media (pointer: coarse) {
+  .u-trail-h[data-trail="stacked"] {
+    grid-template-areas: "trail tools" "who who";
+  }
+}
+
+/* The full path: each name whole, on two lines at most. */
+.u-menu.u-cr-menu .u-menu-i {
+  padding-block: 6px;
+  white-space: normal;
+}
+.u-menu.u-cr-menu .u-menu-i > .u-menu-l {
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+.u-menu.u-cr-menu .u-cr-lead {
+  display: inline-flex;
+  flex: none;
+}
+.u-menu.u-cr-menu .u-cr-i {
+  width: 16px;
+  height: 16px;
+}
+
+/* A file's bar leaves its own marks to their own sheet, by a value they inherit (design/rtl-chevrons.css): the trail's
+   separator takes the turn back, and that sheet's one rule turns it there as anywhere. */
+.u-cr .u-cr-c {
+  --mark-turn: -1 1;
+}
+
+/* Windows' High Contrast paints a tone the page's own colour: the one under the pointer or a key is the system's selection. */
+@media (forced-colors: active) {
+  .u-cr-a {
+    forced-color-adjust: none;
+    color: LinkText;
+  }
+  .u-cr .u-cr-c {
+    color: CanvasText;
+  }
+  .u-cr-a:is(:hover, :active, :focus-visible, [data-open], [aria-expanded="true"]) > .u-cr-g {
+    color: HighlightText;
+  }
+  .u-cr-a:is(:hover, :active, :focus-visible, [data-open], [aria-expanded="true"]) > .u-cr-g::before {
+    background: Highlight;
+  }
+}

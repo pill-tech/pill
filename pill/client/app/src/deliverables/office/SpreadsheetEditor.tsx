@@ -266,8 +266,9 @@ const sameRowCells = (a: ReadonlyMap<number, EngineCell> | undefined, b: Readonl
  */
 const sameData = <T,>(a: T, b: T) => a === b || JSON.stringify(a) === JSON.stringify(b);
 
-/** How a cell asked into view is scrolled when it is not: as `scrollIntoView` to its nearest edge, or as a focus does. */
-type RevealHow = "nearest" | "focus";
+/** How a cell asked into view is scrolled when it is not: as `scrollIntoView` to its nearest edge, or as a focus does (a
+ *  cell's, or a text field's: the inline editor's input). */
+type RevealHow = "nearest" | "focus" | "field";
 type Edges = { top: number; right: number; bottom: number; left: number };
 /**
  * A cell nothing need scroll to show (N1b): its box grown by its scroll margins lies inside its scroller's scrollport
@@ -1204,20 +1205,24 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
    * layout, ~15 ms, in the task that opened it), its own box revealed as that focus did (it has no scroll margins),
    * then its caret put at the end. A frozen pane's cell, or no observer: the old call. A touch screen too: its keyboard
    * covers the lower part of what shows, and iOS lifts a focused field above it only for a focus that scrolls
-   * (preventScroll skips that as well), which nothing read from the frame knows of.
+   * (preventScroll skips that as well), which nothing read from the frame knows of. There the input is scrolled to first:
+   * WebKit's focus of a field scrolls nothing itself, and a frame later brings its caret alone to the nearest edge, the
+   * cell around it cut off (itm_01MAQ1WWEEPY8ZV5KVTHJKA3C3). Chromium's focus makes that same scroll: it finds it made.
    */
   const focusEditor = (el: HTMLInputElement, r: number, c: number) => {
-    if (fingers || asBefore(r, c)) el.focus();
-    else {
+    if (fingers || asBefore(r, c)) {
+      scrollIfNeeded(el);
+      el.focus();
+    } else {
       el.focus({ preventScroll: true });
-      watchReveal(el, "focus");
+      watchReveal(el, "field");
     }
     const end = el.value.length;
     el.setSelectionRange(end, end);
   };
   const canWatchReveal = () => typeof IntersectionObserver === "function";
   /** Where the grid's scroller and every element around it are scrolled to. */
-  type Stand = [el: Element, left: number, top: number][];
+  type Stand = Map<Element, { left: number; top: number }>;
   /** The cells asked into view in one task, read from the frame drawn next: where each sits in the grid's scroller, and
    *  how much of it shows through every scroller and the window. */
   type RevealBatch = { wrap: Element; ios: IntersectionObserver[]; items: { el: HTMLElement; how: RevealHow }[]; port: Map<Element, IntersectionObserverEntry>; view: Map<Element, IntersectionObserverEntry>; left: number; epoch: number; scrolled: boolean; unsure: boolean; at: Stand };
@@ -1234,40 +1239,54 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
    * the request (a wheel's smooth scroll, a trackpad's momentum) that the old call would have overridden: that batch
    * is dropped too, an accepted trade-off (the next key, or the cell's editor opening, reveals it). The scroll a reveal
    * makes drops no batch; but one event tells of every scroll of its frame, so while one is due (`ownScroll`) it may be
-   * someone else's as well: the batch is `unsure`, and where the scrollers stand decides (`scrolledSince`).
+   * someone else's as well: the batch is `unsure`, and where the scrollers stand decides (`scrolledSince`). Not one of a
+   * scroller that scroll never reached (the grid's, drawn anew since): that is someone else's.
    */
   let ownScroll = false;
   /** Where the last scroll of the grid's own left them. */
-  let ownEnd: Stand = [];
+  let ownEnd: Stand = new Map();
   const onAnyScroll = (e: Event) => {
     if (waiting.size === 0) return;
     const at = e.target;
     for (const b of waiting) {
       if (at !== document && !(at instanceof Node && at.contains(b.wrap))) continue;
-      if (ownScroll) b.unsure = true;
+      if (ownScroll && (at === document || ownEnd.has(at as Element))) b.unsure = true;
       else b.scrolled = true;
     }
   };
   const standOf = (wrap: Element) => {
-    const at: Stand = [];
-    for (let e: Element | null = wrap; e; e = e.parentElement) at.push([e, e.scrollLeft, e.scrollTop]);
+    const at: Stand = new Map();
+    for (let e: Element | null = wrap; e; e = e.parentElement) at.set(e, { left: e.scrollLeft, top: e.scrollTop });
     return at;
   };
   /**
    * Whether someone else scrolled the grid, or a scroller around it, since `b` was asked for, with no event of its own to
    * say so: its event came with the grid's own (`unsure`), or is not sent yet (a scroll made after the frame `b` is read
    * from, while the page is busy). It stands, as one whose event came. Asked only as a cell is about to be scrolled to,
-   * which lays the page out anyway: never for a cell in view, nor in a key's task.
+   * which lays the page out anyway: never for a cell in view, nor in a key's task. Only the scrollers around `b`'s own
+   * grid count, while they are in the page: one drawn anew since stands at 0 once gone, which no one scrolled it to.
    */
-  const scrolledSince = (b: RevealBatch) =>
-    (b.unsure || b.epoch !== revealEpoch ? ownEnd : b.at).some(([el, left, top]) => Math.abs(el.scrollLeft - left) >= 1 || Math.abs(el.scrollTop - top) >= 1);
+  const scrolledSince = (b: RevealBatch) => {
+    const own = b.unsure || b.epoch !== revealEpoch;
+    for (let e: Element | null = b.wrap; e; e = e.parentElement) {
+      const was = (own && ownEnd.get(e)) || b.at.get(e);
+      if (was && e.isConnected && (Math.abs(e.scrollLeft - was.left) >= 1 || Math.abs(e.scrollTop - was.top) >= 1)) return true;
+    }
+    return false;
+  };
+  /** Whether any of `el` shows in the grid's scroller. Asked as `scrolledSince` is, and only of a field once it says so. */
+  const showsIn = (el: Element, wrap: Element) => {
+    const a = el.getBoundingClientRect();
+    const b = wrap.getBoundingClientRect();
+    return a.bottom > b.top && a.top < b.bottom && a.right > b.left && a.left < b.right;
+  };
   let scrollWatched = false;
   onCleanup(() => {
     for (const io of revealIos) io.disconnect();
     revealIos.clear();
     waiting.clear();
     revealing = null;
-    ownEnd = [];
+    ownEnd = new Map();
     if (scrollWatched) window.removeEventListener("scroll", onAnyScroll, true);
   });
   function watchReveal(el: HTMLElement, how: RevealHow) {
@@ -1275,7 +1294,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     if (!wrap) return revealNow(el, how);
     let b = revealing;
     if (!b || b.wrap !== wrap) {
-      const batch: RevealBatch = { wrap, ios: [], items: [], port: new Map(), view: new Map(), left: 2, epoch: revealEpoch, scrolled: false, unsure: false, at: [] };
+      const batch: RevealBatch = { wrap, ios: [], items: [], port: new Map(), view: new Map(), left: 2, epoch: revealEpoch, scrolled: false, unsure: false, at: new Map() };
       if (!scrollWatched) {
         window.addEventListener("scroll", onAnyScroll, { capture: true, passive: true });
         scrollWatched = true;
@@ -1292,11 +1311,13 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
       // Where it sits in the grid's own scroller (its scroll margins kept clear), and how much of it shows at all.
       batch.ios = [new IntersectionObserver(seen(batch.port), { root: wrap }), new IntersectionObserver(seen(batch.view))];
       for (const io of batch.ios) revealIos.add(io);
-      // Where the scrollers stand in that same frame: told just after its layout, so reading them forces none.
+      // Where the scrollers stand in that same frame: told just after its layout, so reading them forces none. The scrolls
+      // for a reveal are counted from there too: one made since the ask, as that frame began, is in what it reads.
       if (typeof ResizeObserver === "function") {
         const ro = new ResizeObserver(() => {
           ro.disconnect();
           revealIos.delete(ro);
+          batch.epoch = revealEpoch;
           batch.at = standOf(wrap);
         });
         revealIos.add(ro);
@@ -1307,44 +1328,67 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     b.items.push({ el, how });
     for (const io of b.ios) io.observe(el);
   }
+  /** The cell to reveal for `el`: `el`, or, drawn again since (its row redrawn), the one drawn now, as the old one would
+   *  have been. An editor's input gone (closed, or drawn again and focused afresh) has nothing to reveal. */
+  const drawnNow = (el: HTMLElement) => (el.isConnected ? el : el.dataset.cell ? ((grid?.querySelector(`[data-cell="${el.dataset.cell}"]`) ?? null) as HTMLElement | null) : null);
+  /**
+   * A batch read: nothing more for cells in view. One that is not is scrolled to as the next frame begins, still ahead of
+   * its paint: a script's scroll in the very frame read (its `requestAnimationFrame`, before the layout read) says so
+   * only then, its event sent before that frame's callbacks (itm_01MAQ4JQYHXBWYJG4Q64RH2ZYW), and it stands.
+   */
   function settleReveal(b: RevealBatch) {
-    waiting.delete(b);
-    if (b.scrolled) return;
     // The margins at the zoom drawn, floored at 100% (scrollMargins): too large below it, never too small.
     const z = Math.max(1, untrack(zoom) / 100);
-    let moved = b.epoch !== revealEpoch;
-    let asked = false;
-    for (const { el, how } of b.items) {
-      // Drawn again since (its row redrawn): the cell drawn now is revealed, as the old one would have been. An editor's
-      // input gone (closed, or drawn again and focused afresh) has nothing to reveal.
-      const now = el.isConnected ? el : grid && el.dataset.cell ? (grid.querySelector(`[data-cell="${el.dataset.cell}"]`) as HTMLElement | null) : null;
-      if (!now) continue;
+    const hidden = ({ el }: { el: HTMLElement }) => {
+      const now = drawnNow(el);
       const port = b.port.get(el);
       const view = b.view.get(el);
-      if (!moved && now === el && port && view && cellInView(port.boundingClientRect, port.rootBounds, scrollMargins(el, z), view.intersectionRatio)) continue;
-      // Once a batch: what moves after its first reveal is its own.
-      if (!asked && scrolledSince(b)) return;
-      asked = true;
-      revealNow(now, how);
-      moved = true;
+      return !!now && !(now === el && port && view && cellInView(port.boundingClientRect, port.rootBounds, scrollMargins(el, z), view.intersectionRatio));
+    };
+    const first = b.scrolled ? -1 : b.epoch !== revealEpoch ? 0 : b.items.findIndex(hidden);
+    if (first < 0) {
+      waiting.delete(b);
+      return;
     }
+    requestAnimationFrame(() => {
+      // Let go with the grid.
+      if (!waiting.delete(b)) return;
+      // What the first reveal moves, those asked for after it follow; all of them, once the grid scrolled for another.
+      const due = b.items.slice(b.epoch !== revealEpoch ? 0 : first).flatMap(({ el, how }) => {
+        const now = drawnNow(el);
+        return now ? [{ now, how }] : [];
+      });
+      if (due.length === 0) return;
+      if (b.scrolled || scrolledSince(b)) {
+        // Someone else's scroll stands. WebKit's to a focused field's caret, which it brings alone to the nearest edge about
+        // now, asked not to scroll or not, is undone for the whole field's: it leaves the field in part in view.
+        const field = due.find(({ how }) => how === "field");
+        if (!field || !showsIn(field.now, b.wrap)) return;
+        for (const [e, was] of b.at) e.scrollTo(was.left, was.top);
+      }
+      for (const { now, how } of due) revealNow(now, how);
+    });
   }
   /** A scroll of the grid's own was just made: batches read before it are stale, and none is dropped for it. */
   function markOwnScroll() {
     revealEpoch++;
     const wrap = grid?.parentElement;
-    ownEnd = wrap ? standOf(wrap) : [];
+    ownEnd = wrap ? standOf(wrap) : new Map();
     if (ownScroll) return;
     ownScroll = true;
     requestAnimationFrame(() => requestAnimationFrame(() => (ownScroll = false)));
   }
-  /** The scroll the old call made: `scrollIntoView` to the nearest edge, or the browser's own focus scroll. */
-  function revealNow(el: HTMLElement, how: RevealHow) {
-    // A focus's: centered if wholly hidden, else to its nearest edge (Chromium's and WebKit's own call). Where that call
-    // is missing (Gecko, whose focus scrolls the least it can), to the nearest edge, as every other reveal.
+  /** A focus's scroll: centered if wholly hidden, else to its nearest edge (Chromium's and WebKit's own call). False
+   *  where that call is missing (Gecko): nothing scrolled. */
+  function scrollIfNeeded(el: HTMLElement) {
     const ifNeeded = (el as HTMLElement & { scrollIntoViewIfNeeded?: (center?: boolean) => void }).scrollIntoViewIfNeeded;
-    if (how === "focus" && typeof ifNeeded === "function") ifNeeded.call(el, true);
-    else el.scrollIntoView({ block: "nearest", inline: "nearest" });
+    if (typeof ifNeeded !== "function") return false;
+    ifNeeded.call(el, true);
+    return true;
+  }
+  /** The scroll the old call made: `scrollIntoView` to the nearest edge (a focus's too, in Gecko), or a focus's own. */
+  function revealNow(el: HTMLElement, how: RevealHow) {
+    if (how === "nearest" || !scrollIfNeeded(el)) el.scrollIntoView({ block: "nearest", inline: "nearest" });
     markOwnScroll();
   }
   /** Selects a stretch made from `anchor`, kept for the next one (as `pick` will hold it: a merge it lands in, whole). */

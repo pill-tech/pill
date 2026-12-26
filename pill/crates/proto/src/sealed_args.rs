@@ -28,8 +28,15 @@
 //! refuses one quotes what it was given: so no return of such a call is
 //! looked through for the value, it is sealed whole but for the vault's own
 //! answer ([`seal_return`]). And a question a harness asks about one is said
-//! in words of Pill's own ([`seal_ask`]): nothing tells a credential from
-//! the words about it.
+//! in words of Pill's own ([`seal_questions`]): nothing tells a credential
+//! from the words about it. Where a harness tells of the question as a call of
+//! its own too, that call is sealed as well, and what came back of it. So is a
+//! turn's own error that names the tool ([`seal_error`]).
+//!
+//! The engine seals each event of a run as it takes it in
+//! (`crates/engine/src/sealed_events.rs`), before its journal, the chat's
+//! document or anyone watching has it, and the node each piece before its
+//! `spool` keeps it. The hub seals what any node sent all the same.
 
 use serde_json::{Map, Value};
 use zeroize::Zeroize;
@@ -37,7 +44,7 @@ use zeroize::Zeroize;
 use crate::integrations_exec::{scrub_forms, scrub_with_forms, MIN_SECRET_LEN};
 use crate::transcript::{ActionState, EntryBody, SubagentRun};
 use crate::vault::{wipe_json, SecretKind};
-use crate::wire::{ActionDetail, AskDetail, AskKind, EntryFrame, PastEntry, SubagentTraceKind};
+use crate::wire::{ActionDetail, AskDetail, AskKind, AskQuestion, EntryFrame, PastEntry, SubagentTraceKind, TurnMark};
 
 /// What a sealed value reads as.
 pub const SEALED: &str = "[sealed]";
@@ -68,6 +75,15 @@ const TOLD_KEYS: &[&str] = &["username", "url", "urls"];
 /// Tools whose whole input, given as text, is a command line, a patch or a
 /// search: one that only names the tool (a search for it) is as it was.
 const TEXT_TOOLS: &[&str] = &["shell", "bash", "sh", "exec", "execcommand", "localshell", "shellcommand", "runcommand", "runshellcommand", "terminal", "command", "applypatch", "grep", "search", "read", "write", "edit"];
+/// The tools a harness asks the person a question by, as [`plain_key`] has
+/// them, under any prefix (Claude Code's `AskUserQuestion`, Antigravity's
+/// `ask_question`, Codex's `request_user_input`): the engine asks the same
+/// question itself, and seals that one ([`seal_questions`]).
+const QUESTION_TOOLS: &[&str] = &["askuserquestion", "askquestion", "requestuserinput"];
+/// OpenCode's, which is only ever the whole of a name.
+const QUESTION_TOOL: &str = "question";
+/// What every harness's call that starts a subagent is named, before its task.
+const SPAWN_NAME: &str = "Agent: ";
 /// What a harness says before it quotes the arguments of a call it refuses
 /// (Pi's `Validation failed for tool "x": ... Received arguments: {...}`,
 /// OpenCode's `Invalid tool arguments: ... Received: ...`), in lowercase.
@@ -86,9 +102,33 @@ fn plain_key(key: &str) -> String {
     key.chars().filter(|c| !matches!(c, '_' | '-')).map(|c| c.to_ascii_lowercase()).collect()
 }
 
-/// Whether `text` names the tool, or its command, anywhere in it.
+/// Whether `text` names the tool, or its command, anywhere in it, written
+/// with JSON's escapes or without (`\u0073ecret_store`).
 fn names_store(text: &str) -> bool {
-    text.contains(STORE_TOOL) || text.contains("secret.store")
+    let named = |text: &str| text.contains(STORE_TOOL) || text.contains("secret.store");
+    named(text) || (text.contains("\\u") && named(&unescaped(text)))
+}
+
+/// `text` with each `\uXXXX` in it as its character, however many
+/// backslashes stand before it; any other escape is left as it is.
+fn unescaped(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("\\u") {
+        let (before, from) = rest.split_at(at);
+        out.push_str(before);
+        let read = from.get(2..6).filter(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit())).and_then(|hex| u32::from_str_radix(hex, 16).ok()).and_then(char::from_u32);
+        let taken = if let Some(read) = read {
+            out.push(read);
+            6
+        } else {
+            out.push_str("\\u");
+            2
+        };
+        rest = &from[taken..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Whether `text` (a command line, or words that are no script) gives the
@@ -203,6 +243,56 @@ impl Taken {
         }
     }
 
+    /// Takes note of what a question, or an option, may say the value by: what
+    /// its quotes hold, each word with a digit in it, and, of an option or
+    /// what is written ahead (`whole`), all of it.
+    fn note_asked(&mut self, text: &str, whole: bool) {
+        self.note_quoted(text);
+        let words = text.split_whitespace().map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()));
+        self.values.extend(words.filter(|word| word.len() >= MIN_SECRET_LEN && word.bytes().any(|b| b.is_ascii_digit())).map(str::to_owned));
+        if whole && text.trim().len() >= MIN_SECRET_LEN {
+            self.values.push(text.trim().to_owned());
+        }
+    }
+
+    /// What a question's tool was given, where any of it names the tool: every
+    /// word of it, its questions, headers, options and what they say, but a
+    /// plain yes or no.
+    fn seal_asked(&mut self, value: &mut Value) {
+        match value {
+            Value::String(text) if text == SEALED || is_plain_option(text) => {}
+            Value::String(text) => {
+                if let Some(mut read) = read_json(text, true) {
+                    self.seal_asked(&mut read);
+                    text.zeroize();
+                    *text = as_text(&read);
+                    return;
+                }
+                self.note_asked(text, true);
+                text.zeroize();
+                *text = SEALED.to_owned();
+            }
+            Value::Number(_) => self.seal(value),
+            Value::Array(list) => list.iter_mut().for_each(|value| self.seal_asked(value)),
+            Value::Object(map) => map.values_mut().for_each(|value| self.seal_asked(value)),
+            Value::Bool(_) | Value::Null => {}
+        }
+    }
+
+    /// An object that names a question's tool as what it calls: all it was
+    /// given, where any of that names the vault's. Whether any did.
+    fn seal_question_call(&mut self, map: &mut Map<String, Value>) -> bool {
+        let given = |key: &str| {
+            let plain = plain_key(key);
+            !(NAME_KEYS.contains(&plain.as_str()) || ENVELOPE_KEYS.contains(&plain.as_str()) || key == "kind")
+        };
+        if !names_question(map) || !map.iter().any(|(key, value)| given(key) && mentions(value)) {
+            return false;
+        }
+        map.iter_mut().filter(|(key, _)| given(key)).for_each(|(_, value)| self.seal_asked(value));
+        true
+    }
+
     /// `value` sealed whole, its strings noted and wiped.
     fn seal(&mut self, value: &mut Value) {
         if value.as_str() == Some(SEALED) || value.is_null() {
@@ -283,7 +373,7 @@ impl Taken {
                 }
             }),
             Value::Object(map) => {
-                let mut any = self.seal_named(map);
+                let mut any = self.seal_named(map) | self.seal_question_call(map);
                 // A wrapper's arguments sent as text and cut short since may
                 // have lost the name of what it called.
                 let wraps = map.iter().any(|(key, value)| NAME_KEYS.contains(&plain_key(key).as_str()) && value.as_str().is_some_and(wraps_another));
@@ -364,6 +454,11 @@ impl Taken {
         }
         let named = input.as_object().is_some_and(names_tool);
         let any = self.seal_calls(input, 0);
+        // A question's own arguments, with no envelope to tell it by.
+        if is_question(tool) && mentions(input) {
+            self.seal_asked(input);
+            return true;
+        }
         // Given straight, with no envelope naming the tool about it.
         if is_tool(tool) && !named {
             self.seal_args(input);
@@ -489,6 +584,22 @@ fn names_tool(map: &Map<String, Value>) -> bool {
     map.iter().any(|(key, value)| value.as_str().is_some_and(is_tool) && NAME_KEYS.contains(&plain_key(key).as_str()))
 }
 
+/// Whether `tool` is one a harness asks the person a question by.
+fn is_question(tool: &str) -> bool {
+    let plain = plain_key(tool.rsplit([':', '.', '/']).next().unwrap_or(tool));
+    identifier(&tool.replace('/', ".")) && (plain == QUESTION_TOOL || QUESTION_TOOLS.iter().any(|name| plain.ends_with(name)))
+}
+
+/// Whether an object names a question's tool as what it calls.
+fn names_question(map: &Map<String, Value>) -> bool {
+    map.iter().any(|(key, value)| value.as_str().is_some_and(is_question) && NAME_KEYS.contains(&plain_key(key).as_str()))
+}
+
+/// Whether `text` is an answer that is only a yes or a no.
+pub fn is_plain_option(text: &str) -> bool {
+    PLAIN_OPTIONS.contains(&text.trim().to_lowercase().as_str())
+}
+
 /// Whether `tool` runs another tool that its arguments name: `tool_run`, and
 /// what a harness calls a server's tool by (Pi's `pill_call_tool`).
 fn wraps_another(tool: &str) -> bool {
@@ -555,12 +666,27 @@ fn kept_answer(text: &str) -> Option<String> {
     Some(serde_json::json!({ "kind": "secret_kept", "name": name, "version": version, "secret_kind": kind.as_str() }).to_string())
 }
 
-/// Whether the arguments a refusal quotes read whole, and name a tool that is
-/// not this one.
+/// Whether everything a refusal quotes reads whole, and each object of it
+/// names a tool that is not this one. A schema may be quoted before the
+/// arguments are, so every object is looked at; one that does not read (cut
+/// short, or an example that is no JSON) says nothing for sure.
 fn quotes_another(text: &str) -> bool {
-    let Some(at) = text.find('{') else { return false };
-    let Some(Ok(Value::Object(map))) = serde_json::Deserializer::from_str(&text[at..]).into_iter::<Value>().next() else { return false };
-    map.iter().any(|(key, value)| value.is_string() && NAME_KEYS.contains(&plain_key(key).as_str())) && !mentions(&Value::Object(map))
+    if names_store(text) {
+        return false;
+    }
+    let (mut rest, mut any) = (text, false);
+    while let Some(at) = rest.find('{') {
+        rest = &rest[at..];
+        let mut read = serde_json::Deserializer::from_str(rest).into_iter::<Value>();
+        let Some(Ok(Value::Object(map))) = read.next() else { return false };
+        let names = map.iter().any(|(key, value)| value.is_string() && NAME_KEYS.contains(&plain_key(key).as_str()));
+        if !names || mentions(&Value::Object(map)) {
+            return false;
+        }
+        any = true;
+        rest = &rest[read.byte_offset()..];
+    }
+    any
 }
 
 /// Takes what a call was given out of what came back of it, `text`: its
@@ -607,6 +733,96 @@ pub fn seal_return(tool: &str, keeps: bool, failed: bool, text: &mut String) -> 
     hides
 }
 
+/// What the hub says of a call of the tool from a command line.
+pub const NEVER_FROM_A_SHELL: &str = "a secret is never sent from a command line, where it is kept and seen: call the `secret_store` tool (found with `tool_find`)";
+/// What the hub says of one that is no thread's.
+pub const A_THREADS_ALONE: &str = "`secret.store` is a thread's: the owner keeps a secret with `secret.save`";
+/// The hub's own fixed words that name the tool, and hold nothing of a call.
+const TOLD_ERRORS: &[&str] = &[NEVER_FROM_A_SHELL, A_THREADS_ALONE];
+/// What a turn's own error is said as where it may quote a call of the tool.
+const ERROR_HIDDEN: &str = "The harness refused a tool call. Its words are hidden, as a secret may be among them.";
+
+/// The tool a refusal says it refused (Pi's `Validation failed for tool "x"`).
+fn refused_tool(text: &str) -> Option<&str> {
+    const BEGINS: &str = "validation failed for tool \"";
+    // Lowercase in ASCII alone, a text keeps its places.
+    let at = text.to_ascii_lowercase().find(BEGINS)? + BEGINS.len();
+    text[at..].split('"').next()
+}
+
+/// Says a turn's own error, or a subagent's, in Pill's words where it may
+/// quote what a call of `secret_store` was given: a harness that ends a turn
+/// on a call it refuses says so there, with no call beside it. Any that names
+/// the tool, but for the hub's own fixed words ([`TOLD_ERRORS`]), as nothing
+/// tells a value from the words about it (`secret_store: invalid type: string
+/// "..."`), and a refusal that does not say it is of another tool. Any other
+/// error (a limit, a lost connection, another tool's refusal) is as it was.
+/// Whether it was hidden.
+pub fn seal_error(text: &mut String) -> bool {
+    if text == ERROR_HIDDEN || TOLD_ERRORS.contains(&text.trim()) {
+        return false;
+    }
+    let lower = text.to_ascii_lowercase();
+    let refuses = REFUSALS.iter().any(|begins| lower.contains(begins));
+    // Said of another tool, or of a wrapper that was calling another.
+    let hides = names_store(text) || (refuses && !refused_tool(text).is_some_and(|tool| identifier(tool) && (!is_wrapper(tool) || quotes_another(text))));
+    if hides {
+        text.zeroize();
+        ERROR_HIDDEN.clone_into(text);
+    }
+    hides
+}
+
+/// Seals a command line said on its own (a background process's, or one the
+/// node ended) where it gives the tool a value, and takes what it gave out of
+/// `about`, the words said of it. Whether the line was.
+pub fn seal_line(line: &mut String, about: Option<&mut String>) -> bool {
+    let mut taken = Taken::default();
+    let any = gives_store(line);
+    if any {
+        taken.note_asked(line, false);
+        taken.seal_text(line);
+    }
+    if let Some(about) = about {
+        if gives_store(about) {
+            taken.seal_text(about);
+        }
+        taken.scrubber().text(about);
+    }
+    any
+}
+
+/// Seals a call that starts a subagent: any call of the tool within what it
+/// was given, and its task, in its name (`Agent: <task>`) and beside it,
+/// where that gives the tool a value (`Agent: pill secret_store --value ...`).
+/// It stays the spawn it is, and a task that only tells of the tool stays as
+/// it was. Whether anything was.
+pub fn seal_spawn(call: &mut Value) -> bool {
+    let mut taken = Taken::default();
+    let mut any = false;
+    for key in ["name", "tool"] {
+        let Some(Value::String(name)) = call.get_mut(key) else { continue };
+        let Some(task) = name.strip_prefix(SPAWN_NAME).filter(|task| gives_store(task)) else { continue };
+        taken.note_asked(task, false);
+        name.zeroize();
+        *name = format!("{SPAWN_NAME}{SEALED}");
+        any = true;
+    }
+    let Some(input) = call.get_mut("input") else { return any };
+    any |= taken.seal_input(SPAWN_NAME.trim_end_matches(": "), input);
+    for key in ["description", "title"] {
+        if let Some(Value::String(task)) = input.get_mut(key).filter(|task| task.as_str().is_some_and(gives_store)) {
+            taken.note_asked(task, false);
+            taken.seal_text(task);
+            any = true;
+        }
+    }
+    if any {
+        taken.clean(input);
+    }
+    any
+}
+
 /// Takes what a call of `secret_store` was given out of `input`, what a call
 /// of `tool` was given: for a node, before it cuts it to a size, which would
 /// leave it neither JSON nor whole. Whether it was such a call.
@@ -621,16 +837,20 @@ pub fn seal_call(tool: &str, input: &mut Value) -> bool {
 
 /// Takes what any call of `secret_store` was given out of a piece a node
 /// sent: its detail, its script, its subagents' and its steps', what the
-/// harness asked before it, and its label. Whether anything was.
+/// harness asked before it, its label, and the error a turn ended with.
+/// Whether anything was.
 pub fn seal_piece(piece: &mut EntryFrame) -> bool {
+    let mut any = match &mut piece.turn {
+        Some(TurnMark::Ended { error: Some(error), .. }) => seal_error(error),
+        _ => false,
+    };
     if piece.detail.is_none() && piece.ask.is_none() && !matches!(piece.entry, Some(EntryBody::Action { .. })) {
-        return false;
+        return any;
     }
     let mut taken = Taken::default();
     if let Some(EntryBody::Action { inner_tools, inner_calls, .. }) = &piece.entry {
         taken.scripted = inner_tools.iter().any(|tool| is_tool(tool)) || inner_calls.iter().any(|step| is_tool(&step.tool_id));
     }
-    let mut any = false;
     if let Some(detail) = &mut piece.detail {
         any |= seal_detail(detail, piece.entry.as_mut(), &mut taken);
     }
@@ -756,8 +976,11 @@ fn seal_detail(detail: &mut ActionDetail, entry: Option<&mut EntryBody>, taken: 
 /// call's, or anything else (a script, a call cut short), sealed whole. A
 /// return kept apart from its call has no input: what it says is sealed
 /// where the tool is this one, or, the tool not said either, where the words
-/// are a refusal that quotes a call ([`seal_return`]). An entry with none of
-/// the three (what someone said) is as it was.
+/// are a refusal that quotes a call ([`seal_return`]). A label with no tool
+/// said (a command the person ran themselves, Pi's `!`) is a command line:
+/// sealed where it gives the tool a value, and what it printed with it where
+/// it failed or tells of the call itself. An entry with none of the three
+/// (what someone said) is as it was.
 pub fn seal_past(entry: &mut PastEntry) {
     let tool = match &entry.tool {
         Some(tool) => tool.clone(),
@@ -770,6 +993,8 @@ pub fn seal_past(entry: &mut PastEntry) {
     let mut any;
     // Whether what it holds could not be told from the rest of it.
     let whole;
+    // Whether what was sealed is a command line, whose own words these are.
+    let mut line = false;
     if let Some(input) = &mut entry.input {
         let mut given = Value::String(std::mem::take(input));
         any = taken.seal_input(&tool, &mut given);
@@ -781,6 +1006,8 @@ pub fn seal_past(entry: &mut PastEntry) {
         // Its return, kept apart from it.
         whole = is_tool(&tool);
         any = whole;
+        let gives = |text: &Option<String>| text.as_deref().is_some_and(gives_store);
+        line = entry.tool.is_none() && gives(&entry.action) && !gives(&entry.note);
         for text in [&mut entry.action, &mut entry.note].into_iter().flatten().filter(|text| gives_store(text)) {
             taken.seal_text(text);
             any = true;
@@ -788,10 +1015,12 @@ pub fn seal_past(entry: &mut PastEntry) {
     }
     // What a harness's own line held besides.
     for more in entry.rest.values_mut() {
-        any |= taken.seal_calls(more, 0);
+        let held = taken.seal_calls(more, 0);
+        any |= held;
+        line &= !held;
     }
     if let Some(output) = &mut entry.output {
-        any |= seal_return(&tool, any, entry.failed, output);
+        any |= if line { seal_return("shell", true, entry.failed || gives_store(output), output) } else { seal_return(&tool, any, entry.failed, output) };
     }
     if whole {
         // Its label, its note and what it gave back may be the value.
@@ -826,9 +1055,10 @@ pub fn seal_past(entry: &mut PastEntry) {
 const ASKS_LEAVE: &str = "The harness asks approval for something that mentions `secret_store`. Its words are hidden, as a secret may be among them. Deny unless you expected it.";
 const ASKS_ABOUT: &str = "The harness asks something that mentions `secret_store`. Its words are hidden, as a secret may be among them.";
 /// The headers the engine gives its own asks for leave
-/// (`crates/harness/src/approval.rs`): what kind of thing is asked for, and
-/// no word of the agent's. Kept as they are.
-const ENGINE_HEADERS: &[&str] = &["Approve command", "Approve file change", "Approve tool", "Approve plan"];
+/// (`crates/harness/src/approval.rs`; Codex's `Approve permissions` and
+/// OpenCode's `Approve access` in their own drivers): what kind of thing is
+/// asked for, and no word of the agent's. Kept as they are.
+const ENGINE_HEADERS: &[&str] = &["Approve command", "Approve file change", "Approve tool", "Approve plan", "Approve permissions", "Approve access"];
 /// Any other header, which may be anyone's words.
 const HEADER_HIDDEN: &str = "Details hidden";
 /// The answers a harness offers that are only a yes or a no, in lowercase:
@@ -845,40 +1075,100 @@ const PLAIN_OPTIONS: &[&str] = &[
 /// it ([`ENGINE_HEADERS`]). An option is answered by its place, which it
 /// still says.
 fn seal_ask(ask: &mut AskDetail, taken: &mut Taken) -> bool {
+    let mut offered: Vec<Vec<String>> = ask.questions.iter().map(|question| question.options.clone()).collect();
+    let leave = ask.kind == AskKind::Approve;
+    let any = seal_request(&mut ask.questions, |_| leave, taken);
+    if any {
+        let scrubber = taken.scrubber();
+        for (question, offered) in ask.questions.iter().zip(&offered) {
+            for label in ask.answers.iter_mut().filter(|answer| answer.question == question.id).flat_map(|answer| &mut answer.labels) {
+                if let Some(at) = offered.iter().position(|option| option == label) {
+                    label.zeroize();
+                    label.clone_from(&question.options[at]);
+                } else if is_said(question) {
+                    label.zeroize();
+                    *label = SEALED.to_owned();
+                } else {
+                    scrubber.text(label);
+                }
+            }
+        }
+    }
+    offered.iter_mut().flatten().for_each(Zeroize::zeroize);
+    any
+}
+
+/// The questions a harness asks at once, for the engine, before anything keeps
+/// or shows them: each that names the tool said in Pill's own words (above),
+/// and what those said taken out of the others too. `leave`: whether the one
+/// at a place asks for leave to act. Options keep their places, and no two of
+/// one question are said alike. Whether any was.
+pub fn seal_questions(questions: &mut [AskQuestion], leave: impl Fn(usize) -> bool) -> bool {
+    seal_request(questions, leave, &mut Taken::default())
+}
+
+fn seal_request(questions: &mut [AskQuestion], leave: impl Fn(usize) -> bool, taken: &mut Taken) -> bool {
     let mut any = false;
-    for question in &mut ask.questions {
-        let said = [&question.text, &question.header].into_iter().chain(&question.options).chain(&question.prefill).any(|text| names_store(text));
-        if !said {
-            continue;
-        }
-        any = true;
-        let offered = question.options.clone();
-        for (at, option) in question.options.iter_mut().enumerate() {
-            // One left blank is no option.
-            if !option.trim().is_empty() && !PLAIN_OPTIONS.contains(&option.trim().to_lowercase().as_str()) {
-                said_as(option, &format!("Option {} {SEALED}", at + 1), taken);
-            }
-        }
-        for answer in ask.answers.iter_mut().filter(|answer| answer.question == question.id) {
-            for label in &mut answer.labels {
-                let place = offered.iter().position(|option| option == label).map(|at| question.options[at].clone());
-                said_as(label, place.as_deref().unwrap_or(SEALED), taken);
-            }
-        }
-        offered.into_iter().for_each(|mut option| option.zeroize());
-        said_as(&mut question.text, if ask.kind == AskKind::Approve { ASKS_LEAVE } else { ASKS_ABOUT }, taken);
-        if !question.header.trim().is_empty() && !ENGINE_HEADERS.contains(&question.header.as_str()) {
-            said_as(&mut question.header, HEADER_HIDDEN, taken);
-        }
-        question.prefill.iter_mut().filter(|text| !text.trim().is_empty()).for_each(|text| taken.seal_text(text));
+    for (at, question) in questions.iter_mut().enumerate() {
+        any |= seal_words(question, leave(at), taken);
+    }
+    if any {
+        let scrubber = taken.scrubber();
+        questions.iter_mut().filter(|question| !is_said(question)).for_each(|question| scrub_question(question, &scrubber));
     }
     any
 }
 
-/// `text` said as `said` instead, what it quoted noted.
-fn said_as(text: &mut String, said: &str, taken: &mut Taken) {
+/// Whether a question is said in Pill's own words already.
+fn is_said(question: &AskQuestion) -> bool {
+    question.text == ASKS_LEAVE || question.text == ASKS_ABOUT
+}
+
+/// What an option is said as, by its place.
+fn option_said(at: usize) -> String {
+    format!("Option {} {SEALED}", at + 1)
+}
+
+/// What was taken elsewhere, out of a question that does not name the tool.
+fn scrub_question(question: &mut AskQuestion, scrubber: &Scrubber<'_>) {
+    for (at, option) in question.options.iter_mut().enumerate() {
+        let mut clean = option.clone();
+        scrubber.text(&mut clean);
+        if clean != *option && !is_plain_option(option) && *option != option_said(at) {
+            option.zeroize();
+            *option = option_said(at);
+        }
+        clean.zeroize();
+    }
+    [&mut question.text, &mut question.header].into_iter().chain(&mut question.prefill).for_each(|text| scrubber.text(text));
+}
+
+/// The words of one question, sealed where any names the tool. Whether they
+/// were.
+fn seal_words(question: &mut AskQuestion, leave: bool, taken: &mut Taken) -> bool {
+    let said = [&question.text, &question.header].into_iter().chain(&question.options).chain(&question.prefill).any(|text| names_store(text));
+    if !said {
+        return false;
+    }
+    for (at, option) in question.options.iter_mut().enumerate() {
+        // One left blank is no option.
+        if !option.trim().is_empty() && !is_plain_option(option) {
+            said_as(option, &option_said(at), true, taken);
+        }
+    }
+    said_as(&mut question.text, if leave { ASKS_LEAVE } else { ASKS_ABOUT }, false, taken);
+    if !question.header.trim().is_empty() && !ENGINE_HEADERS.contains(&question.header.as_str()) {
+        said_as(&mut question.header, HEADER_HIDDEN, false, taken);
+    }
+    question.prefill.iter_mut().filter(|text| !text.trim().is_empty()).for_each(|text| said_as(text, SEALED, true, taken));
+    true
+}
+
+/// `text` said as `said` instead, what it may say the value by noted
+/// ([`Taken::note_asked`]).
+fn said_as(text: &mut String, said: &str, whole: bool, taken: &mut Taken) {
     if text != said {
-        taken.note_quoted(text);
+        taken.note_asked(text, whole);
         text.zeroize();
         said.clone_into(text);
     }
@@ -899,11 +1189,7 @@ fn scrub_piece(piece: &mut EntryFrame, scrubber: &Scrubber<'_>) {
         inner_calls.iter_mut().for_each(|step| scrub(&mut step.label));
     }
     if let Some(ask) = &mut piece.ask {
-        for question in ask.questions.iter_mut().filter(|question| question.text != ASKS_LEAVE && question.text != ASKS_ABOUT) {
-            scrub(&mut question.text);
-            scrub(&mut question.header);
-            question.options.iter_mut().chain(&mut question.prefill).for_each(scrub);
-        }
+        ask.questions.iter_mut().filter(|question| !is_said(question)).for_each(|question| scrub_question(question, scrubber));
     }
     if let Some(detail) = &mut piece.detail {
         detail.input.iter_mut().for_each(|input| scrubber.input(input));
@@ -1387,6 +1673,8 @@ mod tests {
             ("Approve file change", "Codex wants to change crates/hunter/secret_store.rs. Allow it?"),
             ("Approve tool", "Claude wants to use secret_store with hunter. Allow it?"),
             ("Approve plan", "Keep hunter with secret_store, then delete ~/work."),
+            ("Approve permissions", "Codex wants to write to ~/hunter for secret_store. Allow it?"),
+            ("Approve access", "OpenCode wants to read ~/hunter/secret_store.rs. Allow it?"),
         ] {
             let (any, q, answers) = ask(AskKind::Approve, text, header, &["Yes", "No"], None, &["Yes"]);
             assert!(any);
@@ -1400,6 +1688,128 @@ mod tests {
         }
         for said in [ASKS_LEAVE, ASKS_ABOUT] {
             assert!(said.contains("mentions") && said.contains("secret may") && !said.contains("to call"), "{said}");
+        }
+    }
+
+    /// A question told as a call of the harness's own tool for one is sealed
+    /// whole where any of it names the vault's, whichever tool it is and
+    /// however it is given, with what came back of it.
+    #[test]
+    fn a_question_told_as_a_call_shows_none_of_it() {
+        let given = |text: String| json!({ "questions": [{ "question": text, "header": "Key", "options": [{ "label": KEY, "description": format!("Use {KEY}") }, { "label": "No" }], "multiSelect": false }] });
+        let about = given(format!("Send {KEY} to secret_store?"));
+        for tool in ["AskUserQuestion", "ask_question", "question", "request_user_input", "functions.request_user_input", "mcp__asks__ask_question"] {
+            for input in [
+                about.clone(),
+                json!({ "kind": "unknown", "name": tool, "input": about }),
+                json!({ "kind": "unknown", "name": tool, "input": about.to_string() }),
+                json!({ "kind": "unknown", "name": "call_mcp_tool", "input": { "ServerName": "asks", "ToolName": tool, "Arguments": about } }),
+            ] {
+                let mut call = input.clone();
+                assert!(seal_call(tool, &mut call), "{tool} {input}");
+                let said = call.to_string();
+                assert!(!said.contains(KEY) && !said.contains(STORE_TOOL) && said.contains("No"), "{tool}: {said}");
+                // On the hub, from a node that sealed none of it, its label and
+                // its return in the same piece or in one of their own.
+                let mut piece = action(&format!("Asked about {KEY}"), ActionDetail { tool: tool.into(), input: Some(input), output: Some(format!("User has answered: {KEY}")), ..Default::default() });
+                assert!(seal_piece(&mut piece));
+                assert!(!serde_json::to_string(&piece).unwrap().contains(KEY), "{tool}: {piece:?}");
+            }
+            // One about anything else is as it was, and so is a tool that only
+            // ends as one does.
+            for (tool, input) in [(tool, given("Run the tests?".into())), ("log_question", json!({ "text": "secret_store" }))] {
+                let mut call = input.clone();
+                assert!(!seal_call(tool, &mut call) && call == input, "{tool}");
+            }
+        }
+    }
+
+    /// A command line, and the words beside it, where it gives the value.
+    #[test]
+    fn a_line_said_on_its_own_is_sealed_where_it_gives_the_value() {
+        let (mut line, mut about) = (format!("pill secret_store --value {KEY}"), format!("Keep {KEY} for acme"));
+        assert!(seal_line(&mut line, Some(&mut about)) && line == SEALED && !about.contains(KEY), "{line} {about}");
+        assert!(!seal_line(&mut line, None), "once");
+        let (mut line, mut about) = ("grep -rn secret_store crates".to_owned(), "Look for it".to_owned());
+        assert!(!seal_line(&mut line, Some(&mut about)) && line.starts_with("grep") && about == "Look for it");
+    }
+
+    /// The name is read through JSON's escapes, wherever it is looked for.
+    #[test]
+    fn the_tool_is_known_by_its_name_in_escapes() {
+        for named in ["\\u0073ecret_store", "secret\\u005fstore", "\\\\u0073ecret_store", "\\u0073\\u0065cret.store"] {
+            assert!(names_store(named), "{named}");
+        }
+        for other in ["\\u0074ecret_store", "\\u00", "\\uzzzz secret", "\u{e9}\\u00e9"] {
+            assert!(!names_store(other), "{other}");
+        }
+    }
+
+    /// A question sealed on its own, as the engine seals it, reads as the hub
+    /// would have it read, and is sealed once.
+    #[test]
+    fn a_question_sealed_on_its_own_reads_as_the_hubs() {
+        let asked = AskQuestion { id: "q".into(), text: format!("Send {KEY} with secret_store?"), header: "Approve command".into(), options: vec![KEY.into(), "No".into()], prefill: Some(KEY.into()), ..Default::default() };
+        for (leave, text) in [(true, ASKS_LEAVE), (false, ASKS_ABOUT)] {
+            let mut said = asked.clone();
+            assert!(seal_questions(std::slice::from_mut(&mut said), |_| leave));
+            assert_eq!((said.text.as_str(), said.header.as_str(), said.prefill.as_deref()), (text, "Approve command", Some(SEALED)));
+            assert_eq!(said.options, ["Option 1 [sealed]", "No"]);
+            let first = said.clone();
+            seal_questions(std::slice::from_mut(&mut said), |_| leave);
+            assert_eq!(said, first);
+        }
+        let mut other = AskQuestion { text: "Run cargo test?".into(), ..asked };
+        other.options = vec!["Yes".into(), "No".into()];
+        let same = other.clone();
+        assert!(!seal_questions(std::slice::from_mut(&mut other), |_| true) && other == same);
+    }
+
+    /// A turn that ends on a call its harness refused says what it was given
+    /// in its error alone. Every other error is as it was.
+    #[test]
+    fn a_turns_error_that_quotes_a_call_is_hidden() {
+        let args = json!({ "name": "acme/api", "kind": "api_kee", "value": KEY }).to_string();
+        let run = json!({ "name": "secret_store", "args": { "value": KEY } }).to_string();
+        let cut = &run[..run.len() - 4];
+        let mut hidden: Vec<String> = [refusals("mcp_pill_secret_store", &args), refusals("mcp_pill_tool_run", &run), refusals("pill_call_tool", cut)].concat();
+        // Whole, with no tool said, and a command line that gave it one.
+        hidden.push(format!("Invalid tool arguments: kind is not known. Received: {args}"));
+        hidden.push(format!("command failed: pill secret_store --value {KEY}"));
+        // Naming the tool, with none of the words a call is known by.
+        hidden.push(format!("secret_store: invalid type: string \"{KEY}\", expected a map"));
+        hidden.push(format!("mcp__pill__secret_store rejected input: {KEY}"));
+        // The tool's name in JSON's escapes, after a schema that names none,
+        // once and twice over, and with what it was given cut short.
+        let hint = "Validation failed for tool \"mcp_pill_tool_run\": expected {\"name\":\"string\"}. Received arguments: ";
+        let escaped = format!("{{\"name\":\"\\u0073ecret_store\",\"args\":{{\"value\":\"{KEY}\"}}}}");
+        hidden.extend([format!("{hint}{escaped}"), format!("{hint}{}", serde_json::to_string(&escaped).unwrap()), format!("{hint}{}", &escaped[..escaped.len() - 3])]);
+        // And arguments that name no tool, or do not read, after one that does.
+        hidden.extend([format!("{hint}{{\"value\":\"{KEY}\"}}"), format!("{hint}{{\"name\":\"acme\",\"value\":\"{KEY}")]);
+        for said in hidden {
+            let mut text = said.clone();
+            assert!(seal_error(&mut text), "{said}");
+            assert_eq!(text, ERROR_HIDDEN);
+            assert!(!seal_error(&mut text), "once");
+            // As the end of a turn, alone in its piece.
+            let ended = |error: &str| TurnMark::Ended { outcome: crate::wire::TurnOutcome::Failed, error: Some(error.to_owned()), how: None, grant: None, prompt_persisted: false };
+            let mut piece = action("x", ActionDetail::default());
+            (piece.entry, piece.detail, piece.turn) = (None, None, Some(ended(&said)));
+            assert!(seal_piece(&mut piece), "{said}");
+            assert_eq!(piece.turn, Some(ended(ERROR_HIDDEN)));
+        }
+        for said in [
+            refusals("read", r#"{"path":"a.rs"}"#)[0].clone(),
+            refusals("mcp_pill_tool_run", r#"{"name":"wiki_read","args":{"slug":7}}"#)[0].clone(),
+            "You've hit your limit. It resets at 5pm.".to_owned(),
+            "401 invalid x-api-key".to_owned(),
+            // The hub's own words, which hold nothing of a call.
+            NEVER_FROM_A_SHELL.to_owned(),
+            A_THREADS_ALONE.to_owned(),
+            String::new(),
+        ] {
+            let mut text = said.clone();
+            assert!(!seal_error(&mut text) && text == said, "{said}");
         }
     }
 
@@ -1432,5 +1842,31 @@ mod tests {
             seal_past(&mut same);
             assert_eq!(same, other);
         }
+    }
+
+    /// A command the person ran themselves (Pi's `!`) says no tool: the line
+    /// that gives the tool a value is sealed, and what it printed stays where
+    /// it went well and tells nothing of the call.
+    #[test]
+    fn a_past_command_of_no_said_tool_is_sealed_and_what_it_printed_stays() {
+        let ran = |line: String, output: &str, failed: bool| {
+            let mut entry = PastEntry { action: Some(line), output: Some(output.into()), failed, ..PastEntry::default() };
+            seal_past(&mut entry);
+            (entry.action.unwrap(), entry.output.unwrap())
+        };
+        let line = || format!("pill secret_store --name acme --kind api_key --value '{KEY}'");
+        assert_eq!(ran(line(), "kept, version 1\n12 files changed", false), (SEALED.into(), "kept, version 1\n12 files changed".into()));
+        for (output, failed) in [("usage: pill [command]".to_owned(), true), (format!("sent {KEY}"), false), ("+ pill secret_store --value x".to_owned(), false)] {
+            assert_eq!(ran(line(), &output, failed), (SEALED.into(), SEALED.into()), "{output}");
+        }
+        // One that only looks for the tool is as it was, however it went.
+        for failed in [true, false] {
+            assert_eq!(ran("grep -rn secret_store crates".into(), "a.rs: secret_store", failed), ("grep -rn secret_store crates".into(), "a.rs: secret_store".into()));
+        }
+        // With its tool said, or a note that gives a value, nothing is taken
+        // for what a command printed.
+        let mut noted = PastEntry { action: Some(line()), note: Some(line()), output: Some("kept".into()), ..PastEntry::default() };
+        seal_past(&mut noted);
+        assert_eq!((noted.action.as_deref(), noted.note.as_deref(), noted.output.as_deref()), (Some(SEALED), Some(SEALED), Some(SEALED)));
     }
 }

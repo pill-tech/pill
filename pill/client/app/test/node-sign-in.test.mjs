@@ -125,7 +125,7 @@ test("one sign-in at the hub for every account harness: Muse Code and OpenCode i
   assert.match(page, /when=\{!ownOnly\(\) && side\(\) === "account" && accountCapable\(props\.harness\)\}[\s\S]*?>\s*\{\/\*[^*]*\*\/\}\s*<AccountPanel harness=\{props\.harness\} label=\{props\.label\} accounts=\{props\.accounts\} onManageAccount=\{manageAccount\} \/>\s*<\/Show>/);
   assert.match(step, /when=\{shown\(\) === "account" && account\(\)\}[\s\S]*?<div class="stk s10g acx">\s*\{\/\*[^*]*\*\/\}\s*<AccountPanel harness=\{name\(\)\} label=\{props\.label\} accounts=\{s\.accounts\(\)\} direct=\{props\.direct \? accountName\(\) : undefined\} beside=\{others\(\)\} \/>\s*<\/div>/);
   // The Harnesses list's row says what the hub says, never a node's own sign-in.
-  assert.match(page, /return harnessRowWords\(d\.authOf\(h\), pr\(\), null, \{ harness: h, accounts: d\.accounts\(\) \}\);/);
+  assert.match(page, /const auth = \(\) => harnessRowWords\(d\.authOf\(h\(\)\), pr\(\), null, \{ harness: h\(\), accounts: d\.accounts\(\) \}\);/);
 });
 
 test("a harness a member added on its own sign-in keeps its one line; stranded, it goes back with one tap", () => {
@@ -349,7 +349,7 @@ test("the Harnesses list reads no node's sign-in: each row says what the hub run
   const settings = read("settings/Harnesses.tsx");
   assert.ok(!/installedNodeSignIn|nodeSignInKey|seenNodeSignIn/.test(settings), "no node reads from the list");
   assert.ok(!/refreshNodeSignIn/.test(settings), "the list never forces a read");
-  assert.match(settings, /return harnessRowWords\(d\.authOf\(h\), pr\(\), null, \{ harness: h, accounts: d\.accounts\(\) \}\);/);
+  assert.match(settings, /const auth = \(\) => harnessRowWords\(d\.authOf\(h\(\)\), pr\(\), null, \{ harness: h\(\), accounts: d\.accounts\(\) \}\);/);
   // The row's words live with the rest of a harness's auth words, so the guide reads the same ones (#35823 P2-1).
   assert.match(read("settings/harnessAuth.ts"), /return authWords\(auth, pillRouter, nodeSignIn, among\);/);
 });

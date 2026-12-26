@@ -1527,6 +1527,56 @@ pub fn reply_formats() -> Value {
     })
 }
 
+/// The sections `reply.formats` gives one at a time: [`reply_formats`]'s keys.
+pub const REPLY_FORMAT_SECTIONS: [&str; 6] = ["blocks", "ask_parts", "ask_blocks", "ask_when", "how", "attached"];
+
+/// What `reply.formats` answers. With no `section`, a thread gets an index
+/// of what to ask for (the whole is far past what one tool answer should
+/// put in its context) and the member [`reply_formats`] whole; with one,
+/// that section under its own name, held to one `kind` where asked.
+/// `ask_parts` with no `kind` names the kinds in place of their schema.
+pub fn reply_formats_asked(section: Option<&str>, kind: Option<&str>, for_thread: bool) -> Result<Value, String> {
+    let listed = |names: &[&str]| names.iter().map(|name| format!("`{name}`")).collect::<Vec<_>>().join(", ");
+    let part_kinds = crate::ask::PartKind::ALL.map(|kind| kind.as_str());
+    let block_kinds = |blocks: &Value| blocks["kinds"].as_array().into_iter().flatten().filter_map(|of| of["kind"].as_str().map(str::to_owned)).collect::<Vec<_>>();
+    if section.is_some_and(|section| !REPLY_FORMAT_SECTIONS.contains(&section)) {
+        return Err(format!("`reply_formats` has no section `{}`: it is one of {}", section.unwrap_or_default(), listed(&REPLY_FORMAT_SECTIONS)));
+    }
+    match (section, kind) {
+        (None, None) if !for_thread => Ok(reply_formats()),
+        (None, None) => {
+            let mut all = reply_formats();
+            Ok(json!({
+                "how": all["how"].take(),
+                "sections": REPLY_FORMAT_SECTIONS,
+                "ask_parts_kinds": part_kinds,
+                "ask_blocks_kinds": block_kinds(&all["ask_blocks"]),
+                "attached": all["attached"].take(),
+            }))
+        }
+        (Some("ask_parts"), None) => {
+            let mut parts = crate::ask::ask_parts_format();
+            parts["part"] = json!(part_kinds);
+            Ok(json!({ "ask_parts": parts }))
+        }
+        (Some("ask_parts"), Some(kind)) => {
+            let part = crate::ask::ask_part_kind_format(kind).ok_or_else(|| format!("`ask_parts` has no kind `{kind}`: it is one of {}", listed(&part_kinds)))?;
+            Ok(json!({ "ask_parts": part }))
+        }
+        (Some("ask_blocks"), Some(kind)) => {
+            let blocks = crate::blocks::ask_blocks_format();
+            let block = blocks["kinds"].as_array().into_iter().flatten().find(|of| of["kind"] == kind).cloned();
+            let block = block.ok_or_else(|| {
+                let kinds = block_kinds(&blocks);
+                format!("`ask_blocks` has no kind `{kind}`: it is one of {}", listed(&kinds.iter().map(String::as_str).collect::<Vec<_>>()))
+            })?;
+            Ok(json!({ "ask_blocks": block }))
+        }
+        (_, Some(_)) => Err("`kind` goes only with `section` `ask_parts` or `ask_blocks`".into()),
+        (Some(section), None) => Ok(json!({ section: reply_formats()[section].take() })),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -2091,6 +2141,92 @@ mod tests {
         }
         for key in ["figures", "plan", "not_measured"] {
             assert_eq!(parts["brief"][key]["type"], "object", "{key}");
+        }
+    }
+
+    /// The most one of a thread's `reply.formats` answers takes.
+    const THREAD_ANSWER_MOST: usize = 9_216;
+    /// The most it takes as a harness is sent it: a string in a JSON
+    /// message, escaped again. Under the about 10 KB one keeps inline.
+    const THREAD_ANSWER_SENT_MOST: usize = 10_000;
+
+    /// Every answer a thread can get (the index, each section, each kind of
+    /// `ask_parts` and `ask_blocks`) stays under the cap, and the index
+    /// names exactly what may be asked for.
+    #[test]
+    fn a_threads_reply_formats_are_each_small_and_the_index_names_them_all() {
+        let index = reply_formats_asked(None, None, true).unwrap();
+        let whole = reply_formats();
+        assert_eq!((&index["how"], &index["attached"]), (&whole["how"], &whole["attached"]));
+        let names = |key: &str| index[key].as_array().unwrap().iter().map(|n| n.as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        let sections = names("sections");
+        assert_eq!(sections.iter().map(String::as_str).collect::<std::collections::BTreeSet<_>>(), whole.as_object().unwrap().keys().map(String::as_str).collect());
+        assert_eq!(names("ask_parts_kinds"), crate::ask::PartKind::ALL.map(|k| k.as_str().to_owned()));
+        assert_eq!(names("ask_blocks_kinds").len(), whole["ask_blocks"]["kinds"].as_array().unwrap().len());
+
+        let sent = |answer: &Value| json!(answer.to_string()).to_string().len();
+        let mut sizes = vec![("{}".to_owned(), index.to_string().len())];
+        let mut most_sent = sent(&index);
+        let mut asked = |section: &str, kind: Option<&str>| {
+            let answer = reply_formats_asked(Some(section), kind, true).unwrap_or_else(|why| panic!("{section} {kind:?}: {why}"));
+            assert_eq!(answer, reply_formats_asked(Some(section), kind, false).unwrap(), "the member's alike");
+            most_sent = most_sent.max(sent(&answer));
+            sizes.push((format!("{section} {}", kind.unwrap_or("-")), answer.to_string().len()));
+            answer
+        };
+        for section in &sections {
+            let answer = asked(section, None);
+            if section != "ask_parts" {
+                assert_eq!(answer[section], whole[section], "{section} whole");
+            }
+        }
+        let parts = asked("ask_parts", None);
+        assert_eq!(parts["ask_parts"]["part"], index["ask_parts_kinds"]);
+        for key in ["how", "needs", "examples", "attachments", "brief"] {
+            assert_eq!(parts["ask_parts"][key], whole["ask_parts"][key], "{key}");
+        }
+        for (at, kind) in names("ask_parts_kinds").iter().enumerate() {
+            let part = asked("ask_parts", Some(kind))["ask_parts"].take();
+            let of = part["part"]["oneOf"].as_array().unwrap();
+            assert_eq!((of.len(), &of[0]["properties"]["kind"]["const"]), (1, &json!(kind)));
+            assert_eq!((&part["needs"], &part["example"]), (&whole["ask_parts"]["needs"][kind], &whole["ask_parts"]["examples"][at]));
+            // Every definition it names is there, and none it does not.
+            let said = part["part"].to_string();
+            let defs = part["part"]["$defs"].as_object().unwrap();
+            for name in said.split("\"#/$defs/").skip(1).map(|rest| rest.split('"').next().unwrap()) {
+                assert!(defs.contains_key(name), "{kind}: {name}");
+            }
+            for name in defs.keys() {
+                assert!(said.contains(&format!("\"#/$defs/{name}\"")), "{kind}: {name} is unused");
+            }
+        }
+        for (at, kind) in names("ask_blocks_kinds").iter().enumerate() {
+            assert_eq!(asked("ask_blocks", Some(kind))["ask_blocks"], whole["ask_blocks"]["kinds"][at], "{kind}");
+        }
+        let most = sizes.iter().max_by_key(|(_, bytes)| *bytes).unwrap();
+        eprintln!("WAVE20B reply_formats whole {} B; a thread's: {sizes:?}; most {most:?}, {most_sent} B as sent", whole.to_string().len());
+        assert!(most.1 <= THREAD_ANSWER_MOST, "{most:?}");
+        assert!(most_sent <= THREAD_ANSWER_SENT_MOST, "{most_sent} B as sent");
+    }
+
+    /// With nothing asked for, the member reads it whole, as ever; a wrong
+    /// `section` or `kind` is refused naming the right ones.
+    #[test]
+    fn reply_formats_asked_wrong_name_what_there_is() {
+        assert_eq!(reply_formats_asked(None, None, false).unwrap(), reply_formats());
+        for for_thread in [true, false] {
+            let refused = |section: Option<&str>, kind: Option<&str>| reply_formats_asked(section, kind, for_thread).unwrap_err();
+            for why in [refused(Some("charts"), None), refused(Some("charts"), Some("choice"))] {
+                assert!(why.contains("`charts`") && REPLY_FORMAT_SECTIONS.iter().all(|name| why.contains(&format!("`{name}`"))), "{why}");
+            }
+            let why = refused(Some("ask_parts"), Some("media"));
+            assert!(why.contains("`media`") && crate::ask::PartKind::ALL.iter().all(|kind| why.contains(&format!("`{}`", kind.as_str()))), "{why}");
+            let why = refused(Some("ask_blocks"), Some("choice"));
+            assert!(["`choice`", "`media`", "`gallery`", "`page`"].iter().all(|name| why.contains(name)), "{why}");
+            for section in [None, Some("blocks"), Some("ask_when"), Some("how"), Some("attached")] {
+                let why = refused(section, Some("choice"));
+                assert!(why.contains("`ask_parts`") && why.contains("`ask_blocks`"), "{why}");
+            }
         }
     }
 

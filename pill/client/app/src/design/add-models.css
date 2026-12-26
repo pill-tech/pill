@@ -1,0 +1,495 @@
+/* Add models (settings/AddModelsModal.tsx) and a harness's several sources (settings/MultiSource.tsx). Tokens only. */
+
+/* ---- the quiet line under a name: how it is paid for the one chip, every other fact plain words 12 apart. As high with a
+   chip as without, so rows keep one rhythm. */
+.ms-says {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 12px;
+  min-height: 20px;
+  padding-top: 2px;
+}
+.ms-says > .u-chip,
+.ms-group > h3 > .u-chip {
+  height: 20px;
+}
+/* A chip's own padding is part of the space after it: 8 more reads as the 12 between words. */
+.ms-says > .u-chip {
+  margin-inline-end: -4px;
+}
+.ms-words {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 12px;
+  min-width: 0;
+}
+.acx-mt:not(.acx-quiet) > .ms-words {
+  display: contents;
+}
+.ms-tok {
+  flex: none;
+  max-width: 100%;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.ms-tok.fault {
+  color: var(--u-fault);
+}
+/* It cannot serve now: nothing to mend here, so never the fault's colour. Said first, in the ink its name gives up. */
+.ms-tok.ms-off {
+  color: var(--u-text);
+}
+.am-c {
+  font-variant-numeric: tabular-nums;
+}
+/* The same line on pill-router's page and a provider's own, whose facts are the ledger's tags. */
+.acx .acx-m .acx-mt.acx-quiet {
+  align-items: center;
+  gap: 2px 12px;
+  min-height: 20px;
+  padding-top: 2px;
+}
+.acx .acx-m .acx-mt.acx-quiet .tag {
+  font: var(--u-t-small);
+}
+.acx .acx-m .acx-mt.acx-quiet .tag:is(.pr-origin, .own) {
+  margin-inline-end: -4px;
+  background: var(--u-step);
+}
+.acx .acx-m .acx-mt.acx-quiet .tag:not(.pr-origin, .own) {
+  padding: 0;
+  border-radius: 0;
+  background: none;
+}
+.acx .acx-m .acx-mt.acx-quiet .tag.pr-off {
+  order: -1;
+  color: var(--u-text);
+}
+
+/* ---- Sources */
+.ms-src .u-set-acts {
+  flex-wrap: nowrap;
+}
+.ms-src .ms-says > .acx-why {
+  font: var(--u-t-small);
+}
+.ms-src li[data-source="account"] > .acx-acct:has(> .u-set-foot) {
+  padding-bottom: 12px;
+}
+/* The account's actions stand nearer to it than to the source under them. */
+.ms-src .acx-acct.acx-panel > .u-set-foot {
+  margin-top: -8px;
+}
+
+/* A phone: the account's own rows are in the list's surface already, so their list draws none and every source's name and
+   switch share its edges. */
+html[data-u-at="phone"] .ms-src .acx-acct > .u-list.acx-rows {
+  padding: 0;
+  border-radius: 0;
+  background: none;
+}
+/* Its three actions in a line there, wrapping only where they must: stacked, they took the first screen. */
+html[data-u-at="phone"] .u-set-col .ms-src .acx-acct > .u-set-foot > .u-btn {
+  width: auto;
+  padding-inline: 12px;
+}
+html[data-u-at="phone"] .u-set-col .ms-src .acx-acct > .u-set-foot {
+  gap: 6px;
+}
+
+/* ---- Models on, a group a source */
+/* A phone: Add models stands over the models, never past the last of them. */
+html[data-u-at="phone"] .u-set-col :is(.ms-models, .pr-models) > .u-set-head-act {
+  order: 0;
+  margin-block: 0 12px;
+}
+/* The search under it brings its own 12: one of the two is enough. */
+html[data-u-at="phone"] .u-set-col .ms-models > .u-set-head-act + .u-set-bar {
+  margin-top: 0;
+}
+/* pill-router's connection, one shape at every width: how it stands under its name, as every second line is, and Sync now
+   at the row's end. A cause is said whole there, never squeezed by the button. */
+.acx.pr .acx-conn .u-row-s > .u-set-v {
+  display: block;
+  padding-top: 2px;
+  font: var(--u-t-small);
+  line-height: 20px;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.pr-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 12px;
+}
+html[data-u-at="phone"] .acx.pr .acx-rows .acx-conn .u-row:has(.u-row-s) {
+  flex-wrap: nowrap;
+}
+.ms-group > h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  margin: 0;
+  color: var(--u-text-2);
+  font: var(--u-t-name);
+}
+.ms-group + .ms-group {
+  margin-top: 16px;
+}
+/* pill-router's count stands beside its heading, whose end is the section's own button. */
+.u-set-col > .pr-adds {
+  grid-template-columns: auto minmax(0, 1fr);
+}
+.u-set-col > .pr-adds > * {
+  grid-column: 1 / -1;
+}
+.u-set-col > .pr-adds > h2 {
+  grid-area: 1 / 1;
+}
+html[data-u-at] .us-page .u-set-col > .pr-adds > .u-set-note {
+  position: static;
+  grid-area: 1 / 2;
+  align-self: center;
+  margin-inline-start: 12px;
+}
+/* On a phone the button is under the heading, so the count keeps the heading's end, as every page's does. */
+html[data-u-at="phone"] .us-page .u-set-col > .pr-adds > .u-set-note {
+  justify-self: end;
+}
+
+/* ---- the sheet: one height whatever is found, so nothing jumps while typing; only its list scrolls */
+.am-sh {
+  /* The body's own side padding (unified.css), which the phone's filters run through. */
+  --am-edge: 16px;
+}
+.u-sheet.u-sheet-in.am-sh {
+  height: min(660px, calc(100% - 64px));
+  border-radius: var(--_sheet-r);
+}
+html[data-u-at="phone"] .u-sheet.u-sheet-in.am-sh {
+  height: min(86dvh, calc(var(--app-h, 100dvh) - var(--_sheet-gap)));
+  border-radius: var(--_sheet-r) var(--_sheet-r) 0 0;
+}
+/* Its two buttons side by side on a phone: the row they would take is the list's. */
+html[data-u-at="phone"] .am-sh > .u-sheet-f {
+  flex-direction: row;
+}
+html[data-u-at="phone"] .am-sh > .u-sheet-f > .u-btn {
+  flex: 1;
+  width: auto;
+}
+.am-sh > .u-sheet-b {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  padding-bottom: 0;
+  overflow: hidden;
+}
+.am {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  min-height: 0;
+}
+.am > * {
+  flex: none;
+}
+.am-find {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+/* Refresh under Close: the two icons on one line down, whose buttons the sheet's head and body pad apart. */
+.am-find > .am-look {
+  margin-inline-end: -8px;
+}
+html[data-u-at="phone"] .am-find > .am-look {
+  margin-inline-end: -12px;
+}
+.am-field {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+}
+.am-field > .u-ic {
+  position: absolute;
+  top: 50%;
+  inset-inline-start: 12px;
+  width: 16px;
+  height: 16px;
+  translate: 0 -50%;
+  color: var(--u-text-2);
+  pointer-events: none;
+}
+.am-field > .u-input.am-q {
+  padding-inline-start: 36px;
+}
+.am-q::-webkit-search-cancel-button {
+  display: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .am-look.on > .u-ic {
+    animation: am-turn 900ms linear infinite;
+  }
+  @keyframes am-turn {
+    to {
+      rotate: 360deg;
+    }
+  }
+}
+
+/* Filters: each a pill of its own, filled at rest; the one on a step up. On a phone one line that scrolls sideways, to the
+   sheet's own edges, so a filter past the end shows cut there. */
+.am-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.am .am-filters > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  height: var(--u-tap);
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--u-r-pill);
+  background-color: color-mix(in srgb, var(--u-text) 6%, transparent);
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.am .am-filters > button[aria-checked="true"] {
+  background-color: color-mix(in srgb, var(--u-text) 18%, transparent);
+  color: var(--u-text);
+}
+html[data-u-at="phone"] .am-filters {
+  flex-wrap: nowrap;
+  margin-inline: calc(-1 * var(--am-edge));
+  padding-inline: var(--am-edge);
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-padding-inline: var(--am-edge);
+  scrollbar-width: none;
+  /* One leaving at either edge fades over that padding alone: at rest nothing of a filter is dimmed. */
+  mask-image: linear-gradient(to right, transparent, #000 var(--am-edge), #000 calc(100% - var(--am-edge)), transparent);
+}
+html[data-u-at="phone"] .am-filters::-webkit-scrollbar {
+  display: none;
+}
+html[data-u-at="phone"] .am .am-filters > button {
+  flex: none;
+}
+/* Under a finger, 36 painted inside the 44 that takes the tap, as every button of Settings is (settings2.css). */
+@media (pointer: coarse) {
+  .am .am-filters > button {
+    border-block: 4px solid transparent;
+    border-radius: 18px / 22px;
+    background-clip: padding-box;
+  }
+}
+.am-fn {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.am-c {
+  color: var(--u-text-2);
+  font-size: 12px;
+}
+.am-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 8px;
+}
+.am-counts {
+  display: inline-flex;
+  gap: 12px;
+}
+.ms-tok.am-moved {
+  color: var(--u-text);
+}
+.am-acts {
+  display: inline-flex;
+  gap: 4px;
+}
+
+/* ---- the list */
+.am > .am-list {
+  flex: 1 1 0;
+  min-height: 0;
+  margin-inline: -8px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.am-rows {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+.am-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 48px;
+  padding: 6px 8px;
+  border-radius: var(--u-r-hover);
+  cursor: pointer;
+}
+.am-row:focus-visible {
+  outline-offset: -2px;
+}
+@media (hover: hover) {
+  .am-row:hover {
+    background: var(--u-hover);
+  }
+  .am-row:hover > .am-ck > circle {
+    stroke: var(--u-text);
+  }
+  .am .am-filters > button:hover {
+    color: var(--u-text);
+  }
+}
+/* The tick, a drawing and never a box's ring: an open circle in the second colour (over 5 to 1 on the sheet, Dark and
+   Light), then the same circle filled with the text's, its check the sheet's own. */
+.am-ck {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  overflow: visible;
+  fill: none;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.am-ck > circle {
+  stroke: var(--u-text-2);
+}
+.am-ck > path {
+  stroke: transparent;
+  stroke-width: 1.8;
+}
+.am-row[aria-selected="true"] > .am-ck > circle {
+  fill: var(--u-text);
+  stroke: var(--u-text);
+}
+.am-row[aria-selected="true"] > .am-ck > path {
+  stroke: var(--u-panel);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .am-ck > * {
+    transition:
+      fill var(--u-fast) linear,
+      stroke var(--u-fast) linear;
+  }
+}
+html[data-u-at="phone"] .am-ck {
+  width: 22px;
+  height: 22px;
+}
+@media (forced-colors: active) {
+  .am-ck > circle {
+    stroke: CanvasText;
+  }
+  .am-row[aria-selected="true"] > .am-ck > circle {
+    fill: Highlight;
+    stroke: Highlight;
+  }
+  .am-row[aria-selected="true"] > .am-ck > path {
+    stroke: HighlightText;
+  }
+}
+/* Two columns: the model's name over what it is, and at the row's end where it comes from over how much it holds. */
+.am-t {
+  display: grid;
+  flex: 1;
+  grid-template-columns: minmax(0, 1fr) fit-content(45%);
+  column-gap: 12px;
+  min-width: 0;
+}
+.am-n,
+.am-from {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.am-n {
+  grid-area: 1 / 1;
+  color: var(--u-text);
+  font: var(--u-t-name);
+}
+.am-off > .am-n {
+  color: var(--u-text-2);
+}
+.am-from,
+.am-ctx {
+  grid-column: 2;
+  justify-self: end;
+  max-width: 100%;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+  line-height: 20px;
+}
+.am-from {
+  grid-row: 1;
+}
+.am-ctx {
+  grid-row: 2;
+  padding-top: 2px;
+  font-variant-numeric: tabular-nums;
+}
+.am-t > .ms-says {
+  grid-area: 2 / 1;
+}
+/* No context to stand beside: the whole row's width. */
+.am-t > .ms-says:last-child {
+  grid-column: 1 / -1;
+}
+/* On the rows' own edge: the sheet clears a paragraph's padding (unified.css), so this says it louder. */
+.am .am-none {
+  padding-inline: 8px;
+}
+
+/* ---- a model named by hand */
+.am-custom > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: var(--u-tap);
+  color: var(--u-text-2);
+  cursor: pointer;
+  list-style: none;
+}
+.am-custom > summary::-webkit-details-marker {
+  display: none;
+}
+.am-custom > summary > .u-ic {
+  width: 16px;
+  height: 16px;
+}
+.am-custom[open] > summary > .u-ic {
+  rotate: 90deg;
+}
+.am-custom > form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.am-custom .am-id {
+  flex: 1 1 200px;
+  width: auto;
+}
+/* Its words are the field's name, not an ID: in the interface's type, as Search's are; what is typed is code. */
+.am-custom .am-id::placeholder {
+  font: var(--u-t-ui);
+}

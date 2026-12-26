@@ -134,6 +134,14 @@ jobs:
         run: cargo nextest run --locked --profile boat
       - name: Doc tests
         run: cargo test --doc --locked
+      # What a release builds by itself (-p), checked by itself: a test build
+      # gives every crate pill-workspace-hack's features, which would hide one
+      # that a manifest forgot. One command each, or they would share theirs.
+      - name: Programs released on their own (their own features)
+        run: |
+          set -euo pipefail
+          cargo check --locked -p pill-plugin --bins
+          cargo check --locked -p pill-release --bins
       # pill/tear-hosts is a workspace of its own, out of pill/Cargo.toml and every release build: checked here
       # only so it cannot rot unseen (wiki engineering/tear-testing).
       - name: Tear hosts check (isolated)
@@ -185,6 +193,14 @@ jobs:
         run: cargo check --locked --workspace --all-targets
       - name: Library unit tests
         run: cargo nextest run --locked --profile boat --lib
+      # What a release builds by itself (-p), checked by itself: a test build
+      # gives every crate pill-workspace-hack's features, which would hide one
+      # that a manifest forgot. One command each, or they would share theirs.
+      - name: Programs released on their own (their own features)
+        run: |
+          set -euo pipefail
+          cargo check --locked -p pill-plugin --bins
+          cargo check --locked -p pill-release --bins
       # pill/tear-hosts is a workspace of its own, out of pill/Cargo.toml and every release build: checked here
       # only so it cannot rot unseen (wiki engineering/tear-testing).
       - name: Tear hosts check (isolated)
@@ -293,7 +309,7 @@ jobs:
   web:
     name: Web app and sync client
     runs-on: ${{ github.event.repository.private && 'boat' || 'ubuntu-24.04' }}
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -373,17 +389,11 @@ jobs:
       # quotes, past env / nohup / timeout / xvfb-run) or a shell's `-c` (also
       # nested), and fork()'s module.
       # `--explain` prints why each excluded file is excluded.
+      #
+      # tools/run-tests.mjs runs them side by side, then those that read the
+      # clock one at a time; it fails when it finds none, or cannot tell.
       - name: Web app unit tests (no browser)
-        working-directory: pill/client/app
-        run: |
-          set -euo pipefail
-          # Not `mapfile < <(…)`: a substitution's exit code is lost, so a crash would read as an empty list.
-          list="$(node tools/list-unit-tests.mjs)"
-          # Before mapfile: `<<<""` reads as one empty element, never an empty list.
-          [ -n "$list" ] || { echo "::error::no browser-free test file found"; exit 1; }
-          mapfile -t tests <<<"$list"
-          printf '%s\n' "${tests[@]}"
-          node --test --test-concurrency=1 --test-timeout=180000 --test-reporter=spec "${tests[@]}"
+        run: npm --prefix pill/client/app run test:unit
       # Where @p10node/office-engine draws a deck's placeholders against the
       # boxes the prebuilt Office WASM gives the canvas (render_copy's draw
       # copy, the files as they come, the transform and style ops), so an

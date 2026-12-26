@@ -14,7 +14,7 @@ interface Init {
   token: string;
   name: string;
   offline?: boolean;
-  /** When the page began to wait for the engine (`Pill.start`), as `performance.timeOrigin + performance.now()` there. */
+  /** When the page began to wait for the engine (`Pill.start`), as `Date.now()` there. */
   startedAt?: number;
   saveEvery?: number;
   project?: string | null;
@@ -73,15 +73,16 @@ scope.addEventListener("message", (event: MessageEvent) => {
 
 /**
  * How much of the page's wait for the engine (`START_TIMEOUT_MS`) is spent, in ms. Counted from when the page says it
- * began (`Init.startedAt`), on the clock both share: this worker's own `performance.now()` leaves out, in Chromium, the
- * time its main script took to fetch (WebKit and Firefox count it). A page that does not say: this worker's age alone.
- * Never below 0, should the clocks disagree.
+ * began (`Init.startedAt`), by the wall clock (`Date.now()`), which both read: this worker's own `performance.now()`
+ * leaves out, in Chromium, the time its main script took to fetch (WebKit and Firefox count it), and `timeOrigin`, fixed
+ * as each context starts, parts from the page's when the clock is set, or the device sleeps, between the two starts.
+ * Never less than this worker's age, should the wall clock be set back meanwhile; that age alone for a page that does
+ * not say.
  */
 function spentOf(startedAt: number | undefined): number {
   const age = typeof performance !== "undefined" ? performance.now() : 0;
   if (typeof startedAt !== "number" || !Number.isFinite(startedAt)) return age;
-  const now = typeof performance !== "undefined" ? performance.timeOrigin + age : Date.now();
-  return Math.max(0, now - startedAt);
+  return Math.max(age, Date.now() - startedAt);
 }
 
 /**

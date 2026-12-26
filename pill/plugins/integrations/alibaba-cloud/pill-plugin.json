@@ -3,7 +3,7 @@
   "id": "dev.pill.alibaba-cloud",
   "name": "Alibaba Cloud",
   "aliases": ["ECS", "OSS"],
-  "version": "0.3.0",
+  "version": "0.4.0",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -194,6 +194,48 @@
     ],
     "test_args": ["sts", "GetCallerIdentity"]
   },
+  "triggers_policy": "enabled",
+  "triggers": [
+    {
+      "kind": "poll",
+      "id": "instances.status_changed",
+      "name": "Instance status changed",
+      "description": "An ECS instance of one region starts, stops or changes status, or is created or released.",
+      "command_args": ["ecs", "DescribeInstances", "--region", "{param:region}", "--MaxResults", "100", "--pager", "path=Instances.Instance"],
+      "poll_interval_secs": 60,
+      "items_path": "Instances.Instance",
+      "dedupe_key": "InstanceId",
+      "diff_fields": ["Status"],
+      "params": {
+        "region": { "type": "string", "description": "The region's id, such as cn-hangzhou.", "required": true, "pattern": "[a-z][a-z0-9-]*", "max_len": 64, "flag": "--region" }
+      },
+      "filter_fields": ["change", "changed_fields", "current.Status", "previous.Status", "snapshot.InstanceId", "snapshot.InstanceName", "snapshot.InstanceType", "snapshot.ZoneId"],
+      "event_schema": {
+        "type": "object",
+        "required": ["previous", "current", "changed_fields", "snapshot"],
+        "properties": {
+          "change": { "enum": ["added", "changed", "removed"], "description": "What happened to it." },
+          "previous": { "type": ["object", "null"], "description": "The watched fields before; null for one that was not listed." },
+          "current": { "type": ["object", "null"], "description": "The watched fields now; null for one no longer listed." },
+          "changed_fields": { "type": "array", "items": { "type": "string" } },
+          "snapshot": {
+            "type": ["object", "null"],
+            "description": "All of it now; null for one no longer listed.",
+            "properties": {
+              "InstanceId": { "type": "string" },
+              "InstanceName": { "type": "string" },
+              "Status": { "type": "string", "description": "Pending, Starting, Running, Stopping or Stopped." },
+              "InstanceType": { "type": "string" },
+              "RegionId": { "type": "string" },
+              "ZoneId": { "type": "string" },
+              "CreationTime": { "type": "string" }
+            }
+          }
+        }
+      },
+      "filter_script_supported": true
+    }
+  ],
   "agent_hints": {
     "summary_line": "Alibaba Cloud via aliyun: call any product OpenAPI (ECS, OSS, RDS, RAM, SLB...) with --region.",
     "recommend_when": "Use for anything on Alibaba Cloud (Aliyun): ECS instances, OSS buckets, RDS databases, RAM users, SLB load balancers and VPCs, through any product's OpenAPI with --region; common for hosting in China. Not for AWS, Azure or other clouds.",

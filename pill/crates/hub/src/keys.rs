@@ -226,7 +226,10 @@ pub struct Keys {
     /// key the hub keeps for itself (dictation's, a provider's,
     /// pill-router's) is never locked. What is read and written in one
     /// transaction of `keys.db` (an agent's write, an earlier version put
-    /// back) needs none: the key is changed in one too, before it or after.
+    /// back) needs none for the key, which is changed in one too, before it
+    /// or after; those and the owner's own (`secret.save`, `secret.delete`,
+    /// `secret.set_owner`) read it for the move's sake alone
+    /// ([`crate::way_in::WayIn::vault_writing`]).
     /// Never taken by what may run under it (a yes finished as an ask is
     /// answered): it would wait for itself behind a change of the key.
     pub(crate) vault_rekey: tokio::sync::RwLock<()>,

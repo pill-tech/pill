@@ -30,16 +30,29 @@ const locks = `[document.documentElement.style.overflow, document.body.style.ove
 /** Panes behind the picker that are inert now. */
 const inertPanes = `${J(PANES)}.filter((p) => !!document.querySelector(p)?.closest('[inert]'))`;
 
-/** The app again at a width, in dark, on the New thread screen outside any project, its picker shut. */
+/**
+ * Whether the page holds every row the pickers' catalogue is made of (`thread/pickerData.ts`, `model.ts`: these very
+ * lists). A picker opened before they are in opens on an empty strip; and the chip names the default model from the
+ * workspace's row alone, so its name does not say they are.
+ */
+const catalogueIn = `[{ kind: "model", order: [{ field: "name" }] }, { kind: "harness", order: [{ field: "name" }] }, { kind: "account" }].every((spec) => { const keys = __pill.the().list(spec); return !!keys?.length && keys.every((k) => !!__pill.the().row(spec.kind, k)); })`;
+
+/** The app again at a width, in dark, on the New thread screen outside any project, its picker shut and its models in. */
 async function at(app, width, height) {
   await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 2, mobile: width <= 600 });
   await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/#/` });
   // On its frame for this width too: a picker opened before the page has it is the other frame's (a popover on a phone).
   await app.until(`typeof __pill !== 'undefined' && !!document.querySelector('.col, .main') && document.documentElement.dataset.uAt === '${width <= 600 ? "phone" : "desk"}'`, 30_000);
   await app.run(`__pill.go({ project: null, screen: { kind: "new" } })`);
-  await app.until(`!!${chip}`, 20_000);
+  // The mark comes with the model a new thread starts on: before it the chip reads "Choose a model".
+  await app.until(`!!${chip}?.querySelector('.u-mp-mk')`, 20_000);
+  await app.until(catalogueIn, 20_000);
 }
-const open = (app) => openPicker(app, chip);
+/** Opens the picker; on the desktop, waits for its search to take the focus (on a phone it takes none). */
+async function open(app) {
+  await openPicker(app, chip);
+  await app.until(`document.documentElement.dataset.uAt === 'phone' || !!document.activeElement?.classList.contains('u-mp-q')`, 5_000);
+}
 /** A key pressed and let go, as the keyboard sends it: Enter with its character, so a button takes it as a press. */
 const key = async (app, name, code) => {
   await app.send("Input.dispatchKeyEvent", name === "Enter" ? { type: "keyDown", key: name, code: name, windowsVirtualKeyCode: code, text: "\r", unmodifiedText: "\r" } : { type: "rawKeyDown", key: name, code: name, windowsVirtualKeyCode: code });

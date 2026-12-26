@@ -23,7 +23,10 @@
 //! write-back) is kept; one changed on both sides becomes a conflict, never
 //! clobbering either; one gone upstream (from a complete listing) is
 //! tombstoned at once, unusable, and let go with its policy after
-//! [`v::VAULT_TOMBSTONE_GRACE_MS`].
+//! [`v::VAULT_TOMBSTONE_GRACE_MS`]. One in a vault the source's credential
+//! opens no more is not gone: it is left as it is and the source halts
+//! ([`SHARE_NOT_FOUND`]), until the vault is back or the owner's own sync says
+//! its items may go (`allow_mass`).
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
@@ -90,6 +93,11 @@ fn runs_at(provider: v::VaultProvider, locality: SyncLocality) -> bool {
 /// mend themselves. It halts the source
 /// ([`WayIn::note_misplaced`]) until the owner moves it.
 const LOCALITY_MISMATCH: &str = "locality_mismatch";
+
+/// The error of a source with items in a vault its credential opens no more,
+/// as an adapter says it of one item too. It halts the source
+/// ([`v::error_halts`]).
+const SHARE_NOT_FOUND: &str = "share_not_found";
 
 /// Whether `provider` is one the hub knows that never runs where a source
 /// of `locality` syncs.
@@ -608,6 +616,9 @@ pub(crate) struct Reconciled {
     pub pruned: Vec<String>,
     /// Too many missing at once: none tombstoned (the mass guard).
     pub guarded: bool,
+    /// Items are kept of a vault the pull did not list ([`in_lost_vault`]):
+    /// each left as it was.
+    pub missing_vault: bool,
 }
 
 /// The name a new item is kept under: its namespaced name, told apart by
@@ -675,17 +686,113 @@ fn adopt_vault_ids(keys: &Keys, source: &VaultSource, items: &[ExternalItem], co
     Ok(())
 }
 
+/// Whether an item kept as `prov` is of a vault the pull did not list, where
+/// the pull tells (`listed`: [`vs::PullBatch::vaults_listed`]): its own, or
+/// any, for one whose id names none.
+fn vault_unlisted(prov: &Provenance, listed: Option<&BTreeSet<String>>) -> bool {
+    listed.is_some_and(|listed| match prov.external_id.split_once(':') {
+        Some((vault, _)) => !listed.contains(vault.trim()),
+        None => listed.is_empty(),
+    })
+}
+
+/// Whether `source` is set up to leave out the vault an item is kept from: the
+/// owner narrowed its scope, or named another in its settings, so the pull
+/// never asked for it. By the vault's name as last synced; one not known is
+/// not said to be left out.
+fn vault_left_out(source: &VaultSource, prov: &Provenance) -> bool {
+    let Some(vault) = prov.vault.as_deref().map(str::trim).filter(|vault| !vault.is_empty()) else { return false };
+    let mut scoped = source.scope.vaults.iter().map(|name| name.trim()).filter(|name| !name.is_empty()).peekable();
+    if scoped.peek().is_some() && !scoped.any(|name| name.eq_ignore_ascii_case(vault)) {
+        return true;
+    }
+    let settings = v::effective_settings(&source.settings, &source.node_settings, None);
+    let id = prov.external_id.split_once(':').map(|(id, _)| id.trim());
+    settings.get("vault").map(|named| named.trim()).filter(|named| !named.is_empty()).is_some_and(|named| !named.eq_ignore_ascii_case(vault) && id != Some(named))
+}
+
+/// Whether an edit made here met a delete upstream: a conflict with nothing
+/// there, the owner's to settle.
+fn gone_in_conflict(prov: &Provenance) -> bool {
+    prov.sync_state == SyncState::Conflict && prov.external_hash.is_none()
+}
+
+/// Whether an item not in a whole pull is of a vault the source's credential
+/// opens no more, so nothing is known of it: never one the owner left out,
+/// nor one known to be gone already (which would else halt its source at
+/// every pull once its vault is let go).
+fn in_lost_vault(source: &VaultSource, prov: &Provenance, listed: Option<&BTreeSet<String>>) -> bool {
+    !prov.tombstoned() && !gone_in_conflict(prov) && vault_unlisted(prov, listed) && !vault_left_out(source, prov)
+}
+
+/// Proton Pass's logins moved to another vault: it gives one so moved a new
+/// id there, so the item kept is given that id and vault, and its name, its
+/// policy and what it owes upstream stay. Before anything of the pull is taken.
+///
+/// Only by the fingerprint both have, and only where that tells one from one:
+/// a single item kept that is in the pull no more, from a vault the pull read
+/// (one it did not may have it still), and a single new one, in another vault.
+fn adopt_moved_proton_items(keys: &Keys, source: &VaultSource, pulled: &PulledItems<'_>) -> Result<(), String> {
+    if source.provider != v::VaultProvider::ProtonPass || !pulled.complete {
+        return Ok(());
+    }
+    let rows = keys.synced_items(&source.id);
+    let kept: HashSet<&str> = rows.iter().map(|(_, prov)| prov.external_id.as_str()).collect();
+    let ids: HashSet<&str> = pulled.items.iter().map(|item| item.external_id.as_str()).collect();
+    let mut vanished: HashMap<&str, Vec<&(String, Provenance)>> = HashMap::new();
+    for row in &rows {
+        let prov = &row.1;
+        let from_read = pulled.vaults_listed.is_none_or(|listed| prov.external_id.split_once(':').is_some_and(|(vault, _)| listed.contains(vault.trim())));
+        if prov.tombstoned() || gone_in_conflict(prov) || ids.contains(prov.external_id.as_str()) || !from_read {
+            continue;
+        }
+        if let Some(hash) = prov.synced_hash.as_deref() {
+            vanished.entry(hash).or_default().push(row);
+        }
+    }
+    if vanished.is_empty() {
+        return Ok(());
+    }
+    let mut new: HashMap<String, Vec<&ExternalItem>> = HashMap::new();
+    for item in pulled.items {
+        if item.external_id.trim().is_empty() || kept.contains(item.external_id.as_str()) || !vs::scope_takes(&source.scope, item) {
+            continue;
+        }
+        if let Ok(normal) = normalize_for(item, source.mode) {
+            new.entry(vs::item_hash(pulled.salt, &normal.item)).or_default().push(item);
+        }
+    }
+    for (hash, rows) in vanished {
+        let ([(name, prov)], Some([upstream])) = (rows.as_slice(), new.get(hash).map(Vec::as_slice)) else { continue };
+        let vault = vault_of(upstream);
+        // An id from before begins with a share's, which differs from its own
+        // vault's: with no list of vaults to tell them by, their names do.
+        let named_apart = prov.vault != vault;
+        let moved = match (prov.external_id.split_once(':'), upstream.external_id.split_once(':')) {
+            (Some((was, _)), Some((now, _))) => was != now && (named_apart || pulled.vaults_listed.is_some()),
+            _ => named_apart,
+        };
+        if moved {
+            keys.set_provenance(name, &Provenance { external_id: upstream.external_id.clone(), vault, ..prov.clone() })?;
+        }
+    }
+    Ok(())
+}
+
 /// One pulled batch reconciled into the vault (see the module's notes).
 /// `complete`: the batch is every item in scope, so one not in it is gone.
 /// `allow_mass`: the owner said so of this sync, which tombstones however many are
 /// missing (else more than [`MASS_TOMBSTONE_SHARE`]% of a source's live
-/// items missing at once tombstones none: `guarded`).
+/// items missing at once tombstones none: `guarded`), and lets go of those in
+/// a vault the pull did not list (else each is left as it is:
+/// `missing_vault`).
 ///
 /// `key`: the vault's, of the owner's own unlocked screen that asked for
 /// this pull; none of a scheduled one's.
 pub(crate) fn reconcile(keys: &Keys, source: &VaultSource, pulled: &PulledItems<'_>, allow_mass: bool, key: Option<&VaultSecretKey>, now: Millis) -> Result<Reconciled, String> {
-    let PulledItems { salt, items, complete, writeback } = *pulled;
+    let PulledItems { salt, items, complete, writeback, vaults_listed } = *pulled;
     adopt_vault_ids(keys, source, items, complete)?;
+    adopt_moved_proton_items(keys, source, pulled)?;
     let mut done = Reconciled::default();
     let mut seen: BTreeSet<String> = BTreeSet::new();
     // What was read decides it too: a database only read takes no change.
@@ -812,12 +919,19 @@ pub(crate) fn reconcile(keys: &Keys, source: &VaultSource, pulled: &PulledItems<
     // grace so a filter edited back keeps its policies. A local edit owed
     // upstream meanwhile is a conflict, never dropped. Too many gone at
     // once (an adapter that listed nearly nothing) tombstones none until
-    // the owner says a sync may (`vault.source_sync`'s `allow_mass`).
-    let synced = keys.synced_items(&source.id);
+    // the owner says a sync may (`vault.source_sync`'s `allow_mass`). Those
+    // of a vault the credential opens no more are not known to be gone: left
+    // whole, and no part of that share, which is of the vaults it does open.
+    // The source is as large as it was all the same: they count to the floor.
+    let mut synced = keys.synced_items(&source.id);
     if complete && !allow_mass {
-        let live: Vec<&(String, Provenance)> = synced.iter().filter(|(_, prov)| !prov.tombstoned()).collect();
-        let missing = live.iter().filter(|(_, prov)| !seen.contains(&prov.external_id)).count();
-        if live.len() >= MASS_TOMBSTONE_FLOOR && missing * 100 > live.len() * MASS_TOMBSTONE_SHARE {
+        let all = synced.len();
+        let all_live = synced.iter().filter(|(_, prov)| !prov.tombstoned()).count();
+        synced.retain(|(_, prov)| seen.contains(&prov.external_id) || !in_lost_vault(source, prov, vaults_listed));
+        done.missing_vault = synced.len() < all;
+        let open: Vec<&(String, Provenance)> = synced.iter().filter(|(_, prov)| !prov.tombstoned()).collect();
+        let missing = open.iter().filter(|(_, prov)| !seen.contains(&prov.external_id)).count();
+        if all_live >= MASS_TOMBSTONE_FLOOR && missing * 100 > open.len() * MASS_TOMBSTONE_SHARE {
             done.guarded = true;
         }
     }
@@ -1635,12 +1749,12 @@ impl WayIn {
                     if pulled.truncated {
                         eprintln!("pill-hub: source `{}`'s pull was cut to its bound: nothing missing is taken as deleted", source.id);
                     }
-                    match reconcile(&self.keys, source, &PulledItems { salt: &opened.salt, items: &pulled.items, complete: pulled.complete, writeback: pulled.writeback }, allow_mass, key, now) {
+                    match reconcile(&self.keys, source, &PulledItems { salt: &opened.salt, items: &pulled.items, complete: pulled.complete, writeback: pulled.writeback, vaults_listed: pulled.vaults_listed.as_ref() }, allow_mass, key, now) {
                         Ok(done) => {
                             for name in &done.pruned {
                                 self.clear_policy_as_owner(name).await;
                             }
-                            let guarded = done.guarded;
+                            let (guarded, missing_vault) = (done.guarded, done.missing_vault);
                             report.reconciled = done;
                             let node = match pulled.ran {
                                 Ran::Node(node) => Some(node),
@@ -1657,8 +1771,12 @@ impl WayIn {
                                 status.missed_pulls = 0;
                                 status.due_when_online = false;
                                 status.consecutive_failures = 0;
-                                status.halted = false;
-                                if guarded {
+                                // Nothing mends a lost vault but the owner.
+                                status.halted = missing_vault;
+                                if missing_vault {
+                                    status.last_error_code = Some(SHARE_NOT_FOUND.into());
+                                    status.last_error_at = Some(now);
+                                } else if guarded {
                                     status.last_error_code = Some("mass_tombstone_guard".into());
                                     status.last_error_at = Some(now);
                                 } else {
@@ -1668,7 +1786,10 @@ impl WayIn {
                                 status.supports_writeback = writeback;
                             })
                             .await;
-                            if guarded {
+                            if missing_vault {
+                                // Nor is anything written back this run.
+                                report.error = Some(SHARE_NOT_FOUND.into());
+                            } else if guarded {
                                 report.error = Some("mass_tombstone_guard".into());
                             }
                         }
@@ -1714,7 +1835,7 @@ impl WayIn {
                 match tokio::time::timeout(hub_adapter_wait(), registry.pull(SyncLocality::Hub, source.provider, &req)).await {
                     Ok(Ok(batch)) => {
                         let writeback = batch.supports_writeback.unwrap_or_else(|| registry.writes_back(source.provider, &req.settings));
-                        Ok(Pulled { complete: batch.complete && !batch.truncated, truncated: batch.truncated, items: batch.items, writeback, ran: Ran::Hub })
+                        Ok(Pulled { complete: batch.complete && !batch.truncated, truncated: batch.truncated, items: batch.items, writeback, vaults_listed: batch.vaults_listed, ran: Ran::Hub })
                     }
                     Ok(Err(err)) => Err(NotRun::of(err)),
                     Err(_) => Err(NotRun::new("timed_out")),
@@ -1746,8 +1867,8 @@ impl WayIn {
                     match files.vault_sync_pull(&node, order).await {
                         Ok(mut batch) if batch.ok => {
                             // Held to the same bounds here as on the node.
-                            let held = vs::bounded_for(vs::PullBatch { items: std::mem::take(&mut batch.items), complete: batch.complete, truncated: batch.truncated, supports_writeback: Some(batch.supports_writeback) }, source.mode);
-                            return Ok(Pulled { complete: held.complete && !held.truncated, truncated: held.truncated, items: held.items, writeback: batch.supports_writeback, ran: Ran::Node(node) });
+                            let held = vs::bounded_for(vs::PullBatch { items: std::mem::take(&mut batch.items), complete: batch.complete, truncated: batch.truncated, supports_writeback: Some(batch.supports_writeback), vaults_listed: None }, source.mode);
+                            return Ok(Pulled { complete: held.complete && !held.truncated, truncated: held.truncated, items: held.items, writeback: batch.supports_writeback, vaults_listed: held.vaults_listed, ran: Ran::Node(node) });
                         }
                         Ok(batch) => return Err(NotRun::said(batch.error.as_deref(), batch.detail.as_deref())),
                         Err(error) if error == crate::files::MACHINE_WENT_AWAY => continue,
@@ -2103,9 +2224,12 @@ impl WayIn {
         // As the run ends: a long one's backoff is not over before it is.
         let ended = self.clock.now();
         self.note_status(source, |status| {
+            // A vault its pull did not find is no nearer for a write-back to
+            // another: the next pull tells.
+            let lost_vault = status.halted && status.last_error_code.as_deref() == Some(SHARE_NOT_FOUND);
             if pushed_any {
                 status.last_push_at = Some(now);
-                if mended {
+                if mended && !lost_vault {
                     // What halted it is mended: a write-back went through.
                     status.halted = false;
                 }
@@ -2115,10 +2239,14 @@ impl WayIn {
                 status.supports_writeback = false;
             }
             if let Some(code) = error {
-                told_or_cleared(status, Some(code), ended);
-                // Its backoff runs from this one ([`push_due`]).
-                status.last_error_at = Some(ended);
-            } else if pushed_any && writeback_told(status, &told) {
+                // Nor is what halted it forgotten for one that would not: the
+                // next write-back to go through would lift the halt.
+                if !lost_vault || v::error_halts(&code) {
+                    told_or_cleared(status, Some(code), ended);
+                    // Its backoff runs from this one ([`push_due`]).
+                    status.last_error_at = Some(ended);
+                }
+            } else if pushed_any && !lost_vault && writeback_told(status, &told) {
                 // Over once one goes through with none left failed (VS-1R M4).
                 told_or_cleared(status, unwritten, ended);
             }
@@ -2370,6 +2498,8 @@ pub(crate) struct PulledItems<'a> {
     pub complete: bool,
     /// What was read is written back ([`Pulled::writeback`]).
     pub writeback: bool,
+    /// The vaults read whole ([`vs::PullBatch::vaults_listed`]).
+    pub vaults_listed: Option<&'a BTreeSet<String>>,
 }
 
 /// How a run sends its write-backs.
@@ -2389,6 +2519,9 @@ struct Pulled {
     /// Whether what was read is written back: as the pull told
     /// ([`vs::PullBatch::supports_writeback`]), else as its provider says.
     writeback: bool,
+    /// The vaults read whole, where the manager tells
+    /// ([`vs::PullBatch::vaults_listed`]; a machine's pull does not).
+    vaults_listed: Option<BTreeSet<String>>,
     ran: Ran,
 }
 

@@ -92,7 +92,18 @@ Not listed: `dc.applicationinsights.azure.com` (the telemetry channel, `app_insi
 
 ## Triggers
 
-None (none assigned).
+One poll, on the read-only list. No webhook.
+
+| Trigger | Command | Every | Known by |
+|---|---|---|---|
+| `resources.changed` | `az resource list --resource-group {param:group} --output json` | 300 s | `id`; watches `provisioningState` |
+
+- **A list compared with the last one.** The first poll takes note; then each item is `added`, `changed` or `removed`. A removal has only `previous`, so a filter on `current` or `snapshot` never passes one on. Over 1,000 items the poll fails rather than miss any.
+- `az resource list` asks for `createdTime,changedTime,provisioningState` itself (`command_modules/resource/custom.py` `list_resources`, 2.94.1). Read from source, not run against a subscription.
+- `--resource-group` is optional and goes with its flag when it is not set. A subscription with over 1,000 resources needs it.
+- **A change of settings alone is not seen**: only `provisioningState` is watched. `changedTime` is in `snapshot`.
+- No trigger reads `monitor activity-log list`: an entry can hold a request's body, secrets included.
+- The whole item reaches whoever waits on it in `snapshot`, as it reaches an agent that runs the command. It stays on the routine's run; the machine keeps only the watched fields.
 
 ## Agent safety
 

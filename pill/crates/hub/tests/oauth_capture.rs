@@ -26,6 +26,14 @@
 //!   that goes away is told of at once, as is one that comes back catching
 //!   no more, and a page loaded again hears how it stands. A member who may
 //!   not send an integration's commands changes nothing of its sign-in.
+//! - One that comes back to the app's own static page (`bounce_origin`) is
+//!   finished with the address the waiting tab hands back, checked as a pasted
+//!   one is, and is sent to no machine.
+//! - A program's own sign-in on another machine (`integration.owner_step_start`):
+//!   where it listens is caught for on the owner's other machines alone, and
+//!   its return handed once to the machine that runs it, never told to a
+//!   screen; one called off, ended or on a machine that goes away is caught
+//!   for no longer, and a machine that takes no return never is.
 //! - On a hub that does not offer the feature nothing is sent at all.
 //! - A step that is slow at the provider changes nothing of a sign-in started
 //!   since: a pasted Google token still being made ready, or a device code
@@ -50,7 +58,10 @@ use common::*;
 use pill_hub::remote_mcp::{HttpRequest, HttpResponse, Transport};
 use pill_hub::{Config, Hub, ManualClock};
 use pill_proto::client::{ClientFrame, FeedFrame, OauthCaptureSaid};
-use pill_proto::wire::{HubFrame, NodeFrame, OauthCaptureCaughtFrame, OauthCaptureOrder, OauthCaptureStateFrame, OAUTH_CAPTURE_FEATURE};
+use pill_proto::integrations_exec::{
+    IntegrationAnswer, IntegrationOp, IntegrationResult, OwnerStepCallback, OwnerStepParsed, OwnerStepSessionState, INTEGRATION_EXEC_FEATURE, INTEGRATION_OWNER_STEP_STREAM_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE,
+};
+use pill_proto::wire::{HubFrame, NodeFrame, OauthCaptureCaughtFrame, OauthCaptureDeliver, OauthCaptureOrder, OauthCaptureStateFrame, OAUTH_CALLBACK_DELIVER_FEATURE, OAUTH_CAPTURE_FEATURE};
 use pill_proto::{NodeId, SignIn, SignInState};
 use pill_record::RecordStore as _;
 use serde_json::{json, Value};
@@ -567,6 +578,34 @@ async fn a_sign_ins_return_is_caught_on_the_members_machines_and_finished_by_the
     assert_eq!(redirect, "http://127.0.0.1:49200/");
     assert_eq!(vendor.registered.lock().unwrap().last().unwrap()["redirect_uris"], json!([redirect]));
     assert!(member.cmd("integration.remote_mcp_oauth_start", json!({ "integration_id": "better-stack", "profile_id": work, "redirect_port": 443 })).is_err());
+
+    // Back to the app's own static page: its waiting tab hands the return
+    // over, held to that address and `state`.
+    const BOUNCE: &str = "https://app.pill.link/oauth/callback";
+    let start = |more: Value| {
+        let mut args = json!({ "integration_id": "better-stack", "profile_id": work, "tier": "read_only", "bounce_origin": "https://app.pill.link" });
+        args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        args
+    };
+    let started = member.done("integration.remote_mcp_oauth_start", start(json!({})))["output"].clone();
+    assert_eq!((started["callback_mode"].as_str(), started["redirect_uri"].as_str()), (Some("bounce"), Some(BOUNCE)), "{started}");
+    assert_eq!(vendor.registered.lock().unwrap().last().unwrap()["redirect_uris"], json!([BOUNCE]));
+    let (flow, state) = (started["flow_id"].as_str().unwrap().to_owned(), param(started["authorize_url"].as_str().unwrap(), "state"));
+    assert_eq!(poll(&mut member, &flow), ("pending".into(), None), "no machine listens for it");
+    for not in [format!("{BOUNCE}?code=c&state=another"), format!("https://evil.example/oauth/callback?code=c&state={state}"), format!("{PASTE}?code=c&state={state}")] {
+        assert!(member.cmd("integration.remote_mcp_oauth_finish", json!({ "flow_id": flow, "returned_url": not })).is_err(), "{not}");
+    }
+    let before = vendor.traded.lock().unwrap().len();
+    let done = member.done("integration.remote_mcp_oauth_finish", json!({ "flow_id": flow, "returned_url": format!("{BOUNCE}?code=bounced-0123456789&state={state}") }));
+    assert_eq!(done["output"]["state"], "done", "{done}");
+    assert!(vendor.traded.lock().unwrap().len() == before + 1 && vendor.traded.lock().unwrap()[before].contains("bounced-0123456789"));
+    // The hub's own callback, or a port the caller has, comes first.
+    for (more, mode) in [(json!({ "callback_origin": "https://hub.example.com" }), "hub"), (json!({ "redirect_port": 49200 }), "paste")] {
+        assert_eq!(member.done("integration.remote_mcp_oauth_start", start(more))["output"]["callback_mode"], mode);
+    }
+    for origin in ["http://app.pill.link", "https://app.pill.link/x", "capacitor://localhost"] {
+        assert!(member.cmd("integration.remote_mcp_oauth_start", start(json!({ "bounce_origin": origin }))).is_err(), "{origin}");
+    }
     left_alone(&mut desk).await;
     left_alone(&mut old).await;
 
@@ -600,7 +639,154 @@ async fn a_sign_ins_return_is_caught_on_the_members_machines_and_finished_by_the
     let polled = member.done("integration.remote_mcp_oauth_poll", json!({ "flow_id": started["flow_id"] }))["output"].clone();
     assert!(polled["state"] == "pending" && polled.get("capture").is_none(), "{polled}");
     left_alone(&mut laptop).await;
+    // Nor does it send a browser to the app's static page.
+    let started = member.done("integration.remote_mcp_oauth_start", json!({ "integration_id": "better-stack", "profile_id": work, "bounce_origin": "https://app.pill.link" }))["output"].clone();
+    assert_eq!((started["callback_mode"].as_str(), started["redirect_uri"].as_str()), (Some("paste"), Some(PASTE)));
     hub.stop().await;
+}
+
+/// What a machine that signs in with `github`'s own program says it does.
+const RUNS_STEPS: [&str; 5] = ["durable_steer", INTEGRATION_EXEC_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE, INTEGRATION_OWNER_STEP_STREAM_FEATURE];
+
+/// The studio answers the next order of an integration's.
+async fn answers(studio: &mut StandIn, result: impl FnOnce(&IntegrationOp) -> IntegrationResult) {
+    let order = studio.until("an order for the studio", |frame| if let HubFrame::Integration(order) = frame { Some(order.clone()) } else { None }).await;
+    let result = result(&order.op);
+    studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id, result })).await;
+}
+
+/// A live sign-in started on the studio: its session.
+async fn step_started(hub: &Hub, who: &Value, studio: &mut StandIn) -> String {
+    let asked = later(hub, who, "integration.owner_step_start", json!({ "integration_id": "github" }));
+    answers(studio, |op| {
+        let IntegrationOp::OwnerStepStart { session_id, .. } = op else { panic!("{op:?}") };
+        IntegrationResult::OwnerStepStarted { session_id: session_id.clone() }
+    })
+    .await;
+    asked.await.unwrap().unwrap()["output"]["session_id"].as_str().unwrap().to_owned()
+}
+
+/// One poll of it, its program listening on `port` with `state`: what the
+/// screen is told.
+async fn step_polled(hub: &Hub, who: &Value, studio: &mut StandIn, session: &str, port: u16, state: &str, stands: OwnerStepSessionState) -> Value {
+    let page = format!("https://auth.example.com/oauth2/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A{port}%2Fcallback&state={state}");
+    let callback = OwnerStepCallback::of(&page);
+    assert!(callback.is_some());
+    let asked = later(hub, who, "integration.owner_step_poll", json!({ "session_id": session, "wait_ms": 0 }));
+    let parsed = OwnerStepParsed { verification_uri: Some(page.clone()), callback, ..OwnerStepParsed::default() };
+    answers(studio, |_| IntegrationResult::OwnerStepEvents { session_id: session.to_owned(), state: stands, seq: 1, chunks: Vec::new(), parsed, exit_code: None, error: None }).await;
+    let polled = asked.await.unwrap().unwrap()["output"].clone();
+    assert_eq!(polled["parsed"], json!({ "verification_uri": page, "qr_seq": 0 }), "where it listens is the hub's own");
+    polled
+}
+
+async fn delivered(node: &mut StandIn) -> OauthCaptureDeliver {
+    node.until("its program's return", |frame| if let HubFrame::OauthCaptureDeliver(deliver) = frame { Some(deliver.clone()) } else { None }).await
+}
+
+/// Neither a return nor an order reaches `node`.
+async fn handed_nothing(node: &mut StandIn) {
+    while let Ok(frame) = node.next(Duration::from_millis(400)).await {
+        assert!(!matches!(frame, HubFrame::OauthCapture(_) | HubFrame::OauthCaptureDeliver(_)), "{frame:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_programs_own_sign_in_elsewhere_is_caught_here_and_handed_to_its_machine_once() {
+    use OwnerStepSessionState::{Done, Running};
+    let _alone = alone().await;
+    let scratch = Scratch::new("oauth-capture-step");
+    for offered in [true, false] {
+        let data = scratch.dir.join(format!("hub-{offered}"));
+        std::fs::create_dir_all(&data).unwrap();
+        let clock = Arc::new(ManualClock::at(now_ms()));
+        let mut config = Config::at(&data);
+        config.tick_ms = 50;
+        config.features_override = offered.then(|| "oauth_loopback_capture".into());
+        let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
+        let hub = Hub::start(config, clock).await.unwrap();
+        let who = json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() });
+        let mut member = Client::connect(&hub.config.socket, who.clone());
+        for (id, name) in [(LAPTOP, "Laptop"), (DESK, "Studio"), (OLD, "Second laptop")] {
+            member.done("node.pair", json!({ "id": id, "name": name, "public_key": pill_hub::keys::digest(&format!("key-of-{id}")) }));
+        }
+        // The studio both runs the program and has a desktop of its own.
+        let runs: Vec<&str> = RUNS_STEPS.into_iter().chain([OAUTH_CAPTURE_FEATURE, OAUTH_CALLBACK_DELIVER_FEATURE]).collect();
+        let mut laptop = on_line(&hub, LAPTOP, &["durable_steer", OAUTH_CAPTURE_FEATURE]).await;
+        let mut second = on_line(&hub, OLD, &["durable_steer", OAUTH_CAPTURE_FEATURE]).await;
+        let mut studio = on_line(&hub, DESK, &runs).await;
+        member.done("integration.connect", json!({ "integration_id": "github", "default_node": DESK }));
+
+        let session = step_started(&hub, &who, &mut studio).await;
+        step_polled(&hub, &who, &mut studio, &session, 8085, "state-one", Running).await;
+        if !offered {
+            left_alone(&mut laptop).await;
+            handed_nothing(&mut studio).await;
+            hub.stop().await;
+            continue;
+        }
+        let order = ordered(&mut laptop).await;
+        assert_eq!((order.host.as_str(), order.port, order.path.as_str(), order.state.as_str()), ("localhost", 8085, "/callback", "state-one"));
+        assert_eq!(ordered(&mut second).await.id, order.id);
+        handed_nothing(&mut studio).await;
+        // Said again by the next poll: ordered once.
+        step_polled(&hub, &who, &mut studio, &session, 8085, "state-one", Running).await;
+        goes_on(&mut laptop).await;
+
+        // Taken from a machine given the order, with its `state`, once: for
+        // the studio alone.
+        studio.send(&caught(&order.id, "code=c&state=state-one")).await;
+        laptop.send(&caught(&order.id, "code=c&state=state-two")).await;
+        handed_nothing(&mut studio).await;
+        laptop.send(&caught(&order.id, "code=the-code&state=state-one")).await;
+        let handed = delivered(&mut studio).await;
+        assert_eq!(handed, OauthCaptureDeliver { id: session.clone(), host: "localhost".into(), port: 8085, path: "/callback".into(), query: "code=the-code&state=state-one".into() });
+        called_off(&mut laptop, &order.id).await;
+        called_off(&mut second, &order.id).await;
+        second.send(&caught(&order.id, "code=the-code&state=state-one")).await;
+        step_polled(&hub, &who, &mut studio, &session, 8085, "state-three", Running).await;
+        handed_nothing(&mut studio).await;
+        handed_nothing(&mut laptop).await;
+        step_polled(&hub, &who, &mut studio, &session, 8085, "state-one", Done).await;
+
+        // One called off, and one that ends, are caught for no longer.
+        let session = step_started(&hub, &who, &mut studio).await;
+        step_polled(&hub, &who, &mut studio, &session, 8086, "state-off", Running).await;
+        let order = ordered(&mut laptop).await;
+        let asked = later(&hub, &who, "integration.owner_step_cancel", json!({ "session_id": session }));
+        answers(&mut studio, |_| IntegrationResult::OwnerStepCancelled { session_id: session.clone(), cancelled: true }).await;
+        asked.await.unwrap().unwrap();
+        called_off(&mut laptop, &order.id).await;
+        laptop.send(&caught(&order.id, "code=c&state=state-off")).await;
+        let session = step_started(&hub, &who, &mut studio).await;
+        step_polled(&hub, &who, &mut studio, &session, 8087, "state-ends", Running).await;
+        let order = ordered(&mut laptop).await;
+        step_polled(&hub, &who, &mut studio, &session, 8087, "state-ends", Done).await;
+        called_off(&mut laptop, &order.id).await;
+        handed_nothing(&mut studio).await;
+
+        // The studio goes away: its listeners close at once. Back, it is
+        // never one of them, and its next poll has them listen again.
+        let session = step_started(&hub, &who, &mut studio).await;
+        step_polled(&hub, &who, &mut studio, &session, 8088, "state-away", Running).await;
+        let order = ordered(&mut laptop).await;
+        studio.close().await;
+        called_off(&mut laptop, &order.id).await;
+        let mut studio = on_line(&hub, DESK, &runs).await;
+        step_polled(&hub, &who, &mut studio, &session, 8088, "state-away", Running).await;
+        let again = ordered(&mut laptop).await;
+        assert_ne!(again.id, order.id);
+        handed_nothing(&mut studio).await;
+
+        // One from before takes no return: nothing is caught for it.
+        studio.close().await;
+        called_off(&mut laptop, &again.id).await;
+        let mut studio = on_line(&hub, DESK, &RUNS_STEPS).await;
+        let session = step_started(&hub, &who, &mut studio).await;
+        step_polled(&hub, &who, &mut studio, &session, 8089, "state-old", Running).await;
+        left_alone(&mut laptop).await;
+        hub.stop().await;
+    }
 }
 
 /// A second member, no owner, written into the record's file as no command

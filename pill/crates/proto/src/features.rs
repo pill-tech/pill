@@ -146,6 +146,10 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // Also what a hub's agents are offered: with it unsaid, no card tool
     // (`pill-hub`'s `WayIn::cards_enabled`).
     redpill("pill_link_cards", "Interactive pill.link cards"),
+    // Read from what the hub has long answered (a View's kept versions and
+    // its datasets, `sidebar_page.read`): unsaid, All views and a View's
+    // screen draw none of the four, and ask for none of it.
+    redpill("views_ux_v2", "Views: another View from the open one's name, how old its data is, an earlier version previewed, and shapes a new one starts from"),
     // Kept for parts of the app still being built.
     hidden("typed_inbox_parts", "Asks raised with typed pre-flight and secret-lease parts"),
     hidden("terminal", "Terminal: a screen of its own, and its launchers"),
@@ -165,6 +169,7 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     redpill("disk_retention_ui", "A machine's disk retention and clean-up in Settings"),
     hidden("role_context_window_ui", "A role's context window and cold compaction in Settings"),
     hidden("multimodal_input_controls", "What a model takes as input, set by hand"),
+    hidden("multi_source_harnesses", "OpenCode and Pi on several sources at once, and the Add models sheet"),
     // The card, its actions and the two tools that keep one: the hub offers
     // its threads those tools only where this is said
     // (`pill_hub::Config::withheld_tools`).
@@ -183,6 +188,11 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // `integration_outward_send`. An agent sends there as before NI-W5, and
     // the app draws the draft's card from then.
     redpill("outward_email_cal_drafts", "Email & calendar editable outward draft Inbox card and send gate (NI-W5)"),
+    // No screen of its own yet: its agents' tools wait for it
+    // (`WayIn::offers_feature`), and a hub that does not say it lists none of
+    // them (`integration_subscribe`, `integration_unsubscribe`,
+    // `integration_subscriptions`) nor any trigger in `integration_catalog`.
+    redpill("integration_subscriptions", "A thread's live subscriptions to its integrations' events"),
     hidden("web_deploy_release", "A web deploy's release card: staging to production, and rollback (NI-W1)"),
     // Its agents' tools wait for it too: a hub that does not say it offers
     // neither `snippet_save` nor `snippet_remove`, and refuses a thread
@@ -217,6 +227,10 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // The app's alone: nothing is asked of the hub for either.
     redpill("deliverable_image_compare_slider", "Two revisions of a picture compared under one divider"),
     redpill("deliverable_thread_stepper", "A thread's files stepped through, one after another, while one is Expanded"),
+    // The hub takes and keeps `member.set_ui_prefs`'s `appearance` whatever is
+    // said here; the app sends it, and a thread's tool names it, only where
+    // this is said (`ui_prefs::APPEARANCE_FEATURE`).
+    hidden("appearance_customization", "Appearance, typography & custom theme settings synced across devices"),
 ];
 
 /// The features a hub says, and what it was told that names none.
@@ -472,6 +486,18 @@ mod tests {
         assert!(!cards(Stable, None));
         assert!(cards(Stable, Some("pill_link_cards")));
         assert!(!cards(Redpill, Some("-pill_link_cards")));
+    }
+
+    /// Being lived with on Redpill: a public build offers it only when told
+    /// to, by name or with the whole track.
+    #[test]
+    fn live_subscriptions_are_a_redpill_hubs_alone() {
+        let id = crate::integration_subscriptions::INTEGRATION_SUBSCRIPTIONS_FEATURE;
+        assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == id).map(|feature| feature.stage), Some(FeatureStage::Redpill));
+        let token = format!("{FEATURE_PREFIX}{id}");
+        let offers = |version: &str, told: Option<&str>| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.contains(&token);
+        assert!(offers("0.1.1-redpill.49", None) && !offers("0.1.1", None) && !offers("1.0.0", None));
+        assert!(offers("1.0.0", Some(id)) && offers("1.0.0", Some("redpill")) && !offers("0.1.1-redpill.49", Some("-integration_subscriptions")));
     }
 
     #[test]

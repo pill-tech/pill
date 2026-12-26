@@ -743,7 +743,10 @@ pub(crate) struct Runner {
     pub unmade: HashMap<ThreadId, String>,
     /// What the record was last told of a waiting turn's cloud sandbox
     /// being made or woken (`hub.sandbox_status`), by thread and turn: told
-    /// once, and told it is over once the turn reaches its sandbox.
+    /// once, and told it is over once the turn reaches its sandbox or is
+    /// placed at none (moved to a machine, say). A waiting turn with one is
+    /// not placed again as where turns may run changes
+    /// ([`Runner::waiters`]).
     pub sandbox_said: HashMap<ThreadId, (pill_proto::TurnId, pill_proto::SandboxReadying)>,
     /// What the record was last told of a running turn waiting for its
     /// harness's account lease (`hub.lease_wait`), by thread and turn: told
@@ -2734,8 +2737,8 @@ impl Runner {
         // (itm_01M9XBNJKDJERC7D0XDQNBXXND).
         let mut placed_again = self.lift_placements(&events).await;
         // Given room at another machine while its own is away: a turn is
-        // placed again too, there. So is every waiting turn as where one may
-        // run changes (a machine resumed, a place switched on): one that
+        // placed again too, there. So is every turn that waits for a machine
+        // as where it may run changes (one resumed, a place switched on): one that
         // waits for room, to wait for those it may run at now, and one that
         // found none to wait for, which may have one again. A machine paused
         // or turned off gives none of those anywhere to run: only a turn

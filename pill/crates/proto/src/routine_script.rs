@@ -1250,12 +1250,63 @@ impl TriggerMatchFilter {
     pub fn matches(&self, event: &NormalizedTriggerEvent) -> bool {
         self.clauses.iter().all(|clause| clause.matches(&event.payload))
     }
+
+    /// [`TriggerMatchFilter::matches`] of an event read off its line, by the
+    /// hub: a node may have left its payload out, too long for one line. A
+    /// clause on a field that went with it cannot be told, and holds: an
+    /// event too many, said to be cut, never one lost in silence.
+    pub fn may_match(&self, event: &NormalizedTriggerEvent) -> bool {
+        let cut = event.payload_dropped || event.payload.get("snapshot_dropped") == Some(&serde_json::Value::Bool(true));
+        self.clauses.iter().all(|clause| clause.matches(&event.payload) || (cut && json_path(&event.payload, &clause.field).is_none()))
+    }
+
+    /// Whether it reads one of WhatsApp's addresses ([`WHATSAPP_JID_FIELDS`]).
+    pub fn reads_whatsapp_jid(&self) -> bool {
+        self.fields().any(|field| WHATSAPP_JID_FIELDS.contains(&field))
+    }
+}
+
+/// The fields of a WhatsApp message a node puts a phone number's address in,
+/// where the message named a LID: a filter on one cannot be read of a message
+/// whose LIDs could not be asked for.
+pub const WHATSAPP_JID_FIELDS: [&str; 4] = ["chat_jid", "chat_lid", "sender_jid", "sender_lid"];
+
+/// The longest a field kept of a payload left out may be, as JSON: twice
+/// what a filter compares with ([`TRIGGER_FILTER_TEXT_MAX`]), and little
+/// enough that all of a trigger's [`TRIGGER_FIELDS_MAX`] fit one line.
+pub const TRIGGER_KEPT_FIELD_MAX: usize = 1_024;
+
+/// `fields` (dotted paths) of a payload and nothing else of it, each where
+/// it was: null for one that is not there, none at all for one longer than
+/// [`TRIGGER_KEPT_FIELD_MAX`].
+pub fn picked_fields(payload: &serde_json::Value, fields: &[String]) -> serde_json::Value {
+    let mut out = serde_json::Map::new();
+    // The outer first: one inside another kept whole is there already, and
+    // never stands in its place.
+    let mut fields: Vec<&String> = fields.iter().collect();
+    fields.sort_by_key(|field| field.split('.').count());
+    for field in fields {
+        let value = json_path(payload, field).cloned().unwrap_or_default();
+        if serde_json::to_string(&value).map_or(true, |text| text.len() > TRIGGER_KEPT_FIELD_MAX) {
+            continue;
+        }
+        let mut parts: Vec<&str> = field.split('.').collect();
+        let Some(last) = parts.pop() else { continue };
+        let mut at = Some(&mut out);
+        for part in parts {
+            at = at.and_then(|map| map.entry(part).or_insert_with(|| serde_json::Value::Object(serde_json::Map::new())).as_object_mut());
+        }
+        if let Some(map) = at {
+            map.entry(last).or_insert(value);
+        }
+    }
+    serde_json::Value::Object(out)
 }
 
 /// JSON with each character that reorders or hides the text around it (a
 /// bidirectional control, a zero-width one) as its `\u` escape: the same
 /// JSON, read the way it is written.
-fn visible_json(json: &str) -> String {
+pub fn visible_json(json: &str) -> String {
     json.chars()
         .map(|c| match c {
             '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}' => format!("\\u{:04x}", c as u32),
@@ -1468,6 +1519,19 @@ impl NormalizedTriggerEvent {
             }
         }
         serde_json::to_string(&lean).unwrap_or_default()
+    }
+
+    /// [`NormalizedTriggerEvent::line`], a payload too large to fit keeping
+    /// `fields` of it ([`picked_fields`]): what is left out is said the same
+    /// way (`payload_dropped`), and a filter on one of them can still be read.
+    pub fn line_keeping(&self, fields: &[String]) -> String {
+        let whole = self.line();
+        if fields.is_empty() || serde_json::to_string(self).is_ok_and(|text| text.len() <= ROUTINE_PAYLOAD_MAX) {
+            return whole;
+        }
+        let short = |id: &Option<String>| id.clone().filter(|id| id.len() <= TRIGGER_KEY_MAX);
+        let lean = NormalizedTriggerEvent { payload: picked_fields(&self.payload, fields), payload_dropped: true, item_id: short(&self.item_id), cursor: short(&self.cursor), ..self.clone() };
+        serde_json::to_string(&lean).ok().filter(|text| text.len() <= ROUTINE_PAYLOAD_MAX).unwrap_or(whole)
     }
 }
 
@@ -2139,6 +2203,34 @@ mod tests {
         }).unwrap();
         assert!(listed(38).validate().is_ok());
         assert!(listed(40).validate().unwrap_err().contains("at most 4096 bytes together"), "refused, never shown in part");
+    }
+
+    /// A payload left out for its length keeps the fields a filter may read,
+    /// so the hub reads the filter as the node would have; one it cannot
+    /// tell is passed on, never lost.
+    #[test]
+    fn a_filter_is_still_read_of_an_event_whose_payload_was_left_out() {
+        let fields: Vec<String> = ["chat.id", "chat.name", "body", "gone"].map(String::from).to_vec();
+        let event = |id: &str| normalize_trigger_event("ex", "me", "messages.new", None, Some("id"), serde_json::json!({ "id": "m1", "chat": { "id": id, "name": "Ada", "about": "x" }, "body": "y".repeat(ROUTINE_PAYLOAD_MAX) }), 1);
+        let filter = |field: &str, value: &str| TriggerMatchFilter { clauses: vec![clause(field, TriggerMatchOp::Eq, value.into())] };
+        let line = event("c1").line_keeping(&fields);
+        assert!(line.len() < ROUTINE_PAYLOAD_MAX);
+        let read: NormalizedTriggerEvent = serde_json::from_str(&line).unwrap();
+        assert_eq!((read.payload_dropped, &read.payload), (true, &serde_json::json!({ "chat": { "id": "c1", "name": "Ada" }, "gone": null })));
+        assert!(filter("chat.id", "c1").may_match(&read) && !filter("chat.id", "c2").may_match(&read));
+        assert!(!filter("gone", "x").may_match(&read), "known not to be there");
+        assert!(filter("body", "x").may_match(&read), "it cannot be told: passed on");
+        assert!(!TriggerMatchFilter { clauses: vec![clause("body", TriggerMatchOp::Eq, "x".into()), clause("chat.id", TriggerMatchOp::Eq, "c2".into())] }.may_match(&read));
+        // A field inside another, in either order: the outer stays whole.
+        for fields in [["chat.id", "chat"], ["chat", "chat.id"]] {
+            let picked = picked_fields(&serde_json::json!({ "chat": { "id": "c1", "name": "Ada" } }), &fields.map(String::from));
+            assert_eq!(picked, serde_json::json!({ "chat": { "id": "c1", "name": "Ada" } }), "{fields:?}");
+        }
+        // One that fits is as it was, and read as it is.
+        let small = NormalizedTriggerEvent { payload: serde_json::json!({ "chat": { "id": "c1" } }), ..event("c1") };
+        assert_eq!(small.line_keeping(&fields), small.line());
+        assert!(!filter("body", "x").may_match(&small), "a field that is not there is not");
+        assert_eq!(event("c1").line_keeping(&[]), event("c1").line());
     }
 
     /// The `Rollback:` note on [`IntegrationTriggerWatch`], held to: an older

@@ -644,7 +644,7 @@ test("one leave guard for every shared-surface host: clean or kept goes at once,
 
 test("DeliverableSurface: a yes to the close steps stands for its move once; Start thread asks before any draft", () => {
   const s = strip(source("deliverables/DeliverableSurface.tsx"));
-  const steps = s.slice(s.indexOf("const closeSteps = async"), s.indexOf("props.closeCheck?.(closeSteps)"));
+  const steps = s.slice(s.indexOf("const closeSteps = oneAtATime(async"), s.indexOf("props.closeCheck?.(closeSteps)"));
   assert.match(steps, /if \(closeApproved\) return true;/);
   assert.match(steps, /const dirty = guards\.size > 0 && unsavedNow\(\) !== null;/);
   assert.match(steps, /if \(ok && dirty\) \{\s*closeApproved = true;/);

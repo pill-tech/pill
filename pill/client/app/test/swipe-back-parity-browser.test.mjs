@@ -4,6 +4,8 @@
 // - P2-1: Usage keeps its grouping on a step back (the router stamps the step before it puts Usage up);
 // - gate item 3, as #62368 has it: the phone's root screens (Home's Inbox, the Settings list, a project's list) opened
 //   from a thread have no Back, and an edge swipe on one goes nowhere (phone-root-back-browser.test.mjs has every root).
+//   A full Chrome has a Back of its own on that swipe, which loads the page before this one; `chrome-headless-shell`
+//   (sync/bench/chrome.sh) has none, so only a full Chrome shows the swipe held from it (`swipeBack.ts`, `stay`).
 //
 //   CHROME=… node --test test/swipe-back-parity-browser.test.mjs      (needs target/release/pill-hub)
 
@@ -134,13 +136,13 @@ test("gate item 3: the phone's Home Inbox, Settings list and project's list, ope
     ]) {
       await go(thread, onThread);
       await go(place, ready);
-      const hash = await app.run(`location.hash`);
+      const hash = await app.run(`(window.__same = true, location.hash)`);
       const backs = await app.run(`[...document.querySelectorAll('.app.r27 [aria-label^="Back"]')].filter((b) => b.checkVisibility()).map((b) => b.getAttribute('aria-label'))`);
       assert.deepEqual(backs, [], `${name}: no Back`);
       await swipe(6, 420, 200);
       await sleep(600);
-      const after = await app.run(`({ hash: location.hash, mark: !!document.querySelector('.u-swb:not([data-out])'), swb: document.querySelector('.app.r27')?.dataset.swbActive ?? null })`);
-      assert.deepEqual(after, { hash, mark: false, swb: null }, `${name}: an edge swipe stays`);
+      const after = await app.run(`({ hash: location.hash, mark: !!document.querySelector('.u-swb:not([data-out])'), swb: document.querySelector('.app.r27')?.dataset.swbActive ?? null, same: window.__same === true })`);
+      assert.deepEqual(after, { hash, mark: false, swb: null, same: true }, `${name}: an edge swipe stays`);
     }
   } finally {
     await app.close();

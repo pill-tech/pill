@@ -56,7 +56,7 @@ webhook setting can never slip through. Shared fields:
 | `summary` | The line under its name in the catalog, at most 90 characters. A built-in's is held tighter (see [names](#categories-and-badges)). |
 | `setup_url`, `setup_note` | The `https://` page where the member gets a key, and one line on what to fetch there. |
 | `setup_steps`, `tips` | Optional setup copy, as for channels. Where the member signs in with an OAuth client of their own (`remote_mcp_oauth` with a `client_id`, or `oauth_pkce` with inputs or signed in by the hub), the sign-in sheet draws `setup_steps` as a numbered guide over the inputs: a sentence each, with what it asks for under it, a `copy` with a Copy button and a `url` as a link. `"copy": "{redirect_uri}"` is filled with the redirect address the hub sends for that sign-in; with no such step, the address stands under the guide. A `text` that ends with the address says it for whoever reads the manifest alone, and the sheet draws it once, in the row. The first step opens the page the app is made on (the first `create_url`, filled in by the choices it names, which are then asked over the guide), unless a step's `url` is that page; an input whose page a step opens is drawn with no page of its own, its `permissions` under the inputs. A profile that has signed in before draws no guide when it signs in again. |
-| `permissions` | `network` (the hosts it reaches), `files` (outside its own folders) and `os_permissions` (OS permissions it needs on its node). The member approves these at install. `public_webhook` must be absent or `false`; no other key is taken. |
+| `permissions` | `network` (the hosts it reaches), `network_cidrs` (a built-in's alone: public address ranges it dials by address, on port 443), `files` (outside its own folders) and `os_permissions` (OS permissions it needs on its node). The member approves these at install. `public_webhook` must be absent or `false`; no other key is taken. |
 
 Integration fields:
 
@@ -661,7 +661,8 @@ which certificates it trusts, or where a profile lives:
   `NO_PROXY`, `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `SSL_CERT_DIR`,
   `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `LOCALDOMAIN`, `HOSTALIASES`,
   `RES_OPTIONS`, `NODE_USE_ENV_PROXY`, `GRPC_DEFAULT_SSL_ROOTS_FILE_PATH`,
-  `OPENSSL_CONF`, `OPENSSL_MODULES`, `OPENSSL_ENGINES`.
+  `OPENSSL_CONF`, `OPENSSL_MODULES`, `OPENSSL_ENGINES`,
+  `TELEGRAM_PROXY_*`.
 - **TLS downgrades:** `NODE_TLS_REJECT_UNAUTHORIZED`, `GIT_SSL_NO_VERIFY`,
   `VAULT_SKIP_VERIFY`, `BAO_SKIP_VERIFY`,
   `CLOUDSDK_AUTH_DISABLE_SSL_VALIDATION`,
@@ -2459,7 +2460,23 @@ clock. Where that is not safe (a private API that may close the account of
 whoever polls it all day), set `"subscription_only": true`. The hub then
 refuses the trigger to every routine and View, when one is saved and each time
 it would be sent. Only a live subscription, which ends by itself, may use it.
-Live subscriptions are not offered yet, so for now nothing runs such a trigger.
+
+### Live subscriptions
+
+A thread waits on a trigger with `integration_subscribe`: one chat, one
+repository, one ride. It names the integration, the trigger, and, as a routine
+does, `params` and a `filter` on the trigger's `filter_fields`. Each event that
+matches wakes the thread; those within `debounce_ms` come as one message. It
+ends after `ttl_secs` (two hours unless it says, a day at most) or
+`max_events`, when its thread is archived, or when the thread may no longer
+use the profile. No one is asked for a yes: only what the manifest declares
+runs, on a profile the thread may use already. A hub offers it by the product
+feature `integration_subscriptions` (on Redpill for now).
+
+There, a trigger runs once on its machine for everyone who listens to it with
+the same parameters: routines, Views and threads. The hub reads each one's
+filter, so write `filter_fields` for what a listener would pick by: of an event
+too long to pass on whole, those fields are kept, up to 1 KB each.
 
 ### Triggers, or why none
 
@@ -2678,7 +2695,12 @@ notes that only what the script prints goes on.
   `http://` request through `CONNECT`, gets `403` for one; call the
   vendor's API over HTTPS. Not inspected: a credential put in a plain
   `http://` request's query string or body (`?private_token=`,
-  `?api_key=`). And it may run only its
+  `?api_key=`). An audited built-in whose protocol dials addresses, not
+  names (Telegram's MTProto), names public ranges in
+  `permissions.network_cidrs`: `CONNECT` on port 443 to an address in one
+  is opened with no name looked up and carries any protocol, never a plain
+  `http://` or absolute-form `https://` request; a custom manifest that
+  names one is refused. And it may run only its
   program, that program's interpreter and loader, the folder the package
   was installed in, and the helpers `runtime.exec_helpers` names, found the
   same way (a helper whose `#!` line runs a shell is refused). A shell,

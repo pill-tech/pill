@@ -28,6 +28,23 @@ const STREAM_ASK = "show me a long stream";
  * (`stopStream`), never let run out.
  */
 const STREAM_LONG = `${STREAM_ASK} 600`;
+
+/**
+ * Waits for the reply at the thread's end, just begun, to have grown a good way (400px) past the pane, held at its end.
+ * The reply itself is measured, never the whole thread: the turns above it not drawn stand as an estimate (`.vsp`) that
+ * is told better, and shorter by thousands of pixels, once the end is drawn, and the message asked goes from the page.
+ */
+const replyGrown = async (app, within = 60_000) => {
+  const at = `(() => { const s = ${MSGS}, r = [...s.querySelectorAll(':scope > [data-k]')].pop(); return { k: r?.dataset.k ?? null, tall: Math.round(r?.getBoundingClientRect().height ?? 0), gap: Math.round(s.scrollHeight - s.clientHeight - s.scrollTop), h: s.scrollHeight, c: s.clientHeight }; })()`;
+  const from = await app.run(at);
+  await app
+    .until(`(() => { const n = ${at}; return n.tall > (n.k === ${J(from.k)} ? ${from.tall} : 0) + 400 && n.h > n.c + 500 && n.gap <= 2; })()`, within)
+    .catch(async (e) => {
+      throw new Error(`the reply not grown past the pane and followed in time: ${J({ from, now: await app.run(at) })}`, { cause: e });
+    });
+};
+/** Whether the reply at the thread's end grew by more than `by` between two of the probe's states: its own height, as `replyGrown`. */
+const grew = (a, b, by = 30) => b.last !== a.last || b.tall - a.tall > by;
 /** The reply stopped as the member's Stop stops it (`thread.interrupt`), and waited for until the thread rests. */
 async function stopStream(hub, id) {
   const said = cmd(hub, "thread.interrupt", { thread: id });
@@ -107,7 +124,7 @@ const PROBE = `(() => {
     const y = t.heldK === null || t.heldK === undefined ? null : t.y(t.heldK);
     return y === null ? null : y + t.heldOff;
   };
-  t.state = () => ({ top: d.get.call(s), gap: s.scrollHeight - s.clientHeight - d.get.call(s), h: s.scrollHeight, c: s.clientHeight, jump: !!document.querySelector('.th .desk-dn'), writes: t.log.length, me: [...s.querySelectorAll(':scope > article.me, :scope > .me-nil')].pop()?.dataset.k ?? null, first: t.turns()[0]?.dataset.k ?? null, n: t.turns().length, last: t.turns().at(-1)?.dataset.k ?? null });
+  t.state = () => ({ top: d.get.call(s), gap: s.scrollHeight - s.clientHeight - d.get.call(s), h: s.scrollHeight, c: s.clientHeight, jump: !!document.querySelector('.th .desk-dn'), writes: t.log.length, me: [...s.querySelectorAll(':scope > article.me, :scope > .me-nil')].pop()?.dataset.k ?? null, first: t.turns()[0]?.dataset.k ?? null, n: t.turns().length, last: t.turns().at(-1)?.dataset.k ?? null, tall: Math.round(t.turns().at(-1)?.getBoundingClientRect().height ?? 0) });
   // Still: the scroll and the turn read unchanged for six frames in a row.
   t.still = () => new Promise((done) => {
     let k = t.mid(), last = null, same = 0, n = 0;
@@ -166,7 +183,7 @@ const FRAMES_ON = `(() => {
     const box = (window.__fbox = document.createElement('div'));
     box.style.cssText = 'position:fixed;left:0;top:0;height:1px;width:1px;opacity:0;pointer-events:none';
     document.body.append(box);
-    new ResizeObserver(() => { if (window.__fon) window.__fs.push({ gap: Math.round(s.scrollHeight - s.clientHeight - s.scrollTop), top: Math.round(s.scrollTop), h: s.scrollHeight, jump: !!document.querySelector('.th .desk-dn') }); }).observe(box);
+    new ResizeObserver(() => { if (window.__fon) window.__fs.push({ gap: Math.round(s.scrollHeight - s.clientHeight - s.scrollTop), top: Math.round(s.scrollTop), h: s.scrollHeight, jump: !!document.querySelector('.th .desk-dn'), anchor: s.dataset.anchor ?? null }); }).observe(box);
   }
   window.__fs = [];
   window.__fon = true;
@@ -431,11 +448,10 @@ for (const [width, height] of [
         cmd(app.hub, "thread.send", { thread: id, text: STREAM_LONG });
         await openThread(app, id);
         // The reply under way: its message drawn (a thread already longer than the pane fills it before), a turn after
-        // it, and grown a good way since; held at the end all along.
+        // it, then grown a good way since; held at the end all along.
         const replying = `(() => { const s = ${MSGS}, me = [...s.querySelectorAll(':scope > article.me')].pop(); return !!me && me.textContent.includes(${J(STREAM_ASK)}) && !!me.nextElementSibling?.matches('[data-k]'); })()`;
         await app.until(replying, 60_000);
-        const h0 = await app.run(`${MSGS}.scrollHeight`);
-        await app.until(`(() => { const s = ${MSGS}; return ${replying} && s.scrollHeight > Math.max(${h0} + 400, s.clientHeight + 500) && s.scrollHeight - s.clientHeight - s.scrollTop <= 2; })()`, 60_000);
+        await replyGrown(app);
         await app.run(PROBE);
         const streaming = () => rows(app.hub, "thread").find((t) => t.id === id)?.state === "running";
         assert.ok(streaming(), `${kind}: still streaming`);
@@ -458,7 +474,7 @@ for (const [width, height] of [
         if (pulled.length) console.log(`${kind} samples: ${J([off, ...samples.slice(0, 12)].map((x) => [x.top, x.gap, x.h, x.me, x.first, x.n, x.last, x.jump]))}`);
         if (pulled.length) console.log(`${kind} moves the app did not make: ${J(await app.run(`window.__t.moves.slice(-12)`))}`);
         assert.deepEqual(pulled, [], `${kind}: never pulled back down (scrolled up to ${off.top}): ${J(pulled.slice(0, 5))}`);
-        assert.ok(last.h - off.h > 30, `${kind}: the reply went on streaming below (${off.h} → ${last.h})`);
+        assert.ok(grew(off, last), `${kind}: the reply went on streaming below: ${J({ off, last })}`);
         assert.ok(off.gap > 30 && last.gap > off.gap + 40, `${kind}: the end moves away as the reply grows: ${J({ off, last })}`);
         const down = await app.run(`window.__t.log.slice(${off.writes}).filter((w) => w.to > w.from + 0.5)`);
         assert.deepEqual(down, [], `${kind}: the app never scrolled it down while it streamed below`);
@@ -499,7 +515,7 @@ for (const [width, height] of [
           await sleep(100);
           holding.push(await app.run(`window.__t.state()`));
         }
-        assert.ok(holding.at(-1).h - held.h > 30, `${kind}: the reply went on streaming below`);
+        assert.ok(grew(held, holding.at(-1)), `${kind}: the reply went on streaming below: ${J({ held, last: holding.at(-1) })}`);
         const dragged = holding.filter((s) => s.top > held.top + 2);
         assert.deepEqual(dragged, [], `${kind}: never pulled back down while held or after (at ${held.top}): ${J(dragged.slice(0, 5))}`);
         assert.equal(holding.at(-1).jump, true, `${kind}: Jump to latest offered`);
@@ -508,9 +524,11 @@ for (const [width, height] of [
         await app.run(`document.querySelector('.th .desk-dn').click()`);
         const jumped = await app.until(`(() => { const s = window.__t.state(); return s.gap <= 2 && !s.jump && s; })()`, 3_000).catch(async () => app.run(`window.__t.state()`));
         await sleep(800);
-        const following = await app.until(`(() => { const s = window.__t.state(); return s.gap <= 2 && s.h > ${jumped.h} && s; })()`, 3_000).catch(async () => app.run(`window.__t.state()`));
+        // The reply itself grown, never the whole thread's height (`replyGrown`).
+        const grown = `(s.last !== ${J(jumped.last)} || s.tall > ${jumped.tall})`;
+        const following = await app.until(`(() => { const s = window.__t.state(); return s.gap <= 2 && ${grown} && s; })()`, 3_000).catch(async () => app.run(`window.__t.state()`));
         assert.ok(streaming(), `${kind}: still streaming`);
-        assert.ok(jumped.gap <= 2 && following.gap <= 2 && following.h > jumped.h && !following.jump, `${kind}: following the end: ${J({ jumped, following })}`);
+        assert.ok(jumped.gap <= 2 && following.gap <= 2 && (following.last !== jumped.last || following.tall > jumped.tall) && !following.jump, `${kind}: following the end: ${J({ jumped, following })}`);
 
         // Stop this reply before the next thread asks for its own.
         await stopStream(app.hub, id);
@@ -537,8 +555,7 @@ for (const [width, height] of [
       await openThread(app, id);
       const replying = `(() => { const s = ${MSGS}, me = [...s.querySelectorAll(':scope > article.me')].pop(); return !!me && me.textContent.includes(${J(STREAM_ASK)}) && !!me.nextElementSibling?.matches('[data-k]'); })()`;
       await app.until(replying, 60_000);
-      const h0 = await app.run(`${MSGS}.scrollHeight`);
-      await app.until(`(() => { const s = ${MSGS}; return ${replying} && s.scrollHeight > Math.max(${h0} + 400, s.clientHeight + 500) && s.scrollHeight - s.clientHeight - s.scrollTop <= 2; })()`, 60_000);
+      await replyGrown(app);
       await app.run(PROBE);
       assert.ok(streaming(), "still streaming");
       const at = await app.run(`(() => { const r = ${MSGS}.getBoundingClientRect(); return { x: r.left + r.width * 0.4, y: r.top + r.height / 2 }; })()`);
@@ -1308,13 +1325,14 @@ for (const [width, height, finger] of [
         const r = me ? me.getBoundingClientRect() : null;
         const cmp = document.querySelector('.th .cmp, .th #msg');
         const c = cmp ? cmp.getBoundingClientRect() : null;
-        return { me: !!me, inView: !!r && r.top >= box.top - 1 && r.bottom <= box.bottom + 1 && (!c || r.bottom <= c.top + 1), gap: Math.round(s.scrollHeight - s.clientHeight - s.scrollTop), jump: !!document.querySelector('.th .desk-dn'), top: Math.round(s.scrollTop), h: s.scrollHeight, c: s.clientHeight, meBottom: r && Math.round(r.bottom - box.top), view: Math.round(box.height) };
+        return { me: !!me, inView: !!r && r.top >= box.top - 1 && r.bottom <= box.bottom + 1 && (!c || r.bottom <= c.top + 1), gap: Math.round(s.scrollHeight - s.clientHeight - s.scrollTop), jump: !!document.querySelector('.th .desk-dn'), top: Math.round(s.scrollTop), h: s.scrollHeight, c: s.clientHeight, meBottom: r && Math.round(r.bottom - box.top), meTop: r && Math.round(r.top - box.top), view: Math.round(box.height), anchor: s.dataset.anchor ?? null };
       })()`;
       const fails = [];
       /** Sends `mark` (typed as `text`) by `how`, from where `before` leaves the reader, and judges where it lands. */
       // `waits`: sent to a thread that takes no message now (a blocking ask): queued, never drawn as sent at once, so the
       // thread at its end is what is judged, and the message on screen wherever the thread draws it.
-      const sendCase = async (what, { text, before, how = "enter", within = 6_000, running = false, waits = false }) => {
+      // `steer`: given to a running turn: never held at the top (promptAnchor.ts), the end followed as before.
+      const sendCase = async (what, { text, before, how = "enter", within = 6_000, running = false, waits = false, steer = false }) => {
         step(what);
         const mark = text.split("\n").at(-1);
         await write(text);
@@ -1340,7 +1358,7 @@ for (const [width, height, finger] of [
         const end = Date.now() + within;
         for (; Date.now() < end; await sleep(100)) {
           seen = await app.run(SEEN(mark));
-          if ((how === "queue" || waits || seen.me) && (how === "queue" || waits || seen.inView) && seen.gap <= 2 && !seen.jump) break;
+          if ((how === "queue" || waits || seen.me) && (how === "queue" || waits || seen.inView) && ((seen.gap <= 2 && !seen.jump) || seen.anchor === "parked")) break;
         }
         // The frames drawn from here on: what was drawn before the Send landed (Jump to latest offered, as it was) is not judged.
         const landed = await app.run(`window.__fs.length`);
@@ -1350,14 +1368,23 @@ for (const [width, height, finger] of [
         const frames = await app.run(FRAMES_OFF);
         if (waits) assert.equal(await app.run(`(window.__pndWatch.disconnect(), window.__pnd)`), false, `${what}: queued, never drawn as sent at once`);
         const loose = how === "queue" || waits;
-        const ok = (s) => (loose || (s.me && s.inView)) && (!waits || !s.me || s.inView) && s.gap <= 2 && !s.jump;
+        // Prompt-to-Top (promptAnchor.ts): the message sent is held at the top of the screen, the room below it reaching
+        // the screen's foot (no gap, Jump to latest not offered); once its reply fills the screen it parks there, the
+        // rest below the fold and Jump to latest offered: never left behind, never chased.
+        const settled = (s) => (s.gap <= 2 && !s.jump) || s.anchor === "parked";
+        const ok = (s) => (loose || (s.me && s.inView)) && (!waits || !s.me || s.inView) && settled(s);
         // Held there since: read in every frame as it is drawn (a reply streaming in grows the thread between a read
         // here and the frame that follows it, so a read between frames can be short of the end for that moment).
         const tail = frames.slice(landed);
-        const held = (loose || (later.me && later.inView)) && tail.length > 5 && tail.every((f) => f.gap <= 2 && !f.jump);
-        const res = { what, ms: Date.now() - sentAt, from, seen, later, drawnAt: waits ? await app.run(`(() => { const e = [...document.querySelectorAll('.th *')].filter((n) => n.children.length === 0 && n.textContent.includes(${J(mark)})).pop(); return e ? e.closest('.msgs') ? 'thread' : e.closest('.qs, .cmp, form') ? 'composer' : (e.parentElement?.className ?? 'elsewhere') : null; })()`) : undefined, frames: frames.length, off: frames.filter((f) => f.gap > 2 || f.jump).length, lastFrames: frames.slice(-6), writes: await app.run(`window.__t.log.slice(-6).map((w) => [Math.round(w.from), Math.round(w.to), w.end])`), row: (({ state, turn }) => ({ state, turn }))(row() ?? {}) };
-        console.log(`send-at-bottom ${width}x${height}${finger ? " touch" : ""}: ${ok(seen) && held ? "OK" : "FAIL"} ${J(res)}`);
-        if (!(ok(seen) && held)) fails.push(res);
+        const held = (loose || (later.me && later.inView)) && tail.length > 5 && tail.every(settled);
+        // Sent from the end of a long thread and drawn as sent at once (a `pnd` bubble): held at the top of the screen,
+        // once settled (steered into a running turn, the turn's last pieces may still land above it first).
+        const atTop = loose || later.anchor !== "anchored" || (later.meTop !== null && later.meTop <= 40);
+        const res = { what, ms: Date.now() - sentAt, from, seen, later, atTop, drawnAt: waits ? await app.run(`(() => { const e = [...document.querySelectorAll('.th *')].filter((n) => n.children.length === 0 && n.textContent.includes(${J(mark)})).pop(); return e ? e.closest('.msgs') ? 'thread' : e.closest('.qs, .cmp, form') ? 'composer' : (e.parentElement?.className ?? 'elsewhere') : null; })()`) : undefined, frames: frames.length, off: frames.filter((f) => f.gap > 2 || f.jump).length, lastFrames: frames.slice(-6), writes: await app.run(`window.__t.log.slice(-6).map((w) => [Math.round(w.from), Math.round(w.to), w.end])`), row: (({ state, turn }) => ({ state, turn }))(row() ?? {}) };
+        console.log(`send-at-bottom ${width}x${height}${finger ? " touch" : ""}: ${ok(seen) && held && atTop && (!steer || (later.anchor === null && tail.every((f) => !f.anchor))) ? "OK" : "FAIL"} ${J(res)}`);
+        const unheld = !steer || (later.anchor === null && tail.every((f) => !f.anchor));
+        res.unheld = unheld;
+        if (!(ok(seen) && held && atTop && unheld)) fails.push(res);
         if (!running) await idle();
       };
 
@@ -1431,7 +1458,7 @@ for (const [width, height, finger] of [
       else await key("Enter");
       await app.until(`!!${QUEUE}`, 30_000);
       await toTheEnd();
-      await sendCase("running, steered into the turn", { text: "send-at-bottom steered", running: true });
+      await sendCase("running, steered into the turn", { text: "send-at-bottom steered", running: true, steer: true });
       await toTheEnd();
       await sendCase("running, queued for the next turn", { text: "send-at-bottom queued", how: "queue", running: true });
       // The negative twin: scrolled up while the turn runs, Queue is no Send of theirs: the reader stays where they read.

@@ -153,8 +153,8 @@ pub(super) enum PlacementLift {
     /// cloud sandbox could not be started (`sandbox_start_refused`): a node
     /// paired, joined, revoked, paused, resumed or its Isolated VM set, or a
     /// place, a sandbox provider or a reach changed. And every turn that
-    /// waits for somewhere to run ([`Runner::waiters`]): which it may run at
-    /// may be others now.
+    /// waits for somewhere to run, but for its cloud sandbox
+    /// ([`Runner::waiters`]): which it may run at may be others now.
     Placements,
 }
 
@@ -2950,9 +2950,13 @@ impl Runner {
     }
 
     /// The threads whose turn waits for somewhere to run, for room or for
-    /// want of any machine, in the order of their ids.
+    /// want of any machine, in the order of their ids. Never one that waits
+    /// for its cloud sandbox to be made or woken ([`Runner::sandbox_said`]):
+    /// it is placed as that ends, and placed again before, it would say it
+    /// is being made ready over why it could not be
+    /// ([`Msg::SandboxFailed`]), a refusal for good taken as one for now.
     pub(super) fn waiters(&self) -> Vec<ThreadId> {
-        let mut threads: Vec<ThreadId> = self.waiting.keys().cloned().collect();
+        let mut threads: Vec<ThreadId> = self.waiting.keys().filter(|thread| !self.sandbox_said.contains_key(*thread)).cloned().collect();
         threads.sort();
         threads
     }

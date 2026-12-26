@@ -2668,6 +2668,14 @@ pub const WORKER_TOOLS: &[&str] = &[
     // the hub exactly as approved (held from a thread that only reads,
     // `READS_ONLY_HELD`).
     crate::integrations::outward_email_cal::OUTWARD_SEND_TOOL,
+    // A thread's live subscriptions to an integration's trigger
+    // (`integrations::subscriptions`): made, ended and listed; none core,
+    // found with `tool_find` where the hub offers them
+    // ([`Catalog::without_integration_subscriptions`]). A thread that only
+    // reads may wait on an event as it may on a wake.
+    crate::integrations::subscriptions::SUBSCRIBE_TOOL,
+    crate::integrations::subscriptions::UNSUBSCRIBE_TOOL,
+    crate::integrations::subscriptions::LIST_TOOL,
     // Deliverables, co-edited (`deliverables.rs`): inspected and compared
     // (reads), patched and proposed, and a revision committed from its
     // bytes, from a cloud sandbox too (never offered to a thread that only
@@ -6422,6 +6430,15 @@ impl Catalog {
         self
     }
 
+    /// The tools as a hub that does not offer live subscriptions
+    /// (`integrations::subscriptions::FEATURE`) lists them: none of theirs
+    /// seen or found with `tool_find`. A call of one is refused, saying so.
+    pub fn without_integration_subscriptions(mut self) -> Catalog {
+        self.list.retain(|tool| !crate::integrations::subscriptions::TOOLS.contains(&tool.name.as_str()));
+        self.digest = digest_of(&self.list);
+        self
+    }
+
     /// The tools of a hub that does not offer agents' vault writes (AVW-1):
     /// `secret_store` is neither listed, found with `tool_find`, nor run.
     pub fn without_agent_vault_writes(mut self) -> Catalog {
@@ -6484,6 +6501,20 @@ impl Catalog {
                     properties.remove(field);
                 }
             }
+        }
+        self.digest = digest_of(&self.list);
+        self
+    }
+
+    /// The tools as a hub that does not offer the appearance settings
+    /// (`ui_prefs::APPEARANCE_FEATURE`) lists them: `member_set_ui_prefs`
+    /// says nothing of `appearance`, so no agent changes what no screen
+    /// draws. What a call's arguments are read against is as it was.
+    pub fn without_appearance(mut self) -> Catalog {
+        for spec in self.list.iter_mut().filter(|spec| spec.name == "member_set_ui_prefs") {
+            without_properties(&mut spec.input, &["appearance"]);
+            // The definitions it alone used go with it.
+            spec.input = compact_schema(std::mem::take(&mut spec.input));
         }
         self.digest = digest_of(&self.list);
         self
@@ -8997,6 +9028,33 @@ mod tests {
             let found = find(catalog.list(), &[], query, None);
             let names: Vec<&str> = found["matches"].as_array().unwrap().iter().filter_map(|one| one["name"].as_str()).collect();
             assert!(names.contains(&"snippet_save"), "`{query}` finds {names:?}");
+        }
+    }
+
+    /// A hub that does not offer the appearance settings lists
+    /// `member_set_ui_prefs` with nothing of them, its definitions
+    /// included. No other tool differs, and what a call is read against
+    /// never does.
+    #[test]
+    fn appearance_is_in_no_tool_until_it_is_offered() {
+        let (on, off) = (Catalog::build(None), Catalog::build(None).without_appearance());
+        assert_eq!(on.schemas, off.schemas);
+        assert_ne!(on.digest, off.digest);
+        assert_eq!(on.list.len(), off.list.len());
+        let mut differ = Vec::new();
+        for (with, without) in on.list.iter().zip(&off.list) {
+            assert_eq!((&with.name, &with.description), (&without.name, &without.description));
+            if with.input != without.input {
+                let mut less = with.input.clone();
+                assert!(less["properties"].as_object_mut().unwrap().remove("appearance").is_some());
+                assert_eq!(less["properties"], without.input["properties"], "{}", with.name);
+                differ.push(with.name.as_str());
+            }
+        }
+        assert_eq!(differ, ["member_set_ui_prefs"]);
+        let said = serde_json::to_string(off.list.iter().find(|tool| tool.name == "member_set_ui_prefs").unwrap()).unwrap();
+        for word in ["appearance", "theme", "Palette", "$defs"] {
+            assert!(!said.contains(word), "it says `{word}`: {said}");
         }
     }
 

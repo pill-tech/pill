@@ -27,6 +27,7 @@ export const PRODUCT_FEATURE_IDS = [
   "folder_access_policy",
   "deliverables_full_list",
   "pill_link_cards",
+  "views_ux_v2",
   "typed_inbox_parts",
   "terminal",
   "vault_sync_ui",
@@ -37,11 +38,13 @@ export const PRODUCT_FEATURE_IDS = [
   "disk_retention_ui",
   "role_context_window_ui",
   "multimodal_input_controls",
+  "multi_source_harnesses",
   "git_forges_pr_card",
   "integration_code_sign_in",
   "telegram_in_app_login",
   "media_renders",
   "outward_email_cal_drafts",
+  "integration_subscriptions",
   "web_deploy_release",
   "synced_snippets",
   "synced_drafts",
@@ -56,6 +59,7 @@ export const PRODUCT_FEATURE_IDS = [
   "settings_search_ask_agent",
   "deliverable_image_compare_slider",
   "deliverable_thread_stepper",
+  "appearance_customization",
 ] as const;
 
 export type ProductFeatureId = (typeof PRODUCT_FEATURE_IDS)[number];

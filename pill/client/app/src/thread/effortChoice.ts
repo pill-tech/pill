@@ -2,6 +2,7 @@
 // (`thread.create`), and what a change to a thread's choice hands it off to (`thread.handoff`). Pure, so the node
 // tests read it with no page. The speed (service tier) rides with them: a member's own pick, Standard by default.
 
+import { sameHarness } from "./handoffHints";
 import { clampSpeed, harnessApplies, harnessSpeeds, pickedSpeed } from "../kit/modelPick";
 
 /** The part of a picker's choice these read. */
@@ -11,18 +12,34 @@ export interface Chosen {
   effort: string | null;
   /** The speed picked: none (`null`, or left out) is Standard. */
   speed?: string | null;
+  /** The source picked, for a harness on several (OpenCode, Pi): none, the first of them that runs the model. */
+  source?: string | null;
   place: string | null;
+}
+
+type Sourced = { model?: unknown; harness?: unknown; source?: unknown };
+
+/**
+ * The source a change says, or nothing: only one the member picked. With another model or harness the hub drops the one
+ * it had, so the one picked with them is said; on the same ones, a new one. The one it has is never sent again (the hub
+ * keeps a source since switched off, but takes none there anew), and none picked is never a clearing: it is a value that
+ * says nothing of its source.
+ */
+export function sourceSaid(now: Sourced, was: Sourced): string | undefined {
+  const to = String(now.source || "");
+  const moved = (now.model || null) !== (was.model || null) || !sameHarness(String(now.harness || ""), String(was.harness || ""));
+  return to && (moved || to !== String(was.source || "")) ? to : undefined;
 }
 
 /**
  * The model, harness and effort a new thread is made on: only what the member picked, and nothing in a project
  * (its discussions run on Hive's).
  */
-export function createdOn(c: Chosen, picked: boolean, inProject: boolean): { model?: string; harness?: string; effort?: string; speed?: string } {
+export function createdOn(c: Chosen, picked: boolean, inProject: boolean): { model?: string; harness?: string; effort?: string; speed?: string; source?: string } {
   if (inProject || !picked) return {};
   // A speed only with the model it was picked for; Standard is said by leaving it out.
   const speed = c.model ? pickedSpeed(c.speed) : null;
-  return { ...(c.model ? { model: c.model } : {}), ...(c.harness ? { harness: c.harness } : {}), ...(c.effort ? { effort: c.effort } : {}), ...(speed ? { speed } : {}) };
+  return { ...(c.model ? { model: c.model } : {}), ...(c.harness ? { harness: c.harness } : {}), ...(c.effort ? { effort: c.effort } : {}), ...(speed ? { speed } : {}), ...(c.model && c.source ? { source: c.source } : {}) };
 }
 
 /**
@@ -51,6 +68,9 @@ export function shownChoice<C extends Chosen>(choice: C, picked: boolean, inProj
  * The speed goes with the model it was picked for (`ThreadHandoff.speed`): on a new model only a speed faster than
  * Standard is said (left out, the hub clears the thread's own); on the same model a change of speed alone is a handoff
  * too, and Standard is said as `standard`, the thread's own pick, so it never goes back to inheriting a faster one.
+ *
+ * The source goes with the model and harness it was picked for (`ThreadHandoff.source`, `sourceSaid`): a change of it
+ * alone is a handoff too, and a change of anything else on the same ones says nothing of it, so the hub keeps it.
  */
 export function handoffOf(thread: string, c: Chosen, was: Chosen, inProject: boolean): Record<string, string | null> | null {
   const model = !inProject && c.model !== was.model;
@@ -64,13 +84,15 @@ export function handoffOf(thread: string, c: Chosen, was: Chosen, inProject: boo
   const speedNow = pickedSpeed(c.speed);
   const speed = inProject || !c.model ? undefined : model ? (speedNow ?? undefined) : speedNow !== pickedSpeed(was.speed) ? (speedNow ?? "standard") : undefined;
   const place = c.place !== was.place;
-  if (!model && !harness && effort === undefined && speed === undefined && !place) return null;
+  const source = inProject || !c.model ? undefined : sourceSaid(c, was);
+  if (!model && !harness && effort === undefined && speed === undefined && source === undefined && !place) return null;
   return {
     thread,
     ...(model || (harness && c.model) ? { model: c.model } : {}),
     ...(harness ? { harness: harnessNow } : {}),
     ...(effort !== undefined ? { effort } : {}),
     ...(speed !== undefined ? { speed } : {}),
+    ...(source !== undefined ? { source } : {}),
     ...(place ? { place: c.place } : {}),
   };
 }

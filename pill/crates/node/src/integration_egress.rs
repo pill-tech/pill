@@ -5,8 +5,9 @@
 //! runs only its own program and that program's interpreter.
 //!
 //! - **The proxy** ([`Egress`]): one per run, on a loopback port, started
-//!   only when the run names hosts (an offline CLI gets none, and every
-//!   connection it makes is denied). HTTP/1.1 `CONNECT host:port`, plain
+//!   only when the run names hosts or address ranges (an offline CLI gets
+//!   none, and every connection it makes is denied). HTTP/1.1
+//!   `CONNECT host:port`, plain
 //!   `http://` requests, and absolute-form `https://` ones (axios's way: the
 //!   proxy makes the TLS connection itself, verified against the web's
 //!   roots, its SNI the checked host) alone; `CONNECT` on 443 alone, its
@@ -19,10 +20,15 @@
 //!   request on 80 or 443, and a plain `http://` one carrying a credential
 //!   header (`Authorization`, `Cookie`, `*-Token`, `*-Api-Key`...) refused
 //!   before any lookup ([`credential_header`]); a host on the run's
-//!   list alone ([`host_matches_allowlist`]), never an address; its name
+//!   list alone ([`host_matches_allowlist`]); its name
 //!   resolved once on the node, every address it gives public
 //!   ([`ip_is_public`]), and the connection made to those very addresses
-//!   (pinned: a rebinding name is never asked again). A plain request's
+//!   (pinned: a rebinding name is never asked again). An address is
+//!   reached in one way alone: `CONNECT` on 443 to a public one inside a
+//!   range the run names ([`IntegrationRunSpec::allowed_cidrs`], a
+//!   built-in's `permissions.network_cidrs`), dialed as it is with no name
+//!   looked up, its tunnel carrying any protocol (Telegram's MTProto is not
+//!   TLS). A plain request's
 //!   `Host` must name the host it is sent to, and a redirect is passed back,
 //!   never followed. At most [`CONNECTIONS_MOST`] at once; ten seconds for
 //!   a request's head, a name and a connection. Nothing of a request (its
@@ -95,12 +101,14 @@ use hyper::body::Incoming;
 use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
-use pill_proto::integrations_exec::{exec_helper_check, host_matches_allowlist, ip_is_public, network_host_check};
+use pill_proto::integrations_exec::{NETWORK_CIDRS_MOST, NetworkCidr, exec_helper_check, host_matches_allowlist, ip_is_public, network_cidr_check, network_host_check};
 use tokio::net::TcpStream;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 
 /// The only ports the proxy connects to.
 pub(crate) const PROXY_PORTS: [u16; 2] = [80, 443];
+/// The only port a tunnel is opened to.
+const TUNNEL_PORT: u16 = 443;
 /// The most connections one run's proxy holds at once.
 const CONNECTIONS_MOST: usize = 64;
 /// How long a request's head, a name's resolution and a connection may take.
@@ -114,6 +122,11 @@ pub(crate) const PROXY_ENV: [&str; 6] = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY
 /// reads them (curl, Go, Python, Node's undici, reqwest): none falls back to
 /// a bypass list of its own.
 pub(crate) const NO_PROXY_ENV: [&str; 2] = ["NO_PROXY", "no_proxy"];
+/// Where telegram-mcp is told its proxy (it reads none of [`PROXY_ENV`]),
+/// one more set of them per account by a suffix: every one of these is
+/// cleared from a proxied run's environment, in any case, and only
+/// [`telegram_proxy_env`] sets any.
+pub(crate) const TELEGRAM_PROXY_ENV_PREFIX: &str = "TELEGRAM_PROXY_";
 /// Node's switch for its built-in `fetch` (undici) to read [`PROXY_ENV`]:
 /// on for a run with a proxy, never set for one without.
 pub(crate) const NODE_PROXY_ENV: (&str, &str) = ("NODE_USE_ENV_PROXY", "1");
@@ -163,7 +176,8 @@ impl Net {
 pub(crate) struct Holds {
     /// How the OS holds its network.
     pub(crate) net: Net,
-    /// Whether a run may reach the hosts it names: always, but on Windows,
+    /// Whether a run may reach the hosts and address ranges it names:
+    /// always, but on Windows,
     /// where that takes the proxied tier's (W1) one-time administrator
     /// setup; without it an offline run alone is held (W0).
     pub(crate) hosts: bool,
@@ -175,10 +189,10 @@ impl Holds {
     /// confinement (`#54761` n2): the hub sends it only what reaches no
     /// network, and one from before knows neither word and sends it nothing.
     pub(crate) fn features(self) -> Vec<&'static str> {
-        use pill_proto::integrations_exec::{INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EXEC_HELPERS_FEATURE, INTEGRATION_SANDBOX_FEATURE};
+        use pill_proto::integrations_exec::{INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE, INTEGRATION_EGRESS_CIDRS_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EXEC_HELPERS_FEATURE, INTEGRATION_SANDBOX_FEATURE};
         let mut said = Vec::new();
         if self.hosts {
-            said.extend([INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE]);
+            said.extend([INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EGRESS_CIDRS_FEATURE]);
         }
         said.extend([INTEGRATION_EXEC_HELPERS_FEATURE, self.net.feature()]);
         if self.hosts && self.net == Net::AppContainer {
@@ -378,14 +392,76 @@ pub(crate) fn hosts_checked(hosts: &[String]) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+/// The run's address ranges, each checked again here
+/// ([`network_cidr_check`]): one that is not as the check says it, or more
+/// than [`NETWORK_CIDRS_MOST`], refuses the run (fail closed).
+pub(crate) fn cidrs_checked(cidrs: &[String]) -> Result<Vec<NetworkCidr>, String> {
+    if cidrs.len() > NETWORK_CIDRS_MOST {
+        return Err(format!("the run names {} address ranges: at most {NETWORK_CIDRS_MOST}", cidrs.len()));
+    }
+    let mut out: Vec<NetworkCidr> = Vec::new();
+    for cidr in cidrs {
+        if network_cidr_check(cidr)? != *cidr {
+            return Err("an address range was sent written another way: a call from elsewhere is never run with one the node did not check".into());
+        }
+        let checked = NetworkCidr::parse(cidr)?;
+        if !out.contains(&checked) {
+            out.push(checked);
+        }
+    }
+    Ok(out)
+}
+
+/// Whether a run is of Pill's own Telegram integration: its catalog id and
+/// its program.
+pub(crate) fn is_telegram(integration_id: &str, program: &str) -> bool {
+    integration_id == "telegram" && program == "telegram-mcp"
+}
+
+/// The proxy a held Telegram run is told of, in telegram-mcp's own
+/// variables: its egress proxy on the loopback, by HTTP `CONNECT`, the
+/// address sent as it is (`RDNS` off: Telethon has only addresses), with
+/// the run's `credentials` where a broker tells runs apart by them. None for
+/// any other integration or program.
+pub(crate) fn telegram_proxy_env(integration_id: &str, program: &str, port: u16, credentials: Option<(&str, &str)>) -> Vec<(&'static str, String)> {
+    if !is_telegram(integration_id, program) {
+        return Vec::new();
+    }
+    let mut env = vec![
+        ("TELEGRAM_PROXY_TYPE", "http".to_owned()),
+        ("TELEGRAM_PROXY_HOST", "127.0.0.1".to_owned()),
+        ("TELEGRAM_PROXY_PORT", port.to_string()),
+        ("TELEGRAM_PROXY_RDNS", "0".to_owned()),
+    ];
+    if let Some((user, password)) = credentials {
+        env.extend([("TELEGRAM_PROXY_USERNAME", user.to_owned()), ("TELEGRAM_PROXY_PASSWORD", password.to_owned())]);
+    }
+    env
+}
+
+/// `env` as a proxied run of `program` is given it: every variable that
+/// would say where its traffic goes taken out, whoever set it, then
+/// `egress`'s own put in.
+pub(crate) fn set_proxy_env(env: &mut std::collections::BTreeMap<String, String>, egress: &Egress, integration_id: &str, program: &str) {
+    for name in PROXY_ENV.iter().chain(&NO_PROXY_ENV).chain([&NODE_PROXY_ENV.0]) {
+        env.remove(*name);
+    }
+    env.retain(|name, _| !name.to_ascii_uppercase().starts_with(TELEGRAM_PROXY_ENV_PREFIX));
+    let telegram = egress.port().map(|port| telegram_proxy_env(integration_id, program, port, egress.proxy_credentials())).unwrap_or_default();
+    for (name, value) in egress.env().into_iter().chain(telegram) {
+        env.insert(name.to_owned(), value);
+    }
+}
+
 // ------------------------------------------------------------ the run's proxy
 
-/// One proxied run's network: the hosts it may reach, the port its proxy
-/// is named at (none for a run that names no host), and the proxy itself
+/// One proxied run's network: the hosts and address ranges it may reach, the
+/// port its proxy is named at (none for a run that names neither), and the proxy itself
 /// once started ([`Egress::started`]). Dropped, its proxy stops accepting
 /// and every connection through it ends.
 pub(crate) struct Egress {
     hosts: Arc<[String]>,
+    cidrs: Arc<[NetworkCidr]>,
     port: Option<u16>,
     net: Net,
     /// The proxy's listening socket on the host's loopback, until served.
@@ -407,7 +483,7 @@ pub(crate) struct Egress {
 
 impl std::fmt::Debug for Egress {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Egress").field("hosts", &self.hosts.len()).field("port", &self.port).field("net", &self.net).finish_non_exhaustive()
+        f.debug_struct("Egress").field("hosts", &self.hosts.len()).field("cidrs", &self.cidrs.len()).field("port", &self.port).field("net", &self.net).finish_non_exhaustive()
     }
 }
 
@@ -421,31 +497,33 @@ impl Drop for Egress {
 }
 
 impl Egress {
-    /// A proxied run's network as this machine holds it, its hosts checked
-    /// again; its proxy's socket bound where it listens on the host's
+    /// A proxied run's network as this machine holds it, its hosts and
+    /// address ranges checked again; its proxy's socket bound where it listens on the host's
     /// loopback (on Windows the broker of the node whose data folder is
     /// `install`, [`w1::plan`]). Fails closed: a machine that cannot hold
-    /// it, a host not as checked, a socket that cannot be bound, and the run
+    /// it, a host or range not as checked, a socket that cannot be bound, and the run
     /// does not run.
-    pub(crate) fn plan(hosts: &[String], install: &Path) -> Result<Egress, String> {
+    pub(crate) fn plan(hosts: &[String], cidrs: &[String], install: &Path) -> Result<Egress, String> {
         let net = net().ok_or_else(cannot_confine)?;
         #[cfg(windows)]
-        if !hosts.is_empty() {
-            return w1::plan(hosts, install);
+        if !hosts.is_empty() || !cidrs.is_empty() {
+            return w1::plan(hosts, cidrs, install);
         }
         let _ = install;
-        Egress::plan_with(hosts, net)
+        Egress::plan_with(hosts, cidrs, net)
     }
 
     /// [`Egress::plan`], held as `net` says.
-    pub(crate) fn plan_with(hosts: &[String], net: Net) -> Result<Egress, String> {
+    pub(crate) fn plan_with(hosts: &[String], cidrs: &[String], net: Net) -> Result<Egress, String> {
         let hosts = hosts_checked(hosts)?;
-        if net == Net::AppContainer && !hosts.is_empty() {
+        let cidrs = cidrs_checked(cidrs)?;
+        let offline = hosts.is_empty() && cidrs.is_empty();
+        if net == Net::AppContainer && !offline {
             // Held by the install's broker alone ([`w1::plan`]), never by a
             // proxy on a port of its own that no filter holds the run to.
             return Err("a call from another machine that reaches the network is held on Windows by the proxied tier alone: it is never run unconfined".into());
         }
-        let (port, listener) = if hosts.is_empty() {
+        let (port, listener) = if offline {
             (None, None)
         } else if net == Net::UserNetns {
             // Free in a namespace made for this run alone.
@@ -459,6 +537,7 @@ impl Egress {
         let (stop, _) = watch::channel(());
         Ok(Egress {
             hosts: hosts.into(),
+            cidrs: cidrs.into(),
             port,
             net,
             listener: Mutex::new(listener),
@@ -474,9 +553,24 @@ impl Egress {
         })
     }
 
-    /// The port its proxy is named at: none for a run that names no host.
+    /// The port its proxy is named at: none for a run that names no host
+    /// and no address range.
     pub(crate) fn port(&self) -> Option<u16> {
         self.port
+    }
+
+    /// The user and password its proxy asks for: where runs share the
+    /// install's broker (Windows, [`w1`]); a proxy one run alone can reach
+    /// asks for none.
+    pub(crate) fn proxy_credentials(&self) -> Option<(&str, &str)> {
+        #[cfg(windows)]
+        {
+            self.proxied.as_ref().map(w1::Proxied::credentials)
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
     }
 
     /// How the OS holds its network.
@@ -549,6 +643,7 @@ impl Egress {
     fn policy(&self) -> Policy {
         Policy {
             hosts: self.hosts.clone(),
+            cidrs: self.cidrs.clone(),
             permits: self.permits.clone(),
             stop: self.stop.subscribe(),
             gate: None,
@@ -590,6 +685,9 @@ pub(crate) type Resolve = Box<dyn Fn(&str) -> Vec<IpAddr> + Send + Sync>;
 #[derive(Clone)]
 struct Policy {
     hosts: Arc<[String]>,
+    /// The address ranges a tunnel alone may be opened into
+    /// ([`Policy::address`]).
+    cidrs: Arc<[NetworkCidr]>,
     permits: Arc<Semaphore>,
     stop: watch::Receiver<()>,
     /// Who may use it, asked for every request where runs share one broker
@@ -651,6 +749,16 @@ impl Policy {
             return Err((StatusCode::FORBIDDEN, "pill: the host resolves to a private, loopback or link-local address\n"));
         }
         Ok(found)
+    }
+
+    /// Where a tunnel to the address `ip` goes, or why not: a public one
+    /// ([`ip_is_public`]) inside a range the run names, of its own family
+    /// (never IPv4 written as IPv6). No name is looked up.
+    fn address(&self, ip: IpAddr) -> Result<SocketAddr, Refusal> {
+        if self.cidrs.is_empty() || !ip_is_public(ip) || !self.cidrs.iter().any(|cidr| cidr.contains(ip)) {
+            return Err((StatusCode::FORBIDDEN, "pill: this address is not one the integration may reach\n"));
+        }
+        Ok(SocketAddr::new(ip, TUNNEL_PORT))
     }
 
     /// A connection to one of `found`, the addresses checked: never a name
@@ -736,8 +844,24 @@ async fn answer(mut request: Request<Incoming>, policy: Policy, permit: Arc<Owne
     answered.unwrap_or_else(|(status, why)| said(status, why))
 }
 
+/// The address `host` (a `CONNECT` authority's) is written as, if it is one:
+/// an IPv4 one, or an IPv6 one in brackets. None for a name; refused where
+/// it is neither (an address malformed, with a zone, or IPv6 bare).
+fn address_literal(host: &str) -> Result<Option<IpAddr>, Refusal> {
+    let bad = (StatusCode::BAD_REQUEST, "pill: CONNECT takes host:port\n");
+    if let Some(inner) = host.strip_prefix('[') {
+        let ip = inner.strip_suffix(']').and_then(|inner| inner.parse::<std::net::Ipv6Addr>().ok()).ok_or(bad)?;
+        return Ok(Some(IpAddr::V6(ip)));
+    }
+    if host.contains(['[', ']', ':', '%']) {
+        return Err(bad);
+    }
+    Ok(host.parse::<std::net::Ipv4Addr>().ok().map(IpAddr::V4))
+}
+
 /// `CONNECT host:port`: checked, dialed, then the bytes both ways until
-/// either side ends or the run's proxy stops.
+/// either side ends or the run's proxy stops. To a name, TLS alone goes
+/// through; to an address of a range the run names, whatever it carries.
 async fn tunnel(request: Request<Incoming>, policy: &Policy, permit: Arc<OwnedSemaphorePermit>) -> Result<Response<Body>, Refusal> {
     let uri = request.uri();
     let bad = (StatusCode::BAD_REQUEST, "pill: CONNECT takes host:port\n");
@@ -748,11 +872,14 @@ async fn tunnel(request: Request<Incoming>, policy: &Policy, permit: Arc<OwnedSe
     let port = authority.port_u16().ok_or(bad)?;
     // An opaque tunnel on 80 would carry cleartext `Authorization` past
     // [`forward`]'s plain-HTTP check (`#19020` P1-3).
-    if port != 443 {
+    if port != TUNNEL_PORT {
         return Err((StatusCode::FORBIDDEN, "pill: CONNECT is only allowed on port 443\n"));
     }
     let host = authority.host().to_owned();
-    let found = policy.target(&host, port).await?;
+    let (found, tls_alone) = match address_literal(&host)? {
+        Some(ip) => (vec![policy.address(ip)?], false),
+        None => (policy.target(&host, port).await?, true),
+    };
     let mut upstream = policy.dial(&found).await?;
     let upgrading = hyper::upgrade::on(request);
     let mut stop = policy.stop.clone();
@@ -761,15 +888,19 @@ async fn tunnel(request: Request<Incoming>, policy: &Policy, permit: Arc<OwnedSe
         let work = async move {
             let Ok(upgraded) = upgrading.await else { return };
             let mut client = TokioIo::new(upgraded);
-            // TLS alone goes through (`#20890` R1 P2-1): Node's `fetch`
-            // tunnels a plain `http://` request too (undici's `ProxyAgent`),
-            // so a tunnel on 443 would carry a cleartext `Authorization`.
-            // And TLS to the host asked for alone: another behind the same
-            // address would be reached by its SNI. Anything else ends the
-            // tunnel with nothing sent on.
-            let Ok(Some(hello)) = tokio::time::timeout(WAIT, hello_for(&mut client, &host)).await else { return };
-            if tokio::io::AsyncWriteExt::write_all(&mut upstream, &hello).await.is_err() {
-                return;
+            // TLS alone goes through to a name (`#20890` R1 P2-1): Node's
+            // `fetch` tunnels a plain `http://` request too (undici's
+            // `ProxyAgent`), so a tunnel on 443 would carry a cleartext
+            // `Authorization`. And TLS to the host asked for alone: another
+            // behind the same address would be reached by its SNI. Anything
+            // else ends the tunnel with nothing sent on. To an address of a
+            // built-in's own ranges the protocol is its own (MTProto), and
+            // passed on as it is.
+            if tls_alone {
+                let Ok(Some(hello)) = tokio::time::timeout(WAIT, hello_for(&mut client, &host)).await else { return };
+                if tokio::io::AsyncWriteExt::write_all(&mut upstream, &hello).await.is_err() {
+                    return;
+                }
             }
             let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
         };

@@ -493,7 +493,7 @@ export function HtmlView(props: { spec: unknown; raw?: string; thread: string; m
         text: "Note not added",
         subtitle: `“${short(text, 60)}” ${refused}`,
         tone: "fault",
-        actions: ask ? [{ label: "View", run: () => openAsk(ask) }] : undefined,
+        actions: ask ? [{ label: "View", run: () => openAsk(ask, { under: null }) }] : undefined,
       });
     });
     return true;

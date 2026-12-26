@@ -141,7 +141,7 @@ impl BitwardenAdapter {
         let names = Names { folders: s.names(&["list", "folders"]).await?, collections: s.names(&["list", "collections"]).await? };
         let list = listed.as_array().ok_or_else(unreadable)?;
         let items = list.iter().filter_map(|v| bw_item(v, &names, &req.secrets.salt)).filter(|item| scope_takes(&req.scope, item)).collect();
-        Ok(PullBatch { items, complete: true, truncated: false, supports_writeback: None })
+        Ok(PullBatch { items, complete: true, truncated: false, supports_writeback: None, vaults_listed: None })
     }
 
     async fn push_bw(&self, s: &BwSession<'_>, req: &PushRequest) -> Result<PushOutcome, SyncError> {
@@ -194,7 +194,7 @@ impl BitwardenAdapter {
         let projects = names_of(&projects);
         let list = listed.as_array().ok_or_else(unreadable)?;
         let items = list.iter().filter_map(|v| bws_item(v, &projects, &req.secrets.salt)).filter(|item| scope_takes(&req.scope, item)).collect();
-        Ok(PullBatch { items, complete: true, truncated: false, supports_writeback: None })
+        Ok(PullBatch { items, complete: true, truncated: false, supports_writeback: None, vaults_listed: None })
     }
 
     async fn fetch_bws(&self, token: &Zeroizing<String>, req: &JitFetchRequest) -> Result<Zeroizing<ExternalItem>, SyncError> {
@@ -595,6 +595,10 @@ fn said(out: &CliOutput) -> Zeroizing<String> {
 
 const UNREACHABLE: [&str; 7] = ["fetch failed", "econnrefused", "enotfound", "getaddrinfo", "etimedout", "certificate", "network error"];
 
+/// What `bw` prints of a proxy that answers for a server that does not
+/// (`ErrorResponse { response: null, statusCode: 502 }`).
+const PROXY_ANSWERED: [&str; 3] = ["statuscode: 502", "statuscode: 503", "statuscode: 504"];
+
 /// What `bw` 2026.11 says of a wrong master password, and of an item that
 /// does not decrypt.
 const UNDECRYPTED: [&str; 2] = ["cryptography error", "decryption operation failed"];
@@ -605,13 +609,17 @@ fn bw_failure(out: &CliOutput) -> SyncError {
     let has = |needles: &[&str]| needles.iter().any(|needle| text.contains(needle));
     // First: a server that takes no more logins for now may say so beside
     // `invalid_grant`, and its credential is not to blame.
-    if has(&["too many login requests", "too many requests", "rate limit"]) {
+    if has(&["too many login requests", "too many requests", "rate limit", "statuscode: 429"]) {
         SyncError::Provider(RATE_LIMITED.into())
     } else if has(&["insecure url not allowed"]) {
         https_required()
     } else if has(&[
         "client_id or client_secret",
         "incorrect client_secret",
+        // An account there is none of, an id that is none, and an
+        // organization's key, which `bw` cannot log in with.
+        "invalid client_id",
+        "invalid api key",
         "invalid_client",
         "invalid master password",
         "master password is incorrect",
@@ -622,6 +630,9 @@ fn bw_failure(out: &CliOutput) -> SyncError {
         SyncError::BadCredential
     } else if has(&["vault is locked", "not logged in", "session key is invalid"]) {
         SyncError::Locked
+    } else if has(&PROXY_ANSWERED) {
+        // Before `not found`, which the proxy's own page may say.
+        SyncError::Provider(SERVER_UNREACHABLE.into())
     } else if has(&["not found"]) {
         SyncError::NotFound
     } else if has(&UNREACHABLE[..]) {
@@ -1722,6 +1733,20 @@ mod tests {
             let limited = bw_failure(&fail(text));
             assert_eq!((limited.status_code().as_str(), limited.permanent()), ("rate_limited", false), "{text}");
         }
+        // An account's key that is wrong whichever way it is (VS-4R4): only
+        // the owner can mend it.
+        for text in ["Invalid client_id", "Invalid API Key; Organization API Key currently not supported"] {
+            assert_eq!(bw_failure(&fail(text)), SyncError::BadCredential, "{text}");
+            assert!(pill_proto::vault::error_halts(&bw_failure(&fail(text)).status_code()), "{text}");
+        }
+        for (status, code) in [(429, "rate_limited"), (502, "server_unreachable"), (503, "server_unreachable"), (504, "server_unreachable"), (500, "bw_failed"), (400, "bw_failed")] {
+            let answered = fail(&format!("ErrorResponse {{ response: null, statusCode: {status} }}"));
+            for err in [bw_failure(&answered), bw_unlocked_failure(&answered)] {
+                assert_eq!((err.status_code().as_str(), err.permanent()), (code, false), "{status}");
+            }
+        }
+        assert_eq!(bw_failure(&fail("ErrorResponse { response: '<html>Upstream not found</html>', statusCode: 502 }")), SyncError::Provider(SERVER_UNREACHABLE.into()), "the proxy's page is of no item");
+        assert_eq!(bw_failure(&fail("Not found.")), SyncError::NotFound);
         assert_eq!(bw_failure(&fail("Insecure URL not allowed. All URLs must use HTTPS.")), SyncError::Invalid("server_url_https_required".into()));
         assert_eq!(bw_failure(&fail("Something odd ITEM-SECRET")).code(), "provider_error");
         assert!(!format!("{}", bw_failure(&fail("Something odd ITEM-SECRET"))).contains("ITEM-SECRET"), "never its words");

@@ -1,0 +1,914 @@
+//! Threads' live subscriptions to integrations' triggers
+//! (`integration_subscribe`), and one watcher shared by everyone who listens
+//! to the same trigger, end to end through a real hub and a stand-in node
+//! that keeps the integrations.
+//!
+//! - One watcher runs on the node for routines and subscriptions alike, with
+//!   no filter of its own; each gets the events its own filter matches, and
+//!   none is lost to another's.
+//! - What wakes a thread, what gathers into one message, and every way a
+//!   subscription ends: its time, its events, its thread, its access, its
+//!   trigger giving up.
+//! - Who may make, end and see one, how many there may be, and a hub that
+//!   does not offer them.
+//!
+//! Every name, address and number here is synthetic.
+//!
+//! Run with `cargo test -p pill-hub --test integration_subscriptions`.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+
+use common::*;
+use pill_hub::{Config, Hub, ManualClock};
+use pill_proto::integrations_exec::{IntegrationOp, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_SANDBOX_FEATURE};
+use pill_proto::wire::{HubFrame, NodeFrame, RoutineWatchEventFrame, RoutineWatchSpec, RoutineWatchStateFrame, RoutineWatchSync, CAP_ROUTINE_SCRIPTS, INTEGRATION_TRIGGER_SHARED_FEATURE, WIRE_FEATURES};
+use pill_proto::{RoutineWatchReport, Thread, ThreadId};
+use serde_json::{json, Value};
+
+const T0: i64 = 1_900_000_000_000;
+const OFFERED: &str = "integration_subscriptions";
+
+/// The bundled manifests every hub in this file reads, as they are.
+fn plugins() -> &'static PathBuf {
+    static PLUGINS: OnceLock<PathBuf> = OnceLock::new();
+    PLUGINS.get_or_init(|| {
+        let bundled = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations");
+        let root = std::env::temp_dir().join(format!("pill-isb-plugins-{}", std::process::id()));
+        for id in ["github", "wacli", "uber", "agent-browser", "notion", "jira"] {
+            let to = root.join("integrations").join(id);
+            std::fs::create_dir_all(&to).unwrap();
+            std::fs::copy(bundled.join(id).join("pill-plugin.json"), to.join("pill-plugin.json")).unwrap();
+        }
+        // SAFETY (edition 2021: safe): set once, before any hub of this
+        // process reads its catalog.
+        std::env::set_var("PILL_HUB_PLUGINS", &root);
+        root
+    })
+}
+
+struct World {
+    scratch: Scratch,
+    hub: Hub,
+    member: Client,
+    owner: String,
+    clock: Arc<ManualClock>,
+    studio: StandIn,
+    studio_id: String,
+    calls: u64,
+    /// Lines said so far: each is its own.
+    said: u64,
+}
+
+fn config(data: &Path, offered: bool) -> Config {
+    let mut config = Config::at(data);
+    config.tick_ms = 50;
+    config.features_override = offered.then(|| OFFERED.to_owned());
+    config
+}
+
+/// A machine that runs triggers and shares them, but for the features `less`.
+async fn studio(hub: &Hub, id: &str, less: &[&str]) -> StandIn {
+    let mut features: Vec<&str> = WIRE_FEATURES.iter().copied().chain([CAP_ROUTINE_SCRIPTS, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE]).collect();
+    features.retain(|f| !less.contains(f));
+    match StandIn::hello_full(&format!("ws://{}", hub.node_address()), id, "the-key-of-the-studio", None, false, &features).await {
+        Greeted::Welcomed(node, _) => node,
+        Greeted::Refused(why) => panic!("not welcomed: {why}"),
+    }
+}
+
+impl World {
+    async fn open(name: &str) -> World {
+        Self::open_as(name, true, &[]).await
+    }
+
+    async fn open_as(name: &str, offered: bool, less: &[&str]) -> World {
+        plugins();
+        let scratch = Scratch::new(name);
+        let data = scratch.dir.join("hub");
+        std::fs::create_dir_all(&data).unwrap();
+        let clock = Arc::new(ManualClock::at(T0));
+        let config = config(&data, offered);
+        let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
+        let hub = Hub::start(config, clock.clone()).await.unwrap();
+        let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
+        member.harness("a-harness");
+        let studio_id = "nod_01JD0000000000000000000001".to_owned();
+        member.done("node.pair", json!({ "id": studio_id, "name": "studio", "public_key": pill_hub::keys::digest("the-key-of-the-studio") }));
+        let studio = studio(&hub, &studio_id, less).await;
+        World { scratch, hub, member, owner, clock, studio, studio_id, calls: 0, said: 0 }
+    }
+
+    /// Keeps `integration` on the studio, a profile of it signed in and given
+    /// to Personal & Home; the profile's id.
+    async fn connect(&mut self, integration: &str, slug: &str) -> String {
+        self.member.done("integration.connect", json!({ "integration_id": integration, "default_node": self.studio_id }));
+        let profile = self.member.created("integration.profile_add", json!({ "integration_id": integration, "name": slug, "slug": slug, "account_label": "an account", "capability_tier": "standard" }));
+        signed_in(&self.hub, &profile).await;
+        self.give(json!({ "kind": "home" }), integration, Some("standard"));
+        profile
+    }
+
+    fn give(&mut self, place: Value, integration: &str, tier: Option<&str>) {
+        let mut args = json!({ "place": place, "integration_id": integration, "all_profiles": tier.is_some(), "max_capability_tier": tier.unwrap_or("read_only") });
+        if tier.is_none() {
+            args["profiles"] = json!([]);
+        }
+        self.member.done("integration.set_access", args);
+    }
+
+    fn thread(&mut self, title: &str, more: Value) -> ThreadId {
+        let mut args = json!({ "title": title, "harness": "a-harness", "target": format!("node:{}", self.studio_id) });
+        args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        ThreadId::parse(&self.member.created("thread.create", args)).unwrap()
+    }
+
+    /// A thread in a role of `project`'s, as the hub starts one.
+    async fn worker(&mut self, project: &str, name: &str) -> ThreadId {
+        let role = self.member.created("role.create", json!({ "scope": { "kind": "project", "project": project }, "name": name, "harness": "a-harness" }));
+        let mut create: pill_proto::command::ThreadCreate = serde_json::from_value(json!({ "title": name, "project": project, "role": role, "harness": "a-harness", "target": format!("node:{}", self.studio_id) })).unwrap();
+        create.origin = Some(pill_proto::ThreadOrigin::Hub { why: "a role's work".into(), hidden: false, scope: None });
+        let made = self.hub.record.apply(pill_proto::Envelope::new(format!("make-{name}"), pill_proto::Actor::Hub, pill_proto::Command::ThreadCreate(create))).await.expect("the thread is made");
+        match made.output {
+            pill_proto::Output::Created { row } => ThreadId::parse(&row.id).unwrap(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn routine(&mut self, name: &str, when: Value) -> String {
+        self.member.created("routine.create", json!({ "scope": { "kind": "workspace" }, "name": name, "when": when, "does": { "kind": "turn", "text": "Look.", "model": "test-model-x", "harness": "a-harness" } }))
+    }
+
+    async fn call(&mut self, thread: &ThreadId, tool: &str, args: Value) -> Result<Value, String> {
+        self.calls += 1;
+        let (content, error) = Box::pin(self.hub.tools.call_as_thread(thread, &format!("call-{}", self.calls), tool, args)).await;
+        match error {
+            None => Ok(serde_json::from_str(&content).unwrap_or(Value::String(content))),
+            Some(why) => Err(why),
+        }
+    }
+
+    async fn subscribe(&mut self, thread: &ThreadId, args: Value) -> String {
+        let made = self.call(thread, "integration_subscribe", args.clone()).await.unwrap_or_else(|why| panic!("{args}: {why}"));
+        assert_eq!(made["status"], "active", "{made}");
+        made["subscription_id"].as_str().unwrap().to_owned()
+    }
+
+    async fn live(&mut self, thread: &ThreadId) -> Vec<String> {
+        let read = self.call(thread, "integration_subscriptions", json!({})).await.unwrap();
+        assert_eq!(read["count"].as_u64().unwrap() as usize, read["subscriptions"].as_array().unwrap().len());
+        read["subscriptions"].as_array().unwrap().iter().map(|s| s["subscription_id"].as_str().unwrap().to_owned()).collect()
+    }
+
+    /// The next sync the studio is sent that `wanted` picks something of.
+    async fn sync<T>(&mut self, what: &str, mut wanted: impl FnMut(&RoutineWatchSync) -> Option<T>) -> T {
+        self.studio.until(what, |frame| match frame {
+            HubFrame::RoutineWatchSync(sync) => wanted(sync),
+            _ => None,
+        })
+        .await
+    }
+
+    async fn one_watch(&mut self, what: &str, mut wanted: impl FnMut(&RoutineWatchSpec) -> bool) -> RoutineWatchSpec {
+        self.sync(what, |sync| match sync.watches.as_slice() {
+            [one] if wanted(one) => Some(one.clone()),
+            _ => None,
+        })
+        .await
+    }
+
+    async fn no_watch(&mut self, what: &str) {
+        self.sync(what, |sync| sync.watches.is_empty().then_some(())).await;
+    }
+
+    /// The studio says these events of `spec`'s trigger, in one frame.
+    async fn say(&mut self, spec: &RoutineWatchSpec, events: &[(&str, Value)]) {
+        self.said += 1;
+        let run = spec.integration.as_ref().expect("an integration's trigger");
+        let payloads = events
+            .iter()
+            .map(|(id, payload)| {
+                let mut payload = payload.clone();
+                payload["id"] = json!(id);
+                pill_proto::normalize_trigger_event(&run.integration_id, &run.profile_id, &run.trigger_id, None, Some("id"), payload, T0).line_keeping(&run.keep_fields)
+            })
+            .collect();
+        let frame = RoutineWatchEventFrame { routine: spec.routine.clone(), fingerprint: spec.fingerprint.clone(), instance: 1, seq: self.said, at: T0, payloads, dropped: 0 };
+        self.studio.send(&NodeFrame::RoutineWatchEvent(frame)).await;
+    }
+
+    async fn stands(&mut self, spec: &RoutineWatchSpec, report: RoutineWatchReport) {
+        let parked = matches!(report, RoutineWatchReport::Failed { parked: true, .. });
+        let frame = RoutineWatchStateFrame { routine: spec.routine.clone(), fingerprint: spec.fingerprint.clone(), instance: 1, report, parked, capacity_limit: false, pid: None, at: T0 };
+        self.studio.send(&NodeFrame::RoutineWatchState(frame)).await;
+    }
+
+    async fn row(&self, thread: &ThreadId) -> Thread {
+        let id = thread.clone();
+        self.hub.record.read(move |store| store.find::<Thread>(id.as_str())).await.unwrap().expect("the thread")
+    }
+
+    /// The messages a thread was told by its subscriptions, in order: those
+    /// that wait in its queue (the one its turn took stays there until its
+    /// node says so), then those steered into the turn that runs. One steered
+    /// and put back in the queue is told once.
+    async fn told(&mut self, thread: &ThreadId) -> Vec<String> {
+        self.hub.settle().await;
+        let steered = self.member.events().into_iter().filter(|e| e["kind"] == "thread.steered" && e["row"]["id"] == thread.as_str()).filter_map(|e| e["detail"]["text"].as_str().map(str::to_owned));
+        let mut told: Vec<String> = Vec::new();
+        for text in self.row(thread).await.queued.into_iter().map(|message| message.text).chain(steered) {
+            if text.starts_with("[Integration ") && !told.contains(&text) {
+                told.push(text);
+            }
+        }
+        told
+    }
+
+    /// How many events a live subscription has taken, whatever became of its
+    /// messages.
+    async fn taken(&mut self, thread: &ThreadId) -> u64 {
+        let read = self.call(thread, "integration_subscriptions", json!({})).await.unwrap();
+        read["subscriptions"][0]["event_count"].as_u64().unwrap_or_else(|| panic!("a live one: {read}"))
+    }
+
+    async fn told_of(&mut self, thread: &ThreadId, n: usize) -> Vec<String> {
+        let by = Instant::now() + Duration::from_secs(20);
+        loop {
+            let told = self.told(thread).await;
+            if told.len() >= n {
+                assert_eq!(told.len(), n, "{told:#?}");
+                return told;
+            }
+            if Instant::now() >= by {
+                let row = self.row(thread).await;
+                panic!("{n} messages waited for: {told:#?}\nits thread is {:?}, in turn {:?}; its subscriptions: {}", row.state, row.turn, self.call(thread, "integration_subscriptions", json!({})).await.unwrap_or_default());
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    async fn never_told_more(&mut self, thread: &ThreadId, n: usize) {
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        let told = self.told(thread).await;
+        assert_eq!(told.len(), n, "{told:#?}");
+    }
+
+    fn rows(&mut self, kind: &str) -> Vec<Value> {
+        self.member.get("rows", json!({ "kind": kind })).as_array().cloned().unwrap_or_default().into_iter().map(|row| row["row"].clone()).collect()
+    }
+
+    /// The ids of the events routine `id`'s runs were set off by.
+    async fn set_off(&mut self, id: &str, n: usize) -> Vec<String> {
+        let by = Instant::now() + Duration::from_secs(20);
+        loop {
+            self.hub.settle().await;
+            let ids: Vec<String> = self.rows("run").into_iter().filter(|run| run["routine"] == id).flat_map(|run| run["trigger"]["payloads"].as_array().cloned().unwrap_or_default()).flat_map(|text| text.as_str().unwrap().lines().map(str::to_owned).collect::<Vec<_>>()).map(|line| serde_json::from_str::<Value>(&line).unwrap()["item_id"].as_str().unwrap().to_owned()).collect();
+            if ids.len() >= n {
+                return ids;
+            }
+            assert!(Instant::now() < by, "{n} events waited for: {ids:?}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    fn watch_state(&mut self, routine: &str) -> String {
+        let row = self.rows("routine").into_iter().find(|r| r["id"] == routine).expect("the routine");
+        row["watch"]["status"]["state"].as_str().unwrap_or_default().to_owned()
+    }
+
+    async fn stands_as(&mut self, routine: &str, state: &str) {
+        let by = Instant::now() + Duration::from_secs(20);
+        while self.watch_state(routine) != state {
+            assert!(Instant::now() < by, "{routine} is {}, not {state}", self.watch_state(routine));
+            self.hub.settle().await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+}
+
+/// What a message is of (its second line), and the ids of the events in it.
+fn read(message: &str) -> (Value, Vec<String>) {
+    let lines: Vec<&str> = message.lines().collect();
+    let events: Vec<Value> = serde_json::from_str(lines[4]).unwrap_or_else(|err| panic!("{err}: {message}"));
+    (serde_json::from_str(lines[1]).unwrap(), events.iter().map(|e| e["id"].as_str().unwrap().to_owned()).collect())
+}
+
+fn by(field: &str, value: &str) -> Value {
+    json!({ "clauses": [{ "field": field, "op": "eq", "value": value }] })
+}
+
+fn prs(filter: Option<Value>) -> Value {
+    let mut when = json!({ "kind": "integration_trigger", "integration_id": "github", "profile_id": "work", "trigger_id": "prs.opened", "debounce_ms": 1000 });
+    if let Some(filter) = filter {
+        when["match_filter"] = filter;
+    }
+    when
+}
+
+fn pr(author: &str) -> Value {
+    json!({ "author": { "login": author }, "title": "A change", "state": "open" })
+}
+
+// ------------------------------------------------------------ one for all
+
+/// One watcher on the node for two routines and a thread, each with a filter
+/// of its own (or none): none is told another's events, and none misses its
+/// own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_watcher_serves_routines_and_subscriptions_and_no_filter_costs_another_an_event() {
+    let mut w = World::open("isb-shared").await;
+    w.connect("github", "work").await;
+    let octo = w.routine("Octo's", prs(Some(by("author.login", "octo"))));
+    let alone = w.one_watch("the routine's trigger alone", |s| s.routine.as_str() == octo).await;
+    let run = alone.integration.clone().unwrap();
+    assert!(run.match_filter.is_some() && !run.needs_trigger_shared_feature(), "alone it goes as it always has: {run:?}");
+    w.stands(&alone, RoutineWatchReport::Running { node: w.studio_id.parse().unwrap(), started_at: T0 }).await;
+    w.stands_as(&octo, "running").await;
+
+    let thread = w.thread("Waits on Ada", json!({}));
+    let id = w.subscribe(&thread, json!({ "integration": "github", "trigger": "prs.opened", "filter": by("author.login", "ada"), "debounce_ms": 0 })).await;
+    let shared = w.one_watch("the one watcher, shared", |s| s.integration.as_ref().is_some_and(|r| r.shared)).await;
+    let run = shared.integration.clone().unwrap();
+    assert_eq!(shared.routine.as_str(), octo, "under the id its node already keeps its place for");
+    assert_eq!((run.match_filter.clone(), run.adopt.len(), run.require_jid_resolve, run.poll_interval_secs), (None, 0, false, 60));
+    assert!(run.keep_fields.contains(&"author.login".to_owned()), "what a filter may read is kept of an event too long to say: {run:?}");
+    assert_eq!(run.profile_id, "work");
+    w.stands(&shared, RoutineWatchReport::Running { node: w.studio_id.parse().unwrap(), started_at: T0 }).await;
+
+    // Another routine, with no filter: the same watcher, untouched, and its
+    // row says it runs.
+    let all = w.routine("Everyone's", prs(None));
+    w.stands_as(&all, "running").await;
+    w.say(&shared, &[("1", pr("octo")), ("2", pr("ada")), ("3", pr("eve"))]).await;
+    assert_eq!(w.set_off(&octo, 1).await, ["1"]);
+    assert_eq!(w.set_off(&all, 3).await, ["1", "2", "3"]);
+    let told = w.told_of(&thread, 1).await;
+    let (about, ids) = read(&told[0]);
+    assert_eq!((ids, about["subscription_id"].as_str()), (vec!["2".to_owned()], Some(id.as_str())));
+    assert!(told[0].starts_with("[Integration event — github · prs.opened]\n"), "{}", told[0]);
+
+    // What its node said last before it was shared is of the same trigger:
+    // noted as seen there, it would be said by nobody else.
+    w.say(&alone, &[("4", pr("ada"))]).await;
+    assert_eq!(read(&w.told_of(&thread, 2).await[1]).1, ["4"]);
+    assert_eq!(w.taken(&thread).await, 2, "taken once each, Ada's alone");
+    // One too long for a line keeps what the filter reads.
+    let long = |author: &str| json!({ "author": { "login": author }, "title": "x".repeat(70_000) });
+    w.say(&shared, &[("5", long("eve")), ("6", long("ada"))]).await;
+    let told = w.told_of(&thread, 3).await;
+    assert_eq!(read(&told[2]).1, ["6"]);
+    assert!(told[2].contains("\"payload_cut\":true") && told[2].len() < 20_000);
+
+    // The routine it ran under is gone: it goes on under the other's id, its
+    // node handing over what it kept, never told to forget it.
+    w.member.done("routine.remove", json!({ "routine": octo }));
+    let next = w.one_watch("the watcher under the other routine", |s| s.routine.as_str() == all).await;
+    let from = next.integration.as_ref().unwrap().adopt.clone();
+    assert_eq!(from.iter().map(|from| (from.routine.as_str(), from.profile_id.as_str())).collect::<Vec<_>>(), [(octo.as_str(), "work")], "what it goes on from");
+    w.say(&next, &[("7", pr("ada"))]).await;
+    assert_eq!(read(&w.told_of(&thread, 4).await[3]).1, ["7"]);
+    assert_eq!(w.taken(&thread).await, 4, "2, 4, 6 and 7: none twice, none missed");
+    let until = Instant::now() + Duration::from_millis(500);
+    while let Ok(frame) = w.studio.next(until.saturating_duration_since(Instant::now())).await {
+        assert!(!matches!(&frame, HubFrame::Integration(order) if order.op == IntegrationOp::TriggerStateClear { routine: octo.clone() }), "forgotten before it was handed over");
+    }
+
+    // The subscription ended: the routine left is alone again, from where the
+    // shared one was.
+    w.call(&thread, "integration_unsubscribe", json!({ "subscription_id": id })).await.unwrap();
+    let left = w.one_watch("the last routine alone", |s| s.integration.as_ref().is_some_and(|r| !r.shared)).await;
+    assert_eq!(left.routine.as_str(), all);
+    assert_eq!(left.integration.unwrap().adopt, from);
+}
+
+/// A machine that cannot share a trigger runs each routine's by itself, as it
+/// did, and takes no subscription.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_older_machine_runs_each_routine_by_itself_and_takes_no_subscription() {
+    let mut w = World::open_as("isb-older", true, &[INTEGRATION_TRIGGER_SHARED_FEATURE]).await;
+    w.connect("github", "work").await;
+    let (a, b) = (w.routine("A", prs(None)), w.routine("B", prs(None)));
+    let sync = w.sync("both, apart", |sync| (sync.watches.len() == 2).then(|| sync.clone())).await;
+    assert!(sync.watches.iter().all(|s| [&a, &b].iter().any(|id| s.routine.as_str() == *id) && !s.integration.as_ref().unwrap().needs_trigger_shared_feature()));
+    let thread = w.thread("Waits", json!({}));
+    let refused = w.call(&thread, "integration_subscribe", json!({ "integration": "github", "trigger": "prs.opened" })).await.unwrap_err();
+    assert!(refused.contains("before live subscriptions: update it"), "{refused}");
+    assert!(w.live(&thread).await.is_empty());
+}
+
+// --------------------------------------------------------- what they are for
+
+/// One WhatsApp chat: its messages wake the thread, another chat's never do,
+/// and its node is told a filter reads who a message is from.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_thread_waits_on_one_whatsapp_chat() {
+    let mut w = World::open("isb-wacli").await;
+    let profile = w.connect("wacli", "me").await;
+    let thread = w.thread("Talks to the florist", json!({}));
+    // Its manifest names no command a read-only call may run, so no thread
+    // given only that listens through one either.
+    w.give(json!({ "kind": "home" }), "wacli", Some("read_only"));
+    let refused = w.call(&thread, "integration_subscribe", json!({ "integration": "wacli", "trigger": "messages.new" })).await.unwrap_err();
+    assert!(refused.contains("read-only") && refused.contains("integration_request_access"), "{refused}");
+    w.give(json!({ "kind": "home" }), "wacli", Some("standard"));
+    let made = w.call(&thread, "integration_subscribe", json!({ "integration": "wacli", "profile": "ME", "trigger": "messages.new", "filter": by("chat_jid", "15550100@s.whatsapp.net"), "note": "Answer the florist", "debounce_ms": 0 })).await.unwrap();
+    for (field, said) in [("integration", json!("wacli")), ("profile", json!("me")), ("trigger", json!("messages.new")), ("debounce_ms", json!(0)), ("max_events", Value::Null), ("expires_at", json!(T0 + 7_200_000)), ("params", json!({}))] {
+        assert_eq!(made[field], said, "{field}: {made}");
+    }
+    let spec = w.one_watch("the chat's watcher", |_| true).await;
+    let run = spec.integration.clone().unwrap();
+    assert!(run.shared && run.match_filter.is_none() && run.require_jid_resolve, "{run:?}");
+    assert!(!spec.routine.as_str().contains(&profile) && run.cursor_epoch.starts_with("shared@"), "never what one long ended had read to: {run:?}");
+    let message = |chat: &str, text: &str| json!({ "chat_jid": chat, "text": text });
+    w.say(&spec, &[("m1", message("15550199@s.whatsapp.net", "hello")), ("m2", message("15550100@s.whatsapp.net", "the roses are in"))]).await;
+    w.say(&spec, &[("m3", message("15550199@s.whatsapp.net", "are you there"))]).await;
+    let told = w.told_of(&thread, 1).await;
+    assert_eq!(read(&told[0]).1, ["m2"]);
+    assert!(told[0].contains("the roses are in") && told[0].contains("Answer the florist") && !told[0].contains("hello"), "{}", told[0]);
+    w.never_told_more(&thread, 1).await;
+    let read = w.call(&thread, "integration_subscriptions", json!({})).await.unwrap();
+    assert_eq!((&read["subscriptions"][0]["event_count"], &read["subscriptions"][0]["last_event_at"]), (&json!(1), &json!(T0)));
+}
+
+/// Uber's ride is only for something that ends by itself: a thread may wait
+/// on it, and a routine still may not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_thread_waits_on_a_ride_no_routine_may_poll() {
+    let mut w = World::open("isb-uber").await;
+    w.connect("uber", "me").await;
+    // The least grant there is: its manifest names the ride's status among
+    // what a read-only call may run.
+    w.give(json!({ "kind": "home" }), "uber", Some("read_only"));
+    let refused = w.member.cmd("routine.create", json!({ "scope": { "kind": "workspace" }, "name": "Rides", "when": { "kind": "integration_trigger", "integration_id": "uber", "profile_id": "me", "trigger_id": "rides.status_changed" }, "does": { "kind": "turn", "text": "Look." } })).expect_err("never a routine's");
+    assert!(refused.to_string().contains("only for a live subscription"), "{refused}");
+    let thread = w.thread("Meets the car", json!({}));
+    w.subscribe(&thread, json!({ "integration": "uber", "trigger": "rides.status_changed", "filter": by("current.state", "arrived"), "max_events": 1 })).await;
+    let spec = w.one_watch("the ride's poll", |_| true).await;
+    let run = spec.integration.clone().unwrap();
+    assert!(run.diff_fields.contains(&"state".to_owned()) && run.poll_interval_secs == 15, "{run:?}");
+    let change = |state: &str| json!({ "change": "changed", "current": { "state": state }, "changed_fields": ["state"] });
+    w.say(&spec, &[("r1", change("en_route"))]).await;
+    w.say(&spec, &[("r2", change("arrived"))]).await;
+    let told = w.told_of(&thread, 1).await;
+    assert_eq!((read(&told[0]).1, read(&told[0]).0["status"].clone()), (vec!["r2".to_owned()], json!("completed")));
+    w.no_watch("the poll stops once nobody waits on the ride").await;
+}
+
+// ------------------------------------------------------- how each one ends
+
+/// Events that come together go as one message; one made for so many events
+/// is told no more, and its watcher stops with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_burst_is_one_message_and_one_made_for_so_many_ends_with_the_last() {
+    let mut w = World::open("isb-burst").await;
+    w.connect("github", "work").await;
+    let thread = w.thread("Waits", json!({}));
+    let burst = w.subscribe(&thread, json!({ "integration": "github", "trigger": "prs.opened", "debounce_ms": 700 })).await;
+    let spec = w.one_watch("its watcher", |_| true).await;
+    for n in 1..=5 {
+        w.say(&spec, &[(&n.to_string(), pr("ada"))]).await;
+    }
+    let told = w.told_of(&thread, 1).await;
+    assert_eq!(read(&told[0]).1, ["1", "2", "3", "4", "5"]);
+    w.never_told_more(&thread, 1).await;
+    w.call(&thread, "integration_unsubscribe", json!({ "subscription_id": burst })).await.unwrap();
+    w.no_watch("nobody listens").await;
+
+    let other = w.thread("Waits for two", json!({}));
+    w.subscribe(&other, json!({ "integration": "github", "trigger": "prs.opened", "debounce_ms": 60_000, "max_events": 2 })).await;
+    let again = w.one_watch("a watcher of its own", |_| true).await;
+    assert_ne!(again.integration.as_ref().unwrap().cursor_epoch, "", "{again:?}");
+    w.say(&again, &[("6", pr("ada")), ("7", pr("ada")), ("8", pr("ada"))]).await;
+    // The last it waits for goes at once, whatever its debounce.
+    let told = w.told_of(&other, 1).await;
+    let (about, ids) = read(&told[0]);
+    assert_eq!((ids, &about["total_events"], &about["status"]), (vec!["6".to_owned(), "7".to_owned()], &json!(2), &json!("completed")));
+    w.no_watch("it is over").await;
+    assert!(w.live(&other).await.is_empty());
+    w.say(&again, &[("9", pr("ada"))]).await;
+    w.never_told_more(&other, 1).await;
+}
+
+/// Its time out, its thread archived: ended without a word but what it had
+/// gathered. Its access taken back, its profile signed out, its trigger given
+/// up on: ended, its thread told why, and nothing after.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_subscription_ends_with_its_time_its_thread_its_access_and_its_trigger() {
+    let mut w = World::open("isb-ends").await;
+    let profile = w.connect("github", "work").await;
+    let ask = json!({ "integration": "github", "trigger": "prs.opened", "debounce_ms": 60_000 });
+
+    let timed = w.thread("Timed", json!({}));
+    let mut short = ask.clone();
+    short["ttl_secs"] = json!(60);
+    w.subscribe(&timed, short).await;
+    let spec = w.one_watch("the timed one's", |_| true).await;
+    w.say(&spec, &[("1", pr("ada"))]).await;
+    w.never_told_more(&timed, 0).await;
+    w.clock.advance(61_000);
+    w.no_watch("its time is out").await;
+    let told = w.told_of(&timed, 1).await;
+    assert_eq!((read(&told[0]).1, read(&told[0]).0["status"].clone()), (vec!["1".to_owned()], json!("expired")), "what gathered is still told");
+    assert!(w.live(&timed).await.is_empty());
+
+    let closed = w.thread("Closed", json!({}));
+    w.subscribe(&closed, ask.clone()).await;
+    let spec = w.one_watch("the closed one's", |_| true).await;
+    w.say(&spec, &[("2", pr("ada"))]).await;
+    w.hub.settle().await;
+    w.member.done("thread.archive", json!({ "thread": closed }));
+    w.no_watch("its thread is archived").await;
+    w.never_told_more(&closed, 0).await;
+
+    for (what, title) in [("access", "Ungiven"), ("sign-in", "Signed out")] {
+        let thread = w.thread(title, json!({}));
+        w.subscribe(&thread, ask.clone()).await;
+        let spec = w.one_watch(what, |_| true).await;
+        w.say(&spec, &[("3", pr("ada"))]).await;
+        w.hub.settle().await;
+        if what == "access" {
+            w.give(json!({ "kind": "home" }), "github", None);
+        } else {
+            let checked = pill_proto::Command::HubIntegrationProfileChecked(pill_proto::IntegrationProfileChecked::found(profile.parse().unwrap(), pill_proto::ProfileAuthState::Expired, None));
+            w.hub.record.hub("signed-out".to_owned(), checked).await.unwrap();
+        }
+        w.no_watch(what).await;
+        let told = w.told_of(&thread, 1).await;
+        assert!(told[0].starts_with("[Integration subscription ended — github · prs.opened]") && told[0].contains("access_lost") && !told[0].contains("\"3\""), "{what}: {}", told[0]);
+        assert!(w.live(&thread).await.is_empty());
+        w.give(json!({ "kind": "home" }), "github", Some("standard"));
+        signed_in_again(&w, &profile, title).await;
+    }
+
+    let failed = w.thread("Failed", json!({}));
+    w.subscribe(&failed, ask).await;
+    let spec = w.one_watch("the failing one's", |_| true).await;
+    let node: pill_proto::NodeId = w.studio_id.parse().unwrap();
+    w.stands(&spec, RoutineWatchReport::Failed { node: node.clone(), error: "gh: not found".into(), parked: false }).await;
+    let by = Instant::now() + Duration::from_secs(20);
+    loop {
+        let read = w.call(&failed, "integration_subscriptions", json!({})).await.unwrap();
+        if read["subscriptions"][0]["waiting"] == "gh: not found" {
+            break;
+        }
+        assert!(Instant::now() < by, "it is tried again, saying why it waits: {read}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    w.stands(&spec, RoutineWatchReport::Failed { node, error: "gave up: gh: not found".into(), parked: true }).await;
+    let told = w.told_of(&failed, 1).await;
+    assert!(told[0].contains("\"failed\"") && told[0].contains("gave up: gh: not found"), "{}", told[0]);
+    w.no_watch("its node gave up").await;
+}
+
+async fn signed_in_again(w: &World, profile: &str, once: &str) {
+    let checked = pill_proto::Command::HubIntegrationProfileChecked(pill_proto::IntegrationProfileChecked::found(profile.parse().unwrap(), pill_proto::ProfileAuthState::Ok, None));
+    w.hub.record.hub(format!("signed-in-again:{once}"), checked).await.unwrap();
+}
+
+/// A hub that stops goes on with its subscriptions, and what one had gathered
+/// is told, once, after it starts again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hub_started_again_goes_on_with_its_subscriptions_and_tells_what_gathered() {
+    let mut w = World::open("isb-restart").await;
+    w.connect("github", "work").await;
+    let thread = w.thread("Waits", json!({}));
+    let id = w.subscribe(&thread, json!({ "integration": "github", "trigger": "prs.opened", "debounce_ms": 60_000 })).await;
+    let before = w.one_watch("its watcher", |_| true).await;
+    w.say(&before, &[("1", pr("ada"))]).await;
+    w.never_told_more(&thread, 0).await;
+    let World { scratch, hub, member, owner, clock, studio: node, studio_id, calls, said } = w;
+    drop((member, node));
+    hub.stop().await;
+    let hub = Hub::start(config(&scratch.dir.join("hub"), true), clock.clone()).await.unwrap();
+    let member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
+    let node = studio(&hub, &studio_id, &[]).await;
+    let mut w = World { scratch, hub, member, owner, clock, studio: node, studio_id, calls, said };
+    let after = w.one_watch("the same watcher again", |_| true).await;
+    assert_eq!((&after.routine, &after.integration), (&before.routine, &before.integration), "from where its node was");
+    assert_eq!(read(&w.told_of(&thread, 1).await[0]).1, ["1"]);
+    w.never_told_more(&thread, 1).await;
+    assert_eq!(w.live(&thread).await, [id]);
+}
+
+// ------------------------------------------------------------- who and how many
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn only_its_thread_or_its_projects_hive_ends_one_and_a_thread_sees_its_own() {
+    let mut w = World::open("isb-who").await;
+    w.connect("github", "work").await;
+    let (project, _) = w.member.project_with("Work", json!({ "harness": "a-harness" }));
+    let (elsewhere, _) = w.member.project_with("Elsewhere", json!({ "harness": "a-harness" }));
+    let place = json!({ "kind": "project", "project": project });
+    let worker = w.worker(&project, "One").await;
+    let peer = w.worker(&project, "Two").await;
+    // One the owner starts in a project is a discussion with its Hive.
+    let hive = w.thread("Hive", json!({ "project": project }));
+    let stranger = w.thread("Stranger", json!({ "project": elsewhere }));
+    let ask = json!({ "integration": "github", "trigger": "prs.opened" });
+    // Its place holds no grant: refused in the words any use of it is.
+    let refused = w.call(&worker, "integration_subscribe", ask.clone()).await.unwrap_err();
+    assert!(refused.contains("integration_request_access"), "{refused}");
+    w.give(place, "github", Some("standard"));
+    let id = w.subscribe(&worker, ask.clone()).await;
+    for thread in [&peer, &stranger] {
+        let refused = w.call(thread, "integration_unsubscribe", json!({ "subscription_id": id })).await.unwrap_err();
+        assert!(refused.contains("no live subscription"), "{refused}");
+        assert!(w.live(thread).await.is_empty());
+    }
+    assert_eq!(w.live(&worker).await, std::slice::from_ref(&id));
+    // What another waits on is its Hive's to read, and no peer's.
+    let refused = w.call(&peer, "integration_subscriptions", json!({ "all_in_project": true })).await.unwrap_err();
+    assert!(refused.contains("only the project's Hive"), "{refused}");
+    let seen = w.call(&hive, "integration_subscriptions", json!({ "all_in_project": true })).await.unwrap();
+    assert_eq!((seen["count"].as_u64(), seen["subscriptions"][0]["thread"].as_str()), (Some(1), Some(worker.as_str())), "{seen}");
+    let seen = w.call(&stranger, "integration_subscriptions", json!({ "all_in_project": true })).await.unwrap();
+    assert_eq!(seen["count"], 0, "another project's: {seen}");
+    let home = w.thread("Home", json!({}));
+    assert!(w.call(&home, "integration_subscriptions", json!({ "all_in_project": true })).await.unwrap_err().contains("in a project"));
+    let ended = w.call(&hive, "integration_unsubscribe", json!({ "subscription_id": id })).await.unwrap();
+    assert_eq!(ended["status"], "cancelled");
+    assert!(w.live(&worker).await.is_empty());
+    let mine = w.subscribe(&worker, ask).await;
+    assert_eq!(w.call(&worker, "integration_unsubscribe", json!({ "subscription_id": mine })).await.unwrap()["status"], "cancelled");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_thread_holds_sixteen_a_profile_sixty_four_and_what_is_asked_is_held_to_the_manifest() {
+    let mut w = World::open("isb-caps").await;
+    w.connect("github", "work").await;
+    let ask = json!({ "integration": "github", "trigger": "prs.opened" });
+    let threads: Vec<ThreadId> = (0..5).map(|n| w.thread(&format!("Thread {n}"), json!({}))).collect();
+    for (extra, said) in [
+        (json!({ "trigger": "prs.deleted" }), "has no trigger `prs.deleted`"),
+        (json!({ "integration": "notion", "trigger": "pages.updated" }), "notion"),
+        (json!({ "integration": "no-such" }), "no integration `no-such`"),
+        (json!({ "profile": "home" }), "no profile"),
+        (json!({ "params": { "host": "x" } }), "takes no parameter `host`"),
+        (json!({ "params": { "repo": "octo" } }), "does not match"),
+        (json!({ "params": { "repo": ["octo/app"] } }), "is a text"),
+        (json!({ "filter": by("url", "x") }), "cannot be filtered on `url`"),
+        (json!({ "filter": { "clauses": [] } }), "1 to 16 clauses"),
+        (json!({ "ttl_secs": 59 }), "`ttl_secs` is 60 to 86400"),
+        (json!({ "ttl_secs": 86_401 }), "`ttl_secs`"),
+        (json!({ "debounce_ms": 60_001 }), "`debounce_ms` is 0 to 60000"),
+        (json!({ "max_events": 0 }), "`max_events` is 1 to 10000"),
+        (json!({ "note": "n".repeat(281) }), "280 characters"),
+        (json!({ "every": 5 }), "every"),
+    ] {
+        let mut args = ask.clone();
+        args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let refused = w.call(&threads[0], "integration_subscribe", args).await.unwrap_err();
+        assert!(refused.to_lowercase().contains(&said.to_lowercase()), "{extra}: {refused}");
+    }
+    assert!(w.live(&threads[0]).await.is_empty(), "nothing refused is kept");
+    for thread in &threads[..4] {
+        for _ in 0..16 {
+            w.subscribe(thread, ask.clone()).await;
+        }
+    }
+    let refused = w.call(&threads[0], "integration_subscribe", ask.clone()).await.unwrap_err();
+    assert!(refused.contains("holds 16 subscriptions"), "{refused}");
+    let refused = w.call(&threads[4], "integration_subscribe", ask.clone()).await.unwrap_err();
+    assert!(refused.contains("64 live subscriptions"), "{refused}");
+    // All of them, one watcher.
+    let one = w.one_watch("one watcher for all", |_| true).await;
+    let first = w.live(&threads[0]).await.remove(0);
+    w.call(&threads[0], "integration_unsubscribe", json!({ "subscription_id": first })).await.unwrap();
+    w.subscribe(&threads[4], ask).await;
+    let until = Instant::now() + Duration::from_millis(400);
+    while let Ok(frame) = w.studio.next(until.saturating_duration_since(Instant::now())).await {
+        assert!(!matches!(&frame, HubFrame::RoutineWatchSync(sync) if sync.watches != [one.clone()]), "who listens changes nothing on its node: {frame:?}");
+    }
+}
+
+// ----------------------------------------- what is one's own, and no other's
+
+/// `S2-P2-1`: a subscription asks more of WhatsApp's watcher than the routine
+/// beside it did, and it fails for that. The subscription ends, saying why;
+/// the routine is held to none of it, and goes on by itself as it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_subscriptions_failure_never_turns_off_the_routine_beside_it() {
+    let mut w = World::open("isb-beside").await;
+    w.connect("wacli", "me").await;
+    let routine = w.routine("Every message", json!({ "kind": "integration_trigger", "integration_id": "wacli", "profile_id": "me", "trigger_id": "messages.new" }));
+    let alone = w.one_watch("the routine's", |_| true).await;
+    assert!(!alone.integration.as_ref().unwrap().needs_trigger_shared_feature());
+    let thread = w.thread("Talks to the florist", json!({}));
+    w.subscribe(&thread, json!({ "integration": "wacli", "trigger": "messages.new", "filter": by("chat_jid", "15550100@s.whatsapp.net") })).await;
+    let shared = w.one_watch("shared", |s| s.integration.as_ref().unwrap().shared).await;
+    assert!(shared.integration.as_ref().unwrap().require_jid_resolve);
+    let node: pill_proto::NodeId = w.studio_id.parse().unwrap();
+    let failed = |parked: bool| RoutineWatchReport::Failed { node: node.clone(), error: "contacts resolve: store is locked".into(), parked };
+    // More than a routine's own watcher may crash.
+    for _ in 0..6 {
+        w.stands(&shared, failed(false)).await;
+    }
+    w.stands_as(&routine, "waiting").await;
+    w.stands(&shared, failed(true)).await;
+    let told = w.told_of(&thread, 1).await;
+    assert!(told[0].contains("\"failed\"") && told[0].contains("store is locked"), "{}", told[0]);
+    let own = w.one_watch("the routine's again", |s| !s.integration.as_ref().unwrap().shared).await;
+    assert_eq!((own.routine.as_str(), own.integration.as_ref().unwrap().require_jid_resolve), (routine.as_str(), false));
+    let state = |w: &mut World| w.rows("routine").into_iter().find(|r| r["id"] == routine.as_str()).unwrap()["state"].clone();
+    assert_eq!(state(&mut w), "on");
+    w.stands(&own, RoutineWatchReport::Running { node: node.clone(), started_at: T0 }).await;
+    w.stands_as(&routine, "running").await;
+    // By itself, a failure is its own.
+    w.stands(&own, failed(true)).await;
+    w.stands_as(&routine, "crashed").await;
+    assert_eq!(state(&mut w), "off");
+}
+
+/// `S2-P2-3`: one that can no longer be read is ended, its thread told; every
+/// other, and every routine, runs on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_that_cannot_be_read_ends_alone_and_every_routine_still_runs() {
+    let mut w = World::open("isb-unread").await;
+    w.connect("github", "work").await;
+    let (good, bad) = (w.thread("Good", json!({})), w.thread("Bad", json!({})));
+    let kept = w.subscribe(&good, json!({ "integration": "github", "trigger": "prs.opened" })).await;
+    let lost = w.subscribe(&bad, json!({ "integration": "github", "trigger": "prs.merged" })).await;
+    w.sync("both", |sync| (sync.watches.len() == 2).then_some(())).await;
+    rusqlite::Connection::open(w.scratch.dir.join("hub/integration_subscriptions.sqlite")).unwrap().execute("UPDATE subscriptions SET body = '{\"from\": \"a later version\"}' WHERE id = ?1", [&lost]).unwrap();
+    let routine = w.routine("New issues", json!({ "kind": "integration_trigger", "integration_id": "github", "profile_id": "work", "trigger_id": "issues.created" }));
+    let ran = w
+        .sync("the routine, and the one that can be read", |sync| {
+            let ran: Vec<String> = sync.watches.iter().map(|s| s.integration.as_ref().unwrap().trigger_id.clone()).collect();
+            (sync.watches.iter().any(|s| s.routine.as_str() == routine)).then_some(ran)
+        })
+        .await;
+    assert_eq!((ran.len(), ran.contains(&"prs.opened".to_owned()), ran.contains(&"prs.merged".to_owned())), (2, true, false), "{ran:?}");
+    let told = w.told_of(&bad, 1).await;
+    assert!(told[0].contains(&lost) && told[0].contains("subscribe again"), "{}", told[0]);
+    assert_eq!(w.live(&good).await, [kept]);
+}
+
+/// `S2-P2-4`: a project's pause holds what its threads wait on, resuming takes
+/// it up where it was, and archiving it is the end of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_projects_pause_holds_its_subscriptions_and_archiving_it_ends_them() {
+    let mut w = World::open("isb-pause").await;
+    w.connect("github", "work").await;
+    let (project, _) = w.member.project_with("Work", json!({ "harness": "a-harness" }));
+    w.give(json!({ "kind": "project", "project": project }), "github", Some("standard"));
+    let worker = w.worker(&project, "One").await;
+    let ask = json!({ "integration": "github", "trigger": "prs.opened", "debounce_ms": 0 });
+    let id = w.subscribe(&worker, ask.clone()).await;
+    // Whether it listens, and what it waits for, as the hub keeps it.
+    let kept = |w: &World| {
+        let conn = rusqlite::Connection::open(w.scratch.dir.join("hub/integration_subscriptions.sqlite")).unwrap();
+        let (active, body): (bool, String) = conn.query_row("SELECT active, body FROM subscriptions WHERE id = ?1", [&id], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+        (active, serde_json::from_str::<Value>(&body).unwrap()["waiting"].as_str().map(str::to_owned))
+    };
+    let before = w.one_watch("its watcher", |_| true).await;
+    for (hold, go_on) in [("project.pause", "project.resume"), ("project.stop", "project.start")] {
+        w.member.done(hold, json!({ "project": project, "reason": "Holiday" }));
+        w.no_watch(hold).await;
+        w.hub.settle().await;
+        let (active, waiting) = kept(&w);
+        assert_eq!((active, waiting.as_deref()), (true, Some("its project is paused")), "{hold}");
+        // Held with its project, the thread itself calls nothing.
+        w.call(&worker, "integration_subscribe", ask.clone()).await.unwrap_err();
+        w.member.done(go_on, json!({ "project": project }));
+        let after = w.one_watch(go_on, |_| true).await;
+        assert_eq!((&after.routine, &after.integration), (&before.routine, &before.integration), "{go_on}: from where its node was");
+    }
+    w.member.done("project.archive", json!({ "project": project }));
+    w.no_watch("its project is archived").await;
+    w.hub.settle().await;
+    assert!(!kept(&w).0);
+}
+
+/// One whose time runs out while its project is paused has nothing told of
+/// what it gathered, and says so, once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_that_runs_out_in_a_paused_project_says_so() {
+    let mut w = World::open("isb-pause-out").await;
+    w.connect("github", "work").await;
+    let (project, _) = w.member.project_with("Work", json!({ "harness": "a-harness" }));
+    w.give(json!({ "kind": "project", "project": project }), "github", Some("standard"));
+    let worker = w.worker(&project, "One").await;
+    w.subscribe(&worker, json!({ "integration": "github", "trigger": "prs.opened", "debounce_ms": 60_000, "ttl_secs": 60 })).await;
+    let spec = w.one_watch("its watcher", |_| true).await;
+    w.say(&spec, &[("1", pr("ada"))]).await;
+    let by = Instant::now() + Duration::from_secs(20);
+    while w.taken(&worker).await == 0 {
+        assert!(Instant::now() < by, "the event is taken");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    w.member.done("project.pause", json!({ "project": project, "reason": "Holiday" }));
+    w.no_watch("its project is paused").await;
+    w.clock.advance(61_000);
+    let told = w.told_of(&worker, 1).await;
+    assert!(told[0].starts_with("[Integration subscription ended — github · prs.opened]") && told[0].contains("\"expired\"") && told[0].contains("its project is paused"), "{}", told[0]);
+}
+
+/// `R2-P2-1`: two routines on one trigger, the newer one's id kept since the
+/// older was off for a while. Signed out and in again, it goes on under that
+/// id, whose cursor its node has.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn routines_that_share_a_trigger_go_on_from_where_they_were_once_signed_in_again() {
+    let mut w = World::open("isb-two").await;
+    let profile = w.connect("github", "work").await;
+    let mut both = [w.routine("One", prs(None)), w.routine("Two", prs(None))];
+    both.sort();
+    let [older, newer] = both;
+    w.one_watch("under the older one's id", |s| s.routine.as_str() == older && s.integration.as_ref().unwrap().shared).await;
+    w.member.done("routine.turn_off", json!({ "routine": older }));
+    w.one_watch("under the newer one's", |s| s.routine.as_str() == newer).await;
+    w.member.done("routine.turn_on", json!({ "routine": older }));
+    let shared = w.one_watch("the same, for them both", |s| s.routine.as_str() == newer && s.integration.as_ref().unwrap().shared).await;
+    w.stands(&shared, RoutineWatchReport::Running { node: w.studio_id.parse().unwrap(), started_at: T0 }).await;
+    w.stands_as(&older, "running").await;
+    let out = pill_proto::Command::HubIntegrationProfileChecked(pill_proto::IntegrationProfileChecked::found(profile.parse().unwrap(), pill_proto::ProfileAuthState::Expired, None));
+    w.hub.record.hub("signed-out".to_owned(), out).await.unwrap();
+    w.no_watch("signed out").await;
+    signed_in_again(&w, &profile, "both").await;
+    let back = w.one_watch("both again", |_| true).await;
+    let run = back.integration.unwrap();
+    assert_eq!((back.routine.as_str(), run.shared, run.cursor_epoch), (newer.as_str(), true, shared.integration.unwrap().cursor_epoch));
+}
+
+/// `S3-P2-4`: an integration that comes to bound what is kept of its data has
+/// no live subscription from then on, whoever's access stands.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_integration_that_gains_a_limit_on_what_is_kept_loses_its_subscriptions() {
+    use pill_hub::integrations::subscriptions::{standing, Standing};
+    let mut w = World::open("isb-retention").await;
+    let profile = w.connect("github", "work").await;
+    let thread = w.thread("Waits", json!({}));
+    let bundled = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/google-workspace/pill-plugin.json");
+    let bounded = pill_plugin::integration::IntegrationManifest::from_json(&std::fs::read_to_string(bundled).unwrap()).unwrap().retention;
+    assert!(bounded.is_some());
+    let mut entry = pill_hub::integrations::catalog().get("github").expect("github").clone();
+    for retention in [None, bounded] {
+        let limits = retention.is_some();
+        entry.manifest.retention = retention;
+        let (entry, thread, profile) = (entry.clone(), thread.clone(), profile.clone());
+        let stands = w.hub.record.read(move |store| standing(store, Some(&entry), &thread, "github", Some(&profile), T0)).await.unwrap();
+        match (limits, stands) {
+            (false, Standing::Given(_)) => {}
+            (true, Standing::Lost(why)) => assert!(why.contains("bounds how long Pill keeps its data"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+// --------------------------------------------------------------- the catalog
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_catalog_says_each_integrations_triggers() {
+    let mut w = World::open("isb-catalog").await;
+    let thread = w.thread("Looks", json!({}));
+    let read = |listed: &Value, id: &str| listed["integrations"].as_array().unwrap().iter().find(|one| one["id"] == id).unwrap_or_else(|| panic!("{id}: {listed}")).clone();
+    for id in ["uber", "wacli", "github"] {
+        let manifest: Value = serde_json::from_str(&std::fs::read_to_string(plugins().join("integrations").join(id).join("pill-plugin.json")).unwrap()).unwrap();
+        let listed = w.call(&thread, "integration_catalog", json!({ "query": id })).await.unwrap();
+        let triggers = read(&listed, id)["triggers"].as_array().unwrap().clone();
+        let declared = manifest["triggers"].as_array().unwrap();
+        assert_eq!(triggers.len(), declared.len(), "{id}");
+        for (said, declared) in triggers.iter().zip(declared) {
+            for field in ["id", "name", "kind", "description", "poll_interval_secs"] {
+                assert_eq!(said[field], declared[field], "{id}: {field}");
+            }
+            assert_eq!(said["filter_fields"], declared["filter_fields"], "{id}");
+            assert_eq!(said["subscription_only"], declared.get("subscription_only").cloned().unwrap_or(json!(false)), "{id}");
+            let names = |params: &Value| params.as_object().map(|p| p.keys().cloned().collect::<Vec<_>>()).unwrap_or_default();
+            assert_eq!(names(&said["params"]), names(&declared["params"]), "{id}");
+            assert!(said.get("command_args").is_none() && said.get("event_schema").is_none(), "what runs is no caller's business: {said}");
+        }
+    }
+    // A broad listing names them, and says no more of each.
+    let listed = w.call(&thread, "integration_catalog", json!({})).await.unwrap();
+    assert_eq!(read(&listed, "uber")["triggers"], json!([{ "id": "rides.status_changed", "name": "Ride status changed" }]));
+    assert!(read(&listed, "notion").get("triggers").is_none(), "none there: {listed}");
+}
+
+/// A hub that does not offer them lists none of their tools, refuses a call
+/// of one, says no trigger in its catalog, and shares no routine's watcher.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hub_that_does_not_offer_them_says_nothing_of_them_and_runs_routines_as_before() {
+    let mut w = World::open_as("isb-off", false, &[]).await;
+    w.connect("github", "work").await;
+    assert!(!w.hub.way.offers_feature(OFFERED));
+    let thread = w.thread("Looks", json!({}));
+    for (tool, args) in [("integration_subscribe", json!({ "integration": "github", "trigger": "prs.opened" })), ("integration_unsubscribe", json!({ "subscription_id": "isb_x" })), ("integration_subscriptions", json!({}))] {
+        let refused = w.call(&thread, tool, args).await.unwrap_err();
+        assert!(refused.contains("not enabled on this hub"), "{tool}: {refused}");
+    }
+    let found = w.call(&thread, "tool_find", json!({ "query": "subscribe to an integration's events", "family": "integration" })).await.unwrap().to_string();
+    assert!(!found.contains("integration_subscribe") && !found.contains("integration_subscriptions"), "{found}");
+    let listed = w.call(&thread, "integration_catalog", json!({ "query": "github" })).await.unwrap();
+    assert!(!listed.to_string().contains("\"triggers\""), "{listed}");
+    w.routine("A", prs(None));
+    w.routine("B", prs(None));
+    w.sync("each by itself", |sync| (sync.watches.len() == 2 && sync.watches.iter().all(|s| !s.integration.as_ref().unwrap().needs_trigger_shared_feature())).then_some(())).await;
+
+    let mut on = World::open("isb-on").await;
+    let thread = on.thread("Looks", json!({}));
+    let found = on.call(&thread, "tool_find", json!({ "query": "subscribe to an integration's events", "family": "integration" })).await.unwrap().to_string();
+    assert!(found.contains("integration_subscribe"), "{found}");
+}

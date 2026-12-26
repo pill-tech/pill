@@ -2,7 +2,8 @@
 //! one look and one wording, whichever part of Pill answered (the hub's own
 //! callback, a node's loopback catcher). The desktop app's catcher
 //! (`desktop/src/oauth_capture.rs`), its own workspace, has the same page;
-//! a test here holds the two to one text.
+//! a test here holds the two to one text. So has the static page
+//! `https://app.pill.link/oauth/callback` (`client/app/public/oauth/callback.html`).
 //!
 //! It loads nothing and says nothing it was sent. Who serves it sends its
 //! own headers beside it: a policy that pins [`PAGE_STYLE`] (and its script,
@@ -120,6 +121,25 @@ mod tests {
                 assert!(!page.contains(loads), "{loads}");
             }
             assert!(returned.page(Some("run()")).contains("</main><script>run()</script></body>"));
+        }
+    }
+
+    /// The static page a browser comes back to at `app.pill.link` is this
+    /// one, byte for byte, with a script of its own: as served it says the
+    /// sign-in failed, which is so where that script never runs.
+    #[test]
+    fn the_static_callback_page_is_this_one() {
+        let page = include_str!("../../../client/app/public/oauth/callback.html");
+        let (_, script) = page.split_once("<script>").unwrap();
+        let (script, _) = script.split_once("</script>").unwrap();
+        assert_eq!(page.trim_end_matches('\n'), Returned::Failed.page(Some(script)));
+        for returned in [Returned::Received, Returned::Cancelled, Returned::Failed] {
+            let (title, line) = returned.words();
+            assert!(page.contains(title) && page.contains(line), "{title}");
+        }
+        assert!(!page.contains("Signed in"));
+        for banned in ["console.", "localStorage", "sessionStorage", "fetch(", "XMLHttpRequest", "innerHTML", "\"*\"", "error_description"] {
+            assert!(!script.contains(banned), "{banned}");
         }
     }
 

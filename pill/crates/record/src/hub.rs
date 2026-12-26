@@ -3727,7 +3727,7 @@ fn queue_job_ended_as(ctx: &mut Ctx, mut row: Thread, entry: JobEndedEntry, mark
 /// The most bytes of failure tails one `job-ended:` message shows, across
 /// all its jobs: the newest failures' tails first, whole, so two full
 /// tails ([`JOB_ENDED_TAIL_BYTES`]) always fit; an older one past it is
-/// named with where `job_output` reads it from instead.
+/// left to `job_output` instead.
 pub(crate) const JOB_ENDED_MESSAGE_TAIL_BUDGET: usize = 12 * 1024;
 
 /// What a `job-ended:` message says of its jobs: for each, how it ended,
@@ -3736,10 +3736,10 @@ pub(crate) const JOB_ENDED_MESSAGE_TAIL_BUDGET: usize = 12 * 1024;
 /// last of what it printed, fenced so nothing it printed can close the
 /// fence. Each tail is read from its job's row (`Job::output_tail`, its
 /// one copy), the newest failures' first within
-/// [`JOB_ENDED_MESSAGE_TAIL_BUDGET`]; an older one past the budget says
-/// where `job_output` reads it from. The user part of every address and every
-/// link's key in a tail, a reason or a command is cut
-/// ([`pill_proto::link_tokens::redact`]),
+/// [`JOB_ENDED_MESSAGE_TAIL_BUDGET`]; an older one past the budget says to
+/// read it with `job_output` (its newest bytes, so no `after`). The user
+/// part of every address and every link's key in a tail, a reason or a
+/// command is cut ([`pill_proto::link_tokens::redact`]),
 /// as a reader of the job's row is told them (`scrub_job`), entries
 /// queued before their own were cut included.
 pub(crate) fn job_ended_text(ctx: &Ctx, entries: &[JobEndedEntry]) -> R<String> {
@@ -3764,7 +3764,7 @@ pub(crate) fn job_ended_text(ctx: &Ctx, entries: &[JobEndedEntry]) -> R<String> 
         });
     }
     let mut text = String::from(if entries.len() == 1 { "A job ended." } else { "Jobs ended." });
-    text.push_str(" No need to wait or poll; `job_output` with no `after` gives its newest 8 KiB (`more_earlier`, `note`), `after: N` reads forward from N, and `next` is the end offset.");
+    text.push_str(" No need to wait or poll; `job_output` with no `after` gives its newest 6 KiB (`more_earlier`, `note`), `after: N` reads forward from N, and `next` is the end offset.");
     for (e, tail) in entries.iter().zip(tails) {
         let state = serde_json::to_value(e.state).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
         let code = e.exit_code.map_or_else(|| "none".to_owned(), |c| c.to_string());
@@ -3784,8 +3784,7 @@ pub(crate) fn job_ended_text(ctx: &Ctx, entries: &[JobEndedEntry]) -> R<String> 
                 text.push_str(&format!("\n  failure tail (last {kept} bytes):\n{fence}\n{}\n{fence}", tail.trim_end_matches('\n')));
             }
             Some(Err(())) => {
-                let start = e.output_bytes.saturating_sub(JOB_ENDED_TAIL_BYTES as u64);
-                text.push_str(&format!("\n  failure tail omitted (message budget); call `job_output` for `{}` with `after: {start}`", e.job));
+                text.push_str(&format!("\n  failure tail omitted (message budget); call `job_output` for `{}`", e.job));
             }
             None => {}
         }

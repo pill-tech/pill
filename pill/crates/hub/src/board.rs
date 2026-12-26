@@ -3014,13 +3014,13 @@ fn hive_revokes_for(store: &pill_record::SqliteStore, caller: &ThreadId, named: 
 
 /// Whether `owner` is a thread of `me`'s project that `me` sees: never one
 /// across a sealed wall. What a Hive reaches, `me` known to be one.
-fn sees_of_its_project(store: &pill_record::SqliteStore, me: &Thread, owner: &Thread) -> Result<bool, pill_record::StoreError> {
+pub(crate) fn sees_of_its_project(store: &pill_record::SqliteStore, me: &Thread, owner: &Thread) -> Result<bool, pill_record::StoreError> {
     let Some(project) = &me.project else { return Ok(false) };
     Ok(agent_seen_threads(store, &me.id, project, vec![owner.id.clone()])?.contains(&owner.id))
 }
 
 /// Whether a thread is its project's Hive.
-fn is_hive_thread(store: &pill_record::SqliteStore, me: &Thread) -> Result<bool, pill_record::StoreError> {
+pub(crate) fn is_hive_thread(store: &pill_record::SqliteStore, me: &Thread) -> Result<bool, pill_record::StoreError> {
     let Some(project) = &me.project else { return Ok(false) };
     let project = store.find::<pill_proto::Project>(project.as_str())?;
     let role = match &me.role {

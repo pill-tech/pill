@@ -446,3 +446,200 @@ fn sidebar_section_switches_set_alone_skip_repeats_and_clear_back_to_none() {
     let kept = w.store.find::<Member>(later.as_str()).unwrap().expect("the row reads").ui_prefs.expect("its known prefs");
     assert!(!kept.show_waiting_section && !kept.hide_working_section && kept.hide_snoozed_threads);
 }
+
+fn looks(patch: serde_json::Value) -> Command {
+    serde_json::from_value(serde_json::json!({ "name": "member.set_ui_prefs", "args": { "appearance": patch } })).unwrap_or_else(|e| panic!("{e}"))
+}
+
+fn kept_looks(w: &World) -> serde_json::Value {
+    serde_json::to_value(me(w)).unwrap()["ui_prefs"]["appearance"].clone()
+}
+
+fn own_theme(id: &str) -> serde_json::Value {
+    let side = serde_json::json!({ "ground": "#101112", "panel": "#181a1b", "control": "#222426", "text": "#f0f0f0", "text_muted": "#9a9a9a" });
+    serde_json::json!({ "id": id, "name": "Mine", "dark": side, "light": side })
+}
+
+/// How the app looks: each field set alone beside the other prefs, the
+/// same again skipped, a field cleared by `null`, one of the member's own
+/// themes made, used and dropped, and all back to no prefs; kept over a
+/// reopen. (`pill_proto::ui_prefs` holds every rule of it.)
+#[test]
+fn an_appearance_is_patched_skipped_when_unchanged_and_cleared_back_to_none() {
+    let path = temp_db("looks");
+    let mut w = World::with(pill_record::SqliteStore::open(&path).unwrap());
+    let on = w.ok(w.member(), looks(serde_json::json!({ "theme": "nord", "accent": "#a1b2c3" })));
+    assert_eq!(events_of(&on.events, EventKind::MemberUiPrefsSet).len(), 1);
+    w.ok(w.member(), hide(None, Some(true), None));
+    w.ok(w.member(), looks(serde_json::json!({ "code_font": "fira_code" })));
+    assert_eq!(kept_looks(&w), serde_json::json!({ "theme": "nord", "accent": "#A1B2C3", "code_font": "fira_code" }));
+    assert!(prefs(&w).unwrap().hide_settled_threads, "never clobbered");
+
+    // The same said again, a default over a default, or nothing: skipped.
+    let rev = me(&w).rev;
+    for same in [serde_json::json!({ "accent": "#A1B2C3" }), serde_json::json!({ "ui_font": "instrument_sans", "terminal_sync": true, "custom_themes": [] }), serde_json::json!({ "ui_font": null }), serde_json::json!({})] {
+        let again = w.ok(w.member(), looks(same.clone()));
+        assert!(matches!(again.output, Output::Skipped { .. }), "{same}");
+        assert!(events_of(&again.events, EventKind::MemberUiPrefsSet).is_empty(), "{same}");
+    }
+    assert_eq!(me(&w).rev, rev, "nothing written");
+
+    // His own theme, made and used in one change; refused where it is not there.
+    w.ok(w.member(), looks(serde_json::json!({ "theme": "custom:mine", "custom_themes": [own_theme("mine"), own_theme("two")] })));
+    let before = prefs(&w);
+    assert_eq!(before.as_ref().unwrap().appearance.as_ref().unwrap().custom_themes.as_ref().unwrap()[0].dark.panel, "#181A1B");
+    for bad in [serde_json::json!({ "theme": "custom:gone" }), serde_json::json!({ "accent": "url(x)" }), serde_json::json!({ "code_wrap": true, "custom_themes": [own_theme("a"), own_theme("a")] })] {
+        let why = w.refused(w.member(), looks(bad.clone()));
+        assert!(matches!(why, Rejected::Invalid { .. }), "{bad}: {why:?}");
+        assert_eq!(prefs(&w), before, "{bad} changed them");
+    }
+    // Closed, then opened again.
+    w.store = pill_record::SqliteStore::in_memory().unwrap();
+    w.store = pill_record::SqliteStore::open(&path).unwrap();
+    assert_eq!(prefs(&w), before, "kept over a reopen");
+
+    // The theme in use dropped from the list: back to Pill's own.
+    w.ok(w.member(), looks(serde_json::json!({ "custom_themes": [own_theme("two")] })));
+    assert_eq!(prefs(&w).unwrap().appearance.unwrap().theme, None);
+    w.ok(w.member(), looks(serde_json::json!({ "accent": null, "code_font": null, "custom_themes": null })));
+    assert!(serde_json::to_value(me(&w)).unwrap()["ui_prefs"].get("appearance").is_none(), "nothing left of it");
+    w.ok(w.member(), hide(None, Some(false), None));
+    assert_eq!(prefs(&w), None);
+}
+
+/// A member row whose appearance a later release wrote still reads, what
+/// this build does not know dropped, and his other prefs change over it.
+#[test]
+fn a_later_releases_appearance_never_fails_the_member_row() {
+    for (at, (kept, want)) in [
+        (serde_json::json!({ "theme": { "id": "later" }, "ui_font": "later_sans", "accent": "moss", "custom_themes": [{ "id": "x" }], "later": [1] }), serde_json::json!({ "accent": "moss" })),
+        (serde_json::json!("later"), serde_json::Value::Null),
+        (serde_json::json!([1, 2]), serde_json::Value::Null),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = temp_db(&format!("looks-later-{at}"));
+        let mut w = World::with(pill_record::SqliteStore::open(&path).unwrap());
+        let later: MemberId = IdGen::new().id(1_900_000_001_000);
+        let body = serde_json::json!({
+            "id": later, "name": "Later", "role": "member", "revoked": false, "rev": 1, "created_rev": 1,
+            "ui_prefs": { "hide_settled_threads": true, "appearance": kept }
+        });
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute("INSERT INTO r_member (id, rev, created_rev, gone, body, revoked) VALUES (?1, 1, 1, 0, ?2, 0)", rusqlite::params![later.as_str(), body.to_string()]).unwrap();
+        let row = w.store.find::<Member>(later.as_str()).unwrap().expect("the row reads");
+        assert!(row.ui_prefs.as_ref().unwrap().hide_settled_threads);
+        assert_eq!(serde_json::to_value(&row.ui_prefs.unwrap().appearance).unwrap(), want);
+        w.ok(Actor::Member { member: later.clone() }, hide(Some(true), None, None));
+        assert!(w.store.find::<Member>(later.as_str()).unwrap().unwrap().ui_prefs.unwrap().hide_settled_outcomes);
+    }
+}
+
+/// A thread's change of a member's screens that his yes would refuse is
+/// refused before it is asked; one it would take is asked in words that say
+/// what it lets go; and with nobody's word on the turn, one that some
+/// member could take is asked still.
+#[test]
+fn a_threads_appearance_no_yes_could_apply_is_refused_before_it_is_asked() {
+    let path = temp_db("looks-asked");
+    let mut w = World::with(pill_record::SqliteStore::open(&path).unwrap());
+    let launch = w.project("Spring launch");
+    let worker = w.thread(Some(&launch), "Print quotes");
+    let seventeen: Vec<serde_json::Value> = (0..17).map(|n| own_theme(&format!("t{n}"))).collect();
+    for bad in [
+        serde_json::json!({ "accent": "#12345" }),
+        serde_json::json!({ "theme": "Not An Id" }),
+        serde_json::json!({ "theme": "custom:mine" }),
+        serde_json::json!({ "custom_themes": [own_theme("Bad Id")] }),
+        serde_json::json!({ "custom_themes": seventeen }),
+    ] {
+        let why = w.refused(World::agent(&worker), looks(bad.clone()));
+        assert!(matches!(why, Rejected::Invalid { .. }), "{bad}: {why:?}");
+    }
+    assert!(matches!(w.refused(World::agent(&worker), set(MemberSetUiPrefs { search_order: Some(vec![]), ..Default::default() })), Rejected::Invalid { .. }), "every preference, not the appearance alone");
+    assert!(w.store.all::<Ask>().unwrap().is_empty(), "nothing was asked");
+
+    // Bea has the theme and the owner has not: either may answer.
+    let bea: MemberId = IdGen::new().id(1_900_000_001_100);
+    another_member(&path, &bea, false);
+    w.ok(Actor::Member { member: bea }, looks(serde_json::json!({ "custom_themes": [own_theme("mine")] })));
+    assert!(matches!(w.ok(World::agent(&worker), looks(serde_json::json!({ "theme": "custom:mine" }))).output, Output::Raised { .. }));
+
+    // One that only lets go says so, in the ask as it is kept.
+    let Output::Raised { ask } = w.ok(World::agent(&worker), looks(serde_json::json!({ "custom_themes": null }))).output else { panic!("asked of the member") };
+    let said = serde_json::to_string(&ask).unwrap();
+    assert!(said.contains("custom themes none") && !said.contains("As asked"), "{said}");
+    assert!(said.contains("Change how your screens look and are laid out"), "{said}");
+}
+
+/// What the ask a thread's change raises says it would be, as its text and
+/// as its rows are kept.
+fn asked_after(w: &mut World, thread: &ThreadId, patch: serde_json::Value) -> (String, String) {
+    let Output::Raised { ask } = w.ok(World::agent(thread), looks(patch.clone())).output else { panic!("{patch} is asked of the member") };
+    let PartSpec::Change { after, .. } = &ask.parts[0].spec else { panic!("a change: {:?}", ask.parts[0].spec) };
+    (after.clone(), serde_json::to_string(&ask.parts[0].blocks).unwrap())
+}
+
+fn called(id: &str, name: &str) -> serde_json::Value {
+    let mut theme = own_theme(id);
+    theme["name"] = name.into();
+    theme
+}
+
+/// A thread's shorter list of the member's own themes deletes those it
+/// leaves out: the ask names each, and says so when the one in use goes. A
+/// list that drops none, or a change of anything else, says nothing of it.
+#[test]
+fn an_ask_names_the_custom_themes_a_yes_would_delete() {
+    let path = temp_db("looks-removed");
+    let mut w = World::with(pill_record::SqliteStore::open(&path).unwrap());
+    let launch = w.project("Spring launch");
+    let worker = w.thread(Some(&launch), "Print quotes");
+    let (forest, ocean, dusk) = (called("forest", "Forest"), called("ocean", "Ocean"), called("dusk", "Dusk"));
+    w.ok(w.member(), looks(serde_json::json!({ "theme": "custom:ocean", "custom_themes": [forest, ocean, dusk] })));
+
+    for (patch, removed) in [
+        // One not in use; the one in use; the one in use as another is chosen.
+        (serde_json::json!({ "custom_themes": [ocean, dusk] }), Some("Forest")),
+        (serde_json::json!({ "custom_themes": [dusk] }), Some("Forest, Ocean (in use, so the theme goes back to the default)")),
+        (serde_json::json!({ "theme": "nord", "custom_themes": [dusk] }), Some("Forest, Ocean")),
+        // All of them replaced by one new, and all let go.
+        (serde_json::json!({ "custom_themes": [called("new", "New")] }), Some("Forest, Ocean (in use, so the theme goes back to the default), Dusk")),
+        (serde_json::json!({ "custom_themes": null, "theme": null }), Some("Forest, Ocean, Dusk")),
+        (serde_json::json!({ "custom_themes": [] , "theme": "pill" }), Some("Forest, Ocean, Dusk")),
+        // None goes: one added, one renamed in place, another order, and no list at all.
+        (serde_json::json!({ "custom_themes": [dusk, called("ocean", "Deep ocean"), forest, called("new", "New")] }), None),
+        (serde_json::json!({ "accent": "moss" }), None),
+    ] {
+        let (after, rows) = asked_after(&mut w, &worker, patch.clone());
+        match removed {
+            Some(names) => {
+                assert!(after.ends_with(&format!("; Custom themes removed: {names}")), "{patch}: {after}");
+                assert!(rows.contains("Custom themes removed") && rows.contains(names), "{patch}: {rows}");
+            }
+            None => assert!(!after.contains("removed") && !rows.contains("removed"), "{patch}: {after} {rows}"),
+        }
+    }
+
+    // With nobody's word on the turn any member may answer: each one's own are named, with whose they are.
+    let bea: MemberId = IdGen::new().id(1_900_000_001_200);
+    another_member(&path, &bea, false);
+    let (after, _) = asked_after(&mut w, &worker, serde_json::json!({ "custom_themes": [ocean, dusk] }));
+    assert!(after.ends_with("; Custom themes removed: The owner: Forest"), "Bea has none to lose: {after}");
+    w.ok(Actor::Member { member: bea }, looks(serde_json::json!({ "custom_themes": [called("sand", "Sand")] })));
+    let (after, _) = asked_after(&mut w, &worker, serde_json::json!({ "custom_themes": [ocean, dusk] }));
+    assert!(after.contains("The owner: Forest") && after.contains("Bea: Sand"), "{after}");
+}
+
+/// An empty accent goes back to the default, and the ask says so: alone, and
+/// beside another field.
+#[test]
+fn an_ask_says_an_empty_accent_goes_back_to_the_default() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let worker = w.thread(Some(&launch), "Print quotes");
+    w.ok(w.member(), looks(serde_json::json!({ "accent": "moss" })));
+    assert_eq!(asked_after(&mut w, &worker, serde_json::json!({ "accent": "" })).0, "Appearance: accent back to the default");
+    assert_eq!(asked_after(&mut w, &worker, serde_json::json!({ "accent": "", "code_wrap": true })).0, "Appearance: accent back to the default, code wrap on");
+}

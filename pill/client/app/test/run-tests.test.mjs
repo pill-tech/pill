@@ -4,14 +4,14 @@
 // `test:built` never tests an old build.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { MOST, inTime } from "./in-time.mjs";
 import { runDirectly } from "../tools/run-directly.mjs";
-import { INPUTS, begin, end, stale } from "../tools/built-dist.mjs";
+import { INPUTS, begin, end, given, stale } from "../tools/built-dist.mjs";
 import { classify } from "../tools/list-unit-tests.mjs";
 import { LONG, passes, readsClock, unitConcurrency } from "../tools/run-tests.mjs";
 
@@ -130,10 +130,11 @@ function appFixture() {
   put("../sync/tsconfig.json", "{}");
   put("../sync/node_modules/.package-lock.json", "fflate 1");
   put(".env.production", "VITE_A=1");
-  const build = ({ during = () => {}, env = {}, elsewhere = false } = {}) => {
+  const build = ({ during = () => {}, env = {}, elsewhere = false, args = [] } = {}) => {
     // The one there is from a while ago: here two builds may fall in one tick of the file system's clock.
     if (existsSync(join(app, "dist/index.html"))) utimesSync(join(app, "dist/index.html"), new Date(0), new Date(0));
     begin(app, env);
+    given(args, app);
     const out = elsewhere ? "other" : "dist";
     put(`${out}/index.html`, "<html>");
     put(`${out}/assets/main.js`, "built");
@@ -224,6 +225,32 @@ test("a build that wrote its files elsewhere (--outDir) vouches for no dist/, th
   assert.equal(end(app, {}), "no build was begun");
 });
 
+test("a build given arguments of its own (--mode test) vouches for no dist/, and unvouches the one before", () => {
+  const { app, build } = appFixture();
+  assert.equal(build(), null);
+  assert.equal(build({ args: ["--mode", "test"] }), "it was built with --mode test");
+  assert.match(stale(app, {}), /no finished build/);
+  assert.equal(build(), null, "the next plain build is kept again");
+  assert.equal(stale(app, {}), null);
+});
+
+test("--vite hands vite its arguments and ends as it did; killed, 128 and the signal, said", () => {
+  // The tool in an app of its own, whose vite is a stand-in.
+  const app = mkdtempSync(join(scratch, "vite-"));
+  for (const tool of ["built-dist", "run-directly"]) cpSync(join(APP, `tools/${tool}.mjs`), join(app, `tools/${tool}.mjs`));
+  mkdirSync(join(app, "node_modules/vite/bin"), { recursive: true });
+  writeFileSync(join(app, "node_modules/vite/bin/vite.js"), 'console.log(JSON.stringify([process.cwd(), ...process.argv.slice(2)]));\nif (process.env.END === "SIGKILL") process.kill(process.pid, "SIGKILL");\nelse process.exit(Number(process.env.END));\n');
+  const vite = (END, ...args) => spawnSync(process.execPath, [join(app, "tools/built-dist.mjs"), "--vite", ...args], { encoding: "utf8", env: { ...process.env, END } });
+  let r = vite("0", "--mode", "a test");
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout), [realpathSync(app), "build", "--mode", "a test"]);
+  r = vite("3");
+  assert.deepEqual([r.status, r.stderr], [3, ""]);
+  assert.deepEqual(JSON.parse(r.stdout).slice(1), ["build"]);
+  r = vite("SIGKILL");
+  assert.deepEqual([r.status, r.signal, r.stderr], [137, null, "built-dist: vite build was killed (SIGKILL)\n"]);
+});
+
 test("both tools run when called through a symlink, to the file or a folder above it", () => {
   const folder = join(scratch, "app-link");
   symlinkSync(APP, folder, "dir");
@@ -243,7 +270,10 @@ test("the npm scripts are wired to them, and every input named is there", () => 
   const { scripts } = JSON.parse(readFileSync(join(APP, "package.json"), "utf8"));
   assert.match(scripts.prebuild, /gen-integrations-roster\.mjs --prebuild && node tools\/built-dist\.mjs --begin$/, "keyed after the roster is written");
   assert.equal(scripts.postbuild, "node tools/built-dist.mjs --end");
+  // Last, so what follows `npm run build --` reaches it, and it notes it.
+  assert.match(scripts.build, / && node tools\/built-dist\.mjs --vite$/);
   assert.equal(scripts.test, "npm run build && node tools/run-tests.mjs");
+  assert.equal(scripts["test:unit"], "node tools/run-tests.mjs unit", "what ci.yml runs");
   assert.equal(scripts["test:built"], "node tools/built-dist.mjs && node tools/run-tests.mjs");
   const there = new Set([...readdirSync(APP), ...readdirSync(join(APP, "tools")).map((f) => `tools/${f}`)]);
   for (const input of INPUTS.filter((i) => !i.includes("node_modules"))) {

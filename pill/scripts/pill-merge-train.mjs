@@ -1737,6 +1737,8 @@ export const COMPILED_IN_ELSEWHERE = Object.freeze([
   ["pill/client/app/test/fixtures/telegram-before-in-app-login.json", ["pill/crates/hub"]],
   // pill-hub's sidebar_page_lint tests compile in this one fixture, not the folder (#40235).
   ["pill/client/app/test/fixtures/sidebar-pages-lint.json", ["pill/crates/hub"]],
+  // The page a sign-in comes back to: pill-proto's tests hold its look, pill-hub's the hashes its policy pins.
+  ["pill/client/app/public/oauth/callback.html", ["pill/crates/hub", "pill/crates/proto"]],
   ["pill/mobile/test-vectors/", ["pill/crates/hub"]],
   ["pill/changelog/", ["pill/crates/release"]],
   ["pill/scripts/install.sh", ["pill/crates/release"]],
@@ -1834,7 +1836,7 @@ export const RUNTIME_READS = Object.freeze([
   ["pill/plugins/integrations/flighty/pill-plugin.json", ["pill/crates/plugin/tests/schema_validation.rs"]],
   ["pill/plugins/integrations/github/pill-plugin.json", ["pill/crates/hub/src/integrations.rs", "pill/crates/hub/tests/integrations/integrations_proxy.rs"]],
   ["pill/plugins/integrations/google-analytics/pill-plugin.json", ["pill/crates/hub/tests/oauth_pkce_cli.rs"]],
-  ["pill/plugins/integrations/google-workspace/pill-plugin.json", ["pill/crates/hub/src/remote_mcp_oauth.rs"]],
+  ["pill/plugins/integrations/google-workspace/pill-plugin.json", ["pill/crates/hub/src/remote_mcp_oauth.rs", "pill/crates/hub/tests/integration_subscriptions.rs"]],
   ["pill/plugins/integrations/imessage/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs"]],
   ["pill/plugins/integrations/microsoft-365/pill-plugin.json", ["pill/crates/hub/tests/plugins/mcp_integrations_bridge.rs"]],
   ["pill/plugins/integrations/notion/pill-plugin.json", ["pill/crates/hub/src/custom_plugins.rs"]],

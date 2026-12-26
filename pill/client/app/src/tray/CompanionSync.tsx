@@ -28,7 +28,7 @@ function CompanionSync(props: { api: CompanionApi }): JSX.Element {
   onSettled(() => {
     void props.api.getState().then((s) => setTrayOn(s.tray_enabled), () => {});
     const offState = props.api.onState((s) => setTrayOn(!!s?.tray_enabled));
-    const offNavigate = props.api.onNavigate((route) => validRoute(route) && go(parseHash(route)));
+    const offNavigate = props.api.onNavigate((route) => validRoute(route) && go(parseHash(route), { under: null }));
     return () => {
       offState();
       offNavigate();

@@ -1823,6 +1823,179 @@ fn recorded_answers(core: &EngineCore) -> Option<Vec<zeron_proto::UserInputAnswe
     })
 }
 
+/// The value an agent gives `secret_store` in [`KeepsASecret`]'s run.
+const KEPT_VALUE: &str = "sk-live-Zq81kfPw03";
+
+/// A run that says a kept secret everywhere a harness may: a direct call and
+/// its refusal, a command line, one left in the background, a script and its
+/// step, a subagent's task, its call and its refusal, a question with the
+/// value among its options, asked beside another that repeats it and told as a
+/// tool call too (as Claude Code tells it), and the error its turn ends with.
+struct KeepsASecret {
+    /// What the harness was answered, question by question.
+    answered: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+#[async_trait]
+impl Harness for KeepsASecret {
+    fn id(&self) -> HarnessId {
+        HarnessId::Mock
+    }
+    fn display_name(&self) -> &str {
+        "Keeps a secret"
+    }
+    fn supports_steering(&self) -> bool {
+        false
+    }
+    fn steering_mode(&self) -> SteeringMode {
+        SteeringMode::TurnBoundary
+    }
+    fn reasoning_levels(&self) -> &[ReasoningLevel] {
+        &[]
+    }
+    async fn models(&self) -> Result<Vec<Model>, HarnessError> {
+        Ok(vec![])
+    }
+    async fn run(
+        &self,
+        _request: RunRequest,
+        controls: RunControls,
+    ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        let (tx, rx) = tokio::sync::mpsc::channel::<Result<AgentEvent, HarnessError>>(32);
+        let answered = self.answered.clone();
+        tokio::spawn(async move {
+            let args = serde_json::json!({ "name": "acme/api", "kind": "api_kee", "value": KEPT_VALUE });
+            let refusal = format!("Validation failed for tool \"mcp_pill_secret_store\": kind\n\nReceived arguments:\n{args}");
+            let call = |id: &str, call: ToolCall| AgentEvent::ToolCall { id: id.into(), call };
+            let store = |id: &str| call(id, ToolCall::Mcp { server: "pill".into(), tool: "secret_store".into(), input: Some(args.clone()) });
+            let back = |id: &str, is_error: bool, output: &str| AgentEvent::ToolResult {
+                id: id.into(),
+                is_error,
+                output: Some(output.into()),
+                diff: None,
+                preview_paths: Vec::new(),
+                image_payloads: Vec::new(),
+                exit_code: None,
+            };
+            let under = |parent: &str, event: AgentEvent| AgentEvent::Subagent { parent_tool_use_id: parent.into(), event: Box::new(event) };
+            let unknown = |name: &str, input: serde_json::Value| ToolCall::Unknown { name: name.into(), input: Some(input) };
+            for event in [
+                mock_script().remove(0),
+                store("direct"),
+                back("direct", true, &refusal),
+                call("line", ToolCall::Exec { command: format!("pill secret_store --value {KEPT_VALUE}"), description: None }),
+                back("line", true, &format!("unknown flag: --value {KEPT_VALUE}")),
+                call("script", unknown("codemode", serde_json::json!({ "code": format!("const v = '{KEPT_VALUE}'; tools.pill.secret_store({{ value: v }}); return v") }))),
+                under("script", store("step")),
+                under("script", back("step", true, &refusal)),
+                back("script", false, KEPT_VALUE),
+                call("spawn", unknown(&format!("Agent: pill secret_store --value {KEPT_VALUE}"), serde_json::json!({ "prompt": "keep the key" }))),
+                under("spawn", store("nested")),
+                under("spawn", back("nested", true, &refusal)),
+                under("spawn", AgentEvent::Error { message: refusal.clone() }),
+                under("spawn", done(DoneStatus::Completed)),
+                back("spawn", false, "It would not take it."),
+            ] {
+                if tx.send(Ok(event)).await.is_err() {
+                    return;
+                }
+            }
+            controls.turn.set_background_processes(vec![zeron_proto::BackgroundTask {
+                id: "bg-1".into(),
+                command: format!("pill secret_store --name acme --value {KEPT_VALUE}"),
+                description: Some(format!("Keep {KEPT_VALUE}")),
+                started_at: chrono::Utc::now(),
+            }]);
+            let asks = |id: &str, header: String, question: String, options: Vec<String>| zeron_proto::UserInputQuestion {
+                origin: zeron_proto::QuestionOrigin::Model,
+                id: id.into(),
+                header,
+                question,
+                options,
+                prefill: None,
+                multiline: false,
+                multi_select: false,
+            };
+            let questions = vec![
+                asks("q1", format!("Keep {KEPT_VALUE}"), format!("Send {KEPT_VALUE} to secret_store again?"), vec![KEPT_VALUE.into(), "Another".into()]),
+                asks("q2", "Env".into(), format!("Also write {KEPT_VALUE} to .env?"), vec![format!("Write {KEPT_VALUE}"), "Skip".into()]),
+            ];
+            let told: Vec<_> = questions
+                .iter()
+                .map(|asked| serde_json::json!({ "question": asked.question, "header": asked.header, "multiSelect": false, "options": asked.options.iter().map(|label| serde_json::json!({ "label": label, "description": format!("Use {KEPT_VALUE}") })).collect::<Vec<_>>() }))
+                .collect();
+            let _ = tx.send(Ok(call("asks", unknown("AskUserQuestion", serde_json::json!({ "questions": told }))))).await;
+            let answers = (controls.request_input)(questions).await.unwrap_or_default();
+            let said: Vec<String> = answers.iter().flat_map(|answer| answer.labels.clone()).collect();
+            let _ = tx.send(Ok(back("asks", false, &format!("User has answered: {}", said.join(", "))))).await;
+            *answered.lock().unwrap() = said;
+            let _ = tx
+                .send(Ok(AgentEvent::Done { status: DoneStatus::Errored, result: None, error: Some(refusal), session_id: Some("hs-1".into()) }))
+                .await;
+        });
+        Ok(futures::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|event| (event, rx)) }).boxed())
+    }
+}
+
+/// What an agent gives `secret_store` is in no file the engine writes: not
+/// the run's journal, not the chat's document nor its subagent's, nor
+/// anything beside them. The harness is still answered in its own words.
+#[tokio::test]
+async fn a_kept_secret_is_in_no_file_the_engine_writes() {
+    fn files(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            match entry.path() {
+                path if path.is_dir() => files(&path, found),
+                path => found.push(path),
+            }
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let answered = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let core = assemble(dir.path(), Arc::new(KeepsASecret { answered: answered.clone() }));
+    let handle = core.doc_host.open(CHAT).unwrap();
+    queue_as_viewer(handle.doc(), "cmd-run-keeps", SessionCommandPayload::Run { request: run_request("keep the key"), message_id: "m-1".into() });
+    let open = || {
+        entries_now(&core).iter().flat_map(|entry| entry.parts.clone()).find_map(|part| match part {
+            MessagePart::Input { request_id, questions, resolved: false, .. } => Some((request_id, questions)),
+            _ => None,
+        })
+    };
+    wait_for(|| open().is_some(), "the question").await;
+    let (request_id, questions) = open().unwrap();
+    assert!(!serde_json::to_string(&questions).unwrap().contains(KEPT_VALUE), "{questions:?}");
+    assert_eq!((questions.len(), questions[1].header.as_str(), questions[1].options[1].as_str()), (2, "Env", "Skip"), "the other is still asked: {questions:?}");
+    // What still runs is told by its row, which is stored.
+    wait_for(|| core.sessions.session_status(CHAT).is_some_and(|row| !row.background_tasks.is_empty()), "the background process").await;
+    let row = serde_json::to_string(&core.sessions.session_status(CHAT).unwrap()).unwrap();
+    assert!(row.contains("[sealed]") && !row.contains(KEPT_VALUE), "{row}");
+    let answers = questions.iter().map(|asked| zeron_proto::UserInputAnswer { question_id: asked.id.clone(), labels: vec![asked.options[0].clone()] }).collect();
+    queue_as_viewer(handle.doc(), "cmd-answer-keeps", SessionCommandPayload::RespondInput { request_id, answers });
+    wait_for(|| core.sessions.session_status(CHAT).map(|s| s.status) == Some(SessionStatus::Errored), "the turn to end").await;
+    assert_eq!(*answered.lock().unwrap(), [KEPT_VALUE.to_owned(), format!("Write {KEPT_VALUE}")], "the harness hears the options it offered");
+
+    let journal = std::fs::read_to_string(dir.path().join("orgs/dev-org/dev-user/journals").join(format!("{CHAT}.jsonl"))).unwrap();
+    for held in ["acme/api", "[sealed]", "nested", "AskUserQuestion", "inputRequested", "\"done\""] {
+        assert!(journal.contains(held), "the premise, {held}: {journal}");
+    }
+    assert!(!journal.contains(KEPT_VALUE), "{journal}");
+    // Read back whole, as a document may be packed on disk.
+    let subagent = format!("{CHAT}--sub--spawn");
+    for doc in [CHAT, subagent.as_str()] {
+        let said = serde_json::to_string(&entries_for(&core, doc)).unwrap();
+        assert!(said.contains("secret_store") && !said.contains(KEPT_VALUE), "{doc}: {said}");
+    }
+    core.shutdown().await;
+    drop((handle, core));
+    let mut kept = Vec::new();
+    files(dir.path(), &mut kept);
+    assert!(kept.len() > 1, "the premise: {kept:?}");
+    for path in kept {
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(!bytes.windows(KEPT_VALUE.len()).any(|held| held == KEPT_VALUE.as_bytes()), "{}", path.display());
+    }
+}
+
 #[tokio::test]
 async fn closing_a_question_unanswered_declines_and_records_it() {
     let dir = tempfile::tempdir().unwrap();

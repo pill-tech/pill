@@ -35,7 +35,12 @@
    tablet upright, a phone) has no gutter: there the overlay is as main draws it. A band that says something (who
    works, what failed) is the overlay's too. ---- */
 .th>.desk[data-wide]>.desk-band.over:not([data-says]){z-index:2;inset-block:auto 8px;inset-inline:auto calc(-12px - var(--u-tap));align-items:flex-end;background:none;pointer-events:none}
-.th>.desk[data-wide]>.desk-band.over:not([data-says])>.desk-dn{pointer-events:auto;background:color-mix(in srgb,var(--u-text) 14%,var(--u-ground));animation:desk-dn var(--u-move) var(--u-ease)}
+.th>.desk[data-wide]>.desk-band.over>.desk-dn{pointer-events:auto;background:color-mix(in srgb,var(--u-text) 14%,var(--u-ground));animation:desk-dn var(--u-move) var(--u-ease)}
+/* One place for the button on a wide pane, the turn running or ended: beside a band that says something it stands in the
+   gutter too, so a reply that ends under a parked reader never moves it from under the pointer. */
+.th>.desk[data-wide]>.desk-band.over[data-says]>.desk-dn{position:absolute;inset-block:auto 8px;inset-inline:auto calc(-12px - var(--u-tap))}
+/* Its hover a step further toward the words than its rest, as the band's button's is (r5d-pals-desk.css). */
+@media (any-hover:hover){.th>.desk[data-wide]>.desk-band.over>.desk-dn:hover{background:color-mix(in srgb,var(--u-text) 22%,var(--u-ground))}}
 @keyframes desk-dn{from{opacity:0;translate:0 6px}}
 /* The words pass under the composer's edge, never cut across a line: a fade just above the Desk, under any band laid
    there (it paints first, at the Desk's own level), never over the band's words or its button. Not while a Terminal is

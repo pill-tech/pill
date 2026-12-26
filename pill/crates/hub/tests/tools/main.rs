@@ -10,6 +10,7 @@ mod common;
 mod agent_parity;
 mod eval_tool_surface;
 mod feature_gates;
+mod hillclimb_20b;
 mod hillclimb_5c;
 mod served_schemas;
 mod telemetry;

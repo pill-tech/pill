@@ -1,6 +1,9 @@
 // All views (Sidebar Pages S4, Surface 2), at `#/views` (Home's) and `#/p/<project>/views`: every View, pinned
-// Deliverable and pinned Wiki doc of one sidebar as a flat ledger, in three groups (on the sidebar in its order, hidden, suggested by an
-// agent), each row opening it, with its actions in its own menu. New view opens an unsent brief, never a send.
+// Deliverable and pinned Wiki doc of one sidebar as a flat ledger, each row opening it, with its actions in its own menu.
+// Its groups say what the sidebar draws: the rows on it, the ones pinned past its fold, suggested by an agent, hidden. A
+// pinned row moves by its menu or Alt+Arrow (a finger has no drag here), and one off the sidebar is pinned by one press.
+// Past a handful of rows there is a field to find one and a switch by kind. New view offers a few shapes to start from;
+// each opens an unsent brief, never a send.
 
 import { For, Show, createMemo, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
@@ -8,9 +11,12 @@ import { Page } from "../kit/Page";
 import { Btn, IconBtn } from "../kit/Button";
 import { Menu, type MenuLine } from "../kit/Menu";
 import { Confirm } from "../kit/Sheet";
+import { Search } from "../kit/Search";
+import { Seg } from "../kit/Field";
 import { Empty, Skeleton } from "../kit/States";
 import { toast } from "../kit/Toast";
 import { copyText } from "../clipboard";
+import { hasFeature } from "../features";
 import { useModel } from "../model";
 import { back, discussBrief, hashOf, phone } from "../route";
 import { backTarget, liveNames, placeLabel } from "../shell/backLabel";
@@ -21,17 +27,22 @@ import { ViewIcon } from "./SidebarSlot";
 import { RenameSheet } from "./RenameSheet";
 import { MoveSheet } from "./MoveSheet";
 import { newViewBrief } from "./briefs";
-import { deleteView, hideView, pinView, unpinDeliverable } from "./commands";
+import { NewViewSheet, Starters } from "./NewViewSheet";
+import { announce } from "../shell/Announcer";
+import { deleteView, hideView, pinView, reorderView, unpinDeliverable } from "./commands";
 import type { Done } from "./commands";
 import { openView, useViewsLoaded, useWikiDocState, useWikiSlugs, viewPlace, wikiDocBlocksPin } from "./data";
 import { takeUpdate, stockUpdateToast, useStockUpdates } from "./stockUpdates";
-import { allIn, freshnessOf, iconOf, isPin, isWikiPin, kindWord, titleOf, wikiPinMenu, type ViewRow } from "./model";
+import { allIn, freshnessOf, groupsOf, iconOf, isPin, isWikiPin, kindOf, kindWord, pinnedIn, reorderOf, stepOf, titleOf, viewCap, viewMatches, wikiPinMenu, type ViewGroup, type ViewKind, type ViewRow } from "./model";
 
-const GROUPS: ReadonlyArray<{ status: ViewRow["status"]; title: string }> = [
-  { status: "pinned", title: "Pinned" },
-  { status: "archived", title: "Hidden" },
-  { status: "draft", title: "Suggested" },
+const GROUP_TITLE: Record<ViewGroup, string> = { sidebar: "On the sidebar", more: "More pinned", draft: "Suggested", archived: "Hidden" };
+const KINDS: ReadonlyArray<{ value: ViewKind; name: string }> = [
+  { value: "view", name: "Views" },
+  { value: "deliverable", name: "Deliverables" },
+  { value: "wiki", name: "Wiki docs" },
 ];
+/** From how many rows the list has a field to find one in: fewer are read at a glance. */
+const FIND_FROM = 8;
 
 /**
  * Says a View command at once (OPT-1): `@pill/sync` draws it before the hub answers. A refusal turns the same toast to
@@ -72,7 +83,46 @@ export function ViewsIndex(props: { project: string | null }): JSX.Element {
   const open = (v: ViewRow) => openView(v, slugs());
   const projectName = () => (props.project ? str(m.projects().find((p) => p.id === props.project)?.name) || null : null);
   const [sheet, setSheet] = createSignal<{ kind: "rename" | "move" | "delete"; view: ViewRow } | null>(null);
-  const newView = () => discussBrief(newViewBrief(props.project, projectName()));
+  // The shapes a new View may start from: only on a hub that offers them; else New view is the plain brief.
+  const shapes = createMemo(() => hasFeature("views_ux_v2"));
+  const blank = () => discussBrief(newViewBrief(props.project, projectName()));
+  const [starting, setStarting] = createSignal(false);
+  const newView = () => (shapes() ? void setStarting(true) : blank());
+  const [typed, setTyped] = createSignal("");
+  const [kind, setKind] = createSignal<ViewKind | "all">("all");
+  const kinds = createMemo(() => KINDS.filter((k) => rows().some((v) => kindOf(v) === k.value)));
+  // What narrows the list is only ever what its field and switch show: with either gone, nothing stays hidden by it.
+  const finding = () => rows().length >= FIND_FROM;
+  const typedNow = () => (finding() ? typed() : "");
+  const kindNow = () => (finding() && kinds().length > 1 && kinds().some((k) => k.value === kind()) ? kind() : "all");
+  // The groups are the sidebar's own (which rows it draws never changes with what is typed), then narrowed.
+  const groups = createMemo(() =>
+    groupsOf(rows(), props.project, viewCap(phone()))
+      .map((g) => ({ ...g, rows: g.rows.filter((v) => viewMatches(v, typedNow(), kindNow())) }))
+      .filter((g) => g.rows.length),
+  );
+  const order = () => pinnedIn(rows(), props.project).map((v) => v.id);
+  const moved = async (v: ViewRow, step: ReturnType<typeof stepOf>, focusBack = false) => {
+    if (!step) return;
+    const done = await reorderView(step);
+    if (!done.ok) return void toast(done.why);
+    announce(`${titleOf(v)} moved to ${order().indexOf(v.id) + 1} of ${order().length}`);
+    if (focusBack) requestAnimationFrame(() => document.querySelector<HTMLElement>(`.vw-index [data-row="${CSS.escape(v.id)}"]`)?.focus());
+  };
+  const onKey = (e: KeyboardEvent, v: ViewRow) => {
+    if (!e.altKey || v.status !== "pinned" || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
+    e.preventDefault();
+    void moved(v, stepOf(order(), v.id, e.key === "ArrowUp" ? -1 : 1), true);
+  };
+  /** Whether a row off the sidebar may be pinned now: a Wiki doc only once known live. */
+  const canPin = (v: ViewRow) => v.status !== "pinned" && !(isWikiPin(v) && wikiDocBlocksPin(docs(), v.wiki_page));
+  /** A pinned row's ways to move: a step at a time on the sidebar, straight to its top from past the fold. */
+  const moves = (v: ViewRow): MenuLine[] => {
+    const at = order().indexOf(v.id);
+    if (v.status !== "pinned" || at < 0) return [];
+    if (at >= viewCap(phone())) return [{ value: "top", label: "Move to top", icon: "i-up" }];
+    return [...(at > 0 ? [{ value: "up", label: "Move up", icon: "i-up" }] : []), ...(at < order().length - 1 ? [{ value: "down", label: "Move down", icon: "i-arrow-d" }] : [])];
+  };
 
   const items = (v: ViewRow): MenuLine[] => (isWikiPin(v) ? wikiItems(v) : viewItems(v));
   // A pinned Wiki doc: opened, put back when hidden or suggested, and unpinned. Never renamed into a View, moved off
@@ -85,11 +135,12 @@ export function ViewsIndex(props: { project: string | null }): JSX.Element {
   };
   const wikiItems = (v: ViewRow): MenuLine[] => {
     const acts = wikiPinMenu(v, wikiDocBlocksPin(docs(), v.wiki_page));
-    return acts.flatMap((a) => (a === "unpin" || a === "remove" ? ["-" as const, WIKI_ITEM[a]] : [WIKI_ITEM[a]]));
+    return acts.flatMap((a) => (a === "unpin" || a === "remove" ? [...moves(v), "-" as const, WIKI_ITEM[a]] : [WIKI_ITEM[a]]));
   };
   const viewItems = (v: ViewRow): MenuLine[] => [
     { value: "open", label: "Open", icon: "i-open" },
     ...(updates(v) ? [{ value: "update", label: `Update to ${updates(v)!.to}`, icon: "i-up" }] : []),
+    ...moves(v),
     v.status === "pinned" ? { value: "hide", label: "Hide from sidebar", icon: "i-minus" } : { value: "pin", label: "Pin to sidebar", icon: "i-pin" },
     { value: "rename", label: "Rename", icon: "i-words" },
     { value: "move", label: "Move to…", icon: "i-swap" },
@@ -110,6 +161,8 @@ export function ViewsIndex(props: { project: string | null }): JSX.Element {
       const url = `${location.origin}${location.pathname}${location.search}${hashOf(viewPlace(v))}`;
       return toast((await copyText(url)) ? "Link copied" : "Copying did not work. Select it and copy by hand.");
     }
+    if (value === "up" || value === "down") return void moved(v, stepOf(order(), v.id, value === "up" ? -1 : 1));
+    if (value === "top") return void moved(v, reorderOf(order(), v.id, 0));
     if (value === "pin") return said(pinView(v.id), "Pinned to sidebar");
     if (value === "hide") return said(hideView(v.id), "Hidden from sidebar");
     if (value === "unpin") return said(unpinDeliverable(v.id), v.status === "pinned" ? "Unpinned from sidebar" : "Removed");
@@ -132,7 +185,7 @@ export function ViewsIndex(props: { project: string | null }): JSX.Element {
       back={phone() && !props.project ? undefined : () => back()}
       deskBack={listBack()}
       backLabel={placeLabel(backTarget() ?? { project: null, screen: { kind: "none" } }, liveNames)}
-      // With no View yet the empty state holds New view: one way in, never two.
+      // With no View yet the empty state holds the ways to start one: never two of them.
       tools={
         <Show when={rows().length}>
           {/* A phone's pushed bar keeps its title centred: New view is its plus there, named for a screen reader. */}
@@ -148,28 +201,58 @@ export function ViewsIndex(props: { project: string | null }): JSX.Element {
         <Show
           when={rows().length}
           fallback={
-            <Empty
-              icon="i-layers"
-              title="No views yet"
-              text="Ask an agent for a tracker or a dashboard, or pin a Deliverable or a Wiki doc from its More menu."
-              actions={
-                <Btn kind="pri" icon="i-plus" onClick={newView}>
-                  New view
-                </Btn>
+            <Show
+              when={shapes()}
+              fallback={
+                <Empty
+                  icon="i-layers"
+                  title="No views yet"
+                  text="Ask an agent for a tracker or a dashboard, or pin a Deliverable or a Wiki doc from its More menu."
+                  actions={
+                    <Btn kind="pri" icon="i-plus" onClick={blank}>
+                      New view
+                    </Btn>
+                  }
+                />
               }
-            />
+            >
+              <div class="vw-first">
+                <Empty icon="i-layers" title="No views yet" text="Pick a shape for an agent to build, or pin a Deliverable or a Wiki doc from its More menu." />
+                <Starters onPick={(s) => discussBrief(newViewBrief(props.project, projectName(), s))} />
+                <Btn onClick={blank}>Start blank</Btn>
+              </div>
+            </Show>
           }
         >
-          <For each={GROUPS}>
-            {(g) => (
-              <Show when={rows().some((v) => v.status === g.status)}>
-                <section class="u-sec vw-group" aria-labelledby={`vw-g-${g.status}`}>
-                  <h2 id={`vw-g-${g.status}`}>{g.title}</h2>
+          <Show when={finding()}>
+            <div class="vw-find">
+              <Search
+                value={typed()}
+                onInput={setTyped}
+                label="Find a view"
+                controls="vw-groups"
+                onEnter={() => {
+                  const first = groups()[0]?.rows[0];
+                  if (first && typed().trim()) open(first);
+                }}
+              />
+              <Show when={kinds().length > 1}>
+                <Seg label="Kind" value={kindNow()} options={[{ value: "all" as const, name: "All" }, ...kinds()]} onChange={setKind} />
+              </Show>
+            </div>
+          </Show>
+          <div id="vw-groups" class="vw-groups">
+            <For each={groups()} keyed={(g) => g.group} fallback={<p class="vw-quiet">No views found</p>}>
+              {(g) => (
+                <section class="u-sec vw-group" aria-labelledby={`vw-g-${g().group}`}>
+                  <h2 id={`vw-g-${g().group}`}>
+                    {GROUP_TITLE[g().group]} <span class="vw-gn">{g().rows.length}</span>
+                  </h2>
                   <ul class="u-list vw-ledger">
-                    <For each={rows().filter((v) => v.status === g.status)} keyed={(v) => v.id}>
+                    <For each={g().rows} keyed={(v) => v.id}>
                       {(v) => (
                         <li class="vw-lrow vw-irow">
-                          <button type="button" class="vw-open" onClick={() => open(v())}>
+                          <button type="button" class="vw-open" data-row={v().id} aria-keyshortcuts={v().status === "pinned" ? "Alt+ArrowUp Alt+ArrowDown" : undefined} onClick={() => open(v())} onKeyDown={(e) => onKey(e, v())}>
                             <span class="vw-lead" aria-hidden="true">
                               <ViewIcon name={iconOf(v(), ICON_NAMES)} />
                             </span>
@@ -177,9 +260,9 @@ export function ViewsIndex(props: { project: string | null }): JSX.Element {
                               <span class="vw-ln">{titleOf(v())}</span>
                               <span class="vw-ls">
                                 <span class="vw-kind">{kindWord(v())}</span>
-                                <Show when={!isPin(v()) && v().updated_at}>
-                                  <span class="vw-when">{freshnessOf(v().updated_at, now())}</span>
-                                </Show>
+                                {/* A phone's row that says Update has no room for its version too: 360px holds the date and the badge. */}
+                                <span class="vw-ver">{isPin(v()) || !v().version || (phone() && updates(v())) ? "" : `v${v().version}`}</span>
+                                <span class="vw-when">{isPin(v()) || !v().updated_at ? "" : freshnessOf(v().updated_at, now())}</span>
                               </span>
                             </span>
                             <Show when={updates(v())}>
@@ -188,6 +271,11 @@ export function ViewsIndex(props: { project: string | null }): JSX.Element {
                             </Show>
                           </button>
                           <span class="vw-le">
+                            <Show when={canPin(v())}>
+                              <Btn icon="i-pin" class="vw-pin1" aria-label={`Pin ${titleOf(v())} to sidebar`} onClick={() => said(pinView(v().id), "Pinned to sidebar")}>
+                                Pin
+                              </Btn>
+                            </Show>
                             <Menu label={`Actions for ${titleOf(v())}`} trigger={<Ic i="i-more" class="u-ic" />} items={items(v())} onSelect={(value) => void onItem(v(), value)} align="end" />
                           </span>
                         </li>
@@ -195,11 +283,12 @@ export function ViewsIndex(props: { project: string | null }): JSX.Element {
                     </For>
                   </ul>
                 </section>
-              </Show>
-            )}
-          </For>
+              )}
+            </For>
+          </div>
         </Show>
       </Show>
+      <NewViewSheet open={starting() && shapes()} project={props.project} projectName={projectName()} onClose={() => setStarting(false)} />
       <Show when={sheet()?.kind === "rename" ? sheet()!.view : null} keyed>
         {(view) => <RenameSheet open view={view} onClose={() => setSheet(null)} />}
       </Show>

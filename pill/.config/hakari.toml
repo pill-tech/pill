@@ -29,7 +29,10 @@
 #     tear-hosts, the engine's) never see it: Cargo reads no dev-dependency of
 #     a crate outside the workspace. As a dependency it would be in their
 #     locks and in pill-node.
-# scripts/tests/workspace-hack.sh checks both.
+# scripts/tests/workspace-hack.sh checks the lines and the locks;
+# scripts/tests/build-release.sh, the --exclude. .github/workflows/ci.yml checks
+# pill-plugin and pill-release by themselves (`cargo check -p X --bins`), as a
+# release builds them: a test build would hide a feature they forgot to ask for.
 #
 # So it works where tests are built: `cargo test`, `cargo nextest`, and `cargo
 # check` or `cargo clippy` with `--all-targets`. A plain `cargo check -p X`

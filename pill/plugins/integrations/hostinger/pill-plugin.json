@@ -3,7 +3,7 @@
   "id": "dev.pill.hostinger",
   "name": "Hostinger",
   "aliases": ["hPanel"],
-  "version": "0.1.2",
+  "version": "0.2.0",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -77,6 +77,43 @@
     ],
     "test_args": ["vps", "data-centers", "list", "--format", "json", "--no-input"]
   },
+  "triggers_policy": "enabled",
+  "triggers": [
+    {
+      "kind": "poll",
+      "id": "vps.state_changed",
+      "name": "VPS state changed",
+      "description": "A Hostinger VPS starts, stops or changes state, or is added or removed.",
+      "command_args": ["vps", "virtual-machines", "list", "--format", "json", "--no-input"],
+      "poll_interval_secs": 120,
+      "dedupe_key": "id",
+      "diff_fields": ["state"],
+      "filter_fields": ["change", "changed_fields", "current.state", "previous.state", "snapshot.id", "snapshot.hostname", "snapshot.plan"],
+      "event_schema": {
+        "type": "object",
+        "required": ["previous", "current", "changed_fields", "snapshot"],
+        "properties": {
+          "change": { "enum": ["added", "changed", "removed"], "description": "What happened to it." },
+          "previous": { "type": ["object", "null"], "description": "The watched fields before; null for one that was not listed." },
+          "current": { "type": ["object", "null"], "description": "The watched fields now; null for one no longer listed." },
+          "changed_fields": { "type": "array", "items": { "type": "string" } },
+          "snapshot": {
+            "type": ["object", "null"],
+            "description": "All of it now; null for one no longer listed.",
+            "properties": {
+              "id": { "type": "integer" },
+              "hostname": { "type": ["string", "null"] },
+              "state": { "type": "string", "description": "Such as running, stopped, creating, recovery, suspended or error." },
+              "plan": { "type": ["string", "null"] },
+              "actions_lock": { "type": "string", "description": "unlocked or locked." },
+              "created_at": { "type": "string" }
+            }
+          }
+        }
+      },
+      "filter_script_supported": true
+    }
+  ],
   "agent_hints": {
     "summary_line": "Hostinger: VPS machines, firewalls and snapshots, web hosting sites, domains, DNS zones and WordPress deploys.",
     "recommend_when": "Use for Hostinger: set up, start, stop, snapshot and firewall VPS machines, manage web hosting sites, domains, DNS zones and WordPress, and deploy a folder with hostinger up. VPS plans bill by term, so a purchase needs the owner's yes. Not for Hetzner, Vultr or Linode.",

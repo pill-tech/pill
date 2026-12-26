@@ -652,7 +652,7 @@ fn the_integration_taxonomy_is_the_locked_one() {
     assert!(defs["integration"]["properties"]["tags"]["uniqueItems"] == true);
     assert_eq!(defs["profiles"]["properties"]["default_profile"]["type"], "string");
     assert_eq!(strings(&defs["profiles"]["properties"]["isolation"]["enum"]), set(&["xdg_env", "config_dir_flag", "profile_flag", "keychain_namespace", "oauth_token_set"]));
-    assert_eq!(strings(&defs["integration"]["properties"]["permissions"]["propertyNames"]["enum"]), set(&["network", "files", "os_permissions", "public_webhook"]));
+    assert_eq!(strings(&defs["integration"]["properties"]["permissions"]["propertyNames"]["enum"]), set(&["network", "network_cidrs", "files", "os_permissions", "public_webhook"]));
     assert_eq!(defs["agent_hints"]["properties"]["summary_line"]["maxLength"], 120);
     assert_eq!(defs["agent_hints"]["properties"]["recommend_when"]["maxLength"], 280);
     assert_eq!(defs["agent_hints"]["properties"]["recommend_when"]["minLength"], 1);

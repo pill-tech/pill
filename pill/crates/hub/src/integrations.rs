@@ -50,12 +50,12 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use pill_plugin::integration::{ExecutionLocality, FieldType, IntegrationManifest, ProfileIsolationStrategy, RuntimeMode, TierPins};
+use pill_plugin::integration::{ExecutionLocality, FieldType, IntegrationManifest, IntegrationTier, ProfileIsolationStrategy, RuntimeMode, TierPins};
 use pill_plugin::integration::ConfigDirScope;
 use pill_proto::integrations_exec::{
     arg_id_check, blocked_arg_prefix, blocked_arg_prefix_reason, blocked_subcommand_reason, starts_with_flag, blocked_arg_substring, blocked_arg_substring_reason, blocked_flag, blocked_flag_value_suffix, blocked_flag_value_suffix_reason, normalized_blocked_flag, dotted_flag, dotted_flag_reason, empty_env_ref_reason, escape_reason, proxied_empty_env_ref, proxied_escaping_word_with, spec_empty_env_vars, EscapeOptions, INVALID_ARG, blocked_flag_reason, check_argv, env_name_ok, env_reserved, program_check, tier_allows_offered, BlockedFlagRule, ExtensionPairSpec, HostProof, IntegrationOp, IntegrationResult, IntegrationRunSpec,
     IntegrationTierRules, DEFAULT_PROFILE, EXEC_OUTPUT_ASKED_MOST, EXEC_OUTPUT_DEFAULT, EXEC_OUTPUT_FILE_DEFAULT, EXEC_OUTPUT_FILE_MOST, EXEC_OUTPUT_MOST, EXEC_STDIN_MOST, EXEC_TIMEOUT_DEFAULT_MS, EXEC_TIMEOUT_MOST_MS, ISOLATED_ENV, ISOLATED_HOME, LINK_PATTERN_MOST, PAIR_STEP_MS,
-    PROFILE_DIR, SHARED_DIR, TELEMETRY_BASELINE, baseline_equivalent, exec_helper_check, expect_json_check, http_probe_check, owner_step_code_check, owner_step_code_slot, SecretString, mcp_probe_tool_check, network_host_check, output_redaction_check, profile_file_check, profile_subdir_check, ArgBinding, HttpProbe, HttpProbeAlsoOk, HttpProbeHeader, HttpProbeMethod, InstallOrder, InstallStep, McpProbe, ReleaseAsset, SecretMap,
+    PROFILE_DIR, SHARED_DIR, TELEMETRY_BASELINE, baseline_equivalent, exec_helper_check, expect_json_check, http_probe_check, owner_step_code_check, owner_step_code_slot, SecretString, mcp_probe_tool_check, network_cidr_check, network_host_check, NETWORK_CIDRS_MOST, output_redaction_check, profile_file_check, profile_subdir_check, ArgBinding, HttpProbe, HttpProbeAlsoOk, HttpProbeHeader, HttpProbeMethod, InstallOrder, InstallStep, McpProbe, ReleaseAsset, SecretMap,
     INSTALL_DIR, normalize_github_api_endpoint, is_interpreter, is_shell, pinned_len, pins_script, secret_config_flag_override, secret_config_flag_override_normalized, secret_config_spec_check, SecretConfigFileSpec, AWS_SSO_CREDENTIAL_ENVS, AwsSsoRun, aws_sso_run_check,
     TelegramAuthRun, TELEGRAM_API_HASH_ENV, TELEGRAM_API_ID_ENV, TELEGRAM_SESSION_STRING_ENV,
 };
@@ -84,6 +84,7 @@ pub mod run_cloud_guard;
 pub mod stripe_link;
 pub mod web_deploy;
 pub mod sessions;
+pub mod subscriptions;
 pub mod vault_lease;
 pub mod preflight;
 pub mod docusign_envelopes;
@@ -126,7 +127,7 @@ pub const EXTENSION_PAIR_TOOL: &str = "integration_extension_pair";
 pub const SETUP_TOOLS: [&str; 8] = [PLUGIN_CHECK_TOOL, PROFILE_TEST_TOOL, OWNER_STEP_TOOL, OWNER_STEP_START_TOOL, OWNER_STEP_POLL_TOOL, OWNER_STEP_CANCEL_TOOL, OWNER_STEP_INPUT_TOOL, EXTENSION_PAIR_TOOL];
 /// The hub's Layer-2 integration tools, metered renders' among them
 /// ([`media_render::TOOLS`], NI-W7).
-pub const TOOLS: [&str; 23] = [
+pub const TOOLS: [&str; 26] = [
     CATALOG_TOOL,
     EXEC_TOOL,
     SUGGEST_TOOL,
@@ -151,6 +152,9 @@ pub const TOOLS: [&str; 23] = [
     git_forge::TOOLS[1],
     // NI-W5: an email or invite the member approved in Inbox, sent once.
     outward_email_cal::OUTWARD_SEND_TOOL,
+    subscriptions::TOOLS[0],
+    subscriptions::TOOLS[1],
+    subscriptions::TOOLS[2],
 ];
 /// What the catalog lists at most in one answer.
 pub const CATALOG_MOST: usize = 40;
@@ -1186,6 +1190,7 @@ fn plan_program(entry: &Entry, profile: &str, argv: &[String], setup: bool, tier
         non_path_positionals: manifest.runtime.non_path_positionals.iter().map(pill_plugin::integration::NonPathPositional::rule).collect(),
         pair_link_regex: entry.pair_link_regex()?,
         allowed_hosts: manifest_hosts(manifest),
+        allowed_cidrs: manifest_cidrs(manifest),
         exec_helpers: exec_helpers(entry)?,
         // Every run of it is scrubbed as its manifest says, an owner's step
         // and a probe's test too.
@@ -1293,17 +1298,38 @@ fn manifest_hosts(manifest: &IntegrationManifest) -> Vec<String> {
     hosts
 }
 
+/// The address ranges a call from elsewhere may reach, from the manifest's
+/// own `permissions.network_cidrs`: an audited built-in's alone, each as
+/// [`network_cidr_check`] says it, once, in the manifest's order, at most
+/// [`NETWORK_CIDRS_MOST`]. Any other is left out, as [`manifest_hosts`]
+/// leaves one out: what is not named is never reached.
+fn manifest_cidrs(manifest: &IntegrationManifest) -> Vec<String> {
+    let mut cidrs: Vec<String> = Vec::new();
+    if !manifest.built_in || manifest.tier == IntegrationTier::Custom {
+        return cidrs;
+    }
+    for cidr in &manifest.permissions.network_cidrs {
+        if network_cidr_check(cidr).is_ok_and(|checked| checked == *cidr) && !cidrs.contains(cidr) {
+            cidrs.push(cidr.clone());
+        }
+    }
+    cidrs.truncate(NETWORK_CIDRS_MOST);
+    cidrs
+}
+
 /// Whether a call of the tool `manifest` describes never reaches the
 /// network, whatever profile it runs as, and ends with its run: all a
 /// Windows machine without its administrator setup holds of a call from
 /// elsewhere ([`crate::files::Files::lets_tool_in`]). A program run once per
-/// call that names no host ([`manifest_hosts`]), has no field a profile
+/// call that names no host ([`manifest_hosts`]) and no address range
+/// ([`manifest_cidrs`]), has no field a profile
 /// could name one in ([`profile_hosts`]) and no IAM Identity Center sign-in,
 /// and is not a browser's: that one talks to its extension on the machine's
 /// own loopback, which no sandboxed run reaches.
 pub(crate) fn runs_offline(manifest: &IntegrationManifest) -> bool {
     manifest.runtime.mode == RuntimeMode::Cli
         && manifest_hosts(manifest).is_empty()
+        && manifest_cidrs(manifest).is_empty()
         && manifest.auth.ways().iter().all(|way| way.extension_pair.is_none() && way.aws_sso.is_none() && !way.fields.iter().any(|field| matches!(field.field_type, FieldType::Url | FieldType::Host)))
 }
 
@@ -1987,6 +2013,15 @@ pub fn mcp_confined(entry: &Entry) -> bool {
     !matches!(manifest.runtime.execution_locality, ExecutionLocality::LocalHostOnly | ExecutionLocality::MacosNodeOnly) && manifest.permissions.files.is_empty() && manifest.permissions.os_permissions.is_empty()
 }
 
+/// Whether a `stdio_mcp` server runs only on a machine that says
+/// [`pill_proto::integrations_exec::INTEGRATION_EGRESS_CIDRS_FEATURE`]: held
+/// in the OS's sandbox ([`mcp_confined`]), it names address ranges
+/// ([`manifest_cidrs`]), which a machine from before would drop without a
+/// word, and run it with no network at all.
+pub fn mcp_needs_egress_cidrs(entry: &Entry) -> bool {
+    mcp_confined(entry) && !manifest_cidrs(&entry.manifest).is_empty()
+}
+
 /// Whether a thread's use of an MCP integration at `tier` must pass through
 /// the hub even on the server's own machine: every Read-only grant, whose
 /// tools the hub alone holds to reading. One rule wherever its caller is:
@@ -2084,6 +2119,7 @@ pub fn specs() -> Vec<ToolSpec> {
     all.extend(media_render::specs());
     all.extend(git_forge::specs());
     all.push(outward_email_cal::spec());
+    all.extend(subscriptions::specs());
     all
 }
 
@@ -2253,6 +2289,7 @@ pub async fn call(way: &WayIn, thread: &ThreadId, tool: &str, args: &Value) -> (
         render if media_render::TOOLS.contains(&render) => Box::pin(media_render::call(way, thread, render, args)).await,
         forge if git_forge::TOOLS.contains(&forge) => Box::pin(git_forge::call(way, thread, forge, args)).await,
         outward_email_cal::OUTWARD_SEND_TOOL => Box::pin(outward_email_cal::send(way, thread, args)).await,
+        live if subscriptions::TOOLS.contains(&live) => Box::pin(subscriptions::call(way, thread, live, args)).await,
         other => Err(format!("`{other}` is not an integration tool")),
     };
     match done {
@@ -3053,9 +3090,13 @@ async fn list(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Value, Str
     let narrow = query.is_some() && total <= CATALOG_NARROW_MOST;
     let renders = way.offers_feature(media_render::FEATURE);
     let leases = way.offers_feature(vault_lease::FEATURE);
+    let subscribes = way.offers_feature(subscriptions::FEATURE);
     for one in &mut listed {
         let Some(entry) = one["id"].as_str().and_then(|id| known.get(id)) else { continue };
         let Some(fields) = one.as_object_mut() else { continue };
+        if let Some(triggers) = subscriptions::catalog_triggers(entry, narrow).filter(|_| subscribes) {
+            fields.insert("triggers".into(), triggers);
+        }
         if narrow {
             fields.extend(usage_hints(entry, renders));
         }
@@ -5930,7 +5971,6 @@ pub fn bin_collision<'a>(manifest: &IntegrationManifest, others: impl IntoIterat
 ///   installing again and turning the program's link to its own. A custom
 ///   plugin, or a built-in pinned differently, keeps its own folder.
 fn install_folder(entry: &Entry, built_ins: &Catalog) -> (String, Option<String>) {
-    use pill_plugin::integration::IntegrationTier;
     let manifest = &entry.manifest;
     let version = manifest.install.as_ref().and_then(pill_plugin::installer::install_key);
     let own = manifest.id.clone();
@@ -7190,10 +7230,35 @@ pub fn plan_trigger(entry: &Entry, trigger: &pill_proto::IntegrationTriggerWatch
         return Err(why);
     }
     let spec = entry.manifest.routine_trigger(&trigger.trigger_id, trigger.poll_interval_secs, filtered)?;
-    let slug = used.profile.as_ref().map_or_else(|| DEFAULT_PROFILE.to_owned(), |p| p.slug.clone());
     // As the routine narrows it, its parameters filled: every check below
     // reads the words that run.
     let args = entry.manifest.trigger_args(spec, &trigger.params, trigger.match_filter.as_ref())?;
+    plan_trigger_run(entry, spec, args, trigger, used, cursor_epoch, None)
+}
+
+/// [`plan_trigger`] for a thread's live subscription
+/// (`integration_subscribe`): one that is `subscription_only` too, since a
+/// subscription ends by itself, and one whose words its manifest names among
+/// its read-only commands at a read-only grant, as the thread's own call of
+/// them (`integration_exec`) would run. Every other check is the same. Never
+/// a routine's or a View's. `os_of`: the system of the machine it runs on, in
+/// that machine's words.
+pub fn plan_subscription_trigger<'a>(entry: &Entry, trigger: &pill_proto::IntegrationTriggerWatch, used: &RoutineUse, cursor_epoch: &str, os_of: impl FnOnce(&NodeId) -> Option<&'a str>) -> Result<(NodeId, pill_proto::wire::IntegrationTriggerRun), String> {
+    let (spec, args) = entry.manifest.plan_subscription_trigger(&trigger.trigger_id, &trigger.params, trigger.match_filter.as_ref())?;
+    let (host, run) = plan_trigger_run(entry, spec, args.clone(), trigger, used, cursor_epoch, Some(&entry.tier_rules()))?;
+    // No one approved its parameters, as the owner does a routine's: they
+    // name no path outside the run's own folder, as a call's words from
+    // elsewhere may not, whether or not the run itself is held in one.
+    proxied_path_check_for_os(&IntegrationRunSpec { argv: args, proxied: true, ..run.run.clone() }, os_of(&host))?;
+    Ok((host, run))
+}
+
+/// The run a trigger the manifest let through (`spec`, its words `args`)
+/// makes, held to every check a call's words are. `named`: the commands each
+/// level names, where a call of these words by who asks would be let through
+/// by them.
+fn plan_trigger_run(entry: &Entry, spec: &pill_plugin::integration::TriggerSpec, args: Vec<String>, trigger: &pill_proto::IntegrationTriggerWatch, used: &RoutineUse, cursor_epoch: &str, named: Option<&IntegrationTierRules>) -> Result<(NodeId, pill_proto::wire::IntegrationTriggerRun), String> {
+    let slug = used.profile.as_ref().map_or_else(|| DEFAULT_PROFILE.to_owned(), |p| p.slug.clone());
     // At the level its place is given: a level's own blocked flags hold.
     let tier = effective_tier(entry, used.access.capability_tier).unwrap_or(used.access.capability_tier);
     let mut run = plan_profile(entry, used.profile.as_ref(), plan_run_for_tier(entry, &slug, tier, &args)?)?;
@@ -7205,7 +7270,8 @@ pub fn plan_trigger(entry: &Entry, trigger: &pill_proto::IntegrationTriggerWatch
     // not to a level's list (`tier_subcommands`), which names what a
     // caller may run. GitLab's read-only list leaves out `api`, which its
     // pinned read-only polls run (`#20329` Review 1 P2-1).
-    tier_allows_offered(&IntegrationTierRules::default(), &entry.offered_tiers(), used.access.capability_tier, own_tier, &args)?;
+    let allows = |rules: &IntegrationTierRules| tier_allows_offered(rules, &entry.offered_tiers(), used.access.capability_tier, own_tier, &args);
+    allows(&IntegrationTierRules::default()).or_else(|why| named.map_or(Err(why), allows))?;
     bound_args(&run, &args)?;
     run.proxied = trigger_confined(entry);
     // One that sets a parameter goes as its manifest wrote it, for the node
@@ -7242,6 +7308,12 @@ pub fn plan_trigger(entry: &Entry, trigger: &pill_proto::IntegrationTriggerWatch
             param_specs,
             diff_fields: spec.diff_fields.clone(),
             match_filter: trigger.match_filter.clone(),
+            // One alone, until the hub finds others listen to the same
+            // (`crate::routines`).
+            shared: false,
+            require_jid_resolve: false,
+            keep_fields: Vec::new(),
+            adopt: Vec::new(),
         },
     ))
 }
@@ -10500,11 +10572,11 @@ mod tests {
         assert_eq!((tool.name.as_str(), tool.arguments.is_empty()), ("get_me", true));
         assert_eq!(expect_json, &BTreeMap::from([("type".to_owned(), json!("user"))]));
         let order = plan_install_in(&telegram, &catalog).unwrap();
-        // Its folder keyed by the commit and its constraints too; the version uv's list is held to, the version alone.
-        assert_eq!((order.plugin_id.as_str(), order.program.as_deref(), order.version.as_deref()), ("dev.pill.telegram", Some("telegram-mcp"), Some("3.5.33+36a598f5abd1.c-0fc4c169fb4d.py312")));
+        // Its folder keyed by the commit, its constraints and what is installed beside it too; the version uv's list is held to, the version alone.
+        assert_eq!((order.plugin_id.as_str(), order.program.as_deref(), order.version.as_deref()), ("dev.pill.telegram", Some("telegram-mcp"), Some("3.5.33+36a598f5abd1.c-0fc4c169fb4d.w-c6260076c4b5.py312")));
         let InstallStep::Command { argv, expected_version, uv_package, bin_dir, files, .. } = &order.step else { panic!("{:?}", order.step) };
         let constraints = format!("{INSTALL_DIR}/constraints.txt");
-        assert_eq!(argv, &v(&["uv", "tool", "install", "--no-cache", "--python", "3.12", "--constraints", constraints.as_str(), "telegram-mcp @ git+https://github.com/chigwell/telegram-mcp.git@36a598f5abd11036e186bf04ba63a2981d9874d1"]));
+        assert_eq!(argv, &v(&["uv", "tool", "install", "--no-cache", "--python", "3.12", "--constraints", constraints.as_str(), "--with", "python-socks==3.2.2", "telegram-mcp @ git+https://github.com/chigwell/telegram-mcp.git@36a598f5abd11036e186bf04ba63a2981d9874d1"]));
         assert!(!argv.iter().any(|word| word == "--no-build"), "a git checkout is built: never claimed wheels-only");
         assert_eq!((expected_version.as_str(), uv_package.as_deref(), bin_dir.as_deref()), ("3.5.33", Some("telegram-mcp"), Some("bin")));
         assert_eq!(files.get("constraints.txt").map(String::as_str), Some("telethon>=1.45,<2\nmcp>=1.30,<2\npython-dotenv>=1.2.2,<2\ncryptography>=50\n"), "{files:?}");
@@ -10546,6 +10618,11 @@ mod tests {
         let raw: Value = serde_json::from_str(include_str!("../../../client/app/test/fixtures/telegram-before-in-app-login.json")).unwrap();
         let old = Entry { id: "telegram".into(), manifest: serde_json::from_value(raw.clone()).unwrap(), raw, package_dir: None };
         let mut served = catalog_entry(&before_in_app_login(telegram));
+        // What it is installed with since, whichever way it signs in: its
+        // server goes through the machine's own proxy with it. Never left
+        // out for a pasted session, whose server is held the same.
+        assert_eq!(served["install"]["with"], json!(["python-socks==3.2.2"]));
+        served["install"].as_object_mut().unwrap().remove("with");
         // The one word of its form said better since.
         let hint = served.pointer_mut("/auth/secrets/1/hint").unwrap();
         *hint = json!(format!("{}.", hint.as_str().unwrap().strip_suffix(SAME_APP).unwrap()));
@@ -10667,10 +10744,11 @@ mod tests {
             other => panic!("{other:?}"),
         };
 
-        // Telegram: the commit and its constraints name the folder; uv's list
+        // Telegram: the commit, its constraints and the package installed
+        // beside it name the folder; uv's list
         // is still held to the version.
         let telegram = entry("telegram");
-        assert_eq!(folder(&telegram), ("dev.pill.telegram".to_owned(), Some("3.5.33+36a598f5abd1.c-0fc4c169fb4d.py312".to_owned())));
+        assert_eq!(folder(&telegram), ("dev.pill.telegram".to_owned(), Some("3.5.33+36a598f5abd1.c-0fc4c169fb4d.w-c6260076c4b5.py312".to_owned())));
         assert_eq!(expected(&telegram), "3.5.33");
         // An upstream fix pinned before its version is bumped: a new folder,
         // so a machine with the old commit installs the new one.
@@ -10681,7 +10759,7 @@ mod tests {
             Entry { id: telegram.id.clone(), manifest, raw, package_dir: None }
         };
         let fixed = hotfix("0123456789abcdef0123456789abcdef01234567");
-        assert_eq!(folder(&fixed), ("dev.pill.telegram".to_owned(), Some("3.5.33+0123456789ab.c-0fc4c169fb4d.py312".to_owned())));
+        assert_eq!(folder(&fixed), ("dev.pill.telegram".to_owned(), Some("3.5.33+0123456789ab.c-0fc4c169fb4d.w-c6260076c4b5.py312".to_owned())));
         assert_eq!(expected(&fixed), "3.5.33");
         let InstallStep::Command { argv, .. } = &plan_install_in(&fixed, &catalog).unwrap().step else { panic!() };
         assert!(argv.last().is_some_and(|word| word.ends_with("@0123456789abcdef0123456789abcdef01234567")), "{argv:?}");
@@ -10778,12 +10856,12 @@ mod tests {
             Entry { id: entry.id.clone(), manifest, raw, package_dir: None }
         };
 
-        // Telegram: commit and constraints.
+        // Telegram: commit, constraints and the package beside it.
         let telegram = entry("telegram");
         assert_eq!(pill_plugin::installer::constraints_digest(&telegram.manifest.install.as_ref().unwrap().constraints), "0fc4c169fb4d");
-        assert_eq!(planned(&telegram), ("3.5.33+36a598f5abd1.c-0fc4c169fb4d.py312".to_owned(), "3.5.33".to_owned(), Some("telethon>=1.45,<2\nmcp>=1.30,<2\npython-dotenv>=1.2.2,<2\ncryptography>=50\n".to_owned())));
+        assert_eq!(planned(&telegram), ("3.5.33+36a598f5abd1.c-0fc4c169fb4d.w-c6260076c4b5.py312".to_owned(), "3.5.33".to_owned(), Some("telethon>=1.45,<2\nmcp>=1.30,<2\npython-dotenv>=1.2.2,<2\ncryptography>=50\n".to_owned())));
         let tightened = reinstalled(&telegram, json!({ "constraints": ["telethon>=1.45,<2", "mcp>=1.30,<2", "python-dotenv>=1.2.2,<2", "cryptography>=51"] }));
-        assert_eq!(planned(&tightened), ("3.5.33+36a598f5abd1.c-f91cc80fa035.py312".to_owned(), "3.5.33".to_owned(), Some("telethon>=1.45,<2\nmcp>=1.30,<2\npython-dotenv>=1.2.2,<2\ncryptography>=51\n".to_owned())));
+        assert_eq!(planned(&tightened), ("3.5.33+36a598f5abd1.c-f91cc80fa035.w-c6260076c4b5.py312".to_owned(), "3.5.33".to_owned(), Some("telethon>=1.45,<2\nmcp>=1.30,<2\npython-dotenv>=1.2.2,<2\ncryptography>=51\n".to_owned())));
 
         // InBody: a PyPI pin with constraints.
         let inbody = entry("inbody");
@@ -11387,9 +11465,54 @@ mod tests {
         let mut sited = pandoc.clone();
         sited.auth.fields = catalog.get("gitlab").unwrap().manifest.auth.ways().iter().flat_map(|way| way.fields.iter()).filter(|field| matches!(field.field_type, FieldType::Url | FieldType::Host)).cloned().collect();
         assert!(!sited.auth.fields.is_empty() && !runs_offline(&sited), "a profile may name a host");
+        let mut ranged = pandoc.clone();
+        ranged.permissions.network_cidrs = v(&["149.154.160.0/20"]);
+        assert!(!runs_offline(&ranged), "it dials addresses");
         let mut served = pandoc;
         served.runtime.mode = RuntimeMode::StdioMcp;
         assert!(!runs_offline(&served));
+    }
+
+    /// The address ranges a run may reach are an audited built-in's own
+    /// (`permissions.network_cidrs`), each checked, once, and never past
+    /// the most there may be; Telegram's server, held in its machine's
+    /// sandbox whichever way it signs in, carries Telegram's alone.
+    #[test]
+    fn a_runs_address_ranges_are_an_audited_built_ins_alone() {
+        const TELEGRAM: [&str; 14] = [
+            "91.108.56.0/22", "91.108.4.0/22", "91.108.8.0/22", "91.108.16.0/22", "91.108.12.0/22", "149.154.160.0/20", "91.105.192.0/23", "91.108.20.0/22", "185.76.151.0/24", "2001:b28:f23d::/48", "2001:b28:f23f::/48",
+            "2001:67c:4e8::/48", "2001:b28:f23c::/48", "2a0a:f280::/32",
+        ];
+        let catalog = bundled();
+        let telegram = catalog.get("telegram").unwrap();
+        for provider in [None, Some("telegram_login"), Some("session_string")] {
+            let row = with_values(1, "telegram", provider, if provider == Some("telegram_login") { &[] } else { &[("api_id", "12345")] });
+            let run = plan_mcp_run(telegram, Some(&row)).unwrap();
+            assert_eq!(run.allowed_cidrs, v(&TELEGRAM), "{provider:?}");
+            assert!(run.proxied && run.allowed_hosts.is_empty() && run.reaches_network() && run.needs_egress_cidrs_feature(), "{provider:?}");
+        }
+        assert!(mcp_needs_egress_cidrs(telegram) && !runs_offline(&telegram.manifest));
+        // Its Connect check runs as its machine's own, held to nothing.
+        assert!(!plan_probe(telegram, None, 1_000).unwrap().needs_egress_cidrs_feature());
+        // The only built-in that names any.
+        let others: Vec<&str> = catalog.iter().filter(|entry| !entry.manifest.permissions.network_cidrs.is_empty()).map(|entry| entry.id.as_str()).collect();
+        assert_eq!(others, ["telegram"]);
+
+        let ranged = |cidrs: &[&str], change: fn(&mut IntegrationManifest)| {
+            let mut entry = telegram.clone();
+            entry.manifest.permissions.network_cidrs = v(cidrs);
+            change(&mut entry.manifest);
+            entry
+        };
+        let odd = ranged(&["149.154.160.0/20", "149.154.160.0/20", " 91.108.4.0/22", "91.108.5.0/22", "10.0.0.0/16", "0.0.0.0/0", "::ffff:149.154.160.0/116", "2A0A:F280::/32", "2a0a:f280::/32"], |_| {});
+        assert_eq!(plan_mcp_run(&odd, None).unwrap().allowed_cidrs, v(&["149.154.160.0/20", "2a0a:f280::/32"]), "each once, checked; the rest never reached");
+        let many: Vec<String> = (0..40).map(|n| format!("8.8.{n}.0/24")).collect();
+        let many = ranged(&many.iter().map(String::as_str).collect::<Vec<_>>(), |_| {});
+        assert_eq!(plan_mcp_run(&many, None).unwrap().allowed_cidrs.len(), NETWORK_CIDRS_MOST);
+        // Not Pill's own, whatever it says: none, though its checks were got past.
+        for custom in [ranged(&["149.154.160.0/20"], |m| m.built_in = false), ranged(&["149.154.160.0/20"], |m| m.tier = IntegrationTier::Custom)] {
+            assert!(manifest_cidrs(&custom.manifest).is_empty() && !mcp_needs_egress_cidrs(&custom));
+        }
     }
 
     /// `#17089`: a run carries the hosts its manifest names

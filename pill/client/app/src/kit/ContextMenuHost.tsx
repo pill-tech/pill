@@ -206,7 +206,9 @@ export function ContextMenuHost(): JSX.Element {
     const at = threadOnScreen() === id;
     const p: Place = { project, screen: { kind: "thread", id } };
     const lines: CtxLine[] = [];
-    if (!at) lines.push({ id: "open", label: "Open", icon: "i-go", run: () => openThread(id, project) });
+    // From the sidebar's list, no step down from the screen beside it (`GoOpts.under`).
+    const inPane = !!el.closest?.(".main");
+    if (!at) lines.push({ id: "open", label: "Open", icon: "i-go", run: () => openThread(id, project, inPane ? undefined : { under: null }) });
     if (!settled) lines.push({ id: "pin", label: pinned ? "Unpin" : "Pin", icon: "i-pin", run: () => void pin(id, !pinned) });
     lines.push({
       id: "move",
