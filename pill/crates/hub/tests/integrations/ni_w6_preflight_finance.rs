@@ -121,8 +121,8 @@ fn stamped(ask: &Ask) -> Option<pill_proto::OutwardActionId> {
     }
 }
 
-fn refund_part() -> Value {
-    json!({ "kind": "preflight_approval", "action": "Refund order 1042", "target": "Acme Corp", "undo": "A refund cannot be undone", "category": "finance", "integration_id": "stripe",
+fn charge_part() -> Value {
+    json!({ "kind": "preflight_approval", "action": "Charge order 1042", "target": "Acme Corp", "undo": "Refund it", "category": "finance", "integration_id": "stripe",
             "line_items": [{ "description": "Order 1042", "amount": 4900 }], "totals": { "currency": "usd", "total": 4900 }, "outward_kind": "payment" })
 }
 
@@ -132,28 +132,32 @@ fn journal_part(credit: i64) -> Value {
             "totals": { "currency": "USD", "debit_total": 25000, "credit_total": credit } })
 }
 
-/// Reads and drafts pass unheld; a live refund is refused until the member
-/// says yes, then goes once: its yes is used, its outward action updated.
+/// Reads and drafts pass unheld; a live charge is refused until the member
+/// says yes, then goes once: its yes is used, its outward action updated. A
+/// refund, whose currency is its charge's and nowhere in the call, never goes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_stripe_refund_waits_on_a_yes_used_once_and_logs_its_outward_action() {
+async fn a_stripe_charge_waits_on_a_yes_used_once_and_logs_its_outward_action() {
     let w = world("ni-w6-stripe").await;
     assert_eq!(preflight::classify_cli("stripe", &argv("refunds list --limit 5")), Gate::Pass);
     assert_eq!(preflight::classify_cli("stripe", &argv("get /v1/balance")), Gate::Pass);
-    let refund = argv("refunds create --charge ch_3PabcdEFGH12345678 --amount 4900");
-    let call = preflight::Call::Cli(&refund);
-    let need = held(preflight::classify_cli("stripe", &refund));
+    let charge = argv("charges create --customer cus_1 --amount 4900 --currency usd");
+    let call = preflight::Call::Cli(&charge);
+    let need = held(preflight::classify_cli("stripe", &charge));
 
     // No approval: refused, saying how to ask.
     let refused = preflight::claim(&w.hub.record, &w.thread, need.clone(), None, call).await.unwrap_err();
     assert!(refused.contains("preflight_approval") && refused.contains("stripe"), "{refused}");
 
-    let ask = w.approved(w.agent(), refund_part()).await;
+    let ask = w.approved(w.agent(), charge_part()).await;
     let oac = stamped(&w.ask(&ask).await).expect("the yes recorded an outward action");
     assert_eq!(w.outward(&oac).await.status, OutwardActionStatus::Open);
 
     // Another amount than the approved one never spends it.
-    let more = argv("refunds create --charge ch_3PabcdEFGH12345678 --amount 9900");
+    let more = argv("charges create --customer cus_1 --amount 9900 --currency usd");
     assert!(preflight::claim(&w.hub.record, &w.thread, need.clone(), None, preflight::Call::Cli(&more)).await.unwrap_err().contains("not the approved"));
+    // Nor does one that names no currency.
+    let unsaid = argv("charges create --customer cus_1 --amount 4900");
+    assert!(preflight::claim(&w.hub.record, &w.thread, need.clone(), None, preflight::Call::Cli(&unsaid)).await.unwrap_err().contains("proves which currency"));
     assert!(w.ask(&ask).await.parts[0].answer.as_ref().unwrap().used.is_none());
     let claimed = preflight::claim(&w.hub.record, &w.thread, need.clone(), None, call).await.expect("claimed");
     assert_eq!((claimed.ask.clone(), claimed.outward_action_id.clone()), (ask.clone(), Some(oac.clone())));
@@ -163,23 +167,34 @@ async fn a_stripe_refund_waits_on_a_yes_used_once_and_logs_its_outward_action() 
     let again = preflight::claim(&w.hub.record, &w.thread, need, None, call).await.unwrap_err();
     assert!(again.contains("already used"), "{again}");
 
-    let out = "{\n  \"id\": \"re_3PabcdEFGH12345678\",\n  \"object\": \"refund\",\n  \"charge\": \"ch_3PabcdEFGH12345678\",\n  \"status\": \"succeeded\"\n}";
+    let out = "{\n  \"id\": \"ch_3PabcdEFGH12345678\",\n  \"object\": \"charge\",\n  \"status\": \"succeeded\"\n}";
     let updated = preflight::enrich(&w.hub.record, &claimed, &preflight::extract(out), preflight::Ended::Done).await;
     assert_eq!(updated, Some(oac.clone()));
     let row = w.outward(&oac).await;
     assert_eq!(row.status, OutwardActionStatus::Resolved);
-    assert!(row.references.iter().any(|r| r == "re_3PabcdEFGH12345678") && row.references.iter().any(|r| r == "USD 49.00"), "{:?}", row.references);
+    assert!(row.references.iter().any(|r| r == "ch_3PabcdEFGH12345678") && row.references.iter().any(|r| r == "USD 49.00"), "{:?}", row.references);
     assert_eq!(row.counterparty, "Acme Corp");
+
+    // A refund never goes, on a yes of its own, whatever currency it names.
+    let mut back = charge_part();
+    back["action"] = json!("Refund order 1042");
+    let given = w.approved(w.agent(), back).await;
+    for words in ["refunds create --charge ch_1 --amount 4900", "refunds create --charge ch_1 --amount 4900 --currency usd"] {
+        let refund = argv(words);
+        let need = held(preflight::classify_cli("stripe", &refund));
+        assert!(preflight::claim(&w.hub.record, &w.thread, need, None, preflight::Call::Cli(&refund)).await.unwrap_err().contains("hosted server"), "{words}");
+    }
+    assert!(w.ask(&given).await.parts[0].answer.as_ref().unwrap().used.is_none(), "a refused call never spends the yes");
 }
 
 /// Two calls at the same moment on one yes: exactly one goes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_calls_never_replay_one_yes() {
     let w = world("ni-w6-concurrent").await;
-    w.approved(w.agent(), refund_part()).await;
-    let refund = argv("refunds create --charge ch_1 --amount 4900");
-    let need = held(preflight::classify_cli("stripe", &refund));
-    let call = preflight::Call::Cli(&refund);
+    w.approved(w.agent(), charge_part()).await;
+    let charge = argv("charges create --customer cus_1 --amount 4900 --currency usd");
+    let need = held(preflight::classify_cli("stripe", &charge));
+    let call = preflight::Call::Cli(&charge);
     let (a, b) = tokio::join!(preflight::claim(&w.hub.record, &w.thread, need.clone(), None, call), preflight::claim(&w.hub.record, &w.thread, need.clone(), None, call));
     assert_eq!([a.is_ok(), b.is_ok()].iter().filter(|ok| **ok).count(), 1, "{a:?} / {b:?}");
 }
@@ -249,10 +264,16 @@ async fn every_hosted_finance_and_signature_server_waits_on_a_yes_used_once() {
     let w = world("ni-w6-hosted").await;
     let finance = |integration: &str, action: &str, facts: Value, total: Option<i64>| json!({ "kind": "preflight_approval", "action": action, "target": "Acme Corp", "undo": "Ask the provider to reverse it", "category": "finance", "integration_id": integration,
         "facts": facts, "totals": { "currency": "USD", "total": total }, "outward_kind": "payment" });
-    let registered = w.send(w.as_member(), "deliverable.register", json!({ "name": "NDA.pdf", "media_type": "application/pdf", "source": { "kind": "provider", "provider": "pandadoc", "external_id": "nda-1" } })).await.expect("registered");
+    // The document's text, kept by the hub and committed as the thread's own.
+    const NDA: &str = "# NDA\n\nBetween Acme and Dana.";
+    let stores = pill_hub::attachments::Stores::under(&w.data);
+    let kept = pill_hub::attachments::keep_bytes(&stores, NDA.as_bytes(), Some("nda.txt"), &pill_hub::attachments::Sender::Owner, T0, 1 << 20).expect("kept");
+    let registered = w.send(w.agent(), "deliverable.register", json!({ "name": "NDA.txt", "media_type": "text/plain", "source": { "kind": "provider", "provider": "pandadoc", "external_id": "doc-1" } })).await.expect("registered");
     let Output::Deliverable { deliverable: pill_proto::DeliverableOut::Registered { deliverable: nda, .. } } = registered.output else { panic!("{:?}", registered.output) };
+    let committed = w.send(w.agent(), "deliverable.commit_revision", json!({ "deliverable": nda, "content_ref": { "kind": "attachment", "attachment": kept.id }, "sha256": kept.sha256, "byte_size": kept.size, "summary": "As sent" })).await.expect("committed");
+    let Output::Deliverable { deliverable: pill_proto::DeliverableOut::Revision { revision, .. } } = committed.output else { panic!("{:?}", committed.output) };
     let signature = json!({ "kind": "preflight_approval", "action": "Send the NDA for signature", "target": "Acme Corp", "undo": "Void the document", "category": "signature", "integration_id": "dev.pill.pandadoc",
-        "facts": [{ "label": "Document ID", "value": "doc-1" }, { "label": "Content date modified", "value": "2026-12-25T10:00:00Z" }], "deliverables": [{ "deliverable": nda.to_string(), "title": "NDA.pdf" }], "signers": [{ "name": "Dana", "email": "dana@example.com", "order": 1 }], "outward_kind": "signature" });
+        "facts": [{ "label": "Document ID", "value": "doc-1" }, { "label": "Content date modified", "value": "2026-12-25T10:00:00Z" }], "deliverables": [{ "deliverable": nda, "revision": revision, "title": "NDA.txt" }], "signers": [{ "name": "Dana", "email": "dana@example.com", "order": 1 }], "outward_kind": "signature" });
     // (server, a read, what passes as a draft, the change, its arguments, its
     // approval, the provider's answer, its id, the outward action after)
     let rows = [
@@ -271,18 +292,25 @@ async fn every_hosted_finance_and_signature_server_waits_on_a_yes_used_once() {
         }
         held(preflight::classify_remote(integration, "a_tool_from_next_year", &json!({})));
         let mut need = held(preflight::classify_remote(integration, tool, &args));
-        // Who a document reaches is read before its yes is spent.
+        // Who a document reaches, and what it says, are read before its yes is spent.
         for read in preflight::hosted::first_reads(&need, &args, &[]).unwrap() {
-            assert_eq!((integration, read.tool), ("pandadoc", "documents_details_get"));
+            assert_eq!(integration, "pandadoc");
+            if read.tool == "documents_content_get" {
+                preflight::hosted::learn(&mut need, &read, &json!({ "content": [{ "type": "text", "text": json!({ "format": "markdown", "content": NDA }).to_string() }] })).unwrap();
+                continue;
+            }
+            assert_eq!(read.tool, "documents_details_get");
             preflight::hosted::learn(&mut need, &read, &json!({ "id": "doc-1", "content_date_modified": "2026-12-25T10:00:00Z", "recipients": [{ "email": "dana@example.com", "recipient_type": "signer", "signing_order": 1 }] })).unwrap();
         }
         let call = preflight::Call::Remote(&args);
         let refused = preflight::claim(&w.hub.record, &w.thread, need.clone(), None, call).await.unwrap_err();
         assert!(refused.contains("preflight_approval") && refused.contains(&format!("`integration_id: \"{integration}\"`")), "{refused}");
 
-        // An agent pins only a Deliverable it sees; this one is the member's.
-        let by = if integration == "pandadoc" { w.as_member() } else { w.agent() };
-        let ask = w.approved(by, part).await;
+        let ask = w.approved(w.agent(), part).await;
+        if integration == "pandadoc" {
+            assert!(preflight::claim(&w.hub.record, &w.thread, need.clone(), None, call).await.unwrap_err().contains("was not read"), "nothing goes on a Deliverable the hub did not read");
+            preflight::resolve_pinned_deliverables(&w.hub.way, &w.thread, &mut need).await.unwrap();
+        }
         let oac = stamped(&w.ask(&ask).await).expect("the yes recorded an outward action");
         let (a, b) = tokio::join!(preflight::claim(&w.hub.record, &w.thread, need.clone(), None, call), preflight::claim(&w.hub.record, &w.thread, need.clone(), None, call));
         assert_eq!([a.is_ok(), b.is_ok()].iter().filter(|ok| **ok).count(), 1, "{integration}: {a:?} / {b:?}");
@@ -297,6 +325,88 @@ async fn every_hosted_finance_and_signature_server_waits_on_a_yes_used_once() {
         assert_eq!(row.status, stands, "{integration}: {row:?}");
         assert!(row.references.iter().any(|r| r == id), "{integration}: {:?}", row.references);
         assert_eq!(row.counterparty, if integration == "pandadoc" { "Dana" } else { "Acme Corp" });
+    }
+}
+
+/// A document goes on the Deliverable the member was asked about, as it was
+/// then: renamed, or given another revision, before the yes or after it, it is
+/// one they may have been shown otherwise. Left alone, it goes; and so it does
+/// on a new ask for what is there now.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_document_never_goes_on_a_deliverable_changed_since_it_was_asked() {
+    const NDA: &str = "# NDA\n\nBetween Acme and Dana.";
+    let w = world("ni-w6-renamed").await;
+    let stores = pill_hub::attachments::Stores::under(&w.data);
+    let own = w.agent();
+    let args = json!({ "document_id": "doc-1" });
+    let mut need = held(preflight::classify_remote("pandadoc", "documents_send", &args));
+    for read in preflight::hosted::first_reads(&need, &args, &[]).unwrap() {
+        let said = if read.tool == "documents_content_get" {
+            json!({ "format": "markdown", "content": NDA })
+        } else {
+            json!({ "id": "doc-1", "content_date_modified": "2026-12-25T10:00:00Z", "recipients": [{ "email": "dana@example.com", "recipient_type": "signer", "signing_order": 1 }] })
+        };
+        preflight::hosted::learn(&mut need, &read, &said).unwrap();
+    }
+    for (change, before) in [("rename", true), ("rename", false), ("commit", true), ("commit", false), ("none", false)] {
+        let kept = pill_hub::attachments::keep_bytes(&stores, NDA.as_bytes(), Some("nda.txt"), &pill_hub::attachments::Sender::Owner, T0, 1 << 20).expect("kept");
+        // Drawn as Markdown while it is named so; any name it is given after is plain.
+        let registered = w.send(own.clone(), "deliverable.register", json!({ "name": if change == "rename" { "NDA.md" } else { "NDA.txt" }, "media_type": "text/plain", "source": { "kind": "artifact", "attachment": kept.id } })).await;
+        let deliverable = match registered.expect("registered").output {
+            Output::Deliverable { deliverable: pill_proto::DeliverableOut::Registered { deliverable, .. } } => deliverable,
+            other => panic!("{other:?}"),
+        };
+        let content = json!({ "deliverable": deliverable, "content_ref": { "kind": "attachment", "attachment": kept.id }, "sha256": kept.sha256, "byte_size": kept.size, "summary": "As sent" });
+        let committed = w.send(own.clone(), "deliverable.commit_revision", content.clone()).await.expect("committed");
+        let Output::Deliverable { deliverable: pill_proto::DeliverableOut::Revision { revision, .. } } = committed.output else { panic!("{:?}", committed.output) };
+        let part = json!({ "kind": "preflight_approval", "action": "Send the NDA for signature", "target": "Acme Corp", "undo": "Void the document", "category": "signature", "integration_id": "pandadoc",
+            "facts": [{ "label": "Document ID", "value": "doc-1" }, { "label": "Content date modified", "value": "2026-12-25T10:00:00Z" }], "deliverables": [{ "deliverable": deliverable, "revision": revision }], "signers": [{ "name": "Dana", "email": "dana@example.com", "order": 1 }], "outward_kind": "signature" });
+        let raise = async |part: Value| {
+            let raised = w.send(own.clone(), "ask.raise", json!({ "thread": w.thread, "title": "Go ahead?", "context": CONTEXT, "blocking": false, "parts": [part] })).await.expect("raised");
+            match raised.output {
+                Output::Raised { ask } => ask.id,
+                other => panic!("{other:?}"),
+            }
+        };
+        let answer = async |ask: &AskId| {
+            w.send(w.as_member(), "ask.answer", json!({ "ask": ask, "part": "p1", "value": { "kind": "yes" }, "through": "web" })).await.expect("answered");
+        };
+        let alter = async || {
+            match change {
+                "rename" => {
+                    w.send(own.clone(), "deliverable.promote", json!({ "deliverable": deliverable, "name": "NDA.txt" })).await.expect("renamed");
+                }
+                "commit" => {
+                    let mut again = content.clone();
+                    again["expect_head"] = json!(revision);
+                    w.send(own.clone(), "deliverable.commit_revision", again).await.expect("committed");
+                }
+                _ => {}
+            }
+        };
+        let id = raise(part.clone()).await;
+        if before {
+            alter().await;
+        }
+        answer(&id).await;
+        if !before {
+            alter().await;
+        }
+        let mut need = need.clone();
+        preflight::resolve_pinned_deliverables(&w.hub.way, &w.thread, &mut need).await.unwrap();
+        let call = preflight::Call::Remote(&args);
+        if change != "none" {
+            let refused = preflight::claim(&w.hub.record, &w.thread, need.clone(), None, call).await.unwrap_err();
+            assert!(refused.contains("after the member was asked"), "{change} {before}: {refused}");
+            assert!(w.ask(&id).await.parts[0].answer.as_ref().unwrap().used.is_none(), "a refused call never spends the yes");
+            // Asked again, of what is there now.
+            let id = raise(part).await;
+            answer(&id).await;
+            preflight::resolve_pinned_deliverables(&w.hub.way, &w.thread, &mut need).await.unwrap();
+            assert_eq!(preflight::claim(&w.hub.record, &w.thread, need, None, call).await.expect("claimed").ask, id, "{change} {before}");
+        } else {
+            assert_eq!(preflight::claim(&w.hub.record, &w.thread, need, None, call).await.expect("claimed").ask, id);
+        }
     }
 }
 

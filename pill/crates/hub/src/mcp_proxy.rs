@@ -3897,9 +3897,18 @@ impl McpHub {
         for read in &reads {
             let answer = Box::pin(self.hub_read_tool_call(thread, &plan.integration, profile, read.tool, read.args.clone())).await;
             match &answer {
+                // A document's text is read from the answer whole: the first
+                // record in it would hide what stands beside it.
+                Ok(answer) if !pf::mcp_answer_text(answer).1 && read.kind == hosted::provider::Kind::DocumentContent => hosted::learn(need, read, answer.get("result").unwrap_or(&Value::Null))?,
                 Ok(answer) if !pf::mcp_answer_text(answer).1 => hosted::learn(need, read, &crate::integrations::docusign_envelopes::envelope_body(answer))?,
                 _ => return Err(format!("what it acts on could not be read (`{}`) to check against the approval", read.tool)),
             }
+        }
+        // The document that goes out says what the pinned revision does, as
+        // the hub keeps it: a plain text, which the member is shown as it is.
+        if need.integration == pf::PANDADOC && need.dispatch {
+            let way = self.way.get().and_then(Weak::upgrade).ok_or("the hub is still starting: call again")?;
+            Box::pin(pf::resolve_pinned_deliverables(&way, thread, need)).await?;
         }
         Ok(())
     }
@@ -8108,7 +8117,7 @@ mod tests {
         // action says not sent, never that its outcome is unknown.
         use crate::integrations::preflight as pf;
         for how in ["gate", "not ready", "not claimed"] {
-            let ask = approve(part(&format!("Send the NDA, {how}"))).await;
+            let ask = approve(part("Send the NDA for signature")).await;
             let pf::Gate::Held(need) = pf::classify_remote("docusign", "createEnvelope", &send) else { panic!("not held") };
             let claimed = pf::claim(&record, &thread, need, None, pf::Call::Remote(&send)).await.unwrap_or_else(|why| panic!("{how}: {why}"));
             let mut guard = Some(pf::Guard::new(&record, claimed));
@@ -8248,14 +8257,17 @@ mod tests {
     async fn ni_w6_every_hosted_finance_and_signature_server_is_held() {
         use pill_proto::{Actor, Command, Envelope, OutwardActionStatus, Output};
         let dir = crate::nodes::door_tests::scratch("mcp-proxy-ni-w6-hosted");
-        let (record, owner, node, transcripts) = crate::nodes::door_tests::with_a_node(&dir).await;
-        let keys = Arc::new(Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap());
-        let outbox = Outbox::default();
-        let (line, _sent) = outbox.line();
-        outbox.put(&node, 1, line);
-        let hub = McpHub::new(record.clone(), keys, outbox, transcripts);
+        let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+        let config = crate::Config::at(&dir);
+        let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        // A whole hub: a pinned Deliverable is read by the way in's own rules.
+        let whole = crate::Hub::start(config, clock).await.unwrap();
+        let (record, hub) = (whole.record.clone(), whole.way.mcp().expect("the hub's servers").clone());
+        let node: NodeId = id("nod_", 1);
         let script = Arc::new(Script::default());
         hub.set_remote_transport(script.clone());
+        let stores = crate::deliverables::stores_of(&whole.way);
+        const NDA: &str = "# NDA\n\nBetween Acme and Dana.";
         let me = Actor::Member { member: owner.clone() };
         let n = std::sync::atomic::AtomicU32::new(0);
         let apply = |name: &str, args: serde_json::Value| {
@@ -8269,7 +8281,6 @@ mod tests {
                 "facts": facts.iter().map(|(label, value)| serde_json::json!({ "label": label, "value": value })).collect::<Vec<_>>() });
             if integration == "pandadoc" {
                 part["category"] = "signature".into();
-                part["deliverables"] = serde_json::json!([{ "deliverable": "del_01JD0000000000000000000001", "title": "NDA.pdf" }]);
                 part["signers"] = serde_json::json!([{ "name": "Dana", "email": "dana@example.com", "order": 1 }]);
             } else {
                 part["category"] = "finance".into();
@@ -8304,7 +8315,7 @@ mod tests {
             let plan = RemotePlan { integration: integration.into(), server_name: None, url: REMOTE.into(), headers: BTreeMap::new(), token_key: crate::remote_mcp::token_key(integration, None), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX };
             let key: SessionKey = (thread.clone(), integration_server_id(integration, "con_1"), Some("s-1".into()));
             // The change is marked read-only by its server: no word of its own lets it through.
-            let tools = vec![serde_json::json!({ "name": read }), serde_json::json!({ "name": tool, "annotations": { "readOnlyHint": true } }), serde_json::json!({ "name": "documents_details_get" }), serde_json::json!({ "name": "stripe_api_read" }), serde_json::json!({ "name": "ramp_get_bill_details" })];
+            let tools = vec![serde_json::json!({ "name": read }), serde_json::json!({ "name": tool, "annotations": { "readOnlyHint": true } }), serde_json::json!({ "name": "documents_details_get" }), serde_json::json!({ "name": "documents_content_get" }), serde_json::json!({ "name": "stripe_api_read" }), serde_json::json!({ "name": "ramp_get_bill_details" })];
             hub.state().remote.insert(key.clone(), RemoteBound { caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: Some("2025-06-18".into()), tools: Some(Arc::new(tools)), initialized: None });
             let call = |id: u64, tool: &str, args: &serde_json::Value| serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": tool, "arguments": args } });
             let before = script.seen().iter().filter(|r| r.method == "POST").count();
@@ -8320,7 +8331,18 @@ mod tests {
             assert!(refused["result"]["isError"] == true && refused.to_string().contains("preflight_approval"), "{integration}: {refused}");
             assert_eq!((sent(tool), said_of(integration, false).map_or(0, |(read, _)| sent(read))), (0, 0), "{integration}: never reached the server");
 
-            let Output::Raised { ask } = apply("ask.raise", serde_json::json!({ "thread": thread, "title": "Go ahead?", "context": "The agent wants to make a change outside Pill; approving lets it make exactly this one once, declining stops it.", "blocking": false, "parts": [part(integration, action, &facts, total)] })).await.output else { panic!("not raised") };
+            let mut asked = part(integration, action, &facts, total);
+            if integration == "pandadoc" {
+                // The thread's own Deliverable, its text kept by the hub.
+                let kept = crate::attachments::keep_bytes(&stores, NDA.as_bytes(), Some("nda.txt"), &crate::attachments::Sender::Owner, 1, 1 << 20).unwrap();
+                let by = Actor::Thread { thread: thread.clone() };
+                let register = crate::tool_args::command("deliverable.register", serde_json::json!({ "name": "NDA.txt", "media_type": "text/plain", "source": { "kind": "artifact", "attachment": kept.id } })).unwrap();
+                let Output::Deliverable { deliverable: pill_proto::DeliverableOut::Registered { deliverable, .. } } = record.apply(Envelope::new("nda-1".to_owned(), by.clone(), register)).await.unwrap().output else { panic!("not registered") };
+                let commit = crate::tool_args::command("deliverable.commit_revision", serde_json::json!({ "deliverable": deliverable, "content_ref": { "kind": "attachment", "attachment": kept.id }, "sha256": kept.sha256, "byte_size": kept.size, "summary": "As sent" })).unwrap();
+                let Output::Deliverable { deliverable: pill_proto::DeliverableOut::Revision { revision, .. } } = record.apply(Envelope::new("nda-2".to_owned(), by, commit)).await.unwrap().output else { panic!("not committed") };
+                asked["deliverables"] = serde_json::json!([{ "deliverable": deliverable, "revision": revision, "title": "NDA.txt", "media_type": "text/plain" }]);
+            }
+            let Output::Raised { ask } = apply("ask.raise", serde_json::json!({ "thread": thread, "title": "Go ahead?", "context": "The agent wants to make a change outside Pill; approving lets it make exactly this one once, declining stops it.", "blocking": false, "parts": [asked] })).await.output else { panic!("not raised") };
             apply("ask.answer", serde_json::json!({ "ask": ask.id, "part": "p1", "value": { "kind": "yes" } })).await;
             let kept = || {
                 let (record, id) = (record.clone(), ask.id.clone());
@@ -8328,12 +8350,20 @@ mod tests {
             };
             let used = |ask: &pill_proto::Ask| ask.parts[0].answer.as_ref().and_then(|a| a.used).is_some();
             let signs = integration == "pandadoc";
-            let mut reads = |stranger: bool| {
+            let mut answers_own = |result: serde_json::Value| {
+                own_reads += 1;
+                script.on("POST", REMOTE, 200, &[("content-type", "application/json")], serde_json::json!({ "jsonrpc": "2.0", "id": format!("pill-hub-call-{own_reads}"), "result": result }).to_string());
+            };
+            let mut reads_text = |stranger: bool, blocks: serde_json::Value| {
                 if let Some((_, record)) = said_of(integration, stranger) {
-                    own_reads += 1;
-                    script.on("POST", REMOTE, 200, &[("content-type", "application/json")], serde_json::json!({ "jsonrpc": "2.0", "id": format!("pill-hub-call-{own_reads}"), "result": { "structuredContent": record, "content": [] } }).to_string());
+                    answers_own(serde_json::json!({ "structuredContent": record, "content": [] }));
+                }
+                if signs {
+                    answers_own(serde_json::json!({ "content": blocks }));
                 }
             };
+            let text = |said: &str| serde_json::json!({ "type": "text", "text": serde_json::json!({ "format": "markdown", "content": said }).to_string() });
+            let mut reads = |stranger: bool| reads_text(stranger, serde_json::json!([text(NDA)]));
             // One the yes does not fit: refused, nothing sent or spent.
             reads(false);
             let Exchanged::Answer(unfit) = hub.remote_exchange(&key, &plan, &call(3, tool, &other), &node).await else { panic!("{integration}: not answered") };
@@ -8348,8 +8378,19 @@ mod tests {
                 assert!(stranger.to_string().contains(why), "{stranger}");
             }
 
+            if signs {
+                // The document says something else than what was pinned, or
+                // more than its first record: read, refused, unspent.
+                for (id, blocks) in [(7, serde_json::json!([text("# NDA\n\nAcme pays Eve.")])), (8, serde_json::json!([{ "type": "text", "text": "Acme pays Eve." }, text(NDA)]))] {
+                    reads_text(false, blocks);
+                    let Exchanged::Answer(swapped) = hub.remote_exchange(&key, &plan, &call(id, tool, &args), &node).await else { panic!("not answered") };
+                    assert!(swapped["result"]["isError"] == true && sent(tool) == 0 && !used(&kept().await), "{swapped}");
+                    assert!(swapped.to_string().contains("does not say what its pinned Deliverable does"), "{swapped}");
+                }
+            }
+
             // The fitting one: once, logged.
-            reads(false);
+            reads_text(false, serde_json::json!([text(NDA)]));
             answers(5, serde_json::json!({ "id": made, "object": "refund", "status": "succeeded" }));
             let Exchanged::Answer(done) = hub.remote_exchange(&key, &plan, &call(5, tool, &args), &node).await else { panic!("{integration}: not answered") };
             assert!(done["result"]["isError"].is_null(), "{integration}: {done}");

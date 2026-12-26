@@ -10,8 +10,8 @@ use super::super::*;
 use super::{Act, Each, Hosted, Known, SaidIn, Units};
 
 /// A decimal in units of 10⁻¹², exact.
-pub(super) type Decimal = i128;
-pub(super) const ONE: Decimal = 1_000_000_000_000;
+pub(in super::super) type Decimal = i128;
+pub(in super::super) const ONE: Decimal = 1_000_000_000_000;
 
 /// The most characters of a fact's label and value the approval card draws
 /// (`preflightApproval.ts` `readFact`): what it cuts, the member never saw.
@@ -55,7 +55,7 @@ const LINE_LISTS: [&str; 5] = ["items", "lineitems", "invoiceitems", "lines", "a
 /// A plain amount (`500`, `"49.00"`): never signed, grouped, in scientific
 /// notation or with a currency's sign, none of which are read the same way
 /// everywhere.
-pub(super) fn decimal(value: &Value) -> Option<Decimal> {
+pub(in super::super) fn decimal(value: &Value) -> Option<Decimal> {
     let text = match value {
         Value::Number(n) => n.to_string(),
         Value::String(s) => s.trim().to_owned(),
@@ -199,6 +199,10 @@ pub struct Stated {
     off: Vec<Decimal>,
     subtotals: Vec<Decimal>,
     currencies: BTreeSet<String>,
+    /// The currencies a price has other amounts in (Stripe's
+    /// `currency_options`): any but the approved one refuses the call, and none
+    /// says which currency the call's own amount is in.
+    options: BTreeSet<String>,
     /// An amount whose own key says it is in US dollars (`amount_usd`), and
     /// one whose key says nothing of it.
     in_usd: bool,
@@ -297,6 +301,7 @@ impl Walk<'_> {
         match self.said_in {
             SaidIn::Keys(keys) => at.last().is_some_and(|key| keys.contains(&key.as_str())),
             SaidIn::Paths(paths) => paths.iter().any(|own| stands_at(at, own)),
+            SaidIn::Under { root, keys } => at.len() >= 2 && at[0] == root && at.last().is_some_and(|key| keys.contains(&key.as_str())),
             SaidIn::Record | SaidIn::Nowhere => false,
         }
     }
@@ -307,7 +312,7 @@ impl Walk<'_> {
         usd && match self.said_in {
             SaidIn::Keys(_) => true,
             SaidIn::Paths(paths) => paths.iter().any(|own| stands_at(at, own)),
-            SaidIn::Record | SaidIn::Nowhere => false,
+            SaidIn::Under { .. } | SaidIn::Record | SaidIn::Nowhere => false,
         }
     }
 
@@ -354,6 +359,13 @@ impl Walk<'_> {
             if let Some(code) = v.as_str().filter(|c| self.money && !c.trim().is_empty() && self.says_currency(&at) && !self.says_usd(&at)) {
                 self.out.currencies.insert(code.trim().to_ascii_uppercase());
                 continue;
+            }
+            // Stripe names the currency of a price's other amounts by the key
+            // they stand under, among an operation's own parameters.
+            if let SaidIn::Under { root, .. } = self.said_in {
+                if v.is_object() && path.len() >= 2 && path[0] == root && path.last().is_some_and(|p| p == "currency_options") {
+                    self.out.options.insert(key.trim().to_ascii_uppercase());
+                }
             }
             // Its server's own discount, spelled and placed as it reads one.
             let off = self.off.iter().any(|own| stands_at(&at, own));
@@ -538,7 +550,7 @@ pub(in super::super) fn minor_digits(currency: &str) -> u32 {
 /// The digits Stripe writes a currency's amounts with
 /// (<https://docs.stripe.com/currencies>): ISK and UGX keep two, always `00`.
 fn stripe_digits(currency: &str) -> u32 {
-    match currency {
+    match currency.trim().to_ascii_uppercase().as_str() {
         "ISK" | "UGX" => 2,
         code => minor_digits(code),
     }
@@ -565,6 +577,12 @@ fn on_card(amount: Decimal, units: Units, currency: &str) -> Result<i64, String>
         });
     }
     i64::try_from(scaled / one).map_err(|_| TOO_LARGE.to_owned())
+}
+
+/// An amount as Stripe writes it (its API, and so its CLI too), in the
+/// approval's minor units: ISK 4900 is `490000` to Stripe.
+pub(in super::super) fn stripe_on_card(amount: Decimal, currency: &str) -> Result<i64, String> {
+    on_card(amount, Units::Minor, currency)
 }
 
 /// How many funds of the same amount the call makes.
@@ -602,7 +620,7 @@ pub(super) fn amounts_fit(stated: &Stated, args: &Value, need: &Need, hosted: &H
         let places = hosted.amount_at.iter().map(|at| format!("`{at}`")).collect::<Vec<_>>().join(" or ");
         return Err(format!("`{}` names no amount in {places}: name it there (one that names none moves all of it)", need.op));
     }
-    let currencies: BTreeSet<&str> = stated.currencies.iter().map(String::as_str).chain(hosted.known.iter().filter_map(|k| k.currency.as_deref())).chain((any && (hosted.dollars || stated.in_usd)).then_some("USD")).collect();
+    let currencies: BTreeSet<&str> = stated.currencies.iter().chain(&stated.options).map(String::as_str).chain(hosted.known.iter().filter_map(|k| k.currency.as_deref())).chain((any && (hosted.dollars || stated.in_usd)).then_some("USD")).collect();
     if let Some(other) = currencies.iter().find(|c| **c != currency) {
         return Err(format!("the call's currency `{other}` is not the approved `{currency}`"));
     }
@@ -620,6 +638,7 @@ pub(super) fn amounts_fit(stated: &Stated, args: &Value, need: &Need, hosted: &H
     if !elsewhere && (stated.unsaid || !stated.in_usd) {
         return Err(match hosted.said_in {
             SaidIn::Paths(paths) => format!("nothing says the call's amount is in `{currency}`: `{}` reads its currency in {}, and nowhere else", need.op, paths.iter().map(|p| format!("`{p}`")).collect::<Vec<_>>().join(" or ")),
+            SaidIn::Under { root, keys } => format!("nothing says the call's amount is in `{currency}`: `{}` reads its currency in {} inside `{root}`, and nowhere else", need.op, keys.iter().map(|k| format!("`{k}`")).collect::<Vec<_>>().join(" or ")),
             SaidIn::Keys(keys) => format!("nothing says the call's amount is in `{currency}`: Pill reads it in {}, where the tool's own arguments have it. If they do not, add none, and make the change in {}", keys.iter().map(|k| format!("`{k}`")).collect::<Vec<_>>().join(" or "), provider_word(need.integration)),
             SaidIn::Record | SaidIn::Nowhere => format!("nothing says the call's amount is in `{currency}`, and `{}` takes no currency: add none, and make the change in {}", need.op, provider_word(need.integration)),
         });

@@ -1,6 +1,6 @@
 # Audit: PandaDoc (`dev.pill.pandadoc`)
 
-Audited 2026-12-23. The checks below are unauthenticated: no PandaDoc account was used.
+Audited 2026-12-23; how Pill checks a send, 2026-12-26. The checks below are unauthenticated: no PandaDoc account was used.
 
 ## Upstream and provenance
 
@@ -41,8 +41,28 @@ For both regions:
 PandaDoc documents what each scope allows: `read` and `documents:read` view the account, documents and templates; `write` and `documents:edit` create and edit them; `documents:send` sends for signature and sends reminders. So each level asks for its own scopes:
 
 - **Read-only** asks for `["read", "documents:read"]` with `read_only_enforcement: "both"`: the hub asks for those alone, refuses a token answer that names a wider grant, and also lists and calls only tools PandaDoc marks `readOnlyHint: true` (never `destructiveHint: true`). `require_granted_scope` is left off, so a token answer that leaves `scope` out is taken as granting what was asked for; the tool-annotation check applies either way. That PandaDoc's server refuses a write with a Read-only token follows from its scope documentation and has not been tried signed in.
-- **Standard** asks for `["read", "write", "documents:read", "documents:edit", "documents:send"]`. It can send legally binding signature requests to people outside the workspace, so the safety notes tell agents to show the document, recipients and message and get the member's explicit approval before sending, and to confirm reminders, status changes, recipient changes, archiving, deletions, a changed approval workflow, and replaced quote lines or template roles (`agent_hints.safety_notes`). Pill holds a send, a reminder, a change of recipients and every other write until the member approves a pre-flight (`crates/hub/src/integrations/preflight/hosted.rs`), and reads the document (`documents_details_get`) before a send to check its recipients, who signs and who is copied, their order and when its content last changed against it. A contact given by id is looked up by the signer's email (`contacts_list`); a contact group is refused, with an email of its own or without, and so is an approver, whom an approval cannot say. A recipient who is texted the document too is named with their number. The pinned Deliverable is not compared with the document's content, and nothing follows a sent document's signing, so its outward action stays open. Reads and new drafts pass. A workspace or role whose Approvals is anything but "Accept everything" can ask before a call.
+- **Standard** asks for `["read", "write", "documents:read", "documents:edit", "documents:send"]`. It can send legally binding signature requests to people outside the workspace, so the safety notes tell agents to show the document, recipients and message and get the member's explicit approval before sending, and to confirm reminders, status changes, recipient changes, archiving, deletions, a changed approval workflow, and replaced quote lines or template roles (`agent_hints.safety_notes`). Pill holds a send, a reminder, a change of recipients and every other write until the member approves a pre-flight (`crates/hub/src/integrations/preflight/hosted.rs`), and reads the document (`documents_details_get`) before a send to check its recipients, who signs and who is copied, their order and when its content last changed against it. A contact given by id is looked up by the signer's email (`contacts_list`); a contact group is refused, with an email of its own or without, and so is an approver, whom an approval cannot say. A recipient who is texted the document too is named with their number. The document's text is checked too ("What a send is checked against", below). Nothing follows a sent document's signing, so its outward action stays open. Reads and new drafts pass. A workspace or role whose Approvals is anything but "Accept everything" can ask before a call.
 - No `admin` level.
+
+## What a send is checked against
+
+`documents_send` goes out only on an approval that pins one Deliverable at an explicit, committed `revision`. Before the approval is used, over the member's own signed-in session and with no other address fetched, the hub:
+
+1. reads `documents_details_get`: recipients, signing order, and `content_date_modified`, which the approval names;
+2. reads `documents_content_get` with `content_format: "markdown"`, and hashes the text (SHA-256, with line ends as `\n` and none after the last line). An answer that is empty, is not text alone, holds two different texts, is of another document or version, or carries any field Pill does not know, whatever it says and wherever in the answer it stands (it may mean the text is cut short), refuses the send;
+3. reads the pinned revision's own bytes from the hub's store and checks their size and SHA-256 against the revision, never trusting what the revision says of itself. The Deliverable is `text/plain`, of the thread's own project, and not archived, and its file is one the thread may read. Pill picks how to show a file by its extension before its type, so one whose name, or whose path on a machine, ends in any extension but `.txt` is refused as well (`NDA.md` would open as a drawn preview, which leaves text out). Its text, hashed the same way, must be the document's. Where the Deliverable is itself a provider's document, it must be this PandaDoc document.
+
+A Deliverable renamed, given another revision or changed in any other way after the member was last asked refuses the send, whether that was before the yes or after it: ask again. So the member is shown the document's Markdown as plain source, not as a drawn preview, and approves the very text that is compared.
+
+What this cannot do:
+
+- **Documents without text.** An uploaded or scanned PDF that `documents_content_get` gives no text for is refused, never sent unchecked. A PDF Deliverable is refused too: send such a document from PandaDoc.
+- **An edit in between.** `documents_send` takes no version to send, so an edit made in PandaDoc between Pill's read and PandaDoc's send goes out unseen.
+- **Only what the text says.** Pictures, layout, and whatever else PandaDoc leaves out of that text are not compared. It has not been verified whether that text includes the values filled into a document's fields, or its pricing tables; filling a draft's fields needs no approval.
+- **Characters that draw nothing.** An invisible character, or one that turns the direction of a text, is compared like any other. How Pill's text view shows one has not been verified.
+- **PandaDoc's word.** PandaDoc prepares the text itself, and its API can answer that it is not ready yet. Pill cannot tell a text that lags behind a recent edit from the current one.
+
+The tool's arguments and answer are taken from public pages (https://developers.pandadoc.com/reference/get-document-content for `format` and `content`, and a third party's list of the tool's inputs for `content_format`), and have not been tried signed in. Were they otherwise, the send would be refused.
 
 ## Runtime review
 
@@ -64,4 +84,4 @@ PandaDoc's hosted server signs in with one click, keeps no long-lived key, and s
 
 ## Re-audit
 
-Re-check both regions' RFC 9728/8414 metadata and scopes when PandaDoc changes its MCP documentation, and confirm `readOnlyHint` annotations in a signed-in `tools/list`. With a Read-only sign-in, also send a write call straight to the server and confirm PandaDoc refuses it.
+Confirm `documents_content_get`'s input and answer in a signed-in session, and send one approved text document. Re-check both regions' RFC 9728/8414 metadata and scopes when PandaDoc changes its MCP documentation, and confirm `readOnlyHint` annotations in a signed-in `tools/list`. With a Read-only sign-in, also send a write call straight to the server and confirm PandaDoc refuses it.

@@ -100,27 +100,50 @@ fn yes(integration: &str, action: &str, currency: &str, total: Option<i64>, fact
     .unwrap()
 }
 
+const NDA: &str = "del_01JD0000000000000000000001";
+const NDA_REVISION: &str = "rev_01JD0000000000000000000001";
+/// What the NDA says, in PandaDoc and in the Deliverable pinned for it.
+const NDA_TEXT: &str = "# NDA\n\nBetween **Acme** and **Dana**.";
+
+/// PandaDoc's answer to a read of a document's text.
+fn says(text: &str) -> Value {
+    json!({ "format": "markdown", "content": text })
+}
+
+/// The Deliverable [`signed`] pins, as the hub read it.
+fn pinned(text: &str) -> PinnedDeliverable {
+    PinnedDeliverable { norm_sha256: pill_proto::sha256_hex(provider::normalize_doc_text(text).as_bytes()), changed: pill_proto::Revision::ZERO, provider: None, external_id: None, external_version: None }
+}
+
 /// A signature approval: its signers as (email, role, order), its facts; a
-/// Deliverable pinned.
+/// Deliverable pinned at its revision.
 fn signed(action: &str, signers: &[(&str, &str, Option<u16>)], facts: &[(&str, &str)]) -> PartSpec {
     serde_json::from_value(json!({
         "kind": "preflight_approval", "action": action, "target": "Acme", "undo": "Void it", "category": "signature", "integration_id": "pandadoc",
         "facts": facts.iter().map(|(label, value)| json!({ "label": label, "value": value })).collect::<Vec<_>>(),
-        "deliverables": [{ "deliverable": "del_01JD0000000000000000000001", "title": "NDA.pdf" }],
+        "deliverables": [{ "deliverable": NDA, "revision": NDA_REVISION, "title": "NDA" }],
         "signers": signers.iter().map(|(email, role, order)| json!({ "name": email, "email": email, "role": role, "order": order })).collect::<Vec<_>>(),
     }))
     .unwrap()
 }
 
 /// Whether a yes fits a call, each of the reads the hub makes first answered
-/// in turn.
+/// in turn. A document sent says what its pinned Deliverable does, where its
+/// text is no part of `answers`.
 fn fits_read(spec: &PartSpec, integration: &str, tool: &str, args: &Value, answers: &[Value]) -> Result<(), String> {
     let mut need = need(integration, tool, args);
     let PartSpec::PreflightApproval { signers, .. } = spec else { panic!() };
     let emails: Vec<String> = signers.iter().filter_map(|s| s.email.clone()).collect();
     let reads = first_reads(&need, args, &emails)?;
+    let mut answers = answers.to_vec();
+    if need.dispatch {
+        need.hosted.as_mut().unwrap().pinned_deliverables.insert((NDA.parse().unwrap(), NDA_REVISION.parse().unwrap()), Ok(pinned(NDA_TEXT)));
+        if answers.len() == 1 {
+            answers.push(says(NDA_TEXT));
+        }
+    }
     assert_eq!(reads.len(), answers.len(), "{tool}: {reads:?}");
-    for (read, answer) in reads.iter().zip(answers) {
+    for (read, answer) in reads.iter().zip(&answers) {
         // What the hub reads is itself unheld.
         assert!(passes(integration, read.tool, &read.args), "{read:?}");
         learn(&mut need, read, answer)?;
@@ -779,8 +802,8 @@ fn f11_a_record_still_under_way_is_not_done() {
     let gone = |deleted: Value| ends("DeleteInvoicesInvoice", json!({ "invoice": "in_1" }), json!({ "id": "in_1", "object": "invoice", "deleted": deleted }));
     assert_eq!((gone(json!(true)), gone(json!(false)), gone(Value::Null)), (Done, Unknown, Unknown));
     // One Pill has no words for says nothing, whatever it gives back.
-    for record in [json!({ "id": "cus_1", "object": "customer" }), json!({ "id": "re_1", "object": "refund", "status": "succeeded" })] {
-        assert_eq!(ends("PostCustomers", json!({ "email": "dana@example.com" }), record), Unknown);
+    for record in [json!({ "id": "rsv_1", "object": "radar.value_list" }), json!({ "id": "re_1", "object": "refund", "status": "succeeded" })] {
+        assert_eq!(ends("PostRadarValueLists", json!({ "alias": "vip" }), record), Unknown);
     }
     // Two records that disagree.
     let refund = need(STRIPE, "stripe_api_write", &write("PostRefunds", json!({ "charge": CHARGE })));
@@ -855,10 +878,30 @@ fn e2_an_action_that_says_the_opposite_is_no_yes() {
     let refunded = |action: &str| fits_read(&stripe_yes(action, "usd", Some(4_900), &[("Charge", CHARGE)]), STRIPE, "stripe_api_write", &refund, std::slice::from_ref(&record));
     assert_eq!(refunded("Refund order 1042"), Ok(()));
     no(refunded("Hold the refund for order 1042"), "does not begin with this operation");
+    for ordinary in ["Refund Dana for the cotton T-shirt", "Refund invoice no. 12", "Refund order no 1042"] {
+        assert_eq!(refunded(ordinary), Ok(()), "{ordinary}");
+    }
+    for denied in ["Refund no order", "Refund order 1042: it isn't approved", "Refund order 1042, it isn\u{2019}t due", "Refund order 1042, it isnt due", "Refund order 1042? You cant", "Refund isn`t approved", "Refund isn\u{00B4}t approved", "Refund isn\u{2032}t approved", "Refund wont be made", "Refund order 1042 no longer"] {
+        no(refunded(denied), "not to happen");
+    }
     // Nor on a tool named whole.
     let wire = json!({});
     for action in ["Block some_tool", "Never run some_tool", "Stop some_tool"] {
         no(fits(&yes(BREX, action, "USD", None, &[]), BREX, "some_tool", &wire), "begin it with `Run`");
+    }
+}
+
+#[test]
+fn s4_a_denial_is_told_from_a_number_and_a_shirt() {
+    for (said, denied) in [
+        ("cotton T-shirt", false), ("Invoice no. 12", false), ("Order no 1042", false), ("Order no. INV-12", false), ("PayPal account no 4", false), ("Student discount", false), ("Refund 'order 12'", false), ("Pay Ant's bill", false),
+        ("Make no payment", true), ("No longer pay", true), ("Approve no refund", true), ("Send no NDA", true), ("Pay no 5 invoices", true), ("Authorise invoice, no 2 payments", true), ("Invoice no one", true),
+        ("can't", true), ("won\u{2019}t", true), ("Don\u{2018}t", true), ("cant", true), ("DOESNT", true), ("mustnt", true), ("cannot", true), ("do not", true), ("never", true),
+        // An apostrophe as it is typed: a backtick, an acute accent, a prime.
+        ("Refund isn`t approved", true), ("Refund isn\u{00B4}t approved", true), ("Refund isn\u{2032}t approved", true), ("WON`T", true), ("`not` approved", true),
+        ("Invoice `12`", false), ("`Invoice` no 12", false), ("Pay invoice no `12`", false), ("cotton `T` shirt", false), ("Run `create_payment`", false), ("5\u{2032} table", false),
+    ] {
+        assert_eq!(denies(said), denied, "{said}");
     }
 }
 
@@ -1304,4 +1347,384 @@ fn r4_a_tool_of_two_ways_is_told_by_the_one_it_is_sent() {
 fn a_price_by_its_old_name_is_refused() {
     let subscribe = write("PostSubscriptions", json!({ "customer": "cus_Acme", "items": [{ "plan": "plan_1Basic" }, { "price": "price_1Extra" }] }));
     assert!(first_reads(&need(STRIPE, "stripe_api_write", &subscribe), &subscribe, &[]).unwrap_err().contains("old `plan`"));
+}
+
+// ------------------------- the preflight hardening wave (#75440, items 1 and 4)
+
+/// One PandaDoc send, from its two reads to its fit: `text` answers the second,
+/// `held` is the pinned Deliverable as the hub read it, and `change` edits the
+/// approval.
+fn sends(text: Value, held: Option<Result<PinnedDeliverable, String>>, change: impl FnOnce(&mut Vec<PreflightDeliverable>)) -> Result<(), String> {
+    let args = json!({ "document_id": "doc-1" });
+    let mut need = need(PANDADOC, "documents_send", &args);
+    let mut yes = signed("Send the NDA for signature", &[("dana@example.com", "", Some(1))], &[("Document ID", "doc-1"), ("Content date modified", "2026-12-25T10:00:00Z")]);
+    if let PartSpec::PreflightApproval { deliverables, .. } = &mut yes {
+        change(deliverables);
+    }
+    let reads = first_reads(&need, &args, &[])?;
+    learn(&mut need, &reads[0], &document(json!([{ "email": "dana@example.com", "recipient_type": "signer", "signing_order": 1 }])))?;
+    learn(&mut need, &reads[1], &text)?;
+    if let Some(held) = held {
+        need.hosted.as_mut().unwrap().pinned_deliverables.insert((NDA.parse().unwrap(), NDA_REVISION.parse().unwrap()), held);
+    }
+    approval_fits(&yes, &need, None, &Call::Remote(&args))
+}
+
+#[test]
+fn h1_a_document_is_read_whole_before_it_is_sent() {
+    let args = json!({ "document_id": "doc-1" });
+    let reads = first_reads(&need(PANDADOC, "documents_send", &args), &args, &[]).unwrap();
+    assert_eq!(reads.iter().map(|r| r.tool).collect::<Vec<_>>(), ["documents_details_get", "documents_content_get"]);
+    // PandaDoc refuses a read that names no format.
+    assert_eq!(reads[1].args, json!({ "document_id": "doc-1", "content_format": "markdown" }));
+    let ask = |text: Value| sends(text, Some(Ok(pinned(NDA_TEXT))), |_| {});
+    let block = |text: &str| json!({ "type": "text", "text": text });
+    let mcp = |blocks: Value| json!({ "content": blocks });
+    let nested = |times: usize| (0..times).fold(json!(NDA_TEXT), |inner, n| if n == 0 { json!({ "result": inner }) } else { json!({ "result": inner.to_string() }) });
+    assert_eq!(ask(nested(3)), Ok(()));
+    // Records inside one another, by the one name a server puts round one.
+    let within = |name: &str, times: usize| (0..times).fold(says(NDA_TEXT), |inner, _| json!({ name: inner }));
+    for times in 0..=4 {
+        assert_eq!(ask(json!({ "structuredContent": within("result", times) })), Ok(()), "{times}");
+        assert_eq!(ask(mcp(json!([block(&within("result", times.min(3)).to_string())]))), Ok(()), "{times}");
+    }
+    for times in 5..8 {
+        no(ask(json!({ "structuredContent": within("result", times) })), "more records than Pill opens");
+        no(ask(mcp(json!([block(&within("result", times).to_string())]))), "more records than Pill opens");
+    }
+    // By any other, once or under a known one: what it means is not known.
+    for name in ["partial", "preview", "draft", "data", "document", "previous_version", "Result"] {
+        for wrapped in [within(name, 1), within(name, 2), json!({ "result": within(name, 1) }), json!({ name: within("result", 1) }), json!({ name: { "result": NDA_TEXT } })] {
+            for answer in [json!({ "structuredContent": wrapped }), mcp(json!([block(&wrapped.to_string())])), wrapped.clone()] {
+                no(ask(answer), &format!("`{name}`, which Pill does not know"));
+            }
+        }
+    }
+    // The same text, in each shape a server gives one.
+    for same in [
+        says(NDA_TEXT),
+        says(&format!("{}\r\n", NDA_TEXT.replace('\n', "\r\n"))),
+        json!(NDA_TEXT),
+        json!({ "markdown": NDA_TEXT, "text": format!("{NDA_TEXT}\n") }),
+        json!({ "body": NDA_TEXT, "next": null }),
+        json!({ "isError": false, "document_id": "doc-1", "content_date_modified": "2026-12-25T10:00:00Z", "structuredContent": says(NDA_TEXT), "content": [block(&says(NDA_TEXT).to_string())] }),
+        json!({ "content": [{ "type": "text", "text": NDA_TEXT, "annotations": { "audience": ["user"] } }], "structuredContent": null }),
+        json!({ "document_id": "doc-1", "content_date_modified": "2026-12-25T10:00:00Z", "content": NDA_TEXT }),
+        mcp(json!([block(NDA_TEXT)])),
+        mcp(json!([block("# NDA\n"), block("Between **Acme** and **Dana**.")])),
+        mcp(json!([block(&says(NDA_TEXT).to_string())])),
+        json!({ "structuredContent": says(NDA_TEXT), "content": [] }),
+        json!({ "structuredContent": says(NDA_TEXT), "content": [block(&says(NDA_TEXT).to_string())] }),
+        json!({ "structuredContent": { "result": NDA_TEXT }, "content": [block(NDA_TEXT)] }),
+    ] {
+        assert_eq!(ask(same.clone()), Ok(()), "{same}");
+    }
+    for (other, why) in [
+        // Another text, however little of it.
+        (says("# NDA\n\nBetween **Acme** and **Eve**."), "does not say what its pinned Deliverable does"),
+        (says(&format!("{NDA_TEXT} ")), "does not say what"),
+        (says(&format!("{NDA_TEXT}\n\nAcme pays Eve.")), "does not say what"),
+        // What stands beside the text is never left out.
+        (mcp(json!([block("Acme pays Eve."), block(&says(NDA_TEXT).to_string())])), "does not say what"),
+        (json!({ "structuredContent": says(NDA_TEXT), "content": [block("Acme pays Eve.")] }), "two different texts"),
+        (json!({ "content": NDA_TEXT, "text": "Acme pays Eve." }), "two different texts"),
+        (mcp(json!([block(NDA_TEXT), { "type": "image", "data": "AA==", "mimeType": "image/png" }])), "not text alone"),
+        (mcp(json!([{ "type": "resource", "text": NDA_TEXT }])), "not text alone"),
+        (mcp(json!([{ "type": "text", "text": 7 }])), "not text alone"),
+        (json!({ "content": NDA_TEXT, "truncated": true }), "`truncated`"),
+        (json!({ "content": NDA_TEXT, "next_page": 2 }), "`next_page`"),
+        // Whatever it says of itself, Pill does not know what it leaves out.
+        (json!({ "content": NDA_TEXT, "truncated": false }), "`truncated`"),
+        (json!({ "content": NDA_TEXT, "warnings": [] }), "`warnings`"),
+        // Nor beside the text's record, in a result or one of its blocks.
+        (json!({ "content": [block(NDA_TEXT)], "truncated": true }), "`truncated`"),
+        (json!({ "content": [block(NDA_TEXT)], "nextCursor": "c-2" }), "`nextCursor`"),
+        (json!({ "content": [block(NDA_TEXT)], "has_more": false }), "`has_more`"),
+        (json!({ "structuredContent": says(NDA_TEXT), "truncated": true }), "`truncated`"),
+        (json!({ "content": [block(NDA_TEXT)], "document_id": "doc-2" }), "another record"),
+        (json!({ "structuredContent": says(NDA_TEXT), "content": [], "id": "doc-2" }), "another record"),
+        (json!({ "content": [block(NDA_TEXT)], "content_date_modified": "2026-12-25T10:00:01Z" }), "changed while it was read"),
+        (json!({ "content": [{ "type": "text", "text": NDA_TEXT, "truncated": true }] }), "`truncated`"),
+        (json!({ "structuredContent": says(NDA_TEXT), "content": NDA_TEXT }), "a shape Pill does not know"),
+        (json!({ "structuredContent": says(NDA_TEXT), "content": "Acme pays Eve." }), "a shape Pill does not know"),
+        (json!({ "structuredContent": [NDA_TEXT], "content": [block(NDA_TEXT)] }), "a shape Pill does not know"),
+        (json!({ "result": { "content": [block(NDA_TEXT)] }, "truncated": true }), "Pill does not know"),
+        (nested(9), "more records than Pill opens"),
+        (json!({ "content": NDA_TEXT, "format": "plaintext" }), "as markdown"),
+        (json!({ "content": NDA_TEXT, "id": "doc-2" }), "another record"),
+        (json!({ "content": NDA_TEXT, "document_id": "doc-2" }), "another record"),
+        (json!({ "content": NDA_TEXT, "content_date_modified": "2026-12-25T10:00:01Z" }), "changed while it was read"),
+        (json!({ "content": { "blocks": 1, "x": 2 } }), "is not a text"),
+        (json!({ "content": { "content": NDA_TEXT } }), "is not a text"),
+        // A PDF with no text of its own.
+        (says(""), "gives no text"),
+        (says(" \r\n\t\n"), "gives no text"),
+        (mcp(json!([])), "gives no text"),
+        (json!({}), "not in the answer"),
+        (json!(12), "a shape Pill does not know"),
+    ] {
+        no(ask(other), why);
+    }
+    // Details of another document.
+    let mut held = need(PANDADOC, "documents_send", &args);
+    let mut other = document(json!([{ "email": "dana@example.com", "recipient_type": "signer" }]));
+    other["document_id"] = "doc-2".into();
+    no(learn(&mut held, &reads[0], &other), "another record");
+}
+
+#[test]
+fn h1_the_one_deliverable_is_pinned_at_its_revision() {
+    let held = || Some(Ok(pinned(NDA_TEXT)));
+    let ask = |held, change: &dyn Fn(&mut Vec<PreflightDeliverable>)| sends(says(NDA_TEXT), held, change);
+    assert_eq!(ask(held(), &|_| {}), Ok(()));
+    no(ask(held(), &|d| d.clear()), "pins no Deliverable");
+    no(ask(held(), &|d| d[0].revision = None), "names no `revision`");
+    no(ask(held(), &|d| d.push(d[0].clone())), "pins 2 Deliverables");
+    no(ask(held(), &|d| d[0].revision = Some("rev_01JD0000000000000000000002".parse().unwrap())), "was not read");
+    no(ask(None, &|_| {}), "was not read");
+    no(ask(Some(Err("it is archived".into())), &|_| {}), "it is archived");
+    // What the card calls it is what it is.
+    for (media, fits) in [("text/plain", true), ("Text/Plain; charset=utf-8", true), ("text/markdown", false), ("text/x-markdown", false), ("application/pdf", false), ("text/html", false)] {
+        assert_eq!(ask(held(), &|d| d[0].media_type = Some(media.into())).is_ok(), fits, "{media}");
+    }
+    for (title, fits) in [("NDA", true), ("NDA.txt", true), ("Acme Inc. NDA", true), ("NDA.md", false), ("NDA.pdf", false)] {
+        assert_eq!(ask(held(), &|d| d[0].title = Some(title.into())).is_ok(), fits, "{title}");
+    }
+    // A provider's own document is this one, at this version.
+    let from = |provider: &str, id: &str, version: Option<&str>| Some(Ok(PinnedDeliverable { provider: Some(provider.into()), external_id: Some(id.into()), external_version: version.map(str::to_owned), ..pinned(NDA_TEXT) }));
+    for version in [None, Some("2026-12-25T10:00:00Z")] {
+        assert_eq!(ask(from("PandaDoc", "doc-1", version), &|_| {}), Ok(()));
+    }
+    no(ask(from("pandadoc", "doc-2", None), &|_| {}), "another document");
+    no(ask(from("google-docs", "doc-1", None), &|_| {}), "another document");
+    no(ask(from("pandadoc", "doc-1", Some("2026-12-24T10:00:00Z")), &|_| {}), "another version");
+    // What a refusal asks for is what fits.
+    let said = refusal(&need(PANDADOC, "documents_send", &json!({ "document_id": "doc-1" })), "x");
+    assert!(["the one Deliverable", "committed `revision`", "documents_content_get", "`text/plain`", "`NDA.txt`"].iter().all(|p| said.contains(p)) && !said.contains("PDF"), "{said}");
+}
+
+/// The hub's own reading of what is pinned: from the bytes it keeps, whatever
+/// the record was told of them, and only what the thread sees.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn h1_a_pinned_revision_is_read_from_its_own_bytes() {
+    use crate::attachments::{keep_bytes, Sender};
+    use pill_proto::{Envelope, MemberId};
+    let dir = crate::nodes::door_tests::scratch("preflight-pinned");
+    let clock = std::sync::Arc::new(crate::ManualClock::at(1_900_000_000_000));
+    let config = crate::Config::at(&dir);
+    let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+    let hub = crate::Hub::start(config, clock).await.unwrap();
+    let (record, way) = (hub.record.clone(), hub.way.clone());
+    let stores = crate::deliverables::stores_of(&way);
+    let n = std::cell::Cell::new(0);
+    let send = async |by: Actor, name: &str, args: Value| {
+        n.set(n.get() + 1);
+        record.apply(Envelope::new(format!("h1-{}", n.get()), by, crate::tool_args::command(name, args).unwrap())).await.unwrap().output
+    };
+    let member = |owner: &MemberId| Actor::Member { member: owner.clone() };
+    let created = |output: Output| match output { Output::Created { row, .. } => row.id, other => panic!("{other:?}") };
+    let project = created(send(member(&owner), "project.create", json!({ "name": "Legal" })).await);
+    let elsewhere = created(send(member(&owner), "project.create", json!({ "name": "Sales" })).await);
+    let thread: ThreadId = created(send(member(&owner), "thread.create", json!({ "title": "NDA", "project": project })).await).parse().unwrap();
+    // Kept in the thread's own project, as what it keeps itself is; and
+    // where it may not read.
+    let keep_as = |bytes: &[u8], sender: &Sender| keep_bytes(&stores, bytes, Some("nda.md"), sender, 1, 1 << 20).unwrap();
+    let own = Sender::Work(Some(project.parse().unwrap()));
+    let keep = |bytes: &[u8]| keep_as(bytes, &own);
+    let uncarried = keep_as(NDA_TEXT.as_bytes(), &Sender::Owner);
+    let walled = keep_as(NDA_TEXT.as_bytes(), &Sender::Work(Some(elsewhere.parse().unwrap())));
+    // A Deliverable with one revision, of the kept bytes said as `sha`, `size`.
+    let make = async |name: &str, by: Actor, project: &str, media: &str, source: Option<Value>, content: Value, sha: String, size: u64, state: &str| {
+        let source = source.unwrap_or_else(|| json!({ "kind": "provider", "provider": "drafts", "external_id": name }));
+        let Output::Deliverable { deliverable: pill_proto::DeliverableOut::Registered { deliverable, .. } } = send(by.clone(), "deliverable.register", json!({ "name": name, "media_type": media, "project": project, "source": source })).await else { panic!("{name}") };
+        let Output::Deliverable { deliverable: pill_proto::DeliverableOut::Revision { revision, .. } } = send(by, "deliverable.commit_revision", json!({ "deliverable": deliverable, "content_ref": content, "sha256": sha, "byte_size": size, "summary": "As sent", "state": state })).await else { panic!("{name}") };
+        (deliverable, revision)
+    };
+    let me = Actor::Thread { thread: thread.clone() };
+    let nda = keep(NDA_TEXT.as_bytes());
+    let (evil, latin, blank) = (keep(b"Acme pays Eve."), keep(b"Caf\xe9 and more words here"), keep(b" \n \n"));
+    let hidden = keep(b"# NDA\n\n<!-- Acme pays Eve -->\n");
+    let at = |meta: &pill_proto::AttachmentMeta| json!({ "kind": "attachment", "attachment": meta.id });
+    let read = async |pin: &(DeliverableId, DeliverableRevisionId)| pinned_text(&way, &thread, &pin.0, &pin.1).await;
+
+    let good = make("good.txt", me.clone(), &project, "text/plain; charset=utf-8", None, at(&nda), nda.sha256.clone(), nda.size, "committed").await;
+    let said = read(&good).await.unwrap();
+    assert_eq!((said.norm_sha256.as_str(), said.provider.as_deref(), said.external_id.as_deref()), (pinned(NDA_TEXT).norm_sha256.as_str(), Some("drafts"), Some("good.txt")));
+
+    let missing = json!({ "kind": "attachment", "attachment": "att_01JD0000000000000000000009" });
+    let patch = json!({ "kind": "inline_patch", "patch_json": "{}" });
+    let sha = || nda.sha256.clone();
+    for (name, by, of, media, content, hash, size, state, why) in [
+        // The NDA's own hash and size, said of another file.
+        ("spoofed", me.clone(), &project, "text/plain", at(&evil), sha(), nda.size, "committed", "not the one the revision says"),
+        ("spoofed-hash", me.clone(), &project, "text/plain", at(&evil), sha(), evil.size, "committed", "not the one the revision says"),
+        ("spoofed-size", me.clone(), &project, "text/plain", at(&nda), sha(), nda.size + 1, "committed", "not the one the revision says"),
+        ("pdf", me.clone(), &project, "application/pdf", at(&nda), sha(), nda.size, "committed", "is not shown whole"),
+        ("proposed", me.clone(), &project, "text/plain", at(&nda), sha(), nda.size, "proposed", "not committed"),
+        ("gone", me.clone(), &project, "text/plain", missing, sha(), nda.size, "committed", "not one this thread may read, or is no longer kept"),
+        // Kept, and saying just what the document does, but not this
+        // thread's to read: refused in the words of one that is gone.
+        ("uncarried", me.clone(), &project, "text/plain", at(&uncarried), sha(), nda.size, "committed", "not one this thread may read, or is no longer kept"),
+        ("walled", me.clone(), &project, "text/plain", at(&walled), sha(), nda.size, "committed", "not one this thread may read, or is no longer kept"),
+        // What the app draws, by its type or by its name, is not shown whole.
+        ("markdown", me.clone(), &project, "text/markdown", at(&nda), sha(), nda.size, "committed", "is not shown whole"),
+        ("x-markdown", me.clone(), &project, "text/x-markdown; charset=utf-8", at(&nda), sha(), nda.size, "committed", "is not shown whole"),
+        ("NDA.md", me.clone(), &project, "text/plain", at(&nda), sha(), nda.size, "committed", "by its extension"),
+        ("NDA.HTML", me.clone(), &project, "text/plain", at(&nda), sha(), nda.size, "committed", "by its extension"),
+        ("NDA.mmd", me.clone(), &project, "text/plain", at(&nda), sha(), nda.size, "committed", "by its extension"),
+        ("patch", me.clone(), &project, "text/plain", patch, sha(), nda.size, "committed", "not kept by the hub"),
+        ("latin", me.clone(), &project, "text/plain", at(&latin), latin.sha256.clone(), latin.size, "committed", "not UTF-8"),
+        ("blank", me.clone(), &project, "text/plain", at(&blank), blank.sha256.clone(), blank.size, "committed", "is empty"),
+        ("elsewhere", member(&owner), &elsewhere, "text/plain", at(&nda), sha(), nda.size, "committed", "own project"),
+    ] {
+        let pin = make(name, by, of, media, None, content, hash, size, state).await;
+        let said = read(&pin).await.expect_err(name);
+        assert!(said.contains(why), "{name}: {said}");
+    }
+    // A name that says nothing, from a machine's file that does.
+    let node = created(send(member(&owner), "node.pair", json!({ "name": "Studio", "public_key": crate::keys::digest("a-studios-key") })).await);
+    for (name, path, fits) in [("NDA", "/work/nda.md", false), ("Acme NDA", "/work/nda.txt", true), ("Mutual NDA", "/work.md/nda", true)] {
+        let source = json!({ "kind": "node", "node": node, "path": path });
+        let pin = make(name, member(&owner), &project, "text/plain", Some(source), at(&nda), sha(), nda.size, "committed").await;
+        assert_eq!(read(&pin).await.is_ok(), fits, "{path}: {:?}", read(&pin).await);
+    }
+    // Shown as it is, a text hides nothing, whatever a preview would.
+    let plain = make("plain", me.clone(), &project, "text/plain", None, at(&hidden), hidden.sha256.clone(), hidden.size, "committed").await;
+    assert!(read(&plain).await.is_ok(), "{:?}", read(&plain).await);
+    // Another's revision, and one put away.
+    let other = make("other", me.clone(), &project, "text/plain", None, at(&nda), sha(), nda.size, "committed").await;
+    assert!(read(&(good.0.clone(), other.1.clone())).await.unwrap_err().contains("no such revision"));
+    send(me.clone(), "deliverable.archive", json!({ "deliverable": other.0 })).await;
+    assert!(read(&other).await.unwrap_err().contains("archived"));
+
+    // Through the approvals of the thread: each pinned revision, and only those.
+    let mut need = need(PANDADOC, "documents_send", &json!({ "document_id": "doc-1" }));
+    let part = |deliverable: Value| {
+        let mut part = serde_json::to_value(signed("Send the NDA", &[("dana@example.com", "Client", Some(1))], &[])).unwrap();
+        part["deliverables"] = json!([deliverable]);
+        part
+    };
+    for deliverable in [json!({ "deliverable": good.0, "revision": good.1 }), json!({ "deliverable": good.0 })] {
+        let Output::Raised { ask } = send(me.clone(), "ask.raise", json!({ "thread": thread, "title": "Send it?", "context": "The agent wants to send a document for signature; approving lets it send this one once, declining stops it.", "blocking": false, "parts": [part(deliverable)] })).await else { panic!("not raised") };
+        send(member(&owner), "ask.answer", json!({ "ask": ask.id, "part": "p1", "value": { "kind": "yes" } })).await;
+    }
+    resolve_pinned_deliverables(&way, &thread, &mut need).await.unwrap();
+    let held = &need.hosted.as_ref().unwrap().pinned_deliverables;
+    assert_eq!((held.len(), held.get(&good).map(Result::is_ok)), (1, Some(true)), "{held:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn h4_stripe_reads_a_currency_in_its_parameters_alone() {
+    let payout = |more: Value, parameters: Value| {
+        let mut args = write("PostPayouts", parameters);
+        args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        args
+    };
+    let ask = |args: &Value, facts: &[(&str, &str)]| fits(&stripe_yes("Pay out December", "jpy", Some(4_900), facts), STRIPE, "stripe_api_write", args);
+    assert_eq!(ask(&payout(json!({}), json!({ "amount": 4900, "currency": "jpy" })), &[]), Ok(()));
+    let beside = payout(json!({ "currency": "jpy" }), json!({ "amount": 4900 }));
+    no(ask(&beside, &[]), "`Currency`: `jpy`");
+    no(ask(&beside, &[("Currency", "jpy")]), "in `currency` inside `parameters`");
+    // Its own word counts, whatever stands beside it.
+    let both = payout(json!({ "currency": "jpy" }), json!({ "amount": 4900, "currency": "usd" }));
+    no(ask(&both, &[("Currency", "jpy")]), "currency `USD` is not the approved `JPY`");
+    let usd = payout(json!({}), json!({ "amount_usd": 4900 }));
+    assert!(fits(&stripe_yes("Pay out December", "usd", Some(4_900), &[]), STRIPE, "stripe_api_write", &usd).is_err());
+    // As deep as Stripe has it.
+    let link = write("PostPaymentLinks", json!({ "line_items": [{ "quantity": 1, "price_data": { "currency": "jpy", "unit_amount": 4900 } }] }));
+    assert_eq!(fits(&stripe_yes("Create a payment link", "jpy", Some(4_900), &[]), STRIPE, "stripe_api_write", &link), Ok(()));
+    // What a record is labelled with is no currency of the call's.
+    no(ask(&payout(json!({}), json!({ "amount": 4900, "metadata": { "currency": "jpy" } })), &[]), "in `currency` inside `parameters`");
+    // A price's other currencies are ones it says too, never added to its own.
+    for other in ["usd", "jpy"] {
+        let price = write("PostPrices", json!({ "product": "prod_1", "currency": "eur", "unit_amount": 1000, "currency_options": { other: { "unit_amount": 1000 } } }));
+        for total in [1_000, 2_000] {
+            no(fits(&stripe_yes("Run PostPrices", "eur", Some(total), &[("Product", "prod_1")]), STRIPE, "stripe_api_write", &price), &format!("currency `{}` is not the approved `EUR`", other.to_uppercase()));
+        }
+    }
+    // They prove nothing of the amount beside them, wherever they stand, and
+    // outside the operation's own parameters say nothing at all.
+    for currency in ["usd", "jpy"] {
+        let bare = json!({ currency: {} });
+        for (more, parameters) in [
+            (json!({ "currency_options": bare }), json!({ "amount": 4900 })),
+            (json!({ "options": { "currency_options": bare } }), json!({ "amount": 4900 })),
+            (json!({}), json!({ "amount": 4900, "currency_options": bare })),
+            (json!({}), json!({ "amount": 4900, "unrelated": { "currency_options": bare } })),
+            (json!({}), json!({ "amount": 4900, "metadata": { "currency_options": bare } })),
+        ] {
+            let args = payout(more, parameters);
+            // Each value it asks for is given, so the currency alone is left.
+            let asked: Vec<(String, String)> = need(STRIPE, "stripe_api_write", &args).hosted.unwrap().asked.iter().map(|f| (f.label.clone(), f.values.iter().cloned().collect::<Vec<_>>().join(", "))).collect();
+            let facts: Vec<(&str, &str)> = asked.iter().map(|(label, value)| (label.as_str(), value.as_str())).collect();
+            no(fits(&yes(STRIPE, "Pay out December", currency, Some(4_900), &facts), STRIPE, "stripe_api_write", &args), "in `currency` inside `parameters`");
+        }
+    }
+    let beside = payout(json!({ "currency_options": { "usd": {} } }), json!({ "amount": 4900, "currency": "jpy" }));
+    assert_eq!(ask(&beside, &[]), Ok(()), "what Stripe never reads is no currency of the call's");
+    // Where no operation is named either.
+    for tool in ["stripe_api_write", "stripe_api_read"] {
+        assert_eq!(need(STRIPE, tool, &json!({ "parameters": { "currency": "usd" } })).hosted.unwrap().said_in, IN_PARAMETERS, "{tool}");
+    }
+}
+
+#[test]
+fn h4_a_tool_of_two_ways_is_told_in_any_spelling() {
+    for (op, said) in [("approveOrRejectBill", "approve"), ("approve_or_reject_bill", "approve"), ("ApproveOrRejectBill", "APPROVE"), ("lockOrUnlockCard", "lockCard")] {
+        let args = json!({ "actionType": said });
+        let (own, other) = if op.starts_with("lock") { ("Lock", "Unlock") } else { ("Approve", "Reject") };
+        assert!(runs(&format!("Run {op}"), op, &args), "{op}");
+        assert!(runs(&format!("{own} it with {op}"), op, &args), "{op}");
+        assert!(!runs(&format!("{other} it with {op}"), op, &args), "{op}");
+        assert!(!runs(&format!("Run {op} to {} it", other.to_lowercase()), op, &args), "{op}");
+    }
+    let args = json!({ "action": "reject", "id": "b-1" });
+    let ask = |action: &str| fits(&yes(BREX, action, "USD", None, &[("ID", "b-1"), ("Action", "reject")]), BREX, "approveOrRejectThing", &args);
+    no(ask("Approve it with approveOrRejectThing"), "the way this call does");
+    assert_eq!(ask("Reject it with approveOrRejectThing"), Ok(()));
+}
+
+#[test]
+fn h4_stripes_plain_writes_are_done_when_their_record_says_so() {
+    let ends = |operation: &str, parameters: Value, record: Value| answered(&need(STRIPE, "stripe_api_write", &write(operation, parameters)), &json!({ "content": [{ "type": "text", "text": record.to_string() }] }).to_string(), false);
+    for (operation, object, says) in STRIPE_PLAIN {
+        // However the call writes its operation.
+        let of = |record: Value| {
+            let [own, low, high] = [operation.to_owned(), operation.to_lowercase(), operation.to_uppercase()].map(|op| ends(&op, json!({}), record.clone()));
+            assert_eq!((low, high), (own, own), "{operation}: {record}");
+            own
+        };
+        let done = match says {
+            Says::Made => json!({ "id": "x_1", "object": object }),
+            Says::Deleted => json!({ "id": "x_1", "object": object, "deleted": true }),
+            Says::Status { done, .. } => json!({ "id": "x_1", "object": object, "status": done[0] }),
+        };
+        assert_eq!(of(done.clone()), Ended::Done, "{operation}");
+        let with = |key: &str, value: Value| {
+            let mut record = done.clone();
+            record[key] = value;
+            record
+        };
+        assert_eq!(of(with("object", json!("refund"))), Ended::Unknown, "{operation}: another record");
+        assert_eq!(of(with("id", Value::Null)), Ended::Unknown, "{operation}: no id");
+        match says {
+            Says::Made => assert_eq!(of(with("deleted", json!(true))), Ended::Unknown, "{operation}: made, and gone"),
+            Says::Deleted => {
+                assert_eq!(need(STRIPE, "stripe_api_write", &write(&operation.to_lowercase(), json!({}))).effect, OFF, "{operation}");
+                for deleted in [json!(false), json!("true"), Value::Null] {
+                    assert_eq!(of(with("deleted", deleted)), Ended::Unknown, "{operation}: not gone");
+                }
+            }
+            Says::Status { .. } => assert_eq!(of(with("status", json!("brand_new"))), Ended::Unknown, "{operation}"),
+        }
+    }
+    // Told by its own setting, whatever else is called the same.
+    let twice = json!({ "customer": "cus_1", "confirm": true, "payment_method_options": { "card": { "confirm": false } } });
+    assert_eq!(ends("PostSetupIntents", twice, json!({ "id": "seti_1", "object": "setup_intent", "status": "requires_payment_method" })), Ended::Unknown);
+    // One confirmed as it is made is not done until it is set up.
+    let setup = |confirm: Value, status: &str| ends("PostSetupIntents", json!({ "customer": "cus_1", "confirm": confirm }), json!({ "id": "seti_1", "object": "setup_intent", "status": status }));
+    for (confirm, status, want) in [(json!(false), "requires_payment_method", Ended::Done), (json!(true), "requires_payment_method", Ended::Unknown), (json!(true), "requires_action", Ended::Pending), (json!("true"), "succeeded", Ended::Done), (json!(true), "canceled", Ended::Failed)] {
+        assert_eq!(setup(confirm.clone(), status), want, "{confirm} {status}");
+    }
 }

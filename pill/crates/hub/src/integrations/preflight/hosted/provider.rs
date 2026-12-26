@@ -33,6 +33,8 @@ pub enum Kind {
     StripePrice(Decimal),
     /// A PandaDoc document about to be sent.
     Document,
+    /// The text of that document, held to the pinned Deliverable's.
+    DocumentContent,
     /// One recipient of a PandaDoc document, by id.
     Recipient(String),
     /// The PandaDoc contact with this id, looked for by a signer's email.
@@ -117,11 +119,14 @@ fn stripe_who(said: &Value) -> Result<Vec<Vec<String>>, String> {
 /// What a read answered, kept on the call it was made for.
 pub(super) fn learn(hosted: &mut Hosted, read: &Read, answer: &Value) -> Result<(), String> {
     let said = record(answer);
-    // A record that says its id says this one's; a list's are looked through.
     let asked = read.args.as_object().and_then(|map| map.iter().find(|(k, _)| ["documentid", "invoiceid", "billid", "bookingrequestid", "unifiedrequestid", "reimbursementid"].contains(&folded(k).as_str()) || *k == "id")).and_then(|(_, v)| v.as_str()).or_else(|| read.args.get("parameters").and_then(Value::as_object).and_then(|map| map.values().next()).and_then(Value::as_str));
+    if read.kind == Kind::DocumentContent {
+        return content(hosted, asked, answer);
+    }
+    // A record that says its id says this one's; a list's are looked through.
     if let (Some(asked), Some(id)) = (asked, text(said, "/id")) {
         if asked != id {
-            return Err("another record came back than the one asked for".into());
+            return Err(ANOTHER.into());
         }
     }
     let mut known = Known::default();
@@ -243,7 +248,8 @@ pub(super) fn learn(hosted: &mut Hosted, read: &Read, answer: &Value) -> Result<
                 }
             }
         }
-        Kind::Document => return document(hosted, said),
+        Kind::Document => return document(hosted, asked, said),
+        Kind::DocumentContent => return content(hosted, asked, answer),
         Kind::Recipient(id) => {
             let person = said.get("recipients").and_then(Value::as_array).into_iter().flatten().find(|r| text(r, "/id") == Some(id)).ok_or("the document has no such recipient")?;
             hosted.resolved = Some(text(person, "/email").ok_or("the recipient has no email, and cannot be checked against the approval")?.to_owned());
@@ -268,7 +274,12 @@ pub(super) fn learn(hosted: &mut Hosted, read: &Read, answer: &Value) -> Result<
 
 /// Everyone a document goes to, and when its content last changed: the
 /// approval names both, so a draft changed after its yes is not sent on it.
-fn document(hosted: &mut Hosted, said: &Value) -> Result<(), String> {
+fn document(hosted: &mut Hosted, asked: Option<&str>, said: &Value) -> Result<(), String> {
+    let asked = asked.ok_or("the call names no document")?;
+    if text(said, "/document_id").is_some_and(|id| id != asked) {
+        return Err(ANOTHER.into());
+    }
+    hosted.document_id = Some(asked.to_owned());
     let to = said.get("recipients").and_then(Value::as_array).filter(|r| !r.is_empty()).ok_or("the document lists no recipients")?;
     let mut texts = std::collections::BTreeSet::new();
     for one in to {
@@ -292,7 +303,143 @@ fn document(hosted: &mut Hosted, said: &Value) -> Result<(), String> {
     }
     let changed = text(said, "/content_date_modified").ok_or("the document does not say when its content last changed")?;
     hosted.must.push(Fact::new("Content date modified", changed));
+    hosted.content_modified = Some(changed.to_owned());
     Ok(())
+}
+
+const ANOTHER: &str = "another record came back than the one asked for";
+
+/// The format PandaDoc is asked for a document's text in (its
+/// `content_format`, which it requires).
+const FORMAT: &str = "markdown";
+
+/// A text as it is compared: its line ends as `\n`, and none after its last
+/// line. Nothing else of it is let differ.
+pub(in super::super) fn normalize_doc_text(text: &str) -> String {
+    text.replace("\r\n", "\n").trim_end_matches('\n').to_owned()
+}
+
+/// The most records a text is unwrapped from: a server that puts more round
+/// one is not read.
+const WRAPS_MOST: usize = 4;
+
+/// The one name a server is known to put round an answer whole: what the MCP
+/// SDKs put a tool's bare text or record under, to make structured content of it.
+const WRAPPER: &str = "result";
+
+const TWO_TEXTS: &str = "the document's content came back as two different texts";
+
+/// What a document says, kept as the hash of its text. All of the answer is
+/// looked at (`answer`: the tool's result whole), what stands beside a text
+/// before the text itself: a block that is no text, two texts that differ, or
+/// anything Pill does not know (a `truncated`, a next page) refuses the call,
+/// so nothing the document says goes unseen.
+fn content(hosted: &mut Hosted, asked: Option<&str>, answer: &Value) -> Result<(), String> {
+    let mut said: Vec<String> = Vec::new();
+    match answer.as_object().filter(|map| map.get("structuredContent").is_some_and(|v| !v.is_null()) || map.get("content").is_some_and(Value::is_array)) {
+        Some(result) => {
+            for (key, v) in result.iter().filter(|(_, v)| !v.is_null()) {
+                match key.as_str() {
+                    "structuredContent" if v.is_object() => said.push(text_in(hosted, asked, v, 0)?),
+                    "structuredContent" => return Err("the document's content came back in a shape Pill does not know".into()),
+                    "content" => said.extend(text_of_blocks(hosted, asked, v)?),
+                    "isError" if *v == Value::Bool(false) => {}
+                    _ => beside_text(hosted, asked, key, v)?,
+                }
+            }
+        }
+        // The record itself, or the text alone.
+        None => said.push(text_in(hosted, asked, answer, 0)?),
+    }
+    let mut said = said.iter().map(|text| normalize_doc_text(text));
+    let text = said.next().filter(|text| !text.trim().is_empty()).ok_or("PandaDoc gives no text for the document (an uploaded PDF may have none), so it cannot be checked against the pinned Deliverable")?;
+    if said.any(|other| other != text) {
+        return Err(TWO_TEXTS.into());
+    }
+    hosted.content_sha256 = Some(pill_proto::sha256_hex(text.as_bytes()));
+    Ok(())
+}
+
+/// The text of a result's blocks, none for a list of none; a block that is
+/// not text alone refuses the call.
+fn text_of_blocks(hosted: &Hosted, asked: Option<&str>, blocks: &Value) -> Result<Option<String>, String> {
+    let blocks = blocks.as_array().ok_or("the document's content came back in a shape Pill does not know")?;
+    let mut texts = Vec::new();
+    for block in blocks {
+        let text = block.get("text").and_then(Value::as_str).filter(|_| block.get("type").and_then(Value::as_str) == Some("text"));
+        texts.push(text.ok_or("the document's content is not text alone, and cannot be checked against the pinned Deliverable")?);
+        for (key, v) in block.as_object().into_iter().flatten().filter(|(key, v)| !v.is_null() && !["type", "text", "annotations"].contains(&key.as_str())) {
+            beside_text(hosted, asked, key, v)?;
+        }
+    }
+    Ok(match texts.as_slice() {
+        [] => None,
+        [one] => Some(opened_text(hosted, asked, one, 0)?),
+        all => Some(all.join("\n")),
+    })
+}
+
+/// What stands beside a text, wherever in the answer: which document it is of
+/// and its version, held to what was read before it. Anything else, whatever
+/// it says, is not known to leave the text whole.
+fn beside_text(hosted: &Hosted, asked: Option<&str>, key: &str, value: &Value) -> Result<(), String> {
+    let said = value.as_str().map(str::trim);
+    match folded(key).as_str() {
+        "id" | "documentid" if asked.is_some() && said == asked => Ok(()),
+        "id" | "documentid" => Err(ANOTHER.into()),
+        "contentdatemodified" if hosted.content_modified.is_some() && said == hosted.content_modified.as_deref() => Ok(()),
+        "contentdatemodified" => Err("the document changed while it was read: call again".into()),
+        _ => Err(format!("the document's content came back with `{}`, which Pill does not know, so whether that is all of it cannot be told", cut(key, 40))),
+    }
+}
+
+/// A text of the answer: the document's own, or the record it is given in.
+fn opened_text(hosted: &Hosted, asked: Option<&str>, text: &str, depth: usize) -> Result<String, String> {
+    match serde_json::from_str::<Value>(text.trim()) {
+        Ok(inner @ Value::Object(_)) => text_in(hosted, asked, &inner, depth + 1),
+        _ => Ok(text.to_owned()),
+    }
+}
+
+/// The text a record of a document's content gives
+/// (<https://developers.pandadoc.com/reference/get-document-content>:
+/// `format` and `content`), of the very document and version read before it.
+fn text_in(hosted: &Hosted, asked: Option<&str>, value: &Value, depth: usize) -> Result<String, String> {
+    if depth > WRAPS_MOST {
+        return Err("the document's content came back inside more records than Pill opens".into());
+    }
+    let map = match value {
+        Value::String(text) => return Ok(text.clone()),
+        Value::Object(map) => map,
+        _ => return Err("the document's content came back in a shape Pill does not know".into()),
+    };
+    // Opened by name and one at a time, each counted, never as [`record`]
+    // does: under a name Pill does not know, what is inside may be a part of
+    // the document, or another's.
+    let mut said = map.iter().filter(|(_, v)| !v.is_null());
+    if let (Some((key, inner)), None) = (said.next(), said.next()) {
+        match inner {
+            Value::String(text) if key == WRAPPER => return opened_text(hosted, asked, text, depth),
+            Value::Object(_) if key == WRAPPER => return text_in(hosted, asked, inner, depth + 1),
+            _ => {}
+        }
+    }
+    let mut found: Option<&str> = None;
+    for (key, v) in map.iter().filter(|(_, v)| !v.is_null()) {
+        match folded(key).as_str() {
+            "content" | "markdown" | "text" | "body" => {
+                let text = v.as_str().ok_or("the document's content is not a text")?;
+                if found.is_some_and(|had| normalize_doc_text(had) != normalize_doc_text(text)) {
+                    return Err(TWO_TEXTS.into());
+                }
+                found = Some(text);
+            }
+            "format" | "contentformat" if v.as_str().map(str::trim) == Some(FORMAT) => {}
+            "format" | "contentformat" => return Err(format!("the document's content did not come back as {FORMAT}")),
+            _ => beside_text(hosted, asked, key, v)?,
+        }
+    }
+    found.map(str::to_owned).ok_or_else(|| "the document's content was not in the answer".to_owned())
 }
 
 /// The number a recipient is texted at, where the document is; an error for a
@@ -348,7 +495,14 @@ pub(super) fn reads(integration: &str, op: &str, args: &Value, prices: &[(String
             Ok(vec![Read { tool: "ramp_get_funds", args: serde_json::json!({ "fund_uuid": fund, "include_restrictions": true, "rationale": WHY }), kind: Kind::RampFund(fund) }])
         }
         (MERCURY, "approve_reimbursement") => one("getReimbursement", "reimbursementId", Kind::MercuryReimbursement),
-        (PANDADOC, "documents_send") => one("documents_details_get", "document_id", Kind::Document),
+        (PANDADOC, "documents_send") => {
+            let id = need("document_id")?;
+            // Its text last: a change between the two is caught by it.
+            Ok(vec![
+                Read { tool: "documents_details_get", args: serde_json::json!({ "document_id": id }), kind: Kind::Document },
+                Read { tool: "documents_content_get", args: serde_json::json!({ "document_id": id, "content_format": FORMAT }), kind: Kind::DocumentContent },
+            ])
+        }
         (PANDADOC, "recipients_delete") => Ok(vec![Read { tool: "documents_details_get", args: serde_json::json!({ "document_id": need("document_id")? }), kind: Kind::Recipient(need("recipient_id")?) }]),
         // An edit that gives no email: whose it is, as it stands.
         (PANDADOC, "recipients_edit") if at("email").is_none() => Ok(vec![Read { tool: "documents_details_get", args: serde_json::json!({ "document_id": need("document_id")? }), kind: Kind::Recipient(need("recipient_id")?) }]),

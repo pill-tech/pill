@@ -26,6 +26,10 @@
 //! A call whose amount or payee neither says plainly is refused whatever the
 //! approval says ([`Hosted::refused`]).
 
+use std::collections::BTreeMap;
+
+use pill_proto::{DeliverableId, DeliverableRevisionId, PreflightDeliverable};
+
 use super::*;
 
 pub mod bind;
@@ -129,7 +133,7 @@ const VERBS: [(Act, &[&str]); 30] = [
 const THINGS_TOO: [&str; 18] = ["charge", "refund", "transfer", "end", "open", "close", "set", "record", "mark", "mail", "email", "issue", "change", "update", "start", "stop", "capture", "move"];
 
 /// Whether a word is a form of a verb (`lock`, `locks`, `locked`, `locking`).
-fn form_of(word: &str, verb: &str) -> bool {
+pub(super) fn form_of(word: &str, verb: &str) -> bool {
     let stem = verb.strip_suffix('e').unwrap_or(verb);
     let last = &verb[verb.len() - 1..];
     let endings = [verb.to_owned(), format!("{verb}s"), format!("{verb}es"), format!("{stem}ed"), format!("{stem}ing"), format!("{verb}{last}ed"), format!("{verb}{last}ing")];
@@ -181,14 +185,15 @@ fn act_of(word: &str) -> Option<Act> {
 /// (`approve_or_reject_transaction`) has both in its name: there the way must
 /// be the one the call sends, and the action names no other.
 fn runs(action: &str, op: &str, args: &Value) -> bool {
+    // Its words as it is spelled: `approveOrReject` is three, once lowercase one.
+    let name = name_words(op);
     let (said, op) = (action.trim().to_lowercase(), op.to_lowercase());
     let words = tokens(&said);
     let Some(first) = words.first() else { return false };
     let plainly = ["run", "call", "use"].contains(&first.as_str()) || said.starts_with(&op);
-    let name = name_words(&op);
     let Some(or) = name.iter().position(|w| w == "or") else { return plainly || name.contains(first) };
     let ways: Vec<Act> = [or.checked_sub(1), Some(or + 1)].into_iter().flatten().filter_map(|at| act_of(name.get(at)?)).collect();
-    let sent = args.as_object().into_iter().flatten().filter(|(k, _)| folded(k).contains("action")).find_map(|(_, v)| act_of(name_words(&v.as_str()?.to_lowercase()).first()?));
+    let sent = args.as_object().into_iter().flatten().filter(|(k, _)| folded(k).contains("action")).find_map(|(_, v)| act_of(name_words(v.as_str()?).first()?));
     let other = tokens(&said.replace(&op, " ")).iter().filter_map(|w| act_of(w)).any(|act| ways.contains(&act) && sent != Some(act));
     !other && (plainly || (sent.is_some() && act_of(first) == sent))
 }
@@ -239,8 +244,54 @@ pub struct Hosted {
     pub known: Vec<Known>,
     pub must: Vec<Fact>,
     pub people: Vec<Person>,
+    /// Whether a Stripe payment or setup intent is told to go ahead as it is
+    /// made (its own `parameters.confirm`).
+    confirm_now: bool,
     /// Whose recipient a PandaDoc change is about, by email.
     pub resolved: Option<String>,
+    /// The PandaDoc document a send is of, as it was read: its id, when its
+    /// content last changed, and the hash of its text.
+    pub document_id: Option<String>,
+    pub content_modified: Option<String>,
+    pub content_sha256: Option<String>,
+    /// The Deliverables this thread's unused approvals pin, each at its very
+    /// revision, as the hub read them ([`resolve_pinned_deliverables`]), or why
+    /// it could not.
+    pub pinned_deliverables: BTreeMap<(DeliverableId, DeliverableRevisionId), Result<PinnedDeliverable, String>>,
+}
+
+/// A pinned Deliverable's revision, read by the hub from the bytes it keeps.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PinnedDeliverable {
+    /// The hash of its text, as [`provider::normalize_doc_text`] has it.
+    pub norm_sha256: String,
+    /// When the record last changed its Deliverable: its name, its newest
+    /// revision ([`pins_unmoved`]).
+    pub changed: pill_proto::Revision,
+    /// Where it is a provider's own document: whose, its id there, and the
+    /// version of it this revision holds.
+    pub provider: Option<String>,
+    pub external_id: Option<String>,
+    pub external_version: Option<String>,
+}
+
+/// Whether a media type is plain text's, which the app shows as it is.
+pub(super) fn plain_text(media_type: &str) -> bool {
+    media_type.split(';').next().unwrap_or_default().trim().eq_ignore_ascii_case("text/plain")
+}
+
+/// Whether the app opens a plain text of this name (or path) as plain text. It
+/// goes by an extension before the type (`officeFormats.ts` `deliverableExt`,
+/// `routing.ts` `kindFor`): `NDA.md` is drawn as Markdown and `NDA.html` as a
+/// page. What is no extension there (`NDA v1.2`, `Acme Inc. NDA`) is none here.
+pub(super) fn opens_as_text(name: &str) -> bool {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    // An address's own end is read both ways there.
+    [base, base.split(['?', '#']).next().unwrap_or_default()].into_iter().all(|base| {
+        let Some((_, ext)) = base.rsplit_once('.') else { return true };
+        let ext = ext.to_lowercase();
+        ext == "txt" || !((1..=10).contains(&ext.len()) && ext.bytes().all(|b| b.is_ascii_alphanumeric()) && ext.bytes().any(|b| b.is_ascii_alphabetic()))
+    })
 }
 
 /// Where a tool reads the currency of its amounts. The same word anywhere else
@@ -254,6 +305,9 @@ pub enum SaidIn {
     /// At these places alone, as its server publishes the tool. One that ends
     /// in `_usd` is an amount in dollars.
     Paths(&'static [&'static str]),
+    /// Under one of these keys, spelled so, anywhere inside this one alone: a
+    /// Stripe operation's own `parameters`, beside which its tool takes none.
+    Under { root: &'static str, keys: &'static [&'static str] },
     /// Not in the call: in the record it is read from first.
     Record,
     /// Nowhere: an amount in such a call is refused.
@@ -527,7 +581,12 @@ fn held(integration: &'static str, op: &str, args: &Value, rule: Rule) -> Gate {
         known: Vec::new(),
         must: Vec::new(),
         people: Vec::new(),
+        confirm_now: false,
         resolved: None,
+        document_id: None,
+        content_modified: None,
+        content_sha256: None,
+        pinned_deliverables: BTreeMap::new(),
     };
     hosted.settle(integration, args);
     need.hosted = Some(Box::new(hosted));
@@ -638,19 +697,76 @@ const STRIPE_OPS: [(&str, Rule); 39] = [
     ("PostPaymentLinks", rule(&[Act::Create], &["link"], DONE, false)),
 ];
 
+/// Stripe's writes that move no money and that Pill has no words for (each is
+/// named whole), by the record each gives back and how that says it went.
+#[rustfmt::skip]
+const STRIPE_PLAIN: [(&str, &str, Says); 35] = [
+    ("PostCustomers", "customer", Says::Made),
+    ("PostCustomersCustomer", "customer", Says::Made),
+    ("DeleteCustomersCustomer", "customer", Says::Deleted),
+    ("PostCustomersCustomerTaxIds", "tax_id", Says::Made),
+    ("DeleteCustomersCustomerTaxIdsId", "tax_id", Says::Deleted),
+    ("PostProducts", "product", Says::Made),
+    ("PostProductsId", "product", Says::Made),
+    ("DeleteProductsId", "product", Says::Deleted),
+    ("PostPrices", "price", Says::Made),
+    ("PostPricesPrice", "price", Says::Made),
+    ("PostCoupons", "coupon", Says::Made),
+    ("PostCouponsCoupon", "coupon", Says::Made),
+    ("DeleteCouponsCoupon", "coupon", Says::Deleted),
+    ("PostPromotionCodes", "promotion_code", Says::Made),
+    ("PostPromotionCodesPromotionCode", "promotion_code", Says::Made),
+    ("PostTaxRates", "tax_rate", Says::Made),
+    ("PostTaxRatesTaxRate", "tax_rate", Says::Made),
+    ("PostPaymentMethods", "payment_method", Says::Made),
+    ("PostPaymentMethodsPaymentMethod", "payment_method", Says::Made),
+    ("PostPaymentMethodsPaymentMethodAttach", "payment_method", Says::Made),
+    ("PostPaymentMethodsPaymentMethodDetach", "payment_method", Says::Made),
+    // Made ready; one confirmed as it is made is told by [`gives_back`].
+    ("PostSetupIntents", "setup_intent", Says::Status { done: &["requires_payment_method", "requires_confirmation"], failed: &[], going: &[] }),
+    ("PostSetupIntentsIntent", "setup_intent", Says::Status { done: &["requires_payment_method", "requires_confirmation", "requires_action", "processing", "canceled", "succeeded"], failed: &[], going: &[] }),
+    ("PostSetupIntentsIntentConfirm", "setup_intent", SETUP_CONFIRMED),
+    ("PostSetupIntentsIntentCancel", "setup_intent", Says::Status { done: &["canceled"], failed: &[], going: &[] }),
+    ("PostWebhookEndpoints", "webhook_endpoint", Says::Made),
+    ("PostWebhookEndpointsWebhookEndpoint", "webhook_endpoint", Says::Made),
+    ("DeleteWebhookEndpointsWebhookEndpoint", "webhook_endpoint", Says::Deleted),
+    ("PostBillingPortalSessions", "billing_portal.session", Says::Made),
+    ("PostBillingPortalConfigurations", "billing_portal.configuration", Says::Made),
+    ("PostBillingPortalConfigurationsConfiguration", "billing_portal.configuration", Says::Made),
+    ("PostShippingRates", "shipping_rate", Says::Made),
+    ("PostShippingRatesShippingRateToken", "shipping_rate", Says::Made),
+    ("PostPaymentLinksPaymentLink", "payment_link", Says::Made),
+    ("PostCheckoutSessionsSessionExpire", "checkout.session", Says::Status { done: &["expired"], failed: &[], going: &[] }),
+];
+
+/// How a setup intent told to go ahead stands.
+const SETUP_CONFIRMED: Says = Says::Status { done: &["succeeded"], failed: &["canceled"], going: &["processing", "requires_action"] };
+
+/// An operation of Stripe's in the letters the tables have it, however the
+/// call writes it; one in neither, as it is.
+fn canonical(operation: &str) -> &str {
+    STRIPE_OPS.iter().map(|(op, _)| *op).chain(STRIPE_PLAIN.iter().map(|(op, ..)| *op)).find(|op| op.eq_ignore_ascii_case(operation)).unwrap_or(operation)
+}
+
+/// Where Stripe's API reads a currency.
+const IN_PARAMETERS: SaidIn = SaidIn::Under { root: "parameters", keys: &["currency"] };
+
+/// A held call to Stripe's API, its currency read where the API takes it.
+fn stripe_held(op: &str, args: &Value, rule: Rule) -> Gate {
+    settled(held(STRIPE, op, args, rule), STRIPE, args, |hosted| hosted.said_in = IN_PARAMETERS)
+}
+
 /// Stripe's own server (<https://docs.stripe.com/mcp>): its API is behind
 /// one read tool and one write tool, so a write is told by the operation it
 /// names (`PostRefunds`).
 fn stripe(tool: &str, name: &str, args: &Value) -> Gate {
-    let operation = given(args, "stripeapioperationid");
-    // In the letters the table has it, however the call writes it.
-    let operation = STRIPE_OPS.iter().map(|(op, _)| *op).find(|op| op.eq_ignore_ascii_case(operation)).unwrap_or(operation);
+    let operation = canonical(given(args, "stripeapioperationid"));
     match name {
-        "stripe_api_write" if operation.is_empty() => held(STRIPE, tool, args, unknown(name)),
+        "stripe_api_write" if operation.is_empty() => stripe_held(tool, args, unknown(name)),
         "stripe_api_write" => stripe_write(operation, args),
         // A read by its name alone, which is a text: a list, or none, is none.
         "stripe_api_read" if operation.starts_with("Get") => Gate::Pass,
-        "stripe_api_read" => held(STRIPE, if operation.is_empty() { tool } else { operation }, args, unknown(name)),
+        "stripe_api_read" => stripe_held(if operation.is_empty() { tool } else { operation }, args, unknown(name)),
         "atlas_company_formation" if ["list", "retrieve"].contains(&given(args, "action").to_ascii_lowercase().as_str()) => Gate::Pass,
         "send_money" | "transfer_money" | "convert_currency" => held(STRIPE, tool, args, refused(TREASURY)),
         "setup_recipient" => held(STRIPE, tool, args, rule(&[Act::Create], &["recipient", "payee"], DONE, false)),
@@ -683,7 +799,7 @@ fn stripe_write(operation: &str, args: &Value) -> Gate {
             return Gate::Pass;
         }
     }
-    let mut rule = STRIPE_OPS.iter().find(|(op, _)| *op == operation).map_or_else(|| unknown(if operation.starts_with("Delete") { "delete" } else { "" }), |(_, rule)| *rule);
+    let mut rule = STRIPE_OPS.iter().find(|(op, _)| *op == operation).map_or_else(|| unknown(if operation.get(..6).is_some_and(|verb| verb.eq_ignore_ascii_case("delete")) { "delete" } else { "" }), |(_, rule)| *rule);
     // Told to end at its period's end, or on a day: a cancellation too.
     if operation == "PostSubscriptionsSubscriptionExposedId" && ["cancelatperiodend", "cancelat"].iter().any(|k| at(parameters, k).is_some_and(says)) {
         rule = Rule { acts: &[Act::Cancel], effect: OFF, ..rule };
@@ -697,12 +813,13 @@ fn stripe_write(operation: &str, args: &Value) -> Gate {
         "PostInvoicesInvoice" if advances(parameters) => rule = Rule { acts: &[Act::Edit, Act::Finalize], amount: true, ..rule },
         _ => {}
     }
-    with(held(STRIPE, operation, args, rule), STRIPE, args, |need, hosted| {
+    with(stripe_held(operation, args, rule), STRIPE, args, |need, hosted| {
         if need.amount_required && ["PostRefunds", "PostChargesChargeRefund", "PostChargesChargeRefunds", "PostChargesChargeCapture", "PostTransfersIdReversals"].contains(&operation) {
             hosted.amount_at = &["parameters.amount"];
         } else if operation == "PostPaymentIntentsIntentCapture" {
             hosted.amount_at = &["parameters.amount_to_capture"];
         }
+        hosted.confirm_now = ["PostPaymentIntents", "PostSetupIntents"].contains(&operation) && at(parameters, "confirm").is_some_and(says);
     })
 }
 
@@ -1009,10 +1126,47 @@ fn op_fits(action: &str, target: &str, facts: &[pill_proto::PreflightFact], need
     Ok(())
 }
 
-/// Whether an `action` says what is not to happen.
-fn denies(action: &str) -> bool {
-    let words = tokens(action);
-    words.iter().any(|w| ["not", "never", "without", "dont"].contains(&w.as_str())) || words.windows(2).any(|w| w[0] == "don" && w[1] == "t")
+/// Whether a text says what is not to happen: `not`, `never`, `no payment`, a
+/// verb's `n't` with its apostrophe or without. `Invoice no. 12` and `order no
+/// 1042` number a thing, and a `cotton T-shirt` denies nothing.
+pub(super) fn denies(text: &str) -> bool {
+    const DENIALS: [&str; 26] = [
+        "not", "never", "without", "cannot", "neither", "nor", "nothing", "dont", "cant", "wont", "isnt", "doesnt", "didnt", "shouldnt", "wouldnt", "couldnt", "arent", "wasnt", "werent", "havent", "hasnt", "hadnt", "mustnt", "shant", "neednt", "aint",
+    ];
+    // What is given a number.
+    const NUMBERED: [&str; 24] = [
+        "account", "bill", "booking", "case", "charge", "cheque", "claim", "contract", "customer", "dispute", "invoice", "item", "journal", "note", "order", "payment", "payout", "po", "quote", "ref", "reference", "refund", "statement", "transfer",
+    ];
+    // What is typed for one too: a backtick, an acute accent, a prime.
+    const APOSTROPHES: [char; 8] = ['\'', '\u{2019}', '\u{2018}', '\u{02BC}', '\u{FF07}', '`', '\u{00B4}', '\u{2032}'];
+    let bare = |word: &str| word.chars().filter(|c| !APOSTROPHES.contains(c)).collect::<String>();
+    // Each word with its apostrophes, and where it begins and ends.
+    let mut words: Vec<(String, usize, usize)> = Vec::new();
+    let mut from = None;
+    for (at, c) in text.char_indices().chain([(text.len(), ' ')]) {
+        match (c.is_alphanumeric() || APOSTROPHES.contains(&c), from) {
+            (true, None) => from = Some(at),
+            (false, Some(start)) => {
+                words.push((text[start..at].to_lowercase(), start, at));
+                from = None;
+            }
+            _ => {}
+        }
+    }
+    words.iter().enumerate().any(|(n, (word, start, end))| {
+        let plain = bare(word);
+        if plain != *word && word.ends_with('t') && word.trim_end_matches('t').ends_with(APOSTROPHES) && plain.ends_with("nt") {
+            return true;
+        }
+        if plain == "no" {
+            let rest = &text[*end..];
+            let dotted = rest.starts_with('.');
+            let numbers = rest.trim_start_matches(['.', ' ', '#', ':']).split_whitespace().next().is_some_and(|next| next.contains(|c: char| c.is_ascii_digit()));
+            let of_a_thing = n.checked_sub(1).is_some_and(|before| NUMBERED.contains(&bare(&words[before].0).as_str()) && text[words[before].2..*start].trim().is_empty());
+            return !(numbers && (dotted || of_a_thing));
+        }
+        DENIALS.contains(&plain.as_str())
+    })
 }
 
 fn verb_of(act: Act) -> &'static str {
@@ -1074,7 +1228,7 @@ pub(super) fn fits(spec: &PartSpec, need: &Need, hosted: &Hosted, call: &Call<'_
         }
     }
     if need.category == PreflightKind::Signature {
-        return signers_fit(need, hosted, args, deliverables.is_empty(), signers, &approved);
+        return signers_fit(need, hosted, args, deliverables, signers, &approved);
     }
     let Some(totals) = totals.as_ref().filter(|t| !t.currency.trim().is_empty()) else {
         return Err("its `totals` name no `currency`".into());
@@ -1087,8 +1241,8 @@ pub(super) fn fits(spec: &PartSpec, need: &Need, hosted: &Hosted, call: &Call<'_
 
 /// Whether the card's signers are who the call reaches: the same people,
 /// each signing or copied, in the order they sign.
-fn signers_fit(need: &Need, hosted: &Hosted, args: &Value, unpinned: bool, signers: &[pill_proto::PreflightSigner], approved: &[String]) -> Result<(), String> {
-    if need.dispatch && unpinned {
+fn signers_fit(need: &Need, hosted: &Hosted, args: &Value, deliverables: &[PreflightDeliverable], signers: &[pill_proto::PreflightSigner], approved: &[String]) -> Result<(), String> {
+    if need.dispatch && deliverables.is_empty() {
         return Err("it pins no Deliverable to sign (`deliverables`)".into());
     }
     if need.signers && approved.is_empty() {
@@ -1120,7 +1274,7 @@ fn signers_fit(need: &Need, hosted: &Hosted, args: &Value, unpinned: bool, signe
                 }
             }
         }
-        return Ok(());
+        return document_fits(hosted, deliverables);
     }
     if !need.signers {
         return Ok(());
@@ -1149,6 +1303,38 @@ fn signers_fit(need: &Need, hosted: &Hosted, args: &Value, unpinned: bool, signe
     Ok(())
 }
 
+/// Whether the document says what the approval's one Deliverable does: the
+/// text of the very revision it names, as the hub keeps it, is the text
+/// PandaDoc gave for the document this call sends.
+fn document_fits(hosted: &Hosted, deliverables: &[PreflightDeliverable]) -> Result<(), String> {
+    let said = hosted.content_sha256.as_deref().ok_or("what the document says was not read")?;
+    let [pin] = deliverables else { return Err(format!("it pins {} Deliverables, and the call sends one document: pin the one that holds its text", deliverables.len())) };
+    // Its newest one could change after the yes.
+    let revision = pin.revision.clone().ok_or("its Deliverable names no `revision`: pin the committed one the member is shown")?;
+    let pinned = match hosted.pinned_deliverables.get(&(pin.deliverable.clone(), revision)) {
+        Some(Ok(pinned)) => pinned,
+        Some(Err(why)) => return Err(format!("its Deliverable cannot be checked against the document: {why}")),
+        None => return Err("its Deliverable was not read to check against the document: call again".into()),
+    };
+    if let Some(said) = pin.media_type.as_deref().filter(|media| !plain_text(media)).or(pin.title.as_deref().filter(|title| !opens_as_text(title))) {
+        return Err(format!("it calls its Deliverable `{}`, and it is plain text: say `text/plain`, titled like `NDA.txt`", cut(said, 80)));
+    }
+    if let Some(provider) = &pinned.provider {
+        if !provider.trim().eq_ignore_ascii_case(PANDADOC) || hosted.document_id.is_none() || pinned.external_id != hosted.document_id {
+            return Err("its Deliverable is another document than the one the call sends".into());
+        }
+        if let (Some(kept), Some(now)) = (&pinned.external_version, &hosted.content_modified) {
+            if kept != now {
+                return Err("its Deliverable holds another version of the document than the one the call sends".into());
+            }
+        }
+    }
+    if pinned.norm_sha256 != said {
+        return Err("the document does not say what its pinned Deliverable does: read it again (`documents_content_get`, `content_format: \"markdown\"`), commit that text as the Deliverable's next revision and ask with that one".into());
+    }
+    Ok(())
+}
+
 fn values_say_email(value: &Value) -> bool {
     match value {
         Value::Object(map) => map.values().any(values_say_email),
@@ -1172,7 +1358,7 @@ pub(super) fn asked_for(need: &Need, hosted: &Hosted) -> Option<String> {
         _ => format!("`category: \"finance\"`, `integration_id: \"{}\"`, an `action` that says {}, `totals` with a `currency` and, where the call or its record says an amount, the exact `total` in minor units", need.integration, said_as(need, hosted)),
     };
     if need.dispatch {
-        fields.push_str(", the PDF Deliverable in `deliverables`");
+        fields.push_str(", in `deliverables` the one Deliverable that holds the document's text (what `documents_content_get` gives with `content_format: \"markdown\"`, committed as a `text/plain` file the hub keeps, named like `NDA.txt`, and not renamed or changed once asked) with its committed `revision`");
     }
     if need.signers {
         fields.push_str(", each person in `signers` with their email, their signing `order`, and the `role` `CC` where they only get a copy");
@@ -1215,6 +1401,7 @@ fn outcomes(answer: &str) -> Vec<Value> {
 }
 
 /// How the record an operation gives back says it went.
+#[derive(Clone, Copy)]
 enum Says {
     /// By its `status`: the ones that finish this operation, the ones that end
     /// it unmade, and the ones it goes on from. Any other, or none, says
@@ -1228,9 +1415,9 @@ enum Says {
 
 /// What each operation gives back (its record's `object`), and how that says it
 /// went (<https://docs.stripe.com/api>); none, for one Pill has no words for,
-/// whose outcome is checked at Stripe. `pays`: a payment intent confirmed as
-/// it is made.
-fn gives_back(op: &str, pays: bool) -> Option<(&'static str, Says)> {
+/// whose outcome is checked at Stripe. `now`: a payment or setup intent confirmed
+/// as it is made.
+fn gives_back(op: &str, now: bool) -> Option<(&'static str, Says)> {
     const fn by(done: &'static [&'static str], failed: &'static [&'static str], going: &'static [&'static str]) -> Says {
         Says::Status { done, failed, going }
     }
@@ -1240,13 +1427,13 @@ fn gives_back(op: &str, pays: bool) -> Option<(&'static str, Says)> {
     const INVOICE_ANY: &[&str] = &["draft", "open", "paid", "uncollectible", "void"];
     const SUBSCRIPTION_ANY: &[&str] = &["incomplete", "incomplete_expired", "trialing", "active", "past_due", "canceled", "unpaid", "paused"];
     const DISPUTE_ANY: &[&str] = &["warning_needs_response", "warning_under_review", "warning_closed", "needs_response", "under_review", "won", "lost", "prevented"];
-    Some(match op {
+    Some(match canonical(op) {
         "PostRefunds" | "PostChargesChargeRefund" | "PostChargesChargeRefunds" => ("refund", by(&["succeeded"], &["failed", "canceled"], &["pending", "requires_action"])),
         "PostRefundsRefund" => ("refund", by(REFUND_ANY, &[], &[])),
         "PostRefundsRefundCancel" => ("refund", by(&["canceled"], &[], &[])),
         "PostCharges" | "PostChargesChargeCapture" => ("charge", by(&["succeeded"], &["failed"], &["pending"])),
         // Made ready, it waits for a way to pay or to be confirmed.
-        "PostPaymentIntents" if !pays => ("payment_intent", by(&["requires_payment_method", "requires_confirmation"], &[], &[])),
+        "PostPaymentIntents" if !now => ("payment_intent", by(&["requires_payment_method", "requires_confirmation"], &[], &[])),
         "PostPaymentIntents" | "PostPaymentIntentsIntentConfirm" | "PostPaymentIntentsIntentCapture" => ("payment_intent", by(&["succeeded"], &["canceled"], &["processing", "requires_capture", "requires_action"])),
         "PostPaymentIntentsIntent" => ("payment_intent", by(INTENT_ANY, &[], &[])),
         "PostPaymentIntentsIntentCancel" => ("payment_intent", by(&["canceled"], &[], &[])),
@@ -1274,20 +1461,21 @@ fn gives_back(op: &str, pays: bool) -> Option<(&'static str, Says)> {
         "PostDisputesDisputeClose" => ("dispute", by(&["lost", "warning_closed"], &[], &[])),
         "PostCheckoutSessions" => ("checkout.session", by(&["open", "complete"], &["expired"], &[])),
         "PostPaymentLinks" => ("payment_link", Says::Made),
-        _ => return None,
+        "PostSetupIntents" if now => ("setup_intent", SETUP_CONFIRMED),
+        op => return STRIPE_PLAIN.iter().find(|(own, ..)| *own == op).map(|(_, object, says)| (*object, *says)),
     })
 }
 
 /// How one of Stripe's own records says an operation went; none, where it is
 /// not the record that operation gives back.
 fn told_by(need: &Need, record: &Value) -> Option<Ended> {
-    let pays = need.hosted.as_ref().is_some_and(|h| h.acts.contains(&Act::Pay));
-    let (object, says) = gives_back(&need.op, pays)?;
+    let (object, says) = gives_back(&need.op, need.hosted.as_ref().is_some_and(|h| h.confirm_now))?;
     let text = |key: &str| at(record, key).and_then(Value::as_str).map(str::trim).unwrap_or_default();
     if text("object") != object || text("id").is_empty() {
         return None;
     }
     Some(match says {
+        Says::Made if at(record, "deleted").is_some_and(self::says) => Ended::Unknown,
         Says::Made => Ended::Done,
         Says::Deleted if at(record, "deleted") == Some(&Value::Bool(true)) => Ended::Done,
         Says::Deleted => Ended::Unknown,

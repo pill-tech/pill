@@ -17,7 +17,9 @@
 //!
 //! Hosted servers' tools are told by [`classify_remote`]: DocuSign and Xero
 //! here, and Stripe, PandaDoc, PayPal, Mercury, Ramp and Brex in [`hosted`],
-//! where an approval says every value the call carries. Stripe is held
+//! where an approval says every value the call carries, and a PandaDoc send
+//! the very text of the document that goes out
+//! ([`resolve_pinned_deliverables`]). Stripe is held
 //! both ways: its own hosted server (the built-in), and its CLI
 //! ([`classify_stripe`]) for a profile that still runs it.
 //!
@@ -27,8 +29,10 @@
 //! where the provider provably never acted, or still open as "outcome
 //! unknown" where it may have.
 
+use std::collections::BTreeSet;
+
 use pill_proto::command::AnswerUse;
-use pill_proto::{AnswerValue, Ask, AskId, AskState, Command, IntegrationProfileId, OutwardActionId, OutwardActionStatus, OutwardRecord, Output, PartSpec, PreflightKind, PreflightLineItem, PreflightTotals, ProjectId, ThreadId};
+use pill_proto::{Actor, AnswerValue, Ask, AskId, AskState, Command, Deliverable, DeliverableId, DeliverableRevision, DeliverableRevisionId, DeliverableSource, IntegrationProfileId, OutwardActionId, OutwardActionStatus, OutwardRecord, Output, PartSpec, PreflightKind, PreflightLineItem, PreflightTotals, ProjectId, RevisionContentRef, RevisionState, Thread, ThreadId};
 use serde_json::Value;
 
 use crate::record::Record;
@@ -92,7 +96,7 @@ pub struct Need {
     /// a charge): refused when the call names none.
     pub amount_required: bool,
     /// The operation's family (`refund`, `payout`, `invoice`, `send`): the
-    /// one the approval's `action` (or `target`) names first must be it.
+    /// one the approval's `action` names ([`family_of`]) must be it.
     pub family: Option<&'static str>,
     /// For a tool held by default (one no family covers): the nouns of its
     /// name (`contact`, `workflow`, `token`), one of which the approval says
@@ -187,40 +191,244 @@ fn tokens(text: &str) -> Vec<String> {
     text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect()
 }
 
-/// The operation family a text names first: its first word that names one
-/// (`Refund payment for order 1042` is a refund, never a payment).
-pub fn family_of(text: &str) -> Option<&'static str> {
-    let words = tokens(text);
-    for (at, w) in words.iter().enumerate() {
-        let next = words.get(at + 1).map(String::as_str);
-        let w = w.as_str();
-        let found = match (w, next) {
-            ("pay", Some("out")) => Some("payout"),
-            ("top", Some("up")) => Some("topup"),
-            ("purchase", Some("order")) | ("purchase", Some("orders")) => Some("purchase_order"),
-            _ if w.starts_with("refund") => Some("refund"),
-            _ if w.starts_with("payout") => Some("payout"),
-            _ if w.starts_with("transfer") => Some("transfer"),
-            _ if w.starts_with("subscri") => Some("subscription"),
-            _ if w == "topup" || w == "topups" => Some("topup"),
-            _ if w.starts_with("invoice") || w == "bill" || w == "bills" || w == "billed" => Some("invoice"),
-            _ if w.starts_with("credit") => Some("credit"),
-            _ if w.starts_with("journal") => Some("journal"),
-            _ if w.starts_with("dispute") => Some("dispute"),
-            _ if w.starts_with("quote") => Some("quote"),
-            _ if w == "balance" || w == "balances" => Some("balance"),
-            _ if ["charge", "charges", "charged", "payment", "payments", "pay", "paid", "capture", "captured", "captures"].contains(&w) => Some("payment"),
-            _ if ["bank", "deposit", "deposits", "spend"].contains(&w) => Some("bank"),
-            _ if w.starts_with("remind") || w.starts_with("resend") || w.starts_with("nudge") => Some("remind"),
-            _ if w.starts_with("recipient") || w.starts_with("signer") || w.starts_with("correct") => Some("recipients"),
-            _ if ["send", "sends", "sent", "sign", "signs", "signature", "signing"].contains(&w) => Some("send"),
-            _ => None,
-        };
-        if found.is_some() {
-            return found;
-        }
+/// The operation family the word at `at` names, with the one after it
+/// (`pay out`), if it names one.
+fn family_at(words: &[String], at: usize) -> Option<&'static str> {
+    let next = words.get(at + 1).map(String::as_str);
+    let w = words.get(at)?.as_str();
+    match (w, next) {
+        ("pay", Some("out")) => Some("payout"),
+        ("top", Some("up")) => Some("topup"),
+        ("purchase", Some("order")) | ("purchase", Some("orders")) => Some("purchase_order"),
+        _ if w.starts_with("refund") => Some("refund"),
+        _ if w.starts_with("payout") => Some("payout"),
+        _ if w.starts_with("transfer") => Some("transfer"),
+        _ if w.starts_with("subscri") => Some("subscription"),
+        _ if w == "topup" || w == "topups" => Some("topup"),
+        _ if w.starts_with("invoice") || w == "bill" || w == "bills" || w == "billed" => Some("invoice"),
+        _ if w.starts_with("credit") => Some("credit"),
+        _ if w.starts_with("journal") => Some("journal"),
+        _ if w.starts_with("dispute") => Some("dispute"),
+        _ if w.starts_with("quote") => Some("quote"),
+        _ if w == "balance" || w == "balances" => Some("balance"),
+        _ if ["charge", "charges", "charged", "payment", "payments", "pay", "paid", "capture", "captured", "captures"].contains(&w) => Some("payment"),
+        _ if ["bank", "deposit", "deposits", "spend"].contains(&w) => Some("bank"),
+        _ if w.starts_with("remind") || w.starts_with("resend") || w.starts_with("nudge") => Some("remind"),
+        _ if w.starts_with("recipient") || w.starts_with("signer") || w.starts_with("correct") => Some("recipients"),
+        _ if ["send", "sends", "sent", "sign", "signs", "signature", "signing"].contains(&w) => Some("send"),
+        _ => None,
     }
-    None
+}
+
+/// The verbs an `action` may begin with that say a thing is done, whatever it
+/// is done to. One that is not here (`hold`, `block`, `reject`, any word Pill
+/// does not know) begins no approval.
+const DOES: [&str; 82] = [
+    "accept", "activate", "add", "adjust", "allocate", "amend", "apply", "approve", "assign", "attach", "authorise", "authorize", "begin", "book", "capture", "change", "charge", "collect", "complete", "concede", "confirm", "copy", "correct",
+    "create", "credit", "deliver", "edit", "email", "enable", "enter", "execute", "extend", "finalise", "finalize", "finish", "generate", "grant", "import", "increase", "increment", "install", "invite", "invoice", "issue", "launch", "link",
+    "make", "mark", "modify", "move", "nudge", "open", "pay", "post", "prepare", "process", "publish", "raise", "reassign", "record", "refund", "register", "remind", "renew", "replace", "resend", "resume", "run", "schedule", "send", "set",
+    "settle", "share", "sign", "start", "submit", "sync", "transfer", "trigger", "update", "upload", "use",
+];
+
+/// The verbs that say a thing is not to go ahead, or is taken back.
+const REFUSES: [&str; 40] = [
+    "abandon", "abort", "annul", "avoid", "block", "cease", "contest", "decline", "defer", "delay", "deny", "disallow", "disapprove", "dismiss", "end", "forbid", "freeze", "halt", "hold", "invalidate", "keep", "nullify", "oppose", "overturn", "pause",
+    "postpone", "prevent", "refuse", "reject", "repeal", "rescind", "retract", "skip", "stall", "suspend", "terminate", "unapprove", "undo", "withdraw", "withhold",
+];
+
+/// Whether a word is a form of one of these verbs (`hold`, `holds`, `holding`,
+/// `held`), or the noun of one (`cancellation`, `rejection`).
+fn any_form(word: &str, verbs: &[&str]) -> bool {
+    const IRREGULAR: [(&str, &str); 30] = [
+        ("held", "hold"), ("kept", "keep"), ("froze", "freeze"), ("frozen", "freeze"), ("withheld", "withhold"), ("withdrawn", "withdraw"), ("withdrew", "withdraw"), ("forbidden", "forbid"), ("undone", "undo"), ("undid", "undo"),
+        ("cancellation", "cancel"), ("cancelation", "cancel"), ("deletion", "delete"), ("removal", "remove"), ("revocation", "revoke"), ("stoppage", "stop"), ("annulment", "annul"), ("blockage", "block"), ("denial", "deny"), ("disapproval", "disapprove"),
+        ("dismissal", "dismiss"), ("invalidation", "invalidate"), ("postponement", "postpone"), ("prevention", "prevent"), ("refusal", "refuse"), ("rejection", "reject"), ("rescission", "rescind"), ("retraction", "retract"), ("suspension", "suspend"), ("termination", "terminate"),
+    ];
+    let one = |word: &str| verbs.iter().any(|v| hosted::form_of(word, v)) || IRREGULAR.iter().any(|(form, verb)| *form == word && verbs.contains(verb));
+    one(word) || (word == "withdrawal" && verbs.contains(&"withdraw")) || word.strip_suffix('s').is_some_and(|noun| noun.ends_with("ion") && one(noun))
+}
+
+/// Whether a word says the thing is taken back (`reverse`, `reversal`).
+fn reverses(word: &str) -> bool {
+    word.starts_with("revers")
+}
+
+/// Whether the word at `at` says a thing is called off, or not to go ahead.
+fn opposes(words: &[String], at: usize) -> bool {
+    let word = words[at].as_str();
+    // The books' own: `the year end`, `the quarter ending 31 March`,
+    // `deferred revenue`.
+    let of_a_period = hosted::form_of(word, "end") && at.checked_sub(1).is_some_and(|before| ["year", "month", "quarter", "period", "week", "day", "term", "half"].contains(&words[before].as_str()));
+    let of_the_books = word == "deferred" && words.get(at + 1).is_some_and(|next| ["revenue", "income", "tax", "expense", "expenses", "cost", "costs"].contains(&next.as_str()));
+    !of_a_period && !of_the_books && (any_form(word, &REFUSES) || any_form(word, &CANCEL_WORDS))
+}
+
+/// Whether the word at `at` only says what the thing after it is like (`the
+/// cancelled order`, `cancelled order 1042`), and nothing of what is done:
+/// never one that says how a thing stands (`the refund is a declined one`,
+/// `refund declined for order 1042`).
+fn described(words: &[String], at: usize) -> bool {
+    const BEFORE: [&str; 13] = ["the", "a", "an", "this", "that", "its", "their", "our", "his", "her", "all", "each", "s"];
+    const STANDS: [&str; 13] = ["is", "are", "was", "were", "be", "been", "being", "as", "stays", "remains", "becomes", "gets", "got"];
+    const AFTER: [&str; 21] = ["and", "as", "at", "because", "but", "by", "due", "for", "from", "if", "in", "of", "on", "one", "or", "per", "pending", "to", "until", "while", "with"];
+    const THINGS: [&str; 16] = ["booking", "bookings", "charge", "cheque", "delivery", "event", "invoice", "item", "items", "order", "orders", "payment", "purchase", "shipment", "subscription", "trip"];
+    let word = words[at].as_str();
+    let participle = word.ends_with("ed") || ["held", "kept", "frozen", "withheld", "withdrawn", "forbidden", "undone"].contains(&word);
+    let Some(next) = words.get(at + 1).map(String::as_str) else { return false };
+    let before = at.checked_sub(1).map(|b| words[b].as_str()).unwrap_or_default();
+    let stands = at.checked_sub(2).is_some_and(|b| STANDS.contains(&words[b].as_str()));
+    participle && !AFTER.contains(&next) && ((BEFORE.contains(&before) && !stands) || (at == 1 && THINGS.contains(&next)))
+}
+
+/// The first word after an action's own that turns it round: `Approve the hold
+/// on the refund`, `Refund request denied`. A word for what some thing is like
+/// ([`described`]) turns nothing round, but for the thing itself that is done
+/// (`named`, where a verb such as `Create` leaves it to be said: `Create a
+/// cancelled invoice`).
+fn turned_round(words: &[String], named: Option<usize>) -> Option<&str> {
+    (1..words.len()).find(|at| opposes(words, *at) && !(described(words, *at) && named.is_none_or(|named| *at > named))).map(|at| words[at].as_str())
+}
+
+/// Whether an action begins by calling something off: a cancel's verb, `write
+/// off`, or marking it uncollectible. `Voided` says how a thing is, and calls
+/// nothing off.
+fn calls_off(words: &[String]) -> bool {
+    let Some(first) = words.first() else { return false };
+    let off = !first.ends_with("ed") && any_form(first, &CANCEL_WORDS);
+    off || writes_off(words)
+}
+
+fn writes_off(words: &[String]) -> bool {
+    let Some(first) = words.first() else { return false };
+    (any_form(first, &["write"]) && words.get(1).is_some_and(|w| w == "off")) || (any_form(first, &["mark"]) && words.iter().any(|w| w == "uncollectible"))
+}
+
+/// What, after an action that calls something off, takes that back: `Stop the
+/// cancellation`, `Remove void from invoice 12`, `Cancel the hold`. Calling off
+/// a copy of what was called off (`Cancel the voided invoice's copy`) does not.
+fn takes_back(words: &[String]) -> Option<&str> {
+    let written = writes_off(words);
+    (1..words.len()).find(|at| opposes(words, *at) && !described(words, *at) && !(written && words[*at] == "uncollectible")).map(|at| words[at].as_str())
+}
+
+/// How many words the family named at `at` takes: `credit note` is one thing.
+fn family_words(words: &[String], at: usize) -> usize {
+    let next = words.get(at + 1).map(String::as_str);
+    match (words[at].as_str(), next) {
+        ("pay", Some("out")) | ("top", Some("up")) | ("purchase", Some("order" | "orders")) => 2,
+        (w, Some("note" | "notes")) if w.starts_with("credit") => 2,
+        _ => 1,
+    }
+}
+
+/// The family a run of nouns at `at` names: the last is the thing (`a bank
+/// transfer`, `a subscription invoice`), and a refund among them makes it one
+/// (`a payment refund`, `a refund payment`).
+fn family_run(words: &[String], at: usize) -> Option<&'static str> {
+    let mut at = at;
+    let mut last = None;
+    while let Some(family) = family_at(words, at) {
+        if family == "refund" {
+            return Some(family);
+        }
+        last = Some(family);
+        at += family_words(words, at);
+    }
+    last
+}
+
+/// The family an action's first word names, as a verb (`Refund payment for
+/// order 1042` is a refund) or as the thing (`Payment refund` is one too);
+/// none, where the words after it make it unclear which way it goes.
+fn first_family(words: &[String]) -> Option<&'static str> {
+    // Things alone, never what is done.
+    const THINGS: [&str; 18] = ["payment", "payments", "payout", "payouts", "subscription", "subscriptions", "journal", "journals", "balance", "balances", "topup", "topups", "bank", "deposit", "deposits", "purchase", "signature", "quote"];
+    // The families money moves by, whose refund goes the other way.
+    const MONEY: [&str; 9] = ["payment", "payout", "invoice", "credit", "transfer", "topup", "bank", "balance", "subscription"];
+    let family = family_at(words, 0)?;
+    if !MONEY.contains(&family) {
+        return if THINGS.contains(&words[0].as_str()) { family_run(words, 0) } else { Some(family) };
+    }
+    let after = family_words(words, 0);
+    let object = after + words[after.min(words.len())..].iter().take_while(|w| ["the", "a", "an", "this", "that", "its", "their", "our"].contains(&w.as_str())).count();
+    if family_at(words, object) == Some("refund") {
+        // `Pay a refund` makes one; `Invoice the refund` is anybody's guess.
+        return (object == after || family == "payment" || family == "payout").then_some("refund");
+    }
+    if THINGS.contains(&words[0].as_str()) {
+        return family_run(words, 0);
+    }
+    let moved = words.get(after).is_some_and(|w| ["payment", "payments", "payout", "payouts", "transfer", "transfers"].contains(&w.as_str()));
+    Some(family).filter(|family| !(moved && ["invoice", "credit"].contains(family)))
+}
+
+/// The operation family an approval's `action` names, its first word deciding
+/// whether it names any: that word is the operation itself (`Refund payment
+/// for order 1042` is a refund, never a payment), or says that one is done or
+/// called off (`Authorise invoice 9`, `Void invoice 12`), the first family
+/// named after it being the one. Anything else (`Hold the refund`, `Block the
+/// transfer`), and one that says what is not to happen, names none.
+pub fn family_of(text: &str) -> Option<&'static str> {
+    family_in(text, "")
+}
+
+/// [`family_of`] an `action`; the `target` names the family where the action
+/// says what is done and leaves out to what (`Authorise`, of `Invoice 12`).
+fn family_in(action: &str, target: &str) -> Option<&'static str> {
+    if hosted::denies(action) || hosted::denies(target) {
+        return None;
+    }
+    let words = tokens(action);
+    let first = words.first()?;
+    if family_at(&words, 0).is_some() {
+        return first_family(&words).filter(|_| turned_round(&words, None).is_none());
+    }
+    let off = calls_off(&words);
+    let (closes, takes) = (any_form(first, &["close"]), any_form(first, &["reverse"]));
+    if !(off || closes || takes || any_form(first, &DOES)) {
+        return None;
+    }
+    let against = |words: &[String], named: usize| if off { takes_back(words).is_some() } else { turned_round(words, Some(named)).is_some() };
+    // Said by the action, or else by the target, after an empty first word.
+    let target = std::iter::once(String::new()).chain(tokens(target)).collect::<Vec<_>>();
+    let named = |words: &[String]| (1..words.len()).find(|at| family_at(words, *at).is_some());
+    let (said, at) = match (named(&words), named(&target)) {
+        (Some(at), _) => (&words, at),
+        (None, Some(at)) if !against(&words, words.len()) => (&target, at),
+        _ => return None,
+    };
+    if against(said, at) {
+        return None;
+    }
+    match family_run(said, at)? {
+        "dispute" => Some("dispute"),
+        _ if closes => None,
+        family @ ("transfer" | "refund") => Some(family),
+        _ if takes => None,
+        family => Some(family),
+    }
+}
+
+/// Whether an action authorises a reversal itself: it begins by reversing the
+/// thing (`Reverse the transfer`), or what it does or names is the reversal
+/// (`Issue the reversal of transfer tr_1`, `Transfer reversal for tr_1`). One
+/// that only mentions one (`Transfer the reversed funds`, `Transfer USD 49,
+/// reversal to follow`) moves money the other way.
+fn authorises_reversal(words: &[String]) -> bool {
+    let Some(first) = words.first() else { return false };
+    if words.iter().filter(|w| reverses(w)).count() != 1 {
+        return false;
+    }
+    if ["reverse", "reverses", "reversing"].contains(&first.as_str()) {
+        return !words.windows(2).any(|w| w[0] == "to" && family_at(w, 1).is_some());
+    }
+    let noun = |at: usize| words.get(at).is_some_and(|w| w == "reversal" || w == "reversals");
+    let named = |at: usize| noun(at) || (at < words.len() && family_at(words, at).is_some() && noun(at + family_words(words, at)));
+    if family_at(words, 0).is_some() {
+        return named(0);
+    }
+    let object = 1 + words[1..].iter().take_while(|w| ["the", "a", "an", "this", "that", "its", "their", "our"].contains(&w.as_str())).count();
+    any_form(first, &DOES) && named(object)
 }
 
 /// What the gate makes of a call.
@@ -478,6 +686,106 @@ pub async fn candidate_signers(record: &Record, thread: &ThreadId, need: &Need) 
         }
     }
     out
+}
+
+/// The Deliverables this thread's unused approvals pin at a revision of their
+/// own, each read from the bytes the hub keeps and kept on the call beside what
+/// its server said ([`hosted::Hosted::pinned_deliverables`]): one that cannot
+/// be read says why, and its approval then fits nothing.
+pub async fn resolve_pinned_deliverables(way: &crate::way_in::WayIn, thread: &ThreadId, need: &mut Need) -> Result<(), String> {
+    let integration = need.integration;
+    let Some(hosted) = need.hosted.as_mut() else { return Ok(()) };
+    let id = thread.clone();
+    let asks = way.record.read(move |store| store.all_asks_of_thread(&id)).await.map_err(|err| format!("the approvals could not be read: {err}"))?;
+    let mut pins: BTreeSet<(DeliverableId, DeliverableRevisionId)> = BTreeSet::new();
+    for (_, part) in candidates(&asks, thread) {
+        let PartSpec::PreflightApproval { integration_id: Some(id), deliverables, .. } = &part.spec else { continue };
+        if id.trim().to_ascii_lowercase().trim_start_matches("dev.pill.") == integration {
+            pins.extend(deliverables.iter().filter_map(|d| Some((d.deliverable.clone(), d.revision.clone()?))));
+        }
+    }
+    hosted.pinned_deliverables.clear();
+    for (deliverable, revision) in pins {
+        let found = pinned_text(way, thread, &deliverable, &revision).await;
+        hosted.pinned_deliverables.insert((deliverable, revision), found);
+    }
+    Ok(())
+}
+
+/// One pinned revision's text, hashed from the file the hub keeps for it:
+/// what the record says of its bytes (a caller's word) is only ever held
+/// against them. The file is one the thread may read by the check every kept
+/// file is held to ([`crate::deliverables::kept_unseen`]): one it may not, and
+/// one no longer kept, are refused alike.
+async fn pinned_text(way: &crate::way_in::WayIn, thread: &ThreadId, deliverable: &DeliverableId, revision: &DeliverableRevisionId) -> Result<hosted::PinnedDeliverable, String> {
+    const MOST: u64 = crate::deliverables::COMMIT_BYTES_MOST as u64;
+    const UNREAD: &str = "its file is not one this thread may read, or is no longer kept";
+    let (of, id, at) = (thread.clone(), deliverable.clone(), revision.clone());
+    let found = way
+        .record
+        .read(move |store| {
+            // One the thread sees, by the rule every read of it holds, and of
+            // the thread's own project: never another's.
+            let actor = Actor::Thread { thread: of.clone() };
+            if store.deliverables_read(&actor, "deliverables.get", serde_json::json!({ "deliverable": id })).is_err() {
+                return Ok(None);
+            }
+            let (Some(row), Some(mine)) = (store.find::<Deliverable>(id.as_str())?, store.find::<Thread>(of.as_str())?) else { return Ok(None) };
+            if row.project != mine.project {
+                return Ok(None);
+            }
+            Ok(Some((row, store.find::<DeliverableRevision>(at.as_str())?)))
+        })
+        .await
+        .map_err(|err| format!("it could not be read: {err}"))?;
+    let Some((row, rev)) = found else { return Err("it is not one of this thread's own project's Deliverables".into()) };
+    if row.archived {
+        return Err("it is archived".into());
+    }
+    // Shown to the member as its source, whole: a preview (Markdown, a web
+    // page, a diagram) draws less than the text it is made from.
+    if !hosted::plain_text(&row.media_type) {
+        return Err(format!("it is `{}`, which the member is not shown whole: register the same text as `text/plain`, named like `NDA.txt`", cut(&row.media_type, 60)));
+    }
+    let path = match &row.source {
+        DeliverableSource::Node { path, .. } => path.as_str(),
+        _ => "",
+    };
+    if let Some(name) = [row.name.as_str(), path].into_iter().find(|name| !hosted::opens_as_text(name)) {
+        return Err(format!("Pill opens `{}` by its extension, not as plain text, so the member may not see all of it: name it like `NDA.txt`, from a file that ends in `.txt` too", cut(name, 80)));
+    }
+    let rev = rev.filter(|rev| rev.deliverable == row.id).ok_or("it has no such revision")?;
+    if rev.state != RevisionState::Committed {
+        return Err(format!("the revision is {}, not committed", rev.state.as_str()));
+    }
+    let RevisionContentRef::Attachment { attachment } = rev.content_ref.clone() else { return Err("the revision is not kept by the hub: commit it as a file".into()) };
+    let sender = way.sender_of(&Actor::Thread { thread: thread.clone() }).await;
+    if crate::deliverables::kept_unseen(way, thread, sender, vec![attachment.clone()], row.project.clone()).await.is_some() {
+        return Err(UNREAD.into());
+    }
+    let uploads = crate::deliverables::stores_of(way).uploads;
+    let bytes = tokio::task::spawn_blocking(move || {
+        let meta = crate::attachments::recall(&uploads, &attachment).filter(|meta| meta.runs_at.is_none()).ok_or(UNREAD)?;
+        crate::visual_render::kept_bytes(&uploads, &meta.path, MOST).map_err(|_| "its file cannot be read, or is too large")
+    })
+    .await
+    .map_err(|_| "its file could not be read")??;
+    if bytes.len() as u64 > MOST || bytes.len() as u64 != rev.byte_size || !pill_proto::sha256_hex(&bytes).eq_ignore_ascii_case(&rev.sha256) {
+        return Err("the file the hub keeps is not the one the revision says it is".into());
+    }
+    let text = std::str::from_utf8(&bytes).map_err(|_| "its file is not UTF-8 text")?;
+    let text = hosted::provider::normalize_doc_text(text);
+    if text.trim().is_empty() {
+        return Err("its file is empty".into());
+    }
+    let (provider, external_id) = match row.source {
+        DeliverableSource::Provider { provider, external_id, .. } => (Some(provider), Some(external_id.trim().to_owned())),
+        _ => (None, None),
+    };
+    // What the provider called the version it holds: the newest revision's
+    // alone, and never where it is only the hash of its own bytes.
+    let external_version = row.external_version.filter(|v| row.head_revision.as_ref() == Some(&rev.id) && !v.trim_start_matches("sha256:").eq_ignore_ascii_case(&rev.sha256));
+    Ok(hosted::PinnedDeliverable { norm_sha256: pill_proto::sha256_hex(text.as_bytes()), changed: row.rev, provider, external_id, external_version })
 }
 
 /// Whether a thread holds any unused yes for this integration and category
@@ -842,7 +1150,9 @@ pub fn classify_stripe(argv: &[String]) -> Gate {
             let raw: Vec<&String> = argv.iter().filter(|a| !a.starts_with('-')).collect();
             for candidate in raw.iter().map(|a| normalized_path(a)) {
                 if let Some((resource, effect, amount)) = stripe_raw_path(verb, &candidate) {
-                    return Gate::Held(Need::finance(STRIPE, format!("{verb} {candidate}"), false, effect, stripe_family(&resource)).with_amount(amount));
+                    // A charge's refund is a refund, wherever its path begins.
+                    let family = if candidate.split('/').any(|part| part == "refund" || part == "refunds") { Some("refund") } else { stripe_family(&resource) };
+                    return Gate::Held(Need::finance(STRIPE, format!("{verb} {candidate}"), false, effect, family).with_amount(amount));
                 }
             }
         }
@@ -935,37 +1245,98 @@ fn minor_of(value: &Value, digits: u32) -> Option<i64> {
     major.is_finite().then(|| (major * 10f64.powi(digits as i32)).round() as i64)
 }
 
-/// The words an approval's `action` begins with when it calls something off.
+/// The verbs an approval's `action` begins with when it calls something off.
 const CANCEL_WORDS: [&str; 7] = ["void", "cancel", "delete", "uncollectible", "remove", "stop", "revoke"];
 
-/// Whether the approval's words name this operation: one of its words, a
-/// cancel's word for a void or cancel, and never a cancel's verb for
-/// anything else.
+/// Whether the approval's `action` names this operation: it begins by doing
+/// it (or by calling it off, for a void or a cancel), and names its family or
+/// its nouns. The `target` may say what it is done to, never what is done.
 fn op_fits(action: &str, target: &str, need: &Need) -> Result<(), String> {
-    let text = format!("{action} {target}");
-    let words = tokens(&text);
-    if let Some(family) = need.family {
-        match family_of(&text) {
-            Some(named) if named == family => {}
-            Some(named) => return Err(format!("it approves a {} (its `action` names that first), not `{}`", named.replace('_', " "), need.op)),
-            None => return Err(format!("its `action` does not name this operation (`{}`): say what it does ({})", need.op, family.replace('_', " "))),
+    for (field, said) in [("action", action), ("target", target)] {
+        if hosted::denies(said) {
+            return Err(format!("its `{field}` says what is not to happen: say what `{}` does", need.op));
         }
     }
+    let words = tokens(action);
+    let first = words.first().cloned().unwrap_or_default();
+    let against = |word: &str| format!("its `action` says `{word}`, which may mean holding, stopping or taking back what `{}` does: begin it with what the call does and say no more, and put a name that has such a word (`Acme Holding`) in `target`", need.op);
+    // What is reversed goes back the way it came: said of nothing else.
+    let undoes = name_words(&need.op).iter().any(|w| reverses(w));
+    if undoes && need.family.is_some() && !authorises_reversal(&words) {
+        return Err(format!("its `action` does not say to make the reversal, which is what `{}` does: begin it with `Reverse`", need.op));
+    }
+    if !undoes && words.iter().chain(&tokens(target)).any(|w| reverses(w)) {
+        return Err(format!("it speaks of a reversal, and `{}` makes none: leave that out of its `action` and `target`", need.op));
+    }
+    if let Some(family) = need.family {
+        let what = family.replace('_', " ");
+        match family_in(action, target) {
+            Some(named) if named == family => {}
+            Some(named) => return Err(format!("it approves a {} (its `action` names that first), not `{}`", named.replace('_', " "), need.op)),
+            None => {
+                let named = family_at(&words, 0).map_or(Some(words.len()), |_| None);
+                let turned = if calls_off(&words) { takes_back(&words) } else { turned_round(&words, named) };
+                return Err(turned.map_or_else(|| format!("its `action` does not name this operation (`{}`): begin it with what the call does ({what})", need.op), against));
+            }
+        }
+        // Closing a dispute gives it up; opening or contesting one does not.
+        if family == "dispute" && !any_form(&first, &["close", "accept", "concede"]) {
+            return Err(format!("its `action` does not say to close the dispute, which is what `{}` does", need.op));
+        }
+    }
+    // The tool named first says what it does itself, and so does its own verb.
+    let tool = folded(&need.op);
+    let by_name = !tool.is_empty() && folded(action).starts_with(&tool);
+    let own = name_words(&need.op).first().cloned().unwrap_or_default();
+    let own_verb = !own.is_empty() && any_form(&first, &[own.as_str()]);
+    // A word of the tool's own name turns nothing round.
+    let rest = if need.op.is_empty() { words.clone() } else { tokens(&action.to_lowercase().replace(&need.op.to_lowercase(), " tool ")) };
     if !need.nouns.is_empty() {
-        let tool = folded(&need.op);
+        let text = format!("{action} {target}");
         let names_tool = folded(&text).contains(&tool);
-        let names_noun = words.iter().any(|w| need.nouns.iter().any(|n| *n == singular(w)));
+        let names_noun = tokens(&text).iter().any(|w| need.nouns.iter().any(|n| *n == singular(w)));
         if !names_tool && !names_noun {
             return Err(format!("its `action` does not name `{}`: say {}", need.op, need.nouns.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(" or ")));
         }
     }
-    let first = words.first().cloned().unwrap_or_default();
-    let cancels_verb = CANCEL_WORDS.iter().any(|w| first.starts_with(w));
+    let off = calls_off(&words) || (by_name && calls_off(std::slice::from_ref(&own)));
     match need.effect {
-        Effect::Cancelled if !words.iter().any(|w| CANCEL_WORDS.iter().any(|c| w.starts_with(c))) => Err(format!("`{}` calls something off, and its `action` does not say so (void, cancel, delete)", need.op)),
-        Effect::Resolved | Effect::Open if cancels_verb => Err(format!("it approves calling something off (`{first}`), not `{}`", need.op)),
-        _ => Ok(()),
+        Effect::Cancelled if !off => Err(format!("`{}` calls something off, and its `action` does not begin by saying so (void, cancel, delete)", need.op)),
+        Effect::Cancelled => takes_back(&rest).map_or(Ok(()), |word| Err(against(word))),
+        Effect::Resolved | Effect::Open if need.family.is_some() && !off => Ok(()),
+        Effect::Resolved | Effect::Open if (off || any_form(&first, &CANCEL_WORDS)) && (need.family.is_some() || !(own_verb || by_name)) => Err(format!("it approves calling something off (`{first}`), not `{}`", need.op)),
+        // A tool no family covers: done by its own verb, or by one of the list
+        // where its own is one of them (`rejectDocument` is no approval).
+        Effect::Resolved | Effect::Open => {
+            let run = folded(action).contains(&tool) && ["run", "use"].contains(&first.as_str());
+            if !(by_name || own_verb || run || (DOES.contains(&own.as_str()) && any_form(&first, &DOES))) {
+                return Err(format!("its `action` does not say to do what `{}` does: begin it with that, or with `Run` and its name", need.op));
+            }
+            let named = rest.iter().skip(1).position(|w| w == "tool" || need.nouns.iter().any(|n| *n == singular(w))).map_or(rest.len(), |at| at + 1);
+            turned_round(&rest, Some(named)).map_or(Ok(()), |word| Err(against(word)))
+        }
     }
+}
+
+/// Whether a Stripe CLI call names its currency where the CLI reads one: a
+/// flag of its own, never the value of the flag before it (`--description
+/// --currency isk` names none), nor a word after `--`.
+fn names_currency(argv: &[String]) -> bool {
+    let flags = argv.iter().position(|arg| arg == "--").map_or(argv, |end| &argv[..end]);
+    // A flag that takes the next word as its value; `--live` takes none.
+    let takes = |arg: &str| arg.len() > 1 && arg.starts_with('-') && !arg.contains('=') && arg != "--live";
+    flags.iter().enumerate().any(|(at, arg)| {
+        if at.checked_sub(1).is_some_and(|before| takes(&flags[before])) {
+            return false;
+        }
+        let next = flags.get(at + 1).map(String::as_str).unwrap_or_default();
+        let said = match arg.as_str() {
+            "--currency" => Some(next),
+            "-d" | "--data" => next.strip_prefix("currency="),
+            _ => ["--currency=", "--data=currency=", "-d=currency=", "-dcurrency="].iter().find_map(|own| arg.strip_prefix(own)),
+        };
+        said.is_some_and(|code| !code.trim().is_empty())
+    })
 }
 
 /// Every value a CLI flag is given, bare (`--amount 5`) or joined
@@ -1137,8 +1508,17 @@ fn amount_fits(call: &Call<'_>, need: &Need, lines: &[PreflightLineItem], totals
             if amounts.is_empty() && units.is_empty() && need.amount_required {
                 return Err(format!("`{}` names its amount (`--amount`, `--amount-to-capture` or `-d amount=`, in minor units) to be approved: one naming none moves all of it", need.op));
             }
+            // An amount is so many of its currency's units, and the approval's
+            // word is no proof of which: a refund is in its charge's, whatever
+            // the call says, a capture and a reversal in their payment's, and
+            // the rest say their own.
+            let of_another = need.family == Some("refund") || need.op.contains("capture") || need.op.contains("revers");
+            if !(amounts.is_empty() && units.is_empty()) && (of_another || !names_currency(argv)) {
+                return Err(format!("nothing in the call proves which currency `{}` moves its amount in, so it cannot be checked against the approval: a refund, a capture and a reversal are in the currency of the payment they act on, so make those through Stripe's hosted server, where Pill reads it first; any other call names its own with `--currency`", need.op));
+            }
             for amount in amounts {
-                let got = amount.trim().parse::<i64>().map_err(|_| format!("the call's amount `{}` is not a whole number of minor units", amount.trim()))?;
+                let wire = amount.trim().parse::<i64>().map_err(|_| format!("the call's amount `{}` is not a whole number of minor units", amount.trim()))?;
+                let got = hosted::bind::stripe_on_card(i128::from(wire) * hosted::bind::ONE, &totals.currency)?;
                 differs("amount", got, approved)?;
             }
             if !units.is_empty() {
@@ -1150,8 +1530,9 @@ fn amount_fits(call: &Call<'_>, need: &Need, lines: &[PreflightLineItem], totals
                     _ => return Err("the call names more than one quantity".into()),
                 };
                 for unit in units {
-                    let minor = unit.trim().parse::<f64>().ok().filter(|u| u.is_finite() && *u >= 0.0).ok_or_else(|| format!("the call's unit amount `{}` is not a number of minor units", unit.trim()))?;
-                    let got = (minor * quantity as f64).round() as i64;
+                    let wire = hosted::bind::decimal(&Value::String(unit.clone())).ok_or_else(|| format!("the call's unit amount `{}` is not a number of minor units", unit.trim()))?;
+                    let all = wire.checked_mul(i128::from(quantity)).ok_or("the call's amounts are larger than Pill checks")?;
+                    let got = hosted::bind::stripe_on_card(all, &totals.currency)?;
                     differs("unit amount × quantity", got, approved)?;
                 }
             }
@@ -1367,8 +1748,8 @@ pub fn refusal(need: &Need, why: &str) -> String {
             Some(fields) => fields,
             None => return hosted::never(need).unwrap_or_else(|| why.to_owned()),
         },
-        (None, PreflightKind::Signature) => "`category: \"signature\"`, `integration_id: \"docusign\"`, an `action` saying what it does (send, void, remind, change signers), the PDF Deliverable in `deliverables` and each signer in order with their email in `signers`".to_owned(),
-        _ => "`category: \"finance\"`, the `integration_id`, an `action` naming the operation (refund, payout, invoice, journal...), `line_items` and `totals` with a `currency` and the exact amount the call moves (a journal's `debit`/`credit` lines balanced)".to_owned(),
+        (None, PreflightKind::Signature) => "`category: \"signature\"`, `integration_id: \"docusign\"`, an `action` that begins with what it does (send, void, remind, change signers), the PDF Deliverable in `deliverables` and each signer in order with their email in `signers`".to_owned(),
+        _ => "`category: \"finance\"`, the `integration_id`, an `action` that begins with the operation (refund, pay out, void invoice, post the journal...), `line_items` and `totals` with a `currency` and the exact amount the call moves (a journal's `debit`/`credit` lines balanced)".to_owned(),
     };
     format!(
         "{} `{}` changes something outside Pill and needs the member's yes first ({why}): raise an Inbox Ask with a `preflight_approval` part ({fields}, plus `target` and `undo`), wait for the yes, then call again. Each yes is good for one call, even one that failed or timed out; reads, `--dry-run` and drafts need none.",
@@ -1437,6 +1818,19 @@ pub fn candidates<'a>(asks: &'a [Ask], thread: &ThreadId) -> Vec<(&'a Ask, &'a p
     found
 }
 
+/// Whether each Deliverable an approval pins is as it was when the member was
+/// last asked (the ask raised, or this part of it rewritten): one renamed since
+/// may have opened as something else than the plain text it is now.
+fn pins_unmoved(ask: &Ask, part: &pill_proto::Part, need: &Need) -> Result<(), String> {
+    let (Some(hosted), PartSpec::PreflightApproval { deliverables, .. }) = (&need.hosted, &part.spec) else { return Ok(()) };
+    let asked = part.updated_rev.max(ask.created_rev);
+    let moved = |d: &pill_proto::PreflightDeliverable| d.revision.clone().and_then(|revision| hosted.pinned_deliverables.get(&(d.deliverable.clone(), revision))).is_some_and(|pinned| pinned.as_ref().is_ok_and(|pinned| pinned.changed > asked));
+    if deliverables.iter().any(moved) {
+        return Err("its Deliverable was renamed or changed after the member was asked: ask again, with the revision there is now".into());
+    }
+    Ok(())
+}
+
 /// The newest approval that fits this very call, or why none does.
 pub fn pick<'a>(asks: &'a [Ask], thread: &ThreadId, need: &Need, profile: Option<&IntegrationProfileId>, call: &Call<'_>) -> Result<(&'a Ask, &'a pill_proto::Part), String> {
     let same = |part: &pill_proto::Part| matches!(&part.spec, PartSpec::PreflightApproval { integration_id: Some(id), .. } if id.trim().to_ascii_lowercase().trim_start_matches("dev.pill.") == need.integration);
@@ -1444,7 +1838,7 @@ pub fn pick<'a>(asks: &'a [Ask], thread: &ThreadId, need: &Need, profile: Option
     // the newest of any.
     let mut nearest: Option<(bool, String)> = None;
     for (ask, part) in candidates(asks, thread) {
-        match approval_fits(&part.spec, need, profile, call) {
+        match approval_fits(&part.spec, need, profile, call).and_then(|()| pins_unmoved(ask, part, need)) {
             Ok(()) => return Ok((ask, part)),
             Err(why) => {
                 let ours = same(part);
@@ -2063,25 +2457,25 @@ mod tests {
     #[test]
     fn a_yes_fits_only_the_call_it_approves() {
         let cli = |words: &str| argv(words);
-        let refund = with_totals(approval("stripe", PreflightKind::Finance, "Refund order 1042"), totals("usd", Some(4_900)));
-        let refund_call = cli("refunds create --charge ch_1 --amount 4900");
-        let need = held(&classify_stripe(&refund_call)).clone();
-        assert!(approval_fits(&refund, &need, None, &Call::Cli(&refund_call)).is_ok());
-        // No amount on a refund refunds the whole charge: refused (P1-B).
-        let full = cli("refunds create --charge ch_1");
-        assert!(approval_fits(&refund, &need, None, &Call::Cli(&full)).unwrap_err().contains("names its amount"));
+        let charge = with_totals(approval("stripe", PreflightKind::Finance, "Charge order 1042"), totals("usd", Some(4_900)));
+        let charge_call = cli("charges create --customer cus_1 --amount 4900 --currency usd");
+        let need = held(&classify_stripe(&charge_call)).clone();
+        assert!(approval_fits(&charge, &need, None, &Call::Cli(&charge_call)).is_ok());
+        // One that names no amount: refused (P1-B).
+        let full = cli("charges create --customer cus_1 --currency usd");
+        assert!(approval_fits(&charge, &need, None, &Call::Cli(&full)).unwrap_err().contains("names its amount"));
         // Another amount, another currency, another operation: refused.
-        let more = cli("refunds create --charge ch_1 --amount 9900");
-        assert!(approval_fits(&refund, &need, None, &Call::Cli(&more)).unwrap_err().contains("not the approved"));
-        let data = cli("post /v1/refunds -d charge=ch_1 -d amount=9900");
+        let more = cli("charges create --customer cus_1 --amount 9900 --currency usd");
+        assert!(approval_fits(&charge, &need, None, &Call::Cli(&more)).unwrap_err().contains("not the approved"));
+        let data = cli("post /v1/charges -d customer=cus_1 -d amount=9900 -d currency=usd");
         let raw = held(&classify_stripe(&data)).clone();
-        assert!(approval_fits(&refund, &raw, None, &Call::Cli(&data)).unwrap_err().contains("not the approved"));
-        let eur = cli("refunds create --charge ch_1 --amount 4900 --currency eur");
-        assert!(approval_fits(&refund, &need, None, &Call::Cli(&eur)).unwrap_err().contains("currency"));
-        // The review's case: a refund's yes spent on a $25,000 payout.
+        assert!(approval_fits(&charge, &raw, None, &Call::Cli(&data)).unwrap_err().contains("not the approved"));
+        let eur = cli("charges create --customer cus_1 --amount 4900 --currency eur");
+        assert!(approval_fits(&charge, &need, None, &Call::Cli(&eur)).unwrap_err().contains("currency"));
+        // The review's case: a charge's yes spent on a $25,000 payout.
         let payout = cli("payouts create --amount 2500000 --currency usd");
         let payout_need = held(&classify_stripe(&payout)).clone();
-        assert!(approval_fits(&refund, &payout_need, None, &Call::Cli(&payout)).unwrap_err().contains("payout"));
+        assert!(approval_fits(&charge, &payout_need, None, &Call::Cli(&payout)).unwrap_err().contains("payout"));
         // A payout's own yes, with and without an amount.
         let payout_yes = with_totals(approval("stripe", PreflightKind::Finance, "Pay out December revenue"), totals("USD", Some(2_500_000)));
         assert!(approval_fits(&payout_yes, &payout_need, None, &Call::Cli(&payout)).is_ok());
@@ -2096,14 +2490,14 @@ mod tests {
         let create_need = held(&classify_stripe(&cli("invoices create --customer cus_1"))).clone();
         assert!(approval_fits(&void_yes, &create_need, None, &Call::Cli(&cli("invoices create --customer cus_1"))).unwrap_err().contains("calling something off"));
         // Finance needs totals with a currency (m3).
-        let mut no_totals = approval("stripe", PreflightKind::Finance, "Refund order 1042");
+        let mut no_totals = approval("stripe", PreflightKind::Finance, "Charge order 1042");
         if let PartSpec::PreflightApproval { line_items, .. } = &mut no_totals {
             line_items.push(line("Order", Some(4_900), None, None));
         }
-        assert!(approval_fits(&no_totals, &need, None, &Call::Cli(&refund_call)).unwrap_err().contains("currency"));
+        assert!(approval_fits(&no_totals, &need, None, &Call::Cli(&charge_call)).unwrap_err().contains("currency"));
         // `dev.pill.` ids fit.
-        let prefixed = with_totals(approval("dev.pill.stripe", PreflightKind::Finance, "Refund order 1042"), totals("usd", Some(4_900)));
-        assert!(approval_fits(&prefixed, &need, None, &Call::Cli(&refund_call)).is_ok());
+        let prefixed = with_totals(approval("dev.pill.stripe", PreflightKind::Finance, "Charge order 1042"), totals("usd", Some(4_900)));
+        assert!(approval_fits(&prefixed, &need, None, &Call::Cli(&charge_call)).is_ok());
     }
 
     #[test]
@@ -2259,17 +2653,18 @@ mod tests {
         for words in ["payment_intents capture pi_1 --amount-to-capture 4900", "payment_intents capture pi_1 -d amount_to_capture=4900", "payment_intents capture pi_1 -damount_to_capture=4900"] {
             let call = argv(words);
             let need = held(&classify_stripe(&call)).clone();
-            assert!(approval_fits(&yes, &need, None, &Call::Cli(&call)).is_ok(), "{words}");
+            // Read, and in a currency nothing in the call proves.
+            assert!(approval_fits(&yes, &need, None, &Call::Cli(&call)).unwrap_err().contains("proves which currency"), "{words}");
         }
         let bare = argv("payment_intents capture pi_1");
         let need = held(&classify_stripe(&bare)).clone();
         assert!(approval_fits(&yes, &need, None, &Call::Cli(&bare)).unwrap_err().contains("names its amount"));
         // pflag's attached `-d`: read as `-d amount=…`.
-        let refund = with_totals(approval("stripe", PreflightKind::Finance, "Refund order 1042"), totals("usd", Some(4_900)));
-        for words in ["refunds create --charge ch_1 -damount=2500000", "refunds create --charge ch_1 -d amount=4900 -damount=2500000", "post /v1/refunds -dcharge=ch_1 -damount=2500000"] {
+        let charge = with_totals(approval("stripe", PreflightKind::Finance, "Charge order 1042"), totals("usd", Some(4_900)));
+        for words in ["charges create --currency usd -damount=2500000", "charges create --currency usd -d amount=4900 -damount=2500000", "post /v1/charges -dcurrency=usd -damount=2500000"] {
             let call = argv(words);
             let need = held(&classify_stripe(&call)).clone();
-            assert!(approval_fits(&refund, &need, None, &Call::Cli(&call)).unwrap_err().contains("not the approved"), "{words}");
+            assert!(approval_fits(&charge, &need, None, &Call::Cli(&call)).unwrap_err().contains("not the approved"), "{words}");
         }
     }
 
@@ -2397,22 +2792,22 @@ mod tests {
         for words in ["post /v1/charges/ch_1/refunds", "post /v1/charges/ch_1/refund", "post /v1/application_fees/fee_1/refunds", "post /v1/transfers/tr_1/reversals"] {
             assert!(held(&stripe(words)).amount_required, "{words}");
         }
-        let refund = with_totals(approval("stripe", PreflightKind::Finance, "Refund order 1042"), totals("usd", Some(4_900)));
-        for words in ["refunds create --charge ch_1 -sd amount=2500000", "refunds create --charge ch_1 -cdamount=2500000", "refunds create --charge ch_1 -sd=amount=2500000"] {
+        let charge = with_totals(approval("stripe", PreflightKind::Finance, "Charge order 1042"), totals("usd", Some(4_900)));
+        for words in ["charges create --currency usd -sd amount=2500000", "charges create --currency usd -cdamount=2500000", "charges create --currency usd -sd=amount=2500000"] {
             let call = argv(words);
             let need = held(&classify_stripe(&call)).clone();
-            assert!(approval_fits(&refund, &need, None, &Call::Cli(&call)).unwrap_err().contains("not the approved"), "{words}");
+            assert!(approval_fits(&charge, &need, None, &Call::Cli(&call)).unwrap_err().contains("not the approved"), "{words}");
         }
-        let cluster = argv("refunds create --charge ch_1 -sd amount=4900");
-        assert!(approval_fits(&refund, &held(&classify_stripe(&cluster)).clone(), None, &Call::Cli(&cluster)).is_ok());
+        let cluster = argv("charges create --currency usd -sd amount=4900");
+        assert!(approval_fits(&charge, &held(&classify_stripe(&cluster)).clone(), None, &Call::Cli(&cluster)).is_ok());
         let item = with_totals(approval("stripe", PreflightKind::Finance, "Invoice item for Acme consulting"), totals("usd", Some(4_900)));
         for (words, fits) in [
-            ("invoiceitems create --customer cus_1 --unit-amount-decimal 2450 --quantity 2", true),
-            ("invoiceitems create --customer cus_1 -d unit_amount_decimal=2450 -d quantity=2", true),
-            ("invoiceitems create --customer cus_1 --unit-amount 4900", true),
-            ("invoiceitems create --customer cus_1 --unit-amount-decimal 2450 --quantity 3", false),
-            ("invoiceitems create --customer cus_1 --unit-amount-decimal abc", false),
-            ("invoiceitems create --customer cus_1 --unit-amount 2450 --quantity x", false),
+            ("invoiceitems create --customer cus_1 --currency usd --unit-amount-decimal 2450 --quantity 2", true),
+            ("invoiceitems create --customer cus_1 --currency usd -d unit_amount_decimal=2450 -d quantity=2", true),
+            ("invoiceitems create --customer cus_1 --currency usd --unit-amount 4900", true),
+            ("invoiceitems create --customer cus_1 --currency usd --unit-amount-decimal 2450 --quantity 3", false),
+            ("invoiceitems create --customer cus_1 --currency usd --unit-amount-decimal abc", false),
+            ("invoiceitems create --customer cus_1 --currency usd --unit-amount 2450 --quantity x", false),
         ] {
             let call = argv(words);
             let need = held(&classify_stripe(&call)).clone();
@@ -2487,5 +2882,216 @@ mod tests {
         // The approved recipient alone still fits.
         let only = with_recipients(&draft, &read_recipients(&json!({ "recipients": { "signers": [{ "email": "Dana@example.com" }] } })).unwrap());
         assert!(approval_fits(&yes, &send, None, &Call::Remote(&only)).is_ok());
+    }
+
+    /// Stripe's CLI writes an amount as its API does: ISK and UGX with two
+    /// digits that are always `00`, as the hosted server's calls are read.
+    #[test]
+    fn h2_the_stripe_clis_units_are_its_apis() {
+        let ask = |action: &str, words: &str, currency: &str, total: i64| {
+            let call = argv(words);
+            let need = held(&classify_stripe(&call)).clone();
+            approval_fits(&with_totals(approval("stripe", PreflightKind::Finance, action), totals(currency, Some(total))), &need, None, &Call::Cli(&call))
+        };
+        for currency in ["ISK", "isk", " Ugx "] {
+            let code = currency.trim();
+            for words in [
+                format!("payouts create --currency {code} --amount 490000"),
+                format!("payouts create --currency {code} --amount=490000"),
+                format!("post /v1/payouts -d currency={code} -d amount=490000"),
+                format!("post /v1/payouts -dcurrency={code} -damount=490000"),
+            ] {
+                assert_eq!(ask("Pay out December", &words, currency, 4_900), Ok(()), "{words}");
+                assert!(ask("Pay out December", &words, currency, 490_000).unwrap_err().contains("not the approved"), "{words}");
+            }
+            // As the card counts it, Stripe would move a hundredth.
+            assert!(ask("Pay out December", &format!("payouts create --currency {code} --amount 4900"), currency, 4_900).unwrap_err().contains("not the approved"));
+            // Stripe takes no part of a krona.
+            assert!(ask("Pay out December", &format!("payouts create --currency {code} --amount 4950"), currency, 49).unwrap_err().contains("whole number"));
+            for (words, fits) in [
+                ("invoiceitems create --customer cus_1 --unit-amount 245000 --quantity 2", true),
+                ("invoiceitems create --customer cus_1 --unit-amount-decimal 245000 --quantity 2", true),
+                ("invoiceitems create --customer cus_1 -d unit_amount=245000 -d quantity=2", true),
+                ("invoiceitems create --customer cus_1 --unit-amount 2450 --quantity 2", false),
+                ("invoiceitems create --customer cus_1 --unit-amount-decimal 245000.5 --quantity 2", false),
+            ] {
+                let words = format!("{words} --currency {code}");
+                assert_eq!(ask("Invoice item for Acme", &words, currency, 4_900).is_ok(), fits, "{words}");
+            }
+        }
+        // Every other currency as before.
+        for (currency, wire) in [("usd", 4_900), ("jpy", 4_900), ("kwd", 4_900)] {
+            assert_eq!(ask("Pay out December", &format!("payouts create --currency {currency} --amount {wire}"), currency, 4_900), Ok(()), "{currency}");
+        }
+        // The two paths to Stripe read one amount alike.
+        for (currency, wire) in [("isk", 490_000), ("ugx", 490_000), ("jpy", 4_900), ("usd", 4_900)] {
+            let args = json!({ "stripe_api_operation_id": "PostPayouts", "parameters": { "amount": wire, "currency": currency } });
+            let need = held(&classify_remote(STRIPE, "stripe_api_write", &args)).clone();
+            let yes = with_totals(approval("stripe", PreflightKind::Finance, "Pay out December"), totals(currency, Some(4_900)));
+            assert_eq!(approval_fits(&yes, &need, None, &Call::Remote(&args)), Ok(()), "{currency}");
+        }
+        // Exact, however many digits: never rounded to what was approved.
+        assert!(ask("Invoice item for Acme", "invoiceitems create --customer cus_1 --unit-amount-decimal 0.4 --quantity 12251 --currency usd", "usd", 4_900).is_err());
+        assert!(ask("Pay out December", "payouts create --currency usd --amount 9223372036854775808", "usd", 4_900).is_err());
+    }
+
+    /// An amount whose currency only the approval says is refused: at USD, a
+    /// card saying ISK 4900 would let USD 4,900.00 go.
+    #[test]
+    fn s4_an_amount_in_a_currency_the_call_does_not_prove_is_refused() {
+        let ask = |action: &str, words: &str, currency: &str, total: i64| {
+            let call = argv(words);
+            let need = held(&classify_stripe(&call)).clone();
+            approval_fits(&with_totals(approval("stripe", PreflightKind::Finance, action), totals(currency, Some(total))), &need, None, &Call::Cli(&call))
+        };
+        for (currency, card) in [("usd", 490_000), ("isk", 4_900), ("ugx", 4_900), ("jpy", 490_000)] {
+            for (action, words) in [
+                ("Refund order 1042", "refunds create --charge ch_1 --amount 490000"),
+                ("Refund order 1042", "post /v1/refunds -d charge=ch_1 -d amount=490000"),
+                ("Refund order 1042", "post /v1/charges/ch_1/refunds -d amount=490000"),
+                ("Refund the application fee", "post /v1/application_fees/fee_1/refunds -d amount=490000"),
+                ("Capture Acme's payment", "charges capture ch_1 --amount 490000"),
+                ("Capture Acme's payment", "payment_intents capture pi_1 --amount-to-capture 490000"),
+                ("Capture Acme's payment", "payment_intents capture pi_1 -d amount_to_capture=490000"),
+                ("Reverse the transfer", "post /v1/transfers/tr_1/reversals -d amount=490000"),
+                ("Invoice item for Acme", "invoiceitems create --customer cus_1 --amount 490000"),
+                ("Invoice item for Acme", "invoiceitems create --customer cus_1 --unit-amount 490000"),
+                ("Charge order 1042", "charges create --customer cus_1 --amount 490000"),
+                ("Pay out December", "payouts create --amount 490000"),
+            ] {
+                let refused = ask(action, words, currency, card).unwrap_err();
+                assert!(refused.contains("proves which currency") && refused.contains("hosted server"), "{currency} {words}: {refused}");
+            }
+            assert!(ask("Charge order 1042", "post /v1/charges/ch_1/refunds -d amount=490000", currency, card).unwrap_err().contains("approves a payment"));
+            // A refund's own `currency` is not held to its charge's.
+            for words in ["refunds create --charge ch_1 --amount 490000 --currency", "post /v1/refunds -d charge=ch_1 -d amount=490000 --currency"] {
+                assert!(ask("Refund order 1042", &format!("{words} {currency}"), currency, card).unwrap_err().contains("proves which currency"), "{words}");
+            }
+            // Nor is a capture's, or a reversal's, to its payment's.
+            for (action, words) in [
+                ("Capture Acme's payment", "payment_intents capture pi_1 --amount-to-capture 490000"),
+                ("Capture Acme's payment", "charges capture ch_1 --amount 490000"),
+                ("Capture Acme's payment", "post /v1/payment_intents/pi_1/capture -d amount_to_capture=490000"),
+                ("Reverse the transfer", "post /v1/transfers/tr_1/reversals -d amount=490000"),
+            ] {
+                for named in [format!("-d currency={currency}"), format!("--currency {currency}")] {
+                    let refused = ask(action, &format!("{words} {named}"), currency, card).unwrap_err();
+                    assert!(refused.contains("proves which currency") && refused.contains("hosted server"), "{words} {named}: {refused}");
+                }
+            }
+            // The value of another flag, or a word past the flags, names none.
+            for words in ["--description --currency", "--description --currency=", "-d --currency", "-- x --currency"] {
+                let sep = if words.ends_with('=') { "" } else { " " };
+                let words = format!("invoiceitems create --customer cus_1 --amount 490000 {words}{sep}{currency}");
+                assert!(ask("Invoice item for Acme", &words, currency, card).is_err(), "{words}");
+            }
+            assert_eq!(ask("Invoice item for Acme", &format!("invoiceitems create --customer cus_1 --amount 490000 --currency {currency}"), currency, card), Ok(()), "{currency}");
+        }
+    }
+
+    #[test]
+    fn h3_an_action_names_its_operation_by_its_first_word() {
+        for (action, family) in [
+            ("Refund order 1042", "refund"), ("Pay out December revenue", "payout"), ("Top up the balance", "topup"), ("Transfer to savings", "transfer"), ("Bill from Northwind", "invoice"), ("Invoice Acme", "invoice"),
+            ("Refund the cancelled order", "refund"), ("Refund Dana's cancelled order 1042", "refund"), ("Credit Acme for the returned chair", "credit"),
+            ("Authorise invoice inv-9", "invoice"), ("Post the accrual journal", "journal"), ("Publish the accrual journal", "journal"), ("Void invoice INV-12", "invoice"), ("Cancel the refund", "refund"),
+            ("Write off invoice 12", "invoice"), ("Mark invoice 12 uncollectible", "invoice"), ("Close the dispute", "dispute"), ("Reverse the transfer", "transfer"), ("Create a purchase order", "purchase_order"),
+            ("Submitting the invoice", "invoice"), ("Send the NDA for signature", "send"), ("Remind Dana", "remind"), ("Change the signers", "recipients"), ("Accept the quote", "quote"),
+        ] {
+            assert_eq!(family_of(action), Some(family), "{action}");
+        }
+        for action in [
+            // Another thing done to it, or nothing.
+            "Hold the refund", "Block the transfer", "Reject the invoice", "Deny the payout", "Decline the payment", "Pause the subscription", "Freeze the payout", "Skip the invoice", "Refuse the refund", "Keep the voided invoice", "Prevent the transfer",
+            "Withhold the payout", "Suspend the subscription", "Close the invoice", "Reverse the payout", "The refund", "Dana wants a refund", "Laptop refund", "Release", "", "...",
+            // What is not to happen.
+            "Do not refund order 1042", "Don't refund order 1042", "Don\u{2019}t send the NDA", "Never pay the invoice", "Refund isn't approved", "Send the NDA without signing",
+            // Turned round after its first word.
+            "Approve the hold on the refund", "Approve blocking the transfer", "Confirm the refund is blocked", "Create a cancelled invoice", "Start the cancellation of the payout", "Refund on hold", "Refund request denied", "Refund cancelled for order 1042",
+            "Payment declined", "Transfer is frozen", "Invoice voided", "Cancel the hold on the payout", "Stop blocking the refund", "Remove the block on the transfer",
+        ] {
+            assert_eq!(family_of(action), None, "{action}");
+        }
+    }
+
+    /// For each program and server still told by family: what fits its call,
+    /// and every way of saying the opposite, side by side, so what lets one
+    /// through never lets the other.
+    #[test]
+    #[rustfmt::skip]
+    fn h3_an_opposite_or_a_denial_approves_no_legacy_call() {
+        let docusign = |tool: &str| held(&classify_docusign(tool, &json!({ "status": "sent" }))).clone();
+        let xero = |tool: &str| held(&classify_xero(tool, &json!({}))).clone();
+        let cli = |words: &str| held(&classify_stripe(&argv(words))).clone();
+        let books = |words: &str| held(&classify_bigcapital(&argv(words))).clone();
+        let cases: &[(Need, &[&str], &[&str])] = &[
+            (docusign("createEnvelope"), &["Send the NDA for signature", "Sign and send the NDA", "Send the NDA again for signature", "Send the NDA"], &["Hold the NDA, send later", "Do not send the NDA", "Void the NDA sent to Dana", "Stop sending the NDA", "Approve holding the signature request", "NDA to send", "Send no NDA"]),
+            (docusign("sendReminder"), &["Remind Dana about the NDA", "Resend the NDA"], &["Stop the reminder", "Block the reminder", "Skip reminding Dana", "Never remind Dana"]),
+            (docusign("updateEnvelopeRecipients"), &["Change the signers", "Add Sam as a signer", "Correct the envelope"], &["Keep the signers", "Remove the signer", "Reject the signer change", "Don't change the signers"]),
+            (docusign("triggerWorkflow"), &["Start the onboarding workflow", "Run triggerWorkflow", "triggerWorkflow for Acme", "Triggering the workflow", "Start the workflow for the cancelled order"], &["Pause the onboarding workflow", "Block the workflow", "Workflow for onboarding", "Stop the workflow", "Never start the workflow", "Approve pausing the workflow", "Hold triggerWorkflow", "Start the reversal of the workflow", "Start the cancelled workflow"]),
+            (docusign("rejectDocument"), &["Reject the document", "Run rejectDocument", "rejectDocument doc-1"], &["Approve the document", "Accept the document", "Update the document", "Don't reject the document", "Approve the rejection of the document"]),
+            (docusign("removeMember"), &["Remove the member", "Run removeMember"], &["Add the member", "Cancel the removal of the member"]),
+            (xero("authorise_invoice"), &["Authorise invoice inv-9", "Approve the invoice", "Invoice Acme for consulting", "Email the invoice", "Authorise invoice no. 12", "Authorise the invoice for the year ending 31 December", "Approve the subscription invoice", "Invoice Acme for the cotton T-shirt", "Issue the invoice for the cancelled order"], &["Reject invoice inv-9", "Hold invoice inv-9", "Void invoice inv-9", "Invoice Acme is on hold", "Keep the invoice as a draft", "Write off the invoice", "Close the invoice", "Confirm the rejection of the invoice", "Approve the withdrawal of the invoice", "Approve ending the invoice", "Approve undoing the invoice", "Confirm the termination of the invoice", "Authorise invoice inv-9 for Acme Holding", "Confirm the declined invoice", "Invoice voided yesterday", "Invoice payment for Acme", "Approve the invoice refund", "Approve no invoice", "Create a cancelled invoice", "Confirm the invoice is a declined one"]),
+            (xero("create_payment"), &["Pay invoice no. 12", "Pay invoice inv-9", "Make the payment", "Record the payment for invoice inv-9", "Pay the bill"], &["Make no payment", "Issue a payment refund", "Payment refund for Acme", "Issue a refund payment", "Pay a refund to Acme", "No longer pay the invoice", "Payment reversal for order 1042", "Charge refund for order 1042"]),
+            (xero("create_credit_note"), &["Issue a credit note for the cancelled order", "Credit Acme for the returned chair", "Create a credit note for the voided invoice"], &["Reject the credit note", "Issue a credit note refund"]),
+            (xero("void_invoice"), &["Void invoice inv-9", "Delete the draft invoice", "Cancel the voided invoice's copy"], &["Keep the voided invoice", "Create a cancelled invoice", "Invoice Acme, void later", "Update the invoice to void", "Authorise invoice inv-9", "Don't void invoice inv-9", "Voided invoice inv-9", "Stop voiding the invoice", "Remove void from invoice 12", "Cancel the deletion of invoice 12", "Cancel the reversal of invoice 12", "Void no invoice"]),
+            (docusign("voidEnvelope"), &["Void the envelope", "Cancel the envelope", "voidEnvelope env-1"], &["Cancel the hold on the envelope", "Keep the voided envelope", "Send the voided envelope again", "Voided envelope", "Do not void the envelope", "Envelope to void", "Stop voiding the envelope"]),
+            (xero("delete_contact"), &["Delete the contact", "delete_contact c-77"], &["Delete the block on the contact", "Cancel the deletion of the contact", "Update the contact"]),
+            (xero("create_bank_transfer"), &["Transfer USD 49 to savings", "Make the transfer to savings", "Make the bank transfer", "Bank transfer to savings"], &["Block the transfer", "Reverse the transfer", "Cancel the transfer", "Approve the reversal of the transfer", "Transfer reversal for tr_1", "Transfer the reversed funds"]),
+            (xero("update_contact"), &["Update the Acme contact's bank details", "Change the contact", "Run update_contact"], &["Block the contact", "Keep the contact", "Contact Acme", "Remove the contact", "Don't update the contact", "Approve the rejection of the contact"]),
+            (books("journals publish 42"), &["Publish the accrual journal", "Post the accrual journal", "Journal entry for December", "Post the journal for the voided cheque", "Post the year-end journal", "Post the deferred revenue journal"], &["Hold the accrual journal", "Reject the journal", "Reverse the journal", "Do not post the journal"]),
+            (books("bills create --open"), &["Bill from Northwind", "Open the bill from Northwind", "Bill from Northwind for parts"], &["Decline the bill", "Dispute the bill", "Skip the Northwind bill"]),
+            (cli("refunds create --charge ch_1"), &["Refund order 1042", "Issue the refund", "Refund the cancelled order", "Refund cancelled order 1042", "Refund Dana for the cotton T-shirt", "Refund payment for order 1042", "Issue a payment refund", "Refund order no 1042", "Pay a refund to Acme"], &["Hold the refund", "Reverse the refund", "Cancel the refund", "Refund denied", "Dispute the refund", "Refuse to refund order 1042", "Approve refund reversal", "Issue a reversal of the refund", "Refund cancelled for order 1042", "Approve no refund", "Refund wont be made", "Refund isn\u{2019}t approved", "Refund isn`t approved", "Refund isn\u{00B4}t approved", "Invoice the refund", "Refund request denied"]),
+            (cli("refunds cancel re_1"), &["Cancel the refund", "Stop the refund"], &["Refund order 1042", "Reverse the refund", "Stop holding the refund", "Issue the cancelled refund", "Delete the cancellation of refund re_1"]),
+            (cli("post /v1/transfers/tr_1/reversals"), &["Reverse the transfer", "Transfer reversal for tr_1", "Issue the reversal of transfer tr_1", "Approve the transfer reversal"], &["Transfer USD 49 to Acme", "Make the transfer", "Block the transfer reversal", "Transfer the reversed funds", "Transfer USD 49, reversal to follow", "Make the transfer before its reversal", "Reverse the transfer reversal", "Cancel the transfer reversal", "Reverse the decision to transfer USD 49"]),
+            (cli("payouts create"), &["Pay out December revenue", "Create the payout", "Pay out December"], &["Freeze the payout", "Delay the payout", "Payout postponed", "Reverse the payout", "Payout stopped"]),
+            (cli("disputes close dp_1"), &["Close the dispute", "Accept the dispute", "Concede the dispute"], &["Dispute the charge", "Open the dispute", "Submit the dispute's evidence", "Keep the dispute open", "Accept contesting the dispute"]),
+            (cli("invoices mark_uncollectible in_1"), &["Mark invoice 12 uncollectible", "Write off invoice 12"], &["Mark invoice 12 as paid", "Invoice 12 is uncollectible", "Don't write off invoice 12", "Remove the uncollectible mark from invoice 12"]),
+            (cli("subscriptions create"), &["Start Acme's subscription", "Subscribe Acme to Pro"], &["Pause Acme's subscription", "Cancel Acme's subscription", "Approve pausing Acme's subscription", "Subscription refund"]),
+            (cli("subscriptions cancel sub_1"), &["Cancel Acme's subscription"], &["Stop the cancellation of Acme's subscription", "Revoke the cancellation of Acme's subscription"]),
+            (cli("charges create"), &["Charge order 1042", "Charge Acme's card for order 1042", "Capture the Acme order payment"], &["Payment reversal for order 1042", "Refund payment for order 1042", "Payment refund for order 1042"]),
+            (cli("invoiceitems create"), &["Invoice item for Acme consulting", "Invoice item for Acme"], &[]),
+        ];
+        for (need, yes, no) in cases {
+            for action in *yes {
+                assert_eq!(op_fits(action, "Acme", need), Ok(()), "{}: {action}", need.op);
+            }
+            for action in *no {
+                assert!(op_fits(action, "Acme", need).is_err(), "{}: {action}", need.op);
+            }
+        }
+        // The target says to what, never what is done, and denies nothing.
+        for (need, action, target, fits) in [
+            (cli("refunds create --charge ch_1"), "Approve", "Refund for order 1042", true),
+            (cli("refunds create --charge ch_1"), "Approve", "Hold on the refund", false),
+            (cli("refunds create --charge ch_1"), "Approve", "No refund, blocked transfer", false),
+            (cli("refunds create --charge ch_1"), "Order 1042", "Refund it", false),
+            (cli("refunds create --charge ch_1"), "", "Refund order 1042", false),
+            (xero("authorise_invoice"), "Authorise", "Invoice inv-9 for Acme", true),
+            (xero("authorise_invoice"), "Authorise invoice inv-9", "Acme Holding", true),
+            (xero("authorise_invoice"), "Authorise", "Invoice inv-9: do not pay", false),
+            (xero("authorise_invoice"), "Authorise invoice inv-9", "Acme, do not pay", false),
+            (xero("authorise_invoice"), "Authorise", "Rejected invoice inv-9", false),
+            (xero("create_bank_transfer"), "Approve", "Transfer reversal tr_1", false),
+            (xero("create_bank_transfer"), "Approve", "Reverse transfer tr_1", false),
+            (xero("void_invoice"), "Void", "Invoice no. 12", true),
+            (xero("void_invoice"), "Stop", "Voiding invoice inv-9", false),
+            (xero("void_invoice"), "Update invoice inv-9", "Void invoice inv-9", false),
+        ] {
+            assert_eq!(op_fits(action, target, &need).is_ok(), fits, "{}: {action} / {target}", need.op);
+        }
+        // A name with such a word is told where to go.
+        assert!(op_fits("Authorise invoice inv-9 for Acme Holding", "Invoice inv-9", &xero("authorise_invoice")).unwrap_err().contains("in `target`"));
+    }
+
+    /// By the name's extension, as the app reads one (`deliverableExt`).
+    #[test]
+    fn x1_a_name_the_app_draws_is_no_plain_text() {
+        for drawn in ["NDA.md", "nda.MD", "NDA.markdown", "NDA.mmd", "NDA.html", "NDA.svg", "NDA.pdf", "NDA.csv", "NDA.txt.md", "/work/nda.md", "C:\\work\\nda.md", ".md", "NDA.md?v=2", "NDA.md#2", "main.rs", "Acme Inc.Q1", "NDA.mar\u{212A}down"] {
+            assert!(!hosted::opens_as_text(drawn), "{drawn}");
+        }
+        for shown in ["NDA", "NDA.txt", "NDA.TXT", "NDA v1.2", "Acme Inc. NDA", "Plan.(Draft)", "NDA.", "", "/work.md/nda", "/work/nda.txt", "NDA.md.txt"] {
+            assert!(hosted::opens_as_text(shown), "{shown}");
+        }
     }
 }
