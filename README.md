@@ -78,6 +78,13 @@ curl --proto '=https' --tlsv1.2 -fsSL https://pill.dev/install.sh | bash -s -- -
 Headless servers, options and upgrades: [Install a release](#install-a-release). Building it
 yourself: [Build from source](#build-from-source).
 
+### Android
+
+**[Get Pill for Android](https://fdroid.pill.dev/)** from Pill's own F-Droid repository, or download
+the APK from the same page. It is a companion app: it pairs with your hub on a Mac or Linux machine.
+The F-Droid build has no push notifications. The Apple App Store and Google Play versions are in
+review.
+
 ---
 
 ## Why Pill
@@ -228,8 +235,10 @@ keeps the original file as the source of truth so that a person and an agent cha
 the same way without damaging it. The crate checks every package for zip bombs, path traversal and
 XXE before reading it, inspects sheets, paragraphs and slides by stable ids, takes edits as typed,
 checked operations that rewrite only the XML they target while copying everything else (charts,
-macros, comments, masters, media) byte for byte, and computes a semantic diff between revisions.
-Anything it does not edit is shown read-only and kept as it was, never silently changed.
+macros, masters, media) byte for byte, and computes a semantic diff between revisions.
+Anything it does not edit is shown read-only and kept as it was, never silently changed. In Word
+(`.docx`) documents, agents can also propose, accept and reject native tracked changes, and add,
+reply to, resolve and delete margin comments.
 
 **Files** ([`pill/crates/files`](pill/crates/files)) takes the same care with everything else on
 disk. It is one view of every folder on every machine you connect:
@@ -431,9 +440,12 @@ built to run on your machines and to answer only to you:
   and backfill by polling, so the hub needs no public port.
 - **Reach it your way.** You reach the hub over Tailscale, or over your own address behind your
   own TLS. It can also dial out to a [pill.link](https://github.com/pill-tech/pill-link) relay,
-  which carries end-to-end encrypted traffic it can't read. That connection is off until you turn
-  it on; it then dials `https://pill.link`, or a relay you run yourself from the same open source
-  (vendored in [`pill/vendor/pill-link`](pill/vendor/pill-link)).
+  which carries end-to-end encrypted traffic between your devices and your hub that it can't read.
+  That connection is off until you turn it on; it then dials `https://pill.link`, or a relay you run
+  yourself from the same open source (vendored in [`pill/vendor/pill-link`](pill/vendor/pill-link)).
+  Temporary file download links, made only when you or an agent asks for one, are not end-to-end
+  encrypted: the file streams over HTTPS through the relay (`dl.pillusercontent.com` on the hosted
+  one), which could read it. See [`SECURITY.md`](SECURITY.md).
 - **Agents can't approve themselves.** Thread state comes from the harnesses' structured events,
   never from parsing agent text, and text an agent reads can't approve anything.
 
@@ -499,7 +511,8 @@ the same `--data` if you set one: a bare `--hub` keeps the `User=` it was set up
 Each release also carries the desktop app: a `.dmg` for macOS (or
 `brew install --cask pill-tech/tap/pill`), and a `.deb`, `.rpm` and `.AppImage` for Linux. The
 iPhone, iPad and Android app in [`pill/mobile`](pill/mobile) only connects to a hub. It runs no
-node or agents of its own.
+node or agents of its own. The Android build is on
+[Pill's F-Droid repository](https://fdroid.pill.dev/).
 
 ### Build from source
 
