@@ -34,7 +34,7 @@ use serde_json::{json, Value};
 
 use crate::ctx::{self, invalid, no, not_allowed, Ctx, Stop, R};
 use crate::outward::{contacts, outside_sees, sees_project, sees_projectless};
-use crate::reduce::{containment, deliverable};
+use crate::reduce::{containment, deliverable, targets};
 
 /// Who is asking, as sidebar pages tell callers apart.
 pub(crate) enum Caller {
@@ -407,11 +407,14 @@ pub(crate) fn node_owners(conn: &Connection, node: &NodeId) -> R<Vec<MemberId>> 
 /// thread kept off the bare machine (an Isolated VM, a cloud sandbox, an
 /// Agent-Managed server), but for the sandbox or server it lives on: the
 /// action is a program outside it, so its owner approves each one himself.
+/// Nor for that sandbox or server once the thread's own target takes it off
+/// it ([`targets::moving_off`]): its row still names it until the record
+/// takes a turn's placing elsewhere, so it may be there no longer.
 pub(crate) fn publisher_owns(ctx: &Ctx, actor: &Actor, node: &NodeId) -> R<bool> {
     let conn = ctx.conn;
     if let Actor::Thread { thread } = actor {
         let Some(row) = ctx::get::<Thread>(conn, thread.as_str())? else { return Ok(false) };
-        let its_own = row.node.as_ref() == Some(node) && ctx::get::<Node>(conn, node.as_str())?.is_some_and(|n| !n.is_machine());
+        let its_own = row.node.as_ref() == Some(node) && ctx::get::<Node>(conn, node.as_str())?.is_some_and(|n| !n.is_machine()) && !targets::moving_off(ctx, &row)?;
         if !its_own && containment::kept(ctx, &row)?.is_some() {
             return Ok(false);
         }

@@ -330,6 +330,35 @@ fn a_thread_on_an_agent_managed_server_approves_page_actions_for_that_server_alo
     assert!(!page.approves(&digest(2), &machine));
 }
 
+/// Nor for another server, its own project's included, nor for its own once
+/// it is set to run elsewhere.
+#[test]
+fn a_thread_on_an_agent_managed_server_approves_page_actions_for_no_other_server() {
+    let mut w = World::new();
+    let shop = w.project("Shop");
+    let ops = w.thread(Some(&shop), "Ops");
+    connected(&mut w);
+    let mut servers = Vec::new();
+    for n in [1, 2] {
+        w.ok(w.member(), attach(n, Some(&ops), AgentManagedTransport::OutboundJoin));
+        servers.push(joins(&mut w, n, 10 + n));
+    }
+    let machine: NodeId = made(&w.ok(w.member(), Command::NodePair(NodePair { id: None, name: "Studio".into(), public_key: digest(40) })));
+    let run_at = |w: &mut World, node: &NodeId| w.ok(w.member(), Command::ThreadSetTarget(ThreadSetTarget { thread: ops.clone(), target: Some(target(node)), continue_with: None }));
+    let owns = |w: &World| [&servers[0], &servers[1], &machine].map(|node| w.store.sidebar_page_publisher_owns(&World::agent(&ops), node).unwrap());
+    run_at(&mut w, &servers[0]);
+    w.hub(Command::HubTurnWanted(TurnWanted { thread: ops.clone(), person_waiting: true, move_up_only_if_queued: false })).unwrap();
+    let turn = w.store.find::<Thread>(ops.as_str()).unwrap().unwrap().turn.expect("a turn");
+    w.hub(Command::HubTurnStarted(TurnStart { thread: ops.clone(), turn, node: Some(servers[0].clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    assert_eq!(owns(&w), [true, false, false]);
+    for elsewhere in [&servers[1], &machine] {
+        run_at(&mut w, elsewhere);
+        assert_eq!(owns(&w), [false; 3], "still on the first, set to leave it");
+    }
+    run_at(&mut w, &servers[0]);
+    assert_eq!(owns(&w), [true, false, false]);
+}
+
 /// A node row keeps what makes it Agent-Managed whole, and one from before
 /// reads as none: the field is additive.
 #[test]

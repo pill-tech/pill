@@ -799,6 +799,96 @@ fn a_thread_on_a_sandboxs_node_approves_only_what_runs_in_it() {
     assert!(row.approves(&blob(2), &boxed));
 }
 
+/// A node a sandbox of `provider` runs, joined as the hub reports it.
+fn sandbox_node(w: &mut World, name: &str, key: u64, provider: &SandboxProviderId) -> NodeId {
+    let node = pair(w, w.member(), name, key);
+    w.hub(Command::HubNodeReported(NodeReported { node: node.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(provider.clone()), capacity: None })).unwrap();
+    node
+}
+
+fn turn_ends(w: &mut World, thread: &ThreadId) {
+    w.hub(Command::HubTurnEnded(OnThread { thread: thread.clone() })).unwrap();
+}
+
+fn lives_on(w: &World, thread: &ThreadId) -> Option<NodeId> {
+    w.store.find::<Thread>(thread.as_str()).unwrap().unwrap().node
+}
+
+/// Which of `nodes` a publish by `thread` approves its action on, the hub's
+/// preflight reading each alike.
+fn approved_on(w: &mut World, project: &ProjectId, thread: &ThreadId, nodes: &[&NodeId], closure: &mut u64) -> Vec<bool> {
+    let first = *closure + 1;
+    *closure += nodes.len() as u64;
+    let actions = nodes.iter().zip(first..).map(|(node, n)| action(&format!("on-{n}"), node, n)).collect();
+    let (id, ..) = page_of(&w.ok(World::agent(thread), with_actions(project, first, actions)));
+    let row = page(w, &id);
+    let approved: Vec<bool> = nodes.iter().zip(first..).map(|(node, n)| row.approves(&blob(n), node)).collect();
+    let preflight: Vec<bool> = nodes.iter().map(|node| w.store.sidebar_page_publisher_owns(&World::agent(thread), node).unwrap()).collect();
+    assert_eq!(preflight, approved, "the hub's preflight reads it alike");
+    approved
+}
+
+/// The sandbox a thread lives on is its own only while it stays there: never
+/// another sandbox, of the same provider or not, nor the one its row still
+/// names once its target takes it off it, its turn running or over.
+#[test]
+fn a_thread_on_a_sandboxs_node_approves_nothing_on_another_nor_on_one_it_is_leaving() {
+    let mut w = World::new();
+    let owner = w.member();
+    let machine = pair(&mut w, owner.clone(), "Studio", 1);
+    let provider = cloud(&mut w);
+    let first = sandbox_node(&mut w, "bt-1f2e", 2, &provider);
+    let second = sandbox_node(&mut w, "bt-3a4b", 3, &provider);
+    let launch = w.project("Spring launch");
+    let thread = w.thread(Some(&launch), "On the first sandbox's node");
+    let nodes = [&first, &second, &machine];
+    let mut closure = 0;
+
+    turn_on(&mut w, &thread, Some(&first), None);
+    assert_eq!(approved_on(&mut w, &launch, &thread, &nodes, &mut closure), [true, false, false]);
+
+    // Set to run elsewhere: its row names the first until a turn of it runs there.
+    for target in [ExecTarget::Node { node: machine.clone() }, ExecTarget::SandboxAuto] {
+        w.ok(owner.clone(), Command::ThreadSetTarget(ThreadSetTarget { thread: thread.clone(), target: Some(target.clone()), continue_with: None }));
+        assert_eq!(lives_on(&w, &thread).as_ref(), Some(&first), "the premise: {target:?}");
+        assert_eq!(approved_on(&mut w, &launch, &thread, &nodes, &mut closure), [false; 3], "{target:?}");
+    }
+    turn_ends(&mut w, &thread);
+    assert_eq!(lives_on(&w, &thread).as_ref(), Some(&first), "the premise: kept between turns");
+    assert_eq!(approved_on(&mut w, &launch, &thread, &nodes, &mut closure), [false; 3], "no turn running");
+
+    // Set back before it left: there still.
+    w.ok(owner, Command::ThreadSetTarget(ThreadSetTarget { thread: thread.clone(), target: None, continue_with: None }));
+    assert_eq!(approved_on(&mut w, &launch, &thread, &nodes, &mut closure), [true, false, false]);
+
+    // Its next turn on the second: that one alone.
+    turn_on(&mut w, &thread, Some(&second), None);
+    assert_eq!(approved_on(&mut w, &launch, &thread, &nodes, &mut closure), [false, true, false]);
+}
+
+/// Nor once its turn runs in a cloud sandbox of its own: its row names no
+/// node then or, its target changed as the hub placed it, still the old one.
+#[test]
+fn a_thread_moved_into_a_cloud_sandbox_of_its_own_approves_nothing_on_the_node_it_left() {
+    for retargeted in [false, true] {
+        let mut w = World::new();
+        let owner = w.member();
+        let machine = pair(&mut w, owner.clone(), "Studio", 1);
+        let provider = cloud(&mut w);
+        let left = sandbox_node(&mut w, "bt-1f2e", 2, &provider);
+        let launch = w.project("Spring launch");
+        let thread = w.thread(Some(&launch), "Moves into its own sandbox");
+        turn_on(&mut w, &thread, Some(&left), None);
+        turn_ends(&mut w, &thread);
+        let target = if retargeted { ExecTarget::Node { node: machine.clone() } } else { ExecTarget::SandboxAuto };
+        w.ok(owner, Command::ThreadSetTarget(ThreadSetTarget { thread: thread.clone(), target: Some(target), continue_with: None }));
+        // Placed in the provider's sandbox, by the target it has or had.
+        turn_on(&mut w, &thread, None, Some(&provider));
+        assert_eq!(lives_on(&w, &thread), retargeted.then(|| left.clone()), "the premise");
+        assert_eq!(approved_on(&mut w, &launch, &thread, &[&left, &machine], &mut 0), [false; 2], "retargeted {retargeted}");
+    }
+}
+
 #[test]
 fn a_refresh_is_marked_by_the_hub_and_ended_by_its_answer_with_failures_in_diagnostics() {
     let mut w = World::new();
