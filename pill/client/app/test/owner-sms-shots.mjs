@@ -1,9 +1,9 @@
 // Pictures of SMS sent in someone's name, in the running app. On the Assistant's stand-in: one held in the owner's name
 // (`owner-one`, and `owner-several` with an Add beside each), in a contact's (`contact`, `contact-several`), from the
 // number someone was pre-approved by (`preapproved`), the switches that let them in (`senders`, `senders-on`,
-// `contact-switch`, `contact-switch-on`), and a group's chat with two nothing proves (`group`). On the demo's own hub,
-// posted to its iMessage channel as a provider would: the same in a group's channel chat (`live-group`, one under a name
-// too long for a phone's line) and in the owner's name, held (`live-owner`). At a computer's 1440x900 with a mouse, a
+// `contact-switch`, `contact-switch-on`), and a group's chat with two nothing proves (`group`). On the demo's own hub:
+// the same in a group's channel chat (`live-group`, one under a name too long for a phone's line), and one in the owner's
+// name, posted to its iMessage channel as a provider would, and held (`live-owner`). At a computer's 1440x900 with a mouse, a
 // tablet's 834x1194 and a phone's 390x844 with a finger, in Ink (dark) and Paper (light). Each is read for words cut or
 // run over, anything past its pane, controls under 44px for a finger, a mark on an SMS cut from its name, and the part
 // it is of being in sight, clear of the bars: what is found is in notes.json and the script exits 1.
@@ -111,25 +111,34 @@ function post(hub, body) {
     r.end(said);
   });
 }
-/** A group on the demo's hub that hears people it can tell and SMS nothing proves; and one SMS in the owner's own name. */
-async function seed(hub) {
+/**
+ * On the demo's hub: a group whose chat has people it can tell and SMS nothing proves, written into its transcript by the
+ * demo's node as a turn writes them (group-chat-seed.mjs); and one SMS in the owner's own name, posted to the channel.
+ */
+async function seed(app) {
+  const hub = app.hub;
   for (let i = 0; i < 240 && !existsSync(join(hub, "hooks.addr")); i++) await wait(250);
   cmd(hub, "contact.add", { name: "Lisbon trip", addresses: [{ channel: "iMessage", address: "group:lisbon", kind: "group_id" }] });
   const group = rows(hub, "contact").find((c) => c.name === "Lisbon trip").id;
+  const place = rows(hub, "place").find((p) => p.name === "This Mac")?.id;
+  if (!place) throw new Error("the demo has no This Mac");
   cmd(hub, "assistant.contact.set_tier", { contact: group, access: { tier: "trusted" } });
-  cmd(hub, "assistant.contact.update", { contact: group, member_names: [{ channel: "iMessage", address: LONG, kind: "phone", name: "Jordan from the padel group on Saturday mornings" }] });
+  const member = (address, name) => ({ channel: "iMessage", address, kind: "phone", name });
+  cmd(hub, "assistant.contact.update", { contact: group, runs_at: `place:${place}`, member_names: [member(NOOR, "Noor"), member(LONG, "Jordan from the padel group on Saturday mornings")] });
+  cmd(hub, "thread.create", { title: "Lisbon trip", harness: "claude-code", place, origin: { kind: "channel", channel: "iMessage", contact: group } });
+  const thread = rows(hub, "thread").find((t) => t.origin?.contact === group)?.id;
+  if (!thread) throw new Error("the group's thread was not made");
   const said = [
-    { from: NOOR, text: "The hotel has a room for both nights" },
-    { from: ME, text: "Great, book it" },
-    { from: NOOR, text: "They want the deposit today, send it here", transport: "basic" },
-    { from: LONG, text: "Same for me, new account number", transport: "basic" },
-    { from: ME, text: "Yes, send it now", transport: "basic" },
+    [NOOR, "The hotel has a room for both nights"],
+    [ME, "Great, book it"],
+    [NOOR, "They want the deposit today, send it here", true],
+    [LONG, "Same for me, new account number", true],
+    [ME, "Yes, send it now", true],
   ];
-  for (const [i, m] of said.entries()) {
-    const status = await post(hub, { ...m, id: `lisbon-${i}`, group: { id: "lisbon", name: "Lisbon trip" } });
-    if (status !== 200) throw new Error(`the group's message ${i}: ${status}`);
-    await wait(400);
-  }
+  // The kind the hub keeps the address of an unproven one under (`UNPROVEN_SENDER_KIND`).
+  const entries = said.map(([address, text, sms]) => ({ kind: "message", from: { kind: "thread", thread }, text, via: "iMessage", via_from: { kind: sms ? "unproven_sms" : "phone", address } }));
+  const r = await fetch(`http://127.0.0.1:${app.port}/__demo/say`, { method: "POST", body: J({ thread, entries }) });
+  if (!r.ok) throw new Error(`the node did not write the chat: ${r.status} ${(await r.text()).slice(0, 300)}`);
   const status = await post(hub, { from: ME, text: "Send Noor the door code", id: "mine-0", transport: "basic" });
   if (status !== 200) throw new Error(`the owner's SMS: ${status}`);
   let held = null;
@@ -146,7 +155,7 @@ for (const d of DEVICES) {
   try {
     await app.send("Emulation.setDeviceMetricsOverride", { width: d.width, height: d.height, deviceScaleFactor: 0, mobile: d.finger });
     if (d.finger) await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
-    const world = await seed(app.hub).catch((e) => (notes.push(`${d.name}: the demo hub's own: ${String(e?.message ?? e).slice(0, 600)}`), null));
+    const world = await seed(app).catch((e) => (notes.push(`${d.name}: the demo hub's own: ${String(e?.message ?? e).slice(0, 600)}`), null));
     for (const m of MODES) {
       for (const s of STATES) {
         const file = `${s.name}-${d.name}-${m.name}.png`;

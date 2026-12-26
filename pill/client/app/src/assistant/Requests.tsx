@@ -433,6 +433,7 @@ function Request(props: { r: Row }): JSX.Element {
                 </div>
                 <Show when={oneByOne()}>
                   <button type="button" class="btn" data-act="add-one" disabled={busy()} aria-label={`Add to ${holderName()}: ${str(m().text) || "this message"}`} onClick={() => void addToHolder(str(m().id))}>
+                    <Ic i="i-plus" class="ic" />
                     Add
                   </button>
                 </Show>
