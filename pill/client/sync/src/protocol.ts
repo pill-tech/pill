@@ -351,7 +351,11 @@ export interface Status {
   why?: string;
   /** The copy can be drawn from: its first kinds read from the device (`FIRST` in `disk.ts`), or caught up. */
   ready: boolean;
-  /** Everything the device held is read; the line's frames are applied from then on. */
+  /**
+   * Everything the device held is read (or could not be); the line's frames are applied from then on. False while a copy
+   * grown too large is left on the device but for its first screen, until it is read or the hub has sent it afresh: a
+   * list of any other kind is then empty for want of reading.
+   */
   whole: boolean;
   /** The hub said this device's token is no paired device's (revoked, or never paired), and why. Everything it held is forgotten and it dials no more. */
   signedOut?: string;

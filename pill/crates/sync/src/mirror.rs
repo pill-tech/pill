@@ -79,6 +79,11 @@ pub(crate) const WORKING_SET_OTHER_PLACE_MOST: usize = 10;
 pub(crate) const WORKING_SET_NOTICES_MOST: usize = 100;
 /// and of the notices it has not seen past those, so many at most.
 pub(crate) const WORKING_SET_UNREAD_NOTICES_CAP: usize = 500;
+/// Of the jobs of other threads that wake a thread it holds and have ended,
+/// it is sent the newest so many: as many as the record gives the copy of a
+/// thread's own (`JOBS_HELD`), which bounds those that wake it not at all (a
+/// coordinator may be woken by every worker's).
+pub(crate) const WORKING_SET_WAKING_JOBS_MOST: usize = 20;
 
 /// What the choice of warm threads needs to know of a thread.
 #[derive(Clone, Debug)]
@@ -546,6 +551,9 @@ pub(crate) struct Mirror {
     pub jobs: HashMap<JobId, JobFacts>,
     /// The jobs of each thread ([`JobFacts::threads`]).
     jobs_by_thread: HashMap<ThreadId, HashSet<JobId>>,
+    /// The jobs under way ([`JobFacts::live`]): a few hundred, of the tens
+    /// of thousands `jobs` may hold.
+    live_jobs: HashSet<JobId>,
     /// The item each pending wake is for.
     pub wake_items: HashMap<WakeId, ItemId>,
     /// The thread of each open request for an integration.
@@ -644,6 +652,7 @@ impl Mirror {
             items: HashMap::new(),
             jobs: HashMap::new(),
             jobs_by_thread: HashMap::new(),
+            live_jobs: HashSet::new(),
             wake_items: HashMap::new(),
             access_request_threads: HashMap::new(),
             drafts: BTreeSet::new(),
@@ -664,6 +673,7 @@ impl Mirror {
         self.items.clear();
         self.jobs.clear();
         self.jobs_by_thread.clear();
+        self.live_jobs.clear();
         self.wake_items.clear();
         self.access_request_threads.clear();
         self.drafts.clear();
@@ -831,6 +841,9 @@ impl Mirror {
                 for thread in facts.threads() {
                     self.jobs_by_thread.entry(thread.clone()).or_default().insert(job.id.clone());
                 }
+                if facts.live() {
+                    self.live_jobs.insert(job.id.clone());
+                }
                 self.jobs.insert(job.id.clone(), facts);
                 Some(Fact::Job(job.id.clone()))
             }
@@ -864,6 +877,7 @@ impl Mirror {
     /// Lets go of what is known of a job, and gives it.
     fn forget_job(&mut self, job: &JobId) -> Option<JobFacts> {
         let was = self.jobs.remove(job)?;
+        self.live_jobs.remove(job);
         for thread in was.threads() {
             if let Some(jobs) = self.jobs_by_thread.get_mut(thread) {
                 jobs.remove(job);
@@ -1078,18 +1092,25 @@ impl Mirror {
             .collect()
     }
 
+    /// The jobs of a thread the copy holds ([`JobFacts::threads`]), in no
+    /// order.
+    fn jobs_of<'a>(&'a self, thread: &ThreadId) -> impl Iterator<Item = (&'a JobId, &'a JobFacts)> {
+        self.jobs_by_thread.get(thread).into_iter().flatten().filter_map(|job| self.jobs.get_key_value(job))
+    }
+
     /// The rows of a thread's jobs ([`JobFacts::threads`]), in JSON: its own
-    /// first, each the newest first, `most` at most. None for a thread the
-    /// copy does not hold, as [`Mirror::thread_rows`] leaves it out. (The
-    /// record gives the copy a thread's newest `JOBS_HELD` alone: only those
-    /// that wake one thread from many others can pass `most`.)
+    /// first, each the newest first (made at one revision: the later id),
+    /// `most` at most. None for a thread the copy does not hold, as
+    /// [`Mirror::thread_rows`] leaves it out. (The record gives the copy a
+    /// thread's newest `JOBS_HELD` alone: only those that wake one thread
+    /// from many others can pass `most`, and of them only the `most` given
+    /// are put in order.)
     pub(crate) fn thread_job_rows(&self, thread: &ThreadId, most: usize) -> Vec<String> {
         if !self.threads.contains_key(thread) {
             return Vec::new();
         }
-        let mut jobs: Vec<(&JobId, &JobFacts)> = self.jobs_by_thread.get(thread).into_iter().flatten().filter_map(|job| Some((job, self.jobs.get(job)?))).collect();
-        jobs.sort_unstable_by_key(|(job, facts)| (facts.thread != *thread, Reverse(facts.created), *job));
-        jobs.truncate(most);
+        let mut jobs = newest_jobs(thread, self.jobs_of(thread).collect(), most);
+        jobs.sort_unstable_by(|a, b| job_order(thread, a, b));
         jobs.into_iter().filter_map(|(job, _)| self.row_json(&RowRef::new(RowKind::Job, job.to_string()), false)).collect()
     }
 
@@ -1222,7 +1243,7 @@ impl Mirror {
         out.extend(self.asks.values().filter_map(|ask| ask.thread.clone()));
         out.extend(self.items.values().filter_map(|item| item.claim.clone()));
         out.extend(self.access_request_threads.values().cloned());
-        out.extend(self.jobs.values().filter(|job| job.live()).flat_map(JobFacts::threads).cloned());
+        out.extend(self.live_jobs.iter().filter_map(|job| self.jobs.get(job)).flat_map(JobFacts::threads).cloned());
         out.extend(notices.iter().filter_map(|notice| self.notices.get(notice)?.thread.clone()));
         let order = |a: &(&ThreadId, &ThreadFacts)| (Reverse(a.1.pinned), a.1.rank.clone(), Reverse(a.1.created), a.0.clone());
         for (place, mut listed) in places {
@@ -1253,17 +1274,24 @@ impl Mirror {
     }
 
     /// The jobs a working set that holds `threads` holds: every one under
-    /// way, and every one of those threads ([`JobFacts::threads`]). The
-    /// rest, ended in threads it does not hold, are asked for as their
-    /// thread is opened ([`Mirror::thread_job_rows`]).
+    /// way, every one of those threads' own, and of those ended elsewhere
+    /// that wake one of them the newest [`WORKING_SET_WAKING_JOBS_MOST`]. The
+    /// rest are asked for as their thread is opened
+    /// ([`Mirror::thread_job_rows`]). Read by thread, never along every job.
     pub(crate) fn working_set_jobs(&self, threads: &HashSet<ThreadId>) -> HashSet<JobId> {
-        self.jobs.iter().filter(|(_, facts)| facts.live() || facts.threads().any(|thread| threads.contains(thread))).map(|(job, _)| job.clone()).collect()
+        let mut out = self.live_jobs.clone();
+        for thread in threads {
+            let (own, waking): (Vec<_>, Vec<_>) = self.jobs_of(thread).filter(|(_, facts)| !facts.live()).partition(|(_, facts)| facts.thread == *thread);
+            out.extend(own.into_iter().chain(newest_jobs(thread, waking, WORKING_SET_WAKING_JOBS_MOST)).map(|(job, _)| job.clone()));
+        }
+        out
     }
 
     /// Whether a client with a working set that was at `since` may hold a
     /// job as it no longer is, though the working set does not hold it now:
     /// it was made by then, and had not ended by then (every job under way
-    /// is in a working set). One that had ended by then says no more to a
+    /// is in a working set). One that had ended by then (in a thread not
+    /// held, or waking one that is behind its newest) says no more to a
     /// screen that has not opened its thread, and is read afresh as it is
     /// opened: a change made to thousands of them at once (their place
     /// deleted) is never sent.
@@ -1661,6 +1689,23 @@ fn page_of<T>(mut keyed: Vec<(PageKey, T)>, after: Option<&PageKey>, limit: usiz
     (keyed, has_more)
 }
 
+/// How a thread's jobs go: its own before those that wake it, each the
+/// newest first, and of those made at one revision the later id.
+fn job_order(thread: &ThreadId, a: &(&JobId, &JobFacts), b: &(&JobId, &JobFacts)) -> std::cmp::Ordering {
+    let key = |(_, facts): &(&JobId, &JobFacts)| (facts.thread != *thread, Reverse(facts.created));
+    key(a).cmp(&key(b)).then_with(|| b.0.cmp(a.0))
+}
+
+/// The first `most` of a thread's jobs in [`job_order`], in no order
+/// themselves: however many there are, they are never all put in order.
+fn newest_jobs<'a>(thread: &ThreadId, mut jobs: Vec<(&'a JobId, &'a JobFacts)>, most: usize) -> Vec<(&'a JobId, &'a JobFacts)> {
+    if jobs.len() > most {
+        jobs.select_nth_unstable_by(most, |a, b| job_order(thread, a, b));
+        jobs.truncate(most);
+    }
+    jobs
+}
+
 /// How many a page holds: as asked, 1 to `PAGE_ROWS_MOST`, else the default.
 pub(crate) fn page_limit(limit: Option<u32>) -> usize {
     limit.unwrap_or(pill_proto::client::PAGE_ROWS_DEFAULT).clamp(1, pill_proto::client::PAGE_ROWS_MOST) as usize
@@ -1919,6 +1964,55 @@ mod tests {
     /// A member with nothing of their own in the copy.
     fn anyone() -> MemberId {
         member(9_999)
+    }
+
+    /// What wakes one thread from many others is bounded: a working set that
+    /// holds it holds its own jobs, those under way and the newest of the
+    /// rest; its jobs read on demand are the first of the whole order, though
+    /// only they are put in it, ties the later id first; and the jobs under
+    /// way are known as they come, end, move thread and go.
+    #[test]
+    fn the_jobs_that_wake_a_thread_are_bounded_and_the_newest_first() {
+        let job_id = |n: u64| JobId::from_ulid(ulid_of(n));
+        // Four made at each revision, as a batch makes them.
+        let made = |n: u64| 100 + n / 4;
+        let put = |n: u64, of: u64, state: &str, wakes: Option<u64>, rev: u64| -> Change {
+            let row = serde_json::json!({ "id": job_id(n), "thread": thread(of), "command": "true", "state": state, "at": n,
+                "notify_on_end": wakes.is_some(), "notify_thread": wakes.map(thread), "rev": rev, "created_rev": made(n) });
+            Change::Put { row: AnyRow::from_json(RowKind::Job, &row.to_string()).unwrap() }
+        };
+        let ids = |ns: &[u64]| ns.iter().map(|n| job_id(*n)).collect::<HashSet<_>>();
+        let mut mirror = Mirror::new(Packing::default(), 100);
+        // Hidden and at rest: held here because it is asked for, never by itself.
+        let row = serde_json::json!({ "id": thread(1), "title": "Coordinator", "state": "asleep", "origin": { "kind": "hub", "why": "Hive check-in", "hidden": true }, "rev": 1, "created_rev": 1 });
+        mirror.apply(vec![Change::Put { row: AnyRow::from_json(RowKind::Thread, &row.to_string()).unwrap() }], Revision(1));
+        // Its own, the oldest of all; 1,000 of other threads that wake it, two of them under way.
+        let mut changes: Vec<Change> = (0..5).map(|n| put(n, 1, "done", Some(1), made(n))).collect();
+        changes.extend((5..1_005).map(|n| put(n, 10 + n % 300, if n == 6 || n == 7 { "running" } else { "done" }, Some(1), made(n))));
+        mirror.apply(changes, Revision(1_000));
+
+        let held = HashSet::from([thread(1)]);
+        let newest: Vec<u64> = (1_005 - WORKING_SET_WAKING_JOBS_MOST as u64..1_005).collect();
+        let expected = ids(&[&[0, 1, 2, 3, 4, 6, 7], newest.as_slice()].concat());
+        assert_eq!(mirror.working_set_jobs(&held), expected);
+        assert_eq!(mirror.working_set_jobs(&HashSet::new()), ids(&[6, 7]), "those under way, whatever is held");
+
+        let read = |mirror: &Mirror, most: usize| -> Vec<JobId> {
+            let rows = mirror.thread_job_rows(&thread(1), most);
+            rows.iter().map(|row| serde_json::from_value(serde_json::from_str::<serde_json::Value>(row).unwrap()["row"]["id"].clone()).unwrap()).collect()
+        };
+        let every: Vec<JobId> = (0..5).rev().chain((5..1_005).rev()).map(job_id).collect();
+        for most in [0, 1, 3, 5, 6, 200, 1_004, 1_005, 5_000] {
+            assert_eq!(read(&mirror, most), every[..most.min(every.len())], "the first {most}");
+        }
+
+        // One ends, one moves to wake another thread, one comes, one goes.
+        mirror.apply(vec![put(6, 16, "done", Some(1), 1_001), put(2_000, 40, "queued", None, 1_001), put(7, 17, "running", Some(2), 1_001)], Revision(1_001));
+        assert_eq!(mirror.live_jobs, ids(&[7, 2_000]));
+        assert!(!mirror.working_set_jobs(&held).contains(&job_id(6)), "ended, and far from the newest");
+        assert_eq!(mirror.working_set_threads(None, &HashSet::new()), HashSet::from([thread(17), thread(2), thread(40)]));
+        mirror.apply(vec![Change::Gone { row: RowRef::new(RowKind::Job, job_id(7).to_string()), rev: Revision(1_002) }], Revision(1_002));
+        assert_eq!(mirror.live_jobs, ids(&[2_000]));
     }
 
     /// A member's draft is told to their screens alone, put or gone, live,

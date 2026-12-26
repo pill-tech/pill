@@ -138,10 +138,11 @@ pub const DICTATION_CHUNKED_AUDIO_FEATURE: &str = "dictation_chunked_audio";
 pub const WORKING_SET_FEATURE: &str = "working_set";
 
 /// The feature that says a hub's working set ([`WORKING_SET_FEATURE`])
-/// holds the jobs that matter now alone (those under way, and those of the
-/// threads it holds), and that it answers [`Wanted::ThreadJobs`] for any
-/// other thread's. A client asks for a thread's jobs, and takes a copy kept
-/// from before afresh, only on a hub that said this.
+/// holds the jobs that matter now alone (those under way, those of the
+/// threads it holds, and the newest of those that wake one of them), and
+/// that it answers [`Wanted::ThreadJobs`] for any thread's. A client asks
+/// for a thread's jobs, and takes a copy kept from before afresh, only on a
+/// hub that said this.
 pub const WORKING_SET_JOBS_FEATURE: &str = "working_set_jobs";
 
 /// The feature that says a hub narrows a page of [`Wanted::ThreadsPage`]
