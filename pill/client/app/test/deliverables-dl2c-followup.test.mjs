@@ -323,7 +323,7 @@ describe("R5 Find across a workbook", () => {
     // An incomplete search is never kept as all there is.
     assert.match(ed, /f && f\.complete && f\.query === q && f\.view === latest\.view/);
     // The match is picked on its own sheet even when the sheet's own progress read overtook the load (V-P2a).
-    assert.match(ed, /await loadSheet\(m\.sheet\);\s*\} finally \{\s*finding = false;\s*\}\s*if \(stale\(\) \|\| untrack\(active\) !== m\.sheet\) return;\s*\}\s*\/\/[^\n]*\n\s*await pick\(\{ r0: m\.r, c0: m\.c, r1: m\.r, c1: m\.c \}\);/);
+    assert.match(ed, /await loadSheet\(m\.sheet\);\s*\} finally \{\s*finding = false;\s*\}\s*if \(stale\(\) \|\| untrack\(active\) !== m\.sheet\) return;\s*\}\s*\/\/[^\n]*\n\s*const at = \{ r0: m\.r, c0: m\.c, r1: m\.r, c1: m\.c \};\s*if \(redrawn\) \{(?:(?!\n    \})[\s\S])*const picked = pick\(at, null\);(?:(?!\n    \})[\s\S])*return picked;\s*\}\s*await pick\(at\);/);
     assert.match(ed, /f\.view === latest\.view/, "an edit (a new draw) finds afresh");
     assert.match(ed, /if \(!finding\) setFound\(null\);/);
     assert.match(ed, /if \(m\.sheet !== active\(\)\) setActiveName\(m\.sheetName\);/);

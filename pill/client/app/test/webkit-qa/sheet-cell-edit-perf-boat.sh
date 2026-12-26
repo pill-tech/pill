@@ -2,8 +2,9 @@
 # The spreadsheet cell edit perf run (sheet-cell-edit-perf.mjs) on a cloud sandbox: a Pill job, run from the repository's
 # root, the folder sent a checkout of the commit. Builds the app (and, with PERF_BEFORE or PERF_BEFORE_CMD, a second
 # "before" build of the app), the hub and the stand-in node (debug, unless PERF_PROFILE=release), installs Playwright's
-# WebKit and Chromium, then runs the harness on each build, its reports in $PERF_OUT (default
-# $ROOT/.webkit-qa-out/sheet-cell-edit, gitignored; keep it outside the checkout for a clean tree).
+# WebKit and Chromium (and Firefox, where the run's `--engines` names it), then runs the harness on each build, its
+# reports in $PERF_OUT (default $ROOT/.webkit-qa-out/sheet-cell-edit, gitignored; keep it outside the checkout for a
+# clean tree).
 #
 #   PERF_BEFORE=<patch|ref> PERF_ARGS="--mode bench" bash pill/client/app/test/webkit-qa/sheet-cell-edit-perf-boat.sh
 #
@@ -114,15 +115,20 @@ if [ -n "${PERF_BEFORE:-}" ] || [ -n "${PERF_BEFORE_CMD:-}" ]; then
   BEFORE_DIST="$OUT/dist-before"
 fi
 
-if [ ! -d "$PW_DIR/node_modules/playwright" ] || [ ! -f "$PW_DIR/.browsers-ok" ]; then
-  step "playwright@$PW_VERSION webkit + chromium"
+# WebKit and Chromium, and Firefox where the run asks for it (`--engines ...firefox...`, in either build's arguments).
+BROWSERS=(webkit chromium)
+case " ${PERF_ARGS:-} ${PERF_BEFORE_ARGS:-} " in *firefox*) BROWSERS+=(firefox) ;; esac
+PW_OK=$PW_DIR/.browsers-ok
+for b in "${BROWSERS[@]:2}"; do PW_OK=$PW_OK-$b; done
+if [ ! -d "$PW_DIR/node_modules/playwright" ] || [ ! -f "$PW_OK" ]; then
+  step "playwright@$PW_VERSION ${BROWSERS[*]}"
   mkdir -p "$PW_DIR"
   (cd "$PW_DIR" && { [ -f package.json ] || npm init -y >/dev/null; } && npm i --no-audit --no-fund "playwright@$PW_VERSION" >"$LOGS/pw-npm.log" 2>&1) || fail pw-npm "$LOGS/pw-npm.log"
   # The system libraries need root: by sudo, or as it is where the sandbox runs as root and may have no sudo.
   as_root=(); [ "$(id -u)" = 0 ] || as_root=(sudo -n)
-  (cd "$PW_DIR" && ${as_root[@]+"${as_root[@]}"} env "PATH=$PATH" npx playwright install-deps webkit chromium >"$LOGS/pw-deps.log" 2>&1) || fail pw-deps "$LOGS/pw-deps.log"
-  (cd "$PW_DIR" && npx playwright install webkit chromium >"$LOGS/pw-install.log" 2>&1) || fail pw-install "$LOGS/pw-install.log"
-  touch "$PW_DIR/.browsers-ok"
+  (cd "$PW_DIR" && ${as_root[@]+"${as_root[@]}"} env "PATH=$PATH" npx playwright install-deps "${BROWSERS[@]}" >"$LOGS/pw-deps.log" 2>&1) || fail pw-deps "$LOGS/pw-deps.log"
+  (cd "$PW_DIR" && npx playwright install "${BROWSERS[@]}" >"$LOGS/pw-install.log" 2>&1) || fail pw-install "$LOGS/pw-install.log"
+  touch "$PW_DIR/.browsers-ok" "$PW_OK"
 fi
 
 step "waiting for cargo"

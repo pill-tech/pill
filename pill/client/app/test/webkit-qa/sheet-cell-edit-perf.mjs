@@ -16,15 +16,17 @@
 //   --mode dom              the grid read after each of a few steps (sheet-cell-edit-dom-diff.mjs compares two builds),
 //     then the reveal steps below (`--reveal 0` leaves them out).
 //   --mode reveal           off-screen moves (arrows past every fold, Enter and Tab commits from the last cell in view,
-//     the formula bar's Enter with its cell scrolled away, the inline editor opened (F2) on a cell scrolled away or
-//     under the heads, Find's jump, frozen panes' edges and an editor opened in and under a frozen pane (there right
-//     after the scroll too), in a frozen column scrolled down and in a frozen row scrolled sideways): where the grid
-//     scrolled and whether the active cell shows after each (an editor's `clear`: clear of the heads and the panes too);
-//     `--strict-reveal 1` fails the run on one that does not, or was never read.
+//     the formula bar's Enter with its cell scrolled away, the inline editor opened (F2) on a cell scrolled away, under
+//     the heads or cut off at an edge, one closed (Escape) as soon as it opened, Find's jump, on its own sheet and onto a
+//     shorter one, a zoom from the sheet's end and its middle, frozen panes' edges and an editor opened in and under a
+//     frozen pane (there right after the scroll too), in a frozen column scrolled down and in a frozen row scrolled
+//     sideways), then the steps of `everywhere` below: where the grid scrolled and whether the active cell shows after
+//     each; `--strict-reveal 1` fails the run on one that does not, or was never read. `clear` says at which of its left
+//     end, middle and right end the cell shows clear of the heads and the panes: strict fails on any but 111.
 //   --mode shots            screenshots for a visual sign-off (--shots <folder>), Dark and Light: on desktop and ipad the
 //     inline editor opened on a cell scrolled away (beside its thread), on tablet and phone (834x1194, 390x844, by
-//     touch) the workbook Expanded and its editor opened by a double tap, then on that cell scrolled away
-//     (`--strict-reveal 1` fails the run where it does not show, clear of the heads).
+//     touch) the workbook Expanded and its editor opened by a double tap, then on that cell scrolled away; and, but for
+//     `--everywhere 0`, on each the steps of `everywhere` (`--strict-reveal 1` fails the run as it does above).
 //   --mode freeze           a workbook with three frozen rows and one frozen column, borders round its figures, Expanded,
 //     Dark and Light, at every View › Zoom: the heads' and the panes' own pixels with the grid scrolled under them held
 //     to the same pixels at another scroll (nothing scrolled ever shows over them or through a seam), and what a point in the
@@ -44,7 +46,7 @@
 //     (Chromium) a trace of what each slow Layout holds.
 //
 //   PLAYWRIGHT_DIR=<folder with node_modules/playwright> node test/webkit-qa/sheet-cell-edit-perf.mjs \
-//     --out <file.json> [--label before] [--dist <built app>] [--mode bench|diag|dom|reveal|shots|freeze] [--engines chromium,webkit]
+//     --out <file.json> [--label before] [--dist <built app>] [--mode bench|diag|dom|reveal|shots|freeze] [--engines chromium,webkit,firefox]
 //     [--views desktop,ipad (tablet,phone: --mode shots, freeze)] [--edits 8] [--book frozen (--mode bench: panes frozen)] [--strict-reveal 1] [--shots <folder>]
 //
 // Needs a built app (dist/, or --dist) and the hub and stand-in node in pill/target/release (sheet-cell-edit-perf-boat.sh).
@@ -267,7 +269,7 @@ async function startDemo() {
     });
     demo.on("exit", (c) => (clearTimeout(t), rej(new Error(`the demo stopped (${c}): ${log.slice(-3000)}`))));
   });
-  const { seedDeliverables, registerKept, workbook } = await import("../deliverables-seed.mjs");
+  const { seedDeliverables, registerKept, workbook, workbookOf } = await import("../deliverables-seed.mjs");
   const hub = join(dir, "hub");
   const file = seedDeliverables(hub);
   // The seeded workbook's newest revision is a proposal, which opens View only: the edits go to a workbook of its own
@@ -281,6 +283,13 @@ async function startDemo() {
   const pane = `<sheetViews><sheetView workbookViewId="0"><pane xSplit="2" ySplit="2" topLeftCell="C3" activePane="bottomRight" state="frozen"/></sheetView></sheetViews>`;
   const frozenBytes = zipOf(zipEntries(workbook(table)).map((e) => (e.name === "xl/worksheets/sheet1.xml" ? { name: e.name, data: Buffer.from(e.data.toString("utf8").replace("<sheetData>", `${pane}<sheetData>`), "utf8") } : e)));
   const frozen = registerKept(hub, { project: file.project, thread: file.thread, name: "Q4 frozen.xlsx", mime, bytes: frozenBytes });
+  // A long sheet and a short one, for what shrinks the grid under a reveal: a zoom out, and Find's jump onto the other.
+  const rowsOf = (n, name) => Array.from({ length: n }, (_, r) => Array.from({ length: 8 }, (_, c) => (c === 0 ? `${name} ${r + 1}` : (r * 37 + c * 101) % 9000)));
+  const tall = registerKept(hub, { project: file.project, thread: file.thread, name: "Q4 ledger.xlsx", mime, bytes: workbookOf({ Long: rowsOf(200, "Entry"), Short: rowsOf(30, "Total") }) });
+  // One whose second sheet has frozen panes, for Find's jump onto it from the end of the first.
+  const heldPane = `<sheetViews><sheetView workbookViewId="0"><pane xSplit="1" ySplit="3" topLeftCell="B4" activePane="bottomRight" state="frozen"/></sheetView></sheetViews>`;
+  const heldBytes = zipOf(zipEntries(workbookOf({ Long: rowsOf(200, "Entry"), Held: rowsOf(90, "Kept") })).map((e) => (e.name === "xl/worksheets/sheet2.xml" ? { name: e.name, data: Buffer.from(e.data.toString("utf8").replace("<sheetData>", `${heldPane}<sheetData>`), "utf8") } : e)));
+  const held = registerKept(hub, { project: file.project, thread: file.thread, name: "Q4 held.xlsx", mime, bytes: heldBytes });
   const bordered = registerKept(hub, { project: file.project, thread: file.thread, name: "Q4 regions.xlsx", mime, bytes: await borderedBook() });
   const merged = registerKept(hub, { project: file.project, thread: file.thread, name: "Q4 plan.xlsx", mime, bytes: await mergedBook() });
   const books = {};
@@ -293,7 +302,7 @@ async function startDemo() {
     for (const [id, o] of Object.entries(BESIDE)) keep(id, await panesBook(o, (sheet) => [...mergedPlain(o.plain)(sheet), ...outlined(o.merges)(sheet)]));
     keep("filled", await panesBook(FILLED, filled));
   }
-  return { port, dir, file: { ...file, editable, frozen, bordered, merged, ...books }, demo };
+  return { port, dir, file: { ...file, editable, frozen, tall, held, bordered, merged, ...books }, demo };
 }
 
 // --------------------------------------------------------------------------------------------------------- in the page
@@ -530,8 +539,16 @@ function commitTrace(events) {
 
 // ------------------------------------------------------------------------------------------------------------ the page
 
+/** A browser for `view`: Firefox's pointer is set as it starts (1 a coarse one, 6 a fine one that hovers). */
+const launchFor = (pw, engine, view) => {
+  const pointer = view.coarse ? 1 : 6;
+  return pw[engine].launch(engine === "firefox" ? { firefoxUserPrefs: { "ui.primaryPointerCapabilities": pointer, "ui.allPointerCapabilities": pointer } } : {});
+};
+
 async function openPage(browser, view, scheme = "dark") {
-  const ctx = await browser.newContext({ viewport: { width: view.width, height: view.height }, deviceScaleFactor: view.dsf, hasTouch: view.coarse, isMobile: view.coarse, ...(view.ua ? { userAgent: view.ua } : {}), colorScheme: scheme });
+  // Firefox has no `isMobile` to ask for: its coarse pointer is the browser's own setting (`launchFor`).
+  const mobile = browser.browserType().name() === "firefox" ? {} : { isMobile: view.coarse };
+  const ctx = await browser.newContext({ viewport: { width: view.width, height: view.height }, deviceScaleFactor: view.dsf, hasTouch: view.coarse, ...mobile, ...(view.ua ? { userAgent: view.ua } : {}), colorScheme: scheme });
   await ctx.addInitScript(INIT);
   const page = await ctx.newPage();
   const errors = [];
@@ -546,7 +563,7 @@ async function openPage(browser, view, scheme = "dark") {
       await sleep(80);
     }
   };
-  return { ctx, page, run, until, errors };
+  return { ctx, page, run, until, errors, view };
 }
 
 const STILL = `(async () => { let last = '', same = 0; for (let n = 0; n < 240 && same < 3; n++) { await new Promise(requestAnimationFrame); const now = document.getElementsByTagName('*').length + ''; same = now === last ? same + 1 : 0; last = now; } return true; })()`;
@@ -555,6 +572,7 @@ const STILL = `(async () => { let last = '', same = 0; for (let n = 0; n < 240 &
  *  drawn and still; with `edit`, until it may be edited (its edit session open). */
 async function openFile(p, demo, edit = false, which = edit ? demo.file.editable : demo.file.deliverable, scheme = "dark") {
   await p.page.goto(`http://127.0.0.1:${demo.port}/?mode=${scheme === "light" ? "paper" : "ink"}`);
+  if ((await p.run(`matchMedia('(pointer: coarse)').matches`)) !== p.view.coarse) throw new Error(`the pointer is not ${p.view.coarse ? "coarse" : "fine"}`);
   await p.until(`typeof __pill !== 'undefined' && !!document.querySelector('.app.r27 > .col')`, 60_000);
   await p.run(`(__pill.go({ project: ${J(demo.file.project)}, screen: { kind: "thread", id: ${J(demo.file.thread)} } }), true)`);
   const { openDeliverableBeside } = await import("../sidebar-resize-panel.mjs");
@@ -942,6 +960,8 @@ const REVEAL_READ = `(() => {
   const why = inView || !b ? null : 'cell ' + [b.top, b.bottom, b.left, b.right].map(R).join(',') + ' port ' + [port.top, port.bottom, port.left, port.right].map(R).join(',') + ' window ' + innerWidth + 'x' + innerHeight;
   return { at: document.querySelector('.dlp .dlv-formula .dlv-formula-at')?.textContent ?? null, focus: cell ? cell.dataset.cell : null, active: tab ? tab.dataset.cell : null, scroll: Math.round(w.scrollTop) + ',' + Math.round(w.scrollLeft), win: Math.round(scrollX) + ',' + Math.round(scrollY), inView, why };
 })()`;
+/** A reading's word that says something lies over what it was read of, or that nothing was there. */
+const covered = (w) => /^clear=/.test(w) && w !== "clear=111";
 const revealWords = (x, misses) => [`at=${x.at}`, `focus=${x.focus}`, `active=${x.active}`, `scroll=${x.scroll}`, `win=${x.win}`, `inView=${x.inView}`, ...(x.why ? [`why=${x.why}`] : []), ...(misses === undefined ? [] : [`misses=${misses}`])];
 /** The last row (in column `c`) or column (in row `r`) drawn whole inside the grid's scroller. */
 const LAST_WHOLE = (axis, at) => `(() => {
@@ -982,15 +1002,30 @@ async function keyRun(p, key, n, trace = "") {
   return [...revealWords(await p.run(REVEAL_READ), misses), `path=${path.join(" ")}`];
 }
 
-/** Whether cell `sel` shows clear of all that lies over the grid (the heads, the frozen panes): what its corners hit. */
-const CLEAR = (sel) => `(() => {
-  const c = document.querySelector(${J(sel)});
+/** The open editor's cell (or, with none open, `sel`): 1 at its left end, middle and right end where it shows from top to
+ *  bottom, 0 where anything lies over it (a head, a frozen pane, the scroller's edge). */
+const CLEAR = (sel = "") => `(() => {
+  const c = document.querySelector('input.dlv-cell-input')?.closest('td') ?? ${sel ? `document.querySelector(${J(sel)})` : "null"};
+  if (!c) return null;
   const b = c.getBoundingClientRect();
-  return [[b.left + 3, b.top + 3], [b.right - 3, b.top + 3], [b.left + 3, b.bottom - 3], [b.right - 3, b.bottom - 3]].every(([x, y]) => c.contains(document.elementFromPoint(x, y)));
+  return [b.left + 3, b.left + b.width / 2, b.right - 3].map((x) => ([b.top + 3, b.top + b.height / 2, b.bottom - 3].every((y) => c.contains(document.elementFromPoint(x, y))) ? 1 : 0)).join('');
 })()`;
 /** The grid scrolled so that cell `sel` lies under the heads (and any panes), 4px into the scroller's own top left. */
 const SCROLL_UNDER = (sel) => `(() => { const w = document.querySelector('.dlp .dlv-grid-wrap'); const r = w.getBoundingClientRect(), b = document.querySelector(${J(sel)}).getBoundingClientRect(); w.scrollBy(b.left - r.left - 4, b.top - r.top - 4); return true; })()`;
 const SCROLL_FAR = `(() => { const w = document.querySelector('.dlp .dlv-grid-wrap'); w.scrollTo(w.scrollWidth, w.scrollHeight); return true; })()`;
+
+/**
+ * Where the grid's scroller is put before a step: `foot`, cell `sel`'s middle on the bottom and
+ * right edges; `head`, its middle under the edges of the column and row heads. Cut off, never out of view.
+ */
+const PLACE = (sel, where) => `(() => {
+  const w = document.querySelector('.dlp .dlv-grid-wrap');
+  const r = w.getBoundingClientRect(), b = document.querySelector(${J(sel)}).getBoundingClientRect(), k = w.querySelector('.dlv-corner').getBoundingClientRect();
+  const x = b.left + b.width / 2, y = b.top + b.height / 2;
+  if (${J(where)} === 'foot') w.scrollBy(x - (r.left + w.clientLeft + w.clientWidth), y - (r.top + w.clientTop + w.clientHeight));
+  else w.scrollBy(x - k.right, y - k.bottom);
+  return true;
+})()`;
 
 /**
  * The inline editor opened with F2 on cell `sel`, picked by `pick`, once the grid has been scrolled (`away`: to its far
@@ -1020,13 +1055,81 @@ async function editAway(p, sel, pick, shot = "", away = SCROLL_FAR, atOnce = fal
   return open;
 }
 
+/** `label` chosen in the sheet's View menu, from its menu bar or, where there is no room for one, its Menus button. */
+async function viewMenu(p, label) {
+  const at = (sel, words) => `(() => { const e = [...document.querySelectorAll(${J(sel)})].find((x) => x.getClientRects().length && (x.querySelector('.dlv-mi-t') ?? x).textContent.trim() === ${J(words)}); if (!e) return null; e.scrollIntoView({ block: 'nearest' }); const b = e.getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]; })()`;
+  const press = async (sel, words) => p.page.mouse.click(...(await p.until(at(sel, words), 5000)));
+  if (await p.run(at(".dlp .dlv-mb-t", "View"))) await press(".dlp .dlv-mb-t", "View");
+  else {
+    await p.page.click(".dlp .dlv-mb-compact");
+    await press("[role=menu] [role^=menuitem]", "View");
+  }
+  await p.run(STILL);
+  await press("[role=menu] [role^=menuitem]", label);
+  await p.until(`!document.querySelector('[role=menu]')`, 5000);
+}
+
+/**
+ * What draws the grid at another size under a reveal: the browser moves the scroller to fit (to the end of a sheet that
+ * got shorter; WebKit, on any zoom, to keep what it showed in place), and says so with a scroll event no one made. The
+ * active cell shows after each all the same, `TIMES` over: whether it does may hang on the frame.
+ */
+const TIMES = 3;
+async function resizedSteps(browser, view, demo, steps) {
+  const p = await openPage(browser, view);
+  const td = (r, c) => `${GRID} td[data-cell="${r}:${c}"]`;
+  const settle = async () => { await p.run(STILL); await p.run(`new Promise((d) => requestAnimationFrame(() => requestAnimationFrame(d)))`); await sleep(100); };
+  const read = async (sel) => [...revealWords(await p.run(REVEAL_READ)), `clear=${await p.run(CLEAR(sel))}`];
+  const to = async (y) => { await p.run(`(document.querySelector('.dlp .dlv-grid-wrap').scrollTo(0, ${y}), true)`); await settle(); };
+  const pick = async (sel) => {
+    const [x, y] = await p.run(`(() => { const e = document.querySelector(${J(sel)}); e.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' }); const b = e.getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]; })()`);
+    await p.page.mouse.click(x, y);
+    await settle();
+  };
+  const tab = async (name) => {
+    await p.run(`([...document.querySelectorAll('.dlp .dlv-tab')].find((t) => t.textContent.trim() === ${J(name)}).click(), true)`);
+    await p.until(`document.querySelector('.dlp .dlv-tab[aria-selected=true]')?.textContent.trim() === ${J(name)} && document.querySelector(${J(td(3, 0))})?.textContent.startsWith(${J(name === "Long" ? "Entry" : "Total")})`, 8000);
+    await settle();
+  };
+  try {
+    await openFile(p, demo, true, demo.file.tall);
+    for (const [from, out] of [[100, 75], [150, 75], [75, 125]]) {
+      for (const [where, y] of [["end", 1e6], ["middle", 1500]]) {
+        for (let i = 0; i < TIMES; i++) {
+          await viewMenu(p, `${from}%`);
+          await settle();
+          await pick(td(2, 1));
+          await to(y);
+          await viewMenu(p, `${out}%`);
+          await settle();
+          steps[`zoom-${from}-${out}-${where}-${i + 1}`] = await read(td(2, 1));
+        }
+      }
+    }
+    await viewMenu(p, "100%");
+    for (let i = 0; i < TIMES; i++) {
+      await tab("Long");
+      await to(1e6);
+      await p.run(`(() => { const i = document.querySelector('.dlp input[aria-label="Find in sheet"]'); i.focus({ preventScroll: true }); i.value = 'Total 5'; i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+      await p.page.keyboard.press("Enter");
+      await p.until(`document.querySelector('.dlp .dlv-tab[aria-selected=true]')?.textContent.trim() === 'Short' && document.querySelector('.dlp .dlv-formula .dlv-formula-at')?.textContent === 'A5'`, 8000);
+      await settle();
+      steps[`find-sheet-${i + 1}`] = await read(td(4, 0));
+    }
+  } catch (e) {
+    steps["resized-error"] = [String(e?.message ?? e).slice(0, 300)];
+  } finally {
+    await p.ctx.close();
+  }
+}
+
 /**
  * Off-screen moves, read on a build (N1b): arrows past the bottom and right folds and back past the top and left,
  * an Enter and a Tab commit from the last cell in view, the formula bar's Enter with the cell scrolled away, the inline
- * editor opened (F2) on a cell scrolled away (its input's focus brings it back), Find's jump, and arrows across frozen
- * panes' edges (a workbook frozen at C3 in the file itself) then an editor opened on a frozen cell and on one past the
- * panes, each scrolled away. In view after every move, and (with sheet-cell-edit-dom-diff.mjs) the same scroll as the
- * build before.
+ * editor opened (F2) on a cell scrolled away (its input's focus brings it back) or cut off, Find's jump, and arrows
+ * across frozen panes' edges (a workbook frozen at C3 in the file itself) then an editor opened on a frozen cell and on
+ * one past the panes, each scrolled away; then what draws the grid at another size (`resizedSteps`). In view after every
+ * move, and (with sheet-cell-edit-dom-diff.mjs) the same scroll as the build before.
  */
 async function revealSteps(browser, view, demo, engine, report) {
   const p = await openPage(browser, view);
@@ -1089,6 +1192,34 @@ async function revealSteps(browser, view, demo, engine, report) {
     steps["inline-away"] = await editAway(p, td(4, 3), () => click(td(4, 3)), `${engine}-${view.id}-inline-away`);
     // And on its cell scrolled under the heads: in view to the browser, seen by no one.
     steps["inline-under"] = await editAway(p, td(9, 4), () => click(td(9, 4)), `${engine}-${view.id}-inline-under`, SCROLL_UNDER(td(9, 4)));
+    // On a cell cut off: by the bottom and right folds, then by the column and row heads.
+    // Picked from the sheet's start: a cell scrolled up to lies under the column heads, which would take the click.
+    const fromStart = async (sel) => {
+      await p.run(`(document.querySelector('.dlp .dlv-grid-wrap').scrollTo(0, 0), true)`);
+      await settle();
+      await click(sel);
+    };
+    steps["inline-foot"] = await editAway(p, td(30, 12), () => fromStart(td(30, 12)), "", PLACE(td(30, 12), "foot"));
+    steps["inline-head"] = await editAway(p, td(4, 3), () => fromStart(td(4, 3)), "", PLACE(td(4, 3), "head"));
+    // Opened on a cell cut off and closed again (Escape) at once: within the frame it opened in, and in the next.
+    for (const [name, wait] of [["closed-task", "setTimeout(d, 0)"], ["closed-frame", "requestAnimationFrame(d)"]]) {
+      await fromStart(td(30, 12));
+      await p.run(PLACE(td(30, 12), "foot"));
+      await settle();
+      await p.run(`(async () => {
+        const key = (k) => document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+        const typing = () => document.activeElement.matches('input.dlv-cell-input');
+        key('F2');
+        for (let i = 0; i < 100 && !typing(); i++) await Promise.resolve();
+        if (!typing()) throw new Error('no editor to close');
+        await new Promise((d) => ${wait});
+        key('Escape');
+        return true;
+      })()`);
+      await p.run(STILL);
+      await settle();
+      steps[name] = await read();
+    }
     // Find's jump to a row past the fold.
     await p.run(`(document.querySelector('.dlp .dlv-grid-wrap').scrollTo(0, 0), true)`);
     await settle();
@@ -1140,15 +1271,27 @@ async function revealSteps(browser, view, demo, engine, report) {
       // Then as often with E10 clicked first, F2 following that too (rarer still: 1 in 40 missed, before it was fixed).
       for (let i = 1; i <= 10; i++) steps[`frozen-inline-at-once-${i}`] = await editAway(f, td(9, 4), async () => {}, "", SCROLL_UNDER(td(9, 4)), true);
       for (let i = 1; i <= 10; i++) steps[`frozen-inline-click-at-once-${i}`] = await editAway(f, td(9, 4), () => fclick(td(9, 4)), "", SCROLL_UNDER(td(9, 4)), true);
+      // A zoom, a cell past the panes the active one: it shows past them, not only past the heads.
+      await keys("ArrowUp");
+      await f.run(SCROLL_FAR);
+      await f.run(STILL);
+      await viewMenu(f, "75%");
+      await f.run(STILL);
+      await sleep(100);
+      steps["frozen-zoom"] = [...revealWords(await f.run(REVEAL_READ)), `clear=${await f.run(CLEAR(td(8, 4)))}`];
     }
   } catch (e) {
     steps["frozen-error"] = [String(e?.message ?? e).slice(0, 300)];
   } finally {
     await f.ctx.close();
   }
+  await resizedSteps(browser, view, demo, steps);
+  await everywhere(browser, view, demo, "dark", steps);
   report.dom.push({ label: LABEL, engine, view: `${view.id}/reveal`, steps });
   // A step never read (the frozen panes' steps threw, the panes never stuck, an editor never opened) is a miss too.
-  const missed = Object.values(steps).some((v) => Array.isArray(v) && (!v.some((w) => /^inView=/.test(w)) || v.some((w) => w === "inView=false" || w === "clear=false" || w === "editor=not opened" || (/^misses=/.test(w) && w !== "misses=0"))));
+  const bad = Object.entries(steps).filter(([k, v]) => failed(v) || /(^|-)error$/.test(k));
+  const missed = bad.length > 0;
+  console.log(`${LABEL} ${engine} ${view.id} REVEAL_FAILED ${bad.length} of ${Object.keys(steps).length} ${J(Object.fromEntries(bad))}`);
   console.log(`${LABEL} ${engine} ${view.id} REVEAL ${missed ? "MISSED" : "IN VIEW"} ${J(steps)}`);
   if (missed) report.revealMissed = (report.revealMissed ?? 0) + 1;
 }
@@ -1166,6 +1309,227 @@ async function openExpanded(p, demo, scheme, which = demo.file.editable) {
   await p.run(STILL);
   await sleep(600);
 }
+
+// ------------------------------------------------------------------------------------------- everywhere: on each screen
+
+/** What a step does in the page, timed to the frame: the grid of `root`, its cells by `r:c`, its keys as the page gets them. */
+const DRIVE = (root) => `(() => {
+  const wrap = () => document.querySelector(${J(`${root} .dlv-grid-wrap`)});
+  const td = (k) => wrap().querySelector('td[data-cell="' + k + '"]');
+  const frame = () => new Promise((d) => requestAnimationFrame(d));
+  const sleep = (ms) => new Promise((d) => setTimeout(d, ms));
+  const rest = async () => { await frame(); await frame(); await sleep(80); };
+  const key = (k) => document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+  const typing = () => !!document.activeElement?.matches('input.dlv-cell-input');
+  /** F2, its editor open in the same task. */
+  const open = async () => { key('F2'); for (let i = 0; i < 200 && !typing(); i++) await Promise.resolve(); if (!typing()) throw new Error('F2 opened no editor'); };
+  /** What the scroller shows, its borders and scrollbars left out, and what the heads and the panes leave of it. */
+  const port = () => { const w = wrap(), r = w.getBoundingClientRect(), left = r.left + w.clientLeft, top = r.top + w.clientTop; return { left, top, right: Math.min(left + w.clientWidth, innerWidth), bottom: Math.min(top + w.clientHeight, innerHeight) }; };
+  const at = () => [wrap().scrollLeft, wrap().scrollTop];
+  const read = (k) => {
+    const p = port(), c = td(k), b = c.getBoundingClientRect(), R = (x) => Math.round(x * 10) / 10;
+    const out = Math.max(0, b.bottom - p.bottom, b.right - p.right, p.top - b.top, p.left - b.left);
+    const clear = [b.left + 3, b.left + b.width / 2, b.right - 3].map((x) => ([b.top + 3, b.top + b.height / 2, b.bottom - 3].every((y) => c.contains(document.elementFromPoint(x, y))) ? 1 : 0)).join('');
+    return ['at=' + k, 'scroll=' + at().map(R).join(','), 'cutOff=' + R(out), 'inView=' + (out <= 0.5), 'clear=' + clear];
+  };
+  /** Cell \`k\` picked well inside the grid: where its middle is, to be clicked. */
+  const middle = async (k) => {
+    const w = wrap(); w.scrollTo(0, 0); await frame();
+    const p = port(), b = td(k).getBoundingClientRect();
+    w.scrollBy(Math.max(0, b.left + b.width / 2 - (p.left + p.right) / 2 - 20), Math.max(0, b.top + b.height / 2 - (p.top + p.bottom) / 2 - 20)); await rest();
+    const c = td(k).getBoundingClientRect(); return [c.left + c.width / 2, c.top + c.height / 2];
+  };
+  window.__sheet = { wrap, td, frame, sleep, rest, key, typing, open, port, at, read, middle };
+  return true;
+})()`;
+
+/** How long after an act someone scrolls (or an editor is closed), in the page. */
+const SOON = { task: "await sleep(0)", frame: "await frame()", "frame-5": "await frame(); await sleep(5)", frames: "await frame(); await frame()", "50ms": "await sleep(50)" };
+
+/**
+ * On every screen, beside its thread or Expanded, in `scheme`: an editor opened, and closed at once by Escape and Enter, on
+ * a cell cut off by the foot of a scroller whose scrollbars take up space (a clear border, 15px, as a browser here draws
+ * none); a frozen pane's cells picked, typed in and moved between with the grid scrolled both ways, which never moves it
+ * along the axis they stick on (`moved`); Find's jump from a long sheet's end onto one with frozen panes; an editor opened
+ * as the grid still coasts, shown once it rests, and a scroll after that let stand; and scrolls made just after an act,
+ * never undone (`stands`).
+ */
+async function everywhere(browser, view, demo, scheme, steps, prefix = "") {
+  const beside = view.id === "desktop" || view.id === "ipad";
+  const root = beside ? ".dlp" : EXPANDED;
+  const using = async (what, file, body) => {
+    const p = await openPage(browser, view, scheme);
+    try {
+      if (beside) await openFile(p, demo, true, file, scheme);
+      else await openExpanded(p, demo, scheme, file);
+      await p.run(DRIVE(root));
+      const page = (code) => p.run(`(async () => { const { wrap, td, frame, sleep, rest, key, typing, open, port, at, read, middle } = window.__sheet; ${code} })()`);
+      const pick = async (k) => {
+        await p.page.mouse.click(...(await page(`return middle(${J(k)})`)));
+        await page(`await rest(); if (document.activeElement !== td(${J(k)})) throw new Error('${k} not picked');`);
+      };
+      const shut = async () => page(`if (typing()) key('Escape'); await rest();`);
+      await body({ p, page, pick, shut, note: (name, words) => (steps[`${prefix}${name}`] = words) });
+      if (p.errors.length) throw new Error(p.errors[0]);
+    } catch (e) {
+      steps[`${prefix}${what}-error`] = [String(e?.message ?? e).slice(0, 300)];
+    } finally {
+      await p.ctx.close();
+    }
+  };
+
+  await using("bars", demo.file.editable, async ({ p, page, pick, shut, note }) => {
+    await p.page.addStyleTag({ content: `${root} .dlv-grid-wrap{border-right:15px solid transparent!important;border-bottom:15px solid transparent!important}` });
+    for (const cut of [6, 12]) {
+      for (const [name, close, wait] of [["open"], ["escape-task", "Escape", "task"], ["escape-frame", "Escape", "frame-5"], ["enter-task", "Enter", "task"], ["enter-frame", "Enter", "frame-5"]]) {
+        await pick("30:9");
+        const words = await page(`
+          const b = td('30:9').getBoundingClientRect(), v = port();
+          wrap().scrollBy(b.right - v.right - ${cut}, b.bottom - v.bottom - ${cut}); await rest();
+          const was = read('30:9')[2];
+          await open();
+          ${close ? `${SOON[wait]}; key(${J(close)}); await rest(); await rest(); await sleep(200);` : "await rest(); await rest();"}
+          return [...read(${J(close === "Enter" ? "31:9" : "30:9")}), 'before=' + was];`);
+        note(`bars-${name}-${cut}`, words);
+        await shut();
+      }
+    }
+  });
+
+  await using("frozen", demo.file.frozen, async ({ p, page, note }) => {
+    // A cell in each pane, away from its edges: one in either frozen column, one in either frozen row.
+    for (const [name, axis, n] of [["col-0", 0, 0], ["col-1", 0, 1], ["row-0", 1, 0], ["row-1", 1, 1]]) {
+      const k = await page(`
+        const w = wrap(); w.scrollTo(150, 260); await rest();
+        if (w.scrollLeft < 40 || w.scrollTop < 100) throw new Error('nowhere to scroll: ' + at());
+        const cells = [...w.querySelectorAll('td[data-cell]')].filter((e) => { const [r, c] = e.dataset.cell.split(':').map(Number); return ${axis === 0 ? `c === ${n} && r > 1` : `r === ${n} && c > 1`}; });
+        // Whole and clear: one the panes cover is brought out from under them, along the axis it scrolls on.
+        const clear = cells.map((e) => e.dataset.cell).filter((k) => { const r = read(k); return r.includes('inView=true') && r.includes('clear=111'); });
+        if (!clear.length) throw new Error('no cell clear of the panes');
+        return clear[clear.length >> 1];`);
+      const path = [], from = await page(`return at()`);
+      let moved = 0;
+      // Whether the grid moved: at all for what leaves the cell where it is, else along the axis its pane sticks on.
+      const look = async (what, both) => {
+        const [x, y] = await page(`await rest(); return at()`);
+        moved = Math.max(moved, axis === 0 || both ? Math.abs(x - from[0]) : 0, axis === 1 || both ? Math.abs(y - from[1]) : 0);
+        path.push(`${what}:${Math.round(x)}/${Math.round(y)}`);
+      };
+      const press = async () => p.page.mouse.click(...(await page(`const b = td(${J(k)}).getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]`)));
+      await press();
+      await look("click", true);
+      for (let i = 0; i < 2; i++) {
+        await page(`await open()`);
+        await look("F2", true);
+        if (i === 0) note(`frozen-${name}-open`, await page(`return read(${J(k)})`));
+        await page(`key('Escape')`);
+        await look("Escape", true);
+        await press();
+        await look("click", true);
+      }
+      const words = await page(`return read(${J(k)})`);
+      const [on, back] = axis === 0 ? ["ArrowDown", "ArrowUp"] : ["ArrowRight", "ArrowLeft"];
+      for (const q of [on, on, on, back, back, back]) {
+        await p.page.keyboard.press(q);
+        await look(q, false);
+      }
+      note(`frozen-${name}`, [...words, `moved=${Math.round(moved * 10) / 10}`, `path=${path.join(" ")}`]);
+    }
+  });
+
+  // Opened with the grid still going, on a long sheet with frozen panes: the cell left under them, then far out of view;
+  // and at the sheet's end, where the scroll has nowhere left to go as F2 is pressed.
+  await using("coast", demo.file.held, async ({ p, page, note }) => {
+    await p.run(`([...document.querySelectorAll(${J(`${root} .dlv-tab`)})].find((t) => t.textContent.trim() === 'Held').click(), true)`);
+    await p.until(`window.__sheet.td('3:0')?.textContent.startsWith('Kept') && getComputedStyle(window.__sheet.td('3:0')).position === 'sticky'`, 15_000);
+    for (const [name, k, far] of [["under", "40:3", 90], ["away", "40:3", 1500], ["end", "", 400]]) {
+      for (const early of [1, 6, "slow"]) {
+        const at = k || (await page(`
+          const w = wrap(); w.scrollTo(0, w.scrollHeight); await rest();
+          // The first cell the panes cut off with the sheet at its end.
+          const foot = td('2:0').getBoundingClientRect().bottom;
+          return [...w.querySelectorAll('td[data-cell$=":3"]')].find((e) => e.dataset.cell !== '0:3' && Number(e.dataset.cell.split(':')[0]) > 2 && e.getBoundingClientRect().bottom > foot + 1).dataset.cell;`));
+        await p.page.mouse.click(...(await page(`return middle(${J(at)})`)));
+        const [words, stands] = await page(`
+          await rest(); if (document.activeElement !== td(${J(at)})) throw new Error('${at} not picked');
+          const b = td(${J(at)}).getBoundingClientRect(), f = td('2:0').getBoundingClientRect(), w = wrap();
+          // To the panes' edge first, so that a little more goes under them.
+          w.scrollBy(b.left - f.right, b.top - f.bottom); await rest();
+          // Slowing as a trackpad's does, each frame's step less than the last; F2 ${early === "slow" ? "2 frames in, on a page that took 200ms over it" : `${early} frames in`}, between two of them.
+          let left = ${far};
+          const path = [];
+          for (let i = 0; i < 30; i++) {
+            await frame();
+            const by = Math.max(1, left * 0.18); left -= by;
+            // A wheel's own event comes with each step, as from a trackpad, whether or not there is anything left to scroll.
+            td(${J(at)}).dispatchEvent(new WheelEvent('wheel', { deltaY: by, bubbles: true }));
+            w.scrollBy(0, by); path.push(Math.round(w.scrollTop));
+            if (i === ${early === "slow" ? 2 : early}) { ${early === "slow" ? "for (const from = performance.now(); performance.now() - from < 200; );" : "await sleep(0);"} await open(); }
+          }
+          // At rest: the same place for as long as an editor is waited for, and more.
+          for (let i = 0, was = -1, same = 0; i < 60 && same < 8; i++) { await sleep(50); same = w.scrollTop === was ? same + 1 : 0; was = w.scrollTop; }
+          const shown = [...read(${J(at)}), 'path=' + path.join('/')];
+          w.scrollTo(w.scrollWidth, 0); const to = at().join(); await sleep(400);
+          return [shown, at().join() === to];`);
+        note(`coast-${name}-${early}`, [...words, `stands=${stands}`]);
+        await page(`if (typing()) key('Escape'); await rest();`);
+      }
+    }
+    // The same by a real wheel, where there is one.
+    if (!view.coarse) {
+      await p.page.mouse.click(...(await page(`return middle('40:3')`)));
+      await page(`await rest()`);
+      for (let i = 0; i < 16; i++) {
+        await p.page.mouse.wheel(0, 100 - i * 6);
+        if (i === 4) await p.page.keyboard.press("F2");
+        await sleep(12);
+      }
+      note("coast-wheel", await page(`await sleep(900); if (!typing()) throw new Error('the wheel: no editor'); const r = read('40:3'); key('Escape'); await rest(); return r;`));
+    }
+  });
+
+  await using("find-held", demo.file.held, async ({ p, page, note }) => {
+    const tab = (name) => `[...document.querySelectorAll(${J(`${root} .dlv-tab`)})].find((t) => t.textContent.trim() === ${J(name)})`;
+    for (let i = 1; i <= FINDS; i++) {
+      await p.run(`(${tab("Long")}.click(), true)`);
+      await p.until(`${tab("Long")}.getAttribute('aria-selected') === 'true' && window.__sheet.td('3:0')?.textContent.startsWith('Entry')`, 8000);
+      await page(`await rest(); wrap().scrollTo(0, 1e6); await rest();`);
+      const shown = await p.run(`(() => { const i = document.querySelector(${J(`${root} input[aria-label="Find in sheet"]`)}); if (!i || !i.getClientRects().length) return false; i.focus({ preventScroll: true }); i.value = 'Kept 40'; i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+      if (!shown) throw new Error("no Find to jump with");
+      await p.page.keyboard.press("Enter");
+      await p.until(`${tab("Held")}.getAttribute('aria-selected') === 'true' && document.querySelector(${J(`${root} .dlv-formula .dlv-formula-at`)})?.textContent === 'A40'`, 30_000);
+      note(`find-held-${i}`, await page(`await rest(); await rest(); return read('39:0')`));
+    }
+  });
+
+  await using("stands", demo.file.editable, async ({ page, pick, shut, note }) => {
+    let undone = 0, made = 0;
+    const which = [];
+    const acts = {
+      // Opened on a cell in view: what scrolls once its frame is read is someone's.
+      open: [`await open();`, ["frames", "50ms"]],
+      escape: [`await open(); await rest(); key('Escape');`, Object.keys(SOON)],
+      "escape-at-once": [`await open(); await frame(); key('Escape');`, Object.keys(SOON)],
+      arrow: [`key('ArrowDown');`, Object.keys(SOON)],
+    };
+    for (const [act, [code, soon]] of Object.entries(acts)) {
+      for (const when of soon) {
+        await pick("9:2");
+        // At rest: a scroll still going as the editor opens is another matter (above).
+        await page(`await sleep(200); await rest()`);
+        const ok = await page(`${code} ${SOON[when]}; const w = wrap(); w.scrollTo(w.scrollWidth, w.scrollHeight); const to = at().join(); await sleep(350); return at().join() === to;`);
+        made++;
+        if (!ok) undone++, which.push(`${act}/${when}`);
+        await shut();
+      }
+    }
+    note("scrolls-stand", [`inView=true`, `made=${made}`, `undone=${undone}`, `stands=${undone === 0}`, ...(which.length ? [`which=${which.join(" ")}`] : [])]);
+  });
+}
+/** How many times Find jumps onto a sheet with frozen panes: the miss it had came about 1 time in 48. */
+const FINDS = 12;
+/** Whether step `v` failed: never read, or its cell not shown whole and clear, moved, or a scroll undone. */
+const failed = (v) => Array.isArray(v) && (!v.some((w) => /^inView=/.test(w)) || v.some((w) => w === "inView=false" || w === "editor=not opened" || w === "stands=false" || covered(w) || (/^(misses|moved)=/.test(w) && Number(w.split("=")[1]) >= 1)));
 
 /**
  * Screenshots for a visual sign-off, Dark and Light (`--shots`): on desktop and ipad the inline editor opened (F2) on
@@ -1220,10 +1584,13 @@ async function shotSteps(browser, view, demo, engine, report) {
     } finally {
       await p.ctx.close();
     }
+    if (arg("everywhere", "1") !== "0") await everywhere(browser, view, demo, scheme, steps, `${scheme}-`);
   }
   report.dom.push({ label: LABEL, engine, view: `${view.id}/shots`, steps });
   console.log(`${LABEL} ${engine} ${view.id} SHOTS ${J(steps)}`);
-  if (Object.keys(steps).some((k) => k.endsWith("-error")) || (STRICT_REVEAL && Object.values(steps).some((v) => v.includes("inView=false") || v.includes("clear=false")))) report.shotsFailed = (report.shotsFailed ?? 0) + 1;
+  const bad = Object.entries(steps).filter(([k, v]) => failed(v) || /(^|-)error$/.test(k));
+  console.log(`${LABEL} ${engine} ${view.id} SHOTS_FAILED ${bad.length} of ${Object.keys(steps).length} ${J(Object.fromEntries(bad))}`);
+  if (Object.keys(steps).some((k) => k.endsWith("-error")) || (STRICT_REVEAL && Object.values(steps).some(failed))) report.shotsFailed = (report.shotsFailed ?? 0) + 1;
 }
 
 /** View › `words`, from the menu bar or, where the menus are folded, from Menus. */
@@ -1380,7 +1747,7 @@ async function freezeSteps(browser, view, demo, engine, report) {
         await p.page.keyboard.press("F2");
         await p.until(`!!document.querySelector(${J(`${cell} input.dlv-cell-input`)})`, 5000);
         await still();
-        const clear = await p.run(CLEAR(cell));
+        const clear = (await p.run(CLEAR(cell))) === "111";
         steps[`${scheme}-${name}`] = [`moves=1`, `differ=${clear ? 0 : 1}`, `clear=${clear}`, `scroll=${await p.run(`Math.round(${wrap}.scrollTop) + ',' + Math.round(${wrap}.scrollLeft)`)}`];
         if (!clear) report.freezeFailed = (report.freezeFailed ?? 0) + 1;
         if (SHOTS) await p.page.screenshot({ path: join(resolve(SHOTS), `${engine}-${view.id}-${scheme}-frozen-${name}-${LABEL}.png`) });
@@ -2093,10 +2460,10 @@ async function main() {
   const report = { label: LABEL, mode: MODE, started: new Date().toISOString(), browsers: {}, bench: [], diag: [], dom: [] };
   try {
     for (const engine of ENGINES) {
-      const browser = await pw[engine].launch();
-      report.browsers[engine] = browser.version();
-      try {
-        for (const view of VIEWS) {
+      for (const view of VIEWS) {
+        const browser = await launchFor(pw, engine, view);
+        report.browsers[engine] = browser.version();
+        try {
           if (MODE === "diag") await diag(browser, view, demo, engine, report);
           else if (MODE === "dom") {
             await domSteps(browser, view, demo, engine, report);
@@ -2109,9 +2476,9 @@ async function main() {
           else if (MODE === "shots") await shotSteps(browser, view, demo, engine, report);
           else await bench(browser, view, demo, engine, report);
           writeFileSync(OUT, J(report, null, 1));
+        } finally {
+          await browser.close();
         }
-      } finally {
-        await browser.close();
       }
     }
   } finally {
