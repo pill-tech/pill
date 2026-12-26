@@ -346,7 +346,10 @@ fn at_this_loopback(value: &str) -> Option<bool> {
 
 /// The headers of collectors at this machine's loopback, by `vars`, the
 /// machine's variables: a key as often as not, for nothing the VM can reach.
-/// An address that cannot be read may be there, and counts as one that is.
+/// An address that cannot be read may be there, and counts as one that is; so
+/// does one with a control character anywhere in it, which some drop and others
+/// do not (`http:<tab>//127.0.0.1` is this machine to the first, and a host named
+/// `http` to the rest).
 ///
 /// A signal's own go to its own address, where it has one, else to that of all;
 /// those for all go to that of all, and to the own one of each signal with no
@@ -357,11 +360,11 @@ fn at_this_loopback(value: &str) -> Option<bool> {
 /// address named that they would go to is this machine's or cannot be read; with
 /// none named, they go along, as what runs there may name one.
 fn headers_kept_out(vars: &std::collections::BTreeMap<String, String>) -> Vec<String> {
-    let said = |name: &str| vars.get(name).map(|value| value.trim()).filter(|value| !value.is_empty());
+    let said = |name: &str| vars.get(name).map(String::as_str).filter(|value| !value.trim().is_empty());
     let named = |signal: &str, part: &str| format!("OTEL_EXPORTER_OTLP_{signal}{part}");
     let address = |signal: &str| said(&named(signal, "ENDPOINT"));
     let beta = said("BETA_TRACING_ENDPOINT");
-    let here = |addresses: &[&str]| !addresses.is_empty() && addresses.iter().all(|address| at_this_loopback(address) != Some(false));
+    let here = |addresses: &[&str]| !addresses.is_empty() && addresses.iter().all(|address| address.contains(|c: char| c.is_ascii_control()) || at_this_loopback(address) != Some(false));
     let signals = ["LOGS_", "METRICS_", "TRACES_", "PROFILES_"];
     let mut out: Vec<String> = signals
         .into_iter()
@@ -3279,7 +3282,19 @@ mod tests {
             assert_eq!(left(&[("OTEL_EXPORTER_OTLP_ENDPOINT", unread), ("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", THERE)]), ["LOGS_"], "{unread}, but for the logs");
             assert_eq!(left(&[("OTEL_EXPORTER_OTLP_ENDPOINT", unread), ("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", "http://127.0.0.1:4318")]), NONE, "{unread}, and this machine's");
         }
-        for there in [THERE, "c.example:4317", "http://10.0.0.7:4318", "https://otel_collector:4318"] {
+        // A control character anywhere in one, though it is another's: some who
+        // read it drop it, and are then at this machine.
+        for control in (0..0x20u8).chain([0x7f]).map(char::from) {
+            for at in ["http:_//127.0.0.1:4318", "http_://127.0.0.1:4318", "ht_tp://localhost:4318", "http:/_/127.0.0.1:4318", "http://127.0._0.1:4318", "https://c.example_:4318/v1", "https://c.example/v1_", "_https://c.example"] {
+                let unread = at.replace('_', &control.to_string());
+                assert_eq!(left(&[("OTEL_EXPORTER_OTLP_ENDPOINT", &unread)]), NONE, "{unread:?}");
+                assert_eq!(left(&[("BETA_TRACING_ENDPOINT", &unread)]), NONE, "{unread:?}");
+                assert_eq!(left(&[("OTEL_EXPORTER_OTLP_ENDPOINT", THERE), ("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", &unread)]), [""], "{unread:?}, the logs' own");
+            }
+        }
+        // Blank is none named, whatever it is blank with.
+        assert_eq!(left(&[("OTEL_EXPORTER_OTLP_ENDPOINT", "\t\r\n")]), ["", "LOGS_"]);
+        for there in [THERE, "c.example:4317", "http://10.0.0.7:4318", "https://otel_collector:4318", " https://c.example "] {
             assert_eq!(left(&[("OTEL_EXPORTER_OTLP_ENDPOINT", there)]), ["", "LOGS_"], "{there}");
         }
     }
