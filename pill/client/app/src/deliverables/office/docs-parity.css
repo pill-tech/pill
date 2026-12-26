@@ -22,7 +22,7 @@
    suite's one bar: Sheets and Slides write the same rules to the letter (office-menu-bars.test.mjs holds the three
    together), and it tints from the panel it stands on, as the strip under it does. */
 .dlv .dlv-docs-menubar{--dlv-over:color-mix(in srgb,var(--u-text) 6%,var(--u-control));--dlv-on:color-mix(in srgb,var(--u-text) 12%,var(--u-control))}
-html[data-mode="paper"] .dlv .dlv-docs-menubar{--dlv-over:color-mix(in srgb,var(--u-text) 9%,var(--u-ground));--dlv-on:color-mix(in srgb,var(--u-text) 12%,var(--u-ground))}
+html[data-mode="paper"] .dlv .dlv-docs-menubar{--dlv-over:color-mix(in srgb,var(--u-text) 14%,var(--u-ground));--dlv-on:color-mix(in srgb,var(--u-text) 22%,var(--u-ground))}
 .dlv-docs-menubar{display:flex;align-items:center;gap:0;min-width:0;padding:2px 8px 0;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;-webkit-user-select:none;user-select:none}
 .dlv-docs-menubar::-webkit-scrollbar{display:none}
 /* At 1024px of surface or less, and under a finger at any width (an iPad across at 1180 or 1366px too), the menu bar
@@ -159,7 +159,7 @@ html[data-mode="paper"] .dlv .dlv-docs-menubar{--dlv-over:color-mix(in srgb,var(
    the four alignments too), its ends faded while there is more past them (deliverables.css `[data-strip]`); the menu bar
    is folded into Menus (at 1,024px or less, above); the paper fills the width; no ruler. */
 @container (max-width: 599px){
-  .dlv-office-docwrap[data-docs] .dlv-docs-head .dlv-office-tools{flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;padding:2px 4px 4px}
+  .dlv-office-docwrap[data-docs] .dlv-docs-head .dlv-office-tools{flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;padding:2px 8px 4px}
   .dlv-office-docwrap[data-docs] .dlv-docs-head .dlv-office-tools::-webkit-scrollbar{display:none}
   .dlv-office-docwrap[data-docs] .dlv-office-docbody{padding:0}
   .dlv-office-docwrap[data-docs] .dlv-docs-sheet{padding:0 0 16px}

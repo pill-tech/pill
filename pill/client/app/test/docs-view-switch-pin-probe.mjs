@@ -20,12 +20,16 @@ export const ROOM = 8;
 export const AFTER_EYE = 10;
 /** The desktop sizes the switch was cut or off the edge at, with a document that has headings. */
 export const SIZES = [[1440, 900], [1366, 768], [1280, 800]];
+/** A document beside its thread, by the Side Panel's width: the switch is pinned from 600px (`BESIDE`), and under that
+ * (`SLIM`) the strip is a phone's, one row with nothing pinned. */
+export const BESIDE = 680;
+export const SLIM = 560;
 
 /** What a tool is called: its label, or its word. */
 export const LABEL = `(x) => x.getAttribute("aria-label") || x.textContent.trim()`;
 
 /** The strip as it is drawn, read along the way it is written (the same numbers left to right and right to left:
- * `scrollLeft` is how far it is from its start, `fromEnd` the room after the switch): how far it scrolls, its own
+ * `scrollLeft` is how far it is from its start, `fromEnd` the room after the switch, `fromStart` the room before the first tool): how far it scrolls, its own
  * far-end fade (`fade`: deliverables.css `--_fade-r`), the switch in it (`last`: it is the last of the strip's tools;
  * `cover`: from the switch's start to the strip's end, the strip's whole height, where no tool may show), the ground
  * behind it (`ground`: how far it reaches before the switch, that it is drawn as a fade and which way (`to`); null where the switch is
@@ -58,7 +62,7 @@ export const STRIP = `(() => {
     position: getComputedStyle(sw).position, coarse: matchMedia("(pointer: coarse)").matches, last: run.lastElementChild === sw && (run === row || row.lastElementChild === run),
     box: { x: px(s.left), y: px(s.top), w: px(s.width), h: px(s.height) },
     cover: { x: px(rtl ? b.left : s.left), y: px(b.top), w: px(rtl ? s.right - b.left : b.right - s.left), h: px(b.height) },
-    fromEnd: px(rtl ? s.left - b.left : b.right - s.right), whole: s.left >= b.left - 0.5 && s.right <= b.right + 0.5,
+    fromEnd: px(rtl ? s.left - b.left : b.right - s.right), fromStart: px(((first) => (rtl ? b.right - first.right : first.left - b.left))(R([...run.children].find((x) => x.getClientRects().length)))), whole: s.left >= b.left - 0.5 && s.right <= b.right + 0.5,
     pagesWhole: p.width > 0 && p.left >= b.left - 0.5 && p.right <= b.right + 0.5 && pages.scrollWidth <= pages.clientWidth + 1,
     pagesHit: document.elementFromPoint(p.left + p.width / 2, p.top + p.height / 2) === pages,
     under: under.map(label), underOn: under.filter((x) => !x.disabled).map(label),
@@ -109,6 +113,23 @@ export const focusTool = (name) => `(() => {
   const tool = [...row.querySelectorAll("button")].find((x) => !sw.contains(x) && !x.disabled && x.getClientRects().length && label(x) === ${J(name)});
   tool?.focus();
   return !!tool;
+})()`;
+
+/**
+ * A phone's strip, at the surface's foot: its two ends scrolled to, and the room there before the first of its tools and
+ * after the last, along the way it is written.
+ */
+export const FOOT_ENDS = `(async () => {
+  const row = document.querySelector(${J(`${MAIN} .dlv-bottom [data-strip]`)});
+  const run = row?.querySelector(":scope > .dlv-strip-run") ?? row;
+  const kids = run ? [...run.children].filter((x) => x.getClientRects().length) : [];
+  if (!kids.length) return null;
+  const rtl = getComputedStyle(row).direction === "rtl", px = (n) => Math.round(n * 100) / 100, R = (e) => e.getBoundingClientRect();
+  const to = async (x) => { row.scrollLeft = rtl ? -x : x; await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); return R(row); };
+  const a = await to(0), start = px(rtl ? a.right - R(kids[0]).right : R(kids[0]).left - a.left);
+  const b = await to(99999), end = px(rtl ? R(kids.at(-1)).left - b.left : b.right - R(kids.at(-1)).right);
+  await to(0);
+  return { rtl, start, end };
 })()`;
 
 /** A press on the host's eye: it shows its list, or puts it away. */

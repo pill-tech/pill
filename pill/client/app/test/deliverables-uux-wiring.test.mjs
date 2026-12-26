@@ -847,7 +847,7 @@ describe("Step 4 fix round", () => {
     assert.match(css, /\.dlv :is\(\.dlv-banner,[^)]*\)\{--u-step:var\(--u-control\);--dlv-over:color-mix\(in srgb,var\(--u-text\) 6%,var\(--u-control\)\);--dlv-on:color-mix\(in srgb,var\(--u-text\) 12%,var\(--u-control\)\)\}/);
     assert.match(css, /html\[data-mode="paper"\] \.dlv :is\(\.dlv-banner,[^)]*\)\{--dlv-over:/);
     assert.match(css, /\n\.dlv-note\.is-selected \.dlv-btn\{--u-step:var\(--u-control\);--dlv-over:color-mix\(in srgb,var\(--u-text\) 6%,var\(--u-control\)\)\}/);
-    assert.match(css, /html\[data-mode="paper"\] \.dlv \.dlv-note\.is-selected \.dlv-btn\{--dlv-over:color-mix\(in srgb,var\(--u-text\) 9%,var\(--u-ground\)\)\}/);
+    assert.match(css, /html\[data-mode="paper"\] \.dlv \.dlv-note\.is-selected \.dlv-btn\{--dlv-over:color-mix\(in srgb,var\(--u-text\) 14%,var\(--u-ground\)\)\}/);
     assert.match(css, /\.dlv-notes \.dlv-note\.is-selected \.dlv-btn\{--u-step:var\(--u-panel\)\}/);
     assert.match(surf, /<R \{\.\.\.chromeCtx\(\)\} \/>/, "the kind's own row");
     assert.match(surf, /data-nav=\{adapterNav\(\)\?\.at\}/);

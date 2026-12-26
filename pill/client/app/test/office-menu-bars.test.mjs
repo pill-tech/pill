@@ -30,7 +30,7 @@ const WORD = "flex:none;display:inline-flex;align-items:center;min-height:28px;p
 const OVER = "background-color:var(--dlv-over)";
 const OPEN = "background-color:var(--dlv-on)";
 const ON_PANEL = "--dlv-over:color-mix(in srgb,var(--u-text) 6%,var(--u-control));--dlv-on:color-mix(in srgb,var(--u-text) 12%,var(--u-control))";
-const ON_PAPER = "--dlv-over:color-mix(in srgb,var(--u-text) 9%,var(--u-ground));--dlv-on:color-mix(in srgb,var(--u-text) 12%,var(--u-ground))";
+const ON_PAPER = "--dlv-over:color-mix(in srgb,var(--u-text) 14%,var(--u-ground));--dlv-on:color-mix(in srgb,var(--u-text) 22%,var(--u-ground))";
 
 /**
  * Every rule of a stylesheet, comments dropped: its selector, its declarations and the at-rules it is under ("" at the

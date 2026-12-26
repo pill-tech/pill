@@ -9,7 +9,7 @@
    (office-menu-bars.test.mjs holds the three together). A pointer resting on a word, or the keyboard on it, tints it; a
    menu open is pressed, as a tool in the strip under it is. */
 .dlv .dlv-sp-menubar{--dlv-over:color-mix(in srgb,var(--u-text) 6%,var(--u-control));--dlv-on:color-mix(in srgb,var(--u-text) 12%,var(--u-control))}
-html[data-mode="paper"] .dlv .dlv-sp-menubar{--dlv-over:color-mix(in srgb,var(--u-text) 9%,var(--u-ground));--dlv-on:color-mix(in srgb,var(--u-text) 12%,var(--u-ground))}
+html[data-mode="paper"] .dlv .dlv-sp-menubar{--dlv-over:color-mix(in srgb,var(--u-text) 14%,var(--u-ground));--dlv-on:color-mix(in srgb,var(--u-text) 22%,var(--u-ground))}
 .dlv-office-deck .dlv-sp-menubar{display:flex;flex:none;flex-wrap:nowrap;align-items:center;gap:0;padding:2px 8px 0;overflow-x:auto;scrollbar-width:none;background:var(--u-panel)}
 .dlv-office-deck .dlv-sp-menubar::-webkit-scrollbar{display:none}
 .dlv-sp-menu-t{flex:none;display:inline-flex;align-items:center;min-height:28px;padding:0 10px;border:0;border-radius:var(--u-r-pill);background-color:transparent;color:var(--u-text);font:var(--u-t-ui);white-space:nowrap;cursor:pointer}

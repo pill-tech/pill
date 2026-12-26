@@ -95,7 +95,9 @@ export const PROBE = `(() => {
   const bar = s.querySelector(".dlv-bar");
   const notes = s.querySelector(".dlv-notes-btn");
   const strip = s.querySelector("[data-strip]");
-  const kids = strip ? [...strip.children].filter(shown) : [];
+  // Docs' tools stand in one block inside their strip: the line is that block's.
+  const run = strip?.querySelector(":scope > .dlv-strip-run") ?? strip;
+  const kids = run ? [...run.children].filter(shown) : [];
   const tops = kids.map((k) => Math.round(k.getBoundingClientRect().top + k.getBoundingClientRect().height / 2));
   const firstTool = strip ? [...strip.querySelectorAll(".dlv-tool.is-icon")].find(shown) : null;
   // Rows between the bar and the file's first line (a sheet's grid, a document's page, a PDF's page).
@@ -128,7 +130,7 @@ export const PROBE = `(() => {
     notes: notes ? { ...face(notes), pressed: notes.getAttribute("aria-pressed"), count: notes.dataset.count, n: notes.querySelector(".dlv-notes-n")?.textContent ?? null, nColor: notes.querySelector(".dlv-notes-n") ? cs(notes.querySelector(".dlv-notes-n")).color : null } : null,
     toolRow: [...s.querySelectorAll(".dlv-tool-row")].some(shown),
     rows,
-    strip: strip ? { where: strip.closest(".dlv-bottom") ? "foot" : "head", wrap: cs(strip).flexWrap, oneLine: tops.every((t) => Math.abs(t - tops[0]) <= 2), box: R(strip), history: !!strip.querySelector(".dlv-strip-history"), save: !!strip.querySelector(".dlv-save-tool, [aria-label=Save]"), menus: shown(strip.querySelector(".dlv-docs-menus, .dlv-mb-compact")), viewSwitchTop: (() => { const v = strip.querySelector(".dlv-office-viewswitch"); return v ? Math.round(v.getBoundingClientRect().top + v.getBoundingClientRect().height / 2) : null; })(), firstTop: tops[0] ?? null, tool: face(firstTool) } : null,
+    strip: strip ? { where: strip.closest(".dlv-bottom") ? "foot" : "head", wrap: cs(run).flexWrap, oneLine: tops.every((t) => Math.abs(t - tops[0]) <= 2), box: R(strip), history: !!strip.querySelector(".dlv-strip-history"), save: !!strip.querySelector(".dlv-save-tool, [aria-label=Save]"), menus: shown(strip.querySelector(".dlv-docs-menus, .dlv-mb-compact")), viewSwitchTop: (() => { const v = strip.querySelector(".dlv-office-viewswitch"); return v ? Math.round(v.getBoundingClientRect().top + v.getBoundingClientRect().height / 2) : null; })(), firstTop: tops[0] ?? null, tool: face(firstTool) } : null,
     menubar: shown(s.querySelector(".dlv-docs-menubar, .dlv-sheet-menubar")),
     navHistory: !!s.querySelector(".dlv-bar .dlv-nav-history"),
     readOnly: ro ? { shown: shown(ro), viewOnly: [...s.querySelectorAll(".dlv-view-only")].filter(shown).map((e) => e.textContent.trim()), view: shown(s.querySelector(".dlv-sheet-viewmenu")), copy: shown(s.querySelector("[data-strip] button[aria-label=Copy]")), find: shown(s.querySelector(".dlv-sheet-find input")) } : null,

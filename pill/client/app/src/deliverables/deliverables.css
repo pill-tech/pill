@@ -114,12 +114,16 @@ html[data-mode="paper"] .dlv-retry:focus-visible{background-color:color-mix(in s
 .dlv-btn,.dlv-tool,.dlv-tab{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:var(--u-tap);padding:0 12px;border:0;border-radius:var(--u-r-pill);background-color:var(--u-step);white-space:nowrap}
 /* A control the surface draws on the page's body (a list's Reset, in a popover) is outside `.dlv` and its steps: there
    the kit's own hover stands in. */
-@media (hover:hover){.dlv-btn:hover:not(:disabled,[aria-pressed=true],[aria-expanded=true]),.dlv-tool:hover:not(:disabled,[aria-pressed=true],[aria-expanded=true]),.dlv-tab:hover:not(:disabled,[aria-selected=true]){background-color:var(--dlv-over,var(--u-hover))}}
+@media (hover:hover){.dlv-btn:hover:not(:disabled,.is-primary,[aria-pressed=true],[aria-expanded=true]),.dlv-tool:hover:not(:disabled,.is-primary,[aria-pressed=true],[aria-expanded=true]),.dlv-tab:hover:not(:disabled,[aria-selected=true]){background-color:var(--dlv-over,var(--u-hover))}}
 .dlv-btn[aria-pressed=true],.dlv-tool[aria-pressed=true],.dlv-tab[aria-selected=true]{background-color:var(--dlv-on);color:var(--u-text)}
 /* What rests on a panel inside the surface steps up from the panel, as the kit's .u-on-panel says, and its hover and
-   pressed steps up again from there (in Dark --u-control is the ground's own step up). Light keeps its own steps. */
+   pressed steps up again from there (in Dark --u-control is the ground's own step up). Light's are
+   deeper than the ground's: the panel is a step darker, and 9% stood 7 levels off it. */
 .dlv :is(.dlv-banner,.dlv-notice,.dlv-fallback,.dlv-formula,.dlv-sheet-foot,.dlv-filmstrip,.dlv-office-tools,.dla-tools,.dla-more,.dla-notice,.pdfe-bar,.pdfe-rail,.pdfe-organizer,.pdfe-dialog,.pdfe-fsheet,.pdfe-menu,.pdfe-pop,.pdfe-sel-actions,.dlv-od-panel){--u-step:var(--u-control);--dlv-over:color-mix(in srgb,var(--u-text) 6%,var(--u-control));--dlv-on:color-mix(in srgb,var(--u-text) 12%,var(--u-control))}
-html[data-mode="paper"] .dlv :is(.dlv-banner,.dlv-notice,.dlv-fallback,.dlv-formula,.dlv-sheet-foot,.dlv-filmstrip,.dlv-office-tools,.dla-tools,.dla-more,.dla-notice,.pdfe-bar,.pdfe-rail,.pdfe-organizer,.pdfe-dialog,.pdfe-fsheet,.pdfe-menu,.pdfe-pop,.pdfe-sel-actions,.dlv-od-panel){--dlv-over:color-mix(in srgb,var(--u-text) 9%,var(--u-ground));--dlv-on:color-mix(in srgb,var(--u-text) 12%,var(--u-ground))}
+html[data-mode="paper"] .dlv :is(.dlv-banner,.dlv-notice,.dlv-fallback,.dlv-formula,.dlv-sheet-foot,.dlv-filmstrip,.dlv-office-tools,.dla-tools,.dla-more,.dla-notice,.pdfe-bar,.pdfe-rail,.pdfe-organizer,.pdfe-dialog,.pdfe-fsheet,.pdfe-menu,.pdfe-pop,.pdfe-sel-actions,.dlv-od-panel){--dlv-over:color-mix(in srgb,var(--u-text) 14%,var(--u-ground));--dlv-on:color-mix(in srgb,var(--u-text) 22%,var(--u-ground))}
+/* A strip at a phone's foot, or in its bar on its side, stands on the ground: it keeps the ground's steps, as the bar's own
+   tools do. (A value's well in one takes the deeper ones, below.) */
+html[data-mode="paper"] .dlv :is(.dlv-bottom,.dlv-bar) :is(.dlv-office-tools,.pdfe-bar){--dlv-over:color-mix(in srgb,var(--u-text) 9%,var(--u-ground));--dlv-on:color-mix(in srgb,var(--u-text) 12%,var(--u-ground))}
 /* The segmented controls (Notes' Open and Resolved, Compare's revision, a provider's view): a pill as wide as its
    words, never stretched, the chosen segment a pill inside it. */
 .dlv .seg.dlv-seg{display:inline-flex;flex:none;align-items:center;gap:2px;width:fit-content;max-width:100%;padding:3px;box-sizing:border-box;border-radius:var(--u-r-pill);background:var(--u-panel)}
@@ -154,6 +158,9 @@ html[data-mode="paper"] .dlv .seg.dlv-seg>:is(button,[data-slot=segmented-contro
   .dlv-compare-word{display:none}
 }
 .dlv-btn.is-primary,.dlv-tool.is-primary{background-color:var(--u-button);color:var(--u-on-button)}
+/* Pointed at, a primary goes a step on from its own fill, the one the keys give it: never a plain button's, where its
+   words are lost. The class weighs nothing (`:where`), so a place that says its own hover keeps it. */
+@media (hover:hover){:is(.dlv-btn,.dlv-tool):where(.is-primary):hover:not(:disabled,[aria-disabled=true]){background-color:color-mix(in srgb,var(--u-button) 88%,var(--u-ground))}}
 .dlv-btn:disabled,.dlv-tool:disabled,.dlv-tab:disabled{opacity:.52;cursor:default}
 .dlv-icon-btn{display:inline-grid;place-items:center;min-width:var(--u-tap);min-height:var(--u-tap);border:0;border-radius:var(--u-r-pill);background-color:transparent;font-size:18px;line-height:1}
 /* The small × of a chip in Notes: a pill as the layer's other controls are. */
@@ -457,7 +464,7 @@ html[data-mode="paper"] .dlv :is(.dlv-docfind,.dlv-ss-find,.dlv-sp-find):not(.dl
   .dlv-notes>.dlv-sheet-handle{z-index:1}
   .dlv-notes-head>:is(.dlv-seg,.dlv-notes-hide){position:relative;z-index:2}
   .dlv-notes{--u-step:var(--u-control);--dlv-over:color-mix(in srgb,var(--u-text) 6%,var(--u-control));--dlv-on:color-mix(in srgb,var(--u-text) 12%,var(--u-control))}
-  html[data-mode="paper"] .dlv-notes{--dlv-over:color-mix(in srgb,var(--u-text) 9%,var(--u-ground));--dlv-on:color-mix(in srgb,var(--u-text) 12%,var(--u-ground))}
+  html[data-mode="paper"] .dlv-notes{--dlv-over:color-mix(in srgb,var(--u-text) 14%,var(--u-ground));--dlv-on:color-mix(in srgb,var(--u-text) 22%,var(--u-ground))}
   /* On the sheet's panel the segmented track and the edits card are a step the other way, on the ground. */
   .dlv-notes .seg.dlv-seg{background:var(--u-ground)}
   html[data-mode="paper"] .dlv-notes .seg.dlv-seg{background:color-mix(in srgb,var(--u-text) 7%,transparent)}
@@ -496,7 +503,7 @@ html[data-mode="paper"] .dlv :is(.dlv-docfind,.dlv-ss-find,.dlv-sp-find):not(.dl
 .dlv-note.is-selected{background:var(--u-step)}
 /* A selected note's fill is a resting button's: its buttons (Reply, a draft's Save) step up, so they keep their pill. */
 .dlv-note.is-selected .dlv-btn{--u-step:var(--u-control);--dlv-over:color-mix(in srgb,var(--u-text) 6%,var(--u-control))}
-html[data-mode="paper"] .dlv .dlv-note.is-selected .dlv-btn{--dlv-over:color-mix(in srgb,var(--u-text) 9%,var(--u-ground))}
+html[data-mode="paper"] .dlv .dlv-note.is-selected .dlv-btn{--dlv-over:color-mix(in srgb,var(--u-text) 14%,var(--u-ground))}
 .dlv-note-head{display:flex;align-items:center;gap:8px;width:100%;min-height:var(--u-row);padding:0 4px;border:0;border-radius:var(--u-r-hover);background:none;text-align:left}
 .dlv-num{display:inline-grid;place-items:center;flex:none;min-width:18px;height:18px;padding:0 5px;border-radius:var(--u-r-pill);background:var(--u-button);color:var(--u-on-button);font:var(--u-t-small)}
 .dlv-num.is-draft{background:transparent;color:var(--u-text);box-shadow:inset 0 0 0 1.5px var(--u-text)}
@@ -1109,6 +1116,15 @@ html[data-mode="paper"] :is(.dlv-bottom,.dlv-bar) :is(.dlv-docs-sizebox,.pdfe-si
 .dlv-bar .dlv-btn.is-primary:focus-visible{background-color:color-mix(in srgb,var(--u-button) 88%,var(--u-ground))}
 /* Find's words (Replace, Replace all) are buttons of the surface's, not tools. */
 .dlv :is(.dlv-docfind,.dlv-ss-find,.dlv-sp-find) .dlv-btn:focus-visible{background-color:var(--dlv-over)}
+/* Every other button of the layer (a proposal's decisions, a banner's, a notice's, the tray's send, a PDF sheet's), the
+   same three ways. The conditions weigh nothing (`:where`), so a place that says its own (the bar, a provider's row, a
+   note's composer) keeps it. A word has a face at rest: in Light its step is the deeper one, on the ground as on a panel. */
+:is(.dlv-btn,.dlv-icon-btn):where(:not(.is-primary,[aria-pressed=true],[aria-expanded=true])):focus-visible{background-color:var(--dlv-over,var(--u-hover));color:var(--u-text)}
+:where(html[data-mode="paper"]) .dlv-btn:where(:not(.is-primary,[aria-pressed=true],[aria-expanded=true])):focus-visible{background-color:color-mix(in srgb,var(--u-text) 14%,var(--u-ground))}
+:is(.dlv-btn,.dlv-icon-btn):where(:is([aria-pressed=true],[aria-expanded=true]):not(.is-primary)):focus-visible{background-color:color-mix(in srgb,var(--u-text) 6%,var(--dlv-on,var(--u-control)))}
+.dlv-btn:where(.is-primary):focus-visible,.dlv-tray-foot .dlv-btn.is-primary:focus-visible{background-color:color-mix(in srgb,var(--u-button) 88%,var(--u-ground))}
+/* A Download on its way rests on the grey step (above): under the keys it takes the plain one's. */
+.dlv-fallback-actions .dlv-btn.is-primary[aria-disabled="true"]:focus-visible{background-color:var(--dlv-over)}
 /* On a track (Edit | Pages, Preview | Source) the chosen half stays the brightest, wherever the keys are. The other half
    is the same step laid over the track, not --dlv-over: half way to the thumb in Dark, away from it in Light. The chosen
    one steps up from its thumb: in Light to white, as the words' colour laid over it would sink it into the track. */
@@ -1125,7 +1141,7 @@ html[data-mode="paper"] .dlv :is(.dlv-office-viewswitch>.dlv-tool,.dla-seg>.dla-
 /* A phone's foot: the editor's strip is its formatting bar, the full width over the keys, clear of the home bar (the
    bottom bar's own inset), its ground the surface's. */
 .dlv-bottom:has([data-strip]){padding:0}
-.dlv-bottom [data-strip]{position:static;flex:1 1 auto;min-width:0;min-height:0;margin:0;padding:3px 4px;border:0}
+.dlv-bottom [data-strip]{position:static;flex:1 1 auto;min-width:0;min-height:0;margin:0;padding:3px 8px;border:0}
 .dlv[data-placement=mobile]:not(:has(>.dlv-foot))>.dlv-bottom:has([data-strip],.pdfe-bar){padding-bottom:var(--u-safe-b)}
 /* A bottom bar with nothing in it (a phone's PDF only read: Edit is in its top bar) is not drawn, a foot under it or not. */
 .dlv-bottom:empty{display:none}
@@ -1161,8 +1177,9 @@ html[data-mode="paper"] .dlv :is(.dlv-office-viewswitch>.dlv-tool,.dla-seg>.dla-
 /* Edit Rev H in the bar (an older revision in view): words and its glyph, quiet until pointed at. */
 .dlv-bar .dlv-head-btn{flex:none;gap:6px;padding-inline:8px 10px;background-color:var(--u-step);box-shadow:none;color:var(--u-text);font:var(--u-t-small)}
 @media (hover:hover){.dlv-bar .dlv-head-btn:hover{background-color:var(--dlv-over)}}
-/* It has a face at rest, so in Light its step is the deeper one (the bar's 9% is 7 levels off that face). */
-html[data-mode="paper"] .dlv-bar .dlv-head-btn{--dlv-over:color-mix(in srgb,var(--u-text) 14%,var(--u-ground))}
+/* It has a face at rest, as Compare's change in view has, so in Light their step is the deeper one (the bar's 9% is 7
+   levels off that face). */
+html[data-mode="paper"] .dlv-bar :is(.dlv-head-btn,.dlv-step-pill){--dlv-over:color-mix(in srgb,var(--u-text) 14%,var(--u-ground))}
 /* A narrow surface (a phone, a Side Panel, a small window): the pill says Review alone, its whole words
    in its name; the sidebar's toggle gives the name its room (Cmd/Ctrl+\ still brings the sidebar, and with the toggle
    hidden the window-edge strip is drawn again: sidebar-ux.css hides it only beside a toggle in sight), but not while
@@ -1244,6 +1261,17 @@ html[data-mode="paper"] .dlv-bar .dlv-head-btn{--dlv-over:color-mix(in srgb,var(
 @container dlv (max-width:440px){
   .dlv-bar>.dlv-bar-slot[data-slot=left]{gap:6px}
   .dlv-bar .dlv-title+:is(.dlv-rev,.dlv-proposal-pill,.dlv-save){margin-inline-start:0}
+  /* Beside Edit Rev H or the proposals' pill the name has room for a few letters: it is cut as one line, from its end,
+     so what is left is how it starts (`Q3 budg…`), never the extension alone. */
+  .dlv-bar-slot[data-slot=left]:has(>:is(.dlv-head-btn,.dlv-proposal-pill))>.dlv-title{display:block}
+  .dlv-bar-slot[data-slot=left]:has(>:is(.dlv-head-btn,.dlv-proposal-pill))>.dlv-title>:is(.dlv-title-stem,.dlv-title-ext){display:inline}
+  /* Under a finger the buttons' own clear edges part them, as in a strip: the bar's gaps go to the name, or beside Edit
+     Rev H and the pill it had one letter. (The pill has no clear edge: without Edit Rev H it keeps its room from Notes.) */
+  @media (pointer:coarse){
+    .dlv-bar>.dlv-bar-slot[data-slot=left]:has(>:is(.dlv-head-btn,.dlv-proposal-pill)),.dlv-bar:has(>.dlv-bar-slot>.dlv-head-btn){gap:0}
+    /* What has no clear edge of its own keeps 8px instead: the word, and a file's only revision, a plain chip. */
+    .dlv-bar-slot[data-slot=left]:has(>:is(.dlv-head-btn,.dlv-proposal-pill))>:is(.dlv-save,.dlv-rev:not(.dlv-rev-btn),.dlv-rev:not(.dlv-rev-btn)+.dlv-proposal-pill){margin-inline-start:8px}
+  }
   .dlv-bar .dlv-rev:not(.dlv-rev-btn){padding:0 6px;font-size:11px}
   .dlv-bar>.dlv-bar-slot[data-slot=right]{gap:4px}
   .dlv-bar>.dlv-bar-slot[data-slot=right]>.dlv-tools:not(:last-child){margin-inline-end:4px}

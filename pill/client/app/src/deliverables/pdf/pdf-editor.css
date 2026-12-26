@@ -378,6 +378,8 @@ html[data-mode="paper"] .dla-pdf .dla-pdf-page{box-shadow:0 0 0 1px rgba(0,0,0,.
 .pdfe-thumb-card{position:relative}
 /* Pages chosen (their box, or Shift- and Cmd/Ctrl-click): a step up behind them, and what they can become in one bar. */
 .pdfe-thumb[data-chosen]{--_plate:var(--dlv-on,var(--u-control));background:var(--_plate);box-shadow:0 0 0 6px var(--_plate)}
+/* Behind a whole page Light's pressed step is a slab: a lighter one there, still a step past an unchosen page's keys. */
+html[data-mode="paper"] .pdfe-thumb[data-chosen]{--dlv-on:color-mix(in srgb,var(--u-text) 18%,var(--u-ground))}
 /* Its tools stand on that plate: pointed at or under the keys, a step on from it, never back to the panel's. */
 .pdfe-thumb[data-chosen] .pdfe-mini{--dlv-over:color-mix(in srgb,var(--u-text) 10%,var(--dlv-on,var(--u-control)))}
 /* The page the keys are on: the card's own ground a step up, and a chosen one's a step on from its plate. */
@@ -490,6 +492,8 @@ html[data-mode="paper"] .dla-pdf .dla-pdf-page{box-shadow:0 0 0 1px rgba(0,0,0,.
 @media (pointer:coarse){.pdfe-swatch{box-sizing:border-box;border:6px solid transparent;background-clip:padding-box}.pdfe-color{inset:-6px;width:calc(100% + 12px);height:calc(100% + 12px)}}
 /* Under a finger the bar's tools keep their 44px and paint a 32px pill inside it, never a 44px blob. */
 @media (pointer:coarse){:is(.pdfe-bar,.pdfe-dialog-head) :is(.pdfe-tool,.pdfe-chip){box-sizing:border-box;border:6px solid transparent;border-radius:var(--u-r-pill);background-clip:padding-box}.pdfe-bar .pdfe-chip{padding-inline:6px}.pdfe-size>.pdfe-chip{width:44px}}
+/* So do a page's own tools, under it in Pages. */
+@media (pointer:coarse){.pdfe-mini{box-sizing:border-box;border:6px solid transparent;border-radius:var(--u-r-pill);background-clip:padding-box}}
 @media (pointer:coarse){.pdfe-size-pick{height:44px}}
 /* The signature's sheet under a finger: Draw | Type ends on the field's edge (its clear 6px past it), and a 44px button is
    wide enough to read as a pill. */

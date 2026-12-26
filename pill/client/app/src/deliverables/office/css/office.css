@@ -7,7 +7,7 @@
    (--u-shadow-float, deep enough to lift it off Light's paper ground), and nothing has a border and a shadow: `.bd .upop`'s hairline is taken off
    (`.bd .upop.dlv-cap-pop` outweighs it). Held to the room its placement leaves, and scrolls inside itself. z-index
    matters only in ui-sdk's fallback without the Popover API (portaled to body); the top layer orders it otherwise. */
-.dlv-cap-pop{max-width:min(360px,calc(100vw - 32px));padding:12px 14px;display:grid;gap:8px}
+.dlv-cap-pop{max-width:min(360px,calc(100vw - 32px));padding:12px 14px;display:grid;gap:8px;text-align:start}
 .bd .upop.dlv-cap-pop,.upop.dlv-cap-pop{z-index:30;border:0;border-radius:var(--u-r-panel);background:var(--u-surf,var(--u-control));color:var(--u-text);font:var(--u-t-ui);box-shadow:var(--u-shadow-float);max-height:var(--u-pop-room,calc(var(--app-h,100dvh) - 16px));overflow-y:auto;overscroll-behavior:contain} /* taste-skill-ignore: floating capability disclosure popover */
 .dlv-cap-head{margin:0;font:var(--u-t-name)}
 /* Under a finger there is no tip to say what the eye is: on a phone the disclosure says its words beside it. */

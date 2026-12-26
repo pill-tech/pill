@@ -124,8 +124,11 @@ export function ToolSep(props: { class?: string }): JSX.Element {
  * or taken (a font's name under the caret, a late web font's reflow, a padding or border changing): each tool's own
  * border box is watched as well as the strip's, and a tool's words changing are heard too (`watchStripBoxes`). A child
  * drawn as `display: contents` has no box: its own children are watched in its place, read again as children come and
- * go (`childList`), not as a class or a container query turns `display: contents` on or off in place. Only marks are
- * set, never a size, so a watch never wakes itself. Returns what takes every listener and watch off again.
+ * go (`childList`), not as a class or a container query turns `display: contents` on or off in place. Docs' strip has
+ * one child, the block its tools stand in (`.dlv-strip-run`): that block's box is what is watched there, never each
+ * tool's. It is as wide as all of them, and never narrower than the strip (`min-width: 100%`), so it changes size
+ * whenever a tool's width changes what the strip has to scroll. Only marks are set, never a size, so a watch never
+ * wakes itself. Returns what takes every listener and watch off again.
  */
 export function watchScrollEnds(row: HTMLElement): () => void {
   const update = () => {

@@ -23,6 +23,9 @@
 //     end, the fade the other way, the keys stopping clear of it. The pin stands inside the tools' own block, as WebKit
 //     misplaces one that is the scroller's own child there (document.css).
 //   - Left to right that block changes nothing: every tool stands where it does as the strip's own child.
+//   - Beside its thread, in a Side Panel 680px wide, the pin is held the same, in both directions. In one 560px wide
+//     nothing is pinned: the strip is a phone's, 8px clear of its first tool and of the switch at its two ends. So is a
+//     phone's own, at the surface's foot.
 //   - Under a finger nothing is pinned: the strip is the platform's own scroller there.
 //   - The same at 1366×768, in both directions, in the engine `BROWSER` names (test/playwright-launch.mjs): Chromium
 //     from `CHROME` in `npm test`'s browser lane, WebKit (or Firefox) with `PLAYWRIGHT_DIR=<a folder with playwright>
@@ -40,7 +43,7 @@ import { BROWSER } from "./playwright-launch.mjs";
 import { awayFromFiles, still } from "./minimal-chrome-probe.mjs";
 import { reloaded } from "./office-menu-bars-probe.mjs";
 import { apart, pngPixels } from "./docs-paper-selection-probe.mjs";
-import { AFTER_EYE, EDGE, FADE, LAYOUT, LENGTHS, MAIN, ROOM, ROW, SIZES, STRIP, SWITCH, focusTool, pressEye, scrollStrip } from "./docs-view-switch-pin-probe.mjs";
+import { AFTER_EYE, BESIDE, EDGE, FADE, FOOT_ENDS, LAYOUT, LENGTHS, MAIN, ROOM, ROW, SIZES, SLIM, STRIP, SWITCH, focusTool, pressEye, scrollStrip } from "./docs-view-switch-pin-probe.mjs";
 
 const J = JSON.stringify;
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -196,6 +199,22 @@ test("in Chrome, under a mouse: a document's Edit | Pages switch stays whole at 
       await app.run(`document.fonts.ready.then(() => true)`);
       if (!touch) await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: Math.round(width / 2), y: height - 120, button: "none", buttons: 0 });
     };
+    /** The letter beside its thread, afresh, in a Side Panel `width` wide (a dragged width is kept as `dl.panel`): how wide it is drawn. */
+    const beside = async (width, rtl) => {
+      await app.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 0, mobile: false });
+      await app.run(`(localStorage.setItem("dl.panel", ${J(String(width))}), true)`);
+      await reloaded(app);
+      await awayFromFiles(app);
+      if (rtl) await app.run(`(document.documentElement.dir = "rtl", true)`);
+      await app.run(`__pill.go({ project: ${J(w.project)}, screen: { kind: "thread", id: ${J(w.thread)} } })`);
+      const card = `document.querySelector(${J(`.dlc[data-deliverable="${w.files.docx.deliverable}"]`)})`;
+      await app.until(`!!${card}`, 30_000);
+      await app.run(`((c) => { c.scrollIntoView({ block: "center" }); (c.querySelector(".dlc-crop") ?? c.querySelector(".dlc-act")).click(); return true; })(${card})`);
+      await app.until(`!!document.querySelector(${J(`${MAIN}[data-placement=panel]`)}) && !!document.querySelector(${J(SWITCH)})`, 45_000);
+      await app.run(`document.fonts.ready.then(() => true)`);
+      await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 720, y: 890, button: "none", buttons: 0 });
+      return app.run(`Math.round(document.querySelector(${J(MAIN)}).getBoundingClientRect().width)`);
+    };
     const read = (what, ok = () => true) => still(app, STRIP, { ok: (v) => !!v && ok(v), scope: `${MAIN} .dlv-docs-head`, what, reads: 4 });
     const picture = async (box) => pngPixels(Buffer.from((await app.send("Page.captureScreenshot", { format: "png", clip: { x: box.x, y: box.y, width: box.w, height: box.h, scale: 1 } })).data, "base64"));
 
@@ -262,6 +281,28 @@ test("in Chrome, under a mouse: a document's Edit | Pages switch stays whole at 
       // Right to left at 1366, the letter and the letter with a field: the pin held as it is left to right, mirrored.
       const [rw, rh] = SIZES[1];
       for (const [file, eye] of [[w.files.docx.deliverable, false], [field.deliverable, true]]) assert.ok(await held(rw, rh, file, eye, null, true), `${mode}, ${rw}×${rh}, right to left${eye ? ", with the eye" : ""}: the strip is wider than it shows, so the pin is held`);
+
+      // Beside the thread, by the Side Panel's width: pinned at 680, not at 560, left to right and right to left. (The
+      // file is drawn inside the panel's own edge, a pixel or two narrower.)
+      const near = (got, want, what) => assert.ok(got <= want && got >= want - 4, `${what}: drawn ${got} wide`);
+      for (const rtl of [false, true]) {
+        const said = (px) => `${mode}, a Side Panel of ${px}${rtl ? ", right to left" : ""}`;
+        near(await beside(BESIDE, rtl), BESIDE, said(BESIDE));
+        const got = await pinned({ run: app.run, picture, at: (what) => `${said(BESIDE)}: ${what}`, room: fits.fromEnd });
+        t.diagnostic(`${said(BESIDE)}: ${got.said}`);
+        near(await beside(SLIM, rtl), SLIM, said(SLIM));
+        const start = await read(`${said(SLIM)}: the strip as the file opens`, (v) => v.more && v.rtl === rtl);
+        assert.notEqual(start.position, "sticky", `${said(SLIM)}: the switch is not pinned`);
+        assert.equal(start.ground, null, `${said(SLIM)}: nor has it a ground or a fade of its own`);
+        assert.equal(start.fade, `${FADE}px`, `${said(SLIM)}: the strip's far-end fade is its own`);
+        assert.ok(!start.whole, `${said(SLIM)}: the switch is past the strip's end until it is scrolled to`);
+        assert.ok(Math.abs(start.fromStart - ROOM) < 0.5, `${said(SLIM)}: the room before the first tool (${start.fromStart}px)`);
+        await app.run(scrollStrip(99_999));
+        const end = await read(`${said(SLIM)}: the strip at its far end`, (v) => v.scrollLeft > 0 && !v.more);
+        assert.ok(end.whole && end.pagesHit && end.last, `${said(SLIM)}: at the far end the switch is whole and answers a press`);
+        assert.ok(Math.abs(end.fromEnd - ROOM) < 0.5, `${said(SLIM)}: the room after the switch (${end.fromEnd}px)`);
+        t.diagnostic(`${said(SLIM)}: not pinned; strip ${start.scrollWidth} in ${start.clientWidth}, ${start.fromStart}px before the first tool, ${end.fromEnd}px after the switch`);
+      }
     }
 
     // Under a finger (a tablet upright), last: Chrome drops the launch flags' mouse once touch emulation has been on.
@@ -271,6 +312,20 @@ test("in Chrome, under a mouse: a document's Edit | Pages switch stays whole at 
     assert.notEqual(finger.position, "sticky", "under a finger the switch is not pinned");
     assert.equal(finger.ground, null, "under a finger the switch has no ground or fade of its own");
     assert.equal(finger.fade, finger.more ? `${FADE}px` : "0px", "under a finger the strip's far-end fade is its own");
+
+    // A phone's strip, at the surface's foot: as far from the screen's two edges.
+    for (const rtl of [false, true]) {
+      const said = `a phone's strip${rtl ? ", right to left" : ""}`;
+      await app.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 0, mobile: true });
+      await reloaded(app);
+      await awayFromFiles(app);
+      if (rtl) await app.run(`(document.documentElement.dir = "rtl", true)`);
+      await app.run(`__pill.go({ project: ${J(w.project)}, screen: { kind: "deliverable", id: ${J(w.files.docx.deliverable)} } })`);
+      await app.until(`!!document.querySelector(${J(`${MAIN} .dlv-bottom [data-strip] .dlv-office-viewswitch`)})`, 45_000);
+      const ends = await still(app, `await ${FOOT_ENDS}`, { ok: (v) => !!v && v.rtl === rtl, what: said });
+      assert.ok(Math.abs(ends.start - ROOM) < 0.5 && Math.abs(ends.end - ROOM) < 0.5, `${said}: the room at its two ends (${J(ends)})`);
+      t.diagnostic(`${said}: ${ends.start}px and ${ends.end}px at its ends`);
+    }
   } finally {
     await app.close();
   }
