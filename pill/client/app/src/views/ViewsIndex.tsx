@@ -20,7 +20,7 @@ import { hasFeature } from "../features";
 import { useModel } from "../model";
 import { back, discussBrief, hashOf, phone } from "../route";
 import { backTarget, liveNames, placeLabel } from "../shell/backLabel";
-import { listBack } from "../shell/wideBack";
+import { listBack, rootBack } from "../shell/wideBack";
 import { Ic, now, str } from "../ui";
 import { ICON_NAMES } from "../sidebar-pages/icons";
 import { ViewIcon } from "./SidebarSlot";
@@ -182,7 +182,8 @@ export function ViewsIndex(props: { project: string | null }): JSX.Element {
       title="Views"
       // On a phone Home's is a root (More opens it), a project's is pushed from its list. On a desktop or an iPad Back
       // shows only with the sidebar folded.
-      back={phone() && !props.project ? undefined : () => back()}
+      root={!props.project && !!rootBack()}
+      back={phone() && !props.project ? rootBack() : () => back()}
       deskBack={listBack()}
       backLabel={placeLabel(backTarget() ?? { project: null, screen: { kind: "none" } }, liveNames)}
       // With no View yet the empty state holds the ways to start one: never two of them.

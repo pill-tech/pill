@@ -164,7 +164,9 @@ test("S11: the address names the range and a change replaces it; Settings has it
   assert.match(usage, /const PRICES = "#\/settings\/models\/prices";/);
   assert.match(usage, /const GENERAL = "#\/settings\/general";/);
   assert.match(usage, /<Page\s+title="Usage"\s+layout="wide"/);
-  assert.doesNotMatch(usage, /\bback=|setDrawer|aria-label="Back"/);
+  // None of its own: only `rootBack`'s, which a pop-out alone has (phone-root-back.test.mjs).
+  assert.deepEqual(usage.match(/\bback=\S+/g), ["back={rootBack()}"]);
+  assert.doesNotMatch(usage, /setDrawer|aria-label="Back"/);
   assert.match(usage, /label="Share card"/);
   assert.match(usage, /import "\.\.\/design\/usage2\.css";/);
   // The words of its states.
@@ -253,10 +255,11 @@ test("S10: the update notices: View opens Updates in a toast of the kit's stack;
   // Both notices read the dock's one leaf (`shell/dockOn.ts`): over the dock only while it shows, and quiet while a flow's
   // foot has put it away (`footsUp() === 0`), never `Dock.tsx`, which reaches the sidebar. The one offered waits for a dock
   // up to stay (`dockSettled`): never put up over a list only peeked at under a finger, and taken away as it lets go.
-  assert.match(source("shell/dockOn.ts"), /export const dockSettled = \(\): boolean => phone\(\) && dockState\(place\(\), phone\(\) && drawer\(\)\)\.shown && footsUp\(\) === 0;/);
+  assert.match(source("shell/dockOn.ts"), /export const dockSettled = \(\): boolean => phone\(\) && !isPopoutWindow\(\) && dockState\(place\(\), phone\(\) && drawer\(\)\)\.shown && footsUp\(\) === 0;/);
   assert.match(source("shell/dockOn.ts"), /export const dockOn = \(\): boolean => dockSettled\(\) \|\| \(phone\(\) && swipePeeking\(\)\);/);
   const leafImports = [...source("shell/dockOn.ts").matchAll(/^import [^;]*? from "([^"]+)";$/gm)].map((m) => m[1]);
-  assert.deepEqual(leafImports, ["../route", "../kit/PhoneFoot", "./dock", "./swipePeek"], "a leaf: only these, nothing that reaches the sidebar");
+  assert.deepEqual(leafImports, ["../route", "../kit/PhoneFoot", "./dock", "./popoutDesktop", "./swipePeek"], "a leaf: only these, nothing that reaches the sidebar");
+  assert.doesNotMatch(source("shell/popoutDesktop.ts"), /^import /m, "which imports nothing itself");
   assert.match(upd, /import \{ dockSettled \} from "\.\/dockOn";/);
   assert.match(upd, /const quiet = \(\) => phone\(\) && !dockSettled\(\);/);
   const updating = source("shell/Updating.tsx");

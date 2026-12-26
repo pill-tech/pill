@@ -34,10 +34,11 @@ import { Empty, Fail, Skeleton } from "../kit/States";
 import { ReaderTrouble } from "./ReaderTrouble";
 import { toast } from "../kit/Toast";
 import { placeIcon } from "../kit/permission";
-import { beforeFlow, beforeLeave, closeTo, discussBrief, go, goBack, phone, place, previousPlace, replacePlace, setUpPlace, stepInFlight } from "../route";
+import { afterStep, beforeFlow, beforeLeave, closeTo, discussBrief, go, goBack, phone, place, previousPlace, replacePlace, setUpPlace, stepInFlight } from "../route";
 import { shownPlace, shownPreviousPlace, shownScreen } from "../shell/shownPlace";
 import type { Place } from "../route";
 import { liveNames, placeLabel } from "../shell/backLabel";
+import { rootBack } from "../shell/wideBack";
 import { readFailureOf, the, useHealth, useRows, useRowsLoaded } from "../sync";
 import { terminalOffered } from "../terminal/offered";
 import { Ic, str } from "../ui";
@@ -227,23 +228,24 @@ export function Files(): JSX.Element {
   };
   // An address naming a machine that is gone (unpaired, or never this hub's): the machine shown, at its root. On a phone
   // that root would let go of what is behind (`route.ts`), so a file or folder opened from a screen goes back to it, over
-  // any others opened on that machine, and says why.
-  createEffect(
-    () => `${nodesLoaded() ? 1 : 0}\u0000${screen().node ?? ""}\u0000${nodeId()}`,
-    () => {
-      const a = untrack(screen);
-      const id = untrack(nodeId);
-      if (!untrack(nodesLoaded) || !a.node || !id || a.node === id || untrack(nodes).some((n) => n.id === a.node)) return;
-      if (untrack(place).screen.kind !== "files") return;
-      const gone = (p: Place) => p.screen.kind === "files" && p.screen.node === a.node;
-      const from = untrack(() => (phone() && a.path && !stepInFlight() ? beforeFlow(gone) : null));
-      if (from) {
-        toast({ text: `Machine not available. ${baseName(a.path!)} not opened.`, tone: "fault" });
-        return closeTo(from, gone);
-      }
-      replacePlace({ project: null, screen: { kind: "files", node: id } });
-    },
-  );
+  // any others opened on that machine, and says why. Come back to by a Back still on its way, what is behind is known
+  // once that lands: asked again then.
+  const leaveGone = (): void => {
+    const a = untrack(screen);
+    const id = untrack(nodeId);
+    if (closed || !untrack(nodesLoaded) || !a.node || !id || a.node === id || untrack(nodes).some((n) => n.id === a.node)) return;
+    if (untrack(place).screen.kind !== "files") return;
+    const opened = untrack(phone) && !!a.path;
+    if (opened && stepInFlight()) return afterStep(leaveGone);
+    const gone = (p: Place) => p.screen.kind === "files" && p.screen.node === a.node;
+    const from = opened ? untrack(() => beforeFlow(gone)) : null;
+    if (from) {
+      toast({ text: `Machine not available. ${baseName(a.path!)} not opened.`, tone: "fault" });
+      return closeTo(from, gone);
+    }
+    replacePlace({ project: null, screen: { kind: "files", node: id } });
+  };
+  createEffect(() => `${nodesLoaded() ? 1 : 0}\u0000${screen().node ?? ""}\u0000${nodeId()}`, leaveGone);
 
   // ---------------------------------------------------------------- the folder
   const [listing, setListingSignal] = createSignal<Listing | null>(null);
@@ -1272,7 +1274,12 @@ export function Files(): JSX.Element {
         {/* The root: Locations, Recent, From threads, Projects. */}
         <Match when={!folder()}>
           <section class="u-page fx-page" data-layout="wide">
-            <header class="u-bar">
+            <header class="u-bar" data-root={rootBack() ? "1" : undefined}>
+              <Show when={rootBack()}>
+                <button type="button" class="u-ib u-bar-back" aria-label={`Back to ${backWhere()}`} title={`Back to ${backWhere()}`} onClick={back}>
+                  <Ic i="i-back" class="u-ic" />
+                </button>
+              </Show>
               <div class="u-bar-who">
                 <h1 class="u-bar-t" tabindex={-1}>
                   Files

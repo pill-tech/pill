@@ -75,7 +75,7 @@ test("U4-A + U1-B1: the phone's dock steps aside on every step of the channel wi
   assert.match(d, /\/\^\(add\[-:\]\|setup\[\/:\]\)\/\.test\(s\.sel \?\? ""\)/);
   assert.match(d, /s\.add \|\|/);
   // The rule is one leaf's (`shell/dockOn.ts`); the dock reads it and hands it on to the app.
-  assert.match(code(read("shell/dockOn.ts")), /dockSettled = \(\): boolean => phone\(\) && dockState\(place\(\), phone\(\) && drawer\(\)\)\.shown && footsUp\(\) === 0;/);
+  assert.match(code(read("shell/dockOn.ts")), /dockSettled = \(\): boolean => phone\(\) && !isPopoutWindow\(\) && dockState\(place\(\), phone\(\) && drawer\(\)\)\.shown && footsUp\(\) === 0;/);
   const dock = code(read("shell/Dock.tsx"));
   assert.match(dock, /import \{ dockOn \} from "\.\/dockOn";/);
   assert.match(dock, /export \{ dockOn \};/);

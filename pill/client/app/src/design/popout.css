@@ -3,19 +3,30 @@
    bar is above it, so the bar holds no title and no close: what it shows as tokens, and Open in main. */
 .bd .app.r27.popout,.bd .app.r27.popout.phn,.bd .app.r27.popout.rd{grid-template-columns:minmax(0,1fr);grid-template-rows:36px minmax(0,1fr);grid-template-areas:"pob" "main";column-gap:0;min-width:0;padding:0;background:var(--u-ground)}
 .bd .app.r27.popout>:is(.main,.th){grid-area:main;grid-row:2;grid-column:1;min-height:0;max-width:none}
-.bd .app.r27.popout>.pob{grid-area:pob;grid-row:1;grid-column:1;display:flex;align-items:center;gap:8px;box-sizing:border-box;min-width:0;height:36px;margin:0;padding-block:0;padding-inline:12px 8px;border-bottom:1px solid var(--u-line);background:var(--u-ground);color:var(--u-text);font:var(--u-t-ui)}
+/* `flex:none`: as narrow as a phone the frame is a column (board9c.css, `.phn`), and a long screen would squeeze the bar. */
+.bd .app.r27.popout>.pob{grid-area:pob;grid-row:1;grid-column:1;flex:none;display:flex;align-items:center;gap:8px;box-sizing:border-box;min-width:0;height:36px;margin:0;padding-block:0;padding-inline:12px 8px;border-bottom:1px solid var(--u-line);background:var(--u-ground);color:var(--u-text);font:var(--u-t-ui)}
 .pob>.pob-ctx{display:flex;align-items:center;gap:6px;flex:1 1 auto;min-width:0;overflow:hidden}
-.pob .pob-tok{display:inline-flex;align-items:center;gap:6px;flex:none;box-sizing:border-box;height:22px;padding-inline:8px;border:1px solid var(--u-line);border-radius:var(--u-r-pill);background:var(--u-control);color:var(--u-text-2);font:var(--u-t-small);white-space:nowrap}
+.pob .pob-tok{display:inline-flex;align-items:center;gap:6px;flex:none;box-sizing:border-box;height:22px;padding-inline:8px;border:0;border-radius:var(--u-r-pill);background:var(--u-panel);color:var(--u-text-2);font:var(--u-t-small);white-space:nowrap}
 .pob .pob-tok:first-child{color:var(--u-text)}
 .pob .pob-prj{flex:0 1 auto;min-width:0;max-width:240px}
 .pob .pob-prj>.one{min-width:0;overflow:hidden;text-overflow:ellipsis}
-.pob .pob-pi{flex:none;width:14px;height:14px}
-.pob>.pob-main{display:inline-flex;align-items:center;gap:6px;flex:none;height:28px;min-height:0;padding-inline:10px;white-space:nowrap}
+/* Named by the bar's own frame, so a project's icon is 14px here whichever sheet loads last (board9a.css, `.pd .pic`: 20px,
+   the pill's whole height but 1px either side). */
+.popout>.pob .pob-pi{flex:none;width:14px;height:14px}
+.popout>.pob .pob-pi.ltr{font-size:9px;line-height:14px}
+/* Named by the bar's own frame, so in a window as narrow as a phone the phone's 44px floor (board9c.css, `.phn .btn`)
+   does not stand it out of the 36px bar. */
+.popout>.pob>.pob-main{display:inline-flex;align-items:center;gap:6px;flex:none;height:28px;min-height:0;padding-inline:10px;white-space:nowrap}
+/* As narrow as a phone: the bar's ends on the page's own 16px, over what its rows end on. */
+.bd .app.r27.popout.phn>.pob{padding-inline:var(--u-gutter)}
+/* Overview's and a project's Back there: the glyph and the inset every other root's has (unified.css, `.u-bar-back`). */
+.bd .app.r27.popout.phn>.main.pjo>.pgh>.ib:first-child{padding:0;padding-inline-start:calc(var(--u-gutter) - var(--u-ic) * .3)}
+.bd .app.r27.popout.phn>.main.pjo>.pgh>.ib:first-child>svg{width:var(--u-ic);height:var(--u-ic)}
 /* A finger's window (an iPad's pop-out in a browser): the bar grows to 48px so its one button is a finger's 44. */
 @media (any-hover:none),(pointer:coarse){
   .bd .app.r27.popout,.bd .app.r27.popout.phn,.bd .app.r27.popout.rd{grid-template-rows:48px minmax(0,1fr)}
   .bd .app.r27.popout>.pob{height:48px}
-  .pob>.pob-main{height:44px;min-height:44px}
+  .popout>.pob>.pob-main{height:44px;min-height:44px}
 }
 
 /* "Open in new window" beside a card's own button (thread/DeliverableCard.tsx): an icon button, the action after it. */

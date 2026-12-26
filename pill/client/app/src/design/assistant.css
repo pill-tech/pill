@@ -449,8 +449,15 @@ html[data-u-at="phone"] .apd [data-f=line] .aseg>:is(button,[data-slot=segmented
 .asx.aphn{padding:0 var(--phx,16px) 12px;gap:10px}
 .app.r27.phn>.main.asx{padding:0 var(--phx,16px) 12px}
 /* The phone's page starts at the window's top (no padding above it): the header's row (back, title, the model's chip)
-   stands 8px clear of that edge, as every control does, rather than touching it. */
-.asx.aphn .amh{min-height:44px;margin-top:8px}
+   stands 4px clear of that edge, its title on the line every other root's has; the chip's face is 4px in from its
+   44px target (app.css), so it is 8px clear. */
+.asx.aphn .amh{min-height:44px;margin-top:4px}
+/* Pre-approve's box ends on the screen's edge, its plus on the 16px one, as the last tool of every other bar does. */
+.asx.aphn .amh>.ib.apreb{margin-inline-end:calc(var(--phx,16px) * -1)}
+/* The root's Back, in a pop-out alone (`rootBack`): a 44px box from the window's edge, its chevron's ink on the 16px one
+   and the name at 48, as every other root's there (unified.css, `.u-bar-back`; popout.css). */
+.asx.aphn:not(.adet) .amh>.ib:first-child{box-sizing:border-box;justify-content:flex-start;place-items:center start;margin-inline:calc(var(--phx,16px) * -1) -4px;padding:0;padding-inline-start:calc(var(--u-gutter) - var(--u-ic) * .3)}
+.asx.aphn:not(.adet) .amh>.ib:first-child>svg{width:var(--u-ic);height:var(--u-ic)}
 .asx.aphn.adet .amh{margin-inline-start:-6px}
 .asx.aphn .amh .ib{width:44px;height:44px}
 .asx.aphn .alp{padding:0;margin:0 -8px;background:none;border-radius:0}
@@ -667,7 +674,8 @@ html[data-u-at="phone"] :is(.u-phone-foot.arqf,.awel-go)>.btn{box-sizing:border-
    none of its steps applied (an iPad's bar broke over two lines): the frame's names, and this one. */
 .bd .app.r27>.main.asx{container-name:pane mn main asx}
 @container asx (max-width:520px){.asx .amh>.atabs{order:9;flex-basis:100%;margin-inline-end:0}}
-.asx.aphn .amh>.atabs{order:9;flex-basis:100%;margin-inline-end:0}
+/* On the phone that row runs to the screen's edges, its own 16px inside it: the first starts under the title. */
+.asx.aphn .amh>.atabs{order:9;flex-basis:calc(100% + var(--phx,16px) * 2);margin-inline:calc(var(--phx,16px) * -1)}
 .asx.aphn .amh>.amt{margin-inline-end:auto}
 /* What is open names the bar there, and nowhere else on the page: a name that does not fit beside the model keeps Back's
    row and the model goes under it. Only one longer than that row (less Back's 44px and the 8px after it) ends in an

@@ -48,7 +48,7 @@ import { SETTINGS_AREAS as ROUTE_AREAS, beforeFlow, canGoBackHistory, closeTo, d
 import { shownPreviousPlace, shownScreen } from "../shell/shownPlace";
 import { liveNames, placeLabel } from "../shell/backLabel";
 import { nameSettingsPages } from "../shell/settingsPageNames";
-import { wideBack, wideDetailBack } from "../shell/wideBack";
+import { rootBack, rootBackTo, wideBack, wideDetailBack } from "../shell/wideBack";
 import { closeDetail } from "./detail";
 import { signInLinkStays } from "./harnessAuth";
 import type { Place, Screen, SettingsArea as RouteArea } from "../route";
@@ -1239,7 +1239,7 @@ export function SettingsAreaList(props: { at: string[]; go: GoTo; leave: () => v
     <Show
       when={!phone()}
       fallback={
-        <Page title="Settings" layout="reading" class="us-page us-root">
+        <Page title="Settings" layout="reading" class="us-page us-root" root={!!rootBack()} back={rootBack()} backLabel={rootBackTo()}>
           {search}
           <Show when={!q().trim()} fallback={found()}>
             <For each={["Workspace", "System"] as const}>

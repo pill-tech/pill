@@ -369,7 +369,7 @@ test("C: a sheet's head and a table's cells keep their uneven room by the words'
     ["design/app.css", /^\.s10m \.ab-(?:bar|ih|chip|search input)$/, ["padding-block:0;padding-inline:8px 12px", "padding-block:0;padding-inline:32px 12px;", "padding-block:0;padding-inline:10px 6px;", "padding-block:8px 4px;padding-inline:12px 8px", "padding-block:0;padding-inline:14px 12px;"]],
     ["design/unified.css", /(?:^|\s)\.u-select$/, ["padding-block: 0; padding-inline: 12px 8px;", "padding-block: 0; padding-inline: 16px 10px;"]],
     ["wiki/wiki.css", /^\.wk \.wk-(?:barl|nav)$/, ["padding-block:8px;padding-inline:16px 8px", "padding-block:0 16px;padding-inline:16px 8px"]],
-    ["wiki/wiki.css", /^\.wk\.wk-ph \.wk-bar$/, ["padding-block:4px;padding-inline:var(--u-gutter) 4px"]],
+    ["wiki/wiki.css", /^\.wk\.wk-ph \.wk-bar$/, ["padding-block:4px;padding-inline:var(--u-gutter) 0"]],
     ["wiki/wiki.css", /^\.wk \.wk-md\.pz-w \.pz-tw :is\(\[data-markdown=th\],\[data-markdown=td\]\)$/, ["padding-block:8px;padding-inline:0 20px;"]],
   ]) {
     const found = rules(css(f), sel).filter(([, b]) => /padding/.test(b));

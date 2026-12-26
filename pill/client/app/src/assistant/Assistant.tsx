@@ -20,7 +20,7 @@ import { ASSISTANT_TABS, go, goBack, phone } from "../route";
 import { shownPreviousPlace, shownScreen } from "../shell/shownPlace";
 import { backLabelFor, liveNames } from "../shell/backLabel";
 import type { AssistantTab } from "../route";
-import { detailBack } from "../shell/wideBack";
+import { detailBack, rootBack } from "../shell/wideBack";
 import { ASSISTANT_NAME, Ic, str } from "../ui";
 import { useAssistantData } from "./data";
 import type { AssistantData } from "./data";
@@ -228,9 +228,10 @@ export function Assistant(): JSX.Element {
   // model right before Pre-approve (R2). Under 520px, and on the phone, the tabs take their own row under it.
   const bar = (tabs?: JSX.Element) => (
           <header class="amh">
-            {/* Back: from what is open to its list. The phone's root is a root screen with the dock under it: no Back.
+            {/* Back: from what is open to its list. The phone's root is a root screen with the dock under it: no Back
+                (but in a pop-out: `rootBack`).
                 Beside the sidebar's own Back (`.sh-back`) on a desktop or an iPad, none of its own (#38479). */}
-            <Show when={ctx.detail() && detailBack()}>
+            <Show when={ctx.detail() ? detailBack() : rootBack()}>
               <button type="button" class="ib" aria-label={backName()} title={backName()} onClick={() => back()}>
                 <Ic i="i-back" />
               </button>

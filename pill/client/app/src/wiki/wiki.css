@@ -611,11 +611,18 @@
 
 /* ---- a phone (slice Wiki 6; rulings 9 and 51): the bar is the screen's one name ---- */
 .wk.wk-ph{--wk-nav:0px}
-.wk.wk-ph .wk-bar{display:flex;align-items:center;gap:4px;min-height:52px;padding-block:4px;padding-inline:var(--u-gutter) 4px}
+.wk.wk-ph .wk-bar{display:flex;align-items:center;gap:4px;min-height:52px;padding-block:4px;padding-inline:var(--u-gutter) 0}
 /* a root's name starts on the page's edge in the title voice; a pushed screen's sits between Back and its tools in
    the bar's voice, cut with an ellipsis */
 .wk.wk-ph .wk-rootn{min-width:0;overflow:hidden;font:var(--u-t-title);text-overflow:ellipsis;white-space:nowrap}
-.wk.wk-ph .wk-bar:has(.wk-back){padding-inline-start:4px}
+/* Back as every other pushed screen's (unified.css, `.u-bar-back`): a 44px box from the screen's edge, its chevron's ink on
+   the 16px edge in the bar's own colour and size */
+.wk.wk-ph .wk-bar:has(.wk-back){padding-inline-start:0}
+.wk.wk-ph .wk-bar>.wk-back{box-sizing:border-box;place-items:center start;padding-inline-start:calc(var(--u-gutter) - var(--u-ic) * .3);color:var(--text)}
+/* its tools' glyphs that size too, the last one's box ending on the screen's edge (`.u-bar-tools`): a plus's ink on the
+   16px one, over the search field's end. With no tool a long name keeps the gutter itself */
+.wk.wk-ph .wk-bar .wk-ib .ic{width:var(--u-ic);height:var(--u-ic)}
+.wk.wk-ph .wk-bar>.wk-pushn:has(+.wk-grow:last-child){padding-inline-end:var(--u-gutter)}
 .wk.wk-ph .wk-pushn{flex:1 1 auto;min-width:0;overflow:hidden;font:var(--u-t-bar);text-overflow:ellipsis;white-space:nowrap}
 .wk.wk-ph .wk-pushn:focus{outline:none}
 .wk.wk-ph .wk-pushn:focus-visible{outline:2px solid var(--text);outline-offset:2px;border-radius:4px}
@@ -628,7 +635,7 @@
 .wk.wk-ph .wk-nav{overflow-x:hidden;overflow-y:auto;padding:0 var(--u-gutter) 16px}
 .wk.wk-ph .wk-pane{overflow-x:hidden;overflow-y:auto;padding:0 16px 32px}
 .wk.wk-ph :is(.wk-btn,.wk-ib){height:44px;min-width:44px}
-/* the bar's 4px padding and gap leave no room outside a 44px icon button: its ring goes inside, clear of the screen's
+/* the bar's edge and gap leave no room outside a 44px icon button: its ring goes inside, clear of the screen's
    edges and the name beside it, and the target keeps its size */
 .wk.wk-ph .wk-bar .wk-ib:focus-visible{outline-offset:-2px}
 .wk.wk-ph .wk-search input,.wk.wk-ph .wk-ff input,.wk.wk-ph .wk-fld input{height:44px}

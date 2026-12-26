@@ -274,8 +274,10 @@ test("a pop-out's Ask and Deliverable have no way out of themselves; their links
     assert.ok(calls.length > 0, `${file}: a ThreadActions`);
     for (const c of calls) assert.ok(c.includes(given), `${file}: ThreadActions without its project: ${c.slice(0, 120)}`);
   }
-  // Light's tokens keep their edge on Paper.
-  assert.match(read("../design/popout.css"), /\.pob \.pob-tok\{[^}]*border:1px solid var\(--u-line\)/);
+  // A token is a flat pill in both modes: a tone of its own on the bar's ground, never an outline.
+  const tok = read("../design/popout.css").match(/\.pob \.pob-tok\{([^}]*)\}/)[1];
+  assert.match(tok, /border:0;border-radius:var\(--u-r-pill\);background:var\(--u-panel\);/);
+  assert.doesNotMatch(tok, /box-shadow|outline|1px solid/);
 });
 
 test("a pop-out shows its one target alone: no split pane, Dock or mini pill, and no Finder interop the shell refuses it", () => {

@@ -1874,7 +1874,8 @@ export const UUX_EXPR = String.raw`(() => {
     // centred in its height, and the bar is full-bleed by design: across they keep the edge, up and down they are the
     // bar's. Only within the bar's own box (a tool taller than its bar, or out past its side, is measured), and never
     // through a popup declared in the bar; a bar inside a popup (a sheet's own header) is still a bar.
-    const bar = el.closest('.u-bar, .ab-bar');
+    // The phone's Assistant has a bar of its own (.amh): its model is the Inbox's scope pill, 44px tall and painted 36.
+    const bar = el.closest('.u-bar, .ab-bar, .asx.aphn .amh');
     const pop = bar && el.closest(POPUP);
     const br = bar && !(pop && bar.contains(pop)) && bar.getBoundingClientRect();
     const barred = !!br && r.top >= br.top - 1 && r.bottom <= br.bottom + 1 && r.left >= br.left - 1 && r.right <= br.right + 1;

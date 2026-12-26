@@ -1626,7 +1626,8 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 .amh>.amm{display:flex;min-width:0}
 .amh>.amm :is(.pkc,.u-mp-chip){min-width:0;max-width:min(260px,42vw)}
 .amh>.amm .pkc>.pkcm{min-width:0;overflow:hidden;text-overflow:ellipsis}
-.asx.aphn .amh>.amm :is(.pkc,.u-mp-chip){height:44px}
+/* On a phone a finger's whole 44px, painted 36 inside it, as the Inbox's scope pill is (in-app.css, `.ntp-pill`). */
+.asx.aphn .amh>.amm :is(.pkc,.u-mp-chip){box-sizing:border-box;height:44px;border-block:4px solid transparent;border-radius:18px/22px;background-clip:padding-box}
 
 /* Nothing is sent while the hub swaps its binary: Send rests, whatever was typed. */
 .scr .comp .snd:disabled,.scr .comp .sendc .btn:disabled{opacity:.45;cursor:default}

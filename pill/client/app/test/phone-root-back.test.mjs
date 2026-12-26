@@ -76,8 +76,8 @@ const STUBS = {
   "./sync": "const the = () => ({ view() {} }), warm = () => {};",
   "../sync": "const the = () => ({ row: () => null, list: () => undefined });",
 };
-/** The router loaded afresh at `hash`, on a phone unless `wide`, with no history of its own. */
-async function opened(hash, { wide = false } = {}) {
+/** The router loaded afresh at `hash`, on a phone unless `wide` (in a pop-out: `popout`), with no history of its own. */
+async function opened(hash, { wide = false, popout = false } = {}) {
   listeners = {};
   narrow = !wide;
   slow = false;
@@ -85,7 +85,10 @@ async function opened(hash, { wide = false } = {}) {
   stack = [{ state: null, url: hash }];
   at = 0;
   globalThis.location.hash = hash;
+  // Read by the first call, and kept: made here, while the address says so.
+  globalThis.location.search = popout ? "?popout=1" : "";
   const [R, D, T] = await loadMany(["route", "shell/dock", "terminal/offered"], STUBS);
+  R.canGoBack();
   writes.length = 0;
   return { R, D, T };
 }
@@ -436,6 +439,127 @@ test("the browser's Forward left ahead of a root, then its Back and Forward agai
   assert.deepEqual([R.place(), R.canGoBack()], [INBOX, false]);
 });
 
+test("which way the browser went is known after a reload too: the entries of a stack let go keep where they stood", async () => {
+  const kept = new Map();
+  globalThis.sessionStorage = { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => void kept.set(k, String(v)) };
+  try {
+    const first = await opened("#/");
+    go(first.R, TA);
+    assert.equal(back(first.R), true);
+    go(first.R, INBOX);
+    // The Forward left ahead of the root, and Back from it: each entry stamped again as the browser came to it.
+    history.go(1);
+    flush();
+    history.go(-1);
+    flush();
+    assert.equal(location.hash, "#/inbox");
+    const reloaded = async () => {
+      listeners = {};
+      const [R] = await loadMany(["route"], STUBS);
+      const said = [];
+      R.onNavTransition((dir) => said.push(dir));
+      return {
+        R,
+        walked: (by) => {
+          history.go(by);
+          flush();
+          return said.splice(0);
+        },
+      };
+    };
+    const a = await reloaded();
+    assert.deepEqual([a.R.place(), a.R.canGoBack()], [INBOX, false]);
+    assert.deepEqual(a.walked(1), ["push"], "Forward, to the thread");
+    assert.deepEqual(a.walked(-1), ["pop"], "Back, to the Inbox");
+    // Kept by a build from before it was (no `stood`), or spoilt: the stack is still taken back.
+    for (const stood of [undefined, "x", [["a", 1], 3]]) {
+      kept.set("pill.nav.stack.v1", JSON.stringify({ ...JSON.parse(kept.get("pill.nav.stack.v1")), stood }));
+      assert.deepEqual((await reloaded()).R.place(), INBOX);
+    }
+  } finally {
+    delete globalThis.sessionStorage;
+  }
+});
+
+test("what a screen asks of the stack while a Back is on its way waits for it to land, before the moves pressed meanwhile", async () => {
+  const { R } = await opened("#/p/prj_1");
+  const FILE = P(null, { kind: "files", node: "nod_gone", path: "src/a.ts" });
+  const gone = (p) => p.screen.kind === "files" && p.screen.node === "nod_gone";
+  let ran = 0;
+  R.afterStep(() => ran++);
+  assert.equal(ran, 1, "none on its way: at once");
+  go(R, TA, FILE, TB);
+  slow = true;
+  assert.equal(back(R), true);
+  assert.deepEqual([R.place(), R.stepInFlight()], [FILE, true]);
+  const seen = [];
+  R.afterStep(() => {
+    seen.push(R.beforeFlow(gone));
+    R.closeTo(R.beforeFlow(gone), gone);
+  });
+  go(R, INBOX);
+  assert.deepEqual(seen, [], "not yet");
+  land();
+  assert.deepEqual(seen, [TA], "the screen the file was opened from");
+  assert.deepEqual([R.place(), asked], [TA, [-1]], "its way back asked, the Inbox still to come");
+  land();
+  assert.deepEqual(R.place(), INBOX);
+  land();
+  assert.deepEqual([urls(), R.stepInFlight(), R.canGoBack()], [["#/inbox"], false, false]);
+});
+
+test("what waits for a Back to land and throws stops neither the rest nor the moves, and is not run again", async (t) => {
+  const { R } = await opened("#/p/prj_1");
+  const said = t.mock.method(console, "error", () => {});
+  go(R, TA, TB);
+  slow = true;
+  assert.equal(back(R), true);
+  const ran = [];
+  R.afterStep(() => {
+    ran.push("first");
+    throw new Error("no");
+  });
+  R.afterStep(() => ran.push("second"));
+  go(R, INBOX);
+  assert.deepEqual(ran, []);
+  land();
+  assert.deepEqual([ran, said.mock.callCount()], [["first", "second"], 1]);
+  assert.deepEqual(R.place(), INBOX, "the move pressed meanwhile is made");
+  while (asked.length) land();
+  slow = false;
+  go(R, TA);
+  back(R);
+  assert.deepEqual([ran, R.stepInFlight()], [["first", "second"], false], "once each");
+});
+
+test("a pop-out as narrow as a phone has no dock: a root there keeps the screen behind it, and a Back to it", async () => {
+  for (const [name, root] of Object.entries(ROOTS)) {
+    const { R } = await opened("#/p/prj_1/t/thr_a", { popout: true });
+    go(R, root);
+    assert.deepEqual(urls(), [TA, root].map(R.hashOf), `${name}: an entry of its own`);
+    assert.deepEqual([R.canGoBack(), R.backTarget(), R.previousPlace()], [true, TA, TA], name);
+    assert.equal(back(R), true, name);
+    assert.deepEqual([R.place(), R.canGoForwardHistory()], [TA, true], `${name}: back on the thread`);
+  }
+  // A close onto a root steps back over its flow, as in a wide window; a place said better is written where it stands.
+  const { R } = await opened("#/p/prj_1/t/thr_a", { popout: true });
+  go(R, R.settingsAt("models"), R.settingsAt("models", "claude-code"));
+  R.closeTo(R.settingsAt(), (p) => p.screen.kind === "settings-page");
+  flush();
+  assert.deepEqual([R.place(), R.previousPlace()], [ROOTS.Settings, TA]);
+  go(R, ROOTS.Files);
+  R.replacePlace(ROOTS["Files on a machine"]);
+  flush();
+  assert.deepEqual([R.place(), R.previousPlace()], [ROOTS["Files on a machine"], ROOTS.Settings]);
+  // Nothing behind it: none to go back to.
+  const cold = await opened("#/inbox", { popout: true });
+  assert.deepEqual([cold.R.canGoBack(), cold.R.backTarget(), back(cold.R)], [false, null, false]);
+  // The same window not a pop-out: the root is all there is.
+  const plain = await opened("#/p/prj_1/t/thr_a");
+  go(plain.R, INBOX);
+  assert.deepEqual([urls(), plain.R.canGoBack()], [["#/inbox"], false]);
+});
+
 test("a root opened by a press is no step back (Usage keeps its choices for a real one alone)", async () => {
   const { R } = await opened("#/");
   go(R, LIST, TA);
@@ -568,12 +692,33 @@ test("the roots draw no Back on a phone, and the sidebar's stays a desktop's and
   const sidebar = source("shell/Sidebar.tsx");
   assert.equal(sidebar.match(/<SidebarBack /g).length, 1);
   assert.match(sidebar, /<Show when=\{!phone\(\) && canGoBackHistory\(\)\}>\s*<SidebarBack focusTo=\{focusTo\} \/>/);
-  assert.match(source("asks/MobileInbox.tsx"), /<Page title="Inbox" titleEnd=/);
-  assert.match(source("settings/Settings.tsx"), /<Page title="Settings" layout="reading" class="us-page us-root">/);
-  assert.doesNotMatch(source("glance/HomeOverview.tsx"), /i-back|goBack/);
+  // But for a pop-out as narrow as a phone, with no dock under them (`rootBack`): every root draws that one, and only it.
+  const wide = source("shell/wideBack.ts");
+  assert.match(wide, /const wentOn = \(\): boolean => isPopoutWindow\(\) && behind\(\);/);
+  assert.match(wide, /export function rootBack\(\): \(\(\) => void\) \| undefined \{\s*return phone\(\) && wentOn\(\) \? goBackNow : undefined;/);
+  assert.match(source("asks/MobileInbox.tsx"), /<Page title="Inbox" root=\{!!rootBack\(\)\} back=\{rootBack\(\)\} backLabel=\{rootBackTo\(\)\} titleEnd=/);
+  assert.match(source("settings/Settings.tsx"), /<Page title="Settings" layout="reading" class="us-page us-root" root=\{!!rootBack\(\)\} back=\{rootBack\(\)\} backLabel=\{rootBackTo\(\)\}>/);
+  assert.match(source("usage/Usage.tsx"), /title="Usage"\s+layout="wide"\s+class="uu"\s+root=\{!!rootBack\(\)\}\s+back=\{rootBack\(\)\}/);
+  assert.match(source("runs/RoutineList.tsx"), /root=\{props\.project == null && !!rootBack\(\)\}\s+back=\{props\.project != null && phone\(\) \? \(\) => void goBack\(props\.home\) : rootBack\(\)\}/);
+  assert.match(source("glance/HomeOverview.tsx"), /<Show when=\{rootBack\(\)\}>\s*<button type="button" class="ib"/);
+  assert.match(source("files/Files.tsx"), /<Show when=\{rootBack\(\)\}>\s*<button type="button" class="u-ib u-bar-back"/);
+  assert.match(source("assistant/Assistant.tsx"), /<Show when=\{ctx\.detail\(\) \? detailBack\(\) : rootBack\(\)\}>/);
   const views = source("views/ViewsIndex.tsx");
-  assert.match(views, /back=\{phone\(\) && !props\.project \? undefined : \(\) => back\(\)\}/, "Home's Views none, a project's its own");
+  assert.match(views, /root=\{!props\.project && !!rootBack\(\)\}\s+back=\{phone\(\) && !props\.project \? rootBack\(\) : \(\) => back\(\)\}/, "Home's Views none, a project's its own");
   assert.match(views, /deskBack=\{listBack\(\)\}/);
+});
+
+test("a root with a Back keeps a root's title at the start; a pop-out says its project's name once (#71974)", () => {
+  // Said to the bar by what draws it, never guessed from a Back being there: a pushed screen's title stays centred.
+  assert.match(source("kit/Page.tsx"), /<header class="u-bar" data-under=\{under\(\) \? "1" : undefined\} data-root=\{props\.root \? "1" : undefined\}>/);
+  assert.match(source("files/Files.tsx"), /<header class="u-bar" data-root=\{rootBack\(\) \? "1" : undefined\}>/);
+  const kit = source("design/unified.css");
+  assert.match(kit, /\.u-bar\[data-root="1"\]:has\(> \.u-bar-back\) > \.u-bar-who \{\s*justify-items: start;\s*margin-inline-start: 4px;\s*text-align: start;/);
+  assert.match(kit, /\.u-bar\[data-root="1"\]:has\(> \.u-bar-back\) \.u-bar-t \{\s*font: var\(--u-t-title\);/);
+  // The window's bar names the project a thread or an ask is in, not on the project's own page.
+  assert.match(source("shell/PopoutBar.tsx"), /if \(screen\.kind === "overview" \|\| screen\.kind === "none" \|\| screen\.kind === "onboarding"\) return null;/);
+  // That page's bar there is Home's overview's: its line only with something under it.
+  assert.match(source("project/Project.tsx"), /<header class=\{\{ pgh: true, wrh: true, "ho-bar": pop \}\} data-under=\{pop && scrolled\(\) \? "1" : undefined\}>/);
 });
 
 test("the Terminal, whose keys take the dock's place, keeps its Back and what is behind it: never a screen with no way out", async () => {
@@ -593,6 +738,13 @@ test("the Terminal, whose keys take the dock's place, keeps its Back and what is
   assert.equal(R.goBack(HOME), true, "its bar's Back");
   flush();
   assert.deepEqual([R.place(), R.canGoBack()], [USAGE, false], "and stop at the root it was opened from");
+  // Opened cold, the one Back (Android's, an edge swipe) goes to Home, as its bar's does, and Home stops.
+  const alone = await opened(R.hashOf(SHELL));
+  alone.T.terminalOfferedBy(() => true);
+  assert.deepEqual([alone.R.canGoBack(), alone.R.backTarget()], [true, HOME]);
+  assert.equal(back(alone.R), true, "never out of the app");
+  assert.deepEqual([alone.R.place(), urls()], [HOME, ["#/"]], "written over the Terminal's own entry");
+  assert.deepEqual([alone.R.canGoBack(), alone.R.backTarget(), back(alone.R)], [false, null, false]);
   // Opened cold, its bar's Back goes to Home.
   const cold = await opened(R.hashOf(SHELL));
   cold.T.terminalOfferedBy(() => true);

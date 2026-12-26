@@ -540,9 +540,11 @@ test("the phone's Inbox: a root bar with no Back, at Home and in a project, two 
   // Its plain notice's sheet is the shared one (`NoticeDetailSheet`), the desktop's and the tablet's too.
   const src = code(read("asks/MobileInbox.tsx")) + code(read("asks/NoticeDetailSheet.tsx"));
   assert.match(code(read("asks/MobileInbox.tsx")), /import \{ Mark, NoticeDetailSheet, useNoticeFrom, useNoticePins \} from "\.\/NoticeDetailSheet";/);
-  // The kit's page, a root the dock opens (#62368): no Back, never out to a drawer over a ghost address.
-  assert.match(src, /<Page title="Inbox" titleEnd=/);
-  assert.doesNotMatch(src, /goBack|backLabel/);
+  // The kit's page, a root the dock opens (#62368): no Back of its own, never out to a drawer over a ghost address. Only
+  // `rootBack`'s, which a pop-out alone has (phone-root-back.test.mjs).
+  assert.match(src, /<Page title="Inbox" root=\{!!rootBack\(\)\} back=\{rootBack\(\)\} backLabel=\{rootBackTo\(\)\} titleEnd=/);
+  assert.equal(src.match(/\bback=|backLabel=/g).length, 2);
+  assert.doesNotMatch(src, /goBack\(/);
   assert.doesNotMatch(src, /setDrawer/);
   assert.ok(!/class="np/.test(src), "no combined count beside the title");
   // Owner (20 Dec 2026): a request row that gives no reason says no word, never "In the background" nor "Waiting on you".

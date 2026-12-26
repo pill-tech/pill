@@ -516,6 +516,20 @@ html[data-u-at="phone"] {
   .u-bar-who > .u-bar-t {
     max-width: 100%;
   }
+  /* A root that has a Back all the same (`root`, kit/Page.tsx: a pop-out this narrow): its title as every root's, 4px
+     after Back's box, as Overview's and the Assistant's. */
+  .u-bar[data-root="1"]:has(> .u-bar-back) {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+  .u-bar[data-root="1"]:has(> .u-bar-back) > .u-bar-who {
+    justify-items: start;
+    margin-inline-start: 4px;
+    text-align: start;
+  }
+  .u-bar[data-root="1"]:has(> .u-bar-back) .u-bar-t {
+    font: var(--u-t-title);
+    letter-spacing: -0.01em;
+  }
   /* A root screen: no Back, and its name starts on the page's edge in the title's voice. */
   .u-bar:not(:has(> .u-bar-back)) {
     grid-template-columns: minmax(0, 1fr) auto;

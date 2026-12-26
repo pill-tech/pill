@@ -16,6 +16,7 @@ import type { Row } from "@pill/sync";
 import { go, goBack, hashOf, phone } from "../route";
 import type { Place } from "../route";
 import { shownPreviousPlace } from "../shell/shownPlace";
+import { rootBack } from "../shell/wideBack";
 import { liveNames, placeLabel } from "../shell/backLabel";
 import { keepListScroll } from "../shell/listScroll";
 import { Ic, iso, str } from "../ui";
@@ -99,7 +100,8 @@ export function RoutineList(props: RoutineListProps): JSX.Element {
       titleId="b-h"
       layout="wide"
       class="rt-pane rt-listpg"
-      back={props.project != null && phone() ? () => void goBack(props.home) : undefined}
+      root={props.project == null && !!rootBack()}
+      back={props.project != null && phone() ? () => void goBack(props.home) : rootBack()}
       backLabel={placeLabel(shownPreviousPlace() ?? props.home, liveNames)}
       tools={
         <Show when={phone()} fallback={<Btn icon="i-plus" onClick={props.make}>New routine</Btn>}>

@@ -258,7 +258,7 @@ test("U1-Nav Stage 3 note: the dock is the one writer of html[data-u-dock]; a fl
   assert.match(foot, /setUp\(\(n\) => n \+ 1\);\s*return \(\) => void setUp\(\(n\) => Math\.max\(0, n - 1\)\);/);
   assert.match(dock, /import \{ dockOn \} from "\.\/dockOn";/);
   assert.match(dock, /export \{ dockOn \};/);
-  assert.match(source("shell/dockOn.ts"), /export const dockSettled = \(\): boolean => phone\(\) && dockState\(place\(\), phone\(\) && drawer\(\)\)\.shown && footsUp\(\) === 0;/);
+  assert.match(source("shell/dockOn.ts"), /export const dockSettled = \(\): boolean => phone\(\) && !isPopoutWindow\(\) && dockState\(place\(\), phone\(\) && drawer\(\)\)\.shown && footsUp\(\) === 0;/);
   assert.match(source("shell/dockOn.ts"), /export const dockOn = \(\): boolean => dockSettled\(\) \|\| \(phone\(\) && swipePeeking\(\)\);/, "drawn under a swipe back's peek too, whatever foot the finger is leaving");
   const writers = ["shell/Dock.tsx", "kit/PhoneFoot.tsx", "App.tsx", "kit/frame.ts", "kit/Toast.tsx"].filter((f) => /dataset\.uDock\s*=/.test(source(f)));
   assert.deepEqual(writers, ["shell/Dock.tsx"]);

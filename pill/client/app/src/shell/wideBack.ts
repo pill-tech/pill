@@ -9,15 +9,16 @@
 //   goes up to its list (`detailBack`, `wideDetailBack`).
 // - Top-level lists with the sidebar on screen never do: the sidebar is their way around (`listBack`).
 // - A pop-out window (`?popout=1`) has no sidebar to hold a Back, folded or not: gone on from the screen it was opened on,
-//   each of these shows its own (`wentOn`).
+//   each of these shows its own (`wentOn`). As narrow as a phone it has no dock either, so there a root shows one too
+//   (`rootBack`).
 //
 // `wideBack` and `wideDetailBack` are read from the screen shown (`shownPlace`), never the live address: a screen still
 // drawn while a move waits on its thread keeps its Back as it was.
 
-import { phone } from "../route";
+import { back, phone } from "../route";
 import { isPopoutWindow } from "./popoutDesktop";
 import { sidebarOff } from "./SidebarResize";
-import { backTarget } from "./backLabel";
+import { backTarget, liveNames, placeLabel } from "./backLabel";
 import { shownPreviousPlace, shownUpOf } from "./shownPlace";
 
 /** The screen shown has one of this session behind it, so the sidebar's header holds its Back. */
@@ -61,4 +62,18 @@ export function paneBack(): boolean {
  */
 export function listBack(): boolean {
   return !phone() && (sidebarOff() || wentOn()) && !!backTarget();
+}
+
+const goBackNow = (): void => void back();
+/**
+ * What the Back of a phone's root (the Inbox, Settings, what More opens) does, or none: a phone's is a root with the dock
+ * under it. Only a pop-out as narrow as a phone, gone on to it from another screen (Search, a shortcut), has one.
+ */
+export function rootBack(): (() => void) | undefined {
+  return phone() && wentOn() ? goBackNow : undefined;
+}
+/** Where that Back goes, by name ("Inbox", a thread's title): empty with none. */
+export function rootBackTo(): string {
+  const to = rootBack() && backTarget();
+  return to ? placeLabel(to, liveNames) : "";
 }

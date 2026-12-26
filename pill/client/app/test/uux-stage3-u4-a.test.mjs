@@ -85,8 +85,9 @@ test("R2: the Assistant's model lives in the bar, right before Pre-approve; the 
   const bar = a.slice(a.indexOf("const bar = (tabs"), a.indexOf("return (\n    <AssistantContext"));
   assert.ok(bar.indexOf("<AssistantModelPicker") > 0 && bar.indexOf("<AssistantModelPicker") < bar.indexOf("Pre-approve"), "model, then Pre-approve");
   assert.ok(bar.indexOf("{tabs}") > bar.indexOf("<h1") && bar.indexOf("{tabs}") < bar.indexOf("<AssistantModelPicker"), "name, tabs, model");
-  // Beside the sidebar's own Back (desktop and iPad), none of its own (`detailBack`, #38479).
-  assert.match(bar, /<Show when=\{ctx\.detail\(\) && detailBack\(\)\}>\s*<button type="button" class="ib" aria-label=\{backName\(\)\} title=\{backName\(\)\}/, "Back only from what is open, named for where it goes");
+  // Beside the sidebar's own Back (desktop and iPad), none of its own (`detailBack`, #38479); the root's is a pop-out's
+  // alone (`rootBack`, phone-root-back.test.mjs).
+  assert.match(bar, /<Show when=\{ctx\.detail\(\) \? detailBack\(\) : rootBack\(\)\}>\s*<button type="button" class="ib" aria-label=\{backName\(\)\} title=\{backName\(\)\}/, "Back from what is open, and from the root in a pop-out alone, named for where it goes");
   assert.match(a, /goBack\(listPlace\(\)\);/, "the app's one Back: where it was opened from, else the tab's list");
   assert.doesNotMatch(bar, /setDrawer\(true\)/, "the root is a root screen: no Back to a drawer");
   assert.match(bar, /when=\{stack\(\)\}/, "under 832px of pane Pre-approve is an icon button with the same name");

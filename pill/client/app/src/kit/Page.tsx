@@ -24,6 +24,11 @@ export interface PageProps {
   back?: string | (() => void);
   /** Where Back goes, in words, for its name: "Settings" makes "Back to Settings". */
   backLabel?: string;
+  /**
+   * On the phone, a root that has a Back all the same (`rootBack`, shell/wideBack.ts: a pop-out as narrow as one): it keeps
+   * a root's title, at the start, and only moves over for its Back. A pushed screen's is centred, in the bar's voice.
+   */
+  root?: boolean;
   /** On the desktop too (ruling 32). */
   deskBack?: boolean;
   tools?: JSX.Element;
@@ -65,7 +70,7 @@ export function Page(props: PageProps): JSX.Element {
     );
   return (
     <section class={props.class ? `u-page ${props.class}` : "u-page"} data-layout={props.layout ?? "wide"} ref={(el) => props.ref?.(el)}>
-      <header class="u-bar" data-under={under() ? "1" : undefined}>
+      <header class="u-bar" data-under={under() ? "1" : undefined} data-root={props.root ? "1" : undefined}>
         <Show when={showBack()}>
           <Show
             when={typeof props.back === "string" ? (props.back as string) : null}

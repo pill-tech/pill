@@ -12,6 +12,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { BAR, assistantFaults, pobFaults, popoutFaults, wikiFaults } from "./phone-root-back-read.mjs";
 
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
 const skip = !(existsSync(HUB) && process.env.CHROME) && "no release pill-hub or CHROME";
@@ -21,7 +22,7 @@ const rows = (hub, kind) => JSON.parse(execFileSync(HUB, ["get", "rows", J({ kin
 const P = (project, screen) => ({ project, screen });
 
 /** The demo in a window under a finger (or a mouse), loaded at `hash`, with what the tests press and read. */
-async function opened(t, { width = 390, height = 844, finger = true, hash = "#/", features = null } = {}) {
+async function opened(t, { width = 390, height = 844, finger = true, hash = "#/", features = null, popout = false } = {}) {
   const { openApp } = await import("./browser.mjs");
   const { withHubEnv } = await import("./integrations-live-node.mjs");
   const start = () => openApp({ width, height, hover: !finger, signal: t.signal });
@@ -37,7 +38,7 @@ async function opened(t, { width = 390, height = 844, finger = true, hash = "#/"
   assert.ok(mine.length > 1 && other, "two threads of the project's and one of another's");
   const load = async (at) => {
     // The query is another each time, so the address is loaded, never only its hash changed.
-    await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/?at=${Date.now()}${at}` });
+    await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/?${popout ? "popout=1&" : ""}at=${Date.now()}${at}` });
     await app.until(`typeof __pill !== 'undefined' && !!document.querySelector('.app.r27 > :is(.col, .main, .th)') && __pill.the().status.caughtUp`, 30_000);
     if (finger) await app.until(`matchMedia('(pointer: coarse)').matches`, 5000);
   };
@@ -197,7 +198,7 @@ describe("a phone's roots", { concurrency: 3 }, () => {
     }
   });
 
-  test("the Terminal, opened from More with no dock under it: its Back goes to the root it was opened from, and an edge swipe too; cold, to Home", { skip }, async (t) => {
+  test("the Terminal, opened from More with no dock under it: its Back goes to the root it was opened from, and an edge swipe too; cold, each to Home", { skip }, async (t) => {
     const { app, go, load, wait, backs, swipe } = await opened(t, { features: "terminal" });
     try {
       const TERM = P(null, { kind: "terminal" });
@@ -214,11 +215,18 @@ describe("a phone's roots", { concurrency: 3 }, () => {
         await sleep(400);
         assert.deepEqual([await backs(), await app.run(`__pill.nav.back()`)], [[], false], "then the root");
       }
-      await load("#/terminal");
-      await app.until(up, 15_000);
-      await press();
-      await wait("#/", "opened cold, its Back");
-      assert.equal(await app.run(`!!document.querySelector('.u-dock')?.checkVisibility()`), true, "Home, with its dock");
+      for (const how of ["its Back", "a swipe", "Android's Back"]) {
+        await load("#/terminal");
+        await app.until(up, 15_000);
+        await sleep(400);
+        if (how === "a swipe") await swipe();
+        else if (how === "its Back") await press();
+        else assert.equal(await app.run(`__pill.nav.back()`), true, "never out of the app");
+        await wait("#/", `opened cold, ${how}`);
+        await sleep(400);
+        assert.equal(await app.run(`!!document.querySelector('.u-dock')?.checkVisibility()`), true, `${how}: Home, with its dock`);
+        assert.equal(await app.run(`__pill.nav.back()`), false, `${how}: and stop`);
+      }
     } finally {
       await app.close();
     }
@@ -246,10 +254,113 @@ describe("a phone's roots", { concurrency: 3 }, () => {
         assert.equal(await app.run(`__pill.nav.back()`), true);
         await wait(list, "and Back from it goes where it did");
       }
+      // Come back to by a Back the browser is slow to land: Files, put up at once, asks what is behind once it has.
+      await go(P(project, { kind: "none" }));
+      await go(A);
+      await app.run(`(window.__go = history.go, history.go = (n) => void setTimeout(() => window.__go.call(history, n), 300), true)`);
+      const before = await index();
+      await press(FILE, P(project, { kind: "roles" }));
+      await sleep(300);
+      assert.equal(await app.run(`__pill.nav.back()`), true, "from the project's Roles");
+      await wait(thread, "back on the thread, once the step landed");
+      await app.until(`(${said}).includes("Machine not available. notes.md not opened.")`, 5000);
+      await sleep(700);
+      assert.deepEqual([await at(), await index()], [thread, before], "on its own entry");
+      assert.equal(await app.run(`(history.go = window.__go, __pill.nav.back())`), true);
+      await wait(list, "and Back from it goes where it did");
       await load(await hashOf(FILE));
       await app.until(`location.hash.startsWith('#/files/nod_') && !location.hash.includes(${J(FILE.screen.node)})`, 10_000).catch(async (e) => assert.fail(`${e.message}: ${await at()}`));
       await sleep(300);
       assert.deepEqual([await backs(), await app.run(`__pill.nav.back()`)], [[], false], "a machine's root");
+    } finally {
+      await app.close();
+    }
+  });
+
+  test("the Assistant's bar and a project's Wiki's on a phone, either way round: on the other bars' edges", { skip }, async (t) => {
+    const { app, project, go } = await opened(t);
+    try {
+      for (const dir of ["ltr", "rtl"]) {
+        await app.run(`(document.documentElement.dir = ${J(dir)}, true)`);
+        await go(P(null, { kind: "assistant" }));
+        await app.until(`!!document.querySelector('.asx .amh .amm .u-mp-chip') && !!document.querySelector('.asx .amh .atabs')`, 10_000);
+        assert.deepEqual(assistantFaults(await app.run(BAR)), [], `the Assistant, ${dir}`);
+        await go(P(project, { kind: "views" }));
+        const views = await app.run(BAR);
+        await go(P(project, { kind: "wiki" }));
+        await app.until(`!!document.querySelector('.wk .wk-bar .wk-new') && !!document.querySelector('.wk .wk-search')`, 10_000);
+        assert.deepEqual(wikiFaults(await app.run(BAR), views), [], `the Wiki, ${dir}`);
+      }
+      await app.run(`(document.documentElement.dir = 'ltr', document.querySelector('.wk .wk-bar .wk-new').click(), true)`);
+      await app.until(`document.querySelector('.wk .wk-bar .wk-pushn')?.textContent === 'New doc'`, 10_000);
+      assert.deepEqual(await app.run(`(() => { const h = document.querySelector('.wk .wk-bar .wk-pushn'); let after = h, tools = 0; while ((after = after.nextElementSibling)) if (after.checkVisibility()) tools++; return [tools, innerWidth - h.getBoundingClientRect().right, getComputedStyle(h).paddingInlineEnd]; })()`), [0, 0, "16px"], "with no tool after it, its name keeps the gutter");
+    } finally {
+      await app.close();
+    }
+  });
+
+  test("a pop-out 480px wide, with no dock: every root gone on to from its thread has a Back there; the first screen none", { skip }, async (t) => {
+    const { app, project, A, load, go, backs, wait, hashOf } = await opened(t, { width: 480, height: 800, finger: false, popout: true });
+    try {
+      const thread = await hashOf(A);
+      await load(thread);
+      const called = rows(app.hub, "project").find((p) => p.id === project).name;
+      const inThread = await app.run(BAR);
+      assert.deepEqual([pobFaults(inThread), inThread.pob.toks.length, inThread.pob.projects], [[], 2, [called]], "a thread's window: what it is and its project");
+      assert.deepEqual(await app.run(`(() => { const a = document.querySelector('.app.r27'); return [a.classList.contains('popout'), a.classList.contains('phn'), !!document.querySelector('.u-dock')]; })()`), [true, true, false]);
+      for (const [name, root] of Object.entries(roots(project))) {
+        await go(A);
+        await go(root);
+        await app.until(`!!document.querySelector('.app.r27 > .main h1')?.checkVisibility()`, 10_000).catch(() => assert.fail(`${name}: an empty window`));
+        const names = await backs();
+        assert.equal(names.length, 1, `${name}: one Back, ${J(names)}`);
+        assert.match(names[0], /^Back to \S/, name);
+        const m = await app.run(`(() => { const a = document.querySelector('.app.r27'), b = [...a.querySelectorAll('[aria-label^="Back to"]')].find((e) => e.checkVisibility()), r = b.getBoundingClientRect(), s = b.querySelector('svg').getBoundingClientRect(); return { bar: document.querySelector('.pob').getBoundingClientRect().height, foot: getComputedStyle(a).paddingBottom, wide: document.documentElement.scrollWidth - innerWidth, box: [Math.round(r.width), Math.round(r.height)], left: r.left, glyph: s.left }; })()`);
+        assert.equal(m.bar, 36, `${name}: the window's bar at its full height`);
+        assert.equal(m.foot, "0px", `${name}: no room kept for a dock`);
+        assert.ok(m.wide <= 0 && m.left >= 0 && m.box[0] >= 32 && m.box[1] >= 32, `${name}: ${J(m)}`);
+        // One bar for them all: a root's title beside Back, the window's bar naming a project its page does not.
+        const own = { project: name === "a project's Inbox" ? called : null };
+        assert.deepEqual(popoutFaults(await app.run(BAR), own), [], name);
+        if (name === "a project's list") {
+          assert.equal(await app.run(`document.querySelector('.app.r27 > .main h1').textContent.trim()`), called, "the page's own title says it");
+          const line = async (top) => (await app.run(`(document.querySelector('.app.r27 > .main').scrollTop = ${top}, true)`), await sleep(400), (await app.run(BAR)).line);
+          assert.deepEqual([await line(200), await line(0)], [true, false], "its bar's line, only with something under it");
+        }
+        await app.run(`([...document.querySelectorAll('.app.r27 [aria-label^="Back to"]')].find((e) => e.checkVisibility()).click(), true)`);
+        await wait(thread, `${name}: Back`);
+        await sleep(250);
+      }
+      // A project's icon in the window's bar, whichever kind it is: a picture, a glyph, its letter, a capsule.
+      const { cmd } = await import("./deliverables-seed.mjs");
+      const KIND = `(() => { const i = document.querySelector('.pob .pob-pi'); return !i ? null : i.matches('.cap') ? 'capsule' : i.matches('.ltr') ? 'letter' : i.matches('img') ? 'picture' : 'glyph'; })()`;
+      const kinds = new Set();
+      for (const p of rows(app.hub, "project").filter((p) => app.world.projects.includes(p.id))) {
+        const want = p.icon?.kind ?? "letter";
+        await go(P(p.id, { kind: "needs" }));
+        await app.until(`${KIND} === ${J(want)}`, 10_000);
+        assert.deepEqual(pobFaults(await app.run(BAR)), [], `${p.name}: ${want}`);
+        kinds.add(want);
+      }
+      assert.deepEqual([...kinds].sort(), ["glyph", "letter", "picture"]);
+      cmd(app.hub, "project.set_icon", { project, icon: { kind: "glyph", glyph: "capsule_butter" } });
+      await go(P(project, { kind: "needs" }));
+      await app.until(`${KIND} === 'capsule'`, 10_000);
+      assert.deepEqual(pobFaults(await app.run(BAR)), [], "a capsule");
+      // As wide as a thread's own window opens: the same flat pills, and the project's page names it once there too.
+      await app.send("Emulation.setDeviceMetricsOverride", { width: 880, height: 800, deviceScaleFactor: 0, mobile: false });
+      await load(thread);
+      const open = await app.run(BAR);
+      assert.deepEqual([await app.run(`document.querySelector('.app.r27').classList.contains('phn')`), pobFaults(open, { wide: true }), open.pob.toks.length, open.pob.projects], [false, [], 2, [called]], "a wide window");
+      await go(P(project, { kind: "none" }));
+      assert.deepEqual((await app.run(BAR)).pob.projects, [], "the project's own page, wide");
+      await app.send("Emulation.setDeviceMetricsOverride", { width: 480, height: 800, deviceScaleFactor: 0, mobile: true });
+      // Opened on a root, or gone up to one with nothing behind: no Back, and never a blank window.
+      for (const root of [P(null, { kind: "needs" }), P(null, { kind: "settings-page" }), P(project, { kind: "none" }), P(null, { kind: "none" })]) {
+        await load(await hashOf(root));
+        await app.until(`!!document.querySelector('.app.r27 > .main h1')?.checkVisibility()`, 10_000);
+        assert.deepEqual([await backs(), await app.run(`__pill.nav.back()`)], [[], false], J(root));
+      }
     } finally {
       await app.close();
     }

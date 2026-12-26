@@ -16,6 +16,7 @@ import { dimName } from "@pill/sync";
 import { Btn, Empty, Facts, Fail, IconBtn, List, Menu, Note, Page, Row, Sec, Seg, Skeleton, Toggle } from "../kit";
 import { useModel } from "../model";
 import { USAGE_RANGES, go, lastTraversalAt, phone } from "../route";
+import { rootBack, rootBackTo } from "../shell/wideBack";
 import { shownScreen } from "../shell/shownPlace";
 import { status, useRows } from "../sync";
 import { mode } from "../theme";
@@ -506,6 +507,9 @@ export function Usage(): JSX.Element {
         title="Usage"
         layout="wide"
         class="uu"
+        root={!!rootBack()}
+        back={rootBack()}
+        backLabel={rootBackTo()}
         tools={
           <Show when={canShare()}>
             <Show when={phone()} fallback={<Btn icon="i-upl" aria-haspopup="dialog" onClick={() => setSharing(true)}>Share</Btn>}>

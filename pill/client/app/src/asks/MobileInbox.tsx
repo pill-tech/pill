@@ -1,5 +1,5 @@
 // The Inbox on a phone (16 Dec 2026): its own screen, not the desktop's table
-// pressed into a card. A root screen's bar (no Back, at Home and in a project),
+// pressed into a card. A root screen's bar (no Back, at Home and in a project, but in a pop-out: `rootBack`),
 // two tabs under it, Asks and Notices, each with its exact count (Asks is the Dock's), and a flat list of rows on the
 // ground, one hairline between them. Every row reads the same three lines on one 13px scale: who and when, the title (two
 // lines at most), then the answer its tick would send or why none (an ask), or the rest of its words (a notice).
@@ -25,6 +25,7 @@ import { Page } from "../kit/Page";
 import { folded as foldOf } from "../kit/say";
 import { Ic, cap, str } from "../ui";
 import { SnoozeMenu, ThreadActions, presets, snoozeSaid, snoozedUntil, wakeLabel, restore } from "../shell/settle";
+import { rootBack, rootBackTo } from "../shell/wideBack";
 import { SwipeLead, swipeLeadFull } from "../kit/SwipeLead";
 import { hapticTick } from "../platform/haptics";
 import { swipeable } from "../shell/swipe";
@@ -192,7 +193,7 @@ export function MobileInbox(props: MobileInboxProps): JSX.Element {
 
   return (
     <div class="main akn mbi">
-      <Page title="Inbox" titleEnd={<InboxScopePicker project={props.where} />} tools={tools()} layout="full" class="mbi-page">
+      <Page title="Inbox" root={!!rootBack()} back={rootBack()} backLabel={rootBackTo()} titleEnd={<InboxScopePicker project={props.where} />} tools={tools()} layout="full" class="mbi-page">
         {/* The tabs stand still under the bar; only the list under them scrolls (the kit's `.u-body`, on its column). The
             picked tab's own action is at their end: beside the tab list, never in it (a tab list holds tabs alone). */}
         <div class="mbi-body">

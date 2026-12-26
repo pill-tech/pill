@@ -1,5 +1,5 @@
 // A pop-out window's one bar (Wave N3, `?popout=1`): what it shows as a token (Deliverable, Inbox Ask, Thread) and the
-// project it is in, then "Open in main". The system's own title bar is above it (the desktop app keeps the native
+// project it is in (not on the project's own page, whose title says it), then "Open in main". The system's own title bar is above it (the desktop app keeps the native
 // chrome), so the bar has no close button and no title of its own; the surface under it is the screen itself.
 
 import { Show, createMemo } from "solid-js";
@@ -14,7 +14,8 @@ export function PopoutBar(): JSX.Element {
   const route = () => hashOf(place());
   const kind = () => popoutKindOf(route());
   const project = createMemo(() => {
-    const id = place().project;
+    const { project: id, screen } = place();
+    if (screen.kind === "overview" || screen.kind === "none" || screen.kind === "onboarding") return null;
     return id ? (m.projects().find((p) => str(p.id) === id) ?? null) : null;
   });
   return (

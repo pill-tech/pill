@@ -8,10 +8,13 @@
 // opened on their own is read under the project's Agent discussions (its
 // menu), not here (UNIFIED_SPEC 7.5, A14).
 
-import { For, Show, createMemo } from "solid-js";
+import { For, Show, createMemo, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { OTHER_OUTCOME, go, goBack, phone, previousPlace, type Place } from "../route";
 import { backLabelFor, liveNames } from "../shell/backLabel";
+import { shownScreen } from "../shell/shownPlace";
+import { isPopoutWindow } from "../shell/popoutDesktop";
+import { rootBack } from "../shell/wideBack";
 import { status, usePage, useRow, useRows } from "../sync";
 import { Composer } from "../thread/Composer";
 import { dragProps } from "../attach/drag";
@@ -75,16 +78,23 @@ export function Project(props: { id: string }): JSX.Element {
   // Back to where the project was opened from; with nothing behind it in this session, the project's own list (a
   // phone's, which this page is opened from: its parent, as `route.ts` says of `overview`).
   const list = (): Place => ({ project: props.id, screen: { kind: "none" } });
+  // In a pop-out as narrow as a phone the page is that list too (`App.tsx`): Back there only to the screen it was come to from.
+  const backs = () => shownScreen().kind === "overview" || !!rootBack();
   const backSays = () => backLabelFor(previousPlace() ?? list(), liveNames);
+  // There its bar stands as a root's, Home's overview's beside it: its line only with something under it.
+  const pop = isPopoutWindow();
+  const [scrolled, setScrolled] = createSignal(false);
   return (
-    <div class="main nar dk s10e pjo" aria-labelledby="pj-t">
+    <div class="main nar dk s10e pjo" aria-labelledby="pj-t" onScroll={(e) => pop && setScrolled(e.currentTarget.scrollTop > 2)}>
       <Show
         when={!phone()}
         fallback={
-          <header class="pgh wrh">
-            <button type="button" class="ib" aria-label={backSays()} title={backSays()} onClick={() => void goBack(list())}>
-              <Ic i="i-back" />
-            </button>
+          <header class={{ pgh: true, wrh: true, "ho-bar": pop }} data-under={pop && scrolled() ? "1" : undefined}>
+            <Show when={backs()}>
+              <button type="button" class="ib" aria-label={backSays()} title={backSays()} onClick={() => void goBack(list())}>
+                <Ic i="i-back" />
+              </button>
+            </Show>
             <h1 class="tt who" id="pj-t">
               {name()}
             </h1>

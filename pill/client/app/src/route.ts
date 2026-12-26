@@ -7,6 +7,7 @@ import { the, warm } from "./sync";
 import { onboardingFromParts, onboardingPath } from "./onboarding/state";
 import type { OnboardingStep } from "./onboarding/data";
 import { docked, isRoot } from "./shell/dock";
+import { isPopoutWindow } from "./shell/popoutDesktop";
 import { isMobileViewport } from "./thread/deskState";
 import { parentOf as folderOf } from "./files/explorer";
 import { entryShown } from "./shell/historyEntry";
@@ -636,7 +637,7 @@ export function replaceAddress(url: string): void {
  */
 const NAV_KEY = "pill.nav.stack.v1";
 /** `under`: what an entry was opened under, by its index, as addresses nearest first (left out by an older copy). */
-type KeptStack = { opened: string; entries: string[]; base: number; cursor: number; high: number; jumped: number[]; under?: Array<[number, string[]]> };
+type KeptStack = { opened: string; entries: string[]; base: number; cursor: number; high: number; jumped: number[]; under?: Array<[number, string[]]>; stood?: Array<[number, number]> };
 /** `Under` as the addresses it holds, nearest first, and back: at most `UNDER_MAX`. */
 function underAddresses(u: Under | null | undefined): string[] {
   const out: string[] = [];
@@ -658,7 +659,7 @@ function storage(): Storage | null {
 function persist(): void {
   if (!entries.length) return;
   try {
-    storage()?.setItem(NAV_KEY, JSON.stringify({ opened, entries, base, cursor, high, jumped: [...jumped], under: [...beneath].map(([i, u]): [number, string[]] => [i, underAddresses(u)]) } satisfies KeptStack));
+    storage()?.setItem(NAV_KEY, JSON.stringify({ opened, entries, base, cursor, high, jumped: [...jumped], under: [...beneath].map(([i, u]): [number, string[]] => [i, underAddresses(u)]), stood: [...stood] } satisfies KeptStack));
   } catch {
     // Full or refused: the stack lives on in this load alone.
   }
@@ -708,6 +709,9 @@ function hydrate(): boolean {
     if (!Number.isSafeInteger(i) || i < base || i >= base + entries.length) continue;
     if (Array.isArray(all) && all.length && all.every((a) => typeof a === "string" && a.startsWith("#/"))) setBeneath(i, underOfAddresses(all));
   }
+  // Entries of a stack let go are still the browser's: which way one is from here is read after a reload too.
+  stood.clear();
+  for (const e of Array.isArray(k.stood) ? k.stood : []) if (Array.isArray(e) && Number.isSafeInteger(e[0]) && Number.isSafeInteger(e[1])) stood.set(e[0], e[1]);
   return true;
 }
 
@@ -778,13 +782,18 @@ export function canGoForwardHistory(): boolean {
   return entryAt(cursor + 1) !== undefined;
 }
 /**
- * Whether the screen shown is a root of the phone (`docked`: Home, a project's list, the Inbox, what More opens): no Back
+ * Whether `p` is where a phone's stack starts again (`docked`). Never in a pop-out as narrow as a phone: it draws no dock
+ * (`App.tsx`), so a root come to there keeps the screen behind it, and its Back.
+ */
+const bounded = (p: Place): boolean => phone() && !isPopoutWindow() && docked(p);
+/**
+ * Whether the screen shown is a root of the phone (`bounded`: Home, a project's list, the Inbox, what More opens): no Back
  * leaves it, whatever the stack holds (one built on a desktop's window since narrowed), nor while a step to it is still
  * landing. Read from the address last put up (`shown`): a place set a moment ago may not be read back yet.
  */
 function atPhoneRoot(): boolean {
   place();
-  return phone() && docked(parse(shown));
+  return bounded(parse(shown));
 }
 /**
  * Back to the screen this one was opened from (the browser's own Back), or, with none behind it in this session (an
@@ -824,7 +833,7 @@ export function closeTo(target: Place, owns: Owns): void {
  * Whether a close steps back over a flow of `k` entries onto its first, `target` written over it (`closeOverFlow`). Never
  * to a phone's root, which goes back to the stack's first (`toRoot`).
  */
-const overFlow = (k: number, next: Place): boolean => k >= 2 && !(phone() && docked(next)) && entryAt(cursor - k) !== write(next);
+const overFlow = (k: number, next: Place): boolean => k >= 2 && !bounded(next) && entryAt(cursor - k) !== write(next);
 /**
  * `closeTo` over a flow, once the screen shown may be left: back to the flow's first entry in one step and `target`
  * written over it, so none of the flow stays behind to reopen. The place goes straight to `target` (the screens stepped
@@ -1053,8 +1062,8 @@ export function upOf(p: Place, under: Under | null = write(p) === shown ? curren
  * root the dock or More opens, whatever is behind it). In order: a step already on its way takes it (none is asked twice);
  * nothing with the phone's drawer on screen (a root: never the hidden history behind it);
  * back to the screen this one was opened from in this session (the browser's own entry); up to the screen above
- * (`parentOf`, written over the screen's own entry so the two never loop); on a phone, out of a screen no list holds to
- * its project's or Home's list, written over too.
+ * (`parentOf`, written over the screen's own entry so the two never loop); on a phone, out of a screen no list holds (the
+ * Terminal, a root with no dock, too) to its project's or Home's list, written over too.
  */
 function backMove(): (() => void) | null {
   if (atPhoneRoot()) return null;
@@ -1064,7 +1073,7 @@ function backMove(): (() => void) | null {
   const here = place();
   const up = upOf(here);
   if (up) return () => goUp(up);
-  if (phone() && !isRoot(here) && !TOP_SCREENS.has(here.screen.kind)) return () => goUp({ project: here.project, screen: { kind: "none" } });
+  if (phone() && !docked(here) && !TOP_SCREENS.has(here.screen.kind)) return () => goUp({ project: here.project, screen: { kind: "none" } });
   return null;
 }
 
@@ -1082,7 +1091,7 @@ export function backTarget(): Place | null {
   const here = place();
   const up = upOf(here);
   if (up) return moved(up);
-  if (phone() && !isRoot(here) && !TOP_SCREENS.has(here.screen.kind)) return { project: here.project, screen: { kind: "none" } };
+  if (phone() && !docked(here) && !TOP_SCREENS.has(here.screen.kind)) return { project: here.project, screen: { kind: "none" } };
   return null;
 }
 
@@ -1196,9 +1205,18 @@ function navigated(from: Place, to: Place, { at = cursor, ...how }: { step?: num
 /** `reset`: a phone's root on its way to the stack's first entry (`toRoot`): `then` is the whole stack once it lands. */
 let stepping: { to: string; timer: ReturnType<typeof setTimeout>; left: boolean; then?: string; kept?: boolean; by?: number; on?: number; reset?: boolean; under?: Under | null } | null = null;
 let waiting: Array<[Place, GoOpts | undefined]> = [];
+let landings: Array<() => void> = [];
 /** Whether a step through the history is on its way: the address (never the place) still reads as it was. */
 export function stepInFlight(): boolean {
   return stepping !== null;
+}
+/**
+ * Runs `fn` once no step is on its way: now, or as the one in flight lands, before the moves asked meanwhile. For a
+ * screen that has to read the stack behind it but may be put up before the browser is on its entry (Files).
+ */
+export function afterStep(fn: () => void): void {
+  if (stepping) landings.push(fn);
+  else fn();
 }
 /**
  * How many entries the screen up is from the one the browser still stands on: a step's own count from when its screen is
@@ -1234,6 +1252,17 @@ function landed(): void {
   }
   // Its screen was up before it landed (`shownEntry`): what is behind it is read from the cursor again.
   if (left) told();
+  const ready = landings;
+  landings = [];
+  // One that starts a step of its own: the rest, and the moves below, wait for that one. One that throws never stops the
+  // others, nor the moves.
+  for (const fn of ready) {
+    try {
+      afterStep(fn);
+    } catch (err) {
+      console.error("What waited for a step to land failed:", err);
+    }
+  }
   const moves = waiting;
   waiting = [];
   for (const [to, opts] of moves) go(to, opts);
@@ -1912,7 +1941,7 @@ function leaving(next: Place, moved: boolean): void {
  * place (the next ask, another Assistant tab) or a choice that only narrows what one screen shows (a range). A
  * `replace` onto the very screen behind (a close back to where it was opened from) steps back to it instead, so the
  * stack never holds the same screen twice in a row. A screen's own Back goes through `goBack`, never `go` to its parent.
- * On a phone a root (`docked`: what the dock, the rail and More open) starts the stack again: the screens opened from it
+ * On a phone a root (`bounded`: what the dock, the rail and More open) starts the stack again: the screens opened from it
  * go back to it, and there Back stops (`toRoot`).
  */
 export type GoOpts = {
@@ -1982,7 +2011,7 @@ function goNow(to: Place, opts?: GoOpts, behind = 1): void {
   const from = write(parse(location.hash));
   const at = write(next);
   // A root of the phone has nothing behind it: opened from anywhere, it is all the stack holds (`toRoot`).
-  const root = phone() && docked(next);
+  const root = bounded(next);
   // A replace onto the screen `behind` entries back (the one behind, or past a flow `closeTo` closes) steps back to it.
   const onto = at !== from && !!opts?.replace && cursor - behind >= base && entryAt(cursor - behind) === at && (!root || cursor - behind === base);
   // Read before the screen left is told: it takes back what it said as it goes. A step back onto an entry keeps that one's.
@@ -2064,7 +2093,7 @@ export function replacePlace(to: Place): void {
     stepping.then = at;
     return void told();
   }
-  if (phone() && docked(next)) return toRoot(at);
+  if (bounded(next)) return toRoot(at);
   entries[cursor - base] = at;
   history.replaceState(stamp(at), "", at);
   told();
