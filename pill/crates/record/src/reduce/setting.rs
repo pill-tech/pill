@@ -5800,6 +5800,10 @@ pub(crate) fn asked_part(ctx: &mut Ctx, row: &Thread, command: &Command, project
     let program_ask = matches!(command, Command::RoutineCreate(_) | Command::RoutineUpdate(_)) && runs_new_code(ctx, command)?;
     let blocks = if program_ask {
         super::routine::programs_ask_blocks(ctx, command)?
+    } else if let Some((_, facts)) = super::plain::plugin_facts(ctx, command)? {
+        // What a plugin runs, long lists as they are, never cut as a fact's
+        // value is.
+        super::native_ask_blocks::plugin_ask(&facts)
     } else {
         super::native_ask_blocks::setting(command, &shown, &sandbox, place.as_deref(), folder.as_deref())
     };
@@ -5969,11 +5973,14 @@ fn without_probe(command: &Command) -> Command {
 
 /// A connection command without its reader's text, which the hub sets
 /// beside where it keeps it only for the ask to show: the ask replays it,
-/// and a row keeps only where the text is kept.
+/// and a row keeps only where the text is kept. So is a plugin's command
+/// without what the hub read of it for the ask's words alone.
 fn without_reader_text(command: &Command) -> Command {
     match command {
         Command::ConnectionMake(a) => Command::ConnectionMake(ConnectionMake { reader_text: None, ..a.clone() }),
         Command::ConnectionUpdate(a) => Command::ConnectionUpdate(ConnectionUpdate { reader_text: None, ..a.clone() }),
+        Command::IntegrationPluginAdd(a) => Command::IntegrationPluginAdd(IntegrationPluginAdd { preview: None, ..a.clone() }),
+        Command::IntegrationPluginApprove(a) => Command::IntegrationPluginApprove(IntegrationPluginApprove { preview: None, ..a.clone() }),
         other => other.clone(),
     }
 }

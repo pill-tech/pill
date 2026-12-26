@@ -1348,10 +1348,69 @@ pub struct IntegrationPluginAdd {
     /// Who wrote it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub written_by: Option<String>,
+    /// The file's real path on that machine, every link followed, and the
+    /// hash of what it held, as the member's ask showed them: set by the hub
+    /// as the thread asks ([`crate::hub_filled`]), whatever the caller said,
+    /// and apart from the hash the caller checked. His yes to another file,
+    /// or one changed since, is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub canonical_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub pinned_sha256: Option<String>,
+    /// What the hub read in the file as the thread asked, for the member's
+    /// ask alone: never sent by a caller, never kept.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub preview: Option<Box<PluginAskPreview>>,
 }
 
-/// `integration.plugin_approve` or `integration.plugin_remove`, as a
-/// thread asks for it: one of the owner's plugins, by its id.
+/// `integration.plugin_approve`, as a thread asks for it: one of the
+/// owner's plugins, by its id.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct IntegrationPluginApprove {
+    pub plugin: String,
+    /// The hash of the manifest the member's ask showed, the machine it is
+    /// on and its file there, set by the hub as the thread asks
+    /// ([`crate::hub_filled`]), whatever the caller said: his yes to one
+    /// changed or added from elsewhere since is refused. A script the
+    /// manifest names is found beside its file, so the same manifest from
+    /// another folder or machine is another plugin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub manifest_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub node: Option<NodeId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub file: Option<String>,
+    /// What the hub keeps of the plugin as the thread asked, for the
+    /// member's ask alone: never sent by a caller, never kept.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub preview: Option<Box<PluginAskPreview>>,
+}
+
+/// One of the owner's plugins as the hub read it when a thread asked to add
+/// or approve it: what the member's ask says it is and runs. Only ever
+/// passed within the hub, from its check to the record's words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginAskPreview {
+    /// Its name and id, as its manifest writes them.
+    pub name: String,
+    pub id: String,
+    /// The machine its file is on, and the file's real path there.
+    pub node: NodeId,
+    pub file: String,
+    /// `sha256:` and the 64 hex characters of the manifest's hash.
+    pub manifest_sha256: String,
+    pub execution: crate::PluginExecution,
+}
+
+/// `integration.plugin_remove`, as a thread asks for it: one of the
+/// owner's plugins, by its id.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct IntegrationPluginNamed {
     pub plugin: String,

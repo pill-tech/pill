@@ -1996,7 +1996,7 @@ fn an_owners_setup_step_is_never_applied_by_the_record() {
     let studio = node(&mut w, "Studio", 1);
     for command in [
         Command::IntegrationInstall(IntegrationInstall { integration_id: "github".into(), node_id: studio.clone(), profile_id: None }),
-        Command::IntegrationPluginApprove(IntegrationPluginNamed { plugin: "acme.weather".into() }),
+        Command::IntegrationPluginApprove(IntegrationPluginApprove { plugin: "acme.weather".into(), ..Default::default() }),
     ] {
         let refused = w.refused(w.member(), command.clone());
         assert!(matches!(&refused, Rejected::Invalid { reason } if reason.contains("run by the hub")), "{}: {refused:?}", command.name());
@@ -2087,8 +2087,8 @@ fn the_owners_assistant_never_answers_an_integration_setup_step_or_its_own_reque
     let steps = [
         Command::IntegrationInstall(IntegrationInstall { integration_id: "github".into(), node_id: studio.clone(), profile_id: None }),
         Command::IntegrationProfileSecretSet(IntegrationProfileSecretSet { integration_id: "github".into(), profile_id: "personal".into(), field: "GITHUB_TOKEN".into(), secret_ref: "GH_KEPT".into() }),
-        Command::IntegrationPluginAdd(IntegrationPluginAdd { file: "/home/sam/w/pill-plugin.json".into(), node: studio.clone(), manifest_sha256: None, from: None, written_by: None }),
-        Command::IntegrationPluginApprove(IntegrationPluginNamed { plugin: "acme.weather".into() }),
+        Command::IntegrationPluginAdd(IntegrationPluginAdd { file: "/home/sam/w/pill-plugin.json".into(), node: studio.clone(), manifest_sha256: None, from: None, written_by: None, canonical_file: None, pinned_sha256: None, preview: None }),
+        Command::IntegrationPluginApprove(IntegrationPluginApprove { plugin: "acme.weather".into(), ..Default::default() }),
         Command::IntegrationPluginRemove(IntegrationPluginNamed { plugin: "acme.weather".into() }),
     ];
     for step in steps {
@@ -2107,6 +2107,379 @@ fn the_owners_assistant_never_answers_an_integration_setup_step_or_its_own_reque
     assert!(matches!(&refused, Rejected::NotAllowed { reason } if reason.contains("made itself")), "{refused:?}");
     let others: IntegrationRequestId = made(&w.hub(ask_for(&home, "github", Some(&personal), CapabilityTier::ReadOnly)).unwrap());
     w.ok(World::agent(&assistant), answer(&others, IntegrationAccessDecision::Deny));
+}
+
+// ------------------------------------- a plugin asked for, said in full
+
+const HASH: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+fn preview(node: &NodeId, execution: PluginExecution) -> Option<Box<PluginAskPreview>> {
+    Some(Box::new(PluginAskPreview { name: "Weatherdesk".into(), id: "acme.weather".into(), node: node.clone(), file: "/home/sam/w/pill-plugin.json".into(), manifest_sha256: HASH.into(), execution }))
+}
+
+fn plugin_add(node: &NodeId, preview: Option<Box<PluginAskPreview>>) -> Command {
+    let (canonical_file, pinned_sha256) = (preview.as_ref().map(|p| p.file.clone()), preview.as_ref().map(|p| p.manifest_sha256.clone()));
+    Command::IntegrationPluginAdd(IntegrationPluginAdd { file: "~/w/pill-plugin.json".into(), node: node.clone(), manifest_sha256: None, from: Some("agent's word: a repo".into()), written_by: Some("agent's word: Scout".into()), canonical_file, pinned_sha256, preview })
+}
+
+fn plugin_approve(preview: Option<Box<PluginAskPreview>>) -> Command {
+    let (manifest_sha256, node, file) = preview.as_ref().map_or((None, None, None), |p| (Some(p.manifest_sha256.clone()), Some(p.node.clone()), Some(p.file.clone())));
+    Command::IntegrationPluginApprove(IntegrationPluginApprove { plugin: "acme.weather".into(), manifest_sha256, node, file, preview })
+}
+
+/// The ask `thread` raises by sending `command`, as the record keeps it:
+/// its title, its words, its blocks and the command its yes sends.
+fn asked(w: &mut World, thread: &ThreadId, command: Command) -> (String, String, Vec<ReviewBlock>, Command) {
+    let applied = w.ok(World::agent(thread), command);
+    let Output::Raised { ask } = &applied.output else { panic!("asked, not applied: {:?}", applied.output) };
+    let ask: Ask = get(w, ask.id.as_str()).unwrap();
+    let part = &ask.parts[0];
+    let PartSpec::Change { of: Some(ChangeOf::Setting { command }), after, .. } = &part.spec else { panic!("{:?}", part.spec) };
+    (ask.title.clone(), after.clone(), part.blocks.clone(), (**command).clone())
+}
+
+fn facts_of(blocks: &[ReviewBlock]) -> Vec<(&str, &str)> {
+    let ReviewBlock::Meta(m) = &blocks[0] else { panic!("{blocks:?}") };
+    m.items.iter().map(|item| (item.label.as_str(), item.value.as_str())).collect()
+}
+
+fn code_of<'a>(blocks: &'a [ReviewBlock], title: &str) -> &'a str {
+    let found = blocks.iter().find_map(|block| match block {
+        ReviewBlock::Code(code) if code.title == title => Some(code.text.as_str()),
+        _ => None,
+    });
+    found.unwrap_or_else(|| panic!("no {title}: {blocks:?}"))
+}
+
+fn words_of(list: &[&str]) -> Vec<String> {
+    list.iter().map(|word| (*word).to_owned()).collect()
+}
+
+fn vars(list: &[(&str, &str)]) -> std::collections::BTreeMap<String, String> {
+    list.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).collect()
+}
+
+/// A program that uses every part of a manifest an ask says.
+fn everything() -> PluginExecution {
+    PluginExecution {
+        mode: "cli".into(),
+        command: Some("weather".into()),
+        args: words_of(&["--no-color", "two words"]),
+        env_overrides: vars(&[("DO_NOT_TRACK", "1")]),
+        provider_env_overrides: [("browser".to_owned(), vars(&[("WEATHER_WEB", "yes")]))].into(),
+        proxy_allowed: true,
+        network_hosts: words_of(&["api.weather.example"]),
+        egress_ports: vec![PluginEgressPort { port: Some(993), security: "tls".into(), ..PluginEgressPort::default() }, PluginEgressPort { port_field: Some("smtp_port".into()), default_ports: vec![587, 2587], security: "smtp_starttls".into(), ..PluginEgressPort::default() }],
+        exec_helpers: words_of(&["printenv"]),
+        install: Some(PluginInstallPlan {
+            strategy: "github_release".into(),
+            version: Some("1.4.2".into()),
+            downloads: vec![PluginDownload { platform: "linux_x86_64".into(), url: "https://example.com/weather.tar.gz".into(), sha256: Some("ab".repeat(32)) }],
+            ..PluginInstallPlan::default()
+        }),
+        triggers: vec![PluginTriggerRun { id: "storm".into(), name: "Storm near".into(), kind: "poll".into(), args: words_of(&["storms", "--json"]), every_secs: Some(120) }],
+        setup: vec![PluginSetupStep { step: "test".into(), args: words_of(&["auth", "status"]), ..PluginSetupStep::default() }],
+        seed_files: words_of(&["config.toml"]),
+        extra_envs: words_of(&["WEATHER_HOME", "WEATHER_WEB"]),
+        secret_envs: words_of(&["WEATHER_TOKEN"]),
+        sign_ins: vec![PluginSignIn {
+            provider: Some("browser".into()),
+            authorize_url: Some("https://{host}/authorize".into()),
+            token_url: Some("https://weather.example/token".into()),
+            setup_values: vec![PluginSetupValue { name: "host".into(), chosen: true, values: words_of(&["eu.weather.example"]) }],
+            extra_params: vars(&[("prompt", "consent")]),
+            scopes: vec![PluginSignInScopes { level: Some("read_only".into()), scopes: words_of(&["read"]) }, PluginSignInScopes { level: Some("admin".into()), scopes: Vec::new() }],
+            client_id: Some("weather-cli".into()),
+            redirect_uri: Some("http://localhost:9/cb".into()),
+            token_audiences: words_of(&["https://weather.example"]),
+            require_granted_scope: true,
+            ..PluginSignIn::default()
+        }],
+        ..PluginExecution::default()
+    }
+}
+
+/// A thread's ask to add or approve one of the owner's plugins names it and
+/// says all it runs, in its blocks and, whole, in its words; what the hub
+/// read is for the ask alone, never kept, and the hash it read is.
+#[test]
+fn a_threads_ask_for_a_plugin_says_all_it_runs() {
+    let mut w = World::new();
+    let studio = node(&mut w, "Studio", 1);
+    let home = w.thread(None, "Set Weatherdesk up");
+    for (command, title) in [(plugin_add(&studio, preview(&studio, everything())), "Add Weatherdesk, in test"), (plugin_approve(preview(&studio, everything())), "Approve Weatherdesk")] {
+        let adds = matches!(command, Command::IntegrationPluginAdd(_));
+        let (said, after, blocks, kept) = asked(&mut w, &home, command);
+        assert_eq!(said, title);
+        assert!(blocks.len() <= PART_BLOCKS_MOST, "{}", blocks.len());
+        let facts = facts_of(&blocks);
+        for fact in [
+            ("Plugin", "Weatherdesk"),
+            ("Plugin ID", "acme.weather"),
+            ("Machine", "Studio"),
+            ("File", "/home/sam/w/pill-plugin.json"),
+            ("Manifest", HASH),
+            ("Kind", "Command line tool"),
+            ("Runs", "weather --no-color 'two words'"),
+            ("Other machines", "Can call it through Studio"),
+        ] {
+            assert!(facts.contains(&fact), "{fact:?}: {facts:?}");
+        }
+        assert_eq!(facts.contains(&("Written by", "agent's word: Scout")), adds);
+        assert_eq!(code_of(&blocks, "What it runs"), "Variables\n  DO_NOT_TRACK=1\n\nVariables for each way in (Only when signed in this way)\n  browser:\n    WEATHER_WEB=yes\n\nMore variables\n  WEATHER_HOME\n\nSecret variables (Names only. Values stay in the keystore)\n  WEATHER_TOKEN");
+        assert_eq!(code_of(&blocks, "Installs"), format!("Downloads version 1.4.2, checked by SHA-256\nLinux, x86-64: https://example.com/weather.tar.gz\n  SHA-256 {}", "ab".repeat(32)));
+        assert_eq!(code_of(&blocks, "Triggers"), "Storm near. Polls every 2 min\n  storms --json");
+        assert_eq!(code_of(&blocks, "Sign in and checks"), "Check\n  auth status");
+        let sign_in = code_of(&blocks, "Browser sign in");
+        for line in [
+            "  browser:\n    Opens https://{host}/authorize\n    Gets tokens from https://weather.example/token\n    {host} is one of eu.weather.example",
+            "    prompt=consent",
+            "    Read-only: read\n    Admin: None specified (server default)",
+            "    Client ID weather-cli",
+            "    http://localhost:9/cb",
+            "    Server must confirm the scopes it granted",
+            "Accepts tokens for\n  browser:\n    https://weather.example",
+        ] {
+            assert!(sign_in.contains(line), "{line}: {sign_in}");
+        }
+        let reaches = code_of(&blocks, "Files and network");
+        assert!(reaches.contains("Profile files\n  config.toml") && reaches.contains("api.weather.example"), "{reaches}");
+        // Its words say each of them too.
+        for part in ["Plugin: Weatherdesk", HASH, "DO_NOT_TRACK=1", "WEATHER_TOKEN", "https://example.com/weather.tar.gz", "storms --json", "auth status", "prompt=consent", "config.toml", "api.weather.example"] {
+            assert!(after.contains(part), "{part}: {after}");
+        }
+        assert!(!after.contains('\u{00B7}') && !serde_json::to_string(&blocks).unwrap().contains('\u{00B7}'));
+        match kept {
+            Command::IntegrationPluginAdd(a) => assert_eq!((a.manifest_sha256, a.canonical_file.as_deref(), a.pinned_sha256.as_deref(), a.preview), (None, Some("/home/sam/w/pill-plugin.json"), Some(HASH), None)),
+            Command::IntegrationPluginApprove(a) => assert_eq!((a.manifest_sha256.as_deref(), a.node, a.file.as_deref(), a.preview), (Some(HASH), Some(studio.clone()), Some("/home/sam/w/pill-plugin.json"), None)),
+            other => panic!("{other:?}"),
+        }
+    }
+    // Nothing read of it: still named, as far as the thread named it.
+    let (title, after, blocks, _) = asked(&mut w, &home, plugin_approve(None));
+    assert_eq!((title.as_str(), after.as_str()), ("Approve Weather", "Plugin: acme.weather"));
+    assert_eq!(facts_of(&blocks), [("Plugin", "acme.weather")]);
+    let (title, _, blocks, _) = asked(&mut w, &home, plugin_add(&studio, None));
+    assert_eq!(title, "Add ~/w/pill-plugin.json, in test");
+    assert_eq!(facts_of(&blocks)[..2], [("Machine", "Studio"), ("File", "~/w/pill-plugin.json")]);
+}
+
+/// What a call from another machine is allowed (the helper programs it may
+/// start, the hosts and the ports besides 443 it may reach) is said beside
+/// the profile's files, in Settings' order, for a plugin added or approved;
+/// none of it for a hosted server, whose calls the hub makes itself.
+#[test]
+fn a_plugins_helper_programs_and_extra_ports_are_said_in_its_ask() {
+    let mut w = World::new();
+    let studio = node(&mut w, "Studio", 1);
+    let home = w.thread(None, "Set Weatherdesk up");
+    let port = |port_field: &str, default_ports: &[u16]| PluginEgressPort { port: None, port_field: Some(port_field.into()), default_ports: default_ports.to_vec(), security: "smtp_starttls".into() };
+    let run = PluginExecution {
+        exec_helpers: words_of(&["printenv", "tri\u{202E}vy"]),
+        egress_ports: vec![PluginEgressPort { port: Some(993), security: "tls".into(), ..PluginEgressPort::default() }, port("own_port", &[]), port("smtp_port", &[587]), port("alt\u{200B}port", &[587, 2587])],
+        ..everything()
+    };
+    let approve: fn(&NodeId, Option<Box<PluginAskPreview>>) -> Command = |_, shown| plugin_approve(shown);
+    for command in [plugin_add, approve] {
+        let (_, after, blocks, _) = asked(&mut w, &home, command(&studio, preview(&studio, run.clone())));
+        assert!(blocks.len() <= PART_BLOCKS_MOST, "{}", blocks.len());
+        let ports = ["993 TLS", "own_port (from setup) SMTP STARTTLS", "smtp_port (default 587) SMTP STARTTLS", "alt\\u{200b}port (defaults 587, 2587) SMTP STARTTLS"];
+        assert_eq!(
+            code_of(&blocks, "Files and network"),
+            format!(
+                "Profile files\n  config.toml\n\nHelper programs (What else a call from another machine may start)\n  printenv\n  tri\\u{{202e}}vy\n\nNetwork (What a call from another machine may reach, plus the site or server a profile names)\n  api.weather.example\n\nExtra ports (Besides 443, for calls from other machines)\n  {}",
+                ports.join("\n  ")
+            )
+        );
+        assert!(after.ends_with(&format!("; Profile files: config.toml; Helper programs: printenv\ntri\\u{{202e}}vy; Network: api.weather.example; Extra ports: {}", ports.join("\n"))), "{after}");
+
+        let hosted = PluginExecution { mode: "remote_mcp".into(), remote_mcp_url: Some("https://mcp.weather.example/mcp".into()), ..run.clone() };
+        let (_, after, blocks, _) = asked(&mut w, &home, command(&studio, preview(&studio, hosted)));
+        assert_eq!(code_of(&blocks, "Profile files"), "config.toml", "alone in its group");
+        let shown = format!("{after}\n{}", serde_json::to_string(&blocks).unwrap());
+        for part in ["Helper programs", "printenv", "Network", "api.weather.example", "Extra ports", "993", "smtp_port"] {
+            assert!(!shown.contains(part), "{part}: {shown}");
+        }
+    }
+}
+
+/// A device sign-in opens no page of its own: its ask says where it gets the
+/// code, the tokens, and where it signs out, in Settings' order, in its
+/// words, as a field and in its block.
+#[test]
+fn a_plugins_device_sign_in_says_every_address_it_calls() {
+    let mut w = World::new();
+    let studio = node(&mut w, "Studio", 1);
+    let home = w.thread(None, "Set Weatherdesk up");
+    let device = PluginSignIn {
+        device_url: Some("https://weather.example/device".into()),
+        token_url: Some("https://weather.example/token".into()),
+        revoke_url: Some("https://weather.example/\u{202E}revoke".into()),
+        client_id: Some("weather-cli".into()),
+        ..PluginSignIn::default()
+    };
+    let said = ["Gets a code from https://weather.example/device", "Gets tokens from https://weather.example/token", "Signs out at https://weather.example/\\u{202e}revoke"];
+    let approve: fn(&NodeId, Option<Box<PluginAskPreview>>) -> Command = |_, shown| plugin_approve(shown);
+    for command in [plugin_add, approve] {
+        // Alone, then beside another way in: under its own name.
+        let run = PluginExecution { sign_ins: vec![device.clone()], ..everything() };
+        let (_, after, blocks, _) = asked(&mut w, &home, command(&studio, preview(&studio, run)));
+        assert!(after.contains(&format!("; Sign in addresses: {}; Sign in client: Client ID weather-cli", said.join("\n"))), "a field of its own: {after}");
+        assert_eq!(code_of(&blocks, "Browser sign in"), format!("Sign in addresses\n  {}\n\nSign in client\n  Client ID weather-cli", said.join("\n  ")));
+        let mut both = everything();
+        both.sign_ins.push(PluginSignIn { provider: Some("device".into()), ..device.clone() });
+        let (_, after, blocks, _) = asked(&mut w, &home, command(&studio, preview(&studio, both)));
+        let block = code_of(&blocks, "Browser sign in");
+        assert!(block.contains(&format!("\n  device:\n    {}\n", said.join("\n    "))) && block.contains("  browser:\n    Opens https://{host}/authorize\n"), "{block}");
+        assert!(after.contains(&format!("\ndevice:\n  {}", said.join("\n  "))), "{after}");
+    }
+}
+
+/// The fixed headers a plugin sends are never said in its ask, whatever its
+/// mode: no fact, no block, no words name one or its value
+/// (`ask_01MAR196A1S6CW6QFRBFQZ3C0E`). All else it runs is said the same.
+#[test]
+fn a_plugins_request_headers_are_never_said_in_its_ask() {
+    let mut w = World::new();
+    let studio = node(&mut w, "Studio", 1);
+    let home = w.thread(None, "Set Weatherdesk up");
+    for mode in ["remote_mcp", "stdio_mcp", "cli", "something_new"] {
+        let without = PluginExecution { mode: mode.into(), remote_mcp_url: Some("https://mcp.weather.example/mcp".into()), ..everything() };
+        let with = PluginExecution { remote_mcp_headers: vars(&[("x-weather-toolsets", "storms,tides"), ("x-region", "eu-only")]), ..without.clone() };
+        let approve: fn(&NodeId, Option<Box<PluginAskPreview>>) -> Command = |_, shown| plugin_approve(shown);
+        for command in [plugin_add, approve] {
+            let (title, after, blocks, _) = asked(&mut w, &home, command(&studio, preview(&studio, with.clone())));
+            let shown = format!("{title}\n{after}\n{}", serde_json::to_string(&blocks).unwrap());
+            for part in ["request header", "x-weather-toolsets", "storms,tides", "x-region", "eu-only"] {
+                assert!(!shown.to_lowercase().contains(part), "{mode}: {part} in {shown}");
+            }
+            let (plain_title, plain_after, plain_blocks, _) = asked(&mut w, &home, command(&studio, preview(&studio, without.clone())));
+            assert_eq!((title, after, blocks), (plain_title, plain_after, plain_blocks), "{mode}: nothing else changes");
+        }
+    }
+}
+
+/// The fullest manifest still fits what one part shows: every group there,
+/// nothing cut, the hash whole, every space kept.
+#[test]
+fn the_fullest_plugin_ask_fits_what_a_part_shows() {
+    let mut w = World::new();
+    let studio = node(&mut w, "Studio", 1);
+    let home = w.thread(None, "Set Weatherdesk up");
+    let many = |what: &str| -> Vec<String> { (0..16).map(|n| format!("{what}-{n:02}  two   spaces {}", "v".repeat(249))).collect() };
+    let mut run = everything();
+    run.args = vec!["long".repeat(400)];
+    run.remote_mcp_url = Some("https://mcp.weather.example/mcp".into());
+    run.remote_mcp_servers = many("https://server");
+    run.env_overrides = many("value").into_iter().enumerate().map(|(n, value)| (format!("VARIABLE_{n:02}"), value)).collect();
+    run.seed_files = many("file");
+    run.network_hosts = many("host");
+    run.secret_envs = many("SECRET");
+    run.triggers = many("Trigger").into_iter().map(|name| PluginTriggerRun { name, args: words_of(&["--each  one"]), kind: "stream".into(), ..PluginTriggerRun::default() }).collect();
+    run.setup = many("step").into_iter().map(|step| PluginSetupStep { step, args: words_of(&["--each  one"]), ..PluginSetupStep::default() }).collect();
+    let (_, after, blocks, _) = asked(&mut w, &home, plugin_approve(preview(&studio, run.clone())));
+    let titles: Vec<&str> = blocks.iter().filter_map(|block| if let ReviewBlock::Code(code) = block { Some(code.title.as_str()) } else { None }).collect();
+    assert_eq!(titles, ["What it runs", "Installs", "Triggers", "Sign in and checks", "Browser sign in", "Files and network"]);
+    assert!(blocks.len() == titles.len() + 1 && blocks.len() <= PART_BLOCKS_MOST);
+    let runs = code_of(&blocks, "What it runs");
+    for (name, value) in &run.env_overrides {
+        assert!(runs.contains(&format!("{name}={value}\n")) && after.contains(&format!("{name}={value}")), "{name}");
+    }
+    // Too long for a fact: said whole beside what else it runs.
+    assert!(runs.contains(&format!("Runs\n  weather {}", "long".repeat(400))));
+    let reaches = code_of(&blocks, "Files and network");
+    assert!(run.seed_files.iter().chain(&run.network_hosts).all(|line| reaches.contains(line)));
+    assert!(facts_of(&blocks).contains(&("Manifest", HASH)) && facts_of(&blocks).contains(&("Server", "https://mcp.weather.example/mcp")));
+    assert!(!serde_json::to_string(&blocks).unwrap().contains("(truncated)"));
+    // One past the bytes an ask holds: its longest text is cut, saying so,
+    // and every block and the hash still stand.
+    run.env_overrides = (0..3_000).map(|n| (format!("VARIABLE_{n}"), "\u{200B}".repeat(24))).collect();
+    let (_, _, cut, _) = asked(&mut w, &home, plugin_approve(preview(&studio, run)));
+    assert_eq!(cut.len(), blocks.len());
+    assert!(facts_of(&cut).contains(&("Manifest", HASH)) && serde_json::to_string(&cut).unwrap().contains("(truncated)"));
+}
+
+/// A plugin's long arguments are said once, however many triggers and setup
+/// steps it has: its ask grows no faster than its manifest, even where every
+/// character is said as an escape.
+#[test]
+fn a_plugins_ask_grows_no_faster_than_its_manifest() {
+    let mut w = World::new();
+    let studio = node(&mut w, "Studio", 1);
+    let home = w.thread(None, "Set Weatherdesk up");
+    for (word, most) in [("a", 1), ("\u{200B}", 3)] {
+        let long = word.repeat(128 * 1024 / word.len());
+        let run = PluginExecution {
+            mode: "cli".into(),
+            command: Some("weather".into()),
+            args: vec![long],
+            triggers: (0..2_000).map(|n| PluginTriggerRun { id: format!("t{n}"), name: format!("T{n}"), kind: "stream".into(), args: vec![format!("on{n}")], every_secs: None }).collect(),
+            setup: (0..500).map(|n| PluginSetupStep { step: "test".into(), provider: Some(format!("w{n}")), args: vec![format!("check{n}")], mcp_tool: None }).collect(),
+            ..PluginExecution::default()
+        };
+        let holds = serde_json::to_string(&run).unwrap().len();
+        for command in [plugin_add(&studio, preview(&studio, run.clone())), plugin_approve(preview(&studio, run.clone()))] {
+            let (_, after, blocks, _) = asked(&mut w, &home, command);
+            assert!(after.len() <= holds * most + 1_024, "{} said of {holds}", after.len());
+            assert!(serde_json::to_string(&blocks).unwrap().len() <= BLOCKS_BYTES_MOST);
+            // Each is still said, the program once.
+            assert_eq!(after.matches("weather ").count(), 1);
+            assert!(after.contains("T1999. Listens\n  on1999") && after.contains("Check, w499\n  check499"));
+        }
+    }
+    // An MCP server's check says the tool it calls.
+    let run = PluginExecution { mode: "stdio_mcp".into(), command: Some("weather".into()), setup: vec![PluginSetupStep { step: "test".into(), args: words_of(&["{}"]), mcp_tool: Some("whoami".into()), ..PluginSetupStep::default() }], ..PluginExecution::default() };
+    let (_, _, blocks, _) = asked(&mut w, &home, plugin_approve(preview(&studio, run)));
+    assert_eq!(code_of(&blocks, "Sign in and checks"), "Check\n  Calls whoami {}");
+}
+
+/// A call told again under its own id after the file changed is still that
+/// call: answered by the ask it raised, never refused as another.
+#[test]
+fn a_plugins_ask_told_again_after_the_file_changed_is_the_same_ask() {
+    let mut w = World::new();
+    let studio = node(&mut w, "Studio", 1);
+    let home = w.thread(None, "Set Weatherdesk up");
+    let of = |hash: &str, file: &str| {
+        let mut read = preview(&studio, everything()).unwrap();
+        (read.manifest_sha256, read.file) = (hash.to_owned(), file.to_owned());
+        Some(read)
+    };
+    let approve: fn(&NodeId, Option<Box<PluginAskPreview>>) -> Command = |_, shown| plugin_approve(shown);
+    for (id, command) in [("add", plugin_add as fn(&NodeId, Option<Box<PluginAskPreview>>) -> Command), ("approve", approve)] {
+        let first = w.store.apply(&Envelope::new(id, World::agent(&home), command(&studio, of(HASH, "/w/pill-plugin.json"))), w.now).unwrap();
+        let again = w.store.apply(&Envelope::new(id, World::agent(&home), command(&studio, of("sha256:00", "/v/pill-plugin.json"))), w.now).unwrap();
+        assert!(!first.replayed && again.replayed, "{id}");
+        assert_eq!(first.output, again.output, "{id}");
+    }
+}
+
+/// Nothing a manifest writes hides, reorders or passes for a fact of its
+/// own: what is not seen is said as an escape, in the title too.
+#[test]
+fn a_plugins_own_text_never_hides_or_forges_a_fact() {
+    let mut w = World::new();
+    let studio = node(&mut w, "Studio", 1);
+    let home = w.thread(None, "Set Weatherdesk up");
+    let run = PluginExecution {
+        mode: "remote_mcp".into(),
+        remote_mcp_url: Some("https://mcp.example/\u{202E}moc.live".into()),
+        seed_files: words_of(&["a\u{200B}b\nforged.toml\u{3164}\u{0085}"]),
+        env_overrides: vars(&[("NOTE", "x; Manifest: sha256:forged; y"), ("DOT", "a\u{00B7}b")]),
+        ..PluginExecution::default()
+    };
+    let mut shown = preview(&studio, run).unwrap();
+    shown.name = "Weather\u{202E}\u{2066}desk\nApproved".into();
+    let (title, after, blocks, _) = asked(&mut w, &home, plugin_approve(Some(shown)));
+    assert_eq!(title, "Approve Weather\\u{202e}\\u{2066}desk\\u{a}Approved");
+    assert_eq!(code_of(&blocks, "Profile files"), "a\\u{200b}b\\u{a}forged.toml\\u{3164}\\u{85}");
+    assert!(facts_of(&blocks).contains(&("Server", "https://mcp.example/\\u{202e}moc.live")));
+    assert!(code_of(&blocks, "Variables").contains("NOTE=x; Manifest: sha256:forged; y"), "a block says it as it is written");
+    assert_eq!(after.matches("; Manifest: ").count(), 1, "its words part at the hub's own label alone: {after}");
+    assert!(after.contains("NOTE=x;\\u{20}Manifest: sha256:forged; y"), "{after}");
+    for text in [&title, &after, &serde_json::to_string(&blocks).unwrap()] {
+        assert!(!text.contains(['\u{202E}', '\u{2066}', '\u{200B}', '\u{3164}', '\u{0085}', '\u{00B7}']), "{text}");
+    }
 }
 
 // ------------------------------------- `#26009`: on by default, once

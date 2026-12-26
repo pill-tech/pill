@@ -6593,6 +6593,20 @@ fn plugin_named(way: &WayIn, args: &Value) -> Result<Result<crate::custom_plugin
     }
 }
 
+/// Refuses a plugin that cannot be added: one of its id kept already, or a
+/// connection of that id left from before (a plugin removed half-way, or
+/// one connected by hand), which is never taken over: its profiles and
+/// access were given to something else.
+async fn not_added_yet(way: &WayIn, entry: &Entry) -> Result<(), pill_proto::Rejected> {
+    if way.custom_plugins.kept_as(&entry.id).is_some() {
+        return Err(pill_proto::Rejected::conflict(format!("{} is already added", entry.name())));
+    }
+    if connection_for(way, &entry.id).await?.is_some() {
+        return Err(pill_proto::Rejected::conflict(format!("{} is connected already: disconnect the existing connection first", entry.id)));
+    }
+    Ok(())
+}
+
 /// The connection the record keeps for `integration`, if any.
 async fn connection_for(way: &WayIn, integration: &str) -> Result<Option<IntegrationConnectionRow>, pill_proto::Rejected> {
     let key = integration.to_owned();
@@ -6655,17 +6669,15 @@ async fn plugin_step(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> Re
                     return Err(Rejected::conflict(format!("{} changed since it was checked: check it again, then add it", read.canonical_file)));
                 }
             }
+            // Nor the same text from another folder: a link pointed
+            // elsewhere since the ask showed where it led. The scripts it
+            // runs are the ones beside its file.
+            if opt_text(args, "canonical_file")?.is_some_and(|shown| shown != read.canonical_file) {
+                return Err(Rejected::conflict(format!("the plugin's file is {} now, not the one asked about: check it again, then add it", read.canonical_file)));
+            }
             // One owner's step at a time, from here to its write.
             let _step = way.custom_plugins.steps.lock().await;
-            if way.custom_plugins.kept_as(&read.entry.id).is_some() {
-                return Err(Rejected::conflict(format!("{} is already added", read.entry.name())));
-            }
-            // A connection of that id left from before (a plugin removed
-            // half-way, or one connected by hand) is never taken over: its
-            // profiles and access were given to something else.
-            if connection_for(way, &read.entry.id).await?.is_some() {
-                return Err(Rejected::conflict(format!("{} is connected already: disconnect the existing connection first", read.entry.id)));
-            }
+            not_added_yet(way, &read.entry).await?;
             let plugin = StoredCustomPlugin {
                 id: read.entry.id.clone(),
                 node: read.node,
@@ -6692,6 +6704,16 @@ async fn plugin_step(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> Re
                 Ok(plugin) => plugin,
                 Err((id, why)) => return Err(Rejected::invalid(format!("{id} no longer passes its checks ({why}): remove it, then add it again"))),
             };
+            // What the member's ask showed is what is approved: a plugin
+            // removed and added again since with another manifest, or with
+            // the same one from another folder or machine (whose scripts
+            // would run), is refused. His own screen names none of them.
+            let text = plugin_pin(args)?.is_none_or(|pinned| pin_matches(&pinned, &plugin.manifest_json));
+            let node = opt_text(args, "node")?.is_none_or(|node| node == plugin.node.as_str());
+            let file = opt_text(args, "file")?.is_none_or(|file| file == plugin.file);
+            if !(text && node && file) {
+                return Err(Rejected::conflict(format!("{} changed since its approval was asked for: ask again", plugin.id)));
+            }
             let now = way.clock.now();
             // Approved first: only an approved plugin is connected.
             let (plugin, was_test) = way
@@ -7935,9 +7957,20 @@ pub const DESTRUCTIVE_SETUP_REFUSED: &str = "signing a profile out, or revoking 
 /// Isolated VM, or one the record does not hold, whoever calls this. Any
 /// other reads alike.
 async fn node_for_thread(way: &WayIn, thread: &ThreadId, node: &NodeId) -> Result<(), Rejected> {
+    if !node_visible_to_thread(way, thread, node).await? {
+        return Err(Rejected::invalid(format!("{node} is no machine this thread may set an integration up on")));
+    }
+    if !way.files().is_some_and(|files| files.node_online(node)) {
+        return Err(Rejected::invalid(format!("{node} is away: retry once it is back")));
+    }
+    Ok(())
+}
+
+/// Whether `node` is a machine `thread` may set an integration up on, as
+/// [`node_for_thread`] says, connected now or not.
+async fn node_visible_to_thread(way: &WayIn, thread: &ThreadId, node: &NodeId) -> Result<bool, Rejected> {
     let (id, of) = (node.clone(), thread.clone());
-    let seen = way
-        .record
+    way.record
         .read(move |store| {
             let Some(caller) = store.find::<Thread>(of.as_str())? else { return Ok(false) };
             if crate::file_write::runs_in_vm(store, &caller)? {
@@ -7956,14 +7989,7 @@ async fn node_for_thread(way: &WayIn, thread: &ThreadId, node: &NodeId) -> Resul
             Ok(true)
         })
         .await
-        .map_err(|err| Rejected::Failed { error: err.to_string() })?;
-    if !seen {
-        return Err(Rejected::invalid(format!("{node} is no machine this thread may set an integration up on")));
-    }
-    if !way.files().is_some_and(|files| files.node_online(node)) {
-        return Err(Rejected::invalid(format!("{node} is away: retry once it is back")));
-    }
-    Ok(())
+        .map_err(|err| Rejected::Failed { error: err.to_string() })
 }
 
 /// A profile's secret staged for an ask ([`crate::way_in::staged_setup_secret`])
@@ -8119,8 +8145,13 @@ fn setup_args(command: &Command) -> Option<(&'static str, Value)> {
         Command::IntegrationInstall(a) => (INSTALL_COMMAND, json!({ "integration_id": a.integration_id, "node_id": a.node_id, "profile_id": a.profile_id })),
         Command::IntegrationProfileSecretSet(a) => (SECRET_SET_COMMAND, json!({ "integration_id": a.integration_id, "profile_id": a.profile_id })),
         Command::IntegrationProfileSecretClear(a) => (SECRET_CLEAR_COMMAND, json!({ "integration_id": a.integration_id, "profile_id": a.profile_id, "keys": a.keys })),
-        Command::IntegrationPluginAdd(a) => (PLUGIN_ADD_COMMAND, json!({ "file": a.file, "node": a.node, "manifest_sha256": a.manifest_sha256, "from": a.from, "written_by": a.written_by })),
-        Command::IntegrationPluginApprove(a) => (PLUGIN_APPROVE_COMMAND, json!({ "plugin": a.plugin })),
+        // Held to what the member's ask showed, where a thread asked (the
+        // hash the caller checked was held to it then).
+        Command::IntegrationPluginAdd(a) => {
+            let pinned = a.pinned_sha256.as_ref().or(a.manifest_sha256.as_ref());
+            (PLUGIN_ADD_COMMAND, json!({ "file": a.file, "node": a.node, "manifest_sha256": pinned, "canonical_file": a.canonical_file, "from": a.from, "written_by": a.written_by }))
+        }
+        Command::IntegrationPluginApprove(a) => (PLUGIN_APPROVE_COMMAND, json!({ "plugin": a.plugin, "manifest_sha256": a.manifest_sha256, "node": a.node, "file": a.file })),
         Command::IntegrationPluginRemove(a) => (PLUGIN_REMOVE_COMMAND, json!({ "plugin": a.plugin })),
         _ => return None,
     })
@@ -8173,9 +8204,20 @@ pub async fn run_setup_step(way: &WayIn, actor: &Actor, command: &Command) -> Re
 /// it up on ([`node_for_thread`]); an install its manifest plans; a plugin
 /// file's name and what is said of it, or a plugin that is added; and a
 /// `secret_ref` this thread may name ([`secret_ref_reachable`]). What a
-/// thread says of a plugin (`from`, `written_by`) is stamped as its claim.
+/// thread says of a plugin (`from`, `written_by`) is stamped as its claim,
+/// and a plugin added or approved carries what the hub read of it
+/// ([`PluginAskPreview`](pill_proto::PluginAskPreview)), its manifest's hash
+/// and where it is, so the ask says what it runs and a yes holds for that
+/// alone. One already added or connected, or on a machine this thread may
+/// not see, is refused.
 pub async fn check_thread_setup_step(way: &WayIn, thread: &ThreadId, command: &mut Command) -> Result<(), Rejected> {
+    use crate::custom_plugins::{custom_entry_as, execution_of, pin_matches, sha256_of, Leniency};
+    use pill_proto::PluginAskPreview;
     setup_thread_owner(way, thread).await.map_err(Rejected::not_allowed)?;
+    // What only the hub fills in is never read from the thread's call.
+    if let Command::IntegrationPluginAdd(add) = command {
+        (add.canonical_file, add.pinned_sha256, add.preview) = (None, None, None);
+    }
     let Some((_, args)) = setup_args(command) else { return Ok(()) };
     match command {
         Command::IntegrationInstall(_) => {
@@ -8221,10 +8263,30 @@ pub async fn check_thread_setup_step(way: &WayIn, thread: &ThreadId, command: &m
         }
         Command::IntegrationPluginAdd(add) => {
             pill_proto::integrations_exec::plugin_path_check(&add.file).map_err(Rejected::invalid)?;
-            plugin_pin(&args)?;
+            let pinned = plugin_pin(&args)?;
             plugin_said(&args, "from")?;
             plugin_said(&args, "written_by")?;
             node_for_thread(way, thread, &add.node).await?;
+            // Read now, so the member's ask says what it runs, and pinned to
+            // what was read: his yes adds that file or none
+            // (`plugin_step`).
+            let read = plugin_read(way, &args).await?;
+            if pinned.is_some_and(|pinned| !pin_matches(&pinned, &read.manifest_json)) {
+                return Err(Rejected::conflict(format!("{} changed since it was checked: check it again, then add it", read.canonical_file)));
+            }
+            // One sure to be refused on his yes is refused now, unasked.
+            not_added_yet(way, &read.entry).await?;
+            let manifest_sha256 = sha256_of(&read.manifest_json);
+            add.pinned_sha256 = Some(manifest_sha256.clone());
+            add.canonical_file = Some(read.canonical_file.clone());
+            add.preview = Some(Box::new(PluginAskPreview {
+                name: read.entry.manifest.name.clone(),
+                id: read.entry.id.clone(),
+                node: read.node,
+                file: read.canonical_file,
+                manifest_sha256,
+                execution: execution_of(&read.entry.manifest),
+            }));
             // What the thread says of it is its claim, said as such in the
             // member's ask and kept so.
             let claim = |said: &str| -> String { format!("agent's word: {said}").chars().take(PLUGIN_FROM_MOST).collect() };
@@ -8232,7 +8294,25 @@ pub async fn check_thread_setup_step(way: &WayIn, thread: &ThreadId, command: &m
             add.written_by = add.written_by.as_deref().map(claim);
         }
         Command::IntegrationPluginApprove(named) => match plugin_named(way, &json!({ "plugin": named.plugin }))? {
-            Ok(_) => {}
+            // On a machine this thread may not see (connected now or not):
+            // as one that is not added, so its ask tells it nothing.
+            Ok(plugin) if !node_visible_to_thread(way, thread, &plugin.node).await? => return Err(Rejected::invalid(format!("no plugin `{}` is added", plugin.id))),
+            // What the hub keeps of it, said in the member's ask and pinned:
+            // whatever the thread gave is never what is asked about.
+            Ok(plugin) => {
+                let entry = custom_entry_as(&plugin.manifest_json, catalog(), Leniency::Kept).map_err(Rejected::invalid)?;
+                named.manifest_sha256 = Some(plugin.manifest_sha256.clone());
+                named.node = Some(plugin.node.clone());
+                named.file = Some(plugin.file.clone());
+                named.preview = Some(Box::new(PluginAskPreview {
+                    name: entry.manifest.name.clone(),
+                    id: plugin.id,
+                    node: plugin.node,
+                    file: plugin.file,
+                    manifest_sha256: plugin.manifest_sha256,
+                    execution: execution_of(&entry.manifest),
+                }));
+            }
             Err((id, why)) => return Err(Rejected::invalid(format!("{id} no longer passes its checks ({why}): remove it, then add it again"))),
         },
         Command::IntegrationPluginRemove(named) => {
@@ -12686,6 +12766,10 @@ mod tests {
         assert!(said(threads[0].clone()).await.contains(refused));
         assert!(said("thr_01JD0000000000000000000099".parse().unwrap()).await.contains(refused), "a thread the record does not hold");
         assert!(said(threads[1].clone()).await.contains("is away"), "on the machine: let through to it");
+        // Seen or not, whether it is connected: this one never was.
+        for (thread, sees) in [(threads[0].clone(), false), ("thr_01JD0000000000000000000099".parse().unwrap(), false), (threads[1].clone(), true)] {
+            assert_eq!(super::node_visible_to_thread(&hub.way, &thread, &node).await, Ok(sees), "{thread}");
+        }
     }
 
     /// What a host's check of `profile`, begun where it stands now, found:

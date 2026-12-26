@@ -1400,6 +1400,10 @@ pub fn hub_filled(command: &str) -> &'static [&'static str] {
         // A connection's levels are the catalog manifest's, set by the hub
         // (`check_member_command`), never a caller's.
         "integration.connect" => &["capability_tiers"],
+        // The plugin as the member's ask shows it (its hash, where it is),
+        // set by the hub as the thread asks (`check_thread_setup_step`).
+        "integration.plugin_add" => &["canonical_file", "pinned_sha256"],
+        "integration.plugin_approve" => &["manifest_sha256", "node", "file"],
         "skill.create" => &["kept"],
         "skill.put_files" => &["kept", "description"],
         "sidebar_page.upsert" => &["bundle_sha256"],
@@ -1462,7 +1466,10 @@ pub fn mints_once(command: &crate::Command) -> bool {
 /// does (`places::agent_node_unasked`): that is the profile's word, not a
 /// turn's. And a new project (`project.create`): a thread always proposes
 /// one, for the member to see its name and what its team runs on before
-/// anything is made, however plainly his message asked for the work.
+/// anything is made, however plainly his message asked for the work. So is
+/// a plugin of the owner's own approved (`integration.plugin_approve`): his
+/// ask shows what it runs. One added is kept in test, where no agent uses
+/// it, and still follows his direct word.
 pub fn hard_floor_always_asked(command: &crate::Command) -> bool {
     use crate::Command as C;
     match command {
@@ -1482,6 +1489,10 @@ pub fn hard_floor_always_asked(command: &crate::Command) -> bool {
             | C::WorkspaceMoveHub(_)
             | C::NodePair(_)
             | C::AgentNodeAttach(_)
+            // A plugin of the owner's own let out of test: its program runs
+            // on his machines for every agent it is given to, so he reads
+            // what it runs first. Adding one only keeps it in test.
+            | C::IntegrationPluginApprove(_)
             | C::ChannelPairStart(_)
             | C::AccountAdd(_)
             | C::ApiProviderAdd(_)
@@ -2721,7 +2732,7 @@ mod tests {
         let profile: crate::IntegrationProfileId = "ipf_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap();
         let install = crate::Command::IntegrationInstall(crate::IntegrationInstall { integration_id: "github".into(), node_id: node, profile_id: None });
         let secret = crate::Command::IntegrationProfileSecretSet(crate::IntegrationProfileSecretSet { integration_id: "github".into(), profile_id: "work".into(), field: "GITHUB_TOKEN".into(), secret_ref: String::new() });
-        let approve = crate::Command::IntegrationPluginApprove(crate::IntegrationPluginNamed { plugin: "acme.weather".into() });
+        let approve = crate::Command::IntegrationPluginApprove(crate::IntegrationPluginApprove { plugin: "acme.weather".into(), ..Default::default() });
         let remove = crate::Command::IntegrationProfileRemove(crate::IntegrationProfileRemove { profile });
         for command in [&install, &secret, &approve] {
             assert!(hub_finishes(command) && hub_runs_integration_setup(command) && !mints_once(command), "{}", command.name());
@@ -2731,6 +2742,39 @@ mod tests {
             assert!(member_answers_alone(command) && changes_integration_setup(command), "{}", command.name());
         }
         assert!(!member_answers_alone(&remove), "a profile's removal is the assistant's to answer too");
+    }
+
+    /// A plugin of the owner's approved is always asked of him, even on his
+    /// direct word: only his ask shows what it runs. One added is kept in
+    /// test, so it follows his word; both are his alone to answer. The hash,
+    /// machine and file his ask showed are the hub's to fill in: no tool
+    /// shows them, nor what the hub read, and a caller's `preview` is never
+    /// read.
+    #[test]
+    fn a_plugins_approval_is_always_asked_and_its_pins_are_the_hubs() {
+        let cmd = |name: &str, args: serde_json::Value| -> crate::Command { serde_json::from_value(json!({"name": name, "args": args})).unwrap_or_else(|err| panic!("{name}: {err}")) };
+        let forged = json!({ "name": "Notes", "id": "acme.notes" });
+        let approve = cmd("integration.plugin_approve", json!({ "plugin": "acme.weather", "preview": forged }));
+        let add = cmd("integration.plugin_add", json!({ "file": "/w/pill-plugin.json", "node": "nod_01ARZ3NDEKTSV4RRFFQ69G5F01", "preview": forged }));
+        assert!(hard_floor_always_asked(&approve) && !hard_floor_always_asked(&add));
+        assert!(member_answers_alone(&approve) && member_answers_alone(&add));
+        assert!(matches!(&approve, crate::Command::IntegrationPluginApprove(a) if a.preview.is_none()));
+        assert!(matches!(&add, crate::Command::IntegrationPluginAdd(a) if a.preview.is_none()));
+        assert_eq!(hub_filled("integration.plugin_approve"), ["manifest_sha256", "node", "file"]);
+        assert_eq!(hub_filled("integration.plugin_add"), ["canonical_file", "pinned_sha256"]);
+        let specs = registry();
+        let fields_of = |name: &str| -> Vec<String> { specs.iter().find(|spec| spec.name == name).unwrap().args["properties"].as_object().unwrap().keys().cloned().collect() };
+        assert_eq!(fields_of("integration.plugin_approve"), ["plugin"]);
+        let mut takes = fields_of("integration.plugin_add");
+        takes.sort_unstable();
+        assert_eq!(takes, ["file", "from", "manifest_sha256", "node", "written_by"], "a caller still pins the file it checked");
+        // Kept without what the hub read, and read back from before the hash
+        // was kept.
+        let preview = crate::PluginAskPreview { name: "Weather".into(), id: "acme.weather".into(), node: "nod_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap(), file: "/w/pill-plugin.json".into(), manifest_sha256: "sha256:00".into(), execution: crate::PluginExecution::default() };
+        let shown = crate::IntegrationPluginApprove { plugin: "acme.weather".into(), manifest_sha256: Some("sha256:00".into()), node: Some(preview.node.clone()), file: Some(preview.file.clone()), preview: Some(Box::new(preview)) };
+        assert_eq!(serde_json::to_value(&shown).unwrap(), json!({ "plugin": "acme.weather", "manifest_sha256": "sha256:00", "node": "nod_01ARZ3NDEKTSV4RRFFQ69G5F01", "file": "/w/pill-plugin.json" }));
+        let before: crate::IntegrationPluginApprove = serde_json::from_value(json!({ "plugin": "acme.weather" })).unwrap();
+        assert_eq!(serde_json::to_value(before).unwrap(), json!({ "plugin": "acme.weather" }));
     }
 
     /// Every command a member may send is a thread's tool or, with a

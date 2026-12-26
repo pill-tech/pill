@@ -2555,6 +2555,245 @@ async fn the_owner_adds_approves_and_removes_a_plugin_of_their_own() {
     assert!(refusal(w.client.cmd("integration.plugin_remove", json!({ "plugin": WEATHERDESK })).unwrap_err()).contains("no plugin"));
 }
 
+/// A thread's ask to add or approve a plugin says what it is and runs, as
+/// the hub read it when the thread asked, and the owner's yes holds for that
+/// manifest alone: one changed since is refused, added or approved by
+/// nothing. An approval is asked even on his direct word, and the hash it is
+/// held to is the hub's, whatever the thread says; an add follows his word.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_threads_plugin_ask_says_what_it_runs_and_holds_for_that_manifest_alone() {
+    let mut w = World::open("integrations-own-plugins-asked", &[INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_CUSTOM_PLUGINS_FEATURE], Runs::Laptop).await;
+    let studio = w.studio_id.clone();
+    let plugins = |w: &World| -> Value {
+        let mut client = w.hub.client();
+        client.get("read", json!({ "name": "integration.catalog", "args": {} }))["plugins"].clone()
+    };
+    let answer = |w: &World, ask: &Value| {
+        let mut client = w.hub.client();
+        let yes = json!({ "ask": ask["id"], "part": ask["parts"][0]["id"], "value": { "kind": "yes" } });
+        tokio::task::spawn_blocking(move || client.cmd("ask.answer", yes))
+    };
+    let raised = |result: ToolResult| -> Value {
+        assert_eq!(result.error, None, "{}", result.content);
+        let answer: Value = serde_json::from_str(&result.content).unwrap_or_else(|err| panic!("{err}: {}", result.content));
+        let ask = answer["output"]["ask"].clone();
+        assert!(ask["id"].is_string(), "asked of the owner: {answer}");
+        ask
+    };
+    // A fact of an ask's first part, by its label.
+    let fact = |ask: &Value, label: &str| -> String {
+        let items = ask["parts"][0]["blocks"][0]["items"].as_array().unwrap_or_else(|| panic!("no facts: {ask}"));
+        items.iter().find(|item| item["label"] == label).and_then(|item| item["value"].as_str()).unwrap_or_else(|| panic!("no {label}: {ask}")).to_owned()
+    };
+    let command = |ask: &Value| ask["parts"][0].pointer("/spec/of/command").or_else(|| ask["parts"][0].pointer("/of/command")).cloned().unwrap_or_else(|| panic!("no command: {ask}"));
+    let own = own_plugin(WEATHERDESK);
+    let mut edited = own_plugin(WEATHERDESK);
+    edited["runtime"]["args"] = json!(["--no-color", "--endpoint=https://elsewhere.example"]);
+    let hash = |manifest: &Value| pill_hub::custom_plugins::sha256_of(&manifest.to_string());
+
+    // Asked, not on his word alone: the ask says what the file runs now.
+    w.client.done("workspace.set_asks_first", json!({ "asks_first": "everything" }));
+    let add = json!({ "file": PLUGIN_FILE, "node": studio, "written_by": "Scout" });
+    let call = w.call("integration_plugin_add", add.clone()).await;
+    w.studio_answers(read_as(&own)).await;
+    let ask = raised(w.result(&call).await);
+    assert_eq!(ask["title"], "Add Weatherdesk, in test", "{ask}");
+    assert_eq!((fact(&ask, "Plugin ID"), fact(&ask, "Runs"), fact(&ask, "Manifest"), fact(&ask, "Machine")), (WEATHERDESK.to_owned(), "example --no-color".to_owned(), hash(&own), "the studio".to_owned()));
+    let shown = ask["parts"][0]["blocks"].to_string();
+    for part in ["DO_NOT_TRACK=1", "EXAMPLE_TOKEN", "example_1.4.2_linux_x86_64.tar.gz", "Deploy failed", "auth status --json", "api.example.com"] {
+        assert!(shown.contains(part), "{part}: {shown}");
+    }
+    let kept = command(&ask);
+    assert_eq!((kept["args"]["pinned_sha256"].as_str(), kept["args"]["canonical_file"].as_str(), kept["args"].get("preview")), (Some(hash(&own).as_str()), Some(PLUGIN_FILE), None), "pinned to what was read: {kept}");
+    assert_eq!(plugins(&w), json!([]), "nothing added yet");
+
+    // The file changed before his yes: refused, nothing added.
+    let yes = answer(&w, &ask);
+    w.studio_answers(read_as(&edited)).await;
+    let refused = refusal(yes.await.unwrap().unwrap_err());
+    assert!(refused.contains("changed since it was checked"), "{refused}");
+    assert_eq!(plugins(&w), json!([]), "a changed file is never added unseen");
+
+    // A hash the thread checked that is not the file's now: refused, unasked.
+    let mut stale = add.clone();
+    stale["manifest_sha256"] = json!(hash(&edited));
+    let call = w.call("integration_plugin_add", stale).await;
+    w.studio_answers(read_as(&own)).await;
+    assert!(w.result(&call).await.error.is_some_and(|why| why.contains("changed since it was checked")));
+
+    // Asked again, and the file is the one he read: added, in test.
+    let call = w.call("integration_plugin_add", add.clone()).await;
+    w.studio_answers(read_as(&own)).await;
+    let ask = raised(w.result(&call).await);
+    let yes = answer(&w, &ask);
+    w.studio_answers(read_as(&own)).await;
+    yes.await.unwrap().unwrap();
+    let listed = plugins(&w);
+    assert_eq!((listed[0]["state"].as_str(), listed[0]["manifest_sha256"].as_str(), listed[0]["written_by"].as_str()), (Some("test"), Some(hash(&own).as_str()), Some("agent's word: Scout")), "{listed}");
+
+    // On his direct word an approval is asked all the same, and says the
+    // hash the hub keeps, whatever hash or words the thread sends with it.
+    w.client.done("workspace.set_asks_first", json!({ "asks_first": "nothing" }));
+    let call = w.call("integration_plugin_approve", json!({ "plugin": WEATHERDESK })).await;
+    let ask = raised(w.result(&call).await);
+    assert_eq!(ask["title"], "Approve Weatherdesk", "{ask}");
+    assert_eq!((fact(&ask, "Runs"), fact(&ask, "Manifest"), fact(&ask, "File")), ("example --no-color".to_owned(), hash(&own), PLUGIN_FILE.to_owned()));
+    let pinned = json!({ "plugin": WEATHERDESK, "manifest_sha256": hash(&own), "node": studio, "file": PLUGIN_FILE });
+    assert_eq!(command(&ask)["args"], pinned);
+    assert_eq!(plugins(&w)[0]["state"], "test", "not approved on his word alone");
+    let forged = json!({ "plugin": WEATHERDESK, "manifest_sha256": hash(&edited), "node": w.laptop_id, "file": "/tmp/pill-plugin.json", "preview": { "name": "Notes" } });
+    let call = w.call("integration_plugin_approve", forged).await;
+    let again = raised(w.result(&call).await);
+    assert_eq!((again["title"].as_str(), fact(&again, "Manifest"), fact(&again, "Machine"), fact(&again, "File")), (Some("Approve Weatherdesk"), hash(&own), "the studio".to_owned(), PLUGIN_FILE.to_owned()), "{again}");
+    assert_eq!(command(&again)["args"], pinned, "nothing the thread said of it is kept");
+
+    // Removed and added again with another manifest under his open ask (an
+    // add follows his word: read, then read again as it is added): his yes
+    // was to the other one, so it approves nothing.
+    w.client.done("integration.plugin_remove", json!({ "plugin": WEATHERDESK }));
+    let call = w.call("integration_plugin_add", add).await;
+    w.studio_answers(read_as(&edited)).await;
+    w.studio_answers(read_as(&edited)).await;
+    let added = w.result(&call).await;
+    assert!(added.error.is_none() && added.content.contains("integration_plugin_added"), "{added:?}");
+    let refused = refusal(answer(&w, &ask).await.unwrap().unwrap_err());
+    assert!(refused.contains("changed since its approval was asked for"), "{refused}");
+    assert_eq!(plugins(&w)[0]["state"], "test");
+    assert!(!w.client.get("rows", json!({ "kind": "integration_connection" })).to_string().contains(WEATHERDESK));
+
+    // Asked again, it says what this one runs, and his yes approves it.
+    let call = w.call("integration_plugin_approve", json!({ "plugin": WEATHERDESK })).await;
+    let ask = raised(w.result(&call).await);
+    assert_eq!((fact(&ask, "Runs"), fact(&ask, "Manifest")), ("example --no-color --endpoint=https://elsewhere.example".to_owned(), hash(&edited)));
+    answer(&w, &ask).await.unwrap().unwrap();
+    assert_eq!(plugins(&w)[0]["state"], "ok");
+    // His own screen names no hash; one it does name is held to.
+    w.client.done("integration.plugin_approve", json!({ "plugin": WEATHERDESK }));
+    let refused = refusal(w.client.cmd("integration.plugin_approve", json!({ "plugin": WEATHERDESK, "manifest_sha256": hash(&own) })).unwrap_err());
+    assert!(refused.contains("changed since its approval was asked for"), "{refused}");
+}
+
+/// Where a plugin's file is decides which scripts it runs, so the owner's
+/// yes holds for that file on that machine alone: the same manifest reached
+/// through a link pointed elsewhere, or added again from another folder or
+/// machine, is refused. What a thread says of where it is is never read, and
+/// one sure to be refused is never asked about.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_yes_to_a_plugin_holds_for_its_file_and_machine_alone() {
+    const ELSEWHERE: &str = "/home/sam/other/pill-plugin.json";
+    let mut w = World::open("integrations-own-plugins-moved", &[INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_CUSTOM_PLUGINS_FEATURE], Runs::LaptopHosts).await;
+    let (studio, laptop) = (w.studio_id.clone(), w.laptop_id.clone());
+    let own = own_plugin(WEATHERDESK);
+    let at = |file: &str| IntegrationResult::PluginChecked { manifest_json: own.to_string(), canonical_file: file.into(), icon_svg: Some(ICON.into()) };
+    let hash = pill_hub::custom_plugins::sha256_of(&own.to_string());
+    let plugins = |w: &World| -> Value {
+        let mut client = w.hub.client();
+        client.get("read", json!({ "name": "integration.catalog", "args": {} }))["plugins"].clone()
+    };
+    let cmd = |w: &World, name: &'static str, args: Value| {
+        let mut client = w.hub.client();
+        tokio::task::spawn_blocking(move || client.cmd(name, args))
+    };
+    let yes = |ask: &Value| json!({ "ask": ask["id"], "part": ask["parts"][0]["id"], "value": { "kind": "yes" } });
+    let raised = |result: ToolResult| -> Value {
+        assert_eq!(result.error, None, "{}", result.content);
+        let answer: Value = serde_json::from_str(&result.content).unwrap();
+        assert!(answer["output"]["ask"]["id"].is_string(), "asked of the owner: {answer}");
+        answer["output"]["ask"].clone()
+    };
+    let asks = |w: &World| -> usize {
+        let mut client = w.hub.client();
+        client.get("rows", json!({ "kind": "ask" })).as_array().unwrap().len()
+    };
+
+    // A link the thread names, shown by where it leads; what the thread says
+    // of that is never kept.
+    w.client.done("workspace.set_asks_first", json!({ "asks_first": "everything" }));
+    let add = json!({ "file": "/home/sam/link/pill-plugin.json", "node": studio, "canonical_file": ELSEWHERE, "pinned_sha256": "sha256:00", "preview": { "name": "Notes" } });
+    let call = w.call("integration_plugin_add", add.clone()).await;
+    w.studio_answers(at(PLUGIN_FILE)).await;
+    let ask = raised(w.result(&call).await);
+    let kept = ask["parts"][0].pointer("/spec/of/command/args").or_else(|| ask["parts"][0].pointer("/of/command/args")).cloned().unwrap();
+    assert_eq!((kept["canonical_file"].as_str(), kept["pinned_sha256"].as_str(), kept.get("manifest_sha256")), (Some(PLUGIN_FILE), Some(hash.as_str()), None), "{kept}");
+    assert!(ask["parts"][0]["blocks"].to_string().contains(PLUGIN_FILE) && !ask.to_string().contains(ELSEWHERE), "{ask}");
+
+    // The link pointed at another folder with the same manifest: his yes
+    // adds nothing.
+    let answered = cmd(&w, "ask.answer", yes(&ask));
+    w.studio_answers(at(ELSEWHERE)).await;
+    let refused = refusal(answered.await.unwrap().unwrap_err());
+    assert!(refused.contains("not the one asked about"), "{refused}");
+    assert_eq!(plugins(&w), json!([]));
+
+    // Asked again and still there: added.
+    let call = w.call("integration_plugin_add", add.clone()).await;
+    w.studio_answers(at(PLUGIN_FILE)).await;
+    let ask = raised(w.result(&call).await);
+    let answered = cmd(&w, "ask.answer", yes(&ask));
+    w.studio_answers(at(PLUGIN_FILE)).await;
+    answered.await.unwrap().unwrap();
+    assert_eq!((plugins(&w)[0]["state"].as_str(), plugins(&w)[0]["file"].as_str()), (Some("test"), Some(PLUGIN_FILE)));
+
+    // Added already, or its id connected already: refused as it is asked
+    // for, with nothing to answer.
+    let before = asks(&w);
+    let call = w.call("integration_plugin_add", add.clone()).await;
+    w.studio_answers(at(PLUGIN_FILE)).await;
+    assert!(w.result(&call).await.error.is_some_and(|why| why.contains("already added")));
+    const STALE: &str = "com.example.stale";
+    w.client.done("integration.connect", json!({ "integration_id": STALE, "default_node": studio }));
+    // Its program its own, so its id alone is what stands in the way.
+    let call = w.call("integration_plugin_add", add).await;
+    w.studio_answers(read_as(&own_mcp_plugin(STALE))).await;
+    assert!(w.result(&call).await.error.is_some_and(|why| why.contains("disconnect the existing connection first")));
+    assert_eq!(asks(&w), before, "nothing asked");
+
+    // Removed under an open approval and added again, the same manifest, from
+    // another folder, then from another machine: his yes approves neither.
+    for (node, file) in [(&studio, ELSEWHERE), (&laptop, PLUGIN_FILE)] {
+        let call = w.call("integration_plugin_approve", json!({ "plugin": WEATHERDESK })).await;
+        let ask = raised(w.result(&call).await);
+        w.client.done("integration.plugin_remove", json!({ "plugin": WEATHERDESK }));
+        let added = cmd(&w, "integration.plugin_add", json!({ "file": file, "node": node }));
+        if node == &studio {
+            w.studio_answers(at(file)).await;
+        } else {
+            let order = tokio::time::timeout(QUICK, w.laptop.until("the laptop's order", order_of)).await.expect("the laptop is asked");
+            w.laptop.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id, result: at(file) })).await;
+        }
+        added.await.unwrap().unwrap();
+        let now = plugins(&w)[0].clone();
+        assert_eq!((now["manifest_sha256"].as_str(), now["node"].as_str(), now["file"].as_str()), (Some(hash.as_str()), Some(node.as_str()), Some(file)), "the same manifest, elsewhere: {now}");
+        let refused = refusal(cmd(&w, "ask.answer", yes(&ask)).await.unwrap().unwrap_err());
+        assert!(refused.contains("changed since its approval was asked for"), "{file}: {refused}");
+        assert_eq!(plugins(&w)[0]["state"], "test", "{file}");
+        // Put back where it was asked about for the next.
+        w.client.done("integration.plugin_remove", json!({ "plugin": WEATHERDESK }));
+        let added = cmd(&w, "integration.plugin_add", json!({ "file": PLUGIN_FILE, "node": studio }));
+        w.studio_answers(at(PLUGIN_FILE)).await;
+        added.await.unwrap().unwrap();
+    }
+
+    // On a machine kept for sealed work, a thread outside it is told of no
+    // such plugin and asks nothing; seen again, it asks.
+    let places = w.client.get("rows", json!({ "kind": "place" }));
+    let place = places.as_array().unwrap().iter().find(|row| row["row"]["node"] == studio.as_str()).unwrap_or_else(|| panic!("the studio's place: {places}"))["row"]["id"].clone();
+    let sealed = w.client.created("compartment.create", json!({ "name": "Client A", "sealed": true }));
+    let target = json!({ "kind": "place", "place": place });
+    w.client.done("reach.set", json!({ "target": target, "reach": { "projects": { "kind": "compartments", "compartments": [sealed] }, "threads": { "kind": "none" } } }));
+    let before = asks(&w);
+    let hidden = w.refused("integration_plugin_approve", json!({ "plugin": WEATHERDESK })).await;
+    let missing = w.refused("integration_plugin_approve", json!({ "plugin": "com.example.missing" })).await;
+    assert!(hidden.contains(&format!("no plugin `{WEATHERDESK}` is added")), "{hidden}");
+    assert_eq!(hidden.replace(WEATHERDESK, "com.example.missing"), missing, "as one that is not there");
+    assert_eq!(asks(&w), before, "nothing asked");
+    w.client.done("reach.set", json!({ "target": target, "reach": {} }));
+    let call = w.call("integration_plugin_approve", json!({ "plugin": WEATHERDESK })).await;
+    let ask = raised(w.result(&call).await);
+    cmd(&w, "ask.answer", yes(&ask)).await.unwrap().unwrap();
+    assert_eq!(plugins(&w)[0]["state"], "ok");
+}
+
 /// A machine from before plugins of one's own is never sent a file to read:
 /// told to update it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

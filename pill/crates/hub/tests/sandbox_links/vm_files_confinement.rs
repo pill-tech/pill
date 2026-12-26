@@ -748,7 +748,23 @@ async fn a_thread_in_a_vm_sets_no_integration_up() {
     }
     for (tool, args) in &calls {
         let Some((_, mut command)) = setup_command(tool, args) else { continue };
-        let checked = pill_hub::integrations::check_thread_setup_step(&w.hub.way, &w.home, &mut command).await;
+        let check = pill_hub::integrations::check_thread_setup_step(&w.hub.way, &w.home, &mut command);
+        // A plugin to add is read on its machine as it is asked about.
+        let checked = if *tool == "integration_plugin_add" {
+            let reads = async {
+                let order = w.node.until("the plugin's file read", |frame| if let HubFrame::Integration(order) = frame { Some(order.clone()) } else { None }).await;
+                assert!(matches!(order.op, IntegrationOp::PluginCheck { .. }), "{:?}", order.op);
+                let template = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/template-integration/pill-plugin.json");
+                let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(template).unwrap()).unwrap();
+                manifest["id"] = json!("me.weatherdesk");
+                manifest.as_object_mut().unwrap().remove("icon");
+                let result = IntegrationResult::PluginChecked { manifest_json: manifest.to_string(), canonical_file: "/home/sam/weatherdesk/pill-plugin.json".into(), icon_svg: None };
+                w.node.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id, result })).await;
+            };
+            tokio::join!(check, reads).0
+        } else {
+            check.await
+        };
         match *tool {
             // No such plugin is added: refused for that alone.
             "integration_plugin_approve" | "integration_plugin_remove" => assert!(checked.is_err_and(|why| !why.to_string().contains("isolated VM")), "{tool}"),

@@ -7272,6 +7272,11 @@ impl Command {
             // The connections the move to on-by-default opens, as the hub
             // read them at that start: another start may read others.
             Command::HubIntegrationMigrateProxyDefault(a) if !a.turned_on.is_empty() => self.clone(),
+            // The plugin's hash, where it is and what it runs, as the hub
+            // read them when it was asked: its own, and others once the
+            // plugin changes. The hash a caller checked before an add stays.
+            Command::IntegrationPluginApprove(a) if a.manifest_sha256.is_some() || a.node.is_some() || a.file.is_some() || a.preview.is_some() => self.clone(),
+            Command::IntegrationPluginAdd(a) if a.canonical_file.is_some() || a.pinned_sha256.is_some() || a.preview.is_some() => self.clone(),
             _ => return Cow::Borrowed(self),
         };
         match &mut sent {
@@ -7328,6 +7333,17 @@ impl Command {
             Command::ThreadCuaStop(a) => a.resolved_nodes.clear(),
             Command::McpServerTest(a) => a.result = None,
             Command::HubIntegrationMigrateProxyDefault(a) => a.turned_on.clear(),
+            Command::IntegrationPluginApprove(a) => {
+                a.manifest_sha256 = None;
+                a.node = None;
+                a.file = None;
+                a.preview = None;
+            }
+            Command::IntegrationPluginAdd(a) => {
+                a.canonical_file = None;
+                a.pinned_sha256 = None;
+                a.preview = None;
+            }
             _ => {}
         }
         Cow::Owned(sent)
@@ -8537,7 +8553,7 @@ commands! {
     "integration.profile_secret_set" => IntegrationProfileSecretSet(IntegrationProfileSecretSet), Member, None, "Keep one of a profile's secrets (`field`, its manifest name) on the profile's machine, from a secret the hub keeps (`secret_ref`); left out, the owner is asked for it. Never a secret's value.";
     "integration.profile_secret_clear" => IntegrationProfileSecretClear(IntegrationProfileSecretClear), Member, None, "Forget a profile's secrets on its machine: the `keys` named, or every one. Asked of the owner first.";
     "integration.plugin_add" => IntegrationPluginAdd(IntegrationPluginAdd), Member, None, "Add one of the owner's plugin files (`pill-plugin.json`) on one of his machines, in test: no agent uses it until it is approved. Check it first with `integration_plugin_check`. The owner's alone to answer.";
-    "integration.plugin_approve" => IntegrationPluginApprove(IntegrationPluginNamed), Member, None, "Approve one of the owner's plugins in test, by its id: connected on its machine, so access can be given. The owner's alone to answer.";
+    "integration.plugin_approve" => IntegrationPluginApprove(IntegrationPluginApprove), Member, None, "Approve one of the owner's plugins in test, by its id: connected on its machine, so access can be given. The owner's alone to answer.";
     "integration.plugin_remove" => IntegrationPluginRemove(IntegrationPluginNamed), Member, None, "Remove one of the owner's plugins, by its id, with its connection and every profile, access and grant of it; its file stays. The owner's alone to answer.";
     "integration.resolve_access_request" => IntegrationResolveAccessRequest(IntegrationResolveAccessRequest), Anyone, None, "Answer a thread's request for an integration (the member, or the owner's own assistant thread acting for him): `grant_to_project` gives its place the profile (or the whole integration) at the tier asked from now on, `allow_once` lets that thread alone use it for up to 24 hours and changes no place's access, `deny` tells it no.";
     "integration.session_stop" => IntegrationSessionStop(crate::integration_sessions::IntegrationSessionStop), Member, None, "Stop a running cloud simulator, cloud browser or open vault now, from its chip: the hub stops it at its provider; a vault is locked at once.";
@@ -10815,6 +10831,37 @@ mod tests {
         assert!(Command::read_with("no.such", serde_json::json!({}), &mut Plain).is_none());
         let wrong = Command::read_with("ask.raise", serde_json::json!({ "title": "t", "parts": [{ "question": "q" }] }), &mut Plain).expect("a command");
         assert!(wrong.expect_err("no kind").to_string().contains("missing field `kind`"));
+    }
+
+    /// What the hub fills in of a plugin added or approved is its own: taken
+    /// out as sent, so a call told again once the plugin changed is still
+    /// that call. The hash a caller checked before an add is the caller's.
+    #[test]
+    fn a_plugins_add_and_approval_are_as_sent_without_what_the_hub_read() {
+        use crate::{IntegrationPluginAdd, IntegrationPluginApprove, PluginAskPreview, PluginExecution};
+        let node: NodeId = "nod_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap();
+        let preview = || Some(Box::new(PluginAskPreview { name: "Weather".into(), id: "acme.weather".into(), node: node.clone(), file: "/w/pill-plugin.json".into(), manifest_sha256: "sha256:00".into(), execution: PluginExecution::default() }));
+        let bare = IntegrationPluginApprove { plugin: "acme.weather".into(), ..Default::default() };
+        for filled in [
+            IntegrationPluginApprove { manifest_sha256: Some("sha256:00".into()), ..bare.clone() },
+            IntegrationPluginApprove { node: Some(node.clone()), ..bare.clone() },
+            IntegrationPluginApprove { file: Some("/w/pill-plugin.json".into()), ..bare.clone() },
+            IntegrationPluginApprove { preview: preview(), ..bare.clone() },
+        ] {
+            assert_eq!(*Command::IntegrationPluginApprove(filled).as_sent(), Command::IntegrationPluginApprove(bare.clone()));
+        }
+        assert!(matches!(Command::IntegrationPluginApprove(bare).as_sent(), std::borrow::Cow::Borrowed(_)));
+        for checked in [None, Some("sha256:11".to_owned())] {
+            let bare = IntegrationPluginAdd { file: "~/w/pill-plugin.json".into(), node: node.clone(), manifest_sha256: checked, from: None, written_by: None, canonical_file: None, pinned_sha256: None, preview: None };
+            for filled in [
+                IntegrationPluginAdd { canonical_file: Some("/w/pill-plugin.json".into()), ..bare.clone() },
+                IntegrationPluginAdd { pinned_sha256: Some("sha256:00".into()), ..bare.clone() },
+                IntegrationPluginAdd { preview: preview(), ..bare.clone() },
+            ] {
+                assert_eq!(*Command::IntegrationPluginAdd(filled).as_sent(), Command::IntegrationPluginAdd(bare.clone()));
+            }
+            assert!(matches!(Command::IntegrationPluginAdd(bare).as_sent(), std::borrow::Cow::Borrowed(_)));
+        }
     }
 
     /// The files the hub filled into an In-app message are its own: taken

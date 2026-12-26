@@ -350,6 +350,39 @@ pub(crate) fn setting(command: &Command, shown: &Shown, sandbox: &[String], plac
     }
 }
 
+/// A plugin a thread asks to add or approve ([`super::plain::plugin_facts`]):
+/// its short facts, then what else it runs in a few groups. Never more
+/// blocks than a part shows, however much a manifest holds: at most one for
+/// each [`PluginGroup`](super::plain::PluginGroup), fewer than
+/// `PART_BLOCKS_MOST`. A fact too long to stand whole as one is said
+/// with what it runs, never cut.
+pub(crate) fn plugin_ask(said: &[super::plain::PluginFact]) -> Vec<ReviewBlock> {
+    use super::plain::{PluginFact, PluginGroup as G};
+    let short = |fact: &PluginFact| fact.lines.len() == 1 && fact.lines[0].chars().count() <= VALUE_MOST;
+    let group_of = |fact: &PluginFact| if fact.group == G::Facts && !short(fact) { G::Runs } else { fact.group };
+    let rows = said.iter().filter(|fact| group_of(fact) == G::Facts).map(|fact| (fact.label.to_owned(), fact.lines.join("\n"), fact.note.to_owned())).collect();
+    let groups = [(G::Runs, "What it runs"), (G::Installs, ""), (G::Triggers, ""), (G::Setup, ""), (G::SignIns, "Browser sign in"), (G::Reaches, "Files and network")];
+    let lists = groups.into_iter().filter_map(|(group, title)| {
+        let held: Vec<&PluginFact> = said.iter().filter(|fact| group_of(fact) == group).collect();
+        // One alone is titled by its own label, its lines as they are;
+        // several each stand under theirs, their lines set in, so no line of
+        // a manifest's reads as a label.
+        if let [fact] = held.as_slice() {
+            let mut block = code(fact.label, "", &fact.lines.join("\n"))?;
+            if let ReviewBlock::Code(shown) = &mut block {
+                shown.caption = fact.note.to_owned();
+            }
+            return Some(block);
+        }
+        let headed = |fact: &&PluginFact| {
+            let note = if fact.note.is_empty() { String::new() } else { format!(" ({})", fact.note.trim_end_matches('.')) };
+            format!("{}{note}\n{}", fact.label, fact.lines.iter().map(|line| format!("  {line}")).collect::<Vec<_>>().join("\n"))
+        };
+        code(title, "", &held.iter().map(headed).collect::<Vec<_>>().join("\n\n"))
+    });
+    fit(facts("", rows).into_iter().chain(lists))
+}
+
 /// An outcome Hive proposes: where, what, and what it says it is.
 pub(crate) fn outcome(project: &str, title: &str, statement: &str, discussion: &str) -> Vec<ReviewBlock> {
     let facts = meta("", vec![("Project", project.to_owned()), ("Outcome", title.to_owned()), ("From", discussion.to_owned())]);
