@@ -9,7 +9,7 @@
 //! builder for all of them.
 
 use std::ffi::CString;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
@@ -86,10 +86,19 @@ struct NetPort {
     port: u64,
 }
 
-/// One rule: a path, opened in the child, and what it may do there.
+/// One rule: what the child may do at `at`.
 pub struct Rule {
-    path: CString,
+    at: At,
     access: u64,
+}
+
+/// Where a rule holds.
+enum At {
+    /// A path, opened in the child.
+    Path(CString),
+    /// A folder this keeps open itself, until the plan goes: its number is
+    /// never another file's by the time the child is started.
+    Held(OwnedFd),
 }
 
 /// A Landlock ruleset, made ready before the fork.
@@ -128,7 +137,7 @@ fn rule(path: &Path, access: u64, handled: u64) -> Result<Rule, String> {
     let is_dir = std::fs::metadata(path).map(|meta| meta.is_dir()).unwrap_or(false);
     let access = access & handled & if is_dir { u64::MAX } else { FILE_RIGHTS };
     let path = CString::new(path.as_os_str().as_bytes()).map_err(|_| format!("{} has a NUL in it", path.display()))?;
-    Ok(Rule { path, access })
+    Ok(Rule { at: At::Path(path), access })
 }
 
 /// The ruleset for `policy`: the system's folders ([`SYSTEM`]) and the
@@ -165,7 +174,7 @@ pub fn run_plan(policy: &ConfinementPolicy, abi: i64) -> Result<Plan, String> {
         rules.push(rule(path, READ_DATA | EXECUTE, fs)?);
     }
     // Opened in the child, so it is the child's own.
-    rules.push(Rule { path: CString::new("/proc/self").map_err(|_| "a NUL")?, access: READ_DATA & fs });
+    rules.push(Rule { at: At::Path(c"/proc/self".into()), access: READ_DATA & fs });
     let connect = if net_rights != 0 { policy.proxy_port.map(u64::from).into_iter().collect() } else { Vec::new() };
     Ok(Plan { fs, net: net_rights, scoped, size, rules, connect })
 }
@@ -186,8 +195,11 @@ pub fn apply(plan: &Plan) -> std::io::Result<()> {
         unsafe { libc::close(fd) };
     };
     for rule in &plan.rules {
-        // SAFETY: open(2) of a NUL-terminated path made before the fork.
-        let fd = unsafe { libc::open(rule.path.as_ptr(), libc::O_PATH | libc::O_CLOEXEC) };
+        let (fd, ours) = match &rule.at {
+            At::Held(folder) => (folder.as_raw_fd(), false),
+            // SAFETY: open(2) of a NUL-terminated path made before the fork.
+            At::Path(path) => (unsafe { libc::open(path.as_ptr(), libc::O_PATH | libc::O_CLOEXEC) }, true),
+        };
         if fd < 0 {
             continue;
         }
@@ -195,7 +207,9 @@ pub fn apply(plan: &Plan) -> std::io::Result<()> {
         // SAFETY: a path-beneath rule read by the kernel during the call.
         let rc = unsafe { libc::syscall(libc::SYS_landlock_add_rule, ruleset, RULE_PATH_BENEATH, &beneath as *const PathBeneath, 0u32) };
         let err = std::io::Error::last_os_error();
-        close(fd);
+        if ours {
+            close(fd);
+        }
         if rc != 0 {
             close(ruleset);
             return Err(err);
@@ -878,13 +892,38 @@ fn grants_plan(grants: &[Grant], scoped: u64, own_proc: bool, abi: i64) -> Resul
         };
         let access = access & fs & if grant.dir { u64::MAX } else { FILE_RIGHTS };
         let path = CString::new(grant.path.as_os_str().as_bytes()).map_err(|_| format!("{} has a NUL in it", grant.path.display()))?;
-        rules.push(Rule { path, access });
+        rules.push(Rule { at: At::Path(path), access });
     }
     if own_proc {
         // Opened in the child, so it is the child's own.
-        rules.push(Rule { path: c"/proc/self".into(), access: READ_DATA & fs });
+        rules.push(Rule { at: At::Path(c"/proc/self".into()), access: READ_DATA & fs });
     }
     Ok(Plan { fs, net: 0, scoped: if abi >= 6 { scoped } else { 0 }, size, rules, connect: Vec::new() })
+}
+
+/// A ruleset of what is written alone: nothing but beneath `folders`, each
+/// the folder its descriptor holds, wherever a link put in its place leads,
+/// and to the few devices every program writes. What it reads, runs and
+/// connects to is as it was. (A link's or a file's own mode and times are
+/// none of Landlock's.) On a kernel that speaks `abi` ([`abi`]), at least 1.
+///
+/// The plan holds each folder open by a descriptor of its own: `folders` may
+/// be closed as soon as it is made.
+pub fn writer_plan(folders: &[BorrowedFd<'_>], abi: i64) -> Result<Plan, String> {
+    if abi < 1 {
+        return Err("this machine's kernel cannot hold what a program writes (Linux 5.13 or later, with landlock among its security modules)".into());
+    }
+    let fs = handled_fs(abi) & !(EXECUTE | READ_DATA | IOCTL_DEV);
+    let mut rules = Vec::new();
+    for path in DEVICES.iter().map(Path::new).filter(|path| path.exists()) {
+        rules.push(rule(path, WRITE_FILE, fs)?);
+    }
+    for folder in folders {
+        let folder = folder.try_clone_to_owned().map_err(|e| format!("a folder could not be held open: {e}"))?;
+        rules.push(Rule { at: At::Held(folder), access: WRITE_NO_EXEC & fs });
+    }
+    // (The first field alone: every ABI takes it so.)
+    Ok(Plan { fs, net: 0, scoped: 0, size: 8, rules, connect: Vec::new() })
 }
 
 /// A program held to `grants` for its files and to one TCP port for its
@@ -943,7 +982,11 @@ pub fn enter_held(held: &Held) -> std::io::Result<()> {
 /// The rules `plan` holds, for a test: each path and what it may do.
 #[doc(hidden)]
 pub fn rules_of(plan: &Plan) -> Vec<(PathBuf, u64)> {
-    plan.rules.iter().map(|rule| (PathBuf::from(std::ffi::OsStr::from_bytes(rule.path.as_bytes())), rule.access)).collect()
+    let at = |rule: &Rule| match &rule.at {
+        At::Path(path) => PathBuf::from(std::ffi::OsStr::from_bytes(path.as_bytes())),
+        At::Held(folder) => PathBuf::from(format!("/proc/self/fd/{}", folder.as_raw_fd())),
+    };
+    plan.rules.iter().map(|rule| (at(rule), rule.access)).collect()
 }
 
 #[doc(hidden)]
@@ -953,4 +996,59 @@ pub const RIGHTS: (u64, u64, u64) = (EXECUTE, READ_FILE, WRITE_FILE);
 #[doc(hidden)]
 pub fn ports_of(plan: &Plan) -> (Vec<u64>, bool) {
     (plan.connect.clone(), plan.net != 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::fd::AsFd;
+    use std::os::unix::process::CommandExt;
+
+    use super::*;
+
+    /// A child held to a folder writes there alone, by whatever way it goes:
+    /// a link out of it, or one put in its place once it was opened, leads
+    /// nowhere it may write. What it reads is as it was.
+    #[test]
+    fn a_writer_writes_beneath_the_folder_held_open_and_nowhere_else() {
+        if abi() < 1 {
+            eprintln!("SKIPPED: no Landlock in this kernel");
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("pill-writer-plan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for name in ["own/sub", "out/sub"] {
+            std::fs::create_dir_all(root.join(name)).unwrap();
+        }
+        std::fs::write(root.join("out/kept"), "kept\n").unwrap();
+        let held = std::fs::File::open(root.join("own")).unwrap();
+        // Swapped for a link once held.
+        std::fs::rename(root.join("own"), root.join("aside")).unwrap();
+        std::os::unix::fs::symlink(root.join("out"), root.join("own")).unwrap();
+        std::os::unix::fs::symlink(root.join("out"), root.join("aside/link")).unwrap();
+        let run = |script: &str| {
+            // Closed once the plan is made, and its number another folder's
+            // by the time the child is started.
+            let given = held.try_clone().unwrap();
+            let number = given.as_raw_fd();
+            let plan = writer_plan(&[given.as_fd()], abi()).unwrap();
+            drop(given);
+            let out = std::fs::File::open(root.join("out")).unwrap();
+            // SAFETY: a copy of a descriptor held open, owned by nothing else.
+            let reused = unsafe { OwnedFd::from_raw_fd(libc::fcntl(out.as_raw_fd(), libc::F_DUPFD_CLOEXEC, number)) };
+            assert!(reused.as_raw_fd() >= number);
+            let mut command = std::process::Command::new("/bin/sh");
+            command.arg("-c").arg(script).current_dir(&root).stderr(std::process::Stdio::null());
+            // SAFETY: `apply` makes system calls alone, on data made before.
+            unsafe { command.pre_exec(move || apply(&plan)) };
+            command.status().unwrap().success()
+        };
+        assert!(run("echo x > aside/file && mkdir aside/sub/deep && mv aside/file aside/sub/file && rm aside/sub/file && rmdir aside/sub/deep && echo x > /dev/null"), "the folder held open is written");
+        assert!(run("test \"$(cat out/kept)\" = kept && ls out > /dev/null"), "all else is read");
+        for out in ["echo x > own/file", "echo x > aside/link/file", "echo x > out/file", "echo x > out/kept", "mkdir own/sub/deep", "rm own/kept", "rmdir out/sub", "mv out/kept aside/kept", "ln -s x own/link", "echo x > file"] {
+            assert!(!run(out), "{out}");
+        }
+        assert_eq!(std::fs::read_to_string(root.join("out/kept")).unwrap(), "kept\n");
+        assert_eq!(std::fs::read_dir(root.join("out")).unwrap().count(), 2);
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

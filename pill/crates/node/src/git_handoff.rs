@@ -31,6 +31,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use base64::Engine as _;
+use pill_git_confine::Folder;
 use pill_git_handoff::{checked_prerequisites, is_local_origin_url, local_origin_path, unique_name, ApplyRequest, BridgeFiles, ExportRequest, Git};
 use pill_proto::wire::{
     GitBundleApplied, GitBundleApply, GitBundleBaseChecked, GitBundleCheckBase, GitBundleExport, GitBundleExported, GitBundlePiece, GitBundleReadPiece, GitBundleStagePiece, GitBundleStaged, GitCheckpointBranches, GitCheckpointBranchesResult, GitPayload, GitStageKind, HubFrame, NodeFrame,
@@ -305,8 +306,8 @@ enum Undo {
     /// a checkout was asked (one cut short leaves files beside it),
     /// everything in it. The folder itself stays.
     Emptied { dir: PathBuf, id: Option<FolderId>, checkout: bool },
-    /// The folders made, from the first.
-    Folders { root: PathBuf, id: Option<FolderId> },
+    /// The folders made, from the first, which is in `parent`.
+    Folders { parent: Folder, root: PathBuf, id: Option<FolderId> },
 }
 
 /// A folder's identity where the system gives one (its device and inode):
@@ -372,7 +373,7 @@ impl Undo {
                     }
                 }
             }
-            Undo::Folders { root, id } => {
+            Undo::Folders { parent, root, id } => {
                 if !still_the_folder(&root, id) {
                     return;
                 }
@@ -383,12 +384,14 @@ impl Undo {
                     let Some(held) = id.and_then(|id| at::open_folder(&root, id)) else { return };
                     at::empty(&held, 0);
                     drop(held);
-                    if still_the_folder(&root, id) {
-                        let _ = std::fs::remove_dir(root);
+                    // In the folder it was made in, held open since.
+                    if let (true, Some(name)) = (still_the_folder(&root, id), root.file_name()) {
+                        let _ = parent.remove_folder(name);
                     }
                 }
                 #[cfg(not(unix))]
                 {
+                    let _ = parent;
                     let _ = std::fs::remove_dir_all(root);
                 }
             }
@@ -590,8 +593,8 @@ struct Landing {
 
 /// Holds `target`'s folder ([`Busy`]), takes it as it is once held
 /// ([`refresh`]), and makes it a repository when it is none yet (to be
-/// checked out in when `checkout`).
-fn land(own: &Path, target: &FetchTarget, checkout: bool) -> Result<Landing, String> {
+/// checked out in when `checkout`) by `git`, which is kept to `own`.
+fn land(git: &Git, own: &Path, target: &FetchTarget, checkout: bool) -> Result<Landing, String> {
     let mut target = target.clone();
     // A folder that changes while this waits is held again as it is now
     // (another fetch's undo took away the folder it would have made in).
@@ -599,7 +602,7 @@ fn land(own: &Path, target: &FetchTarget, checkout: bool) -> Result<Landing, Str
         let busy = Busy::hold(busy_path(&target));
         let now = refresh(own, &target)?;
         if busy.covers(&busy_path(&now)) {
-            let (folder, undo) = make_repo(own, &now, checkout)?;
+            let (folder, undo) = make_repo(git, own, &now, checkout)?;
             return Ok(Landing { folder, undo, _busy: Some(busy) });
         }
         target = now;
@@ -609,60 +612,56 @@ fn land(own: &Path, target: &FetchTarget, checkout: bool) -> Result<Landing, Str
 
 /// Makes a fetch's target a repository, checked again as it is made: the
 /// folder to fetch into, and what undoes it (a checkout, when `checkout`,
-/// included).
-fn make_repo(own: &Path, target: &FetchTarget, checkout: bool) -> Result<(PathBuf, Option<Undo>), String> {
-    let inside = |real: &Path| -> Result<(), String> {
-        if real.starts_with(own) {
-            Ok(())
-        } else {
-            Err(format!("{} is outside this thread's folder", real.display()))
+/// included). Each folder is held open as it is looked at, by its own path
+/// and through no link, and what is made is made in that one: another put in
+/// its place meanwhile is refused, or left alone.
+fn make_repo(git: &Git, own: &Path, target: &FetchTarget, checkout: bool) -> Result<(PathBuf, Option<Undo>), String> {
+    // (`at` is a path as it really was: [`classify`].)
+    let open = |at: &Path| -> Result<Folder, String> {
+        if !at.starts_with(own) {
+            return Err(format!("{} is outside this thread's folder", at.display()));
         }
+        Folder::open(at).map_err(|e| format!("{} is not the folder it was: name it again ({e})", at.display()))
     };
     match target {
         FetchTarget::ExistingRepo(path) => Ok((path.clone(), None)),
         FetchTarget::EmptyDir(path) => {
-            let real = path.canonicalize().map_err(|e| format!("{}: {e}", path.display()))?;
-            inside(&real)?;
-            if !real.is_dir() {
-                return Err(format!("{} is not a folder", real.display()));
+            let folder = open(path)?;
+            if in_repository(path)? {
+                return Err(nested(None, path));
             }
-            if in_repository(&real)? {
-                return Err(nested(None, &real));
+            if !folder.is_empty().map_err(|e| format!("{}: {e}", path.display()))? {
+                return Err(format!("{} is no longer empty: name it again", path.display()));
             }
-            if std::fs::read_dir(&real).map_err(|e| format!("{}: {e}", real.display()))?.next().is_some() {
-                return Err(format!("{} is no longer empty: name it again", real.display()));
-            }
-            let id = folder_id(&real);
-            if let Err(why) = git().init(&real) {
+            let id = folder.id();
+            if let Err(why) = git.init(path) {
                 // Only a `.git` was being made.
-                Undo::Emptied { dir: real.clone(), id, checkout: false }.run();
+                Undo::Emptied { dir: path.clone(), id, checkout: false }.run();
                 return Err(why);
             }
-            Ok((real.clone(), Some(Undo::Emptied { dir: real, id, checkout })))
+            Ok((path.clone(), Some(Undo::Emptied { dir: path.clone(), id, checkout })))
         }
         FetchTarget::NewDir { path, create_root } => {
             if create_root.symlink_metadata().is_ok() {
                 return Err(format!("{} is there now: name it again", create_root.display()));
             }
-            let parent = create_root.parent().ok_or_else(|| format!("{} has no parent folder", create_root.display()))?;
-            let real_parent = parent.canonicalize().map_err(|e| format!("{}: {e}", parent.display()))?;
-            inside(&real_parent)?;
-            if in_repository(&real_parent)? {
-                return Err(nested(Some(&path.to_string_lossy()), &real_parent));
+            let (Some(above), Some(first)) = (create_root.parent(), create_root.file_name()) else { return Err(format!("{} has no parent folder", create_root.display())) };
+            let parent = open(above)?;
+            if in_repository(above)? {
+                return Err(nested(Some(&path.to_string_lossy()), above));
             }
-            let create_root = real_parent.join(create_root.file_name().ok_or("a new folder has a name")?);
+            let rest = path.strip_prefix(create_root).map_err(|_| format!("{} is not in {}", path.display(), create_root.display()))?;
             // Made here, not found: only what this made is ever removed.
-            std::fs::create_dir(&create_root).map_err(|e| format!("{}: {e}", create_root.display()))?;
-            let undo = Undo::Folders { id: folder_id(&create_root), root: create_root };
-            let made = (|| -> Result<PathBuf, String> {
-                std::fs::create_dir_all(path).map_err(|e| format!("{}: {e}", path.display()))?;
-                let real = path.canonicalize().map_err(|e| format!("{}: {e}", path.display()))?;
-                inside(&real)?;
-                git().init(&real)?;
-                Ok(real)
+            let mut made = parent.make(first).map_err(|e| format!("{}: {e}", create_root.display()))?;
+            let undo = Undo::Folders { parent, id: made.id(), root: create_root.clone() };
+            let ready = (|| -> Result<(), String> {
+                for name in rest {
+                    made = made.make(name).map_err(|e| format!("{}: {e}", made.path().join(name).display()))?;
+                }
+                git.init(path)
             })();
-            match made {
-                Ok(real) => Ok((real, Some(undo))),
+            match ready {
+                Ok(()) => Ok((path.clone(), Some(undo))),
                 Err(why) => {
                     undo.run();
                     Err(why)
@@ -912,16 +911,19 @@ fn payload_file(dir: &Path, payload: &GitPayload, made: &mut Vec<PathBuf>) -> Re
 /// Fetches a handoff into the thread's repository; whatever was staged or
 /// written for it is removed however it ends.
 pub fn apply_in(dir: &Path, folder: &Path, reads_only: bool, order: &GitBundleApply) -> Result<GitBundleApplied, String> {
-    apply_with(dir, reads_only, order, || Ok(Landing { folder: folder.to_path_buf(), undo: None, _busy: None }))
+    apply_with(&git(), dir, reads_only, order, || Ok(Landing { folder: folder.to_path_buf(), undo: None, _busy: None }))
 }
 
 /// [`apply_in`] for a fetch's target: a folder with no repository yet is
 /// made one once the handoff's files are in hand and pass every check that
 /// needs no repository, and put back as it was (no `.git`, nothing checked
 /// out, no folder made) if the fetch fails. One fetch at a time lands in a
-/// folder ([`Busy`]), and finds it as the one before left it.
+/// folder ([`Busy`]), and finds it as the one before left it. Nothing outside
+/// `own` (or the repository `own` is of) is written, whatever is put in the
+/// folder's place meanwhile.
 pub fn apply_to(dir: &Path, own: &Path, target: &FetchTarget, reads_only: bool, order: &GitBundleApply) -> Result<GitBundleApplied, String> {
-    apply_with(dir, reads_only, order, || land(own, target, order.checkout))
+    let git = git().within(own);
+    apply_with(&git, dir, reads_only, order, || land(&git, own, target, order.checkout))
 }
 
 /// The apply request for `order`, into `folder`.
@@ -929,7 +931,7 @@ fn request<'a>(order: &'a GitBundleApply, folder: &'a Path, bundle: &'a Path, br
     ApplyRequest { folder, branch: &order.branch, bundle, bundle_sha256: &order.bundle.sha256, bridge, target_ref: &order.target_ref, expected_commit: &order.expected_commit, checkout: order.checkout, reads_only }
 }
 
-fn apply_with(dir: &Path, reads_only: bool, order: &GitBundleApply, landing: impl FnOnce() -> Result<Landing, String>) -> Result<GitBundleApplied, String> {
+fn apply_with(git: &Git, dir: &Path, reads_only: bool, order: &GitBundleApply, landing: impl FnOnce() -> Result<Landing, String>) -> Result<GitBundleApplied, String> {
     let mut made: Vec<PathBuf> = Vec::new();
     let mut landed: Option<Landing> = None;
     let done = (|| -> Result<GitBundleApplied, String> {
@@ -947,7 +949,7 @@ fn apply_with(dir: &Path, reads_only: bool, order: &GitBundleApply, landing: imp
         // made for it.
         let checked = request(order, dir, &bundle, bridge.clone(), reads_only).precheck()?;
         let folder = landed.insert(landing()?).folder.clone();
-        let applied = git().apply_prechecked(&request(order, &folder, &bundle, bridge, reads_only), &checked)?;
+        let applied = git.apply_prechecked(&request(order, &folder, &bundle, bridge, reads_only), &checked)?;
         Ok(GitBundleApplied { id: order.id.clone(), target_ref: applied.target_ref, commit: applied.commit, checked_out: applied.checked_out, bridged: applied.bridged, root_dir: applied.root_dir, error: None })
     })();
     for path in made {
@@ -1522,6 +1524,11 @@ mod tests {
 
     impl Fixture {
         fn new(what: &str) -> Fixture {
+            Fixture::with(what, |_| {})
+        }
+
+        /// One whose handoff has what `more` puts in its folder too.
+        fn with(what: &str, more: impl FnOnce(&Path)) -> Fixture {
             let root = tmp(what);
             let (dir, own, src) = (root.join("staging"), root.join("own"), root.join("src"));
             std::fs::create_dir_all(own.join("empty")).unwrap();
@@ -1533,7 +1540,8 @@ mod tests {
             let b0 = sh(&src, &["rev-parse", "HEAD"]);
             sh(&src, &["checkout", "-q", "-b", "feat/n"]);
             std::fs::write(src.join("b"), "b\n").unwrap();
-            sh(&src, &["add", "b"]);
+            more(&src);
+            sh(&src, &["add", "."]);
             sh(&src, &["commit", "-q", "-m", "C1"]);
             let c1 = sh(&src, &["rev-parse", "HEAD"]);
             let out = root.join("n.bundle");
@@ -1781,7 +1789,7 @@ mod tests {
         let id = folder_id(&made);
         std::fs::rename(&made, root.join("made-aside")).unwrap();
         std::os::unix::fs::symlink(&elsewhere, &made).unwrap();
-        Undo::Folders { root: made.clone(), id }.run();
+        Undo::Folders { parent: Folder::open(&root).unwrap(), root: made.clone(), id }.run();
         assert_eq!(count(&elsewhere), before, "folders made: nothing elsewhere was touched");
         assert!(made.symlink_metadata().is_ok(), "and the link is left as found");
         let _ = std::fs::remove_dir_all(root);
@@ -1853,10 +1861,399 @@ mod tests {
         std::fs::write(made.join("a/b/file"), "x\n").unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink(root.join("gone"), made.join("a/dangling")).unwrap();
-        Undo::Folders { root: made.clone(), id: folder_id(&made) }.run();
+        Undo::Folders { parent: Folder::open(&root).unwrap(), root: made.clone(), id: folder_id(&made) }.run();
         assert!(made.symlink_metadata().is_err(), "the folders made are gone");
         assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0, "and nothing beside them");
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Whether the system holds git to its folders here (every Mac does; a
+    /// Linux kernel may have no Landlock).
+    #[cfg(unix)]
+    fn walled() -> bool {
+        #[cfg(target_os = "linux")]
+        return pill_platform::confinement::linux::abi() >= 1;
+        #[cfg(not(target_os = "linux"))]
+        return cfg!(target_os = "macos");
+    }
+
+    /// All that is under `dir`: each path, with a file's bytes.
+    #[cfg(unix)]
+    fn all_of(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+        walk(dir).into_iter().map(|path| (path.clone(), if path.symlink_metadata().unwrap().is_file() { std::fs::read(&path).unwrap() } else { Vec::new() })).collect()
+    }
+
+    /// The folder at `at` moved aside, and a link to `to` in its place.
+    #[cfg(unix)]
+    fn swap(at: &Path, to: &Path) {
+        std::fs::rename(at, at.with_extension("aside")).unwrap();
+        std::os::unix::fs::symlink(to, at).unwrap();
+    }
+
+    /// A git that waits, once, as it is about to run `step`, for `then` to be
+    /// done: what a writer of the folder does in the moment between a look at
+    /// it and git's own way there.
+    #[cfg(unix)]
+    fn as_git_runs(root: &Path, step: &str, then: impl FnOnce() + Send, run: impl FnOnce(&Git)) {
+        let (bin, fifo) = (root.join(format!("git-{step}")), root.join(format!("fifo-{step}")));
+        let named = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: a NUL-ended path.
+        assert_eq!(unsafe { libc::mkfifo(named.as_ptr(), 0o600) }, 0);
+        // (It only reads: it is held to the folders git writes.)
+        let body = format!("#!/bin/sh\ncase \" $* \" in *\" {step} \"*) [ -p '{0}' ] && read _ < '{0}' ;; esac\nexec git \"$@\"\n", fifo.display());
+        // Written by a process of its own, so no other test's child holds it.
+        assert!(std::process::Command::new("/bin/sh").args(["-c", "printf %s \"$2\" > \"$1\" && chmod 755 \"$1\"", "sh"]).arg(&bin).arg(body).status().unwrap().success());
+        std::thread::scope(|scope| {
+            let writer = scope.spawn(|| {
+                // Opened once git's side of it is.
+                let mut open = std::fs::OpenOptions::new().write(true).open(&fifo).unwrap();
+                if std::fs::remove_file(&fifo).is_ok() {
+                    then();
+                }
+                let _ = open.write_all(b"go\n");
+            });
+            run(&Git::new(&bin));
+            let ran = !fifo.exists();
+            if !ran {
+                // Never got there: the thread above is let go.
+                let aside = root.join("unused");
+                std::fs::rename(&fifo, &aside).unwrap();
+                drop(std::fs::OpenOptions::new().read(true).write(true).open(&aside).unwrap());
+            }
+            writer.join().unwrap();
+            assert!(ran, "git {step} was run");
+        });
+    }
+
+    /// SEC follow-up (#72836): a folder swapped for a link to a repository
+    /// elsewhere, just as git is about to make it one, fetch into it or check
+    /// out in it, has nothing there made or changed.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_swapped_for_a_link_as_git_runs_leads_nothing_outside() {
+        if !walled() {
+            eprintln!("SKIPPED: nothing here holds git to its folders");
+            return;
+        }
+        for (asked, steps) in [("empty", &["init", "index-pack", "fetch", "checkout"][..]), ("made/deep", &["init", "index-pack", "fetch", "checkout"]), ("repo", &["index-pack", "fetch", "checkout"])] {
+            for step in steps {
+                let f = Fixture::new("swapped-as-run");
+                let (src, outside) = (f.root.join("src"), f.root.join("outside"));
+                sh(&f.root, &["clone", "-q", "-b", "main", src.to_str().unwrap(), "outside"]);
+                sh(&f.own, &["clone", "-q", "-b", "main", src.to_str().unwrap(), "repo"]);
+                let target = within_for_fetch(&f.own, Some(asked)).unwrap();
+                let mut order = f.order(&f.bundle_sha256, true, &f.c1, &format!("{GIT_HANDOFF_REF_PREFIX}feat/n"));
+                if asked == "repo" {
+                    // A full checkout is never made shallow.
+                    order.bridge.as_mut().unwrap().new_shallow_roots.clear();
+                }
+                let before = all_of(&outside);
+                let at = f.own.join(asked);
+                as_git_runs(
+                    &f.root,
+                    step,
+                    || swap(&at, &outside),
+                    |git| {
+                        let git = git.clone().within(&f.own);
+                        let done = apply_with(&git, &f.dir, false, &order, || land(&git, &f.own, &target, true));
+                        assert!(done.is_err(), "{asked}, {step}: {done:?}");
+                    },
+                );
+                assert_eq!(all_of(&outside), before, "{asked}, {step}: nothing outside is made or changed");
+                // Undone by the folders held: those made are gone, the link
+                // and what was moved aside with them; a link in the place of
+                // one that was found is not gone through.
+                match asked {
+                    "made/deep" => assert!(f.own.join("made").symlink_metadata().is_err(), "{step}: what was made is taken out"),
+                    _ => assert!(at.symlink_metadata().unwrap().is_symlink() && at.with_extension("aside").is_dir(), "{asked}, {step}"),
+                }
+            }
+        }
+    }
+
+    /// The test above steers git indeed: kept to no folder, it is led out.
+    #[cfg(unix)]
+    #[test]
+    fn a_git_kept_to_no_folder_is_led_out_by_the_same_swap() {
+        for step in ["index-pack", "fetch", "checkout"] {
+            let f = Fixture::new("steered");
+            let (src, outside, at) = (f.root.join("src"), f.root.join("outside"), f.own.join("repo"));
+            sh(&f.root, &["clone", "-q", "-b", "main", src.to_str().unwrap(), "outside"]);
+            sh(&f.own, &["clone", "-q", "-b", "main", src.to_str().unwrap(), "repo"]);
+            let mut order = f.order(&f.bundle_sha256, true, &f.c1, &format!("{GIT_HANDOFF_REF_PREFIX}feat/n"));
+            order.bridge.as_mut().unwrap().new_shallow_roots.clear();
+            let before = all_of(&outside);
+            as_git_runs(
+                &f.root,
+                step,
+                || swap(&at, &outside),
+                |git| {
+                    let _ = apply_with(git, &f.dir, false, &order, || Ok(Landing { folder: at.clone(), undo: None, _busy: None }));
+                },
+            );
+            assert_ne!(all_of(&outside), before, "{step}");
+        }
+    }
+
+    /// The same by chance: a writer that swaps the folder, or the one above
+    /// it, for a link and back all the while a fetch lands.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_swapped_back_and_forth_while_a_fetch_lands_leads_nothing_outside() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        if !walled() {
+            eprintln!("SKIPPED: nothing here holds git to its folders");
+            return;
+        }
+        let f = Fixture::new("swapped-all-the-while");
+        let (src, outside, void) = (f.root.join("src"), f.root.join("outside"), f.root.join("void"));
+        sh(&f.root, &["clone", "-q", "-b", "main", src.to_str().unwrap(), "outside"]);
+        std::fs::create_dir(&void).unwrap();
+        let before = all_of(&outside);
+        for (asked, swapped, to) in [("empty", "empty", &void), ("above/new/deep", "above", &void), ("repo", "repo", &outside)] {
+            for round in 0..25u32 {
+                let own = f.root.join(format!("own-{swapped}-{round}"));
+                std::fs::create_dir_all(own.join(swapped)).unwrap();
+                let mut order = f.order(&f.bundle_sha256, true, &f.c1, &format!("{GIT_HANDOFF_REF_PREFIX}feat/n"));
+                if asked == "repo" {
+                    sh(&own, &["clone", "-q", "-b", "main", src.to_str().unwrap(), "repo"]);
+                    order.bridge.as_mut().unwrap().new_shallow_roots.clear();
+                }
+                let target = within_for_fetch(&own, Some(asked)).unwrap();
+                let done = AtomicBool::new(false);
+                let (at, aside) = (own.join(swapped), own.join("aside"));
+                std::thread::scope(|scope| {
+                    scope.spawn(|| {
+                        while !done.load(Ordering::Relaxed) {
+                            // Longer there than away, by a time of its own:
+                            // each step of a fetch is met by some.
+                            std::thread::sleep(Duration::from_micros(u64::from(round) * 400));
+                            if std::fs::rename(&at, &aside).is_ok() {
+                                let _ = std::os::unix::fs::symlink(to, &at);
+                                std::thread::sleep(Duration::from_micros(300));
+                                let _ = std::fs::remove_file(&at);
+                                let _ = std::fs::rename(&aside, &at);
+                            }
+                        }
+                    });
+                    let _ = apply_to(&f.dir, &own, &target, false, &order);
+                    done.store(true, Ordering::Relaxed);
+                });
+                assert_eq!(all_of(&outside), before, "{asked}, round {round}");
+                assert!(walk(&void).is_empty(), "{asked}, round {round}: {:?}", walk(&void));
+            }
+        }
+    }
+
+    /// Kept to its folders, git still does all it is asked in each kind of
+    /// repository a thread checks one out in: one made for the fetch, one of
+    /// its own, and a worktree of one outside its folder.
+    #[cfg(unix)]
+    #[test]
+    fn a_handoff_is_checked_out_in_every_kind_of_repository_a_thread_has() {
+        let f = Fixture::new("kinds");
+        let src = f.root.join("src");
+        for name in ["own/repo", "main"] {
+            sh(&f.root, &["clone", "-q", "-b", "main", src.to_str().unwrap(), name]);
+        }
+        sh(&f.root.join("main"), &["worktree", "add", "-q", "--detach", f.root.join("tree").to_str().unwrap()]);
+        for (own, asked, top) in [("own", Some("empty"), "own/empty"), ("own", Some("made/deep"), "own/made/deep"), ("own", Some("repo"), "own/repo"), ("tree", None, "tree")] {
+            let own = f.root.join(own);
+            let target = within_for_fetch(&own, asked).unwrap();
+            let fresh = !matches!(target, FetchTarget::ExistingRepo(_));
+            let mut order = f.order(&f.bundle_sha256, true, &f.c1, "refs/heads/feat/n");
+            if !fresh {
+                order.bridge = None;
+            }
+            let applied = apply_to(&f.dir, &own, &target, false, &order).unwrap_or_else(|why| panic!("{top}: {why}"));
+            let top = f.root.join(top);
+            assert!(applied.checked_out && applied.root_dir == top.to_string_lossy(), "{applied:?}");
+            assert_eq!(sh(&top, &["rev-parse", "HEAD"]), f.c1);
+            assert_eq!(sh(&top, &["symbolic-ref", "--short", "HEAD"]), "feat/n");
+            assert_eq!(std::fs::read_to_string(top.join("b")).unwrap(), "b\n");
+            assert_eq!(sh(&top, &["status", "--porcelain", "--untracked-files=no"]), "");
+            sh(&top, &["fsck", "--connectivity-only"]);
+        }
+    }
+
+    /// A git whose checkout is met half way: `then`, a shell's words, run as
+    /// it is about to write the first file of `sub`, which it has looked at.
+    #[cfg(unix)]
+    fn as_a_checkout_writes(root: &Path, then: &str) -> Git {
+        let (bin, met) = (root.join("git-met"), root.join("met"));
+        for (at, body) in [(&met, format!("#!/bin/sh\n{then}\nexec cat\n")), (&bin, format!("#!/bin/sh\nexec git -c filter.met.smudge='{}' \"$@\"\n", met.display()))] {
+            assert!(std::process::Command::new("/bin/sh").args(["-c", "printf %s \"$2\" > \"$1\" && chmod 755 \"$1\"", "sh"]).arg(at).arg(body).status().unwrap().success());
+        }
+        Git::new(bin)
+    }
+
+    /// A handoff with the program `sub/<name>`, met as it is checked out.
+    #[cfg(unix)]
+    fn met_at(what: &str, name: &str) -> Fixture {
+        Fixture::with(what, |src| {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::create_dir(src.join("sub")).unwrap();
+            std::fs::write(src.join(".gitattributes"), "sub/* filter=met\n").unwrap();
+            std::fs::write(src.join("sub").join(name), "planted\n").unwrap();
+            std::fs::set_permissions(src.join("sub").join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+        })
+    }
+
+    /// Review 1 of #75029: a thread in a worktree of a repository outside its
+    /// folder swaps a folder for a link to that repository's as a checkout
+    /// writes in it. Nothing is put there: no hook, no ref, no folder to
+    /// borrow objects from. (The same git kept to no folder is led there.)
+    /// (git says it could not write the file, and ends as if all went well.)
+    #[cfg(unix)]
+    #[test]
+    fn a_checkout_in_a_worktree_is_led_nowhere_in_the_repository_it_is_of() {
+        if !walled() {
+            eprintln!("SKIPPED: nothing here holds git to its folders");
+            return;
+        }
+        for (to, name) in [("hooks", "post-commit"), ("objects/info", "alternates"), ("refs/heads", "planted"), (".", "planted")] {
+            for kept in [true, false] {
+                let f = met_at("worktree-met", name);
+                let (main, tree) = (f.root.join("main"), f.root.join("tree"));
+                sh(&f.root, &["clone", "-q", "-b", "main", f.root.join("src").to_str().unwrap(), "main"]);
+                sh(&main, &["worktree", "add", "-q", "--detach", tree.to_str().unwrap()]);
+                let common = main.join(".git");
+                std::fs::create_dir_all(common.join(to)).unwrap();
+                let mut order = f.order(&f.bundle_sha256, true, &f.c1, &format!("{GIT_HANDOFF_REF_PREFIX}feat/n"));
+                order.bridge = None;
+                let git = as_a_checkout_writes(&f.root, &format!("cd '{}' && mv sub aside && ln -s '{}' sub", tree.display(), common.join(to).display()));
+                let git = if kept { git.within(&tree) } else { git };
+                let config = std::fs::read(common.join("config")).unwrap();
+                let done = apply_with(&git, &f.dir, false, &order, || Ok(Landing { folder: tree.clone(), undo: None, _busy: None }));
+                assert!(tree.join("aside").is_dir(), "{to}: the checkout was met: {done:?}");
+                assert_eq!(common.join(to).join(name).exists(), !kept, "{to}, kept {kept}: {done:?}");
+                assert_eq!(std::fs::read(common.join("config")).unwrap(), config, "{to}");
+            }
+        }
+    }
+
+    /// Review 1 of #75029: a thread whose folder is a part of a repository
+    /// has a handoff fetched there, and never checked out: the rest of the
+    /// working tree, `.git/hooks` too, is not its own to write.
+    #[cfg(unix)]
+    #[test]
+    fn a_thread_in_a_part_of_a_repository_is_given_no_checkout() {
+        let f = met_at("part", "post-commit");
+        let (outer, part) = (f.root.join("outer"), f.root.join("outer/part"));
+        sh(&f.root, &["clone", "-q", "-b", "main", f.root.join("src").to_str().unwrap(), "outer"]);
+        std::fs::create_dir(&part).unwrap();
+        // Led there already, before git is started and as it writes.
+        std::os::unix::fs::symlink("../.git/hooks", part.join("x")).unwrap();
+        let met = f.root.join("was-met");
+        let git = as_a_checkout_writes(&f.root, &format!("touch '{0}'; cd '{1}' && mv sub aside && ln -s .git/hooks sub", met.display(), outer.display())).within(&part);
+        let target = within_for_fetch(&part, None).unwrap();
+        assert_eq!(target, FetchTarget::ExistingRepo(part.clone()));
+        let mut order = f.order(&f.bundle_sha256, true, &f.c1, &format!("{GIT_HANDOFF_REF_PREFIX}feat/n"));
+        order.bridge = None;
+        let before = all_of(&outer);
+        let why = apply_with(&git, &f.dir, false, &order, || land(&git, &part, &target, true)).unwrap_err();
+        assert!(why.contains("never checked out") && why.contains(part.to_str().unwrap()), "{why}");
+        assert!(apply_to(&f.dir, &part, &target, false, &order).unwrap_err().contains("never checked out"));
+        assert_eq!(all_of(&outer), before, "refused before anything is fetched");
+        assert!(!met.exists(), "no checkout was started");
+
+        order.checkout = false;
+        let applied = apply_to(&f.dir, &part, &target, false, &order).unwrap();
+        assert!(!applied.checked_out && applied.root_dir == outer.to_string_lossy(), "{applied:?}");
+        assert_eq!(sh(&outer, &["rev-parse", "refs/pill/handoffs/feat/n"]), f.c1);
+        assert_eq!(sh(&outer, &["symbolic-ref", "--short", "HEAD"]), "main");
+        assert!(!outer.join("sub").exists() && !outer.join(".git/hooks/post-commit").exists());
+    }
+
+    /// Review 2 of #75029: a submodule's git folder, hooks and all, is in its
+    /// superproject's. A thread whose folder is the submodule has a handoff
+    /// fetched there, and never checked out: a folder swapped for a link would
+    /// lead it to those hooks. (The same git kept to no folder is led there.)
+    /// One whose folder is the superproject has it checked out.
+    #[cfg(unix)]
+    #[test]
+    fn a_thread_in_a_submodule_is_given_no_checkout() {
+        for kept in [true, false] {
+            let f = met_at("submodule", "post-commit");
+            let (outer, x) = (f.root.join("super"), f.root.join("super/x"));
+            std::fs::create_dir(&outer).unwrap();
+            sh(&outer, &["init", "-q"]);
+            sh(&outer, &["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", "-b", "main", f.root.join("src").to_str().unwrap(), "x"]);
+            sh(&outer, &["commit", "-q", "-m", "x"]);
+            let hooks = outer.join(".git/modules/x/hooks");
+            std::fs::create_dir_all(&hooks).unwrap();
+            let git = as_a_checkout_writes(&f.root, &format!("cd '{}' && mv sub aside && ln -s '{}' sub", x.display(), hooks.display()));
+            let mut order = f.order(&f.bundle_sha256, true, &f.c1, &format!("{GIT_HANDOFF_REF_PREFIX}feat/n"));
+            order.bridge = None;
+            if !kept {
+                let _ = apply_with(&git, &f.dir, false, &order, || Ok(Landing { folder: x.clone(), undo: None, _busy: None }));
+                assert!(hooks.join("post-commit").is_file(), "led there, kept to no folder");
+                continue;
+            }
+            let before = all_of(&outer);
+            let target = within_for_fetch(&x, None).unwrap();
+            let git = git.within(&x);
+            for why in [apply_with(&git, &f.dir, false, &order, || land(&git, &x, &target, true)).unwrap_err(), apply_to(&f.dir, &x, &target, false, &order).unwrap_err()] {
+                assert!(why.contains("never checked out") && why.contains("hooks"), "{why}");
+            }
+            assert_eq!(all_of(&outer), before, "refused before anything is fetched");
+
+            order.checkout = false;
+            assert!(!apply_to(&f.dir, &x, &target, false, &order).unwrap().checked_out);
+            assert_eq!(sh(&x, &["rev-parse", "refs/pill/handoffs/feat/n"]), f.c1);
+            assert_eq!(sh(&x, &["symbolic-ref", "--short", "HEAD"]), "main");
+            assert!(!x.join("sub").exists() && !hooks.join("post-commit").exists());
+
+            order.checkout = true;
+            let target = within_for_fetch(&outer, Some("x")).unwrap();
+            assert!(apply_to(&f.dir, &outer, &target, false, &order).unwrap().checked_out);
+            assert_eq!(sh(&x, &["rev-parse", "HEAD"]), f.c1);
+            assert!(x.join("sub/post-commit").is_file() && !hooks.join("post-commit").exists());
+        }
+    }
+
+    /// Review 2 of #75029: a handoff with a Git LFS file is checked out in a
+    /// linked worktree, whose repository's `.git/lfs` a checkout may not write:
+    /// there already or not, it is left as it was, and the file is the pointer
+    /// it is. (Nothing to see without `git lfs` on this machine.)
+    #[cfg(unix)]
+    #[test]
+    fn a_git_lfs_file_is_checked_out_in_a_worktree() {
+        if !std::process::Command::new("git").args(["lfs", "version"]).output().unwrap().status.success() {
+            eprintln!("SKIPPED: no git lfs here");
+            return;
+        }
+        let pointer = format!("version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 5\n", "ab".repeat(32));
+        for (own, has_lfs) in [("tree", true), ("tree", false), ("main", false)] {
+            let f = Fixture::with("lfs", |src| {
+                std::fs::write(src.join(".gitattributes"), "*.bin filter=lfs -text\n").unwrap();
+                std::fs::write(src.join("large.bin"), &pointer).unwrap();
+            });
+            let (main, own) = (f.root.join("main"), f.root.join(own));
+            sh(&f.root, &["clone", "-q", "-b", "main", f.root.join("src").to_str().unwrap(), "main"]);
+            sh(&main, &["worktree", "add", "-q", "--detach", f.root.join("tree").to_str().unwrap()]);
+            let lfs = main.join(".git/lfs");
+            let _ = std::fs::remove_dir_all(&lfs);
+            if has_lfs {
+                std::fs::create_dir_all(lfs.join("objects")).unwrap();
+            }
+            // The member's own config, as `git lfs install` leaves it.
+            let (global, bin) = (f.root.join("global"), f.root.join("git-lfs-set-up"));
+            std::fs::write(&global, "[filter \"lfs\"]\n\tclean = git-lfs clean -- %f\n\tsmudge = git-lfs smudge -- %f\n\tprocess = git-lfs filter-process\n\trequired = true\n").unwrap();
+            let body = format!("#!/bin/sh\nGIT_CONFIG_GLOBAL='{}' exec git \"$@\"\n", global.display());
+            assert!(std::process::Command::new("/bin/sh").args(["-c", "printf %s \"$2\" > \"$1\" && chmod 755 \"$1\"", "sh"]).arg(&bin).arg(body).status().unwrap().success());
+            let mut order = f.order(&f.bundle_sha256, true, &f.c1, &format!("{GIT_HANDOFF_REF_PREFIX}feat/n"));
+            order.bridge = None;
+            let git = Git::new(&bin).within(&own);
+            let target = within_for_fetch(&own, None).unwrap();
+            let done = apply_with(&git, &f.dir, false, &order, || land(&git, &own, &target, true));
+            assert!(done.as_ref().is_ok_and(|done| done.checked_out), "{}, .git/lfs there {has_lfs}: {done:?}", own.display());
+            assert_eq!(std::fs::read_to_string(own.join("large.bin")).unwrap(), pointer);
+            if own != main {
+                assert_eq!((lfs.exists(), lfs.join("objects").exists()), (has_lfs, has_lfs), "none made in the repository it is of");
+                assert!(!lfs.join("tmp").exists());
+            }
+        }
     }
 
     /// Every path under `dir`.

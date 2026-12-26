@@ -2384,4 +2384,187 @@ mod real_git {
         assert!(server.accept().is_err(), "no one was asked");
         assert!(!dir.0.join("ran").exists(), "nothing was run");
     }
+
+    /// Kept to a folder, git is run in a repository in it (or that it is in), and
+    /// in no other a link leads to; it is told each folder it writes, held open.
+    #[test]
+    fn a_run_kept_to_a_folder_is_refused_in_a_repository_elsewhere() {
+        let dir = Dir::new();
+        let tmp = &dir.0;
+        let (own, out) = (tmp.join("own"), tmp.join("out"));
+        for dir in [own.join("repo/sub"), out.clone()] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        good(&own.join("repo"), &["init", "-q"]);
+        good(&out, &["init", "-q"]);
+        let git = Path::new("git");
+        let paths = |held: &Held| held.writes().unwrap().iter().map(|folder| folder.path().to_path_buf()).collect::<Vec<_>>();
+        let head = ["rev-parse", "--git-dir"];
+        let held = hold_within(git, &own, &own.join("repo/sub"), &head).unwrap();
+        assert!(paths(&held).contains(&own.join("repo/.git")) && !paths(&held).contains(&own.join("repo")), "{:?}", paths(&held));
+        let held = hold_within(git, &own, &own.join("repo"), &["checkout", "--quiet", "main", "--"]).unwrap();
+        assert!(paths(&held).contains(&own.join("repo")), "{:?}", paths(&held));
+        assert!(hold_within(git, &own.join("repo/sub"), &own.join("repo/sub"), &head).is_ok(), "one the folder is in");
+        assert!(hold(git, &own.join("repo"), &head).unwrap().writes().is_none(), "asked by its caller alone");
+
+        symlink(&out, own.join("link")).unwrap();
+        for dir in [own.join("link"), out.clone()] {
+            assert!(hold_within(git, &own, &dir, &head).is_err_and(|why| why.contains(REFUSED)), "{}", dir.display());
+            assert!(common_folder(&dir, Some(&own)).is_err(), "{}", dir.display());
+        }
+        // A checkout where the folder is but a part of the working tree would
+        // be let into the rest of it, `.git/hooks` too: refused, and nothing
+        // else is let into the working tree.
+        let part = own.join("repo/sub");
+        assert!(hold_within(git, &part, &part, &["checkout", "--quiet", "main", "--"]).is_err_and(|why| why.contains("is more than") && why.contains(REFUSED)));
+        let held = hold_within(git, &part, &part, &["fetch", "--quiet"]).unwrap();
+        assert!(paths(&held).iter().all(|at| *at != own.join("repo") && !at.starts_with(&part)), "{:?}", paths(&held));
+        // One in a worktree writes there and in its own git folder: nowhere
+        // else in the repository it is of.
+        good(&own.join("repo"), &["commit", "-q", "--allow-empty", "-m", "first"]);
+        good(&own.join("repo"), &["worktree", "add", "-q", "--detach", own.join("tree").to_str().unwrap()]);
+        let held = hold_within(git, &own.join("tree"), &own.join("tree"), &["checkout", "--quiet", "--detach", "HEAD", "--"]).unwrap();
+        assert_eq!(paths(&held)[1..], [own.join("repo/.git/worktrees/tree"), own.join("tree")]);
+
+        // An `init` goes by no link, makes no folder, and is in it.
+        std::fs::create_dir(tmp.join("void")).unwrap();
+        symlink(tmp.join("void"), own.join("to-void")).unwrap();
+        for dir in [own.join("to-void"), tmp.join("void"), own.join("none"), own.join("../void")] {
+            assert!(hold_within(git, &own, &dir, &["init", "--quiet"]).is_err(), "{}", dir.display());
+        }
+        assert!(!own.join("none").exists());
+        assert!(hold_within(git, &own, &own, &["clone", "--quiet", "--", "x", "y"]).is_err());
+    }
+
+    /// What git leaves to be brought to a repository goes to the one it was run
+    /// in, though its folder is a link to another by then; so does one `init`
+    /// makes.
+    #[test]
+    fn what_is_brought_back_goes_to_the_folder_that_was_held() {
+        let dir = Dir::new();
+        let tmp = &dir.0;
+        let (own, out, void) = (tmp.join("own"), tmp.join("out"), tmp.join("void"));
+        for dir in [&own, &out, &void] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        let swap = |name: &str, to: &Path| {
+            std::fs::rename(own.join(name), own.join(format!("{name}-aside"))).unwrap();
+            symlink(to, own.join(name)).unwrap();
+        };
+        for dir in [&own.join("repo"), &out] {
+            std::fs::create_dir_all(dir).unwrap();
+            good(dir, &["init", "-q"]);
+            std::fs::write(dir.join(".git/shallow"), "was\n").unwrap();
+        }
+        let git = Path::new("git");
+        let held = hold(git, &own.join("repo"), &["fetch"]).unwrap();
+        let ours = held.confined.as_ref().unwrap().own.join("shallow");
+        std::fs::remove_file(&ours).unwrap();
+        std::fs::write(&ours, "now\n").unwrap();
+        swap("repo", &out);
+        held.finish("").unwrap();
+        assert_eq!(std::fs::read_to_string(out.join(".git/shallow")).unwrap(), "was\n");
+        assert_eq!(std::fs::read_to_string(own.join("repo-aside/.git/shallow")).unwrap(), "now\n");
+        assert!(!own.join("repo-aside/.git/shallow.lock").exists());
+
+        std::fs::create_dir(own.join("new")).unwrap();
+        let held = hold_within(git, &own, &own.join("new"), &["init", "--quiet"]).unwrap();
+        let mut command = Command::new("git");
+        held.apply(&mut command);
+        assert!(command.status().unwrap().success());
+        swap("new", &void);
+        held.finish("").unwrap();
+        assert_eq!(std::fs::read_dir(&void).unwrap().count(), 0);
+        assert!(own.join("new-aside/.git/HEAD").is_file());
+    }
+
+    /// A branch renamed is brought back to the config it was read from: not
+    /// one of another repository, whose folder is where its own was by then,
+    /// with the keys in that one's addresses.
+    #[test]
+    fn a_config_brought_back_is_never_another_repositorys() {
+        let dir = Dir::new();
+        let tmp = &dir.0;
+        let (own, out) = (repo(tmp, "own"), repo(tmp, "out"));
+        for (dir, url) in [(&own, "https://example.com/own.git"), (&out, "https://user:SECRET@example.com/out.git")] {
+            good(dir, &["branch", "old"]);
+            good(dir, &["remote", "add", "origin", url]);
+            good(dir, &["config", "branch.old.remote", "origin"]);
+            good(dir, &["config", "branch.old.merge", "refs/heads/old"]);
+        }
+        let theirs = std::fs::read(out.join(".git/config")).unwrap();
+        let held = held(&own, &["branch", "-m", "old", "new"]).unwrap();
+        assert!(command(&held, &own).status().unwrap().success());
+        std::fs::rename(&own, tmp.join("aside")).unwrap();
+        symlink(&out, &own).unwrap();
+        held.finish("").unwrap();
+        let ours = std::fs::read_to_string(tmp.join("aside/.git/config")).unwrap();
+        assert!(!ours.contains("SECRET") && ours.contains("https://example.com/own.git"), "{ours}");
+        assert!(ours.contains("[branch \"new\"]") && !ours.contains("[branch \"old\"]"), "{ours}");
+        assert_eq!(std::fs::read(out.join(".git/config")).unwrap(), theirs);
+    }
+
+    /// A file is read from the folder held open: never through a link by its
+    /// name, nor more of it than asked.
+    #[test]
+    fn a_file_is_read_in_the_folder_held_open_and_through_no_link() {
+        let dir = Dir::new();
+        let at = &dir.0;
+        std::fs::write(at.join("file"), "four").unwrap();
+        symlink(at.join("file"), at.join("link")).unwrap();
+        let folder = Folder::open(at).unwrap();
+        assert_eq!(folder.read(OsStr::new("file"), 4).unwrap(), b"four");
+        assert!(folder.read(OsStr::new("file"), 3).is_err());
+        for name in ["link", ".", ".."] {
+            assert!(folder.read(OsStr::new(name), 4).is_err(), "{name}");
+        }
+        std::fs::create_dir(at.join("folder")).unwrap();
+        assert!(folder.read(OsStr::new("folder"), 4).is_err());
+        assert_eq!(folder.read(OsStr::new("none"), 4).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        assert!(Folder::open(Path::new("relative")).is_err());
+    }
+
+    /// A submodule's git folder is its superproject's: a checkout kept to the
+    /// submodule alone would be let into its hooks there. Refused, and said
+    /// beforehand; one kept to the superproject writes nothing it may not.
+    #[test]
+    fn a_checkout_kept_to_a_submodule_alone_is_refused() {
+        let dir = Dir::new();
+        let tmp = &dir.0;
+        let (of, outer) = (repo(tmp, "of"), repo(tmp, "outer"));
+        good(&outer, &["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", of.to_str().unwrap(), "x"]);
+        let x = outer.join("x");
+        let git = Path::new("git");
+        let checkout = ["checkout", "--quiet", "--detach", "HEAD", "--"];
+        let paths = |held: &Held| held.writes().unwrap().iter().map(|folder| folder.path().to_path_buf()).collect::<Vec<_>>();
+        let why = may_check_out(&x, &x).unwrap_err();
+        assert!(why.contains("hooks") && why.contains(outer.join(".git/modules/x").to_str().unwrap()), "{why}");
+        assert!(hold_within(git, &x, &x, &checkout).is_err_and(|said| said.contains(&why) && said.contains(REFUSED)));
+        assert!(hold_within(git, &x, &x, &["fetch", "--quiet"]).is_ok());
+        assert!(may_check_out(&x, &outer).is_ok());
+        assert_eq!(paths(&hold_within(git, &outer, &x, &checkout).unwrap())[1..], [outer.join(".git/modules/x"), x.clone()]);
+        // A worktree of it has a git folder of its own, with no hooks.
+        good(&x, &["worktree", "add", "-q", "--detach", tmp.join("tree").to_str().unwrap()]);
+        assert!(may_check_out(&tmp.join("tree"), &tmp.join("tree")).is_ok());
+    }
+
+    /// Git LFS keeps what it makes in a folder of ours for a checkout that is
+    /// kept to a folder, and for nothing else: an `add`'s is the repository's.
+    #[test]
+    fn only_a_kept_checkout_has_git_lfs_keep_its_files_apart() {
+        let dir = Dir::new();
+        let own = repo(&dir.0, "own");
+        let git = Path::new("git");
+        let storage = |held: Held| {
+            let ours = held.confined.as_ref().unwrap();
+            let read = settings(git, &ours.outer.0, &ours.own.join("config")).unwrap();
+            setting(&read, "lfs.storage").map(|at| Path::new(at).starts_with(&ours.outer.0))
+        };
+        let checkout = ["checkout", "--quiet", "--detach", "HEAD", "--"];
+        assert_eq!(storage(hold_within(git, &own, &own, &checkout).unwrap()), Some(true));
+        assert_eq!(storage(hold(git, &own, &checkout).unwrap()), None);
+        for args in [&["add", "f"][..], &["fetch", "--quiet"], &["status"]] {
+            assert_eq!(storage(hold_within(git, &own, &own, args).unwrap()), None, "{args:?}");
+        }
+    }
 }

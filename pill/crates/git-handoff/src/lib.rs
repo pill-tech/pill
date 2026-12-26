@@ -66,6 +66,7 @@ use std::time::{Duration, Instant};
 use pill_proto::wire::{check_commit_sha, check_git_ref_name, check_handoff_target_ref, check_sha256_hex, git_url_without_credentials, GitCheckpointBranch, GitExportInfo, GIT_CHECKPOINT_BRANCHES_MOST, GIT_CHECKPOINT_OMITTED_MOST, GIT_HANDOFF_FILES_MOST, GIT_HANDOFF_PREREQUISITES_MOST, GIT_HANDOFF_REF_PREFIX, GIT_HANDOFF_SHALLOW_ROOTS_MOST, GIT_HANDOFF_SUBJECTS_MOST};
 use sha2::{Digest, Sha256};
 
+mod walls;
 pub mod wip;
 
 pub use wip::{is_protected_branch, is_protected_tag};
@@ -176,6 +177,10 @@ pub struct Git {
     /// objects, as someone else's may not; every other folder is still held
     /// by it.
     own: Option<PathBuf>,
+    /// The folder it is kept to ([`Git::within`]).
+    within: Option<PathBuf>,
+    /// A folder of ours it may write as well as those ([`Git::writing`]).
+    writing: Option<PathBuf>,
 }
 
 /// Set on every run in a [`Joined`] repository: nothing of anyone's run,
@@ -1122,6 +1127,25 @@ impl Drop for LockFile {
     }
 }
 
+/// The most of a repository's `shallow` that is read.
+const SHALLOW_MOST: u64 = 64 << 20;
+
+/// The commits a `shallow` file names.
+fn shallow_lines(text: &str) -> Vec<String> {
+    text.lines().map(str::trim).filter(|l| check_commit_sha(l).is_ok()).map(str::to_owned).collect()
+}
+
+/// [`LockFile`] by its name in a folder held open.
+struct LockIn<'a>(&'a pill_git_confine::Folder, Option<&'a OsStr>);
+
+impl Drop for LockIn<'_> {
+    fn drop(&mut self) {
+        if let Some(name) = self.1.take() {
+            let _ = self.0.remove(name);
+        }
+    }
+}
+
 /// An `https://` address's authority (`host[:port]`), or none.
 fn https_authority(url: &str) -> Option<&str> {
     let rest = url.get(..8).filter(|s| s.eq_ignore_ascii_case("https://")).map(|_| &url[8..])?;
@@ -1249,7 +1273,7 @@ pub fn local_origin_path(url: &str, repo_root: &Path) -> Option<PathBuf> {
 
 impl Git {
     pub fn new(bin: impl Into<PathBuf>) -> Git {
-        Git { bin: bin.into(), wait: GIT_WAIT, retry_delays: RETRY_DELAYS.to_vec(), retry_budget: RETRY_BUDGET, total_wait: None, cancel: None, own: None }
+        Git { bin: bin.into(), wait: GIT_WAIT, retry_delays: RETRY_DELAYS.to_vec(), retry_budget: RETRY_BUDGET, total_wait: None, cancel: None, own: None, within: None, writing: None }
     }
 
     pub fn with_wait(mut self, wait: Duration) -> Git {
@@ -1291,6 +1315,22 @@ impl Git {
     pub fn with_cancel(mut self, cancel: Arc<AtomicBool>) -> Git {
         self.cancel = Some(cancel);
         self
+    }
+
+    /// Kept to the folder `own` (a path as it really is), where someone else
+    /// may write: refused in a repository that is not in it (nor it in the
+    /// repository), and git writes in that repository alone, whatever a link
+    /// put in a folder's place leads to by the time git goes there. The system
+    /// holds it to that where it can (`walls`).
+    pub fn within(mut self, own: &Path) -> Git {
+        self.within = Some(own.to_path_buf());
+        self
+    }
+
+    /// The same git, which may write in `at` too, a folder of ours.
+    fn writing(&self, at: &Path) -> Result<Git, String> {
+        let at = at.canonicalize().map_err(|e| format!("{}: {e}", at.display()))?;
+        Ok(Git { writing: Some(at), ..self.clone() })
     }
 
     /// The same git, let finish whatever it was given to cancel it: for a
@@ -1352,10 +1392,25 @@ impl Git {
         // Isolated VM's guest may write), git is kept from its config, which
         // may name programs to run. (`isolated`: the hub's own cache.)
         let held = match cwd {
-            Some(dir) if !isolated => Some(pill_git_confine::hold(&self.bin, dir, args).map_err(|e| format!("git {what}: {e}"))?),
+            Some(dir) if !isolated => Some(
+                match &self.within {
+                    Some(within) => pill_git_confine::hold_within(&self.bin, within, dir, args),
+                    None => pill_git_confine::hold(&self.bin, dir, args),
+                }
+                .map_err(|e| format!("git {what}: {e}"))?,
+            ),
             _ => None,
         };
-        let mut command = Command::new(&self.bin);
+        // Kept to its folders by the system too: git goes to them by their
+        // paths, which may be links elsewhere once it does.
+        let mut command = match held.as_ref().and_then(|held| held.writes()) {
+            Some(folders) => {
+                // (What is made here holds each open itself, until git is started.)
+                let ours = self.writing.as_deref().map(|at| pill_git_confine::Folder::open(at).map_err(|e| format!("git {what}: {}: {e}", at.display()))).transpose()?;
+                walls::writing_only(&self.bin, &folders.iter().chain(&ours).collect::<Vec<_>>()).map_err(|e| format!("git {what}: {e}"))?
+            }
+            None => Command::new(&self.bin),
+        };
         command.args(held.as_ref().map_or(args, |held| &held.args));
         if isolated {
             command.env_clear().env("PATH", std::env::var_os("PATH").unwrap_or_default());
@@ -1666,7 +1721,7 @@ impl Git {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => return Err(format!("{}: {e}", file.display())),
         };
-        Ok(text.lines().map(str::trim).filter(|l| check_commit_sha(l).is_ok()).map(str::to_owned).collect())
+        Ok(shallow_lines(&text))
     }
 
     /// The repository's own Git folder `dir` is in (`rev-parse
@@ -2276,6 +2331,10 @@ impl Git {
         if current == req.target_ref {
             return Err(format!("`{}` is checked out here: fetch the handoff onto another ref (`ref_name`)", req.target_ref));
         }
+        // Said before anything is fetched; [`pill_git_confine`] refuses it too.
+        if let (true, Some(own)) = (req.checkout, &self.within) {
+            pill_git_confine::may_check_out(root, own).map_err(|why| format!("a handoff is fetched here, never checked out (leave `checkout` off): {why}"))?;
+        }
         if req.checkout && self.dirty(root)? {
             return Err("this working tree has changes: commit or stash them before a handoff is checked out".into());
         }
@@ -2568,12 +2627,14 @@ impl Git {
         let pack = scratch.0.join("objects").join("pack").join("bundle.pack");
         let mut index = vec![OsString::from("index-pack"), OsString::from("--stdin"), OsString::from("--fix-thin")];
         index.push(pack.as_os_str().to_owned());
-        let indexed = self.run(Some(root), &index, Input::FileAt(bundle, offset), Output::Capture, &[], false)?;
+        let indexed = self.writing(&scratch.0)?.run(Some(root), &index, Input::FileAt(bundle, offset), Output::Capture, &[], false)?;
         if !indexed.ok {
             return Err(format!("a bundle's pack could not be indexed: {}", said(&indexed.stderr)));
         }
         let idx = pack.with_extension("idx");
-        let listed = self.run(Some(&scratch.0), &[OsString::from("verify-pack"), OsString::from("-v"), idx.into_os_string()], Input::Null, Output::Capture, &[], false)?;
+        // (The scratch repository is ours, and in no thread's folder.)
+        let ours = Git { within: None, ..self.clone() };
+        let listed = ours.run(Some(&scratch.0), &[OsString::from("verify-pack"), OsString::from("-v"), idx.into_os_string()], Input::Null, Output::Capture, &[], false)?;
         if !listed.ok {
             return Err(format!("a bundle's pack could not be read: {}", said(&listed.stderr)));
         }
@@ -2581,7 +2642,7 @@ impl Git {
         if !commits.contains(tip) {
             return Err("the bundle's pack does not hold its commit".into());
         }
-        let parents = self.commit_parents(&scratch.0, &commits)?;
+        let parents = ours.commit_parents(&scratch.0, &commits)?;
         Ok(BundlePack { prerequisites, commits, own, parents, offset })
     }
 
@@ -2699,18 +2760,24 @@ impl Git {
     /// lock is taken before the boundary is read, so no other git moves it
     /// in between; it is removed however this ends.
     fn move_shallow(&self, root: &Path, add: &[String], drop: &[String]) -> Result<(), String> {
-        let file = self.shallow_file(root)?;
-        let lock = file.with_file_name("shallow.lock");
-        let mut open = std::fs::OpenOptions::new();
-        open.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            open.mode(0o644);
-        }
-        let mut out = open.open(&lock).map_err(|why| format!("another git is changing this repository's shallow boundary ({}: {why})", lock.display()))?;
-        let mut held = LockFile(Some(lock.clone()));
-        let mut roots: BTreeSet<String> = self.shallow_roots(root)?.into_iter().collect();
+        // By the folder it is in, held open: never where a link put in its
+        // place leads.
+        let folder = pill_git_confine::common_folder(root, self.within.as_deref())?;
+        Git::move_shallow_in(&folder, add, drop)
+    }
+
+    /// [`Git::move_shallow`] in the common folder held open: read there too,
+    /// so none of another repository's roots are put in this one.
+    fn move_shallow_in(folder: &pill_git_confine::Folder, add: &[String], drop: &[String]) -> Result<(), String> {
+        let (file, lock) = (OsStr::new("shallow"), OsStr::new("shallow.lock"));
+        let failed = |name: &OsStr, why: std::io::Error| format!("{}: {why}", folder.path().join(name).display());
+        let mut out = folder.create(lock).map_err(|why| format!("another git is changing this repository's shallow boundary ({})", failed(lock, why)))?;
+        let mut held = LockIn(folder, Some(lock));
+        let mut roots: BTreeSet<String> = match folder.read(file, SHALLOW_MOST) {
+            Ok(text) => shallow_lines(&String::from_utf8_lossy(&text)).into_iter().collect(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeSet::new(),
+            Err(e) => return Err(failed(file, e)),
+        };
         for sha in drop {
             roots.remove(sha);
         }
@@ -2719,17 +2786,17 @@ impl Git {
         }
         if roots.is_empty() {
             std::mem::drop(out);
-            return match std::fs::remove_file(&file) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", file.display())),
+            return match folder.remove(file) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(failed(file, e)),
                 _ => Ok(()),
             };
         }
         let text: String = roots.iter().map(|sha| format!("{sha}\n")).collect();
-        out.write_all(text.as_bytes()).and_then(|()| out.sync_all()).map_err(|e| format!("{}: {e}", lock.display()))?;
+        out.write_all(text.as_bytes()).and_then(|()| out.sync_all()).map_err(|e| failed(lock, e))?;
         std::mem::drop(out);
-        std::fs::rename(&lock, &file).map_err(|e| format!("{}: {e}", file.display()))?;
+        folder.rename(lock, file).map_err(|e| failed(file, e))?;
         // Renamed into place: nothing is left to remove.
-        held.0 = None;
+        held.1 = None;
         Ok(())
     }
 
@@ -5128,6 +5195,39 @@ fn os(args: &[&str]) -> Vec<OsString> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The boundary is moved in the folder that was held, and none of another
+    /// repository's is read, though a link to that one is in its place by then;
+    /// and it is not moved at all where one is there already.
+    #[cfg(unix)]
+    #[test]
+    fn a_shallow_boundary_is_moved_in_the_folder_held_open_alone() {
+        let tmp = Scratch(std::env::temp_dir().join(unique_name("pill-gh-boundary-")));
+        std::fs::create_dir_all(tmp.0.join("own")).unwrap();
+        let root = tmp.0.canonicalize().unwrap();
+        let (own, repo, outside) = (root.join("own"), root.join("own/repo"), root.join("outside"));
+        let [was, theirs, added] = ["a", "b", "c"].map(|c| c.repeat(40));
+        for (dir, sha) in [(&repo, &was), (&outside, &theirs)] {
+            std::fs::create_dir(dir).unwrap();
+            Git::default().init(dir).unwrap();
+            std::fs::write(dir.join(".git/shallow"), format!("{sha}\n")).unwrap();
+        }
+        let git = Git::default().within(&own);
+        let held = pill_git_confine::common_folder(&repo, Some(&own)).unwrap();
+        std::fs::rename(&repo, own.join("aside")).unwrap();
+        std::os::unix::fs::symlink(&outside, &repo).unwrap();
+
+        Git::move_shallow_in(&held, std::slice::from_ref(&added), &[]).unwrap();
+        assert_eq!(std::fs::read_to_string(own.join("aside/.git/shallow")).unwrap(), format!("{was}\n{added}\n"), "its own, and none of the other's");
+        // Emptied: the file goes, there alone.
+        Git::move_shallow_in(&held, &[], &[was, added.clone()]).unwrap();
+        assert!(!own.join("aside/.git/shallow").exists());
+        assert!(git.move_shallow(&repo, &[added], &[]).is_err(), "a link there already");
+        assert_eq!(std::fs::read_to_string(outside.join(".git/shallow")).unwrap(), format!("{theirs}\n"));
+        for dir in [own.join("aside"), outside] {
+            assert!(!dir.join(".git/shallow.lock").exists());
+        }
+    }
 
     /// What a pack was sent with is told by its count, in pack order: never a
     /// base put after it, however the listing is sorted; and never guessed.

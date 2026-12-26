@@ -107,6 +107,19 @@ fn fetch_into(git: &Git, tmp: &Dir, cache: &Path, bare: &Path, repo: &Path, info
 /// the bridge built for it, if any.
 #[allow(clippy::too_many_arguments)]
 fn fetch_within(git: &Git, tmp: &Dir, cache: &Path, bare: &Path, repo: &Path, info: &pill_proto::wire::GitExportInfo, bundle: &Path, most: usize) -> Result<(pill_git_handoff::Applied, Option<BridgePlan>), String> {
+    fetch_by(git, git, tmp, cache, bare, repo, info, bundle, most)
+}
+
+type Fetch = fn(&Git, &Dir, &Path, &Path, &Path, &pill_proto::wire::GitExportInfo, &Path, usize) -> Result<(pill_git_handoff::Applied, Option<BridgePlan>), String>;
+
+/// [`fetch_within`] as a node lands one: git kept to the receiver's folder.
+#[allow(clippy::too_many_arguments)]
+fn fetch_kept(git: &Git, tmp: &Dir, cache: &Path, bare: &Path, repo: &Path, info: &pill_proto::wire::GitExportInfo, bundle: &Path, most: usize) -> Result<(pill_git_handoff::Applied, Option<BridgePlan>), String> {
+    fetch_by(&git.clone().within(&repo.canonicalize().unwrap()), git, tmp, cache, bare, repo, info, bundle, most)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fetch_by(applies: &Git, git: &Git, tmp: &Dir, cache: &Path, bare: &Path, repo: &Path, info: &pill_proto::wire::GitExportInfo, bundle: &Path, most: usize) -> Result<(pill_git_handoff::Applied, Option<BridgePlan>), String> {
     let (needs, _) = bundle_header(bundle)?;
     let checked = git.check_prerequisites(repo, &info.base_commit, &needs)?;
     assert_eq!(checked.has_base, checked.missing_prerequisites.iter().all(|sha| *sha != info.base_commit), "the base is missing exactly when it is not held: {checked:?}");
@@ -119,7 +132,7 @@ fn fetch_within(git: &Git, tmp: &Dir, cache: &Path, bare: &Path, repo: &Path, in
     };
     let target = format!("refs/pill/handoffs/{}", info.branch);
     let bridge = plan.as_ref().map(|plan| BridgeFiles { pack: &pack, sha256: &plan.sha256, new_shallow_roots: &plan.new_shallow_roots, drop_shallow_roots: &plan.drop_shallow_roots });
-    let applied = git.apply(&ApplyRequest { folder: repo, branch: &info.branch, bundle, bundle_sha256: &info.bundle_sha256, bridge, target_ref: &target, expected_commit: &info.commit, checkout: false, reads_only: true })?;
+    let applied = applies.apply(&ApplyRequest { folder: repo, branch: &info.branch, bundle, bundle_sha256: &info.bundle_sha256, bridge, target_ref: &target, expected_commit: &info.commit, checkout: false, reads_only: true })?;
     Ok((applied, plan))
 }
 
@@ -1087,6 +1100,12 @@ fn hidden_parent_handoff(git: &Git, tmp: &Dir, bare: &Path, dev: &Path, then: im
 /// leaves the boundary exactly as it was.
 #[test]
 fn a_shallow_publishers_hidden_parents_are_cut_off_on_a_shallow_receiver_alone() {
+    for fetch in [fetch_within as Fetch, fetch_kept] {
+        a_shallow_publishers_hidden_parents_are_cut_off_on_a_shallow_receiver_alone_by(fetch);
+    }
+}
+
+fn a_shallow_publishers_hidden_parents_are_cut_off_on_a_shallow_receiver_alone_by(fetch_within: Fetch) {
     let tmp = Dir::new("hidden");
     let git = Git::default();
     let (bare, dev, b0) = origin(&tmp);
@@ -1111,6 +1130,7 @@ fn a_shallow_publishers_hidden_parents_are_cut_off_on_a_shallow_receiver_alone()
     let r = sandbox(&tmp, "r", &bare);
     let before = packs_of(&r);
     assert_eq!(git.hidden_parent_cuts(&r, &bundle, &info.commit).unwrap(), std::slice::from_ref(&s1));
+    assert_eq!(git.clone().within(&r.canonicalize().unwrap()).hidden_parent_cuts(&r, &bundle, &info.commit).unwrap(), std::slice::from_ref(&s1), "kept to its folder");
     assert_eq!(packs_of(&r), before, "looking into the bundle wrote nothing here");
     let (got, plan) = fetch_within(&git, &tmp, &cache, &bare, &r, &info, &bundle, BRIDGE_COMMITS_MOST).unwrap();
     assert!(!got.bridged && plan.is_none());
@@ -1175,6 +1195,12 @@ fn a_shallow_publishers_hidden_parents_are_cut_off_on_a_shallow_receiver_alone()
 /// once the handoff's ref has moved.
 #[test]
 fn a_hidden_parent_fetch_never_fetches_a_submodule() {
+    for fetch in [fetch_within as Fetch, fetch_kept] {
+        a_hidden_parent_fetch_never_fetches_a_submodule_by(fetch);
+    }
+}
+
+fn a_hidden_parent_fetch_never_fetches_a_submodule_by(fetch_within: Fetch) {
     let tmp = Dir::new("hidden-sub");
     let git = Git::default();
     let (bare, dev, _b0) = origin(&tmp);
@@ -1804,6 +1830,12 @@ fn a_drifted_base_under_two_roots_takes_the_one_that_fits_when_both_do_not() {
 /// pack is installed and C3 taken out of the boundary.
 #[test]
 fn refetching_an_earlier_handoff_deepens_a_root_left_beside_its_base() {
+    for fetch in [fetch_within as Fetch, fetch_kept] {
+        refetching_an_earlier_handoff_deepens_a_root_left_beside_its_base_by(fetch);
+    }
+}
+
+fn refetching_an_earlier_handoff_deepens_a_root_left_beside_its_base_by(fetch_within: Fetch) {
     let tmp = Dir::new("refetch");
     let git = Git::default();
     let d = diverged(&tmp);
@@ -1838,6 +1870,12 @@ fn refetching_an_earlier_handoff_deepens_a_root_left_beside_its_base() {
 /// history under: the root is taken out of the boundary once fetched.
 #[test]
 fn a_descendant_bundle_deepens_an_intermediate_shallow_root() {
+    for fetch in [fetch_within as Fetch, fetch_kept] {
+        a_descendant_bundle_deepens_an_intermediate_shallow_root_by(fetch);
+    }
+}
+
+fn a_descendant_bundle_deepens_an_intermediate_shallow_root_by(fetch_within: Fetch) {
     let tmp = Dir::new("descendant");
     let git = Git::default();
     let d = diverged(&tmp);
@@ -1863,6 +1901,12 @@ fn a_descendant_bundle_deepens_an_intermediate_shallow_root() {
 /// the boundary at once; C1 is never asked for.
 #[test]
 fn deepening_past_a_shallow_publishers_cut_makes_the_cut_the_new_root() {
+    for fetch in [fetch_within as Fetch, fetch_kept] {
+        deepening_past_a_shallow_publishers_cut_makes_the_cut_the_new_root_by(fetch);
+    }
+}
+
+fn deepening_past_a_shallow_publishers_cut_makes_the_cut_the_new_root_by(fetch_within: Fetch) {
     let tmp = Dir::new("deepen-hidden");
     let git = Git::default();
     let d = diverged(&tmp);
@@ -1973,6 +2017,12 @@ fn a_criss_cross_diverged_base_is_bridged_below_every_merge_base() {
 /// from C3 with its parent B0 a prerequisite held.
 #[test]
 fn deepening_drops_a_lower_shallow_root_met_on_the_way() {
+    for fetch in [fetch_within as Fetch, fetch_kept] {
+        deepening_drops_a_lower_shallow_root_met_on_the_way_by(fetch);
+    }
+}
+
+fn deepening_drops_a_lower_shallow_root_met_on_the_way_by(fetch_within: Fetch) {
     let tmp = Dir::new("deepen-levels");
     let git = Git::default();
     let d = diverged(&tmp);
