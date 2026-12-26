@@ -1,18 +1,22 @@
 // Pictures of the composer superpowers (waves/active #45451) for looking at by eye (the 4-layer UI gate's layer 3), on
 // the real app against a real hub: the `/` list open in a project's thread, Smart Paste's chips in the words
-// (Log A and Log B) and a paste open in its editor, the snippets' modal (a sheet on a phone), the snippet form, and `/` at Home and on a new
+// (Log A and Log B) and a paste open in its editor, the snippets' modal (a sheet on a phone) with one, a few and many, with
+// a draft to keep, with none and with none found, a snippet written and changed, each with the keyboard up too and under
+// an iPad's trackpad, and `/` at Home and on a new
 // discussion, on a desktop (1440 by 900), an iPad on its side
 // (1194 by 834, a finger) and upright (834 by 1194, a finger) and a phone (390 by 844, a finger), in Dark and in Light.
 // Each picture is checked as it is shot: nothing runs past the screen sideways, under a finger every control drawn is a
 // 44px target, and an editor's words are 16px under a finger (iOS never zooms into them). A failed check is named in
 // manifest.json and the script exits 1 once every picture is taken.
 //
-//   CHROME=… node test/composer-superpowers-shots.mjs <folder>
+//   CHROME=… node test/composer-superpowers-shots.mjs <folder> [states]
 //
+// `states`: only these (`snippets-one,snippet-new`), or every one starting so (`snippet*`); left out, all of them.
 // Writes <device>-<state>-<mode>.png and manifest.json.
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { TRACKPAD_FLAGS } from "./alx-chips.mjs";
 import { openApp } from "./browser.mjs";
 
 const J = JSON.stringify;
@@ -20,17 +24,34 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const out = resolve(process.argv[2] ?? "composer-superpowers-shots");
 mkdirSync(out, { recursive: true });
 
-const STATES = ["slash", "paste-inline", "paste-modal", "snippets"];
-/** The rest of the inventory (Step 0): the snippet form (the draft saved as one), `/` in a Home thread and on a new discussion. */
-const MORE = ["snippet-new", "slash-home", "slash-new"];
+/** The snippets' modal (waves/active #72710): its list in each state it has, a new one (the draft saved as one), one changed and one refused. */
+const SNIPPETS_STATES = ["snippets-one", "snippets-few", "snippets", "snippets-draft", "snippets-empty", "snippets-empty-draft", "snippets-none", "snippets-long", "snippet-new", "snippet-edit", "snippet-edit-long", "snippet-required"];
+/** With the keyboard up: the list filtered from, none found, and a new one's words being typed. */
+const KB_STATES = ["snippets-kb", "snippets-none-kb", "snippet-new-kb"];
+const STATES = ["slash", "paste-inline", "paste-modal", ...SNIPPETS_STATES];
+/** The rest of the inventory (Step 0): `/` in a Home thread and on a new discussion. */
+const MORE = ["slash-home", "slash-new"];
+const only = (process.argv[3] ?? "").split(",").filter(Boolean);
+const wanted = (state) => !only.length || only.some((o) => (o.endsWith("*") ? state.startsWith(o.slice(0, -1)) : state === o));
 const DEVICES = [
-  { name: "desktop", width: 1440, height: 900, touch: false, mobile: false, states: [...STATES, ...MORE] },
-  { name: "ipad-landscape", width: 1194, height: 834, touch: true, mobile: false, states: STATES },
-  { name: "ipad-portrait", width: 834, height: 1194, touch: true, mobile: false, states: [...STATES, ...MORE] },
-  { name: "phone", width: 390, height: 844, touch: true, mobile: true, states: [...STATES, ...MORE, "paste-modal-kb"] },
+  { name: "desktop", width: 1440, height: 900, touch: false, mobile: false, states: [...STATES, "snippets-hover", ...MORE] },
+  { name: "ipad-landscape", width: 1194, height: 834, touch: true, mobile: false, kb: 426, states: [...STATES, ...KB_STATES] },
+  // The least an iPad on its side leaves over its keys and their bar (Review 1, P2-3).
+  { name: "ipad-landscape-352", width: 1194, height: 834, touch: true, mobile: false, kb: 352, states: KB_STATES },
+  { name: "ipad-portrait", width: 834, height: 1194, touch: true, mobile: false, kb: 794, states: [...STATES, ...KB_STATES, ...MORE] },
+  { name: "phone", width: 390, height: 844, touch: true, mobile: true, kb: 500, states: [...STATES, ...KB_STATES, ...MORE, "paste-modal-kb"] },
+  { name: "phone-375", width: 375, height: 667, touch: true, mobile: true, kb: 407, states: ["snippets-one", "snippet-new", ...KB_STATES] },
+  // On its side with the keys up less is left than a card and the foot: all of it scrolls (`side`).
+  { name: "phone-side", width: 844, height: 390, touch: true, mobile: true, kb: 190, side: true, states: KB_STATES },
+  // A narrow window with a mouse: the phone's frame, no finger.
+  { name: "desktop-narrow", width: 560, height: 800, touch: false, mobile: false, states: ["snippets-long", "snippets-hover"] },
   // A tall desktop: the paste editor fits the sheet, its actions on screen (Opus 5.6 polish M1).
   { name: "desktop-tall", width: 1440, height: 1200, touch: false, mobile: false, states: ["paste-modal"] },
 ];
+/** An iPad with a keyboard's trackpad, and a laptop with a touchscreen: a pointer is said at Chrome's launch, so each has a Chrome of its own. */
+const TRACKPAD = { name: "ipad-trackpad", width: 1194, height: 834, touch: false, trackpad: true, mobile: false, states: ["snippets-one", "snippets", "snippets-hover", "snippet-edit"] };
+const TOUCH_LAPTOP = { name: "laptop-touch", width: 1440, height: 900, touch: false, touchscreen: true, mobile: false, states: ["snippets-few"] };
+const TOUCH_LAPTOP_FLAGS = ["--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=6"];
 const MODES = ["dark", "light"];
 
 const lines = (n, f) => Array.from({ length: n }, (_, i) => f(i)).join("\n");
@@ -44,14 +65,33 @@ const SNIPPETS = [
   { id: "snp_shot_2", title: "Bug report", slug: "bug", body: "Steps:\n1. {{cursor}}\nExpected:\nActual:", createdAt: 2, updatedAt: 2 },
   { id: "snp_shot_3", title: "Review ask", slug: "review", body: "Please review base..head with receipts.", createdAt: 3, updatedAt: 3 },
 ];
+const snippet = (n, title, slug, body) => ({ id: `snp_shot_${n}`, title, slug, body, createdAt: n, updatedAt: n });
+/** Enough to filter and to scroll: a long title, a long slug, one with no slug, one line and many. */
+const MANY = [
+  ...SNIPPETS,
+  snippet(4, "Standup", "standup", "Yesterday, today, blockers. Three bullets at most, links over prose."),
+  snippet(5, "Interview notes for the platform engineering loop, second round", "interview-notes-platform-second", "Candidate: {{cursor}}\nSignals:\nConcerns:\nRecommendation:"),
+  snippet(6, "Summarise this thread for someone who was away", "", "Summarise this thread for someone who was away all week. Lead with what was decided and why, then what is still open and who holds it, then anything that needs an answer from me before Friday."),
+  snippet(7, "Migration plan", "migrate", "# Migration plan\n\n- [ ] Freeze writes\n- [ ] Backfill\n- [ ] Compare row counts\n- [ ] Cut over\n- [ ] Watch for an hour"),
+  snippet(8, "Weekly update", "weekly", "Shipped:\nNext:\nRisks:"),
+];
+/** The owner's own case: one, of one line. */
+const ONE = [snippet(1, "Test", "test", "Run the full suite and post the receipts here.")];
+const KEPT = { "snippets-one": ONE, snippets: MANY, "snippets-none": MANY, "snippets-kb": MANY, "snippets-none-kb": MANY, "snippets-long": [MANY[4], MANY[0]], "snippet-edit-long": MANY.slice(0, 5), "snippets-empty": [], "snippets-empty-draft": [] };
+const DRAFT = "Release notes for the hub";
+/** The states with a filter: as many as it takes, or the words typed in it. */
+const FILTERED = ["snippets", "snippets-none", "snippets-kb", "snippets-none-kb"];
 
 /** Overflow sideways; under a finger every visible control in the tray, the list and the modal under 44px on a side; an editor's font. */
 const CHECK = `(() => {
   const vis = (b) => b.getClientRects().length && getComputedStyle(b).visibility !== 'hidden' && !b.closest('[hidden]');
+  // A control's box, with the reach an ::after of its own adds round it (the filter's Clear).
+  const reach = (b) => { const r = b.getBoundingClientRect(); const a = getComputedStyle(b, '::after'); if (a.content === 'none' || a.position !== 'absolute') return r; const o = (v) => Math.max(0, -parseFloat(v) || 0); return { width: r.width + o(a.left) + o(a.right), height: r.height + o(a.top) + o(a.bottom) }; };
   const small = [...document.querySelectorAll('.pm-sheet button, .pm-sheet textarea, .slp [role=option], .snp-sheet button, .snp-sheet input, .snp-sheet textarea')]
     .filter(vis)
-    .map((b) => { const r = b.getBoundingClientRect(); return { c: (b.getAttribute('aria-label') || b.textContent.trim() || b.className).toString().slice(0, 40), w: Math.round(r.width), h: Math.round(r.height) }; })
+    .map((b) => { const r = reach(b); return { c: (b.getAttribute('aria-label') || b.textContent.trim() || b.className).toString().slice(0, 40), w: Math.round(r.width), h: Math.round(r.height) }; })
     .filter((r) => r.w < 43.5 || r.h < 43.5);
+  const rgb = (c) => { const v = document.createElement('canvas').getContext('2d', { willReadFrequently: true }); v.fillStyle = c; v.fillRect(0, 0, 1, 1); return [...v.getImageData(0, 0, 1, 1).data].slice(0, 3); };
   const chips = [...document.querySelectorAll('.rte .ich[data-type="paste"]')];
   const comp = document.querySelector('.cmp .comp')?.getBoundingClientRect();
   const msgs = document.querySelector('.msgs')?.getBoundingClientRect();
@@ -94,7 +134,51 @@ const CHECK = `(() => {
     })(),
     slashTitles: [...document.querySelectorAll('[data-slot=trigger-menu-content][data-open].slp [role=option]:not([hidden]) .sli-t')].map((t) => t.textContent),
     ring: [...document.querySelectorAll('.pm-comp, .snp-comp')].some((e) => { const s = getComputedStyle(e); return s.outlineStyle !== 'none' && parseFloat(s.outlineWidth) > 0 || parseFloat(s.borderTopWidth) > 0; }),
-    radius: [...document.querySelectorAll('.pm-sheet .u-btn, .snp-sheet .snp-ins')].filter(vis).map((b) => getComputedStyle(b).borderTopLeftRadius).filter((r) => parseFloat(r) < 14).slice(0, 4),
+    // The snippets' modal: every part on one grid, whole on the screen, its cards soft, its fields 16px under a finger.
+    snp: (() => {
+      const sheet = document.querySelector('.snp-sheet');
+      if (!sheet) return null;
+      const box = (e) => { const r = e.getBoundingClientRect(); return { l: Math.round(r.left * 10) / 10, r: Math.round(r.right * 10) / 10, t: Math.round(r.top * 10) / 10, b: Math.round(r.bottom * 10) / 10 }; };
+      const all = (sel) => [...sheet.querySelectorAll(sel)].filter(vis);
+      const s = box(sheet), cards = all('.snp-ins'), foot = sheet.querySelector('.snp-f'), list = sheet.querySelector('.snp-list'), body = sheet.querySelector('.u-sheet-b');
+      const at = document.activeElement;
+      return {
+        inside: s.l >= -0.5 && s.t >= -0.5 && s.r <= innerWidth + 0.5 && s.b <= innerHeight + 0.5,
+        height: Math.round(s.b - s.t),
+        cards: cards.map(box),
+        cardRadius: [...new Set(cards.map((c) => getComputedStyle(c).borderTopLeftRadius))],
+        search: all('.snp-search').map(box)[0] ?? null,
+        foot: foot && vis(foot) ? box(foot) : null,
+        list: list ? box(list) : null,
+        head: all('.snp-k').map(box)[0] ?? null,
+        listOverX: list ? list.scrollWidth - list.clientWidth : 0,
+        bodyOver: body ? [body.scrollWidth - body.clientWidth, body.scrollHeight - body.clientHeight] : null,
+        fonts: all('input, textarea').map((e) => parseFloat(getComputedStyle(e).fontSize)),
+        // A name or a slug drawn under Edit and Delete.
+        // What each card's title is given of what it needs, beside the most its card has for it.
+        titles: [...sheet.querySelectorAll('.snp-row')].map((r) => { const t = r.querySelector('.snp-t'), h = r.querySelector('.snp-hd'); return [t.clientWidth, t.scrollWidth, h.clientWidth]; }),
+        // Edit and Delete as they are drawn on each card, and the card's fill under the pointer against one at rest.
+        shows: [...sheet.querySelectorAll('.snp-x')].map((x) => parseFloat(getComputedStyle(x).opacity)),
+        hovered: [...sheet.querySelectorAll('.snp-row')].findIndex((r) => r.matches(':hover')),
+        fills: [...sheet.querySelectorAll('.snp-ins')].map((c) => rgb(getComputedStyle(c).backgroundColor)),
+        // The actions whole on the screen, over the keys: the form's Save, the list's New, the filter's Clear.
+        seen: Object.fromEntries([['save', '.snp-save'], ['new', '.snp-new'], ['clear', '.snp-clear']].map(([k, sel]) => { const b = sheet.querySelector(sel); if (!b) return [k, null]; const r = b.getBoundingClientRect(), w = body.getBoundingClientRect(); return [k, r.top >= w.top - 1 && r.bottom <= Math.min(w.bottom, innerHeight, visualViewport.height) + 1]; })),
+        kb: document.documentElement.hasAttribute('data-u-kb'),
+        listCut: list ? list.scrollHeight - list.clientHeight : 0,
+        // The number at the end of the slug it gets instead, whole at its label's end.
+        willEnd: (() => { const w = sheet.querySelector('.snp-will'), n = w?.querySelector('code > span:last-child'); if (!n) return null; const a = n.getBoundingClientRect(), b = w.getBoundingClientRect(); return a.width > 0 && a.right <= b.right + 0.5 && a.left >= b.left; })(),
+        under: [...sheet.querySelectorAll('.snp-row')].filter((r) => { const x = r.querySelector('.snp-x').getBoundingClientRect().left; const from = x + parseFloat(getComputedStyle(r.querySelector('.snp-x')).paddingInlineStart); return [...r.querySelectorAll('.snp-hd > *, .snp-p')].some((e) => e.getBoundingClientRect().right > from + 0.5); }).length,
+        previews: all('.snp-p').map((p) => p.textContent),
+        // The form's words on one column: a field's, the prompt's and its count's.
+        column: (() => { const b = sheet.querySelector('.snp-b'), t = sheet.querySelector('.snp-title input'), n = sheet.querySelector('.snp-a .snp-l'); if (!b || !t) return null; const x = (e) => Math.round((e.getBoundingClientRect().left + parseFloat(getComputedStyle(e).paddingInlineStart)) * 10) / 10; return [x(t), x(b), ...(n ? [x(n)] : [])]; })(),
+        will: sheet.querySelector('.snp-will')?.textContent ?? null,
+        why: sheet.querySelector('.snp-why')?.textContent ?? null,
+        // A lit card (the keyboard's or the pointer's) against the sheet it lies on: never the same tone.
+        lit: (() => { const c = sheet.querySelector('.snp-ins:focus-visible, .snp-row:hover > .snp-ins'); return c ? [getComputedStyle(c).backgroundColor, getComputedStyle(sheet).backgroundColor].map(rgb) : null; })(),
+        focus: at && sheet.contains(at) ? at.tagName + '.' + String(at.className).split(' ').at(-1) : null,
+      };
+    })(),
+    radius: [...document.querySelectorAll('.pm-sheet .u-btn, .snp-sheet .u-btn, .snp-sheet .u-search, .snp-sheet .u-input')].filter(vis).map((b) => getComputedStyle(b).borderTopLeftRadius).filter((r) => parseFloat(r) < 14).slice(0, 4),
   };
 })()`;
 
@@ -146,8 +230,16 @@ const manifest = [];
 let failed = 0;
 // On a hub told to offer it (`src/features.ts`): by default the part is unfinished there, and not said.
 process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: "composer_superpowers" });
-const app = await openApp({ width: 1440, height: 900, threads: 1, hover: true });
-try {
+async function run(devices, opts) {
+  if (!devices.some((d) => d.states.some(wanted))) return;
+  const app = await openApp({ width: 1440, height: 900, threads: 1, ...opts });
+  try {
+    await shootAll(app, devices);
+  } finally {
+    await app.close();
+  }
+}
+async function shootAll(app, devices) {
   const project = app.world.projects[0];
   const thread = app.world.threads[0];
   /** The screen a state is shot on: the project's thread, a new thread at Home, or the project's new discussion. */
@@ -164,7 +256,7 @@ try {
   };
   const seed = (state) =>
     app.run(`(() => {
-      localStorage.setItem(${J(`pill:snippets:${project}`)}, ${J(J(SNIPPETS))});
+      localStorage.setItem(${J(`pill:snippets:${project}`)}, ${J(J(KEPT[state] ?? SNIPPETS))});
       // No draft left over from a state shot before (a / typed on a new discussion).
       for (const k of [${J(`pill:draft:new:${project}`)}, "pill:draft:new:home"]) localStorage.removeItem(k);
       const k = ${J(`pill:pastes:${thread}`)};
@@ -197,8 +289,8 @@ try {
     const c = await app.run(CHECK);
     const problems = [];
     if (c.overflow > 0) problems.push(`runs ${c.overflow}px past the screen`);
-    if (device.touch && !c.coarse) problems.push("not a coarse pointer");
-    if (device.touch && c.small.length) problems.push(`under 44px: ${J(c.small)}`);
+    if ((device.touch || device.trackpad) && !c.coarse) problems.push("not a coarse pointer");
+    if ((device.touch || device.trackpad) && c.small.length) problems.push(`under 44px: ${J(c.small)}`);
     if (state.startsWith("paste") && c.chips.length !== 2) problems.push(`chips in the words: ${J(c.chips)}`);
     if (c.chipRadius.length) problems.push(`a paste chip not a pill: ${J(c.chipRadius)}`);
     if (c.chipBorder) problems.push("a paste chip drawn with a border");
@@ -211,6 +303,44 @@ try {
     if (state === "slash-home" && !c.slashTitles.includes("Switch model & effort")) problems.push(`Home's / list has no Switch model & effort: ${J(c.slashTitles)}`);
     if (state === "slash-new" && (!c.slashTitles.includes("Settle idle threads") || c.slashTitles.includes("Pin thread"))) problems.push(`a new discussion's / list: ${J(c.slashTitles)}`);
     if (state === "snippet-new" && !c.snippetFont) problems.push("no snippet form");
+    if (c.snp) {
+      const s = c.snp;
+      if (!s.inside) problems.push("the snippets run off the screen");
+      if (s.listOverX > 0 || (s.bodyOver && s.bodyOver[0] > 0)) problems.push(`the snippets scroll sideways: ${J([s.listOverX, s.bodyOver])}`);
+      if (s.cards.length) {
+        const edges = [...s.cards, ...(s.search ? [s.search] : []), ...(s.foot ? [s.foot] : [])];
+        if (new Set(edges.map((e) => e.l)).size > 1 || new Set(edges.map((e) => e.r)).size > 1) problems.push(`the cards, the filter and the foot not on one grid: ${J(edges.map((e) => [e.l, e.r]))}`);
+        if (s.head && Math.abs(s.head.l - s.cards[0].l) > 0.5) problems.push(`the title off the cards' edge: ${J([s.head.l, s.cards[0].l])}`);
+        if (s.cardRadius.some((r) => parseFloat(r) < 12)) problems.push(`square cards: ${J(s.cardRadius)}`);
+        if (s.previews.some((p) => !p.trim() || p.includes("{{cursor}}"))) problems.push(`a card's words: ${J(s.previews)}`);
+      }
+      if (s.titles.some(([has, needs, most]) => has < Math.min(needs, most) - 1)) problems.push(`a title cut short of its card: ${J(s.titles)}`);
+      const upright = !(device.side && state.endsWith("-kb"));
+      if (state.endsWith("-kb") && !s.kb) problems.push("the keyboard not read as up");
+      if (upright && s.bodyOver && s.bodyOver[1] > 1) problems.push(`the sheet scrolls ${s.bodyOver[1]}px, its foot out of view`);
+      if (upright) for (const [what, ok] of Object.entries(s.seen)) if (ok === false) problems.push(`${what} out of view`);
+      if (!upright && s.listCut > 1) problems.push(`the list clipped by ${s.listCut}px where all of it scrolls`);
+      if (state === "snippets-hover") {
+        // The last card: neither under the pointer nor, whatever has the focus, the first.
+        const rest = s.fills.at(-1);
+        if (s.hovered !== 1) problems.push(`no card under the pointer: ${s.hovered}`);
+        else if (J(s.fills[1]) === J(rest)) problems.push("a card does not answer the pointer");
+        if (s.shows[1] !== 1) problems.push("Edit and Delete not shown on the card under the pointer");
+        if (!device.trackpad && s.shows.some((o, i) => i !== 1 && o !== 0)) problems.push(`Edit and Delete shown on another card: ${J(s.shows)}`);
+      } else if (state.startsWith("snippets") && s.lit) problems.push("a card looks chosen as the list opens");
+      if ((device.touch || device.trackpad || device.touchscreen) && s.shows.some((o) => o !== 1)) problems.push(`Delete there unseen under a finger: ${J(s.shows)}`);
+      if (s.under) problems.push(`${s.under} cards with words under Edit and Delete`);
+      if ((device.touch || device.trackpad) && s.fonts.some((f) => f < 16)) problems.push(`a snippet field under 16px: ${J(s.fonts)}`);
+      if (device.touch && /^(INPUT|TEXTAREA)/.test(s.focus ?? "") && !["snippet-new", "snippet-required"].includes(state) && !state.endsWith("-kb")) problems.push(`the keyboard raised by ${s.focus}`);
+      if (s.lit && Math.max(...s.lit[0].map((v, i) => Math.abs(v - s.lit[1][i]))) < 8) problems.push(`a lit card lost on the sheet: ${J(s.lit)}`);
+      if (s.column && new Set(s.column).size > 1) problems.push(`the form's words not on one column: ${J(s.column)}`);
+      if (!s.focus) problems.push("the focus left the snippets");
+      if (!!s.search !== FILTERED.includes(state)) problems.push(s.search ? "a filter over a few" : "no filter over many");
+      if (state === "snippet-edit" && s.will !== "Saves as /release-2") problems.push(`the slug it gets instead: ${J(s.will)}`);
+      if (state === "snippet-edit-long" && s.will !== "Saves as /interview-notes-platform-secon-2") problems.push(`the long slug it gets instead: ${J(s.will)}`);
+      if (s.willEnd === false) problems.push("the slug's number cut off");
+      if (state === "snippet-required" && s.why !== "Prompt required") problems.push(`an empty prompt: ${J(s.why)}`);
+    } else if (state.startsWith("snippet")) problems.push("no snippets modal");
     if (c.popover && (c.popover.left < 0 || c.popover.right > device.width || c.popover.top < 0)) problems.push(`the / list off the screen ${J(c.popover)}`);
     if (c.radius.length) problems.push(`square controls: ${J(c.radius)}`);
     if (c.removeStacked) problems.push("Remove's icon and word are not on one line");
@@ -232,12 +362,12 @@ try {
     console.log(`${file}: ${problems.length ? `FAIL ${problems.join("; ")}` : "ok"} ${J({ chips: c.chips, transcript: c.transcript, popover: c.popover })}`);
   };
 
-  for (const device of DEVICES) {
+  for (const device of devices) {
     await app.send("Emulation.setDeviceMetricsOverride", { width: device.width, height: device.height, deviceScaleFactor: 2, mobile: device.mobile });
     await app.send("Emulation.setTouchEmulationEnabled", device.touch ? { enabled: true, maxTouchPoints: 5 } : { enabled: false });
     for (const mode of MODES) {
       await app.run(`(localStorage.setItem("pill.theme", ${J(mode)}), true)`);
-      for (const state of device.states) {
+      for (const state of device.states.filter(wanted)) {
         await seed(state);
         await open(state);
         if (state.startsWith("slash")) {
@@ -273,18 +403,58 @@ try {
           await app.until(`!!document.querySelector('.rte .ich[data-type="paste"]')`, 10_000);
           await app.run(`document.querySelector('.rte .ich[data-type="paste"]').click()`);
           await app.until(`!!document.querySelector('.pm-sheet .pm-t')`, 5_000).catch(() => console.log(`${device.name}-${state}-${mode}: no paste editor`));
-        } else if (state === "snippet-new") {
-          await type("Release notes for the hub /snip");
+        } else if (state === "snippet-new" || state === "snippet-new-kb") {
+          await type(`${DRAFT} /snip`);
           await app.until(`!!document.querySelector('[data-slot=trigger-menu-content][data-open].slp [role=option]:not([hidden])')`, 8_000).catch(() => {});
           await enter();
           await app.until(`!!document.querySelector('.snp-sheet .snp-b')`, 8_000).catch(() => console.log(`${device.name}-${state}-${mode}: no snippet form`));
-        } else if (state === "snippets") {
-          await type("/manage");
+        } else if (state.startsWith("snippet")) {
+          await type(`${state.endsWith("-draft") ? `${DRAFT} ` : ""}/manage`);
           await app.until(`!!document.querySelector('[data-slot=trigger-menu-content][data-open].slp [role=option]:not([hidden])')`, 8_000).catch(() => {});
           await enter();
-          await app.until(`!!document.querySelector('.snp-sheet .snp-row')`, 8_000).catch(() => console.log(`${device.name}-${state}-${mode}: no snippets modal`));
+          await app.until(`!!document.querySelector('.snp-sheet .snp-list-v')`, 8_000).catch(() => console.log(`${device.name}-${state}-${mode}: no snippets modal`));
+          if (state.startsWith("snippets-none")) {
+            await app.run(`(document.querySelector('.snp-search input').focus(), true)`);
+            await app.send("Input.insertText", { text: "invoice" });
+            await app.until(`!!document.querySelector('.snp-sheet .snp-clear')`, 5_000).catch(() => {});
+            await app.run(`(${J(device.touch && !state.endsWith("-kb"))} && document.querySelector('.snp-sheet .u-sheet-x').focus(), true)`);
+          } else if (state === "snippets-hover") {
+            // Once the sheet has risen: a card is where it stays.
+            await sleep(500);
+            const at = await app.run(`(() => { const r = document.querySelectorAll('.snp-sheet .snp-ins')[1].getBoundingClientRect(); return { x: r.left + r.width / 3, y: r.top + r.height / 2 }; })()`);
+            await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...at });
+          } else if (state.startsWith("snippet-edit")) {
+            // One changed to a slug another has.
+            await app.run(`document.querySelector('.snp-sheet .snp-row[data-snp="snp_shot_2"] .snp-ed').click()`);
+            await app.until(`!!document.querySelector('.snp-sheet .snp-slugf input')`, 5_000).catch(() => {});
+            await app.run(`(() => { const i = document.querySelector('.snp-sheet .snp-slugf input'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, ${J(state === "snippet-edit-long" ? "interview-notes-platform-second" : "release")}); i.dispatchEvent(new InputEvent('input', { bubbles: true })); return true; })()`);
+          } else if (state === "snippet-required") {
+            await app.run(`document.querySelector('.snp-sheet .snp-new').click()`);
+            await app.until(`!!document.querySelector('.snp-sheet .snp-save')`, 5_000).catch(() => {});
+            await app.run(`document.querySelector('.snp-sheet .snp-save').click()`);
+          }
+        }
+        // The keys up over the field a member types in: the filter, or the prompt.
+        const keys = state.startsWith("snippet") && state.endsWith("-kb");
+        if (keys) {
+          await app.run(`(document.querySelector('.snp-sheet :is(.snp-search input, .snp-b)')?.focus(), true)`);
+          await app.run(keyboardUp(device.kb));
+          await sleep(400);
         }
         await shoot(`${device.name}-${state}-${mode}.png`, device, state);
+        // A phone on its side: what is under the keys is reached by scrolling, whole.
+        if (keys && device.side) {
+          const end = await app.run(`(() => { const b = document.querySelector('.snp-sheet .u-sheet-b'); b.scrollTop = b.scrollHeight; const e = document.querySelector('.snp-sheet :is(.snp-save, .snp-f .snp-new)').getBoundingClientRect(), w = b.getBoundingClientRect(); return { scrolls: b.scrollTop > 0, whole: e.top >= w.top - 1 && e.bottom <= Math.min(w.bottom, visualViewport.height) + 1, room: Math.round(w.height) }; })()`);
+          if (!end.scrolls || !end.whole) {
+            failed++;
+            manifest[manifest.length - 1].problems.push(`the last action not reached by scrolling: ${J(end)}`);
+            console.log(`${device.name}-${state}-${mode}: FAIL last action ${J(end)}`);
+          }
+          await sleep(200);
+          await app.shot(join(out, `${device.name}-${state}-end-${mode}.png`));
+        }
+        if (keys) await app.run(keyboardDown);
+        if (state === "snippets-hover") await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 2, y: 2 });
         // The / list: the last row reached by the keys is whole in the list (its scroller moved to the list itself).
         if (state.startsWith("slash")) {
           const n = await app.run(`document.querySelectorAll('[data-slot=trigger-menu-content][data-open].slp [role=option]:not([hidden])').length`);
@@ -297,14 +467,29 @@ try {
             console.log(`${device.name}-${state}-${mode}: FAIL last row ${J(seen)}`);
           }
         }
+        // Many snippets: the last one is whole in the list once it is scrolled to its end, over the foot and clear of the fade.
+        if (state === "snippets") {
+          const end = await app.run(`(() => { const l = document.querySelector('.snp-sheet .snp-list'); if (!l) return null; l.scrollTop = l.scrollHeight; const c = [...l.querySelectorAll('.snp-ins')].at(-1).getBoundingClientRect(), b = l.getBoundingClientRect(); return { scrolls: l.scrollHeight > l.clientHeight, card: Math.round(c.bottom), clear: Math.round(b.bottom - 16) }; })()`);
+          if (!end?.scrolls || end.card > end.clear + 1) {
+            failed++;
+            manifest[manifest.length - 1].problems.push(`the last snippet not whole at the list's end: ${J(end)}`);
+            console.log(`${device.name}-${state}-${mode}: FAIL last snippet ${J(end)}`);
+          }
+          await sleep(200);
+          await app.shot(join(out, `${device.name}-${state}-end-${mode}.png`));
+        }
         // Whatever is open is let go before the next state: the list, the modal.
         await escape();
       }
     }
   }
+}
+try {
+  await run(DEVICES, { hover: true });
+  await run([TRACKPAD], { chrome: TRACKPAD_FLAGS });
+  await run([TOUCH_LAPTOP], { chrome: TOUCH_LAPTOP_FLAGS });
 } finally {
   writeFileSync(join(out, "manifest.json"), JSON.stringify({ failed, shots: manifest }, null, 2));
-  await app.close();
 }
 console.log(`${manifest.length} pictures, ${failed} with problems: ${out}`);
 if (failed) process.exit(1);

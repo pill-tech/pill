@@ -528,6 +528,22 @@ async function key(app, key, code = key) {
   await app.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key, code, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode });
   await app.send("Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode });
 }
+/** Enter as a keyboard gives it, held `ms`: its press (which presses a button that has the focus), its repeats, its release. */
+async function holdEnter(app, ms = 0) {
+  const press = { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13, text: "\r", unmodifiedText: "\r" };
+  await app.send("Input.dispatchKeyEvent", { type: "keyDown", ...press });
+  for (let t = 0; t < ms; t += 40) {
+    await new Promise((r) => setTimeout(r, 40));
+    await app.send("Input.dispatchKeyEvent", { type: "keyDown", autoRepeat: true, ...press });
+  }
+  await app.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
+}
+/** What a screen reader calls the element `sel` finds: its name as the browser computes it, never an attribute read back. */
+async function nameOf(app, sel) {
+  const { result } = await app.send("Runtime.evaluate", { expression: `document.querySelector(${J(sel)})` });
+  const { nodes } = await app.send("Accessibility.getPartialAXTree", { objectId: result.objectId, fetchRelatives: false });
+  return String(nodes?.[0]?.name?.value ?? "");
+}
 const listOpen = `!!document.querySelector('[data-slot=trigger-menu-content][data-open]')`;
 const slashOpen = `!!document.querySelector('[data-slot=trigger-menu-content][data-open].slp')`;
 const titles = `[...document.querySelectorAll('[data-slot=trigger-menu-content] [role=option]:not([hidden])')].map((o) => o.querySelector('.sli-t, .pkn')?.textContent ?? '')`;
@@ -627,13 +643,14 @@ test("in the app: / commands, snippets and Smart Paste in a project's discussion
       app.run(`(() => { const i = document.querySelector(${J(sel)}); const set = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(i), 'value').set; set.call(i, ${J(v)}); i.dispatchEvent(new InputEvent('input', { bubbles: true })); return true; })()`);
     await fill(".snp-sheet .snp-title input", "Release checklist");
     await fill(".snp-sheet .snp-slugf input", "Rel Check");
-    await app.until(`document.querySelector('.snp-sheet .snp-will')?.textContent === '/rel-check'`).catch((e) => fail(e, "the slug as it will be"));
+    await app.until(`document.querySelector('.snp-sheet .snp-slugf input')?.value === 'rel-check'`).catch((e) => fail(e, "the slug as it may be"));
+    assert.equal(await app.run(`document.querySelector('.snp-sheet .snp-will').textContent`), "", "its own: nothing more is said of it");
     await app.run(`document.querySelector('.snp-sheet .snp-save').click()`);
     await app.until(`!!document.querySelector('.snp-sheet .snp-row')`).catch((e) => fail(e, "the list after Save"));
     const stored = await app.run(`JSON.parse(localStorage.getItem(${J(`pill:snippets:${project}`)}) ?? '[]')`);
     assert.equal(stored.length, 1);
     assert.equal(stored[0].slug, "rel-check");
-    assert.equal(await app.run(`document.querySelector('.snp-sheet .snp-count').textContent`), "1 snippet · Project");
+    assert.equal(await app.run(`document.querySelector('.snp-sheet .snp-count').textContent`), "Project · 1");
     await key(app, "Escape");
     await app.until(`!document.querySelector('.snp-sheet')`);
     await typed(app, "Use: /rel");
@@ -802,6 +819,246 @@ test("in the app: / commands, snippets and Smart Paste in a project's discussion
     await app.run(undo);
     await app.until(`!!${chip1} && ${chip1}.querySelector('.icht').textContent === 'Text · 45 lines' && ${value}.includes('[[pill:paste:')`, 5_000).catch((e) => fail(e, "the chip back by the toast's Undo"));
     assert.equal(await app.run(`[...document.querySelectorAll('.u-toast-item')].some((t) => t.textContent.includes('Undo unavailable'))`), false, "the Undo applied");
+  } finally {
+    await app.close();
+  }
+});
+
+test("in the app: the snippets' modal: a card says a snippet's words, the filter comes with many, New and the way back", async (t) => {
+  const app = await appOn(t, OFFERED);
+  const sheet = (sel) => `document.querySelector('.snp-sheet ${sel}')`;
+  const has = (sel) => `!!${sheet(sel)}`;
+  const text = (sel) => app.run(`${sheet(sel)}?.textContent ?? null`);
+  const press = (sel) => app.run(`(${sheet(sel)}.click(), true)`);
+  const focused = (sel) => `!!${sheet(sel)} && document.activeElement === ${sheet(sel)}`;
+  const names = `[...document.querySelectorAll('.snp-sheet .snp-t')].map((e) => e.textContent)`;
+  const fill = (sel, v) =>
+    app.run(`(() => { const i = ${sheet(sel)}; Object.getOwnPropertyDescriptor(Object.getPrototypeOf(i), 'value').set.call(i, ${J(v)}); i.dispatchEvent(new InputEvent('input', { bubbles: true })); return true; })()`);
+  try {
+    const project = app.world.projects[0];
+    const kept = `pill:snippets:${project}`;
+    const snippet = (n, title, slug, body) => ({ id: `snp_t${n}`, title, slug, body, createdAt: n, updatedAt: n });
+    const open = async (list, words = "") => {
+      await app.run(`(${list ? `localStorage.setItem(${J(kept)}, ${J(J(list))})` : "0"}, window.dispatchEvent(new StorageEvent('storage', { key: ${J(kept)} })), true)`);
+      await typed(app, `${words}/manage`);
+      await app.until(`(${titles})[0] === 'Manage snippets'`);
+      await key(app, "Enter");
+      await app.until(has(".snp-list-v"));
+    };
+    const shut = async () => {
+      await key(app, "Escape");
+      await app.until(`!document.querySelector('.snp-sheet')`);
+    };
+    await app.until(offeredNow, 30_000);
+    await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "new" } })`);
+    await app.until(`!!document.querySelector('.comp #msg')`);
+    const lit = `!!document.querySelector('.snp-sheet .snp-ins:focus-visible')`;
+
+    step("none: a few words and New, no filter, no count of nothing");
+    await open([]);
+    assert.equal(await text(".snp-none p"), "No snippets");
+    assert.equal(await text(".snp-count"), "Project");
+    assert.equal(await app.run(has(".snp-search")), false);
+    assert.equal(await app.run(has(".snp-from")), false, "no draft to keep");
+    await app.until(focused(".snp-new"));
+    await shut();
+
+    step("one: its name, its slug, its words; the focus on the list and no card chosen, no filter");
+    await open([snippet(1, "Ship", "ship", "Ship\n\n- [ ] Tag it\n- Post {{cursor}}\n1. Watch:\nthen rest")]);
+    assert.equal(await text(".snp-count"), "Project · 1");
+    assert.equal(await text(".snp-slug"), "/ship");
+    assert.equal(await text(".snp-p"), "Tag it · Post · Watch: then rest", "run on as one: no title twice, no list marks, no {{cursor}}");
+    assert.equal(await app.run(has(".snp-search")), false);
+    await app.until(focused(".snp-list"));
+    assert.equal(await app.run(lit), false);
+    assert.equal(await nameOf(app, ".snp-sheet"), "Snippets Project · 1");
+
+    step("Edit, and the title's arrow back to it with nothing changed");
+    await press(".snp-ed");
+    await app.until(focused(".snp-title input"));
+    assert.equal(await nameOf(app, ".snp-sheet"), "Edit snippet", "the way back is no part of it");
+    assert.equal(await nameOf(app, ".snp-sheet .u-sheet-bk"), "Back to snippets");
+    assert.equal(await text(".snp-will"), "", "its own slug is not another's");
+    await press(".u-sheet-bk");
+    await app.until(focused(".snp-ins"));
+    assert.equal(await app.run(has(".u-sheet-bk")), false, "the list is no step of another");
+
+    step("New: an empty prompt is refused, a command's slug says what it gets instead, Ctrl+Enter saves; then it has the focus");
+    await press(".snp-new");
+    await app.until(focused(".snp-title input"));
+    assert.equal(await nameOf(app, ".snp-sheet"), "New snippet");
+    await press(".snp-save");
+    await app.until(`${has(".snp-why")}`);
+    assert.equal(await text(".snp-why"), "Prompt required");
+    assert.equal(await app.run(focused(".snp-b")), true);
+    await fill(".snp-slugf input", "ship");
+    await app.until(`${sheet(".snp-will")}.textContent === 'Saves as /ship-2'`);
+    await fill(".snp-slugf input", "model");
+    await app.until(`${sheet(".snp-will")}.textContent === 'Saves as /model-2'`);
+    await fill(".snp-b", "Pick a model\nfor this");
+    await app.until(`${sheet(".snp-title input")}.placeholder === 'Pick a model'`);
+    await app.run(`(${sheet(".snp-b")}.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true })), true)`);
+    await app.until(`document.activeElement?.getAttribute('aria-label') === 'Insert Pick a model'`);
+    assert.deepEqual(await app.run(`JSON.parse(localStorage.getItem(${J(kept)})).map((s) => [s.title, s.slug])`), [["Ship", "ship"], ["Pick a model", "model-2"]]);
+    assert.equal(await app.run(`document.querySelectorAll('.snp-sheet .snp-l').length`), 2, "each of two lines or more says how many");
+
+    step("Delete: the focus to the one left; Undo puts it back");
+    await press(".snp-rm");
+    await app.until(`(${names}).join() === 'Pick a model' && ${focused(".snp-ins")}`);
+    await app.run(`([...document.querySelectorAll('.u-toast-item button')].find((b) => b.textContent.trim() === 'Undo').click(), true)`);
+    await app.until(`(${names}).join() === 'Ship,Pick a model'`);
+    await shut();
+
+    step("many: a filter, focused; none found clears it; a card puts its words in at the caret");
+    await open(Array.from({ length: 8 }, (_, i) => snippet(i + 1, `Snippet ${i + 1}`, `s-${i + 1}`, `Words of ${i + 1}`)), "Then: ");
+    await app.until(focused(".snp-search input"));
+    const height = await app.run(`document.querySelector('.snp-sheet').offsetHeight`);
+    await app.send("Input.insertText", { text: "of 7" });
+    await app.until(`(${names}).join() === 'Snippet 7'`);
+    assert.equal(await app.run(`document.querySelector('.snp-sheet').offsetHeight`), height, "filtering never moves the window");
+    await fill(".snp-search input", "nothing");
+    await app.until(has(".snp-clear"));
+    assert.equal(await text(".snp-none p"), "No matches");
+    await press(".snp-clear");
+    await app.until(`(${names}).length === 8 && ${focused(".snp-search input")}`);
+
+    step("Save draft beside New while there is a draft: its words the new snippet's");
+    await press(".snp-from");
+    await app.until(has(".snp-b"));
+    assert.equal(await app.run(`${sheet(".snp-b")}.value`), "Then:");
+    await press(".snp-cancel");
+    await app.until(has(".snp-row"));
+    await app.run(`(document.querySelectorAll('.snp-sheet .snp-ins')[2].click(), true)`);
+    await app.until(`!document.querySelector('.snp-sheet') && ${value} === 'Then: Words of 3'`);
+
+    step("a card never says its title twice, however its first line is written; one line is not counted");
+    await open([
+      snippet(1, "# Migration plan", "", "# Migration plan\n- Freeze writes\n- Backfill"),
+      snippet(2, "Check {{cursor}} first", "", "Check {{cursor}} first\nthen ship"),
+      snippet(3, "{{cursor}}", "", "{{cursor}}\nfirst\nsecond"),
+      snippet(4, "Standup", "standup", "Yesterday, today, blockers"),
+    ]);
+    assert.deepEqual(await app.run(`[...document.querySelectorAll('.snp-sheet .snp-p')].map((e) => e.textContent)`), ["Freeze writes · Backfill", "then ship", "first · second", "Yesterday, today, blockers"]);
+    assert.deepEqual(await app.run(`[...document.querySelectorAll('.snp-sheet .snp-row')].map((r) => r.querySelector('.snp-m')?.textContent ?? null)`), ["3 lines", "2 lines", "3 lines", "/standup"]);
+    await shut();
+
+    step("six, filtered, one deleted: the filter and the focus in it stay as it is cleared");
+    await open(Array.from({ length: 6 }, (_, i) => snippet(i + 1, `Snippet ${i + 1}`, `s-${i + 1}`, `Words of ${i + 1}`)));
+    await app.until(focused(".snp-search input"));
+    await app.send("Input.insertText", { text: "of 2" });
+    await app.until(`(${names}).join() === 'Snippet 2'`);
+    await press(".snp-rm");
+    await app.until(has(".snp-clear"));
+    await app.run(`(${sheet(".snp-search input")}.focus(), true)`);
+    await press(".u-search-x");
+    await app.until(`(${names}).length === 5`);
+    assert.equal(await app.run(focused(".snp-search input")), true);
+    await shut();
+  } finally {
+    await app.close();
+  }
+});
+
+test("in the app: Enter in the snippets: the one that opened them, held or pressed twice, puts nothing in; one held on a snippet never sends it", async (t) => {
+  const app = await appOn(t, OFFERED);
+  const has = (sel) => `!!document.querySelector('.snp-sheet ${sel}')`;
+  const focused = (sel) => `${has(sel)} && document.activeElement === document.querySelector('.snp-sheet ${sel}')`;
+  const rest = (ms) => new Promise((r) => setTimeout(r, ms));
+  try {
+    const project = app.world.projects[0];
+    const kept = `pill:snippets:${project}`;
+    const some = (n) => Array.from({ length: n }, (_, i) => ({ id: `snp_e${i}`, title: `Snippet ${i + 1}`, slug: `s-${i + 1}`, body: `Words of ${i + 1}`, createdAt: i, updatedAt: i }));
+    await app.run(spy);
+    await app.until(offeredNow, 30_000);
+    await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "new" } })`);
+    await app.until(`!!document.querySelector('.comp #msg')`);
+    const sent = () => app.run(`window.__sent.filter(([n]) => n.startsWith('thread.')).map(([n]) => n)`);
+    /** The menu's row lit, its Enter still to press. */
+    const menu = async (list, words, row = "Manage snippets", query = "/manage") => {
+      await app.run(`(localStorage.setItem(${J(kept)}, ${J(J(list))}), window.dispatchEvent(new StorageEvent('storage', { key: ${J(kept)} })), true)`);
+      await typed(app, `${words}${query}`);
+      await app.until(`(${titles})[0] === ${J(row)}`);
+    };
+    const shut = async () => {
+      await key(app, "Escape");
+      await app.until(`!document.querySelector('.snp-sheet')`);
+    };
+    const nothing = async (what) => {
+      await rest(200);
+      assert.equal(await app.run(`!!document.querySelector('.snp-sheet')`), true, `${what}: still open`);
+      assert.equal((await app.run(value)).trim(), "Then:", `${what}: nothing put in`);
+      assert.deepEqual(await sent(), [], `${what}: nothing sent`);
+    };
+
+    for (const [n, what] of [[0, "none"], [2, "a few"], [8, "many, on the filter"]]) {
+      step(`${what}: the Enter that opens them held, then pressed twice`);
+      await menu(some(n), "Then: ");
+      await holdEnter(app, 700);
+      await nothing(`${what}, held`);
+      await shut();
+      await menu(some(n), "Then: ");
+      await holdEnter(app);
+      await rest(250);
+      if (n) {
+        await holdEnter(app);
+        await nothing(`${what}, twice`);
+      }
+      await shut();
+    }
+
+    step("Save draft as snippet, held: the form waits, nothing saved");
+    await menu([], "Then: ", "Save draft as snippet", "/snip");
+    await holdEnter(app, 700);
+    await app.until(has(".snp-b"));
+    await nothing("the form");
+    assert.equal(await app.run(`localStorage.getItem(${J(kept)}) === '[]' || localStorage.getItem(${J(kept)}) === null`), true);
+    await shut();
+
+    step("Down and Up through them; Enter held on one puts it in once, as it is let go, and sends nothing");
+    await menu(some(3), "Then: ");
+    await holdEnter(app);
+    await app.until(focused(".snp-list"));
+    const at = `document.activeElement?.getAttribute('aria-label')`;
+    for (const [k, to] of [["ArrowDown", "Snippet 1"], ["ArrowDown", "Snippet 2"], ["ArrowDown", "Snippet 3"], ["ArrowDown", "Snippet 3"], ["ArrowUp", "Snippet 2"]]) {
+      await key(app, k);
+      await app.until(`${at} === 'Insert ${to}'`);
+    }
+    await holdEnter(app, 700);
+    await app.until(`!document.querySelector('.snp-sheet') && ${value} === 'Then: Words of 2'`);
+    await rest(200);
+    assert.deepEqual(await sent(), []);
+
+    step("from the filter: Down to the first it found and Up back; Enter held puts that one in, once, and sends nothing");
+    await menu(some(8), "Then: ");
+    await holdEnter(app);
+    await app.until(focused(".snp-search input"));
+    await app.send("Input.insertText", { text: "of 7" });
+    await app.until(`document.querySelectorAll('.snp-sheet .snp-row').length === 1`);
+    await key(app, "ArrowDown");
+    await app.until(`${at} === 'Insert Snippet 7'`);
+    await key(app, "ArrowUp");
+    await app.until(focused(".snp-search input"));
+
+    step("a key the input method holds is its own: Down picks its word, and Enter confirms it and puts nothing in");
+    /** A key given to what has the focus, as a browser gives one: whether its own effect was left to it. */
+    const give = (type, k, more = {}) =>
+      app.run(`document.activeElement.dispatchEvent(new KeyboardEvent(${J(type)}, { key: ${J(k)}, bubbles: true, cancelable: true, ...${J(more)} }))`);
+    for (const ime of [{ isComposing: true, keyCode: 229 }, { isComposing: true }, { keyCode: 229 }]) {
+      for (const k of ["ArrowDown", "ArrowUp"]) {
+        assert.equal(await give("keydown", k, ime), true, `${k} ${J(ime)} left to the input method`);
+        assert.equal(await app.run(focused(".snp-search input")), true, `${k} ${J(ime)}: the focus stays in the filter`);
+      }
+      // An Enter whose release never came (the window left while it was down), then one that confirms a word.
+      await give("keydown", "Enter", { keyCode: 13 });
+      await give("keydown", "Enter", ime);
+      await give("keyup", "Enter", { keyCode: 13 });
+      await nothing(`Enter ${J(ime)}`);
+    }
+
+    await holdEnter(app, 700);
+    await app.until(`!document.querySelector('.snp-sheet') && ${value} === 'Then: Words of 7'`);
+    await rest(200);
+    assert.deepEqual(await sent(), []);
   } finally {
     await app.close();
   }

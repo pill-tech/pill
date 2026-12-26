@@ -68,56 +68,135 @@ html[data-u-at="phone"] .pm-sheet.u-sheet-in{height:86dvh}
 .phn .pm-a>.pm-rm>span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .phn .pm-a>:is(.pm-inl,.pm-save){flex:1 1 0}
 
-/* The snippets' modal (`kit/Sheet`: a soft modal, a sheet from the bottom on a phone). */
-.snp-list-v,.snp-form{display:flex;flex-direction:column;gap:12px;min-width:0}
-.snp-meta{display:flex;align-items:center;gap:8px;min-width:0}
-.snp-count{color:var(--text-2);font:var(--t-ui);font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
-.snp-sp{flex:1 1 auto}
-.snp-list{display:flex;flex-direction:column;gap:2px;margin:0;padding:0;list-style:none;margin-inline:-12px -8px}
-.snp-row{display:flex;align-items:center;gap:2px;min-width:0}
-.snp-ins{all:unset;box-sizing:border-box;display:grid;flex:1 1 auto;grid-template-columns:16px minmax(0,1fr) auto auto;align-items:center;
-  gap:8px;min-width:0;min-height:40px;padding:0 12px;border-radius:var(--u-r-pill,999px);color:var(--text);font:var(--t-ui);cursor:pointer}
-.snp-ins:hover{background:var(--u-control,var(--step))}
-.snp-ins:focus-visible{outline:2px solid var(--text);outline-offset:-2px}
-.snp-ic{color:var(--text-2)}
-.snp-t{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+/* The snippets' modal (`kit/Sheet`: a soft modal, a sheet from the bottom on a phone; waves/active #72710). The title and
+   its count on one baseline, as a paste's; then the snippets, a card each on the control step; New and Save draft at the
+   foot, always in reach. Only the cards scroll. Two classes on what the sheet's own resets would win. */
+.snp-sheet.u-sheet-in{--snp-lit:color-mix(in srgb,var(--u-text) 6%,var(--u-control));width:min(560px,calc(100% - 32px))}
+/* Light's cards are its palest tone: one lit steps down past the panel, never onto the panel's own. */
+html[data-mode="paper"] .snp-sheet.u-sheet-in{--snp-lit:var(--u-paper-3)}
+/* Enough of them to filter: a height of its own, so typing in the filter never moves the window. */
+.snp-sheet.u-sheet-in:has(.snp-search){height:min(600px,calc(var(--u-win-h,100%) - 64px))}
+html[data-u-at="phone"] .snp-sheet.u-sheet-in:has(.snp-search){height:min(640px,86dvh)}
+.snp-n{display:inline-flex;align-items:baseline;gap:8px;min-width:0}
+.snp-count{color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums;white-space:nowrap}
+.snp-sheet .u-sheet-b:has(>.snp-list-v){display:flex;flex-direction:column;padding-bottom:0;overflow:hidden}
+.snp-list-v{display:flex;flex:1 1 auto;flex-direction:column;min-width:0;min-height:0}
+.snp-search{flex:none;margin-bottom:4px}
+/* Edge to edge of the sheet, a soft fade at each end over room of its own: no card at rest is dimmed. */
+.snp-sheet .snp-list{--snp-e:20px;display:flex;flex:1 1 auto;flex-direction:column;gap:8px;min-height:0;margin-inline:calc(-1*var(--snp-e));
+  padding:8px var(--snp-e) 16px;overflow-y:auto;overscroll-behavior:contain;scroll-padding-block:8px 16px;scrollbar-width:none;
+  -webkit-mask-image:linear-gradient(to bottom,transparent,#000 8px,#000 calc(100% - 16px),transparent);
+  mask-image:linear-gradient(to bottom,transparent,#000 8px,#000 calc(100% - 16px),transparent)}
+.snp-list::-webkit-scrollbar{display:none}
+/* A card: the whole of it puts its words in; Edit and Delete lie over its end, their room kept in it. */
+.snp-row{display:grid;flex:none;grid-template-columns:minmax(0,1fr) auto;align-items:center;min-width:0}
+.snp-row>*{grid-row:1}
+.snp-row>.snp-ins{display:flex;grid-column:1/-1;flex-direction:column;gap:2px;width:100%;min-width:0;margin:0;padding:12px 88px 12px 16px;border:0;
+  border-radius:var(--u-r-panel);background:var(--u-control);color:var(--u-text);font:var(--u-t-ui);text-align:start;cursor:pointer;
+  -webkit-tap-highlight-color:transparent;transition:background-color var(--u-fast) linear}
+.snp-row>.snp-ins:is(:focus-visible,:active){background:var(--snp-lit)}
+/* A mouse's, or a trackpad's beside a finger (an iPad's), as the kit's icon buttons (unified.css). */
+@media (hover:hover),(any-hover:hover) and (any-pointer:fine){.snp-row:hover>.snp-ins{background:var(--snp-lit)}}
+/* The slug and the count beside the title, or on a line of their own where a long one leaves them no room. */
+.snp-hd{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 8px;min-width:0}
+.snp-m{display:flex;flex:0 1 auto;align-items:baseline;gap:8px;min-width:0;max-width:100%}
+.snp-t{min-width:0;max-width:100%;overflow:hidden;font:var(--u-t-name);text-overflow:ellipsis;white-space:nowrap}
 /* A slug in plain code face, as in the `/` list. */
-.snp-slug{display:inline-flex;align-items:center;height:20px;padding:0;background:none;color:var(--text-2);font-family:var(--pd-mono);font-size:12px;white-space:nowrap}
-.snp-will{align-self:flex-start}
-.snp-l{color:var(--text-2);font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
-.snp-x{flex:none}
-.snp-row .snp-l{min-width:56px;text-align:end}
-.snp-row .snp-x{color:var(--u-text-2)}
-.snp-row .snp-x:is(:hover,:focus-visible){color:var(--u-text)}
-.snp-empty{display:flex;align-items:center;justify-content:center;gap:8px;min-height:96px;margin:0;color:var(--text-2);font:var(--t-ui)}
-.snp-slugf{display:flex;flex-direction:column;gap:6px;min-width:0}
-/* The snippet's words: one borderless container on the control step, its actions inside it. */
-.snp-comp{display:flex;flex-direction:column;gap:8px;min-width:0;padding:12px 8px 8px;border-radius:var(--u-r-window,16px);
-  background:var(--u-control,var(--step))}
-.snp-comp[data-state="error"] .snp-why{color:var(--u-fault,var(--text))}
-.snp-b{display:block;box-sizing:border-box;width:100%;min-height:140px;max-height:min(320px,40vh);margin:0;border:0;outline:0;
-  padding:0 4px;background:transparent;color:var(--text);font:var(--t-read,var(--t-ui));line-height:1.5;white-space:pre-wrap;
-  overflow-wrap:break-word;overflow-y:auto;resize:none;field-sizing:content}
-.snp-b::placeholder{color:var(--text-2)}
-.snp-a{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0;padding-inline-start:4px}
-.snp-why{font:var(--t-ui);font-size:12px}
-@media (pointer:coarse){
-  .snp-ins{min-height:44px}
-  .snp-x{min-width:44px;min-height:44px}
-  .snp-a .u-btn,.snp-meta .u-btn{min-height:44px;min-width:44px}
-  .snp-b{font-size:16px}
+.snp-slug{flex:0 1 auto;min-width:0;overflow:hidden;padding:0;background:none;color:var(--u-text-2);font-family:var(--u-mono);font-size:12px;
+  line-height:20px;text-overflow:ellipsis;white-space:nowrap}
+.snp-l{flex:none;color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums;white-space:nowrap}
+.snp-p{display:-webkit-box;overflow:hidden;color:var(--u-text-2);font:400 13px/20px var(--u-sans);overflow-wrap:anywhere;
+  text-wrap:pretty;-webkit-box-orient:vertical;-webkit-line-clamp:2}
+/* The face sets its spaces tight: a token's words, and the dots between a card's, stand a little apart. */
+:is(.snp-count,.snp-l){word-spacing:.1em}
+.snp-p{word-spacing:.05em}
+.snp-x{z-index:1;display:flex;grid-column:2;padding-inline-end:12px}
+.snp-x>.u-ib{color:var(--u-text-2)}
+.snp-x>.u-ib:is(:hover,:active,:focus-visible){color:var(--u-text)}
+/* A mouse is shown them on the card it is over, a keyboard on the one it is on. Where a finger may press (a laptop's
+   touchscreen too) they always show: Delete is never there unseen. */
+@media (hover:hover) and (pointer:fine) and (not (any-pointer:coarse)){
+  .snp-x{opacity:0;transition:opacity var(--u-fast) linear}
+  .snp-row:hover>.snp-x,.snp-ins:focus-visible+.snp-x,.snp-x:has(:focus-visible){opacity:1}
 }
-.phn .snp-ins{min-height:44px}
-.phn .snp-x{min-width:44px;min-height:44px}
-.phn :is(.snp-a,.snp-meta) .u-btn{min-height:44px;min-width:44px}
-.phn .snp-b{font-size:16px;max-height:min(240px,32vh)}
-.phn .snp-list{margin-inline:-8px}
-.phn .snp-ins{padding-inline:8px}
-.phn .snp-b{padding-inline:8px}
+.snp-f{display:flex;flex:none;justify-content:flex-end;gap:8px;padding-block:4px 20px}
+/* None yet, or none found: a few words and what to do, in the middle of the sheet. */
+.snp-none{display:flex;flex:1 1 auto;flex-direction:column;align-items:center;justify-content:center;min-height:216px;padding-bottom:32px}
+.snp-none>.ic{width:20px;height:20px;margin-bottom:8px;color:var(--u-text-2)}
+.snp-none>p{font:var(--u-t-name)}
+.snp-none-a{display:flex;gap:8px;margin-top:16px}
+/* One written: its title and its slug on one line, its words under them. The slug's / is the field's own, never typed. */
+.snp-form{display:grid;grid-template-columns:minmax(0,1fr) 208px;gap:16px 12px;min-width:0}
+.snp-pf{grid-column:1/-1}
+.snp-slugf{--snp-in:12px;position:relative;min-width:0}
+.snp-slugf::before{content:"/";position:absolute;inset-block-end:0;inset-inline-start:var(--snp-in);height:var(--u-tap);color:var(--u-text-2);
+  font:var(--u-t-code);line-height:var(--u-tap);pointer-events:none}
+.snp-slugf .u-input.u-input{padding-inline-start:calc(var(--snp-in) + 1ch)}
+/* The slug it gets instead, at its label's end: it comes and goes and moves nothing. A long one is cut before its number,
+   which is all that is new in it. */
+.snp-will{position:absolute;inset-block-start:0;inset-inline-end:0;display:flex;gap:.4em;max-width:calc(100% - 40px);overflow:hidden;
+  color:var(--u-text-2);font:var(--u-t-small);line-height:20px;white-space:nowrap}
+.snp-will>code{display:flex;min-width:0;padding:0;background:none;color:var(--u-text);font-family:var(--u-mono);font-size:12px}
+.snp-wb{min-width:0;overflow:hidden;text-overflow:ellipsis}
+/* The snippet's words: one borderless container on the control step, its actions inside it, its words on the fields' own
+   column. */
+.snp-comp{display:flex;flex-direction:column;gap:8px;min-width:0;padding:12px 8px 8px;border-radius:var(--u-r-window);background:var(--u-control)}
+.snp-b{display:block;box-sizing:border-box;width:100%;min-height:168px;max-height:min(320px,40vh);margin:0;border:0;outline:0;
+  padding:0 4px;background:transparent;color:var(--u-text);font:var(--u-t-read);white-space:pre-wrap;
+  overflow-wrap:break-word;overflow-y:auto;resize:none;field-sizing:content}
+.snp-b::placeholder{color:var(--u-text-2)}
+.snp-a{display:flex;align-items:center;gap:8px;min-width:0;padding-inline-start:4px}
+.snp-sp{flex:1 1 auto}
+.snp-why{color:var(--u-fault);font:var(--u-t-small);white-space:nowrap}
+@media (pointer:coarse){
+  .snp-row>.snp-ins{padding-inline-end:104px}
+  .snp-x{padding-inline-end:4px}
+  .snp-search{margin-bottom:0}
+  .snp-search .u-search-x.u-search-x::after{inset:-4px}
+  .snp-b{font-size:16px}
+  .snp-slugf::before,.snp-slugf .u-input.u-input{font-size:16px}
+  /* A tablet's buttons are drawn 36 tall in the 44 that takes the press, as its fields and Settings' buttons are; the
+     room round them is measured from what is drawn. */
+  html[data-u-at="desk"] .snp-sheet .u-btn{box-sizing:border-box;height:44px;border-block:4px solid transparent;border-radius:18px/22px;background-clip:padding-box}
+  html[data-u-at="desk"] .snp-sheet .snp-f{padding-block:0 16px}
+  html[data-u-at="desk"] .snp-sheet .snp-none-a{margin-top:12px}
+  html[data-u-at="desk"] .snp-sheet .snp-comp{padding-bottom:4px}
+}
+/* The phone's frame, under a finger or in a narrow window: Edit and Delete are 44 there either way. */
+.phn .snp-row>.snp-ins{padding-inline-end:104px}
+.phn .snp-x{padding-inline-end:4px}
+.phn .snp-list{--snp-e:16px}
+.phn .snp-none{padding-bottom:12px}
+.phn .snp-search{margin-bottom:0}
+.phn .snp-search .u-search-x.u-search-x::after{inset:-4px}
+/* Side by side across the sheet, a pair of one tone. */
+.phn .snp-f{padding-bottom:0}
+.phn .snp-f>.u-btn{flex:1 1 0;background:var(--u-step)}
+.phn .snp-form{grid-template-columns:minmax(0,1fr)}
+.phn .snp-slugf{--snp-in:16px}
+.phn .snp-slugf::before{font-size:16px}
+.phn .snp-b{min-height:132px;max-height:min(240px,32vh);padding-inline:8px;font-size:16px}
 .phn .snp-a{padding-inline-start:8px}
+/* A phone's way back is the title's arrow, as its paste editor's is Close. */
+.phn .snp-cancel{display:none}
 /* A finger's Prompt label stands as far off its composer as Title's and Slug's from theirs (Opus final polish F3). */
 @media (pointer:coarse){.u-field.snp-pf{gap:10px}}
 .phn .u-field.snp-pf{gap:10px}
+/* The keys up: the prompt gives up the height they take, down to three lines, and a phone's title and slug share a line,
+   so Save stays in view over them. None found takes only the room it needs. */
+html[data-u-kb] .snp-sheet .snp-b{min-height:clamp(72px,calc(var(--app-h,100dvh) - 336px),168px);max-height:clamp(72px,calc(var(--app-h,100dvh) - 336px),320px)}
+html[data-u-at="phone"][data-u-kb] .snp-sheet .snp-form{grid-template-columns:minmax(0,1fr) minmax(0,148px)}
+html[data-u-kb] .snp-sheet .snp-form{row-gap:12px}
+/* A tablet on its side leaves the form less than its three lines and Save: it takes the room the window keeps round it. */
+@media (min-height:501px){html[data-u-at="desk"][data-u-kb] .snp-sheet.u-sheet-in:has(.snp-form){max-height:min(660px,calc(var(--app-h,100dvh) - 16px))}}
+html[data-u-at="desk"][data-u-kb] .snp-sheet .u-sheet-b:has(>.snp-form){padding-bottom:12px}
+html[data-u-kb] .snp-sheet .snp-none{min-height:0;padding-block:16px}
+/* A phone on its side leaves less than the foot and one card: there all of it scrolls, the foot in its place at the end.
+   Upright, where Android's keys shorten the window itself, the foot stays pinned. */
+@media (max-height:500px) and (orientation:landscape){
+  html[data-u-kb] .snp-sheet .u-sheet-b:has(>.snp-list-v){display:block;overflow-y:auto}
+  html[data-u-kb] .snp-sheet .snp-list{overflow:visible;-webkit-mask-image:none;mask-image:none}
+}
 
 /* The vault's picker (`/vault`): the `/` list's popover, a field over the rows and Add under them. Only the rows scroll,
    so Add is always in reach; each row its mark, its name and, under it, its tokens. The field is flat over a hairline,
