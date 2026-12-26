@@ -139,6 +139,19 @@ test("a cloud sandbox: opened from Settings and the picker by its link alone, Di
     assert.equal((await tabs()).length, 3, `its tabs stay: ${J(await tabs())}`);
     assert.doesNotMatch((await textOf(app, k3)) ?? "", /MISSED_42/);
 
+    step("put back at once while it is being asked for again, in a narrower window: fitted all the same (R4)");
+    const cols3 = () => app.run(`globalThis.__pillTerminals?.[${J(k3)}]?.size().cols ?? 0`);
+    const wide3 = await until(cols3, 10_000);
+    await app.run("(__pill.the().resubscribeTerminals(), true)");
+    await go({ kind: "terminal", node: first.node, session: first.id });
+    assert.ok(await until(async () => (await activeKey(app)) === k1, 1_000, 20), "another tab");
+    await app.send("Emulation.setDeviceMetricsOverride", { width: 1000, height: 900, deviceScaleFactor: 0, mobile: false });
+    await go({ kind: "terminal", node: third.node, session: third.id });
+    assert.ok(await until(async () => ((n) => n > 1 && n < wide3 - 20)(await cols3()), 10_000), `fitted while its machine is away: ${wide3} then ${await cols3()}`);
+    assert.equal(await app.run(`globalThis.__pillTerminals[${J(k3)}].replaying()`), true, "what it missed is still to come, as output from before");
+    await app.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 0, mobile: false });
+    assert.ok(await until(async () => (await cols3()) === wide3, 10_000), `and to the wider one: ${await cols3()}`);
+
     step("closed while it is away (N2): asked, then gone at once with no error");
     await go({ kind: "terminal", node: second.node, session: second.id });
     await until(async () => (await activeKey(app)) === `${second.node}/${second.id}`, 10_000);
@@ -338,6 +351,11 @@ test("a cloud sandbox: opened from Settings and the picker by its link alone, Di
         node.hold();
         try {
           await frame(app, { width, height, finger, mode, hash: "#/terminal" });
+          // Loaded again: the one just closed was on this page, which keeps it to read, and an address that differs by its
+          // hash alone loads nothing.
+          await app.run("(globalThis.__before = true)");
+          await app.send("Page.reload", {});
+          await app.until("!globalThis.__before && typeof __pill !== 'undefined' && !!document.querySelector('.tm-host')", 30_000);
           const said = () => app.run(`document.querySelector('.u-empty .tm-start[data-node=${J(node.id)}]')?.innerText.replace(/\\s+/g, ' ').trim() ?? ''`);
           assert.ok(await until(async () => (await said()) === "Live studio No answer", 25_000), `No answer: ${J(await said())}`);
           await picture(`${surface}-${mode === "ink" ? "dark" : "light"}-terminal-no-answer`, { surface, viewport: `${width}x${height}`, theme: mode === "ink" ? "dark" : "light", screen: "Terminal, a machine that does not answer" });

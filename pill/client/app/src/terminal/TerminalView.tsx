@@ -44,6 +44,8 @@ import { prefsInForce } from "../appearance/store";
 
 /** How long a pane's size is still before it is fitted and sent. */
 export const RESIZE_MS = 100;
+/** How long a pane put back waits for what its terminal missed before it is fitted without it. */
+const MISSED_MS = 1000;
 
 /** A whole reset (`ESC c`), in the line with the output: what was written before it is drawn first, then gone. */
 const RESET = Uint8Array.of(0x1b, 0x63);
@@ -377,6 +379,9 @@ export function TerminalView(props: {
     };
     const hold = terminals().hold(node, id, heard);
     resuming ||= hold.resuming;
+    // Put back while what it missed is still to come: that is waited for, as any output from before is, but not for as
+    // long as its machine may be away. Fitted then as a pane that stayed is; it is drawn as from before all the same.
+    const late = hold.resuming || hold.catchingUp || hold.waiting ? setTimeout(() => !mayFit && write("", () => ((mayFit = true), fitNow())), MISSED_MS) : undefined;
     if (hold.catchingUp || hold.waiting) stand({ ...now, catching: hold.catchingUp, offline: hold.waiting });
     const caughtUp = t.onWriteParsed(() => {
       if (!missed) return;
@@ -486,6 +491,7 @@ export function TerminalView(props: {
       host?.removeEventListener("touchmove", onTouchMove);
       host?.removeEventListener("touchend", onTouchEnd);
       if (fitTimer !== undefined) clearTimeout(fitTimer);
+      if (late !== undefined) clearTimeout(late);
       ro.disconnect();
       hold.release();
       typed.dispose();

@@ -4,8 +4,9 @@
 
 import { createSignal } from "solid-js";
 import type { TerminalNodeNote, TerminalSessionInfo } from "@pill/sync";
+import { the } from "../sync";
 import { labelOf, wordsOf } from "./labels";
-import { owed } from "./live";
+import { createOwed } from "./owed";
 import { SessionList } from "./sessionList";
 
 export { labelOf, placeOf, programOf } from "./labels";
@@ -13,9 +14,13 @@ export { labelOf, placeOf, programOf } from "./labels";
 const [sessions, setSessions] = createSignal<TerminalSessionInfo[]>([], { ownedWrite: true });
 const [notes, setNotes] = createSignal<TerminalNodeNote[]>([], { ownedWrite: true });
 const [names, setNames] = createSignal<Record<string, string>>({}, { ownedWrite: true });
+const [machinesKnown, setMachinesKnown] = createSignal(false, { ownedWrite: true });
 const [sandboxNames, setSandboxNames] = createSignal<Record<string, string>>({}, { ownedWrite: true });
 // What the signal holds, at once: under Solid 2 a set is not read back until it settles.
 const list = new SessionList(setSessions);
+// The terminals still to be closed on machines that were away, on the client running as each is asked. Dropped again once
+// one is closed: a list asked for before then still has it, and would show its tab again.
+const owed = createOwed({ close: (t) => the().terminalClose({ node: t.node, terminalId: t.id }), closed: (t) => list.drop(t.node, t.id) });
 
 /** The terminals listed, oldest first: the Terminal's tabs, in order. */
 export const terminalSessions = sessions;
@@ -60,8 +65,9 @@ export const sessionsNow = (): readonly TerminalSessionInfo[] => list.now;
 /** The machines of the terminals held that a list may still speak of (not of those that ended here, kept to read). */
 export const nodesHeld = (): string[] => list.nodes();
 
-/** The machines' names, by node id, for the tabs' words. */
-export function setNodeNames(m: Record<string, string>): void {
+/** The machines' names, by node id, for the tabs' words. `whole`: they are all there are, though there be none. */
+export function setNodeNames(m: Record<string, string>, whole: boolean): void {
+  if (whole) setMachinesKnown(true);
   const was = names();
   if (Object.keys(m).length === Object.keys(was).length && Object.entries(m).every(([k, v]) => was[k] === v)) return;
   setNames(m);
@@ -72,10 +78,10 @@ export function nameSandboxes(m: Record<string, string>): void {
   setSandboxNames((was) => (Object.entries(m).every(([k, v]) => was[k] === v) ? was : { ...was, ...m }));
 }
 
-/** Whether a node is a cloud sandbox: named as one, or no machine of the workspace once those are known. */
+/** Whether a node is a cloud sandbox: named as one, or no machine of the workspace once any is known, or that there is none. */
 export function isSandboxNode(node: string): boolean {
   const machines = names();
-  return !(node in machines) && (node in sandboxNames() || Object.keys(machines).length > 0);
+  return !(node in machines) && (node in sandboxNames() || machinesKnown() || Object.keys(machines).length > 0);
 }
 
 /** Whether a node's own name is known here. */

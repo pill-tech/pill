@@ -10,6 +10,8 @@
 //   the last to let go unsubscribing after the grace, a lag resetting what is kept; a refusal never kept;
 // - how a pane stands after each event, what a slow list may change, whose tools a pane's are, the question before a
 //   close, how long a refusal waits for a sandbox's name;
+// - the sessions module itself, its client stood in for: a close made good late drops its tab again, and what a node no
+//   machine has is called;
 // - cloud sandboxes: which a terminal can be opened in, by the link's own id alone, and what is said of one whose link is
 //   away.
 
@@ -22,7 +24,9 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src/terminal");
 // The modules name each other with no extension, as the app's bundler reads them.
-registerHooks({ resolve: (name, at, next) => next(/^\.\.?\/[\w/-]+$/.test(name) && /\/src\/(?:terminal|appearance)\//.test(at.parentURL ?? "") ? `${name}.ts` : name, at) });
+// `sessions.ts` asks the running client: `globalThis.__client` here.
+const CLIENT = `data:text/javascript,${encodeURIComponent("export const the = () => globalThis.__client;")}`;
+registerHooks({ resolve: (name, at, next) => name === "../sync" && at.parentURL?.includes("/src/terminal/sessions.ts") ? { url: CLIENT, shortCircuit: true } : next(/^\.\.?\/[\w/-]+$/.test(name) && /\/src\/(?:terminal|appearance)\//.test(at.parentURL ?? "") ? `${name}.ts` : name, at) });
 const load = (name) => import(pathToFileURL(resolve(SRC, name)).href);
 const { cleanPaste, stripHostReplies, typedOnly } = await load("hostReplies.ts");
 const { copiedBy, takeCopies } = await load("clipboard.ts");
@@ -31,7 +35,7 @@ const { OWED_FIRST_MS, OWED_FOR_MS, OWED_MOST_MS, createOwed } = await load("owe
 const { GONE, isAway, isGone, wordOf } = await load("reasons.ts");
 const { DISCONNECTED, LostSandboxes, awayWords, nodesAway, readSandboxes, sandboxStand, sandboxTerminal } = await load("sandboxes.ts");
 const { Watch, exitOf, paneAfter, paneOf: paneFor, paneRefused } = await load("pane.ts");
-const { createCloser, createSlots, doneWithin } = await load("screen.ts");
+const { createCloser, createSlots, doneWithin, oneAtATime } = await load("screen.ts");
 const { SessionList } = await load("sessionList.ts");
 const { INPUT_BYTES_MOST, ViewerInput, inputPieces, sizeToSend, textBytes, toBase64, fromBase64, withModifiers, arrowKey } = await load("input.ts");
 const { termColors, termGround, contrast, TEXT_COLORS, fontStep } = await load("theme.ts");
@@ -218,6 +222,37 @@ test("a refusal waits for its sandbox's name: no longer than the list takes, nor
   // One that answers, or fails: at once.
   assert.equal(await (await ended(Promise.resolve(), 1_500))(0), true);
   assert.equal(await (await ended(Promise.reject(new Error("no")), 1_500))(0), true);
+});
+
+test("a read slower than what asks for it (R3): one at a time, each lands, and the next is asked once it has", async () => {
+  let started = 0;
+  let landed = 0;
+  let answer;
+  const reads = oneAtATime(async () => {
+    started++;
+    await new Promise((yes) => (answer = yes));
+    landed++;
+  });
+  assert.equal(reads.out, null);
+  const first = reads.run();
+  assert.equal(reads.run(), first, "asked for again while it is out: the one out is the answer");
+  assert.equal(reads.out, first);
+  assert.equal(started, 1);
+  answer();
+  await first;
+  assert.deepEqual([landed, reads.out], [1, null], "it landed, however often it was asked for meanwhile");
+  const second = reads.run();
+  assert.equal(started, 2, "asked for afresh");
+  answer();
+  await second;
+  // One that fails holds up no other.
+  let fail = true;
+  const failing = oneAtATime(async () => {
+    if (fail) throw new Error("no");
+  });
+  await assert.rejects(failing.run(), /no/);
+  fail = false;
+  await failing.run();
 });
 
 test("a pane's tools: one that leaves takes back only its own, in whichever order it and the next come", () => {
@@ -483,7 +518,7 @@ test("a sandbox not reached (M1): kept while the sandboxes' list has it, asleep 
 });
 
 /** `createOwed` on a clock the test moves. */
-function owing(answer) {
+function owing(answer, closed) {
   let at = 0;
   let timer = null;
   const asked = [];
@@ -493,6 +528,7 @@ function owing(answer) {
       const why = answer(t);
       if (why) throw new Error(why);
     },
+    closed: (t) => closed?.(t.id),
     now: () => at,
     later: (fn, ms) => {
       const mine = (timer = { fn, at: at + ms });
@@ -547,6 +583,49 @@ test("pending closes are cleared (M2): closed there already, refused for good, c
   o.owed.add({ node: "n", id: "gone" });
   await o.run(OWED_FOR_MS + OWED_MOST_MS * 2);
   assert.deepEqual([o.owed.size(), o.waits()], [0, false], "a machine that never comes back is not asked for ever");
+});
+
+test("a pending close (R1): said once it is closed there, by this ask or before it; never of one refused, which runs on", async () => {
+  for (const [why, said] of [["", ["a"]], ["Terminal not found", ["a"]], ["Only the workspace's owner opens terminals", []], ["This machine is offline", []]]) {
+    const closed = [];
+    const o = owing(() => why, (id) => closed.push(id));
+    o.owed.add({ node: "n", id: "a" });
+    await o.run(OWED_FIRST_MS);
+    assert.deepEqual(closed, said, why || "closed");
+  }
+});
+
+test("a tab closed while its machine is away (R1): a list asked for before it was closed there, and slower, never shows it again", async () => {
+  const s = await load("sessions.ts");
+  const T = (id) => ({ node: "slow", id, created_at: 1, busy: false, exited: false });
+  let close;
+  globalThis.__client = { terminalClose: () => new Promise((yes) => (close = yes)) };
+  s.listed({ sessions: [T("a"), T("b")], notes: [] }, s.listAsked());
+  s.dropLater("slow", "a");
+  // Back: a list names it, so it is closed there now. Another list is asked for before that is done, and answers after.
+  s.listed({ sessions: [T("a"), T("b")], notes: [] }, s.listAsked());
+  const asked = s.listAsked();
+  close();
+  await sleep(0);
+  s.listed({ sessions: [T("a"), T("b")], notes: [] }, asked);
+  assert.deepEqual(s.sessionsNow().map((t) => t.id), ["b"]);
+  s.listed({ sessions: [T("b")], notes: [] }, s.listAsked());
+  assert.deepEqual(s.sessionsNow().map((t) => t.id), ["b"]);
+});
+
+test("a node no machine has (R5): a cloud sandbox once the machines are known, though there be none; a machine till then", async () => {
+  const s = await load("sessions.ts");
+  const settle = () => sleep(0);
+  s.setNodeNames({}, false);
+  await settle();
+  assert.deepEqual([s.isSandboxNode("box"), s.nodeName("box")], [false, "Machine"], "not known yet");
+  s.setNodeNames({}, true);
+  await settle();
+  assert.deepEqual([s.isSandboxNode("box"), s.isNamed("box"), s.nodeName("box")], [true, false, "Cloud sandbox"], "a workspace of sandboxes alone");
+  s.nameSandboxes({ box: "Fix the login page" });
+  s.setNodeNames({ mac: "Studio" }, true);
+  await settle();
+  assert.deepEqual([s.nodeName("box"), s.isSandboxNode("mac"), s.nodeName("mac")], ["Fix the login page", false, "Studio"]);
 });
 
 test("input: numbered from 1, never 0, strictly up; a new viewer numbers from 1 again under a new id", () => {
@@ -875,6 +954,44 @@ test("registry (P2-1): said to have ended with no exit yet, what is a moment beh
   d.say("n", "t", { kind: "gone", reason: "Terminal not found" });
   assert.deepEqual(told, ["status", "resubscribing", "over"]);
   assert.equal(other.hold("n", "t", () => {}).resuming, false);
+});
+
+test("registry (R2): a lag behind an ended one's end takes nothing of what is kept; its wait starts again with each output", async () => {
+  const c = fakeClient();
+  const reg = createRegistry(c, { graceMs: 60 });
+  const seen = [];
+  const h = reg.hold("n", "t", (e) => seen.push(e.kind));
+  await h.ready;
+  c.say("n", "t", { kind: "data", seq: 1, data_b64: "YQ==" });
+  c.say("n", "t", { kind: "status", busy: false, exited: true });
+  for (const seq of [2, 3, 4]) {
+    await sleep(35);
+    c.say("n", "t", { kind: "data", seq, data_b64: "YQ==" });
+  }
+  assert.ok(!seen.includes("over"), "still coming, longer than the wait in all");
+  await sleep(90);
+  assert.equal(seen.at(-1), "over");
+  c.say("n", "t", { kind: "lagged", earliest_seq: 9 });
+  assert.equal(seen.at(-1), "over", "its screen is not reset");
+  const again = [];
+  const later = reg.hold("n", "t", (e) => again.push(e.seq));
+  assert.deepEqual([again, later.catchingUp], [[1, 2, 3, 4], false], "whole, to read");
+  reg.drop("n", "t");
+  // Ahead of its end, its window comes again: only then is it over.
+  const d = fakeClient();
+  const other = createRegistry(d, { graceMs: 20 });
+  const told = [];
+  await other.hold("n", "t", (e) => told.push(e.kind + (e.seq ?? ""))).ready;
+  d.say("n", "t", { kind: "status", busy: false, exited: true });
+  d.say("n", "t", { kind: "lagged", earliest_seq: 2 });
+  await sleep(40);
+  assert.ok(!told.includes("over"));
+  d.say("n", "t", { kind: "resubscribing" });
+  d.say("n", "t", { kind: "data", seq: 2, data_b64: "YQ==" });
+  d.say("n", "t", { kind: "resubscribed", session: { exited: true } });
+  await sleep(40);
+  assert.deepEqual(told, ["status", "lagged", "resubscribing", "data2", "resubscribed", "over"]);
+  other.drop("n", "t");
 });
 
 test("registry: what is kept is given again to a screen that lost its place", () => {

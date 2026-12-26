@@ -13,7 +13,8 @@
 // One that ended while a screen had it is kept whole until it is closed here (`drop`), and watched no longer: closed on
 // another device, or let go of by its machine, there is nothing left to subscribe to, and its output is still read here,
 // tab to tab. It is unsubscribed once all it said has come: its `exit` is its last event; one said to have ended with no
-// exit (closed elsewhere, or its exit a moment behind) is given `graceMs` for it. Its screens are told `over` then.
+// exit (closed elsewhere, or its exit a moment behind) is given `graceMs` for it, from the last output that came. Its
+// screens are told `over` then, and a lag said after that is passed over.
 //
 // Pure: the client is passed in (`TerminalClient`), so a test stands one in.
 
@@ -56,7 +57,7 @@ interface Entry {
   resuming: boolean;
   /** It ended while a screen had it: kept to read, whatever becomes of it on its machine, until it is closed here. */
   ended: boolean;
-  /** All an ended one said has come (its exit, or no exit in `graceMs`). */
+  /** All an ended one said has come (its exit, or nothing more in `graceMs`). */
   whole: boolean;
   /** Its first subscribe has been answered: an unsubscribe ahead of that would have it refused. */
   answered: boolean;
@@ -106,8 +107,12 @@ export function createRegistry(client: TerminalClient, opts: { graceMs?: number;
       const e = entries.get(keyOf(ev.node, ev.terminal_id));
       if (!e) return;
       const k = ev.event;
+      // Behind its end: its window is asked for no more, so what is kept is all there will be to read.
+      if (k.kind === "lagged" && e.over) return;
       if (k.kind === "data") {
         if (k.seq <= e.lastSeq) return;
+        // Still coming: what is a moment behind is waited for from here (`finish`, below).
+        if (e.ending !== undefined) (clearTimeout(e.ending), delete e.ending);
         e.lastSeq = k.seq;
         e.kept.push({ seq: k.seq, data_b64: k.data_b64 });
         e.keptB64 += k.data_b64.length;

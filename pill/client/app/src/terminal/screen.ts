@@ -1,5 +1,5 @@
 // Parts of the Terminal's screen that are about order alone: which pane's tools are whose, the question before a close,
-// and how long a word waits for what it names. Pure.
+// how long a word waits for what it names, and a read never asked for while one is out. Pure.
 
 /** Once `work` is done, however it ends, or after `ms`, whichever is first: for what is better with it and never held up by it. */
 export function doneWithin(work: Promise<unknown>, ms: number): Promise<void> {
@@ -8,6 +8,20 @@ export function doneWithin(work: Promise<unknown>, ms: number): Promise<void> {
     const over = () => (clearTimeout(end), done());
     work.then(over, over);
   });
+}
+
+/**
+ * `work`, one at a time: asked for while one is `out`, that one is the answer. A read slower than what asks for it again
+ * and again still lands, where the newest alone counting would throw each away.
+ */
+export function oneAtATime(work: () => Promise<void>) {
+  let out: Promise<void> | null = null;
+  return {
+    get out(): Promise<void> | null {
+      return out;
+    },
+    run: (): Promise<void> => (out ??= work().finally(() => (out = null))),
+  };
 }
 
 /** What each pane lends the screen (find, paste, clear). One that leaves takes back only its own, never its successor's. */

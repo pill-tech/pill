@@ -41,7 +41,7 @@ import { NODE_TOO_OLD, NOT_FOUND, REMOTE_OFF, isAway, reasonOf, wordOf } from ".
 import { LostSandboxes, nodesAway, readSandboxes } from "./sandboxes";
 import type { TerminalSandbox } from "./sandboxes";
 import { exitOf } from "./pane";
-import { createCloser, createSlots, doneWithin } from "./screen";
+import { createCloser, createSlots, doneWithin, oneAtATime } from "./screen";
 import type { CloseAsk } from "./screen";
 import { dropLater, dropSession, isNamed, isSandboxNode, listAsked, listed, nameSandboxes, nodeName, nodesHeld, programOf, putSession, sessionLabel, sessionWords, sessionsNow, setNodeNames, terminalNotes, terminalSessions } from "./sessions";
 import { fontStep, keepFontPct, keptFontPct } from "./theme";
@@ -186,8 +186,8 @@ export function TerminalScreen(): JSX.Element {
   const targets = createMemo(() => targetsNoted(targetsOf(nodeRows(), online, sandboxes() ?? []), terminalNotes()));
   const nodeOf = (id: string) => nodeRows().find((n) => str(n.id) === id);
   createEffect(
-    () => nodeRows().map((n) => `${str(n.id)}=${str(n.name)}`).join("\u0000"),
-    () => setNodeNames(Object.fromEntries(untrack(nodeRows).map((n) => [str(n.id), str(n.name)]))),
+    () => [nodesLoaded(), ...nodeRows().map((n) => `${str(n.id)}=${str(n.name)}`)].join("\u0000"),
+    () => setNodeNames(Object.fromEntries(untrack(nodeRows).map((n) => [str(n.id), str(n.name)])), untrack(nodesLoaded)),
   );
   /** A machine lets a terminal be typed into: remote commands on, or a sandbox or cloud node (always). */
   const canType = (node: string) => {
@@ -224,24 +224,25 @@ export function TerminalScreen(): JSX.Element {
   };
   const lost = new LostSandboxes();
   let sandboxesAt = 0;
-  let sandboxesRead = 0;
-  /** The cloud sandboxes read again, unless they were `fresh` ms ago or less. A read that fails keeps what was read before. */
-  const listSandboxes = async (fresh = 0) => {
-    if (Date.now() - sandboxesAt < fresh) return;
-    const at = Date.now();
-    // No provider left: no sandbox either.
-    if (!untrack(hasProviders)) return void (untrack(m.workspace) && lost.read(at, new Set()));
-    sandboxesAt = at;
-    const mine = ++sandboxesRead;
+  // One at a time: a provider that hangs takes longer to time out than the terminals' list takes to ask for this again.
+  const sandboxesRead = oneAtATime(async () => {
+    const at = (sandboxesAt = Date.now());
     try {
       const got = await readSandboxes((args) => read<Row>("sandboxes.list", args), (id) => str(untrack(m.projects).find((p) => p.id === id)?.name), lost.any);
-      if (!alive || mine !== sandboxesRead) return;
+      if (!alive) return;
       if (got.whole) lost.read(at, got.nodes);
       nameSandboxes(Object.fromEntries(got.sandboxes.map((s) => [s.node, s.name])));
       setSandboxes(got.sandboxes);
     } catch {
-      if (alive && mine === sandboxesRead) setSandboxes((was) => was ?? []);
+      if (alive) setSandboxes((was) => was ?? []);
     }
+  });
+  /** The cloud sandboxes read again, unless they were `fresh` ms ago or less. A read that fails keeps what was read before. */
+  const listSandboxes = async (fresh = 0): Promise<void> => {
+    if (!alive || Date.now() - sandboxesAt < fresh) return;
+    // No provider left: no sandbox either.
+    if (!untrack(hasProviders)) return void (untrack(m.workspace) && lost.read(Date.now(), new Set()));
+    return sandboxesRead.run();
   };
   /** A picker is reached for: what it lists is as it is now. */
   const reach = () => void listSandboxes(SANDBOXES_FRESH_MS);
@@ -308,7 +309,10 @@ export function TerminalScreen(): JSX.Element {
       // A sandbox that fell asleep, or lost its link, since it was listed. One opened by its address may have no name here
       // yet: its refusal waits for the list that has it, but never long on a provider slow to answer.
       if (isAway(reason) && isSandboxNode(node)) {
+        const out = sandboxesRead.out;
         const listing = listSandboxes();
+        // One already out was asked for before this: the next says how it stands now.
+        if (out) void out.then(() => listSandboxes());
         if (!untrack(() => isNamed(node))) await doneWithin(listing, NAME_WAIT_MS);
       }
       // An address that names no terminal has nothing to show once none could start there: it is left behind.

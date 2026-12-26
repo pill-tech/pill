@@ -3,7 +3,7 @@
 // nothing on screen would say so. Forgotten with the page (such a shell is then listed, a tab again). Pure: the close
 // and the clock are passed in.
 
-import { isAway, reasonOf } from "./reasons";
+import { NOT_FOUND, isAway, reasonOf } from "./reasons";
 
 export interface OwedTerminal {
   node: string;
@@ -17,12 +17,14 @@ export const OWED_FOR_MS = 12 * 3_600_000;
 
 export interface OwedOptions {
   close: (t: OwedTerminal) => Promise<unknown>;
+  /** Told once it is closed there: a list asked for before then may still name it. */
+  closed?: (t: OwedTerminal) => void;
   now?: () => number;
   /** Runs `fn` once, `ms` from now; answers its undo. */
   later?: (fn: () => void, ms: number) => () => void;
 }
 
-export function createOwed({ close, now = Date.now, later = (fn, ms) => ((t) => () => clearTimeout(t))(setTimeout(fn, ms)) }: OwedOptions) {
+export function createOwed({ close, closed, now = Date.now, later = (fn, ms) => ((t) => () => clearTimeout(t))(setTimeout(fn, ms)) }: OwedOptions) {
   const owed = new Map<string, { t: OwedTerminal; until: number; asking: boolean }>();
   const keyOf = (t: OwedTerminal) => `${t.node}/${t.id}`;
   let undo: (() => void) | null = null;
@@ -36,10 +38,13 @@ export function createOwed({ close, now = Date.now, later = (fn, ms) => ((t) => 
     try {
       await close(o.t);
       owed.delete(key);
+      closed?.(o.t);
     } catch (err) {
       // Closed there already, or refused for good: nothing is owed. Away still, it is asked again.
-      if (isAway(reasonOf(err))) o.asking = false;
-      else owed.delete(key);
+      const reason = reasonOf(err);
+      if (isAway(reason)) return void (o.asking = false);
+      owed.delete(key);
+      if (reason.includes(NOT_FOUND)) closed?.(o.t);
     }
   };
   const all = () => Promise.all([...owed.keys()].map(ask));
