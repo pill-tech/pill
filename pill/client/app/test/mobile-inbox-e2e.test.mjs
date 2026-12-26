@@ -12,6 +12,7 @@ import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { openApp } from "./browser.mjs";
+import { reloadCold } from "./cold-device.mjs";
 import { cmd, rows, seedDeliverables } from "./deliverables-seed.mjs";
 
 const J = JSON.stringify;
@@ -472,8 +473,11 @@ test("an Inbox that loaded empty stays on Asks: a notice that comes later is cou
 });
 
 test("a cold working-set device: a quiet project's older notice comes in the Inbox's first page, and the Inbox lands on Notices for it", async (t) => {
-  const app = await openApp({ width: 390, height: 844, signal: t.signal });
+  // Nothing seeded: the demo's own world goes on by itself after it opens, and a notice of its posted late would be one more
+  // than the 100 counted here.
+  const app = await openApp({ bare: true, width: 390, height: 844, signal: t.signal });
   try {
+    cmd(app.hub, "harness.add", { name: "claude-code", version: "1" });
     await go(app, null, { kind: "usage" });
     // Posted by threads (the Inbox lists a thread's or a routine's notices): the busy project's thread comes with the
     // working set (the poster of a notice it holds), so the Inbox would count what it holds the moment it loads.
@@ -487,17 +491,7 @@ test("a cold working-set device: a quiet project's older notice comes in the Inb
     const seen = await app.run(`window.__pill.the().send('member.seen', { list: 'needs_you', rev: 9007199254740991 }).answer.then((a) => a.ok)`);
     assert.equal(seen, true, "the Inbox's mark moved past every notice");
     step("the device starts cold: its copy let go, so the hub sends the working set");
-    // The engine stopped for good first, as a sign-out stops it. Its copy only deleted, it takes that for an eviction
-    // (`IdbDisk`): what it saves next, as late as the reload putting the page away, makes the copy again whole, every
-    // notice it held in it, and the new page starts from that. The reload is an expression of its own, once every delete
-    // is done: under a promise `app.run` holds, it takes the page before the poll sees that settle.
-    await app.run(`(async () => {
-      await window.__pill.the().stop({ forget: true });
-      const dbs = (await indexedDB.databases()).map((d) => d.name).filter(Boolean);
-      await Promise.all(dbs.map((n) => new Promise((ok, no) => { const r = indexedDB.deleteDatabase(n); r.onsuccess = () => ok(); r.onerror = () => no(r.error); })));
-      return true;
-    })()`);
-    await app.run(`(location.reload(), true)`);
+    await reloadCold(app);
     await sleep(2_500);
     await app.until(`!!window.__pill?.the?.().status?.caughtUp && window.__pill.the().workingSetActive === true`, 30_000);
     const held = await app.run(`new Promise((done) => { let keys = []; const stop = window.__pill.the().watchList({ kind: 'notice', order: [{ field: 'at', desc: true }] }, (k) => (keys = k)); setTimeout(() => { stop(); done(keys); }, 1500); })`);

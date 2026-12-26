@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import ts from "typescript";
 import { openApp } from "./browser.mjs";
+import { reloadCold } from "./cold-device.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const source = (path) => readFileSync(resolve(SRC, path), "utf8");
@@ -135,8 +136,7 @@ test("past two pages of Home threads, Load more in Access's Which threads reads 
     // Cold on a project: the copy this device kept is let go, so the hub sends a working set holding Home's first few.
     await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "none" } })`);
     await sleep(1000);
-    await app.run(`(async () => { for (const d of (await indexedDB.databases?.()) ?? []) if (d.name) indexedDB.deleteDatabase(d.name); location.reload(); return true; })()`);
-    await sleep(2000);
+    await reloadCold(app);
     await app.until(`!!window.__pill?.the?.().status?.caughtUp`, 60_000);
     assert.equal(await app.run(`window.__pill.the().workingSetActive`), true, "a working set: Home is read a page at a time");
     // The iMessage line's Access: "Personal & Home" set to Some threads asks which, its sheet opened at once.

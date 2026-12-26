@@ -7,6 +7,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { openApp } from "./browser.mjs";
+import { reloadCold } from "./cold-device.mjs";
 import { cmd, rows, seedDeliverables, seedTextDeliverable } from "./deliverables-seed.mjs";
 
 const J = JSON.stringify;
@@ -215,7 +216,7 @@ test("opened cold at its address, over a page of rows: Load more is there each t
     await app.run(`(location.hash = '#/deliverables', true)`);
     await app.until(`${names}.length === 100 && !!${more}`, 25_000);
     for (let time = 1; time <= 5; time++) {
-      if (time === 1) await app.run(`(async () => { for (const d of (await indexedDB.databases?.()) ?? []) if (d.name) indexedDB.deleteDatabase(d.name); location.reload(); return true; })()`).catch(() => {});
+      if (time === 1) await reloadCold(app);
       else await app.renew();
       await app.until(`location.hash === '#/deliverables' && window.__pill?.the?.().status?.caughtUp && ${names}.length > 0`, 60_000);
       await new Promise((r) => setTimeout(r, 1500));
