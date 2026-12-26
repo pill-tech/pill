@@ -296,8 +296,9 @@ export function ModelPicker(props: ModelPickerProps): JSX.Element {
   // has measured it whole and placed it, it takes the side and room it would have opened with. Only our own reading of
   // the room is lifted (app.css `--u-pop-room`), never ui-sdk's `--available-height`: it does not write again a value
   // it wrote before, so one taken away here could stay away. ui-sdk places it in the frame after its size changes, asked
-  // for by an observer older than this one: ours, asked for next, runs after it in that same frame. Until then, one
-  // frame, the whole box may be drawn on the side the empty one had.
+  // for by an observer older than this one: ours, asked for next, runs after it in that same frame. Until it settles the
+  // whole box may be drawn out of place for one or two frames: on the side the empty one had, then, where it fits whole
+  // on neither side, at its full height past the window's edge, till ui-sdk places it again held to its room.
   const placeWhole = () => {
     const el = box;
     if (!el || phone() || typeof ResizeObserver === "undefined") return;
