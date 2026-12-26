@@ -7,8 +7,9 @@
 // sample.json exactly; the kit's lint passes; the sample's rows are shaped as their contracts list them, with
 // aliases only (no names, contact details, pay or scores of applicants or joiners).
 //
-// Then, in real Chromium (`CHROME`, as the browser lane runs), each bundle on the real kit (kit.css, `makeUi`) under
-// a scripted host: it says `pill.ready()`, draws its sample, falls back to the sample unless `list` answers with
+// Then, in real Chromium (`CHROME`, as the browser lane runs), each bundle on the real kit (kit.css, `makeUi`) and in
+// the app's own faces, as its frame has them (`frameFonts`: without them its widths are the machine's fonts'), under a
+// scripted host: it says `pill.ready()`, draws its sample, falls back to the sample unless `list` answers with
 // items, writes through its contract only once bound (with a key and the row's revision), keeps sample edits as
 // local working state, opens a discussion with a brief inside the bridge's caps, and on a phone fits its filter tabs
 // and 44px targets with no sideways overflow.
@@ -159,13 +160,24 @@ test("samples hold aliases, never people's details: no names, contacts, pay, sco
 const LIVE = !!(process.env.CHROME || process.env.PLAYWRIGHT_DIR);
 let browser = null;
 let harness = "";
+/** The faces a View's frame is given (views/fonts.ts), read from the app's own files where the app fetches them. */
+async function faces() {
+  const { frameFonts } = await load("views/fonts");
+  const real = globalThis.fetch;
+  globalThis.fetch = async (path) => new Response(readFileSync(join(HERE, "../public", path)));
+  try {
+    return await frameFonts();
+  } finally {
+    globalThis.fetch = real;
+  }
+}
 before(async () => {
   if (!LIVE) return;
   const { launchBrowser } = await import("./playwright-launch.mjs");
   const { makeUi } = await load("sidebar-pages/ui");
   const { defineIcons, ICONS } = await load("sidebar-pages/icons");
   const kit = readFileSync(resolve(HERE, "../src/sidebar-pages/kit.css"), "utf8");
-  harness = `<style>${kit}</style><script>
+  harness = `<style>${await faces()}${kit}</style><script>
 window.__log = { ready: 0, calls: [], briefs: [], toasts: [], store: null, stores: [], csv: null, menus: [], selects: [] };
 window.__subs = {}; window.__storeFail = false; window.__storeInit = null;
 window.__live = null; window.__pick = null; window.__select = null; window.__write = null; window.__listFail = null;
@@ -221,6 +233,8 @@ async function mount(slug, { width = 1440, height = 900, frame = "desk", mode = 
   const pre = (live ? `<script>window.__live = ${JSON.stringify(live)};</script>` : "") + (threads ? `<script>window.__threads = ${JSON.stringify(threads)};</script>` : "") + (storeInit ? `<script>window.__storeInit = ${JSON.stringify(storeInit)};</script>` : "") + (listFail ? `<script>window.__listFail = ${JSON.stringify(listFail)};</script>` : "");
   await page.setContent(`<!doctype html><html data-frame="${frame}" data-mode="${mode}"${frame === "phone" ? ' data-pointer="coarse"' : ""}><head>${harness}${pre}</head><body>${html}</body></html>`);
   await page.waitForFunction(() => window.__log.ready === 1 && document.querySelectorAll(".rv-row").length > 0);
+  const loaded = await page.evaluate(async () => { await document.fonts.ready; return [...document.fonts].filter((f) => f.status === "loaded").map((f) => f.family.replace(/"/g, "")); });
+  assert.ok(loaded.includes("Instrument Sans"), `${slug} is drawn in the app's own face, not the machine's`);
   await page.waitForTimeout(150);
   return page;
 }
