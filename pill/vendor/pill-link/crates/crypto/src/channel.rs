@@ -42,15 +42,16 @@ impl Suite {
     }
 }
 
+/// Boxed, both: moving a session then moves a pointer, not a copy of its keys.
 enum Cipher {
-    ChaCha(ChaCha20Poly1305),
+    ChaCha(Box<ChaCha20Poly1305>),
     Aes(Box<Aes256Gcm>),
 }
 
 /// A frame failed to seal or open.
 struct AeadError;
 
-/// How much stack is wiped after a cipher is made or used. In release builds
+/// How much stack is wiped after a key is made or used. In release builds
 /// the deepest key copy seen was under 9 KiB down (AES-256-GCM with AVX-512,
 /// whose round keys are spilled four times over), so this covers them.
 ///
@@ -63,28 +64,45 @@ struct AeadError;
 /// Windows only the compiler's output was checked, not a running stack.
 const STACK_WIPE: usize = 16 * 1024;
 
-/// Runs `work`, then wipes the stack it used. A cipher wipes its own storage
-/// when dropped, but making or using one also leaves copies of its keys on
-/// the stack. They are wiped after every use, not once at the end: the frames
-/// of one session may be sealed and opened on different threads.
+/// Runs `work`, then wipes the stack it used, whether it returns or panics. A
+/// cipher or a secret wipes its own storage when dropped, but making or using
+/// one also leaves copies on the stack. They are wiped after every use, not
+/// once at the end: the frames of one session may be sealed and opened on
+/// different threads. The handshake runs in here too, for its ephemeral
+/// secrets and the keys it derives.
+///
+/// What `work` answers is not wiped, so it must hold its keys behind a
+/// pointer, as [`Cipher`] does.
 ///
 /// Best effort: how deep the copies go is the compiler's choice. Not covered:
-/// - what is left in registers;
-/// - version 1's key, which [`Cipher`] holds inline, where moving a session
-///   copies it;
-/// - the raw session keys `handshake.rs` derives. Seen left by it: 8 bytes of
-///   one in aarch64 release builds, up to 16 on x86_64 at `opt-level = "s"`,
-///   and whole keys in unoptimised builds.
-fn with_stack_wiped<T>(work: impl FnOnce() -> T) -> T {
+/// - what is left in registers, or spilled from them later (unwinding on
+///   aarch64 does);
+/// - unoptimised builds, as [`STACK_WIPE`] says;
+/// - the hub's long-term key outside the handshake (`identity.rs`), and a
+///   secret passed by value to the handshake's test-only entry points, whose
+///   caller has a copy.
+///
+/// No test here can show that the wipe works: reading the stack takes
+/// `unsafe`. In Pill's repository `pill/scripts/pill-link-stack-scan` does;
+/// run it when the Rust toolchain or a crate that handles keys changes.
+pub(crate) fn with_stack_wiped<T>(work: impl FnOnce() -> T) -> T {
     // Never inlined, so all `work` uses is below this frame, where the wipe
     // reaches.
     #[inline(never)]
     fn below<T>(work: impl FnOnce() -> T) -> T {
         work()
     }
-    let out = below(work);
-    zeroize::zeroize_stack::<STACK_WIPE>();
-    out
+    /// Wipes when dropped, so also when `work` panics.
+    struct Wipe;
+    impl Drop for Wipe {
+        // Inlined, so the wipe starts where `below` did, not a frame lower.
+        #[inline(always)]
+        fn drop(&mut self) {
+            zeroize::zeroize_stack::<STACK_WIPE>();
+        }
+    }
+    let _wipe = Wipe;
+    below(work)
 }
 
 // `aes-gcm` 0.11 and `chacha20poly1305` 0.10 are built on different versions
@@ -92,7 +110,7 @@ fn with_stack_wiped<T>(work: impl FnOnce() -> T) -> T {
 impl Cipher {
     fn new(suite: Suite, key: &[u8; 32]) -> Self {
         with_stack_wiped(|| match suite {
-            Suite::V1 => Cipher::ChaCha(chacha20poly1305::KeyInit::new(key.into())),
+            Suite::V1 => Cipher::ChaCha(Box::new(chacha20poly1305::KeyInit::new(key.into()))),
             Suite::V2 { .. } => Cipher::Aes(Box::new(aes_gcm::KeyInit::new(key.into()))),
         })
     }
@@ -450,6 +468,21 @@ mod tests {
         fn wiped_on_drop<T: zeroize::ZeroizeOnDrop>() {}
         wiped_on_drop::<ChaCha20Poly1305>();
         wiped_on_drop::<Aes256Gcm>();
+    }
+
+    /// A cipher holds its keys behind a pointer, whichever version: held
+    /// inline, every move of a session would leave a copy on the stack.
+    #[test]
+    fn a_cipher_moves_without_its_keys() {
+        assert!(size_of::<Cipher>() <= 2 * size_of::<usize>());
+    }
+
+    /// A panic goes on through the wipe, and the thread is fit for use after.
+    #[test]
+    fn a_panic_passes_through_the_wipe() {
+        let caught = std::panic::catch_unwind(|| with_stack_wiped(|| panic!("in the work")));
+        assert_eq!(caught.unwrap_err().downcast_ref(), Some(&"in the work"));
+        round_trip_both_ways();
     }
 
     /// Wiping the stack must not need more of it than a small thread has: the
