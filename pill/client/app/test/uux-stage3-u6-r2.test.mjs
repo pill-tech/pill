@@ -588,7 +588,7 @@ test("P2-7: CI's browser-free selection runs this file", () => {
   const here = fileURLToPath(import.meta.url);
   // ci.yml picks its browser-free tests with tools/list-unit-tests.mjs; this file must be one of them.
   const ci = readFileSync(resolve(dirname(here), "../../../../.github/workflows/ci.yml"), "utf8");
-  assert.match(ci, /list="\$\(node tools\/list-unit-tests\.mjs\)"/, "ci.yml still picks them with list-unit-tests.mjs");
+  assert.match(ci, /^ +run: npm --prefix pill\/client\/app run test:unit$/m, "ci.yml still picks them with list-unit-tests.mjs (tools/run-tests.mjs unit)");
   assert.ok(classify().unit.includes("test/uux-stage3-u6-r2.test.mjs"), "CI would leave this file out");
 });
 

@@ -297,11 +297,14 @@ assert not gate.up
 for word in ("secrets.", "permissions:", "environment:", "actions/cache", "GITHUB_TOKEN", "github.token", "build-release.sh", "--build"):
     assert word not in gate.text, word
 assert gate.text.count("persist-credentials: false") == gate.text.count("actions/checkout@") == 1
-call = " ".join(re.search(r"release-connect-gate\.sh run-apart (.*?)\n          node ", gate.text, re.S).group(1).replace("\\\n", " ").split())
+call = " ".join(re.search(r"release-connect-gate\.sh run-apart (.*?)\n          \"\$node\" -e ", gate.text, re.S).group(1).replace("\\\n", " ").split())
 # As a user of its own, never the runner's: that one has sudo, and the tokens
 # of the run in its environment, which could replace what sums takes.
 assert "release-connect-gate.sh run " not in gate.text
 assert call == '--user connect-gate --tarball "$RUNNER_TEMP/dist/pill-v$VERSION-linux-x86_64.tar.gz" --commit "$COMMIT" --scope "$SCOPE" --track stable --out "$RUNNER_TEMP/connect-gate"', call
+# The runner's node, found before the gate runs and by no search after it.
+assert gate.text.index('          node="$(command -v node)"\n') < gate.text.index("release-connect-gate.sh run-apart ")
+assert not re.search(r"^ *node ", gate.text[gate.text.index("release-connect-gate.sh run-apart "):], re.M)
 # Only its own steps are skipped, and only when it is not due.
 assert re.findall(r"^        if: (.*)$", gate.text, re.M) == [due] * 3
 # What built-ins install with, and the runner's tools closed to the gate's

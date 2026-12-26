@@ -10,10 +10,12 @@
 // or a `#` comment; or a fork()ed shots script) takes it out. Synthetic cases pin each rule; the repo-level pins
 // hold the 15 files the old grep dropped.
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, rmSync, mkdirSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, writeFileSync, rmSync, mkdirSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { classify, envSplitWords, heredocSubstitutions, importSpecifiers, isHelperSpecifier, lex, needsBrowserOrHub, ownReasons, shellCommands, shellRuns } from "../tools/list-unit-tests.mjs";
 
 const needs = (src) => ownReasons(src).reasons;
@@ -1553,7 +1555,7 @@ const BROWSER_OR_HUB = {
   "test/office-foffice-browser.test.mjs": /imports deliverables-seed\.mjs/,
 };
 
-test("repo: the recovered pure-source files run here; browser and hub files do not; this file does", () => {
+test("repo: the recovered pure-source files run here; browser and hub files do not; this file does; the tool lists the same, called through a symlink", () => {
   const { unit, excluded } = classify();
   const why = new Map(excluded.map((e) => [e.file, e.reasons.join("; ")]));
   for (const file of RECOVERED) assert.ok(unit.includes(file), `${file} is browser-free (${why.get(file) ?? "missing"})`);
@@ -1564,4 +1566,13 @@ test("repo: the recovered pure-source files run here; browser and hub files do n
   assert.ok(unit.includes("test/list-unit-tests.test.mjs"));
   assert.deepEqual(unit, [...unit].sort(), "sorted");
   assert.ok(unit.length > 300 && excluded.length > 250, `${unit.length} unit, ${excluded.length} excluded`);
+  const dir = mkdtempSync(join(tmpdir(), "list-unit-tests-"));
+  try {
+    symlinkSync(fileURLToPath(new URL("../tools/list-unit-tests.mjs", import.meta.url)), join(dir, "link.mjs"));
+    const r = spawnSync(process.execPath, [join(dir, "link.mjs")], { encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(r.stdout.trim().split("\n"), unit);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
