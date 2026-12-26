@@ -154,7 +154,7 @@ test("under a form taller than its sheet, the wait is brought into view as it co
     const k = { id: "contabo", press: /^Test and connect$/, name: "Contabo" };
     for (const [width, height] of [[1440, 600], [390, 844]])
       await t.test(`${width}x${height}`, async () => {
-        await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+        await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile: false });
         await load(app);
         unseed(app.hub, k.id);
         await openKind(app, k, studio.id);
@@ -321,7 +321,7 @@ test("a browser's slow setup keeps its one panel, its time and the member's plac
   try {
     const k = KINDS.find((k) => k.id === "your-browser");
     // A low window: the rows and the wait under them are taller than the sheet.
-    await app.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 400, deviceScaleFactor: 1, mobile: false });
+    await app.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 400, deviceScaleFactor: 0, mobile: false });
     await load(app);
     unseed(app.hub, k.id);
     await openKind(app, k, studio.id);
