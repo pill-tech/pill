@@ -601,7 +601,8 @@ const METERED: [&str; 8] = [
 
 /// On a hub that offers renders, an agent's own `integration_exec` of a
 /// metered command is turned back before its machine is asked, with the way
-/// that is tracked; a read, help or a scene's own work runs as ever.
+/// that is tracked; a read, help, a command's schema or a scene's own work
+/// runs as ever.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_direct_metered_render_is_refused_before_it_runs_and_the_rest_pass() {
     let mut w = world("niw7-direct").await;
@@ -617,6 +618,9 @@ async fn a_direct_metered_render_is_refused_before_it_runs_and_the_rest_pass() {
     for said in ["only prints its result", "leave out `command`", "queued or running, not while it waits for approval", "`integration_exec` and `output_file`", "media_render_update", "at most 4 KiB", "do not run it yourself"] {
         assert!(prints.contains(said), "{said}: {prints}");
     }
+    // Past `--` it is text, not a flag: still a render.
+    let text = w.call(&thread, "integration_exec", exec_of("elevenlabs text-to-speech convert --voice-id x --text hello -- --schema")).await.unwrap_err();
+    assert!(text.contains("media_render_start"), "{text}");
     // `say` ignores a dry run and would spend: blocked by its manifest.
     let dry = w.call(&thread, "integration_exec", exec_of("elevenlabs say hello --dry-run")).await.unwrap_err();
     assert!(dry.contains("--dry-run") && !dry.contains("media_render_start"), "{dry}");
@@ -627,6 +631,9 @@ async fn a_direct_metered_render_is_refused_before_it_runs_and_the_rest_pass() {
         "elevenlabs voices search --search say",
         "elevenlabs say --help",
         "elevenlabs text-to-speech convert --voice-id x --text hello --dry-run",
+        "elevenlabs text-to-speech convert_with_timestamps --schema",
+        "elevenlabs text-to-speech convert_with_timestamps --spec",
+        "elevenlabs say --schema",
         "replicate account current",
         "replicate prediction list",
         "blender --session s1 session.ping",
