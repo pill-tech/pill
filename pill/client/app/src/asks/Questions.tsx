@@ -15,6 +15,7 @@ import { Diff } from "../md/Code";
 import { Words } from "../md/Words";
 import { Ic, cap, str } from "../ui";
 import { useRow } from "../sync";
+import { lessMotion } from "../appearance/motion";
 import { VoiceButton } from "../dictation/VoiceButton";
 import { insertAt } from "../dictation/record";
 import { VoiceBar, VoiceNotice, useVoiceHost } from "../dictation/voiceHost";
@@ -163,7 +164,8 @@ export function readBack(q: QState): string {
   if (q.sendsNotes) return sendNotesLabel(q.notes);
   const v = q.value;
   if (!v) return "No answer yet";
-  if (v.kind === "text") return str(v.text);
+  // On one line: a draft's paragraphs read as one run of words.
+  if (v.kind === "text") return str(v.text).replace(/\s+/g, " ").trim();
   if (v.kind === "model") return modelAnswerWords(v as Row);
   if (v.kind === "files") return filesLabel(q.files.map((f) => f.name), ((v.files as unknown[] | undefined) ?? []).length);
   if (v.kind === "chosen") {
@@ -685,6 +687,14 @@ export function nextLine(q: QState): string {
   return "";
 }
 
+/** A pressed chip comes to its line's middle, its neighbours in reach. The line alone scrolls: `scrollIntoView` could move the pane too, under the jump. */
+const centreChip = (chip: HTMLElement) => {
+  const line = chip.parentElement!;
+  const l = line.getBoundingClientRect();
+  const c = chip.getBoundingClientRect();
+  line.scrollBy({ left: c.left + c.width / 2 - (l.left + l.width / 2), behavior: lessMotion() ? "instant" : "smooth" });
+};
+
 /** The answer bar, docked at the ask's foot. */
 export function AnswerBar(props: {
   ask: Row;
@@ -719,15 +729,23 @@ export function AnswerBar(props: {
         when={one()}
         fallback={
           <>
-            <p class="akb-rb">
+            {/* One line of chips, however many questions and however long an answer: it scrolls sideways on purpose. */}
+            <p class="akb-rb" data-scroll-x="">
               <For each={props.qs}>
                 {(q) => (
-                  <Show when={!props.phone} fallback={<span><span class="n num">{props.numbers.get(str(q.part.id))}</span> {readBack(q)}</span>}>
-                    <button type="button" class="lk akb-i" onClick={(e) => props.onJump(str(q.part.id), e.detail > 0 ? "pointer" : "key")}>
-                      <span class="n num">{props.numbers.get(str(q.part.id))}</span>
-                      <span class="t">{readBack(q)}</span>
-                    </button>
-                  </Show>
+                  <button
+                    type="button"
+                    class="lk akb-i"
+                    title={readBack(q)}
+                    data-empty={!q.value && !q.skipped && !q.sendsNotes ? "" : undefined}
+                    onClick={(e) => {
+                      centreChip(e.currentTarget);
+                      props.onJump(str(q.part.id), e.detail > 0 ? "pointer" : "key");
+                    }}
+                  >
+                    <span class="n num">{props.numbers.get(str(q.part.id))}</span>
+                    <span class="t">{readBack(q)}</span>
+                  </button>
                 )}
               </For>
             </p>

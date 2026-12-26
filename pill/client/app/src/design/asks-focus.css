@@ -424,13 +424,20 @@
 .bd .akq-card :is(.aop .aop-o,.akv-o){padding-inline:8px}
 .bd .akq-card .akv-o[data-chosen] .rt{background:var(--u-surf)}
 .bd .akq>.akq-h{position:relative;isolation:isolate;display:flex;align-items:baseline;gap:8px;margin:0;color:var(--u-text);font:var(--u-t-title);text-wrap:balance}
+/* Jumped to, a heading stands clear of the pane's top with its card's own edge in sight: 12px over the card (20px of
+   padding, 16 on a phone), or over the heading where there is no card. */
+.bd .akq>.akq-h{scroll-margin-top:12px}
+.bd .akq-card>.akq-h{scroll-margin-top:32px}
+.bd .phn .akq-card>.akq-h{scroll-margin-top:28px}
 .bd .akq>.akq-h>.n{flex:none;color:var(--u-text-2)}
 .bd .akq>.akq-h>.akv-q{min-width:0;overflow-wrap:anywhere}
 /* Right to left it reads its own way, on the page's start edge: "Move the backups?" keeps its mark at its end. */
 .bd .akq>.akq-h>.akv-q:is([dir=rtl],[dir=rtl] *){unicode-bidi:plaintext;text-align:right}
 .bd .akq>.akq-h:focus{outline:0}
 .bd .akq>.akq-h:focus-visible{outline:2px solid var(--u-text);outline-offset:4px;border-radius:6px}
-.bd .akq>.akq-h::before{content:"";position:absolute;inset:-6px 0 -6px -8px;z-index:-1;border-radius:6px;background:var(--step);opacity:0;pointer-events:none;transition:opacity .6s cubic-bezier(.16,1,.3,1)}
+/* 8px past the heading on both sides, as an option's fill is. At its end those 8px are the same shape's shadow, set over
+   by 8 with no blur: a box there would make the heading wider inside than it is. */
+.bd .akq>.akq-h::before{content:"";position:absolute;inset:-6px 0 -6px -8px;z-index:-1;border-radius:var(--u-r-panel);background:var(--step);box-shadow:8px 0 0 var(--step);opacity:0;pointer-events:none;transition:opacity .6s cubic-bezier(.16,1,.3,1)}
 .bd .akq>.akq-h.akq-here:not(:focus-visible)::before{opacity:1;transition:none}
 .bd .akq>.akq-b{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;min-width:0;margin-top:12px}
 .bd .akq>.akq-b>.aop{margin-top:0}
@@ -496,11 +503,40 @@
 .bd .akb-acts{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:8px;min-width:0;max-width:100%;margin:0}
 .bd .akb-acts>.btn{box-sizing:border-box;flex:0 1 auto;min-width:var(--u-tap);max-width:100%;height:auto;min-height:var(--u-tap);padding:6px 14px;border-radius:22px;line-height:1.35;text-align:center;white-space:normal;overflow-wrap:anywhere;overflow:visible}
 .bd .akb-acts>.ask-err{flex-basis:100%;margin:0;text-align:center}
-.bd .akb-rb{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:0 16px;min-width:0;max-width:100%;margin:0;overflow-wrap:anywhere;color:var(--u-text);font:var(--u-t-ui)}
-.bd .akb-rb .n{color:var(--u-text-2);margin-right:4px}
-.bd .akb-rb>.akb-i{display:inline;min-width:0;max-width:100%;min-height:24px;padding:0;color:var(--u-text);text-align:start;text-decoration:none;white-space:normal}
-.bd .akb-rb>.akb-i:hover>.t{text-decoration:underline;text-underline-offset:3px}
-.bd .akb-rb>.akb-i>.t{overflow-wrap:anywhere}
+/* Several questions' answers read back on one line of chips, whatever their number or length: the docked bar never grows
+   over the questions it answers. A line that fits stands in the middle (auto margins, which are 0 once it overflows,
+   so its first chip is always reached); a longer one scrolls sideways, and fades over 24px at an edge it can
+   still scroll to (`rail-fade`, sidebar-ux.css, driven by its own scroll). A long answer ends in an ellipsis; a short one
+   (Move under the trees, No answer yet) is read whole at any width. */
+.bd .akb-rb{display:flex;flex-wrap:nowrap;align-items:center;gap:8px;min-width:0;max-width:100%;margin:0;overflow-x:auto;overflow-y:hidden;overscroll-behavior-x:contain;scroll-padding-inline:24px;scrollbar-width:none;-webkit-overflow-scrolling:touch;color:var(--u-text);font:var(--u-t-ui)}
+.bd .akb-rb::-webkit-scrollbar{display:none}
+@supports (animation-timeline:scroll()){
+  .bd .akb-rb{-webkit-mask-image:linear-gradient(to right,transparent,#000 var(--rail-s),#000 calc(100% - var(--rail-e)),transparent);mask-image:linear-gradient(to right,transparent,#000 var(--rail-s),#000 calc(100% - var(--rail-e)),transparent);animation:rail-fade linear both;animation-timeline:scroll(self inline)}
+  .bd .akb-rb:is([dir=rtl],[dir=rtl] *){-webkit-mask-image:linear-gradient(to left,transparent,#000 var(--rail-s),#000 calc(100% - var(--rail-e)),transparent);mask-image:linear-gradient(to left,transparent,#000 var(--rail-s),#000 calc(100% - var(--rail-e)),transparent)}
+}
+.bd .akb-rb>.akb-i{box-sizing:border-box;flex:0 0 auto;gap:6px;min-height:var(--u-tap);padding:0 12px;border-radius:var(--u-r-pill);background:var(--step);color:var(--u-text);text-align:start;text-decoration:none;white-space:nowrap}
+.bd .akb-rb>.akb-i:first-child{margin-inline-start:auto}
+.bd .akb-rb>.akb-i:last-child{margin-inline-end:auto}
+/* High Contrast's ring alone (no-focus-outline.css), inside the chip's edge: the line clips what is drawn past it. */
+.bd .akb-rb>.akb-i:focus-visible{outline:2px solid var(--u-text);outline-offset:-2px}
+.bd .akb-rb>.akb-i>.n{color:var(--u-text-2)}
+.bd .akb-rb>.akb-i>.t{display:block;min-width:0;max-width:clamp(calc(144px*var(--u-scale,1)),24cqi,calc(180px*var(--u-scale,1)));overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bd .akb-rb>.akb-i[data-empty]>.t{color:var(--u-text-2)}
+/* Pointed at, pressed or reached by the keyboard: a fill clear of the bar's own tone, its words in full ink, which the
+   quiet ones need on it. A hover only where something hovers, so a tap leaves none behind. */
+@media (hover:hover),(any-hover:hover) and (any-pointer:fine){
+  .bd .akb-rb>.akb-i:hover{background:color-mix(in srgb,var(--u-text) 16%,var(--step))}
+  .bd .akb-rb>.akb-i:hover>:is(.n,.t){color:var(--u-text)}
+}
+.bd .akb-rb>.akb-i:is(:active,:focus-visible){background:color-mix(in srgb,var(--u-text) 16%,var(--step))}
+.bd .akb-rb>.akb-i:is(:active,:focus-visible)>:is(.n,.t){color:var(--u-text)}
+/* 12px to Send, more than the 8px between chips: two rows, and a finger's slip off a chip is not a Send. */
+.bd .akb-rb+.akb-acts{margin-top:4px}
+/* Where the bar's sides are its 16px padding (a pane under the page's 752px column), the line runs to the pane's edges
+   and its first chip keeps its place; wider, it ends with the column. */
+@container akask (max-width:751.98px){
+  .bd .akb-rb{max-width:none;margin-inline:-16px;padding-inline:16px;scroll-padding-inline:40px}
+}
 /* ---- The comment folded to its icon (`asks/commentFold.ts`) ----
    Under 700px of ask the field would take a row of its own over the buttons: it gives way to one icon at the head of
    the buttons' row, and the bar stays one line ([comment] [Approve] [Decline]). The icon wears the field's own fill (so
@@ -568,8 +604,7 @@
 /* With no bar of its own on the foot (answered, or its last part a saved receipt or one with its own buttons), what ends
    the ask stands clear of the home indicator: each bar above takes that room itself. */
 .bd .app.r27.phn>.main.akv[data-ask]:not(:has(>.akv-a>:is(.akb,.akn-foot)),:has(>.akv-a>.akv-b:last-child>.akv-parts:last-child>.akv-pt:last-child>.akq-b>.um-secret-stick:last-child)){padding-bottom:calc(16px + var(--u-safe-b,0px))}
-.bd .phn .akb-rb{display:-webkit-box;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:2}
-.bd .phn .akb-rb>span{margin-right:12px}
+.bd .phn .akb-rb>.akb-i{min-width:44px;min-height:44px}
 .bd .phn .akb-acts>:is(.btn,.lk){min-height:44px}
 .bd .phn .akb-acts>.btn{min-width:64px;padding:10px 16px}
 /* Answer in words, when it has a row to itself under the buttons (three of them, Always one): its 44px box gives 4px of
@@ -580,8 +615,7 @@
 /* A finger beyond the phone (no `.phn`: a primary coarse pointer, as on a tablet; a touch laptop's mouse keeps the
    desktop measure, as `--u-tap` does in unified.css) gets the phone's 44 targets: the open ask's Back, stepper,
    Open thread, Copy ID and More, an update's button, the bar's buttons, and a row's tick and More; and the bar's
-   read-back items, each a 44 box that wraps in the line (the phone clamps that line to two instead, so its items stay
-   inline there). A phone's buttons keep their own 64px floor (board9c.css). Back's class is said twice, to outrank its
+   read-back chips. A phone's buttons keep their own 64px floor (board9c.css). Back's class is said twice, to outrank its
    own `min-width:0` (ask-view.css, loaded after this): a short name ("Ask") left it 42px wide. */
 @media (any-hover:none),(pointer:coarse){
   .bd .akv-nav>:is(.akv-bk.akv-bk,.akv-x),.bd .akv-acts>:is(.btn,.ib){min-width:44px;min-height:44px}
@@ -590,6 +624,5 @@
   .bd .akb-acts>:is(.btn,.lk){min-height:44px}
   .bd .akb-acts>.lk,.bd .app:not(.phn,.phn *) .akb-acts>.btn{min-width:44px}
   .bd .app ul.al.akrl>li.akr>:is(.apr,.akd-more){min-width:44px;min-height:44px;padding:6px}
-  .bd .app:not(.phn,.phn *) .akb-rb>.akb-i{display:inline-flex;align-items:center;max-width:100%;min-width:44px;min-height:44px}
-  .bd .app:not(.phn,.phn *) .akb-rb>.akb-i>.t{min-width:0}
+  .bd .akb-rb>.akb-i{min-width:44px;min-height:44px}
 }

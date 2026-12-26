@@ -885,7 +885,7 @@ test("Focus at 834 under a finger: the open ask's bar, read-back and stepper are
         e.scrollIntoView({ block: 'nearest' });
         const r = e.getBoundingClientRect();
         const at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-        return { what: e.className + ':' + (e.getAttribute('aria-label') || e.textContent.trim().slice(0, 30)), w: Math.round(r.width), h: Math.round(r.height), inside: r.left >= -0.5 && r.right <= document.documentElement.clientWidth + 0.5 && r.bottom <= innerHeight + 0.5 && r.top >= -0.5, hit: !!at && e.contains(at), cut: e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).textOverflow === 'ellipsis' };
+        return { what: e.className + ':' + (e.getAttribute('aria-label') || e.textContent.trim().slice(0, 30)), w: Math.round(r.width), h: Math.round(r.height), inside: r.left >= -0.5 && r.right <= document.documentElement.clientWidth + 0.5 && r.bottom <= innerHeight + 0.5 && r.top >= -0.5, hit: !!at && e.contains(at), cut: [e, ...e.querySelectorAll(':scope > .t')].some((x) => x.scrollWidth > x.clientWidth + 1 && getComputedStyle(x).textOverflow === 'ellipsis') };
       });
     })()`);
     assert.ok(look.some((x) => /btn pri/.test(x.what)), `the bar's send button: ${J(look)}`);
@@ -1053,16 +1053,18 @@ for (const [width, height] of [
             const box = (e) => { const r = e.getBoundingClientRect(); return { l: r.left, r: r.right, w: r.width, h: r.height }; };
             const m = getComputedStyle(v); const ml = v.getBoundingClientRect().left + v.clientLeft + parseFloat(m.paddingLeft); const mr = v.getBoundingClientRect().left + v.clientLeft + v.clientWidth - parseFloat(m.paddingRight);
             const vb = v.getBoundingClientRect(); const bb = box(b);
-            const past = [...b.querySelectorAll('*')].filter((e) => { const r = e.getBoundingClientRect(); return r.width && (r.right > bb.r + 0.5 || r.left < bb.l - 0.5); }).map((e) => e.tagName + '.' + e.className);
+            // The read-back's chips scroll inside their line (.akb-rb), which cuts them at its edges: the line itself is measured.
+            const past = [...b.querySelectorAll('*')].filter((e) => !e.parentElement.closest('.akb-rb')).filter((e) => { const r = e.getBoundingClientRect(); return r.width && (r.right > bb.r + 0.5 || r.left < bb.l - 0.5); }).map((e) => e.tagName + '.' + e.className);
             const pri = b.querySelector('.btn.pri'); const ta = b.querySelector('.akf textarea'); const nx = b.querySelector('.akb-next');
             return {
-              art: box(a), bar: bb, first: Math.min(...[...b.children].filter((e) => e.getBoundingClientRect().width > 1).map((e) => e.getBoundingClientRect().left)), main: { l: ml, r: mr }, pane: { l: vb.left + v.clientLeft, r: vb.left + v.clientLeft + v.clientWidth }, past,
+              art: box(a), bar: bb, first: Math.min(...[...b.children].filter((e) => e.getBoundingClientRect().width > 1).map((e) => { const r = e.getBoundingClientRect(); const c = e.matches('.akb-rb') && e.querySelector('.akb-i'); return c ? (e.scrollWidth > e.clientWidth ? c.getBoundingClientRect().left : r.left + parseFloat(getComputedStyle(e).paddingLeft)) : r.left; })), main: { l: ml, r: mr }, pane: { l: vb.left + v.clientLeft, r: vb.left + v.clientLeft + v.clientWidth }, past,
               mainOver: v.scrollWidth - v.clientWidth, pageOver: document.scrollingElement.scrollWidth - window.innerWidth, vw: document.documentElement.clientWidth,
               pri: pri && { ...box(pri), text: pri.textContent.trim(), cutW: pri.scrollWidth - pri.clientWidth, cutH: pri.scrollHeight - pri.clientHeight },
               btnH: [...b.querySelectorAll('.acts > .btn')].map((x) => x.getBoundingClientRect().height),
               ta: ta && box(ta),
               next: nx && { ...box(nx), ellipsis: getComputedStyle(nx).textOverflow === 'ellipsis', cut: nx.scrollWidth > nx.clientWidth },
-              rb: [...b.querySelectorAll('.akb-rb > *')].map((e) => box(e)),
+              rail: ((e) => e && { ...box(e), left: e.scrollLeft })(b.querySelector('.akb-rb')),
+              rb: [...b.querySelectorAll('.akb-rb > .akb-i')].map((e) => box(e)),
             };
           })()`);
         const holds = async (id, where) => {
@@ -1150,7 +1152,10 @@ for (const [width, height] of [
         await app.until(`/Send [23] answers/.test(${view(s.many)}.querySelector('.akb .btn.pri')?.textContent ?? '')`, 10_000);
         await settle();
         const many = await holds(s.many, "the read-back");
-        assert.ok(many.rb.length >= 2 && many.rb.every((r) => r.r <= many.bar.r + 0.5), `${tag}: the read-back inside the bar`);
+        assert.ok(many.rail.l >= many.bar.l - 0.5 && many.rail.r <= many.bar.r + 0.5, `${tag}: the read-back inside the bar: ${J(many.rail)}`);
+        assert.equal(many.rb.length, 3, `${tag}: every question read back, on a phone too`);
+        assert.ok(many.rail.left === 0 && many.rb[0].l >= many.rail.l - 0.5, `${tag}: the first answer in reach: ${J(many.rb[0])}`);
+        assert.ok(many.rail.h <= 44.5, `${tag}: the read-back on one line: ${J(many.rail)}`);
         await lintHolds("the read-back");
         await keep("multi-readback");
 
@@ -1163,6 +1168,230 @@ for (const [width, height] of [
           const nc = await app.until(`(() => { const v = document.querySelector(${J(`.main.akv.akn-focus[data-notice="${nid}"]`)}); const a = v?.querySelector('article.akv-a > .akv-h'); if (!a) return null; const p = v.getBoundingClientRect(), c = a.getBoundingClientRect(); return { l: c.left - p.left - v.clientLeft, r: p.left + v.clientLeft + v.clientWidth - c.right, pane: v.clientWidth }; })()`, 15_000);
           assert.ok(nc.l >= 15 && nc.r >= 15 && (nc.pane < 752 + 32 || Math.abs(nc.l - nc.r) <= 1.5), `${tag}: the notice centred in the pane: ${J(nc)}`);
         }
+      }
+    } finally {
+      await app.close();
+    }
+  });
+}
+
+// Eight questions, two of them answered by a long draft written ahead (the owner's report, 26 Dec 2026: the bar's
+// read-back wrapped each draft whole and took the screen from the questions). The read-back is one line of chips that
+// scrolls sideways: the bar's height never follows how many questions there are or how long an answer is, every chip is
+// reached and jumps to its question, on a phone too, and a line that fits stands in the middle. At 1440 (a mouse), an
+// iPad's 1376 beside the list and 834, and 390 (a finger), in Dark and Light. ASK_BAR_SHOTS keeps the pictures.
+// A draft is raised in at most 400 characters (the hub's own bound on `recommended`), then written on past 500 here.
+const DRAFT = (who) =>
+  `Hi ${who},\n\nThank you for coming back to us so quickly on the autumn workshop. We would like to take the second of the two dates, with the room set for forty people and a table by the door.\n\nCould the projector be tested the evening before? Last year the adapter was missing.\n\nKind regards,\nThe workshop team`;
+const LONGER = (who) =>
+  `${DRAFT(who)}\n\nPS: Two small things before we confirm.\n\n1. Could lunch be served at half past twelve rather than one, so the afternoon starts on time?\n2. Could the agreement come over this week, so we can sign it the same day and tell everyone where to be?`;
+
+function seedEight(hub, tag) {
+  const project = madeId(cmd(hub, "project.create", { name: `Workshop ${tag}` }));
+  const thread = madeId(cmd(hub, "thread.create", { project, title: `Prepare the workshop ${tag}` }));
+  assert.ok(project && thread, "the project and its thread");
+  const raise = (args) => {
+    const id = madeId(cmd(hub, "ask.raise", args, thread)) ?? rows(hub, "ask").find((a) => a.title === args.title)?.id;
+    assert.ok(id, args.title);
+    return id;
+  };
+  const context = "The workshop is six weeks out, and the venue and the caterer both wait for a reply this week.";
+  const pick = (id, question, a, b, more = {}) => ({ id, kind: "choice", question, options: [{ id: "a", label: a, consequence: "Settled this week." }, { id: "b", label: b, consequence: "Left as it was last year." }], ...more });
+  const eight = raise({
+    title: `Settle the workshop ${tag}`,
+    context,
+    parts: [
+      pick("date", "Which date do we take?", "The second date", "The first date", { recommended: "a" }),
+      { id: "venue", kind: "text", question: "What do we write to the venue?", recommended: DRAFT("Morgan") },
+      pick("room", "How is the room set?", "Round tables", "Rows", { recommended: "a" }),
+      { id: "caterer", kind: "text", question: "What do we write to the caterer?", recommended: DRAFT("Robin") },
+      pick("badges", "Do we print badges?", "Print them", "Write them by hand"),
+      pick("stream", "Do we stream the talks?", "Stream them", "Record only"),
+      { id: "book", kind: "approve", action: "Book the room", does: "Holds the room for the day.", where: "The venue's booking page", undo: "Cancel within a week." },
+      pick("after", "Where do we go after?", "The garden", "Nowhere", { required: false }),
+    ],
+  });
+  const two = raise({ title: `Two small things ${tag}`, context, parts: [pick("tea", "Tea or coffee?", "Tea", "Coffee"), pick("rain", "What if it rains?", "Move under the trees", "Stay in")] });
+  return { project, thread, eight, two };
+}
+
+for (const [width, height, name] of [
+  [1440, 900, "desktop"],
+  [1376, 1032, "ipad"],
+  [834, 1194, "tablet"],
+  [390, 844, "phone"],
+]) {
+  test(`The answer bar at ${width} on eight questions with two long drafts, in Dark and Light: one line of chips, never over the questions`, async (t) => {
+    // A mouse on the desktop, said: headless Chrome's own pointer may hover over nothing, and then it gets a finger's 44.
+    const app = await openApp({ width, height, hover: width >= 1440, signal: t.signal });
+    const lint = lintChecks();
+    const phone = width <= 600;
+    const finger = width < 1440;
+    const shots = process.env.ASK_BAR_SHOTS || "";
+    try {
+      if (shots) (await import("node:fs")).mkdirSync(shots, { recursive: true });
+      for (const mode of ["ink", "paper"]) {
+        const tag = `eight ${width} ${mode}`;
+        if (mode === "paper") {
+          await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/?mode=paper` });
+          await app.until(`typeof __pill !== 'undefined' && document.documentElement.dataset.mode === 'paper' && !!document.querySelector('.col, .main')`, 30_000);
+        }
+        if (finger) {
+          await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+          await app.send("Emulation.setEmulatedMedia", { features: [{ name: "hover", value: "none" }, { name: "pointer", value: "coarse" }, { name: "any-hover", value: "none" }, { name: "any-pointer", value: "coarse" }] });
+        }
+        const s = seedEight(app.hub, tag);
+        const open = async (id, n) => {
+          if (name === "ipad") {
+            // From its row, so the list stays beside it, as the owner had it.
+            await app.run(`__pill.go({ project: ${J(s.project)}, screen: { kind: "needs" } })`);
+            await app.until(`${openGroups} && !!${li(id)}`, 20_000);
+            await app.run(`${li(id)}.querySelector('.ar').click()`);
+          } else await app.run(`__pill.go({ project: ${J(s.project)}, screen: { kind: "needs", ask: ${J(id)} } })`);
+          await app.until(`${view(id)}?.querySelectorAll('.akb-rb > button.akb-i').length === ${n}`, 20_000);
+          await app.run(`Promise.race([Promise.all(document.getAnimations().filter((a) => a.timeline === document.timeline && a.effect?.getComputedTiming().endTime !== Infinity).map((a) => a.finished.catch(() => null))), new Promise((r) => setTimeout(r, 1500))]).then(() => true)`);
+          await sleep(150);
+        };
+        // Until the pane and the line have both stopped scrolling: what each holds unmoved for ten frames.
+        const rest = () =>
+          app.run(`new Promise((done) => {
+            const at = () => [document.activeElement, ...document.querySelectorAll('.main.akv .akb-rb > .akb-i:first-child')].map((e) => { const r = e.getBoundingClientRect(); return r.left + ',' + r.top; }).join();
+            let last = at(), still = 0; const from = performance.now();
+            const tick = () => { const now = at(); still = now === last ? still + 1 : 0; last = now; still >= 10 || performance.now() - from > 4000 ? done(still >= 10) : requestAnimationFrame(tick); };
+            requestAnimationFrame(tick);
+          })`);
+        // A chip's fill against the bar's, and against another chip's at rest (as drawn: a mixed colour read off a canvas).
+        const fills = (id, i, other) =>
+          app.run(`(() => {
+            const c = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+            const rgb = (e) => { c.clearRect(0, 0, 1, 1); c.fillStyle = getComputedStyle(e).backgroundColor; c.fillRect(0, 0, 1, 1); return [...c.getImageData(0, 0, 1, 1).data].slice(0, 3); };
+            const lum = (v) => v.map((x) => x / 255).map((x) => (x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4)).reduce((a, x, k) => a + x * [0.2126, 0.7152, 0.0722][k], 0);
+            const over = (a, b) => (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a), lum(b)) + 0.05);
+            const chips = ${view(id)}.querySelectorAll('.akb-rb > .akb-i'), chip = chips[${i}];
+            const chip0 = rgb(chip), bar = rgb(${view(id)}.querySelector('.akb'));
+            return { chip: chip0, other: rgb(chips[${other}]), bar, ratio: over(chip0, bar), hover: chip.matches(':hover'), focus: chip.matches(':focus-visible') };
+          })()`);
+        const middle = (id, i) => app.run(`(() => { const r = ${view(id)}.querySelectorAll('.akb-rb > .akb-i')[${i}].getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+        const keep = async (what) => {
+          if (!shots) return;
+          await sleep(150);
+          const g = await app.send("Page.captureScreenshot", { format: "jpeg", quality: 88 });
+          (await import("node:fs")).writeFileSync(join(shots, `ask-eight-${what}-${name}-${width}x${height}-${mode === "ink" ? "dark" : "light"}.jpg`), Buffer.from(g.data, "base64"));
+        };
+        // Every chip's box is read with the line scrolled to its start, then to its end.
+        const measure = (id) =>
+          app.run(`(() => {
+            const v = ${view(id)}; const b = v.querySelector('.akb'); const l = b.querySelector('.akb-rb');
+            const box = (e) => { const r = e.getBoundingClientRect(); return { l: r.left, r: r.right, w: r.width, h: r.height }; };
+            const chips = [...l.querySelectorAll(':scope > .akb-i')];
+            l.scrollLeft = 0; const first = box(chips[0]); const boxes = chips.map(box);
+            l.scrollLeft = l.scrollWidth; const last = box(chips.at(-1)); const end = l.scrollLeft; l.scrollLeft = 0;
+            return {
+              bar: box(b), line: box(l), over: l.scrollWidth - l.clientWidth, end, first, last, boxes,
+              chips: chips.map((c) => ({ text: c.textContent, title: c.title, empty: c.hasAttribute('data-empty'), cut: c.querySelector('.t').scrollWidth > c.querySelector('.t').clientWidth + 1 })),
+              mainOver: v.scrollWidth - v.clientWidth, pageOver: document.scrollingElement.scrollWidth - window.innerWidth,
+            };
+          })()`);
+
+        step(`${tag}: the bar stays low, its line one line`);
+        await open(s.eight, 8);
+        if (name === "ipad") assert.equal(await app.run(`!!${li(s.eight)}`), true, `${tag}: the list beside it`);
+        const filled = await app.run(`[...${view(s.eight)}.querySelectorAll('.akb-rb > .akb-i')].slice(0, 4).map((c) => c.title)`);
+        assert.deepEqual(filled, ["The second date", DRAFT("Morgan"), "Round tables", DRAFT("Robin")].map((x) => x.replace(/\s+/g, " ")), `${tag}: what is filled ahead reads back`);
+        for (const [pid, who] of [["venue", "Morgan"], ["caterer", "Robin"]]) await app.run(typeInto(`${part(s.eight, pid)}.querySelector('textarea')`, LONGER(who)));
+        await app.until(`${view(s.eight)}.querySelectorAll('.akb-rb > .akb-i')[3].title.includes('PS:')`, 5_000);
+        await sleep(200);
+        const m = await measure(s.eight);
+        const at = `${tag}: ${J(m)}`;
+        assert.ok(m.bar.h <= (finger ? 136 : 120), `${at}: the bar's height`);
+        assert.ok(m.line.h <= (finger ? 44.5 : 32.5), `${at}: one line`);
+        assert.ok(m.mainOver <= 1 && m.pageOver <= 1, `${at}: nothing but the line runs sideways`);
+        assert.ok(m.line.l >= m.bar.l - 0.5 && m.line.r <= m.bar.r + 0.5, `${at}: the line inside the bar`);
+        assert.ok(m.over > 0 && m.end > 0, `${at}: eight answers scroll`);
+        assert.ok(m.first.l >= m.line.l - 0.5, `${at}: the first in reach at the start`);
+        assert.ok(m.last.r <= m.line.r + 0.5, `${at}: the last in reach at the end`);
+        if (finger) assert.deepEqual(m.boxes.filter((b) => b.w < 44 || b.h < 44), [], `${at}: a finger's 44`);
+        const draft = (who) => LONGER(who).replace(/\s+/g, " ");
+        assert.ok(DRAFT("Morgan").length <= 400 && LONGER("Morgan").length > 500, "a draft of over 500 characters");
+        const none = "No answer yet";
+        const said = ["The second date", draft("Morgan"), "Round tables", draft("Robin"), none, none, none, none];
+        assert.deepEqual(m.chips.map((c) => c.text), said.map((x, i) => `${i + 1}${x}`), `${tag}: each answer whole in its chip's words`);
+        assert.deepEqual(m.chips.map((c) => c.title), said, `${tag}: and whole on a hover`);
+        assert.deepEqual(m.chips.map((c) => c.cut), said.map((x) => x.length > 100), `${at}: only the drafts end in an ellipsis`);
+        assert.deepEqual(m.chips.map((c) => c.empty), said.map((x) => x === none), `${tag}: the unanswered ones said quietly`);
+        assert.deepEqual(await app.run(bareControls), [], `${tag}: a bare control`);
+        const issues = [...(await app.run(lint.audit)), ...(await app.run(lint.floors(phone))).issues];
+        assert.deepEqual(issues.filter((x) => /akv|akq|akl|akb|akf/.test(J(x))), [], `${tag}: layout-lint`);
+        await keep("open");
+
+        step(`${tag}: every chip jumps to its question`);
+        for (const [i, pid] of ["date", "venue", "room", "caterer", "badges", "stream", "book", "after"].entries()) {
+          await app.run(`${view(s.eight)}.querySelectorAll('.akb-rb > .akb-i')[${i}].dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }))`);
+          await app.until(`document.activeElement?.id === ${J(`akv-${s.eight}-${pid}-h`)}`, 5_000);
+          assert.equal(await rest(), true, `${tag} ${pid}: at rest`);
+          // The question's whole card in sight under the pane's top, its heading never under the bar where that is docked,
+          // and the chip pressed whole in its line.
+          const j = await app.run(`(() => {
+            const v = ${view(s.eight)}, h = document.activeElement, b = v.querySelector('.akb'), l = b.querySelector('.akb-rb').getBoundingClientRect(), c = b.querySelectorAll('.akb-rb > .akb-i')[${i}].getBoundingClientRect();
+            const foot = getComputedStyle(b).position === 'sticky' ? b.getBoundingClientRect().top : innerHeight;
+            return { top: (h.closest('.akq-card') ?? h).getBoundingClientRect().top - Math.max(0, v.getBoundingClientRect().top), under: h.getBoundingClientRect().bottom - foot, chip: { l: c.left, r: c.right }, line: { l: l.left, r: l.right } };
+          })()`);
+          assert.ok(j.top >= 8, `${tag} ${pid}: the card clear of the pane's top: ${J(j)}`);
+          assert.ok(j.under <= 0, `${tag} ${pid}: the heading clear of the bar: ${J(j)}`);
+          assert.ok(j.chip.l >= j.line.l - 0.5 && j.chip.r <= j.line.r + 0.5, `${tag} ${pid}: the pressed chip whole in its line: ${J(j)}`);
+          if (pid === "caterer") await keep("jumped");
+        }
+
+        step(`${tag}: a chip under a mouse or the keyboard stands clear of the bar; a finger's tap leaves no fill behind`);
+        const toStart = `(() => { const v = ${view(s.eight)}; v.querySelector('.akb').scrollIntoView({ block: 'end' }); v.querySelector('.akb-rb').scrollLeft = 0; return true; })()`;
+        await app.run(toStart);
+        await rest();
+        // The second: a phone's window holds its middle with the line at its start, not the third's.
+        const p = await middle(s.eight, 1);
+        if (finger) {
+          await app.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: p.x, y: p.y }] });
+          await app.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+          await app.until(`document.activeElement?.id === ${J(`akv-${s.eight}-venue-h`)}`, 5_000);
+          await rest();
+          await sleep(300);
+          const f = await fills(s.eight, 1, 0);
+          assert.deepEqual(f.chip, f.other, `${tag}: tapped, a chip goes back to its own fill: ${J(f)}`);
+        } else {
+          await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: p.x, y: p.y });
+          await sleep(300);
+          const f = await fills(s.eight, 1, 0);
+          assert.ok(f.hover && f.ratio >= 1.15, `${tag}: hovered, clear of the bar: ${J(f)}`);
+          await keep("hovered");
+          await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 5, y: 5 });
+          await app.run(`(${view(s.eight)}.querySelector('.akb-rb > .akb-i').focus({ preventScroll: true }), true)`);
+          await key(app, "Tab");
+          await sleep(300);
+          const k = await fills(s.eight, 1, 3);
+          assert.ok(k.focus && k.ratio >= 1.15, `${tag}: on the keyboard, clear of the bar: ${J(k)}`);
+        }
+        await app.run(toStart);
+        await rest();
+        await keep("bar");
+        await app.run(`(() => { const l = ${view(s.eight)}.querySelector('.akb-rb'); l.scrollLeft = l.scrollWidth; return true; })()`);
+        await keep("bar-scrolled");
+
+        step(`${tag}: two short answers stand in the middle`);
+        await open(s.two, 2);
+        const w = await measure(s.two);
+        assert.ok(w.over <= 0, `${tag}: they fit: ${J(w)}`);
+        assert.ok(Math.abs((w.boxes[0].l + w.boxes[1].r) / 2 - (w.line.l + w.line.r) / 2) <= 1, `${tag}: in the middle: ${J(w)}`);
+        await app.run(`(${view(s.two)}.querySelector('.akb').scrollIntoView({ block: 'end' }), true)`);
+        await keep("two");
+
+        step(`${tag}: at the largest text, a short answer is still read whole`);
+        await app.run(pickIn(s.two, "rain", "Move under the trees"));
+        await app.run(`(() => { const r = document.documentElement; r.style.setProperty('--u-scale', '1.25'); r.dataset.uSized = ''; return true; })()`);
+        await sleep(200);
+        const big = await app.run(`(() => { const t = ${view(s.two)}.querySelectorAll('.akb-rb > .akb-i')[1].querySelector('.t'); return { text: t.textContent, over: t.scrollWidth - t.clientWidth, w: t.clientWidth, size: getComputedStyle(t).fontSize }; })()`);
+        assert.equal(big.text, "Move under the trees");
+        assert.ok(parseFloat(big.size) > 15, `${tag}: the text is larger: ${J(big)}`);
+        assert.ok(big.over <= 0, `${tag}: uncut at 125%: ${J(big)}`);
+        await app.run(`(() => { const r = document.documentElement; r.style.removeProperty('--u-scale'); delete r.dataset.uSized; return true; })()`);
       }
     } finally {
       await app.close();
