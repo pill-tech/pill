@@ -124,12 +124,14 @@ test("how far, in words: a percent, a count of a total, or nothing before the fi
 });
 
 test("the first sync's screen: its heading and the line under it", () => {
-  assert.equal(l.syncStage(SYNC({ phase: "connecting" }), false), "Connecting to hub");
-  assert.equal(l.syncStage(SYNC({ phase: "reconnecting" }), false), "Connecting to hub");
+  assert.equal(l.syncStage(SYNC({ phase: "connecting" }), false), "Connecting");
+  assert.equal(l.syncStage(SYNC({ phase: "reconnecting" }), false), "Connecting");
   assert.equal(l.syncStage(SYNC({ phase: "core" }), false), "Syncing workspace");
   assert.equal(l.syncStage(SYNC({ phase: "first" }), false), "Syncing threads");
-  assert.equal(l.syncStage(SYNC({ phase: "offline" }), false), "Can't reach your hub");
-  assert.equal(l.syncStage(SYNC({ phase: "connecting" }), true), "Can't reach your hub");
+  assert.equal(l.syncStage(SYNC({ phase: "offline" }), false), "Can't reach your Pill");
+  assert.equal(l.syncStage(SYNC({ phase: "connecting" }), true), "Can't reach your Pill");
+  assert.equal(l.syncStage(SYNC({ phase: "connecting" }), true, false, "Studio Mac"), "Can't reach Studio Mac");
+  assert.equal(l.syncStage(SYNC({ phase: "connecting" }), true, true, "Studio Mac"), "Updating Pill");
   const none = { rows: 0, totalRows: null };
   assert.equal(l.syncDetail(SYNC({ phase: "connecting", ...none }), false), "");
   assert.equal(l.syncDetail(SYNC({ phase: "connecting", ...none, viaRelay: true }), false), "Via pill.link");
@@ -277,6 +279,6 @@ test("the rest of the sync behind the app: never while the hub is out of reach o
 });
 
 test("updating: the first sync's screen says so, never that the hub can't be reached", () => {
-  assert.equal(l.syncStage(SYNC({ phase: "connecting" }), true, true), "Updating the hub");
-  assert.equal(l.syncStage(SYNC({ phase: "offline" }), false, true), "Updating the hub");
+  assert.equal(l.syncStage(SYNC({ phase: "connecting" }), true, true), "Updating Pill");
+  assert.equal(l.syncStage(SYNC({ phase: "offline" }), false, true), "Updating Pill");
 });

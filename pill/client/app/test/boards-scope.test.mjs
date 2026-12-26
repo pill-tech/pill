@@ -267,5 +267,5 @@ test("what hold() leans on: a root is a <div> or an <article>, and the frame and
   for (const p of boxes) assert.doesNotMatch(readFileSync(join(APP, "src", p), "utf8"), /\bAskCard\b|\bQuestions\b|class="[^"]*\b(?:ask|s10[a-z])\b/, p);
   // The frame is drawn by the app's shell and the pages before it, never by a screen.
   const frames = files.filter((p) => /class=(?:"|\{\{ ?)(?:scr|bd)\b/.test(readFileSync(p, "utf8"))).map((p) => relative(join(APP, "src"), p)).sort();
-  assert.deepEqual(frames, ["App.tsx", "home/SignIn.tsx", "shell/InitialSync.tsx"]);
+  assert.deepEqual(frames, ["App.tsx", "home/SignIn.tsx", "onboarding/flow/Choosing.tsx", "shell/InitialSync.tsx"]);
 });

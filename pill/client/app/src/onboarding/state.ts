@@ -84,7 +84,8 @@ const HAND: readonly NavStep[] = ["assistant", "harnesses", "devices"];
 export const firstOpen = (done: Done): NavStep => HAND.find((s) => !done[s]) ?? "ready";
 /** Which step of the top bar a screen stands on: the tour's welcome is How it works; the agent mode stands on the first step still to do. */
 export function navStepOf(step: OnboardingStep, done: Done): NavStep {
-  if (step === "welcome" || step === "how") return "how";
+  // The rebuilt guide's own screen too: connecting to another device is no step of setting this one up.
+  if (step === "welcome" || step === "how" || step === "join") return "how";
   if (step === "agent") return firstOpen(done);
   // The rebuilt guide's own step: opened here, its Devices.
   if (step === "permissions") return "devices";

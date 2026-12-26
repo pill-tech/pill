@@ -1,6 +1,9 @@
 // The hub line's state in a word, for the health mark: what the sync client's line says, never a guess from
 // whether a health row is held (the device keeps its last one while the line is down).
 
+import { desktopWorkspace } from "./workspace";
+import type { DesktopWorkspace, HubEntry } from "./workspace";
+
 /** The parts of the sync client's status the word is read from. */
 export interface LineSeen {
   line: "offline" | "dialling" | "open" | "stopped";
@@ -161,12 +164,12 @@ export function syncShort(p: SyncProgress): string {
   return p.rows > 0 ? n(p.rows) : "";
 }
 
-/** The first sync's screen, its heading: what it waits on now (`updating`: the hub said it is updating). */
-export function syncStage(p: SyncProgress, down: boolean, updating = false): string {
+/** The first sync's screen, its heading: what it waits on now (`updating`: the hub said it is updating; `other`: the computer it is on, where that is another and has a name). */
+export function syncStage(p: SyncProgress, down: boolean, updating = false, other = ""): string {
   // The hub swaps its binary: it is away on purpose and comes back by itself, never "can't reach".
-  if (updating) return "Updating the hub";
-  if (down || p.phase === "offline") return "Can't reach your hub";
-  if (p.phase === "connecting" || p.phase === "reconnecting") return "Connecting to hub";
+  if (updating) return "Updating Pill";
+  if (down || p.phase === "offline") return `Can't reach ${other || "your Pill"}`;
+  if (p.phase === "connecting" || p.phase === "reconnecting") return "Connecting";
   if (p.phase === "first") return "Syncing threads";
   return "Syncing workspace";
 }
@@ -328,14 +331,26 @@ const onDesk = (): boolean => typeof (globalThis as DeskWindow).__pillTakeDevice
 /**
  * The kept `pill.hub` with the token the desktop's shell handed over (`token`), whatever device it was kept for: one
  * the owner has since reset is replaced. The token is for the hub that serves this page, so a config that names
- * another (a pairing link once opened here) is started afresh. Null with no token: the sign-in page.
+ * another (a pairing link once opened here) is started afresh. While this computer is connected to another device it is
+ * for that one, as the shell names it (`entry`): the same one keeps the ways added to it since and the one it was pinned
+ * to, and its device, which signing out needs with the line down. Null with no token: the sign-in page, or choosing.
  */
-function openDesk(raw: string | null, token: string | null, origin: string): string | null {
+function openDesk(raw: string | null, token: string | null, origin: string, ws: DesktopWorkspace | null): string | null {
   sealedToken = token;
-  if (!token) return null;
+  if (!token || ws?.mode === "choosing") return null;
+  if (ws?.mode === "connected" && ws.entry) {
+    const { token: _was, ...kept } = (configOf(raw) ?? {}) as Record<string, unknown>;
+    return JSON.stringify({ ...(sameHub(kept, ws.entry) ? { ...kept, device: ws.entry.device ?? kept.device } : ws.entry), token });
+  }
   const url = `${origin.replace(/^http/, "ws")}/`;
   const { token: _earlier, device: _its, ...cfg } = (configOf(raw) ?? {}) as Record<string, unknown>;
   return JSON.stringify({ ...(cfg.url === url && !cfg.mode ? cfg : { url }), token });
+}
+
+/** Whether a kept config is of the hub an entry names: through a relay, its key and that relay; else its address. */
+function sameHub(kept: Record<string, unknown>, entry: HubEntry): boolean {
+  if (entry.mode === "relay") return kept.mode === "relay" && !!entry.hubKey && kept.hubKey === entry.hubKey && kept.relayUrl === entry.relayUrl;
+  return kept.mode !== "relay" && kept.url === entry.url;
 }
 
 /** What `pill.hub` is written as: without the device token while something else keeps that very token, else as given. */
@@ -350,6 +365,15 @@ export function heldHub(store?: Pick<Storage, "getItem">): string | null {
   const raw = (store ?? globalThis.localStorage).getItem(HUB_KEY);
   keepHub(raw);
   return raw;
+}
+
+/** The same where nothing is opened from it: what `forgetHub` and a sign-out then let go of. A store that cannot be read holds nothing. */
+export function noteKeptHub(store?: Pick<Storage, "getItem">): void {
+  try {
+    heldHub(store);
+  } catch {
+    // Private modes, blocked site data.
+  }
 }
 
 /**
@@ -510,7 +534,7 @@ export async function openHub(device: DeviceKeys | null | undefined, store?: Hub
   unopenedCopy = null;
   const desk = deskToken();
   const raw = heldHub(store);
-  if (desk !== undefined) return openDesk(raw, desk, globalThis.location.origin);
+  if (desk !== undefined) return openDesk(raw, desk, globalThis.location.origin, desktopWorkspace());
   if (!raw || !device?.connectOnly) return raw;
   const now = await sealHub(device, store);
   if (!now || plainToken(now)) return now;
@@ -623,6 +647,9 @@ function copyNameOf(cfg: Record<string, unknown> | null): string {
   const s = (v: unknown) => (typeof v === "string" ? v : "");
   return s(cfg?.cacheName) || s(cfg?.url);
 }
+
+/** The copy of the config kept on this device, whether or not an engine was ever started on it. */
+export const keptCopyName = (): string => copyNameOf(configOf(kept));
 
 type MarkStore = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
@@ -746,6 +773,8 @@ export type SignOutCopy = string | { name: string; stopped?: Promise<unknown> };
  *
  * A screen whose `pill.hub` another tab has since rewritten for another device (it signed in again) only forgets its
  * own: that pairing's copy, drafts and pictures stay. An empty `pill.hub` (signed out elsewhere already) still wipes.
+ * `reload` is told whether another pairing is kept as it is called (`another`), however late that one came: it is that
+ * tab's, never to be written over.
  */
 export async function signOutHere(opts: {
   revoke: (() => Promise<unknown>) | null;
@@ -754,7 +783,7 @@ export async function signOutHere(opts: {
   clearDrafts?: (() => void) | null;
   clearCaches?: (() => void) | null;
   clearFrecency?: (() => void) | null;
-  reload?: () => void;
+  reload?: (another: boolean) => void;
   store?: MarkStore;
   idb?: CopyStore | null;
   ms?: number;
@@ -798,7 +827,7 @@ export async function signOutHere(opts: {
     // Best effort, never marked: a cache of what the hub serves again.
     await Promise.all(SIGN_OUT_DATABASES.map((db) => dropDatabase(db, idb, ms)));
   } finally {
-    (opts.reload ?? (() => location.reload()))();
+    (opts.reload ?? (() => location.reload()))(anotherDevice(opts.store));
   }
 }
 
@@ -827,14 +856,63 @@ export function inDesktop(origin: string, w: object = {}): boolean {
 }
 
 /**
- * Whether this device offers "Disconnect & sign out this device" (`SignOutHere`, and Settings' search for it): the
- * phone always, the web and the PWA, never the desktop app's window, which signs itself in again before each load.
+ * Whether the hub this screen shows is on this very computer. In the desktop app: while Pill runs here, not while it is
+ * connected to another device. With no shell, a browser on loopback (`inDesktop`), until it was moved to another
+ * device's Pill (`kept`, its `pill.hub`, no longer names this page's own address).
  */
-export function offersSignOutHere(connectOnly: boolean, origin: string, w: object = {}): boolean {
-  return connectOnly || !inDesktop(origin, w);
+export function hubIsThisComputer(origin: string = globalThis.location?.origin ?? "", w: object = globalThis, kept: unknown = keptHere()): boolean {
+  return inDesktop(origin, w) && !movedAway(origin, w, kept);
 }
 
-/** Whether the Hub row offers "Sign in again": signed out, and not in the desktop app, where it would not hold. */
-export function showSignInAgain(word: LinkWord, desktop: boolean): boolean {
-  return word === "Signed out" && !desktop;
+/**
+ * Whether this page stands on the computer its hub runs on, so an address or a command of that computer's own works from
+ * here: as `hubIsThisComputer`, and a plain browser too, by any name of its own computer (`localhost`, `[::1]`).
+ */
+export function onHubsComputer(origin: string = globalThis.location?.origin ?? "", w: object = globalThis, kept: unknown = keptHere()): boolean {
+  try {
+    if (!/^(localhost|\[::1\]|127(\.\d{1,3}){3})$/.test(new URL(origin).hostname)) return false;
+  } catch {
+    return false;
+  }
+  return !movedAway(origin, w, kept);
+}
+
+/** Whether a page served on this computer shows another device's Pill: as the shell says, else by where its kept hub is. */
+function movedAway(origin: string, w: object, kept: unknown): boolean {
+  const ws = desktopWorkspace(w);
+  if (ws) return ws.mode !== "local";
+  const c = kept as { url?: unknown; mode?: unknown } | null;
+  if (!c || typeof c.url !== "string") return false;
+  try {
+    return c.mode === "relay" || byNumber(new URL(c.url).host) !== byNumber(new URL(origin).host);
+  } catch {
+    return false;
+  }
+}
+const byNumber = (host: string): string => host.replace(/^(localhost|\[::1\])(?=:|$)/, "127.0.0.1");
+function keptHere(): unknown {
+  try {
+    return configOf(globalThis.localStorage.getItem(HUB_KEY));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether this device offers "Disconnect & sign out this device" (`SignOutHere`, and Settings' search for it): the
+ * phone always, the web and the PWA. Never where the Pill is this computer's own: the desktop app's window signs itself
+ * in to it again before each load. Connected to another device, the desktop app offers it on this device's own page
+ * alone (`own`): General has the Connected to row for it.
+ */
+export function offersSignOutHere(connectOnly: boolean, origin: string, w: object = {}, own = false): boolean {
+  if (connectOnly || !inDesktop(origin, w)) return true;
+  return desktopWorkspace(w) ? own && !hubIsThisComputer(origin, w) : !hubIsThisComputer(origin, w);
+}
+
+/**
+ * Whether the Hub row offers "Sign in again": signed out, and not where the Pill is this computer's own (`own`), where
+ * the desktop app would sign itself in again.
+ */
+export function showSignInAgain(word: LinkWord, own: boolean): boolean {
+  return word === "Signed out" && !own;
 }

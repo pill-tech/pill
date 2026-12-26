@@ -31,15 +31,17 @@ globalThis.__pair = async (url, token, name, key) => {
 const signIn = await load("home/SignIn", {
   "solid-js": "const Show = null, createSignal = null, flush = null, onCleanup = null, onSettled = null;",
   "@pill/sync": [
-    'import { isLoopbackHost, pageIsSecure, withScheme } from "../../../sync/src/routes";',
+    'import { isLanHost, isLoopbackHost, isTailnetHost, pageIsSecure, withScheme } from "../../../sync/src/routes";',
     'import { PairLinkError, parsePairLink, relayLineUrl } from "../../../sync/src/relay";',
-    "class PairError extends Error { constructor(m, refused, aborted = false) { super(m); this.refused = refused; this.aborted = aborted; } }",
+    // one class for every module it is stood in for
+    "const PairError = (globalThis.__PairError ??= class extends Error { constructor(m, refused, aborted = false) { super(m); this.refused = refused; this.aborted = aborted; } });",
     "const pair = (...a) => globalThis.__pair(...a);",
-    "globalThis.__PairError = PairError;",
+    "const relaySocket = () => null, signOutDevice = async (url, d) => ((globalThis.__out ??= []).push([url, d.device, d.token]), true);",
     'const pairRelay = async (...a) => { if (globalThis.__pairRelay) return globalThis.__pairRelay(...a); throw new Error("no relay here"); };',
   ].join("\n"),
   "../ui": 'const LOCKUP = "";',
   "../kit/Making": "const Sweep = null;",
+  "../kit/pieces": "const REVIEW = false;",
   "../platform": "class QrScanError extends Error {}\nconst getPlatform = () => ({});\nconst isConnectOnly = () => globalThis.__connectOnly === true;\nconst parsePairingText = () => null;",
   "./legal": "const LEGAL_LINKS = [];",
   "./PairCapsule": "const PairCapsule = null;",
@@ -125,14 +127,14 @@ test("pairWith: a tailnet pairing link on an https page is refused as mixedConte
   assert.equal(signIn.refusedPairing("mixedContent"), false, "not the hub's refusal: the link itself is still good elsewhere");
 });
 
-test("pairWith: a direct link to another address with plain http beyond this machine and the tailnet fails closed as badLink", async () => {
+test("pairWith: a direct link to another address with plain http beyond this machine and the tailnet fails closed, and one to a home network says where it works", async () => {
   for (const origin of ["https://pill.test/", "http://127.0.0.1:7420/", "capacitor://localhost/"]) {
     pageAt(origin);
     globalThis.__connectOnly = origin.startsWith("capacitor:");
     for (const typed of [`http://192.168.1.20:7420/#k=${KEY}&t=pd_x`, `192.168.1.20:7420/#k=${KEY}&t=pd_x`, `http://hub.example.com/#k=${KEY}&t=pd_x`, `http://[fd12:3456::1]:7420/#k=${KEY}&t=pd_x`]) {
       const got = signIn.linkIn(typed);
       assert.ok(got, typed);
-      assert.equal(await signIn.pairWith(got.link, got.at), "badLink", `${origin} ${typed}`);
+      assert.equal(await signIn.pairWith(got.link, got.at), typed.includes("example.com") ? "badLink" : "nearOnly", `${origin} ${typed}`);
     }
     assert.deepEqual(seen.fetched, [], `${origin}: nothing fetched`);
     assert.deepEqual(seen.paired, [], `${origin}: no pairing line`);
@@ -257,6 +259,9 @@ test("pairWith: given up while it waits, an approval, a refusal and a wait said 
       await standing(way, line, async () => {
         const { got, lines } = await heard(() => signIn.pairWith(link, address, () => waits++, ac.signal));
         assert.equal(got, null, `${way} ${end}`);
+        // The device an approval made that nobody took is signed out where it was made, with its own token.
+        const dropped = (globalThis.__out ?? []).splice(0);
+        assert.deepEqual(dropped.map((d) => d.slice(1)), end === "approved" ? [["dev_1", "pd_dev"]] : [], `${way} ${end}`);
         assert.equal(waits, 1, `${way} ${end}: told it waits only before it was given up`);
         assert.deepEqual(lines, [], `${way} ${end}`);
       });

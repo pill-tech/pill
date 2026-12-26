@@ -475,6 +475,19 @@ pub async fn dismiss<R: Runtime>(app: &AppHandle<R>, key: &str) {
     remove(key);
 }
 
+/// Every notification of the app's out of Notification Center, from this
+/// launch or one before, and none still on its way added.
+pub async fn dismiss_all<R: Runtime>(app: &AppHandle<R>) {
+    if !bundled() {
+        return;
+    }
+    let mut keys = lock(&state(app).keys);
+    keys.dismiss_all();
+    let Some(center) = center() else { return };
+    center.removeAllPendingNotificationRequests();
+    center.removeAllDeliveredNotifications();
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::{reply_from_user_info, Replied};

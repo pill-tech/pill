@@ -111,6 +111,8 @@ import "./design/polish.css";
 import "./design/motion.css";
 // Last: no focus outlines anywhere (it wins by `!important`, so later component sheets cannot bring one back).
 import "./design/no-focus-outline.css";
+// A review build's stand-in for the desktop shell, before anything asks which platform this is (no other build has it).
+import "./onboarding/flow/sampleShell";
 import { Show, createSignal, flush } from "solid-js";
 import { mode as themeMode } from "./theme";
 import { render } from "@solidjs/web";
@@ -136,12 +138,14 @@ import sprite from "./design/sprite.svg?raw";
 import { startViewport } from "./shell/viewport";
 import { startMotion } from "./kit/motion";
 import { startScrollPassThrough } from "./shell/scrollPassThrough";
-import { HUB_KEY, holdHub, keptConfig, openHub, sealHub, unsealed, wipePending, wipeUnopened } from "./shell/link";
+import { HUB_KEY, holdHub, keptConfig, noteKeptHub, openHub, sealHub, unsealed, wipePending, wipeUnopened } from "./shell/link";
 import { migrate } from "./hubConfig";
 import type { HubConfig } from "./hubConfig";
 import { onboardingDebug } from "./onboarding/Onboarding";
 import { connectionOf, defaultVia } from "./settings/Devices";
 import { getPlatform, shouldProbeOwnOrigin } from "./platform";
+import { desktopWorkspace } from "./shell/workspace";
+import { OtherNameSync } from "./shell/OtherName";
 import type { DeepLinkTarget } from "./platform";
 
 startViewport();
@@ -243,6 +247,17 @@ async function main() {
     },
     true,
   );
+  // The desktop app with no Pill to show: disconnected from another device, or its sign-in there could not be read.
+  const shell = desktopWorkspace();
+  if (shell && (shell.mode === "choosing" || shell.fault)) {
+    // What the pairing before left to delete: nothing has it open now.
+    void wipePending().catch(() => {});
+    // No config is read here, so what is kept of the other device is taken note of: choosing again lets go of that.
+    if (shell.fault) noteKeptHub();
+    const { Choosing } = await import("./onboarding/flow/Choosing");
+    render(() => <Choosing shell={shell} />, mount());
+    return;
+  }
   const c = await config();
   if (typeof c === "string" || "link" in c) {
     // The address it was opened from gives it no hub: the sign-in page, until one does; from a pairing link, the
@@ -415,6 +430,7 @@ async function begin(c: Config, mode: "ink" | "paper") {
         <>
           <App mode={mode} />
           <DesktopCompanionSync />
+          <OtherNameSync />
         </>
       ),
       mount(),

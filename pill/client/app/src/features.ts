@@ -56,6 +56,7 @@ export const PRODUCT_FEATURE_IDS = [
   "onboarding_memory_import",
   "deliverable_signature_status",
   "onboarding_permissions",
+  "onboarding_join",
   "settings_search_ask_agent",
   "deliverable_image_compare_slider",
   "deliverable_thread_stepper",

@@ -3,11 +3,15 @@
 // graphics chip films it at its true speed. What the hub does (a name kept, a harness added, a code made) is real; the
 // sign-in and the phone are the review build's samples.
 //
-//   CHROME=… node test/onboarding-flow-films.mjs <folder> <device>:<theme> […]
+//   CHROME=… node test/onboarding-flow-films.mjs <folder> <device>:<theme>[:join] […]
+//
+// `:join`: connecting to another device instead: Welcome, the connect screen, Back, and there again: its cap at each step,
+// and landed, from which there is no way back. The pairing's states are put up by the review build's hand.
 
 import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { as } from "./device-agents.mjs";
 import { studio } from "./onboarding-flow-shots.mjs";
 
 const out = resolve(process.argv[2] ?? "shots/onboarding-films");
@@ -33,8 +37,8 @@ const EARLY = `(() => {
   };
 })()`;
 
-async function film(device, theme) {
-  const name = `onboarding-${device}-${theme}`;
+async function film(device, theme, what = "") {
+  const name = `onboarding${what && `-${what}`}-${device}-${theme}`;
   const dir = join(out, `.${name}`);
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
@@ -103,10 +107,38 @@ async function film(device, theme) {
   const until = async (js) => (await app.until(js, 20_000), await wait(120));
   try {
     await app.send("Page.addScriptToEvaluateOnNewDocument", { source: EARLY });
+    await as(app, device);
     await app.run(`localStorage.clear()`).catch(() => {});
-    await s.load(theme);
+    // connecting is the desktop app's: the capsule has the computer's own name
+    await s.load(theme, "#/onboarding", what === "join" ? "shell=local" : "");
     await app.run(`window.__wall = 40`);
     if (at) await app.run(`__dot(${at[0]}, ${at[1]}, false, false)`);
+    if (what === "join") {
+      const stage = async (to) => (await app.run(`(window.__wall = 1, __film.onboarding.join(${JSON.stringify(to)}), true)`), await wait(400), await app.run(`(window.__wall = 40, true)`));
+      await roll(4200);
+      await hold(400);
+      mark("in", 2000);
+      await press(`document.querySelector('.ofl-have')`, 1800);
+      await hold(500);
+      mark("back", 2200);
+      await press(d.width >= 1000 ? `[...document.querySelectorAll('.ofl-acts button')].find((b) => b.textContent.trim() === 'Back')` : `document.querySelector('.ofl-bar [aria-label=Back]')`, 2600);
+      await hold(500);
+      await press(`document.querySelector('.ofl-have')`, 1800);
+      await hold(300);
+      await press(`document.querySelector('.ofl-link input')`, 150);
+      await app.send("Input.insertText", { text: "https://pill.link/pair/k7wq2mxd4tzrn8vb#k=nJ2sVb0cXqYw7RkT4mLzE9hUa6PdG1oF3iNxQ5vC8sM&t=pd_7Yk2mQ" });
+      await roll(500);
+      mark("near", 1200);
+      await stage({ at: "connecting" });
+      await roll(1400);
+      await stage({ at: "waiting", expiresAt: Date.now() + 179_000 });
+      await roll(1500);
+      await hold(700);
+      mark("landed", 2200);
+      await stage({ at: "paired" });
+      await roll(2400);
+      await hold(1200);
+    } else {
     // They come in; one is told, and all of them know.
     mark("in", 1600);
     await roll(4200);
@@ -163,6 +195,7 @@ async function film(device, theme) {
     await app.run(`__dot(null)`);
     await roll(200);
     await hold(1200);
+    }
   } catch (e) {
     console.error(`FAIL ${name}: ${e?.stack ?? e}`);
     process.exitCode = 1;

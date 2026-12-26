@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { load } from "./ts.mjs";
 
-const { Take, LONG } = await load("onboarding/flow/take");
+const { Take, LONG, LANDS } = await load("onboarding/flow/take");
 const FLOORS = {
   desktop: { w: 1440, h: 900, room: { x: 659, y: 0, w: 781, h: 900 }, wide: true },
   desk: { w: 1920, h: 1080, room: { x: 920, y: 0, w: 1000, h: 1080 }, wide: true },
@@ -15,7 +15,7 @@ const FLOORS = {
   phone: { w: 390, h: 844, room: { x: 0, y: 0, w: 390, h: 462 }, wide: false },
   small: { w: 360, h: 640, room: { x: 0, y: 0, w: 360, h: 300 }, wide: false },
 };
-const FACTS = { name: "Pill-E", ready: false, paired: false, inviting: false, agent: 0, allowed: -1 };
+const FACTS = { name: "Pill-E", ready: false, paired: false, inviting: false, agent: 0, allowed: -1, link: "off", device: "Studio Mac" };
 const take = (floor, act = "meet", facts = FACTS) => {
   const t = new Take();
   t.act = act;
@@ -179,7 +179,7 @@ test("a window made another size: everything is where it is to be at once", () =
 });
 
 /** The room each screen's words leave on a narrow window, as flow.css gives it: a move is into another one. */
-const ROOMS = { tablet: { meet: 800, power: 382, mac: 382, phone: 382, name: 700 }, phone: { meet: 462, power: 169, mac: 169, phone: 169, name: 420 }, small: { meet: 300, power: 128, mac: 128, phone: 128, name: 240 } };
+const ROOMS = { tablet: { meet: 800, power: 382, mac: 382, phone: 382, join: 382, name: 700 }, phone: { meet: 462, power: 169, mac: 169, phone: 169, join: 169, name: 420 }, small: { meet: 300, power: 128, mac: 128, phone: 128, join: 128, name: 240 } };
 const roomed = (name, act) => ({ ...FLOORS[name], room: { ...FLOORS[name].room, y: act === "meet" || !ROOMS[name] ? FLOORS[name].room.y : 60, h: ROOMS[name]?.[act] ?? FLOORS[name].room.h } });
 /** From one screen to another, the page laid out again a frame after, as the browser says it: the least gap there was. */
 const least = (name, from, to, facts = FACTS) => {
@@ -269,4 +269,122 @@ test("back within a moment of leaving the first screen: what is still on the pag
     run(rest, 4);
     t.others.forEach((c, i) => assert.ok(Math.hypot(c.x.x - rest.others[i].x.x, c.y.x - rest.others[i].y.x) < 1, `${name}, ${frames} frames on: ${c.finish.id} is back where it was`));
   }
+});
+
+/** Connecting, from the first screen, as far as `link`: each step looked at, the room laid out again a frame after the move. */
+const joining = (name, each = () => {}) => {
+  const t = take(roomed(name, "meet"));
+  run(t, 4);
+  const look = () => {
+    const all = [t.pill, t.twin, ...t.others].filter((c) => seen(c, FLOORS[name]));
+    let gap = Infinity;
+    for (let i = 0; i < all.length; i++) for (let j = 0; j < i; j++) gap = Math.min(gap, between(all[i], all[j]));
+    each(gap);
+  };
+  t.go("join");
+  t.play(1 / 60);
+  t.lay(roomed(name, "join"));
+  return { t, to: (link, secs = 2) => (link && t.know({ ...t.facts, link }), run(t, secs, look)), back: () => (t.go("meet"), t.play(1 / 60), t.lay(roomed(name, "meet")), run(t, 4, look)) };
+};
+const JOINS = { nothing: [], asked: ["near"], decided: ["near", "held"], called: ["near", "held", "off"], landed: ["near", "held", "on"], unsaved: ["near", "held", "on", "off"] };
+
+test("connecting, landing and back, at any point of it: no capsule goes through another, with the room made another size", () => {
+  for (const name of Object.keys(FLOORS))
+    for (const [what, links] of Object.entries(JOINS)) {
+      const gaps = [];
+      const j = joining(name, (g) => gaps.push(g));
+      j.to(null, 2);
+      for (const link of links) j.to(link);
+      assert.ok(Math.min(...gaps) > -1, `${name}, ${what}: ${Math.min(...gaps).toFixed(1)}px`);
+      gaps.length = 0;
+      j.back();
+      assert.ok(Math.min(...gaps) > -1, `${name}, ${what}, back: ${Math.min(...gaps).toFixed(1)}px`);
+      const rest = take(roomed(name, "meet"));
+      run(rest, 4);
+      [j.t.pill, ...j.t.others].forEach((c, i) => assert.ok(Math.hypot(c.x.x - [rest.pill, ...rest.others][i].x.x, c.y.x - [rest.pill, ...rest.others][i].y.x) < 1, `${name}, ${what}: ${c.finish.id} is where it was`));
+      assert.ok(!seen(j.t.twin, FLOORS[name]), `${name}, ${what}: the other one is gone`);
+      assert.equal(j.t.play(1 / 60).moving, false, `${name}, ${what}: at rest`);
+    }
+});
+
+test("back within a moment, before it has moved over: no nearer to each other than on the way back from the phone's screen", () => {
+  /** The least gap on the way back from `act`, left `secs` after it was asked for. */
+  const hasty = (name, act, secs) => {
+    const t = take(roomed(name, "meet"));
+    run(t, 3);
+    const to = (a, s, each) => (t.go(a), t.play(1 / 60), t.lay(roomed(name, a)), run(t, s, each));
+    to(act, secs);
+    let gap = Infinity;
+    to("meet", 2.5, () => {
+      const all = [t.pill, t.twin, ...t.others].filter((c) => seen(c, FLOORS[name]));
+      for (let i = 0; i < all.length; i++) for (let j = 0; j < i; j++) gap = Math.min(gap, between(all[i], all[j]));
+    });
+    return gap;
+  };
+  for (const name of Object.keys(FLOORS))
+    for (const secs of [0.05, 0.3, 0.6]) {
+      const [join, phone] = [hasty(name, "join", secs), hasty(name, "phone", secs)];
+      assert.ok(join >= Math.min(-1, phone) - 0.5, `${name}, after ${secs}s: ${join.toFixed(1)}px against ${phone.toFixed(1)}px`);
+    }
+});
+
+test("the cap says how far connecting is: on while it leaves, off beside an empty place, nearer at each step, on once the other has landed", () => {
+  for (const name of Object.keys(FLOORS)) {
+    const j = joining(name);
+    const { t } = j;
+    j.to(null, 0.3);
+    assert.equal(t.pill.gap.x, 0, `${name}: whole while the others leave`);
+    assert.equal(t.vacant, false);
+    j.to(null, 2);
+    assert.equal(t.pill.words, "Studio Mac", `${name}: this device's own name`);
+    const off = t.pill.gap.x;
+    assert.ok(off > 0.4 && t.vacant, `${name}: ${off}`);
+    j.to("near");
+    assert.ok(Math.abs(t.pill.gap.x - 0.2) < 0.01, name);
+    j.to("held");
+    assert.ok(Math.abs(t.pill.gap.x - 0.1) < 0.01 && t.vacant, name);
+    let shut = 0;
+    t.pill.onShut = () => shut++;
+    j.to("on", LANDS - 0.1);
+    assert.ok(t.pill.gap.x > 0.05 && !shut, `${name}: not before the other is there`);
+    j.to(null, 2);
+    assert.deepEqual([t.pill.gap.x, shut, t.vacant], [0, 1, false], name);
+    const seat = t.seat();
+    assert.ok(Math.hypot(t.twin.x.x - seat.x, t.twin.y.x - seat.y) < 1 && t.twin.words === "Pill" && t.twin.fade.x > 0.99, `${name}: in its place`);
+    // Called off after all: the cap goes back and the place is there again.
+    j.to("off");
+    assert.ok(t.pill.gap.x > 0.4 && t.vacant && !seen(t.twin, FLOORS[name]), name);
+  }
+});
+
+test("opened at its address, or drawn flat: it stands where connecting ends up", () => {
+  for (const name of Object.keys(FLOORS)) {
+    const j = joining(name);
+    j.to(null, 3);
+    const straight = take(roomed(name, "join"), "join");
+    run(straight, 1);
+    const flat = take(roomed(name, "meet"));
+    flat.still();
+    flat.go("join");
+    flat.lay(roomed(name, "join"));
+    for (const [how, t] of [["by address", straight], ["flat", flat]]) {
+      assert.ok(Math.hypot(t.pill.x.to - j.t.pill.x.to, t.pill.y.to - j.t.pill.y.to) < 0.5, `${name}, ${how}`);
+      assert.ok(Math.abs(t.pill.gap.to - j.t.pill.gap.to) < 0.001 && t.vacant, `${name}, ${how}`);
+      assert.equal(t.pill.says, "Studio Mac", `${name}, ${how}`);
+      t.know({ ...t.facts, link: "on" });
+      if (how === "flat") assert.deepEqual([t.pill.gap.to, t.twin.x.to], [0, t.seat().x], `${name}: at once where it ends`);
+    }
+  }
+});
+
+test("setting up after connecting was left: the second one is the phone's again", () => {
+  const j = joining("desktop");
+  j.to(null, 2);
+  j.back();
+  j.t.go("phone");
+  j.t.know({ ...j.t.facts, paired: true });
+  run(j.t, 3);
+  const seat = j.t.seat();
+  assert.ok(j.t.twin.words === "Pill-E" && Math.hypot(j.t.twin.x.x - seat.x, j.t.twin.y.x - seat.y) < 1 && j.t.twin.fade.x > 0.99);
+  assert.equal(j.t.pill.gap.x, 0);
 });

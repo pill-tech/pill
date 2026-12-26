@@ -86,7 +86,7 @@ function relayHub() {
 }
 
 /** Connect on the relay's question, pressed until it is taken: a press in its first half second is let go (SignIn.tsx, `UNREAD_MS`). */
-const CONNECT = `(() => { const q = document.querySelector('.gate [data-relay-confirm]'); [...(q?.querySelectorAll('button') ?? [])].find((b) => b.textContent.trim() === 'Connect via this relay')?.click(); return !q; })()`;
+const CONNECT = `(() => { const q = document.querySelector('.gate [data-relay-confirm]'); [...(q?.querySelectorAll('button') ?? [])].find((b) => b.textContent.trim() === 'Connect')?.click(); return !q; })()`;
 
 // Every CSP violation a document sees, kept where the test reads it.
 const WATCH = `window.__csp = []; document.addEventListener('securitypolicyviolation', (e) => window.__csp.push(e.effectiveDirective + ' ' + e.blockedURI + ' ' + (e.sourceFile || '') + ':' + e.lineNumber));`;
@@ -560,7 +560,7 @@ test("on a static host: a bare visit is a calm sign-in page, pill.link's redirec
       await bare.until(`!!document.querySelector('.gate [data-relay-confirm]')`, 10_000);
       assert.equal(await bare.run(`document.querySelector('[data-relay]').textContent`), "http://127.0.0.1:1");
       await bare.until(CONNECT);
-      await bare.until(`document.querySelector('#si-e')?.textContent === 'Hub unreachable'`, 30_000);
+      await bare.until(`document.querySelector('#si-e')?.textContent === 'No answer'`, 30_000);
       assert.deepEqual(await bare.run(`window.__csp`), []);
     } finally {
       await bare.close();
@@ -582,7 +582,7 @@ test("on a static host: a bare visit is a calm sign-in page, pill.link's redirec
       assert.equal(await opened.run(`document.querySelector('[data-hub]').textContent`), hub.slice(0, 8));
       assert.equal(await opened.run(`document.querySelector('[data-hub]').dataset.hub`), hub);
       assert.equal(await opened.run(`document.querySelector('[data-relay]').tagName`), "CODE", "the relay in monospace, as written");
-      assert.deepEqual(await opened.run(`[...document.querySelectorAll('.gate [data-relay-confirm] button')].map((b) => b.textContent.trim())`), ["Connect via this relay", "Cancel"]);
+      assert.deepEqual(await opened.run(`[...document.querySelectorAll('.gate [data-relay-confirm] button')].map((b) => b.textContent.trim())`), ["Connect", "Cancel"]);
       // Said to a screen reader as it opens: focus on the question (never on Connect, so a stray Enter cannot
       // confirm), named by its prompt, and Connect described by the prompt and the relay.
       await opened.until(`document.activeElement === document.querySelector('.gate [data-relay-confirm]')`, 5_000);
@@ -598,14 +598,14 @@ test("on a static host: a bare visit is a calm sign-in page, pill.link's redirec
 
       step("connected: through the relay it names; Retry tries the same link, from memory, and the address stays clean");
       await opened.until(CONNECT);
-      await opened.until(`document.querySelector('#si-e')?.textContent === 'Hub unreachable'`, 30_000);
+      await opened.until(`document.querySelector('#si-e')?.textContent === 'No answer'`, 30_000);
       const dialled = await opened.run(`window.__dials.length`);
       assert.ok(dialled > 0, "the relay was dialled once confirmed");
       assert.ok((await opened.run(`window.__dials`)).every((u) => u.startsWith("ws://127.0.0.1:1/")), "only the relay the link names");
       await opened.run(`(document.querySelector('.gate .gpr .btn.pri').click(), true)`);
       await opened.until(`window.__dials.length > ${dialled}`, 30_000);
       assert.equal(await opened.run(`!!document.querySelector('.gate [data-relay-confirm]')`), false, "Retry does not ask again");
-      await opened.until(`document.querySelector('#si-e')?.textContent === 'Hub unreachable'`, 30_000);
+      await opened.until(`document.querySelector('#si-e')?.textContent === 'No answer'`, 30_000);
       assert.equal(await opened.run(`location.search + location.hash`), "?mode=paper");
       assert.equal(await opened.run(`localStorage.getItem('pill.hub')`), null);
       // Only the relay's own failure: the policy let the line be tried.
@@ -661,16 +661,16 @@ test("on a static host: a bare visit is a calm sign-in page, pill.link's redirec
       const { hub: other } = relayHub();
       const refused = await app.page(`http://127.0.0.1:${app.port}/?relay=${encodeURIComponent("http://127.0.0.1:1")}&hub=${other}#k=${k}&t=pd_x`, { script: WATCH });
       try {
-        await refused.until(`document.querySelector('.gate #si-e')?.textContent === 'This pairing link is for another hub'`, 30_000);
+        await refused.until(`document.querySelector('.gate #si-e')?.textContent === 'This link is for a different device. Copy a new one.'`, 30_000);
         assert.equal(await refused.run(`document.querySelector('.gate input').value`), "", "never this page's own address as a hub's");
         assert.equal(await refused.run(`document.querySelector('#si-h')?.textContent.trim()`), "Make a pairing link in Settings, Devices on a signed-in screen");
         assert.equal(await refused.run(`document.querySelector('.gate input').getAttribute('aria-describedby')`), "si-e si-h");
         assert.equal(await refused.run(`location.search + location.hash`), "", "the link is dropped from the address");
         await refused.run(`(document.querySelector('.gate form').requestSubmit(), true)`);
-        await refused.until(`document.querySelector('.gate #si-e')?.textContent !== 'This pairing link is for another hub'`, 10_000);
+        await refused.until(`document.querySelector('.gate #si-e')?.textContent !== 'This link is for a different device. Copy a new one.'`, 10_000);
         const said = await refused.run(`document.querySelector('.gate #si-e').textContent`);
         assert.notEqual(said, "This address isn\u2019t a pill.dev hub");
-        assert.equal(said, "Not an address");
+        assert.equal(said, "That isn't a pairing link.");
         assert.ok(await refused.run(`!!document.querySelector('#si-h')`), "the hint stays with any fault here");
         assert.deepEqual(await refused.run(`window.__csp`), []);
       } finally {
@@ -684,7 +684,7 @@ test("on a static host: a bare visit is a calm sign-in page, pill.link's redirec
       const restarting = await app.page(`http://127.0.0.1:${app.port}/`, { script: RESTARTING });
       try {
         await restarting.until(`!!document.querySelector('.gate #si-e')`, 30_000);
-        assert.equal(await restarting.run(`document.querySelector('.gate #si-e').textContent`), "No answer from this address");
+        assert.equal(await restarting.run(`document.querySelector('.gate #si-e').textContent`), "No answer. Check that Pill is open on your other device.");
         assert.equal(await restarting.run(`document.querySelector('.gate input').value`), `127.0.0.1:${app.port}`);
       } finally {
         await restarting.close();

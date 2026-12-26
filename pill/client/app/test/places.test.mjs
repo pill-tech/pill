@@ -1421,7 +1421,7 @@ test("Devices: the QR at once on a tailnet, pairing by its link on a second scre
     const offline = `{ let left = 1; const W = WebSocket; window.WebSocket = class extends W { constructor(u, p) { super(left-- > 0 ? "ws://127.0.0.1:1/" : u, p); } }; }`;
     const other = await app.page(`http://127.0.0.1:${app.port}/${frag}`, { script: offline });
     try {
-      await other.until(`document.querySelector('#si-e')?.textContent === 'Hub unreachable'`, 30_000);
+      await other.until(`document.querySelector('#si-e')?.textContent === 'No answer'`, 30_000);
       assert.equal(await other.run(`location.hash`), "", "the link's secret leaves the address as soon as it is read");
       assert.equal(await other.run(`localStorage.getItem('pill.hub')`), null);
 
@@ -1474,8 +1474,7 @@ test("Devices: the QR at once on a tailnet, pairing by its link on a second scre
       step("the same link again: refused, said in one line on the sign-in page");
       const third = await app.page(`http://127.0.0.1:${app.port}/${frag}`);
       try {
-        await third.until(`!!document.querySelector('.gate #si-e')`, 30_000);
-        assert.equal(await third.run(`document.querySelector('#si-e')?.textContent`), "This pairing link has expired or was used");
+        await third.until(`document.querySelector('.gate form #si-e')?.textContent === "This link was used or has expired. Copy a new one."`, 30_000);
         assert.equal(await third.run(`localStorage.getItem('pill.hub')`), null);
         assert.equal(await third.run(`location.hash`), "");
       } finally {
@@ -1498,7 +1497,7 @@ test("Devices: the QR at once on a tailnet, pairing by its link on a second scre
         assert.equal(await denied.run(`document.querySelector('#si-e')?.textContent ?? 'waiting'`), "waiting");
         await app.until(`!!${ask}`, 15_000);
         await app.run(click(ask, "Deny"));
-        await denied.until(`document.querySelector('#si-e')?.textContent === 'Pairing was denied'`, 15_000);
+        await denied.until(`document.querySelector('#si-e')?.textContent === 'Denied on your other device.'`, 15_000);
         assert.equal(await denied.run(`localStorage.getItem('pill.hub')`), null);
         await app.until(`!${ask}`);
         assert.equal(rows(app.hub, "device").filter((d) => !d.revoked).length, before + 1, "the denied screen is not paired");

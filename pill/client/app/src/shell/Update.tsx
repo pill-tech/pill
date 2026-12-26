@@ -15,7 +15,7 @@ import { unsaved } from "./unsaved";
 import { isTypingActive } from "./typing";
 import { MIN_AWAY_MS, RESUME_MS, autoReloadHold, freshReload, markAutoReload, probeHub } from "./freshReload";
 import type { Hold, Probe } from "./freshReload";
-import { isConnectOnly } from "../platform";
+import { screensComeWithApp } from "../platform";
 
 /** The update the person waved away: it stays away until a newer one comes. */
 const [dismissed, setDismissed] = createSignal<string | null>(null, { ownedWrite: true });
@@ -95,9 +95,10 @@ const inFront = (): boolean => typeof document !== "undefined" && document.visib
  * says whether it does. Otherwise nothing: "Update ready" is up already and waits for the person.
  */
 export async function reloadIfIdle(): Promise<boolean> {
-  // The iOS / Android app's screens are bundled with the app: its own address (`capacitor://localhost`) serves no hub,
+  // The iOS / Android app's screens are bundled with the app (the desktop app's too, connected to another device): its
+  // own address (`capacitor://localhost`) serves no hub,
   // and a reload loads the same bundle again. A newer app comes with an app update, never a reload.
-  if (isConnectOnly()) return false;
+  if (screensComeWithApp()) return false;
   const target = status()?.updateAvailable;
   if (!target || !inFront() || probing || otherApp.has(target)) return false;
   if (holdNow(target, { guard: true, focus: true })) return false;
@@ -175,7 +176,7 @@ export function UpdateBanner(): JSX.Element {
     },
   );
   // Never "Update ready" in the iOS / Android app: a reload loads the same bundled screens again (`reloadIfIdle`).
-  const ready = () => (isConnectOnly() ? null : (shown() ?? status()?.updateAvailable ?? stale()));
+  const ready = () => (screensComeWithApp() ? null : (shown() ?? status()?.updateAvailable ?? stale()));
   const visible = () => {
     const v = ready();
     return v !== null && v !== dismissed();

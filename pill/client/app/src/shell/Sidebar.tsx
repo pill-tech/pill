@@ -65,7 +65,9 @@ import "./sidebar-reorder.css";
 import "./health.css";
 import "../design/r5b-ops.css";
 import { useSync } from "./hub";
-import { hubLines, inDesktop, lineFault, lineNote, showSignInAgain, signInAgain } from "./link";
+import { leaveOther } from "./leave";
+import { desktopMode } from "./workspace";
+import { hubIsThisComputer, hubLines, lineFault, lineNote, showSignInAgain, signInAgain } from "./link";
 import { getPlatform } from "../platform";
 import { takePopoutClick, threadPopoutTarget } from "./popout";
 import type { SyncProgress } from "./link";
@@ -3211,6 +3213,14 @@ export function HealthPanel(props: { h: Row | null | undefined; line: LinkWord; 
   const places = () => ((props.h?.places as Row[] | undefined) ?? []).filter((x) => str(x.kind) !== "hub");
   const checks = () => ((props.h?.checks as Row[] | undefined) ?? []).filter((x) => str(x.state) && str(x.state) !== "good");
   const mem = () => memoryWords(recall());
+  // Letting go of the other device can take a few seconds: said on the button, which takes no second press.
+  const [leaving, setLeaving] = createSignal(false);
+  const again = () => {
+    if (desktopMode() !== "connected") return void signInAgain(undefined, undefined, getPlatform());
+    if (leaving()) return;
+    setLeaving(true);
+    void leaveOther();
+  };
   return (
     <>
       <section class="hs" aria-label="Hub">
@@ -3219,9 +3229,9 @@ export function HealthPanel(props: { h: Row | null | undefined; line: LinkWord; 
             <span class="n">Hub</span>
             <span class="v">{props.line}</span>
             <For each={hubLines(props.line, props.sync)}>{(said) => <span class="hsy num">{said}</span>}</For>
-            <Show when={showSignInAgain(props.line, inDesktop(location.origin, window))}>
-              <button type="button" class="btn hsi" onClick={() => void signInAgain(undefined, undefined, getPlatform())}>
-                Sign in again
+            <Show when={showSignInAgain(props.line, hubIsThisComputer())}>
+              <button type="button" class="btn hsi" aria-disabled={leaving() ? "true" : undefined} aria-busy={leaving() ? "true" : undefined} onClick={again}>
+                {leaving() ? "Disconnecting" : "Sign in again"}
               </button>
             </Show>
           </li>

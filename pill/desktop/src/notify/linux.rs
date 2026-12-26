@@ -284,6 +284,14 @@ pub async fn dismiss<H: Host>(host: &H, key: &str) {
     }
 }
 
+/// Every notification of the app's taken back.
+pub async fn dismiss_all<H: Host>(host: &H) {
+    let keys = live(host).keys();
+    for key in keys {
+        dismiss(host, &key).await;
+    }
+}
+
 /// How a presence watcher ended.
 enum Heard {
     /// Its bus or service is not there: nothing to hear.

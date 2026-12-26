@@ -40,6 +40,7 @@ mod hub;
 mod media_proxy;
 mod notify;
 mod oauth_capture;
+mod page_server;
 mod permissions;
 mod port;
 mod script;
@@ -49,6 +50,7 @@ mod test_programs;
 mod tray;
 mod update;
 mod windows;
+mod workspace;
 #[cfg(windows)]
 mod win_os;
 
@@ -64,7 +66,11 @@ struct Shell {
     /// The app's resource folder: the web app (`app/`) and the built-in
     /// plugins (`plugins/`) the hub is given.
     resources: Option<PathBuf>,
+    /// The hub this app runs here: none while Pill is connected to another
+    /// device, or choosing (`workspace`).
     hub: Mutex<Option<hub::Running>>,
+    /// Whose Pill the window shows, and what it is told of it.
+    workspace: workspace::State,
     /// Whether the hub is being started now, and who waits for that to end.
     boot: Arc<Mutex<BootState>>,
     /// Set on quit: a probation still running is left for the next launch.
@@ -221,11 +227,7 @@ async fn host_proof(window: tauri::WebviewWindow, app: AppHandle) -> Option<Stri
 /// window or a pop-out (`windows`) on the hub's exact origin.
 #[tauri::command]
 async fn media_proxy_info(window: tauri::WebviewWindow, app: AppHandle) -> Result<media_proxy::Info, String> {
-    let port = {
-        let shell = app.state::<Shell>();
-        let hub = shell.hub.lock().unwrap_or_else(|e| e.into_inner());
-        hub.as_ref().map(|running| running.port).ok_or_else(|| "Pill is not running".to_owned())?
-    };
+    let port = app.state::<Shell>().workspace.port()?;
     let url = window.url().map_err(|_| "no page".to_owned())?;
     if !windows::is_allowed_caller(window.label(), &url, port) {
         return Err("not allowed".to_owned());
@@ -249,18 +251,15 @@ fn boot_in_background(app: AppHandle, finish: FinishBoot) {
         let shell = app.state::<Shell>();
         // The first launch of a new shell, the old one kept beside it.
         let probation = update::swap_target().filter(|target| update::on_probation(target).is_some());
+        let saved = shell.workspace.saved(&shell.data);
+        if saved.mode != workspace::Mode::Local {
+            return boot_with_no_hub(app.clone(), finish, &saved, probation);
+        }
         let booted = hub::Programs::beside_app().and_then(|programs| hub::boot(&shell.data, &programs.with_resources(shell.resources.as_deref())));
         let handle = app.clone();
         match booted {
             Ok(running) => {
-                let (port, token) = (running.port, running.token.clone());
-                // The hub writes its node's id before it reports healthy, so
-                // it is there now, for a hub started here or one adopted.
-                // Read only while the hub says it runs that node: a hub that
-                // runs none (standalone, demoted, revoked, no `pill-node`)
-                // leaves the last id on disk, and a page offered it would
-                // show a dead node's proof instead of "open Pill there".
-                let here = running.at_start.as_ref().filter(|hub| hub.local_node).and_then(|_| host_proof::read_local_node_id(&shell.data));
+                shell.workspace.show(workspace::Page::local(&running, &shell.data, &saved));
                 {
                     // Decided under `shell.hub`, as the quit's `stop_hub` takes it: either the quit
                     // finds this hub there and stops it, or it is stopped here, never left running.
@@ -273,7 +272,7 @@ fn boot_in_background(app: AppHandle, finish: FinishBoot) {
                     *hub = Some(running);
                 }
                 let _ = app.run_on_main_thread(move || {
-                    show_app(&handle, port, token.as_ref(), here.as_deref());
+                    show_app(&handle, None);
                     drop(finish);
                 });
                 match probation {
@@ -299,32 +298,133 @@ fn boot_in_background(app: AppHandle, finish: FinishBoot) {
     });
 }
 
-/// How long a new shell's hub may stay on the watchdog's probation.
-const PROBATION_FOR: std::time::Duration = std::time::Duration::from_secs(600);
+/// A launch while this computer is connected to another device, or choosing:
+/// no hub is started, and the window opens on the app's own page. A new
+/// version has come up once that page has loaded.
+fn boot_with_no_hub(app: AppHandle, finish: FinishBoot, saved: &workspace::Saved, probation: Option<PathBuf>) {
+    let shell = app.state::<Shell>();
+    let handle = app.clone();
+    match workspace::boot(&shell, saved) {
+        Ok(page) => {
+            shell.workspace.show(page);
+            let _ = app.run_on_main_thread(move || {
+                show_app(&handle, None);
+                drop(finish);
+            });
+            match probation {
+                Some(target) => settle_once_loaded(app.clone(), target, true),
+                None => update::check_in_background(shell.data.clone()),
+            }
+        }
+        Err(err) => {
+            hub::say(&shell.data, &err);
+            if shell.quitting.load(Ordering::SeqCst) {
+                return;
+            }
+            if let Some(target) = probation {
+                return put_back(&app, &target, Some(finish));
+            }
+            let _ = app.run_on_main_thread(move || {
+                show_failure(&handle);
+                drop(finish);
+            });
+        }
+    }
+}
 
-/// Waits for the watchdog to end the hub's probation (its
-/// `upgrade/pending.json` gone): the old shell is dropped if the hub is
-/// still up then, put back if the hub went away.
-fn settle_after_probation(app: AppHandle, target: PathBuf) {
+/// How long the page of a new shell with no hub here may take to load.
+const LOADS_IN: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// As `settle_after_probation`, where there is no hub to watch: the old shell
+/// is dropped once the window's page has loaded. If it never does, the old
+/// one is put back where this version started so (`began`); one that came up
+/// here and was then connected to another device is left as it is, and the
+/// next launch decides.
+fn settle_once_loaded(app: AppHandle, target: PathBuf, began: bool) {
     std::thread::spawn(move || {
         let shell = app.state::<Shell>();
-        let pending = shell.data.join("hub").join("upgrade").join("pending.json");
-        let alive = || shell.hub.lock().unwrap_or_else(|e| e.into_inner()).as_mut().is_some_and(hub::Running::alive);
-        let until = std::time::Instant::now() + PROBATION_FOR;
-        while pending.exists() && alive() && std::time::Instant::now() < until {
-            std::thread::sleep(std::time::Duration::from_millis(500));
+        let until = std::time::Instant::now() + LOADS_IN;
+        while !shell.workspace.is_loaded() && !shell.quitting.load(Ordering::SeqCst) && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(200));
         }
         if shell.quitting.load(Ordering::SeqCst) {
             return;
         }
-        if !alive() {
-            hub::say(&shell.data, "the hub of this new version did not stay up");
-            put_back(&app, &target, None);
-        } else if !pending.exists() {
-            if let Err(err) = update::settle(&target, true) {
-                hub::say(&shell.data, &format!("dropping the old app: {err}"));
+        if !shell.workspace.is_loaded() {
+            hub::say(&shell.data, "the page of this new version did not load");
+            if began {
+                put_back(&app, &target, None);
             }
-            update::check_in_background(shell.data.clone());
+            return;
+        }
+        if let Err(err) = update::settle(&target, true) {
+            hub::say(&shell.data, &format!("dropping the old app: {err}"));
+        }
+        update::check_in_background(shell.data.clone());
+    });
+}
+
+/// How long a new shell's hub may stay on the watchdog's probation.
+const PROBATION_FOR: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// What a new version on probation comes to, by how its hub stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Probation {
+    /// The watchdog has not decided yet.
+    Waits,
+    /// Its hub stayed up: the old version goes.
+    Keep,
+    /// Its hub went away: the old version is back.
+    PutBack,
+    /// No hub is meant to run here any more: its page decides.
+    ByItsPage,
+}
+
+/// `alive`: the hub here runs, read before `local`, whether Pill still runs
+/// on this computer: connecting elsewhere takes the hub away on purpose, and
+/// only once the mode is no longer local.
+fn probation(alive: bool, local: bool, pending: bool) -> Probation {
+    match (local, alive, pending) {
+        (false, _, _) => Probation::ByItsPage,
+        (true, false, _) => Probation::PutBack,
+        (true, true, true) => Probation::Waits,
+        (true, true, false) => Probation::Keep,
+    }
+}
+
+/// Waits for the watchdog to end the hub's probation (its
+/// `upgrade/pending.json` gone): the old shell is dropped if the hub is
+/// still up then, put back if the hub went away by itself (`probation`).
+fn settle_after_probation(app: AppHandle, target: PathBuf) {
+    std::thread::spawn(move || {
+        let shell = app.state::<Shell>();
+        let pending = shell.data.join("hub").join("upgrade").join("pending.json");
+        let stands = || {
+            let alive = shell.hub.lock().unwrap_or_else(|e| e.into_inner()).as_mut().is_some_and(hub::Running::alive);
+            probation(alive, shell.workspace.saved(&shell.data).mode == workspace::Mode::Local, pending.exists())
+        };
+        let until = std::time::Instant::now() + PROBATION_FOR;
+        let mut now = stands();
+        while now == Probation::Waits && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            now = stands();
+        }
+        if shell.quitting.load(Ordering::SeqCst) {
+            return;
+        }
+        match now {
+            Probation::Waits => {}
+            Probation::ByItsPage => settle_once_loaded(app.clone(), target, false),
+            Probation::PutBack => {
+                hub::say(&shell.data, "the hub of this new version did not stay up");
+                put_back(&app, &target, None);
+            }
+            Probation::Keep => {
+                if let Err(err) = update::settle(&target, true) {
+                    hub::say(&shell.data, &format!("dropping the old app: {err}"));
+                }
+                update::check_in_background(shell.data.clone());
+            }
         }
     });
 }
@@ -342,8 +442,11 @@ fn put_back(app: &AppHandle, target: &std::path::Path, finish: Option<FinishBoot
     let relaunched = update::settle(target, false).and_then(|()| {
         // The version before keeps its token with the page, and writes it
         // there only when nothing is: this one's entry has none to give it.
-        if let Some(window) = app.get_webview_window(notify::MAIN) {
-            let _ = window.eval(script::FORGET_HUB);
+        // Only at the hub's own address: the app's own page is at another.
+        if shell.workspace.page().is_some_and(|page| page.facts.mode == workspace::Mode::Local) {
+            if let Some(window) = app.get_webview_window(notify::MAIN) {
+                let _ = window.eval(script::FORGET_HUB);
+            }
         }
         begin_shutdown(&shell);
         stop_hub(&shell);
@@ -481,20 +584,57 @@ fn close_failure(app: &AppHandle) {
     }
 }
 
-fn show_app(app: &AppHandle, port: u16, token: Option<&device_token::Token>, here_machine: Option<&str>) {
+/// Where a window stood, and how large: the one made in its place is the same.
+#[derive(Clone, Copy, Debug)]
+struct Placed {
+    at: Option<tauri::PhysicalPosition<i32>>,
+    size: Option<tauri::PhysicalSize<u32>>,
+    maximized: bool,
+    fullscreen: bool,
+}
+
+impl Placed {
+    fn of(window: &tauri::WebviewWindow) -> Option<Placed> {
+        let (maximized, fullscreen) = (window.is_maximized().unwrap_or(false), window.is_fullscreen().unwrap_or(false));
+        Some(Placed { at: window.outer_position().ok(), size: window.inner_size().ok(), maximized, fullscreen })
+    }
+
+    /// A maximized or full window's own size is the screen's: made so again, at the size it opens at otherwise.
+    fn put(self, window: &tauri::WebviewWindow) {
+        if let Some(at) = self.at {
+            let _ = window.set_position(at);
+        }
+        if self.fullscreen {
+            let _ = window.set_fullscreen(true);
+        } else if self.maximized {
+            let _ = window.maximize();
+        } else if let Some(size) = self.size {
+            let _ = window.set_size(size);
+        }
+    }
+}
+
+/// The main window on the page there is now (`workspace::Page`): brought
+/// forward, or made, in the place of the one before it when given one.
+fn show_app(app: &AppHandle, place: Option<Placed>) {
     if let Some(window) = app.get_webview_window(notify::MAIN) {
         let _ = window.show();
         let _ = window.set_focus();
         close_failure(app);
         return;
     }
+    let shell = app.state::<Shell>();
+    let Some(page) = shell.workspace.page() else {
+        show_failure(app);
+        return;
+    };
+    let port = page.port;
     let origin = script::origin(port);
     // Opened again from a pop-out (`windows`): on the route it asked for.
     let Ok(url) = Url::parse(&format!("{origin}/{}", windows::take_main_hash(app))) else {
         show_failure(app);
         return;
     };
-    let shell = app.state::<Shell>();
     if let Err(err) = notify::allow_ipc(app, port) {
         // The app still runs; it shows no native notifications.
         hub::say(&shell.data, &err);
@@ -515,10 +655,14 @@ fn show_app(app: &AppHandle, port: u16, token: Option<&device_token::Token>, her
         // The app still runs; a sign-in's address is pasted instead.
         hub::say(&shell.data, &err);
     }
+    if let Err(err) = workspace::allow_ipc(app, port) {
+        // The app still runs; it cannot be connected to another device, or to this computer again.
+        hub::say(&shell.data, &err);
+    }
     // The proof's IPC only when the page is offered the hooks that use it.
     // The Menu Bar popover's page and the companion's settings (never the host proof).
-    tray::hub_ready(app, port, token);
-    let here_machine = here_machine.filter(|_| match host_proof::allow_ipc(app, port) {
+    tray::page_ready(app, &page);
+    let here_machine = page.here.as_deref().filter(|_| match host_proof::allow_ipc(app, port) {
         Ok(()) => true,
         Err(err) => {
             // The app still runs; steps that need this machine's screen say so.
@@ -533,12 +677,23 @@ fn show_app(app: &AppHandle, port: u16, token: Option<&device_token::Token>, her
         // The page's own drag and drop (references, putting rows in order): on Windows the webview would take every
         // drop for itself otherwise.
         .disable_drag_drop_handler()
-        .initialization_script(script::init_script(port, token.map(|token| token.as_str()), here_machine))
-        .on_page_load(|window, load| oauth_capture::on_page_load(window.app_handle(), load.event()));
+        .visible(place.is_none())
+        .initialization_script(script::init_script(&page, here_machine))
+        .on_page_load(|window, load| {
+            if matches!(load.event(), tauri::webview::PageLoadEvent::Finished) {
+                window.app_handle().state::<Shell>().workspace.has_loaded();
+            }
+            oauth_capture::on_page_load(window.app_handle(), load.event())
+        });
     let builder = attach_navigation(builder, port);
     let builder = permissions::attach(builder, port);
     match downloads::attach(builder, port).build() {
         Ok(window) => {
+            if let Some(place) = place {
+                place.put(&window);
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
             notify::watch_focus(&window);
             tray::watch_main_close(&window);
             oauth_capture::watch_main_gone(&window);
@@ -719,6 +874,11 @@ fn main() {
             windows::pill_window_list,
             oauth_capture::oauth_capture_start,
             oauth_capture::oauth_capture_cancel,
+            workspace::pill_workspace_connect,
+            workspace::pill_workspace_disconnect,
+            workspace::pill_workspace_use_this_computer,
+            workspace::pill_workspace_retry,
+            workspace::pill_workspace_rename,
         ])
         // The Menu Bar's menu, heard once here (a tray built again would add its handler again).
         .on_menu_event(tray::on_menu_event)
@@ -731,7 +891,7 @@ fn main() {
             // Off by default: the tray goes up and the shortcut in only when the person turned them on.
             tray::init(app.handle(), &data);
             let instance = for_setup.lock().unwrap_or_else(|e| e.into_inner()).take();
-            app.manage(Shell { data, resources, hub: Mutex::new(None), boot: Arc::default(), quitting: AtomicBool::new(false), instance: Mutex::new(instance) });
+            app.manage(Shell { data, resources, hub: Mutex::new(None), workspace: workspace::State::default(), boot: Arc::default(), quitting: AtomicBool::new(false), instance: Mutex::new(instance) });
             app.manage(windows::PopoutState::new(app.handle()));
             app.manage(oauth_capture::for_app(app.handle()));
             start(app.handle().clone());
@@ -771,6 +931,8 @@ fn main() {
         single_instance::Outcome::Unavailable => {}
     }
     app.run(move |app, event| match event {
+        // The main window made again for another mode (`workspace`): the last one closing is no quit.
+        RunEvent::ExitRequested { code: None, ref api, .. } if app.try_state::<Shell>().is_some_and(|shell| shell.workspace.holds_exit()) => api.prevent_exit(),
         RunEvent::ExitRequested { .. } => {
             // R2-N1: the Menu Bar is told Pill quits and the single-instance guard says `EXITING` only when the
             // exit goes ahead. The one `api.prevent_exit()` is decided first (`windows`): the last pop-out closing
@@ -816,7 +978,7 @@ fn main() {
 
 #[cfg(test)]
 mod boot_tests {
-    use super::{activation_target, begin_retry, should_begin_shutdown_on_exit_requested, try_begin, ActivationTarget, BootState};
+    use super::{activation_target, begin_retry, probation, should_begin_shutdown_on_exit_requested, try_begin, ActivationTarget, BootState, Probation};
     use std::sync::{Arc, Mutex};
     use tokio::sync::oneshot::{self, error::TryRecvError};
 
@@ -826,6 +988,19 @@ mod boot_tests {
 
     fn waiters(boot: &Arc<Mutex<BootState>>) -> usize {
         boot.lock().unwrap().waiters.len()
+    }
+
+    #[test]
+    fn a_hub_taken_away_to_connect_elsewhere_never_puts_the_old_version_back() {
+        for pending in [true, false] {
+            // Connected elsewhere, or choosing: the hub is gone, or still draining, and the page decides.
+            assert_eq!(probation(false, false, pending), Probation::ByItsPage);
+            assert_eq!(probation(true, false, pending), Probation::ByItsPage);
+            // Pill runs here, and its hub went away by itself.
+            assert_eq!(probation(false, true, pending), Probation::PutBack);
+        }
+        assert_eq!(probation(true, true, true), Probation::Waits);
+        assert_eq!(probation(true, true, false), Probation::Keep);
     }
 
     #[test]

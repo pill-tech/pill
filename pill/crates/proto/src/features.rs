@@ -219,6 +219,9 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // A step of `onboarding_flow`, so drawn only where that is said too. The
     // node says and asks for the same permissions whatever is said here.
     hidden("onboarding_permissions", "The setup guide's Permissions step, on the Mac Pill runs on"),
+    // The way in alone: leaving another device, or choosing again, is the
+    // desktop shell's and asks nothing of a hub.
+    hidden("onboarding_join", "Connecting this computer to another device's Pill, from the setup guide and Settings"),
     // The app alone: a new thread's first message, written and not sent.
     redpill("settings_search_ask_agent", "A search of Settings handed to an agent, in a new thread not sent until Start"),
     // The app's alone: nothing is asked of the hub for either.

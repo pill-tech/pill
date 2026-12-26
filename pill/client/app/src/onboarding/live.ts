@@ -22,7 +22,7 @@ import { macOf } from "../cua/access";
 import { hasFeature } from "../features";
 import { getPlatform } from "../platform";
 import type { PermissionState } from "../platform/types";
-import { inDesktop } from "../shell/link";
+import { hubIsThisComputer } from "../shell/link";
 import { flowOn } from "./flow/on";
 import { lastSaid, listed, macRows, onMac } from "./flow/mac";
 import type { MacRow } from "./flow/mac";
@@ -140,7 +140,7 @@ export interface MacSetup {
 function useMac(): MacSetup {
   // The screen's own width says nothing of the computer: a window made narrow is on the same Mac (`useThisComputer`
   // takes one for a phone).
-  const here = inDesktop(location.origin, globalThis);
+  const here = hubIsThisComputer();
   const mac = onMac(globalThis.navigator);
   const app = getPlatform().kind === "desktop";
   const workspaces = useRows("workspace", () => ({ kind: "workspace" }));

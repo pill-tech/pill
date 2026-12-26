@@ -3,8 +3,8 @@
 // tests read it with no page. The tour's workspace is a sample and says so on screen; nothing in it is sent anywhere.
 
 /** The setup guide's screens, as the address names them (`#/onboarding/<step>`). Welcome is `#/onboarding`. */
-export type OnboardingStep = "welcome" | "how" | "assistant" | "harnesses" | "permissions" | "devices" | "agent" | "ready";
-export const ONBOARDING_STEPS: readonly OnboardingStep[] = ["welcome", "how", "assistant", "harnesses", "permissions", "devices", "agent", "ready"];
+export type OnboardingStep = "welcome" | "how" | "join" | "assistant" | "harnesses" | "permissions" | "devices" | "agent" | "ready";
+export const ONBOARDING_STEPS: readonly OnboardingStep[] = ["welcome", "how", "join", "assistant", "harnesses", "permissions", "devices", "agent", "ready"];
 
 /** The steps the top bar lists, in order. The tour's welcome and its ideas are one step; the agent mode has none. */
 export type NavStep = "how" | "assistant" | "harnesses" | "devices" | "ready";

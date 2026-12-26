@@ -207,11 +207,7 @@ pub async fn oauth_capture_cancel(window: WebviewWindow, app: AppHandle, id: Str
 
 /// Only the main window, on the hub's own page (`host_proof`'s rule).
 fn checked_caller(window: &WebviewWindow, app: &AppHandle) -> Result<(), String> {
-    let port = {
-        let shell = app.state::<crate::Shell>();
-        let hub = shell.hub.lock().unwrap_or_else(|e| e.into_inner());
-        hub.as_ref().map(|running| running.port).ok_or_else(|| "Pill is not running".to_owned())?
-    };
+    let port = app.state::<crate::Shell>().workspace.port()?;
     let url = window.url().map_err(|_| "no page".to_owned())?;
     if !crate::host_proof::is_allowed_caller(window.label(), &url, port) {
         return Err("not allowed".to_owned());

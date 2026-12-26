@@ -35,7 +35,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, Runtime, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
 use crate::hotkey::{self, Action, Platform, Problem, RegisterError};
-use crate::device_token::Token;
+use crate::workspace::Page;
 use crate::notify::MAIN;
 
 /// The popover's window.
@@ -215,7 +215,8 @@ pub struct Companion {
     pulse: Mutex<(u32, u32)>,
     shown_at: Mutex<Option<Instant>>,
     hidden_at: Mutex<Option<Instant>>,
-    hub: Mutex<Option<(u16, Option<Token>)>>,
+    /// The page the windows show now.
+    page: Mutex<Option<Page>>,
     /// The capabilities added, by port and which of the two (`capabilities`), so a retry adds only what is missing.
     allowed: Mutex<Vec<(u16, usize)>>,
     /// Bumped each time recording starts or ends: a 30s expiry ends only the recording it was set for.
@@ -262,7 +263,7 @@ impl Companion {
             pulse: Mutex::new((0, 0)),
             shown_at: Mutex::new(None),
             hidden_at: Mutex::new(None),
-            hub: Mutex::new(None),
+            page: Mutex::new(None),
             allowed: Mutex::new(Vec::new()),
             recording_turn: AtomicU64::new(0),
             popover_turn: AtomicU64::new(0),
@@ -482,10 +483,11 @@ async fn tray_host() -> bool {
     true
 }
 
-/// The hub is up: the popover may be made for it, and both windows get the companion's IPC.
-pub fn hub_ready<R: Runtime>(app: &AppHandle<R>, port: u16, token: Option<&Token>) {
+/// The page is there: the popover may be made for it, and both windows get the companion's IPC.
+pub fn page_ready<R: Runtime>(app: &AppHandle<R>, page: &Page) {
     let c = app.state::<Companion>();
-    *lock(&c.hub) = Some((port, token.cloned()));
+    let port = page.port;
+    *lock(&c.page) = Some(page.clone());
     let mut allowed = lock(&c.allowed);
     for (i, cap) in capabilities(port).into_iter().enumerate() {
         if allowed.contains(&(port, i)) {
@@ -496,6 +498,21 @@ pub fn hub_ready<R: Runtime>(app: &AppHandle<R>, port: u16, token: Option<&Token
             // The app still runs; Settings shows no Menu Bar rows. A later call adds only what is missing.
             Err(err) => eprintln!("pill-desktop: the companion capability: {err}"),
         }
+    }
+}
+
+/// The page before is going, and what the Menu Bar said of it with it (`workspace`): its counts, its popover, and a
+/// shortcut left recording. On the main thread.
+pub fn page_gone<R: Runtime>(app: &AppHandle<R>) {
+    stop_recording(app);
+    destroy_popover(app);
+    let c = app.state::<Companion>();
+    *lock(&c.page) = None;
+    *lock(&c.pulse) = (0, 0);
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        let _ = tray.set_tooltip(Some(tooltip(0, 0)));
+        #[cfg(target_os = "macos")]
+        let _ = tray.set_title(badge(0));
     }
 }
 
@@ -535,7 +552,7 @@ pub fn allowed_caller(label: &str, url: &Url, port: u16, tray_too: bool) -> bool
 }
 
 fn check<R: Runtime>(app: &AppHandle<R>, window: &WebviewWindow<R>, tray_too: bool) -> Result<(), String> {
-    let port = lock(&app.state::<Companion>().hub).as_ref().map(|(p, _)| *p).ok_or_else(|| "Pill is not running".to_owned())?;
+    let port = lock(&app.state::<Companion>().page).as_ref().map(|page| page.port).ok_or_else(|| "Pill is not running".to_owned())?;
     let url = window.url().map_err(|_| "no page".to_owned())?;
     if allowed_caller(window.label(), &url, port, tray_too) {
         Ok(())
@@ -914,12 +931,13 @@ fn quit<R: Runtime>(app: &AppHandle<R>) {
     app.exit(0);
 }
 
-/// The popover's window, made the first time it is wanted (the hub must be up).
+/// The popover's window, made the first time it is wanted (there must be an app to show in it: `Page::has_app`).
 fn popover<R: Runtime>(app: &AppHandle<R>) -> Option<WebviewWindow<R>> {
     if let Some(w) = app.get_webview_window(TRAY) {
         return Some(w);
     }
-    let (port, token) = lock(&app.state::<Companion>().hub).clone()?;
+    let page = lock(&app.state::<Companion>().page).clone().filter(Page::has_app)?;
+    let port = page.port;
     let url = Url::parse(&format!("{}/#/tray", crate::script::origin(port))).ok()?;
     let builder = WebviewWindowBuilder::new(app, TRAY, WebviewUrl::External(url))
         .title("Pill")
@@ -932,7 +950,7 @@ fn popover<R: Runtime>(app: &AppHandle<R>) -> Option<WebviewWindow<R>> {
         .focused(true)
         .disable_drag_drop_handler()
         // No node id: the popover never gets `__pillHere` or `__pillHostProof`.
-        .initialization_script(crate::script::init_script_in(port, token.as_ref().map(|token| token.as_str()), None, true));
+        .initialization_script(crate::script::init_script_in(&page, None, true));
     let builder = crate::attach_navigation(builder, port);
     let builder = crate::permissions::attach(builder, port);
     match crate::downloads::attach(builder, port).build() {

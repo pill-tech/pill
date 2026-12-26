@@ -69,6 +69,7 @@ import { generalDrawn, generalFinds, wordsFound } from "./find";
 import { ResourcesSection, resourceNames } from "./Resources";
 import { resourceFinds } from "./resourceReach";
 import { offersSignOutHere } from "../shell/link";
+import { CONNECTED_FINDS, ConnectedTo, connectedToDrawn } from "./ConnectedTo";
 import { hasFeature } from "../features";
 import { usePageSections } from "./onPage";
 import { AssistantAvatar, AssistantPicturePlaceholder, useAssistantPicture, useAssistantPictureEdit } from "../assistant/AssistantAvatar";
@@ -868,6 +869,7 @@ function GeneralPage(props: { settings: Row[]; go: GoTo }): JSX.Element {
         <SidebarSections />
         <LSection name="This device" note="Not synced">
           <LRows>
+            <ConnectedTo />
             <LChoice seg name="Appearance" value={shownTheme()} options={THEMES.map(([value, name]) => ({ value, name }))} onChange={(v) => (setTheme(v as Theme), true)} />
             <OpenOnRow />
             <LRow name="Snooze intervals" value={String(snoozePresets().length)} onOpen={() => props.go("general", ["snooze"])} detailKey="general:snooze" />
@@ -916,7 +918,7 @@ export function GeneralArea(props: { path: string[]; go: GoTo; settings: Row[] }
 export function generalIndex(list: Row[] = []): Array<{ words: string; name: string; path: string[] }> {
   return [
     // "Disconnect & sign out this device" only where General draws it: never in the desktop app (`SignOutHere`).
-    ...generalFinds(list, { signOutHere: offersSignOutHere(isConnectOnly(), globalThis.location?.origin ?? "", globalThis), companion: companionOffered() }),
+    ...generalFinds(list, { signOutHere: offersSignOutHere(isConnectOnly(), globalThis.location?.origin ?? "", globalThis), companion: companionOffered(), connected: connectedToDrawn() ? CONNECTED_FINDS : null }),
     // "Sidebar", by the switches' spoken names.
     ...SECTION_SWITCHES.map((k) => ({ name: k.spoken, words: k.words, path: [] })),
     ...snoozePresets().map((p) => ({ name: p.label, words: `snooze ${p.label}`, path: ["snooze", p.id] })),

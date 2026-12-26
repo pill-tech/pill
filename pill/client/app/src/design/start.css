@@ -98,7 +98,7 @@ button.gr:hover{background:var(--u-hover,var(--control-g))}
 .gate.si[data-mode=paper] .si-f:focus-within{--fld-fill:color-mix(in srgb,var(--u-text) 4%,var(--u-control-g))}
 .si-f input{font:var(--u-t-read)}
 .si-f input::placeholder{color:var(--u-text-2);opacity:1}
-.si-s{display:grid;align-items:center;min-height:20px;margin:8px var(--si-in);text-align:start}
+.si-s{display:grid;align-items:center;min-height:20px;margin:8px var(--si-in) 12px;text-align:start}
 .si-s>.gst{max-width:120px}
 .frf{display:block;color:var(--u-text);font:var(--u-t-ui);text-wrap:pretty}
 /* what went wrong with the camera, or with the link that brought this screen back */

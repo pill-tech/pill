@@ -237,7 +237,7 @@ test("a device the address gives no hub: the sign-in page says where to pair, wh
 
     step("an address typed here that gives no hub: said, and the field marked");
     assert.ok(await app.run(submit(".gate form", "input", `http://127.0.0.1:${app.port}`)));
-    await app.until(`document.querySelector('.gate #si-e')?.textContent === 'No workspace at this address'`, 20_000);
+    await app.until(`document.querySelector('.gate #si-e')?.textContent === 'No Pill at this address.'`, 20_000);
     assert.equal(await app.run(`document.querySelector('.gate input').getAttribute('aria-invalid')`), "true");
     // No hub behind this page: the hint stays beside what went wrong.
     assert.equal(await app.run(`document.querySelector('.gate input').getAttribute('aria-describedby')`), "si-e si-h");
@@ -252,7 +252,7 @@ test("a device the address gives no hub: the sign-in page says where to pair, wh
 
     step("no answer");
     assert.ok(await app.run(submit(".gate form", "input", "127.0.0.1:1")));
-    await app.until(`document.querySelector('.gate #si-e')?.textContent === 'No answer from this address'`, 20_000);
+    await app.until(`document.querySelector('.gate #si-e')?.textContent === 'No answer. Check that Pill is open on your other device.'`, 20_000);
     assert.equal(await app.run(`document.querySelector('.gate button[type=submit]').textContent.trim()`), "Try again");
     assert.equal(await app.run(`document.querySelector('.gate input').value`), "127.0.0.1:1", "what was typed is there to try again");
 
@@ -321,7 +321,7 @@ test("a screen the hub serves with no token: not paired yet, where to pair, and 
     const page = await app.page(`http://127.0.0.1:${app.port}/`, { script: HUB_SERVED });
     try {
       await page.until(`!!document.querySelector('.gate #si-e')`, 30_000);
-      assert.equal(await page.run(`document.querySelector('#si-e').textContent`), "This screen isn’t paired yet");
+      assert.equal(await page.run(`document.querySelector('#si-e').textContent`), "Found it. Now paste the pairing link from that device.");
       assert.equal(await page.run(`document.querySelector('#si-h').textContent.trim()`), "Make a pairing link in Settings, Devices on a signed-in screen");
       assert.equal(await page.run(`document.querySelector('.gate input').getAttribute('aria-describedby')`), "si-e si-h");
       assert.doesNotMatch(await page.run(`document.querySelector('.gate').textContent`), /·/);
@@ -337,12 +337,12 @@ test("a screen the hub serves with no token: not paired yet, where to pair, and 
     step("a link opened in the same tab: the pairing screen, for that link");
     const tab = await app.page(`http://127.0.0.1:${app.port}/`, { script: HUB_SERVED });
     try {
-      await tab.until(`document.querySelector('#si-e')?.textContent === 'This screen isn’t paired yet'`, 30_000);
+      await tab.until(`document.querySelector('#si-e')?.textContent === 'Found it. Now paste the pairing link from that device.'`, 30_000);
       await tab.run(`location.hash = '#k=hubkey&t=pt_opened'; true`);
       await tab.until(`!!document.querySelector('.gate .gpr')`, 10_000);
       assert.equal(await tab.run(`location.hash`), "", "gone from the address before the hub answers");
       // Not reached (this stand-in hub has no feed at "/"): said with Retry, and the link it tries is the new one.
-      await tab.until(`document.querySelector('#si-e')?.textContent === 'Hub unreachable'`, 30_000);
+      await tab.until(`document.querySelector('#si-e')?.textContent === 'No answer'`, 30_000);
       assert.equal(await tab.run(`location.hash`), "", "the link leaves the address as soon as it is read");
     } finally {
       await tab.close();
@@ -393,7 +393,7 @@ test("the phone app: the code is scanned first, the field a press away and ready
       assert.deepEqual(await page.run(buttons), ["Continue", "Scan QR code"]);
       assert.equal(await page.run(`document.querySelector('.gate input').getAttribute('aria-describedby')`), "si-h");
       assert.ok(await page.run(submit(".gate form", "input", "127.0.0.1:1")));
-      await page.until(`document.querySelector('.gate #si-e')?.textContent === 'No answer from this address'`, 20_000);
+      await page.until(`document.querySelector('.gate #si-e')?.textContent === 'No answer. Check that Pill is open on your other device.'`, 20_000);
       assert.equal(await page.run(`document.querySelector('.gate input').value`), "127.0.0.1:1");
       await page.run(pressed("Scan QR code"));
       await page.until(`window.__scans === 2 && !document.querySelector('.gate #si-e')`);
@@ -404,12 +404,12 @@ test("the phone app: the code is scanned first, the field a press away and ready
       await page.run(`(() => { const f = window.fetch; window.fetch = (u, o) => String(u?.url ?? u).endsWith('/pill.json') ? new Promise((r) => { window.__answer = () => { window.fetch = f; r(new Response('', { status: 404 })); }; }) : f(u, o); return true; })()`);
       const off = `[...document.querySelectorAll('.gate .gc button')].map((b) => b.disabled)`;
       assert.ok(await page.run(submit(".gate form", "input", "127.0.0.1:1")));
-      await page.until(`!!window.__answer && document.querySelector('.gate button[aria-busy=true]')?.textContent.trim() === 'Connecting…'`);
+      await page.until(`!!window.__answer && document.querySelector('.gate button[aria-busy=true]')?.textContent.trim() === 'Connecting'`);
       assert.deepEqual(await page.run(off), [true, true]);
       await page.run(pressed("Scan QR code"));
       assert.equal(await page.run(`window.__scans`), 2, "a press then opens no camera");
       await page.run(`(window.__answer(), true)`);
-      await page.until(`document.querySelector('.gate #si-e')?.textContent === 'No workspace at this address'`);
+      await page.until(`document.querySelector('.gate #si-e')?.textContent === 'No Pill at this address.'`);
       assert.deepEqual(await page.run(off), [false, false], "answered, both are there again");
     } finally {
       await page.close();
@@ -447,12 +447,13 @@ test("the phone app: the code is scanned first, the field a press away and ready
     }
 
     step("a scanned link whose hub is not reached: Retry, and Cancel back to the start, with nothing kept");
-    const link = `http://127.0.0.1:1/#k=hpk_0123456789abcdef0123&t=pt_scanned`;
+    // (Not this machine's own address: on a phone that is a link that only works where it was made, said as such.)
+    const link = `https://pill.invalid/#k=hpk_0123456789abcdef0123&t=pt_scanned`;
     const lost = await open(`?scan=${encodeURIComponent(link)}`);
     try {
       await lost.until(`!!document.querySelector('.gate form')`, 30_000);
       await lost.run(pressed("Scan QR code"));
-      await lost.until(`document.querySelector('#si-e')?.textContent === 'Hub unreachable'`, 30_000);
+      await lost.until(`document.querySelector('#si-e')?.textContent === 'No answer'`, 30_000);
       assert.deepEqual(await lost.run(buttons), ["Retry", "Cancel"]);
       await lost.run(pressed("Cancel"));
       await lost.until(`!!document.querySelector('.gate form')`, 10_000);
@@ -529,7 +530,7 @@ test("the phone app: a second tap where Continue was confirms no relay unread, a
         await tap(at);
         await app.until(`window.__clicks.length === 2`);
         const [first, second] = await app.run(`window.__clicks`);
-        assert.deepEqual([first.on, second.on], ["Continue", "Connect via this relay"], "Connect stands where Continue did");
+        assert.deepEqual([first.on, second.on], ["Continue", "Connect"], "Connect stands where Continue did");
         assert.ok(first.real && second.real, "taps, not scripted clicks");
         if (second.at - (await app.run(`window.__asked`)) < 450) break;
         assert.ok(tries < 5, "no second tap landed in time");
@@ -541,7 +542,7 @@ test("the phone app: a second tap where Continue was confirms no relay unread, a
 
       step(`${width} x ${height}: read, then Connect`);
       await tap(at);
-      await app.until(`document.querySelector('#si-e')?.textContent === 'Hub unreachable'`, 30_000);
+      await app.until(`document.querySelector('#si-e')?.textContent === 'No answer'`, 30_000);
       const dials = await app.run(`window.__dials`);
       assert.ok(dials.length > 0 && dials.every((u) => u.startsWith("ws://127.0.0.1:1/")), `the relay it names was dialled, and no other: ${JSON.stringify(dials)}`);
     }

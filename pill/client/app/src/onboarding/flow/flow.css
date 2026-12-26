@@ -54,6 +54,38 @@
 .ofl .big .ofl-lede{max-width:30ch;margin-top:24px;font-size:20px;line-height:29px}
 .ofl-pane.big>.ofl-acts{position:static;padding:32px 0 0;background:none}
 
+/* Pill on another device already: a line under what there is to do, never a third button; and how a choice goes */
+.ofl .big>.ofl-acts{flex-wrap:wrap}
+.ofl .ofl-have,.ofl .ofl-under{flex:1 0 100%}
+.ofl .ofl-have{display:block;width:fit-content;flex-grow:0;margin-top:14px;color:var(--u-text-2);font:400 14px/20px var(--u-sans);text-decoration:none;white-space:nowrap}
+.ofl .ofl-have>b{color:var(--u-text);font-weight:600}
+:root[data-kbd] .ofl .ofl-have:focus-visible{color:var(--u-text)}
+@media (hover:hover){.ofl .ofl-have:hover{color:var(--u-text)}}
+.ofl .ofl-under{min-height:20px;margin-top:8px}
+.ofl .ofl-under>p{margin:0;font:var(--u-t-ui)}
+
+/* ---------- connecting to another device ---------- */
+.ofl .ofl-at{justify-content:flex-start;margin-top:14px;font:600 15px/20px var(--u-sans)}
+.ofl .ofl-at>b{font-weight:600}
+.ofl .ofl-link{margin-top:28px}
+/* (over the name's own, below) */
+.ofl .ofl-name.ofl-link>input{font:500 17px/24px var(--u-sans);letter-spacing:0;text-overflow:ellipsis}
+.ofl .ofl-link>input::placeholder{color:var(--u-text-2);opacity:1}
+/* the link is left to right; the words where there is none yet are the page's */
+.ofl .ofl-link>input:placeholder-shown{direction:inherit}
+.ofl .ofl-link>input:read-only{color:var(--u-text-2)}
+.ofl .ofl-sweep{display:block;max-width:160px;margin-top:9px}
+.ofl .ofl-lede+.ofl-sweep{margin-top:20px}
+.ofl .ofl-b{color:var(--u-text);font-weight:600;overflow-wrap:anywhere}
+.ofl #ofl-join-s{display:block;text-wrap:balance}
+.ofl .ofl-left{margin-top:20px;color:var(--u-text-2);font:var(--u-t-ui)}
+.ofl .ofl-left+.ofl-sweep{margin-top:14px}
+.ofl .ofl-relay{--si-in:18px;margin-top:28px}
+/* in the question before it, which stands outside the guide */
+.ofl-stops{margin-top:16px}
+/* a quiet one alone: its word on the edge the rest is on */
+@media (min-width:700px){.ofl .ofl-acts>.onb-btn.q:only-child{margin-inline-start:-18px}}
+
 /* ---------- fields: one shape, one tone, no edge ---------- */
 .ofl-cp,.ofl-name{display:flex;align-items:center;gap:4px;border-radius:999px;background:var(--u-control-g);transition:background-color .14s linear}
 .ofl-cp{width:min(100%,400px);height:56px;margin-top:36px;padding:0 6px 0 22px}
@@ -163,6 +195,9 @@
   @keyframes ofl-in{from{opacity:0;translate:0 14px}}
   :root:not([data-u-still]) .ofl-seat{transition:opacity .3s linear .7s}
   :root:not([data-u-still]) .ofl-seat[data-on]{transition:opacity .4s linear .35s}
+  :root:not([data-u-still]) .ofl-bar{transition:background-color .3s linear}
+  /* left empty for another screen: gone with its own, never seen where the next one's room would put it */
+  :root:not([data-u-still]) .ofl-seat[data-left]{transition:none}
   :root:not([data-u-still]) .ofl-flat{transition:transform .8s cubic-bezier(.22,1,.36,1),width .8s cubic-bezier(.22,1,.36,1),height .8s cubic-bezier(.22,1,.36,1),opacity .3s linear}
   :root:not([data-u-still]) .ofl-flat>i{transition:translate .5s cubic-bezier(.22,1,.36,1)}
 }
@@ -183,7 +218,7 @@
   /* what is only read or named stands at the foot, and the capsule has all that is left over it */
   .ofl-main:is([data-step=assistant],[data-step=ready])>.ofl-room{flex:1 1 0;height:auto;min-height:30vh}
   .ofl-main:is([data-step=assistant],[data-step=ready])>.ofl-pane{flex:none}
-  .ofl-main:is([data-step=harnesses],[data-step=permissions],[data-step=devices],[data-step=agent])>.ofl-room{height:32vh}
+  .ofl-main:is([data-step=join],[data-step=harnesses],[data-step=permissions],[data-step=devices],[data-step=agent])>.ofl-room{height:32vh}
   .ofl-pane{flex:1 0 auto;height:auto;padding-inline:var(--ofl-edge);overflow:visible;-webkit-mask-image:none;mask-image:none}
   .ofl-pane.big{flex:none}
   .ofl-body{min-height:0;padding-top:8px}
@@ -192,6 +227,13 @@
   .ofl .big .ofl-h{font-size:72px}
   .ofl .big .ofl-lede{max-width:none}
   .ofl-main:not([data-step=welcome])~.ofl-bar{background:var(--u-ground)}
+  /* its words stand where capsules are still leaving: they come in once those are off them, on the way in alone */
+  @media (prefers-reduced-motion:no-preference){
+    :root:not([data-u-still]) .ofl-pane[data-in]>.ofl-body>*{animation-delay:.26s}
+    :root:not([data-u-still]) .ofl-pane[data-in]>.ofl-body>:nth-child(2){animation-delay:.3s}
+    :root:not([data-u-still]) .ofl-pane[data-in]>.ofl-body>:nth-child(3){animation-delay:.35s}
+    :root:not([data-u-still]) .ofl-pane[data-in]>.ofl-body>:nth-child(n+4){animation-delay:.39s}
+  }
 }
 @media (max-width:699px){
   .onb.ofl{--ofl-edge:20px;--ofl-bar:56px}
@@ -204,12 +246,21 @@
   .ofl-cp{width:100%;margin-top:22px}
   .ofl-name{margin-top:22px}
   .ofl-main>.ofl-room{height:30vh}
-  .ofl-main:is([data-step=harnesses],[data-step=permissions],[data-step=devices],[data-step=agent])>.ofl-room{height:20vh}
+  .ofl-main:is([data-step=join],[data-step=harnesses],[data-step=permissions],[data-step=devices],[data-step=agent])>.ofl-room{height:20vh}
+  /* in a column a full row is a full height: each as tall as it is, under the one before it */
+  .ofl .big>.ofl-acts{flex-wrap:nowrap}
+  .ofl .ofl-have{flex:none;align-self:center}
+  .ofl .ofl-under{flex:none;text-align:center}
+  .ofl .ofl-have{margin-top:6px}
+  .ofl .ofl-under>.ofl-sweep{margin-inline:auto}
+  .ofl .ofl-link{margin-top:22px}
   .ofl .ofl-acts{margin-top:auto;padding:28px 0 calc(16px + var(--u-safe-b,0px))}
   .ofl .ofl-acts .onb-btn{height:52px}
   .ofl .ofl-acts .onb-btn:is(.pri,:only-of-type){flex:1}
   .ofl-pane.big>.ofl-acts{flex-direction:column;align-items:stretch;padding:20px 0 calc(8px + var(--u-safe-b,0px))}
   .ofl-pane.big>.ofl-acts .onb-btn.pri{flex:none}
+  /* how a choice goes is the last thing on the page: clear of the window's foot */
+  .ofl-pane.big:has(.ofl-under)>.ofl-acts{padding-bottom:calc(24px + var(--u-safe-b,0px))}
   .ofl-steps{flex:1;justify-content:center;gap:0}
   .ofl-st{padding:0 10px}
   /* four steps do not fit beside Back and Later: the one it is on, and its count */
@@ -242,6 +293,16 @@ html[data-u-kb] .ofl .ofl-acts{position:static}
   .ofl .ofl-ideas>.onb-chip,.ofl :is(.onb-hr,.ofl-kv) .onb-btn.sm,.ofl .onb-hx .onb-btn.q.onb-way,.ofl .acx .acx-one :is(.u-btn,.btn.acx-go){height:44px}
   .ofl .ofl-pic{width:44px;height:44px}
   .ofl .ofl-quiet{height:44px}
+  .ofl .ofl-have{padding-block:12px;margin-top:2px}
+  @media (max-width:699px){.ofl .ofl-have{margin-top:-6px}}
+}
+
+/* a short phone: tighter under the words, so the line is on the screen as it opens; little of it is the capsules', which
+   pass closer to each other the lower their room is */
+@media (max-width:699px) and (max-height:700px){
+  .ofl-main[data-step=welcome]:has(.ofl-have)>.ofl-room{min-height:39vh}
+  .ofl-pane.big:has(.ofl-have) .ofl-cp{margin-top:16px}
+  .ofl-pane.big:has(.ofl-have)>.ofl-acts{padding:16px 0 var(--u-safe-b,0px)}
 }
 
 /* a short window: the words start higher, so what is under them is on it */
@@ -261,6 +322,11 @@ html[data-u-kb] .ofl .ofl-acts{position:static}
   .ofl .ofl-st[aria-current=step]{background:Highlight;color:HighlightText}
   .ofl .ofl-st[aria-current=step]>.ofl-n{color:HighlightText}
   .ofl :is(.ofl-cp,.ofl-name){border:1px solid ButtonBorder}
+  .ofl .ofl-sweep{background:GrayText}
+  .ofl .ofl-sweep>.sytf{background:CanvasText}
+  .ofl .ofl-have{color:LinkText}
+  .ofl .ofl-have>b{color:LinkText;text-decoration:underline}
+  .ofl .ofl-relay .gkv{border:1px solid CanvasText}
   :root[data-kbd] .ofl :is(.ofl-cp,.ofl-name):has(>input:focus-visible){border-color:Highlight}
   .ofl .onb-hr>:is(.pg,.ic.pg){color:CanvasText}
   .ofl :is(.onb-hr,.ofl-kv>div,.ofl-pair,.ofl-prompt,.onb-relay),.ofl-seat{border:1px solid CanvasText}

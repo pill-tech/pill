@@ -99,7 +99,7 @@ test("Cancel on the pairing screens", async (t) => {
       await use(page);
     });
   try {
-    await t.test("Connecting to hub…, its address still asked: the ask is aborted, no line is opened", () =>
+    await t.test("Connecting, its address still asked: the ask is aborted, no line is opened", () =>
       at("holdask=1", async (page) => {
         await page.until(`__net.asks.length === 1 && ${pairing("asking")} && !!${CANCEL}`, 20_000);
         await pressCancel(page);
@@ -111,7 +111,7 @@ test("Cancel on the pairing screens", async (t) => {
         assert.deepEqual(await page.run(`({ aborted: __net.asks[0].aborted, lines: __net.lines.length, hash: location.hash })`), { aborted: true, lines: 0, hash: "" });
       }));
 
-    await t.test("Connecting to hub…, its line still opening: closed, and an open already queued sends no token", () =>
+    await t.test("Connecting, its line still opening: closed, and an open already queued sends no token", () =>
       at("", async (page) => {
         await page.until(`__net.lines.length === 1 && ${pairing("asking")} && !!${CANCEL}`, 20_000);
         await pressCancel(page);
@@ -176,8 +176,14 @@ test("Cancel on the pairing screens", async (t) => {
           await wait(400);
           const now = await page.run(`({ kept: __net.kept.map((c) => c.device), lines: __net.lines.length, closed: __net.lines[0].closed })`);
           assert.equal(now.closed, 1, `${steps} steps in: the first line is closed either way`);
-          if (now.lines === 2) {
-            assert.deepEqual(now.kept, [], `${steps} steps in: replaced, so the first signs nothing in`);
+          if (!now.kept.length) {
+            // The approval had been read when it was replaced: the device it made is signed out, on a line that says only that.
+            const said = await page.run(`(__net.lines.slice(1).forEach((l) => l.open()), __net.lines.slice(1).map((l) => l.sent.map((f) => [f.t, f.name ?? "", f.token ?? f.args.device])))`);
+            const out = [["hello", "", "token-1"], ["cmd", "device.revoke", "dev_1"]];
+            const asks = said.filter((l) => l[0][0] === "pair");
+            assert.equal(asks.length, 1, `${steps} steps in: one newer pairing: ${J(said)}`);
+            assert.equal(asks[0][0][2], "pd_two");
+            assert.deepEqual(said.filter((l) => l[0][0] !== "pair"), now.lines === 3 ? [out] : [], `${steps} steps in: ${J(said)}`);
             replaced++;
           } else assert.ok(now.kept.length > 0 && now.kept.every((d) => d === "dev_1"), `${steps} steps in: approved first: ${J(now)}`);
         });
@@ -232,7 +238,7 @@ test("Cancel on the pairing screens", async (t) => {
         });
       }
       assert.deepEqual(after.slice(0, 2), [NOTHING, NOTHING]);
-      assert.equal(after[2].said, "Pairing was denied", "a step later the refusal had been said: the second was the moment between");
+      assert.equal(after[2].said, "Denied on your other device.", "a step later the refusal had been said: the second was the moment between");
     });
 
     await t.test("the same link opened again while it connects and while it waits: left to it, and its approval signs in", () =>
@@ -254,7 +260,7 @@ test("Cancel on the pairing screens", async (t) => {
       at("", async (page) => {
         await page.until(`__net.lines.length === 1`, 20_000);
         await page.run(`(__net.lines[0].fail(), true)`);
-        await page.until(`document.querySelector('#si-e')?.textContent === 'Hub unreachable'`);
+        await page.until(`document.querySelector('#si-e')?.textContent === 'No answer'`);
         await page.run(`(__open("pd_one"), true)`);
         await page.until(`__net.lines.length === 2 && ${pairing("asking")}`);
       }));
@@ -270,14 +276,14 @@ test("Cancel on the pairing screens", async (t) => {
         await page.until(pairing("waiting"));
         assert.deepEqual(await page.run(stands), first);
         await page.run(`(__net.lines[0].fail(), true)`);
-        await page.until(`document.querySelector('#si-e')?.textContent === 'Hub unreachable'`);
+        await page.until(`document.querySelector('#si-e')?.textContent === 'No answer'`);
         assert.deepEqual(await page.run(stands), first);
       }));
 
     await t.test("a refusal nobody cancelled is still said", () =>
       waiting("", async (page) => {
         await page.run(`(__net.lines[0].deny(), true)`);
-        await page.until(`document.querySelector('#si-e')?.textContent === 'Pairing was denied'`);
+        await page.until(`document.querySelector('#si-e')?.textContent === 'Denied on your other device.'`);
         assert.equal(await page.run(`__net.kept.length`), 0);
       }));
 
@@ -357,7 +363,7 @@ test("a second press where Continue, Retry or Connect was gives nothing up; a la
       tries: 2,
     },
     // On a desktop the relay's question stands higher than what follows: Cancel comes over the lower part of Connect.
-    ...[DESKTOP, LANDSCAPE].map((size) => ({ size, ...RELAY, low: size === DESKTOP, press: "Connect via this relay", make: () => app.until(`!!document.querySelector('[data-relay-confirm]')`), tries: 1 })),
+    ...[DESKTOP, LANDSCAPE].map((size) => ({ size, ...RELAY, low: size === DESKTOP, press: "Connect", make: () => app.until(`!!document.querySelector('[data-relay-confirm]')`), tries: 1 })),
   ];
   try {
     await app.send("Page.addScriptToEvaluateOnNewDocument", { source: NET });

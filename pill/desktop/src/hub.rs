@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use crate::device_token::{Token, TokenStore};
+use crate::device_token::{Token, TokenStore, LOCAL};
 
 /// How long the hub gets to come up. Only a migration that keeps
 /// advancing (its step or its ticks moving on `/healthz`) pushes it back:
@@ -444,13 +444,13 @@ pub fn boot(data: &Path, programs: &Programs) -> Result<Running, String> {
 /// none is made that could not be kept, nor while the store cannot say
 /// whether it holds one: unlocked, the next launch signs in by itself.
 fn sign_in(data: &Path, programs: &Programs, env: &[(String, String)]) -> Result<Token, String> {
-    let store = crate::device_token::native(data);
+    let store = crate::device_token::native(data, LOCAL);
     sign_in_with(data, store.as_deref(), programs, env)
 }
 
 fn sign_in_with(data: &Path, store: Option<&dyn TokenStore>, programs: &Programs, env: &[(String, String)]) -> Result<Token, String> {
     let line = |line: &str| say(data, line);
-    let kept = crate::device_token::find(data, store, &line);
+    let kept = crate::device_token::find(data, LOCAL, store, &line);
     let reset = || run_once(&programs.hub, &["get", "rows", r#"{"kind":"device"}"#], env, data).is_ok_and(|out| none_paired(&out));
     if let Some(token) = kept.token.as_ref().filter(|_| !reset()) {
         return Ok(token.clone());
@@ -466,7 +466,7 @@ fn sign_in_with(data: &Path, store: Option<&dyn TokenStore>, programs: &Programs
             // Tried just now, so this is rare (a full disk, a store locked
             // since): the token still opens this window, and another device
             // can be paired in it.
-            if let Err(why) = crate::device_token::keep(data, store, &token, &line) {
+            if let Err(why) = crate::device_token::keep(data, LOCAL, store, &token, &line) {
                 say(data, &format!("this computer's device token could not be kept, and is good until Pill quits. Pair another device before then, or stop the hub after and run `pill-hub reset-devices`: {why}"));
             }
             Ok(token)
@@ -975,6 +975,9 @@ mod tests {
             fn store(&self, _data: &Path, _token: &str) -> Result<(), crate::device_token::Fault> {
                 Err(crate::device_token::Fault::Refused("it is locked".into()))
             }
+            fn delete(&self, _data: &Path) -> Result<(), crate::device_token::Fault> {
+                Err(crate::device_token::Fault::Refused("it is locked".into()))
+            }
         }
         for reads in [false, true] {
             let (dir, programs) = stand_in_hub(&format!("locked-{reads}"), r#"{"ok":true,"result":[]}"#, r#"{"ok":true,"device":"dev_1","token":"ab12"}"#);
@@ -984,6 +987,22 @@ mod tests {
             assert!(!dir.join("device-token").exists());
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    /// Connecting this computer to another device stops the hub this app
+    /// started, and never one another copy of the app runs.
+    #[cfg(unix)]
+    #[test]
+    fn an_adopted_hub_is_left_running() {
+        let mut theirs = Command::new("sleep").arg("30").spawn().unwrap();
+        Running { port: 1, token: None, at_start: None, child: None }.stop();
+        assert!(matches!(theirs.try_wait(), Ok(None)), "still running");
+        theirs.kill().unwrap();
+        theirs.wait().unwrap();
+        let ours = Command::new("sleep").arg("30").spawn().unwrap();
+        let pid = ours.id() as i32;
+        Running { port: 1, token: None, at_start: None, child: Some(ours) }.stop();
+        assert!(!alive(pid));
     }
 
     /// `PILL_HUB_DEMO_SEATS` turns off what asks for a paired device: the

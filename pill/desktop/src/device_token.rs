@@ -30,15 +30,26 @@ use std::path::{Path, PathBuf};
 
 use zeroize::Zeroizing;
 
-/// The item's service (macOS, Linux) or the start of its target (Windows).
-#[cfg_attr(not(any(target_os = "macos", target_os = "linux", windows)), allow(dead_code))]
-const SERVICE: &str = "pill-desktop-device-token";
-/// The label an item is kept under where the store shows one.
+/// Which of this computer's two tokens: each its own item in the store, and
+/// its own file where there is none. Nothing done to one touches the other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(not(any(target_os = "macos", target_os = "linux", windows, test)), allow(dead_code))]
-const LABEL: &str = "Pill Desktop Device Token";
-/// The file an earlier Pill kept the token in, and where it goes when no
-/// store can keep it.
-const FILE: &str = "device-token";
+pub struct Slot {
+    /// The item's service (macOS, Linux) or the start of its target (Windows).
+    service: &'static str,
+    /// The label an item is kept under where the store shows one.
+    label: &'static str,
+    /// The file the token goes to when no store can keep it (an earlier Pill
+    /// kept the hub's here in it).
+    file: &'static str,
+    /// What the log calls it.
+    said: &'static str,
+}
+
+/// For the hub on this computer.
+pub const LOCAL: Slot = Slot { service: "pill-desktop-device-token", label: "Pill Desktop Device Token", file: "device-token", said: "this computer's device token" };
+/// For the device this computer is connected to (`workspace`).
+pub const CONNECTED: Slot = Slot { service: "pill-desktop-connected-token", label: "Pill Desktop Connected Token", file: "connected-token", said: "this computer's sign-in to the other device" };
 
 /// What is kept in a store before this computer is paired, to see that it
 /// can be ([`ready`]): no device's token, and read as none.
@@ -72,28 +83,31 @@ pub trait TokenStore {
     fn read(&self, data: &Path) -> Result<Option<Token>, Fault>;
     /// Keeps `token` for `data`, over any it held.
     fn store(&self, data: &Path, token: &str) -> Result<(), Fault>;
+    /// Lets go of the token it holds for `data`; fine when it holds none.
+    fn delete(&self, data: &Path) -> Result<(), Fault>;
 }
 
 /// The store of this OS; None where there is none, or it is turned off for
 /// this folder ([`chosen`]).
-pub fn native(data: &Path) -> Option<Box<dyn TokenStore>> {
+pub fn native(data: &Path, slot: Slot) -> Option<Box<dyn TokenStore>> {
     if !chosen(std::env::var("PILL_KEYCHAIN").ok().as_deref(), is_temporary(data)) {
         return None;
     }
     #[cfg(target_os = "macos")]
     {
-        Some(Box::new(macos::LoginKeychain))
+        Some(Box::new(macos::LoginKeychain(slot)))
     }
     #[cfg(target_os = "linux")]
     {
-        Some(Box::new(SecretTool::from_env()))
+        Some(Box::new(SecretTool::from_env(slot)))
     }
     #[cfg(windows)]
     {
-        Some(Box::new(windows::CredentialManager))
+        Some(Box::new(windows::CredentialManager(slot)))
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     {
+        let _ = slot;
         None
     }
 }
@@ -134,7 +148,7 @@ fn folder(data: &Path) -> String {
 }
 
 /// The item's account, on macOS and Linux: the data folder.
-#[cfg_attr(not(any(target_os = "macos", target_os = "linux", test)), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux", all(unix, test))), allow(dead_code))]
 fn account(data: &Path) -> Result<String, Fault> {
     let account = format!("pill-desktop:{}", folder(data));
     if account.contains(char::is_control) {
@@ -163,18 +177,18 @@ pub struct Kept {
 /// The token kept for `data`. One in a file (an earlier Pill's, or one kept
 /// where there was no store) is the newest there is, and is moved into the
 /// store. `say` writes a line to the log: never a token.
-pub fn find(data: &Path, store: Option<&dyn TokenStore>, say: &dyn Fn(&str)) -> Kept {
-    let file = data.join(FILE);
+pub fn find(data: &Path, slot: Slot, store: Option<&dyn TokenStore>, say: &dyn Fn(&str)) -> Kept {
+    let (file, said) = (data.join(slot.file), slot.said);
     let text = std::fs::read_to_string(&file).ok().map(Zeroizing::new);
     let in_file = text.map(|text| Zeroizing::new(text.trim().to_owned())).filter(|text| !text.is_empty());
     match (in_file, store) {
         (Some(token), Some(store)) => {
             match keep_in(store, data, &token) {
-                Ok(()) => drop_file(data, say),
+                Ok(()) => drop_file(data, slot, say),
                 Err(why) => {
                     // The only copy there is: it stays, its owner's alone.
                     owner_only(&file, say);
-                    say(&format!("this computer's device token stays in {}, a file of its owner's alone, until the {} can keep it: {why}", file.display(), store.name()));
+                    say(&format!("{said} stays in {}, a file of its owner's alone, until the {} can keep it: {why}", file.display(), store.name()));
                 }
             }
             Kept { token: Some(token), unread: None }
@@ -183,7 +197,7 @@ pub fn find(data: &Path, store: Option<&dyn TokenStore>, say: &dyn Fn(&str)) -> 
         (None, Some(store)) => match store.read(data) {
             Ok(token) => Kept { token: token.filter(|token| token.as_str() != UNPAIRED), unread: None },
             Err(why) => {
-                say(&format!("this computer's device token could not be read from the {}: {why}", store.name()));
+                say(&format!("{said} could not be read from the {}: {why}", store.name()));
                 let unread = matches!(why, Fault::Refused(_)).then(|| format!("the {} could not be read: {why}", store.name()));
                 Kept { token: None, unread }
             }
@@ -207,20 +221,30 @@ pub fn ready(data: &Path, store: Option<&dyn TokenStore>) -> Result<(), String> 
 /// Keeps a new token for `data`: in the store, or, where there is none, in
 /// the file only its owner may read, saying so. One the store there is
 /// refused is kept nowhere.
-pub fn keep(data: &Path, store: Option<&dyn TokenStore>, token: &str, say: &dyn Fn(&str)) -> Result<(), String> {
-    let file = data.join(FILE);
+pub fn keep(data: &Path, slot: Slot, store: Option<&dyn TokenStore>, token: &str, say: &dyn Fn(&str)) -> Result<(), String> {
+    let file = data.join(slot.file);
     let none = match store.map(|store| (store.name(), keep_in(store, data, token))) {
         Some((_, Ok(()))) => {
             // Any older one in a file is this one's no longer.
-            drop_file(data, say);
+            drop_file(data, slot, say);
             return Ok(());
         }
         Some((name, Err(Fault::Refused(why)))) => return Err(format!("the {name} does not keep it: {why}")),
         Some((name, Err(Fault::Absent(why)))) => format!("there is no {name} here: {why}"),
         None => "no system key store is used here".into(),
     };
-    say(&format!("this computer's device token is kept in {}, a file of its owner's alone: {none}", file.display()));
+    say(&format!("{} is kept in {}, a file of its owner's alone: {none}", slot.said, file.display()));
     crate::hub::write_secret(&file, token)
+}
+
+/// Lets go of the token kept for `data`, in the store and in the file. Err:
+/// the store there is did not let go of it.
+pub fn forget(data: &Path, slot: Slot, store: Option<&dyn TokenStore>, say: &dyn Fn(&str)) -> Result<(), String> {
+    drop_file(data, slot, say);
+    match store.map(|store| (store.name(), store.delete(data))) {
+        Some((name, Err(Fault::Refused(why)))) => Err(format!("the {name} still holds {}: {why}", slot.said)),
+        _ => Ok(()),
+    }
 }
 
 /// Kept in `store` and read back the same, or why not.
@@ -250,8 +274,8 @@ fn owner_only(file: &Path, say: &dyn Fn(&str)) {
 fn owner_only(_file: &Path, _say: &dyn Fn(&str)) {}
 
 /// The file gone, and what a write cut off may have left beside it.
-fn drop_file(data: &Path, say: &dyn Fn(&str)) {
-    for path in [data.join(FILE), data.join(FILE).with_extension("tmp")] {
+fn drop_file(data: &Path, slot: Slot, say: &dyn Fn(&str)) {
+    for path in [data.join(slot.file), data.join(slot.file).with_extension("tmp")] {
         match std::fs::remove_file(&path) {
             Err(err) if err.kind() != std::io::ErrorKind::NotFound => say(&format!("{} could not be deleted: {err}", path.display())),
             _ => {}
@@ -306,13 +330,20 @@ mod macos {
     use core_foundation::string::{CFString, CFStringRef};
     use zeroize::Zeroizing;
 
-    use super::{account, one_at_a_time, Fault, Token, TokenStore, LABEL, SERVICE};
+    use super::{account, one_at_a_time, Fault, Slot, Token, TokenStore, LOCAL};
 
-    /// The item's service. Not [`SERVICE`], the name a build that was never
-    /// released kept it under through `/usr/bin/security`: an item trusts
-    /// the program that made it, so one of that name lets any program read
-    /// it. It is deleted wherever it is found, never read or written over.
-    const OURS: &str = "pill-desktop-device-token.app";
+    /// The item's service. For the hub here not [`LOCAL`]'s own, the name a
+    /// build that was never released kept it under through
+    /// `/usr/bin/security`: an item trusts the program that made it, so one
+    /// of that name lets any program read it. It is deleted wherever it is
+    /// found, never read or written over.
+    fn ours(slot: Slot) -> &'static str {
+        if slot == LOCAL {
+            "pill-desktop-device-token.app"
+        } else {
+            slot.service
+        }
+    }
     /// How long the keychain may take to answer. It asks nobody anything
     /// ([`unasked`]), so it answers at once unless something is wrong.
     const ANSWERS_IN: Duration = Duration::from_secs(20);
@@ -346,7 +377,7 @@ mod macos {
     }
 
     /// One item, looked up by its exact service and account.
-    pub struct LoginKeychain;
+    pub struct LoginKeychain(pub Slot);
 
     /// One of Security.framework's own constants.
     fn named(constant: CFStringRef) -> CFString {
@@ -440,12 +471,14 @@ mod macos {
         }
 
         fn read(&self, data: &Path) -> Result<Option<Token>, Fault> {
-            let account = account(data)?;
+            let (account, slot) = (account(data)?, self.0);
             unasked(move || {
-                let _ = delete(SERVICE, &account);
+                if slot == LOCAL {
+                    let _ = delete(slot.service, &account);
+                }
                 // SAFETY: reads the framework's constants.
                 let (gives, limit, one) = unsafe { (kSecReturnData, kSecMatchLimit, kSecMatchLimitOne) };
-                let query = item(OURS, &account, &[(gives, CFBoolean::true_value().as_CFType()), (limit, named(one).as_CFType()), never_asks()]);
+                let query = item(ours(slot), &account, &[(gives, CFBoolean::true_value().as_CFType()), (limit, named(one).as_CFType()), never_asks()]);
                 let mut found: CFTypeRef = std::ptr::null();
                 // SAFETY: the query outlives the call; on success `found` is
                 // ours to release.
@@ -467,12 +500,12 @@ mod macos {
         /// program made would go on letting that program read it. Made with
         /// no access named, it trusts the program that makes it, alone.
         fn store(&self, data: &Path, token: &str) -> Result<(), Fault> {
-            let (account, token) = (account(data)?, Zeroizing::new(token.to_owned()));
+            let (account, slot, token) = (account(data)?, self.0, Zeroizing::new(token.to_owned()));
             unasked(move || {
-                delete(OURS, &account)?;
+                delete(ours(slot), &account)?;
                 // SAFETY: reads the framework's constants.
                 let (label, value) = unsafe { (kSecAttrLabel, kSecValueData) };
-                let new = item(OURS, &account, &[(label, CFString::new(LABEL).as_CFType()), (value, CFData::from_buffer(token.as_bytes()).as_CFType()), never_asks()]);
+                let new = item(ours(slot), &account, &[(label, CFString::new(slot.label).as_CFType()), (value, CFData::from_buffer(token.as_bytes()).as_CFType()), never_asks()]);
                 // SAFETY: the dictionary outlives the call; nothing is asked
                 // back.
                 match unsafe { SecItemAdd(new.as_concrete_TypeRef(), std::ptr::null_mut()) } {
@@ -480,6 +513,11 @@ mod macos {
                     status => Err(failed("SecItemAdd", status)),
                 }
             })
+        }
+
+        fn delete(&self, data: &Path) -> Result<(), Fault> {
+            let (account, slot) = (account(data)?, self.0);
+            unasked(move || delete(ours(slot), &account))
         }
     }
 
@@ -505,7 +543,7 @@ mod macos {
             // SAFETY: every argument is a live object of the type its call
             // takes, and what each gives back is released once, as dropped.
             unsafe {
-                let query = item(OURS, &account, &[(kSecReturnRef, CFBoolean::true_value().as_CFType())]);
+                let query = item(ours(LOCAL), &account, &[(kSecReturnRef, CFBoolean::true_value().as_CFType())]);
                 let status = SecItemCopyMatching(query.as_concrete_TypeRef(), &mut found);
                 if status != SUCCESS || found.is_null() {
                     return Err(failed("SecItemCopyMatching", status));
@@ -548,7 +586,7 @@ mod macos {
     #[cfg(test)]
     pub(super) fn forget(data: &Path) {
         if let Ok(account) = account(data) {
-            let _ = unasked(move || delete(OURS, &account));
+            let _ = unasked(move || delete(ours(LOCAL), &account));
         }
     }
 }
@@ -572,6 +610,7 @@ type Ran = (Option<i32>, Zeroizing<Vec<u8>>, String);
 /// nobody there to unlock it, so all its calls share `timeout`.
 #[cfg(any(target_os = "linux", all(unix, test)))]
 pub struct SecretTool {
+    slot: Slot,
     /// The program, or why the service cannot be reached.
     program: Result<PathBuf, String>,
     timeout: std::time::Duration,
@@ -581,15 +620,15 @@ pub struct SecretTool {
 
 #[cfg(any(target_os = "linux", all(unix, test)))]
 impl SecretTool {
-    fn new(program: Result<PathBuf, String>, timeout: std::time::Duration) -> SecretTool {
-        SecretTool { program, timeout, deadline: std::cell::Cell::new(None) }
+    fn new(slot: Slot, program: Result<PathBuf, String>, timeout: std::time::Duration) -> SecretTool {
+        SecretTool { slot, program, timeout, deadline: std::cell::Cell::new(None) }
     }
 
     /// `secret-tool` in a folder named by an absolute `PATH` entry, where
     /// there is a session bus to reach the service on: the address the
     /// session gave, or the user bus at `$XDG_RUNTIME_DIR/bus`.
     #[cfg(target_os = "linux")]
-    fn from_env() -> SecretTool {
+    fn from_env(slot: Slot) -> SecretTool {
         use std::os::unix::fs::PermissionsExt;
         let runs = |path: &PathBuf| std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0);
         let set = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
@@ -601,7 +640,7 @@ impl SecretTool {
                 .ok_or_else(|| "secret-tool is not installed (package libsecret-tools, or libsecret)".to_owned()),
         };
         // Time to unlock a keyring when asked.
-        SecretTool::new(program, std::time::Duration::from_secs(30))
+        SecretTool::new(slot, program, std::time::Duration::from_secs(30))
     }
 
     /// Runs it with `args`, `input` on its standard input, and stops it when
@@ -683,7 +722,7 @@ impl TokenStore for SecretTool {
     }
 
     fn read(&self, data: &Path) -> Result<Option<Token>, Fault> {
-        let (code, out, err) = self.run(&["lookup", "service", SERVICE, "account", &account(data)?], None)?;
+        let (code, out, err) = self.run(&["lookup", "service", self.slot.service, "account", &account(data)?], None)?;
         match code {
             Some(0) => token_of(&out),
             // Nothing found: it exits 1 and says nothing. Said with a
@@ -694,9 +733,19 @@ impl TokenStore for SecretTool {
     }
 
     fn store(&self, data: &Path, token: &str) -> Result<(), Fault> {
-        let (code, _, err) = self.run(&["store", &format!("--label={LABEL}"), "service", SERVICE, "account", &account(data)?], Some(token))?;
+        let (code, _, err) = self.run(&["store", &format!("--label={}", self.slot.label), "service", self.slot.service, "account", &account(data)?], Some(token))?;
         match code {
             Some(0) => Ok(()),
+            code => Err(Self::failed(code, &err)),
+        }
+    }
+
+    fn delete(&self, data: &Path) -> Result<(), Fault> {
+        let (code, _, err) = self.run(&["clear", "service", self.slot.service, "account", &account(data)?], None)?;
+        match code {
+            Some(0) => Ok(()),
+            // None was kept, as `read` hears it.
+            Some(1) if err.is_empty() => Ok(()),
             code => Err(Self::failed(code, &err)),
         }
     }
@@ -710,11 +759,11 @@ mod windows {
     use std::ptr::null_mut;
 
     use windows_sys::Win32::Foundation::{GetLastError, ERROR_NOT_FOUND, ERROR_NO_SUCH_LOGON_SESSION};
-    use windows_sys::Win32::Security::Credentials::{CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC};
+    use windows_sys::Win32::Security::Credentials::{CredDeleteW, CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC};
 
     use zeroize::Zeroizing;
 
-    use super::{folder, Fault, Token, TokenStore, LABEL, SERVICE};
+    use super::{folder, Fault, Slot, Token, TokenStore};
 
     /// Why `call` failed. A session that keeps no credentials (a service's,
     /// one signed in to with a key) has no store.
@@ -726,16 +775,16 @@ mod windows {
         }
     }
 
-    /// A generic credential, target `pill-desktop-device-token:<data
-    /// folder>`, kept on this machine for this user.
-    pub struct CredentialManager;
+    /// A generic credential, target `<the slot's service>:<data folder>`,
+    /// kept on this machine for this user.
+    pub struct CredentialManager(pub Slot);
 
     fn wide(text: &str) -> Vec<u16> {
         OsStr::new(text).encode_wide().chain(std::iter::once(0)).collect()
     }
 
-    fn target(data: &Path) -> Vec<u16> {
-        wide(&format!("{SERVICE}:{}", folder(data)))
+    fn target(slot: Slot, data: &Path) -> Vec<u16> {
+        wide(&format!("{}:{}", slot.service, folder(data)))
     }
 
     impl TokenStore for CredentialManager {
@@ -744,7 +793,7 @@ mod windows {
         }
 
         fn read(&self, data: &Path) -> Result<Option<Token>, Fault> {
-            let target = target(data);
+            let target = target(self.0, data);
             let mut credential: *mut CREDENTIALW = null_mut();
             // SAFETY: `target` is NUL-ended; on success `credential` is
             // Windows' own, valid until CredFree.
@@ -766,7 +815,7 @@ mod windows {
         }
 
         fn store(&self, data: &Path, token: &str) -> Result<(), Fault> {
-            let (mut target, mut comment, mut user) = (target(data), wide(LABEL), wide("pill-desktop"));
+            let (mut target, mut comment, mut user) = (target(self.0, data), wide(self.0.label), wide("pill-desktop"));
             let mut blob = Zeroizing::new(token.as_bytes().to_vec());
             let credential = CREDENTIALW {
                 Type: CRED_TYPE_GENERIC,
@@ -783,6 +832,17 @@ mod windows {
             if unsafe { CredWriteW(&credential, 0) } == 0 {
                 // SAFETY: reads this thread's last error code.
                 return Err(failed("CredWriteW", unsafe { GetLastError() }));
+            }
+            Ok(())
+        }
+
+        fn delete(&self, data: &Path) -> Result<(), Fault> {
+            let target = target(self.0, data);
+            // SAFETY: `target` is NUL-ended and outlives the call.
+            if unsafe { CredDeleteW(target.as_ptr(), CRED_TYPE_GENERIC, 0) } == 0 {
+                // SAFETY: reads this thread's last error code.
+                let error = unsafe { GetLastError() };
+                return if error == ERROR_NOT_FOUND { Ok(()) } else { Err(failed("CredDeleteW", error)) };
             }
             Ok(())
         }
@@ -832,6 +892,11 @@ mod tests {
             self.held.borrow_mut().insert(data.to_path_buf(), kept.to_owned());
             Ok(())
         }
+        fn delete(&self, data: &Path) -> Result<(), Fault> {
+            self.there()?;
+            self.held.borrow_mut().remove(data);
+            Ok(())
+        }
     }
 
     /// What `find` gave, as text.
@@ -849,7 +914,7 @@ mod tests {
             Scratch(std::fs::canonicalize(&dir).unwrap())
         }
         fn file(&self) -> PathBuf {
-            self.0.join(FILE)
+            self.0.join(LOCAL.file)
         }
     }
 
@@ -876,13 +941,13 @@ mod tests {
     #[test]
     fn a_new_token_goes_to_the_store_alone() {
         let (dir, store, said) = (Scratch::new("new"), Memory::default(), Said::default());
-        assert_eq!(find(&dir.0, Some(&store), &|l| said.say(l)), Kept { token: None, unread: None });
-        keep(&dir.0, Some(&store), TOKEN, &|l| said.say(l)).unwrap();
+        assert_eq!(find(&dir.0, LOCAL, Some(&store), &|l| said.say(l)), Kept { token: None, unread: None });
+        keep(&dir.0, LOCAL, Some(&store), TOKEN, &|l| said.say(l)).unwrap();
         assert!(!dir.file().exists(), "no file is left with it");
-        assert_eq!(found(&find(&dir.0, Some(&store), &|l| said.say(l))), Some(TOKEN));
+        assert_eq!(found(&find(&dir.0, LOCAL, Some(&store), &|l| said.say(l))), Some(TOKEN));
         // Another folder's is its own.
         let other = Scratch::new("new-other");
-        assert_eq!(find(&other.0, Some(&store), &|l| said.say(l)).token, None);
+        assert_eq!(find(&other.0, LOCAL, Some(&store), &|l| said.say(l)).token, None);
         assert_eq!(said.lines(), 0);
     }
 
@@ -891,11 +956,11 @@ mod tests {
         let (dir, store, said) = (Scratch::new("move"), Memory::default(), Said::default());
         std::fs::write(dir.file(), format!("{TOKEN}\n")).unwrap();
         std::fs::write(dir.0.join("device-token.tmp"), TOKEN).unwrap();
-        assert_eq!(found(&find(&dir.0, Some(&store), &|l| said.say(l))), Some(TOKEN));
+        assert_eq!(found(&find(&dir.0, LOCAL, Some(&store), &|l| said.say(l))), Some(TOKEN));
         assert_eq!(store.held.borrow().get(&dir.0).map(String::as_str), Some(TOKEN));
         assert!(!dir.file().exists() && !dir.0.join("device-token.tmp").exists());
         // The next launch reads it from the store.
-        assert_eq!(found(&find(&dir.0, Some(&store), &|l| said.say(l))), Some(TOKEN));
+        assert_eq!(found(&find(&dir.0, LOCAL, Some(&store), &|l| said.say(l))), Some(TOKEN));
     }
 
     #[test]
@@ -903,7 +968,7 @@ mod tests {
         let (dir, store, said) = (Scratch::new("newer"), Memory::default(), Said::default());
         store.store(&dir.0, OTHER).unwrap();
         std::fs::write(dir.file(), TOKEN).unwrap();
-        assert_eq!(found(&find(&dir.0, Some(&store), &|l| said.say(l))), Some(TOKEN));
+        assert_eq!(found(&find(&dir.0, LOCAL, Some(&store), &|l| said.say(l))), Some(TOKEN));
         assert_eq!(store.held.borrow().get(&dir.0).map(String::as_str), Some(TOKEN));
     }
 
@@ -913,16 +978,16 @@ mod tests {
         std::fs::write(dir.file(), TOKEN).unwrap();
         // Refused, then kept wrong: the file stays, and is used.
         store.locked.set(true);
-        assert_eq!(found(&find(&dir.0, Some(&store), &|l| said.say(l))), Some(TOKEN));
+        assert_eq!(found(&find(&dir.0, LOCAL, Some(&store), &|l| said.say(l))), Some(TOKEN));
         assert!(dir.file().exists());
         store.locked.set(false);
         store.garbles.set(true);
-        assert_eq!(found(&find(&dir.0, Some(&store), &|l| said.say(l))), Some(TOKEN));
+        assert_eq!(found(&find(&dir.0, LOCAL, Some(&store), &|l| said.say(l))), Some(TOKEN));
         assert!(dir.file().exists());
         assert_eq!(said.lines(), 2, "each said once: {:?}", said.0.borrow());
         // Once it can: moved.
         store.garbles.set(false);
-        assert_eq!(found(&find(&dir.0, Some(&store), &|l| said.say(l))), Some(TOKEN));
+        assert_eq!(found(&find(&dir.0, LOCAL, Some(&store), &|l| said.say(l))), Some(TOKEN));
         assert!(!dir.file().exists());
     }
 
@@ -935,12 +1000,12 @@ mod tests {
             let dir = Scratch::new(name);
             let before = said.lines();
             ready(&dir.0, store).unwrap();
-            keep(&dir.0, store, TOKEN, &|l| said.say(l)).unwrap();
+            keep(&dir.0, LOCAL, store, TOKEN, &|l| said.say(l)).unwrap();
             assert_eq!(said.lines(), before + 1, "{name}");
             assert_eq!(std::fs::read_to_string(dir.file()).unwrap(), TOKEN);
             #[cfg(unix)]
             assert_eq!(mode(&dir.file()), 0o600);
-            assert_eq!(found(&find(&dir.0, store, &|l| said.say(l))), Some(TOKEN));
+            assert_eq!(found(&find(&dir.0, LOCAL, store, &|l| said.say(l))), Some(TOKEN));
         }
     }
 
@@ -959,7 +1024,7 @@ mod tests {
             store.locked.set(!garbles);
             store.garbles.set(garbles);
             assert!(ready(&dir.0, Some(&store)).is_err(), "{name}");
-            assert!(keep(&dir.0, Some(&store), TOKEN, &|l| said.say(l)).is_err(), "{name}");
+            assert!(keep(&dir.0, LOCAL, Some(&store), TOKEN, &|l| said.say(l)).is_err(), "{name}");
             assert!(!dir.file().exists() && !dir.0.join("device-token.tmp").exists(), "{name}");
         }
     }
@@ -968,9 +1033,9 @@ mod tests {
     fn what_tries_a_store_is_never_read_as_a_token() {
         let (dir, store, said) = (Scratch::new("tried"), Memory::default(), Said::default());
         ready(&dir.0, Some(&store)).unwrap();
-        assert_eq!(find(&dir.0, Some(&store), &|l| said.say(l)), Kept { token: None, unread: None });
-        keep(&dir.0, Some(&store), TOKEN, &|l| said.say(l)).unwrap();
-        assert_eq!(found(&find(&dir.0, Some(&store), &|l| said.say(l))), Some(TOKEN));
+        assert_eq!(find(&dir.0, LOCAL, Some(&store), &|l| said.say(l)), Kept { token: None, unread: None });
+        keep(&dir.0, LOCAL, Some(&store), TOKEN, &|l| said.say(l)).unwrap();
+        assert_eq!(found(&find(&dir.0, LOCAL, Some(&store), &|l| said.say(l))), Some(TOKEN));
     }
 
     /// The only copy there is, from an earlier Pill, whatever mode it had.
@@ -982,7 +1047,7 @@ mod tests {
         std::fs::write(dir.file(), TOKEN).unwrap();
         std::fs::set_permissions(dir.file(), std::fs::Permissions::from_mode(0o644)).unwrap();
         store.locked.set(true);
-        assert_eq!(found(&find(&dir.0, Some(&store), &|l| said.say(l))), Some(TOKEN));
+        assert_eq!(found(&find(&dir.0, LOCAL, Some(&store), &|l| said.say(l))), Some(TOKEN));
         assert_eq!((std::fs::read_to_string(dir.file()).unwrap().as_str(), mode(&dir.file())), (TOKEN, 0o600));
     }
 
@@ -997,12 +1062,12 @@ mod tests {
     fn a_store_that_cannot_be_read_is_not_an_empty_one() {
         let (dir, store, said) = (Scratch::new("unread"), Memory::default(), Said::default());
         store.locked.set(true);
-        let kept = find(&dir.0, Some(&store), &|l| said.say(l));
+        let kept = find(&dir.0, LOCAL, Some(&store), &|l| said.say(l));
         assert_eq!(found(&kept), None);
         assert!(kept.unread.unwrap().contains("it is locked"));
         // One that is not there is: this computer is paired as with none.
         store.absent.set(true);
-        assert_eq!(find(&dir.0, Some(&store), &|l| said.say(l)), Kept { token: None, unread: None });
+        assert_eq!(find(&dir.0, LOCAL, Some(&store), &|l| said.say(l)), Kept { token: None, unread: None });
     }
 
     #[test]
@@ -1034,7 +1099,7 @@ mod tests {
     fn stand_in(dir: &Path, body: &str) -> SecretTool {
         let path = dir.join("secret-tool");
         crate::test_programs::write_program(&path, &format!("#!/bin/sh\nd='{}'\nprintf '%s\\n' \"$*\" >>\"$d/args\"\n{body}\n", dir.display()));
-        SecretTool::new(Ok(path), std::time::Duration::from_secs(5))
+        SecretTool::new(LOCAL, Ok(path), std::time::Duration::from_secs(5))
     }
 
     #[cfg(unix)]
@@ -1043,11 +1108,11 @@ mod tests {
         let (dir, said) = (Scratch::new("tool"), Said::default());
         let tool = stand_in(&dir.0, "case \"$1\" in store) cat >\"$d/kept\" ;; lookup) [ -f \"$d/kept\" ] || exit 1; cat \"$d/kept\" ;; esac");
         assert_eq!(tool.read(&dir.0).unwrap(), None, "exit 1 with nothing said: none kept");
-        keep(&dir.0, Some(&tool), TOKEN, &|l| said.say(l)).unwrap();
+        keep(&dir.0, LOCAL, Some(&tool), TOKEN, &|l| said.say(l)).unwrap();
         assert_eq!(tool.read(&dir.0).unwrap().as_ref().map(|token| token.as_str()), Some(TOKEN));
         let args = std::fs::read_to_string(dir.0.join("args")).unwrap();
         assert!(!args.contains(TOKEN), "{args}");
-        let account = format!("service {SERVICE} account pill-desktop:{}", dir.0.display());
+        let account = format!("service {} account pill-desktop:{}", LOCAL.service, dir.0.display());
         assert!(args.lines().count() >= 3 && args.lines().all(|line| line.ends_with(&account)), "{args}");
         assert!(!dir.file().exists());
     }
@@ -1071,8 +1136,47 @@ mod tests {
         assert!(matches!(hangs.read(&dir.0).unwrap_err(), Fault::Refused(why) if why.contains("locked")));
         assert!(hangs.store(&dir.0, TOKEN).is_err(), "its calls share the time");
         assert!(begun.elapsed() < std::time::Duration::from_secs(10));
-        let absent = SecretTool::new(Err("secret-tool is not installed".into()), std::time::Duration::from_secs(5));
+        let absent = SecretTool::new(LOCAL, Err("secret-tool is not installed".into()), std::time::Duration::from_secs(5));
         assert!(matches!(absent.read(&dir.0), Err(Fault::Absent(_))) && matches!(absent.store(&dir.0, TOKEN), Err(Fault::Absent(_))));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn secret_tool_lets_go_of_one_token_and_not_the_other() {
+        let dir = Scratch::new("tool-clear");
+        let body = "f=\"$d/$(printf %s \"$*\" | sed 's/.*service \\([^ ]*\\) .*/\\1/')\"\ncase \"$1\" in store) cat >\"$f\" ;; lookup) [ -f \"$f\" ] || exit 1; cat \"$f\" ;; clear) [ -f \"$f\" ] || exit 1; rm \"$f\" ;; esac";
+        let local = stand_in(&dir.0, body);
+        let mut connected = stand_in(&dir.0, body);
+        connected.slot = CONNECTED;
+        local.store(&dir.0, TOKEN).unwrap();
+        connected.store(&dir.0, OTHER).unwrap();
+        connected.delete(&dir.0).unwrap();
+        assert_eq!(connected.read(&dir.0).unwrap(), None);
+        assert_eq!(local.read(&dir.0).unwrap().as_ref().map(|token| token.as_str()), Some(TOKEN));
+        connected.delete(&dir.0).unwrap();
+        let locked = stand_in(&dir.0, "echo 'secret-tool: Cannot delete an item in a locked collection' >&2; exit 1");
+        assert!(matches!(locked.delete(&dir.0).unwrap_err(), Fault::Refused(_)));
+    }
+
+    /// Where there is no store each token has a file of its own, its owner's alone.
+    #[test]
+    fn the_two_tokens_files_are_apart() {
+        let (dir, said) = (Scratch::new("two-files"), Said::default());
+        keep(&dir.0, LOCAL, None, TOKEN, &|l| said.say(l)).unwrap();
+        keep(&dir.0, CONNECTED, None, OTHER, &|l| said.say(l)).unwrap();
+        #[cfg(unix)]
+        assert_eq!(mode(&dir.0.join("connected-token")), 0o600);
+        assert_eq!(found(&find(&dir.0, CONNECTED, None, &|l| said.say(l))), Some(OTHER));
+        forget(&dir.0, CONNECTED, None, &|l| said.say(l)).unwrap();
+        assert!(!dir.0.join("connected-token").exists());
+        assert_eq!(found(&find(&dir.0, LOCAL, None, &|l| said.say(l))), Some(TOKEN));
+        // A store that will not let go says so; one that is not there has nothing to.
+        let store = Memory::default();
+        keep(&dir.0, CONNECTED, Some(&store), OTHER, &|l| said.say(l)).unwrap();
+        store.locked.set(true);
+        assert!(forget(&dir.0, CONNECTED, Some(&store), &|l| said.say(l)).is_err());
+        store.absent.set(true);
+        assert!(forget(&dir.0, CONNECTED, Some(&store), &|l| said.say(l)).is_ok());
     }
 
     /// What a test kept in the login keychain for a folder, deleted however
@@ -1150,14 +1254,14 @@ mod tests {
         #[cfg(target_os = "macos")]
         let _forgets = Forgets(&dir.0);
         std::env::set_var("PILL_KEYCHAIN", "1");
-        let store = native(&dir.0).expect("this OS has a store");
+        let store = native(&dir.0, LOCAL).expect("this OS has a store");
         assert_eq!(store.read(&dir.0).unwrap(), None);
-        keep(&dir.0, Some(&*store), OTHER, &|l| said.say(l)).unwrap();
+        keep(&dir.0, LOCAL, Some(&*store), OTHER, &|l| said.say(l)).unwrap();
         // Refused, it falls back to the file and says why.
         assert_eq!(said.lines(), 0, "{:?}", said.0.borrow());
         assert_eq!(store.read(&dir.0).unwrap().as_ref().map(|token| token.as_str()), Some(OTHER));
         std::fs::write(dir.file(), TOKEN).unwrap();
-        assert_eq!(found(&find(&dir.0, Some(&*store), &|l| said.say(l))), Some(TOKEN));
+        assert_eq!(found(&find(&dir.0, LOCAL, Some(&*store), &|l| said.say(l))), Some(TOKEN));
         assert_eq!(said.lines(), 0, "{:?}", said.0.borrow());
         assert!(!dir.file().exists());
         assert_eq!(store.read(&dir.0).unwrap().as_ref().map(|token| token.as_str()), Some(TOKEN));
@@ -1174,7 +1278,7 @@ mod tests {
     fn the_keychain_item_is_read_by_this_program_alone() {
         let dir = Scratch::new("trusted");
         let _forgets = Forgets(&dir.0);
-        let store = macos::LoginKeychain;
+        let store = macos::LoginKeychain(LOCAL);
         store.store(&dir.0, OTHER).unwrap();
         // Kept again: still made anew, by this program.
         store.store(&dir.0, TOKEN).unwrap();

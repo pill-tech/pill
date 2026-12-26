@@ -99,7 +99,7 @@ export function Backdrop(props: { take: Take; page: Accessor<HTMLElement | undef
   };
   return (
     <>
-      <i class="ofl-seat" aria-hidden="true" data-on={(turn(), take.vacant) ? "" : undefined} style={seat()} />
+      <i class="ofl-seat" aria-hidden="true" data-on={(turn(), take.vacant) ? "" : undefined} data-left={(turn(), take.act !== "join" && take.act !== "phone") ? "" : undefined} style={seat()} />
       <canvas ref={(el) => (cv = el)} class="ofl-cv" aria-hidden="true" data-u-pic="" data-on={how() === "drawn" ? "" : undefined} />
       <Show when={how() === "flat"}>
         <div class="ofl-flats" aria-hidden="true" data-contrast-skip="">
@@ -161,7 +161,8 @@ function Flat(props: { of: Body; turn: Accessor<number> }): JSX.Element {
     return {
       width: `${len}px`,
       height: `${thick}px`,
-      "font-size": `${Math.min(thick * 0.27, (len * 0.42) / Math.max(4, b.says.length * 0.54))}px`,
+      // Its half, less where the words start (flow.css, `.ofl-flat>span`): a whole name is on it, never cut.
+      "font-size": `${Math.min(thick * 0.27, (len * 0.32) / Math.max(4, b.says.length * 0.54))}px`,
       transform: `translate(${b.x.to - len / 2}px,${b.y.to - thick / 2}px) rotate(${(-b.tilt.to * 180) / Math.PI}deg)`,
       opacity: String(b.fade.to),
       "--ofl-cap": b.finish.id === "logo" ? "#ff4019" : b.finish.flat.cap,

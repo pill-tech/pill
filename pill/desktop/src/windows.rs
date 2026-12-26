@@ -28,8 +28,8 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, Runtime, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
-use crate::device_token::Token;
 use crate::notify::MAIN;
+use crate::workspace::Page;
 
 /// Every pop-out's label starts so, its number after.
 pub const POPOUT_PREFIX: &str = "pop-";
@@ -372,21 +372,14 @@ pub struct Opened {
     pub reused: bool,
 }
 
-/// The hub's port and this computer's token, while it runs.
-fn hub_of<R: Runtime>(app: &AppHandle<R>) -> Result<(u16, Option<Token>), String> {
-    let shell = app.state::<crate::Shell>();
-    let hub = shell.hub.lock().unwrap_or_else(|e| e.into_inner());
-    hub.as_ref().map(|running| (running.port, running.token.clone())).ok_or_else(|| "Pill is not running".to_owned())
-}
-
-/// The port, when the caller is a window that may ask.
-fn checked_caller<R: Runtime>(window: &WebviewWindow<R>, app: &AppHandle<R>) -> Result<(u16, Option<Token>), String> {
-    let (port, token) = hub_of(app)?;
+/// The page the windows show, when the caller is one that may ask.
+fn checked_caller<R: Runtime>(window: &WebviewWindow<R>, app: &AppHandle<R>) -> Result<Page, String> {
+    let page = app.state::<crate::Shell>().workspace.page().ok_or_else(|| "Pill is not running".to_owned())?;
     let url = window.url().map_err(|_| "no page".to_owned())?;
-    if !is_allowed_caller(window.label(), &url, port) {
+    if !is_allowed_caller(window.label(), &url, page.port) {
         return Err("not allowed".to_owned());
     }
-    Ok((port, token))
+    Ok(page)
 }
 
 /// `http://127.0.0.1:<port>/?popout=1<hash>`.
@@ -424,7 +417,8 @@ fn bring_forward<R: Runtime>(window: &WebviewWindow<R>) {
 /// its open one forward (told the route when it changed).
 #[tauri::command]
 pub async fn pill_window_open(window: WebviewWindow, app: AppHandle, req: OpenRequest) -> Result<Opened, String> {
-    let (port, token) = checked_caller(&window, &app)?;
+    let page = checked_caller(&window, &app)?;
+    let port = page.port;
     let req = check(req)?;
     let url = popout_url(port, &req.hash).ok_or_else(|| "not a route this window can show".to_owned())?;
     // The windows open, read before the pop-outs' lock is taken: the two locks are never held together.
@@ -455,7 +449,7 @@ pub async fn pill_window_open(window: WebviewWindow, app: AppHandle, req: OpenRe
         // As `main`: the page's own drag and drop.
         .disable_drag_drop_handler()
         // The seed and the bridge, with no machine id: Ruling 44's hooks are `main`'s alone.
-        .initialization_script(crate::script::init_script(port, token.as_ref().map(|token| token.as_str()), None));
+        .initialization_script(crate::script::init_script(&page, None));
     if let Some(area) = work_area(&app) {
         let (x, y) = cascade_position(index, req.size, area);
         builder = builder.position(x, y);
@@ -560,6 +554,28 @@ pub fn take_main_hash<R: Runtime>(app: &AppHandle<R>) -> String {
     main_suffix(launch.as_deref(), popouts.main_hash.take().as_deref())
 }
 
+/// The route `main` opens on when it is next made (`workspace`).
+pub fn open_main_on<R: Runtime>(app: &AppHandle<R>, hash: &str) {
+    if let Some(state) = app.try_state::<PopoutState>() {
+        state.lock().main_hash = validate_hash(hash);
+    }
+}
+
+/// Every pop-out closed at once, and none of them opening `main` again: the
+/// page they show is another Pill's from now on (`workspace`).
+pub fn close_all<R: Runtime>(app: &AppHandle<R>) {
+    for (label, window) in app.webview_windows() {
+        if is_popout_label(&label) {
+            let _ = window.destroy();
+        }
+    }
+    if let Some(state) = app.try_state::<PopoutState>() {
+        let mut popouts = state.lock();
+        popouts.reopen_main = false;
+        popouts.main_launch = None;
+    }
+}
+
 /// What `main`'s address carries after its `/` when it opens again: the
 /// tap's link as `?launch=` (each byte past the unreserved ones
 /// percent-encoded) and the route.
@@ -619,15 +635,11 @@ pub fn any_focused(windows: impl IntoIterator<Item = Option<bool>>) -> Option<bo
 
 /// Opens `main` again, as the app opened it, on the main thread.
 pub(crate) fn reopen_main(app: &AppHandle) {
-    let Ok((port, token)) = hub_of(app) else { return };
-    // Which machine this is, read as `start` reads it: only while the hub said it runs this machine's node.
-    let here = {
-        let shell = app.state::<crate::Shell>();
-        let hub = shell.hub.lock().unwrap_or_else(|e| e.into_inner());
-        hub.as_ref().and_then(|running| running.at_start.as_ref()).filter(|at| at.local_node).and_then(|_| crate::host_proof::read_local_node_id(&shell.data))
-    };
+    if app.state::<crate::Shell>().workspace.page().is_none() {
+        return;
+    }
     let handle = app.clone();
-    let _ = app.run_on_main_thread(move || crate::show_app(&handle, port, token.as_ref(), here.as_deref()));
+    let _ = app.run_on_main_thread(move || crate::show_app(&handle, None));
 }
 
 /// From the app's run loop: when the last window closing was a pop-out, the
@@ -1019,7 +1031,7 @@ mod tests {
         // A pop-out's seed carries no machine id and no host proof hooks.
         let src = include_str!("windows.rs");
         let code = &src[..src.find("#[cfg(test)]").unwrap()];
-        assert!(code.contains("crate::script::init_script(port, token.as_ref().map(|token| token.as_str()), None)"));
+        assert!(code.contains("crate::script::init_script(&page, None)"));
         assert_eq!(code.matches("init_script(").count(), 1);
         // The media proxy is the one other capability a pop-out gets.
         let media: serde_json::Value = serde_json::from_str(&crate::media_proxy::capability(7420)).unwrap();

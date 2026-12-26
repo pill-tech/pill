@@ -15,7 +15,9 @@ import { axis, clamp, mix, mul, smooth } from "../../craft/math";
 import type { Q } from "../../craft/math";
 
 /** The scenes, by the step each is of. */
-export type Act = "meet" | "name" | "power" | "mac" | "phone" | "agent" | "ready";
+export type Act = "meet" | "join" | "name" | "power" | "mac" | "phone" | "agent" | "ready";
+/** How far connecting to another device has come: not yet (or it failed), asking it, it decides, it is there. */
+export type Link = "off" | "near" | "held" | "on";
 /** The page as it is laid out now: its size, and the room the capsules have on it. */
 export interface Floor {
   w: number;
@@ -37,6 +39,9 @@ export interface Facts {
   agent: number;
   /** How many permissions this Mac has given; -1 until that is known. */
   allowed: number;
+  /** Connecting to another device: how far it is, and this one's name as the other shows it. */
+  link: Link;
+  device: string;
 }
 interface Pose {
   x: number;
@@ -58,6 +63,13 @@ const TURN = Math.PI * 2;
 const ROOM = "\u2002";
 /** How far the cap stands off while nothing can run yet. */
 const OPEN = 0.42;
+/** Where the cap stands as another device is asked, then decides: nearer each time, on only once it is there. */
+const CAP: Readonly<Record<Link, number>> = { off: OPEN, near: 0.2, held: 0.1, on: 0 };
+/** Connecting: how long ours holds the middle, any sooner and it runs into the ones leaving; how long the other takes to land. */
+const HOLD = 0.5;
+export const LANDS = 0.8;
+/** What the other device's capsule says. */
+const OTHER = "Pill";
 
 export class Body {
   readonly x = springy(0, 0.95, 0.03);
@@ -158,7 +170,7 @@ export class Take {
   /** The same one, on another device. */
   readonly twin = new Body(LOGO);
   floor: Floor = { w: 1, h: 1, room: { x: 0, y: 0, w: 1, h: 1 }, wide: true };
-  facts: Facts = { name: "", ready: false, paired: false, inviting: false, agent: 0, allowed: -1 };
+  facts: Facts = { name: "", ready: false, paired: false, inviting: false, agent: 0, allowed: -1, link: "off", device: "" };
   /** What all of them know. */
   told = "";
   /** Something was asked of it: whoever draws it is told. */
@@ -172,6 +184,11 @@ export class Take {
   private back = false;
   private laid = false;
   private flat = false;
+  /** Connecting: ours has moved over, and the place beside it is there; the other one is in it, and the cap may go on. */
+  private moved = false;
+  private landed = false;
+  /** Left connecting: the other one goes, or stays, off the page and is not seen; sent anywhere else it crosses ours. */
+  private parted = false;
   /** Where the pointer leans it. */
   private readonly hx = springy(0, 0.5, 0);
   private readonly hy = springy(0, 0.5, 0);
@@ -238,15 +255,20 @@ export class Take {
     }
     // The cap on, whatever was skipped: nothing is broken without these. Between how the last holds it and the next.
     if (act === "mac") return { x: cx, y: cy, len: fit(wide ? 0.66 : 0.62, wide ? 0.8 : 1.4, 540), tilt: wide ? 0.3 : 0.14, gap: 0 };
-    if (act === "phone") {
-      const two = this.facts.paired || this.facts.inviting;
+    // Connecting stands where the phone's screen does: ours alone in the middle, or moved over with a place beside it.
+    if (act === "phone" || act === "join") {
+      const two = act === "join" ? this.moved : this.facts.paired || this.facts.inviting;
       const len = fit(wide ? 0.62 : 0.6, 1.16, 500);
-      return { x: cx - (two ? len * 0.15 : 0), y: cy - (two ? len * 0.13 : 0), len, tilt: wide ? 0.2 : 0.12, gap: 0 };
+      const link = this.facts.link;
+      const gap = act === "phone" || !two ? 0 : link === "on" && !this.landed ? CAP.held : CAP[link];
+      return { x: cx - (two ? len * 0.15 : 0), y: cy - (two ? len * 0.13 : 0), len, tilt: wide ? 0.2 : 0.12, gap };
     }
     return { x: cx, y: cy, len: fit(wide ? 0.84 : 0.84, 1.9, 680), tilt: wide ? 0.2 : 0.12, gap: 0 };
   }
   /** The second one: out from behind the first, and lower. */
   private beside(): Pose {
+    if (this.act === "join") return this.facts.link === "on" ? this.seat() : this.away();
+    if (this.parted) return { ...this.away(), fade: 0 };
     const p = this.place("phone");
     const on = this.act === "phone" || this.act === "ready";
     if (this.act === "ready") {
@@ -256,13 +278,28 @@ export class Take {
     if (!on || !this.facts.paired) return { x: p.x + p.len * 0.12, y: p.y + p.len * 0.08, len: p.len * 0.5, tilt: p.tilt, fade: 0 };
     return this.seat();
   }
+  /** Off the page, along its own length from its place: it comes in beside ours, never through it. */
+  private away(): Pose {
+    const s = this.seat();
+    const far = this.floor.w * 0.62 + s.len * 1.75;
+    return { ...s, x: s.x + far * Math.cos(s.tilt), y: s.y - far * Math.sin(s.tilt) };
+  }
+  /** What the second one says: the same name, or, connecting, what the other device has. */
+  private get second(): string {
+    return this.act === "join" || this.parted ? OTHER : this.facts.name;
+  }
+  /** What ours says away from the first screen. */
+  private get first(): string {
+    return this.act === "join" ? this.facts.device : this.facts.name;
+  }
   /** The place made for the second one. */
   seat(): Pose {
-    const p = this.place("phone");
+    const p = this.place(this.act === "join" || this.parted ? "join" : "phone");
     return { x: p.x + p.len * 0.42, y: p.y + p.len * 0.37, len: p.len * 0.58, tilt: p.tilt, fade: 1 };
   }
   /** Whether that place waits to be taken. */
   get vacant(): boolean {
+    if (this.act === "join") return this.laid && this.moved && this.facts.link !== "on";
     return this.laid && this.act === "phone" && this.facts.inviting && !this.facts.paired;
   }
 
@@ -275,6 +312,8 @@ export class Take {
     if (!first && JSON.stringify(floor) === JSON.stringify(was)) return;
     this.floor = floor;
     this.laid = true;
+    // opened there, by its address: nothing leaves first
+    if (first && this.act === "join") (this.moved = true), this.twin.print(OTHER);
     // A page made another size is not a move: everything is where it is to be. A room made another, by another screen's
     // words, is part of the move under way.
     this.settle(first || floor.w !== was.w || floor.h !== was.h);
@@ -291,7 +330,7 @@ export class Take {
       if (!now && this.back && this.waiting.has(b) && this.off(b)) return b.to(this.field(i, true), true);
       this.bring(b, this.field(i, this.act !== "meet"), now);
     });
-    if (now && this.act !== "meet") this.pill.print(this.facts.name);
+    if (now && this.act !== "meet") this.pill.print(this.first);
   }
   /** Not on the page anywhere, nor within `spare` of it. */
   private off(b: Body, spare = 0): boolean {
@@ -354,21 +393,32 @@ export class Take {
     this.due = [];
     this.waiting.clear();
     this.back = act === "meet";
+    this.moved = this.landed = false;
+    this.parted = was === "join" || (this.parted && act === "meet");
     if (!this.laid) return;
     if (was === "meet") {
       // out along their own length, the outer rows first
       const rows = this.floor.wide ? WIDE : TALL;
       this.others.forEach((b, i) => this.send(b, (2 - Math.abs(rows[i]![0])) * 0.05, () => this.field(i, true)));
-      this.pill.say(this.facts.name);
+      this.pill.say(this.first);
     } else if (act === "meet") {
       this.others.forEach((b, i) => {
         b.print(this.told);
         this.send(b, 0.1 + Math.abs((this.floor.wide ? WIDE : TALL)[i]![0]) * 0.06, () => this.field(i, false));
       });
       this.pill.say(this.told);
-    }
+    } else if (act === "join" || was === "join") this.pill.say(this.first);
     this.pill.to(this.place(act));
-    this.twin.to(this.beside());
+    // connecting, it waits off the page; anywhere but there and the first screen it is not seen till it is wanted
+    this.twin.to(this.beside(), act === "join" || (was !== "join" && this.twin.fade.to === 0));
+    if (act === "join" || !this.parted) this.twin.print(this.second);
+    if (act === "join")
+      this.at(HOLD, () => {
+        this.moved = true;
+        this.bring(this.pill, this.place("join"));
+        this.twin.to(this.beside(), this.facts.link !== "on");
+        this.set();
+      });
     if (less()) this.settle(true);
     this.set();
   }
@@ -378,15 +428,27 @@ export class Take {
     // news of something else (a sync): nothing here moves, and nothing is drawn again
     if ((Object.keys(facts) as (keyof Facts)[]).every((k) => facts[k] === was[k])) return;
     this.facts = facts;
-    if (this.act !== "meet" && facts.name !== was.name) {
+    if (this.act === "join") {
+      if (facts.device !== was.device) this.pill.print(facts.device);
+    } else if (this.act !== "meet" && facts.name !== was.name) {
       if (turn) this.pill.say(facts.name);
       else {
         this.pill.print(facts.name);
         if (facts.name.length > was.name.length) this.pill.give.v -= 0.7;
       }
     }
-    if (this.twin.says !== facts.name) this.twin.print(facts.name);
+    if (this.twin.says !== this.second) this.twin.print(this.second);
     if (!this.laid) return;
+    // the other one lands, then our cap goes on; called off, the cap goes back and it leaves as it came
+    if (facts.link !== was.link) {
+      this.landed = false;
+      if (facts.link === "on" && this.act === "join")
+        this.at(LANDS, () => {
+          this.landed = this.facts.link === "on";
+          this.bring(this.pill, this.place(this.act));
+          this.set();
+        });
+    }
     // the second comes out from behind the first
     if (facts.paired && !was.paired && this.act === "phone" && !less()) {
       this.twin.to({ x: this.pill.x.x, y: this.pill.y.x, len: this.pill.len.x * 0.6, tilt: this.pill.tilt.x, fade: 0 }, true);
@@ -448,6 +510,11 @@ export class Take {
     b.roll.to = tap ? (Math.round(b.roll.x / TURN) + 1) * TURN : Math.round((b.roll.x + clamp(b.roll.v, -26, 26) * 0.3) / TURN) * TURN;
     if (tap) b.give.v -= 2;
     this.wake();
+  }
+
+  /** The cap going on now is something done: never as connecting is left undone. */
+  get done(): boolean {
+    return this.act !== "meet" || !this.parted;
   }
 
   /** Where Pill's own is on the page, for what takes it on from here. */
