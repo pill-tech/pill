@@ -12410,11 +12410,16 @@ mod tp2_record_rows_walls {
             assert_eq!(changed, 1, "{item} is kept");
         }
 
-        /// Keeps a row of `kind` as it is given, made or changed.
+        /// Keeps a row of `kind` as it is given, made or changed. A job's
+        /// thread and state stand beside its body, as every write of one
+        /// leaves them: jobs are listed by those columns.
         fn keep(&self, kind: &str, row: &Value) {
             let raw = rusqlite::Connection::open(self.dir.join("record.db")).unwrap();
             raw.busy_timeout(Duration::from_secs(10)).unwrap();
-            let sql = format!("INSERT INTO r_{kind} (id, rev, created_rev, gone, body) VALUES (?1, 1, 1, 0, ?2)");
+            let sql = match kind {
+                "job" => "INSERT INTO r_job (id, rev, created_rev, gone, body, thread, state) VALUES (?1, 1, 1, 0, ?2, json_extract(?2, '$.thread'), json_extract(?2, '$.state'))".to_owned(),
+                _ => format!("INSERT INTO r_{kind} (id, rev, created_rev, gone, body) VALUES (?1, 1, 1, 0, ?2)"),
+            };
             raw.execute(&sql, [row["id"].as_str().unwrap(), &row.to_string()]).unwrap();
         }
 
