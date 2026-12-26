@@ -158,8 +158,8 @@ example, not copied. Its changes since the earlier copy:
 
 `crates/crypto` and `web/test/vectors-v2.json` are pill-link's `main` at
 [`b056b90`](https://github.com/pill-tech/pill-link/commit/b056b9006fe4676984702ff945827b27f618fe7a),
-but for `crates/crypto`'s own changes (see "What changed in the copy"
-below) and its `Cargo.toml` (adapted as before). The rest is still at
+but for `crates/crypto`'s `Cargo.toml` (adapted as before) and its stack
+wipe, which upstream has since taken (below). The rest is still at
 `c04d06e`, but for the parts of these changes named here. Upstream's
 changes since the earlier copy:
 
@@ -179,11 +179,33 @@ changes since the earlier copy:
   agent skill (`/agent/`), and the fixes to `Content-Length` and
   `no-transform` on cards and downloads, with their parts of
   `docs/protocol.md`.
+- Not copied either, though it matters for cards and downloads too: a `Debug`
+  that leaves out tokens, queries, header values and downloads' filenames, on
+  `CardRequestHead`
+  ([`f5a0363`](https://github.com/pill-tech/pill-link/commit/f5a03634a0f25e663e92b9720bfc28812cbd0bd2))
+  and `CardResponseHead`
+  ([`79bf9f8`](https://github.com/pill-tech/pill-link/commit/79bf9f8530c9303e50cb884ecd002f1f4b32ef58))
+  in `crates/protocol/src/card.rs`. This copy still derives `Debug` for both,
+  so never log either; take the change at the next sync.
+
+## Since then: the stack wipe is upstream (pill-link `25532ed`)
+
+`crates/crypto` is pill-link's at
+[`25532ed`](https://github.com/pill-tech/pill-link/commit/25532edf9e8f63c5049b8076af4bdd837c0af7a0),
+but for its `Cargo.toml` (adapted as before). Its sources did not change here:
+upstream took this copy's `channel.rs` and `handshake.rs`, and `zeroize` 1.9,
+the first with the `zeroize_stack` they need. The rest is as above.
+
+`with_stack_wiped` (`channel.rs`) wipes 16 KiB of stack each time a cipher is
+made or used, and after each step of the handshake (`handshake.rs`). Making or
+using a key leaves copies of it on the stack, which dropping the cipher or the
+secret does not wipe. It is best effort, and the comments there say what it
+does not cover. A test checks that the largest frames still seal and open on a
+128 KiB stack; `pill/scripts/pill-link-stack-scan` checks the wipe itself.
 
 ## What changed in the copy
 
-The sources are upstream's, at the commits above, but for `crates/client`
-and `crates/crypto/src/channel.rs`.
+The sources are upstream's, at the commits above, but for `crates/client`.
 
 `crates/client` gained the hub's end of a stream a device opens straight to
 it with no relay (the hub's `/e2e`), and an accept loop of the hub's own that
@@ -210,12 +232,6 @@ takes cards too:
   accept_direct}`, `Accepted` among `hub`'s exports, and a line on
   `accept_direct` in the crate's docs.
 
-`crates/crypto/src/channel.rs` wipes 16 KiB of stack each time a cipher is
-made or used (`with_stack_wiped`): that leaves copies of its keys on the
-stack, which dropping the cipher does not wipe. It is best effort, and the
-comments there say what it does not cover. A test checks that the largest
-frames still seal and open on a 128 KiB stack.
-
 The TypeScript copy in `pill/client/sync/src/pill_link/` has its own
 changes, listed in its `README.md`.
 
@@ -223,22 +239,21 @@ Each `Cargo.toml` was adapted too: the `workspace = true` keys of
 pill-link's own workspace are spelled out (same versions and features), and
 `[lints] workspace = true` became `[lints.rust] unsafe_code = "forbid"`, so
 the crates build as members of Pill's workspace without reaching outside
-this repository. One version differs: `crates/crypto` asks for `zeroize` 1.9
-(upstream: 1.8), the first with the `zeroize_stack` that `channel.rs` calls.
+this repository.
 
 **To go upstream.** `accept_direct`, `DirectOptions` and the `pump` it
 shares with `connect_device_url` belong in `pill-tech/pill-link` itself
 (with `tunnel.ts`'s `HubKeyMismatchError`), as does a public
-`next_any`/`Accepted`, and must land there before this copy is dropped. So
-must `crates/crypto`'s stack wipe, with its `zeroize` 1.9: the hub builds
-without it, so nothing else would show it was lost.
+`next_any`/`Accepted`, and must land there before this copy is dropped.
 
 ## Moving off the copy
 
-Once `pill-tech/pill-link` is published **with `accept_direct` and the stack
-wipe** (see above), delete this folder and point the `pill-link-*` entries of
-`[workspace.dependencies]` in `pill/Cargo.toml` at it instead (a
-`git = "https://github.com/pill-tech/pill-link", rev = "…"` dependency, or
-the crates.io release), and drop the four `vendor/pill-link/crates/*`
-workspace members. A release without `accept_direct` would drop the hub's
-`/e2e`: the hub no longer builds, as `crates/hub/src/e2e.rs` calls it.
+Once `pill-tech/pill-link` is published **with `accept_direct`** (see above)
+**and the stack wipe** (`25532ed` or later: the hub builds without it, so
+nothing else would show it was lost), delete this folder and point the
+`pill-link-*` entries of `[workspace.dependencies]` in `pill/Cargo.toml` at it
+instead (a `git = "https://github.com/pill-tech/pill-link", rev = "…"`
+dependency, or the crates.io release), and drop the four
+`vendor/pill-link/crates/*` workspace members. A release without
+`accept_direct` would drop the hub's `/e2e`: the hub no longer builds, as
+`crates/hub/src/e2e.rs` calls it.
