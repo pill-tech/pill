@@ -305,10 +305,10 @@ const stub = new Proxy(function () {}, {
 
 /**
  * Imports `src/<rel>.tsx` with no page: its JSX draws nothing (or what `h`, given each element's type and props, does
- * with it), every import is `stub` but those named in `real`.
+ * with it), every import is `stub` but those named in `real`. `patch` changes the source before it is compiled.
  */
-async function loadTsx(rel, real = {}, h = () => null) {
-  const js = ts.transpileModule(source(`${rel}.tsx`), {
+async function loadTsx(rel, real = {}, h = () => null, patch = (s) => s) {
+  const js = ts.transpileModule(patch(source(`${rel}.tsx`)), {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.React, jsxFactory: "__h", jsxFragmentFactory: "__F" },
   }).outputText;
   const deps = `__rmo_${Math.random().toString(36).slice(2)}`;
@@ -1539,7 +1539,7 @@ async function againSheet(setup, fields, provider) {
       profilesOf: (all) => all,
       profileUpdate: async (args) => (updates.push(args), { ok: true, output: {} }),
     },
-    "./catalog": { entryOf: (all) => all[0], startLevel: (_, asked) => asked, keptValues: C.keptValues },
+    "./catalog": { entryOf: (all) => all[0], startLevel: (_, asked) => asked, keptValues: C.keptValues, raiseNeeded: C.raiseNeeded },
     "./SetupFields": { waysMode: () => "seg", quietWay: () => undefined },
     "./stripeLink": { isLinkScoped: () => false },
     "./localImport": { againWays: (ways) => ways, waysByMachine: () => false },
@@ -1598,4 +1598,313 @@ test("another way chosen, the sheet sends only what that way declares, and what 
   } finally {
     sheet.close();
   }
+});
+
+// ------------------------------------------------------------------ a kept level no longer offered (#64359)
+
+test("raiseNeeded: the lowest level offered, and only where the kept one is under them all; nothing else is asked about", () => {
+  const at = (levels, kept) => C.raiseNeeded({ levels }, kept);
+  assert.equal(at(["standard"], "read_only"), "standard", "Rippling and Zoho's hosted servers");
+  assert.equal(at(["standard", "admin"], "read_only"), "standard", "the least of those offered, never the highest");
+  assert.equal(at(["admin"], "read_only"), "admin");
+  assert.equal(at(["admin"], "standard"), "admin");
+  assert.equal(at(["admin"], undefined), "admin", "a profile that names no level is at the hub's default, standard");
+  assert.equal(at(["standard"], undefined), undefined);
+  assert.equal(at(["read_only", "standard"], "read_only"), undefined, "still offered");
+  assert.equal(at(["read_only", "standard"], "admin"), undefined, "held down, never raised");
+  assert.equal(at(["read_only", "admin"], "standard"), undefined, "one under it is offered: held down to that");
+  assert.equal(at(["standard"], "standard"), undefined);
+  for (const kept of [undefined, "read_only", "standard", "admin"]) assert.equal(at([], kept), undefined, "no levels offered");
+  // The shipped catalog: asked wherever Read-only is not offered, and nowhere else.
+  const under = CATALOG.filter((e) => C.raiseNeeded(e, "read_only"));
+  assert.deepEqual(under.map((e) => e.id), CATALOG.filter((e) => e.levels.length && !e.levels.includes("read_only")).map((e) => e.id));
+  for (const id of ["rippling", "zoho-crm"]) assert.ok(under.some((e) => e.id === id), id);
+  // The clamp every other caller uses is as it was.
+  assert.deepEqual([C.clampLevel({ levels: ["standard"] }, "read_only"), C.startLevel({ levels: ["standard"] }, "read_only"), C.defaultLevel({ levels: ["standard"] })], ["standard", "standard", "standard"]);
+});
+
+const MACHINE = { id: "nod_a", name: "Studio", os: "macOS", connected: true, hub: true, sandboxes: true, screen: true };
+/** Every command the sheet can send, each recorded as it goes. */
+const COMMANDS = ["install", "connect", "disconnect", "updateConnection", "profileAdd", "profileUpdate", "removeProfile", "profileSecretSet", "profileSecretClear", "profileSecretImport", "profileTest", "ownerStep", "ownerStepComplete", "runOwnerStepStream", "setAccess"];
+
+/**
+ * The real sheet over one hosted profile kept at `tier`, on an integration that offers `levels`. `kinds`, how many
+ * times its sign-in was drawn as it opened; `sent`, every command it sent; `frame`, its own parts, read again after a
+ * press (signals here are plain values); `foot()`, the buttons it ends in; `body()`, the raise's words.
+ */
+async function raiseSheet({ levels = ["standard"], tier, level, isNew = false, provider, machines = [MACHINE], account, permissions, okAt, answer = () => ({ ok: true, output: {} }) } = {}) {
+  const sent = [];
+  const toasts = [];
+  const cleanups = [];
+  const said = { cancelled: 0, closed: 0, done: 0 };
+  const row = { id: "ipr_again", slug: "work", name: "Work", integration_id: "example", auth_state: "expired", ...(tier ? { capability_tier: tier } : {}), ...(provider ? { provider } : {}), ...(account ? { account_label: account } : {}), ...(okAt ? { health_last_ok_at: okAt } : {}) };
+  const entry = { id: "example", name: "Example", tier: "remote", auth: "remote_mcp_oauth", runs: {}, setup: { flow: "remote_mcp_oauth", ...(permissions ? { permissions } : {}) }, levels };
+  const request = { integration: entry.id, ...(isNew ? {} : { again: row.id }), ...(level ? { level } : {}), onCancel: () => said.cancelled++, onDone: () => said.done++ };
+  const signal = (v) => {
+    let s = v;
+    return [() => s, (n) => (s = typeof n === "function" ? n(s) : n)];
+  };
+  const For = (p, one) => (Array.isArray(p.each) ? p.each.map((x) => one(x)) : null);
+  const Show = (p, ...kids) => (p.when ? kids.map((k) => (typeof k === "function" ? k(() => p.when) : k)) : (p.fallback ?? null));
+  let kinds = 0;
+  let frame;
+  const h = (type, props, ...kids) => {
+    const p = props ?? {};
+    if (type === For || type === Show) return type(p, ...kids);
+    if (type === "kind") return void kinds++;
+    if (typeof type === "function" && (type.name === "SetupSheet" || type.name === "Frame")) return type(p);
+    return { type, props: p, kids };
+  };
+  /** What a tree says, a part of the sheet's own drawn as it is read. */
+  const words = (n) => {
+    if (n === null || n === undefined || typeof n === "boolean") return "";
+    if (typeof n !== "object") return String(n);
+    if (Array.isArray(n)) return n.map(words).filter(Boolean).join(" ");
+    if (n.type === "scopes") return n.props.lines.map((l) => `+${l}`).join(" ");
+    if (typeof n.type === "function" && OWN_PARTS.has(n.type.name)) return words(n.type(n.props));
+    return words(n.kids);
+  };
+  const OWN_PARTS = new Set(["Can", "Rise"]);
+  const buttons = (n) => (!n || typeof n !== "object" ? [] : Array.isArray(n) ? n.flatMap(buttons) : [...(n.type === "btn" ? [{ label: words(n.kids), pri: n.props.kind === "pri", press: n.props.onClick }] : []), ...buttons(n.kids)]);
+  const [writes, setupEnd, rowsMade, creates] = await loadMany(["settings/integrations/profileWrites", "settings/integrations/setupEnd", "settings/integrations/madeRows", "settings/integrations/inFlight"]);
+  const S = await loadTsx("settings/integrations/SetupSheet", {
+    "solid-js": { For, Show, createSignal: signal, createMemo: (f) => f, createEffect: () => {}, onSettled: (f) => void f(), onCleanup: (f) => void cleanups.push(f) },
+    "../../kit": { Btn: "btn", Note: "note", Sheet: "sheet", phone: () => false, toast: (t) => toasts.push(t) },
+    "./launch": { setupRequest: () => request, closeSetup: () => said.closed++ },
+    "./parts": { Scopes: "scopes", permissionsFor: (way, l) => way?.permissions?.[l] ?? [] },
+    "./SetupGuide": { SetupGuide: "guide", guideOnSheet: (_, way, at) => (at.before ? "" : "whole") },
+    "./api": {
+      useCatalog: () => Object.assign(() => [entry], { loaded: () => true, failed: () => false, reload: () => {} }),
+      useMachines: () => Object.assign(() => machines, { loaded: () => true }),
+      integrationRows: () => ({ connections: () => [{ id: "con_1", integration_id: entry.id, default_node_id: MACHINE.id }], profiles: () => [row], policies: () => [], profilesLoaded: () => true }),
+      connectionOf: (all) => all[0],
+      profilesOf: (all) => all,
+      hereMachine: () => "",
+      telegramLack: () => "",
+      ...Object.fromEntries(COMMANDS.map((name) => [name, async (...args) => (sent.push([name, ...args]), answer(name, ...args))])),
+    },
+    "./catalog": { ...C, entryOf: (all) => all[0] },
+    "./SetupFields": { waysMode: () => "", quietWay: () => undefined },
+    "./stripeLink": { isLinkScoped: () => false },
+    "./localImport": { againWays: (ways) => ways, waysByMachine: () => false },
+    "./types": { AUTH_KINDS: ["remote_mcp_oauth"] },
+    "./failureCopy": { failureCopy: (reason, fallback) => ({ summary: reason || fallback }) },
+    "./profileWrites": writes,
+    "./setupEnd": setupEnd,
+    "./madeRows": rowsMade,
+    "./inFlight": creates,
+    "./SetupKinds": { KindBody: "kind" },
+  }, h, (text) => {
+    const at = "\n  return (\n    <SheetShell\n      open={props.open()}\n";
+    assert.equal(text.split(at).length, 2, "the Frame's return is where the rig reads the sheet");
+    return text.replace(at, `\n  globalThis.__rmoFrame = { level, guide, needsRaise, idle, wayKey, makeSetup, foot, Raise, Can, stage, why, to, close, said, gone };\n${at.slice(1)}`);
+  });
+  const was = { document: globalThis.document, raf: globalThis.requestAnimationFrame };
+  globalThis.document = { querySelector: () => null, body: {}, activeElement: null };
+  globalThis.requestAnimationFrame = (fn) => (fn(), 0);
+  S.SetupHost();
+  frame = globalThis.__rmoFrame;
+  delete globalThis.__rmoFrame;
+  return {
+    frame, row, sent, toasts, said,
+    kinds: () => kinds,
+    foot: () => buttons(frame.foot()),
+    labels: () => buttons(frame.foot()).map((b) => (b.pri ? `*${b.label}` : b.label)),
+    body: () => words(frame.Raise()).replace(/\s+/g, " "),
+    can: () => words(frame.Can()),
+    press: (label) => buttons(frame.foot()).find((b) => b.label === label).press(),
+    end: () => {
+      cleanups.forEach((f) => f());
+      globalThis.document = was.document;
+      globalThis.requestAnimationFrame = was.raf;
+    },
+  };
+}
+/** Runs `fn` over a sheet, its timers and the page's globals put back whatever it throws. */
+async function onRaise(o, fn) {
+  const s = await raiseSheet(o);
+  try {
+    await fn(s);
+  } finally {
+    s.end();
+  }
+}
+const rest = () => new Promise((r) => setTimeout(r, 0));
+
+test("a legacy Read-only profile signed in again where only Standard is offered: asked first, with no sign-in drawn and its level as it was", async () => {
+  await onRaise({ tier: "read_only", account: "sam@northfield.example" }, async (s) => {
+    assert.equal(s.frame.needsRaise(), true);
+    assert.equal(s.kinds(), 0, "no kind drawn: nothing can start a sign-in, by a press or by Enter");
+    assert.deepEqual(s.frame.wayKey(), []);
+    assert.equal(s.frame.level(), "read_only", "never raised before the member agrees");
+    assert.equal(s.frame.idle(), false, "the way in, Runs on and what is said under it wait too");
+    assert.deepEqual(s.labels(), ["Cancel", "*Raise to Standard"]);
+    assert.equal(
+      s.body(),
+      "Read-only is no longer offered. Agents cannot use Work until you raise it. Can do Reads and makes changes Read-only to Standard",
+    );
+    assert.equal(s.can(), "", "the kinds' own Can do still says nothing");
+    assert.deepEqual(s.sent, []);
+  });
+  // Said in the profile page's own words, but for whose it is: that page has its name at the top.
+  assert.match(PROFILE, /is no longer offered\. Agents cannot use this profile until you raise it\./);
+});
+
+test("the raise lists the new level's own permissions where its way names them, never the kept one's", async () => {
+  const permissions = { read_only: ["Read records"], standard: ["Read records", "Create and edit records"] };
+  await onRaise({ tier: "read_only", permissions }, async (s) => {
+    assert.match(s.body(), /Can do Read-only to Standard \+Read records \+Create and edit records$/);
+    s.press("Raise to Standard");
+    assert.equal(s.can(), "Can do Standard +Read records +Create and edit records", "the same rows, at the level agreed to");
+  });
+});
+
+test("how it is set up waits for the raise too: said once it is agreed to, and only to a profile that never signed in", async () => {
+  await onRaise({ tier: "read_only" }, async (s) => {
+    assert.equal(s.frame.guide(), "", "the raise is the one thing asked");
+    s.press("Raise to Standard");
+    assert.equal(s.frame.guide(), "whole");
+  });
+  await onRaise({ tier: "read_only", okAt: 1 }, async (s) => {
+    s.press("Raise to Standard");
+    assert.equal(s.frame.guide(), "", "set up already");
+  });
+  await onRaise({ tier: "standard" }, async (s) => assert.equal(s.frame.guide(), "whole", "no raise: as on any sheet"));
+});
+
+test("a double press on Raise stops there: the sign-in that takes its place is started by a press of its own", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  await onRaise({ tier: "read_only" }, async (s) => {
+    let started = 0;
+    s.press("Raise to Standard");
+    s.frame.makeSetup("").use({ act: () => ({ label: "Continue to Example", on: () => started++ }) });
+    assert.deepEqual(s.labels(), ["Cancel", "*Continue to Example"]);
+    t.mock.timers.tick(200);
+    s.press("Continue to Example");
+    assert.equal(started, 0, "the second half of a double press");
+    t.mock.timers.tick(400);
+    s.press("Continue to Example");
+    assert.equal(started, 1);
+    s.press("Continue to Example");
+    assert.equal(started, 2, "no other press is held back");
+  });
+});
+
+test("Cancel on the raise closes the sheet: nothing sent, nothing changed", async () => {
+  await onRaise({ tier: "read_only" }, async (s) => {
+    s.press("Cancel");
+    await rest();
+    assert.deepEqual(s.sent, []);
+    assert.equal(s.row.capability_tier, "read_only");
+    assert.deepEqual(s.said, { cancelled: 1, closed: 1, done: 0 });
+    assert.deepEqual(s.toasts, []);
+  });
+});
+
+test("Raise to Standard: the sign-in is drawn in place at Standard, says what that lets it do, and nothing is written yet", async () => {
+  await onRaise({ tier: "read_only" }, async (s) => {
+    const [, raise] = s.foot();
+    raise.press();
+    assert.equal(s.frame.needsRaise(), false);
+    assert.equal(s.frame.level(), "standard");
+    assert.deepEqual(s.frame.wayKey(), ["|remote_mcp_oauth"], "the kind is drawn");
+    assert.equal(s.frame.makeSetup("").level(), "standard", "the level the sign-in starts at");
+    assert.equal(s.frame.idle(), true);
+    assert.match(s.can(), /Can do.*Reads and makes changes.*Standard/, "the raised level stays in sight before Continue");
+    assert.equal(s.frame.said(), "Can do: Standard");
+    assert.ok(!s.labels().some((l) => l.includes("Raise to")));
+    // A second press that was already on its way does nothing more.
+    raise.press();
+    assert.deepEqual(s.sent, [], "agreeing writes nothing: the sign-in has to answer first");
+    // A try that fails, runs out or is closed leaves the record's level as it was, and is not asked about again.
+    s.frame.to("failed", "It did not answer.");
+    s.frame.to("expired");
+    assert.equal(s.frame.needsRaise(), false);
+    s.frame.close();
+    await rest();
+    assert.deepEqual(s.sent, []);
+    assert.equal(s.said.done, 0);
+  });
+});
+
+test("once the sign-in has answered, the agreed level is kept, unless the hub has raised the profile already", async () => {
+  const finish = async (s) => {
+    s.press("Raise to Standard");
+    await s.frame.makeSetup("").finish({ lead: "Connected to ", profile: "ipr_again", connection: "con_1" });
+    await rest();
+  };
+  await onRaise({ tier: "read_only" }, async (s) => {
+    await finish(s);
+    assert.deepEqual(s.sent, [["profileUpdate", { profile: "ipr_again", capability_tier: "standard" }]]);
+    assert.deepEqual([s.said.done, s.toasts], [1, ["Work signed in again"]]);
+  });
+  for (const now of ["standard", "admin"]) {
+    await onRaise({ tier: "read_only", levels: ["standard", "admin"] }, async (s) => {
+      s.row.capability_tier = now;
+      await finish(s);
+      assert.deepEqual(s.sent, [], `at ${now} already: not written again, and never lowered`);
+      assert.equal(s.said.done, 1);
+    });
+  }
+});
+
+test("a new level the hub did not save is said, never closed as raised; Try again writes it", async () => {
+  const answers = [{ ok: false, reason: "The hub is busy." }, { ok: true, output: {} }];
+  await onRaise({ tier: "read_only", answer: () => answers.shift() }, async (s) => {
+    s.press("Raise to Standard");
+    await s.frame.makeSetup("").finish({ lead: "Connected to ", profile: "ipr_again", connection: "con_1" });
+    assert.deepEqual([s.frame.stage(), s.frame.why()], ["failed", "The hub is busy."]);
+    assert.deepEqual([s.said.done, s.toasts], [0, []]);
+    assert.deepEqual(s.labels(), ["Cancel", "*Try again"]);
+    s.press("Try again");
+    await rest();
+    assert.equal(s.sent.length, 2);
+    assert.deepEqual([s.said.done, s.toasts], [1, ["Work signed in again"]]);
+  });
+});
+
+test("the raise goes to the lowest level offered, and a profile that names no level counts as Standard", async () => {
+  await onRaise({ tier: "read_only", levels: ["standard", "admin"] }, async (s) => {
+    assert.deepEqual(s.labels(), ["Cancel", "*Raise to Standard"]);
+    s.press("Raise to Standard");
+    assert.equal(s.frame.level(), "standard");
+  });
+  await onRaise({ levels: ["admin"] }, async (s) => {
+    assert.equal(s.frame.level(), "standard");
+    assert.deepEqual(s.labels(), ["Cancel", "*Raise to Admin"]);
+    assert.match(s.body(), /^Standard is no longer offered\..* Can do Also changes settings and members Standard to Admin$/);
+  });
+});
+
+test("no raise is asked where none happens: asked for already, held down, still offered, a new profile, or no levels", async () => {
+  for (const [o, level, why] of [
+    [{ tier: "read_only", level: "standard" }, "standard", "the profile page asked already (`req.level`)"],
+    [{ tier: "admin", levels: ["read_only", "standard"] }, "standard", "held down"],
+    [{ tier: "read_only", levels: ["read_only", "standard"] }, "read_only", "still offered"],
+    [{ levels: ["standard"] }, "standard", "no level named reads as Standard"],
+    [{ isNew: true }, "standard", "a new profile"],
+    [{ tier: "read_only", levels: [] }, undefined, "no levels offered"],
+  ]) {
+    await onRaise(o, async (s) => {
+      assert.equal(s.frame.needsRaise(), false, why);
+      assert.equal(s.kinds(), 1, `${why}: its sign-in is drawn at once`);
+      assert.equal(s.frame.level(), level, why);
+      assert.ok(!s.labels().some((l) => l.includes("Raise to")), why);
+      assert.deepEqual(s.sent, []);
+    });
+  }
+});
+
+test("a machine that is gone, or a way no longer offered, is said before the raise, and no sign-in is drawn under it", async () => {
+  await onRaise({ tier: "read_only", machines: [{ ...MACHINE, id: "nod_b", name: "Laptop" }] }, async (s) => {
+    assert.equal(s.frame.gone(), true);
+    assert.equal(s.frame.needsRaise(), false);
+    assert.equal(s.kinds(), 0);
+    assert.ok(!s.labels().some((l) => l.includes("Raise to")));
+  });
+  await onRaise({ tier: "read_only", provider: "old_way" }, async (s) => {
+    assert.equal(s.frame.needsRaise(), false);
+    assert.equal(s.kinds(), 0);
+    assert.deepEqual(s.labels(), ["*Close"]);
+  });
 });

@@ -1144,6 +1144,16 @@ export function accessLevelSays(e: Pick<Entry, "levels">, profiles: readonly Pic
 /** The level a new profile starts at: the highest the entry offers (Admin of three, Standard of two), none offered: undefined. */
 export const defaultLevel = (e: Pick<Entry, "levels">): Level | undefined => clampLevel(e, "admin");
 
+/**
+ * The level a kept profile must be raised to before it can be used again: the lowest offered, where the one it is kept
+ * at (`standard` when it names none, the hub's own default) is under every level offered now; else undefined. Clamping
+ * it would raise it unasked (#64359): a sheet that signs it in again asks first.
+ */
+export function raiseNeeded(e: Pick<Entry, "levels">, kept: Level | undefined): Level | undefined {
+  const lowest = offeredLevels(e)[0];
+  return lowest && rankOf(kept ?? "standard") < rankOf(lowest) ? lowest : undefined;
+}
+
 /** The level a connect sheet starts at: one asked for (a raise, or a second sign-in's own) held to what is offered, else the default. */
 export const startLevel = (e: Pick<Entry, "levels">, asked: Level | undefined): Level | undefined => (asked ? clampLevel(e, asked) : defaultLevel(e));
 

@@ -394,7 +394,8 @@ test("a new connection starts at the highest level offered: Admin of three, Stan
   assert.equal(C.startLevel(one, "standard"), "read_only");
   assert.equal(C.startLevel({ levels: [] }, undefined), undefined);
   const setup = source("settings/integrations/SetupSheet.tsx");
-  assert.match(setup, /createSignal<Level \| undefined>\(startLevel\(e, req\.level \?\? \(again \? \(again\.capability_tier \?\? "standard"\) : undefined\)\), \{ ownedWrite: true \}\)/, "the sheet starts at startLevel; a kept profile with no level is standard, never raised");
+  assert.match(setup, /const keptLevel: Level \| undefined = again \? \(again\.capability_tier \?\? "standard"\) : undefined;/, "a kept profile with no level is standard, never raised");
+  assert.match(setup, /createSignal<Level \| undefined>\(raiseTarget \? keptLevel : startLevel\(e, req\.level \?\? keptLevel\), \{ ownedWrite: true \}\)/, "the sheet starts at startLevel; one kept under every level offered stays at its own until the raise is agreed to (#64359)");
   // A second sign-in of a legacy profile that names no level: standard, held to what is offered, never the highest.
   assert.equal(C.startLevel(three, "standard"), "standard");
   assert.equal(C.startLevel(one, "standard"), "read_only");
