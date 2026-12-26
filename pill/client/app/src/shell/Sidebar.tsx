@@ -48,6 +48,9 @@ import { closeSwiped, swipeable } from "./swipe";
 import { SwipeLead, swipeLeadFull } from "../kit/SwipeLead";
 import { DOUBLE_TAP_MS, DOUBLE_TAP_PX, bindRename, doubleTaps, focusRename, holdRestHeight, sendRename, trailingClick } from "./inlineRename";
 import { giveFocusBack } from "../thread/keysTaken";
+import { sandboxStatusLine } from "../thread/sandboxStatus";
+import { type FleetRollout, updateFields } from "../fleet/data";
+import { plainVersion } from "../fleet/words";
 import { foldOpening } from "./foldOpen";
 import type { RenameEnd } from "./inlineRename";
 import { PendingRow, Windowed } from "./window";
@@ -545,7 +548,8 @@ function SideRow(props: { name: string; icon?: string; lead?: RowLead | null; ti
       class={props.more ? "row mo" : props.icon ? "row nvw" : "row"}
       aria-keyshortcuts={props.shortcuts}
       aria-current={props.current ? "true" : undefined}
-      title={props.when || props.tip || undefined}
+      // Its mark is hidden under the pointer, so the row says what an updating one waits for.
+      title={(props.mark === "updating" ? sandboxStatusLine("updating") : props.when || props.tip) || undefined}
       onClick={(e) => props.onClick?.(e)}
       // A pointer passing over only means to open it once it rests (`warmIntent`); a press and focus warm at once.
       onPointerEnter={() => (props.onIntent ? props.onIntent() : props.onHover?.())}
@@ -621,6 +625,12 @@ function SideRow(props: { name: string; icon?: string; lead?: RowLead | null; ti
           </span>
         </span>
         <span class="sr">, running</span>
+      </Show>
+      <Show when={props.mark === "updating"}>
+        <span class="mk mk-upd" aria-hidden="true">
+          <Ic i="i-dl" />
+        </span>
+        <span class="sr">, updating cloud sandbox</span>
       </Show>
       <Show when={props.said}>
         <span class="sr">{props.said}</span>
@@ -1176,8 +1186,8 @@ function ThreadRow(props: {
         name={name()}
         // A turn running shows its mark where the time would be; the name's weight (`data-reading`) says what is unread.
         mark={props.mark ?? null}
-        // The running mark says ", running" itself: the reading adds only what is new.
-        said={props.reading ? (props.mark === "running" ? READING_SAID_RUNNING : READING_SAID)[props.reading] : undefined}
+        // The running mark says ", running" itself (an updating one what it does): the reading adds only what is new.
+        said={props.reading ? (props.mark === "running" || props.mark === "updating" ? READING_SAID_RUNNING : READING_SAID)[props.reading] : undefined}
         // Words or attachments left unsent in a thread not on screen.
         draft={current() !== props.id && hasDraft(props.id)}
         pinned={props.pinned && !props.settled}
@@ -1203,8 +1213,8 @@ function ThreadRow(props: {
         {(w) => <span class="wk num" aria-hidden="true">{wakeLabel(w(), now())}</span>}
       </Show>
       {/* When it last took a turn, short (in full on the row's tooltip). A snoozed row says when it wakes instead, and a
-          running one shows its running mark there. */}
-      <Show when={!props.wake && props.mark !== "running" && lastTurnAt(props.row)}>
+          running one shows its running mark there (or that its sandbox is being updated). */}
+      <Show when={!props.wake && props.mark !== "running" && props.mark !== "updating" && lastTurnAt(props.row)}>
         {(at) => (
           <span class="tr-at num" aria-hidden="true">
             {shortAgo(at(), now())}
@@ -3240,6 +3250,7 @@ function CheckItem(props: { c: Row; onFix: (d: Diagnosis) => void }): JSX.Elemen
 
 /** The health mark's panel: the hub, each machine, each harness, each check and memory, each said in a word or two. Each one that is wrong has a Fix. */
 export function HealthPanel(props: { h: Row | null | undefined; line: LinkWord; sync?: SyncProgress; onFix: (d: Diagnosis) => void; onReview?: () => void }): JSX.Element {
+  const model = useModel();
   // The way the line is on now, in words (plain text: no dot, no mark): while it is open, catching up or not.
   const via = () => (status()?.line === "open" ? viaWords(status(), hubConfig()) : null);
   const recall = () => (props.h?.recall ?? {}) as Row;
@@ -3283,6 +3294,17 @@ export function HealthPanel(props: { h: Row | null | undefined; line: LinkWord; 
                 Review
               </button>
             </li>
+          </Show>
+          <Show when={rollingOut(model.workspace())}>
+            {(r) => (
+              <li class="hl hfl" data-updating="">
+                <span class="n">Pill</span>
+                <span class="v num">{plainVersion(r().target_version) ? `Updating to ${plainVersion(r().target_version)}` : "Updating"}</span>
+                <button type="button" class="btn hup" aria-label="View update" onClick={() => (props.onReview?.(), go(settingsAt("updates")))}>
+                  View
+                </button>
+              </li>
+            )}
           </Show>
         </ul>
       </section>
@@ -3386,10 +3408,23 @@ export function HealthPanel(props: { h: Row | null | undefined; line: LinkWord; 
   );
 }
 
+/** The rollout of Pill to its machines under way now: null once paused, stopped or over (Updates says those). */
+const rollingOut = (ws: Row | undefined): FleetRollout | null => {
+  const { rollout } = updateFields(ws);
+  return rollout?.state === "rolling" ? rollout : null;
+};
+
+/** That rollout in a few calm words; null with none. */
+const updatingNote = (r: FleetRollout | null): string | null => {
+  if (!r) return null;
+  const to = plainVersion(r.target_version);
+  return to ? `Updating Pill to ${to}` : "Updating Pill";
+};
+
 /**
  * The health and the member, as the sidebar's foot, the phone's dock (More's dot) and the More sheet all say them: one
  * source, so the three never disagree. `well` is false while the line is down or the hub says a part is not working;
- * `faultText` is what is wrong in a few words; `note` the calm words while the line is settling.
+ * `faultText` is what is wrong in a few words; `note` the calm words while the line is settling, else while Pill updates.
  */
 export function useHealthSummary() {
   const health = useHealth();
@@ -3410,8 +3445,11 @@ export function useHealthSummary() {
   const faultText = () => (keyChanged() ? "Hub key changed" : fault(health(), line()));
   // Calm words while the line is not settled (connecting, syncing, reconnecting): never a fault's. A returning
   // device's quick reconnect and catch-up say nothing (`lingering` waits a moment before they are said).
-  const note = () => (well() && sync().lingering ? lineNote(sync().word, sync().progress) : null);
-  return { health, sync, line, well, faultText, note, memberName };
+  const model = useModel();
+  // Pill rolls out to its machines, with no fault and no line to say first: the foot's icon says so too.
+  const updating = () => (well() && !sync().lingering ? updatingNote(rollingOut(model.workspace())) : null);
+  const note = () => (well() && sync().lingering ? lineNote(sync().word, sync().progress) : updating());
+  return { health, sync, line, well, faultText, note, updating, memberName };
 }
 
 /** The listed routines that are on and whose last runs failed: what marks the Routines row (16a). */
@@ -3433,7 +3471,7 @@ export function useHomeRoutinesFailed(): Accessor<number> {
 export type HealthSummary = ReturnType<typeof useHealthSummary>;
 
 export function Foot(): JSX.Element {
-  const { health, sync, line, well, faultText, note, memberName: name } = useHealthSummary();
+  const { health, sync, line, well, faultText, note, updating, memberName: name } = useHealthSummary();
   const [open, setOpen] = createSignal(false);
   return (
     <div class="sft">
@@ -3449,7 +3487,7 @@ export function Foot(): JSX.Element {
         {/* Icon-only, inline beside the member: never a row of words above it. A fault turns the pulse red; its words,
             and the sync's calm ones, are in the title and the label (the active header says the sync, once). */}
         <PopoverTrigger class={!well() ? "hm bad" : note() ? "hm sync" : "hm"} aria-label={!well() ? `Health: ${faultText()}` : note() ? `Health: ${note()}` : "Health: all well"} title={!well() ? faultText() : note() ? note()! : "All well"}>
-          <Ic i="i-pulse" class={!well() ? "ic fi" : undefined} />
+          <Ic i={updating() ? "i-dl" : "i-pulse"} class={!well() ? "ic fi" : undefined} />
         </PopoverTrigger>
         <PopoverContent class={phone() ? "hp upop pksh" : "hp upop"} aria-label="Health" anchor=".sft" side="top" align="start" sideOffset={4} alignOffset={8} collisionPadding={8}>
           <HealthPanel h={health()} line={line()} sync={sync().progress} onFix={(d) => (setOpen(false), openFix(d))} onReview={() => setOpen(false)} />

@@ -411,6 +411,10 @@ pub enum Msg {
     /// The thread's cloud sandbox is made, woken or reached again: its turn
     /// is sent there.
     SandboxReady { thread: ThreadId },
+    /// How the thread's cloud sandbox is being made ready changed on the
+    /// way (its `pill-node` is being updated, say): told of a turn that
+    /// waits for it alone ([`Runner::on_sandbox_status`]).
+    SandboxStatus { thread: ThreadId, status: pill_proto::SandboxReadying },
     /// The thread's cloud sandbox could not be made ready: its turn fails
     /// with why, its message still queued.
     SandboxFailed { thread: ThreadId, why: String },
@@ -541,6 +545,7 @@ impl Msg {
             Msg::ResumeDue { .. } => "msg:resume_due",
             Msg::ParkedWake { .. } => "msg:parked_wake",
             Msg::SandboxReady { .. } => "msg:sandbox_ready",
+            Msg::SandboxStatus { .. } => "msg:sandbox_status",
             Msg::SandboxFailed { .. } => "msg:sandbox_failed",
             Msg::SandboxFull { .. } => "msg:sandbox_full",
             Msg::SandboxGone { .. } => "msg:sandbox_gone",
@@ -799,10 +804,10 @@ pub(crate) struct Runner {
     /// this instead ([`Runner::turn_failure`]).
     pub unmade: HashMap<ThreadId, String>,
     /// What the record was last told of a waiting turn's cloud sandbox
-    /// being made or woken (`hub.sandbox_status`), by thread and turn: told
-    /// once, and told it is over once the turn reaches its sandbox or is
-    /// placed at none (moved to a machine, say). A waiting turn with one is
-    /// not placed again as where turns may run changes
+    /// being made, woken or updated (`hub.sandbox_status`), by thread and
+    /// turn: told once for each, and told it is over once the turn reaches
+    /// its sandbox or is placed at none (moved to a machine, say). A waiting
+    /// turn with one is not placed again as where turns may run changes
     /// ([`Runner::waiters`]).
     pub sandbox_said: HashMap<ThreadId, (pill_proto::TurnId, pill_proto::SandboxReadying)>,
     /// What the record was last told of a running turn waiting for its
@@ -2149,7 +2154,7 @@ impl Runner {
                         // looked at before anything is read of the record);
                         // nor where a turn is handed the node, or leased for
                         // it, or the thread's turn waits for its sandbox to
-                        // be made or woken (`waiting` with `sandbox_said`,
+                        // be made ready (`waiting` with `sandbox_said`,
                         // until `Msg::SandboxReady`: the woken sandbox's word
                         // can come first), each of which leases for itself. A
                         // wait stopped or over holds nothing back, whatever
@@ -2326,6 +2331,7 @@ impl Runner {
                 Msg::ResumeDue { thread, epoch } => Box::pin(self.on_resume_due(thread, epoch)).await,
                 Msg::ParkedWake { thread, wakes } => Box::pin(self.wake_parked(&thread, wakes)).await,
                 Msg::SandboxReady { thread } => Box::pin(self.dispatch(&thread, None, false)).await,
+                Msg::SandboxStatus { thread, status } => self.on_sandbox_status(&thread, status).await,
                 Msg::SandboxFailed { thread, why } => {
                     if let Some(since) = self.waiting.get(&thread).copied() {
                         self.wait_why.insert(thread.clone(), WaitWhy { why, start_failed: true });

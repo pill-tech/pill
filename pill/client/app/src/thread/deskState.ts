@@ -6,6 +6,7 @@ import type { Block } from "./blocks";
 import { plainWords } from "../shell/refusals";
 import { routerWords } from "../settings/harnessAuth";
 import { leaseWaitTitle, parseLeaseWait } from "./leaseWait";
+import { sandboxStatusTitle } from "./sandboxStatus";
 
 export type DeskState = "new" | "rest" | "waiting" | "thinking" | "tool" | "needs" | "done" | "error";
 
@@ -130,9 +131,9 @@ function whatStopped(row: Row | null | undefined, turn: DeskTurn | null | undefi
 
 /**
  * The line beside the owner on the Desk: the thought it is on while it thinks (or the account lease the hub holds its
- * turn for, `Thread.lease_wait`), the action it runs, why it waits for a slot (`wait`, the slot-wait line's reason),
- * Done, or what stopped it. Plain words only: never raw JSON, ids or a
- * stack. "" in the other states.
+ * turn for, `Thread.lease_wait`, or its cloud sandbox being made ready, `Thread.sandbox_status`), the action it runs,
+ * why it waits for a slot (`wait`, the slot-wait line's reason), Done, or what stopped it. Plain words only: never raw
+ * JSON, ids or a stack. "" in the other states.
  */
 export function deskStatus(state: DeskState, turn: DeskTurn | null | undefined, row?: Row | null, wait = ""): string {
   if (state === "waiting") return wait || "Waiting for a slot";
@@ -144,8 +145,9 @@ export function deskStatus(state: DeskState, turn: DeskTurn | null | undefined, 
       const line = lines[lines.length - 1];
       if (line) return line;
     }
-    // Held by the hub for its harness's account lease: the live end's own title, never a silent Thinking.
-    return leaseWaitTitle(parseLeaseWait(row?.lease_wait)) || "Thinking";
+    // Held by the hub for its harness's account lease, or waiting on its cloud sandbox: the live end's own words, in its
+    // order, never a silent Thinking.
+    return leaseWaitTitle(parseLeaseWait(row?.lease_wait)) || sandboxStatusTitle(row?.sandbox_status) || "Thinking";
   }
   if (state === "tool") {
     const items = lastWork(turn)?.items ?? [];

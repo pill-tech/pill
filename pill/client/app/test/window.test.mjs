@@ -257,6 +257,18 @@ test("a thread's mark says what the hub's status says: a failed turn is failed, 
   assert.equal(threadMark({ id: "a", state: "warm", last_turn: { how: "completed" } }, none), null);
 });
 
+test("a running thread whose cloud sandbox is being updated is marked so, and still works", () => {
+  const none = new Set();
+  const t = { id: "a", state: "running", turn: "trn_1", sandbox_status: "updating" };
+  assert.equal(threadMark(t, none), "updating");
+  for (const sandbox_status of ["starting", "waking", undefined]) assert.equal(threadMark({ ...t, sandbox_status }, none), "running", String(sandbox_status));
+  assert.equal(threadMark(t, new Set(["a"])), "needs", "what needs the member first");
+  assert.equal(threadMark({ ...t, quiet: { stuck_at: 5 } }, none), "stuck");
+  assert.equal(threadMark({ ...t, state: "queued" }, none), "queued");
+  assert.equal(threadMark({ id: "a", state: "warm", sandbox_status: "updating" }, none), null, "no turn waits for it");
+  assert.deepEqual(splitWorking(["a"], { a: t }), { rest: [], working: ["a"] }, "in Working all the same");
+});
+
 test("Edit is offered on the member's own messages only", () => {
   assert.equal(ownMessage({ kind: "member", member: "mem_me" }, "mem_me"), true);
   assert.equal(ownMessage({ kind: "member", member: "mem_other" }, "mem_me"), false, "another member's");

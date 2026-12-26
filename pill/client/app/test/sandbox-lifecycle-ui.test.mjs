@@ -4,7 +4,8 @@
 // a job's sandbox; a sandbox's page names its thread with a link to it, and Wake, Stop and Destroy (asked first) act
 // on it; Warm bases sit in their own section; two providers show their order and move by Priority
 // (`sandbox_provider.reorder`). No thread's sandbox is ever a machine
-// under Nodes. A thread waiting on its sandbox says calmly that it is starting or waking it, beside where it runs.
+// under Nodes. A thread waiting on its sandbox says calmly that it is starting, waking or updating it, beside where it
+// runs; an updating one is marked so in the sidebar. While Pill itself rolls out, the health mark and its panel say so.
 // Each view in Ink and in Paper; never a raw id in what a person reads.
 
 import { test } from "node:test";
@@ -37,7 +38,8 @@ const rowsOf = (hub, kind) => {
 
 // A provider that runs threads in sandboxes of their own. Each sandbox is a folder under `boxes/` with its state;
 // `list` names those that run (a sleeping one is not in it), `warm list` one base. `create-wait` / `resume-wait`: the
-// seconds those take, so a test can see a turn wait on them. Every call is noted in `calls`.
+// seconds those take, so a test can see a turn wait on them. While `old-image` is there it makes sandboxes whose
+// `pill-node` is an older release, and the push of a newer one waits `push-wait` seconds. Every call is noted in `calls`.
 const PLUGIN = `#!/bin/sh
 here=$(dirname "$0"); root="$here/boxes"; mkdir -p "$root"
 c="$1"; shift
@@ -45,7 +47,14 @@ echo "$c $*" >> "$here/calls"
 gone() { echo '{"error":{"code":"not_found","message":"no such sandbox"}}'; exit 1; }
 case "$c" in
 describe) echo '{"api":1,"name":"Mock Cloud","create":["project","ttl","from","inbound","isolated"],"fields":{"live_sandboxes":true,"stop_action":true,"resources":true,"warm_bases":true},"capabilities":{"endpoint":true,"resume":true}}' ;;
-create) sleep "$(cat "$here/create-wait" 2>/dev/null || echo 0)"; echo '{"error":{"code":"unavailable","message":"no room now"}}'; exit 1 ;;
+create)
+  if [ -f "$here/old-image" ]; then mkdir -p "$root/sb-old"; echo running > "$root/sb-old/state"; echo '{"id":"sb-old","state":"running"}'; exit 0; fi
+  sleep "$(cat "$here/create-wait" 2>/dev/null || echo 0)"; echo '{"error":{"code":"unavailable","message":"no room now"}}'; exit 1 ;;
+exec) cat > /dev/null
+  case "$*" in
+  *sandbox-secret*) echo "this sandbox's pill-node is \\"pill-node 0.0.1\\", not release 9.9.9" >&2; exit 2 ;;
+  *"uname -s"*) sleep "$(cat "$here/push-wait" 2>/dev/null || echo 0)" ;;
+  esac ;;
 status) shift; [ -d "$root/$1" ] || gone; echo "{\\"id\\":\\"$1\\",\\"state\\":\\"$(cat "$root/$1/state")\\"}" ;;
 resume) shift; sleep "$(cat "$here/resume-wait" 2>/dev/null || echo 0)"; [ -d "$root/$1" ] || gone; echo running > "$root/$1/state"; echo "{\\"id\\":\\"$1\\",\\"state\\":\\"running\\"}" ;;
 stop) shift; [ -d "$root/$1" ] || gone; echo stopped > "$root/$1/state"; echo "{\\"id\\":\\"$1\\",\\"state\\":\\"stopped\\"}" ;;
@@ -70,7 +79,7 @@ async function openSettings(app, area, ...path) {
   await app.run(`__pill.go({ project: null, screen: { kind: "settings-page", area: ${J(area)}${path.length ? `, path: ${J(path)}` : ""} } })`);
   await app.until(`!!document.querySelector('.us-page #us-t')?.textContent`, 15_000);
 }
-const IDS = /\b(nod|plc|sbx|thr|prj|itm)_[0-9A-Z]{6,}|\bsb-(run|sleep|wake)\b|·/;
+const IDS = /\b(nod|plc|sbx|thr|prj|itm)_[0-9A-Z]{6,}|\bsb-(run|sleep|wake|old)\b|·/;
 
 /** A thread's sandbox the hub keeps, written as it keeps one (sandbox_threads.db), at `state`. */
 function bind(hub, thread, provider, sandbox, state, at) {
@@ -297,6 +306,13 @@ test("Cloud sandboxes: thread and job sandboxes, Wake, Stop, Destroy, warm bases
     bind(app.hub, sleepT, cloud.id, "sb-sleep", "sleeping", now - 3_600_000);
     writeFileSync(join(dirname(plugin), "resume-wait"), "25");
     cmd(app.hub, "thread.send", { thread: sleepT, text: "One more line" });
+    // The icon stands on the middle of its words' first line, however many they take, and inside the line's box.
+    const onLine = `(() => { const p = ${live}, w = p.querySelector('.pls'), r = document.createRange(); r.selectNodeContents(w); const mid = (b) => b.top + b.height / 2, lines = [...r.getClientRects()], i = p.querySelector('.tk-i').getBoundingClientRect(), b = p.getBoundingClientRect(); return { lines: new Set(lines.map((l) => Math.round(l.top))).size, off: Math.abs(mid(i) - mid(lines[0])), beside: i.right <= lines[0].left, h: Math.round(b.height), over: document.documentElement.scrollWidth > innerWidth }; })()`;
+    const fits = async (lines, what) => {
+      const at = await app.run(onLine);
+      assert.ok(at.off <= 1 && at.beside && !at.over && at.lines === lines && at.h === 12 + 20 * lines, `${what}: ${J(at)}`);
+    };
+    await fits(1, "starting");
     // In Ink this time: the same calm line, the same place.
     await app.run(`location.href = location.pathname + '?mode=ink' + ${J(`#/p/${project}/t/${sleepT}`)}; true`);
     await app.until(`document.documentElement.dataset.mode === 'ink' && ${live}?.dataset.sandbox === 'waking'`, 30_000);
@@ -304,9 +320,41 @@ test("Cloud sandboxes: thread and job sandboxes, Wake, Stop, Destroy, warm bases
     assert.ok(await app.run(`!!document.querySelector('.exl[data-exec="sandbox"]')`));
     assert.doesNotMatch(await app.run(`${live}.textContent`), IDS);
 
+    await fits(1, "waking");
+
+    // One whose sandbox has an older pill-node: updating it, with the download mark, for as long as that takes. Its row
+    // in the sidebar says so too, in place of the running mark and of its time.
+    const oldT = madeId(cmd(app.hub, "thread.create", { title: "Fix the signup form", harness: "claude-code", project }));
+    cmd(app.hub, "thread.set_target", { thread: oldT, target: `sandbox:${cloud.id}` });
+    writeFileSync(join(dirname(plugin), "old-image"), "");
+    writeFileSync(join(dirname(plugin), "push-wait"), "60");
+    cmd(app.hub, "thread.send", { thread: oldT, text: "Fix it" });
+    await app.run(`location.hash = ${J(`#/p/${project}/t/${oldT}`)}; true`);
+    await app.until(`${live}?.dataset.sandbox === 'updating'`, 20_000);
+    const iconOf = (el) => `(${el}?.querySelector('use')?.getAttribute('href') ?? '')`;
+    assert.deepEqual(await app.run(`({ said: ${live}.querySelector('.pls').textContent.trim(), role: ${live}.querySelector('.pls').getAttribute('role'), icon: ${iconOf(live)} })`), { said: "Updating cloud sandbox. This may take a few minutes.", role: "status", icon: "#i-dl" });
+    assert.equal(await app.run(`getComputedStyle(${live}.querySelector('.pls')).animationName`), "none", "its words never fade");
+    assert.doesNotMatch(await app.run(`${live}.textContent`), IDS);
+    // It works, so it is in Working, folded until opened.
+    await app.until(`(() => { const h = document.querySelector('.col .tfl[aria-label=Working] .fh'); if (h && h.getAttribute('aria-expanded') !== 'true') h.click(); return !!h; })()`, 10_000);
+    const side = `[...document.querySelectorAll('.col .tfl[aria-label=Working] li.trw')].find((l) => l.querySelector('.one')?.textContent.trim() === 'Fix the signup form')`;
+    const mark = await app.until(`(() => { const m = ${side}?.querySelector('.mk-upd'); return m && { title: ${side}.querySelector('.row').title, own: m.hasAttribute('title'), moves: getComputedStyle(m.querySelector('.ic')).animationName, icon: ${iconOf("m")}, ring: !!${side}.querySelector('.mk .run'), time: !!${side}.querySelector('.tr-at'), said: ${side}.querySelector('.row').textContent }; })()`, 10_000);
+    assert.deepEqual({ ...mark, said: undefined }, { title: "Updating cloud sandbox. This may take a few minutes.", own: false, moves: "none", icon: "#i-dl", ring: false, time: false, said: undefined }, J(mark));
+    assert.match(mark.said, /, updating cloud sandbox/, J(mark));
+    assert.doesNotMatch(mark.said, /, running/, "one state, said once");
+    await fits(1, "updating");
+
     // Phone (390x844): every control on a provider's page and a sandbox's is a 44px tap, the thread link too, and
     // nothing runs past the screen. The table is rows on the phone (7.12, A page is a ledger).
     await app.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+    // Its words fit one line there; on the narrowest phone they take two, the icon still on the first.
+    await app.until(`!!document.querySelector('.phn') && ${live}?.dataset.sandbox === 'updating'`, 10_000);
+    await fits(1, "updating, on a phone");
+    await app.send("Emulation.setDeviceMetricsOverride", { width: 320, height: 640, deviceScaleFactor: 2, mobile: true });
+    await app.until(`innerWidth === 320`, 5_000);
+    await fits(2, "updating, on the narrowest phone");
+    await app.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+    await app.until(`innerWidth === 390`, 5_000);
     await app.run(`location.hash = '#/'; true`);
     await app.until(`!!document.querySelector('.phn')`, 10_000);
     const taps = async () =>
@@ -342,5 +390,56 @@ test("Cloud sandboxes: thread and job sandboxes, Wake, Stop, Destroy, warm bases
   } finally {
     await app.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("While Pill rolls out, the health mark and its panel say it is updating: no toast, and nothing once it is over", async (t) => {
+  const app = await openApp({ width: 1440, height: 900, signal: t.signal });
+  try {
+    await app.run(`__pill.go({ project: null, screen: { kind: "none" } })`);
+    const icon = `document.querySelector('.sft .hm use')?.getAttribute('href')`;
+    // A machine that is off is a fault, said before any calm word: the demo's goes, so all is well.
+    await app.until(`document.querySelector('.sft .hm.bad')`, 20_000);
+    await app.run(`__pill.fleet.fixture({ state: "rolling" })`);
+    await app.until(`__pill && ${icon} === '#i-pulse' && document.querySelector('.sft .hm').classList.contains('bad')`, 5_000);
+    await app.run(`__pill.fleet.clear()`);
+    for (const n of rowsOf(app.hub, "node").filter((n) => n.name === "Home server" && !n.revoked)) assert.equal(cmd(app.hub, "node.revoke", { node: n.id }).ok, true);
+    const mark = `document.querySelector('.sft .hm')`;
+    await app.until(`${mark}?.title === 'All well'`, 20_000);
+    assert.equal(await app.run(icon), "#i-pulse");
+    const row = `document.querySelector('.hp li[data-updating]')`;
+
+    await app.run(`__pill.fleet.fixture({ state: "rolling" })`);
+    await app.until(`/^Updating Pill to \\d+\\.\\d+\\.\\d+$/.test(${mark}.title)`, 10_000);
+    const said = await app.run(`${mark}.title`);
+    const to = said.replace("Updating Pill to ", "");
+    assert.deepEqual(await app.run(`({ label: ${mark}.getAttribute('aria-label'), bad: ${mark}.classList.contains('bad') })`), { label: `Health: ${said}`, bad: false });
+    assert.equal(await app.run(icon), "#i-dl", "seen without hovering");
+    assert.equal(await app.run(`!!document.querySelector('.u-toast-item:not([data-leaving]) .u-toast-card[data-update]')`), false, "no toast while it rolls out");
+    await app.run(`(${mark}.click(), true)`);
+    assert.deepEqual(await app.until(`(() => { const r = ${row}; return r && [...r.children].map((c) => c.textContent.trim()); })()`), ["Pill", `Updating to ${to}`, "View"]);
+    await app.run(`(${row}.querySelector('button').click(), true)`);
+    await app.until(`location.hash === '#/settings/updates' && !document.querySelector('.hp:popover-open')`, 10_000);
+
+    // Paused, it is not updating now; over, all is well again.
+    for (const state of ["paused", "done"]) {
+      await app.run(`__pill.fleet.fixture({ state: ${J(state)} })`);
+      await app.until(`${mark}?.title === 'All well' && ${icon} === '#i-pulse'`, 10_000);
+    }
+
+    // The phone: More's Health row and its panel, from the same words.
+    await app.run(`__pill.fleet.fixture({ state: "rolling" })`);
+    await app.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+    await app.run(`location.hash = '#/'; true`);
+    await app.until(`!!document.querySelector('.phn') && !!document.querySelector('.u-dock-b[data-tab=more]')`, 10_000);
+    await app.run(`(document.querySelector('.u-dock-b[data-tab=more]').click(), true)`);
+    await app.until(`document.querySelector('.u-more-health .u-more-v')?.textContent === ${J(said)}`, 10_000);
+    await app.run(`(document.querySelector('.u-more-health').click(), true)`);
+    const view = await app.until(`(() => { const b = document.querySelector('.u-more .hp li[data-updating] button'); return b && { h: Math.round(b.getBoundingClientRect().height), over: document.documentElement.scrollWidth > innerWidth }; })()`, 10_000);
+    assert.ok(view.h >= 44 && !view.over, J(view));
+    await app.run(`(document.querySelector('.u-more .hp li[data-updating] button').click(), true)`);
+    await app.until(`location.hash === '#/settings/updates' && !document.querySelector('.u-more')`, 10_000);
+  } finally {
+    await app.close();
   }
 });

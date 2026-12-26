@@ -2,8 +2,9 @@
 //! list shows each thread's sandbox, running or asleep, with its thread,
 //! project, state and kind beside the provider's own sandboxes; a member
 //! wakes a sleeping one (`sandbox.wake`) and stops or destroys it; a turn
-//! waiting on its sandbox says calmly whether it is being started or woken
-//! (`Thread.sandbox_status`), and says nothing once the turn reaches it.
+//! waiting on its sandbox says calmly whether it is being started, woken or
+//! updated (`Thread.sandbox_status`), and says nothing once the turn reaches
+//! it.
 //! Through all of it no thread's sandbox is ever a node: no `Node` row, no
 //! machine in `fleet.status` or `places.list`. The owner's list names each
 //! thread's sandbox by its own link, which a terminal there is asked for by.
@@ -38,6 +39,12 @@ const WITHIN: Duration = Duration::from_secs(30);
 /// a provider that lists only those it bills does: a sleeping one is not in
 /// it. `create-wait` and `resume-wait`: the seconds those take. While
 /// `no-terminals` is there, its server says it takes none, as an older build.
+/// `serving` in a sandbox: the older release its server says it is, until a
+/// `pill-node` is put in, each part sent held `push-wait` seconds. While
+/// `old-image` is there, a sandbox none was put in yet (`put` in it) has an
+/// older `pill-node`, and its bootstrap says so, or starts it as it is where
+/// none is asked for. With `push-fails`, no part can be sent. Both are of this
+/// program alone, never of a copy of it by another name, a second provider.
 const PLUGIN: &str = r#"#!/bin/sh
 here=$(dirname "$0"); root="$here/boxes"; mkdir -p "$root"
 c="$1"; shift
@@ -53,7 +60,20 @@ create)
 status) shift; [ -d "$root/$1" ] || gone; echo "{\"id\":\"$1\",\"state\":\"$(cat "$root/$1/state")\"}" ;;
 endpoint) shift; id="$1"; [ -d "$root/$id" ] || gone
   echo "{\"url\":\"http://127.0.0.1:$(cat "$here/port")/?_token=tok-$id\",\"port\":41932,\"public\":false}" ;;
-exec) shift; id="$1"; [ -d "$root/$id" ] || exit 1; cat > "$root/$id/secret" ;;
+exec) shift; id="$1"; [ -d "$root/$id" ] || exit 1
+  case "$*" in
+  *sandbox-secret*) cat > "$root/$id/secret"
+    if [ -f "$here/old-image" ] && [ ! -f "$root/$id/put" ] && [ "${0##*/}" = pill-sandbox-mock ]; then
+      if [ -z "$7" ]; then echo 0.0.1 > "$root/$id/serving"; exit 0; fi
+      echo "this sandbox's pill-node is \"pill-node 0.0.1\", not release $7" >&2; exit 2; fi ;;
+  *"uname -s"*) printf 'os=Linux\narch=x86_64\ngzip=0\nbase64=1\n' ;;
+  *sha256sum*) cat > /dev/null; : > "$root/$id/put"; rm -f "$root/$id/serving"; echo "$id" >> "$here/puts" ;;
+  *"base64 -d"*) cat > /dev/null; sleep "$(cat "$here/push-wait" 2>/dev/null || echo 0)"
+    if [ -f "$here/push-fails" ] && [ "${0##*/}" = pill-sandbox-mock ]; then
+      echo '{"error":{"code":"unauthorized","message":"the key was refused"}}'; exit 1; fi ;;
+  *'pill-node" --version'*) exit 127 ;;
+  *) cat > "$root/$id/secret" ;;
+  esac ;;
 resume) shift; id="$1"; sleep "$(cat "$here/resume-wait" 2>/dev/null || echo 0.2)"; echo "$id" >> "$here/resumes"
   [ -d "$root/$id" ] || gone; echo running > "$root/$id/state"; echo "{\"id\":\"$id\",\"state\":\"running\"}" ;;
 stop) shift; id="$1"; [ -d "$root/$id" ] || gone; echo stopped > "$root/$id/state"; echo "$id" >> "$here/stops"; echo "{\"id\":\"$id\",\"state\":\"stopped\"}" ;;
@@ -101,7 +121,7 @@ async fn sandboxd(here: &Path) -> mpsc::UnboundedReceiver<Conn> {
     tokio::spawn(async move {
         loop {
             let Ok((stream, _)) = listener.accept().await else { return };
-            let (here, tx) = (here.clone(), tx.clone());
+            let (here, tx, boxes) = (here.clone(), tx.clone(), here.join("boxes"));
             tokio::spawn(async move {
                 let mut features = vec!["gateway_tunnel".to_owned()];
                 if !here.join("no-terminals").exists() {
@@ -124,6 +144,7 @@ async fn sandboxd(here: &Path) -> mpsc::UnboundedReceiver<Conn> {
                 };
                 let Ok(mut socket) = tokio_tungstenite::accept_hdr_async(stream, check).await else { return };
                 let sandbox = which.lock().unwrap().clone().unwrap_or_default();
+                let serving = std::fs::read_to_string(boxes.join(&sandbox).join("serving"));
                 let hello = NodeFrame::Hello(Hello {
                     microvm: None,
                     computer_use: None,
@@ -144,7 +165,7 @@ async fn sandboxd(here: &Path) -> mpsc::UnboundedReceiver<Conn> {
                     node: IdGen::new().id(1),
                     key: "a-sandbox-servers-own-key".into(),
                     engine: "stand-in".into(),
-                    version: pill_hub::config::VERSION.into(),
+                    version: serving.map_or_else(|_| pill_hub::config::VERSION.into(), |older| older.trim().to_owned()),
                     carries: Carries::default(),
                     live: None,
                     sends_bodies: true,
@@ -289,6 +310,10 @@ async fn setup(name: &str) -> Setup {
     // A stand-in that never answers a sleep's barrier holds its sleep up
     // this long, not the hub's own wait.
     config.sandbox_revoke_ms = 1_000;
+    // What the hub puts in a sandbox whose `pill-node` is older.
+    let node = scratch.dir.join("pill-node-to-send");
+    std::fs::write(&node, "#!/bin/sh\nexit 0\n").unwrap();
+    config.sandbox_node_bin = Some(node);
     let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
     // Written in before the hub opens the record: no command makes one yet.
     let mut ids = IdGen::new();
@@ -341,6 +366,23 @@ impl Setup {
     /// What the thread's row says of its sandbox being made ready.
     fn status_of(&mut self, thread: &ThreadId) -> Value {
         self.member.thread(thread.as_str()).0["sandbox_status"].clone()
+    }
+
+    /// What the thread's row says, each once and in order, of its sandbox
+    /// being made ready, until the sandbox is reached; and that connection.
+    async fn statuses_until_reached(&mut self, thread: &ThreadId) -> (Vec<String>, Conn) {
+        let mut said: Vec<String> = Vec::new();
+        let until = tokio::time::Instant::now() + WITHIN;
+        loop {
+            if let Some(status) = self.status_of(thread).as_str().filter(|status| said.last().is_none_or(|last| last != status)) {
+                said.push(status.to_owned());
+            }
+            if let Ok(conn) = self.conns.try_recv() {
+                return (said, conn);
+            }
+            assert!(tokio::time::Instant::now() < until, "the sandbox was reached: {said:?}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 
     /// No thread's sandbox is ever a node: no row, no machine, no update.
@@ -479,6 +521,106 @@ async fn settings_lists_wakes_and_destroys_thread_sandboxes_and_none_is_ever_a_n
     assert!(s.item(&sandbox).is_none(), "destroyed, no longer listed");
     assert_eq!(s.item("job-1").unwrap()["kind"], "job");
     s.no_ghost_nodes("destroyed", &[&sandbox]).await;
+}
+
+/// A turn whose sandbox has an older `pill-node` says it is updating while
+/// that is replaced and its server started anew, never back to starting or
+/// waking meanwhile, and nothing once the turn reaches it: a sandbox made
+/// from an older image, then one woken whose server is a release behind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_whose_sandbox_is_updated_first_says_so_until_it_reaches_it() {
+    let mut s = setup("sandbox-ui-updating").await;
+    for (file, secs) in [("old-image", ""), ("create-wait", "1"), ("resume-wait", "1"), ("push-wait", "2")] {
+        std::fs::write(s.here.join(file), secs).unwrap();
+    }
+    let thread = s.member.created("thread.create", json!({ "title": "Build the site", "harness": "a-harness" }));
+    s.member.done("thread.set_target", json!({ "thread": thread, "target": format!("sandbox:{}", s.provider.id) }));
+    let thread = ThreadId::parse(&thread).unwrap();
+
+    s.member.done("thread.send", json!({ "thread": thread, "text": "Build it" }));
+    let (said, mut conn) = s.statuses_until_reached(&thread).await;
+    assert_eq!(said, ["starting", "updating"], "made from an older image");
+    let sandbox = conn.sandbox.clone();
+    // Its own alone: the provider's warm base is given one too.
+    let puts = |s: &Setup| lines(&s.here.join("puts")).into_iter().filter(|id| *id == sandbox).count();
+    assert_eq!(puts(&s), 1);
+    let last = conn.run_turn(&thread, "Built.").await;
+    s.member.at_rest(thread.as_str(), last - 1, WITHIN);
+    assert!(s.status_of(&thread).is_null(), "said no more once the turn reached it");
+
+    // Asleep, its server left a release behind by a rollout meanwhile.
+    drop(conn);
+    wait_for("the dropped link to be seen", || s.hub.sandbox_links.live(&thread).is_none()).await;
+    s.clock.advance(120_000);
+    assert_eq!(s.hub.sandbox_links.reap_now().await, 1);
+    std::fs::write(s.here.join("boxes").join(&sandbox).join("serving"), "0.0.1").unwrap();
+    s.member.done("thread.send", json!({ "thread": thread, "text": "One more page" }));
+    let (said, mut conn) = s.statuses_until_reached(&thread).await;
+    assert_eq!(said, ["waking", "updating"], "woken a release behind");
+    assert_eq!(conn.sandbox, sandbox, "the same sandbox, updated in place");
+    assert_eq!(puts(&s), 2);
+    let last = conn.run_turn(&thread, "Added.").await;
+    s.member.at_rest(thread.as_str(), last - 1, WITHIN);
+    assert!(s.status_of(&thread).is_null());
+}
+
+/// A turn whose sandbox could not be updated, so another is made for it at
+/// the next provider, says it is starting again: never still updating.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_whose_sandbox_update_failed_says_the_next_one_is_starting() {
+    let mut s = setup("sandbox-ui-update-failed").await;
+    let next = s.here.join("pill-sandbox-next");
+    std::fs::copy(s.here.join("pill-sandbox-mock"), &next).unwrap();
+    s.member.done("sandbox_provider.add", json!({ "kind": "custom", "plugin": next.display().to_string(), "name": "Next Cloud" }));
+    let next = s.hub.record.read(|r| r.find::<Workspace>(WORKSPACE_KEY)).await.unwrap().unwrap().sandbox_providers.into_iter().find(|p| p.name == "Next Cloud").unwrap();
+    for (file, secs) in [("old-image", ""), ("push-fails", ""), ("create-wait", "1"), ("push-wait", "1")] {
+        std::fs::write(s.here.join(file), secs).unwrap();
+    }
+    let thread = s.member.created("thread.create", json!({ "title": "Build the site", "harness": "a-harness" }));
+    s.member.done("thread.set_target", json!({ "thread": thread, "target": format!("sandbox:{},{}", s.provider.id, next.id) }));
+    let thread = ThreadId::parse(&thread).unwrap();
+    s.member.done("thread.send", json!({ "thread": thread, "text": "Build it" }));
+    let (said, mut conn) = s.statuses_until_reached(&thread).await;
+    assert_eq!(said, ["starting", "updating", "starting"]);
+    assert_eq!(s.hub.sandbox_links.binding(&thread).unwrap().provider, next.id);
+    let last = conn.run_turn(&thread, "Built.").await;
+    s.member.at_rest(thread.as_str(), last - 1, WITHIN);
+    assert!(s.status_of(&thread).is_null());
+}
+
+/// While no push has a turn (a release rolling out to every sandbox), an
+/// older sandbox serves as it is, so its turn never says it is updating; the
+/// turn after, once one has, does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_served_on_an_older_sandbox_for_now_never_says_it_is_updating() {
+    let mut s = setup("sandbox-ui-put-off").await;
+    for (file, secs) in [("old-image", ""), ("no-terminals", ""), ("create-wait", "1"), ("push-wait", "1")] {
+        std::fs::write(s.here.join(file), secs).unwrap();
+    }
+    let links = s.hub.sandbox_links.clone();
+    let limiter = links.sandboxes().push_limiter();
+    let mut held = Vec::new();
+    for _ in 0..limiter.limit() {
+        held.push(limiter.acquire(&s.provider.id).await.unwrap());
+    }
+    let thread = s.member.created("thread.create", json!({ "title": "Build the site", "harness": "a-harness" }));
+    s.member.done("thread.set_target", json!({ "thread": thread, "target": format!("sandbox:{}", s.provider.id) }));
+    let thread = ThreadId::parse(&thread).unwrap();
+    s.member.done("thread.send", json!({ "thread": thread, "text": "Build it" }));
+    let (said, mut conn) = s.statuses_until_reached(&thread).await;
+    assert_eq!(said, ["starting"], "served as it is");
+    let sandbox = conn.sandbox.clone();
+    let last = conn.run_turn(&thread, "Built.").await;
+    s.member.at_rest(thread.as_str(), last - 1, WITHIN);
+
+    drop(held);
+    s.member.done("thread.send", json!({ "thread": thread, "text": "One more page" }));
+    let (said, mut conn) = s.statuses_until_reached(&thread).await;
+    assert_eq!(said, ["updating"], "its turn to be updated came");
+    assert_eq!(conn.sandbox, sandbox, "in place");
+    let last = conn.run_turn(&thread, "Added.").await;
+    s.member.at_rest(thread.as_str(), last - 1, WITHIN);
+    assert!(s.status_of(&thread).is_null());
 }
 
 /// The owner's list names each thread's sandbox by its binding's own link,

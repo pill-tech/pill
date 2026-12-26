@@ -281,5 +281,6 @@ test("a turn says Running once a node has taken it, or once its own cloud sandbo
   assert.equal(loc.detail, "Running in Cloud pool cloud sandbox");
   assert.equal(X.resolveExecLocation({ ...own, thread: { id: T1, state: "running", target: `sandbox:${POOL}`, sandbox_status: "starting" } }).live, false);
   assert.equal(X.resolveExecLocation({ ...own, thread: { id: T1, state: "running", target: `sandbox:${POOL}`, sandbox_status: "waking" } }).live, false);
+  assert.equal(X.resolveExecLocation({ ...own, thread: { id: T1, state: "running", target: `sandbox:${POOL}`, sandbox_status: "updating" } }).live, false);
   assert.equal(X.resolveExecLocation({ ...own, thread: { id: T1, state: "asleep", target: `sandbox:${POOL}` } }).live, false);
 });

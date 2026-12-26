@@ -6542,10 +6542,11 @@ pub struct Thread {
     /// edits. None: the node gives it a folder of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
-    /// Its cloud sandbox is being made (`starting`) or woken (`waking`)
-    /// for the turn running now, before that turn reaches it: said by the
-    /// hub (`hub.sandbox_status`), gone once the turn reaches it, a new
-    /// turn starts, or the thread leaves running.
+    /// Its cloud sandbox is being made (`starting`), woken (`waking`) or
+    /// given a newer `pill-node` (`updating`) for the turn running now,
+    /// before that turn reaches it: said by the hub (`hub.sandbox_status`),
+    /// gone once the turn reaches it, a new turn starts, or the thread
+    /// leaves running.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox_status: Option<SandboxReadying>,
     /// The turn running now waits for its harness's account to be leased
@@ -6677,12 +6678,23 @@ pub struct Thread {
 }
 
 /// How a thread's cloud sandbox is being made ready for its turn: made
-/// fresh, or woken from sleep.
+/// fresh, woken from sleep, or its `pill-node` brought to the release its
+/// sandboxes are given.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SandboxReadying {
     Starting,
     Waking,
+    /// Its `pill-node` is replaced by a newer release's before the turn
+    /// reaches it.
+    ///
+    /// Rollback: `SandboxReadying` has no `#[serde(other)]` fallback, so a
+    /// build from before this variant cannot read a thread whose turn waits
+    /// so (its row fails to parse, and a list of threads with it). The
+    /// watchdog's own rollback puts back the databases from before the
+    /// update, so holds none. Rolling a hub back past it by hand needs those
+    /// turns to have reached their sandboxes, or ended, first.
+    Updating,
 }
 
 /// Why a running turn waits for its harness's account lease.

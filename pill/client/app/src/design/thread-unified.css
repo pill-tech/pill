@@ -173,6 +173,17 @@
 /* Its words stay at full strength: the board's pulse (board9a `.pls`, down to .4) took "Waiting for your answer" below
    4.5:1 in Paper and Ink at its faint end. What holds the turn is said by the icon and the words, not by a fade. */
 .th .le .pls.le-t{animation:none;opacity:1}
+/* So do the words of a turn waiting on its cloud sandbox (Thread.tsx `Live`), which an update can hold for minutes: its
+   icon alone breathes, never below 3:1. */
+.th .live .tk[data-sandbox]>.pls{animation:none;opacity:1}
+@media (prefers-reduced-motion:no-preference){.th .live .tk[data-sandbox]>.tk-i{animation:tk-i 1.6s ease-in-out infinite}}
+@keyframes tk-i{50%{opacity:.75}}
+/* On a narrow phone those words can take two lines: the icon, drawn in the middle of a box one line tall, stays on the
+   first, and so does Stop. One line stands where it did, in the middle of its 32. */
+.th .live .tk[data-sandbox]{--tk-h:32px;align-items:flex-start}
+.th .live .tk[data-sandbox]>:is(.tk-i,.pls){margin-block:calc((var(--tk-h) - 1lh)/2)}
+.th .live .tk[data-sandbox]>.tk-i{flex:none;height:1lh}
+.th .live .tk[data-sandbox]>.pls{min-width:0}
 .th .le .le-s{font:var(--t-ui)}
 .th .le .btn{margin-inline-start:auto}
 

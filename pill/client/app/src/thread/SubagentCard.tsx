@@ -69,6 +69,8 @@ export function useFold(folds: () => Folds | undefined, key: () => string): [Acc
 export function cardStateOf(t: Row | null | undefined, fallback: string | null = null): CardState {
   if (t) {
     const m = threadMark(t, NO_NEEDS as Set<string>);
+    // Its sandbox is being updated for the turn that runs now: the card says it runs.
+    if (m === "updating") return "running";
     return m === "running" || m === "queued" || m === "failed" || m === "stuck" ? m : "done";
   }
   return fallback === "running" || fallback === "queued" || fallback === "failed" ? fallback : "done";

@@ -561,6 +561,14 @@ html:is([data-u-kb],[data-u-kb-bar]) .bd .app.r27:not(.phn)>.th>.term~.cmp{paddi
 .bd .app.r27:not(.phn)>.col li.trw>.row>.mk{grid-column:4}
 .bd .app.r27:not(.phn)>.col li.trw:not(:has(>.tr-at,>.wk))>.row>.mk{grid-column:5;margin-inline-end:calc(0px - var(--row-zone))}
 .bd .app.r27:not(.phn)>.col li.trw:is(:hover,:focus-within,[data-sw]):not(:has(>.tr-at,>.wk))>.row>.mk{visibility:hidden}
+/* A running thread whose cloud sandbox is being updated: its download mark where the running ring stands, in the quiet
+   ink of a wait and as still as one (slot-wait.css): only a ring that moves is a turn running. */
+.bd .app .mk.mk-upd{color:var(--text-2)}
+/* Health's Pill row while it updates: View on the row's own line, just before the version, where a wrong row's Fix stands
+   (health.css `.hfl`). To a finger, and in the phone's sheet, 36 painted in a press of 44, as the kit's pills are. */
+:is(.scr,.u-more) .hp .hl.hfl>.hup{grid-column:2;grid-row:1;justify-self:end;height:28px;margin-inline:6px 12px}
+:is(.scr,.u-more) .hp.pksh .hl.hfl>.hup,.scr.phn .hp .hl.hfl>.hup,.u-more .hp.u-more-hp .hl.hfl>.hup{box-sizing:border-box;height:44px;border-block:4px solid transparent;border-radius:18px/22px;background-clip:padding-box}
+@media (pointer:coarse){:is(.scr,.u-more) .hp .hl.hfl>.hup{box-sizing:border-box;height:44px;border-block:4px solid transparent;border-radius:18px/22px;background-clip:padding-box}}
 /* While a row's actions show, its whole trailing zone gives way: the time, the wake time, a status mark beside them and
    Draft. The tray (`···`, and Settle beside it on an unsettled row) is wider than the time's zone, and its faded start
    would lie over half of a mark (#40984 -r4). With a mouse (app.css `.ra`) they show hovered, focused, or with the `···` menu

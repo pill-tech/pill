@@ -493,12 +493,28 @@ fn a_turns_sandbox_status_is_its_running_turns_alone_and_gone_once_it_ends() {
     // Another turn's word is not this one's.
     let other = TurnId::parse("trn_01JD0000000000000000000009").unwrap();
     assert!(skipped(&w.hub(said(&other, Some(SandboxReadying::Waking))).unwrap().output));
-    // Waking, then the turn ends: gone with it.
+    // Started, then its pill-node updated on the way, then ready.
+    w.hub(said(&turn, Some(SandboxReadying::Starting))).unwrap();
+    w.hub(said(&turn, Some(SandboxReadying::Updating))).unwrap();
+    assert_eq!(row(&w, &builder).sandbox_status, Some(SandboxReadying::Updating));
+    assert_eq!(serde_json::to_value(row(&w, &builder)).unwrap()["sandbox_status"], "updating", "as a client reads it");
+    assert!(skipped(&w.hub(said(&turn, Some(SandboxReadying::Updating))).unwrap().output), "said once");
+    w.hub(said(&turn, None)).unwrap();
+    assert_eq!(row(&w, &builder).sandbox_status, None);
+    // Waking, then updating, then ready.
+    w.hub(said(&turn, Some(SandboxReadying::Waking))).unwrap();
+    w.hub(said(&turn, Some(SandboxReadying::Updating))).unwrap();
+    assert_eq!(row(&w, &builder).sandbox_status, Some(SandboxReadying::Updating));
+    w.hub(said(&turn, None)).unwrap();
+    assert_eq!(row(&w, &builder).sandbox_status, None);
+    // Waking, then updating as the turn ends: gone with it.
     w.hub(said(&turn, Some(SandboxReadying::Waking))).unwrap();
     assert_eq!(row(&w, &builder).sandbox_status, Some(SandboxReadying::Waking));
+    w.hub(said(&turn, Some(SandboxReadying::Updating))).unwrap();
     w.hub(ends(&builder, &turn, HowEnded::Completed, None)).unwrap();
     assert_eq!(row(&w, &builder).sandbox_status, None, "gone once the thread leaves running");
     assert!(skipped(&w.hub(said(&turn, Some(SandboxReadying::Starting))).unwrap().output), "an ended turn's word is skipped");
+    assert!(skipped(&w.hub(said(&turn, Some(SandboxReadying::Updating))).unwrap().output), "an update's too");
 }
 
 /// A turn held by the hub for its harness's account lease: the hub says why

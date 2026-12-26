@@ -28,7 +28,7 @@ export function groupThreads(keys: string[], picked: Record<string, Row>, at: nu
 }
 
 /** What a thread row's mark says: the thread's status as the hub reads it (`ThreadStatus`), the quiet ones left out. */
-export type Mark = "needs" | "stuck" | "failed" | "queued" | "running" | null;
+export type Mark = "needs" | "stuck" | "failed" | "queued" | "running" | "updating" | null;
 
 /** A turn of it runs now: a turn waiting in the queue for a slot does not. */
 export function runsNow(t: Row): boolean {
@@ -36,14 +36,14 @@ export function runsNow(t: Row): boolean {
 }
 
 /**
- * In the hub's order: needs you, stuck (a quiet turn judged so), waiting in the queue for a slot, running, then the
- * last turn failed.
+ * In the hub's order: needs you, stuck (a quiet turn judged so), waiting in the queue for a slot, running (or, running
+ * still, its cloud sandbox being updated before the turn reaches it), then the last turn failed.
  */
 export function threadMark(t: Row, needs: Set<string>): Mark {
   if (needs.has(String(t.id ?? ""))) return "needs";
   if (t.quiet && (t.quiet as Row).stuck_at) return "stuck";
   if (t.state === "queued") return "queued";
-  if (runsNow(t)) return "running";
+  if (runsNow(t)) return t.sandbox_status === "updating" ? "updating" : "running";
   const last = t.last_turn as Row | null | undefined;
   if (last && last.how === "failed") return "failed";
   return null;

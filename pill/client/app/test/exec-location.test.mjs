@@ -165,8 +165,8 @@ test("a provider that runs threads in sandboxes of their own counts with no node
   assert.deepEqual(loc, { kind: "sandbox", icon: "i-cloud", label: "Cloud pool", live: true, detail: "Running in Cloud pool cloud sandbox" });
   clean(loc);
   assert.equal(X.showExecIndicator(loc, X.hasMultipleTargetsFromRows([studio], threads)), true);
-  // While its sandbox is made or woken (`sandbox_status`), the turn has not reached it: Runs.
-  for (const sandbox_status of ["starting", "waking"]) {
+  // While its sandbox is made, woken or updated (`sandbox_status`), the turn has not reached it: Runs.
+  for (const sandbox_status of ["starting", "waking", "updating"]) {
     const waiting = X.resolveExecLocation({ thread: { id: T1, state: "running", target: `sandbox:${POOL}`, sandbox_status }, nodes: [studio], places: [], workspace: threads });
     assert.deepEqual(waiting, { kind: "sandbox", icon: "i-cloud", label: "Cloud pool", live: false, detail: "Runs in Cloud pool cloud sandbox" }, sandbox_status);
   }

@@ -517,7 +517,7 @@ test("S1: an Outcome opens its tasks, moves by drag and the keys, and a running 
   assert.match(sb, /aria-keyshortcuts="ArrowUp ArrowDown"/, "Up and Down keep moving an Outcome");
   assert.match(sb, /send(?:Said)?\("outcome\.reorder"/, "and a drag");
   assert.doesNotMatch(sb, /tr-run|runWord/, "the owner's R2 took the word \"Running\" out: the mark stands where the time would");
-  assert.match(sb, /<Show when=\{!props\.wake && props\.mark !== "running" && lastTurnAt\(props\.row\)\}>/, "a running row shows no time");
+  assert.match(sb, /<Show when=\{!props\.wake && props\.mark !== "running" && props\.mark !== "updating" && lastTurnAt\(props\.row\)\}>/, "a running row shows no time, nor one whose sandbox is being updated");
   assert.match(sb, /<Show when=\{props\.mark === "running"\}>\s*<span class="mk" title="Running">/, "and its running mark");
   // Order stays as shipped: name, nav rows, Outcomes, Discussions, Working, Settled.
   const col = sb.slice(sb.indexOf("export function Column("));

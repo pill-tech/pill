@@ -64,6 +64,7 @@ import { outgoingBubbles } from "./uploadSend";
 import { SlotWait, useSlotWait } from "./SlotWait";
 import { LeaseWait } from "./LeaseWait";
 import { type LeaseWaitInfo, parseLeaseWait } from "./leaseWait";
+import { sandboxStatusIcon, sandboxStatusLine } from "./sandboxStatus";
 import { hueOf, shownOf, unshown } from "./mentions";
 import { SelectionMenu } from "./SelectionMenu";
 import { HarnessSubagentCard, HelperCard, runStateOf, useChildThreadsLoaded, useHydrateChildren } from "./SubagentCard";
@@ -1532,8 +1533,8 @@ function spoken(turn: Extract<Turn, { kind: "ag" }>): string {
  * `stopping`: Stop was pressed on this turn and its interrupt is on the way: "Stopping" where it said "Thinking", or on
  * a Stop that stands alone, and every Stop rests.
  */
-/** What the live end says while a turn's cloud sandbox is made or woken (`Thread.sandbox_status`), before it streams. */
-export const SANDBOX_WORDS: Record<string, string> = { starting: "Starting cloud sandbox", waking: "Waking cloud sandbox" };
+/** What the live end says while a turn's cloud sandbox is made ready (`Thread.sandbox_status`), before it streams. */
+export { SANDBOX_WORDS } from "./sandboxStatus";
 
 /** The id for a quiet row's words, opened under it: safe for a queued row's key too (`qy-told:01HUB`). */
 const sysBodyId = (thread: string, key: string) => `sy-${idPart(thread)}-${idPart(key)}`;
@@ -1786,9 +1787,9 @@ function Live(props: {
   // yet: said in place of Thinking, with when it asks again, gone the moment the turn streams, is handed on or Stop is
   // pressed ("Stopping" wins).
   const leaseHeld = () => (props.running && !props.stopping && !work() && !action() && !agentWorks() ? (props.leaseWait ?? null) : null);
-  // Its cloud sandbox is being made or woken, and nothing of the turn has come yet: said calmly in place of Thinking,
-  // gone the moment the turn streams or the hub says the sandbox is ready. A lease wait comes first.
-  const readying = () => (props.running && !props.stopping && !work() && !action() && !agentWorks() && !leaseHeld() ? (SANDBOX_WORDS[props.sandbox ?? ""] ?? "") : "");
+  // Its cloud sandbox is being made, woken or updated, and nothing of the turn has come yet: said calmly in place of
+  // Thinking, gone the moment the turn streams or the hub says the sandbox is ready. A lease wait comes first.
+  const readying = () => (props.running && !props.stopping && !work() && !action() && !agentWorks() && !leaseHeld() ? sandboxStatusLine(props.sandbox) : "");
   return (
     <Show when={props.running}>
       <Show when={!leaseHeld()} fallback={<LeaseWait thread={props.thread} wait={leaseHeld()} stop={props.stop} stopping={props.stopping} onStop={props.onStop} />}>
@@ -1797,7 +1798,7 @@ function Live(props: {
           <Show when={thought().length > 0 || (!action() && (!agentWorks() || (props.stopping && !props.stop)))}>
             <p class="tk" data-sandbox={readying() ? props.sandbox : undefined}>
               <Show when={readying()}>
-                <Ic i="i-cloud" class="ic s tk-i" />
+                <Ic i={sandboxStatusIcon(props.sandbox)} class="ic s tk-i" />
               </Show>
               <span class="pls" role={readying() ? "status" : undefined}>
                 {props.stopping ? "Stopping" : readying() || "Thinking"}

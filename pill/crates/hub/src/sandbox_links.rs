@@ -826,6 +826,10 @@ pub struct SandboxLinks {
     locks: Mutex<HashMap<ThreadId, Arc<tokio::sync::Mutex<()>>>>,
     live: Mutex<HashMap<ThreadId, Live>>,
     waking: Mutex<HashSet<ThreadId>>,
+    /// Threads whose sandbox's `pill-node` is being updated in place, by how
+    /// many hold it so ([`UpdatingGuard`]): what a turn that waits for it is
+    /// told ([`SandboxLinks::readying`]).
+    updating: Mutex<HashMap<ThreadId, usize>>,
     generation: AtomicU64,
     /// Providers removed while sandboxes of theirs were still to destroy:
     /// kept, as they were, until those are gone.
@@ -1178,6 +1182,27 @@ impl Drop for JobGuard {
 impl std::fmt::Debug for JobGuard {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("JobGuard").field("thread", &self.thread).finish()
+    }
+}
+
+/// A thread's sandbox whose `pill-node` is being updated
+/// ([`SandboxLinks::mark_updating`]), over as this is dropped, however the
+/// update ended.
+#[must_use = "the sandbox is said to be updating only while this is held"]
+struct UpdatingGuard<'a> {
+    links: &'a SandboxLinks,
+    thread: ThreadId,
+}
+
+impl Drop for UpdatingGuard<'_> {
+    fn drop(&mut self) {
+        let mut updating = self.links.updating.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(held) = updating.get_mut(&self.thread) {
+            *held -= 1;
+            if *held == 0 {
+                updating.remove(&self.thread);
+            }
+        }
     }
 }
 
@@ -1810,6 +1835,7 @@ impl SandboxLinks {
             locks: Mutex::default(),
             live: Mutex::default(),
             waking: Mutex::default(),
+            updating: Mutex::default(),
             generation: AtomicU64::new(1),
             gone_providers: Mutex::default(),
             leaving: Mutex::default(),
@@ -1995,13 +2021,37 @@ impl SandboxLinks {
             .collect()
     }
 
-    /// How the thread's sandbox would be made ready now: woken (or reached
-    /// again) when one is kept for it, else made fresh.
+    /// How the thread's sandbox would be made ready now: updated while its
+    /// `pill-node` is, or where its live link's is to be before its next
+    /// turn ([`SandboxLinks::stale_live`]); woken (or reached again) when one
+    /// is kept for it, else made fresh.
     pub fn readying(&self, thread: &ThreadId) -> pill_proto::SandboxReadying {
+        let updating = self.updating.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains_key(thread);
+        if updating || self.stale_live(thread).is_some() {
+            return pill_proto::SandboxReadying::Updating;
+        }
         match self.binding(thread) {
             Some(b) if !b.sandbox_id.is_empty() && !matches!(b.state, BindingState::Creating | BindingState::Destroying | BindingState::Expired) => pill_proto::SandboxReadying::Waking,
             _ => pill_proto::SandboxReadying::Starting,
         }
+    }
+
+    /// The thread's sandbox is said to be updating while what this gives is
+    /// held, and a turn that waits for it is told so now
+    /// ([`Msg::SandboxStatus`]).
+    fn mark_updating(&self, thread: &ThreadId) -> UpdatingGuard<'_> {
+        *self.updating.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(thread.clone()).or_default() += 1;
+        self.say_readying(thread, pill_proto::SandboxReadying::Updating);
+        UpdatingGuard { links: self, thread: thread.clone() }
+    }
+
+    /// How the thread's sandbox is being made ready from here on, told to a
+    /// turn that waits for it ([`Msg::SandboxStatus`]): said again as an
+    /// update that failed, or was put off, gives way to something else. An
+    /// update that went in says nothing as it ends: the turn reaches its
+    /// sandbox then.
+    fn say_readying(&self, thread: &ThreadId, status: pill_proto::SandboxReadying) {
+        let _ = self.runner.send(Msg::SandboxStatus { thread: thread.clone(), status });
     }
 
     /// A member woke a thread's sandbox from Settings: held as a turn's
@@ -2604,6 +2654,7 @@ impl SandboxLinks {
                 // Its link dropped under what runs on it: reached again as
                 // it is, never restarted.
                 eprintln!("pill-hub: thread {}'s sandbox at {} dropped its link on an older pill-node and {kept}: reached again as it is, upgraded at a later turn", b.thread, provider.name);
+                self.say_readying(&b.thread, pill_proto::SandboxReadying::Waking);
                 return self.connect_once(b, provider, Start::Running, &release, true, &mut Tried::default()).await;
             }
             Err(why) if is_push_limiter_wait(&why.message) => return Ok(self.keep_older(b, provider, "no push has a turn to replace it now")),
@@ -2612,6 +2663,8 @@ impl SandboxLinks {
             Err(why) => return Err(with_node_bin_hint(format!("{}; {why}", crate::nodes::sandbox_stale_said(&had, &release)))),
         };
         eprintln!("pill-hub: thread {}'s sandbox at {} served its last turn on pill-node {had}: upgraded to {put} before its next", b.thread, provider.name);
+        // Until it is reached again, not only while its pill-node went in.
+        let _updating = self.mark_updating(&b.thread);
         self.connect_for(b, provider, Start::Bootstrap, &put, &mut Tried::default()).await
     }
 
@@ -2646,6 +2699,9 @@ impl SandboxLinks {
     async fn put_in_for(&self, b: &Binding, provider: &SandboxProvider, release: &str, had: Option<&str>, push: Push<'_>) -> Result<String, EnsureError> {
         let hub = crate::sandbox_bin::hub_release();
         let keeps = had.is_some_and(|had| node_release(had, &hub) == NodeRelease::Newer);
+        // Its wait for its turn to be sent one too; not where it takes a
+        // turn free now alone and none is, as it is served as it is then.
+        let _updating = (push.turn != PushTurn::Now || self.sandboxes().push_limiter().available(&provider.id) > 0).then(|| self.mark_updating(&b.thread));
         match crate::sandbox_bin::ensure_in_sandbox_by(&self.places, provider, &b.sandbox_id, release, !keeps, push).await {
             Err(why) if keeps && why.is_refusal() && crate::sandbox_bin::release_of(release) != hub => {
                 crate::sandbox_bin::note_refused(&self.places, &provider.id, release, &why);
@@ -4146,6 +4202,8 @@ impl SandboxLinks {
     /// why is said. One rate limited or overloaded ([`ResumeOutcome::Busy`])
     /// stays asleep as well, and no other is put to sleep for it.
     async fn resume(self: &Arc<Self>, b: &Binding, provider: &SandboxProvider, allow_wedged_expire: bool, line: InLine) -> Result<Reached, Unwoken> {
+        // Found asleep, should an update have been under way.
+        self.say_readying(&b.thread, pill_proto::SandboxReadying::Waking);
         let never_welcomed = b.state == BindingState::Creating;
         // Its room under the workspace's limits, held until it is awake (and
         // counted as such) or is not to be.
@@ -4714,6 +4772,8 @@ impl SandboxLinks {
 
     /// [`SandboxLinks::provision`], from the warm base `from` or cold.
     async fn provision_from(self: &Arc<Self>, thread: &ThreadId, provider: &SandboxProvider, opts: &EnsureOpts, made: (bool, bool, &str), next: bool, from: Option<String>) -> Result<NodeId, Unmade> {
+        // A new one, whatever was being done to the one before.
+        self.say_readying(thread, pill_proto::SandboxReadying::Starting);
         let (isolated, closed, inbound) = made;
         let warm = from.is_some();
         // The repositories it is seeded with, planned from the record before
@@ -5025,6 +5085,8 @@ impl SandboxLinks {
         let mut provisioned = false;
         let mut deferred = false;
         *tried = Tried { bootstrapped: true, sandbox_failed: false };
+        // Held from its update to its server's start on it.
+        let mut _updating = None;
         // Its server binds every interface only where its provider's edge
         // reaches no loopback listener (Blaxel, Modal); its secret is asked
         // on `/ws` either way.
@@ -5063,6 +5125,7 @@ impl SandboxLinks {
                     match self.put_in_for(b, provider, &release, Some(had.as_str()), turn.into()).await {
                         Err(why) if turn == PushTurn::Now && is_push_limiter_wait(&why.message) => {
                             eprintln!("pill-hub: thread {}'s sandbox at {} is served on pill-node {had} for now, upgraded at a later turn: {why}", b.thread, provider.name);
+                            self.say_readying(&b.thread, self.readying(&b.thread));
                             deferred = true;
                             wanted.clear();
                             continue;
@@ -5072,6 +5135,7 @@ impl SandboxLinks {
                 };
                 match put_in {
                     Ok(put) => {
+                        _updating = Some(self.mark_updating(&b.thread));
                         // Kept newer than the hub's (`put_in_for`): started
                         // as it is.
                         if node_release(&had, &put) == NodeRelease::Newer {
@@ -5185,6 +5249,7 @@ impl SandboxLinks {
         };
         if turn == PushTurn::Now && put.as_ref().is_err_and(|why| why.kind == EnsureErrorKind::Withheld || is_push_limiter_wait(&why.message)) {
             eprintln!("pill-hub: thread {}'s sandbox at {} is served on the pill-node it runs for now, upgraded at a later turn: no push has a turn to replace it, or it is in use", b.thread, provider.name);
+            self.say_readying(&b.thread, self.readying(&b.thread));
             // It answered just now, so is dialled, never started anew.
             let start = if start == Start::Bootstrap { Start::Running } else { start };
             why = match self.connect_once(b, provider, start, release, true, tried).await {
@@ -5208,6 +5273,8 @@ impl SandboxLinks {
         };
         let what = if stale { "of an older release than the sandboxes'" } else { "too old to go on with it" };
         eprintln!("pill-hub: thread {}'s sandbox at {} had a pill-node {what}: upgraded in place to {put}", b.thread, provider.name);
+        // Until it is reached again, not only while its pill-node went in.
+        let _updating = self.mark_updating(&b.thread);
         match self.connect_once(b, provider, Start::Bootstrap, &put, false, tried).await {
             Err(again) if must_replace(&again) || crate::nodes::sandbox_stale(&again) => Err(format!("{why}; still so once upgraded in place")),
             other => other,
@@ -10379,6 +10446,45 @@ esac
                     std::fs::remove_file(w.here.join(file)).unwrap();
                 }
             }
+        }
+
+        /// A sandbox whose live server is of an older release is said to be
+        /// updating, not waking, as it is updated before the next turn; so is
+        /// one while its `pill-node` is being put in, until every hold on that
+        /// is let go, an update that failed too.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_sandbox_updated_before_its_turn_is_said_to_be_updating_until_that_is_over() {
+            use pill_proto::SandboxReadying;
+            let mut w = World::start("readying-updating").await;
+            let fresh = w.thread("Not made yet").await;
+            assert_eq!(w.links().readying(&fresh), SandboxReadying::Starting);
+            let (thread, link) = made_with_shells(&mut w, "open").await;
+            assert_eq!(w.links().readying(&thread), SandboxReadying::Waking);
+
+            // Held twice, for one thread alone: over with the last of them.
+            let outer = w.links().mark_updating(&thread);
+            let inner = w.links().mark_updating(&thread);
+            assert_eq!(w.links().readying(&thread), SandboxReadying::Updating);
+            assert_eq!(w.links().readying(&fresh), SandboxReadying::Starting, "another thread's is not");
+            drop(inner);
+            assert_eq!(w.links().readying(&thread), SandboxReadying::Updating, "still held");
+            drop(outer);
+            assert_eq!(w.links().readying(&thread), SandboxReadying::Waking);
+            assert!(w.links().updating.lock().unwrap().is_empty(), "nothing kept of it");
+
+            // One that fails (no such sandbox) is over all the same.
+            let b = w.links().binding(&thread).unwrap();
+            let b = Binding { sandbox_id: "sb-gone".into(), ..b };
+            assert!(w.links().put_in_for(&b, &w.provider, &crate::sandbox_bin::hub_release(), Some("0.0.1"), PushTurn::Wait.into()).await.is_err());
+            assert!(w.links().updating.lock().unwrap().is_empty(), "let go as the update failed");
+
+            // Its live server is found a release behind.
+            assert_eq!(w.links().reap_now().await, 0, "a shell is open");
+            std::fs::write(w.here.join("version"), "0.0.1").unwrap();
+            w.hub.nodes.outbox().drop_node(&link, "dropped");
+            until("the link back", || w.welcomed.load(Ordering::Acquire) == 2 && w.links().live(&thread).is_some()).await;
+            assert!(w.links().stale_live(&thread).is_some(), "of an older release");
+            assert_eq!(w.links().readying(&thread), SandboxReadying::Updating, "before the update begins");
         }
 
         /// A job begun while the node is asked of its terminals, which may

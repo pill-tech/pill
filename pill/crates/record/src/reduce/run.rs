@@ -8811,8 +8811,8 @@ fn running_turn(ctx: &Ctx, thread: &ThreadId, turn: &TurnId) -> R<Result<Thread,
     Ok(Ok(row))
 }
 
-/// `hub.sandbox_status`: the running turn's cloud sandbox is being made or
-/// woken before the turn reaches it, or no longer is. Only the thread's
+/// `hub.sandbox_status`: the running turn's cloud sandbox is being made,
+/// woken or updated before the turn reaches it, or no longer is. Only the thread's
 /// running turn's; said once, as it is.
 pub(crate) fn sandbox_status(ctx: &mut Ctx, a: &SandboxStatusSet) -> R<Output> {
     let mut row = match running_turn(ctx, &a.thread, &a.turn)? {

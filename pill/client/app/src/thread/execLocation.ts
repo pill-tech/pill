@@ -586,7 +586,7 @@ export function resolveExecLocation(i: ExecInputs): ExecLocation | null {
   const target = effectiveTarget(i);
   // Running once a node has taken the turn: one the record admitted that waits for its target says Runs. A thread in a
   // cloud sandbox of its own never gets a node (the hub names none for it), so it says Running once its sandbox is
-  // ready (`sandbox_status` gone: the turn reached it), and Runs while that sandbox is made or woken.
+  // ready (`sandbox_status` gone: the turn reached it), and Runs while that sandbox is made ready.
   const running = str(i.thread?.state) === "running";
   const live = running && (str(i.thread?.node) ? true : runsInOwnSandbox(target, i.workspace) && !str(i.thread?.sandbox_status));
   const placeOf = (id: string) => (id ? i.places.find((p) => p && str(p.id) === id) : undefined);

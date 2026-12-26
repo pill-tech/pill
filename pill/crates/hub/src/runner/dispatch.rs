@@ -3164,7 +3164,7 @@ impl Runner {
         // How many providers its sandbox is being made at, in turn.
         let mut sandbox_wait = 0;
         // What to tell the record of its sandbox being made ready, once the
-        // placing is done: being started or woken, or reached.
+        // placing is done: being started, woken or updated, or reached.
         let mut sandbox_note: Option<Option<pill_proto::SandboxReadying>> = None;
         // Why the record would refuse where it is placed (`hub.turn_started`,
         // `hub::placement_gate`), read with the rest of the turn.
@@ -7020,8 +7020,9 @@ impl Runner {
         }
     }
 
-    /// Tells the record, once, that the thread's running turn waits for
-    /// its cloud sandbox to be made or woken: its screen says so calmly.
+    /// Tells the record, once for each, that the thread's running turn waits
+    /// for its cloud sandbox to be made, woken or updated: its screen says so
+    /// calmly.
     pub(super) async fn sandbox_readying(&mut self, thread: &ThreadId, turn: Option<&pill_proto::TurnId>, readying: pill_proto::SandboxReadying) {
         let Some(turn) = turn else { return };
         if self.sandbox_said.get(thread).is_some_and(|(t, r)| t == turn && *r == readying) {
@@ -7031,8 +7032,18 @@ impl Runner {
         self.tell_sandbox_status(thread, turn, Some(readying)).await;
     }
 
+    /// How the thread's sandbox is being made ready changed on the way
+    /// ([`Msg::SandboxStatus`]): said of the turn that waits for it, and of
+    /// none otherwise, so one that comes late (the turn reached it, ended or
+    /// was moved, or the sandbox was woken for no turn) brings nothing back.
+    pub(super) async fn on_sandbox_status(&mut self, thread: &ThreadId, status: pill_proto::SandboxReadying) {
+        if let Some((turn, _)) = self.sandbox_said.get(thread).cloned() {
+            self.sandbox_readying(thread, Some(&turn), status).await;
+        }
+    }
+
     /// The turn reached its sandbox, or was placed at none (moved to a
-    /// machine, say): what the record was told of it being made or woken is
+    /// machine, say): what the record was told of it being made ready is
     /// over, and the turn, where it waits still, is placed again as where it
     /// may run changes ([`Runner::waiters`]). `held`: the running turn, when its row still
     /// says its sandbox is being made ready though this hub said nothing of
@@ -7050,13 +7061,19 @@ impl Runner {
     }
 
     /// Told in order, on the loop: a ready said fast never comes before the
-    /// wait it ends. A write to the record, at most twice a turn.
+    /// wait it ends. A write to the record each time what it says changes: a
+    /// few a turn at most.
     pub(super) async fn tell_sandbox_status(&self, thread: &ThreadId, turn: &pill_proto::TurnId, status: Option<pill_proto::SandboxReadying>) {
         let said = status.map(|s| match s {
             pill_proto::SandboxReadying::Starting => "starting",
             pill_proto::SandboxReadying::Waking => "waking",
+            pill_proto::SandboxReadying::Updating => "updating",
         });
-        let id = format!("sandbox-status:{thread}:{turn}:{}:{}", said.unwrap_or("ready"), self.clock.now());
+        // Numbered: one said, changed and said again within a millisecond (an
+        // update that fails at once) is never taken for the first told twice.
+        static SAID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = SAID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let id = format!("sandbox-status:{thread}:{turn}:{}:{}:{n}", said.unwrap_or("ready"), self.clock.now());
         let command = Command::HubSandboxStatus(pill_proto::command::SandboxStatusSet { thread: thread.clone(), turn: turn.clone(), status });
         let _ = self.record.hub(id, command).await;
     }

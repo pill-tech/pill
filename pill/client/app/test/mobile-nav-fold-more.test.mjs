@@ -67,7 +67,7 @@ test("one source for the health and the member: the foot, the dock and More read
   assert.match(hook, /well\(\) && sync\(\)\.lingering \? lineNote\(/, "calm words only while well");
   assert.match(hook, /useRow\("member", \(\) => status\(\)\?\.member \?\? null\)/, "the member is the signed-in one");
   assert.match(hook, /\|\| "You"/);
-  assert.match(hook, /return \{ health, sync, line, well, faultText, note, memberName \};/);
+  assert.match(hook, /return \{ health, sync, line, well, faultText, note, updating, memberName \};/);
   const foot = side.slice(side.indexOf("export function Foot()"));
   assert.match(foot, /= useHealthSummary\(\);/, "the foot reads the summary");
   // The dock reads it once, only while it is on screen (never on the desktop), and hands it to its sheet.

@@ -1581,6 +1581,44 @@ async fn a_sandbox_refused_for_good_as_places_change_is_said_at_once() {
     stopped(hub, dir).await;
 }
 
+/// A sandbox said to be updating is said so of the turn that waits for it,
+/// and of nothing else: not of a thread with no turn waiting for one, nor,
+/// come late, once the turn waits for its sandbox no more.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sandbox_said_to_be_updating_is_said_of_the_turn_that_waits_for_it_alone() {
+    let (hub, owner, dir) = hub_that_runs("sandbox-status-updating").await;
+    let (target, refuse) = a_provider_that_refuses(&hub, &owner, &dir).await;
+    let desk = StandIn::pair(&hub, &owner, "Desk", "03", 1).await;
+    owner_does(&hub, &owner, "node.pause", serde_json::json!({ "node": desk.node })).await;
+    let thread = resting_thread(&hub, &owner, "Updated").await;
+    owner_does(&hub, &owner, "thread.set_target", serde_json::json!({ "thread": thread, "target": target })).await;
+    let updating = || Msg::SandboxStatus { thread: thread.clone(), status: pill_proto::SandboxReadying::Updating };
+
+    // At rest: woken for no turn.
+    tell(&hub, updating());
+    hub.settle().await;
+    assert_eq!(row_of(&hub, &thread).await.sandbox_status, None, "no turn waits for it");
+
+    say(&hub, &owner, &thread, "go").await;
+    waits_for_its_sandbox(&hub, &thread).await;
+    assert_eq!(row_of(&hub, &thread).await.sandbox_status, Some(pill_proto::SandboxReadying::Starting));
+    tell(&hub, updating());
+    hub.settle().await;
+    let row = row_of(&hub, &thread).await;
+    assert_eq!((row.state, row.sandbox_status), (ThreadState::Running, Some(pill_proto::SandboxReadying::Updating)));
+
+    // Moved off its sandbox, which is still being updated: said late.
+    owner_does(&hub, &owner, "thread.set_target", serde_json::json!({ "thread": thread, "target": format!("node:{}", desk.node) })).await;
+    within("it waits for no sandbox", || async { Some(row_of(&hub, &thread).await).filter(|row| row.sandbox_status.is_none()) }).await;
+    tell(&hub, updating());
+    hub.settle().await;
+    let row = row_of(&hub, &thread).await;
+    assert_eq!((row.state, row.sandbox_status), (ThreadState::Running, None), "it waits for the machine");
+    std::fs::write(&refuse, "").unwrap();
+    stopped(hub, dir).await;
+}
+
 /// A turn whose sandbox is being made is moved to a machine that is paused:
 /// it waits for that machine, no longer for a sandbox, and runs there as it
 /// is resumed.

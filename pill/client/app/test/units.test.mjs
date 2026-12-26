@@ -368,6 +368,7 @@ test("the sprite holds i-ask, i-wrench, i-overview and i-fault, and no i-info", 
 
 // The Desk (thread/deskState.ts): where a thread's owner stands, and the one line beside it.
 const { deskState, deskStatus } = await load("thread/deskState");
+const { sandboxStatusIcon, sandboxStatusLine, sandboxStatusTitle } = await load("thread/sandboxStatus");
 
 const work = (...items) => ({ kind: "work", key: "w1", items, from: 0, to: 0, open: true });
 const turn = (live, ...blocks) => ({ live, blocks });
@@ -390,6 +391,31 @@ test("deskStatus: thinking shows the last line of the thought it is on, plainly"
   assert.equal(deskStatus("thinking", turn(false, work({ kind: "thought", text: "old" }))), "Thinking");
   assert.equal(deskStatus("thinking", turn(true, work({ kind: "thought", text: "  \n - \n" }))), "Thinking");
   assert.equal(deskStatus("thinking", undefined), "Thinking");
+});
+
+test("deskStatus: a turn waiting on its cloud sandbox says what is done to it, after a lease wait and a live thought", () => {
+  const on = (sandbox_status, more = {}) => ({ id: "thr_a", state: "running", sandbox_status, ...more });
+  assert.equal(deskStatus("thinking", undefined, on("updating")), "Updating cloud sandbox");
+  assert.equal(deskStatus("thinking", undefined, on("waking")), "Waking cloud sandbox");
+  assert.equal(deskStatus("thinking", undefined, on("starting")), "Starting cloud sandbox");
+  for (const odd of [undefined, null, "", "toString", { state: "waking" }]) assert.equal(deskStatus("thinking", undefined, on(odd)), "Thinking", JSON.stringify(odd));
+  const lease_wait = { harness: "codex", kind: "quota", reason: "", since: 1, attempt: 1 };
+  assert.equal(deskStatus("thinking", undefined, on("updating", { lease_wait })), "Codex quota limit", "the lease wait first, as the live end");
+  assert.equal(deskStatus("thinking", turn(true, work({ kind: "thought", text: "Reading the spec" })), on("updating")), "Reading the spec");
+  assert.equal(deskStatus("tool", undefined, on("updating")), "Working");
+});
+
+test("a cloud sandbox being made ready: its words and its icon, one place for each", () => {
+  assert.deepEqual(["starting", "waking", "updating", "odd", undefined].map((s) => [sandboxStatusTitle(s), sandboxStatusIcon(s)]), [
+    ["Starting cloud sandbox", "i-cloud"],
+    ["Waking cloud sandbox", "i-cloud"],
+    ["Updating cloud sandbox", "i-dl"],
+    ["", "i-cloud"],
+    ["", "i-cloud"],
+  ]);
+  // The live end and the sidebar's tooltip say how long an update may take; the other two, and the Desk's line, do not.
+  assert.deepEqual(["starting", "waking", "updating", "odd", undefined].map(sandboxStatusLine), ["Starting cloud sandbox", "Waking cloud sandbox", "Updating cloud sandbox. This may take a few minutes.", "", ""]);
+  assert.doesNotMatch(sandboxStatusLine("updating"), BANNED);
 });
 
 test("deskStatus: a tool shows the action that runs, else Working", () => {

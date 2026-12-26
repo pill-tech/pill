@@ -196,7 +196,7 @@ test("the sidebar's Health is one icon inline beside the member: red on a fault,
   assert.doesNotMatch(foot, /fw2/, "never a row of words above the member");
   assert.match(foot, /title=\{!well\(\) \? faultText\(\) : note\(\) \? note\(\)! : "All well"\}/);
   assert.match(foot, /aria-label=\{!well\(\) \? `Health: \$\{faultText\(\)\}` : note\(\) \? `Health: \$\{note\(\)\}` : "Health: all well"\}/);
-  assert.match(foot, /<Ic i="i-pulse" class=\{!well\(\) \? "ic fi" : undefined\} \/>/);
+  assert.match(foot, /<Ic i=\{updating\(\) \? "i-dl" : "i-pulse"\} class=\{!well\(\) \? "ic fi" : undefined\} \/>/);
   const health = code(source("shell/health.css"));
   assert.match(health, /\.scr \.sft \.hm>\.ic\.fi\{fill:none\}/, "the pulse an outline, never a filled wedge");
   assert.match(health, /\.scr \.sft \.hm\.bad>\.fi,\.scr \.sft \.hm\.bad:hover>\.fi,\.scr \.sft \.hm\.bad\[aria-expanded=true\]>\.fi\{color:var\(--u-fault,var\(--fault\)\)\}/, "red, under a hover and open too");
