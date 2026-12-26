@@ -1190,6 +1190,13 @@ fn returned(kept: Option<&str>, failed: bool, mut text: Option<String>) -> Optio
     text
 }
 
+/// What a subagent was told, without a call of `secret_store` written out in
+/// it (`pill_proto::sealed_args::seal_message`).
+fn told(mut text: String) -> String {
+    pill_proto::sealed_args::seal_message(&mut text, None);
+    text
+}
+
 /// Whether a call's return says its command ended with an error of its own,
 /// whatever the harness made of it: read for sealing alone.
 fn exited_badly(result: &Value) -> bool {
@@ -2942,9 +2949,10 @@ impl Merge {
         let trace = &mut action.trace;
         let traced = !replay
             && match kind {
-                "userMessage" => trace.add(SubagentTraceItem { text: words("text"), call_id: None, ..item_of(SubagentTraceKind::Prompt) }),
+                // The engine sealed it, but for a journal an older one wrote.
+                "userMessage" => trace.add(SubagentTraceItem { text: words("text").map(told), call_id: None, ..item_of(SubagentTraceKind::Prompt) }),
                 "steered" => match words("text").or_else(|| words("message")) {
-                    Some(text) => trace.add(SubagentTraceItem { text: Some(text), call_id: None, ..item_of(SubagentTraceKind::Prompt) }),
+                    Some(text) => trace.add(SubagentTraceItem { text: Some(told(text)), call_id: None, ..item_of(SubagentTraceKind::Prompt) }),
                     None => trace.due(),
                 },
                 "textDelta" | "reasoningDelta" => {
@@ -8377,9 +8385,11 @@ mod tests {
             (json!({ "kind": "unknown", "name": format!("Agent: {line}") }), "[sealed]"),
             // Titled from the first line of what it was asked.
             (json!({ "kind": "unknown", "name": "Agent", "input": { "prompt": line } }), "[sealed]"),
+            (json!({ "kind": "unknown", "name": "Agent", "input": { "task": line, "prompt": format!("Keep {KEY}") } }), "[sealed]"),
             (json!({ "kind": "unknown", "name": "Agent: Rotate with secret_store" }), "Rotate with secret_store"),
         ] {
             let (kept, keeps) = kept_out(call.clone());
+            assert!(!kept.to_string().contains(KEY), "{call}: {kept}");
             assert_eq!((subagent_of(&kept).map(|run| run.task).as_deref(), keeps), (Some(task), false), "{call}");
         }
     }

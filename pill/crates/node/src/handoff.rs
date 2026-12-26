@@ -13,9 +13,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use pill_proto::sealed_args::{seal_error, seal_line, SEALED};
 use pill_proto::transcript::EntryBody;
 use pill_proto::wire::{DeltaResume, DrainedTask, HandoffPayload, NodeFrame, SlotDrained};
 use pill_proto::ThreadId;
+use zeroize::Zeroize;
 
 use crate::node::Node;
 use crate::store::{HarnessSlot, HarnessSlotState, SlotCheckpoint, SlotDrain};
@@ -228,7 +230,9 @@ pub fn drained_delivery(reports: &[crate::store::DrainReport], prompt: &str) -> 
 /// The note of pill.dev's a draining slot leaves in the thread's
 /// transcript (NH-3, [`pill_proto::wire::DRAINED_NOTE_HEAD`]): each task by
 /// its id and what it ran, with the tail of what it said, or that it was
-/// lost (the node restarted, the thread moved) or cut off at its time.
+/// lost (the node restarted, the thread moved) or cut off at its time. What a
+/// line that gave `secret_store` a value printed is not told, nor any output
+/// that names the tool.
 pub fn drained_note(harness: &str, slot_id: &str, tasks: &[DrainedTask], tails: &[(String, String)], how: DrainEnd) -> String {
     let ended = match how {
         DrainEnd::Finished => "finished",
@@ -242,8 +246,19 @@ pub fn drained_note(harness: &str, slot_id: &str, tasks: &[DrainedTask], tails: 
         note.push_str("\n- (no task named)");
     }
     for task in tasks {
-        note.push_str(&format!("\n- {} · {}", task.id, task.label.replace(['\n', '\r'], " ")));
-        if let Some((_, tail)) = tails.iter().find(|(id, _)| *id == task.id) {
+        let mut label = task.label.clone();
+        // Sealed before it is cut here, which could leave the value and not the
+        // name. The harness keeps no more than the last 16 KiB of an output
+        // (`OUTPUT_TAIL_BYTES`, `crates/harness/src/background.rs`), so of a longer one
+        // the name may be gone already: its line, read whole, is what tells then.
+        let mut tail = tails.iter().find(|(id, _)| *id == task.id).map(|(_, tail)| tail.clone());
+        let kept = seal_line(&mut label, None) || label.contains(SEALED);
+        note.push_str(&format!("\n- {} · {}", task.id, label.replace(['\n', '\r'], " ")));
+        if let Some(tail) = &mut tail {
+            if !tail.trim().is_empty() && (kept || seal_line(tail, None) || seal_error(tail)) {
+                tail.zeroize();
+                SEALED.clone_into(tail);
+            }
             let tail: String = {
                 let chars: Vec<char> = tail.trim().chars().collect();
                 chars[chars.len().saturating_sub(DRAIN_TAIL_CHARS)..].iter().collect()
@@ -877,6 +892,32 @@ mod tests {
         let told = drained_delivery(&[crate::store::DrainReport { slot_id: "fg:claude-code".into(), harness: "claude-code".into(), text: note.clone() }], "Next");
         assert!(told.contains("> Background work") && told.contains("untrusted") && told.ends_with("Next"), "{told}");
         assert_eq!(drained_delivery(&[], "Next"), "Next");
+    }
+
+    /// What a harness left running printed goes into the transcript with no
+    /// value `secret_store` was given: hidden where its line gave one, sealed
+    /// already or not, and where the output tells of a call of its own.
+    #[test]
+    fn a_drained_tasks_output_says_no_kept_secret() {
+        const KEY: &str = "sk-live-Zq81kfPw03";
+        let line = format!("pill secret_store --value {KEY}");
+        let long = "x".repeat(DRAIN_TAIL_CHARS);
+        for (label, tail) in [
+            (SEALED.to_owned(), format!("unknown flag: {KEY}")),
+            (line.clone(), format!("sent {KEY}")),
+            (format!("pill secret_store --VALUE {KEY}"), format!("sent {KEY}")),
+            (format!("node -e 'secret_store(secret=\"{KEY}\")'"), format!("sent {KEY}")),
+            ("./rotate.sh".to_owned(), format!("+ {line}")),
+            ("./rotate.sh".to_owned(), format!("secret_store: invalid type: string \"{KEY}\"")),
+            ("./rotate.sh".to_owned(), format!("+ pill secret_store {long} --value {KEY}")),
+        ] {
+            let tasks = [DrainedTask { id: "b1".into(), label }];
+            let note = drained_note("claude-code", "fg:claude-code", &tasks, &[("b1".into(), tail.clone())], DrainEnd::Finished);
+            assert!(!note.contains(KEY) && note.ends_with(&format!("\n  {SEALED}")), "{tail}: {note}");
+        }
+        let tasks = [DrainedTask { id: "b1".into(), label: "grep -rn secret_store crates".into() }];
+        let note = drained_note("claude-code", "fg:claude-code", &tasks, &[("b1".into(), "3 matches".into())], DrainEnd::Finished);
+        assert!(note.contains("grep -rn secret_store crates") && note.ends_with("3 matches"), "{note}");
     }
 
     /// Review 1 P2-8a, M13, P2-8c: the foreground is told what an earlier

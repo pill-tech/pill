@@ -31,7 +31,10 @@
 //! in words of Pill's own ([`seal_questions`]): nothing tells a credential
 //! from the words about it. Where a harness tells of the question as a call of
 //! its own too, that call is sealed as well, and what came back of it. So is a
-//! turn's own error that names the tool ([`seal_error`]).
+//! turn's own error that names the tool ([`seal_error`]). What a subagent is
+//! asked is an agent's own words and stays as written, unless it writes the
+//! call out with its value ([`Taken::note_written`]) or says one its spawn gave
+//! ([`seal_message`]).
 //!
 //! The engine seals each event of a run as it takes it in
 //! (`crates/engine/src/sealed_events.rs`), before its journal, the chat's
@@ -39,9 +42,9 @@
 //! `spool` keeps it. The hub seals what any node sent all the same.
 
 use serde_json::{Map, Value};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
-use crate::integrations_exec::{scrub_forms, scrub_with_forms, MIN_SECRET_LEN};
+use crate::integrations_exec::{scrub_forms, scrub_with_forms, MIN_SECRET_LEN, REDACTED};
 use crate::transcript::{ActionState, EntryBody, SubagentRun};
 use crate::vault::{wipe_json, SecretKind};
 use crate::wire::{ActionDetail, AskDetail, AskKind, AskQuestion, EntryFrame, PastEntry, SubagentTraceKind, TurnMark};
@@ -82,7 +85,9 @@ const TEXT_TOOLS: &[&str] = &["shell", "bash", "sh", "exec", "execcommand", "loc
 const QUESTION_TOOLS: &[&str] = &["askuserquestion", "askquestion", "requestuserinput"];
 /// OpenCode's, which is only ever the whole of a name.
 const QUESTION_TOOL: &str = "question";
-/// What every harness's call that starts a subagent is named, before its task.
+/// What every harness's call that starts a subagent is named, alone or before
+/// its task.
+const SPAWN: &str = "Agent";
 const SPAWN_NAME: &str = "Agent: ";
 /// What a harness says before it quotes the arguments of a call it refuses
 /// (Pi's `Validation failed for tool "x": ... Received arguments: {...}`,
@@ -132,11 +137,910 @@ fn unescaped(text: &str) -> String {
 }
 
 /// Whether `text` (a command line, or words that are no script) gives the
-/// tool a value, rather than only naming it (a search for it in some code):
-/// by an argument's name, or by a flag, with an `=` or none.
+/// tool a value, rather than only naming it (a search for it in some code): by
+/// a word an argument goes by, in any case, or written out as one
+/// ([`Taken::note_written`]). `secret` and `key` alone tell nothing, the
+/// tool's own name being made of one: they count only as an argument.
 fn gives_store(text: &str) -> bool {
     const GIVEN: &[&str] = &["value", "password", "token", "kind", "--secret", "--key", "--data", "--json", "--args", "<<<"];
-    names_store(text) && GIVEN.iter().any(|given| text.contains(given))
+    if !names_store(text) {
+        return false;
+    }
+    let lower = Zeroizing::new(text.to_ascii_lowercase());
+    GIVEN.iter().any(|given| lower.contains(given)) || Taken::default().note_written(text)
+}
+
+/// What an argument that holds the value is named, alone or at the end of a
+/// longer name (`api_key`, `clientSecret`), in lowercase; the longest first.
+const VALUE_KEYS: &[&str] = &["passphrase", "password", "apikey", "secret", "value", "token", "key"];
+/// The flags that give a call's arguments together.
+const ARGS_FLAGS: &[&str] = &["--data", "--json", "--args"];
+/// What a shell gives a text by.
+const HERE_STRING: &str = "<<<";
+/// What stands between an argument's name and what it is given; `true` where
+/// it only ever assigns, as a colon may end a word of prose.
+const GIVES: &[(&str, bool)] = &[(":=", true), ("=>", true), ("\u{ff1a}", false), ("\u{ff1d}", true), (":", false), ("=", true)];
+/// What may close an argument's name before its sign.
+const ENDS: &[char] = &['\\', '"', '\'', '`', '*', '_'];
+const QUOTES: &[char] = &['"', '\'', '`', '\u{201c}', '\u{2018}'];
+/// What ends a value that stands in a list or a call.
+const CLOSERS: &[char] = &[',', ';', ')', '}', ']', '"', '\'', '`', '|'];
+/// What a header names before the credential it carries.
+const SCHEMES: &[&str] = &["bearer", "basic", "token", "digest", "apikey"];
+/// The languages a fence names. Any other first line is taken for its text.
+const LANGUAGES: &[&str] = &[
+    "text", "txt", "plain", "plaintext", "sh", "bash", "shell", "zsh", "fish", "console", "powershell", "json", "jsonc", "yaml", "yml", "toml", "ini", "env", "dotenv", "xml", "html", "css", "js", "javascript", "jsx", "ts", "typescript", "tsx", "py", "python", "rb", "ruby", "rs", "rust", "go", "golang", "java", "kotlin", "swift", "c", "cpp", "csharp", "php", "perl", "lua", "elixir", "sql", "diff", "md", "markdown", "http", "pem",
+];
+
+/// The most of a line looked at from one place in it.
+const LINE: usize = 512;
+/// How deep a value that may itself write a call out is read.
+const READS: usize = 2;
+/// How much may be looked at for each byte of a text, and for any text at
+/// all. An ordinary prompt is looked at a few times over; one made to be read
+/// again and again is sealed once this is spent.
+const LOOKS: usize = 32;
+const LOOKS_LEAST: usize = 64 * 1024;
+
+/// What stands where an argument's value goes, and what is left after it.
+enum Read<'a> {
+    /// Nothing, a placeholder, or plain words.
+    Nothing,
+    /// A value, noted: what is left is read on from there.
+    Took(&'a str),
+    /// Something, in a form this does not read, with no value noted.
+    Unread,
+}
+
+/// A text in quotes.
+enum Quote<'a> {
+    /// What is in them, how many backslashes escape each, and what is after.
+    Closed(&'a str, usize, &'a str),
+    /// Never closed: it was cut, or is quoted in a way this does not read.
+    Open(&'a str),
+}
+
+/// Whether a value may stand on the line below its argument.
+#[derive(Clone, Copy, PartialEq)]
+enum Below {
+    No,
+    Line,
+    /// As the next item of a list alone.
+    Item,
+}
+
+/// How an argument is written, which tells a value from prose after it.
+#[derive(Clone, Copy)]
+struct Written {
+    /// It stands where one does: named in quotes, first on its line or in its
+    /// list, or assigned. Anywhere else a colon may only end a word (`the
+    /// token: never print it`).
+    argued: bool,
+    /// Another argument of the call is written in the same text.
+    listed: bool,
+    flag: bool,
+    /// It is a call's arguments together, some of which name the secret.
+    args: bool,
+    below: Below,
+}
+
+/// Reads one text once, from its start to its end: past a value taken, it goes
+/// on from where that ends. What it looks ahead for is counted, so however a
+/// text is made, the work is no more than some times its length.
+struct Reader<'t> {
+    taken: &'t mut Taken,
+    /// How much may still be looked at.
+    left: usize,
+    deep: usize,
+    /// The elements that nothing ends in what is left of the text being read:
+    /// looked for once each, however many placeholders are named so.
+    unclosed: Vec<String>,
+}
+
+/// `text` with each line break or tab that is written as an escape, however
+/// many times over, as the character it is, and a line carried on by a
+/// backslash made whole. Of a Windows path (`C:\new`), none is.
+fn with_breaks(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('\\') {
+        out.push_str(&rest[..at]);
+        let after = rest[at..].trim_start_matches('\\');
+        let slashes = &rest[at..rest.len() - after.len()];
+        let mut before = out.chars().rev();
+        let drive = before.next() == Some(':') && before.next().is_some_and(|c| c.is_ascii_alphabetic()) && !before.next().is_some_and(char::is_alphanumeric);
+        if drive {
+            // `Plan B:\nvalue: x` is no path: a sign comes before it ends.
+            let end = rest[at..].find(|c: char| c.is_whitespace() || QUOTES.contains(&c) || matches!(c, ':' | '=')).map_or(rest.len(), |end| at + end);
+            if !rest[end..].starts_with([':', '=']) {
+                out.push_str(&rest[at..end]);
+                rest = &rest[end..];
+                continue;
+            }
+        }
+        rest = match after.chars().next() {
+            Some('n' | 'r') => {
+                out.push('\n');
+                &after[1..]
+            }
+            Some('t') => {
+                out.push('\t');
+                &after[1..]
+            }
+            Some('\n') => {
+                out.push(' ');
+                &after[1..]
+            }
+            _ => {
+                out.push_str(slashes);
+                after
+            }
+        };
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `text` without one level of the backslashes that escape what follows them.
+fn unslashed(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        out.push(if c == '\\' { chars.next().unwrap_or(c) } else { c });
+    }
+    out
+}
+
+fn has_digit(text: &str) -> bool {
+    text.bytes().any(|b| b.is_ascii_digit())
+}
+
+/// Whether a word looks like a credential wherever it stands: long, letters
+/// and digits, and no path.
+fn looks_secret(word: &str) -> bool {
+    shaped_as_secret(word) && !word.contains('/')
+}
+
+/// The same of a word in brackets, where a `/` is as likely a credential's.
+fn shaped_as_secret(word: &str) -> bool {
+    word.len() >= 12 && has_digit(word) && word.contains(|c: char| c.is_ascii_alphabetic()) && !word.contains([' ', '(', '<'])
+}
+
+/// Whether `text`, given as a value, only stands for one: dots, a name in
+/// angle brackets or braces, a variable, or what was sealed already. A key
+/// someone put in brackets is one.
+fn stands_for_one(text: &str) -> bool {
+    let text = text.trim();
+    let within = |open: &str, close: &str| text.strip_prefix(open).and_then(|rest| rest.strip_suffix(close)).map(str::trim);
+    let name = |name: &str| !name.contains(['<', '>', '{', '}', '"', '\'']) && !shaped_as_secret(name) && (name.contains(' ') || !name.starts_with(|c: char| c.is_ascii_digit()));
+    let variable = |name: &str| !name.is_empty() && !name.starts_with(|c: char| c.is_ascii_digit()) && name.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
+    text == "string"
+        || text.chars().all(|c| matches!(c, '.' | '\u{2026}' | '*' | '-' | '_' | ' '))
+        || text.starts_with(SEALED)
+        || text.starts_with(REDACTED)
+        || within("<", ">").or_else(|| within("{{", "}}")).is_some_and(name)
+        || within("${", "}").or_else(|| text.strip_prefix('$')).is_some_and(variable)
+}
+
+/// Whether JSON where a value goes gives none: nothing in it, a schema of one
+/// (`{"type": "string"}`), or a footnote (`[1]`).
+fn gives_none(value: &Value) -> bool {
+    match value {
+        // Only what a schema says of a value: a `default` or a `const` is one.
+        Value::Object(map) => {
+            map.is_empty()
+                || (is_schema(map)
+                    && map.iter().all(|(key, value)| match key.as_str() {
+                        "properties" => value.as_object().is_some_and(|each| each.values().all(gives_none)),
+                        "items" | "additionalProperties" => value.is_boolean() || gives_none(value),
+                        key => SCHEMA_WORDS.contains(&key),
+                    }))
+        }
+        Value::Array(list) => list.is_empty() || matches!(list.as_slice(), [only] if only.as_u64().is_some_and(|n| n < 1000)),
+        _ => false,
+    }
+}
+
+/// What a schema says of a value, and never one.
+const SCHEMA_WORDS: &[&str] = &["type", "description", "title", "format", "nullable", "required", "minLength", "maxLength"];
+
+fn is_schema(map: &Map<String, Value>) -> bool {
+    const TYPES: &[&str] = &["string", "object", "array", "number", "integer", "boolean"];
+    map.get("type").and_then(Value::as_str).is_some_and(|kind| TYPES.contains(&kind))
+}
+
+/// Whether `c` is space within a line.
+fn spaces(c: char) -> bool {
+    c.is_whitespace() && !matches!(c, '\n' | '\r')
+}
+
+/// `rest` past spaces, and past the marks that end or begin Markdown's
+/// emphasis about what comes next (``**Value:** `x` ``).
+fn unmarked(mut rest: &str) -> &str {
+    loop {
+        rest = rest.trim_start_matches(spaces);
+        let marks = rest.trim_start_matches(['*', '_']);
+        if marks.len() == rest.len() || !marks.starts_with(|c: char| c.is_whitespace() || "\"'`\\".contains(c)) {
+            return rest;
+        }
+        rest = marks;
+    }
+}
+
+/// `line` past what begins an item of a list (`- `, `* `, `1. `).
+fn past_marker(line: &str) -> &str {
+    let digits = line.trim_start_matches(|c: char| c.is_ascii_digit());
+    let after = if (1..=3).contains(&(line.len() - digits.len())) { digits.strip_prefix(['.', ')']) } else { line.strip_prefix(['-', '*', '+']) };
+    after.filter(|after| after.starts_with(spaces)).map_or(line, |after| after.trim_start_matches(spaces))
+}
+
+/// What follows a separator, where one is next.
+fn given_after(after: &str) -> Option<(&str, bool)> {
+    let after = after.trim_start();
+    if after.starts_with("::") || after.starts_with("==") {
+        return None;
+    }
+    GIVES.iter().find_map(|(sign, assigns)| after.strip_prefix(sign).map(|rest| (rest, *assigns)))
+}
+
+/// Whether `named` is a word of its own though letters stand right before it:
+/// where one begins (`apiKey`), or, if it is `given` something, all in capitals
+/// (`APISECRET=`, not `MONKEY: `).
+fn begins_word(before: &str, named: &str, given: bool) -> bool {
+    let capital = |b: u8| b.is_ascii_uppercase();
+    let after_capital = before.bytes().next_back().is_some_and(capital);
+    let hump = named.bytes().next().is_some_and(capital) && (!after_capital || !named.as_bytes().get(1).copied().is_some_and(capital));
+    hump || (named.bytes().all(capital) && after_capital && given)
+}
+
+/// Where a quote opens inside `word`, after a prefix (`r"x`, `$'x`,
+/// `String::from("x`): not one that closes there, nor an apostrophe.
+fn opens_within(word: &str) -> Option<usize> {
+    const PREFIXES: &[&str] = &["r", "b", "u", "f", "e", "n", "x", "l", "br", "rb", "fr", "rf"];
+    word.char_indices().filter(|(_, c)| QUOTES.contains(c)).find_map(|(at, quote)| {
+        let before = word[..at].trim_end_matches('\\');
+        let begins = word[at + quote.len_utf8()..].chars().next().is_some_and(|c| !CLOSERS.contains(&c) && !matches!(c, '\\' | ':' | '.'));
+        // The letters right before it alone: never the whole word again.
+        let run = before.rsplit(|c: char| !c.is_alphanumeric()).next().unwrap_or_default();
+        let apostrophe = matches!(quote, '\'' | '\u{2018}') && !run.is_empty() && !PREFIXES.iter().any(|prefix| prefix.eq_ignore_ascii_case(run));
+        (begins && !apostrophe).then_some(before.len())
+    })
+}
+
+impl Reader<'_> {
+    fn spend(&mut self, looked: usize) {
+        self.left = self.left.saturating_sub(looked + 1);
+    }
+
+    /// Where `sign` is next in `text`, as far as may still be looked.
+    fn find(&mut self, text: &str, sign: &str) -> Option<usize> {
+        let near = &text[..text.floor_char_boundary(self.left)];
+        let at = near.find(sign);
+        self.spend(at.unwrap_or(near.len()));
+        at
+    }
+
+    /// `text` to the end of its line, or as much of it as is looked at.
+    fn line<'a>(&mut self, text: &'a str) -> &'a str {
+        let near = &text[..text.floor_char_boundary(LINE)];
+        let line = &near[..near.find(['\n', '\r']).unwrap_or(near.len())];
+        self.spend(line.len());
+        line
+    }
+
+    /// The first word of `rest` on its line, none where the line ends first,
+    /// and what comes after it.
+    fn word<'a>(&mut self, rest: &'a str) -> (&'a str, &'a str) {
+        let rest = rest.trim_start_matches(spaces);
+        let near = &rest[..rest.floor_char_boundary(self.left)];
+        let (word, after) = rest.split_at(near.find(char::is_whitespace).unwrap_or(near.len()));
+        self.spend(word.len());
+        (word, after.trim_start_matches(spaces))
+    }
+
+    /// Every argument that `text` writes out with a value, in the order they
+    /// stand. Whether there was any.
+    fn scan(&mut self, text: &str) -> bool {
+        // Lowercase in ASCII alone, a text keeps its places.
+        let lower = Zeroizing::new(text.to_ascii_lowercase());
+        let bytes = lower.as_bytes();
+        let listed = ["name", "kind"].iter().any(|key| lower.match_indices(key).any(|(at, _)| !lower[..at].ends_with(char::is_alphanumeric) && given_after(lower[at + key.len()..].trim_start_matches(ENDS)).is_some()));
+        let (mut any, mut at, mut tag) = (false, 0, None);
+        // Of a value read within another, only what it holds itself.
+        let outer = std::mem::take(&mut self.unclosed);
+        while at < bytes.len() {
+            if self.left == 0 {
+                // Made to be read over and over: sealed, and what it holds is
+                // not known.
+                self.taken.full = true;
+                any = true;
+                break;
+            }
+            match bytes[at] {
+                b'<' => tag = Some(at),
+                b'>' | b'\n' => tag = None,
+                _ => {}
+            }
+            let (read, end) = if bytes[at..].starts_with(b"--") {
+                let end = at + bytes[at..].iter().take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')).count();
+                (self.flag(text, at, end, listed), end)
+            } else if bytes[at..].starts_with(HERE_STRING.as_bytes()) {
+                let end = at + HERE_STRING.len();
+                (self.given(&text[end..], Written { argued: true, listed, flag: true, args: true, below: Below::No }), end)
+            } else if let Some(key) = VALUE_KEYS.iter().find(|key| bytes[at..].starts_with(key.as_bytes())) {
+                let end = at + key.len();
+                (self.key(text, at, end, tag, listed), end)
+            } else {
+                at += 1;
+                continue;
+            };
+            at = match read {
+                Read::Nothing => end,
+                Read::Unread => {
+                    any = true;
+                    end
+                }
+                Read::Took(rest) => {
+                    any = true;
+                    tag = None;
+                    end.max(text.len() - rest.len())
+                }
+            };
+        }
+        self.unclosed = outer;
+        any
+    }
+
+    /// What the flag at `at` to `end` is given: `--value x`, `--api-key=x`,
+    /// `--clientSecret x`, `["--value", "x"]`, or a list's next item.
+    fn flag<'a>(&mut self, text: &'a str, at: usize, end: usize, listed: bool) -> Read<'a> {
+        let name = &text[at..end];
+        let args = ARGS_FLAGS.iter().any(|flag| flag.eq_ignore_ascii_case(name));
+        // All of it is ASCII.
+        let gives = |key: &&&str| {
+            let (before, named) = name.split_at(name.len().saturating_sub(key.len()));
+            named.eq_ignore_ascii_case(key) && (before.ends_with(['-', '_']) || begins_word(before, named, true))
+        };
+        let Some(key) = VALUE_KEYS.iter().find(gives).map(|key| key.len()).or(args.then_some(0)) else { return Read::Nothing };
+        let after = &text[end..];
+        let closed = after.trim_start_matches(['\\', '"', '\'', '`']);
+        let next = closed.trim_start_matches(spaces);
+        let quoted = after[..after.len() - closed.len()].contains(['"', '\'']);
+        let item = text[..at].trim_end_matches(['"', '\'']).ends_with("- ");
+        let (rest, below) = if let Some(rest) = next.strip_prefix(',').filter(|_| quoted) {
+            (rest, Below::Line)
+        } else if let Some(rest) = after.strip_prefix('=') {
+            (rest, Below::No)
+        } else if item && next.starts_with(['\n', '\r']) {
+            (next, Below::Item)
+        } else if after.starts_with(char::is_whitespace) || (quoted && next.len() < closed.len() && next.starts_with(['"', '\''])) {
+            (next, Below::No)
+        } else if key > 0 {
+            // `--value: x` names it as any argument does.
+            return self.key(text, end - key, end, None, listed);
+        } else {
+            return Read::Nothing;
+        };
+        self.given(rest, Written { argued: true, listed, flag: true, args, below })
+    }
+
+    /// What the argument named at `at` to `end` is given: after a sign, or in
+    /// the element whose tag (open at `tag`) names it.
+    fn key<'a>(&mut self, text: &'a str, at: usize, end: usize, tag: Option<usize>, listed: bool) -> Read<'a> {
+        let (before, named, after) = (&text[..at], &text[at..end], &text[end..]);
+        let closed = after.trim_start_matches(ENDS);
+        let given = given_after(closed);
+        if before.ends_with(char::is_alphanumeric) && !begins_word(before, named, given.is_some_and(|(_, assigns)| assigns || named != "KEY")) {
+            return Read::Nothing;
+        }
+        let Some((rest, assigns)) = given else {
+            // The whole of a word of its tag, not a part (`name="secret_store"`).
+            let whole = after.starts_with(|c: char| c.is_whitespace() || matches!(c, '>' | '"' | '\'' | '\\'));
+            return tag.filter(|_| whole).map_or(Read::Nothing, |open| self.element(text, open, end));
+        };
+        let quoted = after[..after.len() - closed.len()].contains(['"', '\'', '`']);
+        let opens = before.trim_end_matches(|c: char| c.is_alphanumeric() || c == '_').trim_end_matches(['\\', '"', '\'', '`', '*', '-', '>', ' ', '\t']);
+        let argued = quoted || assigns || opens.is_empty() || opens.ends_with(['{', '(', '[', ',', ';', '\n']);
+        self.given(rest, Written { argued, listed, flag: false, args: false, below: Below::Line })
+    }
+
+    /// The value of an XML element whose tag, open at `open`, names the
+    /// argument that ends at `end` (`<parameter name="value">x</parameter>`).
+    fn element<'a>(&mut self, text: &'a str, open: usize, end: usize) -> Read<'a> {
+        let Some(closes) = self.line(&text[end..]).find('>') else { return Read::Nothing };
+        let (tag, body) = (&text[open + 1..end + closes], &text[end + closes + 1..]);
+        // A type (`Option<Token>`), or the end of an element.
+        if text[..open].ends_with(char::is_alphanumeric) || tag.starts_with('/') || tag.ends_with('/') || tag.contains('<') {
+            return Read::Nothing;
+        }
+        let name = tag.split(|c: char| c.is_whitespace() || c == '=').next().unwrap_or_default();
+        // Said by one of its words, or `<value>` itself: that is a
+        // placeholder too, where nothing ends it. `<the new key>` always is.
+        let said = tag.contains('=');
+        if !said && name.len() < tag.len() {
+            return Read::Nothing;
+        }
+        if let Some(data) = body.trim_start().strip_prefix("<![CDATA[") {
+            let end = self.find(data, "]]>");
+            return self.taken_whole(data, end.unwrap_or(data.len()));
+        }
+        let end = if self.unclosed.iter().any(|open| open == name) { None } else { self.find(body, &format!("</{name}")) };
+        if end.is_none() && self.unclosed.len() < 64 {
+            self.unclosed.push(name.to_owned());
+        }
+        match end {
+            Some(end) => self.taken_whole(body, end),
+            // Cut before its end.
+            None if said => match self.given(body, Written { argued: true, listed: true, flag: false, args: false, below: Below::Line }) {
+                Read::Nothing if !body.trim_start().is_empty() => Read::Unread,
+                read => read,
+            },
+            None if !body.starts_with(|c: char| c.is_whitespace() || CLOSERS.contains(&c)) && has_digit(self.word(body).0) => self.given(body, Written { argued: true, listed: false, flag: false, args: false, below: Below::No }),
+            None => Read::Nothing,
+        }
+    }
+
+    /// All of `text` to `end`, but for a placeholder.
+    fn taken_whole<'a>(&mut self, text: &'a str, end: usize) -> Read<'a> {
+        let (value, rest) = text.split_at(end);
+        if stands_for_one(value) {
+            return Read::Nothing;
+        }
+        self.take(value.trim());
+        Read::Took(rest)
+    }
+
+    /// What is given at the start of `rest`, or below it.
+    fn given<'a>(&mut self, rest: &'a str, how: Written) -> Read<'a> {
+        let here = unmarked(rest);
+        if let Some(block) = self.block(here) {
+            return block;
+        }
+        if !here.starts_with(['\n', '\r']) {
+            return self.value(here, how, 0);
+        }
+        let next = here.trim_start();
+        let item = past_marker(next);
+        if how.flag {
+            let there = match how.below {
+                Below::No => false,
+                Below::Line => true,
+                Below::Item => item.len() < next.len(),
+            };
+            return if there { self.value(item, how, 0) } else { Read::Nothing };
+        }
+        // A paragraph may well begin there, or the next argument: passed over
+        // where its first word is plain and not alone on its line, nor a
+        // header's before a credential.
+        let start = unmarked(item);
+        let (word, after) = self.word(start);
+        let ends = after.is_empty() || after.starts_with(['\n', '\r']);
+        let names = word.ends_with([':', '\u{ff1a}']);
+        let said = word.trim_matches(|c: char| matches!(c, '*' | '_' | '(' | ')' | '.' | ',' | ';' | ':' | '!' | '?' | '\u{ff1a}' | '\u{2026}'));
+        let plain = !said.is_empty() && !start.starts_with("-----BEGIN") && said.chars().all(|c| c.is_alphabetic() || matches!(c, '-' | '\'' | '\u{2019}'));
+        let scheme = SCHEMES.contains(&said.to_ascii_lowercase().as_str()) && !ends && !names;
+        let passed = if names { !(has_digit(word) && word.len() >= MIN_SECRET_LEN) } else { plain && !ends && !scheme };
+        if passed {
+            return Read::Nothing;
+        }
+        self.value(start, Written { argued: true, listed: false, ..how }, 0)
+    }
+
+    /// A value of YAML's on the lines below (`value: |`): all of it.
+    fn block<'a>(&mut self, here: &'a str) -> Option<Read<'a>> {
+        let marks = here.strip_prefix(['|', '>'])?.trim_start_matches(|c: char| matches!(c, '+' | '-') || c.is_ascii_digit());
+        let first = self.line(marks);
+        let below = &marks[first.len()..];
+        if !(first.trim().is_empty() || first.trim_start().starts_with('#')) || !(below.is_empty() || below.starts_with(['\n', '\r'])) {
+            return None;
+        }
+        let deep = |line: &str| line.len() - line.trim_start().len();
+        let text = below.trim_start_matches(['\n', '\r']);
+        let (mut end, mut least) = (0, None);
+        for line in text.split_inclusive('\n') {
+            if !line.trim().is_empty() {
+                match least {
+                    None => least = Some(deep(line)),
+                    Some(0) => break,
+                    Some(least) if deep(line) < least => break,
+                    Some(_) => {}
+                }
+            }
+            end += line.len();
+        }
+        self.spend(end);
+        let (value, rest) = text.split_at(end);
+        // The next argument, where nothing is given.
+        if least.is_none() || (least == Some(0) && value.split_whitespace().next().is_some_and(|word| word.ends_with(':'))) {
+            return Some(Read::Unread);
+        }
+        if stands_for_one(value) {
+            return Some(Read::Nothing);
+        }
+        let mut lines = Zeroizing::new(String::with_capacity(value.len()));
+        for line in value.trim().lines() {
+            if !lines.is_empty() {
+                lines.push('\n');
+            }
+            lines.push_str(line.trim());
+        }
+        self.take(&lines);
+        Some(Read::Took(rest))
+    }
+
+    /// The value at the start of `rest`, on its line. Nothing but one of the
+    /// three things [`Read::Nothing`] says is passed over; what is left that
+    /// cannot be read seals its text all the same.
+    fn value<'a>(&mut self, rest: &'a str, how: Written, hops: usize) -> Read<'a> {
+        let rest = unmarked(rest);
+        if hops > 4 {
+            return Read::Unread;
+        }
+        if rest.is_empty() || rest.starts_with(['\n', '\r', ',', ';', ')', '}', ']']) || rest.starts_with(SEALED) || rest.starts_with(REDACTED) {
+            return Read::Nothing;
+        }
+        if rest.starts_with("-----BEGIN") {
+            let Some(end) = self.find(rest, "-----END") else { return Read::Unread };
+            let end = end + self.line(&rest[end..]).len();
+            return self.taken_whole(rest, end);
+        }
+        if let Some(said) = rest.strip_prefix("/*") {
+            return self.find(said, "*/").map_or(Read::Unread, |end| self.value(&said[end + 2..], how, hops + 1));
+        }
+        if let Some(read) = self.quoted(rest, how) {
+            return read;
+        }
+        let line = self.line(rest);
+        if let Some((name, _)) = line.strip_prefix('<').and_then(|line| line.split_once('>')) {
+            let body = &rest[name.len() + 2..];
+            // `<code>x</code>`, about the value.
+            let end = line[name.len() + 2..].find("</").filter(|end| *end > 0 && line[name.len() + 2 + end + 2..].starts_with(name.split(spaces).next().unwrap_or_default()));
+            if let Some(end) = end {
+                return self.taken_whole(body, end);
+            }
+            if stands_for_one(&rest[..name.len() + 2]) {
+                return Read::Nothing;
+            }
+            self.take(name);
+            return Read::Took(body);
+        }
+        if let Some((name, _)) = line.strip_prefix("{{").and_then(|line| line.split_once("}}")) {
+            let end = name.len() + 4;
+            if stands_for_one(&rest[..end]) {
+                return Read::Nothing;
+            }
+            self.take(name.trim());
+            return Read::Took(&rest[end..]);
+        }
+        if line.starts_with("${") {
+            return if line.find('}').is_some_and(|end| stands_for_one(&line[..=end])) { Read::Nothing } else { Read::Unread };
+        }
+        if rest.starts_with(['{', '[']) {
+            let mut reads = serde_json::Deserializer::from_str(&rest[..rest.floor_char_boundary(self.left)]).into_iter::<Value>();
+            let first = reads.next();
+            let end = reads.byte_offset();
+            self.spend(end);
+            if let Some(Ok(mut read)) = first {
+                let left = &rest[end..];
+                if left.is_empty() || left.starts_with(|c: char| c.is_whitespace() || CLOSERS.contains(&c) || matches!(c, '.' | '\\' | '<' | '*')) {
+                    let none = gives_none(&read);
+                    if !none {
+                        self.note(&read, how);
+                    }
+                    wipe_json(&mut read);
+                    return if none { Read::Nothing } else { Read::Took(left) };
+                }
+            }
+            // Another language's. An object's values may be read by names of
+            // their own.
+            let inner = rest[1..].trim_start();
+            if let Some(quote) = self.quote(inner) {
+                let names = matches!(quote, Quote::Closed(_, _, left) if rest.starts_with('{') && left.trim_start().starts_with([':', '=']));
+                return if names { Read::Unread } else { self.quoted(inner, how).unwrap_or(Read::Unread) };
+            }
+            if rest.starts_with('{') {
+                return Read::Unread;
+            }
+        }
+        // Its type is said first (`value: &str = "x"`).
+        if let Some(at) = line.find("= ").filter(|at| *at < 48 && line[..*at].ends_with([' ', ':']) && !line[..*at].contains(['"', '`', ','])) {
+            let said = unmarked(&rest[at + 2..]);
+            if said.trim_start_matches('\\').starts_with(QUOTES) || opens_within(self.word(said).0).is_some() {
+                return self.value(said, how, hops + 1);
+            }
+        }
+        let (word, after) = self.word(rest);
+        if !word.contains(char::is_alphanumeric) {
+            // Dots stand for one; past a dash or an arrow, it may come.
+            return if word.contains(['.', '\u{2026}']) { Read::Nothing } else { self.value(after, how, hops + 1) };
+        }
+        if let Some(at) = opens_within(word) {
+            let prefix = word[..at].trim_matches(|c: char| !c.is_alphanumeric());
+            match self.quoted(&rest[at..], how) {
+                None | Some(Read::Nothing) => {}
+                Some(read) => {
+                    if looks_secret(prefix) {
+                        self.taken.keep(prefix);
+                    }
+                    return read;
+                }
+            }
+        }
+        self.plain(rest, word, after, how, hops)
+    }
+
+    /// A value in quotes, or in pieces of them put together (`'a' + 'b'`).
+    fn quoted<'a>(&mut self, rest: &'a str, how: Written) -> Option<Read<'a>> {
+        let (mut inner, mut slashes, mut left) = match self.quote(rest)? {
+            Quote::Closed(inner, slashes, left) => (inner, slashes, left),
+            Quote::Open(inner) => {
+                let said = inner.trim().trim_end_matches('\u{2026}');
+                if said.contains(char::is_whitespace) {
+                    let (word, _) = self.word(said);
+                    if looks_secret(word) {
+                        self.taken.keep_start(word);
+                    }
+                } else {
+                    self.taken.keep_start(said);
+                }
+                return Some(Read::Unread);
+            }
+        };
+        let (mut any, mut pieces, mut joined) = (false, 0, Zeroizing::new(String::new()));
+        loop {
+            pieces += 1;
+            let text = inner.trim();
+            let text = text.strip_suffix(&"\\".repeat(slashes)).unwrap_or(text);
+            joined.push_str(inner);
+            // Said of the tool itself, of a kind of secret, or a header's
+            // word before what comes next.
+            let none = stands_for_one(text) || (how.flag && text.starts_with("--")) || text == STORE_TOOL || text == "secret.store" || SecretKind::parse(text).is_some();
+            if !none && !SCHEMES.contains(&text.to_ascii_lowercase().as_str()) {
+                any = true;
+                if !self.json(text, how) {
+                    self.take(text);
+                }
+            }
+            let next = left.trim_start().strip_prefix('+').map(str::trim_start);
+            match next.filter(|_| pieces < 16).and_then(|next| self.quote(next)) {
+                Some(Quote::Closed(more, by, after)) => (inner, slashes, left) = (more, by, after),
+                Some(Quote::Open(_)) => return Some(Read::Unread),
+                None => {
+                    // Put together with what is not written here.
+                    let more = next.is_some() || (!any && SCHEMES.contains(&joined.trim().to_ascii_lowercase().as_str()));
+                    if any && pieces > 1 {
+                        self.take(&joined);
+                    }
+                    return Some(if any { Read::Took(left) } else if more { Read::Unread } else { Read::Nothing });
+                }
+            }
+        }
+    }
+
+    /// The quotes `rest` opens with: single, doubled, by threes or a fenced
+    /// block. A quote that is escaped once more than the one it opened with is
+    /// part of it.
+    fn quote<'a>(&mut self, rest: &'a str) -> Option<Quote<'a>> {
+        let open = rest.trim_start_matches('\\');
+        let slashes = rest.len() - open.len();
+        let quote = open.chars().next().filter(|c| QUOTES.contains(c) || *c == '~')?;
+        let closed = |inner: &'a str, end: Option<usize>, by: usize| end.map_or(Quote::Open(inner), |end| Quote::Closed(&inner[..end], slashes, &inner[end + by..]));
+        if let Some(close) = match quote {
+            '\u{201c}' => Some("\u{201d}"),
+            '\u{2018}' => Some("\u{2019}"),
+            _ => None,
+        } {
+            let inner = &open[quote.len_utf8()..];
+            let end = self.find(inner, close);
+            return Some(closed(inner, end, close.len()));
+        }
+        let one = format!("{}{quote}", &rest[..slashes]);
+        let mut run = 0;
+        let mut inner = rest;
+        while let Some(more) = inner.strip_prefix(one.as_str()).filter(|_| run < 3) {
+            (run, inner) = (run + 1, more);
+        }
+        if run >= 3 {
+            let fence = one.repeat(3);
+            if matches!(quote, '`' | '~') {
+                // What a fence says of its language is no part of it.
+                let said = self.line(inner);
+                let below = inner[said.len()..].trim_start_matches('\r');
+                let said = said.trim().to_ascii_lowercase();
+                if below.starts_with('\n') && (said.is_empty() || LANGUAGES.contains(&said.as_str())) {
+                    inner = &below[1..];
+                }
+            }
+            let end = self.find(inner, &fence);
+            return Some(closed(inner, end, fence.len()));
+        }
+        if quote == '~' {
+            return None;
+        }
+        if run == 2 {
+            if inner.is_empty() || inner.starts_with(|c: char| c.is_whitespace() || CLOSERS.contains(&c) || matches!(c, '+' | '.' | ':' | '\\' | '<')) {
+                return Some(Quote::Closed("", slashes, inner));
+            }
+            let two = one.repeat(2);
+            let end = self.line(inner).find(&two);
+            return Some(closed(inner, end, two.len()));
+        }
+        let sign = quote.to_string();
+        let mut from = 0;
+        while let Some(at) = self.find(&inner[from..], &sign) {
+            let end = from + at;
+            let before = inner[..end].len() - inner[..end].trim_end_matches('\\').len();
+            if before % (2 * slashes + 2) == slashes {
+                return Some(closed(inner, Some(end), 1));
+            }
+            from = end + 1;
+        }
+        Some(Quote::Open(inner))
+    }
+
+    /// Takes note of `text` where it is JSON, escaped however often. Whether
+    /// it was.
+    fn json(&mut self, text: &str, how: Written) -> bool {
+        if !text.starts_with(['{', '[']) {
+            return false;
+        }
+        let mut said = Zeroizing::new(text.to_owned());
+        for _ in 0..4 {
+            if let Ok(mut read @ (Value::Object(_) | Value::Array(_))) = serde_json::from_str::<Value>(&said) {
+                self.note(&read, how);
+                wipe_json(&mut read);
+                return true;
+            }
+            if !said.contains('\\') {
+                break;
+            }
+            said = Zeroizing::new(unslashed(&said));
+        }
+        false
+    }
+
+    fn note(&mut self, read: &Value, how: Written) {
+        if how.args {
+            self.taken.note_args(read);
+        } else {
+            self.taken.note_value(read);
+        }
+    }
+
+    /// A value with nothing about it: the first `word` of `rest`. Nothing but
+    /// its look tells it from a word.
+    fn plain<'a>(&mut self, rest: &'a str, word: &'a str, after: &'a str, how: Written, hops: usize) -> Read<'a> {
+        let bare = word.trim_start_matches(['*', '(', '[', '{', '<', '|', '~']);
+        let cut = bare.split(CLOSERS).next().unwrap_or_default();
+        let said = cut.trim_end_matches(['.', '\u{2026}', ':', '?', '\\', '*']);
+        let core = said.trim_matches(['_', '*', '~']);
+        if stands_for_one(cut) || (how.flag && word.starts_with("--")) {
+            return Read::Nothing;
+        }
+        // A header's word before the credential.
+        if SCHEMES.contains(&core.to_ascii_lowercase().as_str()) && !after.is_empty() {
+            match self.value(after, Written { below: Below::No, ..how }, hops + 1) {
+                Read::Nothing => {}
+                read => return read,
+            }
+        }
+        // `!!str x`, `&anchor x`.
+        if core.starts_with(['!', '&']) && !after.is_empty() {
+            match self.value(after, Written { below: Below::No, ..how }, hops + 1) {
+                Read::Nothing => {}
+                read => return read,
+            }
+        }
+        let digit = has_digit(core);
+        if SecretKind::parse(core).is_some() || (names_store(core) && !digit && core.len() <= 40) {
+            return Read::Nothing;
+        }
+        if core.is_empty() {
+            return Read::Unread;
+        }
+        if !core.trim_end_matches('!').chars().all(|c| c.is_alphabetic() || c == '\u{2019}') {
+            if cut.ends_with('\u{2026}') || cut.ends_with("...") {
+                self.taken.keep_start(said);
+                return Read::Unread;
+            }
+            // Too short to be told from a count, where no argument stands.
+            if !(how.argued || core.len() >= 4) {
+                return Read::Unread;
+            }
+            let mut left = after;
+            if digit || !core.contains(['<', '>', '(', '&', '!']) {
+                // One of its own characters may be what ends a list's item.
+                let whole = bare.trim_end_matches(['.', ',', ';', ':', ')', '}', ']', '"', '\'', '`', '*', '|']);
+                let inside = whole.len() > cut.len() && !whole[cut.len()..].contains([':', '=', '"', '\'', '`']);
+                let taken = if inside { whole } else { said };
+                self.take(taken);
+                left = &rest[word.len() - bare.len() + taken.len()..];
+                if core.len() < said.len() && core.len() >= 4 {
+                    self.taken.keep(core);
+                }
+            }
+            return Read::Took(left);
+        }
+        let long = core.len() >= MIN_SECRET_LEN;
+        if how.flag {
+            // `--value and --name`: words about the flags.
+            if matches!(core, "and" | "or" | "with" | "for" | "to" | "from" | "then" | "is" | "as") {
+                return Read::Nothing;
+            }
+            // A short one ends the line, or the flag's part of it.
+            let ends = &bare[said.len()..];
+            let last = if ends.is_empty() { after.is_empty() || after.starts_with(['\n', '\r', '-', '|', '&']) } else { ends.starts_with(['"', '\'', '`', ')', ']']) };
+            if long || last {
+                self.take(said);
+                return Read::Took(after);
+            }
+            return Read::Nothing;
+        }
+        let line = self.line(rest);
+        if how.argued && long {
+            // Letters alone: all that is said there, one word or a phrase.
+            let all = line.split([',', ';', ')', '}', ']']).next().unwrap_or_default();
+            let phrase = all.trim_matches(['*', '(', '[', '{', '<', '|', '~', ' ', '\t', '.', '"', '\'', '`', '\\']);
+            if how.listed || !phrase.contains(char::is_whitespace) {
+                self.take(phrase);
+                let core = phrase.trim_matches('_');
+                if core.len() < phrase.len() {
+                    self.taken.keep(core);
+                }
+                return Read::Took(&rest[all.len()..]);
+            }
+        }
+        // Words, but for a credential among them.
+        let mut any = false;
+        for word in line.split_whitespace() {
+            let word = word.trim_matches(|c: char| !c.is_alphanumeric());
+            if looks_secret(word) {
+                self.taken.keep(word);
+                any = true;
+            }
+        }
+        if any { Read::Took(after) } else { Read::Nothing }
+    }
+
+    /// Takes note of a value, as it is written, and as it reads, escaped
+    /// however often; of one on several lines, each that is long enough alone.
+    /// It may write arguments of its own (a block, a query): those are read in
+    /// it, no deeper than [`READS`].
+    fn take(&mut self, text: &str) {
+        self.spend(text.len());
+        let mut said = Zeroizing::new(text.to_owned());
+        for _ in 0..4 {
+            self.taken.keep(&said);
+            // One that holds a quote of its own may be said without.
+            let inner = said.trim_matches(['\\', '"', '\'', '`']);
+            if inner.len() >= MIN_SECRET_LEN {
+                self.taken.keep(inner);
+            }
+            if said.contains('\n') {
+                for line in said.lines().map(str::trim).filter(|line| line.len() >= MIN_SECRET_LEN) {
+                    if self.taken.full {
+                        return;
+                    }
+                    self.taken.keep(line);
+                }
+            }
+            if !said.contains('\\') {
+                break;
+            }
+            said = Zeroizing::new(unslashed(&said));
+        }
+        // `Bearer x`: said without its scheme too.
+        if let Some((scheme, value)) = text.split_once(spaces) {
+            if SCHEMES.contains(&scheme.to_ascii_lowercase().as_str()) && value.trim().len() >= MIN_SECRET_LEN {
+                self.taken.keep(value.trim());
+            }
+        }
+        if self.deep < READS && text.contains(['\n', ':', '=', '-']) {
+            self.deep += 1;
+            self.scan(text);
+            self.deep -= 1;
+        }
+    }
 }
 
 /// `text` read as the JSON object or list it is, where it may hold a call
@@ -181,7 +1085,21 @@ struct Taken {
     /// A script that names the tool was among it: what it printed or gave
     /// back may be the value.
     scripted: bool,
+    /// What is read is what a subagent is asked: words, under any name but a
+    /// script's or a call's arguments'. Those that write a call out are found
+    /// as a prompt's are ([`Taken::seal_prompts`]).
+    prose: bool,
+    /// How many bytes the values and the quoted hold together.
+    held: usize,
+    /// There was more than is kept ([`MOST_KEPT`], [`MOST_BYTES`]), or more
+    /// than was read: what may say it is sealed whole.
+    full: bool,
 }
+
+/// The most values, and the most bytes of them, kept of what was sealed
+/// together. Each is looked for in some twenty forms.
+const MOST_KEPT: usize = 512;
+const MOST_BYTES: usize = 256 * 1024;
 
 impl Drop for Taken {
     fn drop(&mut self) {
@@ -190,6 +1108,35 @@ impl Drop for Taken {
 }
 
 impl Taken {
+    /// Keeps a value once, where there is room: nothing is copied before that
+    /// is known.
+    fn keep(&mut self, value: &str) {
+        if !value.is_empty() && !self.values.iter().any(|kept| kept == value) && self.room(value.len()) {
+            self.values.push(value.to_owned());
+        }
+    }
+
+    /// Keeps what may be the value, or the start of it: a text that says it is
+    /// sealed whole. One too short says nothing.
+    fn keep_start(&mut self, held: &str) {
+        if held.len() >= MIN_SECRET_LEN && !self.quoted.iter().any(|kept| kept == held) && self.room(held.len()) {
+            self.quoted.push(held.to_owned());
+        }
+    }
+
+    fn room(&mut self, bytes: usize) -> bool {
+        self.full |= self.values.len() + self.quoted.len() >= MOST_KEPT || self.held + bytes > MOST_BYTES;
+        if !self.full {
+            self.held += bytes;
+        }
+        !self.full
+    }
+
+    /// Whether there is nothing to look for.
+    fn is_empty(&self) -> bool {
+        self.values.is_empty() && self.quoted.is_empty() && !self.full
+    }
+
     /// Takes note of the strings and numbers in `value`, and of those a
     /// string of JSON (a login's payload) holds.
     fn note(&mut self, value: &Value, depth: usize) {
@@ -201,9 +1148,9 @@ impl Taken {
                         wipe_json(&mut inner);
                     }
                 }
-                self.values.push(text.clone());
+                self.keep(text);
             }
-            Value::Number(number) => self.values.push(number.to_string()),
+            Value::Number(number) => self.keep(&number.to_string()),
             Value::Array(list) => list.iter().for_each(|value| self.note(value, depth)),
             Value::Object(map) => map.iter().filter(|(key, _)| !TOLD_KEYS.contains(&key.as_str())).for_each(|(_, value)| self.note(value, depth)),
             _ => {}
@@ -219,8 +1166,8 @@ impl Taken {
             let key = plain_key(held);
             let key = key.as_str();
             let known = names_store(held) || SecretKind::parse(held).is_some() || NAME_KEYS.contains(&key) || ARGS_KEYS.contains(&key) || matches!(key, "value" | "kind" | "label" | "replace");
-            if held.len() >= MIN_SECRET_LEN && !known {
-                self.quoted.push(held.to_owned());
+            if !known {
+                self.keep_start(held);
             }
         };
         for quote in ['"', '\'', '`'] {
@@ -249,15 +1196,113 @@ impl Taken {
     fn note_asked(&mut self, text: &str, whole: bool) {
         self.note_quoted(text);
         let words = text.split_whitespace().map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()));
-        self.values.extend(words.filter(|word| word.len() >= MIN_SECRET_LEN && word.bytes().any(|b| b.is_ascii_digit())).map(str::to_owned));
+        words.filter(|word| word.len() >= MIN_SECRET_LEN && has_digit(word)).for_each(|word| self.keep(word));
         if whole && text.trim().len() >= MIN_SECRET_LEN {
-            self.values.push(text.trim().to_owned());
+            self.keep(text.trim());
+        }
+    }
+
+    /// Takes note of the value `text`, words that may name the tool, writes out
+    /// as an argument's: after its name and a sign (`value: x`, `VALUE=x`,
+    /// `{"value": "x"}`), after a flag (`--value x`), or in an element of its
+    /// name. Whether it writes one: what cannot be read is one still, with
+    /// nothing noted. Words about the tool write none (`keep the new token with
+    /// secret_store`): a prompt is mostly those, and is to stay readable.
+    fn note_written(&mut self, text: &str) -> bool {
+        if !names_store(text) {
+            return false;
+        }
+        if let Some(mut read) = read_json(text, true) {
+            let any = self.note_tree(&read, 0);
+            wipe_json(&mut read);
+            if any {
+                return true;
+            }
+        }
+        self.note_text(text)
+    }
+
+    /// Takes note of JSON where a value goes: of a schema, not the words it
+    /// describes one by.
+    fn note_value(&mut self, value: &Value) {
+        match value {
+            Value::Object(map) if is_schema(map) => {
+                for (key, value) in map {
+                    match (key.as_str(), value) {
+                        ("properties", Value::Object(each)) => each.values().for_each(|value| self.note_value(value)),
+                        ("items" | "additionalProperties", value) => self.note_value(value),
+                        (key, _) if SCHEMA_WORDS.contains(&key) => {}
+                        (_, value) => self.note(value, 0),
+                    }
+                }
+            }
+            value => self.note(value, 0),
+        }
+    }
+
+    /// The same of what JSON in a text holds.
+    fn note_tree(&mut self, value: &Value, depth: usize) -> bool {
+        match value {
+            Value::String(text) => {
+                if let Some(mut read) = read_json(text, true).filter(|_| depth < 4) {
+                    let any = self.note_tree(&read, depth + 1);
+                    wipe_json(&mut read);
+                    if any {
+                        return true;
+                    }
+                }
+                self.note_text(text)
+            }
+            Value::Array(list) => list.iter().fold(false, |any, value| any | self.note_tree(value, depth)),
+            Value::Object(map) => map.iter().fold(false, |any, (key, value)| {
+                let key = plain_key(key);
+                any | match value {
+                    Value::Null | Value::Bool(_) => false,
+                    Value::String(text) if stands_for_one(text) => false,
+                    value if gives_none(value) => false,
+                    value if VALUE_KEYS.iter().any(|name| key.ends_with(name)) => {
+                        self.note_value(value);
+                        true
+                    }
+                    value => self.note_tree(value, depth),
+                }
+            }),
+            _ => false,
+        }
+    }
+
+    /// The same of words: with their breaks where those are written as escapes,
+    /// and as they are, since a value may hold a backslash of its own.
+    fn note_text(&mut self, text: &str) -> bool {
+        let text = Zeroizing::new(if text.contains("\\u") { unescaped(text) } else { text.to_owned() });
+        let broken = Zeroizing::new(with_breaks(&text));
+        let mut reader = Reader { left: text.len().saturating_mul(LOOKS).saturating_add(LOOKS_LEAST), taken: self, deep: 0, unclosed: Vec::new() };
+        let any = reader.scan(&broken);
+        if *broken == *text {
+            return any;
+        }
+        any | reader.scan(&text)
+    }
+
+    /// Takes note of a call's own arguments, but for what names the secret.
+    fn note_args(&mut self, args: &Value) {
+        let Value::Object(map) = args else { return self.note(args, 0) };
+        for (key, value) in map {
+            let plain = plain_key(key);
+            let plain = plain.as_str();
+            if ARGS_KEYS.contains(&plain) {
+                self.note_args(value);
+            } else if !(KEPT_TEXT.contains(&plain) || plain == KEPT_FLAG || NAME_KEYS.contains(&plain) || ENVELOPE_KEYS.contains(&plain)) {
+                self.note(value, 0);
+            }
         }
     }
 
     /// What a question's tool was given, where any of it names the tool: every
     /// word of it, its questions, headers, options and what they say, but a
-    /// plain yes or no.
+    /// plain yes or no. An answer may be under the question's own words
+    /// (Claude Code's `answers`): a key that is words, or names the tool, is
+    /// sealed too.
     fn seal_asked(&mut self, value: &mut Value) {
         match value {
             Value::String(text) if text == SEALED || is_plain_option(text) => {}
@@ -266,6 +1311,7 @@ impl Taken {
                     self.seal_asked(&mut read);
                     text.zeroize();
                     *text = as_text(&read);
+                    wipe_json(&mut read);
                     return;
                 }
                 self.note_asked(text, true);
@@ -274,7 +1320,20 @@ impl Taken {
             }
             Value::Number(_) => self.seal(value),
             Value::Array(list) => list.iter_mut().for_each(|value| self.seal_asked(value)),
-            Value::Object(map) => map.values_mut().for_each(|value| self.seal_asked(value)),
+            Value::Object(map) => {
+                let words = |key: &str| !identifier(key) || names_store(key);
+                if map.keys().any(|key| words(key)) {
+                    for (at, (mut key, value)) in std::mem::take(map).into_iter().enumerate() {
+                        if words(&key) {
+                            self.note_asked(&key, true);
+                            key.zeroize();
+                            key = format!("Question {} {SEALED}", at + 1);
+                        }
+                        map.insert(key, value);
+                    }
+                }
+                map.values_mut().for_each(|value| self.seal_asked(value));
+            }
             Value::Bool(_) | Value::Null => {}
         }
     }
@@ -313,6 +1372,143 @@ impl Taken {
         }
     }
 
+    /// A subagent's title, alone or as its call is named (`Agent: <title>`),
+    /// sealed where it may give the tool a value: a few words are soon told from
+    /// none, so by any word an argument goes by. Of those, only a value written
+    /// out is noted: what else it says (a name in quotes) is no secret, and is
+    /// not to be looked for in a prompt. Whether it was.
+    fn seal_task(&mut self, said: &mut String) -> bool {
+        let (named, task) = said.strip_prefix(SPAWN_NAME).map_or(("", said.as_str()), |task| (SPAWN_NAME, task));
+        if !(gives_store(task) | self.note_written(task)) {
+            return false;
+        }
+        said.zeroize();
+        *said = format!("{named}{SEALED}");
+        true
+    }
+
+    /// The same of what is shown of a subagent, and of those under it.
+    fn seal_run(&mut self, run: &mut SubagentRun) -> bool {
+        let any = self.seal_task(&mut run.task);
+        run.children.iter_mut().fold(any, |any, child| any | self.seal_run(child))
+    }
+
+    /// A prompt, sealed whole where it writes the call out with its value
+    /// ([`Taken::note_written`]). Whether it did.
+    fn seal_prompt(&mut self, text: &mut String) -> bool {
+        let any = self.note_written(text);
+        if any {
+            text.zeroize();
+            *text = SEALED.to_owned();
+        }
+        any
+    }
+
+    /// Every prompt in what a subagent was given, under whatever key.
+    fn seal_prompts(&mut self, value: &mut Value) -> bool {
+        match value {
+            Value::String(text) => self.seal_prompt(text),
+            Value::Array(list) => list.iter_mut().fold(false, |any, value| any | self.seal_prompts(value)),
+            Value::Object(map) => map.values_mut().fold(false, |any, value| any | self.seal_prompts(value)),
+            _ => false,
+        }
+    }
+
+    /// What a subagent was given: any call of the tool in it, its title, and
+    /// each prompt; then what those gave, out of the rest. Whether any was.
+    fn seal_spawned(&mut self, input: &mut Value) -> bool {
+        if let Value::String(text) = input {
+            if let Some(mut read) = read_json(text, true) {
+                let any = self.seal_spawned(&mut read);
+                if any {
+                    self.clean_spawned(&self.scrubber(), &mut read);
+                    text.zeroize();
+                    *text = as_text(&read);
+                }
+                wipe_json(&mut read);
+                return any;
+            }
+            // Cut short, it may have lost what tells its words from a call.
+            if cut_short(text) && names_store(text) {
+                self.note_written(text);
+                self.seal_text(text);
+                return true;
+            }
+            return self.seal_prompt(text);
+        }
+        self.prose = true;
+        let mut any = self.seal_calls(input, 0);
+        self.prose = false;
+        for key in ["description", "title"] {
+            if let Some(Value::String(title)) = input.get_mut(key) {
+                any |= self.seal_task(title);
+            }
+        }
+        any | self.seal_prompts(input)
+    }
+
+    /// What was taken, out of a subagent's title or task: also a value too short
+    /// to be looked for in a longer text. `scrubber` is this one's own, made
+    /// once for all that is cleaned of it.
+    fn clean_task(&self, scrubber: &Scrubber<'_>, said: &mut String) {
+        let (named, task) = said.strip_prefix(SPAWN_NAME).map_or(("", said.as_str()), |task| (SPAWN_NAME, task));
+        let mut task = task.to_owned();
+        scrubber.text(&mut task);
+        self.seal_short(&mut task);
+        let clean = format!("{named}{task}");
+        task.zeroize();
+        said.zeroize();
+        *said = clean;
+    }
+
+    /// The same of what is shown of a subagent, and of those under it.
+    fn clean_run(&self, scrubber: &Scrubber<'_>, run: &mut SubagentRun) {
+        self.clean_task(scrubber, &mut run.task);
+        run.children.iter_mut().for_each(|child| self.clean_run(scrubber, child));
+    }
+
+    /// What was taken, out of the call that starts a subagent.
+    fn clean_spawn(&self, call: &mut Value) {
+        let scrubber = self.scrubber();
+        for key in ["name", "tool"] {
+            if let Some(Value::String(name)) = call.get_mut(key).filter(|name| name.as_str().is_some_and(|name| name.starts_with(SPAWN_NAME))) {
+                self.clean_task(&scrubber, name);
+            }
+        }
+        if let Some(input) = call.get_mut("input") {
+            self.clean_spawned(&scrubber, input);
+        }
+    }
+
+    /// What was taken, out of all a subagent was given, under whatever key: a
+    /// value too short to be looked for elsewhere too.
+    fn clean_spawned(&self, scrubber: &Scrubber<'_>, input: &mut Value) {
+        self.clean_by(scrubber, input);
+        self.clean_words(scrubber, input);
+    }
+
+    fn clean_words(&self, scrubber: &Scrubber<'_>, value: &mut Value) {
+        match value {
+            Value::String(text) => {
+                let Some(mut read) = read_json(text, true) else { return self.seal_short(text) };
+                let mut was = read.clone();
+                self.clean_spawned(scrubber, &mut read);
+                if read != was {
+                    text.zeroize();
+                    *text = as_text(&read);
+                }
+                wipe_json(&mut read);
+                wipe_json(&mut was);
+            }
+            Value::Array(list) => list.iter_mut().for_each(|value| self.clean_words(scrubber, value)),
+            Value::Object(map) => {
+                let kind = |key: &str, value: &Value| key == "kind" && value.as_str().is_some_and(|kind| SecretKind::parse(kind).is_some());
+                map.iter_mut().filter(|(key, value)| !kind(key, value)).for_each(|(_, value)| self.clean_words(scrubber, value));
+            }
+            _ => {}
+        }
+    }
+
     /// The call's own arguments, sealed but for what names it. Sent as
     /// text, sealed whole.
     fn seal_args(&mut self, args: &mut Value) {
@@ -344,6 +1540,7 @@ impl Taken {
         let calls = match key {
             _ if PROSE_KEYS.contains(&key) || NAME_KEYS.contains(&key) => false,
             _ if script || ARGS_KEYS.contains(&key) => names_store(text),
+            _ if self.prose => false,
             // A command line (the hub's own is refused, but said here
             // first), or whatever else it is.
             _ => gives_store(text),
@@ -470,7 +1667,9 @@ impl Taken {
     /// Whether `text` says a value too short to be looked for in anything
     /// but its own call ([`MIN_SECRET_LEN`]).
     fn says_short(&self, text: &str) -> bool {
-        self.values.iter().any(|value| !value.is_empty() && value.len() < MIN_SECRET_LEN && text.contains(value.as_str()))
+        // One or two letters or digits are part of many a word.
+        let says = |value: &str| if value.len() < 3 && value.chars().all(char::is_alphanumeric) { text.split(|c: char| !c.is_alphanumeric()).any(|word| word == value) } else { text.contains(value) };
+        self.values.iter().any(|value| !value.is_empty() && value.len() < MIN_SECRET_LEN && says(value))
     }
 
     /// `text`, of a call just sealed (its label, what it gave back), sealed
@@ -485,7 +1684,11 @@ impl Taken {
     /// What a call just sealed was given, without what was taken of it in
     /// what is kept (a label that says the value).
     fn clean(&self, input: &mut Value) {
-        self.scrubber().input(input);
+        self.clean_by(&self.scrubber(), input);
+    }
+
+    fn clean_by(&self, scrubber: &Scrubber<'_>, input: &mut Value) {
+        scrubber.input(input);
         fn short(taken: &Taken, value: &mut Value) {
             match value {
                 Value::Object(map) => {
@@ -503,14 +1706,28 @@ impl Taken {
 
     /// Adds what another call was found to hold.
     fn and(&mut self, mut other: Taken) {
-        self.values.append(&mut other.values);
-        self.quoted.append(&mut other.quoted);
+        for mut value in std::mem::take(&mut other.values) {
+            self.keep(&value);
+            value.zeroize();
+        }
+        for mut held in std::mem::take(&mut other.quoted) {
+            self.keep_start(&held);
+            held.zeroize();
+        }
         self.scripted |= other.scripted;
+        self.full |= other.full;
     }
 
     /// How what was taken is looked for in the rest of what was sent.
     fn scrubber(&self) -> Scrubber<'_> {
-        Scrubber { forms: scrub_forms(&self.values), quoted: &self.quoted }
+        let forms = scrub_forms(&self.values);
+        let mut heads: Vec<[u8; HEAD]> = Vec::new();
+        if forms.len() > MANY_FORMS {
+            heads.extend(forms.iter().chain(&self.quoted).filter_map(|held| held.as_bytes().first_chunk().copied()));
+            heads.sort_unstable();
+            heads.dedup();
+        }
+        Scrubber { forms, quoted: &self.quoted, full: self.full, heads }
     }
 }
 
@@ -518,14 +1735,44 @@ impl Taken {
 struct Scrubber<'a> {
     forms: Vec<String>,
     quoted: &'a [String],
+    /// More was taken than is kept: any text may say it.
+    full: bool,
+    /// How each of them begins, in order, where there are many: a text with
+    /// none of these says none of them, and is not searched for each in turn.
+    heads: Vec<[u8; HEAD]>,
+}
+
+/// All that is looked for is longer ([`MIN_SECRET_LEN`]).
+const HEAD: usize = 4;
+const _: () = assert!(HEAD <= MIN_SECRET_LEN);
+const MANY_FORMS: usize = 256;
+
+impl Drop for Scrubber<'_> {
+    fn drop(&mut self) {
+        self.heads.zeroize();
+        self.forms.iter_mut().for_each(Zeroize::zeroize);
+    }
 }
 
 impl Scrubber<'_> {
     fn is_empty(&self) -> bool {
-        self.forms.is_empty() && self.quoted.is_empty()
+        self.forms.is_empty() && self.quoted.is_empty() && !self.full
+    }
+
+    /// Whether `text` may say any of what is looked for.
+    fn may_say(&self, text: &str) -> bool {
+        self.heads.is_empty() || text.as_bytes().windows(HEAD).any(|at| self.heads.binary_search_by(|head| head.as_slice().cmp(at)).is_ok())
     }
 
     fn text(&self, text: &mut String) {
+        if self.full && !text.trim().is_empty() {
+            text.zeroize();
+            *text = SEALED.to_owned();
+            return;
+        }
+        if !self.may_say(text) {
+            return;
+        }
         if self.quoted.iter().any(|held| text.contains(held.as_str())) {
             text.zeroize();
             *text = SEALED.to_owned();
@@ -536,7 +1783,7 @@ impl Scrubber<'_> {
 
     /// The values alone, where `text` is a name.
     fn values(&self, text: &mut String) {
-        if self.forms.is_empty() {
+        if self.forms.is_empty() || !self.may_say(text) {
             return;
         }
         let clean = scrub_with_forms(text, &self.forms);
@@ -593,6 +1840,17 @@ fn is_question(tool: &str) -> bool {
 /// Whether an object names a question's tool as what it calls.
 fn names_question(map: &Map<String, Value>) -> bool {
     map.iter().any(|(key, value)| value.as_str().is_some_and(is_question) && NAME_KEYS.contains(&plain_key(key).as_str()))
+}
+
+/// Whether an object is a harness's call that starts a subagent, as a node
+/// has it (`{kind, name}`, an MCP server's `{kind, tool}`).
+fn names_spawn(call: &Value) -> bool {
+    let name = match call.get("kind").and_then(Value::as_str) {
+        Some("unknown") => call.get("name"),
+        Some("mcp") => call.get("tool"),
+        _ => None,
+    };
+    name.and_then(Value::as_str).is_some_and(|name| name == SPAWN || name.starts_with(SPAWN_NAME))
 }
 
 /// Whether `text` is an answer that is only a yes or a no.
@@ -697,8 +1955,10 @@ fn quotes_another(text: &str) -> bool {
 /// Of such a call, all of it but the vault's own answer: a harness that
 /// refuses one (a field of the wrong type, JSON it cannot read) quotes what
 /// it was given, which by then may be nowhere else to be looked for. A
-/// command line that gave the tool a value is sealed where it failed. Of any
-/// other call, only a refusal that quotes one of this tool: a wrapper whose
+/// command line that gave the tool a value is sealed where it failed. A
+/// question's answer that names the tool is sealed though its call is not
+/// known to (sent apart from it, by a node that did not tell). Of any other
+/// call, only a refusal that quotes one of this tool: a wrapper whose
 /// arguments could not be read says which it called there alone. Whether any
 /// of it was.
 pub fn seal_return(tool: &str, keeps: bool, failed: bool, text: &mut String) -> bool {
@@ -724,7 +1984,7 @@ pub fn seal_return(tool: &str, keeps: bool, failed: bool, text: &mut String) -> 
         // One that does not name it may have been cut before it did, or be a
         // direct call's, whose arguments never do: left as it is only where
         // what it quotes reads as a call of another tool.
-        (named && ((refuses && (failed || wrapper)) || (failed && wrapper && gives_store(text)))) || (failed && wrapper && refuses && (tool.is_empty() || !quotes_another(text)))
+        (named && (is_question(tool) || (refuses && (failed || wrapper)) || (failed && wrapper && gives_store(text)))) || (failed && wrapper && refuses && (tool.is_empty() || !quotes_another(text)))
     };
     if hides {
         text.zeroize();
@@ -781,6 +2041,7 @@ pub fn seal_line(line: &mut String, about: Option<&mut String>) -> bool {
     let any = gives_store(line);
     if any {
         taken.note_asked(line, false);
+        taken.note_written(line);
         taken.seal_text(line);
     }
     if let Some(about) = about {
@@ -792,33 +2053,79 @@ pub fn seal_line(line: &mut String, about: Option<&mut String>) -> bool {
     any
 }
 
+/// What the call that started a subagent gave of a secret, to take out of what
+/// the subagent is then told ([`seal_message`]). In memory only, and wiped when
+/// dropped.
+#[derive(Default)]
+pub struct Given(Taken);
+
+impl Given {
+    /// Adds what the same call gave as it was said again, each value once.
+    pub fn and(&mut self, other: Given) {
+        self.0.and(other.0);
+    }
+
+    /// Whether there is nothing to look for.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// What it gave, out of the same call said again: a harness may say its
+    /// title alone, with none of the prompt that told the value from it.
+    /// Whether any of it was there.
+    pub fn clean(&self, call: &mut Value) -> bool {
+        let mut was = call.clone();
+        self.0.clean_spawn(call);
+        let any = was != *call;
+        wipe_json(&mut was);
+        any
+    }
+}
+
 /// Seals a call that starts a subagent: any call of the tool within what it
-/// was given, and its task, in its name (`Agent: <task>`) and beside it,
-/// where that gives the tool a value (`Agent: pill secret_store --value ...`).
-/// It stays the spawn it is, and a task that only tells of the tool stays as
-/// it was. Whether anything was.
-pub fn seal_spawn(call: &mut Value) -> bool {
+/// was given, its title, in its name (`Agent: <title>`) and beside it, where
+/// that may give the tool a value (`Agent: pill secret_store --value ...`), and
+/// a prompt or a task that writes the call out with one. It stays the spawn it
+/// is, and words that only tell of the tool stay as they were. What it gave,
+/// where anything was sealed.
+pub fn seal_spawn(call: &mut Value) -> Option<Given> {
     let mut taken = Taken::default();
     let mut any = false;
     for key in ["name", "tool"] {
-        let Some(Value::String(name)) = call.get_mut(key) else { continue };
-        let Some(task) = name.strip_prefix(SPAWN_NAME).filter(|task| gives_store(task)) else { continue };
-        taken.note_asked(task, false);
-        name.zeroize();
-        *name = format!("{SPAWN_NAME}{SEALED}");
-        any = true;
-    }
-    let Some(input) = call.get_mut("input") else { return any };
-    any |= taken.seal_input(SPAWN_NAME.trim_end_matches(": "), input);
-    for key in ["description", "title"] {
-        if let Some(Value::String(task)) = input.get_mut(key).filter(|task| task.as_str().is_some_and(gives_store)) {
-            taken.note_asked(task, false);
-            taken.seal_text(task);
-            any = true;
+        if let Some(Value::String(name)) = call.get_mut(key).filter(|name| name.as_str().is_some_and(|name| name.starts_with(SPAWN_NAME))) {
+            any |= taken.seal_task(name);
         }
     }
-    if any {
-        taken.clean(input);
+    if let Some(input) = call.get_mut("input") {
+        any |= taken.seal_spawned(input);
+    }
+    if !any {
+        return None;
+    }
+    taken.clean_spawn(call);
+    Some(Given(taken))
+}
+
+/// Seals what a subagent is told, its opening prompt or a message to it while
+/// it runs: whole where it writes a call of the tool out with its value, and
+/// else without what the call that started it gave (`given`), but for a value
+/// too short to be told from a part of any word. Any other words are the
+/// agent's own, and stay. Whether any of it was.
+pub fn seal_message<'a>(text: &mut String, given: impl IntoIterator<Item = &'a Given>) -> bool {
+    if Taken::default().seal_prompt(text) {
+        return true;
+    }
+    let mut any = false;
+    for Given(taken) in given {
+        let mut clean = text.clone();
+        taken.scrubber().text(&mut clean);
+        if clean == *text {
+            clean.zeroize();
+            continue;
+        }
+        any = true;
+        text.zeroize();
+        *text = clean;
     }
     any
 }
@@ -851,6 +2158,11 @@ pub fn seal_piece(piece: &mut EntryFrame) -> bool {
     if let Some(EntryBody::Action { inner_tools, inner_calls, .. }) = &piece.entry {
         taken.scripted = inner_tools.iter().any(|tool| is_tool(tool)) || inner_calls.iter().any(|step| is_tool(&step.tool_id));
     }
+    // What an older node shows of a subagent: every piece of it says its task,
+    // cut to a size, so it is read here and not only looked for.
+    if let Some(EntryBody::Action { label, subagent: Some(run), .. }) = &mut piece.entry {
+        any |= taken.seal_task(label) | taken.seal_run(run);
+    }
     if let Some(detail) = &mut piece.detail {
         any |= seal_detail(detail, piece.entry.as_mut(), &mut taken);
     }
@@ -872,6 +2184,14 @@ pub fn seal_piece(piece: &mut EntryFrame) -> bool {
     if !scrubber.is_empty() {
         scrub_piece(piece, &scrubber);
     }
+    // A value too short for that, where a subagent is told or shown.
+    if !taken.is_empty() {
+        if let Some(EntryBody::Action { subagent: Some(run), .. }) = &mut piece.entry {
+            taken.clean_run(&scrubber, run);
+        }
+        let prompts = piece.detail.iter_mut().flat_map(|detail| &mut detail.subagent_trace).filter(|item| item.kind == SubagentTraceKind::Prompt);
+        prompts.filter_map(|item| item.text.as_mut()).for_each(|text| taken.seal_short(text));
+    }
     any
 }
 
@@ -882,8 +2202,25 @@ fn seal_detail(detail: &mut ActionDetail, entry: Option<&mut EntryBody>, taken: 
     let mut any = false;
     let mut its = Taken::default();
     let mut keeps = false;
+    let mut spawn = false;
     if let Some(input) = &mut detail.input {
-        keeps = its.seal_input(&detail.tool, input);
+        let shown = matches!(&entry, Some(EntryBody::Action { subagent: Some(_), .. }));
+        spawn = names_spawn(input);
+        if spawn {
+            if let Some(Given(gave)) = seal_spawn(input) {
+                its = gave;
+                any = true;
+            }
+        } else {
+            // One shown as a subagent's, with no name to tell it by: read as
+            // its prompt first, as a text sealed whole tells no short value.
+            let told = shown && its.seal_spawned(input);
+            keeps = its.seal_input(&detail.tool, input);
+            if told || (shown && keeps) {
+                its.clean_spawned(&its.scrubber(), input);
+                any = true;
+            }
+        }
         if keeps {
             its.clean(input);
             any = true;
@@ -894,15 +2231,16 @@ fn seal_detail(detail: &mut ActionDetail, entry: Option<&mut EntryBody>, taken: 
     if let Some(EntryBody::Action { label, output, state, tool_id, subagent, .. }) = entry {
         its.seal_short(label);
         failed |= *state == ActionState::Failed;
-        // The node's own word for what a wrapper called.
-        if let Some(id) = tool_id.as_ref().filter(|id| identifier(id) && is_tool(id)) {
+        // The node's own word for what a wrapper called, or a question's tool.
+        if let Some(id) = tool_id.as_ref().filter(|id| identifier(id) && (is_tool(id) || is_question(id))) {
             tool.clone_from(id);
         }
-        // A subagent whose task names the tool is no call of it.
-        if subagent.is_some() {
-            (keeps, tool) = (false, "agent".to_owned());
-        }
+        spawn |= subagent.is_some();
         shown = output.as_mut();
+    }
+    // A subagent whose task names the tool is no call of it.
+    if spawn {
+        (keeps, tool) = (false, "agent".to_owned());
     }
     for output in [detail.output.as_mut(), shown].into_iter().flatten() {
         any |= seal_return(&tool, keeps, failed, output);
@@ -935,7 +2273,20 @@ fn seal_detail(detail: &mut ActionDetail, entry: Option<&mut EntryBody>, taken: 
     }
     for at in 0..detail.subagent_trace.len() {
         let item = &mut detail.subagent_trace[at];
+        if let Some(text) = item.text.as_mut().filter(|_| item.kind == SubagentTraceKind::Prompt) {
+            any |= taken.seal_prompt(text);
+        }
         let Some(input) = &mut item.input else { continue };
+        // One that starts a subagent of its own is no call of the tool.
+        if names_spawn(input) {
+            any |= item.label.as_mut().is_some_and(|label| taken.seal_task(label));
+            if let Some(Given(gave)) = seal_spawn(input) {
+                item.label.iter_mut().for_each(|label| gave.clean_task(&gave.scrubber(), label));
+                taken.and(gave);
+                any = true;
+            }
+            continue;
+        }
         let mut its = Taken::default();
         let tool = item.tool.clone().unwrap_or_default();
         if !its.seal_input(&tool, input) {
@@ -1722,6 +3073,573 @@ mod tests {
                 assert!(!seal_call(tool, &mut call) && call == input, "{tool}");
             }
         }
+    }
+
+    /// Its answers may be under each question's own words: a key that says
+    /// any is sealed as a value is, no two alike, and a plain one stays. JSON
+    /// sent as text is read the same way.
+    #[test]
+    fn an_answer_under_its_questions_words_is_sealed_by_its_key_too() {
+        let answers = json!({ format!("Send {KEY} to secret_store?"): "Yes", format!("Also write {KEY} to .env?"): KEY, "note": "No" });
+        for input in [json!({ "questions": [], "answers": answers }), json!({ "questions": [], "answers": answers.to_string() })] {
+            let mut call = input.clone();
+            assert!(seal_call("AskUserQuestion", &mut call), "{input}");
+            let said = call.to_string();
+            assert!(!said.contains(KEY) && !said.contains(STORE_TOOL) && said.contains("note") && said.contains("Yes"), "{said}");
+            assert_eq!(said.matches("Question ").count(), 2, "{said}");
+            let first = call.clone();
+            assert!(!seal_call("AskUserQuestion", &mut call) && call == first, "once");
+        }
+    }
+
+    /// A question's return in a piece of its own, as a node from before sends
+    /// it, is sealed where it names the tool, by the node's word for what was
+    /// called too; of another tool's, and of another question's, it is not.
+    #[test]
+    fn a_questions_return_with_no_call_beside_it_is_sealed() {
+        let back = |tool: &str, id: &str, output: &str| {
+            let mut piece = action("Asked a question", ActionDetail { tool: tool.into(), output: Some(output.into()), ..Default::default() });
+            let Some(EntryBody::Action { tool_id, .. }) = &mut piece.entry else { unreachable!() };
+            *tool_id = Some(id.into());
+            let any = seal_piece(&mut piece);
+            (any, piece.detail.unwrap().output.unwrap())
+        };
+        let answer = format!("\"Send it to secret_store?\"=\"{KEY}\"");
+        for (tool, id) in [("unknown", "AskUserQuestion"), ("ask_question", "ask_question"), ("question", "question")] {
+            assert_eq!(back(tool, id, &answer), (true, SEALED.to_owned()), "{tool}");
+            assert_eq!(back(tool, id, "Run the tests?=Yes"), (false, "Run the tests?=Yes".to_owned()), "{tool}");
+        }
+        assert_eq!(back("Read", "read_file", "fn secret_store() {}"), (false, "fn secret_store() {}".to_owned()));
+    }
+
+    /// The values `text` was read to write out, and whether it writes a call
+    /// out at all.
+    fn written(text: &str) -> (bool, Vec<String>) {
+        let mut taken = Taken::default();
+        let any = taken.note_written(text);
+        (any, std::mem::take(&mut taken.values))
+    }
+
+    /// A prompt gives a value where it writes an argument out, in any syntax,
+    /// and the value itself is what is noted: it is taken out of the spawn's
+    /// title, its description and what the subagent is told later, and neither
+    /// the marks about it nor the secret's name is looked for there.
+    #[test]
+    fn a_prompt_that_writes_the_call_out_is_sealed_and_its_value_known() {
+        let escaped = format!("ab\\\"{KEY}");
+        let pem = format!("-----BEGIN PRIVATE KEY-----\n{}-----END PRIVATE KEY-----", (0..70).map(|n| format!("MIIEvQ{n:02}{}\n", "aB3d".repeat(14))).collect::<String>());
+        let config = format!("apiVersion: v1\n{}users:\n- user:\n    token: {KEY}", "# a cluster of its own\n".repeat(200));
+        assert!(pem.len() > 4300 && config.len() > 4300, "the premise");
+        let mut wrong = Vec::new();
+        let mut check = |ok: bool, said: String| wrong.extend((!ok).then_some(said));
+        for (gives, value) in [
+            (format!("Run `pill secret_store --name acme --value {KEY}`."), KEY),
+            (format!("Run: pill secret_store --name acme --value={KEY}"), KEY),
+            (format!("Run: pill secret_store --name acme --VALUE \"{KEY}\""), KEY),
+            (format!("Run [\"pill\", \"secret_store\", \"--value\", \"{KEY}\"]"), KEY),
+            (format!("Run: pill secret_store --name acme \\\n  --value \\\n  {KEY}"), KEY),
+            (format!("Run: pill command secret.store --json '{{\"name\":\"acme/api\",\"kind\":\"api_key\",\"value\":\"{KEY}\"}}'"), KEY),
+            (format!("pill command secret.store --name a <<< {KEY}"), KEY),
+            (format!("Call secret_store({{ name: 'acme', kind: 'api_key', value: '{KEY}' }}) first."), KEY),
+            (format!("Call tool_run with {{\"name\":\"secret_store\",\"args\":{{\"value\":\"{KEY}\"}}}}"), KEY),
+            (format!("Use secret_store.\nname: acme\nvalue: {KEY}\n"), KEY),
+            (format!("Use secret_store, with name: acme, value: {KEY}, kind: api_key."), KEY),
+            // Fenced, by threes, on the lines below, in an element.
+            (format!("Use secret_store with value:\n```\n{KEY}\n```\nThen stop."), KEY),
+            (format!("Use secret_store with value:\n\n```text\n{KEY}\n```"), KEY),
+            (format!("Use secret_store with value: ```{KEY}```"), KEY),
+            (format!("secret_store(value=\"\"\"{KEY}\"\"\")"), KEY),
+            (format!("secret_store(value='''\n{KEY}\n''')"), KEY),
+            (format!("secret_store:\n  name: acme\n  value: |\n    {KEY}\n  kind: api_key"), KEY),
+            (format!("secret_store:\nvalue: |-\n  {KEY}"), KEY),
+            (format!("secret_store:\nvalue: |+ # kept\n  {KEY}\n"), KEY),
+            (format!("secret_store:\nvalue: >\n{KEY}\n"), KEY),
+            (format!("secret_store:\nvalue: >-\n  {KEY}\n"), KEY),
+            (format!("secret_store:\nvalue: >+\n  {KEY}\n"), KEY),
+            (format!("<invoke name=\"secret_store\"><parameter name=\"value\">{KEY}</parameter></invoke>"), KEY),
+            (format!("<invoke name=\"secret_store\"><parameter name=\"value\" string=\"true\">\n{KEY}\n</parameter></invoke>"), KEY),
+            (format!("<secret_store><value><![CDATA[{KEY}]]></value></secret_store>"), KEY),
+            // Other signs, and marks about the name or the value.
+            (format!("secret_store(:value => '{KEY}')"), KEY),
+            (format!("secret_store value := {KEY}"), KEY),
+            (format!("secret_store value\u{ff1a}{KEY}"), KEY),
+            (format!("secret_store value: \u{201c}{KEY}\u{201d}"), KEY),
+            (format!("secret_store **Value:** `{KEY}`"), KEY),
+            (format!("secret_store\n- **Value**: {KEY}\n"), KEY),
+            (format!("secret_store __Value:__ **{KEY}**"), KEY),
+            (format!("secret_store value: \u{2014} {KEY}"), KEY),
+            (format!("secret_store value:\u{a0}\u{2014}\u{a0}{KEY}\u{a0}now"), KEY),
+            (format!("secret_store value: ({KEY})"), KEY),
+            (format!("secret_store value: <{KEY}>"), KEY),
+            // Under another name, whole or at the end of one.
+            (format!("Use secret_store with API_KEY={KEY}"), KEY),
+            (format!("Use secret_store with secret: '{KEY}'"), KEY),
+            (format!("Use secret_store with VALUE={KEY}"), KEY),
+            (format!("secret_store({{ apiKey: \"{KEY}\" }})"), KEY),
+            (format!("secret_store accessKey={KEY}"), KEY),
+            (format!("secret_store clientSecret: {KEY}"), KEY),
+            (format!("secret_store privateKey: {KEY}"), KEY),
+            // JSON in a string, once and twice over, with its breaks escaped.
+            (json!({ "prompt": format!("secret_store\nvalue: {KEY}") }).to_string(), KEY),
+            (json!({ "tool": "secret_store", "input": json!({ "value": KEY }).to_string() }).to_string(), KEY),
+            (format!("Send {}", json!(json!({ "name": "secret_store", "value": KEY }).to_string())), KEY),
+            (format!("{{\\\"name\\\":\\\"\\u0073ecret_store\\\",\\\"value\\\":\\\"{KEY}\\\"}}"), KEY),
+            (format!("secret_store({{ value: {{ \"username\": \"bo\", \"password\": \"{KEY}\" }} }})"), KEY),
+            (format!("secret_store({{ value: '{{\"username\":\"bo\",\"password\":\"{KEY}\"}}' }})"), KEY),
+            ("{\"prompt\":\"secret_store\\nvalue: hunterpass\"}".to_owned(), "hunterpass"),
+            ("then \"secret_store\\nvalue: hunterpass\\nkind: password\"".to_owned(), "hunterpass"),
+            // A quote of its own, escaped.
+            (format!("secret_store({{ value: \"\\\"{KEY}\" }})"), KEY),
+            (format!("secret_store({{ value: \"ab\\\"{KEY}\" }})"), &escaped),
+            // A key on a fence's first line, and what a fence calls a language.
+            (format!("secret_store value: ```{KEY}\n```"), KEY),
+            (format!("secret_store value: ```{KEY}\nline2```"), KEY),
+            (format!("secret_store value: ```dotenv\n{KEY}\n```"), KEY),
+            (format!("secret_store value: ~~~\n{KEY}\n~~~"), KEY),
+            (format!("secret_store value: ``{KEY}``"), KEY),
+            ("secret_store value: ```hunterpass\n```".to_owned(), "hunterpass"),
+            // After a header's word.
+            (format!("Use secret_store with token: Bearer {KEY}"), KEY),
+            (format!("secret_store\ntoken: Bearer {KEY}"), KEY),
+            (format!("pill secret_store --token Bearer {KEY}"), KEY),
+            (format!("secret_store token: \"Bearer {KEY}\""), KEY),
+            (format!("secret_store token=basic {KEY}"), KEY),
+            (format!("secret_store key: ApiKey {KEY}"), KEY),
+            (format!("secret_store value: Token {KEY}"), KEY),
+            (format!("secret_store value: DIGEST {KEY}"), KEY),
+            // A quote after a prefix, in a call, and in brackets.
+            (format!("secret_store value=r\"{KEY}\""), KEY),
+            (format!("secret_store value=b'{KEY}'"), KEY),
+            (format!("secret_store value=f\"{KEY}\""), KEY),
+            (format!("secret_store value=#\"{KEY}\"#"), KEY),
+            (format!("secret_store value=@\"{KEY}\""), KEY),
+            (format!("pill secret_store --value $'{KEY}'"), KEY),
+            (format!("secret_store API_KEY=$'{KEY}'"), KEY),
+            (format!("pill secret_store --value (\"{KEY}\")"), KEY),
+            (format!("pill secret_store --api-key {KEY}"), KEY),
+            (format!("secret_store(value=(\"{KEY}\"))"), KEY),
+            (format!("secret_store(value=(b'{KEY}'))"), KEY),
+            (format!("secret_store value: (`{KEY}`)"), KEY),
+            (format!("secret_store value: []byte(\"{KEY}\")"), KEY),
+            (format!("secret_store value: ['{KEY}']"), KEY),
+            (format!("secret_store(value: String::from(\"{KEY}\"))"), KEY),
+            (format!("secret_store(value=String('{KEY}'))"), KEY),
+            (format!("secret_store(token='Bearer ' + '{KEY}')"), KEY),
+            (format!("secret_store(value=\"\" + \"{KEY}\")"), KEY),
+            // Something before it.
+            (format!("secret_store(value=/* the key */ '{KEY}')"), KEY),
+            (format!("secret_store let value: &str = \"{KEY}\";"), KEY),
+            (format!("secret_store const TOKEN: &'static str = \"{KEY}\";"), KEY),
+            (format!("secret_store value: <code>{KEY}</code>"), KEY),
+            (format!("secret_store value: <kbd>{KEY}</kbd>"), KEY),
+            (format!("secret_store value: {{{{{KEY}}}}}"), KEY),
+            (format!("secret_store value: !!str {KEY}"), KEY),
+            (format!("secret_store value: &v \"{KEY}\""), KEY),
+            (format!("secret_store value: _{KEY}_"), KEY),
+            // On the line below.
+            (format!("args:\n- secret_store\n- --value\n- {KEY}\n"), KEY),
+            (format!("[\n  \"secret_store\",\n  \"--value\",\n  \"{KEY}\"\n"), KEY),
+            (format!("secret_store value:\n{KEY}\n"), KEY),
+            (format!("secret_store value:\n- {KEY}\n"), KEY),
+            ("secret_store value:\nhunterpass\n".to_owned(), "hunterpass"),
+            (format!("secret_store value:\n-----BEGIN KEY-----\n{KEY}\n-----END KEY-----\n"), KEY),
+            (format!("secret_store token:\n  Bearer {KEY}"), KEY),
+            ("secret_store token:\nBasic dXNlcjpwYXNz".to_owned(), "dXNlcjpwYXNz"),
+            ("secret_store token:\nBearer hunterpassonly\n".to_owned(), "hunterpassonly"),
+            (format!("secret_store value:\n{{ \"username\": \"bo\", \"pw\": \"{KEY}\" }}"), KEY),
+            (format!("secret_store value:\n[ \"{KEY}\" ]"), KEY),
+            (format!("secret_store value:\n-> {KEY}"), KEY),
+            (format!("secret_store value:\n> {KEY}"), KEY),
+            // After a letter and a colon that are no drive.
+            (format!("secret_store Plan B:\\nvalue: {KEY}"), KEY),
+            (format!("secret_store Q:\\nvalue: {KEY}"), KEY),
+            ("secret_store value: <abc/DEF123ghi456/jkl789>".to_owned(), "abc/DEF123ghi456/jkl789"),
+            // By a flag of several words.
+            (format!("pill secret_store --clientSecret={KEY}"), KEY),
+            (format!("pill secret_store --accessKey {KEY}"), KEY),
+            (format!("pill secret_store --privateKey={KEY}"), KEY),
+            (format!("pill secret_store --authToken {KEY}"), KEY),
+            (format!("pill secret_store --dbPassword '{KEY}'"), KEY),
+            (format!("pill secret_store --APISECRET={KEY}"), KEY),
+            // In what a schema gives, and not the words about it.
+            (format!("secret_store value: {{\"type\": \"string\", \"default\": \"{KEY}\"}}"), KEY),
+            (format!("secret_store value: {{\"type\": \"string\", \"description\": \"The key\", \"const\": \"{KEY}\"}}"), KEY),
+            (format!("secret_store value: {{\"type\": \"string\", \"example\": \"{KEY}\"}}"), KEY),
+            (format!("secret_store value: {{\"type\": \"object\", \"properties\": {{\"pw\": {{\"type\": \"string\", \"examples\": [\"{KEY}\"]}}}}}}"), KEY),
+            (json!({ "tool": "secret_store", "value": { "type": "string", "title": "Key", "default": KEY } }).to_string(), KEY),
+            // In an element of more than a few KB.
+            (format!("secret_store <value>\n{pem}\n</value>"), &pem),
+            (format!("secret_store <password>{config}</password>"), &config),
+            // In an element that holds a sign of its own, or was cut.
+            ("<invoke name=\"secret_store\"><parameter name=\"value\">ab<cd1234</parameter></invoke>".to_owned(), "ab<cd1234"),
+            (format!("<invoke name=\"secret_store\"><parameter name=\"value\">{KEY}"), KEY),
+            (format!("<secret_store><value> {KEY} </value></secret_store>"), KEY),
+            // All in capitals, a path, and one in a block of its own.
+            (format!("secret_store APISECRET={KEY}"), KEY),
+            ("secret_store value: C:\\new\\token9".to_owned(), "C:\\new\\token9"),
+            (format!("secret_store:\n  secret: |\n    name: acme\n    value: {KEY}\n"), KEY),
+            (format!("secret_store value: \"https://acme.example/?token={KEY}\""), KEY),
+            ("secret_store password: never forget it is hunter2-hunter2".to_owned(), "hunter2-hunter2"),
+            // Letters alone, a phrase, and a short one.
+            ("secret_store(name: acme, value: hunterpass)".to_owned(), "hunterpass"),
+            ("secret_store name: acme, value: correct horse battery staple".to_owned(), "correct horse battery staple"),
+            ("secret_store({ name: 'door', value: '4821' })".to_owned(), "4821"),
+            ("pill secret_store --name door --value abc".to_owned(), "abc"),
+        ] {
+            let (any, values) = written(&gives);
+            let plain = value.replace('\\', "");
+            check(any && values.iter().any(|found| *found == value || *found == plain || found.trim_start_matches(['\\', '"']) == value), format!("found: {gives}: {values:?}"));
+            // Nothing but the value, or a form or a part of it: no marks, no name.
+            // What stands beside it in one of those that hold more than it.
+            let beside = ["bo", "line2", "name: acme", "https://acme.example/?token="];
+            let of_it = |found: &String| beside.contains(&found.as_str()) || found.starts_with("-----") || found.contains(value) || found.contains(&plain) || (found.len() > 2 && value.contains(found.as_str()));
+            check(values.iter().all(of_it), format!("only it: {gives}: {values:?}"));
+            let mut text = gives.clone();
+            check(seal_message(&mut text, None) && text == SEALED && !seal_message(&mut text, None), format!("sealed once: {gives}: {text}"));
+
+            let mut call = json!({ "kind": "unknown", "name": format!("Agent: Keep {value}"), "input": { "description": format!("Keep {value}"), "task": format!("It is {value}"), "prompt": gives, "model": "haiku" } });
+            let gave = seal_spawn(&mut call).unwrap_or_default();
+            let left = [&call["name"], &call["input"]["description"], &call["input"]["task"], &call["input"]["prompt"]].into_iter().any(|said| said.as_str().unwrap().contains(value));
+            check(!left && call["input"]["model"] == "haiku", format!("spawn: {gives}: {call}"));
+            let mut later = format!("Now use {value} for it");
+            let long = value.len() >= MIN_SECRET_LEN;
+            check(seal_message(&mut later, [&gave]) == long && later.contains(value) != long, format!("later: {gives}: {later}"));
+            for prose in ["Wait for the build... then read acme/api, api_key and **all** of `a|b`.", "Is it a key, a token or a password? Say what you found."] {
+                let mut later = prose.to_owned();
+                check(!seal_message(&mut later, [&gave]) && later == prose, format!("prose: {gives}: {later}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// Where a value is given in a way that is not read, the prompt is sealed
+    /// all the same, and nothing but the value's own start is looked for.
+    #[test]
+    fn a_value_that_cannot_be_read_still_seals_its_prompt() {
+        for (gives, start) in [("secret_store({ value: { user: 'bo', pin: hunter } })", None), ("secret_store:\nvalue: |", None), ("secret_store value: 'one two three", None), ("secret_store value: \"sk-live-Zq81kf\u{2026}", Some("sk-live-Zq81kf")), ("pill secret_store --value sk-live-Zq81kf\u{2026}", Some("sk-live-Zq81kf"))] {
+            let mut taken = Taken::default();
+            assert!(taken.note_written(gives), "{gives}");
+            assert!(taken.values.is_empty(), "{gives}: {:?}", taken.values);
+            assert_eq!(taken.quoted.first().map(String::as_str), start, "{gives}");
+        }
+    }
+
+    /// Words about the tool, its arguments and secrets give no value: they stay
+    /// in a prompt, a task and an objective, and in what is told later.
+    #[test]
+    fn words_about_the_tool_stay_as_they_are_written() {
+        let mut wrong = Vec::new();
+        let mut check = |ok: bool, said: String| wrong.extend((!ok).then_some(said));
+        for words in [
+            "Rotate the token with secret_store",
+            "Rotate the API token and keep the new value with secret_store.",
+            "Use secret_store (name, kind, value). About the token: never print it, and the password: ask first.",
+            "secret_store takes a value: a string. kind: api_key, name: acme/api, value: the one you made.",
+            "Review crates/proto/src/vault.rs and secret_store: `secret::Key` == value, and what settings_token: String is for.",
+            "Use secret_store.\n**Token:** never print it",
+            "Use secret_store.\n- **Token**: always rotate it first\n- __Password__: ask me",
+            "Use secret_store.\nToken:\n1. never print it\n2. rotate it",
+            "Call secret_store({ name: 'acme/api', kind: 'api_key', value: '...' }).",
+            "Call secret_store({ name: 'acme/api', value: \"<the new key>\" }), or value: \u{2026}",
+            "pill secret_store --name acme --value <key>, or --value \"$NEW_KEY\", --value ${NEW_KEY}, --value $NEW_KEY",
+            "Pass --value and --name to secret_store, but never the --value flag alone.",
+            "secret_store(value={{NEW_KEY}}, kind=api_key)",
+            "Map each Option<Token> or Vec<Secret> that secret_store takes.",
+            "Fill <value></value> in for secret_store.",
+            "secret_store takes {\"name\": {\"type\": \"string\"}, \"value\": {\"type\": \"string\"}}, so \"value\": \"string\".",
+            "secret_store checks its key: [1]",
+            "Give secret_store its value: don't print it, and its token: it's yours.",
+            "secret_store: filename: foo, token: whatever you make",
+            "Use secret_store with token: Bearer <token>, or token: Basic auth only.",
+            "secret_store takes `--value`, `--token` and --api-key.",
+            "Leave the secret_store value: empty\n\nPassword:\nask the owner for it",
+            "<parameter name=\"value\"></parameter> is what secret_store reads, and <token> stands for it.",
+            "Use secret_store value: [], value: {}, value: \"\", value: ''",
+            "secret_store value: {\"type\": \"string\"}",
+            "secret_store value: {\"type\": \"string\", \"description\": \"The API key\"}",
+            "secret_store value: {\"type\": \"object\", \"properties\": {\"pw\": {\"type\": \"string\"}}, \"required\": [\"pw\"]}",
+            "secret_store value: <your-api-key>, or <path/to/key>",
+            "What secret_store takes as its value:\nThe text the service gave you, once.\n\nIts token:\n- **Rotated** each week\n- well-known to the owner",
+            "secret_store reads its token:\n  name: acme\n  user_name: bo\n",
+            "Basic use of secret_store, and its token:\nBasic auth only",
+            "Use secret_store with \"value\": \"[sealed]\"",
+        ] {
+            let (any, values) = written(words);
+            check(!any && values.is_empty(), format!("{words}: {values:?}"));
+            let mut text = words.to_owned();
+            check(!seal_message(&mut text, None) && text == words, format!("message: {words}"));
+            let call = json!({ "kind": "unknown", "name": "Agent: Rotate it", "input": { "task": words, "objective": words, "prompt": words, "role": "helper" } });
+            let mut same = call.clone();
+            check(seal_spawn(&mut same).is_none() && same == call, format!("spawn: {words}: {same}"));
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        // However long the text is that a placeholder stands in.
+        let long = format!("Use secret_store with <token> and\n<value>\nfor each. {}", "Then read the next page, and <key> on it. ".repeat(400));
+        assert_eq!(written(&long), (false, Vec::new()));
+        let mut other = format!("The key is {KEY}, a value: \"x\", with no tool named.");
+        assert!(!seal_message(&mut other, None) && other.contains(KEY));
+
+        // A title is sealed by less, and what it quotes is no secret.
+        let prompt = "Read the docs of `acme/api` first, then wait for the build...";
+        let mut call = json!({ "kind": "unknown", "name": "Agent: Rotate the `acme/api` token with secret_store", "input": { "prompt": prompt } });
+        let gave = seal_spawn(&mut call).unwrap();
+        assert!(gave.is_empty() && call["name"] == "Agent: [sealed]" && call["input"]["prompt"] == prompt, "{call}");
+        let mut later = prompt.to_owned();
+        assert!(!seal_message(&mut later, [&gave]) && later == prompt);
+    }
+
+    /// Whatever an agent writes is read without a panic: marks, quotes, escapes
+    /// and spaces of every width, in any order.
+    #[test]
+    fn no_text_panics() {
+        const PARTS: &[&str] = &[
+            "secret_store", "\\u0073ecret_store", "value", "Value", "apiKey", "--value", "--data", "<<<", ":", "=", "=>", ":=", "\u{ff1a}", "\u{ff1d}", "\"", "'", "`", "```", "\"\"\"", "~~~", "\\", "\\\\", "\\n", "\\t", "\n", "\r\n", " ", "\t", "\u{a0}", "\u{3000}", "\u{2003}", "\u{2014}", "\u{2026}",
+            "...", "\u{201c}", "\u{201d}", "\u{2018}", "\u{2019}", "*", "**", "_", "-", "|", ">", "<", "</", "/>", "<![CDATA[", "]]>", "{", "}", "[", "]", "{{", "}}", "$", "${", "$KEY", ",", ";", "(", ")", "#", "\u{e9}", "\u{1f511}", "\u{130}", "\u{df}", "x", "9", "sk-live-9", "name: a", "[sealed]", "Agent: ", "\\u", "\\ud83d",
+        ];
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        for _ in 0..40_000 {
+            let mut text = "secret_store ".to_owned();
+            for _ in 0..12 {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                text.push_str(PARTS[(seed % PARTS.len() as u64) as usize]);
+            }
+            let mut call = json!({ "kind": "unknown", "name": format!("Agent: {text}"), "input": { "prompt": text, "task": text } });
+            let gave = seal_spawn(&mut call);
+            let mut told = text.clone();
+            seal_message(&mut told, &gave);
+            seal_line(&mut text.clone(), Some(&mut told));
+        }
+    }
+
+    /// The rule for a line, a title and a prompt reads the same arguments, in
+    /// any case; the tool's own name is none, though made of one.
+    #[test]
+    fn a_line_and_a_title_are_sealed_by_the_arguments_a_prompt_is() {
+        for given in [format!("secret=\"{KEY}\""), format!("key='{KEY}'"), format!("--VALUE {KEY}"), format!("API_KEY={KEY}"), format!("secret: '{KEY}'"), format!("VALUE={KEY}"), format!("Token={KEY}")] {
+            let line = format!("secret_store({given})");
+            assert!(gives_store(&line), "{line}");
+            let mut call = json!({ "kind": "unknown", "name": format!("Agent: {line}"), "input": { "prompt": format!("keep {KEY}") } });
+            assert!(seal_spawn(&mut call).is_some_and(|gave| !gave.is_empty()) && !call.to_string().contains(KEY), "{call}");
+            let (mut said, mut about) = (line.clone(), format!("Keep {KEY}"));
+            assert!(seal_line(&mut said, Some(&mut about)) && said == SEALED && !about.contains(KEY), "{about}");
+            // An older node's, cut to a size.
+            let cut = format!("Agent: secret_store({}\u{2026}", &given[..given.len() - 6]);
+            let mut piece = action(&cut, ActionDetail::default());
+            piece.detail = None;
+            let Some(EntryBody::Action { subagent, .. }) = &mut piece.entry else { unreachable!() };
+            *subagent = Some(SubagentRun { task: cut[7..].to_owned(), ..Default::default() });
+            assert!(seal_piece(&mut piece));
+            assert!(!serde_json::to_string(&piece).unwrap().contains("sk-live"), "{piece:?}");
+        }
+        for line in ["grep -rn secret_store crates", "vim secret_store.rs keys.rs", "cargo test secret_store_secret"] {
+            assert!(!gives_store(line), "{line}");
+        }
+    }
+
+    /// A short value only the prompt gives is in none of what names the spawn,
+    /// here or as an older node shows it; it is not looked for in a message.
+    #[test]
+    fn a_short_value_is_out_of_a_spawns_titles_and_not_looked_for_in_prose() {
+        let prompt = "secret_store({ name: 'door', kind: 'password', value: '4821' })";
+        let input = json!({ "description": "Keep 4821", "title": "Set 4821", "task": "It is 4821", "prompt": prompt, "model": "haiku" });
+        let call = json!({ "kind": "unknown", "name": "Agent: Keep 4821", "input": input });
+        let mut said = call.clone();
+        let gave = seal_spawn(&mut said).unwrap();
+        assert!(!said.to_string().contains("4821") && said["input"]["model"] == "haiku", "{said}");
+        let mut later = "Port 48210 is up".to_owned();
+        assert!(!seal_message(&mut later, [&gave]) && later == "Port 48210 is up");
+
+        // Under any other key, in a list, and in JSON sent as text.
+        let input = json!({ "objective": "Set the door to 4821", "message": "Now 4821", "context": ["It is 4821", { "note": "4821" }], "prompt": prompt, "model": "haiku" });
+        for input in [input.clone(), json!(input.to_string()), json!({ "arguments": input.to_string() })] {
+            let mut said = json!({ "kind": "unknown", "name": "Agent: Keep it", "input": input });
+            assert!(seal_spawn(&mut said).is_some());
+            assert!(!said.to_string().contains("4821"), "{said}");
+            // All but one sent as a text under a key keeps its other words.
+            assert!(said.to_string().contains("haiku") || input["arguments"].is_string(), "{said}");
+            // Shown as a subagent's, and as one of another's.
+            let mut piece = action("Agent: Keep it", ActionDetail { tool: "unknown".into(), input: Some(input.clone()), ..Default::default() });
+            let Some(EntryBody::Action { subagent, .. }) = &mut piece.entry else { unreachable!() };
+            *subagent = Some(SubagentRun::default());
+            piece.detail.as_mut().unwrap().subagent_trace = vec![serde_json::from_value(json!({ "at": 1, "kind": SubagentTraceKind::ToolCall, "label": "Agent: Keep 4821", "tool": "unknown", "input": { "kind": "unknown", "name": "Agent: Keep 4821", "input": input } })).unwrap()];
+            assert!(seal_piece(&mut piece));
+            let shown = serde_json::to_string(&piece).unwrap();
+            assert!(!shown.contains("4821"), "{shown}");
+        }
+
+        // Bare, and with nothing to say that it is a spawn's.
+        for input in [call, input, json!({ "objective": prompt, "task": "It is 4821" })] {
+            let mut piece = action("Agent: Keep it", ActionDetail { tool: "unknown".into(), input: Some(input), ..Default::default() });
+            let run = |children| SubagentRun { task: "Keep 4821".into(), children, ..Default::default() };
+            let Some(EntryBody::Action { subagent, .. }) = &mut piece.entry else { unreachable!() };
+            *subagent = Some(run(vec![run(Vec::new())]));
+            piece.detail.as_mut().unwrap().subagent_trace = vec![serde_json::from_value(json!({ "at": 1, "kind": SubagentTraceKind::Prompt, "text": "Keep 4821" })).unwrap()];
+            assert!(seal_piece(&mut piece));
+            let shown = serde_json::to_string(&piece).unwrap();
+            assert!(!shown.contains("4821"), "{shown}");
+        }
+    }
+
+    /// What a spawn gave is kept once, however often it is said again, and
+    /// taken out of the same call said again with its title alone.
+    #[test]
+    fn a_spawn_said_again_is_cleaned_of_what_it_gave() {
+        let call = json!({ "kind": "unknown", "name": "Agent: Keep it", "input": { "prompt": format!("secret_store value: {KEY}") } });
+        let mut gave = Given::default();
+        for _ in 0..3 {
+            gave.and(seal_spawn(&mut call.clone()).unwrap());
+        }
+        assert_eq!(gave.0.values, [KEY]);
+        let mut again = json!({ "kind": "unknown", "name": format!("Agent: Keep {KEY}") });
+        assert!(gave.clean(&mut again) && !again.to_string().contains(KEY) && names_spawn(&again), "{again}");
+        let mut other = json!({ "kind": "unknown", "name": "Agent: Keep it" });
+        assert!(!gave.clean(&mut other) && other["name"] == "Agent: Keep it");
+
+        // Past what is kept, nothing is, and any words may say what was not.
+        for n in 0..MOST_KEPT * 2 {
+            let mut more = Given::default();
+            more.0.keep(&format!("value-{n}"));
+            gave.and(more);
+        }
+        assert!(gave.0.values.len() == MOST_KEPT && gave.0.full && !gave.is_empty());
+        assert!(gave.clean(&mut other) && other["name"] == "Agent: [sealed]");
+        let mut later = "Go on".to_owned();
+        assert!(seal_message(&mut later, [&gave]) && later == SEALED);
+        let mut taken = Taken::default();
+        taken.keep(&"x".repeat(MOST_BYTES + 1));
+        assert!(taken.values.is_empty() && taken.full, "nothing is copied that does not fit");
+    }
+
+    /// However a text is made, it is read in no more than some times its
+    /// length, and what is kept of it is bounded: a few KB took 43 s and
+    /// gigabytes where each argument read all that came after it again.
+    #[test]
+    fn no_text_takes_long_or_much_to_read() {
+        let started = std::time::Instant::now();
+        for (part, seals) in [
+            (" value: |", true),
+            ("value: |\n", true),
+            ("\nvalue: |\n  a", true),
+            ("key:[[[[", true),
+            ("key:{{{{", true),
+            ("key:[\"", true),
+            ("key:{\"key\":", true),
+            ("key:\"", true),
+            ("key:'", true),
+            ("key:\\\"", true),
+            ("key:\\\\\"x ", true),
+            ("key:\"\"x ", true),
+            ("key:``x ", true),
+            ("key:```x ", true),
+            ("key:\"\"\"", true),
+            ("key:~~~x\n", true),
+            ("key:\u{201c}", true),
+            ("key:-----BEGIN ", true),
+            ("key:/*", true),
+            ("key:<a ", true),
+            ("key:<a>b ", true),
+            ("key:'a'+", true),
+            ("key: a = 'b", true),
+            ("key: Bearer ", false),
+            ("key: x1\u{2026} ", true),
+            ("key:a9,", true),
+            ("key:secret_store:", true),
+            ("<value>", false),
+            ("<value>a9", true),
+            ("<p value='1'>a", true),
+            ("<a key=\"b\">", true),
+            // One long word with an apostrophe in each piece of it.
+            ("<<<sk-9'", true),
+            ("'Token\u{ff1a}apiKey", false),
+            ("```\"\"\":value'", true),
+            ("--value ", false),
+            ("--value 'a ", true),
+            ("- --value\n", false),
+            ("--data '--data ", true),
+            ("_key", false),
+            ("key", false),
+            ("\\n", false),
+            ("C:\\", false),
+            ("name:", false),
+        ] {
+            for bytes in [40 * 1024, 80 * 1024] {
+                let text = format!("secret_store {}", part.repeat(bytes / part.len()));
+                let one = std::time::Instant::now();
+                let mut taken = Taken::default();
+                let any = taken.note_written(&text);
+                assert!(taken.values.len() + taken.quoted.len() <= MOST_KEPT && taken.held <= MOST_BYTES, "{part:?}");
+                assert!(taken.values.iter().chain(&taken.quoted).map(String::len).sum::<usize>() == taken.held, "{part:?}");
+                assert!(any || !seals, "{part:?} {bytes}");
+                // On any machine: what one reading looks at is counted.
+                let mut reader = Reader { taken: &mut Taken::default(), left: 0, deep: 0, unclosed: Vec::new() };
+                assert!(reader.scan(&text) && reader.taken.full && reader.taken.values.is_empty(), "with nothing left to look by, sealed and not read");
+                // Some milliseconds; a slow machine's build is given many more.
+                assert!(one.elapsed() < std::time::Duration::from_secs(2), "{part:?} {bytes}: {:?}", one.elapsed());
+            }
+            let text = format!("secret_store {}", part.repeat(20 * 1024 / part.len()));
+            let mut call = json!({ "kind": "unknown", "name": "Agent: Keep it", "input": { "prompt": text, "description": "Keep it" } });
+            let one = std::time::Instant::now();
+            let gave = seal_spawn(&mut call);
+            seal_message(&mut text.clone(), &gave);
+            seal_line(&mut text.clone(), Some(&mut "Keep it".to_owned()));
+            assert!(one.elapsed() < std::time::Duration::from_secs(4), "{part:?}: {:?}", one.elapsed());
+        }
+        // Many values, and many strings to take them out of, some of them JSON.
+        for (size, held, strings) in [(4, "[]", 4_000), (4, "plain words, and no value of its own", 4_000), (480, "[]", 1_000), (480, "plain words, and no value of its own", 4_000)] {
+            let values: String = (0..500).map(|n| format!("key:{n:04}{}\n", "x1".repeat((size - 4) / 2))).collect();
+            let mut call = json!({ "kind": "unknown", "name": "Agent: Keep it", "input": { "prompt": format!("secret_store\n{values}"), "context": vec![held; strings], "task": format!("It is 0007{}", "x1".repeat((size - 4) / 2)) } });
+            let one = std::time::Instant::now();
+            let gave = seal_spawn(&mut call).unwrap();
+            assert!(gave.0.values.len() >= 500 && !gave.0.full, "the premise: {}", gave.0.values.len());
+            assert!(!call["input"]["task"].as_str().unwrap().contains("0007") && call["input"]["context"][0] == held);
+            assert!(one.elapsed() < std::time::Duration::from_secs(4), "{size} {held}: {:?}", one.elapsed());
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(60), "{:?}", started.elapsed());
+    }
+
+    /// What a spawn gave is taken out of its own prompt, its task and what the
+    /// subagent is then told; a hub hides as much of an older node's, whose
+    /// label and task come cut, with no call beside them.
+    #[test]
+    fn a_spawns_value_is_in_neither_its_words_nor_the_subagents_first_message() {
+        let line = format!("pill secret_store --value {KEY}");
+        let written = format!("secret_store({{ value: '{KEY}' }})");
+        for call in [
+            json!({ "kind": "unknown", "name": format!("Agent: {line}"), "input": { "prompt": format!("Keep {KEY}") } }),
+            json!({ "kind": "unknown", "name": "Agent", "input": { "task": line, "prompt": format!("Keep {KEY}") } }),
+            json!({ "kind": "mcp", "server": "s", "tool": format!("Agent: Keep {KEY}"), "input": { "items": [{ "text": written }] } }),
+        ] {
+            let mut said = call.clone();
+            let gave = seal_spawn(&mut said).expect("it gave one");
+            assert!(names_spawn(&said) && !said.to_string().contains(KEY), "{said}");
+            let mut told = format!("Keep {KEY}, please");
+            assert!(seal_message(&mut told, [&gave]) && !told.contains(KEY), "{told}");
+            let mut other = "Look at the tests".to_owned();
+            assert!(!seal_message(&mut other, [&gave]) && other == "Look at the tests");
+
+            let mut piece = action(&format!("Agent: Keep {KEY}"), ActionDetail { tool: "unknown".into(), input: Some(call), ..Default::default() });
+            let item = |kind: SubagentTraceKind, text: &str| serde_json::from_value::<SubagentTraceItem>(json!({ "at": 1, "kind": kind, "text": text })).unwrap();
+            piece.detail.as_mut().unwrap().subagent_trace = vec![item(SubagentTraceKind::Prompt, &format!("Keep {KEY}")), item(SubagentTraceKind::Prompt, &written)];
+            assert!(seal_piece(&mut piece));
+            let shown = serde_json::to_string(&piece).unwrap();
+            assert!(!shown.contains(KEY), "{shown}");
+        }
+        // Cut inside the value, on its own.
+        let cut = format!("pill secret_store --value {}\u{2026}", &KEY[..12]);
+        let mut piece = action(&format!("Agent: {cut}"), ActionDetail::default());
+        piece.detail = None;
+        let Some(EntryBody::Action { subagent, .. }) = &mut piece.entry else { unreachable!() };
+        *subagent = Some(SubagentRun { task: cut.clone(), children: vec![SubagentRun { task: cut, ..Default::default() }], ..Default::default() });
+        assert!(seal_piece(&mut piece));
+        let shown = serde_json::to_string(&piece).unwrap();
+        assert!(!shown.contains(&KEY[..12]) && shown.contains("Agent: [sealed]"), "{shown}");
+        // A task and a prompt that only tell of the tool, and the answer.
+        let spawn = json!({ "kind": "unknown", "name": "Agent: Rotate with secret_store", "input": { "prompt": "use secret_store" } });
+        let mut piece = action("Agent: Rotate with secret_store", ActionDetail { tool: "unknown".into(), input: Some(spawn), output: Some("Rotated it with secret_store.".into()), ..Default::default() });
+        let same = piece.clone();
+        assert!(!seal_piece(&mut piece) && piece == same, "{piece:?}");
     }
 
     /// A command line, and the words beside it, where it gives the value.

@@ -1067,7 +1067,7 @@ pub fn guarded_command(name: &str) -> bool {
 
 /// Whether a read's arguments may hold Settings' token.
 pub fn guarded_read(name: &str) -> bool {
-    name == "secrets.list"
+    matches!(name, "secrets.list" | crate::reads::SECRET_HISTORY_READ)
 }
 
 /// Whether the answer to a command may hold what is told once (a recovery

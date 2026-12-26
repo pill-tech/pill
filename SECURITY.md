@@ -920,9 +920,38 @@ with `agent_vault_writes` turned on in `PILL_HUB_FEATURES`.
   and its subagents', the list of what the agent left running in the background, and what waits in its
   `spool` for the hub. A question that mentions `secret_store` is hidden there too, also where the
   agent's CLI tells of it as a tool call, and what it says of the value is taken out of the questions
-  asked with it. So is an error of the CLI's that names `secret_store`, in Pill's own log as well. What
-  the agent says again in its own words is not, nor what a command that went well printed.
-  The agent's own CLI is another matter: Claude Code, Codex, OpenCode, Pi and the others each keep
+  asked with it. So is an error of the CLI's that names `secret_store`, where Pill keeps it, shows it
+  or logs why a run failed. The part of Pill that drives a CLI may log that CLI's own words before
+  that, as they came: a few of its warnings do, and more with debug logging on, which is off unless
+  you turn it on.
+- **What agents write to each other.** What a subagent is asked is an agent's own words and stays as
+  written, whatever it says of a secret, with these exceptions, in what Pill keeps and shows; the
+  subagent itself is told all of it.
+  - A prompt or message that names `secret_store` and writes the value out as an argument is hidden
+    whole: after its name and a `:` or `=` (`value: "..."`, `API_KEY=...`), after a flag
+    (`--value ...`), or in an element of its name. What stands there in a form Pill cannot read is
+    taken for a value, so a line of code that only looks like one (`token: Option<String>`) is hidden
+    too. A placeholder (`...`, `<key>`, `$KEY`) is not. Nor are plain words with no digit or sign in
+    them after a colon, which read as a sentence does: within one (`and password: hunterpass now`), as
+    a phrase alone on its line (`password: correct horse battery staple`), or as one on the line below
+    `value:`.
+  - The short title of a subagent, or of a background command, is hidden where it names
+    `secret_store` with any word such as `token` or `value`.
+  - A value found that way in the call that starts a subagent is also taken out of the rest of that
+    call and of what the subagent is told later in the same run, for up to 1,024 of the run's latest
+    calls. One under 6 characters is taken out of the call and its title alone. Where one call gives
+    more than Pill keeps track of (512 values, or 256 KB), or is written so that reading it would take
+    too long, its words and what that subagent is told later are hidden whole.
+  - Some CLIs tell Pill of a subagent by its title first and send its prompt after. A key in plain
+    words in that title is written down as it is, since nothing yet says it is one; it is taken out of
+    the title where the CLI says it again.
+
+  A key put in plain words (`Keep abc123 with secret_store`, or ``with name `acme` and value `abc123` ``)
+  is not found, nor one in a file an agent writes or a message it sends with another tool. Nor is what
+  an agent says again in its own words, or what a command that went well printed. When a thread moves
+  to another CLI, the note of what its background commands printed leaves out the output of any whose
+  command line gave `secret_store` a value, and any output that names `secret_store`.
+- **The agent's own CLI.** This is another matter: Claude Code, Codex, OpenCode, Pi and the others each keep
   session files of their own, the call and its value in them, which Pill does not change. They are
   readable by your user on that machine, for as long as that CLI keeps them.
 - **An older hub.** Put back in front of the same data, a hub from before this keeps Home's own keys

@@ -5,12 +5,13 @@
 //! event is read as the engine has it. A call's arguments are sealed but for
 //! what names the secret, what came back of it but for the vault's own
 //! answer, and a question or an error that quotes one is said in Pill's words.
+//! What a subagent is told loses what the call that started it gave.
 //!
 //! The harness's own session files are its own: nothing here reaches them.
 
 use std::collections::{HashMap, VecDeque};
 
-use pill_proto::sealed_args::{self, SEALED, STORE_TOOL};
+use pill_proto::sealed_args::{self, Given, SEALED, STORE_TOOL};
 use pill_proto::wire::AskQuestion;
 use zeron_proto::{AgentEvent, BackgroundTask, DoneStatus, QuestionOrigin, SessionWaiting, ToolCall, UserInputAnswer, UserInputQuestion};
 use zeroize::Zeroize;
@@ -69,6 +70,9 @@ struct Called {
     keeps: bool,
     /// It started a subagent, whose answer is its own words.
     spawn: bool,
+    /// What such a call gave of a secret: its prompt comes again, as the first
+    /// message of the subagent's. Wiped when it is let go.
+    gave: Option<Given>,
     /// It returned. A harness may say a return twice, so it is kept; it is
     /// the first let go.
     returned: bool,
@@ -97,8 +101,11 @@ impl Sealer {
         match event {
             AgentEvent::Subagent { parent_tool_use_id, event } => self.event_under(parent_tool_use_id, event),
             AgentEvent::ToolCall { id, call } => {
-                let keeps = seal_call(call);
-                self.called(under, id, call, keeps);
+                // Said again, it is without what it gave before: its title may
+                // come alone, with none of the prompt that told the value.
+                let gave = self.calls.get(&key(under, id)).and_then(|call| call.gave.as_ref());
+                let (keeps, gave) = seal_call(call, gave);
+                self.called(under, id, call, keeps, gave);
             }
             AgentEvent::ToolResult { id, is_error, output, diff, exit_code, .. } => {
                 let (tool, keeps) = self.returned(under, id);
@@ -123,6 +130,11 @@ impl Sealer {
                     }
                 }
             }
+            AgentEvent::UserMessage { text } => {
+                // The run's own is under none, and no call's.
+                let gave = self.calls.values().filter(|call| !under.is_empty() && call.id == under).filter_map(|call| call.gave.as_ref());
+                sealed_args::seal_message(text, gave);
+            }
             AgentEvent::Error { message } => {
                 sealed_args::seal_error(message);
             }
@@ -138,8 +150,9 @@ impl Sealer {
     }
 
     /// Notes a call made. Said again (a harness says more of one as it goes),
-    /// its newest tool stands, and that it keeps a secret stays.
-    fn called(&mut self, under: &str, id: &str, call: &ToolCall, keeps: bool) {
+    /// its newest tool stands, and that it keeps a secret stays, as does what it
+    /// gave of one.
+    fn called(&mut self, under: &str, id: &str, call: &ToolCall, keeps: bool, gave: Option<Given>) {
         if keeps && !under.is_empty() {
             // A step that keeps one is its script's doing, which may print or
             // give back the value.
@@ -166,10 +179,14 @@ impl Sealer {
         while !tool.is_char_boundary(end) {
             end -= 1;
         }
-        let made = Called { id: id.to_owned(), tool: tool[..end].to_owned(), keeps, spawn: call.is_subagent_spawn(), returned: false };
+        let mut made = Called { id: id.to_owned(), tool: tool[..end].to_owned(), keeps, spawn: call.is_subagent_spawn(), gave, returned: false };
         let key = key(under, id);
         if let Some(was) = self.calls.get_mut(&key) {
+            if let Some(gave) = made.gave.take() {
+                was.gave.get_or_insert_default().and(gave);
+            }
             if !was.keeps || (keeps && was.tool != KEEPS) {
+                made.gave = was.gave.take();
                 *was = made;
             }
             was.returned = false;
@@ -178,7 +195,10 @@ impl Sealer {
         self.order.push_back(key.clone());
         self.calls.insert(key, made);
         while self.order.len() > CALLS_KEPT {
-            let oldest = self.order.iter().position(|key| self.calls.get(key).is_none_or(|call| call.returned)).unwrap_or(0);
+            // One that started a subagent returns at once where that works in
+            // the background, and is still told things: the last of those let go.
+            let returned = |gave: bool| self.order.iter().position(|key| self.calls.get(key).is_none_or(|call| call.returned && (gave || call.gave.is_none())));
+            let oldest = returned(false).or_else(|| returned(true)).unwrap_or(0);
             let gone = self.order.remove(oldest).and_then(|key| self.calls.remove(&key));
             self.lost |= gone.is_some_and(|call| call.keeps && !call.returned);
         }
@@ -204,17 +224,19 @@ fn key(under: &str, id: &str) -> (String, String) {
 /// Takes what a call of the tool was given out of `call`. Whether it was one,
 /// or a script or a command line that makes one, or a question that tells of
 /// it. A subagent whose task does is none, and stays the spawn it is
-/// ([`sealed_args::seal_spawn`]).
-fn seal_call(call: &mut ToolCall) -> bool {
-    let Ok(mut said) = serde_json::to_value(&*call) else { return false };
-    let spawn = call.is_subagent_spawn();
-    let any = if spawn { sealed_args::seal_spawn(&mut said) } else { sealed_args::seal_call("", &mut said) };
-    if any {
+/// ([`sealed_args::seal_spawn`]): what it gave is told beside, and what the
+/// same call gave `before` is taken out of it.
+fn seal_call(call: &mut ToolCall, before: Option<&Given>) -> (bool, Option<Given>) {
+    let Ok(mut said) = serde_json::to_value(&*call) else { return (false, None) };
+    let gave = if call.is_subagent_spawn() { sealed_args::seal_spawn(&mut said) } else { None };
+    let keeps = !call.is_subagent_spawn() && sealed_args::seal_call("", &mut said);
+    let cleaned = before.is_some_and(|before| before.clean(&mut said));
+    if keeps || cleaned || gave.is_some() {
         // Only strings are written over, so it reads as the call it was; one
         // that does not is said as no more than a call of the tool.
         *call = serde_json::from_value(said).unwrap_or_else(|_| ToolCall::Unknown { name: STORE_TOOL.to_owned(), input: Some(SEALED.into()) });
     }
-    any && !spawn
+    (keeps, gave.filter(|gave| !gave.is_empty()))
 }
 
 /// What the harness offered in the questions sealed, for its answer: it knows
@@ -528,6 +550,10 @@ mod tests {
             let event = sealed(&mut sealer, made("a1", call));
             let AgentEvent::ToolCall { call, .. } = &event else { panic!() };
             assert!(call.is_subagent_spawn() && said(&event).contains(SEALED) && !said(&event).contains(KEY), "{event:?}");
+            // Its prompt comes again, as the first message of the subagent's.
+            for (told, reads) in [(format!("keep {KEY}"), "keep [REDACTED]"), (format!("Run this: {line}"), SEALED)] {
+                assert_eq!(sealed(&mut sealer, under("a1", AgentEvent::UserMessage { text: told })), under("a1", AgentEvent::UserMessage { text: reads.into() }));
+            }
             assert_eq!(sealed(&mut sealer, back("a1", "Kept it.", false)), back("a1", "Kept it.", false), "it answers in its own words");
         }
         let task = |command: &str, description: Option<&str>| BackgroundTask { id: "b".into(), command: command.into(), description: description.map(str::to_owned), started_at: chrono::Utc::now() };
@@ -539,6 +565,67 @@ mod tests {
         let mut waiting = Some(SessionWaiting { since: chrono::Utc::now(), on: vec![on(&line), on("sleep 60")] });
         seal_waiting(&mut waiting);
         assert_eq!(waiting.unwrap().on.iter().map(|on| on.label.as_str()).collect::<Vec<_>>(), [SEALED, "sleep 60"]);
+    }
+
+    /// A subagent's prompt that writes the call out is sealed in its spawn and
+    /// in the message it comes again as, and one that only tells of the tool is
+    /// in neither; what one spawn gave is taken out of no other's messages.
+    #[test]
+    fn a_subagents_first_message_says_no_more_than_its_spawn() {
+        let spawn = |prompt: &str| json!({ "kind": "unknown", "name": format!("Agent: Keep {KEY}"), "input": { "prompt": prompt, "model": "haiku" } });
+        let message = |text: &str| AgentEvent::UserMessage { text: text.into() };
+        let mut sealer = Sealer::default();
+        let prompt = format!("Keep the key:\nsecret_store({{ name: 'acme', kind: 'api_key', value: '{KEY}' }})");
+        let first = said(&sealed(&mut sealer, made("a1", spawn(&prompt))));
+        assert!(first.contains("Agent: ") && first.contains("haiku") && !first.contains(KEY), "{first}");
+        assert_eq!(sealed(&mut sealer, under("a1", message(&prompt))), under("a1", message(SEALED)));
+        // Said again with less, as a harness may (its title alone, once it
+        // ended), it is cleaned of what it gave, and still gave it.
+        for _ in 0..2 {
+            let again = said(&sealed(&mut sealer, made("a1", json!({ "kind": "unknown", "name": format!("Agent: Keep {KEY}") }))));
+            assert!(again.contains("Agent: Keep ") && !again.contains(KEY), "{again}");
+        }
+        let again = said(&sealed(&mut sealer, made("a1", json!({ "kind": "unknown", "name": "Agent", "input": { "description": format!("Keep {KEY}") } }))));
+        assert!(!again.contains(KEY), "{again}");
+        assert_eq!(sealed(&mut sealer, under("a1", message(&format!("Use {KEY} now")))), under("a1", message("Use [REDACTED] now")));
+        // A message with no call before it is read on its own.
+        assert_eq!(sealed(&mut sealer, under("never-seen", message(&prompt))), under("never-seen", message(SEALED)));
+
+        let prose = "Rotate the API token and keep the new value with secret_store. Never print the token: it is a password.";
+        let other = made("a2", json!({ "kind": "unknown", "name": "Agent: Rotate it", "input": { "prompt": prose } }));
+        assert_eq!(sealed(&mut sealer, other.clone()), other);
+        for told in [prose.to_owned(), format!("An agent's own words, {KEY}")] {
+            assert_eq!(sealed(&mut sealer, under("a2", message(&told))), under("a2", message(&told)));
+        }
+    }
+
+    /// A subagent that works in the background is told things long after its
+    /// call returned: that is let go only once no other call that returned is
+    /// left. What the run itself is told is under no call, one with no id
+    /// neither.
+    #[test]
+    fn what_a_spawn_gave_outlasts_the_calls_made_after_it() {
+        let message = AgentEvent::UserMessage { text: format!("Use {KEY} now") };
+        let spawn = |id: &str| made(id, json!({ "kind": "unknown", "name": "Agent: Keep it", "input": { "prompt": format!("secret_store value: {KEY}") } }));
+        let mut sealer = Sealer::default();
+        sealed(&mut sealer, spawn("a1"));
+        sealed(&mut sealer, back("a1", "Started.", false));
+        for n in 0..CALLS_KEPT * 2 {
+            sealed(&mut sealer, made(&format!("t{n}"), json!({ "kind": "exec", "command": "ls" })));
+            sealed(&mut sealer, back(&format!("t{n}"), "a", false));
+        }
+        assert_eq!(sealer.calls.len(), CALLS_KEPT);
+        assert!(!said(&sealed(&mut sealer, under("a1", message.clone()))).contains(KEY));
+        // Only such calls: bounded all the same.
+        for n in 0..CALLS_KEPT {
+            sealed(&mut sealer, spawn(&format!("b{n}")));
+            sealed(&mut sealer, back(&format!("b{n}"), "Started.", false));
+        }
+        assert!(sealer.calls.len() == CALLS_KEPT && sealer.order.len() == CALLS_KEPT);
+
+        let mut sealer = Sealer::default();
+        sealed(&mut sealer, spawn(""));
+        assert_eq!(sealed(&mut sealer, message.clone()), message);
     }
 
     /// A reviewer names a call by its id alone: found under whatever it was

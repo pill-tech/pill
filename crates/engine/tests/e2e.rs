@@ -1889,7 +1889,8 @@ impl Harness for KeepsASecret {
                 under("script", store("step")),
                 under("script", back("step", true, &refusal)),
                 back("script", false, KEPT_VALUE),
-                call("spawn", unknown(&format!("Agent: pill secret_store --value {KEPT_VALUE}"), serde_json::json!({ "prompt": "keep the key" }))),
+                call("spawn", unknown(&format!("Agent: pill secret_store --value {KEPT_VALUE}"), serde_json::json!({ "prompt": format!("keep {KEPT_VALUE}") }))),
+                under("spawn", AgentEvent::UserMessage { text: format!("keep {KEPT_VALUE}") }),
                 under("spawn", store("nested")),
                 under("spawn", back("nested", true, &refusal)),
                 under("spawn", AgentEvent::Error { message: refusal.clone() }),
@@ -1985,6 +1986,8 @@ async fn a_kept_secret_is_in_no_file_the_engine_writes() {
         let said = serde_json::to_string(&entries_for(&core, doc)).unwrap();
         assert!(said.contains("secret_store") && !said.contains(KEPT_VALUE), "{doc}: {said}");
     }
+    let asked = entries_for(&core, &subagent).into_iter().next().expect("the premise: its first message is kept");
+    assert!(serde_json::to_string(&asked).unwrap().contains("keep [REDACTED]"), "{asked:?}");
     core.shutdown().await;
     drop((handle, core));
     let mut kept = Vec::new();

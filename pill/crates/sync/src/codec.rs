@@ -310,7 +310,7 @@ mod wiped_tests {
             assert!(holds_secrets(&read(command(name))), "{name}");
         }
         let get = |name: &str| serde_json::json!({ "t": "get", "req": 1, "what": "read", "name": name, "args": { "settings_token": "vsu_a" } });
-        for (name, holds) in [("secrets.list", true), ("settings.list", false)] {
+        for (name, holds) in [("secrets.list", true), (pill_proto::reads::SECRET_HISTORY_READ, true), ("settings.list", false)] {
             let read = read(get(name));
             assert!(matches!(&read, Ok(ClientFrame::Get(_))), "{name}: {read:?}");
             assert_eq!(holds_secrets(&read), holds, "{name}");
