@@ -990,6 +990,14 @@ html:not([data-u-at]) .phn .u-seg > button {
   .u-switch::after {
     padding: 1px;
   }
+  /* One that cannot be turned: the system's disabled ink says it, never a dimmed one (twice the class: K21's rule below). */
+  .u-switch.u-switch:is(:disabled, [aria-disabled="true"]) {
+    --u-switch-track: linear-gradient(ButtonFace, ButtonFace) content-box, GrayText;
+    --u-switch-knob: GrayText;
+    --u-button: GrayText;
+    --u-on-button: Canvas;
+    opacity: 1;
+  }
 }
 html[data-u-at="phone"] {
   .u-toggle {

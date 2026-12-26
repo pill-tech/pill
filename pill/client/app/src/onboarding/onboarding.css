@@ -35,7 +35,8 @@
 .onb .onb-btn:is([aria-disabled="true"],:disabled){opacity:.5;cursor:default}
 .onb .onb-btn:is([aria-disabled="true"],:disabled):active{transform:none}
 .onb .onb-ib{display:grid;place-items:center;flex:none;width:32px;height:32px;padding:0;border:0;border-radius:999px;background:var(--onb-step);color:var(--text-2)}
-.onb button.onb-ib:hover{color:var(--text)}
+/* Not Send, whose arrow is on its own fill, nor one that cannot be pressed. */
+.onb button.onb-ib:not(.onb-snd,:disabled,[aria-disabled="true"]):hover{color:var(--text)}
 .onb .onb-lk{display:inline-flex;align-items:center;gap:6px;min-height:32px;padding:0;border:0;background:none;color:var(--text-2);font:var(--t-ui);white-space:nowrap;text-decoration:none}
 .onb .onb-lk:hover{color:var(--text)}
 .onb .onb-lk.u{text-decoration:underline;text-decoration-color:var(--text-2);text-underline-offset:3px;white-space:normal;text-align:start}
@@ -245,6 +246,8 @@
 .onb .onb-relay.onb-way{margin-top:8px}
 .onb .onb-relay .onb-fault{grid-column:1/-1;margin-top:4px;font:var(--t-time)}
 .onb .onb-pairw{margin-top:8px;padding:12px;border-radius:12px;background:var(--panel);--onb-step:var(--control);--onb-surf:var(--panel)}
+/* Tailscale's setup lies flat in the panel that holds it, as in a Connection card (places.css). */
+.onb .onb-pairw .ptsu{padding:0;border:0;background:none}
 .onb .onb-pairw .pqr{width:132px;height:132px;border-radius:8px;background:#F4F4F1}
 .onb .onb-pairw .ppr{display:grid;grid-template-columns:132px minmax(0,1fr);column-gap:16px;align-items:start}
 .onb .onb-pairw .pplk .pcm{display:flex;align-items:flex-start;gap:8px;min-width:0}
@@ -285,12 +288,18 @@
 .onb .onb-mini{transition:height .7s var(--onb-ease),grid-template-columns .7s var(--onb-ease)}
 
 /* ---------- phone menu ---------- */
-.onb .onb-sheet{position:fixed;inset:0;z-index:2;display:grid;align-items:end;background:var(--scrim,rgba(0,0,0,.5))}
+/* The page under it stays where it is, its scrollbar off the Menu's edge. */
+.onbw:has(.onb-sheet){overflow-y:hidden}
+.onb .onb-sheet{position:fixed;inset:0;z-index:2;display:grid;align-items:end;background:var(--u-scrim,color-mix(in srgb,var(--scrim,#000) 56%,transparent))}
 .onb .onb-sheet-in{display:grid;gap:4px;padding:12px 16px calc(16px + var(--u-safe-b,0px));border-radius:16px 16px 0 0;background:var(--panel);box-shadow:0 -6px 20px rgba(0,0,0,.2);--onb-step:var(--control);--onb-surf:var(--panel)}
+/* As the kit's sheets have it: its title and Close at the head, its one action the width of the foot. */
+.onb .onb-sheet-h{display:flex;align-items:center;gap:8px;min-height:44px;padding-inline-start:12px}
+.onb .onb-sheet-h>h2{flex:1;min-width:0;font:var(--u-t-title)}
+.onb .onb-sheet-h>.onb-ib{width:44px;height:44px;margin-inline-end:-12px;background:none}
+.onb .onb-sheet .onb-later{height:44px;margin-top:8px}
 .onb .onb-sheet .onb-st{justify-content:flex-start;width:100%;height:44px;padding:0 12px;border-radius:12px}
 .onb .onb-sheet .row{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:52px;padding:0 0 0 12px}
 .onb .onb-sheet .onb-seg>[data-slot="segmented-control-item"]{height:40px;padding:0 14px}
-.onb .onb-sheet .onb-lk{min-height:44px;padding-left:12px}
 .onb .onb-sheet .row>span{font:var(--t-ui);color:var(--text-2)}
 
 /* ---------- widths ---------- */
@@ -338,6 +347,7 @@
   .onb .onb-lk{min-width:44px;justify-content:center}
   .onb .onb-lk.u{justify-content:flex-start}
   .onb .onb-pairw .pplk .pcm>.ib{width:44px;height:44px}
+  .onb .onb-pairw .ptsu>summary{min-height:44px}
   .onb :is(.onb-btn.sm,.onb-cpr .onb-chip,.onb-rr .onb-chip){min-height:44px}
   .onb .onb-hr .onb-btn.sm{padding-inline:16px}
   .onb .onb-ib{min-width:44px}
@@ -434,8 +444,8 @@
 .onb .onb-adv .onb-tag{margin-inline-start:4px}
 
 /* ---------- Windows' High Contrast (forced colors) ----------
-   Every tone is painted one colour there, so a choice made, the step shown, a switch that is on and the edge of a button
-   or a field were lost. Each control (never what holds others: the setting is inherited) opts out and takes the
+   Every tone is painted one colour there, so a choice made, the step shown and the edge of a button or a field were
+   lost. Each control (never what holds others: the setting is inherited) opts out and takes the
    system's own colours, as the kit's do (unified.css), mostly through the tokens its rules above already read, so a
    hover's or a heavier rule's colour follows too. An edge is an inset hairline, never an outline (no-focus-outline.css
    takes those off whatever has the focus) nor a border that would move what is inside. */
@@ -450,14 +460,12 @@
   .onb :is(.onb-hx,.onb-pairw) .btn.pri.dng{--fault:Highlight;--ground:HighlightText}
   .onb :is(.onb-btn,.onb-ib,.onb-chip):is(:disabled,[aria-disabled="true"]),.onb :is(.onb-hx,.onb-pairw) .btn.btn:is(:disabled,[aria-disabled="true"]),.onb .onb-hx .pks .chip:is(:disabled,[aria-disabled="true"]){--text:GrayText;--text-2:GrayText;--u-text:GrayText;--u-text-2:GrayText;--button:ButtonFace;--on-button:GrayText;--fault:ButtonFace;--ground:GrayText;opacity:1;box-shadow:inset 0 0 0 1px GrayText}
   /* the quiet ones: no fill and no edge until pointed at */
-  .onb .onb-btn.q,.onb :is(.onb-menu-b,.onb-sbh .onb-ib,.onb-cpr .onb-ib){box-shadow:none}
+  .onb .onb-btn.q,.onb :is(.onb-menu-b,.onb-sheet-h .onb-ib,.onb-sbh .onb-ib,.onb-cpr .onb-ib){box-shadow:none}
   @media (hover: hover) {
     .onb .onb-btn.q:hover:not(:disabled,[aria-disabled="true"]),.onb .onb-cpr button.onb-ib:not(.onb-snd):hover{box-shadow:inset 0 0 0 1px ButtonBorder}
     .onb .onb-menu button:hover{--text-2:HighlightText;forced-color-adjust:none;background:Highlight;color:HighlightText}
   }
-  /* Send's arrow takes the text's ink under the pointer (`button.onb-ib:hover`): here that is its own fill's */
-  .onb .onb-cpr .onb-snd{--text:HighlightText}
-  .onb .onb-cpr .onb-snd:is(:disabled,[aria-disabled="true"]){--text:GrayText;box-shadow:inset 0 0 0 1px GrayText}
+  .onb .onb-cpr .onb-snd:is(:disabled,[aria-disabled="true"]){box-shadow:inset 0 0 0 1px GrayText}
   .onb .onb-chip:is(:disabled,[aria-disabled="true"]){background:none;box-shadow:none}
 
   /* a choice among a few: the track has an edge, the choice made is the system's selection */
@@ -478,12 +486,14 @@
   /* the guide's fields, and the app's selects: a provider's form's, and the provider a harness runs on (the form's other
      fields, `.fld`, are the app's to edge). An option inherits the opting out, so it takes the field's colours too. A finger
      reads the choice in `.sel-v`, drawn over the select. The weights are over r5c-polish.css's and accounts.css's. */
-  .onb .onb-in,.onb .onb-hx .sel>select{--onb-step:Field;--step:Field;--ctl:Field;--control:Field;--panel:Field;--u-step:Field;--text:FieldText;--text-2:GrayText;--u-text:FieldText;--u-text-2:GrayText;--u-dim:1;forced-color-adjust:none;box-shadow:inset 0 0 0 1px ButtonBorder}
+  .onb .onb-in,.onb .onb-hx .sel>select{--onb-step:Field;--step:Field;--ctl:Field;--control:Field;--panel:Field;--u-step:Field;--text:FieldText;--text-2:GrayText;--u-text:FieldText;--u-text-2:GrayText;--u-fault:FieldText;--u-dim:1;forced-color-adjust:none;box-shadow:inset 0 0 0 1px ButtonBorder}
+  /* `.fld` opts out in the app's sheet (forms.css), which would leave it the guide's own ink. */
+  .onb .onb-hx .fld{color:var(--text)}
   .onb .onb-hx .sel>.sel-v{--u-text:FieldText;--u-text-2:GrayText;--u-fault:FieldText;forced-color-adjust:none}
   .onb .onb-hx .sel.sel>.ic{color:FieldText}
   .onb .onb-hx .sel.pd-sel.pd-sel>select:hover{opacity:1}
-  .onb .onb-in:is(:disabled,[aria-disabled="true"]),.onb .onb-hx .sel.pd-sel.pd-sel>select:is(:disabled,[aria-disabled="true"]){--text:GrayText;--u-text:GrayText;opacity:1;box-shadow:inset 0 0 0 1px GrayText}
-  .onb .onb-hx .sel.pd-sel.pd-sel.pd-sel>select:is(:disabled,[aria-disabled="true"])~.sel-v{--u-text:GrayText;opacity:1}
+  .onb .onb-in:is(:disabled,[aria-disabled="true"]),.onb .onb-hx .sel.pd-sel.pd-sel>select:is(:disabled,[aria-disabled="true"]){--text:GrayText;--u-text:GrayText;--u-fault:GrayText;opacity:1;box-shadow:inset 0 0 0 1px GrayText}
+  .onb .onb-hx .sel.pd-sel.pd-sel.pd-sel>select:is(:disabled,[aria-disabled="true"])~.sel-v{--u-text:GrayText;--u-fault:GrayText;opacity:1}
   .onb .onb-hx .sel>select:is(:disabled,[aria-disabled="true"])~.ic{color:GrayText}
 
   /* where you are in the miniature */
