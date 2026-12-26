@@ -743,6 +743,35 @@ fn unplaced(named: &NamedPlace, runner_is_sandbox: bool, runner: &NodeId) -> Opt
     }
 }
 
+/// What a node job given no secrets prints, cut as it comes: each stream's
+/// [`Redactor`], which cuts links' keys and a sandbox's own token from
+/// whatever a job prints.
+struct Plain {
+    stdout: Redactor,
+    stderr: Redactor,
+}
+
+/// Has a node job's redactors go on from what is kept of its output: as the
+/// hub that stopped left it, a key cut inside of is dropped to its end. Only
+/// after a hub that stopped in order ([`Jobs::flush_all_output`]): what one
+/// that crashed held is lost, and what a key it held goes on with is told
+/// for one no more.
+fn go_on(chunks: &VecDeque<Chunk>, stdout: &mut Redactor, stderr: &mut Redactor) {
+    for (stream, redactor) in [(JobStream::Stdout, stdout), (JobStream::Stderr, stderr)] {
+        // The end of its last line, as much as may matter.
+        let (mut last, mut held) = (Vec::new(), 0);
+        for chunk in chunks.iter().rev().filter(|chunk| chunk.stream == stream) {
+            last.push(chunk.text.as_str());
+            held += chunk.text.len();
+            if held >= 4096 || chunk.text.contains('\n') {
+                break;
+            }
+        }
+        last.reverse();
+        redactor.go_on(&last.concat());
+    }
+}
+
 /// What a node job given secrets prints, redacted as it comes: each
 /// stream's [`Redactor`] (a secret split across two pieces held back until
 /// it is whole), and the secrets themselves for why it failed. `blind`:
@@ -899,6 +928,8 @@ struct Out {
     saved: Saved,
     /// For a node job given secrets: what it prints is redacted first.
     scrub: Option<Box<Scrub>>,
+    /// For a node job given none, once it printed.
+    plain: Option<Box<Plain>>,
     /// For a sandbox job: where in Git its folder was packed from, once
     /// known ([`Jobs::set_git`]).
     git: Option<pill_proto::sandbox_jobs::PackGit>,
@@ -3353,7 +3384,9 @@ impl Jobs {
         out.node = node;
         if let Some(scrub) = scrub {
             if out.scrub.is_none() {
-                out.scrub = Some(Box::new(scrub));
+                let mut scrub = Box::new(scrub);
+                go_on(&out.chunks, &mut scrub.stdout, &mut scrub.stderr);
+                out.scrub = Some(scrub);
             }
         }
     }
@@ -3418,8 +3451,11 @@ impl Jobs {
     /// none at all too, before its end goes to the record (the caller
     /// writes it after), so a job the record says ended has its output on
     /// disk. A second caller (two ends at once: the node's, and the hub
-    /// failing it) waits for the first one's write before it returns.
+    /// failing it) waits for the first one's write before it returns. What
+    /// was held back of what a node job printed is shown first, however it
+    /// ended ([`Jobs::flush_scrubbed`]).
     async fn finish(&self, job: &JobId) {
+        self.flush_scrubbed(job);
         match self.ended(job) {
             Some(Ending { snap, done }) => {
                 let _finishing = Finishing { jobs: self, job: job.clone(), done };
@@ -4100,10 +4136,16 @@ impl Jobs {
 
     /// What every open job printed and the disk does not have yet, written
     /// now: as the hub drains, once it took in what its nodes said, so a hub
-    /// that starts again goes on from exactly what was read before.
+    /// that starts again goes on from exactly what was read before. What was
+    /// held back of a node job's output is written too, as no node says it
+    /// again: but for a key or a secret that is not all there, cut as far as
+    /// it came ([`Redactor::unfinished`]).
     pub async fn flush_all_output(&self) {
         let open: Vec<JobId> = self.inner().jobs.iter().filter(|(_, out)| !out.ended).map(|(job, _)| job.clone()).collect();
         for job in open {
+            for (stream, rest) in self.unfinished(&job) {
+                self.printed(&job, stream, rest);
+            }
             self.flush_output(&job).await;
         }
     }
@@ -5255,7 +5297,6 @@ impl Jobs {
                 }
             }
             JobOutKind::Ended { exit_code, stopped } => {
-                self.flush_scrubbed(&job);
                 self.finish(&job).await;
                 let state = match (stopped, exit_code) {
                     (true, _) => JobState::Stopped,
@@ -5270,7 +5311,6 @@ impl Jobs {
                 self.state(&job, state, exit_code, reason).await;
             }
             JobOutKind::Failed { reason } => {
-                self.flush_scrubbed(&job);
                 let reason = self.scrubbed_reason(&job, reason);
                 self.finish(&job).await;
                 self.state(&job, JobState::Failed, None, Some(reason)).await;
@@ -5278,28 +5318,34 @@ impl Jobs {
         }
     }
 
-    /// What may be shown of `text` a node job printed on `stream`: as it
-    /// is for a job given no secrets; for one given some, redacted, with
-    /// the end of a secret that may follow held back (`last` gives the
-    /// rest). None when nothing may be shown yet.
+    /// What may be shown of `text` a node job printed on `stream`: with
+    /// every link's key and a sandbox's own token cut, and, for a job given
+    /// secrets, each of them, the end of one that may still be on its way
+    /// held back (`last` gives the rest). None when nothing may be shown yet.
     fn scrubbed(&self, job: &JobId, stream: JobStream, text: &str, last: bool) -> Option<String> {
         let mut inner = self.inner();
-        let scrub = inner.jobs.get_mut(job).and_then(|out| out.scrub.as_mut());
-        let Some(scrub) = scrub else {
-            return (!text.is_empty()).then(|| text.to_owned());
+        let out = inner.jobs.get_mut(job)?;
+        let (stdout, stderr) = match &mut out.scrub {
+            Some(scrub) if scrub.blind => return None,
+            Some(scrub) => (&mut scrub.stdout, &mut scrub.stderr),
+            None => {
+                let plain = out.plain.get_or_insert_with(|| {
+                    let mut plain = Box::new(Plain { stdout: Redactor::new(&[]), stderr: Redactor::new(&[]) });
+                    go_on(&out.chunks, &mut plain.stdout, &mut plain.stderr);
+                    plain
+                });
+                (&mut plain.stdout, &mut plain.stderr)
+            }
         };
-        if scrub.blind {
-            return None;
-        }
-        let redactor = if stream == JobStream::Stdout { &mut scrub.stdout } else { &mut scrub.stderr };
+        let redactor = if stream == JobStream::Stdout { stdout } else { stderr };
         let shown = redactor.push(text.as_bytes(), last);
         (!shown.is_empty()).then_some(shown)
     }
 
-    /// A node job given secrets ended: what each stream held back is
-    /// shown, redacted, before its end.
+    /// A node job ended: what each stream held back is shown, redacted,
+    /// before its end. Nothing for a sandbox job, whose runner did so.
     fn flush_scrubbed(&self, job: &JobId) {
-        if !self.inner().jobs.get(job).is_some_and(|out| out.scrub.is_some()) {
+        if !self.inner().jobs.get(job).is_some_and(|out| out.scrub.is_some() || out.plain.is_some()) {
             return;
         }
         for stream in [JobStream::Stdout, JobStream::Stderr] {
@@ -5309,12 +5355,27 @@ impl Jobs {
         }
     }
 
-    /// Why a node job given secrets failed, with every secret redacted.
+    /// What each stream of a node job holds back, as it may be shown with
+    /// the job still printing; nothing for a sandbox job, which is read
+    /// again in its sandbox.
+    fn unfinished(&self, job: &JobId) -> Vec<(JobStream, String)> {
+        let mut inner = self.inner();
+        let Some(out) = inner.jobs.get_mut(job) else { return Vec::new() };
+        let (stdout, stderr) = match (&mut out.scrub, &mut out.plain) {
+            (Some(scrub), _) if scrub.blind => return Vec::new(),
+            (Some(scrub), _) => (&mut scrub.stdout, &mut scrub.stderr),
+            (None, Some(plain)) => (&mut plain.stdout, &mut plain.stderr),
+            (None, None) => return Vec::new(),
+        };
+        [(JobStream::Stdout, stdout.unfinished()), (JobStream::Stderr, stderr.unfinished())].into_iter().filter(|(_, rest)| !rest.is_empty()).collect()
+    }
+
+    /// Why a node job failed, redacted as what it prints is.
     fn scrubbed_reason(&self, job: &JobId, reason: String) -> String {
         match self.inner().jobs.get(job).and_then(|out| out.scrub.as_ref()) {
             Some(scrub) if scrub.blind => "It failed on its machine (why is not shown: after the hub restarted, its secrets could not be read again, or one was set again since it was asked for)".to_owned(),
-            Some(scrub) => crate::sandboxes::redact(&reason, &scrub.hidden.iter().map(String::as_str).collect::<Vec<_>>()),
-            None => reason,
+            Some(scrub) => pill_proto::link_tokens::redact_with(&reason, &scrub.hidden),
+            None => pill_proto::link_tokens::redact(&reason),
         }
     }
 
@@ -8182,6 +8243,80 @@ mod tests {
         jobs.start(plain.clone()).await;
         jobs.out(&w.node, said(&plain, JobOutKind::Printed { stream: JobStream::Stdout, text: "plain words".into() })).await;
         assert!(jobs.read(&plain, &OutputQuery::from_after(0)).unwrap().to_string().contains("plain words"));
+    }
+
+    /// A node job given no secrets that prints a sandbox's own token, or a
+    /// preview's key, parted over two pieces: neither is kept in memory nor
+    /// on disk, nor said in its end's tail, and all else is, to the last
+    /// byte, however the job ended.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_node_job_given_no_secrets_never_keeps_a_token_it_prints() {
+        let mut w = World::new("job-box-token").await;
+        let jobs = w.kept_jobs();
+        let node = w.node.clone();
+        let printed = [
+            printed_on(JobStream::Stdout, "HOME=/root\nASCII_TOKEN=opaque-"),
+            printed_on(JobStream::Stderr, "open https://h/f?_tok"),
+            printed_on(JobStream::Stdout, "t0ken-0123\nLANG=C\nnot ended"),
+            printed_on(JobStream::Stderr, "en=k3y-0123&x=1"),
+        ];
+        let failed = JobOutKind::Failed { reason: "it said ASCII_TOKEN=opaque-t0ken-0123".into() };
+        for end in [Some(JobOutKind::Ended { exit_code: Some(1), stopped: false }), Some(failed), None] {
+            let job = w.job().await;
+            jobs.start(job.clone()).await;
+            says(&jobs, &node, &job, vec![JobOutKind::Started]).await;
+            says(&jobs, &node, &job, printed.to_vec()).await;
+            assert!(all_text(&jobs, &job).starts_with("HOME=/root\n"), "shown as it comes");
+            match end {
+                Some(end) => says(&jobs, &node, &job, vec![end]).await,
+                None => jobs.fail(&job, None, "Its machine is away").await,
+            }
+            let (_, tail) = jobs.end_summary(&job, true).await;
+            let disk = JobOutputStore::open(&w.output_path()).unwrap().load(job.as_str()).unwrap().unwrap();
+            let disk: String = disk.chunks.iter().map(|c| c.text.as_str()).collect();
+            let row = serde_json::to_string(&w.row(&job).await).unwrap();
+            for text in [&all_text(&jobs, &job), &disk, &tail.unwrap(), &row] {
+                for part in ["opaque", "t0ken", "k3y", "0123"] {
+                    assert!(!text.contains(part), "{part}: {text}");
+                }
+            }
+            for part in ["ASCII_TOKEN=[redacted]\nLANG=C\nnot ended", "https://h/f?_token=[redacted]&x=1"] {
+                assert!(disk.contains(part), "{part}: {disk}");
+            }
+        }
+    }
+
+    /// A hub that stops in order keeps the last word a node job printed,
+    /// and none of a key it had half of; the next one goes on from there,
+    /// and shows none of the other half. With secrets or without.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_drain_keeps_a_node_jobs_last_word_and_no_half_of_a_key() {
+        let mut w = World::new("job-drain-held").await;
+        let node = w.node.clone();
+        let keys = w.keys();
+        let env = [pill_proto::wire::JOB_ENV_FEATURE.to_owned()];
+        for secrets in [false, true] {
+            let first = w.kept_jobs();
+            first.use_keys(keys.clone());
+            first.note_features(&node, &env);
+            let job = if secrets { w.job_given(None, json!({ "GH_TOKEN": "github-token" })).await } else { w.job().await };
+            first.start(job.clone()).await;
+            says(&first, &node, &job, vec![JobOutKind::Started, printed_on(JobStream::Stdout, "Serving on http://localhost:3000"), printed_on(JobStream::Stderr, "env ASCII_TOKEN=opaque-")]).await;
+            first.flush_all_output().await;
+            let disk = || -> Vec<(JobStream, String)> { JobOutputStore::open(&w.output_path()).unwrap().load(job.as_str()).unwrap().unwrap().chunks.into_iter().map(|c| (c.stream, c.text)).collect() };
+            let of = |all: &[(JobStream, String)], stream: JobStream| -> String { all.iter().filter(|(s, _)| *s == stream).map(|(_, text)| text.as_str()).collect() };
+            let kept = disk();
+            assert_eq!((of(&kept, JobStream::Stdout).as_str(), of(&kept, JobStream::Stderr).as_str()), ("Serving on http://localhost:3000", "env ASCII_TOKEN=[redacted]"));
+            drop(first);
+            let again = w.kept_jobs();
+            again.use_keys(keys.clone());
+            again.note_features(&node, &env);
+            again.sweep().await;
+            again.reconnected(&node, vec![job.clone()], again.hello_mark()).await;
+            says(&again, &node, &job, vec![printed_on(JobStream::Stdout, " (press q)\n"), printed_on(JobStream::Stderr, "t0ken-"), printed_on(JobStream::Stderr, "0123\nLANG=C\n"), JobOutKind::Ended { exit_code: Some(0), stopped: false }]).await;
+            let kept = disk();
+            assert_eq!((of(&kept, JobStream::Stdout).as_str(), of(&kept, JobStream::Stderr).as_str()), ("Serving on http://localhost:3000 (press q)\n", "env ASCII_TOKEN=[redacted]\nLANG=C\n"), "secrets: {secrets}");
+        }
     }
 
     /// F3 and F4 (NI-W4): a node job's secret lease is spent only once its
@@ -19941,6 +20076,36 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         assert_eq!((second.state, second.exit_code), (JobState::Failed, Some(3)), "it ran again: {text}");
         assert!(!text.contains("verified: reused"), "{text}");
         assert_eq!(lines(&plugin.join("made")).len(), 2);
+    }
+
+    #[cfg(unix)]
+    /// A sandbox job that prints a sandbox's own token (a file it read), in
+    /// two looks, and fails: the token is in nothing kept of it. Not in its
+    /// output in memory or on disk, a read of it, the tail its failure is
+    /// told with, its row, nor its receipt.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_sandbox_jobs_token_is_in_nothing_kept_of_it() {
+        let mut w = World::new("sandbox-token-kept").await;
+        let (jobs, _plugin, machine) = w.sandboxed().await;
+        jobs.use_output_store(&w.output_path()).unwrap();
+        let folder = machine.folder.clone();
+        let token = "0paque-t0ken-0123456789";
+        std::fs::write(folder.join("env.txt"), format!("HOME=/root\nASCII_TOKEN={token}\nLANG=C\n")).unwrap();
+        let thread = w.thread_in(None).await;
+        let (row, text) = w.sandbox_run(&jobs, &folder, &thread, "head -c 30 env.txt; sleep 1; tail -c +31 env.txt; exit 3", json!({})).await;
+        assert_eq!((row.state, row.exit_code), (JobState::Failed, Some(3)), "{text}");
+        let said = "HOME=/root\nASCII_TOKEN=[redacted]\nLANG=C\n";
+        let disk: String = JobOutputStore::open(&w.output_path()).unwrap().load(row.id.as_str()).unwrap().unwrap().chunks.iter().map(|c| c.text.as_str()).collect();
+        let (_, tail) = jobs.end_summary(&row.id, true).await;
+        let receipt = receipt_of(&jobs, &row.id).await.expect("a failed run leaves one").summary_tail;
+        for kept in [&text, &disk, &tail.unwrap(), &receipt] {
+            assert!(kept.contains(said), "{kept}");
+        }
+        let all = format!("{text}{disk}{receipt}{}", serde_json::to_string(&row).unwrap());
+        for part in [token, "0paque", "t0ken", "0123"] {
+            assert!(!all.contains(part), "{part}: {all}");
+        }
     }
 
     #[cfg(unix)]

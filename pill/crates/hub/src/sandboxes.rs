@@ -32,6 +32,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use pill_proto::link_tokens::{self, OpenKey};
 use pill_proto::reads::{SandboxList, SandboxesList};
 use pill_proto::{SandboxCapabilities, SandboxFields, SandboxKind, SandboxProvider, SandboxProviderId, SandboxResources};
 use serde_json::{json, Value};
@@ -641,6 +642,13 @@ pub(crate) fn redact(text: &str, hidden: &[&str]) -> String {
     let mut hidden: Vec<&str> = hidden.iter().copied().filter(|s| !s.is_empty()).collect();
     hidden.sort_by_key(|s| std::cmp::Reverse(s.len()));
     hidden.iter().fold(text.to_owned(), |text, secret| text.replace(secret, REDACTED))
+}
+
+/// `text`, a note on a job's sandbox or why it failed, as it is told: with
+/// every secret of `hidden`, every link's key and a sandbox's own token cut
+/// ([`pill_proto::link_tokens::redact_with`]).
+fn told(text: &str, hidden: &[&str]) -> String {
+    pill_proto::link_tokens::redact_with(text, hidden)
 }
 
 /// Redacts every secret in a JSON value's text and keys; true when one
@@ -3909,6 +3917,11 @@ pub fn start_line_with_env(dir: &str, command: &str, sent: Option<&str>, plain_e
 /// not caught: a shell started with `&` ignores it already.) Its muxer is
 /// chosen first, so a job ended before that never starts its command; and
 /// once the command ended, a signal marks nothing any more.
+///
+/// The token a provider gives every command of its sandbox (boat.dev's
+/// `ASCII_TOKEN`) is let go of before anything of the job's runs, whatever
+/// its plugin does of it, so the command never prints it with its
+/// environment. A secret the job is given under that name is set after.
 fn start_line_inner(dir: &str, command: &str, sent: Option<&str>, prune: Option<&str>, plain_env: &[(String, String)], env: bool) -> String {
     let script = format!("{}{}{command}\n", sent.map(|sent| unpack_first(dir, sent, prune)).unwrap_or_default(), plain_exports(plain_env));
     let cmd = crate::pictures::base64_encode(script.as_bytes());
@@ -3932,7 +3945,7 @@ fn start_line_inner(dir: &str, command: &str, sent: Option<&str>, prune: Option<
 {B64_DECODE_FLAG}printf %s {cmd} | base64 $_pill_b64 > \"$d/cmd\" || {fail}; \
 printf %s {mux_py} > \"$d/{MUX_PY}\" && printf %s {mux_pl} > \"$d/{MUX_PL}\" || {fail}; \
 {START_SIGNS}{NOTE_CGROUP}\
-run='{trap}cd \"$1\" || exit 1; echo $$ > \"$2/pid\"; {source}{PICK_MUXER}; \
+run='{trap}cd \"$1\" || exit 1; echo $$ > \"$2/pid\"; unset ASCII_TOKEN; {source}{PICK_MUXER}; \
 trap \"echo TERM > \\\"\\$2/{SIGNAL_MARK}\\\"\" TERM; trap \"echo HUP > \\\"\\$2/{SIGNAL_MARK}\\\"\" HUP; \
 {RUN_COMMAND}; _pill_x=$?; trap \":\" TERM HUP; echo \"$_pill_x\" > \"$2/exit.tmp\"; mv \"$2/exit.tmp\" \"$2/exit\"'; \
 if command -v setsid > /dev/null 2>&1; then setsid sh -c \"$run\" pill-job \"$(pwd)\" \"$d\" > /dev/null 2>&1 < /dev/null & \
@@ -4759,17 +4772,47 @@ rm -rf \"$d\" \"$d.b64\" \"$d.prune\" \"$d.prune.all\" \"$d.pull.tgz\"; rm -f \"
 /// lines) showing nothing at all until it exited. And a shorter secret that
 /// begins a longer one is never replaced while the longer may still be
 /// printed whole, so the longer one's end is never shown.
+///
+/// Whatever its secrets, and with none at all, every key a Pill link
+/// carries and a sandbox's own token are cut from it too
+/// ([`pill_proto::link_tokens::redact`]). These are known by what stands
+/// before them, so a word that may hold one is held back until it ends
+/// ([`pill_proto::link_tokens::settled`]), and no other: a line with none,
+/// or a prompt or a progress bar with no line's end, is shown at once.
 pub struct Redactor {
     hidden: Vec<Vec<u8>>,
     held: Vec<u8>,
+    /// The end of the last word shown, as it was shown (never a byte of a
+    /// secret), at most [`SHOWN_LAST_MOST`]: what comes next may go on from
+    /// it.
+    shown_last: String,
+    /// The key that was cut before its end, longer than is held back (or as
+    /// the hub stopped): what is left of it is dropped as it comes.
+    in_key: Option<OpenKey>,
 }
+
+/// The most of a word that may hold a link's key, or a sandbox's own token,
+/// a [`Redactor`] holds back: longer than any of them, and little enough
+/// that a stream with no space in it (JSON on one line) is still shown as it
+/// comes, never gathered in memory.
+const KEY_HELD_MOST: usize = 8 * 1024;
+/// How much of the last word shown a [`Redactor`] keeps: longer than what
+/// stands before a key, whose end alone is let through as a word's.
+const SHOWN_LAST_MOST: usize = 64;
+/// How many places a [`Redactor`] that holds back too much looks for one no
+/// key goes through.
+const PARTS_TRIED: usize = 8;
+
+/// How much of the line it was in is read of what a stream showed before
+/// ([`Redactor::go_on`]).
+const SHOWN_LINE_MOST: usize = 4096;
 
 impl Redactor {
     pub fn new(hidden: &[String]) -> Redactor {
         let mut hidden: Vec<Vec<u8>> = hidden.iter().filter(|s| !s.is_empty()).map(|s| s.as_bytes().to_vec()).collect();
         // The longest first: one that begins another never leaves its end.
         hidden.sort_by_key(|s| std::cmp::Reverse(s.len()));
-        Redactor { hidden, held: Vec::new() }
+        Redactor { hidden, held: Vec::new(), shown_last: String::new(), in_key: None }
     }
 
     /// Where the earliest secret that may still be printed whole would
@@ -4800,29 +4843,116 @@ impl Redactor {
         }
     }
 
-    /// `bytes` with every secret in it replaced, the longest first.
-    fn replaced(&self, bytes: &[u8]) -> Vec<u8> {
-        let mut bytes = bytes.to_vec();
-        for secret in &self.hidden {
-            let mut out = Vec::with_capacity(bytes.len());
-            let mut at = 0;
-            while at < bytes.len() {
-                if bytes[at..].starts_with(secret) {
-                    out.extend_from_slice(REDACTED.as_bytes());
-                    at += secret.len();
-                } else {
-                    out.push(bytes[at]);
-                    at += 1;
-                }
+    /// `cut`, moved back until it goes through no character, no secret and
+    /// no word that may still hold a key.
+    fn settled_at(&self, mut cut: usize) -> usize {
+        loop {
+            // Never through a character.
+            let whole = match std::str::from_utf8(&self.held[..cut]) {
+                Err(err) if err.error_len().is_none() => err.valid_up_to(),
+                _ => cut,
+            };
+            // Read with what was shown before it, which is shown already.
+            let read = [self.shown_last.as_bytes(), &self.held[..whole]].concat();
+            let settled = link_tokens::settled(&read).saturating_sub(self.shown_last.len());
+            let at = self.not_through_a_secret(settled);
+            if at == cut {
+                return cut;
             }
-            bytes = out;
+            cut = at;
         }
-        bytes
+    }
+
+    /// Where to part a word too long to hold back, `held[from..to]`: where
+    /// no key goes through it as it stands, up to half of
+    /// [`KEY_HELD_MOST`] before its end, so one that starts late in it is
+    /// still read whole. All of it where there is no such place.
+    fn parted_at(&self, from: usize, to: usize) -> usize {
+        let after = |before: &str, from: usize, to: usize| link_tokens::redact_after(before, &String::from_utf8_lossy(&self.held[from..to]), &self.hidden);
+        let whole = after(&self.shown_last, 0, to);
+        let first = to - KEY_HELD_MOST / 2;
+        std::iter::once(first)
+            .chain((first..to).filter(|&at| b"&#\"'`<>\\;)|".contains(&self.held[at])).map(|at| at + 1))
+            .map(|at| self.not_through_a_secret(char_start(&self.held, at)))
+            .filter(|&at| at > from)
+            .take(PARTS_TRIED)
+            .find(|&at| after(&self.shown_last, 0, at) + &after("", at, to) == whole)
+            .unwrap_or(to)
+    }
+
+    /// The first `to` bytes held, let go of, as they are shown: every secret
+    /// and every key in them cut, each looked for in what was printed and
+    /// after what was shown before it.
+    fn let_go(&mut self, to: usize) -> String {
+        let rest = self.held.split_off(to);
+        let bytes = std::mem::replace(&mut self.held, rest);
+        let shown = link_tokens::redact_after(&self.shown_last, &String::from_utf8_lossy(&bytes), &self.hidden);
+        let mut last = std::mem::take(&mut self.shown_last) + &shown;
+        let word = last.rfind(|c: char| c.is_ascii_whitespace()).map_or(0, |at| at + 1);
+        last.drain(..crate::job_output::ceil_char(&last, word.max(last.len().saturating_sub(SHOWN_LAST_MOST))));
+        self.shown_last = last;
+        shown
+    }
+
+    /// Drops what is left of the key it is in; whether all of it is gone. A
+    /// secret that begins in the key goes with it, whole.
+    fn past_the_key(&mut self, last: bool) -> bool {
+        let Some(mut key) = self.in_key.take() else { return true };
+        // What may begin a secret waits, as ever.
+        let to = if last { self.held.len() } else { self.not_through_a_secret(self.may_begin_a_secret()) };
+        // Each byte of no character is one still.
+        let more: String = self.held[..to].utf8_chunks().flat_map(|c| [c.valid().to_owned(), "?".repeat(c.invalid().len())]).collect();
+        let ended = key.ends_in(&more);
+        let mut end = ended.unwrap_or(to);
+        while let Some(past) = self.hidden.iter().find_map(|secret| (end.saturating_sub(secret.len() - 1)..end).find(|&at| self.held[at..to].starts_with(secret)).map(|at| at + secret.len())) {
+            end = past;
+        }
+        self.held.drain(..end);
+        if ended.is_none() && !last {
+            self.in_key = Some(key);
+        }
+        self.in_key.is_none()
+    }
+
+    /// Goes on after `shown`, the end of what its stream showed before (cut
+    /// itself): a name that ends it, or a key it was cut inside of, is taken
+    /// up where it was left.
+    pub(crate) fn go_on(&mut self, shown: &str) {
+        let line = shown.rfind(['\n', '\r']).map_or(0, |at| at + 1).max(shown.len().saturating_sub(SHOWN_LINE_MOST));
+        let line = &shown[crate::job_output::ceil_char(shown, line)..];
+        self.in_key = OpenKey::after(line);
+        self.shown_last.clear();
+        if self.in_key.is_none() {
+            let word = line.rfind(|c: char| c.is_ascii_whitespace()).map_or(0, |at| at + 1);
+            // From where a key may be on its way, or its last word.
+            let from = word.min(link_tokens::settled(line.as_bytes()));
+            self.shown_last.push_str(&line[from..]);
+        }
+    }
+
+    /// All it holds, shown now, for a hub that stops with its job still
+    /// printing and nowhere to read it again: a key or a secret that is not
+    /// all there is cut, as far as it came.
+    pub(crate) fn unfinished(&mut self) -> String {
+        if self.in_key.is_some() || self.held.is_empty() {
+            self.held.clear();
+            return String::new();
+        }
+        let to = self.not_through_a_secret(self.may_begin_a_secret());
+        let mut shown = link_tokens::redact_unfinished(&self.shown_last, &String::from_utf8_lossy(&self.held[..to]), &self.hidden);
+        if to < self.held.len() && !shown.ends_with(link_tokens::HIDDEN) {
+            shown.push_str(link_tokens::HIDDEN);
+        }
+        self.held.clear();
+        let all = std::mem::take(&mut self.shown_last) + &shown;
+        self.go_on(&all);
+        shown
     }
 
     /// How many bytes it holds back, not shown yet: what may still begin a
-    /// secret, or a character not whole. Never kept anywhere but here: a
-    /// hub that restarts reads them again from where they were printed.
+    /// secret or hold a key, or a character not whole. Never kept anywhere
+    /// but here: a hub that restarts reads them again from where they were
+    /// printed.
     pub fn held_len(&self) -> usize {
         self.held.len()
     }
@@ -4830,22 +4960,33 @@ impl Redactor {
     /// What can be shown of what was printed so far; `last` gives the rest.
     pub fn push(&mut self, bytes: &[u8], last: bool) -> String {
         self.held.extend_from_slice(bytes);
+        if !self.past_the_key(last) {
+            return String::new();
+        }
         let mut cut = self.held.len();
         if !last {
-            cut = self.may_begin_a_secret();
-            // Never through a character.
-            cut = match std::str::from_utf8(&self.held[..cut]) {
-                Ok(_) => cut,
-                Err(err) if err.error_len().is_none() => err.valid_up_to(),
-                Err(_) => cut,
-            };
-            cut = self.not_through_a_secret(cut);
+            // Never past what may begin a secret.
+            let most = self.not_through_a_secret(self.may_begin_a_secret());
+            cut = self.settled_at(most);
+            if most - cut > KEY_HELD_MOST {
+                cut = self.parted_at(cut, most);
+                // No place to part it: one key, cut now, the rest of it to
+                // be dropped, or a word that holds none.
+                let open = if cut == most { OpenKey::at_end(&(self.shown_last.clone() + &String::from_utf8_lossy(&self.held[..cut]))) } else { None };
+                let shown = self.let_go(cut);
+                // Parted inside a word: what comes next starts one.
+                self.shown_last.clear();
+                self.in_key = open;
+                return shown;
+            }
         }
-        let rest = self.held.split_off(cut);
-        let shown = String::from_utf8_lossy(&self.replaced(&self.held)).into_owned();
-        self.held = rest;
-        shown
+        self.let_go(cut)
     }
+}
+
+/// `at`, moved back to where the character of `bytes` it stands in starts.
+fn char_start(bytes: &[u8], at: usize) -> usize {
+    (at.saturating_sub(3)..=at).rev().find(|&at| bytes.get(at).is_none_or(|b| b & 0xc0 != 0x80)).unwrap_or(at)
 }
 
 /// The length of a [`JOB_LOG`] frame's header: its tag and its length.
@@ -5329,10 +5470,10 @@ fn epoch_ms_at(until: tokio::time::Instant) -> i64 {
 /// else its stderr (redacted, cut), else how much it printed, so a failure
 /// is never only an exit code.
 fn said(what: &str, called: &Called, hidden: &[&str]) -> String {
-    let err = redact(called.stderr.trim(), hidden);
+    let err = told(called.stderr.trim(), hidden);
     let err: String = err.chars().rev().take(SAID_MOST).collect::<Vec<_>>().into_iter().rev().collect();
     let code = called.code.map(|c| format!("exited {c}")).unwrap_or_else(|| "was stopped".into());
-    let plugin = plugin_said(called).map(|m| redact(&m, hidden));
+    let plugin = plugin_said(called).map(|m| told(&m, hidden));
     match (plugin, err.is_empty()) {
         (Some(m), _) => format!("{what} {code}: {m}"),
         (None, false) => format!("{what} {code}: {err}"),
@@ -5609,7 +5750,7 @@ async fn upload_part(run: &JobRun, id: &str, n: usize, part: &str, text: Vec<u8>
 /// (`why` may hold the hub's own unredacted words of a call) before that
 /// line is taken: a secret of many lines (a PEM key) is only found whole.
 fn retry_line(why: &str, n: usize, next: u32, hidden: &[&str]) -> String {
-    let why = redact(why, hidden);
+    let why = told(why, hidden);
     let why = why.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("it failed");
     format!("sandbox: {why} (piece {}); trying again ({next} of {UPLOAD_PART_TRIES})\n", n + 1)
 }
@@ -6283,7 +6424,7 @@ pub fn job_deadline(asked: &pill_proto::JobSandbox) -> tokio::time::Instant {
 /// job hides redacted.
 pub fn could_not_make(run: &JobRun, err: &PluginError) -> String {
     let hidden: Vec<&str> = run.hidden.iter().map(String::as_str).filter(|s| !s.is_empty()).collect();
-    format!("{} could not make a sandbox: {}", run.provider, redact(&err.said(), &hidden))
+    format!("{} could not make a sandbox: {}", run.provider, told(&err.said(), &hidden))
 }
 
 /// Makes a new sandbox for a job on its provider: its id, or why none was
@@ -6384,7 +6525,7 @@ fn classify_reached(phase: StartPhase, made: bool, came: &Came) -> Reached {
 pub async fn run_in_reached(run: &JobRun, id: String, made: bool, until: tokio::time::Instant, printed: &(dyn Fn(pill_proto::wire::JobStream, String) + Send + Sync), mut stop: tokio::sync::watch::Receiver<bool>, ledger: Option<&Ledger>) -> (Reached, JobEnd) {
     use pill_proto::wire::JobStream;
     let hidden: Vec<&str> = run.hidden.iter().map(String::as_str).filter(|s| !s.is_empty()).collect();
-    let say = |text: String| printed(JobStream::Stderr, format!("sandbox: {}\n", redact(&text, &hidden)));
+    let say = |text: String| printed(JobStream::Stderr, format!("sandbox: {}\n", told(&text, &hidden)));
     if made {
         if let Some(ledger) = ledger {
             // Noted already by a runner that made it (`note_made`, at once):
@@ -6470,7 +6611,7 @@ pub async fn run_in_reached(run: &JobRun, id: String, made: bool, until: tokio::
 pub async fn reattach_in_reached(run: &JobRun, active: &ActiveJob, until: tokio::time::Instant, printed: &(dyn Fn(pill_proto::wire::JobStream, String) + Send + Sync), mut stop: tokio::sync::watch::Receiver<bool>, ledger: Option<&Ledger>) -> (Reached, JobEnd) {
     use pill_proto::wire::JobStream;
     let hidden: Vec<&str> = run.hidden.iter().map(String::as_str).filter(|s| !s.is_empty()).collect();
-    let say = |text: String| printed(JobStream::Stderr, format!("sandbox: {}\n", redact(&text, &hidden)));
+    let say = |text: String| printed(JobStream::Stderr, format!("sandbox: {}\n", told(&text, &hidden)));
     let id = active.sandbox_id.clone();
     let past_deadline = until <= tokio::time::Instant::now();
     let (phase, came) = drive_looks(run, &id, active.made, None, printed, &mut stop, until, &hidden, &active.read, past_deadline).await;
@@ -6603,13 +6744,13 @@ async fn finish_in(run: &JobRun, id: &str, made: bool, phase: StartPhase, mut ca
         // ([`JobEnd::retry_fresh`]).
         Came::Failed { why, transient } => {
             let fail_over = broken_before_start;
-            JobEnd { fail_over, retry_fresh: fail_over && transient, ..JobEnd::failed(redact(&why, hidden)) }
+            JobEnd { fail_over, retry_fresh: fail_over && transient, ..JobEnd::failed(told(&why, hidden)) }
         }
-        Came::Unsent(why) => JobEnd::failed(redact(&why, hidden)),
+        Came::Unsent(why) => JobEnd::failed(told(&why, hidden)),
         Came::Halted(Halt::Stopped) => JobEnd::stopped(),
         Came::Halted(Halt::TimedOut) => JobEnd { timed_out: true, ..JobEnd::failed(format!("It ran past its {} s and was stopped", run.asked.timeout())) },
         // Its command did exit 0: said so, though the job fails.
-        Came::PullFailed(why) => JobEnd { exit_code: Some(0), ..JobEnd::failed(format!("It exited 0, and its files could not be brought back: {}", redact(&why, hidden))) },
+        Came::PullFailed(why) => JobEnd { exit_code: Some(0), ..JobEnd::failed(format!("It exited 0, and its files could not be brought back: {}", told(&why, hidden))) },
     };
     end.sandbox_destroyed = destroyed_kept;
     (reached, end)
@@ -7441,8 +7582,8 @@ async fn drive_looks(run: &JobRun, id: &str, made: bool, baseline: Option<&Start
     // a line of its own (`err_nl`), and the failure it ends with.
     let gone = |what: &str, at_ms: i64, why: &str, err_nl: bool| {
         let apart = if err_nl { "" } else { "\n" };
-        printed(JobStream::Stderr, redact(&format!("{apart}sandbox: command {what} at {}: {why}\n", utc_second(at_ms)), hidden));
-        (StartPhase::Running, Came::failed(redact(why, hidden)))
+        printed(JobStream::Stderr, told(&format!("{apart}sandbox: command {what} at {}: {why}\n", utc_second(at_ms)), hidden));
+        (StartPhase::Running, Came::failed(told(why, hidden)))
     };
     let mut every = run.look_every;
     // The most a look reads of each stream: `read_cap`, lowered for good
@@ -7768,7 +7909,7 @@ async fn drive_looks(run: &JobRun, id: &str, made: bool, baseline: Option<&Start
                 // answer, nor a stop asked meanwhile, takes its code away.
                 Some(code) => {
                     let probe = probe_sandbox(run, id, stop, until).await.ok().flatten();
-                    let why = probe.and_then(|probe| diagnose_exited_oom(baseline, made, &probe)).map(|why| redact(&why, hidden));
+                    let why = probe.and_then(|probe| diagnose_exited_oom(baseline, made, &probe)).map(|why| told(&why, hidden));
                     if let Some(why) = &why {
                         let apart = if err_nl { "" } else { "\n" };
                         printed(JobStream::Stderr, format!("{apart}sandbox: {why}\n"));
@@ -11744,6 +11885,200 @@ esac
         assert_eq!(redact(&format!("[{SECRET}]"), &[&SECRET[..10], SECRET]), format!("[{REDACTED}]"), "the longest first");
     }
 
+    fn base64url_of(text: &str) -> String {
+        crate::pictures::base64_encode(text.as_bytes()).replace('+', "-").replace('/', "_").replace('=', "")
+    }
+
+    /// A token as boat.dev gives a sandbox: a JWT that says so, made up.
+    fn box_token() -> String {
+        format!("{}.{}.bWFkZS11cA", base64url_of(r#"{"alg":"HS256"}"#), base64url_of(r#"{"sub":"bx_0example","type":"box-scoped","scope":"host"}"#))
+    }
+
+    /// With no secret to hide, a sandbox's own token and every link's key
+    /// are cut all the same, wherever the looks part them, and wherever a
+    /// hub that restarts reads on from what was held back.
+    #[test]
+    fn a_key_in_what_is_printed_is_cut_wherever_it_is_parted() {
+        let token = box_token();
+        let printed = format!("é PATH=/bin\nASCII_TOKEN={token}\nASCII_TOKEN: 'an opaque one'\r\n{token} go https://h/f?_token=k3y-0&x=1 https://bot:pa55@h/r\nMAX_TOKENS=4 €");
+        let want = "é PATH=/bin\nASCII_TOKEN=[redacted]\nASCII_TOKEN: '[redacted]'\r\n[redacted] go https://h/f?_token=[redacted]&x=1 https://***@h/r\nMAX_TOKENS=4 €";
+        let bytes = printed.as_bytes();
+        for at in 0..=bytes.len() {
+            let mut r = Redactor::new(&[]);
+            let first = r.push(&bytes[..at], false);
+            assert!(want.starts_with(&first), "cut at {at}: {first}");
+            // A hub started again: it reads what was held back again.
+            let mut again = Redactor::new(&[]);
+            let rest = again.push(&bytes[at - r.held_len()..], false) + &again.push(&[], true);
+            assert_eq!(first.clone() + &rest, want, "restarted at {at}");
+            assert_eq!(first + &r.push(&bytes[at..], false) + &r.push(&[], true), want, "cut at {at}");
+        }
+        for size in [1, 2, 3, 7, 40] {
+            let mut r = Redactor::new(&[]);
+            let shown: String = bytes.chunks(size).map(|piece| r.push(piece, false)).collect();
+            assert_eq!(shown + &r.push(&[], true), want, "in pieces of {size}");
+        }
+        // Beside the job's own secrets: both are cut whole,
+        // however they overlap, and wherever they are parted.
+        let hidden = ["k3y", "PATH=/bin\nASCII", &token[..6], "one'\r\ney", "pa5"].map(str::to_owned);
+        let want = "é [redacted]_TOKEN=[redacted]\nASCII_TOKEN: '[redacted] go https://h/f?_token=[redacted]&x=1 https://***@h/r\nMAX_TOKENS=4 €";
+        for at in 0..=bytes.len() {
+            let mut r = Redactor::new(&hidden);
+            let first = r.push(&bytes[..at], false);
+            let shown = first.clone() + &r.push(&bytes[at..], false) + &r.push(&[], true);
+            assert_eq!(shown, want, "cut at {at}");
+        }
+        for size in [1, 2, 5, 40] {
+            let mut r = Redactor::new(&hidden);
+            let shown: String = bytes.chunks(size).map(|piece| r.push(piece, false)).collect::<String>() + &r.push(&[], true);
+            assert_eq!(shown, want, "in pieces of {size}");
+        }
+    }
+
+    /// What a hub that stops writes of what it held, and what the next one
+    /// shows after it: no part of a key on either side, and nothing else
+    /// lost, wherever the restart falls.
+    #[test]
+    fn what_is_held_as_the_hub_stops_is_shown_but_for_a_key() {
+        let token = box_token();
+        let printed = format!("Serving on http://localhost:3000 (press q)\nMAX_TOKEN=4096 ASCII_TOKEN={token}\nASCII_TOKEN = 'an 0paque one' x\nhttps://bot:pa55w@h/r h?_token=k3y-0123&x=1 {token} done Zcr3t-t0 end\n");
+        let hidden = ["Zcr3t-t0".to_owned()];
+        for at in 0..=printed.len() {
+            let mut r = Redactor::new(&hidden);
+            let mut shown = r.push(&printed.as_bytes()[..at], false);
+            shown += &r.unfinished();
+            assert_eq!(r.held_len(), 0);
+            let mut again = Redactor::new(&hidden);
+            again.go_on(&shown);
+            // The one that stops goes on as the one after it does.
+            let rest = again.push(&printed.as_bytes()[at..], false) + &again.push(&[], true);
+            assert_eq!(rest, r.push(&printed.as_bytes()[at..], false) + &r.push(&[], true), "stopped at {at}");
+            let shown = shown + &rest;
+            for part in ["0paque", "aque", "pa55", "55w", "k3y", "0123", "cr3t", "t-t0", &token[token.len() - 6..], &token[2..12]] {
+                assert!(!shown.contains(part), "stopped at {at}: {part} in {shown}");
+            }
+            // Half of a host may be a user name, so it is cut.
+            let host = "Serving on http://localhost";
+            let served = if at < host.len() { "Serving on http" } else { "Serving on http://localhost:3000 (press q)" };
+            // An `@` may be a password's own: what follows it may go too.
+            for part in [served, " (press q)\nMAX_TOKEN=4096 ASCII_TOKEN", " x\nhttps://", "/r h?_token=", "&x=1 ", " done ", " end\n"] {
+                assert!(shown.contains(part), "stopped at {at}: no {part} in {shown}");
+            }
+        }
+    }
+
+    /// Printed with no line's end nor space, output is still shown as it
+    /// comes, and never held in memory past a bound; a key in it is cut,
+    /// one longer than that bound too.
+    #[test]
+    fn one_long_line_is_shown_as_it_comes_and_its_keys_cut() {
+        let token = box_token();
+        for size in [1000, 4096, 100_000, 1_000_000] {
+            let line = format!("{{\"u\":\"https://h/x\",{}\"ASCII_TOKEN\":\"{token}\",{}\"q\":\"/f?_token=k3y-0&x\"}}", "\"k\":\"/d/x\",".repeat(3000), "\"eyJ\":1,".repeat(3000));
+            let mut r = Redactor::new(&[]);
+            let mut shown = String::new();
+            for piece in line.as_bytes().chunks(size) {
+                shown += &r.push(piece, false);
+                assert!(r.held_len() <= KEY_HELD_MOST, "{} held", r.held_len());
+            }
+            shown += &r.push(&[], true);
+            assert_eq!(shown, line.replace(&token, REDACTED).replace("k3y-0", REDACTED), "in pieces of {size}");
+        }
+        // One key longer than is held: cut once, and dropped to its end.
+        for size in [1000, 5000, 100_000] {
+            let printed = format!("x _token={}&y=1\n", "k3".repeat(20_000));
+            let mut r = Redactor::new(&[]);
+            let shown: String = printed.as_bytes().chunks(size).map(|piece| r.push(piece, false)).collect::<String>() + &r.push(&[], true);
+            assert_eq!(shown, "x _token=[redacted]&y=1\n", "in pieces of {size}");
+        }
+        // So is one a secret begins, has in it, or begins in and goes on
+        // past its line; one with a comma in it; and one in quotes.
+        let x = "x".repeat(9000);
+        let hidden = ["abc".to_owned(), "tail\nline2".to_owned()];
+        for (printed, want) in [
+            (format!("ASCII_TOKEN=abc{x} y\n"), "ASCII_TOKEN=[redacted] y\n"),
+            (format!("ASCII_TOKEN={x}abc{x} y\n"), "ASCII_TOKEN=[redacted] y\n"),
+            (format!("ASCII_TOKEN={x}{x}tail\nline2 y\n"), "ASCII_TOKEN=[redacted] y\n"),
+            (format!("ASCII_TOKEN={x},{x},}}{x} y\n"), "ASCII_TOKEN=[redacted] y\n"),
+            (format!("h?_token={x},{x},{x}&y\n"), "h?_token=[redacted]&y\n"),
+            (format!("ASCII_TOKEN=\"{x} {x}; '{x}\\\" {x}\" y\n"), "ASCII_TOKEN=\"[redacted]\" y\n"),
+        ] {
+            for size in [1000, 8999, 9001, 100_000] {
+                let mut r = Redactor::new(&hidden);
+                let shown: String = printed.as_bytes().chunks(size).map(|piece| r.push(piece, false)).collect::<String>() + &r.push(&[], true);
+                assert_eq!(shown, want, "in pieces of {size}");
+            }
+        }
+        // One word that holds none is shown whole.
+        let blob = format!("eyJ{}", "Ab0_".repeat(50_000));
+        let mut r = Redactor::new(&[]);
+        let shown: String = blob.as_bytes().chunks(777).map(|piece| r.push(piece, false)).collect::<String>() + &r.push(&[], true);
+        assert_eq!(shown, blob);
+    }
+
+    #[cfg(unix)]
+    /// A provider that gives every command its sandbox's own token: the
+    /// job's command never has it, whatever the plugin does of it, and the
+    /// rest of its environment is as it was. A secret given under the same
+    /// name is the job's own.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_jobs_command_is_never_given_its_sandboxs_own_token() {
+        let (_dir, plugin) = script("pill-sandbox-mock", MOCK);
+        let command = "echo \"own=${ASCII_TOKEN-gone} $LC_CTYPE\"; env | grep -c ASCII_TOKEN; [ \"$ASCII_TOKEN\" = the-jobs-own ] && echo given; true";
+        let mut run = job_run(&plugin, command, pill_proto::JobSandbox::default());
+        run.env.push(("ASCII_TOKEN".into(), box_token()));
+        run.env.push(("LC_CTYPE".into(), "C.UTF-8".into()));
+        let (end, seen) = run_seen(&run, no_stop(), None).await;
+        assert_eq!(end.state, JobState::Done, "{}", seen.all());
+        assert_eq!(seen.text(Stdout), "own=gone C.UTF-8\n0\n");
+        run.job.push('b');
+        run.secret_env.push(("ASCII_TOKEN".into(), "the-jobs-own".into()));
+        run.hidden.push("the-jobs-own".into());
+        let (end, seen) = run_seen(&run, no_stop(), None).await;
+        assert_eq!(end.state, JobState::Done, "{}", seen.all());
+        assert_eq!(seen.text(Stdout), "own=[redacted] C.UTF-8\n1\ngiven\n");
+    }
+
+    #[cfg(unix)]
+    /// A sandbox job that prints a sandbox's token all the same (a file it
+    /// read), in two looks: neither part is shown, on either stream, with
+    /// no secret of the job's to hide.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_sandboxs_token_a_job_prints_is_never_shown_even_split_over_looks() {
+        let (dir, plugin) = script("pill-sandbox-mock", MOCK);
+        let gate = dir.0.join("gate");
+        let token = box_token();
+        let (head, tail) = token.split_at(30);
+        let command = format!(
+            "printf 'HOME=/root\nASCII_TOKEN=%s' '{head}'; printf 'on it %s' '{head}' >&2; i=0; while [ ! -f {g} ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done; printf '%s\nLANG=C\n' '{tail}'; printf '%s' '{tail}' >&2",
+            g = sh_quote(&gate.to_string_lossy())
+        );
+        let mut run = job_run(&plugin, &command, pill_proto::JobSandbox::default());
+        run.hidden.clear();
+        let seen = Seen::default();
+        let into = seen.clone();
+        let job = tokio::spawn(async move {
+            let printed = move |stream: pill_proto::wire::JobStream, text: String| into.0.lock().unwrap().push((stream, text));
+            run_job(&run, &printed, no_stop(), None).await
+        });
+        for _ in 0..400 {
+            if seen.text(Stdout).contains("HOME=/root\n") && seen.text(Stderr).contains("on it ") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let early = seen.all();
+        assert!(!job.is_finished() && early.contains("HOME=/root\n") && early.contains("on it "), "shown while it runs: {early}");
+        assert!(!early.contains(&head[..8]), "{early}");
+        std::fs::write(&gate, "").unwrap();
+        let end = tokio::time::timeout(Duration::from_secs(20), job).await.expect("the job ended").unwrap();
+        assert_eq!(end.state, JobState::Done, "{}", seen.all());
+        assert_eq!(seen.text(Stdout), "HOME=/root\nASCII_TOKEN=[redacted]\nLANG=C\n");
+        assert!(seen.text(Stderr).contains("on it [redacted]") && !seen.all().contains(tail), "{}", seen.all());
+    }
+
     /// A long secret hidden (a kept key of some kilobytes) never holds back
     /// what a job prints: each line is shown as soon as it is read, and
     /// only an end that may begin a secret waits for the next look.
@@ -15086,6 +15421,23 @@ esac
                 for shown in [&out1, &out2, &err1, &err2, &out3, &err3] {
                     assert!(!shown.contains("s3cr3t-0") && !shown.contains("0123456789"), "look {look}, cut {cut}: {shown:?}");
                 }
+            }
+        }
+    }
+
+    /// So is a sandbox's own token, and a link's key, with no secret to
+    /// hide: neither is shown in part, nor lost, over a restart.
+    #[test]
+    fn a_log_read_again_after_a_restart_never_shows_a_sandboxs_token() {
+        let token = box_token();
+        let (a, b) = token.split_at(20);
+        let log = frames(&[(b'O', "x ASCII_"), (b'E', "at h?_tok"), (b'O', &format!("TOKEN={a}")), (b'E', "en=k3y"), (b'O', b), (b'E', "-0 ok\n"), (b'O', "\ndone\n")]);
+        for look in [1, 3, 16, 64] {
+            for cut in 0..=log.len() {
+                let (out1, err1, from) = read_log(&log, &[], &ReadFrom::default(), cut, look, false);
+                let (out2, err2, _) = read_log(&log, &[], &from, log.len(), look, true);
+                assert_eq!(format!("{out1}{out2}"), "x ASCII_TOKEN=[redacted]\ndone\n", "look {look}, cut {cut}");
+                assert_eq!(format!("{err1}{err2}"), "at h?_token=[redacted] ok\n", "look {look}, cut {cut}");
             }
         }
     }

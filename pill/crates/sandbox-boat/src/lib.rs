@@ -1021,8 +1021,12 @@ fn truncated(done: &Value) -> bool {
 /// The line `exec` sends: the command in the work folder, made first if
 /// it is not there yet (a sandbox `create` left `starting` has none), so it
 /// never depends on boat.dev's `cwd` finding the folder.
+///
+/// boat.dev gives every command the sandbox's own token (`ASCII_TOKEN`),
+/// with `noEnv` too: let go of first, so nothing the command starts has it,
+/// or prints it with its environment.
 pub fn exec_line(cmd: &[String]) -> String {
-    format!("mkdir -p {WORK_DIR} && cd {WORK_DIR} && {}", shell_line(cmd))
+    format!("unset ASCII_TOKEN; mkdir -p {WORK_DIR} && cd {WORK_DIR} && {}", shell_line(cmd))
 }
 
 pub fn exec(api: &Api, env: &Env, id: &str, cmd: &[String], stdin: Option<Vec<u8>>) -> Result<Done, Fail> {
@@ -2272,6 +2276,27 @@ mod tests {
         // A time at or before 1970 is no time.
         assert!(base_item(&json!({ "name": "b", "createdAt": "1970-01-01T00:00:00Z" })).unwrap().get("saved_at").is_none());
         assert!(base_item(&json!({ "name": "b", "createdAt": i64::MAX })).unwrap()["saved_at"].is_number());
+    }
+
+    /// The sandbox's own token is gone from all a command starts; the rest
+    /// of its environment is as it was, and a line with none set runs too.
+    #[test]
+    fn a_command_is_never_given_the_sandboxs_own_token() {
+        let line = exec_line(&["sh".into(), "-c".into(), "echo \"${ASCII_TOKEN-gone} $LC_CTYPE $GIVEN\"; env | grep -c ASCII_TOKEN; exit 3".into()]);
+        assert!(line.starts_with("unset ASCII_TOKEN; "), "{line}");
+        let work = std::env::temp_dir().join(format!("pill-boat-line-{}", std::process::id()));
+        let line = line.replace(WORK_DIR, work.to_str().unwrap());
+        for token in [Some("a.made.up-token"), None] {
+            let mut sh = std::process::Command::new("sh");
+            sh.args(["-euc", &line]).env("LC_CTYPE", "C.UTF-8").env("GIVEN", "as it was").env_remove("ASCII_TOKEN");
+            if let Some(token) = token {
+                sh.env("ASCII_TOKEN", token);
+            }
+            let ran = sh.output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&ran.stdout), "gone C.UTF-8 as it was\n0\n", "{}", String::from_utf8_lossy(&ran.stderr));
+            assert_eq!(ran.status.code(), Some(3), "its own exit code");
+        }
+        std::fs::remove_dir_all(&work).unwrap();
     }
 
     #[test]

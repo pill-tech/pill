@@ -1,4 +1,5 @@
-//! The keys Pill's own links carry, cut from text that quotes them.
+//! The keys Pill's own links carry, and the token a sandbox's provider puts
+//! in it, cut from text that quotes them.
 //!
 //! Two kinds of link are a secret by themselves, whoever holds one:
 //!
@@ -10,6 +11,15 @@
 //! its events, and every line that quotes the command, long after the job
 //! ran. [`redact`] is the one cut all of those use: both keys, and the user
 //! part of any address ([`crate::userinfo::redact`]).
+//!
+//! So does what a job prints of its sandbox's own token: boat.dev puts one
+//! that acts on the sandbox in every command's environment (`ASCII_TOKEN`),
+//! so a job that prints its environment prints it. It is cut by its name,
+//! and, where it stands alone, by what it says it is ([`is_box_token`]).
+//!
+//! No key stands on more than one line, so a text may be cut a line at a
+//! time. What is still being printed is cut as it comes, up to where a key
+//! may still be on its way ([`settled`]).
 
 use crate::userinfo;
 
@@ -32,55 +42,211 @@ const QUOTED_LEAST: usize = 8;
 /// take it) taken for a key: anything shorter may be a comparison.
 const DOUBLED_LEAST: usize = 16;
 
-/// `text` with every key a Pill link carries, and the user part of every
-/// `scheme://` address, cut. What is cut once stays as it is when cut again.
+/// The variable boat.dev puts a sandbox's own token in, in any ASCII case.
+const BOX_TOKEN: &[u8] = b"ascii_token";
+/// What a JSON object starts with (`{"`) in base64url: how each of the first
+/// two parts of a JWT starts.
+const JWT_PART: &[u8] = b"eyJ";
+
+/// `text` with every key a Pill link carries, a sandbox's own token, and the
+/// user part of every `scheme://` address, cut. What is cut once stays as it
+/// is when cut again.
 ///
 /// Only a key written out is cut: a variable, a pattern or a format
 /// (`_token=$TOKEN`, `_token=[^&]*`, `_token=%s`) is none, and is left. So
 /// is a longer name that ends the same (`MAX_TOKEN=4096`): a shell's
 /// variable, never a preview's key.
 pub fn redact(text: &str) -> String {
-    // The user part first: a password may hold a mark, and hiding what
-    // follows the mark would hide the `@` that shows it is a password. Then
-    // again, for an `@` that only stands in the address once a key's `/` is
-    // gone.
-    let said = userinfo::redact(text);
-    // Preview keys on both sides of the links' too: a link's token may run
-    // into a mark, and, once cut, leave one where a name starts.
-    let steps: [fn(&str) -> Option<String>; 3] = [cut_preview_keys, cut_link_tokens, cut_preview_keys];
-    let mut cut: Option<String> = None;
-    for step in steps {
-        if let Some(more) = step(cut.as_deref().unwrap_or(&said)) {
-            cut = Some(more);
+    let mut marked = Marked::of(text);
+    marked.cut_keys();
+    marked.text
+}
+
+/// As [`redact`], every one of `hidden` in `text` cut too. Both are looked
+/// for in `text` as it is, and what either finds is cut: neither ever hides
+/// from the other what it is known by, a key's name or its first letters.
+pub fn redact_with<H: AsRef<[u8]>>(text: &str, hidden: &[H]) -> String {
+    redact_after("", text, hidden)
+}
+
+/// A piece of a text that is said as something else.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cut {
+    pub start: usize,
+    pub end: usize,
+    pub said: &'static str,
+}
+
+/// Each piece of `text` [`redact`] cuts, in order, none crossing another.
+pub fn cuts(text: &str) -> Vec<Cut> {
+    let mut marked = Marked::of(text);
+    marked.cut_keys();
+    marked.cuts
+}
+
+/// What the user part of an address is said as ([`userinfo::redact`]).
+const USER: &str = "***";
+
+/// A text being cut, each cut kept as where it is in the whole.
+struct Marked<'a> {
+    whole: &'a str,
+    cuts: Vec<Cut>,
+    /// The whole as it is said, its cuts made.
+    text: String,
+}
+
+impl<'a> Marked<'a> {
+    fn of(whole: &'a str) -> Marked<'a> {
+        Marked { whole, cuts: Vec::new(), text: whole.to_owned() }
+    }
+
+    fn cut_keys(&mut self) {
+        // The user part first: a password may hold a mark, and hiding what
+        // follows the mark would hide the `@` that shows it is a password.
+        // Then again, for an `@` that only stands in the address once a
+        // key's `/` is gone.
+        self.cut(users, USER);
+        self.cut(box_tokens, HIDDEN);
+        self.cut(box_jwts, HIDDEN);
+        // Preview keys on both sides of the links' too: a link's token may
+        // run into a mark, and, once cut, leave one where a name starts.
+        self.cut(preview_keys, HIDDEN);
+        self.cut(link_tokens, HIDDEN);
+        self.cut(preview_keys, HIDDEN);
+        self.cut(users, USER);
+    }
+
+    /// Cuts what `find` gives of the text as it is said now, in order. One
+    /// that reaches into what was cut before takes it in whole.
+    fn cut(&mut self, find: fn(&str) -> Vec<(usize, usize)>, said: &'static str) {
+        let found = find(&self.text);
+        if found.is_empty() {
+            return;
+        }
+        let mut cuts = Vec::with_capacity(self.cuts.len() + found.len());
+        let mut before = std::mem::take(&mut self.cuts).into_iter().peekable();
+        // Where the text goes on after the last cut passed: in the whole,
+        // and as it is said.
+        let (mut whole, mut shown) = (0, 0);
+        for (from, to) in found {
+            while let Some(cut) = before.next_if(|cut| shown + (cut.start - whole) + cut.said.len() <= from) {
+                (whole, shown) = (cut.end, shown + (cut.start - whole) + cut.said.len());
+                cuts.push(cut);
+            }
+            let mut start = whole + from.saturating_sub(shown);
+            while let Some(cut) = before.next_if(|cut| shown + (cut.start - whole) < to) {
+                start = start.min(cut.start);
+                (whole, shown) = (cut.end, shown + (cut.start - whole) + cut.said.len());
+            }
+            let end = whole + to.saturating_sub(shown);
+            if start < end {
+                cuts.push(Cut { start, end, said });
+            }
+        }
+        cuts.extend(before);
+        self.cuts = cuts;
+        self.say();
+    }
+
+    /// Cuts `found`, pieces of the whole in any order: one that crosses a
+    /// cut is cut with it. Two that only touch stay two, so a text is said
+    /// alike however it is parted.
+    fn cut_whole(&mut self, found: Vec<(usize, usize)>) {
+        if found.is_empty() {
+            return;
+        }
+        let mut all = std::mem::take(&mut self.cuts);
+        all.extend(found.into_iter().map(|(start, end)| Cut { start, end, said: HIDDEN }));
+        all.sort_by_key(|cut| (cut.start, std::cmp::Reverse(cut.end)));
+        for cut in all {
+            match self.cuts.last_mut() {
+                Some(last) if cut.start < last.end => {
+                    if cut.end > last.end {
+                        *last = Cut { start: last.start, end: cut.end, said: HIDDEN };
+                    }
+                }
+                _ => self.cuts.push(cut),
+            }
+        }
+        self.say();
+    }
+
+    fn say(&mut self) {
+        self.text = self.said_from(0);
+    }
+
+    /// What is said of the whole from `from` on: a cut that began before it
+    /// and goes on past it is said there.
+    fn said_from(&self, from: usize) -> String {
+        let mut out = String::with_capacity(self.whole.len() - from);
+        let mut at = from;
+        for cut in self.cuts.iter().filter(|cut| cut.end > from) {
+            out.push_str(&self.whole[at..cut.start.max(from)]);
+            out.push_str(cut.said);
+            at = cut.end;
+        }
+        out.push_str(&self.whole[at..]);
+        out
+    }
+}
+
+/// Where each of `hidden` is in `text`.
+fn exactly<H: AsRef<[u8]>>(text: &str, hidden: &[H]) -> Vec<(usize, usize)> {
+    let bytes = text.as_bytes();
+    let mut found = Vec::new();
+    for secret in hidden.iter().map(AsRef::as_ref).filter(|secret| !secret.is_empty()) {
+        let mut at = 0;
+        while at + secret.len() <= bytes.len() {
+            if bytes[at] == secret[0] && bytes[at..].starts_with(secret) {
+                found.push((at, at + secret.len()));
+                at += secret.len();
+            } else {
+                at += 1;
+            }
         }
     }
-    match cut {
-        Some(cut) => userinfo::redact(&cut),
-        None => said,
-    }
+    found
 }
 
-/// `text` with the pieces `find` gives (each `start..end`, looked for from
-/// a byte on) said as [`HIDDEN`]; none when it gives none.
-fn cut_each(text: &str, mut find: impl FnMut(usize) -> Option<(usize, usize)>) -> Option<String> {
-    let mut out = String::new();
+/// The pieces `find` gives, each looked for from where the last ended.
+fn each(mut find: impl FnMut(usize) -> Option<(usize, usize)>) -> Vec<(usize, usize)> {
+    let mut found = Vec::new();
     let mut at = 0;
     while let Some((start, end)) = find(at) {
-        out.push_str(&text[at..start]);
-        out.push_str(HIDDEN);
+        found.push((start, end));
         at = end;
     }
-    if at == 0 {
-        return None;
-    }
-    out.push_str(&text[at..]);
-    Some(out)
+    found
 }
 
-/// `text` with the value of every `_token=` cut.
-fn cut_preview_keys(text: &str) -> Option<String> {
+/// The user part of every address [`userinfo::redact`] cuts one from.
+fn users(text: &str) -> Vec<(usize, usize)> {
+    let mut found = Vec::new();
+    let mut from = 0;
+    while let Some(at) = text[from..].find("://") {
+        let scheme_end = from + at + 3;
+        let host = scheme_end + text[scheme_end..].bytes().take_while(|b| *b == b'/').count();
+        let end = text[host..].find(|c: char| matches!(c, '/' | '?' | '#') || c.is_whitespace()).map_or(text.len(), |end| host + end);
+        let Some(user_end) = text[host..end].rfind('@').map(|at| host + at) else {
+            from = host;
+            continue;
+        };
+        // Whether it is one to cut is told there alone.
+        let address = &text[from..end];
+        if userinfo::redact(address) != address {
+            found.push((host, user_end));
+            from = user_end;
+        } else {
+            from = host;
+        }
+    }
+    found
+}
+
+/// The value of every `_token=`.
+fn preview_keys(text: &str) -> Vec<(usize, usize)> {
     let bytes = text.as_bytes();
-    cut_each(text, |from| {
+    each(|from| {
         (from..bytes.len()).filter(|&i| matches!(bytes[i], b'_' | b'%')).find_map(|i| {
             let mark = TOKEN_MARKS.iter().find(|mark| starts_ci(&bytes[i..], mark))?;
             if !starts_a_name(&bytes[..i]) {
@@ -97,7 +263,7 @@ fn cut_preview_keys(text: &str) -> Option<String> {
 /// One of those written as an escape ends in a letter or a digit, and counts
 /// as what it stands for: `%3F` and `%26` in an address, `\u0026` (how JSON
 /// is often written with an `&`), `\x26`, `\n`. So does a terminal's colour
-/// code, which ends in an `m`.
+/// code, which ends in an `m`, or its code to clear a line, in a `K`.
 fn starts_a_name(before: &[u8]) -> bool {
     let Some(last) = before.last() else { return true };
     if !last.is_ascii_alphanumeric() || ends_in_colour(before) {
@@ -117,11 +283,17 @@ fn starts_a_name(before: &[u8]) -> bool {
 }
 
 /// Whether `before` ends in a whole colour or style code a terminal reads
-/// (`ESC[1;31m`): it is shown as nothing.
+/// (`ESC[1;31m`), or the one that clears a line (`ESC[K`, which `grep` puts
+/// after each colour): it is shown as nothing.
 fn ends_in_colour(before: &[u8]) -> bool {
-    let Some((b'm', code)) = before.split_last() else { return false };
+    last_colour(before) > 0
+}
+
+/// The length of the colour code `before` ends in ([`ends_in_colour`]).
+fn last_colour(before: &[u8]) -> usize {
+    let Some((b'm' | b'K', code)) = before.split_last() else { return 0 };
     let numbers = code.iter().rev().take_while(|b| b.is_ascii_digit() || matches!(b, b';' | b':')).count();
-    code[..code.len() - numbers].ends_with(b"\x1b[")
+    if code[..code.len() - numbers].ends_with(b"\x1b[") { numbers + 3 } else { 0 }
 }
 
 /// Where the key at the start of `value` (what follows `_token=`) is.
@@ -129,7 +301,7 @@ fn key_at(value: &str) -> Option<(usize, usize)> {
     if written_out(value) {
         let end = value
             .char_indices()
-            .find(|&(i, c)| matches!(c, '&' | '#' | '"' | '\'' | '`' | '<' | '>' | '\\' | ';' | ')' | '|') || c.is_whitespace() || (c == '%' && matches!(value.as_bytes().get(i + 1..i + 3), Some(b"26" | b"23"))))
+            .find(|&(i, c)| ends_a_key(value, i, c))
             .map_or(value.len(), |(i, _)| i);
         if end > 0 {
             return Some((0, end));
@@ -170,11 +342,460 @@ fn written_out(value: &str) -> bool {
     }
 }
 
-/// `text` with the token of every `/d/<hub_id>/<token>` cut, its slashes
-/// plain, percent-encoded (`%2F`) or JSON-escaped (`\/`).
-fn cut_link_tokens(text: &str) -> Option<String> {
+/// The value of every `ASCII_TOKEN`, however it is given.
+fn box_tokens(text: &str) -> Vec<(usize, usize)> {
     let bytes = text.as_bytes();
-    cut_each(text, |from| (from..bytes.len()).filter(|&i| matches!(bytes[i], b'/' | b'%' | b'\\')).find_map(|i| link_token_at(bytes, i)))
+    each(|from| (from..bytes.len()).filter(|&i| starts_ci(&bytes[i..], BOX_TOKEN)).find_map(|i| box_token_at(text, i)))
+}
+
+/// Where the value given to the `ASCII_TOKEN` named at `at` is: as a shell,
+/// a file of variables or a query gives it (`ASCII_TOKEN=...`, `%3D`), or as
+/// JSON, YAML, a header or a program's own source does (`"ASCII_TOKEN": "..."`,
+/// `ASCII_TOKEN: ...`, `ASCII_TOKEN => "..."`), its quotes escaped or not,
+/// in colour or not. None where it is only named (`$ASCII_TOKEN`,
+/// `${ASCII_TOKEN:-x}`, `unset ASCII_TOKEN;`), a part of another name
+/// (`ASCII_TOKEN_FILE`), or given what stands for a value ([`written_out`]).
+fn box_token_at(text: &str, at: usize) -> Option<(usize, usize)> {
+    let bytes = text.as_bytes();
+    let before = &bytes[..at];
+    if !starts_a_name(before) || before.ends_with(b"${") {
+        return None;
+    }
+    let mut i = at + BOX_TOKEN.len();
+    if bytes.get(i).is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_') {
+        return None;
+    }
+    // The end of a name in quotes, then what gives it a value.
+    i += colours(&bytes[i..]);
+    let quoted = quote(&bytes[i..]).map_or(0, |(len, _)| len);
+    i += quoted;
+    let (gap, blank) = gap(&bytes[i..]);
+    i += gap;
+    let spaced = quoted > 0 || blank;
+    let gives = [&b"=>"[..], b":=", b"=", b":", b"%3d", b"%3a", b"\\u003d"].into_iter().find(|gives| starts_ci(&bytes[i..], gives))?;
+    i += gives.len();
+    i += colours(&bytes[i..]);
+    // `ASCII_TOKEN= run` gives nothing, to a shell: `run` is its command.
+    if spaced || !matches!(gives, b"=" | b"%3d") {
+        i += self::gap(&bytes[i..]).0;
+    }
+    let value = &text[i..];
+    // A path in a program's source (`ASCII_TOKEN::new`).
+    if value.starts_with(':') {
+        return None;
+    }
+    // As HTTPie takes a query parameter, or a comparison ([`DOUBLED_LEAST`]).
+    if value.starts_with('=') {
+        return key_at(value).map(|(start, end)| (i + start, i + end));
+    }
+    let dollar = usize::from(value.starts_with('$'));
+    if let Some((open, mark)) = quote(&value.as_bytes()[dollar..]) {
+        // In quotes: up to the one that closes it, or, cut short, the end of
+        // its line. A quote with nothing of a value after it closed what the
+        // name stands in (`grep -v "ASCII_TOKEN=" | sort`).
+        let start = dollar + open + colours(&value.as_bytes()[dollar + open..]);
+        let body = &value[start..];
+        if body.starts_with(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ';' | '|' | '&' | ')' | ']' | '}' | ',' | '>' | '<')) || !written_out(body) {
+            return None;
+        }
+        let end = quoted_value(body, open - 1, mark);
+        return (end > 0).then_some((i + start, i + start + end));
+    }
+    if !written_out(value) {
+        return None;
+    }
+    // What closes the list or the object it stands in, and a colour's end,
+    // are none of it.
+    let mut said = &value[..plain_value(value)];
+    loop {
+        let less = said.trim_end_matches([',', '}', ']']);
+        let less = &less[..less.len() - last_colour(less.as_bytes())];
+        if less == said {
+            break;
+        }
+        said = less;
+    }
+    (!matches!(said, "" | "null" | "None")).then_some((i, i + said.len()))
+}
+
+/// Where the value `body` starts with ends: at the `mark` that closes it,
+/// itself escaped by `depth` backslashes (none in a plain string, one in a
+/// string within a string, three in one within that), or else at the end of
+/// its line. A `mark` with any other number before it is a part of the
+/// value, as is all else a backslash escapes (`\/`, `\n`, `\u003d`); of more
+/// than close it, the first are the value's own (`"a\\"`). The colours in it
+/// are passed over, and those at its end are none of it.
+fn quoted_value(body: &str, depth: usize, mark: u8) -> usize {
+    let bytes = body.as_bytes();
+    let (mut at, mut end) = (0, 0);
+    while let Some(c) = body[at..].chars().next() {
+        let colour = colours(&bytes[at..]);
+        if colour > 0 {
+            at += colour;
+            continue;
+        }
+        if c.is_control() {
+            break;
+        }
+        let escapes = bytes[at..].iter().take_while(|b| **b == b'\\').count();
+        if bytes.get(at + escapes) == Some(&mark) {
+            if escapes % (2 * depth + 2) == depth {
+                if escapes > depth {
+                    end = at + escapes - depth;
+                }
+                break;
+            }
+            at += escapes + 1;
+        } else if escapes > 0 {
+            at += escapes;
+        } else {
+            at += c.len_utf8();
+        }
+        end = at;
+    }
+    end
+}
+
+/// Where the value `value` starts with, in no quotes of its own, ends: as a
+/// preview's key does ([`key_at`]), but for the colours in it, and for what
+/// JSON writes a token's own characters as (`\/`, `\u003d`).
+fn plain_value(value: &str) -> usize {
+    let bytes = value.as_bytes();
+    let (mut at, mut end) = (0, 0);
+    while let Some(c) = value[at..].chars().next() {
+        let colour = colours(&bytes[at..]);
+        if colour > 0 {
+            at += colour;
+            continue;
+        }
+        if c == '\\' {
+            let after = at + bytes[at..].iter().take_while(|b| **b == b'\\').count();
+            let stands_for = bytes.get(after + 1..after + 5).filter(|_| bytes[after] == b'u').and_then(|hex| u32::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok());
+            let escaped = match (bytes.get(after), stands_for.and_then(char::from_u32)) {
+                (Some(b'/'), _) => 1,
+                (_, Some(c)) if c.is_ascii_alphanumeric() || "-._~+/=".contains(c) => 5,
+                _ => break,
+            };
+            at = after + escaped;
+        } else if c.is_control() || ends_a_key(value, at, c) {
+            break;
+        } else {
+            at += c.len_utf8();
+        }
+        end = at;
+    }
+    end
+}
+
+/// Whether `c`, at `at` in `value`, ends a key in no quotes of its own.
+fn ends_a_key(value: &str, at: usize, c: char) -> bool {
+    matches!(c, '&' | '#' | '"' | '\'' | '`' | '<' | '>' | '\\' | ';' | ')' | '|') || c.is_whitespace() || (c == '%' && matches!(value.as_bytes().get(at + 1..at + 3), Some(b"26" | b"23")))
+}
+
+/// The length of the quote `bytes` starts with, escaped however deep
+/// (`"`, `\"`, `\\\"`), and which it is.
+fn quote(bytes: &[u8]) -> Option<(usize, u8)> {
+    let escapes = bytes.iter().take_while(|b| **b == b'\\').count();
+    bytes.get(escapes).filter(|b| matches!(b, b'"' | b'\'')).map(|mark| (escapes + 1, *mark))
+}
+
+/// The length of the spaces, tabs and colour codes `bytes` starts with, and
+/// whether any is a space or a tab.
+fn gap(bytes: &[u8]) -> (usize, bool) {
+    let (mut at, mut blank) = (0, false);
+    loop {
+        at += colours(&bytes[at..]);
+        if !matches!(bytes.get(at), Some(b' ' | b'\t')) {
+            return (at, blank);
+        }
+        at += 1;
+        blank = true;
+    }
+}
+
+/// The length of the colour codes ([`ends_in_colour`]) `bytes` starts with.
+fn colours(bytes: &[u8]) -> usize {
+    let mut at = 0;
+    while bytes[at..].starts_with(b"\x1b[") {
+        let code = at + 2 + bytes[at + 2..].iter().take_while(|b| b.is_ascii_digit() || matches!(b, b';' | b':')).count();
+        if !matches!(bytes.get(code), Some(b'm' | b'K')) {
+            break;
+        }
+        at = code + 1;
+    }
+    at
+}
+
+/// Every JWT that is a sandbox's own token ([`is_box_token`]), and no other.
+fn box_jwts(text: &str) -> Vec<(usize, usize)> {
+    let bytes = text.as_bytes();
+    let run = |from: usize| from + bytes[from..].iter().take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')).count();
+    each(|from| {
+        let mut at = from;
+        loop {
+            at += bytes[at..].windows(JWT_PART.len()).position(|w| w == JWT_PART)?;
+            // One that starts later in the same run has the same parts after
+            // it, so the run is read once, however many are in it.
+            let head = run(at);
+            let claims = head + 1;
+            if bytes.get(head) != Some(&b'.') || !bytes[claims..].starts_with(JWT_PART) {
+                at = head;
+                continue;
+            }
+            let signature = run(claims) + 1;
+            if bytes.get(signature - 1) == Some(&b'.') && run(signature) > signature && is_box_token(&bytes[claims..signature - 1]) {
+                return Some((at, run(signature)));
+            }
+            at = claims;
+        }
+    })
+}
+
+/// Whether `claims`, a JWT's middle part, says it is the token of one
+/// boat.dev sandbox: its `type` is `box-scoped`, or its `scope` is `host`
+/// and it names a sandbox (`bx_...`). A program's own JWT says neither.
+fn is_box_token(claims: &[u8]) -> bool {
+    let Some(serde_json::Value::Object(claims)) = base64url(claims).and_then(|json| serde_json::from_slice(&json).ok()) else { return false };
+    let says = |claim: &str, what: &str| claims.get(claim).and_then(serde_json::Value::as_str) == Some(what);
+    let a_box = |said: &str| said.strip_prefix("bx_").is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric()));
+    says("type", "box-scoped") || (says("scope", "host") && claims.values().filter_map(serde_json::Value::as_str).any(a_box))
+}
+
+/// What `text`, base64url with no padding, holds.
+fn base64url(text: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() / 4 * 3 + 2);
+    let (mut held, mut bits) = (0u32, 0u32);
+    for b in text {
+        let six = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'-' => 62,
+            b'_' => 63,
+            _ => return None,
+        };
+        held = (held << 6) | u32::from(six);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((held >> bits) as u8);
+            held &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
+}
+
+/// How much of `text`, the start of something still being printed, is cut
+/// ([`redact`]) as it would be with whatever comes after it: a key may
+/// still be on its way from there on, so what follows waits. All of it, but
+/// where its last word (its last line, for an `ASCII_TOKEN`) holds what
+/// stands before a key, or ends in a part of it.
+///
+/// Read as bytes, as what was printed may be cut inside a character.
+pub fn settled(text: &[u8]) -> usize {
+    let line = text.iter().rposition(|b| matches!(b, b'\n' | b'\r')).map_or(0, |at| at + 1);
+    let word = |end: usize| text[line..end].iter().rposition(u8::is_ascii_whitespace).map_or(line, |at| line + at + 1);
+    if let Some(at) = find_ci(&text[line..], BOX_TOKEN) {
+        return word(line + at);
+    }
+    let start = word(text.len());
+    let last = &text[start..];
+    let holds = [&b"_token"[..], b"%5ftoken"].iter().any(|mark| find_ci(last, mark).is_some());
+    // A download link's `/d/`, whole or cut short, however its slashes are
+    // written.
+    let link = || {
+        (0..last.len()).any(|at| {
+            slash(&last[at..]).is_some_and(|len| match &last[at + len..] {
+                [] | [b'd'] => true,
+                [b'd', rest @ ..] => slash(rest).is_some(),
+                _ => false,
+            })
+        })
+    };
+    let jwt = last.windows(JWT_PART.len()).any(|w| w == JWT_PART);
+    // An address whose user part may still end in an `@`, or one cut inside
+    // its `://`.
+    let address = || {
+        if last.ends_with(b":") || last.ends_with(b":/") {
+            return true;
+        }
+        let mut from = 0;
+        while let Some(at) = find_ci(&last[from..], b"://") {
+            from += at + 3;
+            let slashes = last[from..].iter().take_while(|b| **b == b'/').count();
+            if !last[from + slashes..].iter().any(|b| matches!(b, b'/' | b'?' | b'#')) {
+                return true;
+            }
+        }
+        false
+    };
+    // Cut inside a mark, however little of it came: what is shown is not
+    // read again once the hub restarts, so its rest would stand for nothing.
+    let begins = |mark: &[u8]| (1..mark.len()).any(|n| ends_ci(last, &mark[..n]) && starts_a_name(&last[..last.len() - n]));
+    let begun = || {
+        [BOX_TOKEN, b"_token", b"%5ftoken"].iter().any(|mark| begins(mark))
+            || escape_begun(last)
+            || (1..JWT_PART.len()).any(|n| last.ends_with(&JWT_PART[..n]) && starts_a_name(&last[..last.len() - n]))
+    };
+    if holds || jwt || address() || link() || begun() {
+        start
+    } else {
+        text.len()
+    }
+}
+
+/// Whether `bytes` ends inside an escape a name may start after
+/// ([`starts_a_name`]): the rest of it alone would read as a letter or a
+/// digit of a longer name.
+fn escape_begun(bytes: &[u8]) -> bool {
+    let cut = |lead: &[u8], digits: usize| {
+        (0..digits).any(|n| bytes.len() >= n && bytes[bytes.len() - n..].iter().all(u8::is_ascii_hexdigit) && bytes[..bytes.len() - n].ends_with(lead))
+    };
+    bytes.ends_with(b"\\") || colour_begun(bytes) > 0 || cut(b"%", 2) || cut(b"\\x", 2) || cut(b"\\u", 4)
+}
+
+/// The length of the colour code `bytes` is cut inside of, if it is.
+fn colour_begun(bytes: &[u8]) -> usize {
+    let numbers = bytes.iter().rev().take_while(|b| b.is_ascii_digit() || matches!(b, b';' | b':')).count();
+    if bytes[..bytes.len() - numbers].ends_with(b"\x1b[") {
+        numbers + 2
+    } else {
+        usize::from(bytes.ends_with(b"\x1b"))
+    }
+}
+
+/// `text` cut ([`redact_with`]) as what follows `before`, the end of what
+/// was shown already (cut itself): a mark that starts there and ends in
+/// `text` is seen whole, and so is a longer name that only ends as one does.
+pub fn redact_after<H: AsRef<[u8]>>(before: &str, text: &str, hidden: &[H]) -> String {
+    said_after(before, text, hidden, false)
+}
+
+/// As [`redact_after`], for a `text` that is let go of before all of it
+/// came: a key whose value has begun at its end, though it may not be told
+/// for one yet (half of a password, with no `@` after it), is cut too. One
+/// only named so far is not, nor is an address that is just a host's.
+pub fn redact_unfinished<H: AsRef<[u8]>>(before: &str, text: &str, hidden: &[H]) -> String {
+    said_after(before, text, hidden, true)
+}
+
+fn said_after<H: AsRef<[u8]>>(before: &str, text: &str, hidden: &[H], unfinished: bool) -> String {
+    let both = format!("{before}{text}");
+    let mut marked = Marked::of(&both);
+    marked.cut_keys();
+    let mut found = exactly(&both, hidden);
+    if unfinished {
+        found.extend(begun(&both).map(|at| (at, both.len())));
+    }
+    if !found.is_empty() {
+        marked.cut_whole(found);
+        // What only reads as a key once those are gone (a `/` in a password).
+        marked.cut_keys();
+    }
+    marked.said_from(before.len())
+}
+
+/// Letters enough for any key to be told by: put where one may go on.
+const MORE: &str = "xxxxxxxxxxxxxxxxxxxxxxxx";
+
+/// The key that `text` ends inside of, `more` coming next: what a colour
+/// code or an escape it is cut inside of will stand for is not known yet, so
+/// it is left out.
+fn reaches(text: &str, more: &str) -> Option<Cut> {
+    let whole = text[..text.len() - colour_begun(text.as_bytes())].trim_end_matches('\\');
+    cuts(&format!("{whole}{more}")).into_iter().find(|cut| cut.start < whole.len() && cut.end >= whole.len())
+}
+
+/// Where a key whose value has begun by the end of `text` starts, told by
+/// what would make it one ([`redact_unfinished`]).
+fn begun(text: &str) -> Option<usize> {
+    let goes_on = ["", "\"", "'", "\\\""].into_iter().filter_map(|close| reaches(text, &format!("{MORE}{close}")).filter(|cut| cut.end > text.len()).map(|cut| cut.start));
+    let user = reaches(text, "@").filter(|cut| cut.said == USER && !is_host(&text[cut.start..])).map(|cut| cut.start);
+    // A JWT says what it is only once it is whole.
+    let bytes = text.as_bytes();
+    let run = bytes.len() - bytes.iter().rev().take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')).count();
+    let jwt = bytes[run..].windows(JWT_PART.len()).position(|w| w == JWT_PART).map(|at| run + at);
+    goes_on.chain(user).chain(jwt).min()
+}
+
+/// Whether `said`, all that came of an address past its `://`, is a host as
+/// it is written out, with a port or none (`localhost:3000`, `10.0.0.1`,
+/// `docs.example.com`), rather than a user name or a token.
+fn is_host(said: &str) -> bool {
+    let (host, port) = said.split_once(':').unwrap_or((said, ""));
+    let labels: Vec<&str> = host.split('.').collect();
+    let named = labels.iter().all(|label| !label.is_empty() && label.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'));
+    let last = labels[labels.len() - 1];
+    let ends_as_one = (labels.len() > 1 && last.len() > 1 && last.bytes().all(|b| b.is_ascii_lowercase())) || (labels.len() == 4 && labels.iter().all(|label| label.parse::<u8>().is_ok()));
+    port.len() <= 5 && port.bytes().all(|b| b.is_ascii_digit()) && (host == "localhost" || (named && ends_as_one))
+}
+
+/// A key cut before all of it came: what tells where it ends, never any of
+/// the key.
+#[derive(Clone, Debug)]
+pub struct OpenKey {
+    /// What stands before its value, some letters in the value's place, and
+    /// the escape or the colour code it was cut inside of.
+    so_far: String,
+}
+
+impl OpenKey {
+    /// How much of what stands before a value is kept.
+    const LEAD: usize = 64;
+
+    /// The key `text` ends inside of, if it does.
+    pub fn at_end(text: &str) -> Option<OpenKey> {
+        let inside = |text: &str| reaches(text, MORE).filter(|cut| cut.end > text.len());
+        let start = inside(text)?.start;
+        let mut from = start.saturating_sub(OpenKey::LEAD);
+        while !text.is_char_boundary(from) {
+            from += 1;
+        }
+        let bytes = text.as_bytes();
+        let code = bytes.len() - colour_begun(bytes);
+        let escapes = bytes[start.min(code)..code].iter().rev().take_while(|b| **b == b'\\').count();
+        let so_far = format!("{}{MORE}{}", &text[from..start], &text[code - escapes..]);
+        Some(if inside(&so_far).is_some() { OpenKey { so_far } } else { OpenKey::unnamed() })
+    }
+
+    /// One nothing is known of: it ends where a key in no quotes does.
+    fn unnamed() -> OpenKey {
+        OpenKey { so_far: format!("_token={MORE}") }
+    }
+
+    /// The key that `shown`, the end of what was shown (cut itself), may
+    /// still be inside of: where it ends in a cut. None for the user part of
+    /// an address, which is told by its `@`, given what was shown before it.
+    pub fn after(shown: &str) -> Option<OpenKey> {
+        let before = shown.strip_suffix(HIDDEN)?;
+        let begun = format!("{before}{MORE}");
+        if reaches(&begun, "@").is_some_and(|cut| cut.said == USER) {
+            return None;
+        }
+        Some(OpenKey::at_end(&begun).unwrap_or_else(OpenKey::unnamed))
+    }
+
+    /// How much of `more`, what comes next, is still the key: none, where
+    /// all of it is and the key goes on.
+    pub fn ends_in(&mut self, more: &str) -> Option<usize> {
+        if more.is_empty() {
+            return None;
+        }
+        let known = self.so_far.len();
+        let text = format!("{}{more}", self.so_far);
+        if reaches(&text, MORE).is_some_and(|cut| cut.start < known && cut.end > text.len()) {
+            *self = OpenKey::at_end(&text).unwrap_or_else(OpenKey::unnamed);
+            return None;
+        }
+        Some(cuts(&text).iter().rev().find(|cut| cut.start < known).map_or(0, |cut| cut.end.saturating_sub(known)))
+    }
+}
+
+/// The token of every `/d/<hub_id>/<token>`, its slashes plain,
+/// percent-encoded (`%2F`) or JSON-escaped (`\/`).
+fn link_tokens(text: &str) -> Vec<(usize, usize)> {
+    let bytes = text.as_bytes();
+    each(|from| (from..bytes.len()).filter(|&i| matches!(bytes[i], b'/' | b'%' | b'\\')).find_map(|i| link_token_at(bytes, i)))
 }
 
 /// Where the token of the download link whose `/d/` starts at `at` is.
@@ -200,6 +821,14 @@ fn slash(bytes: &[u8]) -> Option<usize> {
 
 fn starts_ci(bytes: &[u8], what: &[u8]) -> bool {
     bytes.get(..what.len()).is_some_and(|head| head.eq_ignore_ascii_case(what))
+}
+
+fn ends_ci(bytes: &[u8], what: &[u8]) -> bool {
+    bytes.len() >= what.len() && bytes[bytes.len() - what.len()..].eq_ignore_ascii_case(what)
+}
+
+fn find_ci(bytes: &[u8], what: &[u8]) -> Option<usize> {
+    bytes.windows(what.len()).position(|w| w.eq_ignore_ascii_case(what))
 }
 
 #[cfg(test)]
@@ -269,6 +898,362 @@ mod tests {
         }
     }
 
+    /// No secret of the job's own.
+    const NONE: &[&str] = &[];
+
+    fn base64url_of(text: &str) -> String {
+        const DIGITS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        text.as_bytes()
+            .chunks(3)
+            .flat_map(|three| {
+                let held = three.iter().fold(0u32, |held, b| (held << 8) | u32::from(*b)) << (8 * (3 - three.len()));
+                (0..=three.len()).map(move |n| char::from(DIGITS[(held >> (18 - 6 * n) & 63) as usize]))
+            })
+            .collect()
+    }
+
+    /// A JWT that says `claims`, its signature made up.
+    fn jwt(claims: &str) -> String {
+        format!("{}.{}.c2lnbmF0dXJl-_x", base64url_of(r#"{"alg":"HS256","typ":"JWT"}"#), base64url_of(claims))
+    }
+
+    fn box_jwt() -> String {
+        jwt(r#"{"sub":"bx_0example","type":"box-scoped","scope":"host","exp":1800000000}"#)
+    }
+
+    /// Every way a sandbox's own token is given its name, and what it is
+    /// said as: a token of any kind, not only a JWT.
+    #[test]
+    fn a_sandboxs_own_token_is_cut_by_its_name_however_it_is_given() {
+        for token in ["abc123", "asc_live-0123.ABC~def+/=", &box_jwt()] {
+            for (before, after) in [
+                ("ASCII_TOKEN=", ""),
+                ("ASCII_TOKEN=", "\nHOME=/root"),
+                ("PATH=/bin\nASCII_TOKEN=", "\r\nHOME=/root"),
+                ("ascii_token=", " x"),
+                ("export ASCII_TOKEN=", "; env"),
+                ("declare -x ASCII_TOKEN=\"", "\""),
+                ("export ASCII_TOKEN='", "' && env"),
+                ("ASCII_TOKEN=$'", "' env"),
+                ("a\0ASCII_TOKEN=", "\0HOME=/root"),
+                // An environment said in a query, or in a text of its own.
+                ("https://h/?ASCII_TOKEN=", "&x=1"),
+                ("e=%26ASCII_TOKEN%3D", "%26x%3D1"),
+                (r#"{"env":"A=1\nASCII_TOKEN="#, r#"\nHOME=/root"}"#),
+                // JSON, plain, spaced, in a text of its own, and in one in that.
+                (r#"{"ASCII_TOKEN":""#, r#"","HOME":"/root"}"#),
+                (r#"  "ASCII_TOKEN": ""#, r#"","#),
+                (r#""{\"ASCII_TOKEN\":\""#, r#"\",\"HOME\":\"/root\"}""#),
+                (r#"\\\"ASCII_TOKEN\\\": \\\""#, r#"\\\"}"#),
+                (r#"{"v":"ASCII_TOKEN\u003d"#, r#""}"#),
+                // YAML, a header, a program's own source.
+                ("ASCII_TOKEN: ", ""),
+                ("ASCII_TOKEN: \"", "\""),
+                ("  - ASCII_TOKEN: '", "'"),
+                ("{'ASCII_TOKEN': '", "', 'HOME': '/root'}"),
+                ("ASCII_TOKEN = \"", "\""),
+                ("ASCII_TOKEN := ", " x"),
+                ("[ASCII_TOKEN] => x \"ASCII_TOKEN\" => \"", "\""),
+                ("{ ASCII_TOKEN: ", ", HOME }"),
+                // In colour, as `grep --color` says it.
+                ("\x1b[1mASCII_TOKEN=", ""),
+                ("\x1b[01;31m\x1b[KASCII_TOKEN\x1b[m\x1b[K=", "\n"),
+                ("\x1b[32mASCII_TOKEN\x1b[0m: \x1b[33m", "\x1b[0m"),
+                ("\x1b[34;1m\"ASCII_TOKEN\"\x1b[0m\x1b[1;39m:\x1b[0m \x1b[0;32m\"", "\"\x1b[0m"),
+                ("MY_ASCII_TOKEN=", ""),
+                // Cut short, with no quote to close it.
+                ("\"ASCII_TOKEN\": \"", ""),
+            ] {
+                let (text, said) = (format!("{before}{token}{after}"), format!("{before}{HIDDEN}{after}"));
+                assert_eq!(redact(&text), said, "{text}");
+                assert_eq!(redact(&said), said, "cut again: {text}");
+            }
+        }
+        // More than one, and a value in quotes with what no token has in it.
+        assert_eq!(redact("ASCII_TOKEN=a ASCII_TOKEN=b"), "ASCII_TOKEN=[redacted] ASCII_TOKEN=[redacted]");
+        assert_eq!(redact(r#"ASCII_TOKEN="a b\"c;d" x"#), r#"ASCII_TOKEN="[redacted]" x"#);
+    }
+
+    /// `grep --color` parts a value anywhere, in quotes or not: all of it is
+    /// cut, and the colours around it kept.
+    #[test]
+    fn a_sandboxs_token_in_colours_is_cut_whole() {
+        const ON: &str = "\x1b[01;31m\x1b[K";
+        const OFF: &str = "\x1b[m\x1b[K";
+        for (text, said) in [
+            (format!("ASCII_TOKEN=\"{ON}opaque{OFF}\" x"), format!("ASCII_TOKEN=\"{ON}[redacted]{OFF}\" x")),
+            (format!("ASCII_TOKEN=\"opa{ON}que{OFF}-t0ken\" x"), "ASCII_TOKEN=\"[redacted]\" x".into()),
+            (format!("ASCII_TOKEN='opa{ON}que{OFF}' x"), format!("ASCII_TOKEN='[redacted]{OFF}' x")),
+            (format!("ASCII_TOKEN=opa{ON}que{OFF}-t0ken x"), "ASCII_TOKEN=[redacted] x".into()),
+            (format!("ASCII_TOKEN={ON}opa{OFF}que{ON}\ny"), format!("ASCII_TOKEN={ON}[redacted]{ON}\ny")),
+            (format!("{{\"ASCII_TOKEN\": \"{ON}opa{OFF}que\", \"x\": 1}}"), format!("{{\"ASCII_TOKEN\": \"{ON}[redacted]\", \"x\": 1}}")),
+            (format!("{{ASCII_TOKEN: opaque{OFF}, x}}"), format!("{{ASCII_TOKEN: [redacted]{OFF}, x}}")),
+            (format!(r#"{{\"ASCII_TOKEN\":\"opa{ON}que{OFF}\"}}"#), format!(r#"{{\"ASCII_TOKEN\":\"[redacted]{OFF}\"}}"#)),
+            // A variable, coloured, is none still.
+            (format!("ASCII_TOKEN=\"{ON}$X{OFF}\""), format!("ASCII_TOKEN=\"{ON}$X{OFF}\"")),
+        ] {
+            assert_eq!(redact(&text), said, "{text:?}");
+            assert_eq!(redact(&said), said, "cut again: {text:?}");
+        }
+    }
+
+    /// In a string within a string, only the quote that closes the value at
+    /// its own depth ends it: no escape in it does.
+    #[test]
+    fn a_sandboxs_token_ends_only_at_the_quote_that_closes_it() {
+        for (text, said) in [
+            (r#"{\"ASCII_TOKEN\":\"abc\/def\",\"x\":1}"#, r#"{\"ASCII_TOKEN\":\"[redacted]\",\"x\":1}"#),
+            (r#"{\"ASCII_TOKEN\":\"abc\\ndef\"}"#, r#"{\"ASCII_TOKEN\":\"[redacted]\"}"#),
+            (r#"{\"ASCII_TOKEN\":\"abc\u003ddef\"}"#, r#"{\"ASCII_TOKEN\":\"[redacted]\"}"#),
+            (r#"{\"ASCII_TOKEN\":\"abc\\\"def\"}"#, r#"{\"ASCII_TOKEN\":\"[redacted]\"}"#),
+            (r#"{\"ASCII_TOKEN\":\"abc\\\\\",\"x\":1}"#, r#"{\"ASCII_TOKEN\":\"[redacted]\",\"x\":1}"#),
+            (r#"\\\"ASCII_TOKEN\\\":\\\"abc\\/d\\\\\\\"ef\\\"}"#, r#"\\\"ASCII_TOKEN\\\":\\\"[redacted]\\\"}"#),
+            (r#""ASCII_TOKEN":"abc\/d\"e'f\\","x""#, r#""ASCII_TOKEN":"[redacted]","x""#),
+            (r#"{\"ASCII_TOKEN\":\"\",\"x\":\"y\"}"#, r#"{\"ASCII_TOKEN\":\"\",\"x\":\"y\"}"#),
+            // In no quotes of its own, within JSON.
+            (r#"{"env":"ASCII_TOKEN=abc\/def\u003d\u003d\nHOME=/root"}"#, r#"{"env":"ASCII_TOKEN=[redacted]\nHOME=/root"}"#),
+            (r#"{"q":"ASCII_TOKEN=abc\u0026x=1"}"#, r#"{"q":"ASCII_TOKEN=[redacted]\u0026x=1"}"#),
+        ] {
+            assert_eq!(redact(text), said, "{text}");
+            assert_eq!(redact(said), said, "cut again: {text}");
+        }
+    }
+
+    /// A job's own secret and a key that share any of their letters: both
+    /// are cut whole, whichever begins in the other.
+    #[test]
+    fn a_secret_and_a_key_that_overlap_are_both_cut_whole() {
+        let token = box_jwt();
+        let jwt_line = format!("a {token} b");
+        for (text, hidden, said) in [
+            ("ASCII_TOKEN=k3y-rest x", vec!["k3y"], "ASCII_TOKEN=[redacted] x"),
+            ("https://h/f?_token=k3y-0&x=1", vec!["k3y"], "https://h/f?_token=[redacted]&x=1"),
+            ("https://h/f?_token=a-k3y&x=1", vec!["k3y&x"], "https://h/f?_token=[redacted]=1"),
+            // The secret takes in the key's name, or some of it.
+            ("PATH=/bin\nASCII_TOKEN=opaque\nx", vec!["PATH=/bin\nASCII"], "[redacted]_TOKEN=[redacted]\nx"),
+            ("ASCII_TOKEN=opaque x", vec!["TOKEN"], "ASCII_[redacted]=[redacted] x"),
+            (jwt_line.as_str(), vec![&token[..6]], "a [redacted] b"),
+            (jwt_line.as_str(), vec!["a eyJ"], "[redacted] b"),
+            // One of more than a line that begins in the value.
+            ("ASCII_TOKEN=opaque\nline2 x", vec!["que\nline2"], "ASCII_TOKEN=[redacted] x"),
+            ("ASCII_TOKEN=opaque\nline2 x", vec!["opaque\nline2"], "ASCII_TOKEN=[redacted] x"),
+            // Within an address's user part, or what hides its `@`.
+            ("https://bot:pa55@h/r", vec!["pa55"], "https://***@h/r"),
+            ("https://bot:p/w@h/r", vec!["p/w"], "https://***@h/r"),
+            // Two secrets that cross, and two that touch.
+            ("x abcdef y", vec!["abcd", "cdef"], "x [redacted] y"),
+            ("x abcabc y", vec!["abc", ""], "x [redacted][redacted] y"),
+            ("none here", vec!["k3y"], "none here"),
+        ] {
+            assert_eq!(redact_with(text, &hidden), said, "{text} {hidden:?}");
+            assert_eq!(redact(said), said, "cut again: {text}");
+        }
+    }
+
+    /// Each cut says where it is in the text as it was.
+    #[test]
+    fn each_cut_is_where_its_key_is() {
+        let text = format!("é _token=one {} https://u:p@h/?_token=two /d/{HUB}/{TOKEN} _token=https://u:p@h/_token=x", "y".repeat(100));
+        let cut = cuts(&text);
+        let keys: Vec<(&str, &str)> = cut.iter().map(|cut| (&text[cut.start..cut.end], cut.said)).collect();
+        assert_eq!(keys, [("one", HIDDEN), ("u:p", "***"), ("two", HIDDEN), (TOKEN, HIDDEN), ("https://u:p@h/_token=x", HIDDEN)]);
+        assert!(cuts("none").is_empty());
+    }
+
+    /// What is let go of unfinished shows no part of a value begun, and all
+    /// else.
+    #[test]
+    fn what_is_let_go_of_unfinished_shows_no_part_of_a_key() {
+        let link = format!("/d/{HUB}/{}", &TOKEN[..5]);
+        for (text, said) in [
+            ("Serving on http://localhost:3000", "Serving on http://localhost:3000"),
+            ("at http://127.0.0.1:80", "at http://127.0.0.1:80"),
+            ("at https://docs.example.com", "at https://docs.example.com"),
+            ("go https:", "go https:"),
+            ("go https://", "go https://"),
+            ("x ASCII_TOK", "x ASCII_TOK"),
+            ("x ASCII_TOKEN=", "x ASCII_TOKEN="),
+            ("h?_tok", "h?_tok"),
+            ("ssh://git", "ssh://git"),
+            ("https://u:pa", "https://[redacted]"),
+            ("https://ghp_abc", "https://[redacted]"),
+            ("https://bot:123456", "https://[redacted]"),
+            ("env ASCII_TOKEN=opaque-", "env ASCII_TOKEN=[redacted]"),
+            ("ASCII_TOKEN=\"opa que\x1b[0", "ASCII_TOKEN=\"[redacted]"),
+            ("h?_token=\"ab", "h?_token=\"[redacted]"),
+            ("h _token==abc", "h _token==[redacted]"),
+            ("a eyJhbGci", "a [redacted]"),
+            (link.as_str(), link.replace(&TOKEN[..5], HIDDEN).as_str()),
+        ] {
+            assert_eq!(redact_unfinished("", text, NONE), said, "{text}");
+        }
+        assert_eq!(redact_unfinished("https://", "u:pa", NONE), "[redacted]");
+        assert_eq!(redact_unfinished("", "x secret ASCII_TOKEN=a", &["secret ASC"]), "x [redacted]II_TOKEN=[redacted]");
+    }
+
+    /// Where a key cut before its end does end, however little of it comes
+    /// at a time.
+    #[test]
+    fn a_key_cut_before_its_end_is_followed_to_it() {
+        for (begun, rest, left) in [
+            ("ASCII_TOKEN=abc", "de,f}g, x", " x"),
+            ("h?_token=abc", "de,f}g&x", "&x"),
+            ("ASCII_TOKEN=\"abc", "d, e; f\\\" g\" x", "\" x"),
+            ("{\\\"ASCII_TOKEN\\\": \\\"abc", "d\\/e\\\\nf\\\"} x", "\"} x"),
+            ("ASCII_TOKEN=abc", "d\x1b[01;31me\x1b[mf x", " x"),
+            ("ASCII_TOKEN=abc\x1b[0", "1;31mdef x", " x"),
+        ] {
+            for size in 1..=rest.len() {
+                let mut key = OpenKey::at_end(begun).expect(begun);
+                assert!(!format!("{key:?}").contains("abc"), "none of it is kept: {key:?}");
+                let mut at = 0;
+                let ended = loop {
+                    let end = (at + size).min(rest.len());
+                    match key.ends_in(&rest[at..end]) {
+                        Some(n) => break at + n,
+                        None => at = end,
+                    }
+                    assert!(at < rest.len(), "{begun} never ended, {size} at a time");
+                };
+                // A quote's own backslashes may go with the key.
+                assert!(rest[ended..].ends_with(left) && rest.len() - ended <= left.len() + 1, "{begun}, {size} at a time: {:?}", &rest[ended..]);
+            }
+        }
+        assert!(OpenKey::at_end("ASCII_TOKEN=abc x").is_none() && OpenKey::at_end("ASCII_TOKEN=").is_none());
+        // From what was shown of it alone.
+        for (shown, rest, left) in [("ASCII_TOKEN='[redacted]", "a b' x", "' x"), ("a [redacted]", "x.y z", " z"), ("_token=[redacted]", "\nx", "\nx")] {
+            let end = OpenKey::after(shown).expect(shown).ends_in(rest).expect(rest);
+            assert_eq!(&rest[end..], left, "{shown}");
+        }
+        assert!(OpenKey::after("https://[redacted]").is_none() && OpenKey::after("[redacted] ").is_none());
+    }
+
+    /// Where it is only named, or given what stands for a value, nothing is
+    /// cut.
+    #[test]
+    fn a_sandboxs_token_only_named_is_left() {
+        for text in [
+            "unset ASCII_TOKEN; env",
+            "unset ASCII_TOKEN\nmake",
+            "ASCII_TOKEN is not set",
+            "ASCII_TOKEN=",
+            "ASCII_TOKEN= ./run",
+            "ASCII_TOKEN=\"\" ./run",
+            "ASCII_TOKEN='' ./run",
+            "ASCII_TOKEN=$ASCII_TOKEN ./run",
+            "ASCII_TOKEN=${ASCII_TOKEN} ./run",
+            "ASCII_TOKEN=\"$ASCII_TOKEN\" ./run",
+            "ASCII_TOKEN=\"${ASCII_TOKEN}\" ./run",
+            "ASCII_TOKEN=$(cat token) ./run",
+            "echo ${ASCII_TOKEN:-none} ${ASCII_TOKEN:+set} ${ASCII_TOKEN=x}",
+            "[ -z \"$ASCII_TOKEN\" ] && [ \"$ASCII_TOKEN\" = \"\" ]",
+            "printf 'ASCII_TOKEN=%s\\n' \"$ASCII_TOKEN\"",
+            "ASCII_TOKEN=[redacted]",
+            "ASCII_TOKEN=*** \"ASCII_TOKEN\": \"***\"",
+            "ASCII_TOKEN=<token>",
+            "env | grep -v \"ASCII_TOKEN=\" | sort \"x\"",
+            "env | grep -v 'ASCII_TOKEN='; echo 'x'",
+            "os.environ[\"ASCII_TOKEN\"] or env.ASCII_TOKEN == other",
+            "const ASCII_TOKEN: &str = X; ASCII_TOKEN::new()",
+            "{\"ASCII_TOKEN\": null} {\"ASCII_TOKEN\": \"\"}",
+            // Other names.
+            "ASCII_TOKEN_FILE=/run/t ASCII_TOKENS=4 MYASCII_TOKEN=4096",
+        ] {
+            assert_eq!(redact(text), text);
+        }
+    }
+
+    /// A sandbox's own token is cut wherever it stands with no name; any
+    /// other JWT is left as it is.
+    #[test]
+    fn a_box_scoped_jwt_is_cut_alone_and_no_other_is() {
+        for claims in [
+            r#"{"sub":"bx_0example","type":"box-scoped","scope":"host","exp":1800000000}"#,
+            r#"{"type":"box-scoped"}"#,
+            r#"{"box":"bx_0example","scope":"host"}"#,
+        ] {
+            let token = jwt(claims);
+            for (before, after) in [("", ""), ("Authorization: Bearer ", "\n"), ("{\"value\":\"", "\"}"), ("token=", "&x"), ("(", ")."), ("\x1b[1m", "\x1b[0m"), ("eyJ.eyJ ", " eyJ"), ("eyJhIjoxfQ.", "")] {
+                let said = format!("{before}{HIDDEN}{after}");
+                assert_eq!(redact(&format!("{before}{token}{after}")), said, "{claims}");
+                assert_eq!(redact(&said), said);
+            }
+        }
+        for claims in [
+            r#"{"sub":"1234567890","name":"John Doe","iat":1516239022}"#,
+            r#"{"sub":"bx_0example"}"#,
+            r#"{"scope":"host"}"#,
+            r#"{"scope":"host","sub":"box_1"}"#,
+            r#"{"scope":"host","sub":"bx_"}"#,
+            r#"{"scope":"host openid","sub":"bx_0example"}"#,
+            r#"{"type":"access","scope":"read","note":"box-scoped"}"#,
+            r#"{"a":{"type":"box-scoped"}}"#,
+        ] {
+            let text = format!("Authorization: Bearer {}", jwt(claims));
+            assert_eq!(redact(&text), text, "{claims}");
+        }
+        // Not whole, or no JWT.
+        let token = box_jwt();
+        let unsigned = &token[..token.rfind('.').unwrap()];
+        for text in [unsigned.to_owned(), format!("{unsigned}."), format!("{unsigned}.."), "eyJ.eyJ.eyJ".into(), "eyJé.eyJ.x eyJ".into(), "eyJ.eyJé.x".into()] {
+            assert_eq!(redact(&text), text);
+        }
+    }
+
+    /// Text made to look like the start of a JWT all through is still read
+    /// in one pass.
+    #[test]
+    fn a_long_run_of_jwt_starts_is_read_once() {
+        for text in ["eyJ".repeat(200_000), "eyJ.".repeat(150_000), "ASCII_TOKEN".repeat(50_000)] {
+            let began = std::time::Instant::now();
+            assert_eq!(redact(&text), text);
+            assert!(began.elapsed() < std::time::Duration::from_secs(10), "{:?}", began.elapsed());
+        }
+    }
+
+    /// What is printed in pieces, each cut only as far as it is settled and
+    /// after what was shown, is said as the whole is, wherever it is parted.
+    #[test]
+    fn what_comes_in_pieces_is_cut_as_the_whole_is() {
+        let token = box_jwt();
+        let text = format!(
+            "a line e\nPATH=/bin:/usr ASCII_TOKEN={token} x\nASCII_TOKEN: \"a b\" MAX_TOKEN=4096\n{token}\tcurl https://h/f?_token=abc123&x=1 https://bot:pw@h/r http://localhost:3000/a/b\r/d/{HUB}/{TOKEN}/a.zip NEXT_TOKEN=1 \x1b[1m_token=c0lour h%3F_token%3Dp3rcent%26x a\\u0026_token=un1code r%2Fd/{HUB}\\/{TOKEN} \x1b[01;31mASCII_TOKEN\x1b[m: \x1b[32mgr33n\x1b[m done"
+        );
+        let want = redact(&text);
+        let secrets = ["abc123", "pw@", TOKEN, &token, "a b", "c0lour", "p3rcent", "un1code", "gr33n"];
+        for secret in secrets {
+            assert!(!want.contains(secret), "{want}");
+        }
+        assert!(want.contains("MAX_TOKEN=4096") && want.contains("NEXT_TOKEN=1"), "{want}");
+        let bytes = text.as_bytes();
+        for at in 0..=bytes.len() {
+            let settled = settled(&bytes[..at]);
+            assert!(settled <= at);
+            let first = redact(&text[..settled]);
+            assert!(want.starts_with(&first), "parted at {at}: {first}");
+            let shown = &first[first.rfind(char::is_whitespace).map_or(0, |at| at + 1)..];
+            assert_eq!(first.clone() + &redact_after(shown, &text[settled..], NONE), want, "parted at {at}");
+            // Read on with nothing of what was shown, as a hub that
+            // restarted does: a name may be taken for a mark, never a key
+            // for none.
+            let rest = redact(&text[settled..]);
+            for secret in secrets {
+                assert!(!rest.contains(secret), "restarted at {at}: {secret} in {rest}");
+            }
+        }
+    }
+
+    /// A word that starts no key is shown at once, with no space after it.
+    #[test]
+    fn only_what_may_be_a_key_waits() {
+        for text in ["", "hello", "....", "Password: ", "one", "done", "src/lib.rs", "http://localhost:3000/x", "MAX_", "data", "x = 1", "https", "true", "1;31", "\x1b[1m", "%3F"] {
+            assert_eq!(settled(text.as_bytes()), text.len(), "{text}");
+        }
+        for (text, waits) in [("x ASCII_TOK", "ASCII_TOK"), ("x ASCII_TOKEN = \"a b", "ASCII_TOKEN = \"a b"), ("x\nh?_token=a", "h?_token=a"), ("go https://u:p", "https://u:p"), ("x eyJ", "eyJ"), ("x=ey", "x=ey"), ("ls /d", "/d"), ("is a", "a"), ("h?_", "h?_"), ("src/", "src/"), ("a https:", "https:"), ("a https:/", "https:/"), ("\x1b[1;3", "\x1b[1;3"), ("a 5%3", "5%3"), ("x\\u00", "x\\u00"), ("x r%2Fd/", "r%2Fd/")] {
+            assert_eq!(&text[settled(text.as_bytes())..], waits, "{text}");
+        }
+    }
+
     /// What holds no key is left word for word.
     #[test]
     fn ordinary_commands_are_left_as_they_are() {
@@ -317,14 +1302,23 @@ mod tests {
         assert_eq!(redact("https://a-_token=x/y;z@h"), "https://***@h");
     }
 
+    fn floor(text: &str, mut at: usize) -> usize {
+        while !text.is_char_boundary(at) {
+            at -= 1;
+        }
+        at
+    }
+
     /// Over any mix of the pieces it reads: never a panic, and what is cut
     /// once stays as it is.
     #[test]
     fn cutting_again_changes_nothing() {
         let link = format!("/d/{HUB}/{TOKEN}");
+        let token = box_jwt();
         let pieces: Vec<&str> = vec![
             "_token=", "_TOKEN%3D", "%5ftoken=", "abc12345", "[redacted]", "***", "$", "\"", "'", "\\", "\\\"", "&", "%26", "%", "%2", ";", ")", "|", " ", "\n", "://", "https://", "@", ":", "/", "//", "?", "#", "=",
             "é", "😀", "%3f", "%41", "\\u0026", "\\u0041", "\\n", "\x1b[1m", "m", "MAX", "-", "==", "/d/", "%2Fd%2F", HUB, TOKEN, &link, "d", "_", "ssh://", "file://",
+            "ASCII_TOKEN", "ascii_token=", "\"ASCII_TOKEN\": \"", "\\\"ASCII_TOKEN\\\":\\\"", "%3D", " = ", "=>", ":=", "\\u003d", "}", "]", ",", "null", "\x1b[K", "${", "eyJ", ".", &token, "\0", "\r",
         ];
         let mut seed: u64 = 0x5eed_1234_abcd_ef01;
         let mut next = || {
@@ -335,6 +1329,29 @@ mod tests {
             let text: String = (0..next() % 9 + 1).map(|_| pieces[next() % pieces.len()]).collect();
             let once = redact(&text);
             assert_eq!(redact(&once), once, "{text:?}");
+            // Each cut is a piece of its own, and they say what is said.
+            let (mut said, mut at) = (String::new(), 0);
+            for cut in cuts(&text) {
+                assert!(at <= cut.start && cut.start < cut.end, "{text:?}: {cut:?}");
+                said += &text[at..cut.start];
+                said += cut.said;
+                at = cut.end;
+            }
+            assert_eq!(said + &text[at..], once, "{text:?}");
+            // No key stands on more than one line.
+            let by_line: String = text.split_inclusive('\n').map(redact).collect();
+            assert_eq!(by_line, once, "{text:?}");
+            // What was settled stays as it is, whatever comes next.
+            let at = floor(&text, next() % (text.len() + 1));
+            let end = settled(&text.as_bytes()[..at]);
+            let first = redact(&text[..end]);
+            // But the first letters of a JWT glued to a word ([`settled`]).
+            assert!(once.starts_with(first.trim_end_matches(['e', 'y'])), "{text:?} parted at {at}: {first:?}, not {once:?}");
+            // Nor is a key whose start was shown given after a restart.
+            if !once.contains(TOKEN) {
+                let rest = redact(&text[end..]);
+                assert!(!rest.contains(TOKEN), "{text:?} restarted at {at}: {rest:?}");
+            }
         }
     }
 }

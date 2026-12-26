@@ -184,7 +184,8 @@ async fn a_jobs_output_is_read_after_the_hub_restarts() {
 
 /// A hub told to restart writes what a running job printed last before it
 /// goes: the hub that comes back reads on from where a reader had read,
-/// nothing missed.
+/// nothing missed. A last word with nothing after it is written too, and a
+/// key it had half of is not.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_hub_that_restarts_in_order_loses_nothing_a_running_job_printed() {
     let scratch = Scratch::new("job-output-drain");
@@ -207,8 +208,10 @@ async fn a_hub_that_restarts_in_order_loses_nothing_a_running_job_printed() {
     says(&mut node, &job, vec![JobOutKind::Started, printed(JobStream::Stdout, "one\n")]).await;
     let store = JobOutputStore::open(&config.job_output_path()).unwrap();
     wait("the first print on disk", SOON, || store.stands(job.as_str()).unwrap().filter(|s| s.total_end == 4));
+    let served = job_on(&mut member, &mut node, &me, "npm run dev").await;
     // Sent, and the hub told to restart at once: taken in as it drains.
     says(&mut node, &job, vec![printed(JobStream::Stdout, "two\n")]).await;
+    says(&mut node, &served, vec![JobOutKind::Started, printed(JobStream::Stdout, "Serving on http://localhost:3000"), printed(JobStream::Stderr, "env ASCII_TOKEN=opaque-")]).await;
     drop(member);
     let node_side = async {
         while node.next(Duration::from_secs(10)).await.is_ok() {}
@@ -222,6 +225,17 @@ async fn a_hub_that_restarts_in_order_loses_nothing_a_running_job_printed() {
     let read = output(&mut member, &job, 4);
     assert_eq!(read["state"], "running", "{read}");
     assert_eq!(printed_part(&read), json!({ "chunks": [{ "stream": "stdout", "text": "two\n" }], "next": 8, "end": 8, "dropped": false, "gone": null }), "{read}");
+    let read = output(&mut member, &served, 0);
+    let mut said: Vec<(&str, String)> = Vec::new();
+    for chunk in read["chunks"].as_array().unwrap() {
+        let (stream, text) = (chunk["stream"].as_str().unwrap(), chunk["text"].as_str().unwrap());
+        match said.iter_mut().find(|(of, _)| *of == stream) {
+            Some((_, all)) => all.push_str(text),
+            None => said.push((stream, text.to_owned())),
+        }
+    }
+    said.sort();
+    assert_eq!(said, [("stderr", "env ASCII_TOKEN=[redacted]".to_owned()), ("stdout", "Serving on http://localhost:3000".to_owned())], "{read}");
     drop(member);
     hub.stop().await;
 }

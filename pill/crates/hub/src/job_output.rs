@@ -74,8 +74,8 @@ pub const DISK_FULL_MAX_BYTES: u64 = 512 * 1024 * 1024;
 pub const COMPACT_BATCH_MOST: usize = 64;
 
 /// How much before a tail is read with it ([`tail_chunks`]): longer than a
-/// link and the key it carries.
-const TAIL_LEAD_BYTES: usize = 1024;
+/// link and the key it carries, and than a sandbox's own token.
+const TAIL_LEAD_BYTES: usize = 4096;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS job_output_meta (
@@ -447,10 +447,18 @@ pub fn slice_chunks<'a>(chunks: impl IntoIterator<Item = (u64, JobStream, &'a st
 /// `dropped`, and with a `grep`, `truncated` (not every matching line
 /// fit), and with a `cursor`, where the answer stands ([`OutputQuery`]).
 /// Memory and disk read through this alone, so both answer alike.
+///
+/// The user part of every address, every link's key and a sandbox's own
+/// token are cut from what is given ([`Cuts`]): output is cut as it is
+/// printed, but what was kept before it was is not. Every number (`after`,
+/// `max_bytes`, `next`, `end`) counts bytes as they are kept, so reading on
+/// from `next` never skips nor repeats any.
 pub fn read_chunks<'a>(chunks: impl IntoIterator<Item = (u64, JobStream, &'a str)>, end: u64, query: &OutputQuery) -> Value {
+    let chunks: Vec<(u64, JobStream, &str)> = chunks.into_iter().collect();
+    let cuts = &Cuts::of(&chunks);
     match (&query.grep, query.from) {
-        (None, JobOutputFrom::Head) if !query.cursor => head_bytes(chunks, end, query.after, query.max_bytes),
-        (None, JobOutputFrom::Tail) if !query.cursor => tail_bytes(chunks, end, query.max_bytes, None),
+        (None, JobOutputFrom::Head) if !query.cursor => head_bytes(chunks, end, query.after, query.max_bytes, cuts),
+        (None, JobOutputFrom::Tail) if !query.cursor => tail_bytes(chunks, end, query.max_bytes, None, cuts),
         // A thread's: what one stream printed in a row is one piece, however
         // many it came in, as each costs its JSON besides its text.
         (None, JobOutputFrom::Head) => {
@@ -463,7 +471,7 @@ pub fn read_chunks<'a>(chunks: impl IntoIterator<Item = (u64, JobStream, &'a str
             } else {
                 query.max_bytes
             };
-            let mut said = head_bytes(pieces(), end, query.after, most);
+            let mut said = head_bytes(pieces(), end, query.after, most, cuts);
             let next = said["next"].as_u64().unwrap_or(end);
             let more = next < end;
             said["more"] = json!(more);
@@ -479,7 +487,7 @@ pub fn read_chunks<'a>(chunks: impl IntoIterator<Item = (u64, JobStream, &'a str
             let pieces = || runs.iter().map(|(at, stream, text)| (*at, *stream, text.as_ref()));
             let most = if query.bounded { bounded_back(pieces().rev().map(|(_, stream, text)| (stream, text)), query.max_bytes).between_lines } else { query.max_bytes };
             // Its note steps back by the cap, never by the less this gave.
-            let mut said = tail_bytes(pieces(), end, most, Some(query.max_bytes));
+            let mut said = tail_bytes(pieces(), end, most, Some(query.max_bytes), cuts);
             if query.bounded {
                 // Its note on the earlier bytes: only where some are left out.
                 if let Some(earlier) = said["note"].as_str().map(str::to_owned) {
@@ -489,7 +497,7 @@ pub fn read_chunks<'a>(chunks: impl IntoIterator<Item = (u64, JobStream, &'a str
             said
         }
         (Some(matcher), from) => {
-            let mut said = grep_lines(chunks, end, query, matcher);
+            let mut said = grep_lines(chunks, end, query, matcher, cuts);
             if query.bounded && said["truncated"] == true {
                 said["note"] = json!(default_note(from));
             }
@@ -589,8 +597,79 @@ fn bounded_back<'a>(pieces: impl Iterator<Item = (JobStream, &'a str)>, most: us
     Fits { chars: most, between_lines: most }
 }
 
+/// A piece of what is kept that is said as something else.
+#[derive(Debug, PartialEq, Eq)]
+struct Cut {
+    /// Where it starts and ends, in bytes since the job's first.
+    at: u64,
+    end: u64,
+    /// What it is said as, where it starts.
+    said: &'static str,
+}
+
+/// Where what is kept holds a key ([`pill_proto::link_tokens::cuts`]), each
+/// alone, none crossing another, in the order they are kept. Found over a whole
+/// stream before any of it is taken, so a key that a page, or a chunk, ends
+/// in is cut in both.
+struct Cuts(Vec<Cut>);
+
+impl Cuts {
+    fn of(chunks: &[(u64, JobStream, &str)]) -> Cuts {
+        let mut cuts = Vec::new();
+        for stream in [JobStream::Stdout, JobStream::Stderr] {
+            let of_it = || chunks.iter().filter(|(_, of, _)| *of == stream);
+            let whole: String = of_it().map(|(_, _, text)| *text).collect();
+            let found = pill_proto::link_tokens::cuts(&whole);
+            if found.is_empty() {
+                continue;
+            }
+            // Each chunk, and where it starts in `whole`.
+            let places: Vec<(usize, u64, usize)> = of_it()
+                .scan(0, |from, (at, _, text)| {
+                    let place = (*from, *at, text.len());
+                    *from += text.len();
+                    Some(place)
+                })
+                .collect();
+            for cut in found {
+                let first = places.partition_point(|(start, _, len)| start + len <= cut.start);
+                for (n, (start, at, len)) in places[first..].iter().take_while(|(start, _, _)| *start < cut.end).enumerate() {
+                    let (from, to) = (cut.start.max(*start) - start, cut.end.min(start + len) - start);
+                    cuts.push(Cut { at: at + from as u64, end: at + to as u64, said: if n == 0 { cut.said } else { "" } });
+                }
+            }
+        }
+        cuts.sort_by_key(|cut| cut.at);
+        Cuts(cuts)
+    }
+
+    /// `text`, kept at `at`, as it is given: each cut in it said as it is
+    /// where it starts, and as nothing past that, so what is read in pages
+    /// says it once.
+    fn said<'a>(&self, at: u64, text: &'a str) -> std::borrow::Cow<'a, str> {
+        let end = at + text.len() as u64;
+        let first = self.0.partition_point(|cut| cut.end <= at);
+        let mut within = self.0[first..].iter().take_while(|cut| cut.at < end).peekable();
+        if within.peek().is_none() {
+            return text.into();
+        }
+        let mut out = String::with_capacity(text.len());
+        let mut from = 0;
+        for cut in within {
+            if cut.at >= at {
+                let start = (cut.at - at) as usize;
+                out.push_str(&text[from..start]);
+                out.push_str(cut.said);
+            }
+            from = (cut.end.min(end) - at) as usize;
+        }
+        out.push_str(&text[from..]);
+        out.into()
+    }
+}
+
 /// From byte `after`, up to `most` bytes.
-fn head_bytes<'a>(chunks: impl IntoIterator<Item = (u64, JobStream, &'a str)>, end: u64, after: u64, most: usize) -> Value {
+fn head_bytes<'a>(chunks: impl IntoIterator<Item = (u64, JobStream, &'a str)>, end: u64, after: u64, most: usize, cuts: &Cuts) -> Value {
     let mut chunks = chunks.into_iter().peekable();
     let first = chunks.peek().map_or(end, |c| c.0);
     let from = after.max(first);
@@ -620,7 +699,10 @@ fn head_bytes<'a>(chunks: impl IntoIterator<Item = (u64, JobStream, &'a str)>, e
         }
         given += stop - start;
         next = at + stop as u64;
-        out.push(json!({ "stream": stream, "text": &text[start..stop] }));
+        let said = cuts.said(at + start as u64, &text[start..stop]);
+        if !said.is_empty() {
+            out.push(json!({ "stream": stream, "text": said }));
+        }
         if stop < text.len() {
             break;
         }
@@ -637,7 +719,7 @@ fn head_bytes<'a>(chunks: impl IntoIterator<Item = (u64, JobStream, &'a str)>, e
 /// `truncated` says the same in every cursor read: this answer is not all
 /// the job printed. Here that is output before `start`; from the head,
 /// output past `next`.
-fn tail_bytes<'a>(chunks: impl IntoIterator<Item = (u64, JobStream, &'a str)>, end: u64, most: usize, cursor: Option<usize>) -> Value {
+fn tail_bytes<'a>(chunks: impl IntoIterator<Item = (u64, JobStream, &'a str)>, end: u64, most: usize, cursor: Option<usize>, cuts: &Cuts) -> Value {
     let chunks: Vec<(u64, JobStream, &str)> = chunks.into_iter().collect();
     let first = chunks.first().map_or(end, |c| c.0);
     let wanted = end.saturating_sub(most as u64);
@@ -653,7 +735,10 @@ fn tail_bytes<'a>(chunks: impl IntoIterator<Item = (u64, JobStream, &'a str)>, e
             continue;
         }
         given_from.get_or_insert(at + start as u64);
-        out.push(json!({ "stream": stream, "text": &text[start..] }));
+        let said = cuts.said(at + start as u64, &text[start..]);
+        if !said.is_empty() {
+            out.push(json!({ "stream": stream, "text": said }));
+        }
     }
     let mut said = json!({ "chunks": out, "next": end, "end": end, "dropped": first > wanted });
     if let Some(back) = cursor {
@@ -697,8 +782,9 @@ fn runs<'a>(chunks: impl IntoIterator<Item = (u64, JobStream, &'a str)>) -> Vec<
 
 /// The lines matching `query`'s `grep`: from the head, those from `after`
 /// on, until `max_bytes` (`next` where the first left out starts); from
-/// the tail, the newest that fit.
-fn grep_lines<'a>(chunks: impl IntoIterator<Item = (u64, JobStream, &'a str)>, end: u64, query: &OutputQuery, matcher: &LineMatcher) -> Value {
+/// the tail, the newest that fit. A line is matched as it is given, so no
+/// `grep` tells what a cut in it hides.
+fn grep_lines<'a>(chunks: impl IntoIterator<Item = (u64, JobStream, &'a str)>, end: u64, query: &OutputQuery, matcher: &LineMatcher, cuts: &Cuts) -> Value {
     let from = query.from;
     let runs = runs(chunks);
     let first = runs.first().map_or(end, |r| r.0);
@@ -721,7 +807,7 @@ fn grep_lines<'a>(chunks: impl IntoIterator<Item = (u64, JobStream, &'a str)>, e
         // reading on from `next` gives the rest of it.
         let mut line_start = text[..line_at].rfind('\n').map_or(0, |i| i + 1);
         for line in text[line_at..].split_inclusive('\n') {
-            let whole = &text[line_start..line_at + line.len()];
+            let whole = cuts.said(at + line_start as u64, &text[line_start..line_at + line.len()]);
             if matcher.is_match(whole.trim_end_matches(['\r', '\n'])) {
                 lines.push(Line { at: at + line_at as u64, stream: *stream, text: line });
             }
@@ -737,14 +823,14 @@ fn grep_lines<'a>(chunks: impl IntoIterator<Item = (u64, JobStream, &'a str)>, e
     };
     let mut given = 0usize;
     let mut truncated = false;
-    let mut taken: Vec<(JobStream, &str)> = Vec::new();
+    let mut taken: Vec<(JobStream, std::borrow::Cow<'_, str>)> = Vec::new();
     let (next, dropped) = match from {
         JobOutputFrom::Head => {
             let mut next = end;
             for (i, line) in lines.iter().enumerate() {
                 if given + line.text.len() <= most {
                     given += line.text.len();
-                    taken.push((line.stream, line.text));
+                    taken.push((line.stream, cuts.said(line.at, line.text)));
                     continue;
                 }
                 if given == 0 {
@@ -756,7 +842,7 @@ fn grep_lines<'a>(chunks: impl IntoIterator<Item = (u64, JobStream, &'a str)>, e
                     if stop == 0 {
                         stop = ceil_char(line.text, 1);
                     }
-                    taken.push((line.stream, &line.text[..stop]));
+                    taken.push((line.stream, cuts.said(line.at, &line.text[..stop])));
                     let rest = stop < line.text.len();
                     let later = lines.get(i + 1);
                     truncated = rest || later.is_some();
@@ -777,7 +863,7 @@ fn grep_lines<'a>(chunks: impl IntoIterator<Item = (u64, JobStream, &'a str)>, e
             for line in lines.iter().rev() {
                 if given + line.text.len() <= most {
                     given += line.text.len();
-                    taken.push((line.stream, line.text));
+                    taken.push((line.stream, cuts.said(line.at, line.text)));
                     continue;
                 }
                 truncated = true;
@@ -785,7 +871,7 @@ fn grep_lines<'a>(chunks: impl IntoIterator<Item = (u64, JobStream, &'a str)>, e
                     // One line longer than the cap: its end.
                     let start = ceil_char(line.text, line.text.len().saturating_sub(most));
                     if start < line.text.len() {
-                        taken.push((line.stream, &line.text[start..]));
+                        taken.push((line.stream, cuts.said(line.at + start as u64, &line.text[start..])));
                     }
                 }
                 break;
@@ -797,10 +883,10 @@ fn grep_lines<'a>(chunks: impl IntoIterator<Item = (u64, JobStream, &'a str)>, e
     // Lines of one stream in a row as one chunk, never two pieces glued
     // where no line ended between them.
     let mut out: Vec<(JobStream, String)> = Vec::new();
-    for (stream, text) in taken {
+    for (stream, text) in taken.into_iter().filter(|(_, text)| !text.is_empty()) {
         match out.last_mut() {
-            Some((last_stream, last)) if *last_stream == stream && last.ends_with('\n') => last.push_str(text),
-            _ => out.push((stream, text.to_owned())),
+            Some((last_stream, last)) if *last_stream == stream && last.ends_with('\n') => last.push_str(&text),
+            _ => out.push((stream, text.into_owned())),
         }
     }
     let out: Vec<Value> = out.into_iter().map(|(stream, text)| json!({ "stream": stream, "text": text })).collect();
@@ -1947,6 +2033,97 @@ mod tests {
         assert_eq!(said(&read(&chunks, end, json!({ "grep": "x" }))), [out("x1"), out("x2\n")]);
         let (chunks, end) = laid(0, &[(JobStream::Stdout, "x1\nx2")]);
         assert_eq!(said(&read(&chunks, end, json!({ "grep": "x" }))), [out("x1\nx2")]);
+    }
+
+    /// What was kept before output was cut as it is printed: every read cuts
+    /// a key in it, parted over chunks (another stream's between them) or
+    /// pages, and counts bytes as they are kept, so reading on from `next`,
+    /// from any byte and by any step, neither skips, repeats nor loops.
+    #[test]
+    fn a_key_kept_raw_is_cut_from_every_read_and_no_byte_is_lost() {
+        let token = "0paque-t0ken-0123456789";
+        let (chunks, end) = laid(
+            0,
+            &[
+                (JobStream::Stdout, "é one\nASCII_TOKEN=0paque-t0k"),
+                (JobStream::Stderr, "warn h?_token=k3y"),
+                (JobStream::Stdout, "en-0123456789\ntwo \"ASCII_TOKEN\": \"0paque-t0ken-0123456789\", \"h?_token=k3y&\"\n"),
+                (JobStream::Stderr, "-0 ok\n"),
+                (JobStream::Stdout, "last é"),
+            ],
+        );
+        let stdout = "é one\nASCII_TOKEN=[redacted]\ntwo \"ASCII_TOKEN\": \"[redacted]\", \"h?_token=[redacted]&\"\nlast é";
+        let of = |read: &Value, stream: &str| -> String { read["chunks"].as_array().unwrap().iter().filter(|c| c["stream"] == stream).filter_map(|c| c["text"].as_str()).collect() };
+        for ask in [read, read_thread] {
+            let whole = ask(&chunks, end, json!({ "after": 0, "max_bytes": 60_000 }));
+            assert_eq!((of(&whole, "stdout").as_str(), of(&whole, "stderr").as_str()), (stdout, "warn h?_token=[redacted] ok\n"));
+            assert_eq!((whole["next"].as_u64(), whole["end"].as_u64(), whole["dropped"].as_bool()), (Some(end), Some(end), Some(false)));
+            for step in [1, 2, 3, 7, 20, 64] {
+                let (mut after, mut out, mut err, mut reads) = (0, String::new(), String::new(), 0);
+                while after < end {
+                    let page = ask(&chunks, end, json!({ "after": after, "max_bytes": step }));
+                    let next = page["next"].as_u64().unwrap();
+                    assert!(next > after && page["end"] == end, "step {step} at {after}: {page}");
+                    out += &of(&page, "stdout");
+                    err += &of(&page, "stderr");
+                    (after, reads) = (next, reads + 1);
+                }
+                assert_eq!((out.as_str(), err.as_str()), (stdout, "warn h?_token=[redacted] ok\n"), "step {step}, {reads} reads");
+            }
+            for n in 1..=end {
+                for args in [json!({ "after": n }), json!({ "from": "tail", "max_bytes": n }), json!({ "grep": "two", "after": n }), json!({ "grep": "TOKEN", "from": "tail", "max_bytes": n })] {
+                    let said = ask(&chunks, end, args.clone()).to_string();
+                    for part in ["0paque", "t0k", "en-0", "0123", "789", "k3y", "-0 ok"] {
+                        assert!(!said.contains(part), "{args}: {part} in {said}");
+                    }
+                }
+            }
+        }
+        // A `grep` finds what is said, never what a cut hides.
+        assert_eq!(said(&read(&chunks, end, json!({ "grep": "\"[redacted]\"" }))).len(), 1);
+        for hidden in [token, "0paque", "t0ken", "k3y"] {
+            let read = read(&chunks, end, json!({ "grep": hidden }));
+            assert_eq!((&read["chunks"], &read["next"], &read["truncated"]), (&json!([]), &json!(end), &json!(false)), "{hidden}");
+        }
+        // From disk alike, as it was kept there.
+        let dir = Dir::new("kept-raw");
+        let store = JobOutputStore::open(&dir.db()).unwrap();
+        store.write(&ended_chunks("job_raw", 1, &chunks.iter().map(|(_, stream, text)| (*stream, *text)).collect::<Vec<_>>())).unwrap();
+        assert!(store.load("job_raw").unwrap().unwrap().chunks.iter().any(|c| c.text.contains(token)), "kept as it was");
+        assert_eq!(of(&store.read("job_raw", &OutputQuery::from_after(0)).unwrap().unwrap(), "stdout"), stdout);
+    }
+
+    /// Two keys far apart on one line are two cuts: a page gives what it
+    /// was asked for, never the whole line, and one that starts between the
+    /// two gives what stands there.
+    #[test]
+    fn keys_far_apart_on_one_line_are_cut_each_alone() {
+        let middle = "0123456789abcde ".repeat(8 * 1024);
+        let line = format!("{{\"u\":\"h?_token=k3y-one&\",\"m\":\"{middle}\",\"ASCII_TOKEN\":\"k3y-two\"}}\n");
+        let want = line.replace("k3y-one", "[redacted]").replace("k3y-two", "[redacted]");
+        // In one chunk, and in many.
+        let parts: Vec<(JobStream, &str)> = (0..line.len()).step_by(1000).map(|at| (JobStream::Stdout, &line[at..(at + 1000).min(line.len())])).collect();
+        for (chunks, end) in [laid(0, &[(JobStream::Stdout, line.as_str())]), laid(0, &parts)] {
+            let texts = |read: &Value| -> String { read["chunks"].as_array().unwrap().iter().filter_map(|c| c["text"].as_str()).collect() };
+            for ask in [read, read_thread] {
+                let (mut after, mut all) = (0, String::new());
+                while after < end {
+                    let page = ask(&chunks, end, json!({ "after": after, "max_bytes": 1024 }));
+                    let text = texts(&page);
+                    assert!(text.len() <= 1024 + 2 * "[redacted]".len(), "{} bytes from {after}", text.len());
+                    all += &text;
+                    after = page["next"].as_u64().unwrap();
+                }
+                assert_eq!(all, want);
+                // From between the two, by a byte or from the tail.
+                let half = end - 60_000;
+                let from_half = &want[want.len() - (60_000 + "[redacted]".len() - "k3y-two".len())..];
+                assert_eq!(texts(&ask(&chunks, end, json!({ "after": half, "max_bytes": 60_000 }))), from_half);
+                assert_eq!(texts(&ask(&chunks, end, json!({ "from": "tail", "max_bytes": 60_000 }))), from_half);
+                let grep = texts(&ask(&chunks, end, json!({ "grep": "0123", "max_bytes": 1024, "after": 0 })));
+                assert!(grep.len() <= 1024 + "[redacted]".len() && grep.starts_with("{\"u\":\"h?_token=[redacted]&"), "{} bytes", grep.len());
+            }
+        }
     }
 
     /// From the head, matching lines up to `max_bytes`: `truncated` says

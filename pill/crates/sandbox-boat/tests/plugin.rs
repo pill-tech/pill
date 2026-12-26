@@ -18,7 +18,7 @@ const STOP_FAILED: &str = "stop_failed";
 /// In `resume_answers`: a resume refused `409 sandbox_busy`, not `sandbox_stopping`.
 const RESUME_HELD: u16 = 1;
 /// What `exec` puts before each command: the work folder, made first.
-const IN_WORK: &str = "mkdir -p /home/user/work && cd /home/user/work && ";
+const IN_WORK: &str = "unset ASCII_TOKEN; mkdir -p /home/user/work && cd /home/user/work && ";
 
 #[derive(Default)]
 struct State {
