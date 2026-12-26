@@ -3,7 +3,7 @@
   "id": "dev.pill.dia",
   "name": "Dia Browser",
   "aliases": ["Dia", "The Browser Company", "Dia profiles", "logged-in browser"],
-  "version": "0.1.12",
+  "version": "0.1.13",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -34,14 +34,14 @@
   "binary_name": "pill-dia-mcp",
   "install": {
     "strategy": "github_release",
-    "version": "0.1.12",
+    "version": "0.1.13",
     "download_urls": {
-      "darwin_arm64": "https://github.com/pill-tech/pill-dia-mcp/releases/download/v0.1.12/pill-dia-mcp-v0.1.12.tar.gz",
-      "darwin_x86_64": "https://github.com/pill-tech/pill-dia-mcp/releases/download/v0.1.12/pill-dia-mcp-v0.1.12.tar.gz"
+      "darwin_arm64": "https://github.com/pill-tech/pill-dia-mcp/releases/download/v0.1.13/pill-dia-mcp-v0.1.13.tar.gz",
+      "darwin_x86_64": "https://github.com/pill-tech/pill-dia-mcp/releases/download/v0.1.13/pill-dia-mcp-v0.1.13.tar.gz"
     },
     "sha256": {
-      "darwin_arm64": "5ee03c4bbd4b5804407a0c8946b69eba4a8a061a92c9bae06fd241d6053b047f",
-      "darwin_x86_64": "5ee03c4bbd4b5804407a0c8946b69eba4a8a061a92c9bae06fd241d6053b047f"
+      "darwin_arm64": "e8493b5586a9b2bfd68ac2ac7095adff93bb56e539347e8ca7cb57daba45a8c8",
+      "darwin_x86_64": "e8493b5586a9b2bfd68ac2ac7095adff93bb56e539347e8ca7cb57daba45a8c8"
     },
     "asset_pattern": "pill-dia-mcp/bin/pill-dia-mcp",
     "no_auto_update": true
