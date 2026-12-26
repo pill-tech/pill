@@ -26,10 +26,10 @@ export function CompareSideHead(props: { revision: DeliverableRevisionRecord | n
     <p class="dlv-cmp-head" data-side={props.side}>
       <strong><bdi dir="ltr">{h().name}</bdi></strong>
       <Show when={h().line}>
-        <span>{h().line}</span>
+        <span class="dlv-cmp-who">{h().line}</span>
       </Show>
       <Show when={props.what}>
-        <span class="dlv-cmp-what">{props.what}</span>
+        <span class="dlv-cmp-what" title={props.what}>{props.what}</span>
       </Show>
     </p>
   );

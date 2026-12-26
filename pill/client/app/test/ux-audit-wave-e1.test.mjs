@@ -325,6 +325,19 @@ describe("a proposal's decisions and Compare (UX Audit Wave E2 polish)", () => {
   test("Compare's side heads sit on the surface's gutter (Polish 3)", () => {
     assert.match(css, /\n\.dlv-cmp-head\{[^}]*padding:6px var\(--u-gutter\);/);
   });
+  test("Compare's side heads are one line each, the summary alone giving way (waves/active #77180)", () => {
+    const rule = (sel) => css.match(new RegExp(`\\n${sel.replace(/[.]/g, "\\$&")}\\{([^}]*)\\}`))?.[1].split(";") ?? [];
+    const has = (sel, ...want) => assert.deepEqual(want.filter((d) => !rule(sel).includes(d)), [], sel);
+    const cut = ["min-width:0", "overflow:hidden", "text-overflow:ellipsis", "white-space:nowrap"];
+    has(".dlv-side", "grid-template-columns:minmax(0,1fr)");
+    has(".dlv-cmp-head", "min-width:0", "overflow:hidden", "white-space:nowrap");
+    has(".dlv-cmp-head strong", "flex:none", "white-space:nowrap");
+    has(".dlv-cmp-who", "flex:0 1 auto", ...cut);
+    has(".dlv-cmp-what", "flex:1 1 0", "margin-inline-start:8px", ...cut);
+    const view = read("deliverables/CompareView.tsx");
+    assert.match(view, /<span class="dlv-cmp-who">\{h\(\)\.line\}<\/span>/);
+    assert.match(view, /<span class="dlv-cmp-what" title=\{props\.what\}>\{props\.what\}<\/span>/);
+  });
   test("Compare's word in the bar keeps 12px either side under a finger, where there is room (Polish 4)", () => {
     assert.match(coarse, /@container dlv \(min-width:440px\)\{\.dlv-bar \.dlv-compare-btn\{padding-inline:12px\}\}/);
     // After the bar's own 6px, so it wins at the same weight.

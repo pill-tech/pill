@@ -293,7 +293,7 @@ html[data-mode="paper"] .dlv :is(.dlv-docfind,.dlv-ss-find,.dlv-sp-find):not(.dl
    by name in the body's second column; as a sheet it is out of the flow, at the body's end, and the body clips it. */
 .dlv-body{position:relative;display:grid;grid-template-columns:minmax(0,1fr);grid-template-areas:"main";min-height:0;overflow:clip}
 .dlv-main{grid-area:main;display:flex;min-width:0;min-height:0}
-.dlv-side{display:grid;grid-template-rows:auto minmax(0,1fr);grid-template-areas:"head" "canvas";flex:1 1 0;min-width:0;min-height:0}
+.dlv-side{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);grid-template-areas:"head" "canvas";flex:1 1 0;min-width:0;min-height:0}
 .dlv-side>.dlv-cmp-head{grid-area:head}
 .dlv-side>.dlv-canvas{grid-area:canvas}
 /* The canvas is its area's height, said outright: an adapter's `height:100%` (a video's stage among them) never resolves
@@ -606,12 +606,15 @@ input:placeholder-shown~.dlv-clear{display:none}
 
 /* ---------------------------------------------------------------------------------------------- Compare (10) */
 /* Side by side from 1100px of surface (two equal columns, a rule between); one at a time under it (2.4, 10). */
-.dlv-cmp-head{display:flex;gap:8px;align-items:baseline;margin:0;padding:6px var(--u-gutter);border-bottom:1px solid var(--u-rule);color:var(--u-text-2);font:var(--u-t-small)}
-.dlv-cmp-head strong{color:var(--u-text);font:var(--u-t-name)}
+/* A side's head is one line whatever its words, so both files start level: the revision is whole, then who made it, and
+   what it changed has the room that is left (basis 0: it never takes any from them) and ends in an ellipsis. */
+.dlv-cmp-head{display:flex;gap:8px;align-items:baseline;min-width:0;overflow:hidden;white-space:nowrap;margin:0;padding:6px var(--u-gutter);border-bottom:1px solid var(--u-rule);color:var(--u-text-2);font:var(--u-t-small)}
+.dlv-cmp-head strong{flex:none;white-space:nowrap;color:var(--u-text);font:var(--u-t-name)}
 .dlv-compare[data-show=after]>.dlv-side[data-side=before],.dlv-compare[data-show=before]>.dlv-side[data-side=main]{display:none}
 /* Notes stand aside in Compare: no quoted-note chips over one side only, so both sides' words start on one line. */
 .dlv-compare .dla-quotes{display:none}
-.dlv-cmp-what{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dlv-cmp-who{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dlv-cmp-what{flex:1 1 0;min-width:0;margin-inline-start:8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* Beside each other the two sides stand line for line: the main side's own summary of what changed (the bar's stepper
    lists the same changes) would push its file a strip lower than the other's. One side at a time, it is drawn. */
 @container dlv (min-width:1100px){.dlv-compare .dlv-office-diff{display:none}}
