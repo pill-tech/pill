@@ -188,6 +188,8 @@ export const INTEGRATIONS_PREFIX = "pill/plugins/integrations/";
 /** The desktop shell's workspace, and the script that writes the git-ignored files its build.rs wants. */
 export const DESKTOP_WORKSPACE = "pill/desktop/Cargo.toml";
 export const DESKTOP_PLACEHOLDERS = "pill/desktop/scripts/placeholders.sh";
+/** The pill-link stack scan's workspace: its Cargo.lock is git-ignored, cut down from pill/Cargo.lock on each use (its run.sh). */
+const STACK_SCAN_WORKSPACE = "pill/scripts/pill-link-stack-scan/Cargo.toml";
 /** The tear model tests: a workspace of its own over pill/'s crates by path, so no `-p` run in pill/ compiles it. */
 export const TEAR_HOSTS_WORKSPACE = "pill/tear-hosts/Cargo.toml";
 /** pill-node's workspace (the thread engine's SQLite is not the record's): over pill/'s crates and the root workspace's zeron-* ones by path. */
@@ -1608,7 +1610,13 @@ export function planVerification(files, fs, plan = {}) {
         // With no lock to tell by, a changed manifest counts as reaching them: the check's --locked then says it is missing.
         const unlocked = !fs.exists(manifest.replace(/Cargo\.toml$/, "Cargo.lock"));
         // Its lock names its crates in one read; workspaceMembers lists every folder under it, a git call each in gitTreeFs.
-        const cratesOf = (inh) => (fs.exists(inh.replace(/Cargo\.toml$/, "Cargo.lock")) ? lockedPathCrates(inh, fs) : workspaceMembers(inh, fs));
+        // A lock also names the path crates its workspace links from another (the root's: pill-proto, through zeron-engine),
+        // which inherit from that one's manifest: those another of `inherits` lists as members are not this one's.
+        const cratesOf = (inh) => {
+          if (!fs.exists(inh.replace(/Cargo\.toml$/, "Cargo.lock"))) return workspaceMembers(inh, fs);
+          const others = new Set(inherits.filter((f) => f !== inh).flatMap((f) => listedMembers(f, fs)));
+          return lockedPathCrates(inh, fs).filter((name) => !others.has(name));
+        };
         const inherited = () => changed.some((inh) => unlocked || cratesOf(inh).some((name) => reach.has(name)));
         reached = unplanned.length > 0 && ([...touched].some((name) => reach.has(name)) || inherited());
       }
@@ -1618,14 +1626,19 @@ export function planVerification(files, fs, plan = {}) {
   const env = fs.exists("pill/scripts/boat-rust-env.sh") ? ". pill/scripts/boat-rust-env.sh && " : "";
   // The desktop shell's build.rs (tauri-build) wants its git-ignored sidecars
   // and resources present: placeholders in the verify worktree, never committed.
-  const desktopPrep = (ws) => (ws === DESKTOP_WORKSPACE && fs.exists(DESKTOP_PLACEHOLDERS) ? `bash ${DESKTOP_PLACEHOLDERS} && ` : "");
+  // The stack scan commits no lock for --locked to hold it to: it takes Pill's, as its run.sh does.
+  const wsPrep = (ws) => {
+    if (ws === DESKTOP_WORKSPACE && fs.exists(DESKTOP_PLACEHOLDERS)) return `bash ${DESKTOP_PLACEHOLDERS} && `;
+    if (ws === STACK_SCAN_WORKSPACE) return `cp pill/Cargo.lock ${dirname(ws)}/Cargo.lock && (cd ${dirname(ws)} && cargo metadata --format-version 1 >/dev/null) && `;
+    return "";
+  };
   // Cargo runs from the workspace's own folder, never from the root with --manifest-path: cargo finds
   // .cargo/config.toml upward from where it runs, so only there does pill/.cargo/config.toml apply
   // (LIBSQLITE3_FLAGS, Linux scripts/fast-link), as in CI. The env and the prep above still run from the root.
   const wsDir = (ws) => (ws.includes("/") ? ws.slice(0, ws.lastIndexOf("/")) : ".");
   const inWs = (ws) => (wsDir(ws) === "." ? "" : `cd ${sh(wsDir(ws))} && `);
   for (const ws of wholeWorkspaces) {
-    add({ name: `rust: cargo check ${ws}`, cwd: ".", cmd: `${env}${desktopPrep(ws)}${inWs(ws)}cargo check --locked --workspace --all-targets`, keys: [`rust:${ws}`] });
+    add({ name: `rust: cargo check ${ws}`, cwd: ".", cmd: `${env}${wsPrep(ws)}${inWs(ws)}cargo check --locked --workspace --all-targets`, keys: [`rust:${ws}`] });
   }
   // The test targets a crate's changed files are the sources of (C-leaf), sorted; null: its whole suite.
   const testTargets = (name) => {
@@ -1662,7 +1675,7 @@ export function planVerification(files, fs, plan = {}) {
   for (const [ws, names] of workspaces) {
     const sorted = [...names].sort();
     const pkgs = sorted.map((n) => `-p ${sh(n)}`).join(" ");
-    add({ name: `rust: clippy ${sorted.join(",")}`, cwd: ".", cmd: `${env}${desktopPrep(ws)}${inWs(ws)}cargo clippy --locked ${pkgs} --all-targets -- -D warnings`, keys: [`rust:${ws}`] });
+    add({ name: `rust: clippy ${sorted.join(",")}`, cwd: ".", cmd: `${env}${wsPrep(ws)}${inWs(ws)}cargo clippy --locked ${pkgs} --all-targets -- -D warnings`, keys: [`rust:${ws}`] });
     const whole = [];
     const scoped = [];
     for (const n of sorted) {
@@ -1674,12 +1687,12 @@ export function planVerification(files, fs, plan = {}) {
     for (const [n, targets] of scoped) scopedTargets.set(n, targets);
     if (whole.length > 0) {
       const wholePkgs = whole.map((n) => `-p ${sh(n)}`).join(" ");
-      add({ name: `rust: tests ${whole.join(",")}`, cwd: ".", keys: [`rust:${ws}`], cmd: `${env}${desktopPrep(ws)}${inWs(ws)}${nextest(wholePkgs)}` });
+      add({ name: `rust: tests ${whole.join(",")}`, cwd: ".", keys: [`rust:${ws}`], cmd: `${env}${wsPrep(ws)}${inWs(ws)}${nextest(wholePkgs)}` });
     }
     for (const [n, targets] of scoped) {
       if (targets.length === 0) continue;
       const args = `-p ${sh(n)} ${targets.map((t) => `--test ${sh(t)}`).join(" ")}`;
-      add({ name: `rust: tests ${n} (${targets.map((t) => `--test ${t}`).join(" ")})`, cwd: ".", keys: [`rust:${ws}`], cmd: `${env}${desktopPrep(ws)}${inWs(ws)}${nextest(args)}` });
+      add({ name: `rust: tests ${n} (${targets.map((t) => `--test ${t}`).join(" ")})`, cwd: ".", keys: [`rust:${ws}`], cmd: `${env}${wsPrep(ws)}${inWs(ws)}${nextest(args)}` });
     }
   }
   // Runtime reads (RUNTIME_READS): the reading targets alone, no clippy (the file read is no Rust). Test and bin
@@ -1689,7 +1702,7 @@ export function planVerification(files, fs, plan = {}) {
     if (wholeCrates.has(name)) continue;
     const { crate, tests, bins, lib } = reads.get(name);
     const ws = crate.workspace;
-    const pre = `${env}${desktopPrep(ws)}${inWs(ws)}`;
+    const pre = `${env}${wsPrep(ws)}${inWs(ws)}`;
     const already = scopedTargets.get(name) || [];
     const targets = [...[...tests].filter((t) => !already.includes(t)).sort().map((t) => ["--test", t]), ...[...bins].sort().map((b) => ["--bin", b])];
     if (targets.length > 0) {
@@ -1770,7 +1783,8 @@ export const COMPILED_IN_ELSEWHERE = Object.freeze([
   // tear-hosts' handoff replies pin the hub's ask source as text (#38183).
   ["pill/crates/hub/src/asks.rs", ["pill/tear-hosts"]],
   ["pill/crates/hub/src/config.rs", ["pill/crates/watchdog"]],
-  ["pill/crates/hub/src/front.rs", ["pill/crates/watchdog"]],
+  // The desktop shell's page server holds its content types to the hub's.
+  ["pill/crates/hub/src/front.rs", ["pill/crates/watchdog", "pill/desktop"]],
   ["pill/crates/hub/src/release.rs", ["pill/crates/release"]],
   ["pill/crates/hub/src/tools.rs", ["pill/crates/node"]],
   ["pill/crates/hub/tests/common/ports.rs", ["pill/crates/node"]],
@@ -1778,8 +1792,12 @@ export const COMPILED_IN_ELSEWHERE = Object.freeze([
   ["pill/crates/node/tests/fixtures/usage_frame.json", ["pill/crates/hub"]],
   ["pill/crates/proto/src/wire.rs", ["pill/crates/release"]],
   ["pill/crates/record/tests/common/", ["pill/crates/hub"]],
+  // pill-hub's local_key tests look in this one for each call they expect tried, not the folder.
+  ["pill/crates/record/tests/local_key.rs", ["pill/crates/hub"]],
   // pill-proto's oauth_page test holds the desktop shell's copy of the page to its own.
   ["pill/desktop/src/oauth_capture.rs", ["pill/crates/proto"]],
+  // The stack scan compiles in the crypto crate's channel (#[path]), to reach what it keeps to itself.
+  ["pill/vendor/pill-link/crates/crypto/src/channel.rs", ["pill/scripts/pill-link-stack-scan"]],
 ]);
 
 /** The merge train's test of COMPILED_IN_ELSEWHERE against the tree, and the name pattern that runs it alone. */
@@ -1814,9 +1832,12 @@ export function compiledInBy(file) {
  * reader's folder is outside it, and so is a folder that holds one.
  */
 export const RUNTIME_READS = Object.freeze([
+  // pill-hub's local_key test holds its section on the local socket to what the hub holds.
+  ["SECURITY.md", ["pill/crates/hub/src/local_key.rs"]],
   [".github/workflows/ci.yml", ["crates/harness/tests/harness_contracts.rs"]],
   [".github/workflows/harness-smoke.yml", ["crates/harness/tests/harness_contracts.rs"]],
   [".github/workflows/release.yml", ["crates/harness/tests/harness_contracts.rs"]],
+  ["pill/client/app/src/onboarding/data.ts", ["pill/crates/hub/tests/walls/local_key_gate.rs"]],
   ["pill/client/app/src/route.ts", ["pill/crates/hub/src/sidebar_page_smoke.rs"]],
   ["pill/client/app/src/settings/briefs.ts", ["pill/crates/plugin/tests/schema_validation.rs"]],
   ["pill/client/app/src/settings/integrations/catalog.ts", ["pill/crates/hub/src/integrations.rs"]],
@@ -1829,6 +1850,7 @@ export const RUNTIME_READS = Object.freeze([
   ["pill/crates/node/src/node.rs", ["crates/harness/tests/harness_contracts.rs"]],
   ["pill/crates/plugin/tests/fixtures/spec2/", ["pill/crates/hub/tests/channels/released_files.rs", "pill/crates/hub/tests/channels/sendblue_spec2.rs", "pill/crates/hub/tests/channels/staged_reads.rs"]],
   ["pill/crates/plugin/tests/fixtures/webhook-channel/", ["pill/crates/hub/src/channels.rs", "pill/crates/hub/tests/channels/channel_actions.rs", "pill/crates/hub/tests/channels/channel_cards.rs", "pill/crates/hub/tests/channels/channel_check.rs", "pill/crates/hub/tests/channels/channel_files.rs", "pill/crates/hub/tests/channels/channel_location.rs", "pill/crates/hub/tests/channels/channel_react.rs", "pill/crates/hub/tests/channels/channel_send.rs", "pill/crates/hub/tests/channels/channel_steer.rs", "pill/crates/hub/tests/channels/channels.rs", "pill/crates/hub/tests/channels/pair_finish_lane.rs", "pill/crates/hub/tests/nodes/places.rs", "pill/crates/hub/tests/restarts/startup_gate.rs"]],
+  ["pill/crates/proto/tests/fixtures/bsk/", ["pill/crates/hub/src/integrations.rs", "pill/crates/node/src/integrations.rs"]],
   ["pill/desktop/Info.plist", ["pill/crates/node/src/update.rs"]],
   ["pill/packaging/macos-node/Info.plist", ["pill/crates/node/src/cua/os_permissions/macos.rs", "pill/crates/node/src/update.rs"]],
   ["pill/packaging/macos-node/en.lproj/InfoPlist.strings", ["pill/crates/node/src/update.rs"]],
@@ -1866,7 +1888,7 @@ export const RUNTIME_READS = Object.freeze([
   ["pill/plugins/integrations/todoist/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_suggest.rs"]],
   ["pill/plugins/integrations/vdirsyncer/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs"]],
   ["pill/plugins/integrations/wacli/", ["pill/crates/plugin/tests/tier_runtime.rs"]],
-  ["pill/plugins/integrations/your-browser/pill-plugin.json", ["pill/crates/plugin/tests/a3b2_profiles.rs"]],
+  ["pill/plugins/integrations/your-browser/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/plugin/tests/a3b2_profiles.rs"]],
   ["pill/plugins/integrations/zendesk/pill-plugin.json", ["pill/crates/hub/tests/oauth_pkce_cli.rs"]],
   ["pill/plugins/integrations/zoho-cliq/pill-plugin.json", ["pill/crates/hub/tests/oauth_pkce_cli.rs"]],
   ["pill/plugins/linq/", ["pill/crates/plugin/src/bin/pill-linq.rs"]],
@@ -1874,7 +1896,7 @@ export const RUNTIME_READS = Object.freeze([
   ["pill/plugins/sendblue/", ["pill/crates/hub/src/channels.rs", "pill/crates/hub/src/notifications/tests.rs", "pill/crates/hub/tests/channels/replies.rs"]],
   ["pill/plugins/template-integration/README.md", ["pill/crates/plugin/tests/agent_managed_nodes.rs"]],
   ["pill/plugins/template-integration/icon.svg", ["pill/crates/plugin/tests/schema_validation.rs"]],
-  ["pill/plugins/template-integration/pill-plugin.json", ["pill/crates/hub/src/custom_plugins.rs", "pill/crates/hub/src/integrations.rs", "pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/hub/tests/views/view_contracts_conformance.rs", "pill/crates/plugin/tests/schema_validation.rs"]],
+  ["pill/plugins/template-integration/pill-plugin.json", ["pill/crates/hub/src/custom_plugins.rs", "pill/crates/hub/src/integrations.rs", "pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/hub/tests/sandbox_links/vm_files_confinement.rs", "pill/crates/hub/tests/views/view_contracts_conformance.rs", "pill/crates/plugin/tests/schema_validation.rs"]],
   ["pill/scripts/audit-integrations.mjs", ["pill/crates/plugin/tests/integration_manifest.rs", "pill/crates/plugin/tests/schema_validation.rs"]],
   ["pill/scripts/harness-smoke-install.sh", ["crates/harness/tests/harness_contracts.rs"]],
   ["pill/scripts/install.sh", ["pill/crates/hub/src/config.rs"]],
@@ -2229,6 +2251,19 @@ export function workspaceMembers(manifest, fs) {
   };
   visit(dirname(manifest), true);
   return [...names].sort();
+}
+
+/**
+ * The packages the workspace at `manifest` lists as `members` by folder,
+ * sorted, read without listing any folder. A glob is passed over, as is a
+ * member cargo adds by itself (a path dependency under the root): a name here
+ * is a member, but a member may not be here.
+ */
+function listedMembers(manifest, fs) {
+  const text = (fs.readText(manifest) || "").replace(/#.*$/gm, "");
+  const list = /^members\s*=\s*\[([^\]]*)\]/m.exec(text)?.[1] || "";
+  const dirs = [...list.matchAll(/"([^"]+)"/g)].map((m) => m[1]).filter((d) => !/[*?[]/.test(d));
+  return dirs.map((d) => packageName(fs.readText(join(dirname(manifest), d, "Cargo.toml")) || "")).filter(Boolean).sort();
 }
 
 /**
