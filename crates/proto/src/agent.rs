@@ -2146,6 +2146,110 @@ pub fn is_unsupported_input_modality_error(error: &str) -> bool {
             .any(|code| names_status_code(&rest, code))
 }
 
+/// The code, lowercase, pill-router refuses a request with (`400`) when only
+/// a target that is switched off for now could take a part of it
+/// ([`UNSUPPORTED_INPUT_MODALITY_CODE`] says why it retires no session).
+pub const INPUT_MODALITY_DISABLED_CODE: &str = "input_modality_disabled";
+
+/// pill-router's own words, lowercase, ahead of what it refuses with
+/// [`INPUT_MODALITY_DISABLED_CODE`] (`pdf input`, `Anthropic-only content
+/// parts`): all that a harness that keeps only an error's message says.
+pub const INPUT_MODALITY_DISABLED_SAID: &str = "has no target switched on that can take ";
+
+/// pill-router's own words, lowercase, around what it refuses with
+/// [`UNSUPPORTED_INPUT_MODALITY_CODE`], media or not (`cannot take pdf input
+/// on this route`, `cannot take conversation state on this route`).
+const INPUT_UNSUPPORTED_SAID: (&str, &str) = ("cannot take ", " on this route");
+
+/// The statuses beside pill-router's words that make them another failure's,
+/// quoted: a sign-in, a limit or a fault of the server's, never its `400`.
+const NOT_INPUT_REFUSED_STATUSES: &[&str] =
+    &["401", "402", "403", "404", "413", "429", "500", "502", "503", "504", "529"];
+
+/// Words, lowercase, of a sign-in or an account refused, beside
+/// [`SIGNIN_SAID`]: Claude Code's headlines and the statuses' own names.
+const NOT_INPUT_REFUSED_SAID: &[&str] = &[
+    "authentication failed",
+    "failed to authenticate",
+    "unauthorized",
+    "unauthenticated",
+    "forbidden",
+    "billing error",
+];
+
+/// Whether a turn's error is pill-router refusing the request for what it
+/// holds, media or not: a part the model or route cannot take
+/// ([`UNSUPPORTED_INPUT_MODALITY_CODE`]), or one only a target switched off
+/// for now can ([`INPUT_MODALITY_DISABLED_CODE`]), any case and envelope.
+/// The refused request carried the turn's prompt, so a harness that keeps
+/// its history as it sends it has that prompt in its session.
+///
+/// Wider than [`is_unsupported_input_modality_error`], which says whether
+/// the session is to be replaced: one refused over tools or a stored state
+/// is kept, and holds the prompt all the same.
+///
+/// A prompt wrongly said to be in the session is never sent again, so words
+/// alone are not enough beside another failure's: a limit, a sign-in, a
+/// server's fault or a status of theirs may only quote them. The code as
+/// pill-router's own JSON says it (`"code":"input_modality_disabled"`) is
+/// its answer whatever passing status a harness writes with it, as the hub
+/// reads it (`MEDIA_REFUSED`, `pill/crates/hub/src/runner/retry.rs`). The
+/// model's name is never read: it is any word (`safety-model`).
+pub fn is_input_refused_error(error: &str) -> bool {
+    let lower = error.to_lowercase();
+    // As JSON, or JSON held in a string of another's.
+    let json: String = lower.chars().filter(|c| !c.is_whitespace() && *c != '\\').collect();
+    if [INPUT_MODALITY_DISABLED_CODE, UNSUPPORTED_INPUT_MODALITY_CODE]
+        .iter()
+        .any(|code| json.contains(&format!("\"code\":\"{code}\"")))
+    {
+        return true;
+    }
+    input_refused_in_words(&lower)
+}
+
+/// [`is_input_refused_error`] by pill-router's words, or a bare code of its
+/// own (`unsupported_input_modality` as [`is_unsupported_input_modality_error`]
+/// reads it), in lowercase `error`, with nothing of another failure beside
+/// them.
+fn input_refused_in_words(error: &str) -> bool {
+    let (cannot, on_route) = INPUT_UNSUPPORTED_SAID;
+    let unsupported = error.match_indices(cannot).filter_map(|(at, _)| {
+        let what = error[at + cannot.len()..].lines().next()?;
+        let what = &what[..what.find(on_route)?];
+        // A short noun of the router's, never a sentence between the two.
+        (what.len() <= 64 && what.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == ' ')).then_some(at)
+    });
+    let mut said: Vec<usize> = error
+        .match_indices(INPUT_MODALITY_DISABLED_SAID)
+        .map(|(at, _)| at)
+        .chain(unsupported)
+        .collect();
+    if said.is_empty() && !error.contains(INPUT_MODALITY_DISABLED_CODE) && !is_unsupported_input_modality_error(error) {
+        return false;
+    }
+    said.sort_unstable();
+    // The rest of the error, without the model each refusal names.
+    let mut rest = String::with_capacity(error.len());
+    let mut from = 0;
+    for at in said {
+        let lead = error[from..at].trim_end();
+        let name = lead
+            .char_indices()
+            .rfind(|(_, c)| c.is_whitespace())
+            .map_or(0, |(space, c)| space + c.len_utf8());
+        rest.push_str(&lead[..name]);
+        from = at;
+    }
+    rest.push_str(&error[from..]);
+    ![LIMIT_SAID, SIGNIN_SAID, NOT_INPUT_REFUSED_SAID]
+        .iter()
+        .any(|words| words.iter().any(|said| rest.contains(said)))
+        && !NOT_INPUT_REFUSED_STATUSES
+            .iter()
+            .any(|code| names_status_code(&rest, code))
+}
+
 /// Google's words, lowercase, for a reply its content safety filters
 /// blocked. agy streams only `The response was blocked by content safety
 /// filters.` as the reply and settles the turn `end_turn`.
@@ -3923,10 +4027,12 @@ pub enum AgentEvent {
     AttemptReset,
     /// The harness wrote this turn's prompt into its own session before the
     /// turn failed (Antigravity appends a `USER_INPUT` step to its
-    /// transcript as it accepts `session/prompt`, before the model answers):
+    /// transcript as it accepts `session/prompt`, before the model answers;
+    /// Claude Code sends its history with the prompt in it, and pill-router
+    /// refused that request for what it holds, [`is_input_refused_error`]):
     /// the session HAS the message, so a retry in that same session must
     /// carry on rather than send it again. Emitted right before a turn's
-    /// errored `Done`, and only where the harness verified the write; never
+    /// errored `Done`, and only where the harness has proof of it; never
     /// for a failure before any prompt went in. Shows nothing in the
     /// transcript.
     PromptPersisted,
@@ -6712,6 +6818,116 @@ mod turn_silence_tests {
                         assert!(!is_first_strike_poisoned_error(harness, &error), "{harness:?}: {error}");
                     }
                 }
+            }
+        }
+    }
+
+    /// Both of pill-router's refusals of what a request holds, by code or by
+    /// message alone, in any envelope; no other failure, a passing one
+    /// among them.
+    #[test]
+    fn an_input_refusal_is_read_by_its_code_or_its_words() {
+        for error in MODALITY_REFUSED {
+            assert!(is_input_refused_error(error), "{error}");
+        }
+        for part in ["pdf input", "audio input", "Anthropic-only content parts"] {
+            let message = format!(
+                "model claude-media-5 has no target switched on that can take {part}: one that can is disabled or paused by a $0 spend cap"
+            );
+            for error in [
+                format!("API Error: 400 {message}"),
+                format!("The request was rejected as invalid. API Error: 400 {message}"),
+                message.to_uppercase(),
+                r#"{"error":{"code":"input_modality_disabled"}}"#.to_owned(),
+            ] {
+                assert!(is_input_refused_error(&error), "{error}");
+            }
+        }
+        for error in [
+            "API Error: 400 Request contains an invalid argument.",
+            "API Error: 429 rate_limit_error",
+            "API Error: 502 upstream returned an empty completion",
+            "API Error: 401 invalid x-api-key",
+            "no capacity for `claude-media-5` until 12:00: every tier is exhausted or ineligible",
+            "",
+        ] {
+            assert!(!is_input_refused_error(error), "{error}");
+        }
+    }
+
+    /// Refused over what is no media (tools, items, a stored state), or with
+    /// a model whose name holds a retirement veto: the session is kept, and
+    /// holds the prompt all the same.
+    #[test]
+    fn an_input_refusal_that_keeps_the_session_is_one_too() {
+        for what in REFUSED_WITHOUT_MEDIA {
+            let message = format!("model gpt-6.3-astra cannot take {what} on this route");
+            for error in [
+                message.clone(),
+                format!("API Error: 400 {message}"),
+                format!("The request was rejected as invalid. API Error: 400 {message}"),
+                format!(r#"{{"error":{{"message":"{message}","type":"invalid_request_error","code":"unsupported_input_modality"}}}}"#),
+                format!(r#"API Error: 400 {{"error": {{"code": "unsupported_input_modality", "message": "{message}"}}}}"#),
+            ] {
+                assert!(is_input_refused_error(&error), "{error}");
+                assert!(!is_unsupported_input_modality_error(&error), "{error}");
+            }
+        }
+        for model in ["safety-model", "credit-disabled-1", "quota-model", "gpt-429"] {
+            for error in [
+                format!("API Error: 400 model {model} cannot take pdf input on this route"),
+                format!("API Error: 400 model {model} has no target switched on that can take pdf input: one that can is disabled or paused by a $0 spend cap"),
+            ] {
+                assert!(is_input_refused_error(&error), "{error}");
+            }
+        }
+        assert!(!is_unsupported_input_modality_error("model safety-model cannot take pdf input on this route"));
+    }
+
+    /// Another failure that only quotes the refusal is none: its prompt is
+    /// sent again. The refusal's own JSON code is one whatever passing
+    /// status stands beside it, as the hub reads it.
+    #[test]
+    fn a_limit_or_a_sign_in_that_quotes_an_input_refusal_is_none() {
+        for refusal in [
+            "model m cannot take pdf input on this route",
+            "model m cannot take conversation state on this route",
+            "model m has no target switched on that can take pdf input: one that can is disabled or paused by a $0 spend cap",
+            "input_modality_disabled",
+            "unsupported_input_modality",
+        ] {
+            assert!(is_input_refused_error(refusal), "{refusal}");
+            for error in [
+                format!("API Error: 429 {refusal}"),
+                format!("API Error: 529 {refusal}"),
+                format!("API Error: 503 {refusal}"),
+                format!("API Error: 502 {refusal}"),
+                format!("API Error: 401 {refusal}"),
+                format!("403 Forbidden: {refusal}"),
+                format!("Claude rate limit reached — try again after it resets. {refusal}"),
+                format!("Claude is overloaded right now — try again shortly. {refusal}"),
+                format!("Claude usage limit reached — try again after the limit resets. The last reply said: {refusal}"),
+                format!("Authentication failed — sign in to Claude again. {refusal}"),
+                format!("{refusal}\nOAuth token has expired. Please run /login"),
+                format!("{refusal}: quota exceeded"),
+            ] {
+                assert!(!is_input_refused_error(&error), "{error}");
+            }
+        }
+        for prose in [
+            "The pool cannot take more work: it is full. Nothing runs on this route",
+            "cannot take pdf input\non this route",
+            "model m cannot take audio input",
+            "unsupported input modality",
+        ] {
+            assert!(!is_input_refused_error(prose), "{prose}");
+        }
+        for code in ["input_modality_disabled", "unsupported_input_modality"] {
+            for error in [
+                format!("429 Too Many Requests\n{{\"code\":\"{code}\"}}"),
+                format!(r#"stream failed: "{{\"error\": {{\"code\": \"{code}\"}}}}""#),
+            ] {
+                assert!(is_input_refused_error(&error), "{error}");
             }
         }
     }

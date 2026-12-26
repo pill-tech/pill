@@ -422,6 +422,11 @@ fn aborted(f: &ResultFrame) -> bool {
 /// is a gateway's signed request failure (`⚠ request failed (code 503):
 /// …`, [`zeron_proto::bare_request_failed`]): the turn failed, in words
 /// that keep the status for the hub.
+///
+/// So with a limit or an overload (`429`, `529`): its text is the failure's
+/// where it says nothing, is the CLI's `API Error` or the API's own JSON, or
+/// opens with a limit's words (`You've hit your limit · resets 3pm`). Any
+/// other text is the answer of a turn that got past it.
 fn api_failure(f: &ResultFrame) -> Option<String> {
     let reason = f.terminal_reason.as_deref().unwrap_or("");
     let status = f.api_error_status;
@@ -432,8 +437,16 @@ fn api_failure(f: &ResultFrame) -> Option<String> {
     // Error`, ended the turn.
     let server_fault = matches!(status, Some(500 | 502 | 503 | 504))
         && (said.is_empty() || said.to_ascii_lowercase().starts_with("api error"));
+    let limited = matches!(status, Some(429 | 529))
+        && (said.is_empty()
+            || said.starts_with('{')
+            || said.to_ascii_lowercase().starts_with("api error")
+            || said.lines().next().is_some_and(|line| {
+                line.to_ascii_lowercase().contains("overloaded")
+                    || zeron_proto::run_errors::provider_problem(line).is_some()
+            }));
     if !f.is_error
-        && !matches!(status, Some(429 | 529))
+        && !limited
         && !server_fault
         && terminal_reason_text(reason).is_none()
         && !request_failed
@@ -1059,6 +1072,13 @@ pub(crate) struct Normalizer {
     /// generic wording (no words of the API's own): the result's richer
     /// wording of the failure still ends the turn.
     turn_error_generic: Option<String>,
+    /// pill-router refused this turn's request for what it holds
+    /// ([`zeron_proto::is_input_refused_error`]): that request was the
+    /// session's history with the turn's prompt in it, so the session has
+    /// the prompt, and a turn that ends errored says so
+    /// ([`AgentEvent::PromptPersisted`]). Sent again, it would be there
+    /// twice, its files with it.
+    turn_input_refused: bool,
     /// This turn's API call stopped on a policy refusal, and its `Error` part
     /// said so: it ends errored, never as a silent, empty completion, and no
     /// later error of the turn takes the refusal's place. Only a real answer
@@ -1132,6 +1152,7 @@ impl Normalizer {
             session_id: None,
             turn_error_shown: false,
             turn_error_generic: None,
+            turn_input_refused: false,
             turn_refused: false,
             turn_safety_stop: None,
             session_refusal_fallback: None,
@@ -2280,6 +2301,7 @@ impl Normalizer {
                     });
                     self.turn_refused = true;
                 } else if let Some((message, generic)) = failure {
+                    self.turn_input_refused |= zeron_proto::is_input_refused_error(&message);
                     if self.turn_refused {
                         // The refusal is this turn's error already: the last
                         // one said is what the thread keeps.
@@ -2389,6 +2411,7 @@ impl Normalizer {
             Frame::Result(f) => {
                 let error_shown = std::mem::take(&mut self.turn_error_shown);
                 let error_generic = std::mem::take(&mut self.turn_error_generic);
+                let input_refused = std::mem::take(&mut self.turn_input_refused);
                 let refusal_shown = std::mem::take(&mut self.turn_refused);
                 let policy_refusal = refusal_shown || refused(f.stop_reason.as_deref());
                 let safety_stop = self.turn_safety_stop.take();
@@ -2441,6 +2464,10 @@ impl Normalizer {
                         self.turn_completed(still_on_fallback);
                     }
                     let mut out = self.settle_typed_fork(status);
+                    // Said by the part above: the session has the prompt.
+                    if input_refused && status == DoneStatus::Errored {
+                        out.push(AgentEvent::PromptPersisted);
+                    }
                     out.push(AgentEvent::Done {
                         status,
                         result: None,
@@ -2636,6 +2663,20 @@ impl Normalizer {
                         self.turn_completed(still_on_fallback);
                     }
                     out.extend(self.settle_typed_fork(*status));
+                }
+                // Refused for what the request holds, in a part above or in
+                // the result alone: the session has this turn's prompt.
+                if let AgentEvent::Done {
+                    status: DoneStatus::Errored,
+                    error,
+                    ..
+                } = &done
+                    && (input_refused
+                        || error
+                            .as_deref()
+                            .is_some_and(zeron_proto::is_input_refused_error))
+                {
+                    out.push(AgentEvent::PromptPersisted);
                 }
                 out.push(done);
                 out
@@ -4422,6 +4463,180 @@ mod tests {
             "{}",
             said.len()
         );
+    }
+
+    /// pill-router refusing the request for what it holds (live 2.1.358, a
+    /// PDF): the session has the prompt, said once, right ahead of the
+    /// errored end, so the hub never sends it there again. By either
+    /// refusal's words, in the message or the result alone; never for
+    /// another failure, a turn that recovered, a subagent's own refusal, or
+    /// the turn after.
+    #[test]
+    fn a_turn_refused_for_its_input_says_its_prompt_is_in_the_session() {
+        let assistant = |words: &str, parent: &str| {
+            format!(
+                r#"{{"type":"assistant",{parent}"message":{{"model":"<synthetic>","content":[{{"type":"text","text":"{words}"}}]}},"error":"invalid_request"}}"#
+            )
+        };
+        let failed = |words: &str| {
+            format!(
+                r#"{{"type":"result","subtype":"success","is_error":true,"result":"{words}","terminal_reason":"api_error","session_id":"s"}}"#
+            )
+        };
+        let completed = r#"{"type":"result","subtype":"success","is_error":false,"result":"Done.","session_id":"s"}"#;
+        let persisted = |events: &[AgentEvent]| {
+            events
+                .iter()
+                .filter(|e| matches!(e, AgentEvent::PromptPersisted))
+                .count()
+        };
+        const OTHER: &str = "API Error: 400 messages: at least one message is required";
+        for refused in [
+            "API Error: 400 model claude-media-5 cannot take pdf input on this route",
+            "API Error: 400 model claude-media-5 has no target switched on that can take pdf input: one that can is disabled or paused by a $0 spend cap",
+            "API Error: 400 model claude-media-5 has no target switched on that can take Anthropic-only content parts: one that can is disabled or paused by a $0 spend cap",
+            // Refused over no media: the session is kept.
+            "API Error: 400 model claude-media-5 cannot take Anthropic-only content parts on this route",
+            "API Error: 400 model claude-media-5 cannot take conversation state on this route",
+        ] {
+            let mut norm = Normalizer::new();
+            assert_eq!(
+                persisted(&feed(&mut norm, &assistant(refused, ""))),
+                0,
+                "only at its end"
+            );
+            let end = feed(&mut norm, &failed(refused));
+            assert!(
+                matches!(
+                    end.as_slice(),
+                    [
+                        ..,
+                        AgentEvent::PromptPersisted,
+                        AgentEvent::Done {
+                            status: DoneStatus::Errored,
+                            ..
+                        }
+                    ]
+                ),
+                "{end:?}"
+            );
+            assert_eq!(persisted(&end), 1, "{end:?}");
+            // The next turn fails on something else: its own end says nothing.
+            feed(&mut norm, &assistant(OTHER, ""));
+            assert_eq!(persisted(&feed(&mut norm, &failed(OTHER))), 0);
+
+            // Said by the result alone.
+            assert_eq!(
+                persisted(&feed(&mut Normalizer::new(), &failed(refused))),
+                1,
+                "{refused}"
+            );
+
+            // The turn got past it.
+            let mut norm = Normalizer::new();
+            feed(&mut norm, &assistant(refused, ""));
+            assert_eq!(persisted(&feed(&mut norm, completed)), 0);
+
+            // A subagent's request, not the turn's.
+            let mut norm = Normalizer::new();
+            feed(
+                &mut norm,
+                &assistant(refused, r#""parent_tool_use_id":"toolu_1","#),
+            );
+            assert_eq!(persisted(&feed(&mut norm, &failed(OTHER))), 0);
+        }
+    }
+
+    /// The refusal said in the turn, then a result line that cannot be read:
+    /// its errored end still says the prompt is in the session; a turn that
+    /// was not refused, or did not fail, says nothing.
+    #[test]
+    fn an_unreadable_result_keeps_the_word_of_a_refused_input() {
+        const REFUSED: &str = r#"{"type":"assistant","message":{"model":"<synthetic>","content":[{"type":"text","text":"API Error: 400 model m cannot take pdf input on this route"}]},"error":"invalid_request"}"#;
+        const FAILED: &str =
+            r#"{"type":"result","subtype":"success","is_error":true,"usage":{"input_tokens":"x"}}"#;
+        const ENDED: &str = r#"{"type":"result","subtype":"success","usage":{"input_tokens":"x"}}"#;
+        let persisted = |events: &[AgentEvent]| {
+            events
+                .iter()
+                .any(|e| matches!(e, AgentEvent::PromptPersisted))
+        };
+        let mut norm = Normalizer::new();
+        feed(&mut norm, REFUSED);
+        let end = feed(&mut norm, FAILED);
+        assert!(
+            matches!(
+                end.as_slice(),
+                [
+                    ..,
+                    AgentEvent::PromptPersisted,
+                    AgentEvent::Done {
+                        status: DoneStatus::Errored,
+                        ..
+                    }
+                ]
+            ),
+            "{end:?}"
+        );
+        assert!(!persisted(&feed(&mut norm, FAILED)), "the turn after");
+        assert!(!persisted(&feed(&mut Normalizer::new(), FAILED)));
+        let mut norm = Normalizer::new();
+        feed(&mut norm, REFUSED);
+        assert!(!persisted(&feed(&mut norm, ENDED)));
+    }
+
+    /// A limit, an overload or a refused sign-in whose words quote the
+    /// refusal never says the prompt is in the session: the hub waits, then
+    /// sends it again. A reply that quotes it, on a turn that got past a
+    /// `429` or `529`, is a reply; the CLI's own limit notices still fail.
+    #[test]
+    fn a_limit_that_quotes_a_refused_input_never_says_the_prompt_is_in_the_session() {
+        const QUOTED: &str = "model m cannot take pdf input on this route";
+        let persisted = |events: &[AgentEvent]| {
+            events
+                .iter()
+                .any(|e| matches!(e, AgentEvent::PromptPersisted))
+        };
+        let result = |is_error: bool, status: u16, words: &str| {
+            json!({"type":"result","subtype":"success","is_error":is_error,"api_error_status":status,"result":words,"session_id":"s"}).to_string()
+        };
+        for status in [429, 529] {
+            for words in [
+                format!("API Error: {status} {QUOTED}"),
+                format!("You've hit your limit · resets 3pm\n{QUOTED}"),
+                format!("Overloaded: {QUOTED}"),
+            ] {
+                for is_error in [true, false] {
+                    let end = normalize_one(&result(is_error, status, &words));
+                    assert_eq!(done_of(&end).0, DoneStatus::Errored, "{words}");
+                    assert!(!persisted(&end), "{words}: {end:?}");
+                }
+            }
+            for words in [
+                "",
+                "{\"type\":\"error\"}",
+                "You've hit your limit · resets 3pm",
+            ] {
+                let end = normalize_one(&result(false, status, words));
+                assert_eq!(done_of(&end).0, DoneStatus::Errored, "{status} {words:?}");
+            }
+            let reply = format!("The log says `{QUOTED}`: switch the target on.");
+            let end = normalize_one(&result(false, status, &reply));
+            assert_eq!(done_of(&end), (DoneStatus::Completed, None), "{end:?}");
+            assert!(!persisted(&end), "{end:?}");
+        }
+        for (code, status) in [
+            ("rate_limit", 429),
+            ("overloaded", 529),
+            ("authentication_failed", 401),
+        ] {
+            let mut norm = Normalizer::new();
+            let words = format!("API Error: {status} {QUOTED}");
+            feed(&mut norm, &json!({"type":"assistant","message":{"model":"<synthetic>","content":[{"type":"text","text":words}]},"error":code}).to_string());
+            let end = feed(&mut norm, &result(true, status, &words));
+            assert_eq!(done_of(&end).0, DoneStatus::Errored, "{code}");
+            assert!(!persisted(&end), "{code}: {end:?}");
+        }
     }
 
     /// The pill.dev gateway refusing its own token (Claude Code 2.1.319

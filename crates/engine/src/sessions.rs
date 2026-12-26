@@ -26272,6 +26272,14 @@ esac
             panic!("{end:?}");
         };
         assert_eq!(session, "hs-1");
+        // The session has the refused prompt: journaled once, right ahead of
+        // that end, so the hub never sends the message again.
+        let events: Vec<AgentEvent> = journal.replay(CHAT, 0).unwrap().into_iter().map(|(_, event)| event).collect();
+        assert!(
+            matches!(events.as_slice(), [.., AgentEvent::PromptPersisted, AgentEvent::Done { status: DoneStatus::Errored, .. }]),
+            "{events:?}"
+        );
+        assert_eq!(events.iter().filter(|event| matches!(event, AgentEvent::PromptPersisted)).count(), 1, "{events:?}");
         assert_eq!(
             core.sessions.inner.retired_by(HarnessId::ClaudeCode, CHAT, "hs-1"),
             Some(Retired::Poisoned { turns: 1, file_decode: false, unsupported_modality: true })

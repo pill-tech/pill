@@ -185,6 +185,40 @@ async fn failed_for_good_after_the_prompt_was_persisted_puts_nothing_back() {
     assert!(row["queued"][0]["id"].as_str().unwrap_or_default().starts_with("failed-"), "{row}");
 }
 
+/// (e) A PDF pill-router refused (`itm_01MARZHD775YD7NRXZNXRJRSDW`), its
+/// prompt in Claude Code's session: nothing is put back, so the member's next
+/// message is the next turn, alone, and the PDF's never runs a second time
+/// ahead of it. In both refusals' words, as Claude Code prints them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_file_already_in_the_session_never_runs_again_ahead_of_the_next_message() {
+    for (name, refused) in [
+        ("persisted-media-off", "API Error: 400 model claude-media-5 has no target switched on that can take pdf input: one that can is disabled or paused by a $0 spend cap"),
+        ("persisted-media-unsupported", "API Error: 400 model claude-media-5 cannot take pdf input on this route"),
+    ] {
+        let scratch = Scratch::new(name);
+        let (_hub, mut client, mut node, thread, tid) = a_thread(&scratch, "claude-code", LEAST).await;
+        client.done("thread.send", json!({ "thread": thread, "text": MESSAGE }));
+        let first = a_turn(&mut node).await;
+        node.applied(&first.id).await;
+        shown(&mut node, &tid, 1, failed(refused, true)).await;
+        let row = at_rest(&mut client, &thread);
+        assert_eq!(row["last_turn"]["how"], "failed", "{row}");
+        assert_eq!(row["last_turn"]["reason"], refused, "{row}");
+        assert!(queued_texts(&row).is_empty(), "nothing put back: {row}");
+        no_turn(&mut node).await;
+
+        client.done("thread.send", json!({ "thread": thread, "text": "What was the phrase?" }));
+        let next = a_turn(&mut node).await;
+        assert_eq!(next.message.text, "What was the phrase?", "{name}");
+        node.applied(&next.id).await;
+        shown(&mut node, &tid, 3, ended(TurnOutcome::Completed)).await;
+        let row = at_rest(&mut client, &thread);
+        assert_eq!(row["last_turn"]["how"], "completed", "{row}");
+        assert!(queued_texts(&row).is_empty(), "{row}");
+        no_turn(&mut node).await;
+    }
+}
+
 /// (b) Held at a limit after the prompt was persisted: its run again is
 /// told to carry on (`retry_text`), never handed the message again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
