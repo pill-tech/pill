@@ -2,6 +2,13 @@
 # endpoint every install and update reads first. GitHub Releases stays the
 # source of truth and the fallback.
 #
+# A backup, run by hand alone: `pill-release publish` (which
+# release-sign.pill.dev runs) uploads a stable release to R2 itself, so
+# publishing one starts nothing here. To mirror a release again, or one whose
+# upload did not finish:
+#
+#   gh workflow run mirror.yml --ref vX.Y.Z -f tag=vX.Y.Z
+#
 # Nothing from the tag is trusted to check the tag, which must be on the
 # default branch or on the protected release/vX.Y.Z branch named as it is. The
 # tooling and the keys come from the default branch, whichever the tag is on:
@@ -26,14 +33,11 @@
 #
 # The R2 keys live in the `releases` environment. Keep its deployment rule at
 # "Selected tags: v*.*.*" with required reviewers: it then runs for a
-# release's tag alone. A run by hand is `gh workflow run mirror.yml --ref
-# vX.Y.Z -f tag=vX.Y.Z`, and is refused unless the ref is that tag.
+# release's tag alone. A run is refused unless its ref is the tag it is given.
 
 name: mirror
 
 on:
-  release:
-    types: [published]
   workflow_dispatch:
     inputs:
       tag:
@@ -68,11 +72,10 @@ jobs:
     # Stable releases alone: a Redpill build (always `-redpill.N`, signed by
     # its own key, published to R2 by `pill-release publish`) is never
     # mirrored from GitHub, nor verified against the stable root here. A mobile
-    # app's release (`mobile-vX.Y.Z`) has no manifest to mirror: its `release`
-    # event is skipped, not failed. A run by hand still refuses such a tag.
+    # app's release (`mobile-vX.Y.Z`) has no manifest to mirror: the Tag step
+    # refuses its tag.
     if: >-
-      ${{ !contains(github.event.release.tag_name || inputs.tag, '-redpill.') &&
-        !(github.event_name == 'release' && startsWith(github.event.release.tag_name, 'mobile-v')) }}
+      ${{ !contains(inputs.tag, '-redpill.') }}
     # The R2 keys live in this environment's secrets, with its own reviewers,
     # and it is restricted to v*.*.* tags (see the header).
     environment: releases
@@ -80,11 +83,10 @@ jobs:
       - name: Tag
         id: tag
         env:
-          EVENT_TAG: ${{ github.event.release.tag_name }}
           INPUT_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
-          tag="${EVENT_TAG:-$INPUT_TAG}"
+          tag="$INPUT_TAG"
           [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "::error::$tag is not a release tag"; exit 1; }
           echo "tag=$tag" >>"$GITHUB_OUTPUT"
 

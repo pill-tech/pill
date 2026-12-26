@@ -142,6 +142,11 @@ fn a_redpill_release_goes_to_r2_alone_with_its_signed_whats_new() {
     assert!(out.stdout.lines().nth(feed_at).unwrap().contains("public, max-age=60, must-revalidate"));
     assert!(out.stdout.lines().nth(sig_at).unwrap().contains("public, max-age=60, must-revalidate"));
     assert!(out.stdout.contains("s3://releases-pill-dev/v1.7.0-redpill.1/manifest.json"), "its own versioned path:\n{}", out.stdout);
+    // Its sums where there are any; a folder without them is published too.
+    assert!(line_of(&out.stdout, "s3://releases-pill-dev/v1.7.0-redpill.1/SHA256SUMS ") < channel_at, "{}", out.stdout);
+    std::fs::remove_file(dir.join("dist/SHA256SUMS")).unwrap();
+    let out = publish(&dir, &format!("v{v}"), &red, &["--whats-new", &feed]);
+    assert!(out.ok && !out.stdout.contains("SHA256SUMS"), "{}\n{}", out.stdout, out.stderr);
 
     // A GitHub release asked of publish alone: the signed manifest says no.
     let out = publish(&dir, &format!("v{v}"), &red, &["--whats-new", &feed, "--github-release"]);
@@ -645,7 +650,7 @@ fn sign_checks_the_provenance_of_the_commit_named_and_of_the_sums() {
 
 #[cfg(unix)]
 #[test]
-fn a_stable_release_is_published_only_with_every_artifacts_provenance() {
+fn a_stable_release_is_published_only_with_the_provenance_of_every_artifact_and_of_the_sums() {
     let dir = scratch("publish-slsa");
     // `publish` refuses a root marked as the test keys'.
     let mut root = test::root();
@@ -661,29 +666,37 @@ fn a_stable_release_is_published_only_with_every_artifacts_provenance() {
     assert!(sign(&["--commit", COMMIT]).ok);
     calls(&dir);
 
-    // A dry run asks nothing and says where the bundle goes.
+    // A dry run asks nothing and says where the sums and the bundle go.
     let out = publish(&["--dry-run"]);
     assert!(out.ok && calls(&dir).is_empty(), "{}", out.stderr);
     let bundle_at = line_of(&out.stdout, "s3://releases-pill-dev/v1.7.0/slsa-provenance.sigstore.json");
     assert!(out.stdout.lines().nth(bundle_at).unwrap().ends_with("--content-type application/json"), "{}", out.stdout);
-    assert!(bundle_at < line_of(&out.stdout, "channels/stable.json "), "{}", out.stdout);
+    let sums_at = line_of(&out.stdout, "s3://releases-pill-dev/v1.7.0/SHA256SUMS ");
+    let sums_line = out.stdout.lines().nth(sums_at).unwrap();
+    assert!(sums_line.starts_with("aws s3 cp dist/SHA256SUMS ") && sums_line.ends_with("--cache-control public, max-age=31536000, immutable --content-type text/plain"), "{sums_line}");
+    for later in ["/v1.7.0/manifest.json ", "/v1.7.0/manifest.json.sig ", "channels/stable.json ", "channels/stable.json.sig "] {
+        let later_at = line_of(&out.stdout, later);
+        assert!(sums_at < later_at && bundle_at < later_at, "{later}: {}", out.stdout);
+    }
 
-    // Every artifact, by GitHub's attestation and by the bundle, before
-    // anything is made public.
+    // The sums and every artifact, by GitHub's attestation and by the bundle,
+    // before anything is made public.
     let out = publish(&["--deny-self-hosted-runners"]);
     assert!(out.ok, "{}", out.stderr);
     let said = calls(&dir);
     let first_up = said.iter().position(up).expect("published");
     let mut want = Vec::new();
-    for file in ["Pill-v1.7.0-macos-universal.dmg", TARBALL] {
+    for file in ["SHA256SUMS", "Pill-v1.7.0-macos-universal.dmg", TARBALL] {
         want.push(asked(file, " --deny-self-hosted-runners"));
         want.push(asked(file, " --deny-self-hosted-runners --bundle dist/slsa-provenance.sigstore.json"));
     }
     assert_eq!(said[..first_up], want[..], "{said:?}");
     assert!(said.iter().any(|c| c.starts_with("aws ") && c.contains("/v1.7.0/slsa-provenance.sigstore.json ")), "{said:?}");
+    assert!(said.iter().any(|c| c.starts_with("aws s3 cp dist/SHA256SUMS s3://releases-pill-dev/v1.7.0/SHA256SUMS ")), "{said:?}");
 
     // One without, by either: nothing is published.
-    for refuse in [TARBALL, "--bundle", "macos-universal.dmg"] {
+    let bundled_sums = asked("SHA256SUMS", " --bundle").replacen("gh ", "", 1);
+    for refuse in [TARBALL, "--bundle", "macos-universal.dmg", "dist/SHA256SUMS", &bundled_sums] {
         std::fs::write(dir.join("refuse"), refuse).unwrap();
         let out = publish(&[]);
         assert!(!out.ok && out.stderr.contains("does not verify"), "{refuse}: {}", out.stderr);
@@ -697,12 +710,22 @@ fn a_stable_release_is_published_only_with_every_artifacts_provenance() {
     assert!(!out.ok && !calls(&dir).iter().any(up), "{}", out.stderr);
     std::fs::write(&tarball, b"the tarball").unwrap();
 
+    // No sums: none asked about and none uploaded, the rest as before.
+    let sums = std::fs::read(dir.join("dist/SHA256SUMS")).unwrap();
+    std::fs::remove_file(dir.join("dist/SHA256SUMS")).unwrap();
+    let out = publish(&[]);
+    assert!(out.ok, "{}", out.stderr);
+    let said = calls(&dir);
+    assert_eq!(said.iter().filter(|c| c.contains("attestation verify")).count(), 4, "{said:?}");
+    assert!(!said.iter().any(|c| c.contains("SHA256SUMS")), "{said:?}");
+    std::fs::write(dir.join("dist/SHA256SUMS"), sums).unwrap();
+
     // No bundle (an older draft): GitHub's attestations alone.
     std::fs::remove_file(dir.join("dist/slsa-provenance.sigstore.json")).unwrap();
     let out = publish(&[]);
     assert!(out.ok, "{}", out.stderr);
     let said = calls(&dir);
-    assert_eq!(said.iter().filter(|c| c.contains("attestation verify")).count(), 2, "{said:?}");
+    assert_eq!(said.iter().filter(|c| c.contains("attestation verify")).count(), 3, "{said:?}");
     assert!(!said.iter().any(|c| c.contains("slsa-provenance")), "{said:?}");
 
     // A manifest naming no commit is signed with a warning, and never

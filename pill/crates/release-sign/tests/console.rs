@@ -482,8 +482,10 @@ async fn a_drafts_provenance_bundle_is_checked_and_published_with_it() {
     assert_eq!(site.release("publish", json!({ "session": session, "dry_run": false })).await.0, 200);
     assert_eq!(site.wait(session, "publishing").await["stage"], "published");
     let calls = site.calls();
-    assert_eq!(bundled(&calls), 3, "and each file: {calls}");
-    assert!(calls.contains("/v1.2.3/slsa-provenance.sigstore.json "), "{calls}");
+    assert_eq!(bundled(&calls), 4, "and, to publish, the sums again and each file: {calls}");
+    for file in ["slsa-provenance.sigstore.json", "SHA256SUMS"] {
+        assert!(calls.contains(&format!("/v1.2.3/{file} ")), "{file}: {calls}");
+    }
 }
 
 #[tokio::test]

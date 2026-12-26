@@ -1291,13 +1291,19 @@ function jobRuns(name, event, tag, prerelease = false) {
 }
 
 test("a mobile app's release starts neither the mirror nor the web app's deploy, and a run by hand still refuses its tag", () => {
+  // The mirror is run by hand alone: no release published starts it.
+  const triggers = (name) => [.../^on:\n((?: {2}.*\n)+)/m.exec(workflow(name))[1].matchAll(/^ {2}(\w+):/gm)].map((m) => m[1]);
+  assert.deepEqual(triggers("mirror.yml"), ["workflow_dispatch"]);
+  assert.deepEqual(triggers("deploy-app-pages.yml"), ["release", "workflow_dispatch"]);
   for (const name of ["mirror.yml", "deploy-app-pages.yml"]) {
     for (const [event, tag, runs] of [
-      ["release", "v1.2.0", true],
-      ["release", "v1.2.0-redpill.3", false],
-      ["release", "mobile-v1.0.1", false],
-      ["release", "mobile-v1.0.1-beta.1", false],
-      ["release", "vmobile-v1", true], // its tag check then fails it, out loud
+      ...(name === "mirror.yml" ? [] : [
+        ["release", "v1.2.0", true],
+        ["release", "v1.2.0-redpill.3", false],
+        ["release", "mobile-v1.0.1", false],
+        ["release", "mobile-v1.0.1-beta.1", false],
+        ["release", "vmobile-v1", true], // its tag check then fails it, out loud
+      ]),
       ["workflow_dispatch", "v1.2.0", true],
       ["workflow_dispatch", "mobile-v1.0.1", true],
     ]) assert.equal(jobRuns(name, event, tag), runs, `${name}: ${event} ${tag}`);
