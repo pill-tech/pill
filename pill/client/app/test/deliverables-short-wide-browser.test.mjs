@@ -19,6 +19,8 @@
 //     A file with one revision keeps 8px either side of its plain `Rev 1`. The line under the bar that says it is one row,
 //     Retry beside the words, its face ending where the formula's field does; a name with no space in it breaks there, and
 //     none of it is behind Retry. Right to left, the same.
+//   - That name breaks inside the line on every other surface too (390×844, 834×1194, 1440×900), in a workbook, Markdown
+//     and a PDF. Back points back along the way the page reads there.
 //   - New slide's rule stands between its + and its chevron, whichever way the page reads.
 //   - A signed deck is View only as a whole: its words stay beside the eye in the bar (`data-cap-scope`), and it opens why.
 //   - Slides' tool row fades at an end with more past it, either direction of writing, and its band is never masked. Its
@@ -27,13 +29,17 @@
 //   - 390×844 is as it was: the tools at the foot, Find over the Replace row. 1194×834 is no short surface.
 //   - 1280×380 with a mouse (Expanded): Find is the bar too, and Escape gives the keys back.
 //
-// Skipped where there is no built hub or no Chrome.
+// Skipped where there is no built hub or no Chrome, but for the pictures' script's flags, which need neither.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { HUB } from "./deliverables-seed.mjs";
-import { DEVICES, FAILED, FILM, QUERY, openShowcase } from "./deliverables-short-wide-probe.mjs";
+import { DEVICES, FAILED, FAILED_WORDS, FILM, QUERY, openShowcase } from "./deliverables-short-wide-probe.mjs";
 
 const J = JSON.stringify;
 const skip = !(existsSync(HUB) && process.env.CHROME) && "needs target/release/pill-hub and CHROME";
@@ -61,6 +67,31 @@ const SLOT = `(() => {
   };
 })()`;
 const near = (a, b, what) => assert.ok(Math.abs(a - b) <= 0.6, `${what}: ${a}, not ${b}`);
+
+test("the pictures' script refuses `--flag=value`, a flag given twice and one it does not know, and makes no folder", () => {
+  const dir = mkdtempSync(join(tmpdir(), "short-wide-shots-")), script = fileURLToPath(new URL("./deliverables-short-wide-shots.mjs", import.meta.url));
+  // (No Chrome: a call that is let through stops at once, and not with a 2.)
+  const run = (...args) => spawnSync(process.execPath, [script, ...args], { cwd: dir, encoding: "utf8", env: { ...process.env, CHROME: "" }, timeout: 60_000 });
+  try {
+    for (const [args, named] of [
+      [["out", "--match=sheet-failed"], "--match=sheet-failed"],
+      [["--match=sheet-failed"], "--match=sheet-failed"],
+      [["out", "--match", "sheet", "--match", "pptx"], "--match"],
+      [["out", "--mode", "dark", "--every"], "--every"],
+      [["out", "--match"], "--match"],
+    ]) {
+      const r = run(...args);
+      assert.equal(r.status, 2, `${args.join(" ")}: ${r.stderr}`);
+      assert.ok(r.stderr.startsWith(`${named} `) || r.stderr.startsWith(`${named}:`), `${args.join(" ")}: it names what it refuses (${r.stderr})`);
+      assert.deepEqual(readdirSync(dir), [], `${args.join(" ")}: no folder made`);
+    }
+    // Each flag it knows, once: past the flags, to a name no picture has.
+    const r = run("out", "--dist", "none", "--only", "932", "--set", "residuals", "--match", "no-such-picture", "--mode", "dark");
+    assert.match(r.stderr, /^no picture is both/, r.stderr);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test("short and wide in the live app: one bar, any Find in it, the file's height given back", { skip, timeout: 1_500_000 }, async (t) => {
   const s = await openShowcase({ signal: t.signal });
@@ -361,15 +392,15 @@ test("short and wide in the live app: one bar, any Find in it, the file's height
 
     const SMALL = { ...DEVICES.small, name: "640×360, no insets", inset: 0 };
     /**
-     * `saveFailed` on `d`, on a file of its own. The edit of the one before it outlives the page's reload, in its journal
-     * (opJournal.ts), and is saved again there: with that save refused too, the old file would not close, and was the one
-     * measured. So its journal is put away first, and the file on the screen is held to be the new one.
+     * `saveFailed` on `d`, on a file of its own, with nothing kept of the one before it (`forgetEdits`), whose edit would
+     * hold the old file open and have it measured: so the file on the screen is held to be the new one.
      */
     const failOn = async (d, how) => {
-      await s.app.run(`(Object.keys(sessionStorage).filter((k) => k.startsWith("pill.office.journal:")).forEach((k) => sessionStorage.removeItem(k)), true)`);
+      await s.forgetEdits();
       await s.device(d);
-      await s.saveFailed(how);
-      assert.ok((await s.app.run("location.hash")).includes(s.w.files.sheet.deliverable), `${d.name}: the new file is the one open`);
+      const { deliverable, name } = await s.saveFailed(how);
+      assert.ok((await s.app.run("location.hash")).includes(deliverable), `${d.name}: the new file is the one open`);
+      return name;
     };
 
     await t.test("on its side, a save that failed with its Undo and Redo, a proposal and a long name: every one seen, and room for the tools", async () => {
@@ -407,44 +438,72 @@ test("short and wide in the live app: one bar, any Find in it, the file's height
         }
       } finally {
         await inset(0);
-        // Loaded again elsewhere, so no edit of this one is taken up.
-        await s.app.run(`(__pill.go({ project: null, screen: { kind: "needs" } }), true)`);
-        await new Promise((r) => setTimeout(r, 800));
-        await s.device(DEVICES.side);
+        await s.letGo(DEVICES.side);
       }
     });
 
+    /** The failed save's line, left to right and right to left: `name` said whole, on lines inside it, clear of Retry. */
+    const breaks = async (d, what, name) => {
+      const out = [];
+      for (const dir of ["ltr", "rtl"]) {
+        await s.app.run(`(document.documentElement.dir = ${J(dir)}, true)`);
+        await s.drawn();
+        const m = await s.app.run(FAILED_WORDS), at = (words) => `${d.name}, ${what}, ${dir}, a name with no space: ${words} (${J(m)})`;
+        console.log(`# unbroken ${d.name} ${what} ${dir} ${J(m)}`);
+        assert.equal(m.dir, dir, at("the line reads that way"));
+        assert.ok(m.says.includes(name), at("said whole"));
+        assert.equal(m.over, 0, at("none of it behind Retry"));
+        assert.ok(m.overflowX <= 1, at("nothing sideways"));
+        assert.ok(m.l >= -0.6 && m.r >= -0.6 && m.t >= -0.6 && m.b >= -0.6, at("all of it in the line"));
+        assert.ok(m.retry.inRow && (!d.touch || (m.retry.h >= 43.9 && m.retry.w >= 43.9)), at("Retry in it too, a finger's under a finger"));
+        out.push(m);
+      }
+      return out;
+    };
+
     await t.test("on its side, a save that failed on a name with no space in it: the name breaks, and none of it is behind Retry", async () => {
-      const name = "regional_launch_budget_the_second_draft_for_the_board_with_every_region_and_quarter_set_out.xlsx";
-      assert.equal(name.length, 96);
       try {
         for (const d of [SMALL, DEVICES.low]) {
-          await failOn(d);
-          for (const dir of ["ltr", "rtl"]) {
-            // (The line's own words, with this name where the workbook's was.) `ink`: where its letters are drawn, not the box they are in.
-            const m = await s.app.run(`(() => {
-              document.documentElement.dir = ${J(dir)};
-              const n = document.querySelector(".dlv-office-failed"), words = n.querySelector(":scope > span"), text = words.firstChild, retry = n.querySelector(".dlv-retry").getBoundingClientRect();
-              text.data = text.data.replace(/Regional.*\\.xlsx/, ${J(name)});
-              const r = document.createRange(); r.selectNodeContents(words);
-              const ink = [...r.getClientRects()], row = n.getBoundingClientRect();
-              const hit = (b) => Math.max(0, Math.min(b.right, retry.right) - Math.max(b.left, retry.left)) * Math.max(0, Math.min(b.bottom, retry.bottom) - Math.max(b.top, retry.top));
-              return { says: text.data, lines: ink.length, over: Math.max(...ink.map(hit)), l: Math.min(...ink.map((b) => b.left)) - row.left, r: row.right - Math.max(...ink.map((b) => b.right)), t: Math.min(...ink.map((b) => b.top)) - row.top, b: row.bottom - Math.max(...ink.map((b) => b.bottom)), row: { w: row.width, h: row.height }, retry: { w: retry.width, h: retry.height },
-                overflowX: Math.max(document.documentElement.scrollWidth - innerWidth, n.scrollWidth - n.clientWidth, words.scrollWidth - words.clientWidth) };
-            })()`), at = (what) => `${d.name}, ${dir}, a name with no space: ${what} (${J(m)})`;
-            console.log(`# unbroken ${d.name} ${dir} ${J(m)}`);
-            assert.ok(m.says.includes(name), at("said whole"));
-            assert.equal(m.over, 0, at("none of it behind Retry"));
-            assert.ok(m.overflowX <= 1, at("nothing sideways"));
-            assert.ok(m.lines > 1 && m.l >= -0.6 && m.r >= -0.6 && m.t >= -0.6 && m.b >= -0.6, at("on lines of its own, all in the row"));
-            assert.ok(m.retry.h >= 43.9 && m.retry.w >= 43.9, at("Retry is a finger's still"));
+          const name = await failOn(d, { long: true });
+          assert.equal(name.length, 96);
+          for (const m of await breaks(d, "sheet", name)) assert.ok(m.lines > 1, `${d.name}: on more lines than one (${J(m)})`);
+        }
+      } finally {
+        await s.letGo(DEVICES.side);
+      }
+    });
+
+    await t.test("held upright, on a tablet and on a desktop, the same name in a workbook's, Markdown's and a PDF's failed save: it breaks inside the line", async () => {
+      try {
+        for (const d of [DEVICES.phone, DEVICES.upright, DEVICES.desk]) {
+          for (const kind of ["sheet", "md", "pdf"]) {
+            const name = await failOn(d, { kind, long: true });
+            for (const m of await breaks(d, kind, name)) if (d === DEVICES.phone) assert.ok(m.lines > 1, `${d.name}, ${kind}: on more lines than one (${J(m)})`);
           }
         }
       } finally {
-        await s.app.run(`(document.documentElement.removeAttribute("dir"), __pill.go({ project: null, screen: { kind: "needs" } }), true)`);
-        await new Promise((r) => setTimeout(r, 800));
-        await s.device(DEVICES.side);
+        await s.letGo(DEVICES.side);
       }
+    });
+
+    await t.test("Back points back along the way the page reads, left to right and right to left", async () => {
+      for (const d of [DEVICES.phone, DEVICES.upright, DEVICES.desk]) {
+        await s.device(d);
+        await s.open("md");
+        try {
+          for (const dir of ["ltr", "rtl"]) {
+            await s.app.run(`(document.documentElement.dir = ${J(dir)}, true)`);
+            await s.drawn();
+            // Whichever property turns it (`transform`, or `scale` as design/rtl-chevrons.css does), once and no more.
+            const m = await s.app.run(`(() => { const e = document.querySelector(".dlv-bar .dlv-back > .ic"), c = getComputedStyle(e), b = e.getBoundingClientRect(); return { mark: e.querySelector("use").getAttribute("href"), turned: new DOMMatrix(c.transform).a * (c.scale === "none" ? 1 : parseFloat(c.scale)), w: b.width }; })()`);
+            console.log(`# back ${d.name} ${dir} ${J(m)}`);
+            assert.ok(m.mark === "#i-back" && m.w > 0 && m.turned === (dir === "rtl" ? -1 : 1), `${d.name}, ${dir}: ${J(m)}`);
+          }
+        } finally {
+          await s.app.run(`(document.documentElement.removeAttribute("dir"), true)`);
+        }
+      }
+      await s.device(DEVICES.side);
     });
 
     await t.test("on its side, a failed save's Retry ends on the edge the formula's field does, left to right and right to left", async () => {
@@ -474,9 +533,7 @@ test("short and wide in the live app: one bar, any Find in it, the file's height
         }
       } finally {
         await inset(0);
-        await s.app.run(`(document.documentElement.removeAttribute("dir"), __pill.go({ project: null, screen: { kind: "needs" } }), true)`);
-        await new Promise((r) => setTimeout(r, 800));
-        await s.device(DEVICES.side);
+        await s.letGo(DEVICES.side);
       }
     });
 
@@ -501,9 +558,7 @@ test("short and wide in the live app: one bar, any Find in it, the file's height
           }
         }
       } finally {
-        await s.app.run(`(__pill.go({ project: null, screen: { kind: "needs" } }), true)`);
-        await new Promise((r) => setTimeout(r, 800));
-        await s.device(DEVICES.side);
+        await s.letGo(DEVICES.side);
       }
     });
 

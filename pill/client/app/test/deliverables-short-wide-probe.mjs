@@ -105,7 +105,22 @@ export const FADE = `(() => {
   return { more: row.hasAttribute("data-more"), scrolled: row.hasAttribute("data-scrolled"), run, at, mask: c.maskImage, ground: c.backgroundColor, bandMask: b.maskImage, bandGround: b.backgroundColor, panel: (() => { const p = document.createElement("i"); p.style.background = "var(--u-panel)"; s.append(p); const v = getComputedStyle(p).backgroundColor; p.remove(); return v; })(), row: box(row), band: box(band) };
 })()`;
 
-/** In the page: the line that says a save failed, its words and its Retry. */
+/**
+ * In the page: the line that says a save failed, whichever editor's it is, and where its words' letters are drawn (`ink`,
+ * not the box they are in): how far inside the line, how much of them is behind Retry, and what runs sideways.
+ */
+export const FAILED_WORDS = `(() => {
+  const s = document.querySelector(${J(MAIN)}), n = [...s.querySelectorAll(".dlv-notice")].find((e) => e.getClientRects().length && e.querySelector(".dlv-retry"));
+  if (!n) return null;
+  const words = n.querySelector(":scope > span"), retry = n.querySelector(".dlv-retry").getBoundingClientRect(), row = n.getBoundingClientRect(), r = document.createRange();
+  r.selectNodeContents(words);
+  const ink = [...r.getClientRects()], hit = (b) => Math.max(0, Math.min(b.right, retry.right) - Math.max(b.left, retry.left)) * Math.max(0, Math.min(b.bottom, retry.bottom) - Math.max(b.top, retry.top));
+  return { dir: getComputedStyle(n).direction, says: words.textContent, lines: ink.length, over: Math.max(...ink.map(hit)), l: Math.min(...ink.map((b) => b.left)) - row.left, r: row.right - Math.max(...ink.map((b) => b.right)), t: Math.min(...ink.map((b) => b.top)) - row.top, b: row.bottom - Math.max(...ink.map((b) => b.bottom)),
+    row: { w: row.width, h: row.height }, retry: { w: retry.width, h: retry.height, inRow: retry.left >= row.left - 0.6 && retry.right <= row.right + 0.6 && retry.top >= row.top - 0.6 && retry.bottom <= row.bottom + 0.6 },
+    overflowX: Math.max(document.documentElement.scrollWidth - innerWidth, s.scrollWidth - s.clientWidth, n.scrollWidth - n.clientWidth, words.scrollWidth - words.clientWidth) };
+})()`;
+
+/** In the page: the line that says an Office file's save failed, its words and its Retry. */
 export const FAILED = `(() => {
   const n = document.querySelector(${J(`${MAIN} .dlv-office-failed`)}), box = (e) => { const r = e.getBoundingClientRect(); return { l: r.left, t: r.top, r: r.right, b: r.bottom, w: r.width, h: r.height }; };
   return n && { row: box(n), words: box(n.querySelector(":scope > span")), retry: box(n.querySelector(".dlv-retry")), face: ((e) => { const c = getComputedStyle(e); return e.getBoundingClientRect().height - (c.backgroundClip === "padding-box" ? parseFloat(c.borderTopWidth) + parseFloat(c.borderBottomWidth) : 0); })(n.querySelector(".dlv-retry")), over: n.scrollWidth - n.clientWidth };
@@ -174,15 +189,18 @@ async function seedDecks(hub, w) {
   w.files.signed = { deliverable, name: signed, revs: [head], head, proposal: null };
 }
 
+/** A name with no space to break at, 96 characters for a workbook. */
+export const unbroken = (ext) => `regional_launch_budget_the_second_draft_for_the_board_with_every_region_and_quarter_set_out.${ext}`;
+
 /**
  * A workbook of its own with a long name, new each time: `w.files.sheet`. Two revisions and a proposal waiting, or
  * (`one`) its first revision alone, whose `Rev 1` is a plain chip and no button.
  */
 let sheets = 0;
-async function seedSheet(hub, w, one) {
+async function seedSheet(hub, w, { one = false, name = "Regional launch budget, the second draft for the board.xlsx" }) {
   const { showcaseFiles } = await import("../demo/deliverables-showcase.mjs");
   const { mime, revisions } = (await showcaseFiles()).find((f) => f.key === "xlsx");
-  const name = "Regional launch budget, the second draft for the board.xlsx", at = ++sheets;
+  const at = ++sheets;
   const deliverable = registerKept(hub, { project: w.project, thread: w.thread, name, mime, bytes: commented(revisions[0].bytes, `sheet ${at}`) });
   const read = () => hubRead(hub, "deliverables.get", { deliverable });
   for (const state of one ? [] : ["committed", "proposed"]) {
@@ -191,6 +209,14 @@ async function seedSheet(hub, w, one) {
     cmd(hub, "deliverable.commit_revision", { deliverable, state, content_ref, sha256: createHash("sha256").update(next).digest("hex"), byte_size: next.length, summary: `The budget, ${state}`, expect_head: read().head.id }, w.thread);
   }
   w.files.sheet = { deliverable, name, head: read().head.id };
+}
+
+/** The showcase's Markdown or PDF (`kind`) once more, a file of its own under `name`, new each time: `w.files.own`. */
+async function seedOwn(hub, w, kind, name) {
+  const { showcaseFiles } = await import("../demo/deliverables-showcase.mjs");
+  const { mime, revisions } = (await showcaseFiles()).find((f) => f.key === kind);
+  const deliverable = registerKept(hub, { project: w.project, thread: w.thread, name, mime, bytes: revisions[0].bytes });
+  w.files.own = { deliverable, name, head: hubRead(hub, "deliverables.get", { deliverable }).head.id };
 }
 
 /** The app on the demo hub with the showcase seeded, and what a person does with it. `dist`: another build of the app. */
@@ -220,11 +246,12 @@ export async function openShowcase({ dist = "", signal = null } = {}) {
     await app.until("typeof __pill !== 'undefined' && !window.__leaving && !!document.querySelector('.col, .main')", 30_000);
     await sleep(300);
   };
-  const open = async (kind) => {
+  /** `kind` opened afresh, away from any file first; `file`: another of its kind in `w.files`. */
+  const open = async (kind, file = kind) => {
     await app.run(`(__pill.go({ project: null, screen: { kind: "needs" } }), true)`);
     await app.until(`!document.querySelector(${J(MAIN)})`, 15_000).catch(() => {});
     await sleep(650);
-    await app.run(`(__pill.go({ project: ${J(w.project)}, screen: { kind: "deliverable", id: ${J(w.files[kind].deliverable)} } }), true)`);
+    await app.run(`(__pill.go({ project: ${J(w.project)}, screen: { kind: "deliverable", id: ${J(w.files[file].deliverable)} } }), true)`);
     await app.until(`!!document.querySelector(${J(`${MAIN} :is(${READY[kind]})`)})`, 45_000);
     await sleep(1200);
     await drawn();
@@ -277,23 +304,68 @@ export async function openShowcase({ dist = "", signal = null } = {}) {
     await drawn();
   };
   /**
-   * `sheet` (`seedSheet`) edited, and its save refused by the hub: Save failed in the bar, and the file's Undo and Redo.
-   * `one`: a file with one revision. The page refuses saves until it is loaded again (`device`).
+   * The edits kept to be put back after a reload, an Office file's (opJournal.ts) and a PDF's (pdfEditSession.ts), put
+   * away. A failed save's edit is one: put back and saved again with that save refused too, its file would not close, and
+   * stayed open over the next.
    */
-  const saveFailed = async ({ one = false } = {}) => {
-    await seedSheet(app.hub, w, one);
+  const forgetEdits = () => app.run(`(Object.keys(sessionStorage).filter((k) => /^pill\\.(office|pdf)\\.journal:/.test(k)).forEach((k) => sessionStorage.removeItem(k)), true)`);
+  /**
+   * Done with a file whose save failed, the app loaded afresh on `to`, where saves are taken again. The file may refuse to
+   * close (it asks "Close and drop them?", and browser.mjs answers no), and the reload would then put its edit back: so
+   * what is kept of it goes last, right before the reload.
+   */
+  const letGo = async (to, mode) => {
+    await app.run(`(__pill.go({ project: null, screen: { kind: "needs" } }), true)`);
+    await sleep(800);
+    await forgetEdits();
+    await device(to, mode);
+  };
+  const failed = async () => {
+    await app.until(`!!document.querySelector(${J(`${MAIN} .dlv-save.is-error`)}) && !!(${FAILED_WORDS})`, 20_000);
+    await app.run(`(document.activeElement?.blur?.(), true)`);
+    await sleep(500);
+    await drawn();
+  };
+  /**
+   * A file of its own edited, and its save refused by the hub: Save failed in the bar, and the line under it with Retry.
+   * `kind`: `sheet` (`seedSheet`; on a phone its Undo and Redo in the bar too; `one`: with one revision), `md` or `pdf` (`seedOwn`).
+   * `long`: under a name with no space in it (`unbroken`), always so for the last two. The page refuses saves until it is
+   * loaded again (`device`, `letGo`). Gives back the file: `{ deliverable, name }`.
+   */
+  const saveFailed = async ({ kind = "sheet", one = false, long = false } = {}) => {
+    if (kind !== "sheet") {
+      await seedOwn(app.hub, w, kind, unbroken(kind));
+      await app.run(REFUSE_SAVES);
+      await open(kind, "own");
+      const button = (name) => `[...document.querySelectorAll(${J(`${MAIN} button`)})].find((b) => (b.getAttribute("aria-label") ?? b.textContent.trim()) === ${J(name)} && !b.disabled)`;
+      const push = async (name) => {
+        await app.until(`!!(${button(name)})`, 20_000);
+        await app.run(`(${button(name)}.click(), true)`);
+      };
+      await push("Edit");
+      if (kind === "md") {
+        const text = `document.querySelector(${J(`${MAIN} .dla-ed-text`)})`;
+        await app.until(`!!${text}`, 10_000);
+        await app.run(`(${text}.focus(), ${text}.setSelectionRange(0, 0), true)`);
+        await app.send("Input.insertText", { text: "Kickoff moved to Monday.\n\n" });
+      } else await push("Turn page right");
+      await failed();
+      return w.files.own;
+    }
+    await seedSheet(app.hub, w, { one, ...(long ? { name: unbroken("xlsx") } : {}) });
     await app.run(REFUSE_SAVES);
     await open("sheet");
-    await press(`document.querySelectorAll(${J(`${MAIN} .dlv-grid td`)})[6]`);
+    // B2: on the screen at every width (a phone held upright shows no more than the first few columns).
+    await press(`document.querySelector(${J(`${MAIN} .dlv-grid td[data-cell="1:1"]`)})`);
     const cell = `document.querySelector(${J(`${MAIN} .dlv-formula input`)})`;
     await app.until(`!!${cell} && !${cell}.disabled && !${cell}.readOnly`, 8_000);
     await app.run(`(${cell}.focus(), ${cell}.select(), true)`);
     await app.send("Input.insertText", { text: "4321" });
     await key("Enter", "Enter", 13);
-    await app.until(`!!document.querySelector(${J(`${MAIN} .dlv-save.is-error`)}) && !!document.querySelector(${J(`${MAIN} .dlv-nav-history`)})`, 20_000);
-    await app.run(`(document.activeElement?.blur?.(), true)`);
-    await sleep(500);
-    await drawn();
+    // Only a phone's bar has the file's Undo and Redo: elsewhere they are in its strip.
+    if (d.mobile) await app.until(`!!document.querySelector(${J(`${MAIN} .dlv-nav-history`)})`, 20_000);
+    await failed();
+    return w.files.sheet;
   };
   /** Slides' tool row pulled along: 0 its start, 1 its far end, whichever way the page reads. */
   const slideTools = async (to) => {
@@ -338,5 +410,5 @@ export async function openShowcase({ dist = "", signal = null } = {}) {
   };
   /** `w.files.deck`, `w.files.deckProposed` and `w.files.signed` (`seedDecks`), once. */
   const decks = async () => void (w.files.deck || (await seedDecks(app.hub, w)));
-  return { app, w, decks, key, turn, device, open, press, find, closeFind, editPdf, pull, saveFailed, slideTools, fade, waiting, measure, lines, drawn, close };
+  return { app, w, decks, key, turn, device, open, press, find, closeFind, editPdf, pull, saveFailed, forgetEdits, letGo, slideTools, fade, waiting, measure, lines, drawn, close };
 }

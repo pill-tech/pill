@@ -273,6 +273,8 @@ html[data-mode="paper"] .dlv :is(.dlv-docfind,.dlv-ss-find,.dlv-sp-find):not(.dl
 .dlv-banner.dlv-archived{padding-inline:var(--u-gutter)}
 .dlv-error{margin:4px 0;color:var(--u-text);font:var(--u-t-name)}
 .dlv-notice{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 12px;margin:8px;padding:8px 12px;border-radius:var(--u-r-panel);background:var(--u-panel)}
+/* A file's name with no space in it breaks where the line ends, or it ran on past the notice's edge. */
+.dlv-notice>span:first-child{min-width:0;overflow-wrap:anywhere}
 
 /* ---------------------------------------------------------------------------------------------------- body */
 /* Only the body stretches; min-height:0 holds from the body to the box that scrolls. Notes beside the file is placed
@@ -1374,10 +1376,9 @@ html[data-mode="paper"] .dlv[data-placement=mobile][data-short-wide=true]>.dlv-b
 .dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar .dlv-cap-pill:not([data-cap-scope=whole]){width:var(--u-tap);gap:0;padding:0}
 .dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar .dlv-cap-pill:not([data-cap-scope=whole])>.dlv-cap-word{display:none}
 /* A save that failed is one 44px row, its Retry beside the words (they take two lines on the smallest), never under
-   them: wrapped, it took 85px of a phone's 360. A file's name with no space in it breaks where the line ends, or it ran
-   on behind Retry. */
+   them: wrapped, it took 85px of a phone's 360. */
 .dlv[data-short-wide=true] .dlv-office>.dlv-notice.dlv-office-failed{flex-wrap:nowrap;min-height:44px;padding-block:0}
-.dlv[data-short-wide=true] .dlv-office-failed>span:first-child{flex:1 1 auto;min-width:0;overflow-wrap:anywhere}
+.dlv[data-short-wide=true] .dlv-office-failed>span:first-child{flex:1 1 auto}
 .dlv[data-short-wide=true] .dlv-office-failed>.dlv-notice-actions{flex:none}
 /* Under a finger Retry is a 32px face in its 44px target, as the bar's buttons are: whole, it filled the row edge to edge.
    Its clear edge runs 4px into the row's padding, so the face ends 14px from the edge, as the formula's field over it does. */
