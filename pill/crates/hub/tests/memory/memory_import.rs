@@ -85,7 +85,7 @@ async fn past_sessions_are_found_on_the_machines_and_uploaded_files_are_checked_
             harness: "claude-code".into(),
             installed: true,
             signed_in: Some(true),
-            sessions: Some(FolderFound { folder: "~/.claude/projects".into(), exists: true, count: 12, bytes: 34_000, newest: Some(1_900_000_000_000), unreadable: None }),
+            sessions: Some(FolderFound { folder: "~/.claude/projects".into(), exists: true, count: 12, bytes: 34_000, newest: Some(1_900_000_000_000), ..FolderFound::default() }),
             ..HarnessFound::default()
         };
         let codex = HarnessFound { harness: "codex".into(), installed: false, ..HarnessFound::default() };
@@ -110,4 +110,73 @@ async fn past_sessions_are_found_on_the_machines_and_uploaded_files_are_checked_
     assert_eq!(detected["format"]["suffix"], ".session.jsonl");
     assert!(detected["format"]["schema"]["$defs"]["entry"].is_object(), "{detected}");
     node.close().await;
+}
+
+/// With the feature on, every machine is asked for the folders besides a
+/// harness's own, all at once: one that never answers says so, in its place,
+/// and takes nothing from the answer of the one after it. Off, none is asked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_silent_machine_holds_up_no_others_and_more_is_asked_only_with_the_feature() {
+    for (name, on) in [("memory-more-off", false), ("memory-more-on", true)] {
+        let scratch = Scratch::new(name);
+        let features = if on { "onboarding_memory_import" } else { "-onboarding_memory_import" };
+        let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_TICK_MS", "100"), ("PILL_HUB_FEATURES", features)]);
+        let mut client = hub.client();
+        // First by name, so it is the first asked; only with the feature, as
+        // it costs the hub's whole wait for a look.
+        let mut silent = None;
+        if on {
+            let (id, key) = hub.pair("a silent one");
+            silent = Some(StandIn::welcomed(&hub.address(), &id, &key).await.0);
+        }
+        let (id, key) = hub.pair("the laptop");
+        let (node, _) = StandIn::welcomed(&hub.address(), &id, &key).await;
+        // As a node does: more only when asked.
+        let mut node = node.answering_looks(|look| {
+            let folder = |folder: &str, count| FolderFound { folder: folder.into(), exists: true, count, bytes: count * 100, ..FolderFound::default() };
+            let extra = FolderFound { via: Some("Orca".into()), ..folder("~/.config/orca/codex-runtime-home/home/sessions", 2) };
+            let codex = HarnessFound {
+                harness: "codex".into(),
+                installed: true,
+                sessions: Some(folder("~/.codex/sessions", 8)),
+                sessions_extra: if look.more_sessions { vec![extra] } else { Vec::new() },
+                ..HarnessFound::default()
+            };
+            FoundFrame { harnesses: vec![codex], apps: if look.more_sessions { vec!["Orca".into()] } else { Vec::new() }, at: 7, ..FoundFrame::default() }
+        });
+        let machines = if on { 2 } else { 1 };
+        tokio::task::block_in_place(|| {
+            wait("every machine, connected", AT_MOST, || {
+                let nodes = client.get("nodes", json!({}));
+                (nodes["nodes"].as_array().is_some_and(|nodes| nodes.len() == machines && nodes.iter().all(|node| node["connected"] == true))).then_some(())
+            })
+        });
+        node.at_least(1, AT_MOST).await;
+        // The hub has read that answer, so the next look is a new one.
+        assert_eq!(tokio::task::block_in_place(|| client.ask(json!({ "do": "found", "node": id })))["ok"], true);
+        let answered = node.answered();
+        let mut asker = hub.client();
+        let asking = tokio::task::spawn_blocking(move || read(&mut asker, "memory.detect", json!({ "fresh": true })));
+        // The second machine answers while the first says nothing.
+        node.at_least(answered + 1, Duration::from_secs(20)).await;
+        assert!(!on || !asking.is_finished(), "the silent machine is still waited on");
+        let detected = asking.await.unwrap().expect("memory.detect answers");
+        let laptop = &detected["machines"][machines - 1];
+        assert_eq!(laptop["name"], "the laptop", "in their order: {detected}");
+        assert_eq!(laptop["harnesses"][0]["sessions"]["count"], 8, "{detected}");
+        if on {
+            assert_eq!(detected["machines"][0]["name"], "a silent one", "{detected}");
+            assert!(detected["machines"][0]["error"].as_str().unwrap().contains("in time"), "{detected}");
+            assert_eq!(laptop["harnesses"][0]["sessions_extra"][0]["via"], "Orca", "{detected}");
+            assert_eq!(laptop["apps"], json!(["Orca"]), "{detected}");
+            assert_eq!((detected["sessions"].as_u64(), detected["bytes"].as_u64()), (Some(10), Some(1_000)), "{detected}");
+        } else {
+            assert_eq!(detected["sessions"], 8, "{detected}");
+            for new in ["sessions_extra", "apps", "via"] {
+                assert!(!detected.to_string().contains(&format!("\"{new}\"")), "{new}: {detected}");
+            }
+        }
+        node.close().await;
+        drop(silent);
+    }
 }

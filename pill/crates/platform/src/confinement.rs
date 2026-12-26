@@ -4,8 +4,10 @@
 //!
 //! - macOS: `sandbox-exec -p <profile>` (Seatbelt) wrapped around the
 //!   program ([`LaunchSpec::wrapped`]); Linux: Landlock and seccomp entered
-//!   in the child before `exec` ([`LaunchSpec::pre_exec`]). Both are the
-//!   node's `integrations` / `integration_egress` today.
+//!   in the child before `exec` ([`LaunchSpec::pre_exec`]). Linux's are here
+//!   ([`linux`]), for the node (`integration_egress`, `data_walls`) and the
+//!   hub's channel plugins (`pill-plugin`'s `confine`); the Seatbelt
+//!   profiles are their callers'.
 //! - Windows (Phase 3, not yet): AppContainer / LPAC with capability SIDs.
 //!   Until Phase 3's tests N1–N16 pass the ceiling is
 //!   [`PlatformCapability::BlockedBySecurityPolicy`].
@@ -16,6 +18,9 @@
 //! command. A backend whose capability is not available refuses (see
 //! [`crate::require`]), and an error means the command must not run: a
 //! command meant to be confined is never run unconfined.
+
+#[cfg(target_os = "linux")]
+pub mod linux;
 
 use std::io;
 use std::path::PathBuf;

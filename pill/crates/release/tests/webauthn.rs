@@ -625,6 +625,13 @@ fn an_unsigned_manifest_is_checked_as_a_signed_one_and_then_verifies() {
     std::fs::write(dir.join("dist/manifest.json.sig"), sig).unwrap();
     let out = pr(&dir, None, &["verify", "--root", "root.json", "--manifest", "dist/manifest.json", "--artifact", "dist/Pill-v1.2.3-macos-universal.dmg"]);
     assert!(out.status.success(), "{}", said(&out));
+    // The bundle the draft carries must be of these very sums.
+    std::fs::write(dir.join("dist/slsa-provenance.sigstore.json"), "{}").unwrap();
+    std::fs::remove_file(dir.join("calls")).unwrap();
+    assert!(run(&["--commit", commit]).status.success());
+    let calls = std::fs::read_to_string(dir.join("calls")).unwrap();
+    assert_eq!(calls.lines().count(), 5, "{calls}");
+    assert!(calls.lines().any(|c| c.starts_with("attestation verify dist/SHA256SUMS ") && c.ends_with(&format!("--source-digest {commit} --bundle dist/slsa-provenance.sigstore.json"))), "{calls}");
     // One artifact with no provenance stops it.
     std::fs::write(dir.join("refuse"), "").unwrap();
     std::fs::remove_file(dir.join("dist/manifest.json")).unwrap();

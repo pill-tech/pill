@@ -775,6 +775,8 @@
       }
     ]
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "summary_line": "Foundry (forge): build, test, fuzz, cover and inspect Solidity smart contracts, locally or on a forked chain.",
     "recommend_when": "Use to audit or develop Solidity contracts: compile, run unit, fuzz and invariant tests, prove a bug with a failing test on a mainnet fork, check gas and coverage, read ABIs and storage layouts. Not for container or dependency CVE scans (Trivy).",

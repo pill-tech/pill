@@ -1351,6 +1351,19 @@ fn a_custom_plugin_never_names_a_bundle_of_remote_mcp_servers() {
     assert!(one.as_ref().err().is_none_or(|wrong| !wrong.iter().any(|why| why == integ::REMOTE_MCP_SERVERS_REFUSED)), "{one:?}");
 }
 
+/// Nor fixed headers (`runtime.remote_mcp_headers`): its approval does not
+/// list them yet. A package pill ships may.
+#[test]
+fn a_custom_plugin_never_names_fixed_headers() {
+    let mut custom = remote_manifest();
+    set(&mut custom, &["tier"], json!("custom"));
+    let refuses = |manifest: &Value| parse(manifest.clone()).check(None, false).err().is_some_and(|wrong| wrong.iter().any(|why| why == integ::REMOTE_MCP_HEADERS_REFUSED));
+    assert!(!refuses(&custom), "one with none is not refused for them");
+    set(&mut custom, &["runtime", "remote_mcp_headers"], json!({ "x-vendor-mode": "split" }));
+    assert!(refuses(&custom));
+    assert_eq!(parse(custom).check(None, true), Ok(()), "a package pill ships may");
+}
+
 /// Each bundle server's name is carried to its endpoint, as the owner
 /// reads it in an elicitation's ask (Step 3 M3); one server has none.
 #[test]
@@ -4176,7 +4189,7 @@ fn the_schema_refuses_exec_helpers_as_the_node_does() {
     // (name, refused)
     let cases = [
         ("YARNPKG", true), ("Corepack", true), ("BASH", true), ("bash5.exe", true), ("BASH-5.2.EXE", true), ("cmd.com", true), ("BASH-5.2.COM", true), ("curl_8", true), ("ssh-", true), ("pnpx9", true),
-        ("rbash", true), ("bash-static", true), ("toybox", true), ("sqlite3", true), ("sqlite3.40", true), ("SQLite35", true), ("pip3.12", true),
+        ("rbash", true), ("bash-static", true), ("toybox", true), ("coreutils", true), ("Coreutils-9.7", true), ("sqlite3", true), ("sqlite3.40", true), ("SQLite35", true), ("pip3.12", true),
         ("no..de", true), ("..", true), ("-node", true), (".node", true), ("node/x", true), ("no de", true), ("", true), ("node\0", true),
         ("node", false), ("jq", false), ("rg", false), ("python-tool", false), ("_helper", false), ("node22", false), ("bashful", false), ("gopher", false), ("sqlite", false), ("mytool.com", false), ("node.com", false),
     ];
@@ -4638,7 +4651,7 @@ fn packages_installed_beside_a_uv_package_are_only_for_audited_built_ins() {
     let none = parse(capped("custom", false, None, None));
     assert!(!none.install.as_ref().unwrap().installs_with());
     assert!(serde_json::to_value(none.install.as_ref().unwrap()).unwrap().get("with").is_none());
-    // CiteURL is the one built-in that sets it today.
+    // CiteURL and Telegram are the built-ins that set it today.
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations");
     let mut setting = Vec::new();
     for entry in std::fs::read_dir(&root).unwrap().flatten() {
@@ -4648,7 +4661,55 @@ fn packages_installed_beside_a_uv_package_are_only_for_audited_built_ins() {
             setting.push(entry.file_name().to_string_lossy().into_owned());
         }
     }
-    assert_eq!(setting, ["citeurl"]);
+    setting.sort();
+    assert_eq!(setting, ["citeurl", "telegram"]);
+}
+
+/// `permissions.network_cidrs` (public address ranges, for a protocol that
+/// dials addresses) is only for audited built-ins Pill ships, whatever a
+/// manifest says of itself: at most 32, each once, each public and written
+/// its one way. The schema refuses what the validator does.
+#[test]
+fn address_ranges_are_only_for_audited_built_ins() {
+    use pill_proto::integrations_exec::NETWORK_CIDRS_MOST;
+    let ranged = |tier: &str, built_in: bool, cidrs: Value| {
+        let mut manifest = cli_manifest();
+        set(&mut manifest, &["tier"], json!(tier));
+        if built_in {
+            set(&mut manifest, &["built_in"], json!(true));
+        }
+        set(&mut manifest, &["permissions"], json!({ "network_cidrs": cidrs }));
+        parse(manifest)
+    };
+    let one = || json!(["149.154.160.0/20", "2001:b28:f23d::/48"]);
+    let audited = ranged("open_source_cli", true, one());
+    assert_eq!(audited.check(None, true), Ok(()));
+    assert!(!audited.permissions.is_empty() && audited.permissions.network.is_empty());
+    says(&audited.check(None, false).unwrap_err(), integ::NETWORK_CIDRS_BUILT_IN_ONLY);
+    for (tier, built_in) in [("custom", false), ("custom", true), ("open_source_cli", false)] {
+        says(&ranged(tier, built_in, one()).check(None, true).unwrap_err(), integ::NETWORK_CIDRS_BUILT_IN_ONLY);
+    }
+    for bad in ["149.154.160.0", "149.154.160.1/20", "149.154.0.0/15", "10.0.0.0/16", "127.0.0.0/16", "169.254.0.0/16", "0.0.0.0/0", "::/0", "fd00::/32", "::ffff:149.154.160.0/116", "2001:B28:F23D::/48", " 149.154.160.0/20", "telegram.org"] {
+        says(&ranged("open_source_cli", true, json!([bad])).check(None, true).unwrap_err(), "is not an address range a call from elsewhere may reach");
+    }
+    says(&ranged("open_source_cli", true, json!(["8.8.8.0/24", "8.8.8.0/24"])).check(None, true).unwrap_err(), "permissions.network_cidrs lists an entry twice");
+    let most: Vec<String> = (0..NETWORK_CIDRS_MOST).map(|n| format!("8.8.{n}.0/24")).collect();
+    assert_eq!(ranged("open_source_cli", true, json!(most)).check(None, true), Ok(()));
+    let over: Vec<String> = (0..=NETWORK_CIDRS_MOST).map(|n| format!("8.8.{n}.0/24")).collect();
+    says(&ranged("open_source_cli", true, json!(over)).check(None, true).unwrap_err(), "names 33 ranges: at most 32");
+    // Written back as said, left out when unset; no channel's or place's key.
+    assert_eq!(serde_json::to_value(&audited.permissions).unwrap(), json!({ "network_cidrs": one() }));
+    assert!(serde_json::to_value(parse(cli_manifest())).unwrap()["permissions"].get("network_cidrs").is_none());
+    let schema: Value = serde_json::from_str(&std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/plugins/pill-plugin.schema.json")).unwrap()).unwrap();
+    for kind in ["place", "sandbox"] {
+        let keys = schema["$defs"][kind]["properties"]["permissions"]["propertyNames"]["enum"].as_array().unwrap();
+        assert!(!keys.contains(&json!("network_cidrs")), "{kind}");
+    }
+    assert_eq!(schema["$defs"]["integration"]["properties"]["permissions"]["properties"]["network_cidrs"]["maxItems"], json!(NETWORK_CIDRS_MOST));
+    // Telegram is the one built-in that names any: its published ranges, no host.
+    let telegram = parse(shipped_raw("telegram"));
+    assert_eq!(telegram.check(None, true), Ok(()));
+    assert!(telegram.permissions.network.is_empty() && telegram.permissions.network_cidrs.len() == 14, "{:?}", telegram.permissions);
 }
 
 /// Lean 4 is the one built-in that asks for its release's own caps
@@ -5695,6 +5756,46 @@ fn a_scan_hint_is_for_a_qr_code_way_alone() {
     assert_eq!(wacli.way(None).unwrap().scan_hint, Some(shown));
 }
 
+/// What each level lets agents do, in words (`auth.permissions`, and each
+/// provider's own): kept by level and way, held to the levels offered, and
+/// never taking the place of the scopes a sign-in asks for.
+#[test]
+fn a_ways_permissions_are_words_by_level() {
+    let words = json!({ "read_only": ["Read payments and customers"], "standard": ["Read payments and customers", "Create invoices"] });
+    let one = |permissions: Value| {
+        let mut manifest = cli_manifest();
+        set(&mut manifest, &["runtime", "capability_tiers"], json!(["read_only", "standard"]));
+        set(&mut manifest, &["auth", "permissions"], permissions);
+        manifest
+    };
+    let kept = parse(one(words.clone()));
+    assert_eq!(kept.check(None, true), Ok(()));
+    let way = kept.way(None).unwrap();
+    assert_eq!(way.permissions.unwrap().at(integ::CapabilityTier::Standard), ["Read payments and customers", "Create invoices"]);
+    assert_eq!(serde_json::to_value(&kept).unwrap()["auth"]["permissions"], words, "given back as written");
+    assert!(parse(cli_manifest()).way(None).unwrap().permissions.is_none());
+    says(&wrong(one(json!({ "admin": ["Delete customers"] }))), "auth.permissions lists admin for a level runtime.capability_tiers does not offer");
+    says(&wrong(one(json!({ "read_only": [] }))), "auth.permissions lists nothing at read_only");
+    says(&wrong(one(json!({ "read_only": [" "] }))), "auth.permissions has an empty entry");
+    says(&wrong(one(json!({}))), "auth.permissions lists nothing at any level");
+    assert!(IntegrationManifest::from_value(one(json!(["Read payments"]))).is_err(), "a list per level, never one flat list");
+
+    // Each provider its own, and none beside `providers`.
+    let all = shipped();
+    let of = |folder: &str| &all.iter().find(|(name, _)| name == folder).unwrap_or_else(|| panic!("{folder} ships")).1;
+    let emails = of("emails");
+    let google = emails.way(Some("google_oauth")).unwrap();
+    assert!(!google.permissions.unwrap().at(integ::CapabilityTier::ReadOnly).is_empty());
+    assert_eq!(google.oauth.unwrap().scopes.for_tier(integ::CapabilityTier::ReadOnly), ["https://mail.google.com/"], "the scopes asked for stay");
+    let mut bad = serde_json::to_value(emails).unwrap();
+    for provider in bad["auth"]["providers"].as_array_mut().unwrap().iter_mut().filter(|p| p["id"] == "google_oauth") {
+        provider["permissions"] = json!({ "admin": ["Delete the mailbox"] });
+    }
+    says(&wrong(bad.clone()), "auth.providers[google_oauth].permissions lists admin");
+    bad["auth"]["permissions"] = json!({ "read_only": ["Read mail"] });
+    assert!(parse(bad).check(None, true).is_err(), "no permissions beside providers");
+}
+
 fn with_auth(auth: Value) -> Value {
     let mut manifest = cli_manifest();
     set(&mut manifest, &["auth"], auth);
@@ -6059,6 +6160,125 @@ fn a_config_folder_per_machine_needs_a_machine_per_profile() {
     let all = shipped();
     let imessage = &all.iter().find(|(folder, _)| folder == "imessage").unwrap().1;
     assert!(imessage.runtime.per_machine(), "iMessage keeps a machine for each profile");
+}
+
+/// `runtime.remote_mcp_headers`: a hosted server's alone, given with each
+/// server the manifest reaches (every one of a bundle), its address and its
+/// sign-in's `resource` as they were.
+#[test]
+fn fixed_headers_go_with_each_hosted_server_and_nothing_else() {
+    let fixed = json!({ "x-split-writes": "true", "x-vendor-mode": "cli" });
+    let expected: BTreeMap<String, String> = serde_json::from_value(fixed.clone()).unwrap();
+    let plain = parse(remote_manifest());
+    assert!(plain.runtime.remote_mcp_headers.is_empty() && !serde_json::to_string(&plain).unwrap().contains("remote_mcp_headers"), "left out where it names none");
+    let mut one = remote_manifest();
+    set(&mut one, &["runtime", "remote_mcp_headers"], fixed.clone());
+    let one = parse(one);
+    assert_eq!(one.check(None, true), Ok(()));
+    let endpoints = one.remote_mcp_endpoints(None, &BTreeMap::new()).unwrap();
+    assert_eq!((endpoints.len(), endpoints[0].url.as_str(), &endpoints[0].headers), (1, "https://mcp.notion.com/mcp", &expected));
+    assert_eq!(one.remote_mcp_url(None, &BTreeMap::new()), plain.remote_mcp_url(None, &BTreeMap::new()), "its address is not touched");
+    let mut bundle = bundle_manifest();
+    set(&mut bundle, &["runtime", "remote_mcp_headers"], fixed.clone());
+    let bundle = parse(bundle);
+    assert_eq!(bundle.check(None, true), Ok(()));
+    let endpoints = bundle.remote_mcp_endpoints(None, &BTreeMap::new()).unwrap();
+    assert!(endpoints.len() == 3 && endpoints.iter().all(|endpoint| endpoint.headers == expected), "{endpoints:?}");
+
+    // Never a program's, whichever way it runs.
+    let mut cli = cli_manifest();
+    set(&mut cli, &["runtime", "remote_mcp_headers"], fixed.clone());
+    says(&wrong(cli), "runtime.remote_mcp_headers is only for runtime.mode remote_mcp");
+    let mut stdio = cli_manifest();
+    set(&mut stdio, &["runtime", "mode"], json!("stdio_mcp"));
+    set(&mut stdio, &["runtime", "remote_mcp_headers"], fixed);
+    says(&wrong(stdio), "runtime.remote_mcp_headers is only for runtime.mode remote_mcp");
+}
+
+/// A header the manifest may not name is refused as it is checked, and
+/// again as its servers are worked out: one never checked reaches none.
+#[test]
+fn a_fixed_header_it_may_not_name_is_refused_checked_or_not() {
+    let many: serde_json::Map<String, Value> = (0..17).map(|n| (format!("x-vendor-{n}"), json!("on"))).collect();
+    let cases: Vec<(Value, &str)> = vec![
+        (json!({ "authorization": "Bearer x" }), "may not name"),
+        (json!({ "Authorization": "Bearer x" }), "may not name"),
+        (json!({ "x-api-key": "x" }), "may not name"),
+        (json!({ "cookie": "sid=1" }), "may not name"),
+        (json!({ "host": "evil.example.com" }), "may not name"),
+        (json!({ "x-forwarded-for": "127.0.0.1" }), "may not name"),
+        (json!({ "transfer-encoding": "chunked" }), "may not name"),
+        (json!({ "content-length": "0" }), "may not name"),
+        (json!({ "mcp-session-id": "s" }), "may not name"),
+        (json!({ "proxy-anything": "1" }), "may not name"),
+        (json!({ "sec-fetch-site": "none" }), "may not name"),
+        (json!({ "X-Vendor-Mode": "split" }), "lowercase letter"),
+        (json!({ "x-a\r\nx-b": "1" }), "lowercase letter"),
+        (json!({ "x-a": "1\r\nx-b: 2" }), "printable ASCII"),
+        (json!({ "x-a": " 1" }), "no space at either end"),
+        (json!({ "x-a": "\u{e9}" }), "printable ASCII"),
+        (json!({ "x-a": "{region}" }), "never a placeholder"),
+        (json!({ "x-a": "" }), "1 to 256 bytes"),
+        (Value::Object(many), "at most 16"),
+    ];
+    for (headers, words) in cases {
+        let mut manifest = remote_manifest();
+        set(&mut manifest, &["runtime", "remote_mcp_headers"], headers.clone());
+        says(&wrong(manifest.clone()), words);
+        let why = parse(manifest).remote_mcp_endpoints(None, &BTreeMap::new()).expect_err("never worked out");
+        assert!(why.contains(words), "{headers}: {why}");
+    }
+    let mut number = remote_manifest();
+    set(&mut number, &["runtime", "remote_mcp_headers"], json!({ "x-a": 1 }));
+    assert!(IntegrationManifest::from_value(number).is_err(), "a value is text");
+}
+
+/// PostHog, as shipped: the one header that splits its tool in two, and the
+/// Read-only level that stands on it. No other package names a header.
+#[test]
+fn posthog_ships_the_split_its_read_only_level_stands_on() {
+    let all = shipped();
+    let posthog = &all.iter().find(|(folder, _)| folder == "posthog").expect("shipped").1;
+    assert_eq!(posthog.check(None, true), Ok(()));
+    let split = BTreeMap::from([("x-posthog-split-writes".to_owned(), "true".to_owned())]);
+    assert_eq!(posthog.runtime.capability_tiers, vec![integ::CapabilityTier::ReadOnly, integ::CapabilityTier::Standard]);
+    let endpoints = posthog.remote_mcp_endpoints(None, &BTreeMap::new()).unwrap();
+    assert_eq!((endpoints.len(), endpoints[0].url.as_str(), &endpoints[0].headers), (1, "https://mcp.posthog.com/mcp", &split));
+    let spec = posthog.auth.remote_mcp_oauth.as_ref().expect("says how Read-only is held");
+    assert_eq!(spec.read_only_enforcement(), integ::ReadOnlyEnforcement::ToolAnnotations);
+    for tier in [integ::CapabilityTier::ReadOnly, integ::CapabilityTier::Standard] {
+        assert!(posthog.remote_mcp_oauth_scopes(None, tier).unwrap().is_empty(), "the server's own scopes, at {tier:?}");
+    }
+    let naming: Vec<&str> = all.iter().filter(|(_, manifest)| !manifest.runtime.remote_mcp_headers.is_empty()).map(|(folder, _)| folder.as_str()).collect();
+    assert_eq!(naming, ["posthog"], "another package that names one is looked at, then added here");
+}
+
+/// `scripts/audit-integrations.mjs` and the schema refuse the headers the
+/// validator does, name for name.
+#[test]
+fn the_audit_script_and_schema_refuse_the_headers_the_validator_does() {
+    let script = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/audit-integrations.mjs")).unwrap();
+    let quoted = regex::Regex::new(r"'([^']*)'").unwrap();
+    let list = |name: &str| -> Vec<String> {
+        let head = format!("const {name} = [");
+        let from = script.find(&head).unwrap_or_else(|| panic!("{name} in the script")) + head.len();
+        let body = &script[from..from + script[from..].find("];").unwrap()];
+        quoted.captures_iter(body).map(|c| c[1].to_owned()).collect()
+    };
+    assert_eq!(list("REMOTE_KEY_HEADERS"), integ::REMOTE_MCP_API_KEY_HEADERS);
+    assert_eq!(list("REMOTE_HEADERS_FORBIDDEN"), integ::REMOTE_MCP_FORBIDDEN_HEADERS);
+    assert_eq!(list("REMOTE_HEADER_PREFIXES"), integ::REMOTE_MCP_RESERVED_HEADER_PREFIXES);
+    assert!(script.contains(&format!("const REMOTE_HEADERS_MOST = {};", integ::REMOTE_MCP_HEADERS_MOST)));
+
+    let headers = &schema_json()["$defs"]["runtime"]["properties"]["remote_mcp_headers"];
+    let names = headers["propertyNames"]["allOf"].as_array().unwrap();
+    let listed: Vec<&str> = names[2]["not"]["enum"].as_array().unwrap().iter().map(|name| name.as_str().unwrap()).collect();
+    let validator: Vec<&str> = integ::REMOTE_MCP_API_KEY_HEADERS.iter().chain(integ::REMOTE_MCP_FORBIDDEN_HEADERS).copied().collect();
+    assert_eq!(listed, validator);
+    let prefixes: Vec<&str> = integ::REMOTE_MCP_RESERVED_HEADER_PREFIXES.iter().map(|prefix| prefix.trim_end_matches('-')).collect();
+    assert_eq!(names[1]["not"]["pattern"], json!(format!("^({})-", prefixes.join("|"))));
+    assert_eq!((names[0]["maxLength"].as_u64(), headers["maxProperties"].as_u64()), (Some(integ::REMOTE_MCP_HEADER_NAME_MOST as u64), Some(integ::REMOTE_MCP_HEADERS_MOST as u64)));
+    assert_eq!(headers["additionalProperties"]["maxLength"].as_u64(), Some(integ::REMOTE_MCP_HEADER_VALUE_MOST as u64));
 }
 
 /// P2-4: what the schema refuses, Rust refuses too.
@@ -7878,7 +8098,15 @@ fn quickbooks_signs_in_through_the_broker_and_names_what_each_level_runs() {
     for call in [&["--dry-run", "invoices", "delete", "7"][..], &["invoices", "--dry-run", "delete", "7"], &["invoices"], &["webhooks", "listen"], &["customers", "delete", "7"]] {
         assert!(!runs(read_only, call) && !runs(standard, call) && !runs(admin, call), "{call:?} is no level's");
     }
-    assert!(blocked(&qbo, &["help"]) && qbo.triggers.is_empty());
+    assert!(blocked(&qbo, &["help"]));
+    // Intuit pushes changes by webhook alone, which Pill never takes: its
+    // one trigger reads the invoices changed last, outbound, at Read-only.
+    let [invoices] = qbo.triggers.as_slice() else { panic!("one trigger") };
+    assert_eq!((invoices.id.as_str(), invoices.kind, invoices.poll_interval_secs), ("invoices.changed", integ::TriggerKind::Poll, Some(600)));
+    assert_eq!((invoices.items_path.as_deref(), invoices.dedupe_key.as_deref()), (Some("data"), Some("Id")));
+    assert_eq!(invoices.diff_fields, strings(&["Balance", "SyncToken"]), "a payment or an edit, told apart from a reread");
+    let words: Vec<&str> = invoices.command_args.iter().map(String::as_str).collect();
+    assert!(runs(read_only, &words), "{words:?}");
 }
 
 /// IC-4: Zoho Cliq runs as Pill's own REST helper, signed in by the hub in
@@ -7927,7 +8155,10 @@ fn zoho_cliq_reaches_nine_data_centers_read_only_by_scopes_and_polls_every_thirt
         assert!(cliq.runtime.tier_allows(integ::CapabilityTier::Standard, &strings(call)), "{call:?} at Standard");
     }
     assert!(blocked(&cliq, &["watch"]), "no long-running watch");
-    let [trigger] = cliq.triggers.as_slice() else { panic!("one trigger") };
+    let [trigger, chat] = cliq.triggers.as_slice() else { panic!("two triggers") };
+    // One chat's own, every 15 s: its words are held in `routine_triggers.rs`.
+    assert_eq!((chat.id.as_str(), chat.kind, chat.poll_interval_secs), ("chat.message", integ::TriggerKind::Poll, Some(15)));
+    assert!(cliq.runtime.tier_allows(read_only, &chat.command_args), "and at Read-only too");
     assert_eq!((trigger.id.as_str(), trigger.kind, trigger.poll_interval_secs), ("messages.new", integ::TriggerKind::Poll, Some(30)));
     assert_eq!((trigger.cursor_field.as_deref(), trigger.dedupe_key.as_deref(), trigger.filter_script_supported), (Some("time"), Some("id"), true));
     assert_eq!(trigger.command_args, strings(&["new", "--since", "{cursor}", "--json"]));
@@ -8361,7 +8592,7 @@ fn email_renders_its_config_per_way_with_no_secret_and_no_injection() {
 
     // clap's `infer_subcommands`: every prefix that reaches repl, mcp,
     // completion or manual is blocked, however the call is written.
-    for call in [&["repl"][..], &["rep"], &["re"], &["r"], &["REPL"], &["mc"], &["mcp"], &["--json", "mcp"], &["c"], &["comp", "zsh"], &["completion", "--dir", "/tmp/x"], &["completions"], &["man"], &["manual", "--dir", "/tmp/x"], &["manuals"], &["--log-level", "debug", "repl"], &["js"], &["jso"], &["json"], &["json-"], &["json-sch"], &["json-schema"], &["json-schemas"], &["json-schema", "--dir", "/tmp/x"], &["JSON-SCHEMA"], &["--json", "json-schema"]] {
+    for call in [&["repl"][..], &["rep"], &["re"], &["r"], &["REPL"], &["mc"], &["mcp"], &["--json", "mcp"], &["c"], &["comp", "zsh"], &["completion", "--dir", "/tmp/x"], &["completions"], &["man"], &["manual", "--dir", "/tmp/x"], &["manuals"], &["--log-level", "debug", "repl"], &["js"], &["jso"], &["json"], &["json-"], &["json-sch"], &["json-schema"], &["json-schemas"], &["json-schema", "--dir", "/tmp/x"], &["JSON-SCHEMA"], &["--json", "json-schema"], &["sm"], &["smt", "se"], &["smtp", "send"], &["smtp", "raw"], &["-q", "smtp", "send"]] {
         assert!(blocked(&email, call), "{call:?} should be blocked");
     }
     for call in [&["envelope", "list", "--json"][..], &["message", "read", "42"], &["mailbox", "list"], &["account", "check"], &["jmap"], &["message", "compose", "--to", "a@example.org"], &["attachment", "download", "42"], &["mbox"], &["maildir"]] {
@@ -8879,39 +9110,33 @@ const PERSONAL: [&str; 11] = ["emails", "vdirsyncer", "wacli", "imessage", "slac
 
 /// CLIs under a pasted key until 0.3.0, their vendors' own hosted servers
 /// since (`waves/active` #57531): nothing runs on a machine, no key is kept,
-/// and each one's Read-only is held as its audit says. PostHog has none
-/// (`None`): its one tool, `exec`, also writes and is not marked read-only,
-/// so a Read-only grant would list no tools.
-const HOSTED_SINCE_0_3: [(&str, &str, Option<integ::ReadOnlyEnforcement>); 5] = [
-    ("datadog", "https://{site.mcp}/v1/mcp", Some(integ::ReadOnlyEnforcement::ToolAnnotations)),
-    ("neon", "https://mcp.neon.tech/mcp", Some(integ::ReadOnlyEnforcement::Both)),
-    ("posthog", "https://mcp.posthog.com/mcp", None),
-    ("stripe", "https://mcp.stripe.com", Some(integ::ReadOnlyEnforcement::ToolAnnotations)),
-    ("todoist", "https://ai.todoist.net/mcp", Some(integ::ReadOnlyEnforcement::Both)),
+/// and each one's Read-only is held as its audit says. PostHog's came with
+/// 0.3.1, which sends the fixed header its server splits its one tool for
+/// (`posthog_ships_the_split_its_read_only_level_stands_on`).
+const HOSTED_SINCE_0_3: [(&str, &str, &str, integ::ReadOnlyEnforcement); 5] = [
+    ("datadog", "0.3.0", "https://{site.mcp}/v1/mcp", integ::ReadOnlyEnforcement::ToolAnnotations),
+    ("neon", "0.3.0", "https://mcp.neon.tech/mcp", integ::ReadOnlyEnforcement::Both),
+    ("posthog", "0.3.1", "https://mcp.posthog.com/mcp", integ::ReadOnlyEnforcement::ToolAnnotations),
+    ("stripe", "0.3.0", "https://mcp.stripe.com", integ::ReadOnlyEnforcement::ToolAnnotations),
+    ("todoist", "0.3.0", "https://ai.todoist.net/mcp", integ::ReadOnlyEnforcement::Both),
 ];
 
 #[test]
 fn the_five_moved_to_hosted_servers_sign_in_with_oauth_and_run_nothing() {
     let all: BTreeMap<String, IntegrationManifest> = shipped().into_iter().collect();
-    for (folder, url, enforcement) in HOSTED_SINCE_0_3 {
+    for (folder, version, url, enforcement) in HOSTED_SINCE_0_3 {
         let manifest = &all[folder];
         assert_eq!(manifest.check(None, true), Ok(()), "{folder}");
         assert_eq!(raw_manifest(folder)["tier"], json!("official_remote_mcp"), "{folder}");
-        assert_eq!(manifest.version, "0.3.0", "{folder}");
+        assert_eq!(manifest.version, version, "{folder}");
         let runtime = &manifest.runtime;
         assert_eq!((runtime.mode, runtime.execution_locality), (integ::RuntimeMode::RemoteMcp, integ::ExecutionLocality::HubDirect), "{folder}");
         assert_eq!(raw_manifest(folder)["runtime"]["remote_mcp_url"], json!(url), "{folder}");
-        let tiers = if enforcement.is_some() { vec![integ::CapabilityTier::ReadOnly, integ::CapabilityTier::Standard] } else { vec![integ::CapabilityTier::Standard] };
-        assert_eq!(runtime.capability_tiers, tiers, "{folder}");
+        assert_eq!(runtime.capability_tiers, vec![integ::CapabilityTier::ReadOnly, integ::CapabilityTier::Standard], "{folder}");
         assert!(manifest.binary_name.is_none() && runtime.command.is_none() && manifest.triggers.is_empty(), "{folder}: no program and no trigger");
         assert_eq!(manifest.auth.flow, Some(integ::AuthFlow::RemoteMcpOauth), "{folder}");
         assert!(manifest.secret_envs().is_empty() && manifest.auth.secrets.is_empty(), "{folder}: no key is asked for");
         assert!(manifest.permissions.network.iter().all(|host| !host.contains('*')), "{folder}: each host named whole");
-        let Some(enforcement) = enforcement else {
-            assert!(manifest.auth.remote_mcp_oauth.is_none(), "{folder}: the hub's defaults, its own client and the server's own scopes; no Read-only to hold");
-            assert!(manifest.agent_hints.safety_notes.iter().any(|note| note.contains("no Read-only level")), "{folder}: agents are told");
-            continue;
-        };
         let oauth = manifest.auth.remote_mcp_oauth.as_ref().unwrap_or_else(|| panic!("{folder} says how it signs in"));
         assert_eq!(oauth.read_only_enforcement(), enforcement, "{folder}");
         assert!(oauth.client_id.is_none() && oauth.client_secret.is_none() && oauth.redirect_uri.is_none(), "{folder}: the hub registers its own client and is called back itself");
@@ -8923,7 +9148,7 @@ fn the_five_moved_to_hosted_servers_sign_in_with_oauth_and_run_nothing() {
         }
     }
     // One choice in all five: Datadog's site, each on a server of its own that the manifest may reach.
-    for (folder, manifest) in all.iter().filter(|(folder, _)| HOSTED_SINCE_0_3.iter().any(|(f, _, _)| f == folder)) {
+    for (folder, manifest) in all.iter().filter(|(folder, _)| HOSTED_SINCE_0_3.iter().any(|(f, ..)| f == folder)) {
         assert_eq!(manifest.auth.fields.len(), usize::from(folder == "datadog"), "{folder}");
     }
     let datadog = raw_manifest("datadog");

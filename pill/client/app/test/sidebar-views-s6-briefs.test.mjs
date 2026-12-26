@@ -21,6 +21,7 @@ const briefs = () => [
   ["edit", B.editViewBrief(VIEW, "Cobalt", null)],
   ["edit, picked", B.editViewBrief(VIEW, "Cobalt", PICKED)],
   ["fix", B.fixViewBrief(VIEW, null, "crash", ERRORS)],
+  ...B.STARTERS.map((x) => [`new, from ${x.id}`, B.newViewBrief(VIEW.project, "Cobalt", x)]),
 ];
 
 /** What no member-facing word of a brief may hold: tools, ids, the kit, Home's flag, raw "page" jargon. */
@@ -49,7 +50,7 @@ test("what only the agent needs travels in context: the tool, the guide and kit,
   assert.doesNotMatch(inProject.context, /home: true/, "a project's View stays on its own sidebar");
   assert.match(inProject.context, /prj_01M9MXN61ADZCGM8NT2D55VV1E/);
   assert.match(inProject.instruction, /the Cobalt sidebar/);
-  for (const [name, b] of briefs().slice(2)) {
+  for (const [name, b] of briefs().slice(2).filter(([n]) => !n.startsWith("new"))) {
     assert.match(b.context, /spg_01MA2QYBKRFHES9GPM17PZPBF6/, `${name}: the View's id is the agent's`);
     assert.match(b.context, /\(`page`: spg_01MA2QYBKRFHES9GPM17PZPBF6\)/, `${name}: published over the same View`);
   }

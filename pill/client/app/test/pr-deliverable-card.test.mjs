@@ -1,11 +1,11 @@
 // NI-W2, the Native PR Deliverable Card's pure rules and wiring: the snapshot read fail-closed (any shape violation, a
 // word it does not know, a list past its bound, a number of 0, a link that is not `https://` on the snapshot's own host:
-// no card), the card's words (state, check rollup, reviews, diff), Compare's ledger (State, Head commit, Diff, CI checks,
-// Reviews, Mergeability), the actions (none once merged or closed, Merge never for a draft, GitLab never rebases, a
+// no card), the card's words (state, check rollup, reviews, diff), Compare's fields (State, Commit, Changes, Checks,
+// Reviews, Merge), the actions (none once merged or closed, Merge never for a draft, GitLab never rebases, a
 // merge names its head), Inbox's pull request pre-flight (its pin, its settled chip, backward compatible without one),
 // the styles' gate (no box line, ring or rest shadow, full pills, logical properties, no mid-dot, no orange) and Solid's
 // attribute hygiene. No page: the browser test (pr-deliverable-browser.test.mjs) and the real app's pictures
-// (pr-deliverable-shots.mjs) draw it.
+// (pr-deliverable-shots.mjs) draw it; what it draws is worked out in pr-deliverable-visual.test.mjs.
 
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
@@ -242,10 +242,11 @@ describe("the card's words", () => {
     assert.equal(T.filesToken({ ...unread, changed_files: 0 }), "Diff truncated");
     const before = { ...clone(GITLAB_DRAFT), additions: 0, deletions: 0, files: [], files_truncated: true };
     assert.deepEqual(T.prDeltas(before, GITLAB_DRAFT).find((d) => d.key === "diff").before, [`${GITLAB_DRAFT.changed_files} files`], "Compare's too");
-    const card = code("deliverables/pullRequest/PullRequestCard.tsx");
-    assert.match(card, /<Show when=\{addedToken\(props\.s\.additions\)\}>\s*<span class="fpr-add num">/);
-    assert.match(card, /<Show when=\{removedToken\(props\.s\.deletions\)\}>\s*<span class="fpr-del num">/);
-    assert.match(card, /<Show when=\{props\.f\.additions \|\| props\.f\.deletions\} fallback=\{<span class="fpr-same">\{"\\u2014"\}<\/span>\}>/, "a file with no line changed is a dash");
+    const parts = code("deliverables/pullRequest/prParts.tsx");
+    assert.match(parts, /<Show when=\{addedToken\(props\.s\.additions\)\}>\s*<span data-hue="go">/);
+    assert.match(parts, /<Show when=\{removedToken\(props\.s\.deletions\)\}>\s*<span data-hue="stop">/);
+    assert.match(parts, /<Show when=\{!props\.s\.additions && !props\.s\.deletions\}>\s*<span class="fpr-2">\{filesToken\(props\.s\)\}<\/span>/, "its files alone");
+    assert.match(code("deliverables/pullRequest/PullRequestCard.tsx"), /<Show when=\{fileWeight\(props\.f\) > 0\}>\s*<span class="fpr-file-b"/, "a file with no line changed has no bar");
   });
 
   test("mergeability is one token, a fault only where it will not merge", () => {
@@ -259,11 +260,10 @@ describe("the card's words", () => {
     for (const mergeable_label of ["Clean", "Blocked", "Conflicts", "Behind"]) assert.ok(T.mergeableSaid({ state: "open", mergeable: null, mergeable_label }), mergeable_label);
     assert.ok(!T.mergeableSaid(GITLAB_DRAFT) && !T.mergeableSaid({ state: "open", mergeable: null, mergeable_label: null }), "not known");
     for (const state of ["merged", "closed"]) assert.ok(!T.mergeableSaid({ state, mergeable: true, mergeable_label: "Clean" }), state);
-    // A line of the card only for what stands in its way.
+    // Notable only for what stands in its way: what the capsule's gate says (pr-deliverable-visual.test.mjs).
     const at = (mergeable_label, mergeable = null, state = "open") => T.mergeableNotable({ state, mergeable, mergeable_label });
     assert.deepEqual([at("Blocked"), at("Conflicts"), at("Behind"), at(null, false)], [true, true, true, true]);
     assert.deepEqual([at("Clean"), at(null, true), at(null), at("Blocked", null, "merged"), at("Conflicts", null, "closed")], [false, false, false, false, false]);
-    assert.match(code("deliverables/pullRequest/PullRequestCard.tsx"), /<Show when=\{mergeableNotable\(s\(\)\)\}>\s*<div class="fpr-r" data-key="merge">/);
     assert.ok(T.mergeableFault(GITHUB_R2) && !T.mergeableFault(GITHUB_R1) && !T.mergeableFault({ mergeable: null, mergeable_label: "Behind" }));
   });
 
@@ -292,7 +292,7 @@ describe("the card's words", () => {
   });
 });
 
-describe("Compare's ledger", () => {
+describe("Compare", () => {
   test("rev 1 against rev 2: State, Commit, Changes, Checks, Reviews, Merge, as the card names them; what moved marked", () => {
     const a = T.parsePullRequestSnapshot(GITHUB_R1);
     const b = T.parsePullRequestSnapshot(GITHUB_R2);
@@ -323,18 +323,16 @@ describe("Compare's ledger", () => {
     assert.deepEqual(T.prDeltas(b, gone).find((r) => r.key === "mergeable"), { key: "mergeable", label: "Merge", before: ["Blocked"], after: ["\u2014"], changed: true });
   });
 
-  test("the ledger is a table to a screen reader, wired to Compare's stepper", () => {
-    const c = code("deliverables/pullRequest/PullRequestCard.tsx");
-    const ledger = c.slice(c.indexOf("export function PullRequestDeltaLedger"));
-    assert.match(ledger, /role="table"/);
-    assert.equal((ledger.match(/role="columnheader"/g) ?? []).length, 3);
-    assert.match(ledger, /role="rowheader"/);
-    assert.equal((ledger.match(/role="cell"/g) ?? []).length, 2);
+  test("a tile for each field that moved, both sides in words to a reader, wired to Compare's stepper", () => {
+    const c = code("deliverables/pullRequest/PrCompare.tsx");
+    assert.match(c, /<section class="fpr-delta" data-kind="pull-request" aria-label="What changed">/);
+    assert.match(c, /<ul class="fpr-moves">/);
+    assert.match(c, /<span class="u-sr">\{props\.d\.key === "mergeable" \? merges\(\) : props\.d\[props\.side\]\.join\(", "\)\}<\/span>\s*<span class="fpr-side-g" aria-hidden="true">/, "the drawing's words beside it");
+    assert.match(c, /prDeltas\(props\.before, props\.after\)\.filter\(\(d\) => d\.changed\)/, "only what moved");
     const a = code("deliverables/pullRequest/PullRequestAdapter.tsx");
     assert.match(a, /prDeltas\(b, a\)\.filter\(\(d\) => d\.changed\)/);
     assert.match(a, /props\.onCompareChanges\?\.\(changes\)/);
-    assert.match(a, /<Show when=\{earlier\(\) && prDeltas\(earlier\(\)!, snap\(\)\)\.some\(\(d\) => d\.changed\)\}>\s*<PullRequestDeltaLedger before=\{earlier\(\)!\} after=\{snap\(\)\} \/>/, "none where nothing moved");
-    assert.match(ledger, /prDeltas\(props\.before, props\.after\)\.filter\(\(d\) => d\.changed\)/, "only the lines that moved");
+    assert.match(a, /<Show when=\{earlier\(\) && prDeltas\(earlier\(\)!, snap\(\)\)\.some\(\(d\) => d\.changed\)\}>\s*<PullRequestCompare before=\{earlier\(\)!\} after=\{snap\(\)\} \/>/, "none where nothing moved");
   });
 });
 
@@ -345,7 +343,7 @@ describe("the actions", () => {
     assert.ok(T.prMergeable({ state: "open" }));
     assert.ok(!T.prMergeable({ state: "draft" }) && !T.prMergeable({ state: "merged" }) && !T.prMergeable({ state: "closed" }));
     const bar = code("deliverables/pullRequest/PullRequestCard.tsx");
-    const fn = bar.slice(bar.indexOf("export function PrActionBar"), bar.indexOf("export function PullRequestDeltaLedger"));
+    const fn = bar.slice(bar.indexOf("export function PrActionBar"));
     assert.match(fn, /<Show when=\{prActionsOpen\(s\(\)\)\}>/, "the bar is drawn only while it can be acted on");
     assert.match(fn, /class="u-btn fpr-merge-b"[\s\S]*?disabled=\{!!busy\(\) \|\| !prMergeable\(s\(\)\)\}/, "Merge is pressed for an open one alone");
   });
@@ -367,6 +365,18 @@ describe("the actions", () => {
     const failing = { ...ready, checks: [{ state: "passed" }, { state: "failed" }] };
     assert.equal(T.prReady(failing), false);
     assert.deepEqual(T.prControls(failing, null, false), ["approve", "changes", "merge"]);
+    // Checks still out, or one cancelled: Approve leads, though nothing stands in the way; every one passed or skipped, Merge.
+    for (const states of [["running"], ["queued"], ["passed", "running"], ["passed", "queued"], ["passed", "cancelled"]]) {
+      const waiting = { ...ready, checks: states.map((state) => ({ state })) };
+      assert.equal(T.prReady(waiting), false, states.join());
+      assert.deepEqual(T.prControls(waiting, null, false), ["approve", "changes", "merge"], states.join());
+      assert.deepEqual(T.prControls(waiting, "merge", true), ["merge", "changes", "decline"], "an ask to merge still leads with it");
+      assert.deepEqual(T.prControls(waiting, "approve", true), ["approve", "changes", "decline"]);
+    }
+    assert.deepEqual(T.prControls(GITHUB_R1, null, false), ["approve", "changes", "merge"], "the card that says Checks running");
+    assert.deepEqual(T.prControls({ ...ready, checks: [{ state: "passed" }, { state: "skipped" }] }, null, false), ["merge", "approve", "changes"]);
+    assert.equal(T.prReady({ ...ready, mergeable: false }), false, "the forge says it does not merge, whatever its label");
+    assert.deepEqual(T.prControls({ ...ready, mergeable: false }, null, false), ["approve", "changes", "merge"]);
     // An ask that says neither leads with Approve, however ready it is.
     for (const s of [ready, blocked, failing]) assert.deepEqual(T.prControls(s, "unknown", true), ["approve", "changes", "merge", "decline"]);
     assert.deepEqual(T.prControls(draft, "unknown", true), ["approve", "changes", "decline"]);
@@ -788,12 +798,14 @@ describe("the wiring", () => {
 });
 
 describe("the gate", () => {
-  const FILES = ["deliverables/pullRequest/PullRequestCard.tsx", "deliverables/pullRequest/PullRequestAdapter.tsx", "deliverables/pullRequest/PrLiveCard.tsx", "deliverables/pullRequest/forgeMark.tsx", "deliverables/pullRequest/prTypes.ts", "deliverables/pullRequest/prRows.ts", "asks/PrPreflightActions.tsx", "asks/prPreflight.ts"];
+  const FILES = ["deliverables/pullRequest/PullRequestCard.tsx", "deliverables/pullRequest/prParts.tsx", "deliverables/pullRequest/PrCompare.tsx", "deliverables/pullRequest/prVisual.ts", "deliverables/pullRequest/PullRequestAdapter.tsx", "deliverables/pullRequest/PrLiveCard.tsx", "deliverables/pullRequest/forgeMark.tsx", "deliverables/pullRequest/prTypes.ts", "deliverables/pullRequest/prRows.ts", "asks/PrPreflightActions.tsx", "asks/prPreflight.ts"];
   const SHEETS = ["deliverables/pullRequest/pr-card.css", "design/pr-preflight.css"];
+  /** A stylesheet without its comments, nor what it says for Windows' High Contrast, where a tone step can't be seen (pr-deliverable-visual.test.mjs). */
+  const plain = (rel) => css(rel).replace(/^( *)@media \(forced-colors:active\)\{[\s\S]*?\n\1\}/gm, "");
 
   test("no box line, no ring, no shadow at rest, no outline: depth is a tone step", () => {
     for (const rel of SHEETS) {
-      const c = css(rel);
+      const c = plain(rel);
       assert.ok(!/1px\s+solid/.test(c), `${rel}: a 1px line`);
       assert.ok(!/border(?:-[a-z-]+)?\s*:\s*[^;}]*\d+px/.test(c), `${rel}: a border with a width`);
       assert.ok(!/inset\s+0\s+0\s+0\s+1px/.test(c), `${rel}: an inset ring`);
@@ -802,29 +814,22 @@ describe("the gate", () => {
     }
   });
 
-  test("every control, segment and the one badge is a full pill; every radius a token", () => {
+  test("every control, segment and capsule is a full pill; every radius a token", () => {
     const c = css("deliverables/pullRequest/pr-card.css");
-    for (const sel of [".fpr-state", ".fpr-seg", ".fpr-seg-b", ".fpr-ic", ".fpr-fold.fpr-fold", ".fpr-split", ".fpr .u-btn"]) {
+    for (const sel of [".fpr-badge", ".fpr-chip", ".fpr-seg", ".fpr-seg-b", ".fpr-ic", ".fpr-split", ".fpr .u-btn"]) {
       const body = new RegExp(`(?:^|\\})${sel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\{([^}]*)\\}`, "m").exec(c)?.[1] ?? "";
       assert.match(body, /border-radius:var\(--u-r-pill\)/, sel);
     }
-    for (const rel of SHEETS) for (const m of css(rel).matchAll(/border-radius\s*:\s*([^;}]+)/g)) assert.match(m[1].trim(), /^(var\(--u-r-(pill|panel|window|hover)\)|0)$/, `${rel}: ${m[0]}`);
+    for (const rel of SHEETS) for (const m of css(rel).matchAll(/border-radius\s*:\s*([^;}]+)/g)) assert.match(m[1].trim(), /^(var\(--u-r-(pill|panel|window|hover)\)|var\(--in\)|inherit|0)$/, `${rel}: ${m[0]}`);
     assert.match(c, /\.fpr-compose\{[^}]*border-radius:var\(--u-r-window\)/, "the composer is one 16px surface");
     assert.match(c, /\.fpr-ta\{[^}]*border:0;[^}]*background:transparent/, "its words on no box of their own");
   });
 
-  test("calm: the state is the card's one badge; no value on a chip, a glyph or a ground of its own; one grid for every line", () => {
-    const c = css("deliverables/pullRequest/pr-card.css");
+  test("drawn, not listed: the capsule, then the board of three tiles; its lists open only where there is room", () => {
     const t = code("deliverables/pullRequest/PullRequestCard.tsx");
-    assert.doesNotMatch(c + t, /fpr-chip|fpr-roll|fpr-hit|CHECK_ICON|VERDICT_ICON/);
-    const at = (sel) => c.slice(c.indexOf(`\n${sel}{`) + 1).split("}")[0];
-    for (const sel of [".fpr-k,.fpr-dk", ".fpr-v", ".fpr-r", ".fpr-dr", ".fpr-br", ".fpr-li-v", ".fpr-fs"]) assert.doesNotMatch(at(sel), /background/, sel);
-    for (const sel of [".fpr-r", ".fpr-dr"]) assert.match(at(sel), /grid-template-columns:var\(--fpr-kw,60px\) /, sel);
-    assert.match(at(".fpr-fold.fpr-fold"), /grid-template-columns:var\(--fpr-kw,60px\) .*background:transparent/);
-    assert.deepEqual([...t.matchAll(/<Ic i="(i-[a-z-]+)"/g)].map((m) => m[1]).sort(), ["i-check", "i-chev", "i-chev", "i-fault", "i-loop", "i-open"], "a refusal, a done, the chevrons, Refresh and Open: nothing beside a value");
-    assert.match(t, /const whole = \(\) => props\.placement === "fullpage";/, "open only where there is room");
-    // An ask's facts stand on the card's edges.
-    assert.match(css("design/pr-preflight.css"), /grid-template-columns:calc\(var\(--fpr-kw\) \+ 16px\) minmax\(0,1fr\)/);
+    assert.match(t, /<Capsule s=\{s\(\)\} hues=\{hues\(\)\} \/>[\s{}]*<Board s=\{s\(\)\} whole=\{props\.placement === "fullpage"\}/);
+    assert.deepEqual([...t.matchAll(/<TileBox\s+k="([a-z]+)"/g)].map((m) => m[1]), ["changes", "checks", "reviews"]);
+    assert.match(t, /whole \? \["checks", "changes"\] : \[\]/);
   });
 
   test("logical properties only; 44px under a finger; figures in tabular numerals", () => {
@@ -836,20 +841,17 @@ describe("the gate", () => {
     assert.match(css("deliverables/pullRequest/pr-card.css"), /\.fpr \.num,\.fpr-delta \.num\{font-variant-numeric:tabular-nums\}/);
   });
 
-  test("head into base reads the way the line does: the arrow turned right to left", () => {
-    const c = css("deliverables/pullRequest/pr-card.css");
-    assert.match(c, /\.fpr-arrow:is\(\[dir=rtl\],\[dir=rtl\] \*\)\{transform:scaleX\(-1\)\}/);
-    assert.doesNotMatch(c, /:dir\(/, "the build lowers it to a dead list (css-dir-lowering.test.mjs)");
-    assert.match(code("deliverables/pullRequest/PullRequestCard.tsx"), /<span class="fpr-arrow" aria-hidden="true">/);
+  test("right to left by the dir attribute, never by :dir()", () => {
+    assert.doesNotMatch(css("deliverables/pullRequest/pr-card.css"), /:dir\(/, "the build lowers it to a dead list (css-dir-lowering.test.mjs)");
   });
 
   test("a bold title's word gaps are kept: no tightened tracking, words placed to the fraction of a pixel", () => {
     const c = css("deliverables/pullRequest/pr-card.css");
-    assert.match(c, /\.fpr-title\{[^}]*letter-spacing:0;/);
+    assert.match(c, /\.fpr-id>\.fpr-title\{[^}]*letter-spacing:0;/);
     assert.match(c, /\.fpr,\.fpr-delta,\.fpr-bar\{text-rendering:geometricPrecision\}/);
   });
 
-  test("no mid-dot, no status dot, no orange; no colour of its own", () => {
+  test("no mid-dot, no status dot, no orange; the card's four hues said once a mode, no other colour of its own", () => {
     for (const rel of [...SHEETS, ...FILES]) {
       const s = rel.endsWith(".css") ? css(rel) : code(rel);
       assert.ok(!source(rel).includes("\u00b7"), `${rel}: a mid-dot, even in a comment`);
@@ -857,7 +859,7 @@ describe("the gate", () => {
       assert.ok(!/orange|#f[4-9a-f][0-9a-f][0-9a-f]0[0-9a-f]\b|#fc6d26|#e24329|#fca326|#f46806/i.test(s), `${rel}: orange`);
     }
     for (const rel of SHEETS) {
-      const c = css(rel);
+      const c = css(rel).replace(/--fpr-(?:go|stop|run|done)(?:-i)?:#[0-9a-f]{6}(?=[;}])/g, "");
       assert.ok(!/#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(/i.test(c), `${rel}: a colour literal (only the kit's roles)`);
       assert.ok(!/dot/.test(c), `${rel}: a dot`);
     }
@@ -887,6 +889,6 @@ describe("the gate", () => {
     assert.match(c, /<div class="fpr" data-kind="pull-request"/);
     assert.match(code("deliverables/pullRequest/PullRequestAdapter.tsx"), /<div class="fpr-host" data-placement=\{props\.placement\}>/);
     assert.ok(!/console\.(log|info|debug|warn)/.test(c));
-    assert.ok(!/<table/.test(c), "a ledger of grid rows, never a table");
+    assert.ok(!/<table/.test(c));
   });
 });

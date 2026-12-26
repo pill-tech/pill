@@ -1057,11 +1057,11 @@ impl SandboxProvider {
         // A number asked of a provider that says no default and whose
         // member set no ceiling: refused until one is (never open).
         if (asked.vcpu.is_some() && most_vcpu.is_none()) || (asked.ram_gb.is_some() && most_ram.is_none()) {
-            return Err(format!("{name} says no default size: set its Max vCPU and Max RAM in Settings → Places first"));
+            return Err(format!("{name} says no default size: set its Max vCPU and Max RAM in Settings → Places, or propose them with `sandbox_provider_update`"));
         }
         let over = vcpu.zip(most_vcpu).is_some_and(|(v, m)| v > m) || ram.zip(most_ram).is_some_and(|(r, m)| r > m);
         if over {
-            return Err(format!("{name}'s max job size is {}: ask for less, or raise it in Settings → Places", self.max_job_words()));
+            return Err(format!("{name}'s max job size is {}: ask for less, raise it in Settings → Places, or propose a larger one with `sandbox_provider_update`", self.max_job_words()));
         }
         // Asked for nothing and its default is past a smaller ceiling the
         // member set: made at that size, never past it.
@@ -2370,7 +2370,11 @@ mod tests {
         assert_eq!(boat.max_job_words(), "default · 4c/8G");
         assert_eq!(boat.check_job_request(&job(None, None)), Ok(JobShape::default()));
         assert_eq!(boat.check_job_request(&job(Some("small"), None)).unwrap().size.as_deref(), Some("small"));
-        assert!(boat.check_job_request(&job(Some("xlarge"), None)).unwrap_err().contains("max job size is default · 4c/8G"));
+        // Says what may be done of it: the member's setting, or a proposal.
+        assert_eq!(
+            boat.check_job_request(&job(Some("xlarge"), None)).unwrap_err(),
+            "boat.dev's max job size is default · 4c/8G: ask for less, raise it in Settings → Places, or propose a larger one with `sandbox_provider_update`"
+        );
         // An image naming a size is held to it too.
         let image = crate::sandbox_jobs::JobSandbox { image: Some("xlarge".into()), ..Default::default() };
         assert!(boat.check_job_request(&image).is_err());
@@ -2398,12 +2402,19 @@ mod tests {
     fn a_gpu_is_asked_only_where_allowed_and_within_its_ceiling() {
         let mut modal = integrated("modal.com", true);
         assert!(modal.supports_gpus() && !modal.gpu_jobs());
-        assert!(modal.check_job_request(&job(None, Some("T4"))).unwrap_err().contains("Allow GPUs"));
+        // GPUs are the member's alone: never told to propose them.
+        let off = modal.check_job_request(&job(None, Some("T4"))).unwrap_err();
+        assert!(off.contains("turn on Allow GPUs in Settings → Places") && !off.contains("sandbox_provider_update"), "{off}");
         assert!(integrated("boat.dev", true).check_job_request(&job(None, Some("T4"))).unwrap_err().contains("no GPUs"));
         modal.sizing.allow_gpu = true;
         assert_eq!(modal.check_job_request(&job(None, Some("t4"))).unwrap().gpu.as_deref(), Some("T4"));
         modal.sizing.max_gpu = Some("L4".into());
         assert!(modal.check_job_request(&job(None, Some("H100"))).unwrap_err().contains("up to L4"));
+        // A Max GPU it no longer has is the member's to set again too.
+        modal.sizing.max_gpu = Some("K80".into());
+        let gone = modal.check_job_request(&job(None, Some("T4"))).unwrap_err();
+        assert!(gone.contains("set it again in Settings → Places") && !gone.contains("sandbox_provider_update"), "{gone}");
+        modal.sizing.max_gpu = Some("L4".into());
         let rule = heavy_jobs_rule(&[integrated("boat.dev", true), modal.clone()]).unwrap();
         assert!(rule.contains("Max job size: `boat.dev` default · 4c/8G, `modal.com` default · 2c/4G;"), "{rule}");
         assert!(rule.contains("GPU heavy jobs: `modal.com` (T4, L4);"), "{rule}");
@@ -2432,7 +2443,8 @@ mod tests {
         assert!(boat.check_job_request(&mac("macos")).unwrap_err().contains("has no macOS sandboxes"));
         let mut insta = integrated("instabox.sh", true);
         assert!(insta.supports_macos() && !insta.allows_macos());
-        assert!(insta.check_job_request(&mac("macos")).unwrap_err().contains("turn on Allow macOS in Settings → Places"));
+        let off = insta.check_job_request(&mac("macos")).unwrap_err();
+        assert!(off.contains("turn on Allow macOS in Settings → Places") && !off.contains("sandbox_provider_update"), "{off}");
         insta.sizing.allow_macos = true;
         assert!(insta.allows_macos());
         // Case and spaces aside; no Linux size or default numbers given.
@@ -2678,7 +2690,7 @@ mod tests {
         assert!(lab.check_job_request(&job(Some("tiny"), None)).is_ok());
         lab.resources = SandboxResources { max_vcpu: Some(32), max_ram_gb: Some(64), ..Default::default() };
         let four = crate::sandbox_jobs::JobSandbox { vcpu: Some(4), ..Default::default() };
-        assert!(lab.check_job_request(&four).unwrap_err().contains("says no default size"));
+        assert_eq!(lab.check_job_request(&four).unwrap_err(), "Lab says no default size: set its Max vCPU and Max RAM in Settings → Places, or propose them with `sandbox_provider_update`");
         lab.sizing.max_vcpu = Some(8);
         assert_eq!(lab.check_job_request(&four).unwrap().vcpu, Some(4));
     }

@@ -3,7 +3,8 @@
 # make-macos-dmg.sh's checks of its arguments and the folder it lays out
 # (--stage-only; the image itself needs macOS's hdiutil), dmg-ds-store.py's
 # Finder layout (the .DS_Store read back: window, icons, background), and
-# render-homebrew-cask.sh's cask, and check-linux-packages.sh run the way the
+# render-homebrew-cask.sh's cask (by checksum, and verified, against stand-in
+# pill-release and gh), and check-linux-packages.sh run the way the
 # release workflow runs it (a bundle path relative to the repo) on stand-in
 # packages and stand-in dpkg-deb, rpm, rpm2cpio and file; install.sh's
 # placing of a macOS tarball's PillNode.app in share/pill, and of the
@@ -246,6 +247,136 @@ exits "cask: an unknown flag" 2 "$bash_bin" "$cask" --version 1.2.3 --sha256 "$s
 check "cask: a pre-release version" "$bash_bin" "$cask" --version 1.2.3-rc.1 --sha256 "$sha"
 grep -qF 'version "1.2.3-rc.1"' "$tmp/out" && ok "cask: the pre-release is its version" || bad "cask: the pre-release version"
 
+# The cask published to the tap: from a disk image pill-release and gh both
+# vouch for. Each a stand-in here, logging what it was asked: pill-release
+# answers as the real one does, for the version, commit and SHA-256 in
+# $cv/version, $cv/commit and $cv/sha256, and either refuses while
+# $cv/<name>-refuses is there, or runs $cv/<name>-does as it answers.
+cv="$tmp/cask-verified"
+mkdir -p "$cv/bin" "$cv/out"
+cv_dmg="$cv/Pill-v1.2.3-macos-universal.dmg"
+printf 'the disk image' >"$cv_dmg"
+cv_sha="$(if command -v sha256sum >/dev/null 2>&1; then sha256sum "$cv_dmg"; else shasum -a 256 "$cv_dmg"; fi | cut -d' ' -f1)"
+for f in manifest.json manifest.json.sig root.json bundle.json; do echo x >"$cv/$f"; done
+cat >"$cv/bin/pill-release" <<FAKE
+#!/bin/sh
+echo "pill-release \$*" >>"$cv/calls"
+[ ! -e "$cv/pill-release-refuses" ] || { echo "pill-release: does not verify" >&2; exit 1; }
+[ ! -e "$cv/pill-release-does" ] || . "$cv/pill-release-does"
+printf '{"channel":"stable","commit":"%s","manifest_seq":3,"ok":true,"sha256":"%s","version":"%s"}\n' "\$(cat "$cv/commit")" "\$(cat "$cv/sha256")" "\$(cat "$cv/version")"
+FAKE
+cat >"$cv/bin/gh" <<FAKE
+#!/bin/sh
+echo "gh \$*" >>"$cv/calls"
+echo "Loaded digest"
+[ ! -e "$cv/gh-refuses" ] || exit 1
+[ ! -e "$cv/gh-does" ] || . "$cv/gh-does"
+FAKE
+chmod 755 "$cv/bin/pill-release" "$cv/bin/gh"
+cv_run() { # <more arguments...>: a verified render of the disk image
+  : >"$cv/calls"; rm -f "$cv/out/pill.rb"
+  env PATH="$cv/bin:$PATH" "$bash_bin" "$cask" --dmg "$cv_dmg" --manifest "$cv/manifest.json" --sig "$cv/manifest.json.sig" --out "$cv/out/pill.rb" "$@"
+}
+cv_none() { [ ! -e "$cv/out/pill.rb" ] && ok "  ... no cask is written" || bad "  ... a cask was written"; }
+cv_calls() { # <what> <line...>: exactly what the two were asked, in order
+  local what="$1"; shift
+  [ "$(cat "$cv/calls")" = "$(printf '%s\n' "$@")" ] && ok "  ... $what" || bad "  ... $what: $(cat "$cv/calls")"
+}
+cv_verify="pill-release verify --channel stable --manifest $cv/manifest.json --sig $cv/manifest.json.sig --artifact $cv_dmg"
+cv_commit=0123456789abcdef0123456789abcdef01234567
+cv_gh="gh attestation verify $cv_dmg --repo pill-tech/pill --signer-workflow pill-tech/pill/.github/workflows/release.yml --source-digest $cv_commit"
+echo 1.2.3 >"$cv/version"; echo "$cv_commit" >"$cv/commit"; echo "$cv_sha" >"$cv/sha256"
+check "cask, verified: renders" cv_run
+[ ! -s "$tmp/out" ] && ok "  ... with nothing of gh's on stdout" || bad "  ... stdout: $(cat "$tmp/out")"
+grep -qF 'version "1.2.3"' "$cv/out/pill.rb" && grep -qF "sha256 \"$cv_sha\"" "$cv/out/pill.rb" && ok "  ... the manifest's version, the disk image's own SHA-256" || bad "  ... $(cat "$cv/out/pill.rb")"
+cv_calls "the signed manifest first, then the provenance, of its commit" "$cv_verify" "$cv_gh"
+[ "$(ls -A "$cv/out")" = pill.rb ] && ls -l "$cv/out/pill.rb" | grep -q '^-rw-r--r--' && ok "  ... one file, readable, nothing left beside it" || bad "  ... $(ls -lA "$cv/out")"
+"$bash_bin" "$cask" --version 1.2.3 --sha256 "$cv_sha" >"$cv/by-hand.rb"
+cmp -s "$cv/by-hand.rb" "$cv/out/pill.rb" && ok "  ... the same cask as by hand" || bad "  ... another cask than by hand"
+! grep -qE 'preflight|postflight|system_command' "$cv/out/pill.rb" && ok "  ... with no hook in it" || bad "  ... a hook is in it"
+check "cask, verified: every option" cv_run --version v1.2.3 --root "$cv/root.json" --repo o/r --commit "$cv_commit" --bundle "$cv/bundle.json" --deny-self-hosted-runners --pill-release "$cv/bin/pill-release"
+cv_calls "each handed on" "pill-release verify --channel stable --root $cv/root.json --manifest $cv/manifest.json --sig $cv/manifest.json.sig --artifact $cv_dmg" \
+  "gh attestation verify $cv_dmg --repo o/r --signer-workflow o/r/.github/workflows/release.yml --source-digest $cv_commit --bundle $cv/bundle.json --deny-self-hosted-runners"
+: >"$cv/pill-release-refuses"
+exits "cask, verified: a manifest or a checksum that does not verify" 1 cv_run; cv_none
+cv_calls "gh is not asked" "$cv_verify"
+rm "$cv/pill-release-refuses"
+: >"$cv/gh-refuses"
+exits "cask, verified: no SLSA provenance" 1 cv_run; cv_none
+exits "cask, verified: no SLSA provenance in the bundle" 1 cv_run --bundle "$cv/bundle.json"; cv_none
+rm "$cv/gh-refuses"
+# The commit: the signed manifest's, --commit's only where it names none.
+cv_other="$(printf 'f%.0s' $(seq 40))"
+exits "cask, verified: another commit than the signed manifest's" 1 cv_run --commit "$cv_other"; cv_none
+cv_calls "gh is not asked" "$cv_verify"
+for c in "" abc123; do
+  echo "$c" >"$cv/commit"
+  exits "cask, verified: a manifest whose commit is '$c', and no --commit" 1 cv_run; cv_none
+  cv_calls "gh is not asked" "$cv_verify"
+done
+check "  ... with --commit" cv_run --commit "$cv_commit"
+cv_calls "which gh is asked for" "$cv_verify" "$cv_gh"
+grep -q "names no full commit" "$tmp/err" && ok "  ... and it says so" || bad "  ... $(cat "$tmp/err")"
+echo "$cv_commit" >"$cv/commit"
+# The disk image: the one the manifest signs for, from the first check to
+# after the last.
+for c in "" "$cv_other"; do
+  echo "$c" >"$cv/sha256"
+  exits "cask, verified: a manifest whose SHA-256 is '$c'" 1 cv_run; cv_none
+done
+echo "$cv_sha" >"$cv/sha256"
+for by in pill-release gh; do
+  echo "printf x >>'$cv_dmg'" >"$cv/$by-does"
+  exits "cask, verified: a disk image that changes while $by checks it" 1 cv_run; cv_none
+  rm "$cv/$by-does"; printf 'the disk image' >"$cv_dmg"
+done
+# A cask there already is kept when the new one is refused.
+: >"$cv/gh-refuses"; echo old >"$cv/out/kept.rb"
+exits "cask, verified: refused, over a cask there already" 1 cv_run --out "$cv/out/kept.rb"
+[ "$(cat "$cv/out/kept.rb")" = old ] && [ "$(ls -A "$cv/out")" = kept.rb ] && ok "  ... which is kept" || bad "  ... $(ls -lA "$cv/out")"
+rm "$cv/gh-refuses"; rm -f "$cv/out/kept.rb"
+exits "cask: --out a folder" 2 "$bash_bin" "$cask" --version 1.2.3 --sha256 "$sha" --out "$cv/out"
+exits "cask, verified: another version than asked for" 1 cv_run --version 1.2.4; cv_none
+echo 1.2.4 >"$cv/version"
+exits "cask, verified: a manifest of another version than the disk image's" 1 cv_run; cv_none
+printf '1.2.3"; system "id\n' >"$cv/version"
+exits "cask, verified: a manifest whose version is none" 1 cv_run --version 1.2.3-x; cv_none
+: >"$cv/version"
+exits "cask, verified: a manifest that names no version" 1 cv_run; cv_none
+echo 1.2.3 >"$cv/version"
+cp "$cv_dmg" "$cv/Pill-v1.2.3-linux-x86_64.AppImage"
+exits "cask, verified: another of the release's files" 1 cv_run --dmg "$cv/Pill-v1.2.3-linux-x86_64.AppImage"; cv_none
+exits "cask, verified: no pill-release" 1 cv_run --pill-release "$cv/none"; cv_none
+exits "cask, verified: with --sha256" 2 cv_run --sha256 "$sha"; cv_none
+exits "cask, verified: with --sums" 2 cv_run --sums "$tmp/SHA256SUMS"; cv_none
+exits "cask, verified: a short commit" 2 cv_run --commit 0123456; cv_none
+exits "cask, verified: not a repository" 2 cv_run --repo pill; cv_none
+exits "cask, verified: a bundle that is not there" 2 cv_run --bundle "$cv/none"; cv_none
+exits "cask, verified: a manifest that is not there" 2 cv_run --manifest "$cv/none"; cv_none
+[ ! -s "$cv/calls" ] && ok "  ... and nothing was asked" || bad "  ... $(cat "$cv/calls")"
+exits "cask, verified: no --sig" 2 "$bash_bin" "$cask" --dmg "$cv_dmg" --manifest "$cv/manifest.json"
+exits "cask, verified: no --manifest" 2 "$bash_bin" "$cask" --dmg "$cv_dmg" --sig "$cv/manifest.json.sig"
+# A check spoken of with a checksum taken on trust is one nobody made.
+for f in "--manifest $cv/manifest.json" "--sig $cv/manifest.json.sig" "--bundle $cv/bundle.json" "--commit $cv_commit" "--repo o/r" "--root $cv/root.json" "--pill-release x" --deny-self-hosted-runners; do
+  # shellcheck disable=SC2086 # an option and its value
+  exits "cask: ${f%% *} without --dmg" 2 "$bash_bin" "$cask" --version 1.2.3 --sha256 "$sha" $f
+done
+# The real pill-release, where one is built: a release signed with a test key.
+cv_pr="$pill/target/debug/pill-release"
+if [ -x "$cv_pr" ]; then
+  mkdir -p "$cv/real"
+  cp "$cv_dmg" "$cv/real/"
+  "$cv_pr" sums --dist "$cv/real" && "$cv_pr" root test >"$cv/root.json"
+  check "cask, verified: a release signed here" "$cv_pr" sign v1.2.3 --dist "$cv/real" --seq 1 --test-key primary --no-attestation --commit "$cv_commit" --root "$cv/root.json" --protocol 1..1
+  cv_real() { cv_run --dmg "$cv/real/Pill-v1.2.3-macos-universal.dmg" --manifest "$cv/real/manifest.json" --sig "$cv/real/manifest.json.sig" --pill-release "$cv_pr" "$@"; }
+  check "  ... renders under its root" cv_real --root "$cv/root.json"
+  exits "  ... not under the release keys" 1 cv_real; cv_none
+  printf x >>"$cv/real/Pill-v1.2.3-macos-universal.dmg"
+  exits "  ... nor with one byte more" 1 cv_real --root "$cv/root.json"; cv_none
+else
+  echo "skip cask, verified, with the real pill-release: none is built"
+fi
+
 # -------------------------------------------------- check-linux-packages.sh
 # Stand-ins that answer as the real tools do for a whole package, so the
 # checker's own logic runs end to end: what it is given is a bundle path
@@ -430,6 +561,52 @@ chmod +x "$mapp/Contents/Helpers/cua-cursor-theme"
 rm "$mapp/Contents/Resources/THIRD_PARTY_NOTICES-cua-driver.md"
 exits "macos app: no THIRD_PARTY_NOTICES-cua-driver.md fails" 1 "$bash_bin" "$here/check-macos-app.sh" "$mapp"
 exits "macos app: not an app" 2 "$bash_bin" "$here/check-macos-app.sh" "$tmp/mac/none.app"
+
+# -------------------------------------------- install.sh: safe_tarball
+# install.sh's safe_tarball, run alone: a release's own files, folders and
+# links pass; a link out of its folder, by either kind, and anything else is
+# refused before a byte is unpacked.
+sed -n '/^safe_tarball() {/,/^}/p' "$here/install.sh" >"$tmp/safe_tarball.sh"
+grep -q '^safe_tarball "$tmp/$name" "$top" || exit 1$' "$here/install.sh" && ok "install.sh: checks the tarball before it unpacks it" || bad "install.sh: safe_tarball is not called"
+[ "$(grep -n '^safe_tarball "' "$here/install.sh" | cut -d: -f1)" -lt "$(grep -n '^tar -xzf ' "$here/install.sh" | cut -d: -f1)" ] && ok "install.sh: ... and only then unpacks" || bad "install.sh: unpacks before it checks"
+cat >"$tmp/safe.sh" <<'SAFE'
+set -euo pipefail
+die() { echo "pill install: $*" >&2; exit 1; }
+# shellcheck disable=SC1090
+. "$1"
+safe_tarball "$2" "$3" || exit 1
+echo safe
+SAFE
+safe() { "$bash_bin" "$tmp/safe.sh" "$tmp/safe_tarball.sh" "$tmp/safe/$1.tar.gz" top; }
+safe_case() { # <name> <0 or 1> <commands, run in the release's folder>
+  rm -rf "$tmp/safe/in"; mkdir -p "$tmp/safe/in/top/lib"
+  echo x >"$tmp/safe/in/top/pill"; echo y >"$tmp/safe/in/top/lib/a"
+  (cd "$tmp/safe/in/top" && eval "$3")
+  (cd "$tmp/safe/in" && tar -czf "$tmp/safe/case.tar.gz" top) 2>/dev/null
+  exits "install.sh: a tarball with $1" "$2" safe case
+}
+mkdir -p "$tmp/safe"
+safe_case "files, folders and links within it" 0 'ln -s a lib/b; ln -s lib/a c; ln pill hard; ln -s lib Current'
+safe_case "a link to a whole path" 1 'ln -s /etc/passwd lib/b'
+safe_case "a link up and out" 1 'ln -s ../../../etc lib/b'
+safe_case "a link up" 1 'ln -s ../pill lib/b'
+safe_case "a link whose name holds an arrow" 1 'ln -s /etc "x -> y"'
+safe_case "a pipe" 1 'mkfifo p'
+# Entries no tar here would write, as tar says them.
+mkdir -p "$tmp/safe/bin"
+printf '#!/bin/sh\ncase "$1" in -tzf) echo top/pill ;; *) printf "%%s\\n" "$SAFE_LISTED" ;; esac\n' >"$tmp/safe/bin/tar"
+chmod +x "$tmp/safe/bin/tar"
+listed() { # <name> <0 or 1> <what tar -tv says>
+  SAFE_LISTED="$3" PATH="$tmp/safe/bin:$PATH" exits "install.sh: $1" "$2" safe case
+}
+listed "a hard link within it" 0 'hrw-r--r-- a/b 0 2026-01-01 00:00 top/x link to top/pill'
+listed "a hard link to a whole path" 1 'hrw-r--r-- a/b 0 2026-01-01 00:00 top/x link to /etc/passwd'
+listed "a hard link up" 1 'hrw-r--r-- a/b 0 2026-01-01 00:00 top/x link to top/../../etc/passwd'
+listed "a hard link to a path beside its folder" 1 'hrw-r--r-- a/b 0 2026-01-01 00:00 top/x link to other/x'
+listed "a hard link that names two" 1 'hrw-r--r-- a/b 0 2026-01-01 00:00 top/x link to top/y link to /etc/passwd'
+listed "a link that says no target" 1 'lrwxrwxrwx a/b 0 2026-01-01 00:00 top/x'
+listed "a device" 1 'crw-r--r-- a/b 1,3 2026-01-01 00:00 top/null'
+listed "a kind of its own" 1 'Vrw-r--r-- a/b 0 2026-01-01 00:00 top/x'
 
 # ---------------------------------------------- install.sh: PillNode.app
 # install.sh's place_app, run alone (the whole script needs a release signed
@@ -682,7 +859,8 @@ if [ "$e2e" = 1 ]; then
 echo "pill-hub \$* PILL_HUB_DATA=\$PILL_HUB_DATA" >>"$hlog"
 case "\$1" in
   init) [ ! -e "\$PILL_HUB_DATA/record.db" ] || exit 2; : >"\$PILL_HUB_DATA/record.db"; echo '{"ok":true,"owner":"mem_test"}' ;;
-  cmd) echo '{"ok":true,"output":{"kind":"enrollment","url":"https://hub.test/pair#one-time"}}' ;;
+  cmd) [ ! -e "$hs/st/paired" ] || { echo '{"ok":false,"error":"a device is already paired with this hub"}'; exit 1; }
+    echo '{"ok":true,"output":{"kind":"enrollment","url":"https://hub.test/pair#one-time"}}' ;;
 esac
 HUB
     for b in pill-watchdog pill-node pill-gateway; do printf '#!/bin/sh\nexit 0\n' >"$d/$b"; done
@@ -803,6 +981,12 @@ STUB
   exits "install.sh --hub (Linux): run again with a bare --hub" 0 hub_run "$h" --hub
   cmp -s "$unit" "$hs/unit.before" && ok "  ... keeps the unit's address ([::1]:7421), not the default" || bad "  ... the unit changed: $(grep CLIENTS "$unit")"
   logged "systemctl --user reload pill-hub.service" && ! logged "restart" && [ "$(inits)" = 0 ] && ok "  ... reload, no init" || bad "  ... $(cat "$hlog")"
+
+  : >"$hlog"
+  : >"$hs/st/paired"
+  exits "install.sh --hub (Linux): run again with a device paired" 0 hub_run "$h" --hub
+  grep -qF 'add another in Pill, Settings, Devices' "$tmp/out" && ! grep -qF 'device.pair_link' "$tmp/out" && ok "  ... says where the next is paired, no command the hub refuses" || bad "  ... $(cat "$tmp/out")"
+  rm -f "$hs/st/paired"
 
   : >"$hlog"
   rm -f "$hs/st/health"
@@ -2054,14 +2238,27 @@ HOOK
     printf '#!/bin/sh\necho "$*" >>"%s/pr-calls"\n[ ! -e "%s/unverified" ]\n' "$wf" "$wf" >"$wf/repo/pill/target/release/pill-release"
     printf '#!/bin/sh\nexit 0\n' >"$wf/bin/cargo"
     # gh release download <tag> … --dir <dir>, the last word.
-    printf '#!/bin/sh\nfor to; do :; done\nmkdir -p "$to" && cp "%s/repo/dist/manifest.json" "%s/repo/dist/manifest.json.sig" "$to/"\n' "$wf" "$wf" >"$wf/bin/gh"
+    # Its attestation verify: refused where <workflows>/unattested has text of
+    # what is asked.
+    cat >"$wf/bin/gh" <<FAKE
+#!/bin/sh
+[ "\$1" != --version ] || { cat "$wf/gh-version"; exit 0; }
+if [ "\$1" = attestation ]; then
+  echo "\$*" >>"$wf/gh-calls"
+  [ ! -e "$wf/unattested" ] || case "\$*" in *"\$(cat "$wf/unattested")"*) exit 1 ;; esac
+  exit 0
+fi
+for to; do :; done
+mkdir -p "\$to" && cp "$wf/repo/dist/manifest.json" "$wf/repo/dist/manifest.json.sig" "\$to/"
+FAKE
     chmod 755 "$wf/bin/"* "$wf/repo/pill/target/release/pill-release"
     : >"$wf/repo/dist/manifest.json.sig"
+    printf 'gh version 2.102.0 (2026-09-29)\nhttps://github.com/cli/cli/releases/tag/v2.102.0\n' >"$wf/gh-version"
     wf_manifest() { # <version> <channel> <commit>
       printf '{"version":"%s","channel":"%s","commit":"%s","manifest_seq":3,"published_at":5,"expires_at":9,"artifacts":[{"name":"a.tar.gz"}]}\n' "$1" "$2" "$3" >"$wf/repo/dist/manifest.json"
     }
     for step in verify unsigned; do
-      wf_stands() { wf_run "$step" PATH="$wf/bin:$PATH" TAG=v1.2.3 TAG_SHA="$wf_head" TAG_SIGNED="${1-false}" GITHUB_REPOSITORY=o/r; }
+      wf_stands() { wf_run "$step" PATH="$wf/bin:$PATH" TAG=v1.2.3 TAG_SHA="$wf_head" TAG_SIGNED="${1-false}" GITHUB_REPOSITORY=o/r HOSTED_ONLY="${2-true}"; }
       wf_manifest 1.2.3 stable "$wf_head"
       exits "$step: an unsigned tag, its manifest naming its commit" 0 wf_stands
       : >"$wf/unverified"
@@ -2082,12 +2279,61 @@ HOOK
     printf '{"version":"1.2.3","channel":"stable","commit":"%s"}\n' "$wf_head" >"$wf/repo/dist/manifest.json"
     exits "unsigned: ... which it must say" 1 wf_stands
 
+    # And every file's SLSA provenance: release.yml's, of the tag's commit.
+    step=verify
+    wf_manifest 1.2.3 stable "$wf_head"
+    wf_by="--repo o/r --signer-workflow o/r/.github/workflows/release.yml --source-digest $wf_head"
+    wf_asked() { [ "$(cat "$wf/gh-calls")" = "$(printf '%s\n' "$@")" ] && ok "  ... asked of each" || bad "  ... asked: $(cat "$wf/gh-calls")"; }
+    rm -f "$wf/gh-calls"
+    exits "mirror: each artifact's provenance, on a hosted runner" 0 wf_stands
+    wf_asked "attestation verify dist/a.tar.gz $wf_by --deny-self-hosted-runners"
+    rm -f "$wf/gh-calls"
+    exits "mirror: ... or any runner while the repository is private" 0 wf_stands false false
+    wf_asked "attestation verify dist/a.tar.gz $wf_by"
+    exits "mirror: ... and never without saying which" 1 wf_stands false ""
+    echo x >"$wf/repo/dist/SHA256SUMS"; echo '{}' >"$wf/repo/dist/slsa-provenance.sigstore.json"
+    rm -f "$wf/gh-calls"
+    exits "mirror: the sums' too, and by the bundle released with them" 0 wf_stands true
+    wf_with=" --bundle dist/slsa-provenance.sigstore.json"
+    wf_asked "attestation verify dist/a.tar.gz $wf_by --deny-self-hosted-runners" "attestation verify dist/a.tar.gz $wf_by --deny-self-hosted-runners$wf_with" \
+      "attestation verify dist/SHA256SUMS $wf_by --deny-self-hosted-runners" "attestation verify dist/SHA256SUMS $wf_by --deny-self-hosted-runners$wf_with"
+    for no in dist/a.tar.gz dist/SHA256SUMS --bundle; do
+      echo "$no" >"$wf/unattested"
+      exits "mirror: a maintainer's tag, refused with no provenance ($no)" 1 wf_stands true
+    done
+    rm -f "$wf/unattested" "$wf/repo/dist/SHA256SUMS" "$wf/repo/dist/slsa-provenance.sigstore.json"
+    # By a gh that matches the whole of the workflow's name: 2.102.0 on.
+    for v in 2.102.0:0 2.102.1:0 2.107.0:0 2.1000.0:0 3.0.0:0 2.101.0:1 2.97.0:1 2.45.0:1 1.200.0:1 DEV:1 :1; do
+      echo "gh version ${v%:*} (2026-12-10)" >"$wf/gh-version"; rm -f "$wf/gh-calls"
+      exits "mirror: gh ${v%:*}" "${v#*:}" wf_stands true
+      [ "${v#*:}" = 0 ] || { [ ! -e "$wf/gh-calls" ] && ok "  ... is not asked" || bad "  ... is asked: $(cat "$wf/gh-calls")"; }
+    done
+    echo 'gh version 2.107.0 (2026-12-10)' >"$wf/gh-version"
+    # The bundle is written as JSON, before the manifest that is read first.
+    wf_step mirror.yml "Mirror to R2" >"$wf/r2.sh"
+    cat >"$wf/bin/aws" <<FAKE
+#!/bin/sh
+echo "\$*" >>"$wf/aws-calls"
+case "\$3" in s3:*) cp "$wf/repo/dist/manifest.json" "\$4" ;; esac
+FAKE
+    chmod 755 "$wf/bin/aws"
+    echo a.tar.gz >"$wf/t/names"
+    wf_r2() { : >"$wf/aws-calls"; wf_run r2 PATH="$wf/bin:$PATH" AWS_ACCESS_KEY_ID=k R2_ENDPOINT=https://r2 BUCKET=b PUBLIC_BASE=p TAG=v1.2.3 CHANNEL=stable MOVE=true CARRIED=false GITHUB_STEP_SUMMARY="$wf/summary"; }
+    exits "mirror: a release with no bundle is still mirrored" 0 wf_r2
+    ! grep -q slsa-provenance "$wf/aws-calls" && ok "  ... without one" || bad "  ... $(cat "$wf/aws-calls")"
+    echo '{}' >"$wf/repo/dist/slsa-provenance.sigstore.json"
+    exits "mirror: a release with its bundle" 0 wf_r2
+    sed -n 2p "$wf/aws-calls" | grep -q '^s3 cp dist/slsa-provenance.sigstore.json s3://b/v1.2.3/slsa-provenance.sigstore.json .*--content-type application/json' && ok "  ... beside its artifacts, before the manifest" || bad "  ... $(cat "$wf/aws-calls")"
+    rm -f "$wf/repo/dist/slsa-provenance.sigstore.json"
+
     # mirror.yml takes a published release that is no prerelease.
     wf_step mirror.yml "Download the published release" >"$wf/download.sh"
+    cp "$wf/bin/gh" "$wf/gh-kept"
     for state in "false false:0" "true false:1" "false true:1" "false null:1" ":1"; do
       printf '#!/bin/sh\ncase "$2" in view) echo "%s" ;; esac\n' "${state%:*}" >"$wf/bin/gh"
       exits "mirror: a release whose draft and prerelease are '${state%:*}'" "${state##*:}" wf_run download PATH="$wf/bin:$PATH" TAG=v1.2.3 GITHUB_REPOSITORY=o/r
     done
+    cp "$wf/gh-kept" "$wf/bin/gh"
     step=verify
     wf_manifest 1.2.3 stable abc
     exits "verify: a maintainer's tag, whatever commit an older manifest names" 0 wf_stands true

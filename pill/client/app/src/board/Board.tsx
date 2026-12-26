@@ -34,6 +34,7 @@ import type { Listing } from "./Tree";
 import type { Filters, Scope } from "./words";
 import { ALL, NO_FILTERS, TASK_STATES, TASK_WORDS, filtered, inScope, isChannel, labelWords, messageHash, num, passes, readLabels } from "./words";
 import { plainReason } from "../attach/format";
+import { turned } from "../kit/arriving";
 import { dismissToast, toast } from "../kit/Toast";
 
 /** A page of the stream. */
@@ -149,6 +150,8 @@ export function Board(props: { project: string }): JSX.Element {
   let scroller: HTMLDivElement | undefined;
   let sentinel: HTMLDivElement | undefined;
   let rootEl: HTMLDivElement | undefined;
+  let nameEl: HTMLDivElement | undefined;
+  let treeEl: HTMLElement | undefined;
   let search: HTMLInputElement | undefined;
   let sheetBtn: HTMLButtonElement | undefined;
   let peekBtn: HTMLButtonElement | undefined;
@@ -157,6 +160,11 @@ export function Board(props: { project: string }): JSX.Element {
   let pinned = true;
   let ready = false;
   let gen = 0;
+  /** The channel the head names, and the one whose messages are drawn: another's come up (`kit/arriving.ts`). */
+  let named: Scope = untrack(scope);
+  let drawn: Scope | null = null;
+  /** The latest was picked beside the messages. From a sheet over them, the sheet going off is the move, however late they come. */
+  let beside = true;
   let moreOlder = false;
   /** Newer messages than the last held were let go (the reader is far up): paged in again at the end. */
   let moreNewer = false;
@@ -307,6 +315,8 @@ export function Board(props: { project: string }): JSX.Element {
       bump();
       setLoading(false);
       relayout(true);
+      if (drawn !== null && drawn !== s && beside) turned(scroller);
+      drawn = s;
       schedulePump();
       markSoon();
       const want = untrack(openSeq);
@@ -819,7 +829,14 @@ export function Board(props: { project: string }): JSX.Element {
   // Each read watches from its own revision (`load`): a new scope, new filters, a new line.
   createEffect(
     () => [scope(), filters()] as const,
-    () => void load(),
+    ([s]) => {
+      if (named !== s) {
+        beside = !treeEl?.getAnimations().length;
+        if (beside) turned(nameEl);
+      }
+      named = s;
+      void load();
+    },
   );
   const firstLink = untrack(link);
   createEffect(
@@ -1149,7 +1166,7 @@ export function Board(props: { project: string }): JSX.Element {
       </header>
 
       <div class={{ "ab-app": true, "tree-off": treeOff() && !isB() && !compact() }}>
-        <nav id="ab-tree" class={{ "ab-tree": true, open: treeSheet() }} aria-label="Channels">
+        <nav ref={(el) => (treeEl = el)} id="ab-tree" class={{ "ab-tree": true, open: treeSheet() }} aria-label="Channels">
           <Tree
             listing={listing()}
             scope={scope()}
@@ -1163,7 +1180,7 @@ export function Board(props: { project: string }): JSX.Element {
 
         <section class="ab-stream" aria-labelledby="ab-title">
           <div class="ab-sh">
-            <div class="ab-tt">
+            <div ref={(el) => (nameEl = el)} class="ab-tt">
               {/* Each written its own way and cut at its own end (app.css): "#dev/hub", never "dev/hub#". */}
               <h1 id="ab-title" dir="auto">{title()}</h1>
               <Show when={topic()}>

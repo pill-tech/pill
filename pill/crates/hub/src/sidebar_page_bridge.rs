@@ -408,6 +408,8 @@ pub const BLOCKED_READS: &[&str] = &[
     "reply",
     "sandbox",
     "sandboxes",
+    // A secret's earlier versions (AVW-1): the owner's Vault screen's alone.
+    "secret",
     "secrets",
     "skill",
     "settings",
@@ -1523,7 +1525,7 @@ mod tests {
                     "turn", "running_since", "turn_message", "turn_unsaid", "turn_by", "joined_at", "project_setup", "last_member_at", "granted_models", "cut_for", "last_turn", "wait_cancelled_at", "quiet", "peer_questions", "waiting_on", "waits_on_helpers", "helper_wait_mode", "helper_wait_indefinite",
                     "helper_wait_armed", "helper_answers_pending", "helper_answers_pending_directed", "helper_wake_on_blocked", "helper_wait_until", "settlement", "helper_turns_told", "helper_blocks_told", "helper_of_turn", "reply_on", "turn_reply_on", "heard", "sent", "reply_sent",
                     "wrote_to", "integration_choices", "vm_network", "assistant", "handoff", "versions", "forked_from_seq", "folder", "sandbox_status", "lease_wait", "sandbox_provider", "turn_in_sandbox", "turn_sandbox_provider", "turn_sandbox_workspace", "turn_routine", "turn_routine_run", "routine_runs",
-                    "from_routine_turn", "routine_hold", "directed_by", "let_go_turn", "granted_threads", "rev", "created_rev",
+                    "from_routine_turn", "routine_hold", "directed_by", "let_go_turn", "local_key", "granted_threads", "rev", "created_rev",
                 ],
             ),
         ];

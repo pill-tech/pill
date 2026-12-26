@@ -7,13 +7,21 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+# A release's `.tar.gz`, unpacked here (`unpack.rs`): pure Rust, no extended
+# attributes.
+flate2 = "1"
 futures.workspace = true
+# The keys a release manifest is signed by, and its signatures (`signed.rs`).
+pill-release = { path = "../../pill/crates/release" }
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+tar = { version = "0.4", default-features = false }
 tokio.workspace = true
 tracing.workspace = true
+# A Windows package's `.zip` (`unpack.rs`; its tests run everywhere).
+zip.workspace = true
 
 [target."cfg(unix)".dependencies]
 libc.workspace = true

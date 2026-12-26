@@ -419,7 +419,7 @@ export function swapSplitPanes(): void {
   const p = untrack(primary);
   if (!sec || !p) return;
   setActivePaneRaw("primary");
-  openThread(sec.id, sec.project);
+  openThread(sec.id, sec.project, { under: null });
 }
 
 /**
@@ -436,7 +436,7 @@ export function detachMiniPill(id: string, project: string | null = null): void 
   if (p?.id !== id) return;
   if (shown && sec) {
     closeSplitPane();
-    return openThread(sec.id, sec.project);
+    return openThread(sec.id, sec.project, { under: null });
   }
   if (canGoBack()) return void back();
   go({ project: untrack(place).project, screen: { kind: "none" } });

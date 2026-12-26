@@ -108,6 +108,7 @@ fn main() {
                         id: format!("c{n}"),
                         payload: SessionCommandPayload::Steer {
                             prompt: "go".into(),
+                            prompt_prefix: None,
                             message_id: None,
                             only_if_running: false,
                             keep_if_orphaned: false,

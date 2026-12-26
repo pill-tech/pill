@@ -310,7 +310,8 @@ test("cells: Shift+click, no stray selection, a drag's end heard anywhere, the f
   assert.match(src, /if \(e\.key === "Enter" \|\| e\.key === "F2"\) \{\s*e\.preventDefault\(\);\s*startInline\(s\.r0, s\.c0\);/, "s is focusCell(): the active cell first");
   // A stretch is forgotten as the sheet, a note's jump or Compare's step picks afresh; a head's Shift goes from the anchor.
   assert.match(src, /if \(index !== untrack\(active\)\) \{\s*shiftFrom = null;/);
-  assert.equal((src.match(/void commitDraft\(\);\s*const go = \(\) => \{\s*shiftFrom = null;\s*setSel\(/g) ?? []).length, 2);
+  // Compare's step onto a sheet this side has not picks nothing: the stretch goes with the mark.
+  assert.equal((src.match(/void commitDraft\(\);\s*(?:\/\/[^\n]*\n\s*if \(!s\) \{\s*shiftFrom = null;\s*return void setSel\(null\);\s*\}\s*)?const go = \(\) => \{\s*shiftFrom = null;\s*setSel\(/g) ?? []).length, 2);
   assert.match(src, /const a = s \? shiftAnchor\(s\) : null;\s*const last = /);
   // The formula bar's address and Freeze Panes take the active cell too (Review 2 P2-2), never the range's first corner.
   assert.match(src, /<span class="dlv-formula-at">\{activeAt\(\) \? a1Of\(activeAt\(\)!\.r, activeAt\(\)!\.c\) : ""\}<\/span>/);
@@ -1878,8 +1879,19 @@ describe("#55923: a cell edited before its text is read", () => {
   test("P1: a jump commits before it opens the other sheet, and only another note selected, or another change, jumps", () => {
     const src = readFileSync(resolve(HERE, "../src/deliverables/office/SpreadsheetEditor.tsx"), "utf8");
     // The commit reads the sheet in view: before `loadSheet`, in both jumps, and never again once it has switched.
-    assert.equal((src.match(/void commitDraft\(\);\s*const go = \(\) => \{(?:(?!commitDraft)[\s\S])*?\n      \};[\s\S]{0,560}?void loadSheet\(s\.index\)\.then\(\(\) => untrack\(active\) === s\.index && [^\n]*? && go\(\)\)/g) ?? []).length, 2);
-    assert.equal((src.match(/void commitDraft\(\)/g) ?? []).length, 2);
+    const jumps = src.match(/void commitDraft\(\);\s*(?:\/\/[^\n]*\n\s*if \(!s\) \{\s*shiftFrom = null;\s*return void setSel\(null\);\s*\}\s*)?const go = \(\) => \{(?:(?!commitDraft|loadSheet)[\s\S])*?\n      \};(?:(?!commitDraft|loadSheet)[\s\S])*?void loadSheet\(s\.index\)\.then\(\(\) => untrack\(active\) === s\.index && [^\n]*? && go\(\)\)/g) ?? [];
+    assert.equal(jumps.length, 2);
+    // Compare's: before the mark goes for a sheet this side has not, and before more rows are asked for, on this sheet too.
+    assert.match(jumps[1], /^void commitDraft\(\);[^\n]*\n[^\n]*\n\s*if \(!s\) \{[\s\S]*?if \(grow !== null\) setRowsMost\(grow\);[\s\S]*?if \(s\.index !== untrack\(active\) \|\| grow !== null\) void loadSheet\(/);
+    // And as Compare steps onto a change with no cells: before the mark goes. Nowhere else.
+    assert.match(src, /if \(!key\) \{\s*(?:\/\/[^\n]*\n\s*)*if \(was && untrack\(\(\) => props\.placement\) === "compare"\) \{\s*void commitDraft\(\);\s*shiftFrom = null;\s*setSel\(null\);\s*\}\s*return;\s*\}/);
+    assert.equal((src.match(/void commitDraft\(\)/g) ?? []).length, 3);
+    // Nothing in either effect picks, loads or grows the sheet ahead of its commit.
+    for (const [from, to] of [["const jump = (wentTo = { id, place });", jumps[0]], ["const target = JSON.parse(key)", jumps[1]]]) {
+      const at = src.indexOf(from);
+      assert.ok(at > 0 && src.indexOf(to) > at, from);
+      assert.doesNotMatch(src.slice(at, src.indexOf(to)), /setSel\(|loadSheet\(|setRowsMost\(|shiftFrom = /, from);
+    }
     // Effects never compare: the note is told by its id, Compare's change by a memo of its words.
     assert.match(src, /if \(wentTo\?\.id === id\) return;/);
     // A draft named by the hub is the same jump: renamed in place, so one still waiting on its sheet goes on.

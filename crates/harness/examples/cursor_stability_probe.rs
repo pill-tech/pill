@@ -34,6 +34,7 @@ async fn turn(
     let request = RunRequest {
         mcp: None,
         prompt,
+        prompt_prefix: None,
         harness: None,
         model: Some(
             std::env::var("ZERON_CURSOR_TEST_MODEL").unwrap_or_else(|_| "composer-2.5".into()),
@@ -162,6 +163,7 @@ async fn parked(harness: &CursorHarness, count: usize) {
         prompt: format!(
             "Remember this exact token: {nonce}. Reply only that token. Do not use tools or files."
         ),
+        prompt_prefix: None,
         harness: None,
         model: Some(
             std::env::var("ZERON_CURSOR_TEST_MODEL").unwrap_or_else(|_| "composer-2.5".into()),
@@ -214,7 +216,7 @@ async fn parked(harness: &CursorHarness, count: usize) {
                         std::fs::write(&control,serde_json::json!({"offsetMs":offset}).to_string()).unwrap();
                         println!("auth_clock_advanced_ms={offset} exchanges_before={}",exchanges.lines().count());
                     }
-                    tx.send(zeron_harness::SteerMessage{non_preemptive:false,prompt:"Repeat the exact PARKED-STABILITY token from earlier. Reply only the token. Do not use tools or files.".into(),message_id:None, attachments: Vec::new(), config: None}).await.unwrap();
+                    tx.send(zeron_harness::SteerMessage{non_preemptive:false,prompt:"Repeat the exact PARKED-STABILITY token from earlier. Reply only the token. Do not use tools or files.".into(), prompt_prefix: None,message_id:None, attachments: Vec::new(), config: None}).await.unwrap();
                 }
                 _=>{}
             }
@@ -282,6 +284,7 @@ async fn burst(harness: &CursorHarness, count: usize, cancel: bool) {
         } else {
             format!("Remember token {nonce}. Reply only {nonce} and INITIAL. Do not use tools.")
         },
+        prompt_prefix: None,
         harness: None,
         model: Some(
             std::env::var("ZERON_CURSOR_TEST_MODEL").unwrap_or_else(|_| "composer-2.5".into()),
@@ -313,6 +316,7 @@ async fn burst(harness: &CursorHarness, count: usize, cancel: bool) {
             if tx
                 .send(zeron_harness::SteerMessage {
                     prompt,
+                    prompt_prefix: None,
                     message_id: None,
                     attachments: Vec::new(),
                     config: None,
@@ -426,6 +430,7 @@ async fn history(harness: &CursorHarness, count: usize) {
             "Remember this token in conversation history: {}. Run shell command `sleep 3`, then reply only the token. Every later user message adds a token; retain them all without writing files.",
             tokens[0]
         ),
+        prompt_prefix: None,
         harness: None,
         model: Some(
             std::env::var("ZERON_CURSOR_TEST_MODEL").unwrap_or_else(|_| "muse-spark-1.3".into()),
@@ -451,7 +456,7 @@ async fn history(harness: &CursorHarness, count: usize) {
     let producer = tokio::spawn(async move {
         start_rx.await.unwrap();
         for token in sent.iter().skip(1) {
-            tx.send(zeron_harness::SteerMessage{non_preemptive:false,prompt:format!("Add token {token} to your remembered conversation history. Reply with the token from the immediately previous user message, followed by this new token. Do not use tools."),message_id:Some(uuid::Uuid::new_v4().to_string()),attachments:Vec::new(),config:None}).await.unwrap();
+            tx.send(zeron_harness::SteerMessage{non_preemptive:false,prompt:format!("Add token {token} to your remembered conversation history. Reply with the token from the immediately previous user message, followed by this new token. Do not use tools."), prompt_prefix: None,message_id:Some(uuid::Uuid::new_v4().to_string()),attachments:Vec::new(),config:None}).await.unwrap();
         }
     });
     let mut id = String::new();

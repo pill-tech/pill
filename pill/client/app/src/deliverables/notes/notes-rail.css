@@ -64,6 +64,14 @@
 .dlv-notes-list .dlv-note-head>.dlv-badge~.dlv-note-status.is-agent-replied{margin-inline-start:0}
 .dlv-notes-list .dlv-tok-at{color:var(--u-text-2);font-variant-numeric:tabular-nums;white-space:pre}
 .dlv-notes-list .dlv-note-head{flex-wrap:wrap;row-gap:4px}
+/* A sent note reads as a message does: its number, who and when on one line (its status at the line's end), then what
+   it is on, on a line of its own unless it is one word; a revision only where it is not the one in view. The break is the head's own. */
+.dlv-notes-list .dlv-note-who{flex:none;color:var(--u-text);font:var(--u-t-name)}
+.dlv-notes-list .dlv-note-head>.dlv-tok-at{font:var(--u-t-small)}
+.dlv-notes-list .dlv-note-head.is-sent.has-line{row-gap:0}
+.dlv-notes-list .dlv-note-head.is-sent.has-line::before{content:"";order:1;flex:0 0 100%;height:4px}
+.dlv-notes-list .dlv-note-head.is-sent.has-line>:is(.dlv-place,.dlv-note-rev){order:2}
+.dlv-notes-list .dlv-note-status.is-resolved{margin-inline-start:auto}
 /* The thread: one rail down the card's inner edge, each reply's who and when on one line, the words under it. */
 .dlv-notes-list .dlv-note>.dlv-replies:not(.is-queued){margin:10px 0 0;padding-inline-start:10px;border-inline-start:2px solid var(--u-rule);gap:10px}
 .dlv-notes-list .dlv-reply-by{display:flex;align-items:center;gap:6px;min-width:0}

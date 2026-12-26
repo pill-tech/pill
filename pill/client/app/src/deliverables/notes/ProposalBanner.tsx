@@ -26,7 +26,7 @@ export interface ProposalBannerProps {
   busy?: boolean;
   /** Ask again was sent and its turn runs: not offered again meanwhile. */
   askedAgain?: boolean;
-  /** `Edit Rev 14` (or `Latest · Rev 14` where the head is only read): its words, beside the decisions. */
+  /** `Edit Rev 14` (or `Latest, Rev 14` where the head is only read): its words, beside the decisions. */
   headWords?: string;
   /** Goes straight to the editable head (`onPickRevision(head, { latest: true })`). */
   onEditHead?: () => void;

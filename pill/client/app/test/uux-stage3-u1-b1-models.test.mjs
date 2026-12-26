@@ -105,13 +105,21 @@ test("R2-2: a harness with no provider set, or with its provider turned off, is 
   assert.deepEqual(faults({ opencode: { mode: "api", provider: null, name: "" } }, [], { only: ["pi"], defaultModel: null }), ["No default model"]);
 });
 
+test("a harness on several sources is off only where each of them is", () => {
+  const off = { mode: "api", provider: { name: "openrouter", kind: "key", api: {}, state: "off" }, name: "openrouter" };
+  const on = { mode: "api", provider: { name: "lab", kind: "key", api: {}, state: "ok" }, name: "lab" };
+  const of = (ways) => FAULTS.modelsFaults({ items, installed: (i) => i.name === "opencode", runName: (i) => i.name, authOf: () => ways[0], pillRouter: null, accounts: [], defaultModel: { model: "x" }, waysOf: () => ways });
+  assert.deepEqual(of([off, on]), []);
+  assert.deepEqual(of([off, off]), ["OpenCode is off"]);
+});
+
 test("R2-2: modelsFaults reads harnessFault, and a harness's row ends in {provider}: Off where its provider is off", () => {
-  assert.match(H, /const f = harnessFault\(input\.authOf\(input\.runName\(i\)\), i\.label, input\.pillRouter\);/);
+  assert.match(H, /const faults = \(ways\.length > 1 \? ways : \[input\.authOf\(input\.runName\(i\)\)\]\)\.map\(\(a\) => harnessFault\(a, i\.label, input\.pillRouter\)\);\s*if \(faults\.every\(Boolean\)\) out\.push\(faults\[0\]!\);/);
   assert.doesNotMatch(H.slice(H.indexOf("export function modelsFaults"), H.indexOf("export function modelsSaysOf")), /authWords\(/);
   // harnessRowWords lives in harnessAuth.ts (#35823 P2-1: the guide's rows read it too); the page re-exports it.
   assert.match(read("settings/harnessAuth.ts"), /words: `\$\{providerNameFor\(auth\.provider, among\)\}: Off`, bad: true/);
   // Muse Code's node sign-in (main's #9698) is said in place of "Not set up" on the same row.
-  assert.match(H, /const auth = \(\) => \{\s*const h = str\(d\.rowOf\(it\(\)\)\?\.name\) \|\| it\(\)\.name;\s*return harnessRowWords\(/);
+  assert.match(H, /const h = \(\) => str\(d\.rowOf\(it\(\)\)\?\.name\) \|\| it\(\)\.name;\s*const auth = \(\) => harnessRowWords\(d\.authOf\(h\(\)\), pr\(\), null, \{ harness: h\(\), accounts: d\.accounts\(\) \}\);/);
 });
 
 // ---- R2-4: an account's page acts on the account it names -------------------------------------------------------

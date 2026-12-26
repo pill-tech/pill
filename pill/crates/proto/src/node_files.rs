@@ -120,6 +120,22 @@ fn on_data_volume<'a>(parts: &'a [&'a str]) -> &'a [&'a str] {
     }
 }
 
+/// The parts of an absolute path by the one name each folder has: as
+/// [`on_data_volume`] gives them, and with macOS's `/private` taken off
+/// too (`/private/tmp` is `/tmp`, `/private/var/root` is `/var/root`),
+/// whichever comes first, while something follows them. For telling what a
+/// folder is, never for reaching it.
+fn one_name<'a>(parts: &'a [&'a str]) -> &'a [&'a str] {
+    let mut on = on_data_volume(parts);
+    while let ["private", rest @ ..] = on {
+        if rest.is_empty() {
+            break;
+        }
+        on = on_data_volume(rest);
+    }
+    on
+}
+
 /// Whether the parts of an absolute path are a whole volume:
 /// `/volumes/<disk>` or `/system/volumes/<volume>`, also behind the data
 /// volume's other names ([`on_data_volume`]).
@@ -138,7 +154,8 @@ fn volume_root_parts(parts: &[&str]) -> bool {
 /// folder or one of the system's own ([`BROAD`]), also behind the data
 /// volume's other names: `/System/Volumes/Data/Users` is `/Users`,
 /// `/Volumes/Macintosh HD/Users/ana` a home. A home's own `Library`
-/// (`/Users/ana/Library`, as `~/Library` is once `~` is expanded) is too.
+/// (`/Users/ana/Library`, as `~/Library` is once `~` is expanded) is too,
+/// and so is macOS's root's own home (`/var/root`).
 /// Matched without regard to case. Never a task's folder, nor one an agent
 /// moves or deletes.
 pub fn too_broad(path: &str) -> bool {
@@ -147,7 +164,7 @@ pub fn too_broad(path: &str) -> bool {
     let parts: Vec<&str> = lower.split('/').filter(|part| !part.is_empty()).collect();
     let absolute = lower.starts_with('/');
     let on_volume: &[&str] = if absolute { on_data_volume(&parts) } else { &parts };
-    let a_home = absolute && matches!(on_volume, ["users" | "home", _] | ["users" | "home", _, "library"] | ["root", "library"] | ["var", "root", "library"] | ["private", "var", "root", "library"]);
+    let a_home = absolute && matches!(on_volume, ["users" | "home", _] | ["users" | "home", _, "library"] | ["root", "library"] | ["var", "root"] | ["var", "root", "library"] | ["private", "var", "root"] | ["private", "var", "root", "library"]);
     BROAD.contains(&lower.as_str()) || a_home || (absolute && on_volume.len() < parts.len() && BROAD.contains(&format!("/{}", on_volume.join("/")).as_str()))
 }
 
@@ -470,6 +487,119 @@ pub fn own_thread_workspace_path(path: &str, thread: &str) -> bool {
         return false;
     }
     thread_workspace_of(path).is_some_and(|named| named.eq_ignore_ascii_case(thread))
+}
+
+/// Folders any program on a machine may write in, part by part, by the one
+/// name each has ([`one_name`]): a node's data is never one of them itself,
+/// only a folder inside one.
+const SHARED_FOLDERS: &[&[&str]] = &[&["tmp"], &["var", "tmp"], &["dev"], &["dev", "shm"], &["run"], &["proc"], &["sys"], &["var", "lib"], &["var", "run"], &["usr", "local"]];
+
+/// Whether `path` (absolute) is one of [`SHARED_FOLDERS`], by whatever name
+/// it goes: `/private/tmp` and `/System/Volumes/Data/private/tmp` are
+/// `/tmp`. Matched without regard to case.
+fn shared_folder(path: &str) -> bool {
+    let lower = path.to_lowercase();
+    let parts: Vec<&str> = lower.split('/').filter(|part| !part.is_empty()).collect();
+    SHARED_FOLDERS.contains(&one_name(&parts))
+}
+
+/// The folder a node says it keeps its threads' own folders in
+/// (`<node data>/threads`, [`crate::wire::Hello::threads_dir`]), in one form
+/// ([`normal_path`]), when it is one a thread's folder may be told by: an
+/// absolute path, no `..`, no `\`, no control characters, not too long, its
+/// last part `threads`, in a folder that is a node's own (never a whole
+/// machine, home, system or shared folder, nor a whole volume), and with
+/// nothing along it that holds keys, logins or Pill's state. A node whose
+/// data lies under a home's `.pill` needs none: its threads' folders are
+/// told by [`own_thread_workspace_path`].
+pub fn threads_dir_ok(said: &str) -> Option<String> {
+    if said.contains('\\') || said.chars().any(char::is_control) {
+        return None;
+    }
+    let dir = normal_path(said)?;
+    if !dir.starts_with('/') || dir.chars().count() > TASK_PATH_CHARS_MOST || dir.split('/').any(|part| part == "..") {
+        return None;
+    }
+    let data = dir.strip_suffix("/threads")?;
+    let broad = |path: &str| path.is_empty() || too_broad(path) || whole_volume(path) || shared_folder(path);
+    if broad(data) || broad(&dir) || path_is_secret(&dir) || host_read(&dir) == HostRead::Never {
+        return None;
+    }
+    Some(dir)
+}
+
+/// `thread`'s own folder when `path` lies in it, as the path writes it: the
+/// one Pill's state gives it ([`own_thread_workspace_path`]), or, on a node
+/// that said where it keeps its threads' folders (`threads_dir`, held to
+/// [`threads_dir_ok`] again here), `<threads_dir>/<thread>`. Never
+/// `threads_dir` itself, another thread's folder, a path that climbs with
+/// `..`, nor one with a key, a login or anything else that holds secrets
+/// inside the thread's folder. Told by where the node said the folder is,
+/// never by a path that only looks like one.
+pub fn own_thread_workspace_root_under(path: &str, thread: &str, threads_dir: Option<&str>) -> Option<String> {
+    if own_thread_workspace_path(path, thread) {
+        return thread_workspace_root(path);
+    }
+    let threads = threads_dir_ok(threads_dir?)?;
+    if crate::ids::ThreadId::parse(thread).is_err() || path.contains('\\') || path.chars().any(char::is_control) {
+        return None;
+    }
+    let path = normal_path(path)?;
+    if path.chars().count() > TASK_PATH_CHARS_MOST || path.split('/').any(|part| part == "..") {
+        return None;
+    }
+    let rest = path.strip_prefix(threads.as_str())?.strip_prefix('/')?;
+    let (named, inside) = rest.split_once('/').unwrap_or((rest, ""));
+    if !named.eq_ignore_ascii_case(thread) {
+        return None;
+    }
+    if !inside.is_empty() && (path_is_secret(inside) || host_read(inside) == HostRead::Never || path_is_secret(&path) || host_read(&path) == HostRead::Never) {
+        return None;
+    }
+    Some(format!("{threads}/{named}"))
+}
+
+/// Whether `path` lies in `thread`'s own folder: as
+/// [`own_thread_workspace_path`] says, or inside `<threads_dir>/<thread>` on
+/// the node that said `threads_dir` ([`own_thread_workspace_root_under`]).
+pub fn own_thread_workspace_path_under(path: &str, thread: &str, threads_dir: Option<&str>) -> bool {
+    own_thread_workspace_root_under(path, thread, threads_dir).is_some()
+}
+
+/// Whether `path` is where a node keeps its threads' own folders
+/// (`threads_dir`, held to [`threads_dir_ok`] again here) or lies in it, by
+/// whatever name it goes: without regard to case, behind the data volume's
+/// other names or `/private` ([`one_name`]), and under `~` where the node's
+/// lie under a home. Told to keep others' folders out, never to let one in:
+/// a path that only may be there counts.
+fn in_threads_dir(path: &str, threads_dir: Option<&str>) -> bool {
+    let (Some(threads), Some(path)) = (threads_dir.and_then(threads_dir_ok), normal_path(path)) else { return false };
+    let (threads, path) = (threads.to_lowercase(), path.to_lowercase());
+    let split = |path: &str| path.split('/').filter(|part| !part.is_empty()).map(str::to_owned).collect::<Vec<_>>();
+    let (threads, parts) = (split(&threads), split(&path));
+    let threads: Vec<&str> = threads.iter().map(String::as_str).collect();
+    let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
+    let (threads, absolute) = (one_name(&threads), path.starts_with('/'));
+    if absolute {
+        return one_name(&parts).starts_with(threads);
+    }
+    match (under_home(&parts, false), under_home(threads, true)) {
+        (Some(path), Some(threads)) => path.starts_with(threads),
+        _ => false,
+    }
+}
+
+/// Whether `path` lies where a node keeps its threads' own folders
+/// (`threads_dir`), or is that folder itself, and is not `thread`'s to use:
+/// neither in its own folder there ([`own_thread_workspace_path_under`]) nor
+/// in one its line gave it (`given`, which counts only where it names a
+/// folder in there itself: a wider one given, `/srv`, gives none of them).
+/// The same for these as [`thread_workspace_of`] tells for the folders
+/// under a home.
+pub fn anothers_thread_folder(path: &str, thread: &str, threads_dir: Option<&str>, given: &[String]) -> bool {
+    in_threads_dir(path, threads_dir)
+        && !own_thread_workspace_path_under(path, thread, threads_dir)
+        && !given.iter().any(|root| in_threads_dir(root, threads_dir) && path_within(path, std::slice::from_ref(root)))
 }
 
 /// The paths a task names, put right: each in one form ([`normal_path`]),
@@ -2331,6 +2461,175 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A node whose data lies elsewhere says where its threads' folders
+    /// are: a thread's own is told by that, and by nothing that only looks
+    /// like it.
+    #[test]
+    fn a_nodes_own_threads_folder_says_which_folder_is_a_threads_own() {
+        for dir in ["/var/lib/pill-hub/local-node/data/threads", "/tmp/hivebench-x/hub-data/local-node/data/threads", "/Volumes/Disk/pill/threads", "/srv/pill/threads"] {
+            assert_eq!(threads_dir_ok(dir).as_deref(), Some(dir));
+            for inside in ["", "/", "/report.md", "/repo/src/a.rs", "/./report.md", "/.pill/uploads/a.png"] {
+                let path = format!("{dir}/{SELF}{inside}");
+                assert!(own_thread_workspace_path_under(&path, SELF, Some(dir)), "{path}");
+                assert_eq!(own_thread_workspace_root_under(&path, SELF, Some(dir)), Some(format!("{dir}/{SELF}")), "{path}");
+                assert!(!own_thread_workspace_path_under(&path, OTHER, Some(dir)), "{path} is not another's");
+                // Told by what the node said alone.
+                assert!(!own_thread_workspace_path_under(&path, SELF, None), "{path}");
+                assert!(!own_thread_workspace_path_under(&path, SELF, Some("/srv/elsewhere/threads")), "{path}");
+                assert!(!own_thread_workspace_path(&path, SELF), "{path}");
+            }
+            // An id in any case is that thread's, as under a home.
+            assert!(own_thread_workspace_path_under(&format!("{dir}/{}/a", SELF.to_lowercase()), SELF, Some(dir)));
+            for never in [
+                dir.to_owned(),
+                format!("{dir}/"),
+                format!("{dir}/{OTHER}"),
+                format!("{dir}/{OTHER}/{SELF}/x"),
+                format!("{dir}/{SELF}x"),
+                format!("{dir}/{SELF}/../{OTHER}/x"),
+                format!("{dir}/{SELF}/.."),
+                format!("{dir}/../threads/{SELF}/x"),
+                format!("{dir}x/{SELF}/x"),
+                format!("{dir}/x/{SELF}"),
+                format!("x{dir}/{SELF}"),
+                format!("{dir}/{SELF}\\..\\{OTHER}"),
+                format!("{dir}/{SELF}/a\nb"),
+                format!("{dir}/{SELF}/a\0b"),
+                format!("{dir}/{SELF}/.ssh/id_ed25519"),
+                format!("{dir}/{SELF}/.ssh"),
+                format!("{dir}/{SELF}/repo/.aws/credentials"),
+                format!("{dir}/{SELF}/repo/.git/hooks/pre-commit"),
+                format!("{dir}/{SELF}/.netrc"),
+                format!("{dir}/{SELF}/server.pem"),
+                format!("{dir}/{SELF}/~/.pill/hub"),
+                format!("{dir}/{SELF}/.{}sh/config", '\u{17f}'),
+                format!("{dir}/{SELF}/{}", "a".repeat(TASK_PATH_CHARS_MOST)),
+            ] {
+                assert!(!own_thread_workspace_path_under(&never, SELF, Some(dir)), "{never:?} let through");
+            }
+            for thread in ["", "..", "thr_", "*", "thr_01JD0000000000000000000001/.."] {
+                assert!(!own_thread_workspace_path_under(&format!("{dir}/{thread}/a"), thread, Some(dir)), "{thread:?}");
+            }
+        }
+        // Under a home, as before, whatever the node said.
+        for said in [None, Some("/srv/pill/threads"), Some("/")] {
+            for path in own_paths() {
+                assert!(own_thread_workspace_path_under(&path, SELF, said), "{path}");
+                assert_eq!(own_thread_workspace_root_under(&path, SELF, said), thread_workspace_root(&path));
+            }
+            for path in never_paths() {
+                assert!(!own_thread_workspace_path_under(&path, SELF, said), "{path:?} let through");
+            }
+        }
+    }
+
+    /// What lies where a node keeps its threads' folders is another's
+    /// unless it is the thread's own or one its line gave it there, by
+    /// whatever name the path goes; beside it, and with nothing said, no
+    /// path is.
+    #[test]
+    fn where_a_node_keeps_its_threads_folders_all_but_a_threads_own_are_anothers() {
+        let other = "thr_01JD0000000000000000000002";
+        let threads = "/private/var/lib/pill/threads";
+        let anothers = |path: &str, given: &[&str]| anothers_thread_folder(path, SELF, Some(threads), &given.iter().map(|g| (*g).to_owned()).collect::<Vec<_>>());
+        for path in [
+            threads.to_owned(),
+            format!("{threads}/{other}"),
+            format!("{threads}/{other}/repo"),
+            format!("{threads}/notes"),
+            format!("{threads}/{SELF}/../{other}"),
+            format!("{threads}/{SELF}/.ssh"),
+            format!("/var/lib/pill/threads/{other}"),
+            format!("/System/Volumes/Data/private/var/lib/pill/threads/{other}"),
+            format!("/Private/VAR/lib/pill/Threads/{other}"),
+        ] {
+            assert!(anothers(&path, &[]), "{path}");
+            // A wider folder given gives none of them.
+            assert!(anothers(&path, &["/var/lib/pill", "/private/var/lib/pill", "/srv"]), "{path}");
+            assert!(!anothers_thread_folder(&path, SELF, None, &[]), "{path}: nothing said");
+        }
+        let given = format!("{threads}/{other}/repo");
+        assert!(!anothers(&format!("{given}/src"), &[&given]) && anothers(&format!("{threads}/{other}/keys"), &[&given]));
+        for path in [format!("{threads}/{SELF}"), format!("{threads}/{SELF}/out"), "/private/var/lib/pill/threads-old/x".into(), "/srv/data".into(), "~/work".into(), "/var/lib/pill".into()] {
+            assert!(!anothers(&path, &[]), "{path}");
+        }
+        // Under a home, by its short name too.
+        let home = Some("/home/ana/pill-node/threads");
+        assert!(anothers_thread_folder(&format!("~/pill-node/threads/{other}"), SELF, home, &[]));
+        assert!(!anothers_thread_folder("~/pill-node/other", SELF, home, &[]));
+    }
+
+    /// What a node says is never taken as it is: a broad, shared, relative,
+    /// climbing or secret folder tells no thread's folder.
+    #[test]
+    fn a_threads_folder_too_broad_or_secret_is_never_taken() {
+        for bad in [
+            "",
+            " ",
+            "/",
+            "~",
+            "threads",
+            "data/threads",
+            "~/data/threads",
+            "/threads",
+            "/tmp",
+            "/tmp/",
+            "/tmp/threads",
+            "/private/tmp/threads",
+            "/var/tmp/threads",
+            "/dev/shm/threads",
+            "/var/threads",
+            "/var/lib/threads",
+            "/etc/threads",
+            "/home/threads",
+            "/home/ana/threads",
+            "/Users/ana/threads",
+            "/root/threads",
+            "/Volumes/Disk/threads",
+            "/Volumes/threads",
+            "/System/Volumes/Data/Users/ana/threads",
+            "/srv/pill",
+            "/srv/pill/threads/x",
+            "/srv/pill/Threads",
+            "/srv/pill/../other/threads",
+            "/srv/../threads",
+            "/srv/pill\\threads",
+            "/srv/pi\nll/threads",
+            "C:\\pill\\threads",
+            "C:/pill/threads",
+            "\\\\?\\C:\\pill\\threads",
+            "/home/ana/.ssh/threads",
+            "/srv/.aws/x/threads",
+            "/etc/shadow/threads",
+            "/home/ana/.pill/node/threads",
+            "/home/ana/.local/share/pill/threads",
+            // The same folders by their other names.
+            "/System/Volumes/Data/tmp/threads",
+            "/System/Volumes/Data/private/tmp/threads",
+            "/System/Volumes/Data/var/lib/threads",
+            "/private/var/lib/threads",
+            "/private/var/run/threads",
+            "/private/dev/threads",
+            "/PRIVATE/Var/Lib/threads",
+            "/Volumes/Disk/tmp/threads",
+            "/Volumes/Disk/private/var/tmp/threads",
+            "/var/root/threads",
+            "/private/var/root/threads",
+            "/System/Volumes/Data/private/var/root/threads",
+        ] {
+            assert_eq!(threads_dir_ok(bad), None, "{bad:?} taken");
+            assert!(!own_thread_workspace_path_under(&format!("{bad}/{SELF}/a.md"), SELF, Some(bad)) || own_thread_workspace_path(&format!("{bad}/{SELF}/a.md"), SELF), "{bad:?} let a path through");
+        }
+        assert!(threads_dir_ok(&format!("/srv/{}/threads", "a".repeat(TASK_PATH_CHARS_MOST))).is_none());
+        // A node's own folder inside a shared one is its own all the same.
+        for own in ["/tmp/hivebench-a1/threads", "/private/tmp/hivebench-a1/threads", "/var/lib/pill-hub/data/threads", "/private/var/lib/pill-hub/threads", "/Volumes/Disk/tmp/pill/threads"] {
+            assert_eq!(threads_dir_ok(own).as_deref(), Some(own));
+        }
+        assert!(too_broad("/var/root") && too_broad("/private/var/root") && !too_broad("/var/root/work"));
+        // Put in one form.
+        assert_eq!(threads_dir_ok(" /srv//pill/./threads/ ").as_deref(), Some("/srv/pill/threads"));
     }
 
     #[test]

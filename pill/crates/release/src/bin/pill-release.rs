@@ -9,12 +9,16 @@
 //!     [--base-url https://releases.pill.dev] [--repo pill-tech/pill] [--protocol 1..1]
 //!     [--min-node-version <v>] [--schema-version <n>] [--now <unix>] [--no-attestation] [--github-release]
 //!     [--interrupts-threads | --no-interrupts-threads] [--node-version <v>] [--node-manifest <f> [--node-seq <n>]]
+//!     [--deny-self-hosted-runners]
 //! pill-release sign <vX.Y.Z> --dist <dir> --seq <n> --commit <sha> --unsigned …
 //!     the same checks and the same manifest.json, left for `pill-release-sign` to have signed in a browser
 //! pill-release verify --manifest <f> --sig <f> [--sig <f>] [--root <f>] [--state <f>] [--channel stable|redpill]
 //!     [--current <v>] [--allow-downgrade] [--artifact <file>] [--now <unix>] [--accept]
+//!     [--slsa [--repo pill-tech/pill] [--signer-workflow <repo>/.github/workflows/release.yml]
+//!      [--source-digest <sha>] [--deny-self-hosted-runners] [--bundle <slsa-provenance.sigstore.json>]]
 //! pill-release publish <vX.Y.Z> --dist <dir> [--repo pill-tech/pill] [--bucket releases-pill-dev]
 //!     (--whats-new <changelog.json> [--whats-new-sig <f>] | --no-whats-new) [--github-release] [--dry-run]
+//!     [--deny-self-hosted-runners]
 //! pill-release whats-new validate <changelog.json>
 //! pill-release whats-new render <changelog.json> --version <vX.Y.Z>   the release's notes, in Markdown
 //! pill-release whats-new sign <changelog.json> [--channel stable] (--key <f> | --test-key <name>) [--root <f>]
@@ -37,6 +41,20 @@
 //! `sign` and `publish` (then a pre-release, never GitHub's Latest). Its
 //! builds come from boat.dev, not `release.yml`, so `--no-attestation` is
 //! taken for `redpill`; a `stable` release is always attested.
+//!
+//! SLSA provenance is checked by `gh attestation verify`, as this
+//! repository's `release.yml`'s: by `sign` before it signs (with `--commit`,
+//! as that commit's, and `SHA256SUMS`'s too), by `publish` again for every
+//! artifact of a `stable` release before anything is made public, and by
+//! `verify --slsa --artifact <f>` for a file already downloaded. The commit
+//! is the one the signed manifest names, unless `--source-digest` says
+//! another; with neither a full one, `verify --slsa` and a stable `publish`
+//! refuse. `--deny-self-hosted-runners` also refuses provenance made on a
+//! self-hosted runner. `release.yml` attaches the attestation itself to the
+//! release, `slsa-provenance.sigstore.json`: made after `SHA256SUMS`, so not
+//! listed there. Where it is in `--dist` it is checked as well, and `publish`
+//! uploads it to `v<version>/`; `verify --slsa --bundle <f>` reads it in
+//! place of GitHub's API.
 //!
 //! Every release ships its What's New: `sign --whats-new` puts the release's
 //! notes in the manifest and signs the feed (`<changelog.json>.sig`, under
@@ -90,12 +108,23 @@ const VALUED: &[&str] = &[
     "dist", "seq", "key", "test-key", "channel", "expires-days", "commit", "notes-file", "base-url", "repo", "protocol",
     "min-node-version", "schema-version", "now", "manifest", "sig", "root", "state", "current", "artifact", "bucket", "threshold",
     "notes", "whats-new", "whats-new-sig", "version", "node-version", "node-manifest", "node-seq",
+    "signer-workflow", "source-digest", "bundle",
+];
+
+/// The options that take no value. Any other is refused: a check asked for
+/// by a name mistyped is never one passed over.
+const SWITCHES: &[&str] = &[
+    "accept", "allow-downgrade", "deny-self-hosted-runners", "dry-run", "github-release", "interrupts-threads", "no-attestation",
+    "no-interrupts-threads", "no-whats-new", "require-uv", "slsa", "unsigned",
 ];
 
 /// The re-signed manifest of the older node build a hub-only release names,
 /// in the release's folder: `v<version>/node-manifest.json` once published.
 const NODE_MANIFEST: &str = "node-manifest.json";
 
+/// The Sigstore bundle of the release's SLSA provenance, which `release.yml`
+/// attaches: one attestation of `SHA256SUMS` and every file it lists.
+const SLSA_BUNDLE: &str = "slsa-provenance.sigstore.json";
 
 struct Args {
     words: Vec<String>,
@@ -113,7 +142,8 @@ impl Args {
                     let value = given.next().ok_or(format!("--{name} needs a value"))?;
                     args.options.entry(name.to_owned()).or_default().push(value);
                 }
-                Some(name) if !name.is_empty() => args.switches.push(name.to_owned()),
+                Some(name) if SWITCHES.contains(&name) => args.switches.push(name.to_owned()),
+                Some(name) if !name.is_empty() => return Err(format!("--{name} is no option of pill-release")),
                 _ => args.words.push(word),
             }
         }
@@ -210,6 +240,74 @@ fn sign_file(args: &Args, file: &Path, namespace: &str, channel: &str) -> Result
     String::from_utf8(read(&sig_path)?).map_err(|_| "the signature is not text".into())
 }
 
+/// A full commit, as an attestation names one.
+fn is_commit(text: &str) -> bool {
+    text.len() == 40 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// A workflow file as an attestation's signer is named, whole:
+/// `<owner>/<repo>/.github/workflows/<file>.yml`. A part of one is refused:
+/// `gh` before 2.102.0 takes it for the start of any other's.
+fn is_workflow(text: &str) -> bool {
+    let plain = |part: &str| !part.is_empty() && !part.starts_with('.') && part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+    let parts: Vec<&str> = text.split('/').collect();
+    let [owner, repo, ".github", "workflows", file] = parts[..] else { return false };
+    // A repository's name may start with a dot (`.github`).
+    let named = plain(owner) && plain(repo.strip_prefix('.').unwrap_or(repo)) && plain(file);
+    named && [".yml", ".yaml"].iter().any(|ext| file.ends_with(ext))
+}
+
+/// Whose SLSA provenance a file must have.
+struct Slsa<'a> {
+    repo: &'a str,
+    workflow: String,
+    /// The full commit it was built from; any of the repository's when None,
+    /// which only `sign` with no `--commit` asks for.
+    commit: Option<&'a str>,
+    deny_self_hosted: bool,
+}
+
+impl<'a> Slsa<'a> {
+    /// `--repo`'s `release.yml`, from `commit`, which the caller has checked
+    /// is a full one: never dropped here for not being.
+    fn of(args: &'a Args, commit: Option<&'a str>) -> Slsa<'a> {
+        let repo = args.one("repo").unwrap_or(DEFAULT_REPO);
+        Slsa {
+            repo,
+            workflow: format!("{repo}/.github/workflows/release.yml"),
+            commit,
+            deny_self_hosted: args.on("deny-self-hosted-runners"),
+        }
+    }
+
+    /// Asks `gh` for `path`'s provenance: GitHub's, or `bundle`'s.
+    fn check(&self, path: &Path, name: &str, bundle: Option<&Path>) -> Result<(), String> {
+        let mut verify = Command::new("gh");
+        verify.args(["attestation", "verify"]).arg(path).args(["--repo", self.repo, "--signer-workflow", &self.workflow]);
+        if let Some(commit) = self.commit {
+            verify.args(["--source-digest", commit]);
+        }
+        if self.deny_self_hosted {
+            verify.arg("--deny-self-hosted-runners");
+        }
+        if let Some(bundle) = bundle {
+            verify.arg("--bundle").arg(bundle);
+        }
+        // Its answer on stderr: stdout is this program's own.
+        let status = verify.stdout(std::io::stderr()).status().map_err(|err| format!("gh attestation verify: {err}"))?;
+        if !status.success() {
+            let from = bundle.map(|b| format!(" against {}", b.display())).unwrap_or_default();
+            return Err(format!("{name}: its SLSA attestation does not verify{from} ({status})"));
+        }
+        Ok(())
+    }
+}
+
+/// `dist`'s [`SLSA_BUNDLE`], when it holds one.
+fn slsa_bundle(dist: &Path) -> Option<PathBuf> {
+    Some(dist.join(SLSA_BUNDLE)).filter(|path| path.exists())
+}
+
 fn parse_sums(text: &str) -> Result<Vec<(String, String)>, String> {
     let mut out = Vec::new();
     for line in text.lines().filter(|l| !l.trim().is_empty()) {
@@ -257,7 +355,7 @@ fn cmd_sums(args: &Args) -> Result<(), String> {
         .map_err(|err| format!("{}: {err}", dist.display()))?
         .filter_map(|e| e.ok())
         .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| n != "SHA256SUMS" && !n.starts_with("manifest.json") && !n.starts_with(NODE_MANIFEST) && !n.ends_with(".intoto.jsonl"))
+        .filter(|n| n != "SHA256SUMS" && n != SLSA_BUNDLE && !n.starts_with("manifest.json") && !n.starts_with(NODE_MANIFEST) && !n.ends_with(".intoto.jsonl"))
         .collect();
     names.sort();
     let mut out = String::new();
@@ -289,14 +387,26 @@ fn cmd_sign(args: &Args) -> Result<(), String> {
     // signatures a browser makes. The commit is then no longer taken on
     // trust: every artifact's provenance must name it.
     let unsigned = args.on("unsigned");
-    let commit = args.one("commit").unwrap_or_default();
+    let given_commit = args.one("commit");
+    // Given and empty is not left out: `--commit "$(git rev-parse …)"` that
+    // found nothing must stop here, not sign with nothing checked.
+    if let Some(bad) = given_commit.filter(|commit| !is_commit(commit)) {
+        return Err(format!("--commit is the full commit (40 lowercase hex digits) the release was built from, not `{bad}`"));
+    }
     if unsigned {
         if args.one("key").is_some() || testing {
             return Err("--unsigned signs nothing: --key and --test-key do not go with it".into());
         }
-        if commit.len() != 40 || !commit.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        if given_commit.is_none() {
             return Err("--unsigned needs --commit, the full commit (40 lowercase hex digits) the release was built from".into());
         }
+    }
+    let attest = unsigned || !args.on("no-attestation");
+    if !attest && args.on("deny-self-hosted-runners") {
+        return Err("--deny-self-hosted-runners and --no-attestation do not go together: no attestation would be checked".into());
+    }
+    if channel == keys::STABLE_CHANNEL && given_commit.is_none() {
+        eprintln!("pill-release: no --commit: the manifest will name none, and `publish` refuses a stable release whose manifest names no commit");
     }
 
     // 1. CI's SHA256SUMS, each file checked against it.
@@ -304,24 +414,18 @@ fn cmd_sign(args: &Args) -> Result<(), String> {
     if sums.is_empty() {
         return Err("SHA256SUMS lists nothing".into());
     }
-    // Built by this repository's release workflow, and with `--unsigned` from
-    // the commit named.
-    let attested = |path: &Path, name: &str| -> Result<(), String> {
-        let workflow = format!("{repo}/.github/workflows/release.yml");
-        let mut verify = Command::new("gh");
-        verify.args(["attestation", "verify"]).arg(path).args(["--repo", repo, "--signer-workflow", &workflow]);
-        if unsigned {
-            // Its answer on stderr: stdout is this program's own.
-            verify.args(["--source-digest", commit]).stdout(std::io::stderr());
+    // Built by this repository's release workflow, and with `--commit` from
+    // that commit: the sums too, then, and the bundle the release ships must
+    // say the same of them.
+    let slsa = Slsa::of(args, given_commit);
+    if attest {
+        let sums_path = dist.join("SHA256SUMS");
+        if slsa.commit.is_some() {
+            slsa.check(&sums_path, "SHA256SUMS", None)?;
         }
-        let status = verify.status().map_err(|err| format!("gh attestation verify: {err}"))?;
-        if !status.success() {
-            return Err(format!("{name}: its SLSA attestation does not verify ({status})"));
+        if let Some(bundle) = slsa_bundle(&dist) {
+            slsa.check(&sums_path, "SHA256SUMS", Some(&bundle))?;
         }
-        Ok(())
-    };
-    if unsigned {
-        attested(&dist.join("SHA256SUMS"), "SHA256SUMS")?;
     }
     let mut artifacts = Vec::new();
     for (hash, name) in &sums {
@@ -333,8 +437,8 @@ fn cmd_sign(args: &Args) -> Result<(), String> {
         // 2. Its SLSA provenance: with `--unsigned`, every file's, since each
         // is published beside the ones the manifest names.
         let known = classify(name, &version);
-        if unsigned || (known.is_some() && !args.on("no-attestation")) {
-            attested(&path, name)?;
+        if unsigned || (known.is_some() && attest) {
+            slsa.check(&path, name, None)?;
         }
         let Some((kind, os, arch)) = known else {
             eprintln!("pill-release: {name} is not a release artifact of v{version}; left out of the manifest");
@@ -402,7 +506,7 @@ fn cmd_sign(args: &Args) -> Result<(), String> {
         published_at: now,
         expires_at: now + days * 86_400,
         root_version: root.root_version,
-        commit: commit.to_owned(),
+        commit: given_commit.unwrap_or_default().to_owned(),
         protocol_range: ProtocolRange { min: pmin, max: pmax },
         min_node_version: args.one("min-node-version").unwrap_or("0.1.0").to_owned(),
         schema_version: args.one("schema-version").unwrap_or("0").parse().map_err(|_| "--schema-version is a number")?,
@@ -526,6 +630,21 @@ fn carried_node_manifest(args: &Args, state: &TrustState, manifest: &Manifest, r
 const WIRE_SOURCE: &str = include_str!("../../../proto/src/wire.rs");
 
 fn cmd_verify(args: &Args) -> Result<(), String> {
+    // Never passed over in silence: each of these says what provenance to
+    // ask for, and only `--slsa` asks for any, of the one file named.
+    let slsa = args.on("slsa");
+    if slsa && args.one("artifact").is_none() {
+        return Err("--slsa checks the provenance of a file: --artifact <file> is needed".into());
+    }
+    if !slsa {
+        let valued = ["repo", "signer-workflow", "source-digest", "bundle"].into_iter().find(|name| args.one(name).is_some());
+        if let Some(name) = valued.or(Some("deny-self-hosted-runners").filter(|name| args.on(name))) {
+            return Err(format!("--{name} is of the SLSA provenance: --slsa is needed to check it"));
+        }
+    }
+    if let Some(digest) = args.one("source-digest").filter(|digest| !is_commit(digest)) {
+        return Err(format!("--source-digest is a full commit (40 lowercase hex digits), not `{digest}`"));
+    }
     let manifest_path = PathBuf::from(args.need("manifest")?);
     let bytes = read(&manifest_path)?;
     let mut sigs = Vec::new();
@@ -557,11 +676,27 @@ fn cmd_verify(args: &Args) -> Result<(), String> {
     let now: u64 = args.one("now").map(|n| n.parse().map_err(|_| "--now is unix seconds")).transpose()?.unwrap_or_else(now_secs);
     let check = Check { channel, now, current: args.one("current"), allow_downgrade: args.on("allow-downgrade") };
     let manifest = state.verify(&bytes, &sigs, &check).map_err(fail)?;
+    let mut sha256 = None;
     if let Some(file) = args.one("artifact") {
         let path = Path::new(file);
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let artifact = manifest.artifacts.iter().find(|a| a.name == name).ok_or_else(|| fail(Error::Malformed(format!("{name} is not in the manifest"))))?;
         trust::verify_file(path, artifact).map_err(fail)?;
+        sha256 = Some(artifact.sha256.clone());
+        if slsa {
+            let commit = args.one("source-digest").unwrap_or(&manifest.commit);
+            if !is_commit(commit) {
+                return Err(format!("the signed manifest names no full commit (`{commit}`), so --slsa has none to require: say which with --source-digest"));
+            }
+            let mut wanted = Slsa::of(args, Some(commit));
+            if let Some(workflow) = args.one("signer-workflow") {
+                wanted.workflow = workflow.to_owned();
+            }
+            if !is_workflow(&wanted.workflow) {
+                return Err(format!("`{}` is not a whole workflow's name: --signer-workflow is <owner>/<repo>/.github/workflows/<file>.yml, and --repo <owner>/<repo>", wanted.workflow));
+            }
+            wanted.check(path, &name, args.one("bundle").map(Path::new))?;
+        }
     }
     if args.on("accept") {
         state.accept(&manifest, &bytes);
@@ -569,7 +704,15 @@ fn cmd_verify(args: &Args) -> Result<(), String> {
             state.save(path).map_err(|e| e.to_string())?;
         }
     }
-    println!("{}", json!({ "ok": true, "version": manifest.version, "manifest_seq": manifest.manifest_seq, "channel": manifest.channel }));
+    let mut said = json!({ "ok": true, "version": manifest.version, "manifest_seq": manifest.manifest_seq, "channel": manifest.channel, "commit": manifest.commit });
+    // What the signed manifest says of the file, for whoever goes on to use it.
+    if let Some(sha256) = sha256 {
+        said["sha256"] = json!(sha256);
+    }
+    if slsa {
+        said["slsa"] = json!(true);
+    }
+    println!("{said}");
     Ok(())
 }
 
@@ -653,6 +796,26 @@ fn cmd_publish(args: &Args) -> Result<(), String> {
             Some((path.to_owned(), sig_path, feed))
         }
     };
+    // A stable release's files are the ones its manifest names, built by
+    // `release.yml` from the commit it names, and its bundle says so of each:
+    // asked again here, however long ago it was signed, before the first
+    // step makes anything public. (A Redpill build has no attestation.)
+    let stable = channel == keys::STABLE_CHANNEL;
+    let bundle = slsa_bundle(&dist).filter(|_| stable);
+    if stable && !is_commit(&manifest.commit) {
+        return Err(format!("manifest.json names no full commit (`{}`), so nothing says what its files were built from: sign it again with --commit", manifest.commit));
+    }
+    if stable && !dry {
+        let slsa = Slsa::of(args, Some(&manifest.commit));
+        for artifact in &manifest.artifacts {
+            let path = dist.join(&artifact.name);
+            trust::verify_file(&path, artifact).map_err(fail)?;
+            slsa.check(&path, &artifact.name, None)?;
+            if let Some(bundle) = &bundle {
+                slsa.check(&path, &artifact.name, Some(bundle))?;
+            }
+        }
+    }
     let tag = format!("v{version}");
     let mut steps: Vec<Vec<String>> = Vec::new();
     let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
@@ -694,6 +857,13 @@ fn cmd_publish(args: &Args) -> Result<(), String> {
     for artifact in &manifest.artifacts {
         let file = dist.join(&artifact.name).display().to_string();
         steps.push(s(&["aws", "s3", "cp", &file, &format!("s3://{bucket}/{tag}/{}", artifact.name), "--endpoint-url", &endpoint, "--cache-control", "public, max-age=31536000, immutable"]));
+    }
+    // Its provenance beside them. (GitHub's draft has it from CI already.)
+    if let Some(bundle) = &bundle {
+        steps.push(s(&[
+            "aws", "s3", "cp", &bundle.display().to_string(), &format!("s3://{bucket}/{tag}/{SLSA_BUNDLE}"), "--endpoint-url", &endpoint,
+            "--cache-control", "public, max-age=31536000, immutable", "--content-type", "application/json",
+        ]));
     }
     // The node build it names, re-signed, in this release's own folder:
     // before the channel's mirror names the release.

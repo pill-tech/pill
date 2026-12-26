@@ -75,6 +75,10 @@
   },
   "auth": {
     "flow": "remote_mcp_oauth",
+    "permissions": {
+      "read_only": ["Read flags, targeting, segments and rollouts", "Read experiments"],
+      "standard": ["Read flags, targeting, rollouts and experiments", "Turn flags on and off, and change targeting", "Change rollouts and segments", "Archive and delete flags", "Read observability data"]
+    },
     "remote_mcp_oauth": {
       "scopes": {
         "read_only": [

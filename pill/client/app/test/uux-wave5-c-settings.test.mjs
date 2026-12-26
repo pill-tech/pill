@@ -60,7 +60,10 @@ const mid = await loadTsx("files/MidPath");
 const refusals = await load("shell/refusals");
 // The real computer use rules (a pure module): Places' permission rows are the access panel's (`permissionRow`).
 const access = await load("cua/access");
-const places = await loadTsx("settings/Places", { "../ui": { str }, "./Overlay": { plural }, "../kit/permission": perm, "../shell/refusals": { plainWords: refusals.plainWords }, "../cua/access": access });
+// The real folder access words (a pure module): the File access list says them before a machine's drives.
+const folderAccess = await load("settings/folderAccess");
+const PLACES_REAL = { "../ui": { str }, "./Overlay": { plural }, "../kit/permission": perm, "../shell/refusals": { plainWords: refusals.plainWords }, "../cua/access": access, "./folderAccess": folderAccess };
+const places = await loadTsx("settings/Places", PLACES_REAL);
 // The real catalog (a pure module): what counts as connected is its `readyHealth`.
 const intCatalog = await load("settings/integrations/catalog");
 // The real Area's pure parts: its Git accounts' states (`gitState`) and those no profile took over (`gitLeft`).
@@ -290,8 +293,11 @@ test("Settings 9: Check again sends files.volumes with fresh: true once a press,
   assert.match(s, /import \{ PermissionList \} from "\.\/PermissionRow";/, "the shared permission row");
   const reads = s.match(/read<Row>\("files\.volumes",[^;]*;/g) ?? [];
   assert.equal(reads.length, 1, reads.join("\n"));
-  assert.match(reads[0], /fresh \? \{ node: id\(\), fresh: true \} : \{ node: id\(\) \}/, "fresh only when pressed");
+  assert.match(reads[0], /fresh \? \{ node: nodeId, fresh: true \} : \{ node: nodeId \}/, "fresh only when pressed");
   assert.match(s, /onPress: \(\) => look\(true, vid\)/);
+  // The one fresh look is the pill's: every other caller of the reader and of `look` asks for what the machine holds.
+  assert.deepEqual(code("settings/Places.tsx").match(/\blook\((?:true|false)[^)]*\)/g), ["look(false)", "look(true, vid)", "look(false)"]);
+  assert.deepEqual(code("settings/Places.tsx").match(/\breadNodeVolumes\(.*?, (?:true|false|fresh)\)/g), ["readNodeVolumes(nodeId, false)", "readNodeVolumes(id(), fresh)"]);
   assert.match(s, /const look = async \(fresh: boolean, from\?: string\) => \{\s*if \(out\) return;\s*out = true;/);
   // Read as the page opens, and when the machine comes back online unread (P2-2).
   assert.match(s, /\(up\) => void \(up && !read0 && look\(false\)\)/);
@@ -308,6 +314,288 @@ test("Settings 9: Check again sends files.volumes with fresh: true once a press,
   assert.match(s, /title="Stop computer use\?"\s+lead=\{`\$\{titleOf\(holder\(\)\)\} goes on without the screen\.`\}\s+ok="Stop computer use"/);
   assert.match(s, /value=\{stopping\(\) \? "Stopping" : undefined\}/);
   assert.match(s, /title=\{`Turn off computer use on \$\{name\(\)\}\?`\}[\s\S]{0,400}stops=\{\{ groups:/);
+});
+
+// ------------------------------------------------------------------ File access, said without opening a machine's page
+
+const READY = [{ id: "vol:home", status: "ready" }, { id: "vol:ssd", status: "ready" }];
+const NEEDS = [{ id: "vol:home", status: "ready" }, { id: "vol:usb", status: "needs_permission" }];
+const BAD = [{ id: "vol:home", status: "unreadable" }];
+const fileAccess = (vols = null, loading = false, online = true) => ({ online, vols, loading });
+
+test("File access: a machine's one word: Offline, what was read (while read again too), Checking, else Not read", () => {
+  const word = places.nodeFileAccessValue;
+  assert.equal(word(fileAccess(null, false, false)), "Offline");
+  assert.equal(word(fileAccess(READY, true, false)), "Offline", "offline, whatever was read before");
+  assert.equal(word(fileAccess(null, true)), "Checking");
+  assert.equal(word(fileAccess(undefined, false)), "Not read", "the read failed");
+  assert.equal(word(fileAccess(READY)), "Allowed");
+  assert.equal(word(fileAccess(READY, true)), "Allowed", "read again without a word");
+  assert.equal(word(fileAccess(NEEDS, true)), "1 needs access");
+  assert.equal(word(fileAccess(BAD)), "1 can't be read");
+});
+
+test("File access: Places' row over every machine: trouble, then Checking, then Allowed, then Not read; Offline with none online", () => {
+  const say = places.fileAccessSummary;
+  const off = fileAccess(null, false, false);
+  const [needs, bad, checking, allowed, unread] = [fileAccess(NEEDS), fileAccess(BAD), fileAccess(null, true), fileAccess(READY), fileAccess()];
+  assert.equal(say([]), "Offline");
+  assert.equal(say([off, off]), "Offline", "never Not read");
+  assert.equal(say([fileAccess(NEEDS, false, false)]), "Offline", "an offline machine's old trouble is not told");
+  assert.equal(say([unread, allowed, checking, needs, bad]), "1 needs access", "the first trouble");
+  assert.equal(say([bad, needs]), "1 can't be read");
+  assert.equal(say([unread, allowed, checking]), "Checking");
+  assert.equal(say([off, unread, allowed]), "Allowed");
+  assert.equal(say([off, unread]), "Not read");
+});
+
+test("File access: the machines' list, with folder access (what holds, then the drives) and without (the drives alone)", () => {
+  const say = (a) => places.folderAccessValue("all_folders", a);
+  assert.equal(say(fileAccess(null, false, false)), "Offline, All folders");
+  assert.equal(say(fileAccess(null, true)), "All folders", "no state word beside what holds");
+  assert.equal(say(fileAccess()), "All folders");
+  assert.equal(say(fileAccess(READY)), "All folders, 2 drives");
+  assert.equal(say(fileAccess([READY[0]], true)), "All folders, 1 drive");
+  assert.equal(say(fileAccess(NEEDS)), "All folders, 1 needs access");
+  assert.equal(places.folderAccessValue("fine_grained", fileAccess(BAD)), "Fine-grained, 1 can't be read");
+  // The three views read the same facts, by the same rule.
+  const s = code("settings/Places.tsx");
+  assert.match(s, /<LRow name="File access" value=\{nodeFileAccessValue\(fileAccessOf\(n\(\)\)\)\}/, "the machine's page");
+  assert.match(s, /<LRow name="File access" value=\{fileAccessSummary\(nodes\(\)\.map\(fileAccessOf\)\)\}/, "Places");
+  assert.match(s, /const tally = nodeFileAccessValue\(fileAccessOf\(n\)\);\s*if \(!hasFeature\("folder_access_policy"\)\) return online\(n\) \? tally : "Offline";\s*return folderAccessValue\(/, "the list");
+});
+
+/**
+ * Places' reader of drives with no page, over Solid's browser build: `sent` holds each `files.volumes` asked, answered
+ * by its `ok` and `no`; `reach` names the machines online, `line` says how the page is told the hub's line stands,
+ * `caughtUp` is a catch-up on a new line (told or not), and `show` hides or shows the page.
+ */
+async function drivesReader(t, known = {}) {
+  const sol = await import(import.meta.resolve("solid-js").replace(/server(\.dev)?\.js$/, "solid.js"));
+  const sent = [];
+  const read = (name, args) => new Promise((ok, no) => sent.push({ name, args, ok: (volumes) => ok({ os: "macos", volumes }), no: () => no(new Error("offline")) }));
+  const [status, setStatus] = sol.createSignal({ line: "open" });
+  const [caughtUps, setCaughtUps] = sol.createSignal(1);
+  const p = await loadTsx("settings/Places", { ...PLACES_REAL, "solid-js": sol, "../sync": { read, status, caughtUps }, "../files/Locations": { knownVolumes: (id) => known[id] ?? null } });
+  const listeners = new Set();
+  const was = Object.getOwnPropertyDescriptor(globalThis, "document");
+  const page = { visibilityState: "visible", addEventListener: (type, fn) => type === "visibilitychange" && listeners.add(fn), removeEventListener: (type, fn) => type === "visibilitychange" && listeners.delete(fn) };
+  Object.defineProperty(globalThis, "document", { value: page, configurable: true, writable: true });
+  t.after(() => (was ? Object.defineProperty(globalThis, "document", was) : delete globalThis.document));
+  const [ids, setIds] = sol.createSignal([]);
+  const settle = async () => {
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    sol.flush();
+  };
+  return {
+    p,
+    sent,
+    listeners,
+    settle,
+    mount: () => {
+      const dispose = sol.createRoot((d) => (p.usePreloadVolumes(ids), d));
+      sol.flush();
+      return dispose;
+    },
+    reach: (...next) => (setIds(next), sol.flush()),
+    line: (line) => (setStatus({ line }), sol.flush()),
+    caughtUp: () => (setCaughtUps((n) => n + 1), sol.flush()),
+    /** A machine's File access page: what it reads, and the rows its looks gave the focus back to. */
+    page: (id) => {
+      const looked = [];
+      const [page, dispose] = sol.createRoot((d) => [p.useMachineDrives(() => id, () => ids().includes(id), (row) => looked.push(row)), d]);
+      sol.flush();
+      return { ...page, looked, dispose };
+    },
+    show: (state) => {
+      page.visibilityState = state;
+      for (const fn of [...listeners]) fn();
+      sol.flush();
+    },
+    word: (id) => p.nodeFileAccessValue({ online: true, vols: p.volumesSeen().get(id), loading: p.volumesLoading().has(id) }),
+  };
+}
+
+test("File access: every machine in reach is read as Places opens and as it comes back, never fresh, and a failure is Not read", async (t) => {
+  const d = await drivesReader(t);
+  const dispose = d.mount();
+  assert.equal(d.sent.length, 0);
+  d.reach("nod_a", "nod_b");
+  assert.deepEqual(d.sent.map((x) => [x.name, x.args]), [["files.volumes", { node: "nod_a" }], ["files.volumes", { node: "nod_b" }]]);
+  assert.equal(d.word("nod_a"), "Checking");
+  d.sent[0].ok(NEEDS);
+  d.sent[1].no();
+  await d.settle();
+  assert.equal(d.word("nod_a"), "1 needs access");
+  assert.equal(d.word("nod_b"), "Not read");
+  // The same machines again (a heartbeat): nothing asked. One that comes later: it alone.
+  d.reach("nod_a", "nod_b");
+  assert.equal(d.sent.length, 2);
+  d.reach("nod_a", "nod_b", "nod_c");
+  assert.deepEqual(d.sent.slice(2).map((x) => x.args), [{ node: "nod_c" }]);
+  // Away and back: read again, the failed one and the read one, whose words stand meanwhile.
+  d.reach("nod_c");
+  d.reach("nod_a", "nod_b", "nod_c");
+  assert.deepEqual(d.sent.slice(3).map((x) => x.args), [{ node: "nod_a" }, { node: "nod_b" }]);
+  assert.equal(d.word("nod_a"), "1 needs access", "never Checking over what was read");
+  assert.equal(d.word("nod_b"), "Checking");
+  d.sent[3].ok(READY);
+  await d.settle();
+  assert.equal(d.word("nod_a"), "Allowed");
+  dispose();
+});
+
+test("File access: the page shown again reads the machines still unread, once, and not after Places closes", async (t) => {
+  const d = await drivesReader(t);
+  const dispose = d.mount();
+  assert.equal(d.listeners.size, 1);
+  d.reach("nod_a", "nod_b", "nod_c");
+  d.sent[0].ok(READY);
+  d.sent[1].no();
+  await d.settle();
+  d.show("hidden");
+  assert.equal(d.sent.length, 3, "nothing while hidden");
+  d.show("visible");
+  assert.deepEqual(d.sent.slice(3).map((x) => x.args), [{ node: "nod_b" }], "not the one read, nor the one whose read is out");
+  d.sent[3].ok(READY);
+  await d.settle();
+  assert.equal(d.word("nod_b"), "Allowed");
+  dispose();
+  assert.equal(d.listeners.size, 0);
+});
+
+test("File access: what Files already read shows at once, but never its stand-in for an older machine", async (t) => {
+  const d = await drivesReader(t, { nod_a: { os: "macos", volumes: NEEDS }, nod_b: { os: "macos", volumes: READY, fallback: true } });
+  const dispose = d.mount();
+  d.reach("nod_a", "nod_b");
+  assert.equal(d.word("nod_a"), "1 needs access", "before any answer");
+  assert.equal(d.word("nod_b"), "Checking");
+  assert.equal(d.sent.length, 2, "both are read all the same");
+  dispose();
+});
+
+test("File access: one read out for each machine; Check again goes beside a cached one, whose late answer never replaces it", async (t) => {
+  const d = await drivesReader(t);
+  const { readNodeVolumes } = d.p;
+  // Places' own read and the machine's page opened meanwhile: one request, answered to both.
+  const [one, two] = [readNodeVolumes("nod_a", false), readNodeVolumes("nod_a", false)];
+  assert.equal(one, two);
+  assert.equal(d.sent.length, 1);
+  // Check again while it is out: its own request, fresh; whatever is asked next joins that.
+  const pressed = readNodeVolumes("nod_a", true);
+  assert.deepEqual(d.sent.map((x) => x.args), [{ node: "nod_a" }, { node: "nod_a", fresh: true }]);
+  assert.equal(readNodeVolumes("nod_a", false), pressed);
+  assert.equal(readNodeVolumes("nod_a", true), pressed);
+  d.sent[1].ok(READY);
+  await pressed;
+  d.sent[0].ok(NEEDS);
+  await one;
+  await d.settle();
+  assert.equal(d.word("nod_a"), "Allowed", "the fresh answer stands");
+  assert.equal(d.p.volumesLoading().size, 0);
+  // A read that failed is said to who asked, keeps what was read, and lets the next one go.
+  const failed = readNodeVolumes("nod_a", false);
+  d.sent[2].no();
+  await assert.rejects(failed);
+  await d.settle();
+  assert.equal(d.word("nod_a"), "Allowed");
+  void readNodeVolumes("nod_a", false);
+  assert.equal(d.sent.length, 4);
+});
+
+test("File access: a line lost and back with the page told nothing (an app's return) reads every machine again, once", async (t) => {
+  const d = await drivesReader(t);
+  const dispose = d.mount();
+  d.reach("nod_a", "nod_b");
+  d.sent[0].ok(NEEDS);
+  d.sent[1].no();
+  await d.settle();
+  assert.equal(d.word("nod_b"), "Not read", "its read went with the line");
+  // The status still says "open" and the same machines are online: a heartbeat alone asks nothing.
+  d.line("open");
+  d.reach("nod_a", "nod_b");
+  assert.equal(d.sent.length, 2);
+  d.caughtUp();
+  assert.deepEqual(d.sent.slice(2).map((x) => x.args), [{ node: "nod_a" }, { node: "nod_b" }], "one new read each, never fresh");
+  assert.equal(d.word("nod_a"), "1 needs access", "never Checking over what was read");
+  assert.equal(d.word("nod_b"), "Checking");
+  d.sent[2].ok(READY);
+  d.sent[3].ok(READY);
+  await d.settle();
+  assert.deepEqual([d.word("nod_a"), d.word("nod_b")], ["Allowed", "Allowed"]);
+  d.reach("nod_a", "nod_b");
+  assert.equal(d.sent.length, 4, "once for each catch-up");
+  dispose();
+  d.caughtUp();
+  assert.equal(d.sent.length, 4, "nothing once Places closes");
+});
+
+test("File access: nothing is read while the page is told the line is down; every online machine is as it opens", async (t) => {
+  const d = await drivesReader(t);
+  d.line("offline");
+  const dispose = d.mount();
+  d.reach("nod_a");
+  d.show("visible");
+  assert.equal(d.sent.length, 0);
+  d.line("open");
+  assert.deepEqual(d.sent.map((x) => x.args), [{ node: "nod_a" }]);
+  d.sent[0].no();
+  await d.settle();
+  d.line("connecting");
+  d.line("open");
+  assert.deepEqual(d.sent.slice(1).map((x) => x.args), [{ node: "nod_a" }]);
+  dispose();
+});
+
+test("File access: a machine's page keeps why its read failed while others answer, until its own drives are read", async (t) => {
+  const d = await drivesReader(t);
+  const dispose = d.mount();
+  d.reach("nod_a", "nod_b", "nod_c");
+  const page = d.page("nod_a");
+  assert.equal(d.sent.length, 3, "the page joins Places' read");
+  assert.equal(page.looking(), true);
+  d.sent[0].no();
+  await d.settle();
+  const failed = "Couldn't read this machine's drives.";
+  assert.equal(page.why(), failed);
+  assert.equal(page.looking(), false);
+  d.sent[1].ok(READY);
+  await d.settle();
+  assert.equal(page.why(), failed, "another machine's answer");
+  d.sent[2].ok(NEEDS);
+  await d.settle();
+  assert.equal(page.why(), failed, "and another's");
+  // The line back: Places reads it again, and the page shows that with nothing pressed.
+  d.caughtUp();
+  d.sent[3].ok(NEEDS);
+  await d.settle();
+  assert.equal(page.why(), "");
+  assert.deepEqual(page.vols(), NEEDS);
+  // Check again failing beside drives already read says so too, until the next answer of this machine alone.
+  const press = page.look(true, "vol:usb");
+  await d.settle();
+  assert.deepEqual(d.sent.at(-1).args, { node: "nod_a", fresh: true });
+  assert.equal(page.pressed(), "vol:usb");
+  d.sent.at(-1).no();
+  await press;
+  await d.settle();
+  assert.deepEqual([page.why(), page.pressed(), page.looked], [failed, null, ["vol:usb"]]);
+  d.sent[4].ok(NEEDS);
+  await d.settle();
+  assert.equal(page.why(), failed, "another machine's answer");
+  void page.look(false);
+  d.sent.at(-1).ok(READY);
+  await d.settle();
+  assert.equal(page.why(), "");
+  assert.deepEqual(page.vols(), READY);
+  page.dispose();
+  dispose();
+});
+
+test("File access: Places hands over its online machines, and a machine's page draws the shared read", () => {
+  const s = code("settings/Places.tsx");
+  assert.match(s, /usePreloadVolumes\(\(\) => nodes\(\)\.filter\(online\)\.map\(\(n\) => str\(n\.id\)\)\);/);
+  assert.match(s, /= useMachineDrives\(id, \(\) => props\.online\(\), \(row\) => giveBack\(box, row\)\);/);
 });
 
 test("P2-4: a permission the row's words do not name (Linux's) is drawn plainly from the wire, never in macOS words", () => {

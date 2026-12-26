@@ -209,6 +209,11 @@ fn check_in(
             if name.starts_with("outward.") {
                 return invalid(format!("a routine never runs on `{name}`: outward actions are read with `outward_list`"));
             }
+            // Nor by a draft kept or let go: that is told to its member's own
+            // screens alone.
+            if name.starts_with("composer_draft.") {
+                return invalid(format!("a routine never runs on `{name}`: a draft is told of on its member's own screens alone"));
+            }
             if let Some(filter) = filter {
                 well_formed(filter.validate())?;
             }
@@ -811,11 +816,12 @@ fn program_slots(ctx: &Ctx, sight: &Sight, when: &RoutineWhen, does: &RoutineDoe
             Slot { name: "Watcher", raw_words: raw(&words, &watch.runs_on)?, runs_on: Some(at), words, script: Some(watch.script.clone()), wakes: None }
         }
         RoutineWhen::IntegrationTrigger(trigger) => {
-            let words = format!(
-                "Integration trigger (each event sets the routine off; outbound only, never a webhook): `{}` of `{}`, profile `{}`, run on the machine that keeps that profile; {}debounce {} ms; {}.",
+            let mut words = format!(
+                "Integration trigger (each event sets the routine off; outbound only, never a webhook): `{}` of `{}`, profile `{}`, run on the machine that keeps that profile; {}{}debounce {} ms; {}.",
                 trigger.trigger_id,
                 trigger.integration_id,
                 trigger.profile_id,
+                trigger.scope_words(),
                 match trigger.poll_interval_secs {
                     Some(secs) => format!("a poll slowed to every {secs} s at least; "),
                     None => String::new(),
@@ -823,6 +829,10 @@ fn program_slots(ctx: &Ctx, sight: &Sight, when: &RoutineWhen, does: &RoutineDoe
                 debounce_or_default(trigger.debounce_ms),
                 if trigger.coalesce { "events in the wait fold into one run" } else { "events in the wait are dropped" },
             );
+            if let Some(scope) = trigger.scope_verbatim() {
+                words.push('\n');
+                words.push_str(&scope);
+            }
             let raw_words = format!("{words}\n{}", serde_json::to_string(trigger)?);
             Slot { name: "Watcher", raw_words, runs_on: None, words, script: None, wakes: None }
         }
@@ -961,10 +971,11 @@ fn routine_fields(ctx: &Ctx, sight: &Sight, shape: &Shape) -> R<Vec<Field>> {
             RoutineWhen::Manual => "by hand".to_owned(),
             RoutineWhen::Watch(_) => "when its watcher prints a line".to_owned(),
             RoutineWhen::IntegrationTrigger(trigger) => format!(
-                "on `{}` of `{}`, profile `{}`; debounce {} ms; {}",
+                "on `{}` of `{}`, profile `{}`; {}debounce {} ms; {}",
                 trigger.trigger_id,
                 trigger.integration_id,
                 trigger.profile_id,
+                trigger.scope_words(),
                 debounce_or_default(trigger.debounce_ms),
                 if trigger.coalesce { "events in the wait fold into one run" } else { "events in the wait are dropped" },
             ),
@@ -1675,6 +1686,7 @@ fn make_in(ctx: &mut Ctx, a: &RoutineCreate, state: RoutineState, enforce_scope_
         &a.gate,
         enforce_scope_wall,
     )?;
+    super::direct::programs_held(ctx, &a.when, &a.does, a.gate.as_ref())?;
     let id: RoutineId = ctx.new_id(RowKind::Routine, &a.id)?;
     let mut row = Routine {
         id,
@@ -1703,6 +1715,7 @@ fn make_in(ctx: &mut Ctx, a: &RoutineCreate, state: RoutineState, enforce_scope_
         last_thread: None,
         last_item: None,
         next_at: None,
+        local_key: super::direct::by_local_key(ctx)?,
         gate: a.gate.clone(),
         watch: a.when.supervised().then(|| RoutineWatchHealth { updated_at: ctx.now, ..Default::default() }),
         skips_today: 0,
@@ -1993,6 +2006,8 @@ pub(crate) fn update(ctx: &mut Ctx, a: &RoutineUpdate) -> R<Output> {
     not_running(&was)?;
     assistant_may(&row)?;
     check_changed(ctx, &was.does, &row)?;
+    super::direct::programs_held(ctx, &row.when, &row.does, row.gate.as_ref())?;
+    row.local_key = super::direct::routine_marked(ctx, &was, &row)?;
     row.next_at = scheduled(ctx, &row, ctx.now)?;
     ctx.put(&mut row)?;
     ctx.emit(
@@ -8051,6 +8066,8 @@ mod tests {
                 poll_interval_secs: None,
                 debounce_ms: None,
                 coalesce: true,
+                params: Default::default(),
+                match_filter: None,
             });
             let trigger = rotation_handoff(ctx, &row, 50_000, 50_000)?;
             Ok((plain, trigger))

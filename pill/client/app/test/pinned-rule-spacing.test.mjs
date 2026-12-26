@@ -305,6 +305,6 @@ test("the specificity helper reads what this test relies on", () => {
 test("the browser-free CI run keeps this file: its code needs no browser and no hub", () => {
   // ci.yml picks its browser-free tests with tools/list-unit-tests.mjs; this file must be one of them.
   const ci = readFileSync(resolve(dirname(HERE), "../../../../.github/workflows/ci.yml"), "utf8");
-  assert.match(ci, /list="\$\(node tools\/list-unit-tests\.mjs\)"/, "ci.yml still picks them with list-unit-tests.mjs");
+  assert.match(ci, /^ +run: npm --prefix pill\/client\/app run test:unit$/m, "ci.yml still picks them with list-unit-tests.mjs (tools/run-tests.mjs unit)");
   assert.ok(classify().unit.includes("test/pinned-rule-spacing.test.mjs"), "CI would leave this file out");
 });

@@ -113,6 +113,8 @@
       "trust_disclosure": ["Agents work in your own {browser} on {machine}, signed in as you. On any site you are signed in to, they can do what you can.", "They work in a window of their own: watch it, or close it to stop them. They ask before they use one of your tabs."]
     }
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "summary_line": "BrowserSkill (bsk): drive the member's own logged-in Chrome or Edge in a background Agent Window.",
     "recommend_when": "Use when you need the member's logged-in Chrome or Edge: sites behind their sign-ins, accounts, dashboards, carts or forms, in an agent window they can watch. Not for anonymous browsing (Agent Browser) or test suites (Playwright).",

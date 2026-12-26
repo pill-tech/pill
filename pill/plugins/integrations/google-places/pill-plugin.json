@@ -78,6 +78,8 @@
     ],
     "test_args": ["autocomplete", "coffee", "--limit=1", "--json"]
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "reference_lookup",
   "agent_hints": {
     "summary_line": "Google Places: search places, opening hours, ratings, reviews, photos and directions (read-only).",
     "recommend_when": "Use to look up real-world places: find restaurants, cafes, shops or venues near somewhere, check opening hours, ratings, reviews, phone numbers and photos, or get directions; read-only. Not for booking tables or rides (Uber).",

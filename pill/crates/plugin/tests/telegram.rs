@@ -250,13 +250,10 @@ impl Telegram {
     }
 
     /// A send's or an edit's answer held by its first words: `hold:` 300ms,
-    /// `slow:` 1.5s, `gate:` for as long as the gate is closed.
+    /// `gate:` for as long as the gate is closed.
     fn hold(&self, words: &str) {
         if words.starts_with("hold:") {
             std::thread::sleep(Duration::from_millis(300));
-        }
-        if words.starts_with("slow:") {
-            std::thread::sleep(Duration::from_millis(1500));
         }
         if words.starts_with("gate:") {
             let mut state = self.state();
@@ -1508,7 +1505,7 @@ async fn sends_to_one_chat_go_one_at_a_time() {
 async fn an_idempotency_key_never_lands_a_message_twice() {
     let telegram = Telegram::start();
     let dir = scratch("telegram-journal");
-    let (plugin, configured) = Direct::start(&dir, &telegram, TOKEN, json!({ "timeout_ms": 500 })).await;
+    let (plugin, configured) = Direct::start(&dir, &telegram, TOKEN, json!({ "timeout_ms": 2000 })).await;
     configured.unwrap();
     let keyed = |words: &str, key: &str| Send { idempotency_key: Some(key.into()), ..send_text(words) };
     let first = plugin.send(keyed("hello", "k1")).await.unwrap();
@@ -1522,13 +1519,16 @@ async fn an_idempotency_key_never_lands_a_message_twice() {
     assert_eq!(plugin.send(keyed("fail:500 boom", "k2")).await.unwrap()["state"], "uncertain");
     assert_eq!(telegram.calls("sendMessage").len(), 2, "never sent blind again");
     // No answer in time: the same.
-    assert_eq!(plugin.send(keyed("slow: hello", "k3")).await.unwrap()["state"], "uncertain");
+    telegram.gate(true);
+    let unanswered = plugin.send(keyed("gate: hello", "k3")).await;
+    telegram.gate(false);
+    assert_eq!(unanswered.unwrap()["state"], "uncertain");
     plugin.stop().await;
     // The journal outlives the process.
     let (second, configured) = Direct::start(&dir, &telegram, TOKEN, json!({})).await;
     configured.unwrap();
     assert_eq!(second.send(keyed("hello", "k1")).await.unwrap(), first);
-    assert_eq!(second.send(keyed("slow: hello", "k3")).await.unwrap()["state"], "uncertain");
+    assert_eq!(second.send(keyed("gate: hello", "k3")).await.unwrap()["state"], "uncertain");
     assert_eq!(telegram.calls("sendMessage").len(), 3);
     second.stop().await;
 }
@@ -1795,9 +1795,10 @@ async fn the_hosts_log_of_the_plugin_never_holds_the_token() {
 #[tokio::test]
 async fn a_tap_before_the_send_settles_spends_the_whole_keyboard() {
     let telegram = Telegram::start();
-    let plugin = direct("tap-early", &telegram).await;
+    let plugin = direct_with("tap-early", &telegram, json!({ "timeout_ms": 30000 })).await;
+    telegram.gate(true);
     let process = plugin.process.clone();
-    let send = serde_json::to_value(with_buttons(send_text("slow: Shall I?"), &[("y", "Yes"), ("n", "No")])).unwrap();
+    let send = serde_json::to_value(with_buttons(send_text("gate: Shall I?"), &[("y", "Yes"), ("n", "No")])).unwrap();
     let sending = tokio::spawn(async move { process.call(method::SEND, send, Duration::from_secs(30)).await });
     let body = until("the send asked", || telegram.bodies("sendMessage").first().cloned()).await;
     let keyboard = tokens(&body["reply_markup"]);
@@ -1805,6 +1806,7 @@ async fn a_tap_before_the_send_settles_spends_the_whole_keyboard() {
     telegram.updates(vec![tap(1, "qa", &keyboard[0].1, PERSON, 777), tap(2, "qb", &keyboard[1].1, PERSON, 777)]);
     until("both answered", || (telegram.calls("answerCallbackQuery").len() >= 2).then_some(())).await;
     assert!(!sending.is_finished(), "the taps came while the send was held");
+    telegram.gate(false);
     let sent = sending.await.unwrap().unwrap();
     telegram.updates(vec![tap(3, "qc", &keyboard[1].1, PERSON, number(&sent["id"]))]);
     until("the late tap answered", || (telegram.calls("answerCallbackQuery").len() >= 3).then_some(())).await;
@@ -2014,14 +2016,17 @@ async fn a_tap_past_their_ttl_on_an_uncertain_sends_buttons_is_dropped() {
 }
 
 /// An uncertain send's buttons age from its end, not from before it went:
-/// a send cut off by `timeout_ms` well past `callback_ttl_ms` leaves them
+/// a send cut off by `timeout_ms` past `callback_ttl_ms` leaves them
 /// fresh, so a tap just after is passed on, its keyboard spent.
 #[tokio::test]
 async fn buttons_on_an_uncertain_send_age_from_its_end_so_a_tap_just_after_is_fresh() {
     let telegram = Telegram::start();
-    let plugin = direct_with("tap-uncertain-restamped", &telegram, json!({ "callback_ttl_ms": 500, "timeout_ms": 1000 })).await;
-    // The stand-in holds `slow:` sends 1.5s: cut off at 1s, twice the TTL.
-    let sent = plugin.send(with_buttons(send_text("slow: Shall I?"), &[("y", "Yes"), ("n", "No")])).await.unwrap();
+    let plugin = direct_with("tap-uncertain-restamped", &telegram, json!({ "callback_ttl_ms": 3000, "timeout_ms": 3500 })).await;
+    // Held at the gate until it is cut off at 3.5s, past the 3s TTL.
+    telegram.gate(true);
+    let sent = plugin.send(with_buttons(send_text("gate: Shall I?"), &[("y", "Yes"), ("n", "No")])).await;
+    telegram.gate(false);
+    let sent = sent.unwrap();
     assert_eq!(sent["state"], "uncertain");
     let keyboard = tokens(&telegram.bodies("sendMessage")[0]["reply_markup"]);
     telegram.updates(vec![tap(1, "qr", &keyboard[0].1, PERSON, 889)]);
@@ -2097,11 +2102,16 @@ async fn an_edit_that_may_have_landed_keeps_its_new_buttons_known_to_a_tap() {
                 telegram.script("editMessageCaption", 503, refused(503, "Service Unavailable"));
                 ("Book it now?", "editMessageCaption")
             }
-            // The stand-in holds `slow:` edits 1.5s: cut off at 1s.
-            _ => ("slow: Book it now?", "editMessageText"),
+            // Held at the gate until it is cut off at 1s.
+            _ => {
+                telegram.gate(true);
+                ("gate: Book it now?", "editMessageText")
+            }
         };
         let buttons = vec![Button { id: "s".into(), label: "Sure".into() }, Button { id: "l".into(), label: "Later".into() }];
-        let failed = plugin.call(method::EDIT, json!({ "to": person(), "id": sent["id"], "text": text, "buttons": buttons })).await.unwrap_err();
+        let edit = plugin.call(method::EDIT, json!({ "to": person(), "id": sent["id"], "text": text, "buttons": buttons })).await;
+        telegram.gate(false);
+        let failed = edit.unwrap_err();
         assert_eq!(failed.code, code::PROVIDER, "{case}: the error is still said: {}", failed.message);
         assert!(failed.message.starts_with("Telegram may or may not have applied the edit: "), "{case}: said as one that may have landed: {}", failed.message);
         let new = tokens(&telegram.bodies(call).last().unwrap()["reply_markup"]);
@@ -2179,11 +2189,14 @@ async fn a_tap_on_the_old_keyboard_after_an_edit_that_may_land_late_keeps_the_ed
             telegram.script("editMessageText", 502, refused(502, "Bad Gateway"));
             "Book it now?"
         } else {
-            // The stand-in holds `slow:` edits 1.5s: cut off at 1s.
-            "slow: Book it now?"
+            // Held at the gate until it is cut off at 1s.
+            telegram.gate(true);
+            "gate: Book it now?"
         };
         let buttons = vec![Button { id: "s".into(), label: "Sure".into() }, Button { id: "l".into(), label: "Later".into() }];
-        let failed = plugin.call(method::EDIT, json!({ "to": person(), "id": sent["id"], "text": text, "buttons": buttons })).await.unwrap_err();
+        let edit = plugin.call(method::EDIT, json!({ "to": person(), "id": sent["id"], "text": text, "buttons": buttons })).await;
+        telegram.gate(false);
+        let failed = edit.unwrap_err();
         assert_eq!(failed.code, code::PROVIDER, "{case}: {}", failed.message);
         let new = tokens(&telegram.bodies("editMessageText").last().unwrap()["reply_markup"]);
         let on_message = |keyboard: &[(String, String)]| keyboard.iter().map(|(_, token)| (token.clone(), Some(message))).collect::<HashMap<_, _>>();

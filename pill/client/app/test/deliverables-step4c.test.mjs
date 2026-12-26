@@ -307,18 +307,24 @@ describe("P1-N1: the re-mint rules", () => {
 });
 
 describe("P2-N1: which moves run the close steps", () => {
-  test("every move but Expanded and Compare turned into each other", () => {
+  test("every move but Expand and back, and Expanded and Compare turned into each other (#59658)", () => {
     const closes = [
-      ["panel", "fullpage"],
       ["panel", "compare"],
-      ["fullpage", "panel"],
       ["compare", "panel"],
       ["mobile", "compare"],
-      ["mobile", "panel"],
+      ["compare", "mobile"],
       ["inline", "fullpage"],
+      ["inline", "panel"],
+      ["fullpage", "inline"],
     ];
     for (const [a, b] of closes) assert.equal(model.placementCloses(a, b), true, `${a} -> ${b}`);
     for (const [a, b] of [
+      ["panel", "fullpage"],
+      ["fullpage", "panel"],
+      ["panel", "mobile"],
+      ["mobile", "panel"],
+      ["fullpage", "mobile"],
+      ["mobile", "fullpage"],
       ["fullpage", "compare"],
       ["compare", "fullpage"],
       ["panel", "panel"],

@@ -9,6 +9,7 @@ mod common;
 
 mod cascade;
 mod dangling_waits;
+mod item_closed_wakes;
 mod item_drop_withdraws_asks;
 mod item_file_retry_dedup;
 mod item_focus_last_claimer;

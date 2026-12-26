@@ -48,7 +48,20 @@ flyctl auto-updates itself (`auto_update` defaults to true) and checks for updat
 
 ## Webhooks and listeners
 
-No triggers. Every known listener and tunnel subcommand is blocked (`proxy`, `machine`/`machines`/`m api-proxy`, `mpg`/`redis`/`sprites`/`sprite proxy`, `mcp`). One known escape: `ssh console`, `console` and similar commands start Fly's WireGuard agent (`flyctl agent run`) with `Setpgid: true` (`agent/start.go`, `internal/cmdutil/cmd_unix.go`). It leaves the runner's process group and keeps running after the call. It is an outbound WireGuard client, not a listener. Handling process-group escapes is tracked as follow-up runtime work. `safety_notes` says so.
+Every known listener and tunnel subcommand is blocked (`proxy`, `machine`/`machines`/`m api-proxy`, `mpg`/`redis`/`sprites`/`sprite proxy`, `mcp`). One known escape: `ssh console`, `console` and similar commands start Fly's WireGuard agent (`flyctl agent run`) with `Setpgid: true` (`agent/start.go`, `internal/cmdutil/cmd_unix.go`). It leaves the runner's process group and keeps running after the call. It is an outbound WireGuard client, not a listener. Handling process-group escapes is tracked as follow-up runtime work. `safety_notes` says so.
+
+## Triggers
+
+One poll of one app. No webhook.
+
+| Trigger | Command | Every | Known by |
+|---|---|---|---|
+| `releases.new` | `flyctl releases -a {param:app} --json` | 60 s | `ID`, newest first |
+
+- **Output** is an array of the newest 25 releases, `[]` when there are none, whose names start with a capital (`internal/command/apps/releases.go`). It is one request to `api.fly.io`, for the version, status, description, user and image of each. Run on the pinned 0.5.33 against a local stand-in for the API.
+- **A release's `Status` is the one it had when first seen**: its later success or failure is no new event.
+- **Never `status --json`.** It prints each Machine's `config`, its `env` and its files' contents included, in clear.
+- **Never `apps list --json`.** When the times of the latest deploys cannot be read, it prints a warning on stdout before the JSON, so the poll would fail. Its source says that can happen in a very large organization.
 
 ## Profiles
 

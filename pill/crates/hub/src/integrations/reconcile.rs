@@ -660,6 +660,16 @@ mod tests {
             let order = managed_order(&built_in(id), catalog).unwrap_or_else(|| panic!("{id} is kept at its pinned version"));
             assert!(order.program.is_some() && order.version.is_some(), "{id}: {order:?}");
         }
+        // What a uv install puts beside its package is part of what is kept:
+        // a machine with Telegram's server from before python-socks was
+        // installed beside it is sent the new folder, never left with the old.
+        let telegram = built_in("telegram");
+        let order = managed_order(&telegram, catalog).expect("telegram is kept at its pinned version");
+        assert!(order.version.as_deref().is_some_and(|version| version.ends_with(".w-c6260076c4b5.py312")), "{order:?}");
+        let mut before = telegram;
+        before.manifest.install.as_mut().unwrap().with.clear();
+        let before = managed_order(&before, catalog).expect("kept as it was before too");
+        assert!(before.plugin_id == order.plugin_id && before.version != order.version, "another folder of the same plugin's: {before:?}");
         // A cargo install too, by a synthetic built-in (the catalog need not
         // ship one): kept at its pinned version, in its own folder's `bin`.
         let mut by_cargo_tool = built_in("actionlint");
@@ -1030,7 +1040,7 @@ mod tests {
         // another revoked.
         send(&mut store, me.clone(), Command::SandboxProviderAdd(SandboxProviderAdd { kind: pill_proto::SandboxKind::Integrated, plugin: "boat.dev".into(), name: None, credential: Some("boat-api-key".into()), fields: None, capabilities: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: false }));
         let provider = store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers[0].id.clone();
-        send(&mut store, Actor::Hub, Command::HubNodeReported(NodeReported { node: boxed.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(provider), capacity: None }));
+        send(&mut store, Actor::Hub, Command::HubNodeReported(NodeReported { node: boxed.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(provider), capacity: None, threads_dir: None }));
         send(&mut store, me.clone(), Command::NodeRevoke(OnNode { node: gone.clone() }));
 
         let read = Snapshot::read(&store).unwrap();

@@ -572,7 +572,7 @@ fn a_pool_sandbox_runs_no_turn_once_its_provider_is_narrowed_or_removed() {
     let at_laptop = place_of(&w, &laptop);
     let pool = provider(&mut w, "Pool");
     let sandbox = pair(&mut w, "pool-1", "5b");
-    w.hub(Command::HubNodeReported(NodeReported { node: sandbox.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(pool.clone()), capacity: None })).unwrap();
+    w.hub(Command::HubNodeReported(NodeReported { node: sandbox.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(pool.clone()), capacity: None, threads_dir: None })).unwrap();
     let node_row = w.store.find::<Node>(sandbox.as_str()).unwrap().unwrap();
     assert_eq!(node_row.sandbox.as_ref(), Some(&pool), "the premise: pool-1 is Pool's sandbox: {node_row:?}");
     assert!(w.store.all::<Place>().unwrap().iter().all(|p| p.node.as_ref() != Some(&sandbox)), "the premise: no place of its own");

@@ -249,6 +249,7 @@ async fn rows_dark_command_delivers_over_the_peer_relay_exactly_once() {
         request: RunRequest {
             mcp: None,
             prompt: "over the relay".into(),
+            prompt_prefix: None,
             harness: None,
             model: None,
             reasoning: None,
@@ -469,6 +470,7 @@ async fn a_relayed_stop_still_acts_once_the_relayed_steer_before_it_has_landed()
     let request = RunRequest {
         mcp: None,
         prompt: "hold: working".into(),
+        prompt_prefix: None,
         harness: Some(HarnessId::Mock),
         model: Some("held-1".into()),
         reasoning: None,
@@ -520,6 +522,7 @@ async fn a_relayed_stop_still_acts_once_the_relayed_steer_before_it_has_landed()
         "relayed-steer",
         SessionCommandPayload::Steer {
             prompt: "steer before stop".into(),
+            prompt_prefix: None,
             message_id: Some("m-steer".into()),
             only_if_running: false,
             keep_if_orphaned: false,

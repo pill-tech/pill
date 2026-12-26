@@ -19,7 +19,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CLEAN, HOLD, RECORD, knob } from "../n9d-motion-lib.mjs";
+import { CLEAN, HOLD, LINES, LIST_STILL, RECORD, RGB, TWO_LINES, differ, inked, knob } from "../n9d-motion-lib.mjs";
 import { load } from "../ts.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -65,6 +65,7 @@ const hub = join(dir, "hub");
 const world = JSON.parse(readFileSync(join(dir, "seeded.json"), "utf8"));
 const hubJson = (args) => JSON.parse(execFileSync(HUB, [...args, "--data", hub], { maxBuffer: 64 << 20 }).toString());
 const rows = (kind) => hubJson(["get", "rows", J({ kind })]).result.map((r) => r.row);
+const cmd = (name, args) => hubJson(["cmd", name, J(args)]);
 const project = world.projects[0];
 const threads = rows("thread").filter((t) => t.project === project).map((t) => t.id);
 
@@ -76,13 +77,16 @@ const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebK
 const IPAD = "Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
 const VIEWS = { desktop: { width: 1440, height: 900 }, ipad: { width: 834, height: 1194, touch: IPAD }, phone: { width: 390, height: 844, touch: IPHONE } };
 
-/** The app in a new page: `view` one of VIEWS, `reduced` less motion asked, `mode` ink (Dark) or paper (Light). */
-async function open(view, { reduced = false, mode = "ink" } = {}) {
+/**
+ * The app in a new page: `view` one of VIEWS, `reduced` less motion asked, `mode` ink (Dark) or paper (Light), `scale`
+ * device pixels to a pixel (a page zoomed has a fraction of one).
+ */
+async function open(view, { reduced = false, mode = "ink", scale = 1 } = {}) {
   const v = VIEWS[view];
   const ctx = await browser.newContext({
     viewport: { width: v.width, height: v.height },
     // One pixel to a pixel: drawn with no GPU, a frame at 2x takes this engine 100ms, longer than some motions last.
-    deviceScaleFactor: 1,
+    deviceScaleFactor: scale,
     ...(v.touch ? { hasTouch: true, isMobile: true, userAgent: v.touch } : {}),
     colorScheme: mode === "ink" ? "dark" : "light",
     reducedMotion: reduced ? "reduce" : "no-preference",
@@ -91,7 +95,11 @@ async function open(view, { reduced = false, mode = "ink" } = {}) {
   await ctx.addInitScript(RECORD);
   await ctx.addInitScript(HOLD);
   const page = await ctx.newPage();
-  page.on("pageerror", (e) => check(`${view}: no error in the page`, false, String(e?.stack ?? e)));
+  // As the page is first drawn, WebKit may tell a ResizeObserver loop: an observer changed a size another watches, which is
+  // told of it a frame later, and nothing is lost. The app has it with this motion or without. From its first screen on
+  // (`go`), it is a fault as any other.
+  let stood = false;
+  page.on("pageerror", (e) => (!stood && /ResizeObserver loop completed/.test(e?.message ?? "") ? note(`${view}: a ResizeObserver loop as the page is first drawn`) : check(`${view}: no error in the page`, false, `${e?.name}: ${e?.message} ${e?.stack ?? ""}`)));
   const run = (expr) => page.evaluate(expr);
   const until = async (expr, ms = 20_000) => {
     const end = Date.now() + ms;
@@ -108,6 +116,7 @@ async function open(view, { reduced = false, mode = "ink" } = {}) {
     await run(`(__pill.go(${J(where)}), true)`);
     await until(there);
     await sleep(500);
+    stood = true;
   };
   const seen = () => run(`JSON.parse(JSON.stringify(window.__n9d))`);
   const forget = () => run(`(window.__n9d.length = 0, true)`);
@@ -116,6 +125,9 @@ async function open(view, { reduced = false, mode = "ink" } = {}) {
     check(`${name}: nothing left once it is over`, ok, ok ? null : await run(CLEAN));
   };
   const middle = (expr) => run(`(() => { const r = (${expr}).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+  /** Until `expr` has stood in one place for half a second, itself what is under its middle. */
+  const still = (expr) =>
+    run(`new Promise((done) => { let was = '', since = performance.now(); const end = since + 20000; const look = () => { const e = ${expr}, r = e.getBoundingClientRect(), at = [r.left, r.top, r.width].join(), under = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2), t = performance.now(); if (at !== was || !e.contains(under)) (was = at), (since = t); if (t - since > 500 || t > end) return done(t <= end); requestAnimationFrame(look); }; look(); })`);
   /** A real press: a click of the mouse, or a tap. */
   const press = async (expr) => {
     const at = await middle(expr);
@@ -148,7 +160,22 @@ async function open(view, { reduced = false, mode = "ink" } = {}) {
     check(`${name}: the browser refused none of its motions`, no.length === 0, no);
     await ctx.close();
   };
-  return { page, run, until, go, seen, forget, clean, press, strip, middle, close, view: v };
+  /**
+   * The mouse on a thread's row (`row`, an expression), `y` px under its top, until the row knows it: its actions are on
+   * it, or there is nothing to go under. False when it never does, which is a fault: nothing here goes on without it.
+   */
+  const over = async (row, y) => {
+    for (let tries = 0; tries < 5; tries++) {
+      const m = await run(`(() => { const r = (${row}).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + ${y} }; })()`);
+      await page.mouse.move(m.x, m.y);
+      await sleep(300);
+      if (await run(`(() => { const li = (${row}).parentElement, a = li.querySelector(':scope > .ra'); return li.matches(':hover') && getComputedStyle(a).display === 'flex' && a.offsetWidth > 12; })()`)) return true;
+      await page.mouse.move(700, 450);
+      await sleep(200);
+    }
+    return false;
+  };
+  return { page, run, until, go, seen, forget, clean, press, strip, middle, still, over, close, view: v };
 }
 
 const LAWFUL = new Set(["translate", "scale", "opacity", "clipPath", "transformOrigin", "offset", "easing"]);
@@ -226,16 +253,28 @@ try {
       await p.run(`(window.__sw = ${KIT}, __sw.scrollIntoView({ block: 'center' }), true)`);
       await sleep(200);
       for (const turn of [1, 2]) {
+        const was = await p.run(`__sw.getAttribute('aria-checked')`);
         const name = `${view} ${dir}: the kit's switch, ${await p.run(`__sw.getAttribute('aria-checked')`) === "true" ? "on" : "off"}`;
         // Held: a real press of the mouse (Playwright has no held finger; `:active` is the mouse's here).
-        const at = await p.middle("__sw");
-        await p.page.mouse.move(at.x, at.y);
-        await p.page.mouse.down();
+        // On it, or it says nothing of the stretch: a page still coming in (a phone's slide, a list read late) moves it away
+        // from where it was measured. So once it has stood still, and again where the press is not on it.
+        for (let tries = 0; ; tries++) {
+          await p.still("__sw");
+          const at = await p.middle("__sw");
+          await p.page.mouse.move(at.x, at.y);
+          await p.page.mouse.down();
+          if (tries === 4 || (await p.run(`__sw.matches(':active')`))) break;
+          note(`${name}: not under the press at ${J(at)}, now at ${J(await p.middle("__sw"))}`);
+          await p.page.mouse.move(1, 1);
+          await p.page.mouse.up();
+        }
         await sleep(200);
         const held = await p.run(knob("__sw"));
         check(`${name}, held: it stretches 3px, inward, never out of its track`, Math.abs(Math.abs(held.stretch) - 3) < 0.1 && held.l >= 2 && held.r >= 2, held);
         await p.page.mouse.up();
         await sleep(400);
+        // The hub's answer to that press is in: the next is not held back behind it.
+        await p.until(`__sw.getAttribute('aria-checked') !== ${J(was)} && !__sw.hasAttribute('aria-busy')`);
         const { got } = await p.strip(`switch ${view} ${dir} ${turn}`, `__sw.click();`, knob("__sw"), { clip: "__sw" });
         check(`${name}, let go and pressed: the knob crosses inside its track`, got.every((k) => k.l >= 1.5 && k.r >= 1.5) && Math.abs(got.at(-1).x - got[0].x) > 8, got);
         await sleep(300);
@@ -297,7 +336,8 @@ try {
       await p.go({ project: null, screen: { kind: "none" } }, `!!${MORE}`);
       await p.press(MORE);
       await p.until(`!!document.querySelector('.u-more .u-more-b')`, 5000);
-      await sleep(500);
+      // Risen, and standing: on a busy machine it may not have begun to half a second on.
+      check(`sheet ${mode}: it stands before it is closed`, await p.still(visible(".u-sheet-in")), null);
       const before = await p.run(`(() => { const s = ${visible(".u-sheet-in")}; return { top: s.getBoundingClientRect().top, rows: s.querySelectorAll('.u-more-b').length }; })()`);
       await p.forget();
       const { n, got } = await p.strip(`sheet closes ${mode}`, `document.querySelector('.u-more .u-sheet-x').click();`, `(() => { const s = document.querySelector('[data-u-leave].u-sheet'), k = document.querySelector('[data-u-leave="scrim"]'), hit = document.elementFromPoint(195, 740); return { top: s?.getBoundingClientRect().top, rows: s?.querySelectorAll('.u-more-b').length, o: k && +getComputedStyle(k).opacity, real: [...document.querySelectorAll('.u-sheet-in')].filter((e) => !e.matches('[data-u-leave]') && e.getClientRects().length).length, live: !!hit && !hit.closest('[data-u-leave]'), open: ${HAUNTED} }; })()`);
@@ -322,6 +362,225 @@ try {
     }
   });
 
+  // Wave N9d-2: the mark of the place open, and the screen gone to (n9d2-nav-motion-browser.test.mjs says what each is).
+  await step("going somewhere, beside a sidebar", async () => {
+    for (const [view, mode, dir] of [["desktop", "ink", "ltr"], ["desktop", "paper", "ltr"], ["desktop", "ink", "rtl"], ["ipad", "ink", "ltr"]]) {
+      const p = await open(view, { mode });
+      if (dir === "rtl") await p.run(`(document.documentElement.dir = 'rtl', true)`);
+      const at = `${view} ${mode} ${dir}`;
+      const row = (name) => `[...document.querySelectorAll('.col .row')].find((b) => b.getClientRects().length && b.querySelector('.one')?.textContent.trim() === ${J(name)})`;
+      const tile = (i) => `document.querySelectorAll('.rail > button[data-project]')[${i}]`;
+      const MARK = `document.querySelector('[data-u-mark="mark"]')`;
+      const look = (from, to) => `(() => { const m = ${MARK}; if (!m) return null; const r = m.getBoundingClientRect(), f = (${from}).getBoundingClientRect(), t = (${to}).getBoundingClientRect(), c = getComputedStyle(m), b = getComputedStyle(m, '::before'); return { dy: r.top - t.top, was: f.top - t.top, dx: r.left - t.left, w: r.width - t.width, bg: c.backgroundColor, z: c.zIndex, own: getComputedStyle(${to}).backgroundColor, bar: b.content !== 'none' && b.width, one: document.querySelectorAll('[data-u-mark="mark"]').length }; })()`;
+      const clear = (c) => /, 0\)$|^transparent$/.test(c);
+      for (const [what, from, to, there] of [
+        ["sidebar", row("Routines"), row("Wiki"), { project, screen: { kind: "runs" } }],
+        ["rail", tile(0), tile(3), { project, screen: { kind: "none" } }],
+      ]) {
+        await p.go(there, `!!${to} && !!${from}?.hasAttribute('aria-current')`);
+        await p.forget();
+        const { n, got } = await p.strip(`${what} ${at}`, `(${to}).click();`, look(from, to), { clip: what === "rail" ? "document.querySelector('.rail')" : "document.querySelector('.col')" });
+        check(`${what} ${at}: its mark goes from the one to the other and stops there`, n > 0 && got.every(Boolean) && Math.abs(got[0].dy - got[0].was) < 1.5 && Math.abs(got.at(-1).dy) < 1 && got.every((g, i) => !i || Math.abs(g.dy) <= Math.abs(got[i - 1].dy) + 0.5) && got.every((g) => Math.abs(g.dx) < 1 && Math.abs(g.w) < 1), got);
+        check(`${what} ${at}: one mark, painted, under the words, the row's own fill stood aside${what === "rail" ? ", its bar with it" : ""}`, got.every((g) => g && g.one === 1 && g.z === "-1" && !clear(g.bg) && clear(g.own) && (what !== "rail" || g.bar === "3px")), got);
+        const seen = await p.seen();
+        check(`${what} ${at}: the screen gone to comes up`, seen.some((a) => a.ms === 110 && a.kf[0].opacity === 0.5) && seen.some((a) => a.ms === 150), seen.map((a) => [a.on, a.ms]));
+        lawful(`${what} ${at}`, seen);
+        await p.clean(`${what} ${at}`);
+        check(`${what} ${at}: the row wears its own fill at the end`, !clear(await p.run(`getComputedStyle(${to}).backgroundColor`)), null);
+      }
+      // The Board: a channel picked beside its messages brings up its name, then its messages as they are drawn. (On an iPad
+      // held upright its channels are a sheet over them, which going off is the move: the Chrome suite's.)
+      if (view === "desktop") {
+        const CHANNEL = `[...document.querySelectorAll('.ab-tree .ab-li')].filter((b) => b.getClientRects().length)[2]`;
+        await p.go({ project, screen: { kind: "board" } }, `!!${CHANNEL} && document.querySelectorAll('.ab-log .ab-row').length > 3`);
+        await p.forget();
+        await p.press(CHANNEL);
+        const up = `window.__n9d.filter((a) => a.ms === 110).map((a) => a.on)`;
+        await p.until(`${up}.includes('ab-logw')`).catch(() => {});
+        check(`a channel ${at}: its name comes up, then its messages`, J(await p.run(up)) === J(["ab-tt", "ab-logw"]), await p.run(up));
+        await p.clean(`a channel ${at}`);
+      }
+      // A thread's row pressed under the mouse, four away: it stays lit until the mark is over it, and its actions stand on
+      // nothing meanwhile, its name faded out where they are (`mask-image`), so the mark is seen passing under them.
+      if (view === "desktop") {
+        const ROWS = `[...document.querySelectorAll('.col li.trw > .row')].filter((b) => b.getClientRects().length)`;
+        const place = (row) => p.run(`Math.round((${row}).getBoundingClientRect().top)`);
+        /**
+         * `row` pressed under the mouse with another open, and `look` at it as the mark goes. The demo's threads go on working:
+         * a row that moved from under the mouse meanwhile says nothing, and is pressed again.
+         */
+        const pressed = async (row, look) => {
+          for (let tries = 0; ; tries++) {
+            await p.run(LIST_STILL);
+            // In sight, or the mouse is on nothing.
+            await p.run(`(${row}.scrollIntoView({ block: 'center' }), true)`);
+            await sleep(200);
+            const top = await place(row);
+            if (!(await p.over(row, 12))) throw new Error(`a thread's row ${at}: its actions never came under the mouse`);
+            const got = await look();
+            await p.clean(`a thread's row ${at}`);
+            if (tries === 3 || (await place(row)) === top) return got;
+            note(`a thread's row ${at}: moved from under the mouse, pressed again`);
+            await p.page.mouse.move(1, 1);
+            await p.run(`(${ROWS}.find((b) => b !== ${row}).click(), true)`);
+            await p.until(`!${row}.hasAttribute('aria-current')`);
+          }
+        };
+        await p.go({ project, screen: { kind: "thread", id: threads[0] } }, `!!document.querySelector('.th .msgs') && ${ROWS}.length > 5`);
+        await p.run(`(${ROWS}[0].click(), true)`);
+        await p.until(`${ROWS}[0].hasAttribute('aria-current')`);
+        await sleep(600);
+        await p.run(LIST_STILL);
+        await p.run(`(window.__to = ${ROWS}[4], true)`);
+        const to = `window.__to`;
+        const { lit, got } = await pressed(to, async () => {
+          const lit = await p.run(`${RGB}(getComputedStyle(${to}).backgroundColor)`);
+          return { lit, ...(await p.strip(`thread row ${at}`, `${to}.click();`, `(() => { const u = document.querySelector('[data-u-mark="under"]'), a = ${to}.parentElement.querySelector(':scope > .ra'), r = (${to}).getBoundingClientRect(), b = a.getBoundingClientRect(); return u && { lit: ${RGB}(getComputedStyle(u).backgroundColor), o: getComputedStyle(u).opacity, plate: getComputedStyle(a).backgroundImage, mask: getComputedStyle(${to}).maskImage, solid: Math.round((${J(dir)} === 'rtl' ? b.right - r.left : r.right - b.left) - 12), side: ${J(dir)} === 'rtl' ? 'to right' : 'to left' }; })()`, { clip: `document.querySelector('.col')` })) };
+        });
+        check(`a thread's row ${at}: lit until it is covered, its actions on nothing while the mark goes under them`, got.every((g) => g && g.o === "1" && J(g.lit) === J(lit) && g.plate === "none" && g.mask.includes(g.side) && Math.abs(parseFloat(/(?:transparent|rgba\(0, 0, 0, 0\)) ([\d.]+)px/.exec(g.mask)?.[1]) - g.solid) <= 1), got);
+        check(`a thread's row ${at}: and on the open row's own tone at rest`, (await p.run(`getComputedStyle(${to}.parentElement.querySelector(':scope > .ra')).backgroundImage + getComputedStyle(${to}).maskImage`)).match(/gradient.*none$/), null);
+        await p.page.mouse.move(1, 1);
+        // A name on two lines, which the actions stand over the first of alone: as tall as a mouse's (32px), and as an iPad's
+        // with a trackpad (44, in a row with a finger's 12px over and under its words: WebKit cannot be asked for both
+        // pointers here, so they are given to it). In threads of its own that never take a turn.
+        const [from, two] = ["Vendor shortlist", TWO_LINES].map((title) => `document.querySelector('.col li.trw[data-row-id="${cmd("thread.create", { project, title, harness: "claude-code" }).result.output.row.id}"] > .row')`);
+        await p.until(`!!${from}?.getClientRects().length && !!${two}?.getClientRects().length`);
+        // Read first, so that its words keep their weight.
+        await p.run(`(${two}.click(), true)`);
+        await p.until(`${two}.hasAttribute('aria-current')`);
+        for (const tall of [32, 44]) {
+          await p.run(`(${from}.click(), true)`);
+          await p.until(`${from}.hasAttribute('aria-current') && !${two}.hasAttribute('aria-current')`);
+          const actions = `${two}.parentElement.querySelector(':scope > .ra')`;
+          await p.run(`(${actions}.style.height = '${tall}px', ${two}.style.paddingBlock = '${tall === 44 ? "12px" : ""}', true)`);
+          const seen = await pressed(two, async () => {
+            await p.run(`__hold(() => { ${two}.click(); })`);
+            const look = await p.run(LINES(two));
+            const [words, open] = [await p.run(`${RGB}(getComputedStyle(${two}.querySelector('.one')).color)`), await p.run(`${RGB}(getComputedStyle(${MARK}).backgroundColor)`)];
+            const ink = async (b) => p.run(inked((await p.page.screenshot({ clip: { x: b.left, y: b.top, width: b.width, height: b.height }, animations: "allow" })).toString("base64"), words, open));
+            const icons = (v) => p.run(`(${actions}.style.visibility = '${v}', true)`);
+            const mask = (v) => p.run(`(${two}.style.maskImage = '${v}', true)`);
+            // Each frame beside the same one with no mask, which says what there is to lose on either line. Never beside
+            // another: the ground under the letters' edges goes from the pointer's tone to the mark's as it comes. (Nor
+            // beside the row landed: one pixel to a pixel, words over a layer that moves are drawn a little thinner.)
+            const [firsts, seconds, bares] = [[], [], []];
+            for (const share of [0, 0.1, 0.3, 0.6]) {
+              await p.run(`__seek(${share})`);
+              await sleep(120);
+              seconds.push(await ink(look.second));
+              await icons("hidden");
+              firsts.push(await ink(look.first));
+              await mask("none");
+              await sleep(120);
+              bares.push({ first: await ink(look.first), second: await ink(look.second) });
+              await mask("");
+              await icons("");
+            }
+            await p.run(`__let()`);
+            return { look, firsts, seconds, bares };
+          });
+          check(`a thread's row on two lines, ${tall}px of actions, ${at}: the second line is whole on every frame, the first cut where they stand`, seen.look.lines === 2 && Math.abs(seen.look.plate - tall) < 1 && seen.bares.every((b) => b.first > 0 && b.second > 10) && seen.firsts.every((n) => n === 0) && seen.seconds.every((n, i) => Math.abs(n - seen.bares[i].second) <= 2), seen);
+          await p.run(`(${actions}.style.height = '', ${two}.style.paddingBlock = '', true)`);
+          await p.page.mouse.move(1, 1);
+        }
+      }
+      await p.close(`going somewhere ${at}`);
+    }
+  });
+
+  // A long page of Settings lists its sections under its row; left, they go, and every row under them stands higher.
+  await step("Settings, a long page left for the one under it", async () => {
+    const p = await open("desktop");
+    const MARK = `document.querySelector('[data-u-mark="mark"]')`;
+    const ROWS = `[...document.querySelectorAll('.us-side .us-side-row')].filter((b) => b.getClientRects().length)`;
+    await p.go({ project: null, screen: { kind: "settings-page", area: "projects", path: [project] } }, `document.querySelectorAll('.us-side-sub').length >= 4 && ${ROWS}.some((b) => b.hasAttribute('aria-current'))`);
+    await p.run(`(window.__to = ${ROWS}[${ROWS}.findIndex((b) => b.hasAttribute('aria-current')) + 1], __to.scrollIntoView({ block: 'nearest' }), true)`);
+    await sleep(300);
+    const top = await p.run(`__to.getBoundingClientRect().top`);
+    const { got } = await p.strip("settings long page", `__to.click();`, `(() => { const m = ${MARK}?.getBoundingClientRect(), r = __to.getBoundingClientRect(); return m && { mark: m.top, row: r.top, subs: document.querySelectorAll('.us-side-sub').length }; })()`, { clip: `document.querySelector('.col')`, shares: [0, 0.1, 0.3, 0.6, 0.9999] });
+    check("Settings, a long page left: its sections are gone from the first frame, and the mark lands on the row where that stands now", got.every((g) => g) && Math.abs(got.at(-1).mark - got.at(-1).row) <= 1 && got.every((g) => Math.abs(g.row - got[0].row) < 1) && top - got[0].row > 80, { top, got });
+    await p.clean("Settings, a long page left");
+    await p.close("Settings, a long page left");
+  });
+
+  // The name's mask is of layers that meet at the foot of its actions. Where that falls between two device pixels, as on
+  // a page zoomed, no line may show across the name: beside the actions it is as with no mask, wherever the row stands.
+  await step("a name on two lines beside a sidebar, between device pixels", async () => {
+    for (const scale of [0.9, 1.1, 1.25, 2.2]) {
+      const p = await open("desktop", { scale });
+      const [from, two] = ["Vendor shortlist", TWO_LINES].map((title) => `document.querySelector('.col li.trw[data-row-id="${cmd("thread.create", { project, title, harness: "claude-code" }).result.output.row.id}"] > .row')`);
+      await p.go({ project, screen: { kind: "overview" } }, `!!${from}?.getClientRects().length && !!${two}?.getClientRects().length`);
+      // Opened until it is read: its words lose their weight a moment after.
+      for (let tries = 0; tries === 0 || (tries < 5 && (await p.run(`/new/.test(${two}.parentElement.dataset.reading ?? '')`))); tries++) {
+        for (const row of [two, from]) await p.run(`(${row}.click(), true)`), await p.until(`${row}.hasAttribute('aria-current')`), await sleep(800);
+      }
+      const seen = [];
+      for (const [tall, off] of [32, 44].flatMap((t) => [0, 0.25, 0.5, 0.75].map((o) => [t, o]))) {
+        await p.run(`(${from}.click(), true)`);
+        await p.until(`${from}.hasAttribute('aria-current') && !${two}.hasAttribute('aria-current')`);
+        await p.clean(`a name on two lines at ${scale}`);
+        // Both heights the actions have, and the row a part of a pixel down.
+        await p.run(`(${two}.parentElement.querySelector(':scope > .ra').style.height = '${tall}px', ${two}.style.paddingBlock = '${tall === 44 ? "12px" : ""}', ${two}.parentElement.style.top = '${off}px', ${two}.scrollIntoView({ block: 'center' }), true)`);
+        await p.run(LIST_STILL);
+        const over = await p.over(two, 12);
+        await p.run(`__hold(() => { ${two}.click(); })`);
+        await p.run(`__seek(0.3)`);
+        const clip = await p.run(`(() => { const r = ${two}.getBoundingClientRect(), s = getComputedStyle(${two}), plate = parseFloat(${two}.style.getPropertyValue('--_plate')) + 12; return { x: Math.ceil(r.left), y: Math.floor(r.top), width: Math.floor(r.width - plate) - 2, height: Math.ceil(r.height) + 1, on: s.maskImage !== 'none' }; })()`);
+        const shot = async () => (await sleep(120), (await p.page.screenshot({ clip: { x: clip.x, y: clip.y, width: clip.width, height: clip.height }, animations: "allow" })).toString("base64"));
+        // (A row the demo's own threads moved meanwhile says nothing: with the mask again, it is as it was.)
+        const masked = await shot();
+        await p.run(`(${two}.style.maskImage = 'none', true)`);
+        const bare = await shot();
+        await p.run(`(${two}.style.maskImage = '', true)`);
+        const moved = (await p.run(differ(masked, await shot()))).n > 0;
+        await p.run(`__let()`);
+        seen.push({ tall, off, over, on: clip.on, moved, ...(await p.run(differ(masked, bare))) });
+        await p.page.mouse.move(1, 1);
+      }
+      check(`a name on two lines at ${scale} device pixels to one: beside its actions as with no mask, wherever the row stands`, seen.filter((s) => !s.moved).length >= 6 && seen.every((s) => s.over && s.on && (s.moved || s.n === 0)), seen);
+      await p.clean(`a name on two lines at ${scale}, the last`);
+      await p.close(`a name on two lines at ${scale}`);
+      for (const row of [from, two]) cmd("thread.archive", { thread: /data-row-id="([^"]+)"/.exec(row)[1] });
+    }
+  });
+
+  await step("going somewhere, by the dock", async () => {
+    for (const mode of ["ink", "paper"]) {
+      const p = await open("phone", { mode });
+      const tab = (t) => `document.querySelector('.u-dock [data-tab="${t}"]')`;
+      await p.go({ project: null, screen: { kind: "none" } }, `!!${tab("needs")}`);
+      await p.forget();
+      const { n, got } = await p.strip(`dock ${mode}`, `${tab("needs")}.click();`, `(() => { const m = document.querySelector('[data-u-mark="mark"]'); if (!m) return null; const r = m.getBoundingClientRect(), d = document.querySelector('.u-dock').getBoundingClientRect(); return { left: r.left - d.left, tall: r.height, top: r.top - d.top, bg: getComputedStyle(m).backgroundColor }; })()`, { clip: `document.querySelector('.u-dock')` });
+      check(`dock ${mode}: the pill goes from Home to Inbox, 44px tall, 6px clear of the dock`, n > 0 && got.every((g) => g && Math.abs(g.tall - 44) < 0.5 && Math.abs(g.top - 6) < 0.5) && Math.abs(got[0].left - 6) < 1 && got.at(-1).left > 60 && got.every((g, i) => !i || g.left >= got[i - 1].left - 0.5), got);
+      lawful(`dock ${mode}`, await p.seen());
+      await p.clean(`dock ${mode}`);
+      // As it lands, the pill on its way and the tab's own are one shape: no pixel of either end changes.
+      for (const to of ["home", "needs"]) {
+        await sleep(400);
+        const r = await p.run(`(() => { const r = ${tab(to)}.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom }; })()`);
+        // Each corner alone: the icon, the name and the count between them have their own motion.
+        const ends = [r.left - 2, r.right - 20].flatMap((x) => [r.top, r.bottom - 22].map((y) => ({ x: Math.floor(x), y: Math.floor(y), width: 22, height: 22 })));
+        const shoot = async () => {
+          const got = [];
+          for (const clip of ends) got.push((await p.page.screenshot({ clip, animations: "allow" })).toString("base64"));
+          return got;
+        };
+        await p.run(`__hold(() => { ${tab(to)}.click(); })`);
+        await p.run(`__seek(0.9999)`);
+        const on = await p.run(`!!document.querySelector('[data-u-mark="mark"]')`);
+        await sleep(150);
+        const last = await shoot();
+        await p.run(`__let()`);
+        await p.until(`${CLEAN}.ok`, 3000);
+        await sleep(400);
+        const rest = await shoot();
+        const off = await p.run(`(async () => { const read = async (d) => { const m = await createImageBitmap(await (await fetch('data:image/png;base64,' + d)).blob()); const c = document.createElement('canvas'); c.width = m.width; c.height = m.height; const x = c.getContext('2d'); x.drawImage(m, 0, 0); return x.getImageData(0, 0, m.width, m.height).data; }; const out = []; const all = ${J(last.map((l, i) => [l, rest[i]]))}; for (const [a, b] of all) { const [x, y] = [await read(a), await read(b)]; let n = 0; for (let i = 0; i < x.length; i += 4) if ([0, 1, 2].some((k) => Math.abs(x[i + k] - y[i + k]) > 6)) n++; out.push(n); } return out; })()`);
+        check(`dock ${mode}, ${to}: a capsule on its way and at rest, no corner changes as it lands`, on && off.every((n) => n <= 3), { on, off });
+      }
+      await p.close(`dock ${mode}`);
+    }
+  });
+
   await step("a message sent", async () => {
     const p = await open("phone");
     const RTE = `document.querySelector('.th form.comp .rte')`;
@@ -329,11 +588,22 @@ try {
     await p.press(RTE);
     // The tap puts the keyboard up on a device; here the field is given the focus the tap asked for.
     await p.run(`(${RTE}.focus(), true)`);
+    // Into no turn: held at the top, its own entrance (`me-in`), nothing of the engine's. Into the turn that then runs:
+    // at the end, its bubble grows.
+    await p.page.keyboard.type("show me a long stream 600");
+    await p.until(`!${RTE}.hasAttribute('data-empty')`, 3000);
+    await p.forget();
+    await p.press(`document.querySelector('.th form.comp .snd')`);
+    await p.until(`!!document.querySelector('.th .msgs > article.me.me-in')`, 5000).catch(() => null);
+    await sleep(500);
+    const top = await p.seen();
+    check("sent: held at the top, the engine plays nothing on it", !top.some((a) => /\bme\b/.test(a.on)), top);
+    await p.run(`(${RTE}.focus(), true)`);
     await p.page.keyboard.type("Ship it when it is green.");
     await p.until(`!${RTE}.hasAttribute('data-empty')`, 3000);
     await p.forget();
     await p.press(`document.querySelector('.th form.comp .snd')`);
-    await p.until(`window.__n9d.some((a) => /me-snt/.test(a.on))`, 5000).catch(() => null);
+    await p.until(`window.__n9d.some((a) => /\\bme-b\\b/.test(a.on))`, 5000).catch(() => null);
     await sleep(500);
     const seen = await p.seen();
     check("sent: the bubble grows once", seen.filter((a) => /\bme\b/.test(a.on)).length === 1, seen);

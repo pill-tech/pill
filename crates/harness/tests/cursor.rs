@@ -33,6 +33,7 @@ fn request(prompt: &str) -> RunRequest {
     RunRequest {
         mcp: None,
         prompt: prompt.into(),
+        prompt_prefix: None,
         harness: None,
         model: None,
         reasoning: None,
@@ -204,6 +205,7 @@ async fn model_switch_mid_session_sends_catalog_defaults() {
                     steer
                         .send(SteerMessage {
                             prompt: "switch".into(),
+                            prompt_prefix: None,
                             message_id: None,
                             attachments: Vec::new(),
                             config: Some(Box::new(next.clone())),
@@ -440,6 +442,7 @@ async fn steer_after_done_becomes_the_next_turn() {
                     steer
                         .send(SteerMessage {
                             prompt: "follow up".into(),
+                            prompt_prefix: None,
                             message_id: None,
                             attachments: Vec::new(),
                             config: None,
@@ -594,6 +597,7 @@ async fn followup_crash_is_not_hidden_by_a_previous_completed_turn() {
                     steer
                         .send(SteerMessage {
                             prompt: "follow up".into(),
+                            prompt_prefix: None,
                             message_id: None,
                             attachments: Vec::new(),
                             config: None,
@@ -652,6 +656,7 @@ async fn steering_spam_preserves_every_turn_in_order_and_closes_cleanly() {
                 steer
                     .send(SteerMessage {
                         prompt: format!("ITEM-{n}"),
+                        prompt_prefix: None,
                         message_id: None,
                         attachments: Vec::new(),
                         config: None,
@@ -723,6 +728,7 @@ async fn cancelling_a_native_steering_burst_stops_without_starting_another_turn(
             steer
                 .send(SteerMessage {
                     prompt: format!("LIVE-STEER-{n}"),
+                    prompt_prefix: None,
                     message_id: None,
                     attachments: Vec::new(),
                     config: None,

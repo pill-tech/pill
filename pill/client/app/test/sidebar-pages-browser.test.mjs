@@ -38,6 +38,11 @@
 //  13. nothing of a View runs while the port's `message` is dispatched (when `window.event` is that message and its
 //      `target` the bootstrap's port): a reply's `.then`, a `Map.prototype` method of its own and a `MutationObserver`
 //      on `<html>` woken by the app's tokens and pick never see the port, and a wipe after is still told as `reset`.
+//  14. the tone of a kit table's row pointed at or chosen (kit.css) is painted on that row alone, on a phone, a desk and
+//      in a narrow pane, left to right and right to left, and a press on the row still chooses it. WebKit before 26.4
+//      places nothing against a table's row and filled the page under the table: only a run there (Playwright 1.58 or
+//      older, WebKit 26.0) shows that fault, a newer one passes without the kit's rules for it. The cells' soft corners
+//      there cut nothing of the words: a card is drawn as with none, and a cell of two lines keeps all of them.
 //
 // Part of `npm test`'s browser lane: Chromium, the headless Chrome `CHROME` names, driven by the app's playwright-core
 // (playwright-launch.mjs). Alone: `CHROME=<headless Chrome> node --test test/sidebar-pages-browser.test.mjs`; with
@@ -51,6 +56,7 @@ import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { decodePng } from "./deliverables-chip-probe.mjs";
 import { BROWSER, launchBrowser } from "./playwright-launch.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -1033,4 +1039,154 @@ test("13. nothing of a View runs while the port's message is dispatched: window.
   assert.equal(s.faults.length, 1);
   assert.equal(s.faults[0].kind, "navigation");
   assert.equal(s.faults[0].detail, "the page reset its document", "told by its bootstrap over its own port");
+});
+
+test("14. a table row's tone, pointed at or chosen, is painted on that row alone, on a phone, a desk and in a narrow pane", async () => {
+  const [name, a, b, c] = [{ key: "name", label: "Campaign" }, { key: "a", label: "Runs", num: true }, { key: "b", label: "Cost", num: true }, { key: "c", label: "Clicks", num: true, prio: 2 }];
+  const rows = ["Autumn", "Winter", "Spring"].map((name, i) => ({ id: String(i + 1), name, a: 12 + i, b: 340 + i, c: 5600 + i }));
+  // Each table with a last column a narrow page leaves out: the tone ends past the last one shown.
+  const several = [name, a, b, c];
+  const one = [name, a, c];
+  // `gridDir`: the table's own direction, where it is not its page's.
+  for (const [frame, pointer, width, height, dir, columns, display, gridDir] of [
+    ["phone", "coarse", 390, 844, "ltr", several, "table-row"],
+    ["phone", "coarse", 390, 844, "rtl", several, "table-row"],
+    ["phone", "coarse", 390, 844, "ltr", one, "grid"],
+    ["desk", "fine", 1200, 800, "ltr", several, "table-row"],
+    ["desk", "fine", 1200, 800, "rtl", several, "table-row"],
+    ["desk", "fine", 1200, 800, "rtl", several, "table-row", "ltr"],
+    ["desk", "fine", 1200, 800, "rtl", several, "table-row", "auto"],
+    ["desk", "fine", 700, 800, "ltr", one, "table-row"],
+    ["desk", "fine", 540, 800, "ltr", several, "table-row"],
+    ["desk", "fine", 540, 800, "ltr", one, "grid"],
+  ]) {
+    const at = `${BROWSER} ${frame} ${width} ${dir}${gridDir ? ` (table ${gridDir})` : ""} ${columns.length - 2} shown`;
+    const own = await browser.newPage({ viewport: { width, height } });
+    try {
+      await own.goto(base);
+      await until(() => own.evaluate(() => window.hostReady === true), 10000, "the host page");
+      const html = `<main class="u-page" data-layout="full" dir="${dir}"><div id="grid"${gridDir ? ` dir="${gridDir}"` : ""}></div></main><script>pill.ui.dataGrid(document.getElementById("grid"), ${JSON.stringify({ label: "Campaigns", key: "id", columns, rows })}); pill.ready();</script>`;
+      await own.evaluate(([h, theme]) => {
+        window.mountIt("tone", h, { theme });
+        document.getElementById("tone").style.cssText = "position: fixed; inset: 0";
+        document.querySelector("#tone iframe").style.cssText = "display: block; width: 100%; height: 100%; border: 0";
+      }, [html, { mode: "dark", frame, pointer, safeB: 0, kb: 0 }]);
+      await until(() => own.evaluate(() => window.stateOf("tone").ready), 10000, "the View");
+      const view = await (await own.$("#tone iframe")).contentFrame();
+      const row = await view.evaluate(() => {
+        const r = document.querySelector('[data-key="2"]');
+        const b = r.getBoundingClientRect();
+        return { left: b.left, right: b.right, top: b.top, bottom: b.bottom, display: getComputedStyle(r).display, width: innerWidth };
+      });
+      assert.deepEqual([row.display, row.width], [display, width], `${at}: how the row is drawn, the View as wide as the screen`);
+      const shot = async () => (await sleep(250), decodePng(await own.screenshot()));
+      const away = () => own.mouse.move(width / 2, height - 4);
+      const [x, y] = [(row.left + row.right) / 2, (row.top + row.bottom) / 2];
+      await away();
+      const plain = await shot();
+      assert.deepEqual([plain.w, plain.h], [width, height]);
+      // What a state paints: the box round every pixel it changes, and how much of that box it changes.
+      const painted = (img) => {
+        const out = { left: Infinity, top: Infinity, right: -1, bottom: -1, share: 0 };
+        let n = 0;
+        for (let j = 0; j < height; j++) for (let i = 0; i < width; i++) {
+          const [a, b] = [plain.at(i, j), img.at(i, j)];
+          if (a[0] === b[0] && a[1] === b[1] && a[2] === b[2]) continue;
+          n++;
+          out.left = Math.min(out.left, i);
+          out.right = Math.max(out.right, i + 1);
+          out.top = Math.min(out.top, j);
+          out.bottom = Math.max(out.bottom, j + 1);
+        }
+        out.share = n ? n / ((out.right - out.left) * (out.bottom - out.top)) : 0;
+        return out;
+      };
+      // The tone reaches 8px past the words at each end and 1px over the line above and below (kit.css, --_out).
+      const holds = (p, what) => {
+        console.log(`  ${at}: ${what} ${JSON.stringify(p)} row ${JSON.stringify(row)}`);
+        for (const [side, want] of [["left", row.left - 8], ["right", row.right + 8], ["top", row.top - 1], ["bottom", row.bottom + 1]]) assert.ok(Math.abs(p[side] - want) <= 1, `${at}: ${what}: the tone's ${side} is its row's, ${want}: ${JSON.stringify(p)}`);
+        assert.ok(p.share > 0.8, `${at}: ${what}: the tone fills its row: ${JSON.stringify(p)}`);
+      };
+      await own.mouse.move(x, y);
+      holds(painted(await shot()), "pointed at");
+      await own.mouse.click(x, y);
+      await away();
+      const chosen = await shot();
+      assert.deepEqual(await view.evaluate(() => [...document.querySelectorAll('[aria-selected="true"]')].map((r) => r.dataset.key)), ["2"], `${at}: the row pressed is the one chosen`);
+      holds(painted(chosen), "chosen");
+    } finally {
+      await own.close();
+    }
+  }
+
+  // The words: a lit row as drawn, and with its cells' corners square. A "j" and a "y" start in the corner. At 3x, a
+  // phone's own, where the least cut shows.
+  const words = ["autumn sale", "jig yearly plan", "yard jumble"].map((name, i) => ({ id: String(i + 1), name, sub: "jars, yearly", a: 12 + i, b: 340 + i, c: 5600 + i }));
+  const two = { ...name, sub: "sub" };
+  for (const [frame, pointer, width, height, columns, display] of [
+    ["phone", "coarse", 390, 844, one, "grid"],
+    ["phone", "coarse", 390, 844, [two, a, c], "grid"],
+    ["phone", "coarse", 390, 844, [two, a, b, c], "table-row"],
+    ["desk", "fine", 540, 800, one, "grid"],
+    ["desk", "fine", 1200, 800, [two, a, b, c], "table-row"],
+  ]) {
+    const at = `${BROWSER} ${frame} ${width} ${display}${columns[0].sub ? " two lines" : ""}`;
+    const own = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: 3 });
+    try {
+      await own.goto(base);
+      await until(() => own.evaluate(() => window.hostReady === true), 10000, "the host page");
+      const html = `<main class="u-page" data-layout="full"><div id="grid"></div></main><script>pill.ui.dataGrid(document.getElementById("grid"), ${JSON.stringify({ label: "Campaigns", key: "id", columns, rows: words })}); pill.ready();</script>`;
+      await own.evaluate(([h, theme]) => {
+        window.mountIt("words", h, { theme });
+        document.getElementById("words").style.cssText = "position: fixed; inset: 0";
+        document.querySelector("#words iframe").style.cssText = "display: block; width: 100%; height: 100%; border: 0";
+      }, [html, { mode: "dark", frame, pointer, safeB: 0, kb: 0 }]);
+      await until(() => own.evaluate(() => window.stateOf("words").ready), 10000, "the View");
+      const view = await (await own.$("#words iframe")).contentFrame();
+      const row = await view.evaluate(() => {
+        const r = document.querySelector('[data-key="2"]');
+        const b = r.getBoundingClientRect();
+        return { left: b.left, right: b.right, top: b.top, bottom: b.bottom, display: getComputedStyle(r).display, two: !!r.querySelector("td.u-dgrid-two") };
+      });
+      assert.deepEqual([row.display, row.two], [display, !!columns[0].sub], `${at}: how the row is drawn`);
+      const clip = { x: 0, y: Math.floor(row.top) - 2, width, height: Math.ceil(row.bottom - row.top) + 4 };
+      // The row's cells with these styles of their own, over the kit's.
+      const shot = async (css) => {
+        await view.evaluate((css) => { for (const td of document.querySelectorAll('[data-key="2"] > td')) td.style.cssText = css; }, css);
+        await sleep(250);
+        return decodePng(await own.screenshot({ clip }));
+      };
+      const keeps = async (what) => {
+        const drawn = await shot("");
+        const square = await shot("border-radius: 0");
+        const wordless = await shot("border-radius: 0; -webkit-text-fill-color: transparent");
+        await shot("");
+        // How far two pixels are apart, in levels of 255. Behind a letter the tone's own soft corner differs by one: a
+        // letter cut there, by tens and more.
+        const apart = (p, q) => Math.max(Math.abs(p[0] - q[0]), Math.abs(p[1] - q[1]), Math.abs(p[2] - q[2]));
+        const n = { words: 0, cut: 0, changed: 0 };
+        for (let j = 0; j < square.h; j++) for (let i = 0; i < square.w; i++) {
+          const s = square.at(i, j);
+          const off = apart(drawn.at(i, j), s);
+          if (off > 0) n.changed++;
+          if (apart(wordless.at(i, j), s) === 0) continue;
+          n.words++;
+          if (off > 2) n.cut++;
+        }
+        console.log(`  ${at}: ${what} ${JSON.stringify(n)}`);
+        assert.ok(n.words > 1000, `${at}: ${what}: the words are told apart: ${JSON.stringify(n)}`);
+        assert.equal(n.cut, 0, `${at}: ${what}: the corners cut the words: ${JSON.stringify(n)}`);
+        if (display === "grid") assert.equal(n.changed, 0, `${at}: ${what}: a card's cells have no corners: ${JSON.stringify(n)}`);
+      };
+      const [x, y] = [(row.left + row.right) / 2, (row.top + row.bottom) / 2];
+      await own.mouse.move(x, y);
+      await keeps("pointed at");
+      await own.mouse.click(x, y);
+      await own.mouse.move(width / 2, height - 4);
+      assert.equal(await view.evaluate(() => document.querySelector('[data-key="2"]').getAttribute("aria-selected")), "true", `${at}: chosen`);
+      await keeps("chosen");
+    } finally {
+      await own.close();
+    }
+  }
 });

@@ -90,6 +90,8 @@
     ],
     "test_args": ["--version"]
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "summary_line": "zizmor: static security audit of GitHub Actions workflows, actions, Dependabot and pre-commit configs; JSON/SARIF.",
     "recommend_when": "Use to audit CI for supply-chain risk: GitHub Actions workflows and actions for template injection, dangerous triggers, excessive permissions, unpinned uses and credential leaks. Not for application code (Opengrep) or dependency CVEs (OSV-Scanner).",

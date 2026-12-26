@@ -7,7 +7,7 @@
     "zdk",
     "help desk"
   ],
-  "version": "0.1.0",
+  "version": "0.2.0",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -294,6 +294,10 @@
   },
   "auth": {
     "flow": "oauth_pkce",
+    "permissions": {
+      "read_only": ["Read tickets and their comments", "Look up customers and organizations"],
+      "standard": ["Read tickets, customers and organizations", "Reply to, assign, change and delete tickets", "Add, change and delete users and organizations", "Reset passwords, end sessions and manage roles"]
+    },
     "fields": [
       {
         "name": "subdomain",
@@ -337,6 +341,132 @@
       "whoami"
     ]
   },
+  "triggers_policy": "enabled",
+  "triggers": [
+    {
+      "kind": "poll",
+      "id": "tickets.new",
+      "name": "New ticket",
+      "description": "A new ticket, from anyone and in any group. It reads the newest 100.",
+      "command_args": ["tickets", "list", "--sort-by", "id", "--sort-order", "desc", "--limit", "100", "--fields", "id,subject,status,priority,type,requester_id,assignee_id,group_id,organization_id,tags,via.channel,created_at,updated_at", "-o", "json"],
+      "poll_interval_secs": 60,
+      "cursor_field": "created_at",
+      "dedupe_key": "id",
+      "order": "newest_first",
+      "filter_fields": ["status", "priority", "type", "requester_id", "assignee_id", "group_id", "organization_id", "tags", "via.channel"],
+      "event_schema": {
+        "type": "object",
+        "required": ["id", "status", "created_at", "updated_at"],
+        "properties": {
+          "id": { "type": "integer" },
+          "subject": { "type": "string" },
+          "status": { "type": "string", "description": "new, open, pending, hold, solved or closed." },
+          "priority": { "type": ["string", "null"], "description": "low, normal, high or urgent." },
+          "type": { "type": ["string", "null"], "description": "problem, incident, question or task." },
+          "requester_id": { "type": "integer" },
+          "assignee_id": { "type": ["integer", "null"] },
+          "group_id": { "type": ["integer", "null"] },
+          "organization_id": { "type": ["integer", "null"] },
+          "tags": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "via": {
+            "type": "object",
+            "properties": {
+              "channel": { "type": "string" }
+            }
+          },
+          "created_at": { "type": "string" },
+          "updated_at": { "type": "string" }
+        }
+      },
+      "filter_script_supported": true
+    },
+    {
+      "kind": "poll",
+      "id": "tickets.updated",
+      "name": "Ticket updated",
+      "description": "A ticket is made, answered, assigned or changed in any way. It reads the 100 updated last.",
+      "command_args": ["tickets", "list", "--sort-by", "updated_at", "--sort-order", "desc", "--limit", "100", "--fields", "id,subject,status,priority,type,requester_id,assignee_id,group_id,organization_id,tags,via.channel,created_at,updated_at", "-o", "json"],
+      "poll_interval_secs": 60,
+      "cursor_field": "updated_at",
+      "dedupe_key": "id+updated_at",
+      "order": "newest_first",
+      "filter_fields": ["status", "priority", "type", "requester_id", "assignee_id", "group_id", "organization_id", "tags", "via.channel"],
+      "event_schema": {
+        "type": "object",
+        "required": ["id", "status", "created_at", "updated_at"],
+        "properties": {
+          "id": { "type": "integer" },
+          "subject": { "type": "string" },
+          "status": { "type": "string", "description": "new, open, pending, hold, solved or closed." },
+          "priority": { "type": ["string", "null"], "description": "low, normal, high or urgent." },
+          "type": { "type": ["string", "null"], "description": "problem, incident, question or task." },
+          "requester_id": { "type": "integer" },
+          "assignee_id": { "type": ["integer", "null"] },
+          "group_id": { "type": ["integer", "null"] },
+          "organization_id": { "type": ["integer", "null"] },
+          "tags": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "via": {
+            "type": "object",
+            "properties": {
+              "channel": { "type": "string" }
+            }
+          },
+          "created_at": { "type": "string" },
+          "updated_at": { "type": "string" }
+        }
+      },
+      "filter_script_supported": true
+    },
+    {
+      "kind": "poll",
+      "id": "ticket.commented",
+      "name": "New comment on a ticket",
+      "description": "A new public reply or internal note on one ticket. It reads the newest 100.",
+      "command_args": ["comments", "list", "{param:ticket}", "--sort-order", "desc", "--limit", "100", "--fields", "id,author_id,author.name,public,body,via.channel,created_at", "-o", "json"],
+      "poll_interval_secs": 30,
+      "cursor_field": "created_at",
+      "dedupe_key": "id",
+      "order": "newest_first",
+      "params": {
+        "ticket": {
+          "type": "integer",
+          "description": "The ticket's number.",
+          "required": true
+        }
+      },
+      "filter_fields": ["author_id", "author.name", "public", "via.channel"],
+      "event_schema": {
+        "type": "object",
+        "required": ["id", "author_id", "public", "body", "created_at"],
+        "properties": {
+          "id": { "type": "integer" },
+          "author_id": { "type": "integer" },
+          "author": {
+            "type": "object",
+            "properties": {
+              "name": { "type": ["string", "null"] }
+            }
+          },
+          "public": { "type": "boolean", "description": "False for an internal note." },
+          "body": { "type": "string" },
+          "via": {
+            "type": "object",
+            "properties": {
+              "channel": { "type": "string" }
+            }
+          },
+          "created_at": { "type": "string" }
+        }
+      },
+      "filter_script_supported": true
+    }
+  ],
   "agent_hints": {
     "summary_line": "Zendesk: search and read tickets, comments, users and organizations as the member; reply, update and assign on Standard.",
     "recommend_when": "Use for customer support in Zendesk: find or summarise tickets, read a conversation, look up a customer or organization, draft or send a reply, add an internal note, assign or solve. Not for Intercom, Front, Help Scout or Zoho Desk.",

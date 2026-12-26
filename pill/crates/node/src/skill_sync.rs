@@ -66,6 +66,8 @@ pub const CACHE_KEPT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 pub const CACHE_MAX_BYTES: u64 = 512 * 1024 * 1024;
 /// How long a stage a fetch left (one that stopped part way) is kept.
 pub const STAGE_KEPT: Duration = Duration::from_secs(10 * 60);
+/// How often the cache is swept with nothing fetched.
+const SWEEP_EVERY: Duration = Duration::from_secs(60 * 60);
 /// How long laying out one turn's skills may wait on the hub, all of them
 /// together: past it, those not fetched yet are left out of that turn.
 pub const LAY_OUT_WITHIN: Duration = Duration::from_secs(30);
@@ -246,6 +248,11 @@ impl Cache {
         Ok((dir, fetched > 0))
     }
 
+    /// Whether [`Cache::sweep`] would look now, not swept in the last hour.
+    fn sweep_due(&self) -> bool {
+        self.swept.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_none_or(|at| at.elapsed() >= SWEEP_EVERY)
+    }
+
     /// Lets go of the bundles no turn used for [`CACHE_KEPT`], of stages a
     /// fetch left more than [`STAGE_KEPT`] ago, and of the bundles used
     /// longest ago while the cache holds more than [`CACHE_MAX_BYTES`]: at
@@ -254,7 +261,7 @@ impl Cache {
     pub fn sweep(&self, now: bool) {
         {
             let mut swept = self.swept.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !now && swept.is_some_and(|at| at.elapsed() < Duration::from_secs(60 * 60)) {
+            if !now && swept.is_some_and(|at| at.elapsed() < SWEEP_EVERY) {
                 return;
             }
             *swept = Some(std::time::Instant::now());
@@ -631,8 +638,19 @@ pub fn shares_folder(paths: &crate::harness_tools::Paths, row: &crate::store::Th
 /// and is not given now is taken away; once the hub gives turns their
 /// skills, so is what the node linked of its own skills before. Never stops
 /// the turn.
+///
+/// A turn given none, with none left to take away ([`nothing_to_lay_out`]),
+/// is done at once: the disk is looked at, nothing is locked or waited for.
 pub async fn lay_out(node: &Arc<Node>, row: &crate::store::ThreadRow, skills: &[ResolvedSkill]) -> LayOutResult {
     use futures::StreamExt;
+    if skills.is_empty() && nothing_to_lay_out(row, &node.shared.settings(), &node.shared.config.paths(), node.shared.is_sandbox_server(), node.shared.hub_skills()) {
+        // The cache is still swept in its time, the turn not waiting on it.
+        if node.skill_cache.sweep_due() {
+            let node = node.clone();
+            tokio::task::spawn_blocking(move || node.skill_cache.sweep(false));
+        }
+        return LayOutResult::default();
+    }
     let deadline = tokio::time::Instant::now() + LAY_OUT_WITHIN;
     let got: Vec<((ResolvedSkill, Option<PathBuf>), bool)> = futures::stream::iter(skills.iter().cloned())
         .map(|skill| async move {
@@ -673,6 +691,16 @@ pub async fn lay_out(node: &Arc<Node>, row: &crate::store::ThreadRow, skills: &[
             LayOutResult::default()
         }
     }
+}
+
+/// Whether a turn of `row` given no skill has nothing to do on the disk:
+/// its working folder is its alone, and none laid out or linked before is
+/// left in any place they may be ([`crate::harness_tools::no_skills_left`]).
+/// Looked for anew each turn, so what an earlier turn (or an earlier run of
+/// the node) laid out is always taken away. Never of a thread that shares
+/// its folder: its own folder of skills is made each turn.
+fn nothing_to_lay_out(row: &crate::store::ThreadRow, settings: &pill_proto::wire::Settings, paths: &crate::harness_tools::Paths, sandbox_server: bool, hub_skills: bool) -> bool {
+    !shares_folder(paths, row, sandbox_server) && crate::harness_tools::no_skills_left(settings, &row.harness, Path::new(&row.folder), row.thread.as_str(), paths, hub_skills)
 }
 
 /// The Antigravity sessions `thread` ran, by their ids. None when they

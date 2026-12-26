@@ -69,6 +69,8 @@
       }
     ]
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "reference_lookup",
   "agent_hints": {
     "summary_line": "Figma (read-only MCP): get_figma_data reads a file or node's layout, styles, text and components from a Figma link.",
     "recommend_when": "Use when the member shares a Figma link and wants it built or described: read a frame's layout, spacing, colors, type, text and component structure. Read-only; never edits Figma. Not for linking components to code (Figma Code Connect).",

@@ -72,11 +72,17 @@ pub(crate) const MESSAGES_TRIGGER: &str = "messages.new";
 /// late (delivered on reconnect, sent while the phone was offline) is
 /// still passed on, once, by its id.
 pub(crate) const TAIL_REWIND_SECS: i64 = 10 * 60;
+/// How often the trigger reads the store while its reads work: a message
+/// is passed on within a few seconds of the sync storing it. A read is
+/// local and takes no lock, so it never waits on WhatsApp; one that fails
+/// waits at the trigger's own interval, as any poll does.
+pub(crate) const TAIL_EVERY: Duration = Duration::from_secs(2);
 /// The most pages of new messages one read of the store takes (the
 /// manifest's `--limit` each); past them, the rest is read next time.
 pub(crate) const TAIL_PAGES_MOST: usize = 10;
-/// The most LIDs one `contacts resolve` is asked for.
-const RESOLVE_MOST: usize = 64;
+/// The most LIDs one `contacts resolve` is asked for; more are asked for in
+/// as many runs as it takes.
+pub(crate) const RESOLVE_MOST: usize = 64;
 /// What the sync said last, kept to tell why it ended.
 const STDERR_TAIL: usize = 4096;
 /// How long a run waits for the sync to make way.
@@ -769,15 +775,14 @@ pub(crate) fn primed_cursor() -> String {
     utc_text(crate::node::now_ms().div_euclid(1000) + TAIL_REWIND_SECS)
 }
 
-/// The LIDs (`…@lid`) events name as their chat or sender, at most
-/// [`RESOLVE_MOST`].
+/// The LIDs (`…@lid`) events name as their chat or sender, each once.
 pub(crate) fn lids(events: &[Value]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
+    let mut known = std::collections::HashSet::new();
     for event in events {
         for field in ["chat_jid", "sender_jid"] {
             if let Some(jid) = event.get(field).and_then(Value::as_str).filter(|jid| jid.ends_with("@lid"))
-                && !out.iter().any(|seen| seen == jid)
-                && out.len() < RESOLVE_MOST
+                && known.insert(jid)
             {
                 out.push(jid.to_owned());
             }
@@ -787,17 +792,19 @@ pub(crate) fn lids(events: &[Value]) -> Vec<String> {
 }
 
 /// What `wacli --json contacts resolve` printed: each LID to its
-/// phone-number JID, where the session knows it.
-pub(crate) fn resolutions(stdout: &str) -> BTreeMap<String, String> {
+/// phone-number JID, where the session knows it (one it does not is listed
+/// with `resolved: false`, and is no failure). None where it printed no
+/// answer at all.
+pub(crate) fn resolutions(stdout: &str) -> Option<BTreeMap<String, String>> {
     let mut out = BTreeMap::new();
-    let Ok(page) = serde_json::from_str::<Value>(stdout.trim()) else { return out };
+    let page = serde_json::from_str::<Value>(stdout.trim()).ok().filter(|page| page.is_object() && page.get("success").and_then(Value::as_bool) != Some(false))?;
     for found in page.get("data").and_then(Value::as_array).into_iter().flatten() {
         let (Some(lid), Some(jid)) = (found.get("lid").and_then(Value::as_str), found.get("jid").and_then(Value::as_str)) else { continue };
         if found.get("resolved").and_then(Value::as_bool) == Some(true) && lid.ends_with("@lid") && jid.ends_with("@s.whatsapp.net") {
             out.insert(lid.to_owned(), jid.to_owned());
         }
     }
-    out
+    Some(out)
 }
 
 /// Each event's LID chat or sender put as its phone-number JID, the LID
@@ -912,7 +919,12 @@ mod tests {
         let found = resolutions(&json!({"success": true, "data": [
             {"input": "111@lid", "jid": "15551234567@s.whatsapp.net", "phone": "15551234567", "lid": "111@lid", "resolved": true},
             {"input": "999@lid", "lid": "999@lid", "resolved": false},
-        ]}).to_string());
+        ]}).to_string()).expect("an answer");
+        assert_eq!(found.len(), 1, "one it cannot match is no failure");
+        assert_eq!(resolutions(r#"{"success":true,"data":null}"#), Some(BTreeMap::new()));
+        for none in ["", "panic: x", "[]", r#"{"success":false,"error":"locked"}"#] {
+            assert_eq!(resolutions(none), None, "{none:?}");
+        }
         apply_resolutions(&mut events, &found);
         assert_eq!(events[1]["chat_jid"], "15551234567@s.whatsapp.net");
         assert_eq!(events[1]["chat_lid"], "111@lid");

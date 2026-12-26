@@ -167,7 +167,8 @@ const TRAY_MEASURE = `(() => {
     pointer,
     box: box(p),
     fills: Math.abs(p.getBoundingClientRect().height - innerHeight) <= 1,
-    hOverflow: document.scrollingElement.scrollWidth > innerWidth + 1 || p.scrollWidth > p.clientWidth + 1,
+    // Its body scrolls by itself, so what is too wide in it is never seen on the page or on the popover.
+    hOverflow: [document.scrollingElement, p, p.querySelector('.tpop-body')].some((e) => e.scrollWidth > e.clientWidth),
     dots: rowsOf('.tpop-dot').length,
     chips: rowsOf('.tpop-chip, .tpop-tag').length,
     midDots: (p.innerText.match(/\\u00b7/g) ?? []).length,
@@ -196,7 +197,7 @@ const TRAY_MEASURE = `(() => {
     chevrons: rowsOf('.tpop-chev, .tpop-sel-ic').map((svg) => Math.round(svg.getBoundingClientRect().width)),
     mode: document.documentElement.dataset.mode,
     wide: [...document.querySelectorAll('body *')].filter((e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.right > innerWidth + 1; }).slice(0, 8).map((e) => e.tagName.toLowerCase() + (typeof e.className === 'string' && e.className ? '.' + e.className.split(' ').join('.') : '') + ' ' + Math.round(e.getBoundingClientRect().right)),
-    scroll: [document.scrollingElement.scrollWidth, innerWidth, p.scrollWidth, p.clientWidth],
+    scroll: [document.scrollingElement, p, p.querySelector('.tpop-body')].map((e) => [e.scrollWidth, e.clientWidth]),
     ring: (() => { const a = document.activeElement; return a && a !== document.body ? getComputedStyle(a).outlineStyle !== 'none' && parseFloat(getComputedStyle(a).outlineWidth) > 0 : false; })(),
   };
 })()`;

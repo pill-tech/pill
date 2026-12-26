@@ -84,6 +84,8 @@ export const ROSTER_ORDER: readonly string[] = [
 // ------------------------------------------------------------------ words (4)
 
 export const LEVEL_WORD: Readonly<Record<Level, string>> = { read_only: "Read-only", standard: "Standard", admin: "Admin" };
+/** What a level lets agents do, where the manifest has no words of its own (`permissionsFor`). */
+export const CAN: Readonly<Record<Level, string>> = { read_only: "Reads only", standard: "Reads and makes changes", admin: "Also changes settings and members" };
 export const levelWord = (l: string | undefined): string => LEVEL_WORD[l as Level] ?? "";
 export const lowLevel = (l: string | undefined): string => levelWord(l).toLowerCase();
 export const rankOf = (l: string | undefined): number => LEVELS.indexOf(l as Level);
@@ -193,8 +195,16 @@ export function customHostOf(m: RawManifest): boolean {
 }
 
 function triggersOf(m: RawManifest): Trigger[] {
-  return (m.triggers ?? []).map((t) => ({ id: t.id, name: t.name, how: t.kind === "stream" ? "stream" : "poll", every: t.kind === "stream" ? undefined : Number(t.poll_interval_secs ?? 30) }));
+  return (m.triggers ?? [])
+    .filter((t) => !t.subscription_only)
+    .map((t) => ({ id: t.id, name: t.name, how: t.kind === "stream" ? "stream" : "poll", every: t.kind === "stream" ? undefined : Number(t.poll_interval_secs ?? 30), ...(Object.values(t.params ?? {}).some((p) => p.required) ? { asks: true } : {}) }));
 }
+
+/**
+ * The triggers its page lists. The routine sheet asks for no parameter, so one that needs any could only be refused
+ * there: an agent sets those up. They stay in `triggers`, by which a routine already on one is named.
+ */
+export const listedTriggers = (e: Pick<Entry, "triggers">): Trigger[] => e.triggers.filter((t) => !t.asks);
 
 /** A manifest as the catalog's entry (6.7 rule 1). */
 export function toEntry(m: RawManifest): Entry | null {

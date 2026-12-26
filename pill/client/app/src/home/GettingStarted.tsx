@@ -15,7 +15,8 @@ import { useModel } from "../model";
 import { plainWords } from "../shell/refusals";
 import { syncSettled, useSteady } from "../shell/hub";
 import { installedHarnesses, known, squash } from "./installedHarnesses";
-import { runnable } from "../settings/harnessAuth";
+import { runsNow } from "../settings/harnessAuth";
+import { routingRead } from "../settings/sourcesOn";
 import { useAuthOf } from "../settings/Auth";
 import type { OnboardingStep } from "../onboarding/data";
 import { openOnboarding } from "../onboarding/parts";
@@ -68,8 +69,9 @@ function useSteps(): Steps {
   };
   const workspace = useRows("workspace", () => ({ kind: "workspace" }));
   const pillRouter = () => (workspace()[0]?.pill_router as Row | undefined) ?? null;
-  const { authOf } = useAuthOf(accounts, () => workspace()[0]?.routing, pillRouter);
-  const ready = () => added().filter((h) => runnable(authOf(str(h.name)), pillRouter()));
+  const routing = () => routingRead(workspace()[0]?.routing);
+  const { authOf } = useAuthOf(accounts, routing, pillRouter);
+  const ready = () => added().filter((h) => runsNow(str(h.name), accounts(), routing(), authOf(str(h.name)), pillRouter()));
   return { added, ready, installed, busy, whyFor: (key) => (why()?.key === key ? why()!.text : null), addHarness };
 }
 

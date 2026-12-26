@@ -288,12 +288,18 @@ for (const [name, shell] of SHELLS) {
     }
   });
 
-  test(`boat-rust-env.sh (${name}): under 5 GiB of disk free it ends 1 with nothing set up, under 20 it warns`, { skip }, () => {
+  test(`boat-rust-env.sh (${name}): under 5 GiB of disk free it ends 1 with no sccache, under 20 it warns`, { skip }, () => {
     const at = (disk, env = {}) => envJobs(shell, { meminfo: memTotal(16), cpus: "8", disk, env });
     let got = at(5 * GiB - 1);
     assert.equal(got.r.status, 1);
     assert.ok(!got.done, "set -e stops there");
     assert.match(got.r.stderr, /^boat-rust-env: 4 GiB free on the build's disk, under the 5 GiB .*\n$/);
+    // Without set -e it is `.` that ends 1, never the shell, which has cargo's jobs held if it goes on.
+    got = envJobs(shell, { meminfo: memTotal(16), cpus: "8", disk: 5 * GiB - 1, env: { PILL_SCCACHE: "1", ...R2_READ }, before: `set +e; . "$1"; echo "status=$?"; echo "jobs=$CARGO_BUILD_JOBS"; echo "wrapper=\${RUSTC_WRAPPER-unset}"; env > "$HOME/caller.env"; exit 7` });
+    assert.equal(got.r.status, 7, "the shell lives on");
+    assert.match(got.r.stdout, /^status=1$/m);
+    assert.deepEqual([got.jobs, got.wrapper, got.scLog], ["2", "unset", ""]);
+    assert.deepEqual(Object.keys(got.shell).filter((k) => k.startsWith("SCCACHE_R2_")), []);
     got = at(5 * GiB - 1, { PILL_PREFLIGHT: "0" });
     assert.ok(got.done && got.r.stderr === "", got.r.stderr);
     for (const [disk, warns] of [[5 * GiB, true], [20 * GiB - 1, true], [20 * GiB, false], ["lots", false], ["", false]]) {
@@ -763,6 +769,35 @@ for (const [name, shell] of SHELLS) {
     assert.equal(socket(READ), ways[0], "the same each time");
   });
 
+  test(`boat-rust-env.sh (${name}): sccache's socket is never put in a folder that is a link`, { skip }, () => {
+    // As another user could leave in /tmp. `id` says a uid of this test's own, so the real one's folder is not touched.
+    const uid = `9${process.pid}${name.length}`;
+    const at = `/tmp/pill-sccache-${uid}`;
+    const elsewhere = mkdtempSync(join(dir, "elsewhere-"));
+    chmodSync(elsewhere, 0o755);
+    const before = `id() { echo ${uid}; }`;
+    try {
+      for (const env of [READ, BUCKET, { PILL_SCCACHE: "1" }]) {
+        const what = JSON.stringify(env);
+        rmSync(at, { recursive: true, force: true });
+        const own = sc({ sccache: "exit 0", env, before }, `${what}, a folder of its own`);
+        assert.equal(own.wrapper, "sccache", what);
+        assert.ok(own.shell.SCCACHE_SERVER_UDS.startsWith(`${at}/`), what);
+        rmSync(at, { recursive: true });
+        symlinkSync(elsewhere, at);
+        const got = sc({ sccache: "exit 0", env, before }, `${what}, a link`);
+        assert.equal(got.wrapper, "unset", what);
+        assert.equal(got.shell.SCCACHE_SERVER_UDS, undefined, what);
+        assert.equal(got.scLog, "", `${what}: no server started`);
+        assert.match(got.r.stderr, /^boat-rust-env: sccache's server would not start .*; building without it\n$/, what);
+        assert.deepEqual(readdirSync(elsewhere), [], what);
+        assert.equal(statSync(elsewhere).mode & 0o777, 0o755, `${what}: the folder it names is left as it was`);
+      }
+    } finally {
+      rmSync(at, { recursive: true, force: true });
+    }
+  });
+
   test(`boat-rust-env.sh (${name}): with Pill's R2 keys, a server that will not start leaves the build to rustc`, { skip }, () => {
     const flags = `--remap-path-prefix=${realpathSync(REPO)}=/pill-src --remap-path-prefix=`;
     for (const env of [READ, { ...READ, PILL_SCCACHE: "1" }, { ...READ, RUSTC_WRAPPER: "sccache" }]) {
@@ -1194,13 +1229,30 @@ test("sccache-warm.yml: from main alone, its write keys never on a machine that 
   assert.match(steps("compile").at(-1), /id: packed\n/, "said once all of it is done");
   assert.doesNotMatch(jobs.compile, /always\(\)|cancelled\(\)|failure\(\)/, "and not when some of it failed");
   // A sandbox's keys: each build sources what a sandbox does, told to key as one, and no more.
-  assert.match(jobs.compile, /^ {6}PILL_SCCACHE: "1"\n {6}PILL_SCCACHE_REMAP: "1"$/m);
+  assert.match(jobs.compile, /^ {6}PILL_SCCACHE: "1"\n {6}PILL_SCCACHE_REMAP: "1"\n {6}PILL_GIT_SHA: ""$/m, "no commit in pill-hub, as with no .git");
+  assert.equal(text.match(/PILL_GIT_SHA/g).length, 1, "for the whole of compile, and nowhere else");
   const builds = steps("compile").filter((s) => /^\s+cargo /m.test(s));
   assert.equal(builds.length, 2);
+  // pill-hub by itself too: --workspace gives its dependencies, and ours, other keys. target/ goes in between, or cargo would not build again what the first left. Never its unit tests, too big for the runner.
+  assert.deepEqual(jobs.compile.match(/^ +(?:cargo|rm) .*$/gm).map((l) => l.trim()), [
+    "cargo check --locked --workspace --all-targets --keep-going",
+    "rm -rf target",
+    "cargo check --locked -p pill-hub",
+    "cargo test --locked -p pill-hub --test test_inventory --no-run",
+    "rm -rf target",
+    "cargo test --locked --workspace --exclude pill-hub --lib --no-run",
+  ]);
   for (const s of builds) assert.match(s, /^ {10}\. scripts\/boat-rust-env\.sh\n {10}\[ "\$\{RUSTC_WRAPPER:-\}" = sccache \] \|\| .*exit 1; \}\n {10}cargo /m);
   // sccache hashes CARGO_* but these; RUSTFLAGS would replace the flags that take the paths out.
   assert.deepEqual(text.match(/\bCARGO_(?!TARGET_DIR\b|BUILD_)\w+/g), null, "no CARGO_* a sandbox would not have");
   assert.doesNotMatch(text, /RUSTFLAGS/);
+});
+
+test("pill-hub's generated code names no path of the checkout, which sccache would key it by", () => {
+  const build = readFileSync(join(PILL_ROOT, "crates/hub/build.rs"), "utf8").split("\n").filter((l) => !/^\s*\/\//.test(l)).join("\n");
+  assert.match(build, /join\("embedded_integrations\.rs"\)/);
+  assert.match(build, /join\("stock_views\.rs"\)/);
+  assert.doesNotMatch(build, /\benv!\(|include_(?:str|bytes)!/);
 });
 
 // --- offbox-verify.sh build ---
@@ -1208,7 +1260,7 @@ test("sccache-warm.yml: from main alone, its write keys never on a machine that 
 // offbox-verify.sh and boat-rust-env.sh in a tree of their own, run as `build`
 // on a fake 15.6 GiB, 8 CPU box: cargo and npm are fakes, cargo logging the
 // CARGO_BUILD_JOBS and arguments of each call.
-function verifyBuild({ uname = "Linux", env: extra = {} } = {}) {
+function verifyBuild({ uname = "Linux", disk = 100 * GiB, fails = false, env: extra = {} } = {}) {
   const run = mkdtempSync(join(dir, "verify-"));
   const put = (rel, body, mode = 0o644) => {
     mkdirSync(dirname(join(run, rel)), { recursive: true });
@@ -1222,12 +1274,18 @@ function verifyBuild({ uname = "Linux", env: extra = {} } = {}) {
   put("shims/uname", `#!/bin/sh\necho ${uname}\n`, 0o755);
   put("shims/nproc", "#!/bin/sh\necho 8\n", 0o755);
   put("shims/npm", "#!/bin/sh\n", 0o755);
+  put("shims/df", `#!/bin/sh\necho head; echo "none 0 0 ${disk} 0% /"\n`, 0o755);
   put("shims/cargo", '#!/bin/sh\necho "jobs=${CARGO_BUILD_JOBS-unset} $*" >> "$HOME/cargo.log"\n', 0o755);
   const none = join(run, "none");
   const r = spawnSync(BASH, [join(run, "pill/e2e/scripts/offbox-verify.sh"), "build"], {
     encoding: "utf8",
     env: { PATH: `${join(run, "shims")}:${process.env.PATH}`, HOME: run, PILL_BOAT_MEMINFO: join(run, "meminfo"), PILL_BOAT_CGROUP_MEM_MAX: none, PILL_BOAT_SHM: none, PILL_BOAT_MOUNTS: none, ...extra },
   });
+  if (fails) {
+    assert.equal(r.status, 1, r.stderr);
+    assert.ok(!existsSync(join(run, "cargo.log")), "no cargo ran");
+    return { err: r.stderr };
+  }
   assert.equal(r.status, 0, r.stderr);
   const builds = readFileSync(join(run, "cargo.log"), "utf8").split("\n").filter((l) => / build /.test(l));
   assert.equal(builds.length, 3, "every release build ran");
@@ -1243,6 +1301,33 @@ test("offbox-verify.sh build holds cargo's jobs to the memory on Linux, a caller
   assert.deepEqual(verifyBuild({ env: { CARGO_BUILD_JOBS: "6" } }).jobs, ["jobs=6"], "the caller's");
   // Sized for a check earlier in the same shell: a release build's own count, not that.
   assert.deepEqual(verifyBuild({ env: { PILL_CARGO_BUILD_MODE: "check", CARGO_BUILD_JOBS: "8", PILL_CARGO_BUILD_JOBS_AUTO: "8" } }).jobs, ["jobs=2"], "check's count is not a release's");
+  // A full disk stops it before cargo, unless the caller's PILL_PREFLIGHT=0 says to go on.
+  assert.match(verifyBuild({ disk: 5 * GiB - 1, fails: true }).err, /under the 5 GiB a build needs/);
+  assert.deepEqual(verifyBuild({ disk: 5 * GiB - 1, env: { PILL_PREFLIGHT: "0" } }).jobs, ["jobs=2"]);
   // Not Linux: cargo's own default.
   assert.deepEqual(verifyBuild({ uname: "Darwin" }).jobs, ["jobs=unset"], "a Mac");
+});
+
+// --- home-rust run ---
+
+test("home-rust run hands the caller's PILL_PREFLIGHT to the VM's build, 1 unless set, and nothing but 0 or 1", { skip: !BASH && "bash is not installed" }, () => {
+  // A stand-in ssh: keeps the script each call would run on the VM, and says the run ended 0.
+  const ssh = join(dir, "home-ssh");
+  writeFileSync(ssh, `#!/bin/sh\nfor a in "$@"; do last=$a; done\nprintf '%s\\n' "$last" >> "$HOME/ssh.log"\ncase "$last" in *.rc*gone*) echo 0 ;; esac\n`);
+  chmodSync(ssh, 0o755);
+  const run = (env) => {
+    const home = mkdtempSync(join(dir, "home-"));
+    const r = spawnSync(BASH, [join(PILL_ROOT, "scripts/home-rust"), "run", "vm1", "cargo", "clean"], { encoding: "utf8", env: { PATH: process.env.PATH, HOME: home, PILL_HOME_BUILDER_SSH: ssh, PILL_HOME_BUILDER_HOST: "vm.invalid", PILL_HOME_BUILDER_POLL_S: "0", ...env } });
+    const log = join(home, "ssh.log");
+    return { r, sent: existsSync(log) ? readFileSync(log, "utf8").replace(/\\/g, "") : "" };
+  };
+  for (const [env, want] of [[{}, 1], [{ PILL_PREFLIGHT: "0" }, 0], [{ PILL_PREFLIGHT: "1" }, 1]]) {
+    const { r, sent } = run(env);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(sent, new RegExp(`export PILL_PREFLIGHT=${want} PILL_SCCACHE=1 .*boat-rust-env\\.sh && cargo clean`));
+  }
+  const bad = run({ PILL_PREFLIGHT: "0; reboot" });
+  assert.notEqual(bad.r.status, 0);
+  assert.match(bad.r.stderr, /PILL_PREFLIGHT is 0 or 1/);
+  assert.doesNotMatch(bad.sent, /reboot/);
 });

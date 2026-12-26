@@ -42,6 +42,7 @@ async fn main() {
                  Then reply with the word finished.'. Wait for it with \
                  get_command_or_subagent_output and tell me its result."
             .into(),
+        prompt_prefix: None,
         harness: None,
         model: None,
         reasoning: None,

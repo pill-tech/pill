@@ -89,6 +89,10 @@
   },
   "auth": {
     "flow": "remote_mcp_oauth",
+    "permissions": {
+      "read_only": ["Read card expenses, cards and spend limits", "Read cash accounts, vendors and trips", "Read accounting records and fields", "See people, departments, locations and legal entities"],
+      "standard": ["Read people, spend, bills, cash and accounting records", "Approve or reject expenses and reimbursements", "Issue, change and cancel cards", "Create and change spend limits", "Change accounting records and fields"]
+    },
     "remote_mcp_oauth": {
       "registration": "dcr",
       "scopes": {

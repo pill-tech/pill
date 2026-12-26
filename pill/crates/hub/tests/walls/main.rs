@@ -9,6 +9,7 @@ mod common;
 
 mod confinement_matrix;
 mod direct_authority;
+mod local_key_gate;
 mod scope;
 mod sealed_ask_parts_reads;
 mod sealed_ask_routine_trigger;

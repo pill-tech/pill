@@ -115,8 +115,10 @@ box() { # <case>
   root="$tmp/$c/repo"
   local b="$tmp/$c/bin" t
   mkdir -p "$b" "$tmp/$c/home" "$tmp/$c/llvm" "$root/pill/scripts/ci" "$root/pill/crates/node" "$root/pill/desktop/scripts"
-  for t in bash sh env dirname mkdir sed head awk cut grep cat cp ln chmod mktemp rm diff git tee; do ln -s "$(command -v "$t")" "$b/$t"; done
-  cp "$here/ci/check-windows-msvc.sh" "$here/ci/setup-rust.sh" "$here/ci/apt-install.sh" "$root/pill/scripts/ci/"
+  for t in bash sh env dirname mkdir sed head awk cut grep cat cp ln chmod mktemp rm diff git tee uname sha256sum; do ln -s "$(command -v "$t")" "$b/$t"; done
+  cp "$here/ci/check-windows-msvc.sh" "$here/ci/apt-install.sh" "$root/pill/scripts/ci/"
+  # setup-rust.sh pins the real rustup-init: here, the stand-in's own sum.
+  sed "s/sum=[0-9a-f]\{64\}/sum=$(sha256sum "$kit/init" | cut -d' ' -f1)/" "$here/ci/setup-rust.sh" >"$root/pill/scripts/ci/setup-rust.sh"
   : >"$root/Cargo.toml"; : >"$root/pill/Cargo.toml"; : >"$root/pill/desktop/Cargo.toml"
   printf '[toolchain]\n# The pin.\nchannel = "1.2.3"\ncomponents = ["rustfmt", "clippy"]\n' >"$root/rust-toolchain.toml"
   printf '#!/bin/sh\nexit 0\n' | exe "$root/pill/desktop/scripts/placeholders.sh"
@@ -127,11 +129,11 @@ box() { # <case>
   for t in cargo rustc; do
     printf '#!/bin/sh\necho "standalone %s: $*" >>"$BOX/log"\nexit 101\n' "$t" | exe "$b/$t"
   done
-  # Gives rustup-init for sh.rustup.rs, and nothing else.
+  # Gives rustup's pinned rustup-init, and nothing else.
   exe "$b/curl" <<'EOS'
 #!/bin/sh
 echo "curl $*" >>"$BOX/log"
-case " $* " in *" https://sh.rustup.rs "*) ;; *) exit 22 ;; esac
+case " $* " in *" https://static.rust-lang.org/rustup/archive/"*"/rustup-init "*) ;; *) exit 22 ;; esac
 while [ "$#" -gt 0 ]; do [ "$1" != -o ] || { cp "$KIT/init" "$2"; exit; }; shift; done
 exit 2
 EOS
@@ -186,7 +188,7 @@ run -- --clippy
 log="$tmp/$c/log"
 exits "no rustup: green" 0
 has "no rustup: says it is green" "$tmp/$c/out" "green for $target"
-has "no rustup: rustup is fetched" "$log" "https://sh.rustup.rs"
+has "no rustup: rustup is fetched" "$log" "https://static.rust-lang.org/rustup/archive/"
 has "no rustup: the pin, whole, with the Windows target" "$log" \
   "rustup toolchain install 1.2.3 --profile minimal --no-self-update --component rustfmt --component clippy --target $target"
 has "no rustup: into \$HOME's homes" "$tmp/$c/rustup.env" "RUSTUP_HOME=$tmp/$c/home/.rustup CARGO_HOME=$tmp/$c/home/.cargo"

@@ -93,6 +93,11 @@ CREATE TABLE IF NOT EXISTS continued (
 CREATE TABLE IF NOT EXISTS excluded (
     file TEXT PRIMARY KEY
 );
+-- The folders besides a harness's own that a look offered (whole paths):
+-- as sources they are read by the rules they were counted by ([`Extra`]).
+CREATE TABLE IF NOT EXISTS extra_folders (
+    folder TEXT PRIMARY KEY
+);
 ";
 
 /// The line that keeps the node's `.pill` folders out of a repository.
@@ -671,12 +676,14 @@ impl Sessions {
         Ok((expand(source).join(&path), path, format))
     }
 
-    fn kind_for(&self, format: &SourceFormat) -> Result<KindOwned, String> {
+    /// How the sessions of `source` are read: by its format, and for a
+    /// harness's archive by where it is ([`shape_in`]).
+    fn kind_for(&self, source: &str, format: &SourceFormat) -> Result<KindOwned, String> {
         match format {
             SourceFormat::Open => Ok(KindOwned::Open),
             SourceFormat::Harness { harness } => self
                 .shape(harness)
-                .map(KindOwned::Shape)
+                .map(|shape| KindOwned::Shape(shape_in(harness, shape, &expand(source))))
                 .ok_or_else(|| format!("the settings of {harness} say nothing of where its sessions are or how to read them")),
         }
     }
@@ -696,7 +703,7 @@ impl Sessions {
     /// Every entry of a session, read once for the pages that follow.
     fn entries_of(&self, source: &str, session: &str) -> Result<Arc<Vec<PastEntry>>, String> {
         let (path, relative, format) = self.session_file(source, session).map_err(|err| format!("{err:#}"))?;
-        let kind = self.kind_for(&format)?;
+        let kind = self.kind_for(source, &format)?;
         // A session read through its harness's command: as the index last saw it.
         let listed = match (&kind, &format) {
             (KindOwned::Shape(shape), SourceFormat::Harness { harness }) => shape.commands.clone().map(|commands| (harness.clone(), shape.clone(), commands)),
@@ -814,7 +821,10 @@ impl Sessions {
                 let copy = self.data.join("sessions").join(thread).join(name(&renamed));
                 std::fs::create_dir_all(copy.parent().unwrap_or(&self.data))?;
                 std::fs::write(&copy, replace_all(&body, session.as_bytes(), fresh.as_bytes()))?;
-                let placed = self.placed_at(&own, &shape, &renamed)?;
+                // An archive holds its files side by side; the harness looks
+                // for one to resume under its day.
+                let under = if is_archive(&own, &expand(source)) { by_day(&renamed)? } else { renamed };
+                let placed = self.placed_at(&own, &shape, &under)?;
                 Continued { harness: own, resume: fresh, folder, copy, placed }
             }
             SourceFormat::Open => {
@@ -889,7 +899,7 @@ impl Sessions {
     #[doc(hidden)]
     pub fn index_now(&self, source: &str, format: &SourceFormat) -> anyhow::Result<usize> {
         self.add_source(source, format)?;
-        let kind = self.kind_for(format).map_err(|why| anyhow::anyhow!(why))?;
+        let kind = self.kind_for(source, format).map_err(|why| anyhow::anyhow!(why))?;
         let root = expand(source);
         if let (KindOwned::Shape(shape), SourceFormat::Harness { harness }) = (&kind, format)
             && let Some(commands) = &shape.commands
@@ -947,6 +957,38 @@ impl Sessions {
             found.newest = Some(found.newest.map_or(at, |newest| newest.max(at)));
         }
         found
+    }
+
+    /// The rules a source is read by when a look offered its folder besides
+    /// the harness's own; none for any other source, which is read as it
+    /// always was.
+    fn extra_of(&self, source: &str) -> anyhow::Result<Option<Extra>> {
+        let Some(SourceFormat::Harness { harness }) = self.format_of(source)? else { return Ok(None) };
+        let root = expand(source);
+        if !self.is_offered(&root)? {
+            return Ok(None);
+        }
+        let Some(shape) = self.shape(&harness) else { return Ok(None) };
+        Ok(Some(Extra::new(&harness, &own_folders(&shape), &root, is_archive(&harness, &root), crate::session_roots::Guard::here())))
+    }
+
+    /// Whether a look offered this folder before ([`Sessions::offered`]).
+    fn is_offered(&self, root: &Path) -> rusqlite::Result<bool> {
+        Ok(self.db().query_row("SELECT 1 FROM extra_folders WHERE folder = ?1", [root.to_string_lossy()], |_| Ok(())).optional()?.is_some())
+    }
+
+    /// Whether a folder a look finds besides a harness's own is counted by
+    /// [`Extra`]'s rules. Not one that was a source already when it was first
+    /// found: that is read as it always was, so nothing the person has in
+    /// Memory leaves it, and it is counted as it is read.
+    pub(crate) fn takes_extra_rules(&self, root: &Path) -> anyhow::Result<bool> {
+        Ok(self.is_offered(root)? || !self.sources()?.iter().any(|(source, _)| expand(source) == root))
+    }
+
+    /// A look offers this folder, counted by [`Extra`]'s rules: as a source it
+    /// is read by them too.
+    pub(crate) fn offered(&self, root: &Path) -> rusqlite::Result<()> {
+        self.db().execute("INSERT OR IGNORE INTO extra_folders (folder) VALUES (?1)", [root.to_string_lossy()]).map(drop)
     }
 
     /// Put a continued thread's copy back where it was placed, if it was taken
@@ -1374,12 +1416,147 @@ fn relative_of(root: &Path, path: &Path) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("/"))
 }
 
+/// Codex's folder of the chats a person archived, beside its sessions.
+pub(crate) const ARCHIVE: &str = "archived_sessions";
+
+/// Whether `folder` is Codex's archive: it holds its files side by side, not
+/// by day as its sessions are.
+pub(crate) fn is_archive(harness: &str, folder: &Path) -> bool {
+    let harness = pill_proto::api::harness_id(harness);
+    (harness == "codex" || harness == pill_proto::api::CODEX_SECURITY) && folder.file_name().is_some_and(|name| name == ARCHIVE)
+}
+
+/// A harness's shape for the sessions in `folder`: in its archive, only the
+/// file's own name of its pattern.
+pub(crate) fn shape_in(harness: &str, mut shape: SessionShape, folder: &Path) -> SessionShape {
+    if is_archive(harness, folder)
+        && let Some((_, name)) = shape.files.rsplit_once('/')
+    {
+        shape.files = name.to_owned();
+    }
+    shape
+}
+
+/// Where an archived rollout is among the sessions: under its day, as its
+/// name says it (`rollout-2026-11-18T…` under `2026/11/18`).
+fn by_day(name: &str) -> anyhow::Result<String> {
+    let day = name.strip_prefix("rollout-").and_then(|rest| rest.get(..11)).filter(|day| {
+        day.bytes().enumerate().all(|(at, byte)| match at {
+            4 | 7 => byte == b'-',
+            10 => byte == b'T',
+            _ => byte.is_ascii_digit(),
+        })
+    });
+    let day = day.ok_or_else(|| anyhow::anyhow!("the archived session's file does not say its day in its name"))?;
+    Ok(format!("{}/{}/{}/{name}", &day[..4], &day[5..7], &day[8..10]))
+}
+
+/// A harness's own folder of sessions and its others, first to last, whole.
+pub(crate) fn own_folders(shape: &SessionShape) -> Vec<PathBuf> {
+    std::iter::once(&shape.folder).chain(&shape.folder_else).map(|folder| expand(folder)).collect()
+}
+
+/// [`folder_here`] of a harness's whole folders ([`own_folders`]).
+pub(crate) fn own_here(folders: &[PathBuf]) -> PathBuf {
+    folders.iter().find(|folder| folder.is_dir()).or(folders.first()).cloned().unwrap_or_default()
+}
+
+/// What is a session in a folder besides a harness's own (another home of
+/// it, one an app keeps, its archive), beyond its shape's file names. The
+/// look counts by it and the index reads by it, so what is counted is what
+/// is imported.
+#[derive(Clone, Debug)]
+pub(crate) struct Extra {
+    /// The harness's own folder (for an archive, its own archive): a file
+    /// there too, at the same place under it, is that one and left out here.
+    own: Option<PathBuf>,
+    /// The harness names its sessions by UUID: any other name is no session.
+    uuid: bool,
+    guard: crate::session_roots::Guard,
+}
+
+impl Extra {
+    /// The rules for `harness`'s folder `root` (an `archive`, or not), its own
+    /// being the first of `folders` that is here. Reads the disk.
+    pub(crate) fn new(harness: &str, folders: &[PathBuf], root: &Path, archive: bool, guard: crate::session_roots::Guard) -> Extra {
+        let own = own_here(folders);
+        // Its own sessions are read wherever they lead, and always were. Its
+        // archive is not read but here: one behind a guard has no say.
+        let own = if archive { guard.resolve(&own.with_file_name(ARCHIVE)) } else { Some(own) };
+        // The harness's own folder is no other than itself, by any name.
+        let same = |own: &PathBuf| own == root || std::fs::canonicalize(own).is_ok_and(|own| std::fs::canonicalize(root).is_ok_and(|root| own == root));
+        let uuid = matches!(pill_proto::api::harness_id(harness).as_str(), "claude-code" | "codex");
+        Extra { own: own.filter(|own| !same(own)), uuid, guard }
+    }
+
+    /// Whether the harness's own folder has a file at `relative` that is read
+    /// there: as its walk, through no link to a folder.
+    fn own_has(&self, relative: &str) -> bool {
+        let Some(own) = &self.own else { return false };
+        let mut at = own.clone();
+        let mut parts = relative.split('/').peekable();
+        while let Some(part) = parts.next() {
+            at.push(part);
+            let Ok(meta) = std::fs::symlink_metadata(&at) else { return false };
+            if parts.peek().is_none() {
+                return meta.is_file() || (meta.file_type().is_symlink() && self.guard.resolve(&at).is_some_and(|real| real.is_file()));
+            }
+            if !meta.is_dir() {
+                return false;
+            }
+        }
+        false
+    }
+
+    /// Whether the file at `path` under `root` is read here. A name that is
+    /// no session's is left to the reader.
+    fn takes(&self, kind: Kind, root: &Path, path: &Path) -> bool {
+        let Some(relative) = relative_of(root, path) else { return false };
+        let Some(id) = past::file_id(kind, &relative) else { return true };
+        if self.uuid && !id.as_deref().is_some_and(|id| id.len() == 36 && uuid::Uuid::try_parse(id).is_ok()) {
+            return false;
+        }
+        if self.own_has(&relative) {
+            return false;
+        }
+        // A link is not followed where macOS would ask about what it names.
+        match std::fs::symlink_metadata(path) {
+            Ok(meta) if meta.file_type().is_symlink() => self.guard.resolve(path).is_some(),
+            _ => true,
+        }
+    }
+}
+
+/// How many sessions a folder besides a harness's own holds, their bytes and
+/// when the newest was written, by the files' names and sizes alone: no file
+/// is opened. No folder is listed past `until`.
+pub(crate) fn count_extra(shape: &SessionShape, root: &Path, placed: &HashSet<PathBuf>, extra: Option<&Extra>, until: std::time::Instant) -> anyhow::Result<(u64, u64, Option<i64>)> {
+    let lister = |dir: &Path| {
+        if std::time::Instant::now() >= until {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        crate::folders::system(dir)
+    };
+    let walked = walk_in(Kind::Shape(shape), root, placed, extra, &lister, sized_at)?;
+    // One not gone through whole is not counted by half.
+    anyhow::ensure!(std::time::Instant::now() < until, "the folder was not counted in time");
+    let newest = walked.found.iter().map(|file| file.mtime / 1_000_000).max();
+    Ok((walked.found.len() as u64, walked.found.iter().map(|file| file.size).sum(), newest))
+}
+
+/// A session file with its stamp, as the index keeps it.
 fn found_at(kind: Kind, root: &Path, path: &Path) -> Option<Found> {
+    let found = sized_at(kind, root, path)?;
+    Some(Found { stamp: stamp_of(kind, path), ..found })
+}
+
+/// A session file by its name, size and time, not opened.
+fn sized_at(kind: Kind, root: &Path, path: &Path) -> Option<Found> {
     let relative = relative_of(root, path)?;
     let id = past::file_id(kind, &relative)?;
     let meta = std::fs::metadata(path).ok().filter(std::fs::Metadata::is_file)?;
     let (size, mtime) = size_and_time(kind, path, &meta);
-    Some(Found { path: relative, size, mtime, born: born_of(&meta), id, stamp: stamp_of(kind, path) })
+    Some(Found { path: relative, size, mtime, born: born_of(&meta), id, stamp: None })
 }
 
 /// Whether a source's sessions are kept as SQLite files.
@@ -1453,11 +1630,24 @@ fn walk(kind: Kind, root: &Path, placed: &HashSet<PathBuf>) -> anyhow::Result<Wa
 }
 
 fn walk_with(kind: Kind, root: &Path, placed: &HashSet<PathBuf>, lister: crate::folders::Lister) -> anyhow::Result<Walked> {
+    walk_in(kind, root, placed, None, lister, found_at)
+}
+
+/// [`walk_with`], in a folder besides a harness's own by its rules
+/// (`extra`), each file looked at by `look`.
+fn walk_in(
+    kind: Kind,
+    root: &Path,
+    placed: &HashSet<PathBuf>,
+    extra: Option<&Extra>,
+    lister: crate::folders::Lister,
+    look: fn(Kind, &Path, &Path) -> Option<Found>,
+) -> anyhow::Result<Walked> {
     let walked = crate::folders::walk(root, lister).map_err(|err| anyhow::anyhow!(unreadable_reason(root, &err, cfg!(target_os = "macos"))))?;
     let mut unreadable: Vec<(String, String)> = walked.unreadable.into_iter().map(|(dir, why)| (relative_of(root, &dir).unwrap_or_else(|| ".".to_owned()), why)).collect();
     let mut found = Vec::new();
-    for entry in walked.entries.iter().filter(|entry| !placed.contains(&entry.path)) {
-        match found_at(kind, root, &entry.path) {
+    for entry in walked.entries.iter().filter(|entry| !placed.contains(&entry.path) && extra.is_none_or(|extra| extra.takes(kind, root, &entry.path))) {
+        match look(kind, root, &entry.path) {
             Some(file) => found.push(file),
             // A session file listed whose own look is refused (`EACCES`/
             // `EPERM`: a symlink into a protected folder, say) is not seen,
@@ -1616,7 +1806,8 @@ struct Indexed {
 
 fn index_all(sessions: &Sessions, source: &str, kind: Kind, root: &Path) -> anyhow::Result<Indexed> {
     let known = sessions.known(source)?;
-    let Walked { found: on_disk, unreadable } = walk(kind, root, &sessions.placed())?;
+    let extra = sessions.extra_of(source)?;
+    let Walked { found: on_disk, unreadable } = walk_in(kind, root, &sessions.placed(), extra.as_ref(), &crate::folders::system, found_at)?;
     if !unreadable.is_empty() {
         let first = unreadable.first().map(|(path, why)| format!("{path}: {why}")).unwrap_or_default();
         tracing::warn!(source = %source, unreadable = unreadable.len(), first = %first, "folders or entries under a source could not be read: the sessions in them are not read");
@@ -1654,13 +1845,17 @@ fn index_files(sessions: &Sessions, source: &str, kind: Kind, root: &Path, paths
     let named: Vec<String> = paths.iter().filter_map(|path| relative_of(root, path)).collect();
     let known = sessions.known_of(source, &named)?;
     let placed = sessions.placed();
+    let extra = sessions.extra_of(source)?;
+    // Not a session of this source's, whatever is there.
+    let left_out = |path: &Path| placed.contains(path) || extra.as_ref().is_some_and(|extra| !extra.takes(kind, root, path));
     let mut changed = Vec::new();
     let mut gone = Vec::new();
     for path in paths {
         let Some(relative) = relative_of(root, &path) else {
             continue;
         };
-        let found = if placed.contains(&path) { None } else { found_at(kind, root, &path) };
+        let out = left_out(&path);
+        let found = if out { None } else { found_at(kind, root, &path) };
         match found {
             Some(found) => match known.get(&found.path) {
                 Some(had) if unchanged(kind, had, &found) => {}
@@ -1670,10 +1865,11 @@ fn index_files(sessions: &Sessions, source: &str, kind: Kind, root: &Path, paths
             // A file the index has, found no longer: gone, unless the look
             // was refused (`EACCES`/`EPERM`, a privacy refusal), which says
             // nothing of whether it is there, so its row stays, as a
-            // folder's rows do below. One the node placed there, or that is
-            // there but no file now, is gone.
+            // folder's rows do below. One left out (the node placed it, or
+            // it is in the harness's own folder too), or that is there but
+            // no file now, is gone.
             None if known.contains_key(&relative) => {
-                if placed.contains(&path) || known_file_gone(&path, std::fs::metadata(&path)) {
+                if out || known_file_gone(&path, std::fs::metadata(&path)) {
                     gone.push(relative);
                 }
             }
@@ -1995,7 +2191,7 @@ async fn follow(node: Arc<Node>, source: String) {
             Ok(Some(format)) => format,
             _ => return,
         };
-        let kind = match sessions.kind_for(&format) {
+        let kind = match sessions.kind_for(&source, &format) {
             Ok(kind) => Arc::new(kind),
             // A harness whose sessions are not read but whose usage is
             // (Muse, Hermes): only its usage.
@@ -2763,6 +2959,48 @@ mod tests {
         std::fs::remove_file(root.join("kept/d.session.jsonl")).unwrap();
         index_files(&sessions, &source, Kind::Open, &root, HashSet::from([root.join("kept/d.session.jsonl")])).unwrap();
         assert_eq!(indexed(&sessions), ["proj-other/c.session.jsonl"]);
+        drop(sessions);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A folder a look offered besides the harness's own, followed by its
+    /// watch: a file named there is held to the rules it was counted by, and
+    /// one the harness's own folder gets too leaves it.
+    #[test]
+    fn a_batch_in_an_offered_folder_keeps_to_the_rules_it_was_counted_by() {
+        let dir = scratch("extra-batch");
+        crate::harness_tools::TEST_REAL_HOME.with(|home| *home.borrow_mut() = Some(dir.clone()));
+        let sessions = Sessions::open(&dir).unwrap();
+        let shape: SessionShape = serde_json::from_value(serde_json::json!({
+            "folder": "~/own", "files": "*/{id}.jsonl", "lines": [{ "when": { "/type": "user" }, "entry": { "from": "person", "text": "/text" } }]
+        }))
+        .unwrap();
+        sessions.set_shapes(&[pill_proto::wire::HarnessSettings { harness: "claude-code".into(), sessions: Some(shape.clone()), ..Default::default() }]);
+        let (source, root) = ("~/other", dir.join("other"));
+        let id = |n: usize| format!("0199a213-81a0-7800-8aa0-{n:012}");
+        let put = |folder: &str, name: &str| {
+            let at = dir.join(folder).join("-work").join(format!("{name}.jsonl"));
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(&at, "{\"type\":\"user\",\"text\":\"hello\"}\n").unwrap();
+            at
+        };
+        std::fs::create_dir_all(&root).unwrap();
+        assert!(sessions.takes_extra_rules(&root).unwrap());
+        sessions.offered(&root).unwrap();
+        sessions.add_source(source, &SourceFormat::Harness { harness: "claude-code".into() }).unwrap();
+        assert!(sessions.takes_extra_rules(&root).unwrap(), "a source, and offered before it was one");
+        let index = |paths: &[&PathBuf]| index_files(&sessions, source, Kind::Shape(&shape), &root, paths.iter().map(|path| (*path).clone()).collect()).unwrap();
+        let ids = || -> Vec<String> { sessions.rows_after(source, 0, 10).unwrap().into_iter().filter(|row| !row.removed).map(|row| row.id).collect() };
+        put("own", &id(1));
+        let (both, alone, named) = (put("other", &id(1)), put("other", &id(2)), put("other", "agent-3"));
+        index(&[&both, &alone, &named]);
+        assert_eq!(ids(), [id(2)], "not one the harness has, nor one named as no session of its");
+        put("own", &id(2));
+        index(&[&alone]);
+        assert!(ids().is_empty(), "the harness has it now");
+        // The harness's own folder is read as ever.
+        assert_eq!(sessions.index_now("~/own", &SourceFormat::Harness { harness: "claude-code".into() }).unwrap(), 2);
+        crate::harness_tools::TEST_REAL_HOME.with(|home| *home.borrow_mut() = None);
         drop(sessions);
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -510,7 +510,7 @@ fn a_seen_ask_for_hive_still_opens_a_micro_check_in() {
 fn tracking(project: Option<&ProjectId>, asks: &[(&AskId, &str)]) -> Command {
     Command::ProjectSetCheckInLedger(ProjectSetCheckInLedger {
         project: project.cloned(),
-        pending_asks: Some(asks.iter().map(|(ask, note)| CheckInPendingAskInput { ask: (*ask).clone(), note: (*note).into() }).collect()),
+        pending_asks: Some(asks.iter().map(|(ask, note)| CheckInPendingAskInput { ask: (*ask).clone(), note: (*note).into(), recorded_at: () }).collect()),
         ..Default::default()
     })
 }

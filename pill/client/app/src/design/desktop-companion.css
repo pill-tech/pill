@@ -184,6 +184,9 @@ html[data-tray] body {
   overscroll-behavior: contain;
   padding: 4px 12px 12px;
   display: grid;
+  /* As wide as the popover, never as what it holds (here, in the card and in the rows): a long project's or thread's name
+     shortens, and nothing scrolls sideways. */
+  grid-template-columns: minmax(0, 1fr);
   align-content: start;
   gap: 16px;
   scrollbar-width: thin;
@@ -197,6 +200,7 @@ html[data-tray] body {
   --u-step: var(--u-control);
   --u-hover: color-mix(in srgb, var(--u-control) 60%, transparent);
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
   padding-block: 12px 8px;
   padding-inline: 8px;
@@ -283,7 +287,7 @@ html[data-tray] body {
 .tpop-say {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   min-width: 0;
   color: var(--u-text-2);
   font: var(--u-t-small);
@@ -294,21 +298,19 @@ html[data-tray] body {
   padding-inline-start: 8px;
   color: var(--u-text);
 }
+.tpop-say-w {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* Beside the destination, whose name shortens for it: what went wrong, and its way out, are never cut or under Send. */
 .tpop-say.fault {
+  flex: none;
   color: var(--u-fault);
 }
-.tpop-link {
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--u-text-2);
-  font: var(--u-t-small);
-  text-decoration: underline;
-  text-underline-offset: 2px;
-  cursor: pointer;
-}
-.tpop-link:is(:hover, :focus-visible) {
-  color: var(--u-text);
+/* What to do about it, or where it went: the popover's own small pill, whole however long the name beside it. */
+.tpop-say > .tpop-act {
+  flex: none;
 }
 /* Send: a round arrow, quiet until there is something to send. */
 .tpop .tpop-send {
@@ -346,6 +348,7 @@ html[data-tray] body {
 /* Waiting and Running: a quiet eyebrow with its count, then rows that open what they name. */
 .tpop-sec {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 4px;
 }
 .tpop-sec-h {
@@ -382,6 +385,7 @@ html[data-tray] body {
 }
 .tpop-rows {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 2px;
   margin: 0;
   padding: 0;
@@ -453,8 +457,8 @@ html[data-tray] body {
   display: inline-flex;
   flex: none;
 }
-/* A one-press answer: small and calm on the row, the primary colour only under the pointer or the keyboard. Its row
-   filled, by either, it steps on, so it never sinks into the fill. */
+/* A one-press answer, or the way on from what the composer said: small and calm, the primary colour only under the
+   pointer or the keyboard. Its row filled, by either, it steps on, so it never sinks into the fill. */
 .tpop .tpop-act {
   block-size: 26px;
   padding-inline: 11px;

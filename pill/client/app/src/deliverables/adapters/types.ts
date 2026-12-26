@@ -87,7 +87,12 @@ export interface DeliverableNoteInfo {
   body: string;
   status: "open" | "resolved";
   batch_state?: "draft" | "sent";
+  /** The revision it was written on; on any other, `remap_state` says whether its place is there. */
+  revision?: string;
   remap_state?: "exact" | "mapped" | "ambiguous" | "orphaned";
+  /** Where the hub found its place again, and on which revision (`noteSelectorFor`). */
+  remapped_revision?: string;
+  remapped_selector?: DeliverableSelector;
   /** Its number on the canvas (1-based), as the notes rail numbers it. */
   number?: number;
 }
@@ -139,6 +144,12 @@ export interface DeliverableAdapterProps {
     detail?: { version?: string | null; sha256?: string | null; message?: string; failed?: boolean; stagedRedactions?: boolean; openDraft?: boolean; pendingEdits?: number; reset?: boolean },
   ) => void;
   onOutlineChange?: (outline: OutlineItem[]) => void;
+  /** In Compare, on the main side only: the other revision and its bytes' address (`adapterContract.ts`). */
+  compareWith?: { revision: DeliverableRevisionInfo; fileUrl: string } | null;
+  /** In Compare: beside each other, or one over the other under a divider, for a kind that can (a picture). */
+  compareView?: "side" | "slider";
+  /** The other revision could not be drawn over this one. */
+  onCompareViewLost?: () => void;
 }
 
 export interface DeliverableAdapter {

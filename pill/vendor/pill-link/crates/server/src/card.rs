@@ -434,7 +434,7 @@ fn forwarded_headers(headers: &HeaderMap) -> Vec<(String, String)> {
 pub(crate) struct CardSlot(Arc<HubHandle>);
 
 impl CardSlot {
-    // `fetch_update` is deprecated for `try_update`, which Rust 1.85 (`rust-version`) lacks.
+    // `fetch_update` is deprecated for `try_update`, which Rust 1.88 (`rust-version`) lacks.
     #[allow(deprecated)]
     pub(crate) fn take(hub: &Arc<HubHandle>, max: usize) -> Option<Self> {
         let open: &AtomicUsize = &hub.cards_open;

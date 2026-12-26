@@ -146,6 +146,12 @@ const GIT_HANDOFF_WAIT: Duration = Duration::from_secs(600);
 /// `git_handoff::REMOTE_REFS_TOTAL_WAIT`). With [`LONG_POLL_GRACE`] past
 /// it, the hub answers first.
 const GIT_REMOTE_REFS_WAIT: Duration = Duration::from_secs(60);
+/// How long the hub may take over an `integration_outward_send`: the 90 s it
+/// gives the program that sends, and 15 s for its machine to answer (the
+/// hub's `integrations::outward_email_cal::send_via` and `ANSWER_GRACE`).
+/// With [`LONG_POLL_GRACE`] past it, a thread is never told a send it
+/// approved is late while the hub is still making it.
+const OUTWARD_SEND_WAIT: Duration = Duration::from_secs(105);
 /// The saves into a thread's own folder (the hub's `file_save`): waited
 /// for at least [`SAVE_TO_FOLDER_WAIT`], for up to 64 MiB goes through the
 /// hub a chunk at a time.
@@ -223,7 +229,7 @@ pub fn expose_for_run(env: &mut std::collections::BTreeMap<String, String>, thre
 /// The hub's tool that runs another by name (`tool_run`): listed only to a
 /// thread on the tiered surface, whose list is its tier's core tools.
 pub use pill_proto::tool_run::TOOL_RUN;
-use pill_proto::tool_run::{ArgsAt, Unwrapped};
+use pill_proto::tool_run::{run_shape, ArgsAt, Unwrapped, NEEDS_NAME};
 
 /// The tool a call runs and its arguments, read exactly as the hub runs it
 /// ([`pill_proto::tool_run::unwrap`], the hub's own reading, against every
@@ -1399,6 +1405,9 @@ fn answered_by(store: &Store, thread: &ThreadId, name: &str, arguments: &Value, 
     let answers = answers.or_else(|| store.listed(thread).ok().filter(|listed| listed.contains(name)).map(|_| Answers::Retired));
     match answers {
         Some(answers) => Ok((row, answers, kind)),
+        // A call that names nothing: what a call needs, as `tool_run` with no
+        // `name` is told it, never a guess at the tool meant.
+        None if name.trim().is_empty() => Err(format!("{NEEDS_NAME}: {}", run_shape(None))),
         None => Err(format!("this thread has no tool named {name}")),
     }
 }
@@ -1712,6 +1721,8 @@ pub fn wait_for(tool: &str, arguments: &Value, wait: Duration) -> Duration {
         // An integration run on the machine that keeps it: its `timeout_s`,
         // clamped as the hub clamps it, and the grace.
         "integration_exec" => wait.max(integration_within(arguments) + LONG_POLL_GRACE),
+        // An approved draft sent by the hub: as long as it gives the send.
+        "integration_outward_send" => wait.max(OUTWARD_SEND_WAIT + LONG_POLL_GRACE),
         // An AppDrop build installed for, read and uploaded where it is (up
         // to 500 MB): as long as the hub may take over every step of it.
         "integration_appdrop_publish" => wait.max(Duration::from_millis(pill_proto::integrations_exec::APPDROP_PUBLISH_MOST_MS) + LONG_POLL_GRACE),
@@ -2559,6 +2570,11 @@ mod tests {
         assert_eq!(wait_for("recall_ask", &none, Duration::from_secs(7200)), Duration::from_secs(7200), "a longer setting still wins");
         assert_eq!(wait_for("recall_ask", &json!({ "wait": 5 }), settings), RECALL_ASK_WAIT, "a `wait` changes nothing for Memory");
         assert_eq!(wait_for("recall_search", &none, settings), settings);
+        // An approved draft's send: past the 90 s its program is given and
+        // the 15 s its machine is, so the hub always answers first.
+        assert_eq!(wait_for("integration_outward_send", &json!({ "ask": "a", "part": "p1" }), settings), Duration::from_secs(135));
+        assert_eq!(wait_for(TOOL_RUN, &json!({ "name": "integration_outward_send", "args": {} }), settings), Duration::from_secs(135));
+        assert_eq!(wait_for("integration_outward_send", &none, Duration::from_secs(600)), Duration::from_secs(600), "a longer setting still wins");
         let recall = late("recall_ask", RECALL_ASK_WAIT, LinkPhase::Connected, 1, CallKind::Reads, Attempt::default());
         assert!(recall.contains("within 3720 seconds") && recall.contains("recall_search"), "{recall}");
         assert_eq!(late("board_read", settings, LinkPhase::Connected, 2, CallKind::Reads, Attempt { transmitted: true, ..Attempt::default() }), "the hub did not answer within 30 seconds (phase=hub_unresponsive, node_waiting=2)");
@@ -3881,8 +3897,16 @@ mod tests {
             assert_eq!(answered_by(&store, &tiered, name, &json!({}), never).unwrap().1, Answers::Hub, "{name}");
         }
         // Never an empty name, and never the node's own where it may not wait.
-        assert!(answered_by(&store, &tiered, "", &json!({}), never).is_err());
-        assert!(answered_by(&store, &tiered, "  ", &json!({}), never).is_err());
+        // It is told what a call needs, as `tool_run` with no `name` is, on
+        // any thread and whatever its arguments.
+        let needs = "`tool_run` needs `name`, the tool's name (`tool_find` finds it), and its `args`: {\"name\": \"<tool>\", \"args\": {...}}";
+        for thread in [&tiered, &full, &empty] {
+            for name in ["", "   ", "\t\n"] {
+                for arguments in [json!({}), json!({ "query": "x" })] {
+                    assert_eq!(answered_by(&store, thread, name, &arguments, never).unwrap_err(), needs, "{name:?}");
+                }
+            }
+        }
         assert_eq!(answered_by(&store, &tiered, WAIT_ON_BACKGROUND, &json!({}), never).unwrap_err(), "this thread has no tool named wait_on_background");
         assert_eq!(answered_by(&store, &tiered, WAIT_ON_BACKGROUND, &json!({}), |_| true).unwrap().1, Answers::Node);
 

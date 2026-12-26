@@ -347,7 +347,11 @@ impl Intake {
             }
             _ => {
                 let owner = ticket.owner();
-                let kept = keys.put_typed_secret(&name, &parsed.value, now, Some(&owner), &parsed.typed, true)?;
+                let kept = async {
+                    self.way.stale_policy_dropped(&name).await.map_err(|why| said(&why))?;
+                    keys.put_typed_secret(&name, &parsed.value, now, Some(&owner), &parsed.typed, true)
+                };
+                let kept = self.way.one_secret(&name, Box::pin(kept)).await?;
                 if kept.is_none() {
                     return Err(format!("a secret is kept under `{name}` already: ask for a new link under another name"));
                 }

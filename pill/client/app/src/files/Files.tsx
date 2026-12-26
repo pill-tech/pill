@@ -43,9 +43,11 @@ import { readFailureOf, the, useHealth, useRows, useRowsLoaded } from "../sync";
 import { terminalOffered } from "../terminal/offered";
 import { Ic, str } from "../ui";
 import { ReadStopped, bytesOfBase64 } from "../attach/transfer";
+import type { DeliverablePlacement } from "../deliverables/adapterContract";
 import { DeliverableView } from "../deliverables/DeliverableView";
 import type { DeliverableSaveCheck } from "../deliverables/DeliverableSurface";
 import { useExpandedFocus } from "../deliverables/expandedFocus";
+import { placementCloses } from "../deliverables/surfaceModel";
 import { findNodeDeliverable, nodeFileAddress, stagesForDrag } from "../deliverables/hubBridge";
 import { fileBrief, seedNewDraft } from "../deliverables/threadBrief";
 import type { DeliverableRecord, DeliverableSelector } from "../deliverables/types";
@@ -661,8 +663,10 @@ export function Files(): JSX.Element {
       return readerLeaves();
     }),
   );
-  /** Closes the file from outside its surface (Escape on the list): once its close steps said go on. */
+  /** Closes the file from outside its surface (Escape on the list): once its close steps said go on. Expanded, it only
+   *  goes back beside the list, as its own Back does: nothing is closed. */
   const leaveFile = async () => {
+    if (fileView() === "expanded" && !phone()) return showFileAs(null);
     if (!(await readerLeaves())) return;
     if (phone() && !fileView()) closePhoneFile();
     else closeFile();
@@ -1171,10 +1175,33 @@ export function Files(): JSX.Element {
   };
   /** Expanded or in Compare the file takes the window, as it does from beside its thread: the sidebar folds meanwhile. */
   const focus = useExpandedFocus(() => !!fileAt() && !!fileView());
+  /**
+   * The file in the reader shown another way: Expand's own button, or Back's, goes with the bar it stood in, so the
+   * focus it held goes to the file's title: Escape still reaches Files.
+   */
+  const showFileAs = (v: "expanded" | "compare" | null) => {
+    setFileView(v);
+    const path = fileAt();
+    if (path && !phone()) focusReader(path);
+  };
   /** The reader's way out, from its own bar or from what it says went wrong: out of Expanded / Compare, else the file closed. */
   // The phone's file closes by the app's one Back (to where it was opened from); the desktop's to its folder.
   const backLabel = () => (fileView() ? "Back to Files" : phone() ? `Back to ${backWhere()}` : `Back to ${folderName()}`);
-  const closeReader = () => (fileView() ? setFileView(null) : phone() ? closePhoneFile() : closeFile());
+  /** The desktop's file has the whole pane: Expanded or in Compare. */
+  const whole = () => !phone() && !!fileAt() && !!fileView();
+  /**
+   * The reader's mount. Expand and Back keep it. A move that ran the surface's close steps (into Compare from beside the
+   * list, and Back from it) takes the next one: edits dropped there leave nothing of themselves behind, as in every other
+   * host (`placementCloses`, `#14990` P2-N1).
+   */
+  const [readerMount, setReaderMount] = createSignal(0);
+  const closeReader = () => {
+    if (!fileView()) return phone() ? closePhoneFile() : closeFile();
+    showFileAs(null);
+    setReaderMount((n) => n + 1);
+  };
+  /** The way back from what went wrong, where no surface was drawn and so no close step ran. */
+  const leaveTrouble = () => (fileView() ? showFileAs(null) : closeReader());
   /**
    * The deliverable the file in the reader is (11.3), by its machine and path, when there is one not archived: the
    * reader opens it as that deliverable, with its thread (Send, Open thread), never as a file no thread knows. Asked
@@ -1222,10 +1249,11 @@ export function Files(): JSX.Element {
   };
   /** The reader's pane: the Deliverable Surface on the file as it is now, with "Close file" and "Copy path" (11.3). */
   const reader = (s: Shown, onPhone: boolean) => (
-    <Show when={readerAs(s)?.key} keyed fallback={<Skeleton lines={5} />}>
+    <Show when={readerAs(s) ? `${readerAs(s)!.key}#${readerMount()}` : null} keyed fallback={<Skeleton lines={5} />}>
       {(_as) => readerOf(s, onPhone, readerAs(s)?.match ?? null)}
     </Show>
   );
+  const placementIn = (onPhone: boolean): DeliverablePlacement => (onPhone ? "mobile" : fileView() === "compare" ? "compare" : fileView() === "expanded" ? "fullpage" : "panel");
   const readerOf = (s: Shown, onPhone: boolean, match: DeliverableRecord | null) => (
     <DeliverableView
       target={match ? { kind: "deliverable", id: match.id } : { kind: "node", node: s.node, path: s.path }}
@@ -1234,14 +1262,20 @@ export function Files(): JSX.Element {
       onPickRevision={match ? (r, opts) => setReaderRev(opts?.latest ? null : { key: `${fileKey(s)}|${match.id}`, rev: r.id }) : undefined}
       thread={match?.thread ?? undefined}
       onOpenThread={match?.thread ? () => go({ project: match.project ?? null, screen: { kind: "thread", id: match.thread! } }) : undefined}
-      placement={onPhone ? "mobile" : fileView() === "compare" ? "compare" : fileView() === "expanded" ? "fullpage" : "panel"}
-      onPlacementChange={(p) => setFileView(p === "fullpage" ? "expanded" : p === "compare" ? "compare" : null)}
+      placement={placementIn(onPhone)}
+      onPlacementChange={(p) => {
+        const from = placementIn(onPhone);
+        showFileAs(p === "fullpage" ? "expanded" : p === "compare" ? "compare" : null);
+        if (placementCloses(from, p)) setReaderMount((n) => n + 1);
+      }}
       onPhase={focus.onPhase}
       appSidebar={focus.appSidebar()}
       context="files"
       closeLabel="Close file"
       backLabel={backLabel()}
       onClose={closeReader}
+      // Back from Expanded: beside the list again, the same mount (`whole`).
+      onBack={fileView() === "expanded" ? () => showFileAs(null) : undefined}
       onCopyPath={() => void copyPath(s.path)}
       sidebarPin={{ pinned: !!filePin(views(), s.node, s.path, null) }}
       onToggleSidebarPin={(pinned) => void toggleFilePin(views, { node: s.node, path: s.path, name: s.name }, null, pinned)}
@@ -1254,7 +1288,7 @@ export function Files(): JSX.Element {
       onSaid={(w) => toast(w)}
       // What went wrong, in its own words: a file that is gone, a machine away, a read refused, a line that dropped (13).
       // With no surface drawn there is no bar, so it holds the way back too: on a phone the only one in the app.
-      fallback={(why, retry, file) => <ReaderTrouble why={why} machine={nameOfNode(s.node)} file={file} onRetry={retry} back={{ label: backLabel(), run: closeReader }} />}
+      fallback={(why, retry, file) => <ReaderTrouble why={why} machine={nameOfNode(s.node)} file={file} onRetry={retry} back={{ label: backLabel(), run: leaveTrouble }} />}
       closeCheck={(c) => (readerCheck = c)}
       saveCheck={(c) => (readerSave = c)}
     />
@@ -1330,63 +1364,59 @@ export function Files(): JSX.Element {
             {(s) => reader(s, true)}
           </Show>
         </Match>
-        {/* A file Expanded or compared from Files (`?view=`): the pane is the file. */}
-        <Match when={!phone() && fileAt() && fileView()}>
-          {/* Not a `.u-page`: its `auto minmax(0,1fr)` rows put the file in the bar's row, 0px tall. One row, the file. */}
-          <section class="fx-page dlv-page" data-layout="full">
-            <Show when={shown()} keyed>
-              {(s) => reader(s, false)}
-            </Show>
-          </section>
-        </Match>
-        {/* A folder: the list, and on the desktop the reader beside it once the pane is wide enough. */}
+        {/* A folder: the list, and on the desktop the reader beside it once the pane is wide enough. A file Expanded or
+            compared from here (`?view=`) is that same reader, the pane its own: the bar and the list step out, and the
+            reader is never mounted again (`#59658`). */}
         <Match when={true}>
-          <section class="u-page fx-page" data-layout="full">
-            <header class="u-bar">
-              <Show
-                when={phone()}
-                fallback={
-                  <div class="u-bar-who">
-                    <h1 class="u-bar-t" tabindex={-1}>
-                      Files
-                    </h1>
-                  </div>
-                }
-              >
-                <button type="button" class="u-ib u-bar-back" aria-label={`Back to ${backWhere()}`} title={`Back to ${backWhere()}`} onClick={back}>
-                  <Ic i="i-back" class="u-ic" />
-                </button>
-                <div class="u-bar-who fx-who">
-                  <h1 class="u-bar-t">
-                    <button type="button" class="fx-where-b" aria-haspopup="dialog" onClick={() => setWhere(true)}>
-                      <span class="one">{folderName()}</span>
-                      <span class="sr">, where this folder is</span>
-                    </button>
-                  </h1>
-                  <p class="u-bar-sub">{folderSub()}</p>
-                </div>
-              </Show>
-              <div class="u-bar-tools">
-                <SyncChromeStatus />
-                {/* A shell on this machine, in this folder (the standalone Terminal). */}
-                <Show when={up() && terminalOffered()}>
-                  <button type="button" class="u-ib fx-term" aria-label="Open in Terminal" title="Open in Terminal" onClick={openTerminalHere}>
-                    <Ic i="i-term" class="u-ic" />
-                  </button>
-                </Show>
-                <Show when={phone()} fallback={goToButton()}>
-                  <button type="button" class="u-ib" aria-label="Go to file" title="Go to file" onClick={() => openGoTo({ node: nodeId() })}>
-                    <Ic i="i-search" class="u-ic" />
-                  </button>
-                  <Menu label="Sort and more" trigger={<Ic i="i-more" class="u-ic" />} items={sortItems()} onSelect={onSortItem} align="end" />
-                </Show>
-              </div>
-            </header>
-            <SyncOfflineBar />
-            <div class="u-body fx-body">
-              <Show when={nodes().length > 0} fallback={<div class="u-col">{noMachine()}</div>}>
+          {/* Whole, not a `.u-page`: its `auto minmax(0,1fr)` rows put the file in the bar's row, 0px tall. One row, the file. */}
+          <section class={whole() ? "fx-page dlv-page" : "u-page fx-page"} data-layout="full">
+            <Show when={!whole()}>
+              <header class="u-bar">
                 <Show
-                  when={up() || listing()?.entries.length}
+                  when={phone()}
+                  fallback={
+                    <div class="u-bar-who">
+                      <h1 class="u-bar-t" tabindex={-1}>
+                        Files
+                      </h1>
+                    </div>
+                  }
+                >
+                  <button type="button" class="u-ib u-bar-back" aria-label={`Back to ${backWhere()}`} title={`Back to ${backWhere()}`} onClick={back}>
+                    <Ic i="i-back" class="u-ic" />
+                  </button>
+                  <div class="u-bar-who fx-who">
+                    <h1 class="u-bar-t">
+                      <button type="button" class="fx-where-b" aria-haspopup="dialog" onClick={() => setWhere(true)}>
+                        <span class="one">{folderName()}</span>
+                        <span class="sr">, where this folder is</span>
+                      </button>
+                    </h1>
+                    <p class="u-bar-sub">{folderSub()}</p>
+                  </div>
+                </Show>
+                <div class="u-bar-tools">
+                  <SyncChromeStatus />
+                  {/* A shell on this machine, in this folder (the standalone Terminal). */}
+                  <Show when={up() && terminalOffered()}>
+                    <button type="button" class="u-ib fx-term" aria-label="Open in Terminal" title="Open in Terminal" onClick={openTerminalHere}>
+                      <Ic i="i-term" class="u-ic" />
+                    </button>
+                  </Show>
+                  <Show when={phone()} fallback={goToButton()}>
+                    <button type="button" class="u-ib" aria-label="Go to file" title="Go to file" onClick={() => openGoTo({ node: nodeId() })}>
+                      <Ic i="i-search" class="u-ic" />
+                    </button>
+                    <Menu label="Sort and more" trigger={<Ic i="i-more" class="u-ic" />} items={sortItems()} onSelect={onSortItem} align="end" />
+                  </Show>
+                </div>
+              </header>
+              <SyncOfflineBar />
+            </Show>
+            <div class="u-body fx-body">
+              <Show when={whole() || nodes().length > 0} fallback={<div class="u-col">{noMachine()}</div>}>
+                <Show
+                  when={whole() || up() || listing()?.entries.length}
                   fallback={
                     <div class="u-col">
                       <Empty icon="i-laptop" title={`${machine()} is offline`} text="Its files show again when it is back online." />
@@ -1401,7 +1431,7 @@ export function Files(): JSX.Element {
                   }
                 >
                   <div class={{ "fx-split": true, on: !phone() && !!fileAt() }}>
-                    {folderList()}
+                    <Show when={!whole()}>{folderList()}</Show>
                     <Show when={!phone() && fileAt() && shown()}>
                       <div class="fx-read">
                         <Show when={shown()} keyed>

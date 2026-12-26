@@ -131,18 +131,19 @@ configuration, falling back to `$XDG_CONFIG_HOME/gh`
 
 ## Triggers
 
-All five are polls every 60 s, through GitHub search (REST `search/issues`); none is a webhook. The JSON field names come from gh's export lists
+Eight polls, none a webhook. Five read GitHub search (REST `search/issues`) every 60 s; three watch one repository or pull request
+([below](#one-repository-or-pull-request)). For the five, the JSON field names come from gh's export lists
 `IssueFields` / `PullRequestFields` (https://github.com/cli/cli/blob/v2.107.0/pkg/search/result.go#L69-L91). `repository` is
 exported as `{name, nameWithOwner}` and `author` as the user object with `login` (result.go#L405-L447, #L214-L221).
 `createdAt` is a Go `time.Time`, so it prints as RFC 3339 (`2026-12-10T22:12:56Z`) and never starts with `-`.
 
 | Trigger | Command | Cursor | Dedupe |
 |---|---|---|---|
-| `prs.opened` | `gh search prs --involves @me --created >{cursor} --sort created --order asc --limit 100 --json number,title,url,createdAt,state,isDraft,repository,author` | `createdAt` | `url` |
-| `issues.created` | `gh search issues --involves @me --created >{cursor} --sort created --order asc --limit 100 --json number,title,url,createdAt,state,labels,repository,author` | `createdAt` | `url` |
-| `prs.review_requested` | `gh search prs --review-requested @me --state open --updated >{cursor} --sort updated --order asc --limit 100 --json number,title,url,updatedAt,state,isDraft,repository,author` | `updatedAt` | `url` |
-| `prs.merged` | `gh search prs --involves @me --merged --merged-at >{cursor} --sort updated --order asc --limit 100 --json number,title,url,closedAt,state,repository,author` | `closedAt` | `url` |
-| `issues.assigned` | `gh search issues --assignee @me --state open --updated >{cursor} --sort updated --order asc --limit 100 --json number,title,url,updatedAt,state,labels,repository,author` | `updatedAt` | `url` |
+| `prs.opened` | `gh search prs --repo {param:repo} --involves @me --created >{cursor} --sort created --order asc --limit 100 --json number,title,url,createdAt,state,isDraft,repository,author` | `createdAt` | `url` |
+| `issues.created` | `gh search issues --repo {param:repo} --involves @me --created >{cursor} --sort created --order asc --limit 100 --json number,title,url,createdAt,state,labels,repository,author` | `createdAt` | `url` |
+| `prs.review_requested` | `gh search prs --repo {param:repo} --review-requested @me --state open --updated >{cursor} --sort updated --order asc --limit 100 --json number,title,url,updatedAt,state,isDraft,repository,author` | `updatedAt` | `url` |
+| `prs.merged` | `gh search prs --repo {param:repo} --involves @me --merged --merged-at >{cursor} --sort updated --order asc --limit 100 --json number,title,url,closedAt,state,repository,author` | `closedAt` | `url` |
+| `issues.assigned` | `gh search issues --repo {param:repo} --assignee @me --state open --updated >{cursor} --sort updated --order asc --limit 100 --json number,title,url,updatedAt,state,labels,repository,author` | `updatedAt` | `url` |
 
 The three added in 0.3.0: search exports no `mergedAt`, and a merged pull request's `closedAt` is when it merged, so
 `prs.merged` reads its cursor from `closedAt` and filters with `--merged-at` (`--merged` keeps it to merged ones). Search
@@ -154,12 +155,34 @@ merges involving the owner in a minute. `prs.opened` and `issues.created` sort o
 it. `prs.review_requested` and `issues.assigned` move on `updatedAt`: a pull request whose review
 is asked again, or an issue assigned again, after it was seen once is not raised again (`url` dedupes it).
 
+### One repository or pull request
+
+Added in 0.5.0, each needing `repo`. Every field is in the list gh prints for `--json` with no value, and an empty list prints `[]`.
+
+| Trigger | Command | Every | Known by |
+|---|---|---|---|
+| `pr.changed` | `gh pr view {param:pr} --repo {param:repo} --json number,title,url,state,isDraft,headRefOid,mergeStateStatus,reviewDecision,statusCheckRollup,updatedAt` | 20 s | one pull request; watches all but `number`, `title`, `url`, `updatedAt` |
+| `runs.status_changed` | `gh run list --repo {param:repo} --branch {param:branch} --workflow {param:workflow} --limit 50 --json databaseId,number,attempt,status,conclusion,workflowName,displayTitle,headBranch,headSha,event,createdAt,url` | 30 s | `databaseId`; watches `status`, `conclusion`, `attempt` |
+| `releases.new` | `gh release list --repo {param:repo} --exclude-drafts --limit 100 --json tagName,name,publishedAt,isPrerelease,isLatest` | 300 s | `tagName` |
+
+- `pr` is a whole number, so never a branch or an address. `updatedAt` is not watched: a comment moves it. `mergeStateStatus` passes through `UNKNOWN` while GitHub works it out, and that is a change.
+- `statusCheckRollup` holds check runs (`name`, `status`, `conclusion`) and commit statuses (`context`, `state`) (`api/export_pr.go`).
+  `previous` and `current` each hold all of it. On a pull request with very many checks, an event past 64 KiB goes without its
+  `snapshot`, and one still past it arrives with no payload at all (`payload_dropped`): it wakes whoever waits, and says nothing more.
+- `runs.status_changed` watches the newest 50: an old run is `removed` as a new one comes. `--workflow` finds active workflows alone.
+- Releases come by the date of their commit, not of publishing (`pkg/cmd/release/list/http.go`, `CREATED_AT`), so one is known by its tag wherever it lands on the page. An item is new when it was not among those already read, so on a list of the newest few, one taken away brings the next older one up as new. That takes a release deleted from a repository with over 100.
+
+### The five searches
+
 - Flags: `--created`, `--involves`, `--sort created`, `--order`, `--limit` and `--json` exist on both commands
   (https://github.com/cli/cli/blob/v2.107.0/pkg/cmd/search/prs/prs.go#L142-L174 ;
   https://github.com/cli/cli/blob/v2.107.0/pkg/cmd/search/issues/issues.go#L157-L192). `gh search issues` leaves out pull requests
   unless `--include-prs` is given (issues.go#L181).
 - `--created ">{cursor}"` becomes the search qualifier `created:>2026-…Z`. gh quotes a value only when it holds whitespace or `"`
   (https://github.com/cli/cli/blob/v2.107.0/pkg/search/query.go#L286-L291). GitHub search takes ISO-8601 date-times with `>`.
+- `--repo {param:repo}` (0.4.0) narrows any of the five to one repository: `-R, --repo` on both commands takes `OWNER/REPO`
+  (prs.go#L187, issues.go#L205). It is optional, and the pair is left out when a routine sets none, so a routine from before
+  runs the same words. gh splits its value on commas, and the parameter's pattern (one owner, `/`, one name) allows none.
 - `url` is the dedupe key because `number` is only unique within a repository.
 - Scope: `--involves @me` (author, assignee, mention, commenter, review request). Searching without a scope would return
   every public pull request on GitHub.

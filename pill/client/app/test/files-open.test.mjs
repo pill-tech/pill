@@ -329,8 +329,13 @@ test("at iPad width, an ask's page opens on the ask's own screen, and a paragrap
     await app.until(`!!${pgr}.querySelector('.rvpg .rvn.el')`);
     const pageId = await app.run(`(() => { const a = __pill.the().row('ask', document.querySelector('.main.akv').dataset.ask); return (a?.attachments ?? []).find((x) => x.kind === 'page')?.page ?? null; })()`);
     assert.ok(pageId, "the ask's page");
-    const read = await app.run(`__pill.the().page(${JSON.stringify(pageId)})`);
-    const note = read.notes.find((n) => n.body === "Which 11 runs?");
+    // Drawn at once, before the hub has it (`addNow`): the hub's read follows.
+    let read, note;
+    for (const end = Date.now() + 10_000; ; await sleep(100)) {
+      read = await app.run(`__pill.the().page(${JSON.stringify(pageId)})`);
+      note = read.notes.find((n) => n.body === "Which 11 runs?");
+      if (note || Date.now() > end) break;
+    }
     assert.ok(note, JSON.stringify(read.notes));
     assert.equal(note.kind, "highlight");
     assert.equal(note.state, "open");

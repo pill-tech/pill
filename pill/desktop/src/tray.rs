@@ -35,6 +35,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, Runtime, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
 use crate::hotkey::{self, Action, Platform, Problem, RegisterError};
+use crate::device_token::Token;
 use crate::notify::MAIN;
 
 /// The popover's window.
@@ -214,7 +215,7 @@ pub struct Companion {
     pulse: Mutex<(u32, u32)>,
     shown_at: Mutex<Option<Instant>>,
     hidden_at: Mutex<Option<Instant>>,
-    hub: Mutex<Option<(u16, String)>>,
+    hub: Mutex<Option<(u16, Option<Token>)>>,
     /// The capabilities added, by port and which of the two (`capabilities`), so a retry adds only what is missing.
     allowed: Mutex<Vec<(u16, usize)>>,
     /// Bumped each time recording starts or ends: a 30s expiry ends only the recording it was set for.
@@ -482,9 +483,9 @@ async fn tray_host() -> bool {
 }
 
 /// The hub is up: the popover may be made for it, and both windows get the companion's IPC.
-pub fn hub_ready<R: Runtime>(app: &AppHandle<R>, port: u16, token: &str) {
+pub fn hub_ready<R: Runtime>(app: &AppHandle<R>, port: u16, token: Option<&Token>) {
     let c = app.state::<Companion>();
-    *lock(&c.hub) = Some((port, token.to_owned()));
+    *lock(&c.hub) = Some((port, token.cloned()));
     let mut allowed = lock(&c.allowed);
     for (i, cap) in capabilities(port).into_iter().enumerate() {
         if allowed.contains(&(port, i)) {
@@ -931,15 +932,8 @@ fn popover<R: Runtime>(app: &AppHandle<R>) -> Option<WebviewWindow<R>> {
         .focused(true)
         .disable_drag_drop_handler()
         // No node id: the popover never gets `__pillHere` or `__pillHostProof`.
-        .initialization_script(crate::script::init_script_in(port, &token, None, true))
-        .on_navigation(move |url| match crate::allow_navigation(url, port, cfg!(target_os = "linux")) {
-            crate::NavAction::Allow => true,
-            crate::NavAction::OpenOutside => {
-                crate::open_outside(url.as_str());
-                false
-            }
-            crate::NavAction::Block => false,
-        });
+        .initialization_script(crate::script::init_script_in(port, token.as_ref().map(|token| token.as_str()), None, true));
+    let builder = crate::attach_navigation(builder, port);
     let builder = crate::permissions::attach(builder, port);
     match crate::downloads::attach(builder, port).build() {
         Ok(w) => {

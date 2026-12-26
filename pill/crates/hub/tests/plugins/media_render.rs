@@ -601,7 +601,8 @@ const METERED: [&str; 8] = [
 
 /// On a hub that offers renders, an agent's own `integration_exec` of a
 /// metered command is turned back before its machine is asked, with the way
-/// that is tracked; a read, help or a scene's own work runs as ever.
+/// that is tracked; a read, help, a command's schema or a scene's own work
+/// runs as ever.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_direct_metered_render_is_refused_before_it_runs_and_the_rest_pass() {
     let mut w = world("niw7-direct").await;
@@ -617,6 +618,9 @@ async fn a_direct_metered_render_is_refused_before_it_runs_and_the_rest_pass() {
     for said in ["only prints its result", "leave out `command`", "queued or running, not while it waits for approval", "`integration_exec` and `output_file`", "media_render_update", "at most 4 KiB", "do not run it yourself"] {
         assert!(prints.contains(said), "{said}: {prints}");
     }
+    // Past `--` it is text, not a flag: still a render.
+    let text = w.call(&thread, "integration_exec", exec_of("elevenlabs text-to-speech convert --voice-id x --text hello -- --schema")).await.unwrap_err();
+    assert!(text.contains("media_render_start"), "{text}");
     // `say` ignores a dry run and would spend: blocked by its manifest.
     let dry = w.call(&thread, "integration_exec", exec_of("elevenlabs say hello --dry-run")).await.unwrap_err();
     assert!(dry.contains("--dry-run") && !dry.contains("media_render_start"), "{dry}");
@@ -627,6 +631,9 @@ async fn a_direct_metered_render_is_refused_before_it_runs_and_the_rest_pass() {
         "elevenlabs voices search --search say",
         "elevenlabs say --help",
         "elevenlabs text-to-speech convert --voice-id x --text hello --dry-run",
+        "elevenlabs text-to-speech convert_with_timestamps --schema",
+        "elevenlabs text-to-speech convert_with_timestamps --spec",
+        "elevenlabs say --schema",
         "replicate account current",
         "replicate prediction list",
         "blender --session s1 session.ping",
@@ -798,6 +805,10 @@ async fn the_catalog_marks_metered_integrations_and_a_narrow_lookup_says_how_to_
         assert!(!found.is_empty() && found.len() <= 3, "{name}: {narrow}");
         let eleven = found.iter().find(|i| i["id"] == "elevenlabs").unwrap_or_else(|| panic!("{name}: {narrow}"));
         assert_eq!(eleven["media_render"], marker("elevenlabs"), "{name}");
+        // Over the inline cap by itself, and the only match: it is all
+        // there, so it is never said to be cut, nor to ask again.
+        assert!(serde_json::to_vec(&narrow).unwrap().len() > pill_hub::projection::AGENT_READ_BYTE_CAP && narrow["total"] == 1, "{name}: the premise: {narrow}");
+        assert!(narrow.get("truncated").is_none() && narrow.get("note").is_none(), "{name}: {narrow}");
         assert!(eleven["safety_notes"].to_string().contains("Every generation spends credits") && eleven["quick_examples"].to_string().contains("elevenlabs say"), "{name}: {eleven}");
         // The render tools are named only by a hub that has them, suggested too.
         assert_eq!(narrow.to_string().contains("media_render_"), offered, "{name}: {narrow}");

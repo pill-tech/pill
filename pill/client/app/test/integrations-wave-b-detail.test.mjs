@@ -298,7 +298,7 @@ const CD = await loadTsx(
     "solid-js": { ...named("Show", "For"), createSignal },
     "../../kit": named("Confirm", "Menu", "Seg"),
     "../DetailParts": named("LActs", "LRow", "LRows", "LSection"),
-    "./parts": { Scopes: "Scopes", scopesFor: () => [] },
+    "./parts": { Scopes: "Scopes", permissionsFor: (way, l) => way?.permissions?.[l] ?? [] },
     "./launch": { openSetup: (a) => opened.push(a) },
     "./api": { integrationRows: () => ({ policies: () => [], profiles: () => [] }), profileUpdate: async (a) => (written.push(a), { ok: true }) },
   },
@@ -317,10 +317,27 @@ const canDo = (entry, tier) => {
   const draw = () => {
     cell = 0;
     const all = shown(CD.__CanDo({ entry: shipped(entry), p: prof({ id: "ipf_1", name: "Work", capability_tier: tier }), places: [] }));
-    return { level: all.find((n) => n.tag === "LRow" && n.props.name === "Level")?.props, seg: all.find((n) => n.tag === CD.__SegRow), confirm: all.find((n) => n.tag === "Confirm" && n.props.ok === "Sign in again").props };
+    return { level: all.find((n) => n.tag === "LRow" && n.props.name === "Level")?.props, seg: all.find((n) => n.tag === CD.__SegRow), confirm: all.find((n) => n.tag === "Confirm" && n.props.ok === "Sign in again").props, says: all.find((n) => n.tag === "Scopes").props.lines };
   };
   return draw;
 };
+
+test("Can do says what the level lets it do: the way's words, else the level's plain line, never what its key was ticked with", () => {
+  assert.ok(canDo("github", "admin")().says.includes("Delete repositories and packages"));
+  assert.deepEqual(canDo("buildkite", "read_only")().says, ["Reads only"]);
+  assert.deepEqual(canDo("buildkite", "standard")().says, ["Reads and makes changes"]);
+  assert.deepEqual(canDo("hetzner-cloud", "admin")().says, ["Also changes settings and members"]);
+  // A level no longer offered lets it do nothing until it is raised.
+  assert.deepEqual(canDo("vdirsyncer", "read_only")().says, []);
+  assert.deepEqual(canDo("quarto", "read_only")().says, []);
+  // "Reads only" under the one level "Read-only" says it twice.
+  assert.deepEqual(canDo("dependency-track", "read_only")().says, []);
+  // Kept above what is offered now, it says what the highest level offered does.
+  const standard = canDo("linear", "standard")().says;
+  assert.ok(standard.includes("Comment on issues as you"));
+  assert.deepEqual(canDo("linear", "admin")().says, standard);
+  assert.deepEqual(canDo("buildkite", "admin")().says, ["Reads and makes changes"]);
+});
 
 test("a profile kept under the one level offered says it cannot be used, and its button raises it through the confirm", async () => {
   const draw = canDo("vdirsyncer", "read_only");
@@ -579,6 +596,28 @@ test("a custom plugin's Remove lists the routines its triggers wake, by its whol
   assert.deepEqual(D.wokenNames(D.wakesOf([r("Triage deploys", id), r("Another's", "weatherdesk"), { ...r("Off", id), state: "off" }], { id, manifestId: id, triggers: [] }, LIVE_IN)), ["Triage deploys"]);
   assert.match(plugin, /const wakes = useWakes\(\(\) => \(\{ id: p\(\)\.id, manifestId: p\(\)\.id, triggers: \[\] \}\)\);/);
   assert.match(plugin, /<StopsRows groups=\{stopsWith\(placesUsing\([^\n]*, wokenNames\(wakes\(\)\)\)\} \/>/);
+});
+
+test("a trigger that needs a repository, a chat or the like is not listed, and a routine on one is still named", () => {
+  const ids = (id) => C.listedTriggers(byId(id)).map((t) => t.id);
+  assert.deepEqual(ids("github"), ["prs.opened", "issues.created", "prs.review_requested", "prs.merged", "issues.assigned"]);
+  assert.deepEqual(ids("forgejo"), ["notifications.new"]);
+  assert.deepEqual(ids("cloudflare"), ["tunnels.status_changed"]);
+  assert.deepEqual(ids("zoho-cliq"), ["messages.new"]);
+  // One it may be narrowed by, and need not be, is listed.
+  assert.deepEqual(ids("emails"), ["messages.new"]);
+  assert.deepEqual(ids("apple-reminders"), ["reminders.changed", "reminders.overdue"]);
+  // The hub hands a manifest on whole, the roster its required names alone: both read the same.
+  const t = { id: "a.b", name: "A", kind: "poll", poll_interval_secs: 60 };
+  const listed = (params) => C.listedTriggers(C.toEntry({ ...BUNDLED_MANIFESTS.find((m) => m.folder === "github"), triggers: [{ ...t, params }] })).length;
+  assert.deepEqual([listed(undefined), listed({ repo: { type: "string", description: "One", required: false, flag: "--repo" } }), listed({ repo: { type: "string", description: "One", required: true, flag: "--repo" } })], [1, 1, 0]);
+  // Both lists on its page, before connecting and after.
+  assert.equal((detail.match(/<For each=\{listedTriggers\(e\(\)\)\}/g) ?? []).length, 2);
+  assert.equal((detail.match(/<Show when=\{listedTriggers\(e\(\)\)\.length\}>/g) ?? []).length, 2);
+  // An agent's routine on one keeps its name under "What they wake" and in the Connected table.
+  const [w] = D.wakesOf([{ id: "r1", name: "Watch the PR", state: "on", when: { kind: "integration_trigger", integration_id: "github", profile_id: "work", trigger_id: "pr.changed" }, scope: { kind: "workspace" } }], byId("github"), LIVE_IN);
+  assert.equal(w.trigger.name, "One pull request changed");
+  assert.equal(C.triggersSay(byId("github"), ["pr.changed"]), "One pull request changed");
 });
 
 // ------------------------------------------------------------------ a profile's page

@@ -34,6 +34,15 @@ img.pg.pgi{flex:none;width:16px;height:16px;object-fit:contain}
 [data-pk-fit][data-pk-alone] > .u-btn.u-mp-place {
   flex: 0 1 auto;
 }
+/* A narrow line keeps the source, tighter: which of two it runs on is what the chip is read for. The model's name gives way
+   before a source as short as pill-router does. */
+[data-pk-fit]:is([data-pk-fit="2"], [data-pk-fit="3"]) > .u-mp-chip > .u-mp-chip-src {
+  max-width: 17ch;
+  padding-inline: 6px;
+}
+[data-pk-fit="3"] > .u-mp-chip > .u-mp-chip-src {
+  max-width: 14ch;
+}
 [data-pk-fit]:is([data-pk-fit="2"], [data-pk-fit="3"]) > .u-mp-place > .u-mp-place-n {
   max-width: 5ch;
 }

@@ -341,9 +341,10 @@ impl Inner {
         stored_at(tier, runs_at).map(|at| (self.stores.uploads.clone(), at))
     }
 
-    /// Where a channel's plugin's staging files go: its own `tmp`.
+    /// Where the files a channel's plugin fetched are staged: the host's own
+    /// folder, which no plugin reads or writes.
     fn staging(&self, channel: &str) -> PathBuf {
-        self.data.join("channels").join(file_name(channel)).join("tmp")
+        self.data.join(pill_plugin::host::HOST_FOLDER).join("fetched").join(file_name(channel))
     }
 
     /// The largest file a channel's plugin is asked for.

@@ -48,7 +48,12 @@ html[data-u-kb] .th>.desk[data-desk=new]>.desk-intro>.desk-who{padding-bottom:16
 .desk-st{flex:1;min-width:0;margin:0;font:var(--t-ui);color:var(--text-2)}
 .desk-own~.desk-st{padding-left:50px}
 .desk-band.up .desk-own~.desk-st{padding-left:54px}
-.desk-band>.desk-dn{flex:none;margin-left:auto;border-radius:999px;background:var(--control);color:var(--text)}
+.desk-band>.desk-dn{flex:none;margin-left:auto;border-radius:var(--u-r-pill);background:var(--control);color:var(--text);transition:background-color var(--u-fast) linear;animation:desk-dn-in var(--u-fast) linear}
+/* It is raised by a tone at rest, so its hover is a step further on toward the words, never an icon button's own
+   (`--step`, a step back down to the ground: the way back dimmed as it was reached for). It fades in: the eye is up in
+   the reply as it is offered. */
+.desk-band>.desk-dn:hover{background:color-mix(in srgb,var(--text) 10%,var(--control))}
+@keyframes desk-dn-in{from{opacity:0}}
 /* Under a finger the way back is 44 square in its own box: it sits on the band's end edge, so a tap area reaching past
    a smaller box would be cut by the pane's clip there. */
 @media (pointer:coarse){.desk-band>.desk-dn.desk-dn{width:44px;height:44px;min-width:44px;min-height:44px}}

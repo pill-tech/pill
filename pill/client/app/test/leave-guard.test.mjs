@@ -644,7 +644,7 @@ test("one leave guard for every shared-surface host: clean or kept goes at once,
 
 test("DeliverableSurface: a yes to the close steps stands for its move once; Start thread asks before any draft", () => {
   const s = strip(source("deliverables/DeliverableSurface.tsx"));
-  const steps = s.slice(s.indexOf("const closeSteps = async"), s.indexOf("props.closeCheck?.(closeSteps)"));
+  const steps = s.slice(s.indexOf("const closeSteps = oneAtATime(async"), s.indexOf("props.closeCheck?.(closeSteps)"));
   assert.match(steps, /if \(closeApproved\) return true;/);
   assert.match(steps, /const dirty = guards\.size > 0 && unsavedNow\(\) !== null;/);
   assert.match(steps, /if \(ok && dirty\) \{\s*closeApproved = true;/);
@@ -1811,7 +1811,9 @@ test("DeliverablePage's Backs, read as source: every one goes through the route'
   assert.match(page, /onClose=\{pop \? undefined : back\}/, "`.dlv-back` runs the close steps (requestClose), then that Back");
   const surface = strip(source("deliverables/DeliverableSurface.tsx"));
   const dlvBack = surface.split("\n").find((l) => l.includes('class="dlv-icon-btn dlv-back"')) ?? "";
-  assert.match(dlvBack, /onClick=\{\(\) => void requestClose\(\)\}/, "`.dlv-back` asks the close steps itself first");
+  assert.match(dlvBack, /onClick=\{goBack\}/);
+  assert.match(surface, /const goBack = \(\) => \(props\.onBack \? props\.onBack\(\) : void requestClose\(\)\);/, "`.dlv-back` asks the close steps itself first");
+  assert.doesNotMatch(page, /onBack=/, "this page's Back leaves it: never the way back that closes nothing (#59658)");
   // Nothing steps the browser's history, writes an entry or sets the address on its own, past the guards.
   for (const [name, s] of [["Sidebar.tsx", sidebar], ["DeliverablePage.tsx", page], ["DeliverableSurface.tsx", surface], ["sharedSurface.tsx", strip(source("deliverables/sharedSurface.tsx"))]]) {
     assert.ok(!/\bhistory\.(back|go|forward)\(/.test(s), `${name} never steps the history past the guards`);

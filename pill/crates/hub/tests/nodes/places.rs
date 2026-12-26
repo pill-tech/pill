@@ -32,12 +32,28 @@ fn refusal(answer: &Value) -> String {
     answer["error"].as_str().unwrap_or_default().to_owned()
 }
 
+/// Where a machine that joins says it keeps its threads' folders.
+const JOINED_THREADS: &str = "/srv/pill-node/threads";
+
 /// A machine dials with a join token: welcomed, or the reason it was not.
 async fn join(address: &str, token: &str, machine: &str, os: &str) -> Result<NodeId, String> {
-    let (mut socket, _) = tokio_tungstenite::connect_async(address).await.expect("the hub's port");
     let node: NodeId = IdGen::new().id(now_ms());
+    dial(address, &node, |hello| {
+        hello.join = Some(token.to_owned());
+        hello.machine = Some(machine.to_owned());
+        hello.os = Some(os.to_owned());
+        hello.threads_dir = Some(JOINED_THREADS.to_owned());
+    })
+    .await
+    .map(|()| node)
+}
+
+/// `node` dials with the key it always has, its hello saying nothing of its
+/// machine but what `says` adds: welcomed, or the reason it was not.
+async fn dial(address: &str, node: &NodeId, says: impl FnOnce(&mut Hello)) -> Result<(), String> {
+    let (mut socket, _) = tokio_tungstenite::connect_async(address).await.expect("the hub's port");
     let key = format!("{}{}", "k".repeat(24), node.as_str().chars().rev().take(16).collect::<String>());
-    let hello = NodeFrame::Hello(Hello {
+    let mut hello = Hello {
         microvm: None,
         computer_use: None,
         capacity: None,
@@ -49,6 +65,7 @@ async fn join(address: &str, token: &str, machine: &str, os: &str) -> Result<Nod
         arch: None,
         update: None,
         tool_catalogs: Vec::new(),
+        threads_dir: None,
         wire: WIRE_VERSION,
         min_version: None,
         max_version: None,
@@ -60,15 +77,16 @@ async fn join(address: &str, token: &str, machine: &str, os: &str) -> Result<Nod
         carries: Carries::default(),
         live: None,
         sends_bodies: false,
-        join: Some(token.to_owned()),
-        machine: Some(machine.to_owned()),
-        os: Some(os.to_owned()),
-    });
-    socket.send(Message::Text(serde_json::to_string(&hello).unwrap())).await.unwrap();
+        join: None,
+        machine: None,
+        os: None,
+    };
+    says(&mut hello);
+    socket.send(Message::Text(serde_json::to_string(&NodeFrame::Hello(hello)).unwrap())).await.unwrap();
     loop {
         match tokio::time::timeout(QUICK, socket.next()).await.expect("an answer to the hello") {
             Some(Ok(Message::Text(text))) => match serde_json::from_str::<HubFrame>(&text) {
-                Ok(HubFrame::Welcome(_)) => return Ok(node),
+                Ok(HubFrame::Welcome(_)) => return Ok(()),
                 other => panic!("the first frame is not a welcome: {other:?}"),
             },
             Some(Ok(Message::Close(frame))) => return Err(frame.map(|f| f.reason.to_string()).unwrap_or_default()),
@@ -76,6 +94,40 @@ async fn join(address: &str, token: &str, machine: &str, os: &str) -> Result<Nod
             Some(Err(err)) => return Err(err.to_string()),
             None => return Err(String::new()),
         }
+    }
+}
+
+/// Waits until the node's row says `wanted` of where it keeps its threads'
+/// folders.
+async fn threads_dir_said(client: &mut Client, node: &NodeId, wanted: Option<&str>) {
+    let deadline = tokio::time::Instant::now() + QUICK;
+    loop {
+        let row = client.get("row", json!({ "kind": "node", "id": node }))["row"].clone();
+        if row["threads_dir"].as_str() == wanted {
+            return;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "its threads' folder never became {wanted:?}: {row}");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+/// Where a node keeps its threads' folders is what its last hello said: one
+/// that comes back saying nothing of its machine, or a folder not taken,
+/// has none, and what else its row says stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_back_with_no_threads_folder_no_longer_has_the_one_it_said() {
+    let scratch = Scratch::new("places-threads-dir");
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_TAILSCALE_URL", TAILNET), ("PILL_HUB_LOCAL_NODE", "off")]);
+    let mut client = hub.client();
+    let token = client.done("node.join_token", json!({}))["output"]["token"].as_str().expect("the token").to_owned();
+    let node = join(&hub.address(), &token, "Studio", "Ubuntu 24.04").await.expect("it joins");
+    threads_dir_said(&mut client, &node, Some(JOINED_THREADS)).await;
+    for not_taken in [None, Some("/tmp/threads"), Some("/private/var/lib/threads")] {
+        dial(&hub.address(), &node, |hello| hello.threads_dir = not_taken.map(str::to_owned)).await.expect("welcomed");
+        threads_dir_said(&mut client, &node, None).await;
+        assert_eq!(client.get("row", json!({ "kind": "node", "id": node }))["row"]["os"], "Ubuntu 24.04");
+        dial(&hub.address(), &node, |hello| hello.threads_dir = Some(JOINED_THREADS.to_owned())).await.expect("welcomed");
+        threads_dir_said(&mut client, &node, Some(JOINED_THREADS)).await;
     }
 }
 
@@ -105,6 +157,8 @@ async fn a_machine_joins_with_a_token_once_and_a_multi_machine_token_until_it_is
     let joined = join(&hub.address(), &token, "Studio", "Ubuntu 24.04").await.expect("the first machine joins");
     let node = client.get("row", json!({ "kind": "node", "id": joined }))["row"].clone();
     assert_eq!((node["name"].as_str(), node["os"].as_str(), node["state"].as_str()), (Some("Studio"), Some("Ubuntu 24.04"), Some("running")));
+    // Where it keeps its threads' folders goes on its row as it said it.
+    threads_dir_said(&mut client, &joined, Some(JOINED_THREADS)).await;
     let again = join(&hub.address(), &token, "Laptop", "macOS 27").await.expect_err("a second machine is refused");
     assert!(again.contains("used already"), "{again}");
 
@@ -222,7 +276,7 @@ impl Feed {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_pairing_link_goes_over_the_tailnet_and_pairs_one_screen_once() {
     let scratch = Scratch::new("places-pair");
-    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_CLIENTS", "127.0.0.1:0"), ("PILL_HUB_TAILSCALE_URL", TAILNET), ("PILL_HUB_LOCAL_NODE", "off")]);
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_CLIENTS", "127.0.0.1:0"), ("PILL_HUB_TAILSCALE_URL", TAILNET), ("PILL_HUB_LOCAL_NODE", "off"), DEMO_SEATS]);
     let mut client = hub.client();
     let address = client.get("status", json!({}))["clients_address"].as_str().unwrap().to_owned();
 
@@ -340,7 +394,7 @@ async fn a_pairing_screen_waits_for_a_member_to_approve_or_deny_it() {
     let scratch = Scratch::new("places-approve");
     let hub = HubProcess::start(
         &scratch.dir,
-        &[("PILL_HUB_CLIENTS", "127.0.0.1:0"), ("PILL_HUB_TAILSCALE_URL", TAILNET), ("PILL_HUB_LOCAL_NODE", "off"), ("PILL_HUB_PAIRING_WAIT_MS", "4000")],
+        &[("PILL_HUB_CLIENTS", "127.0.0.1:0"), ("PILL_HUB_TAILSCALE_URL", TAILNET), ("PILL_HUB_LOCAL_NODE", "off"), ("PILL_HUB_PAIRING_WAIT_MS", "4000"), DEMO_SEATS],
     );
     let mut client = hub.client();
     let address = client.get("status", json!({}))["clients_address"].as_str().unwrap().to_owned();
@@ -737,6 +791,7 @@ fn settings_read_their_defaults_catalog_versions_and_capacity() {
     assert!(defaults["assistant_picture"]["now"].is_null() && defaults["assistant_picture"]["default"].is_null(), "no picture by default: {defaults}");
     assert_eq!(defaults["timezone"]["auto"], "auto");
     assert_eq!(defaults["system_jobs"]["retired"], json!(["judge", "cleanup"]));
+    assert_eq!((&defaults["assistant_runs"], &defaults["assistant_own_runs"]), (&json!(false), &json!(false)), "no model yet for the Assistant to run on: {defaults}");
     client.done("workspace.set_timezone", json!({ "timezone": "" }));
     let auto = read(&mut client, "settings.defaults", json!({}));
     assert_eq!((&auto["timezone"]["set"], &auto["timezone"]["is_auto"]), (&json!("auto"), &json!(true)), "{auto}");
@@ -963,6 +1018,7 @@ async fn join_and_hold(address: &str, token: &str, machine: &str) -> tokio_tungs
         arch: None,
         update: None,
         tool_catalogs: Vec::new(),
+        threads_dir: None,
         wire: WIRE_VERSION,
         min_version: None,
         max_version: None,

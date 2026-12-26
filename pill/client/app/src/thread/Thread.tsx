@@ -195,6 +195,8 @@ import { turnEstimator } from "./turnHeight";
 import { BETWEEN, useVirtual } from "./virtual";
 import { OPEN_MS, createThreadFollow } from "./follow";
 import { leaveOver, watchOver } from "./turnOver";
+import { BREATH, IDLE, awaits as anchorAwaits, holds, live as anchorLive, measure as anchorMeasure, pendingN, pickPrompt, release as anchorRelease, send as anchorSend, unanswered as anchorUnanswered, unheldAt } from "./promptAnchor";
+import type { PromptAnchor, SentUnheld } from "./promptAnchor";
 import { failureNews } from "./failureNews";
 import { RETRY_MS } from "./stopping";
 import { autoMore, newPager, resetPager } from "./autoMore";
@@ -2518,6 +2520,8 @@ const remoteFloor = (r: RemoteHistory) => (r.ok && !hubGone(r) && r.hasMore && r
 /** A version as the hub's pages of it depend on it: its place and the pieces it holds (`from` is set as its turn starts). */
 const versionKey = (v: { n: number; parent: number; edited?: number | null; from?: number | null; until?: number | null }) => `${v.n}:${v.parent}:${v.edited ?? ""}:${v.from ?? ""}:${v.until ?? ""}`;
 
+/** How long a prompt just sent may wait to be drawn, or for the end of the thread to be drawn under it, before it is let go of (ms). */
+const ANCHOR_WAIT_MS = 500;
 /** Whether a thread's start is not on the device: a long thread opened at its tail, or a window jumped away from it. */
 const startUnloaded = (w: Window | undefined) => !!w && (w.after > 0 || !!w.detached);
 
@@ -2640,9 +2644,15 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   // the end, the thread would follow its end as the run's lines come in, and the row pressed near the bottom would be
   // flung up under the header. The end is let go of, and the row put back where it was once the lines are drawn.
   const keepRowInPlace = (key: string, attr = "data-work") => {
+    // A message just sent held at the top (promptAnchor.ts): the screen is held still and the end not followed already,
+    // and the row opens down into the room below it. Letting go of the end here would let go of the prompt with it.
+    if (anchor.phase === "anchored") return;
     const el = scroller?.querySelector<HTMLElement>(`[${attr}="${CSS.escape(key)}"]`);
     if (!scroller || !el) return;
     const before = el.getBoundingClientRect().top;
+    // Where the end stood before the press: put back as it was while a reply is parked or the room below a prompt is
+    // still drawn, never held again by being near an end that is only the room's.
+    const was = follow.stuck;
     follow.stuck = false;
     follow.watchEnd();
     requestAnimationFrame(() => {
@@ -2654,7 +2664,11 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
         if (Math.abs(moved) > 1) scroller.scrollTop += moved;
       }
       const gap = tall(scroller) - scroller.scrollTop - scroller.clientHeight;
-      follow.stuck = gap < 40;
+      // A reply parked below the fold stays parked, and the room below a prompt is no end to follow: the end as it was,
+      // while the room still bounds the scroll. Opened past it (the turns reach beyond the room), the room is about to go
+      // and the end is the turns' again: held only if the screen is near it, so the row pressed stays where it is.
+      const roomEnd = anchor.reach !== null && turnsEnd(scroller) <= anchor.reach + 1;
+      follow.stuck = anchor.phase === "parked" ? false : roomEnd ? was : gap < 40;
       if (away() === follow.stuck) setAway(!follow.stuck);
       follow.watchEnd();
     });
@@ -3875,15 +3889,30 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
     return steps[steps.length - 1]?.summary ?? "";
   };
   let scroller: HTMLDivElement | undefined;
+  // A message just sent held at the top of the screen (promptAnchor.ts, below): read in the hot paths of the follow
+  // (every scroll, every resize) and of the long list, so a plain variable, there before either is made.
+  let anchor: PromptAnchor = IDLE;
   // Held at its end, let go of by the reader's own input alone, and put back there before a frame is drawn (follow.ts).
   const follow = createThreadFollow({
     scroller: () => scroller,
     list: () => list,
     detached: () => !!(untrack(window) as Window | undefined)?.detached,
+    // A message just sent held at the top, or the room below it still drawn (promptAnchor.ts): never its end meanwhile.
+    held: () => holds(anchor),
+    // The page let go of the end itself (Find revealing a match, a card or a reading walked to, a row kept in place): a
+    // prompt held at the top is let go of with it, its room left to ebb, so nothing streaming in puts the screen back.
+    onLetGo: () => anchorLetGo(),
     onStuckChange: (stuck) => {
+      // The reader scrolled away from a prompt held at the top: let go of, the room below left to ebb as they read up.
+      // Back down to the end of a reply parked below the fold: followed again.
+      if (!stuck && anchor.phase === "anchored") (anchor = anchorRelease(anchor, "ebb")), markAnchor();
+      else if (stuck && anchor.phase === "parked") (anchor = IDLE), markAnchor();
       if (away() === stuck) setAway(!stuck);
     },
     onScrolled: () => {
+      if (holds(anchor)) anchorSoon();
+      // Parked: where the reader leaves the scroll, what a screen grown as the turn ends puts back to (`anchorLook`).
+      else if (anchor.phase === "parked" && scroller) (anchorPrevTop = scroller.scrollTop), (anchorPrevView = scroller.clientHeight);
       // The reader's own scroll asks for older pieces again, however many were read in on their own. Ahead of the window's
       // top (turns still above those drawn) never for a window already asked from: a line down, or a page that failed,
       // would be asked for again on every scroll of a fling.
@@ -3891,7 +3920,12 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
       earlier();
     },
     // A taller pane, or turns that got shorter, can leave the top of the thread on screen.
-    onResize: () => fill(),
+    onResize: () => {
+      // Looked at before the frame is drawn: a pane grown taller (the composer cleared as it sends) clamps the scroll
+      // short of the room as last drawn, put back here before it is seen. The room is no box the watch sees resize.
+      if (holds(anchor)) anchorLook();
+      fill();
+    },
   });
   const { own, follows, tall, endNow, toEnd } = follow;
   createEffect(
@@ -3932,6 +3966,228 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   const shown = createMemo(() => {
     const { start, end } = list.span();
     return turns().slice(start, end);
+  });
+  // ── Prompt-to-Top (promptAnchor.ts) ──────────────────────────────────────────────────────────────────────────────
+  // A message sent from this composer is put at the top of the screen with room below it for its reply, which unfolds
+  // down into that room while the screen stays still; once the reply fills the screen, the screen parks and Jump to
+  // latest is offered. Held in `anchor` (declared before the follow, which reads it).
+  // The thread whose first look at what was drawn as sent is done: a pending bubble drawn after it is a new Send, and
+  // it alone comes in with its entrance (`me-in`), never one already waiting as the thread opens.
+  let primedFor: string | null = null;
+  // The room is how far down the scroll may reach: an empty box the scroller holds out of the turns' flow (`.th-reach`,
+  // its last child, canvas.css), never a box among the turns (whose last one the action rows are laid out by), nor the
+  // scroller's padding (resizing it would be told to the resize watches again in the frame they answer). The turns grow
+  // into it with nothing written. Its height is written on the box itself, never handed down to it: a pseudo element's
+  // inherited height was kept a frame or more stale by WebKit 26 (its style not looked at again while its selector
+  // still matched), so the scroll stood clamped short of the room and the prompt jumped. A box's own height is laid out
+  // the frame it is written, in every engine, and restyles nothing else.
+  let reachBox: HTMLDivElement | undefined;
+  const markAnchor = () => {
+    const el = scroller;
+    if (!el) return;
+    if (anchor.phase === "idle") el.removeAttribute("data-anchor");
+    else if (el.dataset.anchor !== anchor.phase) el.dataset.anchor = anchor.phase;
+    const box = reachBox;
+    if (!box) return;
+    if (anchor.reach === null) {
+      if (box.hasAttribute("data-reach")) (box.removeAttribute("data-reach"), box.style.removeProperty("height"));
+    } else {
+      const reach = String(anchor.reach);
+      if (box.dataset.reach !== reach) ((box.dataset.reach = reach), (box.style.height = `${reach}px`));
+    }
+  };
+  // Where the turns end, the room's box left out (an out-of-flow box the scroller's height includes): from the last
+  // child in the flow (its box and its margin, a negative one too, as the grid lays its row out), with the scroller's
+  // own end padding, in the scroll's coordinates.
+  const turnsEnd = (el: HTMLElement): number => {
+    const origin = el.getBoundingClientRect().top + el.clientTop - el.scrollTop;
+    const pad = Number.parseFloat(getComputedStyle(el).paddingBottom) || 0;
+    for (let n = el.lastElementChild; n; n = n.previousElementSibling) {
+      const st = getComputedStyle(n);
+      if (st.display === "none" || st.display === "contents" || st.position === "absolute" || st.position === "fixed") continue;
+      const r = n.getBoundingClientRect();
+      const margin = Number.parseFloat(st.marginBottom) || 0;
+      return Math.ceil(Math.max(r.bottom - origin, r.bottom + margin - origin + pad));
+    }
+    return Math.ceil((Number.parseFloat(getComputedStyle(el).paddingTop) || 0) + pad);
+  };
+  // The reader's messages drawn, oldest first: the list's own (`data-k`), then those drawn as sent (`data-pending`),
+  // after the list. Never one sent with files and still uploading (`data-up`): no prompt to hold, nor the copy of one.
+  const promptsDrawn = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>(":scope > article.me[data-k], :scope > article.me[data-pending]")];
+  const promptKey = (a: HTMLElement) => a.dataset.pending ?? a.dataset.k ?? "";
+  // How many of the reader's messages were drawn as the held prompt was first found (null: not yet): its copy, come
+  // in its place, is the newest drawn from then on (`pickPrompt`). Looks that find none for `ANCHOR_WAIT_MS` let go
+  // (timed, not counted in frames: a 120Hz screen draws twice as many in the same wait).
+  let anchorSeen: number | null = null;
+  let anchorMissSince = 0;
+  // Where the scroll stood and how tall the scroller was at the last look: a scroller grown taller since, its scroll
+  // clamped by the room sized for the shorter one, is told from the reader's scroll up (promptAnchor.ts `measure`).
+  let anchorPrevTop: number | null = null;
+  let anchorPrevView: number | null = null;
+  // One look a frame, after layout: a reply growing into the room needs none (nothing moves), only to know once it
+  // fills the screen (parked), or the room to ebb as the screen leaves it.
+  let anchorFrame = 0;
+  const anchorSoon = () => {
+    if (anchorFrame) return;
+    anchorFrame = requestAnimationFrame(() => {
+      anchorFrame = 0;
+      anchorLook();
+    });
+  };
+  const anchorLook = () => {
+    const el = scroller;
+    if (!el?.isConnected) return;
+    if (!holds(anchor)) return;
+    // Let go of the end by a writer that did not say so (`onLetGo` covers those that do): never put back from here.
+    if (anchor.phase === "anchored" && !follow.stuck) return anchorLetGo();
+    let promptTop: number | null = null;
+    if (anchor.phase === "anchored") {
+      const drawn = promptsDrawn(el);
+      const keys = drawn.map(promptKey);
+      const k = pickPrompt(keys, anchor.key, anchorSeen);
+      if (k === null) anchorMissSince ||= performance.now();
+      else {
+        anchorMissSince = 0;
+        if (anchorSeen === null || k === anchor.key) anchorSeen = keys.length;
+        if (k !== anchor.key) anchor = { ...anchor, key: k };
+        // Its own box, never its words' (they come in moving, `me-in`): where it stands in the scroller's content.
+        const p = drawn[keys.lastIndexOf(k)]!;
+        promptTop = p.getBoundingClientRect().top - el.getBoundingClientRect().top - el.clientTop + el.scrollTop;
+      }
+    }
+    const topPad = (Number.parseFloat(getComputedStyle(el).paddingTop) || 0) + BREATH;
+    // Laid out now for these reads: told to the follow (`tall`), so a turn shorter for this moment is no scroll up.
+    tall(el);
+    const step = anchorMeasure(anchor, { view: el.clientHeight, scrollTop: el.scrollTop, height: turnsEnd(el), promptTop, topPad, prevTop: anchorPrevTop, prevView: anchorPrevView, hand: follow.scrolling() });
+    anchor = step.next;
+    // The room drawn first: the scroll may only stand where it reaches.
+    markAnchor();
+    if (step.scrollTo !== null) {
+      el.scrollTop = step.scrollTo;
+      // The page's own write, never the reader's scroll up (follow.ts `onScroll`).
+      follow.noteTop(el.scrollTop);
+    }
+    // Parked too: the turn's end may grow the screen under it (`live`), put back from where it stood.
+    anchorPrevTop = holds(anchor) || anchor.phase === "parked" ? el.scrollTop : null;
+    anchorPrevView = holds(anchor) || anchor.phase === "parked" ? el.clientHeight : null;
+    if (step.parked) {
+      // The reply fills the screen: parked where it is, the rest of it below the fold, Jump to latest offered.
+      follow.stuck = false;
+      list.capture();
+      if (!away()) setAway(true);
+      follow.watchEnd();
+    }
+    // Its prompt not drawn: looked for again next frame, for a moment; never drawn (refused, taken back), let go of,
+    // the room left to ebb.
+    if (anchor.phase === "anchored" && promptTop === null) {
+      if (performance.now() - anchorMissSince > ANCHOR_WAIT_MS) (anchor = anchorRelease(anchor, "ebb")), (anchorMissSince = 0), markAnchor();
+      else anchorSoon();
+    }
+  };
+  // The end let go of while a prompt is held: the prompt let go of too, its room left to ebb as the screen leaves it.
+  // A Send still waiting for the end to be drawn (`arming`) is called off.
+  const anchorLetGo = () => {
+    if (arming) cancelAnimationFrame(arming);
+    arming = 0;
+    if (anchor.phase !== "anchored") return;
+    anchor = anchorRelease(anchor, "ebb");
+    markAnchor();
+  };
+  // Let go of now, its room with it: the screen goes where it goes anyway (Jump to latest, a window jumped to, another
+  // thread, a Send that draws no bubble).
+  const anchorDrop = () => {
+    if (anchorFrame) cancelAnimationFrame(anchorFrame);
+    if (arming) cancelAnimationFrame(arming);
+    anchorFrame = arming = 0;
+    if (anchor === IDLE) return;
+    anchor = anchorRelease(anchor, "drop");
+    markAnchor();
+  };
+  // Whether the last message before the one just drawn as sent (`but`) has any of its reply: none while it is itself still
+  // drawn as sent, nor with no reply's turn after it.
+  const answered = (but: string | undefined) => {
+    if (sentAhead().some((p) => p.id !== but)) return false;
+    const ts = turns();
+    for (let i = ts.length - 1; i >= 0; i--) {
+      if (ts[i]!.kind === "ag") return true;
+      if (ts[i]!.kind === "me") return false;
+    }
+    return true;
+  };
+  // A message sent from here and not held, its reply still to come (promptAnchor.ts `unanswered`): there until its turn is
+  // seen to run, a newer reply is drawn, or another thread is. Never one given to a turn that runs already.
+  let unheld: SentUnheld | null = null;
+  const newestReply = () => untrack(() => lastAg()?.key ?? null);
+  const sentUnheld = () => {
+    if (!untrack(live)) unheld = { ag: newestReply() };
+  };
+  // Whether a message just drawn as sent goes to the top of the screen: read as it is drawn, for its entrance, and as the
+  // thread is moved for it, for the hold. Never one given to a turn that runs, nor one sent before the page is told the
+  // turn of the one before it runs (two in a row, a slow connection): given to that turn all the same, its reply coming
+  // in above this one. The one before still waiting for the end to be drawn (`arming`) is just as unanswered, and so is
+  // one that was never held (`unheld`).
+  const goesTop = (p: { id: string; steer?: boolean } | undefined): boolean =>
+    untrack(() => !!p && !p.steer && !detached() && !live() && arming === 0 && !anchorAwaits(anchor, answered(p.id)) && !anchorUnanswered(unheld, newestReply()));
+  // The message just drawn as sent (`pnd<n>`) held at the top. With the end of the thread not drawn (sent from far up
+  // the thread), it is gone to first, as before, and held once it is drawn.
+  let arming = 0;
+  const anchorOn = (key: string) => {
+    if (arming) cancelAnimationFrame(arming);
+    arming = 0;
+    const engage = () => {
+      anchorSeen = null;
+      anchorMissSince = 0;
+      anchorPrevTop = anchorPrevView = null;
+      anchor = anchorSend(anchor, key, untrack(live));
+      anchorLook();
+    };
+    if (list.span().below === 0) return engage();
+    const until = performance.now() + ANCHOR_WAIT_MS;
+    const wait = () => {
+      arming = 0;
+      // Called off: gone, a window jumped to, or the end let go of meanwhile (the reader, Find).
+      if (!scroller?.isConnected || untrack(detached) || !follow.stuck) return;
+      if (list.span().below === 0) return engage();
+      if (performance.now() < until) arming = requestAnimationFrame(wait);
+    };
+    arming = requestAnimationFrame(wait);
+  };
+  createEffect(
+    () => [live(), turnId()] as const,
+    ([on, turn]) => {
+      unheld = unheldAt(unheld, on, turn, newestReply());
+      const was = anchor;
+      anchor = anchorLive(anchor, on);
+      if (anchor !== was) {
+        markAnchor();
+        anchorSoon();
+      }
+    },
+  );
+  // Another thread in this pane: nothing of this one's is held.
+  createEffect(
+    () => props.id,
+    () => {
+      unheld = null;
+      anchorDrop();
+    },
+  );
+  onCleanup(() => {
+    if (anchorFrame) cancelAnimationFrame(anchorFrame);
+    if (arming) cancelAnimationFrame(arming);
+    anchorFrame = arming = 0;
+  });
+  // The thread's own children come and go (the bubble drawn as sent taken away as its copy comes, drawn elsewhere in
+  // the list): looked at before the frame is drawn, while a prompt is held, so its copy is held at the top from the
+  // first frame it is in. A turn added or taken resizes nothing the resize watch is told of until a frame later.
+  onSettled(() => {
+    const el = scroller;
+    if (!el || typeof MutationObserver === "undefined") return;
+    const mo = new MutationObserver(() => {
+      if (anchor.phase === "anchored") anchorLook();
+    });
+    mo.observe(el, { childList: true });
+    return () => mo.disconnect();
   });
   // Older pieces, read in while the top of the thread is near the screen: as the reader scrolls up to it, and on
   // their own when the turns drawn leave it there (a long run of work folds into a few rows, shorter than the pane),
@@ -4072,10 +4328,24 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   // one still drawn are never taken for a new Send.
   let lastAheadN = 0;
   // Something the reader just did here that sends (an earlier message edited and sent again, Try again on a machine's
-  // access): their own say, as a Send from the composer is. Held at the end, Jump to latest gone, and put there.
+  // access; from the composer, a message that draws no bubble: a comment alone, one whose file still uploads): their own
+  // say, as a Send from the composer is. Held at the end, Jump to latest gone, and put there.
   const sentHere = () => {
+    sentUnheld();
+    toTheEnd();
+  };
+  // From the composer. `resent`: a steer refused because no turn runs any more, sent as a message instead (`Composer`):
+  // the reader was taken to the end as it was sent, so nothing moves now, but it waits for a turn of its own, whatever
+  // the page still says of the one that ended (`over`), and what is sent meanwhile is not held above its reply.
+  const sentByComposer = (resent = false) => {
+    if (!resent) return sentHere();
+    unheld = untrack(live) ? { ag: newestReply(), over: untrack(turnId) } : { ag: newestReply() };
+  };
+  const toTheEnd = () => {
     // On a window jumped to, away from the live tail (Find), the end is the live tail's: back to it, as Jump to latest.
     if (detached()) return toLatest();
+    // No bubble of its own drawn here to hold at the top: the end, as before, a prompt held before let go of.
+    anchorDrop();
     follow.stuck = true;
     follow.upAt = -Infinity;
     // The reader's own say, as Jump to latest is: a click, a tap or a flick just before it (`own()`, 1.2s) no longer
@@ -4105,6 +4375,19 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
       if (maxN > lastAheadN) (follow.stuck = true), (sent = true), (lastAheadN = maxN), (follow.intent = -Infinity);
       // Sent from a window jumped to (Find): the end is the live tail's, as Jump to latest takes the reader there.
       if (sent && detached()) return toLatest();
+      // Sent from here once the thread is primed, into a thread with no turn running: the message is held at the top of
+      // the screen, its reply unfolding below it (promptAnchor.ts). Given to a turn that runs (a steer, or sent while
+      // one streams): the end as before, the turn's live words above it and the message under them both in sight, and
+      // any prompt held before let go of. What was drawn as sent as the thread opened is only gone to, as before.
+      if (sent && primedFor === props.id) {
+        const newest = sentAhead().find((p) => p.id === `pnd${maxN}`);
+        if (goesTop(newest)) anchorOn(`pnd${maxN}`);
+        else {
+          anchorDrop();
+          sentUnheld();
+        }
+      }
+      primedFor = props.id;
       // Sent from here: the reader's own Send takes them to the end, whatever their hand was doing.
       if (follow.stuck) follow.upAt = -Infinity;
       // Held at the end again: Jump to latest goes, even when the end is already where the screen is (no scroll to say so).
@@ -4113,6 +4396,8 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
       // Never read here: this runs for every piece streamed in. Put at the end in the next frame, once; the reader's own
       // Send whatever their hand is doing.
       if (scroller && (sent || follows())) toEnd(sent);
+      // Held at the top: looked at once the frame is laid out, for the reply filling the screen.
+      if (!sent && holds(anchor)) anchorSoon();
       follow.watchEnd();
       if (marks.thread === props.id && marks.shown === 0 && window()) {
         requestAnimationFrame(() => {
@@ -4218,7 +4503,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
     if (!live() || !el0 || follow.stuck || own()) return;
     const i = (untrack(turns) as unknown as TurnLike[]).findIndex((t) => t.key === r.key);
     if (i < 0) {
-      if (untrack(turns).length === 0) return sentHere();
+      if (untrack(turns).length === 0) return toTheEnd();
       el0.scrollTop = r.top;
       follow.noteTop(el0.scrollTop);
       return list.scrolled();
@@ -4422,6 +4707,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   let latestAsked = false;
   const toLatest = () => {
     latestAsked = untrack(detached);
+    anchorDrop();
     jumpToLatest();
     follow.stuck = true;
     follow.upAt = -Infinity;
@@ -4436,6 +4722,8 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   // gone, the end is held as when the thread opened (`reopen`: only the reader's own input lets go of it, until it has
   // opened) and gone to now (`endNow` notes where it put it).
   createEffect(detached, (on) => {
+    // A window jumped to (Find): its foot is no end of the thread's, and nothing sent is held over it.
+    if (on) anchorDrop();
     if (on || !latestAsked) return;
     latestAsked = false;
     follow.stuck = true;
@@ -5506,14 +5794,22 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
             // The discussion's first message (`pendingBriefId`): its brief drawn as its copy's will be (`BriefedWords`).
             const briefed = () => p().id === pendingBriefId() && pBriefable();
             const sentDictated = () => dictatedMessage(raw(), briefed(), pAttachable(), pDictatable());
+            // Drawn as the reader sends it (not already waiting as the thread opened) and held at the top: its words come in
+            // there (`me-in`). Any other just sent, at the end, grows out of the composer's corner (`arriveSent`): one
+            // entrance each, on what the message holds and never on its own box, whose place on screen the hold reads.
+            const entering = primedFor === props.id && pendingN(p().id) !== null && goesTop(p());
             let bubble: HTMLElement | undefined;
             onSettled(() => {
-              if (bubble) arriveSent(bubble, p().id, p().at);
+              // Held at the top: its words' own entrance (`me-in`), never this one too.
+              if (entering) return;
+              // The member's own words alone: a contact's or a channel's, handed to the turn while the member types, did not
+              // come from this composer.
+              if (bubble && pDictatable()) arriveSent(bubble, p().id, p().at);
             });
             return (
-              <article class="me me-snt" data-bub="" data-pending={p().id} ref={(el: HTMLElement) => (bubble = el)}>
+              <article class={entering ? "me me-snt me-in" : "me me-snt"} data-bub="" data-pending={p().id}>
                 <h3 class="sr">You</h3>
-                <div class="me-b" data-dict={sentDictated() ? "" : undefined}>
+                <div class="me-b" data-dict={sentDictated() ? "" : undefined} ref={(el: HTMLElement) => (bubble = el)}>
                   <Show
                     when={briefed() && splitBrief(raw())}
                     fallback={
@@ -5684,6 +5980,8 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
         }>
           <SlotWait thread={props.id} project={str(row()?.project) || null} queued={(row()?.queued as Row[] | undefined) ?? []} composer={messageable()} wait={slotWait()} />
         </Show>
+        {/* The room below a message just sent (Prompt-to-Top, `markAnchor`): out of the turns' flow, always last. */}
+        <div class="sr th-reach" aria-hidden="true" ref={(el) => (reachBox = el)} />
       </div>
       {/* A window jumped to, away from the live tail (Find, Wave F): the day on screen and the way back. */}
       <div class="tf-foot">
@@ -5707,6 +6005,8 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
           onJump={() => {
             if (!scroller) return;
             if (detached()) return toLatest();
+            // A reply parked below the fold (or a prompt held at the top) let go of, its room with it: to the end.
+            anchorDrop();
             // Jump to latest is the reader's own say: a flick just before it (`own()`, 1.2s) no longer counts, so the
             // scroll its band going makes is never read as the reader scrolling up again.
             follow.stuck = true;
@@ -5775,7 +6075,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
         <Composer
           thread={props.id}
           row={row()}
-          onSent={sentHere}
+          onSent={sentByComposer}
           drawn={sentAhead()}
           ahead={aheadNow}
           historyPage={composerHistoryPage}
@@ -5842,8 +6142,8 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
           // On a phone a file opens its Full screen, never a panel over the thread (2.1).
           const surfacePlacement = (): DeliverablePlacement => (phone() ? "mobile" : b().view === "compare" ? "compare" : b().view === "expanded" ? "fullpage" : "panel");
           /**
-           * A move in place that ran the surface's close steps (the phone's Compare, Expanded for a file with no address
-           * of its own) mounts the file again, as a close would (`#14990` P2-N1).
+           * A move in place that ran the surface's close steps (Compare from the panel or a phone) mounts the file again,
+           * as a close would (`#14990` P2-N1). Expand and back run none: the same mount (`#59658`).
            */
           const movedInPlace = (from: DeliverablePlacement, to: DeliverablePlacement) => {
             if (placementCloses(from, to)) remountSurface();
@@ -5854,10 +6154,18 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
            * read beside it.
            */
           const focus = useExpandedFocus(() => !!beside()?.view && !props.split && !isPopoutWindow());
-          /** Expanded in place back to the Side Panel, its close steps already run: the file is mounted again. */
+          /** Compare in place back to the Side Panel, its close steps already run: the file is mounted again. */
           const toPanel = () => {
             setBesideView(props.id, undefined);
             remountSurface();
+          };
+          /** Expanded in place back to the Side Panel: nothing closes, the file stays as it is (`#59658`). */
+          const backToPanel = () => (b().view === "expanded" && !phone() ? () => setBesideView(props.id, undefined) : undefined);
+          /** Escape's way back, as the bar's: from Compare the close steps come first. */
+          const collapse = async () => {
+            const back = backToPanel();
+            if (back) return back();
+            if (await mayLeaveBeside(props.id)) toPanel();
           };
           // Pin to sidebar from beside the thread (Sidebar Pages S4, Surface 5), as Expanded and Files offer it: a
           // Deliverable on its own project's sidebar (Home's for one of no project), once read so whether it is archived
@@ -5890,7 +6198,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
             if (at) void toggleFilePin(views, { node: at.node, path: at.path, name: at.path.split("/").pop() || at.path }, null, pinned);
           };
           return (
-            <FileFrame host={layout.host} phone={phone()} expanded={!!b().view && !phone()} onClose={() => leaveBeside(props.id)} onCollapse={async () => void ((await mayLeaveBeside(props.id)) && toPanel())}>
+            <FileFrame host={layout.host} phone={phone()} expanded={!!b().view && !phone()} onClose={() => leaveBeside(props.id)} onCollapse={collapse}>
               {/* The app's one shared surface (sharedSurface.tsx): Expanded at its own address takes the same mount. */}
               <SharedSurface
                 // False once the file was closed (Close, Escape, the lineage): the shared surface lets it go at once.
@@ -5908,7 +6216,9 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
                 context="thread"
                 backLabel={b().view ? "Back to the thread" : undefined}
                 closeCheck={(c) => setBesideCheck(props.id, c)}
-                // The surface ran its close steps already: Expanded in place goes back to the panel, else the file goes.
+                // Back from Expanded in place: the panel again, the file as it is.
+                onBack={backToPanel()}
+                // The surface ran its close steps already: Compare in place goes back to the panel, else the file goes.
                 onClose={() => {
                   if (!b().view || phone()) return closeBeside(props.id);
                   toPanel();
@@ -5920,7 +6230,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
                     return movedInPlace(from, p);
                   }
                   if (p !== "fullpage" && p !== "compare") return;
-                  // Expanded in place (a phone, a file with no address of its own): the same frame, mounted again.
+                  // In place (a phone, a file with no address of its own): the same frame.
                   const inPlace = phone() || !routedOf(b().target);
                   // Expanded at its own address: the same mount.
                   void expand(p);

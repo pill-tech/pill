@@ -29,10 +29,19 @@ fn git(args: &[&str]) -> Option<String> {
 
 include!("../build_version.rs");
 
+/// A file's text as a Rust string literal, byte for byte what `include_str!`
+/// gives. Its text and no path: `include_str!` takes a file outside `src/` by
+/// `env!("CARGO_MANIFEST_DIR")`, and sccache then keys the whole of pill-hub by
+/// where the checkout is (`SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS` in
+/// `scripts/boat-rust-env.sh`), so a sandbox never finds it compiled.
+fn embedded_text(path: &Path) -> String {
+    let text = std::fs::read_to_string(path).unwrap_or_else(|err| panic!("pill-hub: {} does not read: {err}", path.display()));
+    format!("{text:?}")
+}
+
 /// Writes `$OUT_DIR/embedded_integrations.rs`: `EMBEDDED_INTEGRATIONS`, each
 /// built-in integration's folder name and manifest, sorted by folder name.
-/// The manifests are named from `CARGO_MANIFEST_DIR` in the generated code,
-/// so it names no path of the machine that built it.
+/// The manifests' own text is in it, never their paths ([`embedded_text`]).
 fn embed_integrations() {
     let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let root = manifest_dir.join("../../plugins/integrations");
@@ -49,12 +58,12 @@ fn embed_integrations() {
     for folder in &folders {
         // The folder itself, so a manifest added to it later builds again.
         println!("cargo:rerun-if-changed=../../plugins/integrations/{folder}");
-        if !root.join(folder).join("pill-plugin.json").is_file() {
+        let manifest = root.join(folder).join("pill-plugin.json");
+        if !manifest.is_file() {
             continue;
         }
         println!("cargo:rerun-if-changed=../../plugins/integrations/{folder}/pill-plugin.json");
-        let file = format!("/../../plugins/integrations/{folder}/pill-plugin.json");
-        out.push_str(&format!("    ({folder:?}, include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), {file:?}))),\n"));
+        out.push_str(&format!("    ({folder:?}, {}),\n", embedded_text(&manifest)));
         carried += 1;
     }
     // A hub with no built-in integrations is a broken build, never a quiet one.
@@ -154,14 +163,13 @@ fn stock_package(root: &Path, niche: &str, slug: &str) -> (String, String, Strin
             word("contract")
         ));
     }
-    let file = |name: &str| format!("include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), {:?}))", format!("/stock_views/{niche}/{slug}/{name}"));
     let spec = format!(
         "    StockViewSpec {{ template_id: {template_id:?}, template_version: {:?}, title: {:?}, icon: {:?}, scope: StockViewScope::{scope}, layout: SidebarPageLayout::{layout}, contracts: &[{contracts}], html: {}, sample_json: {} }},\n",
         text_of("template_version"),
         text_of("title"),
         text_of("icon"),
-        file("index.html"),
-        file("sample.json"),
+        embedded_text(&dir.join("index.html")),
+        embedded_text(&dir.join("sample.json")),
     );
     let package = format!(
         "    StockViewPackage {{ template_id: {template_id:?}, niche: {niche:?}, slug: {slug:?}, workflow_id: {:?}, summary: {:?} }},\n",
@@ -172,8 +180,8 @@ fn stock_package(root: &Path, niche: &str, slug: &str) -> (String, String, Strin
 }
 
 /// Writes `$OUT_DIR/stock_views.rs`: `STOCK_VIEWS` and `STOCK_VIEW_PACKAGES`,
-/// every package under `stock_views/` sorted by template id, its files named
-/// from `CARGO_MANIFEST_DIR` (no path of the machine that built it).
+/// every package under `stock_views/` sorted by template id, its files' own text
+/// in it, never their paths ([`embedded_text`]).
 fn embed_stock_views() {
     let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let root = manifest_dir.join("stock_views");

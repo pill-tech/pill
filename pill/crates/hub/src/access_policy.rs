@@ -258,7 +258,7 @@ mod tests {
         let machine = pair(&mut store, &mut send, "Studio", "1a");
         let boxed = pair(&mut store, &mut send, "bt-1f2e", "2b");
         let gone = pair(&mut store, &mut send, "Old laptop", "3c");
-        send(&mut store, Actor::Hub, Command::HubNodeReported(NodeReported { node: boxed.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(provider.clone()), capacity: None }));
+        send(&mut store, Actor::Hub, Command::HubNodeReported(NodeReported { node: boxed.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(provider.clone()), capacity: None, threads_dir: None }));
         send(&mut store, me.clone(), Command::NodeRevoke(OnNode { node: gone.clone() }));
 
         let known = |runtime: EffectiveRuntime| known_runtime(&store, &runtime).unwrap();

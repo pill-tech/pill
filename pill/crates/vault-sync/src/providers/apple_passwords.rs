@@ -272,7 +272,7 @@ impl ApplePasswordsAdapter {
     async fn pull_bridge(&self, settings: &Settings, req: &PullRequest) -> Result<PullBatch, SyncError> {
         let (domains, scope_only) = self.bridge_domains(settings, req).await?;
         if domains.is_empty() {
-            return Ok(PullBatch { items: Vec::new(), complete: false, truncated: false, supports_writeback: None });
+            return Ok(PullBatch { items: Vec::new(), complete: false, truncated: false, supports_writeback: None, vaults_listed: None });
         }
         let salt = &req.secrets.salt;
         let started = std::time::Instant::now();
@@ -330,7 +330,7 @@ impl ApplePasswordsAdapter {
         }
         // Every account of the scope's own domains read: one missing was
         // deleted. Domains taken from an export file may be stale: never.
-        Ok(PullBatch { items, complete: scope_only && whole && !truncated, truncated, supports_writeback: None })
+        Ok(PullBatch { items, complete: scope_only && whole && !truncated, truncated, supports_writeback: None, vaults_listed: None })
     }
 
     async fn pull_export(&self, settings: &Settings, salt: &[u8]) -> Result<Vec<ExternalItem>, SyncError> {
@@ -1347,7 +1347,7 @@ impl VaultSyncAdapter for ApplePasswordsAdapter {
             Mode::Export => {
                 let items = self.pull_export(&settings, &req.secrets.salt).await?;
                 let items = items.into_iter().filter(|item| scope_takes(&req.scope, item)).collect();
-                Ok(PullBatch { items, complete: true, truncated: false, supports_writeback: None })
+                Ok(PullBatch { items, complete: true, truncated: false, supports_writeback: None, vaults_listed: None })
             }
         }
     }

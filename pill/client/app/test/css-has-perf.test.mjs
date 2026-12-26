@@ -715,9 +715,14 @@ test("each attribute a thread's rule reads is set by the condition that draws th
   assert.match(pane.slice(at("<Desk\n")), /^[\s\S]*?\/>\s*<\/Show>\s*\{\/\*[\s\S]*?\*\/\}\s*<div class="th-foot">/);
   // `article.me[data-bub]`: the two that draw a `.me-b`; the one sent while its files upload draws none and says none.
   assert.equal((thread.match(/data-bub=""/g) ?? []).length, 2);
-  assert.equal((thread.match(/<article class="me[ "]/g) ?? []).length, 2, "every message's article in the thread says it");
+  assert.equal((thread.match(/<article class=(?:\{[^{}]*?)?"me[ "]/g) ?? []).length, 2, "every message's article in the thread says it");
   const up = src("thread/UploadSend.tsx");
   assert.ok(up.includes('"me-up": true') && !/me-b\b|data-bub/.test(up));
+  // `.desk[data-jump]`: Jump to latest is drawn in the band, while the reader is away.
+  const desk = src("thread/Desk.tsx");
+  assert.match(desk, /data-jump=\{band\(\) && props\.away \? "" : undefined\}/);
+  assert.match(desk, /<Show when=\{band\(\)\}>[\s\S]*?<Show when=\{props\.away\}>\s*<button type="button" class="ib desk-dn"/);
+  assert.equal((desk.match(/desk-dn/g) ?? []).length, 1);
   // Its row: the switcher, all three of its icons, the dictated mark.
   assert.match(versions, /<span class="me-tl" data-vsw=\{props\.switcher \? "" : undefined\} data-three=\{props\.copy && props\.editable && props\.fork \? "" : undefined\}>/);
   assert.match(versions, /<Show when=\{props\.switcher\}>\{\(s\) => <VersionSwitch/);

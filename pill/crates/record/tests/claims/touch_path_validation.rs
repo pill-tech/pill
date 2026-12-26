@@ -6,7 +6,8 @@
 //! 1. `item.file` refuses a broad touch, saying why and what would do, and
 //!    makes no item; specific files, nested leaf folders and `[]` pass.
 //! 2. `item.set_scope` refuses one the same way and keeps the touches the
-//!    item had; narrowing to leaf files, or `[]`, passes.
+//!    item had; narrowing to leaf files, or `[]`, passes. Both take what
+//!    their docs say: files, or folders 5+ levels deep, at most 32.
 //! 3. Broad touches kept from before the check still read as kept; while
 //!    one holds back five or more ready items the check-in's friction says
 //!    so, until `item.set_scope` narrows it; five waiting on one leaf file
@@ -158,6 +159,38 @@ fn setting_a_broad_touch_is_refused_and_keeps_what_the_item_had() {
     assert_eq!(w.item(&item).touches, NARROW);
     w.ok(w.member(), set_touches(&item, &[]));
     assert!(w.item(&item).touches.is_empty());
+}
+
+/// What the `touches` docs say is what the record takes: a folder 5 levels
+/// deep passes and one 4 deep is refused, a trailing `/` or a leading `./`
+/// counting for neither; a file passes at any depth; at most 32, `[]`
+/// clears and a list left out keeps. A refusal names the path as sent and
+/// how deep it is.
+#[test]
+fn an_items_touches_are_taken_as_their_docs_say() {
+    const DEEP: &[&str] = &["a/b/c/d/e", "a/b/c/d/f/", "./a/b/c/d/g", "Cargo.toml", "./README.md", "src/main.rs"];
+    let mut w = World::new();
+    let (_, outcome, workhorse) = launch(&mut w);
+    let (item, _) = w.file(w.member(), touching(&outcome, &workhorse, "Deep enough", DEEP));
+    assert_eq!(w.item(&item).touches, DEEP);
+    for (shallow, depth) in [("a/b/c", 3), ("a/b/c/d", 4), ("a/b/c/d/", 4), ("./a/b/c/d", 4), ("./a/b/c/d/", 4)] {
+        let said = [format!("`{shallow}`"), format!("a folder only {depth} levels deep"), "at least 5 levels deep".to_owned()];
+        let said: Vec<&str> = said.iter().map(String::as_str).collect();
+        invalid_saying(&w.refused(w.member(), Command::ItemFile(touching(&outcome, &workhorse, "Too shallow", &[shallow]))), &said);
+        invalid_saying(&w.refused(w.member(), set_touches(&item, &[shallow])), &said);
+        assert_eq!(w.item(&item).touches, DEEP, "{shallow}: a refused scope changed the item");
+    }
+
+    let many: Vec<String> = (0..33).map(|n| format!("src/f{n}.rs")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    invalid_saying(&w.refused(w.member(), set_touches(&item, &many)), &["at most 32"]);
+    assert_eq!(w.item(&item).touches, DEEP);
+    w.ok(w.member(), set_touches(&item, &many[..32]));
+    assert_eq!(w.item(&item).touches, many[..32], "the list is replaced, not added to");
+    w.ok(w.member(), command("item.set_scope", json!({ "item": item, "lanes": ["hub"] })));
+    assert_eq!(w.item(&item).touches, many[..32], "left out, kept");
+    w.ok(w.member(), set_touches(&item, &[]));
+    assert!(w.item(&item).touches.is_empty(), "`[]` clears");
 }
 
 // --------------------------------------------- (3) kept from before, friction

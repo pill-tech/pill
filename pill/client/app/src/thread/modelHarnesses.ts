@@ -16,8 +16,8 @@
 // there is none, and with no harness's choice kept nothing is narrowed.
 
 import type { Row } from "@pill/sync";
-import { CODEX_SECURITY, PILL_ROUTER_UNREACHABLE, accountCapable, accountLabel, harnessId, isAntigravityAccount, providerLabel, runsBare, signsInOnNodes } from "../settings/harnessAuth";
-import type { Auth } from "../settings/harnessAuth";
+import { CODEX_SECURITY, PILL_ROUTER_UNREACHABLE, accountCapable, accountLabel, harnessId, isAntigravityAccount, isAiLab, providerLabel, providerNameFor, runsBare, severalAuths, signInOf, signsInOnNodes } from "../settings/harnessAuth";
+import type { Auth, NamedAmong } from "../settings/harnessAuth";
 import { blockedForCodexSecurity, familyOf, modelFamily, runsFamily } from "./modelFamily";
 
 const str = (v: unknown) => (typeof v === "string" ? v : "");
@@ -382,8 +382,48 @@ export function offOwnSignIn(harness: string, auth: Auth, model: Row, accounts: 
  * (`offOwnSignIn`).
  */
 export function couldRun(model: Row, added: readonly string[], accounts: readonly Row[], authOf: (harness: string) => Auth, pillRouter: Row | null = null, routing: unknown = null): string[] {
+  const several = new Map(added.map((h) => [h, waysOf(h, accounts, routing)] as const));
+  return couldRunOn(model, added, several, accounts, authOf, pillRouter, routing).map((r) => r.harness);
+}
+
+/** One source of a harness on several: how it gets in there, and the source as `source` names it on the wire. */
+export interface Way {
+  source: string;
+  auth: Auth;
+}
+
+/** The sources of a harness on several at once, in the order a turn tries them; null for one on its one auth. */
+export function waysOf(harness: string, accounts: readonly Row[], routing: unknown): Way[] | null {
+  const ways = severalAuths(harness, accounts, routing)?.flatMap((auth) => {
+    const source = sourceKey(harness, auth);
+    return source ? [{ source, auth }] : [];
+  });
+  return ways?.length ? ways : null;
+}
+
+/**
+ * How a turn of `model` gets in, in `harness`: its one auth, or on several sources the one named (`source`) where it runs
+ * the model, else the first that does, as the hub passes a pinned one over (`resolve_turn_auth`).
+ */
+export function authOn(model: Row | undefined, harness: string, source: string | null, accounts: readonly Row[], auth: Auth, pillRouter: Row | null, routing: unknown): Auth {
+  const ways = waysOf(harness, accounts, routing);
+  if (!ways) return auth;
+  const runs = (w: Way) => !model || runnable(model, [harness], accounts, () => w.auth, pillRouter, routing).length > 0;
+  const named = ways.find((w) => w.source === source);
+  return (named && runs(named) ? named : (ways.find(runs) ?? ways[0]!)).auth;
+}
+
+/** Each harness that could run a model and, for one on several sources, those of them that run it (`ways`). */
+function couldRunOn(model: Row, added: readonly string[], several: ReadonlyMap<string, Way[] | null>, accounts: readonly Row[], authOf: (harness: string) => Auth, pillRouter: Row | null, routing: unknown): Array<{ harness: string; ways: Way[] | null }> {
   const may = added.filter((h) => harnessId(h) !== CODEX_SECURITY || !blockedForCodexSecurityRow(model, accounts, authOf(h), pillRouter));
-  return runnable(model, may, accounts, authOf, pillRouter, routing);
+  const one = new Set(runnable(model, may.filter((h) => !several.get(h)), accounts, authOf, pillRouter, routing));
+  return may.flatMap((harness): Array<{ harness: string; ways: Way[] | null }> => {
+    const all = several.get(harness);
+    if (!all) return one.has(harness) ? [{ harness, ways: null }] : [];
+    // Each source judged alone, as the hub judges a turn put on it: a model one refuses may still run on another.
+    const ways = all.filter((w) => runnable(model, [harness], accounts, () => w.auth, pillRouter, routing).length > 0);
+    return ways.length ? [{ harness, ways }] : [];
+  });
 }
 
 /**
@@ -544,6 +584,9 @@ export const harnessLabel = (harness: string) => NAMES[harnessId(harness)] ?? ha
 /** What an OpenCode or Pi row on pill-router names as its provider. */
 export const PILL_ROUTER_PROVIDER = "pill-router";
 
+/** What a row on a harness's own account names as its source, beside its other sources. */
+export const ACCOUNT_SOURCE = "Account";
+
 /** What one picker row shows beside the model: the harness, and the provider for OpenCode and Pi (null for the rest). */
 export interface ModelRowFace {
   harness: string;
@@ -554,11 +597,14 @@ export interface ModelRowFace {
 /** The label a custom provider gets when it is added with none: its name says more. */
 const CUSTOM_LABEL = "Custom provider";
 
-/** A provider as a row names it: its label, or its name where the label is only the custom preset's. */
-function providerWords(account: Row): string {
+/**
+ * A provider as a row names it: its label, or its name where the label is only the custom preset's. `among`: the
+ * harness it is a source of, so two keys of one label are told apart as its picker does (`OpenRouter (Acme)`).
+ */
+export function providerWords(account: Row, among?: NamedAmong): string {
   const api = account.api as Row | undefined;
   if (api && api.preset === "custom" && providerLabel(account) === CUSTOM_LABEL && str(account.name)) return str(account.name);
-  return accountLabel(account);
+  return among && api ? providerNameFor(account, among) : accountLabel(account);
 }
 
 /**
@@ -575,16 +621,86 @@ export function rowFace(model: Row, harness: string, accounts: readonly Row[], a
   return { ...face, provider: by ? providerWords(by) : null };
 }
 
-/** The picker's rows: each model under every added harness that can run it, harness by harness in the order given, a model's rows in the catalogue's order. */
-export function pickerRows(models: readonly Row[], added: readonly string[], accounts: readonly Row[], authOf: (harness: string) => Auth, pillRouter: Row | null = null, routing: unknown = null): Array<{ harness: string; model: Row }> {
-  const by = new Map<string, Row[]>();
+/**
+ * The models an AI lab's harness lists itself, by every name it knows them by (the hub's `harness_native_models`): those
+ * its nodes listed (`from_harness`, `listed_by`) and those its sign-in at the hub listed on its last look. Codex
+ * Security's are Codex's. Null for another harness, and while neither list has come: nothing is bound by it then.
+ */
+export function nativeModels(harness: string, models: readonly Row[], accounts: readonly Row[]): ReadonlySet<string> | null {
+  if (!isAiLab(harness)) return null;
+  const lister = harnessId(harness) === CODEX_SECURITY ? "codex" : harnessId(harness);
+  const out = new Set<string>();
+  const add = (n: unknown) => void (str(n).trim() && out.add(str(n).trim()));
+  for (const m of models) {
+    const by = [str(m.from_harness), ...((m.listed_by as unknown[] | undefined) ?? []).map(str)].filter(Boolean);
+    if (!by.some((h) => harnessId(h) === lister)) continue;
+    add(m.name);
+    for (const n of ((m.names as Row | undefined)?.harnesses as Row[] | undefined) ?? []) if (harnessId(str(n.harness)) === lister) add(n.name);
+  }
+  const catalog = signInOf(lister, accounts)?.catalog as Row | undefined;
+  if ((catalog?.discovery as Row | undefined)?.ok === true)
+    for (const [name, entry] of Object.entries((catalog?.models ?? {}) as Record<string, Row>)) {
+      add(name);
+      add(entry?.id);
+    }
+  return out.size ? out : null;
+}
+
+/**
+ * Whether a harness's own list lets it run a model where it runs now (the hub's `native_bound_applies` and
+ * `harness_native_allows`): asked only of an AI lab's harness on an API provider or pill-router, by the model's name,
+ * the id it is served as there, the harness's name for it, or an alias pill-router routes it by. Its own account says
+ * what it runs, and Antigravity on pill-router runs on a leased account, whose broker does.
+ */
+export function nativeBound(harness: string, auth: Auth, models: readonly Row[], accounts: readonly Row[], pillRouter: Row | null): (model: Row) => boolean {
+  const id = harnessId(harness);
+  const bound = auth.mode === "api" || (auth.mode === "pill_router" && id !== "antigravity");
+  const native = bound ? nativeModels(harness, models, accounts) : null;
+  if (!native) return () => true;
+  const lister = id === CODEX_SECURITY ? "codex" : id;
+  return (model) => {
+    const name = str(model.name).trim();
+    const names = [name, ...(((model.names as Row | undefined)?.harnesses as Row[] | undefined) ?? []).filter((n) => [lister, id].includes(harnessId(str(n.harness)))).map((n) => str(n.name).trim())];
+    if (auth.mode === "api" && auth.provider) {
+      names.push(str(((auth.provider.models as Row | undefined) ?? {})[name]).trim());
+      names.push(str(((((auth.provider.catalog as Row | undefined)?.models as Row | undefined) ?? {})[name] as Row | undefined)?.id).trim());
+    }
+    if (auth.mode === "pill_router") names.push(...((routedModel(pillRouter, name)?.aliases as unknown[] | undefined) ?? []).map((a) => str(a).trim()));
+    return names.some((n) => !!n && native.has(n));
+  };
+}
+
+/** The words for a source of a harness on several: Account, pill-router, or the API provider's own name. */
+export const wayWords = (auth: Auth, among?: NamedAmong): string => (auth.mode === "account" ? ACCOUNT_SOURCE : auth.mode === "pill_router" ? PILL_ROUTER_PROVIDER : auth.mode === "api" && auth.provider ? providerWords(auth.provider, among) : "");
+
+/** A model under a harness that runs it and, where the harness is on several sources, on one of them. */
+export interface RunRow {
+  harness: string;
+  model: Row;
+  way?: Way;
+  /** Another of the harness's sources runs the same model: the row says which it is. */
+  doubled?: boolean;
+}
+
+/**
+ * The picker's rows: each model under every added harness that can run it, harness by harness in the order given, a
+ * model's rows in the catalogue's order. A harness on several sources has a row for each that runs the model, together,
+ * in the order a turn tries them.
+ */
+export function pickerRows(models: readonly Row[], added: readonly string[], accounts: readonly Row[], authOf: (harness: string) => Auth, pillRouter: Row | null = null, routing: unknown = null): RunRow[] {
+  const several = new Map(added.map((h) => [h, waysOf(h, accounts, routing)] as const));
+  const native = new Map(added.filter(isAiLab).map((h) => [h, nativeBound(h, authOf(h), models, accounts, pillRouter)] as const));
+  const by = new Map<string, RunRow[]>();
   for (const model of models) {
-    for (const h of couldRun(model, added, accounts, authOf, pillRouter, routing)) {
-      if (!by.has(h)) by.set(h, []);
-      by.get(h)!.push(model);
+    for (const { harness, ways } of couldRunOn(model, added, several, accounts, authOf, pillRouter, routing)) {
+      if (native.get(harness)?.(model) === false) continue;
+      if (!by.has(harness)) by.set(harness, []);
+      const rows = by.get(harness)!;
+      if (!ways) rows.push({ harness, model });
+      else for (const way of ways) rows.push(ways.length > 1 ? { harness, model, way, doubled: true } : { harness, model, way });
     }
   }
-  return added.filter((h) => by.has(h)).flatMap((h) => by.get(h)!.map((model) => ({ harness: h, model })));
+  return added.filter((h) => by.has(h)).flatMap((h) => by.get(h)!);
 }
 
 /**
@@ -599,10 +715,14 @@ export function cleanupModels(models: readonly Row[], added: readonly string[], 
 
 /** A picker row as it is drawn: its harness and model, the words it shows, and its key in the list. */
 export interface PickRow {
-  /** `harness \u0001 model`: the listbox's value for the row. */
+  /** `harness \u0001 model`, and `\u0001 source` for a harness on several: the listbox's value for the row. */
   key: string;
   harness: string;
   model: Row;
+  /** The source it runs on, for a harness on several (`account`, `pill_router`, `api:<provider>`). */
+  source?: string;
+  /** Another source of its harness runs the same model. */
+  doubled?: boolean;
   name: string;
   /** The model's name in lower case, for the search. */
   lower: string;
@@ -611,13 +731,13 @@ export interface PickRow {
   state: string;
 }
 
-/** A row's key: the harness and the model's name, which no name contains. */
-export const rowKey = (harness: string, name: string) => `${harness}\u0001${name}`;
+/** A row's key: the harness and the model's name (and its source, for a harness on several), split by what no name contains. */
+export const rowKey = (harness: string, name: string, source?: string | null) => (source ? `${harness}\u0001${name}\u0001${source}` : `${harness}\u0001${name}`);
 
 /** A row's key taken apart: its harness and its model's name (null for a key that names no model). */
 export function splitKey(key: string): [string, string | null] {
-  const at = key.indexOf("\u0001");
-  return at < 0 ? [key, null] : [key.slice(0, at), key.slice(at + 1)];
+  const [harness = "", name] = key.split("\u0001");
+  return [harness, name ?? null];
 }
 
 /**
@@ -625,15 +745,18 @@ export function splitKey(key: string): [string, string | null] {
  * face and state are unchanged, so a list keyed by its rows redraws only the rows that changed when the accounts or
  * the models move under an open picker.
  */
-export function faceRows(rows: ReadonlyArray<{ harness: string; model: Row }>, accounts: readonly Row[], authOf: (harness: string) => Auth, stateOf: (model: Row) => string, kept: ReadonlyMap<string, PickRow>, pillRouter: Row | null = null, routing: unknown = null): PickRow[] {
-  return rows.map(({ harness, model }) => {
+export function faceRows(rows: readonly RunRow[], accounts: readonly Row[], authOf: (harness: string) => Auth, stateOf: (model: Row) => string, kept: ReadonlyMap<string, PickRow>, pillRouter: Row | null = null, routing: unknown = null): PickRow[] {
+  // Named once a source, not once a row.
+  const said = new Map<Way, string>();
+  const words = (harness: string, way: Way) => said.get(way) ?? (said.set(way, wayWords(way.auth, { harness, accounts })), said.get(way)!);
+  return rows.map(({ harness, model, way, doubled }) => {
     const name = str(model.name);
-    const key = rowKey(harness, name);
-    const face = rowFace(model, harness, accounts, authOf(harness), pillRouter, routing);
+    const key = rowKey(harness, name, way?.source);
+    const face = way ? { harness, name: harnessLabel(harness), provider: words(harness, way) } : rowFace(model, harness, accounts, authOf(harness), pillRouter, routing);
     const state = stateOf(model);
     const was = kept.get(key);
-    if (was && was.model === model && was.state === state && was.face.name === face.name && was.face.provider === face.provider) return was;
-    return { key, harness, model, name, lower: name.toLowerCase(), face, state };
+    if (was && was.model === model && was.state === state && was.face.name === face.name && was.face.provider === face.provider && !!was.doubled === !!doubled) return was;
+    return { key, harness, model, name, lower: name.toLowerCase(), face, state, ...(way ? { source: way.source } : {}), ...(doubled ? { doubled } : {}) };
   });
 }
 

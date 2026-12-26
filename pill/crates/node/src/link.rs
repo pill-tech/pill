@@ -2176,6 +2176,16 @@ fn held_catalogs(node: &Node) -> Vec<String> {
     }
 }
 
+/// Where this node keeps its threads' own folders (`<data>/threads`), links
+/// followed, as an agent working in one sees it: said in its hello when the
+/// hub would take it ([`pill_proto::threads_dir_ok`]).
+fn threads_dir(data: &std::path::Path) -> Option<String> {
+    let threads = data.join("threads");
+    // Before its first thread the folder is not there: its data folder is.
+    let real = std::fs::canonicalize(&threads).or_else(|_| std::fs::canonicalize(data).map(|data| data.join("threads"))).ok()?;
+    pill_proto::threads_dir_ok(real.to_str()?)
+}
+
 /// What this node says it can do in its hello: every one of
 /// [`WIRE_FEATURES`], and `files_reveal` only when its machine has a
 /// desktop to show a path on (`can_reveal`) and it is no cloud sandbox
@@ -2330,6 +2340,7 @@ where
         arch: Some(std::env::consts::ARCH.into()),
         update: outcome.clone(),
         tool_catalogs: held_catalogs(node),
+        threads_dir: threads_dir(&config.data),
     });
     send_within(&mut sink, Message::Text(serde_json::to_string(&hello)?), &progress, WRITE_TIMEOUT).await?;
 
@@ -3544,6 +3555,26 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A node says where its threads' folders really are, links followed,
+    /// before its first thread too; one the hub would never take, or that is
+    /// not there, it does not say.
+    #[test]
+    #[cfg(unix)]
+    fn a_node_says_where_its_threads_folders_really_are() {
+        let dir = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("pill-link-threads-dir-{}", uuid::Uuid::new_v4()));
+        let data = dir.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        std::os::unix::fs::symlink(&data, dir.join("alias")).unwrap();
+        let real = data.join("threads").to_string_lossy().into_owned();
+        assert_eq!(threads_dir(&data), Some(real.clone()), "before its first thread");
+        std::fs::create_dir_all(data.join("threads")).unwrap();
+        assert_eq!(threads_dir(&data), Some(real.clone()));
+        assert_eq!(threads_dir(&dir.join("alias")), Some(real));
+        assert_eq!(threads_dir(&dir.join("gone")), None);
+        assert_eq!(threads_dir(std::path::Path::new("/")), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// #36562 R1-N2 (#36848): a welcome from a hub that carries MCP
     /// servers says so, takes the servers whose `initialize` went
     /// unanswered on the last line, and clears their cooldowns; one from a
@@ -3726,12 +3757,13 @@ mod tests {
         // the one tier it holds the network in.
         let egress = pill_proto::integrations_exec::INTEGRATION_EGRESS_CONFINEMENT_FEATURE.to_owned();
         let helpers = pill_proto::integrations_exec::INTEGRATION_EXEC_HELPERS_FEATURE.to_owned();
+        let cidrs = pill_proto::integrations_exec::INTEGRATION_EGRESS_CIDRS_FEATURE.to_owned();
         assert!(!WIRE_FEATURES.contains(&egress.as_str()) && !WIRE_FEATURES.contains(&helpers.as_str()));
         let tiers: Vec<String> = pill_proto::integrations_exec::INTEGRATION_EGRESS_TIER_FEATURES.iter().map(|(feature, _)| (*feature).to_owned()).collect();
         for (sandbox, reveal, confines) in [(false, false, None), (false, true, seatbelt), (true, false, whole(Net::LandlockTcp)), (true, true, None), (false, false, whole(Net::UserNetns)), (false, true, whole(Net::AppContainer))] {
             let said = hello_features(sandbox, reveal, confines);
             let on = confines.is_some();
-            assert_eq!((said.contains(&sandboxing), said.contains(&egress), said.contains(&helpers)), (on, on, on), "{sandbox} {reveal} {confines:?}");
+            assert_eq!((said.contains(&sandboxing), said.contains(&egress), said.contains(&cidrs), said.contains(&helpers)), (on, on, on, on), "{sandbox} {reveal} {confines:?}");
             let tier: Vec<&String> = tiers.iter().filter(|tier| said.contains(tier)).collect();
             assert_eq!(tier, confines.map(|holds| holds.net.feature().to_owned()).iter().collect::<Vec<_>>(), "the one tier it holds, or none: {confines:?}");
         }
@@ -3754,8 +3786,8 @@ mod tests {
     fn windows_says_egress_confinement_only_with_its_setup_whole() {
         use crate::integration_egress::Net;
         use pill_proto::integrations_exec::{
-            CallsHeld, INTEGRATION_EGRESS_APPCONTAINER_FEATURE as CONTAINER, INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE as PROXIED, INTEGRATION_EGRESS_CONFINEMENT_FEATURE as EGRESS,
-            INTEGRATION_EXEC_HELPERS_FEATURE as HELPERS, INTEGRATION_SANDBOX_FEATURE as SANDBOX,
+            CallsHeld, INTEGRATION_EGRESS_APPCONTAINER_FEATURE as CONTAINER, INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE as PROXIED, INTEGRATION_EGRESS_CIDRS_FEATURE as CIDRS,
+            INTEGRATION_EGRESS_CONFINEMENT_FEATURE as EGRESS, INTEGRATION_EGRESS_PORTS_FEATURE as PORTS, INTEGRATION_EXEC_HELPERS_FEATURE as HELPERS, INTEGRATION_SANDBOX_FEATURE as SANDBOX,
         };
         let said = |confines| {
             let without = hello_features(false, true, None);
@@ -3767,10 +3799,10 @@ mod tests {
         };
         assert_eq!(said(OFFLINE_ALONE), [HELPERS, CONTAINER]);
         assert_eq!(read(OFFLINE_ALONE), CallsHeld { sandbox: false, egress: false, container: true });
-        assert_eq!(said(whole(Net::AppContainer)), [SANDBOX, EGRESS, HELPERS, CONTAINER, PROXIED]);
+        assert_eq!(said(whole(Net::AppContainer)), [SANDBOX, EGRESS, CIDRS, PORTS, HELPERS, CONTAINER, PROXIED]);
         assert_eq!(read(whole(Net::AppContainer)), CallsHeld { sandbox: true, egress: true, container: true });
         for net in [Net::Seatbelt, Net::UserNetns, Net::LandlockTcp] {
-            assert_eq!(said(whole(net)), [SANDBOX, EGRESS, HELPERS, net.feature()], "as before");
+            assert_eq!(said(whole(net)), [SANDBOX, EGRESS, CIDRS, PORTS, HELPERS, net.feature()], "the same of each");
             assert_eq!(read(whole(net)), CallsHeld { sandbox: true, egress: true, container: false });
         }
     }

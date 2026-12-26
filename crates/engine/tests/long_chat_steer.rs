@@ -150,6 +150,7 @@ fn request(prompt: &str) -> RunRequest {
         env: Default::default(),
         bare_system_prompt: None,
         prompt: prompt.into(),
+        prompt_prefix: None,
         harness: Some(HarnessId::Mock),
         model: Some("park-1".into()),
         reasoning: Some(ReasoningLevel::Medium),
@@ -278,6 +279,7 @@ async fn a_send_on_an_unwatched_long_chat_reads_no_entry_whole() {
             CHAT,
             SessionCommandPayload::Steer {
                 prompt: "steer now".into(),
+                prompt_prefix: None,
                 message_id: Some("m-steer".into()),
                 only_if_running: false,
                 keep_if_orphaned: false,
@@ -309,6 +311,7 @@ async fn a_send_on_an_unwatched_long_chat_reads_no_entry_whole() {
                     CHAT,
                     SessionCommandPayload::Steer {
                         prompt: "and this".into(),
+                        prompt_prefix: None,
                         message_id: Some("m-live".into()),
                         only_if_running: false,
                         keep_if_orphaned: false,

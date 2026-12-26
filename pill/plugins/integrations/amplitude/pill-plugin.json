@@ -76,6 +76,10 @@
   },
   "auth": {
     "flow": "remote_mcp_oauth",
+    "permissions": {
+      "read_only": ["Query events, funnels and retention", "Read charts, dashboards, cohorts and notebooks", "Read experiments and their results"],
+      "standard": ["Query product usage and read experiment results", "Create and change charts, dashboards, cohorts and notebooks", "Create and change experiments"]
+    },
     "fields": [
       {
         "name": "region",

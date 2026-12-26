@@ -85,6 +85,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "summary_line": "Conftest: test Kubernetes, Terraform, Dockerfile and other config files against OPA policies.",
     "recommend_when": "Use to test config files (Kubernetes YAML, Terraform plans, Dockerfiles, CI files) against a repo's policy folder, or run its policy unit tests. Not for evaluating one ad-hoc query or building bundles (Open Policy Agent).",

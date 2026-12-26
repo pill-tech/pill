@@ -151,6 +151,18 @@ function ImageView(props: DeliverableAdapterProps): JSX.Element {
   /** Notes is open and the file can take notes: a click pins, a drag boxes. */
   const annotating = () => !!props.notesOpen && !props.readOnly && props.placement !== "inline";
   const [drag, setDrag] = createSignal<{ x0: number; y0: number; x1: number; y1: number } | null>(null, { ownedWrite: true });
+  /**
+   * Compare's slider: the other revision laid over this one in its own frame, cut at a divider (`at`, a share of the
+   * width). A drag anywhere on a fitted picture moves it; zoomed in, a drag pans and the divider's own grip moves it.
+   */
+  const over = () => {
+    const w = props.compareWith;
+    return props.placement === "compare" && props.compareView === "slider" && w ? w : null;
+  };
+  const [cut, setCut] = createSignal(50, { ownedWrite: true });
+  const [cutting, setCutting] = createSignal(false, { ownedWrite: true });
+  const cutTo = (v: number) => setCut(Math.min(100, Math.max(0, Math.round(v * 10) / 10)));
+  const cutAt = (clientX: number) => img && cutTo(fractionIn(img, clientX, 0).x * 100);
   let view: HTMLDivElement | undefined;
   let img: HTMLImageElement | undefined;
   const notes = createMemo(() => notesOfKind(props.notes, "geometry"));
@@ -425,7 +437,8 @@ function ImageView(props: DeliverableAdapterProps): JSX.Element {
     if (e.pointerType === "touch") {
       fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
       if (fingers.size >= 2) {
-        // A second finger: the press was never a mark; the two now pan and pinch.
+        // A second finger: the press was never a mark, nor the divider's; the two now pan and pinch.
+        setCutting(false);
         spent = true;
         setDrag(null);
         panFrom = null;
@@ -455,6 +468,10 @@ function ImageView(props: DeliverableAdapterProps): JSX.Element {
       }
     }
     if (e.button === 1) e.preventDefault();
+    if (over() && e.button === 0 && (fitted() || (e.target as Element | null)?.closest?.(".dla-cut"))) {
+      setCutting(true);
+      return void cutAt(e.clientX);
+    }
     reach.begin(e.button === 0 ? via : null, e);
     if (marksOnPress(annotating(), e.button, spaceHeld())) {
       if (performance.now() - expandedAt < EXPAND_SETTLE_MS) return;
@@ -481,6 +498,7 @@ function ImageView(props: DeliverableAdapterProps): JSX.Element {
         return;
       }
     }
+    if (cutting() && over()) return void cutAt(e.clientX);
     reach.move(e);
     const d = drag();
     if (d && img) {
@@ -503,12 +521,18 @@ function ImageView(props: DeliverableAdapterProps): JSX.Element {
     return true;
   };
   const onCancel = (e: PointerEvent) => {
+    setCutting(false);
     reach.cancel();
     lift(e);
     panFrom = null;
     setDrag(null);
   };
   const onUp = (e: PointerEvent) => {
+    if (cutting()) {
+      setCutting(false);
+      fingers.delete(e.pointerId);
+      return;
+    }
     const tap = reach.end(e);
     if (lift(e) || (pinch === null && e.pointerType === "touch" && fingers.size > 0)) {
       panFrom = null;
@@ -720,8 +744,47 @@ function ImageView(props: DeliverableAdapterProps): JSX.Element {
                   }}
                   onError={onImgError}
                 />
+                <Show when={natural() && over()}>
+                  {(w) => (
+                    <>
+                      <img class="dla-under" src={w().fileUrl} alt="" draggable="false" decoding="async" referrerpolicy="no-referrer" onError={() => props.onCompareViewLost?.()} style={{ "clip-path": `inset(0 ${100 - cut()}% 0 0)` }} />
+                      <span class="dla-cut-word" data-side="before" data-off={cut() < 14 ? "" : undefined}>{`Rev ${w().revision.seq}`}</span>
+                      <span class="dla-cut-word" data-side="after" data-off={cut() > 86 ? "" : undefined}>
+                        {props.revision ? (props.revision.state === "proposed" ? `Proposed rev ${props.revision.seq}` : `Rev ${props.revision.seq}`) : "Current"}
+                      </span>
+                      <div
+                        class="dla-cut"
+                        role="slider"
+                        tabindex="0"
+                        aria-label={`Rev ${w().revision.seq} shown`}
+                        aria-valuemin="0"
+                        aria-valuemax="100"
+                        aria-valuenow={String(Math.round(cut()))}
+                        aria-valuetext={`${Math.round(cut())}%`}
+                        style={{ left: `${cut()}%` }}
+                        onKeyDown={(e: KeyboardEvent) => {
+                          const by = e.shiftKey ? 10 : 2;
+                          if (e.key === "ArrowLeft" || e.key === "ArrowDown") cutTo(cut() - by);
+                          else if (e.key === "ArrowRight" || e.key === "ArrowUp") cutTo(cut() + by);
+                          else if (e.key === "Home") cutTo(0);
+                          else if (e.key === "End") cutTo(100);
+                          else return;
+                          e.preventDefault();
+                          e.stopPropagation();
+                        }}
+                      >
+                        <span class="dla-cut-grip" aria-hidden="true">
+                          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="m9 7-5 5 5 5M15 7l5 5-5 5" />
+                          </svg>
+                        </span>
+                      </div>
+                    </>
+                  )}
+                </Show>
                 <div class="dla-marks" aria-hidden="false">
-                  <For each={notes()}>
+                  {/* Where the slider is offered, Compare is the two pictures: one side's pins would only cover what changed. */}
+                  <For each={props.compareView ? [] : notes()}>
                     {(m) => (
                       <button
                         type="button"

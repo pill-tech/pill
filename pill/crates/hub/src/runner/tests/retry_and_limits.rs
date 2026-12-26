@@ -499,6 +499,47 @@ fn a_status_is_read_before_the_words_around_it() {
     }
 }
 
+/// pill-router's `400 input_modality_disabled` (the one target that can take
+/// a turn's media is disabled, or paused by a $0 spend cap) is never waited
+/// out, run again, watched, or charged to an account or a sign-in: someone
+/// has to switch the target on. With its code it reads as refused media; by
+/// its message alone, as Claude Code prints it, it holds nothing passing.
+#[test]
+fn media_only_a_switched_off_target_can_take_is_never_run_again() {
+    for kind in ["pdf", "audio", "video", "image"] {
+        let message = format!("model gpt-6.3-astra has no target switched on that can take {kind} input: one that can is disabled or paused by a $0 spend cap");
+        let body = format!(r#"{{"error":{{"message":"{message}","type":"invalid_request_error","code":"input_modality_disabled"}}}}"#);
+        let coded = [
+            body.clone(),
+            format!("API Error: 400 {body}"),
+            format!("unexpected status 400 Bad Request: {body}, url: http://127.0.0.1:4100/v1/responses"),
+            format!("Antigravity hit an internal error and ended the turn: Agent execution error: 400 INVALID_ARGUMENT: {body}"),
+            // Whatever passing status or words stand beside the code.
+            format!("429 Too Many Requests\n{body}"),
+            format!("stream disconnected before completion: {body}"),
+        ];
+        let worded = [
+            format!("API Error: 400 {message}"),
+            format!("The request was rejected as invalid. API Error: 400 {message}"),
+            format!("Antigravity hit an internal error and ended the turn: Agent execution error: {message}"),
+        ];
+        for said in &coded {
+            assert_eq!(failure_class(said), FailureClass::Terminal, "{said}");
+        }
+        for said in coded.iter().chain(&worded) {
+            assert!(!retryable(said), "{said}");
+            assert_eq!(transient_resume_kind(said), None, "{said}");
+            assert_eq!(stop_kind_of(said), None, "{said}");
+            assert!(!signin_refused(said), "{said}");
+            assert_eq!(gateway_no_room(said), None, "{said}");
+            assert!(!poisoned_history(&said.to_lowercase()), "{said}");
+        }
+        for said in &worded {
+            assert!(!limit_of_account(said), "{said}");
+        }
+    }
+}
+
 /// `bugs/triage` #35200: an ACP turn the agent cut short at its output
 /// token cap or its cap on model requests per turn fails in the harness's
 /// own words (`crates/harness/src/acp/mod.rs`, `MAX_TOKENS_STOP` and
@@ -4364,6 +4405,7 @@ fn a_compaction_that_nothing_gets_past_never_loops() {
         "Output blocked by content filtering policy",
         "API Error: Claude's safeguards flagged this message",
         "API Error: 400 {\"error\":{\"code\":\"unsupported_input_modality\"}}",
+        "API Error: 400 {\"error\":{\"type\":\"invalid_request_error\",\"code\":\"input_modality_disabled\"}}",
         // Read once: a failed compaction said of a failed compaction.
         "Prompt is too long · automatic compaction failed: API Error: 503 Service Unavailable",
         "automatic compaction failed: 502 the sandbox is not connected to its hub",

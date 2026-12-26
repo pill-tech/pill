@@ -550,6 +550,86 @@ fn a_turns_skills_land_in_its_own_folder_whenever_its_working_folder_is_shared()
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A turn given no skill is passed over only where nothing is left to take
+/// away: never after a turn that was given one, nor while anything stands
+/// in a place skills may be, whoever put it there and whenever; and never a
+/// thread that shares its folder. Where it is passed over, laying out none
+/// would change nothing.
+#[cfg(unix)]
+#[test]
+fn a_turn_given_no_skill_is_passed_over_only_where_none_is_left() {
+    let dir = scratch("lay-out-none");
+    let paths = crate::harness_tools::Paths::with_home(&dir.join("data"), dir.join("home"));
+    let cache = Cache::new(dir.join("data").join(SKILL_CACHE));
+    let settings = pill_proto::wire::Settings {
+        harnesses: vec![pill_proto::wire::HarnessSettings {
+            harness: "mock".into(),
+            tools: Some(pill_proto::wire::HarnessTools { skills: Some("{home}/skills".into()), project_skills: Some(".mock/skills".into()), mcp: None }),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let thread = "thr_01JD0000000000000000000001";
+    let folder = paths.data.join("threads").join(thread);
+    std::fs::create_dir_all(&folder).unwrap();
+    let own = row(thread, &folder, None, "mock");
+    let passed = |row: &crate::store::ThreadRow| nothing_to_lay_out(row, &settings, &paths, false, true);
+    let lay = |skills: &[(ResolvedSkill, Option<PathBuf>)]| lay_out_on_disk(skills, false, &own, &settings, &paths, false, true, &cache, Some(&[][..]));
+
+    // Made a moment ago: nothing there, nothing to do, and doing it anyway
+    // changes nothing.
+    assert!(passed(&own), "a thread with none ever");
+    let before = listing(&folder);
+    assert!(!lay(&[]).changed);
+    assert_eq!(listing(&folder), before, "laying out none is the same as passing it over");
+
+    // Given one, then none: looked at, and taken away.
+    let cached = dir.join("cached/notes");
+    std::fs::create_dir_all(&cached).unwrap();
+    std::fs::write(cached.join(SKILL_MD), "# notes\n").unwrap();
+    assert!(lay(&[(skill("notes", vec![entry(SKILL_MD, b"# notes\n", false)]), Some(cached))]).changed);
+    let laid = folder.join(".mock/skills/notes");
+    assert!(laid.join(SKILL_MD).is_file());
+    assert!(!passed(&own), "one laid out before is never passed over");
+    // Nor on another harness, whose own folder of skills is elsewhere.
+    assert!(!passed(&row(thread, &folder, None, "other")), "nor once the thread switched harness");
+    assert!(lay(&[]).changed && !laid.exists(), "taken away");
+    assert!(passed(&own), "and then there is none left");
+
+    // Anything in a place they may be, or that names them, is looked at.
+    let record = folder.join(crate::harness_tools::HUB_RECORD);
+    std::fs::write(&record, "{}").unwrap();
+    assert!(!passed(&own), "a record of some laid out");
+    std::fs::remove_file(&record).unwrap();
+    let home = paths.write_target("mock", "{home}/skills").unwrap();
+    for at in [
+        folder.join(crate::harness_tools::HUB_OVERLAYS),
+        folder.join(crate::harness_tools::HUB_SKILLS_OWN).join(".agents"),
+        folder.join(crate::harness_tools::HUB_SKILL_DIR_DEFAULT).join(".pill-hub-new.1"),
+        home.join("linked-before"),
+    ] {
+        std::fs::create_dir_all(&at).unwrap();
+        assert!(!passed(&own), "{}", at.display());
+        std::fs::remove_dir(&at).unwrap();
+        assert!(passed(&own), "gone again: {}", at.display());
+    }
+    // A link in the place of one of those folders is never taken for none.
+    std::fs::remove_dir_all(folder.join(".mock/skills")).unwrap();
+    std::os::unix::fs::symlink(dir.join("nowhere"), folder.join(".mock/skills")).unwrap();
+    assert!(!passed(&own), "a link, even to nothing");
+    std::fs::remove_file(folder.join(".mock/skills")).unwrap();
+    // What the node linked before stays on a hub that keeps no skills:
+    // nothing of the home is to be done then.
+    std::fs::create_dir_all(home.join("linked-before")).unwrap();
+    assert!(nothing_to_lay_out(&own, &settings, &paths, false, false) && !passed(&own));
+
+    // A thread in a folder it shares has one of its own made each turn.
+    std::fs::remove_dir_all(&home).unwrap();
+    let helper = row("thr_01JD0000000000000000000002", &folder, Some(thread), "mock");
+    assert!(passed(&own) && !passed(&helper));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[cfg(unix)]
 #[test]
 fn the_skill_folders_on_a_machine_are_listed_bounded_and_never_changed() {

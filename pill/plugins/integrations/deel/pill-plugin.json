@@ -78,6 +78,10 @@
   },
   "auth": {
     "flow": "remote_mcp_oauth",
+    "permissions": {
+      "read_only": ["Read people, contracts and organization structure", "Read time off, timesheets and tasks", "Read jobs, candidates and applications", "Read compensation, benefits and IT equipment"],
+      "standard": ["Read people, contracts, time off, hiring and compensation", "Submit and change time off", "Complete tasks and edit profiles", "Add notes to job applications"]
+    },
     "remote_mcp_oauth": {
       "scopes": {
         "read_only": [

@@ -372,7 +372,7 @@ test("route: each move is said synchronously, before its screen is set, and the 
   const r = source("route.ts");
   assert.match(r, /import \{ classifyNav, clearSwipeBackCommit, consumeSwipeBackCommit, reducedMotion, type NavDir \} from "\.\/shell\/spatialTransition";/);
   assert.match(r, /navigated\(parse\(from\), next, onto \|\| goingUp \? \{ back: true \} : \{ replace: !!opts\?\.replace \}\);\s*\}\s*show\(next\);/, "go(): said, then set; the app's own Back going up is a back (M4)");
-  assert.match(r, /toIsAncestor: isAncestor\(to, from\)/, "P1-1: by ancestry");
+  assert.match(r, /toIsAncestor: isAncestor\(to, from, beneath\.get\(at\) \?\? null\)/, "P1-1: by ancestry, the screen left read as it was opened");
   for (const at of ["goUp(up);\n  return true;", "goUp(target, Math.max(k, 1));", "() => goUp(up)"]) assert.ok(r.includes(at), `M4: ${at}`);
   assert.match(r, /window\.addEventListener\("popstate", \(e\?: Event\) => applyLocation\(true, e\)\);/, "P2-1: the popstate tells its own event");
   assert.match(r, /if \(pop\) \{\s*(?:\/\/[^\n]*\n\s*)*if \(!stepping\?\.reset\) traversedAt = Date\.now\(\);\s*uaTransition = Boolean\(/, "P2-1: the popstate's own transition read (after the step's stamp, #45371)");
@@ -394,7 +394,8 @@ test("swipe back: marked committed right before its Back (cleared if it went now
 
 test("App and main: the phone's observer on the frame; the transitions' styles before no-focus-outline", () => {
   const app = source("App.tsx");
-  assert.match(app, /onSettled\(\(\) =>\s*onNavTransition\(\(dir, from, to\) =>\s*playPhoneTransition\(dir, frame, \{\s*under: from\.project === to\.project,\s*onPeek: \(on\) => setPeeking\(on, "push"\),\s*still: frameStill,\s*left: from\.screen\.kind === "thread" \? from\.screen\.id : null,\s*\}\),\s*\),\s*\);/);
+  // Told of every move: what comes up where nothing slides (Wave N9d-2), then the phone's slide.
+  assert.match(app, /onSettled\(\(\) =>\s*onNavTransition\(\(dir, from, to, _behind, carried\) => \{\s*arriving\.move\(dir, from, to, carried\);\s*playPhoneTransition\(dir, frame, \{\s*under: from\.project === to\.project,\s*onPeek: \(on\) => setPeeking\(on, "push"\),\s*still: frameStill,\s*left: from\.screen\.kind === "thread" \? from\.screen\.id : null,\s*\}\);\s*\}\),\s*\);/);
   assert.match(app, /onSettled\(\(\) => startPressTint\(\)\);/);
   assert.match(app, /data-screen=\{hashOf\(\{ project: shownProject\(\), screen: shown\(\) \}\)\}/, "RC2: the frame says which screen it draws");
   const m = source("main.tsx");

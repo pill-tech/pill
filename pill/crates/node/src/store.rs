@@ -783,6 +783,11 @@ pub struct MessageRow {
     /// (whose order brings its prompt anew). Never to be given to the
     /// engine from a row whose turn is over.
     pub prompt: String,
+    /// The message's own words at the end of [`Self::prompt`], with its
+    /// files named after them ([`crate::drive`]'s `own_words`): what goes to
+    /// the engine apart from what Pill put before them. Never kept: a
+    /// message read back is given as the one text its prompt is.
+    pub words: Option<String>,
     pub steer: bool,
     pub model: Option<String>,
     /// The roles, models or projects it tags, as the hub sent them, in JSON.
@@ -2935,16 +2940,27 @@ impl Store {
     /// thread may work in, from now on: what the hub says (`CreateThread`'s
     /// and each `StartTurn`'s `folder_threads`), or a helper's line as it is
     /// let run, replaces what was kept, in one step. Kept apart
-    /// from its row, so it is never lost to a row written again.
-    pub fn set_allowed_threads(&self, thread: &ThreadId, allowed: &[ThreadId]) -> anyhow::Result<()> {
+    /// from its row, so it is never lost to a row written again. The very
+    /// threads kept already (a turn right after its thread was made, or
+    /// whose line is as it was) write nothing: compared with what is on
+    /// disk now, under the same hold of it as the write. Says whether
+    /// anything was written.
+    pub fn set_allowed_threads(&self, thread: &ThreadId, allowed: &[ThreadId]) -> anyhow::Result<bool> {
         let mut db = self.db();
+        let kept = {
+            let mut statement = db.prepare_cached("SELECT allowed FROM thread_allowed_folders WHERE thread = ?1")?;
+            statement.query_map([thread.as_str()], |row| row.get::<_, String>(0))?.collect::<Result<std::collections::BTreeSet<_>, _>>()?
+        };
+        if kept.iter().map(String::as_str).eq(allowed.iter().map(ThreadId::as_str).collect::<std::collections::BTreeSet<_>>()) {
+            return Ok(false);
+        }
         let tx = db.transaction()?;
         tx.execute("DELETE FROM thread_allowed_folders WHERE thread = ?1", [thread.as_str()])?;
         for id in allowed {
             tx.execute("INSERT OR IGNORE INTO thread_allowed_folders (thread, allowed) VALUES (?1, ?2)", [thread.as_str(), id.as_str()])?;
         }
         tx.commit()?;
-        Ok(())
+        Ok(true)
     }
 
     /// The thread's tools are this list from now on: kept once among the
@@ -3903,6 +3919,7 @@ impl Store {
             sender: row.get(1)?,
             text: row.get(2)?,
             prompt: row.get(3)?,
+            words: None,
             steer: row.get::<_, i64>(4)? != 0,
             model: row.get(5)?,
             mentions: row.get(6)?,
@@ -5045,6 +5062,35 @@ mod tests {
         assert!(store.allowed_threads(&thread).unwrap().is_empty(), "forgotten with the thread");
     }
 
+    /// A thread's allowed folders said again as they are kept write nothing,
+    /// in any order or said twice; one more, one fewer, another in its place
+    /// or none is written at once, and what is kept is read from the disk
+    /// each time, never remembered.
+    #[test]
+    fn a_threads_allowed_folders_are_written_only_when_they_change() {
+        let (store, _dir) = store();
+        let [thread, starter, other] = [1, 2, 3].map(|n| ThreadId::parse(&format!("thr_01JD000000000000000000000{n}")).unwrap());
+        let writes = || store.db().query_row("SELECT total_changes()", [], |row| row.get::<_, i64>(0)).unwrap();
+        assert!(!store.set_allowed_threads(&thread, &[]).unwrap(), "none kept, none said");
+        assert!(store.set_allowed_threads(&thread, &[thread.clone(), starter.clone()]).unwrap());
+        let before = writes();
+        assert!(!store.set_allowed_threads(&thread, &[thread.clone(), starter.clone()]).unwrap());
+        assert!(!store.set_allowed_threads(&thread, &[starter.clone(), thread.clone(), starter.clone()]).unwrap(), "the same threads");
+        assert_eq!(writes(), before, "nothing written");
+        // Another in its place, as many as before.
+        assert!(store.set_allowed_threads(&thread, &[thread.clone(), other.clone()]).unwrap());
+        assert_eq!(store.allowed_threads(&thread).unwrap(), vec![thread.clone(), other.clone()]);
+        // A starter sealed away: gone at once.
+        assert!(store.set_allowed_threads(&thread, std::slice::from_ref(&thread)).unwrap());
+        assert_eq!(store.allowed_threads(&thread).unwrap(), vec![thread.clone()]);
+        // Changed on the disk behind it: put right by the same words again.
+        store.db().execute("INSERT INTO thread_allowed_folders (thread, allowed) VALUES (?1, ?2)", [thread.as_str(), other.as_str()]).unwrap();
+        assert!(store.set_allowed_threads(&thread, std::slice::from_ref(&thread)).unwrap());
+        assert_eq!(store.allowed_threads(&thread).unwrap(), vec![thread.clone()]);
+        assert!(store.set_allowed_threads(&thread, &[]).unwrap());
+        assert!(store.allowed_threads(&thread).unwrap().is_empty());
+    }
+
     /// Whether a thread only reads is kept both ways: set, cleared and set
     /// again, each change said once, and a thread's flag is its own.
     #[test]
@@ -5154,7 +5200,7 @@ mod tests {
         let mut ids = IdGen::new();
         let a = row(&mut ids);
         store.add_thread(&a).unwrap();
-        let message = MessageRow { id: "m1".into(), sender: "{}".into(), text: "hi".into(), prompt: "hi".into(), steer: false, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None };
+        let message = MessageRow { id: "m1".into(), sender: "{}".into(), text: "hi".into(), prompt: "hi".into(), words: None, steer: false, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None };
         store.add_message(&a.thread, &message).unwrap();
         assert!(!store.message_answered(&a.thread, "m1").unwrap());
         store.run_refused(&a.thread, "m1").unwrap();
@@ -5173,7 +5219,7 @@ mod tests {
         let a = row(&mut ids);
         store.add_thread(&a).unwrap();
         for id in ["ran", "cut"] {
-            let message = MessageRow { id: id.into(), sender: "{}".into(), text: "hi".into(), prompt: "hi".into(), steer: false, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None };
+            let message = MessageRow { id: id.into(), sender: "{}".into(), text: "hi".into(), prompt: "hi".into(), words: None, steer: false, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None };
             store.add_message(&a.thread, &message).unwrap();
         }
         // "cut"'s turn was cut; a turn answered both.
@@ -5416,7 +5462,7 @@ mod tests {
         let thread: ThreadId = "thr_01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
         assert_eq!(store.message(&thread, "old").unwrap().unwrap().mentions, "[]");
         let tags = r#"[{"kind":"model","model":"Opus","harness":"claude"}]"#;
-        let message = MessageRow { id: "new".into(), sender: "{}".into(), text: "Ask @Opus".into(), prompt: "[Tagged in this message]\n\nAsk @Opus".into(), steer: false, model: None, mentions: tags.into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None };
+        let message = MessageRow { id: "new".into(), sender: "{}".into(), text: "Ask @Opus".into(), prompt: "[Tagged in this message]\n\nAsk @Opus".into(), words: None, steer: false, model: None, mentions: tags.into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None };
         store.add_message(&thread, &message).unwrap();
         let back = store.message(&thread, "new").unwrap().unwrap();
         assert_eq!((back.text.as_str(), back.mentions.as_str()), ("Ask @Opus", tags));
@@ -5445,7 +5491,7 @@ mod tests {
         let thread: ThreadId = "thr_01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
         assert_eq!(store.message(&thread, "old").unwrap().unwrap().ephemeral, None);
         for (id, ephemeral) in [("durable", Some(false)), ("reminder", Some(true))] {
-            let message = MessageRow { id: id.into(), sender: "{}".into(), text: id.into(), prompt: id.into(), steer: true, model: None, mentions: "[]".into(), ephemeral, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None };
+            let message = MessageRow { id: id.into(), sender: "{}".into(), text: id.into(), prompt: id.into(), words: None, steer: true, model: None, mentions: "[]".into(), ephemeral, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None };
             store.add_message(&thread, &message).unwrap();
             assert_eq!(store.message(&thread, id).unwrap().unwrap().ephemeral, ephemeral);
         }
@@ -5472,7 +5518,7 @@ mod tests {
         let thread: ThreadId = "thr_01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
         let old = store.message(&thread, "old").unwrap().unwrap();
         assert_eq!((old.via, old.in_app), (None, false));
-        let row = |id: &str, via: Option<&str>, in_app: bool| MessageRow { id: id.into(), sender: "{}".into(), text: id.into(), prompt: id.into(), steer: false, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: via.map(str::to_owned), in_app, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None };
+        let row = |id: &str, via: Option<&str>, in_app: bool| MessageRow { id: id.into(), sender: "{}".into(), text: id.into(), prompt: id.into(), words: None, steer: false, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: via.map(str::to_owned), in_app, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None };
         store.add_message(&thread, &row("texted", Some("iMessage"), false)).unwrap();
         store.add_message(&thread, &row("typed", None, true)).unwrap();
         let texted = store.message(&thread, "texted").unwrap().unwrap();
@@ -5510,7 +5556,7 @@ mod tests {
         let old = store.message(&thread, "old").unwrap().unwrap();
         assert_eq!((old.via.as_deref(), old.via_from, old.sender_name), (Some("iMessage"), None, None));
         let from = serde_json::to_string(&pill_proto::ChannelAddress { kind: "phone".into(), address: "+15550199".into() }).unwrap();
-        let row = |id: &str, steer: bool, via_from: Option<String>, sender_name: Option<&str>| MessageRow { id: id.into(), sender: "{}".into(), text: id.into(), prompt: id.into(), steer, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: Some("iMessage".into()), in_app: false, attachments: Vec::new(), via_from, sender_name: sender_name.map(str::to_owned), silent: false, attached: None };
+        let row = |id: &str, steer: bool, via_from: Option<String>, sender_name: Option<&str>| MessageRow { id: id.into(), sender: "{}".into(), text: id.into(), prompt: id.into(), words: None, steer, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: Some("iMessage".into()), in_app: false, attachments: Vec::new(), via_from, sender_name: sender_name.map(str::to_owned), silent: false, attached: None };
         store.add_message(&thread, &row("named", false, Some(from.clone()), Some("~Maya"))).unwrap();
         store.add_message(&thread, &row("nameless", false, Some(from.clone()), None)).unwrap();
         store.add_message(&thread, &row("steered", true, Some(from.clone()), Some("Maya"))).unwrap();
@@ -5542,7 +5588,7 @@ mod tests {
         let store = Store::open(&path).unwrap();
         let thread: ThreadId = "thr_01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
         assert!(!store.message(&thread, "old").unwrap().unwrap().silent, "none kept before was silent");
-        let row = |id: &str, silent: bool| MessageRow { id: id.into(), sender: "{}".into(), text: "/compact".into(), prompt: "/compact".into(), steer: false, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent, attached: None };
+        let row = |id: &str, silent: bool| MessageRow { id: id.into(), sender: "{}".into(), text: "/compact".into(), prompt: "/compact".into(), words: None, steer: false, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent, attached: None };
         store.add_message(&thread, &row("compact", true)).unwrap();
         store.add_message(&thread, &row("said", false)).unwrap();
         assert!(store.message(&thread, "compact").unwrap().unwrap().silent);
@@ -5570,7 +5616,7 @@ mod tests {
         let store = Store::open(&path).unwrap();
         let thread: ThreadId = "thr_01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
         assert_eq!(store.message(&thread, "old").unwrap().unwrap().attached, None, "one kept before says nothing");
-        let row = |id: &str, steer: bool, attached: Option<bool>| MessageRow { id: id.into(), sender: "{}".into(), text: id.into(), prompt: id.into(), steer, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached };
+        let row = |id: &str, steer: bool, attached: Option<bool>| MessageRow { id: id.into(), sender: "{}".into(), text: id.into(), prompt: id.into(), words: None, steer, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached };
         store.add_message(&thread, &row("yes", false, Some(true))).unwrap();
         store.add_message(&thread, &row("no", false, Some(false))).unwrap();
         store.add_message(&thread, &row("unsaid", false, None)).unwrap();
@@ -5597,7 +5643,7 @@ mod tests {
         let mut ids = IdGen::new();
         let a = row(&mut ids);
         store.add_thread(&a).unwrap();
-        let message = MessageRow { id: "s1".into(), sender: "{}".into(), text: "steer".into(), prompt: "steer".into(), steer: true, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None };
+        let message = MessageRow { id: "s1".into(), sender: "{}".into(), text: "steer".into(), prompt: "steer".into(), words: None, steer: true, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None };
         store.add_message(&a.thread, &message).unwrap();
         store.append(&a.thread, &[(1, 0, "s1 piece".into())], &["s1".into()], &[], &[], r#"{"seq":1,"early_steers":["s1"]}"#).unwrap();
         assert!(store.seen(&a.thread).unwrap().contains("s1"));
@@ -5670,7 +5716,7 @@ mod tests {
         assert!(store.message(&thread, "old").unwrap().unwrap().attachments.is_empty());
         let files = vec!["/n/staged/a.png".to_owned(), "/n/staged/b.jpg".to_owned()];
         for (id, steer) in [("turn", false), ("steer", true)] {
-            let message = MessageRow { id: id.into(), sender: "{}".into(), text: id.into(), prompt: id.into(), steer, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: files.clone(), via_from: None, sender_name: None, silent: false, attached: None };
+            let message = MessageRow { id: id.into(), sender: "{}".into(), text: id.into(), prompt: id.into(), words: None, steer, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: files.clone(), via_from: None, sender_name: None, silent: false, attached: None };
             store.add_message(&thread, &message).unwrap();
             assert_eq!(store.message(&thread, id).unwrap().unwrap().attachments, files, "{id}");
         }
@@ -7543,6 +7589,7 @@ mod tests {
             sender: "{\"kind\":\"member\"}".into(),
             text: format!("text of {id}"),
             prompt: format!("the opening, then the text of {id}"),
+            words: None,
             steer,
             model: Some("m".into()),
             mentions: "[\"hive\"]".into(),

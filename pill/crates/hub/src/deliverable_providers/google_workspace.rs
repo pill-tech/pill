@@ -167,10 +167,10 @@ impl<T: Transport + Send + Sync + 'static> GoogleWorkspaceProvider<T> {
             method: "POST",
             url: server.to_owned(),
             headers: vec![
-                ("content-type", "application/json".into()),
-                ("accept", "application/json, text/event-stream".into()),
-                ("mcp-protocol-version", PROTOCOL_VERSION.into()),
-                ("authorization", format!("Bearer {token}")),
+                ("content-type".into(), "application/json".into()),
+                ("accept".into(), "application/json, text/event-stream".into()),
+                ("mcp-protocol-version".into(), PROTOCOL_VERSION.into()),
+                ("authorization".into(), format!("Bearer {token}")),
             ],
             body: body.to_string().into_bytes(),
         };

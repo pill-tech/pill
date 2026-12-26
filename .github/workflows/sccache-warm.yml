@@ -106,6 +106,10 @@ jobs:
     env:
       PILL_SCCACHE: "1"
       PILL_SCCACHE_REMAP: "1"
+      # Empty, as in a sandbox, whose copy of the checkout has no .git: the
+      # hub's build.rs would else put main's commit into pill-hub, and so into
+      # its key, a new one with each push.
+      PILL_GIT_SHA: ""
       SCCACHE_CACHE_SIZE: 10G
     defaults:
       run:
@@ -124,6 +128,15 @@ jobs:
           echo "SCCACHE_DIR=$RUNNER_TEMP/sccache-local" >>"$GITHUB_ENV"
       # What cargo check and cargo clippy ask for. --keep-going: one crate that
       # does not compile stops only what needs it.
+      #
+      # Then pill-hub alone, as sandboxes mostly build it, which shares little
+      # with the first: with no dev-dependencies its dependencies have other
+      # features, and cargo sets CARGO_PRIMARY_PACKAGE, which sccache hashes,
+      # for each crate the command names (every one of ours with --workspace).
+      #
+      # target/ goes between the two, here and in the next step: cargo does not
+      # build again what is there, though under the other command's keys. The
+      # crates both share come back from the cache on disk.
       - name: Check (every target)
         env:
           PILL_CARGO_BUILD_MODE: check
@@ -132,9 +145,15 @@ jobs:
           . scripts/boat-rust-env.sh
           [ "${RUSTC_WRAPPER:-}" = sccache ] || { echo "::error::sccache's server did not start"; exit 1; }
           cargo check --locked --workspace --all-targets --keep-going
+          rm -rf target
+          cargo check --locked -p pill-hub
       # What cargo test and cargo nextest ask for: the dependencies, optimised
       # for tests, and each crate's library. Not the integration tests'
       # binaries: sccache caches no link, and they outgrow this runner's disk.
+      # Nor pill-hub's unit tests, a link too, whose one rustc holds 16 GiB, all
+      # this runner has. Its library, and ours as it asks for them (above),
+      # come with its smallest integration test; ours as --workspace asks for
+      # them, with the second command.
       # The server of the step before is still up, and found again.
       - name: Test build (libraries)
         env:
@@ -143,7 +162,9 @@ jobs:
           set -euo pipefail
           . scripts/boat-rust-env.sh
           [ "${RUSTC_WRAPPER:-}" = sccache ] || { echo "::error::sccache's server is gone"; exit 1; }
-          cargo test --locked --workspace --lib --no-run
+          cargo test --locked -p pill-hub --test test_inventory --no-run
+          rm -rf target
+          cargo test --locked --workspace --exclude pill-hub --lib --no-run
           # Stopped, so every entry is whole on the disk.
           sccache --show-stats
           sccache --stop-server >/dev/null

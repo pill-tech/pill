@@ -59,6 +59,7 @@ fn request(prompt: &str) -> RunRequest {
     RunRequest {
         mcp: None,
         prompt: prompt.into(),
+        prompt_prefix: None,
         harness: None,
         model: None,
         reasoning: None,
@@ -396,6 +397,7 @@ async fn a_result_in_time_parks_the_cli_warm() {
     steer
         .send(SteerMessage {
             prompt: "again".into(),
+            prompt_prefix: None,
             message_id: None,
             attachments: Vec::new(),
             config: None,

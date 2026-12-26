@@ -337,7 +337,7 @@ pub fn small_model_default_on(
     let off = |m: &crate::rows::Model| m.state == ModelState::Off;
     for harness in added {
         let Some(base) = small_model_of(&harness.name) else { continue };
-        let picked = |model: String, effort: Option<String>| Some(crate::command::RoleModel { model, harness: Some(harness.name.clone()), effort, speed: None });
+        let picked = |model: String, effort: Option<String>| Some(crate::command::RoleModel { model, harness: Some(harness.name.clone()), effort, speed: None, source: None });
         // The model as the catalog has it for this harness, if it has it.
         if let Some(row) = models.iter().find(|m| served_as(m, base, &harness.name)) {
             if off(row) || !allowed(&harness.name, base) {
@@ -447,7 +447,7 @@ pub fn system_job_model_on(
             None
         }
     });
-    Some(crate::command::RoleModel { model, harness: role.and_then(|r| r.harness.clone()), effort, speed: None })
+    Some(crate::command::RoleModel { model, harness: role.and_then(|r| r.harness.clone()), effort, speed: None, source: None })
 }
 
 /// The models a system job falls back on, in turn, when its role's own
@@ -479,7 +479,7 @@ pub fn system_job_fallbacks(role: Option<&crate::rows::Role>, models: &[crate::r
         let offered = models.iter().find(|m| m.name == model).map(|m| m.efforts.as_slice()).unwrap_or_default();
         let effort = given(fallback.effort.as_deref()).or_else(|| given(role.effort.as_deref()).and_then(|e| offered.iter().find(|o| o.eq_ignore_ascii_case(&e)).cloned()));
         let harness = fallback.harness.as_deref().map(str::trim).filter(|h| !h.is_empty()).map(str::to_owned);
-        out.push(crate::command::RoleModel { model: model.to_owned(), harness, effort, speed: None });
+        out.push(crate::command::RoleModel { model: model.to_owned(), harness, effort, speed: None, source: None });
     }
     out
 }
@@ -960,6 +960,11 @@ pub const HUMAN_ONLY_COMMANDS: &[(&str, &str)] = &[
     ("secret.save", "keeps a value the owner typed in the vault: a thread asks for a secret with `secret.intake_link` or a `secret` part"),
     ("secret.delete", "lets a vaulted secret go: the owner's alone"),
     ("secret.set_policy", "grants a card's use without asking: the owner's alone; a thread asks with a `spend` naming the card"),
+    // Agent vault writes (AVW-1): a thread keeps what it made with
+    // `secret.store`; what was before, and whose a secret is, are the
+    // owner's to change.
+    ("secret.restore_version", "puts an earlier version of a vaulted secret back: the owner's alone; a thread rotates one an agent made with `secret_store`"),
+    ("secret.set_owner", "says who reaches a vaulted secret: the owner's alone"),
     // Password manager sync (VS-1): which managers the vault syncs from,
     // how, and how a conflict settles, are the owner's own.
     ("vault.source_probe", "looks for the owner's password managers on their machines: the owner's alone"),
@@ -1443,13 +1448,17 @@ pub fn mints_once(command: &crate::Command) -> bool {
 /// added, a sandbox plugin attached, a provider's key named or pasted, or
 /// an update that binds, moves or clears it (`sandbox_plugin_or_credential`,
 /// checked before the hub runs any plugin or tries any key for a thread).
-/// An account's plan, billing or models, a sandbox provider's name, heavy
+/// So is the most one Linux heavy job may ask of a sandbox provider (its
+/// max size, vCPUs or RAM, set or cleared:
+/// `SandboxProviderUpdate::sets_linux_sizing`): a thread never raises the
+/// spend it is held to. An account's plan, billing or models, a sandbox provider's name, heavy
 /// jobs, limits, overflow or minutes, a Git account, a channel and a
 /// connection still follow his direct word. So is a standing approval
 /// added, or a rule made or changed as one ([`sets_standing_rule`]): it
 /// would answer for him from then on. Each is always asked of the
 /// member, in the record (`setting::by_thread`) and at the hub's door
-/// (`way_in`). A server an integration profile lets attach unasked still
+/// (`way_in`). So is opening the hub to the outside, or moving where it is
+/// reached ([`opens_or_moves_hub`]). A server an integration profile lets attach unasked still
 /// does (`places::agent_node_unasked`): that is the profile's word, not a
 /// turn's. And a new project (`project.create`): a thread always proposes
 /// one, for the member to see its name and what its team runs on before
@@ -1459,8 +1468,10 @@ pub fn hard_floor_always_asked(command: &crate::Command) -> bool {
     match command {
         C::DictationSetTranscription(set) => return dictation_sets_key_or_destination(set),
         C::AccountUpdate(update) => return account_update_moves_key_or_destination(update),
+        C::SandboxProviderUpdate(update) if update.sets_linux_sizing() => return true,
         C::SandboxProviderAdd(_) | C::SandboxProviderUpdate(_) | C::PluginAttach(_) => return sandbox_plugin_or_credential(command),
         C::RuleAdd(_) | C::RuleEdit(_) => return sets_standing_rule(command),
+        C::WorkspaceSetConnection(_) => return opens_or_moves_hub(command),
         _ => {}
     }
     matches!(
@@ -1490,6 +1501,15 @@ pub fn hard_floor_always_asked(command: &crate::Command) -> bool {
             | C::NodeSetFolderAccess(_)
             | C::ProjectSetFolderAccess(_)
     )
+}
+
+/// Whether a change to how the hub is reached turns its relay on, or names
+/// a relay or an address of the owner's for it: each opens the hub to the
+/// outside, or sends its devices elsewhere. Turning a way off, or clearing
+/// an address, does neither.
+pub fn opens_or_moves_hub(command: &crate::Command) -> bool {
+    let named = |f: &Option<String>| f.as_deref().is_some_and(|v| !v.trim().is_empty());
+    matches!(command, crate::Command::WorkspaceSetConnection(set) if set.relay == Some(true) || named(&set.relay_url) || named(&set.custom))
 }
 
 /// Whether a rule's change adds a standing approval, or sets what one
@@ -1534,7 +1554,8 @@ pub fn changes_skills_or_mcp(command: &crate::Command) -> bool {
 /// he pastes with the change), an account added or its address, format or
 /// credential moved, a decisions provider added, dictation's transcription
 /// key, provider or address, a custom sandbox plugin added or a sandbox
-/// provider's key bound, moved or cleared (each as
+/// provider's key bound, moved or cleared, or its Linux max job size, vCPUs
+/// or RAM set or cleared (each as
 /// [`hard_floor_always_asked`] holds it), a View deleted for good, which
 /// folders threads read and write on the machines (the workspace's, a
 /// machine's, a project's), and what may interrupt him (his notification
@@ -1544,6 +1565,7 @@ pub fn members_own_change(command: &crate::Command) -> bool {
     match command {
         C::DictationSetTranscription(set) => return dictation_sets_key_or_destination(set),
         C::AccountUpdate(update) => return account_update_moves_key_or_destination(update),
+        C::SandboxProviderUpdate(update) if update.sets_linux_sizing() => return true,
         C::SandboxProviderAdd(_) | C::SandboxProviderUpdate(_) | C::PluginAttach(_) => return sandbox_plugin_or_credential(command),
         _ => {}
     }
@@ -1614,8 +1636,9 @@ fn sandbox_plugin_or_credential(command: &crate::Command) -> bool {
 /// (`node.remote_commands_configure`: whether threads elsewhere run
 /// commands on it is the owner's own yes), makes or changes a standing
 /// approval ([`sets_standing_rule`], as his `always` on a remote command is
-/// his alone to give), gives a thread or a project folders to use
-/// ([`gives_folders`]), or sets up a key or deletes a View
+/// his alone to give), opens the hub to the outside or moves where it is
+/// reached ([`opens_or_moves_hub`]), gives a thread or a project folders to
+/// use ([`gives_folders`]), or sets up a key or deletes a View
 /// ([`members_own_change`]).
 pub fn member_answers_alone(command: &crate::Command) -> bool {
     mints_once(command)
@@ -1623,6 +1646,7 @@ pub fn member_answers_alone(command: &crate::Command) -> bool {
         || changes_integration_setup(command)
         || matches!(command, crate::Command::HarnessUpdate(_) | crate::Command::NodeRemoteCommandsConfigure(_))
         || sets_standing_rule(command)
+        || opens_or_moves_hub(command)
         || gives_folders(command)
         || members_own_change(command)
 }
@@ -1884,7 +1908,7 @@ mod tests {
             // Auto names none, never the pure pick in its place.
             assert_eq!(small_model_default_on(SystemJob::Titles, None, None, &harnesses, &models, &allowed), None);
             assert_eq!(system_job_model_on(SystemJob::Recall, None, || None, &harnesses, &models, &allowed), None);
-            let runs = crate::command::RoleModel { model: "glm-5".into(), harness: Some("opencode".into()), effort: None, speed: None };
+            let runs = crate::command::RoleModel { model: "glm-5".into(), harness: Some("opencode".into()), effort: None, speed: None, source: None };
             let auto = small_model_default_on(SystemJob::Titles, None, Some(runs.clone()), &harnesses, &models, &allowed).unwrap();
             assert_eq!((auto.model.as_str(), auto.harness.as_deref(), auto.effort.as_deref()), ("glm-5", Some("opencode"), Some("low")));
             assert_eq!(system_job_model_on(SystemJob::Titles, None, || Some(runs), &harnesses, &models, &allowed), Some(auto));
@@ -1947,7 +1971,7 @@ mod tests {
             let set = role(Some("claude-opus-5-5"), None);
             assert_eq!(
                 system_job_model(SystemJob::Titles, Some(&set), None, &harnesses, &models),
-                Some(RoleModel { model: "claude-opus-5-5".into(), harness: Some("claude-code".into()), effort: Some("low".into()), speed: None })
+                Some(RoleModel { model: "claude-opus-5-5".into(), harness: Some("claude-code".into()), effort: Some("low".into()), speed: None, source: None })
             );
             // The member chose a model but no effort: Memory's own, `medium`
             // or the least above it offered (the one the hub runs at too).
@@ -1986,7 +2010,7 @@ mod tests {
                 fallback("  ", None, None),
                 fallback("unheard-of", Some(""), Some("  ")),
             ];
-            let rm = |model: &str, harness: Option<&str>, effort: Option<&str>| RoleModel { model: model.into(), harness: harness.map(str::to_owned), effort: effort.map(str::to_owned), speed: None };
+            let rm = |model: &str, harness: Option<&str>, effort: Option<&str>| RoleModel { model: model.into(), harness: harness.map(str::to_owned), effort: effort.map(str::to_owned), speed: None, source: None };
             assert_eq!(
                 system_job_fallbacks(Some(&role), &models),
                 vec![rm("gemini-4-neon", Some("antigravity"), Some("xhigh")), rm("gpt-6-luna", None, Some("Medium")), rm("unheard-of", None, None)],
@@ -3029,7 +3053,15 @@ mod tests {
             assert_eq!(spec.caller, crate::Caller::Member, "{name}");
             assert!(is_setting(name) && thread_may_send(name) && offered_to_threads(name, spec.caller) && !human_only(name), "{name} is a thread's tool");
             let mut names = Vec::new();
-            fields(&spec.args, &mut names);
+            let mut args = spec.args.clone();
+            // The one `key` that is no key: the color of code's keywords in
+            // a theme of the member's own (`#RRGGBB` or refused). Taken out
+            // there alone, so any other `key` still fails.
+            if name == "member.set_ui_prefs" {
+                let colors = args.pointer_mut("/$defs/CustomSyntaxPalette/properties").and_then(Value::as_object_mut).expect("a theme's syntax colors");
+                assert!(colors.remove("key").is_some());
+            }
+            fields(&args, &mut names);
             let filled = hub_filled(name);
             for field in names.iter().filter(|field| !filled.contains(&field.as_str())) {
                 assert!(!SECRET_FIELDS.contains(&field.as_str()) && field != "key" && field != "value", "{name} takes `{field}`");
@@ -3254,7 +3286,8 @@ mod tests {
     /// A custom sandbox plugin added or attached, and a sandbox provider's
     /// kept key bound, moved or cleared, are the member's alone to say, even
     /// on his direct word, and never his assistant's
-    /// (`ask_01MA8G858GHX8Q9TQ8BEVZSFJQ`). An update's blank credential is
+    /// (`ask_01MA8G858GHX8Q9TQ8BEVZSFJQ`). So are its Linux max job size,
+    /// vCPUs and RAM, cleared too. An update's blank credential is
     /// on the floor: it clears the provider's key, and the hub drops the
     /// secret only it named. An integrated provider added with no key, a
     /// channel plugin attached with none, and an update of a provider's
@@ -3294,6 +3327,13 @@ mod tests {
             update(json!({"credential": "   "})),
             update(json!({"credential": "another-key", "max_jobs": 4, "use_for_heavy_jobs": true})),
             crate::Command::SandboxProviderUpdate(update_pasted),
+            update(json!({"max_size": "xlarge"})),
+            update(json!({"max_size": ""})),
+            update(json!({"max_vcpu": 16})),
+            update(json!({"max_vcpu": 0})),
+            update(json!({"max_ram_gb": 32})),
+            update(json!({"max_ram_gb": 0})),
+            update(json!({"max_size": "large", "use_for_heavy_jobs": true, "max_jobs": 4})),
             cmd("plugin.attach", json!({"kind": "sandbox", "path": "/opt/lab"})),
             cmd("plugin.attach", json!({"kind": "sandbox", "path": "/opt/lab", "credential": "lab-key", "use_for_heavy_jobs": true})),
             cmd("plugin.attach", json!({"kind": "channel", "path": "/opt/line", "credential": "line-key"})),

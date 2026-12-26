@@ -48,6 +48,7 @@ async fn silent_npm_enoent_death_surfaces_decoded_error() {
     let request = RunRequest {
         mcp: None,
         prompt: "hi".into(),
+        prompt_prefix: None,
         harness: None,
         model: None,
         reasoning: None,

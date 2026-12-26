@@ -219,6 +219,9 @@ fn create_with_init(ctx: &mut Ctx, a: &ProjectCreate, init: Init) -> R<(Output, 
             super::run::may_choose_speed(ctx, Some(speed), "project.create")?;
             role.speed = Some(super::run::given_speed(ctx, role.model.as_deref(), role.harness.as_deref(), speed)?);
         }
+        // Its source, as `role.create` takes one: there before its first
+        // turn, which starts as the project is made.
+        role.source = super::account::chosen_source(ctx, role.harness.as_deref(), role.model.as_deref(), chosen.as_ref().and_then(|c| c.source.as_deref()))?;
         super::setup::harnesses_run(ctx, &role)?;
         ctx.put(&mut role)?;
         ctx.emit(
@@ -284,6 +287,15 @@ pub(crate) fn create_asked(ctx: &mut Ctx, a: &ProjectCreate, asker: Option<&Thre
     Ok(a)
 }
 
+/// Leaves out an effort `model` stopped offering since it was asked: no
+/// reason to refuse the member's yes, as a model that is gone is.
+fn keep_offered_effort(ctx: &Ctx, model: &mut RoleModel) -> R<()> {
+    if let Some(effort) = model.effort.take().filter(|e| !e.trim().is_empty()) {
+        model.effort = super::run::offered_effort(ctx, Some(&model.model), &effort)?;
+    }
+    Ok(())
+}
+
 /// The project a member's yes is about to make, its team as it can run now:
 /// an effort or a speed its model stopped offering since it was asked, or a
 /// speed its harness cannot send, is left out. A model that no longer runs
@@ -293,9 +305,7 @@ pub(crate) fn still_runs(ctx: &Ctx, a: &ProjectCreate) -> R<ProjectCreate> {
     let mut a = a.clone();
     for (model, what) in [(&mut a.hive, "its Hive"), (&mut a.workhorse, "its workhorse")] {
         let Some(model) = model else { continue };
-        if let Some(effort) = model.effort.take().filter(|e| !e.trim().is_empty()) {
-            model.effort = super::run::offered_effort(ctx, Some(&model.model), &effort)?;
-        }
+        keep_offered_effort(ctx, model)?;
         if let Some(speed) = model.speed.take().filter(|s| !s.trim().is_empty()) {
             // In the harness the role is made in ([`create_with_init`]).
             let harness = match &model.harness {
@@ -506,6 +516,7 @@ fn queue_setup_opening(ctx: &mut Ctx, thread: &ThreadId, text: String) -> R<()> 
         job_ended: Vec::new(),
         execution_target: None,
         directed_by: None,
+        local_key: super::direct::by_local_key(ctx)?,
         attached: Some(false),
     };
     row.queued.push(message.clone());
@@ -1957,6 +1968,10 @@ fn proposed_model_ok(ctx: &Ctx, model: &RoleModel, what: &str) -> R<()> {
     if model.speed.as_deref().is_some_and(super::run::non_standard_speed) {
         return no(Rejected::MembersOnly { command: "project.propose".into() });
     }
+    // As a speed is: the ask never shows a source.
+    if model.source.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+        return invalid(format!("{what} takes no `source` here: the member chooses it on the role"));
+    }
     let name = model.model.trim();
     let harness = match model.harness.as_ref().filter(|h| !h.trim().is_empty()) {
         Some(named) => Some(named.clone()),
@@ -2165,7 +2180,10 @@ fn make_setup(ctx: &mut Ctx, ask: &mut Ask, at: usize) -> R<()> {
         return not_allowed("a new project is the member's to say yes to");
     };
     let Some((setup, sealed_origin)) = setup_of(&ask.parts[at].spec) else { return Ok(()) };
-    let setup = setup.clone();
+    let mut setup = setup.clone();
+    for proposed in [&mut setup.hive, &mut setup.workhorse].into_iter().flatten() {
+        keep_offered_effort(ctx, &mut proposed.model)?;
+    }
     // Weighed again as the thread that asked, as walls may have moved
     // since; with it gone, the fields alone.
     let asker = ask.thread.clone().or_else(|| match &ask.raised.by {

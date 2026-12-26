@@ -146,6 +146,7 @@ async fn a_childs_calls_are_tagged_keep_the_parent_alive_and_teardown_is_prompt(
     let request = RunRequest {
         mcp: None,
         prompt: "spawn-subagents".into(),
+        prompt_prefix: None,
         harness: None,
         model: None,
         reasoning: None,
@@ -338,6 +339,7 @@ async fn start_on(harness: AcpHarness, prompt: &str, env: &[(&str, String)]) -> 
     let request = RunRequest {
         mcp: None,
         prompt: prompt.into(),
+        prompt_prefix: None,
         harness: None,
         model: None,
         reasoning: None,

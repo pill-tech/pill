@@ -102,6 +102,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "summary_line": "OSV-Scanner: match lockfiles, manifests, SBOMs and images against OSV.dev for known vulnerabilities.",
     "recommend_when": "Use to find known vulnerabilities in a project's dependencies from its lockfiles, manifests or SBOMs, check dependency licenses, or (Standard) plan upgrades that fix them. Trivy is broader (IaC, secrets); this one is the precise OSV.dev matcher.",

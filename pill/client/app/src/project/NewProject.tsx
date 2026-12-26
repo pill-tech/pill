@@ -23,6 +23,7 @@ import { discussBrief, go, phone } from "../route";
 import { send, useRows } from "../sync";
 import { Ic, ProjectIcon, iso, str } from "../ui";
 import { newProject } from "../settings/briefs";
+import { sourcesOn } from "../settings/sourcesOn";
 import { RoleBotAvatar } from "../board/RoleBotAvatar";
 import { CAPSULES, capsuleIcon, capsuleOf } from "../craft/capsules";
 import type { CapsuleId } from "../craft/capsules";
@@ -172,8 +173,8 @@ const refusal = (why: string) => {
   return w ? `Not created. ${/[.!?]$/.test(w) ? w : `${w}.`}` : "Not created.";
 };
 
-/** A role's model as `project.create` takes it; none chosen, left out. */
-const sentModel = (c: PickValue) => (c.model ? { model: c.model, ...(c.harness ? { harness: c.harness } : {}), ...(c.effort ? { effort: c.effort } : {}), ...(pickedSpeed(c.speed) ? { speed: pickedSpeed(c.speed)! } : {}) } : undefined);
+/** A role's model as `project.create` takes it, its source only where several are offered; none chosen, left out. */
+const sentModel = (c: PickValue) => (c.model ? { model: c.model, ...(c.harness ? { harness: c.harness } : {}), ...(c.effort ? { effort: c.effort } : {}), ...(pickedSpeed(c.speed) ? { speed: pickedSpeed(c.speed)! } : {}), ...(c.source && sourcesOn() ? { source: c.source } : {}) } : undefined);
 
 /** Reduced motion: things move in place. */
 const still = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -276,6 +277,7 @@ function RoleLine(props: { role: (typeof ROLES)[number]; start: () => PickValue;
             iconOf={props.data.iconOf}
             value={choice()}
             none="Choose a model"
+            allowSource={sourcesOn()}
             disabled={props.busy}
             label={(v, r) => `Model, ${props.role.name}: ${v.model ? (r ? (r.name ?? r.model) : v.model) : "Choose a model"}${v.model && v.effort ? `, ${v.effort}` : ""}${v.model && speedWord(v.speed) ? `, ${speedWord(v.speed)}` : ""}`}
             onChange={(v) => setModels((prev) => ({ ...prev, [key]: v }))}

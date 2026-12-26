@@ -25,6 +25,11 @@
 //! before the hub has read it, and the hub, giving the order again, is given
 //! the return again. The hub takes it once.
 //!
+//! A return caught elsewhere, for a sign-in this node runs, is handed to
+//! that sign-in's own program here ([`deliver`]): one `GET` to the loopback
+//! address the program printed ([`crate::integrations::callback_for`]), and
+//! nothing the hub may choose but the query. Never a tunnel.
+//!
 //! [`HubFrame::OauthCapture`]: pill_proto::wire::HubFrame::OauthCapture
 
 use std::collections::HashMap;
@@ -34,9 +39,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
+use pill_proto::integrations_exec::OwnerStepCallback;
 use pill_proto::oauth_page::{PAGE_STYLE, Returned};
 use pill_proto::wire::{
-    oauth_state_of, NodeFrame, OauthCaptureCaughtFrame, OauthCaptureOrder, OauthCaptureStateFrame, OAUTH_CAPTURE_CLOSED, OAUTH_CAPTURE_ERROR, OAUTH_CAPTURE_LISTENING,
+    oauth_state_of, NodeFrame, OauthCaptureCaughtFrame, OauthCaptureDeliver, OauthCaptureOrder, OauthCaptureStateFrame, OAUTH_CAPTURE_CLOSED, OAUTH_CAPTURE_ERROR, OAUTH_CAPTURE_LISTENING,
     OAUTH_CAPTURE_PORT_IN_USE, OAUTH_CAPTURE_QUERY_MOST, OAUTH_CAPTURE_TTL_MOST_MS,
 };
 use subtle::ConstantTimeEq;
@@ -72,6 +78,15 @@ const ANSWERS_WITHIN: Duration = Duration::from_millis(250);
 /// [`ANSWERS_WITHIN`] is some program's (one too busy to take it). Not on
 /// Windows, where a port nobody has is silent for about two seconds too.
 const SILENT_IS_TAKEN: bool = !cfg!(windows);
+/// How long a program waiting for its return has to take the connection, on
+/// each loopback, and the request.
+const DELIVER_WITHIN: Duration = Duration::from_secs(5);
+/// How long it has to answer. Many trade the code before they do, and give
+/// that up where the browser is gone: as patient as a browser would be.
+const DELIVER_ANSWER_WITHIN: Duration = Duration::from_secs(30);
+/// The most of its answer read, to its end: nothing is done with it, but a
+/// program cut off while it writes one may fail its sign-in.
+const DELIVER_ANSWER_MOST: usize = 64 * 1024;
 /// How many free ports the OS is asked for until one is free on both
 /// loopbacks.
 const PORT_TRIES: usize = 8;
@@ -139,6 +154,57 @@ pub fn take(node: &Arc<Node>, order: OauthCaptureOrder) {
 /// caught.
 pub fn cancel(id: &str) {
     catchers().cancel(id);
+}
+
+/// Hand a return caught on another machine to the program of the live
+/// sign-in it names, that waits for it on this one's loopback.
+pub fn deliver(order: OauthCaptureDeliver) {
+    tokio::spawn(async move {
+        // Never the query, nor why in words that might hold it.
+        match delivered(&order).await {
+            Ok(()) => tracing::info!(session = %order.id, port = order.port, "a sign-in's return was handed to its program"),
+            Err(why) => tracing::warn!(session = %order.id, port = order.port, why, "a sign-in's return was not handed to its program"),
+        }
+    });
+}
+
+async fn delivered(order: &OauthCaptureDeliver) -> Result<(), &'static str> {
+    // It is written into a request line: one word of plain text.
+    if order.query.is_empty() || order.query.len() > OAUTH_CAPTURE_QUERY_MOST || !order.query.bytes().all(|b| b.is_ascii_graphic() && b != b'#') {
+        return Err("it is no query");
+    }
+    // Used up here, before anything is dialed: a second is refused.
+    let to = crate::integrations::callback_for(order)?;
+    hand_on(&to, &order.query).await
+}
+
+/// One `GET` to where a sign-in's program listens, and its answer read and
+/// let go. The address is the one this node read from the program itself:
+/// `localhost` is whichever loopback it listens on, `127.0.0.1` that alone,
+/// as a browser takes them.
+async fn hand_on(to: &OwnerStepCallback, query: &str) -> Result<(), &'static str> {
+    let mut line = None;
+    let ips: &[IpAddr] = if to.host == "localhost" { &[V4, V6] } else { &[V4] };
+    for &ip in ips {
+        if let Ok(Ok(open)) = timeout(DELIVER_WITHIN, TcpStream::connect(SocketAddr::new(ip, to.port))).await {
+            line = Some(open);
+            break;
+        }
+    }
+    let mut line = line.ok_or("nothing listens on its port")?;
+    let request = format!("GET {}?{query} HTTP/1.1\r\nHost: {}:{}\r\nConnection: close\r\n\r\n", to.path, to.host, to.port);
+    timeout(DELIVER_WITHIN, line.write_all(request.as_bytes())).await.ok().and_then(Result::ok).ok_or("its program did not take it")?;
+    let answered = async {
+        let (mut some, mut left) = ([0u8; 4096], DELIVER_ANSWER_MOST);
+        while left > 0 {
+            match line.read(&mut some).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => left = left.saturating_sub(n),
+            }
+        }
+    };
+    let _ = timeout(DELIVER_ANSWER_WITHIN, answered).await;
+    Ok(())
 }
 
 fn state(id: &str, state: &str, bound_port: Option<u16>, detail: Option<String>) -> NodeFrame {
@@ -740,6 +806,31 @@ mod tests {
 
     async fn closed(port: u16) -> bool {
         TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await.is_err()
+    }
+
+    /// A program that writes its page in pieces is let finish it: cut off
+    /// after its head, its next write would fail.
+    #[tokio::test]
+    async fn a_program_answers_its_return_whole() {
+        let listener = TcpListener::bind((V4, 0)).await.unwrap();
+        let to = OwnerStepCallback { host: "127.0.0.1".into(), port: listener.local_addr().unwrap().port(), path: "/callback".into(), state: STATE.into() };
+        let program = tokio::spawn(async move {
+            let (mut line, _) = listener.accept().await?;
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                line.read_buf(&mut head).await?;
+            }
+            line.write_all(b"HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n").await?;
+            for _ in 0..8 {
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                line.write_all(&[b'x'; 4096]).await?;
+            }
+            line.shutdown().await?;
+            // Closed by the other side once it read all of it, never reset.
+            line.read(&mut [0u8; 1]).await
+        });
+        assert_eq!(timeout(SOON, hand_on(&to, &format!("code=c&state={STATE}"))).await.expect("in time"), Ok(()));
+        assert_eq!(program.await.unwrap().expect("never cut off"), 0);
     }
 
     #[tokio::test]

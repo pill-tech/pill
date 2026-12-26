@@ -1098,12 +1098,18 @@ fn runs_metered(argv: &[String], command: &[&str]) -> bool {
 /// The metered render a direct call would run, by its command's name; none
 /// for help, a version, anything its manifest lists as read-only, a dry run
 /// of an ElevenLabs API command (it prints the request and sends nothing),
-/// and any integration or command that spends nothing. A call that may be read
-/// either way is let through: this keeps renders tracked, it is no wall.
+/// any ElevenLabs command asked for its schema or spec (`--schema`, `--spec`,
+/// `--spec-raw`: printed from the CLI itself), and any integration or command
+/// that spends nothing. A call that may be read either way is let through:
+/// this keeps renders tracked, it is no wall.
 fn metered_command(integration: &str, rules: &IntegrationTierRules, argv: &[String]) -> Option<(MediaProvider, String)> {
     let provider = MediaProvider::ALL.into_iter().find(|p| p.integration() == integration)?;
     let passes = |flags: &[&str]| argv.iter().take_while(|word| *word != "--").any(|word| flags.contains(&word.as_str()));
     if passes(&["--help", "-h", "--version", "-V"]) {
+        return None;
+    }
+    // Answered before the CLI reads its command, so `say` too runs nothing.
+    if provider == MediaProvider::Elevenlabs && passes(&["--schema", "--spec", "--spec-raw"]) {
         return None;
     }
     let metered = match provider {
@@ -1665,7 +1671,11 @@ mod tests {
             ("elevenlabs --format json say user", "say"),
             ("elevenlabs say hello --dry-run", "say"),
             ("elevenlabs music compose --json {} -- --dry-run", "music compose"),
+            ("elevenlabs text-to-speech convert --voice-id x --text hello -- --schema", "text-to-speech"),
+            ("elevenlabs say -- --schema", "say"),
+            ("elevenlabs text-to-speech convert --voice-id x --schema=true", "text-to-speech"),
             ("replicate run a/b --dry-run", "run"),
+            ("replicate run a/b --schema", "run"),
             ("elevenlabs --format=json say hello", "say"),
             ("elevenlabs text-to-speech convert --voice-id x --text user", "text-to-speech"),
             ("elevenlabs text-to-speech --voice-id x stream", "text-to-speech"),
@@ -1690,6 +1700,7 @@ mod tests {
             ("replicate train a/b", "train"),
             ("replicate training create a/b", "training create"),
             ("blender render.frame", "render"),
+            ("blender render.frame --schema", "render"),
             ("blender --session s1 render.frame --out /w/a.png", "render"),
             ("blender --session=s1 render.animation", "render"),
             ("blender --json --session s1 render.contact_sheet", "render"),
@@ -1718,6 +1729,13 @@ mod tests {
             "elevenlabs text-to-speech convert --voice-id x --text hello --dry-run",
             "elevenlabs --dry-run music compose --json {}",
             "elevenlabs flows image create-and-wait --json {} --dry-run",
+            "elevenlabs text-to-speech convert_with_timestamps --schema",
+            "elevenlabs --schema text-to-speech convert_with_timestamps",
+            "elevenlabs text-to-speech convert_with_timestamps --spec",
+            "elevenlabs text-to-speech convert_with_timestamps --spec-raw",
+            "elevenlabs say --schema",
+            "elevenlabs say hello --spec",
+            "elevenlabs flows image create-and-wait --schema",
             "elevenlabs agents create",
             "replicate account current",
             "replicate prediction list --json",

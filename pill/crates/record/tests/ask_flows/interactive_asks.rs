@@ -64,7 +64,7 @@ fn change(proposal: ProposalPatch) -> AskEditPatch {
 }
 
 fn model(name: &str, harness: Option<&str>, effort: Option<&str>) -> RoleModel {
-    RoleModel { model: name.into(), harness: harness.map(str::to_owned), effort: effort.map(str::to_owned), speed: None }
+    RoleModel { model: name.into(), harness: harness.map(str::to_owned), effort: effort.map(str::to_owned), speed: None, source: None }
 }
 
 /// What the hub last queued on a thread to tell it.

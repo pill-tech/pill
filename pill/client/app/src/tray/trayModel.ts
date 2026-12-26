@@ -4,10 +4,12 @@
 //   the workspace, cannot be undone or spends (`noUndo`): the popover has no Undo, so those are opened instead.
 // - Which rows moved under the pointer since last drawn (their place or what their button says), so the Inbox's
 //   press guard (`focusQueue.ts`: `moved`, `pressCounts`) holds them for a moment.
+// - Whether what it sends would have a model to run on (`captureRuns`), as the composer weighs it.
 // - Where Quick-Capture can send: the Personal Assistant on its In-app line when that is on, Home, and each project.
 
 import type { Row } from "@pill/sync";
 import { outsideOrDeleting } from "../asks/quick";
+import { assistantFor, canRunOn, startFrom } from "../thread/startOn";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
 
@@ -65,6 +67,38 @@ export function targetOf(targets: readonly CaptureTarget[], value: string): Capt
 export function resolveDest(targets: readonly CaptureTarget[], selected: string | null): string {
   if (selected !== null && targets.some((t) => t.value === selected)) return selected;
   return targets[0]?.value ?? "";
+}
+
+/** The hub's word on what runs (`settings.defaults`), as far as the popover reads it. An older hub leaves some of it out. */
+export interface SaidRuns {
+  runs_on?: unknown;
+  own_harness?: unknown;
+  harnesses_needing_a_model?: unknown;
+  assistant_runs?: unknown;
+  assistant_own_runs?: unknown;
+}
+
+/**
+ * Whether a thought sent to `target` has a model to run on, as the composer weighs it (`canRunOn`): a project's runs as
+ * its Hive (`hive`), the Assistant's in its own thread (`assistant`; null before it has one), which follows the model
+ * chosen for the Assistant until the member moves it to another. Asked of the hub as it is sent, so the popover reads no
+ * catalogue of models. What is not known here counts as yes: the hub has the last word.
+ */
+export function captureRuns(target: CaptureTarget, said: SaidRuns, workspace: Row | null | undefined, hive: Row | null, assistant: Row | null): boolean {
+  const names = (r: Row | null) => ({ model: str(r?.model) || null, harness: str(r?.harness) || null });
+  const set = startFrom(workspace?.default_model);
+  const needing = Array.isArray(said.harnesses_needing_a_model) ? said.harnesses_needing_a_model.map(str) : [];
+  const inApp = target.kind === "in-app";
+  const follows = !assistant || assistant.follows_assistant === true;
+  if (!inApp && target.project && !hive) return true;
+  return canRunOn({
+    own: names(inApp ? assistant : null),
+    role: inApp ? null : hive && names(hive),
+    assistant: inApp && follows ? assistantFor(startFrom(workspace?.assistant_model), str(assistant?.model), said.assistant_runs !== false, said.assistant_own_runs !== false) : null,
+    anything: said.own_harness === true || said.runs_on === undefined,
+    start: !!set || !!startFrom(said.runs_on),
+    runsAlone: (harness) => !needing.includes(harness) || (!!set && (!set.harness || set.harness === harness)),
+  });
 }
 
 /** Where Quick-Capture keeps its unsent words, so the popover's window going after a minute hidden never loses them. */

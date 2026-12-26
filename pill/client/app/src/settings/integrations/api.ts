@@ -31,6 +31,7 @@ import { directOrigin } from "../../files/stream";
 import { BUNDLED_MANIFESTS } from "./roster.gen";
 import { autoReauthAdd, autoReauthRules, autoReauthState, buildCatalog, hostedByHub, osWord, shippedIds, withoutCodeWays } from "./catalog";
 import { LEVELS } from "./types";
+import { bounceCallbackOrigin, oauthStateOf, onOauthBounceCallback } from "./oauthBounce";
 import { LINK_ID, readMethod, readWallet } from "./stripeLink";
 import type { PaymentMethod, WalletProfile } from "./stripeLink";
 import type { AccessDecision, AccessPolicyRow, ConnectionRow, Entry, Level, Machine, PairStatus, PairStep, Place, PluginRow, PluginRuns, PluginSignIn, ProfileRow, RawManifest, ThreadGrantRow, AccessRequestRow, GitProfileConfig } from "./types";
@@ -345,7 +346,8 @@ const slugOf = (m: RawManifest): string => m.folder || m.id.replace(/^dev\.pill\
  * say: one whose entry signs in one way (an older hub, or one that does not offer the others) takes no other's id, so
  * the roster's choice of ways is never laid under it. Where the two sign in by different
  * flows (a hub from before Google Cloud signed in with a Google account still asks for its key), the hub's `auth` is
- * taken whole: nothing of the roster's flow is that hub's to run. `profiles.account_fields` is the roster's own (worked
+ * taken whole: nothing of the roster's flow is that hub's to run. A way's `permissions` (what each level lets agents do, in
+ * words) a hub from before them leaves out are the roster's, for the way of the same id. `profiles.account_fields` is the roster's own (worked
  * out from the manifest, never in a hub's answer), so it is kept beside the hub's `profiles`.
  */
 export function mergeManifests(bundled: readonly RawManifest[], hub: readonly RawManifest[]): RawManifest[] {
@@ -358,6 +360,8 @@ export function mergeManifests(bundled: readonly RawManifest[], hub: readonly Ra
     const under = apart ? {} : h.auth?.flow && !h.auth.providers?.length ? oneWay : b.auth;
     const auth = h.auth || b.auth ? { ...said(under), ...said(h.auth) } : undefined;
     if (auth && !apart && b.auth?.vault && h.auth?.vault) auth.vault = { ...said(b.auth.vault), ...said(h.auth.vault) };
+    const words = new Map((b.auth?.providers ?? []).map((w) => [w.id, w.permissions]));
+    if (auth?.providers) auth.providers = auth.providers.map((w) => (w.permissions || !words.get(w.id) ? w : { ...w, permissions: words.get(w.id) }));
     const account = b.profiles?.account_fields;
     const runtime = { ...said(b.runtime), ...said(h.runtime) };
     // A service of several hosted servers (Google Workspace's nine) names no one address in its manifest; the hub gives
@@ -1651,8 +1655,8 @@ export interface RemoteMcpOauthStarted {
   flow_id: string;
   authorize_url: string;
   redirect_uri: string;
-  /** `hub`: the vendor sends the member back to the hub itself; `paste`: to a fixed address, pasted here. */
-  callback_mode: "hub" | "paste";
+  /** `hub`: the vendor sends the member back to the hub itself; `paste`: to a fixed address, pasted here; `bounce`: to this app's own static page, which hands it back (`oauthBounce.ts`). */
+  callback_mode: "hub" | "paste" | "bounce";
   expires_in_secs: number;
 }
 
@@ -1695,12 +1699,16 @@ export function hubCallbackOrigin(): string | undefined {
   return origin ? callbackOrigin(origin.replace(/\/+$/, "")) : undefined;
 }
 
+/** The `state` of each sign-in started that comes back to the app's own static page, until it is waited on. */
+const bouncing = new Map<string, string>();
+
 /**
  * Starts a hosted MCP server's sign-in on the hub: the profile's non-secret values and, for the member's own OAuth
  * client, its secret (read from the sealed field at the press, sent once, never kept here) at the level asked for.
  */
-export const remoteMcpOauthStart = (a: { integration: string; profile?: string; provider?: string; fields?: Record<string, string>; secrets?: Record<string, string>; tier?: Level; origin?: string }) =>
-  call<RemoteMcpOauthStarted>("integration.remote_mcp_oauth_start", {
+export const remoteMcpOauthStart = async (a: { integration: string; profile?: string; provider?: string; fields?: Record<string, string>; secrets?: Record<string, string>; tier?: Level; origin?: string }) => {
+  const bounce = a.origin ? undefined : bounceCallbackOrigin();
+  const answer = await call<RemoteMcpOauthStarted>("integration.remote_mcp_oauth_start", {
     integration_id: a.integration,
     ...(a.profile ? { profile_id: a.profile } : {}),
     ...(a.provider ? { provider: a.provider } : {}),
@@ -1708,7 +1716,12 @@ export const remoteMcpOauthStart = (a: { integration: string; profile?: string; 
     ...(a.secrets && Object.keys(a.secrets).length ? { secrets: a.secrets } : {}),
     ...(a.tier ? { tier: a.tier } : {}),
     ...(a.origin ? { callback_origin: a.origin } : {}),
+    ...(bounce ? { bounce_origin: bounce } : {}),
   });
+  const state = answer.ok && answer.output.callback_mode === "bounce" ? oauthStateOf(answer.output.authorize_url) : undefined;
+  if (answer.ok && state) bouncing.set(answer.output.flow_id, state);
+  return answer;
+};
 
 /** Whether the vendor sent the member back yet: finished on the hub as soon as it did. */
 export const remoteMcpOauthPoll = (flow: string) => call<RemoteMcpOauthState>("integration.remote_mcp_oauth_poll", { flow_id: flow });
@@ -1717,7 +1730,7 @@ export const remoteMcpOauthPoll = (flow: string) => call<RemoteMcpOauthState>("i
 export const remoteMcpOauthFinish = (flow: string, returned?: string) => call<RemoteMcpOauthState>("integration.remote_mcp_oauth_finish", { flow_id: flow, ...(returned ? { returned_url: returned } : {}) });
 
 /** Calls a sign-in off on the hub. */
-export const remoteMcpOauthCancel = (flow: string) => call<{ kind?: "integration_remote_mcp_oauth_cancelled"; flow_id: string; cancelled: boolean }>("integration.remote_mcp_oauth_cancel", { flow_id: flow });
+export const remoteMcpOauthCancel = (flow: string) => (bouncing.delete(flow), call<{ kind?: "integration_remote_mcp_oauth_cancelled"; flow_id: string; cancelled: boolean }>("integration.remote_mcp_oauth_cancel", { flow_id: flow }));
 
 /** How a hub's sign-in ended. `away`: the hub could not be reached, not refused. */
 export interface RemoteMcpOauthEnd {
@@ -1746,7 +1759,8 @@ export interface RemoteMcpOauthWait {
 
 /**
  * Waits on a hub's sign-in: asks every `everyMs`, and at once when poked. A refusal ends it (the hub has let the sign-in
- * go); a poll that never reached the hub is tried again twice before it is given up on.
+ * go); a poll that never reached the hub is tried again twice before it is given up on. One that comes back to the app's
+ * own static page is finished as that page hands its return over; another sign-in's, in another tab, is left to it.
  */
 export function waitRemoteMcpOauth(flow: string, everyMs = REMOTE_MCP_POLL_MS, expiresInSecs?: number): RemoteMcpOauthWait {
   let settle: (e: RemoteMcpOauthEnd) => void = () => undefined;
@@ -1756,6 +1770,7 @@ export function waitRemoteMcpOauth(flow: string, everyMs = REMOTE_MCP_POLL_MS, e
   let more = false;
   let misses = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let unbounce: (() => void) | undefined;
   // Never longer than the hub keeps the sign-in, and a margin: a hub gone quiet never leaves the sheet waiting. A finish
   // under way (a pasted address, or a poll the vendor's return is being finished on) is let end first: the deadline
   // waits a margin more each time it finds one, so a late return is never cut off.
@@ -1770,6 +1785,7 @@ export function waitRemoteMcpOauth(flow: string, everyMs = REMOTE_MCP_POLL_MS, e
     ended = true;
     if (timer) clearTimeout(timer);
     if (deadline) clearTimeout(deadline);
+    unbounce?.();
     settle(e);
   };
   /** Reads an answer: true where it ended the wait. */
@@ -1803,27 +1819,45 @@ export function waitRemoteMcpOauth(flow: string, everyMs = REMOTE_MCP_POLL_MS, e
     }
     later();
   };
-  const finish = async (returned: string): Promise<string> => {
-    if (ended) return "";
+  /** Hands the hub a return: what is wrong with it, if anything, and whether the hub was never reached (`away`). */
+  const hand = async (returned: string): Promise<{ said: string; away: boolean }> => {
+    const taken = { said: "", away: false };
+    if (ended) return taken;
     finishing++;
     const a = await remoteMcpOauthFinish(flow, returned).finally(() => finishing--);
-    if (ended) return "";
+    if (ended) return taken;
     // Refused: what is wrong with the address. The sign-in still waits (a code the hub did trade and fail on is said by
     // the next poll, which ends the wait).
     if (!a.ok) {
       void poll();
-      return a.reason || "Pill could not reach the hub. Try again.";
+      return { said: a.reason || "Pill could not reach the hub. Try again.", away: !a.reason };
     }
     misses = 0;
     // Done or run out ends the wait; `pending` is a finish already under way (the vendor's own return): keep waiting.
     take(a);
-    return "";
+    return taken;
   };
+  const finish = async (returned: string): Promise<string> => (await hand(returned)).said;
   const cancel = () => {
     if (ended) return;
     end({ state: "cancelled", reason: "" });
     void remoteMcpOauthCancel(flow);
   };
+  const state = bouncing.get(flow);
+  bouncing.delete(flow);
+  if (state) {
+    let came = false;
+    unbounce = onOauthBounceCallback((returned) => {
+      // Said twice (the channel, and the tab that opened the page), finished once.
+      if (came || oauthStateOf(returned) !== state) return;
+      came = true;
+      // The page keeps no copy: one that did not reach the hub is sent again. The hub takes it once; one it refused it
+      // would refuse again.
+      void (async () => {
+        for (let tries = 0; tries < 3 && !ended && (await hand(returned)).away; tries++) await new Promise((r) => setTimeout(r, everyMs));
+      })();
+    });
+  }
   later();
   return { done, poke: () => void poll(), finish, cancel };
 }

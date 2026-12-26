@@ -39,6 +39,9 @@ getrandom = "0.3"
 # A sign-in's `state` compared in constant time (`oauth_capture`); already in
 # Cargo.lock through pill-release.
 subtle = "2"
+# This computer's device token, wiped from memory once it is let go
+# (`device_token`); already in Cargo.lock through pill-release.
+zeroize = "1"
 # Names compared whichever way an accent is written (`downloads`); already in
 # Cargo.lock through pill-proto.
 unicode-normalization = "0.1"
@@ -52,7 +55,7 @@ libc = "0.2"
 # already in Cargo.lock through tauri.
 [target.'cfg(windows)'.dependencies]
 pill-platform = { path = "../crates/platform", default-features = false }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading"] }
 
 # The Windows tests' job objects: what a test's child started ends with it.
 [target.'cfg(windows)'.dev-dependencies]
@@ -64,6 +67,9 @@ windows-sys = { version = "0.61", features = ["Win32_Security", "Win32_System_Jo
 # the app's own, and the screen's lock and sleep from NSWorkspace and the
 # distributed notification center.
 [target.'cfg(target_os = "macos")'.dependencies]
+# The types Security.framework is asked with (`device_token`: the login
+# keychain); already in Cargo.lock through tauri.
+core-foundation = "0.10"
 objc2 = "0.6"
 block2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSBundle", "NSDictionary", "NSDistributedNotificationCenter", "NSError", "NSGeometry", "NSNotification", "NSObject", "NSSet", "NSString", "NSURL"] }

@@ -644,6 +644,21 @@ const REMOTE_THREAD_GONE: &str = "The thread it was for is gone, so it never ran
 /// provider's reach to weigh.
 const SANDBOX_THREAD_GONE: &str = "Cannot start the sandbox job: its thread is gone, so it never ran";
 
+/// Why a job the member started with the hub's local key alone, while a
+/// device was paired, never ran: its thread is on another machine by now.
+pub const HELD_TO_HUB: &str = "It was started with this machine's local key, and its thread is on another machine now, so it never ran: start it in Pill on a signed-in device";
+
+/// Whether `row` may not run on, nor read or write files at, `node`: the
+/// member started it with the hub's local key alone while a device was
+/// paired ([`Job::local_key`]), and `node` is not the hub's own machine
+/// (`own`). The record held it to that as it took it (`direct::job_held`);
+/// this is asked again as its machine is found, since it may have waited
+/// for a turn while its thread moved. A job of a thread's own is held by
+/// that thread's walls.
+fn held_to_hub(row: &Job, node: &NodeId, own: Option<&Workspace>) -> bool {
+    row.local_key && matches!(row.by, Some(pill_proto::Actor::Member { .. })) && own.and_then(|workspace| workspace.local_node.as_ref()) != Some(node)
+}
+
 /// What is weighed of a job whose thread is gone: a remote command fails
 /// closed ([`REMOTE_THREAD_GONE`]); any other job is as before.
 fn remote_thread_gone(row: &Job) -> Remote {
@@ -4887,6 +4902,12 @@ impl Jobs {
             self.fail(&job, None, ON_NO_MACHINE).await;
             return;
         };
+        if held_to_hub(&row, &node, workspace.as_ref()) {
+            drop(unlocks);
+            self.keep(&job, None);
+            self.fail(&job, None, HELD_TO_HUB).await;
+            return;
+        }
         // A place it names never sends it elsewhere: it runs on the
         // machine that holds its thread, or not at all (bugs/triage #37444).
         // Never a remote command's (`named` is none for one).
@@ -5507,6 +5528,9 @@ impl Jobs {
             let Some(node) = self.transcripts.view(&row.thread).and_then(|view| view.runner()) else {
                 return JobEnd::failed(ON_NO_MACHINE.into());
             };
+            if held_to_hub(row, &node, placed.workspace.as_ref()) {
+                return JobEnd::failed(HELD_TO_HUB.into());
+            }
             if crate::runner::server_refuses(&self.record, &row.thread, &node).await {
                 return JobEnd::failed(ON_NO_MACHINE.into());
             }
@@ -11777,6 +11801,50 @@ esac
     }
 
     #[cfg(unix)]
+    /// A job taken from the hub's local key for a thread the record has on the
+    /// hub's own machine, found on another as it is to run (it moved while the
+    /// job waited): it never runs there, nor reads its folder from there. One
+    /// from a paired device does, and one that touches no machine.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_job_by_the_local_key_never_follows_its_thread_to_another_machine() {
+        use pill_proto::Shown;
+        let mut w = World::new("local-key-moved").await;
+        let (jobs, plugin, _) = w.sandboxed_with(1, false).await;
+        let digest = |n: u8| format!("sha256:{}", format!("{n:02x}").repeat(32));
+        let command = |name: &str, args: Value| -> Command { serde_json::from_value(json!({ "name": name, "args": args })).unwrap() };
+        // The thread's node is not the hub's own, though its place says so.
+        let own: NodeId = IdGen::new().id(8);
+        w.member(command("node.pair", json!({ "id": own, "name": "This machine's node", "public_key": digest(0x71) }))).await;
+        // With another machine paired, the hub's own is a place too.
+        w.member(command("node.pair", json!({ "name": "Studio", "public_key": digest(0x72) }))).await;
+        w.record.hub("own", command("hub.local_node", json!({ "node": own }))).await.unwrap();
+        let thread = w.thread_on_the_node().await;
+        let place = w.record.read(|store| store.all::<Place>()).await.unwrap().into_iter().find(|place| place.node.as_ref() == Some(&own)).unwrap().id;
+        w.member(command("thread.pin_place", json!({ "thread": thread, "place": place }))).await;
+        let pill_proto::Output::Created { row: phone } = w.member(command("device.pair", json!({ "name": "A phone", "public_key": digest(0x5d) }))).await else { panic!("no device") };
+        let start = async |shown: Shown, more: Value| {
+            let mut args = json!({ "thread": thread, "command": "echo here" });
+            args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            let mut envelope = Envelope::new(crate::keys::random_hex(8).unwrap(), pill_proto::Actor::Member { member: w.owner.clone() }, command("job.start", args));
+            envelope.shown = shown;
+            let pill_proto::Output::Created { row } = w.record.apply(envelope).await.unwrap().output else { panic!("no job") };
+            let job = JobId::parse(&row.id).unwrap();
+            jobs.start(job.clone()).await;
+            job
+        };
+        let held = [start(Shown::LocalKey, json!({})).await, start(Shown::LocalKey, json!({ "sandbox": {} })).await];
+        let away = start(Shown::LocalKey, json!({ "sandbox": { "upload": false } })).await;
+        let his = start(Shown::Device(phone.id.parse().unwrap()), json!({})).await;
+        for job in held {
+            let row = w.ended(&job).await;
+            assert_eq!((row.state, row.log.as_deref()), (JobState::Failed, Some(HELD_TO_HUB)), "{:?}", row.sandbox);
+        }
+        assert_eq!(w.ended(&away).await.state, JobState::Done);
+        assert_eq!(w.next_run().await.job, his, "only his went to the machine");
+        assert_eq!(lines(&plugin.join("made")).len(), 1, "and one sandbox was made");
+    }
+
     /// Only so many sandbox jobs run at once: one more waits, queued, and
     /// runs once a slot is free.
     #[cfg(target_os = "linux")]
@@ -16051,7 +16119,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         // A thread's reads (its newest bytes, a bounded cursor) alike too.
         use crate::job_output::{read_chunks, AGENT_READ_DEFAULT};
         use pill_proto::reads::JobOutputFrom;
-        let thread = |after: u64, max_bytes: usize, from: JobOutputFrom| OutputQuery { after, max_bytes, from, grep: None, cursor: true };
+        let thread = |after: u64, max_bytes: usize, from: JobOutputFrom| OutputQuery { after, max_bytes, from, grep: None, cursor: true, bounded: false };
         for query in [thread(0, 7, JobOutputFrom::Tail), thread(0, AGENT_READ_DEFAULT, JobOutputFrom::Tail), thread(first, 5, JobOutputFrom::Head), thread(0, 3, JobOutputFrom::Head)] {
             let memory = read_chunks(chunks.iter().map(|c| (c.at, c.stream, c.text.as_str())), *end, &query);
             assert_eq!(store.read(job.as_str(), &query).unwrap().unwrap(), memory, "{query:?}");

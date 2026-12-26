@@ -606,6 +606,7 @@ pub async fn remote_check(way: &WayIn, entry: &Entry, row: &IntegrationProfileRo
         integration: entry.id.clone(),
         server_name: endpoint.name,
         url: endpoint.url,
+        headers: endpoint.headers,
         token_key: crate::remote_mcp::token_key(&entry.id, Some(row.id.as_str())),
         tier: row.capability_tier,
         auth,

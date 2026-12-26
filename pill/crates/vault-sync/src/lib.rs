@@ -154,6 +154,11 @@ pub struct PullBatch {
     /// database file of a kind only read); none: as the provider says under
     /// the source's settings ([`VaultSyncAdapter::writes_back`]).
     pub supports_writeback: Option<bool>,
+    /// The manager's vaults this pull read whole, by every id an item of
+    /// theirs may be kept under (`<id>:<item>`), where the manager tells: an
+    /// item missing from a vault not among them is one the credential may
+    /// open no more, never one deleted. None: not told. Never on the wire.
+    pub vaults_listed: Option<BTreeSet<String>>,
 }
 
 /// Write one item back.
@@ -403,6 +408,25 @@ pub trait VaultSyncAdapter: Send + Sync {
         if self.writes_back(settings) { Ok(()) } else { Err(SyncError::ReadOnly) }
     }
 
+    /// Whether it takes this very change to an item that exists upstream,
+    /// asked as [`VaultSyncAdapter::edits_existing`] is, before the change is
+    /// kept here: a manager that writes some fields and not others refuses
+    /// one it would never write, with the error its push would. `existing` is
+    /// the item as kept here before the change, but for its urls: those are
+    /// upstream's, as last known. `wanted` is the item as it would be kept, and
+    /// `changed` the fields of it that are not as last synced. By default,
+    /// whatever `edits_existing` says.
+    fn check_writeback_edit(&self, settings: &BTreeMap<String, String>, _existing: &ExternalItem, _wanted: &ExternalItem, _changed: &BTreeSet<pill_proto::vault::ItemField>) -> Result<(), SyncError> {
+        self.edits_existing(settings)
+    }
+
+    /// Whether it takes `wanted` as a new item, asked before one is owed
+    /// (an item gone upstream, made there again). By default, whenever it
+    /// writes back.
+    fn check_writeback_create(&self, settings: &BTreeMap<String, String>, _wanted: &ExternalItem) -> Result<(), SyncError> {
+        if self.writes_back(settings) { Ok(()) } else { Err(SyncError::ReadOnly) }
+    }
+
     /// Whether the manager is installed, unlocked and permitted here: for
     /// the owner's guided setup.
     async fn probe(&self, ctx: &ProbeContext) -> ProbeResult;
@@ -605,6 +629,13 @@ fn cut(text: &mut String, most: usize) {
     }
 }
 
+/// Those of an item's `urls` that Pill keeps, normalized: a pull carries the
+/// first [`URLS_MOST`] no longer than [`URL_BYTES_MOST`] ([`bounded`]), and
+/// what reads as no web address (an app link) is left out of them.
+pub fn urls_kept(urls: &[String]) -> impl Iterator<Item = String> + '_ {
+    urls.iter().filter(|url| url.len() <= URL_BYTES_MOST).take(URLS_MOST).filter_map(|url| normalize_url(url))
+}
+
 /// An item's size as carried: its fields' bytes.
 pub fn item_bytes(item: &ExternalItem) -> usize {
     item.external_id.len() + item.label.len() + item.username.len() + item.password.len() + item.urls.iter().map(String::len).sum::<usize>() + item.totp_uri.as_ref().map_or(0, String::len) + item.notes.as_ref().map_or(0, String::len) + item.external_hash.len() + item.vault.as_ref().map_or(0, String::len) + 64
@@ -732,10 +763,10 @@ mod tests {
             })
         };
         let items = || vec![listed("login", pill_proto::vault::SecretKind::Password), listed("totp", pill_proto::vault::SecretKind::Totp), listed("note", pill_proto::vault::SecretKind::Generic)];
-        let jit = bounded_for(PullBatch { items: items(), complete: true, truncated: false, supports_writeback: None }, SyncMode::JitMetadata);
+        let jit = bounded_for(PullBatch { items: items(), complete: true, truncated: false, supports_writeback: None, vaults_listed: None }, SyncMode::JitMetadata);
         assert_eq!(jit.items.iter().map(|i| i.external_id.as_str()).collect::<Vec<_>>(), ["login", "totp"], "no placeholder value needed; a note is still no login");
         assert!(jit.complete);
-        let mirror = bounded(PullBatch { items: items(), complete: true, truncated: false, supports_writeback: None });
+        let mirror = bounded(PullBatch { items: items(), complete: true, truncated: false, supports_writeback: None, vaults_listed: None });
         assert!(mirror.items.is_empty(), "a mirror keeps values: none read is nothing to keep");
         // A JIT pull that read a TOTP key still keeps it (its `has_totp`).
         let with_totp = listed("t2", pill_proto::vault::SecretKind::Password).with(|i| i.totp_uri = Some("otpauth://totp/x?secret=JBSWY3DPEHPK3PXP".into()));
@@ -829,6 +860,13 @@ mod tests {
         let adapter = registry.get(VaultProvider::ApplePasswords).unwrap();
         assert_eq!(adapter.edits_existing(&export), Err(SyncError::ReadOnly));
         assert_eq!(adapter.edits_existing(&BTreeMap::new()), Ok(()));
+        // By default, a change is taken as any is, whatever it changes.
+        let (existing, wanted) = (ExternalItem::new("a", "A"), ExternalItem::new("a", "B").with(|i| i.notes = Some("a note".into())));
+        let changed = BTreeSet::from(pill_proto::vault::ItemField::ALL);
+        assert_eq!(adapter.check_writeback_edit(&BTreeMap::new(), &existing, &wanted, &changed), Ok(()));
+        assert_eq!(adapter.check_writeback_edit(&export, &existing, &wanted, &changed), Err(SyncError::ReadOnly));
+        assert_eq!(adapter.check_writeback_create(&BTreeMap::new(), &wanted), Ok(()));
+        assert_eq!(adapter.check_writeback_create(&export, &wanted), Err(SyncError::ReadOnly));
         let push = PushRequest { source_id: "vs_a".into(), op: WritebackOp::Upsert, item: ExternalItem::new("", "New").with(|i| i.password = "pw".into()), base_revision: None, changed: BTreeSet::new(), secrets: SourceSecrets::default(), settings: export };
         assert_eq!(registry.push(SyncLocality::MachinePool, VaultProvider::ApplePasswords, &push).await.unwrap_err(), SyncError::ReadOnly);
         assert_eq!(inner.vault.lock().unwrap().pushes, 0, "never reached the manager");
@@ -877,20 +915,20 @@ mod tests {
             i.notes = Some("é".repeat(20_000));
             i.urls = vec!["https://a.example".into(), format!("https://b.example/{}", "x".repeat(3000))];
         });
-        let batch = bounded(PullBatch { items: vec![login("a"), note, long], complete: true, truncated: false, supports_writeback: None });
+        let batch = bounded(PullBatch { items: vec![login("a"), note, long], complete: true, truncated: false, supports_writeback: None, vaults_listed: None });
         assert_eq!(batch.items.len(), 2, "a note with no password or TOTP key is left out");
         assert!(batch.complete && !batch.truncated);
         let cut = &batch.items[1];
         assert!(cut.notes.as_ref().unwrap().len() <= NOTES_BYTES_MOST && cut.urls.len() == 1);
         let many: Vec<ExternalItem> = (0..2000).map(|n| login(&n.to_string()).with(|i| i.notes = Some("x".repeat(4000)))).collect();
-        let batch = bounded(PullBatch { items: many, complete: true, truncated: false, supports_writeback: None });
+        let batch = bounded(PullBatch { items: many, complete: true, truncated: false, supports_writeback: None, vaults_listed: None });
         assert!(batch.truncated && !batch.complete, "past its bytes, the rest left out and never complete");
         assert!(batch.items.iter().map(item_wire_bytes).sum::<usize>() <= PULL_BYTES_MOST);
         // Control characters escape to six bytes each on the wire: counted so.
         let noisy: Vec<ExternalItem> = (0..200).map(|n| login(&n.to_string()).with(|i| i.notes = Some("\u{1}".repeat(NOTES_BYTES_MOST)))).collect();
         let raw: usize = noisy.iter().map(item_bytes).sum();
         assert!(raw < PULL_BYTES_MOST, "the raw bytes alone fit");
-        let batch = bounded(PullBatch { items: noisy, complete: true, truncated: false, supports_writeback: None });
+        let batch = bounded(PullBatch { items: noisy, complete: true, truncated: false, supports_writeback: None, vaults_listed: None });
         assert!(batch.truncated && batch.items.iter().map(item_wire_bytes).sum::<usize>() <= PULL_BYTES_MOST, "on the wire they do not");
     }
 

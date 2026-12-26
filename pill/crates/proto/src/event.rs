@@ -1021,6 +1021,11 @@ pub struct PluginExecution {
     /// one server.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub remote_mcp_servers: Vec<String>,
+    /// The fixed headers sent to a hosted MCP server with every call
+    /// (`runtime.remote_mcp_headers`), by name, their values as written: a
+    /// manifest's own text, never a secret.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub remote_mcp_headers: std::collections::BTreeMap<String, String>,
     /// Variables set on every run (`runtime.env_overrides`).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub env_overrides: std::collections::BTreeMap<String, String>,
@@ -1732,7 +1737,8 @@ pub enum Output {
     /// server's sign-in started by the hub: the address the member opens,
     /// where the browser comes back (`callback_mode` `hub`: the hub's own
     /// `/oauth/remote-mcp/callback`; `paste`: an address the manifest pins,
-    /// pasted back), and how long the flow is kept. Never recorded.
+    /// pasted back; `bounce`: the static page of the app the member uses,
+    /// which hands the return to its waiting tab), and how long the flow is kept. Never recorded.
     IntegrationRemoteMcpOauthStarted { flow_id: String, authorize_url: String, redirect_uri: String, callback_mode: String, expires_in_secs: u64 },
     /// `integration.remote_mcp_oauth_poll` / `_finish`: how the flow stands
     /// (`pending`, `expired`, `done`); once `done`, how many tools the
@@ -2586,7 +2592,7 @@ mod tests {
         assert_eq!((said["manifest_sha256"].as_str(), said["execution"]["proxy_allowed"].as_bool()), (Some("sha256:ab"), Some(false)));
         assert_eq!(said["execution"]["install"], serde_json::json!({ "strategy": "npm", "version": "1.0.0", "package": "weatherdesk-mcp" }));
         assert!(said["execution"].get("sign_ins").is_none(), "left out where no sign-in is set");
-        assert!(said["execution"].get("remote_mcp_url").is_none() && said["execution"]["install"].get("downloads").is_none());
+        assert!(said["execution"].get("remote_mcp_url").is_none() && said["execution"].get("remote_mcp_headers").is_none() && said["execution"]["install"].get("downloads").is_none());
         assert_eq!(serde_json::from_value::<Output>(said).unwrap(), checked);
         // A hub from before the pin said neither: still read.
         let older = serde_json::json!({ "kind": "integration_plugin_checked", "id": "x.y", "name": "X", "plugin_kind": "cli", "file": "/x/pill-plugin.json" });

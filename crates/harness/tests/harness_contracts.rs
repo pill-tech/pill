@@ -616,6 +616,7 @@ async fn replay_run(session: &str, model: &str, current: &[(&str, &str)]) -> (Op
     ]);
     let request = zeron_proto::RunRequest {
         prompt: "Reply with exactly OK and call no tools.".into(),
+        prompt_prefix: None,
         harness: None,
         model: Some(model.into()),
         reasoning: None,

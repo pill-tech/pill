@@ -73,6 +73,7 @@ async fn an_approved_device_login_runs_real_turns_and_signs_out() {
     let work = tempfile::tempdir().unwrap();
     let request = |prompt: &str| RunRequest {
         prompt: prompt.into(),
+        prompt_prefix: None,
         harness: None,
         model: None,
         reasoning: None,
@@ -193,6 +194,7 @@ async fn a_real_turn_reports_the_subscriptions_usage() {
     };
     let request = RunRequest {
         prompt: "Reply with exactly the word: pong".into(),
+        prompt_prefix: None,
         harness: None,
         model: None,
         reasoning: None,

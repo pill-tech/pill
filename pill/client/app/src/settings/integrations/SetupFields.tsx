@@ -262,7 +262,7 @@ export interface InputsProps {
   setValue: (name: string, value: string) => void;
   level: () => Level | undefined;
   /** "Can do", under the label given, with the lines given: the frame's own part. */
-  can: (label: string, lines: (l: Level) => string[], code: boolean) => JSX.Element;
+  can: (label: string, lines: (l: Level) => string[]) => JSX.Element;
   /** Secrets are asked (a browser's session brings its own). */
   secrets?: boolean;
   /** Read-only while a sign-in is tested. */
@@ -553,10 +553,10 @@ export function Inputs(props: InputsProps): JSX.Element {
       </div>
     );
   }
-  /** "Give it these permissions": the level, and the vendor's own names for that level, as code. */
+  /** "Give it these permissions": the level, and what to tick on the vendor's page for that level. */
   const permsStep = () => {
     const p = perms();
-    return p ? props.can("Give it these permissions", (l) => p[l] ?? [], true) : null;
+    return p ? props.can("Give it these permissions", (l) => p[l] ?? []) : null;
   };
 
   const leads = (d: RawInput) => !!props.first?.includes(d.name);
@@ -673,11 +673,12 @@ export function Inputs(props: InputsProps): JSX.Element {
         <For each={fields().filter(leads)}>{(d) => control(d)}</For>
         {props.guide?.()}
         <For each={plain()}>{(d) => control(d)}</For>
-        {/* A guided way's inputs have given their page up to the guide: its permissions stand under the fields. */}
-        {props.guided && !steps().length ? permsStep() : null}
         <Show when={steps().length}>
           <ol class={list().length === 1 ? "um-int-steps um-int-steps-1" : "um-int-steps"}>{list()}</ol>
         </Show>
+        {/* No steps here (the guide has the page, or the manifest names none): the level is chosen, and its permissions said,
+            under the fields and over the key. */}
+        <Show when={perms() && !steps().length}>{permsStep()}</Show>
         <For each={loose()}>{(d) => control(d)}</For>
         <Show when={secrets().length && fixed().length}>
           <Fold summary="Server settings">

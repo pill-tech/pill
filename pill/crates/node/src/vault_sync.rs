@@ -179,7 +179,7 @@ pub async fn pull(mut order: VaultSyncPull, registry: &ProviderRegistry) -> Vaul
         Ok(batch) => {
             tracing::info!(id = %id, provider = provider.as_str(), items = batch.items.len(), complete = batch.complete, "a password manager was read");
             // Held to its bounds already (`ProviderRegistry::pull`).
-            let pill_vault_sync::PullBatch { items, complete, truncated, supports_writeback } = batch;
+            let pill_vault_sync::PullBatch { items, complete, truncated, supports_writeback, .. } = batch;
             let supports_writeback = supports_writeback.unwrap_or(writes_back);
             VaultSyncBatch { id: id.clone(), ok: true, items, complete, supports_writeback, truncated, error: None, detail: None }
         }

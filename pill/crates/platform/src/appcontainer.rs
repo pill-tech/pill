@@ -2616,7 +2616,14 @@ impl RunToken {
     /// The proxy URL the run's program is given (`HTTP(S)_PROXY`): its
     /// credential in it, as every client sends it back.
     pub fn proxy_url(&self, port: u16) -> String {
-        format!("http://run:{}@127.0.0.1:{port}", self.0)
+        let (user, password) = self.proxy_credentials();
+        format!("http://{user}:{password}@127.0.0.1:{port}")
+    }
+
+    /// The same credential as a user and a password, for a program told its
+    /// proxy in parts (`TELEGRAM_PROXY_USERNAME`, `TELEGRAM_PROXY_PASSWORD`).
+    pub fn proxy_credentials(&self) -> (&'static str, &str) {
+        ("run", &self.0)
     }
 }
 
@@ -2790,6 +2797,21 @@ pub fn broker_address(addr: IpAddr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A run's credential in parts is the one in its proxy's address, and
+    /// what a client makes of either passes: only that run's.
+    #[test]
+    fn a_runs_proxy_credentials_are_the_ones_its_broker_takes() {
+        let token = RunToken::new().unwrap();
+        let (user, password) = token.proxy_credentials();
+        assert_eq!((user, password.len()), ("run", 64));
+        assert_eq!(token.proxy_url(4190), format!("http://{user}:{password}@127.0.0.1:4190"));
+        let header = format!("Basic {}", base64(format!("{user}:{password}").as_bytes()));
+        let attribution = Attribution::bind(token.clone(), Arc::new(Job::new(&JobLimits::default()).unwrap()));
+        assert!(attribution.token_matches(Some(&header)));
+        assert!(!Attribution::bind(RunToken::new().unwrap(), Arc::new(Job::new(&JobLimits::default()).unwrap())).token_matches(Some(&header)), "another run's");
+        assert!(!format!("{token:?}").contains(password), "never printed");
+    }
 
     /// Step 5 `r1`: what a run shut this user out of is deleted, and what
     /// lies outside its folder, a junction or a second name away, is as it

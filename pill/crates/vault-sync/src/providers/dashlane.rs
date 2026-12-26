@@ -508,7 +508,7 @@ impl VaultSyncAdapter for DashlaneAdapter {
         let items = credentials.iter().filter_map(|credential| credential.to_item(&req.secrets.salt)).filter(|item| scope_takes(&req.scope, item)).collect();
         drop(session);
         // `dcli` reads every item each time: whatever is missing was deleted.
-        Ok(PullBatch { items, complete: true, truncated: false, supports_writeback: None })
+        Ok(PullBatch { items, complete: true, truncated: false, supports_writeback: None, vaults_listed: None })
     }
 
     async fn push(&self, _req: &PushRequest) -> Result<PushOutcome, SyncError> {

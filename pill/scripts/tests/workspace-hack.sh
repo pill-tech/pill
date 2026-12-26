@@ -56,7 +56,8 @@ for e in $excluded; do
   case "$names" in *" $e "*) ;; *) bad "hakari.toml excludes $e, not a member of pill/Cargo.toml" ;; esac
 done
 
-for lock in Cargo.lock pill/crates/node/Cargo.lock pill/desktop/Cargo.lock pill/tear-hosts/Cargo.lock; do
+for lock in Cargo.lock pill/crates/node/Cargo.lock pill/crates/node/vm/krun/Cargo.lock pill/crates/node/vm/krun/krunfw/Cargo.lock \
+  pill/crates/pdf-wasm/Cargo.lock pill/desktop/Cargo.lock pill/tear-hosts/Cargo.lock; do
   if [ ! -f "$root/$lock" ]; then bad "$lock is not there"
   elif grep -qF "\"$hack\"" "$root/$lock"; then bad "$lock names $hack: a crate it links has it as a plain dependency"
   else ok "$lock does not name it"; fi

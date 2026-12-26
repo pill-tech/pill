@@ -1374,6 +1374,67 @@ async fn a_threads_jobs_are_read_on_demand_as_its_row_is() {
     hub.stop();
 }
 
+/// A thread held that the jobs of many others wake (a coordinator's): of
+/// those ended, the newest 20 are in a working set, taken whole or as
+/// changes; those under way always are, and one it held under way that ended
+/// is sent however many came after it. The rest are read as it is opened.
+async fn the_jobs_that_wake_a_held_thread_are_bounded(from_record: bool) {
+    let Jobs { world, held_thread, out } = with_jobs();
+    // 1,000 is under way, in a thread of its own, and the oldest; 300 more
+    // have ended, in threads left out.
+    let waking = |n: u64, state: &str| job(n, &out[if n == 1_000 { 70 } else { 10 + n as usize % 40 }], state, Some(&held_thread));
+    world.synth.put(waking(1_000, "running"));
+    world.synth.put_all((1_001..1_301u64).map(|n| waking(n, "done")).collect());
+    let config = if from_record { Config { markers_kept: 2, ..quick() } } else { quick() };
+    let hub = SynthHub::start(world.synth.clone(), &world.member, config, None).await;
+    hub.level().await;
+    let hello = |have: Have| Hello { features: vec!["catch_up_parts".into(), WORKING_SET_FEATURE.into(), WORKING_SET_JOBS_FEATURE.into()], ..ws_hello(have, Some(&world.on_screen)) };
+    let mut client = Client::dial(hub.addr, hello(Have::default())).await;
+    client.catch_up().await;
+    // Job 5 wakes it too, and is older than the newest 20.
+    assert_eq!(jobs_held(&client), job_ids([1, 3, 4, 6, 1_000].into_iter().chain(1_281..1_301)));
+    let FeedFrame::Got(got) = get(&mut client, 1, Wanted::ThreadJobs { thread: held_thread.clone() }).await else { panic!("not its jobs") };
+    let read: Vec<RowRef> = got.rows.iter().map(AnyRow::row_ref).collect();
+    let expected: Vec<RowRef> = [1].into_iter().chain((1_102..1_301u64).rev()).map(|n| RowRef::new(RowKind::Job, job_id(n).to_string())).collect();
+    assert_eq!(read, expected, "its own, then the newest that wake it, 200 in all");
+    let (have, rows) = (client.have, client.rows.clone());
+    drop(client);
+
+    // Away: the one under way ended, and 60 more came and went.
+    let mut ended = waking(1_000, "done");
+    ended["created_rev"] = json!(created(&world.synth, 1_000));
+    world.synth.put(ended);
+    world.synth.put_all((1_301..1_361u64).map(|n| waking(n, "done")).collect());
+    if from_record {
+        for t in out.iter().rev().take(5) {
+            world.synth.gone(RowRef::new(RowKind::Thread, t.to_string()));
+        }
+        for n in 100..105u64 {
+            world.synth.gone(RowRef::new(RowKind::Job, job_id(n).to_string()));
+        }
+    }
+    hub.level().await;
+    let reads = hub.feed.stats().record_reads;
+    let mut back = Client::dial(hub.addr, hello(have)).await;
+    back.rows = rows;
+    back.catch_up().await;
+    assert!(back.broken.is_empty() && back.resets.is_empty(), "{:?} {:?}", back.broken, back.resets);
+    assert_eq!(hub.feed.stats().record_reads > reads, from_record);
+    assert_eq!(jobs_held(&back), job_ids([1, 3, 4, 6, 1_000].into_iter().chain(1_281..1_301).chain(1_341..1_361)));
+    assert_eq!(job_held(&back, 1_000).unwrap().state, JobState::Done, "never left under way");
+    hub.stop();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_jobs_that_wake_a_held_thread_are_bounded_from_the_copy() {
+    the_jobs_that_wake_a_held_thread_are_bounded(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_jobs_that_wake_a_held_thread_are_bounded_from_the_record() {
+    the_jobs_that_wake_a_held_thread_are_bounded(true).await;
+}
+
 /// Every draft not sent is in a working set (C13), its thread at rest and
 /// left out of it or a new one's: taken whole, as changes from the copy, and
 /// as changes from the record. One let go while away is told gone; and the

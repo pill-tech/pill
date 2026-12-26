@@ -1356,7 +1356,7 @@ test("in the page: the edge follows the column in every frame and pointer, the w
       // A reading column narrower than its 768 (as a file or the lineage beside the thread makes it): every move re-wrapped
       // every turn, 80-90 ms a frame in WebKit beside a sheet (itm_01MAC668J6VGQGAVWWRTXESM39).
       const TH = `document.querySelector('.app.r27 > .th')`, MSGS = `${TH}.querySelector(':scope > .msgs')`;
-      await app.until(`!!${MSGS} && ${MSGS}.children.length > 0`, 20_000);
+      await app.until(`!!${MSGS} && !!${MSGS}.querySelector(':scope > :not(.th-reach)')`, 20_000);
       await app.run(`(${TH}.style.setProperty('--th-pe', '600px'), true)`);
       await app.run(frames());
       const READ = `({ track: getComputedStyle(${MSGS}).gridTemplateColumns, hold: ${MSGS}.style.getPropertyValue('--th-hold'), first: Math.round(${MSGS}.firstElementChild.getBoundingClientRect().width), resizing: document.documentElement.dataset.resizing ?? null })`;

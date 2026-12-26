@@ -3,7 +3,7 @@
   "id": "dev.pill.digitalocean",
   "name": "DigitalOcean",
   "aliases": ["Droplets"],
-  "version": "0.3.2",
+  "version": "0.4.0",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -131,7 +131,7 @@
         "create_url": "https://cloud.digitalocean.com/account/api/tokens",
         "permissions": {
           "read_only": ["Read Only"],
-          "standard": ["Custom Scopes, with update for what agents manage"],
+          "standard": ["Custom Scopes: choose what agents may change"],
           "admin": ["Full Access"]
         },
         "placeholder": "dop_v1_...",
@@ -140,6 +140,49 @@
     ],
     "test_args": ["account", "get", "--output", "json"]
   },
+  "triggers_policy": "enabled",
+  "triggers": [
+    {
+      "kind": "poll",
+      "id": "droplets.status_changed",
+      "name": "Droplet status changed",
+      "description": "A Droplet turns on or off, or is created or destroyed. GPU Droplets are not watched.",
+      "command_args": ["compute", "droplet", "list", "--output", "json"],
+      "poll_interval_secs": 60,
+      "dedupe_key": "id",
+      "diff_fields": ["status"],
+      "filter_fields": ["change", "changed_fields", "current.status", "previous.status", "snapshot.id", "snapshot.name", "snapshot.region.slug"],
+      "event_schema": {
+        "type": "object",
+        "required": ["previous", "current", "changed_fields", "snapshot"],
+        "properties": {
+          "change": { "enum": ["added", "changed", "removed"], "description": "What happened to it." },
+          "previous": { "type": ["object", "null"], "description": "The watched fields before; null for one that was not listed." },
+          "current": { "type": ["object", "null"], "description": "The watched fields now; null for one no longer listed." },
+          "changed_fields": { "type": "array", "items": { "type": "string" } },
+          "snapshot": {
+            "type": ["object", "null"],
+            "description": "All of it now; null for one no longer listed.",
+            "properties": {
+              "id": { "type": "integer" },
+              "name": { "type": "string" },
+              "status": { "type": "string", "description": "new, active, off or archive." },
+              "region": {
+                "type": "object",
+                "properties": {
+                  "slug": { "type": "string" }
+                }
+              },
+              "size_slug": { "type": "string" },
+              "tags": { "type": "array", "items": { "type": "string" } },
+              "created_at": { "type": "string" }
+            }
+          }
+        }
+      },
+      "filter_script_supported": true
+    }
+  ],
   "agent_hints": {
     "summary_line": "DigitalOcean: manage Droplets, Kubernetes, managed databases, App Platform, Spaces and DNS.",
     "recommend_when": "Use for DigitalOcean: create, resize or destroy Droplets, run Kubernetes clusters, managed databases, App Platform apps, Spaces object storage, load balancers and DNS. Not for AWS, Azure or Hetzner.",

@@ -46,7 +46,7 @@ setup() {
   ) || return 1
   cp "$CARGO_TARGET_DIR/release/pill-hub" "$WORK/hub-$tag"
   step "$tag: @pill/sync and the app's transfer code"
-  (cd "$tree/pill/client/sync" && npm ci --no-audit --no-fund --loglevel=error >/dev/null && npx tsc -p .) || return 1
+  (cd "$tree/pill/client/sync" && npm ci --no-audit --no-fund --loglevel=error >/dev/null && node node_modules/typescript/bin/tsc -p .) || return 1
   (cd "$tree/pill/scripts/bench-file-transfer" && rm -rf .build && "$tree/pill/client/sync/node_modules/.bin/tsc" -p tsconfig.transfer.json) || return 1
   step "$tag: pill-link $ref + patches ($patches)"
   git clone --quiet https://github.com/pill-tech/pill-link.git "$WORK/link-$tag" || return 1

@@ -48,8 +48,9 @@ async function world(t) {
   cli(["init", "--workspace", "A workspace", "--owner", "Robin"]);
   const relayUrl = `http://127.0.0.1:${await freePort()}`;
   const relay = spawn(LINK, [], { env: clean({ PILL_LINK_LISTEN: relayUrl.slice(7), RUST_LOG: "warn" }), stdio: "ignore" });
+  // Demo seats: the device is let in, and cut off again though it is the only one, from the command line.
   const hub = spawn(HUB, ["run"], {
-    env: clean({ PILL_HUB_DATA: data, PILL_HUB_NODES: "127.0.0.1:0", PILL_HUB_GATEWAY: "off", PILL_HUB_HARNESSES: "off", PILL_HUB_LOCAL_NODE: "off", PILL_HUB_CLIENTS: "127.0.0.1:0", PILL_HUB_TAILSCALE_URL: "off", PILL_HUB_RELEASE_CHECK_MS: "0" }),
+    env: clean({ PILL_HUB_DATA: data, PILL_HUB_NODES: "127.0.0.1:0", PILL_HUB_GATEWAY: "off", PILL_HUB_HARNESSES: "off", PILL_HUB_LOCAL_NODE: "off", PILL_HUB_CLIENTS: "127.0.0.1:0", PILL_HUB_TAILSCALE_URL: "off", PILL_HUB_RELEASE_CHECK_MS: "0", PILL_HUB_DEMO_SEATS: "1" }),
     stdio: "ignore",
   });
   t.after(async () => {

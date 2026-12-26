@@ -240,7 +240,7 @@ for (const [width, height] of [[1440, 900], [390, 844]]) {
       step("its page: address, models synced, each on or off");
       await app.until(`!!${modelRow("gpt-6-sol")} && !!${modelRow("claude-opus-5-5")}`, 20_000);
       assert.equal(await app.run(`${kv("Address")}.querySelector('.u-set-v').textContent`), router.url);
-      assert.match(await app.run(connWords), /^Synced (now|\d+ min ago), 2 models, Open$/);
+      assert.match(await app.run(connWords), /^Synced (now|\d+m), 2 models, Open$/);
       assert.deepEqual(await app.run(`[...${modelRow("gpt-6-sol")}.querySelectorAll('.tag')].map((t) => t.textContent)`), ["Responses", "Chat"]);
       await app.run(`${modelRow("claude-opus-5-5")}.querySelector('[role=switch]').click()`);
       await app.until(`window.__sent.some((c) => c.name === 'pill_router.set_model')`);

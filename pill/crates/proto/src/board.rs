@@ -837,7 +837,7 @@ impl TaskState {
 pub enum HoldKind {
     AwaitingApproval,
     NeedsInput,
-    /// Someone other than its owner edited the brief.
+    /// Someone else edited its brief.
     Edited,
     Other,
 }
@@ -1105,6 +1105,11 @@ pub struct BoardSchedule {
     /// doing too (invariant 9).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_routine: Option<crate::RoutineId>,
+    /// Set by a thread whose turns go back to the hub's local key alone
+    /// while a device was paired ([`crate::Thread::local_key`]): so does
+    /// what it posts and wakes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local_key: bool,
     /// Integrations whose data its words came from (hub-stamped, never a
     /// caller's): carried onto every post it sends, and purged with them,
     /// by `hub.retention_purge`.
@@ -1689,7 +1694,7 @@ pub struct BoardFence {
     pub seq: u64,
     #[serde(default)]
     pub epoch: Option<u32>,
-    /// The claim's `token`.
+    /// The claim's `token`; default yours.
     #[serde(default, rename = "claim", alias = "token")]
     pub token: Option<String>,
     /// For renew: 60 to 3600 seconds from now.
@@ -1698,7 +1703,7 @@ pub struct BoardFence {
     #[serde(default)]
     #[schemars(range(min = BOARD_LEASE_LEAST, max = BOARD_LEASE_MOST))]
     pub lease: Option<u32>,
-    /// For complete: what came of it. For fail and block: why.
+    /// What came of it, or why it fails or is blocked.
     #[serde(default)]
     pub text: Option<String>,
     /// For block: what it waits on.

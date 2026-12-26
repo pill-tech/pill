@@ -126,3 +126,35 @@ test("Quick-Capture: the unsent words are kept, let go once sent or empty, and a
   assert.equal(M.readDraft(null), "");
   assert.doesNotThrow(() => M.writeDraft(undefined, "x"));
 });
+
+test("Quick-Capture holds a thought back only where nothing would run it", () => {
+  const home = { value: "", name: "Home", kind: "thread", project: null };
+  const project = { value: "prj_1", name: "Gong", kind: "thread", project: "prj_1" };
+  const assistant = { value: M.ASSISTANT_VALUE, name: "Pill-E", kind: "in-app" };
+  const some = { runs_on: { model: "a", harness: "claude-code" }, own_harness: false, harnesses_needing_a_model: ["claude-code"], assistant_runs: true, assistant_own_runs: true };
+  const none = { ...some, runs_on: null, assistant_runs: false, assistant_own_runs: false };
+  const runs = (target, said, { ws = {}, hive = null, thread = null } = {}) => M.captureRuns(target, said, ws, hive, thread);
+  assert.deepEqual([runs(home, some), runs(home, none)], [true, false]);
+  assert.equal(runs(home, { ...none, own_harness: true }), true, "the hub's own harness");
+  assert.equal(runs(home, {}), true, "an older hub: it has the last word");
+  assert.equal(runs(home, none, { ws: { default_model: { model: "a" } } }), true, "a default that is down is waited for");
+  assert.equal(runs(project, none), true, "its Hive not read yet");
+  assert.equal(runs(project, none, { hive: { model: "a" } }), true);
+  assert.equal(runs(project, some, { hive: {} }), true, "Hive names nothing: what new work starts on");
+  assert.equal(runs(project, some, { hive: { harness: "claude-code" } }), false, "its harness alone runs nothing");
+  assert.equal(runs(project, some, { hive: { harness: "antigravity" } }), true);
+  const chosen = { ws: { assistant_model: { model: "gone" } } };
+  assert.equal(runs(assistant, { ...some, assistant_runs: false }, chosen), false, "another never stands in for the one chosen");
+  assert.equal(runs(assistant, some, chosen), true);
+  assert.equal(runs(assistant, { ...some, assistant_runs: undefined }, chosen), true, "not said");
+  const gone = { ...some, assistant_runs: false, assistant_own_runs: false };
+  const row = (follows_assistant) => ({ ...chosen, thread: { model: "gone", harness: "claude-code", follows_assistant } });
+  assert.equal(runs(assistant, gone, row(true)), false, "its thread's row keeps a copy of the model that went");
+  assert.equal(runs(assistant, some, row(true)), true);
+  assert.equal(runs(assistant, gone, row(false)), true, "moved to a model of its own, it follows no more");
+  const byDefault = { ...some, assistant_own_runs: false };
+  assert.equal(runs(assistant, byDefault, chosen), true, "a default set: a new thread runs on it");
+  assert.equal(runs(assistant, byDefault, row(true)), false, "the one there already waits for the model that went");
+  assert.equal(runs(assistant, { ...some, assistant_own_runs: undefined }, row(true)), true, "not said: an older hub has the last word");
+  assert.equal(runs(assistant, none), false, "none chosen, and nothing runs");
+});

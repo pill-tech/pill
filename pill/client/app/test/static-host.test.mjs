@@ -244,6 +244,11 @@ test("deploy-app-pages.py --check takes this dist/ and refuses one Pages would m
       [headersFile.replace("/sandbox/frame.html\n  ! Content-Security-Policy\n  Content-Security-Policy: sandbox allow-scripts allow-forms; ", "/sandbox/frame.html\n  ! Content-Security-Policy\n  Content-Security-Policy: sandbox allow-scripts allow-forms allow-same-origin; "), /_headers \/sandbox\/frame\.html: the CSP's sandbox is not exactly allow-scripts allow-forms/],
       [headersFile.replace("base-uri 'none'; form-action 'none'; frame-src 'none'; frame-ancestors 'self'\n  Cache-Control: no-store, no-cache, must-revalidate\n  Pragma: no-cache\n  Connection-Allowlist: ()\n/sandbox/frame\n", "base-uri 'none'; form-action *; frame-src 'none'; frame-ancestors 'self'\n  Cache-Control: no-store, no-cache, must-revalidate\n  Pragma: no-cache\n  Connection-Allowlist: ()\n/sandbox/frame\n"), /_headers \/sandbox\/frame\.html: the CSP's form-action is not exactly 'none'/],
       [headersFile.replace("connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; frame-ancestors 'self'\n  Cache-Control: no-store, no-cache, must-revalidate\n  Pragma: no-cache\n  Connection-Allowlist: ()\n/sandbox/frame\n", "connect-src *; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; frame-ancestors *\n  Cache-Control: no-store, no-cache, must-revalidate\n  Pragma: no-cache\n  Connection-Allowlist: ()\n/sandbox/frame\n"), /_headers \/sandbox\/frame\.html: the CSP's frame-ancestors is not exactly 'self'/],
+      // The page a sign-in comes back to: its own rule at both addresses, its script pinned as it is, never stored.
+      [headersFile.replace("\n/oauth/callback\n", "\n/oauth/elsewhere\n"), /_headers: no \/oauth\/callback rule with `! Content-Security-Policy`/],
+      [headersFile.replace("/oauth/callback\n  ! Content-Security-Policy\n", "/oauth/callback\n"), /_headers: no \/oauth\/callback rule with `! Content-Security-Policy`/],
+      [headersFile.replace(/(\/oauth\/callback\n  ! Content-Security-Policy\n.*script-src )'sha256-[^']+'/, "$1'unsafe-inline'"), /_headers \/oauth\/callback: the CSP is .*'unsafe-inline'/],
+      [headersFile.replace(/(\/oauth\/callback\.html\n  ! Content-Security-Policy\n.*\n)  Cache-Control: [^\n]+\n/, "$1"), /_headers: \/oauth\/callback\.html may be stored/],
       [headersFile.replace("\n/sandbox/frame\n", "\n/sandbox/elsewhere\n"), /_headers: no \/sandbox\/frame rule/],
       // A path named twice: Pages keeps only the last rule for it (at the first one's place, nothing merged), so a
       // second /* saying only X-Robots-Tag takes the CSP, HSTS and X-Frame-Options off every page.
@@ -306,6 +311,22 @@ test("deploy-app-pages.py --check takes this dist/ and refuses one Pages would m
     renameSync(join(copy, "sandbox", "frame.html"), join(copy, "sandbox", "gone.html"));
     assert.match(spawnSync("python3", ["-I", DEPLOY, "--dist", copy, "--check"], { encoding: "utf8" }).stderr, /sandbox\/frame\.html is missing/);
     renameSync(join(copy, "sandbox", "gone.html"), join(copy, "sandbox", "frame.html"));
+    // The page a sign-in comes back to: there, and the very one whose script its policy pins.
+    const bounce = join(copy, "oauth", "callback.html");
+    const bounced = readFileSync(bounce, "utf8");
+    rmSync(bounce);
+    assert.match(spawnSync("python3", ["-I", DEPLOY, "--dist", copy, "--check"], { encoding: "utf8" }).stderr, /oauth\/callback\.html is missing/);
+    for (const [page, said] of [
+      [bounced.replace("8192", "8193"), /_headers \/oauth\/callback: the CSP is /],
+      [bounced.replace("text-align:center", "text-align:left"), /_headers \/oauth\/callback\.html: the CSP is /],
+      [bounced.replace("</body>", "<script>1</script></body>"), /oauth\/callback\.html does not hold exactly one plain <script>/],
+      [bounced.replace("<main>", '<main onclick="1">'), /oauth\/callback\.html holds an inline handler/],
+    ]) {
+      assert.notEqual(page, bounced);
+      writeFileSync(bounce, page);
+      assert.match(spawnSync("python3", ["-I", DEPLOY, "--dist", copy, "--check"], { encoding: "utf8" }).stderr, said);
+    }
+    writeFileSync(bounce, bounced);
     // An inline script or handler in index.html, which the app's policy would never run (`data-src` is no `src`).
     const index = readFileSync(join(copy, "index.html"), "utf8");
     for (const [inline, said] of [
@@ -692,6 +713,30 @@ test("on a static host: a bare visit is a calm sign-in page, pill.link's redirec
       })`);
       assert.deepEqual(ran, { ran: false, blocked: 1 }, "an injected inline script ran in the app's page");
       await app.run(`(window.__csp = [], true)`);
+    }
+
+    step("a sign-in comes back: the static page hands its return to this tab alone, says so, and keeps no code in its address");
+    {
+      const got = await app.run(`fetch('/oauth/callback.html').then((r) => ({ redirected: r.redirected, path: new URL(r.url).pathname, csp: r.headers.get('content-security-policy'), cache: r.headers.get('cache-control'), referrer: r.headers.get('referrer-policy'), sniff: r.headers.get('x-content-type-options') }))`);
+      assert.deepEqual(got, { redirected: true, path: "/oauth/callback", csp: headers()["/oauth/callback"]["content-security-policy"], cache: "no-store, no-cache, must-revalidate", referrer: "no-referrer", sniff: "nosniff" });
+      await app.run(`(window.__back = [], window.__ch = new BroadcastChannel("pill:oauth-callback"), window.__ch.onmessage = (e) => window.__back.push(e.data), true)`);
+      const query = "code=a%2Fb&state=st-1";
+      // A tab of the app's own browser profile, as the vendor's page is: `app.page` is another device, which hears nothing.
+      const { targetId } = await app.cdp("Target.createTarget", { url: "about:blank" });
+      try {
+        const { sessionId } = await app.cdp("Target.attachToTarget", { targetId, flatten: true });
+        await app.cdp("Page.enable", {}, sessionId);
+        // Kept open to be read: it closes itself otherwise.
+        await app.cdp("Page.addScriptToEvaluateOnNewDocument", { source: "window.close = () => {};" }, sessionId);
+        await app.cdp("Page.navigate", { url: `${await app.run("location.origin")}/oauth/callback?${query}` }, sessionId);
+        await app.until(`window.__back.length > 0`, 10_000);
+        assert.deepEqual(await app.run(`window.__back`), [{ type: "pill-oauth-callback", query }]);
+        const { result } = await app.cdp("Runtime.evaluate", { expression: `({ title: document.title, at: location.pathname + location.search, h1: document.querySelector("h1").textContent, p: document.querySelector("p").textContent, said: document.body.textContent.includes("st-1") })`, returnByValue: true }, sessionId);
+        assert.deepEqual(result.value, { title: "Sign-in received", at: "/oauth/callback", h1: "Sign-in received", p: "You can close this tab and return to Pill.", said: false });
+      } finally {
+        await app.cdp("Target.closeTarget", { targetId });
+        await app.run(`(window.__ch.close(), true)`);
+      }
     }
 
     step("the sandbox host page: its own policy alone, at the address Pages redirects it to, never stored");

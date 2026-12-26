@@ -794,7 +794,7 @@ fn guard_d_what_would_wake_it_keeps_it() {
     r.guarded(&t, "a board schedule", |r| r.sql("UPDATE r_board_schedule SET state = 'canceled' WHERE by = ?1", [t.as_str()]));
 
     // A wake at a time, and one on an event.
-    for (name, due_at, event) in [("wake-time", Some(START + 30 * DAY), None), ("wake-event", None, Some("item.closed".to_owned()))] {
+    for (name, due_at, event) in [("wake-time", Some(START + 30 * DAY), None), ("wake-event", None, Some("deploy.done".to_owned()))] {
         let mut r = Rec::on(name, HOUR);
         let t = r.home("Woken");
         let wake = created_id(&r.w.ok(World::agent(&t), Command::WakeSet(WakeSet { id: None, target: WakeTarget::Thread { thread: t.clone() }, due_at, event })));

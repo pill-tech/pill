@@ -17,7 +17,8 @@
 // - a change goes out in its turn though its page is left, and never carries one the hub refused; a Disconnect, Delete or
 //   Connect answered after its dialog or its page is gone is said, and takes the person nowhere;
 // - a mass removal the hub holds is said, and syncs only once the owner has read what goes;
-// - with password manager sync off on the hub, none of its commands can be reached, and the vault is as it was.
+// - with password manager sync off on the hub, none of its commands can be reached, and the vault is as it was;
+// - Dashlane is offered, and found by a search of Settings, only where the hub says it syncs it.
 //
 //   CHROME=/path/to/chrome node --test test/vault-sources-browser.test.mjs
 
@@ -667,7 +668,8 @@ test("every step of Connect stands on its title's own start edge, on a desktop a
   for (const [w, h] of [[1440, 900], [390, 844]])
     for (const dir of ["ltr", "rtl"]) {
       const at = `${w} ${dir}`;
-      await open({ wizard: "1", dir }, w, h);
+      // Every manager's mark, Dashlane's too.
+      await open({ wizard: "1", dashlane: "1", dir }, w, h);
       assert.equal(await run(`document.querySelectorAll(".vt-pv-b > .vt-mk").length`), 7);
       assert.deepEqual(await off(".vt-steps, .vt-pv-b > .vt-mk"), [], `step 1, ${at}`);
       await open({ wizard: "1", provider: "apple_passwords", step: "2", fill: "1", dir }, w, h);
@@ -1027,4 +1029,25 @@ test("the gate follows the hub's word: nothing before the welcome, all of it onc
   assert.ok(await until(`document.querySelector('.vt-tab[data-tab="sources"]')`));
   await world({ features: [] });
   assert.ok(await gone('.vt-tab[data-tab="sources"]'), "and gone the moment it is off");
+});
+
+test("Dashlane is in Connect's list and a search of Settings only where the hub says it syncs it", async () => {
+  const listed = () => run(`[...document.querySelectorAll(".vt-pv-b")].map((b) => b.dataset.provider)`);
+  const searched = async () => (await run("globalThis.__vaultIndex()")).find((x) => x.name === "Password managers")?.words ?? "";
+  const SIX = ["apple_passwords", "onepassword", "bitwarden", "proton_pass", "keeper", "keepassxc"];
+  await open({ wizard: "1" });
+  assert.deepEqual(await listed(), SIX);
+  assert.ok(!(await run(`document.querySelector(".vt-pv-list").textContent`)).includes("Dashlane"));
+  assert.match(await searched(), /keeper/);
+  assert.doesNotMatch(await searched(), /dashlane/i);
+  // The hub's next welcome says it, the sheet open.
+  await world({ features: ["feat:vault_sync_ui", "feat:vault_sync_dashlane"] });
+  assert.ok(await until(`document.querySelector('.vt-pv-b[data-provider="dashlane"]')`));
+  await open({ wizard: "1", dashlane: "1" });
+  assert.deepEqual(await listed(), ["apple_passwords", "onepassword", "bitwarden", "proton_pass", "keeper", "dashlane", "keepassxc"]);
+  assert.match(await searched(), /\bdashlane\b/);
+  // Without password manager sync itself it is nowhere.
+  await open({ gate: "off" });
+  await world({ features: ["feat:vault_sync_dashlane"] });
+  assert.equal(await searched(), "");
 });

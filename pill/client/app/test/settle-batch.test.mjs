@@ -98,7 +98,7 @@ test("settle.tsx: every settle joins the run whose toast is up; Restore keeps th
   const s = src("shell/settle.tsx");
   assert.match(s, /if \(run && isToastOpen\(run\.id\)\) return run;/, "a settle while the toast is up joins it");
   assert.match(s, /\{ label: "Restore", keepOpen: true, run: \(\) => restoreOne\(r, t\) \}/);
-  assert.match(s, /\{ label: "Open", primary: true, run: \(\) => openThread\(t\.id, t\.project\) \}/);
+  assert.match(s, /\{ label: "Open", primary: true, run: \(\) => openThread\(t\.id, t\.project, \{ under: null \}\) \}/);
   assert.match(s, /undo: true,\s*align: "right",/, "Undo all at the right");
   assert.match(src("kit/toastModel.ts"), /if \(!a\.keepOpen\) take\(l, false\);\s*a\.run\(\);/);
   // Every restore goes through \`restore\`, which takes the thread out of the open run first.

@@ -177,7 +177,14 @@ async fn confined(
     cwd: Option<&Path>,
 ) -> Result<Option<pill_git_confine::Held>, EngineError> {
     let Some(cwd) = cwd else {
-        // (In no repository yet, it may make one: `clone`.)
+        // In no repository yet, it makes one: held all the same, to no program
+        // its address or this process's own variables name.
+        if args.first() == Some(&"clone") {
+            let held = pill_git_confine::hold(Path::new("git"), Path::new("."), args)
+                .map_err(|e| EngineError::Other(format!("git: {e}")))?;
+            held.apply(cmd.as_std_mut());
+            return Ok(Some(held));
+        }
         for (var, value) in pill_git_confine::MADE_WITH {
             match value {
                 Some(value) => cmd.env(var, value),
@@ -3560,8 +3567,11 @@ tmpfs /run tmpfs rw 0 0
         let held = confined(&mut cmd, &["clone", "--", "from", "to"], None)
             .await
             .expect("no folder to look at");
-        assert!(held.is_none());
+        assert!(held.is_some());
         let given: Vec<_> = cmd.as_std().get_envs().collect();
+        for var in ["GIT_SSH_COMMAND", "GIT_ASKPASS", "GIT_CONFIG_COUNT"] {
+            assert!(given.contains(&(std::ffi::OsStr::new(var), None)), "{var}");
+        }
         for (var, value) in pill_git_confine::MADE_WITH {
             assert!(given.contains(&(std::ffi::OsStr::new(var), value.map(std::ffi::OsStr::new))));
         }

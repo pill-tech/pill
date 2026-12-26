@@ -83,11 +83,11 @@ export function UndoToast(): JSX.Element {
     const base = { label: a.label, primary: a.primary, quiet: a.quiet, phoneLabel: a.phoneLabel };
     switch (a.kind) {
       case "thread":
-        return { ...base, run: () => go({ project: a.project ?? null, screen: { kind: "thread", id: a.thread! } }) };
+        return { ...base, run: () => go({ project: a.project ?? null, screen: { kind: "thread", id: a.thread! } }, { under: null }) };
       case "view":
       case "continue":
       case "review":
-        return { ...base, run: () => openAsk(a.ask!) };
+        return { ...base, run: () => openAsk(a.ask!, { under: null }) };
       case "undo":
         return { ...base, undo: true, keepOpen: true, disabled: busy === t, run: () => undo(t, recallableTaken(t.taken, t.about)) };
       case "retry":

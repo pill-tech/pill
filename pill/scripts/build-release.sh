@@ -39,7 +39,11 @@
 # <out-dir>/bin/<arch>/cua/ (pill/scripts/sync-cua-driver.sh --fetch; a warm
 # PILL_CUA_CACHE_DIR needs no network), a folder of Pill's own: the tarball's
 # cua/, installed to share/pill/cua/, never on PATH beside a person's own
-# cua-driver. On macOS each arch gets upstream's thin program for that arch
+# cua-driver. PILL_CUA_SIGSTORE=require (or 1), as release.yml sets, also has
+# cosign (COSIGN, else on PATH) verify each one's Sigstore bundle, and one
+# that does not verify is not staged; unset, or off (or 0), the pinned
+# SHA-256 alone is checked, which needs no network with a warm cache. The
+# bytes are the same either way. On macOS each arch gets upstream's thin program for that arch
 # (aarch64-apple-darwin, x86_64-apple-darwin) and universal gets upstream's
 # universal program (universal-apple-darwin, never a lipo of the two), each
 # signed as the other programs are (macos-sign.sh keeps Cua's own Developer
@@ -108,6 +112,11 @@ mac_part="${PILL_MACOS_PART:-}"
 case "$mac_part" in
   '' | aarch64 | x86_64 | join) ;;
   *) echo "build-release.sh: PILL_MACOS_PART is aarch64, x86_64 or join, not $mac_part" >&2; exit 2 ;;
+esac
+case "${PILL_CUA_SIGSTORE:-off}" in
+  require | 1) cua_sigstore=--require-sigstore ;;
+  off | 0) cua_sigstore=--no-sigstore ;;
+  *) echo "build-release.sh: PILL_CUA_SIGSTORE is require (or 1) or off (or 0), not $PILL_CUA_SIGSTORE" >&2; exit 2 ;;
 esac
 parts=""
 prebuilt="${PILL_PREBUILT_APP_DIST:-}"
@@ -485,6 +494,7 @@ if [ "${PILL_RELEASE_PLAN_ONLY:-0}" = 1 ]; then
   done
   echo "vm: ${vm:-none}"
   echo "cua-driver: $(jq -r '.tag // "none"' "$cua_pin" 2>/dev/null || echo none)"
+  echo "cua-driver provenance: $cua_sigstore"
   echo "RUSTFLAGS=$RUSTFLAGS"
   if [ "$os" != windows ]; then
     for t in "${targets[@]}" ${c_flag_targets[@]+"${c_flag_targets[@]}"}; do
@@ -805,7 +815,7 @@ for t in ${build_targets[@]+"${build_targets[@]}"}; do
     fi
   fi
   # Cua Driver, pinned and checked, in Pill's own cua/ folder.
-  if ! PILL_CUA_MANIFEST="$cua_pin" bash "$here/sync-cua-driver.sh" --fetch --target "$t" --out-dir "$out/bin/$a/cua" --no-sigstore; then
+  if ! PILL_CUA_MANIFEST="$cua_pin" bash "$here/sync-cua-driver.sh" --fetch --target "$t" --out-dir "$out/bin/$a/cua" "$cua_sigstore"; then
     [ "${PILL_PACKAGE_ALLOW_MISSING:-0}" = 1 ] || { echo "build-release.sh: could not stage cua-driver for $t (pill/packaging/cua-driver.json)" >&2; exit 1; }
     echo "build-release.sh: warning: cua-driver is not staged for $t; left out (dry run)" >&2
   fi
@@ -930,7 +940,7 @@ if [ "$universal" = 1 ]; then
   # universal one is upstream's universal program, as pinned (never lipo:
   # that would drop Cua's own signature, which ad hoc signing keeps).
   if [ -f "$out/bin/aarch64/cua/cua-driver" ] || [ -f "$out/bin/x86_64/cua/cua-driver" ]; then
-    if PILL_CUA_MANIFEST="$cua_pin" bash "$here/sync-cua-driver.sh" --fetch --target universal-apple-darwin --out-dir "$out/bin/universal/cua" --no-sigstore; then
+    if PILL_CUA_MANIFEST="$cua_pin" bash "$here/sync-cua-driver.sh" --fetch --target universal-apple-darwin --out-dir "$out/bin/universal/cua" "$cua_sigstore"; then
       bash "$here/macos-sign.sh" "${cua_bins[@]/#/$out/bin/universal/}"
     else
       [ "${PILL_PACKAGE_ALLOW_MISSING:-0}" = 1 ] || { echo "build-release.sh: could not stage cua-driver for universal-apple-darwin (pill/packaging/cua-driver.json)" >&2; exit 1; }

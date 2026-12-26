@@ -171,6 +171,8 @@
       "legacy"
     ]
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "reference_lookup",
   "agent_hints": {
     "summary_line": "GovInfo (MCP): US federal statutes, CFR, Federal Register and congressional bills from GPO.",
     "recommend_when": "Use for primary US federal law: Federal Register rules and notices, CFR, US Code, bills and federal court opinions. For case law: CourtListener. Not for state or non-US law.",

@@ -542,6 +542,7 @@ async fn sandbox_server(here: &std::path::Path) -> tokio::sync::mpsc::UnboundedR
                     arch: None,
                     update: None,
                     tool_catalogs: Vec::new(),
+                    threads_dir: None,
                     wire: pill_proto::wire::WIRE_VERSION,
                     min_version: None,
                     max_version: None,

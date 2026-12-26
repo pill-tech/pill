@@ -1,30 +1,27 @@
 // The Native PR Deliverable Card (NI-W2): one pull request on GitHub or Forgejo, or one merge request on GitLab, as its
 // deliverable draws it in every placement (a thread's card, the Side Panel, Expanded, Full screen, Compare, a Notice,
-// an ask in Inbox). A quiet line says which one it is and its state (the card's one badge), Refresh and Open on <forge>
-// at its end; then its title; then one grid of names and values, every name on one edge and every value on another:
-// Branch, Author, Merge (only what stands in its way), and three lines that open in place, Checks, Reviews and Changes,
-// each its counts until it is opened, its rows on their own step once it is. Folded, a card is those few lines; Expanded,
-// where there is room, opens its checks and its files. Values are words and figures, never chips: no colour but a
-// fault's, on the word that says it. Where the member acts on it (the Side Panel, Expanded, Inbox) the action bar follows.
+// an ask in Inbox). Its state is drawn before a word is read: a Pill capsule in two halves, its head branch and its base,
+// that touch once it is ready, are held apart by what stands in the way (a gate in the gap), are only hatched while it is
+// a draft, and are one sealed capsule once it is merged. Over it, which one it is, with Refresh and Open on <forge>;
+// under it a board of three tiles: the diff as a map (each file a place as large as its share, its added and removed
+// parts one over the other in it), the checks as a ring with an arc each, the reviewers with their verdicts. A tile's
+// chevron opens its rows under the board: files over bars of their own weight, checks and reviewers as capsules.
+// Expanded, where there is room, opens its checks and its files. A hue is never the only thing that says a state
+// (prParts.tsx). Where the member acts on it (the Side Panel, Expanded, Inbox) the action bar follows.
 
-import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
+import { For, Match, Show, Switch, createMemo, createSignal, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Ic } from "../../ui";
 import type { DeliverablePlacement } from "../adapterContract";
 import { ForgeMark } from "./forgeMark";
+import { CHECK_HUE, CHECK_MARK, DiffFigure, Disc, Face, Faces, Ring, Score, StateGlyph, TONE_HUE, Tally, VERDICT_HUE, useRoom, type Mark } from "./prParts";
 import {
   addedToken,
   checkRollup,
   checkStateLabel,
-  commitsToken,
   figure,
   fileStatusBadge,
   fileStatusLabel,
-  filesToken,
-  mergeableFault,
-  mergeableNotable,
-  mergeableSaid,
-  mergeableToken,
   mergeActionLabel,
   mergeArmKey,
   mergeConfirmLabel,
@@ -35,35 +32,25 @@ import {
   PR_DONE,
   prActionsOpen,
   prControls,
-  prDeltas,
   prMergeable,
   prRef,
   prStateLabel,
   removedToken,
-  reviewTokens,
   shortSha,
   verdictLabel,
   type MergeMethod,
   type PrAction,
   type PrCheckSnapshot,
-  type PrCheckState,
   type PrControl,
-  type PrDelta,
   type PrFileSnapshot,
   type PrIntent,
+  type PrReviewSnapshot,
   type PullRequestSnapshotV1,
 } from "./prTypes";
+import { byWeight, capsuleWords, checkTallies, diffMap, diffShares, fileWeight, gateWord, heldBy, nameParts, orderedChecks, peopleHues, peopleOn, placeRoom, placeWords, prTone, sizeTallies, splitPath, type PrCell, type PrTone } from "./prVisual";
 
 /** Where a card stands: a deliverable's placement, or an ask's page in Inbox. */
 export type PrPlacement = DeliverablePlacement | "inbox";
-
-/** The order checks are listed in: what needs looking at first. */
-const CHECK_ORDER: readonly PrCheckState[] = ["failed", "running", "queued", "cancelled", "passed", "skipped"];
-
-/** Checks as the card lists them: failures first, then what runs and waits, then the rest, each kind as the forge sent it. */
-export function orderedChecks(checks: readonly PrCheckSnapshot[]): PrCheckSnapshot[] {
-  return [...checks].sort((a, b) => CHECK_ORDER.indexOf(a.state) - CHECK_ORDER.indexOf(b.state));
-}
 
 export interface PullRequestCardProps {
   snapshot: PullRequestSnapshotV1;
@@ -73,6 +60,12 @@ export interface PullRequestCardProps {
   /** The action bar, where the member acts on it here (`PrActionBar`). */
   children?: JSX.Element;
 }
+
+let parts = 0;
+/** An id for what a control opens. */
+const partId = (what: string): string => `fpr-${what}-${++parts}`;
+
+// ------------------------------------------------------------------------------------------------------- which one
 
 /** Read it again, and open it on its forge: two quiet icons at the end of the card's first line, never among what acts on it. */
 function Utility(props: { s: PullRequestSnapshotV1; refreshing: boolean; onRefresh?: () => void }): JSX.Element {
@@ -92,255 +85,223 @@ function Utility(props: { s: PullRequestSnapshotV1; refreshing: boolean; onRefre
 }
 
 /**
- * Whether the card's first line has room for its repository's owner (a GitLab path's groups): said whole where it fits,
- * not at all where it does not, never cut to a letter nor its room left empty. Measured with the owner drawn, before
- * anything is painted: the line's own width never depends on what it holds, so measuring it settles in one go. In an ask
- * (`fpp-live`) the owner is always said, whatever the width: it is part of what is being approved, and the line wraps.
+ * Which one it is: its state's emblem and word, the forge's mark, the repository (whole at any width: it wraps after a
+ * slash, never cut) and its number; then its title. The emblem takes how it stands, not only its state: an open one that
+ * is held is never the green of one that can go.
  */
-function fitOwner(line: HTMLElement): void {
-  delete line.dataset.short;
-  if (line.closest(".fpp-live")) return;
-  if (line.scrollWidth > line.clientWidth) line.dataset.short = "true";
-}
-
-/** Which one it is, quietly: the forge's mark, the repository and its number, its state; then its title. */
 function Identity(props: { s: PullRequestSnapshotV1; refreshing: boolean; onRefresh?: () => void }): JSX.Element {
-  const repo = () => splitPath(props.s.repo);
-  const [line, setLine] = createSignal<HTMLElement | null>(null, { ownedWrite: true });
-  // Again as its room changes, and as its number's or its state's words do (another state, the font arrived).
-  const sizes = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => {
-    const el = untrack(line);
-    if (el) fitOwner(el);
-  });
-  onCleanup(() => sizes?.disconnect());
-  createEffect(line, (el) => {
-    sizes?.disconnect();
-    if (!el) return;
-    fitOwner(el);
-    for (const x of [el, ...el.querySelectorAll(".fpr-ref, .fpr-state")]) sizes?.observe(x);
-  });
+  const s = () => props.s;
   return (
     <header class="fpr-id">
+      <span class="fpr-emblem" data-hue={TONE_HUE[prTone(s())]} data-state={s().state} aria-hidden="true">
+        <StateGlyph state={s().state} size={28} weight={2} />
+      </span>
       <div class="fpr-id-bar">
-        <div class="fpr-id-top" ref={(el: HTMLElement) => void setLine(el)}>
-          <ForgeMark forge={props.s.forge} />
-          <span class="fpr-repo" dir="ltr" title={props.s.repo}>
-            <span class="fpr-owner">{`${repo()[0]}/`}</span>
-            <span class="fpr-keep">{repo()[1].slice(1)}</span>
+        <span class="fpr-id-top">
+          <span class="fpr-state">{prStateLabel(s().state)}</span>
+          <span class="fpr-name">
+            <ForgeMark forge={s().forge} />
+            <span class="fpr-repo" dir="ltr">
+              <For each={s().repo.match(/[^/]+\/?/g) ?? []}>{(part) => <span>{part}</span>}</For>
+            </span>
+            <span class="fpr-ref num" dir="ltr">
+              {prRef(s())}
+            </span>
           </span>
-          <span class="fpr-ref num">{prRef(props.s)}</span>
-          <span class="fpr-state" data-state={props.s.state}>
-            {prStateLabel(props.s.state)}
-          </span>
-        </div>
-        <Utility s={props.s} refreshing={props.refreshing} onRefresh={props.onRefresh} />
+        </span>
+        <Utility s={s()} refreshing={props.refreshing} onRefresh={props.onRefresh} />
       </div>
-      <p class="fpr-title">{props.s.title}</p>
+      <p class="fpr-title">
+        <bdi>{s().title}</bdi>
+      </p>
     </header>
   );
 }
 
-/** What it is, line by line: where it goes, who wrote it and at which commit, and what stands in its way, if anything does. */
-function Facts(props: { s: PullRequestSnapshotV1 }): JSX.Element {
+// ------------------------------------------------------------------------------------------------------ the capsule
+
+/** What holds the halves apart, or together: nothing for a draft and for one the forge has not judged yet. */
+const SEAM: Readonly<Partial<Record<PrTone, Mark>>> = { ready: "check", merged: "merge", blocked: "bar", waiting: "hands", closed: "x" };
+
+/** The head branch and its base as the two halves of a capsule: see the file's head. A reader hears it whole (`capsuleWords`). */
+function Capsule(props: { s: PullRequestSnapshotV1; hues: ReadonlyMap<string, number> }): JSX.Element {
   const s = () => props.s;
+  const tone = () => prTone(s());
   return (
-    <dl class="fpr-kv">
-      <div class="fpr-r" data-key="branch">
-        <dt class="fpr-k">Branch</dt>
-        <dd class="fpr-v fpr-flow" aria-label={`${s().head_branch} into ${s().base_branch}${s().is_fork ? ", from a fork" : ""}`}>
-          <span class="fpr-br" title={s().head_branch}>
+    <div class="fpr-cap" data-tone={tone()} role="img" aria-label={capsuleWords(s())}>
+      <span class="fpr-half fpr-from">
+        <Show when={s().author}>
+          <Face name={s().author} hue={props.hues.get(s().author)} size={30} />
+        </Show>
+        <span class="fpr-two">
+          <span class="fpr-br" dir="ltr" title={s().head_branch}>
             {s().head_branch}
           </span>
-          <span class="fpr-arrow" aria-hidden="true">
-            →
-          </span>
-          <span class="fpr-br fpr-base" title={s().base_branch}>
-            {s().base_branch}
-          </span>
-          <Show when={s().is_fork}>
-            <span class="fpr-2">Fork</span>
-          </Show>
-        </dd>
-      </div>
-      <Show when={s().author || s().head_sha}>
-        <div class="fpr-r" data-key="author">
-          <dt class="fpr-k">{s().author ? "Author" : "Commit"}</dt>
-          <dd class="fpr-v">
+          <span class="fpr-by">
             <Show when={s().author}>
-              <span class="fpr-author">{s().author}</span>
+              <span class="fpr-author" dir="auto">
+                {s().author}
+              </span>
             </Show>
             <Show when={shortSha(s().head_sha)}>
-              <span class="fpr-sha fpr-2" title={s().head_sha ?? undefined}>
+              <span class="fpr-sha" dir="ltr" title={s().head_sha ?? undefined}>
                 {shortSha(s().head_sha)}
               </span>
             </Show>
-          </dd>
-        </div>
-      </Show>
-      <Show when={mergeableNotable(s())}>
-        <div class="fpr-r" data-key="merge">
-          <dt class="fpr-k">Merge</dt>
-          <dd class="fpr-v">
-            <span class="fpr-merge" data-fault={mergeableFault(s()) ? "true" : undefined}>
-              {mergeableToken(s())}
-            </span>
-          </dd>
-        </div>
-      </Show>
-    </dl>
+            <Show when={s().is_fork}>
+              <Ic i="i-fork" class="u-ic s" />
+            </Show>
+          </span>
+        </span>
+      </span>
+      <span class="fpr-seam">
+        <Show when={SEAM[tone()]}>{(m) => <Disc hue={TONE_HUE[tone()]} m={m()} size={28} />}</Show>
+      </span>
+      <span class="fpr-half fpr-to">
+        <span class="fpr-two">
+          <span class="fpr-br" dir="ltr" title={s().base_branch}>
+            {s().base_branch}
+          </span>
+          <Show when={gateWord(s())}>{(w) => <span class="fpr-word">{w()}</span>}</Show>
+        </span>
+      </span>
+    </div>
   );
 }
 
-let ledgers = 0;
+// ---------------------------------------------------------------------------------------------------------- the map
 
-/** Counts in one line (`1 failed, 1 running, 4 passed`), a fault's in its colour. */
-function Counts(props: { of: readonly string[]; fault: RegExp }): JSX.Element {
-  return (
-    <span class="fpr-counts num">
-      <For each={props.of}>
-        {(t, i) => (
-          <>
-            <span class="fpr-count" data-fault={props.fault.test(t) ? "true" : undefined}>
-              {t}
-            </span>
-            {i() < props.of.length - 1 ? ", " : ""}
-          </>
-        )}
-      </For>
-    </span>
-  );
-}
+/** The files a list or the map does not name (`7 more files`). */
+const moreFiles = (n: number): string => `${figure(n)} more ${n === 1 ? "file" : "files"}`;
+/** A file's lines, each side alone where it has one. */
+const linesOf = (f: PrFileSnapshot): string[] => [addedToken(f.additions), removedToken(f.deletions)].filter(Boolean);
 
 /**
- * A line of the grid that opens in place: its name, its counts, and a chevron on the card's far edge; opened, its rows
- * stand under it on their own step. With nothing to open it is a line like the others.
+ * A place on the map: a file filled as its own small diff (what it removes settled under what it adds), or the small
+ * ones together. Its name stands on one line, its extension always whole, or is not drawn (`placeWords`); its whole path
+ * is its name to a reader and a pointer.
  */
-function Fold(props: { name: string; list: string; open: boolean; empty: boolean; value: JSX.Element; children: JSX.Element }): JSX.Element {
-  const id = `fpr-fold-${++ledgers}`;
-  const [open, setOpen] = createSignal(untrack(() => props.open), { ownedWrite: true });
+function Place(props: { c: PrCell; map: { w: number; h: number } }): JSX.Element {
+  const room = () => placeRoom(props.c, props.map.w, props.map.h);
+  const says = () => (props.c.file ? [props.c.file.path, linesOf(props.c.file).join(" ")].filter(Boolean).join(", ") : moreFiles(props.c.more));
+  const at = () => ({ "inset-inline-start": `${props.c.x}px`, "inset-block-start": `${props.c.y}px`, "inline-size": `${room().w}px`, "block-size": `${room().h}px` });
   return (
-    <section class="fpr-sec" data-key={props.name.toLowerCase()} aria-label={props.name}>
-      <Show
-        when={!props.empty}
-        fallback={
-          <div class="fpr-r">
-            <span class="fpr-k">{props.name}</span>
-            <span class="fpr-v">{props.value}</span>
-          </div>
-        }
-      >
-        <button type="button" class="fpr-r fpr-fold" aria-expanded={open() ? "true" : "false"} aria-controls={id} onClick={() => setOpen((v) => !v)}>
-          <span class="fpr-k">{props.name}</span>
-          <span class="fpr-v">{props.value}</span>
-          <Ic i="i-chev" class="u-ic fpr-chev" />
-        </button>
-        <Show when={open()}>
-          <ul class="fpr-list" id={id} aria-label={props.list}>
-            {props.children}
-          </ul>
+    <Show
+      when={props.c.file}
+      fallback={
+        <span class="fpr-place" data-more="true" role="img" aria-label={says()} title={says()} style={at()}>
+          <span class="num" dir="ltr">{`+${figure(props.c.more)}`}</span>
+        </span>
+      }
+    >
+      {(f) => {
+        const words = () => placeWords(f(), room().w, room().h);
+        return (
+          <span class="fpr-place" data-name={words().name} data-low={words().low ? "true" : undefined} data-foot={words().foot ? "true" : undefined} data-beside={words().beside ? "true" : undefined} role="img" aria-label={says()} title={says()} style={{ ...at(), "--add": `${Math.round(diffShares(f().additions, f().deletions).add * 1000) / 10}%` }}>
+            <Show when={words().name !== "none"}>
+              <span class="fpr-place-n" dir="ltr">
+                <span class="fpr-stem">{nameParts(f().path)[0]}</span>
+                <span class="fpr-ext">{nameParts(f().path)[1]}</span>
+              </span>
+            </Show>
+            <Show when={words().lines}>
+              <span class="fpr-place-d num" dir="ltr">
+                <For each={linesOf(f())}>{(t) => <span>{t}</span>}</For>
+              </span>
+            </Show>
+          </span>
+        );
+      }}
+    </Show>
+  );
+}
+
+/** How many files the forge has that the snapshot does not list. */
+const unlistedOf = (s: PullRequestSnapshotV1): number => (s.files_truncated ? Math.max(0, s.changed_files - s.files.length) : 0);
+
+/** The diff as a map of its files: see `diffMap`. */
+function DiffMap(props: { s: PullRequestSnapshotV1 }): JSX.Element {
+  const [room, seen] = useRoom();
+  const places = createMemo(() => diffMap(props.s.files, room().w, room().h, unlistedOf(props.s)));
+  return (
+    <div class="fpr-map" ref={seen} role="group" aria-label="Map of changed files">
+      <For each={places()}>{(c) => <Place c={c} map={room()} />}</For>
+    </div>
+  );
+}
+
+// -------------------------------------------------------------------------------------------------------- the board
+
+type Tile = "changes" | "checks" | "reviews";
+
+/** A tile: its name or figure, a chevron where it opens, its drawing. Pressed anywhere it opens; its chevron is the control. */
+function TileBox(props: { k: Tile; name: string; list: string; head: JSX.Element; open: boolean; opens: boolean; at: string; toggle: () => void; children: JSX.Element }): JSX.Element {
+  let button: HTMLButtonElement | undefined;
+  return (
+    <section class="fpr-tile" data-key={props.k} data-open={props.open ? "true" : undefined} data-opens={props.opens ? "true" : undefined} aria-label={props.name} onClick={(e) => props.opens && !button?.contains(e.target as Node) && props.toggle()}>
+      <div class="fpr-tile-h">
+        {props.head}
+        <Show when={props.opens}>
+          <button type="button" class="fpr-ic fpr-more" ref={(el: HTMLButtonElement) => void (button = el)} aria-expanded={props.open ? "true" : "false"} aria-controls={props.at} aria-label={props.list} title={props.list} onClick={() => props.toggle()}>
+            <Ic i="i-chev" class="u-ic" />
+          </button>
         </Show>
-      </Show>
+      </div>
+      {props.children}
     </section>
   );
 }
 
-/** A path in two: its folders, and its name with the slash before it. Cut short, the folders go first, never the name. */
-export function splitPath(path: string): [folders: string, name: string] {
-  const at = path.replace(/\/+$/, "").lastIndexOf("/");
-  return at > 0 ? [path.slice(0, at), path.slice(at)] : ["", path];
-}
-
-/** One file: its change, its path, and the lines it adds and removes, each under its own column; a dash for none. */
-function FileRow(props: { f: PrFileSnapshot; adds: boolean; dels: boolean }): JSX.Element {
+/** A file as a line laid over a bar of its own weight, against the heaviest one; a path cut short loses its folders first, never its name. */
+function FileRow(props: { f: PrFileSnapshot; most: number }): JSX.Element {
   const path = () => splitPath(props.f.path);
   return (
-    <li class="fpr-li fpr-file">
-      <span class="fpr-fs" data-status={props.f.status} title={fileStatusLabel(props.f.status)} aria-label={fileStatusLabel(props.f.status)}>
+    <li class="fpr-file" title={`${fileStatusLabel(props.f.status)}: ${props.f.path}`} style={{ "--w": `${Math.round((fileWeight(props.f) / props.most) * 1000) / 10}%`, "--add": `${Math.round(diffShares(props.f.additions, props.f.deletions).add * 1000) / 10}%` }}>
+      <Show when={fileWeight(props.f) > 0}>
+        <span class="fpr-file-b" aria-hidden="true" />
+      </Show>
+      <span class="fpr-fs" data-status={props.f.status} aria-label={fileStatusLabel(props.f.status)}>
         {fileStatusBadge(props.f.status)}
       </span>
-      <span class="fpr-fp" dir="ltr" title={props.f.path}>
+      <span class="fpr-fp" dir="ltr">
         <span class="fpr-cut">{path()[0]}</span>
         <span class="fpr-keep">{path()[1]}</span>
       </span>
-      <span class="fpr-fd num">
-        <Show when={props.f.additions || props.f.deletions} fallback={<span class="fpr-same">{"\u2014"}</span>}>
-          <Show when={props.adds}>
-            <span class="fpr-add">{addedToken(props.f.additions)}</span>
-          </Show>
-          <Show when={props.dels}>
-            <span class="fpr-del">{removedToken(props.f.deletions)}</span>
-          </Show>
-        </Show>
+      <span class="fpr-n num" data-hue="go" dir="ltr">
+        {addedToken(props.f.additions)}
+      </span>
+      <span class="fpr-n num" data-hue="stop" dir="ltr">
+        {removedToken(props.f.deletions)}
       </span>
     </li>
   );
 }
 
-/** What it changes: +N and −M, how many files and commits; opened, the files. */
-function Changes(props: { s: PullRequestSnapshotV1; open: boolean }): JSX.Element {
-  /** Files the forge has that the snapshot does not list. */
-  const more = () => (props.s.files_truncated ? Math.max(0, props.s.changed_files - props.s.files.length) : 0);
-  /** The two columns of figures, each as wide as its widest; none for a side no file has. */
-  const wide = (token: (n: number) => string, of: (f: PrFileSnapshot) => number) => Math.max(0, ...props.s.files.map((f) => token(of(f)).length));
-  const adds = createMemo(() => wide(addedToken, (f) => f.additions));
-  const dels = createMemo(() => wide(removedToken, (f) => f.deletions));
-  const columns = () => [adds(), dels()].filter(Boolean).map((n) => `${n}ch`).join(" ") || "auto";
-  const size = () => [filesToken(props.s), commitsToken(props.s.commits)].filter(Boolean).join(", ");
-  return (
-    <Fold
-      name="Changes"
-      list="Changed files"
-      open={props.open}
-      empty={!props.s.files.length}
-      value={
-        <>
-          {/* A side with no line says nothing: a diff that could not be read, or a rename alone, never `+0 −0`. */}
-          <Show when={addedToken(props.s.additions)}>
-            <span class="fpr-add num">{addedToken(props.s.additions)}</span>
-          </Show>
-          <Show when={removedToken(props.s.deletions)}>
-            <span class="fpr-del num">{removedToken(props.s.deletions)}</span>
-          </Show>
-          <span class="fpr-size fpr-2 num">{size()}</span>
-        </>
-      }
-    >
-      <li class="fpr-files" style={{ "--fpr-cols": columns() }}>
-        <ul>
-          <For each={props.s.files}>{(f) => <FileRow f={f} adds={adds() > 0} dels={dels() > 0} />}</For>
-          <Show when={props.s.files_truncated}>
-            <li class="fpr-li fpr-more fpr-2 num">{more() > 0 ? `${figure(more())} more files` : "More files"}</li>
-          </Show>
-        </ul>
-      </li>
-    </Fold>
-  );
-}
-
-/** One check: its name, and its state on the far edge; the whole line a link where the forge gives one. */
-function CheckRow(props: { c: PrCheckSnapshot }): JSX.Element {
-  const says = () => props.c.summary ?? undefined;
-  const words = () => (
+/** A check: its mark and its name, a link where the forge gives one. */
+function CheckChip(props: { c: PrCheckSnapshot }): JSX.Element {
+  const inside = () => (
     <>
-      <span class="fpr-li-n">{props.c.name}</span>
-      <span class="fpr-li-v" data-fault={props.c.state === "failed" ? "true" : undefined}>
-        {checkStateLabel(props.c.state)}
+      <Disc hue={CHECK_HUE[props.c.state]} m={CHECK_MARK[props.c.state]} size={20} class={props.c.state === "running" ? "fpr-live" : ""} />
+      <span class="fpr-chip-n" dir="auto">
+        {props.c.name}
       </span>
+      <span class="u-sr">{checkStateLabel(props.c.state)}</span>
     </>
   );
+  const says = () => [checkStateLabel(props.c.state), props.c.summary].filter(Boolean).join(": ");
   return (
     <li class="fpr-ck" data-state={props.c.state}>
       <Show
         when={props.c.url}
         fallback={
-          <span class="fpr-li" title={says()}>
-            {words()}
+          <span class="fpr-chip" data-hue={CHECK_HUE[props.c.state]} title={says()}>
+            {inside()}
           </span>
         }
       >
         {(href) => (
-          <a class="fpr-li" href={href()} target="_blank" rel="noopener noreferrer" draggable="false" title={says()}>
-            {words()}
+          <a class="fpr-chip" data-hue={CHECK_HUE[props.c.state]} href={href()} target="_blank" rel="noopener noreferrer" draggable="false" title={says()}>
+            {inside()}
           </a>
         )}
       </Show>
@@ -348,35 +309,126 @@ function CheckRow(props: { c: PrCheckSnapshot }): JSX.Element {
   );
 }
 
-/** What the checks say: their counts, failures first; opened, a line a check. */
-function Checks(props: { s: PullRequestSnapshotV1; open: boolean }): JSX.Element {
-  const tokens = createMemo(() => checkRollup(props.s.checks).tokens);
-  const all = createMemo(() => orderedChecks(props.s.checks));
+/** A reviewer, and what they said last. */
+function ReviewChip(props: { r: PrReviewSnapshot; hue: number | undefined }): JSX.Element {
   return (
-    <Fold name="Checks" list="Check runs" open={props.open} empty={!all().length} value={<Counts of={tokens().length ? tokens() : ["None"]} fault={/ failed$/} />}>
-      <For each={all()}>{(c) => <CheckRow c={c} />}</For>
-    </Fold>
+    <li class="fpr-rv" data-verdict={props.r.verdict}>
+      <span class="fpr-chip" data-hue={VERDICT_HUE[props.r.verdict]}>
+        <Face name={props.r.author} hue={props.hue} verdict={props.r.verdict} size={28} />
+        <span class="fpr-chip-n" dir="auto">
+          {props.r.author}
+        </span>
+        <span class="fpr-chip-v" data-hue={VERDICT_HUE[props.r.verdict]}>
+          {verdictLabel(props.r.verdict)}
+        </span>
+      </span>
+    </li>
   );
 }
 
-/** What its reviewers said: their counts; opened, a line a reviewer, their latest verdict. */
-function Reviews(props: { s: PullRequestSnapshotV1; open: boolean }): JSX.Element {
-  const tokens = createMemo(() => reviewTokens(props.s.reviews));
+/** Two and four capsules stand in pairs, never three and one. */
+const pairs = (n: number): "true" | undefined => (n === 2 || n === 4 ? "true" : undefined);
+
+/** The three tiles, and what each opens to under them. */
+function Board(props: { s: PullRequestSnapshotV1; whole: boolean; hues: ReadonlyMap<string, number> }): JSX.Element {
+  const s = () => props.s;
+  const whole = untrack(() => props.whole);
+  const files = createMemo(() => byWeight(s().files));
+  const most = () => Math.max(1, ...files().map(fileWeight));
+  /** The two columns of figures, each as wide in every row as its widest, so every bar is drawn to one measure. */
+  const wide = (token: (n: number) => string, of: (f: PrFileSnapshot) => number) => `${Math.max(4, ...files().map((f) => token(of(f)).length))}ch`;
+  /** The checks beside the ring that did not pass: its figure already says how many did. */
+  const held = () => checkTallies(s().checks);
+  const approved = () => s().reviews.filter((r) => r.verdict === "approved").length;
+  const ids: Record<Tile, string> = { changes: partId("changes"), checks: partId("checks"), reviews: partId("reviews") };
+  const [open, setOpen] = createSignal<readonly Tile[]>(whole ? ["checks", "changes"] : [], { ownedWrite: true });
+  const is = (k: Tile) => open().includes(k);
+  /** Expanded has room for every list; elsewhere one opens in the other's place. */
+  const toggle = (k: Tile) => setOpen((v) => (v.includes(k) ? v.filter((x) => x !== k) : whole ? [...v, k] : [k]));
   return (
-    <Fold name="Reviews" list="Reviewers" open={props.open} empty={!props.s.reviews.length} value={<Counts of={tokens().length ? tokens() : ["None"]} fault={/ changes requested$/} />}>
-      <For each={props.s.reviews}>
-        {(r) => (
-          <li class="fpr-li fpr-rv" data-verdict={r.verdict}>
-            <span class="fpr-li-n">{r.author}</span>
-            <span class="fpr-li-v" data-fault={r.verdict === "changes_requested" ? "true" : undefined}>
-              {verdictLabel(r.verdict)}
+    <>
+      <div class="fpr-board">
+        <TileBox
+          k="changes"
+          name="Changes"
+          list="Changed files"
+          opens={s().files.length > 0}
+          open={is("changes")}
+          at={ids.changes}
+          toggle={() => toggle("changes")}
+          head={
+            <>
+              <DiffFigure s={s()} />
+              <span class="fpr-size">
+                <For each={sizeTallies(s())}>{(t) => <Tally t={t} />}</For>
+              </span>
+            </>
+          }
+        >
+          <Show when={s().files.some((f) => fileWeight(f) > 0)}>
+            <DiffMap s={s()} />
+          </Show>
+        </TileBox>
+        <TileBox k="checks" name="Checks" list="Check runs" opens={s().checks.length > 0} open={is("checks")} at={ids.checks} toggle={() => toggle("checks")} head={<span class="fpr-k">Checks</span>}>
+          <div class="fpr-gauge">
+            <span class="u-sr">{checkRollup(s().checks).tokens.join(", ") || "None"}</span>
+            <Ring checks={s().checks} />
+            <span class="fpr-tallies" aria-hidden="true">
+              <Show
+                when={held().length}
+                fallback={
+                  <span class="fpr-said" data-hue={s().checks.length ? "go" : "rest"}>
+                    {s().checks.length ? "Passed" : "None"}
+                  </span>
+                }
+              >
+                <For each={held()}>{(t) => <Tally t={t} />}</For>
+              </Show>
             </span>
-          </li>
-        )}
-      </For>
-    </Fold>
+          </div>
+        </TileBox>
+        <TileBox k="reviews" name="Reviews" list="Reviewers" opens={s().reviews.length > 0} open={is("reviews")} at={ids.reviews} toggle={() => toggle("reviews")} head={<span class="fpr-k">Reviews</span>}>
+          <div class="fpr-jury">
+            <Faces reviews={s().reviews} hues={props.hues} size={40} most={4} fit />
+            <span class="fpr-tallies fpr-tallies-r">
+              <Show
+                when={s().reviews.length}
+                fallback={
+                  <span class="fpr-said" data-hue="rest">
+                    None
+                  </span>
+                }
+              >
+                <Score n={approved()} of={s().reviews.length} noun="approved" />
+                <For each={heldBy(s().reviews)}>{(t) => <Tally t={t} />}</For>
+              </Show>
+            </span>
+          </div>
+        </TileBox>
+      </div>
+      <Show when={is("checks") && s().checks.length}>
+        <ul class="fpr-chips" id={ids.checks} data-pairs={pairs(s().checks.length)} aria-label="Check runs">
+          <For each={orderedChecks(s().checks)}>{(c) => <CheckChip c={c} />}</For>
+        </ul>
+      </Show>
+      <Show when={is("reviews") && s().reviews.length}>
+        <ul class="fpr-chips" id={ids.reviews} data-pairs={pairs(s().reviews.length)} aria-label="Reviewers">
+          <For each={s().reviews}>{(r) => <ReviewChip r={r} hue={props.hues.get(r.author)} />}</For>
+        </ul>
+      </Show>
+      <Show when={is("changes") && files().length}>
+        <ul class="fpr-files" id={ids.changes} aria-label="Changed files" style={{ "--fpr-adds": wide(addedToken, (f) => f.additions), "--fpr-dels": wide(removedToken, (f) => f.deletions) }}>
+          <For each={files()}>{(f) => <FileRow f={f} most={most()} />}</For>
+          <Show when={s().files_truncated}>
+            <li class="fpr-file fpr-rest fpr-2 num">{unlistedOf(s()) > 0 ? moreFiles(unlistedOf(s())) : "More files"}</li>
+          </Show>
+        </ul>
+      </Show>
+    </>
   );
 }
+
+// --------------------------------------------------------------------------------------------------------- the card
 
 /** A refusal or a fault, as one compact row: its mark and the hub's own words. */
 export function PrFault(props: { text: string }): JSX.Element {
@@ -400,8 +452,7 @@ export function PrDone(props: { text: string }): JSX.Element {
 
 export function PullRequestCard(props: PullRequestCardProps): JSX.Element {
   const s = () => props.snapshot;
-  /** Expanded, where there is room to read it whole: its checks and its files open. Everywhere else its lines stay folded. */
-  const whole = () => props.placement === "fullpage";
+  const hues = createMemo(() => peopleHues(peopleOn(s())));
   const [refreshing, setRefreshing] = createSignal(false, { ownedWrite: true });
   const [why, setWhy] = createSignal("", { ownedWrite: true });
   const refresh = async () => {
@@ -418,12 +469,9 @@ export function PullRequestCard(props: PullRequestCardProps): JSX.Element {
       <Show when={why()}>
         <PrFault text={why()} />
       </Show>
-      <div class="fpr-grid">
-        <Facts s={s()} />
-        <Checks s={s()} open={whole()} />
-        <Reviews s={s()} open={false} />
-        <Changes s={s()} open={whole()} />
-      </div>
+      <Capsule s={s()} hues={hues()} />
+      {/* Expanded, where there is room to read it whole: its checks and its files open. */}
+      <Board s={s()} whole={props.placement === "fullpage"} hues={hues()} />
       {props.children}
     </div>
   );
@@ -464,7 +512,7 @@ const ARM_MS = 500;
  */
 export function PrActionBar(props: PrActionBarProps): JSX.Element {
   const s = () => props.snapshot;
-  const segId = `fpr-seg-${++ledgers}`;
+  const segId = partId("seg");
   let bar: HTMLElement | undefined;
   const methods = () => mergeMethods(s().forge);
   const [busy, setBusy] = createSignal<"" | PrAction | "decline">("", { ownedWrite: true });
@@ -717,65 +765,5 @@ export function PrActionBar(props: PrActionBarProps): JSX.Element {
         </Show>
       </section>
     </Show>
-  );
-}
-
-// ------------------------------------------------------------------------------------------------------ Compare
-
-/**
- * Compare's ledger, on the card's own grid: only the lines that moved, the earlier snapshot beside this one, and in each
- * the words that moved in the text's own colour (`1 failed` where there was none; `1 commented` on both sides stays
- * quiet). What did not move is on the card under it. Never raw JSON.
- */
-export function PullRequestDeltaLedger(props: { before: PullRequestSnapshotV1; after: PullRequestSnapshotV1 }): JSX.Element {
-  const rows = () => prDeltas(props.before, props.after).filter((d) => d.changed);
-  const moved = (d: PrDelta, token: string) => d.changed && !d.before.includes(token);
-  /** A word that says the pull request got stuck: a failed check, a merge the forge blocks. */
-  const fault = (d: PrDelta, token: string) => (d.key === "checks" && / failed$/.test(token)) || (d.key === "mergeable" && mergeableSaid(props.after) && mergeableFault(props.after));
-  /** The figures of a diff stand apart; every other line's counts read on in one. */
-  const after = (d: PrDelta, i: number, n: number) => (i < n - 1 ? (d.key === "diff" ? " " : ", ") : "");
-  return (
-    <section class="fpr-delta" data-kind="pull-request" aria-label="What changed">
-      <div class="fpr-delta-in" role="table" aria-label="What changed">
-        <div class="fpr-dr fpr-dh" role="row">
-          <span role="columnheader">
-            <span class="u-sr">Field</span>
-          </span>
-          <span role="columnheader" class="num">{`Rev ${props.before.revision}`}</span>
-          <span role="columnheader" class="num">{`Rev ${props.after.revision}`}</span>
-        </div>
-        <For each={rows()}>
-          {(d) => (
-            <div class="fpr-dr" role="row" data-key={d.key}>
-              <span class="fpr-dk" role="rowheader">
-                {d.label}
-              </span>
-              <span class="fpr-db num" role="cell">
-                <For each={d.before}>
-                  {(t, i) => (
-                    <>
-                      <span class="fpr-dt">{t}</span>
-                      {after(d, i(), d.before.length)}
-                    </>
-                  )}
-                </For>
-              </span>
-              <span class="fpr-da num" role="cell">
-                <For each={d.after}>
-                  {(t, i) => (
-                    <>
-                      <span class="fpr-dt" data-moved={moved(d, t) ? "true" : undefined} data-fault={moved(d, t) && fault(d, t) ? "true" : undefined}>
-                        {t}
-                      </span>
-                      {after(d, i(), d.after.length)}
-                    </>
-                  )}
-                </For>
-              </span>
-            </div>
-          )}
-        </For>
-      </div>
-    </section>
   );
 }

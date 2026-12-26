@@ -19,7 +19,9 @@ its last rule), one Pages refuses or would read as another, and a header name
 workerd refuses (`!  Name`), are refused; the app's CSP with frame-ancestors, object-src and base-uri exactly
 as needed, no directive named twice, script-src exactly 'self'
 'wasm-unsafe-eval' and no script-src-elem or script-src-attr beside it; the
-sandbox host page (sandbox/frame.html) there under exactly its own policy;
+sandbox host page (sandbox/frame.html) there under exactly its own policy; the
+page a sign-in's browser comes back to (oauth/callback.html) there under a
+policy that pins its one script and its style by the hashes of what it holds;
 index.html with no inline script or handler; no 404.html (Pages then serves
 index.html for every unknown path, as a single-page app needs); and nothing
 over Pages' per-file limit.
@@ -150,6 +152,18 @@ SANDBOX_CSP = (
     "img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; object-src 'none'; "
     "base-uri 'none'; form-action 'none'; frame-src 'none'; frame-ancestors 'self'"
 )
+# The page an OAuth server sends a browser back to (settings/integrations/
+# oauthBounce.ts), at both addresses Pages answers it at. Its address carries a
+# one-time code, so its policy lets nothing run but the script it holds, pinned
+# by the hash worked out from the file itself, and nothing load.
+BOUNCE_FILE = "oauth/callback.html"
+BOUNCE_PATHS = ("/oauth/callback.html", "/oauth/callback")
+BOUNCE_CSP = "default-src 'none'; script-src 'sha256-{script}'; style-src 'sha256-{style}'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+BOUNCE_HEADERS = {
+    "cache-control": "no-store, no-cache, must-revalidate",
+    "pragma": "no-cache",
+    "connection-allowlist": "()",
+}
 # A `<script>` with no `src` (`data-src=` is not one): inline, which the app's
 # policy refuses to run. And an inline handler (`onload=`) on any element.
 INLINE_SCRIPT = re.compile(r"<script\b(?![^>]*(?<![\w-])src\s*=)[^>]*>", re.IGNORECASE)
@@ -209,8 +223,8 @@ ASSET_PATH = "/assets/test.js"
 # The boot loader's guard (public/boot-guard.js): not hashed, and it must match the main.tsx the page names (the call
 # that turns it off, its key and its markup), so it is never stored, as the hub serves it (front.rs).
 BOOT_GUARD = "/boot-guard.js"
-NEVER_STORED = ("/", "/index.html", "/site.webmanifest", BOOT_GUARD) + SANDBOX_PATHS
-CHECKED = APP_PAGES + ("/site.webmanifest", ASSET_PATH, BOOT_GUARD) + SANDBOX_PATHS
+NEVER_STORED = ("/", "/index.html", "/site.webmanifest", BOOT_GUARD) + SANDBOX_PATHS + BOUNCE_PATHS
+CHECKED = APP_PAGES + ("/site.webmanifest", ASSET_PATH, BOOT_GUARD) + SANDBOX_PATHS + BOUNCE_PATHS
 
 
 class DeployError(Exception):
@@ -388,6 +402,33 @@ def norm_csp(csp):
     return [[w.lower() if i == 0 else w for i, w in enumerate(part.split())] for part in csp.split(";") if part.split()]
 
 
+def bounce_csp(root, wrong):
+    """The policy the sign-in return page needs: its one <script> and its one
+    <style> by the hashes of what dist/ holds. None, said in `wrong`, when the
+    page is missing or is not one script and one style."""
+    path = os.path.join(root, BOUNCE_FILE)
+    try:
+        # newline="": hashed as the browser hashes it, no line end rewritten.
+        with open(path, encoding="utf-8", newline="") as f:
+            page = f.read()
+    except FileNotFoundError:
+        wrong.append(f"{BOUNCE_FILE} is missing (pill/client/app/public/oauth/callback.html): a sign-in would come back to the app's own page, its code in the address")
+        return None
+    except (OSError, UnicodeDecodeError) as e:
+        wrong.append(f"{BOUNCE_FILE} can't be read as UTF-8 text ({type(e).__name__})")
+        return None
+    hashes = {}
+    for tag in ("script", "style"):
+        held = re.findall(rf"<{tag}>(.*?)</{tag}>", page, re.DOTALL)
+        if len(held) != 1 or len(re.findall(rf"<{tag}\b", page, re.IGNORECASE)) != 1:
+            wrong.append(f"{BOUNCE_FILE} does not hold exactly one plain <{tag}>")
+            return None
+        hashes[tag] = base64.b64encode(hashlib.sha256(held[0].encode()).digest()).decode()
+    if INLINE_HANDLER.search(page):
+        wrong.append(f"{BOUNCE_FILE} holds an inline handler (on…=), which its policy never runs")
+    return BOUNCE_CSP.format(**hashes)
+
+
 def check(root, project="pill-app"):
     """Everything wrong with dist/ for Pages, as lines; none when it can go.
     Its headers are checked at each address the deployment is served at."""
@@ -421,6 +462,7 @@ def check(root, project="pill-app"):
                 wrong.append(f"{rel}: Pages Functions are not deployed by this script")
         if "404.html" in filenames:
             wrong.append(f"{os.path.relpath(os.path.join(dirpath, '404.html'), root)}: Pages would serve it for unknown paths instead of index.html")
+    bounce = bounce_csp(root, wrong)
     headers = os.path.join(root, "_headers")
     if not os.path.isfile(headers):
         wrong.append("_headers is missing (pill/client/app/public/_headers)")
@@ -495,6 +537,16 @@ def check(root, project="pill-app"):
                     wrong.append(f"_headers {at(page)}: the CSP's frame-ancestors is not exactly 'self'")
                 if framed.get("connect-src") != ["'none'"]:
                     wrong.append(f"_headers {at(page)}: the CSP's connect-src is not exactly 'none'")
+            for page in BOUNCE_PATHS:
+                rule = named.get(page)
+                if host == APP_HOST and (rule is None or "content-security-policy" not in rule["unset"]):
+                    wrong.append(f"_headers: no {page} rule with `! Content-Security-Policy` (the sign-in return page would be held to the app's policy too, which runs no inline script)")
+                got = served[page].get("content-security-policy", "")
+                if bounce and norm_csp(got) != norm_csp(bounce):
+                    wrong.append(f"_headers {at(page)}: the CSP is {got!r}, not exactly {bounce!r}")
+                for name, value in BOUNCE_HEADERS.items():
+                    if served[page].get(name) != value:
+                        wrong.append(f"_headers {at(page)}: {name} is {served[page].get(name)!r}, not {value!r}")
     frame = os.path.join(root, SANDBOX_FILE)
     if not os.path.isfile(frame):
         wrong.append(f"{SANDBOX_FILE} is missing (pill/client/app/public/sandbox/frame.html): no view or diagram would be drawn")

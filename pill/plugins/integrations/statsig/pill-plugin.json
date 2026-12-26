@@ -72,6 +72,10 @@
   },
   "auth": {
     "flow": "remote_mcp_oauth",
+    "permissions": {
+      "read_only": ["Read feature gates, dynamic configs and rollouts", "Read experiments and their results", "Read metrics"],
+      "standard": ["Read gates, configs, experiments and metrics", "Change gates, rollouts and targeting", "Create and change experiments and dynamic configs"]
+    },
     "remote_mcp_oauth": {
       "scopes": {
         "read_only": [

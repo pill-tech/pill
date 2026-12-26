@@ -230,6 +230,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "summary_line": "Jupyter nbconvert: export .ipynb to HTML, Markdown, scripts or slides; strip outputs; re-run notebooks.",
     "recommend_when": "Use for Jupyter .ipynb notebooks: export to HTML, Markdown, a Python script or reveal.js slides, strip outputs, or re-run every cell top to bottom to check it reproduces. Not for marimo notebooks (marimo) or Quarto documents (Quarto).",

@@ -3,7 +3,7 @@
   "id": "dev.pill.wacli",
   "name": "WhatsApp",
   "aliases": ["wacli", "WhatsApp chats"],
-  "version": "0.3.0",
+  "version": "0.4.1",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -111,6 +111,7 @@
       "Never pass --store or --account yourself: Pill sets the profile's store, and another store is another linked device."
     ]
   },
+  "triggers_policy": "enabled",
   "triggers": [
     {
       "kind": "stream",
@@ -120,6 +121,7 @@
       "command_args": ["--json", "messages", "list", "--asc", "--limit", "200", "--after", "{cursor}"],
       "cursor_field": "created_at",
       "dedupe_key": "id",
+      "filter_fields": ["chat_jid", "chat_lid", "sender_jid", "sender_name", "chat_name", "is_from_me", "media_type", "text"],
       "event_schema": {
         "type": "object",
         "required": ["id", "chat_jid", "is_from_me", "created_at"],

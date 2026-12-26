@@ -41,7 +41,21 @@ doctl attaches the host's hardware UUID to API requests (`internal/deviceid`); `
 
 ## Webhooks and listeners
 
-None. The manifest declares no triggers, and no subcommand it allows opens an inbound listener or tunnel.
+None. No subcommand it allows opens an inbound listener or tunnel.
+
+## Triggers
+
+One poll. No webhook.
+
+| Trigger | Command | Every | Known by |
+|---|---|---|---|
+| `droplets.status_changed` | `doctl compute droplet list --output json` | 60 s | `id`; watches `status` |
+
+- **A list compared with the last one.** The first poll takes note; then each item is `added`, `changed` or `removed`. A removal has only `previous`, so a filter on `current` or `snapshot` never passes one on. Over 1,000 items the poll fails rather than miss any.
+- **Every page is read**, and an empty account prints `[]`. Run on the pinned 2.17.0 against a local stand-in for the API.
+- **GPU Droplets are left out**: `droplet list` shows them only with `--gpus`, and then shows nothing else.
+- The whole item reaches whoever waits on it in `snapshot`, as it reaches an agent that runs the command. It stays on the routine's run; the machine keeps only the watched fields.
+- **`apps.deploy_changed` is held back.** `doctl apps list --output json` prints each app's `spec`, and again inside each deployment, with every environment variable not marked `SECRET` in clear. `--format` picks columns of the text output alone, so nothing leaves them out. It waits until a trigger can name the fields it passes on.
 
 ## Profiles
 

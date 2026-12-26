@@ -32,6 +32,22 @@ The sum matches GitHub's published asset digest, the release's own `checksums.tx
 - **Files.** None written. `export` prints JSON or CSV to the caller.
 - **Limits.** Upstream sticks to public EventKit, so sections, tags, smart lists, attachments and the "Urgent" flag are out of reach (said in `tips`).
 
+## Triggers
+
+Two polls every 60 s of the Mac's own reminders, both on the read-only list. No webhook and no network.
+
+| Trigger | Command | Known by |
+|---|---|---|
+| `reminders.changed` | `remindctl show open --list {param:list} --json` | `id`; watches `title`, `notes`, `dueDate`, `priority`, `listName` |
+| `reminders.overdue` | `remindctl show overdue --list {param:list} --json` | `id+dueDate` |
+
+- **Fields** are `ReminderItem` (`Sources/RemindCore/Models.swift`), printed as an array, `[]` when there is none, with dates in ISO 8601; a field with no value is left out.
+- **`show open`, not `all`.** `all` lists every reminder ever completed too, and a trigger watches at most 1,000 things: past that the poll fails. So one completed goes off the list (`removed`), as one deleted does.
+- **Overdue** means due before today began (`ReminderFilter.swift`), so it is passed on at midnight after the day it was due, never at its hour. A poll reads 256 items, and remindctl prints them unsorted: past 256 overdue, which are read is arbitrary.
+- **A removal has only `previous`**: `current` and `snapshot` are null, so a filter on either never passes one on. `previous.title` and `previous.listName` may be filtered on for that.
+- **Changing the Mac's time zone sets them off again** (from source, not run). Due dates print in UTC, so an all-day one moves with the zone: it is a change to `reminders.changed`, and new to `reminders.overdue`.
+- `show open` is the filter. `open`, which opens Reminders.app, stays blocked.
+
 ## Access levels
 
 `capability_tiers: ["read_only", "standard"]`, enforced by `runtime.tier_subcommands`:

@@ -96,6 +96,7 @@ The top-level parser sets clap's `infer_subcommands = true` (`H/src/cli.rs:78`),
 | `mc`, `mcp` | A long-running MCP server over stdio (`H/src/mcp.rs`). `m` alone is ambiguous. |
 | `c` … `completion`, `completions` | Writes shell completion scripts, into any folder with `--dir` (`PL/src/clap/commands/completion.rs`). No other top-level command starts with `c`. |
 | `man`, `manu`, `manua`, `manual`, `manuals` | Writes man pages, into any folder with `--dir` (`PL/src/clap/commands/manual.rs:86-95`). `ma` is ambiguous (mailbox, maildir). |
+| `sm`, `smt`, `smtp` | Sends mail outright (`smtp send`, `smtp raw`), past the draft the member approves in Inbox (NI-W5). `s` alone is ambiguous (sieve). |
 | `js`, `jso`, `json`, `json-` … `json-schema`, `json-schemas` | Writes one JSON Schema file per command, into any folder with `-d, --dir`, creating it if needed (`PL/src/clap/commands/json_schema.rs`). Without `--dir` it only prints. Blocked for the same reason as `completion` and `manual`. `j` is ambiguous (jmap). |
 
 | Blocked flag | Why |
@@ -118,7 +119,7 @@ Left out:
 - `vacation get` and `vacation set`: v3 serves the auto-reply over JMAP or Gmail only (`run_vacation`: "this build keeps no client for it"), and no way here configures either, so both always fail. `vacation set` is also gone from `safety_notes`.
 - `json-schema`: blocked at every level (above).
 
-Standard adds sending, flagging, moving, deleting and the protocol-level `imap`, `smtp` and `sieve` commands.
+Standard adds sending, flagging, moving, deleting and the protocol-level `imap` and `sieve` commands. Sending is the hub's: it runs `message send` itself, with a draft the member approved, and refuses a thread's (`integrations::outward_email_cal`); `smtp` is blocked at every level.
 
 ## Variables in path arguments
 
@@ -134,7 +135,24 @@ What is left: a bare `$VAR` in the middle of a word still expands in `MessageArg
 
 ## Webhooks and listeners
 
-None. The manifest declares no triggers. v3 opens no listener of its own: `TcpListener` appears in `H/src` only inside `#[cfg(test)]` fake servers.
+None: the triggers below are polls. v3 opens no listener of its own: `TcpListener` appears in `H/src` only inside `#[cfg(test)]` fake servers.
+
+## Triggers
+
+Two polls every 60 s, both `envelope search`, which Read-only may run and which changes no flag. No webhook, no `IDLE`.
+
+| Trigger | Command |
+|---|---|
+| `messages.new` | `himalaya envelope search --json --mailbox {param:mailbox} --sort newest-first --page-size 200 date:yesterday..` |
+| `messages.search` | the same, with `( {param:query} )` before the date |
+
+- **Shape.** `{envelopes, nextPage, total, errors}` (`H/src/unified/envelope/list.rs` `EnvelopeListOutput`), so `items_path` is `envelopes`. An envelope is `id`, `messageId`, `inReplyTo`, `flags`, `subject`, `from`, `to`, `date`, `size`, `hasAttachment` (`H/src/unified/email/envelope.rs`).
+- **Why a search and not `envelope list`.** An item is new when it was not among those already read, so on a list of the newest few, one taken away brings the next older one up as new. `envelope list` is such a list, and archiving mail is everyday use. `date:yesterday..` bounds the page by the message's `Date` instead (IMAP `SENTSINCE`, a day in the machine's own zone, `query.rs`). `list` takes no filter.
+- **What that misses.** A message whose own `Date` is older than yesterday (sent late, or moved in) is not passed on. With more than 200 messages since yesterday, only the newest 200 are read.
+- **`id`** is the IMAP UID, unique within its mailbox. The output does not name the mailbox, so it cannot join the key; it need not, since a trigger's state is kept apart for each value of its parameters.
+- **`from` and `to`** are lists, so a filter reads `from.0.email`. A flag is an object (`{raw, iana}`), which no filter can match, so `flags` is not offered.
+- **The query** is one argument. Himalaya joins its words with spaces, so the parentheses keep a caller's `or` from reaching past the date. The parameter's pattern allows no parenthesis, no `$` and no open quote.
+- **A failed read.** Himalaya exits 3 when it lists a page but cannot read one of its messages; the poll then fails, and says so.
 
 ## Profiles
 
@@ -143,6 +161,15 @@ None. The manifest declares no triggers. v3 opens no listener of its own: `TcpLi
 ## Network
 
 `permissions.network` lists the IMAP and SMTP servers of the three known providers. Another server reaches the member's own servers.
+
+### A call from another machine or a sandbox (2026-12-25)
+
+Such a call runs in the OS's own sandbox, and its only way out is Pill's proxy. Two things are declared for it:
+
+- **`runtime.exec_helpers: ["printenv"]`.** The config's secret `command` is `["printenv", "HIMALAYA_..."]` (above), and a sandboxed run may start no program its manifest does not name: without this every sign-in ended with `Spawn secret command error: Operation not permitted (os error 1)` on macOS, and was refused on Linux too. A machine whose `printenv` is one file with `env` (`coreutils` on Ubuntu 25.10 and later, BusyBox) refuses the call instead: allowing that file would allow `env`. `printenv` prints variables of the run's own environment and starts nothing, so it is no launcher (`env` is, and stays refused). A caller cannot choose what it prints: the config is Pill's, and `-c` is blocked.
+- **`runtime.egress_ports`.** 993 (`tls`) and 587 (`smtp_starttls`), and for Another server the profile's own `imap_port` and `smtp_port`. The proxy opens these on the hosts above and the profile's own servers alone. On an IMAP port the first thing sent must be a TLS ClientHello for the server asked for. On an SMTP port only the server's greeting, one `EHLO`, `STARTTLS` and their answers pass before the same ClientHello, so a password or a message never leaves in the clear, even if the server's offer of `STARTTLS` was stripped on the way. A server on port 25, or on another port under 1024 that is not 465, 587, 993 or 995, is refused from elsewhere and still works on the machine that keeps the profile.
+
+`proxy.url` is not needed in the config. With none, v3 reads `all_proxy`, then `https_proxy`, either case, an empty value read as unset (`pimalaya-stream 0.4.1` `src/proxy.rs` `Proxy::from_env`). Checked with the pinned Linux build against a `CONNECT` proxy, a TLS IMAP server and a STARTTLS SMTP server: `account check` sent `CONNECT imap.example.com:993` and `CONNECT smtp.example.com:587`, with `NO_PROXY` unset or empty. All it said on 587 before TLS was `EHLO [127.0.0.1]` and `STARTTLS`; the password went only inside TLS. A loopback host is never sent to the proxy.
 
 ## Advisories
 

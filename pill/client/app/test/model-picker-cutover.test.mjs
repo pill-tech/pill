@@ -157,6 +157,7 @@ test("every picker on a screen shares one catalogue (usePickerData): built only 
     "../sync": "const useRows = (kind) => () => (kind === 'account' ? globalThis.__pd.accounts : kind === 'harness' ? globalThis.__pd.harnesses : []);",
     "../settings/Auth": "const useAuthOf = () => ({ authOf: (h) => globalThis.__pd.authOf(h) });",
     "../kit/ModelPicker": "const useMemberFavs = () => ({ has: () => false, toggle() {} });",
+    "../settings/sourcesOn": "const routingRead = (r) => r ?? null;",
   });
   globalThis.__pd = { accounts: c.accounts, harnesses: HARNESSES.map((name) => ({ name, state: "on" })), authOf: c.authOf };
   const m = { models: () => c.models, workspace: () => ({}) };

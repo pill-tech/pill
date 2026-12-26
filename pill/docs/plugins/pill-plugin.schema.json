@@ -481,7 +481,8 @@
           "type": "array",
           "items": {
             "type": "string",
-            "pattern": "^(\\*\\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$"
+            "description": "A host, or `*.` and a domain; a channel's may name a port (`matrix.example.com:8448`).",
+            "pattern": "^(\\*\\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:[1-9][0-9]{0,4})?$"
           }
         },
         "public_webhook": {
@@ -731,7 +732,7 @@
         {
           "not": {
             "type": "string",
-            "pattern": "^(PATH|PATHEXT|COMSPEC|IFS|BASH_ENV|ENV|ZDOTDIR|PS4|PROMPT_COMMAND|HOME|SHELL|NODE_OPTIONS|NODE_PATH|NODE_EXTRA_CA_CERTS|PYTHONSTARTUP|PYTHONPATH|PYTHONHOME|PYTHONUSERBASE|PERL5OPT|PERL5LIB|PERLLIB|RUBYOPT|RUBYLIB|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|JDK_JAVA_OPTIONS|IBM_JAVA_OPTIONS|OPENJ9_JAVA_OPTIONS|JAVA_HOME|JAVA_LIBRARY_PATH|MAGICK_CONFIGURE_PATH|MAGICK_CODER_MODULE_PATH|MAGICK_CODER_FILTER_PATH|MAGICK_HOME|OPENSSL_CONF|OPENSSL_MODULES|OPENSSL_ENGINES|GIT_SSL_CAINFO|GIT_SSL_CAPATH|NODE_USE_ENV_PROXY|GRPC_DEFAULT_SSL_ROOTS_FILE_PATH|DOTNET_STARTUP_HOOKS|LUA_INIT|LUA_PATH|LUA_CPATH|GCONV_PATH|GIT_SSH|GIT_SSH_COMMAND|GIT_ASKPASS|SSH_ASKPASS|GIT_EXEC_PATH|GIT_CONFIG_GLOBAL|GIT_CONFIG_SYSTEM|GIT_CONFIG_COUNT|GIT_CONFIG_PARAMETERS|GIT_EXTERNAL_DIFF|GIT_PROXY_COMMAND|GIT_TEMPLATE_DIR|BROWSER|GH_BROWSER|LESS|LESSOPEN|LESSCLOSE|HTTPS_PROXY|HTTP_PROXY|ALL_PROXY|NO_PROXY|SSL_CERT_FILE|SSL_CERT_DIR|REQUESTS_CA_BUNDLE|CURL_CA_BUNDLE|LOCALDOMAIN|HOSTALIASES|RES_OPTIONS|NODE_TLS_REJECT_UNAUTHORIZED|GIT_SSL_NO_VERIFY|VAULT_SKIP_VERIFY|BAO_SKIP_VERIFY|CLOUDSDK_AUTH_DISABLE_SSL_VALIDATION|AZURE_CLI_DISABLE_CONNECTION_VERIFICATION|PYTHONHTTPSVERIFY|ELECTRON_RUN_AS_NODE|BUN_BE_BUN|BUN_OPTIONS|BUN_INSPECT|GOSUMDB|PYTHONSAFEPATH|GEM_HOME|GEM_PATH|CLASSPATH|EDITOR|VISUAL|PAGER|USER|LOGNAME|PILL_THREAD_ID)$|^(LD_|DYLD_|XDG_|GIT_CONFIG|NPM_CONFIG_|LUA_INIT_|BASH_FUNC_|BUN_INSPECT)|(SKIP_VERIFY|NO_VERIFY|TLS_REJECT_UNAUTHORIZED|DISABLE_SSL|INSECURE|SKIP_TLS_VERIFY|SSL_VERIFY|TLS_VERIFY|VERIFY_SSL|STRICT_SSL|CHECK_CERTIFICATE|SSLKEYLOG)"
+            "pattern": "^(PATH|PATHEXT|COMSPEC|IFS|BASH_ENV|ENV|ZDOTDIR|PS4|PROMPT_COMMAND|HOME|SHELL|NODE_OPTIONS|NODE_PATH|NODE_EXTRA_CA_CERTS|PYTHONSTARTUP|PYTHONPATH|PYTHONHOME|PYTHONUSERBASE|PERL5OPT|PERL5LIB|PERLLIB|RUBYOPT|RUBYLIB|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|JDK_JAVA_OPTIONS|IBM_JAVA_OPTIONS|OPENJ9_JAVA_OPTIONS|JAVA_HOME|JAVA_LIBRARY_PATH|MAGICK_CONFIGURE_PATH|MAGICK_CODER_MODULE_PATH|MAGICK_CODER_FILTER_PATH|MAGICK_HOME|OPENSSL_CONF|OPENSSL_MODULES|OPENSSL_ENGINES|GIT_SSL_CAINFO|GIT_SSL_CAPATH|NODE_USE_ENV_PROXY|GRPC_DEFAULT_SSL_ROOTS_FILE_PATH|DOTNET_STARTUP_HOOKS|LUA_INIT|LUA_PATH|LUA_CPATH|GCONV_PATH|GIT_SSH|GIT_SSH_COMMAND|GIT_ASKPASS|SSH_ASKPASS|GIT_EXEC_PATH|GIT_CONFIG_GLOBAL|GIT_CONFIG_SYSTEM|GIT_CONFIG_COUNT|GIT_CONFIG_PARAMETERS|GIT_EXTERNAL_DIFF|GIT_PROXY_COMMAND|GIT_TEMPLATE_DIR|BROWSER|GH_BROWSER|LESS|LESSOPEN|LESSCLOSE|HTTPS_PROXY|HTTP_PROXY|ALL_PROXY|NO_PROXY|SSL_CERT_FILE|SSL_CERT_DIR|REQUESTS_CA_BUNDLE|CURL_CA_BUNDLE|LOCALDOMAIN|HOSTALIASES|RES_OPTIONS|NODE_TLS_REJECT_UNAUTHORIZED|GIT_SSL_NO_VERIFY|VAULT_SKIP_VERIFY|BAO_SKIP_VERIFY|CLOUDSDK_AUTH_DISABLE_SSL_VALIDATION|AZURE_CLI_DISABLE_CONNECTION_VERIFICATION|PYTHONHTTPSVERIFY|ELECTRON_RUN_AS_NODE|BUN_BE_BUN|BUN_OPTIONS|BUN_INSPECT|GOSUMDB|PYTHONSAFEPATH|GEM_HOME|GEM_PATH|CLASSPATH|EDITOR|VISUAL|PAGER|USER|LOGNAME|PILL_THREAD_ID)$|^(LD_|DYLD_|XDG_|GIT_CONFIG|NPM_CONFIG_|LUA_INIT_|BASH_FUNC_|BUN_INSPECT|TELEGRAM_PROXY_)|(SKIP_VERIFY|NO_VERIFY|TLS_REJECT_UNAUTHORIZED|DISABLE_SSL|INSECURE|SKIP_TLS_VERIFY|SSL_VERIFY|TLS_VERIFY|VERIFY_SSL|STRICT_SSL|CHECK_CERTIFICATE|SSLKEYLOG)"
           }
         }
       ]
@@ -1825,6 +1826,7 @@
           "args",
           "remote_mcp_url",
           "remote_mcp_servers",
+          "remote_mcp_headers",
           "env_overrides",
           "blocked_subcommands",
           "blocked_flags",
@@ -1838,6 +1840,7 @@
           "non_path_flags",
           "non_path_positionals",
           "exec_helpers",
+          "egress_ports",
           "os_support",
           "execution_locality",
           "requires_socket_gate",
@@ -1904,6 +1907,111 @@
             }
           }
         },
+        "remote_mcp_headers": {
+          "type": "object",
+          "maxProperties": 16,
+          "description": "Fixed headers the hub sends with every MCP request to the hosted server (each of a bundle's), for `remote_mcp` only: a vendor's own switch, e.g. `{\"x-vendor-mode\": \"split\"}`. A name is lower case: a letter, then letters, digits and `-`, at most 64, not ending in `-`. A value is written out: 1 to 256 printable ASCII characters, no space at either end, no `{` or `}` (never a placeholder, never a secret). A header a sign-in, the connection or the MCP transport sets is refused (`authorization`, `cookie`, `host`, `content-type`, `mcp-*`, `proxy-*`, `sec-*` and the rest listed). Never sent to the sign-in's own addresses: its discovery, registration and token requests carry none. Only packages pill ships may name one: a plugin of the owner's own is refused it until its approval lists them.",
+          "propertyNames": {
+            "allOf": [
+              {
+                "maxLength": 64,
+                "pattern": "^[a-z]([a-z0-9-]*[a-z0-9])?$"
+              },
+              {
+                "not": {
+                  "pattern": "^(mcp|proxy|sec)-"
+                }
+              },
+              {
+                "not": {
+                  "enum": [
+                    "authorization",
+                    "x-api-key",
+                    "api-key",
+                    "x-browser-use-api-key",
+                    "proxy-authorization",
+                    "www-authenticate",
+                    "proxy-authenticate",
+                    "cookie",
+                    "cookie2",
+                    "set-cookie",
+                    "apikey",
+                    "x-goog-api-key",
+                    "x-amz-security-token",
+                    "dpop",
+                    "x-auth-token",
+                    "x-access-token",
+                    "x-csrf-token",
+                    "x-xsrf-token",
+                    "private-token",
+                    "host",
+                    "origin",
+                    "referer",
+                    "forwarded",
+                    "via",
+                    "x-forwarded-for",
+                    "x-forwarded-host",
+                    "x-forwarded-proto",
+                    "x-forwarded-port",
+                    "x-forwarded-user",
+                    "x-remote-user",
+                    "x-real-ip",
+                    "x-remote-ip",
+                    "x-client-ip",
+                    "x-cluster-client-ip",
+                    "x-originating-ip",
+                    "client-ip",
+                    "x-original-url",
+                    "x-rewrite-url",
+                    "x-original-host",
+                    "x-original-method",
+                    "x-http-method",
+                    "x-http-method-override",
+                    "x-method-override",
+                    "x-override-method",
+                    "true-client-ip",
+                    "cf-connecting-ip",
+                    "fastly-client-ip",
+                    "connection",
+                    "keep-alive",
+                    "proxy-connection",
+                    "te",
+                    "trailer",
+                    "transfer-encoding",
+                    "upgrade",
+                    "http2-settings",
+                    "content-length",
+                    "content-type",
+                    "content-encoding",
+                    "content-range",
+                    "expect",
+                    "accept",
+                    "accept-encoding",
+                    "accept-ranges",
+                    "range",
+                    "if-match",
+                    "if-none-match",
+                    "if-modified-since",
+                    "if-unmodified-since",
+                    "if-range",
+                    "cache-control",
+                    "pragma",
+                    "max-forwards",
+                    "date",
+                    "user-agent",
+                    "last-event-id"
+                  ]
+                }
+              }
+            ]
+          },
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "pattern": "^[!-z|~]([ -z|~]*[!-z|~])?$"
+          }
+        },
         "env_overrides": {
           "type": "object",
           "description": "Set on every run: the tool's own telemetry and update-check opt-outs. Names are upper case and `safe_env_name`; values are opt-outs only (`opt_out_value`). A tool's own `*PAGER`, `*EDITOR` or `*VISUAL` (`AWS_PAGER`) may only be set empty (bare `PAGER`, `EDITOR` and `VISUAL` are the person's own and never set), and pill's baseline variables (`DO_NOT_TRACK`, `NO_UPDATE_NOTIFIER`, `OTEL_SDK_DISABLED`, `DISABLE_TELEMETRY`) only to `1` (or its equal `true`). Two exact pairs are allowed beyond the opt-outs (`PINNED_ENV_OVERRIDES`): `FERN_CLI_CREDENTIAL_STORE` `file`, which keeps Fern-generated CLIs off the OS credential store, and `MS365_MCP_TOOL_DEFINITION_BUDGET` `2048`, which keeps Microsoft 365's list of tools within what the hub keeps of one. Profile isolation and secret variables and pill's zero-telemetry baseline win over these. A remote MCP takes none.",
@@ -1911,7 +2019,7 @@
             "$ref": "#/$defs/safe_env_name"
           },
           "patternProperties": {
-            "^$|^[0-9]|[^A-Z0-9_]|^(PATH|PATHEXT|COMSPEC|IFS|BASH_ENV|ENV|ZDOTDIR|PS4|PROMPT_COMMAND|HOME|SHELL|NODE_OPTIONS|NODE_PATH|NODE_EXTRA_CA_CERTS|PYTHONSTARTUP|PYTHONPATH|PYTHONHOME|PYTHONUSERBASE|PERL5OPT|PERL5LIB|PERLLIB|RUBYOPT|RUBYLIB|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|JDK_JAVA_OPTIONS|IBM_JAVA_OPTIONS|OPENJ9_JAVA_OPTIONS|JAVA_HOME|JAVA_LIBRARY_PATH|MAGICK_CONFIGURE_PATH|MAGICK_CODER_MODULE_PATH|MAGICK_CODER_FILTER_PATH|MAGICK_HOME|OPENSSL_CONF|OPENSSL_MODULES|OPENSSL_ENGINES|GIT_SSL_CAINFO|GIT_SSL_CAPATH|NODE_USE_ENV_PROXY|GRPC_DEFAULT_SSL_ROOTS_FILE_PATH|DOTNET_STARTUP_HOOKS|LUA_INIT|LUA_PATH|LUA_CPATH|GCONV_PATH|GIT_SSH|GIT_SSH_COMMAND|GIT_ASKPASS|SSH_ASKPASS|GIT_EXEC_PATH|GIT_CONFIG_GLOBAL|GIT_CONFIG_SYSTEM|GIT_CONFIG_COUNT|GIT_CONFIG_PARAMETERS|GIT_EXTERNAL_DIFF|GIT_PROXY_COMMAND|GIT_TEMPLATE_DIR|BROWSER|GH_BROWSER|LESS|LESSOPEN|LESSCLOSE|HTTPS_PROXY|HTTP_PROXY|ALL_PROXY|NO_PROXY|SSL_CERT_FILE|SSL_CERT_DIR|REQUESTS_CA_BUNDLE|CURL_CA_BUNDLE|LOCALDOMAIN|HOSTALIASES|RES_OPTIONS|NODE_TLS_REJECT_UNAUTHORIZED|GIT_SSL_NO_VERIFY|VAULT_SKIP_VERIFY|BAO_SKIP_VERIFY|CLOUDSDK_AUTH_DISABLE_SSL_VALIDATION|AZURE_CLI_DISABLE_CONNECTION_VERIFICATION|PYTHONHTTPSVERIFY|ELECTRON_RUN_AS_NODE|BUN_BE_BUN|BUN_OPTIONS|BUN_INSPECT|GOSUMDB|PYTHONSAFEPATH|GEM_HOME|GEM_PATH|CLASSPATH|EDITOR|VISUAL|PAGER|USER|LOGNAME|PILL_THREAD_ID)$|^(LD_|DYLD_|XDG_|GIT_CONFIG|NPM_CONFIG_|LUA_INIT_|BASH_FUNC_|BUN_INSPECT)|(SKIP_VERIFY|NO_VERIFY|TLS_REJECT_UNAUTHORIZED|DISABLE_SSL|INSECURE|SKIP_TLS_VERIFY|SSL_VERIFY|TLS_VERIFY|VERIFY_SSL|STRICT_SSL|CHECK_CERTIFICATE|SSLKEYLOG)": true,
+            "^$|^[0-9]|[^A-Z0-9_]|^(PATH|PATHEXT|COMSPEC|IFS|BASH_ENV|ENV|ZDOTDIR|PS4|PROMPT_COMMAND|HOME|SHELL|NODE_OPTIONS|NODE_PATH|NODE_EXTRA_CA_CERTS|PYTHONSTARTUP|PYTHONPATH|PYTHONHOME|PYTHONUSERBASE|PERL5OPT|PERL5LIB|PERLLIB|RUBYOPT|RUBYLIB|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|JDK_JAVA_OPTIONS|IBM_JAVA_OPTIONS|OPENJ9_JAVA_OPTIONS|JAVA_HOME|JAVA_LIBRARY_PATH|MAGICK_CONFIGURE_PATH|MAGICK_CODER_MODULE_PATH|MAGICK_CODER_FILTER_PATH|MAGICK_HOME|OPENSSL_CONF|OPENSSL_MODULES|OPENSSL_ENGINES|GIT_SSL_CAINFO|GIT_SSL_CAPATH|NODE_USE_ENV_PROXY|GRPC_DEFAULT_SSL_ROOTS_FILE_PATH|DOTNET_STARTUP_HOOKS|LUA_INIT|LUA_PATH|LUA_CPATH|GCONV_PATH|GIT_SSH|GIT_SSH_COMMAND|GIT_ASKPASS|SSH_ASKPASS|GIT_EXEC_PATH|GIT_CONFIG_GLOBAL|GIT_CONFIG_SYSTEM|GIT_CONFIG_COUNT|GIT_CONFIG_PARAMETERS|GIT_EXTERNAL_DIFF|GIT_PROXY_COMMAND|GIT_TEMPLATE_DIR|BROWSER|GH_BROWSER|LESS|LESSOPEN|LESSCLOSE|HTTPS_PROXY|HTTP_PROXY|ALL_PROXY|NO_PROXY|SSL_CERT_FILE|SSL_CERT_DIR|REQUESTS_CA_BUNDLE|CURL_CA_BUNDLE|LOCALDOMAIN|HOSTALIASES|RES_OPTIONS|NODE_TLS_REJECT_UNAUTHORIZED|GIT_SSL_NO_VERIFY|VAULT_SKIP_VERIFY|BAO_SKIP_VERIFY|CLOUDSDK_AUTH_DISABLE_SSL_VALIDATION|AZURE_CLI_DISABLE_CONNECTION_VERIFICATION|PYTHONHTTPSVERIFY|ELECTRON_RUN_AS_NODE|BUN_BE_BUN|BUN_OPTIONS|BUN_INSPECT|GOSUMDB|PYTHONSAFEPATH|GEM_HOME|GEM_PATH|CLASSPATH|EDITOR|VISUAL|PAGER|USER|LOGNAME|PILL_THREAD_ID)$|^(LD_|DYLD_|XDG_|GIT_CONFIG|NPM_CONFIG_|LUA_INIT_|BASH_FUNC_|BUN_INSPECT|TELEGRAM_PROXY_)|(SKIP_VERIFY|NO_VERIFY|TLS_REJECT_UNAUTHORIZED|DISABLE_SSL|INSECURE|SKIP_TLS_VERIFY|SSL_VERIFY|TLS_VERIFY|VERIFY_SSL|STRICT_SSL|CHECK_CERTIFICATE|SSLKEYLOG)": true,
             "(PAGER|EDITOR|VISUAL)$": {
               "const": ""
             },
@@ -2180,10 +2288,66 @@
                   "pattern": "\\.\\."
                 },
                 {
-                  "pattern": "^([Ss][Hh]|[Bb][Aa][Ss][Hh]|[Rr][Bb][Aa][Ss][Hh]|[Bb][Aa][Ss][Hh]-[Ss][Tt][Aa][Tt][Ii][Cc]|[Zz][Ss][Hh]|[Dd][Aa][Ss][Hh]|[Kk][Ss][Hh]|[Mm][Kk][Ss][Hh]|[Ff][Ii][Ss][Hh]|[Cc][Ss][Hh]|[Tt][Cc][Ss][Hh]|[Aa][Ss][Hh]|[Bb][Uu][Ss][Yy][Bb][Oo][Xx]|[Tt][Oo][Yy][Bb][Oo][Xx]|[Cc][Mm][Dd]|[Pp][Oo][Ww][Ee][Rr][Ss][Hh][Ee][Ll][Ll]|[Pp][Ww][Ss][Hh]|[Ee][Nn][Vv]|[Ss][Uu][Dd][Oo]|[Ss][Uu]|[Dd][Oo][Aa][Ss]|[Pp][Kk][Ee][Xx][Ee][Cc]|[Nn][Oo][Hh][Uu][Pp]|[Ss][Ee][Tt][Ss][Ii][Dd]|[Xx][Aa][Rr][Gg][Ss]|[Tt][Ii][Mm][Ee][Oo][Uu][Tt]|[Nn][Ii][Cc][Ee]|[Cc][Hh][Rr][Oo][Oo][Tt]|[Uu][Nn][Ss][Hh][Aa][Rr][Ee]|[Nn][Ss][Ee][Nn][Tt][Ee][Rr]|[Ss][Ee][Cc][Uu][Rr][Ii][Tt][Yy]|[Oo][Ss][Aa][Ss][Cc][Rr][Ii][Pp][Tt]|[Xx][Cc][Rr][Uu][Nn]|[Ll][Aa][Uu][Nn][Cc][Hh][Cc][Tt][Ll]|[Oo][Pp][Ee][Nn]|[Xx][Dd][Gg]-[Oo][Pp][Ee][Nn]|[Ss][Ss][Hh]|[Ss][Cc][Pp]|[Ss][Ff][Tt][Pp]|[Rr][Ss][Yy][Nn][Cc]|[Tt][Ee][Ll][Nn][Ee][Tt]|[Cc][Uu][Rr][Ll]|[Ww][Gg][Ee][Tt]|[Nn][Cc]|[Nn][Cc][Aa][Tt]|[Nn][Ee][Tt][Cc][Aa][Tt]|[Ss][Oo][Cc][Aa][Tt]|[Gg][Ii][Tt]|[Dd][Oo][Cc][Kk][Ee][Rr]|[Pp][Oo][Dd][Mm][Aa][Nn]|[Kk][Uu][Bb][Ee][Cc][Tt][Ll]|[Pp][Ss][Qq][Ll]|[Mm][Yy][Ss][Qq][Ll]|[Ss][Qq][Ll][Ii][Tt][Ee]3|[Nn][Pp][Mm]|[Nn][Pp][Xx]|[Yy][Aa][Rr][Nn]|[Pp][Nn][Pp][Mm]|[Bb][Uu][Nn]|[Bb][Uu][Nn][Xx]|[Pp][Ii][Pp]|[Pp][Ii][Pp]3|[Pp][Ii][Pp][Xx]|[Uu][Vv]|[Uu][Vv][Xx]|[Cc][Aa][Rr][Gg][Oo]|[Bb][Rr][Ee][Ww]|[Gg][Ee][Mm]|[Gg][Oo]|[Yy][Aa][Rr][Nn][Pp][Kk][Gg]|[Cc][Oo][Rr][Ee][Pp][Aa][Cc][Kk]|[Pp][Nn][Pp][Xx])[0-9._-]*(\\.([eE][xX][eE]|[cC][oO][mM]))?$"
+                  "pattern": "^([Ss][Hh]|[Bb][Aa][Ss][Hh]|[Rr][Bb][Aa][Ss][Hh]|[Bb][Aa][Ss][Hh]-[Ss][Tt][Aa][Tt][Ii][Cc]|[Zz][Ss][Hh]|[Dd][Aa][Ss][Hh]|[Kk][Ss][Hh]|[Mm][Kk][Ss][Hh]|[Ff][Ii][Ss][Hh]|[Cc][Ss][Hh]|[Tt][Cc][Ss][Hh]|[Aa][Ss][Hh]|[Bb][Uu][Ss][Yy][Bb][Oo][Xx]|[Tt][Oo][Yy][Bb][Oo][Xx]|[Cc][Mm][Dd]|[Pp][Oo][Ww][Ee][Rr][Ss][Hh][Ee][Ll][Ll]|[Pp][Ww][Ss][Hh]|[Ee][Nn][Vv]|[Ss][Uu][Dd][Oo]|[Ss][Uu]|[Dd][Oo][Aa][Ss]|[Pp][Kk][Ee][Xx][Ee][Cc]|[Nn][Oo][Hh][Uu][Pp]|[Ss][Ee][Tt][Ss][Ii][Dd]|[Xx][Aa][Rr][Gg][Ss]|[Tt][Ii][Mm][Ee][Oo][Uu][Tt]|[Nn][Ii][Cc][Ee]|[Cc][Hh][Rr][Oo][Oo][Tt]|[Uu][Nn][Ss][Hh][Aa][Rr][Ee]|[Nn][Ss][Ee][Nn][Tt][Ee][Rr]|[Ss][Ee][Cc][Uu][Rr][Ii][Tt][Yy]|[Oo][Ss][Aa][Ss][Cc][Rr][Ii][Pp][Tt]|[Xx][Cc][Rr][Uu][Nn]|[Ll][Aa][Uu][Nn][Cc][Hh][Cc][Tt][Ll]|[Oo][Pp][Ee][Nn]|[Xx][Dd][Gg]-[Oo][Pp][Ee][Nn]|[Ss][Ss][Hh]|[Ss][Cc][Pp]|[Ss][Ff][Tt][Pp]|[Rr][Ss][Yy][Nn][Cc]|[Tt][Ee][Ll][Nn][Ee][Tt]|[Cc][Uu][Rr][Ll]|[Ww][Gg][Ee][Tt]|[Nn][Cc]|[Nn][Cc][Aa][Tt]|[Nn][Ee][Tt][Cc][Aa][Tt]|[Ss][Oo][Cc][Aa][Tt]|[Gg][Ii][Tt]|[Dd][Oo][Cc][Kk][Ee][Rr]|[Pp][Oo][Dd][Mm][Aa][Nn]|[Kk][Uu][Bb][Ee][Cc][Tt][Ll]|[Pp][Ss][Qq][Ll]|[Mm][Yy][Ss][Qq][Ll]|[Ss][Qq][Ll][Ii][Tt][Ee]3|[Nn][Pp][Mm]|[Nn][Pp][Xx]|[Yy][Aa][Rr][Nn]|[Pp][Nn][Pp][Mm]|[Bb][Uu][Nn]|[Bb][Uu][Nn][Xx]|[Pp][Ii][Pp]|[Pp][Ii][Pp]3|[Pp][Ii][Pp][Xx]|[Uu][Vv]|[Uu][Vv][Xx]|[Cc][Aa][Rr][Gg][Oo]|[Bb][Rr][Ee][Ww]|[Gg][Ee][Mm]|[Gg][Oo]|[Yy][Aa][Rr][Nn][Pp][Kk][Gg]|[Cc][Oo][Rr][Ee][Pp][Aa][Cc][Kk]|[Pp][Nn][Pp][Xx]|[Cc][Oo][Rr][Ee][Uu][Tt][Ii][Ll][Ss])[0-9._-]*(\\.([eE][xX][eE]|[cC][oO][mM]))?$"
                 }
               ]
             }
+          }
+        },
+        "egress_ports": {
+          "type": "array",
+          "maxItems": 8,
+          "uniqueItems": true,
+          "description": "For `mode: cli` alone: ports a call from elsewhere may connect to besides 443, on the hosts it may reach (`permissions.network` and its profile's own) and no other. Each is a `port`, or a `port_field`: the port a profile gives beside a `host` field, by that port's name. A connection must start with a TLS ClientHello whose `server_name` is the host asked for (what follows is not read), so a tool that speaks a plain protocol reaches none.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "security"
+            ],
+            "properties": {
+              "port": {
+                "type": "integer",
+                "anyOf": [
+                  {
+                    "enum": [
+                      465,
+                      587,
+                      993,
+                      995
+                    ]
+                  },
+                  {
+                    "minimum": 1024,
+                    "maximum": 65535
+                  }
+                ],
+                "description": "Mail's own ports over TLS (465, 587, 993, 995), or one from 1024 up. Never 25 or 80; 443 needs no entry."
+              },
+              "port_field": {
+                "$ref": "#/$defs/input_name",
+                "description": "The `port.name` of one of this integration's `host` fields (`smtp_port`). A profile that gives a port no entry may name is refused from elsewhere, and still runs on its own machine."
+              },
+              "security": {
+                "enum": [
+                  "tls",
+                  "smtp_starttls"
+                ],
+                "description": "`tls`: TLS from the first byte (IMAPS on 993, SMTPS on 465). `smtp_starttls`: SMTP submission that turns to TLS (587): the server's greeting, one `EHLO`, `STARTTLS`, then TLS; any other command before it ends the connection, nothing sent on."
+              }
+            },
+            "oneOf": [
+              {
+                "required": [
+                  "port"
+                ]
+              },
+              {
+                "required": [
+                  "port_field"
+                ]
+              }
+            ]
           }
         },
         "os_support": {
@@ -2495,7 +2659,8 @@
                 "type": "object",
                 "properties": {
                   "remote_mcp_url": false,
-                  "remote_mcp_servers": false
+                  "remote_mcp_servers": false,
+                  "remote_mcp_headers": false
                 }
               },
               {
@@ -3102,7 +3267,7 @@
       "pattern": "^[a-z][a-z0-9_]*$"
     },
     "levels": {
-      "description": "Something listed per capability level: a vendor's own permission names, or OAuth scopes. A level left out lists nothing of its own; a level given lists at least one.",
+      "description": "Something listed per capability level: what it lets agents do in words, a vendor's own permission names, or OAuth scopes. A level left out lists nothing of its own; a level given lists at least one.",
       "type": "object",
       "propertyNames": {
         "enum": [
@@ -4928,6 +5093,7 @@
           "preset",
           "env_overrides",
           "oauth",
+          "permissions",
           "login_args",
           "login_stdin_code",
           "login_complete_args",
@@ -5014,6 +5180,10 @@
         },
         "oauth": {
           "$ref": "#/$defs/integration_oauth"
+        },
+        "permissions": {
+          "$ref": "#/$defs/levels",
+          "description": "What each level lets agents do, a short line each in plain words, shown under \"Can do\": `{ \"read_only\": [\"Read pull requests and issues\"] }`. Only levels in `runtime.capability_tiers`. Never a scope: those are `oauth.scopes` and `remote_mcp_oauth.scopes`, which are not shown."
         },
         "login_args": {
           "$ref": "#/$defs/argv",
@@ -5178,6 +5348,7 @@
           "secrets",
           "preset",
           "oauth",
+          "permissions",
           "login_args",
           "login_stdin_code",
           "login_complete_args",
@@ -5244,6 +5415,10 @@
         },
         "oauth": {
           "$ref": "#/$defs/integration_oauth"
+        },
+        "permissions": {
+          "$ref": "#/$defs/levels",
+          "description": "What each level lets agents do, a short line each in plain words, shown under \"Can do\": `{ \"read_only\": [\"Read pull requests and issues\"] }`. Only levels in `runtime.capability_tiers`. Never a scope: those are `oauth.scopes` and `remote_mcp_oauth.scopes`, which are not shown."
         },
         "login_args": {
           "$ref": "#/$defs/argv",
@@ -5486,6 +5661,79 @@
         }
       ]
     },
+    "trigger_fields": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 32,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "maxLength": 256,
+        "pattern": "^[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+){0,15}$"
+      }
+    },
+    "trigger_param": {
+      "description": "One parameter of a trigger. A value is one line of text, never empty, with no control character, and never starts with `-` (but a negative `integer` after its own `flag`).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "enum": [
+            "string",
+            "integer",
+            "boolean"
+          ]
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]*\\S[^\\u0000-\\u001f\\u007f-\\u009f]*$",
+          "description": "What it is, for whoever fills it: one line."
+        },
+        "required": {
+          "type": "boolean",
+          "default": false,
+          "description": "A routine must set it. Left out, a word whose parameter is not set is left out of the call."
+        },
+        "pattern": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "description": "A `string`'s: a regular expression the whole value matches (Rust's `regex`: no look-around, no back-references). Needed where the value is a word of its own rather than a flag's."
+        },
+        "max_len": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1024,
+          "default": 256,
+          "description": "A `string`'s longest, in UTF-8 bytes."
+        },
+        "flag": {
+          "type": "string",
+          "pattern": "^--?[A-Za-z0-9][A-Za-z0-9_-]*$",
+          "description": "The flag its word is the value of (`--repo` in `[\"--repo\", \"{param:repo}\"]`), just before it in `command_args`: left out with it when it is not set."
+        }
+      },
+      "required": [
+        "type",
+        "description"
+      ],
+      "if": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "const": "string"
+          }
+        }
+      },
+      "else": {
+        "type": "object",
+        "properties": {
+          "pattern": false,
+          "max_len": false
+        }
+      }
+    },
     "integration_trigger": {
       "description": "An event source routines can watch. Outbound only: a stream it keeps open, or a cursor it polls. There is no webhook or inbound-listener field, and none is accepted.",
       "type": "object",
@@ -5503,7 +5751,11 @@
           "filter_script_supported",
           "items_path",
           "order",
-          "empty_exit"
+          "empty_exit",
+          "params",
+          "filter_fields",
+          "diff_fields",
+          "subscription_only"
         ]
       },
       "properties": {
@@ -5545,7 +5797,7 @@
         "dedupe_key": {
           "type": "string",
           "minLength": 1,
-          "description": "The field that names an event, so one seen is not passed on again."
+          "description": "The field that names an event, so one seen is not passed on again; or 2 to 4 joined with `+` (`id+updated_at`), so one that is updated is an event again."
         },
         "event_schema": {
           "type": "object",
@@ -5592,6 +5844,31 @@
             "code",
             "stderr_contains"
           ]
+        },
+        "params": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 16,
+          "propertyNames": {
+            "pattern": "^[a-z][a-z0-9_]{0,63}$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/trigger_param"
+          },
+          "description": "What a routine may narrow it by, by name: each fills `{param:<name>}` in `command_args`, as part of one argument, never through a shell. Each is used there."
+        },
+        "filter_fields": {
+          "$ref": "#/$defs/trigger_fields",
+          "description": "The dotted paths of an event's payload a routine's `match_filter` may read; no other field is. With `diff_fields`: `change`, `changed_fields`, `current.<field>`, `previous.<field>` or `snapshot.<path>`."
+        },
+        "diff_fields": {
+          "$ref": "#/$defs/trigger_fields",
+          "description": "A poll's that prints what is so now, not what is new: the dotted paths whose change is the event (`trip.status`). It prints one JSON object (or null), or an array told apart by `dedupe_key`, at `items_path` when that is given. The first poll only takes note. Takes no `cursor_field`, `{cursor}` or `order`; never on a stream."
+        },
+        "subscription_only": {
+          "type": "boolean",
+          "default": false,
+          "description": "Only for a live subscription, which ends by itself: refused to a routine or a View, which would run it around the clock."
         }
       },
       "required": [
@@ -5616,13 +5893,38 @@
           "then": {
             "type": "object",
             "properties": {
-              "poll_interval_secs": true,
-              "cursor_field": true
+              "poll_interval_secs": true
             },
             "required": [
-              "poll_interval_secs",
-              "cursor_field"
-            ]
+              "poll_interval_secs"
+            ],
+            "if": {
+              "type": "object",
+              "properties": {
+                "diff_fields": true
+              },
+              "required": [
+                "diff_fields"
+              ]
+            },
+            "then": {
+              "type": "object",
+              "properties": {
+                "cursor_field": false,
+                "order": {
+                  "const": "oldest_first"
+                }
+              }
+            },
+            "else": {
+              "type": "object",
+              "properties": {
+                "cursor_field": true
+              },
+              "required": [
+                "cursor_field"
+              ]
+            }
           },
           "else": {
             "type": "object",
@@ -5630,6 +5932,7 @@
               "poll_interval_secs": false,
               "items_path": false,
               "empty_exit": false,
+              "diff_fields": false,
               "order": {
                 "const": "oldest_first"
               }
@@ -5835,6 +6138,8 @@
           "profiles",
           "auth",
           "triggers",
+          "triggers_policy",
+          "triggers_none_reason",
           "agent_hints",
           "permissions",
           "retention",
@@ -5978,6 +6283,23 @@
             "$ref": "#/$defs/integration_trigger"
           }
         },
+        "triggers_policy": {
+          "enum": [
+            "enabled",
+            "none"
+          ],
+          "description": "Whether it offers triggers, said outright: `enabled` with at least one in `triggers`, `none` with none and a `triggers_none_reason`."
+        },
+        "triggers_none_reason": {
+          "enum": [
+            "stateless_local_tool",
+            "reference_lookup",
+            "write_only_action",
+            "no_upstream_read_api",
+            "sensitive_or_owner_opt_out"
+          ],
+          "description": "Why it has no triggers, with `triggers_policy` `none` alone: a local tool that keeps nothing between runs; reference reading; it only acts and has nothing to read back; its upstream offers no way to read what is new; it must not be watched (a password vault, or the owner ruled it out)."
+        },
         "agent_hints": {
           "$ref": "#/$defs/agent_hints"
         },
@@ -5986,12 +6308,26 @@
           "propertyNames": {
             "enum": [
               "network",
+              "network_cidrs",
               "files",
               "os_permissions",
               "public_webhook"
             ]
           },
           "properties": {
+            "network_cidrs": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 32,
+              "uniqueItems": true,
+              "description": "Only for audited built-ins Pill ships (`built_in`, not `custom`): the public address ranges it dials by address, never by name, for a protocol with no host names (Telegram's MTProto). Each is `<address>/<prefix>` written its one standard way (a dotted quad, or RFC 5952 in lower case), IPv4 `/16` to `/32` or IPv6 `/32` to `/128`, with no bit set past the prefix and every address in it public. A call from elsewhere reaches one through `CONNECT` on port 443 alone. At most 32. Each is named in the integration's AUDIT.md.",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 43,
+                "pattern": "^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])/(1[6-9]|2[0-9]|3[0-2])$|^[0-9a-f]{1,4}:[0-9a-f:]{1,38}/(3[2-9]|[4-9][0-9]|1[01][0-9]|12[0-8])$"
+              }
+            },
             "os_permissions": {
               "type": "array",
               "uniqueItems": true,
@@ -6074,6 +6410,63 @@
         "agent_hints"
       ],
       "allOf": [
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "triggers_policy": {
+                "const": "enabled"
+              }
+            },
+            "required": [
+              "triggers_policy"
+            ]
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "triggers": {
+                "type": "array",
+                "minItems": 1
+              }
+            },
+            "required": [
+              "triggers"
+            ]
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "triggers_policy": {
+                "const": "none"
+              }
+            },
+            "required": [
+              "triggers_policy"
+            ]
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "triggers": {
+                "type": "array",
+                "maxItems": 0
+              },
+              "triggers_none_reason": true
+            },
+            "required": [
+              "triggers_none_reason"
+            ]
+          },
+          "else": {
+            "type": "object",
+            "properties": {
+              "triggers_none_reason": false
+            }
+          }
+        },
         {
           "if": {
             "type": "object",
@@ -6534,6 +6927,12 @@
                   "max_download_bytes": false,
                   "max_unpacked_bytes": false,
                   "with": false
+                }
+              },
+              "permissions": {
+                "type": "object",
+                "properties": {
+                  "network_cidrs": false
                 }
               }
             }

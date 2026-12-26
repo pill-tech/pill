@@ -837,6 +837,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "summary_line": "Prowler: read-only cloud, Kubernetes and IaC security checks mapped to compliance controls, OCSF output.",
     "recommend_when": "Use to audit a cloud account, cluster or IaC folder for risky settings and compliance gaps (CIS, NIST, ISO 27001, SOC 2, PCI), with findings as OCSF JSON. Not for CVEs in images or packages (Trivy).",

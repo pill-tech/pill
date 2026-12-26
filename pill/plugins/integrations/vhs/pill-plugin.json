@@ -108,6 +108,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "summary_line": "VHS: run a .tape script of keystrokes in a real terminal and render it to GIF, MP4, WebM or PNG frames.",
     "recommend_when": "Use to make a repeatable terminal demo for a README, docs, launch post or tutorial: write a .tape, validate it, render GIF, MP4 or WebM at an exact size and theme, re-render after the CLI changes. Not for recording a screen or a browser (FFmpeg, Your Browser).",

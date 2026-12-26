@@ -385,7 +385,7 @@ fn a_blocking_ask_keeps_an_ungated_item_out_of_ready_and_friction() {
             lab.w.member(),
             Command::ProjectSetCheckInLedger(ProjectSetCheckInLedger {
                 project: Some(project.clone()),
-                upsert_holds: Some(vec![CheckInHoldInput { item: ship.clone(), reason: format!("waits on deploy window {n}"), recheck_condition: "once deploy is approved".into(), release_item: None }]),
+                upsert_holds: Some(vec![CheckInHoldInput { item: ship.clone(), reason: format!("waits on deploy window {n}"), recheck_condition: "once deploy is approved".into(), release_item: None, remaining_check_ins: (), updated_at: () }]),
                 ..Default::default()
             }),
         );

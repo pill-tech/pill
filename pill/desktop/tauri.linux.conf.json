@@ -5,6 +5,7 @@
     "linux": {
       "deb": {
         "depends": ["libwebkit2gtk-4.1-0"],
+        "recommends": ["libsecret-tools"],
         "files": {
           "/usr/lib/pill/libkrun.so.1": "lib/libkrun.so.1",
           "/usr/lib/pill/cua-driver": "cua/cua-driver",
@@ -24,6 +25,7 @@
       },
       "rpm": {
         "depends": ["libwebkit2gtk-4.1.so.0()(64bit)"],
+        "recommends": ["libsecret"],
         "files": {
           "/usr/lib/pill/libkrun.so.1": "lib/libkrun.so.1",
           "/usr/lib/pill/cua-driver": "cua/cua-driver",

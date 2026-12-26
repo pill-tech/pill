@@ -28,8 +28,9 @@ export function onAskOpenedFromList(fn: (id: string) => void): () => void {
  * there) is the list's (`fromList`): its Back returns to the list and an answer steps on to the next. One opened from
  * anywhere else (a thread's card, its composer, Hive's overlap) goes Back to where it was opened, and an answer there
  * never steps on into the Inbox's other asks. `taken` runs as the move is made, never for one a leave guard holds.
+ * `under` as `go` takes it (`GoOpts.under`): null from a toast, which is over whatever screen the member is on.
  */
-export function openAsk(id: string, opts?: { replace?: boolean; fromList?: boolean; project?: string | null; taken?: () => void }): void {
+export function openAsk(id: string, opts?: { replace?: boolean; fromList?: boolean; project?: string | null; taken?: () => void; under?: GoOpts["under"] }): void {
   const s = place().screen;
   // Beside the Inbox's list (`inboxBeside`), whatever is open there (an ask, a notice) leaves the list in sight, so an
   // ask opened now is the list's as one opened from the bare list is: its keys, its stepping on after an answer.
@@ -48,7 +49,8 @@ export function openAsk(id: string, opts?: { replace?: boolean; fromList?: boole
   // leaves the Inbox rather than reopening the one read before (`switchesBeside`).
   const replace = opts?.replace || switchesBeside(project);
   const how: GoOpts | undefined = replace ? { replace: true } : fromList ? undefined : { via: "jump" };
-  go({ project, screen: { kind: "needs", ask: id } }, opts?.taken ? { ...how, taken: opts.taken } : how);
+  const more: GoOpts = { ...(opts?.taken ? { taken: opts.taken } : {}), ...(opts?.under !== undefined ? { under: opts.under } : {}) };
+  go({ project, screen: { kind: "needs", ask: id } }, Object.keys(more).length ? { ...how, ...more } : how);
 }
 
 /**

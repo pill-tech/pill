@@ -28,10 +28,10 @@ import { gitLabel, gitRows } from "../Git";
 import { hasFeature } from "../../features";
 import { plainWords } from "../../shell/refusals";
 import { browserAppOf, browserOnline, connectionOf, disconnectAll, integrationRows, lastTested, leftSays, pairPoll, profileBySlug, profilesOf, profileUpdate, removeProfile, testProfiles, useCatalog, useMachines, useRules } from "./api";
-import { AUTH_STATE_WORD, LEVEL_WORD, VAULT_LOCKED, isGitForge, isLeaseVault, accessOf, authStateOf, authTone, autoReauthEligible, autoReauthOf, cap, checkedAt, checkedSays, entryOf, flowOf, healthError, healthErrorDetails, hubSignIn, levelWord, lowLevel, machineIn, machineName, notYetWords, offeredLevels, policyFor, profileMachine, raisingNeedsSignIn, rankOf, said, signsIn, watchesProfile, STATUS_WORD, statusWith, errorSaysMore, LOCKED_SAYS, MUTE_SAYS, ago, hostedByHub, hubName, profileLevel, profileLocked } from "./catalog";
+import { AUTH_STATE_WORD, CAN, LEVEL_WORD, VAULT_LOCKED, isGitForge, isLeaseVault, accessOf, authStateOf, authTone, autoReauthEligible, autoReauthOf, cap, checkedAt, checkedSays, clampLevel, entryOf, flowOf, healthError, healthErrorDetails, hubSignIn, levelWord, lowLevel, machineIn, machineName, notYetWords, offeredLevels, policyFor, profileMachine, raisingNeedsSignIn, rankOf, said, signsIn, watchesProfile, STATUS_WORD, statusWith, errorSaysMore, LOCKED_SAYS, MUTE_SAYS, ago, hostedByHub, hubName, profileLevel, profileLocked } from "./catalog";
 import type { ConnectionRow, Entry, GitProfileConfig, Level, Machine, ProfileRow, RawWay, StatusWord, Fact } from "./types";
 import { openIntegrations, openSetup } from "./launch";
-import { ErrorDetailsRow, FactRows, Scopes, scopesFor } from "./parts";
+import { ErrorDetailsRow, FactRows, Scopes, permissionsFor } from "./parts";
 import { FULL, NONE, levelOption, levelsUpTo, namedLevel, setProfileAccess, usePlaces, wroteOf } from "./AccessSheet";
 import type { PlaceRef } from "./AccessSheet";
 import { AUTO_REAUTH, StopsRows, VaultRow, againWords, endsOf, stopsWith, testedSays, useWakes, wokenNames } from "./Detail";
@@ -195,9 +195,6 @@ export function profileStops(places: string[], wakes: ReadonlyArray<{ routine: R
   const [at, routines] = stopsWith(places, wokenNames(last ? wakes : wakes.filter((w) => watchesProfile(w.routine, p))));
   return last ? [at!, routines!] : [{ name: at!.name, items: at!.items }, routines!];
 }
-
-/** A vendor's own name for a permission (`read:org`): shown as the code it is. */
-const RAW = /^[a-z0-9_.:-]+$/;
 
 // ------------------------------------------------------------------ parts
 
@@ -463,7 +460,16 @@ function CanDo(props: { entry: Entry; p: ProfileRow; places: readonly PlaceRef[]
     const to = lower()[0];
     if (pl && to) void limit(pl, to).then((w) => w !== true && toast({ text: typeof w === "string" ? w : "Not saved", tone: "fault" }));
   };
-  const lines = () => scopesFor(wayOf(props.entry, props.p), own());
+  /** The level it works at: one kept above what is offered now (an old Admin) is held to the highest offered. */
+  const held = () => clampLevel(props.entry, own()) ?? own();
+  /** What the level lets it do: none under the lowest level offered, where it can do nothing until raised, and never
+      "Reads only" under the one level "Read-only", which says it twice. */
+  const lines = () => {
+    if (rankOf(own()) < rankOf(held())) return [];
+    const words = permissionsFor(wayOf(props.entry, props.p), held());
+    if (words.length) return words;
+    return offered().length === 1 && held() === "read_only" ? [] : [CAN[held()]];
+  };
   return (
     <LSection name="Can do" id="int-can">
       <LRows label="Can do">
@@ -485,7 +491,7 @@ function CanDo(props: { entry: Entry; p: ProfileRow; places: readonly PlaceRef[]
       <Show when={limited().length}>
         <p class="um-int-say um-int-after">{`Held lower in ${said(limited().map((pl) => pl.name))}. Change it under Access.`}</p>
       </Show>
-      <Scopes lines={lines()} code={lines().every((l) => RAW.test(l))} label={`What ${lowLevel(own())} lets it do`} />
+      <Scopes lines={lines()} label={`What ${lowLevel(held())} lets it do`} />
       <Show when={lower().length && free().length}>
         <LActs>
           <Menu

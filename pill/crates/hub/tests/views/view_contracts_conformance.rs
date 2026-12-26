@@ -345,6 +345,11 @@ struct World {
 }
 
 async fn world(name: &str) -> World {
+    world_told(name, None).await
+}
+
+/// [`world`], its hub offering `features` too.
+async fn world_told(name: &str, features: Option<&str>) -> World {
     let t0 = 1_900_000_000_000;
     let scratch = Scratch::new(name);
     let data = scratch.dir.join("hub");
@@ -353,6 +358,7 @@ async fn world(name: &str) -> World {
     let mut config = Config::at(&data);
     config.tick_ms = 50;
     config.clients = Some("127.0.0.1:0".into());
+    config.features_override = features.map(str::to_owned);
     let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
     let bea_id: MemberId = IdGen::new().id(2);
     {
@@ -2098,6 +2104,86 @@ async fn a_refresh_trigger_runs_while_a_lease_reads_it_and_tells_its_leases_to_l
     read(&mut w.ana, "view_contract.close", json!({ "lease": again }));
     read(&mut w.ana, "view_contract.close", json!({ "lease": second }));
     studio.until("the refresh watch stopped", |f| if let HubFrame::RoutineWatchSync(sync) = f { refresh_watch(sync, "issues.created").is_none().then_some(()) } else { None }).await;
+}
+
+/// A View and a thread's live subscription on one trigger: one watcher,
+/// under the View's own id; each event tells the View to list again, and the
+/// thread of those its filter matches. Whoever leaves, the other goes on from
+/// where it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_view_and_a_subscription_share_one_watcher_and_each_goes_on_without_the_other() {
+    use pill_proto::integrations_exec::{INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_SANDBOX_FEATURE};
+    use pill_proto::wire::{HubFrame, NodeFrame, RoutineWatchEventFrame, RoutineWatchSpec, CAP_ROUTINE_SCRIPTS, WIRE_FEATURES};
+    let mut w = world_told("vc-conf-shared", Some("integration_subscriptions")).await;
+    let launch = w.launch.clone();
+    connect(&mut w, "github", "admin", json!({ "kind": "project", "project": launch }), "standard").await;
+    let features: Vec<&str> = WIRE_FEATURES.iter().copied().chain([CAP_ROUTINE_SCRIPTS, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE]).collect();
+    let mut studio = match StandIn::hello_full(&format!("ws://{}", w.hub.node_address()), w.studio.as_str(), "the-key-of-the-studio", None, false, &features).await {
+        Greeted::Welcomed(node, _) => node,
+        Greeted::Refused(why) => panic!("not welcomed: {why}"),
+    };
+    let token = "a-token-for-anas-laptop";
+    w.ana.created("device.pair", json!({ "name": "Ana's laptop", "public_key": pill_hub::keys::digest(token) }));
+    let feed = w.hub.clients.as_ref().expect("listening for clients").address();
+    let mut line = Line::dial(feed, token).await;
+    async fn watch(studio: &mut StandIn, what: &str, wanted: impl Fn(&RoutineWatchSpec) -> bool) -> RoutineWatchSpec {
+        studio
+            .until(what, |f| match f {
+                HubFrame::RoutineWatchSync(sync) => match sync.watches.as_slice() {
+                    [one] if wanted(one) => Some(one.clone()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .await
+    }
+    async fn called(w: &World, thread: &ThreadId, call: &str, tool: &str, args: Value) -> Value {
+        let (content, error) = Box::pin(w.hub.tools.call_as_thread(thread, call, tool, args)).await;
+        assert_eq!(error, None, "{tool}");
+        serde_json::from_str(&content).unwrap()
+    }
+    let shared = |spec: &RoutineWatchSpec| spec.integration.as_ref().unwrap().shared;
+    let from = |spec: &RoutineWatchSpec| spec.integration.as_ref().unwrap().adopt.iter().map(|from| from.routine.clone()).collect::<Vec<_>>();
+
+    let page = publish(&mut w, Some(&launch), "work", "read_only");
+    let lease = bound(&mut w, &page, "GitHub", "read_only").await;
+    let view = watch(&mut studio, "the View's own", |_| true).await;
+    assert!(!shared(&view));
+    let thread = ThreadId::parse(&w.ana.created("thread.create", json!({ "title": "Waits", "project": launch, "harness": "a-harness", "target": format!("node:{}", w.studio) }))).unwrap();
+    let filter = json!({ "clauses": [{ "field": "author.login", "op": "eq", "value": "octo" }] });
+    let made = called(&w, &thread, "c1", "integration_subscribe", json!({ "integration": "github", "trigger": "issues.created", "filter": filter })).await;
+    let both = watch(&mut studio, "one for both", shared).await;
+    assert_eq!(both.routine, view.routine, "under the View's own id");
+
+    let event = |spec: &RoutineWatchSpec, seq: u64, author: &str| {
+        let said = pill_proto::normalize_trigger_event("github", "work", "issues.created", None, Some("url"), json!({ "url": format!("u{seq}"), "title": CANARY, "author": { "login": author } }), 1);
+        NodeFrame::RoutineWatchEvent(RoutineWatchEventFrame { routine: spec.routine.clone(), fingerprint: spec.fingerprint.clone(), instance: 1, seq, at: 1_900_000_000_000, payloads: vec![said.line()], dropped: 0 })
+    };
+    for (seq, author) in [(1, "eve"), (2, "octo")] {
+        studio.send(&event(&both, seq, author)).await;
+        line.until("the View told to list again", |frame| match frame {
+            pill_proto::client::FeedFrame::ViewContractChanged(changed) if changed.kind == pill_proto::view_contracts::ViewContractChange::Invalidate => Some(()),
+            _ => None,
+        })
+        .await;
+    }
+    w.hub.settle().await;
+    let taken = |read: &Value| read["subscriptions"][0]["event_count"].as_u64();
+    assert_eq!(taken(&called(&w, &thread, "c2", "integration_subscriptions", json!({})).await), Some(1), "octo's alone");
+
+    // The View closed: the subscription goes on from where it was.
+    read(&mut w.ana, "view_contract.close", json!({ "lease": lease }));
+    let left = watch(&mut studio, "the subscription's alone", |s| s.routine != view.routine).await;
+    assert_eq!((shared(&left), from(&left)), (true, vec![view.routine.to_string()]));
+    studio.send(&event(&left, 3, "octo")).await;
+    // Opened again beside it, and then alone: its own id again.
+    let v = version(&w.hub, &page).await;
+    read(&mut w.ana, "view_contract.open", json!({ "page": page, "version": v }));
+    w.hub.settle().await;
+    assert_eq!(taken(&called(&w, &thread, "c3", "integration_subscriptions", json!({})).await), Some(2));
+    called(&w, &thread, "c4", "integration_unsubscribe", json!({ "subscription_id": made["subscription_id"] })).await;
+    let alone = watch(&mut studio, "the View's own again", |s| s.routine == view.routine).await;
+    assert!(!shared(&alone) && from(&alone).last() == Some(&left.routine.to_string()), "{:?}", from(&alone));
 }
 
 impl Line {

@@ -308,7 +308,7 @@ function sayRun(r: SettleRun): void {
           items: plan.rows.map((t) => ({
             label: t.title,
             actions: [
-              { label: "Open", primary: true, run: () => openThread(t.id, t.project) },
+              { label: "Open", primary: true, run: () => openThread(t.id, t.project, { under: null }) },
               { label: "Restore", keepOpen: true, run: () => restoreOne(r, t) },
             ],
           })),
@@ -462,7 +462,7 @@ export function snoozeSaid(threads: string[], until: number, name?: string): voi
     id,
     text: `Snoozed until ${wakeLabel(until)}`,
     subtitle: settledTitle(name || titleOf(one.id)),
-    actions: [...(inside ? [] : [{ label: "Open thread", phoneLabel: "Thread", run: () => openThread(one.id, one.project) }]), undo],
+    actions: [...(inside ? [] : [{ label: "Open thread", phoneLabel: "Thread", run: () => openThread(one.id, one.project, { under: null }) }]), undo],
   });
   sayRefused(run, id, fault);
 }

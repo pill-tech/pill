@@ -15,7 +15,7 @@ import type { ListSpec, MemberUiPrefsPatch, Row, SearchCategory, ThreadSearchHit
 import { Command, CommandGroup, CommandGroupLabel, CommandInput, CommandItem, CommandList } from "@ui-sdk/solid/command";
 import { Dialog, DialogBackdrop, DialogContent, DialogTitle } from "@ui-sdk/solid/dialog";
 import { useModel } from "../model";
-import { type Place, type Screen, asJump, back, go, openThread, phone, place, settingsAt, taskPlace } from "../route";
+import { type Place, type Screen, asJump, back, canGoBack, canGoForwardHistory, go, goForward, openThread, phone, place, settingsAt, taskPlace } from "../route";
 import { lineReady, status, the, useListLoaded, usePage, usePicks, useRow, useRows, useRowsLoaded, workingSetActive } from "../sync";
 import { hasFeature } from "../features";
 import { toast } from "../kit/Toast";
@@ -160,6 +160,8 @@ const EFFECTS: Omit<PaletteEffects, "moveThread"> = {
   settleIdle: (project, exclude) => void settleIdleSaid(project, [...exclude, ...draftedThreads()]),
   newDiscussion: (project) => go({ project, screen: { kind: "new" } }),
   openSettings: (project) => go(project ? settingsAt("projects", project) : settingsAt()),
+  back: () => void back(),
+  forward: () => void goForward(),
   toast: (text) => void toast(text),
 };
 
@@ -798,6 +800,8 @@ export function Search(): JSX.Element {
       idle: open() && safetyReady() && hits.roles() && status()?.caughtUp ? idleThreads(picks.keys, picks.picked, { project: p.project, current: tid, roles: hits.roles(), claimed: hits.claimedThreads(), asked: askedThreads(), jobThreads: jobThreads(), wakeThreads: wakeThreads(), drafted: hasDraft, at: now() }) : [],
       apple,
       newShortcutWorks,
+      canBack: canGoBack(),
+      canForward: canGoForwardHistory(),
       vaultAdd: hasFeature("composer_superpowers") && vaultOwner(),
     };
   });

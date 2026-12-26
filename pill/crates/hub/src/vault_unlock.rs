@@ -1255,11 +1255,28 @@ impl WayIn {
     /// first: a move demotes the record before it lets the freeze go, so one
     /// of the two is always seen.
     pub(crate) fn vault_password_settable(&self) -> Result<(), Rejected> {
+        self.not_moving("the hub moved to another machine: this copy's Vault password is not changed")
+    }
+
+    /// Held while a secret of the Vault is written, or whose it is: both are
+    /// in `keys.db` alone, as the password is, so a write made as a move
+    /// copies that file would stay behind, and is refused as the password's
+    /// is ([`WayIn::vault_password_settable`]). A move waits for one that got
+    /// this far ([`Keys::vault_rekey`]). Taken under [`WayIn::one_secret`],
+    /// as an ask's secret takes it, and never twice over.
+    pub(crate) async fn vault_writing(&self) -> Result<tokio::sync::RwLockReadGuard<'_, ()>, Rejected> {
+        let writing = self.keys.vault_rekey.read().await;
+        self.not_moving("the hub moved to another machine: this copy's Vault is not changed")?;
+        Ok(writing)
+    }
+
+    /// Refused while the hub is copied for its move, and, with `moved`, after.
+    fn not_moving(&self, moved: &str) -> Result<(), Rejected> {
         if self.record.is_frozen() {
             return Err(crate::record::frozen_out());
         }
         if self.record.is_demoted() {
-            return Err(Rejected::not_allowed("the hub moved to another machine: this copy's Vault password is not changed"));
+            return Err(Rejected::not_allowed(moved));
         }
         Ok(())
     }
@@ -1478,7 +1495,7 @@ impl WayIn {
         let (uses, unowned) = crate::reads::secret_uses_of_work(&self.record, &self.keys, project).await.map_err(failed)?;
         let reached = match uses.get(secret) {
             Some(reached) => *reached,
-            None => unowned && !matches!(self.keys.secret_owner(secret), Some(crate::keys::SecretOwner::Project(_))),
+            None => unowned && !matches!(self.keys.secret_owner(secret), Some(crate::keys::SecretOwner::Project(_) | crate::keys::SecretOwner::Home)),
         };
         if !reached {
             return Err(Rejected::invalid(format!("nothing is kept under `{secret}` that this ask's project reaches")));
@@ -1553,12 +1570,13 @@ impl WayIn {
         if !self.keys.vault_lock_on() {
             return Err(Rejected::invalid(format!("{NOT_ON}: use the item as its grant says, or raise a `spend` or an `approve` naming it")));
         }
-        let (thread, assistant) = self.vault_asker(actor).await?;
+        let caller = self.vault_caller(actor).await?;
         let ws = self.record.read_fast(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.map_err(failed)?;
         for (secret, action) in asked {
-            let hidden = !assistant && ws.as_ref().is_some_and(|ws| ws.vault_policies.iter().any(|p| p.secret == secret && !p.allow_projects_list));
-            let action = self.vault_unlock_item(thread.as_ref(), secret, action, Some(hidden), ws.as_ref()).await?;
-            self.vault_unlock_used_outside_a_vm(thread.as_ref(), secret, action, ws.as_ref()).await?;
+            let thread = caller.thread.as_ref().map(|thread| &thread.id);
+            let hidden = self.kept_from(&caller, secret, ws.as_ref().and_then(|ws| ws.vault_policies.iter().find(|p| p.secret == secret)));
+            let action = self.vault_unlock_item(thread, secret, action, Some(hidden), ws.as_ref()).await?;
+            self.vault_unlock_used_outside_a_vm(thread, secret, action, ws.as_ref()).await?;
         }
         Ok(())
     }
@@ -2362,6 +2380,99 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// What is kept in `keys.db` alone is never written once a move copies
+    /// it: each command that keeps, changes or lets go of a secret, sent
+    /// before the freeze and overtaken by it or sent after, is refused with
+    /// nothing written, is good again once the copy is called off, and is
+    /// refused for good on the copy left behind.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_secret_is_not_written_while_a_move_copies_the_vault() {
+        let dir = scratch("move-secrets");
+        let clock = Arc::new(crate::ManualClock::at(NOW));
+        let mut config = crate::Config::at(dir.join("hub"));
+        config.features_override = Some("agent_vault_writes".into());
+        std::fs::create_dir_all(dir.join("hub")).unwrap();
+        let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock).await.unwrap();
+        let owner = Actor::Member { member: owner };
+        let sent = |by: &Actor, name: &'static str, args: serde_json::Value| {
+            let (way, by) = (hub.way.clone(), by.clone());
+            async move { way.send(by, None, name, args, vec![]).await }
+        };
+        let made = |applied: Applied| match applied.output {
+            Output::Created { row } => row.id,
+            other => panic!("{other:?}"),
+        };
+        sent(&owner, "harness.add", serde_json::json!({ "name": "a-harness", "version": "1" })).await.unwrap();
+        // Home's: a project opens on a setup discussion, whose turn no node
+        // here ever ends, and a move waits for every turn.
+        let thread = made(sent(&owner, "thread.create", serde_json::json!({ "title": "Keeps one", "harness": "a-harness" })).await.unwrap());
+        let agent = Actor::Thread { thread: ThreadId::parse(&thread).unwrap() };
+        let key = |name: &str, value: &str, replace: bool| serde_json::json!({ "name": name, "kind": "api_key", "value": value, "replace": replace });
+        sent(&agent, "secret.store", key("acme", "value-one", false)).await.unwrap();
+        sent(&agent, "secret.store", key("acme", "value-two", true)).await.unwrap();
+        sent(&owner, "secret.save", key("own", "value-own", false)).await.unwrap();
+
+        let now = || (["acme", "own", "new", "saved"].map(|name| (hub.keys.secret(name).map(|(value, version)| (value.to_string(), version)), hub.keys.secret_owner(name))), hub.keys.secret_history("acme").unwrap().len());
+        let commands = [
+            (&agent, "secret.store", key("new", "value-new", false)),
+            (&agent, "secret.store", key("acme", "value-three", true)),
+            (&owner, "secret.restore_version", serde_json::json!({ "name": "acme", "version": 1 })),
+            (&owner, "secret.set_owner", serde_json::json!({ "name": "acme", "owner": "workspace" })),
+            (&owner, "secret.save", key("saved", "value-saved", false)),
+            (&owner, "secret.delete", serde_json::json!({ "name": "own" })),
+        ];
+        let was = now();
+        for (by, name, args) in &commands {
+            // Overtaken: as far as the write, which the move holds off.
+            let copying = hub.keys.vault_rekey.write().await;
+            let asked = tokio::spawn(sent(by, name, args.clone()));
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            assert!(!asked.is_finished(), "the premise: {name} waits for the move");
+            hub.record.freeze(true).await;
+            drop(copying);
+            let refused = asked.await.unwrap().expect_err(name);
+            assert!(crate::record::is_frozen_out(&refused), "{name}: {refused:?}");
+            // Sent as it is copied.
+            let refused = sent(by, name, args.clone()).await.expect_err(name);
+            assert!(crate::record::is_frozen_out(&refused), "{name}: {refused:?}");
+            assert_eq!(now(), was, "{name} wrote nothing");
+            hub.record.freeze(false).await;
+        }
+        // The copy called off, each is done.
+        for (by, name, args) in &commands {
+            let before = now();
+            sent(by, name, args.clone()).await.unwrap_or_else(|why| panic!("{name}: {why:?}"));
+            assert_ne!(now(), before, "{name}");
+        }
+
+        // One being written is waited for, and once moved none is.
+        sent(&owner, "workspace.move_hub", serde_json::json!({ "dest": { "kind": "new", "mode": "standalone" } })).await.unwrap();
+        let writing = hub.way.vault_writing().await.unwrap();
+        let moved = {
+            let (record, keys, data, to, by) = (hub.record.clone(), hub.keys.clone(), dir.join("hub"), dir.join("snapshot"), owner.clone());
+            tokio::spawn(async move { crate::mobility::export(&record, &keys, None, &data, &to, &by, std::time::Duration::from_secs(5)).await })
+        };
+        for _ in 0..400 {
+            if hub.record.is_frozen() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(!moved.is_finished(), "copied once the secret is written: {:?}", moved.await);
+        assert!(hub.record.is_frozen(), "the premise: it waits with the record frozen");
+        drop(writing);
+        moved.await.unwrap().unwrap();
+        let was = now();
+        let refused = sent(&owner, "secret.set_owner", serde_json::json!({ "name": "acme", "owner": "home" })).await.unwrap_err();
+        assert!(refused.to_string().contains("moved to another machine"), "{refused:?}");
+        assert!(sent(&agent, "secret.store", key("acme", "value-four", true)).await.is_err());
+        assert_eq!(now(), was);
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// A caller gone while its password is hashed frees its slot only once
     /// the hash is done.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2580,13 +2691,13 @@ mod tests {
         ] {
             let was = hub.keys.vault_lock_row().unwrap().unwrap().lock_gen;
             let answering = hub.keys.vault_rekey.read().await;
-            let held = hub.keys.sealed_row("ITEM").unwrap().unwrap();
+            let before = hub.keys.put_typed_secret_over("ITEM", "refused", NOW, None, &Default::default(), false, None).unwrap().unwrap();
             let (way, by) = (hub.way.clone(), Actor::Member { member: owner.clone() });
             let asked = tokio::spawn(async move { way.send(by, None, command, args, vec![]).await });
             // Its password is checked by then; the change is what waits.
             tokio::time::sleep(std::time::Duration::from_millis(300)).await;
             assert!(!asked.is_finished() && hub.keys.vault_lock_row().unwrap().is_some_and(|row| row.lock_gen == was), "{command}");
-            hub.keys.put_sealed_row_back("ITEM", &held).expect("the record refused the answer");
+            assert!(hub.keys.undo_write("ITEM", &before).expect("the record refused the answer"));
             drop(answering);
             asked.await.unwrap().unwrap_or_else(|err| panic!("{command}: {err:?}"));
         }

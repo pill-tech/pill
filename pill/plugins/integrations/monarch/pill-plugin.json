@@ -78,6 +78,10 @@
   },
   "auth": {
     "flow": "remote_mcp_oauth",
+    "permissions": {
+      "read_only": ["Read accounts, balances and net worth", "Read transactions, budgets and cash flow", "Read investments"],
+      "standard": ["Read accounts, transactions, budgets and investments", "Categorize, tag and change transactions", "Create and change transaction rules"]
+    },
     "remote_mcp_oauth": {
       "scopes": {
         "read_only": [

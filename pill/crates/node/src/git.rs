@@ -93,6 +93,9 @@ pub(crate) fn find(command: &str, places: &[String]) -> Option<PathBuf> {
 /// of named groups per match.
 async fn probe(path: &Path, probe: &CliProbe, host: Option<&str>, cwd: Option<&Path>) -> Result<Vec<BTreeMap<String, String>>, String> {
     let pattern = Regex::new(&probe.pattern).map_err(|err| format!("the pattern {:?} is not one: {err}", probe.pattern))?;
+    if let Some(why) = never_filled("host", host) {
+        return Err(why);
+    }
     let args: Vec<String> = probe.args.iter().map(|arg| fill(arg, host, None, None)).collect();
     let (_, out, err) = run(path, &args, cwd).await?;
     let said = format!("{out}\n{err}");
@@ -101,6 +104,18 @@ async fn probe(path: &Path, probe: &CliProbe, host: Option<&str>, cwd: Option<&P
         .captures_iter(&said)
         .map(|caps| names.iter().filter_map(|name| caps.name(name).map(|m| ((*name).to_owned(), m.as_str().to_owned()))).collect())
         .collect())
+}
+
+/// Why `value` is not put in a forge tool's arguments as its `what`, if it is
+/// not: read as an option (`-...`), it would say more than which host,
+/// repository or pull request is asked about, and none of them has a control
+/// character in it.
+fn never_filled(what: &str, value: Option<&str>) -> Option<String> {
+    let value = value?;
+    if value.trim_start().starts_with('-') {
+        return Some(format!("a {what} never starts with `-`: the forge's tool was not asked"));
+    }
+    value.chars().any(char::is_control).then(|| format!("a {what} never has a control character in it: the forge's tool was not asked"))
 }
 
 fn fill(arg: &str, host: Option<&str>, pr: Option<&str>, repo: Option<&str>) -> String {
@@ -152,7 +167,9 @@ async fn git_run_with(git: &Path, args: &[String], cwd: Option<&Path>, env: &[(&
 
 /// [`git_run`], with both.
 async fn git_env_timeout(git: &Path, args: &[String], cwd: Option<&Path>, env: &[(&str, &str)], wait: Duration) -> Result<(bool, String, String), String> {
-    let Some(dir) = cwd else { return run_env_timeout(git, args, cwd, env, wait).await };
+    // In no folder, there is no repository to be kept from; what this
+    // process's own variables name (an `ssh`, a setting) is no more git's.
+    let Some(dir) = cwd else { return run_held(git, args, None, &no_ambient(), env, wait).await };
     let held = {
         let (git, dir, args) = (git.to_path_buf(), dir.to_path_buf(), args.to_vec());
         blocking(move || pill_git_confine::hold(&git, &dir, &args)).await??
@@ -167,6 +184,12 @@ async fn git_env_timeout(git: &Path, args: &[String], cwd: Option<&Path>, env: &
     let finished = blocking(move || held.finish(&said)).await?;
     let (ok, out) = ran?;
     Ok((ok, out, finished?))
+}
+
+/// This process's own variables that name a program or a setting for git,
+/// each taken away ([`pill_git_confine::AMBIENT_VARS`]).
+fn no_ambient() -> Vec<(&'static str, Option<std::ffi::OsString>)> {
+    pill_git_confine::AMBIENT_VARS.iter().map(|var| (*var, None)).collect()
 }
 
 /// Runs a command with no input, `env` set for it alone, given `wait` to
@@ -724,7 +747,7 @@ fn run_sync_timeout<S: AsRef<std::ffi::OsStr>>(path: &Path, args: &[S], cwd: Opt
 
 /// [`git_run`] for a caller off the async workers.
 fn git_sync_timeout(git: &Path, args: &[String], cwd: Option<&Path>, env: &[(&str, &str)], wait: Duration) -> Result<(bool, String, String), String> {
-    let Some(dir) = cwd else { return run_sync_timeout(git, args, cwd, &[], env, wait) };
+    let Some(dir) = cwd else { return run_sync_timeout(git, args, cwd, &no_ambient(), env, wait) };
     let held = pill_git_confine::hold(git, dir, args)?;
     // (Not answered in time, it is finished as `held` goes.)
     let (ok, out, err) = run_sync_timeout(git, &held.args, cwd, &held.env, env, wait)?;
@@ -1453,6 +1476,12 @@ pub(crate) async fn in_checkout(folder: &Path) -> Result<bool, String> {
         return Err(format!("{} is not a folder on this machine", folder.display()));
     }
     let git = find("git", &[]).ok_or("git is not on this node")?;
+    // In no repository, as the disk alone says (a thread's own folder, every
+    // turn of it): git would only say so too, and is not started for it.
+    let at = folder.to_path_buf();
+    if blocking(move || surely_no_repository(&at)).await? {
+        return Ok(false);
+    }
     // In the C locale, so "not a git repository" reads the same in any
     // language git speaks.
     let (ok, out, err) = git_run_with(&git, &["rev-parse".to_owned(), "--is-inside-work-tree".to_owned()], Some(folder), C_LOCALE).await?;
@@ -1462,6 +1491,20 @@ pub(crate) async fn in_checkout(folder: &Path) -> Result<bool, String> {
         (false, _) if not_a_repository(&err) => false,
         (false, _) => return Err(format!("{}: {}", folder.display(), last_words(&err, &out))),
     })
+}
+
+/// Whether git, looking from `folder` up, would surely find no repository:
+/// neither `folder` nor any folder above it, where they really are, holds
+/// anything named `.git` (a checkout's, or a worktree's file) or `HEAD` (a
+/// bare repository's, or inside a `.git`). A few looks at the disk. False
+/// wherever that cannot be told (a folder that cannot be read, a repository
+/// named in this process's own variables): git is asked then.
+fn surely_no_repository(folder: &Path) -> bool {
+    if ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"].iter().any(|var| std::env::var_os(var).is_some()) {
+        return false;
+    }
+    let Ok(real) = std::fs::canonicalize(folder) else { return false };
+    real.ancestors().all(|at| [".git", "HEAD"].iter().all(|name| at.join(name).symlink_metadata().is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)))
 }
 
 /// The locale git's words are read in: its own, untranslated.
@@ -1509,6 +1552,12 @@ pub async fn forge_call(order: &ForgeOrder) -> ForgeFrame {
     let Some(call) = order.cli.calls.get(&order.call) else {
         return ForgeFrame { error: Some(format!("{} has no `{}` call in its settings", order.cli.cli, order.call)), ..base };
     };
+    // Checked here too, whoever the hub had them from: a remote's address is
+    // the repository's own word.
+    let given = [("host", order.host.as_deref()), ("repository", order.slug.as_deref()), ("pull request", Some(order.pr.as_str())), ("folder", Some(order.repo.as_str()))];
+    if let Some(why) = given.into_iter().find_map(|(what, value)| never_filled(what, value)) {
+        return ForgeFrame { error: Some(why), ..base };
+    }
     let Some(path) = find(&order.cli.cli, &order.cli.places) else {
         return ForgeFrame { error: Some(format!("{} is not on this machine", order.cli.cli)), ..base };
     };
@@ -1601,10 +1650,74 @@ mod tests {
         assert_eq!(in_checkout(&repo).await, Ok(true));
         assert_eq!(in_checkout(&repo.join("sub")).await, Ok(true), "a folder under a checkout is in it");
         assert_eq!(in_checkout(&repo.join(".git")).await, Ok(false), "inside `.git` is no working tree");
+        // Told from the disk alone only where there is surely none: never in
+        // a checkout, under one, inside its `.git`, in a worktree (whose
+        // `.git` is a file), in a bare repository, or through a link to one.
+        if !inside {
+            assert!(surely_no_repository(&plain), "git is not asked of a plain folder");
+        }
+        let (tree, bare) = (root.join("tree"), root.join("bare.git"));
+        std::fs::create_dir_all(&tree).unwrap();
+        std::fs::write(tree.join(".git"), "gitdir: elsewhere\n").unwrap();
+        let (ok, _, err) = run(&git, &["init".to_owned(), "-q".to_owned(), "--bare".to_owned(), bare.to_string_lossy().into_owned()], Some(&root)).await.unwrap();
+        assert!(ok, "{err}");
+        for at in [repo.clone(), repo.join("sub"), repo.join(".git"), tree, bare.clone(), bare.join("refs"), plain.join("gone")] {
+            assert!(!surely_no_repository(&at), "{}", at.display());
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(repo.join("sub"), plain.join("linked")).unwrap();
+            assert!(!surely_no_repository(&plain.join("linked")));
+            assert_eq!(in_checkout(&plain.join("linked")).await, Ok(true));
+        }
         let refused = in_checkout(&plain.join("gone")).await.unwrap_err();
         assert!(refused.contains("is not a folder on this machine"), "{refused}");
         assert!(not_a_repository("fatal: not a git repository (or any of the parent directories): .git"));
         assert!(!not_a_repository("fatal: detected dubious ownership in repository"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// What a repository's remote or a pull request says is never read as an
+    /// option of the forge's tool, which is not run for it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_forges_tool_is_never_given_an_option_by_a_host_or_a_repository() {
+        use pill_proto::wire::{ForgeCall, ForgeCli};
+        let root = std::env::temp_dir().join(format!("pill-forge-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let (tool, ran) = (root.join("forge"), root.join("ran"));
+        crate::test_files::write_executable(&tool, format!("#!/bin/sh\ntouch '{}'\nprintf '{{\"title\":\"%s\"}}' \"$2\"", ran.display()));
+        let call = ForgeCall { args: vec!["view".into(), "{host}/{slug}#{pr}".into()], fields: [("title".to_owned(), "title".to_owned())].into(), ..ForgeCall::default() };
+        let order = ForgeOrder {
+            id: "f".into(),
+            cli: ForgeCli { cli: tool.to_string_lossy().into_owned(), calls: [("pr".to_owned(), call)].into(), ..ForgeCli::default() },
+            call: "pr".into(),
+            repo: root.to_string_lossy().into_owned(),
+            pr: "7".into(),
+            host: Some("forge.invalid:3000".into()),
+            slug: Some("someone/my-app".into()),
+        };
+        let bad: [fn(&mut ForgeOrder); 8] = [
+            |order| order.host = Some("--hostname=evil.invalid".into()),
+            |order| order.host = Some(" -h".into()),
+            |order| order.host = Some("forge.invalid\n--repo".into()),
+            |order| order.slug = Some("--web".into()),
+            |order| order.slug = Some("someone/app\0".into()),
+            |order| order.slug = Some("someone/\u{1b}[2J".into()),
+            |order| order.pr = "--web".into(),
+            |order| order.repo = "-x".into(),
+        ];
+        for (n, spoil) in bad.into_iter().enumerate() {
+            let mut spoilt = order.clone();
+            spoil(&mut spoilt);
+            let said = forge_call(&spoilt).await;
+            assert!(said.error.is_some_and(|why| why.contains("was not asked")) && said.items.is_empty(), "{n}");
+            assert!(!ran.exists(), "{n}: the tool was run");
+        }
+        let said = forge_call(&order).await;
+        assert_eq!(said.error, None);
+        assert_eq!(said.items[0]["title"], "forge.invalid:3000/someone/my-app#7");
+        assert!(ran.exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 

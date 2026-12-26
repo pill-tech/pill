@@ -27,7 +27,8 @@ const SECRET: &str = "a-webhook-secret";
 const LINE: &str = "Example line";
 
 /// The legacy webhook fixture, copied: each send written down as a line of `sent.jsonl`
-/// in its data folder, its files held to 2 MiB.
+/// in its data folder, the bytes of each file it was handed as `sent` (the
+/// copy it reads is gone once it answers), its files held to 2 MiB.
 fn package(dir: &Path) -> PathBuf {
     let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugin/tests/fixtures/webhook-channel");
     let to = dir.join("example-channel");
@@ -36,11 +37,11 @@ fn package(dir: &Path) -> PathBuf {
     let main = std::fs::read_to_string(from.join("main.mjs")).unwrap();
     let writes_down = main.replacen(
         "    const id = `example-${Date.now()}`;",
-        "    appendFileSync(`${config.data_dir}/sent.jsonl`, JSON.stringify({ to, parts }) + \"\\n\");\n    const id = `example-${Date.now()}`;",
+        "    appendFileSync(`${config.data_dir}/sent.jsonl`, JSON.stringify({ to, parts: parts.map((part) => (part.path ? { ...part, sent: readFileSync(part.path).toString(\"base64\") } : part)) }) + \"\\n\");\n    const id = `example-${Date.now()}`;",
         1,
     );
     let writes_down = writes_down.replacen("import { createWriteStream,", "import { appendFileSync, createWriteStream,", 1);
-    assert_eq!(writes_down.matches("sent.jsonl`, JSON.stringify({ to, parts })").count(), 1, "the fixture's send was patched");
+    assert_eq!(writes_down.matches("sent.jsonl`, JSON.stringify({ to, parts:").count(), 1, "the fixture's send was patched");
     std::fs::write(to.join("main.mjs"), writes_down).unwrap();
     let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(from.join("pill-plugin.json")).unwrap()).unwrap();
     for field in manifest["auth"].as_array_mut().unwrap() {
@@ -65,6 +66,12 @@ fn post(address: &str, path: &str, secret: &str, body: &Value) -> u16 {
     let mut answer = String::new();
     let _ = stream.read_to_string(&mut answer);
     answer.split_whitespace().nth(1).and_then(|code| code.parse().ok()).unwrap_or(0)
+}
+
+/// The bytes of a file the plugin was handed to send.
+fn sent_bytes(file: &Value) -> Vec<u8> {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.decode(file["sent"].as_str().unwrap_or_else(|| panic!("read by the plugin: {file}"))).unwrap()
 }
 
 /// The files the plugin was asked to send, in order.
@@ -200,9 +207,10 @@ async fn a_thread_sends_its_own_files_and_the_pictures_drawn_for_it() {
     let files = files_sent(&hub.data);
     assert_eq!(files.len(), 1, "{files:?}");
     assert_eq!((&files[0]["kind"], &files[0]["mime"]), (&json!("image"), &json!("image/png")), "{files:?}");
-    let kept = files[0]["path"].as_str().unwrap();
-    assert!(Path::new(kept).starts_with(hub.data.join("uploads")) || std::fs::canonicalize(kept).unwrap().starts_with(std::fs::canonicalize(hub.data.join("uploads")).unwrap()), "{kept}");
-    assert_eq!(std::fs::read(kept).unwrap(), chart, "what went is what was read");
+    // Never the kept file itself: a copy, gone once it was sent.
+    let handed = Path::new(files[0]["path"].as_str().unwrap());
+    assert!(handed.starts_with(hub.data.join(pill_plugin::host::HOST_FOLDER)) && !handed.exists(), "{}", handed.display());
+    assert_eq!(sent_bytes(&files[0]), chart, "what went is what was read");
     let owners: Vec<String> = std::fs::read_dir(hub.data.join("uploads").join(".index"))
         .unwrap()
         .flatten()
@@ -216,7 +224,7 @@ async fn a_thread_sends_its_own_files_and_the_pictures_drawn_for_it() {
         .unwrap()
         .flatten()
         .filter_map(|entry| entry.file_name().to_string_lossy().strip_suffix(".json").and_then(|name| pill_proto::AttachmentId::parse(name).ok()))
-        .find(|kept_id| pill_hub::attachments::recall(&uploads, kept_id).is_some_and(|meta| meta.path == kept))
+        .find(|kept_id| pill_hub::attachments::recall(&uploads, kept_id).is_some_and(|meta| std::fs::read(&meta.path).is_ok_and(|bytes| bytes == chart)))
         .expect("the file it read, kept by id");
     assert_eq!(pill_hub::attachments::made_in(&uploads, &kept_id).as_deref(), Some(id.as_str()), "noted as made in the thread that sent it");
 
@@ -279,7 +287,7 @@ async fn a_thread_sends_its_own_files_and_the_pictures_drawn_for_it() {
     let files = files_sent(&hub.data);
     assert_eq!(files.len(), 2, "{files:?}");
     assert_eq!(files[1]["mime"], "image/png");
-    assert!(std::fs::read(files[1]["path"].as_str().unwrap()).unwrap().starts_with(b"\x89PNG"));
+    assert!(sent_bytes(&files[1]).starts_with(b"\x89PNG"));
 
     // Across a sealed compartment's wall, which the owner's assistant does
     // not see: a kept file carried only into its project is refused as one
@@ -433,8 +441,8 @@ async fn a_thread_sends_its_own_files_and_the_pictures_drawn_for_it() {
     assert!(recall(&stores.uploads, &ids[1]).is_none(), "the next oldest went in its place");
     let files = files_sent(&hub.data);
     let last_two = &files[files.len() - 2..];
-    assert_eq!(std::fs::read(last_two[0]["path"].as_str().unwrap()).unwrap(), made(0), "the oldest went out as it was");
-    assert_eq!(std::fs::read(last_two[1]["path"].as_str().unwrap()).unwrap(), made(9_999));
+    assert_eq!(sent_bytes(&last_two[0]), made(0), "the oldest went out as it was");
+    assert_eq!(sent_bytes(&last_two[1]), made(9_999));
 
     // A file the member uploaded and sent on a channel is that
     // conversation's: made a wiki's picture after, it stays. One never

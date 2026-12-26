@@ -7,7 +7,7 @@
     "Self-hosted accounting",
     "pill-bigcapital"
   ],
-  "version": "0.1.0",
+  "version": "0.2.0",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -150,6 +150,58 @@
       "whoami"
     ]
   },
+  "triggers_policy": "enabled",
+  "triggers": [
+    {
+      "kind": "poll",
+      "id": "invoices.changed",
+      "name": "Invoice changed",
+      "description": "A sales invoice is made, edited, delivered, paid or deleted. It watches the newest 50. Needs a public https:// address on port 443: a tailnet or local one cannot be reached.",
+      "command_args": ["invoices", "list", "--page-size", "50"],
+      "poll_interval_secs": 600,
+      "dedupe_key": "id",
+      "items_path": "data",
+      "diff_fields": ["balance", "due_amount", "delivered_at", "updated_at"],
+      "filter_fields": ["change", "changed_fields", "current.due_amount", "previous.due_amount", "snapshot.customer_id", "snapshot.invoice_no", "snapshot.currency_code", "snapshot.is_overdue", "snapshot.is_fully_paid"],
+      "event_schema": {
+        "type": "object",
+        "required": ["previous", "current", "changed_fields", "snapshot"],
+        "properties": {
+          "change": { "enum": ["added", "changed", "removed"], "description": "What happened to it." },
+          "previous": { "type": ["object", "null"], "description": "The watched fields before; null for one that was not listed." },
+          "current": { "type": ["object", "null"], "description": "The watched fields now; null for one no longer listed." },
+          "changed_fields": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "snapshot": {
+            "type": ["object", "null"],
+            "description": "All of it now; null for one no longer listed.",
+            "properties": {
+              "id": { "type": "integer" },
+              "invoice_no": { "type": "string" },
+              "reference_no": { "type": "string" },
+              "customer_id": { "type": "integer" },
+              "invoice_date": { "type": "string" },
+              "due_date": { "type": "string" },
+              "currency_code": { "type": "string" },
+              "balance": { "type": "number", "description": "What was invoiced, before any payment." },
+              "payment_amount": { "type": "number" },
+              "due_amount": { "type": "number", "description": "What is still owed." },
+              "total": { "type": "number" },
+              "is_overdue": { "type": "boolean" },
+              "is_partially_paid": { "type": "boolean" },
+              "is_fully_paid": { "type": "boolean" },
+              "delivered_at": { "type": ["string", "null"] },
+              "created_at": { "type": "string" },
+              "updated_at": { "type": ["string", "null"] }
+            }
+          }
+        }
+      },
+      "filter_script_supported": true
+    }
+  ],
   "agent_hints": {
     "summary_line": "Bigcapital (self-hosted): accounts, statements, journals, invoices and bills as JSON; drafts at Standard.",
     "recommend_when": "Use when the member keeps their books in a Bigcapital they host themselves: read accounts, statements, journals, invoices and bills, or draft a balanced journal, invoice or bill. Not for QuickBooks, Xero, Zoho Books or plain-text Beancount books.",

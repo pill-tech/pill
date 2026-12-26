@@ -213,6 +213,100 @@ fn a_handoff_keeps_or_changes_the_source_and_drops_it_with_another_model() {
     assert_eq!(w.store.find::<Thread>(id.as_str()).unwrap().unwrap().source, None, "another model: the first source that serves it");
 }
 
+/// A source picked for a thread on the default model applies: the model and
+/// harness it runs on are its own from there. One refused chooses nothing.
+#[test]
+fn a_source_picked_on_an_inherited_model_applies() {
+    let mut w = World::new();
+    opencode_everywhere(&mut w);
+    w.ok(w.member(), Command::WorkspaceSetDefaultModel(serde_json::from_value(serde_json::json!({ "model": "claude-sonnet-4-6", "harness": "opencode" })).unwrap()));
+    let applied = w.ok(w.member(), Command::ThreadCreate(new_thread(None, "On the default")));
+    let id: ThreadId = made(&applied);
+    let row = |w: &World| w.store.find::<Thread>(id.as_str()).unwrap().unwrap();
+    let pinned = |w: &World| pill_proto::api::pinned_source(&row(w), None, Some("claude-sonnet-4-6"));
+    assert!(!row(&w).chosen);
+    let source = |to: &str| Command::ThreadHandoff(serde_json::from_value(serde_json::json!({ "thread": id, "source": to })).unwrap());
+    w.ok(w.member(), source("api:Router"));
+    let now = row(&w);
+    assert_eq!((now.chosen, now.model.as_deref(), now.harness.as_deref()), (true, Some("claude-sonnet-4-6"), Some("opencode")));
+    assert_eq!(pinned(&w).as_deref(), Some("api:Router"));
+    // Refused, it chooses nothing.
+    let other = w.ok(w.member(), Command::ThreadCreate(new_thread(None, "Another")));
+    let other: ThreadId = made(&other);
+    let bad = Command::ThreadHandoff(serde_json::from_value(serde_json::json!({ "thread": other, "source": "api:Moon" })).unwrap());
+    assert!(invalid(w.refused(w.member(), bad)).contains("does not run"));
+    assert!(!w.store.find::<Thread>(other.as_str()).unwrap().unwrap().chosen);
+}
+
+/// A role on OpenCode with no model runs it on OpenCode's own default. A
+/// source alone never puts the workspace's default, Claude Code's here, in
+/// its place: with no model of the thread's nor its role's it is refused, as
+/// a harness alone is. Once its role has a model, the source is checked
+/// against that one and applies to it.
+#[test]
+fn a_source_alone_never_takes_another_harness_default_model() {
+    let mut w = World::new();
+    opencode_everywhere(&mut w);
+    w.harness("claude-code");
+    sign_in(&mut w, "Claude", "anthropic", "messages", &["claude-opus-5-5"]);
+    w.ok(w.member(), Command::WorkspaceSetDefaultModel(serde_json::from_value(serde_json::json!({ "model": "claude-opus-5-5", "harness": "claude-code" })).unwrap()));
+    let project = w.project("Open work");
+    let role = w.role("Open", |r| {
+        r.scope = Scope::Project { project: project.clone() };
+        r.harness = Some("opencode".into());
+    });
+    let id = w.thread_in(&project, &role, "On OpenCode's own default");
+    let row = |w: &World| w.store.find::<Thread>(id.as_str()).unwrap().unwrap();
+    let before = row(&w);
+    assert_eq!((before.model.as_deref(), before.harness.as_deref(), before.chosen), (None, Some("opencode"), false));
+    let source = |to: &str| Command::ThreadHandoff(serde_json::from_value(serde_json::json!({ "thread": id, "source": to })).unwrap());
+    for to in ["account", "pill_router", "api:Router"] {
+        let refused = invalid(w.refused(w.member(), source(to)));
+        assert!(refused.contains("name the model with its harness"), "{to}: {refused}");
+        assert_eq!(row(&w), before, "{to}: nothing moved");
+    }
+    // Its role's model, once it has one: Moon does not run it, Router does.
+    w.ok(w.member(), Command::RoleUpdate(serde_json::from_value(serde_json::json!({ "role": role, "model": "claude-sonnet-4-6", "harness": "opencode" })).unwrap()));
+    assert!(invalid(w.refused(w.member(), source("api:Moon"))).contains("does not run"));
+    w.ok(w.member(), source("api:Router"));
+    let now = row(&w);
+    assert_eq!((now.model.as_deref(), now.harness.as_deref(), now.source.as_deref()), (Some("claude-sonnet-4-6"), Some("opencode"), Some("api:Router")));
+    assert_eq!(pill_proto::api::pinned_source(&now, None, Some("claude-sonnet-4-6")).as_deref(), Some("api:Router"));
+}
+
+/// A new project's Hive and workhorse start on the source chosen with their
+/// model: on the role as it is made, so its first turn runs there. One the
+/// harness does not run on, or that does not run the model, makes nothing.
+#[test]
+fn a_new_projects_roles_start_on_the_source_chosen_for_their_model() {
+    let mut w = World::new();
+    opencode_everywhere(&mut w);
+    let on = |model: &str, harness: Option<&str>, source: Option<&str>| {
+        Some(RoleModel { model: model.into(), harness: harness.map(str::to_owned), effort: None, speed: None, source: source.map(str::to_owned) })
+    };
+    let create = |name: &str, hive: Option<RoleModel>, workhorse: Option<RoleModel>| {
+        Command::ProjectCreate(ProjectCreate { id: None, name: name.into(), icon: None, description: None, metadata: None, setup_thread: None, rank: None, hive, workhorse })
+    };
+    let applied = w.ok(w.member(), create("Launch", on("claude-sonnet-4-6", Some("opencode"), Some("api:Router")), on("claude-sonnet-4-6", Some("opencode"), None)));
+    let project: ProjectId = made(&applied);
+    let source = |w: &World, kind| w.store.find::<Role>(w.project_role(&project, kind).as_str()).unwrap().unwrap().source;
+    assert_eq!(source(&w, ProjectRole::Hive).as_deref(), Some("api:Router"));
+    assert_eq!(source(&w, ProjectRole::Workhorse), None, "none chosen: the first that runs it");
+    let projects = w.store.all::<Project>().unwrap().len();
+    for (hive, says) in [
+        (on("claude-sonnet-4-6", Some("opencode"), Some("api:Nope")), "does not run on"),
+        (on("kimi-k3", Some("opencode"), Some("api:Router")), "does not run `kimi-k3`"),
+        (on("claude-sonnet-4-6", Some("opencode"), Some("somewhere")), "a source is"),
+    ] {
+        assert!(invalid(w.refused(w.member(), create("Not made", hive.clone(), None))).contains(says), "{says}");
+        assert!(invalid(w.refused(w.member(), create("Not made", None, hive))).contains(says), "the workhorse's too: {says}");
+    }
+    assert_eq!(w.store.all::<Project>().unwrap().len(), projects, "nothing is made on a refusal");
+    // Left out, it is not on the wire.
+    let bare = serde_json::to_value(on("m", None, None)).unwrap();
+    assert!(bare.get("source").is_none(), "{bare}");
+}
+
 #[test]
 fn each_source_keeps_its_models_through_sources_switched_off_and_on() {
     let mut w = World::new();

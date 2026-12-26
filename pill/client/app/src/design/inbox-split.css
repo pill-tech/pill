@@ -4,8 +4,7 @@
    (asks-focus.css, `le639.98`). Nothing between them but the one hairline the sidebar has too. */
 .bd .app.r27.ib-on{--ib-l:clamp(380px,34%,480px)}
 .bd .app.r27.ib-on>.main.akn{justify-self:start;box-sizing:border-box;width:var(--ib-l);border-inline-end:1px solid var(--u-rule)}
-/* Its own 16px sides: the frame's centring measures the whole main area, not this part of it. */
-.bd .app.r27.ib-on>.main.akv.akv{justify-self:end;box-sizing:border-box;width:calc(100% - var(--ib-l));padding-inline:16px}
+.bd .app.r27.ib-on>.main.akv.akv{justify-self:end;box-sizing:border-box;width:calc(100% - var(--ib-l))}
 /* The row whose ask or notice is open: the step's ground, as a sidebar's open row has. */
 .bd .app.r27.ib-on>.main.akn .akr.akr-op{background:var(--u-step)}
 /* A notice's file, and a project's letter, stand off it as they do off a hovered row (asks-focus.css). */
@@ -33,8 +32,9 @@
    row's end, where an ask's is. */
 .bd .app.r27.ib-on>.main.akn>.akn-l[data-pw] ul.al.akrl>li.akr.akno{grid-template-columns:minmax(0,1fr) 6px var(--u-tap);column-gap:0}
 .bd .app.r27.ib-on>.main.akn>.akn-l[data-pw] ul.al.akrl>li.akr.akno>.ar.akno-face{grid-template-columns:20px minmax(0,1fr) auto;grid-template-areas:"pi body body" ". who at"}
-/* What is open starts at the pane's own edge, a notice as an ask. */
-.bd .app.r27.ib-on>.main.akv.akv>*{box-sizing:border-box;width:100%;max-width:752px;margin-inline:0;justify-self:start}
+/* What is open holds the column it has on a page of its own (ask-view.css): 752px at most, 16px in, in the middle of its
+   pane. An ask, a secret and a notice so start on one line however wide the pane, and what their foot holds stands in the
+   middle of the bar that runs under them. No column of its own here; Close's mark stands on that column's edge. */
 .bd .app.r27.ib-on>.main.akv .akv-x{margin-inline-start:-8px}
 /* Under a finger Close is its 44 too, as the stepper beside it is (asks-focus.css): its mark still on the column's edge,
    and the head one height with a stepper or without, so a title never moves from one opened to the next. */

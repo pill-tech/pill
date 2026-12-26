@@ -163,7 +163,8 @@ test("the stylesheet: nothing moves but with motion asked for, and only on the c
   const flat = inside.replace(/@(?:media|starting-style)[^{]*\{/g, "");
   for (const [, sel] of flat.matchAll(/(?<=^|[};])\s*([^{}@;]+)\{/g)) for (const s of splitTop(sel)) assert.match(s.trim(), /^(?::root|html\[data-u-at="phone"\]):not\(\[data-u-still\]\) /, s.trim());
   // `box-shadow`: the hover lift's shade (pointer-hover.css, a trackpad on an iPad), said again beside the press.
-  const FREE = new Set(["none", "transform", "translate", "scale", "opacity", "background-color", "color", "fill", "box-shadow"]);
+  // `border-color`: the ring round the dock's Health dot, which takes the colour of the pill under it.
+  const FREE = new Set(["none", "transform", "translate", "scale", "opacity", "background-color", "border-color", "color", "fill", "box-shadow"]);
   // One rule is not this sheet's own motion: a swiped row's face makes its room as settle-touch.css says (below). And one
   // small dot goes by its place, since a transform knows no start or end: the kit's switch's knob, and its stretch
   // (`KNOB`): that one property, on those two alone, and the rest of what they say held as everything else is.

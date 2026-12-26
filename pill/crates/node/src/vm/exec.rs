@@ -28,13 +28,19 @@ use super::af_unix::{ReadHalf, Stream};
 use super::egress::NO_CREDENTIAL;
 
 /// Listens on the exec socket, serving each command: this user's alone, by
-/// the socket's own mode on Unix, by its folder's access list on Windows.
+/// its folder, owner only before the socket is there (`0700` on Unix, its
+/// access list on Windows), and on Unix by the socket's own mode and who the
+/// system says is calling too.
 pub fn serve(manager: Arc<VmManager>) -> anyhow::Result<()> {
     let path = manager.exec_socket();
     super::driver::socket_fits(&path)?;
     let dir = path.parent().expect("a parent");
+    // (Where it really is: a person may keep it on another disk, by a link.)
     #[cfg(unix)]
-    std::fs::create_dir_all(dir)?;
+    {
+        std::fs::create_dir_all(dir)?;
+        super::af_unix::private_dir(&dir.canonicalize()?)?;
+    }
     #[cfg(not(unix))]
     super::af_unix::private_dir(dir)?;
     // One a killed run left. What cannot be removed, the bind refuses.
@@ -49,6 +55,10 @@ pub fn serve(manager: Arc<VmManager>) -> anyhow::Result<()> {
         loop {
             match listener.accept().await {
                 Ok((stream, _)) => {
+                    if !super::af_unix::is_own_user(&stream) {
+                        tracing::warn!("another user's process called the VM's exec socket: refused");
+                        continue;
+                    }
                     let manager = manager.clone();
                     tokio::spawn(async move { one(&manager, stream, CALLER_GONE_GRACE).await });
                 }
@@ -2485,8 +2495,20 @@ mod tests {
         let manager = VmManager::new(&data, Arc::new(super::super::NoDriver), Arc::new(super::super::config::SystemClock), "pill-node".into());
         let socket = manager.exec_socket();
         std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+        // One others may enter, as an earlier node made it.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(socket.parent().unwrap(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         drop(super::super::af_unix::bind(&socket).unwrap());
         serve(manager.clone()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+            assert_eq!((mode(socket.parent().unwrap()), mode(&socket)), (0o700, 0o600));
+        }
         #[cfg(windows)]
         {
             use pill_platform::storage::{OsStorage, PrivateStorage};

@@ -7,6 +7,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod agent_vault_writes;
 mod cards_relay;
 mod cards_tools;
 mod download_links_relay;

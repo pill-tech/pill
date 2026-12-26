@@ -330,6 +330,18 @@ pub fn beside_hub(name: &str) -> PathBuf {
 /// the test's own process has.
 pub const FULL_SURFACE: (&str, &str) = ("PILL_HUB_TOOL_SURFACE", "full");
 
+/// What lets a hub of a test's take from its command socket what asks for a
+/// paired device once one is paired (`socket::asks_a_device`): a second
+/// device, another link, the last one revoked, an ask answered. A test whose
+/// subject is any of those starts its hub with it, and one about the refusal
+/// itself never does (`local_key_gate`).
+pub const DEMO_SEATS: (&str, &str) = ("PILL_HUB_DEMO_SEATS", "1");
+
+/// [`DEMO_SEATS`] for a hub in this process, before it starts.
+pub fn demo_seats() {
+    std::env::set_var(DEMO_SEATS.0, DEMO_SEATS.1);
+}
+
 pub struct HubProcess {
     child: Option<Child>,
     /// The hub's folder.
@@ -1369,6 +1381,7 @@ impl StandIn {
             arch: None,
             update: None,
             tool_catalogs: Vec::new(),
+            threads_dir: None,
             wire: WIRE_VERSION,
             min_version: None,
             max_version: None,

@@ -86,7 +86,7 @@ fn launch_with_role(w: &mut World) -> (ProjectId, ThreadId, RoleId) {
 }
 
 fn mark(key: &str, status: CheckInEfficiencyStatus, note: &str) -> CheckInEfficiencyMarkInput {
-    CheckInEfficiencyMarkInput { key: key.into(), status, note: note.into() }
+    CheckInEfficiencyMarkInput { key: key.into(), status, note: note.into(), expires_at: (), updated_at: () }
 }
 
 fn marks(project: Option<&ProjectId>, marks: Vec<CheckInEfficiencyMarkInput>) -> Command {
@@ -175,6 +175,43 @@ fn check_in_marks_last_their_time_and_a_declined_idea_never_expires() {
     let digest = scheduled_at(&mut w, &project, t0 + 40 * DAY);
     assert_eq!(kept(&w, &project), [("skip-review".to_owned(), Declined, None)], "declined never expires");
     assert_eq!(section(&digest, "Efficiency marks"), "skip-review (declined)");
+}
+
+/// What a Hive reads of its ledger it may send back as it is: marks, holds
+/// and asks keep the times they had, whatever times are sent with them.
+#[test]
+fn a_ledger_sent_back_as_read_changes_no_time() {
+    let mut w = World::new();
+    let (project, hive) = launch(&mut w);
+    let outcome = w.outcome(&project, "The press kit");
+    let mut proofs = item_under(&outcome, "Print the proofs");
+    proofs.auto_dispatch = Some(false);
+    let (item, _) = w.file(w.member(), proofs);
+    let set = |args: serde_json::Value| -> Command { serde_json::from_value(serde_json::json!({ "name": "project.set_check_in_ledger", "args": args })).unwrap() };
+    let ledger = |w: &World| serde_json::to_value(&w.store.find::<Project>(project.as_str()).unwrap().unwrap().check_in_ledger).unwrap();
+    w.ok(
+        World::agent(&hive),
+        set(serde_json::json!({
+            "upsert_holds": [{ "item": item, "reason": "the printer is shut", "recheck_condition": "it opens" }],
+            "efficiency_marks": [{ "key": "lane-split", "status": "applied", "note": "the hot lane is split" }, { "key": "skip-review", "status": "declined" }],
+        })),
+    );
+    let before = ledger(&w);
+    w.pass(HOUR);
+    let mut marks = before["efficiency_marks"].clone();
+    w.ok(World::agent(&hive), set(serde_json::json!({ "upsert_holds": before["holds"], "efficiency_marks": marks })));
+    let after = ledger(&w);
+    assert_eq!((&after["holds"], &after["efficiency_marks"]), (&before["holds"], &before["efficiency_marks"]));
+
+    // Times of the caller's own choosing are no more its to set.
+    marks[0]["expires_at"] = serde_json::json!(w.now + 400 * DAY);
+    marks[0]["updated_at"] = serde_json::json!("whenever");
+    w.ok(World::agent(&hive), set(serde_json::json!({ "efficiency_marks": marks })));
+    assert_eq!(ledger(&w)["efficiency_marks"], before["efficiency_marks"]);
+    marks[0]["note"] = serde_json::json!("split in two");
+    w.ok(World::agent(&hive), set(serde_json::json!({ "efficiency_marks": marks })));
+    let changed = &ledger(&w)["efficiency_marks"][0];
+    assert_eq!((&changed["expires_at"], &changed["updated_at"]), (&serde_json::json!(w.now + 7 * DAY), &serde_json::json!(w.now)), "new words: timed by the hub");
 }
 
 /// A Hive may neither reopen a declined idea nor clear it: `[]` clears the

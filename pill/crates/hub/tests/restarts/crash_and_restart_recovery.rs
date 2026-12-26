@@ -1884,6 +1884,32 @@ async fn a_members_words_folded_into_a_room_wait_stay_theirs_when_stopped_after_
     node.close().await;
 }
 
+/// A cut turn's carry-on that takes in a steer sent with the hub's local key
+/// alone goes back to that key as the steer did (`QueuedMessage::local_key`),
+/// so it is no owner's word once it runs; with no device paired, it is his.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cut_turns_carry_on_with_a_steer_by_the_local_key_keeps_its_mark() {
+    for paired in [true, false] {
+        let scratch = Scratch::new(&format!("recovery-carry-on-local-key-{paired}"));
+        let mut env = env_with(&[("PILL_HUB_NODE_AWAY_MS", "30000"), ("PILL_HUB_NO_NODE_MS", "30000"), ("PILL_HUB_GHOST_TURN_MS", "30000")]);
+        env.push(("PILL_HUB_GATHER_MS", "50"));
+        let hub = HubProcess::start(&scratch.dir, &env);
+        let mut client = hub.client();
+        client.harness("a-harness");
+        client.done("place.add", json!({ "name": "the laptop", "where": "away", "at_once": 2, "when_full": { "then": "queue" } }));
+        let (node_id, key) = hub.pair("the laptop");
+        if paired {
+            assert_eq!(hub.cli(&["device", "A phone"])["ok"], true);
+        }
+        let (node, first, _, _, _) = steered_while_waiting_on_a_printer(&hub, &mut client, &node_id, &key).await;
+        let queued = client.thread(&first).0["queued"].clone();
+        let carry_on = queued.as_array().unwrap().iter().find(|message| message["text"].as_str().is_some_and(|text| text.contains("And count the links too"))).expect("the carry-on");
+        assert_eq!(carry_on["by"]["kind"], "hub", "{carry_on}");
+        assert_eq!(carry_on["local_key"] == true, paired, "{carry_on}");
+        node.close().await;
+    }
+}
+
 /// Review 1 P2-1: C with no hub restart, so what the hub noted of the words
 /// folded into its carry-on lives on: stopped, the member's words are kept
 /// and, run by their next message, told as theirs alone, never as a

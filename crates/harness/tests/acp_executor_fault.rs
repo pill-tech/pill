@@ -38,6 +38,7 @@ fn request(prompt: &str, cwd: &Path, model: Option<&str>, env: &[(&str, &str)]) 
     RunRequest {
         mcp: None,
         prompt: prompt.into(),
+        prompt_prefix: None,
         harness: None,
         model: model.map(str::to_owned),
         reasoning: None,

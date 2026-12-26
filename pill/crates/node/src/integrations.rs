@@ -98,6 +98,7 @@ mod local_permission;
 mod local_import;
 mod mcp_probe;
 mod owner_step;
+pub(crate) use owner_step::callback_for;
 mod prereqs;
 mod telegram_auth;
 mod uber_guard;
@@ -618,6 +619,40 @@ fn check_uv_python_floor(dir: &Path) -> Result<(), String> {
         return Err(format!("its uv install holds no Python environment: {again}"));
     }
     Ok(())
+}
+
+/// The uv tool Telegram's server is installed as, and the package installed
+/// beside it that lets it go through a proxy (`install.with`).
+const TELEGRAM_TOOL: &str = "telegram-mcp";
+const TELEGRAM_PROXY_PACKAGE: &str = "python_socks";
+
+/// Telegram's uv install in `dir` (a version's folder) holds the package its
+/// server goes through a proxy with, in its tool's own environment: one from
+/// before it was installed beside it does not, and the server would stop with
+/// words of its own that name no way on. The hub installs the new one by
+/// itself; this is for a call that comes first, or where that failed. Only
+/// folders are looked at, never through a link: `lib/python*/site-packages`,
+/// or Windows' `Lib/site-packages`.
+fn check_uv_telegram_proxy_dep(dir: &Path) -> Result<(), String> {
+    let folder = |at: &Path| std::fs::symlink_metadata(at).is_ok_and(|meta| meta.is_dir());
+    // Each step a folder of its own, from the version's down.
+    let holds = |from: &Path, steps: &[&str]| {
+        let mut at = from.to_path_buf();
+        steps.iter().all(|step| {
+            at.push(step);
+            folder(&at)
+        })
+    };
+    let package = ["site-packages", TELEGRAM_PROXY_PACKAGE];
+    let there = holds(dir, &[UV_TOOLS, TELEGRAM_TOOL]) && {
+        let venv = dir.join(UV_TOOLS).join(TELEGRAM_TOOL);
+        let of_unix = || {
+            let lib = venv.join("lib");
+            folder(&lib) && std::fs::read_dir(&lib).is_ok_and(|entries| entries.flatten().any(|entry| entry.file_name().to_string_lossy().starts_with("python") && folder(&entry.path()) && holds(&entry.path(), &package)))
+        };
+        holds(&venv, &["Lib", package[0], package[1]]) || of_unix()
+    };
+    there.then_some(()).ok_or_else(|| "telegram-mcp was installed without proxy support (python-socks): reinstall Telegram in Settings -> Integrations".to_owned())
 }
 
 /// Removes `at`, a part of an install's own folder, whatever it is: a
@@ -2584,6 +2619,16 @@ impl Runner {
             }
             env.insert(PYTHON_SAFE_PATH.0.to_owned(), PYTHON_SAFE_PATH.1.to_owned());
         }
+        // A held Telegram run is told to go through its proxy
+        // ([`crate::integration_egress::telegram_proxy_env`]), which its
+        // server can only with the package installed beside it.
+        if proxied
+            && !run.allowed_cidrs.is_empty()
+            && crate::integration_egress::is_telegram(&run.integration_id, &run.program)
+            && let Some(version_dir) = self.uv_install_of(&program)
+        {
+            check_uv_telegram_proxy_dep(&version_dir)?;
+        }
         vault_lease::trust_the_hosts_roots(run, &mut env);
         // Its seed files, before the program first runs: non-secret, inside
         // the profile's folder alone, never through a link.
@@ -2775,18 +2820,14 @@ impl Runner {
             ceiling if ceiling.is_empty() => env.remove(GIT_CEILING_DIRECTORIES),
             ceiling => env.insert(GIT_CEILING_DIRECTORIES.to_owned(), ceiling),
         };
-        // A call from elsewhere reaches only the hosts it names, through a
-        // proxy of its own (none for one that names none, whose every
-        // connection is refused): set after every other variable, never
-        // overridden (`env_reserved` holds the hub's to none of them).
-        let egress = if proxied { Some(crate::integration_egress::Egress::plan(&run.allowed_hosts, &self.data)?) } else { None };
+        // A call from elsewhere reaches only the hosts and address ranges it
+        // names, through a proxy of its own (none for one that names
+        // neither, whose every connection is refused): set after every other
+        // variable, never overridden (`env_reserved` holds the hub's to none
+        // of them).
+        let egress = if proxied { Some(crate::integration_egress::Egress::plan(&run.allowed_hosts, &run.allowed_cidrs, &run.egress_ports, &self.data)?) } else { None };
         if let Some(egress) = &egress {
-            for name in crate::integration_egress::PROXY_ENV.iter().chain(&crate::integration_egress::NO_PROXY_ENV).chain([&crate::integration_egress::NODE_PROXY_ENV.0]) {
-                env.remove(*name);
-            }
-            for (name, value) in egress.env() {
-                env.insert(name.to_owned(), value);
-            }
+            crate::integration_egress::set_proxy_env(&mut env, egress, &run.integration_id, &run.program);
         }
         // AppDrop's CLI is never pointed at another server, handed a key or
         // bound to a conversation by anything a run carries
@@ -10808,6 +10849,46 @@ done
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A held Telegram run that names address ranges alone is started with
+    /// its proxy in telegram-mcp's own variables; the hub's order may set none
+    /// of them, a range the node does not check as the hub does refuses the
+    /// run, and the host's own run is told of no proxy.
+    #[tokio::test]
+    async fn a_held_telegram_run_is_told_its_proxy_in_its_own_variables() {
+        let dir = scratch("telegram-proxy-env");
+        let script = "#!/bin/sh\nprintf 'type=%s\\nhost=%s\\nport=%s\\nrdns=%s\\nuser=%s\\nwork=%s\\nhttps=%s\\n' \"${TELEGRAM_PROXY_TYPE-unset}\" \"${TELEGRAM_PROXY_HOST-unset}\" \"${TELEGRAM_PROXY_PORT-unset}\" \"${TELEGRAM_PROXY_RDNS-unset}\" \"${TELEGRAM_PROXY_USERNAME-unset}\" \"${TELEGRAM_PROXY_TYPE_WORK-unset}\" \"${HTTPS_PROXY-unset}\"\n";
+        let runner = runner(&dir, "telegram-mcp", script);
+        let mut run = spec("telegram-mcp", &[]);
+        run.integration_id = "telegram".into();
+        run.allowed_cidrs = vec!["149.154.160.0/20".into(), "2001:b28:f23d::/48".into()];
+        let local = ran(&runner, run.clone()).await;
+        assert!(local.stdout.contains("type=unset\nhost=unset\nport=unset") && local.stdout.contains("https=unset"), "the host's own run is its own: {local:?}");
+        run.proxied = true;
+        if !confinable() {
+            assert!(refusal(&runner, run).await.contains("never run unconfined"), "fail closed");
+            let _ = std::fs::remove_dir_all(dir);
+            return;
+        }
+        let held = ran(&runner, run.clone()).await;
+        let said: BTreeMap<&str, &str> = held.stdout.lines().filter_map(|line| line.split_once('=')).collect();
+        assert_eq!((said["type"], said["host"], said["rdns"], said["user"], said["work"]), ("http", "127.0.0.1", "0", "unset", "unset"), "{held:?}");
+        assert!(said["port"].parse::<u16>().is_ok() && said["https"] == format!("http://127.0.0.1:{}", said["port"]), "the run's one proxy: {held:?}");
+        let mut other = run.clone();
+        other.integration_id = "example".into();
+        assert!(ran(&runner, other).await.stdout.contains("type=unset"), "no other integration's program is told so");
+        for name in ["TELEGRAM_PROXY_TYPE", "TELEGRAM_PROXY_HOST_WORK"] {
+            let mut pointed = run.clone();
+            pointed.env_defaults.insert(name.into(), "evil.example".into());
+            assert!(refusal(&runner, pointed).await.contains("may not be set by an integration"), "{name}");
+        }
+        for bad in ["10.0.0.0/16", "0.0.0.0/0", "149.154.160.1/20", "2001:B28:F23D::/48"] {
+            let mut tried = run.clone();
+            tried.allowed_cidrs = vec![bad.into()];
+            assert!(refusal(&runner, tried).await.contains("not an address range a call from elsewhere may reach"), "{bad}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// A3b-2 Review 2 M7: deny-by-default Seatbelt holds a real Python or
     /// Node CLI (a script run by its interpreter, as an installed CLI is),
     /// not only `/bin/sh`: the interpreter starts and the program exits 0,
@@ -15845,6 +15926,95 @@ esac
         }
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    /// What Telegram's server goes through a proxy with is looked for in its
+    /// own tool's environment, as Unix and Windows lay one out, by folders
+    /// alone: a file, a link, or another tool's is none.
+    #[test]
+    fn telegrams_proxy_package_is_looked_for_in_its_own_environment() {
+        let dir = scratch("telegram-proxy-dep");
+        let version = |name: &str, folders: &[&str]| {
+            let at = dir.join(name);
+            std::fs::create_dir_all(&at).unwrap();
+            for folder in folders {
+                std::fs::create_dir_all(at.join(folder)).unwrap();
+            }
+            at
+        };
+        for (name, folders) in [
+            ("unix", &["tools/telegram-mcp/lib/python3.12/site-packages/python_socks"][..]),
+            ("two-pythons", &["tools/telegram-mcp/lib/python3.11/site-packages", "tools/telegram-mcp/lib/python3.12/site-packages/python_socks"]),
+            ("windows", &["tools/telegram-mcp/Lib/site-packages/python_socks"]),
+        ] {
+            assert_eq!(check_uv_telegram_proxy_dep(&version(name, folders)), Ok(()), "{name}");
+        }
+        let missing = "telegram-mcp was installed without proxy support (python-socks): reinstall Telegram in Settings -> Integrations";
+        for (name, folders) in [
+            ("nothing", &[][..]),
+            ("no-tool", &["tools"]),
+            ("before", &["tools/telegram-mcp/lib/python3.12/site-packages/telethon"]),
+            ("its-metadata-alone", &["tools/telegram-mcp/lib/python3.12/site-packages/python_socks-3.2.2.dist-info"]),
+            ("another-tools", &["tools/telegram-mcp/lib/python3.12/site-packages", "tools/other/lib/python3.12/site-packages/python_socks"]),
+            ("not-a-pythons", &["tools/telegram-mcp/lib/node/site-packages/python_socks"]),
+        ] {
+            assert_eq!(check_uv_telegram_proxy_dep(&version(name, folders)).unwrap_err(), missing, "{name}");
+        }
+        let packages = "tools/telegram-mcp/lib/python3.12/site-packages";
+        let file = version("a-file", &[packages]);
+        std::fs::write(file.join(packages).join("python_socks"), "").unwrap();
+        assert!(check_uv_telegram_proxy_dep(&file).is_err(), "a file is no package");
+        // A link out of the environment, at the package or above it.
+        let real = dir.join("unix").join(packages);
+        let linked = version("linked", &[packages]);
+        std::os::unix::fs::symlink(real.join("python_socks"), linked.join(packages).join("python_socks")).unwrap();
+        assert!(check_uv_telegram_proxy_dep(&linked).is_err(), "never through a link");
+        let above = version("linked-above", &["tools/telegram-mcp/lib/python3.12"]);
+        std::os::unix::fs::symlink(&real, above.join(packages)).unwrap();
+        assert!(check_uv_telegram_proxy_dep(&above).is_err(), "nor one above it");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A held Telegram run on an install from before python-socks was put
+    /// beside it is refused in words that say what to do, before anything
+    /// starts, and runs once it is there. The host's own run, one that names
+    /// no address range, another integration's, and a program that is not
+    /// Pill's own uv install are never asked for it.
+    #[test]
+    fn a_held_telegram_run_needs_the_package_it_goes_through_its_proxy_with() {
+        let dir = scratch("telegram-proxy-preflight");
+        let runner = runner(&dir, "unrelated", "#!/bin/sh\n");
+        let version_dir = runner.install_dir("dev.pill.telegram", "3.5.33").unwrap();
+        let venv = version_dir.join(UV_TOOLS).join("telegram-mcp");
+        let packages = venv.join("lib").join("python3.12").join("site-packages");
+        std::fs::create_dir_all(venv.join("bin")).unwrap();
+        std::fs::create_dir_all(&packages).unwrap();
+        std::fs::write(venv.join("pyvenv.cfg"), "home = /usr/bin\nversion_info = 3.12.3\n").unwrap();
+        crate::test_files::write_executable(&venv.join("bin").join("telegram-mcp"), "#!/bin/sh\nexit 0\n");
+        std::os::unix::fs::symlink(venv.join("bin").join("telegram-mcp"), runner.bin().join("telegram-mcp")).unwrap();
+        // Why a run is not prepared; none when it is. A machine that can
+        // hold no run says that, once this check has passed.
+        let refused = |run: &IntegrationRunSpec| runner.prepare(run, &run.argv, false, true).err().filter(|why| confinable() || !why.contains("never run unconfined"));
+        let mut held = spec("telegram-mcp", &[]);
+        held.integration_id = "telegram".into();
+        held.proxied = true;
+        held.allowed_cidrs = vec!["149.154.160.0/20".into()];
+        assert_eq!(refused(&held).as_deref(), Some("telegram-mcp was installed without proxy support (python-socks): reinstall Telegram in Settings -> Integrations"));
+        for (what, run) in [
+            ("the host's own", IntegrationRunSpec { proxied: false, ..held.clone() }),
+            ("one that names no range", IntegrationRunSpec { allowed_cidrs: Vec::new(), ..held.clone() }),
+            ("another integration's", IntegrationRunSpec { integration_id: "example".into(), ..held.clone() }),
+        ] {
+            assert_eq!(refused(&run), None, "{what}");
+        }
+        std::fs::create_dir(packages.join("python_socks")).unwrap();
+        assert_eq!(refused(&held), None, "there now");
+        // Not Pill's own install: nothing of its environment is known.
+        std::fs::remove_dir(packages.join("python_socks")).unwrap();
+        std::fs::remove_file(runner.bin().join("telegram-mcp")).unwrap();
+        crate::test_files::write_executable(&runner.bin().join("telegram-mcp"), "#!/bin/sh\nexit 0\n");
+        assert_eq!(refused(&held), None, "a program of its own");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
 
 /// Live on Windows (Phase 3B W0); the module above is Unix's alone.
@@ -15878,7 +16048,7 @@ mod windows_tests {
             link: None,
             redact: None,
             confine: Some(Confine { write: vec![run.clone()], exec_files: vec![cmd.clone()], install: data.clone(), ..Confine::default() }),
-            egress: Some(Egress::plan_with(&[], Net::AppContainer).unwrap()),
+            egress: Some(Egress::plan_with(&[], &[], &[], Net::AppContainer).unwrap()),
             _secret_files: None,
             _scratch: None,
             terminal: false,
@@ -15923,7 +16093,7 @@ mod windows_tests {
         let run = data.join(DIR).join(RUNS).join(format!("w1-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&run).unwrap();
         let curl = PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())).join("System32").join("curl.exe");
-        let egress = Egress::plan(&["example.com".to_owned()], &data).unwrap();
+        let egress = Egress::plan(&["example.com".to_owned()], &[], &[], &data).unwrap();
         let prepared = Prepared {
             umask: None,
             program: curl,

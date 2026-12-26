@@ -93,6 +93,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "reference_lookup",
   "agent_hints": {
     "summary_line": "Taiwan Laws & Regulations (read-only): search Taiwan's central laws by name and read one by name or PCode, in Chinese.",
     "recommend_when": "Use for Taiwan's central laws and regulations: search by name, then read a law by name or PCode, in Chinese. Central government only. Not local rules, court decisions or US courts (CourtListener).",

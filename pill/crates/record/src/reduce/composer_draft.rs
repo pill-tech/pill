@@ -208,19 +208,21 @@ pub(crate) fn transfer(ctx: &mut Ctx, a: &ComposerDraftTransfer) -> R<Output> {
     let Held::Live(kept) = held(ctx, &composer_draft_key(&member, &from))? else {
         return skipped(NO_DRAFT);
     };
+    // What it holds is as new as its last change, whatever the clock of the
+    // screen that moves it says: that is what a marker there is weighed
+    // against, and what both composers keep.
+    let moved_at = kept.client_updated_at.max(at);
     let id = composer_draft_key(&member, &to);
     match held(ctx, &id)? {
         Held::Live(_) => return skipped(DESTINATION_HAS_DRAFT),
-        Held::Gone(marker) if marker.client_updated_at >= at => return skipped(CLEARED),
+        Held::Gone(marker) if marker.client_updated_at >= moved_at => return skipped(CLEARED),
         Held::Gone(_) | Held::Never => {}
     }
     let mut moved = ComposerDraftRow {
         id,
         target: to.to_string(),
         updated_at: ctx.now,
-        // What it holds is as new as its last change, whatever the clock of
-        // the screen that moves it says.
-        client_updated_at: kept.client_updated_at.max(at),
+        client_updated_at: moved_at,
         origin_device: a.origin_device.clone(),
         rev: Revision::ZERO,
         created_rev: Revision::ZERO,
@@ -228,7 +230,7 @@ pub(crate) fn transfer(ctx: &mut Ctx, a: &ComposerDraftTransfer) -> R<Output> {
     };
     // The old one first: a member with as many drafts as are kept still
     // moves one.
-    let_go(ctx, kept, at, "moved")?;
+    let_go(ctx, kept, moved_at, "moved")?;
     keep(ctx, &mut moved)?;
     Ok(Output::Done)
 }

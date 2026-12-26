@@ -57,8 +57,10 @@ export const stripWords = (n: number): string => `Working assets (${n})`;
 export function useDeliverableName(id: () => string | null | undefined): Accessor<string> {
   const [name, setName] = createSignal("", { ownedWrite: true });
   let asked = 0;
+  // A memo: an effect runs again each time what it follows does (the surface Expanded, put back), the same id or not.
+  const named = createMemo(() => hubDeliverable(id()));
   createEffect(
-    () => hubDeliverable(id()),
+    named,
     (d) => {
       const n = ++asked;
       setName("");
@@ -85,21 +87,23 @@ export const useMediaRenders = (): Accessor<boolean> => createMemo(() => hasFeat
 export function useWorkingAssets(parent: () => string | null): Accessor<readonly DeliverableRecord[]> {
   const [list, setList] = createSignal<readonly DeliverableRecord[]>([], { ownedWrite: true });
   const enabled = useMediaRenders();
+  // A memo, as `useMediaRenders` is: the same file Expanded and put back is not read again (`#59658`).
+  const of = createMemo(() => parent());
   let asked = 0;
   const readNow = async () => {
-    const id = untrack(enabled) ? hubDeliverable(untrack(parent)) : null;
+    const id = untrack(enabled) ? hubDeliverable(untrack(of)) : null;
     const n = ++asked;
     if (!id) return void setList([]);
     try {
       const got = await read<{ deliverables?: DeliverableRecord[] }>("deliverables.list", { parent_deliverable: id, role: "working_asset", limit: 50 });
-      if (n !== asked || id !== hubDeliverable(untrack(parent))) return;
+      if (n !== asked || id !== hubDeliverable(untrack(of))) return;
       setList((got.deliverables ?? []).filter((d) => d.role === "working_asset" && !d.archived));
     } catch {
       // A hub before working assets: none.
     }
   };
   createEffect(
-    () => [parent(), link(), enabled()] as const,
+    () => [of(), link(), enabled()] as const,
     ([id], was) => {
       if (was && was[0] !== id) setList([]);
       void readNow();

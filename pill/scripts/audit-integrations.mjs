@@ -5,6 +5,7 @@
 //   node pill/scripts/audit-integrations.mjs [--json out.json] [--markdown out.md]
 //                                            [--fail-on-advisory] [--report-issue]
 //                                            [--version-override folder=version ...]
+//   node pill/scripts/audit-integrations.mjs --only folder --require-provenance
 //   node pill/scripts/audit-integrations.mjs --self-test
 //
 // Offline (pull requests, sandboxes): each pill-plugin.json is checked
@@ -43,6 +44,15 @@
 // is a reviewed pull request that re-pins the version and every SHA-256 by
 // hand.
 //
+// It also reports each pinned version's provenance: GitHub artifact
+// attestations and Sigstore/SLSA files on the release, npm provenance, PyPI's
+// PEP 740 attestations. That is what upstream publishes, not a signature
+// check. A failed lookup is "unknown", never "none"; neither fails the run
+// nor opens the tracking issue, and all of them share a time budget
+// (PROVENANCE_BUDGET_MS), so the reports are always written. For a pin bump,
+// --require-provenance (with --only and one folder) exits 6 when there is
+// none, or 4 when it is unknown.
+//
 // --version-override folder=version checks advisories as if that version
 // were pinned (regression tests: an old OpenBao must be flagged). --schema
 // checks against another copy of the schema (a branch's, for example).
@@ -50,9 +60,11 @@
 // Exit codes: 0 all good (updates available are reported, not failures);
 // 1 a manifest is invalid; 2 an advisory affects a pinned version and
 // --fail-on-advisory was given; 3 bad usage; 4 an advisory lookup failed, so
-// the result is unknown; 5 --self-test failed.
+// the result is unknown; 5 --self-test failed; 6 --require-provenance found
+// none.
 
 import { readFileSync, readdirSync, existsSync, statSync, writeFileSync, appendFileSync, mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { X509Certificate } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -65,7 +77,7 @@ const ROOT = join(PILL, 'plugins/integrations');
 // ---------------------------------------------------------------- arguments
 
 const argv = process.argv.slice(2);
-const opts = { offline: false, json: null, markdown: null, failOnAdvisory: false, reportIssue: false, requireIcons: false, selfTest: false, printContracts: false, root: ROOT, schema: SCHEMA_PATH, only: null, overrides: new Map() };
+const opts = { offline: false, json: null, markdown: null, failOnAdvisory: false, reportIssue: false, requireIcons: false, requireProvenance: false, selfTest: false, printContracts: false, root: ROOT, schema: SCHEMA_PATH, only: null, overrides: new Map() };
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
   const value = () => {
@@ -78,6 +90,7 @@ for (let i = 0; i < argv.length; i++) {
   else if (a === '--fail-on-advisory') opts.failOnAdvisory = true;
   else if (a === '--report-issue') opts.reportIssue = true;
   else if (a === '--require-icons') opts.requireIcons = true;
+  else if (a === '--require-provenance') opts.requireProvenance = true;
   else if (a === '--self-test') opts.selfTest = true;
   // Hidden: STARTER_CONTRACTS as canonical JSON, for the Rust test that
   // pins this copy to pill_proto::view_contracts (schema_validation.rs).
@@ -93,9 +106,11 @@ for (let i = 0; i < argv.length; i++) {
   else usage(`unknown argument ${a}`);
 }
 if (opts.reportIssue && opts.overrides.size) usage('--report-issue and --version-override do not mix: an override is a test, not the pinned state');
+if (opts.requireProvenance && (opts.offline || opts.only?.size !== 1)) usage('--require-provenance needs --only with one folder, and the network');
+if (opts.requireProvenance && opts.overrides.size) usage('--require-provenance and --version-override do not mix: provenance is of the pinned files');
 function usage(why, code = 3) {
   if (why) console.error(`audit-integrations: ${why}`);
-  console.error('usage: audit-integrations.mjs [--offline] [--require-icons] [--json FILE] [--markdown FILE] [--fail-on-advisory] [--report-issue] [--version-override folder=version] [--root DIR] [--schema FILE] [--only a,b] | --self-test');
+  console.error('usage: audit-integrations.mjs [--offline] [--require-icons] [--json FILE] [--markdown FILE] [--fail-on-advisory] [--report-issue] [--version-override folder=version] [--root DIR] [--schema FILE] [--only a,b] [--require-provenance] | --self-test');
   process.exit(code);
 }
 
@@ -252,7 +267,7 @@ const DANGEROUS_ENV = new Set([
   // and whether Node's own `fetch` reads the proxy variables.
   'OPENSSL_CONF', 'OPENSSL_MODULES', 'OPENSSL_ENGINES', 'GIT_SSL_CAINFO', 'GIT_SSL_CAPATH', 'NODE_USE_ENV_PROXY', 'GRPC_DEFAULT_SSL_ROOTS_FILE_PATH',
 ]);
-const DANGEROUS_ENV_PREFIXES = ['LD_', 'DYLD_', 'XDG_', 'GIT_CONFIG_KEY_', 'GIT_CONFIG_VALUE_', 'NPM_CONFIG_', 'LUA_INIT_', 'BASH_FUNC_', 'BUN_INSPECT_'];
+const DANGEROUS_ENV_PREFIXES = ['LD_', 'DYLD_', 'XDG_', 'GIT_CONFIG_KEY_', 'GIT_CONFIG_VALUE_', 'NPM_CONFIG_', 'LUA_INIT_', 'BASH_FUNC_', 'BUN_INSPECT_', 'TELEGRAM_PROXY_'];
 const DANGEROUS_ENV_WORDS = ['SKIP_VERIFY', 'NO_VERIFY', 'TLS_REJECT_UNAUTHORIZED', 'DISABLE_SSL', 'INSECURE', 'SKIP_TLS_VERIFY', 'SSL_VERIFY', 'TLS_VERIFY', 'VERIFY_SSL', 'STRICT_SSL', 'CHECK_CERTIFICATE', 'SSLKEYLOG'];
 
 function dangerousEnv(name) {
@@ -679,6 +694,11 @@ const SPLUNK_READ_ONLY_TOOLS = [
   'o11y_get_apm_trace_tool', 'o11y_get_apm_exemplar_traces', 'o11y_get_apm_profiling_data', 'o11y_search_alerts_or_incidents',
 ];
 
+// Telegram's data centres, as https://core.telegram.org/resources/cidr.txt lists them.
+const TELEGRAM_CIDRS = [
+  '91.108.56.0/22', '91.108.4.0/22', '91.108.8.0/22', '91.108.16.0/22', '91.108.12.0/22', '149.154.160.0/20', '91.105.192.0/23', '91.108.20.0/22', '185.76.151.0/24',
+  '2001:b28:f23d::/48', '2001:b28:f23f::/48', '2001:67c:4e8::/48', '2001:b28:f23c::/48', '2a0a:f280::/32',
+];
 const POLICIES = {
   'dev.pill.kubectl': (m, err) => {
     const levels = m.runtime?.tier_subcommands ?? {};
@@ -756,7 +776,11 @@ const POLICIES = {
     for (const words of readOnly) if (!LEAVES.includes(words) && !/ (list|get|info|preferences)$/.test(words)) err(`QuickBooks Read-only may not run ${JSON.stringify(words)}: it writes`);
     for (const words of standard) if (/ (void|delete)$/.test(words)) err(`QuickBooks Standard may not run ${JSON.stringify(words)}: that is Admin's`);
     if (readOnly.some((w) => !standard.includes(w)) || standard.some((w) => !admin.includes(w))) err('each QuickBooks level runs all the one below it does');
-    if ((m.triggers ?? []).length) err('QuickBooks has no trigger: Intuit offers webhooks, which Pill never takes');
+    // Intuit pushes changes by webhook alone, which Pill never takes: each trigger reads, outbound, and tells what changed.
+    for (const t of m.triggers ?? []) {
+      const words = (t.command_args ?? []).slice(0, 2).join(' ');
+      if (t.kind !== 'poll' || !t.diff_fields?.length || !readOnly.includes(words)) err(`QuickBooks trigger ${t.id} is an outbound poll of a Read-only command that tells what changed (diff_fields), never a webhook: it runs ${JSON.stringify(words)}`);
+    }
   },
   'dev.pill.figma-code-connect': (m, err) => {
     // `migrate`, and `unpublish` without `--node`, run the project's own
@@ -787,6 +811,16 @@ const POLICIES = {
     const reaches = (p) => p.length > 0 && p.length <= retrieve.length && p.every((w, i) => w === retrieve[i]);
     const includeHeld = (m.runtime?.blocked_flags ?? []).some((f) => f.flag === '--include' && (!f.subcommand || reaches(f.subcommand)) && (!f.tier || f.tier === 'read_only' || f.tier === 'standard'));
     if ((m.runtime?.tier_subcommands?.read_only ?? []).some(reaches) && !includeHeld) err('Stripe Link: spend-request retrieve can --include card, so read_only runs it only with --include blocked at read_only');
+    // An event is kept and handed to an agent. Even without --include, retrieve prints a payment token Link gives with the
+    // request, and its approval page: a trigger names the plain fields it prints, and no other. Once: incur goes by the last.
+    const PLAIN = ['id', 'status', 'merchant_name', 'amount', 'currency', 'expires_at', 'created_at', 'updated_at'];
+    for (const t of m.triggers ?? []) {
+      const args = t.command_args ?? [];
+      if (!deepEqual(args.slice(0, 2), retrieve)) err(`Stripe Link trigger ${t.id} runs spend-request retrieve alone: ${JSON.stringify(args.slice(0, 2).join(' '))} is not that`);
+      const filters = args.filter((a) => /^--filter-?output\b/i.test(a));
+      const fields = args[args.indexOf('--filter-output') + 1]?.split(',') ?? [];
+      if (!deepEqual(filters, ['--filter-output']) || !fields.every((f) => PLAIN.includes(f)) || args.some((a) => /^--include\b/i.test(a))) err(`Stripe Link trigger ${t.id} prints only plain fields (--filter-output once, of ${PLAIN.join(', ')}), never a card, a payment token or an approval page`);
+    }
     // Card numbers and codes are scrubbed from every run's output.
     if (!(m.runtime?.output_redaction?.presets ?? []).includes('payment_card')) err('Stripe Link scrubs card numbers and codes from every run: runtime.output_redaction.presets ["payment_card"]');
     for (const p of m.auth?.providers ?? []) {
@@ -798,19 +832,20 @@ const POLICIES = {
   },
   'dev.pill.uber': (m, err) => {
     if (!has(m.runtime?.blocked_subcommands, ['status'])) err('Uber must block bare `status` (it probes Eats and opens a headed browser): ["status"]');
-    for (const t of m.triggers ?? []) if (!t.dedupe_key) err(`Uber trigger ${t.id} has no dedupe_key: it would emit every poll`);
+    // `rides status` prints the ride as it is now, with no list and no cursor: only a change of it is an event.
+    for (const t of m.triggers ?? []) if (!t.diff_fields?.length) err(`Uber trigger ${t.id} has no diff_fields: it would emit every poll`);
+    // Uber's private API: polled around the clock, it risks the member's account (uber/AUDIT.md).
+    for (const t of m.triggers ?? []) if (t.subscription_only !== true) err(`Uber trigger ${t.id} is not subscription_only: a routine would poll Uber around the clock`);
   },
   'dev.pill.datadog': (m, err) => hostedReadOnly(m, err, 'Datadog', 'https://{site.mcp}/v1/mcp', 'tool_annotations', ['mcp_all'], []),
-  // PostHog's server gives Pill one tool, `exec`, for reads and changes alike, marked readOnlyHint false: a Read-only
-  // level would list no tool at all (posthog/AUDIT.md, Levels). With no scopes named the hub asks for every one the
-  // server advertises, `write` in each product area, which is what Standard needs.
+  // PostHog's server gives one tool, `exec`, for reads and changes alike, unless a client sends the split header: then
+  // `exec-read` (readOnlyHint true, refuses changes) and `exec-write` (posthog/AUDIT.md, Levels). Read-only stands on
+  // that header and those marks together, so neither goes without the other. With no scopes named the hub asks for every
+  // one the server advertises, `write` in each product area, which is what Standard needs.
   'dev.pill.posthog': (m, err) => {
-    if (m.tier !== 'official_remote_mcp' || m.install?.strategy !== 'remote_mcp' || m.runtime?.mode !== 'remote_mcp') err('PostHog is its own hosted MCP: tier official_remote_mcp, install.strategy and runtime.mode remote_mcp');
-    if (m.runtime?.remote_mcp_url !== 'https://mcp.posthog.com/mcp') err('PostHog runs at https://mcp.posthog.com/mcp, the address its documentation names and its metadata\'s resource');
-    if (m.auth?.flow !== 'remote_mcp_oauth' || m.auth?.secrets?.length) err('PostHog signs in with OAuth and keeps no key: auth.flow remote_mcp_oauth, no secrets');
-    if (!deepEqual(m.runtime?.capability_tiers, ['standard'])) err('PostHog offers Standard alone: its one tool also writes, so Read-only would offer no tools (capability_tiers ["standard"])');
+    hostedReadOnly(m, err, 'PostHog', 'https://mcp.posthog.com/mcp', 'tool_annotations', null, []);
+    if (!deepEqual(m.runtime?.remote_mcp_headers, { 'x-posthog-split-writes': 'true' })) err('PostHog splits reads from changes only for a client that asks: runtime.remote_mcp_headers {"x-posthog-split-writes": "true"} alone, or Read-only would offer no tools');
     if (m.auth?.remote_mcp_oauth?.scopes !== undefined) err('PostHog names no scopes: the hub asks for those its server advertises');
-    if (m.triggers?.length) err('PostHog has no triggers: nothing listens or polls');
   },
   'dev.pill.neon': (m, err) => hostedReadOnly(m, err, 'Neon', 'https://mcp.neon.tech/mcp', 'both', ['read'], ['write']),
   'dev.pill.todoist': (m, err) => hostedReadOnly(m, err, 'Todoist', 'https://ai.todoist.net/mcp', 'both', ['data:read'], ['data:read_write']),
@@ -1032,6 +1067,11 @@ const POLICIES = {
     const i = m.install ?? {};
     // PyPI's telegram-mcp is an unrelated project: only the git source is upstream's.
     if (i.strategy !== 'uv' || i.package_spec !== 'telegram-mcp' || i.git_url !== 'https://github.com/chigwell/telegram-mcp.git' || !/^[0-9a-f]{40}$/.test(i.git_rev ?? '') || i.allow_scripts !== true) err('Telegram installs one audited commit of chigwell/telegram-mcp: install.strategy uv, package_spec "telegram-mcp", git_url "https://github.com/chigwell/telegram-mcp.git", a 40-hex git_rev, allow_scripts true (never PyPI\'s unrelated telegram-mcp)');
+    // Telethon speaks to the node's egress proxy through python-socks, which upstream leaves to an extra.
+    if (!deepEqual(i.with, ['python-socks==3.2.2'])) err('Telegram installs python-socks beside it, so a held session can go through the node\'s proxy: install.with ["python-socks==3.2.2"]');
+    // MTProto dials addresses, never names: Telegram's own published ranges, whole, and nothing else.
+    if ((m.permissions?.network ?? []).length) err('Telegram is reached by address alone: no permissions.network host');
+    if (!deepEqual([...(m.permissions?.network_cidrs ?? [])].sort(), [...TELEGRAM_CIDRS].sort())) err(`Telegram reaches the ranges of https://core.telegram.org/resources/cidr.txt alone: permissions.network_cidrs ${JSON.stringify(TELEGRAM_CIDRS)}`);
     if (m.binary_name !== 'telegram-mcp' || m.runtime?.command !== 'telegram-mcp') err('Telegram runs telegram-mcp, never its session generator: binary_name and runtime.command "telegram-mcp"');
     if ((m.runtime?.args ?? []).length) err('Telegram takes no runtime.args: its positional words are file roots, and stdio is the default');
     const env = m.runtime?.env_overrides ?? {};
@@ -1043,6 +1083,8 @@ const POLICIES = {
     // No server roots: the client's MCP Roots alone bound the file tools, and
     // TELEGRAM_SERVER_ROOTS_ONLY would only let an injected server root override them.
     for (const name of ['MCP_TRANSPORT', 'MCP_HOST', 'MCP_PORT', 'TELEGRAM_ALLOWED_ROOTS', 'TELEGRAM_SERVER_ROOTS_ONLY', 'TELEGRAM_ENV_FILE', 'TELEGRAM_MEDIA_BASE_URL']) if (name in env) err(`Telegram leaves ${name} unset`);
+    // Where its traffic goes is the node's alone to say, for every account's suffix.
+    for (const name of Object.keys(env)) if (/^TELEGRAM_PROXY_/i.test(name)) err(`Telegram's proxy is never the manifest's to name: ${name}`);
     // argparse (allow_abbrev, parse_known_args) takes any unique prefix of a long option.
     const flags = new Set((m.runtime?.blocked_flags ?? []).filter((f) => !f.subcommand && !f.tier).map((f) => f.flag));
     for (const flag of ['--transport', '--transpor', '--transpo', '--transp', '--trans', '--tran', '--tra', '--tr', '--t', '--host', '--hos', '--ho', '--h', '--port', '--por', '--po', '--p']) if (!flags.has(flag)) err(`Telegram must block ${flag} on every run (argparse reads it as --transport, --host or --port)`);
@@ -1476,7 +1518,7 @@ const POLICIES = {
     for (const tool of ['integration_appdrop_publish', 'integration_appdrop_drops', 'integration_appdrop_crashes']) {
       if (!(m.agent_hints?.quick_examples ?? []).some((e) => e.startsWith(tool))) err(`AppDrop's quick examples lead with ${tool}`);
     }
-    if ((m.triggers ?? []).length) err('AppDrop has no trigger: crash reports are pulled on request');
+    if ((m.triggers ?? []).length) err('AppDrop has no trigger: reading a link\'s crash reports takes its update key, which the hub keeps and never sends to a machine');
     // Suggested to non-technical people alone (owner, thr_01MA72BBB8DJ912DYT240HNEZZ):
     // never to a developer's CI, TestFlight, Fastlane or EAS flow, a store
     // release, simulator QA (Run Cloud) or a web tool (a PWA or Pill View).
@@ -2209,6 +2251,7 @@ function checkAdapters(m, err) {
         if (id === undefined || id === null) continue;
         const t = (m.triggers ?? []).find((x) => x.id === id);
         if (!t) err(`${field}.refresh.${want} \`${id}\` is no trigger of this integration`);
+        else if (t.subscription_only) err(`${field}.refresh.${want} \`${id}\` is only for a live subscription`);
         else if (t.kind !== want) err(`${field}.refresh.${want} \`${id}\` is a ${t.kind} trigger`);
       }
     }
@@ -2273,6 +2316,40 @@ function checkAdapters(m, err) {
   }
 }
 
+// ------------------------------------------------------ triggers, or why none
+
+const TRIGGERS_NONE_REASONS = ['stateless_local_tool', 'reference_lookup', 'write_only_action', 'no_upstream_read_api', 'sensitive_or_owner_opt_out'];
+
+/** Where a manifest stands on triggers: it declares some, says it has none on purpose, or has not said. */
+function triggerStand(m) {
+  if (m?.triggers?.length) return 'declared';
+  return m?.triggers_policy === 'none' ? 'none' : 'unsaid';
+}
+
+// `triggers_policy` says what `triggers` does (the Rust validator's `check_triggers_policy`). One that says nothing is
+// reported, never refused, until every built-in has said (`triggerCoverage`).
+function triggersPolicyProblems(m) {
+  const out = [];
+  const { triggers_policy: policy, triggers_none_reason: reason } = m;
+  const some = Boolean(m.triggers?.length);
+  if (policy === 'enabled' && !some) out.push('triggers_policy is "enabled", and it declares no triggers');
+  if (policy === 'none' && some) out.push('triggers_policy is "none", and it declares triggers');
+  if (policy === 'none' && !TRIGGERS_NONE_REASONS.includes(reason)) out.push(`triggers_policy "none" needs triggers_none_reason: one of ${TRIGGERS_NONE_REASONS.join(', ')}`);
+  if (policy !== 'none' && reason !== undefined) out.push('triggers_none_reason goes with triggers_policy "none" alone');
+  return out;
+}
+
+/** How many of the manifests offer triggers, have none on purpose, or have not said, and which those are. */
+function triggerCoverage(list) {
+  const by = { declared: [], none: [], unsaid: [] };
+  for (const { folder, manifest } of list) by[triggerStand(manifest)].push(folder);
+  return by;
+}
+
+function triggerCoverageLine(by) {
+  return `triggers: ${by.declared.length} declare some, ${by.none.length} have none on purpose, ${by.unsaid.length} have not said (triggers, or triggers_policy "none" with a reason)`;
+}
+
 function checkPackage(dir, folder, manifest, schema, requireIcons) {
   const errors = [];
   const warnings = [];
@@ -2329,8 +2406,10 @@ function checkPackage(dir, folder, manifest, schema, requireIcons) {
     if (programNames(program).some((n) => SHELLS.has(n) || LAUNCHERS.has(n))) err(`${where} ${program} is a shell or launcher`);
   }
   for (const t of manifest.triggers ?? []) if (!['poll', 'stream'].includes(t.kind)) err(`trigger ${t.id} is ${t.kind}: only poll or stream (never a webhook)`);
+  for (const why of triggersPolicyProblems(manifest)) err(why);
   if (manifest.permissions?.public_webhook === true) err('permissions.public_webhook is true');
   for (const why of remoteKeyProblems(manifest, audit)) err(why);
+  for (const why of remoteHeaderProblems(manifest, audit)) err(why);
   checkAdapters(manifest, err);
   POLICIES[manifest.id]?.(manifest, err);
   for (const why of notAffectedProblems(manifest, audit)) err(why);
@@ -2363,6 +2442,47 @@ function remoteKeyProblems(manifest, audit) {
       if (!said) out.push(`AUDIT.md does not say how the key is sent (${header === 'authorization' ? 'Authorization: Bearer' : header})`);
       for (const tool of key.read_only_tools ?? []) if (!audit.includes(tool)) out.push(`AUDIT.md does not name ${tool}, which a Read-only grant may call`);
     }
+  }
+  return out;
+}
+
+// A hosted MCP server's fixed headers (`runtime.remote_mcp_headers`), held as
+// `pill_plugin::integration::check_remote_mcp_headers` holds them: for
+// `remote_mcp` alone, at most 16, each name in lower case and never one a
+// sign-in, the connection or the MCP transport sets, each value written out.
+// The lists are the validator's, name for name (`pill-plugin`'s
+// `the_audit_script_and_schema_refuse_the_headers_the_validator_does`). A
+// value is never said back.
+const REMOTE_HEADERS_MOST = 16;
+const REMOTE_HEADERS_FORBIDDEN = [
+  'proxy-authorization', 'www-authenticate', 'proxy-authenticate', 'cookie', 'cookie2', 'set-cookie', 'apikey', 'x-goog-api-key',
+  'x-amz-security-token', 'dpop', 'x-auth-token', 'x-access-token', 'x-csrf-token', 'x-xsrf-token', 'private-token', 'host', 'origin',
+  'referer', 'forwarded', 'via', 'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'x-forwarded-port', 'x-forwarded-user',
+  'x-remote-user', 'x-real-ip', 'x-remote-ip', 'x-client-ip', 'x-cluster-client-ip', 'x-originating-ip', 'client-ip', 'x-original-url',
+  'x-rewrite-url', 'x-original-host', 'x-original-method', 'x-http-method', 'x-http-method-override', 'x-method-override',
+  'x-override-method', 'true-client-ip', 'cf-connecting-ip', 'fastly-client-ip', 'connection', 'keep-alive', 'proxy-connection', 'te',
+  'trailer', 'transfer-encoding', 'upgrade', 'http2-settings', 'content-length', 'content-type', 'content-encoding', 'content-range',
+  'expect', 'accept', 'accept-encoding', 'accept-ranges', 'range', 'if-match', 'if-none-match', 'if-modified-since', 'if-unmodified-since',
+  'if-range', 'cache-control', 'pragma', 'max-forwards', 'date', 'user-agent', 'last-event-id',
+];
+const REMOTE_HEADER_PREFIXES = ['mcp-', 'proxy-', 'sec-'];
+function remoteHeaderProblems(manifest, audit) {
+  const headers = manifest?.runtime?.remote_mcp_headers;
+  if (headers === undefined) return [];
+  const at = 'runtime.remote_mcp_headers';
+  if (manifest.runtime.mode !== 'remote_mcp') return [`${at} is only for runtime.mode remote_mcp`];
+  if (typeOf(headers) !== 'object') return [`${at} is an object of each header's name to its value`];
+  const out = [];
+  const entries = Object.entries(headers);
+  if (entries.length > REMOTE_HEADERS_MOST) out.push(`${at} names ${entries.length} headers: at most ${REMOTE_HEADERS_MOST}`);
+  for (const [name, value] of entries) {
+    const said = JSON.stringify(name.slice(0, 64));
+    const lower = name.toLowerCase();
+    if (REMOTE_KEY_HEADERS.includes(lower) || REMOTE_HEADERS_FORBIDDEN.includes(lower) || REMOTE_HEADER_PREFIXES.some((prefix) => lower.startsWith(prefix))) out.push(`${at} may not name ${said}: a sign-in, the connection or the MCP transport sets it`);
+    else if (name.length > 64 || !/^[a-z]([a-z0-9-]*[a-z0-9])?$/.test(name)) out.push(`${at}: ${said} is not a lowercase letter, then lowercase letters, digits and -, at most 64, not ending in -`);
+    if (typeof value !== 'string' || value.length > 256 || !/^[!-~]([ -~]*[!-~])?$/.test(value)) out.push(`${at}: ${said} is 1 to 256 printable ASCII characters, with no space at either end`);
+    else if (/[{}]/.test(value)) out.push(`${at}: ${said} holds a brace: its value is fixed, never a placeholder`);
+    if (typeof audit === 'string' && !audit.includes(name)) out.push(`AUDIT.md does not name ${said}, a header sent with every MCP request`);
   }
   return out;
 }
@@ -2603,16 +2723,21 @@ const GH_HEADERS = { 'user-agent': 'pill-integrations-audit', accept: 'applicati
 if (process.env.GITHUB_TOKEN) GH_HEADERS.authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
 
 // One HTTP call, retried on network errors, 429 and 5xx. Returns
-// { status, ok, json, next } (next: the Link header's rel="next"); never
-// throws for an HTTP status, only when every attempt failed to connect or
-// the body is not JSON.
-async function request(url, init = {}) {
+// { status, ok, json, next, remaining } (next: the Link header's rel="next";
+// remaining: requests left before the rate limit, or null); never throws for
+// an HTTP status, only when every attempt failed to connect or the body is
+// not JSON. With `most`, an ok answer has its bytes in `body` instead, or
+// null there when it is longer than that. `signal` ends it, retries and all.
+async function request(url, { most = 0, signal, ...init } = {}) {
   let last;
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      const res = await fetch(url, { ...init, signal: AbortSignal.timeout(20_000) });
+      const timeout = AbortSignal.timeout(20_000);
+      const res = await fetch(url, { ...init, signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
       if ((res.status === 429 || res.status >= 500) && attempt < 2) {
         last = new Error(`${res.status} ${res.statusText}`);
+      } else if (most && res.ok) {
+        return { status: res.status, ok: true, body: await bytesOf(res, most) };
       } else {
         const text = await res.text();
         let json = null;
@@ -2624,14 +2749,28 @@ async function request(url, init = {}) {
           }
         }
         const next = /<([^>]+)>;\s*rel="next"/.exec(res.headers.get('link') ?? '')?.[1] ?? null;
-        return { status: res.status, ok: res.ok, json, next };
+        const left = res.headers.get('x-ratelimit-remaining');
+        return { status: res.status, ok: res.ok, json, next, remaining: left === null ? null : Number(left) };
       }
     } catch (e) {
       last = e;
     }
+    if (signal?.aborted) break;
     await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
   }
   throw new Error(`${url}: ${last?.message ?? last}`);
+}
+
+// An answer's bytes, or null past `most`: the rest is never downloaded.
+async function bytesOf(res, most) {
+  const parts = [];
+  let size = 0;
+  for await (const part of res.body ?? []) {
+    size += part.length;
+    if (size > most) return null;
+    parts.push(part);
+  }
+  return Buffer.concat(parts);
 }
 
 async function getJson(url, init = {}, http = request) {
@@ -3041,6 +3180,438 @@ async function advisories(entries, http = request, table = NOT_AFFECTED) {
   }
 }
 
+// ---------------------------------------------------------- provenance
+
+// What each upstream publishes about how its pinned files were built:
+// GitHub artifact attestations and Sigstore/SLSA files on the release, npm
+// provenance, PyPI's PEP 740 attestations. This reports what is published
+// and that it names the pinned file; it verifies no signature. Many
+// upstreams publish nothing, so nothing here fails an audit unless
+// --require-provenance asks. `none` is only ever an answer: a lookup that
+// failed is `unknown`.
+const PROVENANCE_STATUSES = ['attested', 'pep740_attested', 'sigstore_asset', 'registry_signed_only', 'none', 'unknown', 'not_applicable'];
+const PROVENANCE_FOUND = new Set(['attested', 'pep740_attested', 'sigstore_asset']);
+const SLSA_PROVENANCE = 'https://slsa.dev/provenance/';
+// GitHub requests left for the tracking issue, which is written last with
+// the same token.
+const GH_RESERVE = 10;
+const BUNDLE_MOST = 32 * 1024 * 1024;
+// How long all provenance lookups together may take. The reports are written
+// after them, inside a job of 15 minutes: what is left then is unknown.
+const PROVENANCE_BUDGET_MS = 3 * 60_000;
+
+// The same GET asked twice in a run (the release list, an npm package, an
+// install shared by several integrations) is one request.
+function memoized(http) {
+  const seen = new Map();
+  return (url, init = {}) => {
+    if (init.method && init.method !== 'GET') return http(url, init);
+    if (!seen.has(url)) seen.set(url, http(url, init));
+    return seen.get(url);
+  };
+}
+
+async function eachLimited(list, most, run) {
+  const queue = [...list];
+  await Promise.all(Array.from({ length: most }, async () => {
+    while (queue.length) await run(queue.shift());
+  }));
+}
+
+// A raw Snappy block, which is how GitHub stores attestation bundles
+// (`*.json.sn`). Node has no decoder for it. Throws on anything malformed.
+function unsnappy(b) {
+  let p = 0, size = 0;
+  for (let shift = 0; ; shift += 7) {
+    if (p >= b.length || shift > 28) throw new Error('bad snappy length');
+    size += (b[p] & 0x7f) * 2 ** shift;
+    if (b[p++] < 0x80) break;
+  }
+  if (size > BUNDLE_MOST) throw new Error('snappy block is too large');
+  const out = Buffer.alloc(size);
+  let q = 0;
+  const number = (bytes) => {
+    if (p + bytes > b.length) throw new Error('snappy block is cut short');
+    const n = b.readUIntLE(p, bytes);
+    p += bytes;
+    return n;
+  };
+  while (p < b.length) {
+    const tag = b[p++];
+    const kind = tag & 3;
+    if (kind === 0) {
+      let len = tag >> 2;
+      if (len >= 60) len = number(len - 59);
+      len++;
+      if (p + len > b.length || q + len > size) throw new Error('snappy literal runs past the end');
+      b.copy(out, q, p, p + len);
+      p += len;
+      q += len;
+      continue;
+    }
+    const len = kind === 1 ? ((tag >> 2) & 7) + 4 : (tag >> 2) + 1;
+    const offset = kind === 1 ? ((tag >> 5) << 8) | number(1) : number(kind === 2 ? 2 : 4);
+    if (!offset || offset > q || q + len > size) throw new Error('snappy copy is out of range');
+    // Byte by byte: a copy may overlap what it is writing.
+    for (let i = 0; i < len; i++, q++) out[q] = out[q - offset];
+  }
+  if (q !== size) throw new Error('snappy block is cut short');
+  return out;
+}
+
+// GitHub, stopping at the rate limit: every later lookup is then unknown
+// without being asked.
+async function githubGet(ctx, url) {
+  if (ctx.limited) throw new Error(ctx.limited);
+  const res = await ctx.http(url, { headers: GH_HEADERS });
+  if (res.status === 429 || (!res.ok && /rate limit/i.test(res.json?.message ?? ''))) ctx.limited = 'GitHub rate limit reached';
+  else if (typeof res.remaining === 'number' && res.remaining <= GH_RESERVE) ctx.limited = 'GitHub rate limit nearly reached';
+  if (!res.ok && res.status !== 404) throw new Error(`${url}: HTTP ${res.status}`);
+  return res;
+}
+
+// The bundle of one attestation: inline, or (as GitHub answers today) at a
+// signed storage address. That address carries a signature in its query, so
+// no error may repeat it, and it is asked without the GitHub token.
+async function attestationBundle(ctx, a) {
+  if (a?.bundle) return a.bundle;
+  let where;
+  try {
+    where = new URL(a?.bundle_url);
+  } catch {
+    throw new Error('an attestation has no bundle');
+  }
+  if (where.protocol !== 'https:') throw new Error('an attestation bundle is not on https');
+  // One attestation covers a release's every file: read it once, whatever
+  // signature each answer gives its address.
+  const key = where.origin + where.pathname;
+  if (!ctx.bundles.has(key)) {
+    ctx.bundles.set(key, (async () => {
+      let res;
+      try {
+        res = await ctx.http(where.href, { most: BUNDLE_MOST });
+      } catch {
+        throw new Error(ctx.expired ?? 'an attestation bundle could not be read');
+      }
+      if (!res.ok) throw new Error(`an attestation bundle could not be read: HTTP ${res.status}`);
+      if (!res.body) throw new Error('an attestation bundle is too large');
+      const raw = where.pathname.endsWith('.sn') ? unsnappy(res.body) : res.body;
+      return JSON.parse(raw.toString('utf8'));
+    })());
+  }
+  return ctx.bundles.get(key);
+}
+
+// The in-toto statement a base64 payload holds.
+function statementOf(payload) {
+  const s = JSON.parse(Buffer.from(payload, 'base64').toString('utf8'));
+  if (typeof s?.predicateType !== 'string') throw new Error('an attestation has no predicate type');
+  return s;
+}
+
+function namesSha256(statement, sha256) {
+  return (Array.isArray(statement.subject) ? statement.subject : []).some((x) => x?.digest?.sha256 === sha256);
+}
+
+// Who a bundle's certificate says signed it, and the CA that issued it.
+function signerOf(bundle) {
+  try {
+    const m = bundle.verificationMaterial;
+    const cert = new X509Certificate(Buffer.from((m.certificate ?? m.x509CertificateChain.certificates[0]).rawBytes, 'base64'));
+    return { signer: /URI:([^,\s]+)/.exec(cert.subjectAltName ?? '')?.[1] ?? null, issuer: /^O=(.+)$/m.exec(cert.issuer)?.[1].replaceAll('\\', '') ?? null };
+  } catch {
+    return { signer: null, issuer: null };
+  }
+}
+
+// The workflow a SLSA provenance predicate says built it (v1, then v0.2).
+function workflowOf(predicate) {
+  const w = predicate?.buildDefinition?.externalParameters?.workflow;
+  if (typeof w?.repository === 'string' && typeof w.path === 'string') return `${w.repository.replace(/^https:\/\/github\.com\//, '')}/${w.path}${typeof w.ref === 'string' ? `@${w.ref}` : ''}`;
+  const c = predicate?.invocation?.configSource;
+  if (typeof c?.uri === 'string') return `${c.uri.replace(/^git\+https:\/\/github\.com\//, '')}${typeof c.entryPoint === 'string' ? ` ${c.entryPoint}` : ''}`;
+  const builder = predicate?.runDetails?.builder?.id ?? predicate?.builder?.id;
+  return typeof builder === 'string' ? builder : null;
+}
+
+const unique = (list) => [...new Set(list.filter((x) => x !== null && x !== undefined))];
+
+// One pinned file's GitHub attestations. Only SLSA provenance makes it
+// `attested`: GitHub itself attests every file of an immutable release
+// (predicate in-toto.io/attestation/release), which says nothing about how
+// it was built.
+async function assetAttestations(ctx, repo, sha256) {
+  const out = { attestations: 0, predicate_types: [], workflows: [], signers: [], issuers: [], errors: [] };
+  try {
+    let url = `https://api.github.com/repos/${repo}/attestations/sha256:${sha256}?per_page=100`;
+    for (let page = 0; url; page++) {
+      if (page >= 5) throw new Error(`attestations of ${repo}: more than 5 pages`);
+      const res = await githubGet(ctx, url);
+      if (res.status === 404) break;
+      if (!Array.isArray(res.json?.attestations)) throw new Error(`attestations of ${repo}: the answer has no list`);
+      for (const a of res.json.attestations) {
+        try {
+          const bundle = await attestationBundle(ctx, a);
+          const statement = statementOf(bundle?.dsseEnvelope?.payload);
+          if (!namesSha256(statement, sha256)) throw new Error('an attestation does not name the pinned SHA-256');
+          out.attestations++;
+          out.predicate_types.push(statement.predicateType);
+          if (!statement.predicateType.startsWith(SLSA_PROVENANCE)) continue;
+          const { signer, issuer } = signerOf(bundle);
+          out.workflows.push(workflowOf(statement.predicate));
+          out.signers.push(signer);
+          out.issuers.push(issuer);
+        } catch (err) {
+          out.errors.push(`attestations of ${repo}: ${err.message}`);
+        }
+      }
+      url = res.next;
+    }
+  } catch (err) {
+    out.errors.push(err.message);
+  }
+  for (const k of ['predicate_types', 'workflows', 'signers', 'issuers', 'errors']) out[k] = unique(out[k]);
+  return out;
+}
+
+const SIDECAR = /(?:\.sigstore\.json|\.intoto\.jsonl)$/;
+
+// Which of a release's files the name of a Sigstore/SLSA file says it is for:
+// its own (`tool.tar.gz.sigstore.json`), a group's, or every one for the
+// checksum list's. None when the name says nothing (`multiple.intoto.jsonl`,
+// but also `sbom.intoto.jsonl`): what it names inside decides then.
+function sidecarNames(sidecar, files) {
+  const stem = sidecar.replace(SIDECAR, '');
+  if (/sums?\b|checksum/i.test(stem)) return files;
+  if (files.includes(stem)) return [stem];
+  const group = files.filter((f) => f.startsWith(stem));
+  if (group.length) return group;
+  // A second one for a file (`tool-linux-amd64-kms`) is that file's.
+  return files.filter((f) => stem.startsWith(f)).sort((a, b) => b.length - a.length).slice(0, 1);
+}
+
+// The SHA-256 sums a Sigstore/SLSA file names: one bundle, or one bundle or
+// DSSE envelope a line. A bundle that signs a file directly names that one.
+function sidecarSums(text) {
+  let docs;
+  try {
+    docs = [JSON.parse(text)];
+  } catch {
+    docs = text.split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l));
+  }
+  return new Set(docs.flatMap((d) => {
+    const digest = d?.messageSignature?.messageDigest?.digest;
+    if (digest) return [Buffer.from(digest, 'base64').toString('hex')];
+    const { subject } = statementOf((d?.dsseEnvelope ?? d)?.payload);
+    return (Array.isArray(subject) ? subject : []).map((x) => x?.digest?.sha256);
+  }));
+}
+
+async function readSidecar(ctx, repo, tag, name) {
+  const at = tag.split('/').map(encodeURIComponent).join('/');
+  try {
+    const res = await ctx.http(`https://github.com/${repo}/releases/download/${at}/${encodeURIComponent(name)}`, { most: BUNDLE_MOST });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (!res.body) throw new Error('too large');
+    return sidecarSums(res.body.toString('utf8'));
+  } catch (err) {
+    throw new Error(`${name} of ${repo}: ${err.message}`);
+  }
+}
+
+// The file names on the pinned release: from the release list the audit
+// already read, or else the release itself.
+async function releaseFiles(ctx, repo, tag) {
+  const list = await githubGet(ctx, `https://api.github.com/repos/${repo}/releases?per_page=50`);
+  let release = Array.isArray(list.json) ? list.json.find((r) => r.tag_name === tag) : null;
+  release ??= (await githubGet(ctx, `https://api.github.com/repos/${repo}/releases/tags/${encodeURIComponent(tag)}`)).json;
+  if (!Array.isArray(release?.assets)) throw new Error(`release ${tag} of ${repo} could not be read`);
+  return release.assets.map((a) => a.name);
+}
+
+async function githubProvenance(m, ctx) {
+  const install = m.install;
+  const urls = Object.entries(install.download_urls ?? {});
+  const from = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/releases\/download\//.exec(urls[0]?.[1] ?? '')?.[1] ?? null;
+  const repo = from ?? repoOf(m.upstream_repo);
+  if (!repo) return { status: 'not_applicable', summary: `released on ${hostOf(urls[0]?.[1]) ?? 'no known host'}, not GitHub`, errors: [] };
+  if (!urls.length) return { status: 'unknown', summary: 'no pinned files to look up', errors: ['install.download_urls is empty'] };
+  const errors = [];
+  // A vendor's own host has no release file list to read.
+  let names = [];
+  if (from) {
+    try {
+      names = await releaseFiles(ctx, repo, releaseTagOf(install));
+    } catch (err) {
+      errors.push(err.message);
+    }
+  }
+  const unread = errors.length > 0;
+  const files = names.filter((n) => !SIDECAR.test(n));
+  const sidecarFiles = names.filter((n) => SIDECAR.test(n)).map((name) => ({ name, about: sidecarNames(name, files), sums: null }));
+  const assets = [];
+  for (const [platform, url] of urls) {
+    const sha256 = install.sha256?.[platform];
+    const file = decodeURIComponent(url.slice(url.lastIndexOf('/') + 1));
+    const a = /^[0-9a-f]{64}$/.test(sha256 ?? '') ? await assetAttestations(ctx, repo, sha256) : { attestations: 0, predicate_types: [], workflows: [], signers: [], issuers: [], errors: [`${platform} has no pinned SHA-256`] };
+    const attested = a.predicate_types.some((t) => t.startsWith(SLSA_PROVENANCE));
+    const sidecars = sidecarFiles.filter((x) => x.about.includes(file)).map((x) => x.name);
+    // Read what no name settles, once for the release and only if it matters.
+    if (!attested && !a.errors.length && !sidecars.length) {
+      for (const x of sidecarFiles.filter((y) => !y.about.length)) {
+        try {
+          x.sums ??= readSidecar(ctx, repo, releaseTagOf(install), x.name);
+          if ((await x.sums).has(sha256)) sidecars.push(x.name);
+        } catch (err) {
+          a.errors.push(err.message);
+        }
+      }
+    }
+    const status = attested ? 'attested' : a.errors.length ? 'unknown' : sidecars.length ? 'sigstore_asset' : unread ? 'unknown' : 'none';
+    errors.push(...a.errors);
+    assets.push({ platform, file, sha256, status, attestations: a.attestations, predicate_types: a.predicate_types, workflows: a.workflows, signers: a.signers, issuers: a.issuers, sidecars });
+  }
+  // The integration is as good as its worst pinned file.
+  const count = (s) => assets.filter((a) => a.status === s).length;
+  const status = ['unknown', 'none', 'sigstore_asset', 'attested'].find((s) => count(s));
+  const said = [`${count('attested')}/${assets.length} files with SLSA provenance`];
+  if (count('sigstore_asset')) said.push(`${count('sigstore_asset')} with only a Sigstore/SLSA file on the release`);
+  if (count('unknown')) said.push(`${count('unknown')} not read`);
+  if (status === 'none' && assets.some((a) => a.predicate_types.length && a.status === 'none')) said.push('other attestations only');
+  const all = (k) => unique(assets.flatMap((a) => a[k]));
+  return { status, summary: said.join(', '), repo, attestations: assets.reduce((n, a) => n + a.attestations, 0), predicate_types: all('predicate_types'), workflows: all('workflows'), signers: all('signers'), issuers: all('issuers'), sidecars: all('sidecars'), assets, errors: unique(errors) };
+}
+
+async function npmProvenance(m, ctx) {
+  const { package_spec: name, version } = m.install;
+  // The address latestUpstream read, so this is the same answer.
+  const j = await getJson(`https://registry.npmjs.org/${name.replace('/', '%2f')}`, {}, ctx.http);
+  const dist = Object.hasOwn(j?.versions ?? {}, version) ? j.versions[version].dist : null;
+  if (!dist) throw new Error(`npm has no ${name}@${version} to read`);
+  const signatures = Array.isArray(dist.signatures) ? dist.signatures.length : 0;
+  const predicate = dist.attestations?.provenance?.predicateType;
+  const attested = typeof predicate === 'string' && predicate.startsWith(SLSA_PROVENANCE);
+  const status = attested ? 'attested' : signatures ? 'registry_signed_only' : 'none';
+  const summary = attested ? 'npm provenance' : signatures ? 'registry signature only' : 'no attestation or registry signature';
+  return { status, summary, predicate_types: typeof predicate === 'string' ? [predicate] : [], attestations_url: dist.attestations?.url ?? null, signatures, errors: [] };
+}
+
+async function pypiProvenance(m, ctx) {
+  const install = m.install;
+  if (gitPinned(install)) return { status: 'not_applicable', summary: 'built from a pinned commit, not PyPI', errors: [] };
+  const name = packageBaseName(install);
+  const release = await getJson(`https://pypi.org/pypi/${name}/${encodeURIComponent(install.version)}/json`, {}, ctx.http);
+  if (!Array.isArray(release?.urls) || !release.urls.length) throw new Error(`PyPI has no files of ${name} ${install.version} to read`);
+  // Installs take wheels only, unless allow_scripts lets one build.
+  const wheels = release.urls.filter((f) => f.packagetype === 'bdist_wheel');
+  const picked = wheels.length && !install.allow_scripts ? wheels : release.urls;
+  const files = [];
+  const publishers = new Map();
+  const errors = [];
+  for (const f of picked) {
+    const file = { file: f.filename, status: 'none', predicate_types: [] };
+    files.push(file);
+    try {
+      const res = await ctx.http(`https://pypi.org/integrity/${normalizePython(name)}/${encodeURIComponent(install.version)}/${encodeURIComponent(f.filename)}/provenance`, { headers: { accept: 'application/vnd.pypi.integrity.v1+json' } });
+      if (res.status === 404) continue;
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!Array.isArray(res.json?.attestation_bundles)) throw new Error('the answer has no attestation_bundles');
+      for (const b of res.json.attestation_bundles) {
+        const statements = (b.attestations ?? []).map((a) => statementOf(a?.envelope?.statement));
+        if (!statements.length) continue;
+        if (!statements.every((s) => namesSha256(s, f.digests?.sha256))) throw new Error("an attestation does not name the file's SHA-256");
+        file.status = 'pep740_attested';
+        file.predicate_types = unique([...file.predicate_types, ...statements.map((s) => s.predicateType)]);
+        const { kind, repository, workflow, workflow_filepath, environment } = b.publisher ?? {};
+        const who = { kind: kind ?? null, repository: repository ?? null, workflow: workflow ?? workflow_filepath ?? null, environment: environment || null };
+        publishers.set(JSON.stringify(who), who);
+      }
+    } catch (err) {
+      file.status = 'unknown';
+      errors.push(`PyPI provenance of ${f.filename}: ${err.message}`);
+    }
+  }
+  const count = (s) => files.filter((f) => f.status === s).length;
+  const status = ['unknown', 'none', 'pep740_attested'].find((s) => count(s));
+  const summary = `${count('pep740_attested')}/${files.length} files with PEP 740 attestations${count('unknown') ? `, ${count('unknown')} not read` : ''}`;
+  return { status, summary, predicate_types: unique(files.flatMap((f) => f.predicate_types)), publishers: [...publishers.values()], files, errors };
+}
+
+async function provenanceOf(m, ctx) {
+  try {
+    switch (m.install?.strategy) {
+      case 'github_release': return await githubProvenance(m, ctx);
+      case 'npm': return await npmProvenance(m, ctx);
+      case 'uv': return await pypiProvenance(m, ctx);
+      default: return { status: 'not_applicable', summary: `not looked up for ${m.install?.strategy ?? 'no install strategy'}`, errors: [] };
+    }
+  } catch (err) {
+    return { status: 'unknown', summary: 'lookup failed', errors: [err.message] };
+  }
+}
+
+async function provenance(entries, http = request, budget = PROVENANCE_BUDGET_MS) {
+  const ctx = { bundles: new Map(), limited: null, expired: null };
+  const stop = new AbortController();
+  // Out of time, a lookup still waiting ends and no other is asked.
+  const over = new Promise((_, reject) => {
+    stop.signal.addEventListener('abort', () => reject(new Error(ctx.expired)));
+  });
+  over.catch(() => {});
+  ctx.http = async (url, init = {}) => {
+    if (ctx.expired) throw new Error(ctx.expired);
+    return Promise.race([http(url, { ...init, signal: stop.signal }), over]);
+  };
+  const timer = setTimeout(() => {
+    ctx.expired = 'provenance ran out of time';
+    stop.abort();
+  }, budget);
+  try {
+    await eachLimited(entries, 8, async (e) => {
+      e.provenance = await provenanceOf(e.manifest, ctx);
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function provenanceLine(entries) {
+  const n = (s) => entries.filter((e) => e.provenance?.status === s).length;
+  return `provenance: ${PROVENANCE_STATUSES.map((s) => `${n(s)} ${s.replaceAll('_', ' ')}`).join(', ')}`;
+}
+
+// Why --require-provenance fails this entry, or null.
+function provenanceMissing(e) {
+  const p = e.provenance;
+  return PROVENANCE_FOUND.has(p?.status) ? null : `${e.folder}: provenance is ${p?.status ?? 'unknown'}${p?.summary ? ` (${p.summary})` : ''}`;
+}
+
+// Upstream's own words in a table cell of a public issue: code, so nothing
+// in them is a link, a mention or a new column.
+function codeCell(text) {
+  return `\`${String(text).replace(/[`|\\<>\s]+/g, ' ').trim().slice(0, 160)}\``;
+}
+
+// A failed lookup in a few words: an address says nothing the row does not,
+// and is in the JSON report and the log.
+function shortReason(text) {
+  return (/https?:\/\/\S+\s+(.+)$/s.exec(text)?.[1] ?? text).slice(0, 80);
+}
+
+function provenanceCell(e, offline) {
+  const p = e.provenance;
+  if (offline || !p) return '–';
+  if (p.status === 'not_applicable') return `n/a (${p.summary})`;
+  const who = p.publishers ? p.publishers.map((x) => [x.kind, x.repository, x.workflow, x.environment].filter(Boolean).join(' ')) : p.workflows ?? [];
+  const lines = [`${p.status === 'unknown' ? '**unknown**' : p.status.replaceAll('_', ' ')}: ${p.summary}`];
+  const list = (values) => `${values.slice(0, 3).map(codeCell).join(', ')}${values.length > 3 ? ` and ${values.length - 3} more` : ''}`;
+  if (p.predicate_types?.length) lines.push(list(p.predicate_types));
+  if (who.length) lines.push(`by ${list(who)}`);
+  if (p.sidecars?.length) lines.push(`on the release: ${list(p.sidecars)}`);
+  if (p.errors.length) lines.push(`not read: ${list(unique(p.errors.map(shortReason)))}`);
+  return lines.join('<br>');
+}
+
 // ------------------------------------------------------------- outcome
 
 // What a run means. A lookup error is never "no advisory".
@@ -3053,10 +3624,11 @@ function summarize(entries) {
   };
 }
 
-function exitCode(s, { offline, failOnAdvisory }) {
+function exitCode(s, { offline, failOnAdvisory, requireProvenance = false }, entries = []) {
   if (s.invalid) return 1;
   if (!offline && s.lookupFailed) return 4;
   if (failOnAdvisory && s.vulnerable) return 2;
+  if (requireProvenance && entries.some(provenanceMissing)) return entries.some((e) => (e.provenance?.status ?? 'unknown') === 'unknown') ? 4 : 6;
   return 0;
 }
 
@@ -3082,7 +3654,7 @@ function advisoryCell(e, offline) {
   return [...(hits.length ? hits : [`none (${a.sources.join(' + ')})`]), ...cleared].join('<br>');
 }
 
-function markdown(entries, offline) {
+function markdown(entries, offline, { provenanceColumn = true } = {}) {
   const s = summarize(entries);
   const lines = ['# Integrations audit', ''];
   lines.push(`${entries.length} integrations checked offline against the schema and packaging rules: ${s.invalid ? `**${s.invalid} invalid**` : 'all valid'}.`);
@@ -3091,13 +3663,16 @@ function markdown(entries, offline) {
     if (opts.overrides.size) lines.push('', `Test run: advisories checked against overridden versions (${[...opts.overrides].map(([f, v]) => `${f}=${v}`).join(', ')}).`);
     lines.push('', 'Nothing here changes a manifest: re-pin a version and its SHA-256 sums in a reviewed pull request.');
   }
-  lines.push('', '| Integration | Pinned | Upstream | Advisories | Manifest |', '|---|---|---|---|---|');
+  lines.push('', `${triggerCoverageLine(triggerCoverage(entries)).replace('triggers:', 'Triggers:')}.`);
+  if (!offline) lines.push('', `${provenanceLine(entries).replace('provenance:', 'Provenance:')}. This is what each upstream publishes for the pinned version; signatures are not verified here.`);
+  const column = (cell) => (provenanceColumn ? ` ${cell} |` : '');
+  lines.push('', `| Integration | Pinned | Upstream | Advisories |${column('Provenance')} Manifest |`, `|---|---|---|---|${provenanceColumn ? '---|' : ''}---|`);
   for (const e of entries) {
     const override = opts.overrides.get(e.folder);
     const pinned = (e.manifest.install?.version ?? (e.manifest.runtime?.mode === 'remote_mcp' ? 'hosted' : 'node’s own')) + (override ? ` (audited as ${override})` : '');
     const upstream = offline ? '–' : e.upstreamError ? `unknown (${e.upstreamError})` : e.latest ? (e.update ? `**${e.latest}** ([release](${e.source}))` : `${e.latest} (current)`) : '–';
     const manifest = e.errors.length ? `${e.errors.length} problem(s)` : e.warnings.length ? `ok, ${e.warnings.length} warning(s)` : 'ok';
-    lines.push(`| ${e.manifest.name ?? e.folder} | ${pinned} | ${upstream} | ${advisoryCell(e, offline)} | ${manifest} |`);
+    lines.push(`| ${e.manifest.name ?? e.folder} | ${pinned} | ${upstream} | ${advisoryCell(e, offline)} |${column(provenanceCell(e, offline))} ${manifest} |`);
   }
   for (const e of entries.filter((x) => x.errors.length || x.warnings.length)) {
     lines.push('', `## ${e.folder}`, '', ...e.errors.map((x) => `- ${x}`), ...e.warnings.map((x) => `- warning: ${x}`));
@@ -3105,10 +3680,36 @@ function markdown(entries, offline) {
   return lines.join('\n') + '\n';
 }
 
-async function reportIssue(body, s, http = request) {
+function jsonReport(entries) {
+  return JSON.stringify(entries.map(({ manifest, ...rest }) => ({ id: manifest.id, version: manifest.install?.version ?? null, ...rest })), null, 2) + '\n';
+}
+
+// GitHub refuses an issue body over 65,536 characters, and with it the day's
+// advisories.
+const ISSUE_MOST = 60_000;
+
+// The report as the tracking issue holds it. One too long gives up its
+// provenance column first, then its last rows, with those that need a person
+// moved to the top.
+function issueBody(entries, most = ISSUE_MOST) {
+  const full = markdown(entries, false);
+  if (full.length <= most) return full;
+  const { GITHUB_SERVER_URL: server, GITHUB_REPOSITORY: repo, GITHUB_RUN_ID: run } = process.env;
+  const where = server && repo && run ? `[this run](${server}/${repo}/actions/runs/${run})` : 'the workflow run';
+  const note = (what) => `\n${what} to fit an issue: the full report is in the \`integrations-audit\` artifact of ${where}.\n`;
+  const noColumn = markdown(entries, false, { provenanceColumn: false }) + note('The provenance column is left out');
+  if (noColumn.length <= most) return noColumn;
+  const rank = (e) => (e.advisory?.hits.length ? 0 : e.advisory?.errors.length || e.errors.length ? 1 : e.update ? 2 : 3);
+  const sorted = markdown([...entries].sort((a, b) => rank(a) - rank(b)), false, { provenanceColumn: false });
+  const footer = note('The provenance column and the last rows are left out');
+  return sorted.slice(0, sorted.lastIndexOf('\n', most - footer.length - 1) + 1) + footer;
+}
+
+async function reportIssue(entries, s, http = request) {
   const repo = process.env.GITHUB_REPOSITORY, token = process.env.GITHUB_TOKEN;
   if (!repo || !token) throw new Error('--report-issue needs GITHUB_REPOSITORY and GITHUB_TOKEN');
   const title = 'Integrations: upstream releases and advisories';
+  const body = issueBody(entries);
   const h = { ...GH_HEADERS, 'content-type': 'application/json' };
   const call = async (url, init) => {
     const res = await http(url, init);
@@ -3611,13 +4212,15 @@ async function selfTest() {
     ['seventeen steps', { ...least(), provisioning_steps: Array.from({ length: 17 }, (_, i) => `step ${i}`) }],
   ]) ok(withNode(node).length > 0, `the schema refuses an agent_managed_node with ${what}`);
   // Online lookups for a git-pinned uv install: GitHub Releases and an OSV
-  // commit query, never PyPI (whose telegram-mcp is another project).
+  // commit query, never PyPI (whose telegram-mcp is another project), and
+  // PyPI for the package installed beside it.
   const tgEntry = { folder: 'telegram', manifest: tgManifest, errors: [], warnings: [] };
   const tgQ = osvQuery(tgEntry);
   ok(tgQ && tgQ.commit === tgRev && !tgQ.package && !tgQ.version, `OSV is asked about the pinned commit, not a PyPI package (${JSON.stringify(tgQ)})`);
-  ok(osvQueries(tgEntry).length === 1 && osvQueries(tgEntry)[0].commit === tgRev, 'a commit query is asked once, with no package to pair');
+  const beside = (q) => !q.commit && q.package?.ecosystem === 'PyPI' && q.package.name === 'python-socks' && q.version === '3.2.2';
+  ok(osvQueries(tgEntry).length === 2 && osvQueries(tgEntry)[0].commit === tgRev && beside(osvQueries(tgEntry)[1]), `a commit query is asked once, with no package to pair, then the package installed beside it (${JSON.stringify(osvQueries(tgEntry))})`);
   opts.overrides.set('telegram', '3.5.34');
-  ok(osvQuery(tgEntry) === null && osvQueries(tgEntry).length === 0, 'a --version-override of a git-pinned install names no commit: OSV is not asked');
+  ok(osvQuery(tgEntry) === null && osvQueries(tgEntry).length === 1 && beside(osvQueries(tgEntry)[0]), 'a --version-override of a git-pinned install names no commit: OSV is asked only of the package beside it');
   opts.overrides.delete('telegram');
   const tgAsked = [];
   const tgHttp = async (url, init = {}) => {
@@ -3636,7 +4239,7 @@ async function selfTest() {
   ok(tgAsked[0] === 'https://api.github.com/repos/chigwell/telegram-mcp/releases?per_page=50', `GitHub Releases of upstream_repo are read (${tgAsked[0]})`);
   tgAsked.length = 0;
   await advisories([tgEntry], tgHttp);
-  ok(!tgAsked.some((u) => u.includes('pypi.org') || u.includes('"PyPI"')) && tgAsked.some((u) => u.startsWith('OSV:') && u.includes(tgRev)) && tgAsked.some((u) => u.includes('/repos/chigwell/telegram-mcp/security-advisories')), `advisories ask OSV about the commit and GitHub about the repository, never PyPI (${tgAsked.join(' ')})`);
+  ok(!tgAsked.some((u) => u.includes('pypi.org') || /"PyPI","name":"telegram/i.test(u)) && tgAsked.some((u) => u.startsWith('OSV:') && u.includes(tgRev)) && tgAsked.some((u) => u.includes('/repos/chigwell/telegram-mcp/security-advisories')), `advisories ask OSV about the commit and GitHub about the repository, never PyPI (${tgAsked.join(' ')})`);
   // P2-1 (#21780): the pinned commit is the one upstream tagged for the version.
   const REF = 'https://api.github.com/repos/chigwell/telegram-mcp/git/ref/tags/';
   const tagHttp = (routes) => async (url) => {
@@ -3695,6 +4298,21 @@ async function selfTest() {
     POLICIES[id](m, (why) => errs.push(why));
     return errs;
   };
+  // permissions.network_cidrs: an audited built-in's alone, each written its one way.
+  const cidrErrors = (mutate) => {
+    const m = structuredClone(tgManifest);
+    mutate(m);
+    return validate(schemaForTest, schemaForTest, m);
+  };
+  ok(cidrErrors(() => {}).length === 0, `the schema takes Telegram's address ranges (${cidrErrors(() => {}).join('; ')})`);
+  for (const [what, mutate] of [
+    ['a custom manifest\'s', (m) => { m.tier = 'custom'; delete m.install.with; }],
+    ['one not built in', (m) => { delete m.built_in; delete m.install.with; }],
+    ['none', (m) => { m.permissions.network_cidrs = []; }],
+    ['too many', (m) => { m.permissions.network_cidrs = Array.from({ length: 33 }, (_, i) => `8.8.${i}.0/24`); }],
+    ['one twice', (m) => { m.permissions.network_cidrs.push(m.permissions.network_cidrs[0]); }],
+    ...['8.8.8.8', '8.0.0.0/15', '0.0.0.0/0', '8.8.8.0/33', '8.8.8.0/024', '08.8.8.0/24', '::/0', '2a00::/31', '2a0a:f280::/129', '2A0A:F280::/32', '[2a0a:f280::]/32', '2a0a:f280::%1/32', 'telegram.org/24', '8.8.8.0/24 ', '8.8.8.0:443/24'].map((cidr) => [JSON.stringify(cidr), (m) => { m.permissions.network_cidrs = [cidr]; }]),
+  ]) ok(cidrErrors(mutate).length > 0, `the schema refuses permissions.network_cidrs: ${what}`);
   ok(policyErrors('dev.pill.telegram', tgManifest, () => {}).length === 0, `Telegram's shipped manifest passes its policy (${policyErrors('dev.pill.telegram', tgManifest, () => {}).join('; ')})`);
   for (const [what, mutate] of [
     ['.env read', (m) => { delete m.runtime.env_overrides.PYTHON_DOTENV_DISABLED; }],
@@ -3705,6 +4323,16 @@ async function selfTest() {
     ['an abbreviation open', (m) => { m.runtime.blocked_flags = m.runtime.blocked_flags.filter((f) => f.flag !== '--transp'); }],
     ['a root prefix open', (m) => { m.runtime.blocked_arg_prefixes = ['~', '.', '\\']; }],
     ['positional args', (m) => { m.runtime.args = ['/']; }],
+    ['no python-socks', (m) => { delete m.install.with; }],
+    ['another python-socks', (m) => { m.install.with = ['python-socks==3.2.1']; }],
+    ['another package beside it', (m) => { m.install.with.push('markdown==3.11.4'); }],
+    ['a host named', (m) => { m.permissions.network = ['api.telegram.org']; }],
+    ['no address ranges', (m) => { delete m.permissions; }],
+    ['a range dropped', (m) => { m.permissions.network_cidrs.pop(); }],
+    ['another range', (m) => { m.permissions.network_cidrs.push('8.8.8.0/24'); }],
+    ['a range twice', (m) => { m.permissions.network_cidrs.push(m.permissions.network_cidrs[0]); }],
+    ['a range widened', (m) => { m.permissions.network_cidrs = m.permissions.network_cidrs.map((c) => (c === '149.154.160.0/20' ? '149.154.0.0/16' : c)); }],
+    ['a proxy of the manifest\'s', (m) => { m.runtime.env_overrides.TELEGRAM_PROXY_TYPE = ''; }],
     ['PyPI package', (m) => { delete m.install.git_url; delete m.install.git_rev; m.install.allow_scripts = false; }],
     ['another fork', (m) => { m.install.git_url = 'https://github.com/fork/telegram-mcp.git'; }],
     ['probe without JSON check', (m) => { delete m.auth.providers[0].test_json_match; }],
@@ -3808,6 +4436,48 @@ async function selfTest() {
     ['optional', (m) => { m.auth.fields[0].required = false; }],
     ['with a default that is no label', (m) => { m.auth.fields[0].default = 'a.b'; }],
   ]) ok(subErrors(mutate).length > 0, `a typed subdomain is refused: ${what}`);
+  // PostHog's split, and the fixed headers any hosted server may name.
+  const posthog = JSON.parse(readFileSync(join(ROOT, 'posthog', 'pill-plugin.json'), 'utf8'));
+  const posthogAudit = readFileSync(join(ROOT, 'posthog', 'AUDIT.md'), 'utf8');
+  ok(policyErrors('dev.pill.posthog', posthog, () => {}).length === 0, `PostHog's shipped manifest passes its policy (${policyErrors('dev.pill.posthog', posthog, () => {}).join('; ')})`);
+  for (const [what, mutate] of [
+    ['Read-only without the split', (m) => { delete m.runtime.remote_mcp_headers; }],
+    ['the split turned off', (m) => { m.runtime.remote_mcp_headers['x-posthog-split-writes'] = 'false'; }],
+    ['another header beside it', (m) => { m.runtime.remote_mcp_headers['x-posthog-mcp-mode'] = 'tools'; }],
+    ['Standard alone', (m) => { m.runtime.capability_tiers = ['standard']; }],
+    ['Admin', (m) => { m.runtime.capability_tiers.push('admin'); }],
+    ['no enforcement named', (m) => { delete m.auth.remote_mcp_oauth; }],
+    ['scopes as the hold', (m) => { m.auth.remote_mcp_oauth.read_only_enforcement = 'oauth_scopes'; }],
+    ['scopes named', (m) => { m.auth.remote_mcp_oauth.scopes = ['openid']; }],
+    ['another server', (m) => { m.runtime.remote_mcp_url = 'https://mcp-eu.posthog.com/mcp'; }],
+  ]) ok(policyErrors('dev.pill.posthog', posthog, mutate).length > 0, `PostHog's policy refuses: ${what}`);
+  ok(remoteHeaderProblems(posthog, posthogAudit).length === 0, `PostHog passes the fixed-header checks (${remoteHeaderProblems(posthog, posthogAudit).join('; ')})`);
+  ok(remoteHeaderProblems(posthog, posthogAudit.replaceAll('x-posthog-split-writes', 'a header')).length > 0, 'an audit that leaves out a fixed header is refused');
+  const schema = JSON.parse(readFileSync(SCHEMA_PATH, 'utf8'));
+  // Each case is refused by the script and by the schema alike, or taken by both.
+  const headerCase = (headers, mode = 'remote_mcp') => {
+    const m = structuredClone(posthog);
+    m.runtime.remote_mcp_headers = headers;
+    const bySchema = validate(schema, schema.$defs.runtime, m.runtime).length > 0;
+    m.runtime.mode = mode;
+    return [remoteHeaderProblems(m, null).length > 0, bySchema];
+  };
+  const headersOf = (n) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`x-vendor-${i}`, 'on']));
+  for (const [what, headers] of [
+    ['one', { 'x-vendor-mode': 'split' }], ['a value with spaces and marks', { 'x-vendor-mode': 'a b; c="d|e~"' }], ['a one-letter name and value', { x: '1' }],
+    ['the longest name and value', { ['x'.repeat(64)]: 'v'.repeat(256) }], ['sixteen', headersOf(16)],
+  ]) ok(headerCase(headers).every((refused) => !refused), `fixed headers taken: ${what} (${headerCase(headers)})`);
+  for (const [what, headers] of [
+    ['seventeen', headersOf(17)], ['a capital', { 'X-Vendor-Mode': 'split' }], ['no name', { '': 'on' }], ['a name too long', { ['x'.repeat(65)]: 'on' }],
+    ['a name starting with a digit', { '1x': 'on' }], ['a name ending in -', { 'x-': 'on' }], ['a space in a name', { 'x vendor': 'on' }], ['a colon in a name', { 'x-a:b': 'on' }],
+    ['a line break in a name', { 'x-a\r\nx-b': 'on' }], ['an underscore', { x_a: 'on' }], ['no value', { 'x-a': '' }], ['a value too long', { 'x-a': 'v'.repeat(257) }],
+    ['a line break in a value', { 'x-a': 'on\r\nx-b: 1' }], ['a line break at its end', { 'x-a': 'on\n' }], ['a tab', { 'x-a': 'a\tb' }], ['a NUL', { 'x-a': 'a\0b' }], ['DEL', { 'x-a': 'a\x7f' }],
+    ['beyond ASCII', { 'x-a': 'é' }], ['a space before', { 'x-a': ' on' }], ['a space after', { 'x-a': 'on ' }], ['a placeholder', { 'x-a': '{token}' }], ['a brace', { 'x-a': 'a}' }], ['a number', { 'x-a': 1 }],
+    ...[...REMOTE_KEY_HEADERS, ...REMOTE_HEADERS_FORBIDDEN, 'mcp-session-id', 'mcp-protocol-version', 'mcp-x', 'proxy-x', 'sec-fetch-mode'].map((name) => [name, { [name]: 'on' }]),
+    ['Authorization, by its capital', { Authorization: 'on' }],
+  ]) ok(headerCase(headers).every(Boolean), `fixed headers refused: ${what} (${headerCase(headers)})`);
+  for (const mode of ['cli', 'stdio_mcp']) ok(headerCase({ 'x-vendor-mode': 'split' }, mode)[0], `fixed headers on ${mode} are refused`);
+  ok(!remoteHeaderProblems({ runtime: { mode: 'remote_mcp', remote_mcp_headers: { 'x-a': 'hunter2\n' } } }, null).join().includes('hunter2'), 'a refused value is never said back');
   // Splunk and the custom-host contract (allow_custom_host).
   const splunk = JSON.parse(readFileSync(join(ROOT, 'splunk', 'pill-plugin.json'), 'utf8'));
   const splunkAudit = readFileSync(join(ROOT, 'splunk', 'AUDIT.md'), 'utf8');
@@ -4233,6 +4903,23 @@ async function selfTest() {
     const shippedOpen = copy();
     open(shippedOpen);
     ok(linkSays(shippedOpen).some((w) => w.includes('--include blocked at read_only')), 'Stripe Link without its read-only --include block is caught');
+    for (const [what, change] of [
+      ['prints everything', (args) => args.splice(args.indexOf('--filter-output'), 2)],
+      ['prints a payment token', (args) => { args[args.indexOf('--filter-output') + 1] += ',shared_payment_token'; }],
+      ['prints the approval page', (args) => { args[args.indexOf('--filter-output') + 1] += ',approval_url'; }],
+      ['asks for the card', (args) => args.push('--include=card')],
+      ['names its fields twice', (args) => args.push('--filter-output', 'id,status,shared_payment_token,approval_url')],
+      ['names its fields again, joined', (args) => args.push('--filter-output=id,shared_payment_token')],
+    ]) {
+      const leaky = copy();
+      change(leaky.triggers[0].command_args);
+      ok(linkSays(leaky).some((w) => w.includes('prints only plain fields')), `a Stripe Link trigger that ${what} is caught`);
+    }
+    for (const words of [['spend-request', 'create'], ['spend-request', 'list'], ['mpp', 'pay']]) {
+      const other = copy();
+      other.triggers[0].command_args.splice(0, 2, ...words);
+      ok(linkSays(other).some((w) => w.includes('runs spend-request retrieve alone')), `a Stripe Link trigger that runs ${words.join(' ')} is caught`);
+    }
     const elsewhere = copy();
     elsewhere.runtime.blocked_flags = elsewhere.runtime.blocked_flags.map((f) => (f.flag === '--include' ? { ...f, subcommand: ['spend-request', 'create'] } : f));
     ok(linkSays(elsewhere).some((w) => w.includes('--include blocked at read_only')), 'Stripe Link blocking --include under another subcommand is caught');
@@ -4545,6 +5232,29 @@ async function selfTest() {
     weakened('a telemetry host', (m) => { m.permissions.network.push('*.shopifysvc.com'); });
     weakened('a trigger', (m) => { m.triggers = [{ kind: 'poll', id: 'orders.created' }]; });
   }
+  // `triggers_policy`: consistent with `triggers`, a reason only with none, and one that says nothing only counted.
+  {
+    const poll = { kind: 'poll', id: 'a.b' };
+    ok(triggersPolicyProblems({}).length === 0 && triggersPolicyProblems({ triggers: [poll] }).length === 0, 'a manifest that says no triggers_policy passes');
+    ok(triggersPolicyProblems({ triggers_policy: 'enabled', triggers: [poll] }).length === 0, 'triggers_policy enabled with a trigger passes');
+    for (const reason of TRIGGERS_NONE_REASONS) ok(triggersPolicyProblems({ triggers_policy: 'none', triggers_none_reason: reason }).length === 0, `triggers_policy none passes for ${reason}`);
+    for (const [what, m, words] of [
+      ['enabled with none', { triggers_policy: 'enabled', triggers: [] }, 'declares no triggers'],
+      ['none with one', { triggers_policy: 'none', triggers_none_reason: 'reference_lookup', triggers: [poll] }, 'declares triggers'],
+      ['none with no reason', { triggers_policy: 'none' }, 'needs triggers_none_reason'],
+      ['none for another reason', { triggers_policy: 'none', triggers_none_reason: 'later' }, 'needs triggers_none_reason'],
+      ['a reason alone', { triggers_none_reason: 'reference_lookup' }, 'goes with triggers_policy "none" alone'],
+      ['a reason with enabled', { triggers_policy: 'enabled', triggers: [poll], triggers_none_reason: 'reference_lookup' }, 'goes with triggers_policy "none" alone'],
+    ]) ok(triggersPolicyProblems(m).some((why) => why.includes(words)), `triggers_policy: ${what} is caught`);
+    const by = triggerCoverage([{ folder: 'a', manifest: { triggers: [poll] } }, { folder: 'b', manifest: { triggers_policy: 'none' } }, { folder: 'c', manifest: { triggers: [] } }]);
+    ok(deepEqual(by, { declared: ['a'], none: ['b'], unsaid: ['c'] }), 'trigger coverage counts each manifest once');
+    const uber = JSON.parse(readFileSync(join(ROOT, 'uber', 'pill-plugin.json'), 'utf8'));
+    const uberErrors = (m) => { const out = []; POLICIES['dev.pill.uber'](m, (why) => out.push(why)); return out; };
+    ok(uberErrors(uber).length === 0, `the shipped Uber manifest keeps its rule: ${uberErrors(uber).join('; ')}`);
+    ok(uberErrors({ ...uber, triggers: [{ ...uber.triggers[0], subscription_only: false }] }).some((why) => why.includes('around the clock')), 'Uber\'s rule catches a trigger a routine could run');
+    delete uber.triggers[0].diff_fields;
+    ok(uberErrors(uber).some((why) => why.includes('it would emit every poll')), 'Uber\'s rule catches a trigger that would emit every poll');
+  }
   // Figma Code Connect's rule (itm_01M9YD7SCBP19VYQC0SFS64076): the shipped
   // manifest passes; each parser-running subcommand left open, or a block
   // written without its `connect`, is caught.
@@ -4618,6 +5328,9 @@ async function selfTest() {
     ['a one-word prefix', (m) => { m.runtime.tier_subcommands.admin.push(['bills']); }],
     ['an open Admin', (m) => { delete m.runtime.tier_subcommands.admin; }],
     ['a sandbox by default', (m) => { m.auth.fields[0].default = 'sandbox'; }],
+    ['a trigger that writes', (m) => { m.triggers[0].command_args = ['invoices', 'send', '7']; }],
+    ['a trigger that listens', (m) => { m.triggers[0].kind = 'stream'; }],
+    ['a trigger that would emit every poll', (m) => { delete m.triggers[0].diff_fields; }],
   ]) ok(quickbooksPolicy(change).length > 0, `QuickBooks' rule catches ${what}`);
   // CircleCI's rule: the shipped manifest passes, and each weakening is caught.
   const circleciFile = join(ROOT, 'circleci', 'pill-plugin.json');
@@ -4945,6 +5658,272 @@ async function selfTest() {
     legal[3][1].install.version = '0.1.1';
     ok(sharedProgramProblems(legal).length === legal.length, 'a drifted pill-legal install is caught on every folder');
   }
+  // Provenance: what upstream publishes, and never `none` for a failed lookup.
+  {
+    // GitHub's bundles are raw Snappy: literals, then copies that overlap.
+    const literal = (text) => {
+      const b = Buffer.from(text);
+      const size = [];
+      for (let n = b.length; ; n = Math.floor(n / 128)) {
+        size.push(n < 128 ? n : (n % 128) | 128);
+        if (n < 128) break;
+      }
+      const len = Buffer.alloc(3);
+      len.writeUIntLE(b.length - 1, 0, 3);
+      return Buffer.concat([Buffer.from(size), Buffer.from([62 << 2]), len, b]);
+    };
+    ok(unsnappy(Buffer.from([12, 8, 97, 98, 99, 21, 3])).toString() === 'abcabcabcabc', 'snappy: an overlapping copy');
+    ok(unsnappy(Buffer.from([8, 8, 97, 98, 99, (5 - 1) << 2 | 2, 3, 0])).toString() === 'abcabcab', 'snappy: a copy with a two-byte offset');
+    ok(unsnappy(literal('x'.repeat(70_000))).length === 70_000, 'snappy: a long literal');
+    for (const [what, bytes] of [['a cut literal', [12, 8, 97]], ['a copy before the start', [4, 1, 3]], ['a zero offset', [5, 0, 97, 1, 0]], ['too short', [5, 0, 97]], ['too long', [1, 8, 97, 98, 99]], ['no length', [255]], ['a huge size', [255, 255, 255, 255, 15, 0, 97]]]) {
+      let threw = false;
+      try {
+        unsnappy(Buffer.from(bytes));
+      } catch {
+        threw = true;
+      }
+      ok(threw, `snappy: ${what} is refused`);
+    }
+    const SHA = 'a'.repeat(64), SHA2 = 'b'.repeat(64);
+    const slsa = 'https://slsa.dev/provenance/v1';
+    const releaseType = 'https://in-toto.io/attestation/release/v0.2';
+    const b64 = (v) => Buffer.from(JSON.stringify(v)).toString('base64');
+    const bundle = (predicateType, shas = [SHA, SHA2], predicate = { buildDefinition: { externalParameters: { workflow: { repository: 'https://github.com/o/tool', path: '.github/workflows/release.yml', ref: 'refs/tags/v1.0.0' } } } }) => ({ dsseEnvelope: { payload: b64({ _type: 'https://in-toto.io/Statement/v1', subject: shas.map((sha256) => ({ name: 'f', digest: { sha256 } })), predicateType, predicate }) } });
+    const at = 'https://github.com/o/tool/releases/download/v1.0.0/';
+    const gh = (over = {}) => ({ folder: 'tool', manifest: { id: 'dev.pill.tool', name: 'Tool', upstream_repo: 'https://github.com/o/tool', install: { strategy: 'github_release', version: '1.0.0', download_urls: { linux_x86_64: `${at}tool-linux.tar.gz`, darwin_arm64: `${at}tool-darwin.tar.gz` }, sha256: { linux_x86_64: SHA, darwin_arm64: SHA2 }, ...over } }, errors: [], warnings: [] });
+    const yes = (json) => ({ ok: true, status: 200, json, next: null });
+    const no = (status, json = null) => ({ ok: false, status, json, next: null });
+    const files = ['tool-linux.tar.gz', 'tool-darwin.tar.gz'];
+    // `attest(url)` answers an attestation lookup; `names` is the release.
+    const github = (attest, names = files, asked = []) => async (url, init) => {
+      asked.push([url, init]);
+      if (url.includes('/attestations/sha256:')) return attest(url);
+      if (url.includes('/releases?')) return yes([{ tag_name: 'v1.0.0', assets: names.map((name) => ({ name })) }]);
+      return no(404);
+    };
+    const look = async (e, http) => {
+      await provenance([e], http);
+      return e.provenance;
+    };
+    const listed = (...bundles) => () => yes({ attestations: bundles.map((b) => ({ bundle: b })) });
+
+    let p = await look(gh(), github(listed(bundle(slsa), bundle(releaseType))));
+    ok(p.status === 'attested' && p.attestations === 4 && p.predicate_types.join() === `${slsa},${releaseType}` && p.workflows.join() === 'o/tool/.github/workflows/release.yml@refs/tags/v1.0.0' && p.assets.length === 2 && !p.errors.length, `SLSA v1 on every file is attested (${JSON.stringify(p)})`);
+    p = await look(gh(), github(listed(bundle('https://slsa.dev/provenance/v0.2', undefined, { invocation: { configSource: { uri: 'git+https://github.com/o/tool@refs/tags/v1', entryPoint: 'build.yml' } } }))));
+    ok(p.status === 'attested' && p.workflows.join() === 'o/tool@refs/tags/v1 build.yml', 'SLSA v0.2 is attested');
+    // GitHub's answer today: no inline bundle, a signed address to a Snappy file.
+    let asked = [];
+    let signed = 0;
+    const stored = github(() => yes({ attestations: [{ bundle: null, bundle_url: `https://blobs.example/1.json.sn?sig=SECRET${signed++}` }] }), files, asked);
+    p = await look(gh(), async (url, init) => {
+      if (!url.startsWith('https://blobs.example/')) return stored(url, init);
+      asked.push([url, init]);
+      return { ok: true, status: 200, body: literal(JSON.stringify(bundle(slsa))) };
+    });
+    const blobs = asked.filter(([u]) => u.startsWith('https://blobs.example/'));
+    ok(p.status === 'attested' && blobs.length === 1 && blobs[0][1].most === BUNDLE_MOST && !blobs[0][1].headers, `a stored bundle is read once, without the GitHub token (${JSON.stringify(p.errors)})`);
+    for (const [what, blob] of [['HTTP 403', async () => no(403)], ['a network error', async (url) => { throw new Error(`${url}: reset`); }], ['bad Snappy', async () => ({ ok: true, status: 200, body: Buffer.from([9, 9]) })], ['too many bytes', async () => ({ ok: true, status: 200, body: null })]]) {
+      p = await look(gh(), (url, init) => (url.startsWith('https://blobs.example/') ? blob(url) : stored(url, init)));
+      ok(p.status === 'unknown' && p.errors.length > 0 && !JSON.stringify(p).includes('SECRET'), `a bundle with ${what} is unknown and never repeats its signed address (${JSON.stringify(p.errors)})`);
+    }
+    p = await look(gh(), github(listed(bundle(releaseType))));
+    ok(p.status === 'none' && p.predicate_types.join() === releaseType && p.summary.includes('other attestations only'), "GitHub's own release attestation is not provenance");
+    p = await look(gh(), github(listed(bundle(slsa, ['c'.repeat(64)]))));
+    ok(p.status === 'unknown' && p.attestations === 0, 'an attestation of another file never counts');
+    for (const [what, attest] of [['404', () => no(404)], ['an empty list', () => yes({ attestations: [] })]]) {
+      p = await look(gh(), github(attest));
+      ok(p.status === 'none' && !p.errors.length, `${what} is none`);
+    }
+    for (const [what, attest] of [['500', () => no(500)], ['403', () => no(403, { message: 'Forbidden' })], ['no list', () => yes({})], ['a network error', () => { throw new Error('ECONNRESET'); }]]) {
+      p = await look(gh(), github(attest));
+      ok(p.status === 'unknown' && p.errors.length > 0, `${what} is unknown, never none`);
+    }
+    // The worst file decides.
+    p = await look(gh(), github((url) => (url.includes(SHA) ? yes({ attestations: [{ bundle: bundle(slsa) }] }) : no(404))));
+    ok(p.status === 'none' && p.summary.startsWith('1/2 files') && p.assets.map((a) => a.status).join() === 'attested,none', `one attested file of two is not attested (${p.summary})`);
+    p = await look(gh(), github((url) => (url.includes(SHA) ? yes({ attestations: [{ bundle: bundle(slsa) }] }) : no(500))));
+    ok(p.status === 'unknown', 'one unread file of two is unknown');
+    // Sigstore and SLSA files on the release.
+    p = await look(gh(), github(() => no(404), [...files, 'tool-linux.tar.gz.sigstore.json', 'tool-darwin.tar.gz.sigstore.json']));
+    ok(p.status === 'sigstore_asset' && p.sidecars.length === 2, `.sigstore.json beside each file (${JSON.stringify(p)})`);
+    p = await look(gh(), github(() => no(404), [...files, 'tool-linux.tar.gz.sigstore.json']));
+    ok(p.status === 'none', 'a .sigstore.json for one file does not cover the other');
+    p = await look(gh(), github(() => no(500), [...files, 'checksums.txt.sigstore.json']));
+    ok(p.status === 'unknown', 'a failed attestation lookup stays unknown beside a sidecar');
+    const plain = [...files, 'tool-linux.tar.gz.sbom.json', 'checksums.txt'];
+    for (const [sidecar, want] of [['tool-linux.tar.gz.intoto.jsonl', [files[0]]], ['tool-linux.tar.gz-kms.sigstore.json', [files[0]]], ['tool-linux.tar.gz.sbom.json.sigstore.json', [plain[2]]], ['tool-darwin.sigstore.json', [files[1]]], ['checksums.txt.sigstore.json', plain], ['SHA256SUMS.sigstore.json', plain], ['multiple.intoto.jsonl', []], ['sbom.intoto.jsonl', []]]) ok(sidecarNames(sidecar, plain).join() === want.join(), `${sidecar} is for ${want.join() || 'what it names'} (${sidecarNames(sidecar, plain).join()})`);
+    // A name that says nothing: what it names inside decides.
+    const loose = async (answer, name = 'multiple.intoto.jsonl', seen = []) => look(gh(), async (url, init) => {
+      if (url.startsWith('https://github.com/')) {
+        seen.push([url, init]);
+        return answer();
+      }
+      return github(() => no(404), [...files, name])(url, init);
+    });
+    const jsonl = (...docs) => () => ({ ok: true, status: 200, body: Buffer.from(docs.map((d) => JSON.stringify(d)).join('\n') + '\n') });
+    asked = [];
+    p = await loose(jsonl(bundle(slsa, [SHA]).dsseEnvelope, bundle(slsa, [SHA2])), undefined, asked);
+    ok(p.status === 'sigstore_asset' && p.sidecars.join() === 'multiple.intoto.jsonl' && asked.length === 1 && asked[0][0] === `${at}multiple.intoto.jsonl` && asked[0][1].most === BUNDLE_MOST && !asked[0][1].headers, `a sidecar naming every pinned file counts, read once and without the token (${JSON.stringify(p)})`);
+    const direct = (sha) => ({ messageSignature: { messageDigest: { algorithm: 'SHA2_256', digest: Buffer.from(sha, 'hex').toString('base64') } } });
+    ok(sidecarSums(JSON.stringify(direct(SHA), null, 2)).has(SHA), 'a bundle that signs a file directly names it');
+    for (const [what, answer, want, name] of [['naming another file', jsonl(bundle(slsa, ['c'.repeat(64)])), 'none', 'sbom.intoto.jsonl'], ['naming one of two files', jsonl(bundle(slsa, [SHA])), 'none'], ['signing another file', jsonl(direct('c'.repeat(64))), 'none', 'other.sigstore.json'], ['with HTTP 500', () => no(500), 'unknown'], ['too large', () => ({ ok: true, status: 200, body: null }), 'unknown'], ['that is not JSON', () => ({ ok: true, status: 200, body: Buffer.from('<html>') }), 'unknown']]) {
+      p = await loose(answer, name);
+      const need = exitCode(summarize([{ errors: [], provenance: p }]), { offline: false, requireProvenance: true }, [{ errors: [], provenance: p }]);
+      ok(p.status === want && need === (want === 'none' ? 6 : 4), `a sidecar ${what} is ${want} and never satisfies --require-provenance (${p.status}, exit ${need})`);
+    }
+    const noRelease = (attest) => async (url) => (url.includes('/attestations/') ? attest() : no(500));
+    ok((await look(gh(), noRelease(() => no(404)))).status === 'unknown', 'an unread release list is unknown, never none');
+    ok((await look(gh(), noRelease(listed(bundle(slsa))))).status === 'attested', 'an unread release list does not undo an attestation');
+    asked = [];
+    p = await look(gh(), async (url) => {
+      asked.push(url);
+      if (url.includes('/attestations/')) return no(404);
+      return url.includes('/releases?') ? yes([]) : yes({ tag_name: 'v1.0.0', assets: [{ name: 'checksums.txt.sigstore.json' }, ...files.map((name) => ({ name }))] });
+    });
+    ok(p.status === 'sigstore_asset' && asked.includes('https://api.github.com/repos/o/tool/releases/tags/v1.0.0'), 'an older release is read by its tag');
+    // The rate limit: nothing more is asked, and nothing reads as none.
+    for (const [what, answer] of [['used up', no(403, { message: 'API rate limit exceeded' })], ['429', no(429)], ['nearly used up', { ...yes({ attestations: [] }), remaining: GH_RESERVE }]]) {
+      asked = [];
+      p = await look(gh(), github(() => answer, files, asked));
+      ok(p.status === 'unknown' && asked.length === 2, `the rate limit ${what} stops the lookups (${asked.length} asked)`);
+    }
+    const vendor = () => gh({ download_urls: { linux_x86_64: 'https://get.example.com/tool.tar.gz' }, sha256: { linux_x86_64: SHA } });
+    p = await look(vendor(), github(listed(bundle(slsa))));
+    ok(p.status === 'attested' && p.repo === 'o/tool', "a vendor's download is looked up in its GitHub repository");
+    const lab = vendor();
+    lab.manifest.upstream_repo = 'https://gitlab.com/o/tool';
+    ok((await look(lab, down)).status === 'not_applicable', 'a release outside GitHub has no GitHub attestations to ask for');
+
+    // npm, from the package metadata.
+    const npm = (dist, version = '1.0.0') => look({ folder: 'n', manifest: { id: 'dev.pill.n', install: { strategy: 'npm', package_spec: '@s/n', version: '1.0.0' } } }, async (url) => (url === 'https://registry.npmjs.org/@s%2fn' ? yes({ versions: { [version]: { dist } } }) : no(500)));
+    const signatures = [{ keyid: 'SHA256:k', sig: 's' }];
+    p = await npm({ signatures, attestations: { url: 'https://registry.npmjs.org/-/npm/v1/attestations/@s%2fn@1.0.0', provenance: { predicateType: slsa } } });
+    ok(p.status === 'attested' && p.predicate_types.join() === slsa && p.signatures === 1 && p.attestations_url.endsWith('@1.0.0'), 'npm provenance is attested');
+    ok((await npm({ signatures })).status === 'registry_signed_only', 'npm signatures alone are registry_signed_only');
+    ok((await npm({ signatures, attestations: { url: 'x' } })).status === 'registry_signed_only', 'npm attestations without provenance are not attested');
+    ok((await npm({})).status === 'none', 'npm with neither is none');
+    ok((await npm({ signatures }, '2.0.0')).status === 'unknown', 'npm without the pinned version is unknown');
+    const npmEntry = () => ({ folder: 'n', manifest: { id: 'dev.pill.n', install: { strategy: 'npm', package_spec: 'n', version: '1.0.0' } } });
+    ok((await look(npmEntry(), down)).status === 'unknown' && (await look(npmEntry(), async () => no(404))).status === 'unknown', 'npm unread is unknown');
+
+    // PyPI, one lookup for each file an install may take.
+    const wheel = { filename: 'my_pkg-1.0.0-py3-none-any.whl', packagetype: 'bdist_wheel', digests: { sha256: SHA } };
+    const sdist = { filename: 'my_pkg-1.0.0.tar.gz', packagetype: 'sdist', digests: { sha256: SHA2 } };
+    const pep740 = (sha256) => ({ version: 1, attestation_bundles: [{ publisher: { kind: 'GitHub', repository: 'o/my-pkg', workflow: 'release.yml', environment: 'pypi' }, attestations: [{ envelope: { statement: b64({ subject: [{ digest: { sha256 } }], predicateType: 'https://docs.pypi.org/attestations/publish/v1', predicate: null }) } }] }] });
+    const py = (answer, extra = {}, seen = []) => look({ folder: 'p', manifest: { id: 'dev.pill.p', install: { strategy: 'uv', package_spec: 'my_pkg[x]', version: '1.0.0', ...extra } } }, async (url, init) => {
+      seen.push([url, init]);
+      return url === 'https://pypi.org/pypi/my_pkg/1.0.0/json' ? yes({ urls: [wheel, sdist] }) : answer(url);
+    });
+    asked = [];
+    p = await py(() => yes(pep740(SHA)), {}, asked);
+    ok(p.status === 'pep740_attested' && p.files.length === 1 && JSON.stringify(p.publishers) === '[{"kind":"GitHub","repository":"o/my-pkg","workflow":"release.yml","environment":"pypi"}]', `PEP 740 is attested, with its publisher (${JSON.stringify(p)})`);
+    ok(asked[1][0] === 'https://pypi.org/integrity/my-pkg/1.0.0/my_pkg-1.0.0-py3-none-any.whl/provenance' && asked[1][1].headers.accept === 'application/vnd.pypi.integrity.v1+json', `PyPI's integrity API is asked (${asked[1][0]})`);
+    ok((await py(() => no(404))).status === 'none', 'PyPI 404 is none');
+    ok((await py(() => no(500))).status === 'unknown' && (await py(() => yes({}))).status === 'unknown' && (await py(() => yes(null))).status === 'unknown' && (await py(() => { throw new Error('timeout'); })).status === 'unknown', 'a PyPI error is unknown, never none');
+    ok((await py(() => yes(pep740(SHA2)))).status === 'unknown', 'a PyPI attestation of another file never counts');
+    p = await py((url) => (url.includes('.whl') ? yes(pep740(SHA)) : no(404)), { allow_scripts: true });
+    ok(p.status === 'none' && p.files.length === 2, 'an install that may build is held to its source file too');
+    ok((await py(down, { git_url: 'https://github.com/o/my-pkg', git_rev: 'a'.repeat(40) })).status === 'not_applicable', 'a pinned commit is not looked up on PyPI');
+    ok((await look({ folder: 'p', manifest: { id: 'dev.pill.p', install: { strategy: 'uv', package_spec: 'p', version: '9' } } }, async () => no(404))).status === 'unknown', 'a version PyPI does not have is unknown');
+
+    for (const strategy of ['cargo', 'brew_fallback', 'system_binary', 'remote_mcp']) ok((await look({ folder: 's', manifest: { install: { strategy } } }, down)).status === 'not_applicable', `${strategy} is not applicable`);
+
+    // Reports: JSON, Markdown, the summary line, and what fails a run.
+    const good = gh(), bare = gh(), unread = gh(), hostile = gh(), hosted = { folder: 'h', manifest: { id: 'dev.pill.h', install: { strategy: 'remote_mcp' }, runtime: { mode: 'remote_mcp' } }, errors: [], warnings: [] };
+    await look(good, github(listed(bundle(slsa))));
+    await look(bare, github(() => no(404)));
+    await look(unread, github(() => no(500)));
+    await look(hostile, github(listed(bundle(slsa, undefined, { runDetails: { builder: { id: 'x` | @someone\n<img>' } } }))));
+    await look(hosted, down);
+    const row = (e, offline = false) => markdown([e], offline).split('\n').find((l) => l.startsWith('| ') && !l.startsWith('| Integration'));
+    ok(row(good).includes(`| attested: 2/2 files with SLSA provenance<br>\`${slsa}\`<br>by \`o/tool/.github/workflows/release.yml@refs/tags/v1.0.0\` |`), `the attested row (${row(good)})`);
+    ok(row(bare).includes('| none: 0/2 files with SLSA provenance |') && row(unread).includes('| **unknown**: ') && row(hosted).includes('| n/a ('), 'none, unknown and n/a rows');
+    ok(row(hostile).split('|').length === row(good).split('|').length && row(hostile).includes('by `x @someone img`'), `upstream text stays in its code span (${row(hostile)})`);
+    const report = markdown([good, bare, unread, hosted], false);
+    ok(report.includes('Provenance: 1 attested, 0 pep740 attested, 0 sigstore asset, 0 registry signed only, 1 none, 1 unknown, 1 not applicable.') && report.includes('| Advisories | Provenance | Manifest |'), 'the Markdown summary and column');
+    ok(!markdown([gh()], true).includes('Provenance:') && row(gh(), true).split('|').length === row(good).split('|').length, 'offline reports no provenance');
+    const json = JSON.parse(jsonReport([good, bare]));
+    ok(Array.isArray(json) && json[0].id === 'dev.pill.tool' && json[0].version === '1.0.0' && !json[0].manifest && json[0].provenance.status === 'attested' && json[0].provenance.summary && json[0].provenance.assets[0].sha256 === SHA && json[1].provenance.status === 'none', 'the JSON report has each provenance');
+    const run = { offline: false, failOnAdvisory: true };
+    ok([good, bare, unread, hosted].every((e) => exitCode(summarize([e]), run, [e]) === 0), 'provenance alone never fails an audit');
+    ok(issueAction(summarize([bare, unread]), null) === 'none', 'provenance alone never opens the tracking issue');
+    for (const [e, want] of [[good, 0], [bare, 6], [unread, 4], [hosted, 6], [gh(), 4]]) ok(exitCode(summarize([e]), { ...run, requireProvenance: true }, [e]) === want, `--require-provenance exits ${want} for ${e.provenance?.status}`);
+    // A download stops at its cap, before the rest is read.
+    let sent = 0;
+    const stream = () => new Response(new ReadableStream({ pull(c) { sent++; c.enqueue(new Uint8Array(1000)); if (sent === 50) c.close(); } }));
+    ok((await bytesOf(stream(), 2500)) === null && sent < 10, `a download past its cap stops (${sent} parts read)`);
+    sent = 0;
+    ok((await bytesOf(stream(), 50_000)).length === 50_000, 'a download within its cap is whole');
+
+    // Out of time: what hangs and what is left are unknown, and it returns.
+    {
+      asked = [];
+      const signals = [];
+      const hung = Array.from({ length: 40 }, () => gh());
+      const began = Date.now();
+      await provenance([...hung, npmEntry()], (url, init) => {
+        asked.push(url);
+        signals.push(init.signal);
+        return new Promise(() => {});
+      }, 30);
+      ok(Date.now() - began < 5000 && asked.length === 8 && signals.every((x) => x.aborted), `the time budget ends every lookup (${asked.length} asked)`);
+      ok([...hung].every((e) => e.provenance.status === 'unknown' && e.provenance.errors.join() === 'provenance ran out of time'), `out of time is unknown (${JSON.stringify(hung[0].provenance.errors)})`);
+      ok(exitCode(summarize(hung), run, hung) === 0, 'out of time never fails an audit');
+      const slow = gh();
+      await provenance([slow], (url, init) => (url.includes('blobs.example') ? new Promise(() => {}) : stored(url, init)), 30);
+      ok(slow.provenance.status === 'unknown' && slow.provenance.errors.join().includes('ran out of time'), 'a hung bundle runs out of time too');
+    }
+
+    // The tracking issue, for the whole catalog, always fits GitHub's limit.
+    {
+      const LIMIT = 65_536;
+      const catalog = () => Array.from({ length: 300 }, (_, i) => {
+        const e = gh();
+        e.folder = `tool-${i}`;
+        e.manifest.name = `Tool ${i}`;
+        e.latest = '1.0.1';
+        e.source = `https://github.com/o/tool-${i}/releases/tag/v1.0.1`;
+        e.update = i % 2 === 0;
+        e.advisory = { version: '1.0.0', sources: ['OSV', 'GitHub'], hits: [], errors: [] };
+        return e;
+      });
+      const hit = { id: 'GHSA-last', source: 'OSV', summary: '', cves: [], url: 'https://osv.dev/vulnerability/GHSA-last' };
+      const kept = Object.fromEntries(['GITHUB_REPOSITORY', 'GITHUB_TOKEN', 'GITHUB_SERVER_URL', 'GITHUB_RUN_ID'].map((k) => [k, process.env[k]]));
+      Object.assign(process.env, { GITHUB_REPOSITORY: 'o/r', GITHUB_TOKEN: 't', GITHUB_SERVER_URL: 'https://github.com', GITHUB_RUN_ID: '7' });
+      try {
+        for (const [what, attest] of [['500', () => no(500)], ['403', () => no(403, { message: 'Resource not accessible by integration' })], ['a network error', (url) => { throw new Error(`${url}: fetch failed`); }]]) {
+          const all = catalog();
+          await provenance(all, github(attest));
+          all.at(-1).advisory.hits.push(hit);
+          const cell = provenanceCell(all[0], false);
+          ok(all.every((e) => e.provenance.status === 'unknown') && !cell.includes('https:') && !cell.includes(SHA) && cell.length < 120 && all[0].provenance.errors.some((x) => x.includes(SHA)), `${what}: a short reason in Markdown, the whole one in JSON (${cell})`);
+          for (const rows of [all, all.map((e) => ({ ...e, advisory: { ...e.advisory, hits: [...e.advisory.hits, ...Array.from({ length: e.folder === 'tool-299' ? 0 : 1 }, () => ({ ...hit, id: `GHSA-${'x'.repeat(200)}` }))] } }))]) {
+            let body = null;
+            const action = await reportIssue(rows, summarize(rows), async (url, init) => {
+              if (!init.method) return yes([{ number: 2, title: 'Integrations: upstream releases and advisories' }]);
+              body = JSON.parse(init.body).body;
+              return body.length > LIMIT ? no(422) : yes({});
+            });
+            ok(action === 'update' && body.length <= ISSUE_MOST, `${what}: the issue is written, under the limit (${body?.length})`);
+          }
+          const body = issueBody(all, 20_000);
+          ok(body.length <= 20_000 && body.includes('GHSA-last') && body.includes('300 integrations checked') && body.trimEnd().endsWith('[this run](https://github.com/o/r/actions/runs/7).') && body.split('\n').filter((l) => l.startsWith('| ')).every((l) => l.endsWith(' |')), `${what}: cut at a row, advisories first (${body.length})`);
+          const middle = issueBody(all, markdown(all, false).length - 1);
+          ok(middle.includes('The provenance column is left out') && middle.includes('| Tool 299 |') && middle.includes('| Advisories | Manifest |'), `${what}: the provenance column goes first`);
+        }
+        ok(issueBody([good]) === markdown([good], false), 'a report that fits is the whole issue');
+      } finally {
+        for (const [k, v] of Object.entries(kept)) {
+          if (v === undefined) delete process.env[k];
+          else process.env[k] = v;
+        }
+      }
+    }
+    // One GET a run, however many ask; a POST is never shared.
+    let calls = 0;
+    const once = memoized(async () => ++calls);
+    ok((await once('u')) === 1 && (await once('u')) === 1 && (await once('u', { method: 'POST' })) === 2 && (await once('u', { method: 'POST' })) === 3, 'a repeated GET is one request');
+  }
   if (failures.length) {
     console.error(`self-test: ${failures.length} failed\n- ${failures.join('\n- ')}`);
     process.exit(5);
@@ -5055,9 +6034,10 @@ for (const e of entries) {
 if (!opts.offline) {
   // Upstream and advisory lookups run for every integration, valid or not:
   // one broken manifest never hides another's advisory.
+  const http = memoized(request);
   await Promise.all(entries.map(async (e) => {
     try {
-      const up = await latestUpstream(e.manifest);
+      const up = await latestUpstream(e.manifest, http);
       if (up.error) e.upstreamError = up.error;
       e.latest = up.latest ?? null;
       e.source = up.source ?? null;
@@ -5069,6 +6049,8 @@ if (!opts.offline) {
   }));
   await advisories(entries);
   await gitTagChecks(entries);
+  // Last: it may use up GitHub's rate limit, which advisories need more.
+  await provenance(entries, http);
 }
 
 const report = markdown(entries, opts.offline);
@@ -5077,22 +6059,28 @@ for (const e of entries) {
   const a = e.advisory;
   const adv = !a ? '' : a.errors.length ? ' ADVISORIES=UNKNOWN' : a.hits.length ? ` ADVISORIES=${a.hits.map((h) => h.id).join(',')}` : ` advisories=none(${a.sources.join('+')})`;
   const cleared = a?.notAffected?.length ? ` not-affected=${a.notAffected.map((h) => h.id).join(',')}` : '';
-  const extra = opts.offline ? '' : ` pinned=${e.manifest.install?.version ?? '-'}${opts.overrides.has(e.folder) ? ` audited-as=${opts.overrides.get(e.folder)}` : ''} latest=${e.latest ?? '?'}${e.update ? ' UPDATE' : ''}${adv}${cleared}`;
+  const extra = opts.offline ? '' : ` pinned=${e.manifest.install?.version ?? '-'}${opts.overrides.has(e.folder) ? ` audited-as=${opts.overrides.get(e.folder)}` : ''} latest=${e.latest ?? '?'}${e.update ? ' UPDATE' : ''}${adv}${cleared} provenance=${e.provenance.status}`;
   console.log(`${status.padEnd(7)} ${e.folder}${extra}`);
   for (const x of e.errors) console.log(`        - ${x}`);
   for (const x of e.warnings) console.log(`        ~ warning: ${x}`);
   for (const x of a?.errors ?? []) console.log(`        ! advisory lookup failed: ${x}`);
+  for (const x of e.provenance?.errors ?? []) console.log(`        ~ provenance not read: ${x}`);
 }
+if (!opts.offline) console.log(`\n${provenanceLine(entries)}`);
 const s = summarize(entries);
-console.log(`\n${entries.length} integrations, ${s.invalid} invalid${opts.offline ? ' (offline)' : `, ${s.updates} with updates, ${s.vulnerable} with advisories, ${s.lookupFailed} with failed advisory lookups`}`);
+const coverage = triggerCoverage(entries);
+console.log(`\n${triggerCoverageLine(coverage)}`);
+if (coverage.unsaid.length) console.log(`        ~ warning: not said yet: ${coverage.unsaid.join(', ')}`);
+console.log(`${entries.length} integrations, ${s.invalid} invalid${opts.offline ? ' (offline)' : `, ${s.updates} with updates, ${s.vulnerable} with advisories, ${s.lookupFailed} with failed advisory lookups`}`);
 
-if (opts.json) writeFileSync(opts.json, JSON.stringify(entries.map(({ manifest, ...rest }) => ({ id: manifest.id, version: manifest.install?.version ?? null, ...rest })), null, 2) + '\n');
+if (opts.json) writeFileSync(opts.json, jsonReport(entries));
 if (opts.markdown) writeFileSync(opts.markdown, report);
 if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, report);
-if (opts.reportIssue && !opts.offline) console.log(`tracking issue: ${await reportIssue(report, s)}`);
+if (opts.reportIssue && !opts.offline) console.log(`tracking issue: ${await reportIssue(entries, s)}`);
 
 if (!entries.length) {
   console.error('audit-integrations: no integrations found');
   process.exit(1);
 }
-process.exit(exitCode(s, opts));
+if (opts.requireProvenance) for (const why of entries.map(provenanceMissing).filter(Boolean)) console.error(`audit-integrations: --require-provenance: ${why}`);
+process.exit(exitCode(s, opts, entries));

@@ -124,6 +124,9 @@ test("the selector readers weigh and split as the cascade does", () => {
 // A rule of that shape not anchored and not named here fails: a new utility cannot slip in unanchored.
 const EXEMPT = new Map([
   ["deliverables/adapters/adapters.css :: .dla-page-tools>.vsg.vsg-w .vtw", "a page-tools toggle's word beside its icon"],
+  ["deliverables/adapters/adapters.css :: html[data-u-at=\"phone\"] .dla-page-tools>.vsg.vsg-w .vtw", "the same, in the phone's frame"],
+  ["deliverables/adapters/adapters.css :: .dlv[data-placement=mobile][data-short-wide=true] .dla-page-tools>.vsg.vsg-w .vtw", "the same, in the one bar of a phone on its side"],
+  ["deliverables/adapters/adapters.css :: .dlv:has(>.dlv-bar .dla-page-tools) .dlv-save:not(.is-error,.is-conflict)", "a save state at rest, where a page's tools share the one bar of an iPad on its side"],
   ["deliverables/deliverables.css :: .dlv-bar .dlv-head-word", "the deliverable bar's word, icons only at a width"],
   ["deliverables/deliverables.css :: .dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar :is(.dlv-head-word,.dlv-save:not(.is-error,.is-conflict))", "the same word, and a save state at rest, in the bar of a phone on its side"],
   ["deliverables/deliverables.css :: .dlv-bar:has(.dlv-sig-btn):has(.dlv-proposal-pill,.dlv-head-btn) .dlv-head-word", "the same word, on a signed file's bar (NI-W6)"],

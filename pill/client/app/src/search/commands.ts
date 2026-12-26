@@ -55,6 +55,9 @@ export interface PaletteContext {
    * Ctrl+N for a window of its own (`shell/newShortcut.ts`), so there the palette shows no key caps it cannot keep.
    */
   newShortcutWorks: boolean;
+  /** Back and Forward go somewhere from here (`route.ts` `canGoBack`, `canGoForwardHistory`). */
+  canBack?: boolean;
+  canForward?: boolean;
   /** An entry can be added to the vault from here (`feat:composer_superpowers`, with the composer's own `/vault`), by the owner. */
   vaultAdd?: boolean;
 }
@@ -78,6 +81,9 @@ export interface PaletteEffects {
   settleIdle(project: string | null, exclude: readonly string[]): void;
   newDiscussion(project: string | null): void;
   openSettings(project: string | null): void;
+  /** The app's one Back and its Forward, as their keys run them. */
+  back(): void;
+  forward(): void;
   /** Opens the vault's Add over the screen shown; saved, it goes into the composer the palette was opened from, if any. */
   addToVault(): void;
   toast(text: string): void;
@@ -165,6 +171,9 @@ export function onPaletteRegistryChange(f: () => void): () => void {
 
 /** The key caps of New thread's shortcut (`shell/newShortcut.ts`): ⌘N on an Apple device, Ctrl+N elsewhere. */
 export const newShortcut = (apple: boolean): readonly string[] => (apple ? ["⌘", "N"] : ["Ctrl", "N"]);
+
+/** The key caps of Back and Forward (`shell/navKeys.ts`): ⌘[ and ⌘] on an Apple device, Alt with an arrow elsewhere. */
+export const historyShortcut = (way: "back" | "forward", apple: boolean): readonly string[] => (apple ? ["⌘", way === "back" ? "[" : "]"] : ["Alt", way === "back" ? "←" : "→"]);
 
 const THEME_NAMES = { dark: "Dark", light: "Light", system: "System" } as const;
 
@@ -274,6 +283,25 @@ export const BUILT_IN: readonly PaletteCommand[] = [
     icon: "i-gear",
     run: (c, fx) => fx.openSettings(c.project),
   },
+  // Found by their names, never on an empty open: with no Back drawn beside the sidebar, the way back from a jump.
+  {
+    id: "nav.back",
+    title: "Back",
+    keywords: ["previous", "return"],
+    icon: "i-back",
+    offer: "query",
+    when: (c) => c.canBack === true,
+    run: (_c, fx) => fx.back(),
+  },
+  {
+    id: "nav.forward",
+    title: "Forward",
+    keywords: ["ahead"],
+    icon: "i-forward",
+    offer: "query",
+    when: (c) => c.canForward === true,
+    run: (_c, fx) => fx.forward(),
+  },
 ];
 
 /**
@@ -294,6 +322,9 @@ export function describe(cmd: PaletteCommand, ctx: PaletteContext): PaletteComma
       // A count only for what the copy sees idle: none seen is no promise the hub has none. The place is named: the
       // scope pick above may read All projects, yet only the place shown is settled.
       return ctx.idle.length ? { ...cmd, meta: idleInWord(ctx.idle.length, ctx.placeName) } : cmd;
+    case "nav.back":
+    case "nav.forward":
+      return { ...cmd, shortcut: historyShortcut(cmd.id === "nav.back" ? "back" : "forward", ctx.apple) };
     case "theme.toggle":
       return { ...cmd, title: ctx.shown === "dark" ? "Switch to Light theme" : "Switch to Dark theme" };
     case "theme.dark":

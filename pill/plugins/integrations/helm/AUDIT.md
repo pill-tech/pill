@@ -39,6 +39,13 @@ No telemetry or update check.
 
 None. The manifest declares no triggers, and no subcommand it allows opens an inbound listener or tunnel.
 
+## Triggers
+
+None yet. `releases.changed`, a poll of `helm list --all-namespaces --max 0 -o json`, is held back.
+
+- **It cannot run as a trigger does.** Pill runs a trigger confined to the hosts its manifest names. A cluster's address is the member's own, so none is named, and the machine's kubeconfig is out of reach.
+- What it prints is safe to pass on: seven columns, never a release's values. `--max 0` lifts Helm's cap of 256. Run on the pinned 4.3.3 against a live cluster.
+
 ## Profiles
 
 Single profile. Helm follows the profile's XDG folders (`HELM_*_HOME` default to them); the cluster comes from the node's kubeconfig.

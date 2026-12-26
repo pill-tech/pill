@@ -6,6 +6,7 @@
 // of that part is drawn there, and no read that hub would refuse is sent.
 
 import { historyOfferedBy } from "./asks/historyOffered";
+import { outwardDraftsOfferedBy } from "./asks/outwardDraftOffered";
 import { capsulesSaidBy } from "./craft/which";
 import { REMOTE_THREADS_FEATURE, remoteThreadsSaidBy } from "./settings/remoteCommands";
 import { status } from "./sync";
@@ -25,18 +26,24 @@ export const PRODUCT_FEATURE_IDS = [
   "folder_access_policy",
   "deliverables_full_list",
   "pill_link_cards",
+  "views_ux_v2",
   "typed_inbox_parts",
   "terminal",
   "vault_sync_ui",
+  "vault_sync_dashlane",
   "vault_lease",
   "vault_password",
+  "agent_vault_writes",
   "disk_retention_ui",
   "role_context_window_ui",
   "multimodal_input_controls",
+  "multi_source_harnesses",
   "git_forges_pr_card",
   "integration_code_sign_in",
   "telegram_in_app_login",
   "media_renders",
+  "outward_email_cal_drafts",
+  "integration_subscriptions",
   "web_deploy_release",
   "synced_snippets",
   "synced_drafts",
@@ -45,9 +52,13 @@ export const PRODUCT_FEATURE_IDS = [
   "answered_ask_parts",
   "onboarding_flow",
   "oauth_loopback_capture",
+  "onboarding_memory_import",
   "deliverable_signature_status",
   "onboarding_permissions",
   "settings_search_ask_agent",
+  "deliverable_image_compare_slider",
+  "deliverable_thread_stepper",
+  "appearance_customization",
 ] as const;
 
 export type ProductFeatureId = (typeof PRODUCT_FEATURE_IDS)[number];
@@ -65,6 +76,8 @@ export const hasFeature = (id: ProductFeatureId): boolean => hasFeatureIn(status
 
 // The rules that tell Inbox History from the Inbox ask it of a leaf that knows no engine.
 historyOfferedBy(() => hasFeature("inbox_history"));
+// So does the card an outward draft is drawn as.
+outwardDraftsOfferedBy(() => hasFeature("outward_email_cal_drafts"));
 // So does what draws a project's icon: null until the hub has said what it offers.
 capsulesSaidBy(() => (status()?.features ? hasFeature("capsules") : null));
 // And what says what a machine's Remote commands switch covers (no gated part: every hub that holds threads back says it).

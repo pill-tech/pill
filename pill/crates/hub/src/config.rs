@@ -84,6 +84,12 @@ pub struct Config {
     /// How long a turn may wait for a node to run it before it is called
     /// failed.
     pub no_node_ms: u64,
+    /// The longest a new thread's better name, from the small model Naming
+    /// runs on, waits behind its first turn: asked for once the turn says
+    /// something or ends, else after this, so a harness's own start never
+    /// shares the machine with Naming's (`Runner::hold_naming`). Tests set
+    /// the field itself.
+    pub naming_held_ms: u64,
     /// Cloud thread sandboxes: how long one may sit idle (no turn, nothing
     /// new) before it is stopped and snapshotted (`PILL_HUB_SANDBOX_IDLE_MS`),
     /// how often idle ones are looked for (`PILL_HUB_SANDBOX_CHECK_MS`), and
@@ -683,6 +689,7 @@ impl Config {
             node_away_ms: 120_000,
             stale_wake_idle_topic: false,
             no_node_ms: 120_000,
+            naming_held_ms: 2_500,
             sandbox_idle_ms: 30 * 60_000,
             sandbox_check_ms: 60_000,
             sandbox_wake_ms: 300_000,

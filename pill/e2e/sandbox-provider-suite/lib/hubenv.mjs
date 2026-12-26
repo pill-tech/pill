@@ -283,14 +283,15 @@ function decorate(hub, run, bins, secrets) {
  * The SP-0b gates as the hub's registry shows them: a provider's max job
  * size and its Allow GPUs switch, and a job's own size / vCPU / RAM / GPU.
  *
- * SP-0b keeps the provider's five sizing fields (`max_size`, `max_vcpu`,
- * `max_ram_gb`, `allow_gpu`, `max_gpu`) out of `sandbox_provider.update`'s
- * schema (`#[schemars(skip)]`: a thread never raises the spend it is held
- * to; the member's own command line still takes them), so that list alone
- * reads an SP-0b hub as older. What a job asks for is in the schema: a
- * `job.start` whose `sandbox` takes `size` (or `vcpu`) and `gpu` is SP-0b's,
- * and so the member's ceilings beside it. Either sign is enough; neither is
- * a hub from before SP-0b.
+ * `sandbox_provider.update`'s schema shows the Linux ceilings (`max_size`,
+ * `max_vcpu`, `max_ram_gb`): a thread may propose them, always the owner's
+ * to approve in Inbox. `allow_gpu`, `max_gpu` and `allow_macos` stay out of
+ * it (`#[schemars(skip)]`): the member's alone, in Settings → Places, though
+ * his own command line still takes them. An older SP-0b hub keeps the Linux
+ * ones out too. So `job.start` is read as well, for those hubs and for
+ * `allowGpu`: one whose `sandbox` takes `size` (or `vcpu`) and `gpu` is
+ * SP-0b's, and so has the member's ceilings beside it. Either sign is
+ * enough; neither is a hub from before SP-0b.
  */
 export function sp0bGates(registry) {
   const upd = registry.get("sandbox_provider.update") ?? [];

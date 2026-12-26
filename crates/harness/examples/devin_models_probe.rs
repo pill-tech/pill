@@ -41,6 +41,7 @@ async fn main() -> anyhow::Result<()> {
     let request = RunRequest {
         mcp: None,
         prompt: "Reply with exactly: Devin model discovery verified. Do not use tools.".into(),
+        prompt_prefix: None,
         harness: None,
         model: Some(model.clone()),
         reasoning: None,

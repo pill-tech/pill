@@ -1,9 +1,10 @@
-/* The pull request card (NI-W2, the Native PR Deliverable Card): one quiet grid on its surface's own tone. Every name
-   stands on one edge, every value on the next, every chevron and icon on the far one; the state is its only badge.
-   Values are words, never chips. Depth is a tone step alone (`--u-ground`, `--u-panel`, `--u-control`, read through the
-   kit's `--u-step`): no box line, no ring, no shadow at rest. Every control is a full pill (`--u-r-pill`); a list and
-   the composer are soft surfaces. Roles and type are the kit's (`--u-*`); two inks, and the fault colour only ever on a
-   word. No orange: the forges' marks are drawn in the text's colour (forgeMark.tsx). */
+/* The pull request card (NI-W2, the Native PR Deliverable Card), the capsule and its canvas, and its Compare. Depth is a
+   tone step alone (`--u-ground`, `--u-panel`, `--u-control`, read through the kit's `--u-step`): no box line, no ring, no
+   shadow at rest. Every control is a full pill (`--u-r-pill`); a tile, a list and the composer are soft surfaces. Roles
+   and type are the kit's (`--u-*`). The card alone draws in hues, calm ones, each saying one thing wherever it stands: go
+   (passed, added, ready), stop (failed, removed, blocked), run (running, behind), done (merged); each has an ink of its
+   own for words, and none is ever the only thing that says a state. No orange: the forges' marks are drawn in the text's
+   colour (forgeMark.tsx). */
 
 .fpr-host{box-sizing:border-box;min-width:0;padding:16px;container-type:inline-size}
 .fpr-host[data-placement=fullpage],.fpr-host[data-placement=mobile]{display:grid;justify-items:center;padding-block:24px;padding-inline:16px}
@@ -15,9 +16,20 @@
 }
 .fpr-wait{padding:16px}
 
-/* The card reaches 8px past its column on either side, its own padding taking them back: a line that opens and a quiet
-   icon keep their words and marks on the column's edges, their hover ground in that room. Words are placed to the
-   fraction of a pixel, so their gaps stay even where the system would round each letter to a whole one. */
+/* The hues, in Dark, in Light, and in a Dark frame in Light. `--c` is a part's hue, `--ci` its ink; `--at` the ground a
+   part stands on, what a disc and a face are cut out of. */
+:is(.fpr,.fpr-delta){--fpr-go:#3fcf8e;--fpr-go-i:#5fdca3;--fpr-stop:#ff5c6c;--fpr-stop-i:#ff8a95;--fpr-run:#6aa9ff;--fpr-run-i:#93c0ff;--fpr-done:#a78bfa;--fpr-done-i:#bfaaff;--fpr-soft:32%;--at:var(--u-surf)}
+:is(html[data-mode=paper],.pd[data-mode=paper]) :is(.fpr,.fpr-delta){--fpr-go:#0b7a4b;--fpr-go-i:#075f39;--fpr-stop:#c0182a;--fpr-stop-i:#a01021;--fpr-run:#1f62c8;--fpr-run-i:#174d9f;--fpr-done:#6b41d8;--fpr-done-i:#5630b8;--fpr-soft:26%}
+html[data-mode=paper] .pd[data-mode=ink] :is(.fpr,.fpr-delta){--fpr-go:#3fcf8e;--fpr-go-i:#5fdca3;--fpr-stop:#ff5c6c;--fpr-stop-i:#ff8a95;--fpr-run:#6aa9ff;--fpr-run-i:#93c0ff;--fpr-done:#a78bfa;--fpr-done-i:#bfaaff;--fpr-soft:32%}
+:is(.fpr,.fpr-delta),:is(.fpr,.fpr-delta) :is([data-hue=rest],[data-tone=draft]){--c:var(--u-text-2);--ci:color-mix(in srgb,var(--u-text-2) 62%,var(--u-text))}
+:is(.fpr,.fpr-delta) :is([data-hue=go],[data-tone=ready],[data-tone=open]){--c:var(--fpr-go);--ci:var(--fpr-go-i)}
+:is(.fpr,.fpr-delta) :is([data-hue=stop],[data-tone=blocked],[data-tone=closed]){--c:var(--fpr-stop);--ci:var(--fpr-stop-i)}
+:is(.fpr,.fpr-delta) :is([data-hue=run],[data-tone=waiting]){--c:var(--fpr-run);--ci:var(--fpr-run-i)}
+:is(.fpr,.fpr-delta) :is([data-hue=done],[data-tone=merged]){--c:var(--fpr-done);--ci:var(--fpr-done-i)}
+
+/* The card reaches 8px past its column on either side, its own padding taking them back: a quiet icon keeps its mark on
+   the column's edge, its hover ground in that room. Words are placed to the fraction of a pixel, so their gaps stay even
+   where the system would round each letter to a whole one. */
 .fpr{box-sizing:border-box;display:grid;gap:16px;min-width:0;margin-inline:-8px;padding-inline:8px;color:var(--u-text);font:var(--u-t-ui)}
 .fpr,.fpr-delta,.fpr-bar{text-rendering:geometricPrecision}
 :is(.fpr,.fpr-bar) :is(button,textarea){text-rendering:inherit}
@@ -27,30 +39,36 @@
 }
 .fpr .num,.fpr-delta .num{font-variant-numeric:tabular-nums}
 .fpr .u-btn{box-sizing:border-box;border-radius:var(--u-r-pill)}
-.fpr ul,.fpr dl,.fpr dd{margin:0;padding:0;list-style:none}
+:is(.fpr,.fpr-delta) :is(ul,p){margin:0;padding:0;list-style:none}
+:is(.fpr,.fpr-delta) svg{flex:none;display:block}
 /* What a line says second. */
 .fpr-2{color:var(--u-text-2)}
 
-/* Which one it is, in the second ink on one line: the mark, the repository, its number, its state; Refresh and Open on
-   the forge at its end. Then its title. */
-.fpr-id{display:grid;gap:8px;min-width:0}
-.fpr-id-bar{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;min-width:0}
-.fpr-id-top{display:flex;align-items:center;gap:4px;min-width:0;min-height:24px;color:var(--u-text-2)}
-.fpr-mark{flex:none;width:16px;height:16px;margin-inline-end:4px;color:var(--u-text-2)}
-.fpr-fp{display:flex;min-width:0;white-space:pre}
-.fpr-cut{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
-.fpr-keep{flex:none;max-width:100%;overflow:hidden;text-overflow:ellipsis}
-/* A repository's owner (a GitLab path's groups) is said whole or not at all (`fitOwner`): where the line has no room for
-   it, the repository's own name stands alone, its number straight after it. */
-.fpr-repo{display:flex;flex:none;white-space:pre}
-.fpr-id-top[data-short]>.fpr-repo{flex:0 1 auto;min-width:0}
-.fpr-id-top[data-short]>.fpr-repo>.fpr-owner{display:none}
-.fpr-id-top[data-short]>.fpr-repo>.fpr-keep{flex:0 1 auto;min-width:0}
+/* The marks: a glyph in the text's colour, a disc in its hue with its mark cut out of it. */
+.fpr-mk,.fpr-glyph{fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round}
+.fpr-disc{overflow:visible}
+.fpr-disc-g{fill:var(--c)}
+.fpr-disc-m{fill:none;stroke:var(--u-ground);stroke-width:2.750;stroke-linecap:round;stroke-linejoin:round}
+.fpr-disc-m[data-m=merge]{stroke-width:1.900}
+.fpr-live{animation:fpr-turn 1.400s linear infinite}
+
+/* Which one it is: its state's emblem, its state and whose it is, Refresh and Open on the forge at the line's end, then
+   its title. A draft's emblem is hatched, a merged one's full. */
+.fpr-id{display:grid;grid-template-columns:56px minmax(0,1fr);gap:4px 14px;align-items:center;min-width:0}
+.fpr-emblem{display:grid;grid-row:1/3;place-items:center;align-self:start;width:56px;height:56px;border-radius:var(--u-r-window);background:color-mix(in srgb,var(--c) 20%,var(--at));color:var(--ci)}
+.fpr-emblem[data-state=merged]{background:var(--c);color:var(--u-ground)}
+.fpr-emblem[data-state=draft]{background:repeating-linear-gradient(-45deg,color-mix(in srgb,var(--c) 22%,var(--at)) 0 5px,color-mix(in srgb,var(--c) 9%,var(--at)) 5px 10px)}
+.fpr-id-bar{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;min-width:0}
+.fpr-id-top{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;min-width:0;min-height:24px;color:var(--u-text-2);font:var(--u-t-ui)}
+/* Its state and its repository each as tall as the icons beside them, on one line or on two. */
+.fpr-state{color:var(--u-text);font:var(--u-t-name);line-height:24px}
+.fpr-name{display:inline-flex;align-items:center;gap:8px;min-width:0;min-height:24px}
+.fpr-mark{flex:none;width:16px;height:16px;color:var(--u-text-2)}
+.fpr-repo{min-width:0;overflow-wrap:anywhere}
+.fpr-repo>span{display:inline-block;max-width:100%}
 .fpr-ref{flex:none}
-.fpr-state{display:inline-flex;flex:none;align-items:center;min-height:24px;margin-inline-start:8px;padding-inline:10px;border-radius:var(--u-r-pill);background:var(--u-step);color:var(--u-text);font:var(--u-t-small);white-space:nowrap}
-.fpr-state:is([data-state=draft],[data-state=closed]){color:var(--u-text-2)}
-.fpr-title{margin:0;font:var(--u-t-title);letter-spacing:0;text-wrap:balance;overflow-wrap:anywhere}
-.fpr[data-placement=inline] .fpr-title,.fpr[data-placement=inbox] .fpr-title{font:var(--u-t-bar)}
+.fpr-id>.fpr-title{align-self:start;font:var(--u-t-title);letter-spacing:0;text-wrap:balance;overflow-wrap:anywhere}
+.fpr[data-placement=fullpage] .fpr-id>.fpr-title{font:var(--upn-title)}
 
 /* A quiet control: its icon alone, no ground until it is pointed at. Its ink is said at two classes, over the screens'
    own `.scr button`. */
@@ -70,57 +88,177 @@
 }
 .fpr-util{display:flex;align-items:center;margin-block:-4px;margin-inline-end:var(--fpr-end,-8px)}
 
-/* The grid: names on one edge in the second ink, values on the next, a chevron on the far edge of a line that opens.
-   Every line is as tall as the next. A place that holds the card beside names of its own sets the names' width
-   (`--fpr-kw`), so its values and the card's stand on one edge (pr-preflight.css). */
-.fpr-grid,.fpr-kv,.fpr-sec{display:grid;min-width:0}
-.fpr-r{display:grid;grid-template-columns:var(--fpr-kw,60px) minmax(0,1fr);align-items:center;column-gap:16px;box-sizing:border-box;min-width:0;min-height:32px;padding-block:6px}
-.fpr-k,.fpr-dk{min-width:0;color:var(--u-text-2);font:var(--u-t-ui);overflow-wrap:anywhere}
-.fpr-v{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 12px;min-width:0;color:var(--u-text);font:var(--u-t-ui)}
-.fpr-counts{min-width:0}
-.fpr-count,.fpr-size,.fpr-dt{white-space:nowrap}
-:is(.fpr-merge,.fpr-count,.fpr-li-v,.fpr-dt)[data-fault=true]{color:var(--u-fault)}
-.fpr-flow{flex-wrap:nowrap;gap:0 8px}
-.fpr-br{flex:0 1 auto;min-width:0;overflow:hidden;font:var(--u-t-code);font-size:12px;text-overflow:ellipsis;white-space:nowrap}
-.fpr-base{flex:0 0 auto;max-width:50%}
-.fpr-arrow{flex:none;color:var(--u-text-2)}
-/* Head into base reads the way the line does: right to left, the arrow points left. */
-.fpr-arrow:is([dir=rtl],[dir=rtl] *){transform:scaleX(-1)}
-.fpr-sha{font:var(--u-t-code);font-size:12px}
-/* Lines added in the text's ink, lines removed in the second: two tones of one ink, no hue. */
-.fpr-add{color:var(--u-text)}
-.fpr-del{color:var(--u-text-2)}
-.fpr-del:not(:first-child){margin-inline-start:-4px}
+/* A person: two letters on their own hue. Where faces overlap each is cut out of the ground it stands on. */
+.fpr-face{--cut:0px;position:relative;display:inline-grid;flex:none;place-items:center;box-sizing:border-box;width:calc(var(--s) + 2*var(--cut));height:calc(var(--s) + 2*var(--cut));border-radius:var(--u-r-pill);background:var(--at);color:color-mix(in srgb,var(--fpr-p,var(--u-text-2)) 42%,var(--u-text));font:var(--u-t-small);font-weight:600;font-size:max(10px,calc(var(--s)*.38));line-height:1;letter-spacing:.01em}
+.fpr-face::before{content:"";position:absolute;inset:var(--cut);border-radius:inherit;background:color-mix(in srgb,var(--fpr-p,var(--u-text-2)) 30%,var(--at))}
+.fpr-face-l{position:relative}
+.fpr-face-v{position:absolute;width:calc(var(--s)*.42 + 2px);height:calc(var(--s)*.42 + 2px);inset-inline-end:calc(var(--cut) - 5px);inset-block-end:calc(var(--cut) - 5px)}
+.fpr-face-v .fpr-disc-g{stroke:var(--at);stroke-width:5;paint-order:stroke}
+.fpr-face-v .fpr-disc-m{stroke-width:3.500}
+.fpr-faces{display:inline-flex;align-items:center;margin-inline-start:-2px}
+.fpr-faces>.fpr-face{--cut:2px}
+.fpr-faces>.fpr-face:not(:first-child){margin-inline-start:calc(var(--s)*-.040)}
+.fpr-face-more{isolation:isolate;color:var(--u-text)}
+.fpr-face-more::before{z-index:-1}
+.fpr-seat{color:var(--u-text-2);opacity:.7}
+.fpr-seat svg{fill:none;stroke:currentColor;stroke-width:1.500;stroke-linecap:round}
+.fpr-seat circle{stroke-dasharray:4 3.850}
 
-/* A line that opens: the whole line is pressed, its ground drawn only under a pointer. */
-.fpr-fold.fpr-fold{grid-template-columns:var(--fpr-kw,60px) minmax(0,1fr) auto;width:calc(100% + 16px);margin:0;margin-inline:-8px;padding-inline:8px;border:0;border-radius:var(--u-r-pill);background:transparent;color:var(--u-text);font:var(--u-t-ui);text-align:start;cursor:pointer;-webkit-tap-highlight-color:transparent}
-.fpr-fold.fpr-fold:focus-visible{background:var(--u-step)}
-@media (hover:hover){
-  .fpr-fold.fpr-fold:hover{background:var(--u-step)}
-}
-.fpr-chev{flex:none;width:16px;height:16px;color:var(--u-text-2);transition:transform var(--u-move) var(--u-ease)}
-.fpr-chev:is([dir=rtl],[dir=rtl] *){transform:rotate(180deg)}
-.fpr-fold[aria-expanded=true]>.fpr-chev{transform:rotate(90deg)}
+/* Two halves of one capsule. `--gap` is what is between them: nothing once sealed. What Git wrote (a branch, a commit)
+   keeps to its half's start whichever way the page reads, its own end the one cut short. */
+.fpr-cap{--gap:12px;--in:var(--u-r-hover);--end:28px;--from:26%;--to:16%;position:relative;display:grid;grid-template-columns:minmax(0,1.700fr) var(--gap) minmax(0,1fr);min-width:0;min-height:56px}
+.fpr-cap:is([data-tone=blocked],[data-tone=waiting],[data-tone=closed]){--gap:52px;--fpr-half:var(--u-text-2);--from:24%;--to:16%}
+.fpr-cap[data-tone=ready]{--gap:3px;--in:0px;--from:34%;--to:22%}
+.fpr-cap[data-tone=merged]{--gap:0px;--in:0px;--from:38%;--to:38%}
+.fpr-half{display:flex;align-items:center;gap:10px;box-sizing:border-box;min-width:0;padding-block:8px;background:color-mix(in srgb,var(--fpr-half,var(--c)) var(--w),var(--u-ground))}
+.fpr-from{--w:var(--from);--at:var(--u-ground);grid-column:1;padding-inline:12px 14px;border-start-start-radius:var(--end);border-end-start-radius:var(--end);border-start-end-radius:var(--in);border-end-end-radius:var(--in)}
+.fpr-to{--w:var(--to);grid-column:3;padding-inline:18px 24px;border-start-start-radius:var(--in);border-end-start-radius:var(--in);border-start-end-radius:var(--end);border-end-end-radius:var(--end)}
+.fpr-cap:is([data-tone=ready],[data-tone=merged])>.fpr-from{padding-inline-end:22px}
+.fpr-cap:is([data-tone=ready],[data-tone=merged])>.fpr-to{padding-inline-start:26px}
+.fpr-cap[data-tone=draft]>.fpr-half{background:repeating-linear-gradient(-45deg,color-mix(in srgb,var(--c) 15%,var(--u-step)) 0 6px,var(--u-step) 6px 12px)}
+.fpr-seam{display:grid;grid-column:2;place-items:center;min-width:0}
+.fpr-seam>.fpr-disc{position:relative;z-index:1}
+/* What stands in the way stands between them: a gate of its own in the gap. */
+.fpr-cap:is([data-tone=blocked],[data-tone=waiting],[data-tone=closed])>.fpr-seam{margin-inline:4px;border-radius:var(--in);background:color-mix(in srgb,var(--c) 26%,var(--u-ground))}
+.fpr-cap:is([data-tone=ready],[data-tone=merged]) .fpr-disc{margin-inline:-14px}
+.fpr-cap[data-tone=ready] .fpr-disc-g{stroke:var(--u-surf);stroke-width:5;paint-order:stroke}
+.fpr-two{display:grid;gap:2px;min-width:0}
+.fpr-br{justify-self:start;min-width:0;max-width:100%;overflow:hidden;color:var(--u-text);font:var(--u-t-code);font-size:13px;font-weight:600;line-height:18px;text-overflow:ellipsis;white-space:nowrap}
+.fpr-by{display:flex;align-items:center;gap:8px;min-width:0;color:color-mix(in srgb,var(--u-text) 74%,transparent);font:var(--u-t-small)}
+.fpr-by>.u-ic{width:14px;height:14px}
+.fpr-author{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fpr-sha{flex:none;font:var(--u-t-code);font-size:12px;line-height:16px}
+.fpr-word{color:var(--ci);font:var(--u-t-small);font-weight:600}
 
-/* What a line opens to: rows on one soft step, its outer edge on the names' edge; what a row is on one side, what it
-   says on the other. */
-.fpr .fpr-list{display:grid;min-width:0;margin-block:4px 8px;padding:4px;border-radius:var(--u-r-panel);background:var(--u-step)}
-.fpr-li{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;column-gap:16px;box-sizing:border-box;min-width:0;min-height:28px;padding-block:4px;padding-inline:8px;border-radius:var(--u-r-hover);color:var(--u-text);font:var(--u-t-ui);text-decoration:none}
-.fpr-li-n{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.fpr-li-v{color:var(--u-text-2);white-space:nowrap}
-a.fpr-li{cursor:pointer;-webkit-tap-highlight-color:transparent}
-a.fpr-li:focus-visible{background:color-mix(in srgb,var(--u-text) 7%,transparent)}
+/* Counts and figures. */
+.fpr-tally{display:inline-flex;align-items:center;gap:4px;color:var(--ci);font:var(--u-t-small);white-space:nowrap}
+.fpr-tally>.u-ic{width:14px;height:14px}
+.fpr-diff,.fpr-score{display:inline-flex;align-items:baseline;gap:8px;font:var(--u-t-title);white-space:nowrap}
+.fpr-diff>[data-hue]{color:var(--ci)}
+.fpr-score{gap:6px}
+.fpr-said{color:var(--ci);font:var(--u-t-ui);white-space:nowrap}
+.fpr-noun{color:var(--u-text-2);font:var(--u-t-small)}
+/* Beside the figures, on one line: a count with no room left drops out whole, never cut (a reader hears it all the same). */
+.fpr-size{display:inline-flex;flex-wrap:wrap;align-items:center;gap:0 10px;min-width:0;height:16px;overflow:hidden}
+
+/* The board: the diff's map over the two gauges, beside them where there is room. A tile is pressed anywhere, its chevron
+   the control. */
+.fpr-board{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;min-width:0}
+.fpr-tile{--at:var(--u-step);display:grid;grid-template-rows:auto 1fr;align-content:start;gap:10px;box-sizing:border-box;min-width:0;padding:12px 14px 14px;border-radius:var(--u-r-window);background:var(--u-step)}
+.fpr-tile[data-key=changes]{grid-column:1/-1}
+.fpr-tile[data-opens]{cursor:pointer;-webkit-tap-highlight-color:transparent}
+.fpr-tile-h{display:flex;align-items:center;gap:12px;min-width:0;min-height:26px}
+.fpr-k{color:var(--u-text-2);font:var(--u-t-ui)}
+.fpr-more.fpr-more{margin-block:-4px;margin-inline:auto -8px}
+.fpr-more>.u-ic{transition:transform var(--u-move) var(--u-ease)}
+.fpr-more>.u-ic:is([dir=rtl] *){transform:rotate(180deg)}
+.fpr-more.fpr-more[aria-expanded=true]>.u-ic{transform:rotate(90deg)}
+.fpr-more.fpr-more:is(:focus-visible,[aria-expanded=true]){background:color-mix(in srgb,var(--u-text) 9%,transparent);color:var(--u-text)}
 @media (hover:hover){
-  a.fpr-li:hover{background:color-mix(in srgb,var(--u-text) 7%,transparent)}
+  .fpr-tile[data-opens]:hover .fpr-more.fpr-more{background:color-mix(in srgb,var(--u-text) 9%,transparent);color:var(--u-text)}
 }
-.fpr-files{min-width:0}
-.fpr-file{grid-template-columns:12px minmax(0,1fr) auto;column-gap:12px}
-.fpr-fs{color:var(--u-text-2);font:var(--u-t-code);font-size:12px}
-.fpr-fp{font:var(--u-t-code);font-size:12px}
-.fpr-fp>.fpr-cut{color:var(--u-text-2)}
-.fpr-fd{display:grid;grid-template-columns:var(--fpr-cols,auto);gap:12px;text-align:end}
-.fpr-same{grid-column:1/-1;color:var(--u-text-2)}
-.fpr-li.fpr-more{color:var(--u-text-2)}
+
+/* The map. A place's words stand on one line each: a name too long gives way in its stem, never in its extension, and one
+   its place has no room for is not drawn (`placeWords`); its whole path is on the place itself and in the list. */
+.fpr-map{position:relative;min-width:0;min-height:120px}
+.fpr-place{position:absolute;display:flex;flex-direction:column;align-items:flex-start;box-sizing:border-box;overflow:hidden;padding:7px 8px;border-radius:var(--u-r-hover);background:linear-gradient(var(--fpr-split,180deg),color-mix(in srgb,var(--fpr-go) var(--fpr-soft),var(--u-step)) var(--add),color-mix(in srgb,var(--fpr-stop) var(--fpr-soft),var(--u-step)) var(--add));color:var(--u-text)}
+.fpr-place-n{display:flex;min-width:0;max-width:100%;font:var(--u-t-code);font-size:12px;font-weight:500;line-height:16px;white-space:nowrap}
+.fpr-stem{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.fpr-ext{flex:none}
+.fpr-place-d{display:flex;gap:6px;font:var(--u-t-small);white-space:nowrap}
+.fpr-place[data-low]{justify-content:center;padding-block:0}
+.fpr-place[data-foot]{justify-content:flex-end}
+.fpr-place[data-beside]{--fpr-split:90deg}
+.fpr-place[data-beside]:is([dir=rtl] *){--fpr-split:270deg}
+.fpr-place[data-more]{align-items:center;justify-content:center;padding:0;background:color-mix(in srgb,var(--u-text) 9%,var(--u-step));font:var(--u-t-code);font-size:12px;font-weight:500;line-height:16px}
+
+/* The ring of checks, the reviewers. */
+.fpr-gauge{position:relative;display:flex;align-items:center;gap:14px;min-width:0}
+/* Its faces are as large as its width leaves them (`Faces` measures by it). */
+.fpr-jury{container-type:inline-size;display:grid;align-content:space-between;justify-items:start;gap:10px;min-width:0}
+.fpr-tallies{display:grid;gap:4px}
+.fpr-tallies-r{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px}
+.fpr-ring{position:relative;display:grid;flex:none;place-items:center;width:var(--s);height:var(--s)}
+.fpr-ring>svg{grid-area:1/1;width:100%;height:100%}
+.fpr-arc{fill:none;stroke:var(--c);stroke-width:10}
+.fpr-ring>svg[data-round] .fpr-arc{stroke-linecap:round}
+.fpr-arc[data-hue=rest]{stroke:color-mix(in srgb,var(--c) 34%,var(--at))}
+.fpr-arc[data-state=running]{animation:fpr-breathe 1.600s ease-in-out infinite alternate}
+@keyframes fpr-breathe{from{stroke-opacity:1}to{stroke-opacity:.4}}
+.fpr-ring-n{grid-area:1/1;font:var(--u-t-title)}
+
+/* What a tile opens to: checks and reviewers as capsules, files each over a bar of its own weight that ends before its
+   figures. */
+.fpr>.fpr-chips{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:6px;min-width:0}
+.fpr>.fpr-chips[data-pairs]{grid-template-columns:repeat(auto-fit,minmax(max(190px,40%),1fr))}
+.fpr-chips>li{min-width:0}
+.fpr-chip{--at:var(--u-step);display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:8px;box-sizing:border-box;min-width:0;min-height:36px;padding-inline:8px 14px;border-radius:var(--u-r-pill);background:var(--at);color:var(--u-text);font:var(--u-t-ui);text-decoration:none}
+.fpr-chip[data-hue=stop]{--at:color-mix(in srgb,var(--c) 16%,var(--u-step))}
+.fpr-chip-n{justify-self:start;min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fpr-chip-v{color:var(--ci);font:var(--u-t-small);white-space:nowrap}
+a.fpr-chip{cursor:pointer;-webkit-tap-highlight-color:transparent}
+a.fpr-chip:focus-visible{background:color-mix(in srgb,var(--u-text) 8%,var(--at))}
+@media (hover:hover){
+  a.fpr-chip:hover{background:color-mix(in srgb,var(--u-text) 8%,var(--at))}
+}
+.fpr>.fpr-files{display:grid;gap:3px;min-width:0}
+.fpr-file{position:relative;display:grid;grid-template-columns:18px minmax(0,1fr) var(--fpr-adds,4ch) var(--fpr-dels,4ch);align-items:center;column-gap:10px;box-sizing:border-box;min-width:0;min-height:32px;padding-inline:8px 12px;border-radius:var(--u-r-hover);font:var(--u-t-ui)}
+.fpr-file>*{position:relative}
+.fpr-file>.fpr-file-b{position:absolute;grid-column:auto/3;inset-block:0;inset-inline-start:0;inline-size:max(var(--w),4px);border-radius:var(--u-r-hover);background:linear-gradient(var(--fpr-way,90deg),color-mix(in srgb,var(--fpr-go) 24%,var(--u-surf)) var(--add),color-mix(in srgb,var(--fpr-stop) 24%,var(--u-surf)) var(--add))}
+.fpr-file:is([dir=rtl] *){--fpr-way:270deg}
+.fpr-file.fpr-rest{display:flex}
+.fpr-fs{display:grid;place-items:center;width:18px;height:18px;border-radius:var(--u-r-pill);background:color-mix(in srgb,var(--fpr-fc,var(--u-text-2)) 20%,var(--at));color:var(--fpr-fi,color-mix(in srgb,var(--u-text-2) 62%,var(--u-text)));font:var(--u-t-code);font-size:11px;font-weight:600;line-height:18px}
+.fpr-fs[data-status=added]{--fpr-fc:var(--fpr-go);--fpr-fi:var(--fpr-go-i)}
+.fpr-fs[data-status=removed]{--fpr-fc:var(--fpr-stop);--fpr-fi:var(--fpr-stop-i)}
+.fpr-fp{display:flex;justify-self:start;min-width:0;max-width:100%;font:var(--u-t-code);font-size:12px;white-space:pre}
+.fpr-cut{flex:0 1 auto;min-width:0;overflow:hidden;color:color-mix(in srgb,var(--u-text-2) 55%,var(--u-text));text-overflow:ellipsis}
+.fpr-keep{flex:none;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.fpr-n{color:var(--ci);font:var(--u-t-small);text-align:end}
+
+@container (min-width:560px){
+  .fpr-board{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .fpr-tile[data-key=changes]{grid-column:1/3;grid-row:1/3}
+  .fpr-tile[data-key=changes] .fpr-diff{font:var(--u-t-page);font-variant-numeric:tabular-nums}
+  .fpr-map{min-height:168px}
+}
+@container (max-width:419.980px){
+  .fpr-id{grid-template-columns:48px minmax(0,1fr);column-gap:12px}
+  .fpr-emblem{width:48px;height:48px}
+  .fpr-cap{grid-template-columns:minmax(0,1fr) var(--gap) fit-content(45%)}
+  .fpr-cap:is([data-tone=blocked],[data-tone=waiting],[data-tone=closed]){--gap:40px}
+  .fpr-from{gap:6px;padding-inline:8px 4px}
+  .fpr-to{padding-inline:10px 16px}
+  .fpr-br{font-size:12px}
+  /* A gate's disc keeps clear of its sides. The commit is drawn where it fits beside the whole of its author's name, and
+     drops out of the line where it does not (a reader hears it with the capsule all the same). */
+  .fpr-cap:is([data-tone=blocked],[data-tone=waiting],[data-tone=closed]) .fpr-disc{width:22px;height:22px}
+  .fpr-by{flex-wrap:wrap;gap:0 6px;height:16px;overflow:hidden}
+  .fpr-sha{order:1}
+  .fpr-tile{padding:12px}
+  .fpr-gauge{gap:10px}
+}
+/* A phone's card in a thread or an ask: its repository takes a line of its own, the card's whole width past the emblem,
+   under the icons and never beside them. */
+@container (max-width:339.980px){
+  .fpr-id{grid-template-columns:48px minmax(0,1fr) auto}
+  .fpr-id-bar,.fpr-id-top{display:contents}
+  .fpr-emblem{grid-row:1/4}
+  .fpr-state{grid-area:1/2}
+  .fpr-util{grid-area:1/3}
+  .fpr-name{grid-area:2/2/3/-1;justify-self:start;max-width:100%}
+  .fpr-id>.fpr-title{grid-area:3/2/4/-1}
+  /* The ring leaves room for the whole of the word beside it. */
+  .fpr-gauge>.fpr-ring{--s:72px!important}
+  .fpr-gauge .fpr-ring-n{font:var(--u-t-bar);font-variant-numeric:tabular-nums}
+}
+/* The narrowest phones: a smaller ring yet, then a tile a line. */
+@container (max-width:319.980px){
+  .fpr-gauge{gap:6px}
+  .fpr-gauge>.fpr-ring{--s:68px!important}
+}
+@container (max-width:295.980px){
+  .fpr-board{grid-template-columns:minmax(0,1fr)}
+}
 
 /* A refusal, said as the hub said it, with its mark; what the forge took. */
 .fpr-err,.fpr-done{display:flex;align-items:flex-start;gap:8px;min-width:0;margin:0;font:var(--u-t-ui)}
@@ -180,32 +318,94 @@ a.fpr-li:focus-visible{background:color-mix(in srgb,var(--u-text) 7%,transparent
 .fpr-ta::placeholder{color:var(--u-text-2)}
 .fpr-compose-acts{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px}
 
-/* Compare: what moved, on the card's own grid over the card itself: the same names on the same edge, the earlier
-   snapshot in the second ink, this one's moved words in the text's. */
-.fpr-delta{min-width:0;margin-block-end:32px}
-.fpr-delta-in{display:grid;min-width:0}
-.fpr-dr{display:grid;grid-template-columns:var(--fpr-kw,60px) repeat(2,minmax(0,1fr));align-items:baseline;column-gap:16px;box-sizing:border-box;min-height:32px;padding-block:6px}
-.fpr-dh{color:var(--u-text-2);font:var(--u-t-small)}
-.fpr-db,.fpr-da{min-width:0;color:var(--u-text-2);font:var(--u-t-ui)}
-.fpr-dt[data-moved=true]:not([data-fault]){color:var(--u-text)}
-.fpr-dr[data-key=diff] .fpr-dt:not(:first-child){margin-inline-start:4px}
+/* Compare: a board of what moved, over the card itself. The earlier side is the later one's ghost: the same drawing with
+   its colour let go and its shapes faded, never its words. */
+.fpr-delta{display:grid;gap:10px;min-width:0;margin-block-end:32px;color:var(--u-text);font:var(--u-t-ui)}
+.fpr-revs{display:flex;align-items:center;gap:6px;font:var(--u-t-name)}
+.fpr-delta>.fpr-moves{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;min-width:0}
+.fpr-move[data-key=diff]{grid-column:1/-1}
+.fpr-pair{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:10px;min-width:0}
+.fpr-side,.fpr-side-g{display:grid;justify-items:center;min-width:0}
+.fpr-side{position:relative}
+.fpr-side[data-side=before]>.fpr-side-g{filter:saturate(.450)}
+.fpr-side[data-side=before] :is(.fpr-ring>svg,.fpr-ribbon,.fpr-mini){opacity:.6}
+.fpr-move[data-key=diff] :is(.fpr-side,.fpr-side-g){justify-items:stretch}
+.fpr-stack{display:grid;gap:8px;min-width:0}
+.fpr-sum{display:flex;flex-wrap:wrap;align-items:center;gap:2px 12px;min-width:0}
+.fpr-mid{justify-items:center}
+.fpr-then{color:var(--u-text-2)}
+.fpr-delta :is(.fpr-then,.fpr-revs)>.u-ic:is([dir=rtl] *){transform:scaleX(-1)}
+.fpr-grew>[data-hue]{color:var(--ci);font:var(--u-t-small);font-weight:600}
+.fpr-badge{display:inline-flex;flex:none;align-items:center;gap:5px;min-height:24px;padding-inline:8px 10px;border-radius:var(--u-r-pill);background:color-mix(in srgb,var(--c) 18%,var(--at));color:var(--ci);font:var(--u-t-small);font-weight:600;white-space:nowrap}
+.fpr-commit{display:inline-flex;flex:none;align-items:center;height:22px;padding-inline:8px;border-radius:var(--u-r-pill);background:color-mix(in srgb,var(--c) 26%,var(--at));color:var(--u-text);font:var(--u-t-code);font-size:12px;font-weight:500;line-height:22px}
+.fpr-gate{color:var(--ci);font:var(--u-t-name);white-space:nowrap}
+.fpr-ribbon{display:flex;gap:3px;box-sizing:border-box;width:calc(var(--fpr-len,1)*100%);height:12px}
+.fpr-rib{flex:0 1 0;min-width:14px;border-radius:var(--u-r-pill);background:var(--c)}
+.fpr-rib[data-hue=rest]{opacity:.2}
+.fpr-mini{--gap:4px;--in:4px;--end:14px;display:flex;align-items:center;gap:var(--gap)}
+.fpr-mini>i{width:38px;height:28px;background:color-mix(in srgb,var(--c) 30%,var(--at))}
+.fpr-mini:is([data-tone=blocked],[data-tone=waiting],[data-tone=closed])>i{background:color-mix(in srgb,var(--u-text-2) 34%,var(--at))}
+.fpr-mini-f{border-start-start-radius:var(--end);border-end-start-radius:var(--end);border-start-end-radius:var(--in);border-end-end-radius:var(--in)}
+.fpr-mini-t{border-start-end-radius:var(--end);border-end-end-radius:var(--end);border-start-start-radius:var(--in);border-end-start-radius:var(--in)}
+.fpr-mini:is([data-tone=ready],[data-tone=merged],[data-tone=open]){--in:0px}
+.fpr-mini:is([data-tone=ready],[data-tone=merged],[data-tone=open])>.fpr-disc{margin-inline:-15px;z-index:1}
+@container (max-width:419.980px){
+  .fpr-delta>.fpr-moves{grid-template-columns:minmax(0,1fr)}
+}
 
-/* A finger: every control a thumb's size, no two boxes meeting. The grid's lines all take that height, those that open
-   and those that do not, so the grid keeps one step. An icon's mark keeps to its box's far side, on the card's edge. */
+/* A finger: every control a thumb's size, no two boxes meeting. An icon's mark keeps to its box's far side, on the card's
+   edge. */
 @media (pointer:coarse){
-  :is(.fpr,.fpr-bar) :is(.u-btn,.fpr-seg-b,.fpr-ic,.fpr-fold){min-width:44px;min-height:44px}
+  :is(.fpr,.fpr-bar) :is(.u-btn,.fpr-seg-b,.fpr-ic){min-width:44px;min-height:44px}
   .fpr-seg-b{height:44px}
-  .fpr-r{min-height:44px}
-  .fpr-li{min-height:32px}
-  .fpr-ck>.fpr-li{min-height:44px}
+  a.fpr-chip{min-height:44px}
+  .fpr-more.fpr-more{margin-block:-10px;margin-inline-end:-12px}
   .fpr-util{margin-block:-10px}
   .fpr-util>.fpr-ic{justify-content:flex-end;padding-inline-end:8px}
 }
-:is(.phn,html[data-u-at=phone]) :is(.fpr,.fpr-bar) :is(.u-btn,.fpr-seg-b,.fpr-ic,.fpr-fold){min-width:44px;min-height:44px}
+:is(.phn,html[data-u-at=phone]) :is(.fpr,.fpr-bar) :is(.u-btn,.fpr-seg-b,.fpr-ic){min-width:44px;min-height:44px}
 :is(.phn,html[data-u-at=phone]) .fpr-seg-b{height:44px}
-:is(.phn,html[data-u-at=phone]) .fpr-r{min-height:44px}
-:is(.phn,html[data-u-at=phone]) .fpr-ck>.fpr-li{min-height:44px}
+:is(.phn,html[data-u-at=phone]) a.fpr-chip{min-height:44px}
 :is(.phn,html[data-u-at=phone]) .fpr-util{margin-block:-10px}
+@media (prefers-reduced-motion:reduce){
+  .fpr-live,.fpr-arc[data-state=running]{animation:none}
+  .fpr-more>.u-ic{transition:none}
+}
+
+/* Windows' High Contrast paints every tone the page's colour: there the card's roles are the system's own colours, and
+   what a tone step held apart (a half, a tile, a place on the map, a face, a row) has a hairline round it, as the kit's
+   buttons do (unified.css). Added and removed, passed and failed keep their figures and marks; a failed or removed part
+   is the system's selection, one that runs its link, one that has not run its quiet text. Never an outline
+   (no-focus-outline.css takes those off whatever has the focus). `!important`: a mode's own hues weigh more. */
+@media (forced-colors:active){
+  :is(.fpr,.fpr-delta,.fpr-bar){--u-ground:Canvas;--u-surf:Canvas;--u-step:Canvas;--at:Canvas;--u-text:CanvasText;--u-text-2:CanvasText;--u-fault:CanvasText;--fpr-go:CanvasText!important;--fpr-go-i:CanvasText!important;--fpr-stop:Highlight!important;--fpr-stop-i:CanvasText!important;--fpr-run:LinkText!important;--fpr-run-i:LinkText!important;--fpr-done:CanvasText!important;--fpr-done-i:CanvasText!important;--fpr-line:inset 0 0 0 1px CanvasText;forced-color-adjust:none}
+  :is(.fpr,.fpr-delta) .fpr-arc[data-hue=rest]{stroke:GrayText}
+  :is(.fpr,.fpr-delta) :is(.fpr-half,.fpr-seam,.fpr-mini>i,.fpr-place,.fpr-chip,.fpr-badge,.fpr-commit,.fpr-emblem,.fpr-tile){background:Canvas;box-shadow:var(--fpr-line)}
+  :is(.fpr,.fpr-delta) .fpr-face{color:CanvasText}
+  :is(.fpr,.fpr-delta) .fpr-face::before{background:Canvas;box-shadow:var(--fpr-line)}
+  .fpr .fpr-cap:not([data-tone=blocked],[data-tone=waiting],[data-tone=closed])>.fpr-seam{background:none;box-shadow:none}
+  .fpr .fpr-emblem[data-state=merged]{background:CanvasText;color:Canvas}
+  .fpr .fpr-by{color:CanvasText}
+  .fpr .fpr-file>.fpr-file-b{background:none;box-shadow:var(--fpr-line)}
+  .fpr .fpr-fs{background:none}
+  .fpr-side[data-side=before]>.fpr-side-g{filter:none}
+  .fpr-side[data-side=before] :is(.fpr-ring>svg,.fpr-ribbon,.fpr-mini){opacity:1}
+  :is(.fpr,.fpr-bar) :is(.fpr-ic,.fpr-seg-b){color:ButtonText}
+  :is(.fpr,.fpr-bar) :is(.fpr-split,.fpr-seg){background:ButtonFace;box-shadow:inset 0 0 0 1px ButtonBorder}
+  :is(.fpr,.fpr-bar) .fpr-split .fpr-merge-b{box-shadow:none}
+  :is(.fpr,.fpr-bar) .fpr-split.pri{background:Highlight;box-shadow:none}
+  :is(.fpr,.fpr-bar) .fpr-split.pri>:is(.fpr-merge-b.fpr-merge-b,.fpr-merge-m.fpr-merge-m){color:HighlightText}
+  :is(.fpr,.fpr-bar) .fpr-seg-b[aria-checked=true]{background:Highlight;color:HighlightText}
+  :is(.fpr,.fpr-bar) .fpr-compose{background:Field;box-shadow:inset 0 0 0 1px ButtonBorder}
+  /* Focus, a pointer and an open list are the system's selection: a tone alone would not show. */
+  :is(.fpr,.fpr-bar) .fpr-ic.fpr-ic:is(:focus-visible,[aria-expanded=true]),.fpr a.fpr-chip:focus-visible{--u-text:HighlightText;background:Highlight;color:HighlightText}
+  :is(.fpr,.fpr-bar) .fpr-split.pri>.fpr-merge-m.fpr-merge-m:is(:focus-visible,[aria-expanded=true]){background:HighlightText;color:Highlight}
+}
+@media (hover:hover){
+  @media (forced-colors:active){
+    :is(.fpr,.fpr-bar) .fpr-ic.fpr-ic:hover:not(:disabled),.fpr a.fpr-chip:hover{--u-text:HighlightText;background:Highlight;color:HighlightText}
+  }
+}
 
 /* A pull request's card in a thread, a Notice or Inbox is live (`dlc-live`): its own height, pressed where it is,
    never a crop that opens the file, nor one faded at its foot. One surface under its quiet head: no line between. */
@@ -239,4 +439,4 @@ a.fpr-li:focus-visible{background:color-mix(in srgb,var(--u-text) 7%,transparent
   .dlc[data-pr=true]:not(:has(>.dlc-head>:is(.dlc-notes,.dlc-rev)))>.dlc-head{inset-block-start:6px}
 }
 /* While its snapshot is read, a live card holds a floor: the thread never jumps as it opens. */
-.dlc[data-pr=true] .dlc-crop.dlc-live .dlv-state{min-height:200px}
+.dlc[data-pr=true] .dlc-crop.dlc-live .dlv-state{min-height:420px}

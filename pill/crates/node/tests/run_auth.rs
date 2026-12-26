@@ -926,6 +926,7 @@ async fn live_run(codex: &Path, env: &BTreeMap<String, String>, cwd: &Path, prom
     let request = zeron_proto::RunRequest {
         mcp: None,
         prompt: prompt.into(),
+        prompt_prefix: None,
         harness: None,
         model: None,
         reasoning: None,

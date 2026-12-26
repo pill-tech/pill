@@ -387,7 +387,33 @@ fn check_labels(labels: &BTreeMap<String, String>, hub: bool) -> R<()> {
 /// neither a transient `wake` (taken off once it woke) nor the hub's
 /// reserved keys, which `write_post` checks apart from the caller's.
 fn own_labels(labels: &BTreeMap<String, String>) -> usize {
-    labels.keys().filter(|key| key.as_str() != "wake" && !is_reserved_label(key)).count()
+    own_label_keys(labels).count()
+}
+
+/// The keys [`own_labels`] counts, in order.
+fn own_label_keys(labels: &BTreeMap<String, String>) -> impl Iterator<Item = &str> {
+    labels.keys().map(String::as_str).filter(|key| *key != "wake" && !is_reserved_label(key))
+}
+
+/// The most bytes of keys [`own_label_list`] names.
+const LABEL_LIST_BYTES: usize = 1_024;
+
+/// The keys of a message's own labels ([`own_label_keys`]), for a refusal
+/// that asks for some to be unset: never their values, and held to
+/// [`LABEL_LIST_BYTES`], with how many more there are.
+fn own_label_list(labels: &BTreeMap<String, String>) -> String {
+    let mut said = String::new();
+    let mut keys = own_label_keys(labels);
+    while let Some(key) = keys.next() {
+        let comma = if said.is_empty() { "" } else { ", " };
+        if said.len() + comma.len() + key.len() > LABEL_LIST_BYTES {
+            said.push_str(&format!(", +{} more", 1 + keys.count()));
+            break;
+        }
+        said.push_str(comma);
+        said.push_str(key);
+    }
+    said
 }
 
 fn reserved<T>(key: &str) -> R<T> {
@@ -626,10 +652,15 @@ fn queue_hub_wake_as(ctx: &mut Ctx, thread: &ThreadId, stem: &str, id_stem: &str
                 crate::reduce::run::put_queue_changed(ctx, &mut row)?;
             }
         }
+        // So does one that goes back to the hub's local key.
+        if !row.queued[at].local_key && super::direct::by_local_key(ctx)? {
+            row.queued[at].local_key = true;
+            crate::reduce::run::put_queue_changed(ctx, &mut row)?;
+        }
         return Ok(false);
     }
     let id = format!("{id_stem}:{}", ctx.ids.ulid(ctx.now));
-    let message = QueuedMessage { id, text, by: Actor::Hub, at: ctx.now, via: None, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments: Vec::new(), mentions: Vec::new(), via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: crate::reduce::routine::routine_mark(ctx, &ctx.actor.clone())?, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, attached: Some(false) };
+    let message = QueuedMessage { id, text, by: Actor::Hub, at: ctx.now, via: None, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments: Vec::new(), mentions: Vec::new(), via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: crate::reduce::routine::routine_mark(ctx, &ctx.actor.clone())?, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key: super::direct::by_local_key(ctx)?, attached: Some(false) };
     row.queued.push(message.clone());
     crate::reduce::run::put_queue_changed(ctx, &mut row)?;
     let mut detail = json!({ "message": message.id, "waiting": row.queued.len() });
@@ -1024,6 +1055,10 @@ fn fire_watch(ctx: &mut Ctx, mut watch: BoardWatch, post: &BoardPost, what: Watc
                         row.queued[at].from_routine = Some(mark);
                         changed = true;
                     }
+                }
+                if !row.queued[at].local_key && super::direct::by_local_key(ctx)? {
+                    row.queued[at].local_key = true;
+                    changed = true;
                 }
                 if changed {
                     ctx.put(&mut row)?;
@@ -1704,8 +1739,9 @@ pub(crate) fn label(ctx: &mut Ctx, a: &BoardLabelArgs) -> R<Output> {
         return bno(
             BoardReason::Invalid,
             format!(
-                "#{} would have {would} labels (has {had}); a message carries at most {BOARD_LABELS_MOST}: `unset` keys in the same call to free room",
-                post.seq
+                "#{} would have {would} labels (has {had}); a message carries at most {BOARD_LABELS_MOST}: `unset` keys in the same call to free room. It has: {}",
+                post.seq,
+                own_label_list(&before)
             ),
             vec![format!("pill board read {}", post.seq)],
         );
@@ -2668,6 +2704,7 @@ pub(crate) fn schedule(ctx: &mut Ctx, a: &BoardScheduleArgs) -> R<Output> {
         // Set on a routine's run's doing: what it posts and wakes is that
         // run's too.
         from_routine: super::routine::routine_mark(ctx, &ctx.actor.clone())?,
+        local_key: super::direct::by_local_key(ctx)?,
         rev: Revision::ZERO,
         created_rev: Revision::ZERO,
         // Its words may come from a retention-bound integration: tagged,
@@ -2767,18 +2804,21 @@ fn slot_is_current(next_at: Millis, every: Option<u32>, now: Millis) -> bool {
 /// then wakes it.
 pub(crate) fn fire_due_schedules(ctx: &mut Ctx) -> R<()> {
     let due: Vec<BoardSchedule> = ctx.list("state = 'live' AND next_at <= ?", &[Sql::Integer(ctx.now)])?;
-    let before = ctx.acting_for.clone();
+    let before = (ctx.acting_for.clone(), ctx.local_key);
     let fired = fire_schedules(ctx, due);
-    ctx.acting_for = before;
+    (ctx.acting_for, ctx.local_key) = before;
     fired
 }
 
 /// Each due schedule sends, as [`fire_due_schedules`] says: one a routine's
 /// run set does so on that run's behalf (invariant 9), its post and the
-/// wakes it gives saying so.
+/// wakes it gives saying so. So does one that goes back to the hub's local
+/// key ([`BoardSchedule::local_key`]).
 fn fire_schedules(ctx: &mut Ctx, due: Vec<BoardSchedule>) -> R<()> {
+    let local_key = ctx.local_key;
     for mut row in due {
         ctx.acting_for = row.from_routine.clone();
+        ctx.local_key = local_key || row.local_key;
         let creator = ctx.get::<Thread>(row.by.as_str())?;
         let project = ctx.get::<Project>(row.project.as_str())?;
         let (Some(creator), Some(project)) = (creator, project) else {

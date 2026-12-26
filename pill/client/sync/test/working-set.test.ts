@@ -1055,7 +1055,7 @@ test("a thread's jobs answered but not taken are asked for again as it is opened
   await engine.saveNow();
 });
 
-test("a copy grown past its bound, started with no network, keeps its first screen, and the device all it held", async () => {
+test("a copy grown past its bound, started with no network, is drawn as the device last had it, and the device keeps all it held", async () => {
   const name = "ws-grown-offline";
   const jobs = Array.from({ length: JOBS_KEPT_MOST + 1 }, (_, n) => jobRow(n, 1, 501));
   const grown = playedHub(() => [welcomeJobs(500), ...whole(500, [threadRow(1), threadRow(2)], [jobs[0]!]), { t: "rows", from: 500, to: 501, changes: jobs.map((row) => ({ change: "put", row: { kind: "job", row } })) }]);
@@ -1073,6 +1073,8 @@ test("a copy grown past its bound, started with no network, keeps its first scre
     const away = new Engine({ url: "wss://hub.example.com/", token: "t", disk: new IdbDisk(name), socket: grown.socket, post: (m) => posted.push(m), workingSet: true, ...quick, offline: true });
     await away.start();
     assert.equal(away.copy.kind("thread").size, 2, "its first screen is drawn");
+    assert.equal(away.copy.kind("job").size, jobs.length, "and the rest");
+    assert.deepEqual({ ...away.copy.have }, { core: 0, open: 0, threads: 0 }, "taken afresh all the same once the hub answers");
     const last = posted.filter((m) => m.op === "status").at(-1);
     assert.equal(last?.op === "status" && last.status.sync?.initial, false, "never said as a first sync");
     // Whatever is saved meanwhile, a tab taking over (which writes all it holds) too.
@@ -1100,6 +1102,165 @@ test("a copy grown past its bound, started with no network, keeps its first scre
   assert.equal((await c.loadFirst())!.have.open, 600);
   assert.equal((await c.loadRest()).rows.filter(([kind]) => kind === "job").length, 1);
   c.close();
+});
+
+/** The last status the page was told. */
+const statusOf = (posted: ToPage[]) => {
+  const last = posted.filter((m) => m.op === "status").at(-1);
+  assert.ok(last?.op === "status");
+  return last.status;
+};
+const put = (kind: string, row: Row) => ({ change: "put", row: { kind, row } });
+const itemRow = (n: number, title: string): Row => ({ id: `itm_01JD000000000000000${String(n).padStart(7, "0")}`, title, state: "open", project: null, rank: `00000${n}`, rev: 400, created_rev: 400 });
+const wikiRow = (n: number, title: string): Row => ({ id: `wk_01JD000000000000000${String(n).padStart(7, "0")}`, title, slug: `page-${n}`, project: null, rev: 400, created_rev: 400 });
+
+/** Leaves on the device a working set grown past its bound by jobs, with two tasks and a wiki page. */
+async function keptGrown(name: string): Promise<number> {
+  const jobs = Array.from({ length: JOBS_KEPT_MOST + 1 }, (_, n) => jobRow(n, 1, 501));
+  const more = [put("item", itemRow(1, "Kept")), put("item", itemRow(2, "Kept too")), put("wiki_page", wikiRow(1, "Kept page"))];
+  const hub = playedHub(() => [welcomeJobs(500), ...whole(500, [threadRow(1), threadRow(2)], [jobs[0]!]), { t: "rows", from: 500, to: 501, changes: [...jobs.map((row) => put("job", row)), ...more] }]);
+  const engine = engineOn(hub.socket, name, true);
+  await engine.start();
+  await caughtUp(engine);
+  await until(() => engine.copy.have.open === 501, 5_000, "the batch");
+  engine.stop();
+  await engine.saveNow();
+  return jobs.length;
+}
+
+/** No hub: every dial fails. */
+const NO_HUB = class {
+  readyState = 0;
+  binaryType = "arraybuffer";
+  bufferedAmount = 0;
+  onclose: ((e: unknown) => void) | null = null;
+  constructor() {
+    setImmediate(() => {
+      this.readyState = 3;
+      this.onclose?.({ type: "close", code: 1006, reason: "" });
+    });
+  }
+  send() {}
+  close() {}
+} as unknown as typeof WebSocket;
+
+test("a grown copy whose hub cannot be reached has its rest read once, its lists drawn; one the hub answers never reads it", async () => {
+  const name = "ws-grown-unreached";
+  const jobs = await keptGrown(name);
+  const posted: ToPage[] = [];
+  const disk = new CountsRest(name);
+  const away = new Engine({ url: "wss://hub.example.com/", token: "t", disk, socket: NO_HUB, post: (m) => posted.push(m), workingSet: true, ...quick });
+  away.handle({ op: "sub", sub: 1, what: { list: { kind: "item" } } });
+  await away.start();
+  assert.equal(disk.rests, 0, "not read while the line is dialled");
+  assert.equal(statusOf(posted).whole, false, "nor said to be");
+  await until(() => statusOf(posted).whole, 5_000, "the rest read");
+  assert.deepEqual([away.copy.kind("job").size, away.copy.kind("item").size, away.copy.kind("wiki_page").size], [jobs, 2, 1]);
+  await until(() => JSON.stringify(posted.filter((m) => m.op === "values")).includes(itemRow(2, "").id as string), 5_000, "the list watched is drawn again");
+  assert.deepEqual([statusOf(posted).caughtUp, statusOf(posted).first], [false, false]);
+  // Dial after dial fails: read once.
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(disk.rests, 1);
+  away.stop();
+  await away.saveNow();
+
+  // The hub answers at once: only what it sends is taken, and nothing is said whole before it is.
+  const hub = playedHub(() => [welcomeJobs(600), ...whole(600, [threadRow(1)], [jobRow(0, 1)])]);
+  const told: ToPage[] = [];
+  const online = new CountsRest(name);
+  const b = new Engine({ url: "wss://hub.example.com/", token: "t", disk: online, socket: hub.socket, post: (m) => told.push(m), workingSet: true, ...quick });
+  await b.start();
+  await caughtUp(b);
+  assert.equal(online.rests, 0);
+  assert.deepEqual(hub.played.hellos.map((h) => h.have), [{ core: 0, open: 0, threads: 0 }]);
+  assert.deepEqual([b.copy.kind("job").size, b.copy.kind("item").size, b.copy.kind("wiki_page").size], [1, 0, 0]);
+  const statuses = told.flatMap((m) => (m.op === "status" ? [m.status] : []));
+  assert.ok(statuses.every((s) => s.whole || (!s.first && !s.caughtUp)), "a first screen is whole only once all of it is read or sent");
+  assert.equal(statuses.at(-1)!.whole, true);
+  b.stop();
+  // The line it stops is no reason to read: all was sent.
+  await b.saveNow();
+  assert.equal(online.rests, 0);
+});
+
+/** A disk whose second read waits to be let on. */
+class HeldRest extends CountsRest {
+  letOn: () => void = () => {};
+  private held = new Promise<void>((resolve) => (this.letOn = resolve));
+  override async loadRest() {
+    const rest = await super.loadRest();
+    await this.held;
+    return rest;
+  }
+}
+
+test("a line that comes up while a grown copy's rest is read wins, collection by collection", async () => {
+  for (const cut of [false, true]) {
+    const name = `ws-grown-race-${cut}`;
+    const jobs = await keptGrown(name);
+    const disk = new HeldRest(name);
+    const engine = new Engine({ url: "wss://hub.example.com/", token: "t", disk, socket: NO_HUB, post: () => {}, workingSet: true, ...quick, offline: true });
+    const started = engine.start();
+    await until(() => disk.rests === 1, 5_000, "the rest being read");
+    // The hub's catch-up lands first: whole, or (`cut`) core alone before the line goes again.
+    const frames = [welcomeJobs(600), ...whole(600, [threadRow(1)], [jobRow(0, 1, 600)])];
+    for (const frame of cut ? frames.slice(0, 3) : frames) tell(engine, frame);
+    disk.letOn();
+    await started;
+    assert.equal(engine.copy.kind("wiki_page").size, 0, "core was sent whole: its page there no more");
+    assert.deepEqual([engine.copy.kind("job").size, engine.copy.kind("item").size], cut ? [jobs, 2] : [1, 0], "open is the hub's once it sent it, the device's until then");
+    assert.deepEqual({ ...engine.copy.have }, cut ? { core: 600, open: 0, threads: 0 } : { core: 600, open: 600, threads: 600 });
+    // What is saved then is what the copy holds: no row the hub no longer has comes back at the next start.
+    engine.stop();
+    await engine.saveNow();
+    const read = new IdbDisk(name);
+    const first = await read.loadFirst();
+    const rest = (await read.loadRest()).rows;
+    const kept = (kind: string) => rest.filter(([k]) => k === kind).length;
+    assert.deepEqual([kept("wiki_page"), kept("job"), kept("item")], cut ? [0, jobs, 2] : [0, 1, 0]);
+    assert.equal(first!.have.open, cut ? 0 : 600);
+    read.close();
+  }
+});
+
+test("a grown copy's rest that cannot be read leaves its first screen, dials no line again for it, and stays on the device", async () => {
+  const name = "ws-grown-unread";
+  const jobs = await keptGrown(name);
+  const disk = new CountsRest(name);
+  disk.loadRest = async () => {
+    disk.rests++;
+    throw new Error("the device did not answer");
+  };
+  const posted: ToPage[] = [];
+  const engine = new Engine({ url: "wss://hub.example.com/", token: "t", disk, socket: NO_HUB, post: (m) => posted.push(m), workingSet: true, ...quick });
+  await engine.start();
+  await until(() => disk.rests === 1, 5_000, "the read that fails");
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(disk.rests, 1, "not tried at every dial");
+  assert.equal(engine.copy.kind("thread").size, 2);
+  assert.equal(statusOf(posted).whole, false, "said to be short of what the device holds");
+  (engine as unknown as { saveWhole: boolean }).saveWhole = true;
+  engine.stop();
+  await engine.saveNow();
+  const read = new IdbDisk(name);
+  await read.loadFirst();
+  assert.equal((await read.loadRest()).rows.filter(([kind]) => kind === "job").length, jobs);
+  read.close();
+});
+
+test("a bloated copy with no network is its first screen alone, said to be short: its rest may be more than a phone can read", async () => {
+  const name = "ws-bloated-offline";
+  await keptBefore(name, 1_600, 100);
+  const posted: ToPage[] = [];
+  const disk = new CountsRest(name);
+  const engine = new Engine({ url: "wss://hub.example.com/", token: "t", disk, socket: NO_HUB, post: (m) => posted.push(m), workingSet: true, ...quick });
+  await engine.start();
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(disk.rests, 0);
+  assert.deepEqual([engine.copy.kind("thread").size, engine.copy.kind("job").size], [1_600, 0]);
+  assert.deepEqual([statusOf(posted).ready, statusOf(posted).whole], [true, false]);
+  engine.stop();
+  await engine.saveNow();
 });
 
 test("a first catch-up of many jobs and threads cut short on a slow line goes on where it got to, never from nothing", async () => {

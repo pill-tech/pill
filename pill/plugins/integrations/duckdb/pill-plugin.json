@@ -64,6 +64,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "summary_line": "DuckDB: run analytical SQL over CSV, Parquet and JSON files, or a .duckdb database.",
     "recommend_when": "Use to answer questions from data files fast: run SQL over CSV, Parquet or JSON files (even large ones), join, filter and aggregate them, or convert between formats, with no database server. Not for hosted Postgres or MySQL (Neon, Supabase, PlanetScale).",

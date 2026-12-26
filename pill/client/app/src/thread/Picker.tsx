@@ -44,6 +44,8 @@ export interface Choice {
   effort: string | null;
   /** The speed (service tier) picked: none (`null`, or left out) is Standard. */
   speed?: string | null;
+  /** The source picked, for a harness on several (OpenCode, Pi): none is the first of them that runs the model. */
+  source?: string | null;
   place: string | null;
   /** Where it runs (`sandbox:…`, `vm:…`, `node:…`); null: its role's, else its project's, else the workspace's. */
   target?: string | null;
@@ -124,8 +126,9 @@ function useHold(open: () => boolean, id: string): void {
  * `harnesses`: the harnesses it may offer them under (a system job's: only those that run it bare, `runsBare`).
  * `modelless`: only where it runs (a project's threads talk to the hive). `placeless`: only the model.
  * `allowSpeed`: whether a speed may be picked (left out, yes); false where the hub takes none (a cleanup's model).
+ * `allowSource`: whether the source may be picked (left out, no): only a thread's and a role's commands take one.
  */
-export function Picker(props: { value: Choice; onChange: (c: Choice) => void; allowSpeed?: boolean; placeless?: boolean; modelless?: boolean; label?: string | ((v: PickValue, row: PickRow | null) => string); none?: string; clear?: string; side?: "top" | "bottom"; reaching?: Reaching; reachingIncomplete?: boolean; where?: Where; only?: (model: Row) => boolean; harnesses?: (harness: string) => boolean; onClose?: () => void; opener?: (open: () => boolean) => void }): JSX.Element {
+export function Picker(props: { value: Choice; onChange: (c: Choice) => void; allowSpeed?: boolean; allowSource?: boolean; placeless?: boolean; modelless?: boolean; label?: string | ((v: PickValue, row: PickRow | null) => string); none?: string; clear?: string; side?: "top" | "bottom"; reaching?: Reaching; reachingIncomplete?: boolean; where?: Where; only?: (model: Row) => boolean; harnesses?: (harness: string) => boolean; onClose?: () => void; opener?: (open: () => boolean) => void }): JSX.Element {
   const m = useModel();
   // Targets only for a picker that places work; the others never read them.
   const targets = untrack(() => props.where && !props.placeless) ? useTargets(() => ({ project: props.where?.project ?? null, thread: props.where?.thread ?? null, fresh: props.where?.fresh === true })) : () => null;
@@ -345,7 +348,7 @@ export function Picker(props: { value: Choice; onChange: (c: Choice) => void; al
   // fits, whenever its width or their words change. Alone (no model to pick) the place's chip is never wider than its
   // row, so it is its name being cut short that says it does not fit, and the word is the one thing to give.
   createEffect(
-    () => (placeShown() ? [props.modelless ? "alone" : "", props.value.model, props.value.effort, props.allowSpeed === false ? null : props.value.speed, placeChain()?.full ?? placeName()].join("\u0001") : null),
+    () => (placeShown() ? [props.modelless ? "alone" : "", props.value.model, props.value.effort, props.allowSpeed === false ? null : props.value.speed, props.allowSource ? props.value.source : null, placeChain()?.full ?? placeName()].join("\u0001") : null),
     (words) => {
       if (words === null) return;
       const alone = words.startsWith("alone");
@@ -469,6 +472,7 @@ export function Picker(props: { value: Choice; onChange: (c: Choice) => void; al
           side={side()}
           onClose={props.onClose}
           allowSpeed={props.allowSpeed}
+          allowSource={props.allowSource}
         />
       </Show>
       <Show when={props.modelless || !props.placeless}>

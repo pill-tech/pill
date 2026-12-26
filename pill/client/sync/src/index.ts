@@ -10,8 +10,8 @@ export type { PairAbout, PairedDevice, Port, StartOptions, ThreadWatch, Sent, Si
 export { ENVELOPE, Pacer, RELAY_IN_FLIGHT, RELAY_MESSAGE_MOST, RELAY_SMALL, TOO_LARGE_FOR_RELAY, base64Cost, base64Most, relayCost } from "./pace.js";
 export type { Turn } from "./pace.js";
 export { LISTS } from "./lists.js";
-export { DEFAULT_MEMBER_UI_PREFS, DEFAULT_SEARCH_ORDER, DEFAULT_SIDEBAR_ORDER, FAVORITE_MODELS_MAX, applyMemberUiPrefsPatch, favoriteModelKey, heldMemberUiPrefs, isFavoriteModel, mergeMemberUiPrefs, resolveMemberUiPrefs, toggleFavoriteModel } from "./uiPrefs.js";
-export type { FavoriteModel, KeptUiPrefs, MemberUiPrefs, MemberUiPrefsPatch, MemberUiPrefsWire, SearchCategory, SidebarSection, ThreadSearchHit, ThreadSearchKind, ThreadsSearchArgs, ThreadsSearchResult } from "./uiPrefs.js";
+export { CODE_FONTS, CUSTOM_THEMES_MAX, CUSTOM_THEME_NAME_MAX, CUSTOM_THEME_PREFIX, DEFAULT_ACCENT, DEFAULT_MEMBER_UI_PREFS, DEFAULT_SEARCH_ORDER, DEFAULT_SIDEBAR_ORDER, DEFAULT_THEME, FAVORITE_MODELS_MAX, READING_FONTS, UI_FONTS, applyMemberUiPrefsPatch, favoriteModelKey, heldMemberUiPrefs, isFavoriteModel, mergeMemberUiPrefs, resolveMemberUiPrefs, toggleFavoriteModel } from "./uiPrefs.js";
+export type { AppearancePrefs, AppearancePrefsPatch, CodeFont, CustomSyntaxPalette, CustomTheme, CustomThemePalette, FavoriteModel, KeptUiPrefs, MemberUiPrefs, MemberUiPrefsPatch, MemberUiPrefsWire, ReadingFont, SearchCategory, SidebarSection, UiFont, ThreadSearchHit, ThreadSearchKind, ThreadsSearchArgs, ThreadsSearchResult } from "./uiPrefs.js";
 export { activePartIds, evalWhen, whenParts } from "./when.js";
 export type { Look, PartRow, Value as WhenValue, When } from "./when.js";
 export { currentVersion, lineage, shows, switchers, versionsOf } from "./versions.js";

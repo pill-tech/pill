@@ -39,6 +39,7 @@ fn run_request(prompt: &str, cwd: &str) -> RunRequest {
     RunRequest {
         mcp: None,
         prompt: prompt.into(),
+        prompt_prefix: None,
         harness: None,
         model: None,
         reasoning: None,
@@ -1361,6 +1362,7 @@ async fn real_claude_remembers_codeword_across_engine_restart() {
     let real_request = |prompt: &str| RunRequest {
         mcp: None,
         prompt: prompt.into(),
+        prompt_prefix: None,
         harness: None,
         model: Some("haiku".into()),
         reasoning: None,
@@ -1477,6 +1479,7 @@ async fn steer_after_restart_dispatches_new_turn_with_resume() {
             CHAT,
             SessionCommandPayload::Steer {
                 prompt: "actually, also add tests".into(),
+                prompt_prefix: None,
                 message_id: Some("msg-user-2".into()),
                 only_if_running: false,
                 keep_if_orphaned: false,

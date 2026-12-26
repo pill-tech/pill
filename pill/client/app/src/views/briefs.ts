@@ -23,14 +23,33 @@ const ASK = "If what I want is unclear, ask me before you publish.";
 /** A sidebar's name in a brief's facts and words: its project's, or Home. */
 const sidebarName = (projectName: string | null) => projectName?.trim() || "Home";
 
-export function newViewBrief(project: string | null, projectName: string | null): Brief {
+/** A shape a new View may start from: its name, its icon (the kit's), what it holds, and what the member is asked. */
+export interface Starter {
+  id: string;
+  title: string;
+  icon: string;
+  holds: string;
+  prompt: string;
+}
+
+/** The shapes New view offers. Each only words the brief: the member still says what goes in it, and presses Start. */
+export const STARTERS: readonly Starter[] = [
+  { id: "tracker", title: "Tracker", icon: "check-square", holds: "Items and owners", prompt: "What should it track, and what do you need to see about each item?" },
+  { id: "dashboard", title: "Dashboard", icon: "bar-chart", holds: "Numbers and trends", prompt: "Which numbers matter, and where do they come from?" },
+  { id: "board", title: "Board", icon: "kanban", holds: "Cards by stage", prompt: "What are the stages, and what goes on a card?" },
+  { id: "calendar", title: "Calendar", icon: "calendar", holds: "Dates and deadlines", prompt: "Which dates should it show, and how far ahead?" },
+  { id: "table", title: "Table", icon: "table", holds: "Sortable rows", prompt: "What is each row, and which columns does it need?" },
+  { id: "timeline", title: "Timeline", icon: "activity", holds: "Latest events", prompt: "Which events should it list, and where do they come from?" },
+];
+
+export function newViewBrief(project: string | null, projectName: string | null, starter?: Starter | null): Brief {
   return {
     project,
     kind: "New view",
-    title: "Make a new view",
-    facts: [["Sidebar", sidebarName(projectName)]],
-    instruction: `Make a new View for the ${sidebarName(projectName)} sidebar from what I describe, and publish it. ${ASK}`,
-    prompt: "What should the view show or help you do?",
+    title: starter ? `Make a new ${starter.title.toLowerCase()}` : "Make a new view",
+    facts: [["Sidebar", sidebarName(projectName)], ...(starter ? ([["Start from", starter.title], ["Holds", starter.holds]] as Array<[string, string]>) : [])],
+    instruction: `Make a new View for the ${sidebarName(projectName)} sidebar from what I describe${starter ? `, as a ${starter.title.toLowerCase()}` : ""}, and publish it. ${ASK}`,
+    prompt: starter?.prompt ?? "What should the view show or help you do?",
     context: [`Publish it with \`sidebar_page_upsert\`${project ? ` on this project's sidebar (\`${project}\`)` : " (`home: true`)"}.`, GUIDE].join("\n"),
     contextNote: null,
   };

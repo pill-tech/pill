@@ -27,7 +27,9 @@
 //!   lets the sign-in go on the machine too.
 //! - A renewal that answers `"scope": null` is kept, as one that leaves it
 //!   out; one refused for its scopes (`invalid_scope`) says the profile needs
-//!   a new sign-in and keeps the one it has, good again once it renews.
+//!   a new sign-in and keeps the one it has, good again as it renews (never
+//!   one no check ever found good), and never speaks for a sign-in kept while
+//!   it was in flight.
 //! - Zendesk, whose token endpoint grants `read write` where a token
 //!   request names no scope: the level's own scopes are sent there, for the
 //!   code and for each renewal, and a grant (or a renewal) past them, or one
@@ -338,15 +340,21 @@ impl World {
     /// A sign-in started at `tier`, its return pasted back, the studio
     /// handed its first token: that token.
     async fn sign_in(&mut self, tier: &str) -> String {
+        let token = self.sign_in_untested(tier).await;
+        // The sheet's test that follows a sign-in, staged as it would pass: a
+        // profile no check has found good is never signed in on the token
+        // alone (`itm_01MA7KBN3MNKNZXSTJW38FBPSA`).
+        common::signed_in(&self.hub, &self.work).await;
+        token
+    }
+
+    /// As [`World::sign_in`], the sheet's test that follows never run.
+    async fn sign_in_untested(&mut self, tier: &str) -> String {
         let started = self.member.done("integration.remote_mcp_oauth_start", json!({ "integration_id": "zoho-cliq", "profile_id": self.work, "tier": tier, "secrets": { "client_secret": SECRET } }))["output"].clone();
         let (flow, state) = (started["flow_id"].as_str().unwrap().to_owned(), param(started["authorize_url"].as_str().unwrap(), "state"));
         let done = self.later("integration.remote_mcp_oauth_finish", json!({ "flow_id": flow, "returned_url": format!("{PASTE}?state={state}&code=1000.code-{tier}&location=eu") }));
         let token = self.keeps().await;
         assert_eq!(done.await.unwrap().unwrap()["output"]["state"], "done");
-        // The sheet's test that follows a sign-in, staged as it would pass: a
-        // profile no check has found good is never signed in on the token
-        // alone (`itm_01MA7KBN3MNKNZXSTJW38FBPSA`).
-        common::signed_in(&self.hub, &self.work).await;
         token
     }
 
@@ -568,21 +576,90 @@ async fn a_renewal_refused_for_its_scopes_asks_for_a_sign_in_and_keeps_the_one_i
     // profile told nothing new.
     let said = w.member.done("integration.profile_test", json!({ "integration_id": "zoho-cliq", "profile_id": w.work }))["output"].clone();
     let error = said["error"].as_str().unwrap();
-    assert!(said["ok"] == false && error.contains("invalid_scope") && error.contains("Sign in again"), "{said}");
+    assert!(said["ok"] == false && error.contains("invalid_scope") && error.contains("in the provider's app settings, then sign in again"), "{said}");
     let kept = w.kept().expect("the sign-in is never let go");
     assert_eq!((kept.access_token, kept.refresh_token), (before.access_token, before.refresh_token));
     assert_eq!(w.profile().await.rev, told.rev, "told once");
 
-    // The scopes allowed again: renewed with the sign-in it kept. The first
-    // order the studio is sent since is the new token: none was taken back.
+    // The scopes allowed again: renewed with the sign-in it kept, and good
+    // again as it is, before its test runs. The first order the studio is
+    // sent since is the new token: none was taken back.
     *w.zoho.refuse_refresh.lock().unwrap() = None;
     let asked = w.later("integration.profile_test", json!({ "integration_id": "zoho-cliq", "profile_id": w.work }));
     let renewed = w.keeps().await;
+    let row = w.profile().await;
+    assert_eq!((row.auth_state, row.auth_reason), (ProfileAuthState::Ok, None), "good again by the renewal, not by a check");
     w.probed().await;
     assert_eq!(asked.await.unwrap().unwrap()["output"]["ok"], true);
     assert_eq!(w.kept().unwrap().access_token, renewed);
+    assert_eq!(w.profile().await.auth_state, ProfileAuthState::Ok);
+}
+
+/// A renewal finds good again only a profile its own refusal marked: one no
+/// check ever found good still waits for its test, and one expired for
+/// another reason stays so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_renewal_finds_good_only_what_its_own_refusal_marked() {
+    let ended = Some(pill_hub::integrations::oauth_pkce::SIGNED_OUT_REASON);
+    let mut w = World::open("oauth-pkce-renewed-again").await;
+    w.sign_in_untested("read_only").await;
+    assert_eq!(w.profile().await.auth_state, ProfileAuthState::Unchecked);
+
+    // --------------------------- never found good: renewed, still to be tested
+    w.clock.advance(3_600_000);
+    *w.zoho.refuse_refresh.lock().unwrap() = Some("invalid_scope".into());
+    let said = w.member.done("integration.profile_test", json!({ "integration_id": "zoho-cliq", "profile_id": w.work }))["output"].clone();
+    assert_eq!(said["ok"], false, "{said}");
+    let told = w.profile().await;
+    assert_eq!((told.auth_state, told.auth_reason.as_deref()), (ProfileAuthState::Expired, ended));
+    *w.zoho.refuse_refresh.lock().unwrap() = None;
+    let asked = w.later("integration.profile_test", json!({ "integration_id": "zoho-cliq", "profile_id": w.work }));
+    w.keeps().await;
     let row = w.profile().await;
-    assert_eq!((row.auth_state, row.auth_reason), (ProfileAuthState::Ok, None), "good again by its own check");
+    assert_eq!((row.auth_state, row.auth_reason.as_deref()), (ProfileAuthState::Expired, ended), "its test has not passed yet");
+    w.probed().await;
+    assert_eq!(asked.await.unwrap().unwrap()["output"]["ok"], true);
+
+    // ------------------------------- expired for another reason: left as it is
+    common::signed_in(&w.hub, &w.work).await;
+    let other = pill_proto::Command::HubIntegrationProfileChecked(pill_proto::IntegrationProfileChecked::found(w.work.parse().unwrap(), ProfileAuthState::Expired, Some("its check said no".into())));
+    w.hub.record.hub("test-expired-otherwise".to_owned(), other).await.unwrap();
+    w.clock.advance(3_600_000);
+    let asked = w.later("integration.profile_test", json!({ "integration_id": "zoho-cliq", "profile_id": w.work }));
+    w.keeps().await;
+    let row = w.profile().await;
+    assert_eq!((row.auth_state, row.auth_reason.as_deref()), (ProfileAuthState::Expired, Some("its check said no")));
+    w.probed().await;
+    assert_eq!(asked.await.unwrap().unwrap()["output"]["ok"], true);
+}
+
+/// A renewal refused with `invalid_scope` while a newer sign-in was kept says
+/// nothing of the profile: the refusal was the earlier sign-in's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_scope_refusal_never_speaks_for_a_sign_in_kept_meanwhile() {
+    let mut w = World::open("oauth-pkce-invalid-scope-cas").await;
+    w.sign_in("read_only").await;
+    w.clock.advance(3_600_000);
+    let access = "1000.at-newer-0123456789";
+    let newer = RemoteMcpTokens { access_token: access.into(), refresh_token: Some("1000.rt-newer-0123456789".into()), expires_at_ms: Some(w.clock.advance(0) + 3_600_000), ..w.kept().unwrap() };
+    let good = w.profile().await;
+    assert_eq!(good.auth_state, ProfileAuthState::Ok);
+    *w.zoho.refuse_refresh.lock().unwrap() = Some("invalid_scope".into());
+    w.meanwhile(newer.clone());
+    let before = w.zoho.refreshes();
+    let said = w.member.done("integration.profile_test", json!({ "integration_id": "zoho-cliq", "profile_id": w.work }))["output"].clone();
+    assert_eq!(w.zoho.refreshes(), before + 1);
+    let error = said["error"].as_str().unwrap();
+    assert!(said["ok"] == false && error.contains("invalid_scope") && error.contains("it was changed meanwhile"), "{said}");
+    let row = w.profile().await;
+    assert_eq!((row.auth_state, row.auth_reason, row.rev, row.health_incident_epoch), (ProfileAuthState::Ok, None, good.rev, good.health_incident_epoch), "never marked expired");
+    let kept = w.kept().expect("the newer sign-in is kept");
+    assert_eq!((kept.access_token.as_str(), kept.refresh_token), (access, newer.refresh_token));
+
+    // The newer one is handed over, needing no renewal.
+    *w.zoho.refuse_refresh.lock().unwrap() = None;
+    assert_eq!(w.tested(Some(access)).await["ok"], true);
+    assert_eq!(w.zoho.refreshes(), before + 1);
 }
 
 /// A program's sign-in takes its return as the browser gives it, too: traded

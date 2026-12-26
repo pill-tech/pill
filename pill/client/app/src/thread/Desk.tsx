@@ -191,6 +191,7 @@ export function Desk(props: DeskProps): JSX.Element {
       class="desk"
       data-desk={props.state}
       data-wide={props.wide ? "" : undefined}
+      data-jump={band() && props.away ? "" : undefined}
       style={{ "--desk-x": `${at().x}px`, "--desk-b": `${at().b}px` }}
     >
       <Show when={props.state === "new"}>

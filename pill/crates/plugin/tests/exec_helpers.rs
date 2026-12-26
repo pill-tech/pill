@@ -97,7 +97,8 @@ fn only_a_cli_names_helpers() {
 }
 
 /// As shipped: AppDrop names `node` and is opted in for calls from
-/// elsewhere, Prowler names `trivy`; every built-in that names helpers is a
+/// elsewhere, Prowler names `trivy`, Email and vdirsyncer the `printenv`
+/// their configs read a secret through; every built-in that names helpers is a
 /// CLI whose helpers pass. (PostHog, which named `node` first, is a hosted
 /// server now and runs no program.)
 #[test]
@@ -124,7 +125,7 @@ fn the_built_ins_that_name_helpers_are_clis_naming_bare_ones() {
         named.push(entry.file_name().to_string_lossy().into_owned());
     }
     named.sort();
-    assert_eq!(named, ["appdrop", "prowler"], "a new one is looked at here");
+    assert_eq!(named, ["appdrop", "emails", "prowler", "vdirsyncer"], "a new one is looked at here");
     let shipped = |folder: &str| IntegrationManifest::from_value(serde_json::from_str(&std::fs::read_to_string(root.join(folder).join("pill-plugin.json")).unwrap()).unwrap()).unwrap();
     let appdrop = shipped("appdrop");
     assert_eq!(appdrop.runtime.exec_helpers, vec!["node".to_owned()]);
@@ -138,5 +139,14 @@ fn the_built_ins_that_name_helpers_are_clis_naming_bare_ones() {
         "each at every level and on every subcommand, --out at Read-only alone"
     );
     assert_eq!(shipped("prowler").runtime.exec_helpers, vec!["trivy".to_owned()]);
+    for folder in ["emails", "vdirsyncer"] {
+        let manifest = shipped(folder);
+        assert_eq!(manifest.runtime.exec_helpers, vec!["printenv".to_owned()], "{folder}");
+        // It names the one program its seeded config runs, and only that.
+        let seeds = manifest.profile_spec().seed_files;
+        assert!(!seeds.is_empty() && seeds.iter().all(|seed| seed.content.contains("\"printenv\"")), "{folder}");
+    }
+    assert_eq!(pill_proto::integrations_exec::exec_helper_check("printenv"), Ok(()));
+    assert!(pill_proto::integrations_exec::exec_helper_check("env").is_err(), "env starts programs, printenv none");
     assert!(shipped("posthog").runtime.exec_helpers.is_empty(), "a hosted server names none");
 }

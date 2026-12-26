@@ -74,6 +74,7 @@ fn request(prompt: &str, cwd: &Path) -> RunRequest {
     RunRequest {
         mcp: None,
         prompt: prompt.into(),
+        prompt_prefix: None,
         harness: None,
         model: None,
         reasoning: None,

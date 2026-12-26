@@ -21,6 +21,10 @@ use crate::outbox::Outbox;
 /// How long a node may take to look around.
 const LOOK_WAIT: Duration = Duration::from_secs(30);
 
+/// The product feature whose hub asks its machines for the folders of
+/// sessions besides each harness's own.
+pub const MORE_SESSIONS_FEATURE: &str = "onboarding_memory_import";
+
 /// What a look is keyed by: the node, and the folders it looks in.
 type LookKey = (NodeId, Vec<String>);
 
@@ -86,6 +90,9 @@ impl Looks {
 pub struct Setup {
     /// The forge tools a node is asked about.
     forges: Vec<ForgeCli>,
+    /// Whether a node is asked for the harnesses' other folders of sessions
+    /// too ([`MORE_SESSIONS_FEATURE`]).
+    more_sessions: bool,
     looks: Mutex<Looks>,
     found: Mutex<HashMap<NodeId, FoundFrame>>,
     installing: Mutex<HashMap<(NodeId, String), InstallingFrame>>,
@@ -122,6 +129,13 @@ impl Drop for Waiting<'_> {
 impl Setup {
     pub fn with_forges(forges: Vec<ForgeCli>) -> Setup {
         Setup { forges, ..Setup::default() }
+    }
+
+    /// Every look asks for the harnesses' other folders of sessions, and the
+    /// apps that run them, where `more` (the hub offers
+    /// [`MORE_SESSIONS_FEATURE`]).
+    pub fn with_more_sessions(self, more: bool) -> Setup {
+        Setup { more_sessions: more, ..self }
     }
 
     /// Asks a node which harnesses its machine has, which forge tools are
@@ -198,7 +212,7 @@ impl Setup {
                     let deadline = now + LOOK_WAIT;
                     looks.by_key.insert(key.clone(), id.clone());
                     looks.by_id.insert(id.clone(), Look { key: key.clone(), deadline, conn, waiters: vec![(ticket, done)] });
-                    let order = LookAround { id: id.clone(), folders: key.1.clone(), forges: self.forges.clone() };
+                    let order = LookAround { id: id.clone(), folders: key.1.clone(), forges: self.forges.clone(), more_sessions: self.more_sessions };
                     (Waiting { looks: &self.looks, id, ticket }, deadline, Some(order))
                 }
             }
@@ -225,7 +239,18 @@ impl Setup {
     ///
     /// The answer is kept before the look ends, and `found` let go before
     /// `looks` is taken ([`Setup::look_if_none`]'s lock order).
-    pub fn found(&self, node: &NodeId, frame: FoundFrame) {
+    pub fn found(&self, node: &NodeId, mut frame: FoundFrame) {
+        // A node that looked for a hub offering more (the same hub, before
+        // its feature was taken back) may still say it after an install.
+        if !self.more_sessions {
+            frame.apps.clear();
+            for harness in frame.harnesses.iter_mut().chain(&mut frame.usage_only) {
+                harness.sessions_extra.clear();
+                if let Some(folder) = &mut harness.sessions {
+                    (folder.via, folder.label) = (None, None);
+                }
+            }
+        }
         locked(&self.found).insert(node.clone(), frame.clone());
         self.changed.notify_one();
         let waiters = locked(&self.looks).end_for_node(node, &frame.id);
@@ -403,6 +428,42 @@ mod tests {
 
     fn answer(id: &str, at: i64) -> FoundFrame {
         FoundFrame { id: id.to_owned(), at, ..FoundFrame::default() }
+    }
+
+    /// A node is asked for more folders only by a hub that offers them, and
+    /// what one says of them unasked is dropped.
+    #[tokio::test(start_paused = true)]
+    async fn more_sessions_are_asked_for_only_where_they_are_offered() {
+        use pill_proto::wire::{FolderFound, HarnessFound};
+        for more in [false, true] {
+            let setup = Arc::new(Setup::with_forges(Vec::new()).with_more_sessions(more));
+            let node = node();
+            let (outbox, mut rx) = connected(&node);
+            let look = tokio::spawn({
+                let (setup, outbox, node) = (setup.clone(), outbox.clone(), node.clone());
+                async move { setup.look(&outbox, &node, Vec::new()).await }
+            });
+            let Some(Out::Frame(text)) = rx.recv().await else { panic!("the node is asked") };
+            assert_eq!(text.contains("more_sessions"), more, "{text}");
+            let Ok(HubFrame::LookAround(order)) = serde_json::from_str::<HubFrame>(&text) else { panic!("{text}") };
+            assert_eq!(order.more_sessions, more);
+            let harness = |name: &str| HarnessFound {
+                harness: name.into(),
+                sessions: Some(FolderFound { folder: "~/own".into(), count: 3, via: Some("Orca".into()), label: Some("archive".into()), ..FolderFound::default() }),
+                sessions_extra: vec![FolderFound::default()],
+                ..HarnessFound::default()
+            };
+            setup.found(&node, FoundFrame { harnesses: vec![harness("codex")], usage_only: vec![harness("hermes")], apps: vec!["Orca".into()], ..answer(&order.id, 1) });
+            let found = look.await.unwrap().unwrap();
+            assert_eq!(found.apps.len(), usize::from(more));
+            for of in [&found.harnesses[0], &found.usage_only[0]] {
+                assert_eq!(of.sessions_extra.len(), usize::from(more), "{}", of.harness);
+                let own = of.sessions.as_ref().unwrap();
+                assert_eq!((own.via.is_some(), own.label.is_some()), (more, more), "{}", of.harness);
+                assert_eq!((own.folder.as_str(), own.count), ("~/own", 3), "its own folder is said as ever");
+            }
+            assert_eq!(setup.last(&node), Some(found));
+        }
     }
 
     fn empty(setup: &Setup) -> bool {

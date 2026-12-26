@@ -59,6 +59,10 @@
   },
   "auth": {
     "flow": "remote_mcp_oauth",
+    "permissions": {
+      "read_only": ["Look up people, jobs, contact details and files", "See time off, holidays, goals and reports", "See job openings and applicants"],
+      "standard": ["Read people, files, time off, reports and applicants", "Change employee records", "Request time off, and approve or deny requests", "Create, change, close and delete goals", "Comment on goals and job applications"]
+    },
     "fields": [
       {
         "name": "subdomain",

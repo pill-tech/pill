@@ -104,6 +104,7 @@ fn command(id: &str) -> SessionCommandEntry {
         id: id.into(),
         payload: SessionCommandPayload::Steer {
             prompt: format!("prompt for {id}"),
+            prompt_prefix: None,
             message_id: None,
             only_if_running: false,
             keep_if_orphaned: false,

@@ -86,6 +86,11 @@ zip = { version = "9.9", default-features = false, features = ["deflate-flate2-z
 lzma-rust2 = { version = "0.26.1", default-features = false, features = ["std", "xz"] }
 # ruzstd: `std` only, no `hash` (the download's SHA-256 is checked first); 0.9.1 is past RUSTSEC-2024-0400.
 ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
+# A channel plugin's process tree (ended whole) and, on Linux, its Landlock,
+# seccomp and namespace walls, as the node's integrations have; files opened
+# never through a link; and on Windows the profile and install folders' owner-only
+# DACL (`OsStorage::ensure_dir_private`), a link or junction refused.
+pill-platform = { path = "../platform" }
 # A macOS `.pkg`'s payload, read without running its scripts.
 pill-macpkg = { path = "../macpkg" }
 
@@ -93,11 +98,6 @@ pill-macpkg = { path = "../macpkg" }
 # each parent's descriptor, never through a link (the workspace's 0.2).
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-
-# The profile and install folders on Windows: made with the owner-only DACL
-# (`OsStorage::ensure_dir_private`), a link or junction refused.
-[target.'cfg(windows)'.dependencies]
-pill-platform = { path = "../platform" }
 
 [dev-dependencies]
 pill-workspace-hack = { path = "../workspace-hack" }

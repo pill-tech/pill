@@ -6,13 +6,8 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { resolve, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
-import { openAppWithRoom as openApp } from "./browser.mjs";
+import { openAppWithRoom as openApp, rows } from "./browser.mjs";
 
-const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
-const rows = (hub, kind) => JSON.parse(execFileSync(HUB, ["get", "rows", JSON.stringify({ kind }), "--data", hub]).toString()).result.map((r) => r.row);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const J = JSON.stringify;
 const step = (what) => console.log(`step: ${what}`);

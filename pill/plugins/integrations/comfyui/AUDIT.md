@@ -221,6 +221,17 @@ Run in a clean cloud sandbox (Linux x86_64, uv 0.12.0, `comfy-cli` 1.32.0 instal
 
 On macOS 27.0.1 (Python 3, stdlib only), `Path.read_text` on a folder also raises `IsADirectoryError`. On Windows it raises `PermissionError`, which is also an `OSError`.
 
+## Triggers
+
+One poll every 10 s, on the read-only list: `jobs.status_changed`, `comfy --where=local --json jobs ls --limit 100` (the first two flags are the pinned `runtime.args`). It reads the profile's own server, never Comfy Cloud, and is no webhook. Jobs are known by `prompt_id`, in `data.jobs` of comfy-cli's envelope, and `status` is watched: `pending`, `running`, `completed` or `error`. Run on the pinned program against a local stand-in for the vendor's API (2026-12-25, Linux x86_64, no account): the words below were taken, and the fields named here were in what it printed.
+
+- **A server that does not answer reads as an empty list.** `jobs ls` then exits 0 with the jobs comfy-cli itself keeps on disk, often none (`command/jobs.py`, `ls_cmd`; seen with nothing on the port). Each job it had listed is `removed`, and `added` again once the server is back. So a network drop, or a server too busy to answer, can pass on up to 100 jobs that finished long ago, each `added` with `current.status` `completed`.
+- **Filter on `change` = `changed`**, never on `current.status` alone, which lets those through; the two together tell how a job ended. The cost: a job that starts and ends between two polls (10 s) is only ever `added`, so this filter misses it.
+- **A restart forgets.** ComfyUI keeps its history in memory, so its jobs are `removed` then too.
+- **Older ones drop off.** As new ones come the oldest leave the list, each a `removed` event with only `previous`. One that changes after it left is not seen.
+- **Jobs started in ComfyUI's own web page can be missed as they end.** `jobs ls` lists jobs not yet ended first, then ended ones by the date comfy-cli kept for them (`_merge_jobs`). A job from the web page has no date, so once it ends it sorts below every dated one. With 100 or more jobs above it, it is cut from the list and comes as `removed`, never as `completed`.
+- On macOS and Windows the jobs folder is shared (above), so jobs of the member's own comfy-cli may be listed with these.
+
 ## Checks
 
 - `cargo clippy --locked -p pill-plugin --all-targets -- -D warnings`: clean.

@@ -7,11 +7,12 @@
 // by itself; after the last, the list. Answered or withdrawn, it is read here as it ended.
 
 import { inboxBeside } from "../shell/inboxSplit";
-import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup, onSettled, untrack } from "solid-js";
+import { For, Match, Show, Switch, createEffect, createMemo, createSignal, flush, onCleanup, onSettled, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { discuss, go, goBack, phone, place, previousPlace } from "../route";
 import { backLabelFor, liveNames, placeLabel } from "../shell/backLabel";
+import { useCrumbName } from "../shell/crumbNames";
 import { wideDetailBack } from "../shell/wideBack";
 import { Words } from "../md/Words";
 import { send } from "../sync";
@@ -29,6 +30,7 @@ import { VaultUnlockPart } from "./VaultUnlockPart";
 import { isLockedSpendPart, isVaultUnlockPart } from "./vaultLocked";
 import { CONNECT_PART_HEADING, ConnectHeading, ConnectPart, drawsAsConnect } from "./ConnectPart";
 import { OutwardDraftPart, isOutwardDraftPart } from "./OutwardDraftPart";
+import { outwardDraftsOffered } from "./outwardDraftOffered";
 import { PreflightApprovalPart, isPreflightPart } from "./PreflightApprovalPart";
 import { CardApprovalPart } from "./CardApprovalPart";
 import { drawsCardApproval } from "../chat/cardsData";
@@ -254,6 +256,11 @@ function AskOfRecord(props: { id: string }): JSX.Element {
     return !!l && !!k && str(l.state) === "open" && updatesOf(l) > updatesOf(k);
   };
   const ask = () => (waiting() ? kept() : live());
+  // Answered, it leaves the device's copy: a crumb and a Back to it read the title said here.
+  useCrumbName(
+    (id) => ({ kind: "needs", ask: id }),
+    () => [str(ask()?.id), ask() ? titleOf(ask()!) : ""],
+  );
   const [changesOpen, setChangesOpen] = createSignal(false);
   const src = useSource(ask);
   const parts = createMemo(() => ((ask()?.parts as Row[] | undefined) ?? []));
@@ -1478,6 +1485,23 @@ function AskOfRecord(props: { id: string }): JSX.Element {
   const askedFirst = () => pinned() && shown().length === 1 && JUDGED.has(str(spec(shown()[0]!).kind));
   /** Shows something to judge: its own blocks, or a part that is a page, a draft, a change or an approval. */
   const judge = createMemo(() => (Array.isArray(ask()?.blocks) && (ask()!.blocks as unknown[]).length > 0) || shown().some((p) => JUDGED.has(str(spec(p).kind))));
+  /** Answer in words, at the end of an outward draft's own answers: it opens the field under the card, the caret in it. */
+  const inWords = (p: () => Row) => (
+    <Show when={partLive(p()) && !heldOf(props.id, str(p().id)).open}>
+      <button
+        type="button"
+        class="lk"
+        onClick={(e) => {
+          const here = e.currentTarget.closest(".akq-b");
+          hold(props.id, str(p().id), { open: true });
+          flush();
+          here?.querySelector<HTMLElement>(".od-words :is(input, textarea)")?.focus();
+        }}
+      >
+        Answer in words
+      </button>
+    </Show>
+  );
   const backing = () => <Backing ask={ask()!} id={`akv-${props.id}-bg`} thread={threadId()} onPage={setPage} to={noteTo()} />;
 
   /**
@@ -1661,14 +1685,27 @@ function AskOfRecord(props: { id: string }): JSX.Element {
                   </h2>
                   <div class="akq-b">
                     <RewriteWatch ask={props.id} part={p()} />
-                    <OutwardDraftPart ask={ask()!} part={p()} heading={false} canEdit={canEdit(str(p().id))} canSaveEdits={hubAsked().has(str(p().id))} live={partLive(p())} beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} />
-                    {/* Answered in words here too: words never send, sign or lease anything. */}
+                    <OutwardDraftPart ask={ask()!} part={p()} heading={false} canEdit={canEdit(str(p().id))} canSaveEdits={hubAsked().has(str(p().id))} live={partLive(p())} beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} trail={outwardDraftsOffered() ? inWords(p) : undefined} />
+                    {/* Answered in words here too: words never send, sign or lease anything. The button is the card's own,
+                        at the end of its answers; the field it opens stands under the card. Under the card from before
+                        NI-W5, both stand here. */}
                     <Show when={partLive(p())}>
-                      <div class="ask akv-ctl">
-                        <div class="pt">
-                          <PartControls ask={props.id} title={str(ask()!.title)} part={p()} first={false} always={false} words beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} />
+                      <Show
+                        when={outwardDraftsOffered()}
+                        fallback={
+                          <div class="ask akv-ctl">
+                            <div class="pt">
+                              <PartControls ask={props.id} title={str(ask()!.title)} part={p()} first={false} always={false} words beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} />
+                            </div>
+                          </div>
+                        }
+                      >
+                        <div class="ask akv-ctl od-words">
+                          <div class="pt">
+                            <PartControls ask={props.id} title={str(ask()!.title)} part={p()} first={false} always={false} words={false} note beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} />
+                          </div>
                         </div>
-                      </div>
+                      </Show>
                     </Show>
                   </div>
                 </section>

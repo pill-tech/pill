@@ -60,6 +60,10 @@
   },
   "auth": {
     "flow": "remote_mcp_oauth",
+    "permissions": {
+      "read_only": ["Read boards, lists, cards and checklists", "Read your Inbox and Planner", "See workspaces and their members"],
+      "standard": ["Read boards, cards, Inbox and Planner", "Create, change and archive boards, lists and cards", "Comment on cards and update checklists", "Change workspaces, your Inbox and your Planner", "Change who can see a board"]
+    },
     "remote_mcp_oauth": {
       "registration": "dcr",
       "scopes": {

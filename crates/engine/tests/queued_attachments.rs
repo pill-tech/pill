@@ -122,6 +122,7 @@ fn run_payload(message_id: &str, pending_ref: &str) -> SessionCommandPayload {
             prompt: format!(
                 "look at this\n\nAttached images (local files — open them to view):\n- {pending_ref}"
             ),
+            prompt_prefix: None,
             harness: None,
             model: None,
             reasoning: None,

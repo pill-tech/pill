@@ -103,6 +103,7 @@ fn run(
         env: Default::default(),
         bare_system_prompt: None,
         prompt: prompt.into(),
+        prompt_prefix: None,
         harness: Some(harness),
         model: model.clone(),
         reasoning: None,

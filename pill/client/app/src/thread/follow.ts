@@ -43,6 +43,11 @@ export interface ThreadFollow {
   atEnd(): boolean;
   /** A finger or the main button on the thread (`useVirtual`'s `hand`). */
   hand(): boolean;
+  /**
+   * That hand may be scrolling it: a held button, or a finger gone further than a tap's wobble since it landed. A finger
+   * that only rests (or taps) moves nothing: a scroll that moves under it is the page's.
+   */
+  scrolling(): boolean;
   /** Still opening: held at its end whatever the layout does. */
   opening(): boolean;
   /** The thread's turns are in: it stops opening `ms` from now (once). */
@@ -90,8 +95,19 @@ export function createThreadFollow(o: {
   onScrolled?: () => void;
   /** After each resize the watch tells (the pane shown). */
   onResize?: () => void;
+  /**
+   * A message just sent is held at the top of the screen (promptAnchor.ts), or the room left below it is still drawn:
+   * the thread never puts itself at its end meanwhile, its own Send's end included (the anchor puts the screen).
+   */
+  held?: () => boolean;
+  /**
+   * The end let go of by the page's own say (a write to `stuck`: Find revealing a match, a card or a reading walked to,
+   * a row kept in place), not by the reader's scroll or input (those tell `onStuckChange`).
+   */
+  onLetGo?: () => void;
 }): ThreadFollow {
   const detached = o.detached ?? (() => false);
+  const held = o.held ?? (() => false);
   const sync = (s: boolean) => o.onStuckChange?.(s);
   // Held at the end: the reader is at the end and has not scrolled away. Only the reader's own scroll (a wheel, a
   // touch, a key, the scrollbar) lets go of it; a scroll the page made (a status row gone, a spacer resized, the end
@@ -109,6 +125,7 @@ export function createThreadFollow(o: {
   // Fingers on the thread now (a pan's pointer is cancelled as it starts, so `pressed` does not say a finger rests).
   let touching = 0;
   let touchAt = -Infinity;
+  const hand = () => pressed || (touching > 0 && performance.now() - touchAt < 4000);
   const own = () => pressed || performance.now() - intent < 1200;
   // When the reader last scrolled up on purpose (a wheel or a finger up, an up key): the end is let go of at once, and
   // nothing the thread does on its own takes them back down while their hand is on it.
@@ -133,7 +150,7 @@ export function createThreadFollow(o: {
   };
   // The thread may put itself at its end: held there, and the reader is neither holding it nor scrolling it up.
   // Never on a window jumped to, away from the live tail: its foot is not the thread's end (Find, Wave F).
-  const follows = () => stuck && !pressed && !goingUp() && !detached();
+  const follows = () => stuck && !pressed && !goingUp() && !detached() && !held();
   // How tall the turns are, read now. Reading it lays the page out now: turns that are shorter for that moment (one
   // redrawn, about to grow back) clamp the scroll then, so the lowest read is kept for the next scroll to know that
   // clamp for what it is (`onScroll`), never the reader scrolling up.
@@ -185,6 +202,7 @@ export function createThreadFollow(o: {
       endForce = false;
       const scroller = o.scroller();
       if (!scroller?.isConnected || !paneShown) return;
+      if (held()) return;
       if (forced || (stuck && !goingUp())) endNow();
     });
   };
@@ -397,7 +415,7 @@ export function createThreadFollow(o: {
     const hold = () => {
       holding = 0;
       if (!opening()) return;
-      if (stuck && paneShown) endNow();
+      if (stuck && paneShown && !held()) endNow();
       holding = requestAnimationFrame(hold);
     };
     holding = requestAnimationFrame(hold);
@@ -407,6 +425,7 @@ export function createThreadFollow(o: {
     // Scrolled up, the list itself keeps the turn at the top in place as turns above it resize (virtual.ts), told here
     // before the frame is drawn: a second hand on the scroll here would fight it.
     const ro = new ResizeObserver((entries) => {
+      tell();
       let self = false;
       for (const e of entries) if (e.target === el) (self = true), (paneShown = e.contentRect.height > 0 && e.contentRect.width > 0);
       // Hidden (its pane not drawn), there is nothing to hold: once shown again, this is told again.
@@ -430,6 +449,21 @@ export function createThreadFollow(o: {
       o.onResize?.();
     });
     ro.observe(el);
+    // Turns drawn while this watch is being told (the thread parked or a turn put back as it is told: the page is drawn
+    // again before the browser is done telling) are watched from the next frame. Watched at once, as deep as the turns
+    // being told, they could not be told in that step any more: the browser tells them a frame later all the same, and
+    // raises "ResizeObserver loop completed with undelivered notifications". Any other turn is told no later for it: the
+    // next frame's own layout is the first to be told of.
+    const late = new Set<Element>();
+    let telling = 0;
+    const tell = () => {
+      if (telling) return;
+      telling = requestAnimationFrame(() => {
+        telling = 0;
+        for (const n of late) if (n.parentElement === el) ro.observe(n);
+        late.clear();
+      });
+    };
     // Every box resized starts below the top of the screen: growing or shrinking, it moves only what is under it. Read
     // after layout (a resize watch), so no layout is forced.
     const below = (entries: ResizeObserverEntry[]) => {
@@ -442,15 +476,18 @@ export function createThreadFollow(o: {
     };
     // Never the list's spacers: their heights are the list's own (virtual.ts), set by it as it answers this very watch,
     // and watched they would be told again in the same frame ("ResizeObserver loop completed with undelivered
-    // notifications" in WebKit).
+    // notifications" in WebKit). Nor the room's box (`.th-reach`, Prompt-to-Top): out of the turns' flow, sized by the
+    // thread's own look in the frame, it moves no turn.
     const watch = (n: Element) => {
-      if (!n.classList.contains("vsp")) ro.observe(n);
+      if (n.classList.contains("vsp") || n.classList.contains("th-reach")) return;
+      if (telling) late.add(n);
+      else ro.observe(n);
     };
     for (const c of el.children) watch(c);
     const mo = new MutationObserver((records) => {
       for (const r of records) {
         for (const n of r.addedNodes) if (n instanceof Element) watch(n);
-        for (const n of r.removedNodes) if (n instanceof Element) ro.unobserve(n);
+        for (const n of r.removedNodes) if (n instanceof Element) late.delete(n), ro.unobserve(n);
       }
     });
     mo.observe(el, { childList: true });
@@ -615,6 +652,7 @@ export function createThreadFollow(o: {
       watchEnd = undefined;
       rehold = undefined;
       ro.disconnect();
+      if (telling) cancelAnimationFrame(telling);
       mo.disconnect();
       changed.disconnect();
       if (looking) cancelAnimationFrame(looking);
@@ -638,7 +676,9 @@ export function createThreadFollow(o: {
       return stuck;
     },
     set stuck(v: boolean) {
+      const was = stuck;
       stuck = v;
+      if (was && !v) o.onLetGo?.();
     },
     get upAt() {
       return upAt;
@@ -656,7 +696,9 @@ export function createThreadFollow(o: {
     goingUp,
     follows,
     atEnd: () => stuck && !detached(),
-    hand: () => pressed || (touching > 0 && performance.now() - touchAt < 4000),
+    hand,
+    // A finger's pointer is `pressed` too: a finger on the thread is told by its touch alone.
+    scrolling: () => hand() && !(touching > 0 && touch?.slop),
     opening,
     opened,
     reopen: () => {

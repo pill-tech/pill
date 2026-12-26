@@ -28,9 +28,11 @@
 //! refuses it (`takeback-refused-next-run`). Planning a run ends the last
 //! one, and any redirect it passed back with it.
 //!
-//! The host side is the proxy's order of checks as glue (a port of
-//! `PROXY_PORTS`, never an address, the run's list, resolved once, every
-//! address public): what decides is the real `pill-proto` code. Names
+//! The host side is the proxy's order of checks as glue (its port first,
+//! which the proxy checks in `Policy::tunnels` or `forward`: 80 and 443, as
+//! for a run that declares no other; then `Policy::target`'s: never an
+//! address, the run's list, resolved once, every address public): what
+//! decides is the real `pill-proto` code. Names
 //! resolve as `getaddrinfo` would take what a lax client hands it (any
 //! case, a trailing dot dropped, the host after a user's `@`, cut at a
 //! port, path or fragment, an `inet_aton` address such as `127.0x1`), so
@@ -361,9 +363,10 @@ impl EgressApp {
         }
     }
 
-    /// The proxy's checks, in its order (`Policy::target`): a port it
-    /// serves, never an address, a host on the run's list, resolved once,
-    /// every address public. The addresses to dial, or why not.
+    /// The proxy's checks, in its order: a port it serves (its callers',
+    /// `Policy::tunnels` and `forward`), then `Policy::target`'s: never an
+    /// address, a host on the run's list, resolved once, every address
+    /// public. The addresses to dial, or why not.
     /// `followed`: a redirect the client follows (the planted bug skips
     /// the list for it).
     fn target(&self, host: &str, port: u16, followed: bool) -> Result<Vec<IpAddr>, &'static str> {

@@ -244,7 +244,8 @@ fn a_stable_release_on_github_carries_its_notes_and_stays_a_full_release() {
     let (stable, _) = roots(&dir);
     dist(&dir, "1.7.0");
     let feed = feed(&dir, "stable", "1.7.0");
-    assert!(sign(&dir, "v1.7.0", "stable", &stable, "primary", &["--whats-new", &feed]).ok);
+    let commit = "0123456789abcdef0123456789abcdef01234567";
+    assert!(sign(&dir, "v1.7.0", "stable", &stable, "primary", &["--whats-new", &feed, "--commit", commit]).ok);
     let out = publish(&dir, "v1.7.0", &stable, &["--whats-new", &feed]);
     assert!(out.ok, "{}", out.stderr);
     let edit = out.stdout.lines().find(|l| l.starts_with("gh release edit")).expect("a GitHub edit");
@@ -539,5 +540,251 @@ fn a_hub_only_release_carries_its_node_builds_manifest_re_signed_to_expire_with_
     assert!(!dir.join("dist/node-manifest.json").exists());
     let out = publish(&dir, &format!("v{v}"), &red, &["--whats-new", &feed]);
     assert!(out.ok && !out.stdout.contains("v1.7.0-redpill.2/node-manifest.json"), "{}\n{}", out.stdout, out.stderr);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A `gh` in `<dir>/bin` whose `attestation verify` logs what it was asked to
+/// `<dir>/calls.log` and refuses any call holding the text of `<dir>/refuse`.
+#[cfg(unix)]
+fn stub_attestations(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = stub_tools(dir);
+    let d = s(dir);
+    let gh = format!(
+        "#!/bin/sh\necho \"gh $*\" >> '{d}/calls.log'\necho noise\n[ \"$1\" = attestation ] || exit 0\n[ -e '{d}/refuse' ] || exit 0\ncase \"$*\" in *\"$(cat '{d}/refuse')\"*) exit 1 ;; esac\n"
+    );
+    std::fs::write(bin.join("gh"), gh).unwrap();
+    std::fs::set_permissions(bin.join("gh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    bin
+}
+
+/// `pill-release` with those stand-ins first on PATH.
+#[cfg(unix)]
+fn pr_stubbed(dir: &Path, args: &[&str]) -> Out {
+    let path = format!("{}:{}", s(&dir.join("bin")), std::env::var("PATH").unwrap_or_default());
+    let out = Command::new(env!("CARGO_BIN_EXE_pill-release")).args(args).current_dir(dir).env("PATH", path).env_remove("R2_ENDPOINT").output().expect("pill-release runs");
+    Out { ok: out.status.success(), stdout: String::from_utf8_lossy(&out.stdout).into_owned(), stderr: String::from_utf8_lossy(&out.stderr).into_owned() }
+}
+
+/// What the stand-ins were asked since the last look.
+#[cfg(unix)]
+fn calls(dir: &Path) -> Vec<String> {
+    let log = dir.join("calls.log");
+    let said = std::fs::read_to_string(&log).unwrap_or_default();
+    let _ = std::fs::remove_file(log);
+    said.lines().map(str::to_owned).collect()
+}
+
+#[cfg(unix)]
+const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+#[cfg(unix)]
+const TARBALL: &str = "pill-v1.7.0-linux-x86_64.tar.gz";
+
+#[cfg(unix)]
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The provenance asked of `file`, from COMMIT.
+#[cfg(unix)]
+fn asked(file: &str, more: &str) -> String {
+    format!("gh attestation verify dist/{file} --repo pill-tech/pill --signer-workflow pill-tech/pill/.github/workflows/release.yml --source-digest {COMMIT}{more}")
+}
+
+#[cfg(unix)]
+#[test]
+fn sign_checks_the_provenance_of_the_commit_named_and_of_the_sums() {
+    let dir = scratch("sign-slsa");
+    let (stable, red) = roots(&dir);
+    dist(&dir, "1.7.0");
+    stub_attestations(&dir);
+    let base = ["sign", "v1.7.0", "--dist", "dist", "--seq", "1", "--test-key", "primary", "--root", &stable, "--protocol", "1..1"];
+    let run = |more: &[&str]| pr_stubbed(&dir, &[&base[..], more].concat());
+
+    // No commit: each artifact's, as it always was, and stdout is one answer.
+    let out = run(&[]);
+    assert!(out.ok, "{}", out.stderr);
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&out.stdout).expect("one JSON answer")["ok"], true);
+    assert_eq!(calls(&dir), [asked(TARBALL, "").replace(&format!(" --source-digest {COMMIT}"), "")]);
+    // The commit, and a hosted runner: asked of the sums too.
+    assert!(run(&["--commit", COMMIT, "--deny-self-hosted-runners"]).ok);
+    let deny = " --deny-self-hosted-runners";
+    assert_eq!(calls(&dir), [asked("SHA256SUMS", deny), asked(TARBALL, deny)]);
+    // The bundle beside them must be of these sums. `sums` never lists it.
+    std::fs::write(dir.join("dist/slsa-provenance.sigstore.json"), "{}").unwrap();
+    assert!(pr(&dir, &["sums", "--dist", "dist"]).ok);
+    assert!(!std::fs::read_to_string(dir.join("dist/SHA256SUMS")).unwrap().contains("slsa-provenance"));
+    assert!(run(&["--commit", COMMIT]).ok);
+    let bundle = " --bundle dist/slsa-provenance.sigstore.json";
+    assert_eq!(calls(&dir), [asked("SHA256SUMS", ""), asked("SHA256SUMS", bundle), asked(TARBALL, "")]);
+
+    // Any one that does not verify, and nothing is signed.
+    for refuse in ["dist/SHA256SUMS", "--bundle", TARBALL] {
+        let _ = std::fs::remove_file(dir.join("dist/manifest.json"));
+        std::fs::write(dir.join("refuse"), refuse).unwrap();
+        let out = run(&["--commit", COMMIT]);
+        assert!(!out.ok && out.stderr.contains("its SLSA attestation does not verify"), "{refuse}: {}", out.stderr);
+        assert!(!dir.join("dist/manifest.json").exists(), "{refuse}");
+    }
+    std::fs::remove_file(dir.join("refuse")).unwrap();
+    calls(&dir);
+    // A commit that names none, and a check of nothing: refused unasked.
+    let _ = std::fs::remove_file(dir.join("dist/manifest.json"));
+    let upper = "0123456789ABCDEF0123456789abcdef01234567";
+    for bad in [&["--commit", ""][..], &["--commit", " "], &["--commit", "0123456"], &["--commit", upper], &["--commit", "", "--no-attestation"], &["--commit", "", "--unsigned"], &["--no-attestation", "--deny-self-hosted-runners"]] {
+        let out = run(bad);
+        assert!(!out.ok, "{bad:?}");
+        assert!(bad[0] != "--commit" || out.stderr.contains("--commit is the full commit"), "{bad:?}: {}", out.stderr);
+    }
+    assert!(calls(&dir).is_empty() && !dir.join("dist/manifest.json").exists(), "nothing asked, nothing signed");
+    // A Redpill build has no attestation, and none is asked for.
+    dist(&dir, "1.7.0-redpill.1");
+    assert!(sign(&dir, "v1.7.0-redpill.1", "redpill", &red, "redpill-primary", &["--commit", COMMIT]).ok);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stable_release_is_published_only_with_every_artifacts_provenance() {
+    let dir = scratch("publish-slsa");
+    // `publish` refuses a root marked as the test keys'.
+    let mut root = test::root();
+    root.test = false;
+    std::fs::write(dir.join("root.json"), root.to_json()).unwrap();
+    std::fs::write(dir.join("dist/Pill-v1.7.0-macos-universal.dmg"), "the disk image").unwrap();
+    dist(&dir, "1.7.0");
+    std::fs::write(dir.join("dist/slsa-provenance.sigstore.json"), "{}").unwrap();
+    stub_attestations(&dir);
+    let sign = |more: &[&str]| pr_stubbed(&dir, &[&["sign", "v1.7.0", "--dist", "dist", "--seq", "1", "--test-key", "primary", "--root", "root.json", "--protocol", "1..1"][..], more].concat());
+    let publish = |more: &[&str]| pr_stubbed(&dir, &[&["publish", "v1.7.0", "--dist", "dist", "--root", "root.json", "--no-whats-new"][..], more].concat());
+    let up = |call: &String| call.starts_with("aws ") || call.starts_with("gh release ");
+    assert!(sign(&["--commit", COMMIT]).ok);
+    calls(&dir);
+
+    // A dry run asks nothing and says where the bundle goes.
+    let out = publish(&["--dry-run"]);
+    assert!(out.ok && calls(&dir).is_empty(), "{}", out.stderr);
+    let bundle_at = line_of(&out.stdout, "s3://releases-pill-dev/v1.7.0/slsa-provenance.sigstore.json");
+    assert!(out.stdout.lines().nth(bundle_at).unwrap().ends_with("--content-type application/json"), "{}", out.stdout);
+    assert!(bundle_at < line_of(&out.stdout, "channels/stable.json "), "{}", out.stdout);
+
+    // Every artifact, by GitHub's attestation and by the bundle, before
+    // anything is made public.
+    let out = publish(&["--deny-self-hosted-runners"]);
+    assert!(out.ok, "{}", out.stderr);
+    let said = calls(&dir);
+    let first_up = said.iter().position(up).expect("published");
+    let mut want = Vec::new();
+    for file in ["Pill-v1.7.0-macos-universal.dmg", TARBALL] {
+        want.push(asked(file, " --deny-self-hosted-runners"));
+        want.push(asked(file, " --deny-self-hosted-runners --bundle dist/slsa-provenance.sigstore.json"));
+    }
+    assert_eq!(said[..first_up], want[..], "{said:?}");
+    assert!(said.iter().any(|c| c.starts_with("aws ") && c.contains("/v1.7.0/slsa-provenance.sigstore.json ")), "{said:?}");
+
+    // One without, by either: nothing is published.
+    for refuse in [TARBALL, "--bundle", "macos-universal.dmg"] {
+        std::fs::write(dir.join("refuse"), refuse).unwrap();
+        let out = publish(&[]);
+        assert!(!out.ok && out.stderr.contains("does not verify"), "{refuse}: {}", out.stderr);
+        assert!(!calls(&dir).iter().any(up), "{refuse}");
+    }
+    std::fs::remove_file(dir.join("refuse")).unwrap();
+    // Nor a file that is not the one signed for, attested or not.
+    let tarball = dir.join("dist").join(TARBALL);
+    std::fs::write(&tarball, b"the tarbell").unwrap();
+    let out = publish(&[]);
+    assert!(!out.ok && !calls(&dir).iter().any(up), "{}", out.stderr);
+    std::fs::write(&tarball, b"the tarball").unwrap();
+
+    // No bundle (an older draft): GitHub's attestations alone.
+    std::fs::remove_file(dir.join("dist/slsa-provenance.sigstore.json")).unwrap();
+    let out = publish(&[]);
+    assert!(out.ok, "{}", out.stderr);
+    let said = calls(&dir);
+    assert_eq!(said.iter().filter(|c| c.contains("attestation verify")).count(), 2, "{said:?}");
+    assert!(!said.iter().any(|c| c.contains("slsa-provenance")), "{said:?}");
+
+    // A manifest naming no commit is signed with a warning, and never
+    // published, nor said to be publishable by a dry run.
+    let out = sign(&[]);
+    assert!(out.ok && out.stderr.contains("`publish` refuses"), "{}", out.stderr);
+    calls(&dir);
+    for more in [&[][..], &["--dry-run"]] {
+        let out = publish(more);
+        assert!(!out.ok && out.stdout.is_empty() && out.stderr.contains("names no full commit"), "{more:?}: {}", out.stderr);
+    }
+    assert!(calls(&dir).is_empty(), "nothing asked, nothing published");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn verify_slsa_asks_for_the_provenance_of_the_file_named() {
+    let dir = scratch("verify-slsa");
+    let (stable, _) = roots(&dir);
+    dist(&dir, "1.7.0");
+    stub_attestations(&dir);
+    assert!(sign(&dir, "v1.7.0", "stable", &stable, "primary", &["--commit", COMMIT]).ok);
+    let file = format!("dist/{TARBALL}");
+    let base = ["verify", "--root", &stable, "--manifest", "dist/manifest.json", "--artifact", &file];
+    let run = |more: &[&str]| pr_stubbed(&dir, &[&base[..], more].concat());
+    let answer = |out: &Out| serde_json::from_str::<serde_json::Value>(&out.stdout).expect("one JSON answer");
+
+    // Asked for alone, never otherwise.
+    let out = run(&[]);
+    assert!(out.ok && answer(&out).get("slsa").is_none() && calls(&dir).is_empty(), "{}", out.stderr);
+    // What the signed manifest says of the file and its commit.
+    assert_eq!((answer(&out)["commit"].as_str(), answer(&out)["sha256"].as_str()), (Some(COMMIT), Some(hex(&Sha256::digest(b"the tarball")).as_str())));
+    let out = run(&["--slsa"]);
+    assert!(out.ok && answer(&out)["slsa"] == true, "{}", out.stderr);
+    assert_eq!(calls(&dir), [asked(TARBALL, "")], "the signed manifest's commit");
+    let other = "f".repeat(40);
+    assert!(run(&["--slsa", "--repo", "acme/fork", "--signer-workflow", "acme/ci/.github/workflows/r.yml", "--source-digest", &other, "--deny-self-hosted-runners", "--bundle", "b.json"]).ok);
+    assert_eq!(calls(&dir), [format!("gh attestation verify {file} --repo acme/fork --signer-workflow acme/ci/.github/workflows/r.yml --source-digest {other} --deny-self-hosted-runners --bundle b.json")]);
+
+    // One that does not verify fails, and is not accepted into the state.
+    std::fs::write(dir.join("refuse"), TARBALL).unwrap();
+    let out = run(&["--slsa", "--state", "state.json", "--accept"]);
+    assert!(!out.ok && out.stdout.is_empty() && out.stderr.contains("does not verify"), "{}", out.stderr);
+    assert!(!dir.join("state.json").exists());
+    std::fs::remove_file(dir.join("refuse")).unwrap();
+    calls(&dir);
+    // A file that is not the manifest's is never asked about.
+    std::fs::write(dir.join(&file), b"the tarbell").unwrap();
+    assert!(!run(&["--slsa"]).ok);
+    std::fs::write(dir.join(&file), b"the tarball").unwrap();
+    // A check mistyped is refused, never passed over.
+    for bad in [&["--slsaa"][..], &["--slsa", "--deny-self-hosted-runner"], &["--slsa", "--deny-self-hosted-runners=true"], &["--slsa=true"]] {
+        let out = run(bad);
+        assert!(!out.ok && out.stderr.contains("is no option of pill-release"), "{bad:?}: {}", out.stderr);
+    }
+    // Provenance spoken of and not checked: refused, not passed over.
+    for bad in [&["--bundle", "b.json"][..], &["--source-digest", COMMIT], &["--signer-workflow", "w"], &["--repo", "acme/fork"], &["--deny-self-hosted-runners"], &["--slsa", "--source-digest", "0123456"], &["--slsa", "--source-digest", ""]] {
+        let out = run(bad);
+        assert!(!out.ok, "{bad:?}: {}", out.stdout);
+    }
+    // A signer that is not one whole workflow file.
+    for bad in ["", "release.yml", "pill-tech/pill", "pill-tech/pill/.github/workflows/", "pill-tech/pill/.github/workflows/rel", "pill-tech/pill/.github/workflows/.yml", "/pill/.github/workflows/release.yml", "pill-tech/pill/workflows/release.yml", "pill-tech/pill/.github/workflows/a/release.yml", "pill-tech/pill/.github/workflows/release.yml@refs/heads/x"] {
+        let out = run(&["--slsa", "--signer-workflow", bad]);
+        assert!(!out.ok && out.stderr.contains("is not a whole workflow's name"), "{bad:?}: {}", out.stderr);
+    }
+    for bad in ["", "pill", "a/b/c"] {
+        assert!(!run(&["--slsa", "--repo", bad]).ok, "{bad:?}");
+    }
+    let out = pr_stubbed(&dir, &["verify", "--root", &stable, "--manifest", "dist/manifest.json", "--slsa"]);
+    assert!(!out.ok && out.stderr.contains("--artifact"), "{}", out.stderr);
+    assert!(calls(&dir).is_empty());
+    assert!(run(&["--slsa", "--signer-workflow", "acme/.github/.github/workflows/r.yaml"]).ok, "a repository whose name starts with a dot");
+    calls(&dir);
+
+    // A manifest that names no commit: one must be said, or there is no
+    // answer, never one that leaves the commit out.
+    assert!(sign(&dir, "v1.7.0", "stable", &stable, "primary", &[]).ok);
+    let out = run(&["--slsa"]);
+    assert!(!out.ok && out.stdout.is_empty() && out.stderr.contains("names no full commit"), "{}", out.stderr);
+    assert!(calls(&dir).is_empty());
+    assert!(run(&["--slsa", "--source-digest", COMMIT]).ok);
+    assert_eq!(calls(&dir), [asked(TARBALL, "")]);
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -240,6 +240,7 @@ fn request(prompt: &str) -> RunRequest {
         env: Default::default(),
         bare_system_prompt: None,
         prompt: prompt.into(),
+        prompt_prefix: None,
         harness: Some(HarnessId::Mock),
         model: Some("process-1".into()),
         reasoning: Some(ReasoningLevel::High),
@@ -1160,6 +1161,7 @@ async fn a_steer_without_a_message_id_lands_under_its_command_id() {
             CHAT,
             SessionCommandPayload::Steer {
                 prompt: "hold: steer without an id".into(),
+                prompt_prefix: None,
                 message_id: None,
                 only_if_running: false,
                 keep_if_orphaned: false,

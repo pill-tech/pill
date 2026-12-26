@@ -297,7 +297,7 @@ describe("in the source (#19158)", () => {
     assert.match(s, /const anchoredAway = \(\) => [^;]*notesCanWrite\(\)[^;]*;/, "m4");
     // While comparing, the stepper's change is the main side's selection (DL-2C follow-up R8).
     assert.match(s, /activeSelection=\{compareMark\(\) \?\? selection\(\)\}\s*notesOpen=\{annotating\(\)\}/);
-    assert.match(s, /activeSelection=\{null\}\s*notesOpen=\{false\}/);
+    assert.match(s, /activeSelection=\{compareMark\(\)\?\.kind === "cells" \? compareMark\(\) : null\}\s*notesOpen=\{false\}/);
     for (const f of ["deliverables/adapters/ImageAdapter.tsx", "deliverables/adapters/MediaAdapter.tsx"]) {
       assert.match(code(read(f)), /const annotating = \(\) => !!props\.notesOpen && !props\.readOnly && props\.placement !== "inline";/, f);
     }
@@ -468,8 +468,8 @@ describe("in the source (#19158)", () => {
     // Each pinned file's surface hands its save state to the ask, by deliverable; gone with its surface.
     assert.match(a, /const saves = new Map<string, DeliverableSaveCheck>\(\);/);
     assert.match(a, /onSaveCheck=\{\(c\) => void \(c \? saves\.set\(id, c\) : saves\.delete\(id\)\)\}/);
-    assert.match(a, /const saveCheck = saveCheckOf\(\);\s*return \(\s*<DeliverableView/);
-    assert.match(a, /closeCheck=\{\(c\) => \(check = c\)\}\s*saveCheck=\{saveCheck\}/);
+    assert.match(a, /const saveCheck = saveCheckOf\(\);\s*const closeCheck = closeCheckOf\(\);\s*return \(\s*<DeliverableView/);
+    assert.match(a, /closeCheck=\{closeCheck\}\s*saveCheck=\{saveCheck\}/);
     // The ask's screen runs the carry with nothing awaited before it, on both of its answers (one verdict; the bar's).
     const v = read("asks/AskView.tsx");
     const submit = v.slice(v.indexOf("const submit = async (e: MouseEvent"), v.indexOf("// One question: its answer, as its own button sends it."));

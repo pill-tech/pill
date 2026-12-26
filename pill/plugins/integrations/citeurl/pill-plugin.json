@@ -143,6 +143,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "summary_line": "CiteURL: finds and links the US case, statute and regulation citations of a legal brief or motion.",
     "recommend_when": "Use for the cases, statutes and regulations a legal brief or motion cites. Not for academic paper references.",

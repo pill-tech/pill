@@ -21,6 +21,8 @@ import { back, discussBrief, phone } from "../route";
 import { backLabel } from "../shell/backLabel";
 import { send } from "../sync";
 import { Picker } from "../thread/Picker";
+import { sourceSaid } from "../thread/effortChoice";
+import { sourcesOn } from "../settings/sourcesOn";
 import { chipSpeedWord } from "../kit/modelPick";
 import { RoleBotAvatar } from "../board/RoleBotAvatar";
 import { hiveSeed } from "../board/pillPal/traits";
@@ -56,7 +58,13 @@ const CRAMPED = 420;
 const COLUMNS = 980;
 
 /** A role's harness, model, effort and speed (none: Standard), as the model picker takes them. */
-export const choiceOf = (r: Row | null | undefined) => ({ model: str(r?.model) || null, harness: str(r?.harness) || null, effort: str(r?.effort) || null, speed: str(r?.speed) || null, place: null });
+export const choiceOf = (r: Row | null | undefined) => ({ model: str(r?.model) || null, harness: str(r?.harness) || null, effort: str(r?.effort) || null, speed: str(r?.speed) || null, source: str(r?.source) || null, place: null });
+
+/** What a role's change says of its source: only one the member picked, and only where several are offered. */
+const sourceArgs = (now: { model: string | null; harness: string | null; source?: string | null }, role: Row): { source?: string } => {
+  const source = sourcesOn() ? sourceSaid(now, role) : undefined;
+  return source ? { source } : {};
+};
 
 /** Where a role's threads run, read once for the whole page: every row and the sheet share it. */
 type Where = { targets: Accessor<PlaceTargets | null>; inherited: Accessor<Inherited>; tight: Accessor<boolean> };
@@ -240,11 +248,12 @@ function RoleRow(props: { role: Row; project: string; load: RoleLoad; still: boo
           <span class="cr mc">
             <Picker
               placeless
+              allowSource={sourcesOn()}
               none="Choose a model"
               label={(v, row) => [`${label()}'s harness, model and effort`, chipSpeedWord(row, v)].filter(Boolean).join(", ")}
               value={choiceOf(props.role)}
               // The speed is always said with its model: Standard as empty, which clears the role's own.
-              onChange={(c) => c.model && send("role.update", { role: str(props.role.id), model: c.model, harness: c.harness, effort: c.effort, speed: c.speed ?? "" })}
+              onChange={(c) => c.model && send("role.update", { role: str(props.role.id), model: c.model, harness: c.harness, effort: c.effort, speed: c.speed ?? "", ...sourceArgs(c, props.role) })}
             />
           </span>
         </span>
@@ -455,6 +464,7 @@ function RoleSheet(props: { project: string; role?: Row; used: number; where: Wh
         ...(m.effort ? { effort: m.effort } : {}),
         // A speed picked is said; one the role had and the pick leaves at Standard is cleared (empty).
         ...(m.model && (m.speed || str(props.role.speed)) ? { speed: m.speed ?? "" } : {}),
+        ...(m.model ? sourceArgs(m, props.role) : {}),
         ...(atOnce() ? { at_once: atOnce() } : {}),
         ...(runsAt() && runsAt() !== str(props.role.target) ? { target: runsAt() } : {}),
         reads_only: readsOnly(),
@@ -471,6 +481,7 @@ function RoleSheet(props: { project: string; role?: Row; used: number; where: Wh
       ...(m.harness ? { harness: m.harness } : {}),
       ...(m.effort ? { effort: m.effort } : {}),
       ...(m.model && m.speed ? { speed: m.speed } : {}),
+      ...(m.model && m.source && sourcesOn() ? { source: m.source } : {}),
       ...(atOnce() ? { at_once: atOnce() } : {}),
       ...(readsOnly() ? { reads_only: true } : {}),
       ...(runsAt() ? { target: runsAt() } : {}),
@@ -525,7 +536,7 @@ function RoleSheet(props: { project: string; role?: Row; used: number; where: Wh
           <div class="rl-shr">
             <span class="rl-shk">Model</span>
             <span class="cr mc">
-              <Picker placeless none="Choose a model" label={(v, row) => ["Model", chipSpeedWord(row, v)].filter(Boolean).join(", ")} value={model()} onChange={(c) => setModel({ model: c.model, harness: c.harness, effort: c.effort, speed: c.speed ?? null, place: null })} />
+              <Picker placeless allowSource={sourcesOn()} none="Choose a model" label={(v, row) => ["Model", chipSpeedWord(row, v)].filter(Boolean).join(", ")} value={model()} onChange={(c) => setModel({ model: c.model, harness: c.harness, effort: c.effort, speed: c.speed ?? null, source: c.source ?? null, place: null })} />
             </span>
           </div>
           <div class="rl-shr">

@@ -7,13 +7,18 @@
 //
 //   node tools/built-dist.mjs           build (npm run build) unless dist/ is of these sources
 //   node tools/built-dist.mjs --begin   a build starts: forget the last one, key the sources
+//   node tools/built-dist.mjs --vite    the build itself: vite build, with what `npm run build -- ...` was given
 //   node tools/built-dist.mjs --end     it ended: keep the key, if it wrote dist/ and the sources are still the same
 //
 // Only what the build reads counts, not the commit pill-build.json names.
+// A build given arguments of its own is never kept: `--mode test` leaves code
+// in that no other build has. Only the build step is told of them (npm hands
+// `prebuild` and `postbuild` none), so it notes them.
 // --begin and --end never fail a build: with no key, the next check builds.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { constants } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runDirectly } from "./run-directly.mjs";
@@ -84,15 +89,21 @@ export function begin(app = APP, env = process.env) {
   keep(app, { building: sourceKey(app, env), before: written(app) });
 }
 
-/** Keeps the key, or says why not: this build wrote no dist/ (`--outDir` elsewhere), or a source changed as it built. */
+/** Notes what vite was given beside `build`, for `end`. */
+export function given(args, app = APP) {
+  if (args.length) keep(app, { ...kept(app), args });
+}
+
+/** Keeps the key, or says why not: this build wrote no dist/ (`--outDir` elsewhere), had arguments of its own, or a source changed as it built. */
 export function end(app = APP, env = process.env) {
   const source = sourceKey(app, env);
   const dist = distKey(app);
-  const { building, before } = kept(app);
+  const { building, before, args } = kept(app);
   let why = null;
   if (building === undefined) why = "no build was begun";
   // Against its own time before the build, never the clock's: a file system's may run a little behind.
   else if (dist === null || written(app) === before) why = "the build did not write dist/";
+  else if (args) why = `it was built with ${args.join(" ")}`;
   else if (building !== source) why = "a source changed while it built";
   if (why === null) keep(app, { source, dist });
   else rmSync(record(app), { force: true });
@@ -112,9 +123,17 @@ export function stale(app = APP, env = process.env) {
 
 if (runDirectly(import.meta.url)) {
   const [flag, ...more] = process.argv.slice(2);
-  if (more.length || (flag && flag !== "--begin" && flag !== "--end")) {
-    console.error("usage: node tools/built-dist.mjs [--begin|--end]");
+  if (flag !== "--vite" && (more.length || (flag && flag !== "--begin" && flag !== "--end"))) {
+    console.error("usage: node tools/built-dist.mjs [--begin|--vite [vite build's arguments]|--end]");
     process.exit(2);
+  }
+  if (flag === "--vite") {
+    // Unlike the other two, this fails the build: unnoted, a build of another mode would be taken for this one.
+    given(more);
+    const { status, signal } = spawnSync(process.execPath, [join(APP, "node_modules/vite/bin/vite.js"), "build", ...more], { cwd: APP, stdio: "inherit" });
+    // Killed (out of memory, say) is told from failed, as a shell does: the merge train blames no branch for 128 or more.
+    if (signal) console.error(`built-dist: vite build was killed (${signal})`);
+    process.exit(status ?? (signal ? 128 + (constants.signals[signal] ?? 0) : 1));
   }
   if (flag) {
     try {

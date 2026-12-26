@@ -139,6 +139,8 @@
       }
     ]
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "no_upstream_read_api",
   "agent_hints": {
     "summary_line": "WP-CLI: manage WordPress posts, users, options, plugins, themes, cache and database from the shell.",
     "recommend_when": "Use to manage a WordPress site from the shell: posts, pages, users, options, plugins and themes, cache flushes, search-replace and database exports. Not for Sanity or other headless CMS content.",

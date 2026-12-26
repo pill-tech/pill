@@ -138,6 +138,17 @@ incur gathers an async generator's yields into one array under `json` and writes
 
 **Removing a profile** (`integration.profile_remove`, or disconnecting Stripe Link) wipes its folder off its machine (`IntegrationOp::ProfileWipe`): `<profile>/link-cli/session.json` with it, a link in the folder removed and never followed, so the same profile name added again starts signed out. Run on the linux binary: `auth login --client-name Pill --format json` without `--interval` exits 0 at once with `verification_url`, `phrase` and `_next` `auth status --interval 5 --max-attempts 60` (which agents may also run, at read-only), and leaves `session.json` at `0600`; the streaming login above leaves it the same.
 
+## Triggers
+
+One poll every 10 s, on the read-only list: `spend_request.status_changed`, `link-cli spend-request retrieve {param:request} --filter-output id,status,merchant_name,amount,currency,expires_at,updated_at --format json`. It is a `GET`, never a webhook (`--completion-callback-url` stays blocked). It prints a list of one, known by `id`, and `status` is watched. Run on the pinned program against a local stand-in for the vendor's API (2026-12-25, Linux x86_64, no account): the words below were taken, and the fields named here were in what it printed.
+
+- **Why `--filter-output`.** An event is kept by Pill and read by an agent. Without `--include`, `retrieve` still prints whatever Link's answer holds: given a `shared_payment_token` and an `approval_url`, 1.7.1 printed both. A payment token pays, and output redaction knows only card numbers. With the filter, incur's own output option, it printed the named fields and nothing else. `POLICIES['dev.pill.stripe-link']` in `scripts/audit-integrations.mjs` refuses a trigger that runs any other command, one without the filter or with it twice (incur goes by the last), one that names any other field, and one that passes `--include`.
+- **A request that does not exist** ends with exit 1 (`NOT_FOUND`), so the poll fails and says so.
+- **Every way in may name it, two can run it.** A profile signed in under Insights only has no spend requests, and its poll fails. A manifest cannot tie a trigger to a way in.
+- The hub's own follow-up of a request an agent makes (Known gaps, 7) is apart from this and unchanged.
+- It goes on polling after the request settles. Wait on it with a live subscription, which ends by itself, or turn its routine off then.
+- **Run as Pill runs a trigger.** A trigger always runs in the node's own sandbox, which reaches only the hosts named here and starts only the program's own files. Run so on Linux x86_64 with a made-up sign-in (2026-12-26), it started and Link's sign-in server refused the session. The request itself was not reached. Not run on a Mac.
+
 ## Network
 
 `api.link.com` (API), `login.link.com` (device sign-in, `DEFAULT_AUTH_BASE_URL`), `app.link.com` (approval and wallet pages the member opens). No npm registry or other phone-home (traced, §Variables). `mpp pay <url>` also reaches the URL the agent pays, and `ucp checkout` the business's checkout through Link.

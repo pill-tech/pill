@@ -329,15 +329,44 @@ async fn usage_of(limit: Duration, exe: &Path, env: &BTreeMap<String, String>) -
 /// a `settings.json` without `schema_version: 1`, and its host ends at once
 /// (`Muse stdout closed`). Nothing is made where the file is not there, no
 /// key already in it changes, and `harness-tools.json` is never touched.
-pub fn heal_before_run(settings: &Settings, harness: &str, paths: &Paths) -> Result<(), String> {
+///
+/// Off the runtime's own threads, as it waits on the harnesses' tools' write
+/// lock (B127). Given up part way, it is still done whole, or not begun, and
+/// why it failed is said in the log ([`Healed`]).
+pub async fn heal_before_run(settings: &Settings, harness: &str, paths: &Paths) -> Result<(), String> {
     let Some(table) = crate::settings::for_harness(settings, harness) else { return Ok(()) };
-    match crate::harness_tools::heal_mcp_defaults(table, paths) {
-        Ok(true) => {
-            tracing::info!(harness, "its settings file was given the defaults it lacked before it ran");
-            Ok(())
+    let (table, paths, named) = (table.clone(), paths.clone(), harness.to_owned());
+    let healed = tokio::task::spawn_blocking(move || {
+        let healed = crate::harness_tools::heal_mcp_defaults(&table, &paths);
+        if healed == Ok(true) {
+            tracing::info!(harness = %named, "its settings file was given the defaults it lacked before it ran");
         }
-        Ok(false) => Ok(()),
-        Err(why) => Err(format!("{harness}'s settings file could not be brought up to date: {why}")),
+        Healed(healed.map(drop).map_err(|why| not_healed(&named, why)))
+    });
+    healed.await.map_err(|why| not_healed(harness, why))?.told()
+}
+
+fn not_healed(harness: &str, why: impl std::fmt::Display) -> String {
+    format!("{harness}'s settings file could not be brought up to date: {why}")
+}
+
+/// What came of a heal done on another thread, for whoever waits on it: told
+/// to them alone ([`Healed::told`]), or, where they were given up before
+/// that, why it failed said in the log as it is dropped. Never both, as
+/// [`Carried`].
+struct Healed(Result<(), String>);
+
+impl Healed {
+    fn told(mut self) -> Result<(), String> {
+        std::mem::replace(&mut self.0, Ok(()))
+    }
+}
+
+impl Drop for Healed {
+    fn drop(&mut self) {
+        if let Err(why) = &self.0 {
+            tracing::warn!("{why}");
+        }
     }
 }
 
@@ -407,18 +436,18 @@ async fn read_lane(settings: &Settings, paths: &Paths, harness: &str) -> Option<
     use zeron_harness::muse::account;
     let settings = cli_settings(settings.clone(), harness);
     let exe = crate::settings::for_harness(&settings, harness).and_then(|table| table.setup.as_ref()).and_then(crate::setup::find)?;
-    Some(match (cli_env(&settings, harness, paths, false), heal_before_run(&settings, harness, paths)) {
+    Some(match (cli_env(&settings, harness, paths, false), heal_before_run(&settings, harness, paths).await) {
         // In a clean config root of its own ([`CleanConfig`]): the key the
         // grant just wrote is read, never a gateway an API-mode turn left
         // named in `settings.json`.
-        (Ok(mut env), Ok(())) => match CleanConfig::for_muse(&mut env) {
-            Ok(clean) => {
+        (Ok(env), Ok(())) => match CleanLook::for_muse(env).await {
+            Ok((clean, env)) => {
                 let read = match tokio::time::timeout(LANE_WITHIN, account::read(&exe, &env)).await {
                     Ok(Ok(who)) => LaneRead::State(who.state),
                     Ok(Err(why)) => LaneRead::Failed(one_line(why)),
                     Err(_) => LaneRead::TimedOut(format!("Muse Code did not answer within {} s", LANE_WITHIN.as_secs().max(1))),
                 };
-                finish_look(clean);
+                clean.end().await;
                 read
             }
             Err(why) => LaneRead::Failed(one_line(why)),
@@ -527,7 +556,7 @@ pub async fn harness_sign_in(logins: &Arc<Logins>, settings: &Settings, paths: &
                 Ok(env) => env,
                 Err(why) => return failed(one_line(format!("{why:#}"))),
             };
-            if let Err(why) = heal_before_run(&settings, &harness, paths) {
+            if let Err(why) = heal_before_run(&settings, &harness, paths).await {
                 return failed(one_line(why));
             }
             match bounded(limit, account::read(&exe, &env)).await {
@@ -550,7 +579,7 @@ pub async fn harness_sign_in(logins: &Arc<Logins>, settings: &Settings, paths: &
                 Ok(env) => env,
                 Err(why) => return failed(one_line(format!("{why:#}"))),
             };
-            if let Err(why) = heal_before_run(&settings, &harness, paths) {
+            if let Err(why) = heal_before_run(&settings, &harness, paths).await {
                 return failed(one_line(why));
             }
             match bounded(limit, account::read(&exe, &env)).await {
@@ -599,7 +628,7 @@ pub async fn harness_sign_in(logins: &Arc<Logins>, settings: &Settings, paths: &
             // signed it in meanwhile.
             let (Some(exe), true) = (exe, home.exists()) else { return frame(HARNESS_SIGNED_OUT) };
             let Ok(env) = cli_env(&settings, &harness, paths, false) else { return frame(HARNESS_SIGNED_OUT) };
-            if let Err(why) = heal_before_run(&settings, &harness, paths) {
+            if let Err(why) = heal_before_run(&settings, &harness, paths).await {
                 tracing::warn!(harness = %harness, "{why}");
                 return frame(HARNESS_SIGNED_OUT);
             }
@@ -621,7 +650,7 @@ pub async fn harness_sign_in(logins: &Arc<Logins>, settings: &Settings, paths: &
                 Ok(env) => env,
                 Err(why) => return failed(one_line(format!("{why:#}"))),
             };
-            if let Err(why) = heal_before_run(&settings, &harness, paths) {
+            if let Err(why) = heal_before_run(&settings, &harness, paths).await {
                 return failed(one_line(why));
             }
             match bounded(limit, account::logout(&exe, &env)).await {
@@ -868,7 +897,10 @@ pub struct CleanConfig {
 impl CleanConfig {
     /// Gives `env` (a Muse home's variables, [`cli_env`]) a clean config
     /// root, and takes any `META_API_KEY` out of it. None, `env` left
-    /// alone, where it names no `XDG_CONFIG_HOME` to stand in for.
+    /// alone, where it names no `XDG_CONFIG_HOME` to stand in for. Never
+    /// under [`crate::grants::with_write_lock`], which it takes itself (as
+    /// its end does): blocking, so never on the runtime's own threads
+    /// ([`CleanLook`]).
     pub fn for_muse(env: &mut BTreeMap<String, String>) -> Result<Option<CleanConfig>, String> {
         env.remove("META_API_KEY");
         env.remove("MUSE_WEB_SEARCH_MODE");
@@ -883,13 +915,24 @@ impl CleanConfig {
         let fail = |why: std::io::Error| format!("Muse Code's clean settings could not be made at {}: {why}", clean.display());
         make_private_dir(&clean).and_then(|()| make_private_dir(&clean.join("muse"))).map_err(fail)?;
         write_private(&clean.join("muse/settings.json"), MUSE_CLEAN_SETTINGS.as_bytes()).map_err(fail)?;
-        for name in MUSE_CARRIED {
-            let had = read_if_there(&real.join("muse").join(name)).map_err(fail)?;
-            if let Some(body) = &had {
-                write_private(&clean.join("muse").join(name), body).map_err(fail)?;
+        // Read and written as one of the grants' writes: a login taken back
+        // is either gone before it is read, or its copy here is there for the
+        // take-back (or the sandbox's sleep) to find. In this process alone:
+        // `pill-node sign-in muse` runs beside the node with a lock of its
+        // own, so a copy it makes as the node takes the login back may be
+        // left till it ends. `made` is dropped, which takes the lock too,
+        // only once it is let go.
+        crate::grants::with_write_lock(|| -> std::io::Result<()> {
+            for name in MUSE_CARRIED {
+                let had = read_if_there(&real.join("muse").join(name))?;
+                if let Some(body) = &had {
+                    write_private(&clean.join("muse").join(name), body)?;
+                }
+                made.carried.push((name, had));
             }
-            made.carried.push((name, had));
-        }
+            Ok(())
+        })
+        .map_err(fail)?;
         env.insert("XDG_CONFIG_HOME".into(), clean.to_string_lossy().into_owned());
         Ok(Some(made))
     }
@@ -989,21 +1032,79 @@ impl CleanConfig {
 
 impl Drop for CleanConfig {
     fn drop(&mut self) {
-        match self.end() {
-            Ok(CarryOutcome::Applied) => {}
-            Ok(CarryOutcome::SkippedConcurrent(files)) => tracing::warn!(?files, "Muse Code's files changed in its home meanwhile: left as they are there"),
-            Err(why) => tracing::warn!("{why}"),
+        log_carried(self.end());
+    }
+}
+
+/// What came of a carry-back nobody is told of, said in the log.
+fn log_carried(came: Result<CarryOutcome, String>) {
+    match came {
+        Ok(CarryOutcome::Applied) => {}
+        Ok(CarryOutcome::SkippedConcurrent(files)) => tracing::warn!(?files, "Muse Code's files changed in its home meanwhile: left as they are there"),
+        Err(why) => tracing::warn!("{why}"),
+    }
+}
+
+/// What came of a carry-back done on another thread, for whoever waits on
+/// it: told to them alone ([`Carried::told`]), or, where they were given up
+/// before that, said in the log as it is dropped. Never both.
+struct Carried(Option<Result<CarryOutcome, String>>);
+
+impl Carried {
+    fn told(mut self) -> Result<CarryOutcome, String> {
+        self.0.take().unwrap_or(Ok(CarryOutcome::Applied))
+    }
+}
+
+impl Drop for Carried {
+    fn drop(&mut self) {
+        if let Some(came) = self.0.take() {
+            log_carried(came);
         }
     }
 }
 
-/// How a clean config root ended for a look that goes on whatever it is
-/// told (a model list, a lane check): said in the log alone.
-pub(crate) fn finish_look(clean: Option<CleanConfig>) {
-    match clean.map(CleanConfig::finish) {
-        Some(Ok(CarryOutcome::SkippedConcurrent(files))) => tracing::warn!(?files, "Muse Code's files changed in its home meanwhile: left as they are there"),
-        Some(Err(why)) => tracing::warn!("{why}"),
-        _ => {}
+/// A [`CleanConfig`] held by a task: made and ended off the runtime's own
+/// threads, as each waits on the grants' write lock (B127), however the task
+/// ends. One dropped part way (its turn stopped, its look given up) still
+/// has its files carried back and its folder removed, by a thread that may
+/// block; at once, here, where no runtime is left to give it one.
+pub(crate) struct CleanLook(Option<CleanConfig>);
+
+impl CleanLook {
+    /// [`CleanConfig::for_muse`]: `env` given back with it, as changed.
+    pub(crate) async fn for_muse(mut env: BTreeMap<String, String>) -> Result<(CleanLook, BTreeMap<String, String>), String> {
+        // Held as a look from the start: one made after its task was given
+        // up is dropped wherever that leaves it.
+        tokio::task::spawn_blocking(move || CleanConfig::for_muse(&mut env).map(|clean| (CleanLook(clean), env)))
+            .await
+            .map_err(|why| format!("Muse Code's clean settings could not be made: {why}"))?
+    }
+
+    /// [`CleanConfig::finish`]; nothing to carry back where there was no
+    /// config root to stand in for. Given up part way, it is carried back
+    /// all the same, and what came of it is said in the log ([`Carried`]).
+    async fn finish(mut self) -> Result<CarryOutcome, String> {
+        let Some(clean) = self.0.take() else { return Ok(CarryOutcome::Applied) };
+        tokio::task::spawn_blocking(move || Carried(Some(clean.finish()))).await.map_err(|why| format!("Muse Code's sign-in could not be kept: {why}"))?.told()
+    }
+
+    /// Ends one for a look that goes on whatever it is told (a model list, a
+    /// lane check): said in the log alone, as a [`CleanConfig`] dropped is.
+    pub(crate) async fn end(self) {
+        log_carried(self.finish().await);
+    }
+}
+
+impl Drop for CleanLook {
+    fn drop(&mut self) {
+        let Some(clean) = self.0.take() else { return };
+        // A runtime shutting down drops the closure instead, and the root
+        // with it: ended all the same.
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => drop(runtime.spawn_blocking(move || drop(clean))),
+            Err(_) => drop(clean),
+        }
     }
 }
 
@@ -1078,10 +1179,10 @@ pub async fn cli(cli: Cli, data: &std::path::Path) -> anyhow::Result<()> {
     let setup = table.setup.as_ref().ok_or_else(|| anyhow::anyhow!("{}'s settings name no command", cli.harness))?;
     // Found before anything is made in the node's folder.
     let exe = crate::setup::find(setup).ok_or_else(|| anyhow::anyhow!("{} is not installed on this machine: add it in Settings, Harnesses, then sign in again", cli.harness))?;
-    let mut env = cli_env(&settings, &cli.harness, &paths, cli.action != CliAction::Status)?;
+    let env = cli_env(&settings, &cli.harness, &paths, cli.action != CliAction::Status)?;
     // Muse's `settings.json` already there, given what it lacks to start
     // (never made where it is not there).
-    heal_before_run(&settings, &cli.harness, &paths).map_err(anyhow::Error::msg)?;
+    heal_before_run(&settings, &cli.harness, &paths).await.map_err(anyhow::Error::msg)?;
     if cli.action != CliAction::Status && hub_granted(&paths, &cli.harness) {
         anyhow::bail!("{HUB_GRANTED} (home: {at})");
     }
@@ -1090,14 +1191,14 @@ pub async fn cli(cli: Cli, data: &std::path::Path) -> anyhow::Result<()> {
     // under a turn running now. Its login carried back as it ends.
     // A sign-in or sign-out is said done only once it is kept in the home:
     // never where the home's login changed meanwhile and Muse's was dropped.
-    let clean = CleanConfig::for_muse(&mut env).map_err(anyhow::Error::msg)?;
+    let (clean, env) = CleanLook::for_muse(env).await.map_err(anyhow::Error::msg)?;
     let done = cli_account(&cli, &exe, &env, &at.to_string()).await;
-    let kept = clean.map_or(Ok(CarryOutcome::Applied), CleanConfig::finish).map_err(anyhow::Error::msg);
+    let kept = clean.finish().await.map_err(anyhow::Error::msg);
     let said = done?;
     match kept? {
         CarryOutcome::SkippedConcurrent(files) if cli.action != CliAction::Status && files.contains(&"auth.json") => {
             let what = if cli.action == CliAction::Logout { "signed out" } else { "signed in" };
-            anyhow::bail!("Muse Code's login in its home changed while it was {what} (a grant from the hub, or another Muse), so this was not kept: run `pill-node sign-in muse --status` to see how it stands (home: {at})");
+            anyhow::bail!("Muse Code was {what}, but this was not kept: its login in its home changed meanwhile, or is the hub's to give (a grant held, or one taken back). Run `pill-node sign-in muse --status` to see how it stands (home: {at})");
         }
         _ => {}
     }
@@ -1335,6 +1436,298 @@ mod tests {
         // A new key timing out replaces the mark, for that key alone.
         assert!(lane_verdict_at(&home, "d2", hung(), now).is_ok());
         assert!(lane_seen_at(&home, "d2", now) && !lane_seen_at(&home, "d1", now));
+    }
+
+    /// How long the grants' write lock is held against what is not to wait
+    /// for it on the runtime's one thread, and how soon that must go on.
+    const LOCK_HELD: Duration = Duration::from_secs(20);
+    const GOES_ON_WITHIN: Duration = Duration::from_secs(10);
+
+    /// A clean config root is made, ended and dropped off the runtime's
+    /// threads: a grant being written holds none of them back, and its files
+    /// are carried back all the same once it is.
+    #[tokio::test]
+    async fn a_clean_config_waits_on_a_grants_write_off_the_runtime() {
+        let (dir, _) = api_mode_home("off-runtime");
+        let auth = dir.join("xdg/config/muse/auth.json");
+        std::fs::write(&auth, r#"{"label":"a"}"#).unwrap();
+        let goes_on = |began: Instant| assert!(began.elapsed() < GOES_ON_WITHIN, "the runtime waited on the lock");
+
+        let (began, lock) = (Instant::now(), crate::grants::write_lock_held_elsewhere(LOCK_HELD));
+        let made = tokio::spawn(CleanLook::for_muse(env_of(&dir)));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        goes_on(began);
+        assert!(!made.is_finished(), "made once the lock is let go");
+        drop(lock);
+        let (look, env) = made.await.unwrap().unwrap();
+        let root = look.0.as_ref().unwrap().path().to_path_buf();
+        assert_eq!(env["XDG_CONFIG_HOME"], root.to_string_lossy());
+
+        std::fs::write(root.join("muse/auth.json"), r#"{"label":"b"}"#).unwrap();
+        let (began, lock) = (Instant::now(), crate::grants::write_lock_held_elsewhere(LOCK_HELD));
+        let ended = tokio::spawn(look.finish());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        goes_on(began);
+        assert!(!ended.is_finished() && std::fs::read_to_string(&auth).unwrap().contains("\"a\""));
+        drop(lock);
+        assert_eq!(ended.await.unwrap(), Ok(CarryOutcome::Applied));
+        assert!(std::fs::read_to_string(&auth).unwrap().contains("\"b\"") && !root.exists());
+
+        // Its task given up part way.
+        let (look, _) = CleanLook::for_muse(env_of(&dir)).await.unwrap();
+        let root = look.0.as_ref().unwrap().path().to_path_buf();
+        std::fs::write(root.join("muse/auth.json"), r#"{"label":"c"}"#).unwrap();
+        let given_up = tokio::spawn(async move {
+            let _look = look;
+            std::future::pending::<()>().await;
+        });
+        tokio::task::yield_now().await;
+        let (began, lock) = (Instant::now(), crate::grants::write_lock_held_elsewhere(LOCK_HELD));
+        given_up.abort();
+        assert!(given_up.await.unwrap_err().is_cancelled());
+        goes_on(began);
+        drop(lock);
+        while root.exists() {
+            goes_on(began);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(std::fs::read_to_string(&auth).unwrap().contains("\"c\""), "carried back all the same");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The warnings logged on this thread, and on those of a runtime
+    /// [`Heard::runtime`] makes.
+    #[derive(Clone, Default)]
+    struct Heard(Arc<Mutex<Vec<String>>>);
+
+    impl Heard {
+        fn said(&self) -> Vec<String> {
+            self.0.lock().unwrap().clone()
+        }
+
+        /// One thread, and those that may block, each heard.
+        fn runtime(&self) -> tokio::runtime::Runtime {
+            let heard = self.clone();
+            let hear = move || std::mem::forget(tracing::subscriber::set_default(heard.clone()));
+            tokio::runtime::Builder::new_current_thread().enable_all().on_thread_start(hear).build().unwrap()
+        }
+    }
+
+    impl tracing::Subscriber for Heard {
+        fn enabled(&self, of: &tracing::Metadata<'_>) -> bool {
+            *of.level() <= tracing::Level::WARN
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            struct Line(String);
+            impl tracing::field::Visit for Line {
+                fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                    self.0.push_str(&format!("{field}={value:?} "));
+                }
+            }
+            let mut line = Line(String::new());
+            event.record(&mut line);
+            self.0.lock().unwrap().push(line.0);
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    /// A carry-back that fails is said once: to whoever waits on it, or in
+    /// the log where they were given up while it ran, or once it had ended
+    /// and before they were told.
+    #[test]
+    fn a_carry_back_that_fails_is_told_or_logged_and_never_both() {
+        const WHY: &str = "Muse Code's sign-in could not be kept";
+        let heard = Heard::default();
+        let _here = tracing::subscriber::set_default(heard.clone());
+        let runtime = heard.runtime();
+        // A folder where the clean root's login is: nothing to read back.
+        let failing = |tag: &str| {
+            let (dir, _) = api_mode_home(tag);
+            let (look, _) = runtime.block_on(CleanLook::for_muse(env_of(&dir))).unwrap();
+            let root = look.0.as_ref().unwrap().path().to_path_buf();
+            let _ = std::fs::remove_file(root.join("muse/auth.json"));
+            std::fs::create_dir(root.join("muse/auth.json")).unwrap();
+            (dir, root, look)
+        };
+        let until = |done: &dyn Fn() -> bool| {
+            let began = Instant::now();
+            while !done() {
+                assert!(began.elapsed() < GOES_ON_WITHIN, "never done: {:?}", heard.said());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+
+        let (dir, root, look) = failing("told");
+        let why = runtime.block_on(look.finish()).unwrap_err();
+        assert!(why.starts_with(WHY) && !root.exists(), "{why}");
+        assert_eq!(heard.said(), Vec::<String>::new(), "told, so not logged");
+        let _ = std::fs::remove_dir_all(dir);
+
+        for ended_first in [false, true] {
+            let (dir, root, look) = failing("given-up");
+            let lock = crate::grants::write_lock_held_elsewhere(LOCK_HELD);
+            let mut waiting = Box::pin(look.finish());
+            // Begun, and waiting on the lock.
+            runtime.block_on(async { assert!(futures::poll!(waiting.as_mut()).is_pending()) });
+            if ended_first {
+                drop(lock);
+                until(&|| !root.exists());
+                // Its thread's last step, once the root is gone.
+                std::thread::sleep(Duration::from_millis(100));
+                assert_eq!(heard.said(), Vec::<String>::new(), "someone still waits on it");
+                drop(waiting);
+            } else {
+                drop(waiting);
+                drop(lock);
+            }
+            until(&|| !heard.said().is_empty());
+            runtime.block_on(async { tokio::time::sleep(Duration::from_millis(50)).await });
+            let said = std::mem::take(&mut *heard.0.lock().unwrap());
+            assert!(said.len() == 1 && said[0].contains(WHY), "ended first {ended_first}: {said:?}");
+            assert!(!root.exists());
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// With no runtime left to end it on, one ends as it is dropped.
+    #[test]
+    fn a_clean_config_dropped_with_no_runtime_ends_at_once() {
+        let (dir, _) = api_mode_home("no-runtime");
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (look, _) = runtime.block_on(CleanLook::for_muse(env_of(&dir))).unwrap();
+        let root = look.0.as_ref().unwrap().path().to_path_buf();
+        drop(runtime);
+        assert!(root.is_dir());
+        drop(look);
+        assert!(!root.exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A turn's lane check waits on a grant's write the same way.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_lane_check_waits_on_a_grants_write_off_the_runtime() {
+        let app = App::new("lane-lock");
+        std::fs::create_dir_all(app.config()).unwrap();
+        let (settings, paths) = (app.settings.clone(), app.paths.clone());
+        let (began, lock) = (Instant::now(), crate::grants::write_lock_held_elsewhere(LOCK_HELD));
+        let read = tokio::spawn(async move { read_lane(&settings, &paths, "muse").await });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(began.elapsed() < GOES_ON_WITHIN, "the runtime waited on the lock");
+        assert!(!read.is_finished());
+        drop(lock);
+        assert_eq!(read.await.unwrap(), Some(LaneRead::State("loggedOut".to_owned())));
+    }
+
+    /// A settings file is healed off the runtime's threads: whatever is asked
+    /// of Muse waits on another write of the harnesses' tools without holding
+    /// the runtime back, and Muse runs once it is healed.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_heal_waits_on_the_tools_write_off_the_runtime() {
+        for asked in ["status", "start", "cancel", "logout", "lane", "command"] {
+            let app = App::new(&format!("heal-lock-{asked}"));
+            std::fs::create_dir_all(app.config()).unwrap();
+            let file = app.config().join("settings.json");
+            std::fs::write(&file, SETTINGS_WITHOUT_SCHEMA).unwrap();
+            let store = crate::store::Store::open(&app.data.join("node.sqlite3")).unwrap();
+            store.set_meta("settings", &serde_json::to_string(&app.settings).unwrap()).unwrap();
+            drop(store);
+            let (settings, paths, data, logins) = (app.settings.clone(), app.paths.clone(), app.data.clone(), app.logins.clone());
+            let order = |action| HarnessSignInOrder { id: String::new(), harness: "muse".into(), action };
+            let (began, lock) = (Instant::now(), crate::harness_tools::write_lock_held_elsewhere(LOCK_HELD));
+            let ran = tokio::spawn(async move {
+                let action = match asked {
+                    "lane" => return drop(read_lane(&settings, &paths, "muse").await),
+                    "command" => return cli(Cli { harness: "muse".into(), action: CliAction::Status }, &data).await.unwrap(),
+                    "status" => HarnessSignInAction::Status,
+                    "start" => HarnessSignInAction::Start,
+                    "cancel" => HarnessSignInAction::Cancel,
+                    _ => HarnessSignInAction::Logout,
+                };
+                let frame = harness_sign_in(&logins, &settings, &paths, order(action)).await;
+                assert_eq!(frame.error, None, "{asked}");
+            });
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert!(began.elapsed() < GOES_ON_WITHIN, "{asked}: the runtime waited on the lock");
+            assert!(!ran.is_finished() && app.runs().is_empty(), "{asked}: Muse waits for its heal");
+            drop(lock);
+            ran.await.unwrap();
+            assert_eq!(read_json(&file)["schema_version"], json!(1), "{asked}");
+            assert!(!app.runs().is_empty(), "{asked}: Muse ran");
+        }
+    }
+
+    /// One given up while it waits still heals the file whole.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_heal_given_up_part_way_is_still_done() {
+        let app = App::new("heal-given-up");
+        std::fs::create_dir_all(app.config()).unwrap();
+        let file = app.config().join("settings.json");
+        std::fs::write(&file, SETTINGS_WITHOUT_SCHEMA).unwrap();
+        let (settings, paths) = (app.settings.clone(), app.paths.clone());
+        let (began, lock) = (Instant::now(), crate::harness_tools::write_lock_held_elsewhere(LOCK_HELD));
+        let healing = tokio::spawn(async move { heal_before_run(&settings, "muse", &paths).await });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        healing.abort();
+        assert!(healing.await.unwrap_err().is_cancelled());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), SETTINGS_WITHOUT_SCHEMA);
+        drop(lock);
+        while read_json(&file)["schema_version"] != json!(1) {
+            assert!(began.elapsed() < GOES_ON_WITHIN);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(read_json(&file)["mcpServers"]["mine"]["command"], json!("my-own-mcp"));
+    }
+
+    /// A heal that fails is said once: to whoever waits on it, or in the log
+    /// where they were given up while it ran, or once it had ended and before
+    /// they were told.
+    #[cfg(unix)]
+    #[test]
+    fn a_heal_that_fails_is_told_or_logged_and_never_both() {
+        const WHY: &str = "muse's settings file could not be brought up to date";
+        let heard = Heard::default();
+        let _here = tracing::subscriber::set_default(heard.clone());
+        let runtime = heard.runtime();
+        // A folder where the settings file is: nothing to read.
+        let app = App::new("heal-fails");
+        std::fs::create_dir_all(app.config().join("settings.json")).unwrap();
+
+        let why = runtime.block_on(heal_before_run(&app.settings, "muse", &app.paths)).unwrap_err();
+        assert!(why.starts_with(WHY), "{why}");
+        assert_eq!(heard.said(), Vec::<String>::new(), "told, so not logged");
+
+        for ended_first in [false, true] {
+            let lock = crate::harness_tools::write_lock_held_elsewhere(LOCK_HELD);
+            let mut waiting = Box::pin(heal_before_run(&app.settings, "muse", &app.paths));
+            // Begun, and waiting on the lock.
+            runtime.block_on(async { assert!(futures::poll!(waiting.as_mut()).is_pending()) });
+            if ended_first {
+                drop(lock);
+                std::thread::sleep(Duration::from_millis(200));
+                assert_eq!(heard.said(), Vec::<String>::new(), "someone still waits on it");
+                drop(waiting);
+            } else {
+                drop(waiting);
+                drop(lock);
+            }
+            let began = Instant::now();
+            while heard.said().is_empty() {
+                assert!(began.elapsed() < GOES_ON_WITHIN, "ended first {ended_first}: never said");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            let said = std::mem::take(&mut *heard.0.lock().unwrap());
+            assert!(said.len() == 1 && said[0].contains(WHY), "ended first {ended_first}: {said:?}");
+        }
     }
 
     /// Through Muse itself (the stand-in): a home with no key reads no
@@ -1884,6 +2277,40 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// The login is read and copied into a clean root as one of the grants'
+    /// writes: one taken back while the root is made is never copied into it
+    /// after.
+    #[test]
+    fn a_login_is_carried_in_only_between_the_grants_writes() {
+        let (dir, _) = api_mode_home("carry-in");
+        let auth = dir.join("xdg/config/muse/auth.json");
+        std::fs::write(&auth, r#"{"label":"hub"}"#).unwrap();
+        // Nothing is asserted under the lock: a clean root dropped as that
+        // unwinds would wait on it for ever.
+        let (made, early) = crate::grants::with_write_lock(|| {
+            let mut env = env_of(&dir);
+            let made = std::thread::spawn(move || CleanConfig::for_muse(&mut env).unwrap().unwrap());
+            let clean = || std::fs::read_dir(dir.join("xdg")).ok()?.flatten().map(|entry| entry.path()).find(|at| at.join("muse/settings.json").is_file() && !at.ends_with("config"));
+            let until = Instant::now() + Duration::from_secs(20);
+            let mut root = clean();
+            while root.is_none() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(5));
+                root = clean();
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            let early = root.map(|root| root.join("muse/auth.json").exists());
+            // Taken back, its sweep passing this root by.
+            let _ = std::fs::remove_file(&auth);
+            (made, early)
+        });
+        let clean = made.join().unwrap();
+        assert_eq!(early, Some(false), "a clean root was made, its login not copied while a grant is written");
+        assert!(!clean.path().join("muse/auth.json").exists(), "nothing of it is left to copy");
+        assert_eq!(clean.finish(), Ok(CarryOutcome::Applied));
+        assert!(!auth.exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// A clean config root a look or sign-in never ended (the node killed,
     /// Ctrl-C) is swept once older than the bound, as a new one is made and
     /// as the node starts; a fresh one (a look running now), a link and
@@ -2063,17 +2490,17 @@ mod tests {
     /// where the stored ones name no home) do, and heal a `settings.json`
     /// lacking its `schema_version`. Pins that the heal is given the
     /// settings the sign-in resolves, never the bare ones it was sent.
-    #[test]
-    fn a_bare_table_from_the_hub_still_heals_through_the_settings_a_sign_in_runs_with() {
+    #[tokio::test]
+    async fn a_bare_table_from_the_hub_still_heals_through_the_settings_a_sign_in_runs_with() {
         let dir = std::env::temp_dir().join(format!("pill-signin-bare-{}", uuid::Uuid::new_v4()));
         let paths = Paths::with_home(&dir.join("node"), dir.join("realhome"));
         let bare = Settings { harnesses: vec![HarnessSettings { harness: "muse".into(), ..HarnessSettings::default() }], ..Settings::default() };
         let file = dir.join("node/homes/muse/xdg/config/muse/settings.json");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, SETTINGS_WITHOUT_SCHEMA).unwrap();
-        heal_before_run(&bare, "muse", &paths).unwrap();
+        heal_before_run(&bare, "muse", &paths).await.unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), SETTINGS_WITHOUT_SCHEMA, "the bare table names no MCP file: nothing healed");
-        heal_before_run(&cli_settings(bare, "muse"), "muse", &paths).unwrap();
+        heal_before_run(&cli_settings(bare, "muse"), "muse", &paths).await.unwrap();
         let healed = read_json(&file);
         assert_eq!(healed["schema_version"], json!(1));
         assert_eq!(healed["mcpServers"], json!({ "mine": { "command": "my-own-mcp" } }));

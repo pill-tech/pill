@@ -2,7 +2,7 @@
   "spec": 1,
   "id": "dev.pill.railway",
   "name": "Railway",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -107,6 +107,69 @@
     ],
     "test_args": ["whoami", "--json"]
   },
+  "triggers_policy": "enabled",
+  "triggers": [
+    {
+      "kind": "poll",
+      "id": "deploys.status_changed",
+      "name": "Deploy status changed",
+      "description": "A deployment of one service builds, goes live, fails, crashes or is removed. It watches the newest 50.",
+      "command_args": ["deployment", "list", "--project", "{param:project}", "--environment", "{param:environment}", "--service", "{param:service}", "--limit", "50", "--json"],
+      "poll_interval_secs": 60,
+      "dedupe_key": "id",
+      "params": {
+        "project": {
+          "type": "string",
+          "description": "The project, by its name or id.",
+          "required": true,
+          "pattern": "\\S(?:.*\\S)?",
+          "max_len": 200,
+          "flag": "--project"
+        },
+        "environment": {
+          "type": "string",
+          "description": "Its environment, by name or id, such as production.",
+          "required": true,
+          "pattern": "\\S(?:.*\\S)?",
+          "max_len": 200,
+          "flag": "--environment"
+        },
+        "service": {
+          "type": "string",
+          "description": "The service, by its name or id. Needed when the project has more than one.",
+          "pattern": "\\S(?:.*\\S)?",
+          "max_len": 200,
+          "flag": "--service"
+        }
+      },
+      "diff_fields": ["status"],
+      "filter_fields": ["change", "changed_fields", "current.status", "previous.status", "snapshot.id"],
+      "event_schema": {
+        "type": "object",
+        "required": ["previous", "current", "changed_fields", "snapshot"],
+        "properties": {
+          "change": { "enum": ["added", "changed", "removed"], "description": "What happened to it." },
+          "previous": { "type": ["object", "null"], "description": "The watched fields before; null for one that was not listed." },
+          "current": { "type": ["object", "null"], "description": "The watched fields now; null for one no longer listed." },
+          "changed_fields": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "snapshot": {
+            "type": ["object", "null"],
+            "description": "All of it now; null for one no longer listed.",
+            "properties": {
+              "id": { "type": "string" },
+              "status": { "type": "string", "description": "QUEUED, WAITING, INITIALIZING, BUILDING, DEPLOYING, SUCCESS, FAILED, CRASHED, REMOVING, REMOVED and the like." },
+              "createdAt": { "type": "string" },
+              "meta": { "type": ["object", "null"], "description": "What Railway keeps of the deployment, such as its commit." }
+            }
+          }
+        }
+      },
+      "filter_script_supported": true
+    }
+  ],
   "agent_hints": {
     "summary_line": "Railway CLI: list projects and services, deploy, read build and runtime logs, manage variables and domains.",
     "recommend_when": "Use for apps on Railway: list projects and services, deploy, read build and runtime logs, manage environment variables, domains and attached databases. Not for Vercel, Netlify or Fly.io hosting.",

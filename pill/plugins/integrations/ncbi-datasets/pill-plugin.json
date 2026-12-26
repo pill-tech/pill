@@ -85,6 +85,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "reference_lookup",
   "agent_hints": {
     "summary_line": "NCBI Datasets: summarise and download genome, gene, taxonomy and virus data packages from NCBI.",
     "recommend_when": "Use to fetch reference biology data from NCBI: genome assemblies, gene records and sequences, taxonomy and virus genomes, as summaries or download packages. Not for papers (BioMCP) or BAM alignments (Samtools).",

@@ -127,7 +127,7 @@ test("a note on a web page's element is kept on the page; one refused opens its 
   assert.match(add, /if \(alive && !closed && ok\(\) && !picked\(\) && !picking\(\) && !props\.busy && samePageSink\(page, version\)\) \{\s*draft = \{ text, spoken: voice \};\s*setWhy\(refused\);\s*(\/\/.*\n\s*)*setPicked\(\{ \.\.\.p \}\);\s*return;\s*\}/);
   // Otherwise: kept in turn for the page, why said where the page is still on screen, and a toast with View to the ask.
   assert.match(add, /keepRefusedPageNote\(page, \{ picked: p, text, voice, why: refused, ask \}\);\s*(\/\/.*\n\s*)*if \(alive && !closed && !picked\(\) && !picking\(\) && !props\.busy && pageSink\(\)\?\.page === page\) setWhy\(refused\);/, "why said only while no other box is open (Minor 3)");
-  assert.match(add, /toast\(\{\s*text: "Note not added",\s*subtitle: `“\$\{short\(text, 60\)\}” \$\{refused\}`,\s*tone: "fault",\s*actions: ask \? \[\{ label: "View", run: \(\) => openAsk\(ask\) \}\] : undefined,\s*\}\);/);
+  assert.match(add, /toast\(\{\s*text: "Note not added",\s*subtitle: `“\$\{short\(text, 60\)\}” \$\{refused\}`,\s*tone: "fault",\s*actions: ask \? \[\{ label: "View", run: \(\) => openAsk\(ask, \{ under: null \}\) \}\] : undefined,\s*\}\);/);
   // Opened in turn wherever the page's notes go and nothing else is picked or being picked; Cancel clears why (drop).
   // Nor while its host's own note box is open (#48259 N2): `busy`, never two boxes at once.
   assert.match(s, /return ps && ok\(\) && !gone\(\) && !picked\(\) && !picking\(\) && !props\.busy \? \{ page: ps\.page, ask: ps\.ask, rev \} : null;/);
@@ -203,8 +203,8 @@ test("a note on a web page's element is kept on the page; one refused opens its 
   // smaller or not: a frame that much taller before it is drawn smaller. The stage holds no height of the page's (only
   // a view its page's own height does), so it never scrolls and keeps no bar's room beside the page.
   assert.match(s, /if \(f\.scale < 1\) return \{ width: `\$\{DESKTOP_W\}px`, height: filled\(inFull\) \? `\$\{100 \/ f\.scale\}%` : `\$\{height\(\)\}px`, transform: `scale\(\$\{f\.scale\}\)` \};/);
-  assert.match(s, /const holdStyle = \(inFull: boolean\) => \(scaled\(\) && !filled\(inFull\) \? \{ height: `\$\{Math\.ceil\(height\(\) \* fitTo\(\)\.scale\)\}px` \} : undefined\);/);
-  assert.match(s, /<div class=\{\{ vps: true, sc: scaled\(\) \}\} style=\{holdStyle\(inFull\)\}>/);
+  assert.match(s, /const holdStyle = \(inFull: boolean\) => \(zoomIn\(inFull\) \? \{ width: zoomIn\(inFull\)!\.hold \} : scaled\(\) && !filled\(inFull\) \? \{ height: `\$\{Math\.ceil\(height\(\) \* fitTo\(\)\.scale\)\}px` \} : undefined\);/);
+  assert.match(s, /<div class=\{\{ vps: true, sc: scaled\(\) \|\| !!zoomIn\(inFull\) \}\} style=\{holdStyle\(inFull\)\}>/);
   // Full screen's page says the window's height: never the height the view is given back inline.
   assert.match(s, /if \(m\.t === "resize" && !full\(\)\) setHeight\(m\.height\);/);
   assert.doesNotMatch(s, /stageH|fullH|scaledWrapH/, "no height of the stage's is measured: CSS holds it");
@@ -405,7 +405,7 @@ test("the Deliverable Surface runs a web page's own script in Preview, a hub pag
   // Drawn afresh after a plain re-insert of the shared surface (WebKit: no moveBefore reloads its frame; Review 1 P1).
   assert.match(c, /import \{ surfaceReparentRev \} from "\.\.\/surfaceMoves";/);
   assert.match(live, /const name = \(\) => props\.page \|\| d\(\)\.id;\s*const live = \(\) => `\$\{name\(\)\}:\$\{surfaceReparentRev\(\)\}`;/);
-  assert.match(live, /<div class="dla-html-live">\s*<Show when=\{live\(\)\} keyed>\s*\{\(_key\) => \(\s*<InteractiveHtmlView/);
+  assert.match(live, /class="dla-html-live"[\s\S]*?>\s*<Show when=\{live\(\)\} keyed>\s*\{\(_key\) => \(\s*<InteractiveHtmlView/);
   const shared = src("deliverables/sharedSurface.tsx");
   assert.match(shared, /import \{ noteSurfaceReparented \} from "\.\/surfaceMoves";/);
   assert.match(shared, /const plain = \(\) => \{\s*noteSurfaceReparented\(\);\s*to\.appendChild\(node\);\s*\};/);
@@ -431,9 +431,9 @@ test("the Deliverable Surface runs a web page's own script in Preview, a hub pag
   // phone's bottom bar), never a bar of the page's own over it: Preview or Source (their words where there is room),
   // the view's own two tracks, then Full screen.
   const tools = /function PageTools\([\s\S]*?\n\}\n/.exec(c)?.[0] ?? "";
-  assert.match(tools, /<ChromeTools label="Page view">\s*<span class="dla-page-tools" ref=\{props\.toolsRef\}>\s*<ViewTrack label="View" words value=\{props\.source \? "source" : "preview"\} choices=\{PAGE_VIEWS\} onPick=\{\(v\) => props\.onView\(v === "source" \? "source" : "preview"\)\} \/>/);
+  assert.match(tools, /<ChromeTools label="Page view">\s*<span class="dla-page-tools" ref=\{props\.toolsRef\} onKeyDown=\{\(e\) => props\.onKey\(e\)\}>\s*<ViewTrack label="View" words value=\{props\.source \? "source" : "preview"\} choices=\{PAGE_VIEWS\} onPick=\{\(v\) => props\.onView\(v === "source" \? "source" : "preview"\)\} \/>/);
   assert.match(c, /const PAGE_VIEWS: readonly TrackChoice\[\] = \[\s*\{ value: "preview", label: "Preview", icon: "i-eye" \},\s*\{ value: "source", label: "Source", icon: "i-code" \},\s*\];/);
-  assert.match(tools, /<span class="dla-page-seen" role="group" aria-label="Page">\s*<HtmlViewTracks narrow=\{props\.narrow\} dark=\{props\.dark\} disabled=\{props\.off\} onWidth=\{props\.onWidth\} onTheme=\{props\.onTheme\} \/>\s*<\/span>\s*<Show when=\{props\.full\}>\s*<IconTool icon="i-full" label="Full screen" class="dla-page-full" disabled=\{props\.off\} ref=\{props\.fullRef\} onClick=\{props\.onFull\} \/>/);
+  assert.match(tools, /<span class="dla-page-seen" role="group" aria-label="Page">\s*<HtmlViewTracks narrow=\{props\.narrow\} dark=\{props\.dark\} disabled=\{props\.off\} onWidth=\{props\.onWidth\} onTheme=\{props\.onTheme\} \/>\s*<\/span>\s*<ZoomTool [^>]*\/>\s*<Show when=\{props\.full\}>\s*<IconTool icon="i-full" label="Full screen" class="dla-page-full" disabled=\{props\.off\} ref=\{props\.fullRef\} onClick=\{props\.onFull\} \/>/);
   const view = /function HtmlView\(props: DeliverableAdapterProps\)[\s\S]*?\n\}\n/.exec(c)?.[0] ?? "";
   // Preview and Source stay, Preview first however large the page; a page whose scripts are not in it is said, over it.
   assert.match(view, /<Show when=\{pageTools\(\)\}>\s*<PageTools/);
@@ -452,14 +452,26 @@ test("the Deliverable Surface runs a web page's own script in Preview, a hub pag
   // never two stacked. Full screen stands in the tools once Expanded, and on a phone.
   assert.match(view, /full=\{props\.placement !== "panel"\}/);
   assert.match(view, /const source = \(\) => asked\(\) === "source";/);
-  assert.match(view, /<LivePage page=\{pageId\(\)\} html=\{html\(\)!\} adapter=\{props\} host=\{host\} \/>/);
+  assert.match(view, /<LivePage page=\{pageId\(\)\} html=\{html\(\)!\} adapter=\{props\} host=\{host\} zoom=\{zoom\} gone=\{!!live\(\)\?\.gone\} \/>/);
+  // Its zoom stands after the page's own tracks, dimmed with them; a narrow surface has it over the page's foot (#59658).
+  assert.match(tools, /<\/span>\s*<ZoomTool zoom=\{props\.zoom\} disabled=\{props\.off\} \/>\s*<Show when=\{props\.full\}>/);
   assert.match(view, /<CodeOrPlain name=\{props\.deliverable\.name\} text=\{t\.text\(\)!\} path=\{path\(\)\} adapter=\{props\} \/>/);
   // Never a frame of its own.
   assert.doesNotMatch(c, /"allow-|allow-same-origin/);
   assert.equal((c.match(/<iframe/g) ?? []).length, 0);
   // Edge to edge in the surface; full screen, drawn over the app, keeps its own look.
   const css = src("deliverables/adapters/adapters.css").replace(/\/\*[\s\S]*?\*\//g, "");
-  assert.match(css, /\.dla-html-live\{display:flex;flex-direction:column;flex:1;min-height:0;overflow:hidden\}/);
+  // The zoom leaves the line only where the line has no room for it: later in a panel (no Full screen there), sooner for a
+  // finger's 44px, and for the phone's frame whatever points at it.
+  const over = (sel, w) => new RegExp(`@container dlv \\(max-width:${w}px\\)\\{\\s*${sel} \\.dla-page-tools>\\.dla-zoomer\\{display:none\\}\\s*${sel} \\.dla-zoomer\\.dla-zoom-over\\{display:inline-flex\\}\\s*\\}`);
+  const [ANY, WIDE, PHONE] = ["\\.dlv", "\\.dlv:not\\(\\[data-placement=panel\\]\\)", 'html\\[data-u-at="phone"\\] '];
+  for (const [sel, w] of [[WIDE, 413.98], [ANY, 373.98], [WIDE, 503.98], [ANY, 451.98], [PHONE + WIDE, 503.98], [PHONE + ANY, 451.98]]) assert.match(css, over(sel, w), `${sel} ${w}`);
+  // A phone on its side has one bar for everything: the zoom is never in it.
+  assert.match(css, /\.dlv\[data-placement=mobile\]\[data-short-wide=true\] \.dla-page-tools>\.dla-zoomer\{display:none\}\s*\.dlv\[data-placement=mobile\]\[data-short-wide=true\] \.dla-zoomer\.dla-zoom-over\{display:inline-flex\}/);
+  // Over the page it is flat, on the tone of what floats.
+  assert.match(css, /\.dla-zoomer\.dla-zoom-over::before\{background:var\(--u-float\)\}/);
+  assert.doesNotMatch(/\.dla-zoomer\.dla-zoom-over\{[^}]*\}/.exec(css)[0], /shadow|background/);
+  assert.match(css, /\.dla-html-live\{position:relative;display:flex;flex-direction:column;flex:1;min-height:0;overflow:hidden\}/);
   // In the surface the page is the frame: no tray round it (`--vw-mat`), so a phone's stage keeps its whole 16px.
   assert.match(css, /\.dla-html-live>\.viz\.vhv:not\(\.vfull\)\{--vw-mat:0px;display:flex;flex-direction:column;flex:1;gap:0;min-height:0;margin:0;padding:0;border:0;border-radius:0;background:transparent\}/);
   // The stage is the page's window: it never scrolls and keeps no gutter, the page scrolls in its own frame (drawn
@@ -470,12 +482,13 @@ test("the Deliverable Surface runs a web page's own script in Preview, a hub pag
   // A view closed says so on the surface's gutter, never against its edge.
   assert.match(css, /\.dla-html-live>\.viz\.vhv:not\(\.vfull\)>\.vgo\{margin:0;padding:12px var\(--u-gutter\);/);
   // One line at every width, on the bar's own two edges: the tracks from the gutter (under the file's name), Full
-  // screen at the end (under the bar's last action); under 420px of surface Preview and Source are their glyphs.
+  // screen at the end (under the bar's last action); where their words do not fit, Preview and Source are their glyphs.
   assert.match(css, /\.dla-page-tools\{display:flex;flex:1 1 auto;align-items:center;gap:8px;min-width:0\}/);
   assert.match(css, /\.dla-page-tools>\.dla-page-full\{margin-inline-start:auto\}/);
   assert.match(css, /\.dlv-tool-row:has\(\.dla-page-tools\),\.dlv-bottom:has\(\.dla-page-tools\)\{padding-inline:var\(--u-gutter\)\}/);
   assert.match(css, /\.dlv-tool-row \.dlv-tools:has\(>\.dla-page-tools\),\.dlv-bottom>\.dlv-tools:has\(>\.dla-page-tools\)\{flex:1 1 auto;margin:0\}/);
-  assert.match(css, /@container dlv \(max-width:419px\)\{\s*\.dla-page-tools>\.vsg\.vsg-w>\[data-slot=segmented-control-item\]\{padding:0\}\s*\.dla-page-tools>\.vsg\.vsg-w \.ic\{display:block\}/);
+  for (const w of ["495", "567"]) assert.match(css, new RegExp(`@container dlv \\(max-width:${w}\\.98px\\)`));
+  assert.match(css, /@container dlv \(max-width:495\.98px\)\{\s*\.dla-page-tools>\.vsg\.vsg-w>\[data-slot=segmented-control-item\]\{padding:0\}\s*\.dla-page-tools>\.vsg\.vsg-w \.ic\{display:block\}/);
   assert.doesNotMatch(css, /flex-wrap:wrap[^}]*\}[^{]*\.dla-page|\.dla-page-tools\{[^}]*flex-wrap:wrap/, "never a second line");
   // The view's tracks are the pills they are everywhere (never the surface's square: no local corner, ring or pressed
   // tone of its own); only what is painted under a finger is the surface's. Full screen's face is a pill beside them.
@@ -491,7 +504,7 @@ test("the Deliverable Surface runs a web page's own script in Preview, a hub pag
   assert.match(c, /if \(lastId !== undefined && lastId !== id\) \{\s*setWidth\(null\);\s*setTheme\(null\);\s*setLive\(null\);\s*full = null;/);
   // A web page has no row of its own in the view's body.
   assert.doesNotMatch(css, /\.dla-html[^{,]*\.dla-seg/, "no .dla-seg rule of an HTML file's own");
-  assert.match(c, /<div class="dla dla-html" data-placement=\{props\.placement\}>/);
+  assert.match(c, /<div class="dla dla-html" data-placement=\{props\.placement\} ref=\{wheels\} onKeyDown=\{onKey\}>/);
   assert.doesNotMatch(css, /\.dla-html-live[^{]*\.vfull\{/, "full screen untouched");
 });
 

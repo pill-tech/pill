@@ -605,6 +605,8 @@ impl Line {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_members_own_store_reaches_his_devices_alone_and_is_read_by_its_view_alone_s5a() {
     let t0 = 1_900_000_000_000;
+    // Each member pairs a device of theirs from the command line.
+    demo_seats();
     let scratch = Scratch::new("sidebar-pages-s5a");
     let data = scratch.dir.join("hub");
     std::fs::create_dir_all(&data).unwrap();
@@ -1093,6 +1095,8 @@ impl Line {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_members_sign_ins_are_theirs_alone_and_a_sealed_view_uses_its_own_s5b() {
     let t0 = 1_900_000_000_000;
+    // Each member pairs a device of theirs from the command line.
+    demo_seats();
     let scratch = Scratch::new("sidebar-pages-s5b");
     let data = scratch.dir.join("hub");
     std::fs::create_dir_all(&data).unwrap();

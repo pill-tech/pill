@@ -16,6 +16,7 @@
 
 use pill_proto::command::*;
 use pill_proto::*;
+use rusqlite::OptionalExtension;
 use serde_json::json;
 
 use super::sight::Viewer;
@@ -1375,6 +1376,10 @@ pub(crate) fn names_chosen_id(command: &Command) -> bool {
         | Command::SecretSave(_)
         | Command::SecretDelete(_)
         | Command::SecretSetPolicy(_)
+        | Command::SecretStore(_)
+        | Command::SecretRestoreVersion(_)
+        | Command::SecretSetOwner(_)
+        | Command::HubVaultPolicyFirst(_)
         | Command::SecretIntakeLink(_)
         | Command::SecretTotpCode(_)
         | Command::SecretCardFill(_)
@@ -4069,8 +4074,9 @@ fn role_rows_seen_in(ctx: &Ctx, row: &Thread, mine: &Reaching, picks_up: Option<
 /// fallbacks, what it may use and pick up), with every row that role
 /// names seen first, and a role's removal (`setup::role_remove_checked`:
 /// never a built-in role, a project's hive or workhorse, or one with
-/// threads, a gate or items), and a project's repositories as written
-/// (`project::repos_ok`: no key in an address). Nothing is written;
+/// threads, a gate or items), a project's repositories as written
+/// (`project::repos_ok`: no key in an address), and a member's own screens
+/// ([`ui_prefs_checked`]). Nothing is written;
 /// anything else is checked by his yes, as before.
 fn proposal_checked(ctx: &Ctx, row: &Thread, mine: &Reaching, command: &Command, directed: bool) -> R<()> {
     match command {
@@ -4116,7 +4122,11 @@ fn proposal_checked(ctx: &Ctx, row: &Thread, mine: &Reaching, command: &Command,
         // (no project, an integration not connected or off, a profile not
         // there, a host or host key not one) is refused now, never asked.
         Command::AgentNodeAttach(a) => super::places::agent_node_checked(ctx, a, &row.id).map(|_| ()),
+        // A size its provider does not have, or a number past its own: only
+        // of a provider the thread reaches, never told of another.
+        Command::SandboxProviderUpdate(a) => super::places::linux_sizing_checked(ctx, mine, a),
         Command::NodeSetSkills(a) => super::upkeep::node_set_skills_checked(a),
+        Command::MemberSetUiPrefs(a) => ui_prefs_checked(ctx, row, a),
         Command::NodeSetMcpServers(a) => super::upkeep::node_set_mcp_servers_checked(a),
         // A speed is the member's alone to pick (`run::may_choose_speed`):
         // never one a thread names, asked (the ask shows the model alone)
@@ -4125,6 +4135,94 @@ fn proposal_checked(ctx: &Ctx, row: &Thread, mine: &Reaching, command: &Command,
         Command::WorkspaceSetAssistantModel(a) if a.speed.as_deref().is_some_and(super::run::non_standard_speed) => no(Rejected::MembersOnly { command: "workspace.set_assistant_model".into() }),
         _ => Ok(()),
     }
+}
+
+/// Whose screens a change `row` asks for would be of: the member's whose
+/// word its turn carries; with no word it is asked of whoever answers, so
+/// any member's.
+pub(super) fn screens_of(ctx: &Ctx, row: &Thread) -> R<Vec<Member>> {
+    Ok(match super::direct::told(ctx, row)? {
+        Some(auth) => vec![ctx.need::<Member>(auth.member.as_str())?],
+        None => ctx.list::<Member>("revoked = 0", &[])?,
+    })
+}
+
+/// A change of a member's own screens, refused before it is asked where
+/// his yes would refuse it (a color that is none, a theme that is not
+/// there), weighed over what he has set: refused only where the yes of none
+/// it may be asked of ([`screens_of`]) could apply it.
+fn ui_prefs_checked(ctx: &Ctx, row: &Thread, a: &pill_proto::ui_prefs::MemberSetUiPrefs) -> R<()> {
+    let members = screens_of(ctx, row)?;
+    let mut why = None;
+    for member in &members {
+        match pill_proto::ui_prefs::apply_patch(member.ui_prefs.as_ref(), a) {
+            Ok(_) => return Ok(()),
+            Err(reason) => why = why.or(Some(reason)),
+        }
+    }
+    why.map_or(Ok(()), invalid)
+}
+
+/// In an ask's `setting.asked`: the members' own themes it said a yes would
+/// delete or overwrite, by whose they are, each by its mark ([`theme_mark`]).
+/// Never shown: the ask itself may name none (a contact's conversation).
+const THEMES_SAID: &str = "themes";
+
+/// A theme as it is, whole: its name alone would not tell one repainted
+/// since.
+fn theme_mark(theme: &CustomTheme) -> String {
+    sha256_hex(&serde_json::to_vec(theme).unwrap_or_default())
+}
+
+/// What [`THEMES_SAID`] keeps for a change `row` asks for: of the members
+/// whose themes its words say ([`screens_of`]), those who would lose any.
+/// None for one that loses nobody any.
+fn themes_said(ctx: &Ctx, row: &Thread, command: &Command) -> R<Option<serde_json::Value>> {
+    let Command::MemberSetUiPrefs(a) = command else { return Ok(None) };
+    let mut said = serde_json::Map::new();
+    for member in screens_of(ctx, row)? {
+        let (removed, changed) = super::plain::themes_lost(&member, a);
+        let marks: Vec<String> = removed.into_iter().chain(changed).map(theme_mark).collect();
+        if !marks.is_empty() {
+            said.insert(member.id.to_string(), json!(marks));
+        }
+    }
+    Ok((!said.is_empty()).then(|| said.into()))
+}
+
+/// Whether a yes to a change of the screens of `member`, who gives it, would
+/// delete or overwrite a theme of his own the ask did not say of him, as it
+/// is now: one he made or edited since, or any of his where it said only
+/// another member's. Weighed theme by theme, never by his row's revision,
+/// which what he reads moves too. With nothing kept of what it said (asked
+/// before that was kept, or its `setting.asked` compacted away) it said none.
+fn themes_unread(ctx: &Ctx, ask: &Ask, member: Option<&MemberId>, a: &pill_proto::ui_prefs::MemberSetUiPrefs) -> R<bool> {
+    let Some(member) = member else { return Ok(false) };
+    let Some(row) = ctx.get::<Member>(member.as_str())? else { return Ok(false) };
+    let (removed, changed) = super::plain::themes_lost(&row, a);
+    if removed.is_empty() && changed.is_empty() {
+        return Ok(false);
+    }
+    let detail: Option<String> = match asking_thread(ask) {
+        Some(thread) => ctx
+            .conn
+            .prepare_cached("SELECT detail FROM events WHERE row_kind = ? AND row_id = ? AND kind = ? AND json_extract(detail, '$.ask') = ? ORDER BY seq DESC LIMIT 1")?
+            .query_row(rusqlite::params![RowKind::Thread.as_str(), thread.as_str(), EventKind::SettingAsked.as_str(), ask.id.as_str()], |r| r.get(0))
+            .optional()?,
+        None => None,
+    };
+    let detail: serde_json::Value = detail.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+    let said = detail[THEMES_SAID][member.as_str()].as_array().cloned().unwrap_or_default();
+    Ok(removed.into_iter().chain(changed).any(|theme| !said.contains(&json!(theme_mark(theme)))))
+}
+
+/// A change of a member's screens whose yes would take a theme of his own
+/// the ask never said ([`themes_unread`]): not made, and his screens left as
+/// they are. The thread is told no theme's name: it may be a contact's.
+fn themes_lapsed(ctx: &mut Ctx, ask: &mut Ask, at: usize) -> R<()> {
+    let note = "Your custom themes are not as they were when this was asked, so the change was not made. The thread will propose it again if it still applies.";
+    let told = "Your change to how the member's screens look was not made: it would have deleted or replaced a custom theme your request did not say. If your change still applies, propose it anew with member_set_ui_prefs, from the custom themes as they are now.".to_owned();
+    lapsed(ctx, ask, at, note, told, "themes-lapsed")
 }
 
 /// Whether a setting's ask title names the project it is in already
@@ -4390,6 +4488,15 @@ fn directed_allows(ctx: &Ctx, row: &Thread, command: &Command) -> R<bool> {
         return Ok(false);
     }
     if !super::containment::allows(ctx, row, command)? {
+        return Ok(false);
+    }
+    // Nor is the hub opened to the outside on it, or moved.
+    if pill_proto::opens_or_moves_hub(command) {
+        return Ok(false);
+    }
+    // Nor is the last paired device revoked on it: he is asked, and answers
+    // from that device.
+    if super::pairing::revokes_last_device(ctx, std::iter::once(command), None)? {
         return Ok(false);
     }
     match command {
@@ -5014,6 +5121,14 @@ pub(crate) fn by_thread(ctx: &mut Ctx, command: &Command) -> R<Output> {
     // yes sees it.
     let on_his_word = directed.is_some() || (matches!(command, Command::ProjectCreate(_)) && super::direct::effective_direct_auth(ctx, &row)?.is_some());
     proposal_checked(ctx, &row, &mine, command, on_his_word)?;
+    // A sandbox provider's Linux ceilings proposed as they are already:
+    // skipped, never asked. Only of a provider the thread reaches; any other
+    // is asked about, as one not there is.
+    if let Command::SandboxProviderUpdate(a) = command {
+        if super::places::linux_sizing_is_so(ctx, &mine, a)? {
+            return Ok(Output::Skipped { reason: "it is set that way already".into() });
+        }
+    }
     let at_workspace = project.is_none();
     let workspace_ok = pill_proto::turn_applies_at_workspace(command.name()) && !mine.sealed();
     // The hard floor (`pill_proto::hard_floor_always_asked`) is asked of
@@ -5031,7 +5146,8 @@ pub(crate) fn by_thread(ctx: &mut Ctx, command: &Command) -> R<Output> {
         || uncovered
         || each_command;
     // On the member's own turn alone: not one that let go of his word, nor
-    // one a routine, a peer or a parent steered since.
+    // one a routine, a peer or a parent steered since, nor one that goes back
+    // to the hub's local key alone.
     let asked_by = super::direct::members_own_turn(ctx, &row)?;
     let in_scope = match (&project, &row.project) {
         (Some(project), Some(own)) => project == own,
@@ -5202,13 +5318,14 @@ pub(crate) fn by_thread(ctx: &mut Ctx, command: &Command) -> R<Output> {
         brief: Default::default(),
         blocks: Vec::new(),
     };
+    let themes = themes_said(ctx, &row, command)?;
     let out = super::ask::raise_checked(ctx, &raise)?;
     if let Output::Raised { ask } = &out {
-        ctx.emit(
-            EventKind::SettingAsked,
-            ctx::row_ref(&row),
-            json!({ "command": command.name(), "by": Actor::Thread { thread: thread.clone() }, "role": row.role, "ask": ask.id }),
-        );
+        let mut detail = json!({ "command": command.name(), "by": Actor::Thread { thread: thread.clone() }, "role": row.role, "ask": ask.id });
+        if let Some(themes) = themes {
+            detail[THEMES_SAID] = themes;
+        }
+        ctx.emit(EventKind::SettingAsked, ctx::row_ref(&row), detail);
     }
     Ok(out)
 }
@@ -5943,7 +6060,9 @@ fn retention_text(retention: &pill_proto::storage::NodeRetentionSettings) -> Str
     parts.join(" · ")
 }
 
-/// Where runs start, in words for the member's ask.
+/// Where runs start, in words for the member's ask. The thread raising it
+/// reads it back, so a sandbox provider its work is outside the reach of is
+/// said as one that is not there is (`plain::sandbox_provider_name`).
 pub(crate) fn target_text(ctx: &Ctx, target: Option<&pill_proto::targets::ExecTarget>) -> R<String> {
     use pill_proto::targets::ExecTarget;
     let node = |id: &NodeId| -> R<String> { Ok(ctx.get::<Node>(id.as_str())?.map(|n| n.name).unwrap_or_else(|| "a machine".into())) };
@@ -5952,19 +6071,17 @@ pub(crate) fn target_text(ctx: &Ctx, target: Option<&pill_proto::targets::ExecTa
         Some(ExecTarget::Vm { node: id }) => format!("The Isolated VM on {}", node(id)?),
         Some(ExecTarget::Node { node: id }) => format!("{}, directly", node(id)?),
         Some(ExecTarget::Sandbox { provider }) => {
-            let named = ctx
-                .get::<Workspace>(WORKSPACE_KEY)?
-                .and_then(|w| w.sandbox_providers.into_iter().find(|p| &p.id == provider).map(|p| p.name))
-                .unwrap_or_else(|| "a provider's".into());
+            let sight = super::plain::sight_of(ctx)?;
+            let named = super::plain::sandbox_provider_name(ctx, provider.as_str(), sight.as_ref())?.unwrap_or_else(|| "a provider's".into());
             format!("A {named} sandbox")
         }
         Some(ExecTarget::SandboxAuto) => "A sandbox, from each provider that runs threads in turn".to_owned(),
         Some(ExecTarget::SandboxChain { providers }) => {
-            let ws = ctx.get::<Workspace>(WORKSPACE_KEY)?;
-            let names: Vec<String> = providers
+            let sight = super::plain::sight_of(ctx)?;
+            let names = providers
                 .iter()
-                .map(|id| ws.as_ref().and_then(|w| w.sandbox_providers.iter().find(|p| &p.id == id)).map(|p| p.name.clone()).unwrap_or_else(|| "a provider".into()))
-                .collect();
+                .map(|id| Ok(super::plain::sandbox_provider_name(ctx, id.as_str(), sight.as_ref())?.unwrap_or_else(|| "a provider".into())))
+                .collect::<R<Vec<String>>>()?;
             format!("A sandbox: {}", names.join(", else "))
         }
     })
@@ -6221,6 +6338,23 @@ fn answered_one(ctx: &mut Ctx, ask: &mut Ask, at: usize, bundle: bool) -> R<()> 
             Err(other) => return Err(other),
         }
     }
+    // A sandbox provider's Linux ceilings, asked while they were as the ask
+    // shows them: if they have moved since (the member in Settings, another
+    // ask's yes) or the provider is gone, the yes would set what he never
+    // read. Ahead of the hub's part, which would send it all the same: the
+    // yes is spent, so the hub finishes nothing.
+    if let Command::SandboxProviderUpdate(a) = &command {
+        if let Some(name) = sandbox_sizing_drifted(ctx, ask, at, a)? {
+            // Whose doing the lapse is (invariant 9), as for a refusal above.
+            let previous = ctx.acting_for.clone();
+            if previous.is_none() {
+                ctx.acting_for = answered_routine(ctx, ask)?;
+            }
+            let lapsed = sandbox_sizing_lapsed(ctx, ask, at, name.as_deref());
+            ctx.acting_for = previous;
+            return lapsed;
+        }
+    }
     // What needs the hub as well is left for it: it sends the command
     // again as this member, through the way in his own goes (a token is
     // minted for him alone, a sandbox stopped, a line cut), and marks the
@@ -6303,6 +6437,15 @@ fn apply_answered(ctx: &mut Ctx, ask: &mut Ask, at: usize, command: Command, mem
     if let (Command::DictationSetTranscription(_), false) = (&command, prechecked) {
         if dictation_drifted(ctx, &ask.parts[at].spec)? {
             return dictation_lapsed(ctx, ask, at);
+        }
+    }
+    // A list of the member's own themes, asked while he had those the ask
+    // says it deletes or overwrites: if his yes would take one it never
+    // said, the ask is closed, he is told why, and the thread told to
+    // propose it anew.
+    if let Command::MemberSetUiPrefs(update) = &command {
+        if themes_unread(ctx, ask, member.as_ref(), update)? {
+            return themes_lapsed(ctx, ask, at);
         }
     }
     // A change to a routine's programs, asked while they were as the ask
@@ -6798,6 +6941,67 @@ fn dictation_lapsed(ctx: &mut Ctx, ask: &mut Ask, at: usize) -> R<()> {
     lapsed(ctx, ask, at, note, told, "dictation-lapsed")
 }
 
+/// Whether the sandbox provider's Linux ceilings a part asks to change are,
+/// in `workspace`, no longer as the part showed them when asked
+/// (`plain::job_ceilings_moved`), or the provider is gone: a yes to it would
+/// set what the member never read. False for a part that changes none.
+///
+/// A part with no `before` was raised of a provider not there or out of the
+/// thread's reach, and described nothing: never read as moved, so the yes
+/// goes on as it does for one not there and tells the thread nothing.
+///
+/// Read as the record takes the yes ([`sandbox_sizing_drifted`]), and again
+/// by the hub as it finishes it, which may be long after. Never of a yes the
+/// record already did: its own change would read as one since.
+pub fn sandbox_sizing_moved(workspace: &Workspace, spec: &PartSpec) -> bool {
+    let (PartSpec::Change { before, after, .. }, Some(Command::SandboxProviderUpdate(a))) = (spec, change(spec)) else { return false };
+    if !a.sets_linux_sizing() || before.is_empty() {
+        return false;
+    }
+    workspace.sandbox_providers.iter().find(|p| p.id == a.provider).is_none_or(|provider| super::plain::job_ceilings_moved(provider, a, before, after))
+}
+
+/// Whether the yes to the part at `at` came after the ceilings it changes
+/// moved ([`sandbox_sizing_moved`]). None: it did not. Moved, it holds the
+/// provider's name where the thread that asked may still be told it, and
+/// none where it is gone or kept from that thread since, so the two read
+/// alike.
+fn sandbox_sizing_drifted(ctx: &Ctx, ask: &Ask, at: usize, a: &SandboxProviderUpdate) -> R<Option<Option<String>>> {
+    let Some(workspace) = ctx.get::<Workspace>(WORKSPACE_KEY)? else { return Ok(None) };
+    if !sandbox_sizing_moved(&workspace, &ask.parts[at].spec) {
+        return Ok(None);
+    }
+    let Some(provider) = workspace.sandbox_providers.into_iter().find(|p| p.id == a.provider) else { return Ok(Some(None)) };
+    let seen = match asking_thread(ask) {
+        Some(asker) => match ctx.get::<Thread>(asker.as_str())? {
+            Some(row) => pill_proto::targets::provider_covers(Some(&super::reach::reaching(ctx, &row)?), &provider),
+            None => false,
+        },
+        None => true,
+    };
+    let name = provider.name.trim();
+    Ok(Some((seen && !name.is_empty()).then(|| name.to_owned())))
+}
+
+/// A sandbox provider's Linux ceilings whose yes came after they moved
+/// ([`sandbox_sizing_drifted`]): not set, and left as they are now. The
+/// member is told why, and the thread that asked to read them again and
+/// propose anew. Both name the provider only by `name`: the ask's note is
+/// the thread's to read too.
+fn sandbox_sizing_lapsed(ctx: &mut Ctx, ask: &mut Ask, at: usize, name: Option<&str>) -> R<()> {
+    let (note, told) = match name {
+        Some(name) => (
+            format!("The job size limits of {name} changed after this was asked, so the change was not made. The thread will propose it again if it still applies."),
+            format!("Your change to the max job size of \"{name}\" was not made: its job size limits changed after you proposed it. Read them again and, if your change still applies, propose it anew with sandbox_provider_update."),
+        ),
+        None => (
+            "The sandbox provider was changed or removed after this was asked, so the change was not made. The thread will propose it again if it still applies.".to_owned(),
+            "Your change to a sandbox provider's max job size was not made: the provider was changed or removed after you proposed it. Read your sandbox providers again and, if your change still applies, propose it anew with sandbox_provider_update.".to_owned(),
+        ),
+    };
+    lapsed(ctx, ask, at, &note, told, "sandbox-sizing-lapsed")
+}
+
 fn routine_update_lapsed(ctx: &mut Ctx, ask: &mut Ask, at: usize, name: Option<&str>) -> R<()> {
     let (note, told) = match name {
         Some(name) => (
@@ -6879,6 +7083,7 @@ fn lapsed(ctx: &mut Ctx, ask: &mut Ask, at: usize, note: &str, told: String, key
         job_ended: Vec::new(),
         execution_target: None,
         directed_by: None,
+        local_key: super::direct::by_local_key(ctx)?,
         attached: Some(false),
     };
     row.queued.push(message.clone());
@@ -7242,6 +7447,410 @@ mod tests {
         assert!(matches!(mark, Command::RuleMark(_)), "{mark:?}");
         assert!(always_asked(&mark));
         assert!(!pill_proto::hard_floor_always_asked(&mark));
+    }
+
+    /// A thread's proposal of a sandbox provider's Linux ceilings is checked
+    /// against what the provider has before the member is asked, and what is
+    /// asked says the ceiling as it is. Of a provider the thread's work does
+    /// not reach, or one not there, nothing is said and nothing refused: the
+    /// two are asked alike, so neither tells the thread a provider is there.
+    #[test]
+    fn a_proposed_job_ceiling_is_checked_only_for_a_provider_the_thread_reaches() {
+        use crate::RecordStore;
+        let mut store = crate::SqliteStore::in_memory().unwrap();
+        let owner = store.init("A workspace", "The owner", 1).unwrap();
+        let mut n = 0;
+        let mut send = |store: &mut crate::SqliteStore, actor: &Actor, name: &str, args: Value| {
+            n += 1;
+            let command: Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap();
+            store.apply(&Envelope::new(format!("c{n}"), actor.clone(), command), 1).map(|applied| applied.output)
+        };
+        let member = Actor::Member { member: owner };
+        let made = |out: Result<Output, Rejected>| match out {
+            Ok(Output::Created { row }) => row.id,
+            other => panic!("{other:?}"),
+        };
+        let said = |out: Result<Output, Rejected>| match out {
+            Ok(Output::Raised { ask }) => match &ask.parts[0].spec {
+                PartSpec::Change { before, after, .. } => (before.clone(), after.clone()),
+                other => panic!("{other:?}"),
+            },
+            other => panic!("not asked: {other:?}"),
+        };
+        let compartment = made(send(&mut store, &member, "compartment.create", json!({ "name": "Clients", "sealed": true })));
+        let client = made(send(&mut store, &member, "project.create", json!({ "name": "Client A" })));
+        send(&mut store, &member, "project.set_compartment", json!({ "project": client, "compartment": compartment })).unwrap();
+        let office = made(send(&mut store, &member, "project.create", json!({ "name": "Office" })));
+        let inside = Actor::Thread { thread: made(send(&mut store, &member, "thread.create", json!({ "project": client, "title": "Client notes" }))).parse().unwrap() };
+        let outside = Actor::Thread { thread: made(send(&mut store, &member, "thread.create", json!({ "project": office, "title": "Office notes" }))).parse().unwrap() };
+        send(&mut store, &member, "sandbox_provider.add", json!({ "kind": "integrated", "plugin": "modal.com", "name": "Secret Modal" })).unwrap();
+        let provider = store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers[0].id.clone();
+        send(&mut store, &member, "reach.set", json!({ "target": { "kind": "sandbox_provider", "provider": provider }, "reach": { "projects": { "kind": "only", "projects": [client] }, "threads": { "kind": "none" } }, "force": true })).unwrap();
+        let absent = "sbx_01JD0000000000000000000000";
+        let with = |provider: &str, args: &Value| {
+            let mut args = args.clone();
+            args["provider"] = json!(provider);
+            args
+        };
+
+        let wrong = [
+            (json!({ "max_size": "huge" }), "has no size `huge`"),
+            (json!({ "max_vcpu": 64 }), "at most 16"),
+            (json!({ "max_ram_gb": 64, "use_for_heavy_jobs": true }), "at most 32"),
+        ];
+        for (args, why) in &wrong {
+            // Reached: refused now, as the member's yes would be.
+            match send(&mut store, &inside, "sandbox_provider.update", with(provider.as_str(), args)) {
+                Err(Rejected::Invalid { reason }) => assert!(reason.contains(why), "{args}: {reason}"),
+                other => panic!("{args}: {other:?}"),
+            }
+            // Not reached, and not there: asked, in the same words.
+            let walled = said(send(&mut store, &outside, "sandbox_provider.update", with(provider.as_str(), args)));
+            let missing = said(send(&mut store, &outside, "sandbox_provider.update", with(absent, args)));
+            assert_eq!(walled, missing, "{args}");
+            assert_eq!(walled.0, "", "{args}: a provider past the wall is described");
+            assert!(!walled.1.contains("after this"), "{args}: {}", walled.1);
+            for told in ["Secret Modal", "modal.com", "2c/4G", "16", "xlarge"] {
+                assert!(!walled.1.contains(told), "{args}: `{told}` told past the wall: {}", walled.1);
+            }
+        }
+
+        // One it has: asked, with the ceiling now beside it; a change of
+        // anything else says what it did.
+        let (before, after) = said(send(&mut store, &inside, "sandbox_provider.update", with(provider.as_str(), &json!({ "max_size": " xlarge ", "max_vcpu": 0 }))));
+        assert_eq!(before, "name Secret Modal, plugin modal.com, max job size default · 2c/4G");
+        assert!(after.contains("Max job size: xlarge") && after.contains("Max vCPU: default"), "{after}");
+        assert!(after.ends_with("; Max job size after this: xlarge · 8c/16G"), "{after}");
+        let (before, _) = said(send(&mut store, &inside, "sandbox_provider.update", with(provider.as_str(), &json!({ "use_for_heavy_jobs": true }))));
+        assert_eq!(before, "name Secret Modal, plugin modal.com");
+        let row = store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers[0].clone();
+        assert!(row.sizing.is_empty() && !row.use_for_heavy_jobs, "nothing changed before his yes: {row:?}");
+    }
+
+    /// A sandbox provider ("Secret Builds", `default · 4c/8G`) that a sealed
+    /// project's work alone reaches: a thread inside it, and one outside.
+    struct Sizing {
+        store: crate::SqliteStore,
+        member: Actor,
+        inside: Actor,
+        outside: Actor,
+        provider: String,
+        office: String,
+        n: u32,
+    }
+
+    /// An id no sandbox provider has.
+    const NO_PROVIDER: &str = "sbx_01JD0000000000000000000000";
+
+    impl Sizing {
+        fn new() -> Self {
+            let mut store = crate::SqliteStore::in_memory().unwrap();
+            let member = Actor::Member { member: store.init("A workspace", "The owner", 1).unwrap() };
+            let mut s = Sizing { store, inside: member.clone(), outside: member.clone(), member, provider: String::new(), office: String::new(), n: 0 };
+            let compartment = s.made("compartment.create", json!({ "name": "Clients", "sealed": true }));
+            let client = s.made("project.create", json!({ "name": "Client A" }));
+            s.set("project.set_compartment", json!({ "project": client, "compartment": compartment }));
+            s.office = s.made("project.create", json!({ "name": "Office" }));
+            s.inside = Actor::Thread { thread: s.made("thread.create", json!({ "project": client, "title": "Client notes" })).parse().unwrap() };
+            let office = s.office.clone();
+            s.outside = Actor::Thread { thread: s.made("thread.create", json!({ "project": office, "title": "Office notes" })).parse().unwrap() };
+            s.set("sandbox_provider.add", json!({ "kind": "integrated", "plugin": "instabox.sh", "name": "Secret Builds" }));
+            s.provider = s.row().expect("the provider").id.to_string();
+            s.reached_by(&client);
+            s
+        }
+
+        fn send(&mut self, actor: &Actor, name: &str, args: Value) -> Result<Output, Rejected> {
+            use crate::RecordStore;
+            self.n += 1;
+            let command: Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap();
+            self.store.apply(&Envelope::new(format!("c{}", self.n), actor.clone(), command), 1).map(|applied| applied.output)
+        }
+
+        fn set(&mut self, name: &str, args: Value) -> Output {
+            let member = self.member.clone();
+            self.send(&member, name, args).unwrap_or_else(|why| panic!("{name}: {why:?}"))
+        }
+
+        fn made(&mut self, name: &str, args: Value) -> String {
+            match self.set(name, args) {
+                Output::Created { row } => row.id,
+                other => panic!("{name}: {other:?}"),
+            }
+        }
+
+        /// The provider as it is; none once removed.
+        fn row(&self) -> Option<SandboxProvider> {
+            self.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers.into_iter().next()
+        }
+
+        /// Only `project`'s work reaches the provider.
+        fn reached_by(&mut self, project: &str) {
+            let target = json!({ "kind": "sandbox_provider", "provider": self.provider });
+            self.set("reach.set", json!({ "target": target, "reach": { "projects": { "kind": "only", "projects": [project] }, "threads": { "kind": "none" } }, "force": true }));
+        }
+
+        fn update(&mut self, actor: &Actor, provider: &str, args: &Value) -> Result<Output, Rejected> {
+            let mut args = args.clone();
+            args["provider"] = json!(provider);
+            self.send(actor, "sandbox_provider.update", args)
+        }
+
+        /// The member's own change of the provider, in Settings.
+        fn settings(&mut self, args: Value) {
+            let (member, provider) = (self.member.clone(), self.provider.clone());
+            self.update(&member, &provider, &args).unwrap_or_else(|why| panic!("{args}: {why:?}"));
+        }
+
+        /// `args` proposed by `actor`: the ask it raised.
+        fn asks(&mut self, actor: &Actor, provider: &str, args: Value) -> Ask {
+            match self.update(actor, provider, &args) {
+                Ok(Output::Raised { ask }) => *ask,
+                other => panic!("{args}: not asked: {other:?}"),
+            }
+        }
+
+        /// The member's yes to `ask`, and the ask as it is after it.
+        fn yes(&mut self, ask: &Ask) -> Ask {
+            self.set("ask.answer", json!({ "ask": ask.id, "part": ask.parts[0].id, "value": { "kind": "yes" }, "through": "web" }));
+            self.store.find::<Ask>(ask.id.as_str()).unwrap().expect("the ask")
+        }
+
+        /// What `actor`'s thread was told of a change not made.
+        fn told(&self, actor: &Actor) -> Vec<String> {
+            let thread = actor.thread().expect("a thread");
+            let row = self.store.find::<Thread>(thread.as_str()).unwrap().expect("the thread");
+            row.queued.into_iter().map(|m| m.text).filter(|t| t.contains("was not made")).collect()
+        }
+
+        /// `ask` lapsed on its yes: withdrawn with the yes spent, so the hub
+        /// finishes nothing of it. The member's note, and what the thread
+        /// that asked was told.
+        fn lapsed(&self, ask: &Ask, asker: &Actor) -> (String, String) {
+            assert_eq!(ask.state, AskState::Withdrawn, "{ask:?}");
+            assert!(ask.parts[0].answer.as_ref().is_some_and(|given| given.used.is_some()), "the yes is spent: {ask:?}");
+            (ask.withdrawn.as_ref().expect("why").note.clone(), self.told(asker).last().expect("the thread is told").clone())
+        }
+
+        /// `ask` did not lapse on its yes: left for the hub to finish.
+        fn left_to_the_hub(&self, ask: &Ask, asker: &Actor, what: &str) {
+            assert_ne!(ask.state, AskState::Withdrawn, "{what}: {ask:?}");
+            assert!(ask.parts[0].answer.as_ref().is_some_and(|given| given.used.is_none()), "{what}: {ask:?}");
+            assert!(self.told(asker).is_empty(), "{what}: {:?}", self.told(asker));
+        }
+    }
+
+    /// The member's yes to a sandbox provider's Linux ceilings is held to
+    /// what the ask showed him: moved since, in Settings or by another ask's
+    /// yes, the change is not made and both sides are told why. That reads
+    /// what the change would come to as well: numbers set under a smaller
+    /// size leave what holds now as it was, and clearing the size then lets
+    /// them hold. Anything else of the provider changed since, or a ceiling
+    /// put back as it was, lapses nothing.
+    #[test]
+    fn a_job_ceilings_yes_lapses_once_the_ceilings_moved() {
+        for (what, was, proposed, since, moved) in [
+            ("a size set", None, json!({ "max_size": "xlarge" }), vec![json!({ "max_size": "large" })], true),
+            ("the same size set", None, json!({ "max_size": "xlarge" }), vec![json!({ "max_size": "xlarge" })], true),
+            ("numbers set under the size", Some(json!({ "max_size": "small" })), json!({ "max_size": "" }), vec![json!({ "max_vcpu": 16, "max_ram_gb": 32 })], true),
+            ("other fields", None, json!({ "max_size": "xlarge" }), vec![json!({ "max_jobs": 4, "use_for_heavy_jobs": true, "name": "Bench" })], false),
+            ("put back", None, json!({ "max_size": "xlarge" }), vec![json!({ "max_size": "large" }), json!({ "max_size": "" })], false),
+            ("nothing", None, json!({ "max_size": "xlarge" }), vec![], false),
+        ] {
+            let mut s = Sizing::new();
+            if let Some(was) = was {
+                s.settings(was);
+            }
+            let (inside, provider) = (s.inside.clone(), s.provider.clone());
+            let ask = s.asks(&inside, &provider, proposed);
+            let held = s.row().unwrap().max_job_words();
+            for change in since {
+                s.settings(change);
+            }
+            let now = s.row().unwrap();
+            if what == "numbers set under the size" {
+                assert_eq!(now.max_job_words(), held, "the premise: what holds now is as it was");
+            }
+            let ask = s.yes(&ask);
+            if moved {
+                let (note, told) = s.lapsed(&ask, &inside);
+                assert_eq!(note, "The job size limits of Secret Builds changed after this was asked, so the change was not made. The thread will propose it again if it still applies.", "{what}");
+                assert_eq!(
+                    told,
+                    "Your change to the max job size of \"Secret Builds\" was not made: its job size limits changed after you proposed it. Read them again and, if your change still applies, propose it anew with sandbox_provider_update.",
+                    "{what}"
+                );
+            } else {
+                s.left_to_the_hub(&ask, &inside, what);
+            }
+            assert_eq!(s.row().unwrap(), now, "{what}: the record sets nothing on the yes");
+        }
+    }
+
+    /// Two asks raised on the same ceilings: the first, done by the hub on
+    /// the member's yes, moves them, so the second's yes lapses.
+    #[test]
+    fn a_job_ceilings_yes_lapses_once_another_asks_was_done() {
+        let mut s = Sizing::new();
+        let (inside, provider) = (s.inside.clone(), s.provider.clone());
+        let first = s.asks(&inside, &provider, json!({ "max_size": "xlarge" }));
+        let second = s.asks(&inside, &provider, json!({ "max_vcpu": 12, "use_for_heavy_jobs": true }));
+        let first = s.yes(&first);
+        s.left_to_the_hub(&first, &inside, "the first");
+        // As the hub sends it again, as him.
+        s.settings(json!({ "max_size": "xlarge" }));
+        let second = s.yes(&second);
+        s.lapsed(&second, &inside);
+        let now = s.row().unwrap();
+        assert_eq!((now.sizing.max_size.as_deref(), now.sizing.max_vcpu, now.use_for_heavy_jobs), (Some("xlarge"), None, false), "nothing of the second");
+    }
+
+    /// A provider removed since, and one moved and then kept from the thread
+    /// that asked, lapse in the same words, in the ask's note (the thread's
+    /// to read) as in what it is told: neither names the provider. Kept from
+    /// the thread with its ceilings as they were, nothing lapsed.
+    #[test]
+    fn a_lapsed_job_ceilings_ask_never_names_a_provider_the_thread_no_longer_reaches() {
+        let lapsed = |since: &dyn Fn(&mut Sizing)| {
+            let mut s = Sizing::new();
+            let (inside, provider) = (s.inside.clone(), s.provider.clone());
+            let ask = s.asks(&inside, &provider, json!({ "max_size": "xlarge" }));
+            since(&mut s);
+            let ask = s.yes(&ask);
+            let updates: String = ask.updates.iter().map(|u| format!("{} {:?}", u.reason, u.summary)).collect();
+            assert!(!updates.contains("Secret Builds"), "{updates}");
+            s.lapsed(&ask, &inside)
+        };
+        let removed = lapsed(&|s| {
+            let provider = s.provider.clone();
+            s.set("sandbox_provider.remove", json!({ "provider": provider }));
+        });
+        let kept_from_it = lapsed(&|s| {
+            s.settings(json!({ "max_size": "large" }));
+            let office = s.office.clone();
+            s.reached_by(&office);
+        });
+        assert_eq!(removed, kept_from_it, "told apart");
+        for told in ["Secret Builds", "instabox", "large", "sbx_"] {
+            assert!(!removed.0.contains(told) && !removed.1.contains(told), "`{told}`: {removed:?}");
+        }
+
+        let mut s = Sizing::new();
+        let (inside, provider) = (s.inside.clone(), s.provider.clone());
+        let ask = s.asks(&inside, &provider, json!({ "max_size": "xlarge" }));
+        let office = s.office.clone();
+        s.reached_by(&office);
+        let ask = s.yes(&ask);
+        s.left_to_the_hub(&ask, &inside, "kept from it, unmoved");
+    }
+
+    /// A provider the thread did not reach when it asked was described to
+    /// nobody, so its ask never lapses, whatever moved since: it goes on to
+    /// the hub as one of a provider not there does.
+    #[test]
+    fn a_job_ceilings_ask_of_a_provider_never_described_does_not_lapse() {
+        let mut s = Sizing::new();
+        let (outside, provider) = (s.outside.clone(), s.provider.clone());
+        let walled = s.asks(&outside, &provider, json!({ "max_size": "xlarge" }));
+        let missing = s.asks(&outside, NO_PROVIDER, json!({ "max_size": "xlarge" }));
+        s.settings(json!({ "max_size": "large" }));
+        for (what, ask) in [("walled", walled), ("missing", missing)] {
+            let ask = s.yes(&ask);
+            s.left_to_the_hub(&ask, &outside, what);
+        }
+    }
+
+    /// A lapse is the doing of the routine whose run raised the ask
+    /// (invariant 9): what it writes says so, and the answer's own cause is
+    /// put back after it.
+    #[test]
+    fn a_job_ceilings_lapse_is_the_run_that_asked_its_doing() {
+        let mut s = Sizing::new();
+        let (inside, provider) = (s.inside.clone(), s.provider.clone());
+        let mut ask = s.asks(&inside, &provider, json!({ "max_size": "xlarge" }));
+        s.settings(json!({ "max_size": "large" }));
+        let routine: RoutineId = "rtn_01JD0000000000000000000000".parse().unwrap();
+        ask.from_routine = Some(routine.clone());
+        let member = s.member.clone();
+        let events = s
+            .store
+            .in_test_ctx(member, |ctx| {
+                answered_one(ctx, &mut ask, 0, false)?;
+                assert_eq!(ctx.acting_for, None, "put back");
+                Ok(ctx.events.iter().map(|e| (e.kind, e.detail["routine"].clone())).collect::<Vec<_>>())
+            })
+            .unwrap();
+        assert_eq!(ask.state, AskState::Withdrawn);
+        assert!(events.iter().any(|(kind, _)| *kind == EventKind::AskWithdrawn), "{events:?}");
+        assert!(events.iter().all(|(_, by)| *by == json!(routine)), "{events:?}");
+    }
+
+    /// Linux ceilings proposed as they are already are skipped, never asked
+    /// of the member: weighed as they are kept, so one that would only hold
+    /// once a smaller size is cleared is still asked, and so is anything
+    /// beside them. Of a provider the thread does not reach, or one not
+    /// there, nothing is skipped: the two are asked alike.
+    #[test]
+    fn job_ceilings_proposed_as_they_are_are_skipped_only_where_the_thread_reaches() {
+        let mut s = Sizing::new();
+        s.settings(json!({ "max_size": "small" }));
+        let (inside, outside, provider) = (s.inside.clone(), s.outside.clone(), s.provider.clone());
+        let as_it_is = [json!({ "max_size": "small" }), json!({ "max_size": " small " }), json!({ "max_vcpu": 0 }), json!({ "max_size": "small", "max_vcpu": 0, "max_ram_gb": 0 })];
+        for args in &as_it_is {
+            match s.update(&inside, &provider, args) {
+                Ok(Output::Skipped { reason }) => assert_eq!(reason, "it is set that way already", "{args}"),
+                other => panic!("{args}: {other:?}"),
+            }
+            let walled = s.asks(&outside, &provider, args.clone());
+            let missing = s.asks(&outside, NO_PROVIDER, args.clone());
+            let words = |ask: &Ask| match &ask.parts[0].spec {
+                PartSpec::Change { before, after, .. } => (ask.title.clone(), before.clone(), after.clone()),
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(words(&walled), words(&missing), "{args}: told apart");
+        }
+        // Held under the size, and kept all the same.
+        for args in [json!({ "max_vcpu": 16 }), json!({ "max_size": "small", "max_ram_gb": 32 })] {
+            s.asks(&inside, &provider, args);
+        }
+        // Beside anything else, even as that is already.
+        for (field, value) in [
+            ("name", json!("Secret Builds")),
+            ("credential", json!("builds-key")),
+            ("use_for_heavy_jobs", json!(false)),
+            ("max_jobs", json!(0)),
+            ("overflow", json!("never")),
+            ("overflow_wait_s", json!(90)),
+            ("daily_minutes", json!(0)),
+            ("monthly_minutes", json!(0)),
+        ] {
+            let mut args = json!({ "max_size": "small" });
+            args[field] = value;
+            s.asks(&inside, &provider, args);
+        }
+        // Nor beside what is never a thread's to send, weighed by itself:
+        // such a change is refused before it comes this far.
+        let thread = inside.thread().expect("a thread").clone();
+        let is_so = |s: &mut Sizing, more: Option<(&str, Value)>| {
+            let mut args = json!({ "provider": provider, "max_size": "small" });
+            if let Some((field, value)) = more {
+                args[field] = value;
+            }
+            let a: SandboxProviderUpdate = serde_json::from_value(args).unwrap();
+            s.store
+                .in_test_ctx(inside.clone(), |ctx| {
+                    let row: Thread = ctx.need(thread.as_str())?;
+                    let mine = super::super::reach::reaching(ctx, &row)?;
+                    super::super::places::linux_sizing_is_so(ctx, &mine, &a)
+                })
+                .unwrap()
+        };
+        assert!(is_so(&mut s, None), "the premise");
+        for (field, value) in [("key", json!("builds-key-0123456789")), ("allow_gpu", json!(false)), ("max_gpu", json!("")), ("allow_macos", json!(false))] {
+            assert!(!is_so(&mut s, Some((field, value))), "{field}");
+        }
+        // What it does not have is refused before it is weighed.
+        assert!(matches!(s.update(&inside, &provider, &json!({ "max_size": "huge" })), Err(Rejected::Invalid { .. })));
     }
 
     /// `hive_may_start` lets only a Hive thread of the asker's own project

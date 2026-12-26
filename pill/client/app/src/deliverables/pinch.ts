@@ -11,7 +11,10 @@
 //   - the iPad app (WKWebView with a Magic Keyboard's trackpad) gets neither: UIKit takes a trackpad's pinch for the web
 //     view's own zoom. The shell (`MainViewController.swift`, `TrackpadPinchBridge`) hands it to the element under the
 //     pointer as `pill:trackpad-pinch` (`phase` start, change or end, `scale` from the start, `clientX`/`clientY`), and
-//     keeps the web view's own zoom out of it once this listener cancels the event (`defaultPrevented`).
+//     keeps the web view's own zoom out of it once this listener cancels the event (`defaultPrevented`);
+//   - two fingers on a frame whose page this document never hears (a web page's Preview: an origin of its own) send it nothing. The phone and iPad apps hand those on as the same event, and only over a view that asks
+//     for it (`PINCH_FRAME_ATTR`): `MainViewController.swift` and Android's `FramePinchBridge.kt`. A picture's or a PDF's
+//     fingers are its own pointer events, never sent twice. A browser has no such shell: there the frame keeps them.
 //
 // A pinch zooms nothing until it has really changed size (`PINCH_DEAD_ZONE`): two fingers that only scroll or rest send
 // a pinch of scale 1 or so, and must not take a fitted file out of its fit. Past that it is followed all the way, back
@@ -23,6 +26,8 @@
 export const TRACKPAD_PINCH_EVENT = "pill:trackpad-pinch";
 /** Marks an element whose pinch is its own. */
 export const PINCH_ATTR = "data-pinch-zoom";
+/** Marks a view that holds a frame deaf to this document: the apps' shells hand it two fingers' pinch over the frame. */
+export const PINCH_FRAME_ATTR = "data-pinch-iframe";
 /** How far a Ctrl+wheel zooms a picture per pixel: a trackpad's pinch sends a few pixels an event, so this follows it. */
 export const PINCH_WHEEL_PER_PX = 0.01;
 /** The most one wheel event counts for: a mouse's notch (100px) is one step of about 1.28, never a jump. */

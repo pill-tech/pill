@@ -1,6 +1,7 @@
 // WayBench's anti-overfit lint: benchmark text must never leak into what the
 // agent is told. It fails when a distinctive word n-gram (6 words by default)
-// from a Track B or C scenario's member text appears in what the agent is
+// from a Track B or C scenario's member text, title or request (what the
+// extractor is told was asked for) appears in what the agent is
 // told: Pill's system prompt (`pill/crates/hub/src/prompt.rs`), its tool
 // docs (`hub/src/tools.rs`, and the command and read descriptions agents
 // read in `proto/src/command.rs` and `proto/src/reads.rs`), the View
@@ -241,8 +242,8 @@ export function lintOverfit({ texts = [], targets = [], n = DEFAULT_N, minConten
 }
 
 /**
- * Every member text of the loaded Track B and C scenarios (and private
- * held-out ones), the Foundations F5 suite's among them (`foundations:
+ * Every member text, title and request of the loaded Track B and C
+ * scenarios (and private held-out ones), the Foundations F5 suite's among them (`foundations:
  * false` leaves those out; a `registry` given is scanned as it is), and
  * every text WikiBench seeds (`wiki: false` leaves those out), as
  * `[{ id, text }]`.
@@ -254,7 +255,9 @@ export async function scenarioTexts({ registry = null, wiki = true, foundations 
   const out = [];
   for (const s of reg.all()) {
     if (s.track !== "B" && s.track !== "C") continue;
-    for (const text of s.prompts ?? []) out.push({ id: s.id, text });
+    const requests = [s.script?.request, ...(s.script?.sessions ?? []).flat().map((turn) => turn?.request)];
+    const texts = [...(s.prompts ?? []), s.title, s.script?.title, ...requests];
+    for (const text of new Set(texts.filter((t) => typeof t === "string" && t.trim()))) out.push({ id: s.id, text });
   }
   if (wiki) out.push(...wikiScenarioTexts());
   return out;

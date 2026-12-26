@@ -17,6 +17,7 @@ async fn main() -> anyhow::Result<()> {
     let request = RunRequest {
         mcp: None,
         prompt: "This is a conversational steering test. Start writing 200 numbered lines explaining how rain forms, with a full sentence on each line. Do not use tools. If I send a bare digit while you write, that REPLACES the prior request: stop explaining and reply only LATEST:<digit>, using the latest digit received. Do not respond separately to superseded digits.".into(),
+        prompt_prefix: None,
         harness: None, model: Some(model), reasoning: None,
         model_options: Default::default(), cwd: workspace.path().to_string_lossy().into_owned(),
         sandbox: SandboxLevel::DangerFullAccess, auto_approve: true,
@@ -61,6 +62,7 @@ async fn main() -> anyhow::Result<()> {
                                 if sender
                                     .send(SteerMessage {
                                         prompt: i.to_string(),
+                                        prompt_prefix: None,
                                         message_id: Some(format!("digit-{i}")),
                                         attachments: Vec::new(),
                                         config: None,

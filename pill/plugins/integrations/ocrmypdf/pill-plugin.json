@@ -63,6 +63,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "summary_line": "OCRmyPDF: OCR scanned PDFs into searchable PDF/A, deskew and rotate pages, extract text.",
     "recommend_when": "Use when a PDF is a scan or photo whose text cannot be searched or copied: adds a text layer (many languages), deskews and rotates pages, writes PDF/A and extracts the text. Not for splitting or merging PDFs (QPDF).",

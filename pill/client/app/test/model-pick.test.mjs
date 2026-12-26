@@ -110,7 +110,7 @@ test("5.4: names for a screen reader, the chip's words and the state's colour", 
   assert.equal(pick.stateIsFault("Limited"), false, "Limited passes by itself (ruling 46)");
   assert.equal(pick.stateIsFault(undefined), false);
   const v = { model: "north-large", harness: "claude-code", effort: "xhigh" };
-  assert.deepEqual(pick.chipFace(ROWS, v), { row: ROWS[0], name: "North Large", effort: "Extra high", speed: "", bolts: 0, label: "Model: North Large, Extra high" });
+  assert.deepEqual(pick.chipFace(ROWS, v), { row: ROWS[0], name: "North Large", effort: "Extra high", speed: "", source: "", bolts: 0, label: "Model: North Large, Extra high" });
   assert.equal(pick.chipFace(ROWS, { model: null, harness: null, effort: "high" }, "Auto").name, "Auto");
   assert.equal(pick.chipFace(ROWS, { model: null, harness: null, effort: "high" }).effort, "", "the effort shows only beside a model");
   assert.equal(pick.chipFace(ROWS, { model: null, harness: null, effort: null }).name, "Choose a model");

@@ -17,11 +17,14 @@
 //     then the reveal steps below (`--reveal 0` leaves them out).
 //   --mode reveal           off-screen moves (arrows past every fold, Enter and Tab commits from the last cell in view,
 //     the formula bar's Enter with its cell scrolled away, the inline editor opened (F2) on a cell scrolled away, Find's
-//     jump, frozen panes' edges and an editor opened in a frozen pane): where the grid scrolled and whether the active
-//     cell shows after each; `--strict-reveal 1` fails the run on one that does not.
+//     jump, frozen panes' edges and an editor opened in a frozen pane, in a frozen column scrolled down and in a frozen
+//     row scrolled sideways): where the grid scrolled and whether the active cell shows after each; `--strict-reveal 1`
+//     fails the run on one that does not, or was never read. An editor's `clear` (reported, never failed on) says which
+//     of its left end, middle and right end nothing lies over: a row head or a frozen pane may.
 //   --mode shots            screenshots for a visual sign-off (--shots <folder>), Dark and Light: on desktop and ipad the
 //     inline editor opened on a cell scrolled away (beside its thread), on tablet and phone (834x1194, 390x844, by
-//     touch) the workbook Expanded and its editor opened by a double tap.
+//     touch) the workbook Expanded and its editor opened by a double tap, then on that cell scrolled away
+//     (`--strict-reveal 1` fails the run where it does not show).
 //   --mode diag             Chromium and WebKit: which change costs (a cell's words, its text node's data, an attribute,
 //     words in a hidden box, in a box of its own, in the thread, in the sidebar), with which rules taken away (`:has()`,
 //     `:dir()`, structural pseudo-classes, counters, anchoring, animations), with which part of the page hidden, and
@@ -849,6 +852,14 @@ async function keyRun(p, key, n, trace = "") {
   return [...revealWords(await p.run(REVEAL_READ), misses), `path=${path.join(" ")}`];
 }
 
+/** The inline editor's left end, middle and right end: 1 where it is what shows, 0 where something lies over it. */
+const CLEAR = `(() => {
+  const i = document.querySelector('input.dlv-cell-input');
+  if (!i) return null;
+  const b = i.getBoundingClientRect();
+  return [b.left + 4, b.left + b.width / 2, b.right - 4].map((x) => (document.elementFromPoint(x, b.top + b.height / 2) === i ? 1 : 0)).join('');
+})()`;
+
 /**
  * The inline editor opened with F2 on cell `sel`, picked by `pick`, once the grid has been scrolled to its far corner:
  * read with the editor open (where its input's focus left the grid), then closed with Escape.
@@ -864,7 +875,7 @@ async function editAway(p, sel, pick, shot = "") {
   if (!opened) return [...revealWords(await p.run(REVEAL_READ)), `editor=not opened`, `editingAt=${await p.run(`document.querySelector('.dlp .dlv-cell-input')?.closest('td')?.dataset.cell ?? null`)}`];
   await p.run(`new Promise((d) => requestAnimationFrame(() => requestAnimationFrame(d)))`);
   await sleep(60);
-  const open = revealWords(await p.run(REVEAL_READ));
+  const open = [...revealWords(await p.run(REVEAL_READ)), `clear=${await p.run(CLEAR)}`];
   if (SHOTS && shot) await p.page.screenshot({ path: join(resolve(SHOTS), `${shot}-${LABEL}.png`) }).catch(() => undefined);
   await p.page.keyboard.press("Escape");
   await p.until(`!document.querySelector(${J(sel + " input.dlv-cell-input")})`, 5000);
@@ -981,6 +992,9 @@ async function revealSteps(browser, view, demo, engine, report) {
       };
       steps["frozen-inline"] = await editAway(f, td(1, 1), () => keys("ArrowDown", "ArrowRight"), `${engine}-${view.id}-frozen-inline`);
       steps["frozen-inline-away"] = await editAway(f, td(4, 3), () => keys("ArrowDown", "ArrowDown", "ArrowDown", "ArrowRight", "ArrowRight"), `${engine}-${view.id}-frozen-inline-away`);
+      // Frozen one way only, scrolled away the other: B5 in a frozen column, D2 in a frozen row.
+      steps["frozen-col-away"] = await editAway(f, td(4, 1), () => keys("ArrowLeft", "ArrowLeft"));
+      steps["frozen-row-away"] = await editAway(f, td(1, 3), () => keys("ArrowUp", "ArrowUp", "ArrowUp", "ArrowRight", "ArrowRight"));
     }
   } catch (e) {
     steps["frozen-error"] = [String(e?.message ?? e).slice(0, 300)];
@@ -988,7 +1002,8 @@ async function revealSteps(browser, view, demo, engine, report) {
     await f.ctx.close();
   }
   report.dom.push({ label: LABEL, engine, view: `${view.id}/reveal`, steps });
-  const missed = Object.values(steps).some((v) => Array.isArray(v) && v.some((w) => w === "inView=false" || (/^misses=/.test(w) && w !== "misses=0")));
+  // A step never read (the frozen panes' steps threw, the panes never stuck, an editor never opened) is a miss too.
+  const missed = Object.values(steps).some((v) => Array.isArray(v) && (!v.some((w) => /^inView=/.test(w)) || v.some((w) => w === "inView=false" || w === "editor=not opened" || (/^misses=/.test(w) && w !== "misses=0"))));
   console.log(`${LABEL} ${engine} ${view.id} REVEAL ${missed ? "MISSED" : "IN VIEW"} ${J(steps)}`);
   if (missed) report.revealMissed = (report.revealMissed ?? 0) + 1;
 }
@@ -1042,6 +1057,18 @@ async function shotSteps(browser, view, demo, engine, report) {
         const at = await p.run(`(() => { const b = document.querySelector(${J(sel)}).getBoundingClientRect(); const R = Math.round; return { cell: [b.top, b.bottom, b.left, b.right].map(R).join(","), window: innerWidth + "x" + innerHeight, inView: b.top >= 0 && b.left >= 0 && b.bottom <= innerHeight && b.right <= innerWidth, focus: document.activeElement?.classList?.contains("dlv-cell-input") ?? false }; })()`);
         steps[`${scheme}-editor-open`] = [`opened=${how}`, `focus=${at.focus}`, `inView=${at.inView}`, `cell=${at.cell}`, `window=${at.window}`];
         if (SHOTS) await p.page.screenshot({ path: join(resolve(SHOTS), `${name("editor-open")}-${LABEL}.png`) });
+        // The same cell's editor once the grid is scrolled to its far corner: it shows in the grid's scroller.
+        await p.page.keyboard.press("Escape");
+        await p.until(`!document.querySelector(${J(sel + " input.dlv-cell-input")})`, 5000);
+        await p.run(`(() => { const w = document.querySelector(${J(`${EXPANDED} .dlv-grid-wrap`)}); w.scrollTo(w.scrollWidth, w.scrollHeight); return true; })()`);
+        await p.run(STILL);
+        await p.page.keyboard.press("F2");
+        await p.until(`!!document.querySelector(${J(sel + " input.dlv-cell-input")})`, 5000);
+        await p.run(STILL);
+        await sleep(200);
+        const away = await p.run(`(() => { const w = document.querySelector(${J(`${EXPANDED} .dlv-grid-wrap`)}), r = w.getBoundingClientRect(), b = document.querySelector(${J(sel)}).getBoundingClientRect(), R = Math.round; const port = [r.top + w.clientTop, r.top + w.clientTop + w.clientHeight, r.left + w.clientLeft, r.left + w.clientLeft + w.clientWidth]; return { cell: [b.top, b.bottom, b.left, b.right].map(R).join(","), port: port.map(R).join(","), scroll: R(w.scrollTop) + "," + R(w.scrollLeft), inView: b.top >= port[0] - 1 && b.bottom <= port[1] + 1 && b.left >= port[2] - 1 && b.right <= port[3] + 1 }; })()`);
+        steps[`${scheme}-editor-away`] = [`inView=${away.inView}`, `scroll=${away.scroll}`, `cell=${away.cell}`, `port=${away.port}`, `clear=${await p.run(CLEAR)}`];
+        if (SHOTS) await p.page.screenshot({ path: join(resolve(SHOTS), `${name("editor-away")}-${LABEL}.png`) });
       }
     } catch (e) {
       steps[`${scheme}-error`] = [String(e?.message ?? e).slice(0, 300)];
@@ -1051,7 +1078,7 @@ async function shotSteps(browser, view, demo, engine, report) {
   }
   report.dom.push({ label: LABEL, engine, view: `${view.id}/shots`, steps });
   console.log(`${LABEL} ${engine} ${view.id} SHOTS ${J(steps)}`);
-  if (Object.keys(steps).some((k) => k.endsWith("-error"))) report.shotsFailed = (report.shotsFailed ?? 0) + 1;
+  if (Object.keys(steps).some((k) => k.endsWith("-error")) || (STRICT_REVEAL && Object.values(steps).some((v) => v.includes("inView=false")))) report.shotsFailed = (report.shotsFailed ?? 0) + 1;
 }
 
 async function diag(browser, view, demo, engine, report) {

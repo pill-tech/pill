@@ -36,6 +36,7 @@ fn request(dir: &Path, scenario: &str) -> RunRequest {
     std::fs::create_dir_all(&work).unwrap();
     RunRequest {
         prompt: "Respond with the following text: fixture simple ok".into(),
+        prompt_prefix: None,
         harness: None,
         model: None,
         reasoning: None,

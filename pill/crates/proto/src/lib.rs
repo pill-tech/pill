@@ -80,6 +80,7 @@ pub mod blocks;
 pub mod board;
 pub mod capability;
 pub mod client;
+pub mod client_hello;
 pub mod command;
 pub mod composer;
 pub mod cua;
@@ -93,6 +94,7 @@ pub mod ids;
 pub mod integrations;
 pub mod integrations_exec;
 pub mod integration_sessions;
+pub mod integration_subscriptions;
 pub mod json_line;
 pub mod link_queue;
 pub mod link_tokens;
@@ -116,6 +118,7 @@ pub mod rotation;
 pub mod rows;
 pub mod sandbox_jobs;
 pub mod sandbox_tunnel;
+pub mod sealed_args;
 pub mod settings;
 pub mod skills_mcp;
 pub mod status;
@@ -148,11 +151,11 @@ pub use when::*;
 pub use board::*;
 pub use capability::PlatformCapability;
 pub use dictation::{Dictation, DictationCleanup, DictationMode, DictationTranscription, SttWireFormat, VocabEntry, DICTATION_KEY};
-pub use command::{registry, Caller, Command, CommandSpec, Core, Envelope, Expect, ReadArgs, COMMAND_NAMES};
+pub use command::{registry, Caller, Command, CommandSpec, Core, Envelope, Expect, ReadArgs, Shown, COMMAND_NAMES};
 pub use event::*;
 pub use ids::*;
 pub use session_format::{ImportFile, ImportedFile, MemoryDetectArgs, MemoryImportArgs, OPEN_SESSION_EXAMPLE, OPEN_SESSION_SCHEMA, OPEN_SESSION_SUFFIX, OPEN_SESSION_VERSION};
-pub use node_files::{cloud_sandbox_ephemeral_path, folder_sent_only_when_asked, folders_granted_on, normal_path, too_broad, EntryKind, FileDeleteArgs, FileDeleteReply, FileEditArgs, FileEditReply, FileMkdirArgs, FileMkdirReply, FileMoveArgs, FileMoveReply, NODE_EDIT_MOST, NODE_WRITE_MOST, sandbox_workspace_ok, sent_folder_paths, sent_folder_paths_on_node, sent_folders_kept, sent_folders_ok, own_thread_workspace_path, path_is_secret, path_within, paths_covered, paths_on_node, task_paths_kept, task_paths_kept_for, task_paths_kept_of, task_paths_ok, task_paths_ok_for, task_paths_ok_of, thread_workspace_of, thread_workspace_root, DeniedFolder, FindHit, FindKind, GrepWhat, HitKind, HitVia, JumpStatus, NodeFindArgs, NodeGrepArgs, NodeListArgs, NodePath, NodeReadArgs, NodeRecentArgs, NodeRevealArgs, NodeVolumesArgs, PathJump, PermissionKind, RecentEntry, RecentFile, RecentScope, RecentThread, ThreadAllowPaths, Volume, VolumeIndexState, VolumeKind, VolumeStatus, DENIED_MOST, FIND_LIMIT, FIND_LIMIT_MOST, GLOB_CHARS_MOST, GREP_LIMIT, GREP_LIMIT_MOST, GREP_QUERY_CHARS_MOST, NODE_FILES_BRIEF, NODE_LIST_MOST, NODE_READ_MOST, NODE_TREE_DEPTH_MOST, NODE_TREE_LIMIT, RECENT_FILES, RECENT_FILES_MOST, RECENT_PER_THREAD, RECENT_PER_THREAD_MOST, RECENT_THREADS, RECENT_THREADS_MOST, SCORE_MOST, TASK_PATHS_MOST, CLOUD_SANDBOX_EPHEMERAL};
+pub use node_files::{cloud_sandbox_ephemeral_path, folder_sent_only_when_asked, folders_granted_on, normal_path, too_broad, EntryKind, FileDeleteArgs, FileDeleteReply, FileEditArgs, FileEditReply, FileMkdirArgs, FileMkdirReply, FileMoveArgs, FileMoveReply, NODE_EDIT_MOST, NODE_WRITE_MOST, sandbox_workspace_ok, sent_folder_paths, sent_folder_paths_on_node, sent_folders_kept, sent_folders_ok, own_thread_workspace_path, threads_dir_ok, own_thread_workspace_root_under, own_thread_workspace_path_under, anothers_thread_folder, path_is_secret, path_within, paths_covered, paths_on_node, task_paths_kept, task_paths_kept_for, task_paths_kept_of, task_paths_ok, task_paths_ok_for, task_paths_ok_of, thread_workspace_of, thread_workspace_root, DeniedFolder, FindHit, FindKind, GrepWhat, HitKind, HitVia, JumpStatus, NodeFindArgs, NodeGrepArgs, NodeListArgs, NodePath, NodeReadArgs, NodeRecentArgs, NodeRevealArgs, NodeVolumesArgs, PathJump, PermissionKind, RecentEntry, RecentFile, RecentScope, RecentThread, ThreadAllowPaths, Volume, VolumeIndexState, VolumeKind, VolumeStatus, DENIED_MOST, FIND_LIMIT, FIND_LIMIT_MOST, GLOB_CHARS_MOST, GREP_LIMIT, GREP_LIMIT_MOST, GREP_QUERY_CHARS_MOST, NODE_FILES_BRIEF, NODE_LIST_MOST, NODE_READ_MOST, NODE_TREE_DEPTH_MOST, NODE_TREE_LIMIT, RECENT_FILES, RECENT_FILES_MOST, RECENT_PER_THREAD, RECENT_PER_THREAD_MOST, RECENT_THREADS, RECENT_THREADS_MOST, SCORE_MOST, TASK_PATHS_MOST, CLOUD_SANDBOX_EPHEMERAL};
 pub use mention::{dedupe_mentions, TurnMention, MAX_MENTIONS, MAX_MENTION_LABEL};
 pub use places::*;
 pub use rank::Rank;
@@ -168,7 +171,7 @@ pub use targets::{ExecTarget, PlaceTarget, PlaceTargets, SandboxJobs, TargetGrou
 pub use cua::{ComputerUseSettings, ComputerUseStatus, CuaActionEvent, CuaActionKind, CuaActionStatus, CuaControl, CuaCursor, CuaLeaseEvent, CuaLeaseState, CuaLeaseSummary, CuaPermission, CuaPermissionState, CuaPermissions, CuaPipFrameEvent, CUA_FEATURE, CUA_SERVER};
 pub use vm::{ActiveVm, HostCapacity, Isolation, MicroVm, VmDriverKind, VmNetwork, VmReport, VmSettings, VmState};
 pub use wiki::*;
-pub use ui_prefs::{FavoriteModel, MemberSetUiPrefs, MemberUiPrefs, SearchCategory, SidebarSection, DEFAULT_SEARCH_ORDER, DEFAULT_SIDEBAR_ORDER, FAVORITE_HARNESS_MAX, FAVORITE_MODELS_MAX, FAVORITE_MODEL_MAX};
+pub use ui_prefs::{AppearancePrefs, AppearancePrefsPatch, CodeFont, CustomSyntaxPalette, CustomTheme, CustomThemePalette, FavoriteModel, MemberSetUiPrefs, MemberUiPrefs, ReadingFont, SearchCategory, SidebarSection, UiFont, DEFAULT_SEARCH_ORDER, DEFAULT_SIDEBAR_ORDER, CUSTOM_THEMES_MAX, FAVORITE_HARNESS_MAX, FAVORITE_MODELS_MAX, FAVORITE_MODEL_MAX};
 pub use outward::*;
 pub use deliverable::*;
 pub use media_render::{CostFigure, MediaCostEstimate, MediaEstimateArgs, MediaProvider, MediaRenderJob, MediaRenderProgress, MediaRenderState, MediaRendersListArgs};
@@ -181,5 +184,5 @@ pub use agent_browser::*;
 pub use integration_sessions::*;
 pub use settings::{
     is_setting, offered_to_threads, settings, settings_json, thread_may_send, Setting,
-    SettingScope, MEMBERS_HANDS, NOT_COMMANDS, SECRET_FIELDS, HUMAN_ONLY_COMMANDS, OWNER_ASSISTANT_COMMANDS, owner_assistant_command, members_own_change, SENT_THROUGH_HUB_TOOLS, human_only, sent_through_hub_tool, hub_acts_first, hard_floor_always_asked, hub_finishes, hub_filled, mints_once, changes_skills_or_mcp, changes_integration_setup, hub_runs_integration_setup, INTEGRATION_SETUP_ASKED, member_answers_alone, sets_standing_rule, turn_applies_at_workspace, TURN_APPLIES_AT_WORKSPACE,
+    SettingScope, MEMBERS_HANDS, NOT_COMMANDS, SECRET_FIELDS, HUMAN_ONLY_COMMANDS, OWNER_ASSISTANT_COMMANDS, owner_assistant_command, members_own_change, SENT_THROUGH_HUB_TOOLS, human_only, sent_through_hub_tool, hub_acts_first, hard_floor_always_asked, hub_finishes, hub_filled, mints_once, changes_skills_or_mcp, changes_integration_setup, hub_runs_integration_setup, INTEGRATION_SETUP_ASKED, member_answers_alone, sets_standing_rule, opens_or_moves_hub, turn_applies_at_workspace, TURN_APPLIES_AT_WORKSPACE,
 };

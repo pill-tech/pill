@@ -167,8 +167,8 @@ export function Apart(props: { entry: Entry; catalog: readonly Entry[]; onGo: (i
   );
 }
 
-/** What a level lets it do, a line each (the manifest's scopes for that level, or a secret's permissions). */
-export function Scopes(props: { lines: readonly string[]; code?: boolean; label?: string }): JSX.Element {
+/** What a level lets it do, a line each, in the manifest's own words (`permissionsFor`). */
+export function Scopes(props: { lines: readonly string[]; label?: string }): JSX.Element {
   return (
     <Show when={props.lines.length}>
       <ul class="um-int-scopes" aria-label={props.label}>
@@ -176,7 +176,7 @@ export function Scopes(props: { lines: readonly string[]; code?: boolean; label?
           {(l) => (
             <li>
               <Ic i="i-check" class="u-ic" />
-              <span>{props.code ? <code>{l}</code> : l}</span>
+              <span>{l}</span>
             </li>
           )}
         </For>
@@ -186,15 +186,12 @@ export function Scopes(props: { lines: readonly string[]; code?: boolean; label?
 }
 
 /**
- * The scopes a way names for a level: a map by level, or one flat list (open point 24). None where the one scope says
- * only the level again: Google's `https://www.googleapis.com/auth/analytics.readonly` under Read-only. Several say which
- * data is read, and are listed.
+ * What a level lets agents do by this way in, in words: the way's own `permissions` alone. Never the scopes its sign-in
+ * asks for, nor what its key's page is ticked with (a secret's `permissions`, the setup step's own); none where the
+ * manifest has no words, and the caller says the level's own (`CAN`).
  */
-export function scopesFor(way: RawWay | undefined, level: Level): string[] {
-  const s = way?.scopes;
-  if (!s) return [];
-  const own = Array.isArray(s) ? s : (s[level] ?? []);
-  return level === "read_only" && own.length === 1 && /:\/\/.*\.readonly$/.test(own[0]!) ? [] : own;
+export function permissionsFor(way: RawWay | undefined, level: Level): string[] {
+  return way?.permissions?.[level] ?? [];
 }
 
 /**

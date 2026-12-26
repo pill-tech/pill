@@ -28,6 +28,7 @@ import { readStartFacts } from "../deliverables/readStartFacts";
 import { OWN_DRAFTS_MOST, ownDrafts } from "../deliverables/startFacts";
 import type { DeliverablePlacement } from "../deliverables/adapterContract";
 import { placementCloses } from "../deliverables/surfaceModel";
+import { guardInPlace } from "../deliverables/inPlaceLeave";
 import type { Actor, DeliverablePinRecord, DeliverableRevisionRecord, NoteBatchReplyArgs } from "../deliverables/types";
 import type { DeliverableSaveCheck } from "../deliverables/DeliverableSurface";
 import { PINS_SLOW_MS, SETTLE_PINS_MS, approvalCheck, askPinModel, askPinsWords, carryPlan, livePinOf, pinCarries, pinDraftIds, pinsHoldAnswers, pinsShown, pinsUnsaved, samePin, settlePins, type AskPinModel } from "./askPin";
@@ -694,7 +695,8 @@ export function AskPin(props: {
 }
 
 /**
- * One pinned file: in the column, or over the window (Expanded, Compare). Back to the column runs the file's close
+ * One pinned file: in the column, or over the window (Expanded, Compare). Expand and Back keep the one mount: nothing is
+ * read or drawn again, and its scroll, zoom and unsaved edits stay (`#59658`). Back from Compare runs the file's close
  * steps (Office saves first) and mounts the file again in the column.
  */
 function PinnedFile(props: {
@@ -712,8 +714,15 @@ function PinnedFile(props: {
   onSaveCheck?: (check: DeliverableSaveCheck | null) => void;
 }): JSX.Element {
   const [mount, setMount] = createSignal(0, { ownedWrite: true });
+  /** The file's close steps, and the save state handed on: the newest mount's, never cleared by an older mount going after it. */
   let check: (() => Promise<boolean>) | null = null;
-  /** The save state handed on: the newest mount's, never cleared by an older mount going after it. */
+  const closeCheckOf = () => {
+    let mine: typeof check = null;
+    return (c: typeof check) => {
+      if (c) mine = check = c;
+      else if (mine && check === mine) check = null;
+    };
+  };
   let save: DeliverableSaveCheck | null = null;
   const saveCheckOf = () => {
     let mine: DeliverableSaveCheck | null = null;
@@ -728,10 +737,16 @@ function PinnedFile(props: {
     props.onOpen("panel");
     setMount((n) => n + 1);
   };
+  /** Back from Expanded: the same mount, in the column again. */
+  const collapse = () => props.onOpen("panel");
+  const expanded = () => !placementCloses(shown(), "panel");
   const escape = async () => {
+    if (expanded()) return collapse();
     if (check && !(await check())) return;
     back();
   };
+  // Open over the ask, the file is left with it: its close steps run first, whichever way the ask is left.
+  onCleanup(guardInPlace({ open: () => props.open !== "panel", save: () => save, check: () => check }));
   /** The placement the surface is given. */
   // A phone keeps Compare (Review from the banner opens it), drawn for its width as Compare is anywhere.
   const shown = (): DeliverablePlacement => (phone() ? (props.open === "compare" ? "compare" : props.open === "panel" ? "panel" : "mobile") : props.open);
@@ -743,10 +758,11 @@ function PinnedFile(props: {
   const compareBefore = () => (proposed() ? (props.pin.compare_from ?? props.head ?? props.pin.head_revision ?? null) : (props.pin.revision ?? null));
   const compareAfter = () => (proposed() ? (props.pin.revision ?? null) : (props.head ?? props.pin.head_revision ?? null));
   return (
-    <PinFrame placement={props.open} onEscape={() => void escape()} unsaved={() => !!save && save() !== null} steps={async () => !check || (await check())}>
+    <PinFrame placement={props.open} onEscape={() => void escape()} unsaved={() => !expanded() && !!save && save() !== null} steps={async () => expanded() || !check || (await check())}>
       <Show when={`${props.pin.deliverable}#${mount()}`} keyed>
         {(_key) => {
           const saveCheck = saveCheckOf();
+          const closeCheck = closeCheckOf();
           return (
             <DeliverableView
               target={{ kind: "deliverable", id: props.pin.deliverable, compare: props.open === "compare" ? compareBefore() : null }}
@@ -760,12 +776,13 @@ function PinnedFile(props: {
               onPlacementChange={(pl) => {
                 const from = shown();
                 props.onOpen(pl === "compare" ? "compare" : pl === "fullpage" ? "fullpage" : "panel");
-                // The surface ran its close steps for this move: mounted again, as Back does.
+                // Only a move that ran the surface's close steps mounts it again, as Back from Compare does.
                 if (placementCloses(from, pl)) setMount((n) => n + 1);
               }}
-              // The surface ran its close steps already (Back): the file goes back to the column, mounted again.
+              // The surface ran its close steps already (Back from Compare): in the column, mounted again.
               onClose={props.open !== "panel" ? back : undefined}
-              closeCheck={(c) => (check = c)}
+              onBack={props.open !== "panel" && expanded() ? collapse : undefined}
+              closeCheck={closeCheck}
               saveCheck={saveCheck}
               backLabel="Back to the ask"
               // Expanded and Compare carry the ask's answers in one line; nothing when there are none to give.

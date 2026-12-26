@@ -180,7 +180,7 @@ export function NoticeCommentBox(props: {
           return null;
         }
       })();
-      toast({ text: "Comment not sent", subtitle: why, tone: "fault", actions: [{ label: "Open thread", run: () => go({ project, screen: { kind: "thread", id: thread } }) }] });
+      toast({ text: "Comment not sent", subtitle: why, tone: "fault", actions: [{ label: "Open thread", run: () => go({ project, screen: { kind: "thread", id: thread } }, { under: null }) }] });
     });
   };
   const onKey = (e: KeyboardEvent) => {

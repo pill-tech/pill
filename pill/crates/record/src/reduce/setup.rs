@@ -724,7 +724,7 @@ fn ran_on(ctx: &Ctx, thread: &Thread) -> R<Option<RoleModel>> {
         Some(effort) => super::run::offered_effort(ctx, Some(&model), effort)?,
         None => None,
     };
-    Ok(Some(RoleModel { model, harness: thread.harness.clone(), effort, speed: None }))
+    Ok(Some(RoleModel { model, harness: thread.harness.clone(), effort, speed: None, source: None }))
 }
 
 /// Whether a turn on `model` would only wait: every account that serves it

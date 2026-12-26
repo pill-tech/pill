@@ -38,6 +38,26 @@ pub fn remove_stale(path: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Whether whoever is at the other end of `stream` is this process's own
+/// user, as the system says it: one that cannot be told is not.
+#[cfg(unix)]
+pub fn is_own_user(stream: &Stream) -> bool {
+    // SAFETY: takes nothing and cannot fail.
+    is_user(stream, unsafe { libc::geteuid() })
+}
+
+#[cfg(unix)]
+fn is_user(stream: &Stream, uid: libc::uid_t) -> bool {
+    stream.peer_cred().is_ok_and(|peer| peer.uid() == uid)
+}
+
+/// Windows names no peer here: who may connect is who may write the socket's
+/// folder, this user alone ([`private_dir`]).
+#[cfg(not(unix))]
+pub fn is_own_user(_stream: &Stream) -> bool {
+    true
+}
+
 #[cfg(unix)]
 mod os {
     use std::io;
@@ -184,6 +204,22 @@ mod tests {
         soon(stream.read_to_string(&mut answer)).await.unwrap();
         assert_eq!(answer, "heard hello");
         soon(answering).await.unwrap();
+    }
+
+    /// Who calls is told by the system: this user's own process, and no other
+    /// user's.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn another_users_process_is_told_apart() {
+        let at = Scratch::new();
+        let socket = at.socket();
+        let listener = bind(&socket).unwrap();
+        let (caller, answered) = tokio::join!(connect(&socket), listener.accept());
+        let (_caller, (stream, _)) = (caller.unwrap(), answered.unwrap());
+        assert!(is_own_user(&stream));
+        // SAFETY: takes nothing and cannot fail.
+        let me = unsafe { libc::geteuid() };
+        assert!(is_user(&stream, me) && !is_user(&stream, me + 1));
     }
 
     /// Both sides send more than any buffer holds at once: neither waits for

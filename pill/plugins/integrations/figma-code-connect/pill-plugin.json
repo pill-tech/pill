@@ -73,6 +73,8 @@
     ],
     "test_args": ["publish", "--dry-run"]
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "summary_line": "Figma Code Connect: parse, preview and publish code snippets for Figma components.",
     "recommend_when": "Use when linking a Figma design system's components to their real code: parse, preview and publish Code Connect snippets so Dev Mode shows the right component usage. Not for editing designs or exporting images from Figma.",

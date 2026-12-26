@@ -745,6 +745,7 @@ pub(crate) fn test_request() -> RunRequest {
     RunRequest {
         mcp: None,
         prompt: String::new(),
+        prompt_prefix: None,
         harness: Some(HarnessId::CodexSecurity),
         model: Some("gpt-6-sol".into()),
         reasoning: None,

@@ -92,7 +92,16 @@ The audit script (`POLICIES['dev.pill.elevenlabs']`) holds these: no listed pref
 
 ## Network
 
-`permissions.network`: `api.elevenlabs.io` (default), and the data-residency hosts a member's own `residency` setting may select: `api.us.elevenlabs.io`, `api.eu.residency.elevenlabs.io`, `api.in.residency.elevenlabs.io`, `api.sg.residency.elevenlabs.io` (`settings.rs` `base_url_for`). Conversation WebSockets use the same hosts. Pill opens no webhook, listener or tunnel: no `triggers`. Workspace webhook subscriptions (`webhooks`) and the workspace-wide agent webhooks (`agents settings update`) are Admin only; per-agent and tool webhooks, MCP servers and custom LLMs written by agents as code at Standard can name any host (see Levels, the residual), which ElevenLabs's servers call, not the node.
+`permissions.network`: `api.elevenlabs.io` (default), and the data-residency hosts a member's own `residency` setting may select: `api.us.elevenlabs.io`, `api.eu.residency.elevenlabs.io`, `api.in.residency.elevenlabs.io`, `api.sg.residency.elevenlabs.io` (`settings.rs` `base_url_for`). Conversation WebSockets use the same hosts. Pill opens no webhook, listener or tunnel: its one trigger is an outbound poll (see [Triggers](#triggers)). Workspace webhook subscriptions (`webhooks`) and the workspace-wide agent webhooks (`agents settings update`) are Admin only; per-agent and tool webhooks, MCP servers and custom LLMs written by agents as code at Standard can name any host (see Levels, the residual), which ElevenLabs's servers call, not the node.
+
+## Triggers
+
+One poll every 120 s, on the read-only list: `conversations.new`, `elevenlabs agents conversations list --agent-id {param:agent} --exclude-statuses initiated --exclude-statuses in-progress --exclude-statuses processing --page-size 100 --format json`. It is a `GET` and spends no credits. Conversations are known by `conversation_id`, in `conversations`, newest first. Run on the pinned program against a local stand-in for the vendor's API (2026-12-25, Linux x86_64, no account): the words below were taken, and the fields named here were in what it printed.
+
+- **Only once it has ended.** A conversation is listed from its first second, and one already seen is never passed on again. Listed unfinished, it would be passed on with no verdict, and a filter on `call_successful` would miss it for good. So those not yet `done` or `failed` are left out.
+- **A list of the newest few.** An item is new when it was not among those already read, so one taken off the list brings the next older one up as new. Deleting a recent conversation can do that. The list goes by when a conversation started, so one that ends after 100 later ones already have is missed.
+- **What an event holds.** The list carries a caller's phone number (`user_phone_number`) when there is one. The transcript is not in it.
+- **It does not run on a Mac.** A trigger always runs in the node's own sandbox. There the macOS build cannot make a TLS connection (see [macOS TLS investigation](#macos-tls-investigation-2026-12-16-kept-with-the-upstream-proof)), so every poll fails, and five failures in a row park it. The connection has to be kept on a Linux machine. Run so on Linux x86_64 with a made-up key (2026-12-26), it started and ElevenLabs answered `invalid_api_key`.
 
 ## Agent notes
 

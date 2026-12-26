@@ -1142,6 +1142,7 @@ pub struct SidebarPageCallArgs {
     pub version: Option<u32>,
     /// A command's or a read's name (`item.claim` or `item_claim`).
     pub tool: String,
+    /// That tool's own arguments, as an object.
     #[serde(default)]
     pub args: Value,
     /// The page's own id for the call, so a retry is done once.

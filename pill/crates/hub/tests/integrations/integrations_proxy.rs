@@ -21,10 +21,11 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use common::*;
-use pill_hub::integrations::{catalog_id, hosting_node, is_hidden_built_in, plan_run, Catalog, CATALOG_MOST, EXEC_TOOL, HIDDEN_BUILT_IN_INTEGRATIONS, TOOLS};
+use pill_hub::integrations::{before_in_app_login, catalog_entry, catalog_id, hosting_node, is_hidden_built_in, plan_run, Catalog, CATALOG_MOST, EXEC_TOOL, HIDDEN_BUILT_IN_INTEGRATIONS, TOOLS};
+use pill_hub::projection::AGENT_READ_BYTE_CAP;
 use pill_proto::integrations_exec::{
     InstallStep, IntegrationAnswer, IntegrationOp, IntegrationOrder, IntegrationResult, IntegrationRunOutput, OwnerStep, OwnerStepChunk, OwnerStepParsed, OwnerStepPrompt, OwnerStepPromptKind, OwnerStepSessionState, OwnerStepStream, RedactionPreset, SecretConfigValue, SecretString, TelegramAuthMode, TelegramAuthRun,
-    INTEGRATION_CUSTOM_PLUGINS_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EGRESS_USER_NETNS_FEATURE, INTEGRATION_EXEC_FEATURE, INTEGRATION_EXEC_HELPERS_FEATURE, INTEGRATION_EXEC_STDIN_FEATURE, INTEGRATION_OWNER_STEP_INPUT_FEATURE, INTEGRATION_OWNER_STEP_STREAM_FEATURE,
+    EgressPort, EgressPortSecurity, INTEGRATION_CUSTOM_PLUGINS_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EGRESS_PORTS_FEATURE, INTEGRATION_EGRESS_USER_NETNS_FEATURE, INTEGRATION_EXEC_FEATURE, INTEGRATION_EXEC_HELPERS_FEATURE, INTEGRATION_EXEC_STDIN_FEATURE, INTEGRATION_OWNER_STEP_INPUT_FEATURE, INTEGRATION_OWNER_STEP_STREAM_FEATURE,
     INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_SECRET_CONFIG_FILE_FEATURE, INTEGRATION_TELEGRAM_AUTH_FEATURE, INTEGRATION_TELEGRAM_DEFAULT_APP_FEATURE,
 };
 use pill_proto::vm::{VmDriverKind, VmReport};
@@ -486,7 +487,8 @@ async fn a_thread_runs_an_integration_another_machine_keeps_and_no_secret_travel
     for field in ["recommend_when", "summary_line", "capability_tags", "quick_examples", "safety_notes"] {
         assert!(suggested["suggestions"][0].get(field).is_some_and(|v| !v.is_null()), "a suggestion says {field}: {suggested}");
     }
-    assert!(of("github")["recommend_when"].as_str().is_some_and(|note| note.contains("pull requests")), "{listed}");
+    let named = w.answered("integration_catalog", json!({ "query": "github" })).await;
+    assert!(named["integrations"][0]["id"] == "github" && named["integrations"][0]["recommend_when"].as_str().is_some_and(|note| note.contains("pull requests")), "{named}");
     assert!(of("github").get("quick_examples").is_none() && of("github").get("safety_notes").is_none(), "the catalog stays compact: {listed}");
     let call = w.call("integration_suggest", json!({ "task": "list docker containers" })).await;
     let suggested: Value = serde_json::from_str(&w.result(&call).await.content).unwrap();
@@ -729,22 +731,21 @@ async fn a_thread_is_told_how_to_make_an_agent_managed_node_through_a_cloud() {
         let transports = if node["transports"].is_null() { json!(["ssh_tunnel", "outbound_join"]) } else { node["transports"].clone() };
         json!({ "transports": transports })
     };
-    for item in listed["integrations"].as_array().unwrap() {
-        let id = item["id"].as_str().unwrap();
+    assert!(!listed.to_string().contains("provisioning_steps"), "the steps are integration_suggest's alone");
+    for listed in listed["integrations"].as_array().unwrap() {
+        let id = listed["id"].as_str().unwrap();
+        let said = w.answered("integration_catalog", json!({ "query": id })).await;
+        let item = &said["integrations"][0];
+        assert_eq!(item["id"], id, "the one named comes first: {said}");
         let want = if id == "aws" { marker.clone() } else { marked_by_manifest(id) };
         assert_eq!(item.get("agent_managed_node").cloned().unwrap_or(Value::Null), want, "{item}");
+        assert!(!said.to_string().contains("provisioning_steps"), "the steps are integration_suggest's alone");
     }
-    assert!(!listed.to_string().contains("provisioning_steps"), "the steps are integration_suggest's alone");
 
     // The Settings catalog a thread reads with `setup`: null where none.
-    let call = w.call("integration_catalog", json!({ "setup": true })).await;
-    let result = w.result(&call).await;
-    assert_eq!(result.error, None, "{result:?}");
-    let setup: Value = serde_json::from_str(&result.content).unwrap();
-    let entry = |id: &str| setup["entries"].as_array().unwrap().iter().find(|e| e["id"] == id).cloned().unwrap_or_else(|| panic!("{id}: {setup}"));
-    assert_eq!(entry("aws")["agent_managed_node"], hint);
-    for id in ["github", "docker", "stripe-link"] {
-        assert_eq!(entry(id)["agent_managed_node"], Value::Null, "{id}");
+    for (id, want) in [("aws", hint.clone()), ("github", Value::Null), ("docker", Value::Null), ("stripe-link", Value::Null)] {
+        let setup = w.answered("integration_catalog", json!({ "setup": true, "query": id })).await;
+        assert_eq!((&setup["entries"][0]["id"], &setup["entries"][0]["agent_managed_node"]), (&json!(id), &want), "{setup}");
     }
 }
 
@@ -1029,6 +1030,58 @@ async fn a_call_naming_a_helper_goes_only_to_a_machine_that_runs_helpers() {
     };
     let caps = &catalog["node_capabilities"][&studio];
     assert_eq!((caps["exec_helpers"].clone(), caps["confinement_tier"].clone()), (json!(true), json!("user_netns")), "{caps}");
+}
+
+/// The shipped Email called from elsewhere: its order names `printenv`, its
+/// mail ports and those its profile's own server gives, to a machine that
+/// says it reaches them; one from before is told to update, and a profile
+/// whose server is on a port no call may name is refused as that. Neither
+/// is sent anything.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn emails_ports_go_only_to_a_machine_that_reaches_them() {
+    let before = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_EXEC_HELPERS_FEATURE, INTEGRATION_EGRESS_USER_NETNS_FEATURE];
+    let now: Vec<&str> = before.iter().copied().chain([INTEGRATION_EGRESS_PORTS_FEATURE]).collect();
+    let server = |smtp_port: &str| json!({ "email": "me@example.com", "imap_host": "imap.example.com", "smtp_host": "smtp.example.com", "smtp_port": smtp_port });
+    for (name, features, reaches) in [("integrations-proxy-ports-old", &before[..], false), ("integrations-proxy-ports", &now[..], true)] {
+        let mut w = World::open_with(name, features, Runs::Laptop, |hub, plugins, _| {
+            with_shipped(plugins, "emails");
+            hub.stop();
+            hub.start_again();
+        })
+        .await;
+        let studio = w.studio_id.clone();
+        w.client.done("integration.connect", json!({ "integration_id": "emails", "default_node": studio }));
+        for (slug, smtp_port) in [("own", "2525"), ("plain", "25")] {
+            let made = w.client.created("integration.profile_add", json!({ "integration_id": "emails", "name": slug, "slug": slug, "provider": "custom", "fields": server(smtp_port), "capability_tier": "standard" }));
+            w.hub.signed_in(&made);
+        }
+        w.grant("emails", "standard");
+        let catalog = {
+            let mut client = w.hub.client();
+            tokio::task::spawn_blocking(move || client.try_get("read", json!({ "name": "integration.catalog", "args": {} }))).await.unwrap().unwrap()
+        };
+        let caps = &catalog["node_capabilities"][&studio];
+        assert_eq!((&caps["exec_helpers"], &caps["egress_ports"]), (&json!(true), &json!(reaches)), "{caps}");
+        let args = |profile: &str| json!({ "integration": "emails", "profile": profile, "args": ["account", "check"] });
+        let refused = w.refused(EXEC_TOOL, args("plain")).await;
+        assert!(refused.contains("port 25 is not one a call from elsewhere may reach") && !refused.contains("update"), "{refused}");
+        if !reaches {
+            let refused = w.refused(EXEC_TOOL, args("own")).await;
+            assert!(refused.contains("from before integrations' declared network ports: update this machine's pill.dev, then retry"), "{refused}");
+        }
+        assert!(tokio::time::timeout(Duration::from_millis(300), w.studio.until("an order it was never sent", order_of)).await.is_err(), "nothing is sent it");
+        if !reaches {
+            continue;
+        }
+        let call = w.call(EXEC_TOOL, args("own")).await;
+        let order = w.studio_runs("ok\n").await;
+        let IntegrationOp::Exec { run, .. } = &order.op else { panic!("{:?}", order.op) };
+        assert!(run.proxied && run.exec_helpers == words(&["printenv"]), "{run:?}");
+        let port = |port, security| EgressPort { port, security };
+        assert_eq!(run.egress_ports, [port(993, EgressPortSecurity::Tls), port(587, EgressPortSecurity::SmtpStarttls), port(2525, EgressPortSecurity::SmtpStarttls)]);
+        assert!(["imap.gmail.com", "imap.example.com", "smtp.example.com"].iter().all(|host| run.allowed_hosts.iter().any(|allowed| allowed == host)), "{:?}", run.allowed_hosts);
+        assert_eq!(w.result(&call).await.error, None);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1574,6 +1627,7 @@ fn levelled(plugins: &Path, id: &str, tiers: &[&str], listed: Option<Value>) {
     manifest.as_object_mut().unwrap().remove("adapters");
     // Only the lists the test gives: never GitHub's own, whose levels
     // these copies do not offer.
+    manifest["auth"].as_object_mut().unwrap().remove("permissions");
     match listed {
         Some(listed) => manifest["runtime"]["tier_subcommands"] = json!({ "read_only": listed }),
         None => {
@@ -1898,7 +1952,7 @@ async fn the_owner_sets_an_integration_up_through_the_hub_and_no_secret_is_kept_
     let ids: Vec<&str> = catalog["entries"].as_array().unwrap().iter().map(|entry| entry["id"].as_str().unwrap()).collect();
     assert_eq!(ids, ["aws", "better-stack", "contabo", "docker", "github", "gitlab", "stripe-link", "your-browser"], "sorted by id");
     let caps = &catalog["node_capabilities"];
-    assert_eq!(caps[&studio], json!({ "sandboxes_integrations": true, "sandboxes_offline_integrations": true, "egress_confinement": true, "exec_helpers": false, "confinement_tier": null, "profiles_v2": true, "custom_plugins": false, "telegram_auth": false, "telegram_default_app": false, "os": caps[&studio]["os"], "online": true }));
+    assert_eq!(caps[&studio], json!({ "sandboxes_integrations": true, "sandboxes_offline_integrations": true, "egress_confinement": true, "exec_helpers": false, "egress_ports": false, "confinement_tier": null, "profiles_v2": true, "custom_plugins": false, "telegram_auth": false, "telegram_default_app": false, "os": caps[&studio]["os"], "online": true }));
     assert_eq!(catalog["plugins"], json!([]), "always said, so a screen knows this hub lists plugins");
     assert_eq!(caps[&w.laptop_id]["egress_confinement"].as_bool(), Some(false));
     assert_eq!((caps[&w.laptop_id]["sandboxes_integrations"].as_bool(), caps[&w.laptop_id]["profiles_v2"].as_bool()), (Some(false), Some(false)));
@@ -2295,6 +2349,13 @@ async fn the_owner_adds_approves_and_removes_a_plugin_of_their_own() {
     assert_eq!(w.result(&call).await.error, None);
     let call = w.call("integration_catalog", json!({ "query": "weatherdesk" })).await;
     assert!(w.result(&call).await.content.contains(WEATHERDESK), "found once approved");
+    // Its setup too, by a part of its name, and by no other word.
+    let setup = w.answered("integration_catalog", json!({ "setup": true, "query": "WeatherD" })).await;
+    assert_eq!((&setup["plugins"][0]["id"], &setup["plugins"][0]["state"], &setup["entries"], &setup["total"]), (&json!(WEATHERDESK), &json!("ok"), &json!([]), &json!(1)), "{setup}");
+    let setup = w.answered("integration_catalog", json!({ "setup": true, "query": "docker" })).await;
+    assert!(setup["plugins"] == json!([]) && setup["entries"][0]["id"] == "docker", "{setup}");
+    let index = w.answered("integration_catalog", json!({ "setup": true })).await;
+    assert!(index["plugins"][0]["id"] == WEATHERDESK && index["plugins"][0].get("levels").is_none(), "{index}");
 
     assert!(w.client.get("rows", json!({ "kind": "integration_access" })).to_string().contains(WEATHERDESK), "given to a place");
 
@@ -2970,7 +3031,7 @@ async fn telegrams_in_app_sign_in_is_offered_by_every_hub_but_one_told_to_leave_
     assert_eq!((&auth["flow"], auth.get("providers"), auth.get("legacy_provider"), auth.get("providers_label")), (&json!("api_key_guided"), None, None, None));
     assert_eq!(auth["secrets"].as_array().unwrap().iter().map(|secret| secret["key"].as_str().unwrap()).collect::<Vec<_>>(), ["api_hash", "session_string"]);
     // Nor is a thread told of it, whatever it says.
-    let auth = auth_of(w.answered("integration_catalog", json!({ "setup": true })).await);
+    let auth = auth_of(w.answered("integration_catalog", json!({ "setup": true, "query": "telegram" })).await);
     assert_eq!((&auth["flow"], auth.get("providers")), (&json!("api_key_guided"), None));
     w.client.done("integration.connect", json!({ "integration_id": "telegram", "default_node": studio }));
     for args in [json!({ "integration_id": "telegram", "provider": "telegram_login" }), json!({ "integration_id": "telegram", "provider": "telegram_login", "mode": "phone" })] {
@@ -3006,7 +3067,7 @@ async fn telegrams_in_app_sign_in_is_offered_by_every_hub_but_one_told_to_leave_
     }
     // A thread draws nothing and says nothing of it: it is given both ways,
     // with the id and the modes its own sign-in tools take.
-    let auth = auth_of(w.answered("integration_catalog", json!({ "setup": true })).await);
+    let auth = auth_of(w.answered("integration_catalog", json!({ "setup": true, "query": "telegram" })).await);
     assert_eq!(auth["providers"].as_array().unwrap().iter().map(|way| way["id"].as_str().unwrap()).collect::<Vec<_>>(), ["telegram_login", "session_string"]);
     assert_eq!(auth["providers"][0]["telegram_auth"]["modes"], json!(["qr", "phone"]));
 }
@@ -3384,9 +3445,13 @@ async fn a_hosted_mcp_server_is_offered_to_a_thread_on_any_machine() {
     let docker = w.client.created("integration.connect", json!({ "integration_id": "docker", "default_node": studio }));
     w.grant("docker", "standard");
     w.client.done("integration.update", json!({ "connection": docker, "proxy_allowed": false }));
-    let call = w.call("integration_catalog", json!({})).await;
-    let listed: Value = serde_json::from_str(&w.result(&call).await.content).unwrap();
-    let of = |id: &str| listed["integrations"].as_array().unwrap().iter().find(|i| i["id"] == id).cloned().unwrap_or_else(|| panic!("{id} listed: {listed}"));
+    let mut said = Vec::new();
+    for id in ["better-stack", "docker"] {
+        let listed = w.answered("integration_catalog", json!({ "query": id })).await;
+        assert_eq!(listed["integrations"][0]["id"], id, "{listed}");
+        said.push(listed["integrations"][0].clone());
+    }
+    let of = |id: &str| said.iter().find(|i| i["id"] == id).cloned().unwrap();
     let better = of("better-stack");
     assert_eq!((better["connected"].clone(), better["remote_ok"].clone()), (json!(true), json!(true)), "{better}");
     assert_eq!(better["usable"], json!([{ "profile": "default", "tier": "standard" }]), "{better}");
@@ -4916,6 +4981,16 @@ async fn the_whole_catalog_lists_what_a_thread_may_use_and_what_is_connected_bef
     let total = listed["total"].as_u64().unwrap_or_else(|| panic!("{listed}")) as usize;
     assert_eq!((said.len(), total), (CATALOG_MOST, ids.len()), "cut at {CATALOG_MOST}, the total said whole: {said:?}");
     assert!(total > CATALOG_MOST);
+    // Kept inline: the index alone, said to be cut and how to read on.
+    let bytes = serde_json::to_vec(&listed).unwrap().len();
+    assert!(bytes <= AGENT_READ_BYTE_CAP, "{bytes} B: {listed}");
+    assert!(listed["truncated"] == true && ["`query`", "usable_only"].iter().all(|way| listed["note"].as_str().is_some_and(|note| note.contains(way))), "{listed}");
+    assert!(shown.iter().all(|row| row.as_object().unwrap().keys().all(|key| ["id", "name", "connected", "usable", "state", "media_render"].contains(&key.as_str()))), "{listed}");
+    // Words many match: held to the cap too, one at least in full.
+    let many = w.answered("integration_catalog", json!({ "query": "cloud" })).await;
+    let rows = many["integrations"].as_array().unwrap();
+    assert!(serde_json::to_vec(&many).unwrap().len() <= AGENT_READ_BYTE_CAP && many["total"].as_u64().unwrap() > 3, "{many}");
+    assert!(rows.iter().any(|row| row["recommend_when"].is_string()) && many["truncated"] == true && many["note"].is_string(), "{many}");
     assert_eq!(said[..3], ["github", "vercel", "docker"], "usable by id, then connected: {said:?}");
     for usable in &shown[..2] {
         assert!(usable["connected"] == json!(true) && usable["usable"].as_array().is_some_and(|u| !u.is_empty()), "{usable}");
@@ -4931,6 +5006,90 @@ async fn the_whole_catalog_lists_what_a_thread_may_use_and_what_is_connected_bef
     let usable = w.answered("integration_catalog", json!({ "usable_only": true })).await;
     let said: Vec<&str> = usable["integrations"].as_array().unwrap_or_else(|| panic!("{usable}")).iter().map(|i| i["id"].as_str().unwrap()).collect();
     assert_eq!((said, usable["total"].as_u64()), (vec!["github", "vercel"], Some(2)), "{usable}");
+    let _ = (&w.hub, &w.laptop_id);
+}
+
+/// Hill-Climb Wave 22A: `integration_catalog` with `setup` gives a thread
+/// what its `query` matches, held to what a harness keeps inline, where it
+/// was sent every manifest (600 KB) whatever it asked; a member's
+/// `integration.catalog` is byte for byte what it was, whatever is asked
+/// beside it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_thread_reads_the_setup_catalog_by_query_and_a_member_reads_it_whole() {
+    let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE];
+    let mut w = World::open_with("integrations-proxy-setup-query", &features, Runs::Laptop, |hub, plugins, _studio| {
+        every_bundled(plugins);
+        hub.stop();
+        hub.start_again();
+    })
+    .await;
+    let studio = w.studio_id.clone();
+    w.connect("vercel", &studio, None, "standard");
+    let bytes = |said: &Value| serde_json::to_vec(said).unwrap().len();
+    let ids = |said: &Value| -> Vec<String> { said["entries"].as_array().unwrap_or_else(|| panic!("{said}")).iter().map(|e| e["id"].as_str().unwrap().to_owned()).collect() };
+
+    // The golden: every manifest by id as Settings draws it, the plugins and
+    // the machines, and no other key.
+    let served = Catalog::load(&w._scratch.dir.join("plugins"));
+    let entries: Vec<Value> = served.iter().filter(|e| !is_hidden_built_in(&e.id)).map(|e| catalog_entry(&before_in_app_login(e))).collect();
+    let member = w.client.get("read", json!({ "name": "integration.catalog", "args": {} }));
+    let golden = json!({ "entries": entries, "plugins": [], "node_capabilities": member["node_capabilities"] });
+    assert_eq!(member.to_string(), golden.to_string());
+    assert!(member["node_capabilities"][&studio]["profiles_v2"] == true && bytes(&member) > 100_000, "{} B", bytes(&member));
+    for args in [json!({ "query": "github" }), json!({ "query": "no such thing" }), json!({ "setup": true, "query": "github", "usable_only": true })] {
+        assert_eq!(w.client.get("read", json!({ "name": "integration.catalog", "args": args })).to_string(), golden.to_string(), "{args}: nothing of a thread's is a member's");
+    }
+    let manifest = |id: &str| entries.iter().find(|e| e["id"] == id).cloned().unwrap_or_else(|| panic!("{id}"));
+
+    // No query (or a blank one): the index, connected first, under the cap.
+    for args in [json!({ "setup": true }), json!({ "setup": true, "query": "" }), json!({ "setup": true, "query": "  \n" })] {
+        let index = w.answered("integration_catalog", args.clone()).await;
+        assert!(bytes(&index) <= AGENT_READ_BYTE_CAP, "{args}: {} B", bytes(&index));
+        assert_eq!((&index["setup_omitted"], &index["truncated"], &index["total"]), (&json!(true), &json!(true), &json!(entries.len())), "{args}: {index}");
+        assert!(index["note"].as_str().is_some_and(|note| note.contains("pass `query`")), "{index}");
+        assert_eq!((index["entries"][0]["id"].as_str(), index["entries"][0]["connected"].as_bool()), (Some("vercel"), Some(true)), "{index}");
+        assert!(ids(&index).len() > 20 && index["entries"].as_array().unwrap().iter().all(|e| e.get("auth").is_none() && e["name"].is_string() && e["connected"].is_boolean()), "{index}");
+        assert_eq!(index["node_capabilities"][&studio], json!({ "os": member["node_capabilities"][&studio]["os"], "online": true }), "{index}");
+    }
+
+    // One named, over the cap by itself: whole, first, never cut inside; the
+    // others its word matches a line each.
+    let github = w.answered("integration_catalog", json!({ "setup": true, "query": " GitHub " })).await;
+    assert!(bytes(&manifest("github")) > AGENT_READ_BYTE_CAP, "the premise");
+    assert_eq!(github["entries"][0], manifest("github"));
+    assert!(github["entries"].as_array().unwrap()[1..].iter().all(|e| e["setup_omitted"] == true && e.get("auth").is_none()), "{:?}", ids(&github));
+    assert!(bytes(&github) < bytes(&manifest("github")) + 2 * AGENT_READ_BYTE_CAP, "{} B", bytes(&github));
+    assert_eq!(github["node_capabilities"][&studio], member["node_capabilities"][&studio], "what each machine can do, in full");
+
+    // Words many match: under the cap, one at least whole, the rest marked.
+    let cloud = w.answered("integration_catalog", json!({ "setup": true, "query": "cloud" })).await;
+    let shown = cloud["entries"].as_array().unwrap();
+    let whole: Vec<&Value> = shown.iter().filter(|e| e.get("setup_omitted").is_none()).collect();
+    assert!(!whole.is_empty() && whole.len() < shown.len() && cloud["total"].as_u64().unwrap() as usize >= shown.len(), "{cloud}");
+    for one in whole {
+        assert_eq!(*one, manifest(one["id"].as_str().unwrap()), "whole, never cut inside");
+    }
+    assert!(bytes(&cloud) <= AGENT_READ_BYTE_CAP && cloud["note"].as_str().is_some_and(|note| note.contains("`setup_omitted`")), "{} B: {cloud}", bytes(&cloud));
+
+    // Nothing matches: empty, with a word on what to try, never an error.
+    let none = w.answered("integration_catalog", json!({ "setup": true, "query": "zzyzx quux" })).await;
+    assert_eq!((&none["entries"], &none["plugins"], &none["node_capabilities"], &none["total"]), (&json!([]), &json!([]), &json!({}), &json!(0)), "{none}");
+    assert!(none["note"].as_str().is_some_and(|note| note.contains("No integration matches")) && none.get("truncated").is_none(), "{none}");
+
+    // The machines alone, asked for so: as before.
+    let machines = w.answered("integration_catalog", json!({ "setup": true, "only": "node_capabilities" })).await;
+    assert_eq!(machines, json!({ "only": "node_capabilities", "node_capabilities": member["node_capabilities"] }));
+
+    // One connected whose sign-in is not usable yet says so in either
+    // index, never read as one that was not connected.
+    w.client.done("integration.connect", json!({ "integration_id": "aws", "default_node": studio }));
+    w.client.created("integration.profile_add", json!({ "integration_id": "aws", "name": "Work", "slug": "work", "fields": { "access_key_id": "AKIAEXAMPLE" } }));
+    for (args, list) in [(json!({}), "integrations"), (json!({ "setup": true }), "entries")] {
+        let index = w.answered("integration_catalog", args).await;
+        let row = |id: &str| index[list].as_array().unwrap().iter().find(|i| i["id"] == id).cloned().unwrap_or_else(|| panic!("{id}: {index}"));
+        assert_eq!((&row("aws")["connected"], &row("aws")["state"]), (&json!(false), &json!("not_checked")), "{index}");
+        assert!(row("vercel").get("state").is_none() && bytes(&index) <= AGENT_READ_BYTE_CAP, "{index}");
+    }
     let _ = (&w.hub, &w.laptop_id);
 }
 
@@ -5339,18 +5498,21 @@ async fn a_built_in_held_back_is_offered_to_no_one_and_refused_a_connection() {
     let studio = w.studio_id.clone();
     let ids_in = |listed: &Value| -> Vec<String> { listed.as_array().unwrap_or_else(|| panic!("{listed}")).iter().map(|i| i["id"].as_str().unwrap().to_owned()).collect() };
 
-    // The member's catalog, and an agent's setup one: whole but for them.
+    // The member's catalog, whole but for them; an agent's setup one counts
+    // as many and finds none of them.
     let read = w.client.get("read", json!({ "name": "integration.catalog", "args": {} }));
-    let setup = w.answered("integration_catalog", json!({ "setup": true })).await;
     let shipped = Catalog::load(&plugins()).len();
-    for catalog in [&read, &setup] {
-        let ids = ids_in(&catalog["entries"]);
-        assert_eq!(ids.len(), shipped - HIDDEN_BUILT_IN_INTEGRATIONS.len());
-        assert!(!ids.iter().any(|id| is_hidden_built_in(id)), "{ids:?}");
-        assert!(["cloudflare", "figma", "figma-code-connect", "stripe-link", "github", "datadog", "neon", "posthog", "stripe", "todoist"].iter().all(|id| ids.iter().any(|i| i == id)), "{ids:?}");
-    }
+    let ids = ids_in(&read["entries"]);
+    assert_eq!(ids.len(), shipped - HIDDEN_BUILT_IN_INTEGRATIONS.len());
+    assert!(!ids.iter().any(|id| is_hidden_built_in(id)), "{ids:?}");
+    assert!(["cloudflare", "figma", "figma-code-connect", "stripe-link", "github", "datadog", "neon", "posthog", "stripe", "todoist"].iter().all(|id| ids.iter().any(|i| i == id)), "{ids:?}");
+    let setup = w.answered("integration_catalog", json!({ "setup": true })).await;
+    assert_eq!(setup["total"], json!(ids.len()), "{setup}");
+    assert!(!ids_in(&setup["entries"]).iter().any(|id| is_hidden_built_in(id)), "{setup}");
 
     for id in HIDDEN_BUILT_IN_INTEGRATIONS {
+        let setup = w.answered("integration_catalog", json!({ "setup": true, "query": id })).await;
+        assert!(!ids_in(&setup["entries"]).iter().any(|i| is_hidden_built_in(i)), "{id}: {setup}");
         let listed = w.answered("integration_catalog", json!({ "query": id.replace('-', " ") })).await;
         assert!(!ids_in(&listed["integrations"]).iter().any(|i| is_hidden_built_in(i)), "{id}: {listed}");
         for said in [id.to_string(), format!("dev.pill.{id}"), id.to_uppercase()] {
@@ -5367,6 +5529,89 @@ async fn a_built_in_held_back_is_offered_to_no_one_and_refused_a_connection() {
     w.client.done("integration.connect", json!({ "integration_id": "figma", "default_node": studio }));
     w.client.done("integration.connect", json!({ "integration_id": "stripe" }));
     let _ = (&w.hub, &w.laptop_id);
+}
+
+/// NI-W5: an approved email sent through the real run (`exec_claiming`).
+/// Its machine away, the member's yes is never spent; there, exactly the
+/// approved draft is sent it, once. A refusal before the program starts is
+/// said not sent, and one that stopped it midway not confirmed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_approved_email_spends_its_yes_only_on_a_machine_that_is_there() {
+    let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EGRESS_USER_NETNS_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE, INTEGRATION_EXEC_HELPERS_FEATURE, INTEGRATION_EGRESS_PORTS_FEATURE, INTEGRATION_EXEC_STDIN_FEATURE];
+    let mut w = World::open_with("integrations-proxy-outward", &features, Runs::Laptop, |hub, plugins, _| {
+        let to = plugins.join("integrations").join("emails");
+        std::fs::create_dir_all(&to).unwrap();
+        std::fs::copy(self::plugins().join("integrations/emails/pill-plugin.json"), to.join("pill-plugin.json")).unwrap();
+        hub.set_env("PILL_HUB_FEATURES", "outward_email_cal_drafts");
+        hub.stop();
+        hub.start_again();
+    })
+    .await;
+    let studio = w.studio_id.clone();
+    // Kept at first by a machine that is paired and never on its line.
+    let (attic, _) = w.hub.pair("the attic");
+    let connection = w.client.created("integration.connect", json!({ "integration_id": "emails", "default_node": attic }));
+    let profile = w.client.created("integration.profile_add", json!({ "integration_id": "emails", "name": "Work", "slug": "work", "provider": "gmail", "fields": { "email": "ops@pill.dev" }, "capability_tier": "standard" }));
+    w.hub.signed_in(&profile);
+    w.grant("emails", "standard");
+    let approve = |w: &mut World, label: &str| -> String {
+        let part = json!({ "kind": "outward_draft", "to": ["alex@supplier.example"], "subject": "Terms", "body": "Accepted.", "from_label": label, "integration_id": "emails" });
+        let raised = w.client.done("ask.raise", json!({ "thread": w.thread, "title": "Send the terms?", "context": "The supplier asked for our terms today; approving sends this email as you.", "blocking": false, "parts": [part] }));
+        let ask = raised.pointer("/output/ask/id").and_then(Value::as_str).unwrap_or_else(|| panic!("{raised}")).to_owned();
+        w.client.done("ask.answer", json!({ "ask": ask, "part": "p1", "value": { "kind": "yes" }, "through": "web" }));
+        ask
+    };
+    let summary = |w: &mut World, ask: &str| -> (bool, String, String) {
+        let row = |w: &mut World, kind: &str, id: &str| w.client.get("rows", json!({ "kind": kind })).as_array().unwrap().iter().find(|r| r["row"]["id"] == id).unwrap_or_else(|| panic!("no {kind} {id}"))["row"].clone();
+        let ask = row(w, "ask", ask);
+        let part = &ask["parts"][0];
+        let action = row(w, "outward_action", part["spec"]["outward_action_id"].as_str().unwrap());
+        (!part["answer"]["used"].is_null(), action["status"].as_str().unwrap().to_owned(), action["summary"].as_str().unwrap().to_owned())
+    };
+    let tool = pill_hub::integrations::outward_email_cal::OUTWARD_SEND_TOOL;
+
+    // Its machine away (a Mac asleep): nothing is spent, and it goes once
+    // another keeps it.
+    let ask = approve(&mut w, "Pill Ops <ops@pill.dev>");
+    let away = w.refused(tool, json!({ "ask": ask, "part": "p1" })).await;
+    assert!(away.contains("the attic") && away.contains("still good"), "{away}");
+    let (used, status, _) = summary(&mut w, &ask);
+    assert!(!used && status == "open", "{status}");
+    w.client.done("integration.update", json!({ "connection": connection, "default_node": studio }));
+    // Moved, its sign-in is not checked there yet: once it is, it sends.
+    let unchecked = w.refused(tool, json!({ "ask": ask, "part": "p1" })).await;
+    assert!(unchecked.contains("still good"), "{unchecked}");
+    assert!(!summary(&mut w, &ask).0);
+    w.hub.signed_in(&profile);
+
+    // Shown as from another address than the profile sends as.
+    for label in ["Pill <sales@pill.dev>", "Ops - other@pill.dev", "other@pill.dev (Pill)"] {
+        let other = approve(&mut w, label);
+        assert!(w.refused(tool, json!({ "ask": other, "part": "p1" })).await.contains("ask again with the right sender"), "{label}");
+        assert!(!summary(&mut w, &other).0);
+    }
+
+    // Sent: the message on its standard input, once.
+    let call = w.call(tool, json!({ "ask": ask, "part": "p1" })).await;
+    let order = w.studio_runs_for(&call, "sent\n").await;
+    let IntegrationOp::Exec { run, stdin, .. } = &order.op else { panic!("{:?}", order.op) };
+    assert_eq!(run.argv, words(&["message", "send"]));
+    assert!(stdin.as_deref().is_some_and(|m| m.starts_with("From: \"Pill Ops\" <ops@pill.dev>\r\nTo: alex@supplier.example\r\n")), "{stdin:?}");
+    assert_eq!(w.result(&call).await.error, None);
+    assert_eq!((summary(&mut w, &ask).0, summary(&mut w, &ask).1.as_str()), (true, "resolved"));
+    assert!(w.refused(tool, json!({ "ask": ask, "part": "p1" })).await.contains("used already"));
+    // A direct send is refused before any machine is asked.
+    assert!(w.refused(EXEC_TOOL, json!({ "integration": "emails", "args": ["message", "add", "--send"] })).await.contains("outward_draft"));
+
+    // Refused by the machine: not sent, unless it had started.
+    for (reason, said) in [("himalaya could not start: no such file", "Not sent: "), ("himalaya timed out after 90s", "Not confirmed: "), ("himalaya's `stdin` could not be written: broken pipe", "Not confirmed: ")] {
+        let ask = approve(&mut w, "Pill Ops <ops@pill.dev>");
+        let call = w.call(tool, json!({ "ask": ask, "part": "p1" })).await;
+        w.studio_answers(IntegrationResult::Refused { reason: reason.into() }).await;
+        assert!(w.result(&call).await.error.is_some());
+        let (used, status, line) = summary(&mut w, &ask);
+        assert!(used && status == "cancelled" && line.starts_with(said), "{status} {line}");
+    }
 }
 
 /// A profile whose folder is seeded (Calendar & Contacts) stays one

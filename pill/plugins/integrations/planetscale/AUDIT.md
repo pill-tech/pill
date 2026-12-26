@@ -100,7 +100,13 @@ So two Pill profiles on one node would share one PlanetScale login. A single pro
 
 ## Triggers
 
-None assigned.
+One poll every 60 s: `deploy_requests.changed`, `pscale deploy-request list {param:database} --org {param:org} --format json`. It is a `GET`, never a webhook. Requests are known by `id`; `state`, `deployment_state` and `approved` are watched. Run on the pinned program against a local stand-in for the vendor's API (2026-12-25, Linux x86_64, no account): the words below were taken, and the fields named here were in what it printed.
+
+- **`--org` is needed**: pscale refuses the command without it, and a profile's organization is not passed to runs.
+- **Output.** An array of the API's own objects (`internal/planetscale/deploy_requests.go`, `DeployRequest`), `[]` when there is none.
+- **One page.** `list` takes no filter and no page, so it watches the first page the API gives. One that leaves it is a `removed` event with only `previous`.
+- **Read-only.** A routine's trigger is not held to the commands a level names (`plan_trigger` in `crates/hub/src/integrations.rs` checks it against no list), so a Read-only grant on a profile that can write is refused, here as for every integration. A live subscription may go by the manifest's own Read-only commands (`plan_subscription_trigger`), but this manifest names none, so it is refused too. Either runs with a Standard grant, or on a profile that is itself Read-only.
+- **Run as Pill runs a trigger.** A trigger always runs in the node's own sandbox, which reaches only the hosts named here and starts only the program's own files. Run so on Linux x86_64 with a made-up sign-in (2026-12-26), it started and the PlanetScale API answered that there is no such database. Not run on a Mac.
 
 ## Agent safety
 

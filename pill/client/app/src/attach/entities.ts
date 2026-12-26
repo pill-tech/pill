@@ -308,7 +308,7 @@ export function chipEntity(id: string): Entity | null | undefined {
 const opens = latestGen();
 
 /** A reference opened from where it is named (a thread, a doc, a notice): a jump across the app. */
-const jump = (to: Place): void => go(to, { via: "jump" });
+const jump = (to: Place): void => go(to, { via: "jump", under: null });
 
 /** Opens what an entity names, where the app shows it. */
 export async function openEntity(kind: string, id: string): Promise<void> {

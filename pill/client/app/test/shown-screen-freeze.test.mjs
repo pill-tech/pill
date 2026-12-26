@@ -676,7 +676,7 @@ test("an ask beside the list, two Settings pages, then Settings closed: the ask 
         await app.until(`location.hash.includes(${J(area)}) && !!document.querySelector('.main.us-main') && !document.querySelector('.main.akv')`, 15_000);
       }
       const close = `document.querySelector('.us-side .us-side-name button.u-ib')`;
-      await app.until(`${close}?.getAttribute("aria-label") === "Back to Ask"`, 10_000);
+      await app.until(`${close}?.getAttribute("aria-label") === "Back to Book the van"`, 10_000);
       await new Promise((r) => setTimeout(r, 400));
       // Every ask and list made from here on, and every state the pane is left in by a change of the page.
       await app.run(`(() => {

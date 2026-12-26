@@ -1,6 +1,6 @@
 # Audit: QuickBooks (`dev.pill.quickbooks`)
 
-`dev.pill.quickbooks` · package `0.2.0` · audited 2026-12-23.
+`dev.pill.quickbooks` · package `0.3.0` · audited 2026-12-23, triggers 2026-12-25.
 
 | | |
 |---|---|
@@ -50,6 +50,16 @@ Intuit has one accounting scope, `com.intuit.quickbooks.accounting`, which reads
 - An update of a customer, an invoice or an estimate is sent as `sparse`. A vendor or a bill is read, changed and sent whole: Intuit's reference was not found to say either takes a sparse update, and a full update blanks what it leaves out. The change is laid over top-level fields only: one that holds others (`BillAddr`, `Line`) takes the place of all it held.
 - A `SyncToken` that moved since the caller read the record is refused, by the helper or by QuickBooks.
 - Every write but `invoices send` carries a `requestid`, printed with its answer and its error. Sent again with the same one, QuickBooks makes the write once; the error names the `--sync-token` to send with it, so the record, by then gone or changed by that write, does not stop it.
+
+## Triggers
+
+One poll every 600 s, on the read-only list: `invoices.changed`, `pill-quickbooks invoices list --order-by "MetaData.LastUpdatedTime DESC" --limit 100`. Intuit's own way to push changes is a webhook, which Pill never takes; this is an outbound `GET` of one `SELECT`. Invoices are known by `Id`, in `data`; `Balance` and `SyncToken` are watched.
+
+- **`SyncToken`** goes up at every change, so an edit is seen even when nothing is paid. `Balance` is what is still owed.
+- **The 100 changed last**, not the first 100: with no order QuickBooks does not say which it gives. An older invoice that changes comes onto the list as `added`, not `changed`, with no `previous`, and pushes another off as `removed`. So `added` does not mean new: `snapshot.MetaData.CreateTime` tells.
+- **Deleted invoices** are not listed, so one is `removed`, as one pushed off is. A voided one stays, with a `Balance` of 0.
+- The words were read in this helper's own source and its tests. No company was signed in.
+- **Run as Pill runs a trigger.** A trigger always runs in the node's own sandbox, which reaches only the hosts named here and starts only the program's own files. Run so on Linux x86_64 with a made-up sign-in (2026-12-26), it started and QuickBooks answered 401. Not run on a Mac.
 
 ## Diagnostics
 

@@ -9,6 +9,7 @@ fn run_request_attachments_survive_command_round_trip() {
     let request = zeron_proto::RunRequest {
         mcp: None,
         prompt: "p".into(),
+        prompt_prefix: None,
         harness: None,
         model: None,
         reasoning: None,

@@ -1086,7 +1086,7 @@ async fn dropbox_signs_in_offline_at_its_pinned_address_and_holds_read_only_to_i
     mcp.set_remote_transport(vendor.clone());
     let catalog = Catalog::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins"));
     let auth = remote_mcp_auth(catalog.get("dropbox").expect("dropbox is shipped"), None).unwrap();
-    let plan = RemotePlan { integration: "dropbox".into(), server_name: None, url: DROPBOX_MCP.into(), token_key: key.clone(), tier: pill_proto::CapabilityTier::ReadOnly, auth, tool_most: usize::MAX };
+    let plan = RemotePlan { integration: "dropbox".into(), server_name: None, url: DROPBOX_MCP.into(), headers: Default::default(), token_key: key.clone(), tier: pill_proto::CapabilityTier::ReadOnly, auth, tool_most: usize::MAX };
     let thread: pill_proto::ThreadId = "thr_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap();
     let id: pill_proto::IntegrationProfileId = work.parse().unwrap();
     let called = || -> Vec<String> {

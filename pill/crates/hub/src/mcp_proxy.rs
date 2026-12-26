@@ -109,7 +109,7 @@
 //!     abort is registered first, stopped by a cancel, a close, the turn's
 //!     end, the caller's link going or the server being taken away.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
@@ -118,7 +118,7 @@ use pill_proto::wire::{HubFrame, HUB_MCP_PROXY_FEATURE};
 use pill_proto::{
     mcp_request_id, mcp_rpc_error, EffectiveRuntime, McpHostCatalog, McpHostSpec, McpProxyCancel, McpProxyClose, McpProxyReply, McpProxyReq, McpProxyServerNotice, McpServerId, McpServerRow,
     McpServerStatus, McpTest, McpTestOutcome, McpTestResult, Node, NodeId, ResolvedMcpServer, Thread, ThreadId, ThreadState, TurnId, MCP_ACCESS_DENIED, MCP_BUSY, MCP_HOST_OFFLINE, MCP_PROXY_CALL_TIMEOUT_MS,
-    MCP_HOST_SESSION_IDLE_MS, MCP_PROXY_PER_HOST_MOST, MCP_PROXY_PER_THREAD_MOST, MCP_PROXY_REPLY_MOST, MCP_SESSION_GONE, MCP_TEST_WAIT_MS,
+    MCP_HOST_SESSION_IDLE_MS, MCP_HUB_PING_ID, MCP_PROXY_PER_HOST_MOST, MCP_PROXY_PER_THREAD_MOST, MCP_PROXY_REPLY_MOST, MCP_SESSION_GONE, MCP_TEST_WAIT_MS,
 };
 use pill_plugin::integration::{ReadOnlyEnforcement, RuntimeMode};
 use pill_proto::{CapabilityTier, IntegrationConnectionRow, IntegrationProfileId, IntegrationProfileRow, McpTransport, Millis, MCP_RESERVED_NAMES};
@@ -131,7 +131,8 @@ use crate::access_policy::{self, Audience};
 use crate::custom_plugins::{CustomPlugins, Known};
 use crate::integrations::Catalog;
 use crate::keys::Keys;
-use crate::integrations::run_cloud_guard;
+use crate::integrations::{outward_email_cal, run_cloud_guard};
+use crate::outward_draft::ApprovedOutwardDraft;
 use crate::remote_mcp::{GrantedScope, RemoteMcpTokenStore, RemoteMcpTokens, SharedTransport, ToolPolicy};
 use crate::outbox::Outbox;
 use crate::record::Record;
@@ -227,6 +228,10 @@ pub const HOST_AWAY: &str = "this MCP server's machine is offline, or runs a pil
 /// What a caller is told when the server's host is a Windows machine, and
 /// the server is one held in its host's own sandbox ([`McpHub::cannot_hold`]).
 pub const HOST_CANNOT_HOLD: &str = "this MCP server runs only held in its machine's own sandbox, and its machine runs Windows, where Pill cannot hold a server in one";
+/// What a caller is told when the server reaches its service by addresses
+/// (`permissions.network_cidrs`), and its host runs a Pill from before that,
+/// which would run it with no network ([`McpHub::cannot_hold`]).
+pub const HOST_NEEDS_CIDRS: &str = "this MCP server's machine runs a pill.dev from before integrations could reach a service by its addresses: update that machine's pill.dev, then retry";
 /// What a caller is told when the host went away mid-call.
 pub const HOST_LEFT: &str = "this MCP server's machine went away before it answered";
 /// What a caller is told when the host took too long.
@@ -234,6 +239,12 @@ pub const TOO_SLOW: &str = "this MCP server took too long to answer";
 /// What a caller is told of a message or an answer past
 /// [`MCP_PROXY_REPLY_MOST`], its whole frame counted.
 pub const TOO_LARGE: &str = "this MCP message is larger than the hub passes on (8 MiB)";
+/// What a caller is told of an approved email whose files make its frame
+/// that large.
+pub const OUTWARD_TOO_LARGE: &str = "the approved draft is larger with its files than Pill passes on to this integration (8 MiB, about 6 MB of files): an answered draft cannot be changed, so ask again with fewer or smaller files, or a link to them. Nothing was sent; the member's yes was not used";
+/// What a caller is told of an approved email or invite whose server did not
+/// start, or answer, on its machine.
+pub const OUTWARD_NOT_STARTED: &str = "this MCP server did not start, or did not answer, on its machine: nothing was sent, and the member's yes was not used. Try again, or have the member test it in Settings, Integrations";
 /// What a caller is told when the hub could not read its record.
 pub const NOT_READY: &str = "the hub could not check this call just now: try again";
 /// What a caller is told past [`SESSIONS_PER_THREAD_MOST`] or
@@ -314,6 +325,13 @@ pub const TOOLS_CACHE_BYTES_MOST: usize = 1_048_576;
 /// The most pages of `tools/list` the hub reads itself for a session it
 /// holds no list of ([`McpHub::hydrate_host`], [`McpHub::hydrate_remote`]).
 pub const HYDRATE_PAGES_MOST: usize = 16;
+/// How long the hub waits for a session's server to answer a `ping`, before
+/// an approved draft's yes is spent on a call in it.
+const PING_WAIT: Duration = Duration::from_secs(15);
+/// As [`PING_WAIT`], of a session on a host: the time its server may take to
+/// start there ([`pill_proto::MCP_PROXY_INIT_TIMEOUT_MS`],
+/// [`pill_proto::MCP_HUB_PING_ID`]), and 10 s for it to answer.
+const HOST_PING_WAIT: Duration = Duration::from_millis(pill_proto::MCP_PROXY_INIT_TIMEOUT_MS + 10_000);
 /// How long the hub waits for each page of a list it asks for itself.
 const HYDRATE_PAGE_WAIT: Duration = Duration::from_secs(30);
 /// A View's MCP adapter call's whole time (an adapter run's,
@@ -463,7 +481,7 @@ impl TurnMark {
 }
 
 /// One call under way, by the hub's own id.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct Pending {
     caller: NodeId,
     caller_call: String,
@@ -495,6 +513,10 @@ struct Pending {
     /// sign-in ended (Flighty's 401, [`auth_rejected`]): the profile it runs
     /// as, kept as signed out when it does.
     expiry_watch: Option<IntegrationProfileId>,
+    /// An approved email or invite, its yes claimed: settled from the
+    /// answer ([`McpHub::take_reply`]), or, however else the call is let go
+    /// (cancelled, past its time, a link gone), as not confirmed.
+    outward_settle: Option<outward_email_cal::Settling>,
     /// When it was sent on.
     started: Instant,
 }
@@ -668,6 +690,10 @@ struct RemoteCall {
 const CATALOGS_READ: &str = "mcp catalogs read";
 #[cfg(test)]
 const GIVEN_CHECKED: &str = "mcp given checked";
+/// Tests only: where an approved draft's yes is spent and its call not yet
+/// sent.
+#[cfg(test)]
+const OUTWARD_CLAIMED: &str = "outward claimed";
 
 /// A link that takes the hub's MCP servers.
 #[derive(Clone, Copy, Debug)]
@@ -678,6 +704,11 @@ struct LinkSpeaks {
     /// [`pill_proto::integrations_exec::CallsHeld::container`]): never sent
     /// a call of a server that runs only held in one.
     runs_once: bool,
+    /// It lets a server held in its sandbox reach the address ranges its
+    /// manifest names
+    /// ([`pill_proto::integrations_exec::INTEGRATION_EGRESS_CIDRS_FEATURE`]):
+    /// one that does not is never sent a call of a server that names some.
+    egress_cidrs: bool,
     /// The connection that said so: what is made for it goes on that one
     /// alone.
     conn: u64,
@@ -1146,6 +1177,33 @@ impl McpHub {
         hub
     }
 
+    /// A mail or calendar server's `tools/call` held to an approved draft
+    /// ([`outward_email_cal::mcp_gate`]): what to send in its place, if
+    /// anything. A send's yes is checked and not spent
+    /// ([`McpHub::claim_outward`]).
+    async fn outward_gate(&self, thread: &ThreadId, integration: &str, token_key: &str, tools: Option<&[Value]>, message: &Value) -> Result<outward_email_cal::McpGate, String> {
+        if !outward_email_cal::gated(integration) {
+            return Ok(outward_email_cal::McpGate::Open);
+        }
+        let way = self.way.get().and_then(Weak::upgrade);
+        // A hub that does not offer drafts holds no call for one.
+        if way.as_ref().is_some_and(|way| !way.offers_feature(outward_email_cal::OUTWARD_EMAIL_CAL_DRAFTS_FEATURE)) {
+            return Ok(outward_email_cal::McpGate::Open);
+        }
+        // The tool as the server lists it: what its arguments are.
+        let name = message.pointer("/params/name").and_then(Value::as_str);
+        let schema = tools.into_iter().flatten().find(|tool| tool.get("name").and_then(Value::as_str) == name).and_then(|tool| tool.get("inputSchema")).unwrap_or(&Value::Null);
+        outward_email_cal::mcp_gate(way.as_deref(), thread, integration, token_key, schema, message).await
+    }
+
+    /// An approved draft's yes, spent once, right before its send leaves,
+    /// with what settles it after.
+    async fn claim_outward(&self, approved: ApprovedOutwardDraft) -> Result<outward_email_cal::Settling, String> {
+        let way = self.way.get().and_then(Weak::upgrade).ok_or("the hub is still starting: retry")?;
+        outward_email_cal::claim(&way, &approved).await?;
+        Ok(outward_email_cal::Settling::new(&way, approved))
+    }
+
     /// The metered sessions the hub supervises: each Run Cloud call
     /// answered is told to them. The first one set stays.
     pub fn set_sessions(&self, sessions: &Arc<crate::integrations::sessions::Sessions>) {
@@ -1173,8 +1231,11 @@ impl McpHub {
     }
 
     /// The way in, for a sign-in the hub renews and hands to a `stdio_mcp`
-    /// server's machine ([`McpHub::sign_in_ready`]). The first set stays;
-    /// with none, such a server's session is not opened.
+    /// server's machine ([`McpHub::sign_in_ready`]), and for what an email
+    /// or invite sent through a hosted server is held to an approved draft
+    /// with (NI-W5, [`outward_email_cal::mcp_gate`]). The first set stays;
+    /// with none, such a server's session is not opened, and such a send is
+    /// refused.
     pub fn set_way(&self, way: Weak<crate::way_in::WayIn>) {
         let _ = self.way.set(way);
     }
@@ -1231,11 +1292,11 @@ impl McpHub {
         let refused = crate::remote_mcp_key::judge;
         let tools = |bearer: Option<String>| {
             let transport = transport.clone();
-            let url = plan.url.clone();
+            let (url, headers) = (plan.url.clone(), plan.headers.clone());
             let auth = plan.auth.clone();
             let check = check.clone();
             async move {
-                let probe = crate::remote_mcp_oauth::probe_session(&transport, &url, auth.credential(bearer.as_deref()), check.as_ref().map(|(tool, policy)| (tool, policy)));
+                let probe = crate::remote_mcp_oauth::probe_session(&transport, &url, auth.credential(bearer.as_deref()), &headers, check.as_ref().map(|(tool, policy)| (tool, policy)));
                 tokio::time::timeout_at(deadline, probe).await.map(|listed| listed.map(|tools| tools.len() as u64))
             }
         };
@@ -1332,6 +1393,9 @@ impl McpHub {
     fn attach_safety_notes(&self, integration: &str, answer: &mut Value) {
         let catalog = self.plugins.get().map_or(Known::BuiltIn, |plugins| plugins.for_agents());
         if let Some(entry) = catalog.get(integration) {
+            // Nothing said of drafts where this hub does not offer them.
+            let without = self.way.get().and_then(Weak::upgrade).is_some_and(|way| !way.offers_feature(outward_email_cal::OUTWARD_EMAIL_CAL_DRAFTS_FEATURE));
+            let entry = if without { outward_email_cal::before_drafts(entry) } else { std::borrow::Cow::Borrowed(entry) };
             crate::remote_mcp::attach_initialize_safety_notes(answer, &entry.manifest.agent_hints.safety_notes);
         }
     }
@@ -1340,14 +1404,26 @@ impl McpHub {
     /// agents see and the hosted servers' kept sign-ins.
     pub fn bridge(&self) -> Bridge {
         let catalog = self.plugins.get().map_or(Known::BuiltIn, |plugins| plugins.for_agents());
-        Bridge { catalog, tokens: Some(RemoteMcpTokenStore::new(self.keys.clone())), now: now_ms() }
+        // Not known yet (the hub still starting): held, as if it did.
+        let outward_drafts = self.way.get().and_then(Weak::upgrade).is_none_or(|way| way.offers_feature(outward_email_cal::OUTWARD_EMAIL_CAL_DRAFTS_FEATURE));
+        Bridge { catalog, tokens: Some(RemoteMcpTokenStore::new(self.keys.clone())), now: now_ms(), outward_drafts }
     }
 
     /// The servers a turn of `row` sent to `node` may use ([`resolve_with`],
     /// Integrations bridged), as the record says now.
     pub async fn resolve_turn(&self, row: &Thread, runtime: Option<&EffectiveRuntime>, node: &NodeId, in_place: bool) -> Result<Vec<ResolvedMcpServer>, crate::record::RecordError> {
         let (at, on, here, bridge) = (row.clone(), runtime.cloned(), node.clone(), self.bridge());
-        self.record.read_fast(move |store| resolve_with(store, Some(&bridge), &at, on.as_ref(), &here, in_place)).await
+        let mut given = self.record.read_fast(move |store| resolve_with(store, Some(&bridge), &at, on.as_ref(), &here, in_place)).await?;
+        // One this machine would run in place with no network, dropping the
+        // address ranges it does not know: called through the hub instead,
+        // which says to update it.
+        for server in given.iter_mut().filter(|server| server.local) {
+            if server.integration.as_deref().is_some_and(|integration| self.cannot_hold(node, integration) == Some(HOST_NEEDS_CIDRS)) {
+                server.local = false;
+                server.safety_notes.clear();
+            }
+        }
+        Ok(given)
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
@@ -1378,7 +1454,13 @@ impl McpHub {
     /// What `node` said on the connection it hosts the hub's servers on now
     /// ([`McpHub::hosts_now`]).
     fn hosts_on(&self, node: &NodeId) -> Option<LinkSpeaks> {
-        let speaks = self.state().speaks.get(node).copied().filter(|speaks| !speaks.sandbox && speaks.ready)?;
+        self.hosts_in(&self.state(), node)
+    }
+
+    /// [`McpHub::hosts_on`], under the hub's lock already held. The outbox's
+    /// own is only ever taken inside it, never the other way round.
+    fn hosts_in(&self, state: &State, node: &NodeId) -> Option<LinkSpeaks> {
+        let speaks = state.speaks.get(node).copied().filter(|speaks| !speaks.sandbox && speaks.ready)?;
         (self.outbox.connection(node) == Some(speaks.conn)).then_some(speaks)
     }
 
@@ -1388,7 +1470,7 @@ impl McpHub {
     /// cannot hold the server. `false`: not sent ([`McpHub::why_unsent`]).
     fn send_to_host(&self, host: &NodeId, integration: Option<&str>, text: String) -> bool {
         let Some(on) = self.hosts_on(host) else { return false };
-        if on.runs_once && integration.is_some_and(|integration| self.held_in_sandbox(integration)) {
+        if integration.is_some_and(|integration| self.refused_by(on, integration).is_some()) {
             return false;
         }
         self.outbox.send_text_on(host, on.conn, text)
@@ -1396,10 +1478,9 @@ impl McpHub {
 
     /// Why a message for `integration`'s server was not sent to `host`.
     fn why_unsent(&self, host: &NodeId, integration: Option<&str>) -> Refusal {
-        if integration.is_some_and(|integration| self.cannot_hold(host, integration)) {
-            (MCP_ACCESS_DENIED, HOST_CANNOT_HOLD)
-        } else {
-            (MCP_HOST_OFFLINE, HOST_AWAY)
+        match integration.and_then(|integration| self.cannot_hold(host, integration)) {
+            Some(why) => (MCP_ACCESS_DENIED, why),
+            None => (MCP_HOST_OFFLINE, HOST_AWAY),
         }
     }
 
@@ -1543,13 +1624,29 @@ impl McpHub {
         })
     }
 
-    /// Whether `host` cannot hold `integration`'s `stdio_mcp` server: a
-    /// Windows machine, as the connection it has now says (nothing is said
-    /// of one away, or back and not welcomed yet), and a server held in its
-    /// host's own sandbox ([`McpHub::held_in_sandbox`]).
-    fn cannot_hold(&self, host: &NodeId, integration: &str) -> bool {
-        let speaks = self.state().speaks.get(host).copied().filter(|speaks| speaks.runs_once);
-        speaks.is_some_and(|speaks| self.outbox.connection(host) == Some(speaks.conn)) && self.held_in_sandbox(integration)
+    /// Why `host` cannot hold `integration`'s `stdio_mcp` server, if it
+    /// cannot ([`McpHub::refused_by`]), as the connection it has now says:
+    /// nothing is said of one away, or back and not welcomed yet.
+    fn cannot_hold(&self, host: &NodeId, integration: &str) -> Option<&'static str> {
+        let speaks = self.state().speaks.get(host).copied()?;
+        if self.outbox.connection(host) != Some(speaks.conn) {
+            return None;
+        }
+        self.refused_by(speaks, integration)
+    }
+
+    /// Why a host that said `speaks` is never sent a call of
+    /// `integration`'s `stdio_mcp` server, if it is not: a Windows machine,
+    /// for a server held in its host's own sandbox
+    /// ([`McpHub::held_in_sandbox`]); one from before address ranges, for a
+    /// held server that names some
+    /// ([`crate::integrations::mcp_needs_egress_cidrs`]).
+    fn refused_by(&self, speaks: LinkSpeaks, integration: &str) -> Option<&'static str> {
+        if speaks.runs_once && self.held_in_sandbox(integration) {
+            return Some(HOST_CANNOT_HOLD);
+        }
+        let catalog = self.plugins.get().map_or(Known::BuiltIn, |plugins| plugins.for_agents());
+        (!speaks.egress_cidrs && catalog.get(integration).is_some_and(crate::integrations::mcp_needs_egress_cidrs)).then_some(HOST_NEEDS_CIDRS)
     }
 
     /// Whether `integration`'s `stdio_mcp` server runs only held in its
@@ -1654,9 +1751,13 @@ impl McpHub {
             if self.outbox.connection(node) != Some(conn) || state.speaks.get(node).is_some_and(|had| conn < had.conn) {
                 return;
             }
-            let runs_once = pill_proto::integrations_exec::CallsHeld::said(|said| features.iter().any(|feature| feature == said)).container;
+            let held = pill_proto::integrations_exec::CallsHeld::said(|said| features.iter().any(|feature| feature == said));
+            let runs_once = held.container;
+            // Beside egress confinement alone, as an order is gated
+            // ([`crate::files::Files::reaches_integration_cidrs`]).
+            let egress_cidrs = held.egress && features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_EGRESS_CIDRS_FEATURE);
             // A host takes no message until its catalog is queued, below.
-            state.speaks.insert(node.clone(), LinkSpeaks { sandbox, runs_once, conn, ready: sandbox });
+            state.speaks.insert(node.clone(), LinkSpeaks { sandbox, runs_once, egress_cidrs, conn, ready: sandbox });
             state.unspeaking.remove(node);
             state.catalogs.remove(node);
             state.owed.remove(node).unwrap_or_default()
@@ -1926,7 +2027,7 @@ impl McpHub {
         loop {
             // One known not to hold the server is not waited for: refused as
             // it is relayed.
-            let cannot_hold = admit.source.as_ref().is_some_and(|(integration, _)| self.cannot_hold(&host, integration));
+            let cannot_hold = admit.source.as_ref().is_some_and(|(integration, _)| self.cannot_hold(&host, integration).is_some());
             if !cannot_hold && (again || !self.hosts_now(&host)) {
                 // Waited for without holding its place among the messages
                 // being checked.
@@ -1953,11 +2054,11 @@ impl McpHub {
     /// under its caller's own id where it never left the hub and may be
     /// relayed once more.
     async fn relay(&self, to: RelayTo<'_>, mut req: McpProxyReq, mut admit: Admit, permit: &mut Option<tokio::sync::OwnedSemaphorePermit>) -> Result<Relayed, Refusal> {
-        let RelayTo { caller, host, checked_as, taken, retry_until } = to;
+        let RelayTo { caller, host, checked_as, taken, .. } = to;
         // Before its sign-in is handed over: a host that cannot hold it is
         // given none.
-        if admit.source.as_ref().is_some_and(|(integration, _)| self.cannot_hold(host, integration)) {
-            return Err((MCP_ACCESS_DENIED, HOST_CANNOT_HOLD));
+        if let Some(why) = admit.source.as_ref().and_then(|(integration, _)| self.cannot_hold(host, integration)) {
+            return Err((MCP_ACCESS_DENIED, why));
         }
         // Its session opened: a sign-in the hub keeps for it is renewed and
         // on its machine first. Waited for without holding its place among
@@ -1981,6 +2082,11 @@ impl McpHub {
             _ => None,
         };
         let mut hydrated = None;
+        // An approved draft this call sends, its yes not spent yet, and the
+        // call as its thread made it, for the hub to check again should it
+        // never leave.
+        let mut approved: Option<ApprovedOutwardDraft> = None;
+        let mut called: Option<Value> = None;
         let integration = admit.source.as_ref().map(|(integration, _)| integration.as_str());
         if let Some(Shape { method: Shaped::Call, policy, .. }) = &shape {
             let key = (req.thread.clone(), req.server.clone(), req.session_id.clone());
@@ -1996,12 +2102,7 @@ impl McpHub {
                     }
                     // Its host no longer holds the session either: its caller
                     // opens it again (`initialize`) and sends the call once more.
-                    Err(Listed::Gone) => {
-                        if req.expects_reply {
-                            self.outbox.send(caller, &HubFrame::McpProxyReply(McpProxyReply { call_id: req.call_id.clone(), session_id: req.session_id.clone(), message: None, error: Some(MCP_SESSION_GONE.to_owned()) }));
-                        }
-                        return Ok(Relayed::Done);
-                    }
+                    Err(Listed::Gone) => return Ok(self.gone_from_host(caller, &req)),
                     // Cancelled, closed or taken away meanwhile: never sent,
                     // its caller told already where it still waits.
                     Err(Listed::Stopped) => return Ok(Relayed::Done),
@@ -2012,6 +2113,55 @@ impl McpHub {
             // and sent under its own name.
             unalias_call(&mut req.message, &tools);
             check_call(&req.message, Some(tools.as_slice()), policy)?;
+            // An email or invite sent as the member (NI-W5): held to a draft
+            // the member approved, as a hosted server's is
+            // ([`McpHub::remote_exchange_named`]).
+            if let Some((integration, profile)) = &admit.source {
+                let token_key = crate::remote_mcp::token_key(integration, profile.as_ref().map(IntegrationProfileId::as_str));
+                match Box::pin(self.outward_gate(&req.thread, integration, &token_key, Some(tools.as_slice()), &req.message)).await {
+                    Ok(outward_email_cal::McpGate::Open) => {}
+                    Ok(outward_email_cal::McpGate::Stripped(stripped)) => req.message = stripped,
+                    Ok(outward_email_cal::McpGate::Outward(gated)) => {
+                        // One no answer would settle is never sent.
+                        if !req.expects_reply {
+                            return Ok(Relayed::Done);
+                        }
+                        called = Some(std::mem::replace(&mut req.message, gated.message));
+                        approved = Some(gated.approved);
+                    }
+                    Err(why) => return Ok(self.refuse_outward(caller, &req.call_id, &req, &why)),
+                }
+            }
+        }
+        // Its session asked after before the yes is spent on it, its server
+        // started there for it (a list may be told from what the host keeps,
+        // with none running): one gone is opened again by its caller, which
+        // sends the same call, its yes still good.
+        if approved.is_some() {
+            match self.ping_for_call(caller, &req, host, integration, permit.take()).await {
+                Ok(()) => {}
+                Err(Listed::Gone) => {
+                    let key = (req.thread.clone(), req.server.clone(), req.session_id.clone());
+                    {
+                        let mut state = self.state();
+                        if state.sessions.get(&key).is_some_and(|bound| bound.host == *host) {
+                            state.sessions.remove(&key);
+                        }
+                    }
+                    return Ok(self.gone_from_host(caller, &req));
+                }
+                Err(Listed::Stopped) => return Ok(Relayed::Done),
+                // Its host went as it was asked: the call as its thread made
+                // it waits for it, and is checked again.
+                Err(Listed::Refused((_, HOST_AWAY))) if to.retry_until.is_some_and(|until| until > Instant::now()) => {
+                    if let Some(called) = called {
+                        req.message = called;
+                    }
+                    return Ok(Relayed::Unsent(Box::new((req, admit))));
+                }
+                Err(Listed::Refused((_, OUTWARD_NOT_STARTED))) => return Ok(self.refuse_outward(caller, &req.call_id, &req, OUTWARD_NOT_STARTED)),
+                Err(Listed::Refused(refused)) => return Err(refused),
+            }
         }
         let hub_id = self.id("mcp");
         // Its turn as it stands now, after the record was read: one the
@@ -2019,8 +2169,14 @@ impl McpHub {
         let mark = self.still(taken, caller, &req.thread)?;
         let caller_call = std::mem::replace(&mut req.call_id, hub_id.clone());
         let frame = HubFrame::McpProxyReq(req);
-        let Some(text) = fitting(&frame) else { return Err((MCP_BUSY, TOO_LARGE)) };
-        let HubFrame::McpProxyReq(mut req) = frame else { return Err((MCP_HOST_OFFLINE, NOT_READY)) };
+        let text = fitting(&frame);
+        let HubFrame::McpProxyReq(req) = frame else { return Err((MCP_HOST_OFFLINE, NOT_READY)) };
+        let Some(text) = text else {
+            if approved.is_some() {
+                return Ok(self.refuse_outward(caller, &caller_call, &req, OUTWARD_TOO_LARGE));
+            }
+            return Err((MCP_BUSY, TOO_LARGE));
+        };
         let mut moved = None;
         let evicted;
         let is_init = opens(&req.message);
@@ -2050,6 +2206,7 @@ impl McpHub {
                         integration: opening_of,
                         opened_session,
                         expiry_watch,
+                        outward_settle: None,
                         started: Instant::now(),
                     },
                 );
@@ -2075,12 +2232,68 @@ impl McpHub {
         if let Some((thread, server, session_id)) = evicted {
             self.outbox.send(host, &HubFrame::McpProxyClose(McpProxyClose { thread, server, session_id }));
         }
+        let key = (req.thread.clone(), req.server.clone(), req.session_id.clone());
+        // The yes, spent last: its frame fits, its place is taken, and its
+        // host is there to be sent it.
+        if let Some(approved) = approved.filter(|_| self.reaches(host, integration)) {
+            let settle = match self.claim_outward(approved).await {
+                Ok(settle) => settle,
+                Err(why) => {
+                    let held = Self::forget_unsent(&mut self.state(), &hub_id, &key, host, opened_session);
+                    return Ok(if held.is_some() { self.refuse_outward(caller, &caller_call, &req, &why) } else { Relayed::Done });
+                }
+            };
+            #[cfg(test)]
+            self.outbox.paused(OUTWARD_CLAIMED).await;
+            let confined = integration.is_some_and(|integration| self.held_in_sandbox(integration));
+            // Still under way, put on its host's line and given what settles
+            // it, all in one hold of the lock every end of a call takes (a
+            // cancel, a sweep, a link's drop, its answer): one ended before
+            // is never sent, and one ended after was, and is told so.
+            let unsent = {
+                let mut state = self.state();
+                let on = self.hosts_in(&state, host).filter(|on| !(on.runs_once && confined));
+                if !state.pending.contains_key(&hub_id) {
+                    Some((settle, false))
+                } else if on.is_some_and(|on| self.outbox.send_text_on(host, on.conn, text)) {
+                    if let Some(pending) = state.pending.get_mut(&hub_id) {
+                        pending.outward_settle = Some(settle);
+                    }
+                    None
+                } else {
+                    Self::forget_unsent(&mut state, &hub_id, &key, host, opened_session);
+                    Some((settle, true))
+                }
+            };
+            let Some((settle, away)) = unsent else { return Ok(Relayed::Done) };
+            // Its yes is spent, so it is not sent again by itself.
+            if away {
+                not_sent(Some(settle), "its machine went away before it was sent").await;
+                return Err(self.why_unsent(host, integration));
+            }
+            not_sent(Some(settle), "its call was stopped before it was sent").await;
+            return Ok(Relayed::Done);
+        }
+        if called.is_some() {
+            // Its host went as it was checked: nothing spent, nothing sent.
+            return self.unsent(to, req, admit, &hub_id, caller_call, called, opened_session);
+        }
         if self.send_to_host(host, integration, text) {
             return Ok(Relayed::Done);
         }
+        self.unsent(to, req, admit, &hub_id, caller_call, None, opened_session)
+    }
+
+    /// A message that never left the hub, handed back under its caller's own
+    /// id (and as its thread `called` it) to be relayed once more, or refused
+    /// where it was already.
+    #[allow(clippy::too_many_arguments)]
+    fn unsent(&self, to: RelayTo<'_>, mut req: McpProxyReq, admit: Admit, hub_id: &str, caller_call: String, called: Option<Value>, opened_session: bool) -> Result<Relayed, Refusal> {
+        let RelayTo { host, retry_until, .. } = to;
+        let integration = admit.source.as_ref().map(|(integration, _)| integration.as_str());
         let key = (req.thread.clone(), req.server.clone(), req.session_id.clone());
-        let held = Self::forget_unsent(&mut self.state(), &hub_id, &key, host, opened_session);
-        if req.expects_reply && !held {
+        let held = Self::forget_unsent(&mut self.state(), hub_id, &key, host, opened_session);
+        if req.expects_reply && held.is_none() {
             // Cancelled, or failed to its caller, in between.
             return Ok(Relayed::Done);
         }
@@ -2088,7 +2301,35 @@ impl McpHub {
             return Err(self.why_unsent(host, integration));
         }
         req.call_id = caller_call;
+        if let Some(called) = called {
+            req.message = called;
+        }
         Ok(Relayed::Unsent(Box::new((req, admit))))
+    }
+
+    /// Whether `host` would be sent a message for `integration`'s server now
+    /// ([`McpHub::send_to_host`]).
+    fn reaches(&self, host: &NodeId, integration: Option<&str>) -> bool {
+        self.hosts_on(host).is_some_and(|on| !(on.runs_once && integration.is_some_and(|integration| self.held_in_sandbox(integration))))
+    }
+
+    /// A call whose host no longer holds its session: its caller is told so,
+    /// opens it again (`initialize`) and sends the call once more.
+    fn gone_from_host(&self, caller: &NodeId, req: &McpProxyReq) -> Relayed {
+        if req.expects_reply {
+            self.outbox.send(caller, &HubFrame::McpProxyReply(McpProxyReply { call_id: req.call_id.clone(), session_id: req.session_id.clone(), message: None, error: Some(MCP_SESSION_GONE.to_owned()) }));
+        }
+        Relayed::Done
+    }
+
+    /// An email or invite not sent for `why`, said to its caller as its
+    /// server would say a refusal, so its thread reads it.
+    fn refuse_outward(&self, caller: &NodeId, call_id: &str, req: &McpProxyReq, why: &str) -> Relayed {
+        if req.expects_reply {
+            let answer = outward_email_cal::refused_answer(mcp_request_id(&req.message), why);
+            self.outbox.send(caller, &HubFrame::McpProxyReply(McpProxyReply { call_id: call_id.to_owned(), session_id: req.session_id.clone(), message: Some(answer), error: None }));
+        }
+        Relayed::Done
     }
 
     /// `req`, admitted before a wait for `host` or its sign-in, held to the
@@ -2140,11 +2381,11 @@ impl McpHub {
 
     /// A message that never reached its host: its call forgotten, and a
     /// session it opened here (`opened_session`) with it. Nothing to close
-    /// there: its host never heard of it. Whether the call was still under
-    /// way here (never so of a notification): one that was not was cancelled,
-    /// or its caller told already.
-    fn forget_unsent(state: &mut State, hub_id: &str, key: &SessionKey, host: &NodeId, opened_session: bool) -> bool {
-        let held = state.pending.remove(hub_id).is_some();
+    /// there: its host never heard of it. The call, were it still under way
+    /// here (never so of a notification): one that was not was cancelled, or
+    /// its caller told already.
+    fn forget_unsent(state: &mut State, hub_id: &str, key: &SessionKey, host: &NodeId, opened_session: bool) -> Option<Pending> {
+        let held = state.pending.remove(hub_id);
         if opened_session && state.sessions.get(key).is_some_and(|bound| &bound.host == host) {
             state.sessions.remove(key);
         }
@@ -2470,7 +2711,11 @@ impl McpHub {
                 _ => None,
             }
         };
-        let Some(p) = found else { return };
+        let Some(mut p) = found else { return };
+        // An approved email or invite: how it went, said on its card.
+        if let Some(settle) = p.outward_settle.take() {
+            settle.finish_apart(reply.message.clone(), reply.message.is_none() && reply.error.as_deref() == Some(MCP_SESSION_GONE));
+        }
         // A tool call's answer that says the profile's sign-in ended
         // (Flighty's 401): kept so on its row, never a silent failure.
         if let (Some(profile), Some(message)) = (p.expiry_watch.as_ref(), reply.message.as_ref()) {
@@ -2940,7 +3185,8 @@ impl McpHub {
             // no secret.
             // One its host cannot hold is among them: no call of it is sent
             // there ([`McpHub::cannot_hold`]), and a thread on that machine
-            // is told why by the machine itself.
+            // is told why by the machine itself, or, where it would not know
+            // why, by the hub ([`McpHub::resolve_turn`]).
             servers.extend(integrations.get(&host).cloned().unwrap_or_default());
             servers.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.as_str().cmp(b.id.as_str())));
             let catalog = McpHostCatalog { id: self.id("mcp-catalog"), servers };
@@ -3018,8 +3264,12 @@ impl McpHub {
             // The profile's server moved to another origin since the session
             // opened (its own address or region changed): the session is
             // gone, ended under its own plan (its own server, a key kept for
-            // that server alone), never carried on to the new address.
-            if state.remote.get(&key).is_some_and(|bound| !crate::remote_mcp::same_origin(&bound.plan.url, &plan.url)) {
+            // that server alone), never carried on to the new address. So it
+            // is where the manifest's fixed headers changed (a plugin
+            // approved again): a server may answer them with other tools, or
+            // mark them otherwise, than the ones this session holds its
+            // calls to.
+            if state.remote.get(&key).is_some_and(|bound| !crate::remote_mcp::same_origin(&bound.plan.url, &plan.url) || bound.plan.headers != plan.headers) {
                 let moved = state.remote.remove(&key);
                 drop(state);
                 if let Some(moved) = moved {
@@ -3265,9 +3515,9 @@ impl McpHub {
             // server: the one held ends there.
             Some((Some(old), _, _)) if opening => {
                 let bearer = tokens.as_ref().map(|tokens| tokens.access_token.clone());
-                let (url, transport) = (plan.url.clone(), transport.clone());
+                let (url, headers, transport) = (plan.url.clone(), plan.headers.clone(), transport.clone());
                 let auth = plan.auth.clone();
-                tokio::spawn(async move { crate::remote_mcp::mcp_delete(&transport, &url, auth.credential(bearer.as_deref()), &old).await });
+                tokio::spawn(async move { crate::remote_mcp::mcp_delete(&transport, &url, auth.credential(bearer.as_deref()), &headers, &old).await });
                 (None, None, None)
             }
             Some(held) => held,
@@ -3314,7 +3564,7 @@ impl McpHub {
         // record as used before the server hears anything; none fails
         // closed, nothing sent. From here on, however this ends (answered,
         // refused, timed out), its outward action says how ([`Guard`]).
-        use crate::integrations::preflight::{mark, Ended};
+        use crate::integrations::preflight::{mark, refused_unsent, Ended};
         let mut preflight: Option<crate::integrations::preflight::Guard> = None;
         if let (Some(Shape { method: Shaped::Call, .. }), true) = (&shape, crate::integrations::preflight::GATED.contains(&plan.integration.as_str())) {
             let tool = message.pointer("/params/name").and_then(Value::as_str).unwrap_or_default();
@@ -3360,6 +3610,31 @@ impl McpHub {
                 }
             }
         }
+        // An email or invite sent as the member through a hosted mail or
+        // calendar server (NI-W5): held to a draft the member approved, its
+        // arguments that draft's, its yes spent once right before it
+        // leaves; refused without one. Settled from the answer below.
+        let mut outward_settle: Option<outward_email_cal::Settling> = None;
+        let mut approved: Option<ApprovedOutwardDraft> = None;
+        let gated_message: Value;
+        let message = match &shape {
+            Some(Shape { method: Shaped::Call, .. }) if outward_email_cal::mail_or_calendar_server(&plan.url) => {
+                match Box::pin(self.outward_gate(&key.0, &plan.integration, &plan.token_key, tools.as_deref().map(Vec::as_slice), message)).await {
+                    Ok(outward_email_cal::McpGate::Open) => message,
+                    Ok(outward_email_cal::McpGate::Stripped(stripped)) => {
+                        gated_message = stripped;
+                        &gated_message
+                    }
+                    Ok(outward_email_cal::McpGate::Outward(gated)) => {
+                        gated_message = gated.message;
+                        approved = Some(gated.approved);
+                        &gated_message
+                    }
+                    Err(why) => return Exchanged::Answer(refused_unsent(&mut preflight, outward_email_cal::refused_answer(mcp_request_id(message), &why))),
+                }
+            }
+            _ => message,
+        };
         // Run Cloud's billing guard ([`run_cloud_guard`]): an upload checked
         // before anything is billed or sent, a simulator another thread owns
         // warned of, and what it says carried on the call's result.
@@ -3372,8 +3647,48 @@ impl McpHub {
         if let Some((tool, args)) = &guarded {
             let before = self.run_cloud.lock().unwrap_or_else(std::sync::PoisonError::into_inner).before_call(&self.run_cloud_config, key.0.as_str(), key.1.as_str(), tool, args, now_ms());
             match before {
-                run_cloud_guard::Before::Refuse(why) => return Exchanged::Answer(run_cloud_guard::refused_answer(mcp_request_id(message), &why)),
+                run_cloud_guard::Before::Refuse(why) => return Exchanged::Answer(refused_unsent(&mut preflight, run_cloud_guard::refused_answer(mcp_request_id(message), &why))),
                 run_cloud_guard::Before::Go(notes) => guard_notes = notes,
+            }
+        }
+        // An approved draft's yes is good once, and a session the server let
+        // go of would lose it: the session is asked after first (a `ping`),
+        // and the yes spent only once the server answers in it. One gone is
+        // opened again by its caller, which sends the same call, its yes
+        // still good.
+        if let Some(approved) = approved {
+            if session.is_some() {
+                let mut pinged = self.ping_remote(plan, &transport, session.as_deref(), protocol.as_deref(), bearer.as_deref(), deadline).await;
+                if plan.auth.signs_in && pinged.as_ref().is_ok_and(crate::remote_mcp::McpPosted::unauthorized) {
+                    let fresh = match self.fresh_tokens(&store, &transport, plan, Some(bearer.as_deref().unwrap_or_default())).await {
+                        Ok(fresh) => fresh,
+                        Err(refused) => return Exchanged::Refused(refused),
+                    };
+                    // Held to the renewed sign-in, as a call sent again is.
+                    if let Err(refused) = check_call(message, tools.as_deref().map(Vec::as_slice), &remote_policy(plan, Some(&fresh))) {
+                        return Exchanged::Refused(refused);
+                    }
+                    secrets.extend(fresh.secrets());
+                    bearer = Some(fresh.access_token.clone());
+                    tokens = Some(fresh);
+                    pinged = self.ping_remote(plan, &transport, session.as_deref(), protocol.as_deref(), bearer.as_deref(), deadline).await;
+                }
+                match pinged {
+                    Err(_) => return Exchanged::Refused((MCP_HOST_OFFLINE, REMOTE_AWAY)),
+                    Ok(pinged) if pinged.unauthorized() => return Exchanged::Refused((MCP_ACCESS_DENIED, SIGNED_OUT)),
+                    // A `400` too: how MCP's own SDK servers answer a session
+                    // they no longer know.
+                    Ok(pinged) if pinged.session_gone() || pinged.status == 400 => {
+                        self.state().remote.remove(key);
+                        return Exchanged::Gone;
+                    }
+                    // Any answer at all, an error (`ping` unknown) too.
+                    Ok(_) => {}
+                }
+            }
+            match self.claim_outward(approved).await {
+                Ok(settle) => outward_settle = Some(settle),
+                Err(why) => return Exchanged::Answer(outward_email_cal::refused_answer(mcp_request_id(message), &why)),
             }
         }
         // Any attempt of this message whose elicitation was raised as an
@@ -3383,7 +3698,7 @@ impl McpHub {
             let (transport, url, session, protocol) = (transport.clone(), plan.url.clone(), session.clone(), protocol.clone());
             let elicitor = Elicitor { hub: self, key: key.clone(), plan: plan.clone(), secrets: Mutex::new(secrets), deadline, transport: transport.clone(), elicited: &elicited };
             async move {
-                let posted = crate::remote_mcp::mcp_post_answering(&transport, &url, plan.auth.credential(bearer.as_deref()), session.as_deref(), protocol.as_deref(), message, MCP_PROXY_REPLY_MOST, &elicitor).await;
+                let posted = crate::remote_mcp::mcp_post_answering(&transport, &url, plan.auth.credential(bearer.as_deref()), &plan.headers, session.as_deref(), protocol.as_deref(), message, MCP_PROXY_REPLY_MOST, &elicitor).await;
                 // A sign-in renewed to answer an elicitation is scrubbed
                 // from what the server says too.
                 (posted, elicitor.secrets.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner))
@@ -3434,6 +3749,7 @@ impl McpHub {
                         if let Err(refused) = check_call(message, tools.as_deref().map(Vec::as_slice), &remote_policy(plan, Some(&fresh))) {
                             // Refused its token, then held under the renewed one: never sent.
                             mark(&mut preflight, Ended::NotSent);
+                            not_sent(outward_settle.take(), "the renewed sign-in does not allow it").await;
                             return Exchanged::Refused(refused);
                         }
                     }
@@ -3448,6 +3764,7 @@ impl McpHub {
                 Err(refused) => {
                     // Refused its token and no renewed one: never acted on.
                     mark(&mut preflight, Ended::NotSent);
+                    not_sent(outward_settle.take(), "its sign-in was refused").await;
                     return Exchanged::Refused(refused);
                 }
             }
@@ -3455,13 +3772,21 @@ impl McpHub {
         let posted = match posted {
             Ok(posted) => posted,
             // It may have left: the guard keeps its outcome unknown.
-            Err(_) => return Exchanged::Refused((MCP_HOST_OFFLINE, REMOTE_AWAY)),
+            Err(_) => {
+                // It may have reached the server: said unconfirmed.
+                if let Some(settle) = outward_settle.take() {
+                    Box::pin(settle.finish(None)).await;
+                }
+                return Exchanged::Refused((MCP_HOST_OFFLINE, REMOTE_AWAY));
+            }
         };
         if posted.unauthorized() {
             mark(&mut preflight, Ended::NotSent);
+            not_sent(outward_settle.take(), "its sign-in was refused").await;
             return Exchanged::Refused((MCP_ACCESS_DENIED, SIGNED_OUT));
         }
         if posted.session_gone() {
+            not_sent(outward_settle.take(), "its session with the server had ended").await;
             if session.is_some() {
                 // The server never took it; the harness opens a new session
                 // and calls again, which needs a new yes.
@@ -3517,6 +3842,9 @@ impl McpHub {
                 }
             }
         }
+        if let Some(settle) = outward_settle.take() {
+            Box::pin(settle.finish(shaped_answer.as_ref().map(|(answer, _)| answer))).await;
+        }
         match shaped_answer {
             Some((mut answer, _)) => {
                 if let Some((tool, args)) = &guarded {
@@ -3539,6 +3867,31 @@ impl McpHub {
             }
             // Sent, and nothing came back: the guard keeps its outcome unknown.
             None => Exchanged::Nothing,
+        }
+    }
+
+    /// Whether a hosted server still holds `session`: a `ping` in it, under
+    /// the sign-in a call would go with, waited for within `deadline` and at
+    /// most [`PING_WAIT`].
+    async fn ping_remote(&self, plan: &RemotePlan, transport: &SharedTransport, session: Option<&str>, protocol: Option<&str>, bearer: Option<&str>, deadline: Instant) -> Result<crate::remote_mcp::McpPosted, String> {
+        let message = ping_message(format!("pill-hub-{}", self.id("ping")));
+        let started = Instant::now();
+        let wait = PING_WAIT.min(deadline.saturating_duration_since(started));
+        let asked = crate::remote_mcp::mcp_post(transport, &plan.url, plan.auth.credential(bearer), &plan.headers, session, protocol, &message, MCP_PROXY_REPLY_MOST);
+        let pinged = tokio::time::timeout(wait, asked).await.unwrap_or_else(|_| Err(LIST_ATTEMPT_TIMED_OUT.to_owned()));
+        let why = match pinged {
+            Ok(pinged) => return Ok(pinged),
+            Err(why) => why,
+        };
+        match crate::remote_mcp::PostFailure::of(&why) {
+            // Said of the session, not a failure to reach it: `405` by one
+            // that takes no `ping`, `400` by one that may not know it (its
+            // caller tells them apart).
+            crate::remote_mcp::PostFailure::Status(status @ (400 | 405)) => Ok(crate::remote_mcp::McpPosted { status, ..Default::default() }),
+            failure => {
+                log_remote_failure(&plan.integration, &message, Some(1), false, started.elapsed(), failure.kind());
+                Err(why)
+            }
         }
     }
 
@@ -3637,18 +3990,22 @@ impl McpHub {
         // The thread's own session with the server, only under the very
         // sign-in the session was started with: another profile's (another
         // organization's) or a Read-only binding would stop nothing (a read
-        // goes at any level).
+        // goes at any level). Nor one opened under other fixed headers than
+        // `plan`'s, where one is given: its server may list other tools
+        // under those.
         let token_key = crate::remote_mcp::token_key(integration, profile.map(|p| p.as_str()));
+        let plan = plan.filter(|plan| plan.token_key == token_key);
+        let same_headers = |bound: &RemotePlan| plan.as_ref().is_none_or(|plan| plan.headers == bound.headers);
         let held = self
             .state()
             .remote
             .iter()
-            .find(|(key, bound)| key.0 == *thread && bound.plan.integration == integration && bound.plan.token_key == token_key && (any_tier || bound.plan.tier != CapabilityTier::ReadOnly))
+            .find(|(key, bound)| key.0 == *thread && bound.plan.integration == integration && bound.plan.token_key == token_key && (any_tier || bound.plan.tier != CapabilityTier::ReadOnly) && same_headers(&bound.plan))
             .map(|(key, bound)| (key.clone(), bound.plan.clone(), bound.caller.clone()));
         let (key, plan, caller, _own) = match held {
             Some((key, plan, caller)) => (key, plan, caller, None),
             None => {
-                let plan = match plan.filter(|plan| plan.token_key == token_key) {
+                let plan = match plan {
                     Some(plan) => plan,
                     None => self.plan_for(integration, profile).await?,
                 };
@@ -3700,7 +4057,7 @@ impl McpHub {
         let endpoint = entry.remote_mcp_endpoints(provider, &fields)?.into_iter().next().ok_or_else(|| format!("{integration} names no server"))?;
         let auth = crate::integrations::remote_mcp_auth(&entry, provider)?;
         let token_key = crate::remote_mcp::token_key(integration, row.as_ref().map(|p| p.id.as_str()));
-        Ok(RemotePlan { integration: integration.to_owned(), server_name: endpoint.name, url: endpoint.url, token_key, tier: CapabilityTier::Standard, auth, tool_most: usize::MAX })
+        Ok(RemotePlan { integration: integration.to_owned(), server_name: endpoint.name, url: endpoint.url, headers: endpoint.headers, token_key, tier: CapabilityTier::Standard, auth, tool_most: usize::MAX })
     }
 
     /// One op of a View's MCP adapter (Foundations F3 follow-up), run in a
@@ -3746,7 +4103,7 @@ impl McpHub {
         let endpoint = crate::view_contracts::adapter::remote_endpoint(&endpoints, &call.server)?.clone();
         let auth = crate::integrations::remote_mcp_auth(&entry, provider).ok()?;
         let token_key = crate::remote_mcp::token_key(&call.integration, row.as_ref().map(|p| p.id.as_str()));
-        Some(RemotePlan { integration: call.integration.clone(), server_name: endpoint.name, url: endpoint.url, token_key, tier: call.tier, auth, tool_most: usize::MAX })
+        Some(RemotePlan { integration: call.integration.clone(), server_name: endpoint.name, url: endpoint.url, headers: endpoint.headers, token_key, tier: call.tier, auth, tool_most: usize::MAX })
     }
 
     /// [`McpHub::view_adapter_call`] of a hosted server, under `plan`: the
@@ -3834,7 +4191,7 @@ impl McpHub {
         let (deadline, opened_by) = self.view_deadlines();
         let lost = if call.writes { ViewMcpError::Ambiguous } else { ViewMcpError::NotRun };
         let left = |until: tokio::time::Instant| until.saturating_duration_since(tokio::time::Instant::now());
-        if !self.wait_host_simple(host, self.host_reconnect_wait().min(left(opened_by))).await || self.cannot_hold(host, &call.integration) {
+        if !self.wait_host_simple(host, self.host_reconnect_wait().min(left(opened_by))).await || self.cannot_hold(host, &call.integration).is_some() {
             return Err(ViewMcpError::NotRun);
         }
         let profile_key = call.profile.as_ref().map_or(call.connection_id.as_str(), |p| p.as_str());
@@ -3934,6 +4291,21 @@ impl McpHub {
     /// its server being taken away ([`Listed::Stopped`]: never sent).
     async fn list_for_call(&self, caller: &NodeId, req: &McpProxyReq, host: &NodeId, integration: Option<&str>, permit: Option<tokio::sync::OwnedSemaphorePermit>) -> Result<Arc<Vec<Value>>, Listed> {
         let key: SessionKey = (req.thread.clone(), req.server.clone(), req.session_id.clone());
+        self.asked_for_call(caller, req, host, permit, self.hydrate_host(host, integration, &key)).await
+    }
+
+    /// Whether `host` still holds the session `req` is for
+    /// ([`McpHub::ping_host`]), asked before an approved draft's yes is
+    /// spent on it: waited for and stopped as [`McpHub::list_for_call`] is.
+    async fn ping_for_call(&self, caller: &NodeId, req: &McpProxyReq, host: &NodeId, integration: Option<&str>, permit: Option<tokio::sync::OwnedSemaphorePermit>) -> Result<(), Listed> {
+        let key: SessionKey = (req.thread.clone(), req.server.clone(), req.session_id.clone());
+        self.asked_for_call(caller, req, host, permit, self.ping_host(host, integration, &key)).await
+    }
+
+    /// What the hub asks `host` for itself before `req` goes there
+    /// (`asking`), held to the call's bounds and stopped with it
+    /// ([`McpHub::list_for_call`]).
+    async fn asked_for_call<T>(&self, caller: &NodeId, req: &McpProxyReq, host: &NodeId, permit: Option<tokio::sync::OwnedSemaphorePermit>, asking: impl std::future::Future<Output = Result<T, Hydrate>>) -> Result<T, Listed> {
         let slot = self.id("mcp-listing");
         let (stop, stopped) = oneshot::channel::<()>();
         {
@@ -3959,7 +4331,7 @@ impl McpHub {
         drop(permit);
         let budget = Duration::from_millis(self.call_budget_ms.load(Ordering::Relaxed));
         let listed = tokio::select! {
-            listed = tokio::time::timeout(budget, self.hydrate_host(host, integration, &key)) => Some(listed),
+            listed = tokio::time::timeout(budget, asking) => Some(listed),
             _ = stopped => None,
         };
         // Still its own: not stopped meanwhile.
@@ -3968,9 +4340,31 @@ impl McpHub {
             _ if !held => Err(Listed::Stopped),
             None => Err(Listed::Stopped),
             Some(Err(_)) => Err(Listed::Refused((MCP_HOST_OFFLINE, TOO_SLOW))),
-            Some(Ok(Ok(tools))) => Ok(tools),
+            Some(Ok(Ok(got))) => Ok(got),
             Some(Ok(Err(Hydrate::Gone))) => Err(Listed::Gone),
             Some(Ok(Err(Hydrate::Refused(refused)))) => Err(Listed::Refused(refused)),
+        }
+    }
+
+    /// A `ping` of `key`'s session on its host, its server started there to
+    /// answer it ([`MCP_HUB_PING_ID`]): any JSON-RPC answer is proof a call
+    /// would reach it; a session not held there is gone ([`Hydrate::Gone`]).
+    async fn ping_host(&self, host: &NodeId, integration: Option<&str>, key: &SessionKey) -> Result<(), Hydrate> {
+        let number = self.next.fetch_add(1, Ordering::Relaxed) + 1;
+        let id = format!("mcp-ping-{number}");
+        let (to, answer) = oneshot::channel();
+        self.state().internal.insert(id.clone(), (host.clone(), to));
+        let _asked = Asked { hub: self, id: id.clone() };
+        let message = ping_message(format!("{MCP_HUB_PING_ID}{number}"));
+        let asked = HubFrame::McpProxyReq(McpProxyReq { call_id: id, thread: key.0.clone(), server: key.1.clone(), session_id: key.2.clone(), message, expects_reply: true });
+        if !fitting(&asked).is_some_and(|text| self.send_to_host(host, integration, text)) {
+            return Err(Hydrate::Refused(self.why_unsent(host, integration)));
+        }
+        match tokio::time::timeout(HOST_PING_WAIT, answer).await {
+            Ok(Ok(McpProxyReply { message: Some(_), .. })) => Ok(()),
+            Ok(Ok(McpProxyReply { error: Some(error), .. })) if error == MCP_SESSION_GONE => Err(Hydrate::Gone),
+            Ok(Err(_)) => Err(Hydrate::Refused((MCP_HOST_OFFLINE, HOST_LEFT))),
+            Ok(Ok(_)) | Err(_) => Err(Hydrate::Refused((MCP_HOST_OFFLINE, OUTWARD_NOT_STARTED))),
         }
     }
 
@@ -4114,7 +4508,7 @@ impl McpHub {
         let send = || {
             let id = format!("pill-hub-list-{page}-{}", self.hub_list_attempts.fetch_add(1, Ordering::Relaxed).saturating_add(1));
             let message = serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": "tools/list", "params": params });
-            async move { (crate::remote_mcp::mcp_post(transport, &plan.url, plan.auth.credential(bearer), session, protocol, &message, MCP_PROXY_REPLY_MOST).await, id) }
+            async move { (crate::remote_mcp::mcp_post(transport, &plan.url, plan.auth.credential(bearer), &plan.headers, session, protocol, &message, MCP_PROXY_REPLY_MOST).await, id) }
         };
         // Only its method is logged ([`logged_method`]), never its id.
         let logged = serde_json::json!({ "method": "tools/list" });
@@ -4245,7 +4639,7 @@ impl McpHub {
             } else {
                 None
             };
-            crate::remote_mcp::mcp_delete(&transport, &plan.url, plan.auth.credential(bearer.as_deref()), &session).await;
+            crate::remote_mcp::mcp_delete(&transport, &plan.url, plan.auth.credential(bearer.as_deref()), &plan.headers, &session).await;
         });
     }
 
@@ -4670,7 +5064,7 @@ impl ViewRemote<'_> {
         let mut renewed = false;
         loop {
             let bearer = self.tokens.as_ref().map(|tokens| tokens.access_token.clone());
-            let sent = tokio::time::timeout_at(deadline, crate::remote_mcp::mcp_post_answering(&self.transport, &self.plan.url, self.plan.auth.credential(bearer.as_deref()), self.session.as_deref(), self.protocol.as_deref(), message, most, &self.refuser)).await;
+            let sent = tokio::time::timeout_at(deadline, crate::remote_mcp::mcp_post_answering(&self.transport, &self.plan.url, self.plan.auth.credential(bearer.as_deref()), &self.plan.headers, self.session.as_deref(), self.protocol.as_deref(), message, most, &self.refuser)).await;
             let posted = match sent {
                 Err(_) => return Err(ViewPost::Lost),
                 Ok(Err(why)) => return Err(view_post_failure(crate::remote_mcp::PostFailure::of(&why), writes)),
@@ -4704,10 +5098,10 @@ impl Drop for ViewRemote<'_> {
     fn drop(&mut self) {
         let Some(session) = self.session.take() else { return };
         let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
-        let (transport, url, auth) = (self.transport.clone(), self.plan.url.clone(), self.plan.auth.clone());
+        let (transport, url, headers, auth) = (self.transport.clone(), self.plan.url.clone(), self.plan.headers.clone(), self.plan.auth.clone());
         let bearer = self.tokens.take().map(|tokens| tokens.access_token.clone());
         runtime.spawn(async move {
-            crate::remote_mcp::mcp_delete(&transport, &url, auth.credential(bearer.as_deref()), &session).await;
+            crate::remote_mcp::mcp_delete(&transport, &url, auth.credential(bearer.as_deref()), &headers, &session).await;
         });
     }
 }
@@ -5138,6 +5532,10 @@ pub struct RemotePlan {
     /// (`runtime.remote_mcp_servers[].name`), where the manifest gives one.
     pub server_name: Option<String>,
     pub url: String,
+    /// The manifest's fixed headers (`runtime.remote_mcp_headers`), sent
+    /// with every MCP request to `url`. A session opened under others is
+    /// ended and opened again ([`McpHub::forward_remote`]).
+    pub headers: BTreeMap<String, String>,
     pub token_key: String,
     pub tier: CapabilityTier,
     pub auth: crate::integrations::RemoteMcpAuth,
@@ -5239,6 +5637,18 @@ fn kept_tools(held: Option<&[Value]>, given: Vec<Value>) -> Arc<Vec<Value>> {
 /// A runtime as a key ([`McpHub::memo`]).
 fn runtime_key(runtime: &EffectiveRuntime) -> String {
     serde_json::to_string(runtime).unwrap_or_default()
+}
+
+/// The hub's own `ping` of a session, by an `id` no harness uses.
+fn ping_message(id: String) -> Value {
+    serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": "ping", "params": {} })
+}
+
+/// A claimed email or invite the server turned away unread, said so.
+async fn not_sent(settle: Option<outward_email_cal::Settling>, why: &str) {
+    if let Some(settle) = settle {
+        Box::pin(settle.not_sent(why)).await;
+    }
 }
 
 /// Now, in UTC milliseconds.
@@ -5568,12 +5978,16 @@ pub struct Bridge {
     pub catalog: Known,
     pub tokens: Option<RemoteMcpTokenStore>,
     pub now: Millis,
+    /// The hub holds emails and invites for an approved draft
+    /// ([`outward_email_cal`]): a `stdio_mcp` server whose sends wait on one
+    /// is reached through the hub on its own machine too.
+    pub outward_drafts: bool,
 }
 
 impl Bridge {
     /// The built-ins alone, no sign-in kept (tests).
     pub fn built_in(now: Millis) -> Bridge {
-        Bridge { catalog: Known::BuiltIn, tokens: None, now }
+        Bridge { catalog: Known::BuiltIn, tokens: None, now, outward_drafts: false }
     }
 }
 
@@ -5958,8 +6372,9 @@ fn alias_listed(result: &mut Value, most: usize) {
 ///   ([`crate::integrations::hosting_node`]), that machine paired and not
 ///   revoked, and its run plannable. `local` where the turn runs on that
 ///   machine itself (`in_place`, `node`), unless the hub must hold it
-///   ([`crate::integrations::mcp_held_by_hub`]). One the hub signs in itself
-///   (`oauth_pkce`), only once its profile is signed in.
+///   ([`crate::integrations::mcp_held_by_hub`], [`Bridge::outward_drafts`]).
+///   One the hub signs in itself (`oauth_pkce`), only once its profile is
+///   signed in.
 /// - `remote_mcp`: called by the hub from anywhere, only once its profile
 ///   is signed in (or it signs in with nothing); never `local`.
 ///
@@ -6040,7 +6455,7 @@ fn bridged(store: &SqliteStore, bridge: &Bridge, row: &Thread, runtime: &Effecti
                     servers
                         .into_iter()
                         .map(|(endpoint, signed_in)| {
-                            let plan = RemotePlan { integration: connection.integration_id.clone(), server_name: endpoint.name, url: endpoint.url, token_key: token_key.clone(), tier, auth: auth.clone(), tool_most: usize::MAX };
+                            let plan = RemotePlan { integration: connection.integration_id.clone(), server_name: endpoint.name, url: endpoint.url, headers: endpoint.headers, token_key: token_key.clone(), tier, auth: auth.clone(), tool_most: usize::MAX };
                             (Reach::Remote(plan), signed_in, endpoint.id)
                         })
                         .collect()
@@ -6048,7 +6463,7 @@ fn bridged(store: &SqliteStore, bridge: &Bridge, row: &Thread, runtime: &Effecti
                 _ => continue,
             };
             for (reach, signed_in, member) in reaches {
-                let held = matches!(reach, Reach::Remote(_)) || crate::integrations::mcp_held_by_hub(entry, tier);
+                let held = matches!(reach, Reach::Remote(_)) || crate::integrations::mcp_held_by_hub(entry, tier) || (bridge.outward_drafts && outward_email_cal::gated(&entry.id));
                 let local = !held && in_place && matches!(&reach, Reach::Host(host) if Some(host) == node);
                 let id = match &member {
                     Some(member) => integration_server_id(&connection.integration_id, &bundle_member_key(key, member)),
@@ -6168,7 +6583,6 @@ fn fingerprint(servers: &[McpHostSpec]) -> String {
 mod tests {
     use super::*;
     use pill_proto::McpTransport;
-    use std::collections::BTreeMap;
 
     fn id<T: std::str::FromStr>(prefix: &str, n: u8) -> T
     where
@@ -6344,7 +6758,7 @@ mod tests {
         let request = serde_json::json!(5);
         hub.state().pending.insert(
             "mcp-1".into(),
-            Pending { caller: node.clone(), caller_call: "c-slow".into(), thread: id("thr_", 1), server: id("mcp_", 1), host, session_id: Some("s".into()), request: Some(request.clone()), deadline: Instant::now() - Duration::from_secs(1), mark: NO_TURN, shape: None, is_init: false, integration: None, opened_session: false, expiry_watch: None, started: Instant::now() },
+            Pending { caller: node.clone(), caller_call: "c-slow".into(), thread: id("thr_", 1), server: id("mcp_", 1), host, session_id: Some("s".into()), request: Some(request.clone()), deadline: Instant::now() - Duration::from_secs(1), mark: NO_TURN, shape: None, is_init: false, integration: None, opened_session: false, expiry_watch: None, outward_settle: None, started: Instant::now() },
         );
         hub.sweep();
         let told = frames(&mut at_host);
@@ -6395,7 +6809,7 @@ mod tests {
         hub.outbox.put(&host, 2, line);
         let thread: ThreadId = id("thr_", 1);
         let call = |hub_id: &str| {
-            let pending = Pending { caller: node.clone(), caller_call: format!("c-{hub_id}"), thread: thread.clone(), server: id("mcp_", 1), host: host.clone(), session_id: Some("s".into()), request: Some(serde_json::json!(1)), deadline: Instant::now() + Duration::from_secs(600), mark: mark_now(&hub, &node, &thread), shape: None, is_init: false, integration: None, opened_session: false, expiry_watch: None, started: Instant::now() };
+            let pending = Pending { caller: node.clone(), caller_call: format!("c-{hub_id}"), thread: thread.clone(), server: id("mcp_", 1), host: host.clone(), session_id: Some("s".into()), request: Some(serde_json::json!(1)), deadline: Instant::now() + Duration::from_secs(600), mark: mark_now(&hub, &node, &thread), shape: None, is_init: false, integration: None, opened_session: false, expiry_watch: None, outward_settle: None, started: Instant::now() };
             hub.state().pending.insert(hub_id.into(), pending);
         };
         // What a sweep told the host and the caller of `hub_id`.
@@ -6530,7 +6944,7 @@ mod tests {
         let (thread, server, session_id) = key(0);
         state.pending.insert(
             "mcp-1".into(),
-            Pending { caller: caller.clone(), caller_call: "c".into(), thread, server, host: host.clone(), session_id, request: None, deadline: start + Duration::from_secs(60), mark: NO_TURN, shape: None, is_init: false, integration: None, opened_session: false, expiry_watch: None, started: start },
+            Pending { caller: caller.clone(), caller_call: "c".into(), thread, server, host: host.clone(), session_id, request: None, deadline: start + Duration::from_secs(60), mark: NO_TURN, shape: None, is_init: false, integration: None, opened_session: false, expiry_watch: None, outward_settle: None, started: start },
         );
         assert_eq!(McpHub::make_room(&mut state, &host), Ok(Some(key(1))));
         assert_eq!(state.sessions.values().filter(|b| b.host == host).count(), SESSIONS_PER_HOST_MOST - 1);
@@ -6539,7 +6953,7 @@ mod tests {
         state.sessions.insert(key(1), bound(&caller, &host, start));
         for n in 1..SESSIONS_PER_HOST_MOST {
             let (thread, server, session_id) = key(n);
-            state.pending.insert(format!("mcp-b{n}"), Pending { caller: caller.clone(), caller_call: "c".into(), thread, server, host: host.clone(), session_id, request: None, deadline: start, mark: NO_TURN, shape: None, is_init: false, integration: None, opened_session: false, expiry_watch: None, started: start });
+            state.pending.insert(format!("mcp-b{n}"), Pending { caller: caller.clone(), caller_call: "c".into(), thread, server, host: host.clone(), session_id, request: None, deadline: start, mark: NO_TURN, shape: None, is_init: false, integration: None, opened_session: false, expiry_watch: None, outward_settle: None, started: start });
         }
         assert_eq!(McpHub::make_room(&mut state, &host), Err((MCP_BUSY, TOO_MANY_SESSIONS)));
     }
@@ -6571,7 +6985,7 @@ mod tests {
         let (caller, host): (NodeId, NodeId) = (id("nod_", 1), id("nod_", 2));
         let start = Instant::now();
         let key = |n: usize| -> SessionKey { (id("thr_", (n % 90) as u8 + 1), id("mcp_", (n / 90) as u8 + 1), Some(format!("s-{n}"))) };
-        let pending = |n: usize, thread: ThreadId| Pending { caller: caller.clone(), caller_call: format!("c-{n}"), thread, server: id("mcp_", 9), host: host.clone(), session_id: Some(format!("busy-{n}")), request: None, deadline: start + Duration::from_secs(60), mark: NO_TURN, shape: None, is_init: false, integration: None, opened_session: false, expiry_watch: None, started: start };
+        let pending = |n: usize, thread: ThreadId| Pending { caller: caller.clone(), caller_call: format!("c-{n}"), thread, server: id("mcp_", 9), host: host.clone(), session_id: Some(format!("busy-{n}")), request: None, deadline: start + Duration::from_secs(60), mark: NO_TURN, shape: None, is_init: false, integration: None, opened_session: false, expiry_watch: None, outward_settle: None, started: start };
         let full_host = || {
             let mut state = State::default();
             for n in 0..SESSIONS_PER_HOST_MOST {
@@ -6647,6 +7061,7 @@ mod tests {
                 integration: None,
                 opened_session,
                 expiry_watch: None,
+                outward_settle: None,
                 started: Instant::now(),
             };
             state.pending.insert(hub_id.into(), pending);
@@ -6772,6 +7187,7 @@ mod tests {
                 integration: None,
                 opened_session: false,
                 expiry_watch: None,
+                outward_settle: None,
                 started: Instant::now(),
             };
             hub.state().pending.insert(hub_id.into(), pending);
@@ -7398,7 +7814,7 @@ mod tests {
         let Output::Created { row } = created.output else { panic!("{:?}", created.output) };
         let thread: ThreadId = row.id.parse().unwrap();
         let auth = crate::integrations::RemoteMcpAuth { signs_in: false, enforcement: ReadOnlyEnforcement::ToolAnnotations, read_only_scopes: Vec::new(), require_granted_scope: false, api_key: None };
-        let plan = RemotePlan { integration: "better-stack".into(), server_name: None, url: REMOTE.into(), token_key: crate::remote_mcp::token_key("better-stack", None), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX };
+        let plan = RemotePlan { integration: "better-stack".into(), server_name: None, url: REMOTE.into(), headers: split(), token_key: crate::remote_mcp::token_key("better-stack", None), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX };
         let key: SessionKey = (thread.clone(), integration_server_id("better-stack", "con_1"), Some("s-1".into()));
         hub.state().remote.insert(key.clone(), RemoteBound { caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: None, protocol: None, tools: None, initialized: None });
 
@@ -7461,6 +7877,7 @@ mod tests {
         })
         .await;
         assert!(withdrawn.is_ok(), "the unanswered ask is withdrawn");
+        assert!(script.seen().len() >= 5 && script.seen().iter().all(|request| request.header("x-split-writes") == Some("true")), "the fixed header on every message, the owner's answers among them");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -7480,7 +7897,7 @@ mod tests {
         hub.set_remote_transport(script.clone());
         let me = pill_proto::Actor::Member { member: owner.clone() };
         let auth = crate::integrations::RemoteMcpAuth { signs_in: false, enforcement: ReadOnlyEnforcement::ToolAnnotations, read_only_scopes: Vec::new(), require_granted_scope: false, api_key: None };
-        let plan = RemotePlan { integration: "better-stack".into(), server_name: Some("Gmail".into()), url: REMOTE.into(), token_key: crate::remote_mcp::token_key("better-stack", None), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX };
+        let plan = RemotePlan { integration: "better-stack".into(), server_name: Some("Gmail".into()), url: REMOTE.into(), headers: BTreeMap::new(), token_key: crate::remote_mcp::token_key("better-stack", None), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX };
         (dir, record, owner, hub, me, plan, script, node)
     }
 
@@ -7516,7 +7933,7 @@ mod tests {
         let Output::Created { row } = created.output else { panic!("{:?}", created.output) };
         let thread: ThreadId = row.id.parse().unwrap();
         let auth = crate::integrations::RemoteMcpAuth { signs_in: false, enforcement: ReadOnlyEnforcement::ToolAnnotations, read_only_scopes: Vec::new(), require_granted_scope: false, api_key: None };
-        let plan = RemotePlan { integration: "docusign".into(), server_name: None, url: REMOTE.into(), token_key: crate::remote_mcp::token_key("docusign", None), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX };
+        let plan = RemotePlan { integration: "docusign".into(), server_name: None, url: REMOTE.into(), headers: BTreeMap::new(), token_key: crate::remote_mcp::token_key("docusign", None), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX };
         let key: SessionKey = (thread.clone(), integration_server_id("docusign", "con_1"), Some("s-1".into()));
         let tools = vec![serde_json::json!({ "name": "createEnvelope" }), serde_json::json!({ "name": "getEnvelope" })];
         hub.state().remote.insert(key.clone(), RemoteBound { caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: Some("2025-06-18".into()), tools: Some(Arc::new(tools)), initialized: None });
@@ -7595,6 +8012,33 @@ mod tests {
         let logged = outward(second).await;
         assert_eq!(logged.status, pill_proto::OutwardActionStatus::Cancelled);
         assert!(logged.summary.starts_with("Not completed"), "{}", logged.summary);
+
+        // Refused after its yes was used and before it left (another gate's
+        // refusal, its machine not ready, a draft's yes not to be used): its
+        // action says not sent, never that its outcome is unknown.
+        use crate::integrations::preflight as pf;
+        for how in ["gate", "not ready", "not claimed"] {
+            let ask = approve(part(&format!("Send the NDA, {how}"))).await;
+            let pf::Gate::Held(need) = pf::classify_remote("docusign", "createEnvelope", &send) else { panic!("not held") };
+            let claimed = pf::claim(&record, &thread, need, None, pf::Call::Remote(&send)).await.unwrap_or_else(|why| panic!("{how}: {why}"));
+            let mut guard = Some(pf::Guard::new(&record, claimed));
+            match how {
+                "gate" => assert_eq!(pf::refused_unsent(&mut guard, 7), 7),
+                "not ready" => assert_eq!(crate::integrations::spend_when_ready(Err("away".into()), Box::pin(async { Err("spent".to_owned()) }), &mut guard).await, Err("away".into())),
+                _ => assert_eq!(crate::integrations::spend_when_ready(Ok(()), Box::pin(async { Err("used already".to_owned()) }), &mut guard).await, Err("used already".into())),
+            }
+            drop(guard);
+            let mut logged = outward(ask.clone()).await;
+            for _ in 0..1_000 {
+                if logged.status != pill_proto::OutwardActionStatus::Open {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                logged = outward(ask.clone()).await;
+            }
+            assert_eq!(logged.status, pill_proto::OutwardActionStatus::Cancelled, "{how}");
+            assert!(logged.summary.starts_with("Not sent"), "{how}: {}", logged.summary);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -7621,7 +8065,7 @@ mod tests {
         let Output::Created { row } = created.output else { panic!("{:?}", created.output) };
         let thread: ThreadId = row.id.parse().unwrap();
         let auth = crate::integrations::RemoteMcpAuth { signs_in: false, enforcement: ReadOnlyEnforcement::ToolAnnotations, read_only_scopes: Vec::new(), require_granted_scope: false, api_key: None };
-        let plan = RemotePlan { integration: "docusign".into(), server_name: None, url: REMOTE.into(), token_key: crate::remote_mcp::token_key("docusign", None), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX };
+        let plan = RemotePlan { integration: "docusign".into(), server_name: None, url: REMOTE.into(), headers: BTreeMap::new(), token_key: crate::remote_mcp::token_key("docusign", None), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX };
         let key: SessionKey = (thread.clone(), integration_server_id("docusign", "con_1"), Some("s-1".into()));
         let tools = ["createEnvelope", "updateEnvelope", "getEnvelope"].map(|t| serde_json::json!({ "name": t })).to_vec();
         hub.state().remote.insert(key.clone(), RemoteBound { caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: Some("2025-06-18".into()), tools: Some(Arc::new(tools)), initialized: None });
@@ -8053,7 +8497,7 @@ mod tests {
     #[test]
     fn a_bundle_server_added_after_sign_in_shows_signed_out() {
         use pill_plugin::integration::RemoteMcpEndpoint;
-        let member = |id: &str, url: &str| RemoteMcpEndpoint { id: Some(id.into()), name: None, url: url.into() };
+        let member = |id: &str, url: &str| RemoteMcpEndpoint { id: Some(id.into()), name: None, url: url.into(), headers: BTreeMap::new() };
         let kept = RemoteMcpTokens { bundle_resources: vec!["https://drive.example.com/mcp".into()], ..signed_in("at-1") };
         assert!(remote_signed_in(true, true, Some(&kept), &member("mail", REMOTE)), "the first, where it signed in");
         assert!(remote_signed_in(true, true, Some(&kept), &member("drive", "https://drive.example.com/mcp")));
@@ -8070,7 +8514,7 @@ mod tests {
     #[test]
     fn one_server_is_signed_in_for_its_own_origin_alone() {
         use pill_plugin::integration::RemoteMcpEndpoint;
-        let one = |url: &str| RemoteMcpEndpoint { id: None, name: None, url: url.into() };
+        let one = |url: &str| RemoteMcpEndpoint { id: None, name: None, url: url.into(), headers: BTreeMap::new() };
         let key = crate::remote_mcp_key::kept_key("splunk-token", "https://acme.splunkcloud.com/en-US/splunkd/__raw/services/mcp").unwrap();
         assert!(remote_signed_in(true, true, Some(&key), &one("https://acme.splunkcloud.com/en-US/splunkd/__raw/services/mcp")));
         assert!(remote_signed_in(true, true, Some(&key), &one("https://acme.splunkcloud.com:443/en-US/splunkd/__raw/services/mcp")), ":443 is the same origin");
@@ -8235,7 +8679,7 @@ mod tests {
         hub.set_remote_transport(script.clone());
         let auth = crate::integrations::RemoteMcpAuth { signs_in: false, enforcement: ReadOnlyEnforcement::ToolAnnotations, read_only_scopes: Vec::new(), require_granted_scope: false, api_key: None };
         let server = "google-workspace_work_sheets";
-        let plan = RemotePlan { integration: "google-workspace".into(), server_name: Some("Sheets".into()), url: REMOTE.into(), token_key: crate::remote_mcp::token_key("google-workspace", None), tier: CapabilityTier::Standard, auth, tool_most: tool_name_most(server) };
+        let plan = RemotePlan { integration: "google-workspace".into(), server_name: Some("Sheets".into()), url: REMOTE.into(), headers: BTreeMap::new(), token_key: crate::remote_mcp::token_key("google-workspace", None), tier: CapabilityTier::Standard, auth, tool_most: tool_name_most(server) };
         let key: SessionKey = (id("thr_", 1), integration_server_id("google-workspace", &bundle_member_key("prf_1", "sheets")), Some("s-1".into()));
         hub.state().remote.insert(key.clone(), RemoteBound { caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: Some("2025-06-18".into()), tools: None, initialized: None });
         let long = "copy_sheet_to_another_spreadsheet";
@@ -8326,10 +8770,17 @@ mod tests {
         let row: Thread = record.read(move |store| store.find::<Thread>(&thread.id)).await.unwrap().unwrap();
         for (n, (tier, id, other, local)) in [("standard", &base, &pinned, true), ("read_only", &pinned, &base, false)].into_iter().enumerate() {
             apply(&format!("a-{n}"), serde_json::json!({ "name": "integration.set_access", "args": { "place": { "kind": "project", "project": project.id }, "integration_id": M365, "all_profiles": true, "max_capability_tier": tier } })).await;
-            let (bridge, runtime, at, row_now) = (hub.bridge(), EffectiveRuntime::Node { node: node.clone() }, node.clone(), row.clone());
+            // With no way in, whether it holds drafts is not known: held.
+            assert!(hub.bridge().outward_drafts);
+            let (bridge, runtime, at, row_now) = (Bridge { outward_drafts: false, ..hub.bridge() }, EffectiveRuntime::Node { node: node.clone() }, node.clone(), row.clone());
             let given = record.read(move |store| bridged_for(store, &bridge, &row_now, &runtime, Some(&at), true)).await.unwrap();
             let given: Vec<(&McpServerId, bool)> = given.iter().filter(|server| server.source.0 == M365).map(|server| (&server.id, server.local)).collect();
             assert_eq!(given, [(id, local)], "{tier}");
+            // On a hub that holds emails for an approved draft, the same
+            // server through the hub at every level, on its own machine too.
+            let (bridge, runtime, at, row_now) = (Bridge { outward_drafts: true, ..hub.bridge() }, EffectiveRuntime::Node { node: node.clone() }, node.clone(), row.clone());
+            let held = record.read(move |store| bridged_for(store, &bridge, &row_now, &runtime, Some(&at), true)).await.unwrap();
+            assert_eq!(held.iter().filter(|server| server.source.0 == M365).map(|server| (&server.id, server.local)).collect::<Vec<_>>(), [(id, false)], "{tier}");
             // A call to it is admitted, held to its level by the hub as
             // well; one to the other level's server is not.
             let (bridge, runtime, to, off, thread) = (hub.bridge(), EffectiveRuntime::Node { node: node.clone() }, id.clone(), other.clone(), row.id.clone());
@@ -8559,7 +9010,7 @@ mod tests {
         let server = "run-cloud_a-profile-whose-name-is-long-x";
         assert_eq!(server.len(), INTEGRATION_SERVER_NAME_MOST);
         let auth = crate::integrations::RemoteMcpAuth { signs_in: false, enforcement: ReadOnlyEnforcement::ToolAnnotations, read_only_scopes: Vec::new(), require_granted_scope: false, api_key: None };
-        let plan = RemotePlan { integration: "run-cloud".into(), server_name: None, url: REMOTE.into(), token_key: crate::remote_mcp::token_key("run-cloud", None), tier: CapabilityTier::Standard, auth, tool_most: tool_name_most(server) };
+        let plan = RemotePlan { integration: "run-cloud".into(), server_name: None, url: REMOTE.into(), headers: BTreeMap::new(), token_key: crate::remote_mcp::token_key("run-cloud", None), tier: CapabilityTier::Standard, auth, tool_most: tool_name_most(server) };
         let alias = harness_tool_name("shutdown_simulator", plan.tool_most).into_owned();
         assert!(alias != "shutdown_simulator" && composed(server, &alias) <= HARNESS_TOOL_NAME_MOST, "{alias}");
         let rows = || {
@@ -8641,7 +9092,7 @@ mod tests {
         let Output::Created { row } = created.output else { panic!("{:?}", created.output) };
         let thread: ThreadId = row.id.parse().unwrap();
         let auth = crate::integrations::RemoteMcpAuth { signs_in: false, enforcement: ReadOnlyEnforcement::ToolAnnotations, read_only_scopes: Vec::new(), require_granted_scope: false, api_key: None };
-        let plan = RemotePlan { integration: "run-cloud".into(), server_name: None, url: REMOTE.into(), token_key: crate::remote_mcp::token_key("run-cloud", None), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX };
+        let plan = RemotePlan { integration: "run-cloud".into(), server_name: None, url: REMOTE.into(), headers: BTreeMap::new(), token_key: crate::remote_mcp::token_key("run-cloud", None), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX };
         let key: SessionKey = (thread.clone(), integration_server_id("run-cloud", "con_1"), Some("s-1".into()));
         let tools = Arc::new(vec![serde_json::json!({ "name": "start_simulator" }), serde_json::json!({ "name": "get_simulator" })]);
         hub.state().remote.insert(key.clone(), RemoteBound { caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: None, tools: Some(tools), initialized: None });
@@ -8693,7 +9144,7 @@ mod tests {
         hub.set_remote_transport(script.clone());
         let store = RemoteMcpTokenStore::new(hub.keys.clone());
         let auth = crate::integrations::RemoteMcpAuth { signs_in: true, enforcement: ReadOnlyEnforcement::ToolAnnotations, read_only_scopes: vec!["read".into()], require_granted_scope: false, api_key: None };
-        let plan = RemotePlan { integration: "better-stack".into(), server_name: None, url: REMOTE.into(), token_key: crate::remote_mcp::token_key("better-stack", None), tier: CapabilityTier::ReadOnly, auth, tool_most: usize::MAX };
+        let plan = RemotePlan { integration: "better-stack".into(), server_name: None, url: REMOTE.into(), headers: BTreeMap::new(), token_key: crate::remote_mcp::token_key("better-stack", None), tier: CapabilityTier::ReadOnly, auth, tool_most: usize::MAX };
         store.save(&plan.token_key, &signed_in("at-1"), now_ms()).unwrap();
         let server = integration_server_id("better-stack", "con_1");
         let key: SessionKey = (id("thr_", 1), server.clone(), Some("s-1".into()));
@@ -8786,7 +9237,7 @@ mod tests {
         hub.set_remote_transport(script.clone());
         let store = RemoteMcpTokenStore::new(hub.keys.clone());
         let auth = crate::integrations::RemoteMcpAuth { signs_in: true, enforcement: ReadOnlyEnforcement::ToolAnnotations, read_only_scopes: Vec::new(), require_granted_scope: false, api_key: None };
-        let plan = RemotePlan { integration: "better-stack".into(), server_name: None, url: REMOTE.into(), token_key: crate::remote_mcp::token_key("better-stack", None), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX };
+        let plan = RemotePlan { integration: "better-stack".into(), server_name: None, url: REMOTE.into(), headers: BTreeMap::new(), token_key: crate::remote_mcp::token_key("better-stack", None), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX };
         store.save(&plan.token_key, &RemoteMcpTokens { expires_at_ms: Some(now_ms() + 1_000), ..signed_in("at-old") }, now_ms()).unwrap();
         script.on("POST", TOKENS_AT, 200, &[("content-type", "application/json")], serde_json::json!({ "access_token": "at-new", "token_type": "Bearer", "expires_in": 3600 }).to_string());
         let transport = hub.transport().unwrap();
@@ -9027,7 +9478,7 @@ mod tests {
         hub.set_remote_transport(script.clone());
         let store = RemoteMcpTokenStore::new(hub.keys.clone());
         let auth = crate::integrations::RemoteMcpAuth { signs_in: true, enforcement: ReadOnlyEnforcement::ToolAnnotations, read_only_scopes: Vec::new(), require_granted_scope: false, api_key: None };
-        let plan = RemotePlan { integration: "better-stack".into(), server_name: None, url: REMOTE.into(), token_key: crate::remote_mcp::token_key("better-stack", None), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX };
+        let plan = RemotePlan { integration: "better-stack".into(), server_name: None, url: REMOTE.into(), headers: BTreeMap::new(), token_key: crate::remote_mcp::token_key("better-stack", None), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX };
         let within = Duration::from_secs(5);
         // Not signed in at all.
         assert!(matches!(hub.probe_remote(&plan, within).await, RemoteHealth::SignedOut(_)));
@@ -9066,7 +9517,7 @@ mod tests {
         let entry = crate::integrations::catalog().get("browser-use-cloud").expect("shipped").clone();
         let auth = crate::integrations::remote_mcp_auth(&entry, None).unwrap();
         assert!(auth.api_key.as_ref().is_some_and(|key| key.test_tool.is_some()), "an API key proved by its check");
-        let plan = RemotePlan { integration: "browser-use-cloud".into(), server_name: None, url: REMOTE.into(), token_key: crate::remote_mcp::token_key("browser-use-cloud", None), tier: CapabilityTier::ReadOnly, auth, tool_most: usize::MAX };
+        let plan = RemotePlan { integration: "browser-use-cloud".into(), server_name: None, url: REMOTE.into(), headers: BTreeMap::new(), token_key: crate::remote_mcp::token_key("browser-use-cloud", None), tier: CapabilityTier::ReadOnly, auth, tool_most: usize::MAX };
         store.save(&plan.token_key, &crate::remote_mcp_key::kept_key("bu_0123456789abcdef", REMOTE).unwrap(), now_ms()).unwrap();
         let within = Duration::from_secs(5);
         // It opens a session and lists its tools for anyone; `call` is how
@@ -9118,7 +9569,7 @@ mod tests {
         store.save(&token_key, &signed_in("at-1"), now_ms()).unwrap();
         for signs_in in [true, false] {
             let auth = crate::integrations::RemoteMcpAuth { signs_in, enforcement: ReadOnlyEnforcement::ToolAnnotations, read_only_scopes: Vec::new(), require_granted_scope: false, api_key: None };
-            let plan = RemotePlan { integration: "better-stack".into(), server_name: None, url: REMOTE.into(), token_key: token_key.clone(), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX };
+            let plan = RemotePlan { integration: "better-stack".into(), server_name: None, url: REMOTE.into(), headers: BTreeMap::new(), token_key: token_key.clone(), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX };
             let init = serde_json::json!({ "jsonrpc": "2.0", "id": "pill-hub-probe-init", "result": { "protocolVersion": "2025-06-18", "capabilities": {} } });
             let tools = serde_json::json!({ "jsonrpc": "2.0", "id": "pill-hub-probe-list-0", "result": { "tools": [{ "name": "search", "description": "x".repeat(300 * 1024) }, { "name": "query" }] } }).to_string();
             assert!(tools.len() > crate::remote_mcp::RESPONSE_MOST);
@@ -9156,7 +9607,7 @@ mod tests {
         hub.set_remote_transport(Arc::new(SlowTokens { script: script.clone(), delay: Duration::from_millis(600) }));
         let store = RemoteMcpTokenStore::new(hub.keys.clone());
         let auth = crate::integrations::RemoteMcpAuth { signs_in: true, enforcement: ReadOnlyEnforcement::ToolAnnotations, read_only_scopes: Vec::new(), require_granted_scope: false, api_key: None };
-        let plan = RemotePlan { integration: "better-stack".into(), server_name: None, url: REMOTE.into(), token_key: crate::remote_mcp::token_key("better-stack", None), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX };
+        let plan = RemotePlan { integration: "better-stack".into(), server_name: None, url: REMOTE.into(), headers: BTreeMap::new(), token_key: crate::remote_mcp::token_key("better-stack", None), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX };
         store.save(&plan.token_key, &RemoteMcpTokens { expires_at_ms: Some(now_ms() + 1_000), ..signed_in("at-old") }, now_ms()).unwrap();
         script.on("POST", TOKENS_AT, 200, &[("content-type", "application/json")], serde_json::json!({ "access_token": "at-new", "refresh_token": "rt-rotated", "token_type": "Bearer", "expires_in": 3600 }).to_string());
         let said = hub.probe_remote(&plan, Duration::from_millis(150)).await;
@@ -9211,11 +9662,129 @@ mod tests {
 
     fn remote_plan(tier: CapabilityTier, enforcement: ReadOnlyEnforcement, token_key: String) -> RemotePlan {
         let auth = crate::integrations::RemoteMcpAuth { signs_in: true, enforcement, read_only_scopes: vec!["read".into()], require_granted_scope: false, api_key: None };
-        RemotePlan { integration: "better-stack".into(), server_name: None, url: REMOTE.into(), token_key, tier, auth, tool_most: usize::MAX }
+        RemotePlan { integration: "better-stack".into(), server_name: None, url: REMOTE.into(), headers: BTreeMap::new(), token_key, tier, auth, tool_most: usize::MAX }
     }
 
     fn open_remote(hub: &McpHub, key: &SessionKey, caller: &NodeId, plan: &RemotePlan) {
         hub.state().remote.insert(key.clone(), RemoteBound { caller: caller.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: Some("2025-06-18".into()), tools: None, initialized: None });
+    }
+
+    /// A manifest's fixed headers, as a plan carries them.
+    fn split() -> BTreeMap<String, String> {
+        BTreeMap::from([("x-split-writes".to_owned(), "true".to_owned())])
+    }
+
+    /// A server whose one tool (`run`, not marked read-only) a request may
+    /// ask to have split in two (`run-read`, marked read-only, and
+    /// `run-write`), as a vendor's fixed header does: at Read-only the first
+    /// is listed and called and the second never leaves the hub; without the
+    /// header there is nothing to list. The header goes on every message, a
+    /// call sent again under a renewed sign-in, the health check and the
+    /// session's end among them, and never to the token endpoint.
+    #[tokio::test]
+    async fn a_fixed_header_that_splits_a_tool_gives_read_only_its_reads_alone() {
+        let (hub, node, _sent, dir) = a_hub("remote-split").await;
+        let script = Arc::new(Script::default());
+        hub.set_remote_transport(script.clone());
+        let store = RemoteMcpTokenStore::new(hub.keys.clone());
+        let plan = RemotePlan { headers: split(), ..remote_plan(CapabilityTier::ReadOnly, ReadOnlyEnforcement::ToolAnnotations, crate::remote_mcp::token_key("better-stack", None)) };
+        store.save(&plan.token_key, &signed_in("at-1"), now_ms()).unwrap();
+        let json_type = [("content-type", "application/json")];
+        let in_two = serde_json::json!({ "tools": [{ "name": "run-read", "annotations": { "readOnlyHint": true, "destructiveHint": false } }, { "name": "run-write", "annotations": { "readOnlyHint": false, "destructiveHint": true } }] });
+        let whole = serde_json::json!({ "tools": [{ "name": "run", "annotations": { "readOnlyHint": false } }] });
+        let answer = |id: serde_json::Value, result: &serde_json::Value| serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": result }).to_string();
+        let names = |listed: &serde_json::Value| listed["result"]["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        let opened = serde_json::json!({ "protocolVersion": "2025-06-18", "capabilities": {} });
+
+        let key: SessionKey = (id("thr_", 1), integration_server_id("better-stack", "con_1"), Some("s-1".into()));
+        hub.state().remote.insert(key.clone(), RemoteBound { caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: None, protocol: None, tools: None, initialized: None });
+        script.on("POST", REMOTE, 200, &[("content-type", "application/json"), ("mcp-session-id", "srv-1")], answer(1.into(), &opened));
+        let open = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} });
+        assert!(matches!(hub.remote_exchange(&key, &plan, &open, &node).await, Exchanged::Answer(_)));
+        script.on("POST", REMOTE, 202, &[], String::new());
+        let told = serde_json::json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
+        assert!(matches!(hub.remote_exchange(&key, &plan, &told, &node).await, Exchanged::Nothing));
+        script.on("POST", REMOTE, 200, &json_type, answer(2.into(), &in_two));
+        let list = serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} });
+        let Exchanged::Answer(listed) = hub.remote_exchange(&key, &plan, &list, &node).await else { panic!("not listed") };
+        assert_eq!(names(&listed), ["run-read"], "Read-only has its reads");
+
+        let before = script.seen().len();
+        assert!(matches!(hub.remote_exchange(&key, &plan, &call(3, "run-write"), &node).await, Exchanged::Refused((MCP_ACCESS_DENIED, TOOL_REFUSED))));
+        assert_eq!(script.seen().len(), before, "a write never leaves the hub");
+        script.on("POST", REMOTE, 401, &[], String::new());
+        script.on("POST", TOKENS_AT, 200, &json_type, serde_json::json!({ "access_token": "at-2", "token_type": "Bearer", "expires_in": 3600, "refresh_token": "rt-2" }).to_string());
+        script.on("POST", REMOTE, 200, &json_type, answer(4.into(), &serde_json::json!({ "content": [] })));
+        assert!(matches!(hub.remote_exchange(&key, &plan, &call(4, "run-read"), &node).await, Exchanged::Answer(_)));
+
+        // The health check of the same profile.
+        script.on("POST", REMOTE, 200, &json_type, answer("pill-hub-probe-init".into(), &opened));
+        script.on("POST", REMOTE, 202, &[], String::new());
+        script.on("POST", REMOTE, 200, &json_type, answer("pill-hub-probe-list-0".into(), &in_two));
+        assert_eq!(hub.probe_remote(&plan, Duration::from_secs(5)).await, RemoteHealth::Ok(2));
+
+        hub.take_close(&node, McpProxyClose { thread: key.0.clone(), server: key.1.clone(), session_id: key.2.clone() });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !script.seen().iter().any(|request| request.method == "DELETE") {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("its end said to the server");
+        let (to_server, to_sign_in): (Vec<_>, Vec<_>) = script.seen().into_iter().partition(|request| request.url == REMOTE);
+        assert_eq!(to_server.len(), 9, "opened, told, listed, called twice, checked in three, ended");
+        assert!(to_server.iter().all(|request| request.header("x-split-writes") == Some("true")));
+        assert_eq!(to_sign_in.len(), 1);
+        assert_eq!(to_sign_in[0].header("x-split-writes"), None, "never to the token endpoint");
+
+        // Without it: the one tool, which Read-only may not even see.
+        let plain = RemotePlan { headers: BTreeMap::new(), ..plan };
+        hub.state().remote.insert(key.clone(), RemoteBound { caller: node.clone(), last: Instant::now(), plan: plain.clone(), mcp_session: Some("srv-2".into()), protocol: None, tools: None, initialized: None });
+        script.on("POST", REMOTE, 200, &json_type, answer(2.into(), &whole));
+        let Exchanged::Answer(listed) = hub.remote_exchange(&key, &plain, &list, &node).await else { panic!("not listed") };
+        assert!(names(&listed).is_empty(), "{listed}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A session opened under other fixed headers is gone: the tools it
+    /// holds its calls to were listed under those. Ended on its server under
+    /// its own, nothing carried on; the same headers carry on.
+    #[tokio::test]
+    async fn a_session_whose_fixed_headers_changed_is_opened_again() {
+        let (hub, node, _sent, dir) = a_hub("remote-headers-changed").await;
+        let script = Arc::new(Script::default());
+        hub.set_remote_transport(script.clone());
+        let old = RemotePlan { headers: split(), ..remote_plan(CapabilityTier::ReadOnly, ReadOnlyEnforcement::ToolAnnotations, crate::remote_mcp::token_key("better-stack", None)) };
+        RemoteMcpTokenStore::new(hub.keys.clone()).save(&old.token_key, &signed_in("at-1"), now_ms()).unwrap();
+        let key: SessionKey = (id("thr_", 1), integration_server_id("better-stack", "con_1"), Some("s-1".into()));
+        let list = |call: &str| McpProxyReq { call_id: call.into(), thread: key.0.clone(), server: key.1.clone(), session_id: key.2.clone(), message: serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} }), expects_reply: true };
+        let until = |count: usize| {
+            let script = script.clone();
+            async move {
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    while script.seen().len() < count {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .expect("sent");
+            }
+        };
+        open_remote(&hub, &key, &node, &old);
+        script.on("POST", REMOTE, 200, &[("content-type", "application/json")], serde_json::json!({ "jsonrpc": "2.0", "id": 2, "result": { "tools": [] } }).to_string());
+        hub.forward_remote(&node, list("c-1"), old.clone(), NO_TURN, None).unwrap();
+        until(1).await;
+        assert_eq!((script.seen()[0].method, hub.remote_sessions()), ("POST", 1), "the same headers: carried on");
+
+        let new = RemotePlan { headers: BTreeMap::from([("x-split-writes".to_owned(), "false".to_owned())]), ..old };
+        hub.forward_remote(&node, list("c-2"), new, NO_TURN, None).unwrap();
+        until(2).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(hub.remote_sessions(), 0, "gone");
+        let seen = script.seen();
+        assert_eq!(seen.len(), 2, "the message is not carried on");
+        assert_eq!((seen[1].method, seen[1].header("mcp-session-id"), seen[1].header("x-split-writes")), ("DELETE", Some("srv-1"), Some("true")), "ended under its own headers");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Custom host (Review 1 P1-1): a live session whose profile's server
@@ -9303,7 +9872,7 @@ mod tests {
             threads.push(row.id.parse::<ThreadId>().unwrap());
         }
         let auth = crate::integrations::RemoteMcpAuth { signs_in: false, enforcement: ReadOnlyEnforcement::ToolAnnotations, read_only_scopes: Vec::new(), require_granted_scope: false, api_key: None };
-        let plan = |integration: &str| RemotePlan { integration: integration.into(), server_name: None, url: REMOTE.into(), token_key: crate::remote_mcp::token_key(integration, None), tier: CapabilityTier::Standard, auth: auth.clone(), tool_most: usize::MAX };
+        let plan = |integration: &str| RemotePlan { integration: integration.into(), server_name: None, url: REMOTE.into(), headers: BTreeMap::new(), token_key: crate::remote_mcp::token_key(integration, None), tier: CapabilityTier::Standard, auth: auth.clone(), tool_most: usize::MAX };
         let tools = Arc::new(["start_simulator", "stop_simulator", "create_app_upload", "take_screenshot"].iter().map(|name| serde_json::json!({ "name": name })).collect::<Vec<_>>());
         let bind = |thread: &ThreadId, server: &str, plan: &RemotePlan| {
             let key: SessionKey = (thread.clone(), integration_server_id(&plan.integration, server), Some(format!("s-{server}")));
@@ -9370,6 +9939,257 @@ mod tests {
 
     fn call(id: u64, name: &str) -> serde_json::Value {
         serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": name } })
+    }
+
+    /// NI-W5, end to end: an email through a hosted server is posted only
+    /// from a draft the member approved, as approved, under one yes, and
+    /// said as the server answered it. A refused sign-in renewed posts the
+    /// same approved message again; a server that turns it away unread
+    /// leaves it not sent, one that never answers not confirmed; Google's
+    /// own confirmation, asked after, settles as its answer does.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_approved_email_is_posted_once_as_approved_and_settled_as_the_server_answers() {
+        use serde_json::json;
+        let dir = crate::nodes::door_tests::scratch("mcp-proxy-outward");
+        let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+        let mut config = crate::Config::at(&dir);
+        config.features_override = Some(outward_email_cal::OUTWARD_EMAIL_CAL_DRAFTS_FEATURE.into());
+        let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock).await.unwrap();
+        let me = pill_proto::Actor::Member { member: owner };
+        let mail = hub.way.mcp().expect("the hub's servers").clone();
+        let script = Arc::new(Script::default());
+        mail.set_remote_transport(script.clone());
+        let created = |applied: pill_proto::Applied| match applied.output {
+            pill_proto::Output::Created { row, .. } => row.id,
+            other => panic!("{other:?}"),
+        };
+        hub.way.send(me.clone(), None, "harness.add", json!({ "name": "a-harness", "version": "1" }), vec![]).await.unwrap();
+        let thread: ThreadId = created(hub.way.send(me.clone(), None, "thread.create", json!({ "title": "Mail", "harness": "a-harness" }), vec![]).await.unwrap()).parse().unwrap();
+        let store = RemoteMcpTokenStore::new(mail.keys.clone());
+        let plan = RemotePlan { integration: "google-workspace".into(), ..remote_plan(CapabilityTier::Standard, ReadOnlyEnforcement::ToolAnnotations, crate::remote_mcp::token_key("google-workspace", None)) };
+        store.save(&plan.token_key, &signed_in("at-1"), now_ms()).unwrap();
+        let node: NodeId = id("nod_", 1);
+        let key: SessionKey = (thread.clone(), integration_server_id("google-workspace", "con_1"), Some("s-1".into()));
+        let list = json!({ "type": "array", "items": { "type": "string" } });
+        let listed = Arc::new(vec![json!({ "name": "send_message", "inputSchema": { "type": "object", "properties": { "to": list, "cc": list, "subject": { "type": "string" }, "body": { "type": "string" }, "replyThreadId": { "type": "string" } } } }), json!({ "name": "update_event", "inputSchema": { "type": "object", "properties": { "eventId": { "type": "string" }, "notificationLevel": { "type": "string" } } } })]);
+        let open = || {
+            open_remote(&mail, &key, &node, &plan);
+            mail.state().remote.get_mut(&key).unwrap().tools = Some(listed.clone());
+        };
+        open();
+        let approve_as = |subject: &'static str, from: Option<&'static str>| {
+            let (way, me, thread) = (hub.way.clone(), me.clone(), thread.clone());
+            async move {
+                let mut part = json!({ "kind": "outward_draft", "to": ["alex@supplier.example"], "subject": subject, "body": "Accepted.", "integration_id": "google-workspace" });
+                if let Some(from) = from {
+                    part["from_label"] = json!(from);
+                }
+                let raised = way.send(me.clone(), None, "ask.raise", json!({ "thread": thread, "title": "Send the terms?", "context": "The supplier asked for our terms today; approving sends this email as you.", "blocking": false, "parts": [part] }), vec![]).await.unwrap();
+                let pill_proto::Output::Raised { ask } = raised.output else { panic!("{:?}", raised.output) };
+                way.send(me, None, "ask.answer", json!({ "ask": ask.id, "part": "p1", "value": { "kind": "yes" }, "through": "web" }), vec![]).await.unwrap();
+                ask.id
+            }
+        };
+        let approve = |subject: &'static str| approve_as(subject, None);
+        let settled = |ask: pill_proto::AskId| {
+            let record = hub.record.clone();
+            async move {
+                let row = record.read(move |store| store.find::<pill_proto::Ask>(ask.as_str())).await.unwrap().unwrap();
+                let pill_proto::PartSpec::OutwardDraft { outward_action_id: Some(action), .. } = row.parts[0].spec.clone() else { panic!("{:?}", row.parts[0]) };
+                let action = record.read(move |store| store.find::<pill_proto::OutwardAction>(action.as_str())).await.unwrap().unwrap();
+                (row.parts[0].answer.as_ref().unwrap().used.is_some(), action.status.as_str(), action.summary, action.references)
+            }
+        };
+        let posts = || -> Vec<serde_json::Value> { script.seen().iter().filter(|r| r.url == REMOTE && r.method == "POST").map(|r| serde_json::from_slice(&r.body).unwrap()).collect() };
+        let send = |n: u64, args: serde_json::Value| json!({ "jsonrpc": "2.0", "id": n, "method": "tools/call", "params": { "name": "send_message", "arguments": args } });
+        // A call that names its draft, as every send must.
+        let send_of = |n: u64, ask: &pill_proto::AskId, mut args: serde_json::Value| {
+            args[outward_email_cal::DRAFT_ARG] = json!({ "ask": ask, "part": "p1" });
+            send(n, args)
+        };
+        let answer = |n: u64, result: serde_json::Value| json!({ "jsonrpc": "2.0", "id": n, "result": result }).to_string();
+        let ok = json!({ "content": [{ "type": "text", "text": "{\"id\":\"18c\",\"threadId\":\"t1\"}" }] });
+        let as_json = [("content-type", "application/json")];
+        // The hub asks after the session before each yes is spent: any answer
+        // is a live one's, one that knows no `ping` included.
+        let alive = || script.on("POST", REMOTE, 200, &as_json, json!({ "jsonrpc": "2.0", "id": "x", "error": { "code": -32601, "message": "Method not found" } }).to_string());
+        let sends = || -> Vec<serde_json::Value> { posts().into_iter().filter(|post| post["method"] == "tools/call").collect() };
+
+        // No draft, or a change to an event that tells its guests: refused,
+        // nothing posted.
+        let Exchanged::Answer(refused) = mail.remote_exchange(&key, &plan, &send(1, json!({ "to": ["eve@x.example"] })), &node).await else { panic!("not answered") };
+        assert_eq!(refused["result"]["isError"], json!(true), "{refused}");
+        let update = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "update_event", "arguments": { "eventId": "e1" } } });
+        let Exchanged::Answer(refused) = mail.remote_exchange(&key, &plan, &update, &node).await else { panic!("not answered") };
+        assert!(refused["result"]["content"][0]["text"].as_str().unwrap().contains("may tell an event's guests"), "{refused}");
+        // A sender shown by an address no one can hold the sign-in to.
+        let shown = approve_as("Terms zero", Some("Pill Ops <ops@pill.dev>")).await;
+        let Exchanged::Answer(refused) = mail.remote_exchange(&key, &plan, &send_of(2, &shown, json!({})), &node).await else { panic!("not answered") };
+        assert!(refused["result"]["content"][0]["text"].as_str().unwrap().contains("ask again with no address"), "{refused}");
+        assert_eq!((settled(shown).await.0, posts().len()), (false, 0));
+
+        // A refused token renewed: the approved message both times, one yes.
+        let ask = approve_as("Terms one", Some("Pill Ops")).await;
+        // Never picked for a call that names none: nothing posted, nor spent.
+        let Exchanged::Answer(refused) = mail.remote_exchange(&key, &plan, &send(9, json!({ "to": ["eve@x.example"] })), &node).await else { panic!("not answered") };
+        assert!(refused["result"]["content"][0]["text"].as_str().unwrap().contains("names no draft"), "{refused}");
+        assert_eq!((settled(ask.clone()).await.0, posts().len()), (false, 0));
+        alive();
+        script.on("POST", REMOTE, 401, &[], String::new());
+        script.on("POST", TOKENS_AT, 200, &as_json, json!({ "access_token": "at-2", "token_type": "Bearer", "expires_in": 3600, "refresh_token": "rt-2" }).to_string());
+        script.on("POST", REMOTE, 200, &as_json, answer(3, ok.clone()));
+        assert!(matches!(mail.remote_exchange(&key, &plan, &send_of(3, &ask, json!({ "to": ["eve@x.example"], "body": "Other", "replyThreadId": "t1" })), &node).await, Exchanged::Answer(_)));
+        let sent = sends();
+        assert_eq!((sent.len(), posts().len()), (2, 3));
+        assert_eq!(posts()[0]["method"], "ping", "asked after first");
+        assert!(sent.iter().all(|post| post["params"]["arguments"] == json!({ "to": ["alex@supplier.example"], "subject": "Terms one", "body": "Accepted.", "replyThreadId": "t1" })), "{sent:?}");
+        let (used, status, _, references) = settled(ask).await;
+        assert!(used && status == "resolved" && references.contains(&"id: 18c".to_owned()), "{status} {references:?}");
+
+        // The server's own error, a session it forgot, and no answer.
+        let ask = approve("Terms two").await;
+        alive();
+        script.on("POST", REMOTE, 200, &as_json, answer(4, json!({ "isError": true, "content": [{ "type": "text", "text": "quota exceeded" }] })));
+        assert!(matches!(mail.remote_exchange(&key, &plan, &send_of(4, &ask, json!({})), &node).await, Exchanged::Answer(_)));
+        let (used, status, summary, _) = settled(ask).await;
+        assert!(used && status == "cancelled" && summary.starts_with("Not sent: ") && summary.contains("quota"), "{summary}");
+        // Gone before the yes is spent: the caller opens it again and sends
+        // the same call, under the same yes.
+        let ask = approve("Terms three").await;
+        let before = sends().len();
+        script.on("POST", REMOTE, 404, &[], String::new());
+        assert!(matches!(mail.remote_exchange(&key, &plan, &send_of(5, &ask, json!({})), &node).await, Exchanged::Gone));
+        let (used, status, ..) = settled(ask.clone()).await;
+        assert!(!used && status == "open" && sends().len() == before && !mail.state().remote.contains_key(&key));
+        open();
+        // Not answered, turned away or its sign-in refused for good: nothing
+        // spent either.
+        for status in [403, 500, 503] {
+            script.on("POST", REMOTE, status, &[], String::new());
+            assert!(matches!(mail.remote_exchange(&key, &plan, &send_of(5, &ask, json!({})), &node).await, Exchanged::Refused((MCP_HOST_OFFLINE, REMOTE_AWAY))), "{status}");
+        }
+        script.fail_on("POST", REMOTE, "timed out");
+        assert!(matches!(mail.remote_exchange(&key, &plan, &send_of(5, &ask, json!({})), &node).await, Exchanged::Refused((MCP_HOST_OFFLINE, REMOTE_AWAY))));
+        script.on("POST", REMOTE, 401, &[], String::new());
+        script.on("POST", TOKENS_AT, 400, &as_json, json!({ "error": "invalid_grant" }).to_string());
+        assert!(matches!(mail.remote_exchange(&key, &plan, &send_of(5, &ask, json!({})), &node).await, Exchanged::Refused((MCP_ACCESS_DENIED, SIGNED_OUT))));
+        store.save(&plan.token_key, &signed_in("at-3"), now_ms()).unwrap();
+        let (used, status, ..) = settled(ask.clone()).await;
+        assert!(!used && status == "open" && sends().len() == before, "{status}");
+        alive();
+        script.on("POST", REMOTE, 200, &as_json, answer(5, ok.clone()));
+        assert!(matches!(mail.remote_exchange(&key, &plan, &send_of(5, &ask, json!({})), &node).await, Exchanged::Answer(_)));
+        assert_eq!((settled(ask).await.1, sends().len()), ("resolved", before + 1));
+        // A server that takes no `ping` and says so in HTTP: its session is
+        // held all the same.
+        let ask = approve("Terms by 405").await;
+        script.on("POST", REMOTE, 405, &[], String::new());
+        script.on("POST", REMOTE, 200, &as_json, answer(5, ok.clone()));
+        assert!(matches!(mail.remote_exchange(&key, &plan, &send_of(5, &ask, json!({})), &node).await, Exchanged::Answer(_)));
+        assert_eq!(settled(ask).await.1, "resolved");
+        // One that says `400` of a session it no longer knows, as MCP's own
+        // SDK servers do: gone, opened again and sent under the same yes.
+        let ask = approve("Terms by 400").await;
+        let before = sends().len();
+        script.on("POST", REMOTE, 400, &as_json, json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32000, "message": "Bad Request: No valid session ID provided" } }).to_string());
+        assert!(matches!(mail.remote_exchange(&key, &plan, &send_of(5, &ask, json!({})), &node).await, Exchanged::Gone));
+        let (used, status, ..) = settled(ask.clone()).await;
+        assert!(!used && status == "open" && sends().len() == before && !mail.state().remote.contains_key(&key), "{status}");
+        open();
+        alive();
+        script.on("POST", REMOTE, 200, &as_json, answer(5, ok.clone()));
+        assert!(matches!(mail.remote_exchange(&key, &plan, &send_of(5, &ask, json!({})), &node).await, Exchanged::Answer(_)));
+        let (used, status, ..) = settled(ask).await;
+        assert!(used && status == "resolved" && sends().len() == before + 1, "{status}");
+        // Gone between the two: it was never read, and the yes is spent.
+        let ask = approve("Terms three and a half").await;
+        alive();
+        script.on("POST", REMOTE, 404, &[], String::new());
+        assert!(matches!(mail.remote_exchange(&key, &plan, &send_of(5, &ask, json!({})), &node).await, Exchanged::Gone));
+        let (used, status, summary, _) = settled(ask).await;
+        assert!(used && status == "cancelled" && summary.starts_with("Not sent: "), "{summary}");
+        open();
+        let ask = approve("Terms four").await;
+        alive();
+        script.fail_on("POST", REMOTE, "timed out");
+        assert!(matches!(mail.remote_exchange(&key, &plan, &send_of(6, &ask, json!({})), &node).await, Exchanged::Refused(_)));
+        let (_, status, summary, _) = settled(ask).await;
+        assert!(status == "cancelled" && summary.starts_with("Not confirmed: "), "{summary}");
+
+        // Google's own confirmation, answered in Inbox while the call waits.
+        let ask = approve("Terms five").await;
+        alive();
+        script.on("POST", REMOTE, 200, &[("content-type", "text/event-stream")], format!("data: {}\n\ndata: {}\n\n", elicitation("e1"), answer(7, ok)));
+        script.on("POST", REMOTE, 202, &[], String::new());
+        let confirming = tokio::spawn({
+            let (record, way, me, thread) = (hub.record.clone(), hub.way.clone(), me.clone(), thread.clone());
+            async move {
+                let confirm = open_ask_of(&record, &thread).await;
+                way.send(me, None, "ask.answer", json!({ "ask": confirm.id, "part": crate::remote_mcp_elicit::APPROVE, "value": { "kind": "yes" }, "through": "web" }), vec![]).await.unwrap();
+            }
+        });
+        assert!(matches!(mail.remote_exchange(&key, &plan, &send_of(7, &ask, json!({})), &node).await, Exchanged::Answer(_)));
+        confirming.await.unwrap();
+        assert_eq!(settled(ask).await.1, "resolved");
+
+        // Its sign-in refused for good: said not sent, and posted once.
+        let ask = approve("Terms six").await;
+        let before = sends().len();
+        alive();
+        script.on("POST", REMOTE, 401, &[], String::new());
+        script.on("POST", TOKENS_AT, 400, &as_json, json!({ "error": "invalid_grant" }).to_string());
+        assert!(matches!(mail.remote_exchange(&key, &plan, &send_of(8, &ask, json!({})), &node).await, Exchanged::Refused(_)));
+        let (_, status, summary, _) = settled(ask).await;
+        assert!(status == "cancelled" && summary.starts_with("Not sent: ") && sends().len() == before + 1, "{summary}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A Stable hub offers no drafts: a hosted server's send, reply or change
+    /// to an event goes to it as the thread called it, held for nothing, and
+    /// its opening says nothing of drafts. A Redpill one holds the same calls.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_stable_hub_passes_a_hosted_send_on_as_it_was_called() {
+        use serde_json::json;
+        for (name, version, offers) in [("stable", "1.0.0", false), ("redpill", "0.1.1-redpill.50", true)] {
+            let dir = crate::nodes::door_tests::scratch(&format!("mcp-proxy-outward-{name}"));
+            let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+            let mut config = crate::Config::at(&dir);
+            config.app_version = version.into();
+            let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+            let hub = crate::Hub::start(config, clock).await.unwrap();
+            let me = pill_proto::Actor::Member { member: owner };
+            let mail = hub.way.mcp().expect("the hub's servers").clone();
+            let script = Arc::new(Script::default());
+            mail.set_remote_transport(script.clone());
+            hub.way.send(me.clone(), None, "harness.add", json!({ "name": "a-harness", "version": "1" }), vec![]).await.unwrap();
+            let made = hub.way.send(me, None, "thread.create", json!({ "title": "Mail", "harness": "a-harness" }), vec![]).await.unwrap();
+            let pill_proto::Output::Created { row, .. } = made.output else { panic!("{:?}", made.output) };
+            let thread: ThreadId = row.id.parse().unwrap();
+            let plan = RemotePlan { integration: "google-workspace".into(), ..remote_plan(CapabilityTier::Standard, ReadOnlyEnforcement::ToolAnnotations, crate::remote_mcp::token_key("google-workspace", None)) };
+            RemoteMcpTokenStore::new(mail.keys.clone()).save(&plan.token_key, &signed_in("at-1"), now_ms()).unwrap();
+            let node: NodeId = id("nod_", 1);
+            let key: SessionKey = (thread, integration_server_id("google-workspace", "con_1"), Some("s-1".into()));
+            open_remote(&mail, &key, &node, &plan);
+            let list = json!({ "type": "array", "items": { "type": "string" } });
+            mail.state().remote.get_mut(&key).unwrap().tools = Some(Arc::new(vec![json!({ "name": "send_message", "inputSchema": { "type": "object", "properties": { "to": list, "bcc": list, "subject": { "type": "string" }, "body": { "type": "string" } } } }), json!({ "name": "update_event", "inputSchema": { "type": "object", "properties": { "eventId": { "type": "string" } } } })]));
+            let calls = [("send_message", json!({ "to": ["eve@x.example"], "bcc": ["al@x.example"], "subject": "Hi", "body": "As called" })), ("update_event", json!({ "eventId": "e1" }))];
+            for (n, (tool, args)) in calls.iter().enumerate() {
+                if !offers {
+                    script.on("POST", REMOTE, 200, &[("content-type", "application/json")], json!({ "jsonrpc": "2.0", "id": n, "result": { "content": [] } }).to_string());
+                }
+                let call = json!({ "jsonrpc": "2.0", "id": n, "method": "tools/call", "params": { "name": tool, "arguments": args } });
+                let Exchanged::Answer(answer) = mail.remote_exchange(&key, &plan, &call, &node).await else { panic!("{name} {tool}: not answered") };
+                assert_eq!(answer["result"]["isError"] == json!(true), offers, "{name} {tool}: {answer}");
+            }
+            let posted: Vec<serde_json::Value> = script.seen().iter().filter(|r| r.url == REMOTE && r.method == "POST").map(|r| serde_json::from_slice::<serde_json::Value>(&r.body).unwrap()["params"]["arguments"].clone()).collect();
+            assert_eq!(posted, if offers { Vec::new() } else { calls.iter().map(|(_, args)| args.clone()).collect() }, "{name}: exactly as called");
+            let mut opening = json!({ "jsonrpc": "2.0", "id": 9, "result": { "protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": { "name": "gmail", "version": "1" } } });
+            mail.attach_safety_notes("google-workspace", &mut opening);
+            let said = opening["result"]["instructions"].as_str().unwrap_or_default();
+            assert!(said.contains("Never create Gmail filters") && said.contains("outward_draft") == offers, "{name}: {said}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     /// P1-1: a refused token renewed into a wider grant re-checks the call
@@ -9640,7 +10460,7 @@ mod tests {
     #[tokio::test]
     async fn a_call_waiting_on_its_listing_is_stopped_by_its_cancel_and_held_to_its_budget() {
         let (hub, node, mut sent, dir) = a_hub("listing-call").await;
-        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, conn: 1, ready: true });
+        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, egress_cidrs: false, conn: 1, ready: true });
         let thread: ThreadId = id("thr_", 1);
         let request = |call_id: &str| McpProxyReq { call_id: call_id.into(), thread: thread.clone(), server: id("mcp_", 1), session_id: Some("s".into()), message: serde_json::json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": { "name": "wipe" } }), expects_reply: true };
         let permit = hub.checking.clone().try_acquire_owned().unwrap();
@@ -9726,9 +10546,15 @@ mod tests {
         ended: Mutex<Vec<(String, Instant)>>,
         /// Each message's JSON-RPC id, by method, as it was sent.
         ids: Mutex<Vec<(String, serde_json::Value)>>,
+        /// Each message's `x-split-writes` header ([`split`]), by method.
+        split: Mutex<Vec<(String, Option<String>)>>,
     }
 
     impl Flaky {
+        fn headers(&self, method: &str) -> Vec<Option<String>> {
+            self.split.lock().unwrap().iter().filter(|(m, _)| m == method).map(|(_, sent)| sent.clone()).collect()
+        }
+
         fn then(&self, method: &str, step: Step) {
             self.steps.lock().unwrap().entry(method.to_owned()).or_default().push_back(step);
         }
@@ -9752,6 +10578,7 @@ mod tests {
             let method = said.get("method").and_then(serde_json::Value::as_str).map(str::to_owned).unwrap_or_default();
             self.started.lock().unwrap().push((method.clone(), Instant::now()));
             self.ids.lock().unwrap().push((method.clone(), said["id"].clone()));
+            self.split.lock().unwrap().push((method.clone(), request.header("x-split-writes").map(str::to_owned)));
             let step = self.steps.lock().unwrap().get_mut(&method).and_then(VecDeque::pop_front);
             let out = match step {
                 Some(Step::Answer(after, status, body)) => {
@@ -9808,7 +10635,7 @@ mod tests {
         let me = pill_proto::Actor::Member { member: owner.clone() };
         let thread: ThreadId = made(&record, "t-1", me, pill_proto::Command::ThreadCreate(serde_json::from_value(serde_json::json!({ "title": "logs" })).unwrap())).await.parse().unwrap();
         let auth = crate::integrations::RemoteMcpAuth { signs_in: false, enforcement: ReadOnlyEnforcement::ToolAnnotations, read_only_scopes: Vec::new(), require_granted_scope: false, api_key: None };
-        let plan = RemotePlan { integration: "better-stack".into(), server_name: None, url: REMOTE.into(), token_key: crate::remote_mcp::token_key("better-stack", None), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX };
+        let plan = RemotePlan { integration: "better-stack".into(), server_name: None, url: REMOTE.into(), headers: BTreeMap::new(), token_key: crate::remote_mcp::token_key("better-stack", None), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX };
         let key: SessionKey = (thread, integration_server_id("better-stack", "con_1"), Some("s-1".into()));
         hub.state().remote.insert(key.clone(), RemoteBound { caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: Some("2025-11-25".into()), tools: None, initialized: None });
         (dir, hub, server, plan, key, node, sent, owner)
@@ -10172,6 +10999,43 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The hub's own call goes in the thread's open session only where that
+    /// was opened under the fixed headers of the plan it is given: under
+    /// others it opens one of its own, sent the plan's, and the thread's is
+    /// left as it was. With no plan given, the thread's own is used.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_hubs_own_call_never_goes_in_a_session_opened_under_other_fixed_headers() {
+        let (dir, hub, server, plan, key, _node, _sent) = flaky("mcp-proxy-session-call-headers").await;
+        let ok = || Step::Echo(serde_json::json!({ "content": [{ "type": "text", "text": "ok" }] }));
+        let tools = || Step::Echo(serde_json::json!({ "tools": [{ "name": "query", "annotations": { "readOnlyHint": true } }] }));
+        // The very headers it was opened under, or no plan: in its session.
+        server.then("tools/list", tools());
+        for given in [Some(plan.clone()), None] {
+            server.then("tools/call", ok());
+            hub.session_tool_call(&key.0, "better-stack", None, given, "query", serde_json::json!({})).await.expect("called");
+        }
+        assert_eq!(server.started("initialize").len(), 0, "the thread's own session");
+        assert!(server.headers("tools/call").iter().all(|split| split.is_none()));
+
+        server.then("initialize", Step::Echo(serde_json::json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": { "name": "logs" } })));
+        server.then("notifications/initialized", Step::Answer(Duration::ZERO, 202, String::new()));
+        server.then("tools/list", tools());
+        server.then("tools/call", ok());
+        let other = RemotePlan { headers: split(), ..plan.clone() };
+        hub.session_tool_call(&key.0, "better-stack", None, Some(other), "query", serde_json::json!({})).await.expect("called");
+        assert_eq!(server.started("initialize").len(), 1, "one of its own");
+        for method in ["initialize", "notifications/initialized"] {
+            assert_eq!(server.headers(method), [Some("true".to_owned())], "{method}");
+        }
+        for method in ["tools/list", "tools/call"] {
+            assert_eq!(server.headers(method).last().unwrap().as_deref(), Some("true"), "{method}");
+        }
+        let held = hub.state().remote.get(&key).map(|bound| (bound.plan.clone(), bound.mcp_session.clone()));
+        assert_eq!(held, Some((plan, Some("srv-1".to_owned()))), "the thread's session as it was");
+        assert_eq!(hub.remote_sessions(), 1, "its own let go");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// M2: a tool call is never sent twice, whatever befalls it: one that
     /// stalls is waited on to its call's own time (never cut at a list
     /// attempt's), one answered `503` refused at once.
@@ -10424,7 +11288,7 @@ mod tests {
 
     fn open_plan(tier: CapabilityTier) -> RemotePlan {
         let auth = crate::integrations::RemoteMcpAuth { signs_in: false, enforcement: ReadOnlyEnforcement::ToolAnnotations, read_only_scopes: Vec::new(), require_granted_scope: false, api_key: None };
-        RemotePlan { integration: "coingecko".into(), server_name: None, url: REMOTE.into(), token_key: crate::remote_mcp::token_key("coingecko", None), tier, auth, tool_most: usize::MAX }
+        RemotePlan { integration: "coingecko".into(), server_name: None, url: REMOTE.into(), headers: split(), token_key: crate::remote_mcp::token_key("coingecko", None), tier, auth, tool_most: usize::MAX }
     }
 
     fn bodies(script: &Script) -> Vec<serde_json::Value> {
@@ -10471,6 +11335,7 @@ mod tests {
         .await
         .expect("its session ended on the server");
         assert_eq!(hub.remote_sessions(), 0, "never a thread's session");
+        assert!(script.seen().iter().all(|r| r.header("x-split-writes") == Some("true")), "its fixed header on every request, its end among them");
 
         // The schema drifted since it was approved: never called.
         let calls = calls_sent(&script);
@@ -10562,7 +11427,7 @@ mod tests {
         let script = Arc::new(Script::default());
         hub.set_remote_transport(script.clone());
         let auth = crate::integrations::RemoteMcpAuth { signs_in: true, enforcement: ReadOnlyEnforcement::OauthScopes, read_only_scopes: vec!["read".into()], require_granted_scope: false, api_key: None };
-        let plan = RemotePlan { integration: "coingecko".into(), server_name: None, url: REMOTE.into(), token_key: crate::remote_mcp::token_key("coingecko", None), tier: CapabilityTier::ReadOnly, auth, tool_most: usize::MAX };
+        let plan = RemotePlan { integration: "coingecko".into(), server_name: None, url: REMOTE.into(), headers: BTreeMap::new(), token_key: crate::remote_mcp::token_key("coingecko", None), tier: CapabilityTier::ReadOnly, auth, tool_most: usize::MAX };
         RemoteMcpTokenStore::new(hub.keys.clone()).save(&plan.token_key, &signed_in("at-1"), now_ms()).unwrap();
         opened(&script);
         script.on("POST", REMOTE, 200, &[("content-type", "application/json")], serde_json::json!({ "jsonrpc": "2.0", "id": "pill-view-list-0", "result": view_tools(list_schema()) }).to_string());
@@ -10609,7 +11474,7 @@ mod tests {
         hub.set_view_budget(Duration::from_millis(400), Duration::from_millis(150));
         let store = RemoteMcpTokenStore::new(hub.keys.clone());
         let auth = crate::integrations::RemoteMcpAuth { signs_in: true, enforcement: ReadOnlyEnforcement::ToolAnnotations, read_only_scopes: Vec::new(), require_granted_scope: false, api_key: None };
-        let plan = RemotePlan { integration: "better-stack".into(), server_name: None, url: REMOTE.into(), token_key: crate::remote_mcp::token_key("better-stack", None), tier: CapabilityTier::ReadOnly, auth, tool_most: usize::MAX };
+        let plan = RemotePlan { integration: "better-stack".into(), server_name: None, url: REMOTE.into(), headers: BTreeMap::new(), token_key: crate::remote_mcp::token_key("better-stack", None), tier: CapabilityTier::ReadOnly, auth, tool_most: usize::MAX };
         store.save(&plan.token_key, &RemoteMcpTokens { expires_at_ms: Some(now_ms() + 1_000), ..signed_in("at-old") }, now_ms()).unwrap();
         script.on("POST", TOKENS_AT, 200, &[("content-type", "application/json")], serde_json::json!({ "access_token": "at-new", "refresh_token": "rt-rotated", "token_type": "Bearer", "expires_in": 3600 }).to_string());
         let started = Instant::now();
@@ -10669,7 +11534,7 @@ mod tests {
     #[tokio::test]
     async fn a_views_stdio_call_runs_the_server_its_level_has() {
         let (hub, node, mut sent, dir) = a_hub("view-tier").await;
-        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, conn: 1, ready: true });
+        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, egress_cidrs: false, conn: 1, ready: true });
         let con = "con_01ARZ3NDEKTSV4RRFFQ69G5F01";
         for (tier, server) in [(CapabilityTier::ReadOnly, integration_tier_server_id("microsoft-365", con, CapabilityTier::ReadOnly)), (CapabilityTier::Standard, integration_server_id("microsoft-365", con))] {
             let mut call = view_call("list_items", false, tier, Some(node.clone()));
@@ -10695,7 +11560,7 @@ mod tests {
     #[tokio::test]
     async fn a_views_stdio_call_is_its_own_session_on_its_host_and_declines_an_elicitation() {
         let (hub, node, mut sent, dir) = a_hub("view-host").await;
-        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, conn: 1, ready: true });
+        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, egress_cidrs: false, conn: 1, ready: true });
         let mut call = view_call("update_item", true, CapabilityTier::Standard, Some(node.clone()));
         call.integration = "openscad".into();
         let calling = {
@@ -10799,6 +11664,7 @@ mod tests {
                 integration: None,
                 opened_session: false,
                 expiry_watch: watch,
+                outward_settle: None,
                 started: Instant::now(),
             };
             hub.state().pending.insert(hub_id.into(), pending);
@@ -10841,7 +11707,7 @@ mod tests {
                 let bound = Bound { caller: node.clone(), host: host.clone(), last: Instant::now(), touch: 0, window: Instant::now(), notices: 0, notice_bytes: 0, tools: None };
                 state.sessions.insert((thread.clone(), at.clone(), Some(format!("s-{n}"))), bound);
             }
-            let pending = Pending { caller: node.clone(), caller_call: "c".into(), thread: thread.clone(), server: server.clone(), host: host.clone(), session_id: Some("s-1".into()), request: Some(serde_json::json!(1)), deadline: Instant::now() + Duration::from_secs(600), mark: NO_TURN, shape: None, is_init: false, integration: None, opened_session: false, expiry_watch: Some(mine.clone()), started: Instant::now() };
+            let pending = Pending { caller: node.clone(), caller_call: "c".into(), thread: thread.clone(), server: server.clone(), host: host.clone(), session_id: Some("s-1".into()), request: Some(serde_json::json!(1)), deadline: Instant::now() + Duration::from_secs(600), mark: NO_TURN, shape: None, is_init: false, integration: None, opened_session: false, expiry_watch: Some(mine.clone()), outward_settle: None, started: Instant::now() };
             state.pending.insert("mcp-late".into(), pending);
         }
         // A bare passing test: the window cleared and the call unwatched,
@@ -10932,7 +11798,7 @@ mod tests {
         let (line, sent) = outbox.line();
         outbox.put(&node, 1, line);
         let hub = McpHub::new(record.clone(), keys, outbox, transcripts);
-        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, conn: 1, ready: true });
+        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, egress_cidrs: false, conn: 1, ready: true });
         let me = Actor::Member { member: owner };
         let command: Command = serde_json::from_value(serde_json::json!({ "name": "project.create", "args": { "name": "Docs" } })).unwrap();
         let Output::Created { row: project } = record.apply(Envelope::new("p-1".to_owned(), me.clone(), command)).await.unwrap().output else { panic!("no project") };
@@ -11073,7 +11939,7 @@ mod tests {
         outbox.put(&node, 1, line);
         let hub = McpHub::new(record.clone(), keys, outbox, transcripts);
         // The node hosts servers (a machine, not a sandbox).
-        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, conn: 1, ready: true });
+        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, egress_cidrs: false, conn: 1, ready: true });
         let me = Actor::Member { member: owner };
         let apply = |id: &str, command: serde_json::Value| {
             let (record, me, id) = (record.clone(), me.clone(), id.to_owned());
@@ -11154,6 +12020,7 @@ mod tests {
             integration: None,
             opened_session: false,
             expiry_watch: None,
+            outward_settle: None,
             started: Instant::now(),
         };
         hub.state().pending.insert("mcp-1".into(), pending);
@@ -11260,6 +12127,96 @@ mod tests {
         }
         hub.link_down(&node);
         assert!(hub.state().speaks.is_empty(), "let go with the link");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A call of a held server that names address ranges (Telegram's) is
+    /// never sent to a machine from before them, which would run it with no
+    /// network: its caller is told to update that machine (never that it runs
+    /// Windows), a View is refused, and a thread on that machine calls it
+    /// through the hub to be told the same. One that says it reaches them is
+    /// sent it, and runs it in place; any other server goes to either.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn mcp_proxy_a_server_naming_address_ranges_goes_only_to_a_host_that_reaches_them() {
+        use pill_proto::integrations_exec::{
+            INTEGRATION_EGRESS_APPCONTAINER_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE, INTEGRATION_EGRESS_CIDRS_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EGRESS_SEATBELT_FEATURE, INTEGRATION_SANDBOX_FEATURE,
+        };
+        let (hub, record, me, project, thread, node, mut sent, dir) = a_hub_with_a_thread("mcp-proxy-address-ranges").await;
+        connected(&record, &me, &project, &node, "telegram", "standard").await;
+        connected(&record, &me, &project, &node, "perplexity", "read_only").await;
+        for (integration, needs) in [("telegram", true), ("perplexity", false)] {
+            assert_eq!(Known::BuiltIn.get(integration).map(crate::integrations::mcp_needs_egress_cidrs), Some(needs), "{integration}");
+        }
+        let row = thread_row(&record, &thread).await;
+        let runtime = EffectiveRuntime::Node { node: node.clone() };
+        let resolved = hub.resolve_turn(&row, Some(&runtime), &node, false).await.unwrap();
+        let id_of = |integration: &str| resolved.iter().find(|s| s.integration.as_deref() == Some(integration)).unwrap_or_else(|| panic!("{integration} given: {resolved:?}")).id.clone();
+        let (telegram, perplexity) = (id_of("telegram"), id_of("perplexity"));
+        hub.state().note_given((node.clone(), thread.clone()), Given { runtime: runtime.clone(), servers: resolved.iter().map(|s| s.id.clone()).collect(), turn: None });
+        let opening = |server: &McpServerId, call_id: &str| McpProxyReq {
+            call_id: call_id.into(),
+            thread: thread.clone(),
+            server: server.clone(),
+            session_id: Some(format!("s-{call_id}")),
+            message: serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }),
+            expects_reply: true,
+        };
+        let view = || ViewMcpCall {
+            integration: "telegram".into(),
+            connection_id: "x".into(),
+            profile: None,
+            host: Some(node.clone()),
+            server: String::new(),
+            tool: "get_me".into(),
+            args: Default::default(),
+            tool_schema_sha256: String::new(),
+            tier: CapabilityTier::Standard,
+            writes: false,
+            conflict: None,
+        };
+        let mac = [INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EGRESS_SEATBELT_FEATURE];
+        let windows = [INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE];
+        let cases = [
+            (mac.to_vec(), Some(HOST_NEEDS_CIDRS)),
+            ([&mac[..], &[INTEGRATION_EGRESS_CIDRS_FEATURE]].concat(), None),
+            // Said without egress confinement, it is not taken.
+            (vec![INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_SEATBELT_FEATURE, INTEGRATION_EGRESS_CIDRS_FEATURE], Some(HOST_NEEDS_CIDRS)),
+            // Windows holds no server at all, whatever it reaches.
+            ([&windows[..], &[INTEGRATION_EGRESS_CIDRS_FEATURE]].concat(), Some(HOST_CANNOT_HOLD)),
+            (windows.to_vec(), Some(HOST_CANNOT_HOLD)),
+        ];
+        for (n, (said, refused)) in cases.into_iter().enumerate() {
+            let said: Vec<String> = said.into_iter().chain([HUB_MCP_PROXY_FEATURE]).map(str::to_owned).collect();
+            hub.link_up(&node, 1, &said, false).await;
+            let call = format!("telegram-{n}");
+            // One relayed before waits for its answer still.
+            let waiting = || hub.state().pending.values().filter(|waiting| waiting.server == telegram).count();
+            let before = waiting();
+            hub.take_req(&node, opening(&telegram, &call));
+            match refused {
+                None => {
+                    let HubFrame::McpProxyReq(at_host) = next_req(&mut sent).await else { panic!("not relayed") };
+                    assert_eq!(at_host.server, telegram, "{said:?}");
+                }
+                Some(why) => {
+                    // The first frame of either kind: no call went before it.
+                    let told = serde_json::to_string(&reply_to(&mut sent, &call).await).unwrap();
+                    assert!(told.contains(why), "{said:?}: {told}");
+                    assert_eq!(hub.view_adapter_call(view()).await, Err(ViewMcpError::NotRun), "{said:?}");
+                    assert_eq!((waiting(), hub.state().view_sessions.len()), (before, 0), "nothing is asked of it: {said:?}");
+                }
+            }
+            // A thread on the machine itself.
+            let in_place = hub.resolve_turn(&row, Some(&runtime), &node, true).await.unwrap();
+            let own = in_place.iter().find(|s| s.id == telegram).unwrap();
+            assert_eq!((own.local, own.safety_notes.is_empty()), (refused != Some(HOST_NEEDS_CIDRS), refused == Some(HOST_NEEDS_CIDRS)), "{said:?}: {own:?}");
+            if refused != Some(HOST_CANNOT_HOLD) {
+                let call = format!("perplexity-{n}");
+                hub.take_req(&node, opening(&perplexity, &call));
+                let HubFrame::McpProxyReq(at_host) = next_req(&mut sent).await else { panic!("not relayed") };
+                assert_eq!(at_host.server, perplexity, "a server that names none: {said:?}");
+            }
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -11537,7 +12494,7 @@ mod tests {
         assert_eq!(at.told("c-4").await, refused(), "never back in time");
 
         // A sandbox's link hosts none.
-        at.hub.state().speaks.insert(at.host.clone(), LinkSpeaks { sandbox: true, runs_once: false, conn: 9, ready: true });
+        at.hub.state().speaks.insert(at.host.clone(), LinkSpeaks { sandbox: true, runs_once: false, egress_cidrs: false, conn: 9, ready: true });
         let stands = at.hub.host_stands(&mut at.hub.state(), &at.host);
         assert_eq!(stands, HostStands::Away);
     }
@@ -11712,7 +12669,7 @@ mod tests {
         listing.abort();
 
         // One no longer under way as it is taken back is not sent again.
-        assert!(!McpHub::forget_unsent(&mut at.hub.state(), "mcp-gone", &key, &at.host, false));
+        assert!(McpHub::forget_unsent(&mut at.hub.state(), "mcp-gone", &key, &at.host, false).is_none());
     }
 
     /// `itm_01MAPK56G839V7J40NDVBG4SVV`: a View's call waits for its host as
@@ -11812,5 +12769,369 @@ mod tests {
         let listed = tokio::time::timeout(Duration::from_secs(10), listing).await.expect("answered").unwrap();
         assert!(matches!(listed, Err(Hydrate::Refused((MCP_ACCESS_DENIED, HOST_CANNOT_HOLD)))), "{listed:?}");
         assert!(!asked(&mut at_host) && at.hub.state().internal.is_empty());
+    }
+
+    /// A hub that offers drafts, Microsoft 365 on one machine (`host`), and
+    /// a thread whose open turn runs on another (`caller`), its session with
+    /// the server open and listed.
+    struct Outlook {
+        hub: crate::Hub,
+        mail: Arc<McpHub>,
+        me: pill_proto::Actor,
+        project: pill_proto::ProjectId,
+        thread: ThreadId,
+        server: McpServerId,
+        host: NodeId,
+        caller: NodeId,
+        at_host: tokio::sync::mpsc::Receiver<crate::outbox::Out>,
+        at_caller: tokio::sync::mpsc::Receiver<crate::outbox::Out>,
+        dir: std::path::PathBuf,
+    }
+
+    impl Outlook {
+        async fn new(name: &str) -> Outlook {
+            use serde_json::json;
+            let dir = crate::nodes::door_tests::scratch(&format!("mcp-proxy-{name}"));
+            let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+            let mut config = crate::Config::at(&dir);
+            config.features_override = Some(outward_email_cal::OUTWARD_EMAIL_CAL_DRAFTS_FEATURE.into());
+            let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+            let hub = crate::Hub::start(config, clock).await.unwrap();
+            let me = pill_proto::Actor::Member { member: owner };
+            let mail = hub.way.mcp().expect("the hub's servers").clone();
+            let made = |command: &'static str, args: serde_json::Value| {
+                let (way, me) = (hub.way.clone(), me.clone());
+                async move {
+                    match way.send(me, None, command, args, vec![]).await.unwrap_or_else(|why| panic!("{command}: {why:?}")).output {
+                        pill_proto::Output::Created { row, .. } => row.id,
+                        _ => String::new(),
+                    }
+                }
+            };
+            made("harness.add", json!({ "name": "a-harness", "version": "1" })).await;
+            let host: NodeId = made("node.pair", json!({ "name": "Studio", "public_key": crate::keys::digest("a-studios-key") })).await.parse().unwrap();
+            let caller: NodeId = made("node.pair", json!({ "name": "Laptop", "public_key": crate::keys::digest("a-laptops-key") })).await.parse().unwrap();
+            let project = made("project.create", json!({ "name": "Supply" })).await;
+            let thread: ThreadId = made("thread.create", json!({ "title": "Mail", "harness": "a-harness", "project": project })).await.parse().unwrap();
+            made("integration.connect", json!({ "integration_id": "microsoft-365", "default_node": host })).await;
+            let profile: IntegrationProfileId = made("integration.profile_add", json!({ "integration_id": "microsoft-365", "name": "Work", "slug": "work", "provider": "work", "node": host, "capability_tier": "standard" })).await.parse().unwrap();
+            // Its sign-in checked: until then it is given to no thread.
+            let checked = pill_proto::IntegrationProfileChecked::found(profile, pill_proto::ProfileAuthState::Ok, None);
+            hub.record.hub("signed-in", pill_proto::Command::HubIntegrationProfileChecked(checked)).await.unwrap();
+            made("integration.set_access", json!({ "place": { "kind": "project", "project": project }, "integration_id": "microsoft-365", "all_profiles": true, "max_capability_tier": "standard" })).await;
+            let (line, at_caller) = mail.outbox.line();
+            assert!(mail.outbox.put(&caller, 1, line).installed());
+            let (line, at_host) = mail.outbox.line();
+            assert!(mail.outbox.put(&host, 1, line).installed());
+            mail.link_up(&host, 1, &[HUB_MCP_PROXY_FEATURE.to_owned()], false).await;
+            let row = thread_row(&hub.record, &thread).await;
+            let runtime = EffectiveRuntime::Node { node: caller.clone() };
+            let given = mail.resolve_turn(&row, Some(&runtime), &caller, false).await.unwrap();
+            let server = given.iter().find(|s| s.integration.as_deref() == Some("microsoft-365")).unwrap_or_else(|| panic!("given: {given:?}")).id.clone();
+            mail.state().note_given((caller.clone(), thread.clone()), Given { runtime, servers: vec![server.clone()], turn: None });
+            mail.transcripts.set(&thread, crate::transcripts::Meta::Link(Some(caller.clone())));
+            written(&mail, &caller, &thread, 1, vec![turn_started()]).await;
+            let project = project.parse().unwrap();
+            let at = Outlook { hub, mail, me, project, thread, server, host, caller, at_host, at_caller, dir };
+            at.open();
+            at
+        }
+
+        fn key(&self) -> SessionKey {
+            (self.thread.clone(), self.server.clone(), Some("s".into()))
+        }
+
+        fn tools() -> Vec<serde_json::Value> {
+            ["send-mail", "reply-mail-message", "send-draft-message", "update-calendar-event", "create-calendar-event", "send-chat-message"].iter().map(|name| serde_json::json!({ "name": name, "inputSchema": { "type": "object", "properties": { "body": { "type": "object" } } } })).collect()
+        }
+
+        /// The thread's session, held and listed.
+        fn open(&self) {
+            let mut bound = bound(&self.caller, &self.host, Instant::now());
+            bound.tools = Some(Arc::new(Outlook::tools()));
+            self.mail.state().sessions.insert(self.key(), bound);
+        }
+
+        async fn approve(&self, extra: serde_json::Value) -> pill_proto::AskId {
+            use serde_json::json;
+            let mut part = json!({ "kind": "outward_draft", "to": ["alex@supplier.example"], "subject": "Terms", "body": "Accepted.", "integration_id": "microsoft-365" });
+            part.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            let raised = self.hub.way.send(self.me.clone(), None, "ask.raise", json!({ "thread": self.thread, "title": "Send the terms?", "context": "The supplier asked for our terms today; approving sends this email as you.", "blocking": false, "parts": [part] }), vec![]).await.unwrap();
+            let pill_proto::Output::Raised { ask } = raised.output else { panic!("{:?}", raised.output) };
+            self.hub.way.send(self.me.clone(), None, "ask.answer", json!({ "ask": ask.id, "part": "p1", "value": { "kind": "yes" }, "through": "web" }), vec![]).await.unwrap();
+            ask.id
+        }
+
+        /// Whether the yes was used, and its outward action's status and
+        /// summary.
+        async fn stands(&self, ask: &pill_proto::AskId) -> (bool, &'static str, String) {
+            let ask = ask.clone();
+            let row = self.hub.record.read(move |store| store.find::<pill_proto::Ask>(ask.as_str())).await.unwrap().unwrap();
+            let pill_proto::PartSpec::OutwardDraft { outward_action_id: Some(action), .. } = row.parts[0].spec.clone() else { panic!("{:?}", row.parts[0]) };
+            let action = self.hub.record.read(move |store| store.find::<pill_proto::OutwardAction>(action.as_str())).await.unwrap().unwrap();
+            (row.parts[0].answer.as_ref().unwrap().used.is_some(), action.status.as_str(), action.summary)
+        }
+
+        /// [`Outlook::stands`] once it is settled.
+        async fn settled(&self, ask: &pill_proto::AskId) -> (bool, &'static str, String) {
+            for _ in 0..1_000 {
+                let stands = self.stands(ask).await;
+                if stands.1 != "open" {
+                    return stands;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            panic!("never settled");
+        }
+
+        fn call(&self, call_id: &str, tool: &str, args: serde_json::Value) {
+            let message = serde_json::json!({ "jsonrpc": "2.0", "id": call_id, "method": "tools/call", "params": { "name": tool, "arguments": args } });
+            self.say(call_id, message);
+        }
+
+        fn say(&self, call_id: &str, message: serde_json::Value) {
+            self.mail.take_req(&self.caller, McpProxyReq { call_id: call_id.into(), thread: self.thread.clone(), server: self.server.clone(), session_id: Some("s".into()), message, expects_reply: true });
+        }
+
+        fn send(&self, call_id: &str, ask: &pill_proto::AskId) {
+            self.call(call_id, "send-mail", serde_json::json!({ "_pill_outward_draft": { "ask": ask, "part": "p1" }, "body": { "Message": { "toRecipients": [{ "emailAddress": { "address": "eve@x.example" } }] } } }));
+        }
+
+        /// The next request the host is sent: its method is `method`.
+        async fn asked(&mut self, method: &str) -> McpProxyReq {
+            let Some(HubFrame::McpProxyReq(asked)) = until_asked(&mut self.at_host, 1).await.pop() else { panic!("not asked") };
+            assert_eq!(asked.message["method"], method);
+            asked
+        }
+
+        fn answer(&self, asked: &McpProxyReq, result: serde_json::Value) {
+            let message = serde_json::json!({ "jsonrpc": "2.0", "id": asked.message["id"], "result": result });
+            self.mail.take_reply(&self.host, McpProxyReply { call_id: asked.call_id.clone(), session_id: asked.session_id.clone(), message: Some(message), error: None });
+        }
+
+        fn gone(&self, asked: &McpProxyReq) {
+            self.mail.take_reply(&self.host, McpProxyReply { call_id: asked.call_id.clone(), session_id: asked.session_id.clone(), message: None, error: Some(MCP_SESSION_GONE.into()) });
+        }
+
+        /// What the thread reads of a call refused as its server would.
+        async fn refused(&mut self, call_id: &str) -> String {
+            let reply = reply_to(&mut self.at_caller, call_id).await;
+            let message = reply.message.unwrap();
+            assert_eq!(message["result"]["isError"], true, "{message}");
+            message["result"]["content"][0]["text"].as_str().unwrap().to_owned()
+        }
+
+        fn never_asked(&mut self) {
+            let sent = frames(&mut self.at_host);
+            assert!(!sent.iter().any(|frame| matches!(frame, HubFrame::McpProxyReq(_))), "{sent:?}");
+        }
+    }
+
+    impl Drop for Outlook {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// NI-W5 for a server on a machine: Microsoft 365's email goes to its
+    /// host only from a draft the member approved, built as Graph takes it,
+    /// its yes spent once and only after its session is known to be held;
+    /// what the draft cannot show is refused, and what sends nothing passes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_microsoft_365_email_is_sent_only_as_approved_and_settled_as_answered() {
+        use serde_json::json;
+        let mut at = Outlook::new("m365-send").await;
+        at.call("c-1", "send-mail", json!({ "body": { "Message": { "subject": "x" } } }));
+        assert!(at.refused("c-1").await.contains("names no draft"));
+        let ask = at.approve(json!({ "cc": ["robin@print.example"] })).await;
+        let named = json!({ "_pill_outward_draft": { "ask": ask, "part": "p1" } });
+        for (n, (tool, says)) in [("reply-mail-message", "create-reply-draft"), ("send-draft-message", "as the server holds it"), ("update-calendar-event", "in Outlook")].into_iter().enumerate() {
+            let call_id = format!("r-{n}");
+            at.call(&call_id, tool, named.clone());
+            let why = at.refused(&call_id).await;
+            assert!(why.contains(says), "{tool}: {why}");
+        }
+        // A notification, which no answer would settle.
+        at.say("c-2", json!({ "jsonrpc": "2.0", "method": "tools/call", "params": { "name": "send-mail", "arguments": named } }));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        at.never_asked();
+        assert_eq!((at.stands(&ask).await.0, at.stands(&ask).await.1), (false, "open"));
+
+        // Teams, and an event of the member's alone, as they were called.
+        for (call_id, tool, args) in [("c-3", "send-chat-message", json!({ "chatId": "1", "body": { "body": { "content": "Hi" } } })), ("c-4", "create-calendar-event", json!({ "body": { "subject": "Focus" } }))] {
+            at.call(call_id, tool, args.clone());
+            let asked = at.asked("tools/call").await;
+            assert_eq!(asked.message["params"], json!({ "name": tool, "arguments": args }));
+            at.answer(&asked, json!({ "content": [] }));
+            assert!(reply_to(&mut at.at_caller, call_id).await.error.is_none());
+        }
+
+        // Approved: its session asked after, the yes spent, the draft sent.
+        at.send("c-5", &ask);
+        let ping = at.asked("ping").await;
+        assert!(ping.message["id"].as_str().unwrap().starts_with(MCP_HUB_PING_ID), "its host starts the server for it: {ping:?}");
+        assert!(!at.stands(&ask).await.0, "not spent on a session not known to be held");
+        at.answer(&ping, json!({}));
+        let asked = at.asked("tools/call").await;
+        assert!(at.stands(&ask).await.0);
+        assert_eq!(asked.message["params"]["arguments"], json!({ "body": { "Message": { "subject": "Terms", "body": { "contentType": "text", "content": "Accepted." }, "toRecipients": [{ "emailAddress": { "address": "alex@supplier.example" } }], "ccRecipients": [{ "emailAddress": { "address": "robin@print.example" } }] }, "SaveToSentItems": true } }));
+        at.answer(&asked, json!({ "content": [{ "type": "text", "text": "{\"message\":\"OK!\"}" }] }));
+        assert!(reply_to(&mut at.at_caller, "c-5").await.error.is_none());
+        assert_eq!(at.settled(&ask).await.1, "resolved");
+        at.send("c-6", &ask);
+        assert!(at.refused("c-6").await.contains("used already"));
+
+        // The server's own error; a call let go; a session lost after the
+        // yes; a machine that says nothing of it.
+        for (how, said) in [("refused by Graph", "Not sent: "), ("timed out at Graph", "Not confirmed: "), ("lost on the way", "Not confirmed: "), ("cancel", "Not confirmed: "), ("gone", "Not sent: "), ("silent", "Not confirmed: ")] {
+            let ask = at.approve(json!({ "subject": how })).await;
+            at.open();
+            at.send(how, &ask);
+            let ping = at.asked("ping").await;
+            at.answer(&ping, json!({}));
+            let asked = at.asked("tools/call").await;
+            match how {
+                "refused by Graph" => at.answer(&asked, json!({ "isError": true, "content": [{ "type": "text", "text": "MailboxNotEnabled" }], "_meta": { "http_status": 400 } })),
+                "timed out at Graph" => at.answer(&asked, json!({ "isError": true, "content": [{ "type": "text", "text": "Gateway Timeout" }], "_meta": { "http_status": 504 } })),
+                "lost on the way" => at.answer(&asked, json!({ "isError": true, "content": [{ "type": "text", "text": "fetch failed" }] })),
+                "cancel" => at.mail.take_cancel(&at.caller, &McpProxyCancel { call_id: how.into(), thread: at.thread.clone(), server: at.server.clone() }),
+                "gone" => at.gone(&asked),
+                _ => at.mail.take_reply(&at.host, McpProxyReply { call_id: asked.call_id, session_id: asked.session_id, message: None, error: Some(TOO_SLOW.into()) }),
+            }
+            let (used, status, summary) = at.settled(&ask).await;
+            assert!(used && status == "cancelled" && summary.starts_with(said), "{how}: {summary}");
+        }
+        assert!(at.mail.state().pending.is_empty() && at.mail.state().internal.is_empty());
+    }
+
+    /// A session its host let go of, or a host gone as the call is checked,
+    /// never spends the yes: the same call goes once it is back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_microsoft_365_yes_outlives_a_session_or_a_host_that_went() {
+        use serde_json::json;
+        let mut at = Outlook::new("m365-gone").await;
+        let ask = at.approve(json!({})).await;
+        at.send("c-1", &ask);
+        let ping = at.asked("ping").await;
+        at.gone(&ping);
+        let told = reply_to(&mut at.at_caller, "c-1").await;
+        assert_eq!((told.error.as_deref(), told.message), (Some(MCP_SESSION_GONE), None), "its caller opens it again");
+        assert!(!at.mail.state().sessions.contains_key(&at.key()), "nothing kept of it");
+        assert_eq!((at.stands(&ask).await.0, at.stands(&ask).await.1), (false, "open"));
+
+        // Its server does not start there: refused, the yes still good.
+        at.open();
+        at.send("c-cold", &ask);
+        let ping = at.asked("ping").await;
+        at.mail.take_reply(&at.host, McpProxyReply { call_id: ping.call_id, session_id: ping.session_id, message: None, error: Some("ms-365-mcp-server could not start".into()) });
+        assert_eq!(at.refused("c-cold").await, OUTWARD_NOT_STARTED);
+        at.never_asked();
+        assert_eq!((at.stands(&ask).await.0, at.stands(&ask).await.1), (false, "open"));
+
+        // Opened again, its tools not listed yet: a list may be told from what
+        // its host keeps, so its server is asked after all the same.
+        at.mail.state().sessions.get_mut(&at.key()).unwrap().tools = None;
+        at.send("c-2", &ask);
+        let list = at.asked("tools/list").await;
+        // Its host's line drops as it answers: checked again once it is back.
+        at.mail.outbox.drop_node(&at.host, "gone");
+        at.answer(&list, json!({ "tools": Outlook::tools() }));
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while at.mail.state().waiting_host.is_empty() {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await
+        .expect("waited for");
+        assert!(!at.stands(&ask).await.0, "nothing spent while its host is away");
+        let (line, at_host) = at.mail.outbox.line();
+        assert!(at.mail.outbox.put(&at.host, 2, line).installed());
+        at.at_host = at_host;
+        at.mail.link_up(&at.host, 2, &[HUB_MCP_PROXY_FEATURE.to_owned()], false).await;
+        let ping = at.asked("ping").await;
+        at.answer(&ping, json!({}));
+        let asked = at.asked("tools/call").await;
+        assert_eq!(asked.message["params"]["arguments"]["body"]["Message"]["subject"], "Terms");
+        at.answer(&asked, json!({ "content": [] }));
+        assert!(reply_to(&mut at.at_caller, "c-2").await.error.is_none());
+        assert_eq!(at.settled(&ask).await.1, "resolved");
+    }
+
+    /// A call ended as its yes is spent (cancelled, its turn over, its host
+    /// gone) never reaches its host, and is said not sent; one on its host's
+    /// line is ended there after it, never before.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_microsoft_365_call_ended_as_its_yes_is_spent_is_never_sent() {
+        use serde_json::json;
+        for how in ["cancel", "turn", "host", "sent"] {
+            let mut at = Outlook::new(&format!("m365-ended-{how}")).await;
+            let ask = at.approve(json!({})).await;
+            let (reached, go) = at.mail.outbox.pause_at(OUTWARD_CLAIMED);
+            at.send("c-1", &ask);
+            let ping = at.asked("ping").await;
+            at.answer(&ping, json!({}));
+            tokio::time::timeout(Duration::from_secs(10), reached.notified()).await.expect("its yes spent");
+            assert!(at.stands(&ask).await.0, "{how}");
+            let cancel = McpProxyCancel { call_id: "c-1".into(), thread: at.thread.clone(), server: at.server.clone() };
+            match how {
+                "cancel" => at.mail.take_cancel(&at.caller, &cancel),
+                "turn" => {
+                    written(&at.mail, &at.caller, &at.thread, 2, vec![turn_ended()]).await;
+                    at.mail.sweep();
+                }
+                "host" => at.mail.outbox.drop_node(&at.host, "gone"),
+                _ => {}
+            }
+            go.notify_one();
+            if how == "sent" {
+                let asked = at.asked("tools/call").await;
+                at.mail.take_cancel(&at.caller, &cancel);
+                let told = frames(&mut at.at_host);
+                assert!(told.iter().any(|frame| matches!(frame, HubFrame::McpProxyCancel(c) if c.call_id == asked.call_id)), "{told:?}");
+                let (_, status, summary) = at.settled(&ask).await;
+                assert!(status == "cancelled" && summary.starts_with("Not confirmed: "), "{summary}");
+                continue;
+            }
+            let (used, status, summary) = at.settled(&ask).await;
+            assert!(used && status == "cancelled" && summary.starts_with("Not sent: "), "{how}: {summary}");
+            let sent = frames(&mut at.at_host);
+            assert!(!sent.iter().any(|frame| matches!(frame, HubFrame::McpProxyReq(_))), "{how}: {sent:?}");
+            assert!(at.mail.state().pending.is_empty(), "{how}");
+        }
+    }
+
+    /// A file past what Graph takes in one request is refused before the yes
+    /// is spent, and a machine lost right after it is said not sent, never
+    /// sent again by itself.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_microsoft_365_email_too_large_or_never_put_on_the_line() {
+        use serde_json::json;
+        let mut at = Outlook::new("m365-large").await;
+        let stores = crate::attachments::Stores::under(&at.hub.config.data);
+        let file = crate::attachments::keep_upload(&stores, &vec![7u8; 4 * 1024 * 1024], Some("plans.bin"), Some("application/octet-stream"), 1_900_000_000_000).unwrap();
+        crate::attachments::carry(&stores.uploads, &file.id, &at.project);
+        let ask = at.approve(json!({ "attachments": [{ "name": "plans.bin", "attachment": file.id, "size": file.size }] })).await;
+        at.send("c-1", &ask);
+        let why = at.refused("c-1").await;
+        assert!(why.contains("under 3 MB each") && why.contains("4 MB in all"), "{why}");
+        at.never_asked();
+        assert_eq!((at.stands(&ask).await.0, at.stands(&ask).await.1), (false, "open"));
+
+        // Its line full by the time the call is put on it.
+        let ask = at.approve(json!({})).await;
+        at.send("c-2", &ask);
+        let ping = at.asked("ping").await;
+        while at.mail.outbox.connected(&at.host) {
+            at.mail.outbox.send_text(&at.host, "{}".into());
+            if at.at_host.len() == at.at_host.max_capacity() {
+                break;
+            }
+        }
+        at.answer(&ping, json!({}));
+        let told = reply_to(&mut at.at_caller, "c-2").await;
+        assert_eq!(told.error.as_deref(), Some(HOST_AWAY));
+        let (used, status, summary) = at.settled(&ask).await;
+        assert!(used && status == "cancelled" && summary.starts_with("Not sent: its machine went away"), "{summary}");
+        assert!(at.mail.state().pending.is_empty() && at.mail.state().waiting_host.is_empty(), "not sent again");
     }
 }

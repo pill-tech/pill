@@ -53,10 +53,11 @@ test("the agent's prompt: the `pill-hub` commands Pill ships, with the hub's own
     "pill-hub read memory.detect",
     `pill-hub cmd workspace.name_assistant '{"name":"Fern"}'`,
     `pill-hub cmd harness.add '{"name":"<harness>","version":"latest"}'`,
-    `pill-hub cmd workspace.set_connection '{"relay":true}'`,
-    `pill-hub cmd device.pair_link '{"via":"relay"}'`,
   ])
     assert.ok(bare.includes(line), `the prompt runs ${line}`);
+  // Nothing the hub refuses its command line once a device is paired, as the one showing this is (`socket.rs`).
+  assert.doesNotMatch(bare, /set_connection|device\.|pairing link/);
+  assert.deepEqual(bare.match(/^\d+(?=\. )/gm), ["1", "2", "3", "4"], "its steps, numbered with no gap");
   assert.match(bare, /--data <folder>/);
   // pill-router, an account or an API provider, asked of the person: never a subscription sign-in pushed first.
   assert.ok(bare.includes(`pill-hub cmd pill_router.connect '{"url":"<url>"}'`), "the prompt connects pill-router");
@@ -69,7 +70,7 @@ test("the agent's prompt: the `pill-hub` commands Pill ships, with the hub's own
   // Once the hub has said (`hub.status`'s `cli`): every command names its CLI and folder, quoted for a shell.
   const p = d.agentPrompt("Fern", { bin: "/Applications/Pill Hub.app/pill-hub", data: "/Users/sam/it's here/hub" });
   const hub = `'/Applications/Pill Hub.app/pill-hub' --data '/Users/sam/it'\\''s here/hub'`;
-  for (const line of [`${hub} read hub.status`, `${hub} read memory.detect`, `${hub} cmd workspace.name_assistant '{"name":"Fern"}'`, `${hub} cmd device.pair_link '{"via":"relay"}'`]) assert.ok(p.includes(line), `the prompt runs ${line}`);
+  for (const line of [`${hub} read hub.status`, `${hub} read memory.detect`, `${hub} cmd workspace.name_assistant '{"name":"Fern"}'`]) assert.ok(p.includes(line), `the prompt runs ${line}`);
   assert.doesNotMatch(p, /--data <folder>/);
   assert.doesNotMatch(p, /not on the PATH/);
   // Half known: the folder but not the binary keeps the PATH hint (and asks for no folder); the binary alone asks for the folder.
@@ -434,7 +435,8 @@ test("a fresh workspace: the guide opens by itself, its tour, the assistant's na
     const prompt = await app.run(`document.querySelector('.onb .onb-prompt pre').textContent`);
     assert.match(prompt, / read hub\.status/);
     assert.match(prompt, / read memory\.detect/);
-    assert.match(prompt, / cmd device\.pair_link '\{"via":"relay"\}'/);
+    assert.match(prompt, / cmd workspace\.name_assistant '\{"name":"Fern"\}'/);
+    assert.doesNotMatch(prompt, /device\.|set_connection/, "nothing the hub takes from a signed-in device alone");
     assert.doesNotMatch(prompt, /pill setup|get status/);
     await app.run(`(() => { window.__copied = null; Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: (t) => { window.__copied = t; return Promise.resolve(); } } }); return true; })()`);
     await app.run(`document.querySelector('.onb .onb-copy').click()`);
@@ -450,7 +452,7 @@ test("a fresh workspace: the guide opens by itself, its tour, the assistant's na
     // and the name line ticks on its own as its command lands.
     assert.equal(await app.run(`document.querySelector('.onb [data-check=name]').hasAttribute('data-done')`), false);
     const lines = [...prompt.matchAll(/`([^`]*--data[^`]*)`/g)].map((m) => m[1]).filter((l) => !/<[^>]+>/.test(l));
-    assert.ok(lines.length >= 5, `the prompt's commands: ${J(lines)}`);
+    assert.equal(lines.length, 3, `the prompt's commands with nothing to fill in: ${J(lines)}`);
     const env = { ...process.env };
     delete env.PILL_HUB_DATA;
     for (const line of lines) {
@@ -462,9 +464,7 @@ test("a fresh workspace: the guide opens by itself, its tour, the assistant's na
       }
       assert.doesNotMatch(out, /PILL_HUB_DATA is not set|No such file|not found/, `ran: ${line}\n${out}`);
       const answer = JSON.parse(out.slice(out.indexOf("{")));
-      // Reads and the name answer yes; pill.link and its link may be refused by a test hub with no relay, but are answered.
-      if (/read |name_assistant/.test(line)) assert.equal(answer.ok, true, `${line}: ${out}`);
-      else assert.equal(typeof answer.ok, "boolean", `${line}: ${out}`);
+      assert.equal(answer.ok, true, `${line}: ${out}`);
     }
     await app.until(`document.querySelector('.onb [data-check=name]')?.hasAttribute('data-done')`, 15_000);
     assert.equal(await app.run(`document.querySelector('.onb [data-check=name] small').textContent`), "Fern");

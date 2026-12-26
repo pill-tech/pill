@@ -1844,6 +1844,7 @@ impl Tools {
                 let request = RunRequest {
                     mcp: None,
                     prompt: text,
+                    prompt_prefix: None,
                     harness: Some(harness),
                     model: config.as_ref().and_then(|c| c.model.clone()),
                     reasoning: config.as_ref().and_then(|c| c.reasoning),
@@ -1885,6 +1886,7 @@ impl Tools {
                         &chat.id,
                         &SessionCommandPayload::Steer {
                             prompt: text,
+                            prompt_prefix: None,
                             message_id: Some(new_message_id.clone()),
                             only_if_running: false,
                             keep_if_orphaned: false,

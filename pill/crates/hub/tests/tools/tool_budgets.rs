@@ -487,7 +487,11 @@ mod budget {
         // SB-WAIT-1 (itm_01MA56PJ8ARAPMMF56PP94C7D1) also
         // `show_waiting_section`, `hide_working_section` and
         // `hide_snoozed_threads`. Was 2436.
-        ("member_set_ui_prefs", 3072), // 3043
+        // Appearance Wave A1 (2026-12-25): `appearance`, its fonts and a
+        // theme's whole palette (`AppearancePrefsPatch`), +2_792 B, sent only
+        // by a hub that offers it (`Catalog::without_appearance`). Was 3072
+        // (3043).
+        ("member_set_ui_prefs", 5888), // 5835
         // Routines S1 (2026-12-09, Boat): a routine's programs (a watcher,
         // a gate, a script action, where each runs and an event's filter)
         // are its new shape, said flat (`RoutineScript`, `RoutineRunsOn`).
@@ -836,7 +840,15 @@ fn a_worker_is_offered_its_tier_within_its_budget() {
     // names under fine-grained folder access.
     // 219 since the composer's `snippet_save` and `snippet_remove` (C12;
     // deferred, never core, held from a reader).
-    assert!(worker.len() <= 219, "{} worker tools", worker.len());
+    // 220 since AVW-1's `secret_store` (deferred, never core, held from a
+    // reader, on a hub that offers `agent_vault_writes`) is a worker's too.
+    // 221 since NI-W5's `integration_outward_send` (an email or invite the
+    // member approved in Inbox, sent once; deferred, never core, held from a
+    // reader).
+    // 224 since a thread's live subscriptions (`integration_subscribe`,
+    // `integration_unsubscribe`, `integration_subscriptions`; +3; deferred,
+    // never core, listed by a hub that offers them alone).
+    assert!(worker.len() <= 224, "{} worker tools", worker.len());
     assert!(WORKER_TOOLS.contains(&"project_check_in_state") && worker_names_of(&worker).contains("project_check_in_state"));
     for caller in [AssistantCaller::Worker { drafts_outward: false }, AssistantCaller::Worker { drafts_outward: true }] {
         assert!(allowed("project_check_in_state", &caller) && !listed("project_check_in_state", &caller), "deferred for {caller:?}");
@@ -873,6 +885,8 @@ fn a_worker_is_offered_its_tier_within_its_budget() {
     // (measured 221_608 of 599_355 B, 36.97%, `-r27`).
     // 38% since NI-W2's two pull request card tools (deferred, never core)
     // are every tier's (measured 223_077 of 600_824 B, 37.13%).
+    // Still 38% with NI-W5's `integration_outward_send` (+1, deferred, never
+    // core) every tier's too.
     eprintln!("worker share: {} of {} bytes as sent", as_sent(&worker), as_sent(&all));
     assert!(as_sent(&worker) * 100 <= as_sent(&all) * 38, "the worker's list is {} of {} bytes", as_sent(&worker), as_sent(&all));
     let names = |list: &[ToolSpec]| list.iter().map(|tool| tool.name.clone()).collect::<HashSet<_>>();
@@ -1355,9 +1369,25 @@ mod ceilings {
     // tier through `WORKER_TOOLS`, deferred, never core): worker 219, writer
     // 226, Hive 349, home 551, owner 594. Offered only where
     // `synced_snippets` is; counted here as the most there is.
-    pub const WORKER_BYTES: usize = 226_500;
-    pub const WRITER_TOOLS: usize = 226;
-    pub const WRITER_BYTES: usize = 233_500;
+    // AVW-1's `secret_store` (+1 to every tier through `WORKER_TOOLS`,
+    // deferred, never core; only on a hub that offers `agent_vault_writes`,
+    // counted here as the most there is): worker 220, writer 227, Hive 350,
+    // home 552, owner 595.
+    // + NI-W5's `integration_outward_send` (+1 to every tier through
+    // `WORKER_TOOLS`, under 1 KB as sent): worker 221, writer 228, Hive 351,
+    // home 553, owner 596. Worker/owner byte ceilings rise to the next 500 B
+    // step for the combined AVW-1 + NI-W5 surface.
+    // A thread's live subscriptions (`integrations::subscriptions`, +3 to
+    // every tier through `WORKER_TOOLS`; deferred, never core; only on a hub
+    // that offers `integration_subscriptions`, counted here as the most there
+    // is): worker 224, writer 231, Hive 354, home 556, owner 599. They add
+    // 1_774 B as sent to each (`job_01MAQJX14597XAMXG4Q0X01ZN4`), so each byte
+    // ceiling rises by 2_000 B: worker 229_000 -> 231_000, writer 235_500 ->
+    // 237_500, Hive 386_000 -> 388_000, home 560_000 -> 562_000, owner
+    // 604_500 -> 606_500.
+    pub const WORKER_BYTES: usize = 231_000;
+    pub const WRITER_TOOLS: usize = 231;
+    pub const WRITER_BYTES: usize = 237_500;
     // `thread_set_auto_settle` (+1 through the Hive's `thread_` prefix; never
     // a worker's or a writer's; deferred, never core, under 1 KB as sent).
     // WB-3F `wiki_split` (`wiki_` prefix, never a worker's, never core):
@@ -1406,8 +1436,10 @@ mod ceilings {
     // With the composer's snippets (+2) over main `50ea907e37` (#51636 Wave B):
     // Hive 349, measured 383_505 B (`job_01MAQ0JWM3C8QHTGP4WFYVBYJ3`); ceiling
     // rises to the next 500 B (383_500 -> 384_000).
-    pub const HIVE_TOOLS: usize = 349;
-    pub const HIVE_BYTES: usize = 384_000;
+    // AVW-1's `secret_store` (+1) + NI-W5's `integration_outward_send` (+1): Hive 351.
+    // Live subscriptions (+3, see the worker's note): Hive 354.
+    pub const HIVE_TOOLS: usize = 354;
+    pub const HIVE_BYTES: usize = 388_000;
     // Deliverable Layer DL-1C (+15 to home and owner), Wave A3 (+4 to every
     // tier), DL-3A (+4 to home and owner), Sidebar Pages S2 (+1 to every
     // tier), `consult_cancel` (+1), `notify_user` (+1), DL-4 (+4), branch
@@ -1556,10 +1588,17 @@ mod ceilings {
     // tier, within every tier's byte ceiling: none raised.
     // + the composer's snippets (C12, +2, see the worker's note): home 551,
     // owner 594.
-    pub const HOME_TOOLS: usize = 551;
-    pub const HOME_BYTES: usize = 555_000;
-    pub const OWNER_TOOLS: usize = 594;
-    pub const OWNER_BYTES: usize = 600_000;
+    // AVW-1's `secret_store` (+1) + NI-W5's `integration_outward_send` (+1):
+    // home 553, owner 596.
+    // Appearance Wave A1: `member_set_ui_prefs`'s `appearance` adds 2_792 B
+    // (neither a worker's nor the Hive's), on a hub that offers it alone;
+    // home and owner byte ceilings raised by +3_000 B over AVW-1 + NI-W5.
+    // Measured with it at main `229f891e1e`: home 557_294 B, owner 601_599 B.
+    // Live subscriptions (+3, see the worker's note): home 556, owner 599.
+    pub const HOME_TOOLS: usize = 556;
+    pub const HOME_BYTES: usize = 562_000;
+    pub const OWNER_TOOLS: usize = 599;
+    pub const OWNER_BYTES: usize = 606_500;
 }
 
 /// The hub's own deliverable tools (DL-3A): each within 2 KB as sent, its
@@ -1803,6 +1842,20 @@ fn job_start_says_where_a_pull_lands_unasked() {
     assert!(input.contains("Outside own/working folder: asked."), "{input}");
     let whole = every_tool_uncompacted().into_iter().find(|tool| tool.name == "job_start").unwrap();
     assert!(whole.description.contains("its cloud sandbox's workspace, never a read-only `paths` folder"), "{}", whole.description);
+}
+
+/// Both `touches` fields are served whole (never cut), saying the depth the
+/// record takes a folder at (`MIN_TOUCH_DIR_DEPTH`).
+#[test]
+fn touches_say_the_depth_a_folder_needs() {
+    let all = every_tool();
+    let deep = format!("files or folders {}+ levels deep", pill_proto::registry::MIN_TOUCH_DIR_DEPTH);
+    for name in ["item_file", "item_set_scope"] {
+        let tool = all.iter().find(|tool| tool.name == name).unwrap_or_else(|| panic!("`{name}` is no tool"));
+        let said = tool.input["properties"]["touches"]["description"].as_str().unwrap_or_default();
+        eprintln!("TOUCHES {name}: {} B said, {} B as sent", said.len(), sent(tool));
+        assert!(said.to_lowercase().contains(&deep) && !said.ends_with('…'), "{name}: {said}");
+    }
 }
 
 /// `branch_delete` (a `wip/<slug>` deleted on origin: a worker's own, the

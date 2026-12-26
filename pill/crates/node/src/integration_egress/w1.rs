@@ -29,8 +29,8 @@
 //!   be served, so neither a program outside nor one run crowds out the
 //!   others. Every request must
 //!   carry that run's own credential besides (256 random bits, in the
-//!   run's `HTTP_PROXY` alone), and is then held to that run's hosts
-//!   exactly as every other system's proxy holds one ([`super`]).
+//!   run's proxy variables alone), and is then held to that run's hosts
+//!   and address ranges exactly as every other system's proxy holds one ([`super`]).
 //!
 //! `NO_PROXY` is left unset, as everywhere ([`super::NO_PROXY_ENV`]): a
 //! program that goes round its proxy reaches nothing.
@@ -248,6 +248,12 @@ impl Proxied {
         self.token.proxy_url(port)
     }
 
+    /// The same credential as a user and a password, for a program that
+    /// takes them apart.
+    pub(super) fn credentials(&self) -> (&str, &str) {
+        self.token.proxy_credentials()
+    }
+
     pub(super) fn ticket(&self, policy: Policy) -> Ticket {
         Ticket { broker: self.broker.clone(), token: self.token.clone(), policy, wait: LEASE_WAIT, until: None }
     }
@@ -256,9 +262,10 @@ impl Proxied {
 /// A run's network in the proxied tier: the broker's port and a credential
 /// of its own. Refused, saying what is missing, unless the setup is whole.
 #[cfg(windows)]
-pub(super) fn plan(hosts: &[String], install: &Path) -> Result<Egress, String> {
-    let mut egress = Egress::plan_with(&[], Net::AppContainer)?;
+pub(super) fn plan(hosts: &[String], cidrs: &[String], ports: &[super::EgressPort], install: &Path) -> Result<Egress, String> {
+    let mut egress = Egress::plan_with(&[], &[], ports, Net::AppContainer)?;
     egress.hosts = super::hosts_checked(hosts)?.into();
+    egress.cidrs = super::cidrs_checked(cidrs)?.into();
     let broker = Broker::open(install)?;
     let token = RunToken::new().map_err(|err| format!("the run's proxy credential could not be made: {err}"))?;
     egress.port = Some(broker.port);

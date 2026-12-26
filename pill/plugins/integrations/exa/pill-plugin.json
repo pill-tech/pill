@@ -57,6 +57,8 @@
       "arguments": { "query": "Exa search engine", "numResults": 1 }
     }
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "reference_lookup",
   "agent_hints": {
     "summary_line": "Exa (read-only MCP): neural web search with clean page text, page fetching, and multi-step research runs.",
     "recommend_when": "Use for web research that needs page text, not just links: neural web search with highlights, reading several URLs as clean text, finding code examples, companies or people, and longer multi-step research runs. Read-only. Not for one cited answer (Perplexity).",

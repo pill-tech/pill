@@ -165,7 +165,7 @@ fn a_threads_job_wakes_it_once_and_a_members_play_does_not_unless_asked() {
     assert!(text.contains(own.as_str()) && text.contains("done") && text.contains("exit_code 0") && text.contains("output_bytes 42") && text.contains("next 42"), "{text}");
     assert!(text.contains("`job_output`") && text.contains("No need to wait or poll") && text.contains("`next` is the end offset"), "{text}");
     // A thread's default read is its newest bytes: never steered to the oldest.
-    assert!(text.contains("`job_output` with no `after` gives its newest 8 KiB") && text.contains("`after: N` reads forward from N") && !text.contains("from `0`"), "{text}");
+    assert!(text.contains("`job_output` with no `after` gives its newest 6 KiB") && text.contains("`after: N` reads forward from N") && !text.contains("from `0`"), "{text}");
     assert_eq!(msgs[0].from_routine, None);
     assert_eq!(job(&w, &own).notified_threads, vec![worker.clone()]);
 
@@ -617,7 +617,8 @@ fn the_thread_a_job_wakes_is_not_told_across_a_sealed_wall_it_moved_behind() {
 }
 
 /// Within one message the newest failures' tails show whole, to 12 KiB in
-/// all; an older one past it says where `job_output` reads it. Reading a
+/// all; an older one past it says to read it with `job_output`, from no
+/// `after` (its newest bytes, where the failure is). Reading a
 /// newer one gives an older one its tail back.
 #[test]
 fn a_messages_failure_tails_keep_to_its_budget_newest_first() {
@@ -632,9 +633,8 @@ fn a_messages_failure_tails_keep_to_its_budget_newest_first() {
     let shown: Vec<bool> = (0..4).map(|i| text.contains(&format!("tail-of-{i}"))).collect();
     assert_eq!(shown, vec![false, false, true, true], "the newest two: {text}");
     assert_eq!(text.matches(&"x".repeat(5_000)).count(), 2, "two whole tails, within the budget");
-    let start = 20_000 - JOB_ENDED_TAIL_BYTES;
     for job in &jobs[..2] {
-        assert!(text.contains(&format!("failure tail omitted (message budget); call `job_output` for `{job}` with `after: {start}`")), "{text}");
+        assert!(text.contains(&format!("failure tail omitted (message budget); call `job_output` for `{job}`\n")), "{text}");
     }
     // The tail is kept once, on the job: never in the thread's message row.
     assert!(serde_json::to_string(&ended_msgs(&w, &worker)[0].job_ended).unwrap().len() < 2_000);
@@ -645,7 +645,7 @@ fn a_messages_failure_tails_keep_to_its_budget_newest_first() {
     let shown: Vec<bool> = (0..3).map(|i| text.contains(&format!("tail-of-{i}"))).collect();
     assert_eq!(shown, vec![false, true, true], "{text}");
     assert!(!text.contains(jobs[3].as_str()));
-    assert!(text.contains(&format!("call `job_output` for `{}` with `after: {start}`", jobs[0])));
+    assert!(text.contains(&format!("call `job_output` for `{}`\n", jobs[0])));
 }
 
 /// A thread that stops its own job is never woken for that stop, queued or

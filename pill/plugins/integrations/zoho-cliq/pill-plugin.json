@@ -6,7 +6,7 @@
     "Zoho",
     "Cliq"
   ],
-  "version": "0.2.0",
+  "version": "0.4.0",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -115,6 +115,10 @@
   },
   "auth": {
     "flow": "oauth_pkce",
+    "permissions": {
+      "read_only": ["Read and search chats, channels and messages", "Look up people", "Download shared files"],
+      "standard": ["Read and search chats, channels and messages", "Send and edit messages as you", "Upload and download files"]
+    },
     "fields": [
       {
         "name": "region",
@@ -244,6 +248,7 @@
       "check"
     ]
   },
+  "triggers_policy": "enabled",
   "triggers": [
     {
       "kind": "poll",
@@ -259,6 +264,13 @@
       "poll_interval_secs": 30,
       "cursor_field": "time",
       "dedupe_key": "id",
+      "filter_fields": [
+        "chat_id",
+        "chat_name",
+        "sender_id",
+        "sender_name",
+        "type"
+      ],
       "event_schema": {
         "type": "object",
         "required": [
@@ -303,6 +315,42 @@
               "null"
             ]
           },
+          "file": {}
+        }
+      },
+      "filter_script_supported": true
+    },
+    {
+      "kind": "poll",
+      "id": "chat.message",
+      "name": "New message in one chat",
+      "description": "A new message in one chat or channel, its replies and your own among them. It reads one page of at most 50 messages.",
+      "command_args": ["read", "{param:chat}", "--limit", "50", "--json"],
+      "poll_interval_secs": 15,
+      "cursor_field": "time",
+      "dedupe_key": "id",
+      "params": {
+        "chat": {
+          "type": "string",
+          "description": "The chat's id, as `chats` or `channels` gives it (chat_id).",
+          "required": true,
+          "pattern": "[A-Za-z0-9_][A-Za-z0-9_.@-]*",
+          "max_len": 200
+        }
+      },
+      "filter_fields": ["sender_id", "sender_name", "type", "text"],
+      "event_schema": {
+        "type": "object",
+        "required": ["id", "time", "chat_id"],
+        "properties": {
+          "id": { "type": "string" },
+          "time": { "type": "integer", "description": "Milliseconds since 1970." },
+          "chat_id": { "type": "string" },
+          "chat_name": { "type": ["string", "null"], "description": "Always null here." },
+          "type": { "type": "string" },
+          "sender_id": { "type": ["string", "null"] },
+          "sender_name": { "type": ["string", "null"] },
+          "text": { "type": ["string", "null"] },
           "file": {}
         }
       },

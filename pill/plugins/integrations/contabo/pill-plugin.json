@@ -3,7 +3,7 @@
   "id": "dev.pill.contabo",
   "name": "Contabo",
   "aliases": ["cntb"],
-  "version": "0.1.0",
+  "version": "0.2.0",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -118,6 +118,45 @@
     ],
     "test_args": ["get", "instances", "-o", "json"]
   },
+  "triggers_policy": "enabled",
+  "triggers": [
+    {
+      "kind": "poll",
+      "id": "instances.status_changed",
+      "name": "Instance status changed",
+      "description": "A Contabo instance starts, stops or changes status, or is added or cancelled. It watches the first 100.",
+      "command_args": ["get", "instances", "-o", "json"],
+      "poll_interval_secs": 60,
+      "dedupe_key": "instanceId",
+      "diff_fields": ["status"],
+      "filter_fields": ["change", "changed_fields", "current.status", "previous.status", "snapshot.instanceId", "snapshot.name", "snapshot.displayName", "snapshot.region"],
+      "event_schema": {
+        "type": "object",
+        "required": ["previous", "current", "changed_fields", "snapshot"],
+        "properties": {
+          "change": { "enum": ["added", "changed", "removed"], "description": "What happened to it." },
+          "previous": { "type": ["object", "null"], "description": "The watched fields before; null for one that was not listed." },
+          "current": { "type": ["object", "null"], "description": "The watched fields now; null for one no longer listed." },
+          "changed_fields": { "type": "array", "items": { "type": "string" } },
+          "snapshot": {
+            "type": ["object", "null"],
+            "description": "All of it now; null for one no longer listed.",
+            "properties": {
+              "instanceId": { "type": "integer" },
+              "name": { "type": "string" },
+              "displayName": { "type": "string" },
+              "status": { "type": "string", "description": "Such as running, stopped, installing, provisioning or error." },
+              "region": { "type": "string" },
+              "productId": { "type": "string" },
+              "ipv4": { "type": "string" },
+              "cancelDate": { "type": "string" }
+            }
+          }
+        }
+      },
+      "filter_script_supported": true
+    }
+  ],
   "agent_hints": {
     "summary_line": "Contabo: create, reinstall, snapshot and cancel cloud VPS and VDS instances, firewalls, secrets and object storage.",
     "recommend_when": "Use for Contabo: create, start, stop, reinstall, snapshot or cancel low-cost cloud VPS and VDS instances, manage firewalls, stored SSH keys and passwords, private networks, tags and object storage. Not for Hetzner, Vultr, DigitalOcean or Linode.",

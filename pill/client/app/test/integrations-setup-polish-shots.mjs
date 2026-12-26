@@ -14,6 +14,7 @@
 //   j-slack-read-only      the same, with the member's own client
 //   k-zendesk-empty        a numbered step whose page waits on the subdomain over it: which field, in the link's place
 //   l-zendesk-typed        the subdomain typed: the step's link
+//   n-supabase-read-only   the line under a list of what Read-only does, further off than from a bare row
 //   m-attio-again          a Read-only profile signed in again: no Can do row, so no line and no gap where they were
 //
 // (integrations-byo-oauth-shots.mjs measures the steps and their copy rows; `d` and `e` are here for the whole sheet.)
@@ -24,7 +25,8 @@
 //
 // Each is measured too: what it must say and never say; the address whole and inside the sheet, its Copy at least 32px
 // (44 under a finger); Can do's row the same height and its choice in the same place in it whichever level is chosen;
-// the line one line long, a phone's too, in the sheet's hint type (12/16); nothing scrolling sideways. A miss is a
+// the line one line long, a phone's too, in the sheet's hint type (12/16), 6px under the row or 12px under a list of what
+// the level does; nothing scrolling sideways. A miss is a
 // failure (exit 1).
 //
 //   CHROME=… node test/integrations-setup-polish-shots.mjs [folder]   (default $SHOTS_DIR or /tmp/setup-polish-shots)
@@ -83,10 +85,11 @@ const MEASURED = `(() => {
   const row = sheet.querySelector('.um-int-can-wrap > [data-k=can]');
   const seg = row?.querySelector('.u-seg');
   const note = sheet.querySelector('.um-int-ro-note');
+  const gap = row?.querySelector(':scope > .um-int-scopes') ? 12 : 6;
   return {
     words: sheet.innerText, codes,
     can: row ? { h: Math.round(box(row).h), segX: seg ? Math.round(box(seg).x) : null, segY: seg ? Math.round(box(seg).y - box(row).y) : null } : null,
-    note: note && !row ? { lines: lines(note), alone: true } : note ? { lines: lines(note), under: Math.round(box(note).y - box(row).y - box(row).h), start: Math.round(box(note).x - box(row).x), type: getComputedStyle(note).fontSize + '/' + getComputedStyle(note).lineHeight } : null,
+    note: note && !row ? { lines: lines(note), alone: true } : note ? { lines: lines(note), under: Math.round(box(note).y - box(row).y - box(row).h), gap, start: Math.round(box(note).x - box(row).x), type: getComputedStyle(note).fontSize + '/' + getComputedStyle(note).lineHeight } : null,
     hollow: !row && !note && !!sheet.querySelector('.um-int-can-wrap')?.getClientRects().length,
     coarse: matchMedia('(pointer: coarse)').matches, sideways: document.documentElement.scrollWidth - innerWidth,
   };
@@ -162,7 +165,7 @@ async function shot(app, name, tag, { must = [], never = [], redirect = false, n
       ...(m.hollow ? ["an empty gap where Can do was"] : []),
       ...(m.note?.type && m.note.type !== "12px/16px" ? [`the line is ${m.note.type}`] : []),
       ...(m.note && m.note.lines > 1 ? [`the line takes ${m.note.lines} lines`] : []),
-      ...(m.note && !m.note.alone && (m.note.under !== 6 || m.note.start !== 0) ? [`the line is ${m.note.under}px under Can do, ${m.note.start}px in`] : []),
+      ...(m.note && !m.note.alone && (m.note.under !== m.note.gap || m.note.start !== 0) ? [`the line is ${m.note.under}px under Can do, not ${m.note.gap}px, and ${m.note.start}px in`] : []),
       ...(m.coarse === finger ? [] : [`pointer: coarse is ${m.coarse}`]),
       ...(m.sideways > 0 ? [`sideways ${m.sideways}px`] : []),
     ];
@@ -271,6 +274,11 @@ async function walk(app, tag, mode) {
     await toMiddle(app, CAN);
     await shot(app, name, tag, { never: NO_NOTE });
   }
+  await sheet(app, "supabase");
+  if (!(await level(app, "Read-only"))) missed.push(`supabase-${tag}: no Read-only to choose`);
+  await toMiddle(app, CAN);
+  const listed = await shot(app, "n-supabase-read-only", tag, { note: true, must: [NOTE, "Read table rows, logs and advisors"] });
+  if (listed?.note && listed.note.gap !== 12) missed.push(`supabase-${tag}: no list over the line`);
   await again(app, "attio", "m-attio-again", tag, { must: ["Sign in to Attio again", "This server runs outside Pill", "Continue to Attio"], never: ["Can do", ...NO_NOTE] });
   await closeSheets(app);
 }

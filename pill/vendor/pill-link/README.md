@@ -17,10 +17,11 @@ and the Rust relay also accepts. The Rust relay still takes the legacy
 | `crates/client` | the hub's connection to the relay (`HubConnection`), its card and download requests (`next_any`, `CardRequest`), and its end of a device's stream straight to it on `/e2e` (`accept_direct`) |
 | `crates/server` | the relay itself, run in-process by the hub's end-to-end tests only |
 
-`web/test/vectors.json` is the byte-for-byte test vector file the crypto crate
-and the TypeScript client (`pill/client/sync/src/pill_link/`) both check
-against. `docs/protocol.md` is the wire protocol, which the crates' own
-comments point to.
+`web/test/vectors.json` (version 1) and `web/test/vectors-v2.json` (version 2)
+are the byte-for-byte test vector files the crypto crate and the TypeScript
+client (`pill/client/sync/src/pill_link/`) both check against.
+`docs/protocol.md` is the wire protocol, which the crates' own comments point
+to.
 
 ## Since then: faster transfers (pill-link `0962896`)
 
@@ -153,11 +154,40 @@ example, not copied. Its changes since the earlier copy:
 - `CardSlot::take` allows the deprecated `fetch_update` upstream too, so
   `crates/server` has no change of this copy's own any more.
 
+## Since then: AES-GCM keys wiped, version 2 vectors (pill-link `b056b90`)
+
+`crates/crypto` and `web/test/vectors-v2.json` are pill-link's `main` at
+[`b056b90`](https://github.com/pill-tech/pill-link/commit/b056b9006fe4676984702ff945827b27f618fe7a),
+but for `crates/crypto`'s own changes (see "What changed in the copy"
+below) and its `Cargo.toml` (adapted as before). The rest is still at
+`c04d06e`, but for the parts of these changes named here. Upstream's
+changes since the earlier copy:
+
+- `crates/crypto` uses `aes-gcm` 0.11.1 with its `zeroize` feature
+  ([`c709105`](https://github.com/pill-tech/pill-link/commit/c709105e181fded38618c093a2a5de83b27329f2)),
+  so a dropped cipher wipes both its AES round keys and its GHASH key.
+- `web/test/vectors-v2.json` pins version 2's handshake and frames.
+  `crates/crypto/src/vectors.rs` checks it, with what it needs of
+  `handshake.rs` now `pub(crate)`, and `docs/protocol.md` names it.
+- All four crates declare Rust 1.88, which the let chains in
+  `crates/protocol`, `crates/crypto` and `crates/server` need. With it come
+  one line of `crates/server/src/limit.rs` (`is_multiple_of`), one comment in
+  its `card.rs` and one `if` in `handshake.rs`, none of which changes what
+  the code does.
+- Not copied, from between `c04d06e` and `b056b90`: MCP requests over the
+  relay (`/mcp/{hub_id}`, with an origin of its own for the OAuth page), the
+  agent skill (`/agent/`), and the fixes to `Content-Length` and
+  `no-transform` on cards and downloads, with their parts of
+  `docs/protocol.md`.
+
 ## What changed in the copy
 
-The sources are unchanged but for `crates/client`, which gained the hub's
-end of a stream a device opens straight to it with no relay (the hub's
-`/e2e`), and an accept loop of the hub's own that takes cards too:
+The sources are upstream's, at the commits above, but for `crates/client`
+and `crates/crypto/src/channel.rs`.
+
+`crates/client` gained the hub's end of a stream a device opens straight to
+it with no relay (the hub's `/e2e`), and an accept loop of the hub's own that
+takes cards too:
 
 - `crates/client/src/direct.rs` is new: `accept_direct` takes a device's
   WebSocket upgrade on the hub's own address and runs the end-to-end
@@ -180,6 +210,12 @@ end of a stream a device opens straight to it with no relay (the hub's
   accept_direct}`, `Accepted` among `hub`'s exports, and a line on
   `accept_direct` in the crate's docs.
 
+`crates/crypto/src/channel.rs` wipes 16 KiB of stack each time a cipher is
+made or used (`with_stack_wiped`): that leaves copies of its keys on the
+stack, which dropping the cipher does not wipe. It is best effort, and the
+comments there say what it does not cover. A test checks that the largest
+frames still seal and open on a 128 KiB stack.
+
 The TypeScript copy in `pill/client/sync/src/pill_link/` has its own
 changes, listed in its `README.md`.
 
@@ -187,21 +223,22 @@ Each `Cargo.toml` was adapted too: the `workspace = true` keys of
 pill-link's own workspace are spelled out (same versions and features), and
 `[lints] workspace = true` became `[lints.rust] unsafe_code = "forbid"`, so
 the crates build as members of Pill's workspace without reaching outside
-this repository. `crates/crypto/Cargo.toml` also turns on the `zeroize`
-feature of `aes-gcm` and of `aes` (named for that alone), so a cipher's keys
-are wiped as it is dropped; that belongs upstream too.
+this repository. One version differs: `crates/crypto` asks for `zeroize` 1.9
+(upstream: 1.8), the first with the `zeroize_stack` that `channel.rs` calls.
 
 **To go upstream.** `accept_direct`, `DirectOptions` and the `pump` it
 shares with `connect_device_url` belong in `pill-tech/pill-link` itself
 (with `tunnel.ts`'s `HubKeyMismatchError`), as does a public
-`next_any`/`Accepted`, and must land there before this copy is dropped.
+`next_any`/`Accepted`, and must land there before this copy is dropped. So
+must `crates/crypto`'s stack wipe, with its `zeroize` 1.9: the hub builds
+without it, so nothing else would show it was lost.
 
 ## Moving off the copy
 
-Once `pill-tech/pill-link` is published **with `accept_direct`** (see
-above), delete this folder and point the `pill-link-*` entries of
+Once `pill-tech/pill-link` is published **with `accept_direct` and the stack
+wipe** (see above), delete this folder and point the `pill-link-*` entries of
 `[workspace.dependencies]` in `pill/Cargo.toml` at it instead (a
 `git = "https://github.com/pill-tech/pill-link", rev = "…"` dependency, or
 the crates.io release), and drop the four `vendor/pill-link/crates/*`
-workspace members. A release without it would drop the hub's `/e2e`: the
-hub no longer builds, as `crates/hub/src/e2e.rs` calls it.
+workspace members. A release without `accept_direct` would drop the hub's
+`/e2e`: the hub no longer builds, as `crates/hub/src/e2e.rs` calls it.

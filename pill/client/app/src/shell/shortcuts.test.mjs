@@ -499,7 +499,7 @@ test("App.tsx mounts the shortcuts beside the nav keys, paused as they are; the 
   assert.ok(nav > 0 && own > nav && own - nav < 600, "installAppShortcuts right after installNavKeys");
   assert.match(app, /paused: \(\) => untrack\(sync\)\.gate \|\| appLocked\(\),\n\s+projects: \(\) => untrack\(model\.projects\)/);
   assert.match(app, /onCleanup\(\(\) => stopShortcuts\?\.\(\)\)/);
-  assert.match(app, /openProject: \(id\) => go\(\{ project: id, screen: \{ kind: "none" \} \}\)/);
+  assert.match(app, /openProject: \(id\) => go\(\{ project: id, screen: \{ kind: "none" \} \}, \{ under: null \}\)/);
   const call = app.slice(own, app.indexOf("});", own));
   for (const gone of ["back", "forward:", "search:", "newThread:", "sidebar:"]) assert.ok(!new RegExp(`^\\s+${gone}`, "m").test(call), `no direct ${gone}`);
 });

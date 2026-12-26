@@ -70,12 +70,18 @@ pub const HUB_OWN_TOOLS: &[&str] = &[
     "integration_exec",
     "integration_suggest",
     "integration_request_access",
+    // A thread's live subscriptions to an integration's trigger.
+    "integration_subscribe",
+    "integration_unsubscribe",
+    "integration_subscriptions",
     "integration_appdrop_publish",
     "integration_appdrop_drops",
     "integration_appdrop_crashes",
     // A pull request's snapshot kept as a deliverable (`NI-W2`).
     "integration_pr_snapshot",
     "integration_pr_refresh",
+    // An email or invite the member approved in Inbox, sent once (NI-W5).
+    "integration_outward_send",
     // Saves into a thread's own folder (the hub's `file_save`).
     "deliverable_save",
     "attachment_save",
@@ -283,10 +289,14 @@ fn meant(arguments: &Value, known: &dyn Fn(&str) -> bool) -> Option<String> {
         .find(|name| known(name))
 }
 
+/// What a call that names no tool is told first: by the hub and by the node,
+/// in the same words.
+pub const NEEDS_NAME: &str = "`tool_run` needs `name`, the tool's name (`tool_find` finds it), and its `args`";
+
 /// Why a `tool_run` level with no `name` is refused: the keys it came with
 /// and the call's shape, with the tool it seems to mean ([`meant`]).
 fn no_name(arguments: &Value, known: &dyn Fn(&str) -> bool) -> String {
-    format!("`tool_run` needs `name`, the tool's name (`tool_find` finds it), and its `args`; {}: {}", keys_said(arguments), run_shape(meant(arguments, known).as_deref()))
+    format!("{NEEDS_NAME}; {}: {}", keys_said(arguments), run_shape(meant(arguments, known).as_deref()))
 }
 
 /// What one `tool_run` level runs: the tool its `name` names (as

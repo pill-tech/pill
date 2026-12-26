@@ -200,7 +200,8 @@ async function config(): Promise<Config | Fault | { link: Link }> {
   const link = openedLink();
   // A copy a sign-out left to delete (its engine had it open then): deleted now, before any engine opens it.
   await wipePending();
-  // On the phone, the device token is read from the vault (Keychain / Keystore), never left in `localStorage`.
+  // On the phone, the device token is read from the vault (Keychain / Keystore), and in the desktop app it is handed
+  // over by its shell (the system's key store): never left in `localStorage`.
   const held = keptConfig(await openHub(getPlatform()));
   // A kept config that does not parse (cut short, written corrupt) is read as none: the sign-in page or the link.
   if (held) return held as unknown as Config;
@@ -387,7 +388,7 @@ function upgraded(c: Config): HubConfig {
   const h = migrate(c) ?? ({ ...c, v: 2, cacheName: c.url, routes: [], pinned: null, keys: {} } as HubConfig);
   try {
     const raw = localStorage.getItem(HUB_KEY);
-    // On a sealed phone the kept config has no token of its own: the vault's is put back, in memory only.
+    // On a sealed phone and the desktop the kept config has no token of its own: it is put back, in memory only.
     const kept = raw ? unsealed(JSON.parse(raw) as { token?: unknown; v?: unknown }) : null;
     if (kept?.token === h.token && kept.v === undefined) holdHub(h);
   } catch {

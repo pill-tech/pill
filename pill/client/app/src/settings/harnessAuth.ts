@@ -638,7 +638,9 @@ export function authOf(harness: string, accounts: readonly Row[], routing: unkno
 export function authKey(accounts: readonly Row[], routing: unknown, pillRouter: Row | null = null): string {
   const of = (a: Row) => [str(a.name), str(a.kind), str(a.provider), str(a.state), JSON.stringify((a.api as Row | undefined)?.harnesses ?? null), String((a.api as Row | undefined)?.wire ?? "")].join("|");
   const pr = pillRouter ? [str(pillRouter.url), pillRouter.enabled !== false, pillRouter.has_key === true] : null;
-  return JSON.stringify([accounts.map(of).sort(), (routing as Row | null | undefined)?.harnesses ?? null, ...(pr ? [pr] : [])]);
+  // Only where one is on several sources: every other workspace's key is as it was.
+  const several = (routing as Row | null | undefined)?.harness_sources ?? null;
+  return JSON.stringify([accounts.map(of).sort(), (routing as Row | null | undefined)?.harnesses ?? null, ...(pr ? [pr] : []), ...(several ? [{ several }] : [])]);
 }
 
 /** Whether a sign-in account holds a sign-in the hub can use. */
@@ -831,6 +833,165 @@ export function signOutWords(label: string, provider: string, banked: number, ad
     title: `Sign out of ${account}?`,
     lead: `${who} ${sharing.length === 2 ? "both" : "all"} use this sign-in. Signing out removes it and its models from ${sharing.length === 2 ? "both" : "all of them"}.${resets}`,
   };
+}
+
+// ------------------------------------------------------------ several sources at once (OpenCode, Pi)
+
+/**
+ * The harnesses that run on several sources at once (the hub's `MULTI_SOURCE_HARNESSES`): OpenCode on its own account,
+ * pill-router and any API providers, Pi on the same without an account. Each source keeps its own models.
+ */
+export const MULTI_SOURCE_HARNESSES: readonly string[] = ["opencode", "pi"];
+export const isMultiSource = (harness: string) => MULTI_SOURCE_HARNESSES.includes(harnessId(harness));
+
+/** The AI labs' own harnesses (the hub's `AI_LAB_HARNESSES`): one source at a time, and only the models each lists itself. */
+export const AI_LAB_HARNESSES: readonly string[] = ["claude-code", "codex", CODEX_SECURITY, "muse", "antigravity"];
+export const isAiLab = (harness: string) => AI_LAB_HARNESSES.includes(harnessId(harness));
+
+/** The sign-ins of the AI labs' own harnesses (the hub's `AI_LAB_SIGN_IN_PROVIDERS`): each harness lists its own models. */
+export const AI_LAB_SIGN_IN_PROVIDERS: readonly string[] = ["claude", "codex", "muse", "google-antigravity"];
+export const isAiLabSignIn = (a: Row) => isSignIn(a) && AI_LAB_SIGN_IN_PROVIDERS.includes(providerOf(a));
+
+/** The most API providers one harness runs on at once (the hub's `HARNESS_SOURCES_PROVIDERS_MOST`). */
+export const SOURCES_PROVIDERS_MOST = 32;
+
+/** A multi-source harness's sources, as `harness.set_sources` takes them and `routing.harness_sources` keeps them. */
+export interface HarnessSources {
+  account: boolean;
+  pill_router: boolean;
+  /** API providers by name, in the order a turn tries them. */
+  providers: string[];
+}
+
+/** The sources a member chose for a multi-source harness (`routing.harness_sources`); null while it goes by its one auth. */
+export function chosenSources(harness: string, routing: unknown): HarnessSources | null {
+  if (!isMultiSource(harness)) return null;
+  const all = (routing as Row | null | undefined)?.harness_sources as Record<string, Row> | null | undefined;
+  if (!all || typeof all !== "object") return null;
+  const key = Object.keys(all).find((k) => harnessId(k) === harnessId(harness));
+  const s = key ? all[key] : undefined;
+  if (!s || typeof s !== "object") return null;
+  const providers = ((s.providers as unknown[] | undefined) ?? []).filter((p): p is string => typeof p === "string" && !!p);
+  return { account: s.account === true, pill_router: s.pill_router === true, providers };
+}
+
+/**
+ * Each source a harness was put on with others, in the order a turn tries them (the hub's `explicit_sources`): its
+ * account, pill-router, then each API provider still there that can serve it. Null for a harness on its one auth, and
+ * for one whose every chosen source is gone (the hub reads its one auth then too).
+ */
+export function severalAuths(harness: string, accounts: readonly Row[], routing: unknown): Auth[] | null {
+  const chosen = chosenSources(harness, routing);
+  if (!chosen) return null;
+  const out: Auth[] = [];
+  if (chosen.account && !apiOnly(harness)) out.push({ mode: "account", account: signInOf(harness, accounts) ?? null, explicit: true });
+  if (chosen.pill_router) out.push({ mode: "pill_router", explicit: true });
+  for (const name of new Set(chosen.providers)) {
+    const provider = accounts.find((a) => str(a.name) === name && fits(a, harness));
+    if (provider) out.push({ mode: "api", provider, name, explicit: true });
+  }
+  return out.length ? out : null;
+}
+
+/** Every way a harness runs now: each of its several sources, else its one auth, or none where it is not set up. */
+export function sourceAuths(harness: string, accounts: readonly Row[], routing: unknown, auth: Auth): Auth[] {
+  const several = severalAuths(harness, accounts, routing);
+  if (several) return several;
+  return auth.mode === "none" || (auth.mode === "api" && !auth.provider) ? [] : [auth];
+}
+
+/**
+ * What a multi-source harness runs on now, as its page's switches start: only sources still there. One not set up yet
+ * is on its account (the hub's `harness_sources`), so its page has Sign in; Pi, with none, is on nothing.
+ */
+export function sourcesNow(harness: string, accounts: readonly Row[], routing: unknown, auth: Auth): HarnessSources {
+  const on = sourceAuths(harness, accounts, routing, auth);
+  return {
+    account: on.some((a) => a.mode === "account") || (!on.length && auth.mode === "none" && !apiOnly(harness)),
+    pill_router: on.some((a) => a.mode === "pill_router"),
+    providers: on.flatMap((a) => (a.mode === "api" && a.provider ? [str(a.provider.name)] : [])),
+  };
+}
+
+export const sourcesCount = (s: HarnessSources) => Number(s.account) + Number(s.pill_router) + s.providers.length;
+export const sameSources = (a: HarnessSources, b: HarnessSources) => a.account === b.account && a.pill_router === b.pill_router && a.providers.join("\u0001") === b.providers.join("\u0001");
+
+/** One source on or off: `account`, `pill_router`, or an API provider by name (a new one tried last). */
+export function withSource(s: HarnessSources, source: "account" | "pill_router" | { provider: string }, on: boolean): HarnessSources {
+  if (source === "account") return { ...s, account: on };
+  if (source === "pill_router") return { ...s, pill_router: on };
+  const rest = s.providers.filter((p) => p !== source.provider);
+  return { ...s, providers: on ? (s.providers.includes(source.provider) ? s.providers : [...rest, source.provider]) : rest };
+}
+
+/**
+ * What `harness.set_sources` is sent, or null where the hub would refuse it: a harness on one source at a time, no
+ * source at all, or more providers than it takes. Pi has no account, so none is ever named for it.
+ */
+export function setSourcesArgs(harness: string, s: HarnessSources): { harness: string; account: boolean; pill_router: boolean; providers: string[] } | null {
+  if (!isMultiSource(harness)) return null;
+  const sent = { ...s, account: s.account && !apiOnly(harness) };
+  if (!sourcesCount(sent) || sent.providers.length > SOURCES_PROVIDERS_MOST) return null;
+  return { harness: harnessId(harness), ...sent };
+}
+
+/**
+ * A multi-source harness on or off pill-router, its other sources kept (`harness.set_auth` would drop them). Off its
+ * only source it goes back to its account or, for one with none (Pi), the first API provider that can serve it; null
+ * where nothing else can.
+ */
+export function routerSourceArgs(harness: string, s: HarnessSources, on: boolean, accounts: readonly Row[]): ReturnType<typeof setSourcesArgs> {
+  const next = withSource(s, "pill_router", on);
+  if (sourcesCount(next)) return setSourcesArgs(harness, next);
+  if (!apiOnly(harness)) return setSourcesArgs(harness, { ...next, account: true });
+  const back = pillRouterOffArgs(harness, accounts)?.provider;
+  return back ? setSourcesArgs(harness, { ...next, providers: [back] }) : null;
+}
+
+/**
+ * An API provider picked from a dropdown that says one, the first (the guide's): in place of that one where providers
+ * are all the harness runs on, else beside its account and pill-router. First of the providers either way, so it is
+ * the one tried and the one the dropdown says.
+ */
+export function pickProvider(s: HarnessSources, provider: string): HarnessSources {
+  const kept = s.account || s.pill_router ? s.providers : s.providers.slice(1);
+  return { ...s, providers: [provider, ...kept.filter((p) => p !== provider)] };
+}
+
+/**
+ * What a one-tap way in sends (the guide, the connect page): `harness.set_auth`, or for a harness on several sources
+ * (`sources`: what it is on) the way added to them, as `harness.set_auth` would drop the rest (an API provider by
+ * `pickProvider`). Null where the hub would refuse it.
+ */
+export function wayInCommand(harness: string, mode: AuthMode, sources: HarnessSources | undefined, provider?: string): { name: "harness.set_auth" | "harness.set_sources"; args: Record<string, unknown> } | null {
+  if (!sources) {
+    const args = setAuthArgs(harness, mode, provider);
+    return args && { name: "harness.set_auth", args };
+  }
+  if (mode === "api" && !provider) return null;
+  const args = setSourcesArgs(harness, mode === "api" ? pickProvider(sources, provider!) : withSource(sources, mode, true));
+  return args && { name: "harness.set_sources", args: { ...args } };
+}
+
+/** Whether a harness can run now on any of its sources (`runnable`), its one auth where it is on no several. */
+export const runsNow = (harness: string, accounts: readonly Row[], routing: unknown, auth: Auth, pillRouter: Row | null): boolean => (severalAuths(harness, accounts, routing) ?? [auth]).some((a) => runnable(a, pillRouter));
+
+/**
+ * Whether the hub takes several sources for a harness: its record of settings lists `harness.set_sources`. An older
+ * hub does not, and its pages stay on one source. Read from the record, never by sending to see.
+ */
+export function harnessSourcesTaken(settings: readonly Row[] | null | undefined): boolean {
+  return (settings ?? []).some((s) => ((s.commands as Row[] | undefined) ?? []).some((c) => c.name === "harness.set_sources"));
+}
+
+/**
+ * Where pill-router serves a model from: `subscription`, `api`, in its route's order; `[]`, none set up. Read only where
+ * several sources are offered (`sourcesOn`), so always of a hub that keeps `tier_kinds`: one left off the row is none,
+ * never the kinds of its input's tiers, which name tiers no longer set up too.
+ */
+export function tierKinds(m: Row): Array<"subscription" | "api"> {
+  const given = Array.isArray(m.tier_kinds) ? (m.tier_kinds as unknown[]) : [];
+  return [...new Set(given.map((k) => str(k).trim().toLowerCase()))].filter((k): k is "subscription" | "api" => k === "subscription" || k === "api");
 }
 
 /** Commands the hub no longer takes: nothing here sends them. */

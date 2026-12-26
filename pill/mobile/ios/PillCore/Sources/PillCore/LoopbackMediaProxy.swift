@@ -901,9 +901,10 @@ public final class LoopbackMediaProxy {
 
     private func start() {
         let parameters = NWParameters.tcp
-        // 127.0.0.1 only, never a LAN address; and only connections from this device.
+        // 127.0.0.1 only, never a LAN address: nothing but this device reaches it. `adopt` checks each peer is loopback too,
+        // and the engine answers nobody without the token. Not `acceptLocalOnly` as well: with it iOS drops every loopback
+        // connection before the handler hears of it (iOS 26.5 simulator, 27.2 SDK; macOS lets them through).
         parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
-        parameters.acceptLocalOnly = true
         let listener: NWListener
         do {
             listener = try NWListener(using: parameters)

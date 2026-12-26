@@ -42,7 +42,7 @@ const here = dirname(fileURLToPath(import.meta.url));
  * The lean seed's eight are taken by its own first turns as the demo starts, with more queued behind (demo/seed.mjs):
  * a test that wakes a turn and waits on what it does asks for room, or that turn waits behind the seed's for a slot
  * (`openAppWithRoom` asks for `WAKE_ROOM`). A `bare` demo has no This Mac: `room` there throws.
- * `hubCli`: `roomOnThisMac`'s `bin` and `timeoutMs`, for this file's own tests (browser-launch-cleanup.test.mjs).
+ * `hubCli`: `hubCall`'s `bin` and `timeoutMs`, for this file's own tests (browser-launch-cleanup.test.mjs).
  */
 // A phone's width and under: the app's own phone layout (`(max-width: 600px)` in route.ts, main.tsx and the design
 // CSS), drawn as a `mobile` page. The one number for a test to import rather than write its own 600 (openApp and
@@ -51,30 +51,46 @@ export const PHONE_MAX = 600;
 
 /** The hub's own CLI, as demo/run.mjs runs it (pill/target/release). */
 const HUB_BIN = resolve(here, "../../../target/release/pill-hub");
-/** How long one call of the hub's CLI may take (`roomOnThisMac`, `demoAtRest`): two of them stay well under a test's own timeout. */
+/** How long one call of the hub's CLI may take (`hubCall`): two of them stay well under a test's own timeout. */
 const HUB_CALL_MS = 20_000;
 
 /**
- * This Mac's `at_once` (the demo's node, demo/seed.mjs) raised to at least `room` in the hub at `hubDir`, never
- * lowered: through the hub's CLI as the member. No This Mac, or the hub refusing it, throws with what it said. The
- * calls block the event loop, so a test's timeout and `signal` cannot cut them off: a hub that does not answer in
- * `timeoutMs` has its CLI killed and throws too. `bin`, `timeoutMs`: a stand-in's, for browser-launch-cleanup.test.mjs.
+ * What the hub at `hubDir` answers its own CLI, as the member. The call blocks the event loop, so a test's timeout and
+ * `signal` cannot cut it off: a hub that does not answer in `timeoutMs` has its CLI killed, and throws (`timedOut`).
+ * `bin`, `timeoutMs`: a stand-in's, for browser-launch-cleanup.test.mjs.
  */
-export function roomOnThisMac(hubDir, room, { bin = HUB_BIN, timeoutMs = HUB_CALL_MS } = {}) {
-  const hub = (args) => {
+function hubCall(hubDir, args, { bin = HUB_BIN, timeoutMs = HUB_CALL_MS } = {}) {
+  try {
+    return JSON.parse(execFileSync(bin, [...args, "--data", hubDir], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024, timeout: timeoutMs, killSignal: "SIGKILL" }));
+  } catch (e) {
+    if (e.code !== "ETIMEDOUT") throw e;
+    throw Object.assign(new Error(`the hub did not answer ${args.slice(0, 2).join(" ")} in ${timeoutMs} ms`), { timedOut: true });
+  }
+}
+
+/** Every row of `kind` the hub at `hubDir` (`app.hub`) holds, read through its CLI, bounded (`hubCall`). */
+export const rows = (hubDir, kind, cli) => hubCall(hubDir, ["get", "rows", JSON.stringify({ kind })], cli).result.map((r) => r.row);
+
+/**
+ * This Mac's `at_once` (the demo's node, demo/seed.mjs) raised to at least `room` in the hub at `hubDir`, never
+ * lowered: through the hub's CLI as the member (`hubCall`, which takes `cli`). No This Mac, or the hub refusing it or
+ * not answering, throws with what it said.
+ */
+export function roomOnThisMac(hubDir, room, cli) {
+  const said = (call) => {
     try {
-      return JSON.parse(execFileSync(bin, [...args, "--data", hubDir], { stdio: ["ignore", "pipe", "pipe"], timeout: timeoutMs, killSignal: "SIGKILL" }).toString());
+      return call();
     } catch (e) {
-      if (e.code !== "ETIMEDOUT") throw e;
-      throw Object.assign(new Error(`room on This Mac: the hub did not answer ${args.slice(0, 2).join(" ")} in ${timeoutMs} ms`), { timedOut: true });
+      if (e.timedOut) e.message = `room on This Mac: ${e.message}`;
+      throw e;
     }
   };
-  const mac = hub(["get", "rows", JSON.stringify({ kind: "place" })]).result.map((r) => r.row).find((p) => p.name === "This Mac");
+  const mac = said(() => rows(hubDir, "place", cli)).find((p) => p.name === "This Mac");
   if (!mac) throw new Error("room on This Mac: the demo has no This Mac");
   if (Number(mac.at_once ?? 0) >= room) return;
   let out;
   try {
-    out = hub(["cmd", "place.update", JSON.stringify({ place: mac.id, at_once: room })]);
+    out = said(() => hubCall(hubDir, ["cmd", "place.update", JSON.stringify({ place: mac.id, at_once: room })], cli));
   } catch (e) {
     if (e.timedOut) throw e;
     throw new Error(`room on This Mac: place.update refused: ${`${e.stdout ?? ""}${e.stderr ?? ""}`.slice(0, 400)}`);
@@ -848,15 +864,14 @@ export async function synced(app, id, { kind = "thread", ms = 15_000 } = {}) {
  * frame: no thread working for two seconds running. A thread starting or ending a turn moves between its list and
  * Working, and every row under it with it. Opened `quiet` only: the busy discussions never rest. A queued thread is not
  * waited for, whether it waits for good (the seed's Build queue load test, on a model nothing serves) or for a slot: one
- * whose slot comes later than those two seconds still starts after this returns. Each call of the hub's CLI blocks the
- * event loop, so one not answered in `HUB_CALL_MS` is killed and throws.
+ * whose slot comes later than those two seconds still starts after this returns. A hub that stops answering
+ * throws (`rows`).
  */
 export async function demoAtRest(app, { ms = 120_000 } = {}) {
-  const threads = () => JSON.parse(execFileSync(HUB_BIN, ["get", "rows", JSON.stringify({ kind: "thread" }), "--data", app.hub], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout: HUB_CALL_MS, killSignal: "SIGKILL" })).result.map((r) => r.row);
   let still = 0;
   let working = [];
   for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 250))) {
-    working = threads().filter((t) => t.state === "running" || (!!t.turn && t.state !== "queued"));
+    working = rows(app.hub, "thread").filter((t) => t.state === "running" || (!!t.turn && t.state !== "queued"));
     still = working.length ? 0 : still + 1;
     if (still >= 8) return;
   }

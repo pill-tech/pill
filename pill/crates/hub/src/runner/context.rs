@@ -234,6 +234,28 @@ pub(super) fn first_naming(title: &str, named_by: pill_proto::NamedBy, text: &st
     }
 }
 
+/// What a new thread's first turn holds back about its name until the turn
+/// is on its way ([`Runner::hold_naming`]).
+pub(crate) struct HeldNaming {
+    /// The message the turn is on.
+    pub(super) message: String,
+    /// The title its node was told, not written in the record yet.
+    pub(super) title: Option<String>,
+    /// What the small model is asked with: the message's words, and the
+    /// quick title it may better. None once asked.
+    pub(super) ask: Option<(String, String)>,
+    /// The turn was handed (or given up on for now): its first output, its
+    /// end or its time asks.
+    pub(super) settled: bool,
+}
+
+/// Whether the small model is still to be asked for a better name than
+/// `quick` for `row`: not once it is named otherwise, whoever by, nor once
+/// the member kept that name for it, nor of a thread put away.
+pub(super) fn still_to_name(row: &Thread, quick: &str) -> bool {
+    row.title == quick && row.named_by != pill_proto::NamedBy::Member && row.state != ThreadState::Archived
+}
+
 /// A title for a thread that was given none: the first words of its first
 /// message. A thread is always created with a title.
 pub(super) fn title_from(text: &str) -> String {
@@ -359,7 +381,7 @@ pub(super) enum RegistryNote {
 /// What a thread is opened with: its role's text, the rules about how to
 /// work whose scope matches its project and role, oldest first, held to
 /// the workspace's budget of words, and its project's wiki index (one line
-/// a page, never a body).
+/// a page, never a body but a compact `rules` page's: [`project_wiki_said`]).
 /// A thread's opening, as a test reads it: told as a thread offered every
 /// tool its caller may use.
 #[cfg(test)]
@@ -458,7 +480,7 @@ pub(super) fn opening_held(store: &SqliteStore, row: &Thread, role: Option<&Role
         texts.extend(places_and_discussion_rules(store, row, tools)?);
     }
     // The record holds a straddler's own index back too (`wiki_turn_index`).
-    let wiki = if walled || reviews_wiki { None } else { store.wiki_turn_index(row, now)? };
+    let wiki = if walled || reviews_wiki { None } else { project_wiki_said(store, row, tools, now)? };
     // A contact's conversation, and the owner's own assistant outside
     // every project, open with the contact wikis they reach instead
     // (`contact_wiki_turn`); a project's thread keeps its project's.
@@ -624,6 +646,29 @@ pub(super) fn opening_held(store: &SqliteStore, row: &Thread, role: Option<&Role
     // A built-in rule held to tools the thread has none of says nothing.
     texts.retain(|text| !text.is_empty());
     Ok(Opening { role, rules: texts, registry: None, wiki })
+}
+
+/// A project thread's wiki index, and after it the project's `rules` page
+/// whole while that is compact (`SqliteStore::wiki_rules_inline`), so the
+/// thread spends no turn reading what every one of them is told to follow.
+/// Part of the index's digest, never the rules' ([`opening_to_send`]): an
+/// edit of the page sends the index alone again. A longer page is left to
+/// `wiki_read`, which is named only to a thread that reaches it. The copy
+/// holds only while the index lists its version, and says so: once the page
+/// outgrows the limit or falls out of the index, the index is sent again
+/// with no copy, which must not leave the older one read as current. So it
+/// is told only where the index lists its line, which enough pinned pages
+/// ahead of it leave to the index's `wiki_index` line.
+fn project_wiki_said(store: &SqliteStore, row: &Thread, tools: &Exposed, now: Millis) -> Result<Option<String>, StoreError> {
+    let Some(mut index) = store.wiki_turn_index(row, now)? else { return Ok(None) };
+    if let Some(rules) = store.wiki_rules_inline(row)? {
+        let listed = format!("\n- {} [v{}, ", pill_proto::wiki::WIKI_RULES_SLUG, rules.version);
+        if index.contains(&listed) {
+            let unread = if tools.reaches("wiki_read") { format!("; no `wiki_read` needed while the index lists v{}", rules.version) } else { String::new() };
+            index.push_str(&format!("\n\nProject rules (wiki `{}` v{}, loaded here{unread}):\n{}", pill_proto::wiki::WIKI_RULES_SLUG, rules.version, rules.body));
+        }
+    }
+    Ok(Some(index))
 }
 
 /// [`INTEGRATIONS_RULE`] held to the thread's tools, and the connections

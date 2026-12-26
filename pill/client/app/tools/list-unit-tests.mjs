@@ -61,6 +61,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { runDirectly } from "./run-directly.mjs";
 
 const APP = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -1665,7 +1666,7 @@ export function classify(dir = resolve(APP, "test"), root = APP) {
   return { unit, excluded };
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (runDirectly(import.meta.url)) {
   const args = new Set(process.argv.slice(2));
   const { unit, excluded } = classify();
   if (args.has("--explain")) {

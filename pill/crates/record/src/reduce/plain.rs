@@ -237,7 +237,7 @@ const TITLES: &[(&str, &str, &str)] = &[
     ("thread.seen", "Mark {} as read", "a thread"),
     ("thread.reorder", "Reorder your threads", ""),
     ("rule.mark", "Mark a use of a rule as wrong", ""),
-    ("member.set_ui_prefs", "Change how your screens are laid out", ""),
+    ("member.set_ui_prefs", "Change how your screens look and are laid out", ""),
     ("member.set_notification_prefs", "Change your notifications", ""),
     ("device.set_push_meta", "Change notifications on a device", ""),
     ("notifications.test", "Send you a test notification", ""),
@@ -494,7 +494,17 @@ pub(crate) fn fields_with(name: &str, args: &Value, named: &dyn Fn(&str) -> Name
                     continue;
                 }
             }
-            let words = say(value, named, 0, key);
+            // A sandbox provider's ceilings on one heavy job, cleared said as
+            // its default, never left out.
+            if name == "sandbox_provider.update" {
+                if let Some(words) = job_ceiling_words(key, value) {
+                    said.push((label_in(name, key), words));
+                    continue;
+                }
+            }
+            // How the app looks, each field it lets go said too.
+            let looks = if name == "member.set_ui_prefs" && key == "appearance" { appearance_words(value, named) } else { None };
+            let words = looks.unwrap_or_else(|| say(value, named, 0, key));
             if words.is_empty() {
                 continue;
             }
@@ -506,6 +516,25 @@ pub(crate) fn fields_with(name: &str, args: &Value, named: &dyn Fn(&str) -> Name
         said.sort_by_key(|(label, _)| label != "Text");
     }
     (title, said)
+}
+
+/// A change to how the app looks (`AppearancePrefsPatch`), field by field.
+/// `null` there is a change, back to the default, where [`noise`] takes it
+/// for nothing: said, so a yes never lets go of the member's own themes
+/// (`custom_themes: null`, as `[]`) without his having read it. None when
+/// it is not a group of fields.
+fn appearance_words(value: &Value, named: &dyn Fn(&str) -> Name) -> Option<String> {
+    let said = value.as_object()?.iter().filter_map(|(key, value)| {
+        let words = match (key.as_str(), value) {
+            ("custom_themes", Value::Null) => "none".to_owned(),
+            (_, Value::Null) => "back to the default".to_owned(),
+            // An empty accent is the theme's own too (`apply_patch`).
+            ("accent", Value::String(text)) if text.is_empty() => "back to the default".to_owned(),
+            _ => say(value, named, 1, key),
+        };
+        (!words.is_empty()).then(|| format!("{} {words}", label(key).to_lowercase()))
+    });
+    Some(said.collect::<Vec<_>>().join(", "))
 }
 
 /// Pre-expiry idle compaction as Settings says it: `Off`, or which
@@ -588,6 +617,25 @@ pub(crate) fn auto_settle_words(after_ms: Option<Millis>) -> String {
     format!("After {words} of inactivity")
 }
 
+/// What a sandbox provider's ceiling on one heavy job becomes: a size by
+/// its name, a number with its unit, and "default" where it is cleared (an
+/// empty size, or 0). None for any other field.
+fn job_ceiling_words(key: &str, value: &Value) -> Option<String> {
+    let number = |unit: &str| value.as_u64().map(|n| if n == 0 { "default".to_owned() } else { format!("{n} {unit}") });
+    match key {
+        // Cleared only where the reducer reads it so (`places::linux_sizing`
+        // trims white space alone): text that would say nothing, a lone
+        // `\u{00B7}`, is shown as it is, never as the default.
+        "max_size" => value.as_str().map(|text| match text.trim() {
+            "" => "default".to_owned(),
+            size => Some(say_text(size)).filter(|said| !said.is_empty()).unwrap_or_else(|| size.to_owned()),
+        }),
+        "max_vcpu" => number("vCPU"),
+        "max_ram_gb" => number("GiB"),
+        _ => None,
+    }
+}
+
 /// A field's name in words where the setting gives it its own: what a
 /// project's places, a role's words and a project's placement rule are
 /// called. Any other field, as [`label`] says it.
@@ -597,6 +645,9 @@ fn label_in(name: &str, key: &str) -> String {
         ("project.set_places", "jobs") => Some("Where background jobs run"),
         ("role.create" | "role.update", "text" | "when_to_use") => Some("When to use"),
         ("project.set_rule", "text") => Some("Placement guidance"),
+        ("sandbox_provider.update", "max_size") => Some("Max job size"),
+        ("sandbox_provider.update", "max_vcpu") => Some("Max vCPU"),
+        ("sandbox_provider.update", "max_ram_gb") => Some("Max RAM"),
         _ => None,
     };
     own.map_or_else(|| label(key), str::to_owned)
@@ -814,13 +865,13 @@ fn looks_like_id(text: &str) -> bool {
 /// What a thread asking sees by: its work, and whether it is a contact's
 /// conversation (which sees no skill and no MCP server, as a read shows
 /// it none).
-struct Sight {
+pub(super) struct Sight {
     reaching: Reaching,
     contact: bool,
 }
 
 /// The sight of the thread a command is from; none for anyone else.
-fn sight_of(ctx: &Ctx) -> R<Option<Sight>> {
+pub(super) fn sight_of(ctx: &Ctx) -> R<Option<Sight>> {
     Ok(match &ctx.actor {
         Actor::Thread { thread } => match ctx.get::<Thread>(thread.as_str())? {
             Some(row) => Some(Sight { reaching: super::reach::reaching(ctx, &row)?, contact: row.contact_conversation() }),
@@ -834,6 +885,20 @@ fn sight_of(ctx: &Ctx) -> R<Option<Sight>> {
 /// asking.
 fn provider_reached(ctx: &Ctx, mine: &Sight, name: &str) -> bool {
     matches!(ctx.get::<Account>(name), Ok(Some(account)) if mine.reaching.covers(&account.reach))
+}
+
+/// A sandbox provider's name, by its id, where whoever asks may be told it:
+/// a thread only of one that covers its work (`targets::provider_covers`;
+/// one with no reach of its own covers every work), anyone else of any.
+/// None alike for one that is not there, one out of the thread's reach and
+/// one with no name, so what is said of an id never tells them apart.
+pub(super) fn sandbox_provider_name(ctx: &Ctx, id: &str, sight: Option<&Sight>) -> R<Option<String>> {
+    let reaching = sight.map(|mine| &mine.reaching);
+    Ok(ctx
+        .get::<Workspace>(WORKSPACE_KEY)?
+        .and_then(|w| w.sandbox_providers.into_iter().find(|p| p.id.as_str() == id && pill_proto::targets::provider_covers(reaching, p)))
+        .map(|p| p.name.trim().to_owned())
+        .filter(|name| !name.is_empty()))
 }
 
 /// A row's name, by its id: what a member would know it by. A row the
@@ -871,12 +936,7 @@ fn name_seen(ctx: &Ctx, id: &str, sight: Option<&Sight>) -> R<Name> {
         "wk" => RowKind::WikiPage,
         "skl" => RowKind::Skill,
         "mcp" => RowKind::McpServer,
-        "sbx" => {
-            let workspace = ctx.get::<Workspace>(WORKSPACE_KEY)?;
-            return Ok(workspace
-                .and_then(|w| w.sandbox_providers.into_iter().find(|p| p.id.as_str() == id).map(|p| p.name))
-                .map_or(Name::NotFound, Name::Is));
-        }
+        "sbx" => return Ok(sandbox_provider_name(ctx, id, sight)?.map_or(Name::NotFound, Name::Is)),
         _ => return Ok(Name::Unknown),
     };
     let body: Option<String> = ctx
@@ -1008,17 +1068,151 @@ fn before(ctx: &Ctx, command: &Command) -> R<String> {
         // to a thread the provider's reach covers, its custom plugin by
         // file name alone, and its key (a workspace secret's name) only
         // outside every sealed compartment, as the hub's reads keep it;
-        // raised by anyone else (the member), whole.
-        C::SandboxProviderUpdate(a) => match ctx.get::<Workspace>(WORKSPACE_KEY)?.and_then(|w| w.sandbox_providers.into_iter().find(|p| p.id == a.provider)) {
-            Some(row) => match sight_of(ctx)? {
-                None => sandbox_provider_words(&row, false, true),
-                Some(sight) if pill_proto::targets::provider_covers(Some(&sight.reaching), &row) => sandbox_provider_words(&row, true, !sight.reaching.sealed()),
-                Some(_) => String::new(),
-            },
-            None => String::new(),
-        },
+        // raised by anyone else (the member), whole. A change of the most
+        // one heavy job may ask for says what that is now too.
+        C::SandboxProviderUpdate(a) => {
+            let sight = sight_of(ctx)?;
+            let Some(row) = sandbox_provider_seen(ctx, &a.provider, sight.as_ref())? else { return Ok(String::new()) };
+            let words = sandbox_provider_words(&row, sight.is_some(), sight.is_none_or(|sight| !sight.reaching.sealed()));
+            if a.sets_linux_sizing() {
+                format!("{words}{}", job_ceiling_now(&row))
+            } else {
+                words
+            }
+        }
         _ => String::new(),
     })
+}
+
+/// The sandbox provider an ask may describe to who raises it: any to the
+/// member (no `sight`), and to a thread one its work reaches. One it does
+/// not reach reads as one not there.
+fn sandbox_provider_seen(ctx: &Ctx, provider: &SandboxProviderId, sight: Option<&Sight>) -> R<Option<SandboxProvider>> {
+    let found = ctx.get::<Workspace>(WORKSPACE_KEY)?.and_then(|w| w.sandbox_providers.into_iter().find(|p| &p.id == provider));
+    Ok(found.filter(|row| sight.is_none_or(|sight| pill_proto::targets::provider_covers(Some(&sight.reaching), row))))
+}
+
+/// The most one heavy job may be on a sandbox provider now, as the end of
+/// what an ask to change it says the provider is ([`before`]).
+fn job_ceiling_now(row: &SandboxProvider) -> String {
+    format!(", max job size {}", row.max_job_words())
+}
+
+/// What an ask calls the most one heavy job may be once a sandbox
+/// provider's change is made.
+const JOB_CEILING_AFTER: &str = "Max job size after this";
+
+/// What an ask calls the member's own themes his yes deletes.
+const THEMES_REMOVED: &str = "Custom themes removed";
+
+/// And those it overwrites, another version given under the same id.
+const THEMES_CHANGED: &str = "Custom themes changed";
+
+/// The most one heavy job may be on a sandbox provider once `command` is
+/// made, where it sets or clears a Linux ceiling: its size, vCPUs and RAM
+/// hold together, so one cleared may leave a larger one, set before, to
+/// hold alone, which the change's own fields never say. None for any other
+/// change, for a provider the asker does not see
+/// ([`sandbox_provider_seen`]), and for a change the reducer would refuse.
+fn job_ceiling_after(ctx: &Ctx, command: &Command, sight: Option<&Sight>) -> R<Option<(String, String)>> {
+    let Command::SandboxProviderUpdate(a) = command else { return Ok(None) };
+    if !a.sets_linux_sizing() {
+        return Ok(None);
+    }
+    let Some(row) = sandbox_provider_seen(ctx, &a.provider, sight)? else { return Ok(None) };
+    Ok(job_ceiling_once(row, a))
+}
+
+/// [`job_ceiling_after`]'s label and words, for `row` changed as `a` asks.
+/// None where the reducer would refuse it.
+fn job_ceiling_once(mut row: SandboxProvider, a: &pill_proto::command::SandboxProviderUpdate) -> Option<(String, String)> {
+    row.sizing = super::places::linux_sizing(&row, a).ok()?;
+    Some((JOB_CEILING_AFTER.to_owned(), row.max_job_words()))
+}
+
+/// Whether a sandbox provider's Linux ceilings moved since the ask to change
+/// them was raised: the most one heavy job may be now, or once `a` is made,
+/// is no longer what the ask said (`before` and `after`, as [`words`] gave
+/// them). Both are read: a ceiling set since under a smaller size leaves
+/// what holds now as it was, and still changes what clearing that size
+/// makes. A change it can no longer make has moved too; anything else of the
+/// provider changed since has not.
+pub(crate) fn job_ceilings_moved(row: &SandboxProvider, a: &pill_proto::command::SandboxProviderUpdate, before: &str, after: &str) -> bool {
+    // After the change's own fields, set apart as `words` sets it apart.
+    let after_as_said = job_ceiling_once(row.clone(), a).is_some_and(|ceiling| after.ends_with(&format!("; {}", joined(&[ceiling]))));
+    !before.ends_with(&job_ceiling_now(row)) || !after_as_said
+}
+
+/// The themes of his own `member` would lose by his yes to a change of his
+/// screens, over what he has now: those its list leaves out, deleted, and
+/// those it gives another version of under the same id, overwritten. None
+/// of either for a change that gives no list, or that the reducer would
+/// refuse. What the ask says ([`themes_lost_words`]) and what his yes is
+/// held to (`setting::themes_unread`) are both this.
+pub(super) fn themes_lost<'a>(member: &'a Member, a: &pill_proto::ui_prefs::MemberSetUiPrefs) -> (Vec<&'a CustomTheme>, Vec<&'a CustomTheme>) {
+    let gives_a_list = a.appearance.as_ref().is_some_and(|looks| looks.custom_themes.is_some());
+    let held = member.ui_prefs.as_ref().and_then(|prefs| prefs.appearance.as_ref()).and_then(|looks| looks.custom_themes.as_deref()).unwrap_or_default();
+    if !gives_a_list || held.is_empty() {
+        return Default::default();
+    }
+    let Ok(kept) = pill_proto::ui_prefs::apply_patch(member.ui_prefs.as_ref(), a) else { return Default::default() };
+    let kept = kept.and_then(|prefs| prefs.appearance).and_then(|looks| looks.custom_themes).unwrap_or_default();
+    let (mut removed, mut changed) = (Vec::new(), Vec::new());
+    for theme in held {
+        match kept.iter().find(|to| to.id == theme.id) {
+            None => removed.push(theme),
+            Some(to) if to != theme => changed.push(theme),
+            Some(_) => {}
+        }
+    }
+    (removed, changed)
+}
+
+/// [`themes_lost`] as an ask's fields, by name, which the list a change
+/// gives never says; and that the one in use goes, so his theme is Pill's
+/// own again. Where any of several members may answer
+/// ([`super::setting::screens_of`]), each one's after whose they are.
+fn themes_lost_words(ctx: &Ctx, command: &Command) -> R<Vec<(String, String)>> {
+    let Command::MemberSetUiPrefs(a) = command else { return Ok(Vec::new()) };
+    let asker = match &ctx.actor {
+        Actor::Thread { thread } => ctx.get::<Thread>(thread.as_str())?,
+        _ => None,
+    };
+    let members = match (&asker, &ctx.actor) {
+        (Some(row), _) => super::setting::screens_of(ctx, row)?,
+        (None, Actor::Member { member }) => ctx.get::<Member>(member.as_str())?.into_iter().collect(),
+        _ => Vec::new(),
+    };
+    let whose = |member: &Member, names: Vec<String>| if members.len() == 1 { names.join(", ") } else { format!("{}: {}", say_text(&member.name), names.join(", ")) };
+    let (mut removed, mut changed) = (Vec::new(), Vec::new());
+    for member in &members {
+        let (gone, over) = themes_lost(member, a);
+        // A `theme` the change gives is said as its own field.
+        let in_use = match &a.appearance {
+            Some(looks) if looks.theme.is_none() => member.ui_prefs.as_ref().and_then(|prefs| prefs.appearance.as_ref()).and_then(|held| held.theme.as_deref()),
+            _ => None,
+        };
+        let in_use = in_use.and_then(|theme| theme.strip_prefix(pill_proto::ui_prefs::CUSTOM_THEME_PREFIX));
+        if !gone.is_empty() {
+            let names = gone.iter().map(|had| {
+                let name = say_text(&had.name);
+                if in_use == Some(had.id.as_str()) {
+                    format!("{name} (in use, so the theme goes back to the default)")
+                } else {
+                    name
+                }
+            });
+            removed.push(whose(member, names.collect()));
+        }
+        if !over.is_empty() {
+            changed.push(whose(member, over.iter().map(|had| say_text(&had.name)).collect()));
+        }
+    }
+    // The ask is told back to who raised it: a contact's conversation hears
+    // that some go or change, never what the members call them.
+    let unnamed = asker.is_some_and(|row| row.contact_conversation());
+    let said = [(THEMES_REMOVED, removed, "every one the list leaves out"), (THEMES_CHANGED, changed, "every one the list gives anew")];
+    Ok(said.into_iter().filter(|(_, whose, _)| !whose.is_empty()).map(|(label, whose, kept_back)| (label.to_owned(), if unnamed { kept_back.to_owned() } else { whose.join(" / ") })).collect())
 }
 
 /// A sandbox provider's name, plugin and kept key, in words, each where
@@ -1128,6 +1322,8 @@ pub(crate) fn fields(ctx: &Ctx, command: &Command) -> R<Option<Vec<(String, Stri
     if let Some(switched) = switched(command) {
         fields.insert(0, ("Becomes".to_owned(), switched.to_owned()));
     }
+    fields.extend(job_ceiling_after(ctx, command, sight.as_ref())?);
+    fields.extend(themes_lost_words(ctx, command)?);
     Ok(Some(fields))
 }
 
@@ -1206,6 +1402,15 @@ pub(crate) fn words(ctx: &Ctx, command: &Command) -> R<(String, String, String)>
                 after = format!("Other machines and sandboxes: {}", on_off(on));
             }
         }
+    }
+    // What one heavy job may be once a provider's ceilings change.
+    if let Some(ceiling) = job_ceiling_after(ctx, command, sight.as_ref())? {
+        after = format!("{after}; {}", joined(&[ceiling]));
+    }
+    // The member's own themes his yes would delete or overwrite.
+    let lost = themes_lost_words(ctx, command)?;
+    if !lost.is_empty() {
+        after = format!("{after}; {}", joined(&lost));
     }
     // What is simply switched says so.
     if let Some(switched) = switched(command) {
@@ -1743,6 +1948,123 @@ pub(crate) fn asks_first_words(asks_first: AsksFirst) -> &'static str {
 mod tests {
     use super::*;
 
+    /// A sandbox provider is named to a thread only where it covers the
+    /// thread's work, both ways across a sealed wall; to the member and the
+    /// hub, always. Out of reach, each way a target or an id is said reads,
+    /// byte for byte, as an id that is not there does.
+    #[test]
+    fn a_sandbox_provider_out_of_reach_is_said_as_one_that_is_not_there() {
+        use crate::RecordStore;
+        use pill_proto::targets::ExecTarget;
+
+        const MISSING: &str = "sbx_01JD0000000000000000000099";
+        let mut store = crate::SqliteStore::in_memory().unwrap();
+        let member = Actor::Member { member: store.init("A workspace", "The owner", 1_000).unwrap() };
+        let command = |name: &str, args: Value| -> Command { serde_json::from_value(serde_json::json!({ "name": name, "args": args })).unwrap_or_else(|why| panic!("{name}: {why}")) };
+        let mut sent = 0;
+        let mut send = |name: &str, args: Value| -> String {
+            sent += 1;
+            match store.apply(&Envelope::new(format!("c{sent}"), member.clone(), command(name, args)), 1_000).unwrap().output {
+                Output::Created { row } => row.id,
+                _ => String::new(),
+            }
+        };
+        let mut project = |name: &str, sealed: bool| -> (ProjectId, Actor) {
+            let project = send("project.create", serde_json::json!({ "name": name }));
+            if sealed {
+                let compartment = send("compartment.create", serde_json::json!({ "name": name, "sealed": true }));
+                send("project.set_compartment", serde_json::json!({ "project": project, "compartment": compartment }));
+            }
+            let thread = send("thread.create", serde_json::json!({ "project": project, "title": "Work" }));
+            (ProjectId::parse(&project).unwrap(), Actor::Thread { thread: ThreadId::parse(&thread).unwrap() })
+        };
+        let (launch_project, launch) = project("Launch", false);
+        let (office_project, office) = project("Office", false);
+        let (client_a_project, client_a) = project("Client A", true);
+        let (client_b_project, client_b) = project("Client B", true);
+
+        let only = |project: &ProjectId| Some(Reach { projects: ProjectReach::Only { projects: vec![project.clone()] }, ..Reach::nowhere() });
+        // Each provider: its name as kept, its reach, and the threads told it.
+        let providers: Vec<(&str, Option<Reach>, Vec<&Actor>)> = vec![
+            ("Shared lab", None, vec![&launch, &office, &client_a, &client_b]),
+            ("  Padded lab ", None, vec![&launch, &office, &client_a, &client_b]),
+            ("Open lab", Some(Reach::everywhere()), vec![&launch, &office]),
+            ("Office lab", only(&office_project), vec![&office]),
+            ("Client A lab", only(&client_a_project), vec![&client_a]),
+            ("Client B lab", only(&client_b_project), vec![&client_b]),
+            ("Nowhere lab", Some(Reach::nowhere()), vec![]),
+        ];
+        let id = |n: usize| format!("sbx_01JD00000000000000000000{n:02}");
+        let kept = |n: usize, name: &str, reach: &Option<Reach>| -> SandboxProvider {
+            serde_json::from_value(serde_json::json!({ "id": id(n), "name": name, "kind": "integrated", "plugin": "boat.dev", "added_at": 0, "reach": reach })).unwrap()
+        };
+        let mut rows: Vec<SandboxProvider> = providers.iter().enumerate().map(|(n, (name, reach, _))| kept(n, name, reach)).collect();
+        // One with no name of its own is said as one not found, to anyone.
+        let nameless = providers.len();
+        rows.push(kept(nameless, " \t ", &None));
+        let shared = id(0);
+
+        // All that is said of `it`, wherever an ask says a sandbox provider.
+        let said = |ctx: &Ctx, it: &str| -> R<Vec<String>> {
+            let sight = sight_of(ctx)?;
+            let mut said = vec![match name_seen(ctx, it, sight.as_ref())? {
+                Name::Is(name) => format!("is {name}"),
+                Name::NotFound => "not found".to_owned(),
+                Name::Unknown => "unknown".to_owned(),
+            }];
+            for target in [format!("sandbox:{it}"), format!("sandbox:{it},{shared}"), format!("sandbox:{shared},{it}")] {
+                // The shared one's own chain names it once alone.
+                let Ok(target) = target.parse::<ExecTarget>() else { continue };
+                said.push(super::super::setting::target_text(ctx, Some(&target))?);
+                let role = |target: Option<ExecTarget>| -> Role {
+                    let a = serde_json::from_value(serde_json::json!({ "scope": { "kind": "project", "project": launch_project }, "name": "Builder", "target": target })).unwrap();
+                    super::super::setup::role_made(&a, RoleId::parse("rol_01JD0000000000000000000000").unwrap(), Vec::new())
+                };
+                let (with, without) = (role(Some(target.clone())), role(None));
+                said.push(format!("{:?}", role_words(ctx, &without, &with)?));
+                said.push(format!("{:?}", role_words(ctx, &with, &without)?));
+                let create = command("role.create", serde_json::json!({ "scope": { "kind": "workspace" }, "name": "Builder", "target": target }));
+                said.push(format!("{:?} {:?}", words(ctx, &create)?, fields(ctx, &create)?));
+            }
+            for asked in [
+                command("sandbox_provider.reorder", serde_json::json!({ "providers": [it] })),
+                command("sandbox_provider.update", serde_json::json!({ "provider": shared, "name": it })),
+            ] {
+                said.push(format!("{:?} {:?}", words(ctx, &asked)?, fields(ctx, &asked)?));
+            }
+            Ok(said)
+        };
+
+        store
+            .in_test_ctx(Actor::Hub, |ctx| {
+                let mut workspace: Workspace = ctx.need(WORKSPACE_KEY)?;
+                workspace.sandbox_providers = rows;
+                ctx.put(&mut workspace)?;
+                for (who, actor) in [("the member", &member), ("the hub", &Actor::Hub), ("Launch", &launch), ("Office", &office), ("Client A", &client_a), ("Client B", &client_b)] {
+                    ctx.actor = actor.clone();
+                    let missing = said(ctx, MISSING)?;
+                    assert_eq!(missing[0], "not found", "{who}");
+                    assert_eq!(missing[1], "A a provider's sandbox", "{who}");
+                    assert!(missing.iter().any(|words| words == "A sandbox: a provider, else Shared lab"), "{who}: {missing:?}");
+                    assert!(missing.iter().any(|words| words == "A sandbox: Shared lab, else a provider"), "{who}: {missing:?}");
+                    for (n, (name, _, told)) in providers.iter().enumerate() {
+                        let words = said(ctx, &id(n))?;
+                        if !matches!(actor, Actor::Thread { .. }) || told.contains(&actor) {
+                            let name = name.trim();
+                            assert_eq!(words[0], format!("is {name}"), "{who} is told of {name}");
+                            assert_eq!(words[1], format!("A {name} sandbox"), "{who}: {name}, trimmed");
+                            assert!(words.iter().all(|words| words.contains(name)), "{who}: {name} in each: {words:?}");
+                        } else {
+                            assert_eq!(words, missing, "{who}: {name} reads apart from one not there");
+                        }
+                    }
+                    assert_eq!(said(ctx, &id(nameless))?, missing, "{who}: one with no name");
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+
     /// A contact's conversation is named no skill and no MCP server, as a
     /// read shows it none, whatever their audience; other work their
     /// audience reaches is.
@@ -1791,7 +2113,9 @@ mod tests {
 
     /// End to end, from the thread's own row: an ask a contact's
     /// conversation raises never names a skill to it, in its title or its
-    /// fields; one of other work its audience reaches does.
+    /// fields; one of other work its audience reaches does. Nor what a member
+    /// calls the themes his yes would delete or overwrite, only that some
+    /// go or change.
     #[test]
     fn a_contacts_conversation_reads_no_skill_by_name_in_an_asks_words() {
         use crate::RecordStore;
@@ -1836,6 +2160,11 @@ mod tests {
         let kept = vec![SkillFileEntry { path: SKILL_MD.into(), sha256: sha256_hex(b"# Notes"), size: 7, executable: false }];
         let skill = SkillId::parse(&made(&mut store, "c2", Command::SkillCreate(SkillCreate { slug: "notes".into(), name: "Tidy notes".into(), kept, ..SkillCreate::default() }))).unwrap();
         let asked = Command::SkillUpdate(SkillUpdate { id: skill, slug: None, name: None, description: None, on: Some(false), access: None });
+        let side = serde_json::json!({ "ground": "#000000", "panel": "#000000", "control": "#000000", "text": "#FFFFFF", "text_muted": "#FFFFFF" });
+        let looks = |themes: Value| -> Command { serde_json::from_value(serde_json::json!({ "name": "member.set_ui_prefs", "args": { "appearance": { "custom_themes": themes } } })).unwrap() };
+        store.apply(&Envelope::new("c3".to_owned(), member.clone(), looks(serde_json::json!([{ "id": "maple", "name": "Maple dusk", "dark": side, "light": side }]))), 1_000).unwrap();
+        let cleared = looks(serde_json::json!([]));
+        let anew = looks(serde_json::json!([{ "id": "maple", "name": "Birch", "dark": side, "light": side }]));
         let tag = |tier: Tier| AssistantSession {
             session_context: SessionContext::MessageAssistant,
             contact_id: ContactId::parse("ctc_01JD0000000000000000000001").unwrap(),
@@ -1855,6 +2184,13 @@ mod tests {
                     assert_eq!(row.contact_conversation(), !sees, "{tier:?}");
                     let (title, _, _) = words(ctx, &asked)?;
                     assert_eq!(title.contains("Tidy notes"), sees, "{tier:?}: {title}");
+                    let (_, _, after) = words(ctx, &cleared)?;
+                    let removed = if sees { "Maple dusk" } else { "every one the list leaves out" };
+                    assert_eq!(after, format!("Appearance: custom themes none; Custom themes removed: {removed}"), "{tier:?}");
+                    assert_eq!(super::fields(ctx, &cleared)?.unwrap_or_default().last(), Some(&("Custom themes removed".to_owned(), removed.to_owned())), "{tier:?}");
+                    let (_, _, after) = words(ctx, &anew)?;
+                    let changed = if sees { "Maple dusk" } else { "every one the list gives anew" };
+                    assert!(after.ends_with(&format!("; Custom themes changed: {changed}")), "{tier:?}: {after}");
                     let fields = fields(ctx, &asked)?.unwrap_or_default();
                     assert!(fields.iter().all(|(_, value)| !value.contains("Tidy notes")), "{tier:?}: {fields:?}");
                 }
@@ -2104,6 +2440,165 @@ mod tests {
         assert!(!after.contains("no longer there") && !after.contains("one not found"), "{after}");
     }
 
+    /// A sandbox provider's ceilings on one heavy job are asked in words
+    /// with their units, a cleared one as its default, never left unsaid;
+    /// nothing else of the change reads otherwise.
+    #[test]
+    fn a_sandbox_providers_job_ceilings_are_asked_in_words() {
+        let fields = |args: Value| fields_with("sandbox_provider.update", &args, &nobody).1;
+        let said = |args: Value| {
+            let fields = fields(args);
+            assert_eq!(fields.len(), 1, "{fields:?}");
+            fields[0].clone()
+        };
+        let is = |label: &str, value: &str| (label.to_owned(), value.to_owned());
+        assert_eq!(said(serde_json::json!({ "max_size": " xlarge " })), is("Max job size", "xlarge"));
+        assert_eq!(said(serde_json::json!({ "max_size": "" })), is("Max job size", "default"));
+        assert_eq!(said(serde_json::json!({ "max_size": "  " })), is("Max job size", "default"));
+        assert_eq!(said(serde_json::json!({ "max_vcpu": 16 })), is("Max vCPU", "16 vCPU"));
+        assert_eq!(said(serde_json::json!({ "max_vcpu": 0 })), is("Max vCPU", "default"));
+        assert_eq!(said(serde_json::json!({ "max_ram_gb": 32 })), is("Max RAM", "32 GiB"));
+        assert_eq!(said(serde_json::json!({ "max_ram_gb": 0 })), is("Max RAM", "default"));
+        // Not cleared where the reducer would not read it so: never said
+        // to be the default.
+        assert_eq!(said(serde_json::json!({ "max_size": " \u{00B7} " })), is("Max job size", "\u{00B7}"));
+        assert_eq!(said(serde_json::json!({ "max_size": "x\u{00B7}large" })), is("Max job size", "x large"));
+        // Beside another change, each is said; the others as they were.
+        let all = joined(&fields(serde_json::json!({ "use_for_heavy_jobs": true, "max_jobs": 4, "max_size": "large" })));
+        for words in ["Max job size: large", "Max jobs: 4", "Use for heavy jobs: on"] {
+            assert!(all.contains(words), "{words} in {all}");
+        }
+        // Another setting's field of the same name is said as it was.
+        assert_eq!(fields_with("place.update", &serde_json::json!({ "max_vcpu": 0 }), &nobody).1, vec![is("Max vcpu", "0")]);
+    }
+
+    /// An ask's words of a sandbox provider's ceilings are read back against
+    /// the provider as it is: moved once what one job may be now, or once
+    /// the change is made, is another, or the change can no longer be made;
+    /// never by anything else of the provider.
+    #[test]
+    fn job_ceilings_moved_reads_both_what_holds_now_and_what_would() {
+        use pill_proto::places::{SandboxResources, SandboxSizeSpec};
+        let row: SandboxProvider = serde_json::from_value(serde_json::json!({ "id": "sbx_01JD0000000000000000000000", "name": "Lab", "kind": "custom", "plugin": "/opt/lab", "added_at": 1 })).unwrap();
+        let sizes = |all: &[(&str, u32, u32)]| SandboxResources { sizes: all.iter().map(|(n, c, g)| SandboxSizeSpec::new(n, *c, *g)).collect(), max_vcpu: Some(16), max_ram_gb: Some(32), ..Default::default() };
+        let mut row = SandboxProvider { resources: sizes(&[("default", 2, 4), ("big", 8, 16)]), ..row };
+        row.sizing.max_size = Some("default".into());
+        let a: pill_proto::command::SandboxProviderUpdate = serde_json::from_value(serde_json::json!({ "provider": row.id, "max_size": "big" })).unwrap();
+        let (before, after) = ("name Lab, max job size default · 2c/4G", "Max job size: big; Max job size after this: big · 8c/16G");
+        assert!(!job_ceilings_moved(&row, &a, before, after));
+        let other = SandboxProvider { name: "Bench".into(), use_for_heavy_jobs: true, ..row.clone() };
+        assert!(!job_ceilings_moved(&other, &a, before, after), "nothing of its ceilings");
+        // What the change makes moved, and what holds now did not.
+        let grown = SandboxProvider { resources: sizes(&[("default", 2, 4), ("big", 16, 32)]), ..row.clone() };
+        assert!(job_ceilings_moved(&grown, &a, before, after));
+        // The size it asks for is gone.
+        let gone = SandboxProvider { resources: sizes(&[("default", 2, 4)]), ..row.clone() };
+        assert!(job_ceilings_moved(&gone, &a, before, after));
+        // What holds now moved, and what the change makes did not.
+        let raised = SandboxProvider { sizing: SandboxJobSizing { max_size: Some("big".into()), ..Default::default() }, ..row.clone() };
+        assert!(job_ceilings_moved(&raised, &a, before, after));
+        // The outcome is read as a field of its own, never as the end of another.
+        assert!(job_ceilings_moved(&row, &a, before, "Max job size: big, Max job size after this: big · 8c/16G"));
+    }
+
+    /// A change of a sandbox provider's ceilings on one heavy job says what
+    /// that is once made, in the ask's words and its blocks alike: one
+    /// cleared may leave a larger one, set before, to hold alone. Said only
+    /// of a provider the asker sees: one past a sealed wall and one not
+    /// there are asked in the same words, with no such line.
+    #[test]
+    fn a_job_ceilings_ask_says_what_one_job_may_be_after_it() {
+        use crate::RecordStore;
+        use serde_json::json;
+        let mut store = crate::SqliteStore::in_memory().unwrap();
+        let owner = store.init("A workspace", "The owner", 1).unwrap();
+        let member = Actor::Member { member: owner };
+        let mut n = 0;
+        let mut send = |store: &mut crate::SqliteStore, name: &str, args: Value| {
+            n += 1;
+            let command: Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap();
+            store.apply(&Envelope::new(format!("c{n}"), member.clone(), command), 1).unwrap_or_else(|why| panic!("{name}: {why:?}")).output
+        };
+        let made = |out: Output| match out {
+            Output::Created { row } => row.id,
+            other => panic!("{other:?}"),
+        };
+        let compartment = made(send(&mut store, "compartment.create", json!({ "name": "Clients", "sealed": true })));
+        let client = made(send(&mut store, "project.create", json!({ "name": "Client A" })));
+        send(&mut store, "project.set_compartment", json!({ "project": client, "compartment": compartment }));
+        let office = made(send(&mut store, "project.create", json!({ "name": "Office" })));
+        let inside = Actor::Thread { thread: made(send(&mut store, "thread.create", json!({ "project": client, "title": "Client notes" }))).parse().unwrap() };
+        let outside = Actor::Thread { thread: made(send(&mut store, "thread.create", json!({ "project": office, "title": "Office notes" }))).parse().unwrap() };
+        for plugin in ["modal.com", "instabox.sh"] {
+            send(&mut store, "sandbox_provider.add", json!({ "kind": "integrated", "plugin": plugin, "name": plugin }));
+        }
+        let ids: Vec<String> = store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers.iter().map(|p| p.id.to_string()).collect();
+        let (modal, instabox) = (ids[0].as_str(), ids[1].as_str());
+        for id in [modal, instabox] {
+            send(&mut store, "reach.set", json!({ "target": { "kind": "sandbox_provider", "provider": id }, "reach": { "projects": { "kind": "only", "projects": [client] }, "threads": { "kind": "none" } }, "force": true }));
+        }
+        // What an ask says as `actor` raises it: what is now, what it would
+        // be, and the blocks' rows.
+        let ask = |store: &mut crate::SqliteStore, actor: &Actor, provider: &str, args: &Value| {
+            let mut args = args.clone();
+            args["provider"] = json!(provider);
+            let command: Command = serde_json::from_value(json!({ "name": "sandbox_provider.update", "args": args })).unwrap();
+            store
+                .in_test_ctx(actor.clone(), |ctx| {
+                    let (_, before, after) = words(ctx, &command)?;
+                    Ok((before, after, fields(ctx, &command)?.expect("its rows")))
+                })
+                .unwrap()
+        };
+        let absent = "sbx_01JD0000000000000000000000";
+
+        for (provider, set, change, now, then) in [
+            // Both numbers cleared: the larger size holds, not the default.
+            (modal, json!({ "max_size": "max", "max_vcpu": 2, "max_ram_gb": 4 }), json!({ "max_vcpu": 0, "max_ram_gb": 0 }), "max · 2c/4G", "max · 16c/32G"),
+            // The size cleared: the larger numbers hold, not the default.
+            (instabox, json!({ "max_size": "small", "max_vcpu": 16, "max_ram_gb": 32 }), json!({ "max_size": "" }), "small · 2c/4G", "16c/32G"),
+            // A number past the size, which still holds: nothing larger.
+            (instabox, json!({ "max_size": "small", "max_vcpu": 0, "max_ram_gb": 0 }), json!({ "max_vcpu": 16 }), "small · 2c/4G", "small · 2c/4G"),
+            // All cleared: its default.
+            (modal, json!({ "max_size": "large", "max_vcpu": 0, "max_ram_gb": 0 }), json!({ "max_size": " ", "max_vcpu": 0, "max_ram_gb": 0 }), "large · 4c/8G", "default · 2c/4G"),
+        ] {
+            let mut sizing = set.clone();
+            sizing["provider"] = json!(provider);
+            send(&mut store, "sandbox_provider.update", sizing);
+            for actor in [&inside, &member] {
+                let (before, after, rows) = ask(&mut store, actor, provider, &change);
+                assert!(before.ends_with(&format!(", max job size {now}")), "{set} then {change}: {before}");
+                assert!(after.ends_with(&format!("; Max job size after this: {then}")), "{set} then {change}: {after}");
+                assert_eq!(rows.last(), Some(&(JOB_CEILING_AFTER.to_owned(), then.to_owned())), "{set} then {change}: {rows:?}");
+                assert_eq!(after, joined(&rows), "the words and the blocks say the same");
+            }
+            // What was said is what his yes makes it.
+            let mut applied = change.clone();
+            applied["provider"] = json!(provider);
+            if then != now {
+                let (_, walled, _) = ask(&mut store, &outside, provider, &change);
+                assert!(!walled.contains(then), "{change}: {walled}");
+            }
+            send(&mut store, "sandbox_provider.update", applied);
+            let row = store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers.into_iter().find(|p| p.id.as_str() == provider).unwrap();
+            assert_eq!(row.max_job_words(), then, "{set} then {change}");
+        }
+
+        // Past the wall and not there: the same words and rows, whatever is
+        // asked, and never what one job may be after it.
+        for change in [json!({ "max_vcpu": 0, "max_ram_gb": 0 }), json!({ "max_size": "" }), json!({ "max_size": "max" }), json!({ "max_size": "huge", "max_vcpu": 99 })] {
+            let walled = ask(&mut store, &outside, modal, &change);
+            assert_eq!(walled, ask(&mut store, &outside, absent, &change), "{change}");
+            assert_eq!(walled.0, "", "{change}");
+            assert!(!walled.1.contains(JOB_CEILING_AFTER) && walled.2.iter().all(|(label, _)| label != JOB_CEILING_AFTER), "{change}: {walled:?}");
+        }
+        // A change of no ceiling, or one the reducer refuses, says none.
+        for change in [json!({ "use_for_heavy_jobs": true }), json!({ "max_size": "huge" })] {
+            let (_, after, rows) = ask(&mut store, &inside, modal, &change);
+            assert!(!after.contains(JOB_CEILING_AFTER) && rows.iter().all(|(label, _)| label != JOB_CEILING_AFTER), "{change}: {after}");
+        }
+    }
+
     /// Each setting names the row it is about: a contact's voice names the
     /// contact, not the channel; a channel's rule for a project names the
     /// channel, not the project; a contact added is named by its own name.
@@ -2198,6 +2693,30 @@ mod tests {
         assert!(after.contains("Sound: subtle"), "{after}");
         assert!(after.contains("inbox and assistant"), "an override's too: {after}");
         assert!(!after.contains("assistant_only") && !after.contains("inbox_and_assistant"), "{after}");
+    }
+
+    /// A change to how the app looks says each field it lets go (`null`),
+    /// the member's own themes above all: never a yes to what is unsaid.
+    #[test]
+    fn an_appearance_let_go_is_said_field_by_field() {
+        let said = |appearance: Value| words_with("member.set_ui_prefs", &serde_json::json!({ "appearance": appearance }), &nobody);
+        let (title, mixed) = said(serde_json::json!({ "theme": "nord", "accent": null, "custom_themes": null }));
+        assert_eq!(title, "Change how your screens look and are laid out");
+        assert_eq!(mixed, "Appearance: accent back to the default, custom themes none, theme nord");
+        // Alone, it is said too: not empty, which would read "As asked".
+        assert_eq!(said(serde_json::json!({ "custom_themes": null })).1, "Appearance: custom themes none");
+        assert_eq!(said(serde_json::json!({ "custom_themes": [] })).1, "Appearance: custom themes none", "the same said either way");
+        // Every field that `null` lets go.
+        for field in ["theme", "accent", "ui_font", "reading_font", "code_font", "code_wrap", "terminal_sync"] {
+            let words = said(serde_json::json!({ field: null })).1;
+            assert_eq!(words, format!("Appearance: {} back to the default", field.replace('_', " ")));
+        }
+        assert_eq!(said(serde_json::json!({ "code_wrap": false, "terminal_sync": false })).1, "Appearance: code wrap off, terminal sync off");
+        // An empty accent is the default too, said as `null` is: alone, and beside another field.
+        assert_eq!(said(serde_json::json!({ "accent": "" })).1, "Appearance: accent back to the default");
+        assert_eq!(said(serde_json::json!({ "accent": "", "theme": "nord" })).1, "Appearance: accent back to the default, theme nord");
+        // `null` elsewhere is a field left out, still unsaid.
+        assert_eq!(words_with("member.set_ui_prefs", &serde_json::json!({ "hide_settled_threads": true, "sidebar_order": null, "appearance": null }), &nobody).1, "Hide settled threads: on");
     }
 
     /// Memory filters and the two models read as words: the model each

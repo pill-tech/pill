@@ -16,6 +16,19 @@ test("a new thread is made on the picked model, harness and effort, and nothing 
   assert.deepEqual(E.createdOn(choice("gpt-6-sol", "high"), true, true), {}, "a project's discussion runs on Hive's");
 });
 
+test("where it runs picked before any model is known: the start model fills in once it is, its speed left out", () => {
+  const start = { model: "gemini-4-neon", harness: "antigravity", effort: "high", speed: "fast" };
+  const place = { ...choice(null, null, "plc_a"), speed: null };
+  assert.deepEqual(E.shownChoice(place, true, false, {}), place, "none known yet");
+  const shown = E.shownChoice(place, true, false, start);
+  assert.deepEqual(shown, { ...start, place: "plc_a", speed: null });
+  assert.deepEqual(E.createdOn(shown, true, false), { model: "gemini-4-neon", harness: "antigravity", effort: "high" }, "sent as shown");
+  assert.deepEqual(E.createdOn(place, true, false), {}, "the place alone names nothing to run on");
+  assert.equal(E.shownChoice(choice(null), false, false, start).speed, "fast", "nothing picked: as the default runs");
+  assert.deepEqual(E.shownChoice(choice("other"), true, false, start), choice("other"), "a picked model stands");
+  assert.deepEqual(E.shownChoice(place, true, true, start), place, "a project's runs on Hive's");
+});
+
 test("a thread is handed off on a new model, a new effort alone, or a new place", () => {
   const was = choice("gemini-4-neon", "high", "plc_a");
   assert.equal(E.handoffOf("thr_1", was, was, false), null, "nothing changed");

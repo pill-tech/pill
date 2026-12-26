@@ -50,6 +50,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "summary_line": "FFmpeg: transcode, trim, resize and extract audio or frames from media files.",
     "recommend_when": "Use for any audio or video file job: convert or compress formats (MP4, MOV, MP3, GIF), trim or join clips, resize, extract audio tracks or frames, make thumbnails, mute or normalize sound. Not for generating AI videos from text prompts (Replicate) or 3D modeling (Blender).",

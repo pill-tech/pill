@@ -127,6 +127,9 @@ pub(crate) fn named(text: &str, what: &str) -> R<()> {
 }
 
 pub(crate) fn run(ctx: &mut Ctx, command: &Command) -> R<Output> {
+    // What would let another speak as the owner is a paired device's to do,
+    // never the hub's local key's, whichever way it came.
+    direct::held_to_a_device(ctx, command)?;
     // A setting the hub finishes on the member's yes, sent again as him
     // (`setting-approved:<ask>:<part>`): done on the behalf of the routine's
     // run that asked for it or that the yes was given on (invariant 9),
@@ -592,6 +595,8 @@ fn run_command(ctx: &mut Ctx, command: &Command) -> R<Output> {
         // vault and what it is used for are the hub's, which holds the key
         // store.
         C::SecretSetPolicy(a) => vault::set_policy(ctx, a),
+        C::HubVaultPolicyFirst(a) => vault::policy_first(ctx, a),
+        C::SecretStore(_) | C::SecretRestoreVersion(_) | C::SecretSetOwner(_) => ctx::invalid("the vault is the hub's"),
         C::SecretSave(_) | C::SecretDelete(_) | C::SecretIntakeLink(_) | C::SecretTotpCode(_) | C::SecretCardFill(_) | C::SecretLoginFill(_) => ctx::invalid("the vault is the hub's"),
         // Password manager sync (VS-1): a source's metadata is the record's,
         // set by the owner (its credential taken out by the hub first) and

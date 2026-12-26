@@ -1,6 +1,6 @@
 # CircleCI: audit
 
-`dev.pill.circleci` · package `0.1.0` · audited 2026-12-18.
+`dev.pill.circleci` · package `0.2.0` · audited 2026-12-18, triggers 2026-12-25.
 
 | | |
 |---|---|
@@ -110,7 +110,17 @@ download.
 
 ## Webhooks and listeners
 
-None. No triggers. `mcp stream`, the one listener, is blocked with `mcp`.
+None. `mcp stream`, the one listener, is blocked with `mcp`.
+
+## Triggers
+
+One poll every 30 s, on the read-only list: `runs.status_changed`, `circleci run list --project {param:project} --branch {param:branch} --limit 50 --json`. Runs are known by `id`; `phase`, `outcome` and `current_outcome` are watched. Run on the pinned program against a local stand-in for the vendor's API (2026-12-25, Linux x86_64, no account): the words below were taken, and the fields named here were in what it printed.
+
+- **There is no `status`.** The JSON says where a run stands (`phase`), how it ended (`outcome`, absent before then) and how it is going so far (`current_outcome`, `failed` as soon as a job has failed) (`internal/cmd/run/list.go`).
+- **It reads by a `POST`.** The search is `POST /api/v3/runs/search`, which changes nothing. A poll is up to four requests: the project, then pages of 20.
+- **`--project` is needed**: without it the CLI reads the git remote of its folder, and a run's folder is empty.
+- **Older ones drop off.** As new ones come the oldest leave the list, each a `removed` event with only `previous`. Filter on `change` to pass those over. One that changes after it left is not seen.
+- **Run as Pill runs a trigger.** A trigger always runs in the node's own sandbox, which reaches only the hosts named here and starts only the program's own files. Run so on Linux x86_64 with a made-up sign-in (2026-12-26), it started and CircleCI refused the token. Not run on a Mac.
 
 ## Profiles
 

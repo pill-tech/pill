@@ -52,6 +52,9 @@ export class EphemeralHub {
         PILL_HUB_CLIENTS: "127.0.0.1:0",
         PILL_HUB_TAILSCALE_URL: "off",
         PILL_HUB_RELEASE_CHECK_MS: "0",
+        // The bench pairs several devices and points the hub at its relays from the command line, which a hub with a
+        // device paired otherwise refuses (crates/hub/src/socket.rs). For demos and tests alone: no real hub sets it.
+        PILL_HUB_DEMO_SEATS: "1",
         // A throwaway hub's node: no launchd coalition workers in the person's gui domain, no macOS privacy probes (sandboxd).
         PILL_MACOS_COALITION_POOL: "0",
         PILL_OS_PERMISSIONS_PROBE: "0",

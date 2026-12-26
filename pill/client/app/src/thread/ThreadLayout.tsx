@@ -259,7 +259,7 @@ export function FileFrame(props: {
   onClose: () => boolean | Promise<boolean>;
   /** The file is Expanded (or in Compare) over the thread's pane, in place: no separator, the pane's whole width. */
   expanded?: boolean;
-  /** Expanded in place goes back to the Side Panel, once its close steps said go on. */
+  /** Expanded in place goes back to the Side Panel (from Compare, once its close steps said go on). */
   onCollapse?: () => void | Promise<void>;
   children: JSX.Element;
 }): JSX.Element {

@@ -64,7 +64,7 @@ None. No manifest field declares one. `vercel webhooks create` only registers a 
 |---|---|
 | `api.vercel.com` | REST API base (`apiUrl = 'https://api.vercel.com'`, https://github.com/vercel/vercel/blob/155eacfa16840e68ae54bc50ee72fc8e16733857/packages/cli/src/index.ts#L195), device authorization and token endpoints (discovery below). |
 | `vercel.com` | OIDC discovery issuer `https://vercel.com/.well-known/openid-configuration` (`VERCEL_ISSUER`, https://github.com/vercel/vercel/blob/155eacfa16840e68ae54bc50ee72fc8e16733857/packages/cli/src/util/oauth.ts#L5) and the device verification page the member opens. |
-| `openapi.vercel.sh` | `vercel api` loads and caches the OpenAPI spec from `OPENAPI_URL = 'https://openapi.vercel.sh/'` (https://github.com/vercel/vercel/blob/155eacfa16840e68ae54bc50ee72fc8e16733857/packages/cli/src/util/openapi/constants.ts#L4); the poll trigger uses `vercel api`. |
+| `openapi.vercel.sh` | `vercel api` loads and caches the OpenAPI spec from `OPENAPI_URL = 'https://openapi.vercel.sh/'` (https://github.com/vercel/vercel/blob/155eacfa16840e68ae54bc50ee72fc8e16733857/packages/cli/src/util/openapi/constants.ts#L4). |
 
 Not listed (turned off or not used): telemetry endpoint, `registry.npmjs.org` update check and native-binary fallback download.
 
@@ -84,18 +84,20 @@ Not listed (turned off or not used): telemetry endpoint, `registry.npmjs.org` up
 
 ## Triggers
 
-> **Removed:** the `deploys.failed` trigger described below is gone. `vercel api /v7/deployments` prints a `{"deployments":[…]}` wrapper object, not the JSON array or JSON lines the poll contract takes. It is planned to return in a later update.
+Two polls, both `vercel list`, which Read-only may run. None is a webhook. Run on the pinned program against a local stand-in for the vendor's API (2026-12-25, Linux x86_64, no account): the words below were taken, and the fields named here were in what it printed.
 
-`deploys.failed` (poll, every 60 s):
+| Trigger | Command | Every | Known by |
+|---|---|---|---|
+| `deploys.failed` | `vercel list {param:project} --json --status ERROR --limit 100` | 60 s | `id`, newest first |
+| `deploys.status_changed` | `vercel list {param:project} --json --limit 50` | 30 s | `id`; watches `state` |
 
-```
-vercel api /v7/deployments -q state=ERROR -q since={cursor} -q limit=100 --raw
-```
-
-- `vercel api [endpoint]` with `-q, --query <KEY=VALUE>` and `--raw` exists in 69.1.0 (`help.json`, command `api`).
-- `GET /v7/deployments` (operation `getDeployments`) accepts `state` and `since` ("Get Deployments created after this JavaScript timestamp") — https://openapi.vercel.sh/ (`paths./v7/deployments.get.parameters`).
-- `cursor_field` `createdAt` (number, ms) and `dedupe_key` `uid` are required fields of each `deployments[]` item; `readyState`, `name`, `url` too (same spec, response `required`). `{cursor}` sits inside one argv word (`since={cursor}`), and a millisecond timestamp never starts with `-`.
-- `vercel list --status ERROR --json` was considered: it has no "since" filter (its `--next` sets `until`, i.e. older pages — https://github.com/vercel/vercel/blob/155eacfa16840e68ae54bc50ee72fc8e16733857/packages/cli/src/commands/list/index.ts#L183-L195) and it needs a linked project or `--all`.
+- **`list`, not `api`.** `vercel api /v7/deployments` (the trigger this file once had) reaches any endpoint with any method and stays off the read-only list. `list --status` asks the same of `GET /v6/deployments` (`state=ERROR`).
+- **Fields.** `list --json` prints `{deployments, pagination, contextName}` (`@vercel/cli-support` 69.1.0, `dist/commands/list/index.js`). Each has `id` and `state`; the API's own `uid` and `readyState` are not in it.
+- **With no project** a run lists every project of the signed-in team: its folder is new and empty, so none is linked. The parameter takes no dot, since `list` reads a word with one as a deployment's address and prints that one alone.
+- **A list of the newest few.** An item is new when it was not among those already read, so one taken off the list brings the next older one up as new. For `deploys.failed`, deleting one of the newest 100 failed deployments can do that.
+- **Older ones drop off.** As new ones come the oldest leave the list, each a `removed` event with only `previous`. Filter on `change` to pass those over. One that changes after it left is not seen.
+- **One team.** It reads the team the sign-in has chosen. There is no parameter for another.
+- **Run as Pill runs a trigger.** A trigger always runs in the node's own sandbox, which reaches only the hosts named here and starts only the program's own files. Run so on Linux x86_64 with a made-up sign-in (2026-12-26), both started and Vercel answered `Not authorized`. Not run on a Mac.
 
 ## Agent safety
 
@@ -103,9 +105,6 @@ Destructive or costly commands are named in `agent_hints.safety_notes`: producti
 
 ## Known gaps
 
-- The trigger's output is the API's object `{"deployments": [...], "pagination": {...}}`, not a bare array: the poller (or a filter script) has to read the `deployments` array. No 69.1.0 command prints a bare array of deployments with a `since` filter.
-- First poll: `{cursor}` must hold a millisecond timestamp. An empty first cursor produces `since=` and the API may refuse it; the hub should seed it with "now" in ms.
-- The trigger covers the scope saved at login (current team). Other teams need `--scope`, which a fixed `command_args` can't carry per member.
 - Source vs package: GitHub shows the CLI at 65.4.0 while npm is at 69.1.0 (GitHub is a periodic sync from Vercel's internal repo). Flag, command and env names were re-checked in the published 69.1.0 files, but line numbers point to the GitHub commit.
 - The native binary (≈175 MB unpacked, `@vercel/vc-native-darwin-arm64@69.1.0` `dist.unpackedSize`) is a compiled build of the JS CLI and can't be diffed against source directly.
 - If optional dependencies are skipped at install, the launcher downloads the native binary from `registry.npmjs.org` at first run (a host not in `permissions.network`). Pill's npm install must keep optional dependencies.
@@ -121,7 +120,7 @@ Destructive or costly commands are named in `agent_hints.safety_notes`: producti
 | `agent init` | Writes `CLAUDE.md` / `AGENTS.md` into the working folder. |
 | `sandbox copy` | Uploads local files to a Vercel Sandbox. |
 
-- Triggers: `deploys.failed` removed; it is planned to return in a later update.
+- Triggers: `deploys.failed` was removed then, and is back in another form (see [Triggers](#triggers)).
 - Pin review. 69.1.0 is still npm's `latest` (published 2026-12-11). OSV returns no advisories for it
   (`api.osv.dev` query, 2026-12-13). None of the five most recent releases (68.8.0 to 69.1.0) carries npm provenance
   attestations, so no newer or better-attested pin exists, and the pin stays. Disclosed explicitly:

@@ -21,6 +21,7 @@
 pub mod book;
 pub mod brief;
 pub mod card_text;
+mod confine;
 pub mod conformance;
 pub mod hooks;
 pub mod host;

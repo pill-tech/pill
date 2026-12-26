@@ -570,10 +570,10 @@ mod tests {
     #[test]
     fn a_model_answer_reads_as_its_name_or_default() {
         let picked = AnswerValue::Model {
-            model: Some(crate::command::RoleModel { model: "  claude-opus-5-5 ".into(), harness: Some("claude-code".into()), effort: Some("high".into()), speed: None }),
+            model: Some(crate::command::RoleModel { model: "  claude-opus-5-5 ".into(), harness: Some("claude-code".into()), effort: Some("high".into()), speed: None, source: None }),
         };
         let default = AnswerValue::Model { model: None };
-        let blank = AnswerValue::Model { model: Some(crate::command::RoleModel { model: "  ".into(), harness: None, effort: None, speed: None }) };
+        let blank = AnswerValue::Model { model: Some(crate::command::RoleModel { model: "  ".into(), harness: None, effort: None, speed: None, source: None }) };
         let p = |v: Value| w(v);
         assert!(holds_with(&p(json!({ "equals": { "part": "p1", "value": "claude-opus-5-5" } })), &[("p1", picked.clone())]));
         assert!(holds_with(&p(json!({ "any_of": { "part": "p1", "values": ["gpt", "claude-opus-5-5"] } })), &[("p1", picked.clone())]));

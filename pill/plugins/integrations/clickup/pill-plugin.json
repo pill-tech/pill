@@ -55,6 +55,10 @@
   },
   "auth": {
     "flow": "remote_mcp_oauth",
+    "permissions": {
+      "read_only": ["Read tasks, Lists, docs and comments", "Read chat, reminders and time entries"],
+      "standard": ["Read tasks, docs, chat and time entries", "Create, change, merge and delete tasks", "Write docs and comments", "Send chat messages, set reminders and log time"]
+    },
     "remote_mcp_oauth": {
       "registration": "dcr",
       "scopes": {

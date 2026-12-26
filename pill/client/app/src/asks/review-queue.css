@@ -18,7 +18,7 @@
 /* A step goes the way the page reads. */
 .bd .rq-step .ic:is([dir=rtl],[dir=rtl] *){transform:scaleX(-1)}
 /* A narrow pane: the name goes first, the counter and the controls stay. */
-@container akv-pane (max-width:560px){.bd .rq-name{display:none}}
+@container akv-pane (max-width:592px){.bd .rq-name{display:none}}
 
 /* The hairline: 2px under the head row, in the gap before the ask, across the column. Its fill says how far along. */
 .bd .rq-track{position:absolute;inset-inline:0;bottom:-9px;height:2px;border-radius:1px;background:var(--u-rule);overflow:hidden;pointer-events:none}
@@ -34,21 +34,21 @@ html[data-u-at="phone"] .bd .rq-track{bottom:-8px}
 .bd .phn .rq-bar{gap:4px;margin-inline-end:8px}
 .bd .phn .rq-bar .ib{width:44px;height:44px;min-width:44px;min-height:44px}
 
-/* ---- The keys it takes: a desktop's mouse and a pane wider than 560px only; never on a finger or a phone ---- */
+/* ---- The keys it takes: a desktop's mouse and a column wider than 560px only (a 592px pane); never on a finger or a phone ---- */
 .bd .rq-kh{display:none}
 @media (hover:hover) and (pointer:fine){
-  @container akv-pane (min-width:561px){
+  @container akv-pane (min-width:593px){
     .bd .main.akv[data-review-queue]>.rq-kh{display:flex;flex-wrap:wrap;align-items:center;gap:6px 16px;margin:0;color:var(--u-text-2);font:var(--u-t-small);white-space:nowrap}
   }
 }
 .bd .phn .rq-kh{display:none !important}
 .bd .rq-kh>span{display:inline-flex;align-items:center;gap:4px}
 .bd .rq-kh kbd{display:inline-grid;place-items:center;min-width:18px;height:18px;padding:0 4px;border:1px solid var(--u-line);border-radius:4px;background:none;color:var(--u-text-2);font:500 11px/16px var(--u-sans)}
-.bd .app.r27:not(.phn)>.main.akv[data-ask]>.rq-kh{box-sizing:border-box;width:100%;max-width:752px;justify-self:center}
+.bd .app.r27:not(.phn)>.main.akv[data-ask]>.rq-kh{box-sizing:border-box;width:calc(100% - 32px);max-width:752px;margin-inline:auto}
 
 /* ---- 1 to 9 on the options the keys pick (the question marked `data-rq-opt-target`), as the keys hint does ---- */
 @media (hover:hover) and (pointer:fine){
-  @container akv-pane (min-width:561px){
+  @container akv-pane (min-width:593px){
     .bd .main.akv[data-review-queue] .akq[data-rq-opt-target] fieldset.aop{counter-reset:rq-opt}
     .bd .main.akv[data-review-queue] .akq[data-rq-opt-target] fieldset.aop .aop-o{counter-increment:rq-opt}
     /* The row is a grid of its mark and its words (asks-fixes.css): the key stands at its end, out of the grid, the

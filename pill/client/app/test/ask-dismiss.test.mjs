@@ -1213,7 +1213,7 @@ for (const [width, height] of [
         await app.until(`document.querySelector('.u-toast-stack')?.dataset.persistent === '1'`, 5_000);
         await app.run(`document.fonts.ready.then(() => true)`);
         await pointerAway(app, height);
-        // A pane of 1520px or more (an `akv-pane` of 1488px): the column clears the toast's side by 12px and keeps its top.
+        // A pane of 1520px or more: the column clears the toast's side by 12px and keeps its top.
         const wide = (r) => r.pane >= 1520;
         const clear = (r) => r.hit && (wide(r) ? r.pad === "0px" && r.side >= 11.5 : underDeck(r));
         const r = await settled(app, DECK_CLEAR(view(id)), clear);

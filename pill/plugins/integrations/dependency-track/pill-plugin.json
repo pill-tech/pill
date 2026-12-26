@@ -121,11 +121,7 @@
         "create_label": "Generate an API key",
         "create_note": "In Dependency-Track: Administration, Access Management, Teams, pick Pill's team, then API Keys.",
         "permissions": {
-          "read_only": [
-            "VIEW_PORTFOLIO",
-            "VIEW_VULNERABILITY",
-            "VIEW_POLICY_VIOLATION"
-          ]
+          "read_only": ["View portfolio", "View vulnerability", "View policy violation"]
         }
       }
     ],

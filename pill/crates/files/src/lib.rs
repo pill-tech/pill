@@ -1123,6 +1123,9 @@ pub struct Walls {
     allowed: Vec<String>,
     /// The keys and logins of the machine's user, by where they really lie.
     host: HostVaults,
+    /// Pill's own files deeper in its data ([`Walls::with_nested`]).
+    #[cfg_attr(not(any(unix, windows)), allow(dead_code))]
+    nested: Nested,
     #[cfg(any(unix, windows))]
     ids: WallIds,
 }
@@ -1168,6 +1171,155 @@ enum VaultLink {
     /// It has another name, and a vault held more than was looked at: it may
     /// be one of its files, so it is not read either.
     Unsure,
+}
+
+/// Pill's own files that lie deeper in its data than the records and secrets
+/// at its top, held for a change by what each really is
+/// ([`Walls::with_nested`]). Looked for only once a file with another name is
+/// met, and then once.
+#[derive(Clone, Debug, Default)]
+struct Nested {
+    /// A few small files (kept secrets): a file with another name is refused
+    /// too where there were more than were looked at.
+    secrets: Vec<PathBuf>,
+    /// Folders that may hold a great many (harnesses' homes, versions kept):
+    /// looked at a level at a time, so what lies near the top (a sign-in) is
+    /// always among those that were.
+    folders: Vec<PathBuf>,
+    /// The folders of threads' own folders, and whether those of the threads
+    /// not allowed are held whole, or only each one's harnesses' homes.
+    threads: Vec<PathBuf>,
+    others: bool,
+    /// Folders beside those with, for each thread, more of its harnesses'
+    /// homes, in one by its id.
+    apart: Vec<PathBuf>,
+    #[cfg(any(unix, windows))]
+    ids: Arc<std::sync::OnceLock<VaultIds>>,
+}
+
+/// The most entries looked at in each of [`Nested`]'s folders, and in each of
+/// the homes of the harnesses of a thread it may see (its own).
+#[cfg(any(unix, windows))]
+const NESTED_SEEN_MOST: usize = 65_536;
+/// In each of those of any other thread: its own count, so however many
+/// threads there are, and however much one of them holds, no other's sign-in
+/// is passed over for it. A home is of links, and holds some tens of names.
+#[cfg(any(unix, windows))]
+const OVERLAYS_SEEN_MOST: usize = 1024;
+/// In all that other threads keep in their own folders, their harnesses'
+/// homes aside.
+#[cfg(any(unix, windows))]
+const THREADS_SEEN_MOST: usize = 131_072;
+
+/// Folders a package manager or a build fills with hard links to files of a
+/// store many projects share: a file in one is no thread's own, and another
+/// project's name for it is an ordinary file.
+#[cfg(any(unix, windows))]
+const SHARED_BY_LINKS: [&str; 8] = ["node_modules", ".pnpm-store", ".yarn", "target", ".venv", "venv", "site-packages", "__pycache__"];
+
+/// Whether `path` is one of [`SHARED_BY_LINKS`], or a repository's objects,
+/// which a clone on the same disk links to.
+#[cfg(any(unix, windows))]
+fn shared_by_links(path: &Path) -> bool {
+    let named = |path: &Path, name: &str| path.file_name().is_some_and(|is| is == name);
+    SHARED_BY_LINKS.iter().any(|name| named(path, name)) || (named(path, "objects") && path.parent().is_some_and(|git| named(git, ".git") || git.join("HEAD").is_file()))
+}
+
+/// Puts what each file at or below `from` really is in `ids`, a level at a
+/// time, no link followed, but for those `skipped` and what lies in them: at
+/// most `most` entries, and whether there were more.
+#[cfg(any(unix, windows))]
+fn ids_below(from: impl IntoIterator<Item = PathBuf>, most: usize, skipped: &dyn Fn(&Path) -> bool, ids: &mut std::collections::HashSet<WallId>) -> bool {
+    let (mut seen, mut truncated) = (0, false);
+    let mut left: std::collections::VecDeque<PathBuf> = from.into_iter().collect();
+    while let Some(path) = left.pop_front() {
+        let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
+        if skipped(&path) {
+            continue;
+        }
+        if meta.is_file() {
+            #[cfg(unix)]
+            ids.insert(identity(&meta));
+            #[cfg(windows)]
+            ids.extend(pill_platform::sealed_root::FileIdentity::of_path(&path).ok());
+        } else if meta.is_dir() {
+            for entry in std::fs::read_dir(&path).into_iter().flatten().flatten() {
+                if seen == most {
+                    truncated = true;
+                    break;
+                }
+                seen += 1;
+                left.push_back(entry.path());
+            }
+        }
+    }
+    truncated
+}
+
+#[cfg(any(unix, windows))]
+impl Nested {
+    fn ids(&self, allowed: &[String]) -> &VaultIds {
+        self.ids.get_or_init(|| {
+            let mut out = VaultIds::default();
+            for secrets in &self.secrets {
+                out.truncated |= ids_below([secrets.clone()], NESTED_SEEN_MOST, &|_| false, &mut out.ids);
+            }
+            // More of these than are looked at refuses nothing: an ordinary
+            // file with two names is changed as any other.
+            for folder in &self.folders {
+                ids_below([folder.clone()], NESTED_SEEN_MOST, &shared_by_links, &mut out.ids);
+            }
+            let is_allowed = |thread: &Path| thread.file_name().is_some_and(|name| allowed.contains(&name.to_string_lossy().to_lowercase()));
+            let in_each = |folders: &[PathBuf]| -> Vec<PathBuf> { folders.iter().flat_map(|folder| std::fs::read_dir(folder).into_iter().flatten().flatten()).map(|thread| thread.path()).collect() };
+            let threads = in_each(&self.threads);
+            // (Whether the thread is one it may see, and a home of its.)
+            let mut homes: Vec<(bool, PathBuf)> = threads.iter().map(|thread| (is_allowed(thread), thread.join(THREAD_OVERLAYS))).collect();
+            homes.extend(in_each(&self.apart).into_iter().map(|home| (is_allowed(&home), home)));
+            homes.sort_by_key(|(own, _)| !own);
+            for (own, home) in homes {
+                ids_below([home], if own { NESTED_SEEN_MOST } else { OVERLAYS_SEEN_MOST }, &shared_by_links, &mut out.ids);
+            }
+            if self.others {
+                let skipped = |path: &Path| shared_by_links(path) || path.file_name().is_some_and(|name| name == THREAD_OVERLAYS);
+                ids_below(threads.into_iter().filter(|thread| !is_allowed(thread)), THREADS_SEEN_MOST, &skipped, &mut out.ids);
+            }
+            out
+        })
+    }
+
+    /// Whether a file (`id`) with another name is one of these.
+    fn link_of(&self, id: &WallId, allowed: &[String]) -> VaultLink {
+        if self.secrets.is_empty() && self.folders.is_empty() && self.threads.is_empty() && self.apart.is_empty() {
+            return VaultLink::No;
+        }
+        let ids = self.ids(allowed);
+        match ids.ids.contains(id) {
+            true => VaultLink::Key,
+            false if ids.truncated => VaultLink::Unsure,
+            false => VaultLink::No,
+        }
+    }
+}
+
+/// Why a file is one [`Walls`] keep, whatever its path
+/// ([`Walls::keeps`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kept {
+    /// It is one of them.
+    Known,
+    /// It has another name, and they are more than were looked at: it may be
+    /// one of them.
+    Unsure,
+}
+
+impl From<VaultLink> for Option<Kept> {
+    fn from(link: VaultLink) -> Option<Kept> {
+        match link {
+            VaultLink::No => None,
+            VaultLink::Key => Some(Kept::Known),
+            VaultLink::Unsure => Some(Kept::Unsure),
+        }
+    }
 }
 
 /// What an agent does with a path held to [`HostVaults`].
@@ -1367,6 +1519,7 @@ impl Walls {
             folders: folders.iter().map(|folder| folded_parts(folder)).collect(),
             allowed: allowed.iter().map(|thread| thread.trim().to_lowercase()).filter(|thread| !thread.is_empty()).collect(),
             host: HostVaults::of(&expand("~")),
+            nested: Nested::default(),
             #[cfg(any(unix, windows))]
             ids,
         }
@@ -1474,9 +1627,18 @@ impl Walls {
     #[cfg(unix)]
     fn vault_link(&self, file: &std::fs::File) -> VaultLink {
         use std::os::unix::fs::MetadataExt;
-        let Some(meta) = file.metadata().ok().filter(|meta| meta.nlink() > 1) else { return VaultLink::No };
+        file.metadata().map_or(VaultLink::No, |meta| self.vault_link_of(identity(&meta), meta.nlink()))
+    }
+
+    /// [`Walls::vault_link`], of a file by what it is (`id`) and how many
+    /// names it has.
+    #[cfg(unix)]
+    fn vault_link_of(&self, id: WallId, names: u64) -> VaultLink {
+        if names <= 1 {
+            return VaultLink::No;
+        }
         let vaults = self.host.ids();
-        match vaults.ids.contains(&identity(&meta)) {
+        match vaults.ids.contains(&id) {
             true => VaultLink::Key,
             false if vaults.truncated => VaultLink::Unsure,
             false => VaultLink::No,
@@ -1768,6 +1930,83 @@ impl Walls {
     #[cfg(windows)]
     fn is_record_file(&self, file: &std::fs::File) -> bool {
         pill_platform::sealed_root::FileIdentity::of(file).map_or(true, |id| self.ids.records.contains(&id))
+    }
+
+    /// Whether the file opened as `file` is one these walls keep whatever it
+    /// is called: a record or a secret of Pill's ([`Walls::with_secret_files`]),
+    /// one of its files deeper in its data ([`Walls::with_nested`]), or one of
+    /// the machine's keys and logins, the last two under another name (a hard
+    /// link). For what changes a file, or tells of it, by a path that is open
+    /// ([`write::WriteTarget::walled`]); a read asks more ([`read_in_walled`]).
+    pub fn keeps(&self, file: &std::fs::File) -> Option<Kept> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            // One that cannot be told is taken for one of them.
+            let Ok(meta) = file.metadata() else { return Some(Kept::Unsure) };
+            self.keeps_identity(identity(&meta), meta.nlink())
+        }
+        #[cfg(windows)]
+        {
+            use pill_platform::sealed_root::FileIdentity;
+            if self.is_record_file(file) {
+                return Some(Kept::Known);
+            }
+            if let Some(kept) = self.vault_link(file).into() {
+                return Some(kept);
+            }
+            if FileIdentity::links(file).is_ok_and(|names| names <= 1) {
+                return None;
+            }
+            FileIdentity::of(file).map_or(Some(Kept::Unsure), |id| self.nested.link_of(&id, &self.allowed).into())
+        }
+        // Nowhere else is what a file really is looked at.
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = file;
+            Some(Kept::Unsure)
+        }
+    }
+
+    /// [`Walls::keeps`], of a file that was looked at and not opened: its
+    /// device and inode, and how many names it has.
+    #[cfg(unix)]
+    pub(crate) fn keeps_identity(&self, id: (u64, u64), names: u64) -> Option<Kept> {
+        if self.ids.records.contains(&id) {
+            return Some(Kept::Known);
+        }
+        if names <= 1 {
+            return None;
+        }
+        Option::<Kept>::from(self.vault_link_of(id, names)).or_else(|| self.nested.link_of(&id, &self.allowed).into())
+    }
+
+    /// These walls, for a change ([`Walls::keeps`]) held too off Pill's own
+    /// files deeper in its data under another name: those in `secrets` (a few
+    /// small files), those in `folders` (which may hold a great many), the
+    /// homes of every thread's harnesses in `threads`' folders and, by its id,
+    /// in those of `apart`, and with `others` all the own folders there of the threads it may not see. Not
+    /// what a package manager or a build links to from a store
+    /// ([`SHARED_BY_LINKS`]): an ordinary file, in any project.
+    pub fn with_nested(mut self, secrets: Vec<PathBuf>, folders: Vec<PathBuf>, threads: Vec<PathBuf>, apart: Vec<PathBuf>, others: bool) -> Walls {
+        self.nested = Nested {
+            secrets,
+            folders,
+            threads,
+            others,
+            apart,
+            #[cfg(any(unix, windows))]
+            ids: Arc::default(),
+        };
+        self
+    }
+
+    /// These walls without the machine's keys and logins, by what they are:
+    /// for a member's own change, which is held off them by their paths alone
+    /// ([`denied`]).
+    pub fn without_host_vaults(mut self) -> Walls {
+        self.host = HostVaults::default();
+        self
     }
 
     /// Whether a listing of a `threads` or `sandbox-packs` folder leaves out
@@ -2394,14 +2633,28 @@ impl Look<'_> {
         true
     }
 
-    /// As [`Look::readable_file`], by its path: for a name search.
+    /// As [`Look::readable_file`], by its path: for a name search. A plain
+    /// file the walk came to, or it is not said: one swapped since for a link
+    /// is not followed, and for a pipe or a device is not waited on.
     fn readable(&self, path: &Path) -> bool {
-        match std::fs::File::open(path) {
-            Ok(file) => self.readable_file(path, &file),
+        match open_walked(path) {
+            Ok(file) => file.metadata().is_ok_and(|meta| meta.is_file()) && self.readable_file(path, &file),
             // Not opened (a permission): its name is the user's to see.
-            Err(_) => std::fs::symlink_metadata(path).map(|meta| !(self.passed)(path, &meta)).unwrap_or(true),
+            Err(_) => std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() && !(self.passed)(path, &meta)),
         }
     }
+}
+
+/// A file a walk came to, opened to read: never through a link, and never
+/// waiting on a pipe.
+fn open_walked(path: &Path) -> std::io::Result<std::fs::File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC).open(path)
+    }
+    #[cfg(not(unix))]
+    pill_platform::sealed_root::open_no_follow(std::fs::OpenOptions::new().read(true), path, false)
 }
 
 fn end_of(via: &str, fell_back: Option<String>, tally: &Tally) -> SearchEnd {
@@ -2429,16 +2682,8 @@ fn relative(folder: &Path, path: &Path) -> Option<String> {
 #[allow(clippy::too_many_arguments)]
 fn search_file(path: &Path, relative: &str, regex: &regex::bytes::Regex, buffer: &mut Vec<u8>, tally: &Tally, stop: &AtomicBool, found: &Sender<FileMatch>, look: &Look<'_>) {
     buffer.clear();
-    // Never through a link, and never waiting on a pipe: a file swapped
-    // for one since the walk is passed over.
-    #[cfg(unix)]
-    let opened = {
-        use std::os::unix::fs::OpenOptionsExt;
-        std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)
-    };
-    #[cfg(not(unix))]
-    let opened = pill_platform::sealed_root::open_no_follow(std::fs::OpenOptions::new().read(true), path, false);
-    let Ok(mut file) = opened else { return };
+    // A file swapped since the walk for a link or a pipe is passed over.
+    let Ok(mut file) = open_walked(path) else { return };
     let Ok(meta) = file.metadata() else { return };
     // Only a plain file, and never one too large to read whole: its size
     // looked at before a byte of it is read.

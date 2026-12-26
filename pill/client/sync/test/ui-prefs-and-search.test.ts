@@ -49,6 +49,16 @@ test("resolveMemberUiPrefs reads a member row or its prefs, completes orders and
   assert.deepEqual(fromRow.favoriteModels, [{ harness: "codex", model: "gpt:6.1/terra" }]);
 });
 
+test("an appearance is resolved and merged as the hub keeps it: what is unknown dropped, one it would refuse left out", () => {
+  const start = resolveMemberUiPrefs({ appearance: { theme: "nord", accent: "#a1b2c3", ui_font: "later_sans", later: 1 } } as never);
+  assert.deepEqual(start.appearance, { theme: "nord", accent: "#A1B2C3" });
+  assert.deepEqual(resolveMemberUiPrefs({ appearance: "later" } as never).appearance, {});
+  assert.deepEqual(mergeMemberUiPrefs(start, { appearance: { accent: null, code_wrap: true } }).appearance, { theme: "nord", code_wrap: true });
+  assert.deepEqual(mergeMemberUiPrefs(start, { appearance: { theme: "pill", accent: "default" } }).appearance, {});
+  assert.deepEqual(mergeMemberUiPrefs(start, { appearance: { theme: "custom:gone" } }).appearance, start.appearance);
+  assert.deepEqual(mergeMemberUiPrefs(start, { hide_settled_threads: true }).appearance, start.appearance);
+});
+
 test("mergeMemberUiPrefs applies a patch as the hub does", () => {
   const start: MemberUiPrefs = resolveMemberUiPrefs({ search_collapsed: { tasks: true }, favorite_models: [{ harness: "codex", model: "a" }] });
   const merged = mergeMemberUiPrefs(start, { search_collapsed: { threads: true, tasks: false }, sidebar_order: ["discussions"] });

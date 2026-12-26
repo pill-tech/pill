@@ -153,8 +153,8 @@ pub(super) enum PlacementLift {
     /// cloud sandbox could not be started (`sandbox_start_refused`): a node
     /// paired, joined, revoked, paused, resumed or its Isolated VM set, or a
     /// place, a sandbox provider or a reach changed. And every turn that
-    /// waits for somewhere to run ([`Runner::waiters`]): which it may run at
-    /// may be others now.
+    /// waits for somewhere to run, but for its cloud sandbox
+    /// ([`Runner::waiters`]): which it may run at may be others now.
     Placements,
 }
 
@@ -2837,7 +2837,7 @@ impl Runner {
         if self.again.contains_key(thread) || !row.queued.is_empty() {
             eprintln!("pill-hub: resuming thread {thread} after its limit with what waits in its queue (resume {attempt})");
         } else {
-            let carry_on = QueuedMessage { id: String::new(), text: self.config.retry_text.clone(), by: Actor::Hub, at: self.clock.now(), via: None, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments: Vec::new(), mentions: Vec::new(), via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, attached: Some(false) };
+            let carry_on = QueuedMessage { id: String::new(), text: self.config.retry_text.clone(), by: Actor::Hub, at: self.clock.now(), via: None, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments: Vec::new(), mentions: Vec::new(), via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key: false, attached: Some(false) };
             let seq = self.transcripts.view(thread).map_or(0, |view| view.ended_seq);
             if self.requeue(thread, format!("{WATCH_RESUME}{thread}:{seq}:{attempt}"), &carry_on, true, false).await.is_none() {
                 return;
@@ -2950,9 +2950,13 @@ impl Runner {
     }
 
     /// The threads whose turn waits for somewhere to run, for room or for
-    /// want of any machine, in the order of their ids.
+    /// want of any machine, in the order of their ids. Never one that waits
+    /// for its cloud sandbox to be made or woken ([`Runner::sandbox_said`]):
+    /// it is placed as that ends, and placed again before, it would say it
+    /// is being made ready over why it could not be
+    /// ([`Msg::SandboxFailed`]), a refusal for good taken as one for now.
     pub(super) fn waiters(&self) -> Vec<ThreadId> {
-        let mut threads: Vec<ThreadId> = self.waiting.keys().cloned().collect();
+        let mut threads: Vec<ThreadId> = self.waiting.keys().filter(|thread| !self.sandbox_said.contains_key(*thread)).cloned().collect();
         threads.sort();
         threads
     }

@@ -36,9 +36,13 @@ use serde_json::{json, Value};
 pub const KEEP_BYTES: usize = 512 * 1024;
 /// The most one read gives.
 pub const READ_MOST: usize = 256 * 1024;
-/// What one read by a thread gives when it names no `max_bytes`: enough
+/// The most one read by a thread gives when it names no `max_bytes`: enough
 /// for a failure and its summary, never a whole build's noise.
-pub const AGENT_READ_DEFAULT: usize = 8 * 1024;
+pub const AGENT_READ_DEFAULT: usize = 6 * 1024;
+/// The most that default read's text takes once escaped in JSON, where a
+/// terminal's control bytes take six each, with what each piece after the
+/// first takes besides ([`PIECE_ESCAPED`]): past it, less is given.
+pub const AGENT_READ_ESCAPED: usize = 8 * 1024;
 /// The most a thread's read gives, whatever `max_bytes` it names.
 pub const AGENT_READ_MOST: usize = 64 * 1024;
 /// How many ended jobs' output is kept at least (cut to its tail or not).
@@ -326,6 +330,11 @@ pub struct OutputQuery {
     /// tail `start`, `truncated`, `more_earlier` and a `note` on reading
     /// earlier bytes.
     pub cursor: bool,
+    /// A thread's read that named no `max_bytes`: also held to
+    /// [`AGENT_READ_ESCAPED`], cut between lines where one ends in reach,
+    /// and, where it was cut, with a `note` on reading more. It is the read
+    /// of an explicit `max_bytes` that many bytes long, but for the note.
+    pub bounded: bool,
 }
 
 /// What a line must hold to be kept: a text, matched as is, or a regular
@@ -362,7 +371,7 @@ impl OutputQuery {
     /// Everything from byte `after`, as `job.output` read before it took
     /// any option.
     pub fn from_after(after: u64) -> OutputQuery {
-        OutputQuery { after, max_bytes: READ_MOST, from: JobOutputFrom::Head, grep: None, cursor: false }
+        OutputQuery { after, max_bytes: READ_MOST, from: JobOutputFrom::Head, grep: None, cursor: false, bounded: false }
     }
 
     /// The asked arguments checked into a query, or why they cannot be
@@ -419,7 +428,7 @@ impl OutputQuery {
             }
         };
         let cursor = is_thread && grep.is_none();
-        Ok(OutputQuery { after: args.after.unwrap_or(0), max_bytes, from, grep, cursor })
+        Ok(OutputQuery { after: args.after.unwrap_or(0), max_bytes, from, grep, cursor, bounded: is_thread && args.max_bytes.is_none() })
     }
 }
 
@@ -440,19 +449,144 @@ pub fn slice_chunks<'a>(chunks: impl IntoIterator<Item = (u64, JobStream, &'a st
 /// Memory and disk read through this alone, so both answer alike.
 pub fn read_chunks<'a>(chunks: impl IntoIterator<Item = (u64, JobStream, &'a str)>, end: u64, query: &OutputQuery) -> Value {
     match (&query.grep, query.from) {
+        (None, JobOutputFrom::Head) if !query.cursor => head_bytes(chunks, end, query.after, query.max_bytes),
+        (None, JobOutputFrom::Tail) if !query.cursor => tail_bytes(chunks, end, query.max_bytes, None),
+        // A thread's: what one stream printed in a row is one piece, however
+        // many it came in, as each costs its JSON besides its text.
         (None, JobOutputFrom::Head) => {
-            let mut said = head_bytes(chunks, end, query.after, query.max_bytes);
-            if query.cursor {
-                let next = said["next"].as_u64().unwrap_or(end);
-                said["more"] = json!(next < end);
-                said["remaining_bytes"] = json!(end.saturating_sub(next));
-                said["truncated"] = json!(next < end);
+            let runs = runs(chunks);
+            let pieces = || runs.iter().map(|(at, stream, text)| (*at, *stream, text.as_ref()));
+            let most = if query.bounded {
+                let from = query.after;
+                let unread = pieces().filter(|(at, _, text)| at + text.len() as u64 > from).map(|(at, stream, text)| (stream, &text[floor_char(text, from.saturating_sub(at) as usize)..]));
+                bounded_front(unread, query.max_bytes).between_lines
+            } else {
+                query.max_bytes
+            };
+            let mut said = head_bytes(pieces(), end, query.after, most);
+            let next = said["next"].as_u64().unwrap_or(end);
+            let more = next < end;
+            said["more"] = json!(more);
+            said["remaining_bytes"] = json!(end.saturating_sub(next));
+            said["truncated"] = json!(more);
+            if query.bounded && more {
+                said["note"] = json!(default_note(JobOutputFrom::Head));
             }
             said
         }
-        (None, JobOutputFrom::Tail) => tail_bytes(chunks, end, query.max_bytes, query.cursor),
-        (Some(matcher), _) => grep_lines(chunks, end, query, matcher),
+        (None, JobOutputFrom::Tail) => {
+            let runs = runs(chunks);
+            let pieces = || runs.iter().map(|(at, stream, text)| (*at, *stream, text.as_ref()));
+            let most = if query.bounded { bounded_back(pieces().rev().map(|(_, stream, text)| (stream, text)), query.max_bytes).between_lines } else { query.max_bytes };
+            // Its note steps back by the cap, never by the less this gave.
+            let mut said = tail_bytes(pieces(), end, most, Some(query.max_bytes));
+            if query.bounded {
+                // Its note on the earlier bytes: only where some are left out.
+                if let Some(earlier) = said["note"].as_str().map(str::to_owned) {
+                    said["note"] = json!(format!("{earlier} {}", default_note(JobOutputFrom::Tail)));
+                }
+            }
+            said
+        }
+        (Some(matcher), from) => {
+            let mut said = grep_lines(chunks, end, query, matcher);
+            if query.bounded && said["truncated"] == true {
+                said["note"] = json!(default_note(from));
+            }
+            said
+        }
     }
+}
+
+/// What a thread's read cut by its default cap says of reading more. `next`
+/// reads on from the head alone: from the tail it is where the output ends.
+fn default_note(from: JobOutputFrom) -> String {
+    let on = match from {
+        JobOutputFrom::Head => "continue with `next`, ",
+        JobOutputFrom::Tail => "",
+    };
+    format!("thread default {AGENT_READ_DEFAULT} B: {on}narrow with `grep`, or pass `max_bytes` (up to {AGENT_READ_MOST})")
+}
+
+/// How many bytes of a text a bounded read gives: `most` as asked where the
+/// whole text fits.
+struct Fits {
+    /// Whole characters within both caps.
+    chars: usize,
+    /// The same, cut back to between two lines, or `chars` where that is
+    /// not to be done.
+    between_lines: usize,
+}
+
+/// The most `c` takes in a JSON string (a backspace or a form feed, which
+/// may be written in two, is counted as the other control characters are).
+fn escaped_len(c: char) -> usize {
+    match c {
+        '"' | '\\' | '\n' | '\r' | '\t' => 2,
+        c if c < ' ' => 6,
+        c => c.len_utf8(),
+    }
+}
+
+/// What each piece of an answer after the first takes besides its text:
+/// `,{"stream":"stdout","text":""}`.
+const PIECE_ESCAPED: usize = 30;
+
+/// Whether `next`, given after `before`, is a piece of its own: lines of one
+/// stream in a row are one ([`runs`], and [`grep_lines`]' answer).
+fn parts_pieces(before: (JobStream, &str), next: (JobStream, &str)) -> bool {
+    before.0 != next.0 || !before.1.ends_with('\n')
+}
+
+/// How much of the front of `pieces` (one after another) fits in `most`
+/// bytes and [`AGENT_READ_ESCAPED`], ending past a line's end.
+fn bounded_front<'a>(pieces: impl Iterator<Item = (JobStream, &'a str)>, most: usize) -> Fits {
+    let (mut bytes, mut escaped, mut lines) = (0, 0, 0);
+    let mut before: Option<(JobStream, &str)> = None;
+    for piece in pieces {
+        if before.is_some_and(|before| parts_pieces(before, piece)) {
+            escaped += PIECE_ESCAPED;
+        }
+        before = Some(piece);
+        for c in piece.1.chars() {
+            if bytes + c.len_utf8() > most || escaped + escaped_len(c) > AGENT_READ_ESCAPED {
+                return Fits { chars: bytes, between_lines: if lines > 0 { lines } else { bytes } };
+            }
+            bytes += c.len_utf8();
+            escaped += escaped_len(c);
+            if c == '\n' {
+                lines = bytes;
+            }
+        }
+    }
+    Fits { chars: most, between_lines: most }
+}
+
+/// How much of the back of `pieces` (given last first) fits as
+/// [`bounded_front`] says, starting where a line does only where that keeps
+/// at least half of what fits: a long line before a short last one is given
+/// in part, never left out for it.
+fn bounded_back<'a>(pieces: impl Iterator<Item = (JobStream, &'a str)>, most: usize) -> Fits {
+    let (mut bytes, mut escaped, mut lines) = (0, 0, 0);
+    let mut after: Option<(JobStream, &str)> = None;
+    for piece in pieces {
+        if after.is_some_and(|after| parts_pieces(piece, after)) {
+            escaped += PIECE_ESCAPED;
+        }
+        after = Some(piece);
+        for c in piece.1.chars().rev() {
+            // What was taken so far starts a line.
+            if c == '\n' {
+                lines = bytes;
+            }
+            if bytes + c.len_utf8() > most || escaped + escaped_len(c) > AGENT_READ_ESCAPED {
+                return Fits { chars: bytes, between_lines: if lines * 2 >= bytes { lines } else { bytes } };
+            }
+            bytes += c.len_utf8();
+            escaped += escaped_len(c);
+        }
+    }
+    Fits { chars: most, between_lines: most }
 }
 
 /// From byte `after`, up to `most` bytes.
@@ -497,12 +631,13 @@ fn head_bytes<'a>(chunks: impl IntoIterator<Item = (u64, JobStream, &'a str)>, e
 /// The newest `most` bytes kept, starting on a character boundary (never
 /// more than `most`). With a `cursor`, also `start` (the first byte
 /// given), whether anything before it is left out (`truncated`) or still
-/// kept to be read (`more_earlier`), and a `note` on reading it.
+/// kept to be read (`more_earlier`), and a `note` on reading it from
+/// `cursor` bytes before `start`.
 ///
 /// `truncated` says the same in every cursor read: this answer is not all
 /// the job printed. Here that is output before `start`; from the head,
 /// output past `next`.
-fn tail_bytes<'a>(chunks: impl IntoIterator<Item = (u64, JobStream, &'a str)>, end: u64, most: usize, cursor: bool) -> Value {
+fn tail_bytes<'a>(chunks: impl IntoIterator<Item = (u64, JobStream, &'a str)>, end: u64, most: usize, cursor: Option<usize>) -> Value {
     let chunks: Vec<(u64, JobStream, &str)> = chunks.into_iter().collect();
     let first = chunks.first().map_or(end, |c| c.0);
     let wanted = end.saturating_sub(most as u64);
@@ -521,13 +656,13 @@ fn tail_bytes<'a>(chunks: impl IntoIterator<Item = (u64, JobStream, &'a str)>, e
         out.push(json!({ "stream": stream, "text": &text[start..] }));
     }
     let mut said = json!({ "chunks": out, "next": end, "end": end, "dropped": first > wanted });
-    if cursor {
+    if let Some(back) = cursor {
         let start = given_from.unwrap_or(end);
         said["start"] = json!(start);
         said["truncated"] = json!(start > 0);
         said["more_earlier"] = json!(start > first);
         if start > first {
-            let earlier = start.saturating_sub(most as u64).max(first);
+            let earlier = start.saturating_sub(back as u64).max(first);
             said["note"] = json!(format!("The newest {} of {end} bytes. Earlier: after={earlier} (then its next), or after=0 with from=\"head\" from the start.", end - start));
         }
     }
@@ -594,7 +729,12 @@ fn grep_lines<'a>(chunks: impl IntoIterator<Item = (u64, JobStream, &'a str)>, e
             line_start = line_at;
         }
     }
-    let most = query.max_bytes;
+    // Whole lines are taken below, so the caps alone count here.
+    let most = match from {
+        _ if !query.bounded => query.max_bytes,
+        JobOutputFrom::Head => bounded_front(lines.iter().map(|line| (line.stream, line.text)), query.max_bytes).chars,
+        JobOutputFrom::Tail => bounded_back(lines.iter().rev().map(|line| (line.stream, line.text)), query.max_bytes).chars,
+    };
     let mut given = 0usize;
     let mut truncated = false;
     let mut taken: Vec<(JobStream, &str)> = Vec::new();
@@ -1917,7 +2057,7 @@ mod tests {
         read_chunks(chunks.iter().copied(), end, &ask_thread(args).expect("a query"))
     }
 
-    /// A thread reads at most 8 KiB by default and 64 KiB however much it
+    /// A thread reads at most 6 KiB by default and 64 KiB however much it
     /// names (a small cap kept as named); its newest bytes when it names
     /// neither `after` nor `from`, else from the head; a cursor unless it
     /// greps. The member reads exactly as before.
@@ -1945,7 +2085,8 @@ mod tests {
 
         // The member: as `from_args` always read.
         let q = ask(json!({})).unwrap();
-        assert_eq!((q.max_bytes, q.from, q.after, q.cursor), (READ_MOST, JobOutputFrom::Head, 0, false));
+        assert_eq!((q.max_bytes, q.from, q.after, q.cursor, q.bounded), (READ_MOST, JobOutputFrom::Head, 0, false, false));
+        assert!(ask_thread(json!({ "after": 0 })).unwrap().bounded && !ask_thread(json!({ "max_bytes": 6_144 })).unwrap().bounded, "only where no `max_bytes` is named");
         let q = ask(json!({ "max_bytes": 300, "from": "tail" })).unwrap();
         assert_eq!((q.max_bytes, q.from, q.cursor), (300, JobOutputFrom::Tail, false));
         assert_eq!(ask(json!({ "max_bytes": u32::MAX })).unwrap().max_bytes, READ_MOST);
@@ -1994,7 +2135,315 @@ mod tests {
         let big = "x".repeat(AGENT_READ_DEFAULT) + "\n";
         let (chunks, end) = laid(0, &[(JobStream::Stdout, "x first\n"), (JobStream::Stdout, &big)]);
         let grep = read_thread(&chunks, end, json!({ "grep": "x" }));
-        assert_eq!((said(&grep), grep["truncated"].as_bool()), (vec![out(&big[1..])], Some(true)), "the newest that fit in 8 KiB");
+        assert_eq!((said(&grep), grep["truncated"].as_bool()), (vec![out(&big[1..])], Some(true)), "the newest that fit in 6 KiB");
+    }
+
+    /// What a read gave, its texts put together.
+    fn text(read: &Value) -> String {
+        said(read).into_iter().map(|(_, text)| text).collect()
+    }
+
+    /// What `text` takes inside a JSON string.
+    fn escaped(text: &str) -> usize {
+        serde_json::to_string(text).unwrap().len() - 2
+    }
+
+    /// `read` with its `note` left out, and the note.
+    fn unnoted(mut read: Value) -> (Value, Option<String>) {
+        let note = read.as_object_mut().unwrap().remove("note").map(|note| note.as_str().unwrap().to_owned());
+        (read, note)
+    }
+
+    const HEAD_NOTE: &str = "thread default 6144 B: continue with `next`, narrow with `grep`, or pass `max_bytes` (up to 65536)";
+    const TAIL_NOTE: &str = "thread default 6144 B: narrow with `grep`, or pass `max_bytes` (up to 65536)";
+
+    /// The whole note of a default tail that gave the last `given` of `end`
+    /// bytes, more than the default's worth kept before them.
+    fn tail_note(end: u64, given: u64) -> String {
+        format!("The newest {given} of {end} bytes. Earlier: after={} (then its next), or after=0 with from=\"head\" from the start. {TAIL_NOTE}", end - given - 6_144)
+    }
+
+    /// About `bytes` of numbered lines, some coloured and quoted, in pieces
+    /// that end anywhere, on both streams.
+    fn noisy(bytes: usize) -> Vec<(JobStream, String)> {
+        let mut whole = String::new();
+        let mut n = 0;
+        while whole.len() < bytes {
+            n += 1;
+            whole.push_str(&match n % 4 {
+                0 => format!("\u{1b}[31merror\u{1b}[0m: \"é{n}\"\t{}\n", "x".repeat(n % 97)),
+                1 => format!("line {n} {}\r\n", "✓".repeat(n % 31)),
+                _ => format!("line {n}\n"),
+            });
+        }
+        let mut pieces = Vec::new();
+        let mut rest = whole.as_str();
+        while !rest.is_empty() {
+            let (piece, left) = rest.split_at(ceil_char(rest, 700 + pieces.len() % 13 * 91));
+            pieces.push((if pieces.len() % 5 == 4 { JobStream::Stderr } else { JobStream::Stdout }, piece.to_owned()));
+            rest = left;
+        }
+        pieces
+    }
+
+    /// 100 KB read on the thread's default from `next` to `next` comes back
+    /// byte for byte, each page within both caps, ending a line, and saying
+    /// how to read on until the last.
+    #[test]
+    fn a_threads_default_pages_a_long_output_whole() {
+        let pieces = noisy(100 * 1024);
+        let pieces: Vec<(JobStream, &str)> = pieces.iter().map(|(stream, text)| (*stream, text.as_str())).collect();
+        let (chunks, end) = laid(0, &pieces);
+        let whole: String = pieces.iter().map(|(_, text)| *text).collect();
+        let (mut after, mut read, mut pages) = (0u64, String::new(), 0);
+        while after < end {
+            let page = read_thread(&chunks, end, json!({ "after": after }));
+            let given = text(&page);
+            assert!(!given.is_empty() && given.len() <= AGENT_READ_DEFAULT && escaped(&given) <= AGENT_READ_ESCAPED, "{} B", given.len());
+            assert_eq!(page["next"], after + given.len() as u64, "no gap");
+            // The same read as asking for just that many bytes.
+            let (plain, note) = unnoted(page.clone());
+            assert_eq!(plain, read_thread(&chunks, end, json!({ "after": after, "max_bytes": given.len() })));
+            after += given.len() as u64;
+            assert_eq!(note.as_deref(), (after < end).then_some(HEAD_NOTE));
+            assert!(given.ends_with('\n'), "a line's end");
+            read.push_str(&given);
+            pages += 1;
+        }
+        assert_eq!(read, whole);
+        assert!((17..40).contains(&pages), "{pages} pages");
+    }
+
+    /// The default tail is the newest lines that fit both caps, its note
+    /// saying how to read a whole default's worth before them and never
+    /// `next`; asked for by `max_bytes` it is the same but for that note.
+    #[test]
+    fn a_threads_default_tail_starts_a_line_and_says_how_to_read_more() {
+        let pieces = noisy(100 * 1024);
+        let pieces: Vec<(JobStream, &str)> = pieces.iter().map(|(stream, text)| (*stream, text.as_str())).collect();
+        let (chunks, end) = laid(0, &pieces);
+        let whole: String = pieces.iter().map(|(_, text)| *text).collect();
+        let tail = read_thread(&chunks, end, json!({}));
+        let given = text(&tail);
+        assert!(whole.ends_with(&given) && given.len() <= AGENT_READ_DEFAULT && escaped(&given) <= AGENT_READ_ESCAPED);
+        assert!(whole[..whole.len() - given.len()].ends_with('\n'), "it starts a line");
+        assert_eq!((tail["next"].as_u64(), tail["start"].as_u64()), (Some(end), Some(end - given.len() as u64)));
+        let (plain, note) = unnoted(tail);
+        let (asked, _) = unnoted(read_thread(&chunks, end, json!({ "max_bytes": given.len() })));
+        assert_eq!(plain, asked);
+        assert_eq!(note.unwrap(), tail_note(end, given.len() as u64));
+        // One more line would have passed a cap.
+        let before = whole[..whole.len() - given.len() - 1].rfind('\n').unwrap() + 1;
+        let longer = &whole[before..];
+        assert!(longer.len() > AGENT_READ_DEFAULT || escaped(longer) + plain["chunks"].as_array().unwrap().len() * PIECE_ESCAPED > AGENT_READ_ESCAPED);
+    }
+
+    /// A line past the cap before a short last one is given in part, never
+    /// left out for starting a line; a line's start is taken only where it
+    /// keeps at least half of what fits. Reading from where the note says
+    /// gives the whole default's worth before the tail.
+    #[test]
+    fn a_threads_default_tail_never_shrinks_to_a_short_last_line() {
+        for last in ["HTTP 200\n", "HTTP 200", "note: run with `RUST_BACKTRACE=1`\n\n\ntest result: FAILED\n"] {
+            let whole = format!("{}\n{last}", "j".repeat(20_000));
+            let (chunks, end) = laid(0, &[(JobStream::Stdout, &whole)]);
+            let tail = read_thread(&chunks, end, json!({}));
+            assert_eq!((text(&tail).as_str(), tail["start"].as_u64()), (&whole[whole.len() - 6_144..], Some(end - 6_144)), "{last:?}");
+            assert_eq!(tail["note"].as_str(), Some(tail_note(end, 6_144).as_str()));
+            let earlier = read_thread(&chunks, end, json!({ "after": end - 2 * 6_144 }));
+            assert_eq!((text(&earlier).len(), earlier["next"].as_u64()), (6_144, Some(end - 6_144)));
+        }
+        // Lines of one length after the long one: half the window, then a
+        // byte less than half.
+        for (kept, given) in [(3_072, 3_072), (3_071, 6_144)] {
+            let whole = format!("{}\n{}\n", "j".repeat(20_000), "s".repeat(kept - 1));
+            let (chunks, end) = laid(0, &[(JobStream::Stdout, &whole)]);
+            let tail = read_thread(&chunks, end, json!({}));
+            assert_eq!(text(&tail).len(), given, "{kept}");
+            assert_eq!(tail["note"].as_str(), Some(tail_note(end, given as u64).as_str()), "back by the default, not by what was given");
+        }
+        // Half of what fits, not of the byte cap: 1,365 control bytes do.
+        let whole = format!("{}\n{}", "\u{1b}".repeat(5_000), "\u{1b}".repeat(700));
+        let (chunks, end) = laid(0, &[(JobStream::Stdout, &whole)]);
+        assert_eq!(text(&read_thread(&chunks, end, json!({}))), "\u{1b}".repeat(700));
+        // From the head, a line's end wherever there is one.
+        let whole = format!("short\n{}", "j".repeat(20_000));
+        let (chunks, end) = laid(0, &[(JobStream::Stdout, &whole)]);
+        assert_eq!(text(&read_thread(&chunks, end, json!({ "after": 0 }))), "short\n");
+    }
+
+    /// Output that came in many small pieces: one stream's in a row are one
+    /// to a thread, and each that is left counts, so its default answer
+    /// stays small whichever end it is read from; the member's is as kept.
+    #[test]
+    fn many_small_pieces_keep_a_threads_default_answer_small() {
+        for stream in ["stdout", "stderr"] {
+            assert_eq!(format!(",{}", json!({ "stream": stream, "text": "" })).len(), PIECE_ESCAPED);
+        }
+        let build: Vec<String> = (0..400).map(|n| format!("   Compiling some-crate-{n:03} v1.0.{n}\n")).collect();
+        let poll: Vec<String> = (0..900).map(|n| format!("still waiting {n:02}\n")).collect();
+        let dots = vec![".".to_owned(); 9_000];
+        for (what, lines) in [("build", &build), ("poll", &poll), ("dots", &dots)] {
+            for (every, by) in [("one stream", 0), ("by turns", 2), ("now and then", 7)] {
+                let pieces: Vec<(JobStream, &str)> = lines.iter().enumerate().map(|(n, line)| (if by > 0 && n % by == 1 { JobStream::Stderr } else { JobStream::Stdout }, line.as_str())).collect();
+                let (chunks, end) = laid(0, &pieces);
+                let whole: String = lines.concat();
+                for asked in [json!({}), json!({ "after": 0 }), json!({ "grep": "i|\\.", "regex": true }), json!({ "grep": "i|\\.", "regex": true, "after": 0 })] {
+                    let answer = read_thread(&chunks, end, asked.clone());
+                    let sent = answer.to_string();
+                    eprintln!("WAVE20B {what}, {every}, {asked}: {} B in {} pieces, {} B, {} B as sent", text(&answer).len(), said(&answer).len(), sent.len(), json!(sent).to_string().len());
+                    assert!(sent.len() < 10_000, "{what}, {every}, {asked}: {} B", sent.len());
+                    assert!(answer["note"].is_string());
+                    if every == "one stream" && asked.get("grep").is_none() {
+                        assert_eq!(said(&answer).len(), 1, "{what}, {asked}");
+                    }
+                }
+                // Paged, whole; no two pieces of one stream in a row.
+                let (mut after, mut read_on) = (0u64, String::new());
+                while after < end {
+                    let page = read_thread(&chunks, end, json!({ "after": after }));
+                    assert!(page.to_string().len() < 10_000);
+                    assert!(said(&page).windows(2).all(|two| two[0].0 != two[1].0), "{what}, {every}");
+                    assert!(page["next"].as_u64().unwrap() > after, "it gets somewhere");
+                    after = page["next"].as_u64().unwrap();
+                    read_on.push_str(&text(&page));
+                }
+                assert_eq!(read_on, whole);
+                // The member's: each piece as it came.
+                assert_eq!(said(&read(&chunks, end, json!({}))).len(), pieces.len());
+                assert_eq!(said(&read(&chunks, end, json!({ "from": "tail" }))).len(), pieces.len());
+            }
+        }
+    }
+
+    /// An explicit `max_bytes` is neither guarded, cut to lines nor told of
+    /// the default; asking for the default's own bytes gives the default
+    /// but for its note; the member's read, and an output that fits, are as
+    /// they were.
+    #[test]
+    fn an_explicit_cap_the_member_and_a_short_output_read_as_before() {
+        let lines = "0123456789abcde\n".repeat(1024);
+        let (chunks, end) = laid(0, &[(JobStream::Stdout, &lines)]);
+        let whole = read_thread(&chunks, end, json!({ "from": "head", "max_bytes": 262_144 }));
+        assert_eq!((text(&whole) == lines, whole.get("note")), (true, None));
+        for asked in [json!({ "from": "head" }), json!({ "grep": "0", "from": "head" }), json!({ "grep": "0" })] {
+            let mut explicit = asked.clone();
+            explicit["max_bytes"] = json!(6_144);
+            let (plain, note) = unnoted(read_thread(&chunks, end, asked.clone()));
+            assert_eq!(plain, read_thread(&chunks, end, explicit), "{asked}");
+            assert_eq!(note.as_deref(), Some(if asked.get("from").is_some() { HEAD_NOTE } else { TAIL_NOTE }), "{asked}");
+        }
+        // Control bytes, an unfinished line: an explicit cap gives them all.
+        let esc = "\u{1b}".repeat(6_144) + "x";
+        let (chunks, end) = laid(0, &[(JobStream::Stdout, &esc)]);
+        let asked = read_thread(&chunks, end, json!({ "after": 0, "max_bytes": 6_144 }));
+        assert_eq!((text(&asked).len(), asked.get("note")), (6_144, None));
+
+        // The member: whole, to `READ_MOST`, no note, no guard.
+        let big = "\u{1b}[0m x\n".repeat(40_000);
+        let (chunks, end) = laid(0, &[(JobStream::Stdout, &big)]);
+        let all = read(&chunks, end, json!({}));
+        assert_eq!(all, json!({ "chunks": [{ "stream": "stdout", "text": &big[..READ_MOST] }], "next": READ_MOST, "end": end, "dropped": false }));
+
+        // Fits both caps to the byte: whole, no note, whatever is asked.
+        let fits = "a".repeat(6_143) + "\n";
+        let quotes = "\"".repeat(4_096);
+        for short in [fits.as_str(), quotes.as_str(), "", "no line end"] {
+            let (chunks, end) = laid(0, &[(JobStream::Stdout, short)]);
+            let head = read_thread(&chunks, end, json!({ "after": 0 }));
+            assert_eq!(head, json!({ "chunks": if short.is_empty() { json!([]) } else { json!([{ "stream": "stdout", "text": short }]) }, "next": end, "end": end, "dropped": false, "more": false, "remaining_bytes": 0, "truncated": false }));
+            for asked in [json!({}), json!({ "after": 0 }), json!({ "grep": "a" }), json!({ "grep": "a", "after": 0 })] {
+                let mut explicit = asked.clone();
+                explicit["max_bytes"] = json!(8_192);
+                assert_eq!(read_thread(&chunks, end, asked), read_thread(&chunks, end, explicit));
+            }
+        }
+        // One byte more escaped than fits is cut.
+        let (chunks, end) = laid(0, &[(JobStream::Stdout, &quotes), (JobStream::Stdout, "a")]);
+        let cut = read_thread(&chunks, end, json!({ "after": 0 }));
+        assert_eq!((cut["next"].as_u64(), cut["note"].as_str()), (Some(4_096), Some(HEAD_NOTE)));
+    }
+
+    /// Bytes JSON writes in six each keep the whole answer small, whichever
+    /// end it is read from and through a `grep`.
+    #[test]
+    fn control_bytes_keep_a_threads_default_answer_small() {
+        let esc = "\u{1b}".repeat(6_144);
+        let (chunks, end) = laid(0, &[(JobStream::Stdout, &esc)]);
+        for asked in [json!({}), json!({ "after": 0 }), json!({ "grep": "\u{1b}" }), json!({ "grep": "\u{1b}", "after": 0 })] {
+            let answer = read_thread(&chunks, end, asked.clone());
+            assert_eq!(text(&answer).len(), AGENT_READ_ESCAPED / 6, "{asked}");
+            assert!(answer.to_string().len() < 10_000, "{asked}: {} B", answer.to_string().len());
+            assert!(answer["note"].as_str().is_some_and(|note| note.ends_with("(up to 65536)")), "{asked}");
+        }
+        for c in (0..=0x7f_u8).map(char::from).chain(['é', '✓', '\u{2028}', '🦀']) {
+            assert!(escaped(&c.to_string()) <= escaped_len(c), "{c:?}");
+        }
+    }
+
+    /// A line past the cap with no end in reach, and a character astride
+    /// it, are cut between characters, and reading on gives the rest.
+    #[test]
+    fn a_threads_default_reads_on_through_a_line_with_no_end() {
+        let one_line = "x".repeat(50 * 1024);
+        let wide = format!("a{}", "é".repeat(20_000));
+        let crab = format!("{}🦀{}", "a".repeat(AGENT_READ_DEFAULT - 1), "b".repeat(9_000));
+        for whole in [&one_line, &wide, &crab] {
+            let (chunks, end) = laid(0, &[(JobStream::Stdout, whole)]);
+            for grep in [None, Some("a|x|é")] {
+                let (mut after, mut read) = (0u64, String::new());
+                while after < end {
+                    let mut asked = json!({ "after": after });
+                    if let Some(grep) = grep {
+                        asked["grep"] = json!(grep);
+                        asked["regex"] = json!(true);
+                    }
+                    let page = read_thread(&chunks, end, asked);
+                    let given = text(&page);
+                    assert!(!given.is_empty() && given.len() <= AGENT_READ_DEFAULT);
+                    assert!(page["next"].as_u64().unwrap() > after, "it gets somewhere");
+                    after = page["next"].as_u64().unwrap();
+                    read.push_str(&given);
+                }
+                assert_eq!(&read, whole);
+            }
+            let tail = text(&read_thread(&chunks, end, json!({})));
+            assert!(whole.ends_with(&tail) && (AGENT_READ_DEFAULT - 3..=AGENT_READ_DEFAULT).contains(&tail.len()), "{} B", tail.len());
+        }
+        // Its only line's end the last byte: the newest of it all the same.
+        let ended = one_line.clone() + "\n";
+        let (chunks, end) = laid(0, &[(JobStream::Stdout, &ended)]);
+        assert_eq!(text(&read_thread(&chunks, end, json!({}))).len(), AGENT_READ_DEFAULT);
+    }
+
+    /// A `grep` past the default gives whole lines, from either end, with
+    /// that end's note; one that finds nothing says none.
+    #[test]
+    fn a_threads_default_grep_gives_whole_lines_and_a_note_only_when_cut() {
+        let log: String = (0..2_000).map(|n| format!("{} {n} \u{1b}[31m\"{}\"\n", if n % 2 == 0 { "error" } else { "fine" }, "é".repeat(n % 23))).collect();
+        let (chunks, end) = laid(0, &[(JobStream::Stdout, &log)]);
+        let matching: String = log.split_inclusive('\n').filter(|line| line.contains("error")).collect();
+        let (mut after, mut read) = (0u64, String::new());
+        loop {
+            let page = read_thread(&chunks, end, json!({ "grep": "error", "after": after }));
+            let given = text(&page);
+            assert!(given.ends_with('\n') && given.len() <= AGENT_READ_DEFAULT && escaped(&given) <= AGENT_READ_ESCAPED);
+            read.push_str(&given);
+            after = page["next"].as_u64().unwrap();
+            assert_eq!(page["note"].as_str(), page["truncated"].as_bool().unwrap().then_some(HEAD_NOTE));
+            if page["truncated"] == false {
+                break;
+            }
+        }
+        assert_eq!(read, matching);
+        let tail = read_thread(&chunks, end, json!({ "grep": "error" }));
+        let given = text(&tail);
+        assert!(matching.ends_with(&given) && given.starts_with("error") && escaped(&given) <= AGENT_READ_ESCAPED, "whole lines");
+        assert_eq!((tail["truncated"].as_bool(), tail["note"].as_str()), (Some(true), Some(TAIL_NOTE)));
+        for asked in [json!({ "grep": "nowhere" }), json!({ "grep": "nowhere", "after": 0 })] {
+            let none = read_thread(&chunks, end, asked);
+            assert_eq!((none["chunks"].as_array().unwrap().len(), none["truncated"].as_bool(), none.get("note")), (0, Some(false), None));
+        }
     }
 
     /// The store reads a thread's query as memory does.

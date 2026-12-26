@@ -7,7 +7,7 @@ Audited 2026-12-17. Live checks ran in a clean cloud sandbox: install with the m
 | Upstream | https://github.com/chigwell/telegram-mcp |
 | License | `Apache-2.0` (its `LICENSE` and the installed package's metadata) |
 | Program | `telegram-mcp` (open_source_mcp, runtime `stdio_mcp`), Telethon over MTProto |
-| Pin | `uv`, `telegram-mcp` 3.5.33, built from commit `36a598f5abd11036e186bf04ba63a2981d9874d1` of `https://github.com/chigwell/telegram-mcp.git` (tag `v3.5.33`), `allow_scripts: true`, `no_auto_update: true` |
+| Pin | `uv`, `telegram-mcp` 3.5.33, built from commit `36a598f5abd11036e186bf04ba63a2981d9874d1` of `https://github.com/chigwell/telegram-mcp.git` (tag `v3.5.33`), `allow_scripts: true`, `no_auto_update: true`, with `python-socks==3.2.2` beside it |
 | Auth | Two ways in. `telegram_login` (first): `qr_code` with `telegram_auth`, the node's own sign-in by a QR or a phone number and code, on Pill's own Telegram app: it asks for nothing. `session_string` (and every profile from before, `auth.legacy_provider`): `api_key_guided`, API ID (field), API hash and session string (secrets). Setup check for both: `get_me` held to `{ "type": "user" }` |
 | Category | `everyday_personal` / `messaging` |
 
@@ -17,7 +17,8 @@ The owner's rule for this integration (2026-12-22): *"As long as we never get ac
 
 ### No Pill server in the sign-in or the data path
 
-- Every MTProto connection (the QR token, the phone code, the cloud password's SRP check, `get_me`, and every MCP tool call) is opened by a process on the member's own machine, straight to Telegram's data centres. There is no Pill server, relay or proxy in between, and nothing in the driver or the server names one: Telethon is given no `proxy` and no `connection`.
+- Every MTProto connection (the QR token, the phone code, the cloud password's SRP check, `get_me`, and every MCP tool call) is opened by a process on the member's own machine, straight to Telegram's data centres. There is no Pill server or relay in between, and nothing in the driver or the manifest names one. The sign-in's Telethon is given no `proxy` and no `connection`.
+- A session held in the machine's own sandbox goes through one local hop: the node's own proxy, on that machine's loopback, made for that run alone. It opens a plain tunnel to Telegram's published addresses and passes the encrypted bytes on as they are (see "Network"). It is part of the member's own node, not a server of Pill's, and holds no key to what it carries.
 - What the member types to sign in (phone number, code, cloud password) goes from their screen to their own hub, then to their own machine, and is handed to the sign-in on stdin. The hub checks its size and shape, passes it on and drops it: never recorded, logged, kept for a replay, or said back in an answer or an error (`integration.owner_step_input`).
 - An API hash and a session string pasted the other way take the path of every integration's secrets (`integration.profile_secret_set`): through the hub once, unrecorded, to be sealed on the member's machine. No sign-in is given them.
 - With the optional `pill.link` remote relay on, the line between a screen and the member's own hub crosses that relay as ciphertext, under keys the relay never sees (`SECURITY.md`, Remote relay). Telegram's own traffic never crosses it.
@@ -70,6 +71,31 @@ The app draws the sign-in only where the hub says so, so an app newer than its h
 
 Tested with a stand-in Telethon, never a real account: the driver alone (`telegram_auth/driver_test.py`), the node running it whole (`telegram_auth/tests.rs`), the hub (`integrations_proxy.rs`), and page, hub and node together (`client/app/test/integrations-telegram-signin-e2e.test.mjs`). They look for every typed value and the session in each file the hub, the node and the device keep.
 
+## Network: Telegram's own addresses, and nothing else
+
+Telethon dials Telegram's data centres by IP address, not by host name, and MTProto is not TLS. So `permissions` names no host (`permissions.network` is absent) and lists address ranges in `permissions.network_cidrs`: the 14 that Telegram publishes at https://core.telegram.org/resources/cidr.txt, copied whole on 2026-12-25.
+
+| IPv4 | IPv6 |
+|---|---|
+| `91.108.56.0/22` | `2001:b28:f23d::/48` |
+| `91.108.4.0/22` | `2001:b28:f23f::/48` |
+| `91.108.8.0/22` | `2001:67c:4e8::/48` |
+| `91.108.16.0/22` | `2001:b28:f23c::/48` |
+| `91.108.12.0/22` | `2a0a:f280::/32` |
+| `149.154.160.0/20` | |
+| `91.105.192.0/23` | |
+| `91.108.20.0/22` | |
+| `185.76.151.0/24` | |
+
+A session the machine holds in its own sandbox has no network but the node's proxy on the loopback:
+
+- **How it gets there.** The node sets `TELEGRAM_PROXY_TYPE=http`, `TELEGRAM_PROXY_HOST=127.0.0.1`, `TELEGRAM_PROXY_PORT` and `TELEGRAM_PROXY_RDNS=0` (with `TELEGRAM_PROXY_USERNAME` and `TELEGRAM_PROXY_PASSWORD` where the proxy asks for them), which upstream reads in `telegram_mcp/runtime.py` (`_build_proxy_for_label`) and hands to Telethon. Upstream takes a second set per account, by suffix (`TELEGRAM_PROXY_TYPE_<LABEL>`). The node clears every `TELEGRAM_PROXY_*` first, and no manifest, profile or secret may name one, so nothing points the server at another proxy or an MTProxy.
+- **What the proxy opens.** `CONNECT` on port 443 to an address inside one of the ranges, dialed as given with no name looked up, then the bytes both ways. An address outside them, another port, a private or loopback address, an IPv4 address written as IPv6, a host name, and any plain `http://` or whole `https://` request are refused.
+- **What it adds: `python-socks==3.2.2`** (`install.with`). Telethon speaks to a proxy through it, and upstream refuses a proxy without it (its own `proxy` extra). Apache-2.0, pure Python, no dependencies on Python 3.12, no known advisory. Its `CONNECT` puts an IPv6 address in brackets.
+  - Wheel `python_socks-3.2.2-py3-none-any.whl`, SHA-256 `e0d464617bc24fb9511cf668ce67ea87efdcfec19d60ac149ad301065058f443`. The hash is recorded here so an audit can check the published file against it. It is not enforced when Pill installs: uv's `--with` pins the exact version, not a hash.
+
+Not run against a real account yet: the proxy is tested with a stand-in for a data centre that speaks bytes that are not TLS.
+
 ## Why a git source
 
 PyPI's `telegram-mcp` is an unrelated project (0.6.3, another author). Upstream never published there. Its own `telegram_mcp/install_guard.py` refuses to start unless the installer recorded a direct git or file source (PEP 610 `direct_url.json` with `vcs_info`). So this integration needed commit-pinned git sources in Pill's `uv` installer (`install.git_url` + `install.git_rev`):
@@ -80,7 +106,7 @@ PyPI's `telegram-mcp` is an unrelated project (0.6.3, another author). Upstream 
 - `allow_scripts` must be `true`: uv builds the checkout, so the install can never claim to be wheels-only.
 - Built-ins only: a custom manifest is refused by the schema, the Rust validator, `build_manifest_install_plan` and the hub's `plan_install`.
 
-Pill installs it with `uv tool install --no-cache --constraints <install_dir>/constraints.txt 'telegram-mcp @ git+https://github.com/chigwell/telegram-mcp.git@36a598f5abd11036e186bf04ba63a2981d9874d1'` and checks it with `uv tool list`, as `installer.rs` plans.
+Pill installs it with `uv tool install --no-cache --python 3.12 --constraints <install_dir>/constraints.txt --with python-socks==3.2.2 'telegram-mcp @ git+https://github.com/chigwell/telegram-mcp.git@36a598f5abd11036e186bf04ba63a2981d9874d1'` and checks it with `uv tool list`, as `installer.rs` plans.
 
 ### Dependency bounds and platforms
 
@@ -98,7 +124,7 @@ Upstream's own requirements have floors but no ceilings (`telethon>=1.45.0`, `mc
 | `aarch64-unknown-linux-gnu` (Linux arm64) | resolves, 45 packages; every other pin a wheel |
 | `x86_64-pc-windows-msvc` (Windows x86_64) | resolves, 47 packages; every other pin a wheel |
 
-Everywhere: `telethon` 1.46.0, `mcp` 1.30.0, `python-dotenv` 1.2.4, `cryptography` 51.0.1. The live install on Linux x86_64 with the same constraints file installed 45 packages and built only `telegram-mcp` and `pyaes`.
+Everywhere: `telethon` 1.46.0, `mcp` 1.30.0, `python-dotenv` 1.2.4, `cryptography` 51.0.1. The live install on Linux x86_64 with the same constraints file installed 45 packages and built only `telegram-mcp` and `pyaes`. These counts are from before `python-socks` was installed beside it, which adds one pure-Python wheel on every platform.
 
 ## Provenance
 
@@ -222,7 +248,8 @@ Also: the server holds no listening socket, and no feed file is written at start
 - **No real account has signed in in-app.** The driver, run from the pinned install with the real Telethon, has reached Telegram with a made-up app and been refused, in both modes; every step after that is tested against a stand-in for Telethon. A live sign-in by QR and by phone, with and without a cloud password, is still to be run on a real account: public releases offer the sign-in without it, by the owner's waiver of 2026-12-24 (above), and it is to be run after launch and its date and result written here.
 - **A pasted session string takes a terminal.** The member runs upstream's `telegram-mcp-generate-session --qr` once with `uvx` (the third setup step, pinned to the same commit). Only the `session_string` way needs it.
 - **Shared logs.** `mcp_errors.log` and `telegram_audit.log` sit in the install folder, shared by a machine's profiles (see "Telemetry, updates and local files").
-- **No host list.** `permissions` is omitted. Telegram's data centres are reached by IP address over MTProto, not by host names a `permissions.network` list could name. So a session the hub holds from elsewhere (`mcp_confined`: the OS's sandbox behind an egress proxy that opens only named hosts) has no way to Telegram; only a session run on the machine that keeps the profile does. The setup check runs unconfined, so it passes either way.
+- **Addresses, not names.** Telegram's data centres are reached by IP address over MTProto, so a held session is bound to Telegram's published ranges (see "Network"), not to host names, and the proxy cannot tell MTProto from anything else sent to those addresses. It goes through the node's own proxy on the machine's loopback, by `CONNECT` on port 443 alone, with no Pill server or relay in the path. If Telegram moves to addresses outside the list, a held session cannot reach them until the list is updated here. The setup check runs unconfined, so it passes either way.
+- **Nothing outside the ranges, and no port but 443.** Were Telegram to send a client to an address outside its published ranges (for a file kept on a CDN, say) or to another port, a held session could not follow. Not seen, and not tested.
 - **Only Linux x86_64 was run end to end.** The 5-platform matrix above shows the pin and its constraints resolve on macOS (arm64, x86_64), Linux (x86_64, arm64) and Windows, with every dependency but pure-Python `pyaes` as a wheel, which is what `os_support` rests on. The exception is Intel Macs: `cryptography>=50` has no wheel there, so the install would try a source build that needs Rust (a tip says so).
 - **Git is needed to install.** uv fetches the pinned commit with the machine's own `git`, so the node needs it on its `PATH`: Command Line Tools on a Mac (`xcode-select --install`; without them, `/usr/bin/git` opens Apple's install dialog and the install fails), the `git` package on Linux, Git for Windows on Windows. `setup_note` and a tip say so.
 - **One process per session.** Upstream's `singleton.py` takes an exclusive per-session lock (`$HOME/.local/state/telegram-mcp/locks`, 20 s grace). A second server on the same session on the same machine, such as a second thread or a Connect check while a thread holds it, waits 20 s and then exits; `TELEGRAM_SESSION_LOCK=shared` cannot be set, since it is not an opt-out value. Telegram itself may end a session it sees from two IP addresses at once, so one session string belongs on one machine. A tip and a safety note say so.
@@ -234,4 +261,4 @@ Also: the server holds no listening socket, and no feed file is written at start
 - No webhooks: no triggers, no listener (stdio only, transport flags and prefixes blocked), `permissions.public_webhook` absent.
 - No TLS downgrades: no `*_VERIFY_SSL`, `*_INSECURE` or CA-override variable is set.
 - No artificial fences: the safety notes ask for care on sends, deletes and group changes, and nothing else.
-- `POLICIES['dev.pill.telegram']` in `audit-integrations.mjs` fails the audit if any of the above changes: the git pin, the program, the empty args, the four overrides (and `TELEGRAM_SERVER_ROOTS_ONLY` unset), every blocked flag and prefix, the two ways in and what each asks for, `auth.legacy_provider`, the setup check, the tier list, or an API ID or hash written into the manifest.
+- `POLICIES['dev.pill.telegram']` in `audit-integrations.mjs` fails the audit if any of the above changes: the git pin, `python-socks==3.2.2` beside it, the 14 address ranges and no host, the program, the empty args, the four overrides (and `TELEGRAM_SERVER_ROOTS_ONLY` unset), every blocked flag and prefix, the two ways in and what each asks for, `auth.legacy_provider`, the setup check, the tier list, or an API ID or hash written into the manifest.

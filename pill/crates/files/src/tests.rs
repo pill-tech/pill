@@ -2209,3 +2209,95 @@ fn a_search_held_to_folders_stays_in_them_and_keeps_the_walls() {
     assert!(whole.contains(&"other/secret-plan.txt".to_owned()) && !whole.iter().any(|path| path.contains(WALL_SEALED)), "{whole:?}");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// A file a name search came to, swapped since for a link or a pipe: never
+/// followed, nor waited on, nor said.
+#[cfg(unix)]
+#[test]
+fn a_name_search_follows_no_link_and_waits_on_no_pipe() {
+    let root = std::env::temp_dir().join(format!("pill-look-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("plain.txt"), "x").unwrap();
+    std::os::unix::fs::symlink(root.join("plain.txt"), root.join("link.txt")).unwrap();
+    let pipe = std::ffi::CString::new(root.join("pipe.txt").to_str().unwrap()).unwrap();
+    // SAFETY: a path in a live C string.
+    assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+    let looked = root.clone();
+    let (said, heard) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let parents = std::sync::Mutex::new(Vec::new());
+        let look = Look { walls: None, passed: &|_, _| false, glob: None, context: 0, parents: &parents };
+        let _ = said.send(["plain.txt", "link.txt", "pipe.txt", "gone.txt"].map(|name| look.readable(&looked.join(name))));
+    });
+    assert_eq!(heard.recv_timeout(std::time::Duration::from_secs(20)).expect("a pipe is waited on"), [true, false, false, false]);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Where more of a kind are kept than are looked at, a file with another name
+/// is refused for that, and said so; one with none is changed as any other.
+#[cfg(unix)]
+#[test]
+fn a_change_of_a_file_that_cannot_be_told_apart_says_why() {
+    let (root, home, mut walls) = host_home("unsure-change");
+    walls.host.most = 1;
+    let (one, two) = (root.join("one.js"), root.join("two.js"));
+    std::fs::write(&one, "x").unwrap();
+    let stat = |path: &Path, walls: &Walls| write::stat_target(&write::target_unrestricted(&text(path)).unwrap().walled(Arc::new(walls.clone())));
+    assert!(stat(&one, &walls).is_ok());
+    std::fs::hard_link(&one, &two).unwrap();
+    let why = stat(&one, &walls).unwrap_err().to_string();
+    assert!(why.contains("hard link") && !why.contains("holds keys"), "{why}");
+    let all = Walls::of(&root.join("data"), &[]).with_home(&home);
+    assert!(stat(&one, &all).is_ok());
+    let key = root.join("key");
+    std::fs::hard_link(home.join(".aws/credentials"), &key).unwrap();
+    assert!(stat(&key, &all).unwrap_err().to_string().contains("holds keys"));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A sign-in in a thread's harness's home is known however many threads there
+/// are, and however much lies above it in others' homes: each has a count of
+/// its own, a thread's own homes a large one, looked at first.
+#[cfg(unix)]
+#[test]
+fn a_sign_in_is_known_on_a_machine_of_many_threads() {
+    let root = tree("many-threads", &[]);
+    let (threads, apart, work) = (at(&root, "data/threads"), at(&root, "data/codex-overlays"), root.join("work"));
+    std::fs::create_dir_all(&work).unwrap();
+    let id = |n: usize| format!("thr_01JD{n:022}");
+    // Most homes hold nothing.
+    const THREADS: usize = 4_000;
+    for n in 0..THREADS {
+        std::fs::create_dir_all(at(&threads, &format!("{}/{THREAD_OVERLAYS}/a/b", id(n)))).unwrap();
+    }
+    // Two hold more near the top than is looked at in another thread's: the
+    // first that is read, and the caller's own.
+    let first = std::fs::read_dir(&threads).unwrap().next().unwrap().unwrap().path();
+    for home in [first.join(THREAD_OVERLAYS), at(&threads, &format!("{}/{THREAD_OVERLAYS}", id(7)))] {
+        for n in 0..OVERLAYS_SEEN_MOST + 10 {
+            std::fs::write(home.join(format!("skill-{n}")), "").unwrap();
+        }
+    }
+    // A sign-in below all of that in the caller's own, and in others.
+    let mut signed_in = vec![at(&threads, &format!("{}/{THREAD_OVERLAYS}/a/b/auth.json", id(7)))];
+    for n in [1, THREADS / 2, THREADS - 1] {
+        signed_in.push(at(&threads, &format!("{}/{THREAD_OVERLAYS}/a/b/auth.json", id(n))));
+        signed_in.push(at(&apart, &format!("{}/codex-account/auth.json", id(n))));
+    }
+    signed_in.retain(|file| !file.starts_with(&first) || first.ends_with(id(7)));
+    let walls = Walls::of(&root.join("data"), &[id(7)]).with_nested(Vec::new(), Vec::new(), vec![threads.clone()], vec![apart.clone()], true);
+    for (n, file) in signed_in.iter().enumerate() {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "sign-in").unwrap();
+        std::fs::hard_link(file, work.join(format!("link-{n}"))).unwrap();
+    }
+    for (n, file) in signed_in.iter().enumerate() {
+        assert_eq!(walls.keeps(&std::fs::File::open(work.join(format!("link-{n}"))).unwrap()), Some(Kept::Known), "{}", file.display());
+    }
+    // An ordinary file with two names is one all the same.
+    std::fs::write(work.join("one"), "x").unwrap();
+    std::fs::hard_link(work.join("one"), work.join("two")).unwrap();
+    assert_eq!(walls.keeps(&std::fs::File::open(work.join("one")).unwrap()), None);
+    let _ = std::fs::remove_dir_all(&root);
+}

@@ -187,8 +187,8 @@ test("a note's place in the rail: the picture's name gives way, its region never
   assert.match(rail, /<span class="dlv-place-t">/);
   const css = src("deliverables/deliverables.css");
   assert.match(css, /\.dlv-place-n\{flex:0 1 auto;min-width:4ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap\}/);
-  assert.match(css, /\.dlv-place-t\{flex:none;white-space:pre\}/, "never cut; its ` · ` kept, as read and copied");
-  assert.match(rail, /\{row\(\)\.placeParts\.name \? ` · \$\{row\(\)\.placeParts\.token\}` : row\(\)\.placeParts\.token\}/);
+  assert.match(css, /\.dlv-place-t\{flex:none;white-space:pre\}/, "never cut");
+  assert.match(rail, /\{row\(\)\.placeParts\.name \? `, \$\{regionWord\(row\(\)\.placeParts\.token\)\.toLowerCase\(\)\}` : regionWord\(row\(\)\.placeParts\.token\)\}/);
   // One helper for a region's words: the chip's and the rail's never differ (M6).
   assert.match(src("attach/format.ts"), /case "box":[\s\S]{0,160}?return regionToken\(s\);/);
 });

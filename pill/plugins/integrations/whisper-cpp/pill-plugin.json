@@ -148,6 +148,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "summary_line": "whisper.cpp: offline transcription with word timestamps; writes SRT, VTT, TXT, CSV or JSON beside the audio.",
     "recommend_when": "Use for a private, offline transcript or subtitles of 16 kHz WAV audio (convert with FFmpeg first): word-level timing, SRT or VTT captions, JSON for editing, 99 languages. Not for speaker labels or hosted accuracy (ElevenLabs) or cutting silence (Auto-Editor).",

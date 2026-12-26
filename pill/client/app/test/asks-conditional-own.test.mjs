@@ -447,6 +447,92 @@ test("P1-1: an outward draft is edited only while an edit can be saved, and neve
   });
 });
 
+// The card a hub that sends drafts itself draws (NI-W5, `feat:outward_email_cal_drafts`): the same rules as the card
+// above, with its own words: one press saves the edit and sends, and Reset edits drops it.
+test("NI-W5 with P1-1: the redesigned draft card is edited only while an edit can be saved, and never goes without one", { timeout: 300_000 }, async (t) => {
+  const had = process.env.PILL_DEMO_HUB_ENV;
+  process.env.PILL_DEMO_HUB_ENV = J({ ...JSON.parse(had || "{}"), PILL_HUB_FEATURES: "outward_email_cal_drafts" });
+  try {
+    await withApp(t, async (app, thread) => {
+      const draft = { id: "p2", kind: "outward_draft", channel: "email", to: ["dana@example.com"], subject: "The new sign-in", body: "It ships on Friday.", required: false, when: WHEN };
+      const card = (id) => `${part(id, "p2")}?.querySelector('.od-card')`;
+      const fields = (id) => app.run(`${card(id)}.querySelectorAll('input:not([type=hidden]), textarea').length`);
+      const answer = (id) => partOf(app.hub, id, "p2")?.answer?.value;
+      const send = (id) => `[...(${card(id)}?.querySelectorAll('.nip-acts button') ?? [])].find((b) => /^Send/.test(b.textContent.trim()))`;
+      const body = (id) => `${card(id)}?.querySelector('textarea.od-body')`;
+      const edit = async (id, more) => {
+        await app.until(`!!${body(id)}`, 10_000);
+        await app.run(`(() => { const t = ${body(id)}; t.focus(); t.setSelectionRange(t.value.length, t.value.length); return true; })()`);
+        await app.send("Input.insertText", { text: more });
+        await app.until(`!!${btnIn(card(id), "Reset edits")}`, 5_000);
+      };
+      const spec = (id) => partOf(app.hub, id, "p2").spec;
+
+      step("what it waits on would close the ask: read as written, sent as written in one press");
+      const closes = raise(app.hub, thread, "Tell Dana (new card, closes)", [draft]);
+      await open(app, closes);
+      await app.until(`!!${send(closes)}`, 10_000);
+      assert.equal(await fields(closes), 0, "no field an edit would be lost from");
+      await press(app, send(closes));
+      await waitFor("sent", () => answer(closes)?.kind === "yes");
+      assert.deepEqual(partOf(app.hub, closes, "p1").answer.value, { kind: "chosen", options: ["app"] }, "what it waits on went first");
+      assert.equal(spec(closes).body, "It ships on Friday.");
+
+      step("answered already: still read as written, and Not now is taken");
+      const late = raise(app.hub, thread, "Tell Dana (new card, late)", [draft]);
+      assert.ok(cmd(app.hub, "ask.answer", { ask: late, part: "p1", value: { kind: "chosen", options: ["app"] } }).ok !== false);
+      await open(app, late, `${view(late)}?.dataset.state === 'answered' && !!${btnIn(card(late), "Not now")}`);
+      assert.equal(await fields(late), 0);
+      assert.equal(await app.run(`!!${send(late)}`), true, "Send stays");
+      await press(app, btnIn(card(late), "Not now"));
+      await waitFor("declined", () => answer(late)?.kind === "no");
+
+      step("answered already, answered in words: the card's own way to it still opens the field, and it is taken");
+      const words = raise(app.hub, thread, "Tell Dana (new card, words)", [draft]);
+      assert.ok(cmd(app.hub, "ask.answer", { ask: words, part: "p1", value: { kind: "chosen", options: ["app"] } }).ok !== false);
+      await open(app, words, `${view(words)}?.dataset.state === 'answered' && !!${btnIn(card(words), "Answer in words")}`);
+      await press(app, btnIn(card(words), "Answer in words"));
+      const typed = `${part(words, "p2")}?.querySelector('.od-words form :is(input, textarea)')`;
+      await app.until(`!!${typed}`, 10_000);
+      await typeIn(app, typed, "Tell them on Monday instead");
+      await app.run(`${typed}.form.requestSubmit(); true`);
+      await waitFor("answered in words", () => answer(words)?.kind === "text");
+      assert.equal(answer(words).text, "Tell them on Monday instead");
+
+      step("another required question keeps the ask open: edited, reset, edited again, and sent as edited in one press");
+      const stays = raise(app.hub, thread, "Tell Dana (new card, stays open)", [draft, { id: "when", kind: "text", question: "Which day?" }]);
+      await open(app, stays);
+      await edit(stays, " Drop this.");
+      await press(app, btnIn(card(stays), "Reset edits"));
+      await app.until(`${body(stays)}.value === "It ships on Friday."`, 5_000);
+      await edit(stays, " Ask me anything.");
+      await press(app, send(stays));
+      await waitFor("sent", () => answer(stays)?.kind === "yes");
+      assert.equal(spec(stays).body, "It ships on Friday. Ask me anything.", "as edited");
+      assert.equal(askRow(app.hub, stays).state, "open");
+
+      step("edited, then the rest answered: Send holds, and Reset edits lets it go as written");
+      const under = raise(app.hub, thread, "Tell Dana (new card, closed under it)", [{ ...draft, when: undefined }]);
+      await open(app, under);
+      await edit(under, " More soon.");
+      await press(app, barSend(under));
+      await app.until(`${view(under)}?.dataset.state === 'answered' && (${card(under)}?.textContent ?? '').includes("can't be saved now")`, 20_000);
+      assert.equal(await app.run(`${send(under)}.disabled`), true, "Send says so");
+      await press(app, send(under));
+      await sleep(600);
+      assert.equal(answer(under), undefined, "never sent without the edit");
+      await press(app, btnIn(card(under), "Reset edits"));
+      await app.until(`!${card(under)}.textContent.includes("can't be saved now")`, 5_000);
+      await press(app, send(under));
+      await waitFor("sent as written", () => answer(under)?.kind === "yes");
+      assert.equal(spec(under).body, "It ships on Friday.");
+    });
+  } finally {
+    if (had === undefined) delete process.env.PILL_DEMO_HUB_ENV;
+    else process.env.PILL_DEMO_HUB_ENV = had;
+  }
+});
+
 test("P1-1: a locked vault on an answered ask offers no Unlock or Approve; unlocked, one press approves", { timeout: 300_000 }, async (t) => {
   await withApp(t, async (app, thread) => {
     const lease = { id: "p2", kind: "secret_lease", vault_integration: "bitwarden", item_name: "Telegram app key", target_host: "api.telegram.org", ttl_secs: 600, why: "Sign members in", required: false, when: WHEN };

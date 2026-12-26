@@ -652,7 +652,7 @@ fn the_integration_taxonomy_is_the_locked_one() {
     assert!(defs["integration"]["properties"]["tags"]["uniqueItems"] == true);
     assert_eq!(defs["profiles"]["properties"]["default_profile"]["type"], "string");
     assert_eq!(strings(&defs["profiles"]["properties"]["isolation"]["enum"]), set(&["xdg_env", "config_dir_flag", "profile_flag", "keychain_namespace", "oauth_token_set"]));
-    assert_eq!(strings(&defs["integration"]["properties"]["permissions"]["propertyNames"]["enum"]), set(&["network", "files", "os_permissions", "public_webhook"]));
+    assert_eq!(strings(&defs["integration"]["properties"]["permissions"]["propertyNames"]["enum"]), set(&["network", "network_cidrs", "files", "os_permissions", "public_webhook"]));
     assert_eq!(defs["agent_hints"]["properties"]["summary_line"]["maxLength"], 120);
     assert_eq!(defs["agent_hints"]["properties"]["recommend_when"]["maxLength"], 280);
     assert_eq!(defs["agent_hints"]["properties"]["recommend_when"]["minLength"], 1);
@@ -1217,6 +1217,21 @@ fn remote_mcps_run_no_program() {
     for (field, value) in [("command", json!("npx")), ("args", json!(["-y"])), ("blocked_subcommands", json!([["x"]])), ("requires_socket_gate", json!(false)), ("block_dotted_flags", json!(false)), ("block_dotted_flags", json!(true)), ("normalize_blocked_flags", json!(false)), ("normalize_blocked_flags", json!(true)), ("block_bare_env_vars", json!(false)), ("block_bare_env_vars", json!(true)), ("block_coder_paths", json!(false)), ("block_coder_paths", json!(true))] {
         cases.refused(&format!("a remote MCP with {field}"), remote(), |m| m["runtime"][field] = value.clone(), &format!("/runtime/{field}"), "false");
     }
+    // Fixed headers: a hosted server's alone, plain names no one else sets,
+    // values written out.
+    let with = |headers: Value| move |m: &mut Value| m["runtime"]["remote_mcp_headers"] = headers.clone();
+    let at = "/runtime/remote_mcp_headers";
+    cases.valid("a vendor's own switch", remote(), with(json!({ "x-vendor-mode": "split", "x": "a b; c=\"d|e~\"" })));
+    cases.refused("fixed headers for a program", template(), with(json!({ "x-vendor-mode": "split" })), at, "false");
+    for name in ["authorization", "x-api-key", "cookie", "host", "content-type", "transfer-encoding", "mcp-session-id", "proxy-x", "sec-x", "X-Vendor", "x-", "1x", "x y", "x:y", "x\r\ny", ""] {
+        cases.refused(&format!("the fixed header {name:?}"), remote(), with(json!({ name: "on" })), &format!("{at}/{name}"), "propertyNames");
+    }
+    for value in [" on", "on ", "a\r\nb: 1", "on\n", "a\tb", "\u{e9}", "{token}", "a}"] {
+        cases.refused(&format!("the fixed value {value:?}"), remote(), with(json!({ "x-a": value })), "/runtime/remote_mcp_headers/x-a", "pattern");
+    }
+    cases.refused("a fixed value too long", remote(), with(json!({ "x-a": "v".repeat(257) })), "/runtime/remote_mcp_headers/x-a", "maxLength");
+    let many: serde_json::Map<String, Value> = (0..17).map(|n| (format!("x-vendor-{n}"), json!("on"))).collect();
+    cases.refused("seventeen fixed headers", remote(), with(Value::Object(many)), at, "maxProperties");
     cases.refused("a remote MCP over plain HTTP", remote(), |m| m["runtime"]["remote_mcp_url"] = json!("http://mcp.example.com/mcp"), "/runtime/remote_mcp_url", "pattern");
     cases.refused("a program signed in by a remote MCP's OAuth", template(), |m| m["auth"]["flow"] = json!("remote_mcp_oauth"), "/runtime/mode", "const");
     // A hosted server's API key is proved by the hub's own tool call, never a
@@ -2101,6 +2116,11 @@ fn the_catalog_and_sign_in_contract_refuse_what_they_should() {
     let cases = Cases { validator: Validator::new(&schema) };
     let built_in = |m: &mut Value| m["built_in"] = json!(true);
 
+    // What each level lets agents do, in words: a list per level.
+    cases.valid("a way's permissions by level", template(), |m| m["auth"]["permissions"] = json!({ "read_only": ["Read deploys"] }));
+    cases.refused("a level with no words", template(), |m| m["auth"]["permissions"] = json!({ "read_only": [] }), "/auth/permissions/read_only", "minItems");
+    cases.refused("permissions for no level", template(), |m| m["auth"]["permissions"] = json!({}), "/auth/permissions", "minProperties");
+
     // Names and shelves.
     cases.valid("a job's name with other names", template(), |m| {
         m["display_name"] = json!("Deploy Status");
@@ -2840,6 +2860,34 @@ fn exec_helpers_refused_in_the_schema_match_the_nodes_own_list() {
     assert!(!schema_takes("a..b") && exec_helper_check("a..b").is_err(), "`..` is refused by both");
     for name in ["node", "python3", "jq", "Node.exe"] {
         assert!(schema_takes(name) && exec_helper_check(name).is_ok(), "{name}: taken by both");
+    }
+}
+
+/// The schema's `runtime.egress_ports` item takes a port exactly when a run
+/// may name it (`egress_port_check`), and one of `port` and `port_field`.
+#[test]
+fn egress_ports_in_the_schema_match_the_nodes_own_rule() {
+    use pill_proto::integrations_exec::{egress_port_check, EGRESS_PORTS_MOST};
+    let schema = schema();
+    let validator = Validator::new(&schema);
+    let ports = schema.pointer("/$defs/runtime/properties/egress_ports").expect("runtime.egress_ports has a schema");
+    assert_eq!(ports["maxItems"], EGRESS_PORTS_MOST);
+    let takes = |item: Value| validator.passes(&ports["items"], &item, "/runtime/egress_ports/0");
+    for port in (0..=1100).chain([2525, 8443, 65535]) {
+        for security in ["tls", "smtp_starttls"] {
+            assert_eq!(takes(json!({ "port": port, "security": security })), egress_port_check(port).is_ok(), "{port} {security}");
+        }
+    }
+    assert!(takes(json!({ "port_field": "smtp_port", "security": "smtp_starttls" })));
+    for bad in [
+        json!({ "port": 65536, "security": "tls" }),
+        json!({ "port": 993 }),
+        json!({ "security": "tls" }),
+        json!({ "port": 993, "port_field": "imap_port", "security": "tls" }),
+        json!({ "port": 993, "security": "none" }),
+        json!({ "port": 993, "security": "tls", "host": "imap.example.com" }),
+    ] {
+        assert!(!takes(bad.clone()), "{bad}");
     }
 }
 

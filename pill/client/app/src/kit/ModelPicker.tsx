@@ -57,7 +57,9 @@ import {
   pressedSpeed,
   mostRows,
   openScroll,
+  oneSource,
   openingView,
+  pickKey,
   viewRows,
   readValue,
   rowLabel,
@@ -211,19 +213,42 @@ export interface ModelPickerProps {
    * Memory's cleanup, a project a thread proposes): no control, nothing on the chip, and the value names no speed.
    */
   allowSpeed?: boolean;
+  /**
+   * Whether the source may be picked, where a harness on several (OpenCode, Pi) runs one model on more than one. Only
+   * where the screen's command takes it (a thread's, a role's); left out, one row a model, and the value names none.
+   */
+  allowSource?: boolean;
+}
+
+/** The source on the shut chip. Of two keys of one provider ("OpenRouter (Work)"), a narrow line cuts what they share. */
+function ChipSource(props: { name: string }): JSX.Element {
+  const at = () => (props.name.endsWith(")") ? props.name.lastIndexOf(" (") : -1);
+  return (
+    <span class="u-mp-src u-mp-chip-src">
+      <span class="u-mp-src-h">{at() > 0 ? props.name.slice(0, at()) : props.name}</span>
+      <Show when={at() > 0}>
+        <span class="u-mp-src-t">{props.name.slice(at())}</span>
+      </Show>
+    </span>
+  );
 }
 
 /** The chip that opens the picker, and the picker. */
 export function ModelPicker(props: ModelPickerProps): JSX.Element {
   const favs = props.favs ?? useMemberFavs();
   const [open, setOpen] = createSignal(false);
-  const rowsNow = () => (typeof props.rows === "function" ? props.rows() : props.rows) ?? [];
+  const sources = () => props.allowSource === true;
+  const rowsNow = () => {
+    const all = (typeof props.rows === "function" ? props.rows() : props.rows) ?? [];
+    return sources() ? all : oneSource(all);
+  };
   // The catalogue as it was when the picker opened: the box is sized to it, and a row never moves under the pointer.
   const [rows, setRows] = createSignal<readonly PickRow[]>([]);
   const speeds = () => props.allowSpeed !== false;
   const value = createMemo(() => {
     const v = readValue(props.value);
     if (!speeds()) delete v.speed;
+    if (!sources()) delete v.source;
     return v;
   });
   // Shut, the chip reads only its own row: through the screen's lookups where it has them (a map read), else a walk.
@@ -233,7 +258,7 @@ export function ModelPicker(props: ModelPickerProps): JSX.Element {
     const v = value();
     const shared = () => (props.index ? rowIn(props.index(), v) : null);
     const row = open() ? (rowOf(rows(), v) ?? shared()) : props.index ? shared() : rowOf(rowsNow(), v);
-    return chipFaceOf(row, v, props.none, props.label, speeds());
+    return chipFaceOf(row, v, props.none, props.label, speeds(), sources());
   });
   // The chip's mark, where there is one to draw: a model asked for by name alone has no harness, and keeps no room for one.
   const chipHarness = () => (face().row ? (face().row!.harnessName ?? face().row!.harness) : value().harness);
@@ -319,6 +344,9 @@ export function ModelPicker(props: ModelPickerProps): JSX.Element {
           <HarnessMark harness={chipHarness()} icon={chipIcon()} />
         </Show>
         <span class="u-mp-chip-n">{face().name}</span>
+        <Show when={face().source}>
+          <ChipSource name={face().source} />
+        </Show>
         <Show when={face().effort}>
           <span class="u-mp-chip-e">{face().effort}</span>
         </Show>
@@ -360,6 +388,7 @@ export function ModelPicker(props: ModelPickerProps): JSX.Element {
             clear={props.clear}
             unset={props.unset}
             speeds={speeds()}
+            sources={sources()}
             favs={favs}
             add={props.add ?? ADD_MODELS}
             close={() => shut(false)}
@@ -395,6 +424,8 @@ interface PanelProps {
   unset?: string;
   /** A speed may be picked (`ModelPicker`'s `allowSpeed`). Left out, yes. */
   speeds?: boolean;
+  /** A source may be picked (`ModelPicker`'s `allowSource`). Left out, no. */
+  sources?: boolean;
   favs: Favs;
   add: string;
   close: () => void;
@@ -450,6 +481,11 @@ export function PickPanel(props: PanelProps): JSX.Element {
   let foot: HTMLDivElement | undefined;
   const isPhone = () => phone();
   const speeds = () => props.speeds !== false;
+  /**
+   * The source a pick of `r` names: its own. On the row chosen already, the value's own as it stands (none, or one since
+   * switched off, which the row only stands in for), so a press on it, or a change of its effort alone, changes nothing.
+   */
+  const sourceOf = (r: PickRow): string | null => (r === cur() ? (v().source ?? null) : (r.source ?? null));
 
   // It opens with the chosen row in sight. Until a person does anything in it, each size its placement gives the list
   // (the room above or below the chip, an iPad's keys coming up) places it again; from then on the scroll is theirs.
@@ -475,6 +511,7 @@ export function PickPanel(props: PanelProps): JSX.Element {
     // Standard is said by naming no speed (`readValue`); a screen that offers none never names one.
     const out = readValue(nv);
     if (!speeds()) delete out.speed;
+    if (!props.sources) delete out.source;
     setV(out);
     props.onChange({ ...out });
   };
@@ -507,7 +544,7 @@ export function PickPanel(props: PanelProps): JSX.Element {
    * once, so nothing unseen is ever carried to it); the same model keeps it as far as this row offers it.
    */
   const choose = (r: PickRow, effort: string | null, shut: boolean) => {
-    emit({ model: r.model, harness: r.harness, effort: effort ?? null, speed: r.model === v().model ? speedOn(r, speedNow(), speeds()) : null });
+    emit({ model: r.model, harness: r.harness, effort: effort ?? null, speed: r.model === v().model ? speedOn(r, speedNow(), speeds()) : null, source: sourceOf(r) });
     // A model with efforts or speeds keeps the picker open: the dock is then right for it.
     if (shut || !((r.efforts?.length ?? 0) || rowSpeeds(r, speeds()).length)) return props.close();
     redraw();
@@ -544,7 +581,7 @@ export function PickPanel(props: PanelProps): JSX.Element {
   };
 
   // ---- the list: one tab stop, the arrows do the rest ------------------------------------------------------------
-  const keyOf = (r: PickRow) => favKey(r.harness, r.model);
+  const keyOf = pickKey;
   // The shown rows' keys, once per list; the stop, once per change of it. Every row reads the stop for its tabindex,
   // so it is a memo: read, it walks nothing (a plain function here was every row times every row, on each redraw).
   const shownKeys = createMemo(() => new Set(shown().map(keyOf)));
@@ -611,7 +648,9 @@ export function PickPanel(props: PanelProps): JSX.Element {
       return e == null ? -1 : es.indexOf(e);
     };
     const upTo = () => lit() ?? rest();
-    const fav = () => isFav(k);
+    // A star is the model's under its harness, whichever of its sources the row is.
+    const star = favKey(r.harness, r.model);
+    const fav = () => isFav(star);
     return (
       <div class={{ "u-mp-row": true, "u-mp-kb": kb() === k }} role="listitem" data-k={k} onClick={() => choose(r, keptEffort(v().effort, es), false)}>
         <button
@@ -633,7 +672,7 @@ export function PickPanel(props: PanelProps): JSX.Element {
             <Ic i="i-check" class="u-ic s u-mp-ck" />
           </Show>
           <Show when={r.provider}>
-            <span class="u-mp-p">{r.provider}</span>
+            <span class={r.source ? "u-mp-p u-mp-src" : "u-mp-p"}>{r.provider}</span>
           </Show>
         </button>
         <span class="u-mp-end">
@@ -680,7 +719,7 @@ export function PickPanel(props: PanelProps): JSX.Element {
             onClick={(ev) => {
               ev.stopPropagation();
               hapticTick();
-              props.favs.toggle(k);
+              props.favs.toggle(star);
               setStarred((n) => n + 1);
             }}
           >
@@ -724,7 +763,7 @@ export function PickPanel(props: PanelProps): JSX.Element {
   };
 
   // ---- the dock --------------------------------------------------------------------------------------------------
-  const twins = createMemo(() => (cur() ? twinsOf(rows(), cur()!.model) : []));
+  const twins = createMemo(() => (cur() ? twinsOf(rows(), cur()!.model, cur()) : []));
   const dock = createMemo(() => dockKind(rows(), cur(), speeds()));
   const dockOn = () => dock() !== "none";
   createEffect(dock, (kind) => {
@@ -837,6 +876,9 @@ export function PickPanel(props: PanelProps): JSX.Element {
                 <span class="u-mp-dock-n">
                   {markOf(c(), props.iconOf, true)}
                   <span>{rowName(c())}</span>
+                  <Show when={props.sources && c().source && c().provider}>
+                    <span class="u-mp-src">{c().provider}</span>
+                  </Show>
                 </span>
                 <Show when={twins().length > 1}>
                   <HarnessSwitch rows={twins()} cur={c()} onPick={swap} iconOf={props.iconOf} />
@@ -849,7 +891,7 @@ export function PickPanel(props: PanelProps): JSX.Element {
                   unset={props.unset}
                   onSet={(e) => {
                     // A saved speed its model or harness no longer offers is never sent again with the effort.
-                    emit({ model: c().model, harness: c().harness, effort: e, speed: speedNow() });
+                    emit({ model: c().model, harness: c().harness, effort: e, speed: speedNow(), source: sourceOf(c()) });
                     redraw();
                   }}
                 />
@@ -861,7 +903,7 @@ export function PickPanel(props: PanelProps): JSX.Element {
                   speed={speedNow()}
                   saved={v().speed ?? null}
                   onSet={(s) => {
-                    emit({ model: c().model, harness: c().harness, effort: v().effort, speed: s });
+                    emit({ model: c().model, harness: c().harness, effort: v().effort, speed: s, source: sourceOf(c()) });
                     redraw();
                   }}
                 />

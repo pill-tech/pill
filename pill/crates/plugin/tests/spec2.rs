@@ -7,6 +7,7 @@
 
 mod common;
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -261,7 +262,9 @@ async fn a_reply_carries_a_key_per_message_and_files_after_the_words() {
     assert_eq!(words.len(), 3);
     assert_eq!(words[0]["reply_to"], "in-9", "the first answers the message");
     assert!(words[1].get("reply_to").is_none(), "the rest are not threaded");
-    assert_eq!(words[2]["parts"][0]["path"], photo.display().to_string());
+    // The plugin is handed a copy, under the file's own name, gone after.
+    let handed = Path::new(words[2]["parts"][0]["path"].as_str().unwrap());
+    assert!(handed != photo && handed.file_name() == photo.file_name() && !handed.exists(), "{}", handed.display());
     assert!(sent.iter().any(|send| send["parts"][0]["kind"] == "typing"), "typing between messages 1:1");
     // A file over the line's size is refused before anything goes.
     let big = folder.join("big.png");

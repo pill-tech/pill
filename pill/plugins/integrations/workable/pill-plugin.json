@@ -78,6 +78,10 @@
   },
   "auth": {
     "flow": "remote_mcp_oauth",
+    "permissions": {
+      "read_only": ["Read jobs, candidates and requisitions", "Read offers, reports and surveys", "Read employees, time off and time tracking", "Read performance reviews"],
+      "standard": ["Read hiring, employee, time off and review records", "Move, tag and disqualify candidates", "Comment on candidates", "Request and approve time off, and log time"]
+    },
     "remote_mcp_oauth": {
       "scopes": {
         "read_only": [

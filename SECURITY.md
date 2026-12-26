@@ -376,7 +376,9 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   (`api.telegram.org`, media included).
 - **Telegram sign-in.** Only when you connect the Telegram integration, the machine you keep it on
   signs in and runs it over MTProto straight to Telegram's own servers, never through one of
-  Pill's. Signing in by QR code or phone uses Pill's own Telegram app: its ID names the app to
+  Pill's; held in that machine's sandbox, it reaches only the address ranges Telegram publishes,
+  through that machine's own local proxy (see "Integrations called from another machine"). Signing
+  in by QR code or phone uses Pill's own Telegram app: its ID names the app to
   Telegram and gives us no way into an account. The session it gets is your whole account: it is
   kept on that machine alone (`0600`), and never sent to the hub, a screen or us. The phone number,
   code and password you type in Settings go through your hub to that machine and are kept nowhere.
@@ -388,7 +390,20 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   `127.0.0.1:9`, which goes nowhere.
 - **The engine's release feed.** Read only from an address you set: `ZERON_RELEASES_URL`, the
   `releases_url` in a Windows install's `zeron-update.json`, or `ZERON_EDGE_URL` (its `/releases`).
-  With none of them, there is no feed and nothing is fetched.
+  With none of them, there is no feed and nothing is fetched. It is reached over HTTPS alone, and
+  its `manifest.json` counts only with a signature beside it (`manifest.json.sig`, SSH signature
+  namespace `zeron-release`) by the release keys pinned in the build, as pill.dev's own releases
+  have: a feed with no signature offers no update, and there is no fallback. Each file must match the
+  SHA-256 the signed manifest gives it, is downloaded up to a size, and is unpacked by the updater
+  itself into a folder of its own (no path or link out of it) before anything of it runs. What is
+  signed also says its channel (`channel`), its number (`manifest_seq`) and when it ends
+  (`expires_at`): a manifest of the other channel, a prerelease of any kind on the stable one, one
+  past its end, and one from before the last a device took are each refused. So a feed held by
+  someone else can hold a device back only until the newest manifest it has ends. An older release
+  is installed over a newer one in one case alone: when you leave Beta for Stable yourself, and then
+  only the stable feed's newest, unless its engine is older than the one your data was written by. A
+  device that has taken no manifest yet, or one started without a data folder, has no number to
+  compare and goes by the end alone.
 - **Computer use.** The bundled `cua-driver` a node runs for computer use is started with its
   telemetry and update checks off (`DO_NOT_TRACK=1`, `CUA_DRIVER_RS_TELEMETRY_ENABLED=0`,
   `CUA_TELEMETRY_ENABLED=false`, `CUA_TELEMETRY=0`, `CUA_DRIVER_RS_UPDATE_CHECK=false`), with
@@ -575,6 +590,26 @@ shell: a thread that runs on your machine itself reads what your user can there.
 any other folder asks you, never your assistant. Its folder is checked again right before it is sent,
 so one still waiting when you narrow access stays on your machine, unless you let it out yourself.
 
+## Looking for past sessions
+
+To offer your past sessions to Memory, a machine's node counts the files in each harness's own folder
+of sessions, by name, size and time. Where a hub offers `onboarding_memory_import` (off by default),
+it also looks for sessions kept elsewhere: Codex's archive, Antigravity's second folder, other homes
+beside a harness's own (`~/.claude-work`), those `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and
+`PI_CODING_AGENT_DIR` name, and those Orca keeps or T3 Code's settings name. For that it reads the
+names of session files in those folders, whether the folders of T3 Code, Orca, Paradev and Conductor
+are there, and T3 Code's `settings.json`. That file can hold keys: only the homes it names for
+Codex and Claude Code are taken from it (`homePath`, and `CODEX_HOME` or `CLAUDE_CONFIG_DIR` where not
+marked sensitive), and nothing in it is logged. The hub is sent each folder's path, how many sessions
+it holds, their size and the newest's time, and the apps' names.
+
+A look opens no session and no other app's database, writes nothing outside Pill's own folder, and
+passes over anything in your Documents, Desktop, Downloads and Library (but those apps' folders), and on
+a Mac anything on a disk under `/Volumes`, links followed: the places macOS would ask you about. On
+Windows it never opens a `\\server` network path. A disk or network share mounted anywhere else (a
+drive letter, `/mnt`) is looked at like any other folder where one of those settings, variables or links
+leads to it. No session is read until you import its folder.
+
 ## Integrations called from another machine
 
 An integration a machine keeps (a CLI signed in on it) may be called by a thread on another machine
@@ -589,19 +624,45 @@ cannot hold it there (it never runs one unconfined, and the hub says which machi
   public site or server its profile names, through a proxy of its own on the loopback: HTTP, HTTPS
   through `CONNECT`, and HTTPS asked of the proxy whole (the way axios asks; the proxy then makes
   the TLS connection itself, checked against the web's root certificates for that host), on ports
-  80 and 443 alone, a host by name and never an address, each name resolved once by the machine and
+  80 and 443 (and the few a manifest declares, below) alone, a host by name and never an address, each name resolved once by the machine and
   every address it gives checked public (never this machine, your local network, your tailnet or a
   cloud's metadata address) before that very address is dialed. A redirect is passed back, never
   followed, and nothing of a request is logged. A plain `http://` request carrying a credential
   header (`Authorization`, `Cookie`, `Private-Token`, `X-Api-Key`, `Token`, `X-Honeycomb-Team`,
   any name ending `-token`, `-key`, `-secret` and the like) is refused with `403 Forbidden` before
-  its host is looked up or dialed. `CONNECT` reaches port 443 alone, and the tunnel carries TLS
-  alone: `CONNECT` to port 80 is refused, so Node's `fetch` (undici), which tunnels even a plain
+  its host is looked up or dialed. `CONNECT` reaches port 443 and the ports a manifest declares
+  alone, and the tunnel carries TLS to the host it was opened for alone: the proxy reads the
+  ClientHello whole before anything goes on, and ends the tunnel when its `server_name` names
+  another host (one behind the same CDN address), is missing or malformed, or is hidden (Encrypted
+  Client Hello). `CONNECT` to port 80 is refused, so Node's `fetch` (undici), which tunnels even a plain
   `http://` request through `CONNECT`, gets `403` for one; the vendor APIs manifests name are
-  HTTPS. Not inspected: a credential a CLI puts in a plain `http://` request's query string or body
+  HTTPS. An address is reached in one case alone. An integration Pill ships may name public address
+  ranges (`permissions.network_cidrs`, at most 32, IPv4 `/16` or narrower and IPv6 `/32` or
+  narrower) where its service is dialed by address and its protocol is not TLS: today Telegram's
+  14 published ranges, for MTProto. For those the proxy opens a `CONNECT` on port 443 to an address
+  inside one, looks up no name, and passes the bytes on as they are, whatever they carry. Every
+  address in a range is checked public before the call starts, by the hub and again by the machine,
+  and the address asked for once more before it is dialed; an IPv4 address written as IPv6 is
+  refused. A host named by name still carries TLS alone, a plain `http://` or whole `https://`
+  request to any address is still refused, and a plugin of your own that names a range is refused.
+  A machine whose Pill is from before this is never sent such a call: the hub says to update it.
+  A manifest may declare ports besides 443 for a protocol of its own over TLS
+  (`runtime.egress_ports`: mail's 993 and 587, or the port your profile gives its mail server), at
+  most eight, never 25 or 80 nor another port under 1024 but 465, 587, 993 and 995, on the hosts it
+  names alone, never an address; the hub and the machine each check them. A port declared `tls`
+  carries TLS from its first byte, as 443 does. One declared `smtp_starttls` carries SMTP's own turn
+  to TLS first, step by step: the server's greeting, one `EHLO`, an answer offering `STARTTLS`,
+  `STARTTLS`, the server's `220`, then TLS. Any other command (`AUTH`, `MAIL`), one sent behind
+  another, or a server that offers no `STARTTLS` ends the connection with nothing of it sent on, so a
+  mail program's password or message never goes out in the clear. All of that, the ClientHello
+  included, has 30 seconds. The name the `EHLO` gives does go in the clear, as SMTP has it. On every
+  declared port the ClientHello is read whole and held to the host the tunnel was opened for, as on
+  443; what follows it is not read, so hostile code inside a call could send a true ClientHello and
+  then what it likes, to the call's own hosts alone.
+  Not inspected: a credential a CLI puts in a plain `http://` request's query string or body
   (`?private_token=`, `?api_key=`), which the header check never sees. A CLI whose manifest names
-  no host gets no proxy and no network at all. Every other connection is refused by the OS: on
-  macOS by Seatbelt (which also denies the DNS resolver's and the Keychain's services, and reads of
+  no host and no range gets no proxy and no network at all. Every other connection is refused by
+  the OS: on macOS by Seatbelt (which also denies the DNS resolver's and the Keychain's services, and reads of
   `/Library/Keychains`; `HOME` is never moved); on Linux in a user and network namespace of the
   call's own (no interface but its own loopback), or, where the kernel allows no user namespace, by
   Landlock's TCP rules (Linux 6.7 or later), which let it connect to its proxy's port alone. Both
@@ -624,11 +685,13 @@ cannot hold it there (it never runs one unconfined, and the hub says which machi
   `/bin/sh` hands over to, only when the CLI's own `#!` line names `/bin/sh`, and the tool `xcrun`
   names for an Xcode shim in `/usr/bin` (`/usr/bin/python3`, `/usr/bin/git`; `xcrun` asked once per
   tool, given two seconds, and never for a program that is no shim). A manifest may name helper
-  programs as well (`runtime.exec_helpers`: AppDrop's `node`), each a bare name that is never a
+  programs as well (`runtime.exec_helpers`: AppDrop's `node`, Email's `printenv`), each a bare name that is never a
   shell, a launcher, a remote shell, a network client, version control, a package manager or the
   Keychain's tool, found on the machine's own `PATH` and held to the same rules; a helper that is a
   script whose `#!` line runs a shell or a launcher (`#!/bin/sh`, an asdf or pyenv
-  `#!/usr/bin/env bash` shim) refuses the call, and a helper never gets `/bin/sh`'s shell. A
+  `#!/usr/bin/env bash` shim) refuses the call, as does one that is the same file as `env` (every
+  coreutils program in one file, as Ubuntu has since 25.10), and a helper never gets `/bin/sh`'s
+  shell. A
   chain of links to the program or a helper, through a folder the call may not read (`~/.hermes`,
   `/Volumes`), is looked up link by link, never read or listed. Beyond those, no shell, `ssh`,
   `curl`, `security` or other program from a shared `bin` folder, nor a file it wrote: `execve` of
@@ -645,6 +708,8 @@ cannot hold it there (it never runs one unconfined, and the hub says which machi
   ever saw. Only a CLI whose manifest says its Read-only subcommands read their input as data
   (`runtime.allow_read_only_stdin`: Betterleaks scans or scrubs it) takes it at Read-only.
 - **What is left.** Said plainly:
+  - Inside a tunnel's TLS the proxy sees nothing. A request whose `Host` names another site of the
+    same CDN than its `server_name` does is the CDN's to refuse.
   - Where Linux allows no user namespace (Ubuntu 24.04 and later restrict them with AppArmor by
     default), Landlock's TCP rules know ports, not addresses, and the call is told its proxy's
     port (`HTTPS_PROXY`). So code running inside such a call (a script its interpreter runs, a
@@ -684,6 +749,36 @@ cannot hold it there (it never runs one unconfined, and the hub says which machi
     manifest does not account for puts every word after it back under the full check. It never parses a scripting language or a coder's grammar
     embedded inside a word, nor refuses a bare `$VAR` in the middle of one, so the OS's filesystem
     and network confinement above stays the backstop.
+
+## Channel plugins
+
+A channel plugin (Telegram, WhatsApp, iMessage through Sendblue, Linq or Photon, or one you add) is a
+program the hub runs on its own machine. It is given its own secrets and nothing else of the hub's,
+and its OS holds it:
+
+- **Its files.** It reads the system's folders, its package, its program and what is installed beside
+  it, the `PATH`'s folders, and the files you approved (`permissions.files`); it writes its own folder
+  alone. It never reads the hub's data (keys, record, other channels, and the master key where
+  `PILL_KEY_FILE` puts it elsewhere), by that name or a link's, or the rest of your home. A file
+  it is to send is handed to it as a copy, and one it fetched is taken only when it is a plain file
+  with one name (no link of either kind), read from the one file the hub opened.
+- **Its network.** Its one connection is to the hub's proxy, which reaches the hosts you approved, on
+  ports 443 (`CONNECT`) and 80 (plain HTTP), or the one an entry names (`host:8443`). Each name is
+  looked up by the proxy, every address it gives must be public, and those very addresses are dialed.
+  This machine's own services are reached only when the approved list says `localhost` or `127.0.0.1`
+  itself. A tunnel carries TLS to the host it was opened for alone, as an integration's does.
+- **Its processes.** It and all it starts are ended together, and its connections through the proxy
+  with them. On Linux nothing it starts can leave the group that is ended, and on Windows nothing
+  leaves its Job. On macOS a program it starts can (`setsid`): that one may go on running, held to the
+  same files, with the proxy it was given gone and no other way out.
+
+Linux holds it with Landlock and seccomp, in a user and network namespace of its own where the kernel
+allows one, else by Landlock's TCP rules (Linux 6.7 or later); macOS with Seatbelt. A plugin you added
+is never run on a machine that can do neither. One that comes with pill.dev, whose code is the hub's
+own, still is, but only when the machine refuses each kind of walls it has, tried in that order, and
+the hub's log says so. **On Windows no plugin is held by the OS yet**: it runs in a
+Job that ends all it started, and is told of its proxy, which a program that opens its own sockets can
+pass by. The gaps said above of Landlock's TCP rules and of a tunnel's inside hold here too.
 
 ## Supply chain
 
@@ -775,6 +870,144 @@ start, so the key goes to `<data>/master.key`. Or keep the key elsewhere and pas
   Credential Manager window.
 
 `<data folder>` is the folder's full canonical path, as the hub's error messages show it.
+
+## Secrets agents keep
+
+An agent can keep a credential it was given or made (a service login, an API key, a one-time code's
+key) in your Vault instead of in a file or a chat. This is still being tested, so a hub offers it only
+with `agent_vault_writes` turned on in `PILL_HUB_FEATURES`.
+
+- **What it may write.** A new secret, or a new version of one that an agent of the same project (or
+  of Home) made, of the same kind. Never a payment card, and never over a secret you made, one your
+  password manager syncs, one the hub signs in with, or a sign-in it holds. Agents never delete a
+  secret or change who may use it.
+- **Who uses it.** The project that made it (or Home) at once; everyone else has to ask you. A secret
+  made in a sealed compartment is never told outside it.
+- **Earlier versions.** Writing over an agent-made secret keeps the version before, sealed as every
+  secret is (and locked with the Vault password when one is set), at most 20 of each. Only you can
+  list them or put one back, and they are deleted with the secret. A change that is refused leaves
+  the secret, who wrote it and all its earlier versions as they were.
+- **Transcripts.** The value is taken out of the tool call before the hub shows or stores it, and is
+  never in an answer or a log. A call that arrives cut short or garbled is hidden whole, and so is
+  what an agent's CLI says when it refuses one. Anything an agent's CLI asks you that mentions
+  `secret_store` has its words hidden too, whatever it is about: a command, a file or the call
+  itself. You are told that, and the kind of approval where it is one (`Approve command`), so say no
+  unless you expected it. The hub can't take back what the agent itself saw or says again later.
+- **On the machine the agent runs on.** Pill's node takes the value out before it writes anything
+  there: the log of each run (`journals/<chat>.jsonl` in its engine's folder), the chat's own document
+  and its subagents', the list of what the agent left running in the background, and what waits in its
+  `spool` for the hub. A question that mentions `secret_store` is hidden there too, also where the
+  agent's CLI tells of it as a tool call, and what it says of the value is taken out of the questions
+  asked with it. So is an error of the CLI's that names `secret_store`, in Pill's own log as well. What
+  the agent says again in its own words is not, nor what a command that went well printed.
+  The agent's own CLI is another matter: Claude Code, Codex, OpenCode, Pi and the others each keep
+  session files of their own, the call and its value in them, which Pill does not change. They are
+  readable by your user on that machine, for as long as that CLI keeps them.
+- **An older hub.** Put back in front of the same data, a hub from before this keeps Home's own keys
+  from every project rather than opening them to all.
+
+## The hub's local socket, and paired devices
+
+`pill-hub cmd` and the other subcommands talk to the hub on `<data>/hub.sock`, open to the hub's own
+user alone, and show it `<data>/local.key`. Any program that runs as that user can read that file, so
+it proves less than a paired device's token does. Once an owner has a device paired, the hub refuses
+these from a caller that shows the local key alone, and takes them only from a signed-in device:
+
+- pairing another device, making a pairing link, or letting a waiting screen in (`device.pair`,
+  `device.pair_link`, `device.approve_pairing`);
+- turning the relay on, or changing the relay's address or the hub's own (`workspace.set_connection`);
+- turning a machine's remote commands on (`node.remote_commands_configure`);
+- running a command on another machine, or reading or writing files there: `job.start` that names one,
+  or for a thread that lives on one or is pinned to one, and a job in a cloud sandbox that takes its
+  folder from there or brings files back. The hub checks this again when the job's turn comes. This
+  covers jobs and routines only: listing and reading files with no job is not held to a device yet (see
+  "What this does not do" below);
+- making or changing a routine whose watcher, gate or script could run on another machine
+  (`routine.create`, `routine.update`). It has to name the hub's own machine, because "any machine that
+  serves its work" may be another one, now or later;
+- anything that could make someone else's messages arrive as yours: adding a handle of yours
+  (`assistant.contact.add_owner_line`), changing your own contact (`contact.update`), adding a channel
+  (`channel.add`; your In-app channel is exempt), changing a channel's addresses, plugin, sign-in or
+  settings or turning your assistant on there (`channel.update`), pairing one (`channel.pair_start`),
+  updating the plugin a channel runs on (`plugin.update`), and undoing a past change to your contact or
+  to a channel (`assistant.audit.undo`);
+- leaving a note for a thread's next session (`thread.rotate` or `thread.compact` with a `handoff`),
+  which that session would read as yours or its own;
+- answering an ask (`ask.answer`, `ask.answer_many`, `thread.respond`);
+- making a standing approval, or changing what one covers (`rule.add`, `rule.edit`);
+- revoking the last paired device, which would open all of the above again.
+
+The hub weighs the job, routine, channel and last-device checks as it makes the change itself, so a device
+paired or a thread moved at the same moment is not missed, and two revokes at once cannot leave none.
+
+The local key can still send an agent a message, as you or as an outside caller (`--as-outside`), but that
+message does not count as yours. On a turn it starts or joins, and on later turns until you write there from a
+signed-in device or your own channel:
+
+- the thread applies no setting as you: each one is asked of you;
+- your assistant lets no device in, answers no ask, and undoes no change to your contact or a channel;
+- what it sets going is held the same way, however much later it speaks: a message to another thread, a
+  routine, a timer, a job, a helper, a board change that wakes a thread, a board schedule, or a task and
+  the worker the hub starts on it.
+
+A routine the local key made or rewrote stays held until you give it other words, or another script, from a
+signed-in device. Moving it to another time, thread or model is not enough. If it has a gate or a watcher
+too, replace both in one change: the hub does not record who wrote which, so either one left as it was
+keeps the routine held. Undoing a change puts back whose words they were.
+
+The same goes for a message typed into your In-app chat with the local key, and for one of yours that it
+rewrites while it waits.
+
+Whichever way a message came, an agent never turns the relay on, changes the relay's or the hub's
+address, or revokes the last paired device on the strength of it. You are asked, and your assistant
+cannot answer that ask for you.
+
+A hub with no paired device takes them, so a first launch and `install.sh --hub` pair the first one
+with no extra step.
+
+**All devices lost.** Stop the hub and run `pill-hub reset-devices --data <data folder>` on its machine. It revokes every
+paired device, and the hub is then as at its first launch. It refuses while anything answers on the
+socket, while `pill-watchdog` holds `<data>/watchdog.lock`, and while any other process has
+`record.db` open. The last is a lock the system holds, so deleting the socket's file does not get
+past it.
+
+**What this does not do.** It is a check in the hub, not a wall around its user. A program that runs
+unconfined as the hub's user can still stop the hub, change its files, or use the local key for what
+is not listed here, such as starting work on a thread. An agent also reads what the local key sends it,
+so treat what is in such a thread as you would any text from outside.
+
+In particular, the local key can still list, search and read files on your connected machines through the hub
+with the `files.` reads, such as `files.list_on_node` and `files.read_from_node`. No device is asked for yet.
+
+It can also keep, delete and hand on secrets in the Vault, put an agent-made one's earlier version back, and
+change who may use one without asking (`secret.save`, `secret.delete`, `secret.set_owner`,
+`secret.restore_version`, `secret.set_policy`). No device is asked for there either. With a Vault password set,
+all five also need Settings unlocked with it, which the local key alone cannot do.
+
+`PILL_HUB_DEMO_SEATS=1` in the hub's own environment turns the check off, along with letting the
+local key speak as any thread. It is for demos and tests. Nothing Pill ships sets it, the desktop app
+never passes it on to its hub, and a hub that has it set says so in its log as it starts.
+
+**The desktop app's own token.** The desktop app keeps its device token in the system's key store, one
+item per data folder. It hands the token to its own page in memory each time the page loads, and never
+writes it to the page's storage. What the store protects against differs by system:
+
+- **macOS:** an item in the login keychain (service `pill-desktop-device-token.app`), made by the app
+  itself, so macOS lets that signed app read it and asks you before any other program does,
+  `/usr/bin/security` included.
+- **Linux:** the Secret Service (service `pill-desktop-device-token`), through `secret-tool`.
+- **Windows:** a generic credential in the Credential Manager (`pill-desktop-device-token:<data folder>`).
+
+On Linux and Windows the store belongs to your whole session. It keeps the token from someone who reads
+your files or a backup, not from another program running as you.
+
+An earlier version kept the token in `<app data>/device-token` and in the page's storage. The app takes
+it out of the page's storage, and moves the file into the store, reads it back, then deletes the file.
+Where there is no store at all (no session bus, no `secret-tool`, `PILL_KEYCHAIN=0`) the token is kept in
+that file, readable by its owner only, and the log says so. A store that is there but locked, or that
+refuses, is different: the app writes no file, leaves one that is there already, does not pair, and
+opens at its sign-in page. The hub keeps running for your other devices. Unlock the store and open Pill
+again.
 
 ## The Vault password
 

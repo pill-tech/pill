@@ -345,6 +345,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "summary_line": "Samtools: view, sort, index, merge, filter and summarise SAM/BAM/CRAM alignments; depth, coverage and flag stats.",
     "recommend_when": "Use for sequencing alignment files: view, sort, index, merge and filter SAM, BAM or CRAM, and compute depth, coverage and flag statistics. Not for genome assemblies (NCBI Datasets).",

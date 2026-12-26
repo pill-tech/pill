@@ -417,6 +417,10 @@ export class Pill {
 
   /** Starts the worker on a hub, and resolves once the copy can be drawn from. */
   static async start(opts: StartOptions): Promise<Pill> {
+    // Before anything else: the wait for the engine (`START_TIMEOUT_MS`) is counted from here, the worker's load included.
+    // By the wall clock, which the worker reads too. Not `performance.timeOrigin + performance.now()`: Chromium fixes
+    // `timeOrigin` as each context starts, so the clock set, or the device asleep, since the page loaded parts the two.
+    const startedAt = Date.now();
     const pill = new Pill(opts.worker);
     opts.worker.postMessage({
       op: "init",
@@ -424,6 +428,7 @@ export class Pill {
       token: opts.token,
       name: opts.name ?? opts.url,
       offline: opts.offline ?? false,
+      startedAt,
       ...(opts.saveEvery !== undefined ? { saveEvery: opts.saveEvery } : {}),
       ...(opts.project ? { project: opts.project } : {}),
       ...(opts.appVersion ? { appVersion: opts.appVersion } : {}),

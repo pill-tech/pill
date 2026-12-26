@@ -58,6 +58,19 @@ None allowed, and two are blocked:
 - `preview [port]` (`cmd/preview/preview.go`): "Share a web server running on this computer at a temporary public https URL ... to test a webhook. Anyone with the URL can open it." It holds an encrypted tunnel from `*.hostingerpreview.com` to a local port, or with `--url` to any origin the node reaches (a LAN service, the Proxmox UI), for up to `--ttl 7d`, on `HOSTINGER_API_TOKEN` alone; hPanel can also ask it to deploy the run's working folder (`cmd/preview/remote.go`). It is a public inbound tunnel, so `["preview"]` is blocked outright (it has no alias).
 - `auth login`'s loopback OAuth callback (above). With `HOSTINGER_API_TOKEN` set, no command falls back to a browser sign-in.
 
+## Triggers
+
+One poll. No webhook.
+
+| Trigger | Command | Every | Known by |
+|---|---|---|---|
+| `vps.state_changed` | `hostinger vps virtual-machines list --format json --no-input` | 120 s | `id`; watches `state` |
+
+- **A list compared with the last one.** The first poll takes note; then each item is `added`, `changed` or `removed`. A removal has only `previous`, so a filter on `current` or `snapshot` never passes one on. Over 1,000 items the poll fails rather than miss any.
+- **Output** is the API's own array (`cmd/vps/virtual_machines/list.go`, whose example reads `.[] | {id, hostname, state}`), which has no pages. Fields are those of Hostinger's published OpenAPI spec. Read from source, not run against Hostinger.
+- `actions_lock` turns on and off around each change and is not watched.
+- The whole item reaches whoever waits on it in `snapshot`, as it reaches an agent that runs the command. It stays on the routine's run; the machine keeps only the watched fields.
+
 ## Network
 
 `developers.hostinger.com` (the API) and `*.hstgr.io` (per-site upload endpoints `hostinger up` uses for a hosting deploy).

@@ -28,7 +28,6 @@ const C = await load("thread/DeliverableCard", {
   "../files/desktopNative": "const isLocalAbsolutePath = () => false, localNodeOr = (n, h) => h, mintedStage = (f) => f, useNativeFileDrag = () => ({ available: false, down: () => {}, staging: () => null, bind: () => {} });",
   "./thisComputer": "const useThisComputer = () => () => false;",
   "../deliverables/DeliverableView": "const DeliverableView = () => null;",
-  "../deliverables/registry": "const hasNoPreview = () => false;",
   "../deliverables/viewport": "const useNearViewport = () => () => true;",
   "./besideStore": "const besideOf = () => null, openBeside = () => {}, sameTarget = () => false;",
   "../ui": "const Ic = () => null;",
@@ -353,7 +352,7 @@ describe("a pinned card's revision", () => {
     const ownProposal = { ...mine.latest, state: "proposed", parents: ["rev_0"] };
     assert.equal(C.cardProposal(ownProposal, detail), ownProposal);
     assert.equal(C.cardStatus(mine.latest), "Rev 1");
-    assert.equal(C.cardStatus(ownProposal), "Proposed · Rev 1");
+    assert.equal(C.cardStatus(ownProposal), "Proposed rev 1");
     assert.equal(C.cardStatus({ ...mine.latest, state: "rejected" }), "Rev 1, rejected");
   });
 

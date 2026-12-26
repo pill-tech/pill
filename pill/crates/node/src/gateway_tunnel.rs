@@ -72,6 +72,17 @@ pub const SEND_QUEUE: usize = 256;
 /// this wait, and the fourth usually just after its edge.
 pub const RECONNECT_WAIT: Duration = Duration::from_secs(15);
 
+/// The most connections open to the tunnel at once: one more is closed at
+/// once. Far past [`MAX_IN_FLIGHT`], as a harness keeps some open between its
+/// requests.
+pub const CONNECTIONS_MOST: usize = 256;
+/// How long a connection has to send a request's head, from when it opens or
+/// its last answer ended: one that says nothing never keeps its place. Longer
+/// than an HTTP client keeps an idle connection for its next request (90 s,
+/// reqwest's), so it is the harness that lets go of one, never the tunnel as
+/// a request comes.
+pub const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(120);
+
 /// Why a request is refused when there is no connection to send it on.
 const NOT_CONNECTED: &str = "the sandbox is not connected to its hub: try again shortly";
 /// Why a request is refused as the tunnel stops.
@@ -191,7 +202,7 @@ impl GatewayTunnel {
             #[cfg(test)]
             before_taken: Mutex::new(None),
         });
-        let accept = tokio::spawn(accept_loop(listener, Arc::downgrade(&tunnel)));
+        let accept = tokio::spawn(accept_loop(listener, Arc::downgrade(&tunnel), CONNECTIONS_MOST, HEADER_READ_TIMEOUT));
         *tunnel.accept.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(accept);
         tracing::info!(base = %tunnel.base, "gateway tunnel listening");
         Ok(tunnel)
@@ -666,7 +677,34 @@ fn refuse_retry(status: StatusCode, why: &str) -> Response<Body> {
     response
 }
 
-async fn accept_loop(listener: tokio::net::TcpListener, tunnel: Weak<GatewayTunnel>) {
+/// How often connections closed for being too many are said, at most.
+const CLOSED_SAID_EVERY: Duration = Duration::from_secs(60);
+
+/// The connections closed for being too many since that was last said.
+#[derive(Default)]
+struct Closed {
+    unsaid: u64,
+    said: Option<Instant>,
+}
+
+impl Closed {
+    /// One more is closed at `now`: how many to say were, if it is time to
+    /// ([`CLOSED_SAID_EVERY`]), so a caller that keeps trying fills no log.
+    fn one_more(&mut self, now: Instant) -> Option<u64> {
+        self.unsaid += 1;
+        if self.said.is_some_and(|said| now.duration_since(said) < CLOSED_SAID_EVERY) {
+            return None;
+        }
+        self.said = Some(now);
+        Some(std::mem::take(&mut self.unsaid))
+    }
+}
+
+/// Serves the connections to `listener`, at most `most` at once, each given
+/// `head_within` for a request's head.
+async fn accept_loop(listener: tokio::net::TcpListener, tunnel: Weak<GatewayTunnel>, most: usize, head_within: Duration) {
+    let connections = Arc::new(tokio::sync::Semaphore::new(most));
+    let mut closed = Closed::default();
     loop {
         let stream = match listener.accept().await {
             Ok((stream, _)) => stream,
@@ -676,10 +714,17 @@ async fn accept_loop(listener: tokio::net::TcpListener, tunnel: Weak<GatewayTunn
                 continue;
             }
         };
+        let Ok(permit) = connections.clone().try_acquire_owned() else {
+            if let Some(closed) = closed.one_more(Instant::now()) {
+                tracing::warn!(closed, "the gateway tunnel has {most} connections open: more are closed");
+            }
+            continue;
+        };
         // Each event of a stream leaves as it is written.
         let _ = stream.set_nodelay(true);
         let tunnel = tunnel.clone();
         tokio::spawn(async move {
+            let _permit = permit;
             let service = hyper::service::service_fn(move |request| {
                 let tunnel = tunnel.clone();
                 async move {
@@ -689,7 +734,12 @@ async fn accept_loop(listener: tokio::net::TcpListener, tunnel: Weak<GatewayTunn
                     })
                 }
             });
-            if let Err(err) = hyper::server::conn::http1::Builder::new().serve_connection(hyper_util::rt::TokioIo::new(stream), service).await {
+            let served = hyper::server::conn::http1::Builder::new()
+                .timer(hyper_util::rt::TokioTimer::new())
+                .header_read_timeout(head_within)
+                .serve_connection(hyper_util::rt::TokioIo::new(stream), service)
+                .await;
+            if let Err(err) = served {
                 tracing::debug!(error = %err, "gateway tunnel: a harness's connection ended with an error");
             }
         });
@@ -742,6 +792,67 @@ mod tests {
         let answer = raw(tunnel.local_addr(), "POST /v1/messages HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").await;
         assert_refused(&answer, 502, "the sandbox is not connected to its hub: try again shortly");
         assert_eq!(tunnel.in_flight(), 0);
+    }
+
+    #[test]
+    fn connections_closed_are_said_once_a_minute() {
+        let (mut closed, start) = (Closed::default(), Instant::now());
+        assert_eq!(closed.one_more(start), Some(1), "the first at once");
+        for n in 1..1000 {
+            assert_eq!(closed.one_more(start + Duration::from_millis(n)), None);
+        }
+        assert_eq!(closed.one_more(start + CLOSED_SAID_EVERY), Some(1000), "then all since");
+    }
+
+    /// Connections that say nothing take the places there are, and no more:
+    /// one past them is closed at once, and each place is free again when
+    /// its connection ends or its time for a head runs out.
+    #[tokio::test]
+    async fn connections_are_bounded_and_a_silent_one_is_let_go() {
+        async fn ends(stream: &mut tokio::net::TcpStream) -> bool {
+            // (Closed with nothing said, or reset.)
+            let ended = tokio::time::timeout(Duration::from_secs(10), stream.read(&mut [0u8; 1024])).await;
+            !matches!(ended, Err(_) | Ok(Ok(1..)))
+        }
+        let ask = "GET /v1/models HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
+        let tunnel = GatewayTunnel::start().await.unwrap();
+        let listen = |most: usize, head_within: Duration| {
+            let tunnel = Arc::downgrade(&tunnel);
+            async move {
+                let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+                let addr = listener.local_addr().unwrap();
+                (addr, AbortOnDrop(tokio::spawn(accept_loop(listener, tunnel, most, head_within))))
+            }
+        };
+        struct AbortOnDrop(tokio::task::JoinHandle<()>);
+        impl Drop for AbortOnDrop {
+            fn drop(&mut self) {
+                self.0.abort();
+            }
+        }
+
+        let (addr, _serving) = listen(2, Duration::from_secs(60)).await;
+        let first = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let _second = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let mut third = tokio::net::TcpStream::connect(addr).await.unwrap();
+        assert!(ends(&mut third).await, "one more is closed");
+        drop(first);
+        let mut answer = String::new();
+        for _ in 0..100 {
+            answer = raw(addr, ask).await;
+            if !answer.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_refused(&answer, 502, NOT_CONNECTED);
+
+        let (addr, _serving) = listen(1, Duration::from_millis(200)).await;
+        let mut slow = tokio::net::TcpStream::connect(addr).await.unwrap();
+        slow.write_all(b"GET /v1/models HTTP/1.1\r\nHost:").await.unwrap();
+        assert!(ends(&mut slow).await, "a head that never ends is not waited for");
+        // Bounded in what `start` serves too.
+        const { assert!(CONNECTIONS_MOST > MAX_IN_FLIGHT && HEADER_READ_TIMEOUT.as_secs() > 90) };
     }
 
     #[tokio::test]

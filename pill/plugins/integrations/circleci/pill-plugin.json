@@ -3,7 +3,7 @@
   "id": "dev.pill.circleci",
   "name": "CircleCI",
   "aliases": ["Circle CI"],
-  "version": "0.1.0",
+  "version": "0.2.0",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -144,6 +144,75 @@
     ],
     "test_args": ["auth", "me", "--json"]
   },
+  "triggers_policy": "enabled",
+  "triggers": [
+    {
+      "kind": "poll",
+      "id": "runs.status_changed",
+      "name": "Run status changed",
+      "description": "A run of one project starts, has a job fail, or ends, on any branch or on one. It watches the newest 50.",
+      "command_args": ["run", "list", "--project", "{param:project}", "--branch", "{param:branch}", "--limit", "50", "--json"],
+      "poll_interval_secs": 30,
+      "dedupe_key": "id",
+      "params": {
+        "project": {
+          "type": "string",
+          "description": "The project's slug, such as gh/org/repo.",
+          "required": true,
+          "pattern": "[a-z]+/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+",
+          "max_len": 255,
+          "flag": "--project"
+        },
+        "branch": {
+          "type": "string",
+          "description": "Only runs on this branch. Left out: every branch.",
+          "pattern": "[\\p{L}\\p{N}_][\\p{L}\\p{N}_./#+@-]*",
+          "max_len": 255,
+          "flag": "--branch"
+        }
+      },
+      "diff_fields": ["phase", "outcome", "current_outcome"],
+      "filter_fields": ["change", "changed_fields", "current.phase", "current.outcome", "current.current_outcome", "previous.phase", "snapshot.id", "snapshot.branch", "snapshot.tag", "snapshot.commit.author_login"],
+      "event_schema": {
+        "type": "object",
+        "required": ["previous", "current", "changed_fields", "snapshot"],
+        "properties": {
+          "change": { "enum": ["added", "changed", "removed"], "description": "What happened to it." },
+          "previous": { "type": ["object", "null"], "description": "The watched fields before; null for one that was not listed." },
+          "current": { "type": ["object", "null"], "description": "The watched fields now; null for one no longer listed." },
+          "changed_fields": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "snapshot": {
+            "type": ["object", "null"],
+            "description": "All of it now; null for one no longer listed.",
+            "properties": {
+              "id": { "type": "string" },
+              "phase": { "type": "string", "description": "Where it stands, such as started or ended." },
+              "outcome": { "type": "string", "description": "How it ended, such as succeeded or failed; not there before then." },
+              "current_outcome": { "type": "string", "description": "How it is going so far: failed once a job has failed." },
+              "branch": { "type": "string" },
+              "tag": { "type": "string" },
+              "revision": { "type": "string", "description": "The first 7 characters of its commit." },
+              "repository_url": { "type": "string" },
+              "commit": {
+                "type": "object",
+                "properties": {
+                  "subject": { "type": "string" },
+                  "url": { "type": "string" },
+                  "author_name": { "type": "string" },
+                  "author_login": { "type": "string" }
+                }
+              },
+              "created_at": { "type": "string" }
+            }
+          }
+        }
+      },
+      "filter_script_supported": true
+    }
+  ],
   "agent_hints": {
     "summary_line": "CircleCI CLI: runs, workflows, jobs and their output, test results and flaky tests, projects, contexts and deploys.",
     "recommend_when": "Use for CI on CircleCI: see why a run broke from its steps' output and test results, list runs, workflows, jobs and flaky tests, validate config, and trigger, rerun, approve or cancel runs. Not for GitHub Actions (GitHub) or Buildkite.",

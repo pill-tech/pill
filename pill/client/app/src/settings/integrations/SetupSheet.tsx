@@ -28,7 +28,7 @@ import { clearLeaving } from "../../kit/motion";
 import { useModel } from "../../model";
 import { asSentence } from "../../shell/refusals";
 import { Ic, str } from "../../ui";
-import { FaultNote, IntegrationIcon, Scopes, scopesFor } from "./parts";
+import { FaultNote, IntegrationIcon, Scopes, permissionsFor } from "./parts";
 import { SetupGuide, guideOnSheet } from "./SetupGuide";
 import { copyAs, failureCopy } from "./failureCopy";
 import type { FailureCopy } from "./failureCopy";
@@ -65,7 +65,7 @@ import {
   useCatalog,
   useMachines,
 } from "./api";
-import { cap, eachMachine, eligible, entryOf, firstHost, hubName, keptValues, levelWord, machineIn, machineName, needs, offeredLevels, defaultLevel, policyFor, startLevel, profileMachine, signsInWith, slug, vendorOf } from "./catalog";
+import { CAN, cap, eachMachine, eligible, entryOf, firstHost, hubName, keptValues, levelWord, machineIn, machineName, needs, offeredLevels, defaultLevel, policyFor, startLevel, profileMachine, signsInWith, slug, vendorOf } from "./catalog";
 import { WayLine, WaysChoice, WaysList, quietWay, waysMode } from "./SetupFields";
 import { LinkScopes } from "./StripeLinkWallet";
 import { isLinkScoped } from "./stripeLink";
@@ -234,8 +234,8 @@ export interface Setup {
   after: (ms: number, fn: () => void) => void;
   every: (ms: number, fn: () => void) => void;
   use: (parts: KindParts) => void;
-  /** "Can do": the level and what it lets it do. `label`, `lines` and `code` for a key's permissions step. */
-  Can: (p?: { label?: string; lines?: (l: Level) => string[]; code?: boolean; always?: boolean }) => JSX.Element;
+  /** "Can do": the level and what it lets it do. `label` and `lines` for a key's permissions step. */
+  Can: (p?: { label?: string; lines?: (l: Level) => string[]; always?: boolean }) => JSX.Element;
   /** Adds the tool to the chosen machine: "" when it is there, else why not. */
   install: () => Promise<string>;
   /** The connection, made where there is none: its id, or why not. */
@@ -285,8 +285,12 @@ export interface Setup {
 export const SCREEN_KINDS: ReadonlySet<AuthKind> = new Set(["qr_code", "browser_session", "extension_pair", "local_permission"]);
 /** Whether a way in needs the member at the machine's own screen. A Telegram sign-in's QR is drawn here alone: a server with no screen will do. */
 export const needsScreen = (w: RawWay | undefined): boolean => SCREEN_KINDS.has(kindOf(w)) && !w?.telegram_auth;
-/** What a level lets it do, where the manifest has no words of its own. */
-const CAN: Readonly<Record<Level, string>> = { read_only: "Reads only", standard: "Reads and makes changes", admin: "Also changes settings and members" };
+/**
+ * Whether "Can do" is one row, its one plain line beside the choice: only where every level offered says no more than a
+ * line. Asked of all of them at once, never of the chosen one, so a choice never swaps the control it was made on for
+ * another (its focus would go with it).
+ */
+export const oneLineEach = (levels: readonly Level[], lines: (l: Level) => readonly string[]): boolean => levels.every((l) => lines(l).length <= 1);
 /**
  * How the last step says it went: "Connected as sam@northfield.example", "Connected to Chrome". Where the sign-in named
  * no account there is nobody to be connected as, so it is "Connected" alone: never "as" the integration's own name.
@@ -299,8 +303,6 @@ export function madeSays(m: Pick<Made, "lead" | "account" | "given">, name: stri
 }
 /** The names a new profile is offered, in turn. */
 export const NAMES = ["Personal", "Work", "Client A", "Client B", "Client C"];
-/** A vendor's own name for a permission (`read_api`): shown as the code it is. */
-const RAW = /^[a-z0-9_.:-]+$/;
 
 /** What a step of making a profile again answers once the sheet is closed: nothing was sent, and nobody reads why. */
 const CALLED_OFF = { ok: false as const, reason: "" };
@@ -1225,19 +1227,20 @@ function Frame(props: FrameProps): JSX.Element {
 
   // ---------------------------------------------------------------- "Can do"
   /** The level and what it lets it do. A second sign-in keeps its profile's level, so it is said, not asked. */
-  function Can(p: { label?: string; lines?: (l: Level) => string[]; code?: boolean; always?: boolean } = {}): JSX.Element {
+  function Can(p: { label?: string; lines?: (l: Level) => string[]; always?: boolean } = {}): JSX.Element {
     const levels = offeredLevels(e);
     const kid = `um-int-can-${++canSeq}`;
-    const lines = () => {
-      const l = level();
-      if (!l) return [];
+    const linesAt = (l: Level): string[] => {
       if (p.lines) return p.lines(l);
-      const own = scopesFor(wayOf(provider()), l);
+      const own = permissionsFor(wayOf(provider()), l);
       return own.length ? own : [CAN[l]];
     };
-    const code = () => !!p.code || lines().every((l) => RAW.test(l));
+    const lines = () => {
+      const l = level();
+      return l ? linesAt(l) : [];
+    };
     /** One plain line of what the level does ("Reads and makes changes"): a ledger row, its choice on the end edge. */
-    const inline = () => !p.label && !code() && lines().length <= 1;
+    const inline = () => !p.label && oneLineEach(levels, linesAt);
     const choice = () => (
       <Show when={levels.length > 1 && !again} fallback={<p class="um-int-v">{levelWord(level())}</p>}>
         <Seg
@@ -1262,7 +1265,7 @@ function Frame(props: FrameProps): JSX.Element {
                 {p.label ?? "Can do"}
               </span>
               {choice()}
-              <Scopes lines={lines()} code={code()} label={`What ${lowLevelOf(level())} lets it do`} />
+              <Scopes lines={lines()} label={`What ${lowLevelOf(level())} lets it do`} />
             </div>
           }
         >

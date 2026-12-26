@@ -260,13 +260,39 @@ fn spawn_child(opts: &Options) -> io::Result<Started> {
     }
 }
 
+/// `bytes` at `path`, only this user's to read: written whole beside it in a
+/// file made anew, of a name no one can tell beforehand (never through a link
+/// or into a file put there first), then moved into place.
 fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
-    {
-        let mut file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
-        file.write_all(bytes)?;
+    let (tmp, mut file) = create_aside(path, unguessed)?;
+    let written = file.write_all(bytes).and_then(|()| std::fs::rename(&tmp, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
-    std::fs::rename(&tmp, path)
+    written
+}
+
+/// A new file beside `path`, `<path's name>.tmp.<what `name` gives>`: another
+/// name where one is taken, a few times.
+fn create_aside(path: &Path, mut name: impl FnMut() -> String) -> io::Result<(PathBuf, File)> {
+    let mut taken = io::Error::from(io::ErrorKind::AlreadyExists);
+    for _ in 0..8 {
+        let tmp = path.with_extension(format!("tmp.{}", name()));
+        match std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC).open(&tmp) {
+            Ok(file) => return Ok((tmp, file)),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => taken = err,
+            Err(err) => return Err(err),
+        }
+    }
+    Err(taken)
+}
+
+/// A name no one else can tell beforehand: each `RandomState` is keyed from
+/// the system's own randomness.
+fn unguessed() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let word = || std::collections::hash_map::RandomState::new().build_hasher().finish();
+    format!("{:016x}{:016x}", word(), word())
 }
 
 fn wait_child(shared: Arc<Shared>, mut child: Child) {
@@ -313,5 +339,38 @@ pub(super) fn signal(shared: &Shared, sig: i32) -> Message {
         Message::Ok
     } else {
         Message::Error { error: format!("signal {sig}: {}", io::Error::last_os_error()) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The metadata is written in a file made anew: a link or a file put in
+    /// the way first is neither followed, cut nor kept.
+    #[test]
+    fn what_is_written_goes_through_no_link_put_there_first() {
+        let dir = std::env::temp_dir().join(format!("pill-shim-aside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (path, victim) = (dir.join("s.json"), dir.join("victim"));
+        std::fs::write(&victim, "kept").unwrap();
+        // The name it had once, told by its process alone.
+        std::os::unix::fs::symlink(&victim, path.with_extension(format!("tmp.{}", std::process::id()))).unwrap();
+        write_private(&path, b"{}").unwrap();
+        assert_eq!((std::fs::read(&path).unwrap(), std::fs::read_to_string(&victim).unwrap()), (b"{}".to_vec(), "kept".to_owned()));
+        assert_eq!(std::fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+        // Even where its name is told: another is taken, or none.
+        std::os::unix::fs::symlink(&victim, path.with_extension("tmp.a")).unwrap();
+        let mut names = ["a", "b"].into_iter();
+        let (made, _) = create_aside(&path, || names.next().unwrap().to_owned()).unwrap();
+        assert_eq!(made, path.with_extension("tmp.b"));
+        assert_eq!(create_aside(&path, || "a".to_owned()).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "kept");
+        std::fs::remove_file(made).unwrap();
+        // Nothing is left beside it but what was put there.
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 4);
+        assert_ne!(unguessed(), unguessed());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

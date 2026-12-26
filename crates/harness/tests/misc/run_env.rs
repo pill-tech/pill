@@ -25,6 +25,7 @@ fn env_dumper(dir: &Path) -> PathBuf {
 fn request(cwd: &Path) -> RunRequest {
     RunRequest {
         prompt: "hello".into(),
+        prompt_prefix: None,
         harness: None,
         model: None,
         reasoning: None,

@@ -49,6 +49,8 @@
     "flow": "none",
     "test_args": ["--help"]
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "summary_line": "cq-cli: run a CadQuery script; export STEP, STL, GLB, SVG or DXF; read and override its parameters.",
     "recommend_when": "Use to script mechanical parts in Python with CadQuery and export exact STEP solids (or STL, GLB, SVG, DXF), changing dimensions by parameter, without a CAD app. Not for FEM stress checks or the member's open CAD app (FreeCAD), .scad print parts (OpenSCAD) or scenes (Blender).",

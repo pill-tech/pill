@@ -9,7 +9,9 @@
 # tag's own commit), pill-release is built from the default
 # branch, and the manifest is verified under the default branch's
 # keys/root.json (the YubiKey signature, channel, expiry), then every artifact
-# it names against its SHA-256 and size. The channel file moves last, only
+# it names against its SHA-256 and size, and its SLSA provenance: built by
+# release.yml, from the tag's commit (and attested on a GitHub-hosted runner,
+# once the repository is public). The channel file moves last, only
 # forward (a higher manifest_seq, a version not below the one it names), once
 # everything it names is in place.
 #
@@ -18,7 +20,8 @@
 # no Actions minutes: the Rust toolchain, gh, jq and AWS CLI v2 come from the
 # default branch's pill/scripts/ci/, each kept as the runner has it when it
 # is there already (a hosted runner's AWS CLI v2; else, as on a Boat VM, the
-# one pinned by version and SHA-256).
+# one pinned by version and SHA-256), but gh, which says where a release was
+# built: always the one pinned (setup-gh.sh).
 #
 # The R2 keys live in the `releases` environment. Keep its deployment rule at
 # "Selected tags: v*.*.*" with required reviewers: it then runs for a
@@ -58,6 +61,9 @@ jobs:
     name: Verify, then mirror
     runs-on: ${{ github.event.repository.private && 'boat' || 'ubuntu-24.04' }}
     timeout-minutes: 60
+    permissions:
+      contents: read
+      attestations: read
     # Stable releases alone: a Redpill build (always `-redpill.N`, signed by
     # its own key, published to R2 by `pill-release publish`) is never
     # mirrored from GitHub, nor verified against the stable root here. A mobile
@@ -97,7 +103,8 @@ jobs:
       - name: Tools
         run: |
           set -euo pipefail
-          bash pill/scripts/ci/apt-install.sh git gh jq unzip curl ca-certificates
+          bash pill/scripts/ci/apt-install.sh git jq unzip curl ca-certificates
+          bash pill/scripts/ci/setup-gh.sh
           bash pill/scripts/ci/setup-awscli.sh
 
       - name: The tag is on the default branch, and signed by a maintainer if signed at all
@@ -169,6 +176,8 @@ jobs:
           TAG: ${{ steps.tag.outputs.tag }}
           TAG_SIGNED: ${{ steps.signed.outputs.signed }}
           TAG_SHA: ${{ steps.signed.outputs.tag_sha }}
+          GH_TOKEN: ${{ github.token }}
+          HOSTED_ONLY: ${{ !github.event.repository.private }}
         run: |
           set -euo pipefail
           pr=pill/target/release/pill-release
@@ -196,6 +205,29 @@ jobs:
             "$pr" verify --root "$root" --manifest dist/manifest.json --sig dist/manifest.json.sig --artifact "dist/$name" >/dev/null
             echo "ok $name"
           done <"$RUNNER_TEMP/names"
+          # Where each was built, whoever signed the manifest: by release.yml,
+          # from the tag's commit. release.yml's hosted runners are the public
+          # repository's alone (its attest job).
+          provenance=(--repo "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" --source-digest "$TAG_SHA")
+          case "$HOSTED_ONLY" in
+            true) provenance+=(--deny-self-hosted-runners) ;;
+            false) ;;
+            *) echo "::error::is the repository private? '$HOSTED_ONLY'"; exit 1 ;;
+          esac
+          # Before 2.102.0 gh took --signer-workflow for the start of a name
+          # (GHSA-wjmr-j3rp-mh2g): whichever gh is found here, never an older.
+          gh_version="$(gh --version | sed -n 's/^gh version \([0-9]*\.[0-9]*\.[0-9]*\) .*/\1/p')"
+          [ -n "$gh_version" ] && [ "$(printf '%s\n' 2.102.0 "$gh_version" | sort -V | head -n 1)" = 2.102.0 ] \
+            || { echo "::error::gh ${gh_version:-of no version} is not 2.102.0 or later: it cannot be trusted to check provenance"; exit 1; }
+          bundle=dist/slsa-provenance.sigstore.json
+          attested() { # <file in dist>: by GitHub, and by the bundle released
+            gh attestation verify "dist/$1" "${provenance[@]}" >/dev/null || { echo "::error::$1 has no SLSA provenance of release.yml at $TAG_SHA"; exit 1; }
+            [ ! -e "$bundle" ] || gh attestation verify "dist/$1" "${provenance[@]}" --bundle "$bundle" >/dev/null \
+              || { echo "::error::$1 is not what $TAG's slsa-provenance.sigstore.json attests"; exit 1; }
+            echo "ok $1 (provenance)"
+          }
+          while IFS= read -r name; do attested "$name"; done <"$RUNNER_TEMP/names"
+          [ ! -f dist/SHA256SUMS ] || attested SHA256SUMS
           # A hub-only release naming an older node build carries that
           # build's manifest, re-signed (`pill-release sign --node-manifest`):
           # checked as `publish` checks it, and mirrored before the channel
@@ -281,6 +313,8 @@ jobs:
           forever="public, max-age=31536000, immutable"
           while IFS= read -r name; do put "dist/$name" "$TAG/$name" "$forever"; done <"$RUNNER_TEMP/names"
           [ ! -f dist/SHA256SUMS ] || put dist/SHA256SUMS "$TAG/SHA256SUMS" "$forever" text/plain
+          # An older release has none.
+          [ ! -f dist/slsa-provenance.sigstore.json ] || put dist/slsa-provenance.sigstore.json "$TAG/slsa-provenance.sigstore.json" "$forever" application/json
           put dist/manifest.json.sig "$TAG/manifest.json.sig" "$forever" text/plain
           put dist/manifest.json "$TAG/manifest.json" "$forever" application/json
           # What was written is what was verified.

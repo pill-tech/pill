@@ -43,7 +43,7 @@ use crate::http_error::describe_http_error;
 use crate::project_actions::{
     ProjectActionSetupHandoff, ProjectActionsStore, launch_project_setup_action,
 };
-use crate::sessions::{SessionsEngine, SteerLiveness, SteerOutcome};
+use crate::sessions::{Message, SessionsEngine, SteerLiveness, SteerOutcome};
 use crate::workspace_host::WorkspaceHost;
 use crate::{EngineError, Terminals, new_id, now_ms};
 
@@ -6284,7 +6284,7 @@ impl DocHost {
             match sessions
                 .steer_now(
                     chat_id,
-                    &prompt,
+                    prompt.as_str(),
                     attachments.clone(),
                     Some(message_id.clone()),
                     now_ms(),
@@ -6328,7 +6328,13 @@ impl DocHost {
                 "no live run and no prior run config".into(),
             ));
         };
-        request.prompt = prompt;
+        // A row keeps one text, the whole message's: a held run's framing and
+        // its words apart are its request's still, where nothing was
+        // rewritten in them since.
+        if prompt != request.combined_prompt() {
+            request.prompt = prompt;
+            request.prompt_prefix = None;
+        }
         request.resume = None; // dispatch re-derives the harness session
         request.attachments = attachments;
         let harness = self.harness_for_request(chat_id, &request);
@@ -7312,6 +7318,9 @@ impl DocHost {
     /// the legacy pre-upload flow produced.
     fn resolve_request_attachments(&self, request: &mut zeron_proto::RunRequest) {
         self.resolve_attachment_refs(&mut request.prompt, &mut request.attachments);
+        if let Some(prefix) = &mut request.prompt_prefix {
+            *prefix = self.resolve_prompt_attachments(prefix);
+        }
     }
 
     /// Rewrite landed `pending://` refs in `attachments` (and wherever the
@@ -7446,11 +7455,7 @@ impl DocHost {
                 ));
             }
             // Still the user's message: it stays in the transcript, unrun.
-            let prompt = match &entry.payload {
-                SessionCommandPayload::Run { request, .. } => request.prompt.clone(),
-                SessionCommandPayload::Steer { prompt, .. } => prompt.clone(),
-                _ => String::new(),
-            };
+            let prompt = entry.payload.message_text().unwrap_or_default();
             if let Err(err) =
                 handle.write_user_message(&message_id, &prompt, entry.issued_at.min(now_ms()))
             {
@@ -7569,7 +7574,7 @@ impl DocHost {
                     self.hold_until_turn_end(
                         handle,
                         message_id,
-                        &request.prompt,
+                        &request.combined_prompt(),
                         entry.issued_at,
                         false,
                         Some(&request),
@@ -7589,7 +7594,7 @@ impl DocHost {
                 sessions.note_provider_switch(chat_id, harness, handle);
                 if let Err(err) = handle.write_user_message(
                     message_id,
-                    &request.prompt,
+                    &request.combined_prompt(),
                     entry.issued_at.min(now_ms()),
                 ) {
                     tracing::warn!(chat = %chat_id, error = %err, "canonical user-message write failed");
@@ -7612,6 +7617,7 @@ impl DocHost {
             }
             SessionCommandPayload::Steer {
                 prompt,
+                prompt_prefix,
                 message_id,
                 only_if_running,
                 keep_if_orphaned,
@@ -7623,7 +7629,7 @@ impl DocHost {
                 self.deliver_prompt(
                     sessions,
                     handle,
-                    prompt,
+                    Message { prefix: prompt_prefix.as_deref(), prompt },
                     attachments.clone(),
                     message_id.clone().or_else(|| Some(entry.id.clone())),
                     entry.issued_at,
@@ -7722,6 +7728,7 @@ impl DocHost {
                     ));
                 };
                 request.prompt = respond_input_prompt(&questions, answers);
+                request.prompt_prefix = None;
                 request.resume = None; // dispatch re-derives the harness session
                 request.attachments = Vec::new();
                 if let Err(err) = handle.doc.resolve_input(request_id, answers) {
@@ -7826,7 +7833,7 @@ impl DocHost {
         &self,
         sessions: &SessionsEngine,
         handle: &Arc<ChatDocHandle>,
-        prompt: String,
+        said: Message<'_>,
         attachments: Vec<String>,
         message_id: Option<String>,
         issued_at: i64,
@@ -7858,7 +7865,7 @@ impl DocHost {
         match sessions
             .steer_now_into(
                 chat_id,
-                &prompt,
+                said,
                 attachments,
                 message_id,
                 issued_at,
@@ -7895,7 +7902,7 @@ impl DocHost {
         &self,
         sessions: &SessionsEngine,
         handle: &Arc<ChatDocHandle>,
-        prompt: &str,
+        said: Message<'_>,
         attachments: Vec<String>,
         message_id: Option<String>,
         issued_at: i64,
@@ -7915,9 +7922,13 @@ impl DocHost {
         // transcript when it is actually delivered. Never interrupt to hurry
         // steering.
         let mut attachments = attachments;
-        let mut prompt = prompt.to_string();
+        let mut prompt = said.prompt.to_string();
         self.resolve_attachment_refs(&mut prompt, &mut attachments);
         let prompt = self.resolve_prompt_attachments(&prompt);
+        let prefix = said.prefix.map(|prefix| self.resolve_prompt_attachments(prefix));
+        let said = Message { prefix: prefix.as_deref(), prompt: &prompt };
+        // What the transcript, and a queue row it waits in, keep of it.
+        let whole = said.whole();
         // A live turn without a mailbox can't take it either: the fresh
         // dispatch below would interrupt it.
         let unsteerable_turn =
@@ -7937,7 +7948,7 @@ impl DocHost {
                 .deliver_into_running_turn(
                     sessions,
                     handle,
-                    prompt,
+                    said,
                     attachments,
                     message_id,
                     issued_at,
@@ -7954,11 +7965,11 @@ impl DocHost {
             }
             return refused;
         }
-        if !prompt.trim().is_empty()
+        if !whole.trim().is_empty()
             && (unsteerable_turn || sessions.defers_to_turn_end(chat_id, None))
         {
             let id = message_id.unwrap_or_else(new_id);
-            self.hold_until_turn_end(handle, &id, &prompt, issued_at, true, None, &attachments)?;
+            self.hold_until_turn_end(handle, &id, &whole, issued_at, true, None, &attachments)?;
             return Ok((
                 SessionCommandStatus::Applied,
                 Some("held until the turn ends".into()),
@@ -7970,7 +7981,7 @@ impl DocHost {
         if !sessions.live_run_update_pending(chat_id)
             && let Some(message_id) = message_id.as_deref()
             && let Err(err) =
-                handle.write_user_message(message_id, &prompt, issued_at.min(now_ms()))
+                handle.write_user_message(message_id, &whole, issued_at.min(now_ms()))
         {
             tracing::warn!(chat = %chat_id, error = %err, "canonical user-message write failed");
         }
@@ -7978,7 +7989,7 @@ impl DocHost {
         // place first (the runtime and its background work stay). Not a
         // system's (`non_preemptive`): it waits for the step boundary.
         match sessions
-            .steer_now(chat_id, &prompt, attachments.clone(), message_id.clone(), issued_at, non_preemptive)
+            .steer_now(chat_id, said, attachments.clone(), message_id.clone(), issued_at, non_preemptive)
             .await?
         {
             SteerOutcome::Accepted => {
@@ -7988,18 +7999,19 @@ impl DocHost {
             }
             SteerOutcome::NotSteerable => {
                 if let Some(message_id) = message_id.as_deref() {
-                    handle.write_user_message(message_id, &prompt, issued_at.min(now_ms()))?;
+                    handle.write_user_message(message_id, &whole, issued_at.min(now_ms()))?;
                 }
                 let request = sessions
                     .last_request(chat_id)
-                    .or_else(|| self.request_from_chat_row(chat_id, &prompt));
+                    .or_else(|| self.request_from_chat_row(chat_id, &whole));
                 let Some(mut request) = request else {
                     return Ok((
                         SessionCommandStatus::Rejected,
                         Some("no live run and no prior run config".into()),
                     ));
                 };
-                request.prompt = prompt;
+                request.prompt = said.prompt.to_owned();
+                request.prompt_prefix = said.prefix.map(str::to_owned);
                 request.resume = None; // dispatch re-derives the harness session
                 // A reused config must not re-inline the PREVIOUS turn's
                 // images: only this prompt's own (its refs ride its text).
@@ -8016,7 +8028,7 @@ impl DocHost {
             }
             SteerOutcome::DeferredByUpdate => {
                 let id = message_id.unwrap_or_else(new_id);
-                self.hold_until_turn_end(handle, &id, &prompt, issued_at, true, None, &attachments)?;
+                self.hold_until_turn_end(handle, &id, &whole, issued_at, true, None, &attachments)?;
                 // The completed turn's status publication normally re-drains
                 // this queue. Also cover completion racing the enqueue itself.
                 self.drain_queue(handle).await;
@@ -8203,6 +8215,7 @@ impl DocHost {
         Some(zeron_proto::RunRequest {
             mcp: None,
             prompt: prompt.to_string(),
+            prompt_prefix: None,
             harness: config.as_ref().map(|c| c.harness),
             model: config.as_ref().and_then(|c| c.model.clone()),
             reasoning: config.as_ref().and_then(|c| c.reasoning),
@@ -8908,6 +8921,7 @@ mod stop_target_tests {
             id,
             SessionCommandPayload::Steer {
                 prompt: "also this".into(),
+                prompt_prefix: None,
                 message_id: message_id.map(Into::into),
                 only_if_running: false,
                 keep_if_orphaned: false,
@@ -9101,7 +9115,7 @@ mod queued_message_prompt_tests {
         use zeron_doc::{SessionCommandEntry, SessionCommandPayload, SessionCommandStatus};
         let steer = |prompt: &str, attachments: Vec<String>| SessionCommandEntry {
             id: "c1".into(),
-            payload: SessionCommandPayload::Steer { prompt: prompt.into(), message_id: None, only_if_running: false, keep_if_orphaned: false, non_preemptive: false, attachments },
+            payload: SessionCommandPayload::Steer { prompt: prompt.into(), prompt_prefix: None, message_id: None, only_if_running: false, keep_if_orphaned: false, non_preemptive: false, attachments },
             issued_by: "dev".into(),
             issued_at: 1,
             based_on: None,
@@ -9531,7 +9545,7 @@ mod publication_eviction_tests {
         );
         assert!(host.open("").is_err());
         assert!(host.open_local("").is_err());
-        let steer = SessionCommandPayload::Steer { prompt: "hi".into(), message_id: None, only_if_running: false, keep_if_orphaned: false, non_preemptive: false, attachments: Vec::new() };
+        let steer = SessionCommandPayload::Steer { prompt: "hi".into(), prompt_prefix: None, message_id: None, only_if_running: false, keep_if_orphaned: false, non_preemptive: false, attachments: Vec::new() };
         assert!(host.queue_command_with_transfers("", steer, Vec::new()).is_err());
         assert!(lock(&host.inner.handles).is_empty());
         host.shutdown_workers().await;
@@ -9630,6 +9644,7 @@ mod publication_eviction_tests {
         let handle = host.open("based").unwrap();
         let steer = || SessionCommandPayload::Steer {
             prompt: "go".into(),
+            prompt_prefix: None,
             message_id: None,
             only_if_running: true,
             keep_if_orphaned: false,
@@ -9750,6 +9765,7 @@ mod publication_eviction_tests {
                 "steer",
                 SessionCommandPayload::Steer {
                     prompt: "go".into(),
+                    prompt_prefix: None,
                     message_id: None,
                     only_if_running: false,
                     keep_if_orphaned: false,
@@ -10767,6 +10783,7 @@ mod sent_message_tests {
             id: id.into(),
             payload: SessionCommandPayload::Steer {
                 prompt: "go on".into(),
+                prompt_prefix: None,
                 message_id: Some(message.into()),
                 only_if_running,
                 keep_if_orphaned: only_if_running,

@@ -36,6 +36,10 @@ A Read-only profile signs in with reading scopes alone, so Zoho itself refuses a
 
 `triggers[messages.new]` is a `poll` every 30 seconds: `pill-zoho-cliq new --since {cursor} --json` lists the chats and channels that moved since the cursor (`GET /api/v2/chats` and `GET /api/v2/channels` with `modified_after`), reads each one's messages since then (`GET /api/v2/chats/<chat_id>/messages` with `fromtime`), and prints them oldest first, each once. `cursor_field` is the message's `time` (milliseconds), `dedupe_key` its `id`. A first poll with no cursor looks back ten minutes, and the node only takes note of what it finds. Zoho never calls in: pill opens no address for it.
 
+`triggers[chat.message]` is a `poll` every 15 seconds of one chat: `pill-zoho-cliq read {param:chat} --limit 50 --json` (`GET /api/v2/chats/<chat_id>/messages`). It takes no `--from {cursor}` on purpose: a trigger that reads by a cursor passes nothing on until a poll finds nothing new, and in a chat being talked in that swallows the first replies. The page is noted at once instead. The chat's id is held to letters, digits, `_`, `-`, `.` and `@`.
+
+**Not proven, to check on a real account before this is relied on:** Zoho's documentation says neither what order `messages` come in nor which end `limit` counts from, and `read` prints them as they came. If they come newest first, several new messages in one poll are passed on in reverse. If `limit` counts from the oldest, a chat with over 50 messages never sets it off. If it counts from the newest, a message deleted can bring an older one up as new.
+
 ## Data centers
 
 Each profile reaches the one data center it picks (`auth.fields` `region`, a `select` whose options give `vars.domain`). The sign-in runs on `accounts.<domain>` and the API on `cliq.<domain>`:

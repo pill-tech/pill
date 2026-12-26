@@ -2038,8 +2038,9 @@ impl RpcService for Door {
         };
         if let Some(pointer) = text_at {
             let target = params.get("chatId").and_then(Value::as_str).unwrap_or_default().to_owned();
-            let text = params.pointer(pointer).and_then(Value::as_str).unwrap_or_default().to_owned();
             let asking = Self::asking();
+            let by_agent = matches!(zeron_rpc::caller(), zeron_rpc::Caller::Agent { .. });
+            let text = whole_text(&mut params, pointer, by_agent);
             let verdict = self.between_threads(&target, &text, asking.as_deref());
             if matches!(verdict, Verdict::Refuse) {
                 tracing::info!(parent = %target, "a helper's message to the thread that started it: refused");
@@ -2054,6 +2055,7 @@ impl RpcService for Door {
                 if let Some(slot) = params.pointer_mut(pointer) {
                     *slot = Value::String(text);
                 }
+                take_prefix(&mut params, pointer);
                 as_the_helper = asking.is_some();
             }
             if pointer == "/command/request/prompt" {
@@ -2065,6 +2067,27 @@ impl RpcService for Door {
             }
         }
         self.inner.handle(method, params).await
+    }
+}
+
+/// The one text of the message whose prompt is at `pointer`: what its host
+/// says before it (`promptPrefix`, beside the prompt), then the prompt. Only
+/// the node says anything before a message: an agent's prefix would stand
+/// ahead of the header that names its sender, so it is taken out unread.
+fn whole_text(params: &mut Value, pointer: &str, by_agent: bool) -> String {
+    let prefix = if by_agent {
+        take_prefix(params, pointer);
+        None
+    } else {
+        pointer.rsplit_once('/').and_then(|(said, _)| params.pointer(&format!("{said}/promptPrefix"))).and_then(Value::as_str)
+    };
+    zeron_proto::combine_prompt(prefix, params.pointer(pointer).and_then(Value::as_str).unwrap_or_default()).into_owned()
+}
+
+/// The `promptPrefix` beside the prompt at `pointer`, taken out.
+fn take_prefix(params: &mut Value, pointer: &str) {
+    if let Some(said) = pointer.rsplit_once('/').and_then(|(said, _)| params.pointer_mut(said)).and_then(Value::as_object_mut) {
+        said.remove("promptPrefix");
     }
 }
 
@@ -2146,16 +2169,10 @@ pub fn asks_leave(origin: QuestionOrigin, header: &str, text: &str, options: &[S
         }
 }
 
-/// The tool server and the tool, when a question is leave to call that
-/// tool and comes as a request of the server's own: the header names the
-/// server and the text asks to let it run the tool
-/// (`crates/harness/src/codex/elicitation.rs`, with the words of the
-/// harness that asks this way).
-pub fn tool_server_leave<'a>(header: &'a str, text: &'a str) -> Option<(&'a str, &'a str)> {
-    let server = header.strip_suffix(" asks").filter(|server| !server.is_empty())?;
-    let tool = text.strip_prefix("Allow the ")?.strip_prefix(server)?.strip_prefix(" MCP server to run tool \"")?.strip_suffix("\"?")?;
-    Some((server, tool))
-}
+/// The tool server and the tool, when a question is leave to call that tool
+/// and comes as a request of the server's own: the engine's reading of it,
+/// which leaves those words as they are when it seals a question.
+pub use zeron_engine::sealed_events::tool_server_leave;
 
 /// The tool of the engine's own tool server that a call is of, as it
 /// appears in a tool call of the journal.
@@ -2373,6 +2390,25 @@ mod tests {
         assert_eq!((caught_up(&replay, 5), fresh_at(&replay, 5)), (false, Some(FreshAt::End)));
         replay.clear();
         assert_eq!((caught_up(&replay, 6), fresh_at(&replay, 6)), (true, None));
+    }
+
+    /// The door reads the node's own words before a message with it (so a
+    /// member's text that looks like another thread's header is never one),
+    /// and never lets an agent's in.
+    #[test]
+    fn only_the_nodes_own_prefix_passes_the_door() {
+        for (pointer, params) in [
+            ("/command/request/prompt", serde_json::json!({ "command": { "kind": "run", "request": { "prompt": "hi", "promptPrefix": "Pill's words" } } })),
+            ("/command/prompt", serde_json::json!({ "command": { "kind": "steer", "prompt": "hi", "promptPrefix": "Pill's words" } })),
+        ] {
+            let mut own = params.clone();
+            assert_eq!(whole_text(&mut own, pointer, false), "Pill's words\n\nhi");
+            assert_eq!(own, params, "passed on as it came");
+            let mut agents = params;
+            assert_eq!(whole_text(&mut agents, pointer, true), "hi");
+            assert!(!agents.to_string().contains("promptPrefix"), "{agents}");
+        }
+        assert_eq!(whole_text(&mut serde_json::json!({ "text": "hi" }), "/text", true), "hi");
     }
 
     /// What the node gives the engine with a message's native files reads,

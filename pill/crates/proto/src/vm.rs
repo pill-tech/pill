@@ -143,8 +143,8 @@ fn total_ram_bytes() -> Option<u64> {
     Some(kb * 1024)
 }
 
-/// How an Isolated VM reaches the network. Host loopback and cloud metadata
-/// (169.254.0.0/16) are never reachable, whatever this says.
+/// An Isolated VM's network. Host loopback and cloud metadata (169.254.0.0/16)
+/// are never reachable.
 ///
 /// A node's [`VmSettings::network`] is its default for its VMs; a project
 /// or a thread may only narrow it (`project.set_vm_network`,

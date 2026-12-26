@@ -10,7 +10,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { PREDICT, isUnsafe } from "../src/predict.js";
-import { applyMemberUiPrefsPatch, resolveMemberUiPrefs } from "../src/uiPrefs.js";
+import { applyMemberUiPrefsPatch, CODE_FONTS, CUSTOM_THEMES_MAX, CUSTOM_THEME_NAME_MAX, CUSTOM_THEME_PREFIX, DEFAULT_ACCENT, DEFAULT_THEME, heldMemberUiPrefs, READING_FONTS, resolveMemberUiPrefs, UI_FONTS } from "../src/uiPrefs.js";
 import type { Json, Row } from "../src/frames.js";
 
 const MEMBER = "mem_me";
@@ -1049,6 +1049,65 @@ test("the sidebar section switches are drawn at once, in the hub's order, refuse
     assert.equal(kept({ show_waiting_section: true }, bad), "refused", JSON.stringify(bad));
   }
   assert.deepEqual(kept({ show_waiting_section: true }, { show_waiting_section: null }), { show_waiting_section: true }, "null is left out");
+});
+
+// How the app looks (`appearance`). The cases are the hub's own (`crates/proto/src/appearance_cases.json`, which
+// `ui_prefs.rs` runs through `apply_patch`), so the two never part.
+const PILL_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
+interface LooksCase {
+  name: string;
+  held: Json;
+  patch: Json;
+  kept: Json;
+}
+const LOOKS = JSON.parse(readFileSync(resolve(PILL_DIR, "crates/proto/src/appearance_cases.json"), "utf8")) as LooksCase[];
+
+test("an appearance is kept, cleared and refused as the hub's own cases say, and drawn so on the member row", () => {
+  assert.ok(LOOKS.length > 70, String(LOOKS.length));
+  const set = PREDICT["member.set_ui_prefs"]!;
+  for (const { name, held, patch, kept } of LOOKS) {
+    const before = JSON.stringify([held, patch]);
+    const got = applyMemberUiPrefsPatch(held, patch);
+    // By its text: the hub's field order too.
+    assert.equal(JSON.stringify(got.refused ? "refused" : got.prefs), JSON.stringify(kept), name);
+    const row = memberRow(held ?? undefined);
+    const edits = set(patch, { id: "cmd_l", member: UI_ME, now: 0, all: () => [], get: () => row });
+    assert.equal(JSON.stringify([held, patch]), before, `${name}: nothing given is touched`);
+    if (kept === "refused" || JSON.stringify(kept) === JSON.stringify(heldMemberUiPrefs(held))) assert.deepEqual(edits, [], `${name}: nothing drawn`);
+    else assert.equal(JSON.stringify(edits[0]!.row!.ui_prefs), JSON.stringify(kept ?? undefined), `${name}: drawn`);
+    // Sent again: what is kept stays as it is, and draws nothing.
+    if (got.refused) continue;
+    const again = applyMemberUiPrefsPatch(got.prefs, patch);
+    assert.equal(JSON.stringify(again), JSON.stringify(got), `${name}: again`);
+  }
+});
+
+test("an appearance is written in the hub's field order, whatever order it was given in", () => {
+  const core = { text_muted: "#000005", text: "#000004", control: "#000003", panel: "#000002", ground: "#000001" };
+  const syntax = { renamed: "#000017", modified: "#000016", deleted: "#000015", added: "#000014", name: "#000013", number: "#000012", string: "#000011", key: "#000010" };
+  const light = { syntax, fault: "#00000a", on_button: "#000009", button: "#000008", line: "#000007", float: "#000006", ...core };
+  const patch = { appearance: { custom_themes: [{ light, dark: core, base: "nord", name: "A", id: "a" }], terminal_sync: false, code_wrap: true, code_font: "fira_code", reading_font: "newsreader", ui_font: "inter", accent: "moss", theme: "custom:a" }, hide_snoozed_threads: true };
+  const said =
+    '{"hide_snoozed_threads":true,"appearance":{"theme":"custom:a","accent":"moss","ui_font":"inter","reading_font":"newsreader","code_font":"fira_code","code_wrap":true,"terminal_sync":false,"custom_themes":[{"id":"a","name":"A","base":"nord","dark":{"ground":"#000001","panel":"#000002","control":"#000003","text":"#000004","text_muted":"#000005"},"light":{"ground":"#000001","panel":"#000002","control":"#000003","text":"#000004","text_muted":"#000005","float":"#000006","line":"#000007","button":"#000008","on_button":"#000009","fault":"#00000A","syntax":{"key":"#000010","string":"#000011","number":"#000012","name":"#000013","added":"#000014","deleted":"#000015","modified":"#000016","renamed":"#000017"}}}]}}';
+  const kept = applyMemberUiPrefsPatch(null, patch);
+  assert.equal(JSON.stringify(kept.refused ? null : kept.prefs), said);
+});
+
+test("the fonts, their defaults first, and the bounds are the hub's own", () => {
+  const rust = readFileSync(resolve(PILL_DIR, "crates/proto/src/ui_prefs.rs"), "utf8");
+  // Held there by `every_font_is_said_by_its_name`.
+  for (const fonts of [UI_FONTS, READING_FONTS, CODE_FONTS]) assert.ok(rust.includes(`json!([${fonts.map((f) => `"${f}"`).join(", ")}])`), fonts.join());
+  const said = (name: string) => new RegExp(`pub const ${name}: [^=]+= "?([^";]+)"?;`).exec(rust)?.[1];
+  for (const [name, value] of Object.entries({ CUSTOM_THEMES_MAX, CUSTOM_THEME_NAME_MAX, CUSTOM_THEME_PREFIX, DEFAULT_THEME, DEFAULT_ACCENT })) assert.equal(said(name), String(value), name);
+});
+
+test("two quick appearance changes are both drawn, over each other and beside a switch", () => {
+  const d = new UiDevice(5, memberRow({ hide_settled_threads: true }));
+  d.send({ appearance: { theme: "nord", accent: "moss" } });
+  d.send({ appearance: { accent: null, code_wrap: true } });
+  assert.deepEqual(d.drawn().ui_prefs, { hide_settled_threads: true, appearance: { theme: "nord", code_wrap: true } });
+  d.send({ appearance: { theme: null, code_wrap: false } });
+  assert.deepEqual(d.drawn().ui_prefs, { hide_settled_threads: true });
 });
 
 // ---- Notifications (Mobile M5): the member's choices, a project's policy and a device's pushes, drawn at once ------

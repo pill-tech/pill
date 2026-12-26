@@ -79,6 +79,13 @@ None: no request but to the configured server, and `version` prints constants. `
 
 The server is the member's own and has no fixed host, so `permissions.network` is left out, as for Nextcloud Files. The profile must run on a machine that reaches it (its LAN or tailnet).
 
+## Triggers
+
+None yet. `guests.status_changed`, a poll of `pc guest list -o json` (VMs and containers in one call), is held back.
+
+- **It cannot run as a trigger does.** Pill runs a trigger confined, behind a proxy that dials public addresses on ports 80 and 443 alone. A Proxmox server is on a LAN or tailnet address, on port 8006.
+- What it prints is safe to pass on: id, name, kind, node, status, sizes and tags. Run on the pinned v0.16.1 against a local stand-in for the API.
+
 ## Levels
 
 Proxmox roles: Read-only is a token with `PVEAuditor`; Standard `PVEVMAdmin` and `PVEDatastoreUser` on the paths agents manage; Admin `Administrator`. With Privilege Separation, the token's own ACLs bound it below its user.

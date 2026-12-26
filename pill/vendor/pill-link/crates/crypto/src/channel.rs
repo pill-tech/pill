@@ -2,15 +2,14 @@
 //! messages into frames.
 
 use aes_gcm::Aes256Gcm;
-use chacha20poly1305::aead::{Aead, Payload};
-use chacha20poly1305::{ChaCha20Poly1305, KeyInit, Nonce};
+use chacha20poly1305::ChaCha20Poly1305;
 
 use crate::{CryptoError, KIND_CLOSE, KIND_FINAL, KIND_MORE, MAGIC, MAGIC_V2, MAX_FRAGMENT, TAG_LEN};
 
-fn nonce(counter: u64) -> Nonce {
+fn nonce(counter: u64) -> [u8; 12] {
     let mut bytes = [0u8; 12];
     bytes[4..].copy_from_slice(&counter.to_be_bytes());
-    Nonce::from(bytes)
+    bytes
 }
 
 /// Which version a session speaks: its AEAD, its associated data and its
@@ -48,26 +47,82 @@ enum Cipher {
     Aes(Box<Aes256Gcm>),
 }
 
+/// A frame failed to seal or open.
+struct AeadError;
+
+/// How much stack is wiped after a cipher is made or used. In release builds
+/// the deepest key copy seen was under 9 KiB down (AES-256-GCM with AVX-512,
+/// whose round keys are spilled four times over), so this covers them.
+///
+/// Unoptimised builds are not fully covered: with AVX-512, sealing or opening
+/// a small frame in the `dev` profile leaves round keys and a raw key up to
+/// about 18 KiB down. Wiping more would slow every release frame for builds
+/// nobody ships.
+///
+/// These depths were measured on Linux (x86_64 and aarch64). For macOS and
+/// Windows only the compiler's output was checked, not a running stack.
+const STACK_WIPE: usize = 16 * 1024;
+
+/// Runs `work`, then wipes the stack it used. A cipher wipes its own storage
+/// when dropped, but making or using one also leaves copies of its keys on
+/// the stack. They are wiped after every use, not once at the end: the frames
+/// of one session may be sealed and opened on different threads.
+///
+/// Best effort: how deep the copies go is the compiler's choice. Not covered:
+/// - what is left in registers;
+/// - version 1's key, which [`Cipher`] holds inline, where moving a session
+///   copies it;
+/// - the raw session keys `handshake.rs` derives. Seen left by it: 8 bytes of
+///   one in aarch64 release builds, up to 16 on x86_64 at `opt-level = "s"`,
+///   and whole keys in unoptimised builds.
+fn with_stack_wiped<T>(work: impl FnOnce() -> T) -> T {
+    // Never inlined, so all `work` uses is below this frame, where the wipe
+    // reaches.
+    #[inline(never)]
+    fn below<T>(work: impl FnOnce() -> T) -> T {
+        work()
+    }
+    let out = below(work);
+    zeroize::zeroize_stack::<STACK_WIPE>();
+    out
+}
+
+// `aes-gcm` 0.11 and `chacha20poly1305` 0.10 are built on different versions
+// of the `aead` traits, so each arm names its own.
 impl Cipher {
     fn new(suite: Suite, key: &[u8; 32]) -> Self {
-        match suite {
-            Suite::V1 => Cipher::ChaCha(ChaCha20Poly1305::new(key.into())),
-            Suite::V2 { .. } => Cipher::Aes(Box::new(Aes256Gcm::new(key.into()))),
-        }
+        with_stack_wiped(|| match suite {
+            Suite::V1 => Cipher::ChaCha(chacha20poly1305::KeyInit::new(key.into())),
+            Suite::V2 { .. } => Cipher::Aes(Box::new(aes_gcm::KeyInit::new(key.into()))),
+        })
     }
 
-    fn encrypt(&self, nonce: &Nonce, payload: Payload<'_, '_>) -> Result<Vec<u8>, chacha20poly1305::aead::Error> {
-        match self {
-            Cipher::ChaCha(c) => c.encrypt(nonce, payload),
-            Cipher::Aes(c) => c.encrypt(nonce, payload),
-        }
+    fn encrypt(&self, nonce: &[u8; 12], msg: &[u8], aad: &[u8]) -> Result<Vec<u8>, AeadError> {
+        with_stack_wiped(|| match self {
+            Cipher::ChaCha(c) => {
+                use chacha20poly1305::aead::{Aead, Payload};
+                c.encrypt(nonce.into(), Payload { msg, aad }).map_err(|_| AeadError)
+            }
+            Cipher::Aes(c) => {
+                use aes_gcm::aead::{Aead, Payload};
+                c.encrypt(nonce.into(), Payload { msg, aad }).map_err(|_| AeadError)
+            }
+        })
     }
 
-    fn decrypt(&self, nonce: &Nonce, payload: Payload<'_, '_>) -> Result<Vec<u8>, chacha20poly1305::aead::Error> {
-        match self {
-            Cipher::ChaCha(c) => c.decrypt(nonce, payload),
-            Cipher::Aes(c) => c.decrypt(nonce, payload),
-        }
+    fn decrypt(&self, nonce: &[u8; 12], sealed: &[u8], aad: &[u8]) -> Result<Vec<u8>, AeadError> {
+        with_stack_wiped(|| match self {
+            Cipher::ChaCha(c) => {
+                use chacha20poly1305::aead::{Aead, Payload};
+                c.decrypt(nonce.into(), Payload { msg: sealed, aad })
+                    .map_err(|_| AeadError)
+            }
+            Cipher::Aes(c) => {
+                use aes_gcm::aead::{Aead, Payload};
+                c.decrypt(nonce.into(), Payload { msg: sealed, aad })
+                    .map_err(|_| AeadError)
+            }
+        })
     }
 }
 
@@ -107,13 +162,7 @@ impl Sealer {
         plaintext.extend_from_slice(data);
         let sealed = self
             .cipher
-            .encrypt(
-                &nonce(self.counter),
-                Payload {
-                    msg: plaintext.as_slice(),
-                    aad: self.suite.aad(),
-                },
-            )
+            .encrypt(&nonce(self.counter), &plaintext, self.suite.aad())
             .map_err(|_| CryptoError::TooLarge)?;
         self.counter += 1;
         Ok(sealed)
@@ -162,13 +211,7 @@ impl Opener {
             self.dead = true;
             return Err(CryptoError::TooLarge);
         }
-        let Ok(mut plaintext) = self.cipher.decrypt(
-            &nonce(self.counter),
-            Payload {
-                msg: sealed,
-                aad: self.suite.aad(),
-            },
-        ) else {
+        let Ok(mut plaintext) = self.cipher.decrypt(&nonce(self.counter), sealed, self.suite.aad()) else {
             self.dead = true;
             return Err(CryptoError::Decrypt);
         };
@@ -395,9 +438,38 @@ mod tests {
 
     #[test]
     fn nonces_are_unique_per_counter() {
-        let nonces: std::collections::HashSet<_> = (0..10_000u64).map(|i| nonce(i).to_vec()).collect();
+        let nonces: std::collections::HashSet<_> = (0..10_000u64).map(nonce).collect();
         assert_eq!(nonces.len(), 10_000);
-        assert_eq!(nonce(1).as_slice(), &[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+        assert_eq!(nonce(1), [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+    }
+
+    /// Both ciphers wipe their keys when dropped. For AES-GCM this holds only
+    /// with `aes-gcm`'s `zeroize` feature, so it stops compiling without it.
+    #[test]
+    fn ciphers_wipe_their_keys_on_drop() {
+        fn wiped_on_drop<T: zeroize::ZeroizeOnDrop>() {}
+        wiped_on_drop::<ChaCha20Poly1305>();
+        wiped_on_drop::<Aes256Gcm>();
+    }
+
+    /// Wiping the stack must not need more of it than a small thread has: the
+    /// largest frames seal and open on 128 KiB. Pill's test profile optimises
+    /// dependencies; with nothing optimised, a scan saw them use about 25 KiB.
+    #[test]
+    fn the_stack_wipe_fits_a_small_stack() {
+        let work = || {
+            let (a, b) = ([1u8; 32], [2u8; 32]);
+            let fragment = crate::MAX_FRAGMENT_V2;
+            for suite in [Suite::V1, Suite::V2 { fragment }] {
+                let mut x = Session::with_suite(suite, &a, &b, [0; 16]);
+                let mut y = Session::with_suite(suite, &b, &a, [0; 16]);
+                let data = vec![7; suite.max_fragment()];
+                let sealed = x.seal(KIND_FINAL, &data).unwrap();
+                assert_eq!(y.open(&sealed).unwrap(), (KIND_FINAL, data));
+            }
+        };
+        let small = std::thread::Builder::new().stack_size(128 * 1024);
+        small.spawn(work).unwrap().join().unwrap();
     }
 
     #[test]

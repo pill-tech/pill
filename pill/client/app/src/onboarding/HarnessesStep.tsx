@@ -14,7 +14,7 @@ import { Why, uid, useAct } from "../settings/Form";
 import { toast } from "../kit/Toast";
 import { AccountPanel, AddProviderFlow, ApiPicker, readAccounts } from "../settings/Auth";
 import { AddressProblem, useRouterConnect } from "../settings/PillRouter";
-import { accountCapable, apiProvidersFor, harnessRowWords, hasToggle, isCodexSecurity, isLeased, offWords, ownSignInOnly, pillRouterMeta, pillRouterRoutable, setAuthArgs, signInOf } from "../settings/harnessAuth";
+import { accountCapable, apiProvidersFor, harnessRowWords, hasToggle, isCodexSecurity, isLeased, offWords, ownSignInOnly, pillRouterMeta, pillRouterRoutable, setAuthArgs, signInOf, wayInCommand } from "../settings/harnessAuth";
 import { HARNESSES, shippedHarness } from "./data";
 import { squash } from "../home/installedHarnesses";
 import type { Setup } from "./live";
@@ -26,13 +26,13 @@ import { ModeBand } from "./ModeBand";
  * Connecting pill-router inside the guide, as Settings connects it (`useRouterConnect`): its address checked as typed,
  * a key where it takes one, a look first if wanted, then Connect, which puts the harnesses `route` names on it too.
  */
-export function RouterForm(props: { route: () => string[] }): JSX.Element {
+export function RouterForm(props: { route: () => string[]; /** What one on several sources runs on: pill-router joins them. */ sourcesOf?: Setup["sourcesOf"] }): JSX.Element {
   const c = useRouterConnect();
   const id = uid("onb-pr");
   // The form goes as soon as pill-router is connected, before each harness named has answered: one the hub refused is
   // said in a toast, which outlives it.
   const connect = async () => {
-    const done = await c.connect(props.route());
+    const done = await c.connect(props.route(), props.sourcesOf);
     if (done.ok && done.missed.length) toast({ text: `${done.missed.map(labelOf).join(", ")} not moved to pill-router`, tone: "fault" });
   };
   return (
@@ -77,8 +77,8 @@ type Way = "account" | "pill_router" | "api";
 
 const labelOf = (h: string) => shippedHarness(h)?.label ?? harnessName(h);
 
-/** Whether pill-router is a way in to offer for a harness: once it is connected, or while the harness is set to it. */
-const routerOffered = (s: Setup, name: string) => !!s.pillRouter() || s.authOf(name).mode === "pill_router";
+/** Whether pill-router is a way in to offer for a harness: once it is connected, or while the harness is set to it, alone or beside its other sources. */
+const routerOffered = (s: Setup, name: string) => !!s.pillRouter() || !!s.sourcesOf(name)?.pill_router || s.authOf(name).mode === "pill_router";
 
 /** A harness's way in, once it is added: the app's own sign-in, an API provider, or pill-router where it is connected. */
 export function HarnessAuth(props: {
@@ -95,6 +95,8 @@ export function HarnessAuth(props: {
   const own = () => ownSignInOnly(name(), s.rowOf(props.harness)?.settings);
   const account = () => accountCapable(name());
   const router = () => pillRouterRoutable(name(), s.rowOf(props.harness)?.settings) && routerOffered(s, name());
+  // On pill-router, alone or beside its other sources.
+  const routed = () => s.sourcesOf(name())?.pill_router ?? auth().mode === "pill_router";
   const [side, setSide] = createSignal<Way | null>(null, { ownedWrite: true });
   const [adding, setAdding] = createSignal(false, { ownedWrite: true });
   // Not set up yet, with pill-router connected and serving it: pill-router first, the way in that needs no sign-in.
@@ -174,8 +176,8 @@ export function HarnessAuth(props: {
   // Leased, its account is a row with nothing to sign in to (`AccountPanel`): the other ways in are under it.
   const leased = () => isLeased(signInOf(name(), s.accounts()));
   const onRouter = () => {
-    const args = setAuthArgs(name(), "pill_router");
-    if (args) void act("harness.set_auth", args).then((ok) => (ok ? void readAccounts() : setSide(null)));
+    const way = wayInCommand(name(), "pill_router", s.sourcesOf(name()));
+    if (way) void act(way.name, way.args).then((ok) => (ok ? void readAccounts() : setSide(null)));
   };
   const choose = (v: string) => {
     const mode: Way = v === "api" ? "api" : v === "pill_router" ? "pill_router" : "account";
@@ -183,16 +185,16 @@ export function HarnessAuth(props: {
     // An API key with no provider yet: the providers at once, not an empty choice of them.
     setAdding(!!props.direct && mode === "api" && !providers().length);
     // To pill-router: told at once while it is connected; else its connect form, which puts this harness on it.
-    if (mode === "pill_router" && s.pillRouter() && auth().mode !== "pill_router") return onRouter();
+    if (mode === "pill_router" && s.pillRouter() && !routed()) return onRouter();
     // Back to its account from an API provider or pill-router: the hub is told. To an API provider: the picker tells it.
     if (mode === "account" && (auth().mode === "api" || auth().mode === "pill_router")) {
-      const args = setAuthArgs(name(), "account");
-      if (args) void act("harness.set_auth", args).then((ok) => (ok ? void readAccounts() : setSide(null)));
+      const way = wayInCommand(name(), "account", s.sourcesOf(name()));
+      if (way) void act(way.name, way.args).then((ok) => (ok ? void readAccounts() : setSide(null)));
     }
   };
   const pick = (provider: string) => {
-    const args = setAuthArgs(name(), "api", provider);
-    return args ? act("harness.set_auth", args).then((ok) => (ok && void readAccounts(), ok)) : Promise.resolve(false);
+    const way = wayInCommand(name(), "api", s.sourcesOf(name()), provider);
+    return way ? act(way.name, way.args).then((ok) => (ok && void readAccounts(), ok)) : Promise.resolve(false);
   };
   // Left on API or pill-router by an older hub: back on its own sign-in first.
   const stranded = () => own() && (auth().mode === "api" || auth().mode === "pill_router");
@@ -234,10 +236,10 @@ export function HarnessAuth(props: {
         <Show when={shown() === "pill_router" && router()}>
           <Show
             when={s.pillRouter()}
-            fallback={<RouterForm route={() => [name()]} />}
+            fallback={<RouterForm route={() => [name()]} sourcesOf={s.sourcesOf} />}
           >
             <Show
-              when={auth().mode === "pill_router"}
+              when={routed()}
               fallback={
                 <div class="onb-pra">
                   <button type="button" class="onb-btn sm" disabled={busy()} onClick={onRouter}>
@@ -258,7 +260,7 @@ export function HarnessAuth(props: {
               </p>
             </Show>
             <div class="stk s10g acx">
-              <ApiPicker harness={name()} label={props.label} options={providers()} current={(() => { const a = auth(); return a.mode === "api" ? a.name : ""; })()} onPick={pick} onAdd={() => setAdding(true)} />
+              <ApiPicker harness={name()} label={props.label} options={providers()} current={(() => { const a = auth(); return a.mode === "api" ? a.name : (s.sourcesOf(name())?.providers[0] ?? ""); })()} onPick={pick} onAdd={() => setAdding(true)} />
             </div>
           </Show>
         </Show>
@@ -292,8 +294,9 @@ export function RouterSection(props: { s: Setup }): JSX.Element {
   // Installed here and not added yet, that pill-router serves: added first.
   const toAdd = createMemo(() => s.installed().filter((i) => pillRouterRoutable(i.harness)).map((i) => id(i.harness)));
   // Added, that pill-router serves, not on it yet: by the name its row has.
-  const toRoute = createMemo(() => s.added().filter((r) => pillRouterRoutable(str(r.name), r.settings) && s.authOf(str(r.name)).mode !== "pill_router").map((r) => str(r.name)));
-  const onIt = createMemo(() => s.added().filter((r) => s.authOf(str(r.name)).mode === "pill_router").length);
+  const routed = (name: string) => s.sourcesOf(name)?.pill_router ?? s.authOf(name).mode === "pill_router";
+  const toRoute = createMemo(() => s.added().filter((r) => pillRouterRoutable(str(r.name), r.settings) && !routed(str(r.name))).map((r) => str(r.name)));
+  const onIt = createMemo(() => s.added().filter((r) => routed(str(r.name))).length);
   const all = () => [...new Set([...toAdd(), ...toRoute()])];
   const named = () => all().map(labelOf);
   const [said, setSaid] = createSignal("", { ownedWrite: true });
@@ -315,8 +318,8 @@ export function RouterSection(props: { s: Setup }): JSX.Element {
       }
       for (const h of route) {
         if (failed.has(h)) continue;
-        const args = setAuthArgs(h, "pill_router");
-        if (args && !(await act("harness.set_auth", args))) fault ||= why();
+        const way = wayInCommand(h, "pill_router", s.sourcesOf(h));
+        if (way && !(await act(way.name, way.args))) fault ||= why();
       }
       void readAccounts();
     } finally {

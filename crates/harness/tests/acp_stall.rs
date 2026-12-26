@@ -51,6 +51,7 @@ async fn silent_agent_errors_via_the_prompt_stall_watchdog() {
     let request = RunRequest {
         mcp: None,
         prompt: "scenario:prompt-stall".into(),
+        prompt_prefix: None,
         harness: None,
         model: None,
         reasoning: None,

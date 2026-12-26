@@ -99,6 +99,9 @@
   },
   "auth": {
     "flow": "oauth_pkce",
+    "permissions": {
+      "read_only": ["See your sites, sitemaps and which pages are indexed", "Read search queries, clicks, impressions and rankings"]
+    },
     "fields": [
       {
         "name": "client_id",

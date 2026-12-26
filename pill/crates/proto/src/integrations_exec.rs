@@ -63,7 +63,7 @@ pub const INTEGRATION_SANDBOX_FEATURE: &str = "integration_sandbox";
 /// The feature that says a node holds a call from elsewhere to the network
 /// its manifest names and nothing else: a per-run loopback proxy that
 /// reaches only [`IntegrationRunSpec::allowed_hosts`] (ports 80 and 443,
-/// public addresses alone, each name resolved once and pinned), the OS
+/// and those of [`IntegrationRunSpec::egress_ports`]; public addresses alone, each name resolved once and pinned), the OS
 /// sandbox denying every other connection (Seatbelt on macOS; a network
 /// namespace of its own, or Landlock's TCP rules and a seccomp filter, on
 /// Linux), and no program run but its own. Said only beside
@@ -85,6 +85,29 @@ pub const INTEGRATION_EGRESS_CONFINEMENT_FEATURE: &str = "integration_egress_con
 /// update it, never sends it the call (its exec allowlist would refuse the
 /// helper).
 pub const INTEGRATION_EXEC_HELPERS_FEATURE: &str = "integration_exec_helpers";
+
+/// The feature that says a node lets a call from elsewhere reach the public
+/// address ranges its manifest names ([`IntegrationRunSpec::allowed_cidrs`],
+/// `permissions.network_cidrs`), each checked again
+/// ([`network_cidr_check`]): through the run's own proxy, by `CONNECT` on
+/// port 443 alone, to an address inside one of them. Said only beside
+/// [`INTEGRATION_EGRESS_CONFINEMENT_FEATURE`]
+/// ([`crate::wire::HOST_FEATURES`]), never by Windows without its
+/// administrator setup. A node from before it would drop the ranges without
+/// a word and run the program with no network at all: the hub says to update
+/// it, never sends it the call
+/// ([`IntegrationRunSpec::needs_egress_cidrs_feature`]).
+pub const INTEGRATION_EGRESS_CIDRS_FEATURE: &str = "integration_egress_cidrs";
+
+/// The feature that says a node's proxy tunnels a call from elsewhere to the
+/// ports its manifest declares besides 443 ([`IntegrationRunSpec::egress_ports`],
+/// `runtime.egress_ports`: a mail server's 993 and 587), each checked again
+/// ([`egress_ports_check`]) and held to TLS as [`EgressPortSecurity`] says.
+/// Said only beside [`INTEGRATION_EGRESS_CONFINEMENT_FEATURE`]
+/// ([`crate::wire::HOST_FEATURES`]); a call from elsewhere that names such
+/// ports goes only to a node that says it: one from before would refuse
+/// every connection to them, so the hub says to update it.
+pub const INTEGRATION_EGRESS_PORTS_FEATURE: &str = "integration_egress_ports";
 
 /// The confinement tier a node holds a call from elsewhere's network in,
 /// one of these four, said beside [`INTEGRATION_EGRESS_CONFINEMENT_FEATURE`]
@@ -1293,6 +1316,15 @@ pub struct IntegrationRunSpec {
     /// proxied run reaches no network at all.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowed_hosts: Vec<String>,
+    /// The public address ranges a call from elsewhere may reach besides
+    /// ([`Self::proxied`]), each as [`network_cidr_check`] says it
+    /// (`149.154.160.0/20`): a built-in manifest's own
+    /// `permissions.network_cidrs`, for a protocol that dials addresses, not
+    /// names (Telegram's MTProto). At most [`NETWORK_CIDRS_MOST`]. Checked
+    /// again on the node, which opens a tunnel to one on port 443 alone.
+    /// Only to a node with [`INTEGRATION_EGRESS_CIDRS_FEATURE`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_cidrs: Vec<String>,
     /// The helper programs a call from elsewhere may run besides its own
     /// (the manifest's `runtime.exec_helpers`: `node` for a Node-based
     /// CLI), each a bare name ([`exec_helper_check`]), checked again on
@@ -1303,6 +1335,16 @@ pub struct IntegrationRunSpec {
     /// Left out (empty) for every run that names none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exec_helpers: Vec<String>,
+    /// The ports a call from elsewhere may tunnel to besides 443, on its
+    /// [`Self::allowed_hosts`] alone (the manifest's `runtime.egress_ports`
+    /// and the ports its profile's own `host` fields give), each held to
+    /// TLS as it says ([`EgressPortSecurity`]). Checked on the hub and again
+    /// on the node ([`egress_ports_check`]) for a call from elsewhere; a
+    /// local run's network is not held, and reads none of it. Left out
+    /// (empty) for every run that names none. Only to a node with
+    /// [`INTEGRATION_EGRESS_PORTS_FEATURE`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub egress_ports: Vec<EgressPort>,
     /// Variables pointed at files of the profile's own
     /// (`profiles.file_envs`): each a relative path under it
     /// ([`profile_file_check`]). Only the file's folders are made (`0700`,
@@ -1694,10 +1736,18 @@ pub struct ArgBinding {
 }
 
 impl IntegrationRunSpec {
-    /// Whether it reaches the network: it names hosts, or signs in to AWS
-    /// IAM Identity Center, which the node renews itself before the run.
+    /// Whether it reaches the network: it names hosts or address ranges, or
+    /// signs in to AWS IAM Identity Center, which the node renews itself
+    /// before the run.
     pub fn reaches_network(&self) -> bool {
-        !self.allowed_hosts.is_empty() || self.aws_sso.is_some()
+        !self.allowed_hosts.is_empty() || !self.allowed_cidrs.is_empty() || self.aws_sso.is_some()
+    }
+
+    /// Whether only a node with [`INTEGRATION_EGRESS_CIDRS_FEATURE`] may run
+    /// it: a call from elsewhere that names address ranges. A local run's
+    /// network is not held, so it needs nothing new.
+    pub fn needs_egress_cidrs_feature(&self) -> bool {
+        self.proxied && !self.allowed_cidrs.is_empty()
     }
 
     /// Whether only a node with [`INTEGRATION_SANDBOX_FEATURE`] may run it:
@@ -1724,6 +1774,13 @@ impl IntegrationRunSpec {
     /// programs are not held, so it needs nothing new.
     pub fn needs_exec_helpers_feature(&self) -> bool {
         self.proxied && !self.exec_helpers.is_empty()
+    }
+
+    /// Whether only a node with [`INTEGRATION_EGRESS_PORTS_FEATURE`] may run
+    /// it: a call from elsewhere that names ports besides 443. A local run's
+    /// network is not held, so it needs nothing new.
+    pub fn needs_egress_ports_feature(&self) -> bool {
+        self.proxied && !self.egress_ports.is_empty()
     }
 
     /// Whether it carries what only a node with
@@ -2585,7 +2642,7 @@ impl IntegrationOp {
     }
 
     /// The run it carries, if any.
-    fn run(&self) -> Option<&IntegrationRunSpec> {
+    pub fn run(&self) -> Option<&IntegrationRunSpec> {
         match self {
             IntegrationOp::Exec { run, .. }
             | IntegrationOp::OwnerStep { run, .. }
@@ -2628,6 +2685,18 @@ impl IntegrationOp {
     /// sent it: a call from elsewhere whose run names helper programs.
     pub fn needs_exec_helpers_feature(&self) -> bool {
         self.run().is_some_and(IntegrationRunSpec::needs_exec_helpers_feature)
+    }
+
+    /// Whether only a node with [`INTEGRATION_EGRESS_CIDRS_FEATURE`] may be
+    /// sent it: a call from elsewhere whose run names address ranges.
+    pub fn needs_egress_cidrs_feature(&self) -> bool {
+        self.run().is_some_and(IntegrationRunSpec::needs_egress_cidrs_feature)
+    }
+
+    /// Whether only a node with [`INTEGRATION_EGRESS_PORTS_FEATURE`] may be
+    /// sent it: a call from elsewhere whose run names ports besides 443.
+    pub fn needs_egress_ports_feature(&self) -> bool {
+        self.run().is_some_and(IntegrationRunSpec::needs_egress_ports_feature)
     }
 
     /// Whether only a node with [`INTEGRATION_PROFILES_V2_FEATURE`] may be
@@ -3343,6 +3412,61 @@ pub struct OwnerStepParsed {
     /// other.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<OwnerStepPrompt>,
+    /// Where its program listens for the browser's return. For the hub
+    /// alone, which has it caught on the machine the member browses on
+    /// ([`crate::wire::HubFrame::OauthCaptureDeliver`]) and never passes it
+    /// on to a screen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub callback: Option<OwnerStepCallback>,
+}
+
+/// The longest path or `state` of an [`OwnerStepCallback`].
+const CALLBACK_WORD_MOST: usize = 1024;
+
+/// The loopback address a sign-in's program listens on for the browser's
+/// return, and the `state` that return must name, both read from the
+/// authorization address it printed. Its `Debug` leaves the `state` out.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnerStepCallback {
+    /// `127.0.0.1` or `localhost`.
+    pub host: String,
+    /// From [`crate::wire::OAUTH_REDIRECT_PORT_LEAST`].
+    pub port: u16,
+    pub path: String,
+    pub state: String,
+}
+
+impl std::fmt::Debug for OwnerStepCallback {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OwnerStepCallback").field("host", &self.host).field("port", &self.port).field("path", &self.path).finish_non_exhaustive()
+    }
+}
+
+impl OwnerStepCallback {
+    /// The one an authorization address names: an `https` page
+    /// ([`verification_uri_check`]) whose `redirect_uri` is a plain loopback
+    /// address and which gives a `state`, each once.
+    pub fn of(authorize_url: &str) -> Option<OwnerStepCallback> {
+        let url = verification_uri_check(authorize_url)?;
+        let (_, query) = url.split('#').next()?.split_once('?')?;
+        let (host, port, path) = crate::wire::oauth_loopback_of(&crate::wire::oauth_param_of(query, "redirect_uri")?)?;
+        OwnerStepCallback { host, port, path, state: crate::wire::oauth_state_of(query)? }.checked()
+    }
+
+    /// It, where it is one a return may be handed to: checked where it is
+    /// read, and again by the hub. Its path is written into a request.
+    fn checked(self) -> Option<OwnerStepCallback> {
+        let plain = |text: &str| text.len() <= CALLBACK_WORD_MOST && text.bytes().all(|b| b.is_ascii_graphic());
+        let fits = matches!(self.host.as_str(), "127.0.0.1" | "localhost")
+            && self.port >= crate::wire::OAUTH_REDIRECT_PORT_LEAST
+            && self.path.starts_with('/')
+            && !self.path.contains(['?', '#', '@', '\\'])
+            && plain(&self.path)
+            && !self.state.is_empty()
+            && plain(&self.state);
+        fits.then_some(self)
+    }
 }
 
 /// What a live sign-in may ask its owner for.
@@ -3474,6 +3598,7 @@ impl OwnerStepParsed {
         });
         self.expires_in_secs = self.expires_in_secs.filter(|secs| (1..=OWNER_STEP_SESSION_MAX_MS / 1000 * 4).contains(secs));
         self.session_hint = self.session_hint.filter(|hint| hint_ok(hint));
+        self.callback = self.callback.and_then(OwnerStepCallback::checked);
         self
     }
 }
@@ -3785,6 +3910,27 @@ fn said_url(line: &str) -> Option<String> {
     first
 }
 
+/// Where a sign-in's program listens, from the first authorization address
+/// of a line that names it ([`OwnerStepCallback::of`]). One at the end of a
+/// line not `whole` yet is passed over: more of its `state` may come.
+fn said_callback(line: &str, whole: bool) -> Option<OwnerStepCallback> {
+    let lower = line.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(at) = lower[from..].find("https://") {
+        let start = from + at;
+        let ended = line[start..].find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '`'));
+        if ended.is_none() && !whole {
+            return None;
+        }
+        let end = ended.map_or(line.len(), |end| start + end);
+        if let Some(callback) = OwnerStepCallback::of(&line[start..end]) {
+            return Some(callback);
+        }
+        from = end;
+    }
+    None
+}
+
 /// What a line says after `session ID:`, any case: a session's short name
 /// on the same line, or an empty one where the line ends there (the name is
 /// then the next line's). None for a line that says no such thing.
@@ -4074,6 +4220,9 @@ impl OwnerStepParser {
         if whole {
             self.lanes[i].growing = None;
         }
+        if let Some(callback) = said_callback(line, whole) {
+            self.parsed.callback = Some(callback);
+        }
         if let Some(secs) = json_number(line, "expires_in").or_else(|| said_expiry(line)).filter(|secs| *secs > 0) {
             self.parsed.expires_in_secs = Some(secs);
         }
@@ -4247,8 +4396,10 @@ pub const DANGEROUS_ENV: &[&str] = &[
     "OPENSSL_CONF", "OPENSSL_MODULES", "OPENSSL_ENGINES", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH", "NODE_USE_ENV_PROXY", "GRPC_DEFAULT_SSL_ROOTS_FILE_PATH",
 ];
 
-/// Prefixes of the same kind.
-pub const DANGEROUS_ENV_PREFIXES: &[&str] = &["LD_", "DYLD_", "XDG_", "GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_", "NPM_CONFIG_", "LUA_INIT_", "BASH_FUNC_", "BUN_INSPECT_"];
+/// Prefixes of the same kind. `TELEGRAM_PROXY_*` is where telegram-mcp's
+/// traffic goes (one more set per account, by suffix): the node alone says
+/// it, on a call from elsewhere.
+pub const DANGEROUS_ENV_PREFIXES: &[&str] = &["LD_", "DYLD_", "XDG_", "GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_", "NPM_CONFIG_", "LUA_INIT_", "BASH_FUNC_", "BUN_INSPECT_", "TELEGRAM_PROXY_"];
 
 /// Words that, anywhere in a variable's name, mark a switch that weakens
 /// TLS or another safety check (`TOOL_SKIP_VERIFY`, `X_NO_VERIFY`,
@@ -4466,6 +4617,11 @@ pub fn ip_is_public(ip: std::net::IpAddr) -> bool {
                 || (segments[0] & 0xffc0) == 0xfe80
                 || (segments[0] & 0xffc0) == 0xfec0
                 || (segments[0] == 0x2001 && segments[1] == 0x0db8)
+                // Benchmarking `2001:2::/48`, ORCHIDv2 `2001:20::/28` and the
+                // newer documentation space `3fff::/20`: no host's.
+                || segments[..3] == [0x2001, 2, 0]
+                || (segments[0] == 0x2001 && (segments[1] & 0xfff0) == 0x20)
+                || (segments[0] == 0x3fff && segments[1] < 0x1000)
                 || (segments[0] == 0x0100 && segments[1..4].iter().all(|s| *s == 0)))
         }
     }
@@ -4673,6 +4829,164 @@ pub fn network_host_check(host: &str) -> Result<String, String> {
         return refused("it is this machine or its own network");
     }
     Ok(lower)
+}
+
+/// The most address ranges one integration may name
+/// (`permissions.network_cidrs`, [`IntegrationRunSpec::allowed_cidrs`]).
+pub const NETWORK_CIDRS_MOST: usize = 32;
+
+/// The IPv4 ranges [`ip_is_public`] refuses, whole, by network and prefix.
+const NOT_PUBLIC_V4: [(std::net::Ipv4Addr, u32); 14] = {
+    use std::net::Ipv4Addr as V4;
+    [
+        (V4::new(0, 0, 0, 0), 8),
+        (V4::new(10, 0, 0, 0), 8),
+        (V4::new(100, 64, 0, 0), 10),
+        (V4::new(127, 0, 0, 0), 8),
+        (V4::new(169, 254, 0, 0), 16),
+        (V4::new(172, 16, 0, 0), 12),
+        (V4::new(192, 0, 0, 0), 24),
+        (V4::new(192, 0, 2, 0), 24),
+        (V4::new(192, 168, 0, 0), 16),
+        (V4::new(198, 18, 0, 0), 15),
+        (V4::new(198, 51, 100, 0), 24),
+        (V4::new(203, 0, 113, 0), 24),
+        (V4::new(224, 0, 0, 0), 4),
+        (V4::new(240, 0, 0, 0), 4),
+    ]
+};
+
+/// The IPv6 ranges no address range may touch, whole: every one
+/// [`ip_is_public`] refuses, and every form that carries an IPv4 address
+/// (`::a.b.c.d`, mapped, translated, NAT64, 6to4), which it reads as that
+/// address. The forms are refused whatever they carry: a range of them names
+/// IPv4 hosts, and those are named as IPv4.
+const NOT_PUBLIC_V6: [(std::net::Ipv6Addr, u32); 13] = {
+    use std::net::Ipv6Addr as V6;
+    [
+        // `::`, `::1` and the IPv4-compatible form.
+        (V6::new(0, 0, 0, 0, 0, 0, 0, 0), 96),
+        (V6::new(0, 0, 0, 0, 0, 0xffff, 0, 0), 96),
+        (V6::new(0, 0, 0, 0, 0xffff, 0, 0, 0), 96),
+        (V6::new(0x64, 0xff9b, 0, 0, 0, 0, 0, 0), 96),
+        (V6::new(0x64, 0xff9b, 1, 0, 0, 0, 0, 0), 48),
+        (V6::new(0x100, 0, 0, 0, 0, 0, 0, 0), 64),
+        (V6::new(0x2001, 0, 0, 0, 0, 0, 0, 0), 32),
+        (V6::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0), 32),
+        (V6::new(0x2002, 0, 0, 0, 0, 0, 0, 0), 16),
+        (V6::new(0xfc00, 0, 0, 0, 0, 0, 0, 0), 7),
+        (V6::new(0xfe80, 0, 0, 0, 0, 0, 0, 0), 10),
+        (V6::new(0xfec0, 0, 0, 0, 0, 0, 0, 0), 10),
+        (V6::new(0xff00, 0, 0, 0, 0, 0, 0, 0), 8),
+    ]
+};
+
+/// An address range a call from elsewhere may reach, read and checked
+/// ([`NetworkCidr::parse`]): the one definition the manifest's check, the
+/// hub and the node share.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NetworkCidr {
+    V4 { net: u32, prefix: u32 },
+    V6 { net: u128, prefix: u32 },
+}
+
+/// Whether two ranges of `bits`-bit addresses share an address: their first
+/// bits, as many as the shorter prefix has, are the same.
+fn ranges_overlap(a: u128, a_prefix: u32, b: u128, b_prefix: u32, bits: u32) -> bool {
+    let shared = a_prefix.min(b_prefix);
+    // A prefix of none shares every address (and a whole shift would overflow).
+    shared == 0 || (a ^ b) >> (bits - shared) == 0
+}
+
+/// The bits of a `bits`-bit address after its first `prefix`.
+fn host_bits(prefix: u32, bits: u32) -> u128 {
+    let whole = if bits == 128 { u128::MAX } else { (1 << bits) - 1 };
+    if prefix == 0 { whole } else { whole.checked_shr(prefix).unwrap_or(0) }
+}
+
+impl NetworkCidr {
+    /// `<address>/<prefix>`, written the one way it can be (a dotted quad or
+    /// RFC 5952, no leading zero, no bit set past the prefix), IPv4 `/16` to
+    /// `/32` or IPv6 `/32` to `/128`, every address in it public
+    /// ([`ip_is_public`]): it shares none with any range that is not
+    /// ([`NOT_PUBLIC_V4`], [`NOT_PUBLIC_V6`]). Why not, in words.
+    pub fn parse(cidr: &str) -> Result<NetworkCidr, &'static str> {
+        use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+        const WRITTEN: &str = "it is not written as <address>/<prefix>, in its one standard form";
+        if cidr.is_empty() {
+            return Err("it is empty");
+        }
+        // The longest of them, whole (`ffff:...:ffff/128`), is 43 bytes.
+        if cidr.len() > 43 || !cidr.bytes().all(|b| b.is_ascii_hexdigit() || matches!(b, b'.' | b':' | b'/')) {
+            return Err(WRITTEN);
+        }
+        let (address, length) = cidr.split_once('/').ok_or("it has no prefix (`/22`)")?;
+        let ip: IpAddr = address.parse().map_err(|_| WRITTEN)?;
+        let prefix: u32 = length.parse().map_err(|_| WRITTEN)?;
+        let (bits, broadest) = if ip.is_ipv4() { (32, 16) } else { (128, 32) };
+        if prefix > bits {
+            return Err("its prefix is longer than an address");
+        }
+        if format!("{ip}/{prefix}") != cidr {
+            return Err(WRITTEN);
+        }
+        if prefix < broadest {
+            return Err("it is too broad: IPv4 is /16 or narrower, IPv6 /32 or narrower");
+        }
+        let net = match ip {
+            IpAddr::V4(ip) => u128::from(u32::from(ip)),
+            IpAddr::V6(ip) => u128::from(ip),
+        };
+        let host = host_bits(prefix, bits);
+        if net & host != 0 {
+            return Err("it has bits set past its prefix");
+        }
+        let private = match ip {
+            IpAddr::V4(_) => NOT_PUBLIC_V4.iter().any(|(held, length)| ranges_overlap(net, prefix, u128::from(u32::from(*held)), *length, bits)),
+            IpAddr::V6(_) => NOT_PUBLIC_V6.iter().any(|(held, length)| ranges_overlap(net, prefix, u128::from(*held), *length, bits)),
+        };
+        // Its two ends besides, as a run's own addresses are asked.
+        let last = net | host;
+        let last = match ip {
+            IpAddr::V4(_) => IpAddr::V4(Ipv4Addr::from(last as u32)),
+            IpAddr::V6(_) => IpAddr::V6(Ipv6Addr::from(last)),
+        };
+        if private || !ip_is_public(ip) || !ip_is_public(last) {
+            return Err("it holds an address that is not public (private, loopback, link-local, reserved, or IPv4 carried in IPv6)");
+        }
+        Ok(match ip {
+            IpAddr::V4(ip) => NetworkCidr::V4 { net: u32::from(ip), prefix },
+            IpAddr::V6(ip) => NetworkCidr::V6 { net: u128::from(ip), prefix },
+        })
+    }
+
+    /// Whether `ip` is in it: IPv4 in an IPv4 range and IPv6 in an IPv6 one
+    /// alone, never an IPv4 address written as IPv6 (`::ffff:a.b.c.d`).
+    pub fn contains(self, ip: std::net::IpAddr) -> bool {
+        use std::net::IpAddr;
+        match (self, ip) {
+            (NetworkCidr::V4 { net, prefix }, IpAddr::V4(ip)) => ranges_overlap(u128::from(net), prefix, u128::from(u32::from(ip)), 32, 32),
+            (NetworkCidr::V6 { net, prefix }, IpAddr::V6(ip)) => ranges_overlap(net, prefix, u128::from(ip), 128, 128),
+            _ => false,
+        }
+    }
+}
+
+/// One address range a call from elsewhere may reach
+/// ([`IntegrationRunSpec::allowed_cidrs`]), as it was given: only the one
+/// way of writing it passes ([`NetworkCidr::parse`]), so what is returned is
+/// always `cidr` itself.
+pub fn network_cidr_check(cidr: &str) -> Result<String, String> {
+    match NetworkCidr::parse(cidr) {
+        Ok(_) => Ok(cidr.to_owned()),
+        Err(why) => Err(format!("`{}` is not an address range a call from elsewhere may reach: {why}", cidr.chars().filter(|c| !c.is_control()).take(64).collect::<String>())),
+    }
+}
+
+/// Whether `ip` is in `cidr`, a range [`network_cidr_check`] passes: any
+/// other holds no address ([`NetworkCidr::contains`]).
+pub fn cidr_contains_ip(cidr: &str, ip: std::net::IpAddr) -> bool {
+    NetworkCidr::parse(cidr).is_ok_and(|cidr| cidr.contains(ip))
 }
 
 /// A program's names to match against a list of refused ones: its file
@@ -4917,6 +5231,9 @@ pub const EXEC_HELPERS_REFUSED: &[&str] = &[
     // Yarn by another name, the package-manager shim that runs any of
     // them, and pnpm's `npx`.
     "yarnpkg", "corepack", "pnpx",
+    // One file that is every coreutils program, `env` and `timeout` among
+    // them, by the name it is called by (Ubuntu's since 25.10).
+    "coreutils",
 ];
 
 /// The most helper programs one manifest names (`runtime.exec_helpers`).
@@ -4950,6 +5267,71 @@ pub fn exec_helper_check(name: &str) -> Result<(), String> {
     let refused = |candidate: &str| EXEC_HELPERS_REFUSED.contains(&candidate);
     if EXEC_HELPERS_REFUSED.iter().any(|listed| base.strip_prefix(listed).is_some_and(|rest| rest.chars().all(version))) || program_names(name).iter().any(|candidate| refused(candidate)) {
         return Err(format!("`{shown}` is never a helper program: a shell, a launcher, a remote shell, a network client, a package manager or the Keychain's tool would let a call from elsewhere run anything"));
+    }
+    Ok(())
+}
+
+/// How a tunnel to a declared port is held to TLS ([`EgressPort`]). What
+/// is checked is how TLS starts: the client's ClientHello, read whole
+/// ([`crate::client_hello`]) and for the host the tunnel was opened for, as
+/// on 443, else the tunnel ends with nothing of it sent on. So a client that
+/// speaks a plain protocol, or falls back to one, never gets a request, a
+/// sign-in or a message out in the clear, and none reaches another host
+/// behind the same address. What follows is not read: a program made to
+/// forge a ClientHello could send anything after, to that host alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EgressPortSecurity {
+    /// TLS from the first byte (IMAPS on 993, SMTPS on 465): the first
+    /// thing the client sends is that ClientHello.
+    Tls,
+    /// SMTP that turns to TLS (submission on 587): the server's greeting,
+    /// one `EHLO`, its answer offering `STARTTLS`, `STARTTLS`, its `220`,
+    /// then that ClientHello, and nothing else before it.
+    SmtpStarttls,
+}
+
+/// One port a call from elsewhere may tunnel to besides 443
+/// ([`IntegrationRunSpec::egress_ports`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct EgressPort {
+    pub port: u16,
+    pub security: EgressPortSecurity,
+}
+
+/// The most ports one manifest, or one run, names (`runtime.egress_ports`).
+pub const EGRESS_PORTS_MOST: usize = 8;
+
+/// The ports under 1024 a call from elsewhere may name: mail's own over TLS
+/// (SMTPS, submission, IMAPS, POP3S).
+pub const EGRESS_PORTS_WELL_KNOWN: [u16; 4] = [465, 587, 993, 995];
+
+/// Whether `port` may be named besides 443: one of
+/// [`EGRESS_PORTS_WELL_KNOWN`], or 1024 and up. Never 0, 25 or 80, nor any
+/// other system port; nor 443, which every call reaches over TLS already and
+/// no declaration may loosen.
+pub fn egress_port_check(port: u16) -> Result<(), String> {
+    if port == 443 {
+        return Err("port 443 is reached over TLS already: a call from elsewhere names it for nothing else".into());
+    }
+    if port >= 1024 || EGRESS_PORTS_WELL_KNOWN.contains(&port) {
+        return Ok(());
+    }
+    Err(format!("port {port} is not one a call from elsewhere may reach: 465, 587, 993, 995, or 1024 and up"))
+}
+
+/// A run's ports ([`IntegrationRunSpec::egress_ports`]), checked on the hub
+/// and again on the node: at most [`EGRESS_PORTS_MOST`], each
+/// [`egress_port_check`] takes, and none held two ways.
+pub fn egress_ports_check(ports: &[EgressPort]) -> Result<(), String> {
+    if ports.len() > EGRESS_PORTS_MOST {
+        return Err(format!("a call from elsewhere names more than {EGRESS_PORTS_MOST} ports: it is never run"));
+    }
+    for (i, one) in ports.iter().enumerate() {
+        egress_port_check(one.port)?;
+        if ports[..i].iter().any(|earlier| earlier.port == one.port && earlier.security != one.security) {
+            return Err(format!("port {} is named both for TLS and for STARTTLS: a call from elsewhere reaches a port one way", one.port));
+        }
     }
     Ok(())
 }
@@ -7612,20 +7994,218 @@ impl TriggerEmptyExit {
 /// created_after={cursor}`). So a first poll never passes a flag an empty
 /// or broken value, nor lets a flag swallow the word after it.
 pub fn substitute_cursor(args: &[String], cursor: &str) -> Result<Vec<String>, String> {
+    substitute_trigger_args(args, cursor, &BTreeMap::new(), &BTreeMap::new())
+}
+
+/// What a parameter's place in a trigger's `command_args` starts with:
+/// `{param:repo}` is filled with the parameter `repo`.
+pub const PARAM_PLACEHOLDER_START: &str = "{param:";
+/// The most parameters one trigger declares, and the longest name of one.
+pub const TRIGGER_PARAMS_MAX: usize = 16;
+pub const TRIGGER_PARAM_NAME_MAX: usize = 64;
+/// The longest a parameter's value may be, in bytes: when its manifest
+/// says nothing (`max_len`), and whatever it says.
+pub const TRIGGER_PARAM_LEN_DEFAULT: usize = 256;
+pub const TRIGGER_PARAM_LEN_MAX: usize = 1_024;
+/// The longest a parameter's `pattern` may be, in bytes.
+pub const TRIGGER_PARAM_PATTERN_MAX: usize = 512;
+
+/// What a trigger's parameter holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TriggerParamKind {
+    String,
+    /// A whole number, as `i64` writes it (`42`, never `042` or `+42`).
+    Integer,
+    /// `true` or `false`.
+    Boolean,
+}
+
+/// One parameter a trigger declares (`params`): what a routine may fill
+/// `{param:<name>}` in its `command_args` with. Read leniently on the wire
+/// (a key a later hub adds is passed over); the manifest's own reading is
+/// strict (`pill_plugin`'s `TriggerSpec`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TriggerParamSpec {
+    #[serde(rename = "type")]
+    pub kind: TriggerParamKind,
+    /// What it is, for whoever fills it. Left out on the wire.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub required: bool,
+    /// A string's: a regular expression the whole value matches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<String>,
+    /// A string's: its longest, in bytes ([`TRIGGER_PARAM_LEN_DEFAULT`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_len: Option<usize>,
+    /// The flag its word is the value of (`--repo` in `["--repo",
+    /// "{param:repo}"]`): left out with it when it is not set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flag: Option<String>,
+}
+
+/// Whether a parameter's name is one: a lower-case letter, then lower-case
+/// letters, digits and `_`, at most [`TRIGGER_PARAM_NAME_MAX`].
+pub fn trigger_param_name_ok(name: &str) -> bool {
+    name.len() <= TRIGGER_PARAM_NAME_MAX && name.starts_with(|c: char| c.is_ascii_lowercase()) && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// A parameter's `pattern` as it is matched: against the whole value,
+/// whatever it says of its own ends. Compile the pattern by itself first,
+/// so one that closes this group (`a)|(b`) is refused.
+pub fn whole_value_pattern(pattern: &str) -> String {
+    format!(r"\A(?:{pattern})\z")
+}
+
+/// What a parameter's value must be whoever declares it: not empty (one
+/// not set is left out), at most [`TRIGGER_PARAM_LEN_MAX`] bytes, on one
+/// line with no control character (a tab or a NUL included), and never
+/// starting with `-`, where it would read as a flag, but for a whole
+/// number.
+pub fn trigger_param_text_ok(name: &str, value: &str) -> Result<(), String> {
+    if value.is_empty() {
+        return Err(format!("the parameter `{name}` is empty: leave it out instead"));
+    }
+    if value.len() > TRIGGER_PARAM_LEN_MAX {
+        return Err(format!("the parameter `{name}` is at most {TRIGGER_PARAM_LEN_MAX} bytes"));
+    }
+    if value.chars().any(char::is_control) {
+        return Err(format!("the parameter `{name}` holds no line break, tab, NUL or other control character"));
+    }
+    if value.starts_with('-') && !whole_number(value) {
+        return Err(format!("the parameter `{name}` starts with `-`, which would read as a flag"));
+    }
+    Ok(())
+}
+
+/// Whether text is a whole number written as `i64` writes it.
+fn whole_number(text: &str) -> bool {
+    text.parse::<i64>().is_ok_and(|n| n.to_string() == text)
+}
+
+impl TriggerParamSpec {
+    /// Whether a value may fill it: as [`trigger_param_text_ok`] says, of
+    /// its type, within its length, matching its pattern, and naming no
+    /// path out of the run's own folder ([`escapes_with`]). A negative
+    /// number fills only one that is a `flag`'s value, so no word a caller
+    /// wrote is ever read as a flag. `matches` runs a pattern this side
+    /// compiles (`pattern`, `value`): this crate holds no engine for one.
+    pub fn check(&self, name: &str, value: &str, opts: EscapeOptions, matches: &dyn Fn(&str, &str) -> Result<bool, String>) -> Result<(), String> {
+        trigger_param_text_ok(name, value)?;
+        match self.kind {
+            TriggerParamKind::Integer if !whole_number(value) => return Err(format!("the parameter `{name}` is a whole number")),
+            TriggerParamKind::Boolean if value != "true" && value != "false" => return Err(format!("the parameter `{name}` is `true` or `false`")),
+            _ => {}
+        }
+        if value.starts_with('-') && (self.kind != TriggerParamKind::Integer || self.flag.is_none()) {
+            return Err(format!("the parameter `{name}` starts with `-`, which would read as a flag"));
+        }
+        if self.kind == TriggerParamKind::String {
+            let most = self.max_len.unwrap_or(TRIGGER_PARAM_LEN_DEFAULT).min(TRIGGER_PARAM_LEN_MAX);
+            if value.len() > most {
+                return Err(format!("the parameter `{name}` is at most {most} bytes"));
+            }
+            if let Some(pattern) = &self.pattern {
+                if !matches(pattern, value).map_err(|why| format!("the parameter `{name}`'s pattern cannot be read: {why}"))? {
+                    return Err(format!("the parameter `{name}` does not match {pattern:?}"));
+                }
+            }
+        }
+        if escapes_with(value, opts) {
+            return Err(format!("the parameter `{name}` names a path outside the integration's own folder"));
+        }
+        Ok(())
+    }
+}
+
+/// A trigger's parameters as a routine fills them, held to what its
+/// manifest declares: each one of its own ([`TriggerParamSpec::check`]),
+/// and every required one there. The hub checks them as a routine is made
+/// and each time it is sent; the node checks them again before every run.
+pub fn check_trigger_params(
+    specs: &BTreeMap<String, TriggerParamSpec>,
+    params: &BTreeMap<String, String>,
+    opts: EscapeOptions,
+    matches: &dyn Fn(&str, &str) -> Result<bool, String>,
+) -> Result<(), String> {
+    for (name, value) in params {
+        let spec = specs.get(name).ok_or_else(|| match specs.len() {
+            0 => format!("this trigger takes no parameters, and `{name}` is given"),
+            _ => format!("this trigger takes no parameter `{name}` (it takes {})", specs.keys().map(|k| format!("`{k}`")).collect::<Vec<_>>().join(", ")),
+        })?;
+        spec.check(name, value, opts, matches)?;
+    }
+    match specs.iter().find(|(name, spec)| spec.required && !params.contains_key(*name)) {
+        Some((name, _)) => Err(format!("this trigger needs the parameter `{name}`")),
+        None => Ok(()),
+    }
+}
+
+/// The parameters a word of `command_args` names (`{param:<name>}`), in
+/// order; one that never closes is an error.
+pub fn word_params(word: &str) -> Result<Vec<&str>, String> {
+    let mut names = Vec::new();
+    let mut rest = word;
+    while let Some(at) = rest.find(PARAM_PLACEHOLDER_START) {
+        let after = &rest[at + PARAM_PLACEHOLDER_START.len()..];
+        let end = after.find('}').ok_or_else(|| format!("{word:?} opens {PARAM_PLACEHOLDER_START} and never closes it"))?;
+        names.push(&after[..end]);
+        rest = &after[end + 1..];
+    }
+    Ok(names)
+}
+
+/// A trigger's `command_args` with `{cursor}` ([`substitute_cursor`]) and
+/// each `{param:<name>}` filled. Each word is read once, left to right, so
+/// a value that itself says `{cursor}` or `{param:x}` stays the text it is.
+/// A word whose parameter is not set goes, with the `flag` it declares
+/// when that is the word just before it; one that is required, or that no
+/// one declared, is an error. The values are the caller's to have checked
+/// ([`check_trigger_params`]).
+pub fn substitute_trigger_args(args: &[String], cursor: &str, params: &BTreeMap<String, String>, specs: &BTreeMap<String, TriggerParamSpec>) -> Result<Vec<String>, String> {
     if cursor.starts_with('-') || cursor.contains(['\n', '\r', '\0']) {
         return Err(format!("cursor {cursor:?} starts with - or holds a line break or NUL"));
     }
-    if !cursor.is_empty() {
-        return Ok(args.iter().map(|arg| arg.replace(CURSOR_PLACEHOLDER, cursor)).collect());
-    }
     let mut out: Vec<String> = Vec::with_capacity(args.len());
     for arg in args {
-        if !arg.contains(CURSOR_PLACEHOLDER) {
-            out.push(arg.clone());
-            continue;
+        let mut filled = String::with_capacity(arg.len());
+        let mut no_cursor = false;
+        let mut unset: Option<&TriggerParamSpec> = None;
+        let mut rest = arg.as_str();
+        while let Some(at) = rest.find('{') {
+            filled.push_str(&rest[..at]);
+            rest = &rest[at..];
+            if let Some(after) = rest.strip_prefix(CURSOR_PLACEHOLDER) {
+                no_cursor |= cursor.is_empty();
+                filled.push_str(cursor);
+                rest = after;
+            } else if let Some(after) = rest.strip_prefix(PARAM_PLACEHOLDER_START) {
+                let (name, after) = after.split_once('}').ok_or_else(|| format!("{arg:?} opens {PARAM_PLACEHOLDER_START} and never closes it"))?;
+                let spec = specs.get(name).ok_or_else(|| format!("{arg:?} names a parameter the trigger does not declare"))?;
+                match params.get(name) {
+                    Some(value) => filled.push_str(value),
+                    None if spec.required => return Err(format!("this trigger needs the parameter `{name}`")),
+                    None => unset = Some(spec),
+                }
+                rest = after;
+            } else {
+                filled.push('{');
+                rest = &rest[1..];
+            }
         }
-        if !arg.starts_with('-') && out.last().is_some_and(|flag| flag.starts_with('-') && flag.len() > 1 && !flag.contains('=') && flag != "--") {
-            out.pop();
+        filled.push_str(rest);
+        if let Some(spec) = unset {
+            if spec.flag.is_some() && out.last() == spec.flag.as_ref() {
+                out.pop();
+            }
+        } else if no_cursor {
+            if !arg.starts_with('-') && out.last().is_some_and(|flag| flag.starts_with('-') && flag.len() > 1 && !flag.contains('=') && flag != "--") {
+                out.pop();
+            }
+        } else {
+            out.push(filled);
         }
     }
     Ok(out)
@@ -8590,6 +9170,57 @@ mod tests {
         }
     }
 
+    /// A program that listens on this machine's loopback for the browser:
+    /// where, and the `state` it waits for, are read from its address whole,
+    /// and its page is still the page to open.
+    #[test]
+    fn where_a_sign_ins_program_listens_is_read_from_its_address_whole() {
+        const PAGE: &str = "https://auth.example.com/oauth2/authorize?client_id=cli&redirect_uri=http%3A%2F%2Flocalhost%3A8085%2Fcallback&code_challenge=abc&state=st%2D0123456789";
+        let want = OwnerStepCallback { host: "localhost".into(), port: 8085, path: "/callback".into(), state: "st-0123456789".into() };
+        let parsed = fed(&["Listening on http://localhost:8085\n", &format!("Open {PAGE}\n")]).parsed().clone();
+        assert_eq!((parsed.callback.as_ref(), parsed.verification_uri.as_deref()), (Some(&want), Some(PAGE)));
+        assert_eq!(parsed.clone().checked(), parsed, "the hub's own pass keeps it");
+        assert!(!format!("{parsed:?}").contains("st-0123456789"), "{parsed:?}");
+        // A letter at a time: never a part of its `state`.
+        let mut slow = OwnerStepParser::new();
+        for c in format!("{PAGE} and wait").chars() {
+            slow.feed(&c.to_string());
+            assert!(slow.parsed().callback.as_ref().is_none_or(|callback| *callback == want), "{:?}", slow.parsed().callback);
+        }
+        assert_eq!(slow.parsed().callback.as_ref(), Some(&want), "its line has not ended, the address has");
+        assert_eq!(fed(&[&format!("{PAGE}\n"), "Help: https://docs.example.com/login\n"]).parsed().callback.as_ref(), Some(&want), "kept past an address that names none");
+        let at = |redirect: &str, more: &str| OwnerStepCallback::of(&format!("https://auth.example.com/authorize?redirect_uri={redirect}{more}"));
+        assert_eq!(at("http://127.0.0.1:1024", "&state=s").map(|at| (at.host, at.port, at.path)), Some(("127.0.0.1".into(), 1024, "/".into())));
+        for (redirect, more) in [
+            ("https%3A%2F%2Fapp.example.com%2Fcb", "&state=s"),
+            ("https%3A%2F%2Flocalhost%3A8085%2F", "&state=s"),
+            ("http%3A%2F%2F192.168.1.4%3A8085%2F", "&state=s"),
+            ("http%3A%2F%2Flocalhost.example.com%3A8085%2F", "&state=s"),
+            ("http%3A%2F%2F%5B%3A%3A1%5D%3A8085%2F", "&state=s"),
+            ("http%3A%2F%2Flocalhost%2Fcb", "&state=s"),
+            ("http%3A%2F%2Flocalhost%3A1023%2Fcb", "&state=s"),
+            ("http%3A%2F%2Flocalhost%3A8085%2Fcb%3Fx%3D1", "&state=s"),
+            ("http%3A%2F%2Flocalhost%3A8085%2Fcb%0D%0AX%3A1", "&state=s"),
+            ("http%3A%2F%2Flocalhost%3A8085%2F%C3%A9", "&state=s"),
+            ("http%3A%2F%2Flocalhost%3A8085%2Fcb", ""),
+            ("http%3A%2F%2Flocalhost%3A8085%2Fcb", "&state="),
+            ("http%3A%2F%2Flocalhost%3A8085%2Fcb", "&state=a&state=b"),
+            ("http%3A%2F%2Flocalhost%3A8085%2Fcb", "&state=a%0Ab"),
+            ("http%3A%2F%2Flocalhost%3A8085%2Fcb", "#state=s"),
+            ("http%3A%2F%2Flocalhost%3A8085%2Fcb", "&state=s&redirect_uri=http%3A%2F%2Flocalhost%3A9%2F"),
+        ] {
+            assert_eq!(at(redirect, more), None, "{redirect}{more}");
+        }
+        assert_eq!(at("http%3A%2F%2Flocalhost%3A8085%2Fcb", &format!("&state={}", "s".repeat(CALLBACK_WORD_MOST + 1))), None);
+        assert_eq!(OwnerStepCallback::of("http://auth.example.com/?redirect_uri=http://localhost:8085/&state=s"), None, "an https page alone");
+        // A machine's own word is checked by the hub as what it read is.
+        for bad in [OwnerStepCallback { host: "10.0.0.1".into(), ..want.clone() }, OwnerStepCallback { port: 80, ..want.clone() }, OwnerStepCallback { path: "/a b".into(), ..want.clone() }, OwnerStepCallback { path: "/a@b".into(), ..want.clone() }, OwnerStepCallback { path: "/a\\b".into(), ..want.clone() }, OwnerStepCallback { state: String::new(), ..want.clone() }] {
+            assert_eq!(OwnerStepParsed { callback: Some(bad), ..OwnerStepParsed::default() }.checked().callback, None);
+        }
+        let before: OwnerStepParsed = serde_json::from_str("{}").unwrap();
+        assert_eq!(before.callback, None, "a machine from before says none");
+    }
+
     /// `firebase login --no-localhost` with no terminal (15.39.0,
     /// `commands/login.js`), word for word: its session ID alone on the line
     /// after next, its page, and no device code.
@@ -9185,6 +9816,85 @@ mod tests {
         // Merged into the last one kept, not the one next in the list: one
         // nested in the middle (`#23538` Review 1 M-1).
         assert_eq!(merged_match_intervals(b"abcdefghijklm", &["abcdefghij", "cd", "fghijklm"]), vec![(0, 13)]);
+    }
+
+    fn a_param(kind: TriggerParamKind) -> TriggerParamSpec {
+        TriggerParamSpec { kind, description: "One.".into(), required: false, pattern: None, max_len: None, flag: None }
+    }
+
+    /// A stand-in for the engine the hub and the node each bring: "ends in".
+    fn ends_in(pattern: &str, value: &str) -> Result<bool, String> {
+        Ok(value.ends_with(pattern))
+    }
+
+    #[test]
+    fn a_triggers_parameter_is_held_to_its_type_and_never_reads_as_a_flag_a_path_or_a_second_line() {
+        use TriggerParamKind::*;
+        let check = |spec: &TriggerParamSpec, value: &str| spec.check("p", value, EscapeOptions::default(), &ends_in);
+        for good in ["octo/app", "a b; rm -rf", "$(id)", "x=1", "naïve", "{cursor}", "a-b"] {
+            assert!(check(&a_param(String), good).is_ok(), "one argument, never a shell's: {good:?}");
+        }
+        for bad in ["", "-x", "--hostname=evil", "-1", "a\nb", "a\rb", "a\tb", "a\0b", "\u{85}", "/etc/passwd", "~/.ssh", "../x", "a/../../b", "file:/etc/hosts", "x=/etc/passwd"] {
+            assert!(check(&a_param(String), bad).is_err(), "{bad:?}");
+        }
+        // Its length, in bytes: the default, its own, and never past the most.
+        assert!(check(&a_param(String), &"x".repeat(TRIGGER_PARAM_LEN_DEFAULT)).is_ok() && check(&a_param(String), &"x".repeat(TRIGGER_PARAM_LEN_DEFAULT + 1)).is_err());
+        let short = TriggerParamSpec { max_len: Some(3), ..a_param(String) };
+        assert!(check(&short, "abc").is_ok() && check(&short, "éé").is_err());
+        let wide = TriggerParamSpec { max_len: Some(usize::MAX), ..a_param(String) };
+        assert!(check(&wide, &"x".repeat(TRIGGER_PARAM_LEN_MAX + 1)).is_err());
+        let patterned = TriggerParamSpec { pattern: Some("app".into()), ..a_param(String) };
+        assert!(check(&patterned, "octo/app").is_ok() && check(&patterned, "octo/api").unwrap_err().contains("does not match"));
+        // A whole number as it is written; negative only as its flag's value.
+        let flagged = TriggerParamSpec { flag: Some("--offset".into()), ..a_param(Integer) };
+        assert!(check(&flagged, "-5").is_ok() && check(&flagged, "42").is_ok());
+        assert!(check(&a_param(Integer), "-5").is_err(), "a word of its own would read as a flag");
+        for bad in ["042", "+42", "4.2", "1e3", "x", " 4", "99999999999999999999"] {
+            assert!(check(&flagged, bad).is_err(), "{bad:?}");
+        }
+        assert!(check(&a_param(Boolean), "true").is_ok() && check(&a_param(Boolean), "false").is_ok());
+        for bad in ["True", "1", "yes"] {
+            assert!(check(&a_param(Boolean), bad).is_err(), "{bad:?}");
+        }
+        // Held to the run's own switches, and to a Windows host's paths.
+        let on = |opts: EscapeOptions, value: &str| a_param(String).check("p", value, opts, &ends_in);
+        assert!(on(EscapeOptions { block_bare_env_vars: true, ..Default::default() }, "$HOME").is_err());
+        assert!(on(EscapeOptions { block_drive_relative: true, ..Default::default() }, "C:x").is_err());
+
+        let specs = BTreeMap::from([("repo".to_owned(), TriggerParamSpec { required: true, ..a_param(String) }), ("n".to_owned(), a_param(Integer))]);
+        let all = |params: &[(&str, &str)]| check_trigger_params(&specs, &params.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect(), EscapeOptions::default(), &ends_in);
+        assert!(all(&[("repo", "a/b")]).is_ok() && all(&[("repo", "a/b"), ("n", "3")]).is_ok());
+        assert!(all(&[("n", "3")]).unwrap_err().contains("needs the parameter `repo`"));
+        assert!(all(&[("repo", "a/b"), ("host", "x")]).unwrap_err().contains("takes no parameter `host`"));
+        assert!(all(&[("repo", "a/b"), ("n", "x")]).is_err());
+    }
+
+    #[test]
+    fn a_triggers_words_are_filled_once_and_one_not_set_goes_with_its_flag() {
+        let words = |w: &[&str]| w.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let specs = BTreeMap::from([
+            ("repo".to_owned(), TriggerParamSpec { flag: Some("--repo".into()), ..a_param(TriggerParamKind::String) }),
+            ("state".to_owned(), a_param(TriggerParamKind::String)),
+            ("id".to_owned(), TriggerParamSpec { required: true, ..a_param(TriggerParamKind::Integer) }),
+        ]);
+        let set = |params: &[(&str, &str)]| params.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect::<BTreeMap<_, _>>();
+        let args = words(&["list", "{param:id}", "--json", "--repo", "{param:repo}", "--state={param:state}", "--since", ">{cursor}"]);
+        let fill = |cursor: &str, params: &[(&str, &str)]| substitute_trigger_args(&args, cursor, &set(params), &specs);
+        assert_eq!(fill("c1", &[("id", "7"), ("repo", "o/r"), ("state", "open")]).unwrap(), words(&["list", "7", "--json", "--repo", "o/r", "--state=open", "--since", ">c1"]));
+        assert_eq!(fill("", &[("id", "7")]).unwrap(), words(&["list", "7", "--json"]), "each unset word with its own flag, and no other: `--json` stays");
+        assert!(fill("c1", &[]).unwrap_err().contains("needs the parameter `id`"));
+        // Read once: a value that says a placeholder stays that text.
+        assert_eq!(fill("c1", &[("id", "7"), ("repo", "{cursor}"), ("state", "{param:id}")]).unwrap()[4..6], words(&["{cursor}", "--state={param:id}"]));
+        assert_eq!(fill("{param:id}", &[("id", "7")]).unwrap().last().unwrap(), ">{param:id}", "nor does a cursor");
+        // The hub keeps the cursor for the node to fill.
+        assert_eq!(fill(CURSOR_PLACEHOLDER, &[("id", "7")]).unwrap(), words(&["list", "7", "--json", "--since", ">{cursor}"]));
+        // A cursor alone is filled as ever, other braces left as they are.
+        assert_eq!(substitute_cursor(&words(&["--jq", ".[] | {id}", "{cursor}{cursor}"]), "c").unwrap(), words(&["--jq", ".[] | {id}", "cc"]));
+        for bad in ["{param:nope}", "{param:id"] {
+            assert!(substitute_trigger_args(&words(&[bad]), "c", &set(&[("id", "7")]), &specs).is_err(), "{bad}");
+        }
+        assert_eq!(word_params("a{param:x}b{param:y}").unwrap(), ["x", "y"]);
+        assert!(word_params("{param:x").is_err());
     }
 
     #[test]
@@ -11444,13 +12154,13 @@ mod tests {
 
     #[test]
     fn only_a_public_address_is_reached_from_a_profiles_values() {
-        for public in ["1.1.1.1", "93.184.216.34", "2606:4700:4700::1111", "2a00:1450:4001:80b::200e", "::ffff:8.8.8.8", "2002:0808:0808::1"] {
+        for public in ["1.1.1.1", "93.184.216.34", "2606:4700:4700::1111", "2a00:1450:4001:80b::200e", "::ffff:8.8.8.8", "2002:0808:0808::1", "2001:2:1::1", "2001:30::1", "3fff:1000::1"] {
             assert!(ip_is_public(public.parse().unwrap()), "{public}");
         }
         for private in [
             "127.0.0.1", "10.0.0.1", "172.16.5.4", "192.168.1.1", "169.254.169.254", "100.64.0.1", "100.127.255.254", "0.0.0.0", "0.1.2.3", "255.255.255.255", "224.0.0.1", "192.0.2.1", "198.18.0.1", "240.0.0.1",
             "::1", "::", "fe80::1", "fc00::1", "fd12:3456::1", "ff02::1", "2001:db8::1", "::ffff:127.0.0.1", "::ffff:10.0.0.1", "::ffff:169.254.169.254", "::127.0.0.1", "64:ff9b::a9fe:a9fe", "2002:7f00:0001::1", "fec0::1",
-            "2001:0:4136:e378:8000:63bf:3fff:fdd2", "64:ff9b:1::a9fe:a9fe", "::ffff:0:a9fe:a9fe", "::ffff:0:7f00:1",
+            "2001:0:4136:e378:8000:63bf:3fff:fdd2", "64:ff9b:1::a9fe:a9fe", "::ffff:0:a9fe:a9fe", "::ffff:0:7f00:1", "2001:2::1", "2001:20::1", "2001:2f:ffff::1", "3fff::1", "100::1",
         ] {
             assert!(!ip_is_public(private.parse().unwrap()), "{private}");
         }
@@ -11960,6 +12670,159 @@ mod tests {
         assert!(crate::wire::HOST_FEATURES.contains(&INTEGRATION_EGRESS_CONFINEMENT_FEATURE) && crate::wire::known_features().contains(&INTEGRATION_EGRESS_CONFINEMENT_FEATURE), "a hub takes it from a node's hello");
     }
 
+    /// `permissions.network_cidrs`: one way of writing each, no broader than
+    /// it may be, and no bit past its prefix.
+    #[test]
+    fn an_address_range_is_written_one_way_and_is_never_too_broad() {
+        for good in [
+            "91.108.56.0/22", "149.154.160.0/20", "91.105.192.0/23", "185.76.151.0/24", "149.154.0.0/16", "8.8.8.8/32", "2001:b28:f23d::/48", "2001:67c:4e8::/48", "2a0a:f280::/32", "2606:4700:4700::1111/128",
+        ] {
+            assert_eq!(network_cidr_check(good).as_deref(), Ok(good), "{good}");
+        }
+        for bad in [
+            "", " ", "/", "/22", "91.108.56.0", "91.108.56.0/", "91.108.56.0/22/", "91.108.56.0//22", "91.108.56.0/22/22", " 91.108.56.0/22", "91.108.56.0/22 ", "91.108.56.0 /22", "91.108.56.0/22\n", "91.108.56.0/\t22", "91.108.56.0\0/22",
+            // A leading zero, a sign, another base, a mask, an address in short.
+            "91.108.56.0/022", "91.108.56.0/+22", "91.108.56.0/-1", "91.108.56.0/0x16", "91.108.56.0/255.255.252.0", "091.108.56.0/22", "91.108.56/22", "1533818880/22",
+            // A port, a name, a user, brackets, a zone.
+            "91.108.56.0:443/22", "91.108.56.0/22:443", "telegram.org/22", "a@91.108.56.0/22", "[2001:b28:f23d::]/48", "[2001:b28:f23d::/48]", "2001:b28:f23d::%eth0/48", "2001:b28:f23d::%1/48",
+            // IPv6 not as RFC 5952 writes it.
+            "2001:B28:F23D::/48", "2001:0b28:f23d::/48", "2001:b28:f23d:0:0:0:0:0/48", "2001:b28:f23d:0::/48", "2001:b28:f23d::0/48",
+            // Bits past the prefix.
+            "91.108.57.0/22", "91.108.56.1/22", "149.154.167.51/20", "8.8.8.9/31", "2001:b28:f23d::1/48", "2001:b28:f23d:1::/48",
+            // Too broad, or longer than an address.
+            "0.0.0.0/0", "91.108.0.0/15", "91.0.0.0/8", "::/0", "2a0a:f280::/31", "2a00::/16", "2000::/3", "91.108.56.0/33", "2001:b28:f23d::/129", "91.108.56.0/4294967318",
+        ] {
+            let err = network_cidr_check(bad).expect_err(bad);
+            assert!(err.contains("not an address range") && !err.contains(['\n', '\t', '\0']), "{bad:?}: {err}");
+            assert!(!cidr_contains_ip(bad, "91.108.56.1".parse().unwrap()) && !cidr_contains_ip(bad, "2001:b28:f23d::1".parse().unwrap()), "{bad:?} holds nothing");
+        }
+    }
+
+    /// Every address of a range that passes is public: a range that holds
+    /// one that is not, lies in one or straddles one, is refused.
+    #[test]
+    fn an_address_range_holds_public_addresses_alone() {
+        use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+        for (net, prefix) in NOT_PUBLIC_V4 {
+            // It, its first and last address, and every range around either
+            // that a manifest could write.
+            let first = u32::from(net);
+            let last = first | host_bits(prefix, 32) as u32;
+            for end in [first, last] {
+                assert!(!ip_is_public(IpAddr::V4(end.into())), "{net}/{prefix}: the list is ip_is_public's");
+                for broad in 16..=32u32 {
+                    let cidr = format!("{}/{broad}", Ipv4Addr::from(end & !(host_bits(broad, 32) as u32)));
+                    assert!(network_cidr_check(&cidr).is_err(), "{cidr} touches {net}/{prefix}");
+                }
+            }
+        }
+        for (net, prefix) in NOT_PUBLIC_V6 {
+            let first = u128::from(net);
+            for end in [first, first | host_bits(prefix, 128)] {
+                for broad in 32..=128u32 {
+                    let cidr = format!("{}/{broad}", Ipv6Addr::from(end & !host_bits(broad, 128)));
+                    assert!(network_cidr_check(&cidr).is_err(), "{cidr} touches {net}/{prefix}");
+                }
+            }
+        }
+        // IPv4 carried in IPv6 is refused even where it carries a public one.
+        for carried in ["::ffff:149.154.160.0/116", "::ffff:8.8.8.8/128", "::8.8.8.8/128", "::ffff:0:808:808/128", "64:ff9b::808:808/128", "2002:808:808::/48"] {
+            assert!(network_cidr_check(carried).is_err(), "{carried}");
+        }
+        // Both ends public, and a private range between them.
+        assert!(ip_is_public("192.0.1.0".parse().unwrap()) && ip_is_public("192.0.255.255".parse().unwrap()));
+        for straddling in ["198.51.0.0/16", "203.0.0.0/16", "192.0.0.0/16", "192.0.2.0/23"] {
+            assert!(network_cidr_check(straddling).is_err(), "{straddling}");
+        }
+    }
+
+    /// The check and [`ip_is_public`] agree on the whole of IPv4: a `/16`
+    /// passes exactly when each of its `/24`s does, and a `/24` exactly when
+    /// its addresses are public (no range it refuses is narrower than one).
+    /// In IPv6, on each side of every edge between public and not.
+    #[test]
+    fn an_address_range_is_public_exactly_when_ip_is_public_says_so() {
+        use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+        for high in 0..=u16::MAX {
+            let net = u32::from(high) << 16;
+            let public = |third: u32, fourth: u32| ip_is_public(IpAddr::V4(Ipv4Addr::from(net | (third << 8) | fourth)));
+            let whole = (0..=255).all(|third| public(third, 0));
+            assert_eq!(network_cidr_check(&format!("{}/16", Ipv4Addr::from(net))).is_ok(), whole, "{}/16", Ipv4Addr::from(net));
+            // Those with an edge inside, a /24 at a time.
+            if !whole && (0..=255).any(|third| public(third, 0)) {
+                for third in 0..=255 {
+                    let cidr = format!("{}/24", Ipv4Addr::from(net | (third << 8)));
+                    assert_eq!(network_cidr_check(&cidr).is_ok(), (0..=255).all(|fourth| public(third, fourth)), "{cidr}");
+                }
+            }
+        }
+        for (net, prefix) in NOT_PUBLIC_V6 {
+            let first = u128::from(net);
+            let last = first | host_bits(prefix, 128);
+            for beside in [first.checked_sub(1), last.checked_add(1)].into_iter().flatten() {
+                let ip = Ipv6Addr::from(beside);
+                let held = NOT_PUBLIC_V6.iter().any(|(net, prefix)| ranges_overlap(beside, 128, u128::from(*net), *prefix, 128));
+                assert_eq!(network_cidr_check(&format!("{ip}/128")).is_ok(), !held, "{ip}");
+                assert_eq!(ip_is_public(IpAddr::V6(ip)), !held, "{ip}: just outside {net}/{prefix}");
+            }
+        }
+    }
+
+    /// An address is in a range of its own family alone.
+    #[test]
+    fn an_address_is_in_a_range_of_its_own_family_alone() {
+        let holds = |cidr: &str, ip: &str| cidr_contains_ip(cidr, ip.parse().unwrap());
+        for inside in ["149.154.160.0", "149.154.167.51", "149.154.175.255"] {
+            assert!(holds("149.154.160.0/20", inside), "{inside}");
+        }
+        for outside in ["149.154.159.255", "149.154.176.0", "8.8.8.8", "::ffff:149.154.167.51", "::149.154.167.51", "::ffff:0:959a:a733", "64:ff9b::959a:a733", "2002:959a:a733::1"] {
+            assert!(!holds("149.154.160.0/20", outside), "{outside}");
+        }
+        assert!(holds("8.8.8.8/32", "8.8.8.8") && !holds("8.8.8.8/32", "8.8.8.9"));
+        for inside in ["2001:b28:f23d::", "2001:b28:f23d:f001::a", "2001:b28:f23d:ffff:ffff:ffff:ffff:ffff"] {
+            assert!(holds("2001:b28:f23d::/48", inside), "{inside}");
+        }
+        for outside in ["2001:b28:f23c::1", "2001:b28:f23e::", "149.154.167.51", "::1"] {
+            assert!(!holds("2001:b28:f23d::/48", outside), "{outside}");
+        }
+        assert!(holds("2606:4700:4700::1111/128", "2606:4700:4700::1111") && !holds("2606:4700:4700::1111/128", "2606:4700:4700::1112"));
+        // One that does not pass holds nothing.
+        assert!(!holds("10.0.0.0/16", "10.0.0.1") && !holds("0.0.0.0/0", "8.8.8.8") && !holds("::/0", "2606:4700::1"));
+    }
+
+    /// `allowed_cidrs` is left out when empty, makes a run one that reaches
+    /// the network, and sends a call from elsewhere, and no other, only to a
+    /// node that says it holds them.
+    #[test]
+    fn allowed_cidrs_are_on_the_wire_only_when_named_and_gate_only_a_proxied_run() {
+        let bare = IntegrationRunSpec { integration_id: "telegram".into(), profile: "default".into(), program: "telegram-mcp".into(), ..IntegrationRunSpec::default() };
+        assert!(!serde_json::to_string(&bare).unwrap().contains("allowed_cidrs") && !bare.reaches_network());
+        let local = IntegrationRunSpec { allowed_cidrs: vec!["149.154.160.0/20".into()], ..bare.clone() };
+        let text = serde_json::to_string(&local).unwrap();
+        assert!(text.contains(r#""allowed_cidrs":["149.154.160.0/20"]"#), "{text}");
+        assert_eq!(serde_json::from_str::<IntegrationRunSpec>(&text).unwrap(), local);
+        assert!(local.reaches_network() && !local.needs_egress_cidrs_feature(), "a local run's network is not held");
+        let proxied = IntegrationRunSpec { proxied: true, ..local.clone() };
+        assert!(proxied.needs_egress_cidrs_feature() && proxied.reaches_network());
+        assert!(!IntegrationRunSpec { proxied: true, allowed_hosts: vec!["api.example.com".into()], ..bare }.needs_egress_cidrs_feature());
+        let exec = |run: IntegrationRunSpec| IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        assert!(exec(proxied.clone()).needs_egress_cidrs_feature() && exec(proxied).reaches_network() && !exec(local).needs_egress_cidrs_feature());
+        assert!(!crate::wire::WIRE_FEATURES.contains(&INTEGRATION_EGRESS_CIDRS_FEATURE), "said only where the node can hold it");
+        assert!(crate::wire::HOST_FEATURES.contains(&INTEGRATION_EGRESS_CIDRS_FEATURE) && crate::wire::known_features().contains(&INTEGRATION_EGRESS_CIDRS_FEATURE), "a hub takes it from a node's hello");
+    }
+
+    /// Where telegram-mcp's traffic goes is the node's alone to say, for
+    /// every account's suffix too; its own settings are not touched.
+    #[test]
+    fn a_telegram_proxy_is_never_a_manifests_or_a_profiles_to_name() {
+        for name in ["TELEGRAM_PROXY_TYPE", "TELEGRAM_PROXY_HOST", "TELEGRAM_PROXY_PORT_WORK", "TELEGRAM_PROXY_SECRET", "telegram_proxy_type"] {
+            assert!(is_dangerous_env(name) && env_reserved(name), "{name}");
+        }
+        for name in ["TELEGRAM_API_ID", "TELEGRAM_API_HASH", "TELEGRAM_SESSION_STRING", "TELEGRAM_EVENT_FEED", "TELEGRAM_PROXY"] {
+            assert!(!is_dangerous_env(name), "{name}");
+        }
+    }
+
     /// `runtime.exec_helpers`: a bare program name alone, never a shell, a
     /// launcher, a remote shell, a network client or a package manager,
     /// any case or version suffix.
@@ -12076,6 +12939,7 @@ mod tests {
         assert!(!local.needs_exec_helpers_feature());
         for feature in [
             INTEGRATION_EXEC_HELPERS_FEATURE,
+            INTEGRATION_EGRESS_PORTS_FEATURE,
             INTEGRATION_EGRESS_USER_NETNS_FEATURE,
             INTEGRATION_EGRESS_LANDLOCK_TCP_FEATURE,
             INTEGRATION_EGRESS_SEATBELT_FEATURE,
@@ -12087,6 +12951,54 @@ mod tests {
         }
         let tiers: Vec<&str> = INTEGRATION_EGRESS_TIER_FEATURES.iter().map(|(_, tier)| *tier).collect();
         assert_eq!(tiers, ["user_netns", "landlock_tcp", "seatbelt", "appcontainer"]);
+    }
+
+    /// `egress_ports` is on the wire only when a run names some, and only a
+    /// call from elsewhere naming some needs a node that says
+    /// [`INTEGRATION_EGRESS_PORTS_FEATURE`]. A way of holding one that is not
+    /// known is never read as another.
+    #[test]
+    fn egress_ports_are_on_the_wire_only_when_named_and_gate_only_a_proxied_run() {
+        let bare = IntegrationRunSpec { integration_id: "example-mail".into(), profile: "default".into(), program: "example-mail".into(), ..IntegrationRunSpec::default() };
+        assert!(!serde_json::to_string(&bare).unwrap().contains("egress_ports"));
+        let named = IntegrationRunSpec { egress_ports: vec![EgressPort { port: 993, security: EgressPortSecurity::Tls }, EgressPort { port: 587, security: EgressPortSecurity::SmtpStarttls }], ..bare.clone() };
+        let text = serde_json::to_string(&named).unwrap();
+        assert!(text.contains(r#""egress_ports":[{"port":993,"security":"tls"},{"port":587,"security":"smtp_starttls"}]"#), "{text}");
+        assert_eq!(serde_json::from_str::<IntegrationRunSpec>(&text).unwrap(), named);
+        for unknown in [text.replace("smtp_starttls", "none"), text.replace(r#","security":"tls""#, ""), text.replace("993", "70000")] {
+            assert!(serde_json::from_str::<IntegrationRunSpec>(&unknown).is_err(), "{unknown}");
+        }
+        assert!(!named.needs_egress_ports_feature(), "a local run's network is not held");
+        let proxied = IntegrationRunSpec { proxied: true, ..named.clone() };
+        assert!(proxied.needs_egress_ports_feature());
+        assert!(!IntegrationRunSpec { proxied: true, ..bare }.needs_egress_ports_feature());
+        let exec = |run| IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        assert!(exec(proxied).needs_egress_ports_feature() && !exec(named).needs_egress_ports_feature());
+    }
+
+    /// A call from elsewhere names mail's own ports over TLS or an
+    /// unprivileged one: never 0, 25, 80, 443 or another system port, never
+    /// one port two ways, never more than eight.
+    #[test]
+    fn a_declared_port_is_a_mail_port_over_tls_or_an_unprivileged_one_held_one_way() {
+        use EgressPortSecurity::{SmtpStarttls, Tls};
+        for good in [465, 587, 993, 995, 1024, 2525, 8443, 65535] {
+            assert_eq!(egress_port_check(good), Ok(()), "{good}");
+        }
+        for bad in [0, 1, 22, 25, 53, 80, 110, 143, 443, 445, 636, 1023] {
+            let why = egress_port_check(bad).unwrap_err();
+            assert!(why.contains(&bad.to_string()), "{why}");
+            for security in [Tls, SmtpStarttls] {
+                assert!(egress_ports_check(&[EgressPort { port: bad, security }]).is_err(), "{bad} {security:?}");
+            }
+        }
+        let port = |port, security| EgressPort { port, security };
+        assert_eq!(egress_ports_check(&[]), Ok(()));
+        assert_eq!(egress_ports_check(&[port(993, Tls), port(587, SmtpStarttls), port(993, Tls)]), Ok(()));
+        assert!(egress_ports_check(&[port(2525, Tls), port(2525, SmtpStarttls)]).unwrap_err().contains("one way"));
+        let many: Vec<EgressPort> = (0..9).map(|n| port(2000 + n, Tls)).collect();
+        assert_eq!(egress_ports_check(&many[..8]), Ok(()));
+        assert!(egress_ports_check(&many).unwrap_err().contains("more than 8"));
     }
 
     /// `#54761` n2: Windows' AppContainer without the word that its setup is

@@ -616,7 +616,7 @@ fn items_owed_by_a_gone_thread_stay_named_for_a_caller_seeing_live_threads() {
         w.member(),
         Command::ProjectSetCheckInLedger(ProjectSetCheckInLedger {
             project: Some(own.project.clone()),
-            upsert_holds: Some(vec![CheckInHoldInput { item: trio.lapsed.clone(), reason: HOLD_REASON.into(), recheck_condition: "once the signs are found".into(), release_item: None }]),
+            upsert_holds: Some(vec![CheckInHoldInput { item: trio.lapsed.clone(), reason: HOLD_REASON.into(), recheck_condition: "once the signs are found".into(), release_item: None, remaining_check_ins: (), updated_at: () }]),
             ..Default::default()
         }),
     );

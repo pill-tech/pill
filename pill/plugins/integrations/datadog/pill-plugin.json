@@ -80,6 +80,10 @@
   },
   "auth": {
     "flow": "remote_mcp_oauth",
+    "permissions": {
+      "read_only": ["Query logs, metrics and traces", "Read monitors, alerts and incidents", "Read dashboards and SLOs"],
+      "standard": ["Query logs, metrics and traces", "Read monitors, dashboards and SLOs", "Mute monitors and create downtimes", "Create and change incidents"]
+    },
     "fields": [
       {
         "name": "site",

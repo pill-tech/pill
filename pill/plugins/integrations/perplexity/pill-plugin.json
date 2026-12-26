@@ -56,6 +56,8 @@
       "arguments": { "query": "Perplexity API", "max_results": 1, "max_tokens_per_page": 256 }
     }
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "reference_lookup",
   "agent_hints": {
     "summary_line": "Perplexity (read-only MCP): web search, cited answers, step-by-step reasoning and multi-source deep research.",
     "recommend_when": "Use for recent web research: find quick cited answers, the latest news, recent papers, fact checks and multi-source deep research reports with sources; read-only. Not for one web page (Web Browser) or biomedical papers (BioMCP).",

@@ -68,6 +68,10 @@
   },
   "auth": {
     "flow": "remote_mcp_oauth",
+    "permissions": {
+      "read_only": ["Read issues, comments and documents", "Read projects, cycles and teams"],
+      "standard": ["Read issues, projects, cycles and documents", "Create, change, complete and delete issues", "Create and change projects, cycles and documents", "Comment on issues as you"]
+    },
     "remote_mcp_oauth": {
       "registration": "dcr",
       "scopes": {

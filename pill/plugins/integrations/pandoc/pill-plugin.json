@@ -125,6 +125,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "stateless_local_tool",
   "agent_hints": {
     "summary_line": "Pandoc: convert between Markdown, DOCX, HTML, LaTeX, EPUB, ODT, RST and dozens more.",
     "recommend_when": "Use to convert documents between formats: Markdown to Word (DOCX), HTML, EPUB, ODT, LaTeX or PDF and back, with citations, templates and tables of contents. Not for typeset layouts (Typst) or splitting and merging PDFs (QPDF).",

@@ -79,6 +79,7 @@ async fn a_run_is_torn_down_only_once_no_login_refresh_is_in_flight() {
 
     let request = RunRequest {
         prompt: "hello".into(),
+        prompt_prefix: None,
         harness: None,
         model: None,
         reasoning: None,

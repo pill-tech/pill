@@ -17,7 +17,7 @@
     "predev": "node tools/gen-integrations-roster.mjs",
     "dev": "vite",
     "prebuild": "node tools/gen-integrations-roster.mjs --prebuild && node tools/built-dist.mjs --begin",
-    "build": "node node_modules/typescript7/bin/tsc --noEmit -p . && vite build",
+    "build": "node node_modules/typescript7/bin/tsc --noEmit -p . && node tools/built-dist.mjs --vite",
     "postbuild": "node tools/built-dist.mjs --end",
     "typecheck": "node node_modules/typescript7/bin/tsc --noEmit -p .",
     "test": "npm run build && node tools/run-tests.mjs",

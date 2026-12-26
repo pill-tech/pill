@@ -325,7 +325,7 @@ struct PrepAsk {
     /// Times it was prepared again for what changed under it.
     again: u8,
     /// Times it was prepared again at once because whose words it may be
-    /// told changed under it ([`Runner::access_moved`]).
+    /// told changed under it ([`Runner::prep_moved`]).
     walled: u8,
     /// Times it was looked at again in a moment: the record could not be
     /// read for it, or its walls moved past [`PREP_AGAIN_MOST`].
@@ -1770,6 +1770,9 @@ impl Runner {
         // cut turn: the carry-on says no one.
         self.turn_default_reply.remove(thread);
         let mut attachments = Vec::new();
+        // Whether any of what is folded in was sent with the hub's local key
+        // alone ([`Runner::on_retry`] keeps it the same).
+        let mut local_key = false;
         // Someone outside's words folded in already are never the hub's: they
         // wait right behind the carry-on as their own message, with who sent
         // them and where ([`Runner::on_retry`] does the same).
@@ -1791,6 +1794,7 @@ impl Runner {
                 if !coalesced {
                     text = format!("{text}\n\n{}", folded.text);
                 }
+                local_key |= folded.local_key;
                 merge_tags(&mut mentions, &folded.mentions);
                 via = via.or(folded.via);
                 attachments = folded.attachments;
@@ -1806,12 +1810,13 @@ impl Runner {
             steered |= !matches!(steer.by, Actor::Hub);
             senders.join(&steer.by);
             text = format!("{text}\n\n{}", steer.text);
+            local_key |= steer.channel.local_key;
             merge_tags(&mut mentions, &steer.mentions);
             // A member's files sent from the app go with his words.
             attachments.extend(steer.channel.attachments);
         }
         self.mark_steered(thread, &format!("{AGAIN}{seq}"), steered, senders);
-        let message = QueuedMessage { id: format!("{AGAIN}{seq}"), text, by: Actor::Hub, at: self.clock.now(), via, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments, mentions, via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, attached: Some(false) };
+        let message = QueuedMessage { id: format!("{AGAIN}{seq}"), text, by: Actor::Hub, at: self.clock.now(), via, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments, mentions, via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key, attached: Some(false) };
         self.again.insert(thread.clone(), message);
         let reason = reason.filter(|why| !why.trim().is_empty()).unwrap_or_else(|| "its harness or its node went down under it".into());
         let reason_kept = reason.clone();
@@ -2151,6 +2156,7 @@ impl Runner {
     /// A turn ended: the next queued message, if there is one, asks for
     /// the next turn.
     pub(super) async fn after_turn(&mut self, thread: &ThreadId) {
+        self.naming_turn_ended(thread);
         self.waiting.remove(thread);
         self.waits_for_room.remove(thread);
         self.sandbox_said.remove(thread);
@@ -2751,7 +2757,11 @@ impl Runner {
         // someone's now walled off. Never passed over, however often it was
         // prepared again: at once the first times, then after a wait that
         // grows, and past its looks it is left to the stale sweep.
-        if self.access_moved(thread, got.access).await {
+        //
+        // With it, in the same look at the record, whether what the turn was
+        // prepared from changed: the walls are judged first, by themselves.
+        let (access_moved, basis_moved) = self.prep_moved(thread, got.access, &got.basis).await;
+        if access_moved {
             if ask.walled >= PREP_AGAIN_MOST {
                 return self.unread(thread, key, resent, ask, WALLS_MOVED);
             }
@@ -2759,7 +2769,7 @@ impl Runner {
             self.prepare_dispatch(thread, due, ask);
             return After::Again;
         }
-        if ask.again < PREP_AGAIN_MOST && self.basis_moved(thread, &got.basis).await {
+        if ask.again < PREP_AGAIN_MOST && basis_moved {
             ask.again += 1;
             self.prepare_dispatch(thread, due, ask);
             return After::Again;
@@ -2767,7 +2777,11 @@ impl Runner {
         let Some(ready) = got.ready else { return After::Tell(ask.held) };
         self.chunked.preps.hop(thread, Hop::Prepared);
         let handed = due.handed;
-        match Box::pin(self.dispatch_prepared(thread, due, *ready, got.context, got.access, ask.withheld < WITHHELD_MOST)).await {
+        let given_back = Box::pin(self.dispatch_prepared(thread, due, *ready, got.context, got.access, ask.withheld < WITHHELD_MOST)).await;
+        // Handed, or not after all: what it held back of its thread's name
+        // is told now either way.
+        Box::pin(self.settle_naming(thread)).await;
+        match given_back {
             None => {}
             // What is read next knows of that machine, so the turn is placed
             // on another, or waits. However often it was prepared again
@@ -2864,19 +2878,29 @@ impl Runner {
         }
     }
 
-    /// Whether what `thread`'s turn was prepared from (`basis`) has changed
-    /// since. Not where that cannot be read: the record judges where it is
-    /// placed all the same.
-    async fn basis_moved(&self, thread: &ThreadId, basis: &[u64]) -> bool {
-        let id = thread.clone();
-        self.record.read_fast(move |store| prep_basis(store, &id)).await.is_ok_and(|now| now != basis)
+    /// The harness `thread`'s last turn was started in, as its node said
+    /// ([`crate::transcripts::Transcripts::started_harness`]). The disk is
+    /// read off the async threads, and not at all where no turn of it ever
+    /// started, as what the hub holds in memory says: a new thread's first
+    /// turn, never a fork or a thread put back, whose copy says one did.
+    async fn started_in(&self, thread: &ThreadId) -> Option<String> {
+        if self.transcripts.view(thread)?.started_seq == 0 {
+            return None;
+        }
+        let (transcripts, id) = (self.transcripts.clone(), thread.clone());
+        tokio::task::spawn_blocking(move || transcripts.started_harness(&id)).await.ok().flatten()
     }
 
     /// Whether whose words `thread`'s turn may be told is no longer what it
-    /// was prepared with ([`prep_access`], [`access_held`]).
-    async fn access_moved(&self, thread: &ThreadId, access: u64) -> bool {
+    /// was prepared with ([`prep_access`], [`access_held`]), and whether what
+    /// it was prepared from (`basis`, [`prep_basis`]) has changed since: one
+    /// look at the record for both, each judged by itself. Whose words that
+    /// cannot be read is taken as changed ([`access_held`]); a basis that
+    /// cannot be is not: the record judges where it is placed all the same.
+    async fn prep_moved(&self, thread: &ThreadId, access: u64, basis: &[u64]) -> (bool, bool) {
         let id = thread.clone();
-        !access_held(access, self.record.read_fast(move |store| prep_access(store, &id)).await.ok())
+        let (access_now, basis_now) = self.record.read_fast(move |store| Ok((prep_access(store, &id).ok(), prep_basis(store, &id).ok()))).await.unwrap_or_default();
+        (!access_held(access, access_now), basis_now.is_some_and(|now| now != basis))
     }
 
     /// Tells what was held for `thread`'s running turn as it was prepared,
@@ -3292,8 +3316,12 @@ impl Runner {
             Some(Some(readying)) => self.sandbox_readying(thread, row.turn.as_ref(), readying).await,
             // Reached only while its link is there: one gone since waits
             // for it, as said before.
-            Some(None) if link.is_some() => self.sandbox_ready(thread, row.turn.as_ref().filter(|_| row.sandbox_status.is_some())).await,
-            Some(None) | None => {}
+            Some(None) if link.is_none() => {}
+            // Reached, or placed at no sandbox (moved to a machine while its
+            // sandbox was made, say): it waits for none any more. Were that
+            // left said, a turn waiting for a machine would be passed over
+            // as where it may run changes ([`Runner::waiters`]).
+            Some(None) | None => self.sandbox_ready(thread, row.turn.as_ref().filter(|_| row.sandbox_status.is_some())).await,
         }
         // Placed in its node's Isolated VM by an earlier look at its
         // connections: held to what this very one does, so a node back as
@@ -3764,18 +3792,13 @@ impl Runner {
         };
         if makes_it {
             let (rename, by_model) = if carryover || is_fork { (None, None) } else { first_naming(&row.title, row.named_by, &message.text) };
-            let title = match rename {
-                Some(title) => {
-                    let rename = Command::ThreadRename(ThreadRename { thread: thread.clone(), title: title.clone() });
-                    let _ = self.record.hub(format!("title:{thread}"), rename).await;
-                    title
-                }
-                None => row.title.clone(),
-            };
-            // Then, without holding the turn, a better name from the small
-            // model Naming runs on, for a thread named from its words.
+            let title = rename.clone().unwrap_or_else(|| row.title.clone());
+            // Its node is told that name now. The record is, and a better one
+            // is asked of the small model Naming runs on (for a thread named
+            // from its words), only once the turn is on its way
+            // ([`Runner::settle_naming`]): neither holds it up.
             if let Some(quick) = by_model {
-                self.name_by_model(thread.clone(), message.text.clone(), quick);
+                self.hold_naming(thread, &message, rename, quick);
             }
             let id = format!("create:{thread}:{}", message.id);
             // Readers share the folder it was started in; a thread that
@@ -3866,10 +3889,7 @@ impl Runner {
         // thread in another harness than the hub started it on (one before
         // B134a, sent another harness's auth while it ran its own) says so
         // there, never in `runs_on`.
-        let started_in = {
-            let (transcripts, id) = (self.transcripts.clone(), thread.clone());
-            tokio::task::spawn_blocking(move || transcripts.started_harness(&id)).await.ok().flatten()
-        };
+        let started_in = self.started_in(thread).await;
         // What the node has of the opening as it is now, after the awaits
         // above: a compaction written meanwhile has forgotten it.
         let view_now = self.transcripts.view(thread).unwrap_or_default();
@@ -4578,9 +4598,13 @@ impl Runner {
         // The hub's skills the turn is given where it runs, as the record
         // says now: noted for the node or link it goes to, which is served
         // their files and no others.
-        let skills = self.turn_skills(&row, &node, in_sandbox, sandbox_provider.clone(), isolated.is_some()).await;
         // And the hub's MCP servers it may use there, by id and name alone.
-        let mcp_servers = self.turn_mcp_servers(&row, &node, in_sandbox, sandbox_provider.clone(), isolated.is_some()).await;
+        // Each reads the record as it is now for itself, neither waiting on
+        // the other.
+        let (skills, mcp_servers) = tokio::join!(
+            Box::pin(self.turn_skills(&row, &node, in_sandbox, sandbox_provider.clone(), isolated.is_some())),
+            Box::pin(self.turn_mcp_servers(&row, &node, in_sandbox, sandbox_provider.clone(), isolated.is_some())),
+        );
         // Whether its harness may reach the whole host: read before
         // `isolated` moves into the frame.
         let host_access = host_access_of(&caller, &row, on_assistant, reads_only, isolated.is_some());
@@ -4757,6 +4781,67 @@ impl Runner {
         None
     }
 
+    /// Holds back what `thread`'s first turn, on `message`, does about its
+    /// name until the turn is on its way: the `title` its node is told with
+    /// it already, to be written in the record, and a better one than
+    /// `quick`, to be asked of a model. Asked for ahead of the turn, Naming's
+    /// own harness starts beside the turn's and slows it. The same message
+    /// handed again holds nothing more: it is asked about once.
+    fn hold_naming(&mut self, thread: &ThreadId, message: &QueuedMessage, title: Option<String>, quick: String) {
+        if let Some(held) = self.naming.get_mut(thread).filter(|held| held.message == message.id) {
+            // Unwritten the first time: tried again.
+            held.title = title;
+            return;
+        }
+        self.naming.insert(thread.clone(), HeldNaming { message: message.id.clone(), title, ask: Some((message.text.clone(), quick)), settled: false });
+    }
+
+    /// `thread`'s turn is handed, or is not to be for now: the title held
+    /// back is written in the record, unless the thread was given one
+    /// meanwhile, and the better name is asked for as the turn first says
+    /// something ([`Msg::FirstOutput`]), as it ends
+    /// ([`Runner::naming_turn_ended`]) or once [`Config::naming_held_ms`] is
+    /// out ([`Msg::NamingDue`]), whichever comes first. Nothing for a turn
+    /// that held nothing back.
+    async fn settle_naming(&mut self, thread: &ThreadId) {
+        let Some(held) = self.naming.get_mut(thread) else { return };
+        let (title, message) = (held.title.take(), held.message.clone());
+        let first = !std::mem::replace(&mut held.settled, true);
+        if first {
+            self.transcripts.tell_first_output(thread);
+            self.later(Duration::from_millis(self.config.naming_held_ms), Msg::NamingDue { thread: thread.clone(), message });
+        }
+        let Some(title) = title else { return };
+        let id = thread.clone();
+        // Not known to have one: written, as the record refuses it over a
+        // member's.
+        let named = self.record.read_fast(move |store| Ok(store.find::<Thread>(id.as_str())?.is_some_and(|row| !row.title.trim().is_empty()))).await.unwrap_or(false);
+        if !named {
+            let rename = Command::ThreadRename(ThreadRename { thread: thread.clone(), title });
+            let _ = self.record.hub(format!("title:{thread}"), rename).await;
+        }
+    }
+
+    /// Asks for the better name `thread`'s first turn held back, once: the
+    /// first of its first output, its end and its time (`message`, whose time
+    /// is up: nothing for another's) to come.
+    pub(super) fn name_now(&mut self, thread: &ThreadId, message: Option<&str>) {
+        let Some(held) = self.naming.get_mut(thread).filter(|held| held.settled && message.is_none_or(|message| held.message == message)) else { return };
+        let Some((text, quick)) = held.ask.take() else { return };
+        self.transcripts.first_output_past(thread);
+        self.name_by_model(thread.clone(), text, quick);
+    }
+
+    /// `thread`'s turn is over: a better name still held back is asked for
+    /// now, and what was held is let go of. Not one of a turn that ends as
+    /// it is being handed, which [`Runner::settle_naming`] is still to see.
+    fn naming_turn_ended(&mut self, thread: &ThreadId) {
+        self.name_now(thread, None);
+        if self.naming.get(thread).is_some_and(|held| held.settled) {
+            self.naming.remove(thread);
+        }
+    }
+
     /// Names a thread given none by the small model Naming runs on
     /// (`decisions::job_accounts` for `titles`, at `low` effort), in the
     /// background: only an account whose reach covers the thread's is sent
@@ -4767,10 +4852,14 @@ impl Runner {
         let (record, decider) = (self.record.clone(), self.decider.clone());
         tokio::spawn(async move {
             let id = thread.clone();
+            // Read as the thread is now, which may be a while after its turn
+            // was handed: one named otherwise since, put away or gone is not
+            // asked about, and its reach is what it may be told to today.
+            let was = quick.clone();
             let required = record
                 .read_fast(move |store| match store.find::<Thread>(id.as_str())? {
-                    Some(row) => Ok(Some(vec![crate::reach::reaching(store, &row)?])),
-                    None => Ok(None),
+                    Some(row) if still_to_name(&row, &was) => Ok(Some(vec![crate::reach::reaching(store, &row)?])),
+                    _ => Ok(None),
                 })
                 .await;
             let Ok(Some(required)) = required else { return };
@@ -5743,10 +5832,7 @@ impl Runner {
         if view.last_seq == 0 {
             return false;
         }
-        let started_in = {
-            let (transcripts, id) = (self.transcripts.clone(), thread.clone());
-            tokio::task::spawn_blocking(move || transcripts.started_harness(&id)).await.ok().flatten()
-        };
+        let started_in = self.started_in(thread).await;
         let noted = self.transcripts.runs_on_harness(thread);
         let caps = handoff_caps(&harness, runs.model.as_deref(), runs.source.as_deref(), workspace, accounts, models);
         let other = harness_moved(noted.as_deref(), &harness) || harness_moved(started_in.as_deref(), &harness);
@@ -6072,6 +6158,8 @@ impl Runner {
         self.turn_input.remove(thread);
         self.inline_spent.remove(thread);
         self.turn_default_reply.remove(thread);
+        self.naming.remove(thread);
+        self.transcripts.first_output_past(thread);
         self.held.remove(thread);
         self.tokens.clear_refused_running(thread);
         // Gone from the record: its token ends here and at the gateway,
@@ -6862,8 +6950,10 @@ impl Runner {
         self.tell_sandbox_status(thread, turn, Some(readying)).await;
     }
 
-    /// The turn reached its sandbox: what the record was told of it being
-    /// made or woken is over. `held`: the running turn, when its row still
+    /// The turn reached its sandbox, or was placed at none (moved to a
+    /// machine, say): what the record was told of it being made or woken is
+    /// over, and the turn, where it waits still, is placed again as where it
+    /// may run changes ([`Runner::waiters`]). `held`: the running turn, when its row still
     /// says its sandbox is being made ready though this hub said nothing of
     /// it (the hub restarted since): cleared too, never left until the
     /// turn ends.

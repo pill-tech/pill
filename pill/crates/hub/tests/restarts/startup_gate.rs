@@ -1,10 +1,10 @@
 //! The hub's start lets nodes in last: every part before it is healthy
 //! (the feed, what it finds of its machine, the channels, what it runs by
 //! itself) is done first, each said on the watchdog's status pipe, and the
-//! nodes' port is bound only in `binding:nodes`, right before the local
-//! node and the socket (`binding:local_node`, `binding:socket`), then
-//! `healthy`. A copy a move left turns every node away from the moment that
-//! port is bound. A part past its bound
+//! nodes' port, held from early on, is listened on only in `binding:nodes`,
+//! right before the local node and the socket (`binding:local_node`,
+//! `binding:socket`), then `healthy`. A copy a move left turns every node
+//! away from the moment that port is listened on. A part past its bound
 //! (`PILL_HUB_STARTUP_PLACES_TIMEOUT_MS`,
 //! `PILL_HUB_STARTUP_PLUGINS_INSTALL_TIMEOUT_MS`,
 //! `PILL_HUB_STARTUP_CHANNELS_TIMEOUT_MS`) never holds the start: a channel
@@ -218,8 +218,9 @@ fn fake_tailscale(dir: &Path) -> (String, PathBuf) {
 /// While the hub is held finding Tailscale (a `tailscale` that answers
 /// nothing, as one that hangs), it has said each part up to it, its feed is
 /// up, and nodes are not let in: no `nodes.addr`, nothing on their port,
-/// no `binding`. Once it is past, the port is bound in `binding`, right
-/// before `healthy`.
+/// no `binding`. The port is the hub's all the same: no one else can bind
+/// it. Once it is past, the port is listened on in `binding`, right before
+/// `healthy`.
 #[test]
 fn nodes_are_let_in_only_after_every_part_before_healthy() {
     let _one = one_at_a_time();
@@ -239,12 +240,14 @@ fn nodes_are_let_in_only_after_every_part_before_healthy() {
     let held = Instant::now();
     let nodes_file = data.join(pill_hub::NODES_ADDRESS_FILE).exists();
     let open = port_open(port);
+    let taken = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap().bind(&std::net::SocketAddr::from(([127, 0, 0, 1], port)).into());
     let clients_file = data.join(pill_hub::CLIENTS_ADDRESS_FILE).exists();
     let so_far = said.phases();
     // Looked at well inside the hub's 3 s on that ask, so it was still held.
     assert!(held.elapsed() < Duration::from_millis(2500), "looked too late to know the hub was still held: {:?}", held.elapsed());
     assert!(!nodes_file, "nodes.addr is written only in binding: {so_far:?}");
     assert!(!open, "nothing listens where nodes dial before binding: {so_far:?}");
+    assert_eq!(taken.expect_err("the port is held until then").kind(), std::io::ErrorKind::AddrInUse, "{so_far:?}");
     assert!(clients_file, "the feed is up before nodes are let in");
     assert!(!so_far.iter().any(|said| said.starts_with("binding") || said == "healthy"), "{so_far:?}");
     assert!(so_far.iter().any(|said| said == "booting:clients_feed"), "{so_far:?}");
@@ -290,16 +293,26 @@ fn finding_the_machine_past_its_bound_never_holds_the_start() {
 /// The legacy webhook fixture
 /// (`crates/plugin/tests/fixtures/webhook-channel`), copied: it backfills, and it notes each
 /// `configure` and `backfill` it is asked, with its process id and the
-/// time, in `notes`. While `stall` exists, its `configure` takes 4 s.
-fn slow_plugin(dir: &Path, notes: &Path, stall: &Path) -> PathBuf {
-    channel_plugin(dir, "slow-channel", None, notes, stall, 4_000)
+/// time, in its own folder ([`notes_of`]). While `stall` exists, its
+/// `configure` takes 4 s.
+fn slow_plugin(dir: &Path, stall: &Path) -> PathBuf {
+    channel_plugin(dir, "slow-channel", None, stall, 4_000)
+}
+
+/// Where the plugin of the channel `line` notes what it does: its own folder
+/// in the hub's `data`, the one place it writes.
+fn notes_of(data: &Path, line: &str) -> PathBuf {
+    use sha2::Digest;
+    let safe: String = line.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+    let digest = pill_plugin::hex(&sha2::Sha256::digest(line.as_bytes()));
+    data.join("channels").join(format!("{safe}-{}", &digest[..8])).join("plugin-notes")
 }
 
 /// The legacy webhook fixture, copied into `dir/folder` (as `id`, when
 /// given): as [`slow_plugin`], with its `configure` taking `stall_ms` while
 /// `stall` exists, and noting a `beat` a few times a second until it is
 /// done (or its process is gone).
-fn channel_plugin(dir: &Path, folder: &str, id: Option<&str>, notes: &Path, stall: &Path, stall_ms: u64) -> PathBuf {
+fn channel_plugin(dir: &Path, folder: &str, id: Option<&str>, stall: &Path, stall_ms: u64) -> PathBuf {
     let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugin/tests/fixtures/webhook-channel");
     let to = dir.join(folder);
     std::fs::create_dir_all(&to).unwrap();
@@ -311,6 +324,7 @@ fn channel_plugin(dir: &Path, folder: &str, id: Option<&str>, notes: &Path, stal
         }
     }
     manifest["capabilities"]["backfill"] = json!(true);
+    manifest["permissions"]["files"] = json!([stall]);
     if let Some(id) = id {
         manifest["id"] = json!(id);
     }
@@ -318,11 +332,9 @@ fn channel_plugin(dir: &Path, folder: &str, id: Option<&str>, notes: &Path, stal
 
     let main = std::fs::read_to_string(from.join("main.mjs")).unwrap();
     let header = r#"import { appendFileSync, existsSync } from "node:fs";
-const NOTES = @NOTES@;
 const STALL = @STALL@;
-const note = (what) => appendFileSync(NOTES, `${what} ${process.pid} ${Date.now()}\n`);
+const note = (what) => appendFileSync(`${config.data_dir}/plugin-notes`, `${what} ${process.pid} ${Date.now()}\n`);
 "#
-    .replace("@NOTES@", &serde_json::to_string(&notes.display().to_string()).unwrap())
     .replace("@STALL@", &serde_json::to_string(&stall.display().to_string()).unwrap());
     let configure = "  async configure(params) {\n    config = params;\n";
     let stalled = r#"    if (!params.check_only) {
@@ -391,14 +403,14 @@ fn plugin_notes(notes: &Path) -> Vec<(String, String, i64)> {
 fn a_channel_slow_to_start_starts_once_after_healthy_and_is_then_kept_and_backfilled() {
     let _one = one_at_a_time();
     let scratch = Scratch::new("startup-gate-channels-bound");
-    let notes = scratch.dir.join("plugin-notes");
     let stall = scratch.dir.join("stall");
     let hooks = [("PILL_HUB_HOOKS", "127.0.0.1:0"), ("PILL_HUB_HOOKS_URL", "https://hub.example"), ("PILL_HUB_LOCAL_NODE", "off")];
     let mut old = HubProcess::start(&scratch.dir, &hooks);
     let mut client = old.client();
     client.get("secret", json!({ "name": "slow/token", "value": "a-token" }));
     client.get("secret", json!({ "name": "slow/webhook", "value": "a-webhook-secret" }));
-    let dir = slow_plugin(&scratch.dir, &notes, &stall);
+    let notes = notes_of(&old.data, "Slow line");
+    let dir = slow_plugin(&scratch.dir, &stall);
     let install = pill_hub::channels::install_of(&pill_plugin::manifest::Package::open(&dir).unwrap(), pill_proto::PluginSource::File { path: dir.display().to_string() }).unwrap();
     client.done("plugin.install", serde_json::to_value(&install).unwrap());
     client.done(
@@ -771,7 +783,6 @@ fn built_in_plugins_held_installing_never_hold_the_start() {
 fn a_channel_whose_plugin_hangs_holds_only_itself_and_never_the_start() {
     let _one = one_at_a_time();
     let scratch = Scratch::new("startup-gate-hung-channel");
-    let (sound_notes, hung_notes) = (scratch.dir.join("sound-notes"), scratch.dir.join("hung-notes"));
     let (never, hang) = (scratch.dir.join("never"), scratch.dir.join("hang"));
     let hooks = [("PILL_HUB_HOOKS", "127.0.0.1:0"), ("PILL_HUB_HOOKS_URL", "https://hub.example"), ("PILL_HUB_LOCAL_NODE", "off")];
     let mut old = HubProcess::start(&scratch.dir, &hooks);
@@ -779,8 +790,9 @@ fn a_channel_whose_plugin_hangs_holds_only_itself_and_never_the_start() {
     for (name, value) in [("sound/token", "a-token"), ("sound/webhook", "a-webhook-secret"), ("hung/token", "b-token"), ("hung/webhook", "b-webhook-secret")] {
         client.get("secret", json!({ "name": name, "value": value }));
     }
-    let sound = channel_plugin(&scratch.dir, "sound-channel", None, &sound_notes, &never, 0);
-    let hung = channel_plugin(&scratch.dir, "hung-channel", Some("dev.example.hung"), &hung_notes, &hang, 600_000);
+    let (sound_notes, hung_notes) = (notes_of(&old.data, "Sound line"), notes_of(&old.data, "Hung line"));
+    let sound = channel_plugin(&scratch.dir, "sound-channel", None, &never, 0);
+    let hung = channel_plugin(&scratch.dir, "hung-channel", Some("dev.example.hung"), &hang, 600_000);
     for dir in [&sound, &hung] {
         let install = pill_hub::channels::install_of(&pill_plugin::manifest::Package::open(dir).unwrap(), pill_proto::PluginSource::File { path: dir.display().to_string() }).unwrap();
         client.done("plugin.install", serde_json::to_value(&install).unwrap());
@@ -855,6 +867,7 @@ async fn hello(address: &str, node: &NodeId, key: &str, join: Option<&str>) -> R
         arch: None,
         update: None,
         tool_catalogs: Vec::new(),
+        threads_dir: None,
         wire: WIRE_VERSION,
         min_version: None,
         max_version: None,

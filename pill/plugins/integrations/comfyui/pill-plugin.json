@@ -10,7 +10,7 @@
     "Image Generation",
     "Video Generation"
   ],
-  "version": "0.1.0",
+  "version": "0.2.0",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -259,6 +259,50 @@
       "system-stats"
     ]
   },
+  "triggers_policy": "enabled",
+  "triggers": [
+    {
+      "kind": "poll",
+      "id": "jobs.status_changed",
+      "name": "Job status changed",
+      "description": "A job on the ComfyUI server is queued, runs, completes or fails. It watches the newest 100. Filter on change = changed: after a lost connection every job still listed comes back as added. A job that starts and ends between two polls is added too, so that filter misses it.",
+      "command_args": ["jobs", "ls", "--limit", "100"],
+      "poll_interval_secs": 10,
+      "dedupe_key": "prompt_id",
+      "items_path": "data.jobs",
+      "diff_fields": ["status"],
+      "filter_fields": ["change", "changed_fields", "current.status", "previous.status", "snapshot.prompt_id"],
+      "event_schema": {
+        "type": "object",
+        "required": ["previous", "current", "changed_fields", "snapshot"],
+        "properties": {
+          "change": { "enum": ["added", "changed", "removed"], "description": "What happened to it." },
+          "previous": { "type": ["object", "null"], "description": "The watched fields before; null for one that was not listed." },
+          "current": { "type": ["object", "null"], "description": "The watched fields now; null for one no longer listed." },
+          "changed_fields": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "snapshot": {
+            "type": ["object", "null"],
+            "description": "All of it now; null for one no longer listed.",
+            "properties": {
+              "prompt_id": { "type": "string" },
+              "status": { "type": "string", "description": "pending, running, completed or error." },
+              "queue_position": { "type": ["integer", "null"] },
+              "workflow_size": { "type": ["integer", "null"] },
+              "outputs": { "type": ["integer", "null"], "description": "How many files it made." },
+              "where": { "type": "string" },
+              "workflow_path": { "type": ["string", "null"] },
+              "updated_at": { "type": ["string", "null"] },
+              "error_code": { "type": ["string", "null"] }
+            }
+          }
+        }
+      },
+      "filter_script_supported": true
+    }
+  ],
   "agent_hints": {
     "summary_line": "ComfyUI (comfy-cli, JSON, the member's own server): run image and video workflows, watch jobs, fetch outputs.",
     "recommend_when": "Use for AI image or video generation on the member's own ComfyUI server: text-to-image, image-to-video, upscaling and other workflows or official templates, watching jobs and downloading outputs, on their GPU. Not for cloud runs with no server (Replicate) or 3D scenes (Blender).",

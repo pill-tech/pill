@@ -27,7 +27,7 @@ use pill_proto::wire::{
 };
 use pill_proto::{Millis, NodeId, ThreadId};
 use serde::Serialize;
-use tokio::net::TcpListener;
+use tokio::net::TcpSocket;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
@@ -586,6 +586,11 @@ const TOO_MANY_JOINS: &str = "too many join attempts from here: wait a minute an
 /// closed from the hub waits for the sandbox to answer the close.
 pub(crate) const DRAIN_READ: Duration = Duration::from_secs(2);
 
+/// Why a sandbox's link ended, closed from the hub.
+const CLOSED_FROM_HUB: &str = "the link was closed from the hub";
+/// Why a sandbox's link ended, closed by the sandbox.
+const LINK_CLOSED_BY_SANDBOX: &str = "the sandbox closed its link";
+
 /// How the ids of the orders a sandbox's link is sent as barriers begin
 /// ([`Nodes::flush_sandbox_orders`]). What follows is a number, never a
 /// thread: the answer is never taken for a thread's.
@@ -947,10 +952,15 @@ struct Lanes {
     stores: Lane<NodeFrame>,
     jobs: Lane<NodeFrame>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
+    /// They are a sandbox's link's: only what a link may say
+    /// ([`Inner::said_by_link`]) is ever handed to them.
+    of_link: bool,
 }
 
 impl Lanes {
-    fn start(inner: &Arc<Inner>, node: &NodeId, sent: &SentCatalogs) -> Lanes {
+    /// The lanes of one connection of `node`'s, or of a sandbox's link
+    /// (`of_link`).
+    fn start(inner: &Arc<Inner>, node: &NodeId, sent: &SentCatalogs, of_link: bool) -> Lanes {
         // The jobs lane is open, for the node's next hello to wait on,
         // until its task took the last frame it was given
         // ([`crate::jobs::Jobs::lanes_open`]).
@@ -970,7 +980,7 @@ impl Lanes {
         };
         let (stores, stores_task) = start(STORES_WAITING, Some(STORES_WAITING_BYTES), None);
         let (jobs, jobs_task) = start(JOBS_WAITING, None, jobs_open);
-        Lanes { stores, jobs, tasks: vec![stores_task, jobs_task] }
+        Lanes { stores, jobs, tasks: vec![stores_task, jobs_task], of_link }
     }
 
     /// The lane `frame` goes to, if any.
@@ -1073,7 +1083,7 @@ impl Lanes {
     /// No more frames: each lane takes what it was given and ends, within
     /// `within` when that is waited on.
     async fn close(self, within: Option<Duration>) {
-        let Lanes { stores, jobs, tasks } = self;
+        let Lanes { stores, jobs, tasks, of_link: _ } = self;
         drop((stores, jobs));
         let Some(within) = within else { return };
         let all = futures_util::future::join_all(tasks);
@@ -1667,6 +1677,50 @@ pub struct Nodes {
     inner: Arc<Inner>,
 }
 
+/// How many dials may wait to be accepted: as many as `TcpListener::bind`
+/// takes (mio's 128).
+const LISTEN_BACKLOG: u32 = 128;
+
+/// The port nodes dial, taken before they are let in: bound, so a port
+/// another process listens on is found out at once, and not listened on, so
+/// no dial is taken until [`Nodes::listen_on`]: refused on Linux, left
+/// unanswered on macOS. Dropped, it is let go.
+///
+/// Not proof against every process: on Linux another that asks to share the
+/// address (`SO_REUSEADDR`, as a second hub does) may still bind it, and
+/// whichever of the two listens first has it.
+pub struct HeldPort {
+    /// As it was asked for, to be named in what goes wrong.
+    address: String,
+    socket: TcpSocket,
+}
+
+impl HeldPort {
+    /// Binds the first of what `address` names that can be, as
+    /// `TcpListener::bind` does.
+    pub async fn hold(address: &str) -> Result<HeldPort, String> {
+        let named = |err: std::io::Error| format!("{address}: {err}");
+        let mut why = None;
+        for at in tokio::net::lookup_host(address).await.map_err(named)? {
+            match Self::bound(at) {
+                Ok(socket) => return Ok(HeldPort { address: address.to_owned(), socket }),
+                Err(err) => why = Some(err),
+            }
+        }
+        Err(named(why.unwrap_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "it names no address"))))
+    }
+
+    fn bound(at: SocketAddr) -> std::io::Result<TcpSocket> {
+        let socket = if at.is_ipv4() { TcpSocket::new_v4() } else { TcpSocket::new_v6() }?;
+        // A hub started again takes the port its last connections linger on.
+        // On Windows it would let two processes listen there at once.
+        #[cfg(not(windows))]
+        socket.set_reuseaddr(true)?;
+        socket.bind(at)?;
+        Ok(socket)
+    }
+}
+
 impl Nodes {
     /// Sets (or takes back) the address one node reaches the gateway by
     /// (an Agent-Managed server's, through its tunnel): sent to it at once
@@ -2062,7 +2116,14 @@ impl Nodes {
     /// Listens where nodes dial in, and serves every connection until the
     /// task is dropped. Returns the address it listens on.
     pub async fn listen(&self, address: &str) -> Result<(SocketAddr, tokio::task::JoinHandle<()>), String> {
-        let listener = TcpListener::bind(address).await.map_err(|err| format!("{address}: {err}"))?;
+        self.listen_on(HeldPort::hold(address).await?)
+    }
+
+    /// As [`Nodes::listen`], at a port held for it: the same socket, so no
+    /// dial is taken there until now, and none is refused after one was.
+    pub fn listen_on(&self, held: HeldPort) -> Result<(SocketAddr, tokio::task::JoinHandle<()>), String> {
+        let HeldPort { address, socket } = held;
+        let listener = socket.listen(LISTEN_BACKLOG).map_err(|err| format!("{address}: {err}"))?;
         let bound = listener.local_addr().map_err(|err| err.to_string())?;
         let inner = self.inner.clone();
         let task = tokio::spawn(async move {
@@ -2635,6 +2696,23 @@ async fn door(record: Option<&crate::record::Record>, keys: &Keys, hello: &Hello
     }
 }
 
+/// Whether a hello said nothing of its machine that goes on its row.
+fn says_nothing(said: &pill_proto::command::NodeReported) -> bool {
+    said.os.is_empty() && said.sandbox.is_none() && said.capacity.is_none() && said.threads_dir.is_none()
+}
+
+/// Whether the node's row still says where it keeps its threads' folders:
+/// then a hello that says nothing is kept too, as it takes that back (a
+/// thread's own folder is told by it). A row that cannot be read counts as
+/// one that does: keeping the hello again changes nothing.
+async fn threads_dir_kept(record: &crate::record::Record, node: &NodeId) -> bool {
+    let at = node.clone();
+    match record.read_fast(move |store| store.find::<pill_proto::Node>(at.as_str())).await {
+        Ok(row) => row.is_some_and(|row| row.threads_dir.is_some()),
+        Err(_) => true,
+    }
+}
+
 /// Whether a node let in by `door` is still a paired node's, its line now
 /// put where a revoke cuts it: `None` keeps it, else why its line is
 /// closed. A row that cannot be read says nothing of the node: it is told
@@ -2762,7 +2840,10 @@ impl Inner {
 
     /// What a node said of its machine in its hello on `conn` goes on its
     /// row, in the order it said it: nothing of a connection older than its
-    /// newest ([`Inner::says_still`]).
+    /// newest ([`Inner::says_still`]). One that says nothing of it is kept
+    /// only where the row still holds a threads' folder, which it takes back
+    /// ([`threads_dir_kept`]): asked in its turn, once all said before it is
+    /// on the row.
     fn machine_reported(&self, conn: Option<u64>, said: pill_proto::command::NodeReported) {
         let Some(record) = self.record.get() else { return };
         let _noting = self.noting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -2775,6 +2856,9 @@ impl Inner {
             tokio::spawn(async move {
                 let mut n: u64 = 0;
                 while let Some(said) = rx.recv().await {
+                    if says_nothing(&said) && !threads_dir_kept(&record, &said.node).await {
+                        continue;
+                    }
                     n += 1;
                     // Each hello is its own command: a machine that goes from
                     // A to B and back to A is kept as A again, never answered
@@ -3121,14 +3205,19 @@ impl Inner {
         self.outbox.paused(BEFORE_REPORTS).await;
         self.note_hello(&node, conn);
         // What it says of its machine goes on its row: its system, its
-        // memory and CPUs (what its Isolated VM's caps are held to), and
-        // the provider whose sandbox it runs in.
-        let os = hello.os.as_deref().map(said).unwrap_or_default();
-        let sandbox = hello.sandbox.as_deref().and_then(|p| pill_proto::SandboxProviderId::parse(p.trim()).ok());
-        let capacity = hello.capacity.filter(|c| c.total_ram_mb > 0 && c.total_cpus > 0);
-        if !os.is_empty() || sandbox.is_some() || capacity.is_some() {
-            self.machine_reported(Some(conn), pill_proto::command::NodeReported { node: node.clone(), os, sandbox, capacity });
-        }
+        // memory and CPUs (what its Isolated VM's caps are held to), the
+        // provider whose sandbox it runs in, and where it keeps its
+        // threads' own folders.
+        // One that says nothing of it goes too, in its turn: it may take
+        // back where they are.
+        let said = pill_proto::command::NodeReported {
+            node: node.clone(),
+            os: hello.os.as_deref().map(said).unwrap_or_default(),
+            sandbox: hello.sandbox.as_deref().and_then(|p| pill_proto::SandboxProviderId::parse(p.trim()).ok()),
+            capacity: hello.capacity.filter(|c| c.total_ram_mb > 0 && c.total_cpus > 0),
+            threads_dir: hello.threads_dir.as_deref().and_then(pill_proto::threads_dir_ok),
+        };
+        self.machine_reported(Some(conn), said);
         // What it says of its Isolated VM.
         // A node that does not speak of one (from before Isolated VMs, or
         // put back to such a version) has none: what an earlier version
@@ -3492,7 +3581,7 @@ impl Inner {
             }
         }
 
-        let lanes = Lanes::start(&self, &node, &sent);
+        let lanes = Lanes::start(&self, &node, &sent, false);
         // Frames read while the one before them was still being taken, and
         // how long the reader has been behind.
         let mut ahead = Ahead::default();
@@ -3821,8 +3910,8 @@ impl Inner {
         // The lists of tools this link has sent: none yet, but for those
         // the sandbox said it holds.
         let sent = Catalogs::held(&hello, catalogs);
-        // The hub pings a silent link, as a node's line ([`SilentWatch`]);
-        // its reader is never held up on a frame, so never says it is busy.
+        // The hub pings a silent link ([`SilentWatch`]), and one whose
+        // reader is held up on a frame ([`Stall`]), as a node's line.
         let pings = Pings::default();
         // Its writer runs before the line is put where frames for it go, as
         // a node's does: the settings and `NodeUp` burst below are drained
@@ -3954,41 +4043,34 @@ impl Inner {
                 }
             })
         };
+        // What waits on the record or a store is taken beside the reader,
+        // and the link read on while a frame is taken, as a node's line.
+        let lanes = Lanes::start(&self, &link, &sent, true);
+        let mut ahead = Ahead::default();
+        let (told_stop, stop) = tokio::sync::watch::channel(false);
+        let mut stall = Stall::every(self.stalled_ping());
         let mut silent = self.silent_watch(silent_ping, silent_grace, write_timeout, progress);
         let mut why = loop {
             tokio::select! {
                 why = line.cut() => {
                     writer.abort();
+                    if self.draining.load(Ordering::Acquire) {
+                        self.read_rest(&link, &sent, Some(conn), &lanes, &mut source, &mut ahead).await;
+                    }
                     break why;
                 }
                 _ = &mut writer => {
-                    // Closed from the hub in its turn: every frame queued
-                    // before the close is written. The sandbox's answer to
-                    // the close is waited for, a while at most, before the
-                    // link counts as ended ([`Outbox::close_graceful`]).
-                    // That answer says only that the close was read:
-                    // `pill-node` reads frames off to its line of orders and
-                    // answers a close at once, whatever is still on that
-                    // line, so what must be carried out before the close is
-                    // waited for first ([`Nodes::flush_sandbox_orders`]).
-                    // What the sandbox sends meanwhile is dropped, as it was
-                    // before this wait: its pieces are sent again from its
-                    // spool when it is next reached.
-                    let answered = async {
-                        while let Some(Ok(message)) = source.next().await {
-                            if matches!(message, Message::Close(_)) {
-                                return;
-                            }
-                        }
-                    };
-                    tokio::select! {
-                        _ = tokio::time::timeout(DRAIN_READ, answered) => {}
-                        _ = line.cut() => {}
-                    }
-                    break "the link was closed from the hub".to_owned();
+                    self.link_closed_here(&link, &sent, conn, &lanes, &line, &mut source, &mut ahead).await;
+                    break CLOSED_FROM_HUB.to_owned();
                 }
                 tick = silent.tick() => match tick {
-                    SilentTick::Ping | SilentTick::KeepAlive => pings.probe.notify_one(),
+                    SilentTick::Ping => pings.probe.notify_one(),
+                    // A frame arriving slowly: the link is heard, as a
+                    // node's line is.
+                    SilentTick::KeepAlive => {
+                        heard.store(self.clock.now(), Ordering::Release);
+                        pings.probe.notify_one();
+                    }
                     SilentTick::Cut => {
                         let why = format!("silent for {}s: no frame, ping, or pong after a probe ping", (silent_ping + silent_grace).as_secs_f64());
                         eprintln!("pill-hub: cutting silent sandbox link {link}: {why}");
@@ -4005,33 +4087,76 @@ impl Inner {
                     }
                     match message {
                         Some(Ok(Message::Text(text))) => {
-                            let frame = match serde_json::from_str::<NodeFrame>(&text) {
-                                Ok(frame) => frame,
-                                Err(_) => {
-                                    self.unread.fetch_add(1, Ordering::Relaxed);
-                                    continue;
+                            // As a node's frames are taken: in the order
+                            // they came, its pings answered all the while,
+                            // the line's cut and its writer's end heard.
+                            let drained = {
+                                let stopping = async {
+                                    tokio::select! {
+                                        why = line.cut() => Stop::Cut(why),
+                                        _ = &mut writer => Stop::Written,
+                                    }
+                                };
+                                let stopping = stop_told(stopping, &told_stop);
+                                tokio::pin!(stopping);
+                                let (inner, link, sent, lanes, stop) = (&*self, &link, &sent, &lanes, &stop);
+                                let tunnel = forwarder.as_deref().map(|forwarder| (forwarder, &answers));
+                                drain_reading(
+                                    text,
+                                    |text: &str| inner.note_state_read(link, Some(conn), text),
+                                    |mut text: String, state_noted: bool| async move {
+                                        let taken = inner.take_from_link(link, sent, conn, lanes, tunnel, &text, state_noted, stop).await;
+                                        wipe_vault_text(&mut text);
+                                        taken
+                                    },
+                                    &mut source,
+                                    &mut ahead,
+                                    &mut stall,
+                                    stopping,
+                                    || heard.store(self.clock.now(), Ordering::Release),
+                                    || {
+                                        let _ = line.tx.try_send(Out::Flush);
+                                    },
+                                    || pings.busy.notify_one(),
+                                )
+                                .await
+                            };
+                            match drained {
+                                Drained::Taken if ahead.ended => {
+                                    break match ahead.error.take() {
+                                        Some(err) => format!("the sandbox's link broke: {err}"),
+                                        None => LINK_CLOSED_BY_SANDBOX.to_owned(),
+                                    };
                                 }
-                            };
-                            let taken = match &forwarder {
-                                Some(forwarder) => match forwarder.handle(frame, &answers).await {
-                                    Some(other) => self.take_frame(&link, &sent, Some(conn), other, false).await,
-                                    None => None,
-                                },
-                                None => self.take_frame(&link, &sent, Some(conn), frame, false).await,
-                            };
-                            if let Some(why) = taken {
-                                line.close(&why);
-                                break why;
+                                // The time the hub took over it is never the
+                                // link's silence.
+                                Drained::Taken => {
+                                    silent.heard();
+                                    heard.store(self.clock.now(), Ordering::Release);
+                                }
+                                Drained::Closed(why) => {
+                                    line.close(&why);
+                                    break why;
+                                }
+                                // As the arms above, once the frame in hand
+                                // was taken, or let go by a full stores lane.
+                                Drained::Stopped(Stop::Cut(why)) => {
+                                    writer.abort();
+                                    if self.draining.load(Ordering::Acquire) {
+                                        self.read_rest(&link, &sent, Some(conn), &lanes, &mut source, &mut ahead).await;
+                                    }
+                                    break why;
+                                }
+                                Drained::Stopped(Stop::Written) => {
+                                    self.link_closed_here(&link, &sent, conn, &lanes, &line, &mut source, &mut ahead).await;
+                                    break CLOSED_FROM_HUB.to_owned();
+                                }
                             }
-                            // The time the hub took over it is never the
-                            // link's silence.
-                            silent.heard();
-                            heard.store(self.clock.now(), Ordering::Release);
                         }
                         Some(Ok(Message::Ping(_))) => {
                             let _ = line.tx.try_send(Out::Flush);
                         }
-                        Some(Ok(Message::Close(_))) | None => break "the sandbox closed its link".to_owned(),
+                        Some(Ok(Message::Close(_))) | None => break LINK_CLOSED_BY_SANDBOX.to_owned(),
                         Some(Err(err)) => break format!("the sandbox's link broke: {err}"),
                         Some(Ok(_)) => {}
                     }
@@ -4043,6 +4168,9 @@ impl Inner {
         }
         pump.abort();
         drop(line);
+        // Its job frames read ahead and never taken still go to the jobs
+        // lane, as a node's do.
+        self.end_lanes(&link, lanes, &mut ahead).await;
         let away = self.let_go_ended(&link, conn);
         {
             let mut said = self.link_features.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -4084,6 +4212,43 @@ impl Inner {
             why = "the link ended".into();
         }
         why
+    }
+
+    /// A sandbox link's writer ended: closed from the hub in its turn, every
+    /// frame queued before the close written. The sandbox's answer to the
+    /// close is waited for, a while at most, before the link counts as ended
+    /// ([`Outbox::close_graceful`]). That answer says only that the close was
+    /// read: `pill-node` reads frames off to its line of orders and answers a
+    /// close at once, whatever is still on that line, so what must be carried
+    /// out before the close is waited for first
+    /// ([`Nodes::flush_sandbox_orders`]). What the sandbox sends meanwhile is
+    /// dropped: its pieces are sent again from its spool when it is next
+    /// reached. While the hub drains it is taken instead, up to the sandbox's
+    /// close and within the same time ([`Inner::read_rest`]), as a node's is.
+    #[allow(clippy::too_many_arguments)]
+    async fn link_closed_here<S>(&self, link: &NodeId, sent: &SentCatalogs, conn: u64, lanes: &Lanes, line: &crate::outbox::Line, source: &mut S, ahead: &mut Ahead)
+    where
+        S: futures_util::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
+    {
+        if self.draining.load(Ordering::Acquire) {
+            self.read_rest(link, sent, Some(conn), lanes, source, ahead).await;
+            return;
+        }
+        // It closed already, read behind the frame that was being taken.
+        if ahead.ended {
+            return;
+        }
+        let answered = async {
+            while let Some(Ok(message)) = source.next().await {
+                if matches!(message, Message::Close(_)) {
+                    return;
+                }
+            }
+        };
+        tokio::select! {
+            _ = tokio::time::timeout(DRAIN_READ, answered) => {}
+            _ = line.cut() => {}
+        }
     }
 
     /// The hub is draining and the node has been told: what it sent before
@@ -4817,6 +4982,34 @@ impl Inner {
         until: Option<tokio::time::Instant>,
         stop: Option<&tokio::sync::watch::Receiver<bool>>,
     ) -> Result<Option<String>, Late> {
+        let Some(frame) = self.parsed(text).await else { return Ok(None) };
+        self.take_parsed(node, sent, conn, lanes, frame, text.len(), state_noted, until, stop).await
+    }
+
+    /// As [`Inner::take`], of a sandbox's link: the gateway tunnel's frames
+    /// go to `tunnel`, if any (what carries them, and where its answers go),
+    /// at once and never behind a lane.
+    #[allow(clippy::too_many_arguments)]
+    async fn take_from_link(
+        &self,
+        link: &NodeId,
+        sent: &SentCatalogs,
+        conn: u64,
+        lanes: &Lanes,
+        tunnel: Option<(&crate::gateway_tunnel::GatewayTunnelForwarder, &mpsc::Sender<HubFrame>)>,
+        text: &str,
+        state_noted: bool,
+        stop: &tokio::sync::watch::Receiver<bool>,
+    ) -> Option<String> {
+        let mut frame = self.parsed(text).await?;
+        if let Some((forwarder, answers)) = tunnel {
+            frame = forwarder.handle(frame, answers).await?;
+        }
+        self.take_parsed(link, sent, Some(conn), lanes, frame, text.len(), state_noted, None, Some(stop)).await.unwrap_or_default()
+    }
+
+    /// A frame's text, parsed; none, and counted, when it cannot be.
+    async fn parsed(&self, text: &str) -> Option<NodeFrame> {
         #[cfg(test)]
         {
             let slow = self.slow_take_ms.load(Ordering::Acquire);
@@ -4824,14 +5017,36 @@ impl Inner {
                 tokio::time::sleep(Duration::from_millis(slow)).await;
             }
         }
-        let frame: NodeFrame = match serde_json::from_str(text) {
-            Ok(frame) => frame,
-            Err(_) => {
-                self.unread.fetch_add(1, Ordering::Relaxed);
-                return Ok(None);
-            }
-        };
-        match lanes.hand(self, node, frame, text.len(), until, stop).await {
+        let frame = serde_json::from_str(text).ok();
+        if frame.is_none() {
+            self.unread.fetch_add(1, Ordering::Relaxed);
+        }
+        frame
+    }
+
+    /// What [`Inner::take_within`] does with a frame once parsed, `bytes`
+    /// long as read. A sandbox link's is cut to what a link may say here, as
+    /// it is read, before a lane has it: its sandbox may be let go while it
+    /// waits there, and [`Inner::take_frame`] would then take it as a
+    /// machine's.
+    #[allow(clippy::too_many_arguments)]
+    async fn take_parsed(
+        &self,
+        node: &NodeId,
+        sent: &SentCatalogs,
+        conn: Option<u64>,
+        lanes: &Lanes,
+        mut frame: NodeFrame,
+        bytes: usize,
+        state_noted: bool,
+        until: Option<tokio::time::Instant>,
+        stop: Option<&tokio::sync::watch::Receiver<bool>>,
+    ) -> Result<Option<String>, Late> {
+        if lanes.of_link {
+            let Some(said) = self.said_by_link(node, frame) else { return Ok(None) };
+            frame = said;
+        }
+        match lanes.hand(self, node, frame, bytes, until, stop).await {
             Hand::Queued | Hand::LetGo => Ok(None),
             Hand::Late => Err(Late),
             Hand::Take(frame) => Ok(self.take_frame(node, sent, conn, frame, state_noted).await),
@@ -4908,6 +5123,51 @@ impl Inner {
         grants.report_bound_failure_early(piece.thread.as_str(), node, grant, error, self.clock.now());
     }
 
+    /// What of `frame` is taken from the sandbox's link `link`: none when it
+    /// is dropped whole.
+    fn said_by_link(&self, link: &NodeId, mut frame: NodeFrame) -> Option<NodeFrame> {
+        // What only a machine says (its updates, its past sessions,
+        // what setup finds on it) is never taken from a sandbox's link.
+        // A job's output is: the jobs take it only from where they sent
+        // the job.
+        if matches!(
+            frame,
+            NodeFrame::UpdateState(_)
+                | NodeFrame::Vm(_)
+                | NodeFrame::SourceState(_)
+                | NodeFrame::Sessions(_)
+                | NodeFrame::SessionPage(_)
+                | NodeFrame::Found(_)
+                | NodeFrame::Installing(_)
+                | NodeFrame::HarnessModels(_)
+                // Its OS permissions are no owner's to grant.
+                | NodeFrame::PermissionBlocked(_)
+                // Its disk goes with the sandbox: no machine's to clean.
+                | NodeFrame::Storage(_)
+                // A sandbox hosts none of the hub's MCP servers.
+                | NodeFrame::McpProxyReply(_)
+                | NodeFrame::McpProxyServerNotice(_)
+                | NodeFrame::McpTestResult(_)
+                // No person browses in one: no sign-in comes back there.
+                | NodeFrame::OauthCaptureState(_)
+                | NodeFrame::OauthCaptureCaught(_)
+        ) {
+            return None;
+        }
+        // A link speaks only for the threads it runs: its own, and the
+        // helpers it was given leave to run. Anything of another thread
+        // is dropped whole: nothing kept, nothing acknowledged.
+        let owns = |thread: &ThreadId| self.transcripts.view(thread).is_some_and(|view| view.link.as_ref() == Some(link));
+        if link_scope(&frame).is_some_and(|thread| !owns(&thread)) {
+            self.foreign_link_frames.fetch_add(1, Ordering::Relaxed);
+            return None;
+        }
+        if let NodeFrame::Usage(usage) = &mut frame {
+            usage.events.retain(|event| event.thread.as_deref().and_then(|t| ThreadId::parse(t).ok()).is_some_and(|t| owns(&t)));
+        }
+        Some(frame)
+    }
+
     /// Takes one frame, read. `conn`: the connection it was read on, when
     /// it is taken in the reader's order (none from a lane, which a node's
     /// state never goes to). `state_noted`: what it says of a thread was
@@ -4917,45 +5177,7 @@ impl Inner {
     async fn take_frame(&self, node: &NodeId, sent: &SentCatalogs, conn: Option<u64>, frame: NodeFrame, state_noted: bool) -> Option<String> {
         let mut frame = frame;
         if self.outbox.is_sandbox_link(node) {
-            // What only a machine says (its updates, its past sessions,
-            // what setup finds on it) is never taken from a sandbox's link.
-            // A job's output is: the jobs take it only from where they sent
-            // the job.
-            if matches!(
-                frame,
-                NodeFrame::UpdateState(_)
-                    | NodeFrame::Vm(_)
-                    | NodeFrame::SourceState(_)
-                    | NodeFrame::Sessions(_)
-                    | NodeFrame::SessionPage(_)
-                    | NodeFrame::Found(_)
-                    | NodeFrame::Installing(_)
-                    | NodeFrame::HarnessModels(_)
-                    // Its OS permissions are no owner's to grant.
-                    | NodeFrame::PermissionBlocked(_)
-                    // Its disk goes with the sandbox: no machine's to clean.
-                    | NodeFrame::Storage(_)
-                    // A sandbox hosts none of the hub's MCP servers.
-                    | NodeFrame::McpProxyReply(_)
-                    | NodeFrame::McpProxyServerNotice(_)
-                    | NodeFrame::McpTestResult(_)
-                    // No person browses in one: no sign-in comes back there.
-                    | NodeFrame::OauthCaptureState(_)
-                    | NodeFrame::OauthCaptureCaught(_)
-            ) {
-                return None;
-            }
-            // A link speaks only for the threads it runs: its own, and the
-            // helpers it was given leave to run. Anything of another thread
-            // is dropped whole: nothing kept, nothing acknowledged.
-            let owns = |thread: &ThreadId| self.transcripts.view(thread).is_some_and(|view| view.link.as_ref() == Some(node));
-            if link_scope(&frame).is_some_and(|thread| !owns(&thread)) {
-                self.foreign_link_frames.fetch_add(1, Ordering::Relaxed);
-                return None;
-            }
-            if let NodeFrame::Usage(usage) = &mut frame {
-                usage.events.retain(|event| event.thread.as_deref().and_then(|t| ThreadId::parse(t).ok()).is_some_and(|t| owns(&t)));
-            }
+            frame = self.said_by_link(node, frame)?;
         }
         // What an Agent-Managed server writes into a thread, or calls as one,
         // is taken only while the record has it take the thread's work.
@@ -4990,6 +5212,9 @@ impl Inner {
                 }
                 // A turn's start, with the harness and model the hub ran it on.
                 self.transcripts.stamp(&mut piece);
+                // A secret an agent kept is taken out of what its call says
+                // before anyone hears the piece or it is written.
+                crate::sealed_args::seal_piece(&mut piece);
                 match self.transcripts.take_from(node, &piece, self.outbox.is_sandbox_link(node)) {
                     Taken::Next => {
                         // Taken once, in order: what it wrote is checked
@@ -5259,7 +5484,10 @@ impl Inner {
             NodeFrame::SourceState(frame) => {
                 let _ = self.runner.send(Msg::SourceState { node: node.clone(), frame });
             }
-            NodeFrame::Sessions(frame) => {
+            NodeFrame::Sessions(mut frame) => {
+                // Memory indexes what a session's calls were given: never a
+                // secret an agent kept.
+                frame.bodies.iter_mut().flatten().flat_map(|body| &mut body.entries).for_each(crate::sealed_args::seal_past);
                 let (past, on, source) = (self.past.clone(), node.clone(), frame.source.clone());
                 match tokio::task::spawn_blocking(move || past.take(&on, &frame)).await {
                     Ok(Ok(taken)) => {
@@ -5271,7 +5499,10 @@ impl Inner {
                     Err(err) => eprintln!("pill-hub: past sessions from a node could not be kept: {err}"),
                 }
             }
-            NodeFrame::SessionPage(page) => self.past.page(node, page),
+            NodeFrame::SessionPage(mut page) => {
+                page.entries.iter_mut().for_each(crate::sealed_args::seal_past);
+                self.past.page(node, page)
+            }
             // Usage read from transcripts: kept once, and the node told the
             // last batch held, so it lets go of it.
             NodeFrame::Usage(frame) => {
@@ -7230,6 +7461,37 @@ mod silent_cut_tests {
         world.clock.advance(NODE_GAP_WINDOW_MS);
         let thread: ThreadId = ids.id(1);
         assert!(takes(inner.clone(), thread).await.is_some(), "a new window");
+        world.end().await;
+    }
+
+    /// The nodes' port, held as the hub starts: no dial is taken until nodes
+    /// are let in (refused on Linux, left unanswered on macOS), no one else
+    /// can bind it, and it is the same socket that then listens, so none is
+    /// refused after one was taken. Where another already listens, it cannot
+    /// be held.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_held_port_is_refused_until_it_is_listened_on_and_never_after() {
+        let world = World::start("held-port").await;
+        let held = HeldPort::hold("127.0.0.1:0").await.unwrap();
+        let at = held.socket.local_addr().unwrap();
+        let dial = || tokio::net::TcpStream::connect(at);
+        match tokio::time::timeout(Duration::from_millis(500), dial()).await {
+            Ok(Ok(_)) => panic!("a dial was taken before it is listened on"),
+            Ok(Err(err)) => assert_eq!(err.kind(), std::io::ErrorKind::ConnectionRefused),
+            Err(_) if cfg!(target_os = "linux") => panic!("Linux refuses it at once"),
+            Err(_) => {}
+        }
+        let other = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+        assert_eq!(other.bind(&at.into()).expect_err("held").kind(), std::io::ErrorKind::AddrInUse);
+
+        let (address, listening) = world.nodes.listen_on(held).unwrap();
+        assert_eq!(address, at);
+        for _ in 0..20 {
+            dial().await.expect("listened on");
+        }
+        let why = HeldPort::hold(&at.to_string()).await.err().expect("listened on by another");
+        assert!(why.starts_with(&at.to_string()), "it names the port: {why}");
+        listening.abort();
         world.end().await;
     }
 
@@ -9888,6 +10150,17 @@ mod silent_cut_tests {
         world.hub.record.read(move |store| store.find::<pill_proto::Node>(id.as_str())).await.unwrap().expect("its row")
     }
 
+    /// Waits until the record says `node`'s system is `os`: long, as each
+    /// report queued before it is a commit of its own, up to a second each
+    /// on a busy disk.
+    async fn until_os(world: &World, node: &NodeId, os: &str) {
+        let until = Instant::now() + Duration::from_secs(90);
+        while row_of(world, node).await.os != os {
+            assert!(Instant::now() < until, "{os}: what it said is kept");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
     /// A machine's system, its Isolated VM and its computer use as one hello
     /// (`mark`) says them: the last held by `holder`.
     fn machine_said(mark: &str, holder: &ThreadId) -> (String, pill_proto::vm::VmReport, pill_proto::cua::ComputerUseStatus) {
@@ -9960,7 +10233,7 @@ mod silent_cut_tests {
                 other => panic!("{other:?}"),
             };
             let (os, vm, cua) = machine_said("another", &new_holder);
-            inner.machine_reported(Some(1), pill_proto::command::NodeReported { node: other.clone(), os, sandbox: None, capacity: None });
+            inner.machine_reported(Some(1), pill_proto::command::NodeReported { node: other.clone(), os, sandbox: None, capacity: None, threads_dir: None });
             inner.vm_reported(&other, Some(1), vm);
             inner.cua_reported(&other, Some(1), cua);
             let until = Instant::now() + Duration::from_secs(10);
@@ -9991,6 +10264,68 @@ mod silent_cut_tests {
             listening.abort();
             world.end().await;
         }
+    }
+
+    /// Where a node keeps its threads' folders is what its newest hello said:
+    /// one that says nothing of its machine takes it back, in its turn even
+    /// right behind the one that said it, and never when it is an older
+    /// connection's, held up while the node dialed again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_hello_that_says_nothing_takes_a_threads_folder_back_in_its_turn_alone() {
+        let mut world = World::start("threads-dir-order").await;
+        let (address, listening) = world.nodes.listen("127.0.0.1:0").await.unwrap();
+        let (node, inner) = (world.node.clone(), world.nodes.inner.clone());
+        let dial = |threads_dir: Option<&'static str>| {
+            let node = node.clone();
+            async move {
+                let mut said: serde_json::Value = serde_json::from_str(&hello(&node)).unwrap();
+                for says in ["os", "sandbox", "capacity"] {
+                    said.as_object_mut().unwrap().remove(says);
+                }
+                said["threads_dir"] = threads_dir.into();
+                let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{address}/")).await.unwrap();
+                socket.send(Message::Text(said.to_string())).await.unwrap();
+                socket
+            }
+        };
+        // Reports are kept in the order they are said: once another node's,
+        // said now, is, all said before it were.
+        let pair = NodePair { id: None, name: "Another".into(), public_key: crate::keys::digest("another-key") };
+        let other = match world.hub.record.apply(Envelope::new("pair-another", Actor::Member { member: world.owner.clone() }, Command::NodePair(pair))).await.unwrap().output {
+            Output::Created { row } => NodeId::parse(&row.id).unwrap(),
+            other => panic!("{other:?}"),
+        };
+        let says = |node: &NodeId, os: &str, threads_dir: Option<&str>| pill_proto::command::NodeReported { node: node.clone(), os: os.into(), sandbox: None, capacity: None, threads_dir: threads_dir.map(str::to_owned) };
+
+        // Said and taken back at once, over and over: the last word holds.
+        for _ in 0..20 {
+            inner.machine_reported(None, says(&node, "", Some("/srv/a/threads")));
+            inner.machine_reported(None, says(&node, "", None));
+        }
+        inner.machine_reported(None, says(&other, "one", None));
+        until_os(&world, &other, "one").await;
+        assert_eq!(row_of(&world, &node).await.threads_dir, None, "taken back right behind it");
+        inner.machine_reported(None, says(&node, "", None));
+        inner.machine_reported(None, says(&node, "", Some("/srv/b/threads")));
+        inner.machine_reported(None, says(&other, "two", None));
+        until_os(&world, &other, "two").await;
+        assert_eq!(row_of(&world, &node).await.threads_dir.as_deref(), Some("/srv/b/threads"));
+
+        // An older connection that says nothing, held up while a newer one
+        // says where they are: nothing of it is taken back.
+        let (reached, go) = inner.outbox.pause_at(BEFORE_REPORTS);
+        let (_, older) = hear_bursts(dial(None).await);
+        paused(&reached).await;
+        let newer = read_off(dial(Some("/srv/c/threads")).await);
+        until_said_up(&mut world, &node).await;
+        go.notify_one();
+        assert_eq!(close_heard(older).await, NEWER_CONNECTION);
+        inner.machine_reported(None, says(&other, "three", None));
+        until_os(&world, &other, "three").await;
+        assert_eq!(row_of(&world, &node).await.threads_dir.as_deref(), Some("/srv/c/threads"), "the newer one's stays");
+        newer.abort();
+        listening.abort();
+        world.end().await;
     }
 
     /// `itm_01MAMX6MJG023PXY74RB5P0VTK`: a node's connection overtaken before
@@ -10647,7 +10982,7 @@ mod silent_cut_tests {
     async fn wedged_lanes(stores: usize, jobs: usize) -> (Lanes, Untaken, Untaken) {
         let (stores, stores_rx) = lane::<NodeFrame>(stores, None);
         let (jobs, jobs_rx) = lane::<NodeFrame>(jobs, None);
-        let lanes = Lanes { stores, jobs, tasks: Vec::new() };
+        let lanes = Lanes { stores, jobs, tasks: Vec::new(), of_link: false };
         lanes.stores.send(usage(1), 0).await.expect("its receiver is kept");
         (lanes, stores_rx, jobs_rx)
     }
@@ -11072,6 +11407,403 @@ mod silent_cut_tests {
 
         drop((first, second));
         listening.abort();
+        world.end().await;
+    }
+
+    /// What a member asks of the hub, through its one way in.
+    async fn asked(world: &World, id: &str, name: &str, args: serde_json::Value) -> Output {
+        let command: Command = serde_json::from_value(serde_json::json!({ "name": name, "args": args })).unwrap();
+        world.hub.way.apply(Envelope::new(id, Actor::Member { member: world.owner.clone() }, command)).await.unwrap().output
+    }
+
+    async fn job_asked(world: &World, id: &str, args: serde_json::Value) -> pill_proto::JobId {
+        match asked(world, id, "job.start", args).await {
+            Output::Created { row } => row.id.parse().unwrap(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    async fn job_row(world: &World, job: &pill_proto::JobId) -> pill_proto::Job {
+        let id = job.clone();
+        world.hub.record.read(move |store| store.find::<pill_proto::Job>(id.as_str())).await.unwrap().unwrap()
+    }
+
+    async fn until_job_done(world: &World, job: &pill_proto::JobId) {
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            let row = job_row(world, job).await;
+            if row.state == pill_proto::JobState::Done {
+                return;
+            }
+            assert!(Instant::now() < until, "the job's end is taken: {row:?}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// A sandbox's link of the hub's, and the thread of a project it runs.
+    async fn link_with_thread(world: &World) -> (NodeId, ThreadId) {
+        let mut ids = pill_proto::IdGen::new();
+        let link: NodeId = ids.id(1);
+        let (_, thread) = project_with_thread(world, "Builds").await;
+        let Actor::Thread { thread } = thread else { panic!("not a thread") };
+        world.nodes.outbox().register_sandbox(&link, ids.id(1), "sb".into(), thread.clone());
+        world.hub.transcripts.set(&thread, Meta::Link(Some(link.clone())));
+        (link, thread)
+    }
+
+    /// As [`sandbox_dialling`], welcomed, its gateway tunnel's frames
+    /// carried by `forwarder`.
+    async fn sandbox_tunnelled(world: &World, link: &NodeId, thread: &ThreadId, forwarder: crate::gateway_tunnel::GatewayTunnelForwarder) -> (SandboxEnd, tokio::task::JoinHandle<String>) {
+        let (hub_end, sandbox_end) = tokio::io::duplex(1 << 20);
+        let (hub_end, progress) = Tracked::new(hub_end);
+        let socket: Socket = tokio_tungstenite::WebSocketStream::from_raw_socket(Box::new(hub_end) as Box<dyn Line>, Role::Client, None).await;
+        let mut sandbox = tokio_tungstenite::WebSocketStream::from_raw_socket(sandbox_end, Role::Server, None).await;
+        let (welcomed_tx, welcomed) = tokio::sync::oneshot::channel();
+        let serving = {
+            let (nodes, link, thread) = (world.nodes.clone(), link.clone(), thread.clone());
+            tokio::spawn(async move { nodes.serve_sandbox(link, thread, socket, progress, Some(Arc::new(forwarder)), welcomed_tx, false, true, crate::config::VERSION).await })
+        };
+        sandbox.send(Message::Text(hello(link))).await.unwrap();
+        assert_eq!(welcome_of(welcomed).await, Ok(crate::config::VERSION.to_owned()));
+        (sandbox, serving)
+    }
+
+    async fn say(socket: &mut SandboxEnd, frame: &NodeFrame) {
+        socket.send(Message::Text(serde_json::to_string(frame).unwrap())).await.unwrap();
+    }
+
+    /// Reads the hub's frames until `done`, each shown to it.
+    async fn hear_until(socket: &mut SandboxEnd, what: &str, within: Duration, mut done: impl FnMut(HubFrame) -> bool) {
+        let heard = tokio::time::timeout(within, async {
+            loop {
+                match socket.next().await {
+                    Some(Ok(Message::Text(text))) => {
+                        if serde_json::from_str::<HubFrame>(&text).is_ok_and(&mut done) {
+                            return;
+                        }
+                    }
+                    Some(Ok(_)) => {}
+                    other => panic!("the link ended, waiting for {what}: {other:?}"),
+                }
+            }
+        })
+        .await;
+        assert!(heard.is_ok(), "{what}, within {within:?}");
+    }
+
+    /// Holds the link's reader up on a frame it takes slowly
+    /// ([`Nodes::set_slow_reader`]), with `behind` read ahead behind it: the
+    /// hub said it is busy, after they were sent.
+    async fn held_up_with(socket: &mut SandboxEnd, behind: &[NodeFrame]) {
+        socket.send(Message::Text(r#"{"frame":"not_a_frame_the_hub_knows"}"#.into())).await.unwrap();
+        for frame in behind {
+            say(socket, frame).await;
+        }
+        let busy = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match socket.next().await {
+                    Some(Ok(Message::Ping(payload))) if payload == pill_proto::wire::BUSY_PING_PAYLOAD => return true,
+                    Some(Ok(_)) => {}
+                    _ => return false,
+                }
+            }
+        })
+        .await;
+        assert_eq!(busy, Ok(true), "the hub said it was busy while held up");
+    }
+
+    /// `itm_01MANGAC6PTZFBZCW98HZ6JJQG`: a cloud sandbox's link, as a node's
+    /// line (`tests/nodes/node_lanes.rs`). While every reader of the record
+    /// is held, its usage and a job's frames, whose taking reads the record,
+    /// wait in the link's lanes, and what is behind them is taken at once: a
+    /// file's piece, a sleep barrier's answer and a request to the gateway (a
+    /// folder's pack too: `node_lanes.rs`, over a link the hub dialled). Once
+    /// the record reads again, the lanes take their frames in the order they
+    /// came. Before, the link's one reader waited on each in turn.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn serve_sandbox_takes_a_piece_a_barrier_and_a_gateway_request_while_the_record_is_held() {
+        use crate::jobs::NodeReads;
+        use pill_proto::wire::{FilePiece, ReadFile};
+        let soon = Duration::from_secs(5);
+        let world = World::start("link-lanes").await;
+        world.nodes.set_usage(world.hub.usage.clone());
+        let (link, thread) = link_with_thread(&world).await;
+        // Nothing listens there: a request sent on ends at once, its error said.
+        let forwarder = crate::gateway_tunnel::GatewayTunnelForwarder::new("http://127.0.0.1:1").unwrap();
+        let (mut sandbox, serving) = sandbox_tunnelled(&world, &link, &thread, forwarder).await;
+        let conn = world.nodes.outbox().connection(&link).expect("connected");
+
+        // A job of the thread's in its sandbox, a read of a file there and a
+        // barrier: each sent to the link, and yet to be answered.
+        let job = job_asked(&world, "job", serde_json::json!({ "thread": thread, "command": "cargo build" })).await;
+        let reading = {
+            let (files, link) = (world.nodes.inner.files.clone(), link.clone());
+            tokio::spawn(async move { files.piece(&link, ReadFile { id: "a-read".into(), path: "/work/a".into(), ..Default::default() }).await })
+        };
+        let flushing = {
+            let (nodes, link) = (world.nodes.clone(), link.clone());
+            tokio::spawn(async move { nodes.flush_sandbox_orders(&link, conn, Duration::from_secs(20)).await })
+        };
+        let (mut sent, mut read, mut barrier) = (false, false, None);
+        hear_until(&mut sandbox, "the job, the read and the barrier, sent", Duration::from_secs(10), |frame| {
+            match frame {
+                HubFrame::RunJob(run) if run.job == job => sent = true,
+                HubFrame::ReadFile(order) if order.id == "a-read" => read = true,
+                HubFrame::Settings(settings) if settings.id.starts_with(BARRIER_PREFIX) => barrier = Some(settings.id),
+                _ => {}
+            }
+            sent && read && barrier.is_some()
+        })
+        .await;
+        let barrier = barrier.unwrap();
+
+        // Every reader of the record, held.
+        let (hold, inside) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicUsize::new(0)));
+        let holding: Vec<_> = (0..16)
+            .map(|_| {
+                let (record, hold, inside) = (world.hub.record.clone(), hold.clone(), inside.clone());
+                tokio::spawn(async move {
+                    record
+                        .read(move |_| {
+                            inside.fetch_add(1, Ordering::SeqCst);
+                            while hold.load(Ordering::SeqCst) {
+                                std::thread::sleep(Duration::from_millis(5));
+                            }
+                            Ok(())
+                        })
+                        .await
+                })
+            })
+            .collect();
+        let until = Instant::now() + Duration::from_secs(10);
+        while inside.load(Ordering::SeqCst) < world.hub.record.readers() {
+            assert!(Instant::now() < until, "the record's readers, all held");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        // Its usage and the job's frames, then all the rest behind them.
+        let whole: pill_proto::wire::UsageFrame = serde_json::from_str(include_str!("../../node/tests/fixtures/usage_frame.json")).unwrap();
+        for at in 0..2 {
+            let mut one = whole.clone();
+            one.upto = at as u64 + 1;
+            one.events = vec![whole.events[at].clone()];
+            one.events[0].thread = Some(thread.to_string());
+            say(&mut sandbox, &NodeFrame::Usage(one)).await;
+        }
+        say(&mut sandbox, &job_out(&job, JobOutKind::Started)).await;
+        say(&mut sandbox, &job_out(&job, JobOutKind::Ended { exit_code: Some(0), stopped: false })).await;
+        say(&mut sandbox, &NodeFrame::FilePiece(FilePiece { id: "a-read".into(), path: "/work/a".into(), ..Default::default() })).await;
+        say(&mut sandbox, &NodeFrame::Applied(pill_proto::wire::Applied { id: barrier, ok: true, error: None, stopped: false, rotated: false })).await;
+        let request = pill_proto::sandbox_tunnel::GatewayHttpReq { req_id: "g1".into(), method: "POST".into(), path_and_query: "/v1/messages".into(), headers: Vec::new(), body_b64: String::new(), body_chunked: false };
+        say(&mut sandbox, &NodeFrame::GatewayHttpReq(request)).await;
+
+        let (mut answered, mut early, mut stops) = (false, Vec::new(), 0);
+        hear_until(&mut sandbox, "the gateway's answer, the record held", soon, |frame| {
+            match frame {
+                HubFrame::GatewayHttpEnd(end) if end.req_id == "g1" => answered = true,
+                HubFrame::UsageAck(ack) => early.push(ack.upto),
+                HubFrame::StopJob(stop) if stop.job == job => stops += 1,
+                _ => {}
+            }
+            answered
+        })
+        .await;
+        assert!(tokio::time::timeout(soon, flushing).await.expect("the barrier's answer, the record held").unwrap());
+        assert!(tokio::time::timeout(soon, reading).await.expect("the file's piece, the record held").unwrap().is_ok());
+        assert!(hold.load(Ordering::SeqCst) && early.is_empty(), "no usage is taken while the record is held: {early:?}");
+
+        // The record reads again: the lanes take what waited, in its order.
+        hold.store(false, Ordering::SeqCst);
+        for held in holding {
+            held.await.unwrap().unwrap();
+        }
+        let mut acked = Vec::new();
+        hear_until(&mut sandbox, "the usage, acknowledged", Duration::from_secs(10), |frame| {
+            match frame {
+                HubFrame::UsageAck(ack) => acked.push(ack.upto),
+                HubFrame::StopJob(stop) if stop.job == job => stops += 1,
+                _ => {}
+            }
+            acked.len() == 2
+        })
+        .await;
+        assert_eq!(acked, [1, 2], "in the order it came");
+        until_job_done(&world, &job).await;
+        // Taken out of order, its start would find it ended, and stop it.
+        assert_eq!(stops, 0, "the job its sandbox started and ended is never stopped there");
+
+        drop(sandbox);
+        over(serving).await;
+        world.end().await;
+    }
+
+    /// While the reader of a sandbox's link is held up taking a frame, the
+    /// link's ping is answered and the hub says it is busy, as on a node's
+    /// line; caught up and silent, it is probed with an empty ping.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn serve_sandbox_answers_pings_and_says_it_is_busy_while_its_reader_is_held_up() {
+        const PONG: u8 = 0xA;
+        let world = World::start("link-busy").await;
+        world.nodes.set_link_timeouts(Duration::from_millis(600), Duration::from_secs(3), Duration::from_secs(5));
+        let slow = Duration::from_millis(1_500);
+        world.nodes.set_slow_reader(Duration::from_millis(150), slow);
+        let (link, _) = link_with_thread(&world).await;
+        let (mut sandbox, serving, welcomed) = sandbox_dialling(&world, &link, crate::config::VERSION, &[]).await;
+        assert!(welcome_of(welcomed).await.is_ok());
+        sandbox.send(Message::Text(r#"{"frame":"not_a_frame_the_hub_knows"}"#.into())).await.unwrap();
+        sandbox.send(Message::Ping(b"there?".to_vec())).await.unwrap();
+        let began = Instant::now();
+        let (mut ponged, mut busy, mut probed) = (None, Vec::new(), None);
+        while probed.is_none() {
+            let left = Duration::from_secs(8).saturating_sub(began.elapsed());
+            let Ok(Some((opcode, payload))) = tokio::time::timeout(left, raw_frame(sandbox.get_mut())).await else { break };
+            match opcode {
+                PONG if payload == b"there?" => ponged = Some(began.elapsed()),
+                PING if payload == pill_proto::wire::BUSY_PING_PAYLOAD => busy.push(began.elapsed()),
+                PING => {
+                    assert!(payload.is_empty(), "only probes and busy pings: {payload:?}");
+                    probed = Some(began.elapsed());
+                }
+                CLOSE => break,
+                _ => {}
+            }
+        }
+        assert!(ponged.is_some_and(|at| at < slow), "its ping answered while the frame is being taken: {ponged:?}");
+        assert!(busy.len() >= 2, "busy pings while the reader was held up: {busy:?}");
+        let probed = probed.expect("the probe once the link went silent");
+        assert!(busy.iter().all(|at| *at < probed), "busy while held up, the probe after: {busy:?} {probed:?}");
+        drop(sandbox);
+        over(serving).await;
+        world.end().await;
+    }
+
+    /// A large frame arriving slowly over a sandbox's link counts the link
+    /// as heard, as a node's line, and never cuts it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn serve_sandbox_counts_a_slow_upload_as_heard() {
+        use tokio::io::AsyncWriteExt;
+        let world = World::start("link-slow-upload").await;
+        let silence = Duration::from_millis(600);
+        world.nodes.set_link_timeouts(silence, silence, Duration::from_secs(5));
+        world.nodes.set_slow_reader(Duration::from_millis(150), Duration::ZERO);
+        let (link, _) = link_with_thread(&world).await;
+        let (mut sandbox, serving, welcomed) = sandbox_dialling(&world, &link, crate::config::VERSION, &[]).await;
+        assert!(welcome_of(welcomed).await.is_ok());
+        let before = world.nodes.heard(&link).expect("heard at its welcome");
+        world.clock.advance(60_000);
+        // A 1 MiB text frame, its body trickling in past the silence and its grace.
+        let mut head = vec![0x81u8, 127];
+        head.extend_from_slice(&(1u64 << 20).to_be_bytes());
+        sandbox.get_mut().write_all(&head).await.unwrap();
+        let began = Instant::now();
+        while began.elapsed() < silence * 4 {
+            sandbox.get_mut().write_all(&[b'a'; 64]).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(!serving.is_finished(), "never cut while the frame came");
+        assert_eq!(world.nodes.heard(&link), Some(before + 60_000), "the keep-alive counts the link as heard");
+        drop(sandbox);
+        over(serving).await;
+        world.end().await;
+    }
+
+    /// A sandbox's link closed from the hub while its reader is held up on
+    /// a frame: the sandbox's answer to the close is still waited for before
+    /// the link counts as ended, as when the reader waits on nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn serve_sandbox_closed_from_the_hub_while_held_up_waits_for_the_close_to_be_answered() {
+        let world = World::start("link-close-held-up").await;
+        let slow = Duration::from_millis(500);
+        world.nodes.set_slow_reader(Duration::from_millis(100), slow);
+        let (link, _) = link_with_thread(&world).await;
+        let (mut sandbox, serving, welcomed) = sandbox_dialling(&world, &link, crate::config::VERSION, &[]).await;
+        assert!(welcome_of(welcomed).await.is_ok());
+        held_up_with(&mut sandbox, &[]).await;
+        let closing = {
+            let (outbox, link) = (world.nodes.outbox().clone(), link.clone());
+            tokio::spawn(async move { outbox.close_graceful(&link, "asleep", Duration::from_secs(20)).await })
+        };
+        // The frame in hand is taken by now, and the close not answered.
+        tokio::time::sleep(slow + Duration::from_millis(400)).await;
+        assert!(!closing.is_finished() && !serving.is_finished(), "the close is not answered yet");
+        let reading = read_off(sandbox);
+        assert_eq!(tokio::time::timeout(Duration::from_secs(1), closing).await.expect("ended as it is answered").unwrap(), crate::outbox::Closed::Ended);
+        assert_eq!(tokio::time::timeout(Duration::from_secs(5), serving).await.unwrap().unwrap(), CLOSED_FROM_HUB);
+        reading.await.unwrap();
+        world.end().await;
+    }
+
+    /// A sandbox's link cut (dialled again) while its reader is held up on
+    /// a frame, a job's start read ahead behind it: that start still goes to
+    /// the old connection's jobs lane, and the hub, holding no such job, has
+    /// the sandbox stop it on its new one.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn serve_sandbox_hands_a_job_frame_read_ahead_to_the_jobs_lane_when_cut() {
+        let world = World::start("link-cut-ahead").await;
+        world.nodes.set_slow_reader(Duration::from_millis(150), Duration::from_millis(1_000));
+        let (link, _) = link_with_thread(&world).await;
+        let job: pill_proto::JobId = pill_proto::IdGen::new().id(7);
+        let (mut first, first_serving, welcomed) = sandbox_dialling(&world, &link, crate::config::VERSION, &[]).await;
+        assert!(welcome_of(welcomed).await.is_ok());
+        held_up_with(&mut first, &[job_out(&job, JobOutKind::Started)]).await;
+        let (mut second, second_serving, welcomed) = sandbox_dialling(&world, &link, crate::config::VERSION, &[]).await;
+        assert!(welcome_of(welcomed).await.is_ok());
+        hear_until(&mut second, "the job's stop", Duration::from_secs(5), |frame| matches!(frame, HubFrame::StopJob(stop) if stop.job == job)).await;
+        drop((first, second));
+        over(first_serving).await;
+        over(second_serving).await;
+        world.end().await;
+    }
+
+    /// The hub drains while the reader of a sandbox's link is held up on a
+    /// frame, a job's start and end read ahead behind it: both are taken
+    /// before the link counts as ended.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn serve_sandbox_takes_a_jobs_end_read_ahead_while_the_hub_drains() {
+        let world = World::start("link-drain-ahead").await;
+        world.nodes.set_slow_reader(Duration::from_millis(100), Duration::from_millis(400));
+        let (link, thread) = link_with_thread(&world).await;
+        let (mut sandbox, serving, welcomed) = sandbox_dialling(&world, &link, crate::config::VERSION, &[]).await;
+        assert!(welcome_of(welcomed).await.is_ok());
+        let job = job_asked(&world, "job", serde_json::json!({ "thread": thread, "command": "cargo build" })).await;
+        hear_until(&mut sandbox, "the job, sent", Duration::from_secs(10), |frame| matches!(frame, HubFrame::RunJob(run) if run.job == job)).await;
+        held_up_with(&mut sandbox, &[job_out(&job, JobOutKind::Started), job_out(&job, JobOutKind::Ended { exit_code: Some(0), stopped: false })]).await;
+        assert_eq!(world.nodes.drain(), 1);
+        tokio::time::timeout(DRAIN_READ + LANES_DRAIN + Duration::from_secs(2), world.nodes.drained()).await.expect("within the drain's time");
+        assert_eq!(job_row(&world, &job).await.state, pill_proto::JobState::Done, "taken before the link ended");
+        drop(sandbox);
+        over(serving).await;
+        world.end().await;
+    }
+
+    /// What a sandbox's link may say is settled as it is read, before a
+    /// lane has it: its sandbox let go meanwhile, nothing only a machine
+    /// says waits there, nor usage of a thread it does not run, to be taken
+    /// as a machine's.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_links_lane_is_never_handed_what_only_a_machine_says() {
+        let world = World::start("link-lane-gate").await;
+        let inner = world.nodes.inner.clone();
+        let (link, thread) = link_with_thread(&world).await;
+        let foreign: ThreadId = pill_proto::IdGen::new().id(9);
+        let (mut lanes, mut stores_rx, _jobs_rx) = wedged_lanes(8, 8).await;
+        lanes.of_link = true;
+        world.nodes.forget_sandbox(&link, "the thread's sandbox was destroyed");
+        assert!(!inner.outbox.is_sandbox_link(&link));
+
+        let models = pill_proto::wire::HarnessModelsFrame { harness: "muse".into(), models: Vec::new(), at: 0 };
+        let mut both: pill_proto::wire::UsageFrame = serde_json::from_str(include_str!("../../node/tests/fixtures/usage_frame.json")).unwrap();
+        both.events[0].thread = Some(foreign.to_string());
+        both.events[1].thread = Some(thread.to_string());
+        let mut own = both.clone();
+        own.events.remove(0);
+        for frame in [NodeFrame::HarnessModels(models), NodeFrame::Usage(both)] {
+            let text = serde_json::to_string(&frame).unwrap();
+            assert_eq!(inner.take_within(&link, &SentCatalogs::default(), Some(1), &lanes, &text, false, None, None).await, Ok(None));
+        }
+        assert_eq!(handed(&mut stores_rx), vec![usage(1), NodeFrame::Usage(own)], "its own thread's usage alone");
+        drop(lanes);
         world.end().await;
     }
 

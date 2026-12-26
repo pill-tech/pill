@@ -72,6 +72,10 @@
   },
   "auth": {
     "flow": "remote_mcp_oauth",
+    "permissions": {
+      "read_only": ["See projects and branches", "See tables and columns, not the data in them"],
+      "standard": ["See projects, branches, tables and connection strings", "Run SQL that reads or changes data", "Create, reset and delete branches", "Create and delete projects"]
+    },
     "remote_mcp_oauth": {
       "scopes": {
         "read_only": [

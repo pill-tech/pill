@@ -56,6 +56,7 @@ async fn quiet_acp_prompt_stays_working_until_response() {
             request: RunRequest {
                 mcp: None,
                 prompt: "tools".into(),
+                prompt_prefix: None,
                 harness: None,
                 model: None,
                 reasoning: None,
@@ -102,6 +103,7 @@ async fn quiet_acp_prompt_stays_working_until_response() {
         "followup",
         SessionCommandPayload::Steer {
             prompt: "second".into(),
+            prompt_prefix: None,
             message_id: Some("second-user".into()),
             only_if_running: false,
             keep_if_orphaned: false,
@@ -166,6 +168,7 @@ async fn quiet_acp_prompt_stays_working_until_response() {
         "self-continue",
         SessionCommandPayload::Steer {
             prompt: "self-continue".into(),
+            prompt_prefix: None,
             message_id: Some("third-user".into()),
             only_if_running: false,
             keep_if_orphaned: false,

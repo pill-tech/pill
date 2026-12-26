@@ -13,13 +13,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::*;
-use pill_plugin::host::{Host, Options, ProbeError};
+use pill_plugin::host::{Host, Options, ProbeError, HOST_FOLDER};
 use pill_plugin::protocol::HealthState;
 use serde_json::{json, Value};
 
 /// A plugin that says, in its health, what it was configured with; with
-/// the setting `mute`, it never answers `health`. Each process writes its
-/// pid to the setting `pids`'s folder.
+/// the setting `mute`, it never answers `health`.
 fn prober(dir: &Path) -> PathBuf {
     let to = dir.join("prober");
     std::fs::create_dir_all(&to).unwrap();
@@ -47,7 +46,6 @@ const handlers = {
   configure: async (params) => {
     config = params;
     if (params.settings?.slow) await new Promise((done) => setTimeout(done, params.settings.slow));
-    if (params.settings?.pids) writeFileSync(`${params.settings.pids}/${process.pid}`, "");
     writeFileSync(`${params.data_dir}/touched`, "x");
     return {};
   },
@@ -72,37 +70,32 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
     to
 }
 
-/// Held by every test here that probes. The probe folders are named by
-/// the process, so under `cargo test` a sibling test's probe still running
-/// would read as one left behind.
-static PROBING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-/// The throwaway folders of this process's probes still on disk.
-fn probe_folders() -> Vec<PathBuf> {
-    let mine = format!("pill-probe-{}-", std::process::id());
-    std::fs::read_dir(std::env::temp_dir()).unwrap().flatten().filter(|entry| entry.file_name().to_string_lossy().starts_with(&mine)).map(|entry| entry.path()).collect()
+/// The throwaway folders of the probes of a host whose channels are in
+/// `data`, still on disk.
+fn probe_folders(data: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(data.join(HOST_FOLDER)).into_iter().flatten().flatten().map(|entry| entry.path()).collect()
 }
 
-/// Whether a process is still there.
-fn alive(pid: &str) -> bool {
-    std::process::Command::new("kill").args(["-0", pid]).stderr(std::process::Stdio::null()).status().is_ok_and(|status| status.success())
+/// The processes running in a package's folder, where a plugin runs. A
+/// plugin writes nowhere a test could look, so it is found by where it is.
+#[cfg(target_os = "linux")]
+fn running_in(package: &Path) -> Vec<String> {
+    let package = std::fs::canonicalize(package).unwrap();
+    let there = |entry: &std::fs::DirEntry| std::fs::read_link(entry.path().join("cwd")).is_ok_and(|cwd| cwd == package);
+    std::fs::read_dir("/proc").unwrap().flatten().filter(there).map(|entry| entry.file_name().to_string_lossy().into_owned()).collect()
 }
-
-fn pids(dir: &Path) -> Vec<String> {
-    std::fs::read_dir(dir).unwrap().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect()
+#[cfg(not(target_os = "linux"))]
+fn running_in(_package: &Path) -> Vec<String> {
+    Vec::new()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_probe_runs_the_plugin_on_its_own_check_only_and_leaves_nothing_behind() {
-    let _probing = PROBING.lock().await;
     let data = scratch("probe");
     let package = prober(&data);
-    let pid_dir = data.join("pids");
-    std::fs::create_dir_all(&pid_dir).unwrap();
     let book = Arc::new(StandInBook::default());
     let host = Host::new(book.clone(), Options { built_in_programs: vec![programs()], ..Options::default() });
-    let mut channel = spec("check", &package, &data);
-    channel.settings = json!({ "pids": pid_dir.display().to_string() });
+    let channel = spec("check", &package, &data);
 
     // Pasted: given in memory, check-only, no webhook address, its own
     // folder (and HOME); answered with what it found.
@@ -116,10 +109,8 @@ async fn a_probe_runs_the_plugin_on_its_own_check_only_and_leaves_nothing_behind
     assert_eq!((health.lines.len(), health.lines[0].shared, health.lines[0].status.as_deref()), (1, true, Some("active")));
     // Gone after: its folder, its process; nothing running, nothing in
     // the book, and the channel's own folder never made.
-    assert!(probe_folders().is_empty(), "{:?}", probe_folders());
-    let started = pids(&pid_dir);
-    assert_eq!(started.len(), 1);
-    until("the probed process ended", || (!alive(&started[0])).then_some(())).await;
+    assert!(probe_folders(&data).is_empty(), "{:?}", probe_folders(&data));
+    until("the probed process ended", || running_in(&package).is_empty().then_some(())).await;
     assert!(host.running().is_empty());
     assert!(book.health().is_empty() && book.received().is_empty(), "the book is never told");
     assert!(!channel.data_dir.exists(), "the channel's own folder is never made");
@@ -127,7 +118,7 @@ async fn a_probe_runs_the_plugin_on_its_own_check_only_and_leaves_nothing_behind
     // Without the key: what it says, and nothing left either.
     let health = host.probe(channel.clone(), serde_json::Map::new()).await.expect("probed");
     assert_eq!(health.state, HealthState::NeedsSetup);
-    assert!(probe_folders().is_empty());
+    assert!(probe_folders(&data).is_empty());
 
     // One that does not say it honours `check_only`: never started.
     let uncheckable = data.join("uncheckable");
@@ -138,38 +129,37 @@ async fn a_probe_runs_the_plugin_on_its_own_check_only_and_leaves_nothing_behind
     let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(package.join("pill-plugin.json")).unwrap()).unwrap();
     manifest["capabilities"].as_object_mut().unwrap().remove("check_only");
     std::fs::write(uncheckable.join("pill-plugin.json"), manifest.to_string()).unwrap();
-    let before = pids(&pid_dir).len();
-    let mut plain = spec("check", &uncheckable, &data);
-    plain.settings = json!({ "pids": pid_dir.display().to_string() });
-    let refused = host.probe(plain, serde_json::Map::new()).await;
+    let refused = host.probe(spec("check", &uncheckable, &data), serde_json::Map::new()).await;
     assert!(matches!(refused, Err(ProbeError::NotCheckable)), "{refused:?}");
-    assert_eq!(pids(&pid_dir).len(), before, "never started");
-    assert!(probe_folders().is_empty());
+    assert!(running_in(&uncheckable).is_empty(), "never started");
+    assert!(probe_folders(&data).is_empty());
 
     // One that never answers: timed out, its process ended and its folder
     // gone all the same.
     let mut mute = channel.clone();
-    mute.settings = json!({ "pids": pid_dir.display().to_string(), "mute": true });
+    mute.settings = json!({ "mute": true });
     let started = tokio::time::Instant::now();
-    let refused = host.probe(mute, serde_json::Map::new()).await;
+    let (refused, seen) = tokio::join!(host.probe(mute, serde_json::Map::new()), async {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        running_in(&package).len()
+    });
+    assert!(seen == 1 || !cfg!(target_os = "linux"), "seen while it runs: {seen}");
     assert!(matches!(refused, Err(ProbeError::TimedOut)), "{refused:?}");
     // One deadline for configure and health together, and no graceful stop
     // after it: about 15 s, never 15 s twice.
     assert!(started.elapsed() < Duration::from_secs(18), "one bound: {:?}", started.elapsed());
-    assert!(probe_folders().is_empty(), "{:?}", probe_folders());
-    for pid in pids(&pid_dir) {
-        until("every probed process ended", || (!alive(&pid)).then_some(())).await;
-    }
+    assert!(probe_folders(&data).is_empty(), "{:?}", probe_folders(&data));
+    until("every probed process ended", || running_in(&package).is_empty().then_some(())).await;
 
     // Slow at each step, each well within 15 s: one deadline for both, so
     // it times out at about 15 s, where a deadline each would answer.
     let mut slow = channel.clone();
-    slow.settings = json!({ "pids": pid_dir.display().to_string(), "slow": 10_000 });
+    slow.settings = json!({ "slow": 10_000 });
     let started = tokio::time::Instant::now();
     let refused = host.probe(slow, serde_json::Map::new()).await;
     assert!(matches!(refused, Err(ProbeError::TimedOut)), "{refused:?}");
     assert!(started.elapsed() >= Duration::from_secs(14) && started.elapsed() < Duration::from_secs(18), "one shared deadline: {:?}", started.elapsed());
-    assert!(probe_folders().is_empty());
+    assert!(probe_folders(&data).is_empty());
 
     // A program that is not there: said, and nothing left.
     let missing = data.join("missing");
@@ -180,7 +170,7 @@ async fn a_probe_runs_the_plugin_on_its_own_check_only_and_leaves_nothing_behind
     std::fs::write(missing.join("pill-plugin.json"), manifest.to_string()).unwrap();
     let refused = host.probe(spec("check", &missing, &data), serde_json::Map::new()).await;
     assert!(matches!(refused, Err(ProbeError::Spawn(_))), "{refused:?}");
-    assert!(probe_folders().is_empty());
+    assert!(probe_folders(&data).is_empty());
 
     // The template as shipped (and so any channel made from it) says it
     // honours a check: started, answered, and nothing left behind.
@@ -192,7 +182,7 @@ async fn a_probe_runs_the_plugin_on_its_own_check_only_and_leaves_nothing_behind
     assert_eq!(health.state, HealthState::Ok, "{health:?}");
     let health = host.probe(checked.clone(), serde_json::Map::new()).await.expect("the template is checkable");
     assert_eq!(health.state, HealthState::NeedsSetup, "{health:?}");
-    assert!(probe_folders().is_empty(), "{:?}", probe_folders());
+    assert!(probe_folders(&data).is_empty(), "{:?}", probe_folders(&data));
     assert!(!checked.data_dir.exists(), "the channel's own folder is never made");
     assert!(host.running().is_empty() && book.health().is_empty() && book.received().is_empty(), "nothing running, the book never told");
 }
@@ -215,11 +205,12 @@ fn asker(dir: &Path) -> PathBuf {
     let ask = r#"
 import { connect } from "node:net";
 const held = (file) => { try { return JSON.parse(readFileSync(file, "utf8")); } catch { return null; } };
+let said = false;
 setInterval(() => {
   const file = config?.settings?.pushes;
-  const pushed = file && held(file);
+  const pushed = file && !said && held(file);
   if (!pushed) return;
-  renameSync(file, `${file}.said`);
+  said = true;
   for (const health of pushed) notify("health_changed", health);
 }, 50);
 // Spoken to the proxy as it is, answering at the first bytes back: no Node
@@ -250,7 +241,6 @@ const BLOCKED: &str = "http://127.0.0.1:9";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_address_the_plugin_may_not_reach_is_said_at_its_setting_never_as_refused_keys() {
-    let _probing = PROBING.lock().await;
     let data = scratch("probe-blocked");
     let package = asker(&data);
     let host = Host::new(Arc::new(StandInBook::default()), Options { built_in_programs: vec![programs()], ..Options::default() });
@@ -320,6 +310,9 @@ async fn asking(name: &str, settings: impl FnOnce(&Path) -> Value) -> (Arc<Host>
     book.secret_is("kept", "running-token-123");
     let host = Host::new(book.clone(), Options { built_in_programs: vec![programs()], check_every: None, ..Options::default() });
     let mut channel = spec("line", &package, &data);
+    // The files a test tells it things by: approved, as a member would.
+    std::fs::create_dir_all(data.join("told")).unwrap();
+    channel.approved.files.push(data.join("told").display().to_string());
     channel.settings = settings(&data);
     channel.secrets = vec![("token".into(), "kept".into())];
     host.start(channel).await.expect("started");
@@ -338,14 +331,14 @@ fn put(file: &Path, value: &Value) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_host_refused_before_never_hides_keys_refused_now() {
-    let (host, _book, data) = asking("refused-before", |data| json!({ "also": BLOCKED, "says": data.join("says.json") })).await;
+    let (host, _book, data) = asking("refused-before", |data| json!({ "also": BLOCKED, "says": data.join("told/says.json") })).await;
     // Refused as it was first asked: that is what failed.
     assert_eq!(host.last_health("line").and_then(|health| health.error_kind).as_deref(), Some("plugin_failed"));
     tokio::time::sleep(WATCHED).await;
     // Asked again, it reaches for no one the proxy refuses, and its keys
     // are refused by its provider: said as it is, though the proxy still
     // keeps the host of before.
-    put(&data.join("says.json"), &json!({ "state": "needs_setup", "error_kind": "auth_failed", "reason": "the provider refused these keys", "invalid": ["token"] }));
+    put(&data.join("told/says.json"), &json!({ "state": "needs_setup", "error_kind": "auth_failed", "reason": "the provider refused these keys", "invalid": ["token"] }));
     let health = host.health("line").await.expect("asked");
     assert_eq!(host.refused("line"), vec!["127.0.0.1"], "still kept");
     assert_eq!((health.state, health.error_kind.as_deref(), health.reason.as_deref(), health.invalid.clone()), (HealthState::NeedsSetup, Some("auth_failed"), Some("the provider refused these keys"), vec!["token".to_owned()]), "{health:?}");
@@ -354,12 +347,12 @@ async fn a_host_refused_before_never_hides_keys_refused_now() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_plugins_own_word_of_refused_keys_is_read_with_its_blocked_address() {
-    let (host, book, data) = asking("refused-pushed", |data| json!({ "base_url": BLOCKED, "pushes": data.join("pushes.json") })).await;
+    let (host, book, data) = asking("refused-pushed", |data| json!({ "base_url": BLOCKED, "pushes": data.join("told/pushes.json") })).await;
     // The watch has had its look, so what follows is the plugin's word alone.
     tokio::time::sleep(WATCHED).await;
     // A word that it works first, so that the next is news whatever it says.
     put(
-        &data.join("pushes.json"),
+        &data.join("told/pushes.json"),
         &json!([
             { "state": "ok", "reason": "marker" },
             { "state": "needs_setup", "error_kind": "auth_failed", "reason": "the provider refused these keys", "invalid": ["token"] },

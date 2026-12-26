@@ -33,6 +33,8 @@ import { HELD_AS_SECRET, editBackFor, leadFor, newThread, outgoing, sendWhenUplo
 import type { OutgoingInput } from "./uploadSend";
 import { UploadStrip } from "./UploadSend";
 import { accountsKnownOf, byPath, turnInput } from "./turnInput";
+import { authOn } from "./modelHarnesses";
+import { routingRead, sourcesOn } from "../settings/sourcesOn";
 import type { CarriedFile } from "./turnInput";
 import { hasFeature } from "../features";
 import { useModel } from "../model";
@@ -46,11 +48,11 @@ import { Ic, Pg, ProjectIcon, cap, str } from "../ui";
 import { StaticAvatar } from "../board/RoleBotAvatar";
 import { hiveSeed } from "../board/pillPal/traits";
 import { Picker } from "./Picker";
-import { HiveModel } from "./HiveModel";
+import { NoModel, noModelWords } from "./NoModel";
 import { rememberModel, useStartModel } from "./startModel";
 import { announce } from "../shell/Announcer";
 import type { Choice } from "./Picker";
-import { createdOn, effectiveEffort, effectiveSpeed, handoffOf, unaskedSpeed } from "./effortChoice";
+import { createdOn, effectiveEffort, effectiveSpeed, handoffOf, shownChoice, unaskedSpeed } from "./effortChoice";
 import { speedsOf } from "./pickRows";
 import { usePickerData } from "./pickerData";
 import { shownHarness } from "../kit/modelPick";
@@ -119,8 +121,8 @@ import { giveBack, givenBack, pickOf, tookBack } from "./takeBack";
 import { noteSendError, sendErrorFor, tookSendError } from "./sendError";
 import { plainOf } from "../attach/userText";
 import { canRetarget, steerOf } from "./queuedSteer";
-import { queuePlan, runOnPick, sameTarget, stampOf, steersInto, switchChip, switchLabel, tailTarget, targetLabel, targetOf, targetTook, wireTarget } from "./handoffHints";
-import type { ExecutionTarget, QueueStep, Target } from "./handoffHints";
+import { queuePlan, runOnPick, sameTarget, sendRuns, sourceWaits, stampOf, steersInto, switchChip, switchLabel, tailTarget, targetLabel, targetOf, targetTook, wireTarget } from "./handoffHints";
+import type { ExecutionTarget, QueueStep, SendHow, Target } from "./handoffHints";
 import { clampTop, hubPlace, movable, reorder, slotAt, stepTo } from "./queuedOrder";
 import type { Pending, SteerAnswer } from "./pending";
 import { shouldSubmitOnEnter, useTouchOnlyPointer } from "./composerKeys";
@@ -908,11 +910,12 @@ export function Composer(props: {
    */
   moreHistory?: (beforeSeq: number | null) => Promise<{ items: readonly string[]; oldestSeq: number | null } | null> | null;
   /**
-   * The reader's own Send that the thread draws no `pnd` bubble for (one carrying notes, references or parts placed in
-   * its words; Send now on a queued message): the thread goes to its end, as for any Send of theirs. Never a Queue or
-   * an edit of a queued message.
+   * The reader's own Send that the thread draws no `pnd` bubble for (one of no words, carrying notes or references alone;
+   * one the thread's queue holds; Send now on a queued message): the thread goes to its end, as for any Send of theirs.
+   * Never a Queue or an edit of a queued message. `resent`: a steer refused because no turn runs any more, sent as a
+   * message instead: the reader was taken to the end as it was sent, and it now waits for a turn of its own.
    */
-  onSent?: () => void;
+  onSent?: (resent?: boolean) => void;
 }): JSX.Element {
   // Written from the draft's effect too.
   const [text, setText] = createSignal("", { ownedWrite: true });
@@ -1250,7 +1253,11 @@ export function Composer(props: {
   const threadTarget = (): Target => {
     const model = str(props.row?.model) || str(role()?.model) || null;
     const harness = str(props.row?.harness) || str(role()?.harness) || null;
-    return { model, harness, effort: threadEffort(model), speed: threadSpeed(model, harness) };
+    // Its source, on a harness on several: its own with the model it chose, else its role's with the role's model
+    // (`pinned_source`). None: the first of them that runs the model.
+    // Not read where several sources are not offered: nothing is said of it, so the hub keeps what it has.
+    const source = !sourcesOn() ? "" : props.row?.chosen === true ? str(props.row.source) : model && str(role()?.model) === model ? str(role()?.source) : "";
+    return { model, harness, effort: threadEffort(model), speed: threadSpeed(model, harness), ...(source ? { source } : {}) };
   };
   // A model, harness or effort picked while a turn runs (NH-4): the turn is never switched under itself, so the pick
   // waits here for what is sent next (stamped `execution_target`), and the picker shows it. Kept while follow-ups are
@@ -1268,7 +1275,12 @@ export function Composer(props: {
   const stamp = (): ExecutionTarget | null => (props.thread ? stampOf(staged(), threadTarget(), queueTail()) : null);
   const queuesInstead = () => steers() && !steersInto(staged(), threadTarget());
   const current = (): Choice => {
-    if (!props.thread) return picked() || inProject() ? choice() : { ...choice(), ...defaultChoice() };
+    // The source the picker shows, and a change of anything else keeps; none where several are not offered.
+    const on = (source: string | null | undefined) => (sourcesOn() ? { source: source ?? null } : {});
+    if (!props.thread) {
+      const { source, ...c } = shownChoice(choice(), picked(), inProject(), defaultChoice());
+      return { ...c, ...on(source) };
+    }
     const s = staged();
     const own = threadTarget();
     return {
@@ -1276,37 +1288,51 @@ export function Composer(props: {
       harness: s ? s.harness : own.harness,
       effort: s ? s.effort : own.effort,
       speed: s ? (s.speed ?? null) : (own.speed ?? null),
+      ...on(s ? s.source : own.source),
       place: str(props.row?.pinned_place ?? props.row?.place) || null,
       target: str(props.row?.target) || null,
     };
   };
-  // The Hive this composer talks to, where it has no model: said over the composer, and picked there. Not on a hub that
-  // has no model to offer and runs it on a harness of its own.
-  const bareHive = () => {
-    const hive = inProject() ? runsAs() : null;
-    return hive && str(hive.project_role) === "hive" && !str(hive.model) && !(start.bare() && !start.model()) ? hive : null;
+  // A project's thread with no model, said over the composer and picked there: Hive's all along (but not on a hub that has
+  // no model to offer and runs it on a harness of its own), any other once Send found nothing to run it on.
+  const noModel = (): boolean => {
+    if (!inProject()) return false;
+    const as = runsAs();
+    return unpicked() !== null || (!!as && str(as.project_role) === "hive" && !str(as.model) && !(start.bare() && !start.model()));
   };
-  // Whether what is sent has something to run on, as the hub resolves it (`model_for`). Not known yet counts as yes: the
-  // hub has the last word, and nothing typed waits on a read.
-  const canRun = (): boolean => {
+  // Whether what is sent has something to run on, as the hub resolves it (`model_for`), by which button sends it
+  // (`sendRuns`). Not known yet counts as yes: the hub has the last word, and nothing typed waits on a read.
+  const canRun = (how: SendHow): boolean => {
     const anything = !start.settled() || start.bare();
     if (!props.thread && !inProject()) return anything || !!current().model;
     if (props.thread && !props.row) return true;
     if (inProject() && !runsAs() && !rolesRead.loaded()) return true;
-    const own = threadTarget();
     const as = runsAs();
-    if (own.model || str(as?.model)) return true;
-    if (props.row?.follows_assistant === true && str((m.workspace()?.assistant_model as Row | null | undefined)?.model)) return true;
-    // A harness named alone stays that harness: the hub puts no model there that nobody chose.
-    const harness = own.harness || str(as?.harness);
-    if (harness) return start.runsAlone(harness);
-    return anything || !!start.model();
+    return sendRuns(how, {
+      running: steers(),
+      staged: staged(),
+      thread: threadTarget(),
+      tail: queueTail(),
+      by: {
+        role: as ? { model: str(as.model) || null, harness: str(as.harness) || null } : null,
+        assistant: props.row?.follows_assistant === true ? start.assistant(str(props.row.model)) : null,
+        anything,
+        start: !!start.model(),
+        runsAlone: start.runsAlone,
+      },
+    });
   };
-  // Send was pressed with nothing to run on: said until there is.
-  const [unpicked, setUnpicked] = createSignal(false, { ownedWrite: true });
-  createEffect(canRun, (can) => {
-    if (can) setUnpicked(false);
-  });
+  // What was pressed with nothing to run it on (Send or Queue): said until that would go.
+  const [unpicked, setUnpicked] = createSignal<SendHow | null>(null, { ownedWrite: true });
+  createEffect(
+    () => {
+      const how = unpicked();
+      return how !== null && canRun(how);
+    },
+    (goes) => {
+      if (goes) setUnpicked(null);
+    },
+  );
   // Tags (@): in a project's thread its roles, outside any its models, and in either the projects it can see. The text
   // decides what is tagged; a pick from the list says which of two with one name (a model two harnesses run, a role
   // and a project) it is.
@@ -1319,7 +1345,8 @@ export function Composer(props: {
   // stays true while a resume's redial is held back from the page, or while what changed comes on a line fallen behind.
   const accountsKnown = createMemo((was?: number | null) => accountsKnownOf(was ?? null, accountsRead.loaded() && lineReady(), tagAccounts().length, !!m.workspace()));
   const tagPillRouter = () => (m.workspace()?.pill_router as Row | undefined) ?? null;
-  const { authOf: tagAuthOf } = useAuthOf(tagAccounts, () => m.workspace()?.routing ?? null, tagPillRouter);
+  const tagRouting = () => routingRead(m.workspace()?.routing);
+  const { authOf: tagAuthOf } = useAuthOf(tagAccounts, tagRouting, tagPillRouter);
   // The draft's files the turn is handed by their path rather than shown, for their chips to say (`turnInput.ts`), by
   // where it goes as picked now: a new discussion in a project runs as its Hive. Nothing where the hub does not offer
   // it, while where it runs is not known, or before the accounts that say what its model takes are read.
@@ -1330,15 +1357,17 @@ export function Composer(props: {
     const model = lead ? str(lead.model) : current().model;
     const harness = lead ? str(lead.harness) : current().harness;
     if (!model || !harness) return undefined;
+    const row = m.models().find((x) => x.name === model);
     return byPath(
       files(),
       turnInput({
-        model: m.models().find((x) => x.name === model),
+        model: row,
         harness,
         accounts: tagAccounts(),
-        auth: tagAuthOf(harness),
+        // On a harness on several sources, the one it is sent to there: the source picked, else the first that runs it.
+        auth: authOn(row, harness, lead ? str(lead.source) : (current().source ?? null), tagAccounts(), tagAuthOf(harness), tagPillRouter(), tagRouting()),
         pillRouter: tagPillRouter(),
-        routing: m.workspace()?.routing ?? null,
+        routing: tagRouting(),
         bound: str((props.row?.account as Row | null | undefined)?.name) || null,
       }),
     );
@@ -1347,7 +1376,7 @@ export function Composer(props: {
   const firstCandidates = createMemo(() =>
     inProject()
       ? roleCandidates(roles(), projectId())
-      : modelCandidates(m.models(), harnesses(), tagAccounts(), tagAuthOf, tagPillRouter(), m.workspace()?.routing ?? null),
+      : modelCandidates(m.models(), harnesses(), tagAccounts(), tagAuthOf, tagPillRouter(), tagRouting()),
   );
   const projectTags = createMemo(() => projectCandidates(m.projects(), compartments(), projectId()));
   const candidates = createMemo(() => [...firstCandidates(), ...projectTags()]);
@@ -2221,14 +2250,17 @@ export function Composer(props: {
    * up while it records): the recording is taken from the mic (`detach`, `stopAndDetach`) only once nothing else holds
    * the send back, and the message waits on it as on a file (`sendLater`), the composer free at once.
    */
+  /** What is missing outside a project, in words: the model its picker shows cannot run, or none is picked. */
+  const unpickedWords = () => (current().model ? "Model unavailable" : "No model picked");
   /** Nothing to run on: what to do about it, in reach of the words, which stay. Nothing is sent. */
-  const askForModel = () => {
+  const askForModel = (how: SendHow) => {
     setWhySent("");
     // No model to pick from yet: what to connect first.
     if (!m.models().length) return void setSetup({ reason: "Connect a harness and a provider or account to run this", needs: hub.setup().needs });
-    if (bareHive()) return void announce("Hive has no model");
-    setUnpicked(true);
-    announce("No model picked");
+    setUnpicked(how);
+    // In a project the composer's own picker chooses where it runs alone: the model is picked in the row (`NoModel`).
+    if (inProject()) return void announce(noModelWords(runsAs()));
+    announce(unpickedWords());
     openPicker?.();
   };
   const submit = (how: "send" | "queue", take?: () => DictationHandle | null): boolean | void => {
@@ -2290,9 +2322,12 @@ export function Composer(props: {
     // A new discussion's send already on its way to the hub: one at a time, deferred or not.
     if (!props.thread && inFlight) return;
     // Nothing it could run on: never a thread or a message that can only fail. An edit of a queued message sends none.
-    if (!editing() && !canRun() && (said0 || about || b || hasExtras() || uploading || take)) {
-      askForModel();
-      return take ? false : undefined;
+    if (!editing() && (said0 || about || b || hasExtras() || uploading || take)) {
+      if (!canRun(how)) {
+        askForModel(how);
+        return take ? false : undefined;
+      }
+      setUnpicked(null);
     }
     const lane = props.thread ?? leadFor(draftKey())?.id ?? null;
     if (take) {
@@ -2320,7 +2355,7 @@ export function Composer(props: {
       // (the usual case) it opens at once, as any other; otherwise its word is waited for, so a refused one leaves
       // the draft where it is and no dead thread behind.
       // A model nobody picked (the one last used, shown and sent) is no such word: it may be set up no more.
-      const named = Object.keys(createdOn(c, picked(), inProject())).length > 0;
+      const named = Object.keys(createdOn(choice(), picked(), inProject())).length > 0;
       const atOnce = !!(props.project || about || named || hub.setup().ready === true);
       if (!atOnce && status()?.line !== "open") return void refuseAgain(UNREACHED);
       const id = p.newId("thr_");
@@ -2686,9 +2721,6 @@ export function Composer(props: {
       };
       // A reference refused as nothing is said as what could not be reached, never by its id.
       const reason = (a: unknown) => attachReason(a, { inProject: inProject(), isAssistant, receiver: thread });
-      // Sent (not queued): the thread goes to its end as for any Send of the reader's, whether a bubble is drawn for it
-      // there or not (none for one of no words, nor for one that waits behind the thread's queue).
-      if (how === "send" && !queuesInstead()) props.onSent?.();
       // As a message: it waits for the thread's turn, or starts one. Drawn as sent at Send when a turn takes it now, in
       // the composer's words, chips and all, and known in the hub's once queued (`carriedKey`): never a cleared
       // composer with nothing in the thread while the hub's answer is on its way (#24966). Waiting, the queue lists it
@@ -2702,6 +2734,10 @@ export function Composer(props: {
         if (steered) (steerResent(steered, now), (shown = now ? steered : null));
         // Its comments and references listed under the words from the start, as its copy will list them.
         else if (now && words.trim()) shown = sentNow(thread, words, tagged as unknown as Row[], true, x.notes.length + x.refs.length ? previewAttached(words, x.notes, x.refs, inProject()) : undefined);
+        // Its bubble tells the thread its reader sent it. With none (no words, or one the queue holds), it is told here
+        // and goes to its end, as for a plain Send below; a steer resent is told it waits for a turn of its own.
+        if (steered !== undefined) props.onSent?.(true);
+        else if (!shown && how === "send" && !queuesInstead()) props.onSent?.();
         // Queued in the device's copy under this command's id until the hub's row holds it; refused, it was never on its
         // way to a turn.
         const sent = attached(false);
@@ -2724,6 +2760,8 @@ export function Composer(props: {
         // Refused as a conflict (the turn ended or went back to wait while the page showed it running), it is sent as a
         // message instead, the same bubble standing for it while a turn takes it at once.
         const shown = words.trim() ? steeredNow(thread, words, tagged as unknown as Row[], true) : null;
+        // One of no words is drawn by no bubble: the thread is told here, and goes to its end.
+        if (!shown) props.onSent?.();
         void steerAttached(
           (steer) => (attached(steer).answer as unknown as Promise<SteerAnswer>).then(pinOnOk),
           shown,
@@ -2777,7 +2815,9 @@ export function Composer(props: {
         // a blocking ask, settled with a queue; a running turn is steered instead): no `pnd` bubble tells the thread its
         // reader sent it, so it is told here and goes to its end, as for any Send of theirs (`thread.send_attached`
         // above). Queue, or a pick staged elsewhere, is no Send: it stays where the reader is.
-        if (!shown && !steered && how === "send" && !queuesInstead()) props.onSent?.();
+        // A steer resent had one: the thread is told it waits for a turn of its own now.
+        if (steered) props.onSent?.(true);
+        else if (!shown && how === "send" && !queuesInstead()) props.onSent?.();
         // Queued in the device's copy under this command's id until the hub's row holds it; refused, it was never on its
         // way to a turn.
         sentHere(thread);
@@ -2827,9 +2867,10 @@ export function Composer(props: {
     // new model, harness or effort is staged for what is sent next, never handed off under the turn: picked back to
     // where the thread and its queue run, nothing is staged.
     if (props.running && !inProject()) {
-      const pick: Target = { harness: c.harness ?? null, model: c.model ?? null, effort: c.effort ?? null, speed: c.speed ?? null };
-      if (!sameTarget(pick, { harness: was.harness, model: was.model, effort: was.effort, speed: was.speed ?? null })) {
-        setWhyHandoff("");
+      const pick: Target = { harness: c.harness ?? null, model: c.model ?? null, effort: c.effort ?? null, speed: c.speed ?? null, ...(c.source ? { source: c.source } : {}) };
+      if (!sameTarget(pick, { harness: was.harness, model: was.model, effort: was.effort, speed: was.speed ?? null, source: was.source ?? null })) {
+        // A queued message names no source (`ExecutionTarget`): the pick's takes hold after them, and is said to.
+        setWhyHandoff(sourceWaits(pick, threadTarget()) ? "Source changes after this turn and its queue" : "");
         setStaged(sameTarget(pick, threadTarget()) && sameTarget(pick, queueTail()) ? null : pick);
       }
       // Its place and where it runs still go as they always do.
@@ -2837,7 +2878,7 @@ export function Composer(props: {
     }
     // Measured from where the thread runs, never from a pick still staged from a turn that has ended.
     const own = threadTarget();
-    const from: Choice = { ...was, model: own.model, harness: own.harness, effort: own.effort, speed: own.speed ?? null };
+    const from: Choice = { ...was, model: own.model, harness: own.harness, effort: own.effort, speed: own.speed ?? null, source: own.source ?? null };
     setStaged(null);
     // An effort alone is a handoff too; none goes back to the model's own default.
     const handoff = handoffOf(props.thread, c, from, inProject());
@@ -2899,7 +2940,7 @@ export function Composer(props: {
       if (now.here) return void setStaged(null);
       if (!now.running && was?.running && !now.queued) {
         const pick = now.s;
-        change({ ...current(), model: pick.model, harness: pick.harness, effort: pick.effort, speed: pick.speed ?? null });
+        change({ ...current(), model: pick.model, harness: pick.harness, effort: pick.effort, speed: pick.speed ?? null, ...(sourcesOn() ? { source: pick.source ?? null } : {}) });
       }
     },
   );
@@ -3007,10 +3048,12 @@ export function Composer(props: {
           </div>
         )}
       </Show>
-      <Show when={bareHive()}>{(hive) => <HiveModel role={hive()} start={start.model()} />}</Show>
-      <Show when={unpicked() && !bareHive() && !setup()}>
+      <Show when={noModel() && !setup()}>
+        <NoModel role={runsAs()} thread={props.thread ?? null} start={start.model()} />
+      </Show>
+      <Show when={unpicked() !== null && !inProject() && !setup()}>
         <div class="cmp-model u-kit u-on-panel" role="group" aria-label="Model">
-          <span class="cmp-model-w">No model picked</span>
+          <span class="cmp-model-w">{unpickedWords()}</span>
           <button type="button" class="u-btn pri" onClick={() => openPicker?.()}>
             Pick a model
           </button>
@@ -3433,6 +3476,7 @@ export function Composer(props: {
             <Picker
               value={current()}
               onChange={change}
+              allowSource={sourcesOn()}
               modelless={inProject()}
               reaching={threadReach().reaching}
               reachingIncomplete={threadReach().incomplete}

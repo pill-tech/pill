@@ -137,7 +137,7 @@ impl VaultSecretKey {
         StaticSecret::from(*self.0)
     }
 
-    fn public(&self) -> [u8; 32] {
+    pub(super) fn public(&self) -> [u8; 32] {
         PublicKey::from(&self.secret()).to_bytes()
     }
 }
@@ -318,7 +318,7 @@ fn item_key(shared: &[u8; 32], ephemeral: &[u8; 32], vpk: &[u8; 32]) -> Result<Z
 }
 
 /// Seals `plain` to the vault's public key, bound to its name and version.
-fn seal_item(vpk: &[u8; 32], plain: &[u8], name: &str, version: u64) -> Result<Vec<u8>, String> {
+pub(super) fn seal_item(vpk: &[u8; 32], plain: &[u8], name: &str, version: u64) -> Result<Vec<u8>, String> {
     let mut seed = Zeroizing::new([0u8; 32]);
     getrandom::fill(seed.as_mut()).map_err(|err| format!("no random bytes: {err}"))?;
     let ephemeral = StaticSecret::from(*seed);
@@ -341,8 +341,20 @@ fn seal_item(vpk: &[u8; 32], plain: &[u8], name: &str, version: u64) -> Result<V
     Ok(out)
 }
 
+/// `seal_item` as it was before what it seals was padded.
+#[cfg(test)]
+pub(super) fn seal_item_v1(vpk: &[u8; 32], plain: &[u8], name: &str, version: u64) -> Vec<u8> {
+    let ephemeral = StaticSecret::from([7; 32]);
+    let public = PublicKey::from(&ephemeral).to_bytes();
+    let shared = ephemeral.diffie_hellman(&PublicKey::from(*vpk));
+    let key = item_key(shared.as_bytes(), &public, vpk).unwrap();
+    let aad = format!("pill:secret:v2:vault:{name}:{version}");
+    let sealed = XChaCha20Poly1305::new((&*key).into()).encrypt(XNonce::from_slice(&[9; NONCE]), Payload { msg: plain, aad: aad.as_bytes() }).unwrap();
+    [b"PVE1".as_slice(), &public, &[9; NONCE], &sealed].concat()
+}
+
 /// Opens an item sealed to the vault's key, under its own name and version.
-fn open_item(vsk: &VaultSecretKey, sealed: &[u8], name: &str, version: u64) -> Result<Zeroizing<Vec<u8>>, String> {
+pub(super) fn open_item(vsk: &VaultSecretKey, sealed: &[u8], name: &str, version: u64) -> Result<Zeroizing<Vec<u8>>, String> {
     let (rest, pads) = match (sealed.strip_prefix(VAULT_MAGIC.as_slice()), sealed.strip_prefix(VAULT_MAGIC_V1.as_slice())) {
         (Some(rest), _) => (rest, true),
         (None, Some(rest)) => (rest, false),
@@ -378,7 +390,7 @@ fn open_item(vsk: &VaultSecretKey, sealed: &[u8], name: &str, version: u64) -> R
 /// password or the recovery key.
 #[derive(Clone)]
 pub struct LockRow {
-    vpk: [u8; 32],
+    pub(super) vpk: [u8; 32],
     pw_wrapped: Vec<u8>,
     pw_salt: Vec<u8>,
     kdf: KdfParams,
@@ -555,7 +567,7 @@ fn burn_setup_links(conn: &Connection) -> Result<(), String> {
 }
 
 /// The vault's public key, when a password is on.
-fn vpk_of(conn: &Connection) -> Result<Option<[u8; 32]>, String> {
+pub(super) fn vpk_of(conn: &Connection) -> Result<Option<[u8; 32]>, String> {
     let row: Option<Vec<u8>> = conn.query_row("SELECT vpk FROM vault_lock WHERE id = 1", [], |row| row.get(0)).optional().map_err(|err| format!("keys.db: {err}"))?;
     row.map(|bytes| bytes.try_into().map_err(|_| "keys.db: the vault's public key is not 32 bytes: refused".to_owned())).transpose()
 }
@@ -563,7 +575,7 @@ fn vpk_of(conn: &Connection) -> Result<Option<[u8; 32]>, String> {
 /// Whether the secret under `name`, holding `value`, is one the hub keeps
 /// for itself (`way_in::hub_keeps`, read inside a transaction): never
 /// locked by the Vault password.
-fn hub_keeps_in(conn: &Connection, name: &str, value: &str) -> Result<bool, String> {
+pub(super) fn hub_keeps_in(conn: &Connection, name: &str, value: &str) -> Result<bool, String> {
     if crate::way_in::hub_reserved_name(name) || crate::signed_in::Held::is_held(value) {
         return Ok(true);
     }
@@ -577,18 +589,6 @@ fn hub_keeps_in(conn: &Connection, name: &str, value: &str) -> Result<bool, Stri
 pub(crate) fn named_as_a_lease(name: &str) -> bool {
     let prefix = crate::integrations::vault_lease::JOB_LEASE_PREFIX;
     name.trim().get(..prefix.len()).is_some_and(|head| head.eq_ignore_ascii_case(prefix))
-}
-
-/// A secret's row exactly as it is kept, sealed: put back whole when a
-/// change over it is refused, without ever opening it.
-pub(crate) struct SealedRow {
-    value: Vec<u8>,
-    version: i64,
-    set_at: Millis,
-    vault_sealed: bool,
-    /// The vault's public key as the row was read: a locked one opens with
-    /// that vault key alone.
-    vpk: Option<Vec<u8>>,
 }
 
 impl Keys {
@@ -701,7 +701,7 @@ impl Keys {
         self.opened(&sealed, name, version, locked.then_some(vsk)).map(|value| Some((value, version)))
     }
 
-    fn opened(&self, sealed: &[u8], name: &str, version: u64, vsk: Option<&VaultSecretKey>) -> Result<Zeroizing<String>, String> {
+    pub(super) fn opened(&self, sealed: &[u8], name: &str, version: u64, vsk: Option<&VaultSecretKey>) -> Result<Zeroizing<String>, String> {
         let failed = |err: String| format!("keys.db: secret `{name}`: {err}");
         let mut plain = Zeroizing::new(self.kek.open(sealed, &seal::secret_aad(name, version)).map_err(failed)?);
         if let Some(vsk) = vsk {
@@ -728,7 +728,15 @@ impl Keys {
         if vpk_of(&tx)?.is_some() {
             return Err(ALREADY_ON.into());
         }
-        let (names, exempt) = self.lock_rows(&tx, &lock.vpk, infra, None)?;
+        // An earlier version still sealed to a vault's key, with no password
+        // on: a hub from before they were kept turned that one off, and left
+        // it. Its key is gone, so nothing opens it, and it would stop this
+        // password from ever being turned off (AVW-1).
+        let lost = super::authored::drop_locked_history(&tx)?;
+        if lost > 0 {
+            eprintln!("pill-hub: {lost} earlier versions of agents' secrets were sealed to a Vault password that is gone, and were let go");
+        }
+        let (names, exempt, _) = self.lock_rows(&tx, &lock.vpk, infra, None)?;
         let lock_gen = lock.write(&tx)?;
         burn_setup_links(&tx)?;
         owe_notice(&tx, "on", lock_gen, lock.enabled_at, &format!("The Vault password was set {}", from.said()), NOT_SHOWN)?;
@@ -747,8 +755,9 @@ impl Keys {
     /// Seals each vault item not locked yet to `vpk`, at its same version:
     /// all of them, or only those last set before `before`. Their names, and
     /// how many of the owner's own were left out: as `infra`, or by a name
-    /// reserved since ([`named_as_a_lease`]).
-    fn lock_rows(&self, tx: &Connection, vpk: &[u8; 32], infra: &HashSet<String>, before: Option<Millis>) -> Result<(Vec<String>, u32), String> {
+    /// reserved since ([`named_as_a_lease`]). Last, how many earlier versions
+    /// were sealed.
+    fn lock_rows(&self, tx: &Connection, vpk: &[u8; 32], infra: &HashSet<String>, before: Option<Millis>) -> Result<(Vec<String>, u32, u32), String> {
         let rows: Vec<(String, Result<Vec<u8>, String>, u64)> = {
             let mut stmt = tx.prepare("SELECT name, value, version FROM secret WHERE vault_sealed = 0 AND (?1 IS NULL OR set_at < ?1) ORDER BY name").map_err(|err| format!("keys.db: {err}"))?;
             let rows = stmt
@@ -794,7 +803,9 @@ impl Keys {
             Self::note_held(tx, &name, &value)?;
             locked.push(name);
         }
-        Ok((locked, exempt))
+        // Every earlier version of a locked item is locked with it (AVW-1).
+        let earlier = self.lock_history(tx, vpk, None)?;
+        Ok((locked, exempt, earlier))
     }
 
     /// Locks the vault items kept outside the lock with nothing of the
@@ -805,12 +816,12 @@ impl Keys {
         let _ = conn.pragma_update(None, "secure_delete", "ON");
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|err| format!("keys.db: {err}"))?;
         let Some(vpk) = vpk_of(&tx)? else { return Ok(0) };
-        let (names, _) = self.lock_rows(&tx, &vpk, infra, Some(before))?;
-        if !names.is_empty() {
+        let (names, _, earlier) = self.lock_rows(&tx, &vpk, infra, Some(before))?;
+        if !names.is_empty() || earlier > 0 {
             backups_behind(&tx)?;
         }
         tx.commit().map_err(|err| format!("keys.db: {err}"))?;
-        if !names.is_empty() {
+        if !names.is_empty() || earlier > 0 {
             scrub(&conn);
         }
         drop(conn);
@@ -824,12 +835,14 @@ impl Keys {
     /// Writes the lock rewrapped ([`LockRow::rewrap`]) over the one it was
     /// made from, every item sealed anew where the vault's key is another
     /// (`vsk`: the one before, which opens them), and ends every unlock in
-    /// the same step. Refused when that one changed, or went, meanwhile.
+    /// the same step. Refused when that one changed, or went, meanwhile, or
+    /// `vsk` is not the key the file locks to now: nothing is sealed anew
+    /// before both are known.
     pub(crate) fn vault_lock_change(&self, was: &LockRow, next: &LockRow, vsk: &VaultSecretKey) -> Result<i64, String> {
         let mut conn = self.conn();
         let _ = conn.pragma_update(None, "secure_delete", "ON");
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|err| format!("keys.db: {err}"))?;
-        if generation_of(&tx)? != Some(was.lock_gen) {
+        if generation_of(&tx)? != Some(was.lock_gen) || vpk_of(&tx)? != Some(vsk.public()) || was.vpk != vsk.public() {
             return Err(LOCK_CHANGED.into());
         }
         if next.vpk != was.vpk {
@@ -838,6 +851,8 @@ impl Keys {
                 let outer = self.kek.seal(&seal_item(&next.vpk, value.as_bytes(), &name, version)?, &seal::secret_aad(&name, version))?;
                 tx.execute("UPDATE secret SET value = ?1 WHERE name = ?2 AND version = ?3", params![outer, name, version as i64]).map_err(|err| format!("keys.db: {err}"))?;
             }
+            // And every earlier version of them (AVW-1).
+            self.rekey_history(&tx, vsk, Some(&next.vpk))?;
         }
         let lock_gen = next.write(&tx)?;
         burn_setup_links(&tx)?;
@@ -879,6 +894,7 @@ impl Keys {
             tx.execute("UPDATE secret SET value = ?1, vault_sealed = 0 WHERE name = ?2 AND version = ?3", params![outer, name, version as i64]).map_err(|err| format!("keys.db: {err}"))?;
             names.push(name);
         }
+        self.rekey_history(&tx, vsk, None)?;
         tx.execute("DELETE FROM vault_lock", []).map_err(|err| format!("keys.db: {err}"))?;
         burn_setup_links(&tx)?;
         sweep_fresh(&tx);
@@ -938,38 +954,10 @@ impl Keys {
         self.conn().query_row("SELECT wrong FROM vault_tries WHERE id = 1", [], |row| row.get(0)).optional().unwrap().unwrap_or(0)
     }
 
-    /// The row under `name` as it is kept, sealed. None when none is.
-    pub(crate) fn sealed_row(&self, name: &str) -> Result<Option<SealedRow>, String> {
-        self.conn()
-            .query_row("SELECT value, version, set_at, vault_sealed, (SELECT vpk FROM vault_lock WHERE id = 1) FROM secret WHERE name = ?1", [name], |row| {
-                Ok(SealedRow { value: row.get(0)?, version: row.get(1)?, set_at: row.get(2)?, vault_sealed: row.get::<_, i64>(3)? != 0, vpk: row.get(4)? })
-            })
-            .optional()
-            .map_err(|err| format!("keys.db: {err}"))
-    }
-
-    /// Puts a row back as it was. Its version is its own, which its seal is
-    /// bound to: the next one kept is still newer than any before. Refused,
-    /// what is kept now left as it is, where the vault's key is no longer the
-    /// one it was locked to: nothing would ever open it, nor could the
-    /// password be turned off over it. ([`Keys::vault_rekey`] keeps that from
-    /// coming to pass.)
-    pub(crate) fn put_sealed_row_back(&self, name: &str, row: &SealedRow) -> Result<(), String> {
-        let mut conn = self.conn();
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|err| format!("keys.db: {err}"))?;
-        if row.vault_sealed && vpk_of(&tx)?.map(|vpk| vpk.to_vec()) != row.vpk {
-            return Err(LOCK_CHANGED.into());
-        }
-        tx.execute(
-                "INSERT INTO secret (name, value, version, set_at, vault_sealed) VALUES (?1, ?2, ?3, ?4, ?5) \
-                 ON CONFLICT(name) DO UPDATE SET value = excluded.value, version = excluded.version, set_at = excluded.set_at, vault_sealed = excluded.vault_sealed",
-                params![name, row.value, row.version, row.set_at, i64::from(row.vault_sealed)],
-            )
-            .map_err(|err| format!("keys.db: {err}"))?;
-        tx.commit().map_err(|err| format!("keys.db: {err}"))?;
-        drop(conn);
-        self.secret_changed(name);
-        Ok(())
+    /// The value under `name` as it is kept, sealed. None when none is.
+    #[cfg(test)]
+    pub(crate) fn sealed_row(&self, name: &str) -> Option<Vec<u8>> {
+        self.conn().query_row("SELECT value FROM secret WHERE name = ?1", [name], |row| row.get(0)).optional().unwrap()
     }
 
     /// Counts one try of the Vault password (or its recovery key) as wrong
@@ -1074,7 +1062,7 @@ fn sealed_rows(conn: &Connection) -> Result<Vec<(String, Vec<u8>, u64)>, String>
 
 /// Notes that `backups/` holds an item as it was before it was locked, so
 /// the next look ([`refresh_backups`]) brings it up to the lock again.
-fn backups_behind(conn: &Connection) -> Result<(), String> {
+pub(super) fn backups_behind(conn: &Connection) -> Result<(), String> {
     conn.execute("DELETE FROM meta WHERE name = ?1", [BACKUPS]).map(|_| ()).map_err(|err| format!("keys.db: {err}"))
 }
 
@@ -1388,9 +1376,8 @@ mod tests {
         let keys = opened(&dir);
         keys.put_typed_secret("A", "one", 1, None, &typed(SecretKind::ApiKey), false).unwrap();
         let (_, vsk, ..) = lock(&keys, &[]);
-        let row = keys.sealed_row("A").unwrap().unwrap();
-        keys.put_typed_secret("A", "two", 2, None, &typed(SecretKind::ApiKey), false).unwrap();
-        keys.put_sealed_row_back("A", &row).unwrap();
+        let before = keys.put_typed_secret_over("A", "two", 2, None, &typed(SecretKind::ApiKey), false, None).unwrap().unwrap();
+        assert!(keys.undo_write("A", &before).unwrap());
         assert_eq!(keys.open_vault_secret("A", &vsk).unwrap().unwrap(), (Zeroizing::new("one".to_owned()), 1));
         assert_eq!(keys.put_typed_secret("A", "three", 3, None, &typed(SecretKind::ApiKey), false).unwrap(), Some(3), "the next is newer than any before");
     }
@@ -1470,6 +1457,36 @@ mod tests {
         assert_eq!(keys.open_vault_secret("C", &now).unwrap().unwrap().0.as_str(), "value-c");
     }
 
+    /// A change goes by the key the file locks to as it is written, not the
+    /// one the lock was read with: where the two are not the same (the file
+    /// written over beside the hub), nothing is sealed anew, neither an item
+    /// nor an earlier version, whether or not the vault's key is to change.
+    #[test]
+    fn a_change_over_another_vault_key_than_the_files_is_refused() {
+        let dir = scratch("rekey-another");
+        let keys = opened(&dir);
+        keys.put_typed_secret("A", "one", 1, None, &typed(SecretKind::ApiKey), false).unwrap();
+        let (row, key, ..) = lock(&keys, &[]);
+        let another = VaultSecretKey::random().unwrap();
+        let write = |vpk: [u8; 32]| assert_eq!(keys.conn().execute("UPDATE vault_lock SET vpk = ?1", [vpk.to_vec()]).unwrap(), 1);
+        write(another.public());
+        let was = (keys.sealed_row("A"), keys.vault_lock_row().unwrap().unwrap());
+        assert_eq!(was.1.lock_gen, row.lock_gen, "the premise: the lock is the same one, by its number");
+        for rotate in [false, true] {
+            let (next, _) = row.rewrap(&key, "another password", rotate, 20).unwrap();
+            for vsk in [&key, &another] {
+                assert_eq!(keys.vault_lock_change(&row, &next, vsk).unwrap_err(), LOCK_CHANGED, "rotate: {rotate}");
+            }
+        }
+        assert!(keys.sealed_row("A") == was.0 && keys.vault_lock_row().unwrap().unwrap().vpk == was.1.vpk, "nothing written");
+        // As it was, the same change is made.
+        write(row.vpk);
+        let (next, _) = row.rewrap(&key, "another password", true, 20).unwrap();
+        keys.vault_lock_change(&row, &next, &key).unwrap();
+        let now = keys.vault_lock_row().unwrap().unwrap().open(&pw("another password")).unwrap();
+        assert_eq!(keys.open_vault_secret("A", &now).unwrap().unwrap().0.as_str(), "one");
+    }
+
     /// Review 1 P2-1: a key the vault had before opens nothing and says so as
     /// locked, never as damaged; and a row read under it is not put back over
     /// what is kept now, where nothing would ever open it.
@@ -1479,36 +1496,34 @@ mod tests {
         let keys = opened(&dir);
         keys.put_typed_secret("A", "one", 1, None, &typed(SecretKind::ApiKey), false).unwrap();
         let (row, old, ..) = lock(&keys, &[]);
-        let held = keys.sealed_row("A").unwrap().unwrap();
+        let held = keys.put_typed_secret_over("A", "two", 15, None, &typed(SecretKind::ApiKey), false, None).unwrap().unwrap();
         // The password alone changed: the vault's key is the same one.
         let (next, _) = row.rewrap(&old, "another password", false, 20).unwrap();
         keys.vault_lock_change(&row, &next, &old).unwrap();
-        keys.put_typed_secret("A", "two", 21, None, &typed(SecretKind::ApiKey), false).unwrap();
-        keys.put_sealed_row_back("A", &held).unwrap();
+        assert!(keys.undo_write("A", &held).unwrap());
         assert_eq!(keys.secret_for_upkeep("A", Some(&old)).unwrap().unwrap().as_str(), "one");
 
         // A new recovery key: another one.
+        let held = keys.put_typed_secret_over("A", "three", 25, None, &typed(SecretKind::ApiKey), false, None).unwrap().unwrap();
         let row = keys.vault_lock_row().unwrap().unwrap();
         let (next, _) = row.rewrap(&old, "a third password", true, 30).unwrap();
         keys.vault_lock_change(&row, &next, &old).unwrap();
         for why in [keys.open_vault_secret("A", &old).unwrap_err(), keys.secret_for_upkeep("A", Some(&old)).unwrap_err()] {
             assert!(is_vault_locked_err(&why), "{why}");
         }
-        keys.put_typed_secret("A", "three", 31, None, &typed(SecretKind::ApiKey), false).unwrap();
-        assert_eq!(keys.put_sealed_row_back("A", &held).unwrap_err(), LOCK_CHANGED);
+        assert_eq!(keys.undo_write("A", &held).unwrap_err(), LOCK_CHANGED);
         let now = keys.vault_lock_row().unwrap().unwrap();
         let vsk = now.open(&pw("a third password")).unwrap();
         assert_eq!(keys.secret_for_upkeep("A", Some(&vsk)).unwrap().unwrap().as_str(), "three", "what is kept stands");
         // Turned off, it is refused too, and the lock can be let go.
-        let held = keys.sealed_row("A").unwrap().unwrap();
+        let held = keys.put_typed_secret_over("A", "four", 35, None, &typed(SecretKind::ApiKey), false, None).unwrap().unwrap();
         keys.vault_lock_disable(&now, &vsk, 40).unwrap();
-        assert_eq!(keys.put_sealed_row_back("A", &held).unwrap_err(), LOCK_CHANGED);
-        assert_eq!(keys.secret("A").unwrap().0, "three");
+        assert_eq!(keys.undo_write("A", &held).unwrap_err(), LOCK_CHANGED);
+        assert_eq!(keys.secret("A").unwrap().0, "four");
         // One read while there is no lock is no locked row: put back as ever.
-        let held = keys.sealed_row("A").unwrap().unwrap();
-        keys.put_typed_secret("A", "four", 41, None, &typed(SecretKind::ApiKey), false).unwrap();
-        keys.put_sealed_row_back("A", &held).unwrap();
-        assert_eq!(keys.secret("A").unwrap().0, "three");
+        let held = keys.put_typed_secret_over("A", "five", 41, None, &typed(SecretKind::ApiKey), false, None).unwrap().unwrap();
+        assert!(keys.undo_write("A", &held).unwrap());
+        assert_eq!(keys.secret("A").unwrap().0, "four");
     }
 
     /// Review 1 Minors 1 to 3: an item locked after the backups were brought
@@ -1524,7 +1539,7 @@ mod tests {
         }
         let snap = pill_watchdog::snapshot(&dir, "0.2.0").unwrap();
         lock(&keys, &["STRAY", "SAVED", "GIT_KEY"]);
-        let sealed = |name: &str| keys.sealed_row(name).unwrap().unwrap().value;
+        let sealed = |name: &str| keys.sealed_row(name).unwrap();
         let (stray, saved, git) = (sealed("STRAY"), sealed("SAVED"), sealed("GIT_KEY"));
         let holds = |what: &[u8]| std::fs::read(snap.join("keys.db")).unwrap().windows(48).any(|w| w == &what[..48]);
         assert!(!keys.vault_backups_refreshed().unwrap() && holds(&stray) && holds(&saved) && holds(&git), "the premise");
@@ -1551,7 +1566,7 @@ mod tests {
         let dir = scratch("backups");
         let keys = opened(&dir);
         keys.put_typed_secret("A", &format!("value-a-{}", "x".repeat(200)), 1, None, &typed(SecretKind::ApiKey), false).unwrap();
-        let before = keys.sealed_row("A").unwrap().unwrap().value;
+        let before = keys.sealed_row("A").unwrap();
         let snap = pill_watchdog::snapshot(&dir, "0.2.0").unwrap();
         let left = dir.join("backups/failed-0.1.0-7");
         std::fs::create_dir_all(&left).unwrap();
@@ -1636,18 +1651,7 @@ mod tests {
         assert_eq!(keys.open_vault_secret("CARD", &vsk).unwrap().unwrap().0.as_str(), "4242");
         let (next, _) = row.rewrap(&vsk, "another password", true, 20).unwrap();
         keys.vault_lock_change(&row, &next, &vsk).unwrap();
-        assert!(keys.sealed_row("CARD").unwrap().unwrap().value.len() > 256);
-    }
-
-    /// `seal_item` as it was before what it seals was padded.
-    fn seal_item_v1(vpk: &[u8; 32], plain: &[u8], name: &str, version: u64) -> Vec<u8> {
-        let ephemeral = StaticSecret::from([7; 32]);
-        let public = PublicKey::from(&ephemeral).to_bytes();
-        let shared = ephemeral.diffie_hellman(&PublicKey::from(*vpk));
-        let key = item_key(shared.as_bytes(), &public, vpk).unwrap();
-        let aad = format!("pill:secret:v2:vault:{name}:{version}");
-        let sealed = XChaCha20Poly1305::new((&*key).into()).encrypt(XNonce::from_slice(&[9; NONCE]), Payload { msg: plain, aad: aad.as_bytes() }).unwrap();
-        [b"PVE1".as_slice(), &public, &[9; NONCE], &sealed].concat()
+        assert!(keys.sealed_row("CARD").unwrap().len() > 256);
     }
 
     /// Each password set or changed is another lock: what one opened does
@@ -1708,12 +1712,12 @@ mod tests {
         let dir = scratch("at-rest");
         let keys = opened(&dir);
         keys.put_typed_secret("GONE", "dropped-before", 1, None, &typed(SecretKind::ApiKey), false).unwrap();
-        let mut before: Vec<Vec<u8>> = vec![keys.sealed_row("GONE").unwrap().unwrap().value];
+        let mut before: Vec<Vec<u8>> = vec![keys.sealed_row("GONE").unwrap()];
         keys.drop_secret("GONE").unwrap();
         for i in 0..40 {
             let name = format!("ITEM_{i}");
             keys.put_typed_secret(&name, &format!("value-{i}-{}", "x".repeat(200)), 1, None, &typed(SecretKind::ApiKey), false).unwrap();
-            before.push(keys.sealed_row(&name).unwrap().unwrap().value);
+            before.push(keys.sealed_row(&name).unwrap());
         }
         let (row, vsk, recovery, _) = lock(&keys, &[]);
         let in_files = |what: &[u8]| {

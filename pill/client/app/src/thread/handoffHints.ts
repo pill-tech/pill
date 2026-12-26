@@ -7,6 +7,8 @@ import { harnessId } from "../settings/harnessAuth";
 import { harnessLabel } from "./modelHarnesses";
 import { effortWord, harnessApplies, pickedSpeed, rowName, speedBolts, speedWord } from "../kit/modelPick";
 import type { HandoffEndOf, HandoffTurn } from "./blocks";
+import { canRunOn } from "./startOn";
+import type { RunsBy } from "./startOn";
 
 /** A harness, a model and an effort, each possibly unknown, and the speed (left out or none: Standard). */
 export interface Target {
@@ -14,6 +16,8 @@ export interface Target {
   model: string | null;
   effort: string | null;
   speed?: string | null;
+  /** The source, for a harness on several (OpenCode, Pi). The wire's `ExecutionTarget` has none: `sourceWaits`. */
+  source?: string | null;
 }
 
 /** The wire's `ExecutionTarget`: each half left out where it says nothing. */
@@ -35,9 +39,9 @@ export function sameHarness(a: string | null | undefined, b: string | null | und
 
 const sameWord = (a: string | null, b: string | null) => (a ?? "").toLowerCase() === (b ?? "").toLowerCase();
 
-/** Whether two targets run the same harness, model, effort and speed (Standard by any name is none). */
+/** Whether two targets run the same harness, model, effort, speed (Standard by any name is none) and source. */
 export function sameTarget(a: Target, b: Target): boolean {
-  return sameHarness(a.harness, b.harness) && sameWord(a.model, b.model) && sameWord(a.effort, b.effort) && pickedSpeed(a.speed) === pickedSpeed(b.speed);
+  return (a.source || null) === (b.source || null) && sameHarness(a.harness, b.harness) && sameWord(a.model, b.model) && sameWord(a.effort, b.effort) && pickedSpeed(a.speed) === pickedSpeed(b.speed);
 }
 
 /** A queued message's `execution_target`, as the hub keeps it; null when it names nothing. */
@@ -69,6 +73,8 @@ export function applied(prev: Target, t: ExecutionTarget | null): Target {
   const speed = t.speed !== undefined ? pickedSpeed(t.speed) : kept;
   const out: Target = { harness: t.harness ?? prev.harness, model, effort };
   if (speed) out.speed = speed;
+  // As the hub's: a source goes with the model and harness it was picked for.
+  if (prev.source && !modelMoved && sameHarness(out.harness, prev.harness)) out.source = prev.source;
   return out;
 }
 
@@ -113,9 +119,31 @@ export function stampOf(staged: Target | null, running: Target, tail: Target): E
   return out.harness || out.model || out.effort !== undefined || out.speed !== undefined ? out : null;
 }
 
+/**
+ * Whether a pick staged under a running turn names a source a queued message cannot carry (`ExecutionTarget` has none):
+ * it takes hold once the turn and its queue are done, and the composer says so.
+ */
+export const sourceWaits = (staged: Target | null, running: Target): boolean => !!staged?.source && (staged.source !== (running.source || null) || !sameWord(staged.model, running.model) || !sameHarness(staged.harness, running.harness));
+
 /** Whether a message to `staged` may go into the turn running on `running` now (steered): only the same target. */
 export function steersInto(staged: Target | null, running: Target): boolean {
   return !staged || sameTarget(staged, running);
+}
+
+/** What is pressed: Send (given to the running turn where it can be), or Queue (always a turn of its own). */
+export type SendHow = "send" | "queue";
+
+/**
+ * Whether a message sent now has something to run on (`canRunOn`), by where it goes. Given to the turn that `running`
+ * says runs: it does. Else its own turn runs on what is `staged` for it, or with nothing staged where the queue before it
+ * leaves the thread (`tail`). Another model or harness than the thread's is one picked for it, and stands by itself; the
+ * same one is judged as the thread's own, by its role and the Assistant's model it may follow (`by`).
+ */
+export function sendRuns(how: SendHow, o: { running: boolean; staged: Target | null; thread: Target; tail: Target; by: Omit<RunsBy, "own"> }): boolean {
+  if (how === "send" && o.running && steersInto(o.staged, o.thread)) return true;
+  const to = o.staged ?? o.tail;
+  if (sameWord(to.model, o.thread.model) && sameHarness(to.harness, o.thread.harness)) return canRunOn({ ...o.by, own: o.thread });
+  return canRunOn({ ...o.by, own: to, assistant: null });
 }
 
 /** `128K`, `1M`, `240K`: a token count as the seam says it. */

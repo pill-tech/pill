@@ -206,5 +206,30 @@ test(`in ${BROWSER}: a turn says it is pointed at or holds the focus exactly whi
     await same("all gone, then a new one", ["t50"]);
   });
 
+  await t.test("a turn drawn while another's resize is being told: no ResizeObserver loop, and its size is watched", async () => {
+    await fresh();
+    await at("t1");
+    await same("before", ["t1"]);
+    const loops = await page.evaluate(async () => {
+      const said = [], first = document.querySelector("#t0"), frames = () => new Promise((r) => setTimeout(r, 300));
+      addEventListener("error", (e) => /ResizeObserver loop/.test(e.message) && said.push(e.message));
+      let on = false;
+      new ResizeObserver(() => on && ((on = false), T.turn(91))).observe(first);
+      await frames();
+      on = true;
+      first.querySelector(".card").style.height = "10px";
+      await frames();
+      return { said, drawn: !!document.querySelector("#t91") };
+    });
+    assert.deepEqual(loops, { said: [], drawn: true });
+    // The new turn put first and grown under the pointer at rest: heard by its size alone.
+    await page.evaluate(() => { T.list.prepend(document.querySelector("#t91")); T.list.scrollTop = 0; });
+    await page.waitForTimeout(SETTLED);
+    await page.evaluate(() => void (document.querySelector("#t91 .card").style.height = "600px"));
+    await same("grown under the pointer", ["t91"]);
+    await out();
+    await same("off them", []);
+  });
+
   assert.deepEqual(errors, [], "no error in the page");
 });

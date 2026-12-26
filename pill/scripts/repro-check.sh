@@ -20,7 +20,7 @@ export SOURCE_DATE_EPOCH
 if ! command -v cargo >/dev/null 2>&1 && [ -f "$HOME/.cargo/env" ]; then . "$HOME/.cargo/env"; fi
 if ! command -v cargo >/dev/null 2>&1; then
   echo "repro-check: installing rustup (no cargo on this machine)" >&2
-  curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal >&2
+  RUSTUP_TOOLCHAIN="$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$repo/rust-toolchain.toml")" bash "$here/ci/setup-rust.sh" --own-rustup >&2
   . "$HOME/.cargo/env"
 fi
 

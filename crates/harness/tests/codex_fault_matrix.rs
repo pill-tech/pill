@@ -67,6 +67,7 @@ fn request(prompt: &str, cwd: &Path) -> RunRequest {
     RunRequest {
         mcp: None,
         prompt: prompt.into(),
+        prompt_prefix: None,
         harness: None,
         model: Some("gpt-6.1-terra".into()),
         reasoning: None,

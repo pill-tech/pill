@@ -3,7 +3,7 @@
   "id": "dev.pill.vercel",
   "name": "Vercel",
   "aliases": ["Next.js hosting"],
-  "version": "0.2.1",
+  "version": "0.3.0",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -124,6 +124,111 @@
     "login_args": ["login"],
     "test_args": ["whoami", "--json"]
   },
+  "triggers_policy": "enabled",
+  "triggers": [
+    {
+      "kind": "poll",
+      "id": "deploys.failed",
+      "name": "Deploy failed",
+      "description": "A deployment ended in an error, in one project or in any of the team's. It reads the newest 100 failed ones.",
+      "command_args": ["list", "{param:project}", "--json", "--status", "ERROR", "--limit", "100"],
+      "poll_interval_secs": 60,
+      "cursor_field": "createdAt",
+      "dedupe_key": "id",
+      "items_path": "deployments",
+      "order": "newest_first",
+      "params": {
+        "project": {
+          "type": "string",
+          "description": "Only this project, by its name or its prj_ id. Left out: every project of the signed-in team.",
+          "pattern": "[A-Za-z0-9_][A-Za-z0-9_-]*",
+          "max_len": 100
+        }
+      },
+      "filter_fields": ["name", "target", "creator.username"],
+      "event_schema": {
+        "type": "object",
+        "required": ["id", "name", "state", "createdAt"],
+        "properties": {
+          "id": { "type": "string" },
+          "url": { "type": "string", "description": "Its address, without https://." },
+          "name": { "type": "string", "description": "The project's name." },
+          "state": { "type": "string", "description": "QUEUED, INITIALIZING, BUILDING, READY, ERROR, CANCELED or BLOCKED." },
+          "target": { "type": ["string", "null"], "description": "production, or null for a preview." },
+          "createdAt": { "type": "integer", "description": "In ms since the epoch." },
+          "buildingAt": { "type": "integer" },
+          "ready": { "type": "integer" },
+          "creator": {
+            "type": "object",
+            "properties": {
+              "uid": { "type": "string" },
+              "username": { "type": "string" },
+              "type": { "type": "string" }
+            }
+          },
+          "meta": { "type": "object", "description": "What the deployment was made with, such as its commit." }
+        }
+      },
+      "filter_script_supported": true
+    },
+    {
+      "kind": "poll",
+      "id": "deploys.status_changed",
+      "name": "Deploy status changed",
+      "description": "A deployment is queued, builds, is ready, fails or is canceled, in one project or in any of the team's. It watches the newest 50.",
+      "command_args": ["list", "{param:project}", "--json", "--limit", "50"],
+      "poll_interval_secs": 30,
+      "dedupe_key": "id",
+      "items_path": "deployments",
+      "params": {
+        "project": {
+          "type": "string",
+          "description": "Only this project, by its name or its prj_ id. Left out: every project of the signed-in team.",
+          "pattern": "[A-Za-z0-9_][A-Za-z0-9_-]*",
+          "max_len": 100
+        }
+      },
+      "diff_fields": ["state"],
+      "filter_fields": ["change", "changed_fields", "current.state", "previous.state", "snapshot.id", "snapshot.name", "snapshot.target", "snapshot.creator.username"],
+      "event_schema": {
+        "type": "object",
+        "required": ["previous", "current", "changed_fields", "snapshot"],
+        "properties": {
+          "change": { "enum": ["added", "changed", "removed"], "description": "What happened to it." },
+          "previous": { "type": ["object", "null"], "description": "The watched fields before; null for one that was not listed." },
+          "current": { "type": ["object", "null"], "description": "The watched fields now; null for one no longer listed." },
+          "changed_fields": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "snapshot": {
+            "type": ["object", "null"],
+            "description": "All of it now; null for one no longer listed.",
+            "properties": {
+              "id": { "type": "string" },
+              "url": { "type": "string", "description": "Its address, without https://." },
+              "name": { "type": "string", "description": "The project's name." },
+              "state": { "type": "string", "description": "QUEUED, INITIALIZING, BUILDING, READY, ERROR, CANCELED or BLOCKED." },
+              "target": { "type": ["string", "null"], "description": "production, or null for a preview." },
+              "createdAt": { "type": "integer", "description": "In ms since the epoch." },
+              "buildingAt": { "type": "integer" },
+              "ready": { "type": "integer" },
+              "creator": {
+                "type": "object",
+                "properties": {
+                  "uid": { "type": "string" },
+                  "username": { "type": "string" },
+                  "type": { "type": "string" }
+                }
+              },
+              "meta": { "type": "object", "description": "What the deployment was made with, such as its commit." }
+            }
+          }
+        }
+      },
+      "filter_script_supported": true
+    }
+  ],
   "agent_hints": {
     "summary_line": "Vercel CLI: list and inspect deployments, read logs, manage env vars, domains, DNS, promote or roll back.",
     "recommend_when": "Use for web apps on Vercel: list and inspect deployments, read build and runtime logs, manage env vars, domains and DNS, promote or roll back a deployment. Not for Netlify, Fly.io or Railway.",

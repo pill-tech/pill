@@ -265,7 +265,8 @@ test("Version history in the bar: pressed on a desktop, an older revision opened
     assert.ok(!m.rows.some((r) => r.text.startsWith("Back to latest")), "on the latest, no way back to it");
     assert.equal(m.inside, true, J(m));
     assert.notEqual(m.maxH, "none");
-    assert.ok(m.rows.every((r) => r.h >= 28 && r.h <= 40), `a mouse's compact rows: ${J(m.rows)}`);
+    // A revision's row holds two lines (its number, and what it changed); every other row one.
+    assert.ok(m.rows.every((r) => r.h >= 28 && r.h <= (r.role === "menuitemradio" ? 52 : 40)), `a mouse's compact rows: ${J(m.rows)}`);
 
     // One press opens Rev 1: the chip says so, the address carries it, and the list offers the way back.
     await pressRow(app, m.rows.findIndex((r) => r.role === "menuitemradio" && r.seq === "Rev 1"));

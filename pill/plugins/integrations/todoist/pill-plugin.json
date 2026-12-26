@@ -68,6 +68,10 @@
   },
   "auth": {
     "flow": "remote_mcp_oauth",
+    "permissions": {
+      "read_only": ["Read tasks and due dates", "Read projects, labels and filters"],
+      "standard": ["Read tasks, projects, labels and filters", "Add, complete, move and reschedule tasks", "Create and change projects and labels"]
+    },
     "remote_mcp_oauth": {
       "scopes": {
         "read_only": [

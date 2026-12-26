@@ -91,6 +91,11 @@ pub struct ChannelSteer {
     /// whatever turn the thread runs by then ([`SteerFolded::from_routine`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routine: Option<pill_proto::RoutineId>,
+    /// It was sent with the hub's local key alone while a device was paired,
+    /// as its event said (`local_key`, [`QueuedMessage::local_key`]): kept
+    /// when it misses its turn, so folded back it is no more than it was.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local_key: bool,
     /// Whether `thread.send_attached` wrote it, as its event said
     /// (`attached`, [`QueuedMessage::attached`]): None from an older record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -116,6 +121,7 @@ impl ChannelSteer {
             // Made safe as the record keeps it: a stranger's own words.
             via_from_name: field("via_from_name").as_str().map(|name| pill_proto::untrusted(name, pill_proto::GROUP_MEMBER_NAME_MOST)).filter(|name| !name.is_empty()),
             routine: Self::routine_of(detail),
+            local_key: detail.get("local_key").and_then(serde_json::Value::as_bool).unwrap_or(false),
             attached: detail.get("attached").and_then(serde_json::Value::as_bool),
         }
     }
@@ -157,19 +163,22 @@ impl ChannelSteer {
             job_ended: Vec::new(),
             execution_target: None,
             directed_by: None,
+            local_key: self.local_key,
             attached: self.attached,
         }
     }
 }
 
 /// A carry-on (`again`) a routine's folded steer joins is that run's
-/// (invariant 9), as the record keeps a joined message's mark
-/// (`keep_routine_mark`), so the record is told so if it is put back
+/// (invariant 9), and one sent with the hub's local key alone stays so
+/// ([`QueuedMessage::local_key`]), as the record keeps a joined message's
+/// marks (`keep_routine_mark`), so the record is told so if it is put back
 /// ([`Runner::keep_carry_on`]).
 pub(super) fn keep_routine(message: &mut QueuedMessage, channel: &ChannelSteer) {
     if message.from_routine.is_none() {
         message.from_routine = channel.routine.clone();
     }
+    message.local_key |= channel.local_key;
 }
 
 /// A durable steer whose turn was gone before it reached it: its words,
@@ -393,6 +402,8 @@ pub(super) fn fold_runs(steers: Vec<Late>, at: Millis) -> Vec<FoldRun> {
         if run.channel.routine.is_none() {
             run.channel.routine = late.channel.routine;
         }
+        // Nor does it take away that one was sent with the local key alone.
+        run.channel.local_key |= late.channel.local_key;
         // Whether `thread.send_attached` wrote it: one steer alone keeps
         // what it was; several joined are so only when each was, else their
         // words are read as typed (fail closed).
@@ -2091,6 +2102,7 @@ impl Runner {
                 via_parts: channel.via_parts,
                 via_from_name: channel.via_from_name,
                 from_routine: channel.routine,
+                local_key: channel.local_key,
                 attached: channel.attached,
             });
             // Queued (its event asks for the thread's turn), or the thread

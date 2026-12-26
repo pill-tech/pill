@@ -239,7 +239,7 @@ fn new_project(name: &str, hive: Option<RoleModel>, workhorse: Option<RoleModel>
 }
 
 fn sol(speed: Option<&str>) -> RoleModel {
-    RoleModel { model: "gpt-6-sol".into(), harness: Some("codex".into()), effort: None, speed: speed.map(str::to_owned) }
+    RoleModel { model: "gpt-6-sol".into(), harness: Some("codex".into()), effort: None, speed: speed.map(str::to_owned), source: None }
 }
 
 fn project_role(w: &World, name: &str, kind: ProjectRole) -> Role {
@@ -265,7 +265,7 @@ fn a_new_projects_roles_run_at_the_speed_the_member_names() {
     assert_eq!(project_role(&w, "Launch", ProjectRole::Workhorse).speed, None);
     w.ok(w.member(), new_project("Empty", Some(sol(Some("  "))), None));
     assert_eq!(project_role(&w, "Empty", ProjectRole::Hive).speed, None, "empty is none");
-    let luna = RoleModel { model: "gpt-6-luna".into(), harness: Some("codex".into()), effort: None, speed: Some("fast".into()) };
+    let luna = RoleModel { model: "gpt-6-luna".into(), harness: Some("codex".into()), effort: None, speed: Some("fast".into()), source: None };
     assert!(matches!(w.refused(w.member(), new_project("Slow", Some(luna), None)), Rejected::Invalid { .. }), "gpt-6-luna offers no fast");
 
     // (b) Named none: standard, even with a fast workspace default, and
@@ -410,7 +410,7 @@ fn a_speed_its_harness_cannot_send_is_refused_as_it_is_written() {
     refused(&mut w, Command::WorkspaceSetDefaultModel(ultra()), "runs no speed `ultrafast`");
     refused(&mut w, Command::WorkspaceSetAssistantModel(ultra()), "runs no speed `ultrafast`");
     // A new project's roles.
-    let hive = RoleModel { model: "claude-opus-5-5".into(), harness: Some("claude-code".into()), effort: None, speed: Some("ultrafast".into()) };
+    let hive = RoleModel { model: "claude-opus-5-5".into(), harness: Some("claude-code".into()), effort: None, speed: Some("ultrafast".into()), source: None };
     refused(&mut w, new_project("Launch", Some(hive), None), "runs no speed `ultrafast`");
     // A role and its fallbacks.
     let role = w.role("Writer", |r| {
@@ -725,7 +725,7 @@ fn a_role_made_and_a_model_answered_name_a_speed_their_harness_sends() {
     });
     let ask: AskId = made(&w.ok(World::agent(&asker), Command::AskRaise(serde_json::from_value(raise).unwrap())));
     let answer = |harness: &str, speed: &str| {
-        let value = AnswerValue::Model { model: Some(RoleModel { model: "gpt-6-sol".into(), harness: Some(harness.into()), effort: None, speed: Some(speed.into()) }) };
+        let value = AnswerValue::Model { model: Some(RoleModel { model: "gpt-6-sol".into(), harness: Some(harness.into()), effort: None, speed: Some(speed.into()), source: None }) };
         Command::AskAnswer(AskAnswer { retention_sources: Default::default(), note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), ask: ask.clone(), part: "m".into(), value, through: "web".into(), note: String::new(), expect_rev: None })
     };
     says_no_speed(w.refused(member.clone(), answer("opencode", "fast")), "opencode", "fast");

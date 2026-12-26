@@ -129,7 +129,7 @@
   color: var(--u-fault);
 }
 
-/* ── the draft's fields ──────────────────────────────────────────────────────────────────────────────────────── */
+/* ── the draft's fields, on its card from before NI-W5 (`OutwardDraftPartLegacy.tsx`) ──────────────────────────────────────────────────────────────────────────────────────── */
 .nip-form {
   display: grid;
 }
@@ -770,4 +770,553 @@ button.nip-file:hover {
   .nip-cred-in {
     font-size: 16px;
   }
+}
+
+/* ── the outward draft: an email, or an invitation (NI-W5) ────────────────────────────────────────────────────────
+   One surface and one edge. Every block in it runs the card's whole width and brings the same inset (`--od-x`), so its
+   words start on that edge whatever it is: a title, the message, a label, a file, a button. The envelope's values are
+   the one second column: an invite's title starts on it too, and so does an email's file name. The tone that says a
+   block can be changed, or is being changed, lies behind that block (`.od-f::before`) and ends halfway between its words
+   and the card's side: nothing is ever pulled out of line to make room for it. Parts are told apart by space alone: no
+   hairline, no ring, no shadow, no box in the box.
+   On the ask's page it is a card of its own. In a thread it is already in one, and lies straight on it. */
+.nip-od {
+  --od-x: 24px; /* the edge everything stands on */
+  --od-out: 12px; /* where a block's tone ends, from the card's side: halfway to its words */
+  --od-k: 36px; /* the envelope's labels: From, To, Cc */
+  --od-v: calc(var(--od-k) + 12px); /* where its values start, from the edge */
+  --od-row: 36px; /* a line of the envelope: 24px of it drawn, a 20px line of words in that */
+  --od-line: calc((24px - 20px) / 2);
+}
+.nip-od[data-channel="calendar_invite"] {
+  --od-k: 68px; /* From, Attendees, Optional */
+  --od-leaf: 56px; /* the day it starts: what is left of its title's column is one more edge (24px) */
+}
+.nip-od .od-card {
+  --od-tone: color-mix(in srgb, var(--u-step) 60%, transparent); /* of the card's own step, not the page's */
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  padding-block: 12px 24px;
+  border-radius: var(--u-r-window);
+  background: var(--u-surf);
+}
+.nip-od .od-f {
+  position: relative;
+  isolation: isolate;
+  min-width: 0;
+}
+.nip-od .od-f::before {
+  content: "";
+  position: absolute;
+  inset: 0 var(--od-out);
+  z-index: -1;
+  border-radius: var(--u-r-panel);
+}
+
+/* What is typed in: the text it holds, with no box of its own. As tall as its words. */
+.nip-od .od-in {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  outline: 0;
+  background: transparent;
+  box-shadow: none;
+  resize: none;
+  overflow: hidden;
+  field-sizing: content;
+}
+.nip-od .od-in::placeholder {
+  color: var(--u-text-2);
+  opacity: 1;
+}
+
+/* ── the envelope ── */
+.nip-od .od-row {
+  display: grid;
+  grid-template-columns: var(--od-k) minmax(0, 1fr) auto;
+  align-items: start;
+  column-gap: 12px;
+  padding: calc((var(--od-row) - 24px) / 2) var(--od-x);
+  font: var(--u-t-ui);
+}
+.nip-od .od-row[data-edit]:not([data-open]) {
+  cursor: text;
+}
+.nip-od .od-k {
+  padding-block: var(--od-line);
+  color: var(--u-text-2);
+}
+.nip-od .od-v {
+  min-width: 0;
+  margin: 0;
+  padding-block: var(--od-line);
+  color: var(--u-text);
+}
+/* A person, and an address, never break across two lines while they fit on one: the next line is theirs instead. */
+.nip-od .od-who {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: break-word;
+}
+.nip-od .od-v > .od-who,
+.nip-od .od-addr {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: top;
+}
+.nip-od .od-addr {
+  color: var(--u-text-2);
+}
+.nip-od .od-who[data-bad] {
+  color: var(--u-fault);
+}
+.nip-od .od-v.od-from {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  grid-column: 2 / -1;
+  gap: 4px 12px;
+  padding-block: 0;
+}
+/* As narrow as its longest word before it gives the integration a line of its own, then as wide as there is room. */
+.nip-od .od-from > .od-who {
+  flex: 1 1 auto;
+  width: min-content;
+  margin-block: var(--od-line);
+}
+/* Opened: a person a line, the first where they were read, each Remove on the line down the far edge the + was on. */
+.nip-od .od-list {
+  display: grid;
+  grid-column: 2 / -1;
+  grid-template-columns: minmax(0, 1fr);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.nip-od .od-one {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  column-gap: 12px;
+  min-height: var(--od-row);
+}
+.nip-od .od-one:last-child {
+  min-height: 0;
+}
+.nip-od .od-one > .od-who {
+  margin-block: var(--od-line);
+}
+.nip-od .od-add {
+  grid-column: 1 / -1;
+  height: 24px;
+  padding: 0;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+}
+
+/* The round marks: add to a line, take one off. One size, on one line down the card's far edge. */
+.nip-od .od-round {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--u-r-pill);
+  background: var(--u-step);
+  color: var(--u-text-2);
+  cursor: pointer;
+}
+.nip-od .od-round > .u-ic {
+  width: 14px;
+  height: 14px;
+}
+.nip-od .od-round:disabled {
+  opacity: var(--u-dim);
+  cursor: default;
+}
+
+/* ── the message ── */
+.nip-od .od-title {
+  margin: 0;
+  padding: 8px var(--od-x);
+  color: var(--u-text);
+  font: var(--u-t-title);
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+.nip-od .od-env + .od-f {
+  margin-block-start: 12px;
+}
+.nip-od .od-body {
+  margin: 0;
+  padding: 4px var(--od-x) 8px;
+  color: var(--u-text);
+  font: var(--u-t-read);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.nip-od textarea.od-body {
+  min-height: calc(3 * 24px + 12px);
+}
+
+/* ── an invitation: its day, its title, when and where, then who ── */
+.nip-od .od-event {
+  display: grid;
+  grid-template-columns: var(--od-leaf) minmax(0, 1fr);
+  align-items: center;
+  padding-block-start: 12px;
+  padding-inline-start: var(--od-x);
+}
+.nip-od .od-leaf {
+  display: grid;
+  align-self: start;
+  align-content: center;
+  justify-items: center;
+  width: var(--od-leaf);
+  height: var(--od-leaf);
+  border-radius: var(--u-r-panel);
+  background: var(--u-step);
+  color: var(--u-text);
+}
+.nip-od .od-leaf > .u-ic {
+  width: 20px;
+  height: 20px;
+  color: var(--u-text-2);
+}
+.nip-od .od-leaf-m {
+  color: var(--u-text-2);
+  font: var(--u-t-dock);
+}
+.nip-od .od-leaf-d {
+  font: var(--u-t-title);
+}
+.nip-od .od-event > .od-f::before {
+  inset-inline-start: 12px;
+}
+.nip-od .od-event .od-title {
+  padding-inline-start: calc(var(--od-v) - var(--od-leaf));
+}
+.nip-od .od-when {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px 24px;
+  margin: 0;
+  padding: 24px var(--od-x);
+}
+.nip-od .od-when > div {
+  min-width: 0;
+}
+.nip-od .od-when > [data-wide] {
+  grid-column: 1 / -1;
+}
+.nip-od .od-when dt {
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+}
+.nip-od .od-when dd {
+  margin: 0;
+  color: var(--u-text);
+  font: var(--u-t-read);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.nip-od .od-when dd.nip-emphasis {
+  font-weight: 600;
+}
+.nip-od .od-when dd.nip-fault {
+  color: var(--u-fault);
+}
+.nip-od[data-channel="calendar_invite"] .od-env + .od-f {
+  margin-block-start: 16px;
+}
+
+/* ── what is attached: each file a tile, two to a row; a long name, or one left alone, the whole of it (`wholeRows`) ── */
+.nip-od .od-files {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+  padding: 16px var(--od-x) 0;
+  list-style: none;
+}
+.nip-od .od-file {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  border-radius: var(--u-r-panel);
+  background: var(--u-step);
+}
+.nip-od .od-file[data-wide] {
+  grid-column: 1 / -1;
+}
+.nip-od .od-file-o {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  align-items: center;
+  column-gap: 12px;
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 8px 16px;
+  border: 0;
+  border-radius: inherit;
+  background: none;
+  color: var(--u-text);
+  text-align: start;
+}
+.nip-od .od-file-o:not(:only-child) {
+  padding-inline-end: 8px;
+}
+.nip-od button.od-file-o {
+  cursor: pointer;
+}
+.nip-od .od-file-o > .u-ic {
+  width: 20px;
+  height: 20px;
+  color: var(--u-text-2);
+}
+.nip-od .od-file-w {
+  display: grid;
+  min-width: 0;
+}
+.nip-od .od-file-n {
+  font: var(--u-t-ui);
+  overflow-wrap: anywhere;
+}
+.nip-od .od-file-m {
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.nip-od .od-file > .od-x {
+  margin-inline-end: 12px;
+  background: none;
+}
+
+/* ── the foot: the answers, then, in their place, how it went ── */
+.nip-od .od-foot {
+  gap: 8px 12px;
+  margin: 0;
+  padding: 24px var(--od-x) 0;
+}
+/* What answers it on the near edge, the card's ways out on the far one; with no room beside each other, the second group
+   starts a line on the near edge too. */
+.nip-od .nip-acts {
+  justify-content: space-between;
+}
+.nip-od .od-answers {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.nip-od .od-answers:empty {
+  display: none;
+}
+.nip-od .od-foot > :is(.ask-trail, .lk) {
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  margin: 0;
+}
+/* Words among pills: the same air on both sides of them. */
+.nip-od .od-answers > :is(.lk, .u-chip) {
+  margin-inline-start: 4px;
+}
+.nip-od .od-foot .lk:disabled {
+  opacity: var(--u-dim);
+}
+@media (hover: hover) {
+  .nip-od .od-foot .lk:hover:not(:disabled) {
+    color: var(--u-text);
+  }
+}
+.nip-od .nip-why {
+  padding: 16px var(--od-x) 0;
+  overflow-wrap: anywhere;
+}
+.nip-od .nip-why + .od-foot {
+  padding-block-start: 12px;
+}
+/* The outcome is the one chip there; what else is true of it (Edited, Logged) is said beside it, quieter. */
+.nip-od .nip-done {
+  gap: 4px 16px;
+}
+.nip-od .nip-done > .u-chip.nip-state {
+  height: 32px;
+  padding: 0 12px;
+  color: var(--u-text);
+  font: var(--u-t-name);
+}
+.nip-od .nip-done > .nip-state > .u-ic {
+  width: 16px;
+  height: 16px;
+  color: inherit;
+}
+.nip-od .nip-done > .nip-state.nip-failed > .u-ic {
+  color: var(--u-fault);
+}
+.nip-od .nip-done > .u-chip:not(.nip-state),
+.nip-od .od-answers > .u-chip {
+  height: auto;
+  padding: 0;
+  background: none;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+}
+.nip-od .nip-done > .u-chip:not(.nip-state) > .u-ic {
+  color: inherit;
+}
+
+/* ── pressable, and being changed: the block's own tone, nothing drawn round it ── */
+.nip-od .od-f:is([data-open], :has(> textarea.od-in:focus))::before {
+  background: var(--od-tone);
+}
+.nip-od .od-row[data-open] .od-round {
+  background: none;
+}
+.nip-od .od-round.od-round:focus-visible {
+  background: color-mix(in srgb, var(--u-text) 14%, transparent);
+  color: var(--u-text);
+  outline: 0;
+}
+.nip-od .od-file-o:focus-visible {
+  outline: 0;
+}
+.nip-od .od-file:has(> .od-file-o:focus-visible) {
+  background: color-mix(in srgb, var(--u-text) 10%, var(--u-step));
+}
+@media (hover: hover) {
+  .nip-od .od-f:is([data-edit], :has(> textarea.od-in:not(:disabled))):hover::before {
+    background: var(--od-tone);
+  }
+  .nip-od .od-round.od-round:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--u-text) 14%, transparent);
+    color: var(--u-text);
+  }
+  .nip-od .od-file:has(> button.od-file-o:hover) {
+    background: color-mix(in srgb, var(--u-text) 6%, var(--u-step));
+  }
+}
+
+/* In a thread the ask's card is the card: its edge is this one's, and a block's tone reaches into its padding. */
+.nip-od.nip-inl {
+  --od-x: 0px;
+  --od-out: -12px;
+}
+.nip-od.nip-inl .od-card {
+  padding-block: 8px;
+  border-radius: 0;
+  background: none;
+}
+
+/* A finger: a line of the envelope is 44px, whichever it is, and a mark in it reaches as far. */
+@media (pointer: coarse) {
+  .nip-od {
+    --od-row: 44px;
+  }
+  .nip-od .od-foot .lk {
+    min-height: 44px;
+  }
+  .nip-od .od-round::before {
+    content: "";
+    position: absolute;
+    inset: calc((24px - 44px) / 2);
+  }
+  /* Its own size, over the 16px every field takes under a finger (app.css): already more than iOS zooms on, and the
+     size it is read at once it is sent. */
+  .nip-od textarea.od-title {
+    min-height: 44px;
+    font: var(--u-t-title) !important;
+  }
+  /* The size a field is typed in under a finger (iOS zooms on less), read and settled too: nothing moves as it is sent. */
+  .nip-od :is(.od-body, .od-add) {
+    font-size: 16px;
+  }
+  /* Until something is typed it is one more line of the list, and reads at the list's size. */
+  .nip-od .od-add::placeholder {
+    font: var(--u-t-ui);
+  }
+}
+
+/* Half a row too narrow for a file's name (a tablet's column, a phone's): one to a row. */
+@container (max-width: 540px) {
+  .nip-od .od-files {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+/* A narrow column (a phone): the edge comes in, and when and where joins the envelope's two columns, so every label and
+   every value under the title keeps one edge each. */
+@container (max-width: 460px) {
+  .nip-od:not(.nip-inl) .od-card {
+    --od-x: 16px;
+    --od-out: 8px;
+    padding-block-end: 16px;
+  }
+  .nip-od.nip-inl .od-card {
+    --od-out: -8px;
+  }
+  /* Who it is from: the name and the integration on one line, the address whole on the next. */
+  .nip-od .od-from:has(.od-name) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0 12px;
+  }
+  .nip-od .od-from:has(.od-name) > .od-who {
+    display: contents;
+  }
+  .nip-od .od-from .od-name {
+    grid-area: 1 / 1;
+    min-width: 0;
+    padding-block-start: var(--od-line);
+  }
+  .nip-od .od-from .od-addr {
+    grid-area: 2 / 1 / auto / -1;
+    padding-block-end: var(--od-line);
+  }
+  .nip-od .od-from:has(.od-name) > .u-chip {
+    grid-area: 1 / 2 / span 2;
+    align-self: start;
+  }
+  .nip-od .od-foot {
+    padding-block-start: 16px;
+  }
+  .nip-od .od-when {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+    padding-block: 16px 12px;
+  }
+  .nip-od .od-when > div {
+    display: grid;
+    grid-template-columns: var(--od-k) minmax(0, 1fr);
+    align-items: baseline;
+    column-gap: 12px;
+  }
+  .nip-od .od-when dd {
+    font: var(--u-t-ui);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* On the ask's page the question and its card stand on the edge its Why does: the page's own 8px beside the labels, which
+   the gap of any part (`.akv-pt`) takes from it where that sheet is loaded later. */
+.bd .akv .akq:has(> .akq-b > .nip-od) {
+  column-gap: 8px;
+}
+
+/* Answer in words, under the card on the ask's page: the field it opens, on the page itself, and nothing until then. */
+.bd .akv .ask.akv-ctl.od-words {
+  padding: 0;
+  background: none;
+}
+.od-words:not(:has(form, li, button)) {
+  display: none;
 }

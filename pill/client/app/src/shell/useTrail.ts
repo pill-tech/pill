@@ -1,0 +1,159 @@
+// The trail of the screen the main pane shows, kept current (wiki ux/structured-breadcrumbs, "resolver"): read from the
+// frame shown (`shownPlace`, `shownUnder`), never the address moving under it, so a header keeps its trail while a move
+// waits on its thread. The rules are `breadcrumbs.ts`'s.
+//
+// A thread's parents may not be on this device. The thread's own row names the one above it, so its crumb is there at once
+// as "Thread", its link working; one read of the hub (`threadsAbove`) then names the whole chain in place, and one the hub
+// no longer has is left out. A trail through an ask or a task may hold threads of two lineages: one read for each, since
+// the hub answers for the thread asked about alone.
+
+import { createEffect, createMemo, untrack, type Accessor } from "solid-js";
+import type { Row } from "@pill/sync";
+import { canGoBackHistory, firstPlace, phone, type Place, type Under } from "../route";
+import { link, the, threadsAbove, useRows } from "../sync";
+import { threadOrFetched } from "../paging";
+import { indexThread, lineageUp } from "../thread/lineage";
+import { aboveOf, hubNow, learnAbove, liveRows, nameCrumb, pinnedPage, trailDrawn, trailIn, trailOf, type Crumb, type Frame, type Rows } from "./breadcrumbs";
+import { inboxBeside } from "./inboxSplit";
+import { isPopoutWindow } from "./popoutDesktop";
+import { sidebarOff } from "./SidebarResize";
+import { shownPlace, shownUnder } from "./shownPlace";
+
+export interface TrailOptions {
+  /** What only the screen itself knows of what stands beside it (the Assistant's list, the wiki's tree, a split pane). */
+  frame?: () => Partial<Frame>;
+  /** Another screen than the one shown (a split's second pane), under its default parent. */
+  at?: () => Place;
+}
+
+export interface Trail {
+  /** Every screen above, root first, as this pane holds them: what the full path lists. */
+  all: Accessor<Crumb[]>;
+  /** The same, or none while every one of them is on screen beside the pane: what the header draws. */
+  drawn: Accessor<Crumb[]>;
+}
+
+/** Off a phone `/lineage` opens a panel beside its thread, and Compare is a way to see a file: neither is a screen of its own. */
+function screenOf(p: Place): Place {
+  const c = p.screen;
+  if (c.kind === "thread" && c.lineage && !phone()) return { project: p.project, screen: { kind: "thread", id: c.id, ...(c.run ? { run: c.run } : {}) } };
+  return p;
+}
+
+const crumbKey = (c: Crumb): string => [c.key, c.label, c.pending, c.icon.kind === "project" ? `p ${c.icon.id}` : c.icon.i].join("\u0000");
+const sameTrail = (a: readonly Crumb[], b: readonly Crumb[]): boolean => a.length === b.length && a.every((c, i) => crumbKey(c) === crumbKey(b[i]!) && c.run === b[i]!.run);
+
+/** One lineage on the way up: the thread to ask the hub about, and those of it this device answered it does not hold. */
+export interface MissingAbove {
+  ask: string;
+  missing: string[];
+}
+
+/**
+ * The threads on the way up from `p` this device does not hold, by lineage: each thread with those above it by their own
+ * rows. A thread reached another way (the ask a discussion was opened under, a task) starts a lineage of its own.
+ */
+export function threadsMissing(p: Place, under: Under | null, rows: Rows): MissingAbove[] {
+  const lineages: Array<{ ask: string; next: string | null; missing: string[] }> = [];
+  const seen = new Set<string>();
+  for (const x of [p, ...aboveOf(p, under, rows)]) {
+    if (x.screen.kind !== "thread" || seen.has(x.screen.id)) continue;
+    const id = x.screen.id;
+    seen.add(id);
+    const row = rows.row("thread", id);
+    let line = lineages.find((l) => l.next === id);
+    if (!line) lineages.push((line = { ask: id, next: null, missing: [] }));
+    line.next = lineageUp(row, (up) => rows.row("thread", up) ?? null);
+    if (row === null && !rows.gone?.(id)) line.missing.push(id);
+  }
+  return lineages.filter((l) => l.missing.length).map(({ ask, missing }) => ({ ask, missing }));
+}
+
+/** What `threads.index` says a thread came from: its kind alone, never the routine or the contact. */
+const originKind = (e: unknown): unknown => (e as { lineage?: { origin_kind?: unknown } } | null)?.lineage?.origin_kind;
+
+/**
+ * Reads the threads above `ask` and tells the trail what there is: `missing` are those of its own lineage. A topmost one
+ * a routine or a contact started stands under that, which only its own row names, so it is read too. One the hub answers
+ * without is gone once its own read finds nothing either (a thread of another project a discussion began in is there, but
+ * above none here). Nothing is kept of an answer that comes once the app is on another hub.
+ */
+export async function readAbove(ask: string, missing: readonly string[]): Promise<void> {
+  const hub = hubNow();
+  const read = (id: string) => threadOrFetched(the(), id).catch(() => null);
+  const [entries, own] = await Promise.all([threadsAbove(ask), missing.includes(ask) ? read(ask) : null]);
+  if (hub !== hubNow()) return;
+  const rows = new Map<string, Row>();
+  const byId: string[] = [];
+  for (const e of entries) {
+    const t = indexThread(e);
+    if (!t) continue;
+    if (t.title) nameCrumb({ project: null, screen: { kind: "thread", id: t.thread } }, t.title);
+    rows.set(t.thread, { id: t.thread, project: t.project, parent: t.parent ? { thread: t.parent } : null });
+    if (!t.parent && (originKind(e) === "routine" || originKind(e) === "channel")) byId.push(t.thread);
+  }
+  byId.push(...missing.filter((id) => id !== ask && !rows.has(id)));
+  const found = byId.length ? await Promise.all(byId.map(read)) : [];
+  if (hub !== hubNow()) return;
+  for (const row of [own, ...found]) {
+    if (!row || typeof row.id !== "string") continue;
+    if (typeof row.title === "string") nameCrumb({ project: null, screen: { kind: "thread", id: row.id } }, row.title);
+    rows.set(row.id, row);
+  }
+  // The thread asked about is never among those above it: only its own read says whether it is there.
+  learnAbove(
+    [...rows.values()],
+    missing.filter((id) => id !== ask),
+  );
+}
+
+/**
+ * The reads on their way: a trail drawn again meanwhile (another lineage answered, a second pane) asks for none twice.
+ * Each by what it is missing too: a thread found missing while one is on its way is asked about in its turn.
+ */
+const reading = new Set<string>();
+function readOnce(m: MissingAbove): void {
+  const key = JSON.stringify([hubNow(), link(), m]);
+  if (reading.has(key)) return;
+  reading.add(key);
+  void readAbove(m.ask, m.missing)
+    .catch(() => {})
+    .finally(() => reading.delete(key));
+}
+
+export function useTrail(opts: TrailOptions = {}): Trail {
+  const at = createMemo(() => screenOf(opts.at?.() ?? shownPlace()), { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) });
+  const under = () => (opts.at ? null : shownUnder());
+  // Watched while a View is shown: whether it stands in the sidebar says where it lives.
+  const pages = useRows("sidebar_page", () => (at().screen.kind === "view" ? { kind: "sidebar_page" } : null));
+  const rows: Rows = { ...liveRows, pinned: (slug, project) => pages().some((r) => pinnedPage(r, slug, project)) };
+  const frame = (): Frame => {
+    const popout = isPopoutWindow();
+    return {
+      phone: phone(),
+      ...(!phone() && !popout && !sidebarOff() ? { sidebar: shownPlace().project } : {}),
+      inbox: inboxBeside(),
+      ...(popout ? { popout: { first: firstPlace() } } : {}),
+      ...opts.frame?.(),
+    };
+  };
+  const all = createMemo(
+    () => {
+      // A screen says its own parent once it is drawn (`setUpPlace`), which moves the stack's tick alone.
+      canGoBackHistory();
+      return trailIn(trailOf(at(), under(), rows), frame());
+    },
+    { equals: sameTrail },
+  );
+  const drawn = createMemo(() => (trailDrawn(all(), frame()) ? all() : []), { equals: sameTrail });
+  // One read for each lineage, again only on a new line to the hub: one that failed is asked for then.
+  const wanted = createMemo(
+    () => {
+      const all = threadsMissing(at(), under(), rows);
+      return { all, key: all.length ? JSON.stringify([hubNow(), link(), all]) : "" };
+    },
+    { equals: (a, b) => a.key === b.key },
+  );
+  createEffect(wanted, ({ all }) => untrack(() => all.forEach(readOnce)));
+  return { all, drawn };
+}

@@ -204,13 +204,13 @@ const destinationReads: DestinationReads = {
 function handOff(to: HandoffPlace, words: string, files: readonly File[]): void {
   if (to.kind === "in-app") {
     queueInAppDraft(words, files);
-    go({ project: null, screen: { kind: "in-app" } });
+    go({ project: null, screen: { kind: "in-app" } }, { under: null });
     return;
   }
   const key = newDraftKey(to.project);
   if (words.trim() && !giveSharedWords(to, words)) keepDraft(key, appendDraft(draftOf(key), words));
   if (files.length) queueSharedFiles(to.project, files);
-  go({ project: to.project, screen: { kind: "new" } });
+  go({ project: to.project, screen: { kind: "new" } }, { under: null });
 }
 
 /** A share from another app, where it asked to go (Home when it named nowhere, as before the picker). */
@@ -235,7 +235,7 @@ const SHARE_MISSING_TOAST = "share-missing-files";
 function openIntent(intent: PendingAppIntent, trusted: boolean, isLocked: () => boolean): void {
   if (intent.action === "inbox") {
     cancelPlaceWait();
-    go({ project: null, screen: { kind: "needs" } });
+    go({ project: null, screen: { kind: "needs" } }, { under: null });
     return;
   }
   placeIntent(intent, trusted, isLocked, destinationReads, (to, words) => handOff(to, words, []));
@@ -254,7 +254,7 @@ function glyphOf(icon: unknown): { glyph?: string } {
 }
 
 // A web notification's tap opens its screen through the router too (`platform/web.ts`).
-setHashOpener((hash) => go(parseHash(hash)));
+setHashOpener((hash) => go(parseHash(hash), { under: null }));
 
 /** The In-app chat, for a link to the assistant's own thread while In-app is on: read from the device's copy. */
 function inAppHashOf(t: DeepLinkTarget): string | null {
@@ -273,11 +273,12 @@ function openTarget(t: DeepLinkTarget) {
   const hash = inAppHashOf(t) ?? hashFor(t);
   // A move like a press (a new entry, stamped), never the address written by hand: an unstamped entry reads as one
   // arrived from outside, a stack of one with nothing to go back to.
+  // Under its default parent, never the screen the member happened to be on.
   // A task with no outcome named: its project's Inbox is the nearest page that holds it (`linkRoute`).
   const route = linkRoute(t, hash);
   if (route?.to === "hash") {
-    go(parseHash(route.hash));
-  } else if (route?.to === "needs") go({ project: route.project, screen: { kind: "needs" } });
+    go(parseHash(route.hash), { under: null });
+  } else if (route?.to === "needs") go({ project: route.project, screen: { kind: "needs" } }, { under: null });
 }
 
 /** The ask toasts up now, by their toast's id: one whose ask the member has since gone to is taken down. */
@@ -344,7 +345,7 @@ function sayHere(text: string, target?: DeepLinkTarget, body?: string): void {
     subtitle,
     actions: [
       { label: "Answer", primary: true, run: () => openTarget(target) },
-      ...(src ? [{ label: "Open thread", phoneLabel: "Thread", quiet: true, run: () => openThread(src.id, src.project) }] : []),
+      ...(src ? [{ label: "Open thread", phoneLabel: "Thread", quiet: true, run: () => openThread(src.id, src.project, { under: null }) }] : []),
     ],
   });
 }

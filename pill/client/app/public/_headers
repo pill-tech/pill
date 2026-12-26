@@ -138,3 +138,24 @@ https://:project.pages.dev/*
   Cache-Control: no-store, no-cache, must-revalidate
   Pragma: no-cache
   Connection-Allowlist: ()
+
+# Where an OAuth server sends a browser back to an app with no hub behind it
+# (settings/integrations/oauthBounce.ts): one static page that hands the
+# return to the waiting tab of this same origin and to nobody else. Its
+# address carries the one-time code, so it is never stored, never sent on as a
+# referrer (/* says so) and loads nothing. Its one script and its style are
+# pinned by their hashes: a change to either is pinned anew here and in
+# front.rs (OAUTH_BOUNCE_CSP), and deploy-app-pages.py --check compares them
+# with the page itself. Both addresses are named, as for /sandbox/frame.
+/oauth/callback.html
+  ! Content-Security-Policy
+  Content-Security-Policy: default-src 'none'; script-src 'sha256-EPzktzIsQfZBlnRNhe46HdYnDWpSMPdMyWw4VpgEH7g='; style-src 'sha256-+LmHPUNLcucfvEDrfTU8TpKRchI57qP2Zxh+abRISvc='; frame-ancestors 'none'; base-uri 'none'; form-action 'none'
+  Cache-Control: no-store, no-cache, must-revalidate
+  Pragma: no-cache
+  Connection-Allowlist: ()
+/oauth/callback
+  ! Content-Security-Policy
+  Content-Security-Policy: default-src 'none'; script-src 'sha256-EPzktzIsQfZBlnRNhe46HdYnDWpSMPdMyWw4VpgEH7g='; style-src 'sha256-+LmHPUNLcucfvEDrfTU8TpKRchI57qP2Zxh+abRISvc='; frame-ancestors 'none'; base-uri 'none'; form-action 'none'
+  Cache-Control: no-store, no-cache, must-revalidate
+  Pragma: no-cache
+  Connection-Allowlist: ()

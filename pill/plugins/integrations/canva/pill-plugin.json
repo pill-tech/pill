@@ -85,6 +85,10 @@
   },
   "auth": {
     "flow": "remote_mcp_oauth",
+    "permissions": {
+      "read_only": ["See designs, folders, assets and brand kits", "Read design content, brand templates and comments"],
+      "standard": ["Read designs, folders, assets, comments and brand kits", "Create, generate, edit, resize and merge designs", "Add folders and assets, and import and export designs", "Fill in and publish brand templates", "Comment and reply as you"]
+    },
     "remote_mcp_oauth": {
       "registration": "dcr",
       "redirect_uri": "http://127.0.0.1:51180/",

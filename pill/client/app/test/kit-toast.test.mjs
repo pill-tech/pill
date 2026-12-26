@@ -754,12 +754,12 @@ test("an open ask under a toast that stays: the ask starts clear of the deck, th
   // is given in `akv-pane` alone.
   for (const [q] of view.matchAll(/@media[^{]*(?:max|min)-width[^{]*\{(?:[^{}]*\{[^{}]*\})*\s*\}/g)) assert.doesNotMatch(q, /u-toast-persistent|akv-lead|\.akv-a\b/, `no window width query: ${q}`);
   assert.match(view, /\.bd \.main\.akv\{container:akv-pane\/inline-size\}/);
-  // `akv-pane` measures the pane less its two 16px sides (the rows centre the 752px column, never the pane's padding):
-  // a 1520px pane, where the column clears the 356px toast's side by 12px, is an `akv-pane` of 1488px.
-  assert.match(ruleOf(view, ".bd .app.r27:not(.phn)>.main.akv[data-ask]"), /padding-inline:16px/);
-  assert.match(view, /\.bd \.app\.r27:not\(\.phn\)>\.main\.akv\[data-ask\]>:is\(\.akv-nav,\.sy-off,\.akv-a,\.akv-ld,\.akv-nf\)\{box-sizing:border-box;width:100%;max-width:752px;justify-self:center\}/);
-  const pane = view.match(/@container akv-pane \(max-width:1487\.98px\)\{((?:[^{}]*\{[^{}]*\})*)\s*\}/);
-  assert.ok(pane, "the desktop's clearance sits in @container akv-pane (max-width:1487.98px)");
+  // `akv-pane` measures the whole pane (the rows centre the 752px column and keep its 16px sides, never the pane's
+  // padding): at 1520px the column clears the 356px toast's side by 12px.
+  assert.match(ruleOf(view, ".bd .app.r27:not(.phn)>.main.akv:is([data-ask],[data-notice],[data-u-leave])"), /padding-inline:0/);
+  assert.match(view, /\.bd \.app\.r27:not\(\.phn\)>\.main\.akv:is\(\[data-ask\],\[data-notice\],\[data-u-leave\]\)>:is\(\.akv-nav,\.sy-off,\.akv-ld,\.akv-nf\),[^{}]*>\.akv-a>:not\(:is\(\.akb,\.akn-foot\)\)\{box-sizing:border-box;width:calc\(100% - 32px\);max-width:752px;margin-inline:auto\}/);
+  const pane = view.match(/@container akv-pane \(max-width:1519\.98px\)\{((?:[^{}]*\{[^{}]*\})*)\s*\}/);
+  assert.ok(pane, "the desktop's clearance sits in @container akv-pane (max-width:1519.98px)");
   assert.match(ruleOf(pane[1], DESK), /padding-top:calc\(max\(0px, 14px - var\(--u-safe-t\)\) \+ var\(--u-bar\) \+ 14px \+ var\(--u-toast-persistent-h, 52px\) \+ 12px - var\(--akv-lead\)\)/);
   const outside = view.replace(pane[0], "");
   assert.equal(ruleOf(outside, DESK), "", "no desktop clearance outside @container akv-pane");

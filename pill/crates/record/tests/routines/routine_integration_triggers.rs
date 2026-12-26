@@ -83,6 +83,8 @@ fn trigger_when(profile: &str) -> RoutineWhen {
         poll_interval_secs: Some(120),
         debounce_ms: Some(2_000),
         coalesce: true,
+        params: Default::default(),
+        match_filter: None,
     })
 }
 
@@ -296,4 +298,42 @@ fn a_reset_marks_a_trigger_to_start_its_cursor_afresh_every_time() {
     w.ok(w.member(), Command::RoutineResetPosition(OnRoutine { routine: id.clone() }));
     let second = routine(&w, &id).position.expect("a mark");
     assert_ne!(first, second, "each reset is a new mark");
+}
+
+/// Trigger Engine v2: what narrows a trigger is what the member says yes
+/// to, and an agent that widens it later asks again.
+#[test]
+fn a_triggers_parameters_and_filter_are_shown_for_the_members_yes_and_a_change_of_either_asks_again() {
+    let mut w = World::new();
+    let ops = w.project("Ops");
+    let hive = w.hive(&ops);
+    let studio = node(&mut w, "studio", 1);
+    github(&mut w, &studio, Some(&ops));
+    let scoped = |repo: &str, login: &str| {
+        let mut when = trigger_when("work");
+        if let RoutineWhen::IntegrationTrigger(t) = &mut when {
+            t.params = [("repo".to_owned(), repo.to_owned())].into();
+            t.match_filter = Some(serde_json::from_value(serde_json::json!({ "clauses": [{ "field": "author.login", "op": "eq", "value": login }] })).unwrap());
+        }
+        when
+    };
+    let ask = raised(&w.ok(World::agent(&hive), Command::RoutinePropose(create(&ops, "One repo", scoped("octo/app", "ada"), None))));
+    let PartSpec::Change { after, .. } = &ask.parts[0].spec else { panic!("a change") };
+    assert!(after.contains("With the parameters:\n```\n{\"repo\":\"octo/app\"}\n```"), "whole, in a fence: {after}");
+    assert!(after.contains("Only for events that match all of:\n```\n[{") && after.contains(r#""value":"ada""#), "{after}");
+    assert!(after.contains("narrowed by 1 parameter and 1 filter clause"), "{after}");
+    w.ok(w.member(), yes(&ask));
+    let row = w.store.all::<Routine>().unwrap().into_iter().next().unwrap();
+    assert_eq!(row.when, scoped("octo/app", "ada"), "kept as approved");
+    for wider in [scoped("octo/other", "ada"), scoped("octo/app", "eve"), trigger_when("work")] {
+        let update = Command::RoutineUpdate(RoutineUpdate { routine: row.id.clone(), name: None, note: None, reads: None, when: Some(wider.clone()), does: None, settings: None, gate: None });
+        let asked = w.ok(World::agent(&hive), update);
+        raised(&asked);
+        assert_eq!(routine(&w, &row.id).when, scoped("octo/app", "ada"), "nothing changes before the yes: {wider:?}");
+    }
+    // Ill-formed is refused before anyone is asked.
+    let mut bad = create(&ops, "Bad", scoped("--hostname=x", "ada"), None);
+    assert!(matches!(w.refused(w.member(), Command::RoutineCreate(bad.clone())), Rejected::Invalid { .. }));
+    bad.when = scoped("octo/app", "ada\nBcc");
+    assert!(matches!(w.refused(w.member(), Command::RoutineCreate(bad)), Rejected::Invalid { .. }));
 }

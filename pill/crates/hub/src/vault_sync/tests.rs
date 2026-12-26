@@ -12,7 +12,13 @@ const SEED: &str = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
 
 /// A pull reconciled with no key of the vault's, as a scheduled one is.
 fn reconcile(keys: &Keys, source: &VaultSource, salt: &[u8], items: &[ExternalItem], complete: bool, allow_mass: bool, now: Millis) -> Result<Reconciled, String> {
-    super::reconcile(keys, source, &PulledItems { salt, items, complete, writeback: true }, allow_mass, None, now)
+    super::reconcile(keys, source, &PulledItems { salt, items, complete, writeback: true, vaults_listed: None }, allow_mass, None, now)
+}
+
+/// [`reconcile`] of a whole pull that read the vaults `listed`.
+fn reconcile_listed(keys: &Keys, source: &VaultSource, items: &[ExternalItem], listed: &[&str], allow_mass: bool, now: Millis) -> Reconciled {
+    let listed = listed.iter().map(|id| (*id).to_owned()).collect();
+    super::reconcile(keys, source, &PulledItems { salt: SALT, items, complete: true, writeback: true, vaults_listed: Some(&listed) }, allow_mass, None, now).unwrap()
 }
 
 fn scratch(name: &str) -> std::path::PathBuf {
@@ -70,13 +76,135 @@ fn adapters() -> &'static Adapters {
             apple: pill_vault_sync::memory::MemoryAdapter::new(VaultProvider::ApplePasswords).runs_only_at(SyncLocality::MachinePool),
         };
         let mut registry = pill_vault_sync::ProviderRegistry::with_defaults();
-        for adapter in [&made.bitwarden, &made.proton, &made.dashlane, &made.keeper, &made.onepassword, &made.apple] {
+        for adapter in [&made.bitwarden, &made.keeper, &made.onepassword, &made.apple] {
             registry.register(Box::new(adapter.clone()));
+        }
+        for adapter in [&made.proton, &made.dashlane] {
+            registry.register(Box::new(StandIn(adapter.clone())));
         }
         set_hub_registry_for_tests(registry);
         made
     })
 }
+
+type Later<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
+
+/// How often Dashlane was looked for.
+static DASHLANE_PROBES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The vaults Proton Pass's stand-in lists, where a test says
+/// ([`proton_lists`]): the items of no other are pulled.
+static PROTON_LISTS: Mutex<Option<BTreeSet<String>>> = Mutex::new(None);
+
+/// Has Proton Pass's stand-in list `vaults` alone, by id; held under
+/// [`ONE_AT_A_TIME`], and `None` again as the test ends.
+fn proton_lists(vaults: Option<&[&str]>) {
+    *PROTON_LISTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = vaults.map(|vaults| vaults.iter().map(|id| (*id).to_owned()).collect());
+}
+
+/// Lets [`PROTON_LISTS`] go, however its test ends.
+struct ListsAll;
+
+impl Drop for ListsAll {
+    fn drop(&mut self) {
+        proton_lists(None);
+    }
+}
+
+/// The Proton Pass stand-in, refusing a change before it is kept as the real
+/// adapter does, and Dashlane's, counting how often it is looked for.
+/// (`async_trait`'s own signatures: no dependency here.)
+struct StandIn(pill_vault_sync::memory::MemoryAdapter);
+
+impl StandIn {
+    fn real(&self) -> Option<vs::providers::proton_pass::ProtonPassAdapter> {
+        (self.0.provider == VaultProvider::ProtonPass).then(Default::default)
+    }
+}
+
+impl vs::VaultSyncAdapter for StandIn {
+    fn provider(&self) -> VaultProvider {
+        self.0.provider()
+    }
+
+    fn capabilities(&self) -> vs::ProviderCapabilities {
+        self.0.capabilities()
+    }
+
+    fn writes_back(&self, settings: &std::collections::BTreeMap<String, String>) -> bool {
+        self.0.writes_back(settings)
+    }
+
+    fn edits_existing(&self, settings: &std::collections::BTreeMap<String, String>) -> Result<(), vs::SyncError> {
+        self.0.edits_existing(settings)
+    }
+
+    fn check_writeback_edit(&self, settings: &std::collections::BTreeMap<String, String>, existing: &ExternalItem, wanted: &ExternalItem, changed: &BTreeSet<v::ItemField>) -> Result<(), vs::SyncError> {
+        match self.real() {
+            Some(real) => real.check_writeback_edit(settings, existing, wanted, changed),
+            None => self.0.check_writeback_edit(settings, existing, wanted, changed),
+        }
+    }
+
+    fn check_writeback_create(&self, settings: &std::collections::BTreeMap<String, String>, wanted: &ExternalItem) -> Result<(), vs::SyncError> {
+        match self.real() {
+            Some(real) => real.check_writeback_create(settings, wanted),
+            None => self.0.check_writeback_create(settings, wanted),
+        }
+    }
+
+    fn probe<'a, 'b, 'c>(&'a self, ctx: &'b vs::ProbeContext) -> Later<'c, vs::ProbeResult>
+    where
+        'a: 'c,
+        'b: 'c,
+        Self: 'c,
+    {
+        if self.0.provider == VaultProvider::Dashlane {
+            DASHLANE_PROBES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.0.probe(ctx)
+    }
+
+    fn pull<'a, 'b, 'c>(&'a self, req: &'b vs::PullRequest) -> Later<'c, Result<vs::PullBatch, vs::SyncError>>
+    where
+        'a: 'c,
+        'b: 'c,
+        Self: 'c,
+    {
+        Box::pin(async move {
+            let mut batch = self.0.pull(req).await?;
+            let listed = PROTON_LISTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+            if let Some(listed) = listed.filter(|_| self.0.provider == VaultProvider::ProtonPass) {
+                batch.items.retain(|item| item.external_id.split_once(':').is_some_and(|(vault, _)| listed.contains(vault)));
+                batch.vaults_listed = Some(listed);
+            }
+            Ok(batch)
+        })
+    }
+
+    fn push<'a, 'b, 'c>(&'a self, req: &'b vs::PushRequest) -> Later<'c, Result<vs::PushOutcome, vs::SyncError>>
+    where
+        'a: 'c,
+        'b: 'c,
+        Self: 'c,
+    {
+        self.0.push(req)
+    }
+
+    fn jit_fetch<'a, 'b, 'c>(&'a self, req: &'b vs::JitFetchRequest) -> Later<'c, Result<Zeroizing<ExternalItem>, vs::SyncError>>
+    where
+        'a: 'c,
+        'b: 'c,
+        Self: 'c,
+    {
+        self.0.jit_fetch(req)
+    }
+}
+
+/// Held by each test on a hub that drives the Proton Pass or the Dashlane
+/// stand-in: one locks its manager for every other, one counts its pulls and
+/// probes, and one bounds every call.
+static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// A stand-in that ran where the real adapter does not would pass what a
 /// hub refuses.
@@ -240,10 +368,16 @@ struct Hub {
 
 impl Hub {
     async fn start(name: &str) -> Hub {
+        Hub::start_with(name, None).await
+    }
+
+    /// Told `features` (`PILL_HUB_FEATURES`).
+    async fn start_with(name: &str, features: Option<&str>) -> Hub {
         let dir = scratch(name);
         let clock = std::sync::Arc::new(crate::ManualClock::at(1_900_000_000_000));
         let mut config = crate::Config::at(&dir);
         config.master_key = Some(crate::keys::Kek::from_hex(&"02".repeat(32)).unwrap());
+        config.features_override = features.map(str::to_owned);
         let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
         let hub = crate::Hub::start(config, clock.clone()).await.unwrap();
         Hub { hub, clock, member: Actor::Member { member: owner }, _dir: dir }
@@ -519,6 +653,7 @@ fn a_v1_logins_origin_and_a_policys_narrowing() {
 /// changes it or syncs it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_failing_source_backs_off_and_a_refused_credential_halts() {
+    let _one = ONE_AT_A_TIME.lock().await;
     let proton = adapters().proton.clone();
     let h = Hub::start("backoff").await;
     let added = h.owner("vault.source_add", json!({ "provider": "proton_pass", "label": "Proton", "locality": "hub", "schedule": { "every": "6h" }, "credential": "pat-0123456789" })).await.unwrap();
@@ -794,8 +929,9 @@ async fn a_failing_manual_source_is_never_retried_on_its_own() {
 /// error told in the source's status, never resent on the next tick.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_writeback_that_times_out_is_counted_and_backed_off() {
+    let _one = ONE_AT_A_TIME.lock().await;
     let dashlane = adapters().dashlane.clone();
-    let h = Hub::start("push-timeout").await;
+    let h = Hub::start_with("push-timeout", Some(DASHLANE_FEATURE)).await;
     let added = h.owner("vault.source_add", json!({ "provider": "dashlane", "label": "Dashlane", "locality": "hub", "direction": "two_way", "schedule": { "every": "manual" }, "credential": "dcli-0123456789" })).await.unwrap();
     let Output::VaultSourceKept { id } = added.output else { panic!() };
     let opened = open_source(&h.hub.way.keys, &id).unwrap();
@@ -1719,4 +1855,940 @@ async fn an_edit_with_nothing_upstream_is_never_let_go_unasked() {
     assert_eq!((now.conflict_count, now.pending_writebacks, now.failed_writebacks, now.last_error_code), (1, 0, 0, None));
     h.owner("vault.conflict_resolve", json!({ "name": names[0], "resolution": "keep_upstream" })).await.unwrap();
     assert!(keys.provenance(&names[0]).unwrap().tombstoned(), "gone once the owner says so");
+}
+
+// ---------------------------------------------------------------- VS-4R3
+
+fn proton_source() -> VaultSource {
+    VaultSource { provider: VaultProvider::ProtonPass, label: "Proton Pass".into(), ..source(SyncDirection::TwoWay) }
+}
+
+fn in_vault(vault: &str, id: &str, label: &str, password: &str) -> ExternalItem {
+    login(id, label, password).with(|i| i.vault = Some(vault.to_owned()))
+}
+
+fn external_ids(keys: &Keys) -> Vec<(String, String)> {
+    keys.synced_items("vs_test").into_iter().map(|(name, prov)| (name, prov.external_id)).collect()
+}
+
+/// A Proton Pass source synced before its ids were a vault's, its token
+/// changed or not: each item is the one kept, by its own name, whatever it was
+/// in the middle of; nothing is tombstoned, added or let go.
+#[test]
+fn proton_items_kept_by_their_share_are_moved_to_their_vaults_id_in_place() {
+    let dir = scratch("proton-migrate");
+    let keys = Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap();
+    let src = proton_source();
+    let labels = ["Same", "Upstream", "Edited", "Both", "Agreed", "Deleted", "Bare", "Unread", "Failed", "Back"];
+    let old = |label: &str| if label == "Bare" { "i-Bare".to_owned() } else { format!("shareOld==:i-{label}") };
+    let first: Vec<ExternalItem> = labels.iter().map(|label| in_vault("Work", &old(label), label, "one")).collect();
+    assert_eq!(reconcile(&keys, &src, SALT, &first, true, false, 1_000).unwrap().added, 10);
+    let names: Vec<String> = labels.iter().map(|label| keys.synced_name_of("vs_test", &old(label)).unwrap()).collect();
+    let name = |label: &str| names[labels.iter().position(|one| *one == label).unwrap()].as_str();
+    let edit = |label: &str, state: SyncState, op: &str| {
+        let prov = keys.provenance(name(label)).unwrap();
+        let typed = keys.secret_typed(name(label)).unwrap();
+        let sealed = normalize(&login("x", label, "local")).unwrap().sealed;
+        let deleted = (op == "delete").then_some(1_500);
+        keys.put_synced_secret(name(label), &sealed, 1_500, &typed, &Provenance { sync_state: state, tombstoned_at: deleted, ..prov }).unwrap();
+        keys.queue_writeback("vs_test", name(label), op, None, 1_500).unwrap();
+    };
+    edit("Edited", SyncState::Pending, "upsert");
+    edit("Both", SyncState::Pending, "upsert");
+    edit("Agreed", SyncState::Pending, "upsert");
+    edit("Failed", SyncState::Failed, "upsert");
+    edit("Deleted", SyncState::Pending, "delete");
+    let gone = keys.provenance(name("Back")).unwrap();
+    keys.set_provenance(name("Back"), &Provenance { sync_state: SyncState::Tombstoned, tombstoned_at: Some(1_500), ..gone }).unwrap();
+
+    let new = |label: &str| format!("vWork==:i-{label}");
+    let pulled: Vec<ExternalItem> = labels
+        .iter()
+        .map(|label| {
+            let password = match *label {
+                "Upstream" | "Both" => "two",
+                "Agreed" => "local",
+                "Unread" => "",
+                _ => "one",
+            };
+            in_vault("Work", &new(label), label, password)
+        })
+        .collect();
+    let done = reconcile(&keys, &src, SALT, &pulled, true, false, 2_000).unwrap();
+    assert_eq!((done.added, done.tombstoned, done.pruned.len(), done.skipped), (0, 0, 0, 1), "{done:?}");
+    assert_eq!((done.changed, done.conflicts, done.restored), (1, 1, 1), "{done:?}");
+    let mut expected: Vec<(String, String)> = labels.iter().map(|label| (name(label).to_owned(), new(label))).collect();
+    expected.sort();
+    assert_eq!(external_ids(&keys), expected, "each under the name it had");
+    let state = |label: &str| keys.provenance(name(label)).unwrap().sync_state;
+    for (label, was) in [
+        ("Same", SyncState::Synced), ("Upstream", SyncState::Synced), ("Edited", SyncState::Pending), ("Both", SyncState::Conflict), ("Agreed", SyncState::Synced),
+        ("Deleted", SyncState::Pending), ("Bare", SyncState::Synced), ("Unread", SyncState::Synced), ("Failed", SyncState::Failed), ("Back", SyncState::Synced),
+    ] {
+        assert_eq!(state(label), was, "{label}");
+    }
+    let owed: BTreeSet<String> = keys.writebacks("vs_test").into_iter().map(|queued| queued.name).collect();
+    assert_eq!(owed, ["Edited", "Both", "Failed", "Deleted"].iter().map(|label| name(label).to_owned()).collect(), "what was owed still is");
+    assert!(keys.provenance(name("Deleted")).unwrap().tombstoned());
+    assert!(keys.try_secret_raw(name("Edited")).unwrap().unwrap().0.contains("local"));
+    // Once moved, nothing more is.
+    let again = reconcile(&keys, &src, SALT, &pulled, true, false, 3_000).unwrap();
+    assert_eq!((again.added, again.tombstoned, again.changed), (0, 0, 0), "{again:?}");
+    assert_eq!(external_ids(&keys), expected);
+}
+
+/// An item id that tells no one item from another moves nothing.
+#[test]
+fn proton_items_are_never_moved_on_a_guess() {
+    let at = |name: &str| {
+        let dir = scratch(&format!("proton-guess-{name}"));
+        Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap()
+    };
+    let src = proton_source();
+
+    // Two in the pull end with it.
+    let keys = at("two-new");
+    reconcile(&keys, &src, SALT, &[in_vault("Work", "sOld:x", "Mail", "one")], true, false, 1_000).unwrap();
+    let both = [in_vault("Work", "vA:x", "Mail", "one"), in_vault("Home", "vB:x", "Mail", "two")];
+    let done = reconcile(&keys, &src, SALT, &both, true, false, 2_000).unwrap();
+    assert_eq!((done.added, done.tombstoned), (2, 1), "{done:?}");
+    assert_eq!(keys.provenance("pp/mail").unwrap().external_id, "sOld:x", "left as it was, and let go");
+
+    // Two kept do, both live.
+    let keys = at("two-kept");
+    reconcile(&keys, &src, SALT, &[in_vault("Work", "sA:x", "Mail", "one"), in_vault("Home", "sB:x", "Mail", "two")], true, false, 1_000).unwrap();
+    let done = reconcile(&keys, &src, SALT, &[in_vault("Work", "vA:x", "Mail", "one")], true, false, 2_000).unwrap();
+    assert_eq!((done.added, done.tombstoned), (1, 2), "{done:?}");
+
+    // Two kept, one of them gone since an earlier change of token: the live
+    // one is the item.
+    let keys = at("one-gone");
+    reconcile(&keys, &src, SALT, &[in_vault("Work", "sA:x", "Mail", "one")], true, false, 1_000).unwrap();
+    let bw = VaultSource { provider: VaultProvider::Bitwarden, ..src.clone() };
+    reconcile(&keys, &bw, SALT, &[in_vault("Work", "sB:x", "Mail", "one")], true, false, 2_000).unwrap();
+    let live = keys.synced_name_of("vs_test", "sB:x").unwrap();
+    let done = reconcile(&keys, &src, SALT, &[in_vault("Work", "vA:x", "Mail", "one")], true, false, 3_000).unwrap();
+    assert_eq!((done.added, done.tombstoned, done.unchanged), (0, 0, 1), "{done:?}");
+    assert_eq!(keys.synced_name_of("vs_test", "vA:x").unwrap(), live);
+
+    // The one left behind was edited here, so in conflict and never let go:
+    // the one still upstream is the item, and keeps its name.
+    let keys = at("one-in-conflict");
+    reconcile(&keys, &bw, SALT, &[in_vault("Work", "sA:x", "Mail", "one")], true, false, 1_000).unwrap();
+    let edited = keys.synced_name_of("vs_test", "sA:x").unwrap();
+    let prov = keys.provenance(&edited).unwrap();
+    keys.set_provenance(&edited, &Provenance { sync_state: SyncState::Pending, ..prov }).unwrap();
+    keys.queue_writeback("vs_test", &edited, "upsert", None, 1_500).unwrap();
+    reconcile(&keys, &bw, SALT, &[in_vault("Work", "sB:x", "Mail", "one")], true, false, 2_000).unwrap();
+    let live = keys.synced_name_of("vs_test", "sB:x").unwrap();
+    let done = reconcile(&keys, &src, SALT, &[in_vault("Work", "vA:x", "Mail", "one")], true, false, 3_000).unwrap();
+    assert_eq!((done.added, done.tombstoned, done.unchanged), (0, 0, 1), "{done:?}");
+    assert_eq!(keys.synced_name_of("vs_test", "vA:x").unwrap(), live);
+    let left = keys.provenance(&edited).unwrap();
+    assert_eq!((left.external_id.as_str(), left.sync_state), ("sA:x", SyncState::Conflict), "the owner's to settle, as before");
+    assert!(keys.writeback_of("vs_test", &edited).is_some());
+
+    // One in the pull by its own id is no other's.
+    let keys = at("exact");
+    reconcile(&keys, &src, SALT, &[in_vault("Work", "vA:x", "Mail", "one")], true, false, 1_000).unwrap();
+    let done = reconcile(&keys, &src, SALT, &[in_vault("Work", "vA:x", "Mail", "one"), in_vault("Home", "vB:x", "Mail", "two")], true, false, 2_000).unwrap();
+    assert_eq!((done.added, done.unchanged, done.tombstoned), (1, 1, 0), "{done:?}");
+
+    // A pull that left a vault out says nothing of what is in it.
+    let keys = at("hidden");
+    reconcile(&keys, &src, SALT, &[in_vault("Work", "vA:x", "Mail", "one")], true, false, 1_000).unwrap();
+    let done = reconcile(&keys, &src, SALT, &[in_vault("Home", "vB:x", "Mail", "two")], false, false, 2_000).unwrap();
+    assert_eq!((done.added, done.tombstoned), (1, 0), "{done:?}");
+    assert_eq!(keys.provenance("pp/mail").unwrap().external_id, "vA:x");
+
+    // No other manager's ids are read so.
+    let keys = at("bitwarden");
+    reconcile(&keys, &bw, SALT, &[in_vault("Work", "sOld:x", "Mail", "one")], true, false, 1_000).unwrap();
+    let done = reconcile(&keys, &bw, SALT, &[in_vault("Work", "vA:x", "Mail", "one")], true, false, 2_000).unwrap();
+    assert_eq!((done.added, done.tombstoned), (1, 1), "{done:?}");
+}
+
+/// A two-way Proton Pass source of `vault` alone, connected and holding
+/// `items`, pulled once.
+async fn synced_proton(h: &Hub, vault: &str, items: Vec<ExternalItem>) -> String {
+    let added = h
+        .owner("vault.source_add", json!({ "provider": "proton_pass", "label": vault, "locality": "hub", "direction": "two_way", "schedule": { "every": "manual" }, "scope": { "vaults": [vault] }, "credential": "pst_0123456789" }))
+        .await
+        .unwrap();
+    let Output::VaultSourceKept { id } = added.output else { panic!() };
+    let salt = open_source(&h.hub.way.keys, &id).unwrap().salt;
+    for item in items {
+        adapters().proton.put_upstream(&salt, item.with(|i| i.vault = Some(vault.to_owned())));
+    }
+    sync(h, &id, "pull").await;
+    id
+}
+
+async fn save(h: &Hub, name: &str, label: &str, value: Value) -> Result<Applied, Rejected> {
+    h.owner("secret.save", json!({ "name": name, "kind": "password", "label": label, "value": value.to_string(), "replace": true })).await
+}
+
+/// On a hub, a changed token: a login keeps its name, the access the owner
+/// gave it, its code and the edit it owes, which goes to the item it is now.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_changed_proton_token_keeps_each_logins_access_and_edits() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let proton = adapters().proton.clone();
+    let h = Hub::start("proton-rotate").await;
+    let keys = &h.hub.way.keys;
+    let bank = |id: &str| login(id, "Bank", "upstream").with(|i| i.totp_uri = Some(format!("otpauth://totp/Bank:alice?secret={SEED}")));
+    let id = synced_proton(&h, "Rotate", vec![bank("shareOld:r1")]).await;
+    let name = keys.synced_name_of(&id, "shareOld:r1").unwrap();
+    h.owner("secret.set_policy", json!({ "secret": name, "assistant": { "mode": "ask_each_time" }, "allow_domains": ["bank.com"] })).await.unwrap();
+    let policy = || async { serde_json::to_value(h.workspace().await.vault_policies.iter().find(|policy| policy.secret == name).unwrap()).unwrap() };
+    let before = policy().await;
+    save(&h, &name, "Bank (joint)", json!({ "username": "alice@example.com", "password": "upstream", "urls": ["https://bank.com/login"] })).await.unwrap();
+
+    proton.remove_upstream("shareOld:r1");
+    let salt = open_source(keys, &id).unwrap().salt;
+    proton.put_upstream(&salt, bank("vRotate:r1").with(|i| i.vault = Some("Rotate".into())));
+    h.owner("vault.source_update", json!({ "id": id, "credential": "pst_another_0123" })).await.unwrap();
+    let ran = sync(&h, &id, "both").await;
+    assert_eq!((ran["pushed"].as_u64(), ran["tombstoned"].as_u64(), ran["conflicts"].as_u64()), (Some(1), Some(0), Some(0)), "{ran}");
+    let rows = keys.synced_items(&id);
+    assert_eq!(rows.iter().map(|(name, prov)| (name.as_str(), prov.external_id.as_str(), prov.sync_state)).collect::<Vec<_>>(), [(name.as_str(), "vRotate:r1", SyncState::Synced)]);
+    assert_eq!(proton.vault.lock().unwrap().items["vRotate:r1"].label, "Bank (joint)");
+    assert_eq!(policy().await, before);
+    assert!(h.owner("secret.totp_code", json!({ "name": name })).await.is_ok(), "its code is still read");
+}
+
+/// A change Proton Pass would refuse is refused as it is saved, by its code
+/// and in words, and nothing of it is kept or owed; a name and a website added
+/// go. One given up on from before is let go by keeping upstream's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_change_proton_never_writes_is_refused_as_it_is_saved() {
+    use pill_vault_sync::memory::MEMORY_PUSH_FAILS;
+    let _one = ONE_AT_A_TIME.lock().await;
+    let h = Hub::start("proton-refused").await;
+    let keys = &h.hub.way.keys;
+    let id = synced_proton(&h, "Refused", vec![login("vRefused:s1", "Shop", "upstream").with(|i| i.notes = Some("kept there".into()))]).await;
+    let name = keys.synced_name_of(&id, "vRefused:s1").unwrap();
+    let before = (keys.provenance(&name), keys.try_secret_raw(&name).unwrap());
+    let value = |password: &str, urls: &[&str]| json!({ "username": "alice@example.com", "password": password, "urls": urls });
+    const SITE: &str = "https://shop.com/login";
+    let with = |field: &str, text: &str| {
+        let mut value = value("upstream", &[SITE]);
+        value[field] = json!(text);
+        value
+    };
+    for (change, code) in [
+        (value("another-0123", &[SITE]), "pass_cli_cannot_update_secret_fields"),
+        (with("username", "bob"), "pass_cli_cannot_update_secret_fields"),
+        (with("notes", "a new note"), "pass_cli_cannot_update_secret_fields"),
+        (with("totp_uri", &format!("otpauth://totp/Shop?secret={SEED}")), "pass_cli_cannot_update_secret_fields"),
+        (value("upstream", &["https://other.shop.com"]), "pass_cli_cannot_remove_urls"),
+    ] {
+        let refused = format!("{:?}", save(&h, &name, "Renamed too", change).await.expect_err(code));
+        assert!(refused.contains(code) && refused.contains("Proton Pass takes") && !refused.contains("another-0123"), "{refused}");
+        assert_eq!((keys.provenance(&name), keys.try_secret_raw(&name).unwrap()), before, "nothing kept");
+        assert_eq!(keys.secret_typed(&name).unwrap().label.as_deref(), Some("Shop"));
+        assert!(owed(&h, &id).is_empty(), "nothing owed");
+    }
+    save(&h, &name, "Shop (new)", value("upstream", &[SITE, "https://pay.shop.com"])).await.expect("a name and a website added, its note kept unshown");
+    assert_eq!(sync(&h, &id, "push").await["pushed"], 1);
+    let there = adapters().proton.vault.lock().unwrap().items["vRefused:s1"].clone();
+    assert_eq!((there.label.as_str(), there.urls.len(), there.notes.as_deref()), ("Shop (new)", 2, Some("kept there")));
+
+    // Kept from before it was refused: failed for good.
+    let both = [SITE, "https://pay.shop.com"];
+    let stuck = login("x", "Shop (new)", "stuck-local").with(|i| {
+        i.urls = both.map(str::to_owned).to_vec();
+        i.notes = Some("kept there".into());
+    });
+    let sealed = normalize(&stuck).unwrap();
+    let prov = keys.provenance(&name).unwrap();
+    keys.put_synced_secret(&name, &sealed.sealed, 1, &sealed.typed, &Provenance { sync_state: SyncState::Pending, ..prov }).unwrap();
+    keys.queue_writeback(&id, &name, "upsert", None, 1).unwrap();
+    set(&h, &id, json!({ MEMORY_PUSH_FAILS: "invalid:pass_cli_cannot_update_secret_fields" })).await;
+    sync(&h, &id, "push").await;
+    assert_eq!(keys.provenance(&name).unwrap().sync_state, SyncState::Failed);
+    assert_eq!(status(&h, &id).await.last_error_code.as_deref(), Some("pass_cli_cannot_update_secret_fields"));
+    // A new name on it goes no further: its password is still not upstream's.
+    let refused = format!("{:?}", save(&h, &name, "Shop (again)", value("stuck-local", &both)).await.expect_err("still stuck"));
+    assert!(refused.contains("pass_cli_cannot_update_secret_fields"), "{refused}");
+    h.owner("vault.conflict_resolve", json!({ "name": name, "resolution": "keep_upstream" })).await.unwrap();
+    assert_eq!(keys.provenance(&name).unwrap().sync_state, SyncState::Synced);
+    assert!(keys.try_secret_raw(&name).unwrap().unwrap().0.contains("upstream"));
+    let now = status(&h, &id).await;
+    assert_eq!((now.failed_writebacks, now.pending_writebacks, now.last_error_code), (0, 0, None));
+}
+
+/// A login edited here and deleted in Proton Pass is made there again only
+/// where it can be: one with a note is refused as the owner says so, still in
+/// conflict, and let go by keeping upstream's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_login_proton_cannot_make_again_stays_in_conflict() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let proton = adapters().proton.clone();
+    let h = Hub::start("proton-again").await;
+    let keys = &h.hub.way.keys;
+    let id = synced_proton(&h, "Again", vec![login("vAgain:n1", "Noted", "upstream").with(|i| i.notes = Some("a note".into())), login("vAgain:p1", "Plain", "upstream")]).await;
+    let names = ["vAgain:n1", "vAgain:p1"].map(|external| keys.synced_name_of(&id, external).unwrap());
+    for (name, site) in names.iter().zip(["noted", "plain"]) {
+        save(&h, name, "Renamed", json!({ "username": "alice@example.com", "password": "upstream", "urls": [format!("https://{site}.com/login")] })).await.unwrap();
+    }
+    proton.remove_upstream("vAgain:n1");
+    proton.remove_upstream("vAgain:p1");
+    sync(&h, &id, "pull").await;
+    let [noted, plain] = &names;
+    let refused = format!("{:?}", h.owner("vault.conflict_resolve", json!({ "name": noted, "resolution": "push_local" })).await.expect_err("no note is made there"));
+    assert!(refused.contains("pass_cli_cannot_write_notes"), "{refused}");
+    assert_eq!(keys.provenance(noted).unwrap().sync_state, SyncState::Conflict);
+    h.owner("vault.conflict_resolve", json!({ "name": plain, "resolution": "push_local" })).await.unwrap();
+    assert_eq!(keys.provenance(plain).unwrap().sync_state, SyncState::Synced);
+    assert!(keys.provenance(plain).unwrap().external_id.starts_with("mem-"), "made there again");
+    h.owner("vault.conflict_resolve", json!({ "name": noted, "resolution": "keep_upstream" })).await.unwrap();
+    assert!(keys.provenance(noted).unwrap().tombstoned());
+}
+
+/// Where the hub does not say `vault_sync_dashlane`, Dashlane is not found,
+/// added or synced, by the owner or on a schedule; one kept from before is
+/// still there to read, and to disconnect.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dashlane_waits_for_its_feature() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let dashlane = adapters().dashlane.clone();
+    let probed = |applied: Applied| {
+        let Output::VaultSourcesProbed { found } = applied.output else { panic!() };
+        found.into_iter().map(|seen| seen.provider).collect::<BTreeSet<_>>()
+    };
+    let add = json!({ "provider": "dashlane", "label": "Dashlane", "locality": "hub", "mode": "jit_metadata", "schedule": { "every": "6h" }, "scope": { "vaults": ["Gated"] }, "credential": "dls_0123456789" });
+
+    let on = Hub::start_with("dashlane-on", Some("vault_sync_ui,vault_sync_dashlane")).await;
+    let looked = || DASHLANE_PROBES.load(std::sync::atomic::Ordering::Relaxed);
+    let before = looked();
+    assert_eq!(probed(on.owner("vault.source_probe", json!({})).await.unwrap()), VaultProvider::ALL.into_iter().collect());
+    assert_eq!(looked(), before + 1, "the premise: a look is counted");
+    assert_eq!(probed(on.owner("vault.source_probe", json!({ "provider": "dashlane" })).await.unwrap()), [VaultProvider::Dashlane].into());
+    on.owner("vault.source_add", add.clone()).await.expect("on: added");
+    let unknown = json!({ "provider": "lastpass", "label": "Another", "locality": "hub" });
+    assert!(format!("{:?}", on.owner("vault.source_add", unknown.clone()).await.expect_err("no manager of ours")).contains("dashlane"));
+
+    // Password manager sync itself does not bring it.
+    let h = Hub::start_with("dashlane-off", Some("vault_sync_ui")).await;
+    let keys = &h.hub.way.keys;
+    let all_but: BTreeSet<_> = VaultProvider::ALL.into_iter().filter(|provider| *provider != VaultProvider::Dashlane).collect();
+    let before = looked();
+    assert_eq!(probed(h.owner("vault.source_probe", json!({})).await.unwrap()), all_but, "every other is told as ever");
+    assert!(probed(h.owner("vault.source_probe", json!({ "provider": "dashlane" })).await.unwrap()).is_empty());
+    assert_eq!(probed(h.owner("vault.source_probe", json!({ "provider": "keeper" })).await.unwrap()), [VaultProvider::Keeper].into());
+    assert_eq!(looked(), before, "its CLI is never run to look for it");
+    let refused = h.owner("vault.source_add", add.clone()).await.expect_err("not yet");
+    assert_eq!(refused, Rejected::invalid("Dashlane is not available yet"));
+    assert!(h.workspace().await.vault_sources.is_empty());
+    assert!(!format!("{:?}", h.owner("vault.source_add", unknown).await.expect_err("no manager of ours")).contains("dashlane"));
+
+    // Past the hub's own check, as one kept from a hub that said it.
+    let id = "vs_00000000000000d1".to_owned();
+    let mut before: v::VaultSourceAdd = serde_json::from_value(add).unwrap();
+    before.id = Some(id.clone());
+    before.credential = None;
+    before.has_credential = true;
+    seal_source(keys, &id, Some("dls_0123456789"), 1).unwrap();
+    h.hub.way.apply_now(Envelope::new("kept-before", h.member.clone(), Command::VaultSourceAdd(before))).await.unwrap();
+    let typed = Typed { kind: SecretKind::Password, label: Some("Old".into()), meta: None };
+    keys.put_synced_secret("dl/gated/old", JIT_SEALED, 1, &typed, &Provenance { source_id: id.clone(), external_id: "g1".into(), vault: Some("Gated".into()), ..Default::default() }).unwrap();
+    let pulls = dashlane.vault.lock().unwrap().pulls;
+    let source = h.hub.way.vault_source(&id).await.unwrap();
+    assert!(pull_due(&source.status, h.hub.way.clock.now()), "the premise: due");
+    for _ in 0..2 {
+        h.hub.way.vault_sync_tick().await;
+        h.clock.advance(24 * 3600 * 1000);
+    }
+    assert_eq!(h.owner("vault.source_sync", json!({ "id": id })).await.expect_err("not yet"), Rejected::invalid("Dashlane is not available yet"));
+    let report = h.hub.way.run_source(&source, v::SyncRunMode::Both, Asked::Owner { allow_mass: false }, None).await;
+    assert_eq!(report.error.as_deref(), Some("provider_unavailable"));
+    assert_eq!(dashlane.vault.lock().unwrap().pulls, pulls, "never run");
+    assert_eq!(h.workspace().await.vault_sources[0].status, source.status, "and nothing said against it");
+    assert!(h.list(json!({})).await.to_string().contains("dl/gated/old"), "still listed");
+    let gone = h.owner("vault.source_delete", json!({ "id": id })).await.expect("still disconnected");
+    assert!(matches!(gone.output, Output::VaultSourceDeleted { items_dropped: 1, .. }), "{:?}", gone.output);
+    assert!(h.workspace().await.vault_sources.is_empty() && keys.provenance("dl/gated/old").is_none());
+}
+
+/// What `resolution` of `name`'s conflict is refused with.
+async fn unsettled(h: &Hub, name: &str, resolution: &str) -> String {
+    format!("{:?}", h.owner("vault.conflict_resolve", json!({ "name": name, "resolution": resolution })).await.expect_err("refused"))
+}
+
+const PAY: &str = "https://pay.example.com/";
+const HELP: &str = "https://help.example.com/";
+const COMMA: &str = "https://example.com/a,b";
+
+fn with_urls(id: &str, label: &str, password: &str, urls: &[&str]) -> ExternalItem {
+    login(id, label, password).with(|i| i.urls = urls.iter().map(|url| (*url).to_owned()).collect())
+}
+
+fn value_with(password: &str, urls: &[&str]) -> Value {
+    json!({ "username": "alice@example.com", "password": password, "urls": urls })
+}
+
+/// A login Proton Pass still has, in conflict: what cannot be written over it
+/// is refused as the owner says to, told by upstream's own websites, still in
+/// conflict with nothing more owed; what can be goes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_conflict_proton_cannot_take_is_refused_as_it_is_settled() {
+    const SITE: &str = "https://example.com/login";
+    let _one = ONE_AT_A_TIME.lock().await;
+    let proton = adapters().proton.clone();
+    let h = Hub::start("proton-settle").await;
+    let keys = &h.hub.way.keys;
+    let ids = ["secret", "both", "comma", "unknown", "fine"].map(|one| format!("vSettle:{one}"));
+    let items = ids.iter().map(|id| with_urls(id, &id[8..], "one", &[SITE])).collect();
+    let id = synced_proton(&h, "Settle", items).await;
+    let salt = open_source(keys, &id).unwrap().salt;
+    let names = ids.clone().map(|external| keys.synced_name_of(&id, &external).unwrap());
+    let [secret, both, comma, unknown, fine] = &names;
+    let there = |n: usize, password: &str, urls: &[&str]| proton.put_upstream(&salt, with_urls(&ids[n], &ids[n][8..], password, urls).with(|i| i.vault = Some("Settle".into())));
+
+    // A password changed here from before that was refused, and there too.
+    let sealed = normalize(&with_urls("x", "secret", "local-0123", &[SITE])).unwrap();
+    let prov = keys.provenance(secret).unwrap();
+    keys.put_synced_secret(secret, &sealed.sealed, 1, &sealed.typed, &Provenance { sync_state: SyncState::Pending, ..prov }).unwrap();
+    keys.queue_writeback(&id, secret, "upsert", None, 1).unwrap();
+    there(0, "two", &[SITE]);
+    // A website added on both sides: ours has not theirs.
+    save(&h, both, "both", value_with("one", &[SITE, PAY])).await.unwrap();
+    there(1, "one", &[SITE, HELP]);
+    // Renamed here and gone there; then, with nothing there to ask of, a
+    // website no patch writes added; and back there, changed.
+    save(&h, comma, "comma (new)", value_with("one", &[SITE])).await.unwrap();
+    proton.remove_upstream(&ids[2]);
+    save(&h, unknown, "unknown", value_with("one", &[SITE, PAY])).await.unwrap();
+    there(3, "two", &[SITE]);
+    save(&h, fine, "fine", value_with("one", &[SITE, PAY])).await.unwrap();
+    there(4, "two", &[SITE, "android://com.example"]);
+    sync(&h, &id, "pull").await;
+    save(&h, comma, "comma (new)", value_with("one", &[SITE, COMMA])).await.unwrap();
+    there(2, "two", &[SITE]);
+    sync(&h, &id, "pull").await;
+    // One in conflict since before upstream's side was noted.
+    let prov = keys.provenance(unknown).unwrap();
+    keys.set_provenance(unknown, &Provenance { upstream_meta: None, ..prov }).unwrap();
+
+    for (name, code) in [(secret, "pass_cli_cannot_update_secret_fields"), (both, "pass_cli_cannot_remove_urls"), (comma, "url_with_comma"), (unknown, "pass_cli_cannot_remove_urls")] {
+        let before = keys.provenance(name).unwrap();
+        assert_eq!((before.sync_state, before.external_hash.is_some()), (SyncState::Conflict, true), "{name}: the premise");
+        let queued = keys.writeback_of(&id, name);
+        let refused = unsettled(&h, name, "push_local").await;
+        assert!(refused.contains(code), "{name}: {refused}");
+        assert_eq!((keys.provenance(name).unwrap(), keys.writeback_of(&id, name)), (before, queued), "{name}: as it was");
+    }
+    let pushes = proton.vault.lock().unwrap().pushes;
+    h.owner("vault.conflict_resolve", json!({ "name": fine, "resolution": "push_local" })).await.expect("a website added is taken");
+    assert_eq!(keys.provenance(fine).unwrap().sync_state, SyncState::Synced);
+    {
+        let vault = proton.vault.lock().unwrap();
+        assert_eq!(vault.pushes, pushes + 1, "and no other");
+        assert!(vault.items[&ids[4]].urls.iter().any(|url| url == PAY) && vault.items[&ids[4]].password == "two");
+    }
+    // With theirs added to ours, it goes too.
+    save(&h, both, "both", value_with("one", &[SITE, PAY, HELP])).await.expect("nothing of theirs left out");
+    h.owner("vault.conflict_resolve", json!({ "name": both, "resolution": "push_local" })).await.expect("taken");
+    for name in [secret, comma, unknown] {
+        h.owner("vault.conflict_resolve", json!({ "name": name, "resolution": "keep_upstream" })).await.unwrap();
+        assert!(keys.try_secret_raw(name).unwrap().unwrap().0.contains("two"), "{name}: upstream's");
+    }
+    let now = status(&h, &id).await;
+    assert_eq!((now.conflict_count, now.failed_writebacks, now.pending_writebacks), (0, 0, 0));
+}
+
+/// Websites changed again before the first change is sent are told against
+/// what Proton Pass has, not against what is kept here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn websites_changed_again_are_told_against_protons() {
+    const SITE: &str = "https://example.com/login";
+    let _one = ONE_AT_A_TIME.lock().await;
+    let h = Hub::start("proton-websites").await;
+    let keys = &h.hub.way.keys;
+    let ids = ["again", "lost", "comma", "theirs"].map(|one| format!("vWeb:{one}"));
+    let mut items: Vec<ExternalItem> = ids.iter().map(|id| with_urls(id, &id[5..], "one", &[SITE, HELP])).collect();
+    items[3].urls.push(COMMA.into());
+    let id = synced_proton(&h, "Web", items).await;
+    let names = ids.clone().map(|external| keys.synced_name_of(&id, &external).unwrap());
+    let [again, lost, comma, theirs] = &names;
+
+    // One added, then another in its place: upstream never had the first.
+    save(&h, again, "again", value_with("one", &[SITE, HELP, PAY])).await.unwrap();
+    save(&h, again, "again", value_with("one", &[SITE, HELP, "https://shop.example.com/"])).await.expect("nothing upstream has is let go");
+    let refused = format!("{:?}", save(&h, again, "again", value_with("one", &[SITE, PAY])).await.expect_err("one it has is"));
+    assert!(refused.contains("pass_cli_cannot_remove_urls"), "{refused}");
+
+    // Kept from before it was refused, neither goes further by a new name.
+    for (name, label, urls, code) in [(lost, "lost", vec![SITE], "pass_cli_cannot_remove_urls"), (comma, "comma", vec![SITE, HELP, COMMA], "url_with_comma")] {
+        let sealed = normalize(&with_urls("x", label, "one", &urls)).unwrap();
+        let prov = keys.provenance(name).unwrap();
+        keys.put_synced_secret(name, &sealed.sealed, 1, &sealed.typed, &Provenance { sync_state: SyncState::Failed, ..prov }).unwrap();
+        let refused = format!("{:?}", save(&h, name, "Renamed", value_with("one", &urls)).await.expect_err(code));
+        assert!(refused.contains(code), "{name}: {refused}");
+        save(&h, name, "Renamed", value_with("one", &[SITE, HELP])).await.expect("put right, it goes");
+    }
+    // One upstream has already is no website added.
+    save(&h, theirs, "theirs", value_with("one", &[SITE, HELP, COMMA, PAY])).await.expect("its comma is Proton's own");
+    save(&h, theirs, "Renamed", value_with("one", &[SITE, HELP, COMMA, PAY])).await.expect("and still, once changed here");
+    let pushed = sync(&h, &id, "push").await;
+    assert_eq!((pushed["pushed"].as_u64(), pushed["failed"].as_u64()), (Some(4), Some(0)), "{pushed}");
+}
+
+/// Of more websites than are looked among, or with one of them missing, what
+/// was last synced is not told.
+#[test]
+fn urls_as_last_synced_are_told_by_their_fingerprint() {
+    let urls = |n: std::ops::Range<usize>| n.map(|n| format!("https://h{n:02}.example.com/")).collect::<Vec<_>>();
+    let synced = |urls: Vec<String>| field_hashes(SALT, &ExternalItem::new("a", "A").with(|i| i.urls = urls));
+    assert_eq!(urls_as_synced(SALT, &urls(0..5), &synced(urls(1..3))), Some(urls(1..3)));
+    assert_eq!(urls_as_synced(SALT, &urls(0..5), &synced(Vec::new())), Some(Vec::new()));
+    assert_eq!(urls_as_synced(SALT, &["HTTPS://H01.example.com".to_owned()], &synced(urls(1..2))), Some(urls(1..2)));
+    assert_eq!(urls_as_synced(SALT, &urls(0..5), &synced(urls(4..6))), None, "one is missing");
+    assert_eq!(urls_as_synced(SALT, &urls(0..40), &synced(urls(20..21))), None);
+    assert_eq!(urls_as_synced(b"another key", &urls(0..5), &synced(urls(1..3))), None);
+    assert_eq!(urls_as_synced(SALT, &urls(0..5), "not kept"), None);
+}
+
+/// 1Password, which changes no item it has, refuses its side of a conflict
+/// written over as it is settled, as it refuses the change itself; a manager
+/// that takes any change takes one whose other side was never noted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_manager_that_edits_nothing_refuses_a_conflict_pushed_over_it() {
+    use pill_vault_sync::memory::{EDITS_REFUSED, MEMORY_EDITS};
+    let h = Hub::start("settle-1password").await;
+    let keys = &h.hub.way.keys;
+    let (id, names) = synced_vault(&h, "Settle1p", &["Both"]).await;
+    let name = &names[0];
+    edit(&h, name, "local-edit").await.unwrap();
+    let salt = open_source(keys, &id).unwrap().salt;
+    adapters().onepassword.put_upstream(&salt, login("Settle1p-Both", "Both", "upstream-two").with(|i| i.vault = Some("Settle1p".into())));
+    sync(&h, &id, "pull").await;
+    set(&h, &id, json!({ MEMORY_EDITS: "never" })).await;
+    let before = (keys.provenance(name).unwrap(), keys.writeback_of(&id, name));
+    assert_eq!(before.0.sync_state, SyncState::Conflict);
+    let refused = unsettled(&h, name, "push_local").await;
+    assert!(refused.contains(EDITS_REFUSED), "{refused}");
+    assert_eq!((keys.provenance(name).unwrap(), keys.writeback_of(&id, name)), before, "still in conflict, never failed");
+
+    set(&h, &id, json!({})).await;
+    keys.set_provenance(name, &Provenance { upstream_meta: None, ..before.0 }).unwrap();
+    h.owner("vault.conflict_resolve", json!({ "name": name, "resolution": "push_local" })).await.expect("taken");
+    assert_eq!(adapters().onepassword.vault.lock().unwrap().items["Settle1p-Both"].password, "local-edit");
+    assert_eq!(keys.provenance(name).unwrap().sync_state, SyncState::Synced);
+}
+
+// ---------------------------------------------------------------- VS-4R4
+
+fn keys_at(name: &str) -> Keys {
+    let dir = scratch(&format!("vs4r4-{name}"));
+    Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap()
+}
+
+/// Everything kept of a source's items: what must not change of those in a
+/// vault that is lost.
+fn rows_of(keys: &Keys, vault: &str) -> Vec<(String, Provenance, Option<QueuedWriteback>, String)> {
+    let of_vault = |prov: &Provenance| prov.external_id.split_once(':').is_some_and(|(id, _)| id == vault);
+    keys.synced_items("vs_test").into_iter().filter(|(_, prov)| of_vault(prov)).map(|(name, prov)| (name.clone(), prov, keys.writeback_of("vs_test", &name), keys.try_secret_raw(&name).unwrap().unwrap().0)).collect()
+}
+
+/// An item kept, changed here: `state`, its write-back owed.
+fn changed_here(keys: &Keys, id: &str, label: &str, state: SyncState) -> String {
+    let name = keys.synced_name_of("vs_test", id).unwrap();
+    let prov = keys.provenance(&name).unwrap();
+    let kept = item_of(&keys.try_secret_raw(&name).unwrap().unwrap().0, id, &keys.secret_typed(&name).unwrap()).unwrap();
+    let renamed = normalize(&kept.with(|i| i.label = label.into())).unwrap();
+    keys.put_synced_secret(&name, &renamed.sealed, 1_500, &renamed.typed, &Provenance { sync_state: state, ..prov }).unwrap();
+    keys.queue_writeback("vs_test", &name, "upsert", None, 1_500).unwrap();
+    name
+}
+
+/// A vault the token opens no more: each of its logins is left exactly as it
+/// was, whatever it was in the middle of, while the other vaults' go on being
+/// synced. Back, or let go by the owner, the source is well again.
+#[test]
+fn a_lost_vaults_logins_are_left_as_they_are() {
+    let src = proton_source();
+    let work = || in_vault("Work", "vWork:w1", "Mail", "one");
+    let home: Vec<ExternalItem> = ["Bank", "Edited", "Failed", "Both"].iter().map(|label| in_vault("Home", &format!("vHome:{label}"), label, "one")).collect();
+    let start = |name: &str| {
+        let keys = keys_at(name);
+        let all: Vec<ExternalItem> = [work(), in_vault("Work", "vWork:w2", "Wiki", "one")].into_iter().chain(home.clone()).collect();
+        assert_eq!(reconcile_listed(&keys, &src, &all, &["vWork", "vHome"], false, 1_000).added, 6);
+        changed_here(&keys, "vHome:Edited", "Edited (mine)", SyncState::Pending);
+        changed_here(&keys, "vHome:Failed", "Failed (mine)", SyncState::Failed);
+        changed_here(&keys, "vHome:Both", "Both (mine)", SyncState::Conflict);
+        keys
+    };
+
+    // One of two, and every one.
+    for (case, items, listed, tombstoned) in [("one", vec![work().with(|i| i.password = "two".into())], &["vWork", "shareWork=="][..], 1), ("all", vec![], &[][..], 0)] {
+        let keys = start(&format!("lost-{case}"));
+        let before = (rows_of(&keys, "vHome"), rows_of(&keys, "vWork"));
+        for at in [2_000, 3_000, 4_000 + v::VAULT_TOMBSTONE_GRACE_MS / 2] {
+            let done = reconcile_listed(&keys, &src, &items, listed, false, at);
+            assert!(done.missing_vault && !done.guarded && done.pruned.is_empty(), "{case} at {at}: {done:?}");
+            assert_eq!((done.tombstoned, done.conflicts), (if at == 2_000 { tombstoned } else { 0 }, 0), "{case} at {at}");
+            assert_eq!(rows_of(&keys, "vHome"), before.0, "{case} at {at}");
+        }
+        if case == "all" {
+            assert_eq!(rows_of(&keys, "vWork"), before.1);
+        } else {
+            assert!(keys.try_secret_raw("pp/mail").unwrap().unwrap().0.contains("two"), "a vault it does open is synced");
+            assert!(keys.provenance("pp/wiki").unwrap().tombstoned(), "one deleted there is let go");
+        }
+        // Back: as if it had never been away.
+        let all: Vec<ExternalItem> = [work()].into_iter().chain(home.clone()).collect();
+        let done = reconcile_listed(&keys, &src, &all, &["vWork", "vHome"], false, 5_000 + v::VAULT_TOMBSTONE_GRACE_MS / 2);
+        assert!(!done.missing_vault && done.added == 0, "{case}: {done:?}");
+        let states: Vec<SyncState> = ["bank", "edited", "failed", "both"].iter().map(|slug| keys.provenance(&format!("pp/{slug}")).unwrap().sync_state).collect();
+        assert_eq!(states, [SyncState::Synced, SyncState::Pending, SyncState::Failed, SyncState::Pending], "{case}");
+        assert_eq!(keys.writebacks("vs_test").len(), 3, "{case}: still owed");
+    }
+
+    // Deleted for good, and the owner says so: let go as any, an edit made
+    // here his to settle; and none of it halts a later pull.
+    let keys = start("allowed");
+    let done = reconcile_listed(&keys, &src, &[work()], &["vWork"], true, 2_000);
+    assert_eq!((done.missing_vault, done.guarded, done.tombstoned, done.conflicts), (false, false, 2, 2), "{done:?}");
+    assert!(keys.provenance("pp/bank").unwrap().tombstoned() && keys.writeback_of("vs_test", "pp/edited").is_some());
+    for at in [3_000, 4_000] {
+        let done = reconcile_listed(&keys, &src, &[work()], &["vWork"], false, at);
+        assert_eq!((done.missing_vault, done.tombstoned), (false, 0), "at {at}: {done:?}");
+        for slug in ["edited", "failed", "both"] {
+            assert!(gone_in_conflict(&keys.provenance(&format!("pp/{slug}")).unwrap()), "{slug} at {at}");
+        }
+    }
+
+    // A pull that is not whole, or of a manager that lists no vaults, says
+    // nothing of a lost one.
+    let keys = start("untold");
+    let before = rows_of(&keys, "vHome");
+    let listed = BTreeSet::from(["vWork".to_owned()]);
+    let partial = PulledItems { salt: SALT, items: &[], complete: false, writeback: true, vaults_listed: Some(&listed) };
+    let done = super::reconcile(&keys, &src, &partial, false, None, 2_000).unwrap();
+    assert_eq!((done.missing_vault, done.tombstoned), (false, 0));
+    assert_eq!(rows_of(&keys, "vHome"), before);
+    assert!(!reconcile(&keys, &src, SALT, &[work()], true, false, 3_000).unwrap().missing_vault);
+    assert!(keys.provenance("pp/bank").unwrap().tombstoned(), "as every other manager's");
+
+    // An id that names no vault is lost only with every one of them.
+    let keys = keys_at("bare");
+    reconcile(&keys, &src, SALT, &[in_vault("Work", "bare", "Mail", "one")], true, false, 1_000).unwrap();
+    assert!(reconcile_listed(&keys, &src, &[], &[], false, 2_000).missing_vault);
+    let done = reconcile_listed(&keys, &src, &[], &["vWork"], false, 3_000);
+    assert_eq!((done.missing_vault, done.tombstoned), (false, 1), "{done:?}");
+}
+
+/// The mass guard counts the vaults the token opens: a lost one never sets it
+/// off nor hides what it is for.
+#[test]
+fn a_lost_vault_neither_sets_off_nor_hides_the_mass_guard() {
+    let src = proton_source();
+    let many = |vault: &str, n: usize| -> Vec<ExternalItem> { (0..n).map(|i| in_vault(vault, &format!("v{vault}:{i}"), &format!("{vault} {i}"), "pw")).collect() };
+    let (work, home) = (many("Work", 30), many("Home", 40));
+    let all: Vec<ExternalItem> = work.iter().chain(&home).cloned().collect();
+    for (case, left, guarded, tombstoned) in [("lost alone", 30, false, 0), ("a few gone", 28, false, 2), ("nearly all gone", 2, true, 0)] {
+        let keys = keys_at(&format!("guard-{left}"));
+        reconcile_listed(&keys, &src, &all, &["vWork", "vHome"], false, 1_000);
+        let done = reconcile_listed(&keys, &src, &work[..left], &["vWork"], false, 2_000);
+        assert_eq!((done.missing_vault, done.guarded, done.tombstoned), (true, guarded, tombstoned), "{case}: {done:?}");
+        assert_eq!(counts(&keys, "vs_test").0, 70 - tombstoned, "{case}");
+        // Both vaults there, all but a few gone from both: held as ever.
+        let done = reconcile_listed(&keys, &src, &all[..2], &["vWork", "vHome"], false, 3_000);
+        assert_eq!((done.missing_vault, done.guarded, done.tombstoned), (false, true, 0), "{case}: {done:?}");
+        let done = reconcile_listed(&keys, &src, &work[..2], &["vWork"], true, 4_000);
+        assert_eq!((done.missing_vault, done.guarded, done.tombstoned), (false, false, 68 - tombstoned), "{case}: the owner's word lifts both");
+    }
+    // A source is as large as all it keeps, lost or not; how much of it is
+    // gone is told of the vaults still open.
+    for (lost, open, left, guarded) in [(4, 19, 0, true), (15, 10, 0, true), (30, 30, 0, true), (4, 19, 18, false), (4, 15, 0, false), (24, 0, 0, false)] {
+        let keys = keys_at(&format!("floor-{lost}-{open}-{left}"));
+        let (work, home) = (many("Work", open), many("Home", lost));
+        let all: Vec<ExternalItem> = work.iter().chain(&home).cloned().collect();
+        reconcile_listed(&keys, &src, &all, &["vWork", "vHome"], false, 1_000);
+        let done = reconcile_listed(&keys, &src, &work[..left], &["vWork"], false, 2_000);
+        let gone = if guarded { 0 } else { (open - left) as u32 };
+        assert_eq!((done.missing_vault, done.guarded, done.tombstoned), (true, guarded, gone), "{lost} lost, {left} of {open} left: {done:?}");
+        assert_eq!(rows_of(&keys, "vHome").iter().filter(|(_, prov, _, _)| !prov.tombstoned()).count(), lost);
+    }
+}
+
+/// A vault the owner himself took out of the source is not a lost one: its
+/// logins are let go at once, as they always were.
+#[test]
+fn a_vault_left_out_by_the_owner_is_let_go_not_lost() {
+    let all = [in_vault("Work", "vWork:w", "Mail", "one"), in_vault("Home", "vHome:h", "Bank", "one")];
+    let scoped = |names: &[&str]| VaultSource { scope: VaultSourceScope { vaults: names.iter().map(|name| (*name).to_owned()).collect(), ..Default::default() }, ..proton_source() };
+    let set = |vault: &str| VaultSource { settings: [("vault".to_owned(), vault.to_owned())].into(), ..proton_source() };
+    for (n, narrowed) in [scoped(&[" work "]), set("WORK"), set("vWork"), set("shareWork==")].into_iter().enumerate() {
+        let keys = keys_at(&format!("left-out-{n}"));
+        reconcile_listed(&keys, &proton_source(), &all, &["vWork", "vHome"], false, 1_000);
+        let done = reconcile_listed(&keys, &narrowed, &all[..1], &["vWork", "shareWork=="], false, 2_000);
+        assert_eq!((done.missing_vault, done.tombstoned), (false, 1), "{n}: {done:?}");
+        assert!(keys.provenance("pp/bank").unwrap().tombstoned(), "{n}");
+    }
+    // Still asked for, or not known to be another: lost.
+    for (n, (source, vault)) in [(scoped(&["Work", "home"]), Some("Home")), (scoped(&[" "]), Some("Home")), (set("Home"), Some("Home")), (set("vHome"), Some("Home")), (scoped(&["Work"]), None)].into_iter().enumerate() {
+        let keys = keys_at(&format!("still-asked-{n}"));
+        reconcile_listed(&keys, &proton_source(), &all, &["vWork", "vHome"], false, 1_000);
+        let prov = keys.provenance("pp/bank").unwrap();
+        let prov = Provenance { vault: vault.map(str::to_owned), ..prov };
+        keys.set_provenance("pp/bank", &prov).unwrap();
+        let done = reconcile_listed(&keys, &source, &[], &[], false, 2_000);
+        assert!(done.missing_vault, "{n}: {done:?}");
+        assert_eq!(keys.provenance("pp/bank").unwrap(), prov, "{n}");
+    }
+}
+
+/// A login moved to another vault gets a new id there: it is the one kept, by
+/// its own name, with what it owes; mirrored or fetched live.
+#[test]
+fn a_login_moved_between_vaults_is_the_one_kept() {
+    let both = ["vWork", "vHome"];
+    for mode in [SyncMode::Mirror, SyncMode::JitMetadata] {
+        let src = VaultSource { mode, ..proton_source() };
+        let keys = keys_at(&format!("moved-{mode:?}"));
+        let stays = in_vault("Work", "vWork:s", "Stays", "one");
+        reconcile_listed(&keys, &src, &[stays.clone(), in_vault("Work", "vWork:m1", "Mover", "one")], &both, false, 1_000);
+        let done = reconcile_listed(&keys, &src, &[stays, in_vault("Home", "vHome:m2", "Mover", "one")], &both, false, 2_000);
+        assert_eq!((done.added, done.tombstoned, done.unchanged, done.missing_vault), (0, 0, 2, false), "{mode:?}: {done:?}");
+        let prov = keys.provenance("pp/mover").unwrap();
+        assert_eq!((prov.external_id.as_str(), prov.vault.as_deref(), prov.sync_state), ("vHome:m2", Some("Home"), SyncState::Synced), "{mode:?}");
+        assert_eq!(external_ids(&keys).len(), 2, "{mode:?}: no second row");
+    }
+
+    // Two vaults of one name are two all the same, where the pull says which
+    // it read; where it does not, nothing tells them from one.
+    for (told, id) in [(true, "vHome:m2"), (false, "vWork:m1")] {
+        let src = proton_source();
+        let keys = keys_at(&format!("moved-namesake-{told}"));
+        reconcile_listed(&keys, &src, &[in_vault("Same", "vWork:m1", "Mover", "one")], &both, false, 1_000);
+        let there = [in_vault("Same", "vHome:m2", "Mover", "one")];
+        let done = if told { reconcile_listed(&keys, &src, &there, &both, false, 2_000) } else { reconcile(&keys, &src, SALT, &there, true, false, 2_000).unwrap() };
+        assert_eq!((done.added, done.tombstoned), if told { (0, 0) } else { (1, 1) }, "{done:?}");
+        assert_eq!(keys.provenance("pp/mover").unwrap().external_id, id);
+    }
+
+    // Changed here meanwhile: still owed, against what is there now.
+    for (state, then) in [(SyncState::Pending, SyncState::Pending), (SyncState::Failed, SyncState::Failed), (SyncState::Conflict, SyncState::Pending)] {
+        let src = proton_source();
+        let keys = keys_at(&format!("moved-{state:?}"));
+        reconcile_listed(&keys, &src, &[in_vault("Work", "vWork:m1", "Mover", "one")], &both, false, 1_000);
+        let name = changed_here(&keys, "vWork:m1", "Mover (mine)", state);
+        let moved = in_vault("Home", "vHome:m2", "Mover", "one").with(|i| i.external_hash = "there-now".into());
+        let done = reconcile_listed(&keys, &src, &[moved], &both, false, 2_000);
+        assert_eq!((done.added, done.tombstoned, done.conflicts), (0, 0, 0), "{state:?}: {done:?}");
+        let prov = keys.provenance(&name).unwrap();
+        assert_eq!((prov.external_id.as_str(), prov.vault.as_deref(), prov.external_hash.as_deref(), prov.sync_state), ("vHome:m2", Some("Home"), Some("there-now"), then), "{state:?}");
+        assert_eq!(keys.secret_typed(&name).unwrap().label.as_deref(), Some("Mover (mine)"));
+        assert!(keys.writeback_of("vs_test", &name).is_some(), "{state:?}");
+    }
+}
+
+/// Nothing is taken for a login moved that may be another.
+#[test]
+fn a_login_is_never_taken_as_moved_on_a_guess() {
+    let src = proton_source();
+    let both = ["vWork", "vHome"];
+    let at = |vault: &str, id: &str| in_vault(vault, &format!("v{vault}:{id}"), "Mail", "one");
+    let after = |case: &str, src: &VaultSource, first: &[ExternalItem], then: &[ExternalItem], listed: &[&str]| {
+        let keys = keys_at(&format!("guess-{case}"));
+        reconcile_listed(&keys, src, first, &both, false, 1_000);
+        let done = reconcile_listed(&keys, src, then, listed, false, 2_000);
+        (keys, done)
+    };
+    // Two gone alike, two new alike, and both.
+    for (case, first, then, added, tombstoned) in [
+        ("two-gone", vec![at("Work", "a"), at("Work", "b")], vec![at("Home", "c")], 1, 2),
+        ("two-new", vec![at("Work", "a")], vec![at("Home", "c"), at("Home", "d")], 2, 1),
+        ("two-both", vec![at("Work", "a"), at("Work", "b")], vec![at("Home", "c"), at("Home", "d")], 2, 2),
+        ("changed-too", vec![at("Work", "a")], vec![at("Home", "c").with(|i| i.password = "two".into())], 1, 1),
+        ("same-vault", vec![at("Work", "a")], vec![at("Work", "c")], 1, 1),
+        ("a-copy", vec![at("Work", "a")], vec![at("Work", "a"), at("Home", "c")], 1, 0),
+    ] {
+        let (_, done) = after(case, &src, &first, &then, &both);
+        assert_eq!((done.added, done.tombstoned), (added, tombstoned), "{case}: {done:?}");
+    }
+    // Its old vault not read: it may be there still, and this one a copy.
+    let (keys, done) = after("lost-vault", &src, &[at("Work", "a")], &[at("Home", "c")], &["vHome"]);
+    assert_eq!((done.added, done.tombstoned, done.missing_vault), (1, 0, true), "{done:?}");
+    assert_eq!(keys.provenance("pp/mail").unwrap().external_id, "vWork:a");
+    // A new one out of the source's scope is none of its own.
+    let scoped = VaultSource { scope: VaultSourceScope { vaults: vec!["Work".into()], ..Default::default() }, ..src.clone() };
+    let (_, done) = after("out-of-scope", &scoped, &[at("Work", "a")], &[at("Home", "c")], &["vWork"]);
+    assert_eq!((done.added, done.tombstoned, done.skipped), (0, 1, 1), "{done:?}");
+    // Nor any other manager's.
+    let bw = VaultSource { provider: VaultProvider::Bitwarden, ..src.clone() };
+    let (_, done) = after("bitwarden", &bw, &[at("Work", "a")], &[at("Home", "c")], &both);
+    assert_eq!((done.added, done.tombstoned), (1, 1), "{done:?}");
+
+    // One known to be gone, edited here, takes no new login for its own; nor
+    // does one let go already.
+    let keys = keys_at("guess-gone");
+    reconcile_listed(&keys, &src, &[at("Work", "a"), in_vault("Work", "vWork:b", "Bank", "one")], &both, false, 1_000);
+    changed_here(&keys, "vWork:a", "Mail (mine)", SyncState::Pending);
+    let done = reconcile_listed(&keys, &src, &[], &both, false, 2_000);
+    assert_eq!((done.conflicts, done.tombstoned), (1, 1), "{done:?}");
+    let done = reconcile_listed(&keys, &src, &[at("Home", "c"), in_vault("Home", "vHome:d", "Bank", "one")], &both, false, 3_000);
+    assert_eq!((done.added, done.restored), (2, 0), "{done:?}");
+    assert_eq!(keys.provenance("pp/mail").unwrap().external_id, "vWork:a");
+
+    // While the pull is not whole, one not in it may only be hidden.
+    let keys = keys_at("guess-partial");
+    reconcile_listed(&keys, &src, &[at("Work", "a")], &both, false, 1_000);
+    let done = reconcile(&keys, &src, SALT, &[at("Home", "c")], false, false, 2_000).unwrap();
+    assert_eq!((done.added, done.tombstoned), (1, 0), "{done:?}");
+    assert_eq!(keys.provenance("pp/mail").unwrap().external_id, "vWork:a");
+}
+
+/// A two-way Proton Pass source of every vault its token lists (`lists`),
+/// due every 6 hours, holding `items` (each with its vault), pulled once.
+async fn proton_of_every_vault(h: &Hub, mode: &str, lists: &[&str], items: Vec<ExternalItem>) -> String {
+    proton_lists(Some(lists));
+    let direction = if mode == "mirror" { "two_way" } else { "pull_only" };
+    let add = json!({ "provider": "proton_pass", "label": "Every vault", "locality": "hub", "direction": direction, "mode": mode, "schedule": { "every": "6h" }, "credential": "pst_0123456789" });
+    let Output::VaultSourceKept { id } = h.owner("vault.source_add", add).await.unwrap().output else { panic!() };
+    let salt = open_source(&h.hub.way.keys, &id).unwrap().salt;
+    for item in items {
+        adapters().proton.put_upstream(&salt, item);
+    }
+    let ran = sync(h, &id, "both").await;
+    assert!(ran["error"].is_null(), "{ran}");
+    id
+}
+
+async fn policy_of(h: &Hub, name: &str) -> Value {
+    serde_json::to_value(h.workspace().await.vault_policies.iter().find(|policy| policy.secret == name).expect("its policy is kept")).unwrap()
+}
+
+/// On a hub: a vault the token lost halts its source, says so, and costs no
+/// login, policy or edit; its return, or the owner's word that it is gone,
+/// mends it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lost_proton_vault_halts_its_source_and_costs_nothing() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let _lists = ListsAll;
+    let proton = adapters().proton.clone();
+    let h = Hub::start("proton-lost").await;
+    let keys = &h.hub.way.keys;
+    let both = ["vLostA", "vLostB"];
+    let a = |id: &str, label: &str, password: &str| in_vault("LostA", &format!("vLostA:{id}"), label, password);
+    let b = |id: &str, label: &str| in_vault("LostB", &format!("vLostB:{id}"), label, "one");
+    let id = proton_of_every_vault(&h, "mirror", &both, vec![a("1", "Mail", "one"), a("2", "Wiki", "one"), b("1", "Bank"), b("2", "Shop")]).await;
+    h.owner("secret.set_policy", json!({ "secret": "pp/bank", "assistant": { "mode": "ask_each_time" }, "allow_domains": ["bank.com"] })).await.unwrap();
+    let policy = policy_of(&h, "pp/bank").await;
+    let kept = |name: &str| keys.provenance(name).unwrap();
+    let bank = kept("pp/bank");
+    let halted = |status: &VaultSourceStatus| (status.halted, status.last_error_code.clone());
+    let lost = (true, Some("share_not_found".to_owned()));
+    let as_was = |was: &str| json!({ "username": "alice@example.com", "password": "one", "urls": [format!("https://{was}.com/login")] });
+
+    // Its next scheduled pull finds it, and is the last.
+    let salt = open_source(keys, &id).unwrap().salt;
+    proton.put_upstream(&salt, a("1", "Mail", "two"));
+    proton_lists(Some(&both[..1]));
+    let pulls = || proton.vault.lock().unwrap().pulls;
+    h.clock.advance(7 * 3600 * 1000);
+    let before = pulls();
+    h.hub.way.vault_sync_tick().await;
+    assert_eq!(pulls(), before + 1, "the premise: it was due");
+    let found = status(&h, &id).await;
+    assert_eq!((halted(&found), found.item_count, found.consecutive_failures), (lost.clone(), 4, 0), "{found:?}");
+    assert_eq!(found.last_error_at, found.last_pull_at);
+    assert!(keys.try_secret_raw("pp/mail").unwrap().unwrap().0.contains("two"), "the vault it opens is synced");
+    assert_eq!((kept("pp/bank"), policy_of(&h, "pp/bank").await), (bank.clone(), policy.clone()));
+    h.clock.advance(24 * 3600 * 1000);
+    h.hub.way.vault_sync_tick().await;
+    assert_eq!(pulls(), before + 1, "halted: not tried again unasked");
+
+    // A write-back to the vault it opens says nothing of the other, whether
+    // it is refused for now or goes through after.
+    save(&h, "pp/wiki", "Wiki (mine)", as_was("wiki")).await.unwrap();
+    for code in ["rate_limited", "pass_cli_failed"] {
+        proton.vault.lock().unwrap().fail_with = Some(vs::SyncError::Provider(code.into()));
+        let ran = sync(&h, &id, "push").await;
+        proton.vault.lock().unwrap().fail_with = None;
+        assert_eq!(ran["pushed"].as_u64(), Some(0), "{code}: {ran}");
+        assert_eq!(keys.writeback_of(&id, "pp/wiki").unwrap().last_error.as_deref(), Some(code), "the premise: it was refused");
+        assert_eq!(halted(&status(&h, &id).await), lost, "{code}: why it halted is still said");
+    }
+    let ran = sync(&h, &id, "push").await;
+    assert_eq!((ran["pushed"].as_u64(), ran["error"].is_null()), (Some(1), true), "{ran}");
+    assert_eq!(halted(&status(&h, &id).await), lost, "still to mend");
+
+    // Asked for, it says so, whichever vaults are left; what is owed waits,
+    // no try of it spent.
+    save(&h, "pp/shop", "Shop (mine)", as_was("shop")).await.unwrap();
+    for lists in [&both[..1], &both[..0]] {
+        proton_lists(Some(lists));
+        let ran = sync(&h, &id, "both").await;
+        assert_eq!((ran["error"].as_str(), ran["tombstoned"].as_u64(), ran["pushed"].as_u64(), ran["conflicts"].as_u64()), (Some("share_not_found"), Some(0), Some(0), Some(0)), "{lists:?}: {ran}");
+        assert_eq!(halted(&status(&h, &id).await), lost, "{lists:?}");
+        assert_eq!(owed(&h, &id), [("pp/shop".to_owned(), 0)], "{lists:?}");
+        assert_eq!(kept("pp/bank"), bank, "{lists:?}");
+    }
+
+    // Back: all as it was, and the edit goes.
+    proton_lists(Some(&both));
+    let ran = sync(&h, &id, "both").await;
+    assert_eq!((ran["error"].is_null(), ran["tombstoned"].as_u64(), ran["pushed"].as_u64()), (true, Some(0), Some(1)), "{ran}");
+    let well = status(&h, &id).await;
+    assert_eq!((halted(&well), well.item_count), ((false, None), 4), "{well:?}");
+    assert_eq!(proton.vault.lock().unwrap().items["vLostB:2"].label, "Shop (mine)");
+    assert_eq!(policy_of(&h, "pp/bank").await, policy);
+
+    // Refused by the manager itself (a vault its scope names): halted too.
+    proton.vault.lock().unwrap().fail_with = Some(vs::SyncError::Provider(SHARE_NOT_FOUND.into()));
+    let ran = sync(&h, &id, "pull").await;
+    proton.vault.lock().unwrap().fail_with = None;
+    assert_eq!((ran["error"].as_str(), halted(&status(&h, &id).await)), (Some("share_not_found"), lost), "{ran}");
+    // One that halts it by itself is said: it is as much the owner's to mend.
+    save(&h, "pp/wiki", "Wiki (again)", as_was("wiki")).await.unwrap();
+    proton.vault.lock().unwrap().fail_with = Some(vs::SyncError::BadCredential);
+    sync(&h, &id, "push").await;
+    proton.vault.lock().unwrap().fail_with = None;
+    assert_eq!(halted(&status(&h, &id).await), (true, Some("bad_credential".to_owned())));
+
+    // Gone for good, as the owner says: let go, and the source well.
+    proton_lists(Some(&both[..1]));
+    let ran = serde_json::to_value(h.owner("vault.source_sync", json!({ "id": id, "mode": "both", "allow_mass": true })).await.unwrap().output).unwrap();
+    assert_eq!((ran["error"].is_null(), ran["tombstoned"].as_u64()), (true, Some(2)), "{ran}");
+    assert!(kept("pp/bank").tombstoned() && kept("pp/shop").tombstoned() && !kept("pp/mail").tombstoned());
+    assert_eq!(halted(&status(&h, &id).await), (false, None));
+    let ran = sync(&h, &id, "both").await;
+    assert_eq!((ran["error"].is_null(), halted(&status(&h, &id).await)), (true, (false, None)), "{ran}");
+}
+
+/// On a hub: a login moved to another vault keeps its name and the access the
+/// owner gave it, and the rename it owes goes to where it is now.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_moved_proton_login_keeps_its_access_and_its_edit() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let _lists = ListsAll;
+    let proton = adapters().proton.clone();
+    for mode in ["mirror", "jit_metadata"] {
+        let h = Hub::start(&format!("proton-moved-{mode}")).await;
+        let keys = &h.hub.way.keys;
+        let (was, now) = (format!("vFrom-{mode}"), format!("vTo-{mode}"));
+        let mover = |vault: &str, id: String| in_vault(vault, &id, "Mover", "one").with(|i| i.totp_uri = Some(format!("otpauth://totp/Mover:alice?secret={SEED}")));
+        let id = proton_of_every_vault(&h, mode, &[&was, &now], vec![mover("From", format!("{was}:1"))]).await;
+        h.owner("secret.set_policy", json!({ "secret": "pp/mover", "assistant": { "mode": "ask_each_time" }, "allow_domains": ["mover.com"] })).await.unwrap();
+        let policy = policy_of(&h, "pp/mover").await;
+        if mode == "mirror" {
+            save(&h, "pp/mover", "Mover (mine)", json!({ "username": "alice@example.com", "password": "one", "urls": ["https://mover.com/login"] })).await.unwrap();
+        }
+        proton.remove_upstream(&format!("{was}:1"));
+        let salt = open_source(keys, &id).unwrap().salt;
+        proton.put_upstream(&salt, mover("To", format!("{now}:2")));
+        let ran = sync(&h, &id, "both").await;
+        let pushed = u64::from(mode == "mirror");
+        assert_eq!((ran["error"].is_null(), ran["pushed"].as_u64(), ran["tombstoned"].as_u64(), ran["conflicts"].as_u64()), (true, Some(pushed), Some(0), Some(0)), "{mode}: {ran}");
+        let rows: Vec<(String, String, Option<String>, SyncState)> = keys.synced_items(&id).into_iter().map(|(name, prov)| (name, prov.external_id, prov.vault, prov.sync_state)).collect();
+        assert_eq!(rows, [("pp/mover".to_owned(), format!("{now}:2"), Some("To".to_owned()), SyncState::Synced)], "{mode}");
+        assert_eq!(policy_of(&h, "pp/mover").await, policy, "{mode}");
+        let there = proton.vault.lock().unwrap().items[&format!("{now}:2")].label.clone();
+        assert_eq!(there, if mode == "mirror" { "Mover (mine)" } else { "Mover" }, "{mode}");
+        assert!(h.owner("secret.totp_code", json!({ "name": "pp/mover" })).await.is_ok(), "{mode}: its code is still read");
+    }
 }

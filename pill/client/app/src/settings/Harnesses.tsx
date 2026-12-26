@@ -35,7 +35,7 @@ import { Sheet as KitSheet } from "../kit/Sheet";
 import { Code } from "../kit/Code";
 import { Row as LRow, Sec } from "../kit/Row";
 import { Toggle } from "../kit/Field";
-import { couldRun, hiddenFromHarness, sourceKey } from "../thread/modelHarnesses";
+import { couldRun, hiddenFromHarness, nativeBound, sourceKey } from "../thread/modelHarnesses";
 import { PillRouterConnectPage, PillRouterHarnessPanel, PillRouterPage, usePillRouter } from "./PillRouter";
 import { BankedRows } from "./Resets";
 import { Confirm } from "./Overlay";
@@ -45,7 +45,10 @@ import type { HarnessVersions } from "./authModel";
 import { clearsAny, harnessCascade, onlyIn } from "./harnessCascade";
 import type { HarnessCascade } from "./harnessCascade";
 import { accountAlone, accountCapable, accountLabel, accountPageHarness, apiProvidersFor, harnessId, hasToggle, isApiProvider, offWords, ownSignInOnly, pillRouterCapable, pillRouterMeta, providerLabel, runsBare, setAuthArgs, signedIn, hadSignIn, isLeased, isLeasedSuperseded, LEASED_PROVIDER_LABEL, LEASED_WORDS, providerOf, namedAsProvider, pillRouterSwitches, pillRouterRoutable, runnable, harnessRowWords } from "./harnessAuth";
+import { harnessSourcesTaken, isMultiSource, signInOf, sourceAuths, sourcesNow } from "./harnessAuth";
 import type { Auth, AuthMode } from "./harnessAuth";
+import { SourceCount, SourceWords, SourcedModels, SourcesSection } from "./MultiSource";
+import { routingRead, sourcesOn } from "./sourcesOn";
 
 /** Whether a sign-in has anything to show under Usage: its windows, or a banked reset still to be had. */
 const hasUsage = (a: Row | null | undefined) => !!a && (((a.windows as unknown[] | undefined) ?? []).length > 0 || resetsOf(a, now()).length > 0);
@@ -68,7 +71,7 @@ const [removed, setRemoved] = createSignal<Record<string, string>>({}, { ownedWr
 export const removedNote = (harness: string): string => removed()[harness] ?? "";
 export const clearRemovedNote = (harness: string): void => void setRemoved((r) => (r[harness] === undefined ? r : { ...r, [harness]: "" }));
 
-export function HarnessPage(props: { harness: string; label: string; accounts: Row[]; auth: Auth; pillRouter: Row | null; /** `workspace.routing`: each harness's own model switches, read by the pill-router panel's count. */ routing?: Row | null; row: Row | undefined; onAdd: () => void; onOpenPlaces: () => void; models?: JSX.Element; /** Moves inside Settings (Settings 17's "Needs a newer Pill" leads to Updates); left out, that row leads nowhere. */ go?: ModelsGo }): JSX.Element {
+export function HarnessPage(props: { harness: string; label: string; accounts: Row[]; auth: Auth; pillRouter: Row | null; /** `workspace.routing`: each harness's own model switches, read by the pill-router panel's count. */ routing?: Row | null; row: Row | undefined; onAdd: () => void; onOpenPlaces: () => void; models?: JSX.Element; /** It may run on several sources at once, and the hub takes them (`harness.set_sources`). */ several?: boolean; /** Moves inside Settings (Settings 17's "Needs a newer Pill" leads to Updates); left out, that row leads nowhere. */ go?: ModelsGo }): JSX.Element {
   const auth = () => props.auth;
   const { why, busy, act } = useAct("Not changed", (r) => plainWords(r, ""));
   // The side shown: the member's pick until the hub's answer agrees, else how it runs now. API with no provider
@@ -132,6 +135,11 @@ export function HarnessPage(props: { harness: string; label: string; accounts: R
     const a = auth();
     return a.mode === "account" ? a.account : null;
   };
+  // The sign-in whose windows and resets show: while it runs on it, alone or beside its other sources.
+  const usedAccount = () => {
+    if (!props.several) return side() === "account" ? account() : null;
+    return sourcesNow(props.harness, props.accounts, props.routing ?? null, auth()).account ? (signInOf(props.harness, props.accounts) ?? null) : null;
+  };
   // On API with no provider it can run on: its turns are refused until another is chosen.
   // Only once the hub runs it on API: while a pick from pill-router to API waits, the API side says nothing of pill-router.
   const off = () => (stranded() || (side() === "api" && auth().mode === "api") ? offWords(props.harness, props.label, auth(), props.pillRouter, props.row?.settings, props.accounts) : "");
@@ -191,6 +199,10 @@ export function HarnessPage(props: { harness: string; label: string; accounts: R
   // it whole (Usage shrank to 32px at 390, its reset rows spilling out; Chrome on the lockstep).
   return (
     <div class="u-set-col u-set-models u-set-harness acx hx-page">
+      <Show when={props.several}>
+        <SourcesSection harness={props.harness} label={props.label} accounts={props.accounts} auth={auth()} routing={props.routing ?? null} pillRouter={props.pillRouter} onAdd={props.onAdd} onManage={manageAccount} />
+      </Show>
+      <Show when={!props.several}>
       <Sec title="Source" id={ids.src} class="u-set-sec hx-src">
         <div class="hx-src-b">
           <Show when={segmented()}>
@@ -254,7 +266,8 @@ export function HarnessPage(props: { harness: string; label: string; accounts: R
           </Show>
         </div>
       </Sec>
-      <Show when={side() === "account" && hasUsage(account()) ? account() : null}>
+      </Show>
+      <Show when={hasUsage(usedAccount()) ? usedAccount() : null}>
         {(a) => (
           <Sec title="Usage" id={ids.use} class="u-set-sec hx-use">
             {/* A row for each window, then each banked reset (Resets.tsx's rows, laid on the ledger), flush on its edge. */}
@@ -909,7 +922,7 @@ export { harnessRowWords };
  * installed harness with no provider set or its provider off, and a missing default model. A harness whose trouble is
  * its provider's fault is not counted a second time.
  */
-export function modelsFaults(input: { items: Array<{ name: string; label: string }>; installed: (i: { name: string; label: string }) => boolean; runName: (i: { name: string; label: string }) => string; authOf: (h: string) => Auth; pillRouter: Row | null; accounts: readonly Row[]; defaultModel: unknown }): string[] {
+export function modelsFaults(input: { items: Array<{ name: string; label: string }>; installed: (i: { name: string; label: string }) => boolean; runName: (i: { name: string; label: string }) => string; authOf: (h: string) => Auth; pillRouter: Row | null; accounts: readonly Row[]; defaultModel: unknown; /** Every source a harness is on, for one on several. */ waysOf?: (h: string) => readonly Auth[] }): string[] {
   const out: string[] = [];
   for (const a of input.accounts) {
     // A leased row pill-router takes the place of is not shown, so nothing of it is counted.
@@ -920,8 +933,10 @@ export function modelsFaults(input: { items: Array<{ name: string; label: string
   const pr = input.pillRouter ? pillRouterMeta(input.pillRouter) : null;
   if (pr?.bad) out.push(pr.words);
   for (const i of input.items.filter(input.installed)) {
-    const f = harnessFault(input.authOf(input.runName(i)), i.label, input.pillRouter);
-    if (f) out.push(f);
+    // One on several sources is off only where each of them is.
+    const ways = input.waysOf?.(input.runName(i)) ?? [];
+    const faults = (ways.length > 1 ? ways : [input.authOf(input.runName(i))]).map((a) => harnessFault(a, i.label, input.pillRouter));
+    if (faults.every(Boolean)) out.push(faults[0]!);
   }
   if (!input.defaultModel) out.push("No default model");
   return out;
@@ -941,7 +956,7 @@ function modelsNow(): { faults: string[]; installed: number } {
       const harnesses = useRows("harness", () => ({ kind: "harness", order: [{ field: "name" }] }));
       const accounts = useRows("account", () => ({ kind: "account", order: [{ field: "name" }] }));
       const ws = useRows("workspace", () => ({ kind: "workspace" }));
-      const routing = () => (ws()[0]?.routing as Row | undefined) ?? null;
+      const routing = () => routingRead(ws()[0]?.routing);
       const pillRouter = () => (ws()[0]?.pill_router as Row | undefined) ?? null;
       const { authOf } = useAuthOf(accounts, routing, pillRouter);
       return createMemo(() => {
@@ -949,7 +964,7 @@ function modelsNow(): { faults: string[]; installed: number } {
         const byName = new Map(harnesses().map((h) => [str(h.name).toLowerCase(), h]));
         const rowOf = (i: { name: string; label: string }) => byName.get(i.name.toLowerCase()) ?? byName.get(i.label.toLowerCase());
         const installed = (i: { name: string; label: string }) => !!rowOf(i) && rowOf(i)!.state !== "available";
-        const faults = modelsFaults({ items, installed, runName: (i) => str(rowOf(i)?.name) || i.name, authOf, pillRouter: pillRouter(), accounts: accounts(), defaultModel: ws()[0]?.default_model });
+        const faults = modelsFaults({ items, installed, runName: (i) => str(rowOf(i)?.name) || i.name, authOf, pillRouter: pillRouter(), accounts: accounts(), defaultModel: ws()[0]?.default_model, waysOf: (h) => sourceAuths(h, accounts(), routing(), authOf(h)) });
         return { faults, installed: items.filter(installed).length };
       });
     }),
@@ -966,7 +981,7 @@ function useModelsData() {
   const m = useModel();
   const harnesses = useRows("harness", () => ({ kind: "harness", order: [{ field: "name" }] }));
   const { rows: accounts, loaded } = useRowsLoaded("account", () => ({ kind: "account", order: [{ field: "name" }] }));
-  const routing = () => (m.workspace()?.routing as Row | undefined) ?? null;
+  const routing = () => routingRead(m.workspace()?.routing);
   const pillRouter = usePillRouter();
   const { authOf } = useAuthOf(accounts, routing, pillRouter);
   const items = createMemo(() => harnessItems(harnesses()));
@@ -975,26 +990,33 @@ function useModelsData() {
   const installed = (item: { name: string; label: string }) => !!rowOf(item) && rowOf(item)!.state !== "available";
   const installedItems = () => items().filter(installed);
   const labelOf = (h: string) => items().find((i) => i.name === h)?.label ?? h;
+  const settings = useSettings();
+  /** Whether several sources are offered at all here, on a harness's page and on pill-router's. */
+  const sourcesOffered = createMemo(() => sourcesOn() && harnessSourcesTaken(settings()));
+  /** Whether a harness takes several sources at once here: OpenCode or Pi, where they are offered. */
+  const several = (h: string) => isMultiSource(h) && sourcesOffered();
+  /** Every source a harness runs on now. */
+  const waysOf = (h: string) => sourceAuths(h, accounts(), routing(), authOf(h));
   /** The harnesses running on an API provider now, by their labels. */
   const runningOn = (provider: string) =>
     installedItems()
       .filter((i) => {
-        const a = authOf(str(rowOf(i)?.name) || i.name);
-        return a.mode === "api" && a.name === provider;
+        const h = str(rowOf(i)?.name) || i.name;
+        return [authOf(h), ...waysOf(h)].some((a) => a.mode === "api" && a.name === provider);
       })
       .map((i) => i.label);
   /** The harnesses put on pill-router now, by their labels. */
-  const onPillRouter = () => installedItems().filter((i) => authOf(str(rowOf(i)?.name) || i.name).mode === "pill_router").map((i) => i.label);
+  const onPillRouter = () => installedItems().filter((i) => waysOf(str(rowOf(i)?.name) || i.name).some((a) => a.mode === "pill_router")).map((i) => i.label);
   /** The installed harnesses pill-router can serve, and any on it now, each with how it runs: its page's switches. */
   const routable = () =>
     installedItems()
       .map((i) => ({ i, name: str(rowOf(i)?.name) || i.name }))
       .filter(({ i, name }) => pillRouterRoutable(name, rowOf(i)?.settings) || authOf(name).mode === "pill_router")
-      .map(({ i, name }) => ({ name, label: i.label, auth: authOf(name) }));
+      .map(({ i, name }) => ({ name, label: i.label, auth: authOf(name), ...(several(name) ? { sources: sourcesNow(name, accounts(), routing(), authOf(name)) } : {}) }));
   createEffect(items, (list) => void setHarnessLabels(list.map((i) => ({ name: i.name, label: i.label }))));
   // A sign-in named only as its provider (`opencode`, `muse`) is said as people know it (OpenCode, Muse Code).
   createEffect(accounts, (list) => void setProviderNamesRead(list.map((a) => ({ name: str(a.name), label: isApiProvider(a) ? str(a.name) : isLeased(a) ? LEASED_PROVIDER_LABEL : namedAsProvider(str(a.name)) ? accountLabel(a) : providerLabel(a) }))));
-  return { m, harnesses, accounts, loaded, pillRouter, authOf, items, byName, rowOf, installed, labelOf, runningOn, onPillRouter, routable };
+  return { m, harnesses, accounts, loaded, pillRouter, authOf, items, byName, rowOf, installed, labelOf, runningOn, onPillRouter, routable, routing, several, sourcesOffered, waysOf };
 }
 
 /** What a provider's row ends in on the page Models: its state, in the fault colour only on a fault. */
@@ -1038,6 +1060,7 @@ function ModelsPage(props: { go: ModelsGo; d: ReturnType<typeof useModelsData> }
   const ws = () => d.m.workspace();
   const dm = () => (ws()?.default_model as Row | null | undefined) ?? null;
   const roles = useRows("role", () => ({ kind: "role" }));
+  const models = useRows("model", () => ({ kind: "model", order: [{ field: "name" }] }));
   const pr = () => d.pillRouter();
   // A leased row pill-router takes the place of is not listed: Antigravity has one provider, pill-router.
   const providers = createMemo(() =>
@@ -1055,15 +1078,16 @@ function ModelsPage(props: { go: ModelsGo; d: ReturnType<typeof useModelsData> }
             {(it) => (
               <Show when={d.installed(it())} fallback={<InstallRow item={it()} row={d.rowOf(it())} />}>
                 {(() => {
-                  const auth = () => {
-                    const h = str(d.rowOf(it())?.name) || it().name;
-                    return harnessRowWords(d.authOf(h), pr(), null, { harness: h, accounts: d.accounts() });
-                  };
+                  const h = () => str(d.rowOf(it())?.name) || it().name;
+                  const auth = () => harnessRowWords(d.authOf(h()), pr(), null, { harness: h(), accounts: d.accounts() });
+                  const sourced = () => d.several(h()) && d.waysOf(h()).length > 0;
+                  const several = () => ({ harness: h(), label: it().label, accounts: d.accounts(), auth: d.authOf(h()), routing: d.routing(), pillRouter: pr() });
                   // An account that needs signing in again: Sign in stands beside the row, and leads to the harness's
                   // page with the sign-in started, where its link and code are drawn. The row itself still only opens.
+                  // On several sources the row says how each stands (`SourceWords`), and its page has the sign-in.
                   const out = () => {
-                    const a = d.authOf(str(d.rowOf(it())?.name) || it().name);
-                    return a.mode === "account" && a.account && auth().words === "Sign in again" ? str(a.account.name) : "";
+                    const a = d.authOf(h());
+                    return !sourced() && a.mode === "account" && a.account && auth().words === "Sign in again" ? str(a.account.name) : "";
                   };
                   const signIn = async () => {
                     const account = out();
@@ -1073,7 +1097,14 @@ function ModelsPage(props: { go: ModelsGo; d: ReturnType<typeof useModelsData> }
                   };
                   return (
                     <li data-harness={it().name} class={out() ? "us-more-r hx-out" : undefined}>
-                      <LRow icon={<Pg harness={it().name} />} name={it().label} trail={<span class={auth().bad ? "u-set-v fault" : "u-set-v"}>{out() ? "Signed out" : auth().words}</span>} chevron={!out()} onClick={() => props.go("models", [it().name])} />
+                      <LRow
+                        icon={<Pg harness={it().name} />}
+                        name={it().label}
+                        second={sourced() ? <SourceWords {...several()} /> : undefined}
+                        trail={sourced() ? <SourceCount {...several()} models={models()} /> : <span class={auth().bad ? "u-set-v fault" : "u-set-v"}>{out() ? "Signed out" : auth().words}</span>}
+                        chevron={!out()}
+                        onClick={() => props.go("models", [it().name])}
+                      />
                       <Show when={out()}>
                         <Btn aria-label={`Sign in to ${it().label}`} onClick={() => void signIn()}>
                           Sign in
@@ -1368,16 +1399,18 @@ export function showsHarnessModels(ready: boolean, source: string | null, listed
 /** "Models" on a harness's page: a switch for each model its source lists, held for this harness and source alone. */
 function HarnessModels(props: { harness: string; auth: Auth; d: ReturnType<typeof useModelsData> }): JSX.Element {
   const models = useRows("model", () => ({ kind: "model", order: [{ field: "name" }] }));
-  const routing = () => (props.d.m.workspace()?.routing as Row | undefined) ?? null;
+  const routing = () => props.d.routing();
   const settings = useSettings();
   const ready = () => harnessModelsTaken(settings());
   // The hub's `source_key_for_auth`: null with no provider to run on (one removed, or Pi not set up).
   const source = () => sourceKey(props.harness, props.auth);
   const words = () => harnessModelsOf(routing(), props.harness, source());
   const added = () => props.d.items().filter(props.d.installed).map((i) => str(props.d.rowOf(i)?.name) || i.name);
+  // An AI lab's harness lists only what it runs itself, whatever its provider or pill-router serves besides.
+  const native = createMemo(() => nativeBound(props.harness, props.auth, models(), props.d.accounts(), props.d.pillRouter()));
   const listed = createMemo(() =>
     models().filter(
-      (m) => !hiddenFromHarness(props.harness, m, props.d.accounts(), props.auth, props.d.pillRouter()) && (couldRun(m, added(), props.d.accounts(), props.d.authOf, props.d.pillRouter()).includes(props.harness) || words()[str(m.name)] !== undefined),
+      (m) => native()(m) && !hiddenFromHarness(props.harness, m, props.d.accounts(), props.auth, props.d.pillRouter()) && (couldRun(m, added(), props.d.accounts(), props.d.authOf, props.d.pillRouter()).includes(props.harness) || words()[str(m.name)] !== undefined),
     ),
   );
   const on = (m: Row) => harnessModelOn(words()[str(m.name)], sourceModelOn(props.auth, str(m.name), props.d.pillRouter()));
@@ -1390,6 +1423,7 @@ function HarnessModels(props: { harness: string; auth: Auth; d: ReturnType<typeo
   const { why, act } = useAct("Not changed", (r) => plainWords(r, ""));
   const set = (m: Row, enabled: boolean) => void act("harness.set_model", { harness: harnessId(props.harness), source: source(), model: str(m.name), enabled });
   const sid = uid("hm");
+  if (props.d.several(props.harness)) return <SourcedModels harness={props.harness} label={props.d.labelOf(props.harness)} accounts={props.d.accounts()} auth={props.auth} routing={routing()} pillRouter={props.d.pillRouter()} models={models()} />;
   return (
     <Show when={showsHarnessModels(ready(), source(), listed().length)}>
       <Sec title="Models" id={sid} class="u-set-sec">
@@ -1573,10 +1607,10 @@ export function ModelsArea(props: { path: string[]; go: ModelsGo }): JSX.Element
           return <ModelPricesPart />;
         }
         // Connecting: the harnesses it could serve, those not set up chosen to start (none that runs already).
-        if (kind === "router-connect") return <PillRouterConnectPage harnesses={d.routable().map((h) => ({ name: h.name, label: h.label, ready: runnable(h.auth, null), words: harnessRowWords(h.auth, null, null, { harness: h.name, accounts: d.accounts() }).words }))} />;
+        if (kind === "router-connect") return <PillRouterConnectPage harnesses={d.routable().map((h) => ({ name: h.name, label: h.label, ready: runnable(h.auth, null), words: harnessRowWords(h.auth, null, null, { harness: h.name, accounts: d.accounts() }).words, sources: h.sources }))} />;
         // pill-router first while none is connected: the one way in that serves every harness.
         if (kind === "provider-add") return <AddProviderFlow done={() => props.go("models")} onPillRouter={d.pillRouter() ? undefined : () => props.go("models", ["provider", "add", "router"])} />;
-        if (kind === "router") return <PillRouterPage harnesses={d.onPillRouter()} routes={d.routable()} accounts={d.accounts()} />;
+        if (kind === "router") return <PillRouterPage harnesses={d.onPillRouter()} routes={d.routable()} accounts={d.accounts()} several={d.sourcesOffered()} />;
         if (kind === "provider") return <ProviderOrAccount name={b ?? ""} d={d} />;
         void p;
         return (
@@ -1587,12 +1621,17 @@ export function ModelsArea(props: { path: string[]; go: ModelsGo }): JSX.Element
             accounts={d.accounts()}
             auth={d.authOf(a)}
             pillRouter={d.pillRouter()}
-            routing={(d.m.workspace()?.routing as Row | undefined) ?? null}
+            routing={d.routing()}
             row={d.byName().get(a.toLowerCase())}
             onAdd={() => props.go("models", ["provider", "add"])}
             onOpenPlaces={() => props.go("places")}
             go={props.go}
-            models={<HarnessModels harness={a} auth={d.authOf(a)} d={d} />}
+            several={d.several(a)}
+            models={
+              <Show when={d.several(a) ? a : false} keyed fallback={<HarnessModels harness={a} auth={d.authOf(a)} d={d} />}>
+                <HarnessModels harness={a} auth={d.authOf(a)} d={d} />
+              </Show>
+            }
           />
           </>
         );

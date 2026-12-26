@@ -369,7 +369,7 @@ fn stuck_and_lapsed_or_reclaimed_items_are_named_past_the_ready_list() {
     w.ok(
         World::agent(&hive),
         Command::ProjectSetCheckInLedger(ProjectSetCheckInLedger {
-            upsert_holds: Some(vec![CheckInHoldInput { item: held.clone(), reason: "Waits for the print run".into(), recheck_condition: "The printer confirms".into(), release_item: None }]),
+            upsert_holds: Some(vec![CheckInHoldInput { item: held.clone(), reason: "Waits for the print run".into(), recheck_condition: "The printer confirms".into(), release_item: None, remaining_check_ins: (), updated_at: () }]),
             ..Default::default()
         }),
     );
@@ -543,7 +543,7 @@ fn failed_periodic_check_ins_keep_holds_stalls_and_the_delta_baseline() {
     w.ok(
         World::agent(&hive),
         Command::ProjectSetCheckInLedger(ProjectSetCheckInLedger {
-            upsert_holds: Some(vec![CheckInHoldInput { item: held.clone(), reason: "Waits for the owner's yes".into(), recheck_condition: "The owner answers".into(), release_item: None }]),
+            upsert_holds: Some(vec![CheckInHoldInput { item: held.clone(), reason: "Waits for the owner's yes".into(), recheck_condition: "The owner answers".into(), release_item: None, remaining_check_ins: (), updated_at: () }]),
             ..Default::default()
         }),
     );

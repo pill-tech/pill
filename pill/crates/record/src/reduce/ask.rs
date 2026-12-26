@@ -1236,7 +1236,8 @@ fn tell_assistant(ctx: &mut Ctx, ask: &Ask, from: Option<&ThreadId>, passed: Opt
     // (`pill_proto::member_answers_alone`).
     let setup = setting(pill_proto::changes_integration_setup);
     let installs = setting(|command| matches!(command, Command::HarnessUpdate(_)));
-    // A key or where it is sent set up, a custom sandbox plugin, what may
+    // A key or where it is sent set up, a custom sandbox plugin, a sandbox
+    // provider's max job size, what may
     // notify the owner, or a View deleted for good
     // (`pill_proto::members_own_change`): refused to it with
     // `KEY_SETUP_MEMBERS_OWN`, so it is told so here too (TP-3 Review 2).
@@ -1250,6 +1251,7 @@ fn tell_assistant(ctx: &mut Ctx, ask: &Ask, from: Option<&ThreadId>, passed: Opt
             alone = alone || super::folder_access::lets_folder_out(ctx, ask.asked_by(), command)?;
         }
     }
+    alone = alone || revokes_last_device(ctx, ask)?;
     if mints || skills_mcp || setup || installs || members_own || alone {
         let why = if mints {
             "It creates a one-time secret link or token"
@@ -1260,7 +1262,7 @@ fn tell_assistant(ctx: &mut Ctx, ask: &Ask, from: Option<&ThreadId>, passed: Opt
         } else if installs {
             "It installs or stops software on a machine"
         } else if members_own {
-            "It sets up a key or where it is sent, adds a custom sandbox plugin, changes what may notify the owner, or deletes a View for good"
+            "It sets up a key or where it is sent, adds a custom sandbox plugin, changes a sandbox provider's max job size, changes what may notify the owner, or deletes a View for good"
         } else {
             "It is the owner's own to approve"
         };
@@ -1965,6 +1967,11 @@ pub(crate) fn update(ctx: &mut Ctx, a: &AskUpdate) -> R<Output> {
     if ask.has_gate() {
         return not_allowed("an ask for a gate stays as it was raised: withdraw it and raise a new one");
     }
+    // Nor a card's share: the gate raises it as the thread that shares, and
+    // the member's answer is read off it as the gate worded it.
+    if asks_card_share(&ask) {
+        return not_allowed("an ask to share a card stays as it was raised: withdraw it and share the card again");
+    }
     // An ask rewritten without end is no longer the question it was.
     if ask.updates.len() >= ASK_UPDATES_MOST {
         return conflict(format!("an ask is updated at most {ASK_UPDATES_MOST} times: withdraw it and raise a new one"));
@@ -2038,6 +2045,10 @@ pub(crate) fn update(ctx: &mut Ctx, a: &AskUpdate) -> R<Output> {
     // are what its report answers.
     if a.replace_parts.iter().any(|p| p.id.as_deref().and_then(|id| ask.part(id)).is_some_and(|old| matches!(old.spec, PartSpec::ComputerUse { .. }))) {
         return invalid("a computer-use part stays as it was raised: withdraw the ask and raise a new one");
+    }
+    // Nor is another ask made into a card's share.
+    if written.iter().any(|p| p.id.as_deref().is_some_and(|id| names_card_share(id.trim(), &p.spec))) {
+        return invalid(format!("a choice named `{}` is a card's share, raised in an ask of its own: name the part something else", pill_proto::cards::APPROVAL_PART));
     }
     // An approval written here never names a key Pill keeps for its own
     // asks as its action (`reserved_actions_refused`, as `raise` refuses).
@@ -3672,7 +3683,7 @@ fn model_picked(ctx: &Ctx, picked: &RoleModel) -> R<RoleModel> {
             Some(super::run::given_speed(ctx, Some(&model), harness.as_deref(), &speed)?)
         }
     };
-    Ok(RoleModel { model, harness, effort, speed })
+    Ok(RoleModel { model, harness, effort, speed, source: None })
 }
 
 /// What is attached to an answer's note: files uploaded with
@@ -3875,6 +3886,24 @@ fn host_file_part(part: &Part) -> bool {
     part.id == pill_proto::ask::HOST_FILE_PART && matches!(part.spec, PartSpec::Approve { .. })
 }
 
+/// Whether a part asks to share a pill.link card: read as the hub's gate
+/// reads its answer (`cards::share_answer`), by the part's name and kind
+/// alone. Never by its options: one more or one fewer than the gate offers
+/// is a share to the gate all the same.
+fn card_share_part(part: &Part) -> bool {
+    names_card_share(&part.id, &part.spec)
+}
+
+/// [`card_share_part`], of a part not on an ask yet.
+fn names_card_share(id: &str, spec: &PartSpec) -> bool {
+    id == pill_proto::cards::APPROVAL_PART && matches!(spec, PartSpec::Choice { .. })
+}
+
+/// Whether an ask holds a card's share, whatever else it asks.
+fn asks_card_share(ask: &Ask) -> bool {
+    ask.parts.iter().any(card_share_part)
+}
+
 /// Why the owner's assistant thread is refused a yes or no to a thread's use
 /// of files on a machine of his.
 const HOST_FILE_MEMBERS_OWN: &str = "a thread's use of files on one of the owner's machines is the member's own to approve: the owner answers this himself, in the app";
@@ -3895,6 +3924,16 @@ fn changes_standing_rule(ctx: &Ctx, part: &Part) -> R<bool> {
     }
 }
 
+/// Whether a yes to the ask would revoke the last paired device
+/// (`pairing::revokes_last_device`), all its parts taken together.
+fn revokes_last_device(ctx: &Ctx, ask: &Ask) -> R<bool> {
+    let commands = ask.parts.iter().filter_map(|part| match &part.spec {
+        PartSpec::Change { of: Some(ChangeOf::Setting { command }), .. } => Some(command.as_ref()),
+        _ => None,
+    });
+    super::pairing::revokes_last_device(ctx, commands, None)
+}
+
 /// What the owner's assistant thread never answers for him: a setting that
 /// mints a one-time secret (`pill_proto::mints_once`: a pairing link, a
 /// join token, a move of the hub), which only the member makes himself; and
@@ -3905,9 +3944,14 @@ fn changes_standing_rule(ctx: &Ctx, part: &Part) -> R<bool> {
 /// it is sent set up (an account added or its address, format or
 /// credential moved, a provider's, pill-router's, or dictation's key,
 /// provider or address, a sandbox provider's kept key, or a custom sandbox
-/// plugin added), what may interrupt him, or a View deleted for good
-/// (`pill_proto::members_own_change`).
+/// plugin added), a sandbox provider's Linux max job size, what may interrupt
+/// him, or a View deleted for good (`pill_proto::members_own_change`). Nor
+/// anything on a turn that goes back to the hub's local key alone
+/// (`direct::by_local_key`).
 fn assistant_may_answer(ctx: &Ctx, ask: &Ask, part: &str) -> R<()> {
+    if super::direct::by_local_key(ctx)? {
+        return not_allowed(super::direct::LOCAL_KEY_REFUSED);
+    }
     if let Some(part) = ask.part(part) {
         if changes_standing_rule(ctx, part)? {
             return not_allowed(STANDING_RULE_MEMBERS_OWN);
@@ -3931,6 +3975,9 @@ fn assistant_may_answer(ctx: &Ctx, ask: &Ask, part: &str) -> R<()> {
     }
     if setting.is_some_and(pill_proto::members_own_change) {
         return not_allowed(KEY_SETUP_MEMBERS_OWN);
+    }
+    if setting.is_some_and(|command| matches!(command, Command::DeviceRevoke(_))) && revokes_last_device(ctx, ask)? {
+        return not_allowed("removing the last paired device is the owner's own to approve: the owner answers this himself, in the app");
     }
     // The files of a machine of his, one use at a time.
     if ask.part(part).is_some_and(host_file_part) {
@@ -3988,10 +4035,11 @@ pub const SKILLS_MCP_MEMBERS_OWN: &str = "a change to the workspace's skills or 
 /// change that is the member's own (`pill_proto::members_own_change`): a
 /// key or where it is sent set up (an account's, a provider's,
 /// pill-router's, or dictation's key, provider or address, or a sandbox
-/// provider's kept key), a custom sandbox plugin added, what may
+/// provider's kept key), a custom sandbox plugin added, the most one Linux
+/// heavy job may ask of a sandbox provider, what may
 /// interrupt him (his notifications, a device's pushes, a project's), or a
 /// View deleted for good.
-pub const KEY_SETUP_MEMBERS_OWN: &str = "setting up a key or where it is sent (an account, provider, pill-router, dictation or sandbox provider), adding a custom sandbox plugin, changing what may notify the owner, or deleting a View for good is the member's own to approve: the owner answers this himself, in the app";
+pub const KEY_SETUP_MEMBERS_OWN: &str = "setting up a key or where it is sent (an account, provider, pill-router, dictation or sandbox provider), adding a custom sandbox plugin, changing a sandbox provider's max job size, changing what may notify the owner, or deleting a View for good is the member's own to approve: the owner answers this himself, in the app";
 
 /// `f` run as `member` (the owner's assistant thread answering for him),
 /// so what his answer does (a setting changed, a standing approval, a
@@ -4744,7 +4792,7 @@ pub(crate) fn take_back(ctx: &mut Ctx, a: &AskTakeBack) -> R<Output> {
     // Whether the answer taken back is one that carried the member's word
     // to the asker (his own approving answer, `tell_ask_thread`): the turn
     // it stamped acts on it no more.
-    let carried = (given.by.is_some() && given.hive.is_none() && given.through != ASSISTANT_THROUGH && carries_word(slot, given)).then_some(given.at);
+    let carried = (given.by.is_some() && given.hive.is_none() && given.through != ASSISTANT_THROUGH && hands_word(&was, slot, given)).then_some(given.at);
     slot.answer = None;
     // A lease's no taken back waits again: nothing was lent on it.
     if denied_lease {
@@ -6141,7 +6189,7 @@ fn told_asker(ctx: &Ctx, ask: &Ask, only: Option<&[String]>, kept: &[AttachmentM
     let approving = |given: &PartAnswer| matches!(given.value, AnswerValue::Yes | AnswerValue::Always { .. });
     let (mut pages_approved, mut all_approved, mut asked_pages) = (true, true, false);
     // Whether every told answer approves what it was asked
-    // ([`carries_word`]): only then does the member's answer carry his
+    // ([`hands_word`]): only then does the member's answer carry his
     // direct word to the asker.
     let mut carries = true;
     // Whether a told answer came with a note of words: said by the answer
@@ -6176,7 +6224,7 @@ fn told_asker(ctx: &Ctx, ask: &Ask, only: Option<&[String]>, kept: &[AttachmentM
             }
         }
         all_approved &= approving(given);
-        carries &= carries_word(part, given);
+        carries &= hands_word(ask, part, given);
         if let PartSpec::Page { page: Some(page) } = &part.spec {
             asked_pages = true;
             pages_approved &= approving(given);
@@ -6265,7 +6313,7 @@ fn told_asker(ctx: &Ctx, ask: &Ask, only: Option<&[String]>, kept: &[AttachmentM
 
 /// What [`told_asker`] tells an asking thread: the words, the files the
 /// answers it tells uploaded, and whether every one of them approves what
-/// it was asked ([`carries_word`]).
+/// it was asked and hands his word on ([`hands_word`]).
 struct Told {
     thread: ThreadId,
     text: String,
@@ -6302,6 +6350,18 @@ pub(crate) fn carries_word(part: &Part, given: &PartAnswer) -> bool {
                     | PartSpec::VaultUnlock { .. }
             )
     )
+}
+
+/// Whether a member's answer hands his direct word to the asker's next turn:
+/// one that carries it ([`carries_word`]), but on an ask to share a card.
+/// Whichever of its choices he picks says what becomes of that one card, and
+/// the hub's gate reads it there: a *Decline* is a choice as any other, and
+/// on the word it carried the asker turned blanket sharing on
+/// (`card.set_public_links`), and any setting of his, unasked. Nor does any
+/// other part of that ask, answered with the share or after it: words beside
+/// a *Decline* are no way round it.
+fn hands_word(ask: &Ask, part: &Part, given: &PartAnswer) -> bool {
+    !asks_card_share(ask) && carries_word(part, given)
 }
 
 /// Whether a part asks for a command on another machine (`JobStart` with
@@ -6709,7 +6769,7 @@ fn model_words(model: &RoleModel) -> String {
 
 /// A model as its three fields are kept on a role or a routine.
 fn model_of(model: Option<&String>, harness: Option<&String>, effort: Option<&String>, speed: Option<&String>) -> Option<String> {
-    model.filter(|m| !m.trim().is_empty()).map(|model| model_words(&RoleModel { model: model.clone(), harness: harness.cloned(), effort: effort.cloned(), speed: speed.cloned() }))
+    model.filter(|m| !m.trim().is_empty()).map(|model| model_words(&RoleModel { model: model.clone(), harness: harness.cloned(), effort: effort.cloned(), speed: speed.cloned(), source: None }))
 }
 
 /// A rule's words as the member confirmed them, whole and fenced (at most

@@ -106,19 +106,14 @@ fn starts(client: &mut Client, thread: &str) -> Vec<Value> {
     events_of(&events, "thread.turn_started", thread).into_iter().map(|event| event["detail"]["place"].clone()).collect()
 }
 
-/// `thread`'s node begins a turn of itself at `seq`, and the hub stops it
-/// there, the record having kept it out: the stop's id.
-async fn begins_and_is_stopped(w: &mut World, thread: &ThreadId, seq: u64) -> String {
+/// `thread`'s node begins a turn of itself at `seq`, and the hub stops that
+/// one there, the record having kept it out. A stop of an earlier turn, sent
+/// again meanwhile, is not it.
+async fn begins_and_is_stopped(w: &mut World, thread: &ThreadId, seq: u64) {
+    let stop = format!("interrupt:{thread}:unadmitted:{seq}");
     w.node.send(&NodeFrame::Entry(mark_piece(thread, seq, started()))).await;
-    tokio::time::timeout(
-        WITHIN,
-        w.node.until("the turn, stopped", |frame| match frame {
-            HubFrame::Interrupt(order) if &order.thread == thread => Some(order.id.clone()),
-            _ => None,
-        }),
-    )
-    .await
-    .expect("a stop in time")
+    let stopped = w.node.until("the turn, stopped", |frame| matches!(frame, HubFrame::Interrupt(order) if order.id == stop).then_some(()));
+    tokio::time::timeout(WITHIN, stopped).await.unwrap_or_else(|_| panic!("no {stop} in time"));
 }
 
 /// For a while the hub starts no turn of `thread`, anywhere, and it waits
@@ -158,8 +153,7 @@ async fn once_its_node_ends_the_refused_turn_the_thread_is_let_in_where_there_is
 
     // Kept out on the studio, whose place is off, though the spare room has
     // room: it waits, and the studio is told to stop the turn.
-    let stop = begins_and_is_stopped(&mut w, &woken_id, 1).await;
-    assert!(stop.contains(":unadmitted:"), "{stop}");
+    begins_and_is_stopped(&mut w, &woken_id, 1).await;
     state_is(&mut w.client, &woken, "queued");
 
     // The studio still runs it (its end not in): never let in elsewhere,
@@ -182,8 +176,7 @@ async fn with_no_place_that_has_room_the_refused_turns_end_leaves_it_waiting_unt
     let mut w = world("reweigh-no-room", false).await;
     let woken = w.client.created("thread.create", json!({ "title": "Woken", "harness": "a-harness" }));
     let woken_id = thread_id(&woken);
-    let stop = begins_and_is_stopped(&mut w, &woken_id, 1).await;
-    assert!(stop.contains(":unadmitted:"), "{stop}");
+    begins_and_is_stopped(&mut w, &woken_id, 1).await;
     state_is(&mut w.client, &woken, "queued");
     waits_on(&mut w, &woken, &woken_id).await;
 
@@ -228,8 +221,7 @@ async fn kept_out(w: &mut World) -> (String, ThreadId) {
     let woken = w.client.created("thread.create", json!({ "title": "Woken", "harness": "a-harness" }));
     let woken_id = thread_id(&woken);
     says(w, &woken_id, LiveState::Running, 1).await;
-    let stop = begins_and_is_stopped(w, &woken_id, 1).await;
-    assert!(stop.contains(":unadmitted:1"), "{stop}");
+    begins_and_is_stopped(w, &woken_id, 1).await;
     state_is(&mut w.client, &woken, "queued");
     (woken, woken_id)
 }
@@ -285,8 +277,7 @@ async fn an_end_followed_at_once_by_a_newer_turn_lets_nothing_in_while_that_turn
     let (woken, woken_id) = kept_out(&mut w).await;
     says(&mut w, &woken_id, LiveState::Running, 3).await;
     w.node.send(&NodeFrame::Entry(mark_piece(&woken_id, 2, ended(TurnOutcome::Failed)))).await;
-    let stop = begins_and_is_stopped(&mut w, &woken_id, 3).await;
-    assert!(stop.contains(":unadmitted:3"), "the newer turn, kept out as well: {stop}");
+    begins_and_is_stopped(&mut w, &woken_id, 3).await;
     waits_on(&mut w, &woken, &woken_id).await;
 
     says(&mut w, &woken_id, LiveState::Warm, 4).await;
@@ -352,8 +343,7 @@ async fn a_missing_piece_that_begins_a_newer_turn_lets_nothing_in_until_that_tur
     says(&mut w, &woken_id, LiveState::Warm, 3).await;
     ends(&mut w, &woken_id, 2).await;
     waits_on(&mut w, &woken, &woken_id).await;
-    let stop = begins_and_is_stopped(&mut w, &woken_id, 3).await;
-    assert!(stop.contains(":unadmitted:3"), "the newer turn, kept out as well: {stop}");
+    begins_and_is_stopped(&mut w, &woken_id, 3).await;
     waits_on(&mut w, &woken, &woken_id).await;
     waits_on(&mut w, &woken, &woken_id).await;
 
@@ -438,8 +428,7 @@ async fn a_newer_turn_whose_start_is_still_to_come_lets_nothing_in_until_it_ends
     says_more(&mut w, &woken_id, 3).await;
     waits_on(&mut w, &woken, &woken_id).await;
     waits_on(&mut w, &woken, &woken_id).await;
-    let stop = begins_and_is_stopped(&mut w, &woken_id, 4).await;
-    assert!(stop.contains(":unadmitted:4"), "the newer turn, kept out as well: {stop}");
+    begins_and_is_stopped(&mut w, &woken_id, 4).await;
     waits_on(&mut w, &woken, &woken_id).await;
     ends(&mut w, &woken_id, 5).await;
     let_in_at_the_spare_room(&mut w, &woken).await;
@@ -456,6 +445,9 @@ async fn a_look_on_its_way_as_a_newer_turn_begins_lets_nothing_in_until_its_node
     let (woken, woken_id) = kept_out(&mut w).await;
     says(&mut w, &woken_id, LiveState::Warm, 3).await;
     ends(&mut w, &woken_id, 2).await;
+    // The end is taken with the piece missing, and a look armed: were the
+    // piece in as the end is taken, the thread would be let in, rightly.
+    waits_on(&mut w, &woken, &woken_id).await;
     says_more(&mut w, &woken_id, 3).await;
     says(&mut w, &woken_id, LiveState::Running, 3).await;
     waits_on(&mut w, &woken, &woken_id).await;

@@ -109,16 +109,10 @@ impl HeldPayload {
     }
 
     /// The prompt as the transcript shows it (with its attachment trailer).
-    pub fn prompt(&self) -> &str {
+    pub fn prompt(&self) -> std::borrow::Cow<'_, str> {
         match &self.body {
-            HeldBody::Command {
-                payload: SessionCommandPayload::Run { request, .. },
-            } => &request.prompt,
-            HeldBody::Command {
-                payload: SessionCommandPayload::Steer { prompt, .. },
-            } => prompt,
-            HeldBody::Command { .. } => "",
-            HeldBody::Row { item } => &item.text,
+            HeldBody::Command { payload } => payload.message_text().unwrap_or_default(),
+            HeldBody::Row { item } => item.text.as_str().into(),
         }
     }
 }
@@ -359,6 +353,7 @@ mod tests {
             body: HeldBody::Command {
                 payload: SessionCommandPayload::Steer {
                     prompt: "look".into(),
+                    prompt_prefix: None,
                     message_id: Some("m1".into()),
                     only_if_running: false,
                     keep_if_orphaned: false,

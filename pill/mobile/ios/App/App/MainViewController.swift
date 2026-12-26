@@ -15,6 +15,8 @@ final class MainViewController: CAPBridgeViewController {
     private var scrollLock: DocumentScrollLock?
     /// Hands a trackpad's pinch to the page (`pill:trackpad-pinch`): kept here, the recognizer holds its target weakly.
     private var trackpadPinch: TrackpadPinchBridge?
+    /// The same for two fingers on the glass, over an HTML file's sandboxed frame alone.
+    private var framePinch: TrackpadPinchBridge?
 
     override var preferredStatusBarStyle: UIStatusBarStyle {
         guard let state = appliedAppearance, !state.followsSystem else { return .default }
@@ -116,6 +118,11 @@ final class MainViewController: CAPBridgeViewController {
             let pinch = TrackpadPinchBridge()
             pinch.install(on: webView)
             trackpadPinch = pinch
+            // Two fingers over a web page's frame (an origin of its own): it keeps those touches, so Pill's page never
+            // hears them. A picture or a PDF is pinched by its own pointer events: this one leaves both alone.
+            let frame = TrackpadPinchBridge(touches: .direct, within: TrackpadPinchBridge.frameSelector)
+            frame.install(on: webView)
+            framePinch = frame
         }
 
         // The keyboard's form bar (`^ v ✓`) only steps between fields the app already moves through itself; without
@@ -376,10 +383,31 @@ final class DocumentScrollLock: NSObject, UIScrollViewDelegate {
 /// would zoom the whole app where the page allows zoom (an Expanded picture or PDF, `allowZoom`). When the element
 /// under the pointer takes the pinch (it cancels the start: `data-pinch-zoom`), the web view's own pinch sits that one
 /// out, so the file zooms and the app never zooms with it. Anywhere else nothing changes. Main thread only.
+///
+/// Fingers on the glass are a second one of these (`touches: .direct`), held to what `within` names: a view whose frame
+/// keeps its touches from the page (`frameSelector`). A pinch that starts anywhere else sends nothing at all.
 @MainActor
 final class TrackpadPinchBridge: NSObject, UIGestureRecognizerDelegate {
     /// The page's event (`TRACKPAD_PINCH_EVENT` in `deliverables/pinch.ts`).
     static let eventName = "pill:trackpad-pinch"
+    /// The view of an HTML file's sandboxed frame (`PINCH_FRAME_ATTR` in `deliverables/pinch.ts`).
+    static let frameSelector = "[data-pinch-iframe]"
+
+    /// The one kind of touch this bridge hears.
+    private let touches: UITouch.TouchType
+    /// A selector the start's target must stand in, or nil for any element.
+    private let within: String?
+    /// The page did not take this pinch: the rest of it is not sent. Only for a bridge held to a selector.
+    private var refused = false
+    /// Which pinch the page's answer is for: a late one never refuses the next.
+    private var turn = 0
+
+    /// A trackpad's pinch alone unless said: a finger on the screen is never that one's.
+    init(touches: UITouch.TouchType = .indirectPointer, within: String? = nil) {
+        self.touches = touches
+        self.within = within
+        super.init()
+    }
 
     private weak var webView: WKWebView?
     private let recognizer = UIPinchGestureRecognizer()
@@ -391,8 +419,7 @@ final class TrackpadPinchBridge: NSObject, UIGestureRecognizerDelegate {
     func install(on webView: WKWebView) {
         self.webView = webView
         recognizer.addTarget(self, action: #selector(pinched(_:)))
-        // A trackpad's pinch alone: a finger on the screen is never this recognizer's.
-        recognizer.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
+        recognizer.allowedTouchTypes = [NSNumber(value: touches.rawValue)]
         recognizer.cancelsTouchesInView = false
         recognizer.delaysTouchesBegan = false
         recognizer.delaysTouchesEnded = false
@@ -409,12 +436,23 @@ final class TrackpadPinchBridge: NSObject, UIGestureRecognizerDelegate {
         case .ended, .cancelled, .failed: phase = "end"
         default: return
         }
+        if phase == "start" {
+            refused = false
+            turn += 1
+        }
+        // The end is always sent: a start refused late may have left the page a target to let go.
+        guard !refused || phase == "end" else { return }
         let point = Self.clientPoint(of: pinch, in: webView)
-        let script = Self.script(phase: phase, scale: pinch.scale, x: point.x, y: point.y)
+        let script = Self.script(phase: phase, scale: pinch.scale, x: point.x, y: point.y, within: within)
         if phase == "start" {
             // The page says whether it took the pinch (`defaultPrevented`): then the web view's own zoom is held off.
+            let mine = turn
             webView.evaluateJavaScript(script) { [weak self] result, _ in
-                guard let self, (result as? Bool) == true else { return }
+                guard let self, self.turn == mine else { return }
+                guard (result as? Bool) == true else {
+                    self.refused = self.within != nil
+                    return
+                }
                 let state = self.recognizer.state
                 guard state == .began || state == .changed else { return }
                 self.holdPageZoom(true)
@@ -447,15 +485,22 @@ final class TrackpadPinchBridge: NSObject, UIGestureRecognizerDelegate {
     }
 
     /// The page's side: the start's target is kept (`__pillPinchEl`), so the pinch stays the element's as the pointer
-    /// leaves it; returns whether the page cancelled the event. Every figure is written as a finite number.
-    static func script(phase: String, scale: CGFloat, x: CGFloat, y: CGFloat) -> String {
+    /// leaves it; returns whether the page cancelled the event. Every figure is written as a finite number. Held to
+    /// `within`, only a start inside it has a target, and nothing is sent without one (a target of its own,
+    /// `__pillFramePinchEl`, so a trackpad and two fingers never take each other's).
+    static func script(phase: String, scale: CGFloat, x: CGFloat, y: CGFloat, within: String? = nil) -> String {
         let n = { (v: CGFloat) -> String in v.isFinite ? String(format: "%.4f", Double(v)) : "0" }
         let s = scale.isFinite && scale > 0 ? n(scale) : "1"
-        let target = "var el=(p!==\"start\"&&w.__pillPinchEl&&w.__pillPinchEl.isConnected)?w.__pillPinchEl:(document.elementFromPoint(x,y)||document.body);"
         let fire = "var ev=new CustomEvent(\"\(eventName)\",{bubbles:true,cancelable:true,detail:{phase:p,scale:\(s),clientX:x,clientY:y}});"
-        return "(function(){var x=\(n(x)),y=\(n(y)),p=\"\(phase)\",w=window;" + target
-            + "if(!el)return false;w.__pillPinchEl=p===\"end\"?null:el;" + fire
-            + "el.dispatchEvent(ev);return ev.defaultPrevented;})()"
+        let open = "(function(){var x=\(n(x)),y=\(n(y)),p=\"\(phase)\",w=window;"
+        let send = "el.dispatchEvent(ev);return ev.defaultPrevented;})()"
+        let target = "var el=(p!==\"start\"&&w.__pillPinchEl&&w.__pillPinchEl.isConnected)?w.__pillPinchEl:(document.elementFromPoint(x,y)||document.body);"
+        if let within {
+            let start = "var h=p===\"start\"?document.elementFromPoint(x,y):null;if(p===\"start\")w.__pillFramePinchEl=h&&h.closest(\"\(within)\")?h:null;"
+            let held = "var el=w.__pillFramePinchEl;if(p===\"end\")w.__pillFramePinchEl=null;if(!el||!el.isConnected)return false;"
+            return open + start + held + fire + send
+        }
+        return open + target + "if(!el)return false;w.__pillPinchEl=p===\"end\"?null:el;" + fire + send
     }
 
     /// Alongside the web view's own recognizers: this one only tells the page; the page's answer decides the zoom.

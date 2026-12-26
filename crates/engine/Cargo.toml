@@ -53,6 +53,11 @@ bytes = "1"
 zeron-plugin-guard.workspace = true
 # git run in a checkout without reading its own config (diff_sync).
 pill-git-confine = { path = "../../pill/crates/git-confine" }
+# What an agent gives `secret_store`, taken out of a run's events before the
+# journal and the chat's document keep them (sealed_events).
+pill-proto = { path = "../../pill/crates/proto" }
+# What a sealed question offered is wiped once it is answered (sealed_events).
+zeroize = "1.8"
 ignore.workspace = true
 fff-search.workspace = true
 

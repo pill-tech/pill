@@ -37,7 +37,7 @@ import { gitLabel, gitRows } from "../Git";
 import { plainWords } from "../../shell/refusals";
 import { browserIdOf, browserOnline, connectionOf, disconnectAll, hostBlocked, hostConnected, integrationRows, lastTested, leftSays, nodeCapabilities, noteTested, pairPoll, pairStep, profilesOf, sandboxesIntegrations, secretLeaseLock, setAutoReauth, testProfiles, triggerRuntime, updateConnection, useCatalog, useMachines, useRules } from "./api";
 import type { HostBlocked } from "./api";
-import { AUTH_STATE_WORD, EACH_MACHINE as EACH, VAULT_LOCKED, VAULT_OPEN, isGitForge, isLeaseVault, vaultAtRest, accessKey, accessSays, authStateOf, authTone, autoReauthEligible, autoReauthState, cap, checkedAt, checkedSays, count, eachMachine, eligible, entryOf, failingProfile, health, healthError, healthErrorDetails, howSays, hubName, levelWord, licenseSays, liveRoutine, machineIn, machineName, needs, policyFor, profileMachine, profilesSay, routinePlace, said, serverRow, signsInWith, triggerIn, vaultOpenUntil, versionSays, statusHint, STATUS_WORD, withReason, accessLevelSays, profileLocked, vaultShut } from "./catalog";
+import { AUTH_STATE_WORD, EACH_MACHINE as EACH, VAULT_LOCKED, VAULT_OPEN, isGitForge, isLeaseVault, listedTriggers, vaultAtRest, accessKey, accessSays, authStateOf, authTone, autoReauthEligible, autoReauthState, cap, checkedAt, checkedSays, count, eachMachine, eligible, entryOf, failingProfile, health, healthError, healthErrorDetails, howSays, hubName, levelWord, licenseSays, liveRoutine, machineIn, machineName, needs, policyFor, profileMachine, profilesSay, routinePlace, said, serverRow, signsInWith, triggerIn, vaultOpenUntil, versionSays, statusHint, STATUS_WORD, withReason, accessLevelSays, profileLocked, vaultShut } from "./catalog";
 import type { ConnectionRow, Entry, Health, Machine, ProfileRow, Trigger, Fact, ThreadGrantRow } from "./types";
 import { openSetup } from "./launch";
 import { Apart, ErrorDetailsRow, FactRows, IntegrationIcon, ToolSays } from "./parts";
@@ -497,10 +497,10 @@ function Offer(props: { entry: Entry; go: GoTo }): JSX.Element {
           <SetupGuide entry={e()} />
         </LSection>
       </Show>
-      <Show when={e().triggers.length}>
+      <Show when={listedTriggers(e()).length}>
         <LSection name="Triggers" id="int-triggers">
           <LRows label="Triggers">
-            <For each={e().triggers} keyed={(t) => t.id}>
+            <For each={listedTriggers(e())} keyed={(t) => t.id}>
               {(t) => <LRow name={t().name} value={howSays(t())} />}
             </For>
           </LRows>
@@ -587,10 +587,10 @@ function Connected(props: { entry: Entry; k: ConnectionRow; go: GoTo }): JSX.Ele
       <Show when={e().tier !== "remote"}>
         <RunsOn entry={e()} k={props.k} profiles={profiles()} along={along()} />
       </Show>
-      <Show when={e().triggers.length}>
+      <Show when={listedTriggers(e()).length}>
         <LSection name="Triggers" id="int-triggers">
           <LRows label="Triggers">
-            <For each={e().triggers} keyed={(t) => t.id}>
+            <For each={listedTriggers(e())} keyed={(t) => t.id}>
               {(t) => (
                 <LRow
                   name={t().name}

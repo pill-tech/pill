@@ -316,7 +316,7 @@ where
 /// own, `parent`'s and those `parent` may now ([`helper_allowed_threads`]),
 /// replacing what was kept: a helper new or known alike.
 fn keep_helpers_line(store: &crate::store::Store, helper: &ThreadId, parent: &ThreadId) -> anyhow::Result<()> {
-    store.set_allowed_threads(helper, &helper_allowed_threads(helper, parent, &store.allowed_threads(parent)?))
+    store.set_allowed_threads(helper, &helper_allowed_threads(helper, parent, &store.allowed_threads(parent)?)).map(|_| ())
 }
 
 /// A thread the node knows already (`thread`), let start again as `parent`

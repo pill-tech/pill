@@ -7512,6 +7512,7 @@ esac
                             arch: None,
                             update: None,
                             tool_catalogs: Vec::new(),
+                            threads_dir: None,
                             wire: WIRE_VERSION,
                             min_version: None,
                             max_version: None,

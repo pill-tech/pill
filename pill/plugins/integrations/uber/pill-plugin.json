@@ -2,7 +2,7 @@
   "spec": 1,
   "id": "dev.pill.uber",
   "name": "Uber",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -106,6 +106,154 @@
       "--json"
     ]
   },
+  "triggers_policy": "enabled",
+  "triggers": [
+    {
+      "kind": "poll",
+      "id": "rides.status_changed",
+      "name": "Ride status changed",
+      "description": "The ride in progress is requested, matched with a driver or a car, changes status, or ends. Reads your own ride every 15 seconds, and only while something is waiting on that ride: never for a routine that stays on. Passes on a change alone; what is so when it starts is never passed on. Arrival times and the car's place on the map change all the time, and set nothing off.",
+      "command_args": [
+        "rides",
+        "status",
+        "--json"
+      ],
+      "poll_interval_secs": 15,
+      "subscription_only": true,
+      "items_path": "result",
+      "dedupe_key": "trip.uuid",
+      "diff_fields": [
+        "state",
+        "trip.uuid",
+        "trip.status",
+        "trip.driver.name",
+        "trip.vehicle.plate"
+      ],
+      "filter_fields": [
+        "changed_fields",
+        "current.state",
+        "previous.state",
+        "snapshot.trip.uuid",
+        "snapshot.trip.status",
+        "snapshot.trip.driver.name",
+        "snapshot.trip.vehicle.plate"
+      ],
+      "event_schema": {
+        "type": "object",
+        "required": [
+          "previous",
+          "current",
+          "changed_fields",
+          "snapshot"
+        ],
+        "properties": {
+          "change": {
+            "const": "changed"
+          },
+          "previous": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The watched fields before, by their paths (state, trip.uuid, trip.status, trip.driver.name, trip.vehicle.plate); null for one that was not there."
+          },
+          "current": {
+            "type": "object",
+            "description": "The same fields now. Every trip field is null once no ride is in progress."
+          },
+          "changed_fields": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "snapshot": {
+            "type": "object",
+            "description": "All of `uber rides status` now.",
+            "properties": {
+              "state": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Uber's word for what this account is doing."
+              },
+              "trip": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "description": "The ride in progress; null when there is none.",
+                "properties": {
+                  "uuid": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "headline": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "detail": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "pickupEta": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "arrivalEta": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "driver": {
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "vehicle": {
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "properties": {
+                      "description": {
+                        "type": "string"
+                      },
+                      "plate": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
   "agent_hints": {
     "summary_line": "Uber: live fares, ride requests (preview, then confirm), the ride in progress, trips and receipts.",
     "recommend_when": "Use for the member's Uber rides: live fare estimates, request a ride (preview, then confirm), track the ride in progress, and past trips and receipts for expenses. Not for food delivery.",

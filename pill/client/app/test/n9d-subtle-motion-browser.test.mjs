@@ -331,7 +331,7 @@ test("phone: a sheet closed is gone from the page at once, and a picture of it s
   }
 });
 
-test("a message sent grows from the composer once; a thread opened, come back to or scrolled plays nothing", { skip }, async (t) => {
+test("a message sent into a running turn grows from the composer once, one held at the top never does; a thread opened, come back to or scrolled plays nothing", { skip }, async (t) => {
   const app = await moving(t, { long: 1, entries: 240 });
   try {
     const { project, ids } = await firstThread(app);
@@ -351,17 +351,34 @@ test("a message sent grows from the composer once; a thread opened, come back to
 
     const RTE = `document.querySelector('.th form.comp .rte')`;
     await app.until(`!!${RTE}`, 10_000);
-    await app.run(`(${RTE}.focus(), true)`);
-    await app.send("Input.insertText", { text: "Ship it when it is green." });
-    await app.until(`!${RTE}.hasAttribute('data-empty')`, 3000);
-    await app.run(FORGET);
-    await press(app, `document.querySelector('.th form.comp .snd')`);
-    await app.until(`window.__n9d.some((a) => /me-snt/.test(a.on))`, 5000);
+    const say = async (text) => {
+      await app.run(`(${RTE}.focus(), true)`);
+      await app.send("Input.insertText", { text });
+      await app.until(`!${RTE}.hasAttribute('data-empty')`, 3000);
+      await app.run(FORGET);
+      await press(app, `document.querySelector('.th form.comp .snd')`);
+    };
+    // With no turn running it goes to the top of the screen, its words coming in there (`me-in`, the stylesheet's own):
+    // the engine plays nothing on it, one entrance and never two.
+    // Its bubble is there only until the hub's copy takes its place, which can be sooner than the next look at the page:
+    // written down as it is put in.
+    await app.run(`(() => { window.__sent = []; new MutationObserver((rs) => { for (const r of rs) for (const n of r.addedNodes) if (n.matches?.('article.me[data-pending]')) window.__sent.push(n.className); }).observe(document.querySelector('.th .msgs'), { childList: true }); return true; })()`);
+    await say("show me a long stream 600");
+    await app.until(`window.__sent.length > 0`, 5000);
+    assert.match(await app.run(`window.__sent[0]`), /\bme-in\b/, "drawn as sent: it comes in at the top, with its own entrance");
     await sleep(600);
     let seen = await app.run(SEEN);
     lawful(seen);
+    assert.deepEqual(seen.filter((a) => /\bme\b/.test(a.on)), [], "held at the top: the engine leaves it to its own entrance");
+    // Given to the turn that runs, it is at the end: its bubble grows, its own box still.
+    await say("Ship it when it is green.");
+    await app.until(`window.__n9d.some((a) => /\\bme-b\\b/.test(a.on))`, 5000);
+    await sleep(600);
+    seen = await app.run(SEEN);
+    lawful(seen);
     const sent = seen.filter((a) => /\bme\b/.test(a.on));
     assert.equal(sent.length, 1, `once: ${J(sent)}`);
+    assert.match(sent[0].on, /\bme-b\b/, "on the bubble, never the message's own box");
     assert.ok(sent[0].kf[0].scale < 1 && !sent[0].kf.some((f) => f.translate), "it grows in place, never pushed past the thread's end");
     await clean(app);
     // The hub's copy taking its place, another thread and back: nothing plays again.

@@ -106,7 +106,7 @@ fn a_sandbox_has_no_folder_access_of_its_own() {
     w.ok(w.member(), Command::SandboxProviderAdd(SandboxProviderAdd { kind: SandboxKind::Integrated, plugin: "boat.dev".into(), name: None, credential: Some("boat-api-key".into()), fields: None, capabilities: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: false }));
     let boat = w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers[0].id.clone();
     let boxed = pair(&mut w, "bt-9a9a", 3);
-    let _ = w.hub(Command::HubNodeReported(NodeReported { node: boxed.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(boat), capacity: None }));
+    let _ = w.hub(Command::HubNodeReported(NodeReported { node: boxed.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(boat), capacity: None, threads_dir: None }));
     w.refused(w.member(), on_node(&boxed, Some(FineGrained)));
     w.refused(w.member(), on_project(&p, Some(&boxed), Some(FineGrained)));
 }
@@ -432,6 +432,40 @@ fn a_sandbox_job_takes_only_allowed_folders_off_a_fine_grained_machine() {
     w.ok(w.member(), Command::ThreadSetTarget(ThreadSetTarget { thread: cloud.clone(), target: Some(ExecTarget::SandboxAuto), continue_with: None }));
     let sent = Command::JobStart(JobStart { secrets: Default::default(), id: None, thread: cloud.clone(), command: "ls".into(), place: None, sandbox: Some(JobSandbox { folder: Some("/workspace/film".into()), ..JobSandbox::default() }), notify_on_end: None, node: None, folder: None });
     assert!(!matches!(w.ok(World::agent(&cloud), sent).output, Output::Raised { .. }));
+}
+
+/// Where a machine said it keeps its threads' own folders, a wide folder
+/// the member allowed that holds them all lets out only the job's thread's
+/// own: another thread's there is asked for, by its Hive too, with every
+/// folder allowed or held to folders alike.
+#[test]
+fn a_wide_folder_allowed_lets_no_other_threads_folder_off_its_machine() {
+    let mut w = World::new();
+    w.ok(w.member(), Command::SandboxProviderAdd(SandboxProviderAdd { kind: SandboxKind::Integrated, plugin: "boat.dev".into(), name: None, credential: Some("boat-api-key".into()), fields: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: true, capabilities: None }));
+    let studio = pair(&mut w, "Studio", 1);
+    let threads = "/srv/pill-node/data/threads";
+    let _ = w.hub(Command::HubNodeReported(NodeReported { node: studio.clone(), os: "Linux".into(), sandbox: None, capacity: None, threads_dir: Some(threads.into()) }));
+    assert_eq!(w.store.find::<Node>(studio.as_str()).unwrap().unwrap().threads_dir.as_deref(), Some(threads), "the premise");
+    let p = w.project("Film");
+    let hive = w.hive(&p);
+    let worker = on_machine(&mut w, &p, "Cut the trailer", Some("/srv/cuts"), &studio);
+    let other = on_machine(&mut w, &p, "Grade it", Some("/srv/grade"), &studio);
+    w.ok(w.member(), allow(&worker, "/srv/pill-node", Some(&studio)));
+    let asked = |w: &mut World, by: &ThreadId, folder: &str| {
+        let job = Command::JobStart(JobStart { secrets: Default::default(), id: None, thread: worker.clone(), command: "ls".into(), place: None, sandbox: Some(JobSandbox { folder: Some(folder.into()), ..JobSandbox::default() }), notify_on_end: None, node: None, folder: None });
+        matches!(w.ok(World::agent(by), job).output, Output::Raised { .. })
+    };
+    for mode in [AllFolders, FineGrained] {
+        w.ok(w.member(), on_node(&studio, Some(mode)));
+        for by in [&hive, &worker] {
+            for folder in [threads.to_owned(), format!("{threads}/{other}"), format!("{threads}/{other}/repo")] {
+                assert!(asked(&mut w, by, &folder), "{mode:?} {folder}");
+            }
+            for folder in [format!("{threads}/{worker}/out"), "/srv/pill-node/data/logs".to_owned()] {
+                assert!(!asked(&mut w, by, &folder), "{mode:?} {folder}");
+            }
+        }
+    }
 }
 
 /// Held to folders, a thread registers a machine's file only in one it was

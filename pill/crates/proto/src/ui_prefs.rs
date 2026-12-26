@@ -1,8 +1,10 @@
 //! A member's own UI preferences, kept on his member row (`ui_prefs`) so
 //! every device of his reads the same: the order and folding of Search's
 //! categories and of the sidebar's sections, the models he starred in
-//! the model picker, which Settled sections the sidebar hides, and which
-//! of the sidebar's thread sections (Working, Waiting, Snoozed) it shows.
+//! the model picker, which Settled sections the sidebar hides, which of the
+//! sidebar's thread sections (Working, Waiting, Snoozed) it shows, and how
+//! the app looks to him ([`AppearancePrefs`]: theme, accent, fonts, code and
+//! his own themes).
 //!
 //! Changed with `member.set_ui_prefs` ([`MemberSetUiPrefs`]), a patch: a
 //! field left out is kept as it was.
@@ -55,9 +57,182 @@ pub const FAVORITE_HARNESS_MAX: usize = 64;
 /// The longest model name a starred model holds, in characters.
 pub const FAVORITE_MODEL_MAX: usize = 200;
 
+/// The product feature the appearance preferences are part of
+/// ([`crate::features`]). The hub takes and keeps them whatever it offers;
+/// the app sends them, and a thread's tool names them, only where it is said.
+pub const APPEARANCE_FEATURE: &str = "appearance_customization";
+
+/// The theme that is no choice at all: Pill's own.
+pub const DEFAULT_THEME: &str = "pill";
+/// The accent that is no choice at all: the theme's own.
+pub const DEFAULT_ACCENT: &str = "default";
+/// What a `theme` naming one of the member's own themes starts with, its id
+/// after it.
+pub const CUSTOM_THEME_PREFIX: &str = "custom:";
+/// The most themes of his own a member keeps.
+pub const CUSTOM_THEMES_MAX: usize = 16;
+/// The longest name of a member's own theme, in characters.
+pub const CUSTOM_THEME_NAME_MAX: usize = 48;
+/// The longest id of a theme, a preset's or a member's own.
+pub const THEME_ID_MAX: usize = 32;
+/// The longest name of an accent.
+pub const ACCENT_NAME_MAX: usize = 24;
+
+/// The font of the app's own words.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UiFont {
+    #[default]
+    InstrumentSans,
+    System,
+    Inter,
+    Atkinson,
+}
+
+/// The font of what is read: messages and documents.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ReadingFont {
+    // The UI font, whichever it is.
+    #[default]
+    Same,
+    InstrumentSans,
+    System,
+    Inter,
+    Newsreader,
+    Atkinson,
+}
+
+/// The font of code and the terminal.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CodeFont {
+    #[default]
+    #[serde(rename = "jetbrains_mono")]
+    JetBrainsMono,
+    SystemMono,
+    IbmPlexMono,
+    FiraCode,
+}
+
+/// Colors of code and changes.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CustomSyntaxPalette {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub string: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub number: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub added: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub deleted: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub modified: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub renamed: Option<String>,
+}
+
+/// Every color `#RRGGBB`. One left out follows from the others.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CustomThemePalette {
+    pub ground: String,
+    pub panel: String,
+    pub control: String,
+    pub text: String,
+    pub text_muted: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub float: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub line: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub button: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub on_button: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub fault: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "CustomSyntaxPalette")]
+    pub syntax: Option<CustomSyntaxPalette>,
+}
+
+/// A theme a member made: its colors in the dark and in the light.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CustomTheme {
+    /// 1 to 32 of a-z, 0-9, `_` and `-`; no two alike.
+    pub id: String,
+    /// At most 48 characters.
+    pub name: String,
+    /// The preset it was made from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub base: Option<String>,
+    pub dark: CustomThemePalette,
+    pub light: CustomThemePalette,
+}
+
+/// How the app looks to a member, on every device of his. Each left out is
+/// the default, and a default is never written.
+///
+/// It reads whatever a later release wrote ([`AppearancePrefs::kept`]):
+/// anything this build does not know is dropped, never failing the member
+/// row. What a member sends ([`AppearancePrefsPatch`]) stays strict.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct AppearancePrefs {
+    /// A preset's id, or `custom:<id>` of one of `custom_themes`. Left out,
+    /// Pill's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme: Option<String>,
+    /// An accent's name or `#RRGGBB`. Left out, the theme's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accent: Option<String>,
+    /// Left out, Instrument Sans.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui_font: Option<UiFont>,
+    /// Left out, the UI font.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reading_font: Option<ReadingFont>,
+    /// Left out, JetBrains Mono.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code_font: Option<CodeFont>,
+    /// Long lines of code wrap (only `true` is kept).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub code_wrap: bool,
+    /// The terminal and code take the theme's colors: on when left out, so
+    /// only `false` is kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_sync: Option<bool>,
+    /// The themes he made, in his order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_themes: Option<Vec<CustomTheme>>,
+}
+
+impl<'de> Deserialize<'de> for AppearancePrefs {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        serde_json::Value::deserialize(deserializer).map(|value| Self::kept(&value))
+    }
+}
+
 /// A member's UI preferences. Each left out is the default: Search's and
 /// the sidebar's default order, nothing folded, nothing starred, every
-/// Settled section shown, Working and Snoozed shown, Waiting not.
+/// Settled section shown, Working and Snoozed shown, Waiting not, the app as
+/// Pill comes.
 ///
 /// As kept on the member row it reads whatever a later release wrote: a
 /// category or section this build does not know is dropped from an order
@@ -105,6 +280,10 @@ pub struct MemberUiPrefs {
     /// still finds snoozed threads.
     #[serde(default, skip_serializing_if = "is_false", deserialize_with = "tolerant_bool")]
     pub hide_snoozed_threads: bool,
+    /// How the app looks to him: theme, accent, fonts, code and his own
+    /// themes. Left out, as Pill comes.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "tolerant_appearance")]
+    pub appearance: Option<AppearancePrefs>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -167,6 +346,114 @@ where
     Ok(matches!(given, Some(Tolerant::Known(true))))
 }
 
+/// A kept appearance: what this build knows of it; nothing known, none.
+fn tolerant_appearance<'de, D>(deserializer: D) -> Result<Option<AppearancePrefs>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let kept = AppearancePrefs::deserialize(deserializer)?;
+    Ok((!kept.is_empty()).then_some(kept))
+}
+
+/// A field of a patch that is left out (`None`, no change), `null`
+/// (`Some(None)`, back to the default) or a value.
+fn set_or_clear<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Option<T>>, D::Error> {
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
+impl AppearancePrefs {
+    /// Whether every field is its default.
+    pub fn is_empty(&self) -> bool {
+        self.theme.is_none()
+            && self.accent.is_none()
+            && self.ui_font.is_none()
+            && self.reading_font.is_none()
+            && self.code_font.is_none()
+            && !self.code_wrap
+            && self.terminal_sync.is_none()
+            && self.custom_themes.is_none()
+    }
+
+    /// What this build knows of an appearance as it was kept, by this
+    /// release or a later one. A value it would not take is dropped alone:
+    /// a font it does not have, an optional color it cannot read; a theme
+    /// goes whole only without what every theme needs (its id, name and
+    /// core colors). Anything but an object is no appearance.
+    pub fn kept(value: &serde_json::Value) -> Self {
+        let mut custom_themes: Vec<CustomTheme> = Vec::new();
+        for theme in value["custom_themes"].as_array().into_iter().flatten().filter_map(kept_theme) {
+            if custom_themes.iter().all(|had| had.id != theme.id) {
+                custom_themes.push(theme);
+            }
+        }
+        Self {
+            theme: value["theme"].as_str().and_then(|theme| normalize_theme(theme).ok().flatten()),
+            accent: value["accent"].as_str().and_then(|accent| normalize_accent(accent).ok().flatten()),
+            ui_font: kept_word(&value["ui_font"]),
+            reading_font: kept_word(&value["reading_font"]),
+            code_font: kept_word(&value["code_font"]),
+            code_wrap: value["code_wrap"] == true,
+            terminal_sync: (value["terminal_sync"] == false).then_some(false),
+            custom_themes: (!custom_themes.is_empty()).then_some(custom_themes),
+        }
+    }
+
+    /// Whether `theme` names one of the member's own that is not there.
+    fn dangles(&self) -> bool {
+        let Some(id) = self.theme.as_deref().and_then(|theme| theme.strip_prefix(CUSTOM_THEME_PREFIX)) else { return false };
+        !self.custom_themes.iter().flatten().any(|theme| theme.id == id)
+    }
+}
+
+/// `value` unless it is the default, which is never kept.
+fn not_default<T: Default + PartialEq>(value: T) -> Option<T> {
+    (value != T::default()).then_some(value)
+}
+
+/// A kept word of a fixed choice: one this build knows, and not the default.
+fn kept_word<T: serde::de::DeserializeOwned + Default + PartialEq>(value: &serde_json::Value) -> Option<T> {
+    value.is_string().then(|| serde_json::from_value(value.clone()).ok()).flatten().and_then(not_default)
+}
+
+fn kept_theme(value: &serde_json::Value) -> Option<CustomTheme> {
+    let base = value["base"].as_str().filter(|base| is_id(base, THEME_ID_MAX, false));
+    Some(CustomTheme {
+        id: value["id"].as_str().filter(|id| is_id(id, THEME_ID_MAX, true))?.to_owned(),
+        name: checked(value["name"].as_str()?, "a theme's `name`", CUSTOM_THEME_NAME_MAX).ok()?,
+        base: base.map(str::to_owned),
+        dark: kept_palette(&value["dark"])?,
+        light: kept_palette(&value["light"])?,
+    })
+}
+
+fn kept_palette(value: &serde_json::Value) -> Option<CustomThemePalette> {
+    let color = |key: &str| value[key].as_str().and_then(hex_color);
+    let code = |key: &str| value["syntax"][key].as_str().and_then(hex_color);
+    let syntax = CustomSyntaxPalette {
+        key: code("key"),
+        string: code("string"),
+        number: code("number"),
+        name: code("name"),
+        added: code("added"),
+        deleted: code("deleted"),
+        modified: code("modified"),
+        renamed: code("renamed"),
+    };
+    Some(CustomThemePalette {
+        ground: color("ground")?,
+        panel: color("panel")?,
+        control: color("control")?,
+        text: color("text")?,
+        text_muted: color("text_muted")?,
+        float: color("float"),
+        line: color("line"),
+        button: color("button"),
+        on_button: color("on_button"),
+        fault: color("fault"),
+        syntax: not_default(syntax),
+    })
+}
+
 impl MemberUiPrefs {
     /// Whether nothing is set: every field left out, every switch off.
     pub fn is_empty(&self) -> bool {
@@ -181,6 +468,49 @@ impl MemberUiPrefs {
             && !self.show_waiting_section
             && !self.hide_working_section
             && !self.hide_snoozed_threads
+            && self.appearance.as_ref().is_none_or(AppearancePrefs::is_empty)
+    }
+}
+
+/// A change to how the app looks to a member. A field left out stays as it
+/// was; `null`, or the default said by name, goes back to the default.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AppearancePrefsPatch {
+    /// A preset's id (`pill` the default) or `custom:<id>` of one of `custom_themes`.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "set_or_clear")]
+    pub theme: Option<Option<String>>,
+    /// An accent's name (`default` the theme's own) or `#RRGGBB`.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "set_or_clear")]
+    pub accent: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "set_or_clear")]
+    pub ui_font: Option<Option<UiFont>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "set_or_clear")]
+    pub reading_font: Option<Option<ReadingFont>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "set_or_clear")]
+    pub code_font: Option<Option<CodeFont>>,
+    /// Wrap long lines of code (off by default).
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "set_or_clear")]
+    pub code_wrap: Option<Option<bool>>,
+    /// The terminal and code take the theme's colors (the default).
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "set_or_clear")]
+    pub terminal_sync: Option<Option<bool>>,
+    /// The member's own themes, the whole list (at most 16; `[]` clears
+    /// them). Dropping the one in use goes back to `pill`.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "set_or_clear")]
+    pub custom_themes: Option<Option<Vec<CustomTheme>>>,
+}
+
+impl AppearancePrefsPatch {
+    /// Whether it changes nothing: every field left out.
+    pub fn is_empty(&self) -> bool {
+        self.theme.is_none()
+            && self.accent.is_none()
+            && self.ui_font.is_none()
+            && self.reading_font.is_none()
+            && self.code_font.is_none()
+            && self.code_wrap.is_none()
+            && self.terminal_sync.is_none()
+            && self.custom_themes.is_none()
     }
 }
 
@@ -236,6 +566,10 @@ pub struct MemberSetUiPrefs {
     /// always finds snoozed threads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hide_snoozed_threads: Option<bool>,
+    /// How the app looks: theme, accent, fonts, code and the member's own
+    /// themes. A patch too: `null` in it goes back to the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub appearance: Option<AppearancePrefsPatch>,
 }
 
 impl MemberSetUiPrefs {
@@ -252,6 +586,7 @@ impl MemberSetUiPrefs {
             && self.show_waiting_section.is_none()
             && self.hide_working_section.is_none()
             && self.hide_snoozed_threads.is_none()
+            && self.appearance.as_ref().is_none_or(AppearancePrefsPatch::is_empty)
     }
 }
 
@@ -319,6 +654,142 @@ fn checked(text: &str, what: &str, most: usize) -> Result<String, String> {
     Ok(text.to_owned())
 }
 
+/// Whether `text` is 1 to `most` of a-z, 0-9 and `-` (and `_`, where a
+/// member's own theme is named).
+fn is_id(text: &str, most: usize, underscore: bool) -> bool {
+    (1..=most).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || (underscore && b == b'_'))
+}
+
+/// `#RRGGBB` in upper case, of exactly `#` and six hex digits: the one form
+/// a color is taken in, so nothing else ever reaches a stylesheet.
+fn hex_color(text: &str) -> Option<String> {
+    let digits = text.strip_prefix('#')?;
+    (digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_hexdigit())).then(|| text.to_ascii_uppercase())
+}
+
+/// A theme as it is kept: none for Pill's own.
+fn normalize_theme(given: &str) -> Result<Option<String>, String> {
+    let known = match given.strip_prefix(CUSTOM_THEME_PREFIX) {
+        Some(id) => is_id(id, THEME_ID_MAX, true),
+        None => is_id(given, THEME_ID_MAX, false),
+    };
+    if !known {
+        return Err(format!("`theme` is a preset's id (1 to {THEME_ID_MAX} of a-z, 0-9 and -) or `{CUSTOM_THEME_PREFIX}<id>` of one of `custom_themes`"));
+    }
+    Ok((given != DEFAULT_THEME).then(|| given.to_owned()))
+}
+
+/// An accent as it is kept: none for the theme's own (`default`, or empty).
+fn normalize_accent(given: &str) -> Result<Option<String>, String> {
+    if given.is_empty() || given == DEFAULT_ACCENT {
+        return Ok(None);
+    }
+    if is_id(given, ACCENT_NAME_MAX, false) {
+        return Ok(Some(given.to_owned()));
+    }
+    hex_color(given).map(Some).ok_or_else(|| format!("`accent` is an accent's name (1 to {ACCENT_NAME_MAX} of a-z, 0-9 and -) or a color, `#RRGGBB`"))
+}
+
+/// A member's own themes as they are kept, each checked; none left, none.
+fn normalize_custom_themes(given: &[CustomTheme]) -> Result<Option<Vec<CustomTheme>>, String> {
+    if given.len() > CUSTOM_THEMES_MAX {
+        return Err(format!("at most {CUSTOM_THEMES_MAX} custom themes"));
+    }
+    let mut out: Vec<CustomTheme> = Vec::with_capacity(given.len());
+    for theme in given {
+        if !is_id(&theme.id, THEME_ID_MAX, true) {
+            return Err(format!("a custom theme's `id` is 1 to {THEME_ID_MAX} of a-z, 0-9, _ and -"));
+        }
+        let id = theme.id.clone();
+        if out.iter().any(|had| had.id == id) {
+            return Err(format!("`custom_themes` names `{id}` twice"));
+        }
+        if theme.base.as_deref().is_some_and(|base| !is_id(base, THEME_ID_MAX, false)) {
+            return Err(format!("custom theme `{id}`'s `base` is a preset's id: 1 to {THEME_ID_MAX} of a-z, 0-9 and -"));
+        }
+        out.push(CustomTheme {
+            name: checked(&theme.name, "a custom theme's `name`", CUSTOM_THEME_NAME_MAX)?,
+            base: theme.base.clone(),
+            dark: normalize_palette(&theme.dark, &id, "dark")?,
+            light: normalize_palette(&theme.light, &id, "light")?,
+            id,
+        });
+    }
+    Ok((!out.is_empty()).then_some(out))
+}
+
+fn normalize_palette(given: &CustomThemePalette, id: &str, side: &str) -> Result<CustomThemePalette, String> {
+    let color = |key: &str, text: &str| hex_color(text).ok_or_else(|| format!("custom theme `{id}`'s `{side}.{key}` is no color: give `#RRGGBB`"));
+    let maybe = |key: &str, text: &Option<String>| text.as_deref().map(|text| color(key, text)).transpose();
+    let syntax = match &given.syntax {
+        None => None,
+        Some(code) => not_default(CustomSyntaxPalette {
+            key: maybe("syntax.key", &code.key)?,
+            string: maybe("syntax.string", &code.string)?,
+            number: maybe("syntax.number", &code.number)?,
+            name: maybe("syntax.name", &code.name)?,
+            added: maybe("syntax.added", &code.added)?,
+            deleted: maybe("syntax.deleted", &code.deleted)?,
+            modified: maybe("syntax.modified", &code.modified)?,
+            renamed: maybe("syntax.renamed", &code.renamed)?,
+        }),
+    };
+    Ok(CustomThemePalette {
+        ground: color("ground", &given.ground)?,
+        panel: color("panel", &given.panel)?,
+        control: color("control", &given.control)?,
+        text: color("text", &given.text)?,
+        text_muted: color("text_muted", &given.text_muted)?,
+        float: maybe("float", &given.float)?,
+        line: maybe("line", &given.line)?,
+        button: maybe("button", &given.button)?,
+        on_button: maybe("on_button", &given.on_button)?,
+        fault: maybe("fault", &given.fault)?,
+        syntax,
+    })
+}
+
+/// `patch` applied to a kept appearance: what is kept after it (`None` when
+/// every field is its default), or why it is refused.
+///
+/// What it keeps never names a theme that is not there: a `theme` the patch
+/// itself names must be one of the themes kept after it, and one kept from
+/// before goes back to Pill's own once its theme is gone.
+pub fn apply_appearance_patch(held: Option<&AppearancePrefs>, patch: &AppearancePrefsPatch) -> Result<Option<AppearancePrefs>, String> {
+    let mut out = held.cloned().unwrap_or_default();
+    if let Some(themes) = &patch.custom_themes {
+        out.custom_themes = normalize_custom_themes(themes.as_deref().unwrap_or_default())?;
+    }
+    if let Some(theme) = &patch.theme {
+        out.theme = normalize_theme(theme.as_deref().unwrap_or(DEFAULT_THEME))?;
+    }
+    if out.dangles() {
+        if patch.theme.is_some() {
+            return Err(format!("`theme` names `{}`, which is not one of `custom_themes`", out.theme.unwrap_or_default()));
+        }
+        out.theme = None;
+    }
+    if let Some(accent) = &patch.accent {
+        out.accent = normalize_accent(accent.as_deref().unwrap_or(DEFAULT_ACCENT))?;
+    }
+    if let Some(font) = patch.ui_font {
+        out.ui_font = font.and_then(not_default);
+    }
+    if let Some(font) = patch.reading_font {
+        out.reading_font = font.and_then(not_default);
+    }
+    if let Some(font) = patch.code_font {
+        out.code_font = font.and_then(not_default);
+    }
+    if let Some(wrap) = patch.code_wrap {
+        out.code_wrap = wrap.unwrap_or_default();
+    }
+    if let Some(sync) = patch.terminal_sync {
+        out.terminal_sync = sync.filter(|sync| !sync);
+    }
+    Ok((!out.is_empty()).then_some(out))
+}
+
 /// `patch` applied to `held`: what is kept after it, or why it is refused.
 /// `None` when nothing is left set.
 pub fn apply_patch(held: Option<&MemberUiPrefs>, patch: &MemberSetUiPrefs) -> Result<Option<MemberUiPrefs>, String> {
@@ -355,6 +826,9 @@ pub fn apply_patch(held: Option<&MemberUiPrefs>, patch: &MemberSetUiPrefs) -> Re
     }
     if let Some(hide) = patch.hide_snoozed_threads {
         out.hide_snoozed_threads = hide;
+    }
+    if let Some(appearance) = patch.appearance.as_ref().filter(|patch| !patch.is_empty()) {
+        out.appearance = apply_appearance_patch(out.appearance.as_ref(), appearance)?;
     }
     Ok((!out.is_empty()).then_some(out))
 }
@@ -541,5 +1015,145 @@ mod tests {
         assert!(normalize_favorites(&[fav(&"h".repeat(65), "m")]).is_err());
         assert!(normalize_favorites(&[fav("h", &"m".repeat(201))]).is_err());
         assert!(normalize_favorites(&vec![fav("h", "m"); 101]).is_err());
+    }
+
+    /// Every case the app's own copy of these rules is held to too
+    /// (`client/sync/test/predict.test.ts`): what a patch leaves of what was
+    /// kept, or that it is refused, read as a member sends it.
+    #[test]
+    fn an_appearance_is_kept_cleared_and_refused_as_the_shared_cases_say() {
+        #[derive(Deserialize)]
+        struct Case {
+            name: String,
+            held: Option<serde_json::Value>,
+            patch: serde_json::Value,
+            kept: serde_json::Value,
+        }
+        let cases: Vec<Case> = serde_json::from_str(include_str!("appearance_cases.json")).unwrap();
+        assert!(cases.len() > 70, "{}", cases.len());
+        for case in cases {
+            let name = case.name;
+            let held: Option<MemberUiPrefs> = case.held.map(|held| serde_json::from_value(held).unwrap_or_else(|e| panic!("{name}: a kept row always reads: {e}")));
+            let kept = serde_json::from_value::<MemberSetUiPrefs>(case.patch).map_err(|e| e.to_string()).and_then(|patch| apply_patch(held.as_ref(), &patch));
+            if case.kept == "refused" {
+                assert!(kept.is_err(), "{name}: {kept:?}");
+                continue;
+            }
+            let kept = kept.unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(serde_json::to_value(&kept).unwrap(), case.kept, "{name}");
+            // What is kept reads back as itself.
+            let back: Option<MemberUiPrefs> = serde_json::from_value(case.kept).unwrap();
+            assert_eq!(back, kept, "{name}");
+        }
+    }
+
+    /// The order the app's copy writes the fields in too, so a change it
+    /// drew ahead is told from the hub's row by its text.
+    #[test]
+    fn an_appearance_is_written_in_its_fields_order() {
+        let dark = CustomThemePalette { ground: "#000001".into(), panel: "#000002".into(), control: "#000003".into(), text: "#000004".into(), text_muted: "#000005".into(), ..Default::default() };
+        let light = CustomThemePalette {
+            float: Some("#000006".into()),
+            line: Some("#000007".into()),
+            button: Some("#000008".into()),
+            on_button: Some("#000009".into()),
+            fault: Some("#00000A".into()),
+            syntax: Some(CustomSyntaxPalette {
+                key: Some("#000010".into()),
+                string: Some("#000011".into()),
+                number: Some("#000012".into()),
+                name: Some("#000013".into()),
+                added: Some("#000014".into()),
+                deleted: Some("#000015".into()),
+                modified: Some("#000016".into()),
+                renamed: Some("#000017".into()),
+            }),
+            ..dark.clone()
+        };
+        let prefs = MemberUiPrefs {
+            hide_snoozed_threads: true,
+            appearance: Some(AppearancePrefs {
+                theme: Some("custom:a".into()),
+                accent: Some("moss".into()),
+                ui_font: Some(UiFont::Inter),
+                reading_font: Some(ReadingFont::Newsreader),
+                code_font: Some(CodeFont::FiraCode),
+                code_wrap: true,
+                terminal_sync: Some(false),
+                custom_themes: Some(vec![CustomTheme { id: "a".into(), name: "A".into(), base: Some("nord".into()), dark, light }]),
+            }),
+            ..Default::default()
+        };
+        let core = r##""ground":"#000001","panel":"#000002","control":"#000003","text":"#000004","text_muted":"#000005""##;
+        let more = r##""float":"#000006","line":"#000007","button":"#000008","on_button":"#000009","fault":"#00000A","syntax":{"key":"#000010","string":"#000011","number":"#000012","name":"#000013","added":"#000014","deleted":"#000015","modified":"#000016","renamed":"#000017"}"##;
+        let said = format!(
+            r#"{{"hide_snoozed_threads":true,"appearance":{{"theme":"custom:a","accent":"moss","ui_font":"inter","reading_font":"newsreader","code_font":"fira_code","code_wrap":true,"terminal_sync":false,"custom_themes":[{{"id":"a","name":"A","base":"nord","dark":{{{core}}},"light":{{{core},{more}}}}}]}}}}"#
+        );
+        assert_eq!(serde_json::to_string(&prefs).unwrap(), said);
+        assert_eq!(serde_json::from_str::<MemberUiPrefs>(&said).unwrap(), prefs);
+    }
+
+    /// A patch tells a field left out from one that is `null`, and is sent
+    /// on as it came.
+    #[test]
+    fn an_appearance_patch_tells_null_from_left_out() {
+        let none: MemberSetUiPrefs = serde_json::from_value(json!({ "appearance": {} })).unwrap();
+        assert!(none.is_empty(), "every field left out: nothing given");
+        assert!(serde_json::from_value::<MemberSetUiPrefs>(json!({ "appearance": null })).unwrap().is_empty());
+        for field in ["theme", "accent", "ui_font", "reading_font", "code_font", "code_wrap", "terminal_sync", "custom_themes"] {
+            let sent = json!({ "appearance": { field: null } });
+            let patch: MemberSetUiPrefs = serde_json::from_value(sent.clone()).unwrap();
+            assert!(!patch.is_empty(), "{field}: null is a change");
+            assert_eq!(serde_json::to_value(&patch).unwrap(), sent, "{field}");
+        }
+        assert!(MemberUiPrefs { appearance: Some(AppearancePrefs::default()), ..Default::default() }.is_empty());
+        assert_eq!(apply_patch(Some(&MemberUiPrefs { hide_settled_threads: true, ..Default::default() }), &none).unwrap().unwrap().appearance, None);
+    }
+
+    /// Every word of a font is one the app knows by the same name, the
+    /// default first.
+    #[test]
+    fn every_font_is_said_by_its_name() {
+        let ui = [UiFont::InstrumentSans, UiFont::System, UiFont::Inter, UiFont::Atkinson];
+        assert_eq!(serde_json::to_value(ui).unwrap(), json!(["instrument_sans", "system", "inter", "atkinson"]));
+        let reading = [ReadingFont::Same, ReadingFont::InstrumentSans, ReadingFont::System, ReadingFont::Inter, ReadingFont::Newsreader, ReadingFont::Atkinson];
+        assert_eq!(serde_json::to_value(reading).unwrap(), json!(["same", "instrument_sans", "system", "inter", "newsreader", "atkinson"]));
+        let code = [CodeFont::JetBrainsMono, CodeFont::SystemMono, CodeFont::IbmPlexMono, CodeFont::FiraCode];
+        assert_eq!(serde_json::to_value(code).unwrap(), json!(["jetbrains_mono", "system_mono", "ibm_plex_mono", "fira_code"]));
+        assert_eq!((ui[0], reading[0], code[0]), Default::default());
+    }
+
+    /// A refusal says which theme and which color, so whoever sent it (an
+    /// importer, a thread) can mend it.
+    #[test]
+    fn a_refused_theme_says_what_is_wrong_and_where() {
+        let theme = |edit: fn(&mut CustomTheme)| {
+            let side = CustomThemePalette { ground: "#000000".into(), panel: "#000000".into(), control: "#000000".into(), text: "#FFFFFF".into(), text_muted: "#FFFFFF".into(), ..Default::default() };
+            let mut theme = CustomTheme { id: "mine".into(), name: "Mine".into(), base: None, dark: side.clone(), light: side };
+            edit(&mut theme);
+            apply_appearance_patch(None, &AppearancePrefsPatch { custom_themes: Some(Some(vec![theme])), ..Default::default() })
+        };
+        assert!(theme(|_| {}).is_ok());
+        let said = theme(|t| t.light.syntax = Some(CustomSyntaxPalette { added: Some("green".into()), ..Default::default() })).unwrap_err();
+        assert_eq!(said, "custom theme `mine`'s `light.syntax.added` is no color: give `#RRGGBB`");
+        let gone = AppearancePrefsPatch { theme: Some(Some("custom:gone".into())), ..Default::default() };
+        assert_eq!(apply_appearance_patch(None, &gone).unwrap_err(), "`theme` names `custom:gone`, which is not one of `custom_themes`");
+    }
+
+    /// What a member may send is in the command's schema, down to a
+    /// theme's colors; only what every theme needs is required.
+    #[test]
+    fn the_schema_says_the_whole_appearance() {
+        let schema = serde_json::to_value(schemars::schema_for!(MemberSetUiPrefs)).unwrap();
+        let defs = &schema["$defs"];
+        let keys = |of: &str| defs[of]["properties"].as_object().unwrap_or_else(|| panic!("{of}: {schema}")).keys().cloned().collect::<Vec<_>>();
+        assert_eq!(keys("AppearancePrefsPatch"), ["accent", "code_font", "code_wrap", "custom_themes", "reading_font", "terminal_sync", "theme", "ui_font"].map(String::from));
+        assert!(defs["AppearancePrefsPatch"].get("required").is_none());
+        assert_eq!(defs["CustomThemePalette"]["required"], json!(["ground", "panel", "control", "text", "text_muted"]));
+        assert_eq!(defs["CustomTheme"]["required"], json!(["id", "name", "dark", "light"]));
+        assert_eq!(keys("CustomSyntaxPalette").len(), 8);
+        let (kept, open) = crate::reads::schema_keys::<AppearancePrefs>();
+        assert_eq!((kept.len(), open), (8, false));
+        assert!(serde_json::to_value(schemars::schema_for!(AppearancePrefs)).unwrap().get("required").is_none(), "every field may be left out");
     }
 }

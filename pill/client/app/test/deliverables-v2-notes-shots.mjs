@@ -263,7 +263,7 @@ for (const [device, width, height] of [
       await focusShot("notes-focus-queued-edit", theme);
       await step(`${theme}: resolved tab`, async () => {
         await app.run(`[...document.querySelectorAll('.dlv-seg [role=radio], .dlv-seg button')].find((b) => /^Resolved/.test(b.textContent.trim()))?.click()`);
-        await app.until(`[...document.querySelectorAll('.dlv-note-status')].some((t) => /Resolved · /.test(t.textContent))`, 10_000);
+        await app.until(`[...document.querySelectorAll('.dlv-note-status')].some((t) => /Resolved by /.test(t.textContent))`, 10_000);
       });
       await frameCard(`document.querySelector('.dlv-note-rows > .dlv-note')`, theme);
       await shot("notes-resolved", theme);
@@ -360,15 +360,15 @@ for (const [device, width, height] of [
         await shot("ask-pin-proposal-pill", theme);
       }
 
-      // 5. The thread's card: its head says Proposed · Rev 3 and its crop shows that proposal.
+      // 5. The thread's card: its head says Proposed rev 3 and its crop shows that proposal.
       await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "thread", id: ${J(thread)} } })`);
-      await step(`${theme}: card Proposed · Rev 3`, async () => {
-        await app.until(`[...document.querySelectorAll('.dlc-rev')].some((t) => t.textContent.includes('Proposed · Rev 3'))`, 30_000);
+      await step(`${theme}: card Proposed rev 3`, async () => {
+        await app.until(`[...document.querySelectorAll('.dlc-rev')].some((t) => t.textContent.includes('Proposed rev 3'))`, 30_000);
         await app.run(`document.querySelector('.dlc')?.scrollIntoView({ block: 'center' })`);
       });
       await shot("thread-card-proposed", theme);
 
-      // 6. An ask pinned to V1, the head at V2: the bar's `Edit Rev 2` / `Latest · Rev 2` alone, never a second row.
+      // 6. An ask pinned to V1, the head at V2: the bar's `Edit Rev 2` / `Latest, Rev 2` alone, never a second row.
       if (askV1) {
         await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "needs", ask: ${J(askV1)} } })`);
         await step(`${theme}: ask pinned to V1, head V2`, async () => {

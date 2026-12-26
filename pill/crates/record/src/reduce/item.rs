@@ -449,6 +449,7 @@ fn filed_again(ctx: &Ctx, a: &ItemFile, item: &Item, claimant: Option<&ThreadId>
             && kept.target == item.target
             && kept.auto_dispatch == item.auto_dispatch
             && kept.from_routine == item.from_routine
+            && kept.local_key == item.local_key
             // Tainted alike: a tainted retry never comes back as an
             // untainted item, so never drops what a purge takes.
             && kept.retention_sources == item.retention_sources
@@ -613,6 +614,12 @@ fn file_item_inner(ctx: &mut Ctx, a: &ItemFile, dedup_retry: bool) -> R<(Output,
         if hub::job_named_by(pattern).is_some() || pattern == hub::JOB_ENDED {
             return invalid(format!(
                 "an item never closes on the event {}: only the hub fires it, when a job ends; to act when a job ends, wait on it (`item_wait` or `wake_set` with that event)",
+                json!(pattern)
+            ));
+        }
+        if hub::is_item_event(pattern) {
+            return invalid(format!(
+                "an item never closes on the event {}: only the hub fires it, when an item closes; to go on when an item closes, wait on that item (`item_wait`), or wake on it (`wake_set` with `item.closed:<item_id>`)",
                 json!(pattern)
             ));
         }
@@ -877,6 +884,7 @@ fn file_item_inner(ctx: &mut Ctx, a: &ItemFile, dedup_retry: bool) -> R<(Output,
         // Filed on a routine's run's doing: the worker the hub starts on it
         // is that run's too (invariant 9).
         from_routine: super::routine::routine_mark(ctx, &ctx.actor.clone())?,
+        local_key: super::direct::by_local_key(ctx)?,
         handoff: None,
         placing: None,
         cut_hold: false,
@@ -1021,6 +1029,12 @@ fn file_item_inner(ctx: &mut Ctx, a: &ItemFile, dedup_retry: bool) -> R<(Output,
     } else {
         Vec::new()
     };
+    // And on `item.closed:<item>`.
+    let closed = if item.state.owed() {
+        items_closed_on(ctx, &id, &item.waits_on)?
+    } else {
+        Vec::new()
+    };
     for (thing, relation) in &things {
         link(ctx, &id, &thing.id, relation)?;
     }
@@ -1040,6 +1054,9 @@ fn file_item_inner(ctx: &mut Ctx, a: &ItemFile, dedup_retry: bool) -> R<(Output,
     }
     for job in &ended {
         hub::fire_job_ended_already(ctx, job)?;
+    }
+    for other in &closed {
+        hub::fire_item_closed_already(ctx, other)?;
     }
 
     // The decision is recorded on both items, but on the existing one only
@@ -1142,7 +1159,11 @@ pub(crate) fn paths_the_caller_holds(ctx: &Ctx, paths: &[String]) -> R<()> {
                     folders.extend(pill_proto::sent_folder_paths_on_node(&project.settings.sent.folders, row.as_ref().and_then(|row| row.node.as_ref())));
                 }
             }
-            let given = |path: &String| pill_proto::path_within(path, &held) || pill_proto::own_thread_workspace_path(path, thread.as_str());
+            let threads_dir = match &row {
+                Some(row) => threads_dir_of(ctx, row)?,
+                None => None,
+            };
+            let given = |path: &String| pill_proto::path_within(path, &held) || pill_proto::own_thread_workspace_path_under(path, thread.as_str(), threads_dir.as_deref());
             let Some(row) = row else {
                 return match paths.iter().find(|path| !given(path)) {
                     None => Ok(()),
@@ -1156,8 +1177,12 @@ pub(crate) fn paths_the_caller_holds(ctx: &Ctx, paths: &[String]) -> R<()> {
                 };
             }
             // Its own folder in Pill's state is its own to pass on; no other
-            // thread's is, unless it was given it.
-            if let Some(path) = paths.iter().find(|path| !given(path) && pill_proto::thread_workspace_of(path).is_some()) {
+            // thread's is, unless it was given it: under a home, or where
+            // its machine said it keeps them (there the folder it works in,
+            // its starter's perhaps, was given it too).
+            let line_gave: Vec<String> = held.iter().chain(&folders).cloned().collect();
+            let anothers = |path: &String| (!given(path) && pill_proto::thread_workspace_of(path).is_some()) || pill_proto::anothers_thread_folder(path, thread.as_str(), threads_dir.as_deref(), &line_gave);
+            if let Some(path) = paths.iter().find(|path| anothers(path)) {
                 return not_allowed(format!("of a thread's folders in Pill's state, only its own or a folder its line gave it is passed on: `{path}` is neither; share the files another way (a page, a board post, the repo)"));
             }
             // A whole volume, or a folder holding logins: only one it was given.
@@ -1170,6 +1195,27 @@ pub(crate) fn paths_the_caller_holds(ctx: &Ctx, paths: &[String]) -> R<()> {
             }
         }
         _ => not_allowed("only the member, the hub or a thread passing on its own paths names the files a task needs"),
+    }
+}
+
+/// The machine `thread` runs on: its own, else its place's.
+pub(crate) fn runs_on(ctx: &Ctx, thread: &Thread) -> R<Option<NodeId>> {
+    Ok(match (&thread.node, &thread.place) {
+        (Some(node), _) => Some(node.clone()),
+        (None, Some(place)) => ctx.get::<Place>(place.as_str())?.and_then(|place| place.node),
+        (None, None) => None,
+    })
+}
+
+/// Where the machine `thread` runs on ([`runs_on`]) keeps its threads' own
+/// folders, as that machine said ([`pill_proto::Node::threads_dir`]): the
+/// thread's own is the one folder there named by its id
+/// ([`pill_proto::own_thread_workspace_path_under`]). None for a thread on
+/// no machine, or on one that is gone or said none.
+pub(crate) fn threads_dir_of(ctx: &Ctx, thread: &Thread) -> R<Option<String>> {
+    match runs_on(ctx, thread)? {
+        Some(node) => Ok(ctx.get::<Node>(node.as_str())?.filter(|node| !node.revoked).and_then(|node| node.threads_dir)),
+        None => Ok(None),
     }
 }
 
@@ -1675,12 +1721,18 @@ fn check_go_hold(ctx: &Ctx, item: &Item) -> R<()> {
 /// it, a `hold.release` letting it go), nor (a Hive thread) claims it for
 /// itself meanwhile, as no dispatch pass does (`Pass::dispatch`). The placing
 /// thread itself and its helpers go on; a member, the hub, a routine or
-/// anyone else not a thread is never held back by an agent's turn.
+/// anyone else not a thread is never held back by an agent's turn. The
+/// refusal names the placing thread only to a caller that sees it
+/// ([`Sight::sees_thread_row`]): kept from it by a sealed wall, or by the
+/// assistant's own conversations, it is told only that there is one.
 pub(crate) fn check_placing(ctx: &Ctx, item: &Item) -> R<()> {
-    if placing_blocker(ctx, item)?.is_some() {
-        return conflict("another Hive thread is placing this item right now; wait for its turn to finish");
-    }
-    Ok(())
+    let Some(placing) = placing_blocker(ctx, item)? else { return Ok(()) };
+    let seen = match ctx.get::<Thread>(placing.as_str())? {
+        Some(row) => Sight::of(ctx, &ctx.actor)?.sees_thread_row(ctx, &row)?,
+        None => false,
+    };
+    let who = if seen { placing.as_str() } else { "another Hive thread" };
+    conflict(format!("{who} is placing this item right now; wait for its turn to finish"))
 }
 
 /// The Hive thread placing an item mid-turn ([`hub::placing_active`]) that
@@ -2117,13 +2169,22 @@ pub(crate) fn release(ctx: &mut Ctx, a: &ItemRelease) -> R<Output> {
     Ok(Output::Done)
 }
 
+/// Whether the caller may hand an item on at all (`item.hold`), whoever to:
+/// it is still owed, the caller is no stale run of it, it is of the
+/// caller's project, and no other Hive thread is placing it. What `item.hold`
+/// itself holds a caller to first, and what [`may_close_by_hand`] asks
+/// before it points a Hive there.
+fn may_hand_on(ctx: &Ctx, item: &Item, epoch: Option<u64>) -> R<()> {
+    owed(item)?;
+    // A run that no longer holds it hands nobody's work on.
+    fence(ctx, item, epoch)?;
+    own_project(ctx, item, "hands on")?;
+    check_placing(ctx, item)
+}
+
 pub(crate) fn hold(ctx: &mut Ctx, a: &ItemHold) -> R<Output> {
     let mut item: Item = ctx.need(a.item.as_str())?;
-    owed(&item)?;
-    // A run that no longer holds it hands nobody's work on.
-    fence(ctx, &item, a.epoch)?;
-    own_project(ctx, &item, "hands on")?;
-    check_placing(ctx, &item)?;
+    may_hand_on(ctx, &item, a.epoch)?;
     holder_exists(ctx, &a.holder, item.project.as_ref())?;
     // A one-off target for the thread that takes it next: set, cleared, or
     // (neither named) kept as it is.
@@ -2251,6 +2312,9 @@ pub(crate) fn hold(ctx: &mut Ctx, a: &ItemHold) -> R<Output> {
     // Whose doing the next worker started on it is: whoever handed it on
     // last, a routine's run's or none (invariant 9); and whose work it is.
     item.from_routine = super::routine::routine_mark(ctx, &ctx.actor.clone())?;
+    // The note and handoff are the caller's; the words it was filed with
+    // stay whose they were.
+    item.local_key |= super::direct::by_local_key(ctx)?;
     item_placed_by_caller(ctx, &mut item);
     item.handoff = handoff;
     if a.auto_dispatch == Some(true) {
@@ -2377,6 +2441,7 @@ pub(crate) fn wait(ctx: &mut Ctx, a: &ItemWait) -> R<Output> {
     // at once below when it is answered already.
     let answered = asks_answered_on(ctx, &item.id, &added)?;
     let ended = jobs_ended_on(ctx, &item.id, &added)?;
+    let closed = items_closed_on(ctx, &item.id, &added)?;
     if a.replace {
         let now = ctx.now;
         let mut dropped = Vec::new();
@@ -2426,6 +2491,9 @@ pub(crate) fn wait(ctx: &mut Ctx, a: &ItemWait) -> R<Output> {
     }
     for job in &ended {
         hub::fire_job_ended_already(ctx, job)?;
+    }
+    for other in &closed {
+        hub::fire_item_closed_already(ctx, other)?;
     }
     // Each item it waits on now, among those named (added or kept): what
     // was undecided between the two is settled as a queue.
@@ -2696,6 +2764,25 @@ fn asks_answered_on(ctx: &Ctx, item: &ItemId, waits: &[Wait]) -> R<Vec<Ask>> {
     Ok(answered)
 }
 
+/// Checks an item's event waits on `item.closed:<item>` (see
+/// [`hub::item_closed_on_set`]), and returns the items among them that are
+/// closed already, each once.
+fn items_closed_on(ctx: &Ctx, item: &ItemId, waits: &[Wait]) -> R<Vec<Item>> {
+    let mut closed: Vec<Item> = Vec::new();
+    for wait in waits {
+        let WaitOn::Event { pattern } = &wait.on else {
+            continue;
+        };
+        let target = WakeTarget::Item { item: item.clone() };
+        if let Some(other) = hub::item_closed_on_set(ctx, pattern, &target)? {
+            if !closed.iter().any(|i| i.id == other.id) {
+                closed.push(other);
+            }
+        }
+    }
+    Ok(closed)
+}
+
 pub(crate) fn rank(ctx: &mut Ctx, a: &ItemRank) -> R<Output> {
     let mut item: Item = ctx.need(a.item.as_str())?;
     own_project(ctx, &item, "ranks")?;
@@ -2737,7 +2824,8 @@ pub(crate) fn park(ctx: &mut Ctx, a: &ItemPark) -> R<Output> {
         // sight): parked on either, the item comes back only when some
         // other ask its claim reached is answered, or some other job its
         // claim ran ends, and the park has just cleared that claim, so it
-        // most likely never does. `item.wait` and `wake.set` keep them.
+        // most likely never does. `item.wait` and `wake.set` keep them, but
+        // for the bare `item.closed`, which nothing fires anywhere.
         if event.trim() == hub::ASK_ANSWERED {
             return invalid(
                 "bare `ask.answered` on item.park misses asks on other items and already-answered races; name the ask as `ask.answered:<ask_id>`",
@@ -2747,6 +2835,9 @@ pub(crate) fn park(ctx: &mut Ctx, a: &ItemPark) -> R<Output> {
             return invalid(
                 "bare `job.ended` on item.park misses jobs after the claim is cleared; name the job as `job.ended:<job_id>`",
             );
+        }
+        if event.trim() == hub::ITEM_CLOSED {
+            return invalid("bare `item.closed` on item.park names no item; name it as `item.closed:<item_id>`");
         }
     }
     let target = WakeTarget::Item {
@@ -2786,6 +2877,10 @@ pub(crate) fn park(ctx: &mut Ctx, a: &ItemPark) -> R<Output> {
         Some(event) => hub::job_ended_on_set(ctx, event, &target)?,
         None => None,
     };
+    let closed = match &a.event {
+        Some(event) => hub::item_closed_on_set(ctx, event, &target)?,
+        None => None,
+    };
     ctx.emit(
         EventKind::ItemParked,
         ctx::row_ref(&item),
@@ -2796,6 +2891,9 @@ pub(crate) fn park(ctx: &mut Ctx, a: &ItemPark) -> R<Output> {
     }
     if let Some(job) = ended {
         hub::fire_job_ended_already(ctx, &job)?;
+    }
+    if let Some(other) = closed {
+        hub::fire_item_closed_already(ctx, &other)?;
     }
     Ok(Output::Done)
 }
@@ -2893,7 +2991,9 @@ fn is_project_hive(ctx: &Ctx, item: &Item, thread: &ThreadId) -> R<bool> {
 /// next tick takes it (`hub::lapse_leases`, which fences nothing); after that
 /// the item is unclaimed and the thread claims it again first, then closes
 /// it. An item held by a member, someone outside, a system or a time is
-/// never a thread's to close.
+/// never a thread's to close. The project's Hive that may take a system's
+/// item over (`may_hand_on`) is told how; never a member's, someone
+/// outside's or a timer's, which wait on more than an agent's word.
 fn may_close_by_hand(ctx: &Ctx, item: &Item) -> R<()> {
     let thread = match &ctx.actor {
         Actor::Member { .. } | Actor::Hub => return Ok(()),
@@ -2913,10 +3013,14 @@ fn may_close_by_hand(ctx: &Ctx, item: &Item) -> R<()> {
             "an item that closes by hand is closed by its holder; {} holds this one",
             claim.thread
         )),
-        None if !for_agents => not_allowed(format!(
-            "an item that closes by hand is closed by its holder; this one is held by {}",
-            holder_in_words(ctx, &item.holder)?
-        )),
+        None if !for_agents => {
+            let takes_over = matches!(item.holder, Holder::System { .. }) && is_project_hive(ctx, item, thread)? && may_hand_on(ctx, item, None).is_ok();
+            not_allowed(format!(
+                "an item that closes by hand is closed by its holder; this one is held by {}{}",
+                holder_in_words(ctx, &item.holder)?,
+                if takes_over { "; if you mean to close it by hand, take hold with item_hold first" } else { "" }
+            ))
+        }
         None => {
             // Only a thread that may rightly claim it is told to: one that
             // sees the item (never one a sealed compartment keeps from it,
@@ -4472,7 +4576,7 @@ mod tests {
 
     use pill_proto::*;
 
-    use super::{paths_the_caller_holds, FILED_FOR_THREAD, FILED_IN_PROJECT, FILED_UNDER_OUTCOME};
+    use super::{check_placing, may_close_by_hand, paths_the_caller_holds, FILED_FOR_THREAD, FILED_IN_PROJECT, FILED_UNDER_OUTCOME};
     use crate::ctx::Stop;
     use crate::SqliteStore;
 
@@ -4522,6 +4626,62 @@ mod tests {
                 Ok(())
             })
             .unwrap();
+    }
+
+    /// The thread placing an item is named to a caller that sees it, and
+    /// only to that one: placed by a thread behind a sealed wall, the
+    /// refusal is word for word what it says of no thread in particular.
+    /// Either way a turn that ended holds nobody back. And the Hive a
+    /// placing thread holds back is never told to take a system's item over
+    /// with an `item_hold` that would be refused.
+    #[test]
+    fn a_placing_thread_is_named_only_to_a_caller_that_sees_it() {
+        use crate::RecordStore;
+        let mut store = SqliteStore::in_memory().unwrap();
+        let member = Actor::Member { member: store.init("A workspace", "The owner", 1_000).unwrap() };
+        let mut sent = 0;
+        let mut send = |name: &str, args: serde_json::Value| {
+            sent += 1;
+            let command: Command = serde_json::from_value(serde_json::json!({ "name": name, "args": args })).unwrap();
+            store.apply(&Envelope::new(format!("c{sent}"), member.clone(), command), 1_000).unwrap_or_else(|why| panic!("{name}: {why:?}")).output
+        };
+        let made = |output: Output| match output {
+            Output::Created { row } => row.id,
+            Output::Filed { item, .. } => item.to_string(),
+            other => panic!("{other:?}"),
+        };
+        let open = made(send("project.create", serde_json::json!({ "name": "Spring launch" })));
+        let vault = made(send("project.create", serde_json::json!({ "name": "Vault" })));
+        let sealed = made(send("compartment.create", serde_json::json!({ "name": "A", "sealed": true })));
+        send("project.set_compartment", serde_json::json!({ "project": vault, "compartment": sealed }));
+        let mut thread = |project: &str, title: &str| -> ThreadId { made(send("thread.create", serde_json::json!({ "project": project, "title": title }))).parse().unwrap() };
+        let (hive, rival, unseen) = (thread(&open, "Hive"), thread(&open, "Hive, too"), thread(&vault, "Hive, sealed"));
+        let item: ItemId = made(send("item.file", serde_json::json!({ "project": open, "title": "Merge the kit", "holder": { "kind": "system", "name": "ci" } }))).parse().unwrap();
+
+        const NOBODY: &str = "another Hive thread is placing this item right now; wait for its turn to finish";
+        const HELD: &str = "an item that closes by hand is closed by its holder; this one is held by the system";
+        for (placing, named) in [(&rival, true), (&unseen, false)] {
+            store
+                .in_test_ctx(Actor::Thread { thread: hive.clone() }, |ctx| {
+                    let mut row: Item = ctx.need(item.as_str())?;
+                    row.placing = Some(placing.clone());
+                    let closes = |ctx: &crate::ctx::Ctx, row: &Item| may_close_by_hand(ctx, row).map_err(Stop::into_rejected).unwrap_err().to_string();
+                    let mut by: Thread = ctx.need(placing.as_str())?;
+                    by.state = ThreadState::Running;
+                    ctx.put(&mut by)?;
+                    let refused = check_placing(ctx, &row).map_err(Stop::into_rejected).unwrap_err();
+                    let wanted = if named { NOBODY.replace("another Hive thread", placing.as_str()) } else { NOBODY.to_owned() };
+                    assert!(matches!(&refused, Rejected::Conflict { reason } if *reason == wanted), "{refused:?}");
+                    assert!(closes(ctx, &row).ends_with(HELD), "no way over it while it is being placed: {}", closes(ctx, &row));
+                    // Its turn over, whatever the row still says.
+                    by.state = ThreadState::Warm;
+                    ctx.put(&mut by)?;
+                    assert!(check_placing(ctx, &row).is_ok(), "{placing}: its turn ended");
+                    assert!(closes(ctx, &row).ends_with("; if you mean to close it by hand, take hold with item_hold first"), "{}", closes(ctx, &row));
+                    Ok(())
+                })
+                .unwrap();
+        }
     }
 
     /// Every input naming a thing by id (an ask part, a standing approval's

@@ -12,7 +12,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@ui-sdk/solid/popover";
 import { useModel } from "../model";
 import { useWaiting } from "../assistant/data";
 import { AssistantAvatar } from "../assistant/AssistantAvatar";
-import { OTHER_OUTCOME, canGoBackHistory, discussBrief, drawer, go, goBack, isOtherOutcome, openChat, openThread, phone, place, previousPlace, settingsAt } from "../route";
+import { type GoOpts, type Place, OTHER_OUTCOME, canGoBackHistory, discussBrief, drawer, go as goTo, goBack, isOtherOutcome, openChat, openThread as openThreadAt, phone, place, previousPlace, settingsAt } from "../route";
 import { backLabelFor, liveNames } from "./backLabel";
 import { armedDragProps, clearOwnDrag, dropProps, onAction, pointerDragEndedAt, pointerDragging, pointerRefDrag, putRef, readRef, refDropTarget } from "../attach/drag";
 import type { PointerReorder } from "../attach/drag";
@@ -88,6 +88,11 @@ import { SidebarSlot } from "../views/SidebarSlot";
 import { useViews } from "../views/data";
 import { hasPinned, openWikiPin } from "../views/model";
 import { nameDir } from "../hive/provenance";
+
+// What the sidebar opens stands under its default parent, whatever the pane beside it shows: a pick from a list is no step
+// down from the screen it replaces (`GoOpts.under`).
+const go = (to: Place, opts?: GoOpts): void => goTo(to, { under: null, ...opts });
+const openThread = (id: string, project: string | null): void => openThreadAt(id, project, { under: null });
 
 const SHOWN = 6;
 

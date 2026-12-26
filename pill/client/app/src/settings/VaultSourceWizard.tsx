@@ -1,5 +1,5 @@
 // Connect a password manager (VS-3; redrawn in VS-3R; wiki `security/vault-password-manager-sync` 5.1): three steps for
-// someone who has never opened a terminal. 1, press the manager in one list of seven; only good news stands beside one
+// someone who has never opened a terminal. 1, press the manager in one list; only good news stands beside one
 // (`Ready on Studio Mac`), never what is missing. 2, connect it: which way, where there are two; the one or two things
 // that way needs, each with its own help; the machine it reads on, with its readiness on it. 3, how it syncs, chosen
 // already, so Connect & Sync is one press; what narrows it stays folded (`vault.source_add`, then a first pull).
@@ -16,6 +16,7 @@ import type { JSX } from "@solidjs/web";
 import { BITWARDEN_SERVERS, CONNECT_WAYS, CREDENTIAL_FIELDS, PROVIDER_INFO, SCOPE_FIELDS, VAULT_PROVIDERS, buildSourceAdd, machineTakes, probeOn, probesOf, readyWords, scopeNameProblem, wayOnHub, wayWritesBack } from "@pill/sync";
 import type { ConnectWay, PolicyMode, ProbeSeen, SourceDraft, SyncDirectionKind, SyncEvery, SyncModeKind, VaultProvider } from "@pill/sync";
 import { send } from "../sync";
+import { hasFeature } from "../features";
 import { Ic, str } from "../ui";
 import { Seg } from "../kit/Field";
 import { Sheet } from "../kit/Sheet";
@@ -102,6 +103,8 @@ export function VaultSourceWizard(props: { open: boolean; onClose: () => void; g
   // nothing, says nothing in the next opening's place and never takes the address over.
   let session = 0;
 
+  // Dashlane only where the hub says it syncs it: any other refuses it.
+  const managers = createMemo(() => VAULT_PROVIDERS.filter((p) => p !== "dashlane" || hasFeature("vault_sync_dashlane")));
   const info = () => (provider() ? PROVIDER_INFO[provider()!] : null);
   const onHub = () => wayOnHub(way());
   const macOnly = () => !machineTakes(way(), false);
@@ -347,7 +350,7 @@ export function VaultSourceWizard(props: { open: boolean; onClose: () => void; g
 
         <Show when={step() === 1}>
           <ul class="vt-pv-list" aria-label="Password managers">
-            <For each={VAULT_PROVIDERS}>
+            <For each={managers()}>
               {(p) => (
                 <li>
                   <button type="button" class="vt-pv-b" aria-current={provider() === p ? "true" : undefined} data-provider={p} onClick={() => (pick(p), goStep(2))}>

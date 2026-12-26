@@ -3,7 +3,7 @@
   "id": "dev.pill.azure",
   "name": "Azure",
   "aliases": ["Microsoft Azure", "AKS", "Entra ID"],
-  "version": "0.3.3",
+  "version": "0.4.0",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -390,6 +390,54 @@
     "login_args": ["login", "--use-device-code"],
     "test_args": ["account", "show", "--output", "json"]
   },
+  "triggers_policy": "enabled",
+  "triggers": [
+    {
+      "kind": "poll",
+      "id": "resources.changed",
+      "name": "Resource changed",
+      "description": "An Azure resource of the subscription is created or deleted, or its provisioning state changes.",
+      "command_args": ["resource", "list", "--resource-group", "{param:group}", "--output", "json"],
+      "poll_interval_secs": 300,
+      "dedupe_key": "id",
+      "diff_fields": ["provisioningState"],
+      "params": {
+        "group": {
+          "type": "string",
+          "description": "Only this resource group. Left out: the whole subscription.",
+          "pattern": "[A-Za-z0-9_(][A-Za-z0-9_().-]*",
+          "max_len": 90,
+          "flag": "--resource-group"
+        }
+      },
+      "filter_fields": ["change", "changed_fields", "current.provisioningState", "previous.provisioningState", "snapshot.name", "snapshot.type", "snapshot.location", "snapshot.resourceGroup"],
+      "event_schema": {
+        "type": "object",
+        "required": ["previous", "current", "changed_fields", "snapshot"],
+        "properties": {
+          "change": { "enum": ["added", "changed", "removed"], "description": "What happened to it." },
+          "previous": { "type": ["object", "null"], "description": "The watched fields before; null for one that was not listed." },
+          "current": { "type": ["object", "null"], "description": "The watched fields now; null for one no longer listed." },
+          "changed_fields": { "type": "array", "items": { "type": "string" } },
+          "snapshot": {
+            "type": ["object", "null"],
+            "description": "All of it now; null for one no longer listed.",
+            "properties": {
+              "id": { "type": "string" },
+              "name": { "type": "string" },
+              "type": { "type": "string", "description": "Such as Microsoft.Compute/virtualMachines." },
+              "location": { "type": "string" },
+              "resourceGroup": { "type": "string" },
+              "provisioningState": { "type": ["string", "null"], "description": "Such as Succeeded, Updating or Failed." },
+              "createdTime": { "type": ["string", "null"] },
+              "changedTime": { "type": ["string", "null"] }
+            }
+          }
+        }
+      },
+      "filter_script_supported": true
+    }
+  ],
   "agent_hints": {
     "summary_line": "Azure CLI (az): manage subscriptions, resource groups, VMs, AKS, App Service, storage, Key Vault and Entra ID.",
     "recommend_when": "Use for Microsoft Azure: subscriptions and resource groups, VMs, AKS clusters, App Service and Functions, storage accounts, Key Vault secrets, and Entra ID users or app registrations. Not for AWS or other clouds.",

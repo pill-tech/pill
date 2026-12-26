@@ -10,6 +10,7 @@ mod common;
 
 mod cold_compaction;
 mod cross_harness_handoff;
+mod deferred_naming;
 mod harness_ask;
 mod pre_expiry_compaction;
 mod session_rotation;

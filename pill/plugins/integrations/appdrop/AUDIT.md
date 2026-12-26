@@ -99,7 +99,11 @@ The update key is kept only on the hub, sealed with XChaCha20-Poly1305 under the
 
 ## Webhooks and listeners
 
-None. The manifest declares no triggers; crash reports are pulled on request. `chat`, the only part of the package that waits on the server for messages, is blocked.
+None. The manifest declares no triggers (see [Why no trigger](#why-no-trigger)); crash reports are pulled on request. `chat`, the only part of the package that waits on the server for messages, is blocked.
+
+## Why no trigger
+
+`triggers_policy: "none"` (`no_upstream_read_api`, the nearest of the reasons there are). The program could be polled: `appdrop crashes <link> --json` prints an array of reports and changes nothing. What is missing is the key. AppDrop gives a link's reports only to its update key, which also publishes to the link (`lib.mjs`, `keyFor`). Pill keeps that key sealed on the hub and never sends it to a machine, so for every link published through `integration_appdrop_publish` the command ends in `No key for <link>`. Passing the key as a parameter would put it in a routine's text and on a command line. A poll of new reports belongs on the hub, where `integration_appdrop_crashes` already reads them.
 
 ## Profiles
 

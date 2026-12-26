@@ -181,6 +181,15 @@ export async function runCloseGuards(steps: Iterable<() => Promise<boolean>>): P
   return true;
 }
 
+/** `run`, one at a time: a call made while one is on its way gets that one's answer, so a question is never asked twice. */
+export function oneAtATime<T>(run: () => Promise<T>): () => Promise<T> {
+  let now: Promise<T> | null = null;
+  return () =>
+    (now ??= run().finally(() => {
+      now = null;
+    }));
+}
+
 export const DeliverableHostContext = createContext<DeliverableHost | null>(null);
 
 export function useDeliverableHost(): DeliverableHost | null {

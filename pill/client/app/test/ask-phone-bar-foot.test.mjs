@@ -346,8 +346,8 @@ test("The phone's foot, every way: a secret-only ask, Notice Focus, a script app
           await keep("secret-only");
           // The secret's own box keeps its 20px gap over its bar, the least room the words keep over it.
           onFoot("secret-only", m, { clear: 20 });
-          // m2: the bar's own 12px over the notch's room, not 12px on the home indicator.
-          assert.ok(Math.abs(m.padB - (12 + NOTCH)) <= 0.5, `${tag} secret-only: 12px + the safe area's ${NOTCH}px under the bar (${m.padB})`);
+          // m2: the notch's own room under the bar (12px where there is none), never 12px on the home indicator.
+          assert.ok(Math.abs(m.padB - NOTCH) <= 0.5, `${tag} secret-only: the safe area's ${NOTCH}px under the bar (${m.padB})`);
           await lintHolds("secret-only");
         }
       });
@@ -368,7 +368,7 @@ test("The phone's foot, every way: a secret-only ask, Notice Focus, a script app
           await sleep(200);
         }
         const back = await app.run(footOf(askPane(secret), ".um-secret-stick > .um-secret-bar"));
-        assert.ok(Math.abs(back.padB - (12 + NOTCH)) <= 0.5, `${tag} secret-only: the keyboard down, the safe area back under the bar (${back.padB})`);
+        assert.ok(Math.abs(back.padB - NOTCH) <= 0.5, `${tag} secret-only: the keyboard down, the safe area back under the bar (${back.padB})`);
       });
 
       await one(`${tag} script approval`, async () => {
@@ -431,7 +431,7 @@ test("The phone's foot, every way: a secret-only ask, Notice Focus, a script app
           const back = await app.run(footOf(askPane(s.short), ":scope > .akv-a > .akb"));
           assert.ok(Math.abs(back.bottom - height) <= 0.5, `${tag}: the keyboard down, the bar back on the screen's foot: ${J(back)}`);
           // m2: the open ask's bar over the notch's room with the keys down.
-          assert.ok(Math.abs(back.padB - (12 + NOTCH)) <= 0.5, `${tag}: the keyboard down, 12px + the safe area's ${NOTCH}px under the bar (${back.padB})`);
+          assert.ok(Math.abs(back.padB - NOTCH) <= 0.5, `${tag}: the keyboard down, the safe area's ${NOTCH}px under the bar (${back.padB})`);
         }
       });
 
@@ -473,7 +473,7 @@ test("The phone's foot, every way: a secret-only ask, Notice Focus, a script app
           assert.ok(m.overTop && m.onBar, `${w}: the foot covers nothing above it`);
           // Back is the page bar's icon, as an ask's: named for the ask just left, a finger's 44px each way.
           const back = await app.run(`(() => { const b = document.querySelector(${J(`${npane} .pgh > .akv-bk`)}); const r = b?.getBoundingClientRect(); return b && { name: b.getAttribute('aria-label'), w: r.width, h: r.height }; })()`);
-          assert.equal(back?.name, "Back to Ask", `${tag} notice focus: Back names the ask: ${J(back)}`);
+          assert.equal(back?.name, `Back to Filed ${tag}`, `${tag} notice focus: Back names the ask: ${J(back)}`);
           assert.ok(back.w >= 43.5 && back.h >= 43.5, `${tag} notice focus: Back a finger's 44px: ${J(back)}`);
           await lintHolds("notice focus");
         }

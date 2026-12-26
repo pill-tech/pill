@@ -21,6 +21,7 @@ use crate::common;
 use std::sync::Arc;
 
 use common::*;
+use pill_hub::tools::ASK_RAISED_NOTE;
 use pill_hub::{Config, Hub, ManualClock};
 use pill_proto::wire::{HubFrame, NodeFrame};
 use pill_proto::{IdGen, NodeId, ThreadId};
@@ -171,11 +172,16 @@ fn advisories(answer: &Value) -> Vec<Value> {
 }
 
 /// An answer with nothing found is exactly what it was before advisories:
-/// its output and its revision.
+/// its output and its revision, and on an ask raised to the member's Inbox
+/// the one note every such ask's answer carries ([`ASK_RAISED_NOTE`]),
+/// word for word: any other note is refused.
 fn untouched(answer: &Value) {
     let keys: Vec<&String> = answer.as_object().unwrap_or_else(|| panic!("an object: {answer}")).keys().collect();
     assert!(answer.get("advisories").is_none(), "nothing collides: {answer}");
-    assert!(keys.iter().all(|k| ["output", "revision", "replayed"].contains(&k.as_str())), "{keys:?}: {answer}");
+    assert!(keys.iter().all(|k| ["output", "revision", "replayed", "note"].contains(&k.as_str())), "{keys:?}: {answer}");
+    if let Some(note) = answer.get("note") {
+        assert_eq!(note, ASK_RAISED_NOTE, "only the raised ask's own note: {answer}");
+    }
 }
 
 fn names(list: &[Value], kind: &str, id: &str) -> bool {

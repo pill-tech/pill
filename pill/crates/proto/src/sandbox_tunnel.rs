@@ -203,22 +203,34 @@ pub fn is_hop_by_hop(name: &str) -> bool {
     HOP_BY_HOP.iter().any(|hop| hop.eq_ignore_ascii_case(name))
 }
 
+/// The headers `Connection` names (its values, `connection`): that
+/// connection's alone, as those of [`HOP_BY_HOP`] are (RFC 9110, 7.6.1). In
+/// lower case; a value that is no text names what it can be read to.
+pub fn connection_names<'a>(connection: impl IntoIterator<Item = &'a [u8]>) -> Vec<String> {
+    connection
+        .into_iter()
+        .flat_map(|value| String::from_utf8_lossy(value).split(',').map(|token| token.trim().to_ascii_lowercase()).collect::<Vec<_>>())
+        .filter(|token| !token.is_empty())
+        .collect()
+}
+
+/// Whether the header `name` is one connection's and goes no further, `named`
+/// being what [`connection_names`] gave: told of each header by itself,
+/// however many there are.
+pub fn is_one_hop(name: &str, named: &[String]) -> bool {
+    is_hop_by_hop(name) || named.iter().any(|token| token.eq_ignore_ascii_case(name))
+}
+
 /// The headers without the hop-by-hop ones, nor any the `connection`
 /// header names, nor `content-length` (the sender sets its own), nor any
 /// whose name or value is not plain header text. At most [`HEADERS_MAX`].
 pub fn strip_hop_by_hop(headers: &[(String, String)]) -> Vec<(String, String)> {
-    let named: Vec<String> = headers
-        .iter()
-        .filter(|(name, _)| name.eq_ignore_ascii_case("connection"))
-        .flat_map(|(_, value)| value.split(',').map(|token| token.trim().to_ascii_lowercase()).collect::<Vec<_>>())
-        .filter(|token| !token.is_empty())
-        .collect();
+    let named = connection_names(headers.iter().filter(|(name, _)| name.eq_ignore_ascii_case("connection")).map(|(_, value)| value.as_bytes()));
     headers
         .iter()
         .filter(|(name, value)| {
-            !is_hop_by_hop(name)
+            !is_one_hop(name, &named)
                 && !name.eq_ignore_ascii_case("content-length")
-                && !named.iter().any(|token| token.eq_ignore_ascii_case(name))
                 && is_token(name)
                 && !value.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0)
         })
@@ -394,6 +406,14 @@ mod tests {
         let kept = strip_hop_by_hop(&headers);
         let names: Vec<&str> = kept.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(names, ["Authorization", "anthropic-version", "Content-Type"]);
+
+        let named = connection_names([&b"close, X-One"[..], b" ,\xff, x-two "]);
+        for one in ["x-one", "X-Two", "connection", "TE", "upgrade", "trailers"] {
+            assert!(is_one_hop(one, &named), "{one}");
+        }
+        for on in ["x-three", "content-length", "authorization", ""] {
+            assert!(!is_one_hop(on, &named), "{on}");
+        }
     }
 
     #[test]

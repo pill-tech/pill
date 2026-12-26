@@ -488,7 +488,7 @@ fn part_of(json: serde_json::Value) -> NewPart {
 }
 
 fn node_os(w: &mut World, node: &NodeId, os: &str) {
-    w.hub(Command::HubNodeReported(NodeReported { node: node.clone(), os: os.into(), sandbox: None, capacity: None })).unwrap();
+    w.hub(Command::HubNodeReported(NodeReported { node: node.clone(), os: os.into(), sandbox: None, capacity: None, threads_dir: None })).unwrap();
 }
 
 /// P2-2: an ask the machine's yes cannot be given to (the branch it closes

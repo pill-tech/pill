@@ -97,6 +97,7 @@ fn request(prompt: &str) -> RunRequest {
     RunRequest {
         mcp: None,
         prompt: prompt.into(),
+        prompt_prefix: None,
         harness: None,
         model: Some("gpt-5.6-sol".into()),
         reasoning: Some(ReasoningLevel::Ultra),
@@ -394,6 +395,7 @@ async fn steering_uses_turn_steer_with_expected_turn_id() {
     steer
         .send(SteerMessage {
             prompt: "redirect please".into(),
+            prompt_prefix: None,
             message_id: Some("m-redirect".into()),
             attachments: Vec::new(),
             config: None,
@@ -455,6 +457,7 @@ async fn staged_images_ride_turn_start_and_turn_steer_as_local_images() {
     steer
         .send(SteerMessage {
             prompt: "and this one".into(),
+            prompt_prefix: None,
             message_id: None,
             attachments: vec![later.display().to_string()],
             config: None,
@@ -677,6 +680,7 @@ async fn rejected_steer_falls_back_to_a_follow_up_turn() {
                 }
                 .link()
             ),
+            prompt_prefix: None,
             message_id: None,
             attachments: Vec::new(),
             config: None,
@@ -2623,6 +2627,7 @@ async fn live_subagent_spawn_and_followup_keep_one_transcript() {
         if turn == 1 {
             steer.send(SteerMessage {
                 prompt: "Reuse the SAME existing subagent for one more task: reply exactly child-second. Use followup_task if available, otherwise send_input. Do not spawn a new agent. Wait for it to finish, then reply exactly parent-second. Do not inspect or change files.".into(),
+                prompt_prefix: None,
                 message_id: None,
                 attachments: Vec::new(),
                 config: None,
@@ -3314,6 +3319,7 @@ async fn native_command_during_a_turn_waits_for_its_boundary() {
                         .unwrap()
                         .send(SteerMessage {
                             prompt: "/review".into(),
+                            prompt_prefix: None,
                             message_id: None,
                             attachments: Vec::new(),
                             config: None,
@@ -3352,6 +3358,7 @@ async fn native_skill_and_file_references_survive_initial_and_steered_turns() {
     steer
         .send(SteerMessage {
             prompt: harness_prompt(&format!("Also {}", followup.link()), HarnessId::Codex),
+            prompt_prefix: None,
             message_id: Some("skill-steer".into()),
             attachments: Vec::new(),
             config: None,
@@ -3404,6 +3411,7 @@ async fn ordinary_followup_cannot_overtake_a_queued_native_command() {
                         sender
                             .send(SteerMessage {
                                 prompt: prompt.into(),
+                                prompt_prefix: None,
                                 message_id: None,
                                 attachments: Vec::new(),
                                 config: None,

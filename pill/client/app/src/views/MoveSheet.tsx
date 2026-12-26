@@ -3,13 +3,14 @@
 // refused; once moved, the screen follows it to its new address: the slug the hub answered with (a pin moved to Home
 // or another project is given a new one, S7-f), else the synced row's, never the one it had before.
 
-import { For, Show, createMemo, createSignal } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Sheet } from "../kit/Sheet";
 import { toast } from "../kit/Toast";
 import { useModel } from "../model";
 import { go, hashOf, place } from "../route";
-import { Ic, str } from "../ui";
+import { Ic, ProjectIcon, str } from "../ui";
+import { Search } from "../kit/Search";
 import { moveView, slugIn } from "./commands";
 import { the } from "../sync";
 import { useViews, viewPlace } from "./data";
@@ -20,6 +21,9 @@ export function movedSlug(view: Pick<ViewRow, "id" | "slug">, output: unknown): 
   const synced = the().row("sidebar_page", view.id) as { slug?: unknown } | null | undefined;
   return slugIn(output) ?? (typeof synced?.slug === "string" && synced.slug ? synced.slug : view.slug);
 }
+
+/** Past how many projects there is a field to find one in. */
+const FIND_PAST = 8;
 
 /** Most Views a sidebar holds, of every status (`room_on`). */
 const SIDEBAR_MOST = 200;
@@ -39,13 +43,22 @@ export function MoveSheet(props: { open: boolean; view: ViewRow; onClose: () => 
   const [busy, setBusy] = createSignal<string | null>(null);
   const [why, setWhy] = createSignal("");
   const here = () => props.view.project ?? null;
+  const [typed, setTyped] = createSignal("");
+  // The screens keep the sheet mounted: each opening starts from every project.
+  createEffect(
+    () => props.open,
+    (open) => {
+      if (open) setTyped("");
+    },
+  );
   const targets = createMemo(() => [
-    { id: null as string | null, name: "Home" },
+    { id: null as string | null, name: "Home", icon: undefined as unknown },
     ...m
       .projects()
       .filter((p) => str(p.state) !== "archived")
-      .map((p) => ({ id: str(p.id) as string | null, name: str(p.name) || "Untitled project" })),
+      .map((p) => ({ id: str(p.id) as string | null, name: str(p.name) || "Untitled project", icon: p.icon as unknown })),
   ]);
+  const found = createMemo(() => targets().filter((t) => t.name.toLowerCase().includes(typed().trim().toLowerCase())));
   const move = async (to: string | null, name: string) => {
     // The View as it was picked: its row may leave this sidebar (and the screen under the sheet) before the hub answers,
     // so nothing after the move reads it from the props again.
@@ -88,12 +101,17 @@ export function MoveSheet(props: { open: boolean; view: ViewRow; onClose: () => 
           {why()}
         </p>
       </Show>
-      <ul class="u-list vw-ledger" aria-label="Sidebars">
-        <For each={targets()}>
+      <Show when={targets().length - 1 > FIND_PAST}>
+        <Search class="vw-move-find" value={typed()} onInput={setTyped} label="Find a project" controls="vw-move-to" />
+      </Show>
+      <ul class="u-list vw-ledger" id="vw-move-to" aria-label="Sidebars">
+        <For each={found()} fallback={<li class="vw-lrow vw-quiet">No projects found</li>}>
           {(t) => (
             <li>
               <button type="button" class="vw-lrow vw-pick" aria-current={t.id === here() ? "true" : undefined} disabled={busy() !== null} aria-busy={busy() === (t.id ?? "home") ? "true" : undefined} onClick={() => void move(t.id, t.name)}>
-                <Ic i={t.id ? "i-folder" : "i-home"} class="u-ic" />
+                <span class="vw-pi" aria-hidden="true">
+                  {t.id ? <ProjectIcon name={t.name} icon={t.icon} class="u-ic" /> : <Ic i="i-home" class="u-ic" />}
+                </span>
                 <span class="vw-lt">
                   <span class="vw-ln">{t.name}</span>
                 </span>

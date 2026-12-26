@@ -432,11 +432,19 @@ export function noteRow(note: DeliverableNoteRecord, numbers: Map<string, number
   };
 }
 
+/**
+ * A region's token as the rail says it: `Area`, `Point`, `Whole image`. Its number is on the picture itself, so its
+ * coordinates (`Box (40%, 30% · 16%×42%)`, what the thread is told) are the row's tip, never its words.
+ */
+export function regionWord(token: string): string {
+  return token.startsWith("Box") ? "Area" : token.startsWith("Pin") ? "Point" : token;
+}
+
 /** A sent note's thread status token (Google Docs–style cards): who spoke last, or who resolved it. */
 export interface NoteThreadStatus {
   /** `agent-replied`: open, and the newest reply is an agent's; `resolved`; `open`: nothing to say beyond the tab. */
   kind: "agent-replied" | "resolved" | "open";
-  /** The token's words: `Agent replied`, `Resolved · You`, `Resolved · Agent`, `Resolved`; "" for `open`. */
+  /** The token's words: `Agent replied`, `Resolved by you`, `Resolved by Agent`, `Resolved`; "" for `open`. */
   words: string;
   /** When it was resolved (its relative-time token), when the hub said. */
   at: number | null;
@@ -449,16 +457,16 @@ export interface NoteThreadStatus {
 export function noteThreadStatus(note: Pick<DeliverableNoteRecord, "status" | "replies" | "resolved_by" | "resolved_at">, name: (a: Actor) => string = (a) => (a.kind === "thread" ? "Agent" : "You")): NoteThreadStatus {
   if (note.status === "resolved") {
     const by = note.resolved_by ? name(note.resolved_by) : "";
-    return { kind: "resolved", words: by ? `Resolved · ${by}` : "Resolved", at: note.resolved_at ?? null };
+    return { kind: "resolved", words: by ? `Resolved by ${by === "You" ? "you" : by}` : "Resolved", at: note.resolved_at ?? null };
   }
   const last = note.replies?.at(-1);
   if (last && last.author.kind === "thread") return { kind: "agent-replied", words: "Agent replied", at: last.at ?? null };
   return { kind: "open", words: "", at: null };
 }
 
-/** A queued reply's own line inside its card: `You · Not sent`, `You · Reopening · Not sent`. */
+/** A queued reply's own line inside its card: `You, not sent`, `You, reopening, not sent`. */
 export function queuedReplyWords(reopen: boolean): string {
-  return reopen ? "You · Reopening · Not sent" : "You · Not sent";
+  return reopen ? "You, reopening, not sent" : "You, not sent";
 }
 
 /** The card's foot: Reply and Resolve on an open thread; Reply & reopen and Reopen on a resolved one. */

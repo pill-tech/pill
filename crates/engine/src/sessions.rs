@@ -311,10 +311,66 @@ struct McpLeftOut {
     probation: Vec<(String, u64)>,
 }
 
+/// A message on its way to a run: its own words, and what its host says
+/// before them ([`RunRequest::prompt_prefix`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Message<'a> {
+    pub(crate) prefix: Option<&'a str>,
+    pub(crate) prompt: &'a str,
+}
+
+impl<'a> Message<'a> {
+    /// The one text it is: what the transcript keeps, and a replay or a
+    /// revival says again.
+    pub(crate) fn whole(&self) -> std::borrow::Cow<'a, str> {
+        zeron_proto::combine_prompt(self.prefix, self.prompt)
+    }
+
+    /// Its own words, where something is said before them for [`as_sent`] to
+    /// take them apart from: an empty prefix is none, as it is to
+    /// [`zeron_proto::combine_prompt`].
+    fn own_words(&self) -> Option<&'a str> {
+        self.prefix.filter(|prefix| !prefix.is_empty()).map(|_| self.prompt)
+    }
+}
+
+impl<'a> From<&'a str> for Message<'a> {
+    fn from(prompt: &'a str) -> Self {
+        Self { prefix: None, prompt }
+    }
+}
+
+/// `text`, about to be sent to a harness as `delivered` spells it, as its
+/// driver takes it: `(prefix, prompt)`. Apart only where the driver takes
+/// them so (`apart`) and `text` ends with the message's own `words` after
+/// its framing (with any history the engine put before that), spelled the
+/// same in two as in one. Else `delivered` whole, as ever.
+fn as_sent(
+    text: &str,
+    delivered: String,
+    words: Option<&str>,
+    harness_id: HarnessId,
+    apart: bool,
+) -> (Option<String>, String) {
+    let split = words.filter(|_| apart).and_then(|words| {
+        let (prefix, words) = zeron_proto::split_prompt(text, words)?;
+        let prefix = zeron_proto::invocation::harness_prompt(prefix, harness_id);
+        let words = zeron_proto::invocation::harness_prompt(words, harness_id);
+        (zeron_proto::combine_prompt(Some(&prefix), &words) == delivered).then_some((prefix, words))
+    });
+    match split {
+        Some((prefix, words)) => (Some(prefix), words),
+        None => (None, delivered),
+    }
+}
+
 /// One accepted-but-unconfirmed steer: enough to re-dispatch it verbatim.
 #[derive(Debug, Clone)]
 struct RoutedSteer {
+    /// Its own words, and what its host says before them: re-dispatched
+    /// apart as they were sent.
     prompt: String,
+    prompt_prefix: Option<String>,
     message_id: String,
     /// The delivered text carried the fork's copied history: its delivery
     /// is recorded only when the runtime confirms consuming it (`Steered`).
@@ -382,6 +438,12 @@ fn retire_routed_steer(
         .iter()
         .position(|steer| steer.message_id == id)
         .and_then(|at| ledger.remove(at))
+}
+
+impl RoutedSteer {
+    fn message(&self) -> Message<'_> {
+        Message { prefix: self.prompt_prefix.as_deref(), prompt: &self.prompt }
+    }
 }
 
 /// What a draining chat's wake turn comes to ([`Inner::draining_wake`]).
@@ -2578,9 +2640,12 @@ impl SessionsEngine {
             .unwrap_or_else(|| crate::repos::home_dir().join(".zeron").join("scratch"));
         request.cwd = crate::repos::resolve_chat_cwd(&request.cwd, &scratch_root)
             .map_err(EngineError::Other)?;
+        // The message's whole text, what its host says before it included:
+        // what the transcript keeps and every replay of it says again.
+        let whole = request.combined_prompt().into_owned();
         // Native-only catalog entries have no portable file fallback. Reject
         // cross-harness delivery before recording or routing the user turn.
-        zeron_proto::invocation::validate_harness_invocations(&request.prompt, harness_id)
+        zeron_proto::invocation::validate_harness_invocations(&whole, harness_id)
             .map_err(EngineError::Other)?;
         // A read-only run never runs with more than its harness can hold
         // read-only ([`hold_read_only`]), before it is routed to a live
@@ -2661,6 +2726,7 @@ impl SessionsEngine {
                     Err(EngineError::Other("incompatible live runtime".into()))
                 };
             }
+            let takes_prefix = live_harness.takes_prompt_prefix();
             // A parked session started with another account (Cloud), from a
             // CLI binary since updated, with native subagents since
             // switched, or without an MCP server that may run again:
@@ -2686,23 +2752,32 @@ impl SessionsEngine {
             let mut mailbox_closed = false;
             let accepted = if steerable && same_runtime {
                 bootstrap =
-                    self.warm_fork_history(chat_id, harness_id, &request.prompt, &history_sent);
-                let delivered = bootstrap.as_deref().unwrap_or(&request.prompt);
+                    self.warm_fork_history(chat_id, harness_id, &whole, &history_sent);
+                let delivered = bootstrap.as_deref().unwrap_or(&whole);
                 // A dispatched message is the chat's, not a system steer,
                 // unless it is the engine's own re-dispatch of an orphaned
                 // system steer (`redispatch_orphans`).
                 let non_preemptive = self.inner.redispatched_non_preemptive(chat_id, &user_id);
                 // Warm dispatch uses the same mailbox as explicit steering.
                 // Register acceptance before a fast boundary can retire it.
+                // OpenCode must see the canonical selection before it
+                // decodes the provider command: a project-scoped command
+                // can disappear between composer discovery and delivery.
+                let sent = if harness_id == HarnessId::Opencode {
+                    delivered.to_owned()
+                } else {
+                    zeron_proto::invocation::harness_prompt(delivered, harness_id)
+                };
+                let (prompt_prefix, prompt) = as_sent(
+                    delivered,
+                    sent,
+                    Message { prefix: request.prompt_prefix.as_deref(), prompt: &request.prompt }.own_words(),
+                    harness_id,
+                    takes_prefix,
+                );
                 let message = SteerMessage {
-                    // OpenCode must see the canonical selection before it
-                    // decodes the provider command: a project-scoped command
-                    // can disappear between composer discovery and delivery.
-                    prompt: if harness_id == HarnessId::Opencode {
-                        delivered.to_owned()
-                    } else {
-                        zeron_proto::invocation::harness_prompt(delivered, harness_id)
-                    },
+                    prompt,
+                    prompt_prefix,
                     message_id: Some(user_id.clone()),
                     // Images ride the mailbox too: replacing the runtime just
                     // to inline them killed its background work.
@@ -2732,6 +2807,7 @@ impl SessionsEngine {
                         let opens_turn = !engine_owned && !was_turn_in_flight && pending.is_empty();
                         pending.push_back(RoutedSteer {
                             prompt: request.prompt.clone(),
+                            prompt_prefix: request.prompt_prefix.clone(),
                             message_id: user_id.clone(),
                             fork_history: bootstrap.is_some(),
                             after_stop: retiring.load(std::sync::atomic::Ordering::Acquire),
@@ -2783,6 +2859,7 @@ impl SessionsEngine {
                     let opens_turn = !engine_owned && !was_turn_in_flight && pending.is_empty();
                     pending.push_back(RoutedSteer {
                         prompt: request.prompt.clone(),
+                        prompt_prefix: request.prompt_prefix.clone(),
                         message_id: user_id.clone(),
                         fork_history: false,
                         after_stop: retiring.load(std::sync::atomic::Ordering::Acquire),
@@ -2797,7 +2874,7 @@ impl SessionsEngine {
                     Some(true) => {
                         tracing::info!(chat = %chat_id, "message queued behind a run still starting");
                         let handle = self.doc_handle(chat_id)?;
-                        handle.write_user_message(&user_id, &request.prompt, now_ms())?;
+                        handle.write_user_message(&user_id, &whole, now_ms())?;
                         self.note_turn_start(chat_id, &request.cwd);
                         self.inner.note_message(chat_id, &request.prompt);
                         return Ok(run_id);
@@ -2826,7 +2903,7 @@ impl SessionsEngine {
                     self.inner.remember_request(chat_id, request.clone());
                 }
                 let handle = self.doc_handle(chat_id)?;
-                handle.write_user_message(&user_id, &request.prompt, now_ms())?;
+                handle.write_user_message(&user_id, &whole, now_ms())?;
                 self.note_turn_start(chat_id, &request.cwd);
                 #[cfg(test)]
                 steer_ledger_hook(chat_id);
@@ -2910,8 +2987,8 @@ impl SessionsEngine {
             // One sent again into a restart its entry sits above goes below
             // the cut first; the write after it then finds it there.
             self.inner
-                .resend_below_cut(chat_id, &handle, &user_id, &request.prompt);
-            handle.write_user_message(&user_id, &request.prompt, now_ms())?;
+                .resend_below_cut(chat_id, &handle, &user_id, &whole);
+            handle.write_user_message(&user_id, &whole, now_ms())?;
             // Before the resume lookup below: a session another message was
             // held to and never known to get to is not one to go on from.
             self.inner.give_up_unconfirmed_resume(chat_id, Some(&user_id));
@@ -3049,7 +3126,7 @@ impl SessionsEngine {
                 .as_ref()
                 .and_then(|revival| revival.continuation.as_ref())
                 .is_none()
-            && !native_command(&request.prompt, harness_id)
+            && !native_command(&whole, harness_id)
             && self.inner.mcp_retry_prompt_sent(chat_id, &user_id);
         self.inner.remember_request(chat_id, request.clone());
 
@@ -3064,7 +3141,10 @@ impl SessionsEngine {
         let request_input = {
             let pending = pending_inputs.clone();
             let engine_tx = engine_tx.clone();
-            Box::new(move |questions: Vec<UserInputQuestion>| {
+            Box::new(move |mut questions: Vec<UserInputQuestion>| {
+                // Sealed before the journal, the document or a watcher has
+                // them; the harness is answered in its own words.
+                let offered = crate::sealed_events::seal_questions(&mut questions);
                 let (mut tx, rx) = oneshot::channel();
                 let (answer_tx, answer_rx) = oneshot::channel();
                 let request_id = new_id();
@@ -3078,7 +3158,7 @@ impl SessionsEngine {
                 tokio::spawn(async move {
                     tokio::select! {
                         // A dropped resolver stays an error for the harness, as before.
-                        answer = answer_rx => if let Ok(answer) = answer { let _ = tx.send(answer); },
+                        answer = answer_rx => if let Ok(answer) = answer { let _ = tx.send(offered.answers(answer)); },
                         _ = tx.closed() => {
                             lock(&pending).remove(&request_id);
                             // The run stopped waiting: closed unanswered.
@@ -3139,8 +3219,8 @@ impl SessionsEngine {
             // each.
             let outgoing = match revival.as_ref().and_then(|revival| revival.continuation.clone()) {
                 Some(continuation) => continuation,
-                None if mcp_retry_continuation => mcp_retry_prompt(&request.prompt),
-                None => request.prompt.clone(),
+                None if mcp_retry_continuation => mcp_retry_prompt(&whole),
+                None => whole.clone(),
             };
             self.inner.carry_over(
                 chat_id,
@@ -3496,7 +3576,7 @@ impl SessionsEngine {
     async fn steer_routed(
         &self,
         chat_id: &str,
-        prompt: &str,
+        said: impl Into<Message<'_>>,
         attachments: Vec<String>,
         message_id: Option<String>,
         issued_at: i64,
@@ -3504,6 +3584,9 @@ impl SessionsEngine {
         turn_stopped_for_it: bool,
         non_preemptive: bool,
     ) -> Result<SteerOutcome, EngineError> {
+        let said = said.into();
+        let whole = said.whole();
+        let whole = whole.as_ref();
         let only_live = liveness.live_admission();
         let drop_if_orphaned = liveness.drop_if_orphaned();
         let target = lock(&self.inner.runs)
@@ -3518,29 +3601,40 @@ impl SessionsEngine {
                     h.fork_history_sent.clone(),
                     h.retiring.clone(),
                     h.steer_gate.clone(),
+                    h.runtime_config.harness.takes_prompt_prefix(),
                 )
             });
-        let Some((run_id, harness_id, steer_tx, ledger, history_sent, retiring, steer_gate)) = target else {
+        let Some((run_id, harness_id, steer_tx, ledger, history_sent, retiring, steer_gate, takes_prefix)) = target else {
             return Ok(SteerOutcome::NotSteerable);
         };
-        zeron_proto::invocation::validate_harness_invocations(prompt, harness_id)
+        zeron_proto::invocation::validate_harness_invocations(whole, harness_id)
             .map_err(EngineError::Other)?;
         let user_id = message_id.unwrap_or_else(new_id);
-        let bootstrap = self.warm_fork_history(chat_id, harness_id, prompt, &history_sent);
-        let delivered = bootstrap.as_deref().unwrap_or(prompt);
+        let bootstrap = self.warm_fork_history(chat_id, harness_id, whole, &history_sent);
+        let delivered = bootstrap.as_deref().unwrap_or(whole);
         // A steer runs on the configuration live now; record it with the
         // message so a re-dispatch keeps it.
         let sent_with = self.last_request(chat_id).map(|mut request| {
-            request.prompt = prompt.to_string();
+            request.prompt = said.prompt.to_owned();
+            request.prompt_prefix = said.prefix.map(str::to_owned);
             request.attachments = attachments.clone();
             Box::new(request)
         });
+        let sent = if harness_id == HarnessId::Opencode {
+            delivered.to_owned()
+        } else {
+            zeron_proto::invocation::harness_prompt(delivered, harness_id)
+        };
+        let (prompt_prefix, prompt) = as_sent(
+            delivered,
+            sent,
+            said.own_words(),
+            harness_id,
+            takes_prefix,
+        );
         let message = SteerMessage {
-            prompt: if harness_id == HarnessId::Opencode {
-                delivered.to_owned()
-            } else {
-                zeron_proto::invocation::harness_prompt(delivered, harness_id)
-            },
+            prompt,
+            prompt_prefix,
             message_id: Some(user_id.clone()),
             attachments,
             config: None,
@@ -3583,7 +3677,8 @@ impl SessionsEngine {
                 return false;
             }
             pending.push_back(RoutedSteer {
-                prompt: prompt.to_string(),
+                prompt: said.prompt.to_owned(),
+                prompt_prefix: said.prefix.map(str::to_owned),
                 message_id: user_id.clone(),
                 fork_history: bootstrap.is_some(),
                 after_stop: retiring.load(std::sync::atomic::Ordering::Acquire),
@@ -3617,7 +3712,7 @@ impl SessionsEngine {
             if steer_write_fails(chat_id, &user_id) {
                 return Err(EngineError::Other("steer write failed (test)".into()));
             }
-            handle.write_user_message(&user_id, prompt, issued_at.min(now_ms()))?;
+            handle.write_user_message(&user_id, whole, issued_at.min(now_ms()))?;
             // A routed steer is a turn too. Fired here (not only on the
             // confirmed path) — a reclaim falls back to dispatch, which just
             // re-snapshots.
@@ -3670,7 +3765,7 @@ impl SessionsEngine {
         });
         if let Some(taken) = taken {
             taken?;
-            self.inner.note_message(chat_id, prompt);
+            self.inner.note_message(chat_id, said.prompt);
             return Ok(SteerOutcome::Accepted);
         }
         // The run died around the send. Exit drain claimed the entry → its
@@ -3698,7 +3793,7 @@ impl SessionsEngine {
         if reclaimed || drop_if_orphaned {
             return Ok(SteerOutcome::NotSteerable);
         }
-        self.inner.note_message(chat_id, prompt);
+        self.inner.note_message(chat_id, said.prompt);
         Ok(SteerOutcome::Accepted)
     }
 
@@ -3745,7 +3840,7 @@ impl SessionsEngine {
     pub(crate) async fn steer_now(
         &self,
         chat_id: &str,
-        prompt: &str,
+        said: impl Into<Message<'_>>,
         attachments: Vec<String>,
         message_id: Option<String>,
         issued_at: i64,
@@ -3753,7 +3848,7 @@ impl SessionsEngine {
     ) -> Result<SteerOutcome, EngineError> {
         self.steer_now_into(
             chat_id,
-            prompt,
+            said,
             attachments,
             message_id,
             issued_at,
@@ -3777,13 +3872,14 @@ impl SessionsEngine {
     pub(crate) async fn steer_now_into(
         &self,
         chat_id: &str,
-        prompt: &str,
+        said: impl Into<Message<'_>>,
         attachments: Vec<String>,
         message_id: Option<String>,
         issued_at: i64,
         liveness: SteerLiveness,
         non_preemptive: bool,
     ) -> Result<SteerOutcome, EngineError> {
+        let said = said.into();
         // A later Stop cancelled it while it was on its way
         // ([`Self::cancel_sent_messages`]): refused before it stops anything.
         // [`Self::steer_routed`] refuses it too, but only after the stop
@@ -3797,7 +3893,7 @@ impl SessionsEngine {
             tracing::info!(chat = %chat_id, "steer cancelled by a later Stop: refused before stopping the turn");
             return Ok(SteerOutcome::NotSteerable);
         }
-        let from_another_chat = zeron_proto::agent_messages::agent_message_sender(prompt).is_some();
+        let from_another_chat = zeron_proto::agent_messages::agent_message_sender(&said.whole()).is_some();
         let stopped = !from_another_chat
             && !non_preemptive
             && self.steer_stops_tool(chat_id)
@@ -3831,7 +3927,7 @@ impl SessionsEngine {
                 let outcome = match self
                     .steer_routed(
                         chat_id,
-                        &steer.prompt,
+                        steer.message(),
                         attachments,
                         Some(steer.message_id.clone()),
                         now_ms(),
@@ -3896,7 +3992,7 @@ impl SessionsEngine {
         }
         self.steer_routed(
             chat_id,
-            prompt,
+            said,
             attachments,
             message_id,
             issued_at,
@@ -4659,6 +4755,7 @@ impl SessionsEngine {
                 Some(RunRequest {
                     mcp: None,
                     prompt: String::new(),
+                    prompt_prefix: None,
                     harness: None,
                     model: None,
                     reasoning: None,
@@ -4676,7 +4773,9 @@ impl SessionsEngine {
                     extra_mcp: Vec::new(),
                 })
             })?;
+        // The transcript's text is the whole message.
         request.prompt = prompt.to_owned();
+        request.prompt_prefix = None;
         let harness_id = host.harness_for_request(chat_id, &request);
         Some((request, harness_id))
     }
@@ -5421,7 +5520,9 @@ impl Inner {
     /// Publish the background processes `chat_id`'s runtime runs, mirrored
     /// like [`Self::set_running_subagents`]. The live heartbeat keeps the row
     /// fresh while they run; an engine that stops beating took them with it.
-    fn set_background_tasks(&self, chat_id: &str, tasks: Vec<zeron_proto::BackgroundTask>) {
+    fn set_background_tasks(&self, chat_id: &str, mut tasks: Vec<zeron_proto::BackgroundTask>) {
+        // The row is stored, and what runs is told from it.
+        crate::sealed_events::seal_tasks(&mut tasks);
         {
             let mut statuses = lock(&self.statuses);
             let Some(entry) = statuses.get_mut(chat_id) else {
@@ -5674,7 +5775,8 @@ impl Inner {
     /// Store what `chat_id`'s agent waits on without publishing it: the
     /// status set next ([`Self::set_status_with_completion`]) publishes it
     /// with itself, so a park or a wait's end is one change on the row.
-    fn set_runtime_wait(&self, chat_id: &str, waiting: Option<zeron_proto::SessionWaiting>) {
+    fn set_runtime_wait(&self, chat_id: &str, mut waiting: Option<zeron_proto::SessionWaiting>) {
+        crate::sealed_events::seal_waiting(&mut waiting);
         if let Some(entry) = lock(&self.statuses).get_mut(chat_id) {
             entry.waiting = waiting;
         }
@@ -5691,7 +5793,8 @@ impl Inner {
     /// Publish what `chat_id`'s agent waits on after its turn ended (`None`:
     /// no wait), mirrored like [`Self::set_background_tasks`]; the live
     /// heartbeat keeps the row fresh while the wait holds.
-    fn set_waiting(&self, chat_id: &str, waiting: Option<zeron_proto::SessionWaiting>) {
+    fn set_waiting(&self, chat_id: &str, mut waiting: Option<zeron_proto::SessionWaiting>) {
+        crate::sealed_events::seal_waiting(&mut waiting);
         {
             let mut statuses = lock(&self.statuses);
             let Some(entry) = statuses.get_mut(chat_id) else {
@@ -7331,7 +7434,7 @@ impl Inner {
                 if engine_owned
                     && failed_unanswered
                     && !orphans.is_empty()
-                    && !first.prompt.trim().is_empty()
+                    && !first.combined_prompt().trim().is_empty()
                     && self.first_prepend_once(chat_id, message_id) =>
             {
                 tracing::info!(
@@ -7342,6 +7445,7 @@ impl Inner {
                 let mut with_first = Vec::with_capacity(orphans.len() + 1);
                 with_first.push(RoutedSteer {
                     prompt: first.prompt.clone(),
+                    prompt_prefix: first.prompt_prefix.clone(),
                     message_id: message_id.to_owned(),
                     fork_history: false,
                     after_stop: false,
@@ -9760,9 +9864,12 @@ async fn drive_run(
         history_owed,
         idle_owed,
     } = std::mem::take(&mut resume_state.carryover);
-    if let Some(prompt) = provider_prompt {
-        request.prompt = prompt;
-    }
+    // The request's prompt is the whole text from here on, whatever goes
+    // before it, until its harness is given it ([`as_sent`]): then the
+    // message's own words apart, where it had a prefix.
+    let whole = request.combined_prompt().into_owned();
+    let own_words = std::mem::replace(&mut request.prompt, provider_prompt.unwrap_or(whole));
+    let own_words = request.prompt_prefix.take().filter(|prefix| !prefix.is_empty()).map(|_| own_words);
     // Its session lacks what the chat is owed, so it is not the chat's; and,
     // for an idle start's, which it is once told, that session.
     let mut lacks_history = history_owed || idle_owed;
@@ -9793,6 +9900,8 @@ async fn drive_run(
         open_count.store(open.len(), std::sync::atomic::Ordering::Release);
     };
     let mut seen_images = std::collections::HashSet::new();
+    // Takes what an agent gave `secret_store` out of each event.
+    let mut sealer = crate::sealed_events::Sealer::default();
     // Only the entries holding images, from the doc's entry index: a run
     // starting in a long chat reads no transcript whole (B81).
     for entry in doc_ref.read_entries_with_images().unwrap_or_default() {
@@ -9969,8 +10078,15 @@ async fn drive_run(
                 }
                 let mut wire_request = request;
                 if !matches!(harness_id, HarnessId::Cursor | HarnessId::Opencode) {
-                    wire_request.prompt =
+                    let sent =
                         zeron_proto::invocation::harness_prompt(&wire_request.prompt, harness_id);
+                    (wire_request.prompt_prefix, wire_request.prompt) = as_sent(
+                        &wire_request.prompt,
+                        sent,
+                        own_words.as_deref(),
+                        harness_id,
+                        harness.takes_prompt_prefix(),
+                    );
                 }
                 // Everything the agent starts inherits its chat, which is how
                 // preview discovery tells its dev servers from the user's own.
@@ -10125,7 +10241,7 @@ async fn drive_run(
             tracing::warn!(
                 chat = %chat_id,
                 harness = ?harness_id,
-                error = %err,
+                error = %crate::sealed_events::sealed_error(&err),
                 attempt = resume_state.spawn_attempt + 1,
                 delay_ms = delay.as_millis() as u64,
                 "run failed to start; retrying (transient)"
@@ -10264,7 +10380,9 @@ async fn drive_run(
             return;
         }
         Err(err) => {
-            let message = err.to_string();
+            // Said from here on in the log, the document and the journal, none
+            // of it an event of the run's.
+            let message = crate::sealed_events::sealed_error(&err);
             // A Stop (or the engine's shutdown) that came while the start was
             // pending ends the run whatever its harness made of it: a start
             // torn down mid-way fails, and that is no failure of the run's.
@@ -11052,6 +11170,7 @@ async fn drive_run(
                                     session_id,
                                     ..
                                 } if interrupted => {
+                                    let error = error.map(crate::sealed_events::sealed_error);
                                     tracing::info!(chat = %chat_id, ?error, "a stopped run's harness ended it with an error");
                                     AgentEvent::Done {
                                         status: DoneStatus::Interrupted,
@@ -11075,10 +11194,10 @@ async fn drive_run(
                                 && (!interrupted || !inner.has_pre_stop_steers(&chat_id, &run_id)) =>
                         {
                             if interrupted {
-                                tracing::info!(chat = %chat_id, error = %err, "a retired parked runtime's stream ended with an error");
+                                tracing::info!(chat = %chat_id, error = %crate::sealed_events::sealed_error(&err), "a retired parked runtime's stream ended with an error");
                                 inner.journal.clear_user_stop(&chat_id);
                             } else {
-                                tracing::warn!(chat = %chat_id, error = %err, "parked session child died; ending clean");
+                                tracing::warn!(chat = %chat_id, error = %crate::sealed_events::sealed_error(&err), "parked session child died; ending clean");
                             }
                             break SessionStatus::Idle;
                         }
@@ -11086,7 +11205,7 @@ async fn drive_run(
                         // broken pipe as its process went) was stopped all the
                         // same: the turn ends interrupted, not failed.
                         Some(Err(err)) if interrupted => {
-                            tracing::info!(chat = %chat_id, error = %err, "a stopped run's stream ended with an error");
+                            tracing::info!(chat = %chat_id, error = %crate::sealed_events::sealed_error(&err), "a stopped run's stream ended with an error");
                             AgentEvent::Done {
                                 status: DoneStatus::Interrupted,
                                 result: None,
@@ -11097,7 +11216,7 @@ async fn drive_run(
                         Some(Err(err)) => AgentEvent::Done {
                             status: DoneStatus::Errored,
                             result: None,
-                            error: Some(err.to_string()),
+                            error: Some(crate::sealed_events::sealed_error(&err)),
                             session_id: None,
                         },
                         // Stream end while PARKED idle: a per-turn adapter closing
@@ -11221,6 +11340,9 @@ async fn drive_run(
                 }
             };
 
+            // Before the journal, the document or a watcher has any of it.
+            let mut raw_event = raw_event;
+            sealer.event(&mut raw_event);
             prepared_events.extend(
                 inner
                     .prepare_generated_image(&chat_id, raw_event, &mut seen_images)
@@ -12111,6 +12233,7 @@ async fn drive_run(
             // Exactly as it was sent, its message again, resumed by dispatch.
             let mut retry = opener.request.as_deref()?.clone();
             retry.prompt = opener.prompt.clone();
+            retry.prompt_prefix = opener.prompt_prefix.clone();
             retry.resume = None;
             let decision = inner.decide_mcp_init_retry(
                 &chat_id,
@@ -13416,6 +13539,7 @@ async fn redispatch_orphans(
             break;
         };
         request.prompt = steer.prompt.clone();
+        request.prompt_prefix = steer.prompt_prefix.clone();
         request.resume = None;
         tracing::info!(chat = %chat, "re-dispatching steer orphaned by a dying run");
         // The hub settled it already: should the run it starts fail before
@@ -13473,6 +13597,7 @@ fn join_orphans(orphans: Vec<RoutedSteer>) -> Vec<RoutedSteer> {
     fn config(request: &Option<Box<RunRequest>>) -> Option<RunRequest> {
         request.as_deref().map(|request| RunRequest {
             prompt: String::new(),
+            prompt_prefix: None,
             attachments: Vec::new(),
             resume: None,
             ..request.clone()
@@ -13493,11 +13618,13 @@ fn join_orphans(orphans: Vec<RoutedSteer>) -> Vec<RoutedSteer> {
         if let Some(last) = joined.last_mut()
             && !last.fork_history
             && !steer.fork_history
-            && !leads_with_command(&last.prompt)
-            && !leads_with_command(&steer.prompt)
+            && !leads_with_command(&last.message().whole())
+            && !leads_with_command(&steer.message().whole())
             && config(&last.request) == config(&steer.request)
         {
-            last.prompt = format!("{}\n\n{}", last.prompt, steer.prompt);
+            // Several messages in one text: no one's words apart.
+            last.prompt = format!("{}\n\n{}", last.message().whole(), steer.message().whole());
+            last.prompt_prefix = None;
             if let (Some(into), Some(from)) = (last.request.as_deref_mut(), steer.request) {
                 into.attachments.extend(from.attachments);
             }
@@ -13638,7 +13765,8 @@ impl SessionsEngine {
         mut request: RunRequest,
     ) -> Result<BareRun, EngineError> {
         let (harness, lease) = self.prepare_bare(harness_id, key, &mut request).await?;
-        request.prompt = bare_prompt(&request.prompt, harness_id);
+        request.prompt = bare_prompt(&request.combined_prompt(), harness_id);
+        request.prompt_prefix = None;
         let (controls, stop) = bare_controls(Some(lease));
         let events = harness.run(request, controls).await?;
         Ok(BareRun { events: zeron_harness::ending_at_done(events), stop })
@@ -13654,6 +13782,7 @@ impl SessionsEngine {
         mut request: RunRequest,
     ) -> Result<Option<BareStandby>, EngineError> {
         request.prompt.clear();
+        request.prompt_prefix = None;
         let (harness, lease) = self.prepare_bare(harness_id, key, &mut request).await?;
         Ok(harness.open_bare(request).await?.map(|mut standby| {
             // Its process holds the lease until it is reaped, however it
@@ -13981,11 +14110,13 @@ mod tests {
     fn orphan(id: &str, prompt: &str, model: &str, images: &[&str]) -> RoutedSteer {
         RoutedSteer {
             prompt: prompt.into(),
+            prompt_prefix: None,
             message_id: id.into(),
             fork_history: false,
             after_stop: false,
             request: Some(Box::new(RunRequest {
                 prompt: prompt.into(),
+                prompt_prefix: None,
                 harness: None,
                 model: Some(model.into()),
                 reasoning: None,
@@ -14049,6 +14180,60 @@ mod tests {
         ]);
         let prompts: Vec<&str> = joined.iter().map(|s| s.prompt.as_str()).collect();
         assert_eq!(prompts, vec!["first", "/compact", "after"]);
+
+        // What was said before each goes with it: joined, they are one text;
+        // alone, a steer's own words are still apart.
+        let said = |id: &str, prefix: &str, prompt: &str| {
+            let mut steer = orphan(id, prompt, "m", &[]);
+            steer.prompt_prefix = Some(prefix.into());
+            steer.request.as_mut().unwrap().prompt_prefix = Some(prefix.into());
+            steer
+        };
+        let joined = join_orphans(vec![said("p1", "[From Sam]", "one"), said("p2", "[From Ana]", "two")]);
+        assert_eq!(joined.len(), 1, "a prefix is no part of the configuration");
+        assert_eq!(joined[0].prompt, "[From Sam]\n\none\n\n[From Ana]\n\ntwo");
+        assert_eq!(joined[0].prompt_prefix, None);
+        let alone = join_orphans(vec![said("p3", "[From Sam]", "one")]);
+        assert_eq!((alone[0].prompt_prefix.as_deref(), alone[0].prompt.as_str()), (Some("[From Sam]"), "one"));
+    }
+
+    /// A message's own words go to a driver apart only where the two parts
+    /// are the one text to the byte; else that text goes whole.
+    #[test]
+    fn a_messages_words_go_apart_only_where_no_byte_changes() {
+        let claude = HarnessId::ClaudeCode;
+        let sent = |text: &str, words: Option<&str>, apart: bool| {
+            let delivered = zeron_proto::invocation::harness_prompt(text, claude);
+            let (prefix, prompt) = as_sent(text, delivered.clone(), words, claude, apart);
+            assert_eq!(zeron_proto::combine_prompt(prefix.as_deref(), &prompt), delivered);
+            (prefix, prompt)
+        };
+        assert_eq!(sent("[From Sam]\n\nhi", Some("hi"), true), (Some("[From Sam]".into()), "hi".into()));
+        // A history the engine put in front stands with the framing.
+        let carried = "Earlier: hi\n\n[From Sam]\n\nhi";
+        assert_eq!(sent(carried, Some("hi"), true), (Some("Earlier: hi\n\n[From Sam]".into()), "hi".into()));
+        for (text, words, apart) in [
+            ("[From Sam]\n\nhi", Some("hi"), false),
+            ("[From Sam]\n\nhi", None, true),
+            // Wrapped (a revival): they do not end it.
+            ("<request>\n[From Sam]\n\nhi\n</request>", Some("hi"), true),
+        ] {
+            assert_eq!(sent(text, words, apart), (None, text.into()), "{text:?}");
+        }
+        // An empty prefix is none: a history in front does not become one.
+        let own = |prefix| Message { prefix, prompt: "hi" }.own_words();
+        assert_eq!((own(None), own(Some("")), own(Some("[From Sam]"))), (None, None, Some("hi")));
+        assert_eq!(sent("Earlier: hi\n\nhi", own(Some("")), true), (None, "Earlier: hi\n\nhi".into()));
+        // A skill picked first is a command alone, words behind a prefix.
+        let skill = zeron_proto::invocation::Invocation::Skill {
+            name: "review".into(),
+            path: "/repo/SKILL.md".into(),
+            command: Some(zeron_proto::invocation::SkillCommand { name: "review".into(), harness: claude }),
+        };
+        let words = format!("{} the diff", skill.link());
+        let (prefix, prompt) = sent(&format!("[From Sam]\n\n{words}"), Some(&words), true);
+        assert_eq!(prefix, None);
+        assert!(prompt.starts_with("[From Sam]\n\nUse the skill "), "{prompt}");
     }
 
     fn session_at(status: SessionStatus, updated_at: chrono::DateTime<Utc>) -> Session {
@@ -14701,6 +14886,7 @@ mod tests {
         RunRequest {
             mcp: None,
             prompt: "first".into(),
+            prompt_prefix: None,
             harness: None,
             model: Some("grok-4.6".into()),
             reasoning: Some(zeron_proto::ReasoningLevel::High),
@@ -22044,6 +22230,7 @@ mod tests {
     fn routed_orphan(id: &str, after_stop: bool) -> RoutedSteer {
         RoutedSteer {
             prompt: format!("steer {id}"),
+            prompt_prefix: None,
             message_id: id.to_owned(),
             fork_history: false,
             after_stop,
@@ -22466,6 +22653,7 @@ mod retention_bound_tests {
     fn request(prompt: &str) -> RunRequest {
         RunRequest {
             prompt: prompt.into(),
+            prompt_prefix: None,
             harness: None,
             model: None,
             reasoning: None,
@@ -24637,6 +24825,7 @@ mod crash_loop_tests {
         RunRequest {
             mcp: None,
             prompt: prompt.into(),
+            prompt_prefix: None,
             harness: None,
             model: None,
             reasoning: None,

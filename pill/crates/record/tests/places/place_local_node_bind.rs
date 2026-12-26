@@ -132,7 +132,7 @@ fn a_sandbox_hub_node_is_named_by_no_new_place() {
     w.ok(w.member(), Command::SandboxProviderAdd(SandboxProviderAdd { kind: SandboxKind::Integrated, plugin: "boat.dev".into(), name: None, credential: Some("boat-api-key".into()), fields: None, capabilities: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: false }));
     let boat = w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers[0].id.clone();
     let local = local_node(&mut w, "5e");
-    let _ = w.hub(Command::HubNodeReported(NodeReported { node: local.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(boat), capacity: None }));
+    let _ = w.hub(Command::HubNodeReported(NodeReported { node: local.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(boat), capacity: None, threads_dir: None }));
     assert!(w.store.find::<Node>(local.as_str()).unwrap().unwrap().sandbox.is_some());
     let place: PlaceId = made(&w.ok(w.member(), here("Here", None)));
     assert_eq!(place_row(&w, &place).node, None);

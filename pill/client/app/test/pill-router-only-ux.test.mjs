@@ -42,10 +42,10 @@ test("the guide: pill-router folded under Advanced, a way in of each harness onl
   assert.match(step, /const \[advanced, setAdvanced\] = createSignal\(false/);
   assert.match(step, /<CollapsibleTrigger class="onb-lk">\s*Advanced[\s\S]*?<Show when=\{s\.pillRouter\(\)\}>[\s\S]*?\{routerTag\(s\.pillRouter\(\)\)\}[\s\S]*?<CollapsiblePanel>\s*<RouterSection s=\{s\} \/>/);
   // Not connected and not set on this harness: never a way in of its own, in the choice or in the row's words.
-  assert.match(step, /const routerOffered = \(s: Setup, name: string\) => !!s\.pillRouter\(\) \|\| s\.authOf\(name\)\.mode === "pill_router";/);
+  assert.match(step, /const routerOffered = \(s: Setup, name: string\) => !!s\.pillRouter\(\) \|\| !!s\.sourcesOf\(name\)\?\.pill_router \|\| s\.authOf\(name\)\.mode === "pill_router";/);
   assert.match(step, /const router = \(\) => pillRouterRoutable\([^;]*\) && routerOffered\(s, name\(\)\);/);
   assert.match(step, /const c = useRouterConnect\(\);/);
-  assert.match(step, /const done = await c\.connect\(props\.route\(\)\);/);
+  assert.match(step, /const done = await c\.connect\(props\.route\(\), props\.sourcesOf\);/);
   // The form goes once connected, before each harness answered: one refused is said in a toast, which outlives it.
   assert.match(step, /if \(done\.ok && done\.missed\.length\) toast\(\{ text: `[^`]+ not moved to pill-router`, tone: "fault" \}\)/);
   assert.match(step, /spellcheck="false"/);
@@ -58,12 +58,12 @@ test("the guide: pill-router folded under Advanced, a way in of each harness onl
   // Its accessible name starts with the words on it (WCAG 2.5.3).
   assert.match(step, /aria-label=\{!moving\(\) && all\(\)\.length > 1 \? `Use for \$\{all\(\)\.length\} harnesses: \$\{named\(\)\.join\(", "\)\}` : undefined\}/);
   assert.match(step, /<Ic i="i-rout" class="ic pg" \/>/);
-  assert.match(step, /const args = setAuthArgs\(h, "pill_router"\);\s*if \(args && !\(await act\("harness\.set_auth", args\)\)\)/);
+  assert.match(step, /const way = wayInCommand\(h, "pill_router", s\.sourcesOf\(h\)\);\s*if \(way && !\(await act\(way\.name, way\.args\)\)\)/);
   // The way in: Account and API provider, pill-router between them where it is offered. No dead end to Settings.
   assert.match(step, /\["account", "Account"\] as const/);
   assert.match(step, /\["pill_router", "pill-router"\] as const/);
   assert.match(step, /\["api", "API provider"\] as const/);
-  assert.match(step, /fallback=\{<RouterForm route=\{\(\) => \[name\(\)\]\} \/>\}/);
+  assert.match(step, /fallback=\{<RouterForm route=\{\(\) => \[name\(\)\]\} sourcesOf=\{s\.sourcesOf\} \/>\}/);
   assert.doesNotMatch(step, /Change how it gets in from Settings, Models/);
   assert.doesNotMatch(step, /Sign in with the subscription|"Sign in"|Choose provider|"Not signed in"/);
   assert.match(step, /Sign in with an account or an API provider\./);
@@ -87,7 +87,7 @@ test("Settings: Add provider offers pill-router first, connecting routes the cho
   const hn = code("settings/Harnesses.tsx");
   assert.match(hn, /onPillRouter=\{d\.pillRouter\(\) \? undefined : \(\) => props\.go\("models", \["provider", "add", "router"\]\)\}/);
   assert.match(hn, /ready: runnable\(h\.auth, null\)/);
-  assert.match(hn, /<PillRouterPage harnesses=\{d\.onPillRouter\(\)\} routes=\{d\.routable\(\)\} accounts=\{d\.accounts\(\)\} \/>/);
+  assert.match(hn, /<PillRouterPage harnesses=\{d\.onPillRouter\(\)\} routes=\{d\.routable\(\)\} accounts=\{d\.accounts\(\)\} several=\{d\.sourcesOffered\(\)\} \/>/);
   const pr = code("settings/PillRouter.tsx");
   // Connect: chosen to start are those not set up; its page opens only once every harness chosen has answered.
   assert.match(pr, /const chosen = \(h: RouteChoice\) => picked\(\)\[h\.name\] \?\? !h\.ready;/);
@@ -96,7 +96,7 @@ test("Settings: Add provider offers pill-router first, connecting routes the cho
   assert.doesNotMatch(pr, /<Fact class="acx-wrap" name="Harnesses"/);
   const page = pr.slice(pr.indexOf("export function PillRouterPage"));
   assert.ok(page.indexOf('title="Connection"') < page.indexOf('title="Harnesses"') && page.indexOf('title="Harnesses"') < page.indexOf('title="Models"'));
-  assert.match(page, /const args = on \? setAuthArgs\(h\.name, "pill_router"\) : pillRouterOffArgs\(h\.name, props\.accounts \?\? \[\]\);/);
+  assert.match(page, /h\.sources \? routerSourceArgs\(h\.name, h\.sources, on, props\.accounts \?\? \[\]\) : on \? setAuthArgs\(h\.name, "pill_router"\) : pillRouterOffArgs\(h\.name, props\.accounts \?\? \[\]\)/);
   assert.match(page, /disabled=\{moves\.busy\(\) \|\| stuck\(\)\} describedBy=\{hint\}/);
   assert.match(page, /"Add an API provider to switch off pill-router"/);
   // Disconnect still names the harnesses on it.

@@ -95,6 +95,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "reference_lookup",
   "agent_hints": {
     "summary_line": "Korea National Law (read-only): search Korean statutes by name and read them article by article, in Korean.",
     "recommend_when": "Use for South Korean national statutes: find a law by its Korean name, then read its articles by MST id, in Korean. Statutory text only. Not court decisions or US courts (CourtListener).",

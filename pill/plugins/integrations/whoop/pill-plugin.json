@@ -72,6 +72,9 @@
   },
   "auth": {
     "flow": "oauth_pkce",
+    "permissions": {
+      "read_only": ["Read recovery, HRV and resting heart rate", "Read sleep, strain and workouts", "Read your profile and body measurements"]
+    },
     "fields": [
       {
         "name": "client_id",
