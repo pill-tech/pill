@@ -27,6 +27,7 @@
 //! project's wiki (`wiki.read`'s own rule, `wiki::scope_to_read`): seeing a
 //! project's sidebar is not always reading its wiki.
 
+use pill_proto::targets::{is_vm_target, leaves_node};
 use pill_proto::*;
 use rusqlite::types::Value as Sql;
 use rusqlite::Connection;
@@ -406,16 +407,14 @@ pub(crate) fn node_owners(conn: &Connection, node: &NodeId) -> R<Vec<MemberId>> 
 /// one member; with more, it is approved explicitly alone. Never for a
 /// thread kept off the bare machine (an Isolated VM, a cloud sandbox, an
 /// Agent-Managed server), but for the sandbox or server it lives on: the
-/// action is a program outside it, so its owner approves each one himself.
-/// Nor for that sandbox or server once the thread's own target takes it off
-/// it ([`targets::moving_off`]): its row still names it until the record
-/// takes a turn's placing elsewhere, so it may be there no longer.
+/// action is a program outside it, so its owner approves each one himself
+/// ([`on_its_own`]). A helper is held as the thread it helps is, where its
+/// own row does not say where it runs ([`helps_kept`]).
 pub(crate) fn publisher_owns(ctx: &Ctx, actor: &Actor, node: &NodeId) -> R<bool> {
     let conn = ctx.conn;
     if let Actor::Thread { thread } = actor {
         let Some(row) = ctx::get::<Thread>(conn, thread.as_str())? else { return Ok(false) };
-        let its_own = row.node.as_ref() == Some(node) && ctx::get::<Node>(conn, node.as_str())?.is_some_and(|n| !n.is_machine()) && !targets::moving_off(ctx, &row)?;
-        if !its_own && containment::kept(ctx, &row)?.is_some() {
+        if !on_its_own(ctx, &row, node)? && (containment::kept(ctx, &row)?.is_some() || helps_kept(ctx, &row)?) {
             return Ok(false);
         }
     }
@@ -429,6 +428,42 @@ pub(crate) fn publisher_owns(ctx: &Ctx, actor: &Actor, node: &NodeId) -> R<bool>
         return Ok(false);
     }
     Ok(node_owners(conn, node)?.contains(&member))
+}
+
+/// Whether `node` is the sandbox or Agent-Managed server `row` lives on, and
+/// stays on: never a machine, nor one revoked. Not once a target, its own or
+/// one it inherits, takes it off it (or into an Isolated VM): its row still
+/// names it until the record takes a turn's placing elsewhere, so it may be
+/// there no longer.
+fn on_its_own(ctx: &Ctx, row: &Thread, node: &NodeId) -> R<bool> {
+    if row.node.as_ref() != Some(node) {
+        return Ok(false);
+    }
+    let Some(on) = ctx.get::<Node>(node.as_str())?.filter(|n| !n.revoked && !n.is_machine()) else { return Ok(false) };
+    Ok(targets::placed_target(ctx, row)?.is_none_or(|target| !is_vm_target(&target) && !leaves_node(&target, node, on.sandbox.as_ref())))
+}
+
+/// Whether `row` helps a thread kept off the bare machine, and may run where
+/// that one does. A helper its parent's harness runs is wherever the parent
+/// is, whatever its role's target says, and its row may name no node, or a
+/// machine it ran on before: read from the nearest thread it helps that is
+/// kept. One the hub sent to a node of its own is there. A thread it helps
+/// that is not found, or a chain past [`HELPER_WALK_LIMIT`], is taken as
+/// kept.
+fn helps_kept(ctx: &Ctx, row: &Thread) -> R<bool> {
+    let mut at = row.clone();
+    for _ in 0..HELPER_WALK_LIMIT {
+        if at.node.is_some() && at.helper_of_turn.is_none() {
+            return Ok(false);
+        }
+        let Some(helped) = helper_parent(at.parent.as_ref()) else { return Ok(false) };
+        let Some(up) = ctx.get::<Thread>(helped.as_str())? else { return Ok(true) };
+        if containment::kept(ctx, &up)?.is_some() {
+            return Ok(true);
+        }
+        at = up;
+    }
+    Ok(true)
 }
 
 /// The member a publish speaks for: the member's own; a thread's, the

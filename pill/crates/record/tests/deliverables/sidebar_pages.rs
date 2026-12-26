@@ -889,6 +889,195 @@ fn a_thread_moved_into_a_cloud_sandbox_of_its_own_approves_nothing_on_the_node_i
     }
 }
 
+/// A thread whose own target never moves it, on a node that what it inherits
+/// would take it off: approves nothing there while that stands.
+#[test]
+fn a_thread_on_a_sandboxs_node_its_project_moves_elsewhere_approves_nothing_there() {
+    let mut w = World::new();
+    let owner = w.member();
+    let machine = pair(&mut w, owner.clone(), "Studio", 1);
+    let report = pill_proto::vm::VmReport { available: true, reason: None, driver: pill_proto::vm::VmDriverKind::VirtualizationFramework, settings: Default::default(), active: Vec::new() };
+    w.hub(Command::HubNodeVmReported(NodeVmReported { node: machine.clone(), report })).unwrap();
+    let provider = cloud(&mut w);
+    let boxed = sandbox_node(&mut w, "bt-1f2e", 2, &provider);
+    let launch = w.project("Spring launch");
+    let thread = w.thread(Some(&launch), "On the sandbox's node");
+    turn_on(&mut w, &thread, Some(&boxed), None);
+    let mut closure = 0;
+    let vm = ExecTarget::Vm { node: machine.clone() };
+    // A list of providers never takes it off the sandbox it lives in.
+    for (target, own) in [(None, true), (Some(ExecTarget::Node { node: machine.clone() }), false), (Some(vm), false), (Some(ExecTarget::SandboxAuto), true)] {
+        w.ok(owner.clone(), Command::ProjectSetTarget(ProjectSetTarget { project: launch.clone(), target: target.clone() }));
+        let row = w.store.find::<Thread>(thread.as_str()).unwrap().unwrap();
+        assert_eq!((row.target, row.node.as_ref()), (None, Some(&boxed)), "the premise");
+        assert_eq!(approved_on(&mut w, &launch, &thread, &[&boxed, &machine], &mut closure), [own, false], "{target:?}");
+    }
+}
+
+fn thread_row(w: &World, thread: &ThreadId) -> Thread {
+    w.store.find::<Thread>(thread.as_str()).unwrap().unwrap()
+}
+
+/// A helper `parent`'s harness starts in its turn (or, `again`, one it gives
+/// a later task), in `role` or its parent's own, its turn running.
+fn helper_runs(w: &mut World, parent: &ThreadId, role: Option<&RoleId>, again: Option<&ThreadId>) -> ThreadId {
+    let before: Vec<ThreadId> = w.store.all::<Thread>().unwrap().into_iter().map(|t| t.id).collect();
+    w.hub(Command::HubHelperWanted(HelperWanted { id: again.cloned(), parent: parent.clone(), title: "Helps".into(), role: role.cloned(), role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None })).unwrap();
+    let helper = again.cloned().unwrap_or_else(|| w.store.all::<Thread>().unwrap().into_iter().find(|t| !before.contains(&t.id)).expect("a helper").id);
+    let row = thread_row(w, &helper);
+    assert_eq!((row.state, row.helper_of_turn.is_some()), (ThreadState::Running, true), "the premise: it runs in its parent's turn");
+    helper
+}
+
+/// The hub says `thread`'s running turn runs over the provider's sandbox
+/// link, as it does of a helper a sandbox's harness runs.
+fn said_on_link(w: &mut World, thread: &ThreadId, provider: &SandboxProviderId) {
+    let turn = thread_row(w, thread).turn.expect("a turn");
+    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: None, sandbox_provider: Some(provider.clone()), sandbox_workspace: None })).unwrap();
+}
+
+fn place_of(w: &World, node: &NodeId) -> PlaceId {
+    w.store.all::<Place>().unwrap().into_iter().find(|p| p.node.as_ref() == Some(node)).expect("the machine's place").id
+}
+
+/// A helper a sandboxed thread's harness starts runs in that sandbox, though
+/// its role names the machine and its own row names neither: it approves
+/// nothing there, nor does a helper of its own, whoever's turn is over.
+#[test]
+fn a_sandboxed_threads_helper_in_a_role_of_the_machines_approves_nothing_on_it() {
+    let mut w = World::new();
+    let owner = w.member();
+    let machine = pair(&mut w, owner.clone(), "Studio", 1);
+    let provider = cloud(&mut w);
+    let launch = w.project("Spring launch");
+    let place = place_of(&w, &machine);
+    let builder = w.role("builder", |r| {
+        r.scope = Scope::Project { project: launch.clone() };
+        r.target = Some(ExecTarget::Node { node: machine.clone() });
+    });
+    let placed = w.role("placed", |r| {
+        r.scope = Scope::Project { project: launch.clone() };
+        r.target = Some(ExecTarget::Node { node: machine.clone() });
+        r.may_use.places = vec![place];
+    });
+    let parent = w.thread_in(&launch, &builder, "In a sandbox of its own");
+    w.ok(owner, Command::ThreadSetTarget(ThreadSetTarget { thread: parent.clone(), target: Some(ExecTarget::SandboxAuto), continue_with: None }));
+    turn_on(&mut w, &parent, None, Some(&provider));
+    let mut closure = 0;
+    assert_eq!(approved_on(&mut w, &launch, &parent, &[&machine], &mut closure), [false], "the parent itself");
+    let mut helpers = Vec::new();
+    for role in [None, Some(&placed)] {
+        let helper = helper_runs(&mut w, &parent, role, None);
+        assert_eq!(approved_on(&mut w, &launch, &helper, &[&machine], &mut closure), [false], "{role:?}, not said where yet");
+        said_on_link(&mut w, &helper, &provider);
+        let row = thread_row(&w, &helper);
+        assert_eq!((row.target, row.node, row.sandbox_provider, row.turn_in_sandbox), (None, None, None, false), "the premise: its row says nowhere");
+        assert_eq!(approved_on(&mut w, &launch, &helper, &[&machine], &mut closure), [false], "{role:?}");
+        helpers.push(helper);
+    }
+    let under = helper_runs(&mut w, &helpers[0], None, None);
+    said_on_link(&mut w, &under, &provider);
+    helpers.push(under);
+    turn_ends(&mut w, &parent);
+    for helper in &helpers {
+        assert_eq!(approved_on(&mut w, &launch, helper, &[&machine], &mut closure), [false], "its parent's turn over");
+    }
+}
+
+/// Nor does one started once its parent, in the sandbox still, was set to
+/// run on the machine next, its role held to that machine's place or not.
+#[test]
+fn a_helper_started_as_its_parent_is_set_to_leave_the_sandbox_approves_nothing_on_the_machine() {
+    let mut w = World::new();
+    let owner = w.member();
+    let machine = pair(&mut w, owner.clone(), "Studio", 1);
+    let provider = cloud(&mut w);
+    let launch = w.project("Spring launch");
+    let place = place_of(&w, &machine);
+    let placed = w.role("placed", |r| {
+        r.scope = Scope::Project { project: launch.clone() };
+        r.may_use.places = vec![place.clone()];
+    });
+    let parent = w.thread(Some(&launch), "Leaving its sandbox");
+    w.ok(owner.clone(), Command::ThreadSetTarget(ThreadSetTarget { thread: parent.clone(), target: Some(ExecTarget::SandboxAuto), continue_with: None }));
+    turn_on(&mut w, &parent, None, Some(&provider));
+    w.ok(owner, Command::ThreadSetTarget(ThreadSetTarget { thread: parent.clone(), target: Some(ExecTarget::Node { node: machine.clone() }), continue_with: None }));
+    let mut closure = 0;
+    for role in [None, Some(&placed)] {
+        let helper = helper_runs(&mut w, &parent, role, None);
+        said_on_link(&mut w, &helper, &provider);
+        let row = thread_row(&w, &helper);
+        assert_eq!((row.node, row.sandbox_provider), (None, None), "the premise: its row says nowhere");
+        if role.is_some() {
+            assert_eq!(row.place.as_ref(), Some(&place), "the premise: at the machine's place, by its role");
+        }
+        assert_eq!(approved_on(&mut w, &launch, &helper, &[&machine], &mut closure), [false], "{role:?}");
+    }
+}
+
+/// A helper that ran on the machine keeps its name on its row: given a later
+/// task by its parent, in a sandbox by then, it runs there and approves
+/// nothing on the machine. A turn the hub sends to the machine itself does,
+/// whoever it helps; as does a helper of a thread on the machine.
+#[test]
+fn a_helper_approves_on_the_machine_only_while_it_runs_there() {
+    let mut w = World::new();
+    let owner = w.member();
+    let machine = pair(&mut w, owner.clone(), "Studio", 1);
+    let provider = cloud(&mut w);
+    let launch = w.project("Spring launch");
+    let builder = w.role("builder", |r| {
+        r.scope = Scope::Project { project: launch.clone() };
+        r.target = Some(ExecTarget::Node { node: machine.clone() });
+    });
+    let parent = w.thread_in(&launch, &builder, "Starts on the machine");
+    turn_on(&mut w, &parent, Some(&machine), None);
+    let helper = helper_runs(&mut w, &parent, None, None);
+    let mut closure = 0;
+    assert_eq!(approved_on(&mut w, &launch, &helper, &[&machine], &mut closure), [true], "both on the machine");
+    let under = helper_runs(&mut w, &helper, None, None);
+    assert_eq!(approved_on(&mut w, &launch, &under, &[&machine], &mut closure), [true], "a helper's own");
+    for thread in [&under, &helper, &parent] {
+        turn_ends(&mut w, thread);
+    }
+    turn_on(&mut w, &helper, Some(&machine), None);
+    turn_ends(&mut w, &helper);
+
+    w.ok(owner, Command::ThreadSetTarget(ThreadSetTarget { thread: parent.clone(), target: Some(ExecTarget::SandboxAuto), continue_with: None }));
+    turn_on(&mut w, &parent, None, Some(&provider));
+    helper_runs(&mut w, &parent, None, Some(&helper));
+    said_on_link(&mut w, &helper, &provider);
+    assert_eq!(lives_on(&w, &helper).as_ref(), Some(&machine), "the premise: its row names the machine still");
+    assert_eq!(approved_on(&mut w, &launch, &helper, &[&machine], &mut closure), [false], "in its parent's sandbox");
+
+    // Sent to the machine by the hub, its parent in the sandbox still.
+    turn_ends(&mut w, &helper);
+    turn_on(&mut w, &helper, Some(&machine), None);
+    assert!(thread_row(&w, &helper).helper_of_turn.is_none(), "the premise: no run of its parent's harness");
+    assert_eq!(approved_on(&mut w, &launch, &helper, &[&machine], &mut closure), [true], "on the machine itself");
+}
+
+/// Whom a helper helps, not read or going round: nothing is approved.
+#[test]
+fn a_helper_whose_parent_cannot_be_told_approves_nothing() {
+    for (name, up) in [("gone", Some("thr_01JD0000000000000000000009")), ("round", None)] {
+        let (mut w, path) = on_disk(&format!("helper-{name}"));
+        let owner = w.member();
+        let machine = pair(&mut w, owner, "Studio", 1);
+        let launch = w.project("Spring launch");
+        let parent = w.thread(Some(&launch), "Parent");
+        turn_on(&mut w, &parent, Some(&machine), None);
+        let helper = helper_runs(&mut w, &parent, None, None);
+        let owns = |w: &World| w.store.sidebar_page_publisher_owns(&World::agent(&helper), &machine).unwrap();
+        assert!(owns(&w), "the premise");
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let changed = conn.execute("UPDATE r_thread SET body = json_set(body, '$.parent.thread', ?2) WHERE id = ?1", rusqlite::params![helper.as_str(), up.unwrap_or(helper.as_str())]).unwrap();
+        assert_eq!(changed, 1);
+        assert_ne!(thread_row(&w, &helper).parent.unwrap().thread, parent, "the premise: read anew");
+        assert!(!owns(&w), "{name}");
+    }
+}
+
 #[test]
 fn a_refresh_is_marked_by_the_hub_and_ended_by_its_answer_with_failures_in_diagnostics() {
     let mut w = World::new();
