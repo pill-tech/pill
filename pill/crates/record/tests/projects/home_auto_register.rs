@@ -430,6 +430,7 @@ fn a_contacts_conversation_is_never_registered_by_a_message_and_sees_no_home_thr
             name: Some("Maya".into()),
             contact: None,
             confirm_preapproval: false,
+            messages: Vec::new(),
             change_access: false,
         }),
     ));

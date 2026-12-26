@@ -1667,6 +1667,7 @@ fn a_held_attachment(w: &mut World, _: &Home, what: &str) -> (ThreadId, Actor) {
         name: Some("Sara".into()),
         contact: None,
         confirm_preapproval: false,
+        messages: Vec::new(),
         change_access: false,
     };
     let sara: ContactId = made(&w.ok(w.member(), Command::AssistantContactApprove(approve)));

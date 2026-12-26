@@ -238,7 +238,7 @@ async fn a_thread_answers_on_the_channel_its_message_came_in_on_by_sending() {
 
     // He texts his line: over the stream, a turn of his assistant thread.
     wait("the event stream, open", QUICK, || (streams.opened() >= 1).then_some(()));
-    streams.event(&json!({ "content": "What is on today?", "is_outbound": false, "number": HIS, "message_handle": "m1" }));
+    streams.event(&json!({ "content": "What is on today?", "is_outbound": false, "number": HIS, "message_handle": "m1", "service": "iMessage" }));
     let mut tools = None;
     let turn = node
         .until("his message as a turn", |frame| {
@@ -321,7 +321,7 @@ async fn a_thread_answers_on_the_channel_its_message_came_in_on_by_sending() {
     assert_eq!(received_lines(&mut client), 1, "the message given again after the restart is no second line in the record");
     // And the restarted line still carries what is new: a second message
     // comes in over the stream it opened again, once, beside the first.
-    streams.event(&json!({ "content": "And tomorrow?", "is_outbound": false, "number": HIS, "message_handle": "m2" }));
+    streams.event(&json!({ "content": "And tomorrow?", "is_outbound": false, "number": HIS, "message_handle": "m2", "service": "iMessage" }));
     wait("his second message, in the record", QUICK, || (received_lines(&mut client) >= 2).then_some(()));
     tokio::time::sleep(Duration::from_secs(4)).await;
     let received: Vec<Value> = client.events().into_iter().filter(|event| event["kind"] == "channel.received").collect();

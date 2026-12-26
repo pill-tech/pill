@@ -852,7 +852,7 @@ fn a_contacts_run_in_its_own_sandbox_lets_go_of_the_place_it_was_pinned_at() {
     let runs_at = Some(RunsAt::Sandbox(lab.cloud.clone()));
     let contact: ContactId = made(&lab.w.ok(
         lab.w.member(),
-        Command::AssistantContactApprove(ContactApprove { request, access: AccessChoice::preset(Tier::ReadOnly), runs_at, name: Some("Maya".into()), contact: None, confirm_preapproval: false, change_access: false }),
+        Command::AssistantContactApprove(ContactApprove { request, access: AccessChoice::preset(Tier::ReadOnly), runs_at, name: Some("Maya".into()), contact: None, confirm_preapproval: false, messages: Vec::new(), change_access: false }),
     ));
     let maya = lab.w.store.all::<Thread>().unwrap().into_iter().find(|t| t.assistant.as_ref().is_some_and(|tag| tag.contact_id == contact)).expect("their conversation");
     assert_eq!((maya.place.as_ref(), maya.pinned_place.as_ref()), (Some(&legacy), Some(&legacy)), "the premise: its row names the provider's place");

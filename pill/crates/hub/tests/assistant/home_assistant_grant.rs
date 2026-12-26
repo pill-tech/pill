@@ -99,6 +99,7 @@ async fn assistant_threads(hub: &Hub, owner: &MemberId) -> (ThreadId, ThreadId) 
         name: Some("Maya".into()),
         contact: None,
         confirm_preapproval: false,
+        messages: Vec::new(),
         change_access: false,
     };
     apply(hub, "approve-maya", me, Command::AssistantContactApprove(approve)).await;

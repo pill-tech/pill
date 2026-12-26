@@ -1507,7 +1507,8 @@ fn reveal_words(ctx: &Ctx, a: &pill_proto::assistant::RequestReveal) -> R<(Strin
     let Some(request) = request else {
         return Ok(("Show a held photo from a waiting sender".to_owned(), String::new(), "Shown to you".to_owned()));
     };
-    let contact = match &request.contact {
+    // What waits is no one's yet, though more from there was let in before.
+    let contact = match request.contact.as_ref().filter(|_| request.state != pill_proto::assistant::RequestState::Waiting) {
         Some(contact) => ctx.get::<Contact>(contact.as_str())?.map(|c| c.name),
         None => None,
     };

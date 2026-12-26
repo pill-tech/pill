@@ -647,19 +647,27 @@ impl Run {
     /// One row as Sendblue gives it: a message lands in the message list
     /// and the stream says so with minimal data (its handle, and a plan when
     /// it names one), so what is passed on is always the listed row; typing
-    /// and our own statuses come over the stream whole.
+    /// and our own statuses come over the stream whole. A row given with no
+    /// `service` came by iMessage: Sendblue names one on every message.
     async fn deliver(&self, body: Value) {
         let n = DELIVERED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.deliver_as(&format!("evt_{n}"), body).await;
     }
 
-    async fn deliver_as(&self, id: &str, body: Value) {
+    async fn deliver_as(&self, id: &str, mut body: Value) {
+        if body["is_typing"].is_null() && body["is_outbound"] != true && body.get("service").is_none() {
+            body["service"] = json!("iMessage");
+        }
         let (kind, data) = if body["is_typing"].is_boolean() {
             ("typing.changed", body)
         } else if body["is_outbound"] == true {
             ("message.updated", body)
         } else {
-            self.fake.said.lock().unwrap().inbound.push(body.clone());
+            let mut listed = body.clone();
+            if listed.get("service").is_none() {
+                listed["service"] = json!("iMessage");
+            }
+            self.fake.said.lock().unwrap().inbound.push(listed);
             let mut minimal = json!({ "message_handle": body["message_handle"] });
             if let Some(plan) = body.get("plan") {
                 minimal["plan"] = plan.clone();
@@ -1302,7 +1310,7 @@ fn query_from(query: &str) -> String {
 
 /// A row as the inbound history lists it.
 fn inbound_row(handle: &str, text: &str, at: &str) -> Value {
-    json!({ "content": text, "number": PERSON, "from_number": PERSON, "message_handle": handle, "sendblue_number": LINE, "date_sent": at, "is_outbound": false })
+    json!({ "content": text, "number": PERSON, "from_number": PERSON, "message_handle": handle, "sendblue_number": LINE, "date_sent": at, "is_outbound": false, "service": "iMessage" })
 }
 
 /// The stream is opened by the plugin, outbound, with the key, asking for

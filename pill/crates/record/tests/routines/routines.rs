@@ -840,6 +840,7 @@ fn the_owners_assistant_helpers_contacts_and_channel_threads_never_set_off_an_on
             name: Some("Sam".into()),
             contact: None,
             confirm_preapproval: false,
+            messages: Vec::new(),
             change_access: false,
         }),
     ));

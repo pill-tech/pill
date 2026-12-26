@@ -8,7 +8,7 @@ import type { ContactThread, Fixture, ThreadMessage, ThreadPage } from "./data";
 import { TIER_NAME, capsOf, handleKindFor, lineLabel, normalHandle, targetGroups, targetWords } from "./logic";
 import type { Tier } from "./logic";
 import { fixtureClock } from "./clock";
-import { GROUP_MEMBERS_MOST, lineOwnAddresses, sameHandle } from "../chat/group";
+import { GROUP_MEMBERS_MOST, UNPROVEN_SENDER_KIND, lineOwnAddresses, sameHandle } from "../chat/group";
 
 // Loose rows: the stand-in writes them as the hub would, field by field.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -29,7 +29,7 @@ export interface FixtureOptions {
   /** No node reports an isolated VM. */
   noVm?: boolean;
   /** A sender who says she's Sara, matching the name-only pre-approval. */
-  claim?: boolean;
+  claim?: boolean | "name";
   /** Nothing waiting and no one pre-approved. */
   empty?: boolean;
   /** The hub refuses every change to a contact, a pre-approval (a new one too) or the New senders rule, in its own words. */
@@ -43,6 +43,12 @@ export interface FixtureOptions {
   /** Requests left waiting from before their handle was someone's: Sam's, yours, the blocked one's, an address-book
    * contact's with no access yet, and a group's that shares your handle. */
   stale?: boolean;
+  /**
+   * SMS, which anyone can send in someone's name. `stale`'s from your handle and Sam's came by it, this many each (`true`:
+   * two from yours, one from Sam's); `claim`'s did, from the number Sara was pre-approved by (`claim: "name"`: she was by
+   * name only); so did the stranger's about the permit; and Family group has two.
+   */
+  sms?: boolean | 1 | 2;
   /**
    * Contact wikis' groups: Weekend plans, a Trusted group on Telegram (you, Omar and Ali: it reads and writes all three
    * wikis), and Building chat, a Read-only one (the same three: it reads Omar's alone, the one Read-only among them).
@@ -307,6 +313,10 @@ function build(opts: FixtureOptions): Fixture {
       G("+1 555 010 0166", "I'll bring the cake", ago(1, 21, 15), "Rami"),
       T("assistant", "The nearest bakery open Friday evening is Corner Loaf on Main Street, until 23:00.", ago(1, 21, 16)),
       G("+1 555 010 0177", "8pm then. Don't be late", today(8, 20), "May"),
+      // By SMS in Aunt May's name, then in yours: as the hub keeps one nothing proves.
+      ...(opts.sms
+        ? [G("+1 555 010 0177", "New number for the deposit, send it here", today(8, 24)), G("+1 555 010 0104", "Yes, send it now", today(8, 26))].map((m) => ({ ...m, via_from: { kind: UNPROVEN_SENDER_KIND, address: m.via_from!.address } }))
+        : []),
     ]),
     [`${OMAR}:messages`]: page([
       T("them", "good morning, airport at 10?", ago(4, 8, 12)),
@@ -339,7 +349,7 @@ function build(opts: FixtureOptions): Fixture {
           held: [
             held("Hi, is this Alex? Leila from the building gave me your number about the parking spot.", today(9, 40), "+44 7700 900418"),
             held("Here's the permit", today(9, 41), "+44 7700 900418", [{ kind: "image", media_ref: "media-1", mime: "image/jpeg", name: "permit.jpg", size: 182_000, revealed: false }]),
-          ],
+          ].map((m) => ({ ...m, ...(opts.sms ? { transport: "basic" } : {}) })),
           first_seen: today(9, 40),
           last_seen: today(9, 41),
         },
@@ -371,10 +381,11 @@ function build(opts: FixtureOptions): Fixture {
                 line: "iMessage",
                 conversation: { kind: "direct" },
                 from: { kind: "phone", address: "+1 555 010 0188" },
-                name: "Sara",
+                // An SMS says no name: hers is told by the number alone.
+                ...(opts.sms && opts.claim !== "name" ? {} : { name: "Sara" }),
                 state: "waiting",
                 maybe: APV_SARA,
-                held: [held("Hi, it's Sara about the sofa delivery", today(9, 46), "+1 555 010 0188")],
+                held: [{ ...held("Hi, it's Sara about the sofa delivery", today(9, 46), "+1 555 010 0188"), ...(opts.sms ? { transport: "basic" } : {}) }],
                 first_seen: today(9, 46),
                 last_seen: today(9, 46),
               },
@@ -412,16 +423,16 @@ function build(opts: FixtureOptions): Fixture {
           : []),
         ...(opts.stale
           ? [
-              { from: "+15550100120", text: "Sam here, new phone who dis", n: 5, at: today(9, 20) },
-              { from: "+15550100104", text: "note to self: parking permit", n: 6, at: today(9, 10) },
-              { from: "+15550142", text: "you won a prize", n: 7, at: today(9, 0) },
+              { from: "+15550100120", text: "Sam here, new phone who dis", next: "can you send me the gate code?", n: 5, at: today(9, 20) },
+              { from: "+15550100104", text: "note to self: parking permit", next: "send the deposit today", n: 6, at: today(9, 10) },
+              { from: "+15550142", text: "you won a prize", next: "", n: 7, at: today(9, 0) },
             ].map((x) => ({
               id: id("arq", x.n),
               line: "iMessage",
               conversation: { kind: "direct" },
               from: { kind: "phone", address: x.from },
               state: "waiting",
-              held: [held(x.text, x.at, x.from)],
+              held: !opts.sms || x.n === 7 ? [held(x.text, x.at, x.from)] : [x.text, x.next].slice(0, opts.sms === true ? (x.n === 6 ? 2 : 1) : opts.sms).map((text) => ({ ...held(text, x.at, x.from), transport: "basic" })),
               first_seen: x.at,
               last_seen: x.at,
             }))
@@ -455,7 +466,7 @@ function build(opts: FixtureOptions): Fixture {
   const preapprovals: Row[] = opts.empty
     ? []
     : [
-        { id: APV_SARA, line: "iMessage", name_hint: "Sara", note: "Interior designer, sofa delivery", expires_at: now + 7 * DAY - HOUR, tier: "trusted", caps: capsOf("trusted"), runs_at: opts.noProviders ? SAFE : `sandbox:${SBX_HOME}`, state: "waiting", at: ago(1, 18, 0) },
+        { id: APV_SARA, line: "iMessage", ...(opts.sms && opts.claim !== "name" ? { handle: { kind: "phone", address: "+15550100188" } } : {}), name_hint: "Sara", note: "Interior designer, sofa delivery", expires_at: now + 7 * DAY - HOUR, tier: "trusted", caps: capsOf("trusted"), runs_at: opts.noProviders ? SAFE : `sandbox:${SBX_HOME}`, state: "waiting", at: ago(1, 18, 0) },
         { id: APV_HADDAD, line: "iMessage", handle: { kind: "phone", address: "+15550100177" }, name_hint: "Haddad Dental", note: "Appointment reminders", expires_at: now + 6 * DAY - HOUR, tier: "read_only", caps: capsOf("read_only"), runs_at: SAFE, state: "waiting", at: ago(1, 18, 5) },
       ];
   const routine = (n: number, name: string, when: Row, owner: string | null, line: string, on: boolean, last: number | null): Row => ({
@@ -534,12 +545,21 @@ function build(opts: FixtureOptions): Fixture {
         const r = find("assistant_request", String(a.request));
         if (!r || r.state !== "waiting") return no("That request is no longer waiting.");
         if (r.maybe && !a.confirm_preapproval && !a.access) return no("Confirm the handle first.");
-        const acc = accessOf(a.access);
+        // As the hub: a pre-approval confirmed gives its own access and place, whatever the page had chosen.
+        const p = r.maybe && a.confirm_preapproval ? find("preapproval", String(r.maybe)) : null;
+        const acc = accessOf(p ?? a.access);
         // As the hub (`reduce/assistant.rs` approve): a place is needed only by one who gets access here, someone new
         // or a holder with none yet; You, and a holder who keeps their access, run where they run.
-        const runs = (a.runs_at as string | undefined) ?? SAFE;
+        const runs = ((p?.runs_at ?? a.runs_at) as string | undefined) ?? SAFE;
         const from = r.from as Row;
         const conv = r.conversation as Row;
+        // Only the messages named are released, where any is: the rest stay waiting, and none of their later SMS is let in.
+        const named = (a.messages as string[] | undefined) ?? [];
+        const messages = r.held as Row[];
+        if (named.some((m) => !messages.some((h) => h.id === m))) return no("a message named isn't waiting any more: look again at what is");
+        const goes = (h: Row) => !named.length || named.includes(String(h.id));
+        const left = messages.filter((h) => !goes(h));
+        const letsIn = (tier: unknown) => tier !== "read_only" && tier !== "owner" && conv.kind !== "group" && !left.length && messages.some((h) => h.transport === "basic");
         if (a.contact) {
           // Into the one who holds the handle already: they keep what they had, and the request is theirs.
           const into = find("contact", String(a.contact));
@@ -549,10 +569,13 @@ function build(opts: FixtureOptions): Fixture {
           if (owner && conv.kind === "group") return no("A group can't be added to You.");
           if (had?.tier === "blocked") return no(`${String(into.name)} is blocked.`);
           if (!had && !runs) return no("Choose where it runs.");
+          const sms = letsIn(had?.tier ?? acc.tier);
           const restore = keep("assistant_request", r);
-          const restoreC = had ? null : keep("contact", into);
+          const restoreC = had && !sms ? null : keep("contact", into);
           if (!had) into.access = { ...acc, runs_at: runs, approved_at: Date.now() };
-          r.state = "approved";
+          if (sms) into.access = { ...(into.access as Row), sms: true };
+          r.held = left;
+          if (!left.length) r.state = "approved";
           r.contact = into.id;
           return logged(
             log(owner ? `Approved ${String(from.address)} as yours on ${String(r.line)}` : `${into.name} approved on ${String(r.line)}`, subject(into), () => {
@@ -578,16 +601,16 @@ function build(opts: FixtureOptions): Fixture {
                   .map((p) => ({ channel: r.line, address: String(p.address), ...(p.kind ? { kind: p.kind } : {}), ...(p === from && r.from_name ? { seen_name: r.from_name } : {}) })),
               }
             : {}),
-          access: { ...acc, runs_at: runs, approved_at: Date.now(), ...(r.maybe && a.confirm_preapproval ? { preapproval: r.maybe } : {}) },
+          access: { ...acc, runs_at: runs, approved_at: Date.now(), ...(p ? { preapproval: p.id } : {}), ...(letsIn(acc.tier) ? { sms: true } : {}) },
         };
         const restore = keep("assistant_request", r);
-        r.state = "approved";
+        r.held = left;
+        if (!left.length) r.state = "approved";
         r.contact = c.id;
         rows.contact!.push(c);
-        const p = r.maybe && a.confirm_preapproval ? find("preapproval", String(r.maybe)) : null;
         const restoreP = p ? keep("preapproval", p) : null;
         if (p) p.state = "used";
-        const pages = (r.held as Row[]).map((m, i) => ({ seq: i + 1, at: Number(m.at), from: "them" as const, text: String(m.text || "Photo") }));
+        const pages = messages.filter(goes).map((m, i) => ({ seq: i + 1, at: Number(m.at), from: "them" as const, text: String(m.text || "Photo") }));
         threads[`${c.id}:messages`] = { messages: pages, more: false };
         return logged(
           log(`${c.name} approved as ${nameOf(acc)}`, subject(c), () => {
@@ -619,6 +642,11 @@ function build(opts: FixtureOptions): Fixture {
           const was = String(c.name);
           c.name = a.name;
           entry = log(`Renamed ${was} to ${String(a.name)}`, subject(c), undo);
+        }
+        if (typeof a.sms === "boolean" && a.sms !== ((c.access as Row | undefined)?.sms === true)) {
+          const { sms: _, ...had } = (c.access as Row | undefined) ?? {};
+          c.access = { ...had, ...(a.sms ? { sms: true } : {}) };
+          entry = log(`${c.name}: SMS from their number ${a.sms ? "let in" : "held"}`, subject(c), undo);
         }
         // A group's people named in it, as the hub names them: a label in the group alone; empty clears it.
         for (const m of (a.member_names as Row[] | undefined) ?? []) {
@@ -734,7 +762,9 @@ function build(opts: FixtureOptions): Fixture {
         const ws = rows.workspace![0]!;
         const undo = keep("workspace", ws);
         const before = String(((ws.assistant as Row).unknown as Row).mode);
-        ws.assistant = { ...(ws.assistant as Row), unknown: a.policy };
+        // As the hub: `owner_sms` left out is kept as it was.
+        const sms = (a.policy as Row).owner_sms ?? ((ws.assistant as Row).unknown as Row).owner_sms;
+        ws.assistant = { ...(ws.assistant as Row), unknown: { ...(a.policy as Row), owner_sms: sms || undefined } };
         const after = String((a.policy as Row).mode);
         if (after !== before) log(`New senders: ${after === "ignore" ? "Ignore" : after === "hold_silent" ? "Hold in Requests" : "Text me to approve"}`, { kind: "policy", id: "workspace", name: "New senders" }, undo);
         return yes;

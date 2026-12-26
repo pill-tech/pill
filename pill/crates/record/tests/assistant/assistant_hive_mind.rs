@@ -58,6 +58,7 @@ fn approve(w: &mut World, place: &PlaceId, request: &RequestId, tier: Tier, name
             name: name.map(str::to_owned),
             contact: None,
             confirm_preapproval: false,
+            messages: Vec::new(),
             change_access: false,
         }),
     );

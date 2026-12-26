@@ -1919,6 +1919,7 @@ impl Runner {
             via_reply_to: message.via_reply_to.clone(),
             via_reply_to_text: message.via_reply_to_text.clone(),
             via_parts: message.via_parts.clone(),
+            via_unproven: message.via_unproven,
             via_from_name: message.via_from_name.clone(),
             // Whose run it was stays so (invariant 9), whatever turn the
             // thread runs by the time it is put back.
@@ -2505,6 +2506,7 @@ impl Runner {
             via_reply_to: carry.via_reply_to.clone(),
             via_reply_to_text: carry.via_reply_to_text.clone(),
             via_parts: carry.via_parts.clone(),
+            via_unproven: carry.via_unproven,
             via_from_name: carry.via_from_name.clone(),
             from_routine: carry.from_routine.clone(),
             local_key: carry.local_key,
@@ -4099,7 +4101,7 @@ impl Runner {
                         _ => ResumeKind::Provider,
                     };
                     let text = if crashed { self.config.carry_on.clone() } else { run_again_words(kind, &self.config).to_owned() };
-                    let message = QueuedMessage { id: format!("{AGAIN}{}", view.ended_seq), text, by: Actor::Hub, at: self.clock.now(), via: None, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments: Vec::new(), mentions: Vec::new(), via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key: false, attached: Some(false) };
+                    let message = QueuedMessage { id: format!("{AGAIN}{}", view.ended_seq), text, by: Actor::Hub, at: self.clock.now(), via: None, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments: Vec::new(), mentions: Vec::new(), via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key: false, attached: Some(false) };
                     self.again.insert(row.id.clone(), message);
                 }
                 // An end its node wrote that the record was never told

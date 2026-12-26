@@ -426,6 +426,7 @@ fn a_contacts_conversation_stays_the_members() {
             name: Some("Maya".into()),
             contact: None,
             confirm_preapproval: false,
+            messages: Vec::new(),
             change_access: false,
         }),
     );
@@ -653,6 +654,7 @@ fn contact_conversation(w: &mut World) -> ThreadId {
             name: Some("Maya".into()),
             contact: None,
             confirm_preapproval: false,
+            messages: Vec::new(),
             change_access: false,
         }),
     );

@@ -608,6 +608,7 @@ fn a_contacts_conversation_is_not_asked() {
             name: Some("Maya".into()),
             contact: None,
             confirm_preapproval: false,
+            messages: Vec::new(),
             change_access: false,
         }),
     );

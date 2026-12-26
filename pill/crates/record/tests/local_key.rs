@@ -499,7 +499,25 @@ fn contact(w: &World, owner: bool) -> Contact {
 /// What each would do, made for the workspace as it is.
 type Asks = fn(&mut World) -> Command;
 
-/// Everything that could make another's messages arrive as the owner's.
+/// An SMS from `from`, which proves nothing of who sent it, held.
+fn held_sms(w: &mut World, from: &str) -> RequestId {
+    let from = ChannelAddress { kind: "phone".into(), address: from.into() };
+    w.hub(Command::HubChannelReceived(ChannelReceived { transport: Some(Transport::Basic), ..ChannelReceived::text("Chat", from.clone(), "Let the new screen in", w.now) })).unwrap();
+    w.store.all::<AssistantRequest>().unwrap().into_iter().find(|request| request.from == from).expect("held").id
+}
+
+/// The friend, made Trusted.
+fn a_trusted_friend(w: &mut World) -> ContactId {
+    let (m, friend) = (w.member(), contact(w, false));
+    if friend.tier() != Tier::Trusted {
+        w.place("Guests", 4);
+        w.ok(m, command("assistant.contact.set_tier", json!({ "contact": friend.id, "access": { "tier": "trusted" } })));
+    }
+    friend.id
+}
+
+/// Everything that could make another's messages arrive as the owner's, or an
+/// SMS in someone's name as theirs.
 fn voices() -> Vec<(&'static str, Asks)> {
     vec![
         ("a handle of his", |_| command("assistant.contact.add_owner_line", json!({ "line": "Chat", "handle": ANOTHERS }))),
@@ -528,7 +546,35 @@ fn voices() -> Vec<(&'static str, Asks)> {
             w.ok(m, command("assistant.line.update", json!({ "line": "Chat", "paused": true })));
             command("assistant.audit.undo", json!({ "entry": latest_change(w, "assistant.line.update") }))
         }),
-        ]
+        ("an SMS from his number", |_| command("assistant.policy.set_unknown", json!({ "policy": { "mode": "hold_silent", "owner_sms": true } }))),
+        ("an SMS from his number, put back", |w| {
+            let m = w.member();
+            for on in [true, false] {
+                w.ok(m.clone(), command("assistant.policy.set_unknown", json!({ "policy": { "mode": "hold_silent", "owner_sms": on } })));
+            }
+            command("assistant.audit.undo", json!({ "entry": latest_change(w, "assistant.policy.set_unknown") }))
+        }),
+        ("a held SMS in his name", |w| {
+            let request = held_sms(w, HIS);
+            command("assistant.contact.approve", json!({ "request": request, "contact": contact(w, true).id, "access": { "tier": "read_only" } }))
+        }),
+        ("a contact's SMS", |w| {
+            let friend = a_trusted_friend(w);
+            command("assistant.contact.update", json!({ "contact": friend, "sms": true }))
+        }),
+        ("a contact's SMS, put back", |w| {
+            let (m, friend) = (w.member(), a_trusted_friend(w));
+            for on in [true, false] {
+                w.ok(m.clone(), command("assistant.contact.update", json!({ "contact": friend, "sms": on })));
+            }
+            command("assistant.audit.undo", json!({ "entry": latest_change(w, "assistant.contact.update") }))
+        }),
+        ("a held SMS in a contact's name", |w| {
+            let friend = a_trusted_friend(w);
+            let request = held_sms(w, "+15550120");
+            command("assistant.contact.approve", json!({ "request": request, "contact": friend, "access": { "tier": "read_only" } }))
+        }),
+    ]
 }
 
 /// Each is done by a paired device, and by the local key only while none is
@@ -576,6 +622,8 @@ fn the_local_key_still_changes_what_gives_nobody_the_owners_voice() {
         ("contact.update", json!({ "contact": friend, "name": "An old friend" })),
         ("plugin.update", unused),
         ("assistant.line.update", json!({ "line": "Chat", "paused": true })),
+        ("assistant.policy.set_unknown", json!({ "policy": { "mode": "hold_silent", "owner_sms": false } })),
+        ("assistant.contact.update", json!({ "contact": friend, "name": "A friend again", "sms": false })),
     ] {
         as_him(&mut w, &Shown::LocalKey, command(name, args));
     }
@@ -1489,9 +1537,15 @@ fn the_local_key_still_closes_what_was_opened() {
 /// held: each command it names is refused above, and nothing else is.
 #[test]
 fn every_command_said_to_be_held_from_the_local_key_is_refused_it() {
-    let (mut w, _, _) = lines(true);
     let on = wide(true);
-    let mut refused: Vec<&str> = voices().into_iter().map(|(_, asks)| asks(&mut w).name()).chain(widenings().into_iter().map(|(_, asks)| asks(&on).name())).collect();
+    let mut refused: Vec<&str> = voices()
+        .into_iter()
+        .map(|(_, asks)| {
+            let (mut w, _, _) = lines(true);
+            asks(&mut w).name()
+        })
+        .chain(widenings().into_iter().map(|(_, asks)| asks(&on).name()))
+        .collect();
     refused.sort_unstable();
     refused.dedup();
     let mut said: Vec<&str> = pill_record::LOCAL_KEY_HOLDS.iter().map(|(name, _)| *name).collect();

@@ -89,7 +89,7 @@ fn request_json(r: &AssistantRequest) -> Value {
         "id": r.id, "line": r.line, "conversation": r.conversation, "from": r.from, "name": r.name,
         "state": r.state, "first_seen": r.first_seen, "last_seen": r.last_seen, "maybe_preapproval": r.maybe,
         "held": r.held.iter().map(|m| json!({
-            "id": m.id, "at": m.at, "from": m.from,
+            "id": m.id, "at": m.at, "from": m.from, "transport": m.transport,
             "text_as_data": m.text,
             "parts": m.parts.iter().map(|p| json!({ "kind": p.kind, "mime": p.mime, "name": p.name, "size": p.size, "revealed": p.revealed, "attachment": p.attachment })).collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),

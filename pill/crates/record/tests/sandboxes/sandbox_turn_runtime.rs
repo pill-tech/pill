@@ -736,6 +736,7 @@ fn contact_in(lab: &mut Lab, provider: &SandboxProviderId) -> ThreadId {
             name: Some("Maya".into()),
             contact: None,
             confirm_preapproval: false,
+            messages: Vec::new(),
             change_access: false,
         }),
     ));

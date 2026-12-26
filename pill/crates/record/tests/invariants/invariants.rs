@@ -7457,6 +7457,7 @@ mod one_contact_per_handle {
                             name: Some("Someone".into()),
                             contact,
                             confirm_preapproval: confirm,
+                            messages: Vec::new(),
                             change_access: change,
                         }),
                     )
@@ -7473,7 +7474,7 @@ mod one_contact_per_handle {
                     let c = self.contact(contact)?;
                     let at = Address { channel: self::line(line), address: handle(line, who, 0).address, kind: None };
                     let (add, remove) = if matches!(step, Step::Add { .. }) { (vec![at], Vec::new()) } else { (Vec::new(), vec![at]) };
-                    (member, Command::AssistantContactUpdate(ContactAssistantUpdate { contact: c.id, name: None, runs_at: None, agent: None, add_addresses: add, remove_addresses: remove, member_names: Vec::new() }))
+                    (member, Command::AssistantContactUpdate(ContactAssistantUpdate { contact: c.id, name: None, runs_at: None, agent: None, add_addresses: add, remove_addresses: remove, sms: None, member_names: Vec::new() }))
                 }
                 Step::OwnerLine { line, who, add } => {
                     let (line, handle) = (self::line(line), handle(line, who, 0).address);

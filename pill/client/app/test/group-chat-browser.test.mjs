@@ -25,11 +25,11 @@ const FAMILY = asId("ctc", 4);
 const PADEL = asId("arq", 2);
 const PEOPLE_HINT = "A name here only labels them in this group. It does not let them message your assistant one to one.";
 
-async function assistantAt(app, tab, sel, { width = 1440, height = 900, mode = "ink" } = {}) {
+async function assistantAt(app, tab, sel, { width = 1440, height = 900, mode = "ink", opts = {} } = {}) {
   await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile: width <= 600 });
   await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/${mode === "paper" ? "?mode=paper" : ""}#/` });
   await app.until(`typeof __pill !== 'undefined' && !!__pill.assistant && document.documentElement.dataset.mode === ${J(mode)}`, 30_000);
-  await app.run(`__pill.assistant.fixture({})`);
+  await app.run(`__pill.assistant.fixture(${J(opts)})`);
   await go(app, tab, sel);
 }
 async function go(app, tab, sel) {
@@ -121,6 +121,13 @@ test("a group in the Assistant: its line and people, its title renamed in place,
     assert.ok(await app.run(`[...document.querySelectorAll('.asx .athr .atmh b.prov .sr')].every((s) => /^ \\(unverified, \\+1 555 010 01(88|66)\\)$/.test(s.textContent))`), "a screen reader hears the handle beside a name they gave themselves");
     // The `~` is for the eye: a screen reader hears "Rami (unverified, +1 555 010 0188)", as in the channel chat (`senderWords`).
     assert.ok(await app.run(`[...document.querySelectorAll('.asx .athr .atmh b.prov')].every((b) => b.firstElementChild?.getAttribute('aria-hidden') === 'true' && b.firstElementChild.textContent === '~')`), "the ~ is hidden from a screen reader");
+
+    step("an SMS in Aunt May's name or yours: a run of its own, marked beside the name, never You");
+    await assistantAt(app, "approved", FAMILY, { opts: { sms: true } });
+    await view(app, "Chat");
+    assert.deepEqual((await headers(app)).slice(-3), [["Aunt May", "", ""], ["Aunt May", "sms", ""], ["+1 555 010 0104", "sms", ""]]);
+    assert.deepEqual(await app.run(`[...document.querySelectorAll('.asx .athr .atmh')].map((h) => h.querySelector('b.sms + .amark')?.textContent ?? '').slice(-3)`), ["", "(SMS, unverified)", "(SMS, unverified)"]);
+    await assistantAt(app, "approved", FAMILY);
 
     step("the title renamed in place: Rename, typed, Enter sends assistant.contact.update with the name, and its toast offers Undo");
     await view(app, "Settings");

@@ -89,6 +89,7 @@ async fn mayas_conversation(hub: &Hub, owner: &MemberId, place: &PlaceId) -> Thr
         name: Some("Maya".into()),
         contact: None,
         confirm_preapproval: false,
+        messages: Vec::new(),
         change_access: false,
     };
     apply(hub, "maya-approve", Actor::Member { member: owner.clone() }, Command::AssistantContactApprove(approve)).await;

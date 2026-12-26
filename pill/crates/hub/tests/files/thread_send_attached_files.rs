@@ -337,6 +337,7 @@ mod assistant {
             name: Some("Maya".into()),
             contact: None,
             confirm_preapproval: false,
+            messages: Vec::new(),
             change_access: false,
         };
         apply(hub, "approve-maya", me, Command::AssistantContactApprove(approve)).await;

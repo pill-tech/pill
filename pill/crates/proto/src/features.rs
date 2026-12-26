@@ -135,6 +135,10 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // The record takes the limits and holds to them whatever is said here;
     // a hub from before them reads none, so the app shows Jobs alone there.
     redpill("sandbox_capacity_limits", "Max sandboxes, threads and jobs of cloud sandboxes, in all and by provider"),
+    // The record holds an SMS in the owner's name, and takes the setting that
+    // lets them in, whatever is said here; a hub from before it drops the
+    // setting unsaid, so the app offers the switch only where this is said.
+    stable("owner_sms_policy", "SMS from my number, a switch in the Assistant's New senders, and SMS from their number, one on a contact's page"),
     // The record takes the three settings whatever is said here, and they
     // hold wherever they are set; a hub from before them has none, so the
     // app draws and sends them only where this is said.

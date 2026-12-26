@@ -2530,7 +2530,7 @@ async fn contact_thread(s: &Started, name: &str, phone: &str, tier: Tier) -> (Co
     s.hub.record.apply(Envelope::new(format!("hi-{name}"), Actor::Hub, Command::HubChannelReceived(hello))).await.unwrap();
     let from = phone.to_owned();
     let request = s.hub.record.read(move |store| Ok(store.all::<AssistantRequest>()?.into_iter().find(|r| r.from.address == from).unwrap().id)).await.unwrap();
-    let approve = ContactApprove { request, access: AccessChoice::preset(tier), runs_at: Some(RunsAt::Place(place)), name: Some(name.into()), contact: None, confirm_preapproval: false, change_access: false };
+    let approve = ContactApprove { request, access: AccessChoice::preset(tier), runs_at: Some(RunsAt::Place(place)), name: Some(name.into()), contact: None, confirm_preapproval: false, messages: Vec::new(), change_access: false };
     s.hub.record.apply(Envelope::new(format!("approve-{name}"), me, Command::AssistantContactApprove(approve))).await.unwrap();
     let who = name.to_owned();
     s.hub

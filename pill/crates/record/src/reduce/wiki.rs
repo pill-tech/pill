@@ -3175,6 +3175,7 @@ fn start_review(ctx: &mut Ctx, project: &Project, kind: ReviewKind, note: Option
         via_reply_to_text: None,
         via_parts: Vec::new(),
         from_routine: crate::reduce::routine::routine_mark(ctx, &ctx.actor.clone())?,
+        via_unproven: false,
         via_from_name: None,
         job_ended: Vec::new(),
         execution_target: None,

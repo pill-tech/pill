@@ -986,12 +986,13 @@ these from a caller that shows the local key alone, and takes them only from a s
 - making or changing a routine whose watcher, gate or script could run on another machine
   (`routine.create`, `routine.update`). It has to name the hub's own machine, because "any machine that
   serves its work" may be another one, now or later;
-- anything that could make someone else's messages arrive as yours: adding a handle of yours
+- anything that could make someone else's messages arrive as yours, or let an SMS in someone's name in as theirs: adding a handle of yours
   (`assistant.contact.add_owner_line`), changing your own contact (`contact.update`), adding a channel
   (`channel.add`; your In-app channel is exempt), changing a channel's addresses, plugin, sign-in or
   settings or turning your assistant on there (`channel.update`), pairing one (`channel.pair_start`),
-  updating the plugin a channel runs on (`plugin.update`), and undoing a past change to your contact or
-  to a channel (`assistant.audit.undo`);
+  updating the plugin a channel runs on (`plugin.update`), letting SMS in for your number (`assistant.policy.set_unknown`),
+  letting SMS in for a contact who does more than chat (`assistant.contact.update`), approving a held SMS in your or such a contact's name (`assistant.contact.approve`),
+  and undoing a past change to any of them (`assistant.audit.undo`);
 - leaving a note for a thread's next session (`thread.rotate` or `thread.compact` with a `handoff`),
   which that session would read as yours or its own;
 - answering an ask (`ask.answer`, `ask.answer_many`, `thread.respond`), or giving a yes by another way: to a

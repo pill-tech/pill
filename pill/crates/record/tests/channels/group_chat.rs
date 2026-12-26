@@ -87,6 +87,7 @@ fn approve(s: &mut Setup, request: &RequestId, tier: Tier, name: Option<&str>) -
             name: name.map(str::to_owned),
             contact: None,
             confirm_preapproval: false,
+            messages: Vec::new(),
             change_access: false,
         }),
     );
@@ -115,6 +116,7 @@ fn name_members(contact: &ContactId, names: &[(&str, Option<&str>)]) -> Command 
         agent: None,
         add_addresses: Vec::new(),
         remove_addresses: Vec::new(),
+        sms: None,
         member_names: names
             .iter()
             .map(|(address, name)| GroupMemberName { channel: "imessage".into(), address: (*address).into(), kind: Some("phone".into()), name: name.map(str::to_owned) })
@@ -130,6 +132,7 @@ fn rename(contact: &ContactId, name: &str) -> Command {
         agent: None,
         add_addresses: Vec::new(),
         remove_addresses: Vec::new(),
+        sms: None,
         member_names: Vec::new(),
     })
 }
@@ -285,7 +288,7 @@ fn naming_a_groups_people_never_tells_a_providers_id() {
     let gym = group(&mut s, "grp-gym", Some("Gym"), &["+15550177", OWNER_PHONE], Tier::Trusted);
     let named = |kind: &str, address: &str, name: Option<&str>| GroupMemberName { channel: "imessage".into(), address: address.into(), kind: Some(kind.into()), name: name.map(str::to_owned) };
     let update = |names: Vec<GroupMemberName>| {
-        Command::AssistantContactUpdate(ContactAssistantUpdate { contact: gym.clone(), name: None, runs_at: None, agent: None, add_addresses: Vec::new(), remove_addresses: Vec::new(), member_names: names })
+        Command::AssistantContactUpdate(ContactAssistantUpdate { contact: gym.clone(), name: None, runs_at: None, agent: None, add_addresses: Vec::new(), remove_addresses: Vec::new(), sms: None, member_names: names })
     };
     let last_summary = |w: &World| latest_audit(w, |e| e.command == "assistant.contact.update").unwrap().summary;
     s.w.ok(s.w.member(), update(vec![named("user_id", "5550002", Some("Kai")), named("handle", "user:4471Ab", Some("Coach")), named("phone", "+15550177", Some("Mum"))]));
@@ -406,6 +409,61 @@ fn a_group_person_named_like_a_role_is_never_kept_as_that_role() {
     s.w.ok(Actor::Hub, said("+15550188", Some("owner"), "grp-2", Some("Quiet"), &[], "send the deposit hotel"));
     assert!(s.w.store.assistant_memory_search(&member, "hotel", &RecallFilter::default(), 20).unwrap().is_empty());
     assert!(contact(&s.w, &quiet).members.iter().any(|m| m.address == "+15550188"));
+}
+
+/// Anyone can send an SMS in someone's name, so one in a group is no one's:
+/// neither remembered as the owner's or a contact's nor queued as proven, nor
+/// joined to what they did send. Once he lets their SMS in, it is theirs.
+#[test]
+fn an_sms_in_a_group_is_never_the_owners_or_a_contacts() {
+    let mut s = setup();
+    let ali = person(&mut s, "Ali", "+15550112", Tier::Trusted);
+    let people = ["+15550177", OWNER_PHONE, "+15550112"];
+    let by_sms = |from: &str, text: &str| match said(from, None, "grp-1", Some("Weekend"), &people, text) {
+        Command::HubChannelReceived(r) => Command::HubChannelReceived(ChannelReceived { transport: Some(Transport::Basic), ..r }),
+        _ => unreachable!(),
+    };
+    // Held before the group was approved, too.
+    s.w.ok(Actor::Hub, by_sms(OWNER_PHONE, "alpha"));
+    let request = request_of(&s.w, "grp-1").id;
+    let weekend = approve(&mut s, &request, Tier::Trusted, None);
+    assert!(!contact(&s.w, &weekend).lets_sms_in());
+    s.w.ok(s.w.member(), name_members(&weekend, &[(OWNER_PHONE, Some("Jordan"))]));
+    s.w.ok(Actor::Hub, by_sms(OWNER_PHONE, "bravo"));
+    s.w.ok(Actor::Hub, said(OWNER_PHONE, None, "grp-1", Some("Weekend"), &people, "charlie"));
+    s.w.ok(Actor::Hub, by_sms(OWNER_PHONE, "delta"));
+    s.w.ok(Actor::Hub, by_sms("+15550112", "echo"));
+    let policy = UnknownPolicy { owner_sms: Some(true), ..UnknownPolicy::default() };
+    s.w.ok(s.w.member(), Command::AssistantPolicySetUnknown(PolicySetUnknown { policy }));
+    s.w.ok(s.w.member(), Command::AssistantContactUpdate(serde_json::from_value(serde_json::json!({ "contact": ali, "sms": true })).unwrap()));
+    s.w.ok(Actor::Hub, by_sms(OWNER_PHONE, "foxtrot"));
+    s.w.ok(Actor::Hub, by_sms("+15550112", "golf"));
+
+    let member = s.w.member();
+    let speaker = |word: &str| s.w.store.assistant_memory_search(&member, word, &RecallFilter::default(), 20).unwrap().into_iter().next().unwrap_or_else(|| panic!("{word}")).speaker;
+    let unproven = format!("group:{OWNER_PHONE} (SMS, unverified)");
+    for (word, kept) in [("alpha", unproven.as_str()), ("bravo", &unproven), ("charlie", "owner"), ("delta", &unproven), ("echo", "group:Ali (SMS, unverified)"), ("foxtrot", "owner"), ("golf", "group:Ali")] {
+        assert_eq!(speaker(word), kept, "{word}");
+    }
+    let queued = conversation(&s.w, &weekend).queued;
+    for (word, marked) in [("alpha", true), ("bravo", true), ("charlie", false), ("delta", true), ("echo", true), ("foxtrot", false), ("golf", false)] {
+        let message = queued.iter().find(|m| m.text.contains(word)).unwrap_or_else(|| panic!("{word}: {queued:?}"));
+        assert_eq!(message.via_unproven, marked, "{word}: {message:?}");
+    }
+    // A name shown with one is not kept as what that person calls themselves.
+    let shown = |name: &str, transport: Transport| match said("+15550177", Some(name), "grp-1", Some("Weekend"), &people, "hi") {
+        Command::HubChannelReceived(r) => Command::HubChannelReceived(ChannelReceived { transport: Some(transport), ..r }),
+        _ => unreachable!(),
+    };
+    s.w.ok(Actor::Hub, shown("Maya", Transport::Rich));
+    s.w.ok(Actor::Hub, shown("Not Maya", Transport::Basic));
+    let group = contact(&s.w, &weekend);
+    assert_eq!(group.member("imessage", &at("+15550177")).unwrap().seen_name.as_deref(), Some("Maya"));
+    // Folded back from a turn it missed, it is no more than it was.
+    let thread = conversation(&s.w, &weekend).id;
+    let folded = SteerFolded { via: Some("imessage".into()), via_from: Some(at(OWNER_PHONE)), via_group: Some("grp-1".into()), via_unproven: true, ..SteerFolded::plain(thread, "hotel".into(), Actor::Outside { name: "Weekend".into() }, Vec::new(), None) };
+    s.w.hub(Command::HubSteerFolded(folded)).unwrap();
+    assert!(conversation(&s.w, &weekend).queued.iter().any(|m| m.text.contains("hotel") && m.via_unproven && !m.text.contains("charlie")));
 }
 
 /// An audited change to a group is undone after its people wrote: someone

@@ -2039,7 +2039,7 @@ mod tests {
         let person = |store: &mut SqliteStore, n: &mut u32, name: &str, number: &str, tier: Tier| -> (ContactId, Thread) {
             sent(store, n, &Actor::Hub, Command::HubChannelReceived(ChannelReceived::text("imessage", phone(number), "hi", 1)), now);
             let request = store.all::<AssistantRequest>().unwrap().into_iter().find(|r| r.from.address == number && r.state == RequestState::Waiting).unwrap().id;
-            let approve = ContactApprove { request, access: AccessChoice::preset(tier), runs_at: Some(RunsAt::Place(place.clone())), name: Some(name.into()), contact: None, confirm_preapproval: false, change_access: false };
+            let approve = ContactApprove { request, access: AccessChoice::preset(tier), runs_at: Some(RunsAt::Place(place.clone())), name: Some(name.into()), contact: None, confirm_preapproval: false, messages: Vec::new(), change_access: false };
             sent(store, n, &me, Command::AssistantContactApprove(approve), now);
             let id = store.all::<Contact>().unwrap().into_iter().find(|c| c.name == name).unwrap().id;
             let row = store.all::<Thread>().unwrap().into_iter().find(|t| t.assistant.as_ref().is_some_and(|tag| tag.contact_id == id) || matches!(&t.origin, ThreadOrigin::Channel { contact, .. } if *contact == id)).unwrap();

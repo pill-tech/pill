@@ -218,6 +218,9 @@ pub const LOCAL_KEY_HOLDS: &[(&str, LocalKeyHold)] = &[
     ("agent_node.attach", LocalKeyHold::DeviceOnly),
     ("assistant.audit.undo", LocalKeyHold::DeviceOnly),
     ("assistant.contact.add_owner_line", LocalKeyHold::DeviceOnly),
+    ("assistant.contact.approve", LocalKeyHold::DeviceOnly),
+    ("assistant.contact.update", LocalKeyHold::DeviceOnly),
+    ("assistant.policy.set_unknown", LocalKeyHold::DeviceOnly),
     ("card.set_public_links", LocalKeyHold::DeviceOnly),
     ("channel.add", LocalKeyHold::DeviceOnly),
     ("channel.pair_start", LocalKeyHold::DeviceOnly),
@@ -401,8 +404,10 @@ pub(crate) fn note_held(ctx: &Ctx, note: Option<&str>) -> R<()> {
 /// Whether `command` could make what someone else sends arrive as the
 /// owner's own word from then on: a handle or an address made his, a line
 /// added, or an existing one moved to another account, sign-in, plugin or
-/// plugin's code, or a past change of either put back. His In-app channel
-/// is none: it takes only what he sends inside Pill.
+/// plugin's code, an SMS, which anyone can send in someone's name, let in as
+/// his or as a contact's who does more than chat, or a past change of any of
+/// it put back. His In-app channel is none: it takes only what he sends
+/// inside Pill.
 fn speaks_for_him(conn: &Connection, command: &Command) -> R<bool> {
     let owners = |contact: &Contact| contact.tier() == Tier::Owner;
     Ok(match command {
@@ -414,9 +419,12 @@ fn speaks_for_him(conn: &Connection, command: &Command) -> R<bool> {
             None => false,
         },
         Command::PluginUpdate(a) => ctx::list::<Channel>(conn, "1", &[])?.iter().any(|row| row.plugin.as_deref() == Some(a.plugin.as_str())),
+        Command::AssistantPolicySetUnknown(a) => super::assistant::policy_lets_sms_in(conn, a)?,
+        Command::AssistantContactApprove(a) => super::assistant::approval_lets_sms_in(conn, a)?,
+        Command::AssistantContactUpdate(a) => super::assistant::update_lets_sms_in(conn, a)?,
         Command::AssistantAuditUndo(a) => match ctx::get::<AuditEntry>(conn, a.entry.as_str())?.and_then(|entry| entry.undo) {
             Some(undo) => {
-                let mut his = false;
+                let mut his = super::assistant::undo_lets_sms_in(conn, &undo)?;
                 for row in &undo.rows {
                     his |= match row.row.kind {
                         RowKind::Channel => true,

@@ -12410,7 +12410,7 @@ mod silent_cut_tests {
             })
             .await
             .unwrap();
-        let approve = ContactApprove { request, access: AccessChoice::preset(Tier::Trusted), runs_at: Some(RunsAt::Place(place)), name: Some("Maya".into()), contact: None, confirm_preapproval: false, change_access: false };
+        let approve = ContactApprove { request, access: AccessChoice::preset(Tier::Trusted), runs_at: Some(RunsAt::Place(place)), name: Some("Maya".into()), contact: None, confirm_preapproval: false, messages: Vec::new(), change_access: false };
         record.apply(Envelope::new("contact-approve", me, Command::AssistantContactApprove(approve))).await.unwrap();
         let talk = record.read(|store| Ok(store.all::<Thread>()?.into_iter().find(Thread::contact_conversation).expect("her conversation").id)).await.unwrap();
         let maya = Actor::Thread { thread: talk.clone() };

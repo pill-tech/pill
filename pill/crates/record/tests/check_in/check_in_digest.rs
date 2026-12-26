@@ -1118,6 +1118,7 @@ fn contacts_conversation(w: &mut World, name: &str, phone: &str) -> ThreadId {
             name: Some(name.into()),
             contact: None,
             confirm_preapproval: false,
+            messages: Vec::new(),
             change_access: false,
         }),
     );

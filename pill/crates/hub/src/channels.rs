@@ -54,7 +54,7 @@ use pill_plugin::rpc::Process;
 use pill_proto::command::{ChannelReceived, Command, HealthChecked, PluginInstall};
 use pill_proto::{
     Address, AssistantAttached, AssistantRequest, AttachmentClass, AttachmentMeta, Channel, ChannelAddress, ChannelRule, Contact, Conversation, EventKind, InboundPart, LineCounted, Needs, Output, Plugin, PluginOffers,
-    PluginPermissions, PluginSource, RequestId, RequestRevealed, RunsAt, Tier, Transport,
+    PluginPermissions, PluginSource, Preapproval, RequestId, RequestRevealed, RunsAt, Tier, Transport, UnknownMode, UnknownPolicy,
 };
 use serde_json::{json, Value};
 
@@ -299,18 +299,22 @@ impl Inner {
         Some(Transcriber { address: account.address, key, model })
     }
 
-    /// A channel's row, the contacts and the channel's rules, as the
-    /// record has them now: read at once, so the gate's view is one.
-    async fn line_and_contacts(&self, channel: &str) -> (Option<Channel>, Vec<Contact>, Vec<ChannelRule>) {
+    /// A channel's row, the contacts, the channel's rules, the new-senders
+    /// policy and who waits pre-approved there, as the record has them now:
+    /// read at once, so the gate's view is one.
+    async fn line_and_contacts(&self, channel: &str) -> (Option<Channel>, Vec<Contact>, Vec<ChannelRule>, UnknownPolicy, Vec<Preapproval>) {
         let name = channel.to_owned();
+        let now = self.clock.now();
         self.record
             .read(move |store| {
                 let line = store.all::<Channel>()?.into_iter().find(|row| row.name == name);
                 let rules = store.all::<ChannelRule>()?.into_iter().filter(|rule| rule.channel == name).collect();
-                Ok((line, store.all::<Contact>()?, rules))
+                let policy = store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)?.map(|workspace| workspace.assistant.unknown);
+                let expected = store.all::<Preapproval>()?.into_iter().filter(|pre| Some(&pre.line) == line.as_ref().map(|line| &line.name) && pre.live(now)).collect();
+                Ok((line, store.all::<Contact>()?, rules, policy.unwrap_or_default(), expected))
             })
             .await
-            .unwrap_or((None, Vec::new(), Vec::new()))
+            .unwrap_or_default()
     }
 
     /// How a line waits: the member's setting, with what its plugin offers.
@@ -326,12 +330,15 @@ impl Inner {
     /// message ([`whose_files`]), wherever their assistant runs. None: its
     /// files stay references (a stranger's, a blocked one's, a group not
     /// approved, a paused line's).
-    fn store_here(&self, received: &ChannelReceived, line: Option<&Channel>, contacts: &[Contact], rules: &[ChannelRule]) -> Option<(PathBuf, Option<RunsAt>, String)> {
+    fn store_here(&self, received: &ChannelReceived, line: Option<&Channel>, contacts: &[Contact], rules: &[ChannelRule], policy: &UnknownPolicy) -> Option<(PathBuf, Option<RunsAt>, String)> {
         // On a self-only line every 1:1 is the member's, even from a scoped
         // id the provider has just given him anew (the record moves his
         // address there as it takes the message).
         let self_only = self.host().and_then(|host| host.manifest(&received.channel)).is_some_and(|manifest| manifest.capabilities.reaches() == pill_plugin::manifest::Audience::SelfOnly);
         let (runs_at, owner) = whose_files(received, line?, contacts, rules, self_only)?;
+        if !self_only && held_as_sms(received, contacts, &owner, policy) {
+            return None;
+        }
         Some((self.stores.uploads.clone(), runs_at, owner))
     }
 
@@ -449,9 +456,6 @@ impl Inner {
         }
         let voice_notes: HashSet<String> = received.parts.iter().filter(|part| part.kind == PartKind::VoiceNote).filter_map(|part| part.media_ref.clone()).collect();
         let base = channel_received(&channel, &received);
-        if let Some(transport) = base.transport {
-            locked(&self.transports).insert(crate::debounce::conversation_key(&channel, &base), transport);
-        }
         if let Conversation::Group { key, participants, .. } = &base.conversation {
             let seen: Vec<Target> = participants.iter().filter_map(target_of).collect();
             if !seen.is_empty() {
@@ -463,9 +467,22 @@ impl Inner {
             Some(id) => id,
             None => self.id("channel", &channel),
         };
-        let (line, contacts, rules) = self.line_and_contacts(&channel).await;
+        let (line, contacts, rules, policy, expected) = self.line_and_contacts(&channel).await;
         let timing = self.timing(&channel, line.as_ref());
-        let here = if base.event == pill_proto::InboundEvent::Message && !base.parts.is_empty() { self.store_here(&base, line.as_ref(), &contacts, &rules) } else { None };
+        if let Some(transport) = base.transport {
+            let self_only = self.host().and_then(|host| host.manifest(&channel)).is_some_and(|manifest| manifest.capabilities.reaches() == pill_plugin::manifest::Audience::SelfOnly);
+            let key = crate::debounce::conversation_key(&channel, &base);
+            match tells_transport(&base, line.as_ref(), &contacts, &policy, self_only, preapproved(&base, &expected)) {
+                Tells::Now => {
+                    locked(&self.transports).insert(key, transport);
+                }
+                Tells::IfUnknown => {
+                    locked(&self.transports).entry(key).or_insert(transport);
+                }
+                Tells::Nothing => {}
+            }
+        }
+        let here = if base.event == pill_proto::InboundEvent::Message && !base.parts.is_empty() { self.store_here(&base, line.as_ref(), &contacts, &rules, &policy) } else { None };
         let Some((root, runs_at, owner)) = here else {
             self.engine.push(&channel, timing, Pending { id, received: base }).await;
             return;
@@ -786,6 +803,76 @@ fn rule_blocks(rules: &[ChannelRule], channel: &str, received: &ChannelReceived,
 /// otherwise is held as a stranger's there and never fetched as his here.
 fn same_address(a: &ChannelAddress, b: &ChannelAddress) -> bool {
     a.kind == b.kind && a.address.trim() == b.address.trim()
+}
+
+/// Whether the record holds what came 1:1 in the name of `owner` as an SMS
+/// that proves no sender.
+fn held_as_sms(received: &ChannelReceived, contacts: &[Contact], owner: &str, policy: &UnknownPolicy) -> bool {
+    matches!(received.conversation, Conversation::Direct)
+        && !match contacts.iter().find(|contact| contact.id.as_str() == owner) {
+            Some(contact) => policy.proves(contact, received.transport),
+            None => policy.proves_owner(received.transport),
+        }
+}
+
+/// What an event says of how its conversation travels, which decides what is
+/// sent back there (typing, reactions and which files).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tells {
+    /// It travels as this did.
+    Now,
+    /// So it does while nothing else is known of it.
+    IfUnknown,
+    /// Nothing: no one there is heard by it.
+    Nothing,
+}
+
+/// Whether whoever wrote 1:1 was pre-approved on the line, by the address or
+/// the `@username` they write from: never dropped as a stranger.
+fn preapproved(received: &ChannelReceived, expected: &[Preapproval]) -> bool {
+    let plain = |name: &str| name.trim().trim_start_matches('@').to_ascii_lowercase();
+    expected.iter().filter_map(|pre| pre.handle.as_ref()).any(|handle| {
+        pill_proto::same_handle_text(&handle.address, &received.from.address) || received.from_handle.as_deref().is_some_and(|from| plain(from) == plain(&handle.address))
+    })
+}
+
+/// What an event says of how its conversation travels. Anyone can send an SMS
+/// in someone's name, so one the record holds or drops (`reduce::assistant::
+/// gate`) never changes what is known of the real sender's conversation, and
+/// one from a stranger or in a group never changes what was known already.
+fn tells_transport(received: &ChannelReceived, line: Option<&Channel>, contacts: &[Contact], policy: &UnknownPolicy, self_only: bool, preapproved: bool) -> Tells {
+    let Some(line) = line.filter(|line| !line.line.paused) else { return Tells::Nothing };
+    let name = line.name.as_str();
+    let at = |address: &ChannelAddress| contacts.iter().find(|contact| contact.addresses.iter().any(|at| address_is(at, name, address)));
+    let unsure = match received.transport {
+        Some(Transport::Basic) => Tells::IfUnknown,
+        _ => Tells::Now,
+    };
+    let ignores = line.line.unknown.unwrap_or(policy.mode) == UnknownMode::Ignore;
+    let known = match &received.conversation {
+        Conversation::Group { key, .. } => {
+            let known = at(&ChannelAddress { kind: "group_id".into(), address: key.clone() });
+            return match known {
+                _ if line.setting_up => Tells::Nothing,
+                Some(group) if group.tier() == Tier::Blocked => Tells::Nothing,
+                None if ignores => Tells::Nothing,
+                _ => unsure,
+            };
+        }
+        Conversation::Direct if self_only => return Tells::Now,
+        Conversation::Direct => at(&received.from).or_else(|| contacts.iter().find(|contact| contact.agent_at(name, &received.from))),
+    };
+    let his = line.member_address.as_ref().is_some_and(|member| same_address(member, &received.from)) || known.is_some_and(|contact| contact.tier() == Tier::Owner);
+    match known {
+        _ if his && policy.proves_owner(received.transport) => Tells::Now,
+        _ if his || line.setting_up => Tells::Nothing,
+        // One who only chats is heard by SMS too, though it proves nothing.
+        Some(contact) if contact.tier() == Tier::ReadOnly && !contact.lets_sms_in() => unsure,
+        Some(contact) if contact.tier() != Tier::Blocked && policy.proves(contact, received.transport) => Tells::Now,
+        Some(_) => Tells::Nothing,
+        None if ignores && !preapproved => Tells::Nothing,
+        None => unsure,
+    }
 }
 
 /// Where a message's files are kept and whose they are, as the record's
@@ -3647,5 +3734,81 @@ mod whose_files_tests {
         assert_eq!(whose_files(&direct("+15550000002"), &line, &[you], &[], false), Some((None, crate::attachments::OWNER.to_owned())), "You are never quiet");
         // A Fine-tuned contact with no capabilities set says no auto-reply.
         assert!(!pill_proto::Capabilities::default().auto_reply);
+    }
+
+    /// Anyone can send an SMS in someone's name: one held or dropped never
+    /// turns off typing, reactions and files in the conversation its number
+    /// has, and one from a stranger or in a group only says what was unknown.
+    #[test]
+    fn an_sms_that_proves_no_sender_changes_nothing_of_how_a_conversation_travels() {
+        let by = |transport: Transport, received: ChannelReceived| ChannelReceived { transport: Some(transport), ..received };
+        let eve = |tier: Tier, sms: bool| {
+            let mut c = person("ctc_01JD00000000000000000000E1", "Eve", at(Some("phone"), "+15550000003"), tier, None);
+            c.access.as_mut().unwrap().sms = sms;
+            c
+        };
+        let family = |tier: Tier| person("ctc_01JD00000000000000000000G1", "Fam", at(Some("group_id"), GROUP_KEY), tier, None);
+        let (off, on) = (UnknownPolicy::default(), UnknownPolicy { owner_sms: Some(true), ..UnknownPolicy::default() });
+        let ignores = UnknownPolicy { mode: UnknownMode::Ignore, ..UnknownPolicy::default() };
+        let open = line_row(json!({}));
+        let tells = |received: &ChannelReceived, line: &Channel, contacts: &[Contact], policy: &UnknownPolicy| tells_transport(received, Some(line), contacts, policy, false, false);
+        let (his, hers, group) = (direct("+15550000001"), direct("+15550000003"), in_group("+15550000001", GROUP_KEY));
+        let known = |tier: Tier, sms: bool| vec![eve(tier, sms)];
+        for (what, received, contacts, policy, sms, rich) in [
+            ("his", &his, vec![], &off, Tells::Nothing, Tells::Now),
+            ("his, let in", &his, vec![], &on, Tells::Now, Tells::Now),
+            ("a contact's", &hers, known(Tier::Trusted, false), &off, Tells::Nothing, Tells::Now),
+            ("a contact's, let in", &hers, known(Tier::Trusted, true), &off, Tells::Now, Tells::Now),
+            ("one who only chats", &hers, known(Tier::ReadOnly, false), &off, Tells::IfUnknown, Tells::Now),
+            ("a blocked one's", &hers, known(Tier::Blocked, true), &off, Tells::Nothing, Tells::Nothing),
+            ("a stranger's", &hers, vec![], &off, Tells::IfUnknown, Tells::Now),
+            ("a stranger's, ignored", &hers, vec![], &ignores, Tells::Nothing, Tells::Nothing),
+            ("a group's", &group, vec![family(Tier::Trusted)], &off, Tells::IfUnknown, Tells::Now),
+            ("a blocked group's", &group, vec![family(Tier::Blocked)], &off, Tells::Nothing, Tells::Nothing),
+        ] {
+            assert_eq!(tells(&by(Transport::Basic, received.clone()), &open, &contacts, policy), sms, "{what}, by SMS");
+            assert_eq!(tells(&by(Transport::Rich, received.clone()), &open, &contacts, policy), rich, "{what}, by iMessage");
+        }
+        // A line paused, or still set up, hears no one but him, and that proven.
+        let rich = |received: &ChannelReceived| by(Transport::Rich, received.clone());
+        let paused = line_row(json!({ "line": { "paused": true } }));
+        assert_eq!(tells(&rich(&his), &paused, &[], &off), Tells::Nothing);
+        let setting_up = line_row(json!({ "setting_up": true }));
+        assert_eq!(tells(&rich(&his), &setting_up, &[], &off), Tells::Now);
+        for received in [by(Transport::Basic, his.clone()), rich(&hers), rich(&group)] {
+            assert_eq!(tells(&received, &setting_up, &known(Tier::Trusted, true), &off), Tells::Nothing);
+        }
+        assert_eq!(tells_transport(&rich(&his), None, &[], &off, false, false), Tells::Nothing);
+        assert_eq!(tells_transport(&by(Transport::Basic, hers.clone()), Some(&open), &[], &off, true, false), Tells::Now, "his own line alone");
+        // Someone pre-approved is heard, or held, where strangers are ignored.
+        let handle = |address: &str| -> Vec<Preapproval> {
+            vec![serde_json::from_value(json!({ "id": "apv_01JD00000000000000000000A1", "line": "Line", "handle": { "kind": "phone", "address": address }, "tier": "trusted", "caps": pill_proto::Capabilities::preset(Tier::Trusted), "runs_at": "place:plc_01JD00000000000000000000P1", "state": "waiting", "at": 1, "rev": 1, "created_rev": 1 })).unwrap()]
+        };
+        assert!(preapproved(&hers, &handle("+1 555 000 0003")) && !preapproved(&hers, &handle("+15550000004")) && !preapproved(&hers, &[]));
+        for (transport, told) in [(Transport::Basic, Tells::IfUnknown), (Transport::Rich, Tells::Now)] {
+            assert_eq!(tells_transport(&by(transport, hers.clone()), Some(&open), &[], &ignores, false, true), told, "{transport:?}");
+        }
+    }
+
+    #[test]
+    fn an_sms_that_proves_no_sender_is_held() {
+        let known = |tier: Tier, sms: bool| {
+            let mut c = person("ctc_01JD00000000000000000000E1", "Eve", at(Some("phone"), "+15550000003"), tier, None);
+            c.access.as_mut().unwrap().sms = sms;
+            c
+        };
+        let (off, on) = (UnknownPolicy::default(), UnknownPolicy { owner_sms: Some(true), ..UnknownPolicy::default() });
+        let by = |transport: Transport, received: ChannelReceived| ChannelReceived { transport: Some(transport), ..received };
+        let sms = by(Transport::Basic, direct("+15550000003"));
+        for (tier, let_in, held) in [(Tier::Trusted, false, true), (Tier::Trusted, true, false), (Tier::Custom, false, true), (Tier::ReadOnly, false, false)] {
+            let eve = known(tier, let_in);
+            assert_eq!(held_as_sms(&sms, std::slice::from_ref(&eve), eve.id.as_str(), &off), held, "{tier:?}, let in {let_in}");
+        }
+        let owner = crate::attachments::OWNER;
+        assert!(held_as_sms(&sms, &[], owner, &off) && !held_as_sms(&sms, &[], owner, &on));
+        let eve = [known(Tier::Trusted, false)];
+        for heard in [by(Transport::Rich, direct("+15550000003")), direct("+15550000003"), by(Transport::Basic, in_group("+15550000003", GROUP_KEY))] {
+            assert!(!held_as_sms(&heard, &eve, eve[0].id.as_str(), &off), "{:?}", heard.transport);
+        }
     }
 }
