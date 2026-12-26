@@ -2008,6 +2008,27 @@ mod tests {
         assert!(job_providers(&[], &JobSandbox::default()).unwrap_err().contains("no sandbox provider is set up"));
     }
 
+    /// A size asked by either name of the standard one, or by numbers,
+    /// leaves every heavy-job provider that has it to overflow to.
+    #[test]
+    fn a_sized_job_may_overflow_to_a_provider_that_names_its_sizes_otherwise() {
+        use crate::places::{SandboxResources, SandboxSizeSpec};
+        let sizes = [("small", 2, 4), ("medium", 4, 8), ("large", 8, 16), ("xlarge", 16, 32)].map(|(n, c, r)| SandboxSizeSpec::new(n, c, r)).to_vec();
+        let mut own = provider(A, "Custom Heavy", true);
+        own.resources = SandboxResources { sizes, default_vcpu: Some(4), default_ram_gb: Some(8), max_vcpu: Some(16), max_ram_gb: Some(32), ..Default::default() };
+        own.sizing.max_size = Some("xlarge".into());
+        let standard = SandboxProvider { kind: SandboxKind::Integrated, plugin: "boat.dev".into(), ..provider(B, "boat.dev", true) };
+        let mut boat = standard.clone();
+        boat.sizing.max_size = Some("xlarge".into());
+        let takes = |boat: &SandboxProvider, asked: &JobSandbox| job_providers_for(&[own.clone(), boat.clone()], asked, None).unwrap().into_iter().map(|p| p.name.clone()).collect::<Vec<_>>();
+        let twelve = JobSandbox { vcpu: Some(12), ram_gb: Some(24), ..JobSandbox::default() };
+        for asked in [JobSandbox { size: Some("medium".into()), ..JobSandbox::default() }, JobSandbox { size: Some("default".into()), ..JobSandbox::default() }, twelve.clone()] {
+            assert_eq!(takes(&boat, &asked), ["Custom Heavy", "boat.dev"], "{asked:?}");
+        }
+        // Past boat.dev's ceiling (its standard 4c/8G): passed over.
+        assert_eq!(takes(&standard, &twelve), ["Custom Heavy"]);
+    }
+
     #[test]
     fn a_sandboxes_list_with_no_provider_lists_the_workspaces_default() {
         use crate::targets::ExecTarget;

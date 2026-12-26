@@ -8584,6 +8584,27 @@ mod tests {
         assert!(!run.create_args().unwrap().join(" ").contains("--size"), "unsized: none asked");
     }
 
+    /// What a job asks of boat.dev, sized by its own names alone, is a
+    /// `--size` its plugin takes: never `medium`, `--vcpu` or `--ram-gb`.
+    #[test]
+    fn a_boat_job_is_made_at_a_size_boat_names() {
+        let mut boat = SandboxProvider { kind: SandboxKind::Integrated, plugin: "boat.dev".into(), ..mock_provider(Path::new("boat.dev")) };
+        boat.resources = Default::default();
+        boat.sizing.max_size = Some("xlarge".into());
+        let medium = pill_proto::JobSandbox { size: Some("medium".into()), ..Default::default() };
+        let twelve = pill_proto::JobSandbox { vcpu: Some(12), ram_gb: Some(24), ..Default::default() };
+        for (asked, size) in [(medium, "default"), (twelve, "xlarge")] {
+            let shape = boat.check_job_request(&asked).unwrap();
+            let mut run = job_run(Path::new("/opt/pill-sandbox-boat"), "true", asked);
+            // As boat.dev's plugin says it.
+            run.create = ["project", "ttl", "from", "inbound", "isolated", "size", "job", "ephemeral"].map(String::from).to_vec();
+            run.shape = shape;
+            let args = run.create_args().unwrap();
+            assert!(args.windows(2).any(|w| w == ["--size", size]), "{args:?}");
+            assert!(!args.iter().any(|a| a == "--vcpu" || a == "--ram-gb"), "{args:?}");
+        }
+    }
+
     /// A macOS job is made with `--os macos`, only by a plugin that takes
     /// `os`: one that does not is refused (so another is tried), never
     /// given a Linux sandbox. A Linux job never says `--os`; a thread's
