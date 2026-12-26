@@ -11,6 +11,9 @@ export interface StageSpec {
   combo: Combo;
   harness: HarnessId | null;
   theme: "dark" | "light";
+  /** The page's palette, named (`appearance/active.ts`), and the stage and ring it gives a Pal; null, Pill Default's. */
+  tone?: string;
+  tones?: { stage: { dark: string; light: string }; ring: { dark: string; light: string } } | null;
   /** The pal's height, in CSS pixels: its width and cut follow (cut.ts). */
   size: number;
   dpr: number;

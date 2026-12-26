@@ -27,6 +27,7 @@
 
 import type { PlatformKind } from "../platform/types";
 import { POP_PARALLAX, cancelSpatialTransitions, clearSwipeBackCommit, markSwipeBackCommitted } from "./spatialTransition";
+import { lessMotion } from "../appearance/motion";
 
 /** How near the left edge a swipe may begin. */
 export const EDGE_PX = 40;
@@ -218,11 +219,7 @@ function safely(read: () => boolean): boolean {
 
 /** Whether the page asks for less motion. */
 function reducedMotion(view: Pick<Window, "matchMedia"> | null | undefined): boolean {
-  try {
-    return !!view?.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-  } catch {
-    return false;
-  }
+  return !!view && lessMotion(view);
 }
 
 /** Whether the page reads right to left. */

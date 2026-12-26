@@ -3,24 +3,30 @@
 // what they come to once drawn, and scrolling up through a long thread draws them with little to take up. Erring a
 // little tall: what the spacer is short of is taken from it, what it has over is given back once the scroll rests.
 
+import { fontPx, linePx } from "../appearance/typeScale";
+import { metrics } from "../appearance/metrics";
 import type { Block, Turn } from "./blocks";
 
-/** What one turn adds to the list beyond its own box (the grid's gap and a turn's margin: virtual.ts `BETWEEN`). */
-const BETWEEN = 20;
 /** Between two blocks of a reply (board 9a `.ag` gap). */
 const GAP = 12;
-/** Reading words: a line's height, and the width of a character on average (px; `--t-read`, 14/22 to 15/24). */
+/**
+ * Reading words: a line's height, and the width of a character on average (px; `--t-read`, 14/22 to 15/24), at the
+ * member's reading size.
+ */
 const LINE = 23;
 const CHAR = 7.4;
 /** Code, output: a line's height (never wrapped: a long one scrolls sideways), and a block's padding. */
 const CODE_LINE = 20;
+/** A row of the interface's own (a folded run of work, a line of a system turn), at the member's text size. */
+const scaled = (px: number): number => px * (linePx(20, metrics().text) / 20);
+const lineNow = (): number => LINE * (linePx(24, metrics().read) / 24);
+const charNow = (): number => CHAR * (fontPx(15, metrics().read) / 15);
+const codeLineNow = (): number => CODE_LINE * (linePx(20, metrics().mono) / 20);
 const CODE_PAD = 24;
 /** The pane's padding and scrollbar beside the turns (px), and its width before it is laid out. */
 const PANE_PAD = 24;
 const WIDTH = 720;
-/** A message's bubble: at most this wide, its share of the pane, and its padding. */
-const ME_MAX = 560;
-const ME_SHARE = 0.88;
+/** A message's bubble: its padding. How wide it may be goes with the reading width (`metrics().bubble`). */
 const ME_PAD_X = 32;
 const ME_PAD_Y = 24;
 /** A file sent with a message, as its chip or picture is drawn. */
@@ -34,14 +40,15 @@ const READ_MAX = 40_000;
 
 /** How tall `text` is drawn as markdown `width` wide (px). */
 export function textHeight(text: string, width: number): number {
-  const cols = Math.max(16, Math.floor(Math.max(1, width) / CHAR));
+  const [line, codeLine] = [lineNow(), codeLineNow()];
+  const cols = Math.max(16, Math.floor(Math.max(1, width) / charNow()));
   const cut = text.length > READ_MAX ? text.slice(0, READ_MAX) : text;
   let h = 0;
   let code = false;
   let gap = false;
   for (const raw of cut.split("\n")) {
-    const line = raw.trimEnd();
-    if (/^\s*(```|~~~)/.test(line)) {
+    const words = raw.trimEnd();
+    if (/^\s*(```|~~~)/.test(words)) {
       // A fence: its padding and the gap before it once, on the way in.
       if (!code) h += CODE_PAD + (h > 0 ? GAP : 0);
       code = !code;
@@ -49,21 +56,21 @@ export function textHeight(text: string, width: number): number {
       continue;
     }
     if (code) {
-      h += CODE_LINE;
+      h += codeLine;
       continue;
     }
-    if (line.trim() === "") {
+    if (words.trim() === "") {
       gap = h > 0;
       continue;
     }
     if (gap) h += GAP;
     gap = false;
-    if (/^\s*#{1,6}\s/.test(line)) h += 30;
-    else if (/^\s*\|/.test(line)) h += /^\s*\|[\s:|-]+\|?\s*$/.test(line) ? 0 : 36;
-    else h += Math.max(1, Math.ceil(line.length / cols)) * LINE;
+    if (/^\s*#{1,6}\s/.test(words)) h += (30 / LINE) * line;
+    else if (/^\s*\|/.test(words)) h += /^\s*\|[\s:|-]+\|?\s*$/.test(words) ? 0 : 36 - LINE + line;
+    else h += Math.max(1, Math.ceil(words.length / cols)) * line;
   }
   if (text.length > cut.length && cut.length > 0) h *= text.length / cut.length;
-  return Math.max(LINE, h);
+  return Math.max(line, h);
 }
 
 /** How tall one block of a reply is drawn `width` wide (px). */
@@ -73,27 +80,27 @@ function blockHeight(b: Block, width: number): number {
       return textHeight(b.text, width);
     case "work":
       // A run of work folds into one row; opened, a row an item.
-      return b.open ? 36 + Math.min(b.items.length, 40) * 28 : 36;
+      return scaled(b.open ? 36 + Math.min(b.items.length, 40) * 28 : 36);
     case "agent":
-      return 104;
+      return scaled(104);
     case "ask":
-      return 180;
+      return scaled(180);
     case "changes":
-      return 76;
+      return scaled(76);
     case "note":
     case "compaction":
-      return 36;
+      return scaled(36);
     case "helper":
-      return 56;
+      return scaled(56);
     case "background":
     case "discussion":
-      return 30;
+      return scaled(30);
     case "integration_suggest":
     case "integration_request":
-      return 160;
+      return scaled(160);
     default:
       // A question between threads, its answer, a second opinion: a card.
-      return 140;
+      return scaled(140);
   }
 }
 
@@ -103,7 +110,7 @@ export function turnHeight(turn: Turn, width: number): number {
   let h: number;
   switch (turn.kind) {
     case "me": {
-      const inner = Math.min(ME_MAX, w * ME_SHARE) - ME_PAD_X;
+      const inner = Math.min(metrics().bubble.most, w * metrics().bubble.share) - ME_PAD_X;
       const text = turn.text.trim() ? textHeight(turn.text, inner) : 0;
       const files = Math.min(turn.files?.length ?? 0, 6) * FILE;
       h = text || files ? text + files + ME_PAD_Y : 0;
@@ -125,7 +132,7 @@ export function turnHeight(turn: Turn, width: number): number {
     default:
       h = 60;
   }
-  return Math.round(h * OVER) + BETWEEN;
+  return Math.round(h * OVER) + metrics().gap;
 }
 
 /** What a turn holds, as far as its height goes: the same turn drawn the same way is not guessed again. */
@@ -148,16 +155,18 @@ function shape(turn: Turn): string {
  * thousands above the screen are not worked out again for it.
  */
 export function turnEstimator(): (turn: Turn, width: number) => number {
-  const known = new Map<string, { shape: string; width: number; h: number }>();
+  const known = new Map<string, { shape: string; width: number; at: number; h: number }>();
   return (turn, at) => {
     // In steps of 16px (as the list asks, virtual.ts `estimateWidth`): a pane resized a pixel at a time works out no turn
     // again until it crossed one.
     const width = at > 0 ? Math.max(STEP, Math.round(at / STEP) * STEP) : at;
     const s = shape(turn);
     const was = known.get(turn.key);
-    if (was && was.width === width && was.shape === s) return was.h;
+    // Worked out at another size or width of the page: worked out again.
+    const { revision } = metrics();
+    if (was && was.width === width && was.at === revision && was.shape === s) return was.h;
     const h = turnHeight(turn, width);
-    known.set(turn.key, { shape: s, width, h });
+    known.set(turn.key, { shape: s, width, at: revision, h });
     return h;
   };
 }

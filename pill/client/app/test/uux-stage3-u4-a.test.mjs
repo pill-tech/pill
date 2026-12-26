@@ -273,7 +273,8 @@ test("Channels and routines on the Channels tab: the list's two groups and their
 });
 
 test("the page is one 760px reading column, centred beside the list", () => {
-  assert.match(source("design/assistant.css"), /\.asx \.adp>:not\(\.as-welcome\)\{width:100%;max-width:var\(--u-read,760px\);margin-inline:auto/);
+  assert.match(source("design/assistant.css"), /\.asx \.adp>:not\(\.as-welcome\)\{width:100%;max-width:var\(--u-read-col,760px\);margin-inline:auto/);
+  assert.match(source("appearance/appearance.css"), /:root \{[^}]*--u-read-col: var\(--u-read\);/, "760px until the member chooses another reading width");
 });
 
 // ------------------------------------------------------------ Step 4 fix round (Review 1 #10686)

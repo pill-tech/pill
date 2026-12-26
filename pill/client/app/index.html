@@ -11,6 +11,12 @@
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="manifest" href="/site.webmanifest" />
     <meta name="theme-color" content="#121311" />
+    <!-- Two things before anything else, and never inline (script-src 'self'). The member's own look (mode, palette, size),
+         here in the head: a script in the body holds the parser but not a frame of what stands above it, so a reload
+         showed Pill Default first. And the guard: until main.tsx runs, an error that would leave "Connecting…" up for good
+         says "Pill couldn't start" with a Reload instead, as main.tsx's bootFailed does. Keep it parser-blocking (no
+         defer, no async) and above every sheet and module: nothing is painted, and no module runs, until it has. -->
+    <script src="/boot-guard.js"></script>
     <link rel="preload" href="/fonts/InstrumentSans-latin.woff2" as="font" type="font/woff2" crossorigin />
     <!-- Declared here, not in the bundle's stylesheet: Chrome keeps a stylesheet parsed across a reload, with the font
          it fetched, so a face declared there never asks the new page's preload for it and Chrome warns it went unused. -->
@@ -37,16 +43,12 @@
       html[data-mode=paper] .boot{color:#5A5C54}
       html[data-mode=paper] .boot i{background:#D6D6D0}
       html[data-mode=paper] .boot i::after{background:#5A5C54}
-      @media (prefers-reduced-motion:reduce){.boot i,.boot b{animation-duration:.01ms}.boot i::after{width:100%;opacity:.35;animation:none}}
+      @media (prefers-reduced-motion:reduce){html:not([data-u-motion=full]) :is(.boot i,.boot b){animation-duration:.01ms}html:not([data-u-motion=full]) .boot i::after{width:100%;opacity:.35;animation:none}}
+      html[data-u-motion=reduced] :is(.boot i,.boot b){animation-duration:.01ms}html[data-u-motion=reduced] .boot i::after{width:100%;opacity:.35;animation:none}
     </style>
   </head>
   <body>
     <div id="root"><div class="boot" role="status"><i></i><b>Connecting…</b></div></div>
-    <!-- Before the app's module, and never inline (script-src 'self'): until main.tsx runs, an error that would leave
-         "Connecting…" up for good says "Pill couldn't start" with a Reload instead, as main.tsx's bootFailed does.
-         Keep it parser-blocking (no defer, no async): the build moves the app's module script into the head, and
-         only a classic script that blocks the parser is sure to run before that deferred module does. -->
-    <script src="/boot-guard.js"></script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

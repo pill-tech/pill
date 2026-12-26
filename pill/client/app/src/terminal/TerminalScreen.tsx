@@ -42,6 +42,8 @@ import { fontStep, keepFontPct, keptFontPct } from "./theme";
 import { withModifiers } from "./input";
 import { terminals } from "./live";
 import "../design/terminal.css";
+import { scalesOf } from "../appearance/device";
+import { deviceInForce } from "../appearance/store";
 
 /** Where a new terminal can start: a machine, an Agent-Managed cloud node, or a sandbox, online now. */
 export interface Target {
@@ -320,11 +322,14 @@ export function TerminalScreen(): JSX.Element {
     go(addressKey(t));
   };
 
-  const [fontPct, setFontPct] = createSignal(keptFontPct(), { ownedWrite: true });
+  // Its own zoom, or the code size it follows until it has one.
+  const [ownPct, setOwnPct] = createSignal(keptFontPct(), { ownedWrite: true });
+  const codePct = () => Math.round(scalesOf(deviceInForce()).mono * 100);
+  const fontPct = () => ownPct() ?? codePct();
   const font = (dir: 1 | -1 | 0) => {
-    const v = dir === 0 ? 100 : fontStep(fontPct(), dir);
-    setFontPct(v);
-    keepFontPct(v);
+    const v = dir === 0 ? null : fontStep(fontPct(), dir);
+    setOwnPct(v);
+    keepFontPct(v, codePct());
   };
 
   const apis = createSlots<ViewApi>();

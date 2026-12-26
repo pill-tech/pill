@@ -36,8 +36,10 @@ import type { Pane } from "./pane";
 import { NODE_TOO_OLD, REMOTE_OFF, isGone, reasonOf, wordOf } from "./reasons";
 import { Replay } from "./replay";
 import { patchSession, putSession } from "./sessions";
-import { FONT_BASE_PX, TERM_FONT, termColors, termGround } from "./theme";
+import { findColors, termColors, termFont, termGround, termPx } from "./theme";
 import { terminals } from "./live";
+import { paletteKey, terminalPalette } from "../appearance/active";
+import { prefsInForce } from "../appearance/store";
 
 /** How long a pane's size is still before it is fitted and sent. */
 export const RESIZE_MS = 100;
@@ -167,15 +169,26 @@ export function TerminalView(props: {
     fitTimer = setTimeout(() => ((fitTimer = undefined), fitNow()), RESIZE_MS);
   };
 
+  // Fitted once the typeface has loaded: measured before, its cells would be the fallback's.
+  const takeFont = () => {
+    const family = termFont();
+    void document.fonts?.load?.(`${termPx(100)}px ${family.split(",")[0]}`).then(() => {
+      if (!term || termFont() !== family) return;
+      // Measured again: xterm.js passes over an option set to what it already is, so it is set away and back.
+      term.options.fontFamily = "monospace";
+      term.options.fontFamily = family;
+      fitNow();
+    }, () => undefined);
+  };
+
   // Find marks the match it is on with the selection, which xterm.js paints over the match's own colour; the keyboard is
   // in the find bar then, so it is the unfocused selection's colour that shows. Blue while finding, or it reads as any
   // other match.
   let finding = false;
-  const findBlue = () => (props.mode === "ink" ? "#7FAEDB" : "#2B5986");
   const colors = (): ITheme => {
-    const t = termColors(props.mode, !props.active);
+    const t = termColors(props.mode, !props.active, terminalPalette());
     // Ended, nothing is typed into it: no cursor waits there.
-    return { ...t, ...(finding ? { selectionInactiveBackground: findBlue() } : {}), ...(pane().exited ? { cursor: t.background } : {}) };
+    return { ...t, ...(finding ? { selectionInactiveBackground: findColors(props.mode, terminalPalette()).active } : {}), ...(pane().exited ? { cursor: t.background } : {}) };
   };
   const markFinding = (on: boolean) => {
     if (finding === on || !term) return;
@@ -188,14 +201,15 @@ export function TerminalView(props: {
     find(q, opts, back) {
       if (!search) return;
       markFinding(!!q);
+      const marks = findColors(props.mode, terminalPalette());
       const o = {
         caseSensitive: opts.caseSensitive,
         regex: opts.regex,
         decorations: {
-          matchBackground: props.mode === "ink" ? "#3A3C36" : "#D6D6D0",
-          activeMatchBackground: findBlue(),
-          matchOverviewRuler: "#9FA197",
-          activeMatchColorOverviewRuler: "#7FAEDB",
+          matchBackground: marks.match,
+          activeMatchBackground: marks.active,
+          matchOverviewRuler: marks.lane,
+          activeMatchColorOverviewRuler: marks.activeLane,
         },
       };
       if (!q) return search.clearDecorations();
@@ -222,8 +236,8 @@ export function TerminalView(props: {
     if (!host) return;
     const t = new Terminal({
       allowProposedApi: true,
-      fontFamily: TERM_FONT,
-      fontSize: Math.round((FONT_BASE_PX * untrack(() => props.fontPct)) / 100),
+      fontFamily: termFont(),
+      fontSize: termPx(untrack(() => props.fontPct)),
       lineHeight: 1.2,
       letterSpacing: 0,
       cursorBlink: true,
@@ -385,14 +399,7 @@ export function TerminalView(props: {
 
     const ro = new ResizeObserver(() => fitSoon());
     ro.observe(host);
-    // Fitted once the brand's mono has loaded: measured before, its cells would be the fallback's.
-    void document.fonts?.load?.(`${FONT_BASE_PX}px "JetBrains Mono"`).then(() => {
-      if (!term) return;
-      // Measured again: xterm.js passes over an option set to what it already is, so it is set away and back.
-      t.options.fontFamily = "monospace";
-      t.options.fontFamily = TERM_FONT;
-      fitNow();
-    });
+    takeFont();
     fitNow();
     props.onApi?.(api, true);
     // The tests' window on what it shows, whichever renderer drew it (`__PILL_TEST__` alone): its lines, and the ANSI
@@ -482,7 +489,7 @@ export function TerminalView(props: {
 
   // The page's mode, the pane the keyboard is in, whether it ended, and the member's type size, as they change.
   createEffect(
-    () => `${props.mode} ${props.active} ${!!pane().exited}`,
+    () => `${props.mode} ${props.active} ${!!pane().exited} ${terminalPalette().id} ${paletteKey()}`,
     () => {
       if (term) term.options.theme = untrack(colors);
     },
@@ -501,9 +508,15 @@ export function TerminalView(props: {
     () => props.fontPct,
     (pct) => {
       if (!term) return;
-      term.options.fontSize = Math.round((FONT_BASE_PX * pct) / 100);
+      term.options.fontSize = termPx(pct);
       fitSoon();
     },
+  );
+  // Another typeface for code: its cells may be another width (the system's own is).
+  createEffect(
+    () => prefsInForce().code_font,
+    () => takeFont(),
+    { defer: true },
   );
   createEffect(
     () => props.active,
@@ -530,7 +543,7 @@ export function TerminalView(props: {
   return (
     <div
       class="tm-view"
-      style={{ "--tm-ground": termGround(props.mode, !props.active) }}
+      style={{ "--tm-ground": termGround(props.mode, !props.active, terminalPalette()) }}
       data-active={props.active ? "" : undefined}
       data-node={node}
       data-terminal={id}

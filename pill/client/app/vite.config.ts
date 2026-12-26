@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import { brotliCompress, constants as zlib } from "node:zlib";
 import { defineConfig, searchForWorkspaceRoot } from "vite";
 import type { Plugin } from "vite";
+import { pillAppearance } from "./tools/postcss-appearance.mjs";
 
 /** What a build says it was built from: a full commit, and whether `pill/client` or `pill/docs` differed from it. */
 export type Stamp = { commit: string | null; dirty: boolean | null };
@@ -247,6 +248,8 @@ export default defineConfig({
   resolve: { alias: SYNC_ALIAS },
   optimizeDeps: { exclude: ["@ui-sdk/core"] },
   worker: { format: "es" },
+  // The app's sheets follow the member's text size and motion (wiki design/appearance-and-theming): said once, there.
+  css: { postcss: { plugins: [pillAppearance()] } },
   // A capsule's pictures (craft/art) are fetched when one is drawn, never carried by everyone in the script.
   build: { target: "es2022", sourcemap: true, assetsInlineLimit: (file) => (/[\\/]craft[\\/]art[\\/]/.test(file) ? false : undefined) },
   // The dev server may read the sync package and the docs it serves as downloads (the sandbox plugin spec, `?raw`).

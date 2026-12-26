@@ -178,7 +178,7 @@ export class Stage {
     private o: StageOptions = {},
   ) {
     this.mo = new MutationObserver(() => ((this.lit = null), this.wake()));
-    this.mo.observe(document.documentElement, { attributes: true, attributeFilter: ["data-mode"] });
+    this.mo.observe(document.documentElement, { attributes: true, attributeFilter: ["data-mode", "data-u-look"] });
     document.addEventListener("visibilitychange", this.back);
     if (typeof IntersectionObserver !== "undefined") {
       this.io = new IntersectionObserver((es) => {

@@ -51,7 +51,7 @@ import { TextHistory, isUtf8, keepLineEnds, lfOnly, textLayoutOf, utf8Bytes } fr
 import type { TextLayout } from "./textEdit";
 import { TextEditor } from "./TextEditor";
 import type { TextEditorApi } from "./TextEditor";
-import { CODE, diffs, noShadowRing, themeType } from "../../md/pierre";
+import { codeOptions, diffs, noShadowRing, themeType } from "../../md/pierre";
 import { Words } from "../../md/Words";
 import { MermaidBlock } from "../../wiki/Mermaid";
 import { HtmlView as InteractiveHtmlView, HtmlViewTracks, ViewTrack, type HtmlViewApi, type HtmlViewHost, type HtmlViewStatus, type TrackChoice } from "../../viz/HtmlView";
@@ -60,6 +60,8 @@ import { viewIdOf } from "../../files/fileLinks";
 import { surfaceReparentRev } from "../surfaceMoves";
 import { uniqueImageLabels } from "../imageNoteLabel";
 import { pressOf, textNotesOn, useTextMarks } from "../textMarks";
+import { lessMotion } from "../../appearance/motion";
+import { paletteKey } from "../../appearance/active";
 
 /** A text too large to read whole, as shown so far: none yet while its first window is read; a read that failed says why. */
 type Long = { view: TextView | null; busy: boolean; error: string | null };
@@ -649,14 +651,14 @@ function CodeFile(props: { name: string; text: string; path: string; adapter: De
   const overflowFor = (notesOpen: boolean) => (notesOpen ? "wrap" : "scroll");
   // The file drawn (and highlighted) when it, its name or read-only change: never for a note, nor for Notes opening.
   createEffect(
-    () => [diffs.get(), props.name, props.text, props.adapter.readOnly] as const,
+    () => [diffs.get(), props.name, props.text, props.adapter.readOnly, paletteKey()] as const,
     ([d, name, text, readOnly]) => {
       if (!d || !host) return;
       view?.cleanUp();
       noteEls.clear();
       setDrawn(false);
       const f = new d.File<LineNoteMark>({
-        ...CODE,
+        ...codeOptions(),
         themeType: themeType(),
         disableFileHeader: true,
         overflow: overflowFor(!!untrack(() => props.adapter.notesOpen)),
@@ -904,7 +906,7 @@ function MarkdownView(props: DeliverableAdapterProps): JSX.Element {
         p.setAttribute("data-picked", "");
         if (shownOnce) return;
         shownOnce = true;
-        const still = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+        const still = lessMotion();
         p.scrollIntoView?.({ block: "center", behavior: still ? "auto" : "smooth" });
       };
       pass();
@@ -1048,13 +1050,13 @@ function DiffFile(props: { file: unknown; name: string; style: "unified" | "spli
   );
   // The change drawn when it, its layout or read-only change: never for a note.
   createEffect(
-    () => [diffs.get(), props.file, props.style, props.adapter.readOnly] as const,
+    () => [diffs.get(), props.file, props.style, props.adapter.readOnly, paletteKey()] as const,
     ([d, file, style, readOnly]) => {
       if (!d || !host) return;
       view?.cleanUp();
       noteEls.clear();
       const fd = new d.FileDiff<LineNoteMark>({
-        ...CODE,
+        ...codeOptions(),
         themeType: themeType(),
         disableFileHeader: false,
         overflow: "scroll",

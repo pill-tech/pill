@@ -17,6 +17,7 @@ import type { Phase } from "./record";
 import { HOLD_REVEAL_MS, IDLE, cueOf, hold, move, press, pullOf, release, shows } from "./swipeSend";
 import type { Swipe, SwipeState } from "./swipeSend";
 import { hapticDetent, hapticNotify, hapticTick } from "../platform/haptics";
+import { lessMotion, onMotion } from "../appearance/motion";
 
 /** How often the time beside the wave changes, in milliseconds. */
 const CLOCK_MS = 250;
@@ -115,9 +116,10 @@ export function VoiceComposerBar(props: {
     }
     return true;
   };
-  // Asked once, read at every frame.
-  const motion = typeof matchMedia === "function" ? matchMedia("(prefers-reduced-motion: reduce)") : null;
-  const reduced = () => !!motion?.matches;
+  // Asked once and followed, read at every frame.
+  let less = lessMotion();
+  onCleanup(onMotion((now) => (less = now)));
+  const reduced = () => less;
   const recording = createMemo(() => props.phase === "recording");
 
   /**

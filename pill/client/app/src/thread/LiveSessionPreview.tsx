@@ -32,6 +32,7 @@ import type { Band } from "./cua";
 import { useTileDrag } from "./CuaPreview";
 import { FAILED_WORD, STRIP_MOST, actionWord, calmAfterPip, type Calm, capFrames, addGap, embedParams, foldStep, freshRead, gapCovered, liveEmbedOrigin, liveProviderOf, nextRefresh, openableLiveUrl, refreshSpent, refusedProvider, runCloudEmbedParams, runCloudMessage, shortGap, gapLimit, gapReadWait, goneIds, hasSeqGap, inReturn, isDevice, liveEmbedUrl, nextGapPace, nextLiveUrl, pageSignal, tailGap, readPlan, screenshotCount, wakePlan, isFailed, isPending, kindName, liveSessions, mergeFrames, nextPip, nextTick, pendingIds, pendingWord, safeLiveUrl, shownFrame, threadScreens } from "./liveSession";
 import type { AwayState, EmbedOpts, FreshRead, Gap, GapPace, LiveProvider, PageSignal, PipFrame, RefreshTally, SessionRow, ShownFrame } from "./liveSession";
+import { sizesDrawn } from "../appearance/active";
 import "./cua-preview.css";
 
 // ── The store ─────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -779,7 +780,8 @@ export function LiveSessionPreview(props: LiveSessionPreviewProps): JSX.Element 
     onCleanup(() => window.removeEventListener("resize", measureEnd));
   }
   const gutter = () => usableGutter(props.gutter, toEnd());
-  const form = createMemo(() => formFor({ pane: props.pane, coarse: props.coarse, phone: props.phone, gutter: gutter() }));
+  // The reading width decides it too (`formFor` reads `metrics()`).
+  const form = createMemo(() => (sizesDrawn(), formFor({ pane: props.pane, coarse: props.coarse, phone: props.phone, gutter: gutter() })));
   const name = () => kindName(current()?.kind ?? "");
   const label = () => current()?.label?.trim() || "";
   const head = () => (label() ? label() : name());

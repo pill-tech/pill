@@ -6,7 +6,7 @@
    phone's camera reads in Dark and in Light alike. */
 
 .wdc,.wdc-delta{--_wd-well:color-mix(in srgb,var(--u-text) 6%,transparent);--_wd-up:color-mix(in srgb,var(--u-text) 9%,transparent);--_wd-down:var(--u-ground);--_wd-step:color-mix(in srgb,var(--u-text) 11%,transparent);--_wd-prod:color-mix(in srgb,var(--u-text) 20%,transparent);--_wd-split:color-mix(in srgb,var(--u-text) 22%,transparent)}
-:is(html,.pd)[data-mode=paper] :is(.wdc,.wdc-delta){--_wd-up:var(--u-paper);--_wd-down:color-mix(in srgb,var(--u-text) 5%,transparent);--_wd-step:color-mix(in srgb,var(--u-text) 9%,transparent)}
+:is(html,.pd)[data-mode=paper] :is(.wdc,.wdc-delta){--_wd-up:var(--u-ground);--_wd-down:color-mix(in srgb,var(--u-text) 5%,transparent);--_wd-step:color-mix(in srgb,var(--u-text) 9%,transparent)}
 .pd[data-mode=ink] :is(.wdc,.wdc-delta){--_wd-up:color-mix(in srgb,var(--u-text) 9%,transparent);--_wd-down:var(--u-ground);--_wd-step:color-mix(in srgb,var(--u-text) 11%,transparent)}
 .wdc{min-width:0;color:var(--u-text);font:var(--u-t-ui)}
 .wdc-in{display:grid;gap:14px;min-width:0}

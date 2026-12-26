@@ -19,6 +19,9 @@ import type { Facing } from "./cut";
 import type { ClickClipId, StageHandle } from "./live.js";
 import type { PalClip } from "./state";
 import "../../design/pillpal.css";
+import { palette, paletteKey } from "../../appearance/active";
+import { mix } from "../../appearance/color";
+import { lessMotion, onMotion } from "../../appearance/motion";
 
 export type { PalClip };
 export { palClip, calmClip, openedClip, ENTRANCE_MS } from "./state";
@@ -90,7 +93,12 @@ const afterPaint = (): Promise<void> =>
   });
 
 const themeNow = (): "dark" | "light" => (document.documentElement.dataset.mode === "paper" ? "light" : "dark");
-const REDUCE = "(prefers-reduced-motion: reduce)";
+/** The stage a Pal stands on and its ring, in the page's palette: halfway from the ground to the panel, and the text. */
+const tonesNow = () => {
+  const p = palette();
+  if (p.id === "pill") return null;
+  return { stage: { dark: mix(p.dark.ground, p.dark.panel, 0.5), light: mix(p.light.ground, p.light.panel, 0.5) }, ring: { dark: p.dark.text, light: p.light.text } };
+};
 
 export function PalStage(props: PalStageProps): JSX.Element {
   return (
@@ -103,7 +111,7 @@ function LivePal(props: PalStageProps): JSX.Element {
   const [mode, setMode] = createSignal<"wait" | "live" | "still">("wait", { ownedWrite: true });
   const [drawn, setDrawn] = createSignal(false, { ownedWrite: true });
   const [theme, setTheme] = createSignal<"dark" | "light">(themeNow(), { ownedWrite: true });
-  const [reduced, setReduced] = createSignal(typeof matchMedia === "function" && matchMedia(REDUCE).matches, { ownedWrite: true });
+  const [reduced, setReduced] = createSignal(lessMotion(), { ownedWrite: true });
   const [handle, setHandle] = createSignal<StageHandle | null>(null, { ownedWrite: true });
   let canvas: HTMLCanvasElement | undefined;
   let mounted: StageHandle | null = null;
@@ -114,6 +122,8 @@ function LivePal(props: PalStageProps): JSX.Element {
     combo: traits().combo,
     harness: traits().harness,
     theme: theme(),
+    tone: paletteKey(),
+    tones: tonesNow(),
     size: props.size,
     dpr: globalThis.devicePixelRatio || 1,
     reduced: reduced(),
@@ -131,9 +141,7 @@ function LivePal(props: PalStageProps): JSX.Element {
   onSettled(() => {
     const mo = new MutationObserver(() => setTheme(themeNow()));
     mo.observe(document.documentElement, { attributes: true, attributeFilter: ["data-mode"] });
-    const mq = typeof matchMedia === "function" ? matchMedia(REDUCE) : null;
-    const onMq = () => setReduced(!!mq?.matches);
-    mq?.addEventListener("change", onMq);
+    const offMotion = onMotion((less) => setReduced(less));
     let gone = false;
     // The chunk loads at once; the stage is made once the page has painted.
     void Promise.all([loadLive(), afterPaint()]).then(([m]) => {
@@ -150,7 +158,7 @@ function LivePal(props: PalStageProps): JSX.Element {
     return () => {
       gone = true;
       mo.disconnect();
-      mq?.removeEventListener("change", onMq);
+      offMotion();
     };
   });
   onCleanup(() => {

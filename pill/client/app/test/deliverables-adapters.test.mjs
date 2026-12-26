@@ -1522,6 +1522,9 @@ test("nothing outside adapters/ is touched by this layer's sources", () => {
       // `#38144` P2-1: the picture asks whether this browser draws HEIC, HEIF, TIFF and JPEG XL (`mayDrawHeic`, WebKit only)
       // before it mints a failed address again; `../../files/fileLinks` is pure (no imports, no side effects), and only
       // `imageDraw.ts` (the picture's pure `mayDraw`) reads it.
+      // The Appearance choices (`appearance/active`, `appearance/motion`): which palette code is highlighted in and whether
+      // things move, both only read, by the code and data views.
+      const looks = f === "CodeAndDocsAdapter.tsx" && /^\.\.\/\.\.\/appearance\/(active|motion)$/.test(m[1]);
       const heic = f === "imageDraw.ts" && m[1] === "../../files/fileLinks";
       // waves/active #41301 (M5), #61110: a web page is drawn in Preview by the app's own interactive view
       // (`viz/HtmlView`: its frame scripts-only, never the app's origin, the one the ask draws it in), named by
@@ -1538,7 +1541,7 @@ test("nothing outside adapters/ is touched by this layer's sources", () => {
       const ok = f === "longText.ts"
         ? /^\.\.\/\.\.\/files\/stream$|^\.\.\/localBytes$/
         : /^\.\.\/\.\.\/(md\/(pierre|Words|imageRef)|wiki\/Mermaid)$|^\.\.\/(localBytes|hostContext|office\/officeFormats)$/;
-      assert.ok(own || video || pdf || typing || pinch || pull || bar || mark || heic || livePage || pictures || noted || ok.test(m[1]), `${f} imports ${m[1]} (read-only reuse only)`);
+      assert.ok(own || video || pdf || typing || pinch || pull || bar || mark || heic || looks || livePage || pictures || noted || ok.test(m[1]), `${f} imports ${m[1]} (read-only reuse only)`);
     }
   }
   const c = code("CodeAndDocsAdapter.tsx");
@@ -1606,10 +1609,10 @@ test("text past HIGHLIGHT_MOST shows plain; diff notes sit on their line's side;
   assert.match(c, /<Show when=\{!large\(\)\} fallback=\{<PlainText text=\{t\.text\(\)!\} label=\{props\.deliverable\.name\} hint=\{false\} \/>\}>\s*<CodeOrPlain /);
   // The file's render effect does not depend on the notes, the chosen note, or Notes opening (`#22245` n5): Notes
   // sets the drawn view's overflow in place, its highlighting kept.
-  assert.match(c, /\(\) => \[diffs\.get\(\), props\.name, props\.text, props\.adapter\.readOnly\] as const/);
+  assert.match(c, /\(\) => \[diffs\.get\(\), props\.name, props\.text, props\.adapter\.readOnly, paletteKey\(\)\] as const/);
   assert.match(c, /f\.setOptions\(\{ \.\.\.f\.options, overflow \}\);\s*f\.rerender\(\);/);
   assert.match(c, /\(\) => overflowFor\(!!props\.adapter\.notesOpen\),\s*\(overflow\) => setOverflow\?\.\(overflow\),\s*\{ defer: true \},/);
-  assert.match(c, /\(\) => \[diffs\.get\(\), props\.file, props\.style, props\.adapter\.readOnly\] as const/);
+  assert.match(c, /\(\) => \[diffs\.get\(\), props\.file, props\.style, props\.adapter\.readOnly, paletteKey\(\)\] as const/);
   assert.match(c, /view\.setLineAnnotations\(m as never\[\]\);\s*view\.rerender\(\);/);
   assert.match(c, /side: diffSide\(\(props\.file as PatchFile\)\.hunks, line\)/);
   const hunks = [{ additionStart: 10, additionCount: 3, deletionStart: 10, deletionCount: 2 }, { additionStart: 40, additionCount: 1, deletionStart: 50, deletionCount: 4 }];

@@ -27,11 +27,12 @@
 // keeps its still picture. Tests that
 // draw on software WebGL set `__pillPalForceLive` to see it live.
 import * as THREE from './vendor/three.module.js';
-import { Pal, iconTexture } from './pal.js';
+import { Pal, iconTexture, paintStage } from './pal.js';
 import { Animator, pickClickClip } from './anim.js';
 import { acquireCore, releaseCore, framePortrait, dress, WINDOWS, costStats, costHeld } from './engine.js';
 import { cutFor, yawOf, SMALL } from './cut';
 import { normalizeHarness } from './icons';
+import { lessMotion, onMotion } from '../../appearance/motion';
 
 // A bounded pool: past this many stages the next one keeps its still picture.
 const MAX_STAGES = 24;
@@ -79,7 +80,6 @@ const RECT_MS = 200;
 const LINGER_MS = 3000;
 // A lost context: the stages wait this long for the browser to give it back, then keep their still pictures.
 const RESTORE_MS = 3000;
-const REDUCE = '(prefers-reduced-motion: reduce)';
 
 const stages = new Set();
 let core = null;
@@ -260,8 +260,8 @@ function napSoon() {
   }, NAP_EVERY_MS * (0.8 + Math.random() * 0.4));
 }
 
-function onMotion(mq) {
-  motionOff = !!mq.matches;
+function motionTurned(less) {
+  motionOff = less;
   for (const s of stages) if (s.pal) motion(s);
   napSoon();
   kick();
@@ -307,11 +307,8 @@ function wire() {
     kick();
   });
   addEventListener('scroll', () => { scrolledAt = performance.now(); bumpRects(); }, { capture: true, passive: true });
-  if (typeof matchMedia === 'function') {
-    const mq = matchMedia(REDUCE);
-    motionOff = mq.matches;
-    mq.addEventListener('change', () => onMotion(mq));
-  }
+  motionOff = lessMotion();
+  onMotion(motionTurned);
   watchDpr();
   io = typeof IntersectionObserver === 'undefined' ? null : new IntersectionObserver((es) => {
     bumpRects();
@@ -336,6 +333,7 @@ function aim(s) {
 }
 
 function build(s) {
+  paintStage(s.spec.tones || null);
   const pal = new Pal(s.spec.combo, { look: 'ink', harness: s.spec.harness || null, theme: s.spec.theme, state: s.spec.live ? 'active' : 'idle', ink: s.cut.small ? SMALL.ink : 1 });
   pal.shadowBase = s.spec.theme === 'dark' ? 0.55 : 0.32;
   pal.holder.userData.pal = true;
@@ -775,7 +773,8 @@ export function mountStage(canvas, spec, on = {}) {
       if (!combo && prev.reduced !== s.spec.reduced) motion(s);
       // a turn started or ended: naps begin, or stop with the last live stage
       if (!!prev.live !== !!s.spec.live || prev.reduced !== s.spec.reduced) napSoon();
-      if (prev.theme !== s.spec.theme && s.pal) { s.pal.setTheme(s.spec.theme); s.pal.shadowBase = s.spec.theme === 'dark' ? 0.55 : 0.32; }
+      if (prev.tone !== s.spec.tone) paintStage(s.spec.tones || null);
+      if ((prev.theme !== s.spec.theme || prev.tone !== s.spec.tone) && s.pal) { s.pal.setTheme(s.spec.theme); s.pal.shadowBase = s.spec.theme === 'dark' ? 0.55 : 0.32; }
       if (!!prev.interactive !== !!s.spec.interactive) {
         s.undrag?.(); s.undrag = s.spec.interactive ? attachDrag(s) : null;
       }

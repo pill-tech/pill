@@ -116,6 +116,7 @@ import type { SplitPaneContext } from "../shell/splitPane";
 import type { CuaItem } from "./cua";
 import { CuaAccessPanel } from "../cua/CuaAccessPanel";
 import { accessPhase, recoverable, supersededByAsk } from "../cua/access";
+import { sizesDrawn } from "../appearance/active";
 import "./cua-preview.css";
 import { addCite } from "./cites";
 import { readInterleavedCitations, withoutCitations } from "../dictation/cite";
@@ -4959,12 +4960,14 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   // never both stand, nor neither, in the same gutter (Review 2 M-c).
   const tileShown = () =>
     (slotShown() || liveShown()) && formFor({ pane: paneRoom().width, coarse: coarse(), phone: phone(), gutter: paneRoom().gutter }) === "tile";
-  const railOn = createMemo(() => railShown({ phone: phone(), covered: !!covered(), width: railWidth(), height: msgsBox().height, coarse: finger(), landmarks: landmarks().length, tile: tileShown() }));
+  // Where they stand goes with the reading width as well (`metrics()`), which another window may change.
+  const railOn = createMemo(() => (sizesDrawn(), railShown({ phone: phone(), covered: !!covered(), width: railWidth(), height: msgsBox().height, coarse: finger(), landmarks: landmarks().length, tile: tileShown() })));
   const railBox = createMemo(
     () => {
+      sizesDrawn();
       const w = finger() ? RAIL_SIZE.coarse.w : RAIL_SIZE.fine.w;
       const b = msgsBox();
-      return { top: b.top + 8, height: Math.max(0, b.height - 16), end: sideWidth() + railEnd(railWidth(), w) };
+      return { top: b.top + 8, height: Math.max(0, b.height - 16), end: sideWidth() + railEnd(railWidth(), w, finger()) };
     },
     { equals: (a, b) => a.top === b.top && a.height === b.height && a.end === b.end },
   );

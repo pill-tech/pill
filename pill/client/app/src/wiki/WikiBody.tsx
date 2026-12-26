@@ -22,6 +22,7 @@ import { GalleryBlock, PaletteBlock, TypographyBlock } from "./brandBlocks";
 import { MermaidBlock } from "./Mermaid";
 import { backlinks, headingId, hrefTarget, linkify, markHeadings, pageHref, sameOutline } from "./wikiLinks";
 import type { LinkMemo, OutlineEntry } from "./wikiLinks";
+import { lessMotion } from "../appearance/motion";
 
 type Slot = Slotted<Piece>;
 
@@ -31,8 +32,6 @@ type Slot = Slotted<Piece>;
  */
 export const CALLOUT_ICON: Readonly<Record<Tone, string>> = { note: "i-note", tip: "i-tip", important: "i-flag", warning: "i-warn", caution: "i-fault" };
 type Of<K extends Piece["kind"]> = Extract<Piece, { kind: K }>;
-
-const reduced = typeof matchMedia === "function" ? matchMedia("(prefers-reduced-motion: reduce)") : null;
 
 /** A heading to scroll to once its page is drawn: set as a link to another page's heading is followed. */
 let pending: { scope: WikiScope; slug: string; anchor: string } | null = null;
@@ -49,7 +48,7 @@ function scrollTo(root: HTMLElement, anchor: string): boolean {
   const id = headingId(anchor);
   const h = [...root.querySelectorAll<HTMLElement>("[data-anchor]")].find((e) => e.dataset.anchor === id);
   if (!h) return false;
-  h.scrollIntoView({ behavior: reduced?.matches ? "auto" : "smooth", block: "start" });
+  h.scrollIntoView({ behavior: lessMotion() ? "auto" : "smooth", block: "start" });
   h.focus({ preventScroll: true });
   return true;
 }

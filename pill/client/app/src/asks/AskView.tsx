@@ -94,6 +94,7 @@ import { AccessRequestPage, isAccessRequestId } from "../settings/integrations/A
 import "./ask-view.css";
 import "../design/asks-focus.css";
 import { SyncChromeStatus, SyncOfflineBar } from "../shell/InitialSync";
+import { lessMotion } from "../appearance/motion";
 
 export { spendAmount };
 
@@ -754,7 +755,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
   const jump = (pid: string, by: "pointer" | "key") => {
     const h = document.getElementById(`akv-${props.id}-${pid}-h`);
     if (!h) return;
-    const still = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const still = lessMotion();
     h.scrollIntoView({ block: "start", behavior: still ? "instant" : "smooth" });
     h.focus({ preventScroll: true });
     if (by === "pointer") {

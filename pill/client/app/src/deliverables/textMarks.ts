@@ -6,6 +6,7 @@
 // block ends; the drawn text nodes do not. So both are matched with their white space taken out.
 
 import { createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
+import { lessMotion } from "../appearance/motion";
 import type { DeliverableNoteInfo, SelectorOf } from "./adapters/types";
 import { textPieces } from "./findInFile";
 import { notePlaceLost, noteSelectorFor } from "./types";
@@ -240,7 +241,7 @@ export function useTextMarks(o: { root: () => HTMLElement | undefined; notes: ()
     reached = id;
     inView = true;
     if (standsIn(at, look)) return;
-    const still = late || (typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches);
+    const still = late || lessMotion();
     // By the passage itself, never its paragraph, which may be taller than what is seen.
     box.scrollBy({ top: scrollFor(at, look), behavior: still ? "auto" : "smooth" });
   };

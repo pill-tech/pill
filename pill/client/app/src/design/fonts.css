@@ -1,2 +1,17 @@
 /* Instrument Sans is declared in index.html, beside its preload: a face from this sheet is not fetched again by a reloaded page, and the preload then goes unused. */
 @font-face{font-family:"JetBrains Mono";src:url(/fonts/JetBrainsMono-latin.woff2) format("woff2");font-weight:100 800;font-display:swap}
+/* The faces the Appearance choices offer (wiki design/appearance-and-theming/ui-and-palettes/type-and-scale): in the
+   app, never fetched from anywhere else, and not at all until words are drawn in one. `size-adjust` gives each the
+   height of Instrument Sans's lowercase, so another typeface does not change how large the page looks; the mono faces
+   are all 0.6em wide and need none. Latin only, as the two above: other letters fall to the next face in the stack.
+   Newsreader's own files hold its line (tools/fonts/newsreader-metrics.py). IBM's are its own files, unchanged.
+   Each is named `Pill …`, for these choices alone: a document or a brand page that names Inter is drawn in the reader's
+   own Inter or its own fallback, as it always was, never in this one at another size. */
+@font-face{font-family:"Pill Inter";src:url(/fonts/Inter-latin.woff2) format("woff2");font-weight:100 900;font-display:swap;size-adjust:93.4%}
+@font-face{font-family:"Pill Atkinson Hyperlegible Next";src:url(/fonts/AtkinsonHyperlegibleNext-latin.woff2) format("woff2");font-weight:200 800;font-display:swap;size-adjust:102.8%}
+@font-face{font-family:"Pill Newsreader";src:url(/fonts/Newsreader-latin.woff2) format("woff2");font-weight:200 800;font-display:swap;size-adjust:114%}
+@font-face{font-family:"Pill Newsreader";src:url(/fonts/Newsreader-Italic-latin.woff2) format("woff2");font-weight:200 800;font-style:italic;font-display:swap;size-adjust:114%}
+@font-face{font-family:"Pill Fira Code";src:url(/fonts/FiraCode-latin.woff2) format("woff2");font-weight:300 700;font-display:swap}
+@font-face{font-family:"Pill IBM Plex Mono";src:url(/fonts/IBMPlexMono-Regular-Latin1.woff2) format("woff2");font-weight:400;font-display:swap}
+@font-face{font-family:"Pill IBM Plex Mono";src:url(/fonts/IBMPlexMono-Medium-Latin1.woff2) format("woff2");font-weight:500;font-display:swap}
+@font-face{font-family:"Pill IBM Plex Mono";src:url(/fonts/IBMPlexMono-SemiBold-Latin1.woff2) format("woff2");font-weight:600;font-display:swap}

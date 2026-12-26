@@ -66,9 +66,16 @@ function mix(a, b, t) { return '#' + new THREE.Color(a).lerp(new THREE.Color(b),
 function hueDist(a, b) { const d = Math.abs(hsl(a).h - hsl(b).h); return Math.min(d, 1 - d); }
 function contrasty(a, b) { return Math.abs(lum(a) - lum(b)) > 0.1 || (hueDist(a, b) > 0.1 && hsl(a).s > 0.25 && hsl(b).s > 0.25); }
 // Headwear colour guard: walk lightness until the part separates from the head shell AND the stage.
-const STAGE_HEX = { dark: '#171815', light: '#EAEAE4' };
+const STAGE_PILL = { dark: '#171815', light: '#EAEAE4' };
+let STAGE_HEX = STAGE_PILL;
 // The board-post ring: the app's words colour (--text), never the signal orange the logo keeps.
-const RING_INK = { dark: '#F4F4F1', light: '#121311' };
+const RING_PILL = { dark: '#F4F4F1', light: '#121311' };
+let RING_INK = RING_PILL;
+/** The stage and the ring of the palette the page is drawn with (Stage.tsx, from appearance/active.ts); null: Pill Default's. */
+export function paintStage(tones) {
+  STAGE_HEX = tones ? tones.stage : STAGE_PILL;
+  RING_INK = tones ? tones.ring : RING_PILL;
+}
 function separates(a, b, dl) { return Math.abs(lum(a) - lum(b)) > dl || (hueDist(a, b) > 0.12 && hsl(a).s > 0.3 && hsl(b).s > 0.3 && Math.abs(lum(a) - lum(b)) > dl * 0.35); }
 function hatSafe(hex, shell, theme) {
   const stage = STAGE_HEX[theme === 'light' ? 'light' : 'dark'];

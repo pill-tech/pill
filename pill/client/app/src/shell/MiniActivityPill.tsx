@@ -37,9 +37,10 @@ import {
   toggleMiniPillCollapsed,
 } from "./splitPane";
 import type { Corner } from "./splitPane";
+import { lessMotion } from "../appearance/motion";
 
 const isRtl = (el: Element | null | undefined): boolean => !!el && typeof getComputedStyle !== "undefined" && getComputedStyle(el).direction === "rtl";
-const reducedMotion = (): boolean => typeof matchMedia !== "undefined" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+const reducedMotion = (): boolean => lessMotion();
 /** Where the keyboard goes when the pill is dismissed from it: the active pane's composer, any composer, then the main region. */
 const DISMISS_FOCUS = [
   '.app.r27>.th.pane[data-split-active] .cmp [contenteditable="true"]',

@@ -2,8 +2,8 @@
    its own (`a…`), under .asx or the Pre-approve dialog (.apd), and takes the board's role tokens only: no new colour.
    Surfaces step by tone; the one line between sections is the board's --line. */
 
-.asx{--bub-in:var(--control);--bub-out:var(--button);--on-out:var(--on-button);display:flex;flex-direction:column;gap:12px;min-width:0;min-height:0;height:100%;padding:12px 16px 16px;overflow:hidden;color:var(--text);font:var(--t-ui)}
-.scr[data-mode=paper] .asx{--bub-in:var(--pd-paper)}
+.asx{--bub-in:var(--control);--bub-out:var(--text);--on-out:var(--ground);display:flex;flex-direction:column;gap:12px;min-width:0;min-height:0;height:100%;padding:12px 16px 16px;overflow:hidden;color:var(--text);font:var(--t-ui)}
+.scr[data-mode=paper] .asx{--bub-in:var(--ground)}
 /* (0,4,0): the whole inset, over the board's `@scope (.bd) .main` (right 0), so "Pre-approve" in the header keeps 16px
    from the window's edge; the phone (`.app.r27.phn>.main.asx`) and the channel wizard (`.asetup`) keep their own. */
 .app.r27>.main.asx{overflow:hidden;padding:12px 16px 16px}
@@ -98,7 +98,7 @@
 /* a person's picture */
 .apic{display:grid;place-items:center;flex:none;border-radius:50%;background:var(--control-g);color:var(--text-2);font:var(--t-name)}
 .alp .apic,.adp .apic{background:var(--ground)}
-.scr[data-mode=paper] :is(.alp,.adp) .apic{background:var(--pd-paper)}
+.scr[data-mode=paper] :is(.alp,.adp) .apic{background:var(--ground)}
 .apic.aplg{width:28px;height:28px;font-size:12px}
 .apic.apxl{width:40px;height:40px}
 .apic .ic{width:16px;height:16px}
@@ -108,7 +108,7 @@
    button colour; one not settled yet (Pre-approved, a claim) is said in the second colour. */
 .atb{display:inline-flex;align-items:center;gap:5px;flex:none;height:22px;padding:0 9px 0 7px;border:0;border-radius:999px;background:color-mix(in srgb,var(--text) 11%,transparent);color:var(--text);font:500 12px/18px var(--pd-sans);white-space:nowrap}
 .atb .ic{width:13px;height:13px}
-.atb.k-owner{background:var(--button);color:var(--on-button)}
+.atb.k-owner{background:var(--text);color:var(--ground)}
 .atb:is(.k-blocked,.k-pre,.k-claim){color:var(--text-2)}
 
 /* the detail: its header, then sections */
@@ -136,7 +136,7 @@
 .abub.out{justify-self:end;background:var(--bub-out);color:var(--on-out)}
 .abub.aatt{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:6px}
 .abub.aatt .btn{background:var(--panel)}
-.atip{max-width:240px;padding:6px 10px;border-radius:8px;background:var(--button);color:var(--on-button);font:var(--t-ui);box-shadow:0 1px 2px var(--shade),0 8px 16px -8px var(--shade)} /* taste-skill-ignore: a tooltip floats */
+.atip{max-width:240px;padding:6px 10px;border-radius:8px;background:var(--text);color:var(--ground);font:var(--t-ui);box-shadow:0 1px 2px var(--shade),0 8px 16px -8px var(--shade)} /* taste-skill-ignore: a tooltip floats */
 .aph{flex-basis:100%;display:grid;place-items:center;min-height:120px;padding:8px;border-radius:12px;background:var(--panel)}
 .aph img{display:block;max-width:100%;max-height:320px;border-radius:8px}
 .aflag{display:grid;grid-template-columns:18px minmax(0,1fr);gap:10px;align-items:start;padding:14px;border-radius:12px;border:1.5px solid var(--text)}
@@ -479,7 +479,7 @@ html[data-u-at="phone"] .apd [data-f=line] .aseg>:is(button,[data-slot=segmented
 /* ---------------------------------------------------------------- U4-A (section 7.8): the bar, the tabs, the column */
 
 /* A picked row's page is one reading column of 760px, centred in the room beside the list (ruling 25). */
-.asx .adp>:not(.as-welcome){width:100%;max-width:var(--u-read,760px);margin-inline:auto;box-sizing:border-box}
+.asx .adp>:not(.as-welcome){width:100%;max-width:var(--u-read-col,760px);margin-inline:auto;box-sizing:border-box}
 /* The tabs' count is part of the tab's name; Approved carries none (R2). The phone's third tab reads "Channels". */
 .atabs .atl-s{display:none}
 .asx.aphn .atabs .atl-l{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}

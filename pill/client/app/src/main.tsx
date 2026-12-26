@@ -18,6 +18,8 @@ import "./design/pierre.css";
 import "./design/dictation.css";
 import "./design/app.css";
 import "./design/unified.css";
+// The Appearance choices over the tokens above: the text's scale, a palette, an accent, density, the reading width.
+import "./appearance/appearance.css";
 import "./design/places.css";
 import "./wiki/wiki.css";
 import "./design/assistant.css";
@@ -114,8 +116,11 @@ import "./design/motion.css";
 import "./design/no-focus-outline.css";
 // A review build's stand-in for the desktop shell, before anything asks which platform this is (no other build has it).
 import "./onboarding/flow/sampleShell";
-import { Show, createSignal, flush } from "solid-js";
-import { mode as themeMode } from "./theme";
+import { Show, createSignal, flush, untrack } from "solid-js";
+import { mode as themeMode, onBeforeMode } from "./theme";
+import { stillFrame } from "./appearance/apply";
+import { installTextKeys } from "./appearance/keys";
+import { appearanceOffered, changeAppearance, changeDevice, connectAppearance, device, startAppearance, synced } from "./appearance/store";
 import { render } from "@solidjs/web";
 import { App } from "./App";
 import { DesktopCompanionSync } from "./tray/CompanionSync";
@@ -138,6 +143,8 @@ import type { Config, Fault, Link } from "./home/SignIn";
 import sprite from "./design/sprite.svg?raw";
 import { startViewport } from "./shell/viewport";
 import { startMotion } from "./kit/motion";
+import { toast } from "./kit/Toast";
+import { isApplePlatform } from "./shell/newShortcut";
 import { startScrollPassThrough } from "./shell/scrollPassThrough";
 import { HUB_KEY, holdHub, keptConfig, noteKeptHub, openHub, sealHub, unsealed, wipePending, wipeUnopened } from "./shell/link";
 import { migrate } from "./hubConfig";
@@ -149,6 +156,9 @@ import { desktopWorkspace } from "./shell/workspace";
 import { OtherNameSync } from "./shell/OtherName";
 import type { DeepLinkTarget } from "./platform";
 
+// The kept Appearance choices, on the page before anything is drawn; the boot guard put the same there for the first paint.
+onBeforeMode(stillFrame);
+startAppearance();
 startViewport();
 // A wheel over a table, a draft or a file inside a thread, an ask or a page goes on scrolling the pane when that is what
 // the reader is doing (shell/scrollPassThrough.ts). Let go of when a hot update replaces this module.
@@ -156,6 +166,16 @@ const stopScrollPassThrough = startScrollPassThrough();
 import.meta.hot?.dispose(stopScrollPassThrough);
 const stopMotion = startMotion();
 import.meta.hot?.dispose(stopMotion);
+// Cmd or Ctrl with +, − and 0 step the text size, where the window is Pill's own: a browser tab keeps its own zoom.
+const stopTextKeys = installTextKeys(window, () => document.activeElement, isApplePlatform(), {
+  offered: () => untrack(appearanceOffered) === true && (getPlatform().kind === "desktop" || window.matchMedia("(display-mode: standalone)").matches),
+  now: () => untrack(device).fontScale,
+  set: (fontScale) => changeDevice({ fontScale }),
+  say: (percent) => void toast({ id: "text-size", text: `Text size ${percent}%` }),
+});
+import.meta.hot?.dispose(stopTextKeys);
+// For the tests: the choices, with no screen yet to make them on.
+if ((globalThis as { __PILL_TEST__?: boolean }).__PILL_TEST__) (globalThis as { __pillAppearance?: unknown }).__pillAppearance = { changeAppearance, changeDevice, connectAppearance, device, synced };
 // Whether this page refuses plain ways to other machines, as the platform reads it: a browser's https page does, the
 // iOS and Android apps never (`sync.ts` tells the engine, and Settings' Connections offers those ways).
 readPageSecureWith(refusesPlain);

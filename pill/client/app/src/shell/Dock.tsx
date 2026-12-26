@@ -26,6 +26,7 @@ import { MoreSheet } from "./MoreSheet";
 import { dockOn } from "./dockOn";
 import { swipePeeking } from "./swipePeek";
 import "./dock.css";
+import { lessMotion } from "../appearance/motion";
 
 /** What the dock does now: shown or not, and the place it marks: Home from the first frame of a swipe back to the list. */
 const state = () => dockState(place(), phone() && (drawer() || swipePeeking()));
@@ -107,7 +108,7 @@ function DockBar(): JSX.Element {
     const p = place();
     if (drawer() || (isRoot(p) && p.screen.kind === "none")) {
       const list = document.querySelector<HTMLElement>(".app.r27.phn > .col");
-      const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+      const still = lessMotion();
       if (list && list.scrollTop > 0) return list.scrollTo({ top: 0, behavior: still ? "auto" : "smooth" });
     }
     go(homeOf(p), { under: null });

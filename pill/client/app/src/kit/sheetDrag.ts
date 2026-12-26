@@ -25,6 +25,7 @@
 // other way as it is let go, it goes back to where it stood. A sheet that says nothing is as it ever was.
 
 import { hapticDetent } from "../platform/haptics";
+import { lessMotion } from "../appearance/motion";
 
 /** How far down, at most, a sheet let go is dismissed from: `min(DISMISS_PX, DISMISS_PART × height)`. */
 export const DISMISS_PX = 120;
@@ -540,7 +541,7 @@ function defaultIgnore(target: unknown): boolean {
 }
 
 function defaultReduced(): boolean {
-  return typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+  return lessMotion();
 }
 
 function defaultSelecting(): boolean {

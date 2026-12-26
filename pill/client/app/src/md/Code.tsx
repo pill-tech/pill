@@ -8,8 +8,9 @@
 import { Show, createEffect, createSignal, onSettled } from "solid-js";
 import { render } from "@solidjs/web";
 import type { JSX } from "@solidjs/web";
-import { CODE, diffs, noShadowRing, themeType } from "./pierre";
+import { codeOptions, diffs, noShadowRing, themeType } from "./pierre";
 import { withFileHeaders } from "./patch";
+import { paletteKey } from "../appearance/active";
 
 type Drawn = { cleanUp(): void };
 
@@ -134,7 +135,7 @@ export function Code(props: { name: string; text: string; label?: string; overfl
     (d, posted) => {
       setInner(false);
       return new d.File({
-        ...CODE,
+        ...codeOptions(),
         themeType: themeType(),
         disableFileHeader: true,
         overflow: overflow(),
@@ -146,7 +147,7 @@ export function Code(props: { name: string; text: string; label?: string; overfl
     },
     (f, host) => f.render({ file: { name: props.name, contents: props.text }, containerWrapper: host }),
     () => [props.name, props.text, props.label],
-    overflow,
+    () => `${overflow()} ${paletteKey()}`,
   );
   return (
     <div
@@ -176,7 +177,7 @@ export function Diff(props: { name: string; before: string; after: string; patch
   const { ref, drawn } = useDrawn(
     (d, posted) =>
       new d.FileDiff({
-        ...CODE,
+        ...codeOptions(),
         themeType: themeType(),
         disableFileHeader: true,
         overflow: "wrap",
@@ -203,7 +204,7 @@ export function Diff(props: { name: string; before: string; after: string; patch
       f.render({ oldFile: { name: props.name, contents: line(props.before) }, newFile: { name: props.name, contents: line(props.after) }, containerWrapper: host });
     },
     () => [props.name, props.before, props.after, props.patch],
-    style,
+    () => `${style()} ${paletteKey()}`,
   );
   return (
     <div class={`pz-d${props.class ? ` ${props.class}` : ""}`} ref={ref} role="group" aria-label={props.label ?? props.name}>

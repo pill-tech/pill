@@ -4,6 +4,7 @@
 // the words under a root are read as one text. A browser without the API still brings the current match into view.
 
 import { foldQuery, foldText } from "./model";
+import { lessMotion } from "../../appearance/motion";
 
 /** What Find never reads: the Find bar itself, what is hidden, and the turn's own chrome (times, buttons, labels). */
 const SKIP =
@@ -135,6 +136,6 @@ export function revealRange(r: Range, scroller: HTMLElement, clearTop = 0, clear
   const delta = rect.top + rect.height / 2 - mid;
   // About to move the screen: whoever holds it (a thread held at its end) lets go first, or it would take it back.
   before?.();
-  const reduce = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const reduce = lessMotion();
   scroller.scrollBy({ top: delta, behavior: reduce ? "auto" : "smooth" });
 }

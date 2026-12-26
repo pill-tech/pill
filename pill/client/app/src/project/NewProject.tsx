@@ -51,6 +51,7 @@ import { takes } from "../settings/projectPage";
 import { useSettings } from "../settings/Settings";
 import type { PickerData } from "../thread/pickerData";
 import "../design/new-project.css";
+import { lessMotion } from "../appearance/motion";
 
 type RoleKey = "hive" | "workhorse";
 
@@ -177,7 +178,7 @@ const refusal = (why: string) => {
 const sentModel = (c: PickValue) => (c.model ? { model: c.model, ...(c.harness ? { harness: c.harness } : {}), ...(c.effort ? { effort: c.effort } : {}), ...(pickedSpeed(c.speed) ? { speed: pickedSpeed(c.speed)! } : {}), ...(c.source && sourcesOn() ? { source: c.source } : {}) } : undefined);
 
 /** Reduced motion: things move in place. */
-const still = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+const still = () => lessMotion();
 
 /** The project's face: its picture, else its glyph, else the first letter of its name, else (no name yet) a picture's mark. */
 function Face(props: { icon: Row | null }): JSX.Element {

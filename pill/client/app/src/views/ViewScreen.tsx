@@ -62,6 +62,9 @@ import { viewPlace, viewsPlace } from "./data";
 import { dataNow, iconOf, layoutCss, pendingActions, refreshable, runRefresh, titleOf, VIEW_READY_MS, type ViewLayout, type ViewRow } from "./model";
 import { frameFonts } from "./fonts";
 import { takeUpdate, stockUpdateToast, useStockUpdates } from "./stockUpdates";
+import { palette, shadeFor } from "../appearance/active";
+import { accentOn } from "../appearance/palettes";
+import { deviceInForce, prefsInForce } from "../appearance/store";
 
 /** Bundles kept on this device by their hash, so a View opens without a round trip once seen (S3 cache). */
 let cache: BundleCache | null = null;
@@ -119,7 +122,8 @@ COARSE?.addEventListener("change", () => setCoarse(!!COARSE?.matches));
 /** How the app is drawn around a View now: pushed into its frame live. */
 function themeNow(): ThemeState {
   const safe = typeof document !== "undefined" ? parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--u-safe-b")) || 0 : 0;
-  return { mode: mode() === "paper" ? "light" : "dark", frame: phone() ? "phone" : "desk", pointer: coarse() ? "coarse" : "fine", safeB: safe, kb: 0 };
+  const shade = shadeFor(mode());
+  return { mode: shade, frame: phone() ? "phone" : "desk", pointer: coarse() ? "coarse" : "fine", safeB: safe, kb: 0, palette: palette(), accent: accentOn(prefsInForce().accent, palette()[shade], shade), scale: deviceInForce().fontScale / 100 };
 }
 
 export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {

@@ -29,6 +29,8 @@ import { the } from "../sync";
 import { CopyButton, WrapButton } from "../kit/Code";
 import { announce } from "../shell/Announcer";
 import { codeStop } from "./codeStop";
+import { lessMotion } from "../appearance/motion";
+import { activePalette, activePaletteKey, onPalette } from "../appearance/active";
 
 type Renderer = ReturnType<typeof createDomRenderer>;
 type Make = typeof createDomRenderer;
@@ -376,12 +378,20 @@ export function foldCode(root: HTMLElement, whole: Set<number>): void {
 // what is drawn next).
 let plugins: PluginConfig | undefined;
 let loading: Promise<void> | undefined;
+/** The palette `plugins` were made of: another one chosen, they are made again and what is drawn is drawn again. */
+let made = "";
 const live = new Map<Renderer, { paint: () => void; options: HtmlOptions }>();
 function highlighter(): void {
-  if (plugins || loading) return;
+  const key = activePaletteKey();
+  if ((plugins && made === key) || loading) return;
   loading = Promise.all([import("@pierre/words/highlights"), import("../design/pill-theme.mjs")])
     .then(([{ createHighlightsPlugin }, theme]) => {
-      plugins = { code: createHighlightsPlugin({ themes: { light: theme.pillPaper.zed, dark: theme.pillInk.zed }, defaultColor: "light-dark()" } as never) };
+      const p = activePalette();
+      made = activePaletteKey();
+      plugins = { code: createHighlightsPlugin({ themes: { light: theme.buildPierreTheme(p, "light").zed, dark: theme.buildPierreTheme(p, "dark").zed }, defaultColor: "light-dark()" } as never) };
+      loading = undefined;
+      // Another palette chosen meanwhile: made again of that one, and drawn once.
+      if (made !== activePaletteKey()) return highlighter();
       for (const [r, { paint, options }] of live) {
         r.configure({ ...options, plugins });
         paint();
@@ -390,7 +400,9 @@ function highlighter(): void {
     .catch(() => (loading = undefined));
 }
 
-const reduced = typeof matchMedia === "function" ? matchMedia("(prefers-reduced-motion: reduce)") : null;
+// Drawn code takes on another palette where it stands; words with no code never load the highlighter for it.
+onPalette(() => plugins && highlighter());
+
 const FADE = { animation: "fadeIn", duration: 180 } as const;
 
 /** A fenced block in the text: the highlighter is worth loading. */
@@ -607,7 +619,7 @@ export function Words(props: {
     const text = hashRefLinks(props.text);
     const streaming = !!props.live;
     if (hasCode(text)) highlighter();
-    r.update(text, streaming, streaming, streaming && !reduced?.matches ? FADE : false, "block");
+    r.update(text, streaming, streaming, streaming && !lessMotion() ? FADE : false, "block");
     if (streaming) caretIn(root);
     linkFiles(root, props.thread);
     code();

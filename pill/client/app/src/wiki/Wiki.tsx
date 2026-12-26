@@ -102,6 +102,7 @@ import { useViews } from "../views/data";
 import { WikiFindBar, WikiFindOpen, useWikiFind } from "./WikiFindBar";
 import { wikiPinOf, wikiPinState } from "../views/model";
 import { toggleWikiPin } from "../views/pins";
+import { lessMotion } from "../appearance/motion";
 
 /** A project's pages, archived ones too, kept current. */
 export function useWikiPages(project: () => string | null) {
@@ -778,7 +779,7 @@ function Page(props: {
 function goToHeading(id: string): void {
   const h = [...document.querySelectorAll<HTMLElement>(".wk .wk-pane [data-anchor]")].find((e) => e.dataset.anchor === id);
   if (!h) return;
-  const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const reduced = lessMotion();
   h.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "start" });
   h.focus({ preventScroll: true });
 }

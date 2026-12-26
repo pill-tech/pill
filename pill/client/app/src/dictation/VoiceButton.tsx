@@ -12,6 +12,7 @@ import { consumeDictationStart, dictationWaiting, onShareHandoff } from "../plat
 import type { HandoffPlace } from "../platform/shareHandoff";
 import { spokenFromOf } from "./context";
 import type { SpokenFrom, SpokenFromArgs } from "./context";
+import { lessMotion } from "../appearance/motion";
 
 let made = 0;
 /** A new mic's owner id: a composer makes its own, to know the recording it draws over its words is its mic's. */
@@ -77,7 +78,7 @@ function MiniMeter(): JSX.Element {
     const v = liveLevel(Date.now());
     bars.forEach((b, i) => (b.style.transform = `scaleY(${Math.max(0.2, Math.min(1, v * shape[i]! * 1.25 + 0.15)).toFixed(3)})`));
   };
-  const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const reduced = lessMotion();
   if (!reduced) raf = requestAnimationFrame(frame);
   onCleanup(() => cancelAnimationFrame(raf));
   return (

@@ -422,9 +422,11 @@ export interface PlatformBridge {
   /**
    * The app's own chrome (status and navigation bars, the window behind the web view) to match the page's theme,
    * where the device draws it itself (iOS and Android). `followsSystem`: the page follows the device's own Light or
-   * Dark (System), so iOS leaves its style unpinned and the page keeps reading the device's scheme. Never throws.
+   * Dark (System), so iOS leaves its style unpinned and the page keeps reading the device's scheme. `ground`: the page's
+   * own ground (`#RRGGBB`) where a palette is chosen, for the window behind it; a shell that does not know it keeps the
+   * mode's. Never throws.
    */
   appearance?: {
-    setMode(mode: "ink" | "paper", followsSystem?: boolean): Promise<void>;
+    setMode(mode: "ink" | "paper", followsSystem?: boolean, ground?: string): Promise<void>;
   };
 }

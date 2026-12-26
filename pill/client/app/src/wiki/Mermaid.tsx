@@ -27,6 +27,8 @@ import { FRAME_STYLE, frameToken, framePage, readReply } from "./diagramFrame";
 import type { FrameReply } from "./diagramFrame";
 import { emptyFrame, frameSrc, handDoc } from "../shell/sandboxFrame";
 import { watchLoads } from "../shell/frameGuard";
+import { paletteKey } from "../appearance/active";
+import { lessMotion, onMotion } from "../appearance/motion";
 
 /**
  * How long a diagram may take to draw, and the frame to start once its page is set (not counting Mermaid's own bundle
@@ -320,14 +322,11 @@ export function drawMermaid(source: string, dark: boolean, at: HTMLElement, redu
   return drawn(source, dark, at, reduced);
 }
 
-/** Whether the device asks for less motion, followed as it changes. */
+/** Whether less motion is asked for, by the member or their device, followed as it changes. */
 function useReduced(): () => boolean {
-  const q = typeof matchMedia === "function" ? matchMedia("(prefers-reduced-motion: reduce)") : null;
-  const [reduced, setReduced] = createSignal(!!q?.matches, { ownedWrite: true });
-  const on = () => setReduced(!!q?.matches);
-  q?.addEventListener("change", on);
+  const [reduced, setReduced] = createSignal(lessMotion(), { ownedWrite: true });
   // Said in the body, not from `onSettled`, which never runs for an owner dropped before it settles.
-  onCleanup(() => q?.removeEventListener("change", on));
+  onCleanup(onMotion((less) => setReduced(less)));
   return reduced;
 }
 
@@ -349,7 +348,7 @@ export function MermaidBlock(props: { source: string }): JSX.Element {
   let box: HTMLElement | undefined;
   const title = () => diagramTitle(props.source);
   createEffect(
-    () => [props.source, dark(), reduced()] as const,
+    () => [props.source, dark(), reduced(), paletteKey()] as const,
     ([source, d, r]) => {
       let live = true;
       if (!box) return;

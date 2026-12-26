@@ -23,6 +23,7 @@
 import { createEffect, createMemo, createSignal, flush, onCleanup } from "solid-js";
 import type { Accessor } from "solid-js";
 import { AHEAD_MIN, AHEAD_VIEWS } from "./autoMore";
+import { metrics, onMetrics } from "../appearance/metrics";
 
 export interface Span {
   start: number;
@@ -40,6 +41,8 @@ export interface Span {
 
 /** What one turn adds to the list in board 9a: the grid's 12 gap and a turn's 8 margin. */
 export const BETWEEN = 20;
+/** The same at the member's density. */
+const between = (): number => metrics().gap;
 
 /** How many turns from the top of the list, or of the screen, are kept to find where they went. */
 const HEADS = 4;
@@ -204,6 +207,8 @@ export function useVirtual<T>(o: {
   // How wide the turns are laid out, as the last look read it (before any, as the pane was when the list was made).
   let width = 0;
   let width0 = o.estimateItem ? first0?.clientWidth || 0 : 0;
+  // The member's sizes the turns were measured at (`metrics`): another text size wraps and stands every turn otherwise.
+  let drawnAt = metrics().revision;
   // Each turn's height as said by `estimateItem`, for the width it was asked at: asked again only at another width.
   let estimates = new WeakMap<object, number>();
   const estimated = (item: T) => {
@@ -309,7 +314,7 @@ export function useVirtual<T>(o: {
   // where it is with all of them drawn: drawing the first turn or letting it go moves nothing.
   let head = 0;
   const leads = new Map<string, number>();
-  const lead = (item: T | undefined) => (item ? (leads.get(o.key(item)) ?? BETWEEN) : BETWEEN);
+  const lead = (item: T | undefined) => (item ? (leads.get(o.key(item)) ?? between()) : between());
   // A range by the turns it draws, not their places: turns read in above (every index moved) are no other range.
   const pair = (s: Span) => {
     const items = o.items();
@@ -747,7 +752,7 @@ export function useVirtual<T>(o: {
         // A gap and a margin, never more: a spacer drawn otherwise than said is not learned from look after look.
         const l = Math.max(-2 * BETWEEN, Math.min(4 * BETWEEN, read));
         const k = first.dataset.k!;
-        if (Math.abs((leads.get(k) ?? BETWEEN) - l) > STILL) {
+        if (Math.abs((leads.get(k) ?? between()) - l) > STILL) {
           leads.set(k, l);
           changed = true;
         }
@@ -756,7 +761,7 @@ export function useVirtual<T>(o: {
     for (let i = 0; i < nodes.length; i++) {
       const a = nodes[i]!;
       const b = nodes[i + 1];
-      const h = b ? b.offsetTop - a.offsetTop : a.offsetHeight + BETWEEN;
+      const h = b ? b.offsetTop - a.offsetTop : a.offsetHeight + between();
       const k = a.dataset.k!;
       sum += h;
       const had = sizes.get(k);
@@ -895,6 +900,14 @@ export function useVirtual<T>(o: {
         width = w;
         width0 = 0;
       }
+      // Another text size, density or reading width: the same, and no estimate or gap of before stands.
+      if (metrics().revision !== drawnAt) {
+        drawnAt = metrics().revision;
+        stale = true;
+        measured = { actual: 0, estimated: 0, n: 0 };
+        estimates = new WeakMap();
+        leads.clear();
+      }
       // Another size of pane: the range held as it was may no longer cover it.
       if (stale || Math.abs(view().height - el.clientHeight) > STILL) frozen = false;
       let pass = 0;
@@ -977,6 +990,9 @@ export function useVirtual<T>(o: {
     clearTimeout(fresh);
     fresh = undefined;
   });
+
+  // The member's text size, density or reading width changed: every turn stands otherwise, seen by the next look.
+  onCleanup(onMetrics(soon));
 
   // Giving back what the spacer took up (`bias`): asked for (`due`) once the scroll has been still `IDLE_MS` with no hand
   // on it (or `rested`); done by the next look. Every scroll seen, and every take-up, starts the wait again: a fling's

@@ -27,6 +27,7 @@ import type { SwipeEl } from "./toastSwipe";
 import type { Box, ToastAction, ToastDetailItem, ToastDetails, ToastItem, ToastOptions, ToastPart, ToastRing, ToastTone } from "./toastModel";
 import "./frame";
 import "./toast-rich.css";
+import { lessMotion } from "../appearance/motion";
 
 export type { ToastAction, ToastDetailItem, ToastDetails, ToastItem, ToastOptions, ToastPart, ToastRing, ToastTone };
 
@@ -51,7 +52,7 @@ const BACK_MS = 340;
 /** How tall the deck stands at rest: its front card, and what each card drawn behind it shows below. */
 const restHeight = (front: number, up: number): number => front + Math.min(Math.max(0, up - 1), DECK - 1) * PEEK;
 
-const reduced = (): boolean => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+const reduced = (): boolean => lessMotion();
 const phoneWide = (): boolean =>
   typeof document !== "undefined" && (document.documentElement.dataset.uAt === "phone" || (typeof matchMedia === "function" && matchMedia("(max-width: 600px)").matches));
 

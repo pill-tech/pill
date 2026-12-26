@@ -353,10 +353,13 @@ export function msOf(v: string | null | undefined, fallback: number): number {
  * `test/browser.mjs`) without asking for the motion itself (`__PILL_MOTION__`): a suite pressing a screen the moment it
  * opens presses it where it stands, never part way through a slide.
  */
-export function reducedMotion(view: Pick<Window, "matchMedia"> | null | undefined = typeof window !== "undefined" ? window : null): boolean {
+export function reducedMotion(view: (Pick<Window, "matchMedia"> & { document?: Document }) | null | undefined = typeof window !== "undefined" ? window : null): boolean {
   const g = globalThis as { __PILL_TEST__?: unknown; __PILL_MOTION__?: unknown };
   if (g.__PILL_TEST__ === true && g.__PILL_MOTION__ !== true) return true;
   try {
+    // As `appearance/motion.ts` answers it, said again here as this module imports nothing: the member's choice first.
+    const choice = view?.document?.documentElement?.dataset?.uMotion;
+    if (choice === "reduced" || choice === "full") return choice === "reduced";
     return !!view?.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
   } catch {
     return false;

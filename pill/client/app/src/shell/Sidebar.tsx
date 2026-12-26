@@ -90,6 +90,7 @@ import { SidebarSlot } from "../views/SidebarSlot";
 import { useViews } from "../views/data";
 import { hasPinned, openWikiPin } from "../views/model";
 import { nameDir } from "../hive/provenance";
+import { lessMotion } from "../appearance/motion";
 
 // What the sidebar opens stands under its default parent, whatever the pane beside it shows: a pick from a list is no step
 // down from the screen it replaces (`GoOpts.under`).
@@ -309,7 +310,7 @@ export function Rail(props: { visible?: () => boolean }): JSX.Element {
       if (!id || !railEl) return;
       const at = railEl.querySelector<HTMLElement>(`button[data-project="${CSS.escape(id)}"]`);
       if (!at) return;
-      const still = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+      const still = lessMotion();
       requestAnimationFrame(() => at.scrollIntoView({ block: "nearest", inline: "nearest", behavior: still ? "auto" : "smooth" }));
       arrived(id);
     },
