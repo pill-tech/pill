@@ -1504,9 +1504,9 @@ fn a_registrations_summary_says_what_its_whole_history_says() {
 
 /// HM-11b (Audit P2-1, and its follow-up): the hourly check-in names the
 /// paths a thread registered, after its unchanged opening, and says that
-/// left out they stay and `[]` clears them. A thread re-confirming from
-/// the reminder with its title and description alone keeps them; one with
-/// none is told as before.
+/// left out they stay, `[]` clears them and which new ones are taken. A
+/// thread re-confirming from the reminder with its title and description
+/// alone keeps them; one with none is told the same, naming none.
 #[test]
 fn the_hourly_check_in_names_the_registered_paths_and_that_leaving_them_out_keeps_them() {
     let mut w = World::new();
@@ -1517,7 +1517,7 @@ fn the_hourly_check_in_names_the_registered_paths_and_that_leaving_them_out_keep
     let text = pill_record::registry_reminder(Some(&reg(&w, &worker)));
     assert!(text.starts_with("Hourly check-in: your thread registration is over an hour old (`Gateway pick` — `Choosing the gateway.`)."), "{text}");
     assert!(text.contains("Its focus paths: `crates/hub/src/gateway.rs`, `crates/proto/src/lib.rs`."), "{text}");
-    assert!(text.ends_with("if it is still current: `focus_paths` left out stay, `[]` clears them."), "{text}");
+    assert!(text.ends_with("if it is still current: `focus_paths` left out stay, `[]` clears them; new ones are specific files or leaf folders at least 4 levels deep (not a 4-level `src` or `lib`)."), "{text}");
 
     // Re-confirmed from the reminder with title and description alone: only
     // a confirmation, the paths still there. Once it said it finished, that
@@ -1547,7 +1547,7 @@ fn the_hourly_check_in_names_the_registered_paths_and_that_leaving_them_out_keep
     let text = pill_record::registry_reminder(Some(&reg(&w, &worker)));
     assert_eq!(
         text,
-        "Hourly check-in: your thread registration is over an hour old (`Gateway pick` — `Choosing the gateway.`). Call `thread_register` to update it if your focus shifted, or re-confirm it with the same fields if it is still current."
+        "Hourly check-in: your thread registration is over an hour old (`Gateway pick` — `Choosing the gateway.`). Call `thread_register` to update it if your focus shifted, or re-confirm it with the same fields if it is still current: `focus_paths` left out stay, `[]` clears them; new ones are specific files or leaf folders at least 4 levels deep (not a 4-level `src` or `lib`)."
     );
 }
 

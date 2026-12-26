@@ -337,8 +337,8 @@ pub fn reg_fields(
 pub const MIN_FOCUS_DIR_DEPTH: usize = 4;
 
 /// Extensionless file names a focus path may end in (compared without
-/// case): build files, wrappers and the usual top-level documents, names
-/// no folder goes by.
+/// case): build files, wrappers, the usual top-level documents and checksum
+/// manifests (`SHA256SUMS`), names no folder goes by.
 const EXTENSIONLESS_FILES: &[&str] = &[
     "makefile",
     "dockerfile",
@@ -361,12 +361,31 @@ const EXTENSIONLESS_FILES: &[&str] = &[
     "codeowners",
     "authors",
     "patents",
+    "sha256sums",
+    "sha512sums",
+    "sha384sums",
+    "sha1sums",
+    "md5sums",
+    "b2sums",
+    "blake2sums",
+    "shasums",
 ];
 
 /// Extensionless file names a focus path may end in only as written,
 /// upper case: in lower case each is as often a folder (`build`,
-/// `workspace`, `changelog`).
-const EXACT_EXTENSIONLESS_FILES: &[&str] = &["BUILD", "WORKSPACE", "VERSION", "OWNERS", "MAINTAINERS", "CHANGELOG"];
+/// `workspace`, `changelog`, `checksums`).
+const EXACT_EXTENSIONLESS_FILES: &[&str] = &[
+    "BUILD",
+    "WORKSPACE",
+    "VERSION",
+    "OWNERS",
+    "MAINTAINERS",
+    "CHANGELOG",
+    "CHECKSUMS",
+    "MANIFEST",
+    "CNAME",
+    "THIRD_PARTY_NOTICES",
+];
 
 /// Extensionless file names that may carry a suffix after `-` or `.`
 /// (`LICENSE-MIT`, `COPYING.LESSER`), compared without case.
@@ -453,7 +472,7 @@ fn drive_prefix(path: &str) -> bool {
 }
 
 /// The advice every refused focus path ends with.
-const FOCUS_PATH_ADVICE: &str = "name a specific file (`src/main.rs`, `crates/hub/src/runner/mod.rs`, `Cargo.toml`) or a leaf folder at least 4 levels deep relative to the repo (`crates/hub/src/runner`), or register `focus_paths: []` for a read-only or coordinating thread";
+const FOCUS_PATH_ADVICE: &str = "name a specific file (`src/main.rs`, `crates/hub/src/runner/mod.rs`, `Cargo.toml`) or a leaf folder at least 4 levels deep relative to the repo (`crates/hub/src/runner`), not a 4-level one ending in `src` or `lib`, or register `focus_paths: []` for a read-only or coordinating thread";
 
 /// What one written path names, by its shape, once the checks focus
 /// and touch paths share have passed ([`path_shape`]).
@@ -1158,6 +1177,50 @@ mod tests {
             if !broad.trim().is_empty() {
                 let said = refused.unwrap_err();
                 assert!(said.contains("focus_paths: []") && said.contains("crates/hub/src/runner"), "actionable: {said}");
+            }
+        }
+        // Too shallow, or a source root at just the least depth: each
+        // refusal says the whole rule, so a caller obeying the first never
+        // meets the second.
+        for (broad, why) in [
+            ("campaigns/spring-launch/video", "only 3 levels deep"),
+            ("campaigns/spring-launch/video/src", "source root"),
+            ("campaigns/spring-launch/video/lib", "source root"),
+        ] {
+            let said = validate_focus_path(broad).expect_err(broad);
+            assert!(said.contains(why), "{broad}: {said}");
+            assert!(said.contains("at least 4 levels deep") && said.contains("not a 4-level one ending in `src` or `lib`"), "{broad}: {said}");
+        }
+    }
+
+    /// Checksum manifests are files in any case; names that in lower case
+    /// are as often folders are files only in upper case. Focus and touch
+    /// paths agree on both.
+    #[test]
+    fn checksum_and_release_manifests_are_files() {
+        for ok in [
+            "campaigns/run-cloud-live-stream/SHA256SUMS",
+            "SHA256SUMS",
+            "sha256sums",
+            "release/SHA512SUMS",
+            "release/SHA384SUMS",
+            "release/SHA1SUMS",
+            "release/MD5SUMS",
+            "release/B2SUMS",
+            "release/BLAKE2SUMS",
+            "release/SHASUMS",
+            "release/CHECKSUMS",
+            "pkg/MANIFEST",
+            "docs/CNAME",
+            "THIRD_PARTY_NOTICES",
+        ] {
+            assert!(is_valid_focus_path(ok), "{ok} should pass: {:?}", validate_focus_path(ok));
+            assert!(is_valid_touch_path(ok), "{ok} should pass: {:?}", validate_touch_path(ok));
+        }
+        for folder in ["campaigns/run-cloud-live-stream/checksums", "release/checksums", "pkg/manifest", "docs/cname", "pkg/third_party_notices"] {
+            for refused in [validate_focus_path(folder), validate_touch_path(folder)] {
+                let said = refused.expect_err(folder);
+                assert!(said.contains("levels deep: "), "{folder}: {said}");
             }
         }
     }

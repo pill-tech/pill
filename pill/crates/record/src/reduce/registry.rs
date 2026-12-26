@@ -1453,20 +1453,25 @@ fn relineage_under(ctx: &mut Ctx, changed: Vec<String>) -> R<()> {
 
 // ------------------------------------------------------------- the hourly check-in
 
+/// How the hourly check-in ends: what leaving `focus_paths` out or `[]`
+/// does, and what a new list may name (`validate_focus_path`'s rule, short).
+const FOCUS_PATHS_RULE: &str = "`focus_paths` left out stay, `[]` clears them; new ones are specific files or leaf folders at least 4 levels deep (not a 4-level `src` or `lib`).";
+
 /// What a thread is told when its registration is stale or missing. The
-/// paths it registered are named, and that leaving them out keeps them
-/// while `[]` clears them, so a thread re-confirms from its title and
-/// description alone, and one done with those paths knows how to say so.
+/// paths it registered are named, and, with or without any, that leaving
+/// them out keeps them while `[]` clears them, so a thread re-confirms from
+/// its title and description alone, and one done with those paths knows how
+/// to say so; and which paths would be taken, so new ones are not refused.
 pub fn reminder(reg: Option<&ThreadRegistration>) -> String {
     match reg {
         Some(reg) if !reg.focus_paths.is_empty() => format!(
-            "Hourly check-in: your thread registration is over an hour old (`{}` — `{}`). Its focus paths: {}. Call `thread_register` to update it if your focus shifted, or re-confirm it with the same fields if it is still current: `focus_paths` left out stay, `[]` clears them.",
+            "Hourly check-in: your thread registration is over an hour old (`{}` — `{}`). Its focus paths: {}. Call `thread_register` to update it if your focus shifted, or re-confirm it with the same fields if it is still current: {FOCUS_PATHS_RULE}",
             reg.current_title,
             reg.current_desc,
             reg.focus_paths.iter().map(|path| format!("`{path}`")).collect::<Vec<_>>().join(", ")
         ),
         Some(reg) => format!(
-            "Hourly check-in: your thread registration is over an hour old (`{}` — `{}`). Call `thread_register` to update it if your focus shifted, or re-confirm it with the same fields if it is still current.",
+            "Hourly check-in: your thread registration is over an hour old (`{}` — `{}`). Call `thread_register` to update it if your focus shifted, or re-confirm it with the same fields if it is still current: {FOCUS_PATHS_RULE}",
             reg.current_title, reg.current_desc
         ),
         None => format!(
