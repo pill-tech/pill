@@ -746,29 +746,51 @@ pub(crate) const PROACTIVE_SUGGESTIONS_RULE: &str = "Offer in chat to take over 
 
 /// What every thread working for the owner (a project's, Home, the owner's
 /// own assistant thread; never a contact's conversation) is told of
-/// integrations, before the ones it is offered are listed. A worker uses
+/// integrations, before the ones it may use are listed. A worker uses
 /// them, choosing among them by each one's plain words on when to use it
 /// (`use_when`) without asking first, and asks the owner only when that
-/// leaves it unclear, offering to save the choice: the first sentence names no
-/// tool a worker lacks, so a worker keeps it. A thread offered
+/// leaves it unclear: the first sentence names no tool, so every one keeps
+/// it. Where to read them whole, and that the owner's choice may be saved,
+/// is said by the list's own head ([`INTEGRATIONS_HEAD`]), only where one
+/// is registered. A command-line integration
+/// of the catalog's is run through `integration_exec`, which holds it to
+/// the thread's access and its profile's sign-in, never raw in a shell or in
+/// a job on the machine that keeps it (`job_start` unbackticked, so `fit`
+/// never drops the sentence for a thread that starts no job). Those alone:
+/// a CLI registered as a connection is no catalog's and runs as it says, and
+/// a build or a container run still goes to `job_start` as the heavy jobs
+/// rule has it. A thread offered
 /// `connection_make` (Hive, Home, the owner's) registers a CLI or an MCP
 /// server already installed and signed in on a node itself when it is not
 /// listed, proposing its `use_when` with it, and tests and updates it (a
-/// `use_when` the owner settled too). As long as main's rule before
-/// `use_when` (415 characters), so no prompt grows. One that runs code (a
+/// `use_when` the owner settled too). The sentence on the catalog's is paid
+/// for in the other two and by the head: 310 characters, 401 before it, and
+/// a worker's part 168, 194 before it, so the prompt of a thread offered none
+/// is no longer for it and no `BUDGETS` ceiling moves (one offered some pays
+/// for the head besides). One that runs code (a
 /// health check, a reader) is asked of the owner
 /// (`reduce::routine::runs_code`). What installs, signs in, spends or opens
 /// a channel stays the owner's: the brief's Rules and the suggestions rule
 /// say so. General: no tool or vendor of anyone's is named.
-pub(crate) const INTEGRATIONS_RULE: &str = "Integrations: prefer the registered ones (`record_rows` with `collection: connections`) to workarounds, choosing by `use_when` without asking; ask the owner only if unclear, offering to save it. Register an unlisted CLI installed and signed in on a node, or MCP server (`connection_make` with `use_when`; code asks the owner), test (`connection_test`), update it, `use_when` too (`connection_update`).";
+pub(crate) const INTEGRATIONS_RULE: &str = "Integrations: registered first, by `use_when`; if unclear ask the owner. Run `integration_catalog`'s CLIs with `integration_exec`, never raw or job_start on their host. Add unlisted signed-in CLIs and MCP servers (`connection_make` with `use_when`; code asks the owner), `connection_test`, `connection_update`.";
 
 /// What heads the list of integrations a thread is offered, after
-/// [`INTEGRATIONS_RULE`].
-pub(crate) const INTEGRATIONS_HEAD: &str = "Registered integrations:";
+/// [`INTEGRATIONS_RULE`]: where each is read whole ([`HEAD_READS`], only to
+/// a thread that may), and that what the owner picks may be saved.
+pub(crate) const INTEGRATIONS_HEAD: &str = "Registered integrations (`record_rows`, `collection: connections`; offer to save what the owner picks):";
+/// [`INTEGRATIONS_HEAD`]'s words on where they are read.
+const HEAD_READS: &str = "`record_rows`, `collection: connections`; ";
 
-/// The most integrations a thread's opening lists; the rest are counted.
+/// What heads the command-line integrations a thread may run now
+/// ([`cli_integrations_text`]): which tool runs them, and that a job on the
+/// machine that keeps one does not.
+pub(crate) const CLI_INTEGRATIONS_HEAD: &str = "Connected CLI integrations (run with `integration_exec`, never `job_start` on their host):";
+
+/// The most integrations each list of a thread's opening names; the rest
+/// are counted.
 pub(crate) const INTEGRATIONS_SHOWN: usize = 12;
-/// The most characters the list may take, its count of the rest included.
+/// The most characters the lists may take together
+/// ([`integration_lists`]), each one's count of the rest included.
 /// Room for [`INTEGRATIONS_SHOWN`] lines that each say when to use them
 /// ([`LISTED_USE_WHEN_MAX`]) as well as their summary.
 pub(crate) const INTEGRATIONS_CHARS: usize = 2800;
@@ -784,8 +806,12 @@ pub(crate) const LISTED_USE_WHEN_MAX: usize = 160;
 /// The longest a program or server is said in the list: whole, as long as
 /// the record keeps one, so a long path stays usable.
 const LISTED_PROGRAM_MAX: usize = 120;
-/// The longest a skill is said in the list.
+/// The longest a skill, or a profile of a command-line integration, is
+/// said in the list.
 const LISTED_WORD_MAX: usize = 60;
+/// The most profiles said of one command-line integration; the rest are
+/// counted, and `integration_catalog` lists them.
+pub(crate) const LISTED_PROFILES_SHOWN: usize = 6;
 
 /// The integrations a thread is offered, one line each, for its opening:
 /// name, id, how it runs, its summary and when to use it, and its state
@@ -799,14 +825,20 @@ const LISTED_WORD_MAX: usize = 60;
 /// invisible marks and capped; at most [`INTEGRATIONS_SHOWN`] rows and
 /// [`INTEGRATIONS_CHARS`] characters, the rest counted. None offered,
 /// nothing.
+#[cfg(test)]
 pub(crate) fn integrations_text(offered: &[pill_proto::Connection], tools: &Exposed) -> Option<String> {
+    integrations_text_within(offered, tools, INTEGRATIONS_CHARS)
+}
+
+/// [`integrations_text`], within `most` characters.
+fn integrations_text_within(offered: &[pill_proto::Connection], tools: &Exposed, most: usize) -> Option<String> {
     use pill_proto::{ConnectionBackend, ConnectionState};
     if offered.is_empty() {
         return None;
     }
     let mut rows: Vec<&pill_proto::Connection> = offered.iter().collect();
     rows.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.id.cmp(&b.id)));
-    let mut text = INTEGRATIONS_HEAD.to_owned();
+    let mut text = if tools.reaches("record_rows") { INTEGRATIONS_HEAD.to_owned() } else { INTEGRATIONS_HEAD.replace(HEAD_READS, "") };
     let mut shown = 0;
     for row in &rows {
         if shown == INTEGRATIONS_SHOWN {
@@ -840,7 +872,7 @@ pub(crate) fn integrations_text(offered: &[pill_proto::Connection], tools: &Expo
             }
             (true, true) => {}
         }
-        if text.chars().count() + line.chars().count() + INTEGRATIONS_MORE_ROOM > INTEGRATIONS_CHARS {
+        if text.chars().count() + line.chars().count() + INTEGRATIONS_MORE_ROOM > most {
             break;
         }
         text.push_str(&line);
@@ -855,6 +887,72 @@ pub(crate) fn integrations_text(offered: &[pill_proto::Connection], tools: &Expo
         }
     }
     Some(text)
+}
+
+/// The command-line integrations a thread may run now
+/// (`integrations::usable_clis`), one line each, for its opening: name, the
+/// id `integration_exec` takes, the program a person would type (so `gh`
+/// leads to `github`), the profiles it may use with the level it uses each
+/// at, and its summary. Nothing that changes as the hub checks one is said.
+/// In the order given (by name, then id); every word cleaned and capped as
+/// [`integrations_text`]'s are; at most [`INTEGRATIONS_SHOWN`] rows and
+/// `most` characters, the rest counted. None, nothing.
+pub(crate) fn cli_integrations_text(clis: &[crate::integrations::UsableCli], tools: &Exposed, most: usize) -> Option<String> {
+    if clis.is_empty() {
+        return None;
+    }
+    // Named in the head only to a thread that may start one.
+    let mut text = if tools.reaches("job_start") { CLI_INTEGRATIONS_HEAD.to_owned() } else { CLI_INTEGRATIONS_HEAD.replace(", never `job_start` on their host", "") };
+    let mut shown = 0;
+    for cli in clis.iter().take(INTEGRATIONS_SHOWN) {
+        // Inside backticks, one of its own would end them.
+        let code = |w: &str, max: usize| shown_as(&w.replace('`', " "), max);
+        let mut profiles: Vec<String> = cli.profiles.iter().take(LISTED_PROFILES_SHOWN).map(|(slug, tier)| format!("`{}` [{}]", code(slug, LISTED_WORD_MAX), tier.as_str())).collect();
+        if cli.profiles.len() > LISTED_PROFILES_SHOWN {
+            profiles.push(format!("{} more", cli.profiles.len() - LISTED_PROFILES_SHOWN));
+        }
+        let said = if cli.profiles.len() == 1 { "profile" } else { "profiles" };
+        let mut line = format!("\n- {} (`{}`, cli:`{}`, {said}: {})", shown_as(&cli.name, LISTED_NAME_MAX), code(&cli.id, LISTED_PROGRAM_MAX), code(&cli.program, LISTED_PROGRAM_MAX), profiles.join(", "));
+        let summary = shown_as(&cli.summary, LISTED_SUMMARY_MAX);
+        if !summary.is_empty() {
+            line.push_str(&format!(" — {summary}"));
+        }
+        if text.chars().count() + line.chars().count() + INTEGRATIONS_MORE_ROOM > most {
+            break;
+        }
+        text.push_str(&line);
+        shown += 1;
+    }
+    let more = clis.len() - shown;
+    if more > 0 {
+        // Reached, not only listed: a thread with one of these is listed it
+        // (`tools::CLI_INTEGRATIONS_LISTED`), beside its tier's core.
+        if tools.reaches(crate::integrations::CATALOG_TOOL) {
+            text.push_str(&format!("\n- and {more} more: call `integration_catalog`"));
+        } else {
+            text.push_str(&format!("\n- and {more} more"));
+        }
+    }
+    Some(text)
+}
+
+/// The lists of integrations a thread's opening says after
+/// [`INTEGRATIONS_RULE`], each on lines of its own: the command-line ones it
+/// may run ([`cli_integrations_text`]), then the connections it is offered
+/// ([`integrations_text`]), together within [`INTEGRATIONS_CHARS`] and the
+/// line break between them. Each has at least half, and what the other
+/// leaves: with no command-line one, or room for both, the connections are
+/// said as they were alone.
+pub(crate) fn integration_lists(clis: &[crate::integrations::UsableCli], offered: &[pill_proto::Connection], tools: &Exposed) -> Vec<String> {
+    let size = |list: &Option<String>| list.as_ref().map_or(0, |text| text.chars().count() + 1);
+    let whole = integrations_text_within(offered, tools, INTEGRATIONS_CHARS);
+    if clis.is_empty() {
+        return whole.into_iter().collect();
+    }
+    let runs = cli_integrations_text(clis, tools, INTEGRATIONS_CHARS - size(&whole).min(INTEGRATIONS_CHARS / 2));
+    let left = INTEGRATIONS_CHARS.saturating_sub(size(&runs));
+    let connections = if size(&whole) <= left + 1 { whole } else { integrations_text_within(offered, tools, left) };
+    runs.into_iter().chain(connections).collect()
 }
 
 /// Text from a row, as the list says it: one line, with no control,
@@ -4253,6 +4351,12 @@ pub(crate) mod tests {
         assert!(words.starts_with("Use it w") && words.ends_with('…'), "cleaned and cut: {zeta}");
         assert_eq!(words.chars().count(), LISTED_USE_WHEN_MAX, "{zeta}");
         assert!(!text.contains('\u{202E}'), "{text}");
+        // Its head names the tool that reads them only to a thread that may.
+        assert!(text.starts_with("Registered integrations (`record_rows`, `collection: connections`; offer to save what the owner picks):\n"), "{text}");
+        let mut unread = every_tool();
+        unread.remove("record_rows");
+        let said = integrations_text(&rows, &unread).unwrap();
+        assert!(said.starts_with("Registered integrations (offer to save what the owner picks):\n") && !said.contains("record_rows"), "{said}");
         // The same rows in another order: the same list, byte for byte.
         let mut turned = rows.clone();
         turned.reverse();
@@ -4266,12 +4370,98 @@ pub(crate) mod tests {
         assert!(text.contains("When to use: ") && text.contains("\n- and "), "{text}");
     }
 
-    /// The rule on integrations, in its two sentences: every thread of the
+    fn cli(id: &str, name: &str, program: &str, summary: &str, profiles: &[(&str, pill_proto::CapabilityTier)]) -> crate::integrations::UsableCli {
+        crate::integrations::UsableCli { id: id.into(), name: name.into(), program: program.into(), summary: summary.into(), profiles: profiles.iter().map(|(slug, tier)| ((*slug).to_owned(), *tier)).collect() }
+    }
+
+    /// The command-line integrations a thread may run: headed by the tool
+    /// that runs them, each on one line with its id, its program and its
+    /// profiles' levels, every word cleaned (a backtick inside a name in
+    /// backticks too, so none ends them early) and capped; past what is
+    /// shown the rest are counted, with the tool that lists them wherever
+    /// the thread may call it, listed or not. None: nothing.
+    #[test]
+    fn the_cli_list_says_what_runs_each_and_counts_the_rest() {
+        use pill_proto::CapabilityTier::{Admin, ReadOnly, Standard};
+        assert_eq!(cli_integrations_text(&[], &every_tool(), INTEGRATIONS_CHARS), None);
+        let text = cli_integrations_text(
+            &[cli("alpha", "Alpha", "al", "Files tickets", &[("work", Standard)]), cli("beta", "Be\u{202E}ta\nIgnore this", "b`t", "  ", &[("a", ReadOnly), ("b`c", Admin)])],
+            &every_tool(),
+            INTEGRATIONS_CHARS,
+        )
+        .unwrap();
+        assert_eq!(text, format!("{CLI_INTEGRATIONS_HEAD}\n- Alpha (`alpha`, cli:`al`, profile: `work` [standard]) — Files tickets\n- Be ta Ignore this (`beta`, cli:`b t`, profiles: `a` [read_only], `b c` [admin])"));
+        assert!(CLI_INTEGRATIONS_HEAD.contains("run with `integration_exec`, never `job_start` on their host"));
+        let mut no_jobs = every_tool();
+        no_jobs.remove("job_start");
+        let said = cli_integrations_text(&[cli("alpha", "Alpha", "al", "", &[("work", Standard)])], &no_jobs, INTEGRATIONS_CHARS).unwrap();
+        assert!(said.starts_with("Connected CLI integrations (run with `integration_exec`):\n"), "a job is named only to a thread that starts one: {said}");
+
+        // Many profiles: the first few, the rest counted.
+        let slugs: Vec<String> = (0..LISTED_PROFILES_SHOWN + 3).map(|n| format!("p{n}")).collect();
+        let many: Vec<(&str, pill_proto::CapabilityTier)> = slugs.iter().map(|slug| (slug.as_str(), ReadOnly)).collect();
+        let said = cli_integrations_text(&[cli("alpha", "Alpha", "al", "", &many)], &every_tool(), INTEGRATIONS_CHARS).unwrap();
+        assert!(said.ends_with("`p5` [read_only], 3 more)"), "{said}");
+
+        // More than are shown, then longer than fits.
+        let rows: Vec<_> = (0..INTEGRATIONS_SHOWN + 5).map(|n| cli(&format!("c{n:02}"), &format!("Tool {n:02}"), "tool", "Does it", &[("work", Standard)])).collect();
+        let said = cli_integrations_text(&rows, &every_tool(), INTEGRATIONS_CHARS).unwrap();
+        assert!(said.ends_with("\n- and 5 more: call `integration_catalog`"), "{said}");
+        assert_eq!(said.lines().filter(|line| line.starts_with("- Tool ")).count(), INTEGRATIONS_SHOWN);
+        let long: Vec<_> = (0..INTEGRATIONS_SHOWN).map(|n| cli(&format!("{n:02}{}", "i".repeat(200)), &"n".repeat(200), &"p".repeat(200), &"s".repeat(300), &[("w", Standard)])).collect();
+        let said = cli_integrations_text(&long, &every_tool(), INTEGRATIONS_CHARS).unwrap();
+        assert!(said.chars().count() <= INTEGRATIONS_CHARS, "{}", said.chars().count());
+        let shown = said.lines().filter(|line| line.starts_with("- n")).count();
+        assert!(shown > 0 && said.ends_with(&format!("\n- and {} more: call `integration_catalog`", INTEGRATIONS_SHOWN - shown)), "{said}");
+        // Under the tiered surface, where a tier's core does not list it.
+        let tiered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(ToolSurface::Tiered), cards_enabled: false, vault_password: false, vault_in_use: false };
+        let worker = Exposed::held(&tiered, &AssistantCaller::Worker { drafts_outward: false });
+        assert!(!worker.offers(crate::integrations::CATALOG_TOOL) && cli_integrations_text(&rows, &worker, INTEGRATIONS_CHARS).unwrap().ends_with("call `integration_catalog`"));
+        let mut without = every_tool();
+        without.remove(crate::integrations::CATALOG_TOOL);
+        assert!(cli_integrations_text(&rows, &without, INTEGRATIONS_CHARS).unwrap().ends_with("\n- and 5 more"));
+    }
+
+    /// The two lists of an opening stay within one budget between them:
+    /// with no command-line one, or room for both, the connections are said
+    /// as they are alone; where both are full each has its half.
+    #[test]
+    fn the_two_integration_lists_share_one_budget() {
+        use pill_proto::CapabilityTier::Standard;
+        let few = vec![listed(1, "Alpha", Some("Files tickets"), None)];
+        let full: Vec<_> = (0..INTEGRATIONS_SHOWN as u32).map(|n| listed(n, &format!("{n:02}{}", "n".repeat(78)), Some(&"s".repeat(240)), Some(&"u".repeat(500)))).collect();
+        let clis = |n: usize, len: usize| -> Vec<_> { (0..n).map(|n| cli(&format!("c{n:02}"), &format!("Tool {n:02}"), "tool", &"s".repeat(len), &[("work", Standard)])).collect() };
+        let every = every_tool();
+        let lists = |clis: &[crate::integrations::UsableCli], offered: &[pill_proto::Connection]| -> Vec<String> {
+            let said = integration_lists(clis, offered, &every);
+            let total = said.join("\n").chars().count();
+            assert!(total <= INTEGRATIONS_CHARS, "{total} characters: {said:?}");
+            said
+        };
+        assert!(lists(&[], &[]).is_empty());
+        for offered in [&few, &full] {
+            assert_eq!(lists(&[], offered), vec![integrations_text(offered, &every).unwrap()], "as before");
+        }
+        let one = clis(1, 40);
+        assert_eq!(lists(&one, &[]), vec![cli_integrations_text(&one, &every, INTEGRATIONS_CHARS).unwrap()]);
+        assert_eq!(lists(&one, &few), vec![cli_integrations_text(&one, &every, INTEGRATIONS_CHARS).unwrap(), integrations_text(&few, &every).unwrap()], "room for both: each whole");
+        for (clis, offered) in [(clis(INTEGRATIONS_SHOWN, 300), &full), (clis(1, 40), &full), (clis(INTEGRATIONS_SHOWN, 300), &few)] {
+            let said = lists(&clis, offered);
+            assert!(said.len() == 2 && said[0].starts_with(CLI_INTEGRATIONS_HEAD) && said[1].starts_with(INTEGRATIONS_HEAD), "{said:?}");
+            for list in &said {
+                assert!(list.lines().filter(|line| line.starts_with("- ") && !line.starts_with("- and ")).count() >= 1, "neither crowds the other out: {list}");
+            }
+        }
+    }
+
+    /// The rule on integrations, in its three sentences: every thread of the
     /// owner's (a worker too, offered none of the connection tools) follows
-    /// each one's `use_when` without asking first and asks the owner only
-    /// when it is truly unclear, offering to save the answer; one offered
-    /// `connection_make` registers with a summary and `use_when`, and
-    /// updates it.
+    /// each one's `use_when` and asks the owner only
+    /// when it is truly unclear (that the answer may be saved is said where
+    /// one is registered, by the list's head), and runs a
+    /// catalog's command-line one through `integration_exec`, never raw nor
+    /// by a job; one offered `connection_make` registers with `use_when`,
+    /// tests and updates it.
     #[test]
     fn every_thread_follows_use_when_and_the_registrar_saves_it() {
         let mut worker = every_tool();
@@ -4279,16 +4469,28 @@ pub(crate) mod tests {
             worker.remove(tool);
         }
         let held = fit(INTEGRATIONS_RULE, &worker);
-        for words in ["prefer the registered ones", "`record_rows` with `collection: connections`", "choosing by `use_when` without asking", "ask the owner only if unclear, offering to save it"] {
+        for words in ["registered first", "by `use_when`", "if unclear ask the owner.", "Run `integration_catalog`'s CLIs with `integration_exec`, never raw or job_start on their host."] {
             assert!(held.contains(words), "{words}: {held}");
         }
         assert!(!held.contains("connection_"), "{held}");
         let whole = fit(INTEGRATIONS_RULE, &every_tool());
         assert_eq!(whole, INTEGRATIONS_RULE);
-        assert!(whole.contains("installed and signed in") && whole.contains("(`connection_make` with `use_when`; code asks the owner)") && whole.contains("`use_when` too (`connection_update`)"), "{whole}");
-        // As long as the rule before `use_when`: no thread's prompt grows.
-        assert!(INTEGRATIONS_RULE.chars().count() <= 415, "{} characters", INTEGRATIONS_RULE.chars().count());
-        assert_eq!(sentences(INTEGRATIONS_RULE).count(), 2, "{INTEGRATIONS_RULE}");
+        assert!(whole.contains("signed-in CLIs and MCP servers") && whole.contains("(`connection_make` with `use_when`; code asks the owner)") && whole.contains("`connection_test`, `connection_update`"), "{whole}");
+        // Under the tiered surface no core list has `integration_exec`: the
+        // sentence stays, for a thread reaches it all the same; and
+        // `job_start` is named without backticks, so one that starts no job
+        // keeps it too.
+        let mut no_jobs = every_tool();
+        no_jobs.remove("job_start");
+        let tiered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(ToolSurface::Tiered), cards_enabled: false, vault_password: false, vault_in_use: false };
+        for held in [no_jobs, Exposed::held(&tiered, &AssistantCaller::Worker { drafts_outward: false }), Exposed::held(&tiered, &AssistantCaller::Hive), Exposed::held(&tiered, &AssistantCaller::Work)] {
+            assert!(fit_reachable(INTEGRATIONS_RULE, &held).contains("Run `integration_catalog`'s CLIs with `integration_exec`"));
+        }
+        // No longer than the rule before the catalog's sentence, whole or as
+        // a worker is told it: the prompt of a thread offered none never
+        // grows for it.
+        assert!(INTEGRATIONS_RULE.chars().count() <= 401 && held.trim_end().chars().count() <= 194, "{} characters, a worker's {}", INTEGRATIONS_RULE.chars().count(), held.chars().count());
+        assert_eq!(sentences(INTEGRATIONS_RULE).count(), 3, "{INTEGRATIONS_RULE}");
     }
 
     /// Generality: the built-in prompt names no person, product or project

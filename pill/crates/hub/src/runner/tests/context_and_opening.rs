@@ -2533,7 +2533,8 @@ fn every_kind_of_threads_tiered_prompt_keeps_its_contract_within_its_budget() {
         assert_eq!(prompt.contains(prompt::TOOL_SURFACE_RULE), kind != "contact", "{kind}: {prompt}");
         // The seat's contract, whole.
         let project: &[&str] = &[
-            "Integrations: prefer the registered ones (`record_rows` with `collection: connections`) to workarounds, choosing by `use_when` without asking",
+            "Integrations: registered first, by `use_when`; if unclear ask the owner.",
+            "Run `integration_catalog`'s CLIs with `integration_exec`, never raw or job_start on their host.",
             "call `thread_register` when your focus shifts or to name the paths you touch.",
             "`threads_index` shows the others' work.",
             "Ask a peer directly (`thread_ask_peer`; answer with `thread_answer_peer`)",
@@ -2721,7 +2722,8 @@ fn the_opening_lists_the_integrations_a_thread_is_offered_and_stays_the_same() {
     // A worker: the same list, and how to use and read them, but told
     // to register none.
     let worker = block(&w, &w.task).expect("a worker is told of integrations");
-    assert!(worker.starts_with("Integrations: prefer the registered ones") && worker.contains("`record_rows` with `collection: connections`"), "{worker}");
+    assert!(worker.starts_with("Integrations: registered first") && worker.contains("`record_rows`, `collection: connections`; offer to save what the owner picks"), "{worker}");
+    assert!(worker.contains("Run `integration_catalog`'s CLIs with `integration_exec`, never raw or job_start on their host."), "{worker}");
     for never in ["`connection_make`", "`connection_update`", "`connection_test`"] {
         assert!(!worker.contains(never), "a worker is told of {never}: {worker}");
     }
@@ -2730,6 +2732,7 @@ fn the_opening_lists_the_integrations_a_thread_is_offered_and_stays_the_same() {
     // Home: the rule, and none of the project's.
     let home = block(&w, &w.home).expect("Home is told of integrations");
     assert_eq!(home, INTEGRATIONS_RULE, "nothing reaches Home: {home}");
+    assert!(!home.contains("`record_rows`") && !home.contains("offer to save"), "said only where one is registered: {home}");
 
     // As the hub checks it, nothing moves: made (test) then ok, checked
     // again, failing a while and ok again all leave the opening byte
@@ -2804,7 +2807,485 @@ fn the_opening_lists_the_integrations_a_thread_is_offered_and_stays_the_same() {
         reads: false,
     });
     let rules = w.rules(&contact);
-    assert!(!rules.iter().any(|rule| rule.contains("Integrations:") || rule.contains(INTEGRATIONS_HEAD)), "{rules:?}");
+    assert!(!rules.iter().any(|rule| rule.contains("Integrations:") || rule.contains("Registered integrations")), "{rules:?}");
+}
+
+// ------- the command-line integrations a thread may run (itm_01MAMQFMDJY948J62QY3A9T4BR)
+
+/// An integration connected, on `node` if one is named.
+fn connect_cli(w: &mut HiveWorld, integration: &str, node: Option<&NodeId>) -> String {
+    w.made(w.me.clone(), sandbox_cmd("integration.connect", serde_json::json!({ "integration_id": integration, "default_node": node })))
+}
+
+/// A profile of it, signed in on `node`.
+fn cli_profile(w: &mut HiveWorld, integration: &str, name: &str, node: &NodeId, tier: &str) -> pill_proto::IntegrationProfileId {
+    w.made(w.me.clone(), sandbox_cmd("integration.profile_add", serde_json::json!({ "integration_id": integration, "name": name, "node": node, "capability_tier": tier }))).parse().unwrap()
+}
+
+/// What `project` (none: Personal & Home) may use of it: every profile at
+/// `all`, or those named; `runtime`: where, else anywhere.
+fn give_cli(w: &mut HiveWorld, project: Option<&pill_proto::ProjectId>, integration: &str, all: Option<&str>, named: &[(&pill_proto::IntegrationProfileId, &str)], runtime: Option<serde_json::Value>) {
+    let place = project.map_or(serde_json::json!({ "kind": "home" }), |project| serde_json::json!({ "kind": "project", "project": project }));
+    let profiles: Vec<serde_json::Value> = named.iter().map(|(profile, tier)| serde_json::json!({ "profile": profile, "max_capability_tier": tier })).collect();
+    let set = serde_json::json!({ "place": place, "integration_id": integration, "all_profiles": all.is_some(), "max_capability_tier": all.unwrap_or("read_only"), "profiles": profiles, "runtime": runtime });
+    w.send(w.me.clone(), sandbox_cmd("integration.set_access", set)).unwrap();
+}
+
+fn cli_checked(w: &mut HiveWorld, profile: &pill_proto::IntegrationProfileId, state: &str) {
+    w.send(Actor::Hub, sandbox_cmd("hub.integration_profile_checked", serde_json::json!({ "profile": profile, "auth_state": state, "reason": "as it was found" }))).unwrap();
+}
+
+/// The list of command-line integrations in what a row is told, if any.
+fn clis_told(w: &HiveWorld, row: &Thread) -> Option<String> {
+    let rules = opening_now(w, row).rules;
+    let said: Vec<&String> = rules.iter().filter(|rule| rule.contains("Connected CLI integrations")).collect();
+    assert!(said.len() <= 1, "{rules:?}");
+    let list = said.first().map(|rule| rule[rule.find("Connected CLI integrations").unwrap()..].to_owned());
+    // What it is told and what it is listed are one answer.
+    assert_eq!(crate::integrations::has_usable_cli(&w.store, row, crate::integrations::catalog(), w.now).unwrap(), list.is_some(), "{list:?}");
+    list
+}
+
+/// Placed as the record places a turn in the first provider's sandbox.
+fn placed_in_cloud(w: &HiveWorld, row: &Thread) -> Thread {
+    let mut row = in_sandbox(row.clone());
+    row.turn_sandbox_provider = Some(w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers[0].id.clone());
+    row
+}
+
+/// A thread's opening lists the command-line integrations it may run, right
+/// after the rule on integrations: name, id, program, the profiles it is
+/// given with the level it uses each at, summary; sorted by name. Never an
+/// MCP server's (its tools are the thread's already), one off, one with no
+/// profile signed in, nor a profile its place is not given; nothing at all
+/// for a thread with none, whose opening is what it was, byte for byte. A
+/// check that finds them as usable as they were changes nothing said.
+#[test]
+fn the_opening_lists_the_cli_integrations_a_thread_may_run() {
+    let (mut w, studio, _laptop) = sandbox_world();
+    let project = w.project.clone();
+    let on_studio = |w: &HiveWorld, thread: &ThreadId| {
+        let mut row = w.row(thread);
+        row.node = Some(studio.clone());
+        row
+    };
+    let bare = opening_now(&w, &on_studio(&w, &w.task));
+    connect_cli(&mut w, "github", Some(&studio));
+    let work = cli_profile(&mut w, "github", "Work", &studio, "admin");
+    let personal = cli_profile(&mut w, "github", "Personal", &studio, "admin");
+    assert_eq!(opening_now(&w, &on_studio(&w, &w.task)), bare, "connected, given to nobody: not a byte more");
+
+    give_cli(&mut w, Some(&project), "github", None, &[(&work, "standard")], None);
+    let line = "- GitHub (`github`, cli:`gh`, profile: `work` [standard]) — Repositories, pull requests, issues and checks";
+    let list = format!("{}\n{line}", prompt::CLI_INTEGRATIONS_HEAD);
+    for thread in [&w.talk, &w.task] {
+        assert_eq!(clis_told(&w, &on_studio(&w, thread)).as_deref(), Some(list.as_str()), "{thread}");
+    }
+    assert!(!opening_now(&w, &on_studio(&w, &w.task)).rules.join("\n").contains("`personal`"), "a profile it is not given is never named");
+    assert_eq!(clis_told(&w, &on_studio(&w, &w.home)), None, "given to the project, not to Home");
+
+    // MCP servers, connected and given: never in the list.
+    for mcp in ["dia", "exa"] {
+        connect_cli(&mut w, mcp, Some(&studio));
+        cli_profile(&mut w, mcp, "Main", &studio, "read_only");
+        give_cli(&mut w, Some(&project), mcp, Some("read_only"), &[], None);
+    }
+    assert_eq!(clis_told(&w, &on_studio(&w, &w.task)).as_deref(), Some(list.as_str()), "no MCP server");
+
+    // A second one, kept with no profile, sorted by name before it.
+    let docker = connect_cli(&mut w, "docker", Some(&studio));
+    give_cli(&mut w, Some(&project), "docker", Some("standard"), &[], None);
+    give_cli(&mut w, Some(&project), "github", None, &[(&work, "standard"), (&personal, "read_only")], None);
+    let both = clis_told(&w, &on_studio(&w, &w.task)).unwrap();
+    assert_eq!(
+        both,
+        format!(
+            "{}\n- Docker (`docker`, cli:`docker`, profile: `default` [standard]) — Containers and images on one machine\n- GitHub (`github`, cli:`gh`, profiles: `personal` [read_only], `work` [standard]) — Repositories, pull requests, issues and checks",
+            prompt::CLI_INTEGRATIONS_HEAD
+        )
+    );
+
+    // Checked again, and its server not answering a while: the same opening.
+    let first = opening_now(&w, &on_studio(&w, &w.task));
+    for state in ["ok", "unreachable", "ok"] {
+        w.now += 60_000;
+        cli_checked(&mut w, &work, state);
+        assert_eq!(opening_now(&w, &on_studio(&w, &w.task)), first, "{state}: the same opening");
+    }
+    // Signed out, or not checked yet: that profile goes, then the last one
+    // with it.
+    cli_checked(&mut w, &work, "expired");
+    let one = clis_told(&w, &on_studio(&w, &w.task)).unwrap();
+    assert!(one.contains("profile: `personal` [read_only]") && !one.contains("`work`") && !one.contains("as it was found"), "{one}");
+    cli_checked(&mut w, &personal, "unchecked");
+    let left = clis_told(&w, &on_studio(&w, &w.task)).unwrap();
+    assert!(!left.contains("github") && left.contains("`docker`"), "{left}");
+    // Switched off.
+    w.send(w.me.clone(), sandbox_cmd("integration.update", serde_json::json!({ "connection": docker, "enabled": false }))).unwrap();
+    assert_eq!(clis_told(&w, &on_studio(&w, &w.task)), None, "off");
+}
+
+/// A built-in this hub does not offer yet
+/// (`integrations::STAGED_BUILT_IN_INTEGRATIONS`) is never listed, though
+/// connected before and given, as `integration_catalog` leaves it out; on a
+/// hub that offers it, it is listed as any other.
+#[test]
+fn a_staged_cli_integration_is_listed_only_on_a_hub_that_offers_it() {
+    use crate::integrations::{has_usable_cli, usable_clis, AgentsCatalog, STAGED_BUILT_IN_INTEGRATIONS};
+    let (mut w, studio, _laptop) = sandbox_world();
+    let project = w.project.clone();
+    for id in STAGED_BUILT_IN_INTEGRATIONS {
+        connect_cli(&mut w, id, Some(&studio));
+        give_cli(&mut w, Some(&project), id, Some("standard"), &[], None);
+    }
+    let mut row = w.row(&w.task);
+    row.node = Some(studio);
+    let tools = Exposed::held(catalog(), &caller_of_row(&w.store, &row).unwrap());
+    for dev_clis in [false, true] {
+        let plugins = AgentsCatalog { known: crate::custom_plugins::Known::BuiltIn, dev_clis };
+        let mut ids: Vec<String> = usable_clis(&w.store, &row, &plugins, w.now).unwrap().into_iter().map(|cli| cli.id).collect();
+        ids.sort();
+        assert_eq!(ids, if dev_clis { STAGED_BUILT_IN_INTEGRATIONS.to_vec() } else { Vec::new() });
+        assert_eq!(has_usable_cli(&w.store, &row, &plugins, w.now).unwrap(), dev_clis);
+        let rules = opening_held(&w.store, &row, None, w.now, &tools, &plugins, false).unwrap().rules;
+        assert_eq!(rules.iter().any(|rule| rule.contains("Connected CLI integrations")), dev_clis, "{rules:?}");
+    }
+}
+
+/// Where a thread runs holds what it is told it may run, as it holds the
+/// call: one its owner keeps to its own machine is never listed to a thread
+/// in a cloud sandbox, in an Isolated VM or on another machine; a place's
+/// runtime scope lists it only within it; and a call from elsewhere is held
+/// to the manifest's `proxy_max_tier`, so the level said is the one it runs
+/// at.
+#[test]
+fn a_cli_integration_is_listed_only_where_the_thread_may_run_it() {
+    use pill_proto::targets::ExecTarget;
+    let (mut w, studio, laptop) = sandbox_world();
+    let project = w.project.clone();
+    let docker = connect_cli(&mut w, "docker", Some(&studio));
+    give_cli(&mut w, Some(&project), "docker", Some("standard"), &[], None);
+    let at = |w: &HiveWorld, node: &NodeId| {
+        let mut row = w.row(&w.task);
+        row.node = Some(node.clone());
+        row
+    };
+    let in_vm = |w: &HiveWorld| {
+        let mut row = w.row(&w.task);
+        row.target = Some(ExecTarget::Vm { node: studio.clone() });
+        row
+    };
+    let told = |w: &HiveWorld| [at(w, &studio), at(w, &laptop), placed_in_cloud(w, &w.row(&w.task)), in_vm(w)].map(|row| clis_told(w, &row).is_some());
+    assert_eq!(told(&w), [true, true, true, true], "reached through its machine by default");
+    w.send(w.me.clone(), sandbox_cmd("integration.update", serde_json::json!({ "connection": docker, "proxy_allowed": false }))).unwrap();
+    assert_eq!(told(&w), [true, false, false, false], "its owner turned off other machines and sandboxes");
+    w.send(w.me.clone(), sandbox_cmd("integration.update", serde_json::json!({ "connection": docker, "proxy_allowed": true }))).unwrap();
+    assert_eq!(told(&w), [true, true, true, true]);
+
+    let only = |nodes: serde_json::Value, sandboxes: bool, vms: bool| Some(serde_json::json!({ "kind": "scoped", "nodes": nodes, "sandboxes": sandboxes, "vms": vms }));
+    give_cli(&mut w, Some(&project), "docker", Some("standard"), &[], only(serde_json::json!({ "kind": "none" }), true, false));
+    assert_eq!(told(&w), [false, false, true, false], "in cloud sandboxes alone");
+    give_cli(&mut w, Some(&project), "docker", Some("standard"), &[], only(serde_json::json!({ "kind": "specific", "nodes": [laptop] }), false, true));
+    assert_eq!(told(&w), [false, true, false, true], "on Laptop and in VMs alone");
+
+    // GitLab's manifest holds a call from elsewhere to read-only.
+    connect_cli(&mut w, "gitlab", Some(&studio));
+    cli_profile(&mut w, "gitlab", "Work", &studio, "admin");
+    give_cli(&mut w, Some(&project), "gitlab", Some("standard"), &[], None);
+    assert!(clis_told(&w, &at(&w, &studio)).unwrap().contains("cli:`glab`, profile: `work` [standard])"));
+    assert!(clis_told(&w, &placed_in_cloud(&w, &w.row(&w.task))).unwrap().contains("cli:`glab`, profile: `work` [read_only])"));
+
+    // A thread that may not call what runs one is told of none.
+    let row = at(&w, &studio);
+    let mut names = catalog().clone();
+    names.remove(crate::integrations::EXEC_TOOL);
+    assert!(!prompt_of(&w, &row, &names).contains("Connected CLI integrations"), "no `integration_exec`, no list");
+}
+
+/// The prompt-cache rule: a thread's first opening, built before its turn is
+/// placed, is byte for byte what each later one is, wherever its target
+/// comes from. `runtime_of` alone knows none of the unplaced ones, so
+/// without `effective_runtime_for_opening` the list would come and go as
+/// the record marks and clears each turn. Its list of tools moves with
+/// neither.
+#[test]
+fn an_unplaced_threads_cli_list_is_the_one_it_is_told_once_placed() {
+    let (mut w, studio, laptop) = sandbox_world();
+    let project = w.project.clone();
+    connect_cli(&mut w, "github", Some(&studio));
+    cli_profile(&mut w, "github", "Work", &studio, "admin");
+    // In a cloud sandbox alone, or on Studio: a runtime not known gives none.
+    let scope = serde_json::json!({ "kind": "scoped", "nodes": { "kind": "specific", "nodes": [studio] }, "sandboxes": true, "vms": false });
+    for place in [Some(&project), None] {
+        give_cli(&mut w, place, "github", Some("standard"), &[], Some(scope.clone()));
+    }
+    let digest = |w: &HiveWorld, row: &Thread| {
+        assert!(clis_told(w, row).is_some_and(|list| list.contains("`github`")), "told of it: {row:?}");
+        opening_to_send(opening_now(w, row), "", RegistryNote::WithOpening).1
+    };
+    let provider = w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers[0].id.clone();
+    let unknown = |w: &HiveWorld, row: &Thread| assert_eq!(crate::access_policy::runtime_of(&w.store, row).unwrap(), None, "the premise: the record knows no runtime yet");
+
+    // Its own target, its project's, and where the workspace's runs start.
+    w.send(w.me.clone(), sandbox_cmd("thread.set_target", serde_json::json!({ "thread": w.task, "target": "sandbox:auto" }))).unwrap();
+    w.send(w.me.clone(), sandbox_cmd("project.set_target", serde_json::json!({ "project": project, "target": "sandbox:auto" }))).unwrap();
+    w.send(w.me.clone(), sandbox_cmd("workspace.set_target", serde_json::json!({ "target": format!("sandbox:{provider}") }))).unwrap();
+    for thread in [&w.task, &w.talk, &w.home] {
+        let first = w.row(thread);
+        assert!(first.node.is_none() && first.place.is_none() && !first.turn_in_sandbox, "the premise: unplaced");
+        unknown(&w, &first);
+        let second = placed_in_cloud(&w, &first);
+        assert_eq!(crate::access_policy::runtime_of(&w.store, &second).unwrap(), Some(pill_proto::EffectiveRuntime::Sandbox { provider: provider.clone() }), "the premise: placed");
+        assert_eq!(digest(&w, &first), digest(&w, &second), "{thread}: the same opening, placed or not");
+    }
+
+    // Moving off a machine: told as the sandbox its next turn runs in, not
+    // as the machine it leaves (Laptop, which may not run it).
+    let mut moving = w.row(&w.task);
+    moving.node = Some(laptop.clone());
+    assert_eq!(digest(&w, &moving), digest(&w, &placed_in_cloud(&w, &w.row(&w.task))), "moving");
+
+    // A machine named by a target it inherits, then the place it was let in
+    // at: as once it lives there.
+    w.send(w.me.clone(), sandbox_cmd("project.set_target", serde_json::json!({ "project": project, "target": format!("node:{studio}") }))).unwrap();
+    let first = w.row(&w.talk);
+    unknown(&w, &first);
+    let mut there = first.clone();
+    there.node = Some(studio.clone());
+    assert_eq!(digest(&w, &first), digest(&w, &there), "its project's machine");
+    w.send(w.me.clone(), sandbox_cmd("project.set_target", serde_json::json!({ "project": project, "target": null }))).unwrap();
+    w.send(w.me.clone(), sandbox_cmd("workspace.set_target", serde_json::json!({ "target": null }))).unwrap();
+    let mut at_place = w.row(&w.talk);
+    at_place.place = Some(place_of_node(&w, &studio));
+    unknown(&w, &at_place);
+    let mut there = at_place.clone();
+    there.node = Some(studio.clone());
+    assert_eq!(digest(&w, &at_place), digest(&w, &there), "its place's machine");
+
+    // Gone since: a thread whose machine was revoked runs nothing.
+    w.send(w.me.clone(), sandbox_cmd("node.revoke", serde_json::json!({ "node": laptop }))).unwrap();
+    let mut gone = w.row(&w.talk);
+    gone.node = Some(laptop.clone());
+    assert_eq!(crate::integrations::effective_runtime_for_opening(&w.store, &gone).unwrap(), None);
+    assert_eq!(clis_told(&w, &gone), None);
+}
+
+/// Where an unplaced thread will run is read as the runner places it
+/// (`targets::place_classified`, `Runner::node_among`), never guessed: a
+/// sandbox only of a provider that covers its work, one that runs jobs alone
+/// only where the target names it, and no machine for a thread with neither
+/// a target nor a place that names one, whatever machine the hub is on.
+#[test]
+fn an_unplaced_threads_runtime_is_read_as_it_is_placed_and_never_guessed() {
+    use crate::integrations::effective_runtime_for_opening;
+    use pill_proto::targets::ExecTarget;
+    use pill_proto::{EffectiveRuntime, SandboxProviderId};
+    let (mut w, studio, _laptop) = sandbox_world();
+    let project = w.project.clone();
+    w.send(w.me.clone(), sandbox_cmd("sandbox_provider.add", serde_json::json!({ "kind": "custom", "plugin": "/opt/pool", "name": "Pool", "fields": {} }))).unwrap();
+    let providers = w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers;
+    let (cloud, pool) = (providers[0].id.clone(), providers[1].id.clone());
+    assert!(providers[0].supports_threads() && !providers[1].supports_threads(), "the premise: the second runs jobs alone");
+    connect_cli(&mut w, "github", Some(&studio));
+    cli_profile(&mut w, "github", "Work", &studio, "admin");
+    let vault: pill_proto::ProjectId = w.made(w.me.clone(), sandbox_cmd("project.create", serde_json::json!({ "name": "Vault" }))).parse().unwrap();
+    let wall: pill_proto::CompartmentId = w.made(w.me.clone(), sandbox_cmd("compartment.create", serde_json::json!({ "name": "Clients", "sealed": true }))).parse().unwrap();
+    w.send(w.me.clone(), sandbox_cmd("project.set_compartment", serde_json::json!({ "project": vault, "compartment": wall }))).unwrap();
+    let sealed: ThreadId = w.made(w.me.clone(), sandbox_cmd("thread.create", serde_json::json!({ "project": vault, "title": "Clause review" }))).parse().unwrap();
+    // Engineering's own, for sealed work: it inherits Engineering's target.
+    let across: ThreadId = w.made(w.me.clone(), sandbox_cmd("thread.create", serde_json::json!({ "project": project, "title": "Across", "parent": { "thread": sealed, "as": "helper" } }))).parse().unwrap();
+    for place in [&project, &vault] {
+        give_cli(&mut w, Some(place), "github", Some("standard"), &[], None);
+    }
+    let bound = |w: &HiveWorld, thread: &ThreadId, target: Option<ExecTarget>| {
+        let mut row = w.row(thread);
+        row.target = target;
+        row
+    };
+    // What it is told follows what is read: listed only where one is known.
+    let runtime = |w: &HiveWorld, row: &Thread| {
+        let read = effective_runtime_for_opening(&w.store, row).unwrap();
+        assert_eq!(clis_told(w, row).is_some(), read.is_some(), "{read:?}");
+        read
+    };
+    let in_box = |id: &SandboxProviderId| Some(EffectiveRuntime::Sandbox { provider: id.clone() });
+    let chain = |ids: &[&SandboxProviderId]| Some(ExecTarget::SandboxChain { providers: ids.iter().map(|id| (*id).clone()).collect() });
+    let task = w.task.clone();
+
+    // A list and `sandbox:auto` pass over the one that runs jobs alone.
+    assert_eq!(runtime(&w, &bound(&w, &task, chain(&[&pool, &cloud]))), in_box(&cloud));
+    assert_eq!(runtime(&w, &bound(&w, &task, chain(&[&pool]))), None, "none of the list runs threads");
+    assert_eq!(runtime(&w, &bound(&w, &task, Some(ExecTarget::SandboxAuto))), in_box(&cloud));
+    assert_eq!(runtime(&w, &bound(&w, &sealed, Some(ExecTarget::SandboxAuto))), in_box(&cloud), "a provider with no reach of its own serves sealed work too");
+
+    // Kept for Engineering: sealed work has no provider left, and never the
+    // jobs' one in its place.
+    w.send(w.me.clone(), sandbox_cmd("reach.set", serde_json::json!({ "target": { "kind": "sandbox_provider", "provider": cloud }, "reach": { "projects": { "kind": "only", "projects": [project] }, "threads": { "kind": "none" } }, "force": true }))).unwrap();
+    assert_eq!(runtime(&w, &bound(&w, &task, Some(ExecTarget::SandboxAuto))), in_box(&cloud));
+    assert_eq!(runtime(&w, &bound(&w, &sealed, Some(ExecTarget::SandboxAuto))), None);
+    assert_eq!(runtime(&w, &bound(&w, &sealed, chain(&[&cloud, &pool]))), None);
+
+    // Named alone by the target it inherits: the jobs' provider, on whose
+    // pool the turn is put, though never sealed work's, which no pool
+    // sandbox reaches; and no provider that does not cover the work.
+    let inherits = |w: &mut HiveWorld, target: serde_json::Value| w.send(w.me.clone(), sandbox_cmd("project.set_target", serde_json::json!({ "project": project, "target": target }))).unwrap();
+    inherits(&mut w, format!("sandbox:{pool}").into());
+    assert_eq!(runtime(&w, &w.row(&task)), in_box(&pool));
+    assert_eq!(runtime(&w, &w.row(&across)), None, "sealed on one side");
+    inherits(&mut w, format!("sandbox:{cloud}").into());
+    assert_eq!(runtime(&w, &w.row(&task)), in_box(&cloud));
+    assert_eq!(runtime(&w, &w.row(&across)), None, "kept for Engineering, it does not cover the sealed side");
+
+    // No target and no place: on no machine until placed, the hub's own no
+    // exception; at a place, on that place's machine.
+    inherits(&mut w, serde_json::Value::Null);
+    w.send(Actor::Hub, sandbox_cmd("hub.local_node", serde_json::json!({ "node": studio }))).unwrap();
+    assert_eq!(w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().local_node.as_ref(), Some(&studio), "the premise: the hub runs on Studio");
+    let mut row = w.row(&task);
+    assert!(row.target.is_none() && row.place.is_none() && row.node.is_none(), "the premise: nothing says where");
+    assert_eq!(runtime(&w, &row), None);
+    row.place = Some(place_of_node(&w, &studio));
+    assert_eq!(runtime(&w, &row), Some(EffectiveRuntime::Node { node: studio.clone() }));
+    // A contact's conversation, wherever it runs: none.
+    assert_eq!(runtime(&w, &tagged_contact(&row)), None);
+}
+
+/// A thread whose last turn left work in its cloud sandbox, moved to a
+/// machine since, is told what it may run on that machine, where its next
+/// turn runs, never what the work left behind may: here one kept to Studio
+/// alone. A turn placed in the sandbox is held to the sandbox, holding work
+/// or not.
+#[test]
+fn work_left_in_a_sandbox_never_says_what_the_next_turn_may_run() {
+    use pill_proto::EffectiveRuntime;
+    let (mut w, studio, _laptop) = sandbox_world();
+    let project = w.project.clone();
+    connect_cli(&mut w, "github", Some(&studio));
+    cli_profile(&mut w, "github", "Work", &studio, "admin");
+    give_cli(&mut w, Some(&project), "github", Some("standard"), &[], Some(serde_json::json!({ "kind": "scoped", "nodes": { "kind": "specific", "nodes": [studio] }, "sandboxes": false, "vms": false })));
+    let on_studio = Some(EffectiveRuntime::Node { node: studio.clone() });
+    let row = |w: &HiveWorld, state: ThreadState, unsaid: bool, holds_work: bool| Thread { state, turn_unsaid: unsaid, holds_work, ..placed_in_cloud(w, &w.row(&w.task)) };
+    let read = |w: &HiveWorld, row: &Thread| {
+        let read = crate::integrations::effective_runtime_for_opening(&w.store, row).unwrap();
+        assert_eq!(clis_told(w, row).is_some(), read == on_studio, "listed on Studio alone: {read:?}");
+        read
+    };
+    let in_box = read(&w, &row(&w, ThreadState::Running, false, false));
+    assert!(matches!(in_box, Some(EffectiveRuntime::Sandbox { .. })), "the premise: {in_box:?}");
+
+    // Its own target, then one it inherits.
+    for (own, inherited) in [(true, false), (false, true)] {
+        let target = |on: bool| if on { serde_json::json!(format!("node:{studio}")) } else { serde_json::Value::Null };
+        w.send(w.me.clone(), sandbox_cmd("thread.set_target", serde_json::json!({ "thread": w.task, "target": target(own) }))).unwrap();
+        w.send(w.me.clone(), sandbox_cmd("project.set_target", serde_json::json!({ "project": project, "target": target(inherited) }))).unwrap();
+        assert_eq!(read(&w, &row(&w, ThreadState::Warm, false, true)), on_studio, "between turns, moved to Studio");
+        assert_eq!(read(&w, &row(&w, ThreadState::Running, true, true)), on_studio, "its next turn wanted, not placed");
+        for holds_work in [true, false] {
+            assert_eq!(read(&w, &row(&w, ThreadState::Running, false, holds_work)), in_box, "a turn placed in the sandbox stays there");
+        }
+    }
+}
+
+/// A CLI registered as a connection beside one of the catalog's, in one
+/// opening: each in its own list, and only the catalog's sent to
+/// `integration_exec`, which knows no other. Nothing said keeps a thread
+/// from running the registered one, nor a build from `job_start`.
+#[test]
+fn a_registered_cli_and_a_catalog_one_are_each_told_how_they_run() {
+    let (mut w, studio, _laptop) = sandbox_world();
+    let project = w.project.clone();
+    let tracker = w.made(
+        w.me.clone(),
+        sandbox_cmd(
+            "connection.make",
+            serde_json::json!({ "name": "tracker", "runs_on": { "on": "kind", "kind": "any" }, "backend": { "type": "cli", "program": "tracker-cli" }, "summary": "The team's tickets.", "reach": { "projects": { "kind": "only", "projects": [project] }, "threads": { "kind": "none" } } }),
+        ),
+    );
+    connect_cli(&mut w, "docker", Some(&studio));
+    give_cli(&mut w, Some(&project), "docker", Some("standard"), &[], None);
+    for thread in [&w.talk, &w.task] {
+        let mut row = w.row(thread);
+        row.node = Some(studio.clone());
+        let rules = opening_now(&w, &row).rules;
+        let said = rules.iter().find(|rule| rule.starts_with("Integrations:")).expect("told of integrations");
+        let (rule, lists) = said.split_once('\n').expect("and of the two");
+        let (clis, connections) = lists.split_once(&format!("\n{INTEGRATIONS_HEAD}\n")).expect("two lists");
+        assert_eq!(connections, format!("- tracker ({tracker}, cli:tracker-cli) — The team's tickets."));
+        assert_eq!(clis, format!("{}\n- Docker (`docker`, cli:`docker`, profile: `default` [standard]) — Containers and images on one machine", prompt::CLI_INTEGRATIONS_HEAD));
+        assert!(rule.contains("Run `integration_catalog`'s CLIs with `integration_exec`, never raw or job_start on their host."), "{rule}");
+        // Wherever a job is held back, it is on the host of one of those.
+        for (at, _) in said.match_indices("never ") {
+            assert!(said[at..].split(['.', ')']).next().unwrap().ends_with("on their host"), "{said}");
+        }
+    }
+}
+
+/// An Allow once lists its integration to the thread it was given to, never
+/// to another of the same project, until the clock ends it.
+#[test]
+fn an_allow_once_lists_its_cli_integration_to_that_thread_alone_until_it_ends() {
+    let (mut w, studio, _laptop) = sandbox_world();
+    connect_cli(&mut w, "github", Some(&studio));
+    let work = cli_profile(&mut w, "github", "Work", &studio, "standard");
+    let ask = serde_json::json!({ "thread": w.task, "integration_id": "github", "profile": work, "requested_tier": "read_only", "reason": "To read one pull request.", "blocking": true });
+    let request = w.made(Actor::Hub, sandbox_cmd("hub.integration_request_access", ask));
+    w.send(w.me.clone(), sandbox_cmd("integration.resolve_access_request", serde_json::json!({ "request": request, "decision": "allow_once" }))).unwrap();
+    let told = |w: &HiveWorld, thread: &ThreadId| {
+        let mut row = w.row(thread);
+        row.node = Some(studio.clone());
+        clis_told(w, &row)
+    };
+    assert!(told(&w, &w.task).expect("the thread it was given to").contains("profile: `work` [read_only]"));
+    assert_eq!(told(&w, &w.peer), None, "never its peer");
+    w.now += 24 * 60 * 60 * 1000;
+    assert_eq!(told(&w, &w.task), None, "a day on, over");
+}
+
+/// Who is never told of one, though it is connected and given everywhere: a
+/// contact's conversation, a straddler either side of a sealed wall, work in
+/// a sealed compartment it was not given to, and a Hive Review of the wiki.
+#[test]
+fn a_contact_a_straddler_sealed_work_and_a_wiki_review_are_told_of_no_cli_integration() {
+    let (mut w, studio, _laptop) = sandbox_world();
+    let project = w.project.clone();
+    let vault: pill_proto::ProjectId = w.made(w.me.clone(), sandbox_cmd("project.create", serde_json::json!({ "name": "Vault" }))).parse().unwrap();
+    let wall: pill_proto::CompartmentId = w.made(w.me.clone(), sandbox_cmd("compartment.create", serde_json::json!({ "name": "Clients", "sealed": true }))).parse().unwrap();
+    w.send(w.me.clone(), sandbox_cmd("project.set_compartment", serde_json::json!({ "project": vault, "compartment": wall }))).unwrap();
+    connect_cli(&mut w, "github", Some(&studio));
+    cli_profile(&mut w, "github", "Work", &studio, "admin");
+    for place in [Some(&project), None] {
+        give_cli(&mut w, place, "github", Some("admin"), &[], None);
+    }
+    let at_studio = |w: &HiveWorld, thread: &ThreadId| {
+        let mut row = w.row(thread);
+        row.node = Some(studio.clone());
+        row
+    };
+    let sealed: ThreadId = w.made(w.me.clone(), sandbox_cmd("thread.create", serde_json::json!({ "project": vault, "title": "Clause review" }))).parse().unwrap();
+    assert!(clis_told(&w, &at_studio(&w, &w.talk)).is_some() && clis_told(&w, &at_studio(&w, &w.home)).is_some(), "the premise: open work is told of it");
+    assert_eq!(clis_told(&w, &at_studio(&w, &sealed)), None, "sealed work it was not given to");
+
+    // Given to the sealed project too: its own work is told, a straddler
+    // still nothing.
+    give_cli(&mut w, Some(&vault), "github", Some("admin"), &[], None);
+    assert!(clis_told(&w, &at_studio(&w, &sealed)).is_some());
+    let (talk, open) = (w.talk.clone(), w.project.clone());
+    for (of, parent) in [(&open, &sealed), (&vault, &talk)] {
+        let across: ThreadId = w.made(w.me.clone(), sandbox_cmd("thread.create", serde_json::json!({ "project": of, "title": "Across", "parent": { "thread": parent, "as": "helper" } }))).parse().unwrap();
+        let row = at_studio(&w, &across);
+        assert!(w.store.straddles(&row).unwrap(), "the premise: it straddles");
+        assert_eq!(clis_told(&w, &row), None, "a straddler");
+        assert!(opening_now(&w, &row).rules.iter().any(|rule| rule.starts_with("Integrations:")), "told how integrations are used, as before");
+    }
+
+    let contact = tagged_contact(&at_studio(&w, &w.home));
+    assert_eq!(clis_told(&w, &contact), None, "a contact's conversation");
+    assert!(!opening_now(&w, &contact).rules.iter().any(|rule| rule.contains("integration_exec")));
+
+    w.send(w.me.clone(), pill_proto::Command::WikiReviewStart(pill_proto::WikiReviewStart { project: Some(project), note: None })).unwrap();
+    let review = w.store.all::<Thread>().unwrap().into_iter().find(|t| matches!(&t.origin, pill_proto::ThreadOrigin::Hub { why, .. } if why == pill_proto::WIKI_REVIEW_WHY)).expect("the review").id;
+    let told = opening_now(&w, &at_studio(&w, &review)).rules.join("\n");
+    assert!(!told.contains("Connected CLI integrations") && !told.contains("integration_exec"), "{told}");
 }
 
 /// HM-10: every thread of the owner's lists the workspace's other projects

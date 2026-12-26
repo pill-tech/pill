@@ -4,10 +4,13 @@
 //! walks an extension's live setup on the machine whose browser it is.
 //!
 //! - **Layer-2 tools** ([`TOOLS`]), lazy: found with `tool_find`, never in a
-//!   tier's core list. `integration_catalog` lists what the catalog has and
-//!   what this thread may use from where it runs; `integration_suggest`
-//!   names the ones a task fits; `integration_exec` runs one;
-//!   `integration_request_access` asks the owner for one its place lacks
+//!   tier's core list; `integration_catalog` and `integration_exec` are
+//!   listed beside it to a thread that may run a command-line one
+//!   ([`has_usable_cli`], `tools::CLI_INTEGRATIONS_LISTED`).
+//!   `integration_catalog` lists what the catalog has and what this thread
+//!   may use from where it runs; `integration_suggest` names the ones a
+//!   task fits; `integration_exec` runs one; `integration_request_access`
+//!   asks the owner for one its place lacks
 //!   (`hub.integration_request_access`), and says, rather than asks, when
 //!   no grant could let it reach one.
 //! - **Held to the thread's access first** ([`exec`]): a runtime the record
@@ -791,6 +794,41 @@ pub fn is_withheld_built_in(id: &str, dev_clis: bool) -> bool {
     let said = id.trim().to_ascii_lowercase();
     let staged = STAGED_BUILT_IN_INTEGRATIONS.contains(&said.strip_prefix("dev.pill.").unwrap_or(&said));
     (staged && !dev_clis) || is_hidden_built_in(id)
+}
+
+/// A catalog as a hub's agents are told of it: what is in it, and which of
+/// that the hub offers no one. A catalog alone is one of a hub that offers
+/// the staged built-ins ([`DEV_CLIS_SIGN_IN`]).
+pub trait ToldOf {
+    fn catalog(&self) -> &Catalog;
+    /// [`is_withheld_built_in`], on this hub.
+    fn withholds(&self, id: &str) -> bool {
+        is_withheld_built_in(id, true)
+    }
+}
+
+impl ToldOf for Catalog {
+    fn catalog(&self) -> &Catalog {
+        self
+    }
+}
+
+/// The catalog one hub's agents see (`custom_plugins::CustomPlugins::for_agents`),
+/// with whether that hub offers the staged built-ins (`dev_clis`: it says
+/// [`DEV_CLIS_SIGN_IN`]).
+#[derive(Clone)]
+pub struct AgentsCatalog {
+    pub known: crate::custom_plugins::Known,
+    pub dev_clis: bool,
+}
+
+impl ToldOf for AgentsCatalog {
+    fn catalog(&self) -> &Catalog {
+        &self.known
+    }
+    fn withholds(&self, id: &str) -> bool {
+        is_withheld_built_in(id, self.dev_clis)
+    }
 }
 
 /// The integrations a hub knows, by their catalog id.
@@ -2274,17 +2312,17 @@ pub fn specs() -> Vec<ToolSpec> {
 
 fn base_specs() -> Vec<ToolSpec> {
     let text = |description: &str| json!({ "type": "string", "description": description });
-    let args = json!({ "type": "array", "items": { "type": "string" }, "description": "Arguments after the program, one word each; no shell." });
+    let args = json!({ "type": "array", "items": { "type": "string" }, "description": "Arguments, one word each; no shell." });
     let core = vec![
         ToolSpec {
             name: CATALOG_TOOL.to_owned(),
-            description: "List integrations: what each does, whether it is connected, and the profiles this thread may use. Check it before saying what is or is not available, or working around one; never say one it does not list is available.".to_owned(),
+            description: "Integrations, connected or not, with the profiles this thread may use. Check before saying what is available or working around one; never claim one not listed.".to_owned(),
             input: crate::tools::compact_schema(json!({
                 "type": "object",
                 "properties": {
-                    "query": text("Words to filter by."),
-                    "usable_only": { "type": "boolean", "description": "Only those this thread may use now." },
-                    "setup": { "type": "boolean", "description": "Settings' whole catalog instead: manifests, plugins, machines." },
+                    "query": text("Filter words."),
+                    "usable_only": { "type": "boolean", "description": "Usable now only." },
+                    "setup": { "type": "boolean", "description": "Settings' whole catalog." },
                 },
             })),
             label: Some("Listed integrations".to_owned()),
@@ -2292,17 +2330,17 @@ fn base_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: EXEC_TOOL.to_owned(),
-            description: "Run a connected integration's CLI on the machine that keeps it, as one of its profiles. Credentials stay there.".to_owned(),
+            description: "Run a connected integration's CLI on its host as one of its profiles; credentials stay there.".to_owned(),
             input: crate::tools::compact_schema(json!({
                 "type": "object",
                 "properties": {
-                    "integration": text("Its id, e.g. `github`."),
-                    "profile": text("A profile's slug or name; optional with one."),
+                    "integration": text("Id, e.g. `github`."),
+                    "profile": text("Slug or name; optional with one."),
                     "args": args,
-                    "timeout_s": { "type": "integer", "description": "1 to 600. Default 120." },
-                    "output_kb": { "type": "integer", "description": "Per stream, 1 to 1024 (stdout up to 8192 with output_file). Default 64 (8192 with output_file)." },
-                    "stdin": text("UTF-8 text piped to its stdin, then closed; up to 512 KiB. For `--input -`, `--body-file -`."),
-                    "output_file": text("Write raw stdout bytes to a file inside this thread's own folder (binary-safe, up to 8 MiB) instead of inline stdout; a relative path is under that folder (in a cloud sandbox, its workspace); parent folder must exist; returns path, bytes, sha256."),
+                    "timeout_s": { "type": "integer", "description": "1 to 600, default 120." },
+                    "output_kb": { "type": "integer", "description": "Per stream: 1 to 1024, default 64; stdout: up to and by default 8192 with output_file." },
+                    "stdin": text("UTF-8 stdin, up to 512 KiB (`--body-file -`)."),
+                    "output_file": text("Write raw stdout (up to 8 MiB) to this file in the thread's folder; its parent must exist."),
                     // As short as `job_start`'s: every thread is sent it. Its
                     // fields are checked as it is read (`vault_lease::lease_ask`).
                     "secret_lease": { "type": "object", "description": "Approved, once: `{ask, lease_id, env?}`." },
@@ -2463,17 +2501,46 @@ fn usable(store: &SqliteStore, thread: &ThreadId, integration: &str, profiles: &
     if runtime.is_none() {
         return Ok(Vec::new());
     }
-    let own: Vec<&IntegrationProfileRow> = profiles.iter().filter(|p| p.integration_id == integration).collect();
-    if own.is_empty() {
-        return Ok(pill_record::resolve_integration_access_for_thread(store, thread, integration, None, runtime, now)?.map(|access| (None, access)).into_iter().collect());
+    let Some(row) = store.find::<Thread>(thread.as_str())? else { return Ok(Vec::new()) };
+    let connections = store.all::<IntegrationConnectionRow>()?;
+    Ok(ThreadUse::read(store, &row, &connections)?.usable(integration, profiles, runtime, now))
+}
+
+/// What a thread's use of every integration is resolved from
+/// ([`pill_proto::resolve_integration_access`], as
+/// `pill_record::resolve_integration_access_for_thread` resolves one),
+/// read once: its opening and its list of tools ask of each integration
+/// connected as every turn starts. Its Allow once grants are read by its own
+/// index alone (`SqliteStore::integration_grants_of`), the rest from the
+/// small integration tables: fit for the record's short readers.
+struct ThreadUse<'a> {
+    row: &'a Thread,
+    reaching: pill_proto::Reaching,
+    connections: &'a [IntegrationConnectionRow],
+    policies: Vec<pill_proto::IntegrationAccessPolicy>,
+    thread_grants: Vec<pill_proto::IntegrationThreadGrant>,
+}
+
+impl ThreadUse<'_> {
+    /// `connections`: every connection the record keeps, as read already.
+    fn read<'a>(store: &SqliteStore, row: &'a Thread, connections: &'a [IntegrationConnectionRow]) -> Result<ThreadUse<'a>, pill_record::StoreError> {
+        Ok(ThreadUse { row, reaching: crate::reach::reaching(store, row)?, connections, policies: store.all()?, thread_grants: store.integration_grants_of(&row.id)? })
     }
-    let mut out = Vec::new();
-    for p in own {
-        if let Some(access) = pill_record::resolve_integration_access_for_thread(store, thread, integration, Some(&p.id), runtime, now)? {
-            out.push((Some(p.clone()), access));
+
+    /// [`usable`], from these rows and the `profiles` given.
+    fn usable(&self, integration: &str, profiles: &[IntegrationProfileRow], runtime: Option<&EffectiveRuntime>, now: pill_proto::Millis) -> Vec<(Option<IntegrationProfileRow>, EffectiveIntegrationAccess)> {
+        if runtime.is_none() {
+            return Vec::new();
         }
+        let view = pill_proto::IntegrationAccessView { connections: self.connections, profiles, policies: &self.policies, thread_grants: &self.thread_grants };
+        let work = pill_proto::IntegrationWork::thread(&self.reaching, self.row, runtime);
+        let access = |profile: Option<&IntegrationProfileRow>| pill_proto::resolve_integration_access(&view, &work, integration, profile.map(|p| &p.id), now);
+        let own: Vec<&IntegrationProfileRow> = profiles.iter().filter(|p| p.integration_id == integration).collect();
+        if own.is_empty() {
+            return access(None).map(|access| (None, access)).into_iter().collect();
+        }
+        own.into_iter().filter_map(|p| access(Some(p)).map(|access| (Some(p.clone()), access))).collect()
     }
-    Ok(out)
 }
 
 /// The one a call names among the profiles it may use (by id, slug or
@@ -3144,6 +3211,27 @@ fn described_tier(entry: &Entry, remote_ok: bool, offered: &[CapabilityTier], pr
     clamp_to_offered(offered, proxy_granted(entry, access.capability_tier, proxied))
 }
 
+/// Each profile a thread may use (`uses`: [`usable`]) with the level it uses
+/// it at ([`described_tier`]), without those it may not use from there.
+fn described_tiers(entry: &Entry, remote_ok: bool, uses: Vec<(Option<IntegrationProfileRow>, EffectiveIntegrationAccess)>, runtime: Option<&EffectiveRuntime>) -> Vec<(Option<IntegrationProfileRow>, CapabilityTier)> {
+    let offered = entry.offered_tiers();
+    uses.into_iter()
+        .filter_map(|(p, access)| {
+            let tier = described_tier(entry, remote_ok, &offered, p.as_ref(), &access, runtime)?;
+            Some((p, tier))
+        })
+        .collect()
+}
+
+/// Whether a command-line integration can be used by someone, as
+/// [`described`] says it: on, and kept with no profiles (used as a whole) or
+/// with one signed in ([`pill_proto::ProfileAuthState::usable`]). Never asked
+/// of a hosted MCP server, whose sign-in the hub's key store says.
+fn is_connected(integration: &str, connection: Option<&IntegrationConnectionRow>, profiles: &[IntegrationProfileRow]) -> bool {
+    let mut kept = profiles.iter().filter(|p| p.integration_id == integration).peekable();
+    connection.is_some_and(|c| c.enabled) && (kept.peek().is_none() || kept.any(|p| p.auth_state.usable()))
+}
+
 /// What a thread is told of one integration: what it is, whether it is
 /// connected, and the profiles it may use from where it runs. A tool its
 /// owner turned off for other machines is usable only by a thread on the
@@ -3182,14 +3270,11 @@ pub fn described(store: &SqliteStore, entry: &Entry, thread: &ThreadId, runtime:
     }
     let connected = on && if none_kept { ready(None) } else { !signed_in.is_empty() };
     let remote_ok = reach_allowed(entry, connection);
-    let offered = entry.offered_tiers();
     let mut listed = Vec::new();
     if connected {
-        for (p, access) in usable(store, thread, &entry.id, profiles, runtime, now)? {
-            if p.as_ref().is_some_and(|p| !signed_in.contains(&&p.id)) {
-                continue;
-            }
-            let Some(tier) = described_tier(entry, remote_ok, &offered, p.as_ref(), &access, runtime) else { continue };
+        let mut uses = usable(store, thread, &entry.id, profiles, runtime, now)?;
+        uses.retain(|(p, _)| p.as_ref().is_none_or(|p| signed_in.contains(&&p.id)));
+        for (p, tier) in described_tiers(entry, remote_ok, uses, runtime) {
             listed.push(match p {
                 Some(p) => json!({ "profile": p.slug, "name": p.name, "tier": tier.as_str() }),
                 None => json!({ "profile": DEFAULT_PROFILE, "tier": tier.as_str() }),
@@ -3211,6 +3296,162 @@ pub fn described(store: &SqliteStore, entry: &Entry, thread: &ThreadId, runtime:
         }
     }
     Ok(said)
+}
+
+/// Where a thread's next turn runs, before it is placed: what the record
+/// says of it now (`access_policy::runtime_of`), else what its target will
+/// make of it. An opening is built before `hub.turn_started` marks the turn
+/// placed, and the record clears that mark as each turn ends, so a thread
+/// in a cloud sandbox, or one that inherits where it runs, is on no known
+/// runtime then. Resolved so, its first opening and every later one say the
+/// same of its integrations, and its cached prompt holds.
+///
+/// A thread its own target takes off the machine it lives on (Thread
+/// Mobility) is read by that target, as `runner::context::runs_in_sandbox`
+/// reads it. One on a machine that is gone, or whose running turn's
+/// provider is, has none: it uses no integration. Which provider of several
+/// is named changes nothing a thread may use (a scope holds `sandboxes`,
+/// never one provider), so a failover to the next says the same.
+///
+/// A sandbox its row still names for the work its last turn left running
+/// there (`Thread::holds_work`) says where that work runs, never where the
+/// next turn will: until that one is placed (`Thread::turn_unsaid`) its
+/// target decides, as `runs_in_sandbox` has it.
+///
+/// A target is read as `targets::place_classified` places it: a sandbox
+/// only of a provider whose reach covers the work, and one that runs jobs
+/// alone only where the target names it, never for `sandbox:auto` or a list.
+/// With no target, only a place that names its machine says where it runs:
+/// the runner puts any other on whichever machine is least busy, so it is on
+/// none until then, and is told what it may run there once placed. Never a
+/// contact's conversation, which uses no integration.
+///
+/// For what a thread is told and listed alone. What runs a tool
+/// ([`exec`]) holds the call to `runtime_of` itself.
+pub fn effective_runtime_for_opening(store: &SqliteStore, row: &Thread) -> Result<Option<EffectiveRuntime>, pill_record::StoreError> {
+    use pill_proto::targets::{leaves_node, provider_covers, thread_candidates_for, ExecTarget};
+    if row.contact_conversation() {
+        return Ok(None);
+    }
+    let known = |runtime: EffectiveRuntime| crate::access_policy::known_runtime(store, &runtime);
+    let left_there = row.turn_in_sandbox && (row.turn_unsaid || (row.holds_work && row.state != pill_proto::ThreadState::Running));
+    let next = left_there.then(|| Thread { turn_in_sandbox: false, turn_sandbox_provider: None, ..row.clone() });
+    let row = next.as_ref().unwrap_or(row);
+    let moving = match (&row.target, &row.node) {
+        (Some(target), Some(on)) => leaves_node(target, on, store.find::<pill_proto::Node>(on.as_str())?.and_then(|node| node.sandbox).as_ref()),
+        _ => false,
+    };
+    if !moving {
+        let now = crate::access_policy::runtime_of(store, row)?;
+        let placed = row.node.is_some() || (row.turn_in_sandbox && row.turn_sandbox_provider.is_some());
+        if now.is_some() || placed {
+            return Ok(now);
+        }
+    }
+    let Some(workspace) = store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)? else { return Ok(None) };
+    let project = match &row.project {
+        Some(project) => store.find::<pill_proto::Project>(project.as_str())?,
+        None => None,
+    };
+    let target = crate::targets::effective_of(store, row, project.as_ref().and_then(|p| p.target.as_ref()), workspace.default_target.as_ref())?;
+    match target {
+        Some(ExecTarget::Vm { node }) => known(EffectiveRuntime::Vm { host_node: node }),
+        Some(ExecTarget::Node { node }) => known(EffectiveRuntime::Node { node }),
+        // The first that runs threads and covers the work; else, for one
+        // named alone, a provider that runs jobs alone, whose pool's node
+        // (that provider's sandbox too) the turn is put on. No pool sandbox
+        // has a place of its own, so none reaches sealed work.
+        Some(target) => {
+            let (providers, reaching) = (&workspace.sandbox_providers, crate::reach::reaching(store, row)?);
+            let pool = |p: &&pill_proto::SandboxProvider| matches!(&target, ExecTarget::Sandbox { provider } if provider == &p.id) && !p.supports_threads() && !reaching.sealed() && provider_covers(Some(&reaching), p);
+            let first = thread_candidates_for(&target, providers, false, Some(&reaching)).into_iter().next().or_else(|| providers.iter().find(pool));
+            first.map_or(Ok(None), |provider| known(EffectiveRuntime::Sandbox { provider: provider.id.clone() }))
+        }
+        None => {
+            let place = match &row.place {
+                Some(place) => store.find::<pill_proto::Place>(place.as_str())?.and_then(|place| place.node),
+                None => None,
+            };
+            place.map_or(Ok(None), |node| known(EffectiveRuntime::Node { node }))
+        }
+    }
+}
+
+/// A command-line integration a thread may run now through [`EXEC_TOOL`],
+/// for its opening ([`usable_clis`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UsableCli {
+    /// The catalog's id, as `integration_exec` takes it.
+    pub id: String,
+    pub name: String,
+    /// The program a person would type (`gh`).
+    pub program: String,
+    pub summary: String,
+    /// The profiles it may use, by slug, each with the level it uses it at;
+    /// [`DEFAULT_PROFILE`] alone for one kept with none.
+    pub profiles: Vec<(String, CapabilityTier)>,
+}
+
+/// The command-line integrations (built-ins and the owner's approved
+/// plugins, `catalog`) a thread may run where its turn runs
+/// ([`effective_runtime_for_opening`]), exactly those `integration_catalog`
+/// calls usable by it ([`described`]): never one this hub holds back
+/// ([`ToldOf::withholds`], though connected before), an MCP server
+/// (its tools are the thread's already), one off or with no profile signed
+/// in, one its work or runtime is not let use, nor a profile it is not
+/// given. By name, then id, each one's profiles by slug: nothing said of
+/// them moves with a check that finds them as they were. What the clock
+/// alone ends goes as it ends: an Allow once past its day, a vault past the
+/// time it was opened until.
+pub fn usable_clis(store: &SqliteStore, row: &Thread, catalog: &dyn ToldOf, now: pill_proto::Millis) -> Result<Vec<UsableCli>, pill_record::StoreError> {
+    let mut found = usable_clis_up_to(store, row, catalog, now, usize::MAX)?;
+    found.sort_by_cached_key(|cli| (cli.name.to_lowercase(), cli.id.clone()));
+    Ok(found)
+}
+
+/// Whether a thread may run any command-line integration ([`usable_clis`]),
+/// read no further than the first.
+pub fn has_usable_cli(store: &SqliteStore, row: &Thread, catalog: &dyn ToldOf, now: pill_proto::Millis) -> Result<bool, pill_record::StoreError> {
+    Ok(!usable_clis_up_to(store, row, catalog, now, 1)?.is_empty())
+}
+
+/// The first `most` of [`usable_clis`] found, in no order it promises. A
+/// workspace with none on reads its connections alone, and one with none
+/// signed in its profiles besides: never where the thread runs, nor what
+/// it is given.
+fn usable_clis_up_to(store: &SqliteStore, row: &Thread, catalog: &dyn ToldOf, now: pill_proto::Millis, most: usize) -> Result<Vec<UsableCli>, pill_record::StoreError> {
+    if row.contact_conversation() {
+        return Ok(Vec::new());
+    }
+    let is_cli = |entry: &&Entry| entry.manifest.runtime.mode == RuntimeMode::Cli && !catalog.withholds(&entry.id);
+    let connections = store.all::<IntegrationConnectionRow>()?;
+    let mut on: Vec<(&IntegrationConnectionRow, &Entry)> = connections.iter().filter(|c| c.enabled).filter_map(|c| Some((c, catalog.catalog().get(&c.integration_id).filter(is_cli)?))).collect();
+    if on.is_empty() {
+        return Ok(Vec::new());
+    }
+    let profiles = store.all::<IntegrationProfileRow>()?;
+    on.retain(|(connection, entry)| is_connected(&entry.id, Some(connection), &profiles));
+    if on.is_empty() {
+        return Ok(Vec::new());
+    }
+    let Some(runtime) = effective_runtime_for_opening(store, row)? else { return Ok(Vec::new()) };
+    let uses = ThreadUse::read(store, row, &connections)?;
+    let found = on.into_iter().filter_map(|(connection, entry)| {
+        let mut given = described_tiers(entry, reach_allowed(entry, Some(connection)), uses.usable(&entry.id, &profiles, Some(&runtime), now), Some(&runtime));
+        if given.is_empty() {
+            return None;
+        }
+        given.sort_by(|(a, _), (b, _)| a.as_ref().map(|p| (&p.slug, &p.id)).cmp(&b.as_ref().map(|p| (&p.slug, &p.id))));
+        let program = [entry.manifest.binary_name.as_deref(), entry.manifest.runtime.command.as_deref()].into_iter().flatten().map(str::trim).find(|p| !p.is_empty()).unwrap_or(&entry.id);
+        Some(UsableCli {
+            id: entry.id.clone(),
+            name: entry.name().to_owned(),
+            program: program.to_owned(),
+            summary: entry.summary().to_owned(),
+            profiles: given.into_iter().map(|(p, tier)| (p.map_or_else(|| DEFAULT_PROFILE.to_owned(), |p| p.slug), tier)).collect(),
+        })
+    });
+    Ok(found.take(most).collect())
 }
 
 /// Whether every way in to an integration is finished with a code its page

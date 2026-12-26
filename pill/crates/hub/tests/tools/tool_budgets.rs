@@ -7,7 +7,7 @@
 use std::collections::HashSet;
 
 use pill_hub::tools::{
-    allowed, caller_in, compact_schema, listed_for_as, listed_for_with, Listing, CHECK_IN_LISTED, family_of, first_paragraph, flat_only, held_to, hub_tools, listed, listed_for, names_integrations, offered, read_tools, AssistantCaller, CHANGES_RAISED_ELSEWHERE, FIELD_DESCRIPTION_CHARS,
+    allowed, caller_in, compact_schema, listed_for_as, listed_for_with, Listing, cli_omitted, CHECK_IN_CLI_OMITTED, CHECK_IN_LISTED, CLI_INTEGRATIONS_LISTED, SANDBOX_FILES_LISTED, family_of, first_paragraph, flat_only, held_to, hub_tools, listed, listed_for, names_integrations, offered, read_tools, AssistantCaller, CHANGES_RAISED_ELSEWHERE, FIELD_DESCRIPTION_CHARS,
     CARDS_SET_OMITTED, FIND_INDEX_BYTES, HIVE_EXCLUDED, HIVE_ONLY_TOOLS, HIVE_TOOLS, ITEM_FILE_OMITTED, SKILLS_OMITTED, META_TOOLS, OUTWARD_TOOLS, OWNER_ONLY_TOOLS, RETIRED_TOOLS, THREADS_INDEX_ADVERTISED, THREADS_INDEX_FLATTENED, THREADS_INDEX_SAYS, THREAD_CREATE_OMITTED,
     TOOL_DESCRIPTION_CHARS, TOOL_FIND, TOOL_RUN, WIKI_REVIEW_CORE, WIKI_REVIEW_HELD, WORKER_TOOLS,
 };
@@ -2182,6 +2182,167 @@ fn a_check_in_is_listed_within_the_hives_quotas() {
     assert_eq!(list.len(), plain.len() + CHECK_IN_LISTED.len(), "the Hive's core and the check-in's own: {names:?}");
     assert!(list.len() <= most_tools, "a check-in is listed {} tools, at most {most_tools}", list.len());
     assert!(as_sent(&list) <= most_bytes, "a check-in is listed {} bytes as sent, at most {most_bytes}", as_sent(&list));
+}
+
+/// itm_01MAMQFMDJY948J62QY3A9T4BR: a thread that may run a command-line
+/// integration is listed the two tools that run one and say how
+/// (`CLI_INTEGRATIONS_LISTED`) beside its core, each caller still within its
+/// quotas (a worker's shown without `WORKER_CLI_OMITTED`), and a Hive's check-in with its management tools too
+/// (`CHECK_IN_CLI_OMITTED`). Exactly those are added, none twice.
+///
+/// A check-in in a cloud sandbox is not held to the Hive's quotas: the
+/// owner's files (`SANDBOX_FILES_LISTED`) put it past their bytes before
+/// these two were listed. It is held here to paying for these two alone.
+#[test]
+fn every_caller_is_listed_the_cli_integration_tools_within_its_quotas() {
+    let with = |caller: &AssistantCaller, promoted: &[&[&'static str]], omitted: &'static [(&'static str, &'static [&'static str])]| {
+        let listing = Listing { promoted: promoted.concat(), omitted, ..Listing::default() };
+        let list = listed_for_as(held_to(every_tool(), caller), caller, ToolSurface::Tiered, &listing);
+        for name in &listing.promoted {
+            assert_eq!(list.iter().filter(|tool| tool.name == *name).count(), usize::from(allowed(name, caller)), "{name} is listed once, where it is held: {caller:?}");
+        }
+        list
+    };
+    let mut over = Vec::new();
+    let mut within = |kind: &str, list: &[ToolSpec], (most_tools, most_bytes): (usize, usize)| {
+        eprintln!("TIERED {kind} with a CLI integration: {} tools, {} bytes as sent (at most {most_tools} and {most_bytes})", list.len(), as_sent(list));
+        if list.len() > most_tools || as_sent(list) > most_bytes {
+            over.push(format!("{kind}: {} tools, {} bytes, at most {most_tools} and {most_bytes}", list.len(), as_sent(list)));
+        }
+    };
+    for (kind, caller, quota) in callers() {
+        let Some(quota) = quota else {
+            // A contact's conversation holds neither, so is listed neither.
+            assert!(CLI_INTEGRATIONS_LISTED.iter().all(|name| !allowed(name, &caller)), "{kind}");
+            assert_eq!(with(&caller, &[CLI_INTEGRATIONS_LISTED], &[]), held_to(every_tool(), &caller), "{kind}");
+            continue;
+        };
+        assert!(CLI_INTEGRATIONS_LISTED.iter().all(|name| allowed(name, &caller) && !listed(name, &caller)), "{kind}: held, and in no core list");
+        let list = with(&caller, &[CLI_INTEGRATIONS_LISTED], cli_omitted(&caller, false));
+        assert_eq!(list.len(), tiered(&caller).len() + CLI_INTEGRATIONS_LISTED.len(), "{kind}");
+        within(kind, &list, quota);
+    }
+    let hive = AssistantCaller::Hive;
+    let check_in = with(&hive, &[CHECK_IN_LISTED, CLI_INTEGRATIONS_LISTED], CHECK_IN_CLI_OMITTED);
+    let check_in_without = with(&hive, &[CHECK_IN_LISTED], &[]);
+    assert_eq!(check_in.len(), check_in_without.len() + CLI_INTEGRATIONS_LISTED.len());
+    within("check-in", &check_in, quotas::HIVE);
+    let sandboxed = with(&hive, &[CHECK_IN_LISTED, SANDBOX_FILES_LISTED, CLI_INTEGRATIONS_LISTED], CHECK_IN_CLI_OMITTED);
+    let sandboxed_without = with(&hive, &[CHECK_IN_LISTED, SANDBOX_FILES_LISTED], &[]);
+    // Each is listed `sandbox_preview` besides, one more tool.
+    eprintln!("TIERED check-in in a cloud sandbox: {} tools, {} bytes as sent; with a CLI integration: {} tools, {} bytes", sandboxed_without.len(), as_sent(&sandboxed_without), sandboxed.len(), as_sent(&sandboxed));
+    assert_eq!(sandboxed.len(), sandboxed_without.len() + CLI_INTEGRATIONS_LISTED.len());
+    // `tool_find`'s index, first in each, counts what is left to find.
+    let two = |list: &[ToolSpec]| list.iter().filter(|tool| CLI_INTEGRATIONS_LISTED.contains(&tool.name.as_str())).map(sent).sum::<usize>();
+    assert_eq!(two(&sandboxed), two(&check_in), "no more for them than any check-in pays");
+    assert!(over.is_empty(), "{}", over.join("\n"));
+}
+
+/// On a running hub: a thread's list gains exactly the two tools with the
+/// first command-line integration it may run, before it is placed anywhere;
+/// keeps its name (so its node is sent nothing, and its cached prompt holds)
+/// as another is connected, one is checked and one goes; and is what it was
+/// once it may run none. A wiki review's never moves, and an MCP server
+/// moves no list.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_threads_list_gains_the_cli_integration_tools_with_the_first_it_may_run() {
+    struct Scratch(std::path::PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let scratch = Scratch(std::env::temp_dir().join(format!("pill-cli-listed-{}", std::process::id())));
+    std::fs::create_dir_all(&scratch.0).unwrap();
+    let clock = std::sync::Arc::new(pill_hub::ManualClock::at(1_900_000_000_000));
+    let mut config = pill_hub::Config::at(&scratch.0);
+    config.tool_surface = pill_hub::ToolSurfaces::all(ToolSurface::Tiered);
+    let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+    let hub = pill_hub::Hub::start(config, clock).await.unwrap();
+    let n = std::sync::atomic::AtomicUsize::new(0);
+    let send = |name: &str, args: Value| {
+        let command: Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap_or_else(|why| panic!("{name}: {why}"));
+        let actor = if name.starts_with("hub.") { Actor::Hub } else { Actor::Member { member: owner.clone() } };
+        let id = format!("cli-{}", n.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+        let (hub, name) = (&hub, name.to_owned());
+        async move {
+            match hub.record.apply(Envelope::new(id, actor, command)).await.unwrap_or_else(|why| panic!("{name}: {why:?}")).output {
+                Output::Created { row } => row.id,
+                _ => String::new(),
+            }
+        }
+    };
+    let project = send("project.create", json!({ "name": "Shop" })).await;
+    let studio = send("node.pair", json!({ "name": "Studio", "public_key": format!("sha256:{}", "1a".repeat(32)) })).await;
+    // Its threads run on Studio, and none has yet.
+    send("project.set_target", json!({ "project": project, "target": format!("node:{studio}") })).await;
+    let of = project.clone();
+    let workhorse = hub
+        .record
+        .read(move |store| Ok(store.all::<pill_proto::Role>()?.into_iter().find(|r| r.project_role == Some(pill_proto::ProjectRole::Workhorse) && matches!(&r.scope, pill_proto::Scope::Project { project } if project.as_str() == of)).expect("the project's workhorse").id))
+        .await
+        .unwrap();
+    // The member's thread in a project is its Hive's, which starts the worker.
+    let hive: ThreadId = send("thread.create", json!({ "project": project, "title": "Discussion" })).await.parse().unwrap();
+    let start: Command = serde_json::from_value(json!({ "name": "thread.create", "args": { "project": project, "title": "Worker", "role": workhorse } })).unwrap();
+    let worker: ThreadId = match hub.record.apply(Envelope::new("cli-worker", Actor::Thread { thread: hive.clone() }, start)).await.unwrap().output {
+        Output::Created { row } => row.id.parse().unwrap(),
+        other => panic!("{other:?}"),
+    };
+    let callers = hub.record.read({ let (worker, hive) = (worker.clone(), hive.clone()); move |store| Ok([caller_in(store, &worker)?, caller_in(store, &hive)?]) }).await.unwrap();
+    assert_eq!(callers, [AssistantCaller::Worker { drafts_outward: false }, AssistantCaller::Hive], "the premise");
+    send("wiki.write", json!({ "project": project, "slug": "guide", "title": "Guide", "summary": "How it works", "body": "# Guide" })).await;
+    send("wiki.review_start", json!({ "project": project })).await;
+    let review = hub
+        .record
+        .read(|store| Ok(store.all::<pill_proto::Thread>()?.into_iter().find(|t| matches!(&t.origin, pill_proto::ThreadOrigin::Hub { why, .. } if why == pill_proto::WIKI_REVIEW_WHY)).expect("the review").id))
+        .await
+        .unwrap();
+    let listed_to = |thread: ThreadId| {
+        let hub = &hub;
+        async move {
+            let (digest, list) = hub.tools.list_for(&thread).await;
+            (digest, list.into_iter().map(|tool| tool.name).collect::<Vec<String>>())
+        }
+    };
+    let connect = |integration: &'static str, tier: &'static str| {
+        let (send, studio, project) = (&send, studio.clone(), project.clone());
+        async move {
+            let connection = send("integration.connect", json!({ "integration_id": integration, "default_node": studio })).await;
+            send("integration.set_access", json!({ "place": { "kind": "project", "project": project }, "integration_id": integration, "all_profiles": true, "max_capability_tier": tier })).await;
+            connection
+        }
+    };
+
+    let (before, plain) = listed_to(worker.clone()).await;
+    let reviews = listed_to(review.clone()).await;
+    assert!(plain.iter().all(|name| !CLI_INTEGRATIONS_LISTED.contains(&name.as_str())), "{plain:?}");
+    connect("dia", "read_only").await;
+    assert_eq!(listed_to(worker.clone()).await.0, before, "an MCP server moves no list");
+
+    let github = connect("github", "standard").await;
+    let (with_one, listed) = listed_to(worker.clone()).await;
+    let mut wanted = plain.clone();
+    wanted.extend(CLI_INTEGRATIONS_LISTED.iter().map(|name| (*name).to_owned()));
+    wanted[2..].sort_unstable();
+    assert_eq!(listed, wanted, "its core and the two");
+    assert_ne!(with_one, before);
+    // A worker is shown them without `WORKER_CLI_OMITTED`, the Hive whole.
+    for (thread, whole) in [(&worker, false), (&hive, true)] {
+        let (_, shown) = hub.tools.list_for(thread).await;
+        for (tool, field, said) in [("integration_exec", "output_file", true), ("integration_exec", "output_kb", whole), ("integration_catalog", "query", true), ("integration_catalog", "usable_only", whole), ("integration_catalog", "setup", whole)] {
+            let input = &shown.iter().find(|one| one.name == tool).expect("listed").input;
+            assert_eq!(input["properties"].get(field).is_some(), said, "{tool}'s {field}: {input}");
+        }
+    }
+
+    let docker = connect("docker", "standard").await;
+    assert_eq!(listed_to(worker.clone()).await.0, with_one, "another connected: the same list");
+    send("integration.disconnect", json!({ "connection": github })).await;
+    assert_eq!(listed_to(worker.clone()).await.0, with_one, "one left: the same list");
+    assert_eq!(listed_to(review.clone()).await, reviews, "a wiki review is listed its own core alone");
+    send("integration.update", json!({ "connection": docker, "enabled": false })).await;
+    assert_eq!(listed_to(worker.clone()).await, (before, plain), "none left: as it was");
 }
 
 /// WB-4A: a Hive Review of the wiki is listed its own core

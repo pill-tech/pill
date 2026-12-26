@@ -24,6 +24,10 @@ use crate::{feed, hub, reduce, schema};
 /// The notes on one page, by the page their body names.
 pub(crate) const NOTES_OF_PAGE: &str = "json_extract(body, '$.page') = ?";
 
+/// A thread's own Allow once grants, by their `thread` index
+/// ([`SqliteStore::integration_grants_of`]).
+pub(crate) const INTEGRATION_GRANTS_OF: &str = "thread = ?";
+
 /// The open items one thread claims, by the `claim_thread` index.
 pub(crate) const OPEN_ITEMS_CLAIMED_BY: &str = "claim_thread = ? AND state = 'open'";
 
@@ -1805,6 +1809,14 @@ impl SqliteStore {
     /// `hand_on_stuck`, ...).
     pub fn open_items_claimed_by(&self, thread: &ThreadId) -> Result<Vec<Item>, StoreError> {
         Ok(ctx::list::<Item>(&self.conn, OPEN_ITEMS_CLAIMED_BY, &[Sql::Text(thread.to_string())])?)
+    }
+
+    /// The Allow once grants given to `thread`, of any integration, lapsed
+    /// or not (`IntegrationThreadGrant::holds_for` says which hold), read
+    /// through the grants' `thread` index: no other thread's are read. What
+    /// a thread may use is resolved from its own alone, as every turn starts.
+    pub fn integration_grants_of(&self, thread: &ThreadId) -> Result<Vec<IntegrationThreadGrant>, StoreError> {
+        Ok(ctx::list::<IntegrationThreadGrant>(&self.conn, INTEGRATION_GRANTS_OF, &[Sql::Text(thread.to_string())])?)
     }
 
     /// The items `thread` claims that are still owed (open, or put off

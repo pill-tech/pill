@@ -415,10 +415,11 @@ pub(super) fn caller_of_row(store: &SqliteStore, row: &Thread) -> Result<crate::
 /// the thread is offered, so it is never told to call one it does not have.
 ///
 /// `plugins`: the catalog the thread's agents see (the built-ins and the
-/// owner's approved plugins), for which of them bound what Pill keeps.
+/// owner's approved plugins), for which of them it may run and which bound
+/// what Pill keeps.
 /// `cards_enabled`: whether this hub has cards on (`WayIn::cards_enabled`);
 /// off, nothing is said of them.
-pub(super) fn opening_held(store: &SqliteStore, row: &Thread, role: Option<&Role>, now: Millis, tools: &Exposed, plugins: &crate::integrations::Catalog, cards_enabled: bool) -> Result<Opening, StoreError> {
+pub(super) fn opening_held(store: &SqliteStore, row: &Thread, role: Option<&Role>, now: Millis, tools: &Exposed, plugins: &dyn crate::integrations::ToldOf, cards_enabled: bool) -> Result<Opening, StoreError> {
     let workspace = store.find::<Workspace>(WORKSPACE_KEY)?;
     let budget = workspace.as_ref().and_then(|workspace| workspace.rules_budget);
     // The owner's own assistant thread, as the record names it (as
@@ -550,15 +551,17 @@ pub(super) fn opening_held(store: &SqliteStore, row: &Thread, role: Option<&Role
         texts.push(if row.project.is_some() && !walled { prompt::PROJECT_PILL_IDENTITY_RULE } else { prompt::PILL_IDENTITY_RULE }.to_owned());
     }
     // Every thread of the owner's is told how it uses integrations, and
-    // the ones it is offered: what is said changes only when one is made,
-    // changed or removed, or comes to need signing in or mending, never as
-    // the hub checks it. A contact's conversation is told of none. A wiki
-    // review is told only what one it may use lets Pill keep: what it writes
-    // is a durable record.
+    // the ones it may run or is offered: what is said changes only when one
+    // is made, changed, granted or removed, or comes to need signing in or
+    // mending, never as the hub checks it nor as its turn is placed where
+    // its target says; or as the clock ends what was given for a time (an
+    // Allow once, an open vault). A contact's conversation is told of none.
+    // A wiki review is told only what one it may use lets Pill keep: what
+    // it writes is a durable record.
     if reviews_wiki {
-        texts.extend(retention_said(store, row, plugins)?);
+        texts.extend(retention_said(store, row, plugins.catalog())?);
     } else if !contacts {
-        texts.push(integrations_said(store, row, tools, plugins)?);
+        texts.push(integrations_said(store, row, now, tools, plugins)?);
     }
     // Every thread of the owner's is told the workspace's other projects
     // it sees, and what each is for: what is said changes only when one is
@@ -671,16 +674,20 @@ fn project_wiki_said(store: &SqliteStore, row: &Thread, tools: &Exposed, now: Mi
     Ok(Some(index))
 }
 
-/// [`INTEGRATIONS_RULE`] held to the thread's tools, and the connections
-/// it is offered as a reach sees it (`scope::work_out`: never one kept for
-/// work it does not cover, nor a sealed compartment's it is outside).
-pub(super) fn integrations_said(store: &SqliteStore, row: &Thread, tools: &Exposed, plugins: &crate::integrations::Catalog) -> Result<String, StoreError> {
+/// [`INTEGRATIONS_RULE`] held to the thread's tools; the command-line
+/// integrations it may run now, where its turn runs
+/// (`integrations::usable_clis`), when it may call what runs them; and the
+/// connections it is offered as a reach sees it (`scope::work_out`: never
+/// one kept for work it does not cover, nor a sealed compartment's it is
+/// outside). The two lists share one budget (`prompt::integration_lists`).
+pub(super) fn integrations_said(store: &SqliteStore, row: &Thread, now: Millis, tools: &Exposed, plugins: &dyn crate::integrations::ToldOf) -> Result<String, StoreError> {
     let mut said = prompt::fit_reachable(INTEGRATIONS_RULE, tools);
     let all = crate::scope::integrations(store)?;
     let reaching = crate::reach::reaching(store, row)?;
     let offers = crate::scope::work_out(&all, &row.id, &reaching, &row.integration_choices);
     let offered: Vec<pill_proto::Connection> = store.all::<pill_proto::Connection>()?.into_iter().filter(|c| offers.offers(c.id.as_str())).collect();
-    if let Some(list) = integrations_text(&offered, tools) {
+    let clis = if tools.reaches(crate::integrations::EXEC_TOOL) { crate::integrations::usable_clis(store, row, plugins, now)? } else { Vec::new() };
+    for list in prompt::integration_lists(&clis, &offered, tools) {
         if !said.is_empty() {
             said.push('\n');
         }
@@ -688,7 +695,7 @@ pub(super) fn integrations_said(store: &SqliteStore, row: &Thread, tools: &Expos
     }
     // What a retention-bound integration it may use lets Pill keep: said
     // only to a thread that may use one, so no other is told a byte more.
-    if let Some(line) = retention_said(store, row, plugins)? {
+    if let Some(line) = retention_said(store, row, plugins.catalog())? {
         if !said.is_empty() {
             said.push('\n');
         }
@@ -3252,7 +3259,7 @@ pub(super) const PREVIEW_SIDE: u32 = 2000;
 /// What a thread's next turn needs from the record. `offered`: the tools
 /// the hub offers threads (`prompt::offered_by`), held here to the
 /// thread's caller.
-pub(super) fn ready(store: &SqliteStore, thread: &ThreadId, given: Option<Runs>, now: Millis, offered: &impl prompt::Offers, default_harness: Option<&str>, plugins: &crate::integrations::Catalog) -> Result<Option<Ready>, StoreError> {
+pub(super) fn ready(store: &SqliteStore, thread: &ThreadId, given: Option<Runs>, now: Millis, offered: &impl prompt::Offers, default_harness: Option<&str>, plugins: &dyn crate::integrations::ToldOf) -> Result<Option<Ready>, StoreError> {
     let Some(row) = store.find::<Thread>(thread.as_str())? else {
         return Ok(None);
     };
@@ -3531,7 +3538,7 @@ pub(super) fn ready_bounded(
     now: Millis,
     offered: &impl prompt::Offers,
     default_harness: Option<&str>,
-    plugins: &crate::integrations::Catalog,
+    plugins: &dyn crate::integrations::ToldOf,
 ) -> Result<BoundedReady, StoreError> {
     let Some(row) = store.find::<Thread>(thread.as_str())? else {
         return Ok(BoundedReady::NoThread);

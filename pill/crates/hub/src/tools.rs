@@ -2155,17 +2155,21 @@ const MAY_CALL_UNREAD: &str = "the hub could not check whether this thread may r
 /// at most 64 up).
 ///
 /// With `with_held` (a call of `tool_find`, or one through `tool_run`,
-/// which reads the thread's list) its [`HeldFacts`] besides, from the same
-/// row in the same read (#52771): one look-up of the thread on the short
-/// readers, never one for each fact.
-fn caller_if_it_may_call(store: &pill_record::SqliteStore, thread: &ThreadId, with_held: bool) -> Result<Result<CallContext, &'static str>, pill_record::StoreError> {
+/// which reads the thread's list) its [`HeldFacts`] besides, and whether it
+/// is listed [`CLI_INTEGRATIONS_LISTED`] ([`has_usable_cli`], of the catalog
+/// given at the time given), from the same row in the same read (#52771):
+/// one look-up of the thread on the short readers, never one for each fact.
+fn caller_if_it_may_call(store: &pill_record::SqliteStore, thread: &ThreadId, with_held: Option<(&dyn crate::integrations::ToldOf, pill_proto::Millis)>) -> Result<Result<CallContext, &'static str>, pill_record::StoreError> {
     let Some(row) = store.find::<pill_proto::Thread>(thread.as_str())? else {
         return Ok(Err("this thread has ended"));
     };
     Ok(match may_call(row.state, || crate::reach::Holds::held_thread(store, &row))? {
         Ok(()) => {
             let caller = caller_for_row(store, &row)?;
-            let held = with_held.then(|| held_facts_of(store, Some(&row), &caller, None));
+            let held = with_held.map(|(plugins, now)| {
+                let facts = held_facts_of(store, Some(&row), &caller, None);
+                (facts, has_usable_cli(store, Some(&row), &caller, facts.flags, plugins, now))
+            });
             Ok((caller, held))
         }
         Err(why) => Err(why),
@@ -2178,9 +2182,10 @@ fn caller_if_it_may_call(store: &pill_record::SqliteStore, thread: &ThreadId, wi
 pub(crate) const FOLDER_ACCESS_FEATURE: &str = "folder_access_policy";
 const FOLDER_ACCESS_TOOLS: [&str; 3] = ["workspace_set_folder_access", "node_set_folder_access", "project_set_folder_access"];
 
-/// Who a thread is to the Assistant, and what its list is held to where
-/// that was read too ([`caller_if_it_may_call`]).
-type CallContext = (AssistantCaller, Option<HeldFacts>);
+/// Who a thread is to the Assistant, and what its list is held to and
+/// whether it may run a command-line integration, where those were read too
+/// ([`caller_if_it_may_call`]).
+type CallContext = (AssistantCaller, Option<(HeldFacts, bool)>);
 
 /// Whether a thread in `state` may call the hub's tools now, as its token
 /// is served (`Tokens`' `Seats::open`): an archived thread and a parked one
@@ -3613,6 +3618,44 @@ pub const CHECK_IN_LISTED: &[&str] = &[
     "thread_member_messages",
 ];
 
+/// What a thread that may run a command-line integration now
+/// (`integrations::has_usable_cli`) is listed beyond its tier's core
+/// ([`Tools::listing_for`]): what runs one, and what says how, so it
+/// reaches for them at once, as its opening tells it, never for a job on
+/// the machine that keeps the program. The same two whatever it may run,
+/// so its list changes only with its first and its last. A Hive Review of
+/// the wiki, which runs none, is never listed them, and any other thread
+/// finds them with [`TOOL_FIND`]. Listed only where held: [`allowed`]
+/// still decides.
+pub const CLI_INTEGRATIONS_LISTED: &[&str] = &[crate::integrations::CATALOG_TOOL, crate::integrations::EXEC_TOOL];
+
+/// The optional fields a project's Hive check-in is not shown of
+/// [`CLI_INTEGRATIONS_LISTED`], so its list, the longest of any thread's
+/// with [`CHECK_IN_LISTED`], stays within the Hive's tiered quota: the
+/// catalog cut to what it may use (its opening lists those) or whole as
+/// Settings has it, and how a call's output is sized or kept in a file and a
+/// leased secret given. Taken all the same when passed.
+pub const CHECK_IN_CLI_OMITTED: &[(&str, &[&str])] = &[(crate::integrations::CATALOG_TOOL, &["usable_only", "setup"]), (crate::integrations::EXEC_TOOL, &["output_kb", "output_file", "secret_lease"])];
+
+/// The optional fields a worker is not shown of [`CLI_INTEGRATIONS_LISTED`],
+/// so its list and a writer's, the longest of a worker's, keep room within
+/// their quotas: the catalog cut to what it may use (its opening lists those)
+/// or whole as Settings has it (it holds no setup tool), and how much of a
+/// call's output it is given (`output_file` keeps more than that asks for).
+/// Taken all the same when passed.
+pub const WORKER_CLI_OMITTED: &[(&str, &[&str])] = &[(crate::integrations::CATALOG_TOOL, &["usable_only", "setup"]), (crate::integrations::EXEC_TOOL, &["output_kb"])];
+
+/// What a caller is not shown of [`CLI_INTEGRATIONS_LISTED`], where it is
+/// listed them: a check-in's [`CHECK_IN_CLI_OMITTED`], a worker's
+/// [`WORKER_CLI_OMITTED`], any other's nothing.
+pub fn cli_omitted(caller: &AssistantCaller, check_in: bool) -> &'static [(&'static str, &'static [&'static str])] {
+    match caller {
+        _ if check_in => CHECK_IN_CLI_OMITTED,
+        AssistantCaller::Worker { .. } => WORKER_CLI_OMITTED,
+        _ => &[],
+    }
+}
+
 /// Whether a thread is a workspace routine's run, or a helper or handoff
 /// under one (`SqliteStore::is_workspace_routine_thread`). A thread the
 /// record does not have is not one.
@@ -3669,13 +3712,15 @@ struct ListFacts {
     /// It runs in an Isolated VM (`file_write::runs_in_vm`).
     in_vm: bool,
     kept_from_skills: bool,
+    /// It may run a command-line integration ([`has_usable_cli`]).
+    has_usable_cli: bool,
 }
 
 impl ListFacts {
     /// Nothing read: the narrowest list, never the widest (a contact's
     /// caller, no channel action, read-only, in a VM and kept from skills).
     fn unread() -> ListFacts {
-        ListFacts { caller: AssistantCaller::Contact(ContactCaller::default()), flags: ThreadFlags::default(), actions: ChannelActions::default(), reads_only: true, in_vm: true, kept_from_skills: true }
+        ListFacts { caller: AssistantCaller::Contact(ContactCaller::default()), flags: ThreadFlags::default(), actions: ChannelActions::default(), reads_only: true, in_vm: true, kept_from_skills: true, has_usable_cli: false }
     }
 }
 
@@ -3683,12 +3728,13 @@ impl ListFacts {
 /// ([`caller_in`]), its flags ([`thread_flags`]), what its channels do
 /// ([`channel_actions`]; never read for a workspace routine's run), whether
 /// it only reads (`runner::reads_only_of`), whether it runs in an Isolated
-/// VM (`file_write::runs_in_vm`) and whether it is kept from the skills
-/// ([`kept_from_skills`]). Each read by key, up its bounded
-/// lineage, or from the small channel and plugin tables: fit for the
-/// record's short readers. Each part unread falls back as its own read
-/// alone did: the narrowest list, never the widest.
-fn list_facts(store: &pill_record::SqliteStore, thread: &ThreadId) -> ListFacts {
+/// VM (`file_write::runs_in_vm`), whether it is kept from the skills
+/// ([`kept_from_skills`]) and whether it may run one of `plugins`'
+/// command-line integrations ([`has_usable_cli`]). Each read by key, up its
+/// bounded lineage, or from the small channel, plugin and integration
+/// tables: fit for the record's short readers. Each part unread falls back
+/// as its own read alone did: the narrowest list, never the widest.
+fn list_facts(store: &pill_record::SqliteStore, thread: &ThreadId, plugins: &dyn crate::integrations::ToldOf, now: pill_proto::Millis) -> ListFacts {
     let unread = ListFacts::unread();
     let caller = caller_in(store, thread).unwrap_or(unread.caller);
     let flags = thread_flags(store, thread).unwrap_or_default();
@@ -3697,7 +3743,20 @@ fn list_facts(store: &pill_record::SqliteStore, thread: &ThreadId) -> ListFacts 
     let reads_only = row.as_ref().is_none_or(|row| crate::runner::reads_only_of(store, row).unwrap_or(true));
     let in_vm = row.as_ref().is_none_or(|row| crate::file_write::runs_in_vm(store, row).unwrap_or(true));
     let kept_from_skills = row.as_ref().is_none_or(|row| kept_from_skills(store, row).unwrap_or(true));
-    ListFacts { caller, flags, actions, reads_only, in_vm, kept_from_skills }
+    let has_usable_cli = has_usable_cli(store, row.as_ref(), &caller, flags, plugins, now);
+    ListFacts { caller, flags, actions, reads_only, in_vm, kept_from_skills, has_usable_cli }
+}
+
+/// Whether a thread is listed [`CLI_INTEGRATIONS_LISTED`]: it may run a
+/// command-line integration of `plugins` where its turn runs
+/// (`integrations::has_usable_cli`, which stops at the first). Never a
+/// contact's conversation nor a Hive Review of the wiki, for which nothing
+/// is read; nor a thread the record does not have. Unread: no.
+fn has_usable_cli(store: &pill_record::SqliteStore, row: Option<&pill_proto::Thread>, caller: &AssistantCaller, flags: ThreadFlags, plugins: &dyn crate::integrations::ToldOf, now: pill_proto::Millis) -> bool {
+    if flags.wiki_review || matches!(caller, AssistantCaller::Contact(_)) {
+        return false;
+    }
+    row.is_some_and(|row| crate::integrations::has_usable_cli(store, row, plugins, now).unwrap_or(false))
 }
 
 /// What a thread's list is held to beyond its caller ([`Tools::held_for`]),
@@ -3779,7 +3838,7 @@ pub struct Listing {
     /// Listed beside its core.
     pub promoted: Vec<&'static str>,
     /// The optional fields its listed tools do not show it, by tool
-    /// ([`WIKI_REVIEW_OMITTED`]).
+    /// ([`WIKI_REVIEW_OMITTED`], [`cli_omitted`]).
     pub omitted: &'static [(&'static str, &'static [&'static str])],
     /// Neither listed, found nor run through [`TOOL_RUN`]
     /// ([`WIKI_REVIEW_UNREACHED`]).
@@ -6692,9 +6751,9 @@ impl Tools {
     }
 
     /// The catalog this hub's agents see: the built-ins and the owner's
-    /// approved plugins.
-    pub(crate) fn agents_catalog(&self) -> crate::custom_plugins::Known {
-        self.way.custom_plugins.for_agents()
+    /// approved plugins, and whether it offers the staged ones.
+    pub(crate) fn agents_catalog(&self) -> crate::integrations::AgentsCatalog {
+        crate::integrations::AgentsCatalog { known: self.way.custom_plugins.for_agents(), dev_clis: self.way.offers_feature(crate::integrations::DEV_CLIS_SIGN_IN) }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6900,7 +6959,8 @@ impl Tools {
     /// that caller and channels, whatever integrations it is offered (an
     /// id names no integration's offer in any schema, so a new connection
     /// or a choice made changes no thread's list, and no list a model
-    /// caches). With the list's name, which the thread's node is sent
+    /// caches), but for the two it is listed while it may run any
+    /// command-line one ([`CLI_INTEGRATIONS_LISTED`]). With the list's name, which the thread's node is sent
     /// again only when it changes. Making a list never raises an ask.
     ///
     /// The name is the list's digest and the generation it was first sent
@@ -6955,15 +7015,18 @@ impl Tools {
     }
 
     /// A thread's list as it is now, with its digest: a function of its
-    /// caller and what its channels do alone, never of the workspace's
-    /// integrations.
+    /// caller, what its channels do and whether it may run any command-line
+    /// integration ([`CLI_INTEGRATIONS_LISTED`]), never of which: the same
+    /// from the first it may run to the last, whatever is connected, checked
+    /// or removed between, and as its turn is placed
+    /// (`integrations::effective_runtime_for_opening`).
     async fn raw_list_for(&self, thread: &ThreadId) -> (String, Vec<ToolSpec>) {
         // Read once for the whole list, on the record's short readers
-        // ([`list_facts`]: every read by key, its line and the small channel
-        // and plugin tables): every turn's start asks for it, and never
-        // waits behind the long reads of the shared queue.
-        let id = thread.clone();
-        let facts = self.way.record.read_fast(move |store| Ok(list_facts(store, &id))).await.unwrap_or_else(|_| ListFacts::unread());
+        // ([`list_facts`]: every read by key, its line and the small channel,
+        // plugin and integration tables): every turn's start asks for it, and
+        // never waits behind the long reads of the shared queue.
+        let (id, plugins, now) = (thread.clone(), self.agents_catalog(), self.way.clock.now());
+        let facts = self.way.record.read_fast(move |store| Ok(list_facts(store, &id, &plugins, now))).await.unwrap_or_else(|_| ListFacts::unread());
         let facts = ListFacts { caller: facts.caller.on_hub(self.way.cards_enabled()), ..facts };
         let mut held = self.held_to_caller(&facts.caller, facts.flags, facts.actions);
         if facts.reads_only {
@@ -6975,25 +7038,31 @@ impl Tools {
         if facts.kept_from_skills {
             held.retain(|tool| !SKILLS_TOOLS.contains(&tool.name.as_str()));
         }
-        let list = listed_for_as(held, &facts.caller, self.surface_of(&facts.caller), &self.listing_for(thread, facts.flags));
+        let list = listed_for_as(held, &facts.caller, self.surface_of(&facts.caller), &self.listing_for(thread, &facts.caller, facts.flags, facts.has_usable_cli));
         (digest_of(&list), list)
     }
 
     /// What a thread is listed under the tiered surface ([`split_as`]): a
     /// Hive Review of the wiki its own lean core ([`Listing::wiki_review`]),
     /// any other thread its tier's; beside it a workspace routine's run's
-    /// ([`promoted`]); a project's Hive check-in's, [`CHECK_IN_LISTED`]; and
+    /// ([`promoted`]); a project's Hive check-in's, [`CHECK_IN_LISTED`]; for
+    /// a thread that may run a command-line integration (`has_usable_cli`),
+    /// [`CLI_INTEGRATIONS_LISTED`]; and
     /// for a thread in a cloud sandbox, its preview link, how it shows what
     /// it serves. Any other thread finds it (and any finds `sandbox_destroy`
     /// and `sandbox_preview_revoke`) with
     /// [`TOOL_FIND`], for a sandbox its job kept. Only what it is held is
     /// ever listed.
-    fn listing_for(&self, thread: &ThreadId, flags: ThreadFlags) -> Listing {
+    fn listing_for(&self, thread: &ThreadId, caller: &AssistantCaller, flags: ThreadFlags, has_usable_cli: bool) -> Listing {
         let in_sandbox = self.transcripts.view(thread).is_some_and(|view| view.link.is_some());
         let mut listing = if flags.wiki_review { Listing::wiki_review(in_sandbox) } else { Listing::default() };
         listing.promoted.extend(promoted(flags.routine));
         if flags.check_in {
             listing.promoted.extend(CHECK_IN_LISTED);
+        }
+        if has_usable_cli && !flags.wiki_review {
+            listing.promoted.extend(CLI_INTEGRATIONS_LISTED);
+            listing.omitted = cli_omitted(caller, flags.check_in);
         }
         if in_sandbox && !flags.wiki_review {
             listing.promoted.push(SANDBOX_PREVIEW);
@@ -7002,6 +7071,18 @@ impl Tools {
             listing.promoted.extend(SANDBOX_FILES_LISTED);
         }
         listing
+    }
+
+    /// Whether a thread is listed [`CLI_INTEGRATIONS_LISTED`]
+    /// ([`has_usable_cli`]), by its caller and flags as read already, from
+    /// one read. Unread: no.
+    async fn runs_a_cli(&self, thread: &ThreadId, caller: &AssistantCaller, flags: ThreadFlags) -> bool {
+        let (id, caller, plugins, now) = (thread.clone(), caller.clone(), self.agents_catalog(), self.way.clock.now());
+        let read = self.way.record.read_fast(move |store| {
+            let row = store.find::<pill_proto::Thread>(id.as_str())?;
+            Ok(has_usable_cli(store, row.as_ref(), &caller, flags, &plugins, now))
+        });
+        read.await.unwrap_or(false)
     }
 
     /// Whether a thread is a workspace routine's run (or under one) and
@@ -7744,7 +7825,8 @@ impl Tools {
         // thread's list too: from the same row in the same read (#52771).
         let id = frame.thread.clone();
         let reads_list = *via != Via::Direct || META_TOOLS.contains(&frame.tool.as_str());
-        let (caller, facts) = match self.way.record.read_fast(move |store| caller_if_it_may_call(store, &id, reads_list)).await {
+        let (plugins, now) = (reads_list.then(|| self.agents_catalog()), self.way.clock.now());
+        let (caller, facts) = match self.way.record.read_fast(move |store| caller_if_it_may_call(store, &id, plugins.as_ref().map(|plugins| (plugins as &dyn crate::integrations::ToldOf, now)))).await {
             Ok(Ok(context)) => context,
             Ok(Err(why)) => {
                 eprintln!("pill-hub: thread {}'s call of {} is refused: {why}", frame.thread, frame.tool);
@@ -7768,11 +7850,11 @@ impl Tools {
         // hint is said from it ([`argument_hint`]).
         let mut held_now: Option<Vec<ToolSpec>> = None;
         if reads_list {
-            let facts = facts.unwrap_or_else(|| HeldFacts::unread(ThreadFlags::default()));
+            let (facts, runs_cli) = facts.unwrap_or_else(|| (HeldFacts::unread(ThreadFlags::default()), false));
             let is = facts.flags;
             flags = Some(is);
             let held = self.held_with(&caller, facts);
-            let listing = self.listing_for(&frame.thread, is);
+            let listing = self.listing_for(&frame.thread, &caller, is, runs_cli);
             let (listed_now, unlisted) = split_as(held.clone(), &caller, &listing);
             if !tiered || unlisted.is_empty() {
                 let name = if *via == Via::Direct { frame.tool.as_str() } else { TOOL_RUN };
@@ -7828,7 +7910,10 @@ impl Tools {
             Some(is) => is,
             None => self.thread_flags(&frame.thread).await,
         };
-        let unseen = *via == Via::ToolRun || (tiered && !self.listing_for(&frame.thread, is).lists(&frame.tool, &caller));
+        // Read only where the answer turns on it: a wrong call, by its own
+        // name, of a tool only such a thread is listed.
+        let runs_cli = tiered && *via == Via::Direct && CLI_INTEGRATIONS_LISTED.contains(&frame.tool.as_str()) && Box::pin(self.runs_a_cli(&frame.thread, &caller, is)).await;
+        let unseen = *via == Via::ToolRun || (tiered && !self.listing_for(&frame.thread, &caller, is, runs_cli).lists(&frame.tool, &caller));
         let held = match held_now {
             Some(held) => held,
             None => self.held_for_on_heap(&frame.thread, &caller, is).await,
@@ -11264,6 +11349,101 @@ mod tests {
         for name in reads {
             assert!(list.iter().any(|tool| tool.name == name), "{name} is still listed");
         }
+    }
+
+    /// itm_01MAMQFMDJY948J62QY3A9T4BR: the two tools a thread that may run
+    /// a command-line integration is listed are the hub's own, named once
+    /// each by name, every caller's but a contact's, in no core list; found
+    /// by a thread that may run none, and never both listed and found.
+    #[test]
+    fn the_cli_integration_tools_are_listed_where_held_and_found_otherwise() {
+        assert_eq!(CLI_INTEGRATIONS_LISTED, ["integration_catalog", "integration_exec"]);
+        let tiered = crate::config::ToolSurface::Tiered;
+        for caller in callers() {
+            let contact = matches!(caller, AssistantCaller::Contact(_));
+            let held = held_to(all_registered(), &caller);
+            let (listed_now, found) = split_with(held.clone(), &caller, CLI_INTEGRATIONS_LISTED);
+            let (_, pool) = split(held.clone(), &caller);
+            let list = listed_for_as(held.clone(), &caller, tiered, &Listing { promoted: CLI_INTEGRATIONS_LISTED.to_vec(), ..Listing::default() });
+            for name in CLI_INTEGRATIONS_LISTED {
+                let has = |list: &[ToolSpec]| list.iter().any(|tool| tool.name == *name);
+                assert_eq!(allowed(name, &caller), !contact, "{name}: {caller:?}");
+                assert!(!flat_only(name) && !META_TOOLS.contains(name), "{name}");
+                assert_eq!((has(&listed_now), has(&found), has(&pool), has(&list)), (!contact, false, !contact, !contact), "{name}: {caller:?}");
+            }
+        }
+        // What a check-in and a worker are not shown of them is optional, and
+        // theirs; a worker is still shown how to keep a call's output.
+        assert_eq!(cli_omitted(&AssistantCaller::Hive, true), CHECK_IN_CLI_OMITTED);
+        assert_eq!([false, true].map(|drafts_outward| cli_omitted(&AssistantCaller::Worker { drafts_outward }, false)), [WORKER_CLI_OMITTED; 2]);
+        assert!([AssistantCaller::Hive, AssistantCaller::Work, AssistantCaller::Owner].iter().all(|caller| cli_omitted(caller, false).is_empty()));
+        assert!(!WORKER_CLI_OMITTED.iter().any(|(_, fields)| fields.contains(&"output_file")));
+        for (name, fields) in CHECK_IN_CLI_OMITTED.iter().chain(WORKER_CLI_OMITTED) {
+            assert!(CLI_INTEGRATIONS_LISTED.contains(name));
+            let whole = all_registered().into_iter().find(|tool| tool.name == *name).unwrap();
+            for field in *fields {
+                assert!(whole.input["properties"].get(field).is_some(), "{name} takes no `{field}`");
+                assert!(!whole.input["required"].as_array().is_some_and(|required| required.contains(&json!(field))), "{name} needs `{field}`");
+            }
+        }
+        // Held from one that is not given them, whatever it may run.
+        let mut without = held_to(all_registered(), &WORKER);
+        without.retain(|tool| tool.name != crate::integrations::EXEC_TOOL);
+        let list = listed_for_with(without, &WORKER, tiered, CLI_INTEGRATIONS_LISTED);
+        assert!(!list.iter().any(|tool| tool.name == crate::integrations::EXEC_TOOL), "never granted by being promoted");
+    }
+
+    /// Whether a thread is listed them, from its facts: with a first
+    /// command-line integration it may run where its next turn runs (here
+    /// the machine its project's target names, before any turn is placed);
+    /// never a Hive Review of the wiki, a contact's caller, a thread of a
+    /// place given none, or one the record does not have.
+    #[test]
+    fn only_a_thread_that_may_run_a_cli_integration_is_said_to() {
+        use pill_proto::{Envelope, Output};
+        use pill_record::{RecordStore, SqliteStore};
+        let mut store = SqliteStore::in_memory().unwrap();
+        let now: pill_proto::Millis = 1_800_000_000_000;
+        let member = store.init("A workspace", "The owner", now).unwrap();
+        let me = Actor::Member { member };
+        let mut n = 0;
+        let mut send = |store: &mut SqliteStore, actor: &Actor, name: &str, args: Value| -> String {
+            n += 1;
+            let command: Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap_or_else(|why| panic!("{name}: {why}"));
+            match store.apply(&Envelope::new(format!("c{n}"), actor.clone(), command), now).unwrap_or_else(|why| panic!("{name}: {why:?}")).output {
+                Output::Created { row } => row.id,
+                _ => String::new(),
+            }
+        };
+        let project = send(&mut store, &me, "project.create", json!({ "name": "Shop" }));
+        let studio = send(&mut store, &me, "node.pair", json!({ "name": "Studio", "public_key": format!("sha256:{}", "1a".repeat(32)) }));
+        send(&mut store, &me, "workspace.set_target", json!({ "target": format!("node:{studio}") }));
+        let id = |id: String| -> ThreadId { id.parse().unwrap() };
+        let worker = id(send(&mut store, &me, "thread.create", json!({ "title": "Worker", "project": project })));
+        let home = id(send(&mut store, &me, "thread.create", json!({ "title": "Home" })));
+        let origin = serde_json::to_value(pill_proto::ThreadOrigin::Hub { why: pill_proto::WIKI_REVIEW_WHY.into(), hidden: false, scope: None }).unwrap();
+        let review = id(send(&mut store, &Actor::Hub, "thread.create", json!({ "title": "Review", "project": project, "origin": origin })));
+        let missing: ThreadId = "thr_01M97EWDP5QCEZDEZM20FGYDE9".parse().unwrap();
+        let catalog = crate::integrations::catalog();
+        let runs = |store: &SqliteStore| [&worker, &home, &review, &missing].map(|thread| list_facts(store, thread, catalog, now).has_usable_cli);
+
+        assert_eq!(runs(&store), [false; 4], "none connected");
+        send(&mut store, &me, "integration.connect", json!({ "integration_id": "docker", "default_node": studio }));
+        assert_eq!(runs(&store), [false; 4], "connected, given to nobody");
+        send(&mut store, &me, "integration.set_access", json!({ "place": { "kind": "project", "project": project }, "integration_id": "docker", "all_profiles": true, "max_capability_tier": "read_only" }));
+        assert_eq!(runs(&store), [true, false, false, false], "its project's threads, but for the review");
+        // The premise: the review's work may run it; it is its flag that
+        // keeps it from being listed.
+        let row = |thread: &ThreadId| store.find::<pill_proto::Thread>(thread.as_str()).unwrap().unwrap();
+        assert!(crate::integrations::has_usable_cli(&store, &row(&review), catalog, now).unwrap());
+        assert!(!has_usable_cli(&store, Some(&row(&worker)), &AssistantCaller::Contact(ContactCaller::default()), ThreadFlags::default(), catalog, now), "a contact's caller");
+        assert!(!has_usable_cli(&store, None, &WORKER, ThreadFlags::default(), catalog, now));
+        // A hub whose catalog no longer has it runs none of it.
+        assert!(!list_facts(&store, &worker, &crate::integrations::Catalog::default(), now).has_usable_cli);
+        // What a call reads with its list says the same (`tool_find`).
+        let called = caller_if_it_may_call(&store, &worker, Some((catalog, now))).unwrap().unwrap().1.expect("read with its list");
+        assert!(called.1);
+        assert!(caller_if_it_may_call(&store, &worker, None).unwrap().unwrap().1.is_none(), "a direct call reads neither");
     }
 
     /// CB-4: a thread is a check-in only when the hub opened it for a Hive

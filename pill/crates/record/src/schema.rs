@@ -2296,6 +2296,20 @@ mod tests {
         assert!(read.contains(&format!("SEARCH {name}")), "a search, not a scan: {sql}: {read}");
     }
 
+    /// A thread's own Allow once grants (`SqliteStore::integration_grants_of`,
+    /// read as every turn starts for the integrations it may run) are read
+    /// through the index on the thread, never a scan of every thread's.
+    #[test]
+    fn a_threads_integration_grants_are_read_through_the_index() {
+        let conn = Connection::open_in_memory().unwrap();
+        create(&conn).unwrap();
+        let name = table(RowKind::IntegrationThreadGrant);
+        let n = indexes(RowKind::IntegrationThreadGrant).iter().position(|i| i.starts_with("thread")).expect("an index on the thread");
+        let sql = format!("SELECT body FROM {name} WHERE gone = 0 AND ({})", crate::store::INTEGRATION_GRANTS_OF);
+        let read = plan(&conn, &sql);
+        assert!(read.contains(&format!("SEARCH {name} USING INDEX {name}_i{n} (thread=?)")), "a search, not a scan: {sql}: {read}");
+    }
+
     /// The owed items one thread claims (`SqliteStore::owed_items_claimed_by`,
     /// read by `files::thread_folders` on every file read a thread makes),
     /// every open claimed item (`SqliteStore::claimed_open_items`, read

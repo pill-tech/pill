@@ -536,6 +536,10 @@ fn allow_once_is_the_asking_threads_alone_and_ends_with_it_or_after_a_day() {
     assert!(access(&w, &place, Some(&sibling), "github", Some(&personal)).is_none(), "a sibling thread does not");
     assert!(access(&w, &place, None, "github", Some(&personal)).is_none(), "nor the project");
     assert!(w.store.all::<IntegrationAccessPolicy>().unwrap().is_empty(), "no place's access changed");
+    // Read by its thread's index: its own, and no other thread's.
+    let own: Vec<IntegrationGrantId> = w.store.integration_grants_of(&asking).unwrap().into_iter().map(|g| g.id).collect();
+    assert_eq!(own, vec![grant.clone()]);
+    assert!(w.store.integration_grants_of(&sibling).unwrap().is_empty());
 
     // A day on, it is over, and the hub's sweep takes it away.
     w.pass(DAY - 1);
