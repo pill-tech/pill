@@ -306,6 +306,61 @@ fn it_is_detached_by_its_project_or_the_member_with_a_reminder_of_its_server() {
     assert!(matches!(w.refused(World::agent(&ops), Command::NodeDetachAgentManaged(AgentNodeDetach { node: id })), Rejected::MembersOnly { .. }));
 }
 
+/// A thread on an Agent-Managed server approves its page's script for that
+/// server as it publishes it, and never one for the member's machine.
+#[test]
+fn a_thread_on_an_agent_managed_server_approves_page_actions_for_that_server_alone() {
+    let mut w = World::new();
+    let shop = w.project("Shop");
+    let ops = w.thread(Some(&shop), "Ops");
+    connected(&mut w);
+    w.ok(w.member(), attach(1, Some(&ops), AgentManagedTransport::OutboundJoin));
+    let server = joins(&mut w, 1, 10);
+    let machine: NodeId = made(&w.ok(w.member(), Command::NodePair(NodePair { id: None, name: "Studio".into(), public_key: digest(40) })));
+    w.ok(w.member(), Command::ThreadSetTarget(ThreadSetTarget { thread: ops.clone(), target: Some(target(&server)), continue_with: None }));
+    w.hub(Command::HubTurnWanted(TurnWanted { thread: ops.clone(), person_waiting: true, move_up_only_if_queued: false })).unwrap();
+    let turn = w.store.find::<Thread>(ops.as_str()).unwrap().unwrap().turn.expect("a turn");
+    w.hub(Command::HubTurnStarted(TurnStart { thread: ops.clone(), turn, node: Some(server.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    let action = |name: &str, node: &NodeId, n: u8| SidebarPageAction { name: name.into(), script_sha256: digest(n + 100), closure_sha256: digest(n), target_node: Some(node.clone()), dataset: Some(name.into()), ..Default::default() };
+    let publish = SidebarPageUpsert { project: Some(shop), slug: Some("uptime".into()), title: Some("Uptime".into()), icon: Some("kanban".into()), bundle_sha256: digest(3), actions: Some(vec![action("there", &server, 1), action("here", &machine, 2)]), ..Default::default() };
+    let applied = w.ok(World::agent(&ops), Command::SidebarPageUpsert(publish));
+    let Output::SidebarPage { id, .. } = &applied.output else { panic!("not a page: {:?}", applied.output) };
+    let page = w.store.find::<SidebarPage>(id.as_str()).unwrap().unwrap();
+    assert!(page.approves(&digest(1), &server));
+    assert!(!page.approves(&digest(2), &machine));
+}
+
+/// Nor for another server, its own project's included, nor for its own once
+/// it is set to run elsewhere.
+#[test]
+fn a_thread_on_an_agent_managed_server_approves_page_actions_for_no_other_server() {
+    let mut w = World::new();
+    let shop = w.project("Shop");
+    let ops = w.thread(Some(&shop), "Ops");
+    connected(&mut w);
+    let mut servers = Vec::new();
+    for n in [1, 2] {
+        let Command::AgentNodeAttach(mut server) = attach(n, Some(&ops), AgentManagedTransport::OutboundJoin) else { unreachable!() };
+        server.label = format!("Staging web {n}");
+        w.ok(w.member(), Command::AgentNodeAttach(server));
+        servers.push(joins(&mut w, n, 10 + n));
+    }
+    let machine: NodeId = made(&w.ok(w.member(), Command::NodePair(NodePair { id: None, name: "Studio".into(), public_key: digest(40) })));
+    let run_at = |w: &mut World, node: &NodeId| w.ok(w.member(), Command::ThreadSetTarget(ThreadSetTarget { thread: ops.clone(), target: Some(target(node)), continue_with: None }));
+    let owns = |w: &World| [&servers[0], &servers[1], &machine].map(|node| w.store.sidebar_page_publisher_owns(&World::agent(&ops), node).unwrap());
+    run_at(&mut w, &servers[0]);
+    w.hub(Command::HubTurnWanted(TurnWanted { thread: ops.clone(), person_waiting: true, move_up_only_if_queued: false })).unwrap();
+    let turn = w.store.find::<Thread>(ops.as_str()).unwrap().unwrap().turn.expect("a turn");
+    w.hub(Command::HubTurnStarted(TurnStart { thread: ops.clone(), turn, node: Some(servers[0].clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    assert_eq!(owns(&w), [true, false, false]);
+    for elsewhere in [&servers[1], &machine] {
+        run_at(&mut w, elsewhere);
+        assert_eq!(owns(&w), [false; 3], "still on the first, set to leave it");
+    }
+    run_at(&mut w, &servers[0]);
+    assert_eq!(owns(&w), [true, false, false]);
+}
+
 /// A node row keeps what makes it Agent-Managed whole, and one from before
 /// reads as none: the field is additive.
 #[test]

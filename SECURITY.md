@@ -570,6 +570,9 @@ server runs its own commands on that server; one that names a machine, or runs f
 one, is asked. A helper it starts runs on that server too, whatever machine its role names, and is held
 the same.
 
+A script of a View that a thread in any of the three publishes runs on a machine only once the machine's
+owner approves it, remote commands on or not.
+
 A thread is held as strictly as the stricter of where it runs next and where it still lives, so one set
 to leave its server or sandbox is held as there until a turn of it runs elsewhere.
 

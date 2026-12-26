@@ -4662,7 +4662,7 @@ impl SqliteStore {
     /// Whether a publish by `actor` approves its own action on `node` as it
     /// is published: what a preflight at publish may reach.
     pub fn sidebar_page_publisher_owns(&self, actor: &Actor, node: &NodeId) -> Result<bool, StoreError> {
-        refusable(crate::sidebar_page::publisher_owns(&self.conn, actor, node))
+        self.reading(wall_clock(), |ctx| crate::sidebar_page::publisher_owns(ctx, actor, node))
     }
 
     /// Where a publish by `actor` lands, as `sidebar_page.upsert` places

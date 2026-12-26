@@ -178,15 +178,21 @@ fn asks_before_commands(ctx: &Ctx) -> R<bool> {
 /// The closures a publish approves by itself: each action on a node the
 /// publisher owns, as `publisher_owns` holds it (the owner, or a thread of
 /// theirs, the workspace asking nothing first). An action for another
-/// member's node waits for that owner's `sidebar_page.action_approve`.
-fn approve_own(ctx: &mut Ctx, page: &mut SidebarPage, actions: &[SidebarPageAction]) -> R<()> {
+/// member's node, or from a thread kept off the machine, waits for that
+/// owner's `sidebar_page.action_approve`. So does one the page `had` that was
+/// not approved: whoever publishes the page again with it did not write it,
+/// and may not have read it.
+fn approve_own(ctx: &mut Ctx, page: &mut SidebarPage, had: &[SidebarPageAction], actions: &[SidebarPageAction]) -> R<()> {
     let Some(member) = speaks_for(ctx.conn, &ctx.actor)? else { return Ok(()) };
     for action in actions {
         let Some(node) = &action.target_node else { continue };
         if action.closure_sha256.is_empty() {
             continue;
         }
-        if publisher_owns(ctx.conn, &ctx.actor, node)? {
+        if had.iter().any(|was| was.closure_sha256 == action.closure_sha256 && was.target_node.as_ref() == Some(node)) {
+            continue;
+        }
+        if publisher_owns(ctx, &ctx.actor, node)? {
             page.approve(SidebarPageApproval { closure_sha256: action.closure_sha256.clone(), node: node.clone(), by: member.clone(), at: ctx.now });
         }
     }
@@ -327,7 +333,7 @@ pub(crate) fn upsert(ctx: &mut Ctx, a: &SidebarPageUpsert) -> R<Output> {
     page.origin = origin;
     if new_version {
         if actions != page.actions {
-            approve_own(ctx, &mut page, &actions)?;
+            approve_own(ctx, &mut page, &before.actions, &actions)?;
         }
         page.version += 1;
         page.bundle_sha256 = bundle.clone();
@@ -873,7 +879,7 @@ fn create(ctx: &mut Ctx, a: &SidebarPageUpsert, project: Option<ProjectId>, slug
         rev: Revision::ZERO,
         created_rev: Revision::ZERO,
     };
-    approve_own(ctx, &mut page, &actions)?;
+    approve_own(ctx, &mut page, &[], &actions)?;
     ctx.put(&mut page)?;
     Ok(published(ctx, &page, true))
 }

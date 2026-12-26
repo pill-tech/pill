@@ -20,7 +20,7 @@ pub(crate) mod ask;
 pub(crate) mod board;
 pub(crate) mod cascade;
 mod cards;
-mod containment;
+pub(crate) mod containment;
 mod cua;
 pub(crate) mod deliverable;
 pub(crate) mod direct;

@@ -127,6 +127,7 @@ test("a thread woken reads as the hub writes one that begins to run: what its tu
     turn_in_sandbox: true,
     turn_sandbox_provider: "sbx_1",
     turn_sandbox_workspace: "/workspace",
+    turn_node: "nod_1",
   };
   const rows: Rows = { ask: { ask_a: textAsk() }, thread: { [T]: thread("running", { turn: "trn_1", ...old, queued: [mine] }) } };
   for (const name of ["thread.archive", "thread.unarchive"]) rows.thread![T] = threadEdit(run(name, { thread: T }, rows))!;

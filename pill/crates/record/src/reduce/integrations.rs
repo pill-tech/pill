@@ -1122,13 +1122,6 @@ impl FindRow for SqliteStore {
     }
 }
 
-impl FindRow for rusqlite::Connection {
-    type Error = ctx::Stop;
-    fn find_row<T: ctx::Stored>(&self, key: &str) -> R<Option<T>> {
-        ctx::get(self, key)
-    }
-}
-
 /// The machine whose Isolated VM a thread runs in, if it runs in one: its
 /// own target's, else, with none of its own, the one it inherits from its
 /// role, its project or the workspace, as the hub places it
@@ -1166,12 +1159,6 @@ fn vm_host<L: FindRow>(look: &L, thread: &Thread) -> Result<Option<NodeId>, L::E
         (None, None) => None,
     };
     Ok(vm(effective_for_bound(None, role.as_ref(), project.as_ref(), workspace.as_ref(), bound)))
-}
-
-/// Whether a thread runs in a machine's Isolated VM ([`vm_host`]), read
-/// from the record's connection alone.
-pub(crate) fn runs_in_vm(conn: &rusqlite::Connection, thread: &Thread) -> R<bool> {
-    Ok(vm_host(conn, thread)?.is_some())
 }
 
 /// Where a thread runs, as far as the record says: the provider whose

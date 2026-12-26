@@ -6554,6 +6554,15 @@ pub struct Thread {
     /// into it unasked; it never widens a folder the thread was given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_sandbox_workspace: Option<String>,
+    /// The node the hub said it placed the turn running now, or the last
+    /// one, on (`hub.turn_started` naming it). None for a turn it placed on
+    /// none, or has not said of yet, and for one its harness or its parent's
+    /// began by itself: such a turn runs wherever that harness does, whatever
+    /// `node` says from before. Unlike `helper_of_turn`, nothing its parent
+    /// asks for but a new task changes it. What says a helper runs on its
+    /// own node, never in the sandbox or Isolated VM of the thread it helps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_node: Option<NodeId>,
     /// The routine whose run the turn it runs now (or ran last) is: the
     /// message that turn took came from it, or a steer of it did
     /// ([`QueuedMessage::from_routine`]).

@@ -959,6 +959,7 @@ fn create_thread_minted(
         sandbox_provider: None,
         turn_sandbox_provider: None,
         turn_sandbox_workspace: None,
+        turn_node: None,
         turn_routine: spawned_mark.clone(),
         turn_routine_run: None,
         routine_runs: Default::default(),
@@ -6394,6 +6395,9 @@ fn run_begun(ctx: &mut Ctx, row: &mut Thread, place: Option<PlaceId>, runs: &hub
     row.turn_sandbox_workspace = None;
     row.turn_message = None;
     row.turn_unsaid = false;
+    // Its node began it, wherever on it its harness runs: the hub placed
+    // nothing.
+    row.turn_node = None;
     row.turn_reply_on = row.turn_binding(None);
     // Its harness session's clock starts at its first turn, as
     // `turn_started` starts it, which may never come for this one.
@@ -7281,6 +7285,7 @@ pub(crate) fn helper_wanted(ctx: &mut Ctx, a: &HelperWanted) -> R<Output> {
         sandbox_provider: None,
         turn_sandbox_provider: None,
         turn_sandbox_workspace: None,
+        turn_node: None,
         turn_routine: helper_mark.clone(),
         turn_routine_run: None,
         routine_runs: Default::default(),
@@ -8052,10 +8057,13 @@ fn helper_again(ctx: &mut Ctx, a: &HelperWanted, parent: &Thread, helper: Thread
     // parent whose turn carries none, a helper still running keeps none of
     // an earlier task's.
     let directed = super::direct::down(ctx, parent, &helper)?;
-    if helper.turn_reply_on != on || helper.helper_of_turn != of_turn || helper.directed_by != directed {
+    // Its parent's harness runs the task where it is, though a turn the hub
+    // placed runs still: from here the hub's word says nothing of where.
+    if helper.turn_reply_on != on || helper.helper_of_turn != of_turn || helper.directed_by != directed || helper.turn_node.is_some() {
         helper.turn_reply_on = on;
         helper.helper_of_turn = of_turn;
         helper.directed_by = directed;
+        helper.turn_node = None;
         ctx.put(&mut helper)?;
     }
     turn_wanted(
@@ -9016,6 +9024,7 @@ pub(crate) fn turn_started(ctx: &mut Ctx, a: &TurnStart) -> R<Output> {
     // Said now: what it takes is the message named, or, naming none, nothing
     // that waits in the queue.
     row.turn_unsaid = false;
+    row.turn_node = a.node.clone();
     // Handed on: no longer held for its harness's account lease.
     row.lease_wait = None;
     if let Some(message) = &a.message {
@@ -11076,6 +11085,7 @@ pub(crate) fn thread_fork(ctx: &mut Ctx, a: &ThreadFork) -> R<Output> {
         sandbox_provider: None,
         turn_sandbox_provider: None,
         turn_sandbox_workspace: None,
+        turn_node: None,
         // A fork's harness session is its own, begun with its first turn.
         rotation: Default::default(),
         turn_routine: None,

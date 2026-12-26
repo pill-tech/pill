@@ -32,9 +32,9 @@ use rusqlite::types::Value as Sql;
 use rusqlite::Connection;
 use serde_json::{json, Value};
 
-use crate::ctx::{self, invalid, no, not_allowed, Stop, R};
+use crate::ctx::{self, invalid, no, not_allowed, Ctx, Stop, R};
 use crate::outward::{contacts, outside_sees, sees_project, sees_projectless};
-use crate::reduce::deliverable;
+use crate::reduce::{containment, deliverable, targets};
 
 /// Who is asking, as sidebar pages tell callers apart.
 pub(crate) enum Caller {
@@ -404,12 +404,16 @@ pub(crate) fn node_owners(conn: &Connection, node: &NodeId) -> R<Vec<MemberId>> 
 /// for a member ([`speaks_for`]) and that member owns the node. A node from
 /// before `paired_by` was kept counts as the owners' only in a workspace of
 /// one member; with more, it is approved explicitly alone. Never for a
-/// thread inside an Isolated VM: the action is a program on the machine
-/// outside it, so its owner approves each one himself.
-pub(crate) fn publisher_owns(conn: &Connection, actor: &Actor, node: &NodeId) -> R<bool> {
+/// thread kept off the bare machine (an Isolated VM, a cloud sandbox, an
+/// Agent-Managed server), but for the sandbox or server it lives on: the
+/// action is a program outside it, so its owner approves each one himself
+/// ([`on_its_own`]). A helper is held as the thread it helps is, where its
+/// own row does not say where it runs ([`helps_kept`]).
+pub(crate) fn publisher_owns(ctx: &Ctx, actor: &Actor, node: &NodeId) -> R<bool> {
+    let conn = ctx.conn;
     if let Actor::Thread { thread } = actor {
         let Some(row) = ctx::get::<Thread>(conn, thread.as_str())? else { return Ok(false) };
-        if crate::reduce::integrations::runs_in_vm(conn, &row)? {
+        if !on_its_own(ctx, &row, node)? && (containment::kept(ctx, &row)?.is_some() || helps_kept(ctx, &row)?) {
             return Ok(false);
         }
     }
@@ -423,6 +427,54 @@ pub(crate) fn publisher_owns(conn: &Connection, actor: &Actor, node: &NodeId) ->
         return Ok(false);
     }
     Ok(node_owners(conn, node)?.contains(&member))
+}
+
+/// Whether `node` is the sandbox or Agent-Managed server `row` lives on, and
+/// stays on: never a machine, nor one revoked. Not once its own target takes
+/// it off it ([`targets::moving_off`]; one it inherits never does), nor in an
+/// Isolated VM: its row still names it until the record takes a turn's
+/// placing elsewhere, so it may be there no longer. Nor for a helper its
+/// parent's harness runs ([`placed_on_its_node`]) once its parent is not on
+/// it.
+fn on_its_own(ctx: &Ctx, row: &Thread, node: &NodeId) -> R<bool> {
+    if row.node.as_ref() != Some(node) || !ctx.get::<Node>(node.as_str())?.is_some_and(|n| !n.revoked && !n.is_machine()) {
+        return Ok(false);
+    }
+    if targets::moving_off(ctx, row)? || targets::placed_in_vm(ctx, row)? {
+        return Ok(false);
+    }
+    match helper_parent(row.parent.as_ref()) {
+        Some(helped) if !placed_on_its_node(row) => Ok(ctx.get::<Thread>(helped.as_str())?.is_some_and(|up| up.node.as_ref() == Some(node))),
+        _ => Ok(true),
+    }
+}
+
+/// Whether the hub itself placed `row`'s turn on the node its row names. Else
+/// a helper's is wherever its parent's harness runs it, and `Thread::node`
+/// may be from a turn before, or a machine it is in an Isolated VM of.
+fn placed_on_its_node(row: &Thread) -> bool {
+    row.node.is_some() && row.turn_node == row.node
+}
+
+/// Whether `row` helps a thread kept off the bare machine, and may run where
+/// that one does: any but one the hub placed on its own node
+/// ([`placed_on_its_node`]), whatever its role's target says. Read from the
+/// nearest thread it helps that is kept. A thread it helps that is not found,
+/// or a chain past [`HELPER_WALK_LIMIT`], is taken as kept.
+fn helps_kept(ctx: &Ctx, row: &Thread) -> R<bool> {
+    let mut at = row.clone();
+    for _ in 0..HELPER_WALK_LIMIT {
+        if placed_on_its_node(&at) {
+            return Ok(false);
+        }
+        let Some(helped) = helper_parent(at.parent.as_ref()) else { return Ok(false) };
+        let Some(up) = ctx.get::<Thread>(helped.as_str())? else { return Ok(true) };
+        if containment::kept(ctx, &up)?.is_some() {
+            return Ok(true);
+        }
+        at = up;
+    }
+    Ok(true)
 }
 
 /// The member a publish speaks for: the member's own; a thread's, the
