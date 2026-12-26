@@ -1072,6 +1072,8 @@ impl Hub {
         // A pull of a job of a thread in a cloud sandbox of its own lands in
         // that sandbox's recorded workspace when the thread names no folder.
         jobs.use_sandbox_links(&sandbox_links);
+        // And a job's sandbox is never taken for a thread's left being made.
+        sandbox_links.set_jobs(&jobs);
         let _ = places.sandbox_links.set(sandbox_links.clone());
         // A file a thread in a cloud sandbox names is read there, never on
         // a machine of the owner's in its stead.
@@ -1090,6 +1092,7 @@ impl Hub {
         // runner once it runs and wakes whoever waits on it; a reattached
         // job handing its files on waits for its link as any job does.
         // Never from a shadow, whose sandboxes are the live hub's.
+        let mut watching_creates = None;
         if !shadow {
             // Those to be reached again are marked before all of it: a job
             // reattached to may wake a sandbox to hand its files on, making
@@ -1102,6 +1105,9 @@ impl Hub {
             // After it as well: room for a thread waiting is made by putting an
             // idle one to sleep, never one to be reached again.
             tasks.push(sandbox_links.admitting());
+            let watching = sandbox_links.watching_creates();
+            watching_creates = Some(watching.abort_handle());
+            tasks.push(watching);
         }
 
         // Antigravity's account where the hub is told of pill-router's grant
@@ -1627,8 +1633,9 @@ impl Hub {
         }
 
         // What stops once the hub is demoted: channels kept, pull requests
-        // followed, the clock's tick and the providers counted.
-        let mut stop_on_demotion = Vec::new();
+        // followed, the clock's tick, the providers counted and the threads'
+        // sandboxes left being made (the hub that moved looks for those).
+        let mut stop_on_demotion = Vec::from_iter(watching_creates);
         // The pill.link relay: connected while the owner keeps it on, and
         // never otherwise (never from a shadow, which holds the live hub's
         // key). Screens' streams through it go to the feed.

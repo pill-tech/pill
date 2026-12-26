@@ -320,7 +320,12 @@ destroyed when the hub starts again. Before each `create` it notes the job
 and the provider too, so one still being made as the hub stopped, or whose
 `create` never answered, is looked for by its job (`list`, with `--job`
 taken) and destroyed; the thread it was made for, or that project's Hive,
-may destroy such a sandbox by its id as well (`sandbox_destroy`). A sandbox a job keeps
+may destroy such a sandbox by its id as well (`sandbox_destroy`). A
+thread's own sandbox (v1.1, below) is noted the same way, by its thread and
+provider: one whose `create` never answered is looked for by the `thread`
+its `list` item gives, and destroyed, but never one the hub knows to be a
+job's. So a plugin that lists its sandboxes should give each its `thread`,
+and its `job` where it takes `--job`. A sandbox a job keeps
 (`sandbox.keep`) is noted too, as kept, until its job's end is recorded:
 a hub that restarts before then destroys it, and says so. From then it is
 the member's: the member, the thread whose job kept it, or that

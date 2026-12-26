@@ -5169,6 +5169,16 @@ pub struct ActiveJob {
     pub exited: Option<i32>,
 }
 
+/// What a file of the hub's notes at `path` holds: nothing where there is
+/// none yet. Err where it could not be read, or is not one.
+fn read_notes<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Result<Vec<T>, String> {
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 /// The hub's journal of the sandbox jobs it runs ([`ActiveJob`]), kept on
 /// its disk beside the [`Ledger`]: each noted right before its command's
 /// start is asked, kept as its output is read, and let go once its end is
@@ -5189,7 +5199,7 @@ impl ActiveJobs {
     }
 
     fn read(&self) -> Vec<ActiveJob> {
-        std::fs::read(&self.path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+        read_notes(&self.path).unwrap_or_default()
     }
 
     fn write(&self, all: &[ActiveJob]) {
@@ -5245,6 +5255,13 @@ impl ActiveJobs {
     pub fn all(&self) -> Vec<ActiveJob> {
         let _held = self.guard();
         self.read()
+    }
+
+    /// As [`ActiveJobs::all`]; Err where they could not be read, never
+    /// taken for none.
+    pub(crate) fn try_all(&self) -> Result<Vec<ActiveJob>, String> {
+        let _held = self.guard();
+        read_notes(&self.path)
     }
 }
 
@@ -5633,7 +5650,7 @@ impl Ledger {
     }
 
     fn read(&self) -> Vec<Leased> {
-        std::fs::read(&self.path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+        read_notes(&self.path).unwrap_or_default()
     }
 
     fn write(&self, all: &[Leased]) {
@@ -5704,6 +5721,13 @@ impl Ledger {
     pub fn all(&self) -> Vec<Leased> {
         let _held = self.guard();
         self.read()
+    }
+
+    /// As [`Ledger::all`]; Err where they could not be read, never taken
+    /// for none.
+    pub(crate) fn try_all(&self) -> Result<Vec<Leased>, String> {
+        let _held = self.guard();
+        read_notes(&self.path)
     }
 
     /// The folder the hub's upload manifests are kept in, beside the
@@ -5992,11 +6016,14 @@ struct Upload<'a> {
     started: std::sync::OnceLock<u64>,
 }
 
-/// A sandbox asked of a provider for a job (`create`), its answer not known
-/// to have come: a sandbox may have been made that nothing else notes.
+/// A sandbox asked of a provider for a job, or for a thread to run in
+/// (`create`), its answer not known to have come: a sandbox may have been
+/// made that nothing else notes.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PendingCreate {
     pub provider: String,
+    /// The job it is for; its thread again, for one a thread runs in
+    /// ([`PendingCreate::of_thread`]).
     pub job: String,
     pub thread: String,
     /// When it was last asked, or its answer was lost.
@@ -6008,19 +6035,32 @@ pub struct PendingCreate {
     pub gen: u64,
 }
 
+impl PendingCreate {
+    /// `thread`'s own sandbox, asked of `provider` at `at_ms`.
+    pub fn of_thread(provider: &str, thread: &str, at_ms: i64) -> PendingCreate {
+        PendingCreate { provider: provider.to_owned(), job: thread.to_owned(), thread: thread.to_owned(), at_ms, gen: 0 }
+    }
+}
+
+/// The `create`s a hub is asking now: each one's thread, by its provider
+/// and job ([`PendingCreates::asking`]).
+type Asking = std::collections::HashMap<(String, String), String>;
+
 /// The sandboxes asked of providers and not known to be made or refused
 /// ([`PendingCreate`]), kept on the hub's disk beside the [`Ledger`] (a file
 /// of its own, so the ledger reads as it always did): each noted before its
-/// `create` is asked, and let go only once the ledger notes the sandbox it
-/// made, or the provider refused to make one. One left is looked for at its
-/// provider by its job and destroyed (`Jobs::reconcile_creates`). At most
-/// one a job and provider. Written whole through a file of its own renamed
+/// `create` is asked, and let go only once the sandbox it made is noted (in
+/// the ledger, or as its thread's), or the provider refused to make one. One
+/// left is looked for at its provider by its job or its thread and destroyed
+/// (`Jobs::reconcile_creates`, `SandboxLinks::reconcile_creates`). Jobs' and
+/// threads' are kept apart, each in a file of its own. At most one a job (or
+/// a thread) and provider. Written whole through a file of its own renamed
 /// over the last.
 pub struct PendingCreates {
     path: PathBuf,
-    /// Those whose `create` this hub is asking now, by provider and job:
-    /// never looked for meanwhile. Its lock is the file's too.
-    asking: Mutex<std::collections::HashSet<(String, String)>>,
+    /// Those whose `create` this hub is asking now: never looked for
+    /// meanwhile. Its lock is the file's too.
+    asking: Mutex<Asking>,
     /// What each is noted by the time of.
     clock: Arc<dyn crate::clock::Clock>,
 }
@@ -6035,12 +6075,19 @@ impl PendingCreates {
         PendingCreates { path, asking: Mutex::default(), clock }
     }
 
-    fn guard(&self) -> std::sync::MutexGuard<'_, std::collections::HashSet<(String, String)>> {
+    fn guard(&self) -> std::sync::MutexGuard<'_, Asking> {
         self.asking.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn read(&self) -> Vec<PendingCreate> {
-        std::fs::read(&self.path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+        read_notes(&self.path).unwrap_or_default()
+    }
+
+    /// Whether any noted was asked of `provider`, its `create` running
+    /// still or not. Err where they could not be read, never taken for none.
+    pub(crate) fn any_at(&self, provider: &str) -> Result<bool, String> {
+        let _held = self.guard();
+        Ok(read_notes::<PendingCreate>(&self.path)?.iter().any(|p| p.provider == provider))
     }
 
     /// Changes what is noted; its caller holds [`PendingCreates::guard`].
@@ -6057,25 +6104,36 @@ impl PendingCreates {
         let tmp = self.path.with_extension("tmp");
         let written = serde_json::to_vec(&all).map_err(|e| e.to_string()).and_then(|bytes| std::fs::write(&tmp, bytes).map_err(|e| e.to_string())).and_then(|_| std::fs::rename(&tmp, &self.path).map_err(|e| e.to_string()));
         if let Err(err) = written {
-            eprintln!("pill-hub: the sandboxes being made for jobs could not be noted at {}: {err}", self.path.display());
+            eprintln!("pill-hub: the sandboxes being made could not be noted at {}: {err}", self.path.display());
         }
     }
 
     /// Notes that `run`'s sandbox is about to be asked, before it is.
     pub fn note_creating(&self, run: &JobRun) -> Creating<'_> {
+        self.note(PendingCreate { provider: run.provider_id.clone(), job: run.job.clone(), thread: run.thread.clone(), at_ms: self.clock.now(), gen: 0 })
+    }
+
+    /// Notes that `provider` is about to be asked for `thread`'s own
+    /// sandbox, before it is.
+    pub fn note_creating_thread(&self, provider: &str, thread: &str) -> Creating<'_> {
+        self.note(PendingCreate::of_thread(provider, thread, self.clock.now()))
+    }
+
+    /// Notes `asked` as about to be asked now, as of its `at_ms`.
+    pub(crate) fn note(&self, asked: PendingCreate) -> Creating<'_> {
+        let (provider, job) = (asked.provider.clone(), asked.job.clone());
         let mut asking = self.guard();
-        asking.insert((run.provider_id.clone(), run.job.clone()));
-        let now = self.clock.now();
+        asking.insert((provider.clone(), job.clone()), asked.thread.clone());
         let mut earlier = false;
         self.change(|all| {
-            if let Some(p) = all.iter_mut().find(|p| p.provider == run.provider_id && p.job == run.job) {
+            if let Some(p) = all.iter_mut().find(|p| p.provider == asked.provider && p.job == asked.job) {
                 earlier = true;
-                (p.at_ms, p.gen) = (now, next_gen(Some(p.gen)));
+                (p.at_ms, p.gen) = (asked.at_ms, next_gen(Some(p.gen)));
             } else {
-                all.push(PendingCreate { provider: run.provider_id.clone(), job: run.job.clone(), thread: run.thread.clone(), at_ms: now, gen: next_gen(None) });
+                all.push(PendingCreate { gen: next_gen(None), ..asked });
             }
         });
-        Creating { all: self, provider: run.provider_id.clone(), job: run.job.clone(), earlier }
+        Creating { all: self, provider, job, earlier }
     }
 
     /// Notes one that was being made as an earlier hub stopped, unless it is
@@ -6091,21 +6149,28 @@ impl PendingCreates {
 
     /// Whether this hub is asking `provider` for `job`'s sandbox now.
     pub fn asking(&self, provider: &str, job: &str) -> bool {
-        self.guard().contains(&(provider.to_owned(), job.to_owned()))
+        self.guard().contains_key(&(provider.to_owned(), job.to_owned()))
+    }
+
+    /// Whether this hub is asking any provider for a sandbox for `thread`
+    /// now, its own or a job's of its. Any: two providers may be one
+    /// account, each listing what the other made.
+    pub(crate) fn asking_thread(&self, thread: &str) -> bool {
+        self.guard().values().any(|t| t == thread)
     }
 
     /// Those whose answer is not coming to this hub any more: to be looked
     /// for at their providers.
     pub fn unanswered(&self) -> Vec<PendingCreate> {
         let asking = self.guard();
-        self.read().into_iter().filter(|p| !asking.contains(&(p.provider.clone(), p.job.clone()))).collect()
+        self.read().into_iter().filter(|p| !asking.contains_key(&(p.provider.clone(), p.job.clone()))).collect()
     }
 
     /// `pending` was looked for, and needs no more looking: let go, unless
     /// it was asked again, or its answer lost again, since it was read.
     pub fn settle(&self, pending: &PendingCreate) {
         let asking = self.guard();
-        if !asking.contains(&(pending.provider.clone(), pending.job.clone())) {
+        if !asking.contains_key(&(pending.provider.clone(), pending.job.clone())) {
             self.change(|all| all.retain(|p| p != pending));
         }
     }
@@ -6117,13 +6182,14 @@ pub struct Creating<'a> {
     all: &'a PendingCreates,
     provider: String,
     job: String,
-    /// An earlier `create` of the same job there was never answered: noted
+    /// An earlier `create` for the same there was never answered: noted
     /// still, whatever this one's answer is.
     earlier: bool,
 }
 
 impl Creating<'_> {
-    /// Its sandbox is noted in the [`Ledger`], or none was made.
+    /// Its sandbox is noted elsewhere (in the [`Ledger`], or as its
+    /// thread's), or none was made.
     pub fn answered(self) {
         if !self.earlier {
             let _held = self.all.guard();
@@ -8888,6 +8954,46 @@ esac
         creating.settle(&left[0]);
         assert!(on_disk().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A thread's own sandbox is noted as a job's is, by its thread; and a
+    /// thread being made one, its own or its job's at any provider, is
+    /// known to be, until each is answered or let go.
+    #[test]
+    fn a_thread_being_made_a_sandbox_is_known_until_it_is_answered() {
+        let dir = std::env::temp_dir().join(format!("pill-hub-creating-thread-{}-{}", std::process::id(), crate::now_ms()));
+        let run = job_run(&dir.join("pill-sandbox-mock"), "true", pill_proto::JobSandbox::default());
+        let creating = PendingCreates::new(dir.join("data/pending.json"));
+        let (own, jobs) = (creating.note_creating_thread("sbx_a", &run.thread), creating.note_creating(&run));
+        assert!(creating.asking_thread(&run.thread) && !creating.asking_thread("thr_other"));
+        own.answered();
+        assert!(creating.asking_thread(&run.thread) && !creating.asking("sbx_a", &run.thread), "its job's still");
+        jobs.answered();
+        assert!(!creating.asking_thread(&run.thread) && creating.unanswered().is_empty());
+        drop(creating.note_creating_thread("sbx_a", &run.thread));
+        let left = creating.unanswered();
+        assert!(!creating.asking_thread(&run.thread));
+        assert_eq!(left.iter().map(|p| (p.provider.as_str(), p.job.as_str(), p.thread.as_str())).collect::<Vec<_>>(), [("sbx_a", run.thread.as_str(), run.thread.as_str())]);
+        // Noted already: a binding found left says nothing more.
+        creating.add(PendingCreate::of_thread("sbx_a", &run.thread, left[0].at_ms + 1));
+        assert_eq!(creating.unanswered(), left);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What the hub noted is none where nothing was ever noted, and never
+    /// where it cannot be read or is not whole.
+    #[test]
+    fn notes_that_cannot_be_read_are_never_taken_for_none() {
+        let dir = tempdir::Dir::new("unread-notes");
+        let at = dir.0.join("notes.json");
+        let (ledger, journal, creating) = (Ledger::new(at.clone()), ActiveJobs::new(at.clone()), PendingCreates::new(at.clone()));
+        let read = || (ledger.try_all().map(|l| l.len()), journal.try_all().map(|j| j.len()), creating.any_at("sbx_a"));
+        assert_eq!(read(), (Ok(0), Ok(0), Ok(false)), "none noted yet");
+        std::fs::write(&at, "[{\"provider\":").unwrap();
+        assert!(matches!(read(), (Err(_), Err(_), Err(_))), "cut short");
+        std::fs::remove_file(&at).unwrap();
+        std::fs::create_dir(&at).unwrap();
+        assert!(matches!(read(), (Err(_), Err(_), Err(_))), "not a file");
     }
 
     /// Only a refusal in a provider's own code, given before it makes
