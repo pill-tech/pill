@@ -1068,6 +1068,49 @@ fn a_helper_approves_on_the_machine_only_while_it_runs_there() {
     assert_eq!(approved_on(&mut w, &launch, &under, &[&machine], &mut closure), [true], "a helper of its own there");
 }
 
+/// What the hub said of a helper's turn on the machine holds for that turn
+/// alone: not once its sandboxed parent gives it a task as it runs, nor for a
+/// turn after, not said of yet or begun by its node.
+#[test]
+fn a_helpers_turn_the_hub_put_on_the_machine_says_nothing_of_the_next() {
+    let mut w = World::new();
+    let owner = w.member();
+    let machine = pair(&mut w, owner.clone(), "Studio", 1);
+    let provider = cloud(&mut w);
+    let launch = w.project("Spring launch");
+    let builder = w.role("builder", |r| {
+        r.scope = Scope::Project { project: launch.clone() };
+        r.target = Some(ExecTarget::Node { node: machine.clone() });
+    });
+    let parent = w.thread_in(&launch, &builder, "Starts on the machine");
+    turn_on(&mut w, &parent, Some(&machine), None);
+    let helper = helper_runs(&mut w, &parent, None, None);
+    for thread in [&helper, &parent] {
+        turn_ends(&mut w, thread);
+    }
+    w.ok(owner, Command::ThreadSetTarget(ThreadSetTarget { thread: parent.clone(), target: Some(ExecTarget::SandboxAuto), continue_with: None }));
+    turn_on(&mut w, &parent, None, Some(&provider));
+    let mut closure = 0;
+    for next in ["a task as it runs", "a turn not said of", "a turn its node began"] {
+        turn_on(&mut w, &helper, Some(&machine), None);
+        assert_eq!(approved_on(&mut w, &launch, &helper, &[&machine], &mut closure), [true], "the premise, before {next}");
+        if next == "a task as it runs" {
+            helper_runs(&mut w, &parent, None, Some(&helper));
+        } else {
+            turn_ends(&mut w, &helper);
+            w.hub(match next {
+                "a turn not said of" => Command::HubTurnWanted(TurnWanted { thread: helper.clone(), person_waiting: true, move_up_only_if_queued: false }),
+                _ => Command::HubTurnBegun(TurnBegun { thread: helper.clone(), person_waiting: false, node: Some(machine.clone()), sandbox_provider: None, sandbox_workspace: None }),
+            })
+            .unwrap();
+        }
+        let row = thread_row(&w, &helper);
+        assert_eq!((row.state, row.node.as_ref()), (ThreadState::Running, Some(&machine)), "the premise: {next}");
+        assert_eq!(approved_on(&mut w, &launch, &helper, &[&machine], &mut closure), [false], "{next}");
+        turn_ends(&mut w, &helper);
+    }
+}
+
 /// Nor when its parent, its turn just over, hands it the task: no turn of its
 /// parent's is on its row then.
 #[test]
