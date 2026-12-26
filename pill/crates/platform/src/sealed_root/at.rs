@@ -714,13 +714,20 @@ mod tests {
     /// thread's, where a call for each folder ended the process.
     #[test]
     fn a_tree_of_thousands_of_folders_in_one_another_goes_on_a_small_stack() {
+        // A call for each folder takes 190 bytes or more (`std`'s, as measured
+        // on Linux; `remove_all` here, some 690): 2 MiB ends by 10,900 folders.
+        // APFS takes ever longer to make one the deeper it is (minutes for
+        // 12,500, a second for 1,000), so a Mac has fewer on a stack smaller
+        // still: 131 bytes for each, where 128 KiB ends by 650.
+        const DEEP: usize = if cfg!(target_os = "macos") { 1_000 } else { 12_500 };
+        const STACK: usize = if cfg!(target_os = "macos") { 128 * 1024 } else { 2 * 1024 * 1024 };
         let w = World::new("deep");
-        let bottom = nested(&w.tree(), 12_500);
+        let bottom = nested(&w.tree(), DEEP);
         #[cfg(unix)]
         symlink(&w.outside(), &bottom, "out".as_ref()).unwrap();
         drop(bottom);
         let tree = w.tree();
-        std::thread::Builder::new().stack_size(2 * 1024 * 1024).spawn(move || remove_tree(&tree)).unwrap().join().unwrap().unwrap();
+        std::thread::Builder::new().stack_size(STACK).spawn(move || remove_tree(&tree)).unwrap().join().unwrap().unwrap();
         w.only_the_tree_went();
     }
 
