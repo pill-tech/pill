@@ -202,8 +202,15 @@
 .bd .app .col li.trw>.wk{bottom:auto;height:32px}
 .bd .app.r27:not(.phn)>.col li.trw>.wk{inset-inline-end:var(--side-in)}
 .bd .app.phn .col li.trw>.wk{height:44px}
-/* A phone-width window under a mouse (a narrow desktop or PWA window) shows the actions on hover: as tall as the row. */
+/* A phone-width window under a mouse (a narrow desktop or PWA window) shows the actions on hover: as tall as the row,
+   their faces 28px on its first line as everywhere (never a phone's 44px button, whose circle would pass the row's round
+   corner), each pressed over the whole 44. */
 .bd .app.phn .col li.trw>.ra{height:44px}
+.bd .app.phn .col li.trw:not([data-sw])>.ra>.ib{min-height:28px}
+@media (pointer:fine){
+  .bd .app.phn .col li.trw:not([data-sw])>.ra>:is(.row-more,.stl){position:relative}
+  .bd .app.phn .col li.trw:not([data-sw])>.ra>:is(.row-more,.stl)::before{content:"";position:absolute;inset:-8px 0}
+}
 @media (pointer:coarse){
   .bd .app .col li.trw>:is(.tr-at,.wk){height:44px}
   .bd .app .col li.trw>.ra,.bd .app .col li.ndr>.ndx{height:44px}
@@ -388,11 +395,16 @@ html:is([data-u-kb],[data-u-kb-bar]) .bd .app.r27:not(.phn)>.th>.term~.cmp{paddi
    `--side-e`    E from the column's own edge, where no row's box stands between (the phone's rows stand 8px in);
    `--side-tray` a row's 28px buttons (its actions, Discard, a settled Outcome's copy) from its end: their glyphs end on E;
    `--row-zone`  what a thread's row keeps past that room for its time or its mark;
-   `--fold-gap`, `--fold-in` a fold's rows: their boxes in from the rail, and their words in from the box. */
+   `--fold-gap`, `--fold-in` a fold's rows: their boxes in from the rail, and their words in from the box;
+   `--ra-foot`   the foot of a thread's first line, from its row's top (6 or 12, and 20): as far down as the ground behind
+                 the row's actions goes, however tall they are to a finger. */
 .bd .app.r27>.col{--row-r:16px;--row-zone:36px;--fold-gap:4px}
 .bd .app.r27:not(.phn)>.col{--side-in:16px;--side-e:var(--side-in);--side-tray:calc(var(--side-in) - 8px);--fold-in:16px}
 .bd .app.r27.phn>.col{--row-r:22px;--side-in:8px;--side-e:16px;--fold-in:8px}
 @media (pointer:coarse){.bd .app.r27>.col{--row-r:22px}}
+.bd .app.r27>.col{--ra-foot:26px}
+.bd .app.r27.phn>.col{--ra-foot:32px}
+@media (pointer:coarse){.bd .app.r27>.col{--ra-foot:32px}}
 .bd .app.r27>.col li>.row,
 .bd .app.r27>.col .tfl>.cl>.fh{border-radius:var(--row-r)}
 /* A two-line title breaks into even lines, never one word alone on its second; past two it is cut as before. The style
@@ -547,6 +559,10 @@ html:is([data-u-kb],[data-u-kb-bar]) .bd .app.r27:not(.phn)>.th>.term~.cmp{paddi
   .bd .app .col li.trw:not([data-sw]):has(>.ra :focus-visible)>.row>.mk{visibility:hidden}
   .bd .app .col li.trw:not([data-sw]):has(>.ra :focus-visible)>.row>.dft{opacity:0}
 }
+/* A running thread's mark spins on a layer of its own. Left among the rows, it makes Chrome draw every row after it on a
+   see-through layer over it, where words lose the colour they are smoothed in, still or under a mark on its way. Over the
+   rows, it leaves them on the list's own. (Its row's actions never meet it: it is hidden while they show.) */
+.bd .app .col .run.mv{z-index:1}
 /* A row's actions end where its time does, on hover or a keyboard's focus; a draft row's Discard the same where a pointer
    hovers. Where none does, Discard is a finger's 44px at the row's end, always there: Draft keeps clear of it. */
 .bd .app.r27:not(.phn)>.col li.trw>.ra{inset-inline-end:var(--side-tray)}
@@ -611,6 +627,9 @@ html:is([data-u-kb],[data-u-kb-bar]) .bd .app.r27:not(.phn)>.th>.term~.cmp{paddi
 .bd .app.r27.phn>.col li.trw:not(:has(>:is(.tr-at,.wk)))>.row>.mk{grid-column:5;margin-inline-end:-44px}
 .bd .app.r27.phn>.col li.trw>:is(.tr-at,.wk){inset-inline-end:16px}
 .bd .app.r27.phn>.col li.trw>.pin-rule{right:16px;left:16px}
+/* A row's actions end 4px inside its face (8px in from the list; a fold's rows fill it), never past its round end. */
+.bd .app.r27.phn>.col li.trw:not([data-sw])>.ra{inset-inline-end:12px}
+.bd .app.r27.phn>.col .tfl-body li.trw:not([data-sw])>.ra{inset-inline-end:4px}
 .bd .app.r27.phn>.col ol.ord li.og>.row{padding-inline-end:var(--rank,52px)}
 .bd .app.r27.phn>.col ol.ord{--rank:56px}
 .bd .app.r27.phn>.col ol.ord[data-digits="2"]{--rank:62px}

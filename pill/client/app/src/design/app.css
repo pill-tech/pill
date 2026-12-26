@@ -337,10 +337,20 @@ html:is([data-u-kb],[data-u-kb-bar]) [popover]:not([data-keyboard]):has(>.u-menu
     --text: HighlightText;
     --text-2: HighlightText;
     forced-color-adjust: none;
-    border-start-start-radius: 0;
-    border-end-start-radius: 0;
-    background: linear-gradient(Highlight,Highlight) Canvas;
+    isolation: isolate;
+    background: none;
     color: HighlightText;
+  }
+  /* Down to its first line's foot, as every row's (`--ra-foot`): a second line runs on under them. A box of its own, which
+     is drawn on whole pixels: as two sizes of ground, their edges met between two on a page zoomed, and drew a line there. */
+  .bd .app.r27 .col li.trw:not([data-sw])>.row[aria-current]~.ra::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto;
+    z-index: -1;
+    height: var(--ra-foot,100%);
+    border-start-end-radius: var(--row-r);
+    background: linear-gradient(Highlight,Highlight) Canvas;
   }
   /* An outcome's Copy ID, over the row's words, the same. (Twice the class: over sidebar-ux.css's own fill for a row's copy.) */
   .bd .app.r27 .col li.cpw.cpw>.row.row[aria-current]~.cpr {

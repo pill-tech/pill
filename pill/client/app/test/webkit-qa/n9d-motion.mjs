@@ -45,6 +45,8 @@ const check = (name, ok, got) => {
   console.log(`${ok ? "PASS" : "FAIL"} ${name}${ok ? "" : ` (got ${J(got)?.slice(0, 900)})`}`);
 };
 const note = (s) => console.log(`NOTE ${s}`);
+/** Page code: the box a mark shows: its own, less what its `clip-path` cuts (under 1.5 device pixels to one, that is all of its way that moves). */
+const SHOWS = (mark) => `((el) => { if (!el) return null; const r = el.getBoundingClientRect(), n = (/^inset\\(([^)]*?)(?: round|\\))/.exec(getComputedStyle(el).clipPath)?.[1] ?? '0').trim().split(/\\s+/).map(parseFloat), [t, e = t, b = t, s = e] = n; return { top: r.top + t, left: r.left + s, width: r.width - e - s, height: r.height - t - b, bottom: r.bottom - b, right: r.right - e }; })(${mark})`;
 
 // ------------------------------------------------------------------------------------------------------------ the demo
 
@@ -371,7 +373,7 @@ try {
       const row = (name) => `[...document.querySelectorAll('.col .row')].find((b) => b.getClientRects().length && b.querySelector('.one')?.textContent.trim() === ${J(name)})`;
       const tile = (i) => `document.querySelectorAll('.rail > button[data-project]')[${i}]`;
       const MARK = `document.querySelector('[data-u-mark="mark"]')`;
-      const look = (from, to) => `(() => { const m = ${MARK}; if (!m) return null; const r = m.getBoundingClientRect(), f = (${from}).getBoundingClientRect(), t = (${to}).getBoundingClientRect(), c = getComputedStyle(m), b = getComputedStyle(m, '::before'); return { dy: r.top - t.top, was: f.top - t.top, dx: r.left - t.left, w: r.width - t.width, bg: c.backgroundColor, z: c.zIndex, own: getComputedStyle(${to}).backgroundColor, bar: b.content !== 'none' && b.width, one: document.querySelectorAll('[data-u-mark="mark"]').length }; })()`;
+      const look = (from, to) => `(() => { const m = ${MARK}; if (!m) return null; const r = ${SHOWS("m")}, f = (${from}).getBoundingClientRect(), t = (${to}).getBoundingClientRect(), c = getComputedStyle(m), b = getComputedStyle(m, '::before'); return { dy: r.top - t.top, was: f.top - t.top, dx: r.left - t.left, w: r.width - t.width, bg: c.backgroundColor, z: c.zIndex, own: getComputedStyle(${to}).backgroundColor, bar: b.content !== 'none' && b.width, one: document.querySelectorAll('[data-u-mark="mark"]').length }; })()`;
       const clear = (c) => /, 0\)$|^transparent$/.test(c);
       for (const [what, from, to, there] of [
         ["sidebar", row("Routines"), row("Wiki"), { project, screen: { kind: "runs" } }],
@@ -401,7 +403,7 @@ try {
         await p.clean(`a channel ${at}`);
       }
       // A thread's row pressed under the mouse, four away: it stays lit until the mark is over it, and its actions stand on
-      // nothing meanwhile, its name faded out where they are (`mask-image`), so the mark is seen passing under them.
+      // a ground painted with the mark on its way (`[data-u-mark="plate"]`), so the mark is seen passing under them.
       if (view === "desktop") {
         const ROWS = `[...document.querySelectorAll('.col li.trw > .row')].filter((b) => b.getClientRects().length)`;
         const place = (row) => p.run(`Math.round((${row}).getBoundingClientRect().top)`);
@@ -435,9 +437,9 @@ try {
         const to = `window.__to`;
         const { lit, got } = await pressed(to, async () => {
           const lit = await p.run(`${RGB}(getComputedStyle(${to}).backgroundColor)`);
-          return { lit, ...(await p.strip(`thread row ${at}`, `${to}.click();`, `(() => { const u = document.querySelector('[data-u-mark="under"]'), a = ${to}.parentElement.querySelector(':scope > .ra'), r = (${to}).getBoundingClientRect(), b = a.getBoundingClientRect(); return u && { lit: ${RGB}(getComputedStyle(u).backgroundColor), o: getComputedStyle(u).opacity, plate: getComputedStyle(a).backgroundImage, mask: getComputedStyle(${to}).maskImage, solid: Math.round((${J(dir)} === 'rtl' ? b.right - r.left : r.right - b.left) - 12), side: ${J(dir)} === 'rtl' ? 'to right' : 'to left' }; })()`, { clip: `document.querySelector('.col')` })) };
+          return { lit, ...(await p.strip(`thread row ${at}`, `${to}.click();`, `(() => { const u = document.querySelector('[data-u-mark="under"]'), a = ${to}.parentElement.querySelector(':scope > .ra'), r = (${to}).getBoundingClientRect(), b = a.getBoundingClientRect(); return u && { lit: ${RGB}(getComputedStyle(u).backgroundColor), o: getComputedStyle(u).opacity, plate: getComputedStyle(a).backgroundImage, row: getComputedStyle(${to}).maskImage, ...(() => { const g = a.querySelector(':scope > [data-u-mark="plate"]'), c = g && getComputedStyle(g), q = g?.getBoundingClientRect(); return g && { mask: c.maskImage, ground: ${RGB}(c.backgroundColor), over: !!g.querySelector('[data-u-mark="over"]'), fits: Math.abs(q.left - b.left) < 0.5 && Math.abs(q.width - b.width) < 0.5 }; })(), side: ${J(dir)} === 'rtl' ? '270deg' : '90deg' }; })()`, { clip: `document.querySelector('.col')` })) };
         });
-        check(`a thread's row ${at}: lit until it is covered, its actions on nothing while the mark goes under them`, got.every((g) => g && g.o === "1" && J(g.lit) === J(lit) && g.plate === "none" && g.mask.includes(g.side) && Math.abs(parseFloat(/(?:transparent|rgba\(0, 0, 0, 0\)) ([\d.]+)px/.exec(g.mask)?.[1]) - g.solid) <= 1), got);
+        check(`a thread's row ${at}: lit until it is covered, its actions on the mark's own way while it goes under them`, got.every((g) => g && g.o === "1" && J(g.lit) === J(lit) && g.plate === "none" && g.row === "none" && g.over && g.fits && J(g.ground) === J(lit) && g.mask?.includes(g.side)), got);
         check(`a thread's row ${at}: and on the open row's own tone at rest`, (await p.run(`getComputedStyle(${to}.parentElement.querySelector(':scope > .ra')).backgroundImage + getComputedStyle(${to}).maskImage`)).match(/gradient.*none$/), null);
         await p.page.mouse.move(1, 1);
         // A name on two lines, which the actions stand over the first of alone: as tall as a mouse's (32px), and as an iPad's
@@ -452,15 +454,17 @@ try {
           await p.run(`(${from}.click(), true)`);
           await p.until(`${from}.hasAttribute('aria-current') && !${two}.hasAttribute('aria-current')`);
           const actions = `${two}.parentElement.querySelector(':scope > .ra')`;
-          await p.run(`(${actions}.style.height = '${tall}px', ${two}.style.paddingBlock = '${tall === 44 ? "12px" : ""}', true)`);
+          await p.run(`(${actions}.style.height = '${tall}px', ${actions}.style.setProperty('--ra-foot', '${tall === 44 ? 32 : 26}px'), ${two}.style.paddingBlock = '${tall === 44 ? "12px" : ""}', true)`);
           const seen = await pressed(two, async () => {
             await p.run(`__hold(() => { ${two}.click(); })`);
             const look = await p.run(LINES(two));
+            // All of the second line: from the first's own foot.
+            look.second = { ...look.second, top: look.first.top + look.first.height, height: look.second.top + look.second.height - look.first.top - look.first.height };
             const [words, open] = [await p.run(`${RGB}(getComputedStyle(${two}.querySelector('.one')).color)`), await p.run(`${RGB}(getComputedStyle(${MARK}).backgroundColor)`)];
             const ink = async (b) => p.run(inked((await p.page.screenshot({ clip: { x: b.left, y: b.top, width: b.width, height: b.height }, animations: "allow" })).toString("base64"), words, open));
-            const icons = (v) => p.run(`(${actions}.style.visibility = '${v}', true)`);
-            const mask = (v) => p.run(`(${two}.style.maskImage = '${v}', true)`);
-            // Each frame beside the same one with no mask, which says what there is to lose on either line. Never beside
+            const icons = (v) => p.run(`(${actions}.querySelectorAll(':scope > .ib').forEach((b) => (b.style.visibility = '${v}')), true)`);
+            const ground = (v) => p.run(`(${actions}.querySelector('[data-u-mark="plate"]').style.display = '${v}', true)`);
+            // Each frame beside the same one with no ground under the actions, which says what there is to lose on either line. Never beside
             // another: the ground under the letters' edges goes from the pointer's tone to the mark's as it comes. (Nor
             // beside the row landed: one pixel to a pixel, words over a layer that moves are drawn a little thinner.)
             const [firsts, seconds, bares] = [[], [], []];
@@ -470,17 +474,17 @@ try {
               seconds.push(await ink(look.second));
               await icons("hidden");
               firsts.push(await ink(look.first));
-              await mask("none");
+              await ground("none");
               await sleep(120);
               bares.push({ first: await ink(look.first), second: await ink(look.second) });
-              await mask("");
+              await ground("");
               await icons("");
             }
             await p.run(`__let()`);
             return { look, firsts, seconds, bares };
           });
           check(`a thread's row on two lines, ${tall}px of actions, ${at}: the second line is whole on every frame, the first cut where they stand`, seen.look.lines === 2 && Math.abs(seen.look.plate - tall) < 1 && seen.bares.every((b) => b.first > 0 && b.second > 10) && seen.firsts.every((n) => n === 0) && seen.seconds.every((n, i) => Math.abs(n - seen.bares[i].second) <= 2), seen);
-          await p.run(`(${actions}.style.height = '', ${two}.style.paddingBlock = '', true)`);
+          await p.run(`(${actions}.removeAttribute('style'), ${two}.style.paddingBlock = '', true)`);
           await p.page.mouse.move(1, 1);
         }
       }
@@ -497,14 +501,14 @@ try {
     await p.run(`(window.__to = ${ROWS}[${ROWS}.findIndex((b) => b.hasAttribute('aria-current')) + 1], __to.scrollIntoView({ block: 'nearest' }), true)`);
     await sleep(300);
     const top = await p.run(`__to.getBoundingClientRect().top`);
-    const { got } = await p.strip("settings long page", `__to.click();`, `(() => { const m = ${MARK}?.getBoundingClientRect(), r = __to.getBoundingClientRect(); return m && { mark: m.top, row: r.top, subs: document.querySelectorAll('.us-side-sub').length }; })()`, { clip: `document.querySelector('.col')`, shares: [0, 0.1, 0.3, 0.6, 0.9999] });
+    const { got } = await p.strip("settings long page", `__to.click();`, `(() => { const m = ${SHOWS(MARK)}, r = __to.getBoundingClientRect(); return m && { mark: m.top, row: r.top, subs: document.querySelectorAll('.us-side-sub').length }; })()`, { clip: `document.querySelector('.col')`, shares: [0, 0.1, 0.3, 0.6, 0.9999] });
     check("Settings, a long page left: its sections are gone from the first frame, and the mark lands on the row where that stands now", got.every((g) => g) && Math.abs(got.at(-1).mark - got.at(-1).row) <= 1 && got.every((g) => Math.abs(g.row - got[0].row) < 1) && top - got[0].row > 80, { top, got });
     await p.clean("Settings, a long page left");
     await p.close("Settings, a long page left");
   });
 
-  // The name's mask is of layers that meet at the foot of its actions. Where that falls between two device pixels, as on
-  // a page zoomed, no line may show across the name: beside the actions it is as with no mask, wherever the row stands.
+  // The ground under a row's actions ends at its first line's foot. Where that falls between two device pixels, as on a page
+  // zoomed, no line may show across the name: beside the actions, and under them, it is as with none, wherever the row stands.
   await step("a name on two lines beside a sidebar, between device pixels", async () => {
     for (const scale of [0.9, 1.1, 1.25, 2.2]) {
       const p = await open("desktop", { scale });
@@ -520,24 +524,42 @@ try {
         await p.until(`${from}.hasAttribute('aria-current') && !${two}.hasAttribute('aria-current')`);
         await p.clean(`a name on two lines at ${scale}`);
         // Both heights the actions have, and the row a part of a pixel down.
-        await p.run(`(${two}.parentElement.querySelector(':scope > .ra').style.height = '${tall}px', ${two}.style.paddingBlock = '${tall === 44 ? "12px" : ""}', ${two}.parentElement.style.top = '${off}px', ${two}.scrollIntoView({ block: 'center' }), true)`);
+        await p.run(`(${two}.parentElement.querySelector(':scope > .ra').style.cssText = 'height:${tall}px;--ra-foot:${tall === 44 ? 32 : 26}px', ${two}.style.paddingBlock = '${tall === 44 ? "12px" : ""}', ${two}.parentElement.style.top = '${off}px', ${two}.scrollIntoView({ block: 'center' }), true)`);
         await p.run(LIST_STILL);
         const over = await p.over(two, 12);
         await p.run(`__hold(() => { ${two}.click(); })`);
         await p.run(`__seek(0.3)`);
-        const clip = await p.run(`(() => { const r = ${two}.getBoundingClientRect(), s = getComputedStyle(${two}), plate = parseFloat(${two}.style.getPropertyValue('--_plate')) + 12; return { x: Math.ceil(r.left), y: Math.floor(r.top), width: Math.floor(r.width - plate) - 2, height: Math.ceil(r.height) + 1, on: s.maskImage !== 'none' }; })()`);
-        const shot = async () => (await sleep(120), (await p.page.screenshot({ clip: { x: clip.x, y: clip.y, width: clip.width, height: clip.height }, animations: "allow" })).toString("base64"));
-        // (A row the demo's own threads moved meanwhile says nothing: with the mask again, it is as it was.)
-        const masked = await shot();
-        await p.run(`(${two}.style.maskImage = 'none', true)`);
-        const bare = await shot();
-        await p.run(`(${two}.style.maskImage = '', true)`);
-        const moved = (await p.run(differ(masked, await shot()))).n > 0;
+        const G = `${two}.parentElement.querySelector('[data-u-mark="plate"]')`;
+        const clips = await p.run(`(() => { const r = ${two}.getBoundingClientRect(), a = ${two}.parentElement.querySelector(':scope > .ra').getBoundingClientRect(), foot = Math.ceil(${two}.querySelector('.one').getBoundingClientRect().top + 20) + 1, x = Math.ceil(r.left); return [{ x, y: Math.floor(r.top), width: Math.floor(a.left - r.left) - 2, height: Math.ceil(r.height) + 1 }, { x, y: foot, width: Math.floor(r.width) - 1, height: Math.floor(r.bottom) - foot }]; })()`);
+        const on = await p.run(`!!${G}`);
+        // (Moved from under the mouse by the demo's own threads, it has no actions on it, and says nothing either.)
+        if (!on || clips.some((c) => c.width <= 0 || c.height <= 0)) {
+          await p.run(`__let()`);
+          seen.push({ tall, off, over, on, moved: true, clips });
+          await p.page.mouse.move(1, 1);
+          continue;
+        }
+        // (Its icons, 28px and centred on the first line, are none of this.)
+        await p.run(`(${two}.parentElement.querySelectorAll(':scope > .ra > .ib').forEach((b) => (b.style.visibility = 'hidden')), true)`);
+        const shots = async () => {
+          await sleep(120);
+          const pics = [];
+          for (const clip of clips) pics.push((await p.page.screenshot({ clip, animations: "allow" })).toString("base64"));
+          return pics;
+        };
+        const most = async (a, b) => Math.max((await p.run(differ(a[0], b[0]))).n, (await p.run(differ(a[1], b[1]))).n);
+        // (A row the demo's own threads moved meanwhile says nothing: with the ground again, it is as it was.)
+        const grounded = await shots();
+        await p.run(`(${G}.style.display = 'none', true)`);
+        const bare = await shots();
+        await p.run(`(${G}.style.display = '', true)`);
+        const moved = (await most(grounded, await shots())) > 0;
+        await p.run(`(${two}.parentElement.querySelectorAll(':scope > .ra > .ib').forEach((b) => (b.style.visibility = '')), true)`);
         await p.run(`__let()`);
-        seen.push({ tall, off, over, on: clip.on, moved, ...(await p.run(differ(masked, bare))) });
+        seen.push({ tall, off, over, on, moved, n: await most(grounded, bare) });
         await p.page.mouse.move(1, 1);
       }
-      check(`a name on two lines at ${scale} device pixels to one: beside its actions as with no mask, wherever the row stands`, seen.filter((s) => !s.moved).length >= 6 && seen.every((s) => s.over && s.on && (s.moved || s.n === 0)), seen);
+      check(`a name on two lines at ${scale} device pixels to one: beside its actions, and under them, as with no ground there, wherever the row stands`, seen.filter((s) => !s.moved).length >= 6 && seen.every((s) => s.moved || (s.over && s.on && s.n === 0)), seen);
       await p.clean(`a name on two lines at ${scale}, the last`);
       await p.close(`a name on two lines at ${scale}`);
       for (const row of [from, two]) cmd("thread.archive", { thread: /data-row-id="([^"]+)"/.exec(row)[1] });
@@ -550,7 +572,7 @@ try {
       const tab = (t) => `document.querySelector('.u-dock [data-tab="${t}"]')`;
       await p.go({ project: null, screen: { kind: "none" } }, `!!${tab("needs")}`);
       await p.forget();
-      const { n, got } = await p.strip(`dock ${mode}`, `${tab("needs")}.click();`, `(() => { const m = document.querySelector('[data-u-mark="mark"]'); if (!m) return null; const r = m.getBoundingClientRect(), d = document.querySelector('.u-dock').getBoundingClientRect(); return { left: r.left - d.left, tall: r.height, top: r.top - d.top, bg: getComputedStyle(m).backgroundColor }; })()`, { clip: `document.querySelector('.u-dock')` });
+      const { n, got } = await p.strip(`dock ${mode}`, `${tab("needs")}.click();`, `(() => { const m = document.querySelector('[data-u-mark="mark"]'); if (!m) return null; const r = ${SHOWS("m")}, d = document.querySelector('.u-dock').getBoundingClientRect(); return { left: r.left - d.left, tall: r.height, top: r.top - d.top, bg: getComputedStyle(m).backgroundColor }; })()`, { clip: `document.querySelector('.u-dock')` });
       check(`dock ${mode}: the pill goes from Home to Inbox, 44px tall, 6px clear of the dock`, n > 0 && got.every((g) => g && Math.abs(g.tall - 44) < 0.5 && Math.abs(g.top - 6) < 0.5) && Math.abs(got[0].left - 6) < 1 && got.at(-1).left > 60 && got.every((g, i) => !i || g.left >= got[i - 1].left - 0.5), got);
       lawful(`dock ${mode}`, await p.seen());
       await p.clean(`dock ${mode}`);

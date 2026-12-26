@@ -94,6 +94,22 @@ const picture = async (app, clip) => (await app.send("Page.captureScreenshot", {
 /** The columns of a picture `at` px in from its left, each from top to foot: how far the furthest two are apart (of 255). */
 const columns = (app, png, at) => app.run(`(async () => { const m = await createImageBitmap(await (await fetch('data:image/png;base64,${png}')).blob()); const c = new OffscreenCanvas(m.width, m.height).getContext('2d'); c.drawImage(m, 0, 0); const k = devicePixelRatio; const cols = ${J(at)}.map((x) => c.getImageData(Math.round(x * k), 0, 1, m.height).data); let far = 0; for (let i = 0; i < cols[0].length; i++) far = Math.max(far, Math.max(...cols.map((d) => d[i])) - Math.min(...cols.map((d) => d[i]))); return far; })()`);
 
+/** How many pixels of a picture have a colour of their own (words Chrome smooths in colour; the sidebar's tones have next to none). */
+const coloured = (app, png) => app.run(`(async () => { const m = await createImageBitmap(await (await fetch('data:image/png;base64,${png}')).blob()); const c = new OffscreenCanvas(m.width, m.height).getContext('2d'); c.drawImage(m, 0, 0); const d = c.getImageData(0, 0, m.width, m.height).data; let n = 0; for (let i = 0; i < d.length; i += 4) if (Math.max(d[i], d[i + 1], d[i + 2]) - Math.min(d[i], d[i + 1], d[i + 2]) > 24) n++; return n; })()`);
+const drawnTwice = "new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))";
+/** How far past `row`'s own shape its actions' ground stands, px of the screen: the row and all round it, without its words and icons, with that ground and with none. */
+async function overhang(app, row) {
+  const clip = await app.run(`(() => { const r = (${row}).getBoundingClientRect(); return { top: Math.floor(r.top) - 8, left: Math.floor(r.left) - 8, width: Math.ceil(r.width) + 16, height: Math.ceil(r.height) + 16 }; })()`);
+  const css = (text) => app.run(`((document.getElementById('overhang') ?? document.head.appendChild(Object.assign(document.createElement('style'), { id: 'overhang' }))).textContent = ${J(text)}, ${drawnTwice})`);
+  const bare = "li.trw>.ra>.ib{visibility:hidden!important}li.trw>.row>*{opacity:0!important}";
+  await css(bare);
+  const on = await picture(app, clip);
+  await css(`${bare}li.trw>.ra{background:none!important}`);
+  const off = await picture(app, clip);
+  await css("");
+  return apart(app, on, off);
+}
+
 /** The watch's own end, or what it saw last. */
 const watched = (app) => app.until(`window.__framesDone`, 30_000).catch(async (e) => assert.fail(`${e.message}: ${J(await app.run(`({ n: __frames.length, last: __frames.slice(-3), marks: document.querySelectorAll('[data-u-mark], [data-u-marked]').length, at: location.hash, running: document.getAnimations().filter((a) => a.id === 'n9d').map((a) => a.playState), hidden: document.hidden })`))}`));
 
@@ -303,7 +319,7 @@ test("a thread's row pressed under the mouse: it stays lit until the mark is ove
     await sleep(300);
     const changed = await apart(app, last, await picture(app, clip));
     assert.ok(changed <= 40, `${at}: ${changed} pixels change as it lands`);
-    assert.equal(await app.run(`${to}.style.getPropertyValue('--_plate') + ${to}.style.getPropertyValue('--_plate-h')`), "", "nothing kept");
+    assert.equal(await app.run(`${plate}.querySelectorAll('[data-u-mark]').length`), 0, "nothing kept");
     await app.run(`(() => { const o = ${to}.querySelector('.one'); o.textContent = ${J(was)}; o.removeAttribute('style'); return true; })()`);
   }
   await app.run(`(document.documentElement.removeAttribute('dir'), true)`);
@@ -320,12 +336,12 @@ test("a thread's row pressed under the mouse: it stays lit until the mark is ove
   await clean(app);
 });
 
-test("a thread's name on two lines, pressed under the mouse: its second line stays whole all the way, its first is cut only where the actions stand", { skip }, async (t) => {
+test("a thread's name on two lines, pressed under the mouse: its second line stays whole all the way and its words in colour, its first is cut only where the actions stand, and they stand within its round end", { skip }, async (t) => {
   const { cmd } = await import("./deliverables-seed.mjs");
   const { demoAtRest } = await import("./browser.mjs");
   const { TRACKPAD_FLAGS } = await import("./message-actions-geometry.mjs");
   // (Both of an iPad's pointers are said as Chrome starts: neither touch emulation nor emulated media can say them.)
-  for (const [device, size, foot] of [["a desktop", {}, 32], ["a desktop, a pixel and a quarter to a pixel", { scale: 1.25 }, 32], ["an iPad with a trackpad", { width: 834, height: 1194, hover: false, chrome: TRACKPAD_FLAGS }, 44]]) {
+  for (const [device, size, foot] of [["a desktop", {}, 32], ["a desktop, a pixel to a pixel", { scale: 1 }, 32], ["a desktop, a pixel and a quarter to a pixel", { scale: 1.25 }, 32], ["an iPad with a trackpad", { width: 834, height: 1194, hover: false, chrome: TRACKPAD_FLAGS }, 44]]) {
     // A demo that comes to rest, and two threads of the test's own that never take a turn: no row moves under the mouse.
     const app = await moving({ ...size, quiet: true, signal: t.signal });
     try {
@@ -363,54 +379,157 @@ test("a thread's name on two lines, pressed under the mouse: its second line sta
           await sleep(300);
         }
         assert.equal(await app.run(hovered), true, `${at}: its actions are on it`);
+        assert.equal(await overhang(app, to), 0, `${at}: its actions' ground is within the row's round end`);
+        // The row's own words, and those of the rows over and under it: under one and a half device pixels to one, in colour,
+        // with a thread at work above them too, as there mostly is: its mark spins on a layer of its own.
+        const RUNNING = `document.querySelector('.col .mk[data-test-running]')`;
+        const running = (on) => app.run(on ? `(() => { const all = [...document.querySelectorAll('.col li.trw > .row')].filter((b) => b.getClientRects().length), over = all[all.indexOf(${to}) - 1]; over.insertAdjacentHTML('beforeend', '<span class="mk" data-test-running><span class="run mv"><i></i></span></span>'); return [over.getBoundingClientRect().bottom <= ${to}.getBoundingClientRect().top, ${RUNNING}.firstChild.getAnimations().some((a) => a.playState === 'running'), !!${RUNNING}.getClientRects().length]; })()` : `(${RUNNING}.remove(), true)`);
+        const colours = async () => {
+          const boxes = await app.run(`(() => { const r = ${to}.getBoundingClientRect(), c = document.querySelector('.col').getBoundingClientRect(), top = Math.max(c.top, r.top - 260), foot = Math.min(c.bottom, r.bottom + 260); return [{ top: r.top, left: r.left, width: r.width, height: r.height }, { top, left: c.left, width: c.width, height: r.top - 4 - top }, { top: r.bottom + 4, left: c.left, width: c.width, height: foot - r.bottom - 4 }]; })()`);
+          const n = [];
+          for (const b of boxes) n.push(await coloured(app, await picture(app, b)));
+          return n;
+        };
+        const still = await colours();
+        const lowRes = (size.scale ?? 2) < 1.5;
+        if (lowRes) {
+          assert.deepEqual(await running(true), [true, true, true], `${at}: a thread at work in the row above`);
+          await sleep(100);
+          const beside = await colours();
+          assert.ok(beside.every((n, i) => n >= 0.95 * still[i]), `${at}: at rest, every word keeps its colour beside a thread at work: ${J({ still, beside })}`);
+        }
+        const gliding = [];
         await app.run(`__hold(() => ${to}.click())`);
         const look = await app.run(LINES(to));
+        // All of the second line: from the first's own foot.
+        look.second = { ...look.second, top: look.first.top + look.first.height, height: look.second.top + look.second.height - look.first.top - look.first.height };
         assert.ok(look.lines === 2 && Math.abs(look.plate - foot) < 1 && look.row > look.plate + 4, `${at}: two lines, the actions over the first: ${J(look)}`);
         const words = await app.run(`${RGB}(getComputedStyle(${to}.querySelector('.one')).color)`);
         const open = await app.run(`${RGB}(getComputedStyle(${MARK}).backgroundColor)`);
         const ink = async (box) => app.run(inked(await picture(app, box), words, open));
-        const icons = (on) => app.run(`(${to}.parentElement.querySelector(':scope > .ra').style.visibility = ${J(on ? "" : "hidden")}, true)`);
-        const mask = (on) => app.run(`(${to}.style.maskImage = ${J(on ? "" : "none")}, true)`);
-        // Each frame beside the same one with no mask: the ground under the letters' edges is another as the mark comes.
+        const icons = (on) => app.run(`(${to}.parentElement.querySelectorAll(':scope > .ra > .ib').forEach((b) => (b.style.visibility = ${J(on ? "" : "hidden")})), true)`);
+        const ground = (on) => app.run(`(${to}.parentElement.querySelector('[data-u-mark="plate"]').style.display = ${J(on ? "" : "none")}, true)`);
+        // Each frame beside the same one with no ground under the actions: that under the letters' edges is another as the mark comes.
         const [seconds, bares] = [[], []];
+        // Where the actions' ground could be under the first line: their own box's width, from a pixel under that line's foot,
+        // which a part of a device pixel may share (the second's letters are 4 further down).
+        const under = await app.run(`(() => { const r = ${to}.getBoundingClientRect(), a = ${to}.parentElement.querySelector(':scope > .ra').getBoundingClientRect(), foot = ${to}.querySelector('.one').getBoundingClientRect().top + 21; return { left: a.left, top: foot, width: a.width, height: r.bottom - foot }; })()`);
         for (const share of [0, 0.1, 0.3, 0.6]) {
           await app.run(`__seek(${share})`);
           await sleep(40);
+          gliding.push(await colours());
           seconds.push(await ink(look.second));
-          await mask(false);
-          bares.push(await ink(look.second));
-          await mask(true);
+          assert.equal(await app.run(`getComputedStyle(${to}).maskImage`), "none", `${at}: no mask on the row`);
           await icons(false);
+          const covered = [await picture(app, under)];
+          await ground(false);
+          bares.push(await ink(look.second));
+          const uncovered = await picture(app, under);
+          await ground(true);
+          covered.push(await picture(app, under));
+          // (Drawn twice: at a fraction of a device pixel Chrome may draw one frame again a pixel or two another way. What the
+          // ground itself changed would be in both.)
+          const over = [];
+          for (const c of covered) over.push(await apart(app, c, uncovered, 1));
+          assert.equal(Math.min(...over), 0, `${at}, ${share}: under the first line, the row is as with nothing over it: ${J(over)}`);
           assert.equal(await ink(look.first), 0, `${at}, ${share}: nothing of the first line where the actions stand`);
           await icons(true);
         }
-        // With no mask at all: what there is to lose, on either line.
-        await mask(false);
+        // With none at all: what there is to lose, on either line.
+        await ground(false);
         await icons(false);
         const [first, second] = [await ink(look.first), await ink(look.second)];
         await icons(true);
-        await mask(true);
+        await ground(true);
         assert.ok(first > 0 && second > 40, `${at}: words under the actions, and below them: ${J({ first, second })}`);
         await app.run(`__seek(0.9999)`);
         await sleep(40);
-        // All of the row but its round end: at rest its actions' plate stands a little past that on a row of two lines, a
-        // corner of the plate's own and none of the name's.
-        const clip = await app.run(`(() => { const r = ${to}.getBoundingClientRect(), end = r.height / 2; return { top: r.top, left: r.left + (${J(dir)} === 'rtl' ? end : 0), width: r.width - end, height: r.height }; })()`);
+        // All of the row, its round end too.
+        const clip = await app.run(boxOf(to));
         const last = await picture(app, clip);
         await app.run(`__let()`);
         await clean(app);
         await sleep(300);
         const landed = await ink(look.second);
-        // (Their edges are drawn on another tone before the mark is under them: a pixel or two either way.) Under one and a
-        // half device pixels to one, Chrome draws a resting row's words with colour at their edges, and in grey for as long
-        // as anything moves under them: there a row landed says nothing of the mask, and each frame is held to its own.
-        const coloured = (size.scale ?? 2) < 1.5;
-        const same = (n) => coloured || Math.abs(n - landed) <= Math.max(2, landed * 0.04);
+        // (Their edges are drawn on another tone before the mark is under them, a few pixels in a hundred either way: each
+        // frame is held above to the same one with nothing over it, to the pixel.)
+        const same = (n) => Math.abs(n - landed) <= Math.max(2, landed * 0.06);
         assert.ok(seconds.every(same), `${at}: the second line whole on every frame: ${J({ seconds, landed, second })}`);
-        assert.ok(same(second) && seconds.every((n, i) => Math.abs(n - bares[i]) <= 2), `${at}: as it is with no mask: ${J({ seconds, bares, second, landed })}`);
+        assert.ok(same(second) && seconds.every((n, i) => Math.abs(n - bares[i]) <= 2), `${at}: as it is with nothing over it: ${J({ seconds, bares, second, landed })}`);
         const changed = await apart(app, last, await picture(app, clip));
-        assert.ok(coloured || changed <= 40, `${at}: ${changed} pixels change as it lands`);
-        assert.equal(await app.run(`${to}.style.getPropertyValue('--_plate') + ${to}.style.getPropertyValue('--_plate-h')`), "", "nothing kept");
+        assert.ok(changed <= 40, `${at}: ${changed} pixels change as it lands`);
+        // Chrome smooths words in colour under one and a half device pixels to one, on an opaque layer alone: on every
+        // frame as at rest, the row pressed and the rows beside it.
+        const done = await colours();
+        t.diagnostic(`${at}: words in colour, the row's, those over it and those under it: still ${J(still)}, gliding ${J(gliding)}, landed ${J(done)}; ${changed} pixels change as it lands`);
+        if (lowRes) {
+          assert.ok([...still, ...done].every((n) => n > 400), `${at}: words in colour at rest: ${J({ still, done })}`);
+          // (Under it is the row left, whose words go from the open row's tone to the others', in the first frame.)
+          for (const [i, [own, over, below]] of gliding.entries()) assert.ok(own >= 0.85 * Math.min(still[0], done[0]) && over >= 0.95 * still[1] && below >= 0.95 * Math.min(still[2], done[2]), `${at}, frame ${i}: they keep it: ${J({ still, gliding, done })}`);
+          await running(false);
+        }
+        assert.equal(await app.run(`${to}.parentElement.querySelectorAll(':scope > .ra [data-u-mark]').length`), 0, "nothing kept");
+        assert.equal(await overhang(app, to), 0, `${at}: its actions' ground is within the open row's round end`);
+        // In High Contrast the open row's ground is the system's, some of it seen through: no line where the actions' ends.
+        const media = (forced) => app.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "no-preference" }, { name: "forced-colors", value: forced ? "active" : "none" }] });
+        await media(true);
+        await sleep(200);
+        const ends = await app.run(`(() => { const r = ${to}.getBoundingClientRect(), a = ${to}.parentElement.querySelector(':scope > .ra').getBoundingClientRect(), f = ${to}.querySelector('.one').getBoundingClientRect().top + 20; return { left: a.left, top: r.top + 16, width: a.width, height: f + 6 - r.top - 16 }; })()`);
+        const plain = (more) => app.run(`((document.getElementById('plain') ?? document.head.appendChild(Object.assign(document.createElement('style'), { id: 'plain' }))).textContent = ${J("li.trw>.ra>.ib{visibility:hidden!important}li.trw>.row>*{opacity:0!important}")} + ${J(more)}, ${drawnTwice})`);
+        await plain("");
+        const withIt = await picture(app, ends);
+        await plain("li.trw>.ra{opacity:0!important}");
+        assert.equal(await apart(app, withIt, await picture(app, ends)), 0, `${at}: in High Contrast, no line at their ground's foot`);
+        await app.run(`(document.getElementById('plain').remove(), true)`);
+        await media(false);
+        await sleep(200);
+      }
+    } finally {
+      await app.close();
+    }
+  }
+});
+
+test("a row's actions, where they show: 28px faces on its first line, pressed over a finger's whole 44, their ground within its round end and off its second line", { skip }, async (t) => {
+  const { cmd } = await import("./deliverables-seed.mjs");
+  const { demoAtRest } = await import("./browser.mjs");
+  const { TRACKPAD_FLAGS } = await import("./message-actions-geometry.mjs");
+  for (const [device, size, tall] of [["an iPad with a trackpad", { width: 834, height: 1194, hover: false, chrome: TRACKPAD_FLAGS }, 44], ["a phone-wide window under a mouse", { width: 390, height: 844 }, 44], ["a desktop", {}, 32]]) {
+    const app = await moving({ ...size, quiet: true, signal: t.signal });
+    try {
+      await demoAtRest(app);
+      const project = app.world.projects[0];
+      const to = `document.querySelector('.col li.trw[data-row-id="${cmd(app.hub, "thread.create", { project, title: TWO_LINES, harness: "claude-code" }).result.output.row.id}"] > .row')`;
+      await go(app, { project, screen: { kind: "none" } }, `!!${to}?.getClientRects().length`);
+      for (const dir of ["ltr", "rtl"]) {
+        const at = `${device}, ${dir}`;
+        await app.run(`(document.documentElement.dir = ${J(dir)}, ${to}.scrollIntoView({ block: 'center' }), true)`);
+        await app.run(LIST_STILL);
+        await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 5, y: 5 });
+        await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...(await app.run(`(() => { const r = ${to}.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + 16 }; })()`)) });
+        await sleep(300);
+        const got = await app.run(`(() => {
+          const li = ${to}.parentElement, r = ${to}.getBoundingClientRect(), a = li.querySelector(':scope > .ra'), p = a.getBoundingClientRect(), name = ${to}.querySelector('.one').getBoundingClientRect();
+          const icons = [...a.querySelectorAll(':scope > :is(.row-more, .stl)')].map((b) => { const q = b.getBoundingClientRect(), x = q.left + q.width / 2; let hit = 0; for (let y = 0.5; y < ${tall}; y++) if (b.contains(document.elementFromPoint(x, r.top + y))) hit++; return { w: q.width, h: q.height, mid: q.top + q.height / 2 - r.top, foot: q.bottom - r.top, hit }; });
+          return { shown: getComputedStyle(a).display, inside: p.left >= r.left && p.right <= r.right, ground: parseFloat(getComputedStyle(a).backgroundSize.split(' ')[1]), line: name.top - r.top + 20, two: Math.round(name.height / 20), icons };
+        })()`);
+        assert.ok(got.shown === "flex" && got.two === 2 && got.inside && got.icons.length === 2, `${at}: ${J(got)}`);
+        assert.equal(got.ground, got.line, `${at}: their ground ends where the first line does`);
+        for (const i of got.icons) {
+          assert.deepEqual([i.w, i.h, i.mid], [28, 28, tall / 2], `${at}: on the first line: ${J(got)}`);
+          assert.ok(i.hit >= (tall === 44 ? 44 : 28), `${at}: pressed over all of it: ${J(got)}`);
+          // The circle under the one pointed at ends over the second line's letters (its box has 4px and more over them).
+          assert.ok(i.foot <= got.line + 4, `${at}: ${J(got)}`);
+        }
+        assert.equal(await overhang(app, to), 0, `${at}: within the row's round end`);
+        // No pixel of the second line is another with them there.
+        const second = await app.run(`(() => { const r = ${to}.getBoundingClientRect(); return { top: r.top + ${got.line}, left: r.left, width: r.width, height: r.height - ${got.line} }; })()`);
+        const shown = (v) => app.run(`(${to}.parentElement.querySelector(':scope > .ra').style.opacity = ${J(v)}, ${drawnTwice})`);
+        const on = await picture(app, second);
+        await shown("0");
+        const off = await picture(app, second);
+        await shown("");
+        assert.equal(await apart(app, on, off), 0, `${at}: its second line is whole`);
       }
     } finally {
       await app.close();

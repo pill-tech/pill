@@ -297,6 +297,8 @@ export function glide(track: HTMLElement, from: Element, to: Element): void {
 /** A mark on its way: what it is drawn on, whom it goes to, and from where to where (in its list's own content). */
 interface Flight {
   parts: HTMLElement[];
+  /** What hides the end of the row's name meanwhile, in its actions: painted with all that is under them. */
+  plate: HTMLElement | null;
   to: HTMLElement;
   start: Box;
   end: Box;
@@ -320,10 +322,35 @@ export function reined(from: Box, view: Box): Box {
   return { ...from, top: hold(from.top, view.top - from.height, view.top + view.height), left: hold(from.left, view.left - from.width, view.left + view.width) };
 }
 
-/** How much of `row`'s end what stands over it covers whole, past the fade it begins with (px; `rtl`: its left end). */
+/** The fade a row's actions begin with (px): narrower than that, they are not shown. */
 export const PLATE_FADE = 12;
-export function endUnder(row: Box, plate: Box, rtl: boolean): number {
-  return r2(Math.max(0, (rtl ? plate.left + plate.width - row.left : row.left + row.width - plate.left) - PLATE_FADE));
+
+/** The least box that holds both. */
+export function around(a: Box, b: Box): Box {
+  const [top, left] = [Math.min(a.top, b.top), Math.min(a.left, b.left)];
+  return { top, left, width: r2(Math.max(a.left + a.width, b.left + b.width) - left), height: r2(Math.max(a.top + a.height, b.top + b.height) - top) };
+}
+
+/**
+ * On a screen of fewer device pixels to one than this, Chrome smooths a scrolling list's words in colour, and only those
+ * drawn straight on an opaque layer: a mark moved by its `translate` is a layer of its own, and every word over it turns
+ * grey until it lands. There the mark is one still box round its whole way, and its `clip-path` alone moves (as a choice's
+ * fill, `glide`): nothing is lifted off the list. At more, a list that scrolls has grey words anyway, and the compositor
+ * moves the mark whatever the page is busy with. (Not told apart: a page zoomed to 150% on a screen of one to one, and a
+ * list too short to scroll. Their words can still turn grey on the way.)
+ */
+export const COLOURED_UNDER = 1.5;
+
+/** How a mark goes from `start` to `end`: the box its layer has, and what of it moves. `cut`: by its `clip-path` alone. */
+export function markWay(start: Box, end: Box, radius: number, cut: boolean): { box: Box; radius: number; frames: [Keyframe, Keyframe] } {
+  if (cut) {
+    const box = around(start, end);
+    return { box, radius: 0, frames: [{ clipPath: insetOf(sidesOf(start, box), radius) }, { clipPath: insetOf(sidesOf(end, box), radius) }] };
+  }
+  const one = Math.abs(start.width - end.width) < 0.5 && Math.abs(start.height - end.height) < 0.5;
+  const box = { top: end.top, left: end.left, width: Math.max(start.width, end.width), height: Math.max(start.height, end.height) };
+  const shape = (b: Box): Keyframe => (one ? {} : { clipPath: insetOf([0, r2(box.width - b.width), r2(box.height - b.height), 0], radius) });
+  return { box, radius: one ? radius : 0, frames: [{ translate: `${r2(start.left - end.left)}px ${r2(start.top - end.top)}px`, ...shape(start) }, { translate: "0px 0px", ...shape(end) }] };
 }
 
 /** Where what `el` paints stands in `list`'s own content, whatever it is scrolled to. */
@@ -333,14 +360,20 @@ export function placeIn(list: HTMLElement, el: Element): Box {
   return { top: r2(r.top - l.top - list.clientTop + list.scrollTop), left: r2(r.left - l.left - list.clientLeft + list.scrollLeft), width: r2(r.width), height: r2(r.height) };
 }
 
+/** The row a mark was going to is its own again, and so are its actions. */
+function bare(f: Flight): void {
+  f.plate?.remove();
+  f.plate = null;
+  delete f.to.dataset.uMarked;
+}
+
 /** Ends the mark on its way over `list`, if it is still `f`: its layers go, and its row wears its own fill again. */
 function land(list: HTMLElement, f = flights.get(list)): void {
   if (!f || flights.get(list) !== f) return;
   flights.delete(list);
   for (const p of f.parts) p.remove();
   delete list.dataset.uMarking;
-  delete f.to.dataset.uMarked;
-  for (const v of ["--_plate", "--_plate-h"]) f.to.style.removeProperty(v);
+  bare(f);
   // At once, in the same colour and the same place: a fade in (the hover lift's, on a rail tile) would blink here.
   settleFill(f.to);
 }
@@ -353,23 +386,23 @@ export function dropMark(list: HTMLElement): void {
   const f = flights.get(list);
   if (!f) return;
   f.anim?.pause();
-  delete f.to.dataset.uMarked;
+  bare(f);
   for (const p of f.parts) play(p, "gone", [{ opacity: 1 }, { opacity: 0 }], { duration: MARK_OUT_MS, easing: "linear" }, () => land(list, f));
 }
 
 /**
  * The mark of the place open (a row's fill in a list, the rail's tile with its bar, the dock's pill) goes from `was`
  * to `to`, rather than jumping. A list is no track (`glide`, above): it scrolls, its rows come and go and differ in height,
- * so the mark is a layer the size of a row, in the list's own content and under every row's words, moved by its
- * `translate` (and cut by a `clip-path` only between two sizes). It scrolls with the rows, is cut where they are, and takes
- * no press. The row gone to stands its own fill aside, and is back in it at the end. Asked again part way, it goes on from
- * where it is.
+ * so the mark is a layer in the list's own content and under every row's words, moved by its `translate` (and cut by a
+ * `clip-path` only between two sizes), or by its cut alone (`COLOURED_UNDER`). It scrolls with the rows, is cut where they
+ * are, and takes no press. The row gone to stands its own fill aside, and is back in it at the end. Asked again part way,
+ * it goes on from where it is.
  *
  * `from`: the row it leaves, whose fill goes with it. `under`: what the row gone to wore under the pointer, kept until
  * the mark has come over it: a row pressed never goes bare first, nor dims while the mark is still rows away. `plate`: what
  * stands over that row's end and hides its words there (a thread's actions), painted in the row's own tone. A plate of one
- * tone would show against a mark half over it, so meanwhile it stands on nothing: the mark is seen passing under it, and
- * the words are faded out where it was (motion.css, `data-u-marked="plate"`).
+ * tone would show against a mark half over it, so meanwhile it is painted with what is under it, the mark on its way too
+ * (motion.css, `data-u-mark="plate"`). Never a mask on the row itself: words under one lose their colour.
  */
 export function glideMark(list: HTMLElement, was: Box, to: HTMLElement, how: { from?: Element | null; under?: string | null; plate?: HTMLElement | null } = {}): boolean {
   if (still() || !animates(list) || !animates(to)) return false;
@@ -394,34 +427,39 @@ export function glideMark(list: HTMLElement, was: Box, to: HTMLElement, how: { f
   if (!end.width || !end.height || alike(start, end)) return false;
   const corner = cs.borderTopLeftRadius;
   const radius = r2(Math.min(corner.endsWith("%") ? (parseFloat(corner) / 100) * end.height : parseFloat(corner) || 0, end.height / 2));
-  const layer = (kind: string, size: Pick<Box, "width" | "height">, colour: string): HTMLElement => {
+  const layer = (into: HTMLElement, kind: string, at: Box, colour: string, round: number): HTMLElement => {
     const el = document.createElement("span");
     el.dataset.uMark = kind;
     el.setAttribute("aria-hidden", "true");
-    el.style.cssText = `top:${end.top}px;left:${end.left}px;width:${size.width}px;height:${size.height}px;background-color:${colour}`;
-    list.append(el);
+    el.style.cssText = `top:${at.top}px;left:${at.left}px;width:${at.width}px;height:${at.height}px;background-color:${colour}${round ? `;border-radius:${round}px` : ""}`;
+    into.append(el);
     return el;
   };
-  const one = Math.abs(start.width - end.width) < 0.5 && Math.abs(start.height - end.height) < 0.5;
-  const size = { width: Math.max(start.width, end.width), height: Math.max(start.height, end.height) };
-  const rest = !clear(how.under) ? layer("under", end, how.under!) : null;
-  if (rest) rest.style.borderRadius = `${radius}px`;
-  const mark = layer("mark", size, ink);
-  if (one) mark.style.borderRadius = `${radius}px`;
-  const f: Flight = { parts: rest ? [mark, rest] : [mark], to, start, end, anim: null };
+  // (The rail's mark has a bar beside it, drawn from its box, so it is moved with the box at any scale: the most there is to
+  // turn grey over it is a tile's one letter.)
+  const way = markWay(start, end, radius, devicePixelRatio < COLOURED_UNDER && !list.matches(".rail"));
+  const rest = !clear(how.under) ? layer(list, "under", end, how.under!, radius) : null;
+  const mark = layer(list, "mark", way.box, ink, way.radius);
+  const f: Flight = { parts: rest ? [mark, rest] : [mark], plate: null, to, start, end, anim: null };
   flights.set(list, f);
   list.dataset.uMarking = getComputedStyle(list).position === "static" ? "at" : "";
   to.dataset.uMarked = "";
+  const time = { duration: MARK_MS, easing: token("--u-ease-settle", EASE_SETTLE) };
+  let over: HTMLElement | null = null;
   // (On a touch screen they are kept for a reader alone, a pixel wide.)
   if (how.plate && how.plate.offsetWidth > PLATE_FADE) {
     to.dataset.uMarked = "plate";
-    const [row, over] = [to.getBoundingClientRect(), how.plate.getBoundingClientRect()];
-    to.style.setProperty("--_plate", `${endUnder(row, over, own.direction === "rtl")}px`);
-    to.style.setProperty("--_plate-h", `${r2(over.bottom - row.top)}px`);
+    const at = placeIn(list, how.plate);
+    f.plate = document.createElement("span");
+    f.plate.dataset.uMark = "plate";
+    f.plate.setAttribute("aria-hidden", "true");
+    if (rest) f.plate.style.backgroundColor = how.under!;
+    over = layer(f.plate, "over", { ...way.box, top: r2(way.box.top - at.top), left: r2(way.box.left - at.left) }, ink, way.radius);
+    how.plate.prepend(f.plate);
   }
   settleFill(to);
-  const cut = (b: Box): Keyframe => (one ? {} : { clipPath: insetOf([0, r2(size.width - b.width), r2(size.height - b.height), 0], radius) });
-  f.anim = play(mark, "mark", [{ translate: `${r2(start.left - end.left)}px ${r2(start.top - end.top)}px`, ...cut(start) }, { translate: "0px 0px", ...cut(end) }], { duration: MARK_MS, easing: token("--u-ease-settle", EASE_SETTLE) }, () => land(list, f));
+  f.anim = play(mark, "mark", way.frames, time, () => land(list, f));
+  if (over && f.anim) play(over, "mark", way.frames, time);
   if (!f.anim) land(list, f);
   return !!f.anim;
 }

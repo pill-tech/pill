@@ -85,27 +85,23 @@
   opacity: 0 !important;
 }
 
-/* A thread's row pressed under the mouse has its actions over its name's end, on a plate in the row's own tone
-   (settle-touch.css). While the mark is on its way there is none: the mark passes under them as under the rest of the row,
-   and the name is faded out where the plate stood (`--_plate`, its opaque part), exactly as the plate hid it: down to its
-   foot (`--_plate-h`) and no further, for a name on two lines runs on under it, and beside the round corner it has there
-   (the third layer). The last is all that is beside the plate, whole: where the first two meet between two device pixels
-   (a page zoomed), a line across the name would be dimmed. As long as the actions show, no longer: the pointer gone, the
-   row's end is its own again. */
-li.trw:is(:hover, :focus-within) > .row[data-u-marked="plate"] {
-  --_side: to left;
-  --_end: right;
-  --_r: calc(var(--_plate-h) / 2);
-  mask-image: linear-gradient(var(--_side), transparent var(--_plate), #000 calc(var(--_plate) + 12px)), linear-gradient(#000, #000), radial-gradient(circle at var(--_end) top, transparent calc(var(--_r) - 0.5px), #000 calc(var(--_r) + 0.5px)), linear-gradient(#000, #000);
-  mask-size: 100% var(--_plate-h), 100% calc(100% - var(--_plate-h)), var(--_r) var(--_r), 100% 100%;
-  mask-position: 0 0, 0 100%, var(--_end) calc(var(--_plate) + 12px - var(--_r)) top var(--_r), var(--_end) calc(var(--_plate) + 12px) top 0;
-  mask-repeat: no-repeat;
+/* A thread's row pressed under the mouse has its actions over its name's end, on a ground in the row's own tone
+   (settle-touch.css). A ground of one tone would show against a mark half over it, so while the mark is on its way another
+   stands in its place: the list's (or the tone the row was lit in), with the same mark going by over it. It is masked as
+   the one at rest fades: 12px in, down to the first line's foot (`--ra-foot`), in the same corners: cut as one with the
+   mark over it (rounded each by itself, the ground would show through at the corner's edge). The mask is its own and never
+   the row's: Chrome smooths no word in colour under one. It is in the actions, so it shows as long as they do. */
+[data-u-mark="plate"] {
+  inset: 0;
+  clip-path: inset(0 round 999px);
+  background-color: var(--ground);
+  mask: linear-gradient(90deg, transparent, #000 12px) 0 0 / 100% var(--ra-foot, 100%) no-repeat;
 }
-li.trw:is(:hover, :focus-within) > .row[data-u-marked="plate"]:is([dir="rtl"], [dir="rtl"] *) {
-  --_side: to right;
-  --_end: left;
+[data-u-mark="plate"]:is([dir="rtl"], [dir="rtl"] *) {
+  mask-image: linear-gradient(270deg, transparent, #000 12px);
 }
-li.trw:is(:hover, :focus-within) > .row[data-u-marked="plate"] ~ .ra {
+li.trw > .row[data-u-marked="plate"] ~ .ra {
+  isolation: isolate;
   background: none !important;
 }
 

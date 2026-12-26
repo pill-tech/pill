@@ -38,11 +38,20 @@ test("a tile still pressed as the mark sets out: the mark goes to the size the t
   for (const none of ["none", "1", "", undefined]) assert.deepEqual(M.unpressed(box(10, 4, 44, 44), none), box(10, 4, 44, 44), String(none));
 });
 
-test("a thread's name is faded out where its actions' plate hid it: the plate's opaque part, from whichever end it stands at", () => {
-  const row = box(0, 60, 260);
-  assert.equal(M.endUnder(row, box(0, 248, 68), false), 60, "4px in from the end, 68 wide, 12 of them its fade");
-  assert.equal(M.endUnder(row, box(0, 64, 68), true), 60, "right to left, from the left");
-  assert.equal(M.endUnder(row, box(0, 319, 1), false), 0);
+test("under one and a half device pixels to one, the mark is a still box round its whole way, and its cut alone moves; at more, it is moved", () => {
+  const [from, to] = [box(0, 8, 272, 32), box(100, 8, 272, 52)];
+  assert.deepEqual(M.around(from, to), box(0, 8, 272, 152));
+  assert.deepEqual(M.around(box(50, 40, 10, 10), box(0, 0, 20, 20)), { top: 0, left: 0, width: 50, height: 60 }, "whichever comes first");
+  const cut = M.markWay(from, to, 16, true);
+  assert.deepEqual(cut, { box: box(0, 8, 272, 152), radius: 0, frames: [{ clipPath: "inset(0px 0px 120px 0px round 16px)" }, { clipPath: "inset(100px 0px 0px 0px round 16px)" }] });
+  // What the cut leaves is the row left, then the row gone to.
+  for (const [i, b] of [from, to].entries()) {
+    const [top, right, bottom, left] = M.readInset(cut.frames[i].clipPath);
+    assert.deepEqual({ top: cut.box.top + top, left: cut.box.left + left, width: cut.box.width - left - right, height: cut.box.height - top - bottom }, b);
+  }
+  assert.deepEqual(M.markWay(from, box(100, 8, 272, 32), 16, false), { box: box(100, 8, 272, 32), radius: 16, frames: [{ translate: "0px -100px" }, { translate: "0px 0px" }] });
+  assert.deepEqual(M.markWay(from, to, 16, false).frames[0], { translate: "0px -100px", clipPath: "inset(0px 0px 20px 0px round 16px)" });
+  assert.equal(M.COLOURED_UNDER, 1.5);
 });
 
 test("which way a move went: along the axis its mark went, none for one that stood", () => {
@@ -108,22 +117,32 @@ test("the dock: the place open wears a pill, one flat tone step, no edge and no 
   assert.match(css, /\.u-dock-b\[aria-current="page"\] > \.u-dock-dot \{\s*border-color: var\(--u-step\);/);
 });
 
-test("the styles: a row's actions stand on nothing while the mark goes under them, with no transition of their own; a letter tile and the Health dot's ring go between their tones", () => {
+test("the styles: a row's actions have a ground painted with the mark while it goes under them, with no transition of their own; no mask is ever on the row; a letter tile and the Health dot's ring go between their tones", () => {
   const css = bare(src("design/motion.css"));
   // Any rule for them says their ground alone: a transition here would outweigh a swiped row's tray (settle-touch.css).
-  const on = [...css.matchAll(/([^{}]*\.ra)\s*\{([^}]*)\}/g)].map(([, sel, body]) => [sel.trim(), body.trim()]);
-  assert.deepEqual(on, [['li.trw:is(:hover, :focus-within) > .row[data-u-marked="plate"] ~ .ra', "background: none !important;"]]);
-  // The mask fades as the plate does: the same 12px, from the same place.
-  assert.match(css, /mask-image: linear-gradient\(var\(--_side\), transparent var\(--_plate\), #000 calc\(var\(--_plate\) \+ 12px\)\), linear-gradient\(#000, #000\), radial-gradient\(circle at var\(--_end\) top, transparent calc\(var\(--_r\) - 0\.5px\), #000 calc\(var\(--_r\) \+ 0\.5px\)\), linear-gradient\(#000, #000\);/);
-  // As far down as the plate reaches, and whole below it: a name's second line runs on under the actions, and shows beside
-  // the plate's own round corner (half its height, where it begins). All beside the plate is one whole layer: no line
-  // where two of them meet.
-  assert.match(css, /mask-size: 100% var\(--_plate-h\), 100% calc\(100% - var\(--_plate-h\)\), var\(--_r\) var\(--_r\), 100% 100%;\s*mask-position: 0 0, 0 100%, var\(--_end\) calc\(var\(--_plate\) \+ 12px - var\(--_r\)\) top var\(--_r\), var\(--_end\) calc\(var\(--_plate\) \+ 12px\) top 0;\s*mask-repeat: no-repeat;/);
-  assert.match(src("design/settle-touch.css"), /li\.trw:not\(\[data-sw\]\)>\.ra\{background:linear-gradient\(90deg,transparent,var\(--row-tone\) 12px\)\}/);
+  const on = [...css.matchAll(/([^{}]*\.ra)\s*\{([^}]*)\}/g)].map(([, sel, body]) => [sel.trim(), body.trim().replace(/\s+/g, " ")]);
+  assert.deepEqual(on, [['li.trw > .row[data-u-marked="plate"] ~ .ra', "isolation: isolate; background: none !important;"]]);
+  // Words under a mask lose their colour: the ground's is its own.
+  for (const [, sel, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) if (/\bmask(-image)?:/.test(body)) assert.doesNotMatch(sel, /\.row|data-u-marked/, sel.trim());
+  // It fades as the one at rest does: the same 12px, from the same side, down to the first line's foot.
+  assert.match(css, /\[data-u-mark="plate"\] \{[^}]*clip-path: inset\(0 round 999px\);[^}]*mask: linear-gradient\(90deg, transparent, #000 12px\) 0 0 \/ 100% var\(--ra-foot, 100%\) no-repeat;/);
+  assert.match(css, /\[data-u-mark="plate"\]:is\(\[dir="rtl"\], \[dir="rtl"\] \*\) \{\s*mask-image: linear-gradient\(270deg, transparent, #000 12px\);/);
+  const touch = src("design/settle-touch.css");
+  for (const [end, deg] of [["", 90], [":is([dir=rtl],[dir=rtl] *)", 270]]) assert.ok(touch.includes(`li.trw:not([data-sw])>.ra${end}{background:linear-gradient(${deg}deg,transparent,var(--row-tone) 12px) 0 0/100% var(--ra-foot,100%) no-repeat}`), String(deg));
   assert.equal(M.PLATE_FADE, 12);
   assert.match(src("design/settle-touch.css"), /\.bd li:is\(\[data-sw=open\],\[data-sw=close\]\)>\.ra\.ra\{transition:transform \.22s cubic-bezier\(\.16,1,\.3,1\),clip-path \.22s cubic-bezier\(\.16,1,\.3,1\)\}/, "the tray's own slide");
   assert.match(css, /\.rail > button \.pic\.ltr \{\s*transition: background-color 140ms linear;/);
   assert.match(css, /\.u-dock-b > \.u-dock-dot \{\s*transition: border-color 140ms linear;/);
+});
+
+test("the styles: the ground behind a row's actions ends at its first line's foot, and a phone's actions within the row's round end", () => {
+  const css = src("design/sidebar-ux.css");
+  // A mouse's row: 6 over a line of 20. A finger's, and the phone's: 12.
+  assert.ok(css.includes(".bd .app.r27>.col{--ra-foot:26px}\n.bd .app.r27.phn>.col{--ra-foot:32px}\n@media (pointer:coarse){.bd .app.r27>.col{--ra-foot:32px}}"));
+  assert.ok(css.includes(".bd .app.r27.phn>.col li.trw:not([data-sw])>.ra{inset-inline-end:12px}"), "8 to the row's end, and 4 in");
+  assert.ok(css.includes(".bd .app.r27.phn>.col .tfl-body li.trw:not([data-sw])>.ra{inset-inline-end:4px}"), "a fold's rows fill it");
+  // The open row's in High Contrast, over its first line alone too.
+  assert.match(src("design/app.css"), /li\.trw:not\(\[data-sw\]\)>\.row\[aria-current\]~\.ra::before \{[^}]*height: var\(--ra-foot,100%\);[^}]*background: linear-gradient\(Highlight,Highlight\) Canvas;/);
 });
 
 // ------------------------------------------------------------------------------------------------ N9d, Review 2

@@ -521,8 +521,11 @@ for (const v of VIEWS)
                 const rest = await acts();
                 assert.ok(rest.length >= 2, `${tag}: its actions show under a mouse: ${J(rest)}`);
                 for (const [cls, ...x] of rest) assert.deepEqual(x, [sys.HighlightText, CLEAR, sys.HighlightText], `${tag}: ${cls} at rest on the row`);
-                const plate = await app.run(`(() => { const s = getComputedStyle(document.querySelector(${J(`${OPEN_DISCUSSION} > .ra`)})); return [s.backgroundColor, s.backgroundImage]; })()`);
+                const plate = await app.run(`(() => { const s = getComputedStyle(document.querySelector(${J(`${OPEN_DISCUSSION} > .ra`)}), '::before'); return [s.backgroundColor, s.backgroundImage]; })()`);
                 assert.deepEqual(plate, [sys.Canvas, `linear-gradient(${sys.Highlight}, ${sys.Highlight})`], `${tag}: they stand on the row's own tone, whole, never faded`);
+                // Drawn at all, and down to the first line's foot (`--ra-foot`): 6 over a line of 20, a finger's 12.
+                const drawn = await app.run(`(() => { const s = getComputedStyle(document.querySelector(${J(`${OPEN_DISCUSSION} > .ra`)}), '::before'); return [s.content, s.height, matchMedia('(pointer: coarse)').matches]; })()`);
+                assert.deepEqual(drawn.slice(0, 2), ['""', drawn[2] ? "32px" : "26px"], `${tag}: that tone is painted, as tall as the first line`);
                 const tick = await hover(app, `${OPEN_DISCUSSION} > .ra > .stl`);
                 const lit = (await acts()).filter(([, , bg]) => bg !== CLEAR);
                 assert.deepEqual(lit.map(([, ...x]) => x), [[sys.Highlight, sys.HighlightText, sys.Highlight]], `${tag}: the one pointed at is turned round`);
