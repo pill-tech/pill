@@ -525,6 +525,10 @@ function valueOf(spec, answer2) {
   return { kind: "text", text: said };
 }
 
+// ../client/sync/src/dictation.ts
+var DICTATION_CHUNK_MOST = 256 * 1024;
+var DICTATION_CHUNKED_AUDIO = "dictation_chunked_audio";
+
 // ../client/sync/src/frames.ts
 var VERSION = 1;
 var MIN_VERSION = 1;
@@ -539,7 +543,11 @@ var THREADS_PAGE_SCOPES = "threads_page_scopes";
 var TERMINAL_PTY = "terminal_pty";
 var PROJECT_PROPOSE_TEAM = "project_propose_team";
 var SIGN_IN_CODES = "integration_owner_step_input";
-var FEATURES = ["catch_up_parts", "app_version", "notifications_v1", PAGE_WINDOW, MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, PIPELINED_UPLOAD, BINARY_BYTES, BINARY_FILES, THREADS_PAGE_FILTERS, THREADS_PAGE_SCOPES, TERMINAL_PTY, PROJECT_PROPOSE_TEAM, SIGN_IN_CODES];
+var REMOTE_COMMANDS_THREADS = "remote_commands_threads";
+var INTEGRATION_PR_CARD = "integration_pr_card";
+var WEB_DEPLOY_ACTIONS = "web_deploy_actions";
+var DELIVERABLES_PAGED = "deliverables_paged";
+var FEATURES = ["catch_up_parts", "app_version", "notifications_v1", PAGE_WINDOW, MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, PIPELINED_UPLOAD, BINARY_BYTES, BINARY_FILES, THREADS_PAGE_FILTERS, THREADS_PAGE_SCOPES, TERMINAL_PTY, PROJECT_PROPOSE_TEAM, SIGN_IN_CODES, REMOTE_COMMANDS_THREADS, INTEGRATION_PR_CARD, DICTATION_CHUNKED_AUDIO, WEB_DEPLOY_ACTIONS, DELIVERABLES_PAGED];
 var WORKING_SET_FEATURE = "working_set";
 var WORKING_SET_JOBS_FEATURE = "working_set_jobs";
 var FLAG_DEFLATE = 1;
@@ -592,6 +600,8 @@ var KINDS = {
     "subscription",
     // The Assistant Hive Mind (S1): the notes the owner's assistant and the conversations sharing its mind keep.
     "assistant_note",
+    // The composer's prompt snippets (C12): Home's and each project's, on every screen.
+    "snippet",
     // Integrations: each one connected, its profiles (their non-secret values alone), what each place may use of it,
     // and a thread's "Allow once".
     "integration_connection",
@@ -607,7 +617,9 @@ var KINDS = {
   // `integration_access_request`: a thread's ask for an integration its place does not give it, until answered.
   // `integration_session`: a metered session an integration holds open for a thread (a cloud simulator, a cloud
   // browser, a vault left unlocked), until the hub stops or reaps it.
-  open: ["item", "thing", "item_thing", "ask", "wake", "notice", "run", "job", "integration_access_request", "integration_session"],
+  // `composer_draft`: a composer's draft not sent yet (C13), whatever thread it is in, kept under `<member>:<target>`.
+  // The feed sends a screen its own member's alone, put and gone.
+  open: ["item", "thing", "item_thing", "ask", "wake", "notice", "run", "job", "integration_access_request", "integration_session", "composer_draft"],
   threads: ["thread", "seen"]
 };
 var COLLECTION_OF = /* @__PURE__ */ new Map();
@@ -2258,10 +2270,10 @@ function tunnelFailureLine(kind, code, e) {
   return `pill.dev: ${kind} tunnel failed: ${code} ${name}: ${said}`;
 }
 var RelaySocket = class {
-  constructor(url, connect, kind = "relay") {
+  constructor(url, connect, options, kind = "relay") {
     this.url = url;
     this.kind = kind;
-    void this.run(() => connect(() => this.onactivity?.()));
+    void this.run(() => connect({ ...options, WebSocket: this.outerClass(options.WebSocket), onFragment: both(options.onFragment, () => this.onactivity?.()) }));
   }
   url;
   kind;
@@ -2290,6 +2302,8 @@ var RelaySocket = class {
   onactivity = null;
   tunnel = null;
   closedOnce = false;
+  /** The WebSocket the tunnel is being opened on, until it is open: closed with this one. */
+  outer = null;
   /**
    * The most data one sealed frame carries, as the hub agreed (`PLK2`): past 16 KiB through a relay only when the
    * relay announced frames that large, which also says it holds 4 MiB a stream (`pace.ts`). 0 before it opens.
@@ -2298,6 +2312,20 @@ var RelaySocket = class {
     return this.tunnel?.fragment ?? 0;
   }
   listeners = /* @__PURE__ */ new Map();
+  /**
+   * The WebSocket class the tunnel dials with: `given`, or the global one, each kept so that `close()` ends a handshake
+   * under way, which a tunnel does not do itself. Once this one is closed it makes no more: a hub that refused the
+   * version 2 hello is not dialled again with version 1 for nobody.
+   */
+  outerClass(given2) {
+    const dial2 = (url) => {
+      if (this.closedOnce || this.readyState >= 2) throw new TunnelError("the line was closed");
+      return this.outer = new (given2 ?? globalThis.WebSocket)(url);
+    };
+    return function(url) {
+      return dial2(url);
+    };
+  }
   fire(type, event) {
     const handler = this[`on${type}`];
     handler?.(event);
@@ -2316,12 +2344,14 @@ var RelaySocket = class {
     try {
       tunnel = await connect();
     } catch (e) {
+      if (this.closedOnce || this.readyState >= 2) return;
       const error = e instanceof TunnelError ? e : new TunnelError(String(e));
       const code = e instanceof HubKeyMismatchError ? E2E_KEY_MISMATCH : unsealedCode(error.code);
       console.warn(tunnelFailureLine(this.kind, code, e));
       this.ended(code, error.message, true);
       return;
     }
+    this.outer = null;
     if (this.readyState !== 0) {
       tunnel.close();
       return;
@@ -2364,6 +2394,11 @@ var RelaySocket = class {
     if (this.readyState >= 2) return;
     this.readyState = 2;
     this.tunnel?.close(reason);
+    try {
+      this.outer?.close(1e3);
+    } catch {
+    }
+    this.outer = null;
     setTimeout(() => this.ended(code, reason, false), 0);
   }
 };
@@ -2382,7 +2417,7 @@ function relaySocket(target, options = {}) {
   if ((bounded.maxQueued ?? 0) < (bounded.maxMessage ?? 0)) bounded.maxQueued = bounded.maxMessage;
   class Through extends RelaySocket {
     constructor(url) {
-      super(String(url), (onFragment) => PillLinkTunnel.connect(fixed.relayUrl, fixed.hubKey, { ...bounded, onFragment: both(bounded.onFragment, onFragment) }), "relay");
+      super(String(url), (options2) => PillLinkTunnel.connect(fixed.relayUrl, fixed.hubKey, options2), bounded, "relay");
     }
   }
   return Through;
