@@ -6013,6 +6013,76 @@ async fn a_start_on_the_machine_it_moved_to_leaves_the_sandbox_its_work_is_in() 
     assert!(!matches!(runtime, Some(pill_proto::EffectiveRuntime::Sandbox { .. })), "{runtime:?}");
 }
 
+/// A thread set to run on a machine, whose sandbox then begins a turn by
+/// itself: it runs and checks no View's action, by its row and, should that
+/// say only the machine, by the link that runs it, its own or the one it helps
+/// over. Once the machine runs it, its sandbox kept and connected still, it is
+/// the machine's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_a_sandbox_begins_after_its_thread_moved_runs_no_views_action() {
+    use pill_hub::sidebar_page_actions::CONTAINED_RUN;
+    async fn refusals(hub: &Hub, thread: &ThreadId) -> Vec<String> {
+        let page = "spg_01JD0000000000000000000001";
+        let mut said = Vec::new();
+        for (name, args) in [("sidebar_page.action_run", json!({ "page": page, "action": "prs" })), ("sidebar_page.action_preflight", json!({ "page": page }))] {
+            let with = pill_hub::registry::ReadWith { now: 0, transcripts: None, past: None, places: None, way: Some(hub.way.as_ref()), stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
+            let actor = pill_proto::Actor::Thread { thread: thread.clone() };
+            said.push(Box::pin(pill_hub::board::read(&hub.record, &with, &actor, name, args)).await.expect_err(name));
+        }
+        said
+    }
+    let contained = |said: &[String]| said.iter().all(|why| why == CONTAINED_RUN);
+    let past = |said: &[String]| said.iter().all(|why| why.contains("spg_01JD0000000000000000000001"));
+
+    let mut m = setup_many("sandbox-begun-after-moved", &[("Lab Sandbox", PRIVATE)]).await;
+    let mac: NodeId = IdGen::new().id(1);
+    let key = "the-key-the-mac-was-given";
+    m.member.done("node.pair", json!({ "id": mac, "name": "MacBook Pro", "public_key": pill_hub::keys::digest(key) }));
+    let (_node, _) = common::StandIn::welcomed(&format!("ws://{}", m.hub.node_address()), mac.as_str(), key).await;
+    let thread = thread_at(&mut m, "Wakes itself", "sandbox:auto");
+    m.member.done("thread.send", json!({ "thread": thread, "text": "Go" }));
+    let mut conn = m.provs[0].sandboxd.next().await;
+    let seq = start_turn(&mut conn, &thread).await;
+    turn_placed(&m.hub, &thread).await;
+    let last = end_turn(&mut conn, &thread, seq).await;
+    m.member.at_rest(thread.as_str(), last - 1, WITHIN);
+    m.member.done("thread.set_target", json!({ "thread": thread, "target": format!("node:{mac}") }));
+    m.hub.settle().await;
+
+    conn.send(&NodeFrame::Entry(mark_piece(&thread, last + 1, started()))).await;
+    let row = row_until(&m.hub, &thread, "the turn its sandbox began", |row| row.state == pill_proto::ThreadState::Running).await;
+    assert!(!row.turn_in_sandbox && row.turn_off_machines.is_some() && row.turn_off_machines == row.turn, "said to run on no machine: {row:?}");
+    let kept = m.hub.record.read(move |s| s.thread_kept(&row)).await.unwrap();
+    assert_eq!(kept, Some(pill_record::Kept::Sandbox));
+    let said = refusals(&m.hub, &thread).await;
+    assert!(contained(&said), "{said:?}");
+
+    // Its row saying the machine alone: by the link that runs it.
+    m.hub.settle().await;
+    let bare = format!("json_set(json_remove(body, '$.turn_off_machines', '$.sandbox_provider', '$.turn_in_sandbox', '$.turn_sandbox_provider'), '$.node', '{mac}')");
+    change_row(&m.hub, &thread, &bare);
+    let kept = row_of(&m.hub, &thread).await;
+    assert_eq!(m.hub.record.read(move |s| s.thread_kept(&kept)).await.unwrap(), None, "the premise: its row says the machine");
+    let said = refusals(&m.hub, &thread).await;
+    assert!(contained(&said), "its own link: {said:?}");
+
+    // One that helps over that link, and before it does.
+    let helper = thread_at(&mut m, "Helps", &format!("node:{mac}"));
+    let said = refusals(&m.hub, &helper).await;
+    assert!(past(&said), "the premise: on the machine: {said:?}");
+    let link = m.hub.sandbox_links.live(&thread).expect("its link, connected");
+    m.hub.sandbox_links.bind_helper(&helper, &link);
+    m.hub.transcripts.set(&helper, Meta::Link(Some(link)));
+    let said = refusals(&m.hub, &helper).await;
+    assert!(contained(&said), "over another's link: {said:?}");
+
+    // The machine runs it now: its sandbox's link, up still, says nothing.
+    m.hub.transcripts.set(&thread, Meta::Node(mac));
+    assert!(m.hub.sandbox_links.live(&thread).is_some(), "the premise: its sandbox is up");
+    let said = refusals(&m.hub, &thread).await;
+    assert!(past(&said), "{said:?}");
+}
+
 /// The same, its work come to straddle a sealed wall meanwhile: the record
 /// refuses it its sandbox, so its turn ends and is stopped on the link,
 /// never left running where nothing may know of it. The sandbox the turn

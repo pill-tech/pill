@@ -2395,6 +2395,7 @@ impl Lab {
                     },
                     sandbox_provider: None,
                     sandbox_workspace: None,
+                    in_vm: false,
                 }),
             ),
             Op::EndTurn { thread } => plain(
@@ -6653,7 +6654,7 @@ fn a_turn_its_node_began_out_of_reach_is_not_let_in() {
     let audit = w.project("CBP audit");
     put_in(&mut w, &audit, Some(&cbp)).unwrap();
     let work = started(&mut w, Some(&audit), "Review the ledger", None);
-    let began = w.hub(Command::HubTurnBegun(TurnBegun { thread: work.clone(), person_waiting: false, node: None, sandbox_provider: None, sandbox_workspace: None })).expect("asked").output;
+    let began = w.hub(Command::HubTurnBegun(TurnBegun { thread: work.clone(), person_waiting: false, node: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false })).expect("asked").output;
     match began {
         Output::Queued { waits_for, .. } => assert!(matches!(waits_for, Capacity::Reach { needs: ReachNeeds::Place, .. }), "{waits_for:?}"),
         other => panic!("a turn begun out of reach gave {other:?}"),
@@ -6683,7 +6684,7 @@ fn a_sealed_turn_begun_on_a_node_out_of_its_reach_is_not_let_in_at_another_nodes
     put_in(&mut w, &audit, Some(&cbp)).unwrap();
     let work = started(&mut w, Some(&audit), "Review the ledger", None);
 
-    let begun = |w: &mut World, node: &NodeId| w.hub(Command::HubTurnBegun(TurnBegun { thread: work.clone(), person_waiting: false, node: Some(node.clone()), sandbox_provider: None, sandbox_workspace: None })).expect("asked");
+    let begun = |w: &mut World, node: &NodeId| w.hub(Command::HubTurnBegun(TurnBegun { thread: work.clone(), person_waiting: false, node: Some(node.clone()), sandbox_provider: None, sandbox_workspace: None, in_vm: false })).expect("asked");
     let on_studio = begun(&mut w, &studio);
     assert!(!matches!(on_studio.output, Output::Started), "the studio reaches it nowhere: {:?}", on_studio.output);
     assert!(events_of(&on_studio.events, EventKind::TurnStarted).is_empty());

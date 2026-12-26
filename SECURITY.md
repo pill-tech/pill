@@ -576,6 +576,12 @@ owner approves it, remote commands on or not.
 A thread is held as strictly as the stricter of where it runs next and where it still lives, so one set
 to leave its server or sandbox is held as there until a turn of it runs elsewhere.
 
+A turn placed in an Isolated VM or a cloud sandbox is held as there to its end too, wherever its thread
+is set to run meanwhile. A View's action is a program on one of your machines: no thread in an Isolated
+VM, on an Agent-Managed server or in a cloud sandbox runs one or has one checked, nor does a helper
+working beside such a thread. Those are refused, not asked. You still can, and so can a thread on your
+machine itself.
+
 **4. The floor.** Always asked, wherever the thread runs and whatever you told it: standing
 approvals (added, changed or replaced), join tokens and pairing, moving the hub, a machine's remote
 commands, keys and the addresses they are sent to, custom sandbox plugins, the walls of sealed

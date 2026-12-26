@@ -533,6 +533,7 @@ fn nodes_and_devices_are_paired_renamed_and_revoked_by_the_member() {
         message: None,
         sandbox_provider: None,
         sandbox_workspace: None,
+        in_vm: false,
     }))
     .unwrap();
     let revoked = w.ok(

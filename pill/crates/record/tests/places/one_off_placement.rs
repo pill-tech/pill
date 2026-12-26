@@ -70,7 +70,7 @@ fn provider(w: &mut World, name: &str) -> SandboxProviderId {
 fn bind(w: &mut World, thread: &ThreadId, node: &NodeId) {
     w.hub(Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
     let turn = thread_row(w, thread).turn.unwrap();
-    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: Some(node.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: Some(node.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
     assert_eq!(thread_row(w, thread).node, Some(node.clone()));
 }
 
@@ -202,7 +202,7 @@ fn offered(h: &Held, reaching: Option<&Reaching>) -> Vec<ExecTarget> {
 fn ran(w: &mut World, thread: &ThreadId, node: Option<&NodeId>, sandbox: Option<&SandboxProviderId>) {
     w.hub(Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
     let turn = thread_row(w, thread).turn.unwrap();
-    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn: turn.clone(), node: node.cloned(), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: sandbox.cloned(), sandbox_workspace: None })).unwrap();
+    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn: turn.clone(), node: node.cloned(), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: sandbox.cloned(), sandbox_workspace: None, in_vm: false })).unwrap();
     w.hub(Command::HubTurnEnd(TurnEnd { thread: thread.clone(), turn: Some(turn), how: HowEnded::Completed, reason: None })).unwrap();
 }
 
@@ -986,7 +986,7 @@ fn a_sandbox_thread_is_moved_into_a_project_on_a_machine() {
     assert_eq!(thread_row(&w, &t).role, None);
     w.hub(Command::HubTurnWanted(TurnWanted { thread: t.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
     let turn = thread_row(&w, &t).turn.unwrap();
-    w.hub(Command::HubTurnStarted(TurnStart { thread: t.clone(), turn: turn.clone(), node: None, harness: None, model: None, after: None, place: None, message: None, sandbox_provider: Some(cloud.clone()), sandbox_workspace: None })).unwrap();
+    w.hub(Command::HubTurnStarted(TurnStart { thread: t.clone(), turn: turn.clone(), node: None, harness: None, model: None, after: None, place: None, message: None, sandbox_provider: Some(cloud.clone()), sandbox_workspace: None, in_vm: false })).unwrap();
     w.hub(Command::HubTurnEnd(TurnEnd { thread: t.clone(), turn: Some(turn), how: HowEnded::Completed, reason: None })).unwrap();
     assert!(thread_row(&w, &t).last_turn.is_some() && thread_row(&w, &t).node.is_none());
     let machines = w.project("On the Mac");
@@ -1033,7 +1033,7 @@ fn a_thread_that_has_run_in_its_own_sandbox_moves_anywhere_that_reaches_it() {
     // A turn in its own sandbox, ended.
     w.hub(Command::HubTurnWanted(TurnWanted { thread: t.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
     let turn = thread_row(&w, &t).turn.unwrap();
-    w.hub(Command::HubTurnStarted(TurnStart { thread: t.clone(), turn: turn.clone(), node: None, harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    w.hub(Command::HubTurnStarted(TurnStart { thread: t.clone(), turn: turn.clone(), node: None, harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
     w.hub(Command::HubTurnEnd(TurnEnd { thread: t.clone(), turn: Some(turn), how: HowEnded::Completed, reason: None })).unwrap();
     assert!(thread_row(&w, &t).last_turn.is_some() && thread_row(&w, &t).node.is_none());
     for to in [target(format!("node:{mac}")), target(format!("vm:{mac}"))] {

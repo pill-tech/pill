@@ -3655,6 +3655,9 @@ impl Runner {
                     (true, Some(links)) if row.folder.as_deref().is_none_or(|f| f.trim().is_empty()) => links.workspace_at(thread, &node),
                     _ => None,
                 },
+                // In its node's Isolated VM: held there to the turn's end,
+                // whatever its target becomes meanwhile.
+                in_vm: isolated.is_some(),
             });
             let at = if in_sandbox {
                 match &sandbox_provider {
@@ -3662,7 +3665,7 @@ impl Runner {
                     None => "sandbox".to_owned(),
                 }
             } else {
-                node.to_string()
+                begun_at(&node, isolated.is_some())
             };
             // A member's turn, or one a person waits on: its start goes ahead
             // of the hub's other writes, as its message did, since nothing
@@ -4763,6 +4766,10 @@ impl Runner {
         // to say again, if it comes (Review 2 P2-9).
         self.drain_cap_refused.remove(thread);
         self.host_sent.insert(thread.clone(), (message.id.clone(), host.clone()));
+        match start.isolated.is_some() {
+            true => self.sent_to_vm.insert(thread.clone(), node.clone()),
+            false => self.sent_to_vm.remove(thread),
+        };
         // What the frame tells of a rotation is on disk before the frame
         // goes: a hub that restarts, or lets go of what it handed, says it
         // again for that very frame (P2-1).
@@ -5138,12 +5145,16 @@ impl Runner {
     /// itself yet (`turn_unsaid`): work the turn before left in its sandbox
     /// (`Thread::holds_work`) keeps that one there until the next is placed,
     /// and the thread was moved to the machine since. Told that machine, so
-    /// its turn is never taken to run in the sandbox it left.
+    /// its turn is never taken to run in the sandbox it left. And save one
+    /// not placed itself yet that began in that machine's Isolated VM, where
+    /// the hub last sent it a turn (`sent_to_vm`): told so, or a thread set
+    /// to run on the machine meanwhile would be taken to run outside the VM.
     pub(super) async fn note_begun_on_link(&self, thread: &ThreadId) -> Result<(), String> {
         let Some(link) = self.transcripts.view(thread).and_then(|view| view.runner()) else { return Ok(()) };
         let on_sandbox = self.outbox.is_sandbox_link(&link);
         let Some(row) = self.thread(thread).await.filter(|row| row.state == ThreadState::Running) else { return Ok(()) };
-        if !on_sandbox && !(row.turn_unsaid && row.turn_in_sandbox) {
+        let in_vm = self.sent_to_vm.get(thread) == Some(&link);
+        if !on_sandbox && !(row.turn_unsaid && (row.turn_in_sandbox || in_vm)) {
             return Ok(());
         }
         let Some(turn) = row.turn.clone() else { return Ok(()) };
@@ -5152,7 +5163,7 @@ impl Runner {
             false => (None, None),
         };
         let at = match &provider {
-            _ if !on_sandbox => link.to_string(),
+            _ if !on_sandbox => begun_at(&link, in_vm),
             Some(provider) => format!("sandbox:{provider}"),
             None => "sandbox".to_owned(),
         };
@@ -5167,6 +5178,7 @@ impl Runner {
             message: None,
             sandbox_provider: provider,
             sandbox_workspace,
+            in_vm,
         });
         // Keyed as the dispatch's own for the same turn and place: told
         // there already, it is answered as it was.
@@ -6205,6 +6217,7 @@ impl Runner {
         self.pending_lost_drains.remove(thread);
         self.drain_cap_refused.remove(thread);
         self.host_sent.remove(thread);
+        self.sent_to_vm.remove(thread);
         self.remade.retain(|(of, _)| of != thread);
         self.grants.forget_thread(thread.as_str());
         // A standalone compaction of it is stopped; nothing more is looked
@@ -7476,6 +7489,13 @@ pub(super) fn handed_for(handed: Option<&str>, running: Option<&str>) -> bool {
         (Some(handed), Some(running)) => handed == running,
         _ => true,
     }
+}
+
+/// Where on a machine a turn is said to run, in the id `hub.turn_started` is
+/// told by: its Isolated VM apart from the machine itself, so the same turn
+/// placed again in the other is judged anew.
+fn begun_at(node: &NodeId, in_vm: bool) -> String {
+    if in_vm { format!("{node}:vm") } else { node.to_string() }
 }
 
 /// The words of `hub.turn_started`'s refusal of where a turn was placed

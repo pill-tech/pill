@@ -410,7 +410,7 @@ fn a_thread_that_runs_on_a_node_moves_to_another_as_its_next_turn_is_placed() {
     };
     let started = |w: &mut World, on: NodeId| {
         let turn = w.store.find::<Thread>(t.as_str()).unwrap().unwrap().turn.unwrap();
-        w.hub(Command::HubTurnStarted(TurnStart { thread: t.clone(), turn, node: Some(on), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None })).unwrap();
+        w.hub(Command::HubTurnStarted(TurnStart { thread: t.clone(), turn, node: Some(on), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
     };
     let end = |w: &mut World| {
         w.hub(Command::HubTurnEnded(OnThread { thread: t.clone() })).unwrap();
@@ -464,7 +464,7 @@ fn a_target_set_and_cleared_or_set_back_before_the_next_turn_moves_nothing() {
     };
     wanted(&mut w);
     let turn = row(&w).turn.unwrap();
-    w.hub(Command::HubTurnStarted(TurnStart { thread: t.clone(), turn, node: Some(mac.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    w.hub(Command::HubTurnStarted(TurnStart { thread: t.clone(), turn, node: Some(mac.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
     w.hub(Command::HubTurnEnded(OnThread { thread: t.clone() })).unwrap();
     for back in [None, Some(format!("node:{mac}"))] {
         // Idle: set to the VPS, then cleared, or set back to the Mac.
@@ -475,7 +475,7 @@ fn a_target_set_and_cleared_or_set_back_before_the_next_turn_moves_nothing() {
         let now = row(&w);
         assert_eq!((now.state, now.node.clone(), now.place.clone(), now.turn_in_sandbox), (ThreadState::Running, Some(mac.clone()), mac_place.clone(), false), "{back:?}: let in on the Mac, at its place");
         let turn = now.turn.unwrap();
-        w.hub(Command::HubTurnStarted(TurnStart { thread: t.clone(), turn, node: Some(mac.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None })).unwrap();
+        w.hub(Command::HubTurnStarted(TurnStart { thread: t.clone(), turn, node: Some(mac.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
         assert_eq!(row(&w).place, mac_place.clone());
         w.hub(Command::HubTurnEnded(OnThread { thread: t.clone() })).unwrap();
     }

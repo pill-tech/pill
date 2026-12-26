@@ -138,7 +138,7 @@ fn running(w: &mut World, project: Option<&ProjectId>, title: &str) -> ThreadId 
     // queued (the queue is empty), so what is told later waits for the
     // next turn and joins.
     let turn = thread_row(w, &thread).turn.expect("a turn, running");
-    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
     thread
 }
 

@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use common::*;
 use pill_proto::vm::{ActiveVm, VmDriverKind, VmNetwork, VmReport, VmSettings, VmState};
-use pill_proto::wire::{HubFrame, NodeFrame, StartTurn};
+use pill_proto::wire::{HubFrame, NodeFrame, StartTurn, TurnOutcome};
 use serde_json::json;
 
 const QUICK: Duration = Duration::from_secs(20);
@@ -234,6 +234,53 @@ async fn caps_fitted_to_a_nodes_machine_reach_the_node() {
         let vm = &machine(&places, &mini_id)["microvm"];
         (vm["available"] == true && vm["max_vms"].as_u64() == Some(1) && vm["cpus"].as_u64() == Some(2)).then_some(())
     });
+}
+
+/// The record says a turn sent to a node's VM runs there, for that turn: set
+/// to run on the machine meanwhile, it is in the VM to its end, as is a turn
+/// that node begins by itself after it; the next one sent is the machine's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_sent_to_a_vm_is_said_to_run_there_until_one_is_sent_elsewhere() {
+    let scratch = Scratch::new("microvm-turn-said");
+    let hub = HubProcess::start(&scratch.dir, &[]);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let (mac_id, mac_key) = hub.pair("MacBook Pro");
+    let (mut mac, _) = StandIn::welcomed_with_vm(&hub.address(), &mac_id, &mac_key).await;
+    mac.send(&NodeFrame::Vm(report(vec![]))).await;
+    wait("the VM in places", QUICK, || {
+        let places = client.get("read", json!({ "name": "places.list" }));
+        (machine(&places, &mac_id)["microvm"]["available"] == true).then_some(())
+    });
+    let thread = client.created("thread.create", json!({ "title": "Moves on", "harness": "a-harness", "target": format!("vm:{mac_id}") }));
+    let tid = thread_id(&thread);
+    let mut said = |what: &str, state: &str, in_vm: bool| {
+        wait(what, QUICK, || {
+            let (row, _) = client.thread(&thread);
+            (row["state"] == state && row["turn_in_vm"].as_bool().unwrap_or(false) == in_vm).then_some(())
+        });
+    };
+
+    hub.client().done("thread.send", json!({ "thread": thread, "text": "Hello" }));
+    let first = a_turn(&mut mac).await;
+    assert!(first.isolated.is_some(), "the premise: sent to its VM");
+    mac.applied(&first.id).await;
+    mac.send(&NodeFrame::Entry(mark_piece(&tid, 1, started()))).await;
+    said("its turn, in the VM", "running", true);
+    hub.client().done("thread.set_target", json!({ "thread": thread, "target": format!("node:{mac_id}") }));
+    said("its turn, in the VM still", "running", true);
+    mac.send(&NodeFrame::Entry(mark_piece(&tid, 2, ended(TurnOutcome::Completed)))).await;
+    said("its turn over", "warm", false);
+
+    mac.send(&NodeFrame::Entry(mark_piece(&tid, 3, started()))).await;
+    said("a turn its node began there", "running", true);
+    mac.send(&NodeFrame::Entry(mark_piece(&tid, 4, ended(TurnOutcome::Completed)))).await;
+    said("that one over", "warm", false);
+
+    hub.client().done("thread.send", json!({ "thread": thread, "text": "And now here" }));
+    let next = a_turn(&mut mac).await;
+    assert!(next.isolated.is_none(), "the premise: sent to the machine itself");
+    said("its next turn, on the machine", "running", false);
 }
 
 async fn welcomed_speaking(address: &str, node: &str, key: &str, features: &[&str]) -> StandIn {

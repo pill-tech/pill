@@ -1546,7 +1546,7 @@ fn a_running_turn_is_never_moved_and_the_next_starts_on_the_new_model() {
     assert_eq!(events_of(&moved.events, EventKind::WorkspaceAssistantModelSet)[0].detail["threads"], serde_json::json!([]));
     assert_eq!(thread(&w, &home).model.as_deref(), Some("c-model"), "never moved under a running turn");
     // The running turn reports what it started on, the old model.
-    w.hub(Command::HubTurnStarted(TurnStart { thread: home.clone(), turn, node: None, harness: Some("a-harness".into()), model: Some("c-model".into()), after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    w.hub(Command::HubTurnStarted(TurnStart { thread: home.clone(), turn, node: None, harness: Some("a-harness".into()), model: Some("c-model".into()), after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
     w.hub(Command::HubTurnEnded(OnThread { thread: home.clone() })).unwrap();
     let row = thread(&w, &home);
     assert_ne!(row.state, ThreadState::Running);
@@ -1584,7 +1584,7 @@ fn a_thread_moved_into_a_project_no_longer_follows_the_assistant() {
     assert_eq!(row.state, ThreadState::Running, "{row:?}");
     assert_eq!((row.model.as_deref(), row.follows_assistant), (Some("c-model"), Some(false)));
     let turn = row.turn.clone().expect("a turn, running");
-    w.hub(Command::HubTurnStarted(TurnStart { thread: home.clone(), turn, node: None, harness: Some("a-harness".into()), model: Some("c-model".into()), after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    w.hub(Command::HubTurnStarted(TurnStart { thread: home.clone(), turn, node: None, harness: Some("a-harness".into()), model: Some("c-model".into()), after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
     w.hub(Command::HubTurnEnded(OnThread { thread: home.clone() })).unwrap();
     // Moved back out, it stays on what it runs on: the member moved it.
     w.ok(w.member(), Command::ThreadMove(ThreadMove { thread: talk.clone(), project: None }));
@@ -3419,7 +3419,7 @@ fn running(w: &mut World, thread: &ThreadId) -> TurnId {
 /// The hub says the running turn `turn` takes `message`, as its dispatch
 /// does before the node is handed it (`hub.turn_started`).
 fn takes(w: &mut World, thread: &ThreadId, turn: &TurnId, message: &str) {
-    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn: turn.clone(), node: None, harness: None, model: None, after: None, place: None, message: Some(message.into()), sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn: turn.clone(), node: None, harness: None, model: None, after: None, place: None, message: Some(message.into()), sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
 }
 
 fn picture(id: &str) -> AttachmentMeta {
@@ -3791,7 +3791,7 @@ fn a_message_never_joins_the_one_the_running_turn_took() {
     w.hub(Command::HubSteerFolded(SteerFolded::plain(talk.clone(), "c1".into(), me, Vec::new(), None))).unwrap();
     let turn = running(&mut w, &talk);
     let m1 = thread(&w, &talk).queued.iter().find(|m| m.text == "m1").unwrap().id.clone();
-    w.hub(Command::HubTurnStarted(TurnStart { thread: talk.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: Some(m1.clone()), sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    w.hub(Command::HubTurnStarted(TurnStart { thread: talk.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: Some(m1.clone()), sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
     let m2 = w.hub(Command::HubChannelReceived(came("Chat", at("user_id", "me"), "m2", "p-2"))).unwrap();
     assert!(!steered_in(&m2), "his fold still waits");
     let order: Vec<String> = thread(&w, &talk).queued.iter().map(|m| m.text.clone()).collect();
@@ -3897,7 +3897,7 @@ fn a_line_message_never_overtakes_the_members_own_message_queued_in_the_app() {
 /// queue, and that message taken by its node: what else waits stays.
 fn turn_on(w: &mut World, thread: &ThreadId, message: &str) -> TurnId {
     let turn = running(w, thread);
-    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn: turn.clone(), node: None, harness: None, model: None, after: None, place: None, message: Some(message.into()), sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn: turn.clone(), node: None, harness: None, model: None, after: None, place: None, message: Some(message.into()), sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
     w.hub(Command::HubQueuedSent(QueuedOne { thread: thread.clone(), message: message.into() })).unwrap();
     turn
 }
@@ -3962,7 +3962,7 @@ fn an_agents_waiting_message_stays_and_the_members_line_message_behind_it_is_ste
     w.hub(Command::HubChannelReceived(came("iMessage", at("phone", "+1 555 0100"), "delete them", "i-1"))).unwrap();
     let go = thread(&w, &home).queued.iter().find(|m| m.text == "go").unwrap().id.clone();
     let turn = running(&mut w, &home);
-    w.hub(Command::HubTurnStarted(TurnStart { thread: home.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: Some(go.clone()), sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    w.hub(Command::HubTurnStarted(TurnStart { thread: home.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: Some(go.clone()), sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
     let applied = steer_queued(&mut w, &home);
     let steered = events_of(&applied.events, EventKind::ThreadSteered);
     assert_eq!(steered.iter().map(|e| e.detail["text"].as_str().unwrap()).collect::<Vec<_>>(), ["delete them"]);
@@ -4002,7 +4002,7 @@ fn nothing_overtakes_what_its_sender_left_waiting_for_a_reason_of_its_own() {
         }
         w.hub(Command::HubChannelReceived(came("iMessage", at("phone", "+1 555 0100"), "then", "i-1"))).unwrap();
         let turn = running(&mut w, &home);
-        w.hub(Command::HubTurnStarted(TurnStart { thread: home.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: Some(go.clone()), sandbox_provider: None, sandbox_workspace: None })).unwrap();
+        w.hub(Command::HubTurnStarted(TurnStart { thread: home.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: Some(go.clone()), sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
         w.hub(Command::HubQueuedSent(QueuedOne { thread: home.clone(), message: go })).unwrap();
         assert!(!pill_record::steers_waiting_channel_messages(&thread(&w, &home)), "{which}");
         let applied = steer_queued(&mut w, &home);
@@ -4028,7 +4028,7 @@ fn nothing_is_steered_into_a_turn_that_tries_a_failed_message_again() {
     // As the hub runs it: the turn starts on the failed message, its node
     // takes that message out of the queue, and only then is it asked.
     let turn = running(&mut w, &home);
-    w.hub(Command::HubTurnStarted(TurnStart { thread: home.clone(), turn: turn.clone(), node: None, harness: None, model: None, after: None, place: None, message: Some(again.clone()), sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    w.hub(Command::HubTurnStarted(TurnStart { thread: home.clone(), turn: turn.clone(), node: None, harness: None, model: None, after: None, place: None, message: Some(again.clone()), sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
     assert!(!pill_record::steers_waiting_channel_messages(&thread(&w, &home)), "while the turn's message waits");
     w.hub(Command::HubQueuedSent(QueuedOne { thread: home.clone(), message: again.clone() })).unwrap();
     assert_eq!(thread(&w, &home).turn_message, None, "the premise: the record no longer knows the turn's message");
@@ -4493,7 +4493,7 @@ fn turn_running(w: &mut World, thread: &ThreadId) {
     let row = self::thread(w, thread);
     let turn = row.turn.clone().expect("a turn, running");
     let message = row.queued.last().map(|m| m.id.clone());
-    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message, sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message, sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
     for waiting in row.queued {
         w.hub(Command::HubQueuedSent(QueuedOne { thread: thread.clone(), message: waiting.id })).unwrap();
     }
@@ -4504,7 +4504,7 @@ fn wake(w: &mut World, thread: &ThreadId) {
     assert!(self::thread(w, thread).queued.is_empty(), "nothing waits");
     w.hub(Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
     let turn = self::thread(w, thread).turn.clone().expect("a turn, running");
-    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
 }
 
 fn turn_ends(w: &mut World, thread: &ThreadId) {

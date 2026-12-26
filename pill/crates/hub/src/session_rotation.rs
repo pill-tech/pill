@@ -1403,7 +1403,7 @@ mod tests {
             }
             let row = self.row(thread).await;
             let turn = row.turn.expect("a turn");
-            let start = pill_proto::command::TurnStart { thread: thread.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None };
+            let start = pill_proto::command::TurnStart { thread: thread.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false };
             self.hub(Command::HubTurnStarted(start)).await;
             for message in row.queued.iter().map(|m| m.id.clone()) {
                 self.hub(Command::HubQueuedSent(pill_proto::command::QueuedOne { thread: thread.clone(), message })).await;

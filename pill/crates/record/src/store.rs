@@ -4665,6 +4665,20 @@ impl SqliteStore {
         self.reading(wall_clock(), |ctx| crate::sidebar_page::publisher_owns(ctx, actor, node))
     }
 
+    /// How `thread` is kept off the bare machine now, if it is: in an
+    /// Isolated VM or on an Agent-Managed server, or in a cloud sandbox, by
+    /// where its running turn was placed, where it lives and where it runs
+    /// next, the strictest of them (`containment::kept`).
+    pub fn thread_kept(&self, thread: &Thread) -> Result<Option<reduce::containment::Kept>, StoreError> {
+        self.reading(wall_clock(), |ctx| reduce::containment::kept(ctx, thread))
+    }
+
+    /// [`SqliteStore::thread_kept`], and a helper that names no node of its
+    /// own at least as strictly as the threads it helps.
+    pub fn thread_kept_with_helped(&self, thread: &Thread) -> Result<Option<reduce::containment::Kept>, StoreError> {
+        self.reading(wall_clock(), |ctx| reduce::containment::kept_with_helped(ctx, thread))
+    }
+
     /// Where a publish by `actor` lands, as `sidebar_page.upsert` places
     /// it: the project and the actions the page has now (none for a new
     /// page), or `None` wherever the record refuses who sends it or where

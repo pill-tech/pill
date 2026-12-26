@@ -249,18 +249,67 @@ pub const READS_ONLY_RUN: &str = "this thread only reads: it runs no View's acti
 /// action is a program on a machine outside its VM.
 pub const VM_RUN: &str = "this thread runs in an isolated VM: it runs no View's action, which runs on a machine outside it";
 
+/// Why a thread kept off the owner's machines any other way (in a cloud
+/// sandbox, on an Agent-Managed server, or helping a thread that is kept) is
+/// refused a View's action run and its check: as one in an Isolated VM is.
+pub const CONTAINED_RUN: &str = "this thread is kept off the owner's machines (it, or a thread it helps, runs in a cloud sandbox, an isolated VM or on an Agent-Managed server): it runs and checks no View's action, which runs on a machine outside it";
+
+/// Why a thread the record does not have is refused a View's action.
+const NO_THREAD_RUN: &str = "a thread the record does not have runs no View's action";
+
+/// Why `row`'s thread, kept off the owner's machines, is refused a View's
+/// action, run or checked, if it is: in an Isolated VM, on an Agent-Managed
+/// server or in a cloud sandbox, itself or through the thread it helps
+/// (`SqliteStore::thread_kept_with_helped`), or run over a sandbox's link now
+/// (`in_sandbox`, [`runs_in_sandbox`]: what runs it, whatever its row says).
+fn contained(store: &pill_record::SqliteStore, row: &pill_proto::Thread, in_sandbox: bool) -> Result<Option<&'static str>, pill_record::StoreError> {
+    if crate::file_write::runs_in_vm(store, row)? {
+        return Ok(Some(VM_RUN));
+    }
+    Ok((in_sandbox || store.thread_kept_with_helped(row)?.is_some()).then_some(CONTAINED_RUN))
+}
+
+/// Whether `thread` runs in a cloud sandbox as its link says now, whatever
+/// its row says: another thread's it helps in
+/// ([`crate::sandbox_links::SandboxLinks::helps_in_sandbox`]), or its own,
+/// connected and what runs it. Never by a sandbox merely kept for it, asleep
+/// or left for a machine that has run it since.
+fn runs_in_sandbox(way: Option<&crate::way_in::WayIn>, thread: &pill_proto::ThreadId) -> bool {
+    let Some(way) = way else { return false };
+    let Some(links) = way.places.sandbox_links.get() else { return false };
+    let own = || links.live(thread).is_some_and(|link| way.transcripts.view(thread).and_then(|view| view.runner()) == Some(link));
+    links.helps_in_sandbox(thread) || own()
+}
+
 /// Whether `thread` may ask for a View's action run
 /// (`sidebar_page.action_run`): never one that only reads, itself or
-/// through the helper it is, nor one in an Isolated VM. A thread the record
-/// does not have runs none.
-pub(crate) async fn thread_may_run(record: &Record, thread: &pill_proto::ThreadId) -> Result<(), String> {
-    let id = thread.clone();
+/// through the helper it is, nor one kept off the owner's machines
+/// ([`contained`]). A thread the record does not have runs none.
+pub(crate) async fn thread_may_run(record: &Record, way: Option<&crate::way_in::WayIn>, thread: &pill_proto::ThreadId) -> Result<(), String> {
+    let (id, in_sandbox) = (thread.clone(), runs_in_sandbox(way, thread));
     let refused = record
         .read(move |store| match store.find::<pill_proto::Thread>(id.as_str())? {
             Some(row) if crate::runner::reads_only_of(store, &row)? => Ok(Some(READS_ONLY_RUN)),
-            Some(row) if crate::file_write::runs_in_vm(store, &row)? => Ok(Some(VM_RUN)),
-            Some(_) => Ok(None),
-            None => Ok(Some("a thread the record does not have runs no View's action")),
+            Some(row) => contained(store, &row, in_sandbox),
+            None => Ok(Some(NO_THREAD_RUN)),
+        })
+        .await
+        .map_err(|err| err.to_string())?;
+    refused.map_or(Ok(()), |why| Err(why.into()))
+}
+
+/// Whether `actor` may have a View's actions checked
+/// (`sidebar_page.action_preflight`), which resolves an approved one's
+/// interpreter and dependencies on its machine: held as a run is
+/// ([`contained`]), save that a thread that only reads may. The member and
+/// the hub always.
+pub(crate) async fn may_preflight(record: &Record, way: Option<&crate::way_in::WayIn>, actor: &Actor) -> Result<(), String> {
+    let Actor::Thread { thread } = actor else { return Ok(()) };
+    let (id, in_sandbox) = (thread.clone(), runs_in_sandbox(way, thread));
+    let refused = record
+        .read(move |store| match store.find::<pill_proto::Thread>(id.as_str())? {
+            Some(row) => contained(store, &row, in_sandbox),
+            None => Ok(Some(NO_THREAD_RUN)),
         })
         .await
         .map_err(|err| err.to_string())?;
@@ -2421,7 +2470,7 @@ mod tests {
 
         // Approved as the owner published it: it runs, noted as the
         // thread's run, for no member.
-        thread_may_run(&s.record, &builder).await.unwrap();
+        thread_may_run(&s.record, None, &builder).await.unwrap();
         let ran = s.actions.run(&s.page, "prs", json!({}), Asker::Thread(builder.clone()), &Machines::Any).await.unwrap();
         assert_eq!(ran["state"], "fresh", "{ran}");
         assert_eq!(s.link.calls(), 1);
@@ -2446,7 +2495,7 @@ mod tests {
         let reviewer = Command::RoleCreate(serde_json::from_value(json!({ "scope": { "kind": "project", "project": project }, "name": "reviewer", "reads_only": true })).unwrap());
         let reviewer: pill_proto::RoleId = created(&s.record.apply(Envelope::new("reviewer", member.clone(), reviewer)).await.unwrap().output).parse().unwrap();
         let reader = thread_made(&s, "reader", Actor::Thread { thread: builder.clone() }, json!({ "title": "Review", "project": project, "role": reviewer })).await;
-        assert_eq!(thread_may_run(&s.record, &reader).await.unwrap_err(), READS_ONLY_RUN);
+        assert_eq!(thread_may_run(&s.record, None, &reader).await.unwrap_err(), READS_ONLY_RUN);
 
         // Republished by another: its closure not approved, refused.
         republish_as_another(&s, |a| a.timeout_ms = Some(31_000)).await;

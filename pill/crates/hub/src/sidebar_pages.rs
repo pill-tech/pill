@@ -744,7 +744,7 @@ pub async fn read(record: &Record, with: &ReadWith<'_>, actor: &Actor, name: &st
             let asker = match actor {
                 Actor::Member { member } => crate::sidebar_page_actions::Asker::Member(member.clone()),
                 Actor::Thread { thread } => {
-                    crate::sidebar_page_actions::thread_may_run(record, thread).await?;
+                    crate::sidebar_page_actions::thread_may_run(record, with.way, thread).await?;
                     crate::sidebar_page_actions::Asker::Thread(thread.clone())
                 }
                 _ => return Err("a page's action is run by the member viewing it or a thread that sees it: check it with `sidebar_page_action_preflight`".into()),
@@ -759,7 +759,7 @@ pub async fn read(record: &Record, with: &ReadWith<'_>, actor: &Actor, name: &st
             let asked: pill_proto::SidebarPageActionPreflightArgs = crate::tool_args::from_args(args).map_err(shaped(name))?;
             // An approved action's check resolves its interpreter and its
             // dependencies on its machine.
-            crate::reads::held_from_vm(record, actor, name).await?;
+            crate::sidebar_page_actions::may_preflight(record, with.way, actor).await?;
             let way = with.way.ok_or("a page's actions are checked on the hub")?;
             let actions = way.page_actions.get().ok_or("this hub runs no page's actions")?;
             // A page the caller sees, as `sidebar_page.read` holds it.

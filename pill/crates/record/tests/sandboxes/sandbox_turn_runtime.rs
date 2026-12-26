@@ -98,7 +98,7 @@ impl Lab {
     /// (neither) in a sandbox of `provider`.
     fn started(&mut self, thread: &ThreadId, node: Option<NodeId>, place: Option<PlaceId>, provider: Option<&SandboxProviderId>) {
         let turn = self.row(thread).turn.expect("a turn, running");
-        let start = TurnStart { thread: thread.clone(), turn, node, harness: None, model: None, after: None, place, message: None, sandbox_provider: provider.cloned(), sandbox_workspace: None };
+        let start = TurnStart { thread: thread.clone(), turn, node, harness: None, model: None, after: None, place, message: None, sandbox_provider: provider.cloned(), sandbox_workspace: None, in_vm: false };
         self.w.hub(Command::HubTurnStarted(start)).unwrap();
     }
 
@@ -434,7 +434,7 @@ fn a_turn_a_machine_began_ends_a_threads_sandbox_binding() {
     let row = lab.row(&t);
     assert_eq!((row.node.clone(), row.sandbox_provider.clone()), (None, Some(cloud.clone())), "the premise: it lives in its sandbox: {row:?}");
 
-    let began = lab.w.hub(Command::HubTurnBegun(TurnBegun { thread: t.clone(), person_waiting: false, node: Some(studio.clone()), sandbox_provider: None, sandbox_workspace: None })).expect("asked");
+    let began = lab.w.hub(Command::HubTurnBegun(TurnBegun { thread: t.clone(), person_waiting: false, node: Some(studio.clone()), sandbox_provider: None, sandbox_workspace: None, in_vm: false })).expect("asked");
     assert_eq!(began.output, Output::Started, "the Studio's own turn is let in");
     let row = lab.row(&t);
     assert_eq!((row.state, row.node.clone(), row.sandbox_provider.clone()), (ThreadState::Running, Some(studio), None), "on the Studio, in no sandbox: {row:?}");
@@ -449,7 +449,7 @@ const WORKSPACE_THERE: &str = "/srv/sandbox/workspace";
 /// the record does not know), as the hub sends it.
 fn begun_in(thread: &ThreadId, provider: Option<&SandboxProviderId>, workspace: Option<&str>) -> Command {
     let link = NodeId::from_ulid(ulid::Ulid::new());
-    Command::HubTurnBegun(TurnBegun { thread: thread.clone(), person_waiting: false, node: Some(link), sandbox_provider: provider.cloned(), sandbox_workspace: workspace.map(str::to_owned) })
+    Command::HubTurnBegun(TurnBegun { thread: thread.clone(), person_waiting: false, node: Some(link), sandbox_provider: provider.cloned(), sandbox_workspace: workspace.map(str::to_owned), in_vm: false })
 }
 
 /// Its harness holds background work, or none, as the hub tells it over the
@@ -536,9 +536,10 @@ fn a_turn_a_machine_began_is_in_no_sandbox_the_command_names() {
     let cloud = lab.cloud.clone();
     let studio: NodeId = made(&lab.w.ok(lab.w.member(), Command::NodePair(NodePair { id: None, name: "Studio".into(), public_key: format!("sha256:{}", "0e".repeat(32)) })));
     let t = lab.thread(None, "On the Studio", None);
-    lab.w.hub(Command::HubTurnBegun(TurnBegun { thread: t.clone(), person_waiting: false, node: Some(studio.clone()), sandbox_provider: Some(cloud), sandbox_workspace: Some(WORKSPACE_THERE.into()) })).unwrap();
+    lab.w.hub(Command::HubTurnBegun(TurnBegun { thread: t.clone(), person_waiting: false, node: Some(studio.clone()), sandbox_provider: Some(cloud), sandbox_workspace: Some(WORKSPACE_THERE.into()), in_vm: false })).unwrap();
     let row = lab.row(&t);
     assert_eq!((placed(&row), row.node.clone(), row.sandbox_provider.clone()), (NOWHERE, Some(studio.clone()), None), "{row:?}");
+    assert_eq!(row.turn_off_machines, None, "never said to run on no machine");
     assert_eq!(lab.runtime(&t), Some(EffectiveRuntime::Node { node: studio }));
 }
 

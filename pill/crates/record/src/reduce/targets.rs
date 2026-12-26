@@ -569,22 +569,43 @@ pub(crate) fn own_target_kept(ctx: &Ctx, thread: &Thread, was: &ExecTarget, stil
     Ok(then < super::containment::target_kept(ctx, was)? || fallback.as_ref().is_some_and(still_on))
 }
 
-/// Where a thread runs isolated now, if it does.
+/// Where a thread runs isolated now, if it does: the Isolated VM it is in
+/// ([`vm_of`]), else where it is set to run.
 pub(crate) fn isolated_target(ctx: &Ctx, thread: &Thread) -> R<Option<ExecTarget>> {
-    Ok(placed_target(ctx, thread)?.filter(isolating))
+    match vm_of(ctx, thread)? {
+        Some(vm) => Ok(Some(vm)),
+        None => Ok(placed_target(ctx, thread)?.filter(isolating)),
+    }
+}
+
+/// The Isolated VM a thread is in, as the target that names it: the one the
+/// turn running now was placed in (`Thread::turn_in_vm`), on the machine it
+/// runs on, whatever the thread was set to run on since; else the one it is
+/// set to run in. In step with [`in_isolated_vm`]: a turn in a VM whose
+/// machine is not known is refused, never read as outside one.
+fn vm_of(ctx: &Ctx, thread: &Thread) -> R<Option<ExecTarget>> {
+    let set = placed_target(ctx, thread)?.filter(is_vm_target);
+    match &thread.node {
+        _ if !thread.turn_in_vm => Ok(set),
+        Some(node) => Ok(Some(ExecTarget::Vm { node: node.clone() })),
+        None if set.is_some() => Ok(set),
+        None => not_allowed(VM_CONFINED),
+    }
 }
 
 /// What a thread inside an Isolated VM is told when it asks to run, or
 /// start a thread or a task, anywhere else.
 pub(crate) use pill_proto::targets::VM_CONFINED;
 
-/// Whether a thread runs in a node's Isolated VM now (its own target, else
-/// its role's, its project's or the workspace's, `vm:<node>`): it never
-/// moves out of it, nor starts a thread or a task that runs anywhere else.
-/// Read as the hub places it ([`placed_in_vm`]): a contact's conversation by
-/// its contact's pin alone.
+/// Whether a thread runs in a node's Isolated VM now: the turn running now
+/// was placed in one (`Thread::turn_in_vm`, to that turn's end, whatever its
+/// target became since), or it is set to (its own target, else its role's,
+/// its project's or the workspace's, `vm:<node>`): it never moves out of it,
+/// nor starts a thread or a task that runs anywhere else. The latter read as
+/// the hub places it ([`placed_in_vm`]): a contact's conversation by its
+/// contact's pin alone.
 pub(crate) fn in_isolated_vm(ctx: &Ctx, thread: &Thread) -> R<bool> {
-    placed_in_vm(ctx, thread)
+    Ok(thread.turn_in_vm || placed_in_vm(ctx, thread)?)
 }
 
 /// Whether a project's threads in `role` run in a node's Isolated VM (the
@@ -620,14 +641,14 @@ pub(crate) fn actor_in_isolated_vm(ctx: &Ctx) -> R<bool> {
     Ok(actor_vm(ctx)?.is_some())
 }
 
-/// The Isolated VM the caller runs in, when it is a thread inside one: the
+/// The Isolated VM the caller runs in ([`vm_of`]), when it is a thread inside one: the
 /// work it files, hands on, dispatches or moves is held to an Isolated VM
 /// ([`confine_work`], [`work_held_to_vm`]). A calling thread the record does
 /// not have is refused as not there.
 pub(crate) fn actor_vm(ctx: &Ctx) -> R<Option<ExecTarget>> {
     let Actor::Thread { thread } = &ctx.actor else { return Ok(None) };
     let by: Thread = ctx.need(thread.as_str())?;
-    Ok(placed_target(ctx, &by)?.filter(is_vm_target))
+    vm_of(ctx, &by)
 }
 
 /// Whether a task's one-off `target`, moved with it into `project`, still
@@ -959,7 +980,7 @@ pub(crate) fn for_started(ctx: &Ctx, starter: &Thread, project: Option<&ProjectI
             },
         };
     }
-    let Some(theirs) = effective_target(ctx, starter)?.filter(is_vm_target) else {
+    let Some(theirs) = vm_of(ctx, starter)? else {
         return Ok(named.cloned());
     };
     match named {

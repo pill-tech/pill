@@ -3736,7 +3736,7 @@ mod tests {
         let hub = |store: &mut SqliteStore, n: &str, command: Command| store.apply(&Envelope::new(format!("h{n}"), Actor::Hub, command), now).unwrap();
         hub(&mut store, "1", Command::HubTurnWanted(TurnWanted { thread: worker.clone(), person_waiting: false, move_up_only_if_queued: false }));
         let turn = store.find::<Thread>(worker.as_str()).unwrap().unwrap().turn.unwrap();
-        hub(&mut store, "2", Command::HubTurnStarted(TurnStart { thread: worker.clone(), turn, node: Some(mac.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None }));
+        hub(&mut store, "2", Command::HubTurnStarted(TurnStart { thread: worker.clone(), turn, node: Some(mac.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false }));
         assert_eq!(store.find::<Thread>(worker.as_str()).unwrap().unwrap().node, Some(mac));
         assert_eq!(listed(&store, as_thread(&worker)).unwrap(), "Rack");
 
@@ -4297,7 +4297,7 @@ mod tests {
         let hub = |store: &mut SqliteStore, n: &str, command: Command| store.apply(&Envelope::new(format!("h{n}"), Actor::Hub, command), now).unwrap();
         hub(&mut store, "1", Command::HubTurnWanted(TurnWanted { thread: owner.clone(), person_waiting: false, move_up_only_if_queued: false }));
         let turn = store.find::<Thread>(owner.as_str()).unwrap().unwrap().turn.unwrap();
-        hub(&mut store, "2", Command::HubTurnStarted(TurnStart { thread: owner.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None }));
+        hub(&mut store, "2", Command::HubTurnStarted(TurnStart { thread: owner.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false }));
         assert_eq!(store.find::<Thread>(owner.as_str()).unwrap().unwrap().state, pill_proto::ThreadState::Running);
         let why = refusal(&store, as_thread(&hive), now).expect("the Hive is refused while its keeper works");
         assert!(why.contains(owner.as_str()) && why.contains("working now") && why.contains("thread_ask_peer"), "{why}");
@@ -4927,7 +4927,7 @@ mod tests {
         // Its thread at work: not its Hive's to destroy meanwhile.
         hub(&mut store, Command::HubTurnWanted(TurnWanted { thread: owner.clone(), person_waiting: false, move_up_only_if_queued: false }));
         let turn = store.find::<Thread>(owner.as_str()).unwrap().unwrap().turn.unwrap();
-        hub(&mut store, Command::HubTurnStarted(TurnStart { thread: owner.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None }));
+        hub(&mut store, Command::HubTurnStarted(TurnStart { thread: owner.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false }));
         assert!(matches!(plain(&store, &as_thread(&web_hive), &labelled), Some(Refused::Why(why)) if why.contains(owner.as_str()) && why.contains("working now")));
         for actor in [&me, &as_thread(&owner)] {
             assert_eq!(plain(&store, actor, &labelled), None, "{actor:?}");

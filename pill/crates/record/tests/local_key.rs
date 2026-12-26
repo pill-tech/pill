@@ -295,7 +295,7 @@ fn machines(w: &mut World) -> (NodeId, NodeId) {
 fn lives_on(w: &mut World, thread: &ThreadId, on: &NodeId) {
     runs(w, thread);
     let turn = row(w, thread).turn.unwrap();
-    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: Some(on.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: Some(on.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
     w.hub(Command::HubTurnEnded(OnThread { thread: thread.clone() })).unwrap();
     assert_eq!(row(w, thread).node.as_ref(), Some(on));
 }

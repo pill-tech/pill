@@ -2821,7 +2821,7 @@ fn sandbox_thread(w: &mut World, project: &ProjectId, cloud: &SandboxProviderId)
     let thread = w.thread(Some(project), "Shoot it");
     w.hub(Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
     let turn = w.store.find::<Thread>(thread.as_str()).unwrap().unwrap().turn.expect("a turn, running");
-    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: None, sandbox_provider: Some(cloud.clone()), sandbox_workspace: None })).unwrap();
+    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: None, sandbox_provider: Some(cloud.clone()), sandbox_workspace: None, in_vm: false })).unwrap();
     let row = w.store.find::<Thread>(thread.as_str()).unwrap().unwrap();
     assert!(row.turn_in_sandbox && row.node.is_none(), "the premise: its turn runs in a cloud sandbox");
     thread

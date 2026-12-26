@@ -105,7 +105,7 @@ impl Bench {
     fn started(&mut self, thread: &ThreadId, node: Option<NodeId>, workspace: Option<&str>) {
         let turn = self.row(thread).turn.expect("a turn, running");
         let sandbox_provider = node.is_none().then(|| self.runs.clone());
-        let start = TurnStart { thread: thread.clone(), turn, node, harness: None, model: None, after: None, place: None, message: None, sandbox_provider, sandbox_workspace: workspace.map(str::to_owned) };
+        let start = TurnStart { thread: thread.clone(), turn, node, harness: None, model: None, after: None, place: None, message: None, sandbox_provider, sandbox_workspace: workspace.map(str::to_owned), in_vm: false };
         self.w.hub(Command::HubTurnStarted(start)).unwrap();
     }
 

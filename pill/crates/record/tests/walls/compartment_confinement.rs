@@ -277,7 +277,7 @@ fn off_a_thread_on_the_machine_goes_on_there() {
         w.ok(w.member(), pin(thread, &place));
         w.hub(Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
         let turn = row(&w, thread).turn.expect("a turn");
-        w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: Some(node.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None })).unwrap();
+        w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: Some(node.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
     }
     turned(&mut w, &mac, false);
     w.ok(World::agent(&here), create("Beside it", Some(on(&mac))));

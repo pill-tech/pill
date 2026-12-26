@@ -491,7 +491,7 @@ fn run_a_turn(w: &mut World, thread: &ThreadId, node: Option<NodeId>) {
     w.hub(Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: true, move_up_only_if_queued: false })).unwrap();
     let row = thread_row(w, thread);
     let turn = row.turn.clone().unwrap_or_else(|| panic!("a turn is let in: {row:?}"));
-    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node, harness: row.harness.clone(), model: row.model.clone(), after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node, harness: row.harness.clone(), model: row.model.clone(), after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
     w.hub(Command::HubTurnEnded(OnThread { thread: thread.clone() })).unwrap();
 }
 

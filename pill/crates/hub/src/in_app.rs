@@ -807,7 +807,7 @@ mod tests {
         let assistant = chat.thread().id;
         chat.apply(Actor::Hub, Command::HubTurnWanted(TurnWanted { thread: assistant.clone(), person_waiting: false, move_up_only_if_queued: false }));
         let turn = chat.thread().turn.expect("a turn, running");
-        chat.apply(Actor::Hub, Command::HubTurnStarted(TurnStart { thread: assistant, turn, node: None, harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None }));
+        chat.apply(Actor::Hub, Command::HubTurnStarted(TurnStart { thread: assistant, turn, node: None, harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false }));
         assert_eq!(chat.thread().state, ThreadState::Running);
         assert_eq!(chat.feed()["typing"], true, "the member's newest is unanswered");
         // A routine's brief lands while the turn still runs.

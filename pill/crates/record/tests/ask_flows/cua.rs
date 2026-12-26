@@ -166,7 +166,7 @@ fn restart_release_and_stop_are_asked_of_the_node() {
     w.ok(w.member(), Command::ThreadPinPlace(ThreadPinPlace { thread: thread.clone(), place: Some(place) }));
     w.hub(Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
     let turn = w.store.find::<Thread>(thread.as_str()).unwrap().unwrap().turn.expect("a turn");
-    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: Some(mac.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: Some(mac.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
     let stopped = w.ok(w.member(), Command::ThreadCuaStop(ThreadCuaStop { thread: thread.clone(), node: None, resolved_nodes: vec![] }));
     let asked = events_of(&stopped.events, EventKind::NodeCuaAsked);
     assert_eq!(asked[0].row.id, mac.as_str());

@@ -139,7 +139,7 @@ impl Lab {
     fn placed(&mut self, thread: &ThreadId, node: Option<&NodeId>) -> Result<Applied, Rejected> {
         let turn = self.row(thread).turn.expect("a turn, running");
         let sandbox_provider = node.is_none().then(|| self.cloud.clone());
-        self.w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: node.cloned(), harness: None, model: None, after: None, place: None, message: None, sandbox_provider, sandbox_workspace: None }))
+        self.w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: node.cloned(), harness: None, model: None, after: None, place: None, message: None, sandbox_provider, sandbox_workspace: None, in_vm: false }))
     }
 
     fn ends(&mut self, thread: &ThreadId) {
@@ -362,7 +362,7 @@ fn a_turn_a_pool_sandbox_began_is_let_in_at_no_place() {
     let sent = lab.sent_to("Sent there", in_pool);
     let elsewhere = lab.sent_to("Sent to Cloud", in_cloud);
     lab.fill_the_mac();
-    let begun = |thread: &ThreadId| Command::HubTurnBegun(TurnBegun { thread: thread.clone(), person_waiting: false, node: Some(pool_node.clone()), sandbox_provider: None, sandbox_workspace: None });
+    let begun = |thread: &ThreadId| Command::HubTurnBegun(TurnBegun { thread: thread.clone(), person_waiting: false, node: Some(pool_node.clone()), sandbox_provider: None, sandbox_workspace: None, in_vm: false });
     for thread in [&lives, &sent] {
         assert_eq!(lab.w.hub(begun(thread)).unwrap().output, Output::Started);
         let row = lab.row(thread);
@@ -812,7 +812,7 @@ fn a_turn_begun_in_its_own_sandbox_lets_go_of_the_machine_it_was_at() {
     let in_cloud = lab.in_cloud();
     let thread = lab.was_at_the_mac("Begins by itself", false);
     lab.target(&thread, Some(in_cloud));
-    let begun = lab.w.hub(Command::HubTurnBegun(TurnBegun { thread: thread.clone(), person_waiting: false, node: None, sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    let begun = lab.w.hub(Command::HubTurnBegun(TurnBegun { thread: thread.clone(), person_waiting: false, node: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
     assert_eq!(begun.output, Output::Started);
     let row = lab.row(&thread);
     assert_eq!((row.state, row.node.as_ref(), row.place.as_ref()), (ThreadState::Running, None, None), "{row:?}");

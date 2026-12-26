@@ -30,7 +30,7 @@ use crate::ctx::{Ctx, R};
 /// How a thread is kept off the bare machine, the least strictly first (and
 /// `None`, on the machine itself, before either).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Kept {
+pub enum Kept {
     /// In a cloud sandbox.
     Sandbox,
     /// In a node's Isolated VM, or on an Agent-Managed server.
@@ -72,15 +72,79 @@ pub(crate) fn target_kept(ctx: &Ctx, target: &ExecTarget) -> R<Option<Kept>> {
     }
 }
 
-/// How `row` is kept off the bare machine now, if it is: the more strictly
-/// of where its next turn runs ([`placed`]) and where it still lives, when
-/// what named that changed since.
+/// How `row` is kept off the bare machine now, if it is: the most strictly
+/// of where its next turn runs ([`placed`]), where the turn running now was
+/// placed, and where it still lives, when what named those changed since.
+/// Any one of what a row says of a sandbox is enough: a row written before
+/// `Thread::sandbox_provider` was kept says only that its turn is in one.
 pub(crate) fn kept(ctx: &Ctx, row: &Thread) -> R<Option<Kept>> {
+    let in_vm = row.turn_in_vm.then_some(Kept::Vm);
     let lives_in = match &row.node {
         Some(node) => node_kept(ctx, node)?,
-        None => row.sandbox_provider.as_ref().map(|_| Kept::Sandbox),
+        None => None,
     };
-    Ok(placed(ctx, row)?.max(lives_in))
+    let in_sandbox = row.turn_in_sandbox || row.sandbox_provider.is_some() || row.turn_sandbox_provider.is_some() || runs_off_machines(row);
+    Ok(placed(ctx, row)?.max(in_vm).max(lives_in).max(in_sandbox.then_some(Kept::Sandbox)))
+}
+
+/// Whether the hub said `row`'s turn runs on no machine
+/// (`Thread::turn_off_machines`), and that turn is still at work
+/// ([`at_work`]). So it is in a cloud sandbox, whatever machine or place the
+/// row names or its target became since. Only what the hub said: a turn it
+/// has said nothing of (its message handed on already, or a helper's its
+/// harness runs beside its parent) names no node either, and may be on a
+/// machine.
+pub(crate) fn runs_off_machines(row: &Thread) -> bool {
+    row.turn_off_machines.as_ref().is_some_and(|said| at_work(row, said))
+}
+
+/// Whether `turn` of `row` is the one running now, or the one just over whose
+/// harness still works where it ran (`Thread::holds_work`), as `ctx.rs` keeps
+/// where a turn was placed.
+fn at_work(row: &Thread, turn: &TurnId) -> bool {
+    let works_on = row.holds_work && !matches!(row.state, ThreadState::Archived | ThreadState::Asleep);
+    row.turn.as_ref() == Some(turn) || (works_on && row.last_turn.as_ref().is_some_and(|last| &last.turn == turn))
+}
+
+/// Whether the hub itself placed `row`'s turn on the node its row names
+/// (`Thread::turn_node`). Else a helper's is wherever its parent's harness
+/// runs it, and `Thread::node` may be from a turn before, or a machine it is
+/// in an Isolated VM of.
+pub(crate) fn placed_on_its_node(row: &Thread) -> bool {
+    row.node.is_some() && row.turn_node == row.node
+}
+
+/// [`kept`], and for a helper, at least as strictly as the threads it helps,
+/// up to one the hub placed on its own node ([`placed_on_its_node`]): any
+/// other runs where its parent's harness does, whatever its row or its
+/// role's target says. Nor is the hub's word enough while the very turn a
+/// helper was asked for in (`helper_of_turn`) is at work ([`at_work`]) in an
+/// Isolated VM: its row then names only that VM's host.
+///
+/// For what a kept thread may never do on a machine outside: run or check a
+/// View's action, or approve one it publishes (`sidebar_page::publisher_owns`).
+/// What the member's word does from a helper is weighed by its own row and
+/// its job's machine ([`touched`]). Fails closed, as the strictest: a thread
+/// helped that is not there, or more of them than [`HELPER_WALK_LIMIT`] (a
+/// cycle).
+pub(crate) fn kept_with_helped(ctx: &Ctx, row: &Thread) -> R<Option<Kept>> {
+    let mut most = kept(ctx, row)?;
+    let mut at = row.clone();
+    for _ in 0..HELPER_WALK_LIMIT {
+        let placed = placed_on_its_node(&at);
+        let Some(up) = helped(&at) else { return Ok(most) };
+        let up = match ctx.get::<Thread>(up.as_str())? {
+            Some(up) => up,
+            None if placed => return Ok(most),
+            None => return Ok(Some(Kept::Vm)),
+        };
+        if placed && !(up.turn_in_vm && at.helper_of_turn.as_ref().is_some_and(|turn| at_work(&up, turn))) {
+            return Ok(most);
+        }
+        most = most.max(kept(ctx, &up)?);
+        at = up;
+    }
+    Ok(if helped(&at).is_some() && !placed_on_its_node(&at) { Some(Kept::Vm) } else { most })
 }
 
 /// How `row` is kept by where its next turn runs alone
@@ -855,7 +919,10 @@ fn home(ctx: &Ctx, row: &Thread) -> R<Vec<Machines>> {
 /// no place (`run::helper_wanted`). It may be on any machine there is: one
 /// kept from its work since it started there runs it still.
 fn now_on(ctx: &Ctx, row: &Thread, placed_next: bool) -> R<Vec<Machines>> {
-    if super::targets::in_isolated_vm(ctx, row)? {
+    // By where it is set to run alone, as `job::checked` refuses such a job:
+    // a turn still in a VM its thread was moved out of is weighed by the
+    // machine its row names, never taken to touch none.
+    if super::targets::placed_in_vm(ctx, row)? {
         return Ok(Vec::new());
     }
     if let Some(node) = &row.node {

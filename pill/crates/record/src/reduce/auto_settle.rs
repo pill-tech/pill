@@ -718,6 +718,9 @@ pub(crate) fn holds_work(ctx: &mut Ctx, a: &ThreadHoldsWork) -> R<Output> {
     }
     if let Some(placed) = placed {
         row.turn_in_sandbox = true;
+        // It lives there too, as a turn placed there does
+        // (`SandboxPlaced::write`), once that work is over.
+        row.sandbox_provider = row.sandbox_provider.take().or_else(|| placed.provider.clone());
         row.turn_sandbox_provider = placed.provider;
         row.turn_sandbox_workspace = placed.workspace;
     }

@@ -51,7 +51,7 @@ fn provider(w: &mut World, name: &str) -> SandboxProviderId {
 fn turn(w: &mut World, thread: &ThreadId, node: Option<&NodeId>, place: Option<&PlaceId>, cloud: Option<&SandboxProviderId>) {
     w.hub(Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
     let turn = thread_row(w, thread).turn.unwrap();
-    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn: turn.clone(), node: node.cloned(), harness: None, model: None, after: None, place: place.cloned(), message: None, sandbox_provider: cloud.cloned(), sandbox_workspace: None })).unwrap();
+    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn: turn.clone(), node: node.cloned(), harness: None, model: None, after: None, place: place.cloned(), message: None, sandbox_provider: cloud.cloned(), sandbox_workspace: None, in_vm: false })).unwrap();
     w.hub(Command::HubTurnEnd(TurnEnd { thread: thread.clone(), turn: Some(turn), how: HowEnded::Completed, reason: None })).unwrap();
 }
 

@@ -62,7 +62,7 @@ fn note(w: &World, thread: &ThreadId) -> Option<String> {
 fn run_turn(w: &mut World, thread: &ThreadId) -> TurnId {
     w.hub(Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
     let turn = row(w, thread).turn.expect("a turn is wanted");
-    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn: turn.clone(), node: None, harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None }))
+    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn: turn.clone(), node: None, harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false }))
         .unwrap();
     turn
 }

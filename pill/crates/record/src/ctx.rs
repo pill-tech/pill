@@ -313,6 +313,7 @@ stored!(
         let works_on = row.holds_work && !matches!(row.state, ThreadState::Archived | ThreadState::Asleep);
         if !works_on && (row.state != ThreadState::Running || row.running_since.is_none()) {
             row.turn_in_sandbox = false;
+            row.turn_in_vm = false;
             row.turn_sandbox_provider = None;
             row.turn_sandbox_workspace = None;
         }

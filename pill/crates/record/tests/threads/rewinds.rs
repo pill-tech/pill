@@ -57,6 +57,7 @@ fn started(thread: &ThreadId, turn: &TurnId, after: u64, message: Option<&str>) 
         message: message.map(str::to_owned),
         sandbox_provider: None,
         sandbox_workspace: None,
+        in_vm: false,
     })
 }
 

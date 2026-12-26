@@ -873,6 +873,7 @@ fn a_two_hour_claim_survives_a_session_rotation_and_renews_for_four_hours() {
             message: None,
             sandbox_provider: None,
             sandbox_workspace: None,
+            in_vm: false,
         }))
         .unwrap();
         w.pass(MINUTE);

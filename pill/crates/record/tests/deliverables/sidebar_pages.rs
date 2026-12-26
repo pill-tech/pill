@@ -735,7 +735,7 @@ fn cloud(w: &mut World) -> SandboxProviderId {
 fn turn_on(w: &mut World, thread: &ThreadId, node: Option<&NodeId>, sandbox: Option<&SandboxProviderId>) {
     w.hub(Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: true, move_up_only_if_queued: false })).unwrap();
     let turn = w.store.find::<Thread>(thread.as_str()).unwrap().unwrap().turn.expect("a turn");
-    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: node.cloned(), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: sandbox.cloned(), sandbox_workspace: None })).unwrap();
+    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: node.cloned(), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: sandbox.cloned(), sandbox_workspace: None, in_vm: false })).unwrap();
 }
 
 /// Nor does a thread in a cloud sandbox, whether or not the machine takes
@@ -911,6 +911,25 @@ fn a_thread_on_a_sandboxs_node_stays_there_whatever_its_project_is_set_to() {
         assert_eq!((row.target, row.node.as_ref()), (None, Some(&boxed)), "the premise");
         assert_eq!(approved_on(&mut w, &launch, &thread, &[&boxed, &machine], &mut closure), [own, false], "{target:?}");
     }
+    // Nor while a turn of it is said to run in an Isolated VM, whatever it is
+    // set to: the same turn said outside one, it is there again.
+    let turn = thread_row(&w, &thread).turn.expect("a turn");
+    for in_vm in [true, false] {
+        w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn: turn.clone(), node: Some(boxed.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm })).unwrap();
+        assert_eq!(approved_on(&mut w, &launch, &thread, &[&boxed, &machine], &mut closure), [!in_vm, false], "in a VM: {in_vm}");
+    }
+    // The hub says its turn runs in a cloud sandbox of its own, which nothing
+    // it is set to allows now: its row names the node still, and it is not
+    // there; nor is a helper its harness runs.
+    w.ok(owner, Command::ProjectSetTarget(ProjectSetTarget { project: launch.clone(), target: None }));
+    let helper = helper_runs(&mut w, &thread, None, None);
+    assert_eq!(approved_on(&mut w, &launch, &helper, &[&boxed, &machine], &mut closure), [true, false], "the premise: a helper beside it");
+    turn_on(&mut w, &thread, None, Some(&provider));
+    let row = thread_row(&w, &thread);
+    assert!(row.node.as_ref() == Some(&boxed) && row.turn_off_machines.is_some(), "the premise: {row:?}");
+    for of in [&thread, &helper] {
+        assert_eq!(approved_on(&mut w, &launch, of, &[&boxed, &machine], &mut closure), [false; 2], "{of}");
+    }
 }
 
 fn thread_row(w: &World, thread: &ThreadId) -> Thread {
@@ -938,7 +957,7 @@ fn waits_on(w: &mut World, parent: &ThreadId, helper: &ThreadId) {
 /// link, as it does of a helper a sandbox's harness runs.
 fn said_on_link(w: &mut World, thread: &ThreadId, provider: &SandboxProviderId) {
     let turn = thread_row(w, thread).turn.expect("a turn");
-    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: None, sandbox_provider: Some(provider.clone()), sandbox_workspace: None })).unwrap();
+    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: None, sandbox_provider: Some(provider.clone()), sandbox_workspace: None, in_vm: false })).unwrap();
 }
 
 fn place_of(w: &World, node: &NodeId) -> PlaceId {
@@ -1100,7 +1119,7 @@ fn a_helpers_turn_the_hub_put_on_the_machine_says_nothing_of_the_next() {
             turn_ends(&mut w, &helper);
             w.hub(match next {
                 "a turn not said of" => Command::HubTurnWanted(TurnWanted { thread: helper.clone(), person_waiting: true, move_up_only_if_queued: false }),
-                _ => Command::HubTurnBegun(TurnBegun { thread: helper.clone(), person_waiting: false, node: Some(machine.clone()), sandbox_provider: None, sandbox_workspace: None }),
+                _ => Command::HubTurnBegun(TurnBegun { thread: helper.clone(), person_waiting: false, node: Some(machine.clone()), sandbox_provider: None, sandbox_workspace: None, in_vm: false }),
             })
             .unwrap();
         }

@@ -258,7 +258,7 @@ fn a_paused_node_takes_no_new_turn_and_one_turned_off_cuts_its_turns() {
 
     // It runs there: turned off, the turn is cut.
     let turn = thread_row(&w, &thread).turn.clone().unwrap();
-    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: Some(local.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: Some(local.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
     let off = w.ok(w.member(), Command::NodeTurnOff(OnNode { node: local.clone() }));
     let set = events_of(&off.events, EventKind::NodeStateSet);
     assert_eq!(set[0].detail["running"], serde_json::json!([thread]));

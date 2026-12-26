@@ -951,6 +951,13 @@ pub(crate) struct Runner {
     /// node takes it, never before, so a turn refused where it moved is
     /// carried there again on the next try (Thread Mobility).
     pub host_sent: HashMap<ThreadId, (String, crate::transcripts::Host)>,
+    /// The threads whose last turn sent ran in a node's Isolated VM, and that
+    /// node: a turn it then begins by itself runs there too, though the thread
+    /// was set to run elsewhere since (`TurnBegun::in_vm`); one another node
+    /// begins does not. In memory: after a restart the record's own word
+    /// stands (`Thread::turn_in_vm`). Kept until a turn is sent elsewhere or
+    /// the thread is removed: one archived or parked may go on in its VM.
+    pub sent_to_vm: HashMap<ThreadId, NodeId>,
     /// The messages whose turn was refused because its node had lost the
     /// thread, and was made there again ([`Runner::remake_lost_thread`]):
     /// once each, never again for the same message.

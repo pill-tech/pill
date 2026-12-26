@@ -6575,6 +6575,21 @@ pub struct Thread {
     /// into it unasked; it never widens a folder the thread was given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_sandbox_workspace: Option<String>,
+    /// The turn running now was placed in its node's Isolated VM: said by the
+    /// hub as that turn starts (`hub.turn_started`, `hub.turn_begun`), and
+    /// gone and kept exactly as `turn_in_sandbox` is. Fixed for the turn: a
+    /// target changed while it runs takes it out of no VM, so what holds a
+    /// thread in one holds this turn to its end.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub turn_in_vm: bool,
+    /// The turn the hub said it placed on no machine and at no place
+    /// (`hub.turn_started`, `hub.turn_begun`), by its id: it runs in a cloud
+    /// sandbox even where the thread's target, changed as it was placed,
+    /// allows none, so nothing else on the row says one (`turn_in_sandbox`
+    /// stays false). Read only against the turn it names, running or, while
+    /// `holds_work`, just over; never by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_off_machines: Option<TurnId>,
     /// The node the hub said it placed the turn running now, or the last
     /// one, on (`hub.turn_started` naming it). None for a turn it placed on
     /// none, or has not said of yet, and for one its harness or its parent's

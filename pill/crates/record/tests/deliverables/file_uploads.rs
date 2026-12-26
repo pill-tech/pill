@@ -115,7 +115,7 @@ fn take_turn(w: &mut World, thread: &ThreadId) {
     let row = thread_row(w, thread);
     let turn = row.turn.clone().expect("a turn, running");
     let message = row.queued.last().map(|m| m.id.clone());
-    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message, sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message, sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
     for waiting in row.queued {
         w.hub(Command::HubQueuedSent(QueuedOne { thread: thread.clone(), message: waiting.id })).unwrap();
     }
@@ -129,7 +129,7 @@ fn running(w: &mut World, title: &str) -> ThreadId {
     assert_eq!(started.output, Output::Started);
     // The hub says the turn takes nothing queued (nothing was).
     let turn = thread_row(w, &thread).turn.expect("a turn, running");
-    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
     thread
 }
 

@@ -149,7 +149,7 @@ fn an_inherited_vm_is_a_vm_and_never_its_host() {
     let worker = lab.w.thread(Some(&lab.launch), "Inherits");
     lab.w.hub(Command::HubTurnWanted(TurnWanted { thread: worker.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
     let turn = row(&lab.w, &worker).turn.unwrap();
-    lab.w.hub(Command::HubTurnStarted(TurnStart { thread: worker.clone(), turn, node: Some(lab.mac.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    lab.w.hub(Command::HubTurnStarted(TurnStart { thread: worker.clone(), turn, node: Some(lab.mac.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
     let runs = |lab: &Lab| runtime_of(&lab.w.store, &row(&lab.w, &worker)).unwrap();
     assert_eq!(row(&lab.w, &worker).node.as_ref(), Some(&lab.mac));
     assert_eq!(runs(&lab), host(&lab), "its project runs on the machine");

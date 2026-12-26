@@ -482,7 +482,7 @@ fn a_thread_on_a_machine_is_never_isolated_by_a_sandbox_it_inherits() {
     // Its first turn on the Mac: it lives there.
     w.hub(Command::HubTurnWanted(TurnWanted { thread: talk.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
     let turn = thread_row(&w, &talk).turn.unwrap();
-    w.hub(Command::HubTurnStarted(TurnStart { thread: talk.clone(), turn, node: Some(mac.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    w.hub(Command::HubTurnStarted(TurnStart { thread: talk.clone(), turn, node: Some(mac.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
     assert_eq!(thread_row(&w, &talk).node, Some(mac.clone()));
 
     let set_project = |t: Option<ExecTarget>| Command::ProjectSetTarget(ProjectSetTarget { project: launch.clone(), target: t });
@@ -530,7 +530,7 @@ fn thread_provider(name: &str) -> Command {
 fn bind(w: &mut World, thread: &ThreadId, node: &NodeId) {
     w.hub(Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
     let turn = thread_row(w, thread).turn.unwrap();
-    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: Some(node.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: Some(node.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
     assert_eq!(thread_row(w, thread).node, Some(node.clone()));
 }
 

@@ -7406,6 +7406,11 @@ pub struct TurnBegun {
     /// [`TurnStart::sandbox_workspace`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox_workspace: Option<String>,
+    /// It began in its node's Isolated VM, as [`TurnStart::in_vm`]: the last
+    /// turn the hub sent there runs in one, and what its node begins by
+    /// itself runs beside it, whatever the thread's target became since.
+    #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "std::ops::Not::not")]
+    pub in_vm: bool,
 }
 
 /// Where a turn the record let in runs: the thread's row takes its node,
@@ -7446,6 +7451,12 @@ pub struct TurnStart {
     /// ([`crate::sandbox_workspace_ok`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox_workspace: Option<String>,
+    /// The hub placed it in its node's Isolated VM: kept for the turn
+    /// ([`crate::Thread::turn_in_vm`]), so a target changed while it runs
+    /// never has it taken for one on the machine itself. Left out when
+    /// false, so a command asked before it existed is the same command still.
+    #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "std::ops::Not::not")]
+    pub in_vm: bool,
 }
 
 /// A turn ended, and how.

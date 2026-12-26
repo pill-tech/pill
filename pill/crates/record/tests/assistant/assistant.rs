@@ -4486,7 +4486,7 @@ fn a_released_file_steers_the_turn_that_took_its_message() {
     let t = conversation(&s.w, &sara);
     s.w.hub(Command::HubTurnWanted(TurnWanted { thread: t.id.clone(), person_waiting: true, move_up_only_if_queued: false })).unwrap();
     let turn = conversation(&s.w, &sara).turn.expect("a turn, running");
-    s.w.hub(Command::HubTurnStarted(TurnStart { thread: t.id.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: Some(held.clone()), sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    s.w.hub(Command::HubTurnStarted(TurnStart { thread: t.id.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: Some(held.clone()), sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
     let cat = fetched(&s, "att_01ARZ3NDEKTSV4RRFFQ69G5FB2", "cat.jpg", "image/jpeg", AttachmentClass::Image);
     let applied = s.w.hub(Command::HubAssistantAttached(AssistantAttached { request: req, message: "m1".into(), part: 0, attachment: cat.clone() })).unwrap();
     let steered = events_of(&applied.events, EventKind::ThreadSteered);
@@ -4571,7 +4571,7 @@ fn a_released_senders_file_never_overtakes_their_waiting_message() {
     assert_eq!(conversation(&s.w, &sara).turn_message, None, "never guessed from the head");
     // The hub hands the turn the head of the queue, and says so.
     let turn = conversation(&s.w, &sara).turn.expect("a turn, running");
-    s.w.hub(Command::HubTurnStarted(TurnStart { thread: t.id.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: Some(held.clone()), sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    s.w.hub(Command::HubTurnStarted(TurnStart { thread: t.id.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: Some(held.clone()), sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
     assert_eq!(conversation(&s.w, &sara).turn_message.as_deref(), Some(held.as_str()));
     s.w.hub(Command::HubQueuedSent(QueuedOne { thread: t.id.clone(), message: held })).unwrap();
     let file = AttachmentMeta { pages: None, encrypted: false,
@@ -4617,7 +4617,7 @@ fn a_groups_message_reaction_and_edit_steer_its_running_conversation() {
     // The hub hands the turn the head of the queue, and says so.
     let running = conversation(&s.w, &crew);
     let (turn, head) = (running.turn.clone().expect("a turn, running"), running.queued.first().map(|m| m.id.clone()));
-    s.w.hub(Command::HubTurnStarted(TurnStart { thread: t.id.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: head, sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    s.w.hub(Command::HubTurnStarted(TurnStart { thread: t.id.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: head, sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
 
     let steer_of = |applied: &Applied| {
         let steered = events_of(&applied.events, EventKind::ThreadSteered);

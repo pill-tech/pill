@@ -384,8 +384,9 @@ fn is_projects_hive(store: &pill_record::SqliteStore, thread: &Thread, project: 
     Ok(store.find::<Role>(role.as_str())?.is_some_and(|role| role.project_role == Some(ProjectRole::Hive) && matches!(&role.scope, Scope::Project { project: of } if of == project)))
 }
 
-/// Where `row` runs away from the owner's machines, if it does: its own
-/// target, else its role's, else its project's, else the workspace's, an
+/// Where `row` runs away from the owner's machines, if it does: the Isolated
+/// VM its running turn was placed in (`Thread::turn_in_vm`), whatever its
+/// target became since; else by its own target, else its role's, else its project's, else the workspace's, an
 /// Isolated VM ([`TargetKind::Vm`]) or a cloud sandbox
 /// ([`TargetKind::Sandbox`], [`crate::targets::effective_of`]), whatever
 /// machine or place its row still names from before. A thread that lives
@@ -394,6 +395,9 @@ fn is_projects_hive(store: &pill_record::SqliteStore, thread: &Thread, project: 
 /// it saves here ([`runs_isolated`]) and where a deliverable's `file_path`
 /// is read for it (`deliverables::file_at`).
 pub(crate) fn isolated_kind(store: &pill_record::SqliteStore, row: &Thread) -> Result<Option<TargetKind>, pill_record::StoreError> {
+    if row.turn_in_vm {
+        return Ok(Some(TargetKind::Vm));
+    }
     Ok(placed_at(store, row)?.map(|target| target.kind()).filter(|kind| matches!(kind, TargetKind::Vm | TargetKind::Sandbox)))
 }
 
@@ -412,8 +416,13 @@ pub(crate) fn placed_at(store: &pill_record::SqliteStore, row: &Thread) -> Resul
     crate::targets::effective_of(store, row, project_target.as_ref(), default_target.as_ref())
 }
 
-/// The machine whose Isolated VM `row` is placed in, if it is in one.
+/// The machine whose Isolated VM `row` is in, if it is in one: the one its
+/// running turn is on, for a turn placed in a VM; else the one it is set to
+/// run in.
 pub(crate) fn vm_host(store: &pill_record::SqliteStore, row: &Thread) -> Result<Option<NodeId>, pill_record::StoreError> {
+    if let (true, Some(node)) = (row.turn_in_vm, &row.node) {
+        return Ok(Some(node.clone()));
+    }
     Ok(match placed_at(store, row)? {
         Some(pill_proto::targets::ExecTarget::Vm { node }) => Some(node),
         _ => None,
@@ -426,8 +435,8 @@ pub(crate) fn runs_isolated(store: &pill_record::SqliteStore, row: &Thread) -> R
     Ok(isolated_kind(store, row)?.is_some())
 }
 
-/// Whether `row` runs in an Isolated VM: where it is placed
-/// ([`isolated_kind`]), or as the record resolves its run
+/// Whether `row` runs in an Isolated VM: the turn running now was placed in
+/// one, or it is placed in one next ([`isolated_kind`]), or as the record resolves its run
 /// ([`crate::access_policy::runtime_of`]). The one reading every read,
 /// write and program on a machine outside the VM is held to.
 pub(crate) fn runs_in_vm(store: &pill_record::SqliteStore, row: &Thread) -> Result<bool, pill_record::StoreError> {
@@ -2451,6 +2460,15 @@ mod tests {
         assert_eq!(writes_nothing(&store, &direct, false).unwrap(), None, "one that runs on the machine itself may");
         assert!(!runs_isolated(&store, &direct).unwrap());
         assert_eq!((isolated_kind(&store, &isolated).unwrap(), isolated_kind(&store, &direct).unwrap()), (Some(TargetKind::Vm), None), "one reading, shared with a deliverable's `file_path`");
+        // A turn placed in a VM, its thread set to run on the machine since:
+        // in the VM to its end, on every one of these readings.
+        let moved = Thread { turn_in_vm: true, ..direct.clone() };
+        assert_eq!(writes_nothing(&store, &moved, false).unwrap(), Some("a thread that runs isolated saves no files on the owner's machines"));
+        assert!(runs_isolated(&store, &moved).unwrap() && runs_in_vm(&store, &moved).unwrap());
+        assert_eq!((isolated_kind(&store, &moved).unwrap(), vm_host(&store, &moved).unwrap()), (Some(TargetKind::Vm), direct.node.clone()));
+        let reach = output_reach(&store, &moved).unwrap().unwrap();
+        let output = route_output(&moved.id, reach, false, None, |_| Ok(()));
+        assert!(output.as_ref().is_err_and(|why| why.contains("isolated VM")), "{output:?}");
         // A contact's conversation: by its contact's pin alone, whatever its
         // row's own target (or a default it would inherit) says.
         let guest = |runs_at: pill_proto::RunsAt, of: &Thread| Thread {

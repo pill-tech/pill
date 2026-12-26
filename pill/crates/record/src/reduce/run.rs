@@ -959,6 +959,8 @@ fn create_thread_minted(
         sandbox_provider: None,
         turn_sandbox_provider: None,
         turn_sandbox_workspace: None,
+        turn_in_vm: false,
+        turn_off_machines: None,
         turn_node: None,
         turn_routine: spawned_mark.clone(),
         turn_routine_run: None,
@@ -4065,6 +4067,10 @@ pub(crate) fn queued_sent(ctx: &mut Ctx, a: &QueuedOne) -> R<Output> {
 /// instead of sending it.
 pub const TURN_PLACEMENT_REFUSED: &str = "this turn may not run where the hub placed it";
 
+/// Why a turn is not started in a cloud sandbox its thread was moved off as
+/// the turn was being placed there.
+const MOVED_OFF_SANDBOX: &str = "the thread was set to run elsewhere as its turn was starting in a cloud sandbox: tried again, it runs there";
+
 /// How the id of a message folded back into a thread's queue starts.
 pub const FOLDED: &str = "folded-";
 
@@ -6230,6 +6236,7 @@ pub(crate) fn turn_begun(ctx: &mut Ctx, a: &TurnBegun) -> R<Output> {
         node: node.as_ref().map(|n| &n.id),
         sandbox_provider: a.sandbox_provider.as_ref(),
         sandbox_workspace: a.sandbox_workspace.as_deref(),
+        in_vm: a.in_vm,
     };
     want_turn_in(ctx, &wanted, false, None, Some(begun))
 }
@@ -6242,6 +6249,7 @@ struct Begun<'a> {
     node: Option<&'a NodeId>,
     sandbox_provider: Option<&'a SandboxProviderId>,
     sandbox_workspace: Option<&'a str>,
+    in_vm: bool,
 }
 
 /// Where a turn at no node and no place runs in a cloud sandbox of its own,
@@ -6384,12 +6392,24 @@ pub(crate) fn begun_refused(node: &str) -> String {
 /// one the hub says it began in, judged as `hub.turn_started` judges it
 /// ([`sandbox_placed`]) and written with the rest, so no reader ever finds
 /// it running nowhere. Refused there, nothing of the turn is written.
+///
+/// In its node's Isolated VM when the hub says it began in one, or when the
+/// work its harness holds there (`Thread::holds_work`, which alone keeps
+/// `turn_in_vm` past a turn) is on the node that began it: that same harness
+/// began it, wherever the thread was set to run since.
 fn run_begun(ctx: &mut Ctx, row: &mut Thread, place: Option<PlaceId>, runs: &hub::Runs, begun: Begun<'_>) -> R<()> {
     row.state = ThreadState::Running;
     runs.write(row, ctx.now);
     row.running_since = Some(ctx.now);
     row.sandbox_status = None;
     row.lease_wait = None;
+    let works_there = row.turn_in_vm && begun.sandbox_provider.is_none() && (begun.node.is_none() || begun.node == row.node.as_ref());
+    row.turn_in_vm = begun.in_vm || works_there;
+    // Begun over a sandbox's link, which is no node the record knows, and the
+    // hub names its provider: it runs there whatever machine or place the row
+    // names, or is let in at (its thread was set to run on one since). One a
+    // paired node began is on that node, whatever sandbox is named with it.
+    row.turn_off_machines = begun.sandbox_provider.filter(|_| begun.node.is_none()).and(row.turn.clone());
     row.turn_in_sandbox = false;
     row.turn_sandbox_provider = None;
     row.turn_sandbox_workspace = None;
@@ -7285,6 +7305,8 @@ pub(crate) fn helper_wanted(ctx: &mut Ctx, a: &HelperWanted) -> R<Output> {
         sandbox_provider: None,
         turn_sandbox_provider: None,
         turn_sandbox_workspace: None,
+        turn_in_vm: false,
+        turn_off_machines: None,
         turn_node: None,
         turn_routine: helper_mark.clone(),
         turn_routine_run: None,
@@ -9076,6 +9098,15 @@ pub(crate) fn turn_started(ctx: &mut Ctx, a: &TurnStart) -> R<Output> {
         Ok(placed) => placed,
         Err(why) => return invalid(format!("{TURN_PLACEMENT_REFUSED}: {why}")),
     };
+    // Let in for its cloud sandbox and set to run elsewhere before the hub
+    // said it placed it there: a turn still to be sent (it names its
+    // message) is never started in a sandbox its thread runs in no more.
+    // One already running (its node began it, naming no message: a helper
+    // over its parent's link among them) is taken, and held as in a sandbox
+    // all the same (`containment::kept`).
+    if own_sandbox && a.message.is_some() && a.sandbox_provider.is_some() && placed.providers.is_empty() {
+        return invalid(format!("{TURN_PLACEMENT_REFUSED}: {MOVED_OFF_SANDBOX}"));
+    }
     // The machine it runs on (the node named, or the one it lives on)
     // reaches its work, at a place too: that place's reach was weighed when
     // it was let in, not the machine's, which may be another (one it lived
@@ -9093,6 +9124,13 @@ pub(crate) fn turn_started(ctx: &mut Ctx, a: &TurnStart) -> R<Output> {
     // placed it changes nothing (each check a seal or a move makes of it
     // fails closed until then). Never from `hub.sandbox_status`.
     placed.write(&mut row);
+    // And in its node's Isolated VM, as the hub says it sent it: fixed for
+    // the turn as well, though its target names one no more.
+    row.turn_in_vm = a.in_vm;
+    // And on no machine at all, said so by the hub: in a cloud sandbox,
+    // though its target allows none any more. A provider named says so
+    // whatever machine or place the row still names.
+    row.turn_off_machines = (own_sandbox && (a.sandbox_provider.is_some() || (row.node.is_none() && row.place.is_none()))).then(|| a.turn.clone());
     // A version waiting for its first turn begins with this one: its own
     // pieces come after `after`, and the version that ran until now ends there.
     if let Some(after) = a.after {
@@ -11085,6 +11123,8 @@ pub(crate) fn thread_fork(ctx: &mut Ctx, a: &ThreadFork) -> R<Output> {
         sandbox_provider: None,
         turn_sandbox_provider: None,
         turn_sandbox_workspace: None,
+        turn_in_vm: false,
+        turn_off_machines: None,
         turn_node: None,
         // A fork's harness session is its own, begun with its first turn.
         rotation: Default::default(),

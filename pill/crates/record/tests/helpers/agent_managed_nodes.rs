@@ -320,7 +320,7 @@ fn a_thread_on_an_agent_managed_server_approves_page_actions_for_that_server_alo
     w.ok(w.member(), Command::ThreadSetTarget(ThreadSetTarget { thread: ops.clone(), target: Some(target(&server)), continue_with: None }));
     w.hub(Command::HubTurnWanted(TurnWanted { thread: ops.clone(), person_waiting: true, move_up_only_if_queued: false })).unwrap();
     let turn = w.store.find::<Thread>(ops.as_str()).unwrap().unwrap().turn.expect("a turn");
-    w.hub(Command::HubTurnStarted(TurnStart { thread: ops.clone(), turn, node: Some(server.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    w.hub(Command::HubTurnStarted(TurnStart { thread: ops.clone(), turn, node: Some(server.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
     let action = |name: &str, node: &NodeId, n: u8| SidebarPageAction { name: name.into(), script_sha256: digest(n + 100), closure_sha256: digest(n), target_node: Some(node.clone()), dataset: Some(name.into()), ..Default::default() };
     let publish = SidebarPageUpsert { project: Some(shop), slug: Some("uptime".into()), title: Some("Uptime".into()), icon: Some("kanban".into()), bundle_sha256: digest(3), actions: Some(vec![action("there", &server, 1), action("here", &machine, 2)]), ..Default::default() };
     let applied = w.ok(World::agent(&ops), Command::SidebarPageUpsert(publish));
@@ -351,7 +351,7 @@ fn a_thread_on_an_agent_managed_server_approves_page_actions_for_no_other_server
     run_at(&mut w, &servers[0]);
     w.hub(Command::HubTurnWanted(TurnWanted { thread: ops.clone(), person_waiting: true, move_up_only_if_queued: false })).unwrap();
     let turn = w.store.find::<Thread>(ops.as_str()).unwrap().unwrap().turn.expect("a turn");
-    w.hub(Command::HubTurnStarted(TurnStart { thread: ops.clone(), turn, node: Some(servers[0].clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    w.hub(Command::HubTurnStarted(TurnStart { thread: ops.clone(), turn, node: Some(servers[0].clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
     assert_eq!(owns(&w), [true, false, false]);
     for elsewhere in [&servers[1], &machine] {
         run_at(&mut w, elsewhere);
@@ -716,7 +716,7 @@ fn begun_on(w: &mut World, by: Actor, create: ThreadCreate, node: &NodeId) -> Th
     let thread: ThreadId = made(&w.ok(by, Command::ThreadCreate(create)));
     w.hub(Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
     let turn = row_of(w, &thread).turn.expect("a turn");
-    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: Some(node.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: Some(node.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
     thread
 }
 

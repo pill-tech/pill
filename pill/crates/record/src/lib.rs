@@ -78,6 +78,7 @@ pub use reduce::{built, NOT_YET};
 pub use reduce::assistant::{HiveSibling, HiveView};
 pub use reduce::ask::{members_own as ask_answer_members_own, VAULT_PASSWORD_NEEDED};
 pub use reduce::remote::odd_char;
+pub use reduce::containment::Kept;
 pub use reduce::direct::{LocalKeyHold, DEVICE_ONLY, LOCAL_KEY_HOLDS, LOCAL_KEY_REFUSED};
 pub use reduce::pairing::device_holds;
 pub use reduce::integrations::{given_level_for_thread as integration_given_level_for_thread, known_runtime, resolve_access_for_place as resolve_integration_access_for_place, resolve_access_for_place_at as resolve_integration_access_for_place_at, resolve_access_for_thread as resolve_integration_access_for_thread, places_of_thread as integration_places_of_thread, runtime_of, ACCESS_REQUEST_REFUSED as INTEGRATION_ACCESS_REQUEST_REFUSED};

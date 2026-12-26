@@ -435,7 +435,7 @@ fn second_wake_joins_waiting_wake_message_in_queue() {
     assert_eq!(row.state, ThreadState::Running);
     // The hub hands the turn the member's message, and says so.
     let (turn, head) = (row.turn.clone().expect("a turn, running"), row.queued.first().map(|m| m.id.clone()));
-    w.hub(Command::HubTurnStarted(TurnStart { thread: you.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: head, sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    w.hub(Command::HubTurnStarted(TurnStart { thread: you.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: head, sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
     let row = thread_row(&w, &you);
     assert!(row.turn_message.as_deref().is_some_and(|m| !m.starts_with("wake:")), "the premise: the turn took the member's message: {row:?}");
     let later: WakeId = made(&w.ok(World::agent(&you), wake_at(&you, w.now + MINUTE)));

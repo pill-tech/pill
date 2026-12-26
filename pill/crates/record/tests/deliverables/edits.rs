@@ -51,7 +51,7 @@ fn wants(thread: &ThreadId) -> Command {
 }
 
 fn started(thread: &ThreadId, turn: &TurnId, after: u64) -> Command {
-    Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn: turn.clone(), node: None, harness: None, model: None, after: Some(after), place: None, message: None, sandbox_provider: None, sandbox_workspace: None })
+    Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn: turn.clone(), node: None, harness: None, model: None, after: Some(after), place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false })
 }
 
 fn question(title: &str) -> AskRaise {

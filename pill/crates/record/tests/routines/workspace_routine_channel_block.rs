@@ -722,7 +722,7 @@ fn child(s: &mut Setup, by: &ThreadId, title: &str) -> ThreadId {
 fn turn(s: &mut Setup, thread: &ThreadId) {
     s.w.hub(Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
     let turn = row_of(&s.w, thread).turn.expect("a turn");
-    s.w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    s.w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
     for message in row_of(&s.w, thread).queued {
         s.w.hub(Command::HubQueuedSent(QueuedOne { thread: thread.clone(), message: message.id })).unwrap();
     }

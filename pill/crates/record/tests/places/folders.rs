@@ -104,7 +104,7 @@ fn on_machine(w: &mut World, project: Option<&ProjectId>, node: &NodeId, folder:
     w.ok(w.member(), Command::ThreadSetTarget(ThreadSetTarget { thread: t.clone(), target: Some(format!("node:{node}").parse().unwrap()), continue_with: None }));
     w.hub(Command::HubTurnWanted(TurnWanted { thread: t.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
     let turn = w.store.find::<Thread>(t.as_str()).unwrap().unwrap().turn.unwrap();
-    w.hub(Command::HubTurnStarted(TurnStart { thread: t.clone(), turn, node: Some(node.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    w.hub(Command::HubTurnStarted(TurnStart { thread: t.clone(), turn, node: Some(node.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
     assert_eq!(w.store.find::<Thread>(t.as_str()).unwrap().unwrap().node.as_ref(), Some(node));
     t
 }

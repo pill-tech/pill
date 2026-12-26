@@ -258,7 +258,7 @@ fn a_turn_already_taken_is_never_parked() {
     assert_eq!(lab.want(&a, false), Output::Started);
     let turn = lab.row(&a).turn.unwrap();
     lab.w
-        .hub(Command::HubTurnStarted(TurnStart { thread: a.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: None, sandbox_provider: Some(cloud.clone()), sandbox_workspace: None }))
+        .hub(Command::HubTurnStarted(TurnStart { thread: a.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: None, sandbox_provider: Some(cloud.clone()), sandbox_workspace: None, in_vm: false }))
         .unwrap();
     assert!(matches!(lab.parks(&a, Some(&cloud)), Output::Skipped { .. }));
     assert_eq!(lab.row(&a).state, ThreadState::Running);

@@ -223,7 +223,7 @@ impl TurnApp {
             }
             Frame::Begun { seq, .. } => {
                 let id = format!("turn-begun:{thread}:{seq}");
-                self.rec.hub_as(id, Command::HubTurnBegun(TurnBegun { thread, person_waiting: false, node: Some(self.paired.clone()), sandbox_provider: None, sandbox_workspace: None }))
+                self.rec.hub_as(id, Command::HubTurnBegun(TurnBegun { thread, person_waiting: false, node: Some(self.paired.clone()), sandbox_provider: None, sandbox_workspace: None, in_vm: false }))
             }
             Frame::End { turn, .. } => {
                 // Each delivery a fresh id (`c{n}`), not the hub's `turn-ended:{thread}:{seq}`: a repeated end reaches

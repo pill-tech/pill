@@ -329,6 +329,7 @@ impl ChanApp {
                                     message: Some(head.id.clone()),
                                     sandbox_provider: None,
                                     sandbox_workspace: None,
+                                    in_vm: false,
                                 });
                                 if self.rec.hub(start).is_ok() {
                                     for m in 0..MESSAGES {

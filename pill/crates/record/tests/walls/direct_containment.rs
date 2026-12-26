@@ -586,7 +586,7 @@ fn a_cloud_sandboxs_hive_starts_no_job_on_a_helpers_closed_machine() {
         r.w.ok(r.w.member(), Command::ThreadPinPlace(ThreadPinPlace { thread: worker.clone(), place: Some(r.mac_place.clone()) }));
         r.w.hub(Command::HubTurnWanted(TurnWanted { thread: worker.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
         let turn = r.w.store.find::<Thread>(worker.as_str()).unwrap().unwrap().turn.expect("a turn");
-        r.w.hub(Command::HubTurnStarted(TurnStart { thread: worker.clone(), turn, node: Some(r.mac.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None })).unwrap();
+        r.w.hub(Command::HubTurnStarted(TurnStart { thread: worker.clone(), turn, node: Some(r.mac.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
         for node in [None, Some(r.mac.clone())] {
             let job = Command::JobStart(JobStart { secrets: Default::default(), id: None, thread: worker.clone(), command: "make".into(), place: None, sandbox: None, notify_on_end: None, node: node.clone(), folder: None });
             let what = format!("remote {remote}, node {node:?}");
@@ -619,7 +619,7 @@ fn a_cloud_sandboxs_hive_packs_and_unpacks_on_no_closed_machine() {
         r.w.ok(r.w.member(), Command::ThreadPinPlace(ThreadPinPlace { thread: worker.clone(), place: Some(r.mac_place.clone()) }));
         r.w.hub(Command::HubTurnWanted(TurnWanted { thread: worker.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
         let turn = r.w.store.find::<Thread>(worker.as_str()).unwrap().unwrap().turn.expect("a turn");
-        r.w.hub(Command::HubTurnStarted(TurnStart { thread: worker.clone(), turn, node: Some(r.mac.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None })).unwrap();
+        r.w.hub(Command::HubTurnStarted(TurnStart { thread: worker.clone(), turn, node: Some(r.mac.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
         let back = format!("~/.pill/node/threads/{worker}/out");
         let job = |sandbox: Value| command("job.start", json!({ "thread": worker, "command": "make", "sandbox": sandbox }));
         for (kind, sandbox) in [("upload", json!({})), ("pull", json!({ "upload": false, "pull": { "paths": ["out"], "to": back } }))] {
@@ -655,7 +655,7 @@ fn runs_on_the_machine(r: &mut Rig, thread: &ThreadId) {
     r.w.ok(r.w.member(), Command::ThreadPinPlace(ThreadPinPlace { thread: thread.clone(), place: Some(r.mac_place.clone()) }));
     turn_wanted(r, thread);
     let turn = row(r, thread).turn.expect("a turn");
-    r.w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: Some(r.mac.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    r.w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: Some(r.mac.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
     assert_eq!(row(r, thread).node.as_ref(), Some(&r.mac), "the premise: it runs on the machine");
 }
 
@@ -714,6 +714,28 @@ fn a_cloud_sandboxs_hive_gets_past_no_closed_machine_by_moving_its_helpers_targe
                 r.applies(&format!("neither, {stage}, remote {remote}"), command("job.start", json!({ "thread": worker, "command": "make", "sandbox": { "upload": false } })));
             }
         }
+    }
+}
+
+/// Nor does a worker's turn still running in the closed machine's VM, the
+/// worker set to run on no target since, make a job for it touch no machine.
+#[test]
+fn a_cloud_sandboxs_hive_gets_past_no_closed_machine_by_a_helpers_turn_in_its_vm() {
+    for remote in [false, true] {
+        let mut r = rig(On::Cloud, Machine::Open, remote, false);
+        heavy_jobs(&mut r);
+        let web = r.web.clone();
+        remote_commands(&mut r, true);
+        let worker = r.w.thread(Some(&web), "Print quotes");
+        remote_commands(&mut r, remote);
+        r.w.ok(r.w.member(), set_target(&worker, ExecTarget::Vm { node: r.mac.clone() }));
+        turn_wanted(&mut r, &worker);
+        let turn = row(&r, &worker).turn.expect("a turn");
+        r.w.hub(Command::HubTurnStarted(TurnStart { thread: worker.clone(), turn, node: Some(r.mac.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: true })).unwrap();
+        r.w.ok(r.w.member(), Command::ThreadSetTarget(ThreadSetTarget { thread: worker.clone(), target: None, continue_with: None }));
+        let now = row(&r, &worker);
+        assert!(now.turn_in_vm && now.target.is_none() && now.node.as_ref() == Some(&r.mac), "the premise: {now:?}");
+        held_to_the_machine(&mut r, "in its VM still", &worker, remote);
     }
 }
 
@@ -791,7 +813,7 @@ fn starts_on(r: &mut Rig, thread: &ThreadId, node: Option<&NodeId>) {
     let lab = r.w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers[0].id.clone();
     let turn = row(r, thread).turn.expect("a turn");
     let (sandbox_provider, sandbox_workspace) = if node.is_some() { (None, None) } else { (Some(lab), Some("/workspace".into())) };
-    r.w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: node.cloned(), harness: None, model: None, after: None, place: None, message: None, sandbox_provider, sandbox_workspace })).unwrap();
+    r.w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: node.cloned(), harness: None, model: None, after: None, place: None, message: None, sandbox_provider, sandbox_workspace, in_vm: false })).unwrap();
 }
 
 /// A worker of `web`'s running on the machine at no place.
@@ -1025,7 +1047,7 @@ fn a_cloud_sandboxs_hive_approves_no_job_on_a_closed_machine() {
     r.w.ok(r.w.member(), Command::ThreadPinPlace(ThreadPinPlace { thread: worker.clone(), place: Some(r.mac_place.clone()) }));
     r.w.hub(Command::HubTurnWanted(TurnWanted { thread: worker.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
     let turn = r.w.store.find::<Thread>(worker.as_str()).unwrap().unwrap().turn.expect("a turn");
-    r.w.hub(Command::HubTurnStarted(TurnStart { thread: worker.clone(), turn, node: Some(mac.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    r.w.hub(Command::HubTurnStarted(TurnStart { thread: worker.clone(), turn, node: Some(mac.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false })).unwrap();
     let job = command("job.start", json!({ "thread": worker, "command": "make", "sandbox": {} }));
     let ask_of = |r: &mut Rig| match r.w.ok(World::agent(&worker), job.clone()).output {
         Output::Raised { ask } => *ask,
@@ -1192,7 +1214,7 @@ fn a_thread_still_in_its_sandbox_moves_no_target() {
     let mut r = rig(On::Cloud, Machine::Open, true, false);
     let lab = r.w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers[0].id.clone();
     let turn = r.w.store.find::<Thread>(r.talk.as_str()).unwrap().unwrap().turn.expect("a turn");
-    r.w.hub(Command::HubTurnStarted(TurnStart { thread: r.talk.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: None, sandbox_provider: Some(lab), sandbox_workspace: Some("/workspace".into()) })).unwrap();
+    r.w.hub(Command::HubTurnStarted(TurnStart { thread: r.talk.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: None, sandbox_provider: Some(lab), sandbox_workspace: Some("/workspace".into()), in_vm: false })).unwrap();
     r.w.ok(r.w.member(), Command::ThreadSetTarget(ThreadSetTarget { thread: r.talk.clone(), target: Some(format!("node:{}", r.mac).parse().unwrap()), continue_with: None }));
     let row = r.w.store.find::<Thread>(r.talk.as_str()).unwrap().unwrap();
     assert!(row.sandbox_provider.is_some() && row.node.is_none() && row.state == ThreadState::Running, "the premise: it lives there still: {row:?}");
@@ -1360,7 +1382,7 @@ fn ran_in_its_sandbox(r: &mut Rig, thread: &ThreadId) {
     let lab = r.w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers[0].id.clone();
     turn_wanted(r, thread);
     let turn = row(r, thread).turn.expect("a turn");
-    r.w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: None, sandbox_provider: Some(lab), sandbox_workspace: Some("/workspace".into()) })).unwrap();
+    r.w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: None, sandbox_provider: Some(lab), sandbox_workspace: Some("/workspace".into()), in_vm: false })).unwrap();
     turn_ends(r, thread);
     assert!(row(r, thread).sandbox_provider.is_some(), "the premise: it lives there");
 }

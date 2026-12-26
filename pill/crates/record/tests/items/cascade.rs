@@ -627,7 +627,7 @@ fn nothing_is_sent_or_asked_into_an_archived_project() {
     let edit = Command::ThreadEdit(ThreadEdit { thread: writer.clone(), message: 1, text: "Go on, then".into(), version: None });
     let wake = |due_at: Option<Millis>, event: Option<String>| Command::WakeSet(WakeSet { id: None, target: WakeTarget::Thread { thread: writer.clone() }, due_at, event });
     let question = Command::ThreadAskPeer(ThreadAskPeer { thread: writer.clone(), text: "Is it out?".into(), blocking: false, wait: None });
-    let begun = Command::HubTurnBegun(TurnBegun { thread: writer.clone(), person_waiting: false, node: None, sandbox_provider: None, sandbox_workspace: None });
+    let begun = Command::HubTurnBegun(TurnBegun { thread: writer.clone(), person_waiting: false, node: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false });
     for (by, command) in [(w.member(), say(&writer, "Go on")), (World::agent(&outside), say(&writer, "Go on")), (World::agent(&outside), question), (Actor::Hub, wants(&writer)), (Actor::Hub, begun), (w.member(), edit), (w.member(), job(&writer)), (w.member(), wake(Some(w.now + DAY), None)), (w.member(), wake(None, Some("kit.ready".into())))] {
         let refused = w.refused(by, command);
         assert!(matches!(refused, Rejected::Conflict { .. }) && refused.to_string().contains("its project is archived"), "{refused}");

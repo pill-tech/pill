@@ -116,6 +116,7 @@ fn a_turn_has_an_id_and_a_late_end_ends_nothing() {
             message: None,
             sandbox_provider: None,
             sandbox_workspace: None,
+            in_vm: false,
         })
     };
     w.hub(runs_on(&first)).unwrap();
@@ -553,6 +554,7 @@ fn a_turns_lease_wait_is_its_running_turns_alone_and_gone_once_handed_on_or_ende
         message: None,
         sandbox_provider: None,
         sandbox_workspace: None,
+        in_vm: false,
     }))
     .unwrap();
     assert_eq!(row(&w, &builder).lease_wait, None, "gone once the turn is handed on");
