@@ -131,6 +131,29 @@
   .bd .app.r27:not(.phn)>.sh:where([data-pw~="lt288"])[data-sh-back]>.wmk::before{content:""}
 }
 
+/* Windows' High Contrast paints the page in the system's own dark or light whatever Pill's mode is, and leaves a drawing's
+   colours alone: there the wordmark is the one drawn for the system's, wherever the lockup stands (the sidebar, sign-in,
+   the first sync, the lock). Heavier than the boards' swap by mode (0,4,1), lighter than the narrow sidebar's rules above
+   (0,6,1), so the buddy still stands alone there. */
+@media (forced-colors: active) {
+  @media (prefers-color-scheme: dark) {
+    .wmk.wmk.wmk.wmk > svg:first-child {
+      display: block;
+    }
+    .wmk.wmk.wmk.wmk > svg:last-child {
+      display: none;
+    }
+  }
+  @media (prefers-color-scheme: light) {
+    .wmk.wmk.wmk.wmk > svg:first-child {
+      display: none;
+    }
+    .wmk.wmk.wmk.wmk > svg:last-child {
+      display: block;
+    }
+  }
+}
+
 /* While an edge is dragged (the sidebar's, or a file panel's beside a thread): one clear layer over the whole window,
    shown once the drag has moved, keeps the resize pointer everywhere, selects no words, and keeps a page drawn in a
    frame (an HTML view, a file, a review) from taking the pointer. One element always in the frame and only shown

@@ -3,6 +3,7 @@
    these win over every scoped rule (`@scope (.bd)` in board9a / board9c / ask / screens, where a scoped rule beats an
    unscoped one of the same specificity by proximity alone) and over component sheets imported after this one.
    Focus still moves, carets still show, menus and lists still tint the item the keyboard is on: only the ring goes.
+   Windows' High Contrast, which paints those tints one colour, is the one exception (its own block, below).
    Rings drawn inside a shadow root are taken off where it is made (md/Code.tsx); a Page's frame has its own
    (sidebar-pages/kit.css). Outlines that mark a state, not the focus (a selected cell, today on a calendar, a flashed
    row), are untouched; the few on elements that take the focus are put back for that case at the end. */
@@ -89,6 +90,118 @@ html[data-u-at="phone"] .us-row.us-pick:has(select:focus-visible),
 .dlv-marker.is-selected:is(:focus,:focus-visible){outline:2px solid #3A6DB8 !important}
 /* A picture in a Markdown document whose note is picked keeps its ring when the overlay closed hands it the focus. */
 .dla-md-body .limg-v[data-picked] .limg-b:is(:focus,:focus-visible){outline:2px solid var(--u-text) !important}
+
+/* Windows' High Contrast alone shows where the keyboard is (owner, ask_01MAMN0HWXV0DAPARJQZ78S5Q1): the faint tones that
+   say it everywhere else are painted one colour there. Only `:focus-visible`, so never a press by a mouse or a finger;
+   only what is pressed or typed in, by name, so never a sheet, a dialog, a menu or a panel that holds the focus itself.
+   `CanvasText`, since `Highlight` says "chosen". */
+@media (forced-colors: active){
+  /* A control: 2px, 2px clear of it, round its own corners; where its own sheet draws it nearer or inside (a strip or a
+     list that would cut it off), there. The Turn Scrubber's own say it inside their capsule (thread-ergonomics.css). */
+  :where(a[href],button,summary,select,input:is([type="checkbox"],[type="radio"],[type="range"],[type="file"],[type="color"]),[role="button"],[role="link"],[role="tab"],[role="radio"],[role="checkbox"],[role="switch"],[role="slider"],[role="separator"],[role="treeitem"]):focus-visible:not(:where(.te-rail>button,.te-ol button,.te-assets .te-pill)){outline:2px solid CanvasText !important}
+  :where(a[href],button,summary,select,input,[role]):where(:focus-visible){outline-offset:2px}
+  /* Under a finger a button's box is 44 tall round a pill painted 36, by a clear 4px border: round the box, the ring stood
+     6px off the pill above and below and 2px off its ends. There it is drawn on a layer of the button's own, 4px out from
+     inside that border (a button with none has its own edge there), so 2px clear of the pill all round. Not where the ring
+     is drawn inside (a bar, a sidebar, a field, a sheet's foot over the keyboard: below). */
+  @media (pointer: coarse){
+    :is(.btn,.u-btn):focus-visible:not(:where(.sh *,.col *,.thh *,.u-bar-tools *,.u-bar-back,:is(.us-step,.u-search,.fld,.srch,.um-secret-box) *,html[data-u-kb] .u-sheet-f>*)){outline:none !important}
+    :where(.btn,.u-btn):where(:focus-visible){position:relative}
+    :is(.btn,.u-btn):focus-visible:not(:where(.sh *,.col *,.thh *,.u-bar-tools *,.u-bar-back,:is(.us-step,.u-search,.fld,.srch,.um-secret-box) *,html[data-u-kb] .u-sheet-f>*))::after{content:"";position:absolute;inset:-4px;border-radius:var(--u-r-pill,999px);outline:2px solid CanvasText !important;outline-offset:-2px;pointer-events:none}
+    /* A model's and a place's chip cut what reaches past them (kit/model-picker.css): theirs is on the pill's own edge. */
+    .u-btn:is(.u-mp-chip,.u-mp-place):focus-visible::after{inset:0}
+  }
+  /* Brought into view with its ring's room, so the edge of what scrolls never cuts it. */
+  :where(a[href],button,summary,select,input,[role]){scroll-margin:8px}
+  /* The face of a hidden input, or the row a control is spread over: the ring is the face's alone. */
+  .md input:focus-visible+span,
+  .seg input:focus-visible+span,
+  .op:has(:focus-visible),
+  .aop .aop-o:has(>input:focus-visible),
+  .atg:has(input:focus-visible),
+  .aopt:has(input:focus-visible),
+  .wkm .wkm-pl:has(.wkm-r:focus-visible),
+  .uw-attach .popt:has(> input:focus-visible),
+  html[data-u-at="phone"] .us-row.us-pick:has(select:focus-visible),
+  .us-table tr:has(.us-table-b:focus-visible),
+  .u-dock-new:focus-visible>i,
+  .bd .app.r27>.sb-pull:focus-visible>.sb-grip{outline:2px solid CanvasText !important}
+  .u-dock-new:focus-visible>i{outline-offset:2px}
+  .uw-attach .popt>input:focus-visible,
+  .us-table-b.us-table-b:focus-visible,
+  .u-dock-b.u-dock-new:focus-visible,
+  .bd .app.r27>.sb-pull:focus-visible{outline:none !important}
+
+  /* A row as wide as its list, a tab in a strip that scrolls, a press inside a field's pill, and what stands against the
+     sidebar's or a bar's own edge: inside its own edge, or the list, the strip, the pill's line or the window would cut it. */
+  :is(.row,.u-row,.us-row,.us-side-row,.wk-row,.wk-nn,.wk-shl,.wk-nc,.ait,.ia-card,.u-more-b,.u-dock-b,.nst-b,.sb-split,.u-bar-back):focus-visible,
+  :is(.atabs,.rbk-tabs) [data-slot="tabs-tab"]:focus-visible,
+  :is(.us-step,.u-search,.fld,.srch,.um-secret-box,.iac-field) button:focus-visible,
+  :is(.sh,.col,.thh,.u-bar-tools) :is(button,a):focus-visible,
+  .pgh>.ib:focus-visible,
+  .bd .app.r27>.rail>button:focus-visible,
+  /* A choice in a track, and the older kind's face: outside, it ran over the track's own line and into the next. */
+  .u-seg>button:focus-visible,
+  [data-slot="segmented-control-item"]:focus-visible,
+  .seg input:focus-visible+span{outline-offset:-2px !important}
+  /* On the system's selection, its ink, and 2px in from the fill's edge: that ink is the page's own colour, so at the edge
+     it was lost in the page. */
+  :is(.col .row,.u-row,.us-side-row,.wk-row,.ait,.ia-card)[aria-current]:not([aria-current="false"]):focus-visible,
+  :is(.wk-shr,.wk-nr)[data-current] :is(.wk-shl,.wk-nn,.wk-nc):focus-visible,
+  .bd .app.r27>.rail>button[aria-current]:focus-visible,
+  .u-seg>button[aria-checked="true"]:focus-visible,
+  .aseg>:is(button,[data-slot="segmented-control-item"]):is([aria-pressed="true"],[aria-checked="true"]):focus-visible,
+  :is(.onb-seg,.onb-opts)>[data-slot="segmented-control-item"][aria-checked="true"]:focus-visible{outline-color:HighlightText !important;outline-offset:-4px !important}
+  /* A tab whose fill is less than its box: the Assistant's (under a finger) has it over the fill itself; the dock's round
+     the fill, as New's is, clear of what stands on the fill (More's dot, the Inbox's count) and inside the dock's 56. */
+  .u-dock-b.u-dock-b[aria-current="page"]:focus-visible,
+  .atabs [data-slot="tabs-tab"][aria-selected="true"]:focus-visible{outline:none !important}
+  .atabs [data-slot="tabs-tab"][aria-selected="true"]:focus-visible{position:relative}
+  .atabs [data-slot="tabs-tab"][aria-selected="true"]:focus-visible::after{content:"";position:absolute;inset:2px;border-radius:var(--u-r-pill,999px);outline:2px solid HighlightText !important;outline-offset:-2px;pointer-events:none}
+  .u-dock-b.u-dock-b[aria-current="page"]:focus-visible::after{content:"";position:absolute;inset:2px -4px;border-radius:26px;outline:2px solid CanvasText !important;outline-offset:-2px;pointer-events:none}
+
+  /* A field has no ring: the 1px line round its pill turns to 2px of the selection's colour, inside, so nothing moves. The
+     line is the pill's where the field is bare in one, and a sheet's search has it on the layer that paints its fill. */
+  .sel.pd-sel>select:focus-visible{outline:none !important}
+  .u-input:not(.us-step-n,.um-secret-in,.lnnum>.u-input):focus-visible,
+  :is(.aki-in,.ainp,.onb-in):focus-visible,
+  .ainp.atime:focus-within, /* a time's parts take the focus inside it: the browser never calls the field itself :focus-visible */
+  .wk .wk-search input:focus-visible,
+  .sel.pd-sel>select:focus-visible,
+  .us-step:has(>.us-step-n:focus-visible),
+  .lnnum:has(>.u-input:focus-visible),
+  .um-secret-box:has(.um-secret-in:focus-visible),
+  .nst.nst:has(input:focus-visible),
+  .u-search:has(>.u-search-in:focus-visible),
+  .u-sheet-b>.u-search:has(>.u-search-in:focus-visible)::after,
+  :is(.fld,.srch):not(:where(.rbk-line>.fld,.slr>.fld)):has(:is(input,textarea):focus-visible){box-shadow:inset 0 0 0 2px Highlight !important}
+  .u-sheet-b>.u-search:has(>.u-search-in:focus-visible){box-shadow:none !important}
+
+  /* A message box (a thread's, an ask's note, a task's, the assistant's) has a field's edge and its 2px while it is typed
+     in. An outline, inside: a line drawn as a shadow would need the box to opt out of the forced colours, and all in it
+     with it. Its weight is over what takes a composer's ring off, above and in mobile-composer-fixes.css. */
+  :is(.comp,.iac-field):is(.comp,.iac-field):is(.comp,.iac-field){outline:1px solid ButtonBorder !important;outline-offset:-1px !important}
+  :is(.comp,.iac-field):is(.comp,.iac-field):is(.comp,.iac-field):has(:is(textarea,input:not([type="file"]),.rte):focus-visible){outline:2px solid Highlight !important;outline-offset:-2px !important}
+  /* A phone's box holds its chips 4px in: its line grows outward, clear of them. */
+  .bd .app.r27.phn>.th>.cmp>.comp{outline-offset:0 !important}
+  /* A label over the page (a rail tile's, a help's) is told from the words it covers by its edge. */
+  .bd .rail-tip,
+  .tip{outline:1px solid CanvasText;outline-offset:-1px}
+
+  /* The item of a menu or a list the keyboard is on is the system's selection, whole: its icons and second words too. A
+     field that filters a list keeps the focus itself, and marks the item its Enter takes: whatever said so last, the keys
+     or a pointer (Start in's and the Inbox's scope, a split's threads, Files' Go to, a composer's @ and /). */
+  :is([role="menuitem"],[role="menuitemradio"],[role="menuitemcheckbox"],[role="option"]):focus-visible,
+  :root[data-kbd] :is([role="menuitem"],[role="menuitemradio"],[role="menuitemcheckbox"],[role="option"])[data-highlighted],
+  :root[data-kbd] .s10m .bls:focus-visible .bli[data-highlighted],
+  .spk-p[data-modality="keyboard"] .spk-o[data-highlighted],
+  .ntp-o.on,
+  .sp-opt[aria-selected="true"],
+  .fx-g-hit[aria-selected="true"],
+  .mnp .mni[data-highlighted],
+  .u-mp-row.u-mp-kb{--step:Highlight !important;--surf:Highlight !important;--panel:Highlight !important;--control:Highlight !important;--control-g:Highlight !important;--ground:Highlight !important;--u-step:Highlight !important;--u-control:Highlight !important;--u-hover:Highlight !important;--text:HighlightText !important;--text-2:HighlightText !important;--u-text:HighlightText !important;--u-text-2:HighlightText !important;--fault:HighlightText !important;--u-fault:HighlightText !important;--yours:HighlightText !important;--on-yours:Highlight !important;forced-color-adjust:none;outline:none !important;background:Highlight !important;color:HighlightText !important}
+  .ntp-o.on>.ntp-lead{background:none}
+}
 
 /* In Windows' forced colors the version picked in a page's history is marked only by its outline (asks-pages.css):
    kept while it has the focus too. */

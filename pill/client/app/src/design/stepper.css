@@ -68,3 +68,37 @@ html[data-u-at="phone"] :is(.np-sh,.rl-sh) .nst input{min-width:var(--u-tap)}
 .us-row-e>.nst{flex:none;width:auto;max-width:100%}
 .us-row-e>.nst input{min-width:44px}
 html[data-u-at="phone"] .us-row:has(>.us-row-e>.nst){min-height:52px}
+/* Windows' High Contrast: the pill is the field, with the one line a field has there, as a Settings count's is
+   (`.us-step`, settings2.css). Opted out, a finger's clear 4px border stays clear (it was two thick arcs), and so do the
+   box's own digits, which `.nst-v` says over it. `!important`: the Roles page's own (`.rl-ao.nst`) says no shadow. */
+@media (forced-colors: active) {
+  .nst {
+    --step: Field;
+    --surf: Field;
+    --rl-tint: Field;
+    --rl-tint-2: Field;
+    --u-step: Field;
+    --u-surf: Field;
+    --text: FieldText;
+    --text-2: FieldText;
+    --u-text: FieldText;
+    --u-text-2: FieldText;
+    forced-color-adjust: none;
+    background-color: Field !important;
+    color: FieldText;
+    box-shadow: inset 0 0 0 1px ButtonBorder !important;
+  }
+  .nst:has(input:disabled) {
+    box-shadow: inset 0 0 0 1px GrayText !important;
+  }
+  .nst input::placeholder {
+    color: GrayText;
+  }
+  .nst :is(.nst-b, input, .nst-v) {
+    color: FieldText !important;
+  }
+  .nst :is(.nst-b[data-disabled], .nst-b:disabled, input:disabled, input:disabled ~ .nst-v) {
+    color: GrayText !important;
+    opacity: 1 !important;
+  }
+}

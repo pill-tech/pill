@@ -63,6 +63,7 @@
     --line: ButtonBorder;
     --u-rule: ButtonBorder;
     forced-color-adjust: none;
+    color: FieldText;
     box-shadow: inset 0 0 0 1px var(--u-rule);
   }
   .slr > .fld {
@@ -78,6 +79,173 @@
     --u-text-2: GrayText;
     --line: GrayText;
     --u-rule: GrayText;
+    color: GrayText;
+  }
+}
+
+/* The shared Select (Select.tsx), as a field is there. Opted out, its clear 4px border under a finger stays clear (it was
+   drawn as two thick arcs), and so do its own 16px words, which `.sel-v` says over it at 13 (both were drawn). An option
+   inherits the opting out, so it takes the field's colours too. `!important`: a page's own select (Roles, Go to) says its
+   shadow at more weight, and its fill in a token of its own. Inbox history's filters and a phone's whole-row choice are
+   words on the page: no line and no fill at rest. */
+@media (forced-colors: active) {
+  .sel.pd-sel > :is(select, .sel-v, .ic) {
+    --step: Field;
+    --ctl: Field;
+    --control: Field;
+    --control-g: Field;
+    --panel: Field;
+    --surf: Field;
+    --ground: Field;
+    --ab-surface: Field;
+    --ab-raised: Field;
+    --rl-tint: Field;
+    --rl-tint-2: Field;
+    --rl-tint-3: Field;
+    --u-step: Field;
+    --u-control: Field;
+    --u-hover: Field;
+    --text: FieldText;
+    --text-2: FieldText;
+    --u-text: FieldText;
+    --u-text-2: FieldText;
+    --fault: FieldText;
+    --u-fault: FieldText;
+    forced-color-adjust: none;
+  }
+  .sel.pd-sel > select {
+    --_edge: ButtonBorder;
+    background-color: Field !important;
+    box-shadow: inset 0 0 0 1px var(--_edge) !important;
+  }
+  .sel.pd-sel.ih-sel > select,
+  html[data-u-at="phone"] .plc2 .pdef .pdefs .sel > select {
+    --_edge: transparent;
+    background-color: transparent !important;
+  }
+  .sel.pd-sel > select:disabled,
+  .sel.pd-sel > select:disabled ~ :is(.sel-v, .ic) {
+    --_edge: GrayText;
+    --text: GrayText;
+    --text-2: GrayText;
+    --u-text: GrayText;
+    --u-text-2: GrayText;
+    --fault: GrayText;
+    --u-fault: GrayText;
+    opacity: 1 !important;
+  }
+  .sel.pd-sel :is(option, optgroup) {
+    -webkit-text-fill-color: FieldText;
+  }
+  .sel.pd-sel option:disabled {
+    -webkit-text-fill-color: GrayText;
+  }
+}
+
+/* The older buttons as the kit's are there (`.u-btn`, unified.css): the system's colours by the tokens each screen's fill
+   reads, an inset hairline, and a finger's clear border left clear. The ones with no fill (`.ghost`, `.bad`, a role's
+   Edit, a pull request card's Open, a send's Retry, Up next's) have a line only under a mouse; one pressed in is the system's selection. The fill and
+   the ink are said, not left to the tokens: a screen may paint its own in any of them (Home's, in `--u-control-g`). */
+@media (forced-colors: active) {
+  .btn {
+    --_edge: ButtonBorder;
+    --step: ButtonFace;
+    --ctl: ButtonFace;
+    --control: ButtonFace;
+    --control-g: ButtonFace;
+    --panel: ButtonFace;
+    --surf: ButtonFace;
+    --ground: ButtonFace;
+    --rl-tint: ButtonFace;
+    --rl-tint-2: ButtonFace;
+    --rl-tint-3: ButtonFace;
+    --u-step: ButtonFace;
+    --u-control: ButtonFace;
+    --u-panel: ButtonFace;
+    --u-hover: ButtonFace;
+    --text: ButtonText;
+    --text-2: ButtonText;
+    --u-text: ButtonText;
+    --u-text-2: ButtonText;
+    --fault: ButtonText;
+    --u-fault: ButtonText;
+    --button: Highlight;
+    --on-button: HighlightText;
+    --u-button: Highlight;
+    --u-on-button: HighlightText;
+    forced-color-adjust: none;
+    background-color: ButtonFace !important;
+    color: ButtonText !important;
+    box-shadow: inset 0 0 0 1px var(--_edge) !important;
+  }
+  .btn.pri {
+    --_edge: transparent;
+    background-color: Highlight !important;
+    color: HighlightText !important;
+  }
+  .btn.pri.dng {
+    --fault: Highlight;
+    --ground: HighlightText;
+  }
+  .btn:is(.ghost, .bad, .rl-edit, .slw-nx),
+  .dlc[data-pr="true"] > .dlc-head > .dlc-act:not(.pri, [aria-pressed="true"]),
+  .me-up-act .btn {
+    --_edge: transparent;
+    background-color: transparent !important;
+  }
+  @media (hover: hover) {
+    .btn:is(.ghost, .bad, .rl-edit, .slw-nx):hover:not(:disabled, [aria-disabled="true"]),
+    .dlc[data-pr="true"] > .dlc-head > .dlc-act:not(.pri, [aria-pressed="true"]):hover,
+    .me-up-act .btn:hover:not(:disabled) {
+      --_edge: ButtonBorder;
+    }
+  }
+  .btn:is([aria-pressed="true"], .is-on) {
+    --_edge: transparent;
+    --text: HighlightText;
+    --u-text: HighlightText;
+    background-color: Highlight !important;
+    color: HighlightText !important;
+  }
+  .btn.btn:is(:disabled, [aria-disabled="true"]) {
+    --_edge: GrayText;
+    --text: GrayText;
+    --text-2: GrayText;
+    --u-text: GrayText;
+    --u-text-2: GrayText;
+    --button: ButtonFace;
+    --on-button: GrayText;
+    --u-button: ButtonFace;
+    --u-on-button: GrayText;
+    --fault: GrayText;
+    --u-fault: GrayText;
+    background-color: ButtonFace !important;
+    color: GrayText !important;
+    opacity: 1 !important;
+  }
+  .btn.pri.dng:is(:disabled, [aria-disabled="true"]) {
+    --fault: ButtonFace;
+    --ground: GrayText;
+  }
+  .btn.btn:is(.ghost, .bad, .rl-edit, .slw-nx):is(:disabled, [aria-disabled="true"]),
+  .me-up-act .btn.btn:disabled {
+    --_edge: transparent;
+    background-color: transparent !important;
+  }
+}
+
+/* A pull request's button fills while its file is open beside. Under a finger the fill is the desk's 32px circle, round
+   the icon where it stands at the 44px target's end, by a clear border: the icon never moves. */
+@media (forced-colors: active) and (pointer: coarse) {
+  .dlc[data-pr="true"] > .dlc-head > .dlc-act.dlc-act.dlc-act {
+    border: solid transparent;
+    border-block-width: 6px;
+    border-inline-width: 12px 0;
+    border-start-start-radius: 28px 22px;
+    border-end-start-radius: 28px 22px;
+    border-start-end-radius: 16px 22px;
+    border-end-end-radius: 16px 22px;
+    background-clip: padding-box !important;
   }
 }
 

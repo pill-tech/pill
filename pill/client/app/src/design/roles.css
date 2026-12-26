@@ -183,6 +183,9 @@
 /* A finger's: 36 painted inside the 44 that takes the tap. */
 @media (pointer:coarse){.rlp .rlm .u-btn.u-mp-chip.u-mp-chip{border-block:4px solid transparent;border-radius:18px/22px}}
 :is(.phn,.phw) .rlp .rlm .u-btn.u-mp-chip.u-mp-chip{border-block:4px solid transparent;border-radius:18px/22px}
+/* Windows' High Contrast drops the tint that is this chip's only edge: there it keeps the kit's line, grey with it when
+   it is shut (unified.css), and its fill pointed at, open and focused is the system's as at rest. */
+@media (forced-colors: active){.rlp .rlm .u-btn.u-mp-chip.u-mp-chip{--rl-tint-2:ButtonFace;--rl-tint-3:ButtonFace;box-shadow:inset 0 0 0 1px var(--u-rule)}}
 
 /* Where its threads run (the place picker; places.css draws the select): as wide as its words, never wider than its
    column; why a change was refused under it. Inheriting, the quiet word on the quiet fill; a place of its own, in ink

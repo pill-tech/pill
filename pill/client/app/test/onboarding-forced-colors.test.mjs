@@ -99,6 +99,8 @@ test("in the guide's own colours Send is left out of the other icon buttons' hov
 
 const CLEAR = "rgba(0, 0, 0, 0)";
 const HAIR = (colour) => `${colour} 0px 0px 0px 1px inset`;
+/** A field's line while it has the focus (no-focus-outline.css): its own, thicker and the selection's. */
+const LINE = (colour) => `${colour} 0px 0px 0px 2px inset`;
 const OFF = `:is(:disabled, [aria-disabled="true"], [data-disabled])`;
 const ITEM = `[data-slot="segmented-control-item"]`;
 /** What each control is held to (its switch is the kit's, `.u-switch`: u-switch-tone-step.test.mjs), the first it matches: [its selector in `.onb`, fill, ink, edge]. */
@@ -183,7 +185,8 @@ const PROBE = `(() => {
   const sys = (c) => { const e = document.createElement('i'); e.style.cssText = 'forced-color-adjust:none;color:' + c; document.body.append(e); const v = getComputedStyle(e).color; e.remove(); return v; };
   // As it is seen: dimmed by whatever holds it too.
   const seen = (e) => { let o = 1; for (let x = e; x && !x.matches('.onbw'); x = x.parentElement) o *= Number(getComputedStyle(x).opacity); return String(o); };
-  const paint = (e) => { const s = getComputedStyle(e); return { bg: s.backgroundColor, ink: s.color, shadow: s.boxShadow, opacity: seen(e) }; };
+  // A line drawn clear is none.
+  const paint = (e) => { const s = getComputedStyle(e); return { bg: s.backgroundColor, ink: s.color, shadow: /^rgba\\(0, 0, 0, 0\\) [^,]*$/.test(s.boxShadow) ? 'none' : s.boxShadow, opacity: seen(e), focused: e.matches(':focus-visible') }; };
   const shown = (e) => e.checkVisibility() && e.getBoundingClientRect().width > 0;
   globalThis.__g = {
     paint,
@@ -439,7 +442,8 @@ for (const v of VIEWS)
               }
 
             const hold = (e, how) => {
-              const [sel, bg, ink, shadow] = held[e.kind];
+              const [sel, bg, ink, rest] = held[e.kind];
+              const shadow = e.focused && rest === HAIR(sys.ButtonBorder) && /\.onb-in|select/.test(sel) ? LINE(sys.Highlight) : rest;
               const say = `${tag}: ${sel}${how}: ${e.say}`;
               assert.deepEqual([e.bg, e.shadow, e.opacity], [bg, shadow, "1"], say);
               if (ink) assert.deepEqual([e.ink, ...e.words.filter((c) => c !== ink)], [ink], say);
@@ -451,7 +455,7 @@ for (const v of VIEWS)
               hold(e, "");
             }
 
-            // Focused as a keyboard focuses it, the first of each kind says what it said.
+            // Focused as a keyboard focuses it, the first of each kind says what it said, a field by its line too.
             const met = [...new Set(all.map((e) => e.kind))];
             for (const e of await app.run(`__g.focused(${kinds}, ${J(met)})`)) hold(e, ", focused");
 

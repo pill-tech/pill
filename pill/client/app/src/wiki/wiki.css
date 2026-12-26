@@ -143,6 +143,35 @@
 .wk .wk-tag{display:inline-flex;align-items:center;gap:4px;color:var(--text-2);white-space:nowrap}
 .wk .wk-tag .ic{width:14px;height:14px}
 
+/* Windows' High Contrast drops the step the open doc stands on (a sub-wiki's own row too): there it is the system's
+   selection, with all it holds in the selection's ink, its freshness a bare word as no chip's tone shows. The search is a
+   field, with the one line a field has there. */
+@media (forced-colors: active) {
+  .wk .wk-row[aria-current=page],
+  .wk :is(.wk-shr,.wk-nr)[data-current] {
+    --wk-fill: Highlight;
+    --wk-hover: Highlight;
+    --ground: Highlight;
+    --control-g: Highlight;
+    --text: HighlightText;
+    --text-2: HighlightText;
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+  }
+  .wk .wk-row[aria-current=page] .wk-fr {
+    background: none;
+    color: HighlightText;
+  }
+  .wk .wk-search input {
+    --wk-fill: Field;
+    --text: FieldText;
+    --text-2: GrayText;
+    forced-color-adjust: none;
+    box-shadow: inset 0 0 0 1px ButtonBorder;
+  }
+}
+
 /* ---- the trail (UNIFIED_SPEC 7.9, "Trail"): a link a sub-wiki from the top down, a 16px chevron between them, small
    and quiet, each part 24px high; it wraps where it must, and a part alone wider than the column is cut ---- */
 .wk .wk-trail ol{display:flex;flex-wrap:wrap;align-items:center;gap:0;min-width:0;margin:0;padding:0;list-style:none;color:var(--u-text-2);font:var(--u-t-small)}
