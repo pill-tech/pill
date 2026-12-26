@@ -7639,7 +7639,8 @@ const HISTORY_TOOL_OUTPUT_CHARS: usize = 600;
 /// ([`zeron_proto::split_trailing_provider_error`], as the ACP harness
 /// fails the turn on it) keeps that prose and loses the error, and every
 /// part after the one the prose ends in: a glued failure cuts the part it
-/// starts in mid-way, keeping the prose before its warning sign. Both read
+/// starts in mid-way, keeping the prose before its warning sign. So does a
+/// reply stream that failed part-way through the prose, all its lines. All read
 /// the text as the harness streamed it ([`trailing_text_parts`]).
 ///
 /// Google's Terms of Service ban notice, whole, is left out the same way
@@ -16059,6 +16060,19 @@ mod tests {
             for indent in ["   ", "    ", "\t", "  \u{26a0} "] {
                 let parts = vec![text("t0", &format!("- Gemini said:\n{indent}{error}"))];
                 assert_eq!(replayed_parts(&assistant(parts.clone())), &parts[..], "{indent:?} {error}");
+            }
+        }
+        // A reply stream that failed part-way through the prose goes with
+        // its header lines, glued onto it or below it; the agent's account
+        // of one is kept whole.
+        let raw = "Agent execution error: iterateResponseStream: invalid stream chunk: HTTP/1.0 502 Bad Gateway\r\nServer: x\r\nContent-Length: 20";
+        for (seam, kept) in [("", true), ("\n\n", true), (" It said: ", false), ("\nIt said:\n", false)] {
+            let parts = vec![text("t0", "Reading."), tool("c1"), text("t1", "It is a WebP."), reasoning("r0"), text("t2", &format!("{seam}{raw}"))];
+            let reply = assistant(parts.clone());
+            if kept {
+                assert_eq!(replayed_parts(&reply), &parts[..3], "{seam:?}");
+            } else {
+                assert_eq!(replayed_parts(&reply), &parts[..], "{seam:?}");
             }
         }
         // Unchanged replies borrow; a whole-run error is still dropped.

@@ -2292,11 +2292,13 @@ mod tests {
 
     /// A hub restarting (the node's `NO_HUB`), or a machine busy, fails any
     /// session's servers alike: however often, it retires none, though the
-    /// hub runs the turn again on it as on any passing MCP failure.
+    /// hub runs the turn again on it as on any passing MCP failure. So too
+    /// where the MCP client says its connection closed on it; a connection
+    /// that closed on a cause of its own still retires one.
     #[test]
     fn a_hub_away_retires_no_session() {
-        for cause in zeron_proto::MCP_INIT_PILL_PROXY_SAID {
-            let error = format!("Antigravity ended the turn on a provider error: The MCP server 'better-stack' failed to initialize: calling \"initialize\": {cause}: try again shortly. Fix the MCP server, or remove it from your configuration and start a new session, to continue.");
+        for (closed, cause) in zeron_proto::MCP_INIT_PILL_PROXY_SAID.iter().flat_map(|cause| [("", cause), ("connection closed: ", cause)]) {
+            let error = format!("Antigravity ended the turn on a provider error: The MCP server 'better-stack' failed to initialize: calling \"initialize\": {closed}{cause}: try again shortly. Fix the MCP server, or remove it from your configuration and start a new session, to continue.");
             assert!(zeron_proto::is_transient_mcp_init_error(&error), "{error}");
             let dir = tempfile::tempdir().unwrap();
             let journal = RunJournal::open(dir.path()).unwrap();
@@ -2304,6 +2306,13 @@ mod tests {
                 journal.append("chat", &turn_end(DoneStatus::Errored, Some(&error), "s1")).unwrap();
             }
             assert!(!journal.is_session_mcp_init_retired("chat", "s1", 2).unwrap(), "{error}");
+            // Nor does it end or add to a streak of the session's own.
+            let own = "MCP load failed for better-stack: calling \"initialize\": connection closed: EOF";
+            journal.append("chat", &turn_end(DoneStatus::Errored, Some(own), "s1")).unwrap();
+            assert!(!journal.is_session_mcp_init_retired("chat", "s1", 2).unwrap(), "one of its own: {error}");
+            journal.append("chat", &turn_end(DoneStatus::Errored, Some(&error), "s1")).unwrap();
+            journal.append("chat", &turn_end(DoneStatus::Errored, Some(own), "s1")).unwrap();
+            assert!(journal.is_session_mcp_init_retired("chat", "s1", 2).unwrap(), "two of its own: {error}");
         }
     }
 

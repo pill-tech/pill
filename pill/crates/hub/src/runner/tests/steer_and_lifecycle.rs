@@ -1819,12 +1819,15 @@ fn the_hubs_words_are_zeron_protos() {
     assert_eq!(POISONED_HISTORY, protos_list("POISONED_HISTORY_SAID"));
     assert_eq!(POISONED_HISTORY.len(), 29);
     assert_eq!(PERMANENT.len(), 54);
-    assert_eq!(MCP_INIT_TRANSIENT.len(), 37);
+    assert_eq!(MCP_INIT_TRANSIENT.len(), 40);
     // The words Pill's own MCP proxies fail with are among them.
-    for said in [crate::mcp_proxy::NO_ANSWER, crate::mcp_proxy::TOO_SLOW, crate::mcp_proxy::BUSY, crate::mcp_proxy::REMOTE_AWAY] {
+    for said in [crate::mcp_proxy::NO_ANSWER, crate::mcp_proxy::TOO_SLOW, crate::mcp_proxy::BUSY, crate::mcp_proxy::REMOTE_AWAY, crate::mcp_proxy::HOST_LEFT, crate::mcp_proxy::NOT_READY] {
         let said = said.to_lowercase();
         assert!(MCP_INIT_TRANSIENT.iter().any(|passing| said.starts_with(passing)), "{said}");
     }
+    // Its machine offline past the hub's wait for it is no passing cause.
+    let away = crate::mcp_proxy::HOST_AWAY.to_lowercase();
+    assert!(!MCP_INIT_TRANSIENT.iter().any(|passing| away.contains(passing)), "{away}");
     assert_eq!(MCP_INIT_CONTEXT_CUT, protos_list("MCP_INIT_CONTEXT_CUT"));
     assert_eq!(MCP_INIT_NO_ANSWER, protos_str("MCP_INIT_NO_ANSWER"));
     // B96 follow-up 9: the engine retires an Antigravity session on a

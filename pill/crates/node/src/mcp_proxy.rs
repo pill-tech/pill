@@ -888,7 +888,7 @@ mod tests {
     /// here.
     #[test]
     fn its_passing_failures_say_the_words_that_run_a_turn_again() {
-        for said in [NO_HUB, NO_ANSWER, crate::mcp_host::TOO_SLOW, MACHINE_BUSY, GAVE_NO_ANSWER, NEVER_OPENED, NOT_REOPENED, SESSION_ENDED] {
+        for said in [NO_HUB, NO_ANSWER, crate::mcp_host::TOO_SLOW, crate::mcp_host::SIGNING_OUT, MACHINE_BUSY, GAVE_NO_ANSWER, NEVER_OPENED, NOT_REOPENED, SESSION_ENDED] {
             let lower = said.to_ascii_lowercase();
             assert!(zeron_proto::MCP_INIT_PILL_PROXY_SAID.iter().any(|passing| lower.starts_with(passing)), "{said}");
             let error = format!("MCP load failed for docs: calling \"initialize\": {said}");

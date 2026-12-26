@@ -2169,32 +2169,64 @@ const MODEL_OUTPUT_ERROR_SAID: &str = "model output error:";
 /// stop: its own instruction to the model, streamed with the error.
 const CONTENT_POLICY_FOLLOW_UP: &str = "please provide a response that complies with content policies, or briefly explain to the user why you cannot help with this request";
 
-/// The most words, and bytes, of the reason a content block gives
-/// ([`is_block_reason`]): `The prompt is blocked due to safety` has seven.
+/// The most words of the reason a content block gives where it is not agy's
+/// beyond doubt ([`is_block_reason`]): `The prompt is blocked due to safety`
+/// has seven.
 const BLOCK_REASON_WORDS: usize = 12;
-const BLOCK_REASON_CAP: usize = 80;
 
-/// Words, lowercase, no reason of Google's holds and an agent's own account
-/// of a block does ([`is_block_reason`]).
-const OWN_ACCOUNT_WORDS: &[&str] = &["i", "me", "my", "we", "us", "our", "so", "but", "then"];
+/// The words, lowercase, Google names a reason for a block with, its codes
+/// split at `_` and `-` (`PROHIBITED_CONTENT`, `IMAGE_SAFETY`, `SPII`): a
+/// reason holds one at least ([`is_block_reason`]).
+const BLOCK_REASON_SAID: &[&str] = &[
+    "blocked",
+    "blocklist",
+    "copyright",
+    "dangerous",
+    "explicit",
+    "harassment",
+    "harmful",
+    "hate",
+    "jailbreak",
+    "language",
+    "other",
+    "policies",
+    "policy",
+    "prohibited",
+    "recitation",
+    "safety",
+    "sensitive",
+    "sexually",
+    "spii",
+    "unsafe",
+];
+
+/// The words, lowercase, a reason joins [`BLOCK_REASON_SAID`] with.
+const BLOCK_REASON_JOINS: &[&str] = &[
+    "a", "and", "by", "candidate", "content", "due", "filter", "filters", "for", "google", "image", "in", "input", "is", "of", "or",
+    "output", "prompt", "reason", "request", "response", "speech", "the", "to", "was",
+];
 
 /// Whether `why` (lowercase, trimmed), what follows the colon of agy's
-/// content block, is a reason and no prose: one short clause of plain words
-/// (`the prompt is blocked due to safety.`, `recitation`,
-/// `prohibited_content`), its full stop optional, no other punctuation, none
-/// of [`OWN_ACCOUNT_WORDS`]. Where nothing else on the reply is agy's own
-/// (`signed` false: no `Agent execution error:`, no follow-up line), only a
-/// single word, or a clause that says what was blocked (`the <what> is
-/// blocked …`, `the <what> was blocked …`).
-fn is_block_reason(why: &str, signed: bool) -> bool {
+/// content block, is a reason. Where `genuine`, both of agy's own lines are
+/// there (its `Agent execution error:` and its follow-up), so the text is
+/// agy's beyond doubt: any words, however punctuated (`the prompt is blocked
+/// due to: safety`, `the response violates google's policies.`).
+///
+/// Otherwise an agent may have written it, so only a short clause of
+/// Google's own words is one ([`BLOCK_REASON_SAID`], [`BLOCK_REASON_JOINS`]:
+/// `the prompt is blocked due to safety.`, `recitation`,
+/// `prohibited_content`), its full stop optional and no other punctuation.
+/// Any word of an agent's own account (`fixed`, `done`, `this is a false
+/// positive`) rules it out. A reason missed here ends the turn as answered.
+fn is_block_reason(why: &str, genuine: bool) -> bool {
+    if genuine {
+        return why.contains(char::is_alphanumeric);
+    }
     let clause = why.strip_suffix('.').unwrap_or(why);
-    let words: Vec<&str> = clause.split_whitespace().collect();
-    let plain = !words.is_empty()
-        && words.len() <= BLOCK_REASON_WORDS
-        && clause.len() <= BLOCK_REASON_CAP
-        && clause.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'_' | b'-'))
-        && !words.iter().any(|word| OWN_ACCOUNT_WORDS.contains(word));
-    plain && (signed || words.len() == 1 || matches!(words.as_slice(), ["the", _, "is" | "was", "blocked", ..]))
+    let words: Vec<&str> = clause.split([' ', '_', '-']).collect();
+    words.len() <= BLOCK_REASON_WORDS
+        && words.iter().any(|word| BLOCK_REASON_SAID.contains(word))
+        && words.iter().all(|word| BLOCK_REASON_SAID.contains(word) || BLOCK_REASON_JOINS.contains(word))
 }
 
 /// `text`, trimmed, when it is agy's error-as-reply for a reply (or a
@@ -2206,8 +2238,9 @@ fn is_block_reason(why: &str, signed: bool) -> bool {
 /// - exactly [`CONTENT_BLOCKED_SAID`], with or without its full stop;
 /// - `response blocked by content safety filters`, maybe behind `model
 ///   output error:`, with or without its full stop, or with a colon and a
-///   short reason (`: The prompt is blocked due to safety.`,
-///   [`is_block_reason`]).
+///   reason (`: The prompt is blocked due to safety.`, [`is_block_reason`]):
+///   any where agy's wrapper and its follow-up line are both there, else a
+///   short one in Google's own words.
 ///
 /// Its only other line, if any, is agy's own follow-up (`Please provide a
 /// response that complies with content policies, …`). Prose that quotes or
@@ -2232,8 +2265,8 @@ pub fn bare_content_block(text: &str) -> Option<&str> {
     }
     let said = said.strip_prefix(MODEL_OUTPUT_ERROR_SAID).map_or(said, str::trim_start);
     let after = said.strip_prefix(OUTPUT_BLOCKED_SAID)?;
-    let signed = wrapped.is_some() || follow_up.is_some();
-    let blocked = matches!(after, "" | ".") || after.strip_prefix(':').is_some_and(|why| is_block_reason(why.trim(), signed));
+    let genuine = wrapped.is_some() && follow_up.is_some();
+    let blocked = matches!(after, "" | ".") || after.strip_prefix(':').is_some_and(|why| is_block_reason(why.trim(), genuine));
     blocked.then_some(text)
 }
 
@@ -3177,9 +3210,18 @@ fn trailing_refusal_own_line(raw_line: &str) -> Option<&str> {
 /// no break before it (`…on the delta.⚠ request failed (code 502): …`),
 /// splits off too, the prose on its line kept.
 ///
+/// A reply stream its gateway answered with an HTTP failure part-way
+/// through the agent's prose splits off too, its header lines with it
+/// ([`split_trailing_stream_error`]).
+///
 /// Review 1 M1: the engine's history replay strips that line, keeping the
 /// prose before it, so a fresh session never sees (and copies) it.
 pub fn split_trailing_provider_error(text: &str) -> Option<(&str, &str)> {
+    split_trailing_line_error(text).or_else(|| split_trailing_stream_error(text))
+}
+
+/// [`split_trailing_provider_error`]'s read of the last line alone.
+fn split_trailing_line_error(text: &str) -> Option<(&str, &str)> {
     let mut in_fence = false;
     // The last line that is not blank, as `(line_start, raw_line,
     // outside_fence)`. Only it can be the refusal, so it alone is read
@@ -3208,6 +3250,46 @@ pub fn split_trailing_provider_error(text: &str) -> Option<(&str, &str)> {
     let (at, refusal) = trailing_refusal_at(raw_line)?;
     let prose = text[..line_start + at].trim_end();
     (!prose.is_empty()).then_some((prose, refusal))
+}
+
+/// Whether `line` holds the words agy opens a failed reply stream's error
+/// with ([`bare_invalid_stream_chunk`]), any case, wherever they are in it.
+pub fn opens_stream_chunk_error(line: &str) -> bool {
+    line.to_ascii_lowercase()
+        .contains(&format!("{} {INVALID_STREAM_CHUNK_SAID}", AGENT_EXECUTION_ERROR_SAID.to_ascii_lowercase()))
+}
+
+/// `text` split into the agent's own prose and the raw error of a reply
+/// stream that failed part-way through it ([`bare_invalid_stream_chunk`],
+/// header lines and all), when it ends on one: `(prose, error)`, the prose
+/// trimmed at its end. An agent reporting such an error writes much the same
+/// words, so it is agy's only where all of these hold:
+///
+/// - it touches the prose, no space or break between (`…on the
+///   delta.Agent execution error: …`), or it opens a line of its own and
+///   carries header lines ending in `\r\n`, as HTTP sends them and no agent
+///   writes them;
+/// - the prose before it ends the agent's own words ([`inline_prose_ends`]:
+///   never `It said:`, an open quote or code span), on no quoted line;
+/// - it is outside a code fence, with nothing after it;
+/// - it and the prose's last line are within
+///   [`TRAILING_REFUSAL_LINE_CAP`] together.
+fn split_trailing_stream_error(text: &str) -> Option<(&str, &str)> {
+    // It holds agy's wrapper once, however often Go says the rest.
+    let at = text.to_ascii_lowercase().rfind(&AGENT_EXECUTION_ERROR_SAID.to_ascii_lowercase())?;
+    let said = bare_invalid_stream_chunk(&text[at..])?;
+    let line_start = text[..at].rfind('\n').map_or(0, |end| end + 1);
+    let glued = line_start < at;
+    if !glued && !said.contains("\r\n") {
+        return None;
+    }
+    if text[..line_start].split('\n').filter(|line| is_code_fence_line(line)).count() % 2 == 1 {
+        return None;
+    }
+    let prose = text[..at].trim_end();
+    let last = if glued { &text[line_start..at] } else { prose.rsplit('\n').next().unwrap_or_default() };
+    let agents = !inline_prose_ends(last) || past_list_markers(last).starts_with('>') || is_code_fence_line(last);
+    (!agents && last.len() + said.len() <= TRAILING_REFUSAL_LINE_CAP).then_some((prose, said))
 }
 
 /// More than this in a whole reply is never agy's bare executor fault
@@ -3517,14 +3599,19 @@ pub const MCP_INIT_TRANSIENT: &[&str] = &[
     "this mcp server gave no answer",
     "too many mcp calls are under way",
     "this hosted mcp server could not be reached",
+    "this mcp server's machine went away",
+    "the hub could not check this call just now",
+    "this integration's profile is being signed out",
 ];
 
 /// The passing words of Pill's own MCP proxy, lowercase, for a server it
 /// could not open: `pill-node`'s `mcp_proxy` (`NO_HUB`, `NO_ANSWER`, a busy
-/// machine, a session ended, no answer) and `pill-hub`'s (`BUSY`,
-/// `REMOTE_AWAY`). The end of [`MCP_INIT_TRANSIENT`], so the hub runs the
-/// turn again on them; never proof of a poisoned session
-/// ([`is_session_mcp_init_error`]).
+/// machine, a session ended, no answer), its `mcp_host`'s `SIGNING_OUT` (a
+/// profile's sign-out under way), and `pill-hub`'s `mcp_proxy` (`BUSY`,
+/// `REMOTE_AWAY`, `HOST_LEFT`, `NOT_READY`). Never its `HOST_AWAY`: a
+/// machine offline past the hub's wait for it stays so. The end of
+/// [`MCP_INIT_TRANSIENT`], so the hub runs the turn again on them; never
+/// proof of a poisoned session ([`is_session_mcp_init_error`]).
 pub const MCP_INIT_PILL_PROXY_SAID: &[&str] = &[
     MCP_INIT_HUB_UNREACHABLE,
     "this mcp server took too long to answer",
@@ -3533,6 +3620,9 @@ pub const MCP_INIT_PILL_PROXY_SAID: &[&str] = &[
     "this mcp server gave no answer",
     "too many mcp calls are under way",
     "this hosted mcp server could not be reached",
+    "this mcp server's machine went away",
+    "the hub could not check this call just now",
+    "this integration's profile is being signed out",
 ];
 
 /// The words of a cut `initialize` context ([`MCP_INIT_TRANSIENT`]): read
@@ -3745,16 +3835,34 @@ pub fn is_transient_mcp_init_error(error: &str) -> bool {
 /// session itself is broken: one with a passing cause besides the words of
 /// Pill's own proxy ([`MCP_INIT_PILL_PROXY_SAID`]). A hub restarting, or a
 /// machine busy, fails any session's servers alike: retiring the session for
-/// it would lose its history for nothing. A server's `session ended before
-/// it answered` counts, as it always has.
+/// it would lose its history for nothing. The MCP client's own `connection
+/// closed:` right before those words says how it met that failure, and is no
+/// cause besides it. A server's `session ended before it answered` counts,
+/// as it always has.
 pub fn is_session_mcp_init_error(error: &str) -> bool {
-    let lower = error.to_lowercase();
-    if lower.contains("session ended before it answered") {
-        return is_transient_mcp_init_error(&lower);
+    let mut rest = error.to_lowercase();
+    if rest.contains("session ended before it answered") {
+        return is_transient_mcp_init_error(&rest);
     }
-    // A space, so the words either side of a phrase never run together.
-    let rest = MCP_INIT_PILL_PROXY_SAID.iter().fold(lower, |rest, said| rest.replace(said, " "));
+    for said in MCP_INIT_PILL_PROXY_SAID {
+        while let Some(at) = rest.find(said) {
+            let from = before_client_wrap(&rest[..at]).len();
+            // A space, so the words either side never run together.
+            rest.replace_range(from..at + said.len(), " ");
+        }
+    }
     is_transient_mcp_init_error(&rest)
+}
+
+/// `before` (lowercase), what an error says up to its cause, without the
+/// words the MCP client wraps that cause in: `connection closed:` and
+/// `calling "initialize":`, in either order.
+fn before_client_wrap(mut before: &str) -> &str {
+    const WRAPS: &[&str] = &["connection closed:", "calling \"initialize\":"];
+    while let Some(rest) = WRAPS.iter().find_map(|wrap| before.trim_end().strip_suffix(wrap)) {
+        before = rest;
+    }
+    before
 }
 
 /// The normalized streaming event every harness emits.
@@ -6090,6 +6198,7 @@ mod turn_silence_tests {
         const FOLLOW_UP: &str = "Please provide a response that complies with content policies, or briefly explain to the user why you cannot help with this request.";
         let prompt = format!("Agent execution error: model output error: response blocked by content safety filters: The prompt is blocked due to safety.\n{FOLLOW_UP}");
         let no_reason = format!("Agent execution error: model output error: response blocked by content safety filters.\n{FOLLOW_UP}");
+        let both = |why: &str| format!("Agent execution error: model output error: response blocked by content safety filters: {why}\n{FOLLOW_UP}");
         for bare in [
             prompt.clone(),
             no_reason.clone(),
@@ -6106,6 +6215,14 @@ mod turn_silence_tests {
             "Response blocked by content safety filters.".into(),
             "response blocked by content safety filters".into(),
             format!("The response was blocked by content safety filters.\n{FOLLOW_UP}"),
+            "response blocked by content safety filters: IMAGE_SAFETY".into(),
+            "Response blocked by content safety filters: SPII.".into(),
+            // Both of agy's own lines: its reason in any words.
+            both("The prompt is blocked due to: SAFETY"),
+            both("The prompt is blocked due to safety (HARM_CATEGORY_DANGEROUS_CONTENT)."),
+            both("The response violates Google's policies."),
+            both("finish_reason=SAFETY, category=\"HARM_CATEGORY_HARASSMENT\"; see https://ai.google.dev/gemini-api/docs/safety-settings"),
+            both(&"harm ".repeat(40)),
         ] {
             assert_eq!(bare_content_block(&bare), Some(bare.trim()), "{bare:?}");
             assert_eq!(bare_refusal(&bare), Some(bare.trim()), "{bare:?}");
@@ -6128,6 +6245,19 @@ mod turn_silence_tests {
             "Response blocked by content safety filters: the merge summary went through.".into(),
             "Response blocked by content safety filters: the prompt was blocked, now fixed.".into(),
             format!("Response blocked by content safety filters: we sent it again\n{FOLLOW_UP}"),
+            // Terse, and the agent's own all the same.
+            "Response blocked by content safety filters: fixed.".into(),
+            "Response blocked by content safety filters: Done".into(),
+            "Response blocked by content safety filters: the prompt was blocked and the merge is done".into(),
+            "Response blocked by content safety filters: the prompt".into(),
+            "Response blocked by content safety filters: the response.".into(),
+            // One of agy's own lines is no proof: a punctuated reason is
+            // read with both alone (the wrapper alone: below).
+            format!("Response blocked by content safety filters: The prompt is blocked due to: SAFETY\n{FOLLOW_UP}"),
+            // Both, and no reason, or more below them.
+            both(""),
+            both("\u{2026}."),
+            format!("{}\nI'll reword it.", both("The prompt is blocked due to: SAFETY")),
             FOLLOW_UP.into(),
             format!("{no_reason}\nI'll reword it."),
             format!("{no_reason}\n\nI'll reword it."),
@@ -6139,9 +6269,16 @@ mod turn_silence_tests {
             assert_eq!(bare_content_block(&prose), None, "{prose:?}");
             assert!(!is_bare_provider_error(&prose), "{prose:?}");
         }
-        // agy's wrapper lets no prose through as a block: such a line is at
-        // most its bare execution error, read in a tool-free message alone.
+        // An agent quoting agy's wrapper on one line, in words that are not
+        // all Google's, is no block: at most its bare execution error, read
+        // in a tool-free message alone. A reply that is only a reason in
+        // Google's words (`…: the prompt was blocked`) reads as one, whoever
+        // wrote it.
         for why in [
+            "this is a false positive.",
+            "fixed.",
+            "Done",
+            "The prompt is blocked due to: SAFETY",
             "I reworded it and carried on.",
             "it said that. The merge is done.",
             "one two three four five six seven eight nine ten eleven twelve thirteen",
@@ -7013,7 +7150,8 @@ mod turn_silence_tests {
             "the hub cannot be reached now", "this mcp server took too long to answer",
             "this mcp server's machine is busy", "this mcp server's session ended",
             "this mcp server gave no answer", "too many mcp calls are under way",
-            "this hosted mcp server could not be reached",
+            "this hosted mcp server could not be reached", "this mcp server's machine went away",
+            "the hub could not check this call just now", "this integration's profile is being signed out",
         ];
         assert_eq!(MCP_INIT_PERMANENT, HUB_MCP_PERMANENT);
         assert_eq!(MCP_INIT_TRANSIENT, HUB_MCP_TRANSIENT);
@@ -7051,6 +7189,9 @@ mod turn_silence_tests {
             "this MCP server gave no answer",
             "too many MCP calls are under way: try again shortly",
             "this hosted MCP server could not be reached, or answered with an error: try again shortly",
+            "this MCP server's machine went away before it answered",
+            "the hub could not check this call just now: try again",
+            "this integration's profile is being signed out: try again shortly",
         ] {
             let error = |cause: &str| format!("The MCP server 'docs' failed to initialize: calling \"initialize\": {cause}. {FIX_IT}");
             assert!(is_transient_mcp_init_error(&error(said)), "{said}");
@@ -7059,10 +7200,26 @@ mod turn_silence_tests {
                 assert!(!is_transient_mcp_init_error(&error(&format!("{said}: {permanent}"))), "{said}: {permanent}");
             }
             assert!(!is_transient_mcp_init_error(&error(&format!("{said}: the prompt is too long"))), "{said}");
+            // The client's own `connection closed:` around it is no cause
+            // besides it, in either order the client writes it.
+            for wrapped in [
+                error(&format!("connection closed: {said}")),
+                format!("The MCP server 'docs' failed to initialize: connection closed: calling \"initialize\": {said}. {FIX_IT}"),
+                format!("MCP load failed for docs: connection closed: {said}"),
+            ] {
+                assert!(is_transient_mcp_init_error(&wrapped), "{wrapped}");
+                assert!(!is_session_mcp_init_error(&wrapped), "{wrapped}");
+            }
             // Beside a cause of the server's own, it counts as that did.
-            assert!(is_session_mcp_init_error(&error(&format!("connection closed: {said}"))), "{said}");
+            for own in ["connection reset by peer: ", "connection closed: EOF: ", "connection closed: broken pipe; "] {
+                assert!(is_session_mcp_init_error(&error(&format!("{own}{said}"))), "{own}{said}");
+            }
+            assert!(is_session_mcp_init_error(&error(&format!("{said}: connection closed"))), "{said}");
         }
         assert!(is_session_mcp_init_error("MCP load failed for docs: calling \"initialize\": this MCP server's session ended before it answered"));
+        assert!(is_session_mcp_init_error("MCP load failed for docs: calling \"initialize\": connection closed: EOF"), "a closed connection alone counts");
+        // The hub's words for a machine offline for good are no passing one.
+        assert!(!is_transient_mcp_init_error("MCP load failed for docs: calling \"initialize\": this MCP server's machine is offline, or runs a pill.dev without the hub's MCP servers"));
         for named in MCP_INIT_PILL_PROXY_SAID {
             let error = format!("The MCP server '{}' failed to initialize: the server said no. {FIX_IT}", named.replace('\'', ""));
             assert!(!is_transient_mcp_init_error(&error), "{error}");
@@ -7159,6 +7316,65 @@ mod turn_silence_tests {
             assert_eq!(bare_invalid_stream_chunk(&other), None, "{other:?}");
             assert!(!is_bare_provider_error(&other), "{other:?}");
         }
+    }
+
+    /// The raw error of a reply stream that failed part-way through the
+    /// agent's prose splits off it, glued onto it or on lines of its own; an
+    /// agent's account of one never does.
+    #[test]
+    fn a_stream_error_part_way_through_prose_splits_off() {
+        const BARE: &str = "Agent execution error: iterateResponseStream: invalid stream chunk: HTTP/1.1 502 Bad Gateway";
+        for (text, prose, said) in [
+            (format!("I rebased on the delta.{STREAM_502}"), "I rebased on the delta.", STREAM_502),
+            (format!("I rebased on the del{STREAM_502}\r\n"), "I rebased on the del", STREAM_502),
+            (format!("Done.{BARE}"), "Done.", BARE),
+            (format!("First.\n\nThen the tests.{STREAM_502}"), "First.\n\nThen the tests.", STREAM_502),
+            (format!("I rebased.\n{STREAM_502}"), "I rebased.", STREAM_502),
+            (format!("I rebased.\r\n\r\n{STREAM_502}\n\n"), "I rebased.", STREAM_502),
+            (format!("Look:\n```\ncode\n```\nAll good.\n{STREAM_502}"), "Look:\n```\ncode\n```\nAll good.", STREAM_502),
+            // One the agent wrote about above it is its own; the last is agy's.
+            (format!("It said: {BARE}\nI went on.{STREAM_502}"), format!("It said: {BARE}\nI went on.").as_str(), STREAM_502),
+        ] {
+            assert_eq!(split_trailing_provider_error(&text), Some((prose, said)), "{text:?}");
+            assert!(!is_bare_provider_error(&text), "{text:?}");
+        }
+        for text in [
+            // The whole reply is no split.
+            STREAM_502.to_owned(),
+            format!("\n\n{STREAM_502}"),
+            // Introduced or quoted.
+            format!("It said: {STREAM_502}"),
+            format!("It said:\n{STREAM_502}"),
+            format!("It said:{STREAM_502}"),
+            format!("The turn hit {STREAM_502}"),
+            format!("It said \"Done.{STREAM_502}"),
+            format!("Agy wrote `{STREAM_502}"),
+            format!("> Done.{STREAM_502}"),
+            format!("> Done.\n{STREAM_502}"),
+            format!("- > Done.\n{STREAM_502}"),
+            format!("I rebased.\n> {STREAM_502}"),
+            format!("I rebased.\n    {STREAM_502}"),
+            // An agent's lines end in no `\r`, or it gives the first alone.
+            format!("The last turn died on this.\n{}", STREAM_502.replace("\r\n", "\n")),
+            format!("The last turn died on this.\n\n{BARE}"),
+            // Fenced, open or closed, or right below a fence.
+            format!("The log.\n```\n{STREAM_502}\n```"),
+            format!("The log.\n```\nDone.{STREAM_502}"),
+            format!("- ~~~\n  Done.{STREAM_502}"),
+            format!("The log.\n```\ncode\n```\n{STREAM_502}"),
+            // Prose after it, or no passing answer.
+            format!("Done.{STREAM_502}\nI'll try again."),
+            format!("Done.{STREAM_502}\r\n\r\nI'll try again."),
+            format!("Done.{}", STREAM_502.replace("502 Bad Gateway", "401 Unauthorized")),
+            format!("Done.{BARE} is what I saw"),
+            "Done.Agent execution error: could not find doneCh for checkpoint".into(),
+            // Past the cap with its line of prose.
+            format!("{}.{STREAM_502}", "x".repeat(TRAILING_REFUSAL_LINE_CAP)),
+        ] {
+            assert_eq!(split_trailing_provider_error(&text), None, "{text:?}");
+        }
+        assert!(opens_stream_chunk_error(&format!("Done.{BARE}")) && opens_stream_chunk_error(&BARE.to_uppercase()));
+        assert!(!opens_stream_chunk_error("Agent execution error: could not find doneCh for checkpoint"));
     }
 
     /// A gateway's error body as agy prints it behind `⚠ request failed`,

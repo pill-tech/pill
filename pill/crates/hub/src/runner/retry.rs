@@ -1788,7 +1788,8 @@ pub(super) const MCP_INIT_TRANSIENT: &[&str] = &[
     "rejected by transport",
     "client connection lost",
     // Pill's own proxy to the server away or busy for a moment (`pill-node`'s
-    // and this crate's `mcp_proxy`).
+    // and this crate's `mcp_proxy`), its machine gone mid-call, or a profile
+    // being signed out (`pill-node`'s `mcp_host`).
     "the hub cannot be reached now",
     "this mcp server took too long to answer",
     "this mcp server's machine is busy",
@@ -1796,6 +1797,9 @@ pub(super) const MCP_INIT_TRANSIENT: &[&str] = &[
     "this mcp server gave no answer",
     "too many mcp calls are under way",
     "this hosted mcp server could not be reached",
+    "this mcp server's machine went away",
+    "the hub could not check this call just now",
+    "this integration's profile is being signed out",
 ];
 
 /// A cut `initialize` context ([`MCP_INIT_TRANSIENT`]): a passing cause of

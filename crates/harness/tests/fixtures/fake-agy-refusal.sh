@@ -213,6 +213,11 @@ while read -r line; do
       tool_close s1 completed 'queue empty'
       chunk "Agent execution error: $STREAM_502"
       chunk ": $STREAM_502"
+    elif has "$line" 'scenario:prose-then-stream-502'; then
+      # The same part-way through the reply, glued onto its prose.
+      chunk 'I rebased on the'
+      chunk " delta.Agent execution error: $STREAM_502"
+      chunk ": $STREAM_502"
     elif has "$line" 'scenario:stream-502-prose'; then
       chunk "Agent execution error: $STREAM_502"
       chunk '\n\nThat was the gateway; I will try again.'

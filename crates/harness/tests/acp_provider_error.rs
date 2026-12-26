@@ -989,12 +989,13 @@ async fn a_two_line_content_block_fails_the_turn_as_content_blocked() {
 // ── A reply stream the gateway answered with an HTTP failure ────────────
 
 /// The live `502` (CRLF headers, said twice), alone and after a tool call,
-/// fails the turn in agy's words, keeps the session and retires the
-/// process; prose after it, or another agent saying it, completes.
+/// or part-way through the reply's prose, fails the turn in agy's words,
+/// keeps the session and retires the process; prose after it, or another
+/// agent saying it, completes.
 #[tokio::test]
 async fn an_invalid_stream_chunk_fails_the_turn_and_retires_the_process() {
     const ANSWER: &str = "iterateResponseStream: invalid stream chunk: HTTP/1.0 502 Bad Gateway\r\nServer: BaseHTTP/0.6 Python/3.14.8\r\nDate: Thu, 24 Dec 2026 07:14:47 GMT\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 20";
-    for scenario in ["stream-502", "tool-then-stream-502"] {
+    for scenario in ["stream-502", "tool-then-stream-502", "prose-then-stream-502"] {
         let mut run = start(antigravity(), scenario).await;
         let events = until_done(&mut run.stream).await;
         let expected = format!("Antigravity ended the turn on a provider error: Agent execution error: {ANSWER}: {ANSWER}");
@@ -1002,7 +1003,7 @@ async fn an_invalid_stream_chunk_fails_the_turn_and_retires_the_process() {
         assert_eq!(done(&events), (DoneStatus::Errored, Some(expected), Some("agy-1".into())), "{scenario}");
         assert_retired(run).await;
     }
-    for (harness, scenario) in [(antigravity(), "stream-502-prose"), (grok(), "stream-502")] {
+    for (harness, scenario) in [(antigravity(), "stream-502-prose"), (grok(), "stream-502"), (grok(), "prose-then-stream-502")] {
         let mut run = start(harness, scenario).await;
         let events = until_done(&mut run.stream).await;
         assert!(text(&events).contains("502 Bad Gateway"), "{scenario}");

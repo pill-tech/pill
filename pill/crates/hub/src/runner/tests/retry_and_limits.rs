@@ -2346,6 +2346,9 @@ fn pills_own_mcp_proxy_away_runs_the_turn_again() {
         "this MCP server gave no answer",
         "too many MCP calls are under way: try again shortly",
         "this hosted MCP server could not be reached, or answered with an error: try again shortly",
+        "this MCP server's machine went away before it answered",
+        "the hub could not check this call just now: try again",
+        "this integration's profile is being signed out: try again shortly",
     ] {
         // Pill's own `pill` too, which no engine leaves out.
         for server in ["better-stack", "pill"] {
@@ -5278,6 +5281,8 @@ fn a_blocked_prompt_never_runs_again_by_itself() {
         (blocked("."), Some(ResumeKind::ContentBlocked)),
         (blocked(": The candidate was blocked due to safety."), Some(ResumeKind::ContentBlocked)),
         (format!("{}\nThe prompt is blocked due to safety.", blocked(".")), Some(ResumeKind::ContentBlocked)),
+        (blocked(": The response violates Google's policies."), Some(ResumeKind::ContentBlocked)),
+        (blocked(": The prompt is blocked due to: SAFETY"), None),
         (prompt.clone(), None),
         (prompt.to_uppercase(), None),
         (format!("\n{prompt}"), None),
