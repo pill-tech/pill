@@ -91,7 +91,7 @@ test("UX-47: AgentMessage reads a peer's answer for its folded line and opens it
   const am = th.slice(start, end);
   assert.ok(start > 0 && end > start, "AgentMessage found");
   assert.match(am, /const peer = createMemo\(\(\) => parseQueuedPeerAnswer\(props\.turn\.text\)\);/);
-  assert.match(am, /const preview = createMemo\(\(\) => previewOf\(peer\(\)\?\.body \?\? props\.turn\.text, attachable\(\)\)\);/, "the folded line from the answer's words");
+  assert.match(am, /const preview = createMemo\(\(\) => previewOf\(peer\(\)\?\.body \?\? props\.turn\.text, attachable\(\), mayCarryInline\(props\.turn\)\)\);/, "the folded line from the answer's words");
   assert.match(
     am,
     /<Show when=\{peer\(\)\} fallback=\{<Said text=\{props\.turn\.text\} mentions=\{props\.turn\.mentions\} thread=\{props\.thread\} messageable=\{props\.messageable\} allowAttached=\{attachable\(\)\} allowDictated=\{false\} files=\{props\.turn\.files\} filesLast \/>\}>/,

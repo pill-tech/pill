@@ -106,7 +106,7 @@ test("Thread: a settled message reads its block, Edit, Copy and the dictated mar
   assert.match(t, /!\(meAttachable\(\) && readAttached\(meText\(\)\)\) &&/);
   assert.doesNotMatch(t, /!readAttached\(meText\(\)\)/);
   // Copy takes what is drawn: the brief already cut where it may be (`meShown`, #39137), the block only where it may be.
-  assert.match(t, /copy=\{messageWords\(meShown\(\), \{ stripBrief: false, stripAttached: meAttachable\(\) \}\) \|\| undefined\}/);
+  assert.match(t, /copy=\{messageWords\(meShown\(\), \{ stripBrief: false, stripAttached: meAttachable\(\), stripPastes: meInline\(\) \}\) \|\| undefined\}/);
   assert.match(t, /dictated=\{dictatedMessage\(meText\(\), t\(\)\.key === briefTurn\(\), meAttachable\(\), meDictatable\(\)\)\}/);
   // Both of a settled message's paths: the plain fallback `Said`, and the words over a brief (`BriefedWords`, #39137),
   // which hands the gate on to its own `Said` (on by default, for the bubble drawn as sent).
@@ -168,7 +168,7 @@ test("pending, Copy, the dictated mark and the history read a block only where i
   assert.equal(p.match(/inWords\(/g)?.length, 1, "a transcript message's words alone");
   assert.equal(p.match(/mayCarryAttached\((?:q|t|n)\) && sameCarried\(/g)?.length, 3, "the queue's row, a queued message's copy, the hub's entry for the device's copy");
   assert.equal(p.match(/sameCarried\(/g)?.length, 5, "those three, inWords and runWords");
-  assert.match(code(src("thread/copyAndFork.ts")), /export function messageWords\(text: string, opts\?: \{ stripBrief\?: boolean; stripAttached\?: boolean \}\): string \{\s*const words = opts\?\.stripBrief !== false \? stripBriefContext\(text\)\.shown : text;\s*const a = opts\?\.stripAttached !== false \? readAttached\(words\) : null;/);
+  assert.match(code(src("thread/copyAndFork.ts")), /export function messageWords\(text: string, opts\?: \{ stripBrief\?: boolean; stripAttached\?: boolean; stripPastes\?: boolean \}\): string \{\s*const words = opts\?\.stripBrief !== false \? stripBriefContext\(text\)\.shown : text;\s*const a = opts\?\.stripAttached !== false \? readAttached\(words\) : null;/);
   assert.match(code(src("thread/spoken.ts")), /export function dictatedMessage\(text: string, brief = false, allowAttached = true, allowDictated = true\): boolean \{\s*if \(!allowDictated\) return false;/);
   const h = code(src("thread/composerHistory.ts"));
   assert.match(h, /via\?: string;/);
@@ -408,7 +408,7 @@ test("#44299 wiring: every screen gates a block, inline chips and the dictated m
   // A system row `send_attached` wrote draws its block as chips; any other, words.
   assert.match(t, /<Said text=\{props\.turn\.text\} mentions=\{props\.turn\.mentions\} thread=\{props\.thread\} messageable=\{props\.messageable\} allowAttached=\{props\.turn\.attached === true\} allowDictated=\{false\} files=\{props\.turn\.files\} filesLast \/>/);
   // An agent's folded line: no dictation read off, its block only where it may be.
-  assert.match(t, /const previewOf = \(text: string, allowAttached = true\) => \{\s*const words = withoutCitations\(\(allowAttached \? readAttached\(text\)\?\.words : undefined\) \?\? text\);/);
+  assert.match(t, /const previewOf = \(text: string, allowAttached = true, allowInline = true\) => \{\s*const read = withoutCitations\(\(allowAttached \? readAttached\(text\)\?\.words : undefined\) \?\? text\);\s*const words = allowInline \? pastesAsLabels\(read\) : read;/);
   // The Turn Scrubber's landmarks.
   assert.match(t, /const cut = mayCarryBrief\(t\) \? stripBriefContext\(asked\)\.shown : asked;\s*const attached = mayCarryAttached\(t\) \? readAttached\(cut\) : null;/);
   assert.match(t, /withoutCitations\(mayCarryDictated\(t\) \? withoutSpoken\(said\) : said\)/);

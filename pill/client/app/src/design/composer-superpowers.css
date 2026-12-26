@@ -27,7 +27,8 @@
 .rte .ich[data-type="paste"] .icht{align-self:baseline}
 .rte .ich[data-type="paste"] .icht-m{color:var(--text-2)}
 .rte .ich[data-type="paste"]:is(:hover,[data-selected]) .icht-m{color:inherit}
-.rte .ich[data-type="paste"][data-opens]:not([data-selected]):hover{background:color-mix(in srgb,var(--text) 8%,var(--u-control,var(--control)))}
+/* 12%, not the other chips' 8%: from Light's paper 8% lands on the field's own tone (1.05:1) and the pill is lost. */
+.rte .ich[data-type="paste"][data-opens]:not([data-selected]):hover{background:color-mix(in srgb,var(--text) 12%,var(--u-control,var(--control)))}
 .rte .ich[data-type="paste"][data-selected]{background:color-mix(in srgb,var(--text) 22%,var(--u-control,var(--control)))}
 .rte .ich[data-type="paste"] .icx{border-radius:var(--u-r-pill,999px)}
 @media (pointer:coarse){.rte .ich:is([data-type="paste"],[data-type="vault"]) .icx{margin-inline-start:-4px}}
@@ -39,6 +40,8 @@
    the control step in the code face, wrapped, only they scroll; the sheet has the height (M1, M2). */
 .pm-sheet.u-sheet-in{height:min(660px,calc(100% - 64px))}
 html[data-u-at="phone"] .pm-sheet.u-sheet-in{height:86dvh}
+/* A phone's sheet frames the container evenly: 16px under it too (the sheet's own 12px, or the home indicator, and 4). */
+html[data-u-at="phone"] .pm-sheet .u-sheet-b{padding-bottom:4px}
 .pm-sheet .u-sheet-b{display:flex;flex-direction:column;overflow:hidden}
 .pm-h{display:inline-flex;align-items:center;gap:8px;min-width:0}
 /* The kind and its counts on one baseline, the pair centred on the sheet's close (Opus final polish F1). */
@@ -46,17 +49,20 @@ html[data-u-at="phone"] .pm-sheet.u-sheet-in{height:86dvh}
 .pm-h .pm-ic{flex:none;align-self:center;color:var(--text-2)}
 .pm-h .pm-k{flex:none}
 .pm-h .pm-m{flex:none;color:var(--text-2);font:var(--t-ui);font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
-.pm-h .pm-cp{align-self:center;margin-inline-start:2px}
-.pm-comp{display:flex;flex:1 1 auto;flex-direction:column;min-width:0;min-height:0;padding:0 8px 8px;overflow:hidden;border:0;
+/* Copy's mark stands by the counts it copies: its round target's own room is most of the gap. */
+.pm-h .pm-cp{align-self:center;margin-inline-start:-4px}
+/* 8px in on every side, so the words' scrollbar never meets the round corners; the words fade out at both ends. */
+.pm-comp{display:flex;flex:1 1 auto;flex-direction:column;min-width:0;min-height:0;padding:8px;overflow:hidden;border:0;
   border-radius:var(--u-r-window,16px);background:var(--u-control,var(--step))}
-.u-sheet .pm-t{display:block;flex:1 1 auto;box-sizing:border-box;width:100%;min-height:0;margin:0;padding:16px 12px 20px;border:0;outline:0;
+.u-sheet .pm-t{display:block;flex:1 1 auto;box-sizing:border-box;width:100%;min-height:0;margin:0;padding:8px 12px 20px;border:0;outline:0;
   background:transparent;color:var(--text);font:13px/1.55 var(--pd-mono);white-space:pre-wrap;overflow-wrap:anywhere;overflow:hidden auto;
   overscroll-behavior:contain;resize:none;tab-size:2;
-  -webkit-mask-image:linear-gradient(to bottom,#000 calc(100% - 20px),transparent);mask-image:linear-gradient(to bottom,#000 calc(100% - 20px),transparent)}
+  -webkit-mask-image:linear-gradient(to bottom,transparent,#000 8px,#000 calc(100% - 20px),transparent);mask-image:linear-gradient(to bottom,transparent,#000 8px,#000 calc(100% - 20px),transparent)}
 .pm-a{display:flex;flex:none;align-items:center;gap:6px;min-width:0;padding-top:4px}
 .pm-sp{flex:1 1 auto}
 @media (pointer:coarse){
   .pm-a .u-btn{min-height:44px;min-width:44px}
+  .pm-h .pm-cp{margin-inline-start:-6px}
 }
 .phn .pm-a .u-btn{min-height:44px;min-width:44px}
 .phn .u-sheet .pm-t{padding-inline:8px}
@@ -66,6 +72,9 @@ html[data-u-at="phone"] .pm-sheet.u-sheet-in{height:86dvh}
 .phn .pm-a>.pm-rm{position:relative;width:44px;padding:0}
 .phn .pm-a>.pm-rm>span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .phn .pm-a>:is(.pm-inl,.pm-save){flex:1 1 0}
+
+/* A sent paste open to read: the same container with no actions in it, its words selectable where a page's are not. */
+.u-sheet .pm-ro>.pm-t{-webkit-user-select:text;user-select:text;cursor:text}
 
 /* The snippets' modal (`kit/Sheet`: a soft modal, a sheet from the bottom on a phone; waves/active #72710). The title and
    its count on one baseline, as a paste's; then the snippets, a card each on the control step; New and Save draft at the
@@ -229,12 +238,29 @@ html[data-u-kb] .snp-sheet .snp-none{min-height:0;padding-block:16px}
 }
 .phn .vpk-f{height:44px}
 
-/* An entry of the vault in the words, being written and sent: a pill, its kind's mark and what it is called. */
-.ech[data-vault]{padding-inline:8px 10px;border-radius:var(--u-r-pill,999px)}
-.ech[data-vault]>.echt{align-self:baseline}
+/* An entry of the vault, or a long paste, in the words sent (the vault's while written too): a pill, its kind's mark and what it is called. */
+.ech:is([data-vault],[data-paste]){padding-inline:8px 10px;border-radius:var(--u-r-pill,999px)}
+.ech:is([data-vault],[data-paste])>.echt{align-self:baseline}
 /* Room above and below, as the composer's chips have (`.rte .ich`): two on lines one under the other never touch. */
-.utx .ech[data-vault]{margin-block:1px}
-@media (pointer:coarse){.utx .ech[data-vault]{margin-block:2px}}
+.utx .ech:is([data-vault],[data-paste]){margin-block:1px}
+@media (pointer:coarse){.utx .ech:is([data-vault],[data-paste]){margin-block:2px}}
+/* A long paste sent: its kind the noun, its lines quieter, one flat step over the bubble in the very tone its chip had in
+   the composer (Light's paper), so sending it changes nothing about it. Its hover is a pointer's alone, as an icon
+   button's is (`.u-ib`): a tap leaves none behind. */
+.ech[data-paste]{gap:6px;font-variant-numeric:tabular-nums}
+.ech[data-paste],.ech[data-paste]:hover{background:var(--u-control,var(--control))}
+.ech[data-paste] .echt-m{color:var(--text-2)}
+.ech[data-paste]:focus-visible .echt-m{color:inherit}
+@media (hover:hover),(any-hover:hover) and (any-pointer:fine){
+  .ech[data-paste]:hover{background:color-mix(in srgb,var(--text) 12%,var(--u-control,var(--control)))}
+  .ech[data-paste]:hover .echt-m{color:inherit}
+}
+.ech[data-paste]:active{background:color-mix(in srgb,var(--text) 12%,var(--u-control,var(--control)))}
+/* A message that is its pastes and nothing else: its bubble stands as far from a chip at the sides as above and below it
+   (the bubble's own 12px, a phone's 8, and the chip's margin), one even frame. */
+.me-b:has(>.utx[data-only="pastes"]:only-child){padding-inline:13px}
+@media (pointer:coarse){.me-b:has(>.utx[data-only="pastes"]:only-child){padding-inline:14px}}
+.phn .me-b:has(>.utx[data-only="pastes"]:only-child){padding-inline:10px}
 /* Under a finger a chip's 44px reach runs over the lines above and below it: what is drawn of each chip stays over
    every other's reach, so a tap opens the chip it lands on (as the composer's ×, inline-composer.css). */
 @media (pointer:coarse){

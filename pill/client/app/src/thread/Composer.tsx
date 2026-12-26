@@ -144,10 +144,20 @@ import { linesWord, snippetScope, snippetsOf } from "./slash/snippets";
 import type { Snippet } from "./slash/snippets";
 import { SnippetModal } from "./slash/SnippetModal";
 import type { SnippetStart } from "./slash/SnippetModal";
-import { addPaste, changePaste, clearPastes, ensurePastesInDraft, expandInlinePastes, forgetPastes, heldDraft, holdDraft, isSmartPaste, normalizeLines, pasteChipFor, pasteMetrics, pasteOf, pastesFor, pastesIn, pruneOrphanPastes, restorePastes, takePastes } from "./smartPaste";
+import { addPaste, changePaste, clearPastes, ensurePastesInDraft, expandInlinePastes, forgetPastes, heldDraft, holdDraft, holdSentPastes, isSmartPaste, makePaste, normalizeLines, pasteChipFor, pasteMetrics, pasteOf, pastesFor, pastesIn, pruneOrphanPastes, restorePastes, takePastes } from "./smartPaste";
 import type { SmartPaste } from "./smartPaste";
+import { pastesToSend } from "./pasteSend";
+import { sentPastesAsTokens } from "./sentPaste";
+import type { PasteWords } from "./sentPaste";
 import { PasteModal } from "./PasteModal";
 import "../design/composer-superpowers.css";
+
+/** The member's past messages as the thread gives them (`HistoryPage`), and the long pastes their chips name. */
+interface PastMessages {
+  items: readonly string[];
+  oldestSeq: number | null;
+  pastes?: readonly PasteWords[];
+}
 
 /** What a `/` list row stands for: a command (`cmd:`), a snippet (`snip:`) or the snippets' own actions (`act:`). */
 const SLASH_SNIPPETS = "act:snippets";
@@ -927,12 +937,12 @@ export function Composer(props: {
    *  only as those keys are pressed. */
   history?: () => readonly string[];
   /** `history` with the transcript piece of its oldest message (`collectThreadHistoryPage`); read instead of it when given. */
-  historyPage?: () => { items: readonly string[]; oldestSeq: number | null };
+  historyPage?: () => PastMessages;
   /**
    * The member's messages older than piece `beforeSeq` the hub still has to give (`null`: the history as a whole, asked
    * for before the hub's first page came). `null` back at once: there are none, and the key stays the field's own.
    */
-  moreHistory?: (beforeSeq: number | null) => Promise<{ items: readonly string[]; oldestSeq: number | null } | null> | null;
+  moreHistory?: (beforeSeq: number | null) => Promise<PastMessages | null> | null;
   /**
    * The reader's own Send that the thread draws no `pnd` bubble for (one of no words, carrying notes or references alone;
    * one the thread's queue holds; Send now on a queued message): the thread goes to its end, as for any Send of theirs.
@@ -964,6 +974,8 @@ export function Composer(props: {
   let editBriefed = false;
   /** Where the message edited stands in the queue shown, from 1; 0 once it is gone from it. */
   const editingAt = () => queued().findIndex((q) => str(q.id) === editing()) + 1;
+  // Whether the queued message being edited may draw a long paste as a chip (`mayCarryInline`): its pastes are chips here too.
+  let editPastes = false;
   const [choice, setChoice] = createSignal<Choice>({ model: null, harness: null, effort: null, place: null, target: null });
   // A new discussion starts where the project's discussions run, until somewhere else is picked.
   const [picked, setPicked] = createSignal(false);
@@ -1760,7 +1772,7 @@ export function Composer(props: {
     requestAnimationFrame(() => field?.insertBlock(sn.body));
   };
   // Smart Paste: a long paste is a chip in the words where it was pasted, its words kept with the draft
-  // (`smartPaste.ts`). Never while a queued message is edited (its edit carries words only). The draft's pastes are
+  // (`smartPaste.ts`); while a queued message is edited, by this page alone, as the edit itself. The draft's pastes are
   // read before its words are drawn, so each chip in them is drawn as one.
   untrack(() => pastesFor(draftKey()));
   /** Words pasted with no file: more than 40 lines become a chip at the caret, not words in the field. */
@@ -1769,8 +1781,9 @@ export function Composer(props: {
     if (!superpowers()) return false;
     // Words that look like a secret while a secret ask is open are never kept on the device (`secretLooking`): the
     // field takes them, and the draft holds nothing of them.
-    if (!field || editing() || !isSmartPaste(words) || secretLooking(words)) return false;
-    const p = addPaste(draftKey(), words);
+    if (!field || !isSmartPaste(words) || secretLooking(words)) return false;
+    if (editing() && !editPastes) return false;
+    const p = editing() ? makePaste(words) : addPaste(draftKey(), words);
     field.insertPaste(pasteChipFor(p));
     unmark?.();
     calmSecretGuard(props.thread ?? null);
@@ -1814,6 +1827,8 @@ export function Composer(props: {
     if (!was) return;
     const all = field?.value ?? text();
     const now = { ...was, text: normalizeLines(words) };
+    // A queued message's edit is no draft: its pastes are this page's alone.
+    if (editing()) return takePastes([now]);
     const held = secretLooking(expandInlinePastes(all, pastesIn(draftKey(), all).map((p) => (p.id === id ? now : p))).text);
     // Off the device before this page takes the new words: what the draft keeps is read over this page's copy.
     if (held) clearPastes(draftKey());
@@ -1878,6 +1893,8 @@ export function Composer(props: {
   // Counts what may make an answer the hub gives the history late stale: any key but a modifier, an edit, another
   // draft, a send, a press in the words. An answer is used only if nothing counted since it was asked for.
   let histGen = 0;
+  // The long pastes the past messages' chips name, as each page of them came: held as one is shown (`recall`).
+  let histPastes: readonly PasteWords[] = [];
   const draftNow = () => (browsing(hist) ? (hist.stash?.text ?? "") : (field?.value ?? text()));
   const flush = () => {
     // A citation's or a note's comment open above the box: what it holds is kept with this draft too (left open).
@@ -1891,7 +1908,7 @@ export function Composer(props: {
     if (!field) return;
     // The words held by the secret guard (a past message that looks like one) are no longer the ones shown.
     calmSecretGuard(props.thread ?? null);
-    field.load(load.text);
+    field.load(browsing(hist) ? holdSentPastes(load.text, histPastes) : load.text);
     setText(field.value);
     setTagPicks(load.tagPicks ?? []);
     if (opts.focus !== false) field.focus();
@@ -1902,13 +1919,14 @@ export function Composer(props: {
     return !!el && typeof document !== "undefined" && !!document.activeElement && el.contains(document.activeElement);
   };
   /** The history as Up enters it. */
-  const readHistory = (): { items: readonly string[]; oldestSeq: number | null } => (props.historyPage ? props.historyPage() : { items: props.history?.() ?? [], oldestSeq: null });
+  const readHistory = (): PastMessages => (props.historyPage ? props.historyPage() : { items: props.history?.() ?? [], oldestSeq: null });
   /** Up with nothing to step to yet (a long thread whose page from the hub is on its way): entered once it comes, if nothing moved since. */
-  const enterLate = (asked: Promise<{ items: readonly string[]; oldestSeq: number | null } | null>) => {
+  const enterLate = (asked: Promise<PastMessages | null>) => {
     const gen = histGen;
     void asked.then(
       (got) => {
         if (!got?.items.length || gen !== histGen || !field || editing() || browsing(hist) || !wordsFocused()) return;
+        histPastes = got.pastes ?? [];
         const step = historyKey(hist, "ArrowUp", field.caretPosition(), { history: got.items, draft: field.value, tagPicks: tagPicks(), oldestSeq: got.oldestSeq });
         setHist(step.state);
         if (step.load) recall(step.load, { focus: false });
@@ -1924,6 +1942,7 @@ export function Composer(props: {
     void asked.then(
       (got) => {
         if (!got || gen !== histGen || !field || editing() || !browsing(hist) || hist.index !== 0 || !wordsFocused()) return;
+        histPastes = [...(got.pastes ?? []), ...histPastes];
         const step = prependOlder(hist, got.items, got.oldestSeq);
         setHist(step.state);
         if (step.load) recall(step.load, { focus: false });
@@ -2109,6 +2128,9 @@ export function Composer(props: {
       setDictatedSig(givenDictated(shownKey));
       noteGiven(words);
       setEditing(null);
+      // The edit's pastes were this page's alone: let go with it, but any the draft names.
+      forgetPastes(was, words);
+      pastesFor(shownKey);
       setText(words);
       setTagPicks(draftTags);
       draftTags = [];
@@ -2142,7 +2164,7 @@ export function Composer(props: {
     const picks = browsing(hist) ? (hist.stash?.tagPicks ?? []) : tagPicks();
     setHist(IDLE);
     histGen++;
-    const words = [had, g.words].filter(Boolean).join("\n\n");
+    const words = [had, holdSentPastes(g.words, g.pastes)].filter(Boolean).join("\n\n");
     keepTyped(words);
     setText(words);
     if (g.dictated) setDictated(true);
@@ -2206,9 +2228,9 @@ export function Composer(props: {
     const tagged = mentions() as unknown as Json[];
     const picks = tagPicks();
     // The words as they go once the files are kept: signed if spoken, the citations above them, as Send writes them.
-    // Each long paste's words in place of its chip, from the pastes as they were at Send.
+    // Each long paste's words in place of its chip, marked as one, from the pastes as they were at Send.
     // Each vault chip as the link a message carries, before the pastes: a token in a pasted text is that text's own.
-    const compose = (text: string) => withCitations(citedNow, signedIf(expandInlinePastes(vaultsAsLinks(text.trim()), pasted).text, spoken));
+    const compose = (text: string) => withCitations(citedNow, signedIf(pastesToSend(vaultsAsLinks(text.trim()), pasted).text, spoken));
     let dispatch: OutgoingInput["dispatch"];
     let placement: "bubble" | "strip";
     // A new discussion's: the thread its first waiting message makes (`leadFor`), else one of its own.
@@ -2449,6 +2471,9 @@ export function Composer(props: {
     const expanded = editing() ? { text: typed, used: [] as SmartPaste[] } : expandInlinePastes(vaultsAsLinks(typed), pastesIn(draftKey(), typed));
     const pasted = expanded.used;
     const going = expanded.text;
+    // As they are sent: each paste marked as one, so the message draws its chip again (`pastesToSend`); never what the
+    // secret guard reads or moves. An edit's pastes too, but in a message that may draw no chip (`editPastes`).
+    const marked = editing() && !editPastes ? typed : pastesToSend(editing() ? typed : vaultsAsLinks(typed), pastesIn(draftKey(), typed)).text;
     const sure = pastGuard;
     pastGuard = false;
     if (!sure && !editing() && guardSecretWords(props.thread, going, !!openSecretAsk())) {
@@ -2471,7 +2496,7 @@ export function Composer(props: {
     // A past message shown from the history (Up) is not the draft: never signed for the draft's mark.
     const spoken = dictated() && !browsing(hist);
     // A queued message's edit read before its brief is signed again there, never after the brief (`resigned`).
-    const signed = editing() && editBriefed ? resigned(going, spoken) : signedIf(going, spoken);
+    const signed = editing() && editBriefed ? resigned(marked, spoken) : signedIf(marked, spoken);
     // Citations go above the words; an edit of a queued message keeps its own.
     const said0 = editing() ? signed : withCitations(cites(), signed);
     const b = carried();
@@ -3173,7 +3198,10 @@ export function Composer(props: {
             // carry no signature (`mayCarryDictated`) keeps it as its words, never dictated.
             const shownText = mayCarryBrief(m) ? stripBriefContext(str(m.text)).shown : str(m.text);
             const read = mayCarryDictated(m) ? queuedParts(shownText) : { words: shownText, dictated: false, tail: "" };
-            const words = `${read.words}${read.tail}`;
+            // Its long pastes as their chips again, where it may draw them (`mayCarryInline`): else its words as they are.
+            editPastes = mayCarryInline(m);
+            const chips = editPastes ? sentPastesAsTokens(`${read.words}${read.tail}`) : { text: `${read.words}${read.tail}`, pastes: [] };
+            const words = holdSentPastes(chips.text, chips.pastes, true);
             editBriefed = !!read.tail;
             setText(words);
             setDictatedSig(read.dictated);
@@ -3407,7 +3435,8 @@ export function Composer(props: {
                 // history is the one entered (`snapshot`).
                 const caret = field.caretPosition();
                 const entering = !browsing(hist) && e.key === "ArrowUp" && mayEnter(caret);
-                const past = entering ? readHistory() : { items: [] as readonly string[], oldestSeq: null };
+                const past: PastMessages = entering ? readHistory() : { items: [], oldestSeq: null };
+                if (entering) histPastes = past.pastes ?? [];
                 const step = historyKey(hist, e.key, caret, { history: past.items, draft: field.value, tagPicks: tagPicks(), oldestSeq: past.oldestSeq });
                 setHist(step.state);
                 if (step.handled) {

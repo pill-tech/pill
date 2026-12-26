@@ -18,6 +18,7 @@ import { FENCE, mayCarryAttached, readAttached, splitDescriptors } from "../atta
 import { blocksOf, piecesOf } from "../attach/userText";
 import type { SentFile } from "../attach/format";
 import type { Turn } from "./blocks";
+import { hidePastes } from "./sentPaste";
 import { SELF_SENT, summarizeSystemMessage, templateSummary } from "./systemMessage";
 
 export interface Pending {
@@ -395,7 +396,8 @@ const LINKS = ["[", "!["];
  * are there as they were typed, then that chip's link. Asked before the words are read as what they name.
  */
 function mayBegin(text: string, off: number, words: string): boolean {
-  const chip = words.indexOf(TOKEN);
+  // A token in a long paste is the paste's own words: the hub writes no link in its place.
+  const chip = hidePastes(words).indexOf(TOKEN);
   if (chip < 0) return text.startsWith(words, off);
   return text.startsWith(words.slice(0, chip), off) && LINKS.some((l) => text.startsWith(l, off + chip));
 }

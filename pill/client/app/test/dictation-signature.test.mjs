@@ -447,7 +447,7 @@ test("the hub cuts a brief's unseen context at the very mark the client writes: 
   // Every reader of the member's words cuts it: `member_words` (and so `unsigned_member_words`) through `without_brief_context`.
   assert.ok(rust.includes("pub fn without_brief_context"));
   assert.match(rust, /pub fn member_words\(text: &str\) -> &str \{\s*strip_dictation_signature\(without_brief_context\(message_words\(text\)\)\)/);
-  assert.match(rust, /pub fn unsigned_member_words\(text: &str\) -> Cow<'_, str> \{\s*unsigned_before_appended\(member_words\(text\)\)/);
+  assert.match(rust, /pub fn unsigned_member_words\(text: &str\) -> Cow<'_, str> \{\s*match unsigned_before_appended\(member_words\(text\)\) \{/);
 
   // The cases the Rust tests hold (`a_briefs_unseen_context_is_cut_where_its_mark_opens_a_paragraph`), as the client cuts them.
   const brief = "Brief: plugin, Linear\nConnect it.\nNow:\n- Status: draft";

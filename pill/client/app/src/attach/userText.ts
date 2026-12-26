@@ -2,12 +2,14 @@
 // break, indent and list kept, fenced code as code, inline code as code, and
 // what the message points at in place: entities (`pill-ref://`, the composer's
 // own `[[pill:ref:…]]` before the hub's copy comes, a bare or backticked id),
-// attachments (`pill-att://`), files on a node (`pill-file://`) and entries of the
-// vault, by name alone (`pill-vault://`). Pure.
+// attachments (`pill-att://`), files on a node (`pill-file://`), entries of the
+// vault, by name alone (`pill-vault://`), and long pastes, whose words are never
+// read for any of these (`thread/sentPaste.ts`). Pure.
 
 import { codeSpans, idPattern, isEntityId, kindOfId } from "./entityIds";
 import type { EntityKind } from "./entityIds";
 import { KIND_WORDS, baseName, readToken, tokensIn, vaultNameOf } from "../thread/composerModel";
+import { hidePastes, pasteParts, pastesAsLabels, sentPastes } from "../thread/sentPaste";
 
 export type Block = { t: "text"; s: string } | { t: "code"; lang: string; s: string };
 
@@ -20,15 +22,20 @@ export type Piece =
   | { t: "att"; id: string; name: string; image: boolean }
   | { t: "file"; node: string; path: string; name: string }
   /** An entry of the vault: the name it is asked for by, and what it is called. Never what it holds. */
-  | { t: "vault"; name: string; label: string };
+  | { t: "vault"; name: string; label: string }
+  /** A long paste sent as a chip: its words, exactly as pasted. */
+  | { t: "paste"; id: string; text: string };
 
 const FENCE_OPEN = /^\s{0,3}([`~]{3,})\s*([^\s`]*)[^\n]*$/;
 
-/** The message cut into its fenced code blocks and the words between them. */
-export function blocksOf(text: string): Block[] {
+/**
+ * The message cut into its fenced code blocks and the words between them. A long paste stays whole in its words, any
+ * fence in it its own; `allowTokens: false` (`piecesOf`) reads no paste, all being its sender's words.
+ */
+export function blocksOf(text: string, opts?: { allowTokens?: boolean }): Block[] {
   const out: Block[] = [];
   let at = 0;
-  for (const span of codeSpans(text)) {
+  for (const span of codeSpans(opts?.allowTokens === false ? text : hidePastes(text))) {
     const body = text.slice(span.start, span.end);
     const first = body.split("\n", 1)[0]!;
     const open = FENCE_OPEN.exec(first);
@@ -150,11 +157,13 @@ function pointers(s: string, out: Piece[]): void {
 /**
  * One block of words as pieces: inline code as code (a lone id in backticks as an id), the rest read for pointers.
  * `allowTokens: false` (`mayCarryInline`: a message a channel brought in, a contact's) reads no pointer at all: no
- * composer token, no `pill-(ref|att|file|vault)://` link, no bare or backticked id; only inline code as code and the rest as
+ * composer token, no long paste, no `pill-(ref|att|file|vault)://` link, no bare or backticked id; only inline code as code and the rest as
  * its sender's words, so nothing in it is drawn as a chip that opens what it names.
  */
 export function piecesOf(s: string, opts?: { allowTokens?: boolean }): Piece[] {
   const allow = opts?.allowTokens !== false;
+  // Each paste apart from the words on either side of it, which are read without it.
+  if (allow && sentPastes(s).length) return pasteParts(s).flatMap((p): Piece[] => (typeof p === "string" ? piecesOf(p) : [{ t: "paste", id: p.id, text: p.text }]));
   const out: Piece[] = [];
   let at = 0;
   const words = (w: string) => {
@@ -197,6 +206,7 @@ export function readPieces(pieces: readonly Piece[], title: (id: string) => stri
     else if (p.t === "ref") out += title(p.id) || p.label || p.id;
     else if (p.t === "id") out += title(p.id) || p.id;
     else if (p.t === "vault") out += p.label;
+    else if (p.t === "paste") out += p.text;
     else out += p.name;
   }
   return out;
@@ -215,9 +225,11 @@ export function idsToResolve(text: string): string[] {
 /**
  * A message's words as one plain line reads them (the Queued strip): each chip, token or link by its title or its name,
  * a file carried by its name too; never a token, nor an id it did not write bare. The composer's tokens are read first
- * (`markTokens`), so one in code or with a backtick in its name reads as anywhere else.
+ * (`markTokens`), so one in code or with a backtick in its name reads as anywhere else. A long paste by its name too
+ * (`Log, 84 lines`), never its words.
  */
-export function plainOf(text: string): string {
+export function plainOf(full: string): string {
+  const text = pastesAsLabels(full);
   const { marked, restore } = markTokens(text, (tok) =>
     tok.t === "att" ? fileName(tok.name, looksLikeImage(tok.name)) : tok.t === "ref" ? titleOf(tok.id) || KIND_WORDS[tok.kind] || "Reference" : tok.t === "paste" ? pasteName(tok.id) : tok.t === "vault" ? tok.label : baseName(tok.path),
   );
@@ -236,6 +248,7 @@ export function plainOf(text: string): string {
       else if (p.t === "id") out += titleOf(p.id) || p.id;
       else if (p.t === "file") out += (p.name ? restore(p.name) : "") || baseName(p.path);
       else if (p.t === "vault") out += restore(p.label);
+      else if (p.t === "paste") continue;
       else out += fileName(restore(p.name), p.image);
     }
     out += " ";
@@ -250,7 +263,7 @@ function fileName(name: string, image: boolean): string {
   return carriedName(name) || (image ? "Image" : "Attachment");
 }
 
-/** What a long paste's chip is called (`thread/smartPaste.ts` registers it): `Log · 84 lines`, else `Pasted text`. */
+/** What a long paste's chip is called (`thread/smartPaste.ts` registers it): `Log, 84 lines`, else `Pasted text`. */
 let pasteLabelOf: (id: string) => string = () => "";
 export function setPasteLabel(of: (id: string) => string): void {
   pasteLabelOf = of;
@@ -286,9 +299,10 @@ export interface Gist {
  * as its title once known, else as it was written.
  *
  * The composer's tokens are read first (`markTokens`), so a name holding a backtick never opens code, and a file on a
- * fence's first line is still carried though that line is not read for words.
+ * fence's first line is still carried though that line is not read for words. A long paste is said by its name.
  */
-export function gistOf(text: string, title: (id: string) => string = (id) => titleOf(id)): Gist {
+export function gistOf(full: string, title: (id: string) => string = (id) => titleOf(id)): Gist {
+  const text = pastesAsLabels(full);
   // Each file where it stands in the message, listed in that order once all is read: one read out of turn (a token on
   // a fence's first line, in a link's words) keeps its place.
   const found: (Carried & { at: number })[] = [];
@@ -321,6 +335,7 @@ export function gistOf(text: string, title: (id: string) => string = (id) => tit
       else if (p.t === "id") out += title(p.id) || p.id;
       else if (p.t === "file") out += said(p.name) || baseName(p.path);
       else if (p.t === "vault") out += said(p.label) || p.name;
+      else if (p.t === "paste") continue;
       else {
         const stands = text.indexOf(p.id, linkAt);
         if (stands >= 0) linkAt = stands + p.id.length;

@@ -54,6 +54,7 @@ export const PRODUCT_FEATURE_IDS = [
   "synced_snippets",
   "synced_drafts",
   "composer_superpowers",
+  "sent_paste_chips",
   "stock_view_updates",
   "routines_ux_v2",
   "composer_ux_v2",

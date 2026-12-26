@@ -12,6 +12,8 @@ import { editRefusal } from "../shell/refusals";
 import { CopyButton, ForkButton } from "./MessageActions";
 import type { ForkAt } from "./MessageActions";
 import { DictatedBadge } from "../dictation/DictatedBadge";
+import { editToSend } from "./pasteSend";
+import { stripSentPasteMarkers } from "./sentPaste";
 import { resigned, spokenParts } from "./spoken";
 
 /**
@@ -76,6 +78,8 @@ export function EditableMessage(props: {
    * its sender's words, put in the edit's field as written and never signed again.
    */
   allowDictated?: boolean;
+  /** Whether a long paste in its words is drawn as a chip (`mayCarryInline`; unset: true): edited as words, marked again as it goes. */
+  allowPastes?: boolean;
   switcher?: Switcher | undefined;
   onPick: (n: number) => void;
   /** Whether its row shows the versions' switcher now: none while its words are edited. */
@@ -94,9 +98,11 @@ export function EditableMessage(props: {
   );
   // Its words as the member wrote them: a dictated message's signature is never put in the field to edit.
   const words = () => {
-    if (props.allowDictated === false) return { text: props.text, dictated: false };
+    // A long paste as its words, never the marks around them.
+    const plain = (s: string) => (props.allowPastes !== false ? stripSentPasteMarkers(s) : s);
+    if (props.allowDictated === false) return { text: plain(props.text), dictated: false };
     const p = spokenParts(props.text);
-    return { text: `${p.words}${p.tail}`, dictated: p.dictated };
+    return { text: plain(`${p.words}${p.tail}`), dictated: p.dictated };
   };
   const open = () => {
     setDraft(words().text);
@@ -114,7 +120,8 @@ export function EditableMessage(props: {
     setBusy(true);
     // Spoken words edited are still mostly spoken: the new version goes signed as the old one was, and keeps any hidden
     // brief context (`hiddenTail`) untouched after it.
-    const signed = resigned(text, words().dictated);
+    // A long paste the edit left as it was keeps its chip.
+    const signed = resigned(props.allowPastes !== false ? editToSend(text, props.text) : text, words().dictated);
     const a = await send("thread.edit", { thread: props.thread, message: props.seq, text: props.hiddenTail ? `${signed}${props.hiddenTail}` : signed, version: props.version }).answer;
     setBusy(false);
     if (!a.ok) return void setFailed(editRefusal(a.reason));

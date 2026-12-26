@@ -62,6 +62,7 @@ test("Inbox History, Background auto-compact (on by default there, so its off sw
     { id: "outward_email_cal_drafts", stage: "Redpill" },
     { id: "integration_subscriptions", stage: "Redpill" },
     { id: "composer_superpowers", stage: "Stable" },
+    { id: "sent_paste_chips", stage: "Redpill" },
     { id: "routines_ux_v2", stage: "Redpill" },
     { id: "composer_ux_v2", stage: "Redpill" },
     { id: "onboarding_flow", stage: "Stable" },

@@ -13,6 +13,7 @@ import { WikiMoveDialog } from "./wiki/WikiMove";
 import { DismissHost } from "./asks/DismissAsk";
 import { SettingsHost, SettingsPlace } from "./settings/Settings";
 import { VaultAddHost } from "./settings/VaultAdd";
+import { SentPasteHost } from "./thread/PasteModal";
 import { RolesScreen } from "./roles/RolesScreen";
 import { Project } from "./project/Project";
 import { Search, searching } from "./search/Search";
@@ -827,6 +828,7 @@ export function App(props: { mode: "ink" | "paper" }): JSX.Element {
           <ContextMenuHost />
           <SettingsHost />
           <VaultAddHost />
+          <SentPasteHost />
           <NewProjectHost />
           <PriorityDialog />
           <Show when={!pop}>

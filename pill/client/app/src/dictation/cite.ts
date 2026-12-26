@@ -5,6 +5,7 @@
 // harness reads the reply in order.
 
 import { codeSpans } from "../attach/entityIds";
+import { hidePastes } from "../thread/sentPaste";
 
 export interface Citation {
   id: string;
@@ -83,9 +84,11 @@ const COMMENT_LINE = /^Comment: (.*)$/;
  * Every citation block in words, where it stands: a quote line as `citationBlock` writes it, maybe its comment on the
  * next line, on its own (the start or a blank line before it, the end or a blank line after it), never inside code. A
  * quote the member's words run straight into or on from is theirs, as `readCitations` reads it. `end` stops before the
- * line break after the block.
+ * line break after the block. One in a long paste is the paste's own words (`hidePastes`: a place in what is read here is
+ * the same in the message).
  */
-export function citationBlocks(text: string): Array<CitedPart & { start: number; end: number }> {
+export function citationBlocks(full: string): Array<CitedPart & { start: number; end: number }> {
+  const text = full.includes('> "') ? hidePastes(full) : full;
   const out: Array<CitedPart & { start: number; end: number }> = [];
   if (!text.includes('> "')) return out;
   const code = codeSpans(text);

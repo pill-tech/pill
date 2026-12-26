@@ -14,23 +14,29 @@ import { arriveSent, relaySent } from "../kit/motion";
 import { go } from "../route";
 import { isChip, serialize } from "./composerModel";
 import type { Value } from "./composerModel";
+import { pastesToSend } from "./pasteSend";
 import { pasteLabel, pasteOf } from "./smartPaste";
+import type { SmartPaste } from "./smartPaste";
 import { HELD_AS_SECRET, cancelOutgoing, editOutgoing, localFiles, outgoingBubbles, outgoingStrip, progressOf, retryOutgoing, spokenValue, transcribing } from "./uploadSend";
 import { WaveMark } from "../dictation/DictatedBadge";
 import type { OutgoingSend, UploadHandle } from "./uploadSend";
 
-/** The words a waiting message shows: its own, with entities and node files in place; its uploads are drawn apart. */
-function wordsOf(value: Value): string {
-  // A long paste's chip by its name (`Log, 84 lines`), never its token: its words go in its place only as it is sent.
+/**
+ * The words a waiting message shows: its own, with entities, node files and long pastes in place as it will be drawn once
+ * sent; its uploads are drawn apart. `line`: read on one line (the strip), each paste by its name (`Log, 84 lines`).
+ */
+function wordsOf(value: Value, line = false): string {
   const shown: Value = [];
+  const pastes: SmartPaste[] = [];
   for (const seg of value) {
     if (!isChip(seg)) shown.push(seg);
     else if (seg.type === "paste") {
       const p = pasteOf(seg.value);
-      shown.push(p ? pasteLabel(p.text) : seg.label);
+      if (p && !line) (pastes.push(p), shown.push(seg));
+      else shown.push(p ? pasteLabel(p.text) : seg.label);
     } else if (seg.type !== "att") shown.push(seg);
   }
-  return serialize(shown).text.trim();
+  return pastesToSend(serialize(shown).text.trim(), pastes).text;
 }
 
 /** Its uploads and kept files, in the order they stand in its words: each with its upload, by its own id or the hub's. */
@@ -321,7 +327,7 @@ export function UploadStrip(props: { draft: string }): JSX.Element {
         <For each={outgoingStrip(props.draft)} keyed={(i) => i.id}>
           {(item) => {
             const files = createMemo(() => filesOf(item()));
-            const words = createMemo(() => wordsOf(spokenValue(item())).replace(/\[\[pill:[^\]\n]*\]\]/g, "").replace(/\s+/g, " ").trim());
+            const words = createMemo(() => wordsOf(spokenValue(item()), true).replace(/\[\[pill:[^\]\n]*\]\]/g, "").replace(/\s+/g, " ").trim());
             return (
               <li class={{ "cmp-up-i": true, "cmp-up-dic": !!item().dictation, "cmp-up-only": !words() && !files().length }} data-up={item().id} data-phase={item().phase()} data-dictation={item().dictation?.handle.state()}>
                 <Show when={words()}>

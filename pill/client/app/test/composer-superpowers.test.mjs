@@ -15,7 +15,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load, loadMany } from "./ts.mjs";
-import { openApp } from "./browser.mjs";
+import { openApp, ownThread } from "./browser.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const J = JSON.stringify;
@@ -26,9 +26,12 @@ const S = await load("thread/slash/snippets");
 const G = await load("asks/secretGuard");
 // The draft store stood in by a map: the paste helpers' own logic, with no page; the token model and the plain-words
 // reader compiled with them (one copy of each, so the paste label the helpers register is the reader's).
-const [P, CM, UT] = await loadMany(["thread/smartPaste", "thread/composerModel", "attach/userText"], {
+const [P, CM, UT, SP] = await loadMany(["thread/smartPaste", "thread/composerModel", "attach/userText", "thread/sentPaste"], {
   "../drafts": "const onDraftsWiped = (fn) => void (globalThis.__wiped = fn); const __parts = new Map(); const partOf = (part, key) => __parts.get(part + ':' + key) ?? []; const keepPart = (part, key, items) => void (items.length ? __parts.set(part + ':' + key, items) : __parts.delete(part + ':' + key));",
 });
+
+/** A message's words as an agent reads them, each long paste's marks taken off (`sentPaste.ts`; sent-paste.test.mjs). */
+const unmarked = (text) => SP.stripSentPasteMarkers(text);
 
 const ctx = (over = {}) => ({ thread: "thr_1", project: "prj_1", inProject: true, pinned: false, settled: false, draft: "", ...over });
 function effects() {
@@ -458,6 +461,7 @@ test("composer wiring: the secret guard reads each paste in place, a paste open 
   const typedAt = src.indexOf("const going = expanded.text;");
   const guarded = src.indexOf("guardSecretWords(props.thread, going, !!openSecretAsk())");
   assert.ok(expanded > 0 && typedAt > expanded && guarded > typedAt, "the guard reads the words with each paste in place");
+  assert.match(src, /const signed = editing\(\) && editBriefed \? resigned\(marked, spoken\) : signedIf\(marked, spoken\);/, "and what goes has each marked as a paste");
   const flushAt = src.indexOf("if (!editing() && !flushNoteEdits(draftKey())) return;");
   assert.ok(flushAt > 0 && flushAt < expanded, "a quote's comment still open is kept in the words before they are read");
   assert.match(src, /if \(pasteOpenNow\) return;/, "a paste open in its editor holds the send");
@@ -465,7 +469,7 @@ test("composer wiring: the secret guard reads each paste in place, a paste open 
   assert.match(src, /sendLater\(how, \{ spoken, citedNow, x, b, pasted \}\)/, "a send waiting on its files carries the pastes");
   assert.match(src, /sendLater\(how, \{ spoken, citedNow, x, b, pasted, dictation \}\)/, "and so does one waiting on its dictation");
   assert.match(src, /if \(dictation && looksSecret\(withoutVaultChips\(expandInlinePastes\(text, pasted\)\.text\)\)/, "whose late secret check reads each paste's words, never its token");
-  assert.match(src, /signedIf\(expandInlinePastes\(vaultsAsLinks\(text\.trim\(\)\), pasted\)\.text, spoken\)/, "and puts each in place as it goes");
+  assert.match(src, /signedIf\(pastesToSend\(vaultsAsLinks\(text\.trim\(\)\), pasted\)\.text, spoken\)/, "and puts each in place as it goes");
   assert.match(src, /clearPastes\(draftKey\(\), \{ forget: !keepPasteCopies \}\);/, "a send clears them with the draft, and this page's copy unless an Edit back may come");
   assert.match(src, /draft=\{wordsExpanded\(text\(\)\)\}/, "Save draft as snippet takes each paste's words, never its token");
   assert.match(src, /const draft = wordsExpanded\(/, "and so does a command's draft");
@@ -497,7 +501,9 @@ test("composer wiring: the hub's word gates the two ways in alone, never a chip 
 // The app.
 
 const FEATURE = "feat:composer_superpowers";
-const OFFERED = { PILL_HUB_FEATURES: "composer_superpowers" };
+const OFFERED = { PILL_HUB_FEATURES: "composer_superpowers,sent_paste_chips" };
+/** A hub from before sent chips: it offers Smart Paste, and does not say it reads a sent paste's marks. */
+const BEFORE_SENT_CHIPS = { PILL_HUB_FEATURES: "composer_superpowers,-sent_paste_chips" };
 /** The app on a demo hub started with `env` more (features-live.test.mjs's own). */
 async function appOn(t, env, opts = {}) {
   const had = process.env.PILL_DEMO_HUB_ENV;
@@ -708,7 +714,7 @@ test("in the app: / commands, snippets and Smart Paste in a project's discussion
     await key(app, "Enter");
     await app.until(`window.__sent.some(([n, a]) => n === 'thread.send' && a.text?.includes('EDITED LAST LINE'))`, 15_000).catch((e) => fail(e, "the send"));
     const sent = await app.run(`window.__sent.find(([n, a]) => n === 'thread.send' && a.text?.includes('EDITED LAST LINE'))[1].text`);
-    assert.equal(sent, `This is Log A:\n\n${LOG}\nEDITED LAST LINE\n\nand this is Log B:\n\n${JSONP}`);
+    assert.equal(unmarked(sent), `This is Log A:\n\n${LOG}\nEDITED LAST LINE\n\nand this is Log B:\n\n${JSONP}`);
     assert.ok(!sent.includes("[[pill:paste:"), "never a paste's token on the wire");
     assert.equal(await app.run(`localStorage.getItem(${J(`pill:pastes:new:${project}`)})`), null);
 
@@ -737,11 +743,12 @@ test("in the app: / commands, snippets and Smart Paste in a project's discussion
     const waitingSel = `document.querySelector('.th .msgs .me-up, .cmp-up-i')`;
     await app.until(`!!${waitingSel}`, 5_000).catch((e) => fail(e, "the waiting message"));
     const waiting = await app.run(`${waitingSel}.textContent`);
-    assert.ok(/Log, 42 lines/.test(waiting) && !waiting.includes("[[pill:"), J(waiting));
+    // The bubble draws the paste's chip; the strip, one line, says its name.
+    assert.ok(/Log,? 42 lines/.test(waiting) && !waiting.includes("[[pill:"), J(waiting));
     await app.run(ungate);
     await app.until(`window.__sent.some(([n, a]) => (n === 'thread.send_attached' || n === 'thread.send') && a.text?.includes('trace 41: waiting on the upload'))`, 15_000).catch((e) => fail(e, "sent once the upload was kept"));
     const went = await app.run(`window.__sent.find(([n, a]) => a?.text?.includes('trace 41: waiting on the upload'))[1].text`);
-    assert.ok(went.startsWith(`Trace:\n\n${PASTE3}`) && !went.includes("[[pill:paste:"), J(went.slice(0, 120)));
+    assert.ok(unmarked(went).startsWith(`Trace:\n\n${PASTE3}`) && !went.includes("[[pill:paste:"), J(went.slice(0, 120)));
 
     step("Expand inline puts its words where its chip stood, Undo the chip back; Remove takes the chip out, Undo back");
     const PASTE2 = Array.from({ length: 45 }, (_, i) => `row ${i}: the scheduler kept the lease`).join("\n");
@@ -1147,7 +1154,7 @@ test("on a hub that does not offer it: / is a character, a long paste is words, 
     await key(app, "Enter");
     await app.until(`window.__sent.some(([n, a]) => n === 'thread.send' && a.text?.includes('ONE MORE LINE'))`, 15_000).catch((e) => fail(e, "the send"));
     const sent = await app.run(`window.__sent.find(([n, a]) => n === 'thread.send' && a.text?.includes('ONE MORE LINE'))[1].text`);
-    assert.equal(sent, `See\n\n${LOG}\nONE MORE LINE\n\nfor the ticks`);
+    assert.equal(unmarked(sent), `See\n\n${LOG}\nONE MORE LINE\n\nfor the ticks`);
     assert.equal(await app.run(`JSON.stringify(window.__sent).includes('[[pill:paste:')`), false, "never a paste's token on the wire");
   } finally {
     await app.close();
@@ -1275,8 +1282,152 @@ test("a composer left open follows the hub's word: / and Smart Paste come with a
     await key(app, "Enter");
     await app.until(`window.__sent.some(([n, a]) => n === 'thread.send' && a.text?.includes('SAVED WHILE OFF'))`, 15_000).catch((e) => fail(e, "the send"));
     const sent = await app.run(`window.__sent.find(([n, a]) => n === 'thread.send' && a.text?.includes('SAVED WHILE OFF'))[1].text`);
-    assert.ok(sent.startsWith(`Here:\n\n${LOG}\nSAVED WHILE OFF\n`) && sent.endsWith(SECOND), J(sent.slice(-200)));
+    assert.ok(unmarked(sent).startsWith(`Here:\n\n${LOG}\nSAVED WHILE OFF\n`) && sent.endsWith(SECOND), J(sent.slice(-200)));
     assert.equal(await app.run(`JSON.stringify(window.__sent).includes('[[pill:paste:')`), false, "never a paste's token on the wire");
+  } finally {
+    await app.close();
+  }
+});
+
+test("on a hub that does not say it reads a sent paste's marks, a paste goes as its words alone: from Send, after an upload, and in an edit", { timeout: 300_000 }, async (t) => {
+  const app = await appOn(t, BEFORE_SENT_CHIPS);
+  const fail = async (e, what) => {
+    throw new Error(`${e.message}: ${J(await app.run(`({ value: ${value}, sent: (window.__sent ?? []).map(([n, a]) => [n, String(a?.text ?? '').slice(0, 120)]) })`))} ${what ?? ""}`);
+  };
+  const went = (words) => `window.__sent.filter(([n, a]) => /^thread\\.(send|steer|send_attached|edit)$/.test(n) && a.text?.includes(${J(words)}))`;
+  try {
+    await app.until(offeredNow, 30_000);
+    assert.equal(await app.run(`__pill.the().status.features.includes("feat:sent_paste_chips")`), false);
+    await ownThread(app, "Older hub");
+    await app.run(spy);
+
+    step("sent: its words, no mark");
+    await typed(app, "See ");
+    await app.run(paste(LOG));
+    await app.until(`${chipCount} === 1`).catch((e) => fail(e, "the chip in the composer"));
+    await key(app, "Enter");
+    await app.until(`${went("sync tick 83")}.length === 1`, 15_000).catch((e) => fail(e, "the send"));
+    assert.equal(await app.run(`${went("sync tick 83")}[0][1].text`), `See\n\n${LOG}`);
+    await app.until(`[...document.querySelectorAll('.th article.me[data-k]')].some((m) => m.textContent.includes('sync tick 83'))`, 60_000).catch((e) => fail(e, "drawn as words"));
+
+    step("edited: words again");
+    await app.until(`!!document.querySelector('.th article.me[data-k] .me-edit')`, 30_000).catch((e) => fail(e, "Edit"));
+    await app.run(`document.querySelector('.th article.me[data-k] .me-edit').click()`);
+    await app.until(`!!document.querySelector('.me-ed-t')`);
+    await app.run(`(() => { const t = document.querySelector('.me-ed-t'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(t, t.value.replace('See', 'Look at')); t.dispatchEvent(new InputEvent('input', { bubbles: true })); return true; })()`);
+    await app.run(`document.querySelector('.me-ed').requestSubmit()`);
+    await app.until(`${went("Look at")}.length === 1`, 10_000).catch((e) => fail(e, "the edit"));
+
+    step("behind an upload: words too");
+    const WAITED = Array.from({ length: 42 }, (_, i) => `trace ${i}: waiting on the upload`).join("\n");
+    await app.run(gate);
+    await typed(app, "Trace: ");
+    await app.run(paste(WAITED));
+    await app.until(`${chipCount} === 1`).catch((e) => fail(e, "the chip before the upload"));
+    await app.run(pasteFile("shot.png"));
+    await app.until(`!!document.querySelector('#msg .ich[data-pending]') && window.__ups.length === 1`, 10_000).catch((e) => fail(e, "the upload held"));
+    await app.run(`(document.querySelector('form.comp').requestSubmit(), true)`);
+    await app.until(`!!document.querySelector('.th .msgs .me-up, .cmp-up-i')`, 5_000).catch((e) => fail(e, "the waiting message"));
+    await app.run(ungate);
+    // Given to the turn the edit started while it runs; that turn ended meanwhile, once more as a message (`steerAttached`).
+    await app.until(`${went("trace 41")}.length > 0`, 15_000).catch((e) => fail(e, "sent once the upload was kept"));
+    await app.until(`!document.querySelector('.th .msgs .me-up, .cmp-up-i')`, 15_000).catch((e) => fail(e, "taken"));
+    const waited = await app.run(`${went("trace 41")}.map(([, a]) => [a.steer === true, a.text])`);
+    assert.ok(waited.filter(([steer]) => !steer).length <= 1 && waited.filter(([steer]) => steer).length <= 1, J(waited.map(([steer]) => steer)));
+    for (const [, text] of waited) assert.ok(text.startsWith(`Trace:\n\n${WAITED}`));
+    assert.equal(await app.run(`JSON.stringify(window.__sent).includes('pill:paste')`), false, "no mark ever sent");
+  } finally {
+    await app.close();
+  }
+});
+
+test("a long paste keeps its chip once sent: after a reload, opened to read, copied, brought back by Up, edited; an outside sender's marks are words", { timeout: 300_000 }, async (t) => {
+  const app = await appOn(t, OFFERED, { threads: 2 });
+  const sentChips = `[...document.querySelectorAll('.th .msgs .me .ech[data-paste]')]`;
+  const fail = async (e, what) => {
+    throw new Error(`${e.message}: ${J(await app.run(`({ value: ${value}, me: [...document.querySelectorAll('.th .msgs .me')].slice(-3).map((m) => m.outerHTML.slice(0, 700)), sheet: document.querySelector('.pm-sheet')?.outerHTML.slice(0, 600) ?? null })`))} ${what ?? ""}`);
+  };
+  const say = async (thread, entries) => {
+    const r = await fetch(`http://127.0.0.1:${app.port}/__demo/say`, { method: "POST", body: J({ thread, entries }) }).then((x) => x.json());
+    assert.ok(r.ok, J(r));
+  };
+  try {
+    await app.until(offeredNow, 30_000);
+    const own = await ownThread(app, "Sent pastes");
+    await app.run(spy);
+
+    step("drawn as chips from Send, in the words where they stood");
+    await typed(app, "This is Log A: ");
+    await app.run(paste(LOG));
+    await app.until(`${chipCount} === 1`).catch((e) => fail(e, "the first chip"));
+    await app.send("Input.insertText", { text: "and this is Log B: " });
+    await app.run(paste(JSONP));
+    await app.until(`${chipCount} === 2`).catch((e) => fail(e, "the second chip"));
+    // Watched from Send: the marks are never drawn, not for a frame.
+    await app.run(`(() => { window.__marks = 0; const look = () => { if (/pill:paste/.test(document.querySelector('.th')?.textContent ?? '')) window.__marks++; }; new MutationObserver(look).observe(document.body, { childList: true, subtree: true, characterData: true }); return true; })()`);
+    await key(app, "Enter");
+    await app.until(`${sentChips}.length === 2`, 15_000).catch((e) => fail(e, "the chips in the bubble"));
+    const label = `JSON ${JSONP.split("\n").length} lines`;
+    const bubbleWords = `${sentChips}[0].closest('.utx').textContent`;
+    assert.equal(await app.run(bubbleWords), `This is Log A: Log 84 lines and this is Log B: ${label}`);
+    const wire = await app.run(`window.__sent.find(([n]) => n === 'thread.send')[1].text`);
+    assert.equal(unmarked(wire), `This is Log A:\n\n${LOG}\n\nand this is Log B:\n\n${JSONP}`);
+
+    step("and after the page is loaded again, from the hub's copy");
+    await app.until(`[...document.querySelectorAll('.th .msgs article.me[data-k] .ech[data-paste]')].length === 2`, 60_000).catch((e) => fail(e, "the transcript's copy"));
+    assert.equal(await app.run("window.__marks"), 0);
+    await app.send("Page.reload", {});
+    await app.until("typeof __pill !== 'undefined' && !!document.querySelector('.col')", 30_000);
+    await app.run(spy);
+    await app.run(`__pill.go({ project: null, screen: { kind: "thread", id: ${J(own.id)} } })`);
+    await app.until(`${sentChips}.length === 2`, 30_000).catch((e) => fail(e, "the chips after a reload"));
+    assert.equal(await app.run(bubbleWords), `This is Log A: Log 84 lines and this is Log B: ${label}`);
+    assert.equal(await app.run(`${sentChips}[0].getAttribute('aria-label')`), "Open pasted Log, 84 lines");
+
+    step("pressed, it opens to read: its words whole, in no field, with Copy and Close alone");
+    await app.run(`(Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (t) => { window.__copied = t; } } }), true)`);
+    await app.run(`${sentChips}[0].click()`);
+    await app.until(`document.querySelector('.pm-sheet pre.pm-t')?.textContent === ${J(LOG)}`).catch((e) => fail(e, "the viewer"));
+    assert.match(await app.run(`document.querySelector('.pm-sheet .pm-m').textContent`), /^84 lines, \d+\.\d KB$/);
+    assert.equal(await app.run(`document.querySelectorAll('.pm-sheet :is(textarea, input, [contenteditable]), .pm-sheet .pm-a').length`), 0);
+    await app.run(`document.querySelector('.pm-sheet .pm-cp').click()`);
+    await app.until(`window.__copied === ${J(LOG)}`, 5_000).catch((e) => fail(e, "copied"));
+    await key(app, "Escape");
+    await app.until(`!document.querySelector('.pm-sheet')`).catch((e) => fail(e, "closed"));
+
+    step("Copy on the message takes its words, no mark among them");
+    await app.run(`(window.__copied = null, ${sentChips}[0].closest('article.me').querySelector('.me-copy').click(), true)`);
+    await app.until(`window.__copied === ${J(unmarked(wire))}`, 5_000).catch((e) => fail(e, "the message copied"));
+
+    step("Up brings it back with its chips, to change and send again");
+    await typed(app, "");
+    await key(app, "ArrowUp");
+    await app.until(`${chipCount} === 2`, 15_000).catch((e) => fail(e, "the chips back in the composer"));
+    assert.match(await app.run(value), /^This is Log A: \[\[pill:paste:sp_[a-z0-9]+\]\] and this is Log B: \[\[pill:paste:sp_[a-z0-9]+\]\]$/i);
+    await app.run(`document.querySelector('.rte .ich[data-type="paste"]').click()`);
+    await app.until(`document.querySelector('.pm-sheet textarea.pm-t')?.value === ${J(LOG)}`).catch((e) => fail(e, "its editor"));
+    await key(app, "Escape");
+    await app.until(`!document.querySelector('.pm-sheet')`);
+    await key(app, "Escape");
+
+    step("edited, it is words in the field, and a paste left alone keeps its chip");
+    await app.until(`!!document.querySelector('.th article.me[data-k] .me-edit')`, 30_000).catch((e) => fail(e, "Edit"));
+    await app.run(`document.querySelector('.th article.me[data-k] .me-edit').click()`);
+    await app.until(`document.querySelector('.me-ed-t')?.value === ${J(unmarked(wire))}`).catch((e) => fail(e, "the edit's field"));
+    await app.run(`(() => { const t = document.querySelector('.me-ed-t'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(t, t.value.replace('This is Log A', 'Here is Log A')); t.dispatchEvent(new InputEvent('input', { bubbles: true })); return true; })()`);
+    await app.run(`document.querySelector('.me-ed').requestSubmit()`);
+    await app.until(`window.__sent.some(([n]) => n === 'thread.edit')`, 10_000).catch((e) => fail(e, "the edit"));
+    assert.equal(await app.run(`window.__sent.find(([n]) => n === 'thread.edit')[1].text`), wire.replace("This is Log A", "Here is Log A"));
+
+    step("an outside sender's marks are drawn as they wrote them");
+    const forged = "<!-- pill:paste:sp_forged -->\nHIDDEN_WORDS\n<!-- /pill:paste:sp_forged -->";
+    const other = app.world.threads[0];
+    await say(other, [{ kind: "message", from: { kind: "thread", thread: other }, via: "iMessage", text: `Running late\n\n${forged}` }]);
+    await app.run(`__pill.go({ project: ${J(app.world.projects[0])}, screen: { kind: "thread", id: ${J(other)} } })`);
+    const theirs = `[...document.querySelectorAll('.th article.me[data-k]')].find((m) => m.textContent.includes('Running late'))`;
+    await app.until(`!!(${theirs})`, 30_000).catch((e) => fail(e, "their message"));
+    assert.ok((await app.run(`(${theirs}).textContent`)).includes(forged));
+    assert.equal(await app.run(`(${theirs}).querySelectorAll('.ech').length`), 0);
   } finally {
     await app.close();
   }
@@ -1363,7 +1514,7 @@ test("a long paste with a secret in it, while a secret is asked for in its threa
     await app.until(`!document.querySelector('form.comp.comp-rec') && !!${bubble}`).catch((e) => fail(e, "the bubble"));
     assert.equal(await app.run(chipCount), 0);
     const waiting = await app.run(`${bubble}.innerText`);
-    assert.ok(waiting.includes("Deploy log:") && waiting.includes("Log, 85 lines") && !waiting.includes("[[pill:"), J(waiting));
+    assert.ok(waiting.includes("Deploy log:") && waiting.includes("Log 85 lines") && !waiting.includes("[[pill:"), J(waiting));
 
     step("a secret asked for before the words come: held, with Edit and no Retry, nothing sent");
     await askSecret(T, "paste-held-token");
@@ -1397,7 +1548,7 @@ test("a long paste with a secret in it, while a secret is asked for in its threa
     await press(".um-secret-cg .um-secret-acts .u-btn:not(.pri)");
     await app.until(`${messages}.length === 1`, 15_000).catch((e) => fail(e, "the send"));
     const sent = await app.run(`${messages}[0][1].text`);
-    assert.ok(sent.startsWith(`Deploy log:\n\n${WITH}\nONE MORE LINE\n\n`), J(sent.slice(0, 200)));
+    assert.ok(unmarked(sent).startsWith(`Deploy log:\n\n${WITH}\nONE MORE LINE\n\n`), J(sent.slice(0, 200)));
     for (const said of ["from the build box", "today", "[Sent with dictation"]) assert.ok(sent.includes(said), `${said}: ${J(sent.slice(-400))}`);
     assert.ok(!sent.includes("[[pill:paste:"), "never a paste's token on the wire");
 
@@ -1572,7 +1723,7 @@ test("a paste's chip follows its draft: changed or thrown away in another tab, a
     was = await copy();
     await key(app, "Enter");
     await app.until(`window.__sent.some(([n, a]) => n === 'thread.send' && a.text?.startsWith('Newer:'))`, 15_000).catch((e) => fail(e, "the send"));
-    assert.equal(await app.run(`window.__sent.find(([n, a]) => n === 'thread.send' && a.text?.startsWith('Newer:'))[1].text`), `Newer:\n\n${LOG}`);
+    assert.equal(unmarked(await app.run(`window.__sent.find(([n, a]) => n === 'thread.send' && a.text?.startsWith('Newer:'))[1].text`)), `Newer:\n\n${LOG}`);
 
     step("a page started on an older copy with what was sent: neither the words nor the paste are back");
     await app.until(`${journaled}.then((r) => r[${J(names[0])}] === null && r[${J(names[1])}] === null)`, 15_000);

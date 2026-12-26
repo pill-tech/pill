@@ -5,7 +5,9 @@
 
 import { fontPx, linePx } from "../appearance/typeScale";
 import { metrics } from "../appearance/metrics";
+import { mayCarryInline } from "../attach/format";
 import type { Block, Turn } from "./blocks";
+import { pastesAsLabels } from "./sentPaste";
 
 /** Between two blocks of a reply (board 9a `.ag` gap). */
 const GAP = 12;
@@ -118,7 +120,9 @@ export function turnHeight(turn: Turn, width: number): number {
   switch (turn.kind) {
     case "me": {
       const inner = Math.min(metrics().bubble.most, w * metrics().bubble.share) - ME_PAD_X;
-      const text = turn.text.trim() ? textHeight(turn.text, inner) : 0;
+      // A long paste is drawn as its chip where it may be one, never by its lines.
+      const words = mayCarryInline(turn) ? pastesAsLabels(turn.text) : turn.text;
+      const text = words.trim() ? textHeight(words, inner) : 0;
       const files = Math.min(turn.files?.length ?? 0, 6) * FILE;
       h = text || files ? text + files + ME_PAD_Y : 0;
       break;

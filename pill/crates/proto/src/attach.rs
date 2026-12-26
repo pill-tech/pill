@@ -17,7 +17,8 @@
 //! is what the `reply.formats` read gives.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::ops::Range;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -478,13 +479,145 @@ pub fn code_spans(text: &str) -> Vec<(usize, usize)> {
     out
 }
 
+/// How a long paste sent as a chip opens and closes in a message's words
+/// (`client/app/src/thread/sentPaste.ts`, byte for byte): its id, for the
+/// opening one how it stood on its line (` join=both|before|after`), then
+/// ` -->`.
+const PASTE_OPEN: &str = "<!-- pill:paste:";
+const PASTE_CLOSE: &str = "<!-- /pill:paste:";
+
+/// A long paste in a message's words: the whole of it, its marks included,
+/// and the pasted words alone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SentPaste {
+    pub whole: Range<usize>,
+    pub words: Range<usize>,
+}
+
+/// The id a paste's mark names, and what follows it: `sp_`, then letters
+/// and digits.
+fn paste_id(text: &str) -> Option<(&str, &str)> {
+    let more = text.strip_prefix("sp_")?;
+    let len = more.bytes().take_while(u8::is_ascii_alphanumeric).count();
+    (len > 0).then(|| text.split_at(3 + len))
+}
+
+/// The id a whole line opens a paste with.
+fn paste_opened(line: &str) -> Option<&str> {
+    let (id, rest) = paste_id(line.strip_prefix(PASTE_OPEN)?)?;
+    matches!(rest, " -->" | " join=both -->" | " join=before -->" | " join=after -->").then_some(id)
+}
+
+/// The fence a line opens a code block with, as [`code_spans`] reads one.
+fn fence_opened(line: &str) -> Option<&str> {
+    let at = line.bytes().take(3).take_while(|&b| b == b' ').count();
+    let mark = *line.as_bytes().get(at)?;
+    let run = line.as_bytes()[at..].iter().take_while(|&&b| b == mark).count();
+    ((mark == b'`' || mark == b'~') && run >= 3).then(|| &line[at..at + run])
+}
+
+/// The long pastes in a message's words, in order, as the app's
+/// `sentPastes` reads them: an opening mark on a line of its own after a
+/// blank line (or first), outside a fenced block, to the closing mark of the
+/// same id. One with no such close is words. One pass, whatever is in it.
+pub fn sent_pastes(text: &str) -> Vec<SentPaste> {
+    let mut out = Vec::new();
+    if !text.contains(PASTE_OPEN) {
+        return out;
+    }
+    // Where each id is closed (the line break before its mark), in order.
+    let mut closes: HashMap<&str, VecDeque<usize>> = HashMap::new();
+    for (at, mark) in text.match_indices(PASTE_CLOSE) {
+        let Some((id, rest)) = paste_id(&text[at + mark.len()..]) else { continue };
+        let ends = rest.strip_prefix(" -->").is_some_and(|r| r.is_empty() || r.starts_with('\n'));
+        if ends && at > 0 && text.as_bytes()[at - 1] == b'\n' {
+            closes.entry(id).or_default().push_back(at - 1);
+        }
+    }
+    let mut fence: Option<&str> = None;
+    let mut blank = true;
+    let mut at = 0;
+    while at < text.len() {
+        let eol = text[at..].find('\n').map_or(text.len(), |n| at + n);
+        let line = &text[at..eol];
+        if let Some(open) = fence {
+            let t = line.trim();
+            if t.starts_with(open) && t.bytes().all(|b| b == b'`' || b == b'~') {
+                fence = None;
+            }
+        } else {
+            if let Some(id) = paste_opened(line).filter(|_| blank) {
+                let held = closes.entry(id).or_default();
+                while held.front().is_some_and(|&c| c <= eol) {
+                    held.pop_front();
+                }
+                if let Some(&close) = held.front() {
+                    let end = close + 1 + PASTE_CLOSE.len() + id.len() + " -->".len();
+                    out.push(SentPaste { whole: at..end, words: eol + 1..close });
+                    at = end + 1;
+                    blank = false;
+                    continue;
+                }
+            }
+            fence = fence_opened(line);
+        }
+        blank = line.trim().is_empty();
+        at = eol + 1;
+    }
+    out
+}
+
+/// `text` with each long paste ([`sent_pastes`]) hidden, its marks
+/// included: the same length, so a place found in it is one in `text`, and
+/// nothing pasted is read as the message's own.
+fn hide_pastes(text: &str) -> Cow<'_, str> {
+    let pastes = sent_pastes(text);
+    if pastes.is_empty() {
+        return text.into();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for paste in pastes {
+        out.push_str(&text[at..paste.whole.start]);
+        out.extend(std::iter::repeat_n('x', paste.whole.len()));
+        at = paste.whole.end;
+    }
+    out.push_str(&text[at..]);
+    out.into()
+}
+
+/// A message's words with each long paste's in place and no mark around
+/// them: what a title, a last line, a registration, a notification or Memory
+/// reads.
+pub fn strip_paste_marks(text: &str) -> Cow<'_, str> {
+    let pastes = sent_pastes(text);
+    if pastes.is_empty() {
+        return text.into();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for paste in pastes {
+        out.push_str(&text[at..paste.whole.start]);
+        out.push_str(&text[paste.words]);
+        at = paste.whole.end;
+    }
+    out.push_str(&text[at..]);
+    out.into()
+}
+
 /// Every inline chip in `text`, in order. What only looks like one (an
 /// unknown kind, a bad id, no end on its line, another chip's start inside
 /// it, longer than a chip can be) is not one, and stays words; so is one
 /// inside code (inline or fenced, [`code_spans`]): the writer's literal
-/// text, as the app draws it. One pass: linear in the length of `text`
-/// for anything people write.
+/// text, as the app draws it; and one inside a long paste
+/// ([`sent_pastes`]): the pasted words stay as they were pasted. One pass:
+/// linear in the length of `text` for anything people write.
 pub fn inline_chips(text: &str) -> Vec<Inline> {
+    if !text.contains(INLINE_OPEN) {
+        return Vec::new();
+    }
+    let hidden = hide_pastes(text);
+    let text = hidden.as_ref();
     let code = if text.contains('`') || text.contains("~~~") { code_spans(text) } else { Vec::new() };
     let mut out = Vec::new();
     let (mut opens, mut closes, mut lines) = (None, None, None);
@@ -1198,10 +1331,13 @@ fn chip_plain(inner: &str, scheme: &str) -> String {
 
 /// A message's words with every inline chip ([`render_with`]) back in plain
 /// words, as its title or a registry reads them: an entity by its title, a
-/// file by its name. Linear in the length of `text`: each link is found
+/// file by its name; a long paste's words with no mark around them
+/// ([`strip_paste_marks`]). Linear in the length of `text`: each link is found
 /// from its `](pill-…` and read back to its `[` no further than the last
 /// one taken or given up on.
 pub fn plain_words(text: &str) -> String {
+    let text = strip_paste_marks(text);
+    let text = text.as_ref();
     let mut out = String::with_capacity(text.len());
     let (mut done, mut floor, mut from) = (0, 0, 0);
     let mut parens = None;
@@ -1287,9 +1423,13 @@ pub const CONTEXT_MARK: &str = "<!-- pill:brief-context -->";
 /// [`CONTEXT_MARK`] that opens a paragraph of its own (after a blank line),
 /// as `stripBriefContext` cuts it. Read after [`message_words`], so what the
 /// hub listed after the whole message (`Attached:` and its block) is already
-/// gone. With no such mark, the words as they are.
+/// gone. With no such mark, the words as they are. One in a long paste is the
+/// paste's own words.
 pub fn without_brief_context(words: &str) -> &str {
-    words
+    if !words.contains(CONTEXT_MARK) {
+        return words;
+    }
+    hide_pastes(words)
         .match_indices(CONTEXT_MARK)
         .find(|(at, _)| words[..*at].ends_with("\n\n"))
         .map_or(words, |(at, _)| &words[..at - 2])
@@ -1343,12 +1483,16 @@ pub fn unsigned_before_appended(words: &str) -> Cow<'_, str> {
 
 /// The member's own words ([`member_words`]) with a dictated message's
 /// signature read off before a brief or an ask's context too
-/// ([`unsigned_before_appended`]): what every title, last line,
+/// ([`unsigned_before_appended`]), and no mark left around a long paste
+/// ([`strip_paste_marks`]): what every title, last line,
 /// registration, summary and naming reads of a message. The stored message
 /// stays as it was sent, for the agent. Inline chips stay as written
 /// ([`plain_words`] reads them back).
 pub fn unsigned_member_words(text: &str) -> Cow<'_, str> {
-    unsigned_before_appended(member_words(text))
+    match unsigned_before_appended(member_words(text)) {
+        Cow::Borrowed(words) => strip_paste_marks(words),
+        Cow::Owned(words) => Cow::Owned(strip_paste_marks(&words).into_owned()),
+    }
 }
 
 /// A message's words, trimmed, with every inline chip replaced where it
@@ -1625,6 +1769,61 @@ mod tests {
         // Read before the attached block is cut, it is not the end; after, it is.
         let attached = format!("{signed}\n\nAttached:\n- Payments (thread)\n\n```{ATTACHED_FENCE}\n{{\"v\":1}}\n```");
         assert_eq!(strip_dictation_signature(message_words(&attached)), "ship the fix tonight");
+    }
+
+    /// A long paste sent as a chip: the app's marks (`client/app/src/thread/sentPaste.ts`), read as the app reads them.
+    #[test]
+    fn a_long_paste_is_found_between_its_marks_and_nowhere_else() {
+        let paste = |id: &str, join: &str, words: &str| format!("<!-- pill:paste:{id}{join} -->\n{words}\n<!-- /pill:paste:{id} -->");
+        let words_of = |text: &str| sent_pastes(text).into_iter().map(|p| text[p.words].to_owned()).collect::<Vec<_>>();
+        let two = format!("This is Log A: \n\n{}\n\n and this is Log B: \n\n{}", paste("sp_a", " join=both", "a1\n\na2 é\n"), paste("sp_b", " join=before", "```\nopen"));
+        assert_eq!(words_of(&two), ["a1\n\na2 é\n", "```\nopen"], "an open fence in one is its own");
+        assert_eq!(hide_pastes(&two).len(), two.len());
+        assert_eq!(strip_paste_marks(&two), "This is Log A: \n\na1\n\na2 é\n\n\n and this is Log B: \n\n```\nopen");
+        for words in [
+            // In a fenced block, run into by the line above, not closed, closed by another's mark, of no such id or join.
+            format!("```\n\n{}\n```", paste("sp_a", "", "x")),
+            format!("words\n{}", paste("sp_a", "", "x")),
+            "<!-- pill:paste:sp_a -->\nx".to_owned(),
+            "<!-- pill:paste:sp_a -->\nx\n<!-- /pill:paste:sp_b -->".to_owned(),
+            "<!-- pill:paste:sp_a -->\nx\n<!-- /pill:paste:sp_a --> on".to_owned(),
+            paste("nope", "", "x"),
+            paste("sp_a", " join=all", "x"),
+            "<!-- pill:paste:sp_a -->\n<!-- /pill:paste:sp_a -->".to_owned(),
+        ] {
+            assert!(sent_pastes(&words).is_empty(), "{words}");
+            assert_eq!(strip_paste_marks(&words), words);
+        }
+        // Linear, whoever sent it.
+        let hostile = format!("{}\n<!-- /pill:paste:sp_z -->", "<!-- pill:paste:sp_a -->\n\n".repeat(40_000));
+        assert!(sent_pastes(&hostile).is_empty());
+    }
+
+    /// What is in a long paste is never read as the message's own: a chip's token, a fence, a brief's mark.
+    #[test]
+    fn a_long_paste_keeps_its_words_as_they_were_pasted() {
+        let chip = "[[pill:ref:outcome:out_01JD0000000000000000000001]]";
+        let pasted = format!("see {chip}\n```\n\n{CONTEXT_MARK}\nmore");
+        let text = format!("Log: \n\n<!-- pill:paste:sp_a join=both -->\n{pasted}\n<!-- /pill:paste:sp_a -->\n\n for {chip}");
+        let chips = inline_chips(&text);
+        assert_eq!(chips.len(), 1, "the one in the words alone, though the paste leaves a fence open");
+        assert_eq!(&text[chips[0].start..chips[0].end], chip);
+        assert!(chips[0].start > text.find("<!-- /pill:paste").unwrap());
+        assert!(shown_words(&text, &Parts::default()).contains(&pasted));
+        assert_eq!(without_brief_context(&text), text);
+        let briefed = format!("{text}\n\n{CONTEXT_MARK}\n- Spec: plg_1");
+        assert_eq!(without_brief_context(&briefed), text);
+    }
+
+    /// No title, last line, registration, notification or Memory line shows a paste's marks.
+    #[test]
+    fn plain_words_never_show_a_long_pastes_marks() {
+        let only = "<!-- pill:paste:sp_a -->\n2026-12-21 INFO hub: tick\nsecond\n<!-- /pill:paste:sp_a -->";
+        assert_eq!(plain_words(only), "2026-12-21 INFO hub: tick\nsecond");
+        assert_eq!(unsigned_member_words(only), "2026-12-21 INFO hub: tick\nsecond");
+        assert_eq!(unsigned_member_words(&format!("Look: \n\n{only}\n\n{DICTATION_SIGNATURE}")), "Look: \n\n2026-12-21 INFO hub: tick\nsecond");
+        let listed = format!("{only}\n\nAttached:\n- Payments (thread)\n\n```{ATTACHED_FENCE}\n{{\"v\":1}}\n```");
+        assert_eq!(plain_words(&unsigned_member_words(&listed)), "2026-12-21 INFO hub: tick\nsecond");
     }
 
     #[test]

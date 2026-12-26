@@ -49,6 +49,18 @@ test("a reply with cards and work is taller than its words alone, and each estim
   assert.ok(turnHeight({ kind: "sys", key: "s", summary: "x", text: "x", at: 0, from: null }, 800) < 80);
 });
 
+test("a long paste sent is as tall as its chip; an outside sender's marks are as tall as their words", () => {
+  const log = Array.from({ length: 84 }, (_, i) => `2026-12-21T10:00:00Z INFO hub: tick ${i}`).join("\n");
+  const me = (words, more = {}) => ({ kind: "me", key: "m", text: words, at: 0, from: { kind: "member", member: "mem_1" }, mentions: [], ...more });
+  const sent = `<!-- pill:paste:sp_a -->\n${log}\n<!-- /pill:paste:sp_a -->`;
+  assert.equal(turnHeight(me(sent), 900), turnHeight(me("Log, 84 lines"), 900));
+  assert.ok(turnHeight(me(sent), 900) < 120, `${turnHeight(me(sent), 900)}`);
+  assert.equal(turnHeight(me(`This is Log A: \n\n${sent.replace("sp_a -->", "sp_a join=both -->")}\n\n and more`), 900), turnHeight(me("This is Log A: Log, 84 lines and more"), 900));
+  // Drawn whole: as tall as it is.
+  assert.ok(turnHeight(me(sent, { via: "iMessage" }), 900) > 84 * 20);
+  assert.ok(turnHeight(me(log), 900) > 84 * 20, "words sent as words too");
+});
+
 test("an unlaid-out pane (width 0) is taken as a usual one, never as no room", () => {
   const t = ag("a", [text("hello ".repeat(300))]);
   assert.ok(Number.isFinite(turnHeight(t, 0)) && turnHeight(t, 0) < turnHeight(t, 300));

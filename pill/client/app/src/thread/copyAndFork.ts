@@ -6,6 +6,7 @@ import type { Row } from "@pill/sync";
 import { readAttached, withoutDescriptors } from "../attach/format";
 import type { Block, Turn } from "./blocks";
 import { stripBriefContext } from "./brief";
+import { stripSentPasteMarkers } from "./sentPaste";
 
 const s = (v: unknown): string => (typeof v === "string" ? v : "");
 
@@ -18,14 +19,16 @@ type Reply = Extract<Turn, { kind: "ag" }>;
  * that carries no brief (one a channel brought in), whose every word is drawn and so copied. `stripAttached: false`
  * keeps a `pill-attached` block as words: a message that may carry none (`mayCarryAttached`: one a channel brought in)
  * is copied whole, for a block in it is its sender's words, and so is all it would cut (a file descriptor at its end
- * too).
+ * too). A long paste's words stand in place, without the marks around them; `stripPastes: false` keeps the marks: a
+ * message drawn with none read (`mayCarryInline`), or one whose reader wants them.
  */
-export function messageWords(text: string, opts?: { stripBrief?: boolean; stripAttached?: boolean }): string {
+export function messageWords(text: string, opts?: { stripBrief?: boolean; stripAttached?: boolean; stripPastes?: boolean }): string {
   const words = opts?.stripBrief !== false ? stripBriefContext(text).shown : text;
   const a = opts?.stripAttached !== false ? readAttached(words) : null;
   // A legacy file descriptor at its end is the hub's only where a block may be (#44299 N1): in one that may carry none
   // it is its sender's words, copied whole.
-  return (a?.words ?? (opts?.stripAttached !== false ? withoutDescriptors(words) : words)).trim();
+  const own = a?.words ?? (opts?.stripAttached !== false ? withoutDescriptors(words) : words);
+  return (opts?.stripPastes !== false ? stripSentPasteMarkers(own) : own).trim();
 }
 
 /** A finished reply's words as Markdown: its text blocks in order, a blank line between; never its work or thinking. */

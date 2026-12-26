@@ -9,9 +9,11 @@
 
 import { createSignal } from "solid-js";
 import type { Row } from "@pill/sync";
-import { mayCarryAttached, noteId, readAttached } from "../attach/format";
+import { mayCarryAttached, mayCarryInline, noteId, readAttached } from "../attach/format";
 import { readDictationSignature } from "../dictation/signature";
 import type { PendingNote, PendingRef, RefKind } from "../attach/format";
+import { sentPastesAsTokens } from "./sentPaste";
+import type { PasteWords } from "./sentPaste";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
 
@@ -31,6 +33,8 @@ export interface TakenBack {
   refs: PendingRef[];
   /** Whether any of them was dictated: their signatures are taken off the words, and the draft marked as spoken. */
   dictated?: boolean;
+  /** The long pastes the words' chips name (`[[pill:paste:<id>]]`), for the composer to hold. */
+  pastes?: PasteWords[];
 }
 
 /** A reference as the record resolved it, back to the kind a draft keeps (a discussion is a thread, a task an item). */
@@ -48,6 +52,8 @@ export function takeBackOf(thread: string, queued: Row[]): { taken: Row[]; back:
   const picks: string[] = [];
   const notes: PendingNote[] = [];
   const refs: PendingRef[] = [];
+  const pastes: PasteWords[] = [];
+  const named = new Map<string, string>();
   let dictated = false;
   for (const m of queued) {
     if (str((m.by as Row | undefined)?.kind) !== "member") continue;
@@ -59,7 +65,10 @@ export function takeBackOf(thread: string, queued: Row[]): { taken: Row[]; back:
     taken.push(m);
     const spoken = readDictationSignature(a ? a.words : text);
     if (spoken.dictated) dictated = true;
-    const said = spoken.text.trim();
+    // A long paste comes back as its chip, never as the marks its words were sent between.
+    const read = mayCarryInline(m) ? sentPastesAsTokens(spoken.text, named) : { text: spoken.text, pastes: [] };
+    for (const p of read.pastes) if (!pastes.some((x) => x.id === p.id)) pastes.push(p);
+    const said = read.text.trim();
     if (said) words.push(said);
     for (const t of (m.mentions as Row[] | undefined) ?? []) {
       const key = pickOf(t);
@@ -71,7 +80,7 @@ export function takeBackOf(thread: string, queued: Row[]): { taken: Row[]; back:
       if (kind && !refs.some((x) => x.kind === kind && x.id === r.id)) refs.push({ kind, id: r.id, title: r.title });
     }
   }
-  return { taken, back: { thread, words: words.join("\n\n"), picks, notes, refs, ...(dictated ? { dictated } : {}) } };
+  return { taken, back: { thread, words: words.join("\n\n"), picks, notes, refs, ...(dictated ? { dictated } : {}), ...(pastes.length ? { pastes } : {}) } };
 }
 
 const [given, setGiven] = createSignal<TakenBack | null>(null, { ownedWrite: true });

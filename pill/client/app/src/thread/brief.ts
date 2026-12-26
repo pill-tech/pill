@@ -5,6 +5,7 @@
 // where what goes unseen starts: one a channel brought in, or another sender's, is drawn as it came.
 
 import { splitAttached } from "../attach/format";
+import { hidePastes } from "./sentPaste";
 import type { Brief } from "../route";
 
 const HEAD = "Brief: ";
@@ -56,10 +57,10 @@ export function withBrief(words: string, b: Briefed): string {
  * (`splitAttached`: the attachments, references and comments it carried) is no part of what goes unseen: it stays with
  * `shown`, after a blank line, so its chips are drawn, and `tail` is the context alone. So `shown + tail` is the message
  * whole only when the hub listed nothing after it: with such a block they are never joined again (nor need to be: such
- * a message is never edited, an edit takes words alone).
+ * a message is never edited, an edit takes words alone). A mark in a long paste is the paste's own words.
  */
 export function stripBriefContext(full: string): { shown: string; tail: string } {
-  const mark = full.indexOf(`\n\n${CONTEXT_MARK}`);
+  const mark = full.includes(CONTEXT_MARK) ? hidePastes(full).indexOf(`\n\n${CONTEXT_MARK}`) : -1;
   if (mark < 0) return { shown: full, tail: "" };
   const { text, block } = splitAttached(full);
   if (block && text.length >= mark) return { shown: `${full.slice(0, mark)}\n\n${block}`, tail: text.slice(mark) };
@@ -75,7 +76,7 @@ export function stripBriefContext(full: string): { shown: string; tail: string }
  */
 export function splitBrief(full: string): { words: string; own: string; head: string; body: string } | null {
   const { text, block: attached } = splitAttached(stripBriefContext(full).shown);
-  const at = text.startsWith(HEAD) ? 0 : text.lastIndexOf(`\n\n${HEAD}`);
+  const at = text.startsWith(HEAD) ? 0 : text.includes(HEAD) ? hidePastes(text).lastIndexOf(`\n\n${HEAD}`) : -1;
   if (at < 0) return null;
   const block = text.slice(at === 0 ? 0 : at + 2);
   const nl = block.indexOf("\n");

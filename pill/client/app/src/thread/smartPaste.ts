@@ -2,13 +2,16 @@
 // lines) become a chip in the words where they were pasted (`[[pill:paste:<id>]]`, `composerModel.ts`), so a message
 // reads "this is Log A: [chip] and this is Log B: [chip]". The words themselves are kept with the draft (`drafts.ts`,
 // part `pastes`), opened and changed in their own editor (`PasteModal.tsx`), and put in place of each chip as the
-// message goes (`expandInlinePastes`). A reload, a moved draft and a refused send all keep them.
+// message goes, marked so the sent message draws the chip again (`pasteSend.ts`, `sentPaste.ts`). A reload, a moved
+// draft and a refused send all keep them.
 
 import { createSignal, runWithOwner } from "solid-js";
 import { keepPart, onDraftsWiped, partOf } from "../drafts";
 import { setPasteLabel } from "../attach/userText";
 import { pasteChip, tokensIn } from "./composerModel";
 import type { Chip } from "./composerModel";
+import { forgetSentPastes, lineCount, normalizeLines, pasteLabel, sentPastes, writePastes } from "./sentPaste";
+import type { PasteWords } from "./sentPaste";
 
 /** More lines than this, pasted, become a chip: 41 lines and up. */
 export const SMART_PASTE_LINE_THRESHOLD = 40;
@@ -22,74 +25,12 @@ export interface SmartPaste {
   at: number;
 }
 
-export type PasteKind = "Log" | "JSON" | "Code" | "Markdown" | "Text";
-
-/** Line ends as one kind: `\r\n` and a lone `\r` made `\n`. */
-export const normalizeLines = (text: string): string => text.replace(/\r\n?/g, "\n");
-
-/** How many lines the words hold: a last line end with nothing after it opens no line of its own. */
-export function lineCount(text: string): number {
-  const t = normalizeLines(text);
-  if (!t) return 0;
-  const n = t.split("\n").length;
-  return t.endsWith("\n") ? n - 1 : n;
-}
+// What a paste is called and how a sent one is written are read by the sent message too (`sentPaste.ts`): one copy.
+export { detectPasteKind, lineCount, normalizeLines, pasteLabel, pasteMetrics, pastePreview, sizeWord } from "./sentPaste";
+export type { PasteKind, SentPaste } from "./sentPaste";
 
 /** Whether pasted words are long enough to be kept as a chip. */
 export const isSmartPaste = (text: string): boolean => lineCount(text) > SMART_PASTE_LINE_THRESHOLD;
-
-const LOG_LINE = /^\s*(?:\[?\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}|\[?\d{2}:\d{2}:\d{2}|\[?(?:TRACE|DEBUG|INFO|WARN|WARNING|ERROR|FATAL|ERR)\b|(?:\w+\s+)?\d+\s+\d{2}:\d{2}:\d{2}|at\s+[\w$.<>]+\s*\(|Traceback \(most recent|\s*File "[^"]+", line \d+)/i;
-const CODE_LINE = /^\s*(?:import\s|export\s|from\s+\S+\s+import\s|def\s+\w+|class\s+\w+|function\b|const\s+\w+|let\s+\w+|var\s+\w+|fn\s+\w+|pub\s|use\s+\w|package\s+\w|func\s+\w|#include|return\b|if\s*\(|for\s*\(|while\s*\(|}\s*$|{\s*$|\/\/|\/\*|\*\s|#!\/)/;
-const MD_LINE = /^\s*(?:#{1,6}\s+\S|[-*+]\s+\S|\d+\.\s+\S|>\s|```|\|.*\|\s*$|!\[|\[[^\]]+\]\([^)]+\))/;
-
-/**
- * What kind of words a paste is, by its look alone: JSON that parses, a log (most lines a timestamp, a level or a
- * stack frame), code, Markdown, else words. A short token for its chip, never a sentence.
- */
-export function detectPasteKind(text: string): PasteKind {
-  const t = normalizeLines(text).trim();
-  if (!t) return "Text";
-  if (/^[[{]/.test(t)) {
-    try {
-      JSON.parse(t);
-      return "JSON";
-    } catch {
-      /* not JSON: read on */
-    }
-  }
-  const lines = t.split("\n").filter((l) => l.trim());
-  const share = (re: RegExp) => lines.filter((l) => re.test(l)).length / Math.max(1, lines.length);
-  if (/^```/.test(t)) return "Code";
-  if (share(LOG_LINE) >= 0.4) return "Log";
-  if (share(CODE_LINE) >= 0.3) return "Code";
-  if (share(MD_LINE) >= 0.2) return "Markdown";
-  return "Text";
-}
-
-/** Bytes as read at a glance: `812 B`, `4.2 KB`, `1.3 MB`. */
-export function sizeWord(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-/** A paste's facts for its chip: `84 lines, 4.2 KB`. */
-export function pasteMetrics(text: string): string {
-  const n = lineCount(text);
-  return `${n} ${n === 1 ? "line" : "lines"}, ${sizeWord(new TextEncoder().encode(text).length)}`;
-}
-
-/** The first line with words in it, cut to `most` characters: what a chip is known by. */
-export function pastePreview(text: string, most = 80): string {
-  const line = normalizeLines(text).split("\n").find((l) => l.trim())?.trim() ?? "";
-  return line.length > most ? `${line.slice(0, most - 1).trimEnd()}…` : line;
-}
-
-/** What a paste's chip is called: its kind and its lines (`Log, 84 lines`). */
-export function pasteLabel(text: string): string {
-  const n = lineCount(text);
-  return `${detectPasteKind(text)}, ${n} ${n === 1 ? "line" : "lines"}`;
-}
 
 /** A paste's chip, for the composer's words. */
 export const pasteChipFor = (p: Pick<SmartPaste, "id" | "text">): Chip => pasteChip(p.id, pasteLabel(p.text));
@@ -102,7 +43,8 @@ export function pasteIdsIn(text: string): string[] {
 }
 
 /**
- * The words a message sends: each paste's words in place of its chip, where it stands, set apart from the words around
+ * Words with each paste's in place of its chip and nothing to say it was one (a snippet saved from them, what the secret
+ * guard reads, a chip in a fenced block): each paste's words where it stands, set apart from the words around
  * it by a blank line (the spaces typed next to it go), so `Log A: [chip] and Log B: [chip]` reads `Log A:` / the log /
  * `and Log B:` / the log. A paste no chip names never goes; a chip whose paste is not held goes as nothing. `used`: the
  * pastes it carried, in order.
@@ -144,6 +86,37 @@ export function expandInlinePastes(text: string, pastes: readonly SmartPaste[]):
   }
   words(text.slice(at));
   return { text: out.replace(/\s+$/, ""), used };
+}
+
+/**
+ * The words a message sends: each paste's words in place of its chip, marked where they start and end, so the message
+ * draws the chip again wherever it is read (`sentPaste.ts`) while an agent reads the words in place. As
+ * `expandInlinePastes` for what goes (`used`, a chip whose paste is not held). A chip the reader would not find again (it
+ * stands in a fenced block, whose every line is its own words) has the whole message go unmarked: a mark is never sent
+ * that would be drawn as words.
+ */
+export function sendInlinePastes(text: string, pastes: readonly SmartPaste[]): { text: string; used: SmartPaste[] } {
+  const plain = expandInlinePastes(text, pastes);
+  if (!plain.used.length) return plain;
+  const by = new Map(pastes.map((p) => [p.id, p]));
+  const words = [""];
+  const named: SmartPaste[] = [];
+  let at = 0;
+  const say = (s: string) => {
+    const had = words[named.length] ?? "";
+    // Where a chip went as nothing: one space where two would meet.
+    words[named.length] = had + (/[^\S\n]$/.test(had) ? s.replace(/^[^\S\n]+/, "") : s);
+  };
+  for (const tok of tokensIn(text)) {
+    if (tok.t !== "paste") continue;
+    say(text.slice(at, tok.start));
+    at = tok.end;
+    const p = by.get(tok.id);
+    if (p) named.push(p);
+  }
+  say(text.slice(at));
+  const sent = writePastes(words, named, pasteId).trimEnd();
+  return sentPastes(sent).length === named.length ? { text: sent, used: plain.used } : plain;
 }
 
 let made = 0;
@@ -199,6 +172,28 @@ export function takePastes(items: readonly SmartPaste[]): void {
 }
 
 /**
+ * A sent message's pastes (`sentPastesAsTokens`) held by this page, so their chips are drawn, opened and sent again from
+ * the words given back to a composer; the words to give it. A paste this page holds under the same id with other words (a
+ * draft's, changed since) stays as it is: the message's gets an id of its own. `apart`: so does one with the same words (a
+ * queued message being edited, whose pastes are changed and let go on their own).
+ */
+export function holdSentPastes(words: string, pastes: readonly PasteWords[] | undefined, apart = false): string {
+  if (!pastes?.length) return words;
+  const named = new Set(pasteIdsIn(words));
+  const held: SmartPaste[] = [];
+  let out = words;
+  for (const p of pastes) {
+    if (!named.has(p.id)) continue;
+    const had = cache.get(p.id);
+    const id = had && (apart || had.text !== p.text) ? pasteId() : p.id;
+    if (id !== p.id) out = out.replaceAll(`[[pill:paste:${p.id}]]`, `[[pill:paste:${id}]]`);
+    held.push({ id, text: p.text, at: had && id === p.id ? had.at : Date.now() });
+  }
+  takePastes(held);
+  return out;
+}
+
+/**
  * The pastes `words` go with: the draft's own, and those its words name that only this page holds (words that look like a
  * secret while one is asked for keep nothing on the device, `Composer.tsx`'s `keepTyped`).
  */
@@ -228,6 +223,7 @@ const heldDrafts = new Map<string, HeldDraft>();
 onDraftsWiped(() => {
   heldDrafts.clear();
   cache.clear();
+  forgetSentPastes();
   setTick((n) => n + 1);
 });
 
@@ -237,6 +233,13 @@ export const heldDraft = (key: string): HeldDraft | null => heldDrafts.get(key) 
 export function holdDraft(key: string, words: string, dictated = false): void {
   if (words.trim()) heldDrafts.set(key, { words, dictated });
   else heldDrafts.delete(key);
+}
+
+/** A paste this page alone holds, kept with no draft (one put in a queued message being edited). */
+export function makePaste(text: string): SmartPaste {
+  const p: SmartPaste = { id: pasteId(), text: normalizeLines(text), at: Date.now() };
+  takePastes([p]);
+  return p;
 }
 
 /** A paste kept with the draft under `key`, after any there; the paste made. */

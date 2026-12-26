@@ -13,6 +13,8 @@ import { withoutCitations } from "../dictation/cite";
 import { withoutDictationSignature } from "../dictation/signature";
 import { chipLabel } from "../attach/userText";
 import { codeSpans, kindOfId } from "../attach/entityIds";
+import { hidePastes, sentPastes, sentPastesAsTokens } from "./sentPaste";
+import type { PasteWords } from "./sentPaste";
 import { attChip, fileChip, formatChip, refChip, vaultChip, vaultNameOf } from "./composerModel";
 
 /** What the thread holds that the history is read from. */
@@ -41,6 +43,8 @@ export interface HistorySource {
   remoteBriefSeq?: number | null;
   /** Only the transcript's messages numbered below this piece, and none sent from here or queued: an older page. */
   before?: number | null;
+  /** What each long paste's id stands for in the pages read so far (`sentPastesAsTokens`): kept by the caller from one to the next. */
+  named?: Map<string, string>;
 }
 
 /** One of the member's own messages as the hub gave it (`thread.member_messages`): its transcript piece and words. */
@@ -57,6 +61,8 @@ export interface RemoteHistoryMessage {
 export interface HistoryPage {
   items: string[];
   oldestSeq: number | null;
+  /** The long pastes the items' chips name (`[[pill:paste:<id>]]`): held by the composer as one is brought back. */
+  pastes?: PasteWords[];
 }
 
 /** A hub link to an entity, an upload or a file, or a vault chip's: `[label](pill-ref://…)`, `![label](pill-att://…)`. */
@@ -93,7 +99,10 @@ function tokenOf(label: string, href: string, scheme: string): string | null {
 }
 
 
-/** The hub's links written back as the composer's tokens, outside code (a link quoted in code stays as written). */
+/**
+ * The hub's links written back as the composer's tokens, outside code (a link quoted in code stays as written) and outside
+ * a long paste, whose words are its own.
+ */
 export function linksAsTokens(text: string): string {
   if (!text.includes("](pill-")) return text;
   const swap = (s: string) => s.replace(LINK, (all, bang: string, label: string, href: string, scheme: string) => {
@@ -103,7 +112,7 @@ export function linksAsTokens(text: string): string {
     });
   let out = "";
   let at = 0;
-  for (const span of codeSpans(text)) {
+  for (const span of [...codeSpans(hidePastes(text)), ...sentPastes(text)].sort((a, b) => a.start - b.start)) {
     out += swap(text.slice(at, span.start)) + text.slice(span.start, span.end);
     at = span.end;
   }
@@ -117,10 +126,12 @@ export function linksAsTokens(text: string): string {
  * channel, whose brief mark or block (or file descriptors at its end) is its sender's words, recalled as written.
  * `allowInline` false (`mayCarryInline`): its `pill-*://` links stay as written, never made the composer's tokens.
  * `allowDictated` false (`mayCarryDictated`): a dictation signature in it is its sender's words, kept.
+ * Each long paste comes back as its chip's token, where `allowInline`; `onPastes` is told those pastes, and `named` keeps
+ * two of one id apart across messages (`sentPastesAsTokens`).
  */
 export function recallable(
   raw: string,
-  opts: { brief?: boolean; stripAsk?: ((text: string) => string) | null; allowBrief?: boolean; allowAttached?: boolean; allowInline?: boolean; allowDictated?: boolean } = {},
+  opts: { brief?: boolean; stripAsk?: ((text: string) => string) | null; allowBrief?: boolean; allowAttached?: boolean; allowInline?: boolean; allowDictated?: boolean; named?: Map<string, string>; onPastes?: (pastes: PasteWords[]) => void } = {},
 ): string {
   let words = opts.stripAsk ? opts.stripAsk(raw) : raw;
   // A message with what goes unseen with a brief (`CONTEXT_MARK`) is a briefed first message wherever it is (queued,
@@ -137,7 +148,10 @@ export function recallable(
   // A dictated message's signature is the agent's: recalled, the words come back as they were written.
   if (opts.allowDictated !== false) words = withoutDictationSignature(words);
   words = withoutCitations(words);
-  return (opts.allowInline !== false ? linksAsTokens(words) : words).trim();
+  if (opts.allowInline === false) return words.trim();
+  const read = sentPastesAsTokens(words, opts.named);
+  if (read.pastes.length) opts.onPastes?.(read.pastes);
+  return linksAsTokens(read.text).trim();
 }
 
 /** Whether a queued message is the member's own. */
@@ -174,6 +188,8 @@ export function collectThreadHistory(src: HistorySource): string[] {
  */
 export function collectThreadHistoryPage(src: HistorySource): HistoryPage {
   const out: string[] = [];
+  const pastes: PasteWords[] = [];
+  const named = src.named ?? new Map<string, string>();
   let oldestSeq: number | null = null;
   // Whether it may carry a brief and a block (`mayCarryBrief`, `mayCarryAttached`): never one that came in on a channel.
   // So too its inline links and its dictation signature (`mayCarryInline`, `mayCarryDictated`, #44299 N2/N3).
@@ -185,7 +201,7 @@ export function collectThreadHistoryPage(src: HistorySource): HistoryPage {
     allowDictated: mayCarryDictated(m),
   });
   const add = (raw: string, may: Carries, brief = false, seq: number | null = null) => {
-    const words = recallable(raw, { brief, stripAsk: src.stripAsk, ...may });
+    const words = recallable(raw, { brief, stripAsk: src.stripAsk, ...may, named, onPastes: (more) => void pastes.push(...more.filter((p) => !pastes.some((x) => x.id === p.id))) });
     if (!words.trim()) return;
     if (seq !== null && (oldestSeq === null || seq < oldestSeq)) oldestSeq = seq;
     if (out[out.length - 1] === words) return;
@@ -213,7 +229,8 @@ export function collectThreadHistoryPage(src: HistorySource): HistoryPage {
   }
   for (const [seq, m] of [...said.entries()].sort((a, b) => a[0] - b[0])) add(m.raw, m.may, isBrief(m.key, seq), seq);
   for (const m of loose) add(m.raw, m.may, isBrief(m.key, NaN));
-  if (before !== null) return { items: out, oldestSeq };
+  const page = (): HistoryPage => ({ items: out, oldestSeq, ...(pastes.length ? { pastes } : {}) });
+  if (before !== null) return page();
   // Not in the transcript yet: those drawn as sent and those still queued, by when each was sent (a message waiting
   // in the queue may be older than one drawn as sent since). One with no time keeps its place after the rest.
   const drawn = src.sentAhead ?? [];
@@ -227,7 +244,7 @@ export function collectThreadHistoryPage(src: HistorySource): HistoryPage {
   }
   const when = (at: number) => (Number.isFinite(at) ? at : Infinity);
   for (const m of tail.map((m, i) => ({ ...m, i })).sort((a, b) => when(a.at) - when(b.at) || a.i - b.i)) add(m.text, m.may);
-  return { items: out, oldestSeq };
+  return page();
 }
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────── the keys

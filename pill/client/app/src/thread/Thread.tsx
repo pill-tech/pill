@@ -129,6 +129,7 @@ import { addCite } from "./cites";
 import { readInterleavedCitations, withoutCitations } from "../dictation/cite";
 import type { InterleavedPart } from "../dictation/cite";
 import { useClamp } from "./useClamp";
+import { hidePastes, pastesAsLabels } from "./sentPaste";
 import { dictatedMessage, withoutSpoken } from "./spoken";
 import {
   agentsDiscussion,
@@ -419,6 +420,8 @@ function Said(props: {
   );
   // Its words alone, every part of them: what they name and tag.
   const rest = createMemo(() => parts().flatMap((p) => (p.kind === "text" ? [p.text] : [])).join("\n\n"));
+  // Its words as its tags are looked for in them: one named only in a long paste is not shown by its chip.
+  const said = createMemo(() => (props.allowInline !== false ? hidePastes(rest()) : rest()));
   // What the words show as chips in place is not listed again under them. In words that may carry no chip
   // (`mayCarryInline`), none is drawn, so a forged `[[pill:att:<id>:…]]` never hides a file it truly carried.
   const inline = createMemo(() => (props.allowInline !== false ? inlineIds(rest()) : new Set<string>()));
@@ -446,9 +449,9 @@ function Said(props: {
           )
         }
       </For>
-      <Show when={props.mentions && unshown(rest(), props.mentions).length > 0}>
+      <Show when={props.mentions && unshown(said(), props.mentions).length > 0}>
         <p class="mnr">
-          <For each={unshown(rest(), props.mentions!)}>{(m) => <Tag mention={m} />}</For>
+          <For each={unshown(said(), props.mentions!)}>{(m) => <Tag mention={m} />}</For>
         </p>
       </Show>
       <Show when={props.filesLast}>{carried()}</Show>
@@ -1625,10 +1628,12 @@ const MD_UNDERSCORE = /(^|[^\p{L}\p{N}_])_+|_+(?=[^\p{L}\p{N}_]|$)/gu;
 /**
  * An agent's message as its folded row reads it: its words, its block read off only where it may carry one
  * (`allowAttached`, `mayCarryAttached`: never an agent's plain `thread.send`, whose block is its words). An agent's
- * words carry no dictation signature (`mayCarryDictated`): one in them is read as written.
+ * words carry no dictation signature (`mayCarryDictated`): one in them is read as written. A long paste is its name
+ * where it may be a chip (`allowInline`, `mayCarryInline`), else its sender's words.
  */
-const previewOf = (text: string, allowAttached = true) => {
-  const words = withoutCitations((allowAttached ? readAttached(text)?.words : undefined) ?? text);
+const previewOf = (text: string, allowAttached = true, allowInline = true) => {
+  const read = withoutCitations((allowAttached ? readAttached(text)?.words : undefined) ?? text);
+  const words = allowInline ? pastesAsLabels(read) : read;
   return firstLine(words.replace(RAW_IDS, " ").replace(/[`*#>]+/g, " ").replace(MD_UNDERSCORE, "$1 ")).replace(/\s+/g, " ").trim();
 };
 
@@ -1665,7 +1670,7 @@ function AgentMessage(props: { turn: Extract<Turn, { kind: "agent" }>; thread: s
   // Whether its block is the hub's (`mayCarryAttached`): an agent's plain `thread.send` (`attached: false`) carries none,
   // so a forged `pill-attached` in it is drawn, and previewed, as its words.
   const attachable = () => mayCarryAttached(props.turn);
-  const preview = createMemo(() => previewOf(peer()?.body ?? props.turn.text, attachable()));
+  const preview = createMemo(() => previewOf(peer()?.body ?? props.turn.text, attachable(), mayCarryInline(props.turn)));
   const opens = () => hasBody(props.turn);
   const body = () => sysBodyId(props.thread, props.turn.key);
   // Its project once the row is in; before (or for a row this device cannot see) the one the reader is in.
@@ -3229,6 +3234,8 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
     const unasked = !r.loaded && !hubGone(r);
     if (unasked || firstPageDue(r, w) || behind(r, w)) await askRemote(null);
   };
+  // Each long paste's id in the messages Up has read, from one page to the next: one id with other words is another chip.
+  const recalledPastes = new Map<string, string>();
   // The member's own messages here, oldest first, as the composer's Up and Down step through them (`composerHistory.ts`):
   // the transcript's, the hub's past the window on screen, those drawn as sent, those still queued; as they read, without
   // the ask, brief or lists they carry. Read only as those keys are pressed, never as turns stream in. Below the hub's
@@ -3254,6 +3261,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
       // came in from its contact.
       remoteBriefSeq: str((row()?.origin as Row | undefined)?.kind) !== "channel" && (!row()?.project || role()?.project_role === "hive") ? r.firstMessageSeq : null,
       before,
+      named: recalledPastes,
     };
   };
   // While the thread's start is not on the device and the hub's first page is due, on its way, or behind a window jumped
@@ -4834,7 +4842,8 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
       const cut = mayCarryBrief(t) ? stripBriefContext(asked).shown : asked;
       const attached = mayCarryAttached(t) ? readAttached(cut) : null;
       const said = attached?.words ?? cut;
-      got = { text: t.text, ask: aid, words: withoutCitations(mayCarryDictated(t) ? withoutSpoken(said) : said), carried: (attached?.attachments.length ?? 0) + (attached?.files.length ?? 0) };
+      const own = withoutCitations(mayCarryDictated(t) ? withoutSpoken(said) : said);
+      got = { text: t.text, ask: aid, words: mayCarryInline(t) ? pastesAsLabels(own) : own, carried: (attached?.attachments.length ?? 0) + (attached?.files.length ?? 0) };
       promptCache.set(t.key, got);
     }
     return { words: got.words, files: got.carried + (t.files?.length ?? 0) };
@@ -5753,11 +5762,12 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
                         // Copy takes what is drawn: what went unseen is already cut from a briefed message's words
                         // (`meShown`), and one that carries no brief is copied whole, as it is drawn; so is a block in one that may
                         // carry none (`meAttachable`).
-                        copy={messageWords(meShown(), { stripBrief: false, stripAttached: meAttachable() }) || undefined}
+                        copy={messageWords(meShown(), { stripBrief: false, stripAttached: meAttachable(), stripPastes: meInline() }) || undefined}
                         fork={canFork() && seqOf(t().key) > 0 ? forkAt(seqOf(t().key)) : undefined}
                         switcher={switches().get(seqOf(t().key))}
                         dictated={dictatedMessage(meText(), t().key === briefTurn(), meAttachable(), meDictatable())}
                         allowDictated={meDictatable()}
+                        allowPastes={meInline()}
                         onPick={(n) => setPicked(n === current() ? null : n)}
                         onVersions={setVersioned}
                         onEdited={() => {

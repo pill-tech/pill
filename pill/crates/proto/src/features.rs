@@ -216,6 +216,10 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     hidden("synced_snippets", "Cross-device composer snippets stored on the hub and usable by agents (C12)"),
     hidden("synced_drafts", "Cross-device unsent composer drafts synced across your devices (C13)"),
     stable("composer_superpowers", "The composer's `/` popover, prompt snippets and smart paste (N14)"),
+    // The hub reads a sent paste's marks whatever is said here
+    // ([`crate::attach::sent_pastes`]); one from before shows them in a
+    // title or a last line, so the app writes them only where said.
+    redpill("sent_paste_chips", "A long paste kept as its chip in the message once sent"),
     // The hub answers `view_offer.updates` and `view_offer.update` whatever is
     // said here; one from before refuses them, so the app asks only where said.
     hidden("stock_view_updates", "A built-in View's newer version, offered on its screen and in All views"),
@@ -447,6 +451,15 @@ mod tests {
         let offers = |version: &str, told| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.iter().any(|said| said == "feat:settings_search_ask_agent");
         assert!(offers("0.1.1-redpill.50", None) && !offers("0.1.1-redpill.50", Some("-settings_search_ask_agent")));
         assert!(!offers("0.1.1", None) && offers("0.1.1", Some("settings_search_ask_agent")));
+    }
+
+    /// A long paste goes marked only to a hub that says it reads the marks.
+    #[test]
+    fn a_sent_pastes_chip_is_offered_by_a_redpill_build_and_no_public_one() {
+        let offers = |version: &str, told| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.iter().any(|said| said == "feat:sent_paste_chips");
+        assert!(offers("0.1.1-redpill.50", None) && !offers("0.1.1-redpill.50", Some("-sent_paste_chips")));
+        assert!(!offers("0.1.1", None) && offers("0.1.1", Some("sent_paste_chips")));
+        assert!(!offers("0.1.1", Some("composer_superpowers")), "never by the composer's word");
     }
 
     /// Lived with on Redpill and approved: a public build offers each as a

@@ -121,6 +121,29 @@ fn inline_chips_stand_where_they_were_put_and_listed_ones_stay_listed() {
     assert!(!title.contains("pill-ref") && !title.contains("]("), "{title}");
 }
 
+/// A long paste sent as a chip (`pill_proto::attach::sent_pastes`): a token in it stays as it was pasted, the one in the
+/// member's words is resolved, and the thread is named from the words with no mark in its title, sent either way.
+#[test]
+fn a_long_paste_stays_as_pasted_and_its_marks_never_name_a_thread() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let outcome = w.outcome(&launch, "Daily-Driver UX");
+    let chip = format!("[[pill:ref:outcome:{outcome}]]");
+    let paste = format!("<!-- pill:paste:sp_a join=after -->\nINFO hub: tick {chip}\n```\n<!-- /pill:paste:sp_a -->");
+    let to = w.discussion(&launch, "");
+    w.ok(w.member(), Command::ThreadSendAttached(attached(&to, &format!("{paste}\n\n for {chip}"))));
+    let text = last(&w, &to).text;
+    assert!(text.starts_with(&format!("{paste}\n\n for [outcome: \"Daily-Driver UX\"")), "{text}");
+    let title = thread(&w, &to).title;
+    assert!(title.starts_with("INFO hub: tick") && !title.contains("pill:paste"), "{title}");
+
+    let plain = w.discussion(&launch, "");
+    let words = "<!-- pill:paste:sp_a -->\nINFO hub: tick 1\nINFO hub: tick 2\n<!-- /pill:paste:sp_a -->";
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: plain.clone(), text: words.into(), mentions: Vec::new(), execution_target: None, draft: None }));
+    assert_eq!(last(&w, &plain).text, words, "kept as it was sent");
+    assert_eq!(thread(&w, &plain).title, "INFO hub: tick 1");
+}
+
 #[test]
 fn every_new_kind_resolves_inline_and_never_across_a_sealed_compartment() {
     let mut w = World::new();

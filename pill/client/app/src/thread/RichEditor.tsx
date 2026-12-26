@@ -142,6 +142,9 @@ function paintMarks(): void {
   else reg.delete("pill-code");
 }
 
+/** Whether a part of the words is a chip that stands for something beside them (a long paste's stands for words). */
+const carries = (seg: Value[number]): boolean => isChip(seg) && seg.type !== "paste";
+
 /** Whether a node is a chip's host: one place in the words, its insides not words. */
 const isHost = (n: Node): n is HTMLElement => n instanceof HTMLElement && (n.getAttribute("contenteditable") === "false" || n.hasAttribute("data-token-type") || n.tagName === "TOKEN-INPUT-HOST");
 
@@ -677,9 +680,10 @@ export function RichEditor(props: {
     const len = flat(value()).length;
     return sel && sel.end <= len ? sel : null;
   };
-  /** A chip put in at `at` (else the end), spaced from the words on either side. */
+  /** A chip put in at `at` (else the end), spaced from the words on either side. A long paste's goes in while a queued
+   *  message is edited too: it goes as words. */
   const putChip = (chip: Chip, at: TextRange | null) => {
-    if (!chipsAllowed()) return;
+    if (!chipsAllowed() && chip.type !== "paste") return;
     if (chip.type === "ref") rememberTitle(chip.value, chip.label);
     const words = flat(value());
     const start = at?.start ?? words.length;
@@ -1503,8 +1507,8 @@ export function RichEditor(props: {
             atFloor = true;
             return;
           }
-          // While a queued message is edited, nothing pasted or dropped becomes a chip: its edit carries words only.
-          if (!chipsAllowed() && (details.reason === "paste" || details.reason === "drop") && nextValue.filter(isChip).length > last.filter(isChip).length && details.cancel) return void details.cancel();
+          // While a queued message is edited, nothing pasted or dropped becomes a chip but a long paste's: its edit carries words only.
+          if (!chipsAllowed() && (details.reason === "paste" || details.reason === "drop") && nextValue.filter(carries).length > last.filter(carries).length && details.cancel) return void details.cancel();
           const before = last;
           last = nextValue;
           markSoon();

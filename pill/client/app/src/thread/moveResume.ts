@@ -56,12 +56,13 @@ type Me = Extract<Turn, { kind: "me" }>;
 /**
  * A message's words as a person reads them, for the preview alone (what is sent again is its `rawText`, untouched): a
  * brief's own words (else its head), never its body; no block of what it carries, no dictation note; and every link the
- * hub wrote (`pill-ref://`, `pill-att://`, `pill-file://`) or chip the composer made read as its name, never its id.
+ * hub wrote (`pill-ref://`, `pill-att://`, `pill-file://`) or chip the composer made (a long paste's too) read as its
+ * name, never its id.
  * `allowAttached` false (`mayCarryAttached`): a block in it is its words, kept in the preview.
  */
 export function previewOf(rawText: string, allowAttached = true): string {
   const brief = splitBrief(rawText);
-  const words = brief ? brief.own || brief.head : messageWords(stripBriefContext(rawText).shown, { stripAttached: allowAttached });
+  const words = brief ? brief.own || brief.head : messageWords(stripBriefContext(rawText).shown, { stripAttached: allowAttached, stripPastes: false });
   return plainOf(withoutDictationSignature(words)).trim();
 }
 

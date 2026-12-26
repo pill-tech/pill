@@ -1434,9 +1434,11 @@ fn named_by(actor: &Actor, title: &str) -> NamedBy {
 }
 
 /// A title from a first message: its first line, cut at a word to at
-/// most sixty characters.
+/// most sixty characters. A long paste's words are read with no mark around
+/// them.
 pub(crate) fn title_from(text: &str) -> String {
-    let line = text
+    let words = pill_proto::attach::strip_paste_marks(text);
+    let line = words
         .lines()
         .map(str::trim)
         .find(|l| !l.is_empty())

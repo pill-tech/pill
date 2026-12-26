@@ -293,7 +293,7 @@ export function quoteChip(excerpt: string, comment = ""): Chip {
   return { type: "quote", value: citationId(), label: excerptOf(excerpt), data: { comment: comment.replace(/\s*\n\s*/g, " ").trim() } };
 }
 
-/** A long paste's chip, by its id: what it is called (`Log · 84 lines`). Its words stay with the draft (`smartPaste.ts`). */
+/** A long paste's chip, by its id: what it is called (`Log, 84 lines`). Its words stay with the draft (`smartPaste.ts`). */
 export function pasteChip(id: string, label: string, data: Record<string, unknown> = {}): Chip {
   return { type: "paste", value: id, label: cleanName(label) || "Pasted text", data };
 }

@@ -1,6 +1,7 @@
 // Pictures of the composer superpowers (waves/active #45451) for looking at by eye (the 4-layer UI gate's layer 3), on
 // the real app against a real hub: the `/` list open in a project's thread, Smart Paste's chips in the words
-// (Log A and Log B) and a paste open in its editor, the snippets' modal (a sheet on a phone) with one, a few and many, with
+// (Log A and Log B) and a paste open in its editor, the same chips in the message once sent and the page loaded again
+// (and a paste sent alone, and one under the mouse) and one open to read, the snippets' modal (a sheet on a phone) with one, a few and many, with
 // a draft to keep, with none and with none found, a snippet written and changed, each with the keyboard up too and under
 // an iPad's trackpad, and `/` at Home and on a new
 // discussion, on a desktop (1440 by 900), an iPad on its side
@@ -17,7 +18,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { TRACKPAD_FLAGS } from "./alx-chips.mjs";
-import { openApp } from "./browser.mjs";
+import { openApp, ownThread } from "./browser.mjs";
 
 const J = JSON.stringify;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -28,13 +29,15 @@ mkdirSync(out, { recursive: true });
 const SNIPPETS_STATES = ["snippets-one", "snippets-few", "snippets", "snippets-draft", "snippets-empty", "snippets-empty-draft", "snippets-none", "snippets-long", "snippet-new", "snippet-edit", "snippet-edit-long", "snippet-required"];
 /** With the keyboard up: the list filtered from, none found, and a new one's words being typed. */
 const KB_STATES = ["snippets-kb", "snippets-none-kb", "snippet-new-kb"];
-const STATES = ["slash", "paste-inline", "paste-modal", ...SNIPPETS_STATES];
+const STATES = ["slash", "paste-inline", "paste-modal", "paste-sent", "paste-sent-alone", "paste-sent-modal", ...SNIPPETS_STATES];
+/** A mouse's alone: a sent chip under it. */
+const HOVER = "paste-sent-hover";
 /** The rest of the inventory (Step 0): `/` in a Home thread and on a new discussion. */
 const MORE = ["slash-home", "slash-new"];
 const only = (process.argv[3] ?? "").split(",").filter(Boolean);
 const wanted = (state) => !only.length || only.some((o) => (o.endsWith("*") ? state.startsWith(o.slice(0, -1)) : state === o));
 const DEVICES = [
-  { name: "desktop", width: 1440, height: 900, touch: false, mobile: false, states: [...STATES, "snippets-hover", ...MORE] },
+  { name: "desktop", width: 1440, height: 900, touch: false, mobile: false, states: [...STATES, HOVER, "snippets-hover", ...MORE] },
   { name: "ipad-landscape", width: 1194, height: 834, touch: true, mobile: false, kb: 426, states: [...STATES, ...KB_STATES] },
   // The least an iPad on its side leaves over its keys and their bar (Review 1, P2-3).
   { name: "ipad-landscape-352", width: 1194, height: 834, touch: true, mobile: false, kb: 352, states: KB_STATES },
@@ -210,6 +213,76 @@ const CHIP_LINE = `(() => {
   chip.removeAttribute('data-selected');
   return { baseline: Math.round(baseline * 10) / 10, rest, sel };
 })()`;
+/** The sent chips: their words, shape, tone over their bubble, place on the line, reach under a finger, and room between them. */
+const SENT = `(() => {
+  const chips = [...document.querySelectorAll('.th .msgs .me .ech[data-paste]')];
+  const mark = () => { const m = document.createElement('span'); m.style.cssText = 'display:inline-block;width:0;height:0;vertical-align:baseline'; return m; };
+  const boxes = chips.map((c) => c.getBoundingClientRect());
+  return chips.map((c, i) => {
+    const s = getComputedStyle(c), r = boxes[i], reach = getComputedStyle(c, '::after'), bubble = c.closest('.me-b');
+    const label = c.querySelector('.echt'), a = mark(), b = mark();
+    label.appendChild(a);
+    c.before(b);
+    const [ya, yb] = [a.getBoundingClientRect().top, b.getBoundingClientRect().top];
+    a.remove();
+    b.remove();
+    const br = bubble.getBoundingClientRect();
+    return {
+      words: c.textContent,
+      name: c.getAttribute('aria-label'),
+      radius: parseFloat(s.borderTopLeftRadius),
+      plain: parseFloat(s.borderTopWidth) === 0 && s.boxShadow === 'none',
+      apart: s.backgroundColor !== getComputedStyle(bubble).backgroundColor,
+      tone: s.backgroundColor,
+      under: getComputedStyle(bubble).backgroundColor,
+      only: c.closest('.utx').dataset.only ?? null,
+      frame: [r.left - br.left, br.right - r.right, r.top - br.top, br.bottom - r.bottom].map((v) => Math.round(v * 10) / 10),
+      inside: r.left >= br.left && r.right <= br.right,
+      cut: label.scrollWidth > label.clientWidth + 1,
+      // A chip first on its line has no words before it there to measure against.
+      baseline: Math.abs(ya - yb) < 14 ? Math.round(Math.abs(ya - yb) * 10) / 10 : null,
+      reach: reach.content !== 'none' ? r.height - 2 * Math.min(0, parseFloat(reach.top)) : r.height,
+      touching: boxes.some((o, j) => j !== i && r.left < o.right && o.left < r.right && r.top < o.bottom + 1 && o.top < r.bottom + 1),
+    };
+  });
+})()`;
+/** The contrast of two colours as the page computes them (`rgb(…)`, or a mix's `color(srgb …)`). */
+const contrast = (a, b) => {
+  const light = (c) => {
+    const n = c.match(/[\d.]+/g).slice(0, 3).map(Number).map((v) => (c.startsWith("color(") ? v : v / 255));
+    const [r, g, bl] = n.map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * bl;
+  };
+  const [x, y] = [light(a), light(b)].sort((p, q) => q - p);
+  return (x + 0.05) / (y + 0.05);
+};
+/**
+ * How far a sent chip's tone stands from its bubble's, at least: Light's paper is 1.13:1 there. Held to its own surface and
+ * never to its composer chip's tone, which stands on the composer's (composer-next.css).
+ */
+const SENT_APART = 1.12;
+const SENT_PROBLEMS = (chips, touch) => {
+  const out = [];
+  if (chips.length !== 3) out.push(`sent chips: ${J(chips.map((c) => c.words))}`);
+  // Two chips among words, then a paste alone, whose bubble stands as far from it on every side.
+  if (J(chips.map((c) => c.only)) !== J([null, null, "pastes"])) out.push(`bubbles of pastes alone: ${J(chips.map((c) => c.only))}`);
+  const frame = chips[2]?.frame ?? [];
+  if (Math.max(...frame) - Math.min(...frame) > 1) out.push(`a paste alone framed unevenly: ${J(frame)}`);
+  for (const c of chips) {
+    const say = (what) => out.push(`${c.words}: ${what}`);
+    if (!/^(Log|JSON) \d+ lines$/.test(c.words) || !/^Open pasted (Log|JSON), \d+ lines$/.test(c.name)) say(`named ${J(c.name)}`);
+    if (c.radius < 10) say(`not a pill (${c.radius}px)`);
+    if (!c.plain) say("a border or a shadow");
+    if (!c.apart) say("the bubble's own tone");
+    else if (contrast(c.tone, c.under) < SENT_APART) say(`${c.tone} is ${contrast(c.tone, c.under).toFixed(3)}:1 on its bubble's ${c.under}`);
+    if (!c.inside) say("past its bubble");
+    if (c.cut) say("its words cut");
+    if (c.baseline > 0.5) say(`${c.baseline}px off the words' baseline`);
+    if (touch && c.reach < 43.5) say(`${c.reach}px to a finger`);
+    if (c.touching) say("touches another");
+  }
+  return out;
+};
 /** The highlighted / row whole inside the list's own scroller. */
 const LAST_ROW = `(() => {
   const hl = document.querySelector('[data-slot=trigger-menu-content][data-open].slp [role=option][data-highlighted]');
@@ -229,7 +302,7 @@ const keyboardDown = `(() => { delete visualViewport.height; visualViewport.disp
 const manifest = [];
 let failed = 0;
 // On a hub told to offer it (`src/features.ts`): by default the part is unfinished there, and not said.
-process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: "composer_superpowers" });
+process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: "composer_superpowers,sent_paste_chips" });
 async function run(devices, opts) {
   if (!devices.some((d) => d.states.some(wanted))) return;
   const app = await openApp({ width: 1440, height: 900, threads: 1, ...opts });
@@ -247,7 +320,7 @@ async function shootAll(app, devices) {
     await app.send("Page.reload", { ignoreCache: false });
     await sleep(500);
     await app.until("typeof __pill !== 'undefined' && !!document.querySelector('.col')", 30_000);
-    const to = state === "slash-home" ? { project: null, screen: { kind: "new" } } : state === "slash-new" ? { project, screen: { kind: "new" } } : { project, screen: { kind: "thread", id: thread } };
+    const to = state === "slash-home" ? { project: null, screen: { kind: "new" } } : state === "slash-new" ? { project, screen: { kind: "new" } } : state.startsWith("paste-sent") ? { project: sentIn.project, screen: { kind: "thread", id: sentIn.id } } : { project, screen: { kind: "thread", id: thread } };
     await app.run(`__pill.go(${J(to)})`);
     await app.until(`!!document.querySelector('#msg')`, 30_000);
     await app.until(`(__pill.the().status.features ?? []).includes("feat:composer_superpowers")`, 30_000);
@@ -260,7 +333,7 @@ async function shootAll(app, devices) {
       // No draft left over from a state shot before (a / typed on a new discussion).
       for (const k of [${J(`pill:draft:new:${project}`)}, "pill:draft:new:home"]) localStorage.removeItem(k);
       const k = ${J(`pill:pastes:${thread}`)};
-      const inline = ${J(state)}.startsWith('paste');
+      const inline = ${J(state)}.startsWith('paste') && !${J(state)}.startsWith('paste-sent');
       if (inline) {
         localStorage.setItem(k, ${J(J(pastes([LOG, JSON_PASTE])))});
         localStorage.setItem(${J(`pill:draft:${thread}`)}, ${J(INLINE_WORDS)});
@@ -291,7 +364,7 @@ async function shootAll(app, devices) {
     if (c.overflow > 0) problems.push(`runs ${c.overflow}px past the screen`);
     if ((device.touch || device.trackpad) && !c.coarse) problems.push("not a coarse pointer");
     if ((device.touch || device.trackpad) && c.small.length) problems.push(`under 44px: ${J(c.small)}`);
-    if (state.startsWith("paste") && c.chips.length !== 2) problems.push(`chips in the words: ${J(c.chips)}`);
+    if (state.startsWith("paste") && !state.startsWith("paste-sent") && c.chips.length !== 2) problems.push(`chips in the words: ${J(c.chips)}`);
     if (c.chipRadius.length) problems.push(`a paste chip not a pill: ${J(c.chipRadius)}`);
     if (c.chipBorder) problems.push("a paste chip drawn with a border");
     if (device.touch && c.chipX44.length) problems.push(`a paste chip's x under 44px to a finger: ${J(c.chipX44)}`);
@@ -346,6 +419,12 @@ async function shootAll(app, devices) {
     if (c.removeStacked) problems.push("Remove's icon and word are not on one line");
     if (c.ring) problems.push("an editor drawn with a ring or a border");
     if (c.sliRights.length > 1 && Math.max(...c.sliRights) - Math.min(...c.sliRights) > 1) problems.push(`the / list's tokens not on one edge: ${J(c.sliRights.map(Math.round))}`);
+    if (state === "paste-sent-modal") {
+      const f = c.pmFit;
+      if (!f) problems.push("no viewer");
+      else if (f.bodyOverX > 1 || f.textOverX > 1 || f.bodyOverY > 1 || f.lines < 10) problems.push(`the viewer does not fit its sheet: ${J(f)}`);
+      if (f && (!f.headMid || Math.abs(f.headMid[0] - f.headMid[1]) > 1)) problems.push(`the viewer's title off the close's centre: ${J(f.headMid)}`);
+    }
     if (state.startsWith("paste-modal") && c.pmFit) {
       const f = c.pmFit;
       if (!f.saveInside) problems.push("Save outside the paste editor's sheet");
@@ -361,6 +440,52 @@ async function shootAll(app, devices) {
     manifest.push({ file, device: device.name, state, ...c, problems });
     console.log(`${file}: ${problems.length ? `FAIL ${problems.join("; ")}` : "ok"} ${J({ chips: c.chips, transcript: c.transcript, popover: c.popover })}`);
   };
+
+  // Sent from the composer, as anyone sends them: Log A and Log B in one message, then a paste alone. Read back from the
+  // hub's transcript by every picture (`open` loads the page again).
+  await app.until(`(__pill.the().status.features ?? []).includes("feat:composer_superpowers")`, 30_000);
+  const sends = devices.some((d) => d.states.some((state) => state.startsWith("paste-sent") && wanted(state)));
+  const sentIn = sends ? await ownThread(app, "Sync engine logs", project) : null;
+  const paste = (text) => app.run(`(() => { const t = document.querySelector('#msg'); t.focus(); const d = new DataTransfer(); d.setData('text/plain', ${J(text)}); t.dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true })); return true; })()`);
+  const inField = (n) => app.until(`document.querySelectorAll('.rte .ich[data-type="paste"]').length === ${n}`, 10_000);
+  const landed = (n) => app.until(`document.querySelectorAll('.th .msgs article.me[data-k] .ech[data-paste]').length === ${n}`, 90_000);
+  /**
+   * The `n`th sent chip brought to the middle of the thread as a reader does, with the wheel (the thread holds its end
+   * against a scroll no one made), until it stays there; where it is drawn, or null when it never does.
+   */
+  const bring = async (n) => {
+    const look = `(() => {
+      const c = document.querySelectorAll('.th .msgs .me .ech[data-paste]')[${n}], m = document.querySelector('.th .msgs')?.getBoundingClientRect();
+      if (!c || !m) return null;
+      const r = c.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
+      return { x, y, seen: c.contains(document.elementFromPoint(x, y)), mx: m.left + m.width / 2, my: m.top + m.height / 2 };
+    })()`;
+    let was = null;
+    for (let i = 0; i < 60; i++) {
+      const at = await app.run(look);
+      if (at?.seen && was && Math.abs(was.y - at.y) < 0.5) return at;
+      if (at && !at.seen) await app.send("Input.dispatchMouseEvent", { type: "mouseWheel", x: at.mx, y: at.my, deltaX: 0, deltaY: Math.round(at.y - at.my) });
+      was = at;
+      await sleep(350);
+    }
+    return null;
+  };
+  if (sends) {
+    await type("This is Log A: ");
+    await paste(LOG);
+    await inField(1);
+    await app.send("Input.insertText", { text: "and this is Log B: " });
+    await paste(JSON_PASTE);
+    await inField(2);
+    await enter();
+    await landed(2);
+    await app.until(`!['running', 'queued'].includes(__pill.the().row('thread', ${J(sentIn.id)})?.state)`, 90_000);
+    await paste(LOG);
+    await inField(1);
+    await enter();
+    await landed(3);
+    await app.until(`!['running', 'queued'].includes(__pill.the().row('thread', ${J(sentIn.id)})?.state)`, 90_000);
+  }
 
   for (const device of devices) {
     await app.send("Emulation.setDeviceMetricsOverride", { width: device.width, height: device.height, deviceScaleFactor: 2, mobile: device.mobile });
@@ -397,6 +522,48 @@ async function shootAll(app, devices) {
           await sleep(400);
           await shoot(`${device.name}-${state}-${mode}.png`, device, state);
           await app.run(keyboardDown);
+          await escape();
+          continue;
+        } else if (state.startsWith("paste-sent")) {
+          await landed(3).catch(() => console.log(`${device.name}-${state}-${mode}: no sent chips`));
+          const more = SENT_PROBLEMS(await app.run(SENT), device.touch);
+          await app.run(`(document.activeElement?.blur(), true)`);
+          const at = await bring(state === "paste-sent-alone" ? 2 : 0);
+          if (!at) more.push("the sent chip is not on the screen");
+          if (state === HOVER && at) {
+            // Under the mouse it steps on from its rest, and never into the bubble's tone.
+            const [rest] = await app.run(SENT);
+            await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: at.x, y: at.y });
+            await sleep(250);
+            const [over] = await app.run(SENT);
+            if (contrast(over.tone, rest.tone) < 1.1 || contrast(over.tone, over.under) < 1.1) more.push(`hovered ${over.tone}: ${contrast(over.tone, rest.tone).toFixed(2)}:1 on its rest, ${contrast(over.tone, over.under).toFixed(2)}:1 on the bubble`);
+          }
+          if (state === "paste-sent-modal" && at) {
+            // Pressed where it is drawn, by a finger or a mouse: the chip under the press is the one that opens.
+            const point = { x: at.x, y: at.y };
+            if (device.touch) {
+              await app.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
+              await app.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+            } else for (const type of ["mousePressed", "mouseReleased"]) await app.send("Input.dispatchMouseEvent", { type, ...point, button: "left", clickCount: 1 });
+            await app.until(`document.querySelector('.pm-sheet pre.pm-t')?.textContent === ${J(LOG)}`, 5_000).catch(() => more.push("the pressed chip's paste is not open"));
+            await sleep(400);
+            // Pressing its words raises no keyboard: nothing in the sheet takes typing.
+            if (device.touch) {
+              await app.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: device.width / 2, y: device.height / 2 }] });
+              await app.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+              await sleep(150);
+            }
+            // The words' scroller stands inside the container's round corners, and a phone's sheet frames it evenly.
+            const v = await app.run(`(() => {
+              const [s, b, t] = ['.pm-sheet', '.pm-sheet .pm-comp', '.pm-sheet .pm-t'].map((q) => document.querySelector(q)?.getBoundingClientRect());
+              return s && b && t ? { inset: [t.top - b.top, b.bottom - t.bottom, b.right - t.right], sides: [b.left - s.left, s.right - b.right, s.bottom - b.bottom] } : null;
+            })()`);
+            if (!v || Math.min(...v.inset) < 7.5) more.push(`the viewer's words run into its corners: ${J(v)}`);
+            if (device.mobile && v && Math.max(...v.sides) - Math.min(...v.sides) > 1) more.push(`the viewer framed unevenly: ${J(v.sides)}`);
+            if (await app.run(`!!document.activeElement?.matches('input, textarea, [contenteditable]') || !!document.querySelector('.pm-sheet :is(input, textarea, [contenteditable])')`)) more.push("a field in the viewer, or the focus in one");
+          }
+          await shoot(`${device.name}-${state}-${mode}.png`, device, state, more);
+          if (state === HOVER) await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
           await escape();
           continue;
         } else if (state === "paste-modal") {

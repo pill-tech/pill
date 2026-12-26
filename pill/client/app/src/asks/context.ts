@@ -3,6 +3,7 @@
 // `About the ask “<title>” (<id>):` and then its questions and their options.
 
 import { splitAttached } from "../attach/format";
+import { hidePastes } from "../thread/sentPaste";
 
 /**
  * Strips the appended ask's words from a user message when the thread renders the ask natively. What the hub lists
@@ -16,8 +17,9 @@ export function stripAskContext(text: string, askId: string): string {
   return [cut, block].filter(Boolean).join("\n\n");
 }
 
-/** The words before the ask's, or `null` when they carry none. */
-function cutAskContext(text: string, askId: string): string | null {
+/** The words before the ask's, or `null` when they carry none. One in a long paste is the paste's own words. */
+function cutAskContext(full: string, askId: string): string | null {
+  const text = full.includes(askId) ? hidePastes(full) : full;
   // The block begins "About the ask “<title>” (<id>):" on a line of its own; the title may itself run over lines,
   // so the start is the last "About the ask " line before the id, not the line the id is on.
   const needle = `(${askId}):`;
@@ -27,5 +29,5 @@ function cutAskContext(text: string, askId: string): string | null {
   let start = text.lastIndexOf(head, idx);
   while (start > 0 && text[start - 1] !== "\n") start = text.lastIndexOf(head, start - 1);
   if (start < 0) return null;
-  return text.slice(0, start).trimEnd();
+  return full.slice(0, start).trimEnd();
 }

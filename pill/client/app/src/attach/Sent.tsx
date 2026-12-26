@@ -13,6 +13,8 @@ import { Ic, str } from "../ui";
 import { choicesOf, notePlace, refIcon, refWhere } from "./format";
 import type { Attached, ResolvedRef, SentFile, SentNodeFile } from "./format";
 import { blocksOf, piecesOf } from "./userText";
+import { PASTE_KIND_ICON, detectPasteKind, hidePastes, lineCount } from "../thread/sentPaste";
+import { openSentPaste } from "../thread/sentPasteView";
 import type { Block, Piece } from "./userText";
 import { cardsIn, namesCard } from "../md/split";
 import { CardWaiting, ThreadCard } from "../chat/ThreadCard";
@@ -311,6 +313,41 @@ function SentFileRefChip(props: { p: Extract<Piece, { t: "file" }>; thread?: str
   );
 }
 
+/**
+ * A long paste sent with the message, as the chip it was in the composer: its kind and how many lines, read off its words
+ * here and never off anything the message says of them. Pressed, it opens to read (`PasteModal`).
+ */
+export function SentPasteChip(props: { id: string; text: string }): JSX.Element {
+  const kind = createMemo(() => detectPasteKind(props.text));
+  const lines = createMemo(() => {
+    const n = lineCount(props.text);
+    return `${n} ${n === 1 ? "line" : "lines"}`;
+  });
+  return (
+    <button
+      type="button"
+      class="ech"
+      data-paste={kind()}
+      aria-haspopup="dialog"
+      aria-label={`Open pasted ${kind()}, ${lines()}`}
+      onClick={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openSentPaste({ id: props.id, text: props.text });
+      }}
+    >
+      <Ic i={PASTE_KIND_ICON[kind()]} class="ic s" />
+      <span class="echt">
+        {kind()}
+        <span class="echt-m"> {lines()}</span>
+      </span>
+    </button>
+  );
+}
+
+/** Whether words are long pastes and nothing else (the breaks between them aside): their bubble frames the chips evenly. */
+const onlyPastes = (pieces: Piece[]): boolean => pieces.some((p) => p.t === "paste") && pieces.every((p) => p.t === "paste" || (p.t === "text" && !p.s.trim()));
+
 /** One piece of a message's words, drawn. */
 function SentPiece(props: { p: Piece; mentions?: Row[]; thread?: string; messageable: boolean; tag: (m: Row) => JSX.Element }): JSX.Element {
   return (
@@ -337,15 +374,30 @@ function SentPiece(props: { p: Piece; mentions?: Row[]; thread?: string; message
         {(p) => <SentFileRefChip p={p()} thread={props.thread} messageable={props.messageable} />}
       </Match>
       <Match when={props.p.t === "vault" && (props.p as Extract<Piece, { t: "vault" }>)}>{(p) => <VaultChip name={p().name} label={p().label} />}</Match>
+      <Match when={props.p.t === "paste" && (props.p as Extract<Piece, { t: "paste" }>)}>{(p) => <SentPasteChip id={p().id} text={p().text} />}</Match>
     </Switch>
   );
 }
 
+/** Words cut where they name a card (`cardsIn`), each long paste among them kept whole: a card's token in one is its own.
+ *  `allowTokens` false: no paste is read, as nowhere in such a message. */
+function cardCuts(s: string, allowTokens: boolean): Drawn[] {
+  const hidden = allowTokens ? hidePastes(s) : s;
+  let at = 0;
+  return cardsIn(hidden).flatMap((p): Drawn[] => {
+    const said = p.kind === "card" ? p.raw : p.text;
+    const from = hidden.indexOf(said, at);
+    at = from + said.length;
+    if (p.kind === "card") return [{ t: "card", id: p.id }];
+    const words = s.slice(from, at).replace(/^\n+|\n+$/g, "");
+    return words ? [{ t: "text", s: words }] : [];
+  });
+}
+
 /**
  * A message of the member's, drawn as written: line breaks, indents and lists kept as typed, fenced code as code, and
- * the entities, attachments and files it names as chips in place. `tag` draws an @tag.
+ * the entities, attachments, files and long pastes it names as chips in place. `tag` draws an @tag.
  */
-/**
 /**
  * A message's words drawn as written. `allowTokens` false (`mayCarryInline`: a message a channel brought in, a
  * contact's): no token, link or id in it is read as a chip (`piecesOf`), all are its sender's words; on by default.
@@ -359,13 +411,7 @@ export function SentText(props: { text: string; mentions?: Row[]; thread?: strin
   // and the blocks are drawn anew when cut anew, never as the card comes into the place held for it).
   const cards = createMemo(() => !!props.cards && !!props.thread && namesCard(props.text) && cardsFeatureState() !== "off");
   const blocks = createMemo((): Drawn[] =>
-    blocksOf(props.text).flatMap((b): Drawn[] =>
-      b.t === "text" && cards() && namesCard(b.s)
-        ? cardsIn(b.s)
-            .map((p): Drawn => (p.kind === "card" ? { t: "card", id: p.id } : { t: "text", s: p.text.replace(/^\n+|\n+$/g, "") }))
-            .filter((d) => d.t !== "text" || d.s.length > 0)
-        : [b],
-    ),
+    blocksOf(props.text, { allowTokens: props.allowTokens !== false }).flatMap((b): Drawn[] => (b.t === "text" && cards() && namesCard(b.s) ? cardCuts(b.s, props.allowTokens !== false) : [b])),
   );
   return (
     <For each={blocks()}>
@@ -379,11 +425,14 @@ export function SentText(props: { text: string; mentions?: Row[]; thread?: strin
             )}
           </Match>
           <Match when={b.t === "text" && (b as Extract<Block, { t: "text" }>)}>
-            {(t) => (
-              <p class="utx">
-                <For each={piecesOf(t().s, { allowTokens: props.allowTokens !== false })}>{(p) => <SentPiece p={p} mentions={props.mentions} thread={props.thread} messageable={props.messageable ?? true} tag={props.tag} />}</For>
-              </p>
-            )}
+            {(t) => {
+              const pieces = createMemo(() => piecesOf(t().s, { allowTokens: props.allowTokens !== false }));
+              return (
+                <p class="utx" data-only={onlyPastes(pieces()) ? "pastes" : undefined}>
+                  <For each={pieces()}>{(p) => <SentPiece p={p} mentions={props.mentions} thread={props.thread} messageable={props.messageable ?? true} tag={props.tag} />}</For>
+                </p>
+              );
+            }}
           </Match>
         </Switch>
       )}
