@@ -3598,6 +3598,7 @@ function sheetOf(entry, way, { stage = "idle", again } = {}) {
     values: () => values, setValue: (k, v) => void (values[k] = v),
     now: () => 0, say: () => {}, after: () => {}, every: () => {}, use: () => {}, goTo: () => {},
     words: (r, f) => r || f, toolWords: (r, f) => r || f, detailsOf: () => "", run: async () => {}, install: async () => "",
+    installing: () => false, settingUp: () => {}, installSlow: () => false, whileInstalling: async (_n, work) => work(),
     // As the sheet's own `Can` has it: nothing where no level is offered, nor on a second sign-in but in a key's own step.
     Can: (p = {}) => (C.offeredLevels(entry).length && (!again || p.always) ? { can: p.label ?? "Can do", lines: p.lines } : null),
   };
