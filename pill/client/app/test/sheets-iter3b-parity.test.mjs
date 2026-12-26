@@ -1211,7 +1211,7 @@ describe("Iter 3B · Spreadsheets in the app", { skip: browserSkip }, () => {
       for (let i = 1; i <= 4; i++) await k.mouse("mouseMoved", b5.x + ((d5.x - b5.x) * i) / 4, b5.y);
       await k.mouse("mouseReleased", d5.x, d5.y);
       await until(`document.querySelector(${Q("input.dlv-cell-input")})?.value === "=SUM(B5:D5"`);
-      const outlined = await app.run(`[...document.querySelectorAll(${Q(".dlv-grid-wrap style")})].some((s) => s.textContent.includes('td[data-cell="4:1"]{box-shadow:') && s.textContent.includes("--ss-ref-0"))`);
+      const outlined = await app.run(`[...document.querySelectorAll(${Q(".dlv-grid-wrap style")})].some((s) => s.textContent.includes('td[data-cell="4:1"]{') && s.textContent.includes("--ss-ref-0")) && getComputedStyle(document.querySelector(${J(td(4, 1))})).boxShadow.includes("inset")`);
       assert.equal(outlined, true, "the reference outlined on the grid");
       await app.send("Input.insertText", { text: ")" });
       await key("Enter", "Enter", 13);

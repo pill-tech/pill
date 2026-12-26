@@ -1947,8 +1947,8 @@ export function freezeChoiceOf(f: { rows: number; cols: number }): FreezeChoice 
 export function freezeOffsets(f: { rows: number; cols: number }, head: { w: number; h: number }, rowH: (r: number) => number, colW: (c: number) => number): { tops: number[]; lefts: number[] } {
   const tops: number[] = [];
   const lefts: number[] = [];
-  for (let r = 0, y = head.h; r < f.rows; y += rowH(r), r++) tops.push(Math.round(y * 100) / 100);
-  for (let c = 0, x = head.w; c < f.cols; x += colW(c), c++) lefts.push(Math.round(x * 100) / 100);
+  for (let r = 0, y = head.h; r < f.rows; y += rowH(r), r++) tops.push(Math.round(y * 1e4) / 1e4);
+  for (let c = 0, x = head.w; c < f.cols; x += colW(c), c++) lefts.push(Math.round(x * 1e4) / 1e4);
   return { tops, lefts };
 }
 

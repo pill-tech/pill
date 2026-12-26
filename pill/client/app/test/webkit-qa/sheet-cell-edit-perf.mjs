@@ -16,33 +16,47 @@
 //   --mode dom              the grid read after each of a few steps (sheet-cell-edit-dom-diff.mjs compares two builds),
 //     then the reveal steps below (`--reveal 0` leaves them out).
 //   --mode reveal           off-screen moves (arrows past every fold, Enter and Tab commits from the last cell in view,
-//     the formula bar's Enter with its cell scrolled away, the inline editor opened (F2) on a cell scrolled away, Find's
-//     jump, frozen panes' edges and an editor opened in a frozen pane, in a frozen column scrolled down and in a frozen
-//     row scrolled sideways): where the grid scrolled and whether the active cell shows after each; `--strict-reveal 1`
-//     fails the run on one that does not, or was never read. An editor's `clear` (reported, never failed on) says which
-//     of its left end, middle and right end nothing lies over: a row head or a frozen pane may.
+//     the formula bar's Enter with its cell scrolled away, the inline editor opened (F2) on a cell scrolled away or
+//     under the heads, Find's jump, frozen panes' edges and an editor opened in and under a frozen pane (there right
+//     after the scroll too), in a frozen column scrolled down and in a frozen row scrolled sideways): where the grid
+//     scrolled and whether the active cell shows after each (an editor's `clear`: clear of the heads and the panes too);
+//     `--strict-reveal 1` fails the run on one that does not, or was never read.
 //   --mode shots            screenshots for a visual sign-off (--shots <folder>), Dark and Light: on desktop and ipad the
 //     inline editor opened on a cell scrolled away (beside its thread), on tablet and phone (834x1194, 390x844, by
 //     touch) the workbook Expanded and its editor opened by a double tap, then on that cell scrolled away
-//     (`--strict-reveal 1` fails the run where it does not show).
+//     (`--strict-reveal 1` fails the run where it does not show, clear of the heads).
+//   --mode freeze           a workbook with three frozen rows and one frozen column, borders round its figures, Expanded,
+//     Dark and Light, at every View › Zoom: the heads' and the panes' own pixels with the grid scrolled under them held
+//     to the same pixels at another scroll (nothing scrolled ever shows over them or through a seam), and what a point in the
+//     panes' corner hits; then the inline editor opened (F2) on a cell scrolled away and on one under the panes, each to
+//     show clear of them. Then, at each of `--dprs` (1,2,3) and every zoom: each gridline of the panes and the heads
+//     where the body draws it and as wide; the panes' rule one line from end to end; each edge of a merged cell in the
+//     panes as a plain cell's beside it; the panes
+//     and what a point in their corner hits with merged headers scrolled across; no line left standing beside them; a
+//     formula's references outlined on frozen cells; the panes' rule once a filter hides their last row; the same lines,
+//     and the panes' own pixels, with rows alone or columns alone frozen; every side of a merged cell with a border of its
+//     own, in the panes and past them, and the gridlines round one with none, before or above one with a border too, and
+//     the panes' pixels with each of these scrolled under them both ways; a table's own border under a filled header, gridlines on and off. `--books` reads
+//     only those workbooks. Fails the run on one that differs or is covered. With --shots, each one's picture.
 //   --mode diag             Chromium and WebKit: which change costs (a cell's words, its text node's data, an attribute,
 //     words in a hidden box, in a box of its own, in the thread, in the sidebar), with which rules taken away (`:has()`,
 //     `:dir()`, structural pseudo-classes, counters, anchoring, animations), with which part of the page hidden, and
 //     (Chromium) a trace of what each slow Layout holds.
 //
 //   PLAYWRIGHT_DIR=<folder with node_modules/playwright> node test/webkit-qa/sheet-cell-edit-perf.mjs \
-//     --out <file.json> [--label before] [--dist <built app>] [--mode bench|diag|dom|reveal|shots] [--engines chromium,webkit]
-//     [--views desktop,ipad (tablet,phone: --mode shots)] [--edits 8] [--strict-reveal 1] [--shots <folder>]
+//     --out <file.json> [--label before] [--dist <built app>] [--mode bench|diag|dom|reveal|shots|freeze] [--engines chromium,webkit]
+//     [--views desktop,ipad (tablet,phone: --mode shots, freeze)] [--edits 8] [--book frozen (--mode bench: panes frozen)] [--strict-reveal 1] [--shots <folder>]
 //
 // Needs a built app (dist/, or --dist) and the hub and stand-in node in pill/target/release (sheet-cell-edit-perf-boat.sh).
 
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { apart, pngPixels } from "../docs-paper-selection-probe.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const APP = resolve(HERE, "../..");
@@ -68,7 +82,7 @@ if (SHOTS) mkdirSync(resolve(SHOTS), { recursive: true });
 
 const IPAD_UA = "Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
 const IPHONE_UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
-// `tablet` and `phone` (--mode shots only): the workbook Expanded, as a narrow screen opens it, never beside its thread.
+// `tablet` and `phone` (--mode shots and freeze only): the workbook Expanded, as a narrow screen opens it, never beside its thread.
 const VIEWS = [
   { id: "desktop", width: 1440, height: 900, coarse: false, dsf: 2 },
   { id: "ipad", width: 1376, height: 1032, coarse: true, dsf: 2, ua: IPAD_UA },
@@ -134,6 +148,110 @@ process.on("exit", () => {
   if (live.dir) rmSync(live.dir, { recursive: true, force: true, maxRetries: 3 });
 });
 
+/**
+ * A budget as a person styles one, by the app's own engine: a title, a line under it and a filled header frozen with the
+ * first column (B4; the line a merge that runs past it, A2:F2), thin black borders round every figure under them, wider and taller than any view.
+ */
+async function borderedBook() {
+  const office = join(APP, "src/deliverables/office/wasm");
+  const glue = await import(pathToFileURL(join(office, "pill_office_wasm.js")).href);
+  glue.initSync({ module: readFileSync(join(office, "pill_office_wasm_bg.wasm")) });
+  const sheet = { name: "Regions" };
+  const ops = [{ op: "xlsx_rename_sheet", sheet: { index: 0 }, new_name: sheet.name }];
+  const put = (r, c, v) => ops.push({ op: "xlsx_set_cell_value", sheet, cell: `${String.fromCharCode(65 + c)}${r + 1}`, value: typeof v === "number" ? { type: "number", value: v } : { type: "text", value: v } });
+  const regions = ["Gulf", "Levant", "Maghreb", "Europe", "Egypt", "Jordan", "Iraq", "Yemen"];
+  put(0, 0, "Budget");
+  put(0, 1, "Q4");
+  put(1, 0, "In 000s");
+  for (let c = 0; c < 20; c++) put(2, c, c === 0 ? "Region" : `Week ${c}`);
+  for (let r = 3; r < 70; r++) for (let c = 0; c < 20; c++) put(r, c, c === 0 ? regions[r % regions.length] : 8000 + ((r * 37 + c * 101) % 900));
+  ops.push(
+    { op: "xlsx_set_cell_style", sheet, range: "A1:B1", style: { bold: true } },
+    { op: "xlsx_set_cell_style", sheet, range: "A3:T3", style: { bold: true, fill_color: "E8EEF7" } },
+    { op: "xlsx_set_cell_style", sheet, range: "A3:T70", style: { border: { style: "thin" } } },
+    { op: "xlsx_merge_cells", sheet, range: "A2:F2" },
+    { op: "xlsx_set_freeze_panes", sheet, rows: 3, cols: 1 },
+  );
+  // The engine takes at most 1000 operations at a time.
+  let bytes = glue.create_blank("xlsx");
+  for (let i = 0; i < ops.length; i += 1000) bytes = glue.apply_operations(bytes, J(ops.slice(i, i + 1000)));
+  return Buffer.from(bytes);
+}
+
+/** The merged ranges of the workbook below: a header two rows tall and one three tall, one in the corner, one down a frozen column. */
+const MERGED = ["A1:A2", "C1:C2", "D1:D3", "B5:B7"];
+/**
+ * A plan with grouped headers, three rows and two columns frozen, no fill and no border of its own; its filter's rows
+ * begin on the last frozen row, the only one with "Draft" in column E, so a filter can hide that row alone.
+ */
+async function mergedBook() {
+  const { zipEntries, zipOf } = await import("../zip.mjs");
+  const office = join(APP, "src/deliverables/office/wasm");
+  const glue = await import(pathToFileURL(join(office, "pill_office_wasm.js")).href);
+  glue.initSync({ module: readFileSync(join(office, "pill_office_wasm_bg.wasm")) });
+  const sheet = { name: "Plan" };
+  const ops = [{ op: "xlsx_rename_sheet", sheet: { index: 0 }, new_name: sheet.name }];
+  const put = (r, c, v) => ops.push({ op: "xlsx_set_cell_value", sheet, cell: `${String.fromCharCode(65 + c)}${r + 1}`, value: typeof v === "number" ? { type: "number", value: v } : { type: "text", value: v } });
+  const regions = ["Gulf", "Levant", "Maghreb", "Europe", "Egypt", "Jordan", "Iraq", "Yemen"];
+  const heads = [["Region", "Desk", "Plan", "Actual", "Status"], [null, "Lead", null, null, "Now"], ["All", "Any", "000s", null, "Draft"]];
+  for (let r = 0; r < 50; r++)
+    for (let c = 0; c < 16; c++) {
+      const v = r < 3 ? (c < 5 ? heads[r][c] : r === 0 ? `Week ${c - 4}` : r === 1 ? "Spend" : "000s") : c === 0 ? regions[r % regions.length] : c === 1 ? (r === 5 || r === 6 ? null : `Desk ${r - 2}`) : c === 4 ? "Final" : 100 + ((r * 37 + c * 101) % 900);
+      if (v !== null) put(r, c, v);
+    }
+  ops.push({ op: "xlsx_set_cell_style", sheet, range: "A1:P3", style: { bold: true } }, ...MERGED.map((range) => ({ op: "xlsx_merge_cells", sheet, range })), { op: "xlsx_set_freeze_panes", sheet, rows: 3, cols: 2 });
+  let bytes = glue.create_blank("xlsx");
+  for (let i = 0; i < ops.length; i += 1000) bytes = glue.apply_operations(bytes, J(ops.slice(i, i + 1000)));
+  return zipOf(zipEntries(Buffer.from(bytes)).map((e) => (e.name === "xl/worksheets/sheet1.xml" ? { name: e.name, data: Buffer.from(e.data.toString("utf8").replace("</sheetData>", '</sheetData><autoFilter ref="A2:P50"/>'), "utf8") } : e)));
+}
+
+/**
+ * Plans whose merged cells have a border round them and nothing else has one, by the panes each freezes: merges that run
+ * past the frozen columns with a frozen column before them, past the frozen rows, and whole in one pane.
+ */
+const OUTLINED = {
+  "outlined-both": { rows: 3, cols: 2, merges: ["B2:D6", "B8:D9", "B11:B13", "F1:F2", "H2:H5"] },
+  "outlined-cols": { rows: 0, cols: 2, merges: ["B2:D6", "B8:D9", "B11:B13"] },
+  "outlined-rows": { rows: 3, cols: 0, merges: ["B2:B6", "D1:D2", "F8:G9"] },
+  "outlined-tall": { rows: 3, cols: 2, merges: ["B2:B6", "D3:E4"] },
+};
+/** Merges past the panes on one side or both, with no border of their own: the plain gridlines round them. */
+const PLAIN_MERGES = { rows: 3, cols: 2, merges: ["B2:B6", "C2:C3", "D3:E4", "B8:D9"] };
+/**
+ * Merges with no border of their own before or above one that has it (Review 3 P2-1): the border lies on a part of the
+ * plain one's side, which draws its gridline along the rest of it.
+ */
+const BESIDE = {
+  "beside-tall": { rows: 3, cols: 2, plain: ["A5:A12", "C2:H2", "A15:A20", "B18:B19"], merges: ["B7:B8", "E3:F4", "B16:B17"] },
+  "beside-wide": { rows: 3, cols: 2, plain: ["A5:A12", "C1:H1", "G2:J2"], merges: ["B7:D8", "E2:F2", "H3:I5"] },
+  "beside-down": { rows: 3, cols: 2, plain: ["A2:A6", "F2:F6"], merges: ["B4:D5", "G3:G4"] },
+  "beside-title": { rows: 3, cols: 2, plain: ["A1:F1", "A2:A9"], merges: ["B5:B6", "A10:A11", "D2:E2"] },
+};
+/** A header and a first column filled and frozen, no border of their own, over a table with lines on its own top and left. */
+const FILLED = { rows: 3, cols: 2, top: "C4:F4", left: "C4:C12" };
+/** A plain table of figures, panes frozen, dressed by `style` (the engine's own operations). */
+async function panesBook({ rows, cols }, style) {
+  const office = join(APP, "src/deliverables/office/wasm");
+  const glue = await import(pathToFileURL(join(office, "pill_office_wasm.js")).href);
+  glue.initSync({ module: readFileSync(join(office, "pill_office_wasm_bg.wasm")) });
+  const sheet = { name: "Plan" };
+  const ops = [{ op: "xlsx_rename_sheet", sheet: { index: 0 }, new_name: sheet.name }];
+  for (let r = 0; r < 50; r++) for (let c = 0; c < 16; c++) ops.push({ op: "xlsx_set_cell_value", sheet, cell: `${String.fromCharCode(65 + c)}${r + 1}`, value: { type: "number", value: 100 + ((r * 37 + c * 101) % 900) } });
+  ops.push(...style(sheet), { op: "xlsx_set_freeze_panes", sheet, rows, cols });
+  let bytes = glue.create_blank("xlsx");
+  for (let i = 0; i < ops.length; i += 1000) bytes = glue.apply_operations(bytes, J(ops.slice(i, i + 1000)));
+  return Buffer.from(bytes);
+}
+/** Each merged, with all four borders (a merged cell is drawn in its first cell's style). */
+const outlined = (merges) => (sheet) => merges.flatMap((range) => [{ op: "xlsx_merge_cells", sheet, range }, { op: "xlsx_set_cell_style", sheet, range, style: { border: { style: "thin" } } }]);
+const mergedPlain = (merges) => (sheet) => merges.map((range) => ({ op: "xlsx_merge_cells", sheet, range }));
+const filled = (sheet) => [
+  { op: "xlsx_set_cell_style", sheet, range: "A1:P3", style: { fill_color: "E8EEF7" } },
+  { op: "xlsx_set_cell_style", sheet, range: "A4:B50", style: { fill_color: "E8EEF7" } },
+  { op: "xlsx_set_cell_style", sheet, range: FILLED.top, style: { border: { top: true, style: "thin" } } },
+  { op: "xlsx_set_cell_style", sheet, range: FILLED.left, style: { border: { left: true, style: "thin" } } },
+];
+
 async function startDemo() {
   const port = await freePort();
   const dir = (live.dir = mkdtempSync(join(tmpdir(), "pill-sheet-cell-edit-")));
@@ -142,7 +260,7 @@ async function startDemo() {
   let log = "";
   demo.stderr.on("data", (d) => (log += d));
   await new Promise((res, rej) => {
-    const t = setTimeout(() => rej(new Error(`the demo did not start in 240s: ${log.slice(-3000)}`)), 240_000);
+    const t = setTimeout(() => rej(new Error(`the demo did not start in 600s: ${log.slice(-3000)}`)), 600_000);
     demo.stdout.on("data", (d) => {
       log += d;
       if (String(d).includes("app: http")) clearTimeout(t), res();
@@ -163,7 +281,19 @@ async function startDemo() {
   const pane = `<sheetViews><sheetView workbookViewId="0"><pane xSplit="2" ySplit="2" topLeftCell="C3" activePane="bottomRight" state="frozen"/></sheetView></sheetViews>`;
   const frozenBytes = zipOf(zipEntries(workbook(table)).map((e) => (e.name === "xl/worksheets/sheet1.xml" ? { name: e.name, data: Buffer.from(e.data.toString("utf8").replace("<sheetData>", `${pane}<sheetData>`), "utf8") } : e)));
   const frozen = registerKept(hub, { project: file.project, thread: file.thread, name: "Q4 frozen.xlsx", mime, bytes: frozenBytes });
-  return { port, dir, file: { ...file, editable, frozen }, demo };
+  const bordered = registerKept(hub, { project: file.project, thread: file.thread, name: "Q4 regions.xlsx", mime, bytes: await borderedBook() });
+  const merged = registerKept(hub, { project: file.project, thread: file.thread, name: "Q4 plan.xlsx", mime, bytes: await mergedBook() });
+  const books = {};
+  const keep = (id, bytes) => (books[id] = registerKept(hub, { project: file.project, thread: file.thread, name: `${id}.xlsx`, mime, bytes }));
+  if (MODE === "freeze") {
+    keep("rows-only", await panesBook({ rows: 1, cols: 0 }, () => []));
+    keep("cols-only", await panesBook({ rows: 0, cols: 1 }, () => []));
+    for (const [id, o] of Object.entries(OUTLINED)) keep(id, await panesBook(o, outlined(o.merges)));
+    keep("plain-merges", await panesBook(PLAIN_MERGES, mergedPlain(PLAIN_MERGES.merges)));
+    for (const [id, o] of Object.entries(BESIDE)) keep(id, await panesBook(o, (sheet) => [...mergedPlain(o.plain)(sheet), ...outlined(o.merges)(sheet)]));
+    keep("filled", await panesBook(FILLED, filled));
+  }
+  return { port, dir, file: { ...file, editable, frozen, bordered, merged, ...books }, demo };
 }
 
 // --------------------------------------------------------------------------------------------------------- in the page
@@ -657,7 +787,7 @@ async function arrowMove(p, i) {
 async function bench(browser, view, demo, engine, report) {
   const p = await openPage(browser, view);
   try {
-    await openFile(p, demo, true);
+    await openFile(p, demo, true, demo.file[arg("book", "editable")]);
     const raw = await p.run(RAW(["cell-text", "cell-data", "own-box-text"], 24));
     const edits = { inline: [], bar: [] };
     for (const how of ["inline", "bar"]) {
@@ -852,30 +982,37 @@ async function keyRun(p, key, n, trace = "") {
   return [...revealWords(await p.run(REVEAL_READ), misses), `path=${path.join(" ")}`];
 }
 
-/** The inline editor's left end, middle and right end: 1 where it is what shows, 0 where something lies over it. */
-const CLEAR = `(() => {
-  const i = document.querySelector('input.dlv-cell-input');
-  if (!i) return null;
-  const b = i.getBoundingClientRect();
-  return [b.left + 4, b.left + b.width / 2, b.right - 4].map((x) => (document.elementFromPoint(x, b.top + b.height / 2) === i ? 1 : 0)).join('');
+/** Whether cell `sel` shows clear of all that lies over the grid (the heads, the frozen panes): what its corners hit. */
+const CLEAR = (sel) => `(() => {
+  const c = document.querySelector(${J(sel)});
+  const b = c.getBoundingClientRect();
+  return [[b.left + 3, b.top + 3], [b.right - 3, b.top + 3], [b.left + 3, b.bottom - 3], [b.right - 3, b.bottom - 3]].every(([x, y]) => c.contains(document.elementFromPoint(x, y)));
 })()`;
+/** The grid scrolled so that cell `sel` lies under the heads (and any panes), 4px into the scroller's own top left. */
+const SCROLL_UNDER = (sel) => `(() => { const w = document.querySelector('.dlp .dlv-grid-wrap'); const r = w.getBoundingClientRect(), b = document.querySelector(${J(sel)}).getBoundingClientRect(); w.scrollBy(b.left - r.left - 4, b.top - r.top - 4); return true; })()`;
+const SCROLL_FAR = `(() => { const w = document.querySelector('.dlp .dlv-grid-wrap'); w.scrollTo(w.scrollWidth, w.scrollHeight); return true; })()`;
 
 /**
- * The inline editor opened with F2 on cell `sel`, picked by `pick`, once the grid has been scrolled to its far corner:
- * read with the editor open (where its input's focus left the grid), then closed with Escape.
+ * The inline editor opened with F2 on cell `sel`, picked by `pick`, once the grid has been scrolled (`away`: to its far
+ * corner): read with the editor open (where its input's focus left the grid), then closed with Escape. `clear` says
+ * whether the cell shows out from under the heads and the panes, which `inView` (the scroller's own box) does not.
+ * `atOnce`: no wait between the pick, the scroll and F2: the scroll's event may then come only once the editor has asked
+ * to be shown, and the pick's own reveal be read but not told.
  */
-async function editAway(p, sel, pick, shot = "") {
+async function editAway(p, sel, pick, shot = "", away = SCROLL_FAR, atOnce = false) {
   await pick();
-  await p.run(STILL);
-  await p.run(`(() => { const w = document.querySelector('.dlp .dlv-grid-wrap'); w.scrollTo(w.scrollWidth, w.scrollHeight); return true; })()`);
-  await p.run(`new Promise((d) => requestAnimationFrame(() => requestAnimationFrame(d)))`);
-  await sleep(60);
+  if (!atOnce) await p.run(STILL);
+  await p.run(away);
+  if (!atOnce) {
+    await p.run(`new Promise((d) => requestAnimationFrame(() => requestAnimationFrame(d)))`);
+    await sleep(60);
+  }
   await p.page.keyboard.press("F2");
   const opened = await p.until(`!!document.querySelector(${J(sel + " input.dlv-cell-input")})`, 5000).then(() => true, () => false);
   if (!opened) return [...revealWords(await p.run(REVEAL_READ)), `editor=not opened`, `editingAt=${await p.run(`document.querySelector('.dlp .dlv-cell-input')?.closest('td')?.dataset.cell ?? null`)}`];
   await p.run(`new Promise((d) => requestAnimationFrame(() => requestAnimationFrame(d)))`);
   await sleep(60);
-  const open = [...revealWords(await p.run(REVEAL_READ)), `clear=${await p.run(CLEAR)}`];
+  const open = [...revealWords(await p.run(REVEAL_READ)), `clear=${await p.run(CLEAR(sel))}`];
   if (SHOTS && shot) await p.page.screenshot({ path: join(resolve(SHOTS), `${shot}-${LABEL}.png`) }).catch(() => undefined);
   await p.page.keyboard.press("Escape");
   await p.until(`!document.querySelector(${J(sel + " input.dlv-cell-input")})`, 5000);
@@ -950,6 +1087,8 @@ async function revealSteps(browser, view, demo, engine, report) {
     steps["bar-away"] = await read();
     // The inline editor opened (F2) on its cell scrolled out of view: the input's focus brings the cell back.
     steps["inline-away"] = await editAway(p, td(4, 3), () => click(td(4, 3)), `${engine}-${view.id}-inline-away`);
+    // And on its cell scrolled under the heads: in view to the browser, seen by no one.
+    steps["inline-under"] = await editAway(p, td(9, 4), () => click(td(9, 4)), `${engine}-${view.id}-inline-under`, SCROLL_UNDER(td(9, 4)));
     // Find's jump to a row past the fold.
     await p.run(`(document.querySelector('.dlp .dlv-grid-wrap').scrollTo(0, 0), true)`);
     await settle();
@@ -995,6 +1134,12 @@ async function revealSteps(browser, view, demo, engine, report) {
       // Frozen one way only, scrolled away the other: B5 in a frozen column, D2 in a frozen row.
       steps["frozen-col-away"] = await editAway(f, td(4, 1), () => keys("ArrowLeft", "ArrowLeft"));
       steps["frozen-row-away"] = await editAway(f, td(1, 3), () => keys("ArrowUp", "ArrowUp", "ArrowUp", "ArrowRight", "ArrowRight"));
+      // Each step starts where the one before ends: from D2, E10 put under the panes.
+      steps["frozen-inline-under"] = await editAway(f, td(9, 4), () => keys(...Array(8).fill("ArrowDown"), "ArrowRight"), `${engine}-${view.id}-frozen-inline-under`, SCROLL_UNDER(td(9, 4)));
+      // F2 right after the scroll, E10 still picked: whether its event comes after F2 is chance (about 1 in 2), so 10 times.
+      // Then as often with E10 clicked first, F2 following that too (rarer still: 1 in 40 missed, before it was fixed).
+      for (let i = 1; i <= 10; i++) steps[`frozen-inline-at-once-${i}`] = await editAway(f, td(9, 4), async () => {}, "", SCROLL_UNDER(td(9, 4)), true);
+      for (let i = 1; i <= 10; i++) steps[`frozen-inline-click-at-once-${i}`] = await editAway(f, td(9, 4), () => fclick(td(9, 4)), "", SCROLL_UNDER(td(9, 4)), true);
     }
   } catch (e) {
     steps["frozen-error"] = [String(e?.message ?? e).slice(0, 300)];
@@ -1003,18 +1148,18 @@ async function revealSteps(browser, view, demo, engine, report) {
   }
   report.dom.push({ label: LABEL, engine, view: `${view.id}/reveal`, steps });
   // A step never read (the frozen panes' steps threw, the panes never stuck, an editor never opened) is a miss too.
-  const missed = Object.values(steps).some((v) => Array.isArray(v) && (!v.some((w) => /^inView=/.test(w)) || v.some((w) => w === "inView=false" || w === "editor=not opened" || (/^misses=/.test(w) && w !== "misses=0"))));
+  const missed = Object.values(steps).some((v) => Array.isArray(v) && (!v.some((w) => /^inView=/.test(w)) || v.some((w) => w === "inView=false" || w === "clear=false" || w === "editor=not opened" || (/^misses=/.test(w) && w !== "misses=0"))));
   console.log(`${LABEL} ${engine} ${view.id} REVEAL ${missed ? "MISSED" : "IN VIEW"} ${J(steps)}`);
   if (missed) report.revealMissed = (report.revealMissed ?? 0) + 1;
 }
 
 /** The workbook Expanded (a narrow screen's way: its own page, not beside the thread), once it may be edited. */
 const EXPANDED = "section.dlv:not([data-placement=inline])";
-async function openExpanded(p, demo, scheme) {
-  await p.page.goto(`http://127.0.0.1:${demo.port}/?mode=${scheme === "light" ? "paper" : "ink"}`);
+async function openExpanded(p, demo, scheme, which = demo.file.editable) {
+  await p.page.goto(`http://127.0.0.1:${demo.port}/?mode=${scheme === "light" ? "paper" : "ink"}`, { timeout: 120_000 });
   await p.until(`typeof __pill !== 'undefined' && !!document.querySelector('.app.r27')`, 60_000);
-  await p.run(`(__pill.go({ project: ${J(demo.file.project)}, screen: { kind: "deliverable", id: ${J(demo.file.editable)} } }), true)`);
-  await p.until(`!!document.querySelector(${J(`${EXPANDED} .dlv-grid td[data-cell="3:2"]`)})`, 30_000);
+  await p.run(`(__pill.go({ project: ${J(demo.file.project)}, screen: { kind: "deliverable", id: ${J(which)} } }), true)`);
+  await p.until(`!!document.querySelector(${J(`${EXPANDED} .dlv-grid tr[data-r="3"]>td`)})`, 90_000);
   await p.run(STILL);
   const ready = await p.until(`(() => { const b = document.querySelector(${J(`${EXPANDED} .dlv-formula input.dlv-input`)}); return !!b && !b.readOnly && !document.querySelector(${J(`${EXPANDED} .dlv-view-only`)}); })()`, 45_000).then(() => true, () => false);
   if (!ready) throw new Error("the Expanded workbook never became editable");
@@ -1067,7 +1212,7 @@ async function shotSteps(browser, view, demo, engine, report) {
         await p.run(STILL);
         await sleep(200);
         const away = await p.run(`(() => { const w = document.querySelector(${J(`${EXPANDED} .dlv-grid-wrap`)}), r = w.getBoundingClientRect(), b = document.querySelector(${J(sel)}).getBoundingClientRect(), R = Math.round; const port = [r.top + w.clientTop, r.top + w.clientTop + w.clientHeight, r.left + w.clientLeft, r.left + w.clientLeft + w.clientWidth]; return { cell: [b.top, b.bottom, b.left, b.right].map(R).join(","), port: port.map(R).join(","), scroll: R(w.scrollTop) + "," + R(w.scrollLeft), inView: b.top >= port[0] - 1 && b.bottom <= port[1] + 1 && b.left >= port[2] - 1 && b.right <= port[3] + 1 }; })()`);
-        steps[`${scheme}-editor-away`] = [`inView=${away.inView}`, `scroll=${away.scroll}`, `cell=${away.cell}`, `port=${away.port}`, `clear=${await p.run(CLEAR)}`];
+        steps[`${scheme}-editor-away`] = [`inView=${away.inView}`, `scroll=${away.scroll}`, `cell=${away.cell}`, `port=${away.port}`, `clear=${await p.run(CLEAR(sel))}`];
         if (SHOTS) await p.page.screenshot({ path: join(resolve(SHOTS), `${name("editor-away")}-${LABEL}.png`) });
       }
     } catch (e) {
@@ -1078,7 +1223,816 @@ async function shotSteps(browser, view, demo, engine, report) {
   }
   report.dom.push({ label: LABEL, engine, view: `${view.id}/shots`, steps });
   console.log(`${LABEL} ${engine} ${view.id} SHOTS ${J(steps)}`);
-  if (Object.keys(steps).some((k) => k.endsWith("-error")) || (STRICT_REVEAL && Object.values(steps).some((v) => v.includes("inView=false")))) report.shotsFailed = (report.shotsFailed ?? 0) + 1;
+  if (Object.keys(steps).some((k) => k.endsWith("-error")) || (STRICT_REVEAL && Object.values(steps).some((v) => v.includes("inView=false") || v.includes("clear=false")))) report.shotsFailed = (report.shotsFailed ?? 0) + 1;
+}
+
+/** View › `words`, from the menu bar or, where the menus are folded, from Menus. */
+async function fromView(p, words) {
+  const item = (words) => `[...document.querySelectorAll('[role=menu] [role^=menuitem]')].find((x) => x.getClientRects().length > 0 && x.textContent.trim() === ${J(words)})`;
+  const press = async (expr) => {
+    await p.until(`!!(${expr})`, 8000);
+    await p.run(`new Promise((d) => setTimeout(d, 250))`);
+    await p.run(`((${expr})?.click(), true)`);
+  };
+  const bar = `[...document.querySelectorAll(${J(`${EXPANDED} .dlv-sheet-menubar .dlv-mb-t`)})].find((b) => b.getClientRects().length > 0 && b.textContent.trim() === 'View')`;
+  if (await p.run(`!!(${bar})`)) await press(bar);
+  else {
+    await press(`document.querySelector(${J(`${EXPANDED} .dlv-mb-compact`)})`);
+    await press(item("View"));
+  }
+  await press(item(words));
+}
+/** View › Zoom › `pct`. */
+async function zoomTo(p, pct) {
+  await fromView(p, `${pct}%`);
+  await p.until(`Math.abs(Number(getComputedStyle(document.querySelector(${J(`${EXPANDED} table.dlv-grid`)})).zoom) - ${pct / 100}) < 0.001`, 8000);
+  await p.run(STILL);
+  await sleep(300);
+}
+
+/** View › Gridlines, on or off. */
+async function gridlines(p, on) {
+  const off = `document.querySelector(${J(`${EXPANDED} table.dlv-grid`)}).classList.contains('is-nogrid')`;
+  if ((await p.run(off)) === !on) return;
+  await fromView(p, "Gridlines");
+  await p.until(`${off} === ${!on}`, 8000);
+  await p.run(STILL);
+  await sleep(300);
+}
+
+/** The grid's scroller, where the last frozen row and column end, and the merged line that runs past the panes. */
+const PANES = `(() => {
+  const w = document.querySelector(${J(`${EXPANDED} .dlv-grid-wrap`)});
+  const r = w.getBoundingClientRect();
+  const row = w.querySelector('tbody tr[data-r="2"]>th').getBoundingClientRect(), col = w.querySelector('thead th[data-col="0"]').getBoundingClientRect();
+  const line = w.querySelector('td[data-cell="1:0"]').getBoundingClientRect();
+  return { line: { x: line.left, top: line.top, bottom: line.bottom }, x: r.left + w.clientLeft, y: r.top + w.clientTop, w: w.clientWidth, h: w.clientHeight, bottom: row.bottom, right: col.right, most: [w.scrollWidth - w.clientWidth, w.scrollHeight - w.clientHeight] };
+})()`;
+const CORNER_HITS = `(() => { const bad = []; for (const r of [0, 2]) { const b = document.querySelector(${J(EXPANDED)} + ' .dlv-grid td[data-cell="' + r + ':0"]').getBoundingClientRect(); const at = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2)?.closest('td,th'); if (at?.dataset.cell !== r + ':0') bad.push(r + ':0>' + (at?.dataset.cell ?? at?.tagName)); } return bad; })()`;
+
+/** The header's cells (row 3, those whole in view) with no black line along their top edge. */
+async function blackTops(p) {
+  const boxes = await p.run(`(() => {
+    const w = document.querySelector(${J(`${EXPANDED} .dlv-grid-wrap`)}).getBoundingClientRect();
+    return [...document.querySelectorAll(${J(`${EXPANDED} .dlv-grid tr[data-r="2"]>td`)})]
+      .map((c) => ({ at: c.dataset.cell, b: c.getBoundingClientRect(), own: (c.getAttribute('style') ?? '').includes('--cb-t') }))
+      .filter((c) => c.own && c.b.right < Math.min(w.right, innerWidth) - 2)
+      .map((c) => ({ at: c.at, x: c.b.left + 6, y: c.b.top - 2, width: c.b.width - 12, height: 4 }));
+  })()`);
+  const bare = boxes.length ? [] : ["none in view"];
+  for (const { at, ...clip } of boxes) {
+    const img = pngPixels(await p.page.screenshot({ clip }));
+    let dark = 0;
+    for (let x = 0; x < img.w; x++) dark += Array.from({ length: img.h }, (_, y) => Math.max(...img.rgb(x, y))).some((v) => v < 90) ? 1 : 0;
+    if (dark < img.w * 0.95) bare.push(at);
+  }
+  return bare;
+}
+
+/** Frozen panes over a scrolled grid, each view at each zoom, Dark and Light (`--mode freeze`). */
+async function freezeSteps(browser, view, demo, engine, report) {
+  for (const scheme of ["dark", "light"]) {
+    const p = await openPage(browser, view, scheme);
+    const steps = {};
+    try {
+      await openExpanded(p, demo, scheme, demo.file.bordered);
+      await p.until(`[...document.querySelectorAll(${J(`${EXPANDED} .dlv-grid-wrap style`)})].some((s) => s.textContent.includes('position:sticky;top:'))`, 15_000);
+      for (const pct of arg("zooms", "100,75,90,125,150").split(",").map(Number)) {
+        if (pct !== 100) await zoomTo(p, pct);
+        for (const lines of pct === 100 ? [true, false] : [true]) {
+          await p.run(`(document.querySelector(${J(`${EXPANDED} table.dlv-grid`)}).classList.toggle('is-nogrid', ${!lines}), true)`);
+          const at = async (x, y) => {
+            await p.run(`(() => { const w = document.querySelector(${J(`${EXPANDED} .dlv-grid-wrap`)}); w.scrollTo(${x}, ${y}); return true; })()`);
+            await p.run(`new Promise((d) => requestAnimationFrame(() => requestAnimationFrame(d)))`);
+          };
+          await at(3, 3);
+          const g = await p.run(PANES);
+          const clip = { x: Math.ceil(g.x), y: Math.ceil(g.y), width: Math.floor(g.w) - 1, height: Math.floor(g.h) - 1 };
+          const picture = async () => pngPixels(await p.page.screenshot({ clip }));
+          // Each move is held to the grid scrolled 3px the same way, never to it unscrolled: a head sits a hair lower until
+          // it sticks. Anything that shows through differs between the two, whatever is under the panes at either.
+          const stills = {};
+          for (const [way, x, y] of [["down", 0, 3], ["across", 3, 0], ["both", 3, 3]]) {
+            await at(x, y);
+            stills[way] = await picture();
+          }
+          const still = stills.down;
+          const k = still.w / clip.width;
+          const [down, across] = [Math.floor((g.bottom - pct / 100 - clip.y) * k), Math.floor((g.right - pct / 100 - clip.x) * k)];
+          // Up to the line the panes share with the cells past them, which is those cells' own.
+          // Down: the heads and the frozen rows, all the way across. Across: the heads and the frozen column, all the way
+          // down. Both: where they meet.
+          const moves = [...[7, 12.5, 24, 37, 100.5, 311, 500].map((y) => ["down", 0, y, still.w, down]), ...[13, 40.5, 72, 190].map((x) => ["across", x, 0, across, still.h]), ...[[31, 47], [120.5, 260], [240, 505]].map(([x, y]) => ["both", x, y, across, down])];
+          // The merged line (A2:F2) scrolls across with its columns, by design: its row is read going down only.
+          const [lx, l0, l1] = [Math.floor((g.line.x - 1 - clip.x) * k), Math.floor((g.line.top - 1 - clip.y) * k), Math.ceil((g.line.bottom + 1 - clip.y) * k)];
+          const bad = [];
+          for (const [way, x, y, w, h] of moves) {
+            await at(x, y);
+            const now = await picture();
+            let n = 0;
+            let most = 0;
+            const rows = new Map();
+            const cols = new Map();
+            for (let j = 0; j < h; j++)
+              for (let i = 0; i < w; i++) {
+                if (way !== "down" && j >= l0 && j < l1 && i >= lx) break;
+                const d = apart(now.rgb(i, j), stills[way].rgb(i, j));
+                if (d <= 12) continue;
+                n++;
+                most = Math.max(most, d);
+                rows.set(j, (rows.get(j) ?? 0) + 1);
+                cols.set(i, (cols.get(i) ?? 0) + 1);
+              }
+            const top = (m) => [...m].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([q, c]) => `${Math.round((q / k) * 10) / 10}:${c}`).join(" ");
+            if (n) bad.push(`${x},${y} ${n}px (most ${most}; y ${top(rows)}; x ${top(cols)})`);
+          }
+          // At rest every border of the file is in sight: the black line over the header (A3:T3), under a merged line that
+          // runs past the panes (A2:F2), across each of its columns.
+          await at(0, 0);
+          const bare = pct === 100 ? await blackTops(p) : [];
+          if (bare.length) bad.push(`no border over ${bare.join("+")}`);
+          // Nor does a cell leave a mark on the merged line under it: past the 1px they share, A2's ground alone.
+          const mark = await p.run(`(() => { const b = document.querySelector(${J(`${EXPANDED} .dlv-grid td[data-cell="0:0"]`)}).getBoundingClientRect(); return { x: b.left + 6, y: b.bottom + ${pct / 100}, width: b.width - 12, height: 3 }; })()`);
+          const under = pngPixels(await p.page.screenshot({ clip: mark }));
+          const ground = under.rgb(0, under.h - 1);
+          const marked = Array.from({ length: under.h }, (_, j) => apart(under.rgb(Math.floor(under.w / 2), j), ground)).filter((d) => d > 6).length;
+          if (marked > 1) bad.push(`a band ${marked}px deep under A1`);
+          await at(120, 505);
+          const hits = await p.run(CORNER_HITS);
+          if (SHOTS) await p.page.screenshot({ path: join(resolve(SHOTS), `${engine}-${view.id}-${scheme}-frozen-${pct}${lines ? "" : "-nogrid"}-${LABEL}.png`) });
+          steps[`${scheme}-${pct}${lines ? "" : "-nogrid"}`] = [`moves=${moves.length}`, `differ=${bad.length}`, `corner=${hits.length ? hits.join("+") : "own"}`, ...bad];
+          if (bad.length || hits.length) report.freezeFailed = (report.freezeFailed ?? 0) + 1;
+        }
+      }
+      // The editor opened (F2) on E10 with the grid scrolled to its far corner, then with E10 under the panes.
+      await zoomTo(p, 100);
+      const cell = `${EXPANDED} .dlv-grid td[data-cell="9:4"]`;
+      const wrap = `document.querySelector(${J(`${EXPANDED} .dlv-grid-wrap`)})`;
+      const still = () => p.run(`new Promise((d) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(d, 120))))`);
+      for (const [name, away] of [["editor-away", `${wrap}.scrollTo(99999, 99999)`], ["editor-under", `(() => { const w = ${wrap}, r = w.getBoundingClientRect(), b = document.querySelector(${J(cell)}).getBoundingClientRect(); w.scrollBy(b.left - r.left - 4, b.top - r.top - 4); })()`]]) {
+        await p.run(`(${wrap}.scrollTo(150, 0), true)`);
+        await still();
+        const [x, y] = await p.run(`(() => { const b = document.querySelector(${J(cell)}).getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]; })()`);
+        await p.page.mouse.click(x, y);
+        await p.until(`document.querySelector(${J(cell)}).getAttribute('aria-selected') === 'true'`, 5000);
+        await p.run(`(${away}, true)`);
+        await still();
+        await p.page.keyboard.press("F2");
+        await p.until(`!!document.querySelector(${J(`${cell} input.dlv-cell-input`)})`, 5000);
+        await still();
+        const clear = await p.run(CLEAR(cell));
+        steps[`${scheme}-${name}`] = [`moves=1`, `differ=${clear ? 0 : 1}`, `clear=${clear}`, `scroll=${await p.run(`Math.round(${wrap}.scrollTop) + ',' + Math.round(${wrap}.scrollLeft)`)}`];
+        if (!clear) report.freezeFailed = (report.freezeFailed ?? 0) + 1;
+        if (SHOTS) await p.page.screenshot({ path: join(resolve(SHOTS), `${engine}-${view.id}-${scheme}-frozen-${name}-${LABEL}.png`) });
+        await p.page.keyboard.press("Escape");
+        await still();
+      }
+      if (p.errors.length) throw new Error(p.errors[0]);
+    } catch (e) {
+      steps[`${scheme}-error`] = [String(e?.message ?? e).slice(0, 300)];
+      report.freezeFailed = (report.freezeFailed ?? 0) + 1;
+    } finally {
+      await p.ctx.close();
+    }
+    report.dom.push({ label: LABEL, engine, view: `${view.id}/freeze`, steps });
+    for (const [name, words] of Object.entries(steps)) console.log(`${LABEL} ${engine} ${view.id} FREEZE ${name} ${words.slice(0, 7).join(" | ")}`);
+  }
+}
+
+// ---------------------------------------------------------------------------- the panes' own lines, at every zoom and density
+
+const WRAP = `document.querySelector(${J(`${EXPANDED} .dlv-grid-wrap`)})`;
+/** The heads as they stand (each column's sides, each row's), the panes' last ones, and the scroller's own box. */
+const HEADS = `(() => {
+  const w = ${WRAP}, r = w.getBoundingClientRect();
+  const of = (s) => [...w.querySelectorAll(s)].map((e) => [e, e.getBoundingClientRect()]);
+  const c = w.querySelector('thead th.dlv-corner').getBoundingClientRect();
+  return {
+    port: { x: r.left + w.clientLeft, y: r.top + w.clientTop, right: Math.min(r.left + w.clientLeft + w.clientWidth, innerWidth), bottom: Math.min(r.top + w.clientTop + w.clientHeight, innerHeight) },
+    corner: { left: c.left, top: c.top, right: c.right, bottom: c.bottom },
+    cols: of('thead th[data-col]').map(([e, b]) => ({ i: +e.dataset.col, a: b.left, b: b.right })),
+    rows: of('tbody tr>th[data-row]').map(([e, b]) => ({ i: +e.dataset.row, a: b.top, b: b.bottom })),
+  };
+})()`;
+/** The cells' looks that are not lines (the active cell's, its heads'), out of the way of a picture read for lines. */
+const PLAIN = `${EXPANDED} .dlv-grid td{outline:0!important}${EXPANDED} .dlv-grid td[aria-selected=true]{background-color:#fff!important}${EXPANDED} .dlv-grid th.is-on{background:#EFEFEA!important}${EXPANDED} .dlv-fill-handle{display:none!important}`;
+
+/** Colours in words, for a check that failed. */
+const inks = (px) => px.map((c) => c.map((v) => v.toString(16).padStart(2, "0")).join("")).join(" ");
+
+/** A picture of the grid's scroller with the page's own px told into it. */
+async function gridPicture(p, port) {
+  const clip = { x: Math.ceil(port.x), y: Math.ceil(port.y), width: Math.floor(port.right - Math.ceil(port.x)), height: Math.floor(port.bottom - Math.ceil(port.y)) };
+  const img = pngPixels(await p.page.screenshot({ clip }));
+  const k = img.w / clip.width;
+  const at = (x, y) => img.rgb(Math.min(img.w - 1, Math.max(0, x)), Math.min(img.h - 1, Math.max(0, y)));
+  /** The pixels along `axis` from `a` to `b`, `across` px along the other: `[picture px, colour]`. */
+  const along = (axis, across, a, b) => {
+    const [o, q] = axis === "x" ? [clip.x, clip.y] : [clip.y, clip.x];
+    const [from, to, on] = [Math.round((a - o) * k), Math.round((b - o) * k), Math.floor((across - q) * k)];
+    return Array.from({ length: Math.max(0, to - from) }, (_, i) => [from + i, axis === "x" ? at(from + i, on) : at(on, from + i)]);
+  };
+  /** The lines met along it: each run of pixels off the ground (the commonest colour), its first pixel and its width. */
+  const lines = (...how) => {
+    const px = along(...how);
+    const seen = new Map();
+    for (const [, c] of px) seen.set(c.join(), (seen.get(c.join()) ?? 0) + 1);
+    const ground = ([...seen].sort((a, b) => b[1] - a[1])[0]?.[0] ?? "255,255,255").split(",").map(Number);
+    const out = [];
+    let was = false;
+    for (const [i, c] of px) {
+      const on = apart(c, ground) > 8;
+      if (on && was) out.at(-1)[1]++;
+      else if (on) out.push([i, 1]);
+      was = on;
+    }
+    return out;
+  };
+  return { along, lines, k };
+}
+const scrollGrid = async (p, x, y) => {
+  await p.run(`(${WRAP}.scrollTo(${x}, ${y}), true)`);
+  await p.run(`new Promise((d) => requestAnimationFrame(() => requestAnimationFrame(d)))`);
+};
+
+/**
+ * Each gridline the body draws, drawn in the heads and the panes too, at the same pixels and as wide; and between the
+ * panes' own rows and columns, one for each. What is missing, or not where the body's is, by name.
+ */
+async function missingLines(p, panes, z) {
+  const h = await p.run(HEADS);
+  const pic = await gridPicture(p, h.port);
+  const [lastC, lastR] = [h.cols.find((c) => c.i === panes.cols - 1), h.rows.find((r) => r.i === panes.rows - 1)];
+  // With rows or columns alone frozen, the other axis' panes are its heads.
+  const [endX, endY] = [lastC?.b ?? h.corner.right, lastR?.b ?? h.corner.bottom];
+  const cols = h.cols.filter((c) => c.i >= panes.cols && c.a > endX + 1 && c.b < h.port.right - 3);
+  const rows = h.rows.filter((r) => r.i >= panes.rows && r.a > endY + 1 && r.b < h.port.bottom - 3);
+  const bad = [];
+  let read = 0;
+  const hold = (axis, name, strips, a, b, want) => {
+    if (want <= 0) return;
+    const got = strips.map(([who, across]) => [who, pic.lines(axis, across, a, b)]);
+    const body = got.at(-1)[1];
+    for (const [who, l] of got) {
+      read += want;
+      if (l.length !== want) bad.push(`${name} ${who} ${l.length}/${want}`);
+      else if (J(l) !== J(body)) bad.push(`${name} ${who} not the body's (${J(l.slice(0, 3))} ${J(body.slice(0, 3))})`);
+    }
+  };
+  const over = 2.5 * z;
+  const [row, col] = [rows[1] ?? rows[0], cols[0]];
+  const [headY, headX] = [h.corner.top + over, h.corner.left + over];
+  const frozenRows = h.rows.filter((r) => r.i < panes.rows).map((r) => [`row${r.i + 1}`, r.a + over]);
+  const frozenCols = h.cols.filter((c) => c.i < panes.cols).map((c) => [`col${c.i + 1}`, c.a + over]);
+  const [first, end] = [cols[0], cols.at(-1)];
+  if (first) hold("x", "vertical", [["heads", headY], ...frozenRows, ["body", row.a + over]], first.a + 2, end.b + 2, cols.length);
+  hold("y", "horizontal", [["heads", headX], ...frozenCols, ...(col ? [["body", col.a + over]] : [])], rows[0].a + 2, rows.at(-1).b + 2, rows.length);
+  hold("x", "vertical in the panes", [["heads", headY], ...frozenRows, ["body", row.a + over]], h.corner.right + 2, endX - 4 * z, panes.cols - 1);
+  hold("y", "horizontal in the panes", [["heads", headX], ...frozenCols, ...(col ? [["body", col.a + over]] : [])], h.corner.bottom + 2, endY - 4 * z, panes.rows - 1);
+  return { bad, read };
+}
+
+/** The panes' rule (`--sheet-freeze`). */
+const FREEZE_INK = [0xa9, 0xaf, 0xa6];
+/** The panes' outer edges with the grid scrolled a little: every row's (and column's) alike, no line left standing beside one. */
+async function stillLines(p, panes, z) {
+  const bad = [];
+  for (const [axis, x, y] of [["x", 11, 0], ["y", 0, 11]]) {
+    if (!(axis === "x" ? panes.cols : panes.rows)) continue;
+    await scrollGrid(p, x, y);
+    const h = await p.run(HEADS);
+    const pic = await gridPicture(p, h.port);
+    // Along the frozen column's edge, the first rows past the panes; along the frozen rows', the first columns.
+    const [edge, list, from] = axis === "x" ? [h.cols.find((c) => c.i === panes.cols - 1).b, h.rows, panes.rows] : [h.rows.find((r) => r.i === panes.rows - 1).b, h.cols, panes.cols];
+    const end = axis === "x" ? h.port.bottom : h.port.right;
+    const strips = list.filter((s) => s.i >= from && s.i <= from + 2 && s.a + 4 * z < end).map((s) => pic.along(axis, s.a + 2.5 * z, edge - 3 * z, edge + 2 * z).map(([, c]) => c));
+    if (!strips.at(-1)?.some((c) => apart(c, FREEZE_INK) <= 12)) bad.push(`no rule ${axis === "x" ? "right of" : "under"} the panes (${inks(strips.at(-1) ?? [])})`);
+    strips.slice(0, -1).forEach((s, i) => {
+      if (s.some((c, j) => apart(c, strips.at(-1)[j]) > 12)) bad.push(`${axis === "x" ? "row" : "col"}${from + i + 1} at the panes' edge (${inks(s)}, another ${inks(strips.at(-1))})`);
+    });
+  }
+  return bad;
+}
+
+/**
+ * The panes' rule along its whole length, on a sheet with no border of its own: one line, through the heads and past every
+ * row and column, where each gridline used to cut it. Closer to its ink than to a gridline's: Chromium at an emulated
+ * density blends a px where two boxes meet.
+ */
+async function wholeRule(p, panes, z) {
+  const h = await p.run(HEADS);
+  const pic = await gridPicture(p, h.port);
+  const bad = [];
+  let read = 0;
+  const [col, row] = [h.cols.find((c) => c.i === panes.cols - 1), h.rows.find((r) => r.i === panes.rows - 1)];
+  for (const [what, axis, across, from, to] of [
+    ["down the panes' side", "y", col.b - 2 * z, h.corner.top + 2 * z, Math.min(h.port.bottom, h.rows.at(-1).b) - 4 * z],
+    ["along the panes' foot", "x", row.b - 2 * z, h.corner.left + 2 * z, Math.min(h.port.right, h.cols.at(-1).b) - 4 * z],
+  ]) {
+    const px = pic.along(axis, across, from, to);
+    read += px.length;
+    const cut = px.filter(([, c]) => apart(c, FREEZE_INK) > 24);
+    if (cut.length) bad.push(`${what} ${cut.length}/${px.length}px off, first at ${cut[0][0]} (${inks([cut[0][1]])})`);
+  }
+  return { bad, read };
+}
+
+/** Each merged range's edges, read across them at every row or column it spans, held to a plain cell's edge on the same line. */
+async function mergeEdges(p, z) {
+  const h = await p.run(HEADS);
+  const pic = await gridPicture(p, h.port);
+  const cell = (a1) => [Number(a1.slice(1)) - 1, a1.charCodeAt(0) - 65];
+  const merges = MERGED.map((m) => m.split(":").map(cell)).map(([[r0, c0], [r1, c1]]) => ({ r0, c0, r1, c1 }));
+  const covered = (r, c) => merges.some((m) => r >= m.r0 && r <= m.r1 && c >= m.c0 && c <= m.c1);
+  const row = (i) => h.rows.find((r) => r.i === i);
+  const col = (i) => h.cols.find((c) => c.i === i);
+  // In sight: whole in the scroller, not under what sticks before it.
+  const paneEnd = { x: col(1).b, y: row(2).b };
+  const rowSeen = (i) => row(i) && row(i).b < h.port.bottom - 6 * z && (i < 3 || row(i).a >= paneEnd.y - 0.5);
+  const colSeen = (i) => col(i) && col(i).b < h.port.right - 6 * z && (i < 2 || col(i).a >= paneEnd.x - 0.5);
+  const over = 2.5 * z;
+  const reach = 5 * z;
+  const bad = [];
+  let read = 0;
+  const same = (what, axis, edge, mine, plain) => {
+    read++;
+    const [a, b] = [mine, plain].map((across) => pic.along(axis, across, edge - reach, edge + reach).map(([, c]) => c));
+    const off = a.filter((c, i) => apart(c, b[i]) > 12).length;
+    if (off) bad.push(`${what} ${off}px off (${inks(a)}, a plain cell ${inks(b)})`);
+  };
+  merges.forEach((m, n) => {
+    if (!colSeen(m.c0) || !rowSeen(m.r0)) return;
+    const plainRow = h.rows.find((r) => r.i >= 7 && rowSeen(r.i));
+    for (let r = m.r0; r <= m.r1 && plainRow; r++) {
+      if (!rowSeen(r)) continue;
+      same(`${MERGED[n]} right of row ${r + 1}`, "x", col(m.c1).b, row(r).a + over, plainRow.a + over);
+      if (m.c0 > 0) same(`${MERGED[n]} left of row ${r + 1}`, "x", col(m.c0).a, row(r).a + over, plainRow.a + over);
+    }
+    for (const [side, edge, r] of [["under", row(m.r1).b, m.r1], ["over", row(m.r0).a, m.r0 - 1]]) {
+      if (r < 0) continue;
+      const plain = [0, 1, 4].find((c) => colSeen(c) && !covered(r, c) && !covered(r + 1, c));
+      if (plain !== undefined) same(`${side} ${MERGED[n]}`, "y", edge, col(m.c0).a + over, col(plain).a + over);
+    }
+  });
+  return { bad, read };
+}
+
+/** The workbook with merged headers scrolled across under its panes: what of them changed, and what their corner hits. */
+async function mergedAcross(p, z, engine) {
+  const bad = [];
+  const soft = [];
+  const shot = async (x) => {
+    await scrollGrid(p, x, 0);
+    const h = await p.run(HEADS);
+    return { h, pic: await gridPicture(p, h.port) };
+  };
+  const still = await shot(3);
+  // Up to the line the panes share with the cells past them, which is those cells' own.
+  const [right, bottom] = [still.h.cols.find((c) => c.i === 1).b - z - 1 / still.pic.k, still.h.port.bottom - 2];
+  const most = await p.run(`${WRAP}.scrollWidth - ${WRAP}.clientWidth`);
+  for (const x of [13, 40.5, 75, 131, 260].filter((v) => v < most)) {
+    const { pic } = await shot(x);
+    let n = 0;
+    const where = new Set();
+    for (let y = still.h.port.y + 1; y < bottom; y += 1 / pic.k) {
+      const [a, b] = [pic, still.pic].map((q) => q.along("x", y, still.h.port.x + 1, right));
+      const off = a.flatMap(([, c], i) => (apart(c, b[i][1]) > 12 ? [i] : []));
+      n += off.length;
+      if (off.length) where.add(`y${(y - still.h.port.y).toFixed(2)} x${off[0]}-${off.at(-1)}/${a.length} ${inks(a.slice(Math.max(0, off[0] - 2), off[0] + 3).map(([, c]) => c))}, was ${inks(b.slice(Math.max(0, off[0] - 2), off[0] + 3).map(([, c]) => c))}`);
+    }
+    // At 3x WebKit softens the join of a line drawn and one left clear: a lone pixel there, a third of a px, is told, not failed.
+    if (n === 1 && pic.k >= 3 && engine === "webkit") soft.push(`${[...where][0]}`);
+    else if (n) bad.push(`across ${x}: ${n}px (${[...where].slice(0, 6).join(", ")})`);
+    const hits = await p.run(`(() => { const bad = []; for (const c of document.querySelectorAll(${J(`${EXPANDED} .dlv-grid tr[data-r]>td`)})) { const [r, k] = c.dataset.cell.split(':').map(Number); if (r > 2 || k > 1) continue; const b = c.getBoundingClientRect(); for (const f of [0.1, 0.5, 0.9]) { const at = document.elementFromPoint(b.left + b.width * f, b.top + b.height * f)?.closest('td,th'); if (at !== c) bad.push(c.dataset.cell + '>' + (at?.dataset.cell ?? at?.tagName)); } } return bad; })()`);
+    if (hits.length) bad.push(`across ${x}: ${hits.join("+")}`);
+  }
+  // The first row past the panes, beside the frozen column: as the rows after the merge below it.
+  const { h, pic } = await shot(75);
+  const edge = h.cols.find((c) => c.i === 1).b;
+  const [first, other] = [3, 8].map((i) => pic.along("x", h.rows.find((r) => r.i === i).a + 2.5 * z, edge - 3 * z, edge + z).map(([, c]) => c));
+  if (first.some((c, i) => apart(c, other[i]) > 12)) bad.push(`row4 at the panes' edge (${inks(first)}, row9 ${inks(other)})`);
+  return { bad, soft };
+}
+
+/** The file's own black borders, in the frozen column and the body: each one line, as wide as the heads' gridline on that edge, never two beside each other. */
+async function blackLines(p, z) {
+  const h = await p.run(HEADS);
+  const pic = await gridPicture(p, h.port);
+  const col = (i) => h.cols.find((c) => c.i === i);
+  const rows = h.rows.filter((r) => r.i >= 5 && r.i <= 10 && r.b < h.port.bottom - 6 * z);
+  const bad = [];
+  let read = 0;
+  const hold = (what, axis, across, edge) => {
+    read++;
+    const wide = pic.lines(axis, (axis === "x" ? h.corner.top : h.corner.left) + 2.5 * z, edge - 5 * z, edge + 5 * z)[0]?.[1];
+    const px = pic.along(axis, across, edge - 5 * z, edge + 5 * z).map(([, c]) => Math.max(...c) < 128);
+    const n = px.filter(Boolean).length;
+    if (n !== wide || px.lastIndexOf(true) - px.indexOf(true) + 1 !== n) bad.push(`${what} ${px.map((v) => (v ? "#" : ".")).join("")} (a gridline: ${wide})`);
+  };
+  for (const r of rows) {
+    hold(`A${r.i + 1} under`, "y", col(0).a + 2.5 * z, r.b);
+    hold(`B${r.i + 1} under`, "y", col(1).a + 2.5 * z, r.b);
+    hold(`B${r.i + 1} right`, "x", r.a + 2.5 * z, col(1).b);
+  }
+  return { bad, read };
+}
+
+/**
+ * At 3x WebKit softens the join of a line drawn and one left clear, or one scrolled under it, at some zooms: a lone pixel
+ * there, a third of a px. Whether what differs (picture px, `[x, y]`) is no more than that: four at most, none within
+ * three px of another, so never a piece of a line, a digit or a border.
+ */
+const joinsOnly = (px, k, engine) => engine === "webkit" && k >= 3 && px.length <= 4 && px.every(([x, y], i) => px.every(([u, v], j) => i === j || Math.max(Math.abs(x - u), Math.abs(y - v)) > 3));
+
+/**
+ * The heads and the panes with the grid scrolled under them: the same pixels wherever it is, and their cells what a point
+ * in them hits. With `merges`, those that run out of the panes on the way it scrolls go with it, by design: their rows (or
+ * columns) are left out, and nothing else is. `aside`: how far it stands scrolled the other way meanwhile.
+ * What `joinsOnly` lets by is told in `soft`.
+ */
+async function panesHold(p, panes, z, engine, merges = [], aside = 0, far = [7, 12.5, 24, 37, 53, 79, 100.5, 311]) {
+  const bad = [];
+  const soft = [];
+  const spans = merges.map(rangeOf);
+  const shot = async (x, y) => {
+    await scrollGrid(p, x, y);
+    const h = await p.run(HEADS);
+    return { h, pic: await gridPicture(p, h.port) };
+  };
+  for (const [axis, n] of [["y", panes.rows], ["x", panes.cols]]) {
+    if (!n) continue;
+    const to = (d) => (axis === "y" ? [aside, d] : [d, aside]);
+    const loose = spans.filter((m) => (axis === "y" ? m.r0 < n && m.r1 >= n : m.c0 < n && m.c1 >= n));
+    // Held to the grid scrolled 3px the same way: a head sits a hair lower until it sticks.
+    const { h, pic: still } = await shot(...to(3));
+    const { port } = h;
+    // Up to the end of the panes' rule as drawn: the line after it is the next cells' own, left clear for them. Never
+    // reckoned from the layout: Chromium at an emulated density draws a box on whole page px, up to half a one off it.
+    // Read past the other panes, where no merge crosses or covers the edge.
+    const [list, past] = axis === "y" ? [h.cols, h.cols.find((e) => e.i === panes.cols - 1)?.b ?? 0] : [h.rows, h.rows.find((e) => e.i === panes.rows - 1)?.b ?? 0];
+    const clearOf = (e) => (e.i < (axis === "y" ? panes.cols : panes.rows) || e.a >= past - 1) && !spans.some((m) => (axis === "y" ? e.i >= m.c0 && e.i <= m.c1 && m.r0 < n && m.r1 >= n - 1 : e.i >= m.r0 && e.i <= m.r1 && m.c0 < n && m.c1 >= n - 1));
+    const free = list.find((e) => e.i >= 1 && clearOf(e) && e.b < (axis === "y" ? port.right : port.bottom)) ?? list.find(clearOf);
+    const [edge, across] = [(axis === "y" ? h.rows : h.cols).find((e) => e.i === n - 1).b, free.a + 2.5 * z];
+    // The rows or columns left out, a line more on each side: the border of a merge that scrolls lies on its neighbours'.
+    const out = loose.map((m) => {
+      const [a, b] = axis === "y" ? [m.c0, m.c1] : [m.r0, m.r1];
+      const [first, last] = [list.find((e) => e.i === a), list.find((e) => e.i === b)];
+      return first && last ? [first.a - 2 * z, last.b + 2 * z] : [Infinity, 0];
+    });
+    // Scrolled between rows, the line under the frozen rows is no cell's (the next row's to draw, while it stands there):
+    // with half a px more on both sides, as Chromium at an emulated density draws a box up to that far off its layout.
+    const under = axis === "x" && aside && panes.rows ? h.rows.find((e) => e.i === panes.rows - 1).b : undefined;
+    if (under !== undefined) out.push([under - z - 1 / still.k - 0.5, under + 1 / still.k + 0.5]);
+    const skip = (v) => out.some(([a, b]) => v >= a && v <= b);
+    const drawn = still.along(axis, across, edge - 5 * z, edge + 1).filter(([, c]) => apart(c, FREEZE_INK) <= 12).at(-1)?.[0];
+    const end = drawn === undefined ? -1 : Math.ceil(axis === "y" ? port.y : port.x) + (drawn + 1) / still.k - 0.001;
+    if (edge - end > 2.01) {
+      bad.push(`${axis}: the panes' rule ${drawn === undefined ? "is not drawn" : `ends ${(edge - end).toFixed(2)}px short of their edge`}`);
+      continue;
+    }
+    const [right, bottom] = axis === "y" ? [port.right - 2, end] : [end, port.bottom - 2];
+    for (const d of far) {
+      const { pic } = await shot(...to(d));
+      const px = new Map();
+      const where = new Set();
+      for (let y = port.y + 1; y < bottom; y += 1 / pic.k) {
+        if (axis === "x" && skip(y)) continue;
+        const was = still.along("x", y, port.x + 1, right);
+        const now = pic.along("x", y, port.x + 1, right);
+        const at = now.flatMap(([, c], i) => (apart(c, was[i][1]) > 12 && !(axis === "y" && skip(port.x + 1 + i / pic.k)) ? [i] : []));
+        const row = Math.floor((y - Math.ceil(port.y)) * pic.k);
+        for (const i of at) px.set(`${now[i][0]},${row}`, [now[i][0], row]);
+        if (at.length) where.add(`y${(y - port.y).toFixed(1)}:${at.length} x${at[0]}-${at.at(-1)} ${inks([now[at[0]][1]])}, was ${inks([was[at[0]][1]])}`);
+      }
+      if (px.size) (joinsOnly([...px.values()], pic.k, engine) ? soft : bad).push(`${axis} ${d}: ${px.size}px (${[...where].slice(0, 5).join(" ")}${under === undefined ? "" : `; the frozen rows end at y${(under - port.y).toFixed(2)}`})`);
+      // A point in a cell: with nothing aside, where none of the panes' cells stands under another of them.
+      const gone = J(loose.map((m) => `${m.r0}:${m.c0}`));
+      const hits = aside ? [] : await p.run(`(() => { const bad = []; const r0 = ${WRAP}.getBoundingClientRect(); for (const c of document.querySelectorAll(${J(`${EXPANDED} .dlv-grid tr[data-r]>td`)})) { const [r, k] = c.dataset.cell.split(':').map(Number); if (${axis === "y" ? `r >= ${n} || k > 8` : `k >= ${n} || r > 8`} || ${gone}.includes(c.dataset.cell)) continue; const b = c.getBoundingClientRect(); const [x, y] = [b.left + b.width / 2, b.top + b.height / 2]; if (x > Math.min(innerWidth, r0.right) - 4 || y > Math.min(innerHeight, r0.bottom) - 4) continue; const at = document.elementFromPoint(x, y)?.closest('td,th'); if (at !== c) bad.push(c.dataset.cell + '>' + (at?.dataset.cell ?? at?.tagName)); } return bad; })()`);
+      if (hits.length) bad.push(`${axis} ${d}: ${hits.join("+")}`);
+    }
+  }
+  return { bad, soft };
+}
+
+/**
+ * A merge down the last frozen column scrolled out of the frozen rows. Under the frozen cell above it (row 1), then away:
+ * that cell's edge stays as it was. Whole rows on, that column's own cells stand beside the frozen rows, the panes' rule
+ * and the line after it as they are in the rows below.
+ */
+async function scrolledOut(p, panes, z) {
+  await scrollGrid(p, 0, 0);
+  const rest = await p.run(HEADS);
+  const tall = (i) => rest.rows.find((r) => r.i === i).a;
+  const edge = rest.cols.find((c) => c.i === panes.cols - 1).b;
+  const above = async () => {
+    const [h, first] = [await p.run(HEADS), rest.rows.find((r) => r.i === 0)];
+    return (await gridPicture(p, h.port)).along("x", (first.a + first.b) / 2, edge - 4 * z, edge).map(([, c]) => c);
+  };
+  const was = await above();
+  const over = [];
+  for (const y of [1.5, 2.5, 4].map((n) => n * (tall(5) - tall(4)))) {
+    await scrollGrid(p, 0, y);
+    const now = await above();
+    if (now.some((c, i) => apart(c, was[i]) > 12)) over.push(`row1 at the panes' edge, scrolled ${y.toFixed(1)} (${inks(now)}, was ${inks(was)})`);
+  }
+  await scrollGrid(p, 0, tall(16) - tall(4));
+  const h = await p.run(HEADS);
+  const pic = await gridPicture(p, h.port);
+  const end = h.rows.find((r) => r.i === panes.rows - 1).b;
+  const strip = (r) => pic.along("x", (r.a + r.b) / 2, edge - 4 * z, edge).map(([, c]) => c);
+  const below = strip(h.rows.find((r) => r.a > end + 1));
+  const bad = below.some((c) => apart(c, FREEZE_INK) <= 12) ? over : [...over, `no rule below the frozen rows (${inks(below)})`];
+  for (const i of [1, 2]) {
+    const mine = strip(h.rows.find((r) => r.i === i));
+    if (mine.some((c, j) => apart(c, below[j]) > 12)) bad.push(`row${i + 1} at the panes' edge (${inks(mine)}, a row below ${inks(below)})`);
+  }
+  return bad;
+}
+
+/**
+ * A title over a tall merge (A1:F1 over A2:A9): scrolled down, the title is what stands in row 1; scrolled across past its
+ * end as well, row 1's own cells are, and column A's beside the rows under it. How many points were read, with what was wrong.
+ */
+async function titleStands(p) {
+  const most = await p.run(`${WRAP}.scrollWidth - ${WRAP}.clientWidth`);
+  const hit = (r, x, y) => p.run(`(() => { const w = ${WRAP}, b = w.querySelector('tbody tr[data-r="${r}"]>th').getBoundingClientRect(), a = w.querySelector('thead th[data-col="0"]').getBoundingClientRect(); return document.elementFromPoint(a.left + a.width * ${x}, b.top + b.height * ${y})?.closest('td,th')?.dataset.cell ?? ''; })()`);
+  const width = await p.run(`${WRAP}.querySelector('td[data-cell="0:0"]').getBoundingClientRect().width`);
+  const bad = [];
+  let read = 0;
+  for (const [x, y] of [[0, 60], [75, 60], [0, 300], [width + 40, 60], [width + 40, 300]]) {
+    if (x > most) continue;
+    await scrollGrid(p, x, y);
+    const past = x > width;
+    for (const [r, want] of [[0, past ? /^0:(?!0$)/ : /^0:0$/], [1, y > 60 ? /^\d+:0$/ : /^1:0$/], [2, y > 60 ? /^\d+:0$/ : /^1:0$/]]) {
+      read++;
+      const got = await hit(r, 0.5, 0.5);
+      if (!want.test(got)) bad.push(`column A of row ${r + 1} at ${x},${y}: ${got}`);
+    }
+  }
+  return { bad, read };
+}
+
+const isBlack = (c) => Math.max(...c) < 128;
+const isGridline = (c) => apart(c, [0xe4, 0xe4, 0xde]) <= 12;
+/** Each line looked for, drawn on the very pixels of the heads' gridline on that edge (a row's may be thinner than a column's), none beside it. */
+async function edgesDrawn(p, z, want, ink = isBlack, [x, y] = [0, 0]) {
+  await scrollGrid(p, x, y);
+  const h = await p.run(HEADS);
+  const pic = await gridPicture(p, h.port);
+  const [col, row] = [(i) => h.cols.find((c) => c.i === i), (i) => h.rows.find((r) => r.i === i)];
+  const bad = [];
+  let read = 0;
+  for (const [what, axis, i, side, at] of want) {
+    // `axis` x: a line down the side of column `i`, read across it in row `at`; y: one along row `i`, read in column `at`.
+    const [on, over] = axis === "x" ? [col(i), row(at)] : [row(i), col(at)];
+    if (!on || !over) continue;
+    const edge = side === "before" ? on.a : on.b;
+    if (axis === "x" ? edge > h.port.right - 6 * z || over.b > h.port.bottom - 2 : edge > h.port.bottom - 6 * z || over.a + 4 * z > h.port.right) continue;
+    read++;
+    const px = pic.along(axis, over.a + 2.5 * z, edge - 5 * z, edge + 5 * z).map(([, c]) => c);
+    const head = pic.along(axis, (axis === "x" ? h.corner.top : h.corner.left) + 2.5 * z, edge - 5 * z, edge + 5 * z).map(([, c]) => c);
+    const [mine, line] = [px.map(ink), head.map((c) => apart(c, [0xd6, 0xd6, 0xcf]) <= 6)].map((l) => l.map((v) => (v ? "#" : ".")).join(""));
+    if (mine !== line || !line.includes("#")) bad.push(`${what} ${mine} (the heads' ${line}; ${inks(px)})`);
+  }
+  return { bad, read };
+}
+/** A merged range's first and last row and column. */
+const rangeOf = (name) => {
+  const [[c0, r0], [c1, r1]] = name.split(":").map((k) => [k.charCodeAt(0) - 65, Number(k.slice(1)) - 1]);
+  return { r0, c0, r1, c1 };
+};
+/** Every side of each outlined merge, at each row and column it spans. */
+const outlineSides = (merges) =>
+  merges.flatMap((name) => {
+    const { r0, c0, r1, c1 } = rangeOf(name);
+    const span = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
+    return [
+      ...span(r0, r1).flatMap((r) => [...(c0 > 0 ? [[`${name} left at row ${r + 1}`, "x", c0, "before", r]] : []), [`${name} right at row ${r + 1}`, "x", c1, "after", r]]),
+      ...span(c0, c1).flatMap((c) => [...(r0 > 0 ? [[`${name} top at column ${c + 1}`, "y", r0, "before", c]] : []), [`${name} bottom at column ${c + 1}`, "y", r1, "after", c]]),
+    ];
+  });
+/** Every side of each plain merge that is a gridline: where an outlined one's border lies on it, it is that border. */
+const gridlineSides = ({ plain, merges }) => {
+  const line = ([, axis, i, side, at]) => `${axis}${side === "before" ? i : i + 1}:${at}`;
+  const black = new Set(outlineSides(merges).map(line));
+  return outlineSides(plain).filter((s) => !black.has(line(s)));
+};
+/** The lines of the table past the filled panes: its own top under the header, its own left beside the first columns. */
+const FILLED_SIDES = [...[2, 3, 4, 5].map((c) => [`top of ${String.fromCharCode(65 + c)}4`, "y", 3, "before", c]), ...[3, 4, 5, 6, 7, 8].map((r) => [`left of C${r + 1}`, "x", 2, "before", r])];
+
+/** A formula typed in a cell of the body, its references in the panes and out of them: each outlined on all four sides. */
+async function refOutlines(p, z) {
+  const REFS = [["B1", "0:1", [58, 109, 184]], ["C1", "0:2", [180, 83, 42]], ["A5", "4:0", [91, 127, 58]], ["C5", "4:2", [122, 79, 163]]];
+  await scrollGrid(p, 0, 0);
+  const cell = `${EXPANDED} .dlv-grid td[data-cell="7:2"]`;
+  const [x, y] = await p.run(`(() => { const b = document.querySelector(${J(cell)}).getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]; })()`);
+  await p.page.mouse.click(x, y);
+  await p.until(`document.querySelector(${J(cell)}).getAttribute('aria-selected') === 'true'`, 5000);
+  await p.page.keyboard.type(`=${REFS.map(([a]) => a).join("+")}`);
+  await p.until(`document.querySelector(${J(`${cell} input.dlv-cell-input`)})?.value.endsWith("C5")`, 5000);
+  await p.run(`new Promise((d) => requestAnimationFrame(() => requestAnimationFrame(d)))`);
+  await scrollGrid(p, 0, 0);
+  const { port } = await p.run(HEADS);
+  const pic = await gridPicture(p, port);
+  const bad = [];
+  for (const [name, key, ink] of REFS) {
+    const b = await p.run(`(() => { const b = document.querySelector(${J(`${EXPANDED} .dlv-grid td[data-cell="${key}"]`)}).getBoundingClientRect(); return { l: b.left, t: b.top, r: b.right, b: b.bottom }; })()`);
+    const over = 3 * z;
+    for (const [side, axis, across, a, c] of [["left", "x", b.t + over, b.l - 1, b.l + 4 * z], ["right", "x", b.t + over, b.r - 4 * z, b.r + 1], ["top", "y", b.l + over, b.t - 1, b.t + 4 * z], ["bottom", "y", b.l + over, b.b - 4 * z, b.b + 1]])
+      if (axis === "x" ? c > port.right && side === "right" : c > port.bottom) continue;
+      else if (!pic.along(axis, across, a, c).some(([, q]) => apart(q, ink) <= 40)) bad.push(`${name} ${side}`);
+    // Whole at its last corner too, where the panes' rule runs on past the cell: its foot no shorter than its side is far
+    // (at 90% WebKit rounds the foot a px past it, on every cell).
+    const [side, foot] = [b.t + over, b.b - 2 * z].map((across) => pic.along("x", across, b.r - 4 * z, b.r + 1).filter(([, q]) => apart(q, ink) <= 40).at(-1)?.[0]);
+    if (b.r + 1 <= port.right && !(foot >= side)) bad.push(`${name} corner (its foot ends at ${foot}, its side at ${side})`);
+  }
+  await p.page.keyboard.press("Escape");
+  await p.until(`!document.querySelector(${J(`${cell} input.dlv-cell-input`)})`, 5000);
+  return bad;
+}
+
+/** The last frozen row hidden by the sheet's filter: the panes end on the row before it, with the same rule and no more. */
+async function filteredEdge(p) {
+  const edge = async () => {
+    const h = await p.run(HEADS);
+    const pic = await gridPicture(p, h.port);
+    const last = h.rows.filter((r) => r.i < 3).at(-1);
+    // In the row's head, a frozen column (B) and past the panes (C, and D under its merge).
+    const at = [h.corner.left + 2.5, ...[1, 2, 3].map((i) => h.cols.find((c) => c.i === i)).filter((c) => c && c.b < h.port.right).map((c) => c.a + 2.5)];
+    return { last: last.i, across: at.map((x) => pic.along("y", x, last.b - 8, last.b + 8).map(([, c]) => c)) };
+  };
+  await scrollGrid(p, 0, 0);
+  const before = await edge();
+  const pop = `[...document.querySelectorAll('.dlv-filter-pop')].find((e) => e.getClientRects().length > 0)`;
+  await p.run(`(document.querySelectorAll(${J(`${EXPANDED} .dlv-filter-btn`)})[4].click(), true)`);
+  await p.until(`!!(${pop})?.querySelector('.dlv-filter-item')`, 8000);
+  await sleep(400);
+  await p.run(`([...(${pop}).querySelectorAll('.dlv-filter-item')].find((e) => e.textContent.trim() === 'Draft').querySelector('input').click(), true)`);
+  await p.run(`([...(${pop}).querySelectorAll('.dlv-filter-actions button')].find((e) => e.textContent.trim() === 'Apply').click(), true)`);
+  await p.until(`!document.querySelector(${J(`${EXPANDED} .dlv-grid tr[data-r="2"]`)})`, 8000);
+  await p.run(STILL);
+  await sleep(300);
+  await scrollGrid(p, 0, 0);
+  const after = await edge();
+  if (before.last !== 2 || after.last !== 1) return [`the filter hid the wrong row (${before.last}, ${after.last})`];
+  return after.across.flatMap((px, i) => (px.filter((c, j) => apart(c, before.across[i][j]) > 12).length ? [`${["row head", "B", "C", "D"][i]}: ${px.map((c) => c[0].toString(16)).join(" ")}, was ${before.across[i].map((c) => c[0].toString(16)).join(" ")}`] : []));
+}
+
+/** The workbooks `lineSteps` reads, all or those of `--books`. */
+const BOOKS = arg("books", ["frozen", "merged", "bordered", "rows-only", "cols-only", ...Object.keys(OUTLINED), "plain-merges", ...Object.keys(BESIDE), "filled"].join(",")).split(",").filter(Boolean);
+/** The panes' lines, merges, references and filter (`--mode freeze`), at each density of `--dprs` and each zoom. */
+async function lineSteps(browser, view, demo, engine, report) {
+  const steps = {};
+  const note = (name, read, bad) => {
+    steps[name] = [`read=${read}`, `differ=${bad.length}`, ...bad.slice(0, 8)];
+    if (bad.length || !read) report.freezeFailed = (report.freezeFailed ?? 0) + 1;
+  };
+  const holds = async (name, ...how) => {
+    const { bad, soft } = await panesHold(...how);
+    note(name, 1, bad);
+    if (soft.length) steps[name].push(`soft=${soft.join("; ")}`);
+  };
+  const ready = async (p, which) => {
+    await openExpanded(p, demo, "dark", which);
+    await p.until(`[...document.querySelectorAll(${J(`${EXPANDED} .dlv-grid-wrap style`)})].some((s) => /position:sticky;(top|left):/.test(s.textContent))`, 15_000);
+  };
+  const zooms = arg("zooms", "100,75,90,125,150").split(",").map(Number);
+  for (const dsf of arg("dprs", "1,2,3").split(",").map(Number)) {
+    for (const book of BOOKS) {
+      const p = await openPage(browser, { ...view, dsf });
+      const name = (what) => `${dsf}x-${what}`;
+      try {
+        await ready(p, demo.file[book]);
+        for (const pct of zooms) {
+          const z = pct / 100;
+          if (pct !== zooms[0] || pct !== 100) await zoomTo(p, pct);
+          if (book === "frozen") note(name(`${pct}-refs`), 16, await refOutlines(p, z));
+          const plain = await p.page.addStyleTag({ content: PLAIN });
+          const alone = { "rows-only": { rows: 1, cols: 0 }, "cols-only": { rows: 0, cols: 1 } }[book];
+          if (alone) {
+            for (const [x, y] of [[0, 0], [97, 131], [40.5, 505]]) {
+              await scrollGrid(p, x, y);
+              const { bad, read } = await missingLines(p, alone, z);
+              note(name(`${pct}-${book}-lines-at-${x},${y}`), read, bad);
+            }
+            note(name(`${pct}-${book}-still-lines`), 1, await stillLines(p, alone, z));
+            await holds(name(`${pct}-${book}-panes-hold`), p, alone, z, engine);
+          }
+          if (OUTLINED[book]) {
+            const { bad, read } = await edgesDrawn(p, z, outlineSides(OUTLINED[book].merges));
+            note(name(`${pct}-${book}`), read, bad);
+          }
+          if (book === "plain-merges") {
+            const { bad, read } = await edgesDrawn(p, z, outlineSides(PLAIN_MERGES.merges), isGridline);
+            note(name(`${pct}-${book}`), read, bad);
+          }
+          const beside = BESIDE[book];
+          if (beside) {
+            const black = await edgesDrawn(p, z, outlineSides(beside.merges));
+            note(name(`${pct}-${book}`), black.read, black.bad);
+            // At rest, and those inside the panes with the grid scrolled under them, the merges that go with it left out: and
+            // the line between a title and one of those, which it draws and takes along where the title leaves its side clear.
+            const goes = ([, axis, i, side, at]) => axis === "y" && side === "after" && beside.plain.map(rangeOf).some((m) => m.r0 === i + 1 && m.r0 < beside.rows && m.r1 >= beside.rows && at >= m.c0 && at <= m.c1);
+            const inside = (way, n, last) => gridlineSides({ ...beside, plain: beside.plain.filter((m) => rangeOf(m)[last] < n) }).filter(([, axis, i, side]) => axis === way && i + (side === "before" ? 0 : 1) < n);
+            for (const [x, y, on] of [[0, 0, gridlineSides(beside)], [75, 0, inside("x", beside.cols, "c1")], [0, 60, inside("y", beside.rows, "r1").filter((s) => !goes(s))]]) {
+              if (!on.length) continue;
+              const { bad, read } = await edgesDrawn(p, z, on, isGridline, [x, y]);
+              note(name(`${pct}-${book}-gridlines-at-${x},${y}`), read, bad);
+            }
+          }
+          const held = OUTLINED[book] ?? (book === "plain-merges" ? PLAIN_MERGES : beside);
+          if (held) {
+            const all = [...held.merges, ...(held.plain ?? [])];
+            for (const aside of [0, 60]) await holds(name(`${pct}-${book}-panes-hold${aside ? "-aside" : ""}`), p, held, z, engine, all, aside, [13, 40.5, 75, 131]);
+            if (book === "beside-title") {
+              const { bad, read } = await titleStands(p);
+              note(name(`${pct}-${book}-stands`), read, bad);
+            }
+            // Then with the merge down the last frozen column scrolled out of the frozen rows, its place the column's own.
+            if (held.merges.includes("B2:B6") && held.cols === 2 && held.rows) {
+              await holds(name(`${pct}-${book}-panes-hold-gone`), p, held, z, engine, all, 200, [40.5, 75, 131]);
+              note(name(`${pct}-${book}-scrolled-out`), 1, await scrolledOut(p, held, z));
+            }
+          }
+          if (book === "filled")
+            for (const lines of [true, false]) {
+              await gridlines(p, lines);
+              const { bad, read } = await edgesDrawn(p, z, FILLED_SIDES);
+              note(name(`${pct}-filled${lines ? "" : "-nogrid"}`), read, bad);
+              if (!lines) await gridlines(p, true);
+            }
+          if (alone || held || book === "filled") {
+            await plain.evaluate((e) => e.remove());
+            continue;
+          }
+          if (book === "bordered") {
+            await scrollGrid(p, 0, 0);
+            const { bad, read } = await blackLines(p, z);
+            note(name(`${pct}-borders`), read, bad);
+            await plain.evaluate((e) => e.remove());
+            continue;
+          }
+          // At rest, scrolled both ways, and by an odd distance.
+          for (const [x, y] of book === "frozen" ? [[0, 0], [97, 131], [40.5, 505]] : [[0, 0], [0, 88]]) {
+            await scrollGrid(p, x, y);
+            const { bad, read } = book === "frozen" ? await missingLines(p, { rows: 2, cols: 2 }, z) : await mergeEdges(p, z);
+            note(name(`${pct}-${book === "frozen" ? "lines" : "edges"}-at-${x},${y}`), read, bad);
+            const rule = await wholeRule(p, book === "frozen" ? { rows: 2, cols: 2 } : { rows: 3, cols: 2 }, z);
+            note(name(`${pct}-${book}-rule-at-${x},${y}`), rule.read, rule.bad);
+          }
+          if (book === "frozen") note(name(`${pct}-still-lines`), 1, await stillLines(p, { rows: 2, cols: 2 }, z));
+          if (book === "merged") {
+            const { bad, soft } = await mergedAcross(p, z, engine);
+            note(name(`${pct}-merged-across`), 1, bad);
+            if (soft.length) steps[name(`${pct}-merged-across`)].push(`soft=${soft.join("; ")}`);
+          }
+          await plain.evaluate((e) => e.remove());
+        }
+        if (book === "merged") {
+          await zoomTo(p, 100);
+          const plain = await p.page.addStyleTag({ content: PLAIN });
+          note(name("filtered"), 1, await filteredEdge(p));
+          await plain.evaluate((e) => e.remove());
+        }
+        if (p.errors.length) throw new Error(p.errors[0]);
+      } catch (e) {
+        steps[name(`${book}-error`)] = [String(e?.message ?? e).slice(0, 300)];
+        report.freezeFailed = (report.freezeFailed ?? 0) + 1;
+      } finally {
+        await p.ctx.close();
+      }
+    }
+  }
+  if (SHOTS)
+    for (const scheme of ["dark", "light"]) {
+      for (const book of ["outlined-both", "outlined-cols", "outlined-tall", ...Object.keys(BESIDE), "rows-only", "cols-only", "filled"].filter((b) => BOOKS.includes(b))) {
+        const p = await openPage(browser, view, scheme);
+        try {
+          await openExpanded(p, demo, scheme, demo.file[book]);
+          if (book === "filled") await gridlines(p, false);
+          for (const [at, x, y] of [["rest", 0, 0], ...(book === "outlined-cols" || book === "filled" ? [] : [["scrolled", 75, 60]])]) {
+            await scrollGrid(p, x, y);
+            await p.page.screenshot({ path: join(resolve(SHOTS), `${engine}-${view.id}-${scheme}-${book}-${at}-${LABEL}.png`) });
+          }
+        } finally {
+          await p.ctx.close();
+        }
+      }
+      if (!BOOKS.includes("merged")) continue;
+      const p = await openPage(browser, view, scheme);
+      try {
+        await openExpanded(p, demo, scheme, demo.file.merged);
+        for (const pct of [100, 75, 150]) {
+          if (pct !== 100) await zoomTo(p, pct);
+          await scrollGrid(p, 75, 0);
+          await p.page.screenshot({ path: join(resolve(SHOTS), `${engine}-${view.id}-${scheme}-merged-across-${pct}-${LABEL}.png`) });
+        }
+      } finally {
+        await p.ctx.close();
+      }
+    }
+  report.dom.push({ label: LABEL, engine, view: `${view.id}/lines`, steps });
+  for (const [name, words] of Object.entries(steps)) console.log(`${LABEL} ${engine} ${view.id} FREEZE ${name} ${words.join(" | ")}`);
 }
 
 async function diag(browser, view, demo, engine, report) {
@@ -1148,6 +2102,10 @@ async function main() {
             await domSteps(browser, view, demo, engine, report);
             if (arg("reveal", "1") !== "0") await revealSteps(browser, view, demo, engine, report);
           } else if (MODE === "reveal") await revealSteps(browser, view, demo, engine, report);
+          else if (MODE === "freeze") {
+            if (arg("panes", "1") !== "0") await freezeSteps(browser, view, demo, engine, report);
+            await lineSteps(browser, view, demo, engine, report);
+          }
           else if (MODE === "shots") await shotSteps(browser, view, demo, engine, report);
           else await bench(browser, view, demo, engine, report);
           writeFileSync(OUT, J(report, null, 1));
@@ -1164,7 +2122,7 @@ async function main() {
     console.log("\n" + report.table + "\n");
   }
   writeFileSync(OUT, J(report, null, 1));
-  const bad = MODE === "shots" ? !!report.shotsFailed : MODE === "diag" ? report.diag.some((s) => s.error) : MODE === "dom" || MODE === "reveal" ? report.dom.some((s) => s.steps.error) || (STRICT_REVEAL && !!report.revealMissed) : report.bench.some((s) => s.error);
+  const bad = MODE === "shots" ? !!report.shotsFailed : MODE === "freeze" ? !!report.freezeFailed : MODE === "diag" ? report.diag.some((s) => s.error) : MODE === "dom" || MODE === "reveal" ? report.dom.some((s) => s.steps.error) || (STRICT_REVEAL && !!report.revealMissed) : report.bench.some((s) => s.error);
   return bad ? 1 : 0;
 }
 

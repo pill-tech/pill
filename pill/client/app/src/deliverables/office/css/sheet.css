@@ -41,6 +41,9 @@
    the cell's own vertical alignment sets), in their type, side and direction. White paper and dark ink whatever the
    cell's own fill and colour (its fill is an inline style). */
 .dlv-grid td.is-editing{overflow:visible;outline:2px solid #3A6DB8;outline-offset:-2px;background:#FFFFFF !important;cursor:text}
+/* On a sheet with frozen panes the open cell leaves out the piece it lays over its corner where two lines meet
+   (`freezeCss`): under the editor's clear ground it showed as a grey dot. */
+.dlv-grid td.is-editing{--_on:none}
 .dlv-grid td.is-editing>.dlv-cell-v{visibility:hidden}
 .dlv-cell-input{position:absolute;inset-inline:0;box-sizing:border-box;width:100%;min-width:0;height:1lh;margin:0;padding-block:0;padding-left:inherit;padding-right:inherit;border:0;outline:0;background:transparent;color:#121311;font:inherit;letter-spacing:inherit;text-align:inherit;text-decoration:inherit}
 /* A cell with nothing in it holds no line: the editor's stands where one would, up from the foot unless aligned. A
@@ -51,6 +54,10 @@
 /* A noted cell keeps its marker's corner (and its column its width) while its marker steps aside: that room is typed in. */
 .dlv-grid td.has-note:not(.is-num,[style*="text-align:center"],[style*="text-align: center"])>.dlv-cell-input{padding-inline-end:6px}
 .dlv-grid td.has-note.is-num>.dlv-cell-input{padding-left:6px}
+/* The line a cell or a head draws where it meets the next, on a sheet with frozen panes (SpreadsheetEditor.tsx
+   `freezeCss`): the grid's own gridlines (deliverables.css), or the paper where View › Gridlines is off; the heads'. */
+.dlv-office-sheet .dlv-grid{--sheet-seam:#E4E4DE;--sheet-seam-head:#D6D6CF}
+.dlv-office-sheet .dlv-grid.is-nogrid{--sheet-seam:var(--dlv-paper)}
 /* A sheet's name being typed: its tab, as it stood, the field over its words. The words typed are drawn unseen under the
    field, so the tab is as wide as they are and the foot never changes height. */
 .dlv-sheet-foot .dlv-tab.dlv-tab-edit{position:relative;background-color:var(--dlv-on);color:var(--u-text);font:var(--u-t-name);cursor:text}

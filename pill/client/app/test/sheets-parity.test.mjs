@@ -748,14 +748,41 @@ describe("Iter 2C · the editor's source and stylesheet", () => {
   });
 
   test("frozen panes stick at their measured offsets, a rule where they meet; the toolbar's new tools", () => {
-    assert.match(src, /setFreezeAt\(freezeOffsets\(f, head,/);
+    assert.match(src, /setFreezeAt\(\{\s*\.\.\.freezeOffsets\(f, head,/);
     assert.match(src, /position:sticky;top:\$\{y\}px/);
     assert.match(src, /position:sticky;left:\$\{x\}px/);
-    assert.match(src, /box-shadow:inset 0 -2px 0 var\(--sheet-freeze\)/);
+    assert.match(src, /const rule = "linear-gradient\(var\(--sheet-freeze\),var\(--sheet-freeze\)\)";/);
+    assert.match(src, /background-image:var\(--_x,none\),var\(--_y,none\),none;background-position:100% 0,0 100%,0 0;background-size:\$\{deep\}px 100%,100% \$\{deep\}px,auto;background-repeat:no-repeat;background-origin:border-box/);
+    // The rule is one line, not a stitch a cell: it runs on over the line each cell ends on, under that cell's outline and
+    // the file's borders, down the last frozen column, along the last frozen row, by the cell on both and by the merges
+    // that end on either.
+    assert.match(src, /\$\{cells\}\{overflow:visible\}\$\{cells\}:not\(\[data-clip\]\)::after\{content:"";position:absolute;z-index:-1;display:var\(--_on,block\);/);
+    assert.equal(src.match(/out \+= onward\(/g)?.length, 4);
+    // Each line is a cell's own, in its own box (itm_01MAFXBAX1QYATACXENWGC5BV2, Review 1 P1-2): collapsed, the table's
+    // lines stay behind as its cells stick, and one drawn past a cell's box is lost at some zooms.
+    assert.match(src, /\$\{at\}\{isolation:isolate;border-collapse:separate;border-spacing:0\}\$\{at\} :is\(th,td\)\{border-width:0 1px 1px 0\}/);
     // Iter 3B (Iter 2C R3): one rule a merge, from freezeMergeRules (the panes' merges as freezeMerges reads them).
-    assert.match(src, /for \(const \[key, rule\] of freezeMergeRules\(liveMerges\(\), \{ rows: tops\.length, cols: lefts\.length \}\)\)/, "merges against the panes (Review 1 P2-3)");
-    assert.match(src, /\$\{rule\.top && rule\.left \? "position:relative;" : ""\}\$\{rule\.top \? "top:auto;" : ""\}\$\{rule\.left \? "left:auto;" : ""\}box-shadow:\$\{rule\.shadow\}/);
-    assert.match(src, /\$\{at\} thead th\.dlv-corner\{z-index:8\}/, "the corner over every sticking head (Review 1 P2-6)");
+    assert.match(src, /of freezeMergeRules\(merges, \{ rows: lastRow \+ 1, cols: lefts\.length \}\)\)/, "merges against the panes (Review 1 P2-3), to the last row a filter leaves drawn");
+    // Where a frozen row and column meet: the cell's own rule names its row too, as the row's (`tr[data-r]>td`) does, or
+    // it weighs less and never applies. Those cells are over every other cell, a merge of any height too (P1-1).
+    assert.match(src, /\$\{at\} tr\[data-r="\$\{r\}"\]>td\[data-cell="\$\{r\}:\$\{c\}"\]\{z-index:\$\{Z\.both\}\}/);
+    // A merge in the frozen columns that runs down out of the frozen rows is over the frozen rows' cells, which scroll
+    // across under it (Review 3 P2-2).
+    assert.match(src, /const level = \(m: Sel\) => \(m\.c1 <= lastCol \? \(m\.r1 <= lastRow \? Z\.both : raised\(m\.c0, m\.c1\) \? Z\.down : Z\.col\) : m\.r1 <= lastRow \? \(titled\(m\.r0, m\.r1\) \? Z\.title : Z\.row\) : 0\);/);
+    const z = [...(/const Z = \{([^}]*)\}/.exec(src)?.[1] ?? "").matchAll(/(\w+): (\d+)/g)].map(([, k, n]) => [k, Number(n)]);
+    assert.deepEqual(z.map(([k]) => k), ["col", "row", "down", "title", "both", "rowHead", "frozenRowHead", "colHead", "frozenColHead", "corner"]);
+    assert.ok(z.every(([, n], i) => n > (z[i - 1]?.[1] ?? 3) && n < 20), "each over the one before it, over a scrolled cell's fill handle (3), under a function's hint (20)");
+    // The cells before a merge leave its own left border in sight in every row they are over it (Review 2 P2-1): each row
+    // it spans where they are frozen columns' cells, the frozen rows elsewhere. With Gridlines off a filled one's fill
+    // ends there too (Review 2 M1).
+    assert.match(src, /if \(own\["--cb-l"\] && c0 > 0\) for \(let r = r0; r <= Math\.min\(m\.r1, c0 <= lastCol \? extent\(\)\.rows - 1 : lastRow\); r\+\+\) if \(!off\.has\(r\)\) clear\(r, c0 - 1, "right", m\);/);
+    // A merge leaves its side clear only where it would cover that border (Review 3 P2-1: the line went from the whole side).
+    assert.match(src, /if \(by && \(n\.r0 !== n\.r1 \|\| n\.c0 !== n\.c1\) && !over\(n, by\)\) return;/);
+    assert.match(src, /\.is-nogrid tr\[data-r="\$\{r\}"\]>td\[data-cell="\$\{r\}:\$\{c\}"\]\[data-cell\]\{background-clip:padding-box;/);
+    // The line's width is read with the padding as a browser lays it out (cut to 1/64px), or it is short at 90%.
+    assert.match(src, /const pad = \(px: number\) => Math\.floor\(px \* z \* 64 \+ 1e-6\) \/ 64;/);
+    // A formula's references are drawn with the panes' rule, never in its place or under it (P2-1).
+    assert.match(src, /\{--_on:none;--_ref:\$\{l\.join\(","\)\};box-shadow:var\(--_ref\),var\(--_lx,0 0 transparent\),var\(--_ly,0 0 transparent\)\}/);
     assert.match(css, /\.dlv-office-sheet \.dlv-grid td\{line-height:max\(18px,1\.3em\)\}/, "a larger font is never clipped");
     assert.match(css, /\.dlv-office-sheet\{--sheet-freeze:#A9AFA6;--sheet-accent:/);
     assert.match(css, /\.dlv-office-sheet \.dlv-grid td\[style\*="--cb-"\]::before\{content:"";position:absolute;inset:-1px;[^}]*border-top:var\(--cb-t,0 none\)/);
