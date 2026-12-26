@@ -140,7 +140,7 @@ html[data-u-at="phone"] .us-row.us-pick:has(select:focus-visible),
   :is(.atabs,.rbk-tabs) [data-slot="tabs-tab"]:focus-visible,
   :is(.us-step,.u-search,.fld,.srch,.um-secret-box,.iac-field) button:focus-visible,
   :is(.sh,.col,.thh,.u-bar-tools) :is(button,a):focus-visible,
-  .pgh>.ib:focus-visible,
+  :is(.pgh,.amh)>.ib:focus-visible,
   .bd .app.r27>.rail>button:focus-visible,
   /* A choice in a track, and the older kind's face: outside, it ran over the track's own line and into the next. */
   .u-seg>button:focus-visible,
