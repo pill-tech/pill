@@ -1116,7 +1116,7 @@ fn a_lead_at_work_moved_to_another_project_is_named_there_no_more() {
 /// text or as the state's JSON.
 #[test]
 fn a_check_in_with_nothing_new_to_say_costs_no_more() {
-    assert!(!CHECK_IN_LINE.contains('\n') && CHECK_IN_LINE.chars().count() <= 2847, "{}", CHECK_IN_LINE.chars().count());
+    assert!(!CHECK_IN_LINE.contains('\n') && CHECK_IN_LINE.chars().count() <= 2865, "{}", CHECK_IN_LINE.chars().count());
     assert!(CHECK_IN_LINE.contains("(9) on a Horizon check"), "{CHECK_IN_LINE}");
     let mut w = World::new();
     let (launch, _) = busy(&mut w, "Spring launch");

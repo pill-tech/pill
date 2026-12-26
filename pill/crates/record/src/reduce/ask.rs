@@ -1788,6 +1788,7 @@ fn merge_into(ctx: &mut Ctx, mut into: Ask, new: Ask) -> R<Output> {
     if into.merged.is_empty() {
         let (thread, item, at) = (into.thread.clone(), into.item.clone(), into.raised.at);
         let context = into.brief.context.clone();
+        let by_thread = matches!(into.raised.by, Actor::Thread { .. });
         into.merged = into
             .parts
             .iter()
@@ -1797,6 +1798,7 @@ fn merge_into(ctx: &mut Ctx, mut into: Ask, new: Ask) -> R<Output> {
                 item: item.clone(),
                 at,
                 context: context.clone(),
+                by_thread,
             })
             .collect();
     }
@@ -1813,6 +1815,7 @@ fn merge_into(ctx: &mut Ctx, mut into: Ask, new: Ask) -> R<Output> {
             item: new.item.clone(),
             at: ctx.now,
             context: new.brief.context.clone(),
+            by_thread: matches!(new.raised.by, Actor::Thread { .. }),
         });
         added.push(part.id.clone());
         into.parts.push(part);
@@ -2723,7 +2726,7 @@ fn role_edit(ctx: &Ctx, name: &Option<String>, model: &Option<RoleModel>, clear_
 pub(crate) fn split(ctx: &mut Ctx, a: &AskSplit) -> R<Output> {
     not_a_views(ctx, "ask.split")?;
     let mut ask: Ask = ctx.need(a.ask.as_str())?;
-    members_or_assistants(ctx, "ask.split", Some(&ask))?;
+    let member = members_or_assistants(ctx, "ask.split", Some(&ask))?;
     if ask.state != AskState::Open {
         return conflict("the ask is answered or withdrawn");
     }
@@ -2791,6 +2794,21 @@ pub(crate) fn split(ctx: &mut Ctx, a: &AskSplit) -> R<Output> {
         let context = if merged.context.trim().is_empty() { ask.brief.context.clone() } else { merged.context.clone() };
         part.id = "p1".into();
         let id: AskId = ctx.id();
+        // Raised now, but a thread's draft is still that thread's ask, not
+        // the splitter's, so its asker and its Hive may still change it
+        // (`update`) and a check-in names it to refresh
+        // (`check_in::asks_to_refresh`). By the thread it is for: one that
+        // raised it in that thread's name is no draft's thread, so the merge
+        // kept none (`merge_target`). Any other draft (the member's, a
+        // View's, one merged before this was kept) is the member's who split
+        // it, or whom the owner's assistant split it for: never the
+        // assistant thread's, which would make it an agent's to change. Who
+        // split it is said by the events' actor.
+        let by = match (merged.by_thread, &merged.thread) {
+            (true, Some(thread)) => Actor::Thread { thread: thread.clone() },
+            _ => Actor::Member { member: member.clone() },
+        };
+        let raised = Stamp { by, at: ctx.now };
         let mut own = Ask {
             // Where the ask's words came from, its drafts' are said to have
             // come from too: none is told apart.
@@ -2810,7 +2828,7 @@ pub(crate) fn split(ctx: &mut Ctx, a: &AskSplit) -> R<Output> {
             state: AskState::Open,
             parts: vec![part],
             together: false,
-            raised: ctx.stamp(),
+            raised,
             withdrawn: None,
             held: None,
             surfaced_at: None,

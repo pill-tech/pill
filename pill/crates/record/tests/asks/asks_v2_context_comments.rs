@@ -398,8 +398,9 @@ fn merged_drafts_keep_each_ones_context_and_a_split_gives_it_back() {
     assert_eq!(w.ask(&first).brief.context, date, "the first draft alone again, with its own context");
 
     // A merge kept before contexts were reads with none, and is written as it was.
-    let raw: serde_json::Value = serde_json::to_value(MergedDraft { part: "p1".into(), thread: None, item: None, at: 1, context: String::new() }).unwrap();
-    assert!(raw.get("context").is_none(), "an empty context is not written");
+    let raw: serde_json::Value = serde_json::to_value(MergedDraft { part: "p1".into(), thread: None, item: None, at: 1, context: String::new(), by_thread: false }).unwrap();
+    assert!(raw.get("context").is_none() && raw.get("by_thread").is_none(), "an empty context is not written, nor who raised it when not kept");
     let read: MergedDraft = serde_json::from_value(serde_json::json!({ "part": "p1", "at": 1 })).unwrap();
     assert_eq!(read.context, "");
+    assert!(!read.by_thread);
 }

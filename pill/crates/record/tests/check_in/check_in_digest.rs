@@ -2303,3 +2303,159 @@ fn an_ask_the_projects_hive_may_not_change_is_never_due_a_refresh() {
     let named = to_refresh(&w, &project);
     assert!(named.len() == 2 && named.contains(&ours) && named.contains(&proposed), "{named:?}: {text}");
 }
+
+/// `ask`'s title changed (`ask.update`).
+fn retitle(ask: &AskId, title: &str) -> Command {
+    Command::AskUpdate(AskUpdate { retention_sources: Default::default(), kept_media: Vec::new(), ask: ask.clone(), reason: "The facts moved.".into(), title: Some(title.into()), brief: None, blocks: None, add_parts: Vec::new(), replace_parts: Vec::new(), remove_parts: Vec::new() })
+}
+
+fn withdraw(ask: &AskId) -> Command {
+    Command::AskWithdraw(AskWithdraw { ask: ask.clone(), note: "No longer needed.".into(), kept_files: Vec::new(), note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), retention_sources: Default::default() })
+}
+
+/// A thread's draft split back out of a merged `To send` ask is that
+/// thread's ask still, whoever split it: due a refresh 12 hours after the
+/// split, and changed by its thread or its project's Hive. So is one another
+/// thread raised in its name. The member's own, raised for the very same
+/// thread, stays the member's: never named, never an agent's to change.
+#[test]
+fn a_threads_draft_split_out_is_due_a_refresh_and_the_members_is_not() {
+    let mut w = World::new();
+    let (project, hive, ..) = launch(&mut w);
+    let press = w.role("press", |role| role.drafts_outward = true);
+    let writer = w.thread_in(&project, &press, "The announcement");
+    let billing = w.thread_in(&project, &press, "The invoice");
+    let mut helper = new_thread(Some(&project), "The receipt");
+    helper.role = Some(press.clone());
+    helper.parent = Some(ThreadParent { thread: billing.clone(), parent_as: ParentAs::Helper });
+    let helper: ThreadId = made(&w.ok(World::agent(&billing), Command::ThreadCreate(helper)));
+    let to_dana = || draft("Dana Reyes", None);
+
+    let first = raise_as(&mut w, World::agent(&writer), Some(&writer), None, "Tell Dana the date", to_dana());
+    w.pass(MINUTE);
+    let me = w.member();
+    for (actor, thread) in [(World::agent(&billing), &billing), (me.clone(), &billing), (World::agent(&billing), &helper)] {
+        assert_eq!(raise_as(&mut w, actor, Some(thread), None, "Write to Dana", to_dana()), first, "the premise: merged");
+    }
+    let merged = w.ask(&first).merged;
+    assert_eq!(merged.iter().map(|m| (m.thread.as_ref(), m.by_thread)).collect::<Vec<_>>(), [(Some(&writer), true), (Some(&billing), true), (Some(&billing), false), (Some(&helper), true)]);
+
+    w.pass(HOUR);
+    let split = w.ok(me.clone(), Command::AskSplit(AskSplit { ask: first.clone(), part: None }));
+    let Output::Split { asks } = &split.output else { panic!("{:?}", split.output) };
+    let [theirs, members, named_for] = &asks[..] else { panic!("{asks:?}") };
+    for (ask, by) in [(theirs, World::agent(&billing)), (members, me.clone()), (named_for, World::agent(&helper))] {
+        assert_eq!(w.ask(ask).raised, Stamp { by, at: w.now }, "raised as it was split out");
+        assert_eq!(w.ask(ask).project.as_ref(), Some(&project), "the premise: the project's");
+    }
+    let by_me = |kind| events_of(&split.events, kind).iter().all(|e| e.actor == me);
+    assert!(by_me(EventKind::AskSplit) && by_me(EventKind::AskRaised), "the history says who split it");
+
+    w.pass(ASK_REFRESH_AGE_MS - 1);
+    assert_eq!(to_refresh(&w, &project), std::slice::from_ref(&first), "last fresh as the last draft joined it");
+    w.now += 1;
+    let named = to_refresh(&w, &project);
+    assert!(named.len() == 3 && [&first, theirs, named_for].iter().all(|ask| named.contains(ask)), "{named:?}");
+
+    // What the digest names, its thread and Hive may change, and then it is fresh.
+    w.ok(World::agent(&billing), retitle(theirs, "Send Dana the March invoice"));
+    w.ok(World::agent(&hive), retitle(named_for, "Send Dana the March receipt"));
+    assert_eq!(to_refresh(&w, &project), [first]);
+    for agent in [&billing, &hive] {
+        assert!(matches!(w.refused(World::agent(agent), retitle(members, "Mine now")), Rejected::NotAllowed { .. }), "the member's own");
+    }
+}
+
+/// A draft the member raised first stays his when an agent's joins it, and
+/// the agent's is the agent's once split out: each by who raised it, not by
+/// who raised the ask they shared.
+#[test]
+fn an_agents_draft_split_from_the_members_ask_is_still_the_agents() {
+    let mut w = World::new();
+    let (project, ..) = launch(&mut w);
+    let press = w.role("press", |role| role.drafts_outward = true);
+    let writer = w.thread_in(&project, &press, "The announcement");
+    let me = w.member();
+    let first = raise_as(&mut w, me.clone(), Some(&writer), None, "Tell Dana the date", draft("Dana Reyes", None));
+    w.pass(MINUTE);
+    assert_eq!(raise_as(&mut w, World::agent(&writer), Some(&writer), None, "Tell Dana the hall", draft("Dana Reyes", None)), first, "the premise: merged");
+    assert_eq!(w.ask(&first).merged.iter().map(|m| m.by_thread).collect::<Vec<_>>(), [false, true]);
+    let split = w.ok(me.clone(), Command::AskSplit(AskSplit { ask: first.clone(), part: None }));
+    let Output::Split { asks } = &split.output else { panic!("{:?}", split.output) };
+    assert_eq!((w.ask(&first).raised.by, w.ask(&asks[0]).raised.by), (me, World::agent(&writer)));
+    w.pass(ASK_REFRESH_AGE_MS);
+    assert_eq!(to_refresh(&w, &project), asks[..]);
+}
+
+/// Split by the owner's assistant for him, each draft is whose it was all
+/// the same: the agent's is named to refresh and an agent's to change; the
+/// member's is his, never the assistant thread's, so it is neither. The
+/// history says the assistant split them.
+#[test]
+fn drafts_the_owners_assistant_splits_stay_the_agents_and_the_members() {
+    let mut w = World::new();
+    let (project, hive, ..) = launch(&mut w);
+    let assistant = owners_assistant(&mut w);
+    let press = w.role("press", |role| role.drafts_outward = true);
+    let writer = w.thread_in(&project, &press, "The announcement");
+    let billing = w.thread_in(&project, &press, "The invoice");
+    let me = w.member();
+    let to_dana = || draft("Dana Reyes", None);
+    let first = raise_as(&mut w, World::agent(&writer), Some(&writer), None, "Tell Dana the date", to_dana());
+    w.pass(MINUTE);
+    for actor in [World::agent(&billing), me.clone()] {
+        assert_eq!(raise_as(&mut w, actor, Some(&billing), None, "Write to Dana", to_dana()), first, "the premise: merged");
+    }
+    assert_eq!(w.ask(&first).merged.iter().map(|m| m.by_thread).collect::<Vec<_>>(), [true, true, false], "the premise");
+
+    let split = w.ok(World::agent(&assistant), Command::AskSplit(AskSplit { ask: first.clone(), part: None }));
+    let Output::Split { asks } = &split.output else { panic!("{:?}", split.output) };
+    let [agents, members] = &asks[..] else { panic!("{asks:?}") };
+    assert_eq!(w.ask(agents).raised, Stamp { by: World::agent(&billing), at: w.now });
+    assert_eq!(w.ask(members).raised, Stamp { by: me, at: w.now }, "the member's, never his assistant thread's");
+    for (kind, count) in [(EventKind::AskSplit, 1), (EventKind::AskRaised, 2)] {
+        let said = events_of(&split.events, kind);
+        assert!(said.len() == count && said.iter().all(|e| e.actor == World::agent(&assistant)), "the history says who split it: {said:?}");
+    }
+
+    w.pass(ASK_REFRESH_AGE_MS);
+    let named = to_refresh(&w, &project);
+    assert!(named.len() == 2 && named.contains(&first) && named.contains(agents), "{named:?}");
+    for agent in [&billing, &hive] {
+        assert!(matches!(w.refused(World::agent(agent), retitle(members, "Mine now")), Rejected::NotAllowed { .. }), "the member's own");
+        w.ok(World::agent(agent), retitle(agents, &format!("Send Dana the invoice, says {agent}")));
+    }
+    assert_eq!(to_refresh(&w, &project), [first]);
+}
+
+/// An ask to share a card, and one changed as often as an ask may be, are
+/// named to refresh all the same: `ask.update` refuses both, but Hive still
+/// leaves or withdraws them, so neither sits stale unseen.
+#[test]
+fn an_ask_past_changing_is_still_named_to_be_left_or_withdrawn() {
+    let mut w = World::new();
+    let (project, hive, ..) = launch(&mut w);
+    let mut share = PartKind::Choice.example();
+    share["id"] = pill_proto::cards::APPROVAL_PART.into();
+    let card = raise_as(&mut w, World::agent(&hive), Some(&hive), None, "Share the launch card?", share);
+    let worn = raise(&mut w, &hive, "May we print?");
+    for n in 0..ASK_UPDATES_MOST {
+        w.ok(World::agent(&hive), retitle(&worn, &format!("May we print {n} posters?")));
+    }
+    assert_eq!(w.ask(&worn).updates.len(), ASK_UPDATES_MOST, "the premise");
+    assert!(to_refresh(&w, &project).is_empty(), "fresh");
+
+    w.pass(ASK_REFRESH_AGE_MS);
+    let named = to_refresh(&w, &project);
+    assert!(named.len() == 2 && named.contains(&card) && named.contains(&worn), "{named:?}");
+    let refused = w.refused(World::agent(&hive), retitle(&card, "Share it now?"));
+    assert!(matches!(&refused, Rejected::NotAllowed { reason } if reason.contains("share a card")), "{refused:?}");
+    let refused = w.refused(World::agent(&hive), retitle(&worn, "Once more?"));
+    assert!(matches!(&refused, Rejected::Conflict { reason } if reason.contains("withdraw it and raise a new one")), "{refused:?}");
+    assert_eq!(to_refresh(&w, &project).len(), 2, "a change refused freshens nothing");
+
+    w.ok(World::agent(&hive), withdraw(&card));
+    assert_eq!(to_refresh(&w, &project), std::slice::from_ref(&worn));
+    w.ok(World::agent(&hive), withdraw(&worn));
+    assert!(to_refresh(&w, &project).is_empty());
+}
