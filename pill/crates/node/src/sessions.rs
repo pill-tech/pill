@@ -218,6 +218,7 @@ pub struct Sessions {
     shapes: RwLock<HashMap<String, SessionShape>>,
     /// Each source's last version, for the link.
     versions: Mutex<HashMap<String, u64>>,
+    /// What was last said of each source ([`Sessions::say`]).
     states: Mutex<HashMap<String, SourceStateFrame>>,
     running: Mutex<HashMap<String, tokio::task::JoinHandle<()>>>,
     /// The session read last, kept for its next page.
@@ -455,19 +456,20 @@ impl Sessions {
         self.versions.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().map(|(source, version)| (source.clone(), *version)).collect()
     }
 
-    /// How every source stands, to be said again after a reconnect.
-    pub fn states(&self) -> Vec<SourceStateFrame> {
-        self.states.lock().unwrap_or_else(std::sync::PoisonError::into_inner).values().cloned().collect()
-    }
-
-    fn say(&self, node: &Node, frame: SourceStateFrame) {
+    /// How a source stands now, said to the hub when it changed. Each word
+    /// of a source is later than the one before it, by the clock or by a
+    /// millisecond, so the hub never takes two for one. Handed to the link
+    /// under the lock, so the last one said is the one the link keeps.
+    fn say(&self, link: &crate::link::Link, mut frame: SourceStateFrame) {
         let mut states = self.states.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let same = states.get(&frame.source).is_some_and(|before| SourceStateFrame { at: frame.at, ..before.clone() } == frame);
-        states.insert(frame.source.clone(), frame.clone());
-        drop(states);
-        if !same {
-            node.link.send(NodeFrame::SourceState(frame));
+        if let Some(before) = states.get(&frame.source) {
+            if (SourceStateFrame { at: frame.at, ..before.clone() }) == frame {
+                return;
+            }
+            frame.at = frame.at.max(before.at.saturating_add(1));
         }
+        states.insert(frame.source.clone(), frame.clone());
+        link.source_state(frame);
     }
 
     fn counts(&self, source: &str) -> anyhow::Result<(u64, u64, u64, Option<String>, u64)> {
@@ -491,7 +493,7 @@ impl Sessions {
     fn state_now(&self, node: &Node, source: &str, state: SourceState, reason: Option<String>) {
         let (found, sessions, skipped, skipped_why, version) = self.counts(source).unwrap_or_default();
         let (unreadable, unreadable_why) = self.unreadable.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(source).cloned().unwrap_or_default();
-        self.say(node, SourceStateFrame { source: source.to_owned(), state, reason, found, sessions, skipped, skipped_why, unreadable, unreadable_why, version, at: now_ms() });
+        self.say(&node.link, SourceStateFrame { source: source.to_owned(), state, reason, found, sessions, skipped, skipped_why, unreadable, unreadable_why, version, at: now_ms() });
     }
 
     /// The folders of a source that could not be opened when it was walked.
@@ -1095,7 +1097,7 @@ impl Sessions {
         Ok(true)
     }
 
-    fn remove_source(&self, source: &str) -> anyhow::Result<()> {
+    fn remove_source(&self, link: &crate::link::Link, source: &str) -> anyhow::Result<()> {
         let mut db = self.db();
         let step = db.transaction()?;
         for table in ["files", "rows", "sources"] {
@@ -1104,7 +1106,9 @@ impl Sessions {
         step.commit()?;
         drop(db);
         self.versions.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(source);
-        self.states.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(source);
+        let mut states = self.states.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        states.remove(source);
+        link.forget_source_state(source);
         Ok(())
     }
 }
@@ -2010,7 +2014,7 @@ pub fn order(node: &Arc<Node>, order: SourceOrder) -> anyhow::Result<()> {
     anyhow::ensure!(!source.is_empty(), "a source names a folder");
     if order.remove {
         stop(node, &source);
-        node.sessions.remove_source(&source)?;
+        node.sessions.remove_source(&node.link, &source)?;
         return Ok(());
     }
     if let SourceFormat::Harness { harness } = &order.format {
@@ -2811,6 +2815,52 @@ mod tests {
         }
         assert_eq!(waiting_reason(root, true), waiting_reason_for("Pill Node", root, true), "a test runs in no app");
         assert_eq!(waiting_reason_for("Pill", root, false), "reading the folder /Users/me/.claude/projects waits on this machine");
+    }
+
+    /// Two words of a source within one millisecond (a small folder read
+    /// again) are told apart by when they were said; the same word again is
+    /// not sent; and one no longer read is said nothing of.
+    #[test]
+    fn each_word_of_a_source_is_later_than_the_last_and_none_outlives_it() {
+        let dir = std::env::temp_dir().join(format!("pill-source-words-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sessions = Sessions::open(&dir).unwrap();
+        let link = crate::link::Link::new();
+        let word = |source: &str, state: SourceState, at: i64| SourceStateFrame {
+            source: source.into(),
+            state,
+            reason: None,
+            found: 3,
+            sessions: 3,
+            skipped: 0,
+            skipped_why: None,
+            unreadable: 0,
+            unreadable_why: None,
+            version: 3,
+            at,
+        };
+        let sent = || link.take_source_states(false).into_iter().map(|frame| (frame.state, frame.at)).collect::<Vec<_>>();
+        sessions.say(&link, word("s", SourceState::Indexing, 100));
+        assert_eq!(sent(), [(SourceState::Indexing, 100)]);
+        sessions.say(&link, word("s", SourceState::Ready, 100));
+        assert_eq!(sent(), [(SourceState::Ready, 101)], "the same millisecond");
+        sessions.say(&link, word("s", SourceState::Indexing, 50));
+        assert_eq!(sent(), [(SourceState::Indexing, 102)], "the clock set back");
+        sessions.say(&link, word("s", SourceState::Ready, 200));
+        assert_eq!(sent(), [(SourceState::Ready, 200)]);
+        sessions.say(&link, word("s", SourceState::Ready, 300));
+        assert_eq!(sent(), [], "said already");
+        sessions.say(&link, word("s", SourceState::Indexing, 250));
+        assert_eq!(sent(), [(SourceState::Indexing, 250)], "after the last one sent, not the one that was not");
+        sessions.say(&link, word("other", SourceState::Ready, 100));
+        assert_eq!(sent(), [(SourceState::Ready, 100)], "each source by itself");
+
+        sessions.say(&link, word("s", SourceState::Indexing, 400));
+        sessions.remove_source(&link, "s").unwrap();
+        assert_eq!(sent(), [], "not sent once it is no longer read");
+        let again: Vec<String> = link.take_source_states(true).into_iter().map(|frame| frame.source).collect();
+        assert_eq!(again, ["other"], "nor on the next connection");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A source's folder macOS held is looked at again as soon as the held

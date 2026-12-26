@@ -6272,8 +6272,33 @@ impl Runner {
     }
 
     /// How a folder of past sessions stands, as its node says: into the
-    /// record's row of it.
-    pub(super) async fn on_source_state(&mut self, node: NodeId, frame: wire::SourceStateFrame) {
+    /// record's row of it, when that changes it. A word older than the last
+    /// one taken is passed over ([`SourceMark`]), and so is one of a
+    /// connection (`conn`) that is not the node's present one: the folder is
+    /// offline by then, or stands as the newer connection says.
+    pub(super) async fn on_source_state(&mut self, node: NodeId, conn: u64, frame: wire::SourceStateFrame) {
+        if self.up_on.get(&node) != Some(&conn) {
+            return;
+        }
+        let marked = (node.clone(), frame.source.clone());
+        let key = format!("{node}:{}", frame.source);
+        // A read that failed is not a row that is gone: the write below says
+        // which.
+        let row = match self.record.read_fast(move |store| store.find::<SessionSource>(&key)).await {
+            Ok(None) => {
+                self.source_marks.remove(&marked);
+                self.forget_source(&node, &frame.source, format!("unknown:{}", frame.at)).await;
+                return;
+            }
+            Ok(Some(row)) => Some(row),
+            Err(_) => None,
+        };
+        let mark = SourceMark::of(&frame);
+        let last = self.source_marks.get(&marked);
+        if last.is_some_and(|last| mark.before(last)) {
+            return;
+        }
+        let mark = mark.taken_after(last);
         let state = match frame.state {
             wire::SourceState::Indexing => SourceState::Indexing,
             wire::SourceState::Ready => SourceState::Ready,
@@ -6282,6 +6307,24 @@ impl Runner {
         };
         let sessions = frame.found.max(frame.sessions);
         let (ingested, unreadable) = self.ingested(&node, &frame.source).await;
+        let stands = |row: &SessionSource| {
+            row.state == state && (row.sessions, row.indexed, row.ingested, row.unreadable, row.unreadable_folders) == (sessions, frame.sessions, ingested, unreadable, frame.unreadable)
+        };
+        if row.as_ref().is_some_and(stands) {
+            self.source_marks.insert(marked, mark);
+            return;
+        }
+        // The state and the row's revision are in the id: one word is
+        // written once, two said in one millisecond are two, and one said
+        // again after the node was away is taken again.
+        let tag = match frame.state {
+            wire::SourceState::Indexing => "indexing",
+            wire::SourceState::Ready => "ready",
+            wire::SourceState::Offline => "offline",
+            wire::SourceState::Failed => "failed",
+        };
+        let rev = row.map_or_else(|| format!("unread-{}", self.clock.now()), |row| row.rev.to_string());
+        let id = format!("source-read:{node}:{}:{}:{}:{tag}:{rev}", frame.source, frame.version, frame.at);
         let read = Command::HubSourceRead(SourceRead {
             node: node.clone(),
             path: frame.source.clone(),
@@ -6292,9 +6335,15 @@ impl Runner {
             unreadable: Some(unreadable),
             unreadable_folders: Some(frame.unreadable),
         });
-        let id = format!("source-read:{node}:{}:{}:{}", frame.source, frame.version, frame.at);
-        if let Err(Rejected::NotFound { .. }) = self.record.hub(id, read).await {
-            self.forget_source(&node, &frame.source, format!("unknown:{}", frame.at)).await;
+        match self.record.hub(id, read).await {
+            Ok(_) => {
+                self.source_marks.insert(marked, mark);
+            }
+            Err(Rejected::NotFound { .. }) => {
+                self.source_marks.remove(&marked);
+                self.forget_source(&node, &frame.source, format!("unknown:{}", frame.at)).await;
+            }
+            Err(_) => {}
         }
     }
 

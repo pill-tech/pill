@@ -16,10 +16,11 @@
 //! - **loose** frames that say how things are now (a thread's state, a quiet
 //!   turn, what became of an order). They are held in memory and sent when
 //!   there is a connection. A thread's state, the context it has used, the
-//!   messages held for it and whether nobody asked for its last turn are
-//!   sent whole again after every reconnect, and so is every question to the
-//!   hub that is still waiting for its answer: a helper that wants to start,
-//!   a call of one of the hub's tools.
+//!   messages held for it, whether nobody asked for its last turn and how
+//!   each folder of past sessions stands are sent whole again after every
+//!   reconnect, and so is every question to the hub that is still waiting
+//!   for its answer: a helper that wants to start, a call of one of the
+//!   hub's tools.
 //! - **bulk** frames that answer a read ([`BulkLines`]): pieces of files,
 //!   pages of folders, past sessions and changes, matches of a search. They
 //!   wait in their own lane and go last, a bounded turn at a time, after
@@ -29,8 +30,9 @@
 //!   let go unsent.
 //!
 //! Each turn of the writer beats first when a heartbeat is due, then sends
-//! states, contexts, held messages, the gateway tunnel's frames and loose
-//! frames and flushes them, before any kept piece or bulk frame.
+//! states, contexts, held messages, how the folders of past sessions stand,
+//! the gateway tunnel's frames and loose frames and flushes them, before any
+//! kept piece or bulk frame.
 //!
 //! The same session runs over a connection the node accepted: a sandbox
 //! server (`pill-node sandbox-server`, [`serve_ws`]) is dialled by its hub.
@@ -56,7 +58,7 @@ use pill_proto::wire::{JobOutKind, JobStream};
 // the very queues this link drains (pill/tear-hosts, `node-link`).
 pub use pill_proto::link_queue::{BULK_INTERACTIVE_MAX, BULK_LIMIT, BULK_SMALL_BURST, BULK_SMALL_MAX, BULK_SMALL_TURN, BULK_TURN_BYTES, JOB_HELD, JOB_RATE, JOB_TURN, ROUTINE_CONTROL_HELD, ROUTINE_EVENTS_HELD, ROUTINE_RATE, ROUTINE_TURN};
 use pill_proto::link_queue::{BulkLines, BulkTaken, JobLines, RoutineLines};
-use pill_proto::wire::{ContextFrame, Heartbeat, HeldFrame, Hello, HubFrame, LiveState, NodeFrame, StateFrame, Welcome, WIRE_FEATURES, WIRE_MIN_VERSION, WIRE_VERSION};
+use pill_proto::wire::{ContextFrame, Heartbeat, HeldFrame, Hello, HubFrame, LiveState, NodeFrame, SourceStateFrame, StateFrame, Welcome, WIRE_FEATURES, WIRE_MIN_VERSION, WIRE_VERSION};
 use tokio::sync::{Notify, mpsc, watch};
 use tokio_tungstenite::tungstenite::Message;
 
@@ -1013,6 +1015,9 @@ pub struct Link {
     contexts: Mutex<(HashMap<ThreadId, ContextFrame>, HashSet<ThreadId>)>,
     /// The same for the messages held for each thread.
     helds: Mutex<(HashMap<ThreadId, HeldFrame>, HashSet<ThreadId>)>,
+    /// The same for how each folder of past sessions stands: never in
+    /// `loose`, where one said before could go after a later one.
+    source_states: Mutex<(HashMap<String, SourceStateFrame>, HashSet<String>)>,
     /// The threads whose last turn nobody asked for, and the ones not yet
     /// sent.
     connected: AtomicBool,
@@ -1115,6 +1120,7 @@ impl Link {
             terminals: Mutex::new(TerminalLane::default()),
             contexts: Mutex::new((HashMap::new(), HashSet::new())),
             helds: Mutex::new((HashMap::new(), HashSet::new())),
+            source_states: Mutex::new((HashMap::new(), HashSet::new())),
             connected: AtomicBool::new(false),
             connected_at: AtomicI64::new(0),
             hub_restarting: AtomicBool::new(false),
@@ -1319,14 +1325,15 @@ impl Link {
     }
 
     /// Whether anything that goes before kept pieces, jobs and bulk frames
-    /// waits: the gateway tunnel's frames, a state, a context or held
-    /// messages not yet sent, a loose frame.
+    /// waits: the gateway tunnel's frames, a state, a context, held
+    /// messages or a source's state not yet sent, a loose frame.
     fn has_urgent(&self, gateway: &Option<mpsc::Receiver<NodeFrame>>) -> bool {
         use std::sync::PoisonError;
         gateway.as_ref().is_some_and(|rx| !rx.is_empty())
             || !self.states.lock().unwrap_or_else(PoisonError::into_inner).1.is_empty()
             || !self.contexts.lock().unwrap_or_else(PoisonError::into_inner).1.is_empty()
             || !self.helds.lock().unwrap_or_else(PoisonError::into_inner).1.is_empty()
+            || !self.source_states.lock().unwrap_or_else(PoisonError::into_inner).1.is_empty()
             || !self.loose.lock().unwrap_or_else(PoisonError::into_inner).is_empty()
             || self.has_terminals()
     }
@@ -1512,6 +1519,38 @@ impl Link {
         let mut frames: Vec<HeldFrame> = known.values().filter(|frame| unsent.contains(&frame.thread) || (all && !frame.messages.is_empty())).cloned().collect();
         frames.sort_by_key(|frame| frame.at);
         known.retain(|_, frame| !frame.messages.is_empty());
+        unsent.clear();
+        frames
+    }
+
+    /// How a folder of past sessions stands. Only the latest for each
+    /// folder is ever sent.
+    pub fn source_state(&self, frame: SourceStateFrame) {
+        let mut sources = self.source_states.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        sources.1.insert(frame.source.clone());
+        sources.0.insert(frame.source.clone(), frame);
+        drop(sources);
+        self.wake.notify_one();
+    }
+
+    /// A folder no longer read: nothing said of it is sent, now or on the
+    /// next connection.
+    pub fn forget_source_state(&self, source: &str) {
+        let mut sources = self.source_states.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        sources.0.remove(source);
+        sources.1.remove(source);
+    }
+
+    /// With `all`, every folder's state; else those not yet sent.
+    pub(crate) fn take_source_states(&self, all: bool) -> Vec<SourceStateFrame> {
+        let mut sources = self.source_states.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (known, unsent) = &mut *sources;
+        let mut frames: Vec<SourceStateFrame> = if all {
+            known.values().cloned().collect()
+        } else {
+            unsent.iter().filter_map(|source| known.get(source).cloned()).collect()
+        };
+        frames.sort_by_key(|frame| frame.at);
         unsent.clear();
         frames
     }
@@ -2879,7 +2918,6 @@ where
         &WriteBudget::new(progress, WRITE_TIMEOUT),
         || node.helpers.waiting(),
         || calls_again(link, &node.shared.tools),
-        || node.sessions.states(),
     )
     .await;
     if let Err(err) = caught_up {
@@ -2912,14 +2950,13 @@ where
 /// still waiting for the hub's leave to start (`helpers`), the calls of the
 /// hub's tools still waiting (`calls`, asked for only once the states are
 /// on the line), every thread's context and held messages, and how each
-/// folder of past sessions stands (`sources`), flushed together.
+/// folder of past sessions stands, flushed together.
 async fn catch_up<S>(
     link: &Link,
     sink: &mut Sink<S>,
     budget: &WriteBudget<'_>,
     helpers: impl FnOnce() -> Vec<pill_proto::wire::HelperFrame>,
     calls: impl FnOnce() -> Vec<pill_proto::wire::ToolCallFrame>,
-    sources: impl FnOnce() -> Vec<pill_proto::wire::SourceStateFrame>,
 ) -> anyhow::Result<()>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
@@ -2950,7 +2987,7 @@ where
     for held in link.take_helds(true) {
         budget.feed(sink, Message::Text(text(&NodeFrame::Held(held))?)).await?;
     }
-    for source in sources() {
+    for source in link.take_source_states(true) {
         budget.feed(sink, Message::Text(text(&NodeFrame::SourceState(source))?)).await?;
     }
     budget.flush(sink).await
@@ -3000,8 +3037,8 @@ impl NonUrgentLane {
 /// Send what waits, most urgent first, until the session ends.
 ///
 /// Each turn: a heartbeat when one is due; then states, contexts, held
-/// messages, the gateway tunnel's frames and loose frames (a bounded turn
-/// of each), flushed at once, and while more of them wait nothing
+/// messages, sources' states, the gateway tunnel's frames and loose frames
+/// (a bounded turn of each), flushed at once, and while more of them wait nothing
 /// else goes; then the rest in a ring ([`NonUrgentLane`]): a turn of kept
 /// pieces (at most [`ENTRY_TURN_BYTES`]), of jobs' and routines' frames,
 /// and of bulk frames ([`BulkLines`]), each lane's turn after the last's,
@@ -3117,8 +3154,8 @@ where
             beat_once(ends, sink, heard, &mut last_kept, write_timeout).await?;
         }
 
-        // What is urgent: states, contexts, held messages, then the gateway
-        // tunnel's frames (a harness waits on each, and a request's body can
+        // What is urgent: states, contexts, held messages, how the folders of
+        // past sessions stand, then the gateway tunnel's frames (a harness waits on each, and a request's body can
         // be large, so they go after the small frames a thread waits on),
         // then loose frames. Flushed at once, before anything larger is fed
         // behind them.
@@ -3136,6 +3173,10 @@ where
         }
         for held in link.take_helds(false) {
             budget.feed(sink, Message::Text(text(&NodeFrame::Held(held))?)).await?;
+            control = true;
+        }
+        for source in link.take_source_states(false) {
+            budget.feed(sink, Message::Text(text(&NodeFrame::SourceState(source))?)).await?;
             control = true;
         }
         // Standalone terminals' output, a bounded turn of it: typing echoes
@@ -7055,7 +7096,7 @@ mod tests {
         let written_when_asked = Arc::new(Mutex::new(Vec::new()));
         let helper: pill_proto::wire::HelperFrame = serde_json::from_value(serde_json::json!({ "thread": thread(5), "parent": thread(1), "at": 1 })).unwrap();
         let call = pill_proto::wire::ToolCallFrame { call: "call-1".into(), thread: thread(1), tool: "channel_send".into(), arguments: serde_json::json!({ "a": "x".repeat(4096) }), at: 1 };
-        let source: pill_proto::wire::SourceStateFrame = serde_json::from_value(serde_json::json!({ "source": "s", "state": "ready", "version": 1, "at": 1 })).unwrap();
+        link.source_state(serde_json::from_value(serde_json::json!({ "source": "s", "state": "ready", "version": 1, "at": 1 })).unwrap());
         catch_up(
             &link,
             &mut sink,
@@ -7068,7 +7109,6 @@ mod tests {
                 written_when_asked.lock().unwrap().push(progress.write_bytes());
                 vec![call.clone()]
             },
-            || vec![source.clone()],
         )
         .await
         .unwrap();
@@ -7085,6 +7125,54 @@ mod tests {
         let asked = written_when_asked.lock().unwrap().clone();
         assert_eq!(asked.len(), 2);
         assert!(asked.iter().all(|written| *written > 0), "the states were on the line before the rest was gathered: {asked:?}");
+    }
+
+    /// How a source stands goes out once, as last said: what was said of it
+    /// while the line was down is never sent after a later word, on the new
+    /// line or behind it, and a source forgotten is said nothing more of.
+    #[tokio::test]
+    async fn only_the_last_word_of_a_source_is_sent_and_none_of_one_forgotten() {
+        use tokio_tungstenite::tungstenite::protocol::Role;
+        let source = |source: &str, state: &str, version: u64, at: i64| -> SourceStateFrame {
+            serde_json::from_value(serde_json::json!({ "source": source, "state": state, "version": version, "at": at })).unwrap()
+        };
+        let link = Link::new();
+        link.source_state(source("s", "indexing", 0, 1));
+        link.source_state(source("s", "ready", 3, 2));
+        link.source_state(source("gone", "ready", 1, 3));
+        link.forget_source_state("gone");
+        assert!(link.loose_sent(), "never among the loose frames, which keep every one said");
+        assert!(link.has_urgent(&None), "a source's state is urgent");
+
+        let (node_end, hub_end) = tokio::io::duplex(1 << 20);
+        let (node_end, progress) = Tracked::new(node_end);
+        let node_ws = tokio_tungstenite::WebSocketStream::from_raw_socket(node_end, Role::Client, None).await;
+        let mut hub_ws = tokio_tungstenite::WebSocketStream::from_raw_socket(hub_end, Role::Server, None).await;
+        let (mut sink, _stream) = node_ws.split();
+        catch_up(&link, &mut sink, &WriteBudget::new(&progress, Duration::from_secs(5)), Vec::new, Vec::new).await.unwrap();
+        let Some(Ok(Message::Text(first))) = tokio::time::timeout(Duration::from_secs(2), hub_ws.next()).await.unwrap() else { panic!("a frame") };
+        let NodeFrame::SourceState(first) = serde_json::from_str(&first).unwrap() else { panic!("a source's state: {first}") };
+        assert_eq!(first, source("s", "ready", 3, 2));
+        assert!(tokio::time::timeout(Duration::from_millis(100), hub_ws.next()).await.is_err(), "nothing else was on the line");
+
+        // What the writer looks at next holds none of it either.
+        assert!(!link.has_urgent(&None));
+        assert_eq!(link.take_source_states(false), []);
+        link.source_state(source("s", "indexing", 3, 4));
+        link.source_state(source("s", "ready", 4, 5));
+        assert_eq!(link.take_source_states(false), [source("s", "ready", 4, 5)]);
+        // The next connection is told it again, and nothing of one forgotten.
+        assert_eq!(link.take_source_states(true), [source("s", "ready", 4, 5)]);
+        link.forget_source_state("s");
+        assert_eq!(link.take_source_states(true), []);
+    }
+
+    /// A source said while the line stands goes out with the urgent frames.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_sources_state_is_sent_while_the_line_stands() {
+        let hub = SlowHub::start(Duration::from_secs(30), 64 * 1024, Duration::ZERO, None, |_| {}).await;
+        hub.link.source_state(serde_json::from_value(serde_json::json!({ "source": "s", "state": "ready", "version": 1, "at": 1 })).unwrap());
+        hub.wait_for("the source's state", Duration::from_secs(5), "source_state", "").await;
     }
 
     /// The store's file is held by someone else throughout: a job's frames,

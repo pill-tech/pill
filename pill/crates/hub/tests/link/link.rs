@@ -1700,6 +1700,111 @@ async fn a_nodes_past_sessions_are_kept_found_read_and_gone_on_from() {
     hub.stop().await;
 }
 
+/// How a folder stands is what its node said last. Its reading begun and
+/// ended in one millisecond ends ready; a word that comes late, after a
+/// newer one, changes nothing; and a node back after it was away says the
+/// very word it said before, which takes the folder from offline to ready.
+/// Said again, it writes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_folder_stands_as_its_node_last_said_and_is_ready_again_once_it_is_back() {
+    use pill_proto::wire::{SourceState, SourceStateFrame};
+    let scratch = Scratch::new("source-states");
+    let data = scratch.dir.join("hub");
+    std::fs::create_dir_all(&data).unwrap();
+    let clock = Arc::new(ManualClock::at(1_900_000_000_000));
+    let mut config = Config::at(&data);
+    config.tick_ms = 50;
+    let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
+    let hub = Hub::start(config, clock.clone()).await.unwrap();
+    let node_id: NodeId = IdGen::new().id(1);
+    let key = "the-key-this-node-was-given";
+    let mut client = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
+    client.done("node.pair", json!({ "id": node_id, "name": "the machine", "public_key": pill_hub::keys::digest(key) }));
+    client.harness("a-harness");
+    let address = format!("ws://{}", hub.node_address());
+    let (mut node, _) = StandIn::welcomed(&address, node_id.as_str(), key).await;
+    let (folder, other) = ("~/.a-harness/sessions", "~/.a-harness/more");
+    for path in [folder, other] {
+        client.done("source.add", json!({ "node": node_id, "path": path, "format": { "kind": "harness", "harness": "a-harness" } }));
+        // By its folder: a node just up is told every folder again.
+        let order = node.until("the order to read the folder", |frame| source_order_of(frame).filter(|order| order.folder == path)).await;
+        node.applied(&order.id).await;
+    }
+    let state = |source: &str, state: SourceState, found: u64, version: u64, at: i64| {
+        NodeFrame::SourceState(SourceStateFrame { source: source.into(), state, reason: None, found, sessions: found, skipped: 0, skipped_why: None, unreadable: 0, unreadable_why: None, version, at })
+    };
+    let row = |client: &mut Client, path: &str| client.get("row", json!({ "kind": "source", "id": format!("{node_id}:{path}") }))["row"].clone();
+    // A node's frames are taken in order: once the other folder says
+    // `found`, every word before it was taken or passed over.
+    let mut marked = 0;
+    macro_rules! taken {
+        () => {{
+            marked += 1;
+            node.send(&state(other, SourceState::Ready, marked, marked, marked as i64)).await;
+            wait("the words before, taken", QUICK, || (row(&mut client, other)["sessions"] == marked).then_some(()));
+        }};
+    }
+
+    // Begun and ended in one millisecond.
+    node.send(&state(folder, SourceState::Indexing, 3, 3, 10)).await;
+    taken!();
+    assert_eq!(row(&mut client, folder)["state"]["kind"], "indexing");
+    node.send(&state(folder, SourceState::Ready, 3, 3, 10)).await;
+    taken!();
+    assert_eq!(row(&mut client, folder)["state"]["kind"], "ready", "the end of a reading is no repeat of its start");
+
+    // Read again: what was said before comes after it.
+    node.send(&state(folder, SourceState::Ready, 4, 4, 20)).await;
+    node.send(&state(folder, SourceState::Indexing, 3, 3, 15)).await;
+    node.send(&state(folder, SourceState::Indexing, 4, 4, 20)).await;
+    taken!();
+    let ready = row(&mut client, folder);
+    assert_eq!((&ready["state"]["kind"], &ready["sessions"]), (&json!("ready"), &json!(4)), "a late word changes nothing: {ready}");
+
+    // The same word again writes nothing.
+    node.send(&state(folder, SourceState::Ready, 4, 4, 20)).await;
+    node.send(&state(folder, SourceState::Ready, 4, 4, 21)).await;
+    taken!();
+    assert_eq!(row(&mut client, folder)["rev"], ready["rev"]);
+
+    // Away, and back with the word it said last, twice over: each time.
+    for _ in 0..2 {
+        // Each time it goes is a later one: an end is told by when it was.
+        clock.advance(1_000);
+        node.close().await;
+        wait("the folder, offline", QUICK, || (row(&mut client, folder)["state"]["kind"] == "offline").then_some(()));
+        node = StandIn::welcomed(&address, node_id.as_str(), key).await.0;
+        node.send(&state(folder, SourceState::Ready, 4, 4, 21)).await;
+        // A node from before still sends what waited on the line.
+        node.send(&state(folder, SourceState::Indexing, 3, 3, 15)).await;
+        node.send(&state(folder, SourceState::Ready, 4, 4, 21)).await;
+        taken!();
+        let back = row(&mut client, folder);
+        assert_eq!((&back["state"]["kind"], &back["sessions"]), (&json!("ready"), &json!(4)), "ready again: {back}");
+    }
+
+    // A node whose index and clock began anew is heard on its new line.
+    clock.advance(1_000);
+    node.close().await;
+    wait("the folder, offline", QUICK, || (row(&mut client, folder)["state"]["kind"] == "offline").then_some(()));
+    node = StandIn::welcomed(&address, node_id.as_str(), key).await.0;
+    node.send(&state(folder, SourceState::Ready, 1, 1, 5)).await;
+    taken!();
+    assert_eq!(row(&mut client, folder)["sessions"], 1);
+
+    // Removed and added again, it starts over.
+    client.done("source.remove", json!({ "node": node_id, "path": folder }));
+    node.until("the order to stop", |frame| source_order_of(frame).filter(|order| order.remove)).await;
+    client.done("source.add", json!({ "node": node_id, "path": folder, "format": { "kind": "harness", "harness": "a-harness" } }));
+    node.until("the order to read it again", |frame| source_order_of(frame).filter(|order| !order.remove && order.folder == folder)).await;
+    node.send(&state(folder, SourceState::Ready, 2, 0, 1)).await;
+    taken!();
+    let added = row(&mut client, folder);
+    assert_eq!((&added["state"]["kind"], &added["sessions"]), (&json!("ready"), &json!(2)), "{added}");
+    node.close().await;
+    hub.stop().await;
+}
+
 /// Past sessions come to the hub whole: read and found there with their
 /// node away, sent again only from the first one not all in, and gone with
 /// their folder.

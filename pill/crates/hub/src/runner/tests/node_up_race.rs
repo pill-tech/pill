@@ -787,3 +787,96 @@ async fn a_compaction_lost_with_its_line_is_not_held_on_the_next() {
     assert!(turn.compact.is_none() && turn.message.text == "And now?", "its message runs: {turn:?}");
     world.end().await;
 }
+
+/// A folder of past sessions on the world's node.
+const FOLDER: &str = "~/.a-harness/sessions";
+
+/// What the runner is told when the node says, on `conn`, how [`FOLDER`]
+/// stands.
+fn says(world: &World, conn: u64, state: &str, sessions: u64, version: u64, at: Millis) -> Msg {
+    let frame = json!({ "source": FOLDER, "state": state, "reason": (state == "failed").then_some("not readable"), "found": sessions, "sessions": sessions, "version": version, "at": at });
+    Msg::SourceState { node: world.node.clone(), conn, frame: serde_json::from_value(frame).unwrap() }
+}
+
+impl World {
+    /// The world with [`FOLDER`] in its record.
+    async fn with_folder(name: &str) -> World {
+        let world = World::start(name).await;
+        world.command("source", "source.add", json!({ "node": world.node, "path": FOLDER, "format": { "kind": "harness", "harness": "a-harness" } })).await;
+        world
+    }
+
+    async fn folder(&self) -> SessionSource {
+        let key = format!("{}:{FOLDER}", self.node);
+        self.hub.record.read(move |store| store.find::<SessionSource>(&key)).await.unwrap().expect("the folder")
+    }
+
+    /// The node dials and is taken up: its line, and the connection it is.
+    async fn dialled_up(&self) -> (Dialled, u64) {
+        let (line, go) = self.dial_into_the_window(READS).await;
+        self.up(&go).await;
+        (line, self.hub.nodes.outbox().connection(&self.node).expect("connected"))
+    }
+}
+
+/// What a connection said of a folder and its lane took only once it had
+/// ended changes nothing: not the folder's being offline while the node is
+/// away, nor what the node says on its next connection, though its index
+/// and clock began anew there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn how_a_folder_stood_on_a_connection_that_ended_is_passed_over() {
+    let world = World::with_folder("source-late").await;
+    let (line, first) = world.dialled_up().await;
+    world.tell(says(&world, first, "ready", 4, 4, 20)).await;
+    let ready = world.folder().await;
+    assert_eq!((&ready.state, ready.sessions), (&SourceState::Ready, 4));
+
+    // Said on it already, or never taken before.
+    let late = [("ready", 4, 4, 20), ("indexing", 5, 5, 30), ("ready", 5, 5, 31)];
+    drop(line);
+    let until = tokio::time::Instant::now() + SOON;
+    while world.folder().await.state != SourceState::Offline {
+        assert!(tokio::time::Instant::now() < until, "never offline");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    world.hub.settle().await;
+    let away = world.folder().await;
+    for (state, sessions, version, at) in late {
+        world.tell(says(&world, first, state, sessions, version, at)).await;
+        assert_eq!(world.folder().await, away, "{state} at {at}, the node away");
+    }
+
+    let (_line, second) = world.dialled_up().await;
+    assert_ne!(first, second);
+    world.tell(says(&world, first, "ready", 5, 5, 31)).await;
+    assert_eq!(world.folder().await, away, "back, and nothing said yet on its new connection");
+    world.tell(says(&world, second, "ready", 1, 1, 5)).await;
+    let back = world.folder().await;
+    assert_eq!((&back.state, back.sessions), (&SourceState::Ready, 1), "its index and clock anew");
+    for (state, sessions, version, at) in late {
+        world.tell(says(&world, first, state, sessions, version, at)).await;
+        assert_eq!(world.folder().await, back, "{state} at {at}, after the new connection's word");
+    }
+    world.end().await;
+}
+
+/// A folder whose index could not be read (version 0) stays failed when an
+/// older word comes after it, also when it failed in the millisecond it was
+/// last ready; a later word is taken.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_folder_that_failed_without_a_version_stays_failed_until_a_later_word() {
+    let world = World::with_folder("source-failed").await;
+    let (_line, conn) = world.dialled_up().await;
+    let failed = SourceState::Failed { reason: "not readable".into() };
+    world.tell(says(&world, conn, "ready", 3, 3, 20)).await;
+    world.tell(says(&world, conn, "failed", 0, 0, 20)).await;
+    assert_eq!(world.folder().await.state, failed, "in the millisecond it was ready");
+    world.tell(says(&world, conn, "failed", 0, 0, 21)).await;
+    for (state, version, at) in [("ready", 3, 20), ("indexing", 3, 20), ("ready", 2, 19)] {
+        world.tell(says(&world, conn, state, 3, version, at)).await;
+        assert_eq!(world.folder().await.state, failed, "{state} at {at} was said before it failed");
+    }
+    world.tell(says(&world, conn, "ready", 3, 3, 22)).await;
+    assert_eq!(world.folder().await.state, SourceState::Ready);
+    world.end().await;
+}

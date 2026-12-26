@@ -7,6 +7,7 @@ mod context_and_opening;
 mod runner_health;
 mod runner_isolation;
 mod node_up_race;
+mod source_states;
 
 /// A thread offered these tools, as the owner's own.
 fn offering(names: &[&str]) -> Exposed {

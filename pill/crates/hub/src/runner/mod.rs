@@ -352,8 +352,10 @@ pub enum Msg {
     /// A held turn waiting on its model's limit looks again, the model's
     /// state having changed: its own wait is still on its way.
     Wake { thread: ThreadId, seq: u64 },
-    /// How a folder of past sessions stands on a node.
-    SourceState { node: NodeId, frame: wire::SourceStateFrame },
+    /// How a folder of past sessions stands on a node, said on its
+    /// connection `conn`. It waits behind the sessions said before it, so it
+    /// may come once that connection has ended: it is then passed over.
+    SourceState { node: NodeId, conn: u64, frame: wire::SourceStateFrame },
     /// Sessions of a folder came in whole, or changed: how many the hub
     /// holds whole goes into the record's row of it.
     SourceIngested { node: NodeId, source: String },
@@ -632,6 +634,43 @@ fn pill_router_gated_models_to_wake(events: &[Event], gated: &[String], pill_rou
         }
     }
     gated.iter().filter(|model| ids.iter().any(|id| named(id, model))).cloned().collect()
+}
+
+/// When a node said how a folder of past sessions stands
+/// ([`Runner::on_source_state`]): its index's version, the node's time, and
+/// whether the reading was over by then.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SourceMark {
+    version: u64,
+    at: Millis,
+    /// Not `indexing`: of two words of one millisecond (a node from before
+    /// told them apart by nothing else), the one that ends a reading is the
+    /// later.
+    settled: bool,
+}
+
+impl SourceMark {
+    pub(crate) fn of(frame: &wire::SourceStateFrame) -> SourceMark {
+        SourceMark { version: frame.version, at: frame.at, settled: frame.state != wire::SourceState::Indexing }
+    }
+
+    /// Whether this was said before `last`: neither its version nor its time
+    /// is newer, and one of the three is older. A later word of a lower
+    /// version (the index made anew) is no old one, and the very same word
+    /// said again is not either. Version 0 is none known (the index could
+    /// not be read): the time alone tells then.
+    pub(crate) fn before(&self, last: &SourceMark) -> bool {
+        if self.version == 0 || last.version == 0 {
+            return (self.at, self.settled) < (last.at, last.settled);
+        }
+        self.version <= last.version && self.at <= last.at && (self.at, self.version, self.settled) < (last.at, last.version, last.settled)
+    }
+
+    /// The mark kept once this word is taken after `last`: at the highest
+    /// version said, so one that says none (0) hides no newer one.
+    pub(crate) fn taken_after(self, last: Option<&SourceMark>) -> SourceMark {
+        SourceMark { version: last.map_or(self.version, |last| last.version.max(self.version)), ..self }
+    }
 }
 
 pub(crate) struct Runner {
@@ -1018,6 +1057,10 @@ pub(crate) struct Runner {
     /// one read after its connection ended too. One that does not is taken to hold
     /// it for every thread with a process there.
     pub holds_background_nodes: std::collections::HashSet<NodeId>,
+    /// The last word taken of each folder of past sessions, by its node and
+    /// path, on the node's present connection: an older one that comes after
+    /// it changes nothing ([`SourceMark::before`]).
+    pub source_marks: HashMap<(NodeId, String), SourceMark>,
     /// Threads whose next message is what the record told them, gathering
     /// more for a moment before a turn is asked for: the head message it
     /// gathers behind, and true once gathered.
@@ -1819,6 +1862,10 @@ impl Runner {
                 }
                 Msg::NodeUp { node, conn, live, speaks, await_word_conn } => {
                     self.up_on.insert(node.clone(), conn);
+                    // It says again how each folder stands. Its index or
+                    // clock may have begun anew: nothing it said on an
+                    // earlier connection makes that old.
+                    self.source_marks.retain(|(on, _), _| on != &node);
                     self.draining_node_up(&node, speaks.draining_slots);
                     self.away.remove(&node);
                     // Back: it closes no longer. What it says is live, on
@@ -2196,7 +2243,7 @@ impl Runner {
                         let _ = done.send(());
                     }
                 }
-                Msg::SourceState { node, frame } => Box::pin(self.on_source_state(node, frame)).await,
+                Msg::SourceState { node, conn, frame } => Box::pin(self.on_source_state(node, conn, frame)).await,
                 Msg::SourceIngested { node, source } => {
                     self.ingest_due.0.insert((node, source));
                     if !self.ingest_due.1 {
@@ -3447,6 +3494,7 @@ impl Runner {
                 }
                 (EventKind::SourceAdded, None) => {
                     if let Some(row) = self.source(&event.row.id).await {
+                        self.source_marks.remove(&(row.node.clone(), row.path.clone()));
                         self.outbox.send(&row.node, &source_order(&row));
                     }
                 }
@@ -3458,6 +3506,7 @@ impl Runner {
                 }
                 (EventKind::SourceRemoved, None) => {
                     if let Some((node, path)) = event.row.id.split_once(':').and_then(|(node, path)| Some((NodeId::parse(node).ok()?, path))) {
+                        self.source_marks.remove(&(node.clone(), path.to_owned()));
                         self.forget_source(&node, path, event.rev.to_string()).await;
                     }
                 }

@@ -976,9 +976,9 @@ struct Lanes {
 }
 
 impl Lanes {
-    /// The lanes of one connection of `node`'s, or of a sandbox's link
-    /// (`of_link`).
-    fn start(inner: &Arc<Inner>, node: &NodeId, sent: &SentCatalogs, of_link: bool) -> Lanes {
+    /// The lanes of one connection of `node`'s (`conn`), or of a sandbox's
+    /// link (`of_link`).
+    fn start(inner: &Arc<Inner>, node: &NodeId, sent: &SentCatalogs, conn: u64, of_link: bool) -> Lanes {
         // The jobs lane is open, for the node's next hello to wait on,
         // until its task took the last frame it was given
         // ([`crate::jobs::Jobs::lanes_open`]).
@@ -989,8 +989,10 @@ impl Lanes {
             let task = tokio::spawn(async move {
                 let _open = open;
                 while let Some((frame, taking)) = rx.recv().await {
-                    // None of these frames closes the connection.
-                    let _ = inner.take_frame(&node, &sent, None, frame, false).await;
+                    // None of these frames closes the connection. It may
+                    // have ended by now: how a source stood on it is then
+                    // passed over ([`Msg::SourceState`]).
+                    let _ = inner.take_frame(&node, &sent, Some(conn), frame, false).await;
                     drop(taking);
                 }
             });
@@ -3618,7 +3620,7 @@ impl Inner {
             }
         }
 
-        let lanes = Lanes::start(&self, &node, &sent, false);
+        let lanes = Lanes::start(&self, &node, &sent, conn, false);
         // Frames read while the one before them was still being taken, and
         // how long the reader has been behind.
         let mut ahead = Ahead::default();
@@ -4082,7 +4084,7 @@ impl Inner {
         };
         // What waits on the record or a store is taken beside the reader,
         // and the link read on while a frame is taken, as a node's line.
-        let lanes = Lanes::start(&self, &link, &sent, true);
+        let lanes = Lanes::start(&self, &link, &sent, conn, true);
         let mut ahead = Ahead::default();
         let (told_stop, stop) = tokio::sync::watch::channel(false);
         let mut stall = Stall::every(self.stalled_ping());
@@ -5210,9 +5212,9 @@ impl Inner {
         Some(frame)
     }
 
-    /// Takes one frame, read. `conn`: the connection it was read on, when
-    /// it is taken in the reader's order (none from a lane, which a node's
-    /// state never goes to). `state_noted`: what it says of a thread was
+    /// Takes one frame, read. `conn`: the connection it was read on, which
+    /// may have ended by the time a lane takes its frame (a node's state
+    /// never goes to one). `state_noted`: what it says of a thread was
     /// taken into the thread's seat already, as it was read
     /// ([`Inner::note_state_read`]), and is not again. Returns a reason when
     /// the connection is to be closed.
@@ -5343,9 +5345,8 @@ impl Inner {
                 // A barrier's answer ([`Nodes::flush_sandbox_orders`]): to
                 // whoever waits for it, only where it was read on the very
                 // connection of `node` it was sent on ([`Barriers::answer`]).
-                // One without a connection (a lane's, which a sandbox's
-                // barrier never takes), a machine's (never sent one) or a
-                // late one is dropped. Never to the runner, which sent no
+                // One without a connection, a machine's (never sent one) or
+                // a late one is dropped. Never to the runner, which sent no
                 // such order.
                 if applied.id.starts_with(BARRIER_PREFIX) {
                     if let Some(conn) = conn {
@@ -5524,7 +5525,9 @@ impl Inner {
             // rows go into the hub's own store; a page goes to whoever
             // opened the session.
             NodeFrame::SourceState(frame) => {
-                let _ = self.runner.send(Msg::SourceState { node: node.clone(), frame });
+                if let Some(conn) = conn {
+                    let _ = self.runner.send(Msg::SourceState { node: node.clone(), conn, frame });
+                }
             }
             NodeFrame::Sessions(mut frame) => {
                 // Memory indexes what a session's calls were given: never a

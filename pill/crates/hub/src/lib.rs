@@ -1349,6 +1349,7 @@ impl Hub {
             holds_work_clear_deferred: Default::default(),
             holds_work_clear_seq: 0,
             holds_background_nodes: Default::default(),
+            source_marks: Default::default(),
             past: past.clone(),
             ingest_due: Default::default(),
             settled: HashMap::new(),
