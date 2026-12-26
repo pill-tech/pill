@@ -939,6 +939,65 @@ fn a_token_audience_is_written_out_whole_on_a_declared_host() {
     assert!(IntegrationManifest::from_value(with_oauth(json!({ "token_audiences": "https://mcp.example.com/r" }))).is_err());
 }
 
+/// A name that is no address (ElevenLabs's `elevenlabs-api`) is a
+/// built-in's alone, and never a host, an address without its scheme or a
+/// pattern.
+#[test]
+fn a_named_token_audience_is_a_built_ins_alone() {
+    use pill_plugin::integration::is_named_token_audience;
+    let manifest = |audience: &str, built_in: bool| {
+        let mut manifest = with_oauth(json!({ "token_audiences": [audience] }));
+        manifest["built_in"] = json!(built_in);
+        // A built-in says where it is set up.
+        manifest["setup_url"] = json!("https://example.com/docs");
+        manifest
+    };
+    let longest = "a".repeat(128);
+    for name in ["elevenlabs-api", "a", "7", "Some_API-2", longest.as_str()] {
+        assert!(is_named_token_audience(name), "{name}");
+        passes(manifest(name, true));
+        refused(manifest(name, false), "is not an https:// address");
+    }
+    // Left out, `built_in` is false.
+    refused(with_oauth(json!({ "token_audiences": ["elevenlabs-api"] })), "is not an https:// address");
+    let too_long = "a".repeat(129);
+    for (bad, words) in [
+        ("oauth.zoom.us", "not an https://"),
+        ("a/b", "not an https://"),
+        ("mcp.example.com/resources", "not an https://"),
+        ("urn:example:api", "not an https://"),
+        ("user@example", "not an https://"),
+        ("a?b", "not an https://"),
+        ("a#b", "not an https://"),
+        ("a\\b", "not an https://"),
+        ("-bad", "not an https://"),
+        ("_bad", "not an https://"),
+        ("a b", "not an https://"),
+        (" elevenlabs-api", "not an https://"),
+        ("elevenlabs-api\n", "not an https://"),
+        ("é", "not an https://"),
+        (too_long.as_str(), "not an https://"),
+        ("*", "pattern"),
+        ("elevenlabs-*", "pattern"),
+        ("{x}", "placeholder"),
+        ("", "is empty"),
+        ("  ", "is empty"),
+    ] {
+        assert!(!is_named_token_audience(bad), "{bad:?}");
+        refused(manifest(bad, true), words);
+    }
+    // An address is still held to permissions.network, a built-in's too.
+    refused(manifest("https://identity.xero.com/resources", true), "permissions.network does not name");
+    let mut twice = with_oauth(json!({ "token_audiences": ["elevenlabs-api", "elevenlabs-api"] }));
+    twice["built_in"] = json!(true);
+    refused(twice, "lists an entry twice");
+    for built_in in [true, false] {
+        let client = parse(manifest("elevenlabs-api", built_in)).resolve_remote_mcp_oauth_client(None, &BTreeMap::new(), &BTreeMap::new(), 51122).unwrap();
+        assert_eq!(client.allow_named_audiences, built_in);
+        assert!(format!("{client:?}").contains(&format!("allow_named_audiences: {built_in}")));
+    }
+}
+
 // -------------------------------------------------- require_granted_scope
 
 #[test]

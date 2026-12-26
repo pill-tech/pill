@@ -3,7 +3,7 @@
   "id": "dev.pill.elevenlabs",
   "name": "ElevenLabs",
   "aliases": ["11labs", "Text to speech", "Voiceover", "SFX", "Voice design", "Dubbing", "Scribe", "Speech to text", "AI music", "Eleven v4", "Eleven v3", "Conversational AI"],
-  "version": "0.3.0",
+  "version": "0.3.1",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -85,7 +85,9 @@
         "read_only": ["user_read", "speech_history_read", "convai_read", "pronunciation_dictionaries_read", "ads_read"],
         "standard": ["user_read", "speech_history_read", "convai_read", "pronunciation_dictionaries_read", "ads_read", "text_to_speech", "voice_generation", "image_video_generation", "flows", "convai_write", "pronunciation_dictionaries_write", "ads_write"]
       },
-      "read_only_enforcement": "oauth_scopes"
+      "read_only_enforcement": "oauth_scopes",
+      "require_granted_scope": true,
+      "token_audiences": ["elevenlabs-api"]
     }
   },
   "agent_hints": {

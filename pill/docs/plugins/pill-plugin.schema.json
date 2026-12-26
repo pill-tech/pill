@@ -3812,9 +3812,9 @@
           "uniqueItems": true,
           "items": {
             "type": "string",
-            "pattern": "^https://[^\\s/?#{}@*\\\\]+(/[^\\s?#{}*\\\\]*)?$"
+            "pattern": "^(https://[^\\s/?#{}@*\\\\]+(/[^\\s?#{}*\\\\]*)?|[A-Za-z0-9][A-Za-z0-9_-]{0,127})$"
           },
-          "description": "Audiences a JWT access token may name in `aud` besides the server's own address (RFC 9728 `resource`), for an authorization server that mints its tokens for one audience of its own (Xero: `https://identity.xero.com/resources`). Each written out whole: a public `https://` address with no user, query, fragment, placeholder or wildcard, on a host in `permissions.network`. The hub takes one only where it is on the discovered issuer's own origin, matched exactly; for an integration Pill ships, also on a subdomain of the issuer's host, on the same port."
+          "description": "Audiences a JWT access token may name in `aud` besides the server's own address (RFC 9728 `resource`), for an authorization server that mints its tokens for one audience of its own (Xero: `https://identity.xero.com/resources`). Each written out whole: a public `https://` address with no user, query, fragment, placeholder or wildcard, on a host in `permissions.network`. The hub takes one only where it is on the discovered issuer's own origin, matched exactly; for an integration Pill ships, also on a subdomain of the issuer's host, on the same port. An integration Pill ships may also list a name that is no address (ElevenLabs: `elevenlabs-api`): 1 to 128 letters, digits, `-` and `_`, the first a letter or digit. The hub takes one only in a token whose `iss` is the discovered issuer, matched exactly; in any other plugin it is refused."
         },
         "require_granted_scope": {
           "type": "boolean",

@@ -1120,6 +1120,7 @@ async fn traded(way: &WayIn, id: &str, flow: &CliFlow, returned: &str, finishing
         resource: String::new(),
         token_audiences: Vec::new(),
         allow_issuer_subdomain_audiences: false,
+        allow_named_audiences: false,
         registered_redirect: None,
         registered_scopes: Vec::new(),
         bundle_resources: Vec::new(),

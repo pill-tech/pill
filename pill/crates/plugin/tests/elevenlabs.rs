@@ -61,7 +61,7 @@ fn joined(list: &Value) -> String {
 fn the_manifest_validates_with_its_icon_and_round_trips() {
     let (m, _) = load();
     assert_eq!(m.check(Some(&folder()), true), Ok(()));
-    assert_eq!((m.id.as_str(), m.name.as_str(), m.version.as_str()), ("dev.pill.elevenlabs", "ElevenLabs", "0.3.0"));
+    assert_eq!((m.id.as_str(), m.name.as_str(), m.version.as_str()), ("dev.pill.elevenlabs", "ElevenLabs", "0.3.1"));
     let again: IntegrationManifest = serde_json::from_value(serde_json::to_value(&m).unwrap()).unwrap();
     assert_eq!(again, m, "what is read is what is written");
 }
@@ -140,6 +140,15 @@ fn it_signs_in_as_pills_own_client_document() {
     let client = m.resolve_remote_mcp_oauth_client(None, &BTreeMap::new(), &BTreeMap::new(), 51122).unwrap();
     assert_eq!((client.registration, client.redirect_uri.as_str(), client.cimd_url.as_deref()), (RemoteMcpClientRegistration::Cimd, REDIRECT, Some(CIMD)));
     assert!(client.client_secret.is_none(), "a public client: PKCE alone");
+    // Its tokens are minted for a name, not an address: a built-in's alone.
+    assert_eq!((client.token_audiences.as_slice(), client.allow_named_audiences), (&["elevenlabs-api".to_owned()][..], true));
+    assert!(client.require_granted_scope);
+    let mut own = v.clone();
+    own["built_in"] = json!(false);
+    let own = IntegrationManifest::from_value(own).unwrap();
+    assert!(!own.resolve_remote_mcp_oauth_client(None, &BTreeMap::new(), &BTreeMap::new(), 51122).unwrap().allow_named_audiences, "never a plugin of the owner's");
+    let wrong = own.check(None, true).expect_err("refused");
+    assert!(wrong.iter().any(|why| why.contains("elevenlabs-api") && why.contains("is not an https:// address")), "{wrong:#?}");
     // Of the two addresses the document lists, the manifest pins the
     // loopback one, so the member pastes it back.
     let steps = v["setup_steps"].to_string();
@@ -163,7 +172,7 @@ fn read_only_asks_to_read_alone_and_no_level_administers() {
     }
     let spec = m.auth.remote_mcp_oauth.as_ref().expect("auth.remote_mcp_oauth");
     assert_eq!(spec.read_only_enforcement(), ReadOnlyEnforcement::OauthScopes);
-    assert!(!spec.require_granted_scope, "a token answer that names no scope granted what was asked (RFC 6749 5.1)");
+    assert!(spec.require_granted_scope, "the token answer names what was granted");
 }
 
 #[test]
@@ -245,6 +254,11 @@ fn the_audit_records_what_was_checked() {
     for scope in READS.iter().chain(&WRITES).chain(&NEVER_ASKED) {
         assert!(audit.contains(&format!("`{scope}`")), "{scope}");
     }
+    for needle in ["`iss` `https://api.us.elevenlabs.io`", "`aud` `elevenlabs-api`", "`require_granted_scope` is `true`", "`expires_in: 3600`", "stateless Streamable HTTP", "/v1/oauth/revoke"] {
+        assert!(audit.contains(needle), "signed in: {needle}");
+    }
+    let open = audit.split("## Still to check").nth(1).unwrap();
+    assert!(open.contains("`tools/list`") && open.contains("Read-only profile is refused a generation"), "{open}");
     for needle in [CIMD, REDIRECT, "client_id_metadata_document_supported", "native-tls", "elevenlabsusercontent.com", "media_render_estimate", "LicenseRef-Proprietary-Remote-MCP"] {
         assert!(audit.contains(needle), "{needle}");
     }

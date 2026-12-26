@@ -1071,7 +1071,7 @@ fn a_places_create_options_are_the_hubs_own() {
 }
 
 #[test]
-fn a_token_audience_is_an_https_address_written_out_whole() {
+fn a_token_audience_is_an_https_address_or_a_name_written_out_whole() {
     let schema = schema();
     let cases = Cases { validator: Validator::new(&schema) };
     let with = |audiences: Value| {
@@ -1082,7 +1082,36 @@ fn a_token_audience_is_an_https_address_written_out_whole() {
     };
     cases.valid("an audience on a declared host", remote(), with(json!(["https://id.example.com/resources"])));
     cases.valid("no audiences", remote(), with(json!([])));
+    // A name that is no address is a built-in's alone. The schema's pattern
+    // is one for all, so in any other plugin the manifest's own check alone
+    // refuses it.
+    let built_in = || {
+        let mut m = remote();
+        m["built_in"] = json!(true);
+        m["summary"] = json!("Files on Example's server");
+        m["setup_url"] = json!("https://example.com/docs");
+        m
+    };
+    let longest = "a".repeat(128);
+    for name in ["elevenlabs-api", "a", "Some_API-2", longest.as_str()] {
+        cases.valid("a built-in's name that is no address", built_in(), with(json!([name])));
+        let mut own = remote();
+        with(json!([name]))(&mut own);
+        assert!(cases.validator.validate(&own).is_empty(), "{name}");
+        let why = rust_verdict(&own).unwrap().unwrap_err();
+        assert!(why.contains("is not an https:// address"), "{name}: {why}");
+    }
+    let too_long = "a".repeat(129);
     for (what, audience) in [
+        ("a bare host", "oauth.zoom.us"),
+        ("a bare path", "a/b"),
+        ("a bare wildcard", "*"),
+        ("a name with a wildcard", "elevenlabs-*"),
+        ("a bare placeholder", "{x}"),
+        ("a URN", "urn:example:api"),
+        ("a name that starts with a hyphen", "-bad"),
+        ("a name with a space", "a b"),
+        ("a name too long", too_long.as_str()),
         ("a wildcard host", "https://*.example.com/resources"),
         ("a wildcard path", "https://id.example.com/*"),
         ("plain HTTP", "http://id.example.com/resources"),
@@ -1092,7 +1121,9 @@ fn a_token_audience_is_an_https_address_written_out_whole() {
         ("a fragment", "https://id.example.com/resources#f"),
         ("a placeholder", "https://{host}/resources"),
     ] {
-        cases.refused(what, remote(), with(json!([audience])), "/auth/remote_mcp_oauth/token_audiences/0", "pattern");
+        for base in [remote(), built_in()] {
+            cases.refused(what, base, with(json!([audience])), "/auth/remote_mcp_oauth/token_audiences/0", "pattern");
+        }
     }
     cases.refused("an audience listed twice", remote(), with(json!(["https://id.example.com/r", "https://id.example.com/r"])), "/auth/remote_mcp_oauth/token_audiences", "uniqueItems");
     cases.refused("one audience, not a list", remote(), with(json!("https://id.example.com/r")), "/auth/remote_mcp_oauth/token_audiences", "type");

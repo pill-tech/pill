@@ -4633,7 +4633,7 @@ impl McpHub {
             return if stale.is_some() { Err(Renewal::SignedOut("its token was refused, and nothing renews it".into())) } else { Ok(tokens) };
         };
         let renewed = crate::remote_mcp::refresh_tokens(transport, &tokens.client(), &refresh, &tokens.resource, &tokens.signed_in_scopes).await.map_err(|why| Renewal::of_refresh(&why))?;
-        crate::remote_mcp::verify_token_audience(&renewed.access_token, &tokens.resource, &tokens.issuer, &tokens.token_audiences, tokens.allow_issuer_subdomain_audiences).map_err(Renewal::SignedOut)?;
+        crate::remote_mcp::verify_token_audience(&renewed.access_token, &tokens.resource, &tokens.issuer, &tokens.token_audiences, tokens.allow_issuer_subdomain_audiences, tokens.allow_named_audiences).map_err(Renewal::SignedOut)?;
         let kept = tokens.renewed(renewed, now_ms());
         match store.save_if(token_key, &kept, version, now_ms()) {
             Ok(Some(_)) => Ok(kept),
@@ -7867,6 +7867,7 @@ mod tests {
             resource: REMOTE.into(),
             token_audiences: Vec::new(),
             allow_issuer_subdomain_audiences: false,
+            allow_named_audiences: false,
             registered_redirect: None,
             registered_scopes: Vec::new(),
             bundle_resources: Vec::new(),
@@ -9923,6 +9924,7 @@ mod tests {
             format!("{at} refused the refresh token: invalid_client"),
             format!("{at} refused the refresh token: unauthorized_client"),
             "the access token is for another audience than https://mcp.example.com/: refused".to_owned(),
+            "the access token is for another audience than https://mcp.example.com/ (it names `x answered 503`): refused".to_owned(),
             format!("{at} answered 401"),
             format!("{at} answered 400"),
         ] {

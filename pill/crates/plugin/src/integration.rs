@@ -2783,6 +2783,10 @@ pub struct RemoteMcpOauthSpec {
     /// origin (or, a built-in's alone, on a subdomain of the issuer's host:
     /// Zoom's `https://oauth.zoom.us` under `https://zoom.us`), and never
     /// as a pattern.
+    ///
+    /// A built-in's alone may also be a name that is no address
+    /// ([`is_named_token_audience`]; ElevenLabs: `elevenlabs-api`). The hub
+    /// takes one only in a token whose `iss` is the discovered issuer.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub token_audiences: Vec<String>,
     /// A Read-only grant held by scopes (`oauth_scopes` or `both`) is
@@ -2829,6 +2833,9 @@ pub struct RemoteMcpOauthClient {
     /// host: only for an integration Pill ships
     /// ([`IntegrationManifest::built_in`]), never a plugin of the owner's.
     pub allow_issuer_subdomain_audiences: bool,
+    /// Whether one of them may be a name that is no address
+    /// ([`is_named_token_audience`]): a built-in's alone, as above.
+    pub allow_named_audiences: bool,
     /// The manifest's `require_granted_scope`: a Read-only grant held by
     /// scopes needs the server to have said what it granted.
     pub require_granted_scope: bool,
@@ -2848,6 +2855,7 @@ impl fmt::Debug for RemoteMcpOauthClient {
             .field("read_only_enforcement", &self.read_only_enforcement)
             .field("token_audiences", &self.token_audiences)
             .field("allow_issuer_subdomain_audiences", &self.allow_issuer_subdomain_audiences)
+            .field("allow_named_audiences", &self.allow_named_audiences)
             .field("require_granted_scope", &self.require_granted_scope)
             .field("extra_params", &self.extra_params)
             .finish()
@@ -2998,6 +3006,16 @@ pub fn check_token_audience(field: &str, audience: &str) -> Result<String, Strin
         return Err(format!("{field} {audience:?} names no host"));
     }
     Ok(host.to_ascii_lowercase())
+}
+
+/// Whether a `token_audiences` entry is a name rather than an address (RFC
+/// 7519 4.1.3 lets an `aud` be any string; ElevenLabs's is
+/// `elevenlabs-api`): 1 to 128 ASCII letters, digits, `-` and `_`, the first
+/// a letter or digit. No `.`, `/` or `:`, so a bare host (`oauth.zoom.us`)
+/// or an address without its scheme is never one; nor is a pattern or a
+/// placeholder. Only a built-in may list one ([`IntegrationManifest::check`]).
+pub fn is_named_token_audience(audience: &str) -> bool {
+    (1..=128).contains(&audience.len()) && audience.as_bytes()[0].is_ascii_alphanumeric() && audience.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
 /// A Client ID Metadata Document's address (its client id): a public
@@ -7331,6 +7349,7 @@ impl IntegrationManifest {
             read_only_enforcement: spec.read_only_enforcement(),
             token_audiences: spec.token_audiences.clone(),
             allow_issuer_subdomain_audiences: self.built_in,
+            allow_named_audiences: self.built_in,
             require_granted_scope: spec.require_granted_scope,
             extra_params: spec.extra_params.clone(),
         })
@@ -7822,6 +7841,10 @@ impl IntegrationManifest {
         };
         unique(&format!("{here}.token_audiences"), &spec.token_audiences, wrong);
         for audience in &spec.token_audiences {
+            // A name is on no host for permissions.network to hold.
+            if self.built_in && is_named_token_audience(audience) {
+                continue;
+            }
             match check_token_audience(&format!("{here}.token_audiences"), audience) {
                 Ok(host) if !self.permissions.allows(&host) => wrong.push(format!("{here}.token_audiences {audience:?} is on {host}, which permissions.network does not name")),
                 Ok(_) => {}

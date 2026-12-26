@@ -1034,6 +1034,9 @@ const POLICIES = {
     if (region?.type !== 'select' || region?.default !== 'global' || !deepEqual(regions, ELEVENLABS_REGIONS)) err(`ElevenLabs picks its server from a region select, global by default: ${JSON.stringify(ELEVENLABS_REGIONS)}`);
     const oauth = m.auth?.remote_mcp_oauth ?? {};
     if (oauth.registration !== 'cimd' || oauth.cimd_url !== 'https://pill.dev/oauth/client.json' || oauth.redirect_uri !== 'http://127.0.0.1:51180/') err('ElevenLabs signs in with Pill\'s client document and its one redirect: registration cimd, cimd_url https://pill.dev/oauth/client.json, redirect_uri http://127.0.0.1:51180/');
+    // Its tokens name this audience and what was granted, seen signed in 2026-12-26.
+    if (!deepEqual(oauth.token_audiences, ['elevenlabs-api'])) err('ElevenLabs mints its tokens for one name of its own: token_audiences ["elevenlabs-api"], and no other');
+    if (oauth.require_granted_scope !== true) err('ElevenLabs says what it granted: require_granted_scope true');
     // Exact, so no webhook, workspace member or group scope is ever asked for.
     if (!deepEqual(oauth.scopes?.standard, [...ELEVENLABS_READS, ...ELEVENLABS_WRITES])) err(`ElevenLabs's Standard asks for ${JSON.stringify([...ELEVENLABS_READS, ...ELEVENLABS_WRITES])} alone, never webhooks, members or groups`);
     if (!deepEqual(m.permissions?.network, ELEVENLABS_HOSTS)) err(`ElevenLabs reaches each region's server and sign-in hosts alone: permissions.network ${JSON.stringify(ELEVENLABS_HOSTS)}`);
@@ -4958,6 +4961,10 @@ async function selfTest() {
       ['with another client document', 'client document', (m) => { m.auth.remote_mcp_oauth.cimd_url = 'https://example.com/client.json'; }],
       ['with another redirect', 'client document', (m) => { m.auth.remote_mcp_oauth.redirect_uri = 'http://127.0.0.1:51122/'; }],
       ['holding Read-only by annotations', 'Read-only is held by', (m) => { m.auth.remote_mcp_oauth.read_only_enforcement = 'tool_annotations'; }],
+      ['without its token audience', 'token_audiences', (m) => { delete m.auth.remote_mcp_oauth.token_audiences; }],
+      ['with its token audience in another case', 'token_audiences', (m) => { m.auth.remote_mcp_oauth.token_audiences = ['ElevenLabs-API']; }],
+      ['with a second token audience', 'token_audiences', (m) => { m.auth.remote_mcp_oauth.token_audiences.push('https://api.us.elevenlabs.io/'); }],
+      ['taking a grant that is not said', 'require_granted_scope', (m) => { delete m.auth.remote_mcp_oauth.require_granted_scope; }],
       ['Read-only spending credits', 'never asks for text_to_speech', (m) => { m.auth.remote_mcp_oauth.scopes.read_only.push('text_to_speech'); }],
       ['Read-only changing agents', 'never asks for convai_write', (m) => { m.auth.remote_mcp_oauth.scopes.read_only.push('convai_write'); }],
       ['Standard inviting members', 'never webhooks, members or groups', (m) => { m.auth.remote_mcp_oauth.scopes.standard.push('workspace_members_invite'); }],

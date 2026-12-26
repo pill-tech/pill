@@ -262,6 +262,7 @@ impl Vendor {
                 resource: server.to_owned(),
                 token_audiences: Vec::new(),
                 allow_issuer_subdomain_audiences: false,
+                allow_named_audiences: false,
                 registered_redirect: None,
                 registered_scopes: Vec::new(),
                 bundle_resources: Vec::new(),
@@ -788,9 +789,9 @@ async fn a_refreshed_token_for_another_audience_is_never_kept_or_sent() {
     }
     // The audience check itself, as the refresh holds it.
     let aud = jwt("https://evil-t1.example.com/", 1);
-    assert!(remote_mcp::verify_token_audience(&aud, &mcp_url(1), &issuer(1), &[], false).is_err());
-    assert!(remote_mcp::verify_token_audience(&jwt(&mcp_url(1), 2), &mcp_url(1), &issuer(1), &[], false).is_ok());
-    assert!(remote_mcp::verify_token_audience(&jwt(&format!("{}/api", issuer(1)), 3), &mcp_url(1), &issuer(1), &[], false).is_err(), "an issuer audience not listed is refused");
+    assert!(remote_mcp::verify_token_audience(&aud, &mcp_url(1), &issuer(1), &[], false, false).is_err());
+    assert!(remote_mcp::verify_token_audience(&jwt(&mcp_url(1), 2), &mcp_url(1), &issuer(1), &[], false, false).is_ok());
+    assert!(remote_mcp::verify_token_audience(&jwt(&format!("{}/api", issuer(1)), 3), &mcp_url(1), &issuer(1), &[], false, false).is_err(), "an issuer audience not listed is refused");
 }
 
 /// 6b. A refresh that widens a Read-only (`oauth_scopes`) sign-in's grant:
