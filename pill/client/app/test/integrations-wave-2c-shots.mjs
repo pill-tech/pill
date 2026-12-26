@@ -2,15 +2,15 @@
 // the real app on the demo's hub, at desktop (1440x900, a mouse), tablet (834x1194, a finger) and phone (390x844, a
 // finger), in Dark (Ink) and Light (Paper):
 //
-//   a1-error-sheet        Cloudflare's sheet after a key its check refused: one plain line, Details folded
-//   a2-error-sheet-open   the same, Details open: what the CLI said (its panel, its log, its `cf auth login` hint)
+//   a1-error-sheet        DigitalOcean's sheet after a key its check refused: one plain line, Details folded
+//   a2-error-sheet-open   the same, Details open: what the CLI said (its panel, its log, its `doctl auth init` hint)
 //   a3-error-profile      GitHub's profile page, signed out by a check: Last error in one line, Details open
 //   b-local-permission    Apple Notes' sheet on the Studio after a permission check that said nothing plain: the
 //                         plain fallback first, each permission "Unchecked", Check again as the primary
 //   c-gitlab-device       GitLab's browser sign-in on a real `pill-node` (glab's stand-in): the code, its page, and
 //                         "Waiting…" at the foot, one line beside its buttons (a phone: "Waiting for approval…" under the code)
-//   d-suggest-unchecked   a thread's suggested integration (Sentry) connected with only an Unchecked profile: listed
-//                         as "Unchecked", never "Connected", and never asked to connect again
+//   d-suggest-unchecked   a thread's suggested integration (Better Stack) connected with only an Unchecked profile:
+//                         listed as "Unchecked", never "Connected", and never asked to connect again
 //
 // a, b and d run with the page's stand-in for what a machine answers (integrations-stand-in.mjs); c with a real node
 // (integrations-live-node.mjs). Not a test: it says what it could not reach and goes on.
@@ -38,16 +38,18 @@ const VIEWS = [
   ["phone", 390, 844, true],
 ].filter(([view]) => !process.env.SHOTS_VIEWS || process.env.SHOTS_VIEWS.split(",").includes(view));
 
-/** What Cloudflare's CLI says to a refused token, as a CLI frames it: a panel, a debug log, its own sign-in hint. */
-const CF_SAID = [
+/** What DigitalOcean's CLI says to a refused token, as a CLI frames it: a panel, a debug log, its own sign-in hint. */
+const DO_SAID = [
   "its test failed:",
   "╭─ Error ──────────────────────────────────────────────╮",
-  "│ Authentication error [code: 10000]                    │",
-  "│ The API token you provided is not valid.              │",
+  "│ Unable to authenticate you (HTTP 401)                 │",
+  "│ The access token you provided is not valid.           │",
   "╰───────────────────────────────────────────────────────╯",
-  "2026-12-22T09:14:03Z DEBUG cf: GET /client/v4/user/tokens/verify -> 401",
-  "Run `cf auth login` to sign in, or set CLOUDFLARE_API_TOKEN.",
+  "2026-12-22T09:14:03Z DEBUG doctl: GET /v2/account -> 401",
+  "Run `doctl auth init` to sign in, or set DIGITALOCEAN_ACCESS_TOKEN.",
 ].join("\n");
+/** A token in the shape DigitalOcean's are, and nobody's. */
+const E2E_TOKEN = `dop_v1_${"0123456789abcdef".repeat(4)}`;
 /** What `gh auth status` says of a token that ended, kept by the check as the profile's error. */
 const GH_SAID = [
   "github.com",
@@ -136,10 +138,10 @@ async function stood(view, width, height, finger) {
     signInSeeded(HUB, hub);
     const checked = JSON.parse(execFileSync(HUB, ["cmd", "hub.integration_profile_checked", J({ profile: work, auth_state: "expired", reason: GH_SAID }), "--as-hub", "--data", hub]).toString());
     notes.push(`${view}: github checked: ${J(checked).slice(0, 160)}`);
-    // Sentry connected, its one profile never checked: what a thread's suggestion of it must not call Connected.
-    cmd(hub, "integration.connect", { integration_id: "sentry", default_node: studio?.id });
-    cmd(hub, "integration.profile_add", { integration_id: "sentry", name: "Checkout", slug: "checkout", account_label: "", capability_tier: "read_only" });
-    notes.push(`${view}: sentry profiles ${J(rows(hub, "integration_profile").filter((p) => p.integration_id === "sentry").map((p) => p.auth_state))}`);
+    // Better Stack connected, its one profile never checked: what a thread's suggestion of it must not call Connected.
+    cmd(hub, "integration.connect", { integration_id: "better-stack", default_node: studio?.id });
+    cmd(hub, "integration.profile_add", { integration_id: "better-stack", name: "Checkout", slug: "checkout", account_label: "", capability_tier: "read_only" });
+    notes.push(`${view}: better-stack profiles ${J(rows(hub, "integration_profile").filter((p) => p.integration_id === "better-stack").map((p) => p.auth_state))}`);
     const project = app.world?.projects?.[0] ?? null;
     const thread = createdId(cmd(hub, "thread.create", { project, title: "Checkout errors", harness: "claude-code" }));
     if (thread) cmd(hub, "thread.send", { thread, text: "show me integrations" });
@@ -147,16 +149,16 @@ async function stood(view, width, height, finger) {
     if (finger) await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
     for (const mode of MODES) {
       const tag = `${view}-${mode === "ink" ? "dark" : "light"}`;
-      // a1, a2: Cloudflare's key refused by its check.
+      // a1, a2: DigitalOcean's key refused by its check.
       try {
         await fresh(app, mode);
-        for (const p of rows(hub, "integration_profile").filter((r) => r.integration_id === "cloudflare")) cmd(hub, "integration.profile_remove", { profile: p.id });
-        await page(app, ["cloudflare"]);
-        await openSheet(app, { integration: "cloudflare", node: studio?.id });
-        await app.run(`(globalThis.__wbFail['integration.profile_test'] = ${J(CF_SAID)}, true)`);
+        for (const p of rows(hub, "integration_profile").filter((r) => r.integration_id === "digitalocean")) cmd(hub, "integration.profile_remove", { profile: p.id });
+        await page(app, ["digitalocean"]);
+        await openSheet(app, { integration: "digitalocean", node: studio?.id });
+        await app.run(`(globalThis.__wbFail['integration.profile_test'] = ${J(DO_SAID)}, true)`);
         const box = await app.run(`(() => { const t = document.querySelector('.u-sheet textarea.um-secret-in'); if (!t) return false; t.scrollIntoView({ block: 'center' }); t.focus(); return true; })()`);
         if (!box) throw new Error(`no sealed field: ${(await text(app, ".u-sheet")).slice(0, 300)}`);
-        await app.send("Input.insertText", { text: "e2e-token-0123456789abcdef0123456789abcdef" });
+        await app.send("Input.insertText", { text: E2E_TOKEN });
         await sleep(200);
         if (!(await click(app, ".u-sheet", /^(Test and connect|Connect)$/))) throw new Error("no Test and connect");
         await until(() => app.run(`!!document.querySelector('.u-sheet .um-int-fault')`), 15_000);
@@ -196,7 +198,7 @@ async function stood(view, width, height, finger) {
       } catch (e) {
         missed.push(`b ${tag}: ${String(e.message ?? e).slice(0, 300)}`);
       }
-      // d: the thread's suggestion of Sentry, whose one profile is Unchecked.
+      // d: the thread's suggestion of Better Stack, whose one profile is Unchecked.
       try {
         if (!thread) throw new Error("no thread");
         await fresh(app, mode);
@@ -207,8 +209,8 @@ async function stood(view, width, height, finger) {
         await sleep(600);
         const says = await text(app, card);
         notes.push(`d-${tag}: ${J(says.replace(/\s+/g, " ").slice(0, 300))}`);
-        if (/Connect Sentry\?/.test(says)) missed.push(`d ${tag}: the card asks to connect Sentry again`);
-        if (/\bSentry\b[^\n]*\bConnected\b/.test(says)) missed.push(`d ${tag}: the card says Sentry is Connected`);
+        if (/Connect Better Stack\?/.test(says)) missed.push(`d ${tag}: the card asks to connect Better Stack again`);
+        if (/\bBetter Stack\b[^\n]*\bConnected\b/.test(says)) missed.push(`d ${tag}: the card says Better Stack is Connected`);
         await shot(app, `d-suggest-unchecked-${tag}`);
       } catch (e) {
         missed.push(`d ${tag}: ${String(e.message ?? e).slice(0, 300)}`);

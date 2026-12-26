@@ -20,8 +20,8 @@ import { useRow } from "../sync";
 import { Btn, Chip, toast } from "../kit";
 import { Ic, str } from "../ui";
 import { plainWords } from "../shell/refusals";
-import { connectionOf, integrationRows, testProfiles, useCatalog } from "../settings/integrations/api";
-import { authStateOf, authTone, checkedAt, checkedSays, entryOf, healthError, healthErrorDetails, stateWordFor } from "../settings/integrations/catalog";
+import { connectionOf, integrationRows, testProfiles, useCatalog, useMachines } from "../settings/integrations/api";
+import { authStateOf, authTone, checkedAt, checkedSays, healthError, healthErrorDetails, hostedByHub, machineName, namedEntry, profileMachine, settingsPathOf, stateWordFor } from "../settings/integrations/catalog";
 import { openIntegrations, openSetup } from "../settings/integrations/launch";
 import { IntegrationIcon, WhyDetails } from "../settings/integrations/parts";
 import { SetupHost } from "../settings/integrations/SetupSheet";
@@ -30,7 +30,7 @@ import { answerFelt } from "./answerFelt";
 import { expectRev } from "./expect";
 import { refusedAsRewritten, release } from "./held";
 import { ANSWER_EARLIER, REWRITTEN, isInactiveRefusal, isRewrittenRefusal } from "./refusal";
-import { CONNECT_PART_HEADING, affectedOf, connectAnswer, connectFix, connectHeading, connectTargetOf, opensSheet } from "./connect";
+import { CONNECT_PART_HEADING, affectedOf, answeredHeading, connectAnswer, connectFix, connectHeading, connectTargetOf, opensSheet } from "./connect";
 import type { ConnectAction } from "./connect";
 import type { BeforeSend, EnsureActive } from "./AskCard";
 import "../design/connect-part.css";
@@ -66,14 +66,15 @@ type Tone = "ok" | "fault" | "quiet";
 export function useConnect(part: () => Row) {
   const target = createMemo(() => connectTargetOf(part().spec), { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) });
 
-  // A profile: its integration from the catalog, the profile from the record's rows.
+  // A profile: its integration from the catalog (one held back since it was connected too), the profile from the
+  // record's rows.
   const catalog = useCatalog();
   const rows = integrationRows();
   const integration = () => {
     const t = target();
     return t.kind === "profile" ? t.integration : "";
   };
-  const entry = createMemo(() => (integration() ? entryOf(catalog(), integration()) : undefined));
+  const entry = createMemo(() => (integration() ? namedEntry(catalog(), integration()) : undefined));
   const profile = createMemo(() => {
     const t = target();
     return t.kind === "profile" ? rows.profiles().find((p) => p.id === t.profile) : undefined;
@@ -117,23 +118,41 @@ export function useConnect(part: () => Row) {
   const fix = (): ConnectAction => {
     const t = target();
     if (t.kind === "profile" && !profile()) return "";
-    return connectFix(t, status().state, entry()?.auth ?? "");
+    const a = connectFix(t, status().state, entry()?.auth ?? "");
+    // One held back has no page to open: it is tested again, which passes once its tool is back.
+    const e = entry();
+    return a === "Open integration" && e && !settingsPathOf(e).length ? "Test connection" : a;
   };
-  return { target, integration, entry, profile, connRow, rows, name, status, fix };
+  /** Its heading, as its action names it. Answered, it no longer follows the profile's state (`answeredHeading`). */
+  const heading = () => (part().answer ? answeredHeading(target(), entry()?.auth ?? "") : connectHeading(fix()));
+  return { target, integration, entry, profile, connRow, rows, name, status, fix, heading };
 }
 
-/** The heading of a sign-in part on the ask's page, as its action names it (Allow again, Pair again, Sign in again). */
+/** The heading of a sign-in part on the ask's page, as its action names it (Allow again, Test connection, Sign in again). */
 export function ConnectHeading(props: { part: Row }): JSX.Element {
   const c = useConnect(() => props.part);
-  return <>{connectHeading(c.fix())}</>;
+  return <>{c.heading()}</>;
 }
 
 export function ConnectPart(props: ConnectPartProps): JSX.Element {
   const id = `cnp-${++drawn}`;
   const askId = () => str(props.ask.id);
   const pid = () => str(props.part.id);
-  const { target, integration, entry, profile, connRow, rows, name, status, fix } = useConnect(() => props.part);
+  const { target, integration, entry, profile, connRow, rows, name, status, fix, heading } = useConnect(() => props.part);
   const answer = () => props.part.answer as Row | undefined;
+  const machines = useMachines();
+  /**
+   * Its machine, named only where that is what stands in the way: its tool is gone from it, or it is gone itself.
+   * Answered, nothing is. One word, kept: the machines' list is made anew at each beat of their health, and read
+   * straight off it the facts were drawn again, which shut an open Details.
+   */
+  const machine = createMemo((): string => {
+    if (answer()) return "";
+    const e = entry();
+    const at = e && !hostedByHub(e) ? profileMachine(connectionOf(rows.connections(), e.id), profile()) : "";
+    if (!at || !machines.loaded()) return "";
+    return status().state === "missing_binary" || !machines().some((m) => m.id === at) ? machineName(machines(), at) : "";
+  });
   const facts = createMemo((): Array<[string, string, string?]> => {
     const t = target();
     const out: Array<[string, string, string?]> = [];
@@ -141,6 +160,7 @@ export function ConnectPart(props: ConnectPartProps): JSX.Element {
     if (t.kind === "profile") {
       if (p?.name) out.push(["Profile", p.name]);
       if (p?.account_label) out.push(["Account", p.account_label]);
+      if (p && machine()) out.push(["Machine", machine()]);
       if (p) out.push(["Last checked", checkedSays(checkedAt(p))]);
       const err = p ? healthError(p) : "";
       // What the check said in full, folded under Details beside its plain line (Wave 2C).
@@ -232,10 +252,10 @@ export function ConnectPart(props: ConnectPartProps): JSX.Element {
       data-target={target().kind}
       data-state={status().state || undefined}
       aria-labelledby={props.heading ? `${id}-h` : undefined}
-      aria-label={props.heading ? undefined : connectHeading(fix())}
+      aria-label={props.heading ? undefined : heading()}
     >
       <Show when={props.heading}>
-        <H>{connectHeading(fix())}</H>
+        <H>{heading()}</H>
       </Show>
       <div class="cnp-who">
         <Show when={integration()}>

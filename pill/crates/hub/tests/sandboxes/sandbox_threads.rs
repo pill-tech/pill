@@ -5574,6 +5574,98 @@ async fn a_sandbox_threads_turn_is_told_the_workspace_recorded_for_its_sandbox()
     assert_eq!(m.hub.sandbox_links.workspace_at(&thread, &elsewhere), None);
 }
 
+/// `#57852` Minor 3 and 4: a built-in held back since it was connected
+/// still runs, so `integration_catalog` lists it while its connection is
+/// on, with the profiles the thread may name, `usable_only` or not
+/// (`#60819`); never where a new connection is offered. One held back and not connected is said to
+/// be off for now: never sent to `integration_suggest`, which offers none
+/// of them, nor asked of the owner, who could not connect it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_built_in_held_back_is_listed_where_it_is_used_and_never_suggested_where_it_is_not_connected() {
+    use pill_hub::integrations::{is_hidden_built_in, Catalog, HIDDEN_BUILT_IN_INTEGRATIONS};
+    use pill_proto::integrations_exec::{INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EXEC_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_SANDBOX_FEATURE};
+    let shipped = Catalog::load_embedded();
+    let programs: Vec<&str> = HIDDEN_BUILT_IN_INTEGRATIONS.iter().copied().filter(|id| shipped.get(id).is_some_and(|e| e.manifest.runtime.mode == pill_plugin::integration::RuntimeMode::Cli)).collect();
+    let [kept, .., unconnected] = programs[..] else { panic!("two held back that are programs: {programs:?}") };
+
+    let mut m = setup_many("sandbox-held-back", &[("Mock Cloud", CLOUD)]).await;
+    let studio_id = NodeId::parse("nod_01JD0000000000000000000073").unwrap();
+    let key = "the-key-of-the-held-back-studio";
+    m.member.done("node.pair", json!({ "id": studio_id, "name": "the studio", "public_key": pill_hub::keys::digest(key) }));
+    let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE];
+    let _studio = match common::StandIn::hello_full(&format!("ws://{}", m.hub.node_address()), studio_id.as_str(), key, None, false, &features).await {
+        common::Greeted::Welcomed(stand, _) => stand,
+        common::Greeted::Refused(why) => panic!("not welcomed: {why}"),
+    };
+    common::connected_before(&m.hub, kept, studio_id.as_str()).await;
+    let signed = m.member.created("integration.profile_add", json!({ "integration_id": kept, "name": "Work", "slug": "work", "account_label": "octo", "capability_tier": "admin" }));
+    common::signed_in(&m.hub, &signed).await;
+    m.member.done("integration.set_access", json!({ "place": { "kind": "home" }, "integration_id": kept, "all_profiles": true, "max_capability_tier": "standard" }));
+
+    let thread = thread_at(&mut m, "Held back", "sandbox:auto");
+    m.member.done("thread.send", json!({ "thread": thread, "text": "Go" }));
+    let mut conn = m.provs[0].sandboxd.next().await;
+    let _ = start_turn(&mut conn, &thread).await;
+    turn_placed(&m.hub, &thread).await;
+
+    // Those held back in a listing, each with the profiles it may use.
+    async fn held_back(conn: &mut Conn, thread: &ThreadId, call: &str, args: serde_json::Value) -> Vec<(String, Vec<String>)> {
+        let answer = tool_call(conn, thread, call, "integration_catalog", args).await;
+        assert_eq!(answer.error, None, "{answer:?}");
+        let answer: serde_json::Value = serde_json::from_str(&answer.content).unwrap();
+        let listed = answer["integrations"].as_array().or_else(|| answer["entries"].as_array()).unwrap_or_else(|| panic!("{answer}"));
+        let profiles = |i: &serde_json::Value| i["usable"].as_array().map(|u| u.iter().map(|p| p["profile"].as_str().unwrap().to_owned()).collect()).unwrap_or_default();
+        listed.iter().filter(|i| is_hidden_built_in(i["id"].as_str().unwrap())).map(|i| (i["id"].as_str().unwrap().to_owned(), profiles(i))).collect()
+    }
+    let words = kept.replace('-', " ");
+    let default = [json!({ "query": words }), json!({ "query": words, "usable_only": false }), json!({}), json!({ "usable_only": false })];
+    let usable = [json!({ "query": words, "usable_only": true }), json!({ "usable_only": true })];
+
+    // Used here: in every listing, and no other held back in any.
+    let used = vec![(kept.to_owned(), vec!["work".to_owned()])];
+    for (n, args) in default.iter().chain(&usable).enumerate() {
+        assert_eq!(held_back(&mut conn, &thread, &format!("used-{n}"), args.clone()).await, used, "{args}");
+    }
+    let query = json!({ "query": unconnected.replace('-', " ") });
+    assert!(!held_back(&mut conn, &thread, "unconnected", query).await.iter().any(|(id, _)| id == unconnected), "one not connected is not listed");
+    // Never where a new connection is offered.
+    assert_eq!(held_back(&mut conn, &thread, "setup", json!({ "setup": true })).await, vec![]);
+    let suggested = tool_call(&mut conn, &thread, "suggest", "integration_suggest", json!({ "task": format!("use {words}") })).await;
+    assert_eq!(suggested.error, None, "{suggested:?}");
+    let suggested: serde_json::Value = serde_json::from_str(&suggested.content).unwrap();
+    assert!(!suggested["suggestions"].as_array().unwrap().iter().any(|i| is_hidden_built_in(i["id"].as_str().unwrap())), "{suggested}");
+
+    let wrong = tool_call(&mut conn, &thread, "wrong-profile", "integration_exec", json!({ "integration": kept, "profile": "nope", "args": ["--version"] })).await;
+    let wrong = wrong.error.expect("no such profile");
+    assert!(wrong.contains("`integration_catalog` lists those it may"), "{wrong}");
+
+    for (tool, args) in [("integration_exec", json!({ "integration": unconnected, "args": ["--version"] })), ("integration_request_access", json!({ "integration": unconnected, "reason": "Read the open issues" }))] {
+        let why = tool_call(&mut conn, &thread, tool, tool, args).await.error.unwrap_or_else(|| panic!("{tool} is refused"));
+        assert!(why.contains(&format!("{unconnected} is not connected, and cannot be now")) && !why.contains("suggest"), "{tool}: {why}");
+    }
+    // Any other not connected is still one to suggest.
+    let github = tool_call(&mut conn, &thread, "github", "integration_exec", json!({ "integration": "github", "args": ["pr", "list"] })).await.error.expect("GitHub is not connected");
+    assert!(github.contains("`integration_suggest`"), "{github}");
+
+    // Signed out, it is still said (it waits for its owner), but is none it
+    // may use now; turned off, it is as one not connected.
+    let checked = |state| pill_proto::Command::HubIntegrationProfileChecked(pill_proto::IntegrationProfileChecked::found(signed.parse().unwrap(), state, None));
+    m.hub.record.hub("held-back-signed-out", checked(pill_proto::ProfileAuthState::Expired)).await.expect("signed out");
+    for (n, args) in default.iter().enumerate() {
+        assert_eq!(held_back(&mut conn, &thread, &format!("signed-out-{n}"), args.clone()).await, vec![(kept.to_owned(), vec![])], "{args}");
+    }
+    for (n, args) in usable.iter().enumerate() {
+        assert_eq!(held_back(&mut conn, &thread, &format!("signed-out-usable-{n}"), args.clone()).await, vec![], "{args}");
+    }
+    m.hub.record.hub("held-back-signed-in", checked(pill_proto::ProfileAuthState::Ok)).await.expect("signed in");
+    assert_eq!(held_back(&mut conn, &thread, "used-again", json!({})).await, used, "usable again, so only its switch leaves it out below");
+    let connection = m.hub.record.read(|s| Ok(s.all::<pill_proto::IntegrationConnectionRow>()?.into_iter().map(|c| c.id).next())).await.unwrap().expect("its connection");
+    m.member.done("integration.update", json!({ "connection": connection, "enabled": false }));
+    for (n, args) in default.iter().chain(&usable).enumerate() {
+        assert_eq!(held_back(&mut conn, &thread, &format!("off-{n}"), args.clone()).await, vec![], "{args}");
+    }
+}
+
 /// The link of the sandbox `thread` runs in.
 fn row_link(hub: &Hub, thread: &ThreadId) -> NodeId {
     hub.sandbox_links.binding(thread).expect("its sandbox's binding").link

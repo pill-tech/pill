@@ -36,7 +36,7 @@ import { ago } from "../kit/say";
 import { Select } from "../Select";
 import { Ic, str } from "../ui";
 import { useCatalog } from "../settings/integrations/api";
-import { entryOf } from "../settings/integrations/catalog";
+import { namedEntry } from "../settings/integrations/catalog";
 import { Mark, NoticeDetailSheet } from "./NoticeDetailSheet";
 import { metaWords } from "./mobileInbox";
 import { shortAgo } from "../shell/threadOrder";
@@ -480,7 +480,7 @@ export function InboxHistory(props: { project?: string | null }): JSX.Element {
   /** An entry's title: an access request names its integration as the catalog does (GitHub, never github). */
   const titleOf = (e: HistoryEntry) => {
     if (e.kind !== "access_request" || !e.integration) return e.title;
-    const name = entryOf(catalog(), e.integration)?.name;
+    const name = namedEntry(catalog(), e.integration)?.name;
     return name ? `${name} access` : e.title;
   };
   const when = (at: number) => (phone() ? shortAgo : ago)(at || null);

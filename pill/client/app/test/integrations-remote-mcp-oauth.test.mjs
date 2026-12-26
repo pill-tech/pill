@@ -2115,7 +2115,7 @@ async function againSheet(setup, fields, provider) {
       profilesOf: (all) => all,
       profileUpdate: async (args) => (updates.push(args), { ok: true, output: {} }),
     },
-    "./catalog": { entryOf: (all) => all[0], startLevel: (_, asked) => asked, keptValues: C.keptValues, raiseNeeded: C.raiseNeeded, unifiedParentOf: C.unifiedParentOf, unifiedChildrenOf: C.unifiedChildrenOf },
+    "./catalog": { entryOf: (all) => all[0], namedEntry: (all) => all[0], startLevel: (_, asked) => asked, keptValues: C.keptValues, raiseNeeded: C.raiseNeeded, unifiedParentOf: C.unifiedParentOf, unifiedChildrenOf: C.unifiedChildrenOf },
     "./SetupFields": { waysMode: () => "seg", quietWay: () => undefined },
     "./stripeLink": { isLinkScoped: () => false },
     "./localImport": { againWays: (ways) => ways, waysByMachine: () => false },

@@ -295,13 +295,13 @@ for (const [view, width, height, finger] of VIEWS) {
     }
     check(`${view}: Auto-allow is saved on the profile`, allowed);
     // A profile of an integration whose agents attach no servers offers no such choice.
-    cmd(app.hub, "integration.connect", { integration_id: "linear" });
-    cmd(app.hub, "integration.profile_add", { integration_id: "linear", name: "Work" });
+    cmd(app.hub, "integration.connect", { integration_id: "github" });
+    cmd(app.hub, "integration.profile_add", { integration_id: "github", name: "Work" });
     signInSeeded(HUB, app.hub);
-    await settings(app, "integrations", "linear", "work");
+    await settings(app, "integrations", "github", "work");
     await app.until(PAGE, 20_000);
     await wait(1200);
-    check(`${view}: Linear's profile offers no Agent-managed sandboxes`, !(await app.run(`!!document.querySelector('#int-servers') || /Agent-managed sandboxes/.test(document.querySelector('.us-page')?.innerText ?? '')`)));
+    check(`${view}: GitHub's profile offers no Agent-managed sandboxes`, !(await app.run(`!!document.querySelector('#int-servers') || /Agent-managed sandboxes/.test(document.querySelector('.us-page')?.innerText ?? '')`)));
 
     // 3d. Proxmox's page once its one server is disconnected: the toast, then the empty page.
     await settings(app, "places", "sandboxes", "managed", proxmox);

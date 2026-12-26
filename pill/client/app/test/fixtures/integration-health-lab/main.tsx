@@ -5,16 +5,20 @@
 //     an integration's page) or profile (a profile's page)
 //   &state= a `ProfileAuthState` (ok, expired, permission_revoked, missing_binary, unreachable, locked, unchecked)
 //   &integration= its catalog id (uber: a browser session, eligible for Assistant auto re-sign-in; imessage: a
-//     machine's permission; notion: a hosted MCP server)
+//     machine's permission; notion: a hosted MCP server; jira: one held back from the catalog since it was connected)
+//   &machine= gone: the machine that keeps it is no longer one of the member's, another is; alone: as gone, and that
+//     other one is not connected, so none can keep it
 //   &answer= open, resolved (the record's own, `through: "integration_health"`) or no
+//   &error= long: a check's error that says more than its line, so Last error has Details
 //   &target= profile, or connection (a sign-in ask from before the integrations)
 //   &reauth= all (or 1: the whole integration's standing approval), some (one profile's alone), or ignored (approvals
 //     the hub does not honour for the assistant: ended, a role's, a project's);  &mode= ink or paper
 //
-// `window.__ihLab` says what it drew once it is drawn.
+// `window.__ihLab` says what it drew once it is drawn. `__ih.beat(at)` is a machine's heartbeat: a new health row, with a
+// later `beat_at`; `__ih.heard` is the beat the page last read.
 
 import { render } from "@solidjs/web";
-import { Show } from "solid-js";
+import { Show, createSignal } from "solid-js";
 import "virtual:ih-lab-css";
 import sprite from "../../../src/design/sprite.svg?raw";
 import { ConnectHeading, ConnectPart } from "../../../src/asks/ConnectPart";
@@ -29,6 +33,8 @@ const surface = q.get("surface") ?? "inbox";
 const state = q.get("state") ?? "expired";
 const integration = q.get("integration") ?? "uber";
 const answer = q.get("answer") ?? "open";
+const machine = q.get("machine") ? { id: "nod_new", name: "Mini" } : { id: "nod_mac", name: "Studio" };
+const up = q.get("machine") !== "alone";
 const target = q.get("target") ?? "profile";
 const reauth = q.get("reauth") === "1" ? "all" : (q.get("reauth") ?? "");
 const mode = q.get("mode") === "paper" ? "paper" : "ink";
@@ -43,13 +49,15 @@ if (rootEl) Object.assign(rootEl.style, { height: "auto", overflow: "visible" })
 if (phone) document.documentElement.dataset.uAt = "phone";
 
 const NOW = Date.now();
-const NAME: Record<string, string> = { uber: "Uber", imessage: "iMessage", notion: "Notion", github: "GitHub" };
+const NAME: Record<string, string> = { uber: "Uber", imessage: "iMessage", notion: "Notion", github: "GitHub", jira: "Jira" };
 const ERROR: Record<string, string> = {
   expired: "errSecAuthFailed: the sign-in in Keychain was rejected",
   permission_revoked: "Not authorized to send Apple events to Messages (-1743)",
-  missing_binary: "uber: command not found on Studio",
+  missing_binary: `${integration} is not installed on this machine`,
   unreachable: "HTTP 503 from m.uber.com after 2 checks",
 };
+const LONG = `The check could not open the account page. ${"It was sent back to the sign-in page each time it tried. ".repeat(6)}`.trim();
+const error = q.get("error") === "long" ? LONG : ERROR[state];
 const PROFILE = {
   id: "ipr_work",
   integration_id: integration,
@@ -62,7 +70,7 @@ const PROFILE = {
   last_tested_at: NOW - 4 * 60_000,
   health_last_ok_at: state === "ok" ? NOW - 4 * 60_000 : NOW - 3 * 3_600_000,
   health_consecutive_failures: state === "ok" ? 0 : 2,
-  ...(ERROR[state] ? { last_health_error: ERROR[state], health_incident_epoch: 1, health_incident_at: NOW - 40 * 60_000 } : {}),
+  ...(error ? { last_health_error: error, health_incident_epoch: 1, health_incident_at: NOW - 40 * 60_000 } : {}),
 };
 const LEGACY = { id: "con_mail", name: "Work mail", state: { state: "sign_in" }, backend: { type: "cli" }, last_checked: NOW - 12 * 60_000, last_reason: "auth: token expired" };
 const answered =
@@ -108,22 +116,31 @@ const RULES =
             standing("rul_project", autoReauthGate(integration), { scope: { kind: "project", project: "prj_atlas" } }),
           ]
         : [];
-(globalThis as { __ih?: unknown }).__ih = {
+const placesAt = (beat_at: number) => ({ places: [{ kind: "node", ...machine, up, beat_at }] });
+const [health, setHealth] = createSignal(placesAt(NOW));
+const lab = {
   rows: { connection: { con_mail: LEGACY }, ask: { ask_lab: ASK } },
   list: {
     integration_connection: [{ id: "ico_lab", integration_id: integration, default_node_id: integration === "notion" ? undefined : "nod_mac", last_tested_at: NOW - 4 * 60_000 }],
     integration_profile: [PROFILE],
     integration_access: [],
     connection: [LEGACY],
-    node: [{ id: "nod_mac", name: "Studio", os: "macos" }],
-    workspace: [{ id: "wsp_lab", local_node: "nod_mac" }],
+    node: [{ ...machine, os: "macos" }],
+    workspace: [{ id: "wsp_lab", local_node: machine.id }],
     project: [{ id: "prj_atlas", name: "Atlas" }],
     rule: RULES,
   },
-  health: { places: [{ kind: "node", id: "nod_mac", name: "Studio", up: true }] },
+  heard: 0,
+  get health(): ReturnType<typeof placesAt> {
+    const h = health();
+    lab.heard = h.places[0]!.beat_at;
+    return h;
+  },
+  beat: (at: number) => void setHealth(placesAt(at)),
   sent: [],
   went: [],
 };
+(globalThis as { __ih?: unknown }).__ih = lab;
 
 const holder = document.createElement("div");
 holder.style.display = "none";

@@ -68,10 +68,17 @@ export function connectFix(t: ConnectTarget, state: string, auth = ""): ConnectA
 export const opensSheet = (a: ConnectAction): boolean => a === "Sign in again" || a === "Allow again" || a === "Pair again";
 
 /**
- * The part's heading, as its action names it: "Allow again", "Pair again"; "Set up again" where its tool is installed
- * again on the integration's page; "Sign in again" otherwise.
+ * The part's heading, as its action names it: "Allow again", "Pair again", "Test connection"; "Set up again" where its
+ * tool is installed again on the integration's page; "Sign in again" otherwise.
  */
-export const connectHeading = (a: ConnectAction): string => (a === "Allow again" || a === "Pair again" ? a : a === "Open integration" ? "Set up again" : CONNECT_PART_HEADING);
+export const connectHeading = (a: ConnectAction): string =>
+  a === "Allow again" || a === "Pair again" || a === "Test connection" ? a : a === "Open integration" ? "Set up again" : CONNECT_PART_HEADING;
+
+/**
+ * An answered part's heading, by how what it names signs in alone: nothing keeps the state it was asked in, and the
+ * state now (signed in since, its tool gone since) would name an action it was never asked for.
+ */
+export const answeredHeading = (t: ConnectTarget, auth = ""): string => connectHeading(connectFix(t, "", auth));
 
 /**
  * An answered sign-in part, as two tokens: what happened, and whether a passing check said so (the record answered it

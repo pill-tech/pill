@@ -403,7 +403,11 @@ test("its one action, in Settings' own words: sign, allow or pair again; open th
   assert.equal(K.connectFix({ kind: "account", account: "x" }, ""), "", "nothing to open: Not now and words alone");
   assert.deepEqual(["Sign in again", "Allow again", "Pair again"].map(K.opensSheet), [true, true, true]);
   assert.deepEqual(["Open integration", "Test connection", "Open connection", ""].map(K.opensSheet), [false, false, false, false]);
-  assert.deepEqual(["Allow again", "Pair again", "Sign in again", "Open integration", ""].map(K.connectHeading), ["Allow again", "Pair again", "Sign in again", "Set up again", "Sign in again"]);
+  assert.deepEqual(["Allow again", "Pair again", "Sign in again", "Open integration", "Test connection", ""].map(K.connectHeading), ["Allow again", "Pair again", "Sign in again", "Set up again", "Test connection", "Sign in again"]);
+  // Answered, by how it signs in alone, never by the state it is in since.
+  assert.deepEqual(["browser_session", "api_key_guided", "local_permission", "extension_pair", ""].map((a) => K.answeredHeading(p, a)), ["Sign in again", "Sign in again", "Allow again", "Pair again", "Sign in again"]);
+  assert.equal(K.answeredHeading({ kind: "connection", connection: "con_1", account: "" }), "Sign in again");
+  assert.equal(K.answeredHeading({ kind: "account", account: "x" }), "Sign in again");
   // M1: the chip says what Settings says for how it signs in.
   assert.deepEqual(["local_permission", "extension_pair", "session_vault", "browser_session", ""].map((a) => C.stateWordFor(a, "expired")), ["Not allowed", "Not paired", "Signed out", "Signed out", "Signed out"]);
   assert.equal(C.stateWordFor("local_permission", "missing_binary"), "Not installed");

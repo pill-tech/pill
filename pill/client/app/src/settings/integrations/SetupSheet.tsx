@@ -72,7 +72,7 @@ import {
   useCatalog,
   useMachines,
 } from "./api";
-import { CAN, cap, eachMachine, eligible, entryOf, firstHost, hubName, keptValues, levelWord, machineIn, machineName, mayPasteCode, needs, offeredLevels, pastesCode, defaultLevel, policyFor, raiseNeeded, rankOf, startLevel, profileMachine, signsInWith, slug, vendorOf, authStateOf, unifiedChildrenOf, unifiedParentOf } from "./catalog";
+import { CAN, cap, eachMachine, eligible, entryOf, firstHost, hubName, keptValues, levelWord, machineIn, machineName, mayPasteCode, namedEntry, needs, offeredLevels, pastesCode, defaultLevel, policyFor, raiseNeeded, rankOf, startLevel, profileMachine, settingsPathOf, signsInWith, slug, vendorOf, authStateOf, unifiedChildrenOf, unifiedParentOf } from "./catalog";
 import { BrowserChips } from "./BrowserChips";
 import type { BrowserPicking } from "./BrowserChips";
 import { fillWords } from "./ExtensionPairSetup";
@@ -526,7 +526,8 @@ function SetupSheet(props: { request: SetupRequest }): JSX.Element {
   } catch {
     model = null;
   }
-  const entry = () => entryOf(catalog(), req.integration);
+  // A profile signed in again may be of one held back since it was connected; a new sign-in never is.
+  const entry = () => (req.again ? namedEntry(catalog(), req.integration) : entryOf(catalog(), req.integration));
   const [open, setOpen] = createSignal(true, { ownedWrite: true });
   // The frame reads the rows once, as it opens (is it the first sign-in, which profile signs in again): it waits for
   // them, and for no more than a moment where the hub is slow to say there are none.
@@ -1061,14 +1062,16 @@ function Frame(props: FrameProps): JSX.Element {
     each() ? (kind() === "extension_pair" ? "pair" : "each") : e.tier === "remote" ? "remote" : companion() ? "tied" : "move";
   /**
    * Gone, and no machine still here can keep it (a profile signed in again counts too, which `nowhere()` leaves out):
-   * nothing is promised that needs one. Said as `nowhere()` says it, and its foot offers to add a machine.
+   * nothing is promised that needs one. Said as `nowhere()` says it, and its foot offers to add a machine. Never for one
+   * with no page (`gonePage`): it cannot be moved to a machine added, so none is asked for.
    */
-  const stranded = () => gone() && !elig().some((n) => n.ok);
+  const stranded = () => gone() && gonePage() && !elig().some((n) => n.ok);
   const goneSays = (): string => {
     const c = goneCase();
     const lost =
       c === "pair" ? "The machine this browser was paired on is gone." : c === "each" ? "The machine that keeps this profile is gone." : `The machine that keeps ${e.name} is gone.`;
     if (stranded()) return `${lost} ${nowhereSays()}`;
+    if (!gonePage()) return lost;
     switch (c) {
       case "pair":
         return `${lost} Pair another browser instead.`;
@@ -1084,6 +1087,8 @@ function Frame(props: FrameProps): JSX.Element {
   };
   /** The page that offers it: the companion's where it moves with one, else its own. */
   const goneTo = (): Entry => (goneCase() === "tied" ? companion()! : e);
+  /** It has a page: one held back since it was connected has none, so no way on is said or offered. */
+  const gonePage = () => settingsPathOf(goneTo()).length > 0;
   /** That page is the one on show (the sheet opened from it): its button never moves the address (M1). */
   const goneHere = () => hashOf(place()) === hashOf(settingsAt("integrations", goneTo().id));
 
@@ -2358,7 +2363,7 @@ function Frame(props: FrameProps): JSX.Element {
     if (standing() === "gone") {
       // Another page offers the way on: open it. On its own page already, Move is in Runs on below the sheet: show it,
       // never moving the address; else there is nothing to open (M1).
-      if (!goneHere()) {
+      if (gonePage() && !goneHere()) {
         return (
           <>
             <Btn onClick={close}>Cancel</Btn>
@@ -2368,7 +2373,7 @@ function Frame(props: FrameProps): JSX.Element {
           </>
         );
       }
-      if (goneCase() !== "move") {
+      if (!gonePage() || goneCase() !== "move") {
         return (
           <Btn kind="pri" onClick={close}>
             Close

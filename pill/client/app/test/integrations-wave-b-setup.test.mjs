@@ -1552,9 +1552,12 @@ test("gone host (Layer-3 #22465, Review 1 P2-2): no Add on a machine that is gon
   const at = foot.indexOf('if (standing() === "gone") {');
   assert.ok(at > 0 && at < foot.indexOf("if (listing())") && at < foot.indexOf("parts.act?.()"), "gone before listing (M3) and the kind's Add");
   const g = foot.slice(at, foot.indexOf("if (listing())"));
-  // M1: another page is opened by goTo; on that page already, never a go(): Show machine (Move) or Close.
-  assert.match(g, /if \(!goneHere\(\)\) \{[\s\S]*?<Btn onClick=\{close\}>Cancel<\/Btn>\s*<Btn kind="pri" onClick=\{\(\) => goTo\(goneTo\(\)\.id\)\}>\s*\{`Open \$\{goneTo\(\)\.name\}`\}/);
-  assert.match(g, /if \(goneCase\(\) !== "move"\) \{\s*return \(\s*<Btn kind="pri" onClick=\{close\}>\s*Close\s*<\/Btn>/);
+  // M1: another page is opened by goTo; on that page already, never a go(): Show machine (Move) or Close. One held back
+  // from the catalog has no page: Close alone, and what is lost with no page named.
+  assert.match(SHEET, /const gonePage = \(\) => settingsPathOf\(goneTo\(\)\)\.length > 0;/);
+  assert.match(SHEET, /if \(!gonePage\(\)\) return lost;\s*switch \(c\) \{/);
+  assert.match(g, /if \(gonePage\(\) && !goneHere\(\)\) \{[\s\S]*?<Btn onClick=\{close\}>Cancel<\/Btn>\s*<Btn kind="pri" onClick=\{\(\) => goTo\(goneTo\(\)\.id\)\}>\s*\{`Open \$\{goneTo\(\)\.name\}`\}/);
+  assert.match(g, /if \(!gonePage\(\) \|\| goneCase\(\) !== "move"\) \{\s*return \(\s*<Btn kind="pri" onClick=\{close\}>\s*Close\s*<\/Btn>/);
   assert.match(g, /<Btn kind="pri" onClick=\{showRunsOn\}>\s*Show machine\s*<\/Btn>/);
   assert.doesNotMatch(g.replace(/\/\/.*$/gm, ""), /openIntegrations\(|\bgo\(/, "no address written from the gone foot itself");
   assert.match(SHEET, /const goneHere = \(\) => hashOf\(place\(\)\) === hashOf\(settingsAt\("integrations", goneTo\(\)\.id\)\);/);
@@ -1663,7 +1666,8 @@ test("#24889 N3: a picked machine gone mid-sheet is let go before rows are made;
 });
 
 test("#24889 N4: gone with no live machine left (a profile signed in again included) promises no Move or new profile", () => {
-  assert.match(SHEET, /const stranded = \(\) => gone\(\) && !elig\(\)\.some\(\(n\) => n\.ok\);/);
+  // Never one held back from the catalog, which has no page to be moved on: a machine added would not help it.
+  assert.match(SHEET, /const stranded = \(\) => gone\(\) && gonePage\(\) && !elig\(\)\.some\(\(n\) => n\.ok\);/);
   assert.match(SHEET, /const nowhere = \(\) => !again && /, "nowhere still leaves a sign-in made again to gone");
   const says = SHEET.slice(SHEET.indexOf("const goneSays = (): string => {"), SHEET.indexOf("/** The page that offers it"));
   const at = says.indexOf("if (stranded()) return `${lost} ${nowhereSays()}`;");

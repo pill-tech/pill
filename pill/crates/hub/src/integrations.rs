@@ -748,7 +748,8 @@ pub fn catalog_id(manifest_id: &str, folder: &str) -> String {
 /// ([`client_catalog`], `integration_catalog`, `integration_suggest`, a
 /// View's integrations to connect) and refused a new connection
 /// ([`check_member_command`]). Their manifests stay in the catalog, so one
-/// connected before still runs. To offer one again, take its line out here
+/// connected before still runs, and `integration_catalog` lists it while
+/// its connection is on. To offer one again, take its line out here
 /// and in the client's `HIDDEN_CATALOG_IDS`
 /// (`client/app/src/settings/integrations/catalog.ts`), held 1:1 by
 /// `the_hidden_built_ins_are_the_clients`.
@@ -839,6 +840,18 @@ impl ToldOf for AgentsCatalog {
     }
     fn withholds(&self, id: &str) -> bool {
         is_withheld_built_in(id, self.dev_clis)
+    }
+}
+
+/// What an agent is told of an integration with no connection: to suggest
+/// it to the owner, but for one held back ([`is_withheld_built_in`], `dev_clis` as
+/// there), which `integration_suggest` never offers and nobody can connect
+/// now.
+fn not_connected(id: &str, dev_clis: bool) -> String {
+    if is_withheld_built_in(id, dev_clis) {
+        format!("{id} is not connected, and cannot be now: it is temporarily disabled while its sign-in flow is being upgraded. Do the task another way")
+    } else {
+        format!("{id} is not connected: suggest it to the owner (`integration_suggest`)")
     }
 }
 
@@ -2931,12 +2944,12 @@ struct RunAs {
 /// What `thread` runs the integration `key` as, naming the profile `named`
 /// or none: the one it may use, or why there is no such one. The one copy:
 /// a run ([`exec_inner`]) and what is checked before it ([`run_profile`]).
-fn run_as(store: &SqliteStore, thread: &ThreadId, key: &str, named: Option<&str>, offered: &[CapabilityTier], now: pill_proto::Millis) -> Result<Result<RunAs, String>, pill_record::StoreError> {
+fn run_as(store: &SqliteStore, thread: &ThreadId, key: &str, named: Option<&str>, offered: &[CapabilityTier], dev_clis: bool, now: pill_proto::Millis) -> Result<Result<RunAs, String>, pill_record::StoreError> {
     let Some(row) = store.find::<Thread>(thread.as_str())? else { return Ok(Err(format!("there is no thread {thread}"))) };
     let runtime = crate::access_policy::runtime_of(store, &row)?;
     let Some(runtime) = runtime else { return Ok(Err(RUNTIME_UNKNOWN.to_owned())) };
     let Some(connection) = store.all::<IntegrationConnectionRow>()?.into_iter().find(|c| c.integration_id == key) else {
-        return Ok(Err(format!("{key} is not connected: suggest it to the owner (`integration_suggest`)")));
+        return Ok(Err(not_connected(key, dev_clis)));
     };
     let profiles: Vec<IntegrationProfileRow> = store.all::<IntegrationProfileRow>()?.into_iter().filter(|p| p.integration_id == key).collect();
     let usable = usable(store, thread, key, &profiles, Some(&runtime), now)?;
@@ -2959,8 +2972,8 @@ fn run_as(store: &SqliteStore, thread: &ThreadId, key: &str, named: Option<&str>
 /// now ([`run_as`]); none where it has no profiles.
 pub(crate) async fn run_profile(way: &WayIn, thread: &ThreadId, integration: &str, named: Option<&str>) -> Result<Option<IntegrationProfileRow>, String> {
     let offered = way.custom_plugins.for_agents().get(integration).ok_or_else(|| format!("no integration `{integration}` in the catalog: `integration_catalog` lists them"))?.offered_tiers();
-    let (thread, key, named, now) = (thread.clone(), integration.to_owned(), named.map(str::to_owned), way.clock.now());
-    way.record.read(move |store| run_as(store, &thread, &key, named.as_deref(), &offered, now)).await.map_err(|err| err.to_string())?.map(|run| run.profile)
+    let (thread, key, named, dev_clis, now) = (thread.clone(), integration.to_owned(), named.map(str::to_owned), way.offers_feature(DEV_CLIS_SIGN_IN), way.clock.now());
+    way.record.read(move |store| run_as(store, &thread, &key, named.as_deref(), &offered, dev_clis, now)).await.map_err(|err| err.to_string())?.map(|run| run.profile)
 }
 
 /// An approved draft's yes spent (`claim`) once its machine is `ready` for
@@ -3029,8 +3042,8 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
     }
     let named = text_arg(args, "profile").map(str::to_owned);
     let offered = entry.offered_tiers();
-    let (id, key, now) = (thread.clone(), integration.clone(), way.clock.now());
-    let decided = way.record.read(move |store| run_as(store, &id, &key, named.as_deref(), &offered, now)).await.map_err(|err| err.to_string())??;
+    let (id, key, dev_clis, now) = (thread.clone(), integration.clone(), way.offers_feature(DEV_CLIS_SIGN_IN), way.clock.now());
+    let decided = way.record.read(move |store| run_as(store, &id, &key, named.as_deref(), &offered, dev_clis, now)).await.map_err(|err| err.to_string())??;
     let RunAs { runtime, profile, access, connection: (connection_id, owner_proxy) } = decided;
     // A run of an integration that bounds what Pill keeps of its data
     // taints the thread: what it writes to the record from now on is
@@ -3696,14 +3709,17 @@ async fn connected_ids(way: &WayIn) -> Result<BTreeSet<String>, String> {
 async fn list(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Value, String> {
     let query = text_arg(args, "query").map(str::to_lowercase);
     let usable_only = args.get("usable_only").and_then(Value::as_bool).unwrap_or(false);
-    // The built-ins and the owner's approved plugins: one in test, or held
-    // back ([`is_withheld_built_in`]), is never listed.
+    // The built-ins and the owner's approved plugins: one in test is never
+    // listed. One held back ([`is_withheld_built_in`]) is never offered:
+    // listed only where it was connected before and is on still.
     let known = way.custom_plugins.for_agents();
     let all = &*known;
     let (code_sign_in, connected) = (way.offers_feature(CODE_SIGN_IN), connected_ids(way).await?);
     let dev_clis = way.offers_feature(DEV_CLIS_SIGN_IN);
-    let entries: Vec<Entry> = all.iter().filter(|e| !is_withheld_built_in(&e.id, dev_clis)).filter(|e| told_of(e, code_sign_in, &connected)).filter(|e| query.as_deref().is_none_or(|q| asked_for(all, e, q))).cloned().collect();
+    let entries: Vec<Entry> = all.iter().filter(|e| !is_withheld_built_in(&e.id, dev_clis) || connected.contains(&e.id)).filter(|e| told_of(e, code_sign_in, &connected)).filter(|e| query.as_deref().is_none_or(|q| asked_for(all, e, q))).cloned().collect();
     let mut listed = described_for(way, thread, entries, usable_only).await?;
+    // One held back and turned off is as one not connected.
+    listed.retain(|one| catalog_rank(one) < 2 || !one["id"].as_str().is_some_and(|id| is_withheld_built_in(id, dev_clis)));
     let total = listed.len();
     // A few looked up by name are about to be used: how to use them well is
     // said too. A broad listing stays compact, but always says which are
@@ -5313,6 +5329,7 @@ async fn request_access(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<
     }
     let named = text_arg(args, "profile").map(str::to_owned);
     let (id, key, now, kept) = (thread.clone(), integration.clone(), way.clock.now(), entry.clone());
+    let dev_clis = way.offers_feature(DEV_CLIS_SIGN_IN);
     let asked = way
         .record
         .read(move |store| {
@@ -5324,6 +5341,11 @@ async fn request_access(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<
                 return Ok(Err(RUNTIME_UNKNOWN.to_owned()));
             }
             let connections = store.all::<IntegrationConnectionRow>()?;
+            // One held back is never one to suggest connecting instead, as
+            // the record says of any other not connected.
+            if is_withheld_built_in(&key, dev_clis) && !connections.iter().any(|c| c.integration_id == key) {
+                return Ok(Err(not_connected(&key, dev_clis)));
+            }
             let profiles: Vec<IntegrationProfileRow> = store.all::<IntegrationProfileRow>()?.into_iter().filter(|p| p.integration_id == key).collect();
             // A profile is asked for by name; one not found is said so with
             // no other's name.
@@ -12514,6 +12536,18 @@ mod tests {
             hub.stop().await;
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    /// An agent is sent to `integration_suggest` only for what that offers:
+    /// never for a hidden one, nor a staged one where the hub withholds it.
+    #[test]
+    fn one_not_connected_is_suggested_only_where_it_is_offered() {
+        let suggested = |id, dev_clis| not_connected(id, dev_clis).contains("`integration_suggest`");
+        for id in STAGED_BUILT_IN_INTEGRATIONS {
+            assert!(!suggested(id, false) && suggested(id, true), "{id}");
+        }
+        assert!(HIDDEN_BUILT_IN_INTEGRATIONS.iter().all(|id| !suggested(id, true) && !suggested(id, false)));
+        assert!(suggested("github", true) && suggested("github", false));
     }
 
     /// `PILL_HUB_PLUGINS` names the folder read when it holds

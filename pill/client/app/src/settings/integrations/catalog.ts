@@ -304,9 +304,9 @@ const heldBack = new Map<string, Entry | undefined>();
 /** The entries `namedEntry` gives for ones not in the catalog: they have no page. */
 const pageless = new WeakSet<object>();
 /**
- * An integration's entry for what already names it (an access request), one held back from the catalog too: connected
- * before it was, it still runs, and the member must read which one is asked for. Never for a list, a search or a link:
- * a held-back entry has no page (`settingsPathOf`).
+ * An integration's entry for what already names it (an access request, a profile to sign in again), one held back from
+ * the catalog too: connected before it was, it still runs, and the member must read which one it is and keep it signed
+ * in. Never for a list, a search or a link: a held-back entry has no page (`settingsPathOf`).
  */
 export function namedEntry(cat: readonly Entry[], id: string | undefined): Entry | undefined {
   const e = entryOf(cat, id);

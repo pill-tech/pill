@@ -3,17 +3,19 @@
 // a mouse), tablet (834x1194, a finger) and phone (390x844, a finger), in Ink (dark) and Paper (light):
 //
 //   sentinel   three 36-character IDs, a sign-in with one way (in words, not a select), and the Microsoft Entra page its
-//              secret is made on (an address with a `#view/…`)
+//              secret is made on (an address with a `#view/…`). No other built-in has one way in words, so while it is held
+//              back from the catalog, with no sheet to open, its pictures are left out and the notes say so
 //   pagerduty  a select whose line is the field's own, whichever region is chosen, above steps that hold its page's link
 //              (integrations-byo-oauth-shots.mjs measures a step's links)
 //   datadog    a select whose names carry their addresses, alone on its sheet (a hosted server: no key, so no link)
+//   zoho-cliq  the same above steps and a key's fields
 //   slack      a page whose address carries an app manifest of a thousand characters, in its first step
 //   outlook    Email's own sign-in with Microsoft: the Entra page, then a 36-character ID
 //   defectdojo the longest hint a built-in's option has, chosen: three lines or so where there was one
 //   aws        two ways in, one named too long for a segmented control: a select, the way's line under it
 //   argocd     a page whose label is longer than the sheet is wide: cut with an ellipsis, its icon still beside it
 //   long-host  GitLab's own server typed as a lookalike's: the host wraps and is read to its end, only the path is cut
-//   runs-on    Sentinel's "Runs on" where there is a choice of machines (the rich demo's second machine is up)
+//   runs-on    Grafana's "Runs on" where there is a choice of machines (the rich demo's second machine is up)
 //
 // Each is measured too: every link is one line (but the long host's), its host is never cut, is said without a query or a fragment and goes to an `https` address, and
 // no two are named the same to a screen reader; every example wider than its field ends in an ellipsis; a select is
@@ -29,6 +31,9 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { openApp } from "./browser.mjs";
 import { STUB as MACHINE } from "./integrations-stand-in.mjs";
+import { load } from "./ts.mjs";
+
+const { hidden } = await load("settings/integrations/catalog");
 
 const out = resolve(process.argv[2] ?? process.env.SHOTS_DIR ?? "/tmp/link-labels-shots");
 mkdirSync(out, { recursive: true });
@@ -187,11 +192,14 @@ const pickWay = (app, words) =>
 
 async function walk(app, tag, mode) {
   await open(app, mode);
-  await sheet(app, "microsoft-sentinel");
-  await shot(app, "sentinel", tag, { links: 1, long: true, words: "credential" });
-  await toLink(app);
-  await shot(app, "sentinel-link", tag, { links: 1, long: true });
-  await closeSheets(app);
+  if (hidden("microsoft-sentinel")) notes.push(`sentinel-${tag}: left out, held back from the catalog`);
+  else {
+    await sheet(app, "microsoft-sentinel");
+    await shot(app, "sentinel", tag, { links: 1, long: true, words: "credential" });
+    await toLink(app);
+    await shot(app, "sentinel-link", tag, { links: 1, long: true });
+    await closeSheets(app);
+  }
   await sheet(app, "pagerduty");
   await shot(app, "pagerduty", tag, { links: 0, long: false, cut: null, select: "region" });
   await choose(app, "region", /Europe/);
@@ -199,6 +207,9 @@ async function walk(app, tag, mode) {
   await closeSheets(app);
   await sheet(app, "datadog");
   await shot(app, "datadog", tag, { links: 0, long: false, select: "site", hint: "The address you sign in to Datadog at." });
+  await closeSheets(app);
+  await sheet(app, "zoho-cliq");
+  await shot(app, "zoho-cliq", tag, { links: 0, long: false, cut: null, select: "region", hint: "The domain you sign in to Zoho at." });
   await closeSheets(app);
   await sheet(app, "slack");
   await shot(app, "slack", tag, { links: 0, long: false });
@@ -235,11 +246,11 @@ async function walk(app, tag, mode) {
 /** "Runs on" with a choice: only where a second machine that can run it is up, which the rich demo has. */
 async function runsOn(app, tag, mode) {
   await open(app, mode);
-  await sheet(app, "microsoft-sentinel");
+  await sheet(app, "grafana");
   const on = `.u-sheet .um-int-f[data-k="on"] > .sel`;
   await app.until(`!!document.querySelector(${J(on)})`, 30_000).catch(() => {});
   await toMiddle(app, on);
-  await shot(app, "runs-on", tag, { links: 1, long: true, select: "on" });
+  await shot(app, "runs-on", tag, { links: 1, long: false, cut: null, select: "on" });
   await closeSheets(app);
 }
 

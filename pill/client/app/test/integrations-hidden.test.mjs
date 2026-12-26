@@ -208,6 +208,20 @@ test("one held back is listed as connected only where a connection of it is kept
   }
 });
 
+test("each held back keeps what signing in again needs: its way in, its fields and its secrets, as it ships", () => {
+  for (const id of HELD) {
+    const e = C.namedEntry(CAT, id);
+    const m = BUNDLED_MANIFESTS.find((x) => x.folder === id);
+    assert.deepEqual(e.setup, m.auth, id);
+    assert.ok(e.auth, `${id} says how it signs in`);
+  }
+});
+
+test("a past request for one held back names it in the Inbox's History", () => {
+  const src = readFileSync(resolve(here, "../src/asks/InboxHistory.tsx"), "utf8");
+  assert.match(src, /namedEntry\(catalog\(\), e\.integration\)\?\.name/);
+});
+
 test("namedEntry: either id, the same entry each time, and nothing for what never shipped", () => {
   for (const id of HELD) {
     const e = C.namedEntry(CAT, id);

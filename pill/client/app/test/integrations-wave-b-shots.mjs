@@ -215,7 +215,7 @@ async function walk(app, tag, w) {
   await closeSheets(app);
 
   // Surface B: the sheet, for a key with fields and secrets, several ways in, the extension's Decide and Set up.
-  for (const [id, name] of [["contabo", "b-sheet-keys-contabo"], ["vdirsyncer", "b-sheet-providers-calendar"], ["whoop", "b-sheet-oauth-fields-whoop"], ["wacli", "b-sheet-qr-whatsapp"], ["imessage", "b-sheet-permission-imessage"], ["agent-browser", "b-sheet-none-web-browser"]]) {
+  for (const [id, name] of [["contabo", "b-sheet-keys-contabo"], ["emails", "b-sheet-providers-email"], ["whoop", "b-sheet-oauth-fields-whoop"], ["wacli", "b-sheet-qr-whatsapp"], ["imessage", "b-sheet-permission-imessage"], ["agent-browser", "b-sheet-none-web-browser"]]) {
     await settings(app, "integrations", id);
     await app.until(page, 10_000).catch(() => {});
     const ok = await primary(app);
@@ -224,9 +224,9 @@ async function walk(app, tag, w) {
       continue;
     }
     await shot(app, name, SHEET, tag);
-    if (id === "vdirsyncer") {
+    if (id === "emails") {
       await app.run(`(() => { const b = document.querySelector('.u-sheet .us-rows button, .u-sheet .u-seg button'); b?.click(); return !!b; })()`);
-      await shot(app, "b-sheet-providers-calendar-way", SHEET, tag);
+      await shot(app, "b-sheet-providers-email-way", SHEET, tag);
     }
     await closeSheets(app);
     await wait(250);
