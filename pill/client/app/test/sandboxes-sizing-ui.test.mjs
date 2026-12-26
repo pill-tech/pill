@@ -269,6 +269,33 @@ test("Max job size and Max GPU: the standard size first as the default, each GPU
   assert.equal(sb.ceilingProblem("2.5", "Max RAM", 32), "Max RAM is 1 to 32, or blank for the default");
 });
 
+test("Default template: Provider default first, then each the provider offers in order, a saved one it does not list kept, sent alone", () => {
+  const insta = sb.resourcesOf({ ...INSTABOX.resources, templates: ["t3os", " minimal ", "", 0] });
+  assert.deepEqual(insta.templates, ["t3os", "minimal", "0"]);
+  const r = { templates: ["t3os", "agent-browser"] };
+  const offered = [
+    { value: "", name: "Provider default" },
+    { value: "t3os", name: "t3os" },
+    { value: "agent-browser", name: "agent-browser" },
+  ];
+  for (const saved of [undefined, "", "t3os", "T3OS"]) assert.deepEqual(sb.templateChoices(r, saved), offered, String(saved));
+  assert.deepEqual(sb.templateChoices(r, "t3os@v1"), [...offered, { value: "t3os@v1", name: "t3os@v1" }]);
+  // A saved one stays a choice where the provider lists none any more, so it can be cleared.
+  assert.deepEqual(sb.templateChoices({}, "t3os"), [{ value: "", name: "Provider default" }, { value: "t3os", name: "t3os" }]);
+  assert.equal(sb.templateValue({}, "t3os"), "t3os");
+  assert.equal(sb.templateValue(r, ""), "");
+  assert.equal(sb.templateValue(r, "T3OS"), "t3os", "the provider's own spelling");
+  assert.equal(sb.templateValue(r, "t3os@v1"), "t3os@v1");
+  assert.equal(sb.resourcesOf({ templates: "t3os" }).templates, undefined);
+  // A built-in provider's come from the hub's table until its plugin says its own.
+  const WITH = [{ ...INSTABOX, resources: { ...INSTABOX.resources, templates: ["t3os"] } }];
+  assert.deepEqual(sb.effectiveResources(row("instabox.sh"), WITH).templates, ["t3os"]);
+  // The row: under "Provider", as it holds for threads and jobs alike, only where templates are or one is saved.
+  assert.match(S, /<Show when=\{\(res\(\)\.templates \?\? \[\]\)\.length > 0 \|\| !!str\(p\(\)\.default_image\)\}>\s*<LChoice name="Default template" value=\{templateValue\(res\(\), str\(p\(\)\.default_image\)\)\} refused="Not saved" options=\{templateChoices\(res\(\), str\(p\(\)\.default_image\)\)\} onChange=\{\(v\) => update\(\{ default_image: v \}, "Not saved"\)\} \/>/);
+  assert.equal((S.match(/name="Default template"/g) ?? []).length, 1);
+  assert.ok(S.indexOf('name="Priority"') < S.indexOf('name="Default template"') && S.indexOf('name="Default template"') < S.indexOf('name="Used by"'));
+});
+
 test("setup fields: packed as the hub checks them, the key alone sent plain, any more as one JSON object by name", () => {
   const [boat, daytona, modal] = INTEGRATED.map((e) => sb.setupOf(e));
   assert.deepEqual(boat.map((f) => [f.name, f.kind, f.required]), [["api_key", "secret", true]]);

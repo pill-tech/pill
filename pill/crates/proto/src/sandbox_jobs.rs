@@ -452,6 +452,29 @@ impl JobSandbox {
         env
     }
 
+    /// Whether a provider's own default template
+    /// ([`SandboxProvider::default_image`]) is what a new sandbox for it
+    /// starts from there: it names no base, warm base or running sandbox,
+    /// and asks for neither a macOS nor a GPU sandbox (each has its own).
+    pub fn takes_default_image(&self) -> bool {
+        self.sandbox.is_none() && self.from.is_none() && self.gpu.is_none() && !self.macos() && self.image() == SANDBOX_IMAGE_DEFAULT
+    }
+
+    /// As [`JobSandbox::receipt_env`], on the providers it may run on: with
+    /// the default template of each that has one, where the job would start
+    /// from it. One set, changed or cleared is another environment, so a
+    /// run on one template never stands in for one on another. The same
+    /// whatever order the providers are in.
+    pub fn receipt_env_on<'a>(&self, candidates: impl IntoIterator<Item = &'a SandboxProvider>) -> String {
+        let mut env = self.receipt_env();
+        if self.takes_default_image() {
+            let mut defaults: Vec<String> = candidates.into_iter().filter_map(|p| Some(format!("|default@{}={}", p.id, p.default_base()?))).collect();
+            defaults.sort();
+            env.extend(defaults);
+        }
+        env
+    }
+
     /// Whether it asks for a macOS sandbox (`os: "macos"`, case and spaces
     /// aside). Any other `os` is refused by [`JobSandbox::check`].
     pub fn macos(&self) -> bool {
@@ -1613,6 +1636,12 @@ pub const NO_GPU_PROVIDER: &str = "no heavy-job sandbox provider allows GPUs: tu
 /// work out: never named.
 pub const NO_GPU_PROVIDER_IN_REACH: &str = "no heavy-job sandbox provider in reach of this work allows GPUs: set who may use one that does in Places first";
 
+/// Why a job naming the template `image` finds no heavy-job provider that
+/// offers it, when one out of its reach does: that one is never named.
+pub fn no_template_in_reach(image: &str) -> String {
+    format!("no heavy-job sandbox provider in reach of this work offers the template `{}`: name another `image`, or set who may use one that does in Places first", image.escape_debug())
+}
+
 /// Why a job with no provider named finds no heavy-job provider whose
 /// reach covers its work, though some take heavy jobs.
 pub const NO_HEAVY_PROVIDER_REACHES: &str = "no heavy-job sandbox provider reaches this work: set who may use one in Places first, or name a provider that does (`provider`)";
@@ -1646,6 +1675,22 @@ pub fn job_providers_for<'a>(providers: &'a [SandboxProvider], asked: &JobSandbo
                 if heavy.is_empty() {
                     return Err(NO_HEAVY_PROVIDER_REACHES.into());
                 }
+                // A template a heavy-job provider offers goes only where it
+                // is offered: never to one that would start another base in
+                // its place. A base none offers (a Docker image) goes to
+                // each in order, as it always did. So does one only a
+                // custom provider out of reach offers: its templates' names
+                // are its own, and no answer here tells they are there. A
+                // built-in provider's are pill.dev's, known to all.
+                let image = asked.image();
+                let known_beyond = |p: &&SandboxProvider| p.kind == crate::places::SandboxKind::Integrated && p.has_template(image) && crate::places::built_in_template(image);
+                let template_asked = !asked.macos() && asked.gpu.is_none() && image != SANDBOX_IMAGE_DEFAULT && (heavy.iter().any(|p| p.has_template(image)) || unreached.iter().any(known_beyond));
+                if template_asked {
+                    heavy.retain(|p| p.has_template(image));
+                    if heavy.is_empty() {
+                        return Err(no_template_in_reach(image));
+                    }
+                }
                 if asked.sandbox.is_some() {
                     // A Mac kept to run in again (`os: "macos"`, no
                     // provider named) is on the one heavy-job provider that
@@ -1665,6 +1710,15 @@ pub fn job_providers_for<'a>(providers: &'a [SandboxProvider], asked: &JobSandbo
                     }
                     // A Linux sandbox is never one of a provider with Macs alone.
                     heavy.retain(|p| !p.macos_only());
+                    // One of a template is on a provider that offers it,
+                    // which one of several never guessed either.
+                    if template_asked {
+                        return match heavy.as_slice() {
+                            [] => Err(no_template_in_reach(image)),
+                            [one] => Ok(vec![*one]),
+                            several => Err(format!("several heavy-job sandbox providers offer the template `{}`: name the kept sandbox's `provider` ({})", image.escape_debug(), named(several))),
+                        };
+                    }
                     heavy.truncate(1);
                     if heavy.is_empty() {
                         return Err("no heavy-job sandbox provider has Linux sandboxes: name the kept sandbox's `provider`".into());
@@ -1866,6 +1920,7 @@ mod tests {
             capabilities: Default::default(),
             resources: Default::default(),
             sizing: Default::default(),
+            default_image: None,
         }
     }
 
@@ -1945,6 +2000,89 @@ mod tests {
         // Named, that one alone, as any job.
         let named = JobSandbox { provider: Some(SandboxProviderId::parse(A).unwrap()), sandbox: Some("sb_1".into()), ..os("linux") };
         assert_eq!(names(job_providers(&providers, &named).unwrap()), ["Linux"]);
+    }
+
+    /// A job naming a template goes only where one is offered; a base no
+    /// provider lists goes everywhere, as before.
+    #[test]
+    fn a_template_job_goes_only_where_the_template_is_offered() {
+        const C: &str = "sbx_01JD0000000000000000000003";
+        let offers = |id: &str, name: &str| {
+            let mut p = provider(id, name, true);
+            p.resources.templates = vec!["t3os".into(), "minimal".into()];
+            p
+        };
+        let on = |image: &str| JobSandbox { image: Some(image.into()), ..JobSandbox::default() };
+        let names = |v: Vec<&SandboxProvider>| v.into_iter().map(|p| p.name.clone()).collect::<Vec<_>>();
+        let providers = [provider(A, "Linux", true), offers(B, "Insta")];
+        for image in ["t3os", " T3OS@v1 "] {
+            assert_eq!(names(job_providers(&providers, &on(image)).unwrap()), ["Insta"], "{image}");
+        }
+        for image in ["pill-rust", "ubuntu:24.04", "default", " Default "] {
+            assert_eq!(names(job_providers(&providers, &on(image)).unwrap()), ["Linux", "Insta"], "{image}");
+        }
+        assert_eq!(names(job_providers(&providers, &JobSandbox::default()).unwrap()), ["Linux", "Insta"]);
+        // Pinned: that one alone, as any job.
+        let pinned = JobSandbox { provider: Some(SandboxProviderId::parse(A).unwrap()), ..on("t3os") };
+        assert_eq!(names(job_providers(&providers, &pinned).unwrap()), ["Linux"]);
+        // One that offers it and takes no heavy jobs narrows nothing.
+        let idle = [provider(A, "Linux", true), SandboxProvider { use_for_heavy_jobs: false, ..offers(B, "Insta") }];
+        assert_eq!(names(job_providers(&idle, &on("t3os")).unwrap()), ["Linux"]);
+        // Reserved names never route, whoever is there.
+        for image in ["macos", "gpu-l4", "windows@11"] {
+            assert!(job_providers(&providers, &on(image)).unwrap_err().contains("is not a sandbox's base"), "{image}");
+        }
+        // The only one that offers it out of reach: refused, never named, never another's base.
+        let (mine, other) = (work_in(P1, None, false), work_in(P2, None, false));
+        let built_in = |p: SandboxProvider| SandboxProvider { kind: crate::places::SandboxKind::Integrated, plugin: "instabox.sh".into(), ..p };
+        let secret = [provider(A, "Linux", true), reaching_only(built_in(offers(B, "Secret Lab")), &[P1])];
+        assert_eq!(names(job_providers_for(&secret, &on("t3os"), Some(&mine)).unwrap()), ["Secret Lab"]);
+        let why = job_providers_for(&secret, &on("t3os"), Some(&other)).unwrap_err();
+        assert!(why.contains("in reach of this work offers the template `t3os`") && !why.contains("Secret") && !why.contains(B), "{why}");
+        // A custom one's own names are never told: asked of one out of
+        // reach, a template is answered as a name nobody offers.
+        let mut lab = reaching_only(offers(B, "Secret Lab"), &[P1]);
+        lab.resources.templates.push("merger-tools".into());
+        let custom = [provider(A, "Linux", true), lab.clone()];
+        for image in ["merger-tools", "t3os", "no-such-template"] {
+            assert_eq!(names(job_providers_for(&custom, &on(image), Some(&other)).unwrap()), ["Linux"], "{image}");
+        }
+        assert_eq!(names(job_providers_for(&custom, &on("merger-tools"), Some(&mine)).unwrap()), ["Secret Lab"]);
+        // Nor one a built-in provider's plugin says that pill.dev's table does not.
+        let said = [provider(A, "Linux", true), built_in(lab)];
+        assert_eq!(names(job_providers_for(&said, &on("merger-tools"), Some(&other)).unwrap()), ["Linux"]);
+        // A running sandbox of a template: the one that offers it, never a guess of two.
+        let again = JobSandbox { sandbox: Some("sb-1".into()), ..on("t3os") };
+        assert_eq!(names(job_providers(&providers, &again).unwrap()), ["Insta"]);
+        let two = [offers(B, "Insta"), offers(C, "Lab")];
+        let why = job_providers(&two, &again).unwrap_err();
+        assert!(why.contains("several heavy-job sandbox providers offer the template `t3os`") && why.contains(B) && why.contains(C), "{why}");
+        assert_eq!(names(job_providers(&two, &on("t3os")).unwrap()), ["Insta", "Lab"], "a new one may fail over");
+    }
+
+    /// A provider's default template is part of what a receipt is for,
+    /// wherever a job would start from it.
+    #[test]
+    fn a_receipt_env_says_each_default_template_the_job_may_start_from() {
+        let with = |id: &str, image: Option<&str>| SandboxProvider { default_image: image.map(str::to_owned), ..provider(id, "Lab", true) };
+        let plain = JobSandbox::default();
+        assert_eq!(plain.receipt_env_on(&[with(A, None), with(B, None)]), plain.receipt_env(), "none set: every receipt kept before still stands");
+        let t3os = plain.receipt_env_on(&[with(A, None), with(B, Some("t3os"))]);
+        assert_eq!(t3os, format!("auto|default|default@{B}=t3os"));
+        assert_ne!(t3os, plain.receipt_env_on(&[with(A, None), with(B, Some("minimal"))]));
+        assert_ne!(t3os, plain.receipt_env_on(&[with(A, Some("t3os")), with(B, None)]));
+        let both = [with(A, Some("t3os")), with(B, Some("minimal"))];
+        assert_eq!(plain.receipt_env_on(&both), plain.receipt_env_on(both.iter().rev()), "whatever their order");
+        // Where the job has a base of its own, the default is no part of it.
+        for asked in [
+            JobSandbox { image: Some("t3os".into()), ..JobSandbox::default() },
+            JobSandbox { from: Some("warm".into()), ..JobSandbox::default() },
+            JobSandbox { gpu: Some("L4".into()), ..JobSandbox::default() },
+            JobSandbox { os: Some("macos".into()), ..JobSandbox::default() },
+        ] {
+            assert!(!asked.takes_default_image());
+            assert_eq!(asked.receipt_env_on(&both), asked.receipt_env(), "{asked:?}");
+        }
     }
 
     /// Two providers allow macOS: a kept Mac run in again with no

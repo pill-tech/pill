@@ -292,6 +292,7 @@ pub fn describe_resources() -> DescribeResources {
         default_ram_gb: Some(default_ram_gb),
         gpus: GPUS.iter().map(|g| (*g).to_owned()).collect(),
         macos: None,
+        templates: Vec::new(),
     }
 }
 

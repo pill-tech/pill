@@ -3743,6 +3743,13 @@ pub struct ThreadCreate {
     /// its role's, else its project's, else the workspace's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<crate::targets::ExecTarget>,
+    /// Sandbox template (`t3os`).
+    ///
+    /// What the cloud sandbox made for it starts from. With several
+    /// providers to choose from, one that offers it is chosen. Left out (or
+    /// `default`): its provider's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_image: Option<String>,
     /// Files and folders it may read on any node (absolute or `~/...`, at
     /// most 32). Default: its starter's.
     ///
@@ -4105,11 +4112,11 @@ pub struct ThreadAskPeer {
     /// The thread asked.
     pub thread: ThreadId,
     pub text: String,
-    /// The asking turn waits for the answer, up to `wait` milliseconds.
+    /// The asking turn waits for the answer, up to `wait` ms.
     #[serde(default, deserialize_with = "null_as_default")]
     pub blocking: bool,
-    /// Milliseconds a blocking question waits, any length; left out, until
-    /// it is answered, comes back, or the turn ends.
+    /// Milliseconds a blocking question waits; left out, until it is
+    /// answered, comes back, or the turn ends.
     #[serde(default)]
     pub wait: Option<Millis>,
 }
@@ -6586,6 +6593,12 @@ pub struct SandboxProviderUpdate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(skip)]
     pub allow_macos: Option<bool>,
+    /// A template it offers; "": its own.
+    ///
+    /// What its Linux sandboxes, a thread's or a heavy job's, start from
+    /// when none is asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_image: Option<String>,
 }
 
 impl SandboxProviderUpdate {

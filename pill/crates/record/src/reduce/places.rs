@@ -1473,6 +1473,7 @@ pub(crate) fn sandbox_provider_add(ctx: &mut Ctx, a: &SandboxProviderAdd) -> R<O
         // integrated provider's own table until then.
         resources: Default::default(),
         sizing: Default::default(),
+        default_image: None,
     };
     row.sandbox_providers.push(provider);
     ctx.put(&mut row)?;
@@ -1521,6 +1522,7 @@ pub(crate) fn sandbox_provider_update(ctx: &mut Ctx, a: &SandboxProviderUpdate) 
     let limits_changed = provider_job_limits(&mut row.sandbox_jobs, &a.provider, a)?;
     changed.extend(limits_changed);
     changed.extend(provider_sizing(&mut row.sandbox_providers[at], a)?);
+    changed.extend(provider_default_image(&mut row.sandbox_providers[at], a)?);
     if changed.is_empty() {
         return skipped("it is set that way already");
     }
@@ -1529,7 +1531,7 @@ pub(crate) fn sandbox_provider_update(ctx: &mut Ctx, a: &SandboxProviderUpdate) 
     ctx.emit(
         EventKind::SandboxProviderUpdated,
         ctx::row_ref(&row),
-        json!({ "provider": provider.id, "name": provider.name, "changed": changed, "use_for_heavy_jobs": provider.use_for_heavy_jobs, "jobs": row.sandbox_jobs.providers.get(&provider.id), "sizing": provider.sizing }),
+        json!({ "provider": provider.id, "name": provider.name, "changed": changed, "use_for_heavy_jobs": provider.use_for_heavy_jobs, "jobs": row.sandbox_jobs.providers.get(&provider.id), "sizing": provider.sizing, "default_image": provider.default_image }),
     );
     Ok(Output::Done)
 }
@@ -1672,6 +1674,7 @@ pub(crate) fn linux_sizing_is_so(ctx: &Ctx, mine: &Reaching, a: &SandboxProvider
         allow_gpu,
         max_gpu,
         allow_macos,
+        default_image,
     } = a;
     let more = name.is_some()
         || credential.is_some()
@@ -1686,7 +1689,8 @@ pub(crate) fn linux_sizing_is_so(ctx: &Ctx, mine: &Reaching, a: &SandboxProvider
         || monthly_minutes.is_some()
         || allow_gpu.is_some()
         || max_gpu.is_some()
-        || allow_macos.is_some();
+        || allow_macos.is_some()
+        || default_image.is_some();
     if more || !a.sets_linux_sizing() {
         return Ok(false);
     }
@@ -1748,6 +1752,39 @@ fn provider_sizing(p: &mut SandboxProvider, a: &SandboxProviderUpdate) -> R<Vec<
     }
     p.sizing = to;
     Ok(changed)
+}
+
+/// The template a provider's Linux sandboxes start from when none is asked
+/// for, changed as `a` asks: one it offers, where it lists any, else any
+/// base's name ([`pill_proto::places::check_kept_image`]), never one of its
+/// sizes'. Blank, or
+/// `default`, is the provider's own again. Its field's name if it changed.
+fn provider_default_image(p: &mut SandboxProvider, a: &SandboxProviderUpdate) -> R<Option<&'static str>> {
+    let Some(asked) = a.default_image.as_deref() else { return Ok(None) };
+    let to = match named_image(asked, "default_image")? {
+        Some(image) => {
+            if p.names_size(&image) {
+                return invalid(format!("{} (`default_image`)", pill_proto::places::size_not_a_base(&image)));
+            }
+            let templates = p.effective_resources().templates;
+            if !templates.is_empty() && !p.has_template(&image) {
+                return invalid(format!("{} has no template `{image}` (`default_image`): one of {}", p.name, templates.join(", ")));
+            }
+            Some(image)
+        }
+        None => None,
+    };
+    Ok((std::mem::replace(&mut p.default_image, to.clone()) != to).then_some("default_image"))
+}
+
+/// The base a sandbox is asked to start from in `field`, held to what a
+/// base kept may be, never a size. None where it is blank or `default`: the provider's own.
+pub(crate) fn named_image(asked: &str, field: &str) -> R<Option<String>> {
+    let asked = asked.trim();
+    if asked.is_empty() || asked.eq_ignore_ascii_case(pill_proto::sandbox_jobs::SANDBOX_IMAGE_DEFAULT) {
+        return Ok(None);
+    }
+    pill_proto::places::check_kept_image(asked).map(Some).or_else(|why| invalid(format!("{why} (`{field}`)")))
 }
 
 /// Puts the providers in a new order, the order a heavy job with no
@@ -1866,6 +1903,7 @@ pub(crate) fn plugin_attach(ctx: &mut Ctx, a: &PluginAttach) -> R<Output> {
                 // What `describe` says of its sizes, taken as the hub reads it next.
                 resources: Default::default(),
                 sizing: Default::default(),
+                default_image: None,
             });
             ctx.put(&mut row)?;
             ctx.emit(EventKind::SandboxProviderAdded, ctx::row_ref(&row), json!({ "provider": id, "name": name.trim(), "kind": SandboxKind::Custom, "attached": a.path.trim() }));
@@ -1948,6 +1986,8 @@ pub(crate) fn sandbox_described(ctx: &mut Ctx, a: &SandboxDescribed) -> R<Output
     let Some(provider) = row.sandbox_providers.iter_mut().find(|p| p.id == a.provider) else {
         return skipped("no such sandbox provider");
     };
+    // Whether it offered its default template until now.
+    let offered = provider.default_image.as_deref().is_some_and(|image| provider.has_template(image));
     let mut capabilities = a.capabilities.clone();
     // Never an inbound mode a plugin could not be given.
     if capabilities.closed_inbound.as_deref().is_some_and(|mode| pill_proto::places::check_inbound_mode(mode).is_err()) {
@@ -1998,6 +2038,14 @@ pub(crate) fn sandbox_described(ctx: &mut Ctx, a: &SandboxDescribed) -> R<Output
         provider.sizing = sizing;
         changed.push("sizing");
     }
+    // A default template it no longer offers (it lists others, or none any
+    // more), or that is one of its sizes now: its own default again, never
+    // one every sandbox made there would be refused for. One set where it
+    // never listed any stays.
+    if provider.default_image.as_deref().is_some_and(|image| provider.names_size(image) || (!provider.has_template(image) && (offered || !res.templates.is_empty()))) {
+        provider.default_image = None;
+        changed.push("default_image");
+    }
     if changed.is_empty() {
         return skipped("it is that already");
     }
@@ -2006,7 +2054,7 @@ pub(crate) fn sandbox_described(ctx: &mut Ctx, a: &SandboxDescribed) -> R<Output
     ctx.emit(
         EventKind::SandboxProviderUpdated,
         ctx::row_ref(&row),
-        json!({ "provider": provider.id, "name": provider.name, "changed": changed, "use_for_heavy_jobs": provider.use_for_heavy_jobs, "fields": provider.fields, "capabilities": provider.capabilities, "resources": provider.resources, "sizing": provider.sizing }),
+        json!({ "provider": provider.id, "name": provider.name, "changed": changed, "use_for_heavy_jobs": provider.use_for_heavy_jobs, "fields": provider.fields, "capabilities": provider.capabilities, "resources": provider.resources, "sizing": provider.sizing, "default_image": provider.default_image }),
     );
     Ok(Output::Done)
 }

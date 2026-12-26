@@ -17,7 +17,7 @@ fn workspace(w: &World) -> Workspace {
 /// An update that changes none of a provider's job limits: the base the
 /// tests' updates fill in.
 fn limits_unchanged() -> SandboxProviderUpdate {
-    SandboxProviderUpdate { provider: SandboxProviderId::parse("sbx_01JD0000000000000000000000").unwrap(), name: None, credential: None, key: None, use_for_heavy_jobs: None, max_sandboxes: None, max_threads: None, max_jobs: None, overflow: None, overflow_wait_s: None, daily_minutes: None, monthly_minutes: None, max_size: None, max_vcpu: None, max_ram_gb: None, allow_gpu: None, max_gpu: None, allow_macos: None }
+    SandboxProviderUpdate { provider: SandboxProviderId::parse("sbx_01JD0000000000000000000000").unwrap(), name: None, credential: None, key: None, use_for_heavy_jobs: None, max_sandboxes: None, max_threads: None, max_jobs: None, overflow: None, overflow_wait_s: None, daily_minutes: None, monthly_minutes: None, max_size: None, max_vcpu: None, max_ram_gb: None, allow_gpu: None, max_gpu: None, allow_macos: None, default_image: None }
 }
 
 fn node(w: &World, id: &NodeId) -> Node {
@@ -1455,6 +1455,81 @@ fn allow_macos_is_set_only_where_macos_is_and_pruned_when_it_goes() {
     // Off again: the empty sizing reads back as none at all.
     w.ok(w.member(), set(&insta, false));
     assert!(workspace(&w).sandbox_providers[1].sizing.is_empty());
+}
+
+/// A provider's default template is one it offers, where it lists any;
+/// blank or `default` clears it, and one its plugin no longer offers goes.
+#[test]
+fn a_default_template_is_one_the_provider_offers_and_goes_when_it_does() {
+    let mut w = World::new();
+    let add = |plugin: &str| Command::SandboxProviderAdd(SandboxProviderAdd { kind: SandboxKind::Integrated, plugin: plugin.into(), name: None, credential: Some(format!("sandbox:{plugin}")), fields: None, capabilities: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: true });
+    w.ok(w.member(), add("boat.dev"));
+    w.ok(w.member(), add("instabox.sh"));
+    let (boat, insta) = (workspace(&w).sandbox_providers[0].clone(), workspace(&w).sandbox_providers[1].clone());
+    let set = |p: &SandboxProvider, image: &str| Command::SandboxProviderUpdate(SandboxProviderUpdate { provider: p.id.clone(), default_image: Some(image.into()), ..limits_unchanged() });
+    let now = |w: &World| workspace(w).sandbox_providers[1].default_image.clone();
+    for (image, why) in [("nope", "has no template `nope` (`default_image`): one of t3os, agent-browser"), ("macos", "`os: \"macos\"`"), ("gpu-l4", "(`default_image`)"), ("-rf", "is not a sandbox's base"), ("xlarge", "is a size"), ("Large", "is a size"), ("max", "is a size")] {
+        let refused = w.refused(w.member(), set(&insta, image));
+        assert!(refused.to_string().contains(why), "{image}: {refused}");
+    }
+    let applied = w.ok(w.member(), set(&insta, " t3os@v1 "));
+    let detail = &events_of(&applied.events, EventKind::SandboxProviderUpdated)[0].detail;
+    assert_eq!((&detail["changed"], &detail["default_image"]), (&serde_json::json!(["default_image"]), &serde_json::json!("t3os@v1")));
+    assert_eq!(now(&w).as_deref(), Some("t3os@v1"));
+    assert!(matches!(w.ok(w.member(), set(&insta, "t3os@v1")).output, Output::Skipped { .. }));
+    for clear in ["", "  ", "Default"] {
+        w.ok(w.member(), set(&insta, "t3os"));
+        w.ok(w.member(), set(&insta, clear));
+        assert_eq!(now(&w), None, "{clear:?}");
+    }
+    // One that lists none takes any base's name, and never a size's: every
+    // sandbox made there would be that size, past its Max job size.
+    for size in ["xlarge", "XLarge", "small", "medium", "large@v1"] {
+        let refused = w.refused(w.member(), set(&boat, size));
+        assert!(refused.to_string().contains("is a size, not a sandbox's base"), "{size}: {refused}");
+    }
+    w.ok(w.member(), set(&boat, "pill-rust"));
+    assert_eq!(workspace(&w).sandbox_providers[0].default_image.as_deref(), Some("pill-rust"));
+    // Its plugin's list moves on: kept while offered, gone once it is not.
+    w.ok(w.member(), set(&insta, "t3os"));
+    let mut said = |templates: &[&str]| {
+        let resources = SandboxResources { templates: templates.iter().map(|t| (*t).to_owned()).collect(), ..Default::default() };
+        let applied = w.hub(Command::HubSandboxDescribed(SandboxDescribed { provider: insta.id.clone(), fields: insta.fields, capabilities: Default::default(), resources })).unwrap();
+        (events_of(&applied.events, EventKind::SandboxProviderUpdated)[0].detail["changed"].clone(), now(&w))
+    };
+    assert_eq!(said(&["minimal", "t3os"]), (serde_json::json!(["resources"]), Some("t3os".to_owned())));
+    assert_eq!(said(&["minimal"]), (serde_json::json!(["resources", "default_image"]), None));
+
+    // It stops listing any at all: gone as well, never kept out of sight.
+    let described = |w: &mut World, p: &SandboxProvider, resources: SandboxResources| {
+        w.hub(Command::HubSandboxDescribed(SandboxDescribed { provider: p.id.clone(), fields: p.fields, capabilities: Default::default(), resources })).unwrap();
+    };
+    w.ok(w.member(), set(&insta, "minimal"));
+    let sizes = || vec![SandboxSizeSpec::new("default", 4, 8)];
+    described(&mut w, &insta, SandboxResources { sizes: sizes(), ..Default::default() });
+    assert_eq!(now(&w), None);
+    // One set where none was ever listed stays, until it names a size there.
+    let of_boat = |w: &World| workspace(w).sandbox_providers[0].default_image.clone();
+    described(&mut w, &boat, SandboxResources { sizes: sizes(), ..Default::default() });
+    assert_eq!(of_boat(&w).as_deref(), Some("pill-rust"));
+    described(&mut w, &boat, SandboxResources { sizes: vec![SandboxSizeSpec::new("pill-rust", 16, 32)], ..Default::default() });
+    assert_eq!(of_boat(&w), None);
+}
+
+/// The template a thread's sandbox starts from is kept on its row, held to
+/// what a base may be.
+#[test]
+fn a_thread_keeps_the_template_it_was_started_with() {
+    let mut w = World::new();
+    let create = |image: serde_json::Value| -> Command { serde_json::from_value(serde_json::json!({ "name": "thread.create", "args": { "title": "On t3os", "sandbox_image": image } })).unwrap() };
+    for (image, kept) in [(serde_json::json!(" t3os@v1 "), Some("t3os@v1")), (serde_json::json!(null), None), (serde_json::json!(""), None), (serde_json::json!(" default "), None)] {
+        let Output::Created { row } = w.ok(w.member(), create(image.clone())).output else { panic!("{image}: no thread") };
+        assert_eq!(w.store.find::<Thread>(&row.id).unwrap().unwrap().sandbox_image.as_deref(), kept, "{image}");
+    }
+    for (image, why) in [("macos", "(`sandbox_image`)"), ("a b", "is not a sandbox's base"), ("--os", "is not a sandbox's base"), ("xlarge", "is a size"), ("LARGE", "is a size"), ("medium", "is a size")] {
+        let refused = w.refused(w.member(), create(image.into()));
+        assert!(refused.to_string().contains(why), "{image}: {refused}");
+    }
 }
 
 /// A provider that says no numeric ceiling of its own (boat.dev's sizes are

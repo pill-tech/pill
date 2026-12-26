@@ -632,8 +632,8 @@ const addedOf = (ws: Row | undefined, id: string): Row | undefined => providersO
 export type SandboxSize = { name: string; vcpu: number; ram_gb: number; disk_gb?: number };
 /** A provider's macOS sandboxes (v1.3 `describe.resources.macos`): dedicated Apple Silicon, leased whole. */
 export type MacosSpec = { min_lease_hours?: number; vcpu?: number; ram_gb?: number; xcode_preinstalled?: boolean };
-/** What a provider's sandboxes come in: sizes smallest first, numeric ceilings, an unsized one's, its GPUs in order, and its Macs. */
-export type Resources = { sizes?: SandboxSize[]; default_vcpu?: number; default_ram_gb?: number; max_vcpu?: number; max_ram_gb?: number; gpus?: string[]; macos?: MacosSpec };
+/** What a provider's sandboxes come in: sizes smallest first, numeric ceilings, an unsized one's, its GPUs in order, its Macs, and its Linux templates. */
+export type Resources = { sizes?: SandboxSize[]; default_vcpu?: number; default_ram_gb?: number; max_vcpu?: number; max_ram_gb?: number; gpus?: string[]; macos?: MacosSpec; templates?: string[] };
 /** The member's ceiling on one heavy job at a provider (`sizing`). Threads always run at its base size. */
 export type Sizing = { max_size?: string; max_vcpu?: number; max_ram_gb?: number; allow_gpu: boolean; max_gpu?: string; allow_macos?: boolean };
 
@@ -658,6 +658,8 @@ export function resourcesOf(raw: unknown): Resources {
   const out: Resources = {};
   if (sizes.length) out.sizes = sizes;
   if (gpus.length) out.gpus = gpus;
+  const templates = ((Array.isArray(r.templates) ? r.templates : []) as unknown[]).map((t) => str(t).trim()).filter(Boolean);
+  if (templates.length) out.templates = templates;
   for (const k of ["default_vcpu", "default_ram_gb", "max_vcpu", "max_ram_gb"] as const) {
     const n = above0(r[k]);
     if (n !== undefined) out[k] = n;
@@ -825,6 +827,19 @@ export const gpuValue = (r: Resources, s: Sizing): string => {
   const at = gpuAt(gpus, s.max_gpu);
   return at >= 0 ? (gpus[at] ?? "") : (s.max_gpu ?? "");
 };
+
+/** The listed template a saved one is, case aside; the saved one itself when it is none of them (`t3os@v1`). */
+const templateAs = (templates: string[], saved: string): string => templates.find((t) => t.toLowerCase() === saved.toLowerCase()) ?? saved;
+
+/** "Default template"'s choices: Provider default, which clears the member's, then each template in the provider's order, and a saved one it does not list. */
+export function templateChoices(r: Resources, saved?: string): Array<{ value: string; name: string }> {
+  const templates = r.templates ?? [];
+  const kept = saved ? templateAs(templates, saved) : "";
+  return [{ value: "", name: "Provider default" }, ...templates.map((t) => ({ value: t, name: t })), ...(kept && !templates.includes(kept) ? [{ value: kept, name: kept }] : [])];
+}
+
+/** "Default template"'s value: the provider's own spelling of the saved one, or `""` for its default. */
+export const templateValue = (r: Resources, saved?: string): string => (saved ? templateAs(r.templates ?? [], saved) : "");
 
 /** A ceiling typed in a text: blank (or 0) clears it; else whole, up to what the provider gives. "" when nothing is wrong. */
 export function ceilingProblem(v: string, label: string, most: number): string {
@@ -2120,6 +2135,11 @@ function ProviderPage(props: { provider: Row; go: GoTo }): JSX.Element {
             />
             <Show when={list().length > 1}>
               <LChoice name="Priority" value={String(at())} refused="Not moved" options={list().map((_, i) => ({ value: String(i), name: rankWords(i) }))} onChange={(v) => rankTo(Number(v))} />
+            </Show>
+            {/* What its Linux sandboxes start from, threads' and heavy jobs' alike, when none is asked for. One saved is
+                always shown, so it can be cleared, whatever the provider lists now. */}
+            <Show when={(res().templates ?? []).length > 0 || !!str(p().default_image)}>
+              <LChoice name="Default template" value={templateValue(res(), str(p().default_image))} refused="Not saved" options={templateChoices(res(), str(p().default_image))} onChange={(v) => update({ default_image: v }, "Not saved")} />
             </Show>
             <LRow name="Used by" value={displayUsers().length ? <Parts parts={displayUsers()} /> : activeNow() ? `${activeNow()} active` : "None"} />
           </LRows>

@@ -674,6 +674,10 @@ fn create_thread_minted(
         }
         None => None,
     };
+    let sandbox_image = match a.sandbox_image.as_deref() {
+        Some(asked) => super::places::named_image(asked, "sandbox_image")?,
+        None => None,
+    };
     if a.anywhere && (a.place.is_some() || a.target.is_some()) {
         return invalid("`anywhere` runs the discussion where the project's tasks run: leave out `place` and `target` with it");
     }
@@ -957,6 +961,7 @@ fn create_thread_minted(
         turn_in_sandbox: false,
         placed_by: None,
         sandbox_provider: None,
+        sandbox_image,
         turn_sandbox_provider: None,
         turn_sandbox_workspace: None,
         turn_in_vm: false,
@@ -1397,6 +1402,7 @@ pub(crate) fn discussion_create(ctx: &mut Ctx, a: &DiscussionCreate) -> R<Output
             claim_item: None,
             claim_lease_ms: None,
             expected_holder_role: None,
+            sandbox_image: None,
             first_message: None,
             speed: None,
             source: None,
@@ -7306,6 +7312,7 @@ pub(crate) fn helper_wanted(ctx: &mut Ctx, a: &HelperWanted) -> R<Output> {
         turn_in_sandbox: false,
         placed_by: None,
         sandbox_provider: None,
+        sandbox_image: None,
         turn_sandbox_provider: None,
         turn_sandbox_workspace: None,
         turn_in_vm: false,
@@ -11124,6 +11131,8 @@ pub(crate) fn thread_fork(ctx: &mut Ctx, a: &ThreadFork) -> R<Output> {
         turn_in_sandbox: false,
         placed_by: None,
         sandbox_provider: None,
+        // One made for it starts from what its source's did.
+        sandbox_image: source.sandbox_image.clone(),
         turn_sandbox_provider: None,
         turn_sandbox_workspace: None,
         turn_in_vm: false,

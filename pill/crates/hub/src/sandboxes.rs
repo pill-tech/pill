@@ -887,10 +887,33 @@ pub struct PluginError {
 /// fails over, as a plugin's process failing does.
 pub const NO_FAILOVER_CODES: &[&str] = &["invalid_input", "bad_args", "unsupported", "not_found"];
 
-/// A job's size or GPU one provider could not give (its plugin refused it,
-/// or takes no such option): the next provider in order is tried, and the
+/// A job's size, GPU or base one provider could not give (its plugin refused
+/// it, or takes no such option): the next provider in order is tried, and the
 /// provider is not counted as failing.
 pub const SIZE_REFUSED: &str = "size_refused";
+
+/// A plugin's refusal of the base it was asked for (`--image`) as one the
+/// next provider may have ([`SIZE_REFUSED`]): `unsupported`, or an
+/// `invalid_input` whose words name the base or `--image`. An
+/// `invalid_input` that names neither (a time to live, a project) is some
+/// other fault of what was asked, and stays as it is. `image` is the base
+/// asked for, none or `default` where none was.
+fn base_refused(e: PluginError, image: Option<&str>) -> PluginError {
+    let Some(image) = image.filter(|i| *i != pill_proto::sandbox_jobs::SANDBOX_IMAGE_DEFAULT) else { return e };
+    let said = e.message.to_ascii_lowercase();
+    let names_it = || said.contains("--image") || said.contains(&image.to_ascii_lowercase());
+    match e.code.as_deref().map(|c| c.trim().to_ascii_lowercase()).as_deref() {
+        Some("unsupported") => PluginError { code: Some(SIZE_REFUSED.into()), ..e },
+        Some("invalid_input") if names_it() => PluginError { code: Some(SIZE_REFUSED.into()), ..e },
+        _ => e,
+    }
+}
+
+/// The base a `create`'s answer says its sandbox started from (`image`,
+/// optional): a name on one line, or none.
+fn image_said(out: &Value) -> Option<String> {
+    out["image"].as_str().map(str::trim).filter(|i| !i.is_empty() && i.len() <= pill_proto::sandbox_jobs::SANDBOX_IMAGE_MOST && !i.chars().any(char::is_control)).map(str::to_owned)
+}
 
 impl PluginError {
     /// The plugin's process failed: it could not be run, timed out, or
@@ -1028,7 +1051,7 @@ pub fn described(out: &Value) -> Result<Described, String> {
     // plugin: none, and a job asks no size of it.
     let resources = match &out["resources"] {
         Value::Null => SandboxResources::default(),
-        said @ Value::Object(_) => serde_json::from_value::<SandboxResources>(said.clone()).map_err(|err| format!("`resources` is its sizes, ceilings, GPUs and Macs (sizes, max_vcpu, max_ram_gb, default_vcpu, default_ram_gb, gpus, macos): {err}"))?.sanitized(),
+        said @ Value::Object(_) => serde_json::from_value::<SandboxResources>(said.clone()).map_err(|err| format!("`resources` is its sizes, ceilings, GPUs, Macs and templates (sizes, max_vcpu, max_ram_gb, default_vcpu, default_ram_gb, gpus, macos, templates): {err}"))?.sanitized(),
         _ => return Err("`resources` is an object of its sizes, ceilings, GPUs and Macs".into()),
     };
     Ok(Described { name, secrets, fields, setup_url, tier, create, capabilities, resources, binds_all })
@@ -1730,6 +1753,18 @@ impl Sandboxes {
     /// Refused as heavy jobs' `create` is, so whether the next provider in
     /// order may be tried is the one rule ([`PluginError::failover_eligible`]).
     pub async fn create_thread_sandbox(&self, provider: &SandboxProvider, asked: &ThreadSandbox) -> Result<String, PluginError> {
+        self.create_thread_sandbox_said(provider, asked).await.map(|(id, _)| id)
+    }
+
+    /// As [`Sandboxes::create_thread_sandbox`], with the base the plugin
+    /// says it started from (`image` in its answer, optional), so a thread
+    /// that named one is never left on another.
+    pub async fn create_thread_sandbox_said(&self, provider: &SandboxProvider, asked: &ThreadSandbox) -> Result<(String, Option<String>), PluginError> {
+        // A size's name is no base: a thread's sandbox is always of the
+        // provider's base size, and its plugin would read it as a size.
+        if let Some(image) = asked.image.as_deref().filter(|i| *i != pill_proto::sandbox_jobs::SANDBOX_IMAGE_DEFAULT && provider.names_size(i)) {
+            return Err(PluginError { code: Some(SIZE_REFUSED.into()), message: format!("{}: {}", provider.name, pill_proto::places::size_not_a_base(image)), transport: false, leaked: false });
+        }
         // Its plugin cannot be run here, its key is not kept, or it does not
         // say what `create` takes now: it can make nothing now, and another
         // may.
@@ -1741,7 +1776,7 @@ impl Sandboxes {
         let within = THREAD_CREATE_WITHIN;
         // Not run, or no answer in time: the provider, not the ask.
         let called = call_env(&program, &args, &env, &[(TIMEOUT_VAR, within.as_secs().to_string())], within, None).await.map_err(|why| PluginError::transport(redact_token(&why)))?;
-        let out = match answer_err(called, "create").map_err(|e| PluginError { message: redact_token(&e.message), ..e }) {
+        let out = match answer_err(called, "create").map_err(|e| PluginError { message: redact_token(&e.message), ..e }).map_err(|e| base_refused(e, asked.image.as_deref())) {
             Ok(out) => {
                 self.clear_provider_paused(provider.id.as_str());
                 out
@@ -1762,7 +1797,7 @@ impl Sandboxes {
         let id = out["id"].as_str().ok_or_else(|| refused("create: the plugin gave no sandbox `id`".into()))?;
         let id = sandbox_id(id).map_err(refused)?.to_owned();
         self.forget_lists(provider);
-        Ok(id)
+        Ok((id, image_said(&out)))
     }
 
     /// The private HTTPS address of `port` in a sandbox (v1.1 `endpoint`),
@@ -3441,6 +3476,10 @@ pub struct JobRun {
     /// ([`SandboxProvider::closed_inbound`]): a sandbox made for the job is
     /// made with it, where its plugin takes `--inbound`.
     pub closed_inbound: Option<String>,
+    /// The template the provider's Linux sandboxes start from when a job
+    /// asks for none ([`SandboxProvider::default_base`]), as its receipt
+    /// has it ([`pill_proto::JobSandbox::receipt_env_on`]).
+    pub default_image: Option<String>,
     /// Where the hub writes what the job brings back (`asked.pull`) as it
     /// reads it from the sandbox: on the hub, checked whole, never on a
     /// machine of the member's. None when it brings nothing back.
@@ -3563,6 +3602,17 @@ impl JobRun {
         format!("{}.pull.tgz", self.dir())
     }
 
+    /// The base its sandbox is asked to start from: the one the job names,
+    /// else the provider's default template, where the job takes one
+    /// ([`pill_proto::JobSandbox::takes_default_image`]), else `default`.
+    /// Always `default` on a Mac, whose base `--os macos` says.
+    pub fn effective_image(&self) -> &str {
+        if self.asked.macos() {
+            return pill_proto::sandbox_jobs::SANDBOX_IMAGE_DEFAULT;
+        }
+        self.default_image.as_deref().filter(|_| self.asked.takes_default_image()).unwrap_or_else(|| self.asked.image())
+    }
+
     /// `create`'s arguments: its base and thread; its project where the
     /// provider takes it; its time to live where the provider takes one
     /// (`ttl_s`, else its timeout and a margin); the warm base it names
@@ -3575,7 +3625,7 @@ impl JobRun {
     /// left out: the sandbox would not be the one asked for.
     pub fn create_args(&self) -> Result<Vec<String>, String> {
         let takes = |o: &str| self.create.iter().any(|t| t == o);
-        let mut args: Vec<String> = vec!["create".into(), "--image".into(), self.asked.image().into(), "--thread".into(), self.thread.clone()];
+        let mut args: Vec<String> = vec!["create".into(), "--image".into(), self.effective_image().into(), "--thread".into(), self.thread.clone()];
         if let Some(project) = self.project.as_ref().filter(|_| takes("project")) {
             args.extend(["--project".into(), project.clone()]);
         }
@@ -6441,15 +6491,16 @@ pub async fn create_sandbox_said(run: &JobRun) -> Result<(String, Option<String>
     // A sandbox it cannot make as asked is refused before `create`: what
     // was asked is wrong for it, so it neither fails over nor counts
     // against the provider ([`NO_FAILOVER_CODES`]). A size or GPU one
-    // provider cannot give is another's to try ([`SIZE_REFUSED`]).
+    // provider cannot give is another's to try ([`SIZE_REFUSED`]), and so
+    // is a base, where that is what it refused ([`base_refused`]).
     let sized = run.shape != pill_proto::JobShape::default();
     let refused = |e: PluginError| if sized && matches!(e.code.as_deref(), Some("invalid_input" | "unsupported")) { PluginError { code: Some(SIZE_REFUSED.into()), ..e } } else { e };
     let args = run.create_args().map_err(|why| refused(PluginError { code: Some("unsupported".into()), message: why, transport: false, leaked: false }))?;
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let called = call(&run.program, &args, &run.env, CREATE_WITHIN).await.map_err(PluginError::transport)?;
-    let out = answer_err(called, "create").map_err(refused)?;
+    let out = answer_err(called, "create").map_err(refused).map_err(|e| base_refused(e, Some(run.effective_image())))?;
     let id = out["id"].as_str().ok_or_else(|| PluginError::transport("create: the plugin gave no sandbox `id`".into()))?;
-    let image = out["image"].as_str().map(str::trim).filter(|i| !i.is_empty() && i.len() <= pill_proto::sandbox_jobs::SANDBOX_IMAGE_MOST && !i.chars().any(char::is_control)).map(str::to_owned);
+    let image = image_said(&out);
     sandbox_id(id).map(|id| (id.to_owned(), image)).map_err(PluginError::transport)
 }
 
@@ -8648,6 +8699,7 @@ mod tests {
             capabilities: SandboxCapabilities { endpoint: true, resume: true, ..SandboxCapabilities::default() },
             resources: Default::default(),
             sizing: Default::default(),
+            default_image: None,
         };
         let calls = || std::fs::read_to_string(dir.0.join("calls")).unwrap_or_default();
         let answer = |said: &Value| std::fs::write(dir.0.join("answer"), said.to_string()).unwrap();
@@ -8750,6 +8802,52 @@ mod tests {
     /// `os`: one that does not is refused (so another is tried), never
     /// given a Linux sandbox. A Linux job never says `--os`; a thread's
     /// sandbox never does either.
+    #[test]
+    fn a_job_starts_from_its_providers_default_template_unless_it_has_a_base_of_its_own() {
+        use pill_proto::JobSandbox;
+        let with = |asked: JobSandbox, default: Option<&str>| JobRun { default_image: default.map(str::to_owned), create: vec!["from".into(), "gpu".into(), "os".into()], ..job_run(Path::new("/opt/lab/mock"), "true", asked) };
+        let asks = |image: &str| JobSandbox { image: Some(image.into()), ..Default::default() };
+        for (asked, is) in [
+            (JobSandbox::default(), "t3os"),
+            (asks(" Default "), "t3os"),
+            (asks("minimal"), "minimal"),
+            (JobSandbox { from: Some("warm".into()), ..Default::default() }, "default"),
+            (JobSandbox { gpu: Some("L4".into()), ..Default::default() }, "default"),
+            (JobSandbox { os: Some("macos".into()), ..Default::default() }, "default"),
+            (JobSandbox { os: Some("macos".into()), ..asks("macos") }, "default"),
+            (JobSandbox { os: Some("linux".into()), ..Default::default() }, "t3os"),
+        ] {
+            let run = with(asked.clone(), Some("t3os"));
+            assert_eq!(run.effective_image(), is, "{asked:?}");
+            assert_eq!(run.create_args().unwrap()[1..3], ["--image".to_owned(), is.to_owned()], "{asked:?}");
+        }
+        assert_eq!(with(JobSandbox::default(), None).effective_image(), "default");
+    }
+
+    /// A base refused is the next provider's to try; another fault in what
+    /// was asked is not, though a base was asked too.
+    #[test]
+    fn only_a_refusal_of_the_base_itself_is_passed_on() {
+        let coded = |code: &str, message: &str| PluginError { code: Some(code.into()), message: message.into(), transport: false, leaked: false };
+        for (code, message) in [("unsupported", "create: no such thing"), ("invalid_input", "create: no `T3OS` here"), ("invalid_input", "create: `--image` is not one"), (" Invalid_Input ", "create: t3os is gone")] {
+            let e = base_refused(coded(code, message), Some("t3os"));
+            assert_eq!((e.code.as_deref(), e.message.as_str(), e.failover_eligible()), (Some(SIZE_REFUSED), message, true), "{code}");
+        }
+        for (code, message, image) in [
+            ("invalid_input", "create: `--ttl` is 600 to 86400", Some("t3os")),
+            ("invalid_input", "create: no such project", Some("t3os")),
+            ("bad_args", "create: t3os", Some("t3os")),
+            ("unsupported", "create: `--ttl`", None),
+            ("unsupported", "create: `--ttl`", Some("default")),
+            ("unauthorized", "create: t3os", Some("t3os")),
+        ] {
+            let e = coded(code, message);
+            assert_eq!(base_refused(e.clone(), image), e, "{code}: {message}");
+        }
+        let leaked = PluginError { leaked: true, ..coded("unsupported", "create: its secret") };
+        assert!(!base_refused(leaked, Some("t3os")).failover_eligible());
+    }
+
     #[test]
     fn a_macos_job_is_given_os_only_where_the_plugin_takes_it() {
         let mut run = job_run(Path::new("/opt/mock/pill-sandbox-mock"), "true", pill_proto::JobSandbox::default());
@@ -9049,6 +9147,7 @@ esac
             running_within: RUNNING_WITHIN,
             read_most: READ_MOST,
             closed_inbound: None,
+            default_image: None,
             pull_to: None,
             pull_spool: None,
             shape: Default::default(),
@@ -13504,6 +13603,7 @@ esac
             capabilities: Default::default(),
             resources: Default::default(),
             sizing: Default::default(),
+            default_image: None,
         }
     }
 
@@ -14090,6 +14190,7 @@ esac
             capabilities: SandboxCapabilities { endpoint: true, ..SandboxCapabilities::default() },
             resources: Default::default(),
             sizing: Default::default(),
+            default_image: None,
         };
 
         // v1: no warm bases, and known as such.

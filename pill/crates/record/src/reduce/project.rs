@@ -460,6 +460,7 @@ fn open_setup(ctx: &mut Ctx, project: &ProjectId, setup: ThreadId, metadata: Opt
             claim_item: None,
             claim_lease_ms: None,
             expected_holder_role: None,
+            sandbox_image: None,
             first_message: None,
             source: None,
             handoff: None,

@@ -2821,6 +2821,7 @@ fn new_thread(title: &str, project: Option<&ProjectId>) -> Command {
         claim_item: None,
         claim_lease_ms: None,
         expected_holder_role: None,
+        sandbox_image: None,
         first_message: None,
         speed: None,
         source: None,

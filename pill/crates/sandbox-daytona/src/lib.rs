@@ -435,6 +435,7 @@ pub fn describe_resources() -> DescribeResources {
         // Silicon Mac of a model Daytona picks, with Xcode and the iOS
         // Simulator, billed 24 hours at least.
         macos: Some(DescribeMacos { min_lease_hours: Some(MACOS_LEASE_HOURS), vcpu: None, ram_gb: None, xcode_preinstalled: true }),
+        templates: Vec::new(),
     }
 }
 

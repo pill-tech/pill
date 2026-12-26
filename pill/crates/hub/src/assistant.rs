@@ -1033,6 +1033,7 @@ mod tests {
             turn_in_sandbox: false,
             placed_by: None,
             sandbox_provider: None,
+            sandbox_image: None,
             turn_sandbox_provider: None,
             turn_sandbox_workspace: None,
             turn_in_vm: false,

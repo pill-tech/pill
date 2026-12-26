@@ -4553,6 +4553,7 @@ esac
             capabilities: Default::default(),
             resources: Default::default(),
             sizing: Default::default(),
+            default_image: None,
         }
     }
 

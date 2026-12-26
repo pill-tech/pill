@@ -621,13 +621,17 @@ pub(crate) fn auto_settle_words(after_ms: Option<Millis>) -> String {
 /// What a sandbox provider's ceiling on one heavy job becomes: a size by
 /// its name, a number with its unit, and "default" where it is cleared (an
 /// empty size, or 0). None for any other field.
+///
+/// The template its sandboxes start from by default is said alike: by its
+/// name, or "provider default" where it is cleared.
 fn job_ceiling_words(key: &str, value: &Value) -> Option<String> {
     let number = |unit: &str| value.as_u64().map(|n| if n == 0 { "default".to_owned() } else { format!("{n} {unit}") });
     match key {
         // Cleared only where the reducer reads it so (`places::linux_sizing`
         // trims white space alone): text that would say nothing, a lone
         // `\u{00B7}`, is shown as it is, never as the default.
-        "max_size" => value.as_str().map(|text| match text.trim() {
+        "max_size" | "default_image" => value.as_str().map(|text| match text.trim() {
+            "" if key == "default_image" => "provider default".to_owned(),
             "" => "default".to_owned(),
             size => Some(say_text(size)).filter(|said| !said.is_empty()).unwrap_or_else(|| size.to_owned()),
         }),
@@ -649,6 +653,7 @@ fn label_in(name: &str, key: &str) -> String {
         ("sandbox_provider.update", "max_size") => Some("Max job size"),
         ("sandbox_provider.update", "max_vcpu") => Some("Max vCPU"),
         ("sandbox_provider.update", "max_ram_gb") => Some("Max RAM"),
+        ("sandbox_provider.update", "default_image") => Some("Default template"),
         _ => None,
     };
     own.map_or_else(|| label(key), str::to_owned)
@@ -2630,6 +2635,7 @@ mod tests {
             claim_item: None,
             claim_lease_ms: None,
             expected_holder_role: None,
+            sandbox_image: None,
             first_message: None,
             speed: None,
             source: None,
@@ -3019,6 +3025,8 @@ mod tests {
         assert_eq!(said(serde_json::json!({ "max_vcpu": 0 })), is("Max vCPU", "default"));
         assert_eq!(said(serde_json::json!({ "max_ram_gb": 32 })), is("Max RAM", "32 GiB"));
         assert_eq!(said(serde_json::json!({ "max_ram_gb": 0 })), is("Max RAM", "default"));
+        assert_eq!(said(serde_json::json!({ "default_image": " t3os " })), is("Default template", "t3os"));
+        assert_eq!(said(serde_json::json!({ "default_image": "" })), is("Default template", "provider default"));
         // Not cleared where the reducer would not read it so: never said
         // to be the default.
         assert_eq!(said(serde_json::json!({ "max_size": " \u{00B7} " })), is("Max job size", "\u{00B7}"));

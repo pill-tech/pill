@@ -22,8 +22,9 @@
 //!   is kept with it cut and told apart by a digest of the whole, so no key
 //!   is written here and two commands that differ only in one never share
 //!   a receipt.
-//! - `env`: [`pill_proto::JobSandbox::receipt_env`]: the provider a job
-//!   was pinned to (`auto` otherwise), its base image, the warm base it
+//! - `env`: [`pill_proto::JobSandbox::receipt_env_on`]: the provider a job
+//!   was pinned to (`auto` otherwise), its base image (or the default
+//!   template of each provider it may run on, where it names none), the warm base it
 //!   boots from (`from`), and any `size`, `vcpu`, `ram_gb` or `gpu` it
 //!   asked for, so a sized or GPU run never stands in for another. A job
 //!   given secrets, one that sends no folder, and one run in a sandbox

@@ -104,6 +104,18 @@ fn only_the_member_forks_a_thread() {
     assert!(matches!(refused, Rejected::NotFound { .. }), "{refused:?}");
 }
 
+/// A fork's sandbox starts from the template its source was started with.
+#[test]
+fn a_fork_keeps_its_sources_sandbox_template() {
+    let sent = Sent::default();
+    let mut w = world(&sent);
+    let create: Command = serde_json::from_value(serde_json::json!({ "name": "thread.create", "args": { "title": "On t3os", "sandbox_image": "t3os" } })).unwrap();
+    let applied = w.ok(w.member(), create);
+    let source: ThreadId = made(&applied);
+    let (fork_id, _) = forked(&mut w, fork(&source, Some(3), None));
+    assert_eq!(row(&w, &fork_id).sandbox_image.as_deref(), Some("t3os"));
+}
+
 /// A fork is a thread of the member's in its source's project and role, on
 /// its model and harness, under its source as a fork: titled as the source,
 /// marked as a fork (the member's own title when one is given), active, and

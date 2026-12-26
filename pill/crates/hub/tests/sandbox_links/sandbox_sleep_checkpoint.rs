@@ -985,7 +985,7 @@ async fn a_thread_moved_to_another_provider_is_told_what_its_old_sandbox_kept() 
     s.member.done("thread.set_target", json!({ "thread": thread, "target": format!("sandbox:{}", s.other.id) }));
     let (links, other, moved) = (s.hub.sandbox_links.clone(), s.other.clone(), thread.clone());
     let project = s.member.thread(thread.as_str()).0["project"].as_str().map(str::to_owned);
-    let ensure = tokio::spawn(async move { links.ensure_ready(&moved, std::slice::from_ref(&other), pill_hub::sandbox_links::EnsureOpts { contact: false, project }).await });
+    let ensure = tokio::spawn(async move { links.ensure_ready(&moved, std::slice::from_ref(&other), pill_hub::sandbox_links::EnsureOpts { contact: false, project, image: None }).await });
     assert_eq!(conn.serve_until_closed(&s.repo, &s.node_dir, false).await, 1, "checkpointed before it was let go");
     let mut conn = s.other_sandboxd.next().await;
     ensure.await.unwrap().unwrap();

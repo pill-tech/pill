@@ -215,6 +215,7 @@ pub fn describe_resources() -> DescribeResources {
         default_ram_gb: Some(default_ram_gb),
         gpus: Vec::new(),
         macos: None,
+        templates: Vec::new(),
     }
 }
 

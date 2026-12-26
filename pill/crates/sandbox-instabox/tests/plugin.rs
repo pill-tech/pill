@@ -30,6 +30,8 @@ struct World {
     op_end: Option<Value>,
     /// The state a create leaves its sandbox in, once its operation ends.
     made_state: Option<String>,
+    /// The template a sandbox made says it is of.
+    template: Option<Value>,
     published: bool,
     /// What a publish answers as its access (a port asked private that is not).
     access_override: Option<String>,
@@ -76,7 +78,11 @@ fn handle(world: &Shared, req: &Seen) -> Reply {
             let id = format!("m_new{}", w.n);
             let state = w.made_state.clone().unwrap_or_else(|| "running".into());
             let ready = state == "running";
-            w.machines.insert(id.clone(), machine(&id, &state, ready));
+            let mut made = machine(&id, &state, ready);
+            if let Some(template) = &w.template {
+                made["template"] = template.clone();
+            }
+            w.machines.insert(id.clone(), made);
             op(&mut w, &id, "create")
         }
         ("GET", ["v1", "machines"]) => {
@@ -397,6 +403,8 @@ fn describe_answers_v1_2_without_a_key_or_the_network() {
     assert_eq!((r.default_vcpu, r.default_ram_gb), (Some(4), Some(8)));
     assert!(!r.gpus.is_empty());
     // v1.3: its Macs, 12c/16G with the Command Line Tools, leased a day at least.
+    assert_eq!(out.json["resources"]["templates"], json!(["t3os", "agent-browser", "universal", "omarchy", "minimal", "android", "t3"]));
+    assert_eq!(out.json["fields"]["image"], true);
     assert_eq!(out.json["resources"]["macos"], json!({ "min_lease_hours": 24, "vcpu": 12, "ram_gb": 16 }));
     // A v1 hub refuses any `fields` key it does not know.
     let fields: Vec<&String> = out.json["fields"].as_object().unwrap().keys().collect();
@@ -407,8 +415,8 @@ fn describe_answers_v1_2_without_a_key_or_the_network() {
 #[test]
 fn a_full_lifecycle_over_async_operations() {
     let (mock, plugin, world) = instabox();
-    let out = plugin.run(&["create", "--image", "pill-rust", "--thread", "thr_1", "--project", "prj_1"]);
-    assert_eq!((out.code, out.json["state"].as_str(), out.json["image"].as_str()), (0, Some("running"), Some("default")), "{}", out.stdout);
+    let out = plugin.run(&["create", "--image", "default", "--thread", "thr_1", "--project", "prj_1"]);
+    assert_eq!((out.code, out.json["state"].as_str(), out.json["image"].as_str()), (0, Some("running"), Some("agent-browser")), "{}", out.stdout);
     let id = out.json["id"].as_str().unwrap().to_owned();
     let create = &seen(&mock, "POST", "/v1/machines")[0];
     let key = create.header("idempotency-key").unwrap();
@@ -512,9 +520,9 @@ fn create_asks_the_size_gpu_and_isolation_it_was_given() {
         (seen(&mock, "POST", "/v1/machines").pop().unwrap().body, out.json)
     };
     let (body, out) = made(&["--size", "large"]);
-    assert_eq!((body["vcpus"].clone(), body["memMiB"].clone(), out["image"].clone()), (json!(8), json!(16384), json!("large")));
+    assert_eq!((body["vcpus"].clone(), body["memMiB"].clone(), out["image"].clone()), (json!(8), json!(16384), json!("agent-browser")));
     let (body, out) = made(&["--vcpu", "2", "--ram-gb", "4"]);
-    assert_eq!((body["vcpus"].clone(), body["memMiB"].clone(), out["image"].clone()), (json!(2), json!(4096), json!("small")));
+    assert_eq!((body["vcpus"].clone(), body["memMiB"].clone(), out["image"].clone()), (json!(2), json!(4096), json!("agent-browser")));
     let (body, out) = made(&["--gpu", "L4", "--ttl", "7200", "--isolated"]);
     assert_eq!((body["gpu"].clone(), body["archiveSeconds"].clone(), body["vault"].clone(), body["secrets"].clone()), (json!("l4"), json!(7200), json!(false), json!([])));
     assert!(out.get("image").is_none(), "{out}");
@@ -548,7 +556,7 @@ fn a_macos_create_takes_a_whole_mac_and_its_lease() {
     let (mock, plugin, _world) = instabox();
     let out = plugin.run(&["create", "--image", "default", "--thread", "thr_m", "--project", "prj_1", "--ttl", "7200", "--isolated", "--os", "macos"]);
     assert_eq!((out.code, out.json["state"].as_str()), (0, Some("running")), "{}", out.stdout);
-    assert!(out.json.get("image").is_none(), "a Mac is no size of the Linux ones: {}", out.json);
+    assert_eq!(out.json["image"], "macos", "{}", out.json);
     let body = seen(&mock, "POST", "/v1/machines").pop().unwrap().body;
     assert_eq!((body["templateId"].clone(), body["acceptMinimumLease"].clone()), (json!("macos"), json!(true)), "{body}");
     for none in ["vcpus", "memMiB", "persistentDiskGiB", "autoSuspendAfterSeconds", "gpu"] {
@@ -569,6 +577,99 @@ fn a_macos_create_takes_a_whole_mac_and_its_lease() {
         assert_eq!((out.code, out.error_code()), (2, Some("invalid_input")), "{args:?}: {}", out.stdout);
     }
     assert!(mock.seen().is_empty(), "refused before anything is sent: {:?}", mock.seen());
+}
+
+/// `create --image <template>`: sent as `templateId` and kept in the
+/// sandbox's metadata, said back as it was asked; `INSTABOX_TEMPLATE` is
+/// the one a sandbox asked none starts from. Neither ever reaches a GPU
+/// sandbox or a Mac, and nothing that is no template is dropped in silence.
+#[test]
+fn a_create_starts_from_the_template_it_names() {
+    let (mock, plugin, world) = instabox();
+    let create = |plugin: &Plugin, args: &[&str]| {
+        let mut all = vec!["create", "--thread", "thr_t"];
+        all.extend_from_slice(args);
+        plugin.run(&all)
+    };
+    let made = |plugin: &Plugin, args: &[&str]| {
+        let out = create(plugin, args);
+        assert_eq!(out.code, 0, "{args:?}: {}", out.stdout);
+        (seen(&mock, "POST", "/v1/machines").pop().unwrap().body, out.json)
+    };
+    let from_env = plugin.clone().env("INSTABOX_TEMPLATE", " t3os ");
+    for (plugin, image, template) in [(&plugin, "t3os", "t3os"), (&plugin, "T3OS", "t3os"), (&plugin, "t3os@v1", "t3os@v1"), (&from_env, "default", "t3os"), (&from_env, "minimal", "minimal")] {
+        let (body, out) = made(plugin, &["--image", image]);
+        assert_eq!((body["templateId"].as_str(), body["metadata"]["pill.template"].as_str(), out["image"].as_str()), (Some(template), Some(template), Some(template)), "{image}: {body}");
+    }
+    // None: instabox.sh's own, and no `templateId` said.
+    for plugin in [plugin.clone(), plugin.clone().env("INSTABOX_TEMPLATE", "  ")] {
+        let (body, out) = made(&plugin, &["--image", "default"]);
+        assert!(body.get("templateId").is_none() && body["metadata"].get("pill.template").is_none(), "{body}");
+        assert_eq!(out["image"], "agent-browser");
+    }
+    // A size's name is a size, said back as asked; the environment's template beside it.
+    let (body, out) = made(&from_env, &["--image", "large"]);
+    assert_eq!((body["vcpus"].clone(), body["templateId"].clone(), out["image"].clone()), (json!(8), json!("t3os"), json!("large")));
+    // A GPU sandbox and a Mac have templates of their own.
+    let (body, out) = made(&from_env, &["--image", "default", "--gpu", "L4"]);
+    assert!(body.get("templateId").is_none() && body["metadata"].get("pill.template").is_none() && out.get("image").is_none(), "{body} {out}");
+    let (body, _) = made(&from_env, &["--image", "macos", "--os", "macos"]);
+    assert_eq!((body["templateId"].as_str(), body["metadata"].get("pill.template")), (Some("macos"), None), "{body}");
+    mock.forget();
+    for args in [
+        &["--image", "macos"][..],
+        &["--image", "MacOS@15"],
+        &["--image", "windows"],
+        &["--image", "gpu"],
+        &["--image", "gpu-l4@v1"],
+        &["--image", "ubuntu:24.04"],
+        &["--image", "t3os", "--gpu", "L4"],
+        &["--image", "t3os", "--os", "macos"],
+    ] {
+        let out = create(&plugin, args);
+        assert_eq!((out.code, out.error_code()), (2, Some("invalid_input")), "{args:?}: {}", out.stdout);
+    }
+    assert!(mock.seen().is_empty(), "refused before anything is sent: {:?}", mock.seen());
+    // One the account does not have: another provider may. Any other wrong request is as it was.
+    for (args, said, code) in [
+        (&["--image", "pill-rust"][..], "unknown template pill-rust; your plan can create from t3os, minimal", "unsupported"),
+        (&["--image", "default"], "unknown template", "bad_request"),
+        (&["--image", "t3os"], "name is taken", "bad_request"),
+    ] {
+        mock.always(Reply::error(400, "bad_request", said));
+        let out = create(&plugin, args);
+        assert_eq!(out.error_code() == Some("unsupported"), code == "unsupported", "{args:?}: {}", out.stdout);
+        assert!(out.json["error"]["message"].as_str().unwrap().contains(said), "{}", out.stdout);
+    }
+    mock.clear();
+    // One its plan does not offer: `unsupported` and named, never the
+    // account out of credit, and only where a template was asked.
+    for refusal in ["template_not_allowed", "template_limit", "template_job_only", "spec_not_allowed"] {
+        mock.always(Reply::error(403, refusal, "not on the free plan"));
+        for (args, unsupported) in [(&["--image", "universal"][..], true), (&["--image", "default"], false), (&["--image", "default", "--gpu", "L4"], false)] {
+            let out = create(&plugin, args);
+            assert_eq!(out.error_code() == Some("unsupported"), unsupported, "{refusal} {args:?}: {}", out.stdout);
+            assert_eq!(out.json["error"]["message"].as_str().unwrap().contains("`universal`"), unsupported, "{refusal}: {}", out.stdout);
+        }
+    }
+    mock.clear();
+    // A version asked is held to the one it was given; none asked, none said.
+    for (asked, said) in [("t3os@v1", "t3os@v7"), ("t3os@v7", "t3os@v7"), ("t3os", "t3os")] {
+        world.lock().unwrap().template = Some(json!({ "id": "t3os", "version": "v7", "digest": "sha256:0" }));
+        let (_, out) = made(&plugin, &["--image", asked]);
+        assert_eq!(out["image"], said, "{asked}");
+    }
+    let (_, out) = made(&plugin, &["--image", "LARGE"]);
+    assert_eq!(out["image"], "large");
+    world.lock().unwrap().template = None;
+    // Listed by the template instabox.sh says it has.
+    let mut listed = machine("m_t3", "running", true);
+    listed["template"] = json!({ "id": "t3os", "version": "v1", "digest": "sha256:0" });
+    let mut all = world.lock().unwrap();
+    all.machines.clear();
+    all.machines.insert("m_t3".into(), listed);
+    drop(all);
+    assert_eq!(plugin.run(&["list"]).json["sandboxes"][0]["image"], "t3os");
 }
 
 /// instabox.sh's macOS refusals, each as pill reads it: a plan with no

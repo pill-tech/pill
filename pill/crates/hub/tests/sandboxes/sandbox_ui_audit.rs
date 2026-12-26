@@ -842,7 +842,7 @@ async fn a_live_open_sandbox_is_never_handed_to_a_contacts_turn() {
     let thread = ThreadId::parse(&thread).unwrap();
     let links = s.hub.sandbox_links.clone();
     let owner = EnsureOpts::default();
-    let contact = EnsureOpts { contact: true, project: None };
+    let contact = EnsureOpts { contact: true, project: None, image: None };
 
     let (l, t, p, o) = (links.clone(), thread.clone(), s.provider.clone(), owner.clone());
     let made = tokio::spawn(async move { l.ensure_ready(&t, std::slice::from_ref(&p), o).await });
@@ -866,7 +866,7 @@ async fn a_live_open_sandbox_is_never_handed_to_a_contacts_turn() {
     let b = links.binding(&thread).unwrap();
     assert_eq!((b.inbound.as_str(), b.isolated), ("private-only", true), "isolated and closed");
     assert!(lines(&s.here.join("created-args")).last().unwrap().contains("--inbound private-only"));
-    assert!(links.use_live(&thread, providers, &EnsureOpts { contact: true, project: None }).is_some());
+    assert!(links.use_live(&thread, providers, &EnsureOpts { contact: true, project: None, image: None }).is_some());
     assert!(s.hub.record.read(|s| s.all::<pill_proto::Node>()).await.unwrap().is_empty());
 }
 

@@ -24,6 +24,13 @@
 //!   by the next macOS create under the same lease), not at the lease's
 //!   end; `now` does nothing to a Linux sandbox. Every line run in a
 //!   sandbox is POSIX, BSD's tools and GNU's alike.
+//! - A Linux sandbox starts from the template `create --image` names
+//!   (`t3os`, `t3os@v1`: `templateId`), else `INSTABOX_TEMPLATE`'s (for the
+//!   plugin run by hand: pill gives a plugin none of its environment, and
+//!   passes the member's Default template as `--image`), else instabox.sh's
+//!   own default ([`DEFAULT_TEMPLATE`]). A size's name there
+//!   is a size, as it always was. A GPU sandbox starts from its type's own
+//!   template and a macOS one from `macos`, never from either.
 //! - `endpoint` publishes a private port (`POST /v1/machines/{id}/ports`,
 //!   `access: private`) and answers its clean `https://` URL with the port's
 //!   token (`ibp_...`) as `Authorization: Bearer` in `headers` (which the
@@ -50,6 +57,10 @@ use std::time::{Duration, Instant};
 pub const KEY_VAR: &str = "INSTABOX_API_KEY";
 /// Where instabox.sh's API is, when not its own.
 pub const URL_VAR: &str = "INSTABOX_API_URL";
+/// The template a Linux sandbox starts from when `create --image` names
+/// none, for the plugin run by hand: pill runs it with none of its own
+/// environment.
+pub const TEMPLATE_VAR: &str = "INSTABOX_TEMPLATE";
 /// The name pill always gives the key.
 pub const CREDENTIAL_VAR: &str = pill_sandbox_sdk::CREDENTIAL_VAR;
 /// Where instabox.sh answers, unless `INSTABOX_API_URL` says otherwise.
@@ -82,6 +93,12 @@ pub const MAX_RAM_GB: u32 = 32;
 /// instabox.sh's `gpu` takes on create. Cheapest first ($/hr: 0.59, 0.64,
 /// 0.99, 2.09, 3.00), the order a member's Max GPU is read in.
 pub const GPUS: &[(&str, &str)] = &[("RTX4090", "rtx4090"), ("L4", "l4"), ("RTX5090", "rtx5090"), ("A100", "a100"), ("H100", "h100")];
+/// The Linux templates `describe.resources.templates` offers, in the order
+/// pill shows them (`GET /v1/templates`). Another of the account's is taken
+/// by name all the same.
+pub const TEMPLATES: &[&str] = &["t3os", "agent-browser", "universal", "omarchy", "minimal", "android", "t3"];
+/// What instabox.sh starts a sandbox from when `templateId` is left out.
+pub const DEFAULT_TEMPLATE: &str = "agent-browser";
 /// The template a macOS sandbox is made from (`GET /v1/templates`).
 pub const MACOS_TEMPLATE: &str = "macos";
 /// A macOS sandbox's Mac, as instabox.sh gives every one: Apple Silicon,
@@ -155,6 +172,8 @@ pub const GOING: &[&str] = &["deleting", "deleted"];
 pub struct Env {
     pub key: Option<String>,
     pub base: String,
+    /// [`TEMPLATE_VAR`]'s template, if it names one.
+    pub template: Option<String>,
     /// When the call began: every wait ends in time from here, not from
     /// when the client was ready.
     pub started: Instant,
@@ -184,6 +203,7 @@ impl Env {
         Env {
             key: first_var(&[KEY_VAR, CREDENTIAL_VAR]),
             base: var(URL_VAR).unwrap_or_else(|| DEFAULT_URL.to_owned()),
+            template: var(TEMPLATE_VAR).map(|t| t.trim().to_owned()).filter(|t| !t.is_empty()),
             started,
             poll: millis("PILL_SANDBOX_INSTABOX_POLL_MS", 1_000),
             create_wait: wait("PILL_SANDBOX_INSTABOX_CREATE_WAIT_MS", CREATE_WAIT_MS, CREATE_WAIT_MS),
@@ -292,6 +312,7 @@ pub fn describe_resources() -> DescribeResources {
         default_ram_gb: Some(default_ram_gb),
         gpus: GPUS.iter().map(|(shown, _)| (*shown).to_owned()).collect(),
         macos: Some(DescribeMacos { min_lease_hours: Some(MACOS_LEASE_HOURS), vcpu: Some(MACOS_VCPU), ram_gb: Some(MACOS_RAM_GB), xcode_preinstalled: false }),
+        templates: TEMPLATES.iter().map(|t| (*t).to_owned()).collect(),
     }
 }
 
@@ -303,7 +324,7 @@ pub fn describe() -> Value {
         secrets: vec![KEY_VAR.into()],
         setup_url: Some(SETUP_URL.into()),
         create: ["project", "ttl", "isolated", "size", "vcpu", "ram_gb", "gpu", "os"].map(String::from).to_vec(),
-        fields: Fields { active_count: true, live_sandboxes: true, owning_thread: true, image: false, age: true, resources: true, stop_action: true, warm_bases: false },
+        fields: Fields { active_count: true, live_sandboxes: true, owning_thread: true, image: true, age: true, resources: true, stop_action: true, warm_bases: false },
         // instabox.sh has no inbound modes: a sandbox takes no connection
         // but through its API and the ports it publishes.
         capabilities: Some(Capabilities { endpoint: true, resume: true, closed_inbound: None, bind_all_interfaces: false, endpoint_revoke: false }),
@@ -349,6 +370,19 @@ fn last_error(machine: &Value) -> String {
     machine.get("lastError").and_then(|e| e.get("message")).and_then(Value::as_str).filter(|m| !m.is_empty()).map(|m| format!(": {}", m.chars().take(300).collect::<String>())).unwrap_or_default()
 }
 
+/// The template a sandbox was made from, as instabox.sh says it, and its
+/// version where it says one.
+fn template_of(machine: &Value) -> Option<(&str, Option<&str>)> {
+    let said = machine.get("template")?;
+    let word = |key: &str| said.get(key).and_then(Value::as_str).filter(|v| !v.is_empty());
+    Some((word("id")?, word("version")))
+}
+
+/// A size `--image` names, in any case.
+fn image_size(image: &str) -> Option<&'static str> {
+    SIZE_NAMES.iter().copied().find(|s| s.eq_ignore_ascii_case(image))
+}
+
 /// One sandbox as `list` shows it: the declared fields alone.
 pub fn list_item(machine: &Value, now: i64) -> Option<Value> {
     let id = machine.get("id")?.as_str()?;
@@ -365,6 +399,10 @@ pub fn list_item(machine: &Value, now: i64) -> Option<Value> {
     }
     if let Some(name) = machine.get("name").and_then(Value::as_str).map(clean_name).filter(|n| !n.is_empty()) {
         item.insert("name".into(), json!(name));
+    }
+    let kept = |key: &str| meta.and_then(|m| m.get(key)).and_then(Value::as_str).filter(|v| !v.is_empty());
+    if let Some(image) = template_of(machine).map(|(id, _)| id).or_else(|| kept("pill.template")).or_else(|| kept("pill.os")) {
+        item.insert("image".into(), json!(image));
     }
     let spec = machine.get("spec");
     if let Some(cpu) = positive(spec.and_then(|s| s.get("vcpus"))) {
@@ -639,7 +677,7 @@ impl CreateOpts<'_> {
             (Some(c), None) => (Some((c, c * 2)), size_named(c, c * 2)),
             (None, Some(r)) => (Some(((r / 2).max(1), r)), size_named((r / 2).max(1), r)),
             (None, None) => {
-                let name = self.size.or_else(|| SIZE_NAMES.iter().copied().find(|s| *s == image)).unwrap_or(DEFAULT_SIZE);
+                let name = self.size.or_else(|| image_size(image)).unwrap_or(DEFAULT_SIZE);
                 (resources(name).filter(|_| name != DEFAULT_SIZE), Some(name))
             }
         }
@@ -665,9 +703,62 @@ pub fn machine_name(thread: &str, suffix: &str) -> String {
     }
 }
 
+/// Whether `image` names no template: left blank, `default`, or a size
+/// (`--image large`, a size as it always was).
+fn names_no_template(image: &str) -> bool {
+    image.is_empty() || image_size(image).is_some()
+}
+
+/// A template's name as instabox.sh takes it in `templateId`: its id
+/// (lowercase letters, digits, `-` and `_`, at most 64), with a version
+/// after `@` if one is asked. Never `macos`, `windows` or a GPU's: those
+/// are asked by `--os` and `--gpu`, which pill holds to what the member
+/// allows.
+pub fn template(raw: &str) -> Result<String, Fail> {
+    let shown: String = raw.chars().take(100).collect();
+    let (base, version) = raw.split_once('@').map_or((raw, None), |(b, v)| (b, Some(v)));
+    let base = base.to_ascii_lowercase();
+    match base.as_str() {
+        "macos" => return Err(Fail::invalid_input(format!("`{shown}` is not a Linux template: ask for a Mac with `--os macos`"))),
+        "windows" => return Err(Fail::invalid_input(format!("`{shown}` is not a Linux template: pill makes no Windows sandboxes"))),
+        _ if base == "gpu" || base.starts_with("gpu-") => return Err(Fail::invalid_input(format!("`{shown}` is not a Linux template: ask for a GPU with `--gpu <type>`"))),
+        _ => {}
+    }
+    let id_ok = base.len() <= 64 && base.starts_with(|c: char| c.is_ascii_alphanumeric()) && base.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
+    let version_ok = version.is_none_or(|v| (1..=64).contains(&v.len()) && v.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')));
+    if !id_ok || !version_ok {
+        return Err(Fail::invalid_input(format!("`{shown}` is not an instabox.sh template (`--image`): name one such as `t3os`, or `t3os@<version>`")));
+    }
+    Ok(version.map_or_else(|| base.clone(), |v| format!("{base}@{v}")))
+}
+
+/// The template a sandbox asked `image` starts from, `default` being
+/// [`TEMPLATE_VAR`]'s: None where instabox.sh picks it (its own default, a
+/// GPU type's) and on a Mac. An `image` asked of a GPU sandbox or a Mac,
+/// which have their own, is refused, never dropped.
+fn chosen_template(image: &str, default: Option<&str>, opts: &CreateOpts) -> Result<Option<String>, Fail> {
+    let image = image.trim();
+    let asked = Some(image).filter(|i| !names_no_template(i));
+    if opts.macos {
+        return match asked.filter(|i| !i.eq_ignore_ascii_case(MACOS_TEMPLATE)) {
+            Some(_) => Err(Fail::invalid_input("a macOS sandbox starts from instabox.sh's `macos` template alone: leave out `--image`")),
+            None => Ok(None),
+        };
+    }
+    if opts.gpu.is_some() {
+        return match asked {
+            Some(_) => Err(Fail::invalid_input("a GPU sandbox starts from its GPU type's own template: leave out `--image` with `--gpu`")),
+            None => Ok(None),
+        };
+    }
+    asked.or_else(|| default.map(str::trim).filter(|t| !names_no_template(t))).map(template).transpose()
+}
+
 /// The body `create` sends instabox.sh (`CreateMachineRequest`, which
 /// refuses any key it does not know).
-pub fn create_body(image: &str, thread: &str, opts: &CreateOpts, suffix: &str) -> Value {
+///
+/// `template` is what [`chosen_template`] gave.
+fn create_body(image: &str, template: Option<&str>, thread: &str, opts: &CreateOpts, suffix: &str) -> Value {
     let mut meta = Map::new();
     meta.insert("pill".into(), json!("1"));
     meta.insert("pill.thread".into(), json!(thread));
@@ -676,6 +767,9 @@ pub fn create_body(image: &str, thread: &str, opts: &CreateOpts, suffix: &str) -
     }
     if opts.macos {
         meta.insert("pill.os".into(), json!(MACOS_TEMPLATE));
+    }
+    if let Some(template) = template {
+        meta.insert("pill.template".into(), json!(template));
     }
     let mut body = json!({ "name": machine_name(thread, suffix), "metadata": meta });
     if opts.macos {
@@ -686,6 +780,9 @@ pub fn create_body(image: &str, thread: &str, opts: &CreateOpts, suffix: &str) -
     } else if let (Some((vcpu, ram_gb)), _) = opts.sized(image) {
         body["vcpus"] = json!(vcpu);
         body["memMiB"] = json!(ram_gb * 1024);
+    }
+    if let Some(template) = template {
+        body["templateId"] = json!(template);
     }
     if let Some(gpu) = opts.gpu {
         body["gpu"] = json!(gpu);
@@ -706,15 +803,44 @@ pub fn create_body(image: &str, thread: &str, opts: &CreateOpts, suffix: &str) -
 pub fn create(api: &Api, env: &Env, image: &str, thread: &str, opts: &CreateOpts) -> Result<Value, Fail> {
     let deadline = env.deadline(env.create_wait, "create");
     let suffix: String = idempotency_key("").chars().take(8).collect();
-    let body = create_body(image, thread, opts, &suffix);
-    // The size it started at (the spec's optional `image`): left out for a
-    // GPU sandbox, whose size its GPU type gives, or a size of no name.
-    let started_as = if opts.gpu.is_some() || opts.macos { None } else { opts.sized(image).1 };
-    let said = |mut out: Value| {
-        if let Some(size) = started_as {
-            out["image"] = json!(size);
+    let image = image.trim();
+    let template = chosen_template(image, env.template.as_deref(), opts)?;
+    let body = create_body(image, template.as_deref(), thread, opts, &suffix);
+    // The base it started from (the spec's optional `image`): as it was
+    // asked where that is what it got (a size's name, or a template), so
+    // pill never tells a job it got another. A version asked is held to the
+    // one instabox.sh says it gave. Left out for a GPU sandbox instabox.sh
+    // names none of.
+    let said = |mut out: Value, machine: &Value| {
+        let sized = image_size(image).filter(|s| !opts.macos && opts.gpu.is_none() && *s != DEFAULT_SIZE).map(str::to_owned);
+        let chosen = template.clone();
+        let pinned = template.as_deref().is_some_and(|t| t.contains('@'));
+        let started = match template_of(machine) {
+            Some((id, Some(version))) if pinned => Some(format!("{id}@{version}")),
+            Some((id, _)) => chosen.filter(|t| t.split('@').next() == Some(id)).or_else(|| Some(id.to_owned())),
+            None if opts.macos => Some(MACOS_TEMPLATE.to_owned()),
+            None if opts.gpu.is_some() => None,
+            None => chosen.or_else(|| Some(DEFAULT_TEMPLATE.to_owned())),
+        };
+        if let Some(started) = sized.or(started) {
+            out["image"] = json!(started);
         }
         out
+    };
+    // A template the account does not have (`400 bad_request`, naming those
+    // it does), or that its plan does not offer (`403`), is `unsupported`,
+    // naming it: another provider may have that base, and this one is not
+    // failing, nor out of credit for any other.
+    let refused = |err: ApiError| {
+        let (status, code) = (err.status(), err.code().to_owned());
+        let mut fail = fail(err);
+        let Some(template) = template.as_deref() else { return fail };
+        let unknown = status == Some(400) && code == "bad_request" && fail.message.to_ascii_lowercase().contains("template");
+        if unknown || matches!(code.as_str(), "template_not_allowed" | "template_limit" | "template_job_only" | "spec_not_allowed") {
+            fail.code = codes::UNSUPPORTED.into();
+            fail.message = format!("no `{template}` sandbox for this account (`--image`): {}", fail.message);
+        }
+        fail
     };
     let made = loop {
         match change(api, Method::POST, "/v1/machines", Some(&body), &[], &deadline)? {
@@ -726,7 +852,7 @@ pub fn create(api: &Api, env: &Env, image: &str, thread: &str, opts: &CreateOpts
                 Some(wait) if deadline.left() > wait + CREATE_AFTER_WAIT => std::thread::sleep(wait + Duration::from_millis(250)),
                 _ => return Err(fail(err)),
             },
-            Err(err) => return Err(fail(err)),
+            Err(err) => return Err(refused(err)),
         }
     };
     let id = if is_operation(&made) { made.get("machineId") } else { machine_of(&made).get("id") }
@@ -744,7 +870,7 @@ pub fn create(api: &Api, env: &Env, image: &str, thread: &str, opts: &CreateOpts
         match wait_op(api, env, made, &deadline, codes::CREATE_FAILED).map_err(cleanup)? {
             OpEnd::Succeeded(op) if machine_of(&op).get("id").is_some() => machine_of(&op).clone(),
             OpEnd::Succeeded(_) => Value::Null,
-            OpEnd::Pending => return Ok(said(json!({ "id": id, "state": "starting" }))),
+            OpEnd::Pending => return Ok(said(json!({ "id": id, "state": "starting" }), &Value::Null)),
         }
     } else {
         machine_of(&made).clone()
@@ -757,7 +883,7 @@ pub fn create(api: &Api, env: &Env, image: &str, thread: &str, opts: &CreateOpts
             return Err(cleanup(Fail::new(1, codes::CREATE_FAILED, format!("instabox.sh's sandbox {id} did not start (it is {state}){why}"))));
         }
         if deadline.left() < env.poll + Duration::from_millis(500) {
-            return Ok(said(json!({ "id": id, "state": "starting" })));
+            return Ok(said(json!({ "id": id, "state": "starting" }), &machine));
         }
         if !machine.is_null() {
             std::thread::sleep(env.poll);
@@ -765,7 +891,7 @@ pub fn create(api: &Api, env: &Env, image: &str, thread: &str, opts: &CreateOpts
         // The id is known from here on: out of time is `starting` with it,
         // and a refusal deletes the sandbox before it is told.
         let Ok(within) = deadline.request() else {
-            return Ok(said(json!({ "id": id, "state": "starting" })));
+            return Ok(said(json!({ "id": id, "state": "starting" }), &machine));
         };
         match get(api, &id, within) {
             Ok(now) => machine = now,
@@ -778,7 +904,7 @@ pub fn create(api: &Api, env: &Env, image: &str, thread: &str, opts: &CreateOpts
     // now proves the sandbox takes commands; with too little time left it
     // is left to `exec`, which makes it before every command.
     if deadline.left() < MKDIR_LEAST {
-        return Ok(said(json!({ "id": id, "state": "running" })));
+        return Ok(said(json!({ "id": id, "state": "running" }), &machine));
     }
     let asking = Asking { retry_for: Duration::from_secs(10), poll: env.poll, most: deadline.left(), quiet: true };
     let made_dir = command(api, &id, &format!("mkdir -p {WORK_DIR}"), None, 15, asking);
@@ -790,7 +916,7 @@ pub fn create(api: &Api, env: &Env, image: &str, thread: &str, opts: &CreateOpts
     if let Some(why) = failed {
         return Err(cleanup(Fail::new(1, codes::CREATE_FAILED, format!("instabox.sh's sandbox {id} could not make its work folder: {why}"))));
     }
-    Ok(said(json!({ "id": id, "state": "running" })))
+    Ok(said(json!({ "id": id, "state": "running" }), &machine))
 }
 
 /// `status`: a sandbox being deleted, or deleted, is `not_found`, never
@@ -1572,7 +1698,8 @@ mod tests {
 
     #[test]
     fn a_create_body_says_what_instabox_takes_and_nothing_else() {
-        let body = create_body("pill-rust", "thr_01ABC", &CreateOpts { project: Some("prj_1"), ..Default::default() }, "0a1b2c3d");
+        let create_body = |image: &str, thread: &str, opts: &CreateOpts, suffix: &str| super::create_body(image, chosen_template(image, None, opts).unwrap().as_deref(), thread, opts, suffix);
+        let body = create_body("default", "thr_01ABC", &CreateOpts { project: Some("prj_1"), ..Default::default() }, "0a1b2c3d");
         assert_eq!(body, json!({ "name": "pill-thr-01abc-0a1b2c3d", "metadata": { "pill": "1", "pill.thread": "thr_01ABC", "pill.project": "prj_1" } }));
         let large = create_body("large", "t", &CreateOpts::default(), "x");
         assert_eq!((large["vcpus"].clone(), large["memMiB"].clone()), (json!(8), json!(16384)));
@@ -1591,7 +1718,8 @@ mod tests {
     fn a_macos_body_takes_the_macos_template_and_its_lease_never_a_size() {
         let mac = CreateOpts { macos: true, project: Some("prj_1"), ..Default::default() };
         // An image that names a Linux size sizes nothing on a Mac.
-        let body = create_body("large", "thr_01ABC", &mac, "0a1b2c3d");
+        let template = chosen_template("large", Some("t3os"), &mac).unwrap();
+        let body = create_body("large", template.as_deref(), "thr_01ABC", &mac, "0a1b2c3d");
         assert_eq!(
             body,
             json!({ "name": "pill-thr-01abc-0a1b2c3d", "templateId": "macos", "acceptMinimumLease": true, "metadata": { "pill": "1", "pill.thread": "thr_01ABC", "pill.project": "prj_1", "pill.os": "macos" } })
@@ -1599,6 +1727,54 @@ mod tests {
         let r = describe_resources();
         assert_eq!(r.macos, Some(DescribeMacos { min_lease_hours: Some(24), vcpu: Some(12), ram_gb: Some(16), xcode_preinstalled: false }));
         assert!(describe()["create"].as_array().unwrap().contains(&json!("os")));
+    }
+
+    #[test]
+    fn a_linux_sandbox_starts_from_the_template_asked_else_the_accounts() {
+        let linux = CreateOpts::default();
+        let of = |image: &str, env: Option<&str>| chosen_template(image, env, &linux).unwrap();
+        for (image, is) in [("t3os", "t3os"), (" T3OS ", "t3os"), ("t3os@v1", "t3os@v1"), ("Agent-Browser@2026-10-15.4", "agent-browser@2026-10-15.4"), ("my_own-1", "my_own-1")] {
+            assert_eq!(of(image, None).as_deref(), Some(is), "{image}");
+            assert_eq!(of(image, Some("minimal")).as_deref(), Some(is), "the one asked wins: {image}");
+        }
+        // None asked, or a size: the environment's, else instabox.sh's own.
+        for none in ["", " ", "default", "Default", "small", "large", "xlarge"] {
+            assert_eq!(of(none, None), None, "{none:?}");
+            assert_eq!(of(none, Some(" t3os ")).as_deref(), Some("t3os"), "{none:?}");
+            assert_eq!(of(none, Some("default")), None, "{none:?}");
+        }
+        let body = create_body("large", Some("t3os"), "t", &linux, "x");
+        assert_eq!((body["templateId"].clone(), body["metadata"]["pill.template"].clone(), body["vcpus"].clone()), (json!("t3os"), json!("t3os"), json!(8)), "a size and a template");
+        assert_eq!(create_body("LARGE", None, "t", &linux, "x")["vcpus"], 8, "a size in any case");
+        // Never dropped in silence: what is no template is refused, the environment's too.
+        let long = "x".repeat(65);
+        for bad in ["macos", "MacOS@15", "windows", "windows@11", "gpu", "gpu@v1", "GPU-l4", "ubuntu:24.04", "pytorch/pytorch", "-rf", "a b", "t3os@", "t3os@a/b", "@v1", &long] {
+            assert_eq!(chosen_template(bad, None, &linux).unwrap_err().code, "invalid_input", "{bad}");
+            assert_eq!(chosen_template("default", Some(bad), &linux).unwrap_err().code, "invalid_input", "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_gpu_sandbox_and_a_mac_take_no_linux_template() {
+        let gpu = CreateOpts { gpu: Some("l4"), ..Default::default() };
+        let mac = CreateOpts { macos: true, ..Default::default() };
+        for opts in [&gpu, &mac] {
+            assert_eq!(chosen_template("t3os", None, opts).unwrap_err().code, "invalid_input");
+            assert_eq!(chosen_template("default", Some("t3os"), opts).unwrap(), None, "the environment's is not theirs");
+        }
+        assert_eq!(chosen_template("MacOS", None, &mac).unwrap(), None);
+        assert!(chosen_template("macos", None, &gpu).is_err());
+        assert!(create_body("default", None, "t", &gpu, "x").get("templateId").is_none());
+    }
+
+    #[test]
+    fn a_listed_sandbox_says_its_template() {
+        let of = |machine: Value| list_item(&machine, 0).unwrap().get("image").cloned();
+        let meta = json!({ "pill.template": "t3os@v1" });
+        assert_eq!(of(json!({ "id": "m", "template": { "id": "t3os", "version": "v2" }, "metadata": meta })), Some(json!("t3os")));
+        assert_eq!(of(json!({ "id": "m", "metadata": meta })), Some(json!("t3os@v1")));
+        assert_eq!(of(json!({ "id": "m", "metadata": { "pill.os": "macos" } })), Some(json!("macos")));
+        assert_eq!(of(json!({ "id": "m", "template": {} })), None);
     }
 
     /// Every line run in a sandbox is POSIX, so a Mac's BSD tools run it as

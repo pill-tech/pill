@@ -540,6 +540,44 @@ them stays readable by an older hub, and an older plugin by a newer hub.
   order a member's GPU ceiling is read in. A size or GPU name is 1 to 64
   letters, digits, `-`, `_`, `.` or `:`, never starting with `-`; a hub
   drops any other.
+- **`describe.resources.templates`** (optional, left out when empty): the
+  templates its Linux sandboxes start from by name, in the order pill
+  shows them: `["t3os", "agent-browser"]`. Each is 1 to 64 letters,
+  digits, `-`, `_` or `.`, starting with a letter or digit, at most 32,
+  each once (case aside), and never `macos`, `windows`, `gpu` or `gpu-*`:
+  a hub drops any other. `create --image <template>` starts a sandbox from
+  one, or from a version of it (`t3os@v1`). A plugin that lists templates
+  refuses a base it does not have (`unsupported`, or `invalid_input` for
+  what is no base's name, naming the base or `--image` in its message)
+  rather than start another in its place. One that lists none may start
+  its own default instead, as boat.dev (whose `--image` is a size) and
+  Modal (for what is no registry image) do. Either says in `image` what it
+  started from: a job whose `image` differs is warned of it, and a thread
+  that named its base is never left on another: that sandbox is destroyed
+  and the next provider tried.
+  - A heavy job (`sandbox: { image }`) or a thread (`sandbox_image`) that
+    names a listed template goes only to providers that list it. A base no
+    provider lists (a Docker image) goes to each in order, and one a
+    plugin refuses passes the job or thread to the next (`size_refused`),
+    never counted against it. An `invalid_input` that names neither the
+    base nor `--image` is another fault, and is not passed on.
+  - The member may set a provider's **Default template** (Settings,
+    Places): what its Linux sandboxes start from when none is asked for,
+    passed as `--image`. It is cleared when the plugin stops listing it. It
+    is never a size's name, nor is a thread's `sandbox_image` (a plugin may
+    read `--image xlarge` as a size). A job that fails over from a provider
+    with a default template to one that starts from another base is warned
+    of it. A thread's sandbox started from a template never boots from a
+    warm base.
+  - Never for a macOS or GPU sandbox, each of which has a base of its own:
+    `--image` stays `default` with `--os macos`, no default template is
+    passed with `--gpu`, and pill refuses a job naming a listed template
+    with either. An `image` of `macos`, `windows`, `gpu` or `gpu-*` is
+    refused before any plugin is asked, with `gpu` or without, so none is
+    had past Allow macOS or Allow GPUs.
+  - A plugin run by pill is given none of the hub's environment, so one
+    that reads a default of its own from a variable (instabox.sh's
+    `INSTABOX_TEMPLATE`) does so only when it is run by hand.
 - **`create`** takes `--size <name>`, `--vcpu <n>`, `--ram-gb <n>` and
   `--gpu <type>` when `create` names `size`, `vcpu`, `ram_gb` or `gpu`.
   They are passed only for a heavy job that asks for them (`job_start`'s

@@ -888,6 +888,7 @@ mod tests {
             capabilities: crate::places::SandboxCapabilities { endpoint: true, resume: true, isolated, closed_inbound: None, endpoint_revoke: false },
             resources: Default::default(),
             sizing: Default::default(),
+            default_image: None,
         }
     }
 
@@ -1130,6 +1131,7 @@ mod tests {
             capabilities: Default::default(),
             resources: Default::default(),
             sizing: Default::default(),
+            default_image: None,
         };
         let nodes = [node(A, "MacBook Pro")];
         let online = |_: &NodeId| true;
@@ -1163,6 +1165,7 @@ mod tests {
             capabilities: Default::default(),
             resources: Default::default(),
             sizing: Default::default(),
+            default_image: None,
         };
         let mac = node(A, "MacBook Pro");
         let mut sandbox = node(B, "bt-1f2e");

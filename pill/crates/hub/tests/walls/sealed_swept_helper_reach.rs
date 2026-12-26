@@ -57,6 +57,7 @@ fn thread(project: Option<&ProjectId>, parent: Option<&ThreadId>, title: &str) -
         claim_item: None,
         claim_lease_ms: None,
         expected_holder_role: None,
+        sandbox_image: None,
         first_message: None,
         speed: None,
         source: None,

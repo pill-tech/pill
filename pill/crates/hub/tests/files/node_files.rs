@@ -380,6 +380,7 @@ fn thread_create(project: Option<pill_proto::ProjectId>, title: &str) -> pill_pr
         claim_item: None,
         claim_lease_ms: None,
         expected_holder_role: None,
+        sandbox_image: None,
         first_message: None,
         speed: None,
         source: None,

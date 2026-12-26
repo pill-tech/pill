@@ -114,6 +114,11 @@ pub struct DescribeResources {
     /// Left out by a Linux-only provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub macos: Option<DescribeMacos>,
+    /// The templates its Linux sandboxes start from by name (`create
+    /// --image <template>`), as it offers them: none on a provider that
+    /// names none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub templates: Vec<String>,
 }
 
 /// v1.3 `describe.resources.macos`: what a provider's macOS sandboxes are.
@@ -264,6 +269,15 @@ mod tests {
         let gpu: DescribeResources = serde_json::from_value(json!({ "max_vcpu": 8, "max_ram_gb": 32, "gpus": ["T4", "H100"] })).unwrap();
         assert_eq!((gpu.max_vcpu, gpu.gpus.len(), gpu.sizes.len()), (Some(8), 2, 0));
         assert!(gpu.macos.is_none() && !serde_json::to_string(&gpu).unwrap().contains("macos"), "v1.3's macos is left out when none");
+    }
+
+    #[test]
+    fn templates_are_said_only_where_they_are() {
+        let named = DescribeResources { templates: vec!["t3os".into(), "minimal".into()], ..Default::default() };
+        assert_eq!(serde_json::to_value(&named).unwrap(), json!({ "templates": ["t3os", "minimal"] }));
+        assert_eq!(serde_json::from_value::<DescribeResources>(json!({ "templates": ["t3os", "minimal"] })).unwrap(), named);
+        assert!(serde_json::from_value::<DescribeResources>(json!({ "max_vcpu": 8 })).unwrap().templates.is_empty());
+        assert!(!serde_json::to_string(&DescribeResources::default()).unwrap().contains("templates"));
     }
 
     #[test]

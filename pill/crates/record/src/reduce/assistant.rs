@@ -596,6 +596,7 @@ fn contact_helper_names_nothing(tag: &AssistantSession, by: &ThreadId, a: &Threa
         ("ask", a.ask.is_some()),
         ("place", a.place.is_some()),
         ("target", a.target.is_some()),
+        ("sandbox_image", a.sandbox_image.is_some()),
         ("anywhere", a.anywhere),
         ("paths", !a.paths.is_empty()),
         ("folder", a.folder.is_some()),

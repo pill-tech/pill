@@ -646,7 +646,7 @@ async fn a_projects_sandbox_is_seeded_with_no_key_ever_leaving_the_hub() {
     let project = s.member.created("project.create", json!({ "name": "Site" }));
     s.member.done("project.set_repos", json!({ "project": project, "repos": [{ "repo": "acme/site", "git_account": account }] }));
     let thread = s.thread("Build the site", Some(&project));
-    let mut conn = s.made(&thread, EnsureOpts { contact: false, project: Some(project.clone()) }).await;
+    let mut conn = s.made(&thread, EnsureOpts { contact: false, project: Some(project.clone()), image: None }).await;
 
     let at = s.box_of(&thread);
     let workspace = at.join("home").join("workspace");
@@ -677,7 +677,7 @@ async fn a_projects_sandbox_is_seeded_with_no_key_ever_leaving_the_hub() {
 
     // A contact's conversation in the same project: an empty workspace.
     let guest = s.thread("A guest's", Some(&project));
-    let _conn = s.made(&guest, EnsureOpts { contact: true, project: Some(project.clone()) }).await;
+    let _conn = s.made(&guest, EnsureOpts { contact: true, project: Some(project.clone()), image: None }).await;
     let guest_at = s.box_of(&guest).join("home").join("workspace");
     assert!(guest_at.is_dir() && std::fs::read_dir(&guest_at).unwrap().next().is_none(), "an empty workspace");
     assert_eq!(lines(&s.here.join("hub-clones")).len(), 1, "nothing cloned for a contact");
@@ -687,7 +687,7 @@ async fn a_projects_sandbox_is_seeded_with_no_key_ever_leaving_the_hub() {
     // folder of its own.
     s.member.done("project.set_repos", json!({ "project": project, "repos": [{ "repo": "acme/api", "git_account": account }, { "repo": "https://elsewhere.invalid/acme/site", "git_account": account }] }));
     let both = s.thread("Both", Some(&project));
-    let _conn = s.made(&both, EnsureOpts { contact: false, project: Some(project.clone()) }).await;
+    let _conn = s.made(&both, EnsureOpts { contact: false, project: Some(project.clone()), image: None }).await;
     let both_at = s.box_of(&both).join("home").join("workspace");
     assert!(both_at.join("api").join(".git").exists() && !both_at.join("site").exists());
     let clones = lines(&s.here.join("hub-clones"));
@@ -699,7 +699,7 @@ async fn a_projects_sandbox_is_seeded_with_no_key_ever_leaving_the_hub() {
     std::fs::write(s.here.join("redirect"), "").unwrap();
     s.member.done("project.set_repos", json!({ "project": project, "repos": [{ "repo": "acme/site", "git_account": account }] }));
     let moved = s.thread("Redirected", Some(&project));
-    let _conn = s.made(&moved, EnsureOpts { contact: false, project: Some(project.clone()) }).await;
+    let _conn = s.made(&moved, EnsureOpts { contact: false, project: Some(project.clone()), image: None }).await;
     assert_eq!(lines(&s.here.join("hub-clones")).last().unwrap(), "https://github.com/acme/site.git||", "nothing for another host");
     std::fs::remove_file(s.here.join("redirect")).unwrap();
 
@@ -708,7 +708,7 @@ async fn a_projects_sandbox_is_seeded_with_no_key_ever_leaving_the_hub() {
     // why is said, its key hidden.
     std::fs::write(s.here.join("hub-clone-fails"), "").unwrap();
     let failing = s.thread("Clone fails", Some(&project));
-    let (why, destroyed) = s.unmade(&failing, EnsureOpts { contact: false, project: Some(project) }).await;
+    let (why, destroyed) = s.unmade(&failing, EnsureOpts { contact: false, project: Some(project), image: None }).await;
     assert!(why.contains("https://github.com/acme/site.git could not be seeded"), "{why}");
     assert!(!why.contains(key), "{why}");
     assert_eq!(destroyed, 1, "the fresh sandbox is destroyed, never left billed");
@@ -810,7 +810,7 @@ async fn a_cli_accounts_private_repositories_are_seeded_with_a_token_its_machine
     let project = s.member.created("project.create", json!({ "name": "Site" }));
     s.member.done("project.set_repos", json!({ "project": project, "repos": [{ "repo": "acme/site", "git_account": account }, { "repo": "acme/api", "git_account": account }] }));
     let thread = s.thread("Build the site", Some(&project));
-    let _conn = s.made(&thread, EnsureOpts { contact: false, project: Some(project.clone()) }).await;
+    let _conn = s.made(&thread, EnsureOpts { contact: false, project: Some(project.clone()), image: None }).await;
 
     assert_eq!(laptop.asked(), 1, "one ask for both repositories");
     let order = laptop.asked.lock().unwrap()[0].clone();
@@ -833,13 +833,13 @@ async fn a_cli_accounts_private_repositories_are_seeded_with_a_token_its_machine
 
     // A fresh seeding asks again: nothing was kept from the last.
     let again = s.thread("Again", Some(&project));
-    let _conn = s.made(&again, EnsureOpts { contact: false, project: Some(project.clone()) }).await;
+    let _conn = s.made(&again, EnsureOpts { contact: false, project: Some(project.clone()), image: None }).await;
     assert_eq!(laptop.asked(), 2);
 
     // A contact's conversation in the same project: nothing asked, nothing cloned.
     let cloned = lines(&s.here.join("hub-clones")).len();
     let guest = s.thread("A guest's", Some(&project));
-    let _conn = s.made(&guest, EnsureOpts { contact: true, project: Some(project.clone()) }).await;
+    let _conn = s.made(&guest, EnsureOpts { contact: true, project: Some(project.clone()), image: None }).await;
     let guest_at = s.box_of(&guest).join("home").join("workspace");
     assert!(guest_at.is_dir() && std::fs::read_dir(&guest_at).unwrap().next().is_none(), "an empty workspace");
     assert_eq!(laptop.asked(), 2, "no token asked for a contact");
@@ -874,7 +874,7 @@ async fn a_cli_account_out_of_reach_or_unable_gives_no_token_and_the_workspace_i
     let mut seed = |s: &mut S3| {
         made += 1;
         let thread = s.thread(&format!("Seeding {made}"), Some(&project));
-        (thread, EnsureOpts { contact: false, project: Some(project.clone()) })
+        (thread, EnsureOpts { contact: false, project: Some(project.clone()), image: None })
     };
 
     // Out of reach: its machine is never asked; cloned with no key.
@@ -932,7 +932,7 @@ async fn a_silent_cli_machine_never_stretches_seeding_past_its_deadline() {
     s.member.done("project.set_repos", json!({ "project": project, "repos": [{ "repo": "acme/site", "git_account": account }] }));
     let thread = s.thread("Silent", Some(&project));
     let before = tokio::time::Instant::now();
-    let (why, destroyed) = s.unmade(&thread, EnsureOpts { contact: false, project: Some(project.clone()) }).await;
+    let (why, destroyed) = s.unmade(&thread, EnsureOpts { contact: false, project: Some(project.clone()), image: None }).await;
     let took = before.elapsed();
     assert_eq!(laptop.asked(), 1, "asked once: a wait spent whole is never asked again");
     assert!(lines(&s.here.join("hub-clones")).is_empty(), "the deadline was spent asking: nothing cloned after it");
@@ -1018,7 +1018,7 @@ async fn a_previews_links_are_revoked_by_its_thread_its_hive_or_the_member_alone
     }
     let (worker, peer) = (workers[0].clone(), workers[1].clone());
     let other = s.thread("Another project's", None);
-    let opts = || EnsureOpts { contact: false, project: Some(project.clone()) };
+    let opts = || EnsureOpts { contact: false, project: Some(project.clone()), image: None };
     let mut hive_conn = s.made(&hive, opts()).await;
     let mut worker_conn = s.made(&worker, opts()).await;
     let mut peer_conn = s.made(&peer, opts()).await;

@@ -671,6 +671,102 @@ pub struct SandboxResources {
     /// Linux-only provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub macos: Option<SandboxMacosSpec>,
+    /// The templates its Linux sandboxes start from by name (`create
+    /// --image <template>`), in the order it offers them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub templates: Vec<String>,
+}
+
+/// The most templates a provider's are kept of.
+pub const TEMPLATES_MOST: usize = 32;
+
+/// A template's or base's name without the version after `@` (`t3os@v1`
+/// is `t3os`), trimmed.
+fn image_base(image: &str) -> &str {
+    let image = image.trim();
+    image.split_once('@').map_or(image, |(base, _)| base).trim()
+}
+
+/// What a base's name (`image`) stands for when it is never a base: a
+/// macOS or Windows sandbox, or a GPU one, each asked (and allowed by the
+/// member) in its own way. Case, spaces and a version (`@v1`) aside. None
+/// for a base's own name.
+fn image_reserved(image: &str) -> Option<&'static str> {
+    let base = image_base(image).to_ascii_lowercase();
+    match base.as_str() {
+        "macos" => Some("ask for a macOS sandbox with `os: \"macos\"`"),
+        "windows" => Some("Windows sandboxes are not supported"),
+        _ if base == "gpu" || base.starts_with("gpu-") => Some("ask for a GPU with `gpu: \"<type>\"`"),
+        _ => None,
+    }
+}
+
+/// A Linux sandbox's base or template as one is asked for or kept
+/// (`sandbox.image`, a thread's `sandbox_image`, a provider's
+/// `default_image`), trimmed: one word a plugin never reads as an option,
+/// and never a name that stands for a macOS, Windows or GPU sandbox, so
+/// none is had past the member's Allow macOS and Allow GPUs.
+pub fn check_sandbox_image(raw: &str) -> Result<String, String> {
+    let most = crate::sandbox_jobs::SANDBOX_IMAGE_MOST;
+    let image = raw.trim();
+    if image.is_empty() {
+        return Err("name the sandbox's base (`image`), or leave it out".into());
+    }
+    if image.chars().count() > most {
+        return Err(format!("a sandbox's base is named in at most {most} characters"));
+    }
+    if image.starts_with('-') || image.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(format!("`{}` is not a sandbox's base", image.escape_debug()));
+    }
+    if let Some(instead) = image_reserved(image) {
+        return Err(format!("`{}` is not a sandbox's base: {instead}", image.escape_debug()));
+    }
+    Ok(image.to_owned())
+}
+
+/// The names a provider's sizes go by, those of every built-in one among
+/// them: read as a size wherever one is given as an `image`.
+const SIZE_NAMES: [&str; 6] = ["small", "medium", "default", "large", "xlarge", "max"];
+
+/// As [`check_sandbox_image`], for a base that is kept rather than asked by
+/// one job (a provider's `default_image`, a thread's `sandbox_image`):
+/// never a size's name either. A plugin reads `--image xlarge` as a size,
+/// so one kept would size every sandbox made from it, past the base size a
+/// thread is always given and the Max job size a job is held to.
+/// [`SandboxProvider::names_size`] knows a provider's own names too.
+pub fn check_kept_image(raw: &str) -> Result<String, String> {
+    let image = check_sandbox_image(raw)?;
+    if SIZE_NAMES.iter().any(|size| size.eq_ignore_ascii_case(image_base(&image))) {
+        return Err(size_not_a_base(&image));
+    }
+    Ok(image)
+}
+
+/// Why a size's name is no base to keep.
+pub fn size_not_a_base(image: &str) -> String {
+    format!("`{}` is a size, not a sandbox's base: name a template or an image", image.escape_debug())
+}
+
+/// Whether a sandbox said to have started from `said` started from the base
+/// `asked`: the same name, case aside, and the same version where both say
+/// one (`t3os` said of `t3os@v1` says no other version).
+pub fn started_from(asked: &str, said: &str) -> bool {
+    let version = |image: &str| image.split_once('@').map(|(_, v)| v.trim().to_owned());
+    let same = image_base(asked).eq_ignore_ascii_case(image_base(said));
+    same && version(asked).zip(version(said)).is_none_or(|(a, b)| a == b)
+}
+
+/// `candidates` that offer the template `image` names, in their order,
+/// when any of them does; all of them otherwise (no `image`, or a base no
+/// provider lists, which each reads as it can). Where a thread that names
+/// its sandbox's template may have one made.
+pub fn offering_template<'a>(image: Option<&str>, mut candidates: Vec<&'a SandboxProvider>) -> Vec<&'a SandboxProvider> {
+    if let Some(image) = image {
+        if candidates.iter().any(|p| p.has_template(image)) {
+            candidates.retain(|p| p.has_template(image));
+        }
+    }
+    candidates
 }
 
 /// The most hours a macOS sandbox's least lease may be said to be: 30 days.
@@ -728,8 +824,8 @@ impl SandboxResources {
         self.macos.is_some()
     }
 
-    /// Whether it says anything of its Linux sandboxes (sizes, numbers or
-    /// GPUs): a plugin that says only `macos` has no Linux max job size.
+    /// Whether it says anything of its Linux sandboxes (sizes, numbers,
+    /// GPUs or templates): a plugin that says only `macos` has no Linux max job size.
     pub fn sizes_linux(&self) -> bool {
         !SandboxResources { macos: None, ..self.clone() }.is_empty()
     }
@@ -780,13 +876,25 @@ impl SandboxResources {
 
     /// Sizes and GPUs a plugin said, kept only where they can be passed
     /// to it: names on one line, never read as an option, at most 64 of
-    /// each; no size with no CPU or RAM; no default or most of 0.
+    /// each; no size with no CPU or RAM; no default or most of 0; at most
+    /// [`TEMPLATES_MOST`] templates, each once, none a reserved name
+    /// ([`check_sandbox_image`]).
     pub fn sanitized(mut self) -> SandboxResources {
         let ok = |n: &str| !n.is_empty() && n.len() <= 64 && !n.starts_with('-') && n.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'));
         self.sizes.retain(|s| ok(&s.name) && s.vcpu > 0 && s.ram_gb > 0);
         self.sizes.truncate(64);
         self.gpus.retain(|g| ok(g));
         self.gpus.truncate(64);
+        let mut templates: Vec<String> = Vec::new();
+        for said in &self.templates {
+            let name = said.trim();
+            let named = name.len() <= 64 && name.starts_with(|c: char| c.is_ascii_alphanumeric()) && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+            if named && image_reserved(name).is_none() && !templates.iter().any(|t| t.eq_ignore_ascii_case(name)) {
+                templates.push(name.to_owned());
+            }
+        }
+        templates.truncate(TEMPLATES_MOST);
+        self.templates = templates;
         // A number of 0 is no number: never a ceiling (or a default) of nothing.
         for n in [&mut self.default_vcpu, &mut self.default_ram_gb, &mut self.max_vcpu, &mut self.max_ram_gb] {
             *n = n.filter(|n| *n > 0);
@@ -912,6 +1020,11 @@ pub struct SandboxProvider {
     /// The member's ceiling on what one heavy job asks of it.
     #[serde(default, skip_serializing_if = "SandboxJobSizing::is_empty")]
     pub sizing: SandboxJobSizing,
+    /// The template (or base) its Linux sandboxes start from, a thread's
+    /// and a heavy job's alike, when none is asked for. None: the
+    /// provider's own default. Never a macOS or GPU sandbox's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_image: Option<String>,
     /// Whose threads and tasks it runs (`reach.set` on `sandbox_provider`):
     /// work it does not reach is never offered it as a place to run, never
     /// placed in it, and a target naming it is refused there. None (a row
@@ -942,6 +1055,27 @@ impl SandboxProvider {
             SandboxKind::Integrated if self.resources.is_empty() => integrated_resources(&self.plugin),
             _ => self.resources.clone(),
         }
+    }
+
+    /// Whether it offers the template `image` names, case, spaces and a
+    /// version (`t3os@v1`) aside.
+    pub fn has_template(&self, image: &str) -> bool {
+        let base = image_base(image);
+        !base.is_empty() && self.effective_resources().templates.iter().any(|t| t.eq_ignore_ascii_case(base))
+    }
+
+    /// Whether `image` is the name of a size here, its own or one every
+    /// provider's go by, case and a version aside.
+    pub fn names_size(&self, image: &str) -> bool {
+        let base = image_base(image);
+        SIZE_NAMES.iter().any(|s| s.eq_ignore_ascii_case(base)) || self.effective_resources().sizes.iter().any(|s| s.name.eq_ignore_ascii_case(base))
+    }
+
+    /// The base its Linux sandboxes start from when none is asked for: the
+    /// member's `default_image`, never one that names a size here (its
+    /// plugin may have come to say one since it was set). None: its own.
+    pub fn default_base(&self) -> Option<&str> {
+        self.default_image.as_deref().filter(|image| !self.names_size(image))
     }
 
     /// Whether it has macOS sandboxes.
@@ -1047,12 +1181,14 @@ impl SandboxProvider {
         if self.macos_only() {
             return Err(format!("{name} has macOS sandboxes alone: a Linux job goes elsewhere (or ask `os: \"macos\"`)"));
         }
+        self.check_job_image(asked, &name)?;
         let mut shape = JobShape::default();
         // A size by name, or an image that is one of its sizes (boat.dev
         // reads `--image xlarge` as its size): held to the ceiling alike.
         // `image: "default"` is the base every job names when it names
-        // none: never a size of its own.
-        let named = asked.size.as_deref().map(str::trim).or_else(|| asked.image.as_deref().map(str::trim).filter(|i| !i.eq_ignore_ascii_case(crate::sandbox_jobs::SANDBOX_IMAGE_DEFAULT) && res.size(i).is_some()));
+        // none: never a size of its own. Case aside: a plugin may read it so.
+        let image_size = || res.sizes.iter().find(|s| asked.image() != crate::sandbox_jobs::SANDBOX_IMAGE_DEFAULT && s.name.eq_ignore_ascii_case(asked.image())).map(|s| s.name.as_str());
+        let named = asked.size.as_deref().map(str::trim).or_else(image_size);
         // A size (by `size`, or by `image`) and numbers both: the plugin
         // takes one or the other, never both.
         if named.is_some() && (asked.vcpu.is_some() || asked.ram_gb.is_some()) {
@@ -1164,6 +1300,24 @@ impl SandboxProvider {
         Ok(shape)
     }
 
+    /// The base a Linux job names, with a GPU or without, held to what a
+    /// base may be: never a name that stands for a macOS, Windows or GPU
+    /// sandbox ([`check_sandbox_image`]), so none is had past Allow macOS,
+    /// Allow GPUs or Max GPU. With a GPU, never one of its Linux templates either (a GPU
+    /// sandbox starts from its GPU type's own); another base (a Docker
+    /// image) goes with it as before.
+    fn check_job_image(&self, asked: &crate::sandbox_jobs::JobSandbox, name: &str) -> Result<(), String> {
+        let image = asked.image();
+        if image == crate::sandbox_jobs::SANDBOX_IMAGE_DEFAULT {
+            return Ok(());
+        }
+        check_sandbox_image(image)?;
+        if asked.gpu.is_some() && self.has_template(image) {
+            return Err(format!("{name}'s template `{}` takes no GPU: leave out `image` or `gpu`", image.escape_debug()));
+        }
+        Ok(())
+    }
+
     /// A macOS job (`os: "macos"`): only where it has macOS sandboxes and
     /// the member allows them, never sized by name nor given a GPU. Its
     /// Linux ceilings never hold it (a Mac is dedicated Apple Silicon, as
@@ -1180,6 +1334,10 @@ impl SandboxProvider {
         }
         if asked.gpu.is_some() {
             return Err(crate::sandbox_jobs::MACOS_NO_GPU.into());
+        }
+        let image = asked.image();
+        if image != crate::sandbox_jobs::SANDBOX_IMAGE_DEFAULT && !image.eq_ignore_ascii_case(crate::sandbox_jobs::OS_MACOS) {
+            return Err(format!("a macOS sandbox has no `{}` base: leave out `image`", image.escape_debug()));
         }
         for (n, word) in [(asked.vcpu, "vcpu"), (asked.ram_gb, "ram_gb")] {
             if n.is_some_and(|n| !(1..=crate::sandbox_jobs::SANDBOX_SIZE_MOST).contains(&n)) {
@@ -1589,8 +1747,27 @@ fn sizing_said(heavy: &[&SandboxProvider]) -> String {
     if !gpus.is_empty() {
         said.push_str(&format!(" GPU heavy jobs: {}; ask with `sandbox: {{ gpu: \"<type>\" }}`.", gpus.join(", ")));
     }
+    said.push_str(&templates_said(heavy));
     said.push_str(&macos_said(heavy));
     said
+}
+
+/// What the rule says of templates, in a fixed form: each heavy-job
+/// provider that offers any, by name, with the one a job that asks for
+/// none starts from where the member set one. Nothing while none does.
+fn templates_said(heavy: &[&SandboxProvider]) -> String {
+    let offered: Vec<String> = heavy
+        .iter()
+        .filter_map(|p| {
+            let list: Vec<String> = p.effective_resources().templates.iter().map(|t| name_in_rule(t)).collect();
+            let default = p.default_base().map(|d| format!(" (default: {})", name_in_rule(d))).unwrap_or_default();
+            (!list.is_empty()).then(|| format!("`{}` {}{default}", name_in_rule(&p.name), list.join(", ")))
+        })
+        .collect();
+    if offered.is_empty() {
+        return String::new();
+    }
+    format!(" Linux templates: {}; ask with `sandbox: {{ image: \"<template>\" }}`.", offered.join("; "))
 }
 
 /// What the rule says of macOS sandboxes, only while a heavy-job provider
@@ -2049,6 +2226,7 @@ pub fn integrated_resources(id: &str) -> SandboxResources {
             max_ram_gb: Some(32),
             gpus: gpus(&["RTX4090", "L4", "RTX5090", "A100", "H100"]),
             macos: Some(SandboxMacosSpec { min_lease_hours: Some(24), vcpu: Some(12), ram_gb: Some(16), xcode_preinstalled: false }),
+            templates: ["t3os", "agent-browser", "universal", "omarchy", "minimal", "android", "t3"].map(str::to_owned).to_vec(),
             ..base(four((2, 4), (4, 8), (8, 16), (16, 32)), (4, 8))
         },
         // Its Macs (v2 keys alone): a whole Apple Silicon Mac of a model it
@@ -2072,6 +2250,13 @@ pub fn integrated_resources(id: &str) -> SandboxResources {
         "morph.so" => SandboxResources { max_vcpu: Some(8), max_ram_gb: Some(32), ..base(four((1, 4), (2, 8), (4, 16), (8, 32)), (2, 8)) },
         _ => SandboxResources::default(),
     }
+}
+
+/// Whether `image` names a template pill.dev's own table lists for a
+/// built-in provider: a name known to everyone, whichever are set up here.
+pub(crate) fn built_in_template(image: &str) -> bool {
+    let base = image_base(image);
+    INTEGRATED_IDS.iter().any(|id| integrated_resources(id).templates.iter().any(|t| t.eq_ignore_ascii_case(base)))
 }
 
 /// Whether a plugin's `setup_url` is one a member may be sent to: an
@@ -2357,6 +2542,7 @@ mod tests {
             capabilities: SandboxCapabilities::default(),
             resources: Default::default(),
             sizing: Default::default(),
+            default_image: None,
         }
     }
 
@@ -2716,6 +2902,157 @@ mod tests {
         // Kept rows read back with what is set, and nothing when nothing is.
         let text = serde_json::to_string(&integrated("boat.dev", true)).unwrap();
         assert!(!text.contains("resources") && !text.contains("sizing"), "{text}");
+    }
+
+    fn on_image(image: &str) -> crate::sandbox_jobs::JobSandbox {
+        crate::sandbox_jobs::JobSandbox { image: Some(image.into()), ..Default::default() }
+    }
+
+    #[test]
+    fn said_templates_are_kept_only_where_they_name_one() {
+        let said = [" t3os ", "T3OS", "minimal", "", "-rf", ".x", "a b", "a:b", "macos", "Windows", "gpu", "GPU-l4", "v1.2_x", &"x".repeat(65)].map(str::to_owned).to_vec();
+        let res = SandboxResources { templates: said, ..Default::default() }.sanitized();
+        assert_eq!(res.templates, ["t3os", "minimal", "v1.2_x"]);
+        assert!(!res.is_empty() && res.sizes_linux(), "templates are Linux sandboxes'");
+        let many = SandboxResources { templates: (0..40).map(|n| format!("t{n}")).collect(), ..Default::default() }.sanitized();
+        assert_eq!((many.templates.len(), many.templates[0].as_str()), (TEMPLATES_MOST, "t0"));
+        assert!(!serde_json::to_string(&SandboxResources::default()).unwrap().contains("templates"));
+        // Of the built-in providers, instabox.sh alone, its sizes, GPUs and Macs as they were.
+        let with: Vec<&str> = INTEGRATED_IDS.iter().copied().filter(|id| !integrated_resources(id).templates.is_empty()).collect();
+        assert_eq!(with, ["instabox.sh"]);
+        let insta = integrated_resources("instabox.sh");
+        assert_eq!(insta.templates, ["t3os", "agent-browser", "universal", "omarchy", "minimal", "android", "t3"]);
+        assert_eq!(insta.clone().sanitized(), insta);
+    }
+
+    #[test]
+    fn a_template_is_found_whatever_its_case_or_version() {
+        let insta = integrated("instabox.sh", true);
+        for has in ["t3os", " T3OS ", "t3os@v1", "agent-browser@2026-10-15.4"] {
+            assert!(insta.has_template(has), "{has:?}");
+        }
+        for not in ["", "@v1", "t3o", "t3os-x", "default", "pill-rust", "macos"] {
+            assert!(!insta.has_template(not), "{not:?}");
+        }
+        assert!(!integrated("boat.dev", true).has_template("t3os"));
+    }
+
+    #[test]
+    fn a_sandbox_image_is_one_word_and_never_a_reserved_name() {
+        for (ok, as_) in [(" t3os ", "t3os"), ("t3os@v1", "t3os@v1"), ("ubuntu:24.04", "ubuntu:24.04"), ("pytorch/pytorch:2.4-cuda12", "pytorch/pytorch:2.4-cuda12"), ("gpus", "gpus"), ("macos-tools", "macos-tools")] {
+            assert_eq!(check_sandbox_image(ok).as_deref(), Ok(as_), "{ok:?}");
+        }
+        for (bad, why) in [("", "leave it out"), ("  ", "leave it out"), ("-rf", "is not a sandbox's base"), ("a b", "is not a sandbox's base"), ("a\nb", "is not a sandbox's base"), ("macos", "`os: \"macos\"`"), (" MacOS@15 ", "`os: \"macos\"`"), ("Windows", "not supported"), ("windows@11", "not supported"), ("gpu", "`gpu: \"<type>\"`"), ("GPU@v2", "`gpu: \"<type>\"`"), ("gpu-l4", "`gpu: \"<type>\"`")] {
+            let said = check_sandbox_image(bad).unwrap_err();
+            assert!(said.contains(why), "{bad:?}: {said}");
+        }
+        assert!(check_sandbox_image(&"x".repeat(201)).unwrap_err().contains("at most 200 characters"));
+        assert!(check_sandbox_image(&"x".repeat(200)).is_ok());
+    }
+
+    /// `image` never stands in for a macOS or GPU sandbox the member did
+    /// not allow, nor is mixed with one that has a base of its own.
+    #[test]
+    fn a_jobs_image_never_goes_past_allow_macos_or_allow_gpus() {
+        let mut insta = integrated("instabox.sh", true);
+        for image in ["t3os", "T3OS@v1", "ubuntu:24.04", "default", " Default "] {
+            assert_eq!(insta.check_job_request(&on_image(image)), Ok(JobShape::default()), "{image}");
+        }
+        for allowed in [false, true] {
+            (insta.sizing.allow_macos, insta.sizing.allow_gpu) = (allowed, allowed);
+            for image in ["macos", "MACOS@15", "windows", "gpu", "gpu-l4@v1"] {
+                assert!(insta.check_job_request(&on_image(image)).unwrap_err().contains("is not a sandbox's base"), "{image}");
+            }
+        }
+        // A Mac: its own base alone.
+        let mac = |image: &str| crate::sandbox_jobs::JobSandbox { os: Some("macos".into()), ..on_image(image) };
+        for image in ["macos", "MacOS", "default"] {
+            assert_eq!(insta.check_job_request(&mac(image)).unwrap().os.as_deref(), Some("macos"), "{image}");
+        }
+        for image in ["t3os", "pill-rust", "windows"] {
+            assert!(insta.check_job_request(&mac(image)).unwrap_err().contains("leave out `image`"), "{image}");
+        }
+        // A GPU: never a Linux template, nor another OS; a Docker base as before.
+        let gpu = |image: &str| crate::sandbox_jobs::JobSandbox { gpu: Some("L4".into()), ..on_image(image) };
+        assert!(insta.check_job_request(&gpu("t3os@v1")).unwrap_err().contains("takes no GPU"));
+        let mut modal = integrated("modal.com", true);
+        modal.sizing.allow_gpu = true;
+        assert_eq!(modal.check_job_request(&gpu("pytorch/pytorch:2.4")).unwrap().gpu.as_deref(), Some("L4"));
+        for image in ["pytorch/pytorch:2.4-cuda12.4", "nvcr.io/nvidia/cuda:12.4", "pill-rust"] {
+            assert_eq!(modal.check_job_request(&gpu(image)).unwrap().gpu.as_deref(), Some("L4"), "{image}");
+        }
+        for image in ["macos", "Windows@11", "gpu", "GPU-h100", "gpu-h100@v1", "a b", "-rf"] {
+            assert!(modal.check_job_request(&gpu(image)).unwrap_err().contains("is not a sandbox's base"), "{image}");
+        }
+    }
+
+    /// A size's name is never kept as a base, in any case: `--image xlarge`
+    /// would size every sandbox made from it.
+    #[test]
+    fn a_kept_base_is_never_a_size() {
+        for size in ["small", "Medium", "large", " XLARGE ", "max", "default", "xlarge@v1"] {
+            assert!(check_kept_image(size).unwrap_err().contains("is a size"), "{size}");
+        }
+        for base in ["t3os", "minimal", "largest", "pill-rust", "ubuntu:24.04"] {
+            assert_eq!(check_kept_image(base).as_deref(), Ok(base));
+        }
+        assert!(check_kept_image("macos").unwrap_err().contains("`os: \"macos\"`"));
+        // Each provider's own names too, and one come to be a size since is not started from.
+        let mut lab = custom(SandboxResources { sizes: vec![SandboxSizeSpec::new("huge", 16, 32)], ..Default::default() });
+        assert!(lab.names_size("HUGE") && lab.names_size("xlarge") && !lab.names_size("t3os"));
+        for (kept, base) in [("t3os", Some("t3os")), ("Huge", None), ("xlarge", None)] {
+            lab.default_image = Some(kept.into());
+            assert_eq!(lab.default_base(), base, "{kept}");
+        }
+        for id in INTEGRATED_IDS {
+            let provider = integrated(id, true);
+            assert!(provider.effective_resources().sizes.iter().all(|s| check_kept_image(&s.name).is_err()), "{id}: each of its sizes is known by name");
+        }
+    }
+
+    /// A size given as a job's `image` is held to its ceiling in any case.
+    #[test]
+    fn an_image_naming_a_size_is_held_to_the_ceiling_in_any_case() {
+        for image in ["xlarge", "XLARGE", " XLarge "] {
+            assert!(integrated("instabox.sh", true).check_job_request(&on_image(image)).unwrap_err().contains("max job size is default"), "{image}");
+            assert_eq!(sized("instabox.sh", "xlarge").check_job_request(&on_image(image)), as_size("xlarge"), "{image}");
+        }
+    }
+
+    #[test]
+    fn a_sandbox_started_from_what_was_asked_whatever_its_case_or_unsaid_version() {
+        for (asked, said) in [("t3os", "t3os"), ("T3OS", "t3os"), ("t3os@v1", "t3os@v1"), ("t3os@v1", "t3os"), ("t3os", "t3os@v2"), ("ubuntu:24.04", "ubuntu:24.04")] {
+            assert!(started_from(asked, said), "{asked} {said}");
+        }
+        for (asked, said) in [("t3os", "default"), ("t3os@v1", "t3os@v2"), ("ubuntu:24.04", "ubuntu:22.04"), ("t3os", "agent-browser")] {
+            assert!(!started_from(asked, said), "{asked} {said}");
+        }
+    }
+
+    #[test]
+    fn the_rule_names_each_providers_templates_and_its_default() {
+        let boat = integrated("boat.dev", true);
+        let mut insta = integrated("instabox.sh", true);
+        assert!(!heavy_jobs_rule(std::slice::from_ref(&boat)).unwrap().contains("templates"), "no byte more where none are");
+        let rule = heavy_jobs_rule(&[boat.clone(), insta.clone()]).unwrap();
+        assert!(rule.ends_with(" Linux templates: `instabox.sh` t3os, agent-browser, universal, omarchy, minimal, android, t3; ask with `sandbox: { image: \"<template>\" }`."), "{rule}");
+        insta.default_image = Some("t3os".into());
+        let lab = custom(SandboxResources { templates: vec!["a`b".into(), "c".into()], ..Default::default() });
+        let rule = heavy_jobs_rule(&[insta.clone(), lab]).unwrap();
+        assert!(rule.contains("android, t3 (default: t3os); `Lab` a'b, c; ask with"), "{rule}");
+        // One that takes no heavy jobs is never said.
+        insta.use_for_heavy_jobs = false;
+        assert!(!heavy_jobs_rule(&[boat, insta]).unwrap().contains("templates"));
+    }
+
+    #[test]
+    fn a_named_template_keeps_the_candidates_that_offer_it() {
+        let (boat, insta) = (integrated("boat.dev", true), integrated("instabox.sh", true));
+        let names = |image: Option<&str>| offering_template(image, vec![&boat, &insta]).into_iter().map(|p| p.plugin.clone()).collect::<Vec<_>>();
+        assert_eq!(names(Some("t3os@v1")), ["instabox.sh"]);
+        assert_eq!(names(Some("pill-rust")), ["boat.dev", "instabox.sh"], "one none offers narrows nothing");
+        assert_eq!(names(None), ["boat.dev", "instabox.sh"]);
+        assert_eq!(offering_template(Some("t3os"), vec![&boat]).len(), 1);
     }
 
     /// A macOS job goes only where macOS sandboxes are and the member

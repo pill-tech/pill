@@ -1063,6 +1063,7 @@ fn a_pulse_never_names_a_thread_of_its_project_its_reader_may_not_see() {
         claim_item: None,
         claim_lease_ms: None,
         expected_holder_role: None,
+        sandbox_image: None,
         first_message: None,
         speed: None,
         source: None,
@@ -1347,6 +1348,7 @@ fn a_turn_opens_with_its_projects_wiki_index_and_never_a_body() {
         claim_item: None,
         claim_lease_ms: None,
         expected_holder_role: None,
+        sandbox_image: None,
         first_message: None,
         speed: None,
         source: None,
@@ -1588,6 +1590,7 @@ fn heavy_jobs_ride_in_the_opening_said_again_only_when_they_change_and_a_discuss
         claim_item: None,
         claim_lease_ms: None,
         expected_holder_role: None,
+        sandbox_image: None,
         first_message: None,
         speed: None,
         source: None,
@@ -1631,7 +1634,7 @@ fn heavy_jobs_ride_in_the_opening_said_again_only_when_they_change_and_a_discuss
     let opening_before = opening_of(&store, &row(&store, &task), None, now).unwrap();
     // Turned on: a thread on a machine of its own is told once, strictly,
     // naming it, last among its opening's rules; its later turns say nothing.
-    send(&mut store, Command::SandboxProviderUpdate(SandboxProviderUpdate { provider: boat.clone(), name: None, credential: None, key: None, use_for_heavy_jobs: Some(true), max_sandboxes: None, max_threads: None, max_jobs: None, overflow: None, overflow_wait_s: None, daily_minutes: None, monthly_minutes: None, max_size: None, max_vcpu: None, max_ram_gb: None, allow_gpu: None, max_gpu: None, allow_macos: None }));
+    send(&mut store, Command::SandboxProviderUpdate(SandboxProviderUpdate { provider: boat.clone(), name: None, credential: None, key: None, use_for_heavy_jobs: Some(true), max_sandboxes: None, max_threads: None, max_jobs: None, overflow: None, overflow_wait_s: None, daily_minutes: None, monthly_minutes: None, max_size: None, max_vcpu: None, max_ram_gb: None, allow_gpu: None, max_gpu: None, allow_macos: None, default_image: None }));
     let (told, on) = sent(&store, &mac, &off);
     let told = told.expect("the opening again once heavy jobs go to a sandbox");
     assert_ne!(on, off, "the opening's digest follows where heavy jobs run");
@@ -1659,7 +1662,7 @@ fn heavy_jobs_ride_in_the_opening_said_again_only_when_they_change_and_a_discuss
     }
     assert_eq!(digest_of(&opening_before), digest_of(&opening_of(&store, &row(&store, &task), None, now).unwrap()));
     // Turned off again: the opening once more without it, then nothing.
-    send(&mut store, Command::SandboxProviderUpdate(SandboxProviderUpdate { provider: boat, name: None, credential: None, key: None, use_for_heavy_jobs: Some(false), max_sandboxes: None, max_threads: None, max_jobs: None, overflow: None, overflow_wait_s: None, daily_minutes: None, monthly_minutes: None, max_size: None, max_vcpu: None, max_ram_gb: None, allow_gpu: None, max_gpu: None, allow_macos: None }));
+    send(&mut store, Command::SandboxProviderUpdate(SandboxProviderUpdate { provider: boat, name: None, credential: None, key: None, use_for_heavy_jobs: Some(false), max_sandboxes: None, max_threads: None, max_jobs: None, overflow: None, overflow_wait_s: None, daily_minutes: None, monthly_minutes: None, max_size: None, max_vcpu: None, max_ram_gb: None, allow_gpu: None, max_gpu: None, allow_macos: None, default_image: None }));
     assert_eq!(heavy(&heavy_on(&store, &mac)), None);
     let (dropped, after) = sent(&store, &mac, &on);
     assert_eq!(heavy(&dropped.expect("the opening again once heavy jobs stay home").rules), None);
@@ -1743,7 +1746,7 @@ fn the_heavy_jobs_rule_names_only_providers_in_the_threads_reach() {
     }
     let providers = |store: &SqliteStore| store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers;
     let (insta, boat) = (providers(&store)[0].id.clone(), providers(&store)[1].id.clone());
-    send(&mut store, Command::SandboxProviderUpdate(SandboxProviderUpdate { provider: insta.clone(), name: None, credential: None, key: None, use_for_heavy_jobs: None, max_sandboxes: None, max_threads: None, max_jobs: None, overflow: None, overflow_wait_s: None, daily_minutes: None, monthly_minutes: None, max_size: None, max_vcpu: None, max_ram_gb: None, allow_gpu: None, max_gpu: None, allow_macos: Some(true) }));
+    send(&mut store, Command::SandboxProviderUpdate(SandboxProviderUpdate { provider: insta.clone(), name: None, credential: None, key: None, use_for_heavy_jobs: None, max_sandboxes: None, max_threads: None, max_jobs: None, overflow: None, overflow_wait_s: None, daily_minutes: None, monthly_minutes: None, max_size: None, max_vcpu: None, max_ram_gb: None, allow_gpu: None, max_gpu: None, allow_macos: Some(true), default_image: None }));
     let whole = pill_proto::places::heavy_jobs_rule(&providers(&store)).unwrap();
     assert!(whole.contains("`instabox.sh` (with automatic failover to `boat.dev`)") && whole.contains(insta.as_str()), "{whole}");
     // No reach set: every thread's rule is the workspace's, as before.
@@ -1841,6 +1844,7 @@ fn threads_keep_their_ways_of_working_and_suggest_what_helps() {
         claim_item: None,
         claim_lease_ms: None,
         expected_holder_role: None,
+        sandbox_image: None,
         first_message: None,
         speed: None,
         source: None,
@@ -2013,6 +2017,7 @@ fn every_kind_of_thread_is_told_its_part_and_only_tools_it_may_use() {
         claim_item: None,
         claim_lease_ms: None,
         expected_holder_role: None,
+        sandbox_image: None,
         first_message: None,
         speed: None,
         source: None,

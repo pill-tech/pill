@@ -729,6 +729,18 @@ pub struct EnsureOpts {
     /// sandbox is isolated and closed to the outside, or not made at all.
     pub contact: bool,
     pub project: Option<String>,
+    /// The template a new sandbox for it starts from, where the thread
+    /// names one (`Thread::sandbox_image`).
+    pub image: Option<String>,
+}
+
+impl EnsureOpts {
+    /// The base a new sandbox is asked for at `provider`: the thread's own,
+    /// else the provider's default template. None: the provider's default,
+    /// or its warm base.
+    fn image_at(&self, provider: &SandboxProvider) -> Option<String> {
+        self.image.clone().or_else(|| provider.default_base().map(str::to_owned))
+    }
 }
 
 /// How the links behave: the hub's config, smaller in tests.
@@ -4500,7 +4512,9 @@ impl SandboxLinks {
     /// where one alone is full, else any's, in line at each full one
     /// ([`Unready::full`]).
     async fn provision_in_order(self: &Arc<Self>, thread: &ThreadId, providers: &[&SandboxProvider], opts: &EnsureOpts, closed: bool, line: InLine) -> Result<NodeId, Unready> {
-        let mut ordered = unpaused_first(providers, |p| self.sandboxes().provider_paused_reason(&p.id).is_some());
+        // One that names a template: only at those that offer it, when any does.
+        let offering = pill_proto::places::offering_template(opts.image.as_deref(), providers.to_vec());
+        let mut ordered = unpaused_first(&offering, |p| self.sandboxes().provider_paused_reason(&p.id).is_some());
         // Where room was kept for it, first: one ahead was full then.
         let kept = self.kept_room.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(thread).map(|(slot, _)| slot.provider.clone());
         if let Some(at) = ordered.iter().position(|p| Some(&p.id) == kept.as_ref()) {
@@ -4662,12 +4676,13 @@ impl SandboxLinks {
                 let away = self.turned_away.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(thread).filter(|a| a.until > std::time::Instant::now()).map(|a| a.providers.clone()).unwrap_or_default();
                 // One asleep wakes where its files are, and nowhere else.
                 let asleep = bound.filter(|b| b.state == BindingState::Sleeping && waiter.providers.contains(&b.provider)).map(|b| b.provider);
-                let among: Vec<&SandboxProvider> = waiter
-                    .providers
-                    .iter()
-                    .filter(|id| asleep.as_ref().is_none_or(|at| at == *id) && !leaving.contains(*id) && !away.contains(*id))
-                    .filter_map(|id| workspace.sandbox_providers.iter().find(|p| &p.id == id))
-                    .collect();
+                let listed: Vec<&SandboxProvider> = waiter.providers.iter().filter_map(|id| workspace.sandbox_providers.iter().find(|p| &p.id == id)).collect();
+                // A new one, only where its template is offered (as it is
+                // then made, `provision_in_order`): never room kept at one
+                // that would not make it.
+                let listed = if asleep.is_none() { pill_proto::places::offering_template(waiter.image.as_deref(), listed) } else { listed };
+                let among: Vec<&SandboxProvider> =
+                    listed.into_iter().filter(|p| asleep.as_ref().is_none_or(|at| at == &p.id) && !leaving.contains(&p.id) && !away.contains(&p.id)).collect();
                 let mut slot = None;
                 let mut short: HashSet<Option<SandboxProviderId>> = HashSet::new();
                 for provider in &among {
@@ -4739,7 +4754,12 @@ impl SandboxLinks {
         // The base is of the release the provider's sandboxes are given
         // now, which may have moved past the last one.
         self.warm.follow(&provider.id, &crate::sandbox_bin::effective_sandbox_release(&self.places, &provider.id));
-        let from = self.warm.ready_base(&self.places, provider).await;
+        // Never for one that starts from a template: the warm base was made
+        // from the provider's own.
+        let from = match opts.image_at(provider) {
+            Some(_) => None,
+            None => self.warm.ready_base(&self.places, provider).await,
+        };
         let Some(base) = from else { return self.provision_from(thread, provider, opts, made, next, None).await };
         let unmade = match self.provision_from(thread, provider, opts, made, next, Some(base.clone())).await {
             Ok(link) => {
@@ -4819,7 +4839,7 @@ impl SandboxLinks {
             return Err(Unmade::here(why));
         }
         let asked = ThreadSandbox {
-            image: None,
+            image: opts.image_at(provider),
             thread: thread.to_string(),
             project: opts.project.clone(),
             from,
@@ -4831,8 +4851,9 @@ impl SandboxLinks {
         // whose answer never comes (this is let go, the hub stops) is looked
         // for ([`SandboxLinks::reconcile_creates`]).
         let creating = self.creating.note_creating_thread(provider.id.as_str(), thread.as_str());
-        b.sandbox_id = match self.sandboxes().create_thread_sandbox(provider, &asked).await {
-            Ok(id) => id,
+        let started;
+        (b.sandbox_id, started) = match self.sandboxes().create_thread_sandbox_said(provider, &asked).await {
+            Ok(made) => made,
             Err(refused) => {
                 // Not refused: one may have been made all the same.
                 if crate::sandboxes::nothing_made(&refused) {
@@ -4874,6 +4895,25 @@ impl SandboxLinks {
         if self.leaving.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&provider.id) {
             self.expire(&b, Some(provider)).await;
             return Err(Unmade { why: format!("{} was removed while the thread's sandbox was made", provider.name), failover: true, base: BaseFault::None });
+        }
+        // Started from another base than the one asked for: where the thread
+        // named it, let go before anything of the thread's is in it, and the
+        // next provider tried, never left to a turn that finds its tools
+        // missing. Where it is only the provider's default, or its plugin
+        // does not say, the hub's log says so.
+        if let Some(wanted) = asked.image.as_deref() {
+            match started.as_deref() {
+                Some(said) if !pill_proto::places::started_from(wanted, said) => {
+                    let why = format!("{} has no `{}` base: it started from `{}` instead", provider.name, wanted.escape_debug(), said.escape_debug());
+                    if opts.image.is_some() {
+                        self.expire(&b, Some(provider)).await;
+                        return Err(Unmade { why, failover: true, base: BaseFault::None });
+                    }
+                    eprintln!("pill-hub: thread {thread}'s sandbox: {why}");
+                }
+                None if !provider.has_template(wanted) => eprintln!("pill-hub: thread {thread}'s sandbox: {} did not say it has the base `{}`; it may have started from its default", provider.name, wanted.escape_debug()),
+                _ => {}
+            }
         }
         // A fresh sandbox has nothing of the thread: it is made there, and
         // given its whole opening and its whole list of tools.
@@ -7553,6 +7593,7 @@ pub fn opts_of(row: &pill_proto::Thread) -> EnsureOpts {
     EnsureOpts {
         contact: row.assistant.as_ref().is_some_and(|tag| tag.contact_tier != pill_proto::Tier::Owner),
         project: row.project.as_ref().map(|p| p.to_string()),
+        image: row.sandbox_image.clone(),
     }
 }
 
@@ -7789,6 +7830,7 @@ pub(crate) mod tests {
             capabilities: Default::default(),
             resources: Default::default(),
             sizing: Default::default(),
+            default_image: None,
         };
         let (home, boat, lab, cloud) = (provider(1, "Home"), provider(2, "boat.dev"), provider(3, "Lab"), provider(4, "Cloud"));
         let names = |ps: Vec<&SandboxProvider>| ps.iter().map(|p| p.name.clone()).collect::<Vec<_>>();
@@ -8820,14 +8862,16 @@ case "$c" in
 describe) echo '{"api":1,"name":"Mock Cloud","create":["project","ttl","from","inbound","isolated"],"fields":{"live_sandboxes":true,"stop_action":true},"capabilities":{"endpoint":true,"resume":true}}' ;;
 create)
   if [ -f "$here/paused" ]; then echo '{"error":{"code":"unavailable","message":"the provider is paused by operator"}}'; exit 1; fi
+  me=$(basename "$0"); if [ -f "$here/refuses-$me" ]; then echo "$me" >> "$here/refused"; cat "$here/refuses-$me"; exit 1; fi
   n="sb-$$"
   case "$*" in *--from*)
     if [ -f "$here/base-gone" ]; then echo '{"error":{"code":"not_found","message":"no such base"}}'; exit 1; fi
     echo "$n" >> "$here/from-base" ;;
   esac
-  mkdir "$root/$n"; echo running > "$root/$n/state"; echo "$n" >> "$here/created"
+  mkdir "$root/$n"; echo running > "$root/$n/state"; echo "$n" >> "$here/created"; echo "$2" >> "$here/images"
   case "$*" in *--from*) if [ -f "$here/base-breaks" ]; then echo broken > "$root/$n/state"; fi ;; esac
-  echo "{\"id\":\"$n\",\"state\":\"starting\"}" ;;
+  i=""; if [ -f "$here/says-$me" ]; then i=",\"image\":\"$(cat "$here/says-$me")\""; fi
+  echo "{\"id\":\"$n\",\"state\":\"starting\"$i}" ;;
 status) shift; [ -d "$root/$1" ] || gone
   g="$(cat "$here/glitches" 2>/dev/null)"
   if [ -n "$g" ] && [ "$g" != 0 ]; then
@@ -10298,6 +10342,121 @@ esac
                 assert_eq!(w.serves(&thread), crate::config::VERSION, "{name}");
                 assert_eq!(w.links().binding(&thread).unwrap().sandbox_id, kept.sandbox_id, "{name}: never made again");
             }
+        }
+
+        /// A thread that names a template has its sandbox made where that is
+        /// offered, whatever comes first; one that names none starts from its
+        /// provider's default, where the member set one. Neither ever boots
+        /// from a warm base, which was made from another.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_threads_template_is_asked_where_it_is_offered_and_never_from_a_warm_base() {
+            let mut w = World::start("thread-template").await;
+            let mut warm = w.warm_provider().await;
+            warm.resources.templates = vec!["t3os".into(), "minimal".into()];
+            let plain = w.provider.clone();
+            let naming = |image: &str| EnsureOpts { image: Some(image.into()), ..EnsureOpts::default() };
+            let last = |w: &World| (w.noted("images").pop().unwrap(), w.noted("from-base").len());
+
+            let named = w.thread("Named").await;
+            w.links().ensure_ready(&named, &[plain.clone(), warm.clone()], naming("t3os@v1")).await.unwrap();
+            assert_eq!(w.links().binding(&named).unwrap().provider, warm.id, "past the first, which offers none");
+            assert_eq!(last(&w), ("t3os@v1".to_owned(), 0));
+
+            // One no provider lists: each in order, as it can.
+            let other = w.thread("Unlisted").await;
+            w.links().ensure_ready(&other, &[plain.clone(), warm.clone()], naming("pill-rust")).await.unwrap();
+            assert_eq!(w.links().binding(&other).unwrap().provider, plain.id);
+            assert_eq!(last(&w), ("pill-rust".to_owned(), 0));
+
+            // None named: the warm base, until the provider has a default.
+            let unnamed = w.thread("Unnamed").await;
+            w.links().ensure_ready(&unnamed, &[warm.clone()], EnsureOpts::default()).await.unwrap();
+            assert_eq!(last(&w), ("default".to_owned(), 1));
+            warm.default_image = Some("minimal".into());
+            let defaulted = w.thread("Defaulted").await;
+            w.links().ensure_ready(&defaulted, &[warm.clone()], EnsureOpts::default()).await.unwrap();
+            assert_eq!(last(&w), ("minimal".to_owned(), 1));
+            let both = w.thread("Both").await;
+            w.links().ensure_ready(&both, &[warm.clone()], naming("t3os")).await.unwrap();
+            assert_eq!(last(&w), ("t3os".to_owned(), 1), "its own over the provider's");
+
+            // As its row has it.
+            let made = w.said("thread.create", json!({ "title": "Row", "sandbox_image": " t3os " })).await;
+            let pill_proto::Output::Created { row } = made else { panic!("{made:?}") };
+            let row = w.hub.record.read(move |s| s.find::<pill_proto::Thread>(&row.id)).await.unwrap().unwrap();
+            assert_eq!(opts_of(&row).image.as_deref(), Some("t3os"));
+        }
+
+        /// A provider that refuses a thread's template, or starts it from
+        /// another, passes the thread to the next: never stopped at the
+        /// first, nor left on a base it did not ask for. A refusal of
+        /// something else ends there, as before.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_threads_template_refused_or_swapped_passes_it_to_the_next_provider() {
+            let mut w = World::start("thread-template-refused").await;
+            let first = w.another_provider("First", false).await;
+            let at = [first.clone(), w.provider.clone()];
+            let naming = |image: &str| EnsureOpts { image: Some(image.into()), ..EnsureOpts::default() };
+            for refusal in [
+                r#"{"error":{"code":"unsupported","message":"not on this plan"}}"#,
+                r#"{"error":{"code":"invalid_input","message":"`pill-rust` is no template (`--image`)"}}"#,
+            ] {
+                w.tell("refuses-pill-sandbox-first", refusal);
+                let thread = w.thread("Refused").await;
+                w.links().ensure_ready(&thread, &at, naming("pill-rust")).await.unwrap_or_else(|why| panic!("{refusal}: {why}"));
+                assert_eq!(w.links().binding(&thread).unwrap().provider, w.provider.id, "{refusal}");
+            }
+            // A provider's own default refused passes it on alike.
+            let retired = SandboxProvider { default_image: Some("t3os@v1".into()), ..first.clone() };
+            let thread = w.thread("Retired default").await;
+            w.links().ensure_ready(&thread, &[retired, w.provider.clone()], EnsureOpts::default()).await.unwrap();
+            assert_eq!(w.links().binding(&thread).unwrap().provider, w.provider.id);
+            // What is wrong with the ask itself is not the next one's to try.
+            w.tell("refuses-pill-sandbox-first", r#"{"error":{"code":"invalid_input","message":"no such project"}}"#);
+            let thread = w.thread("Wrong ask").await;
+            let made = w.noted("created").len();
+            let why = w.links().ensure_ready(&thread, &at, naming("pill-rust")).await.unwrap_err();
+            assert!(why.contains("no such project"), "{why}");
+            assert_eq!(w.noted("created").len(), made, "the next is never asked");
+            std::fs::remove_file(w.here.join("refuses-pill-sandbox-first")).unwrap();
+
+            // Started from another base: let go, and the next tried.
+            w.tell("says-pill-sandbox-first", "default");
+            let thread = w.thread("Swapped").await;
+            let destroyed = w.noted("destroyed").len();
+            w.links().ensure_ready(&thread, &at, naming("pill-rust")).await.unwrap();
+            assert_eq!(w.links().binding(&thread).unwrap().provider, w.provider.id);
+            assert_eq!(w.noted("destroyed").len(), destroyed + 1, "the one on the wrong base is not left running");
+            // With no other, it is said why, and nothing is left.
+            let alone = w.thread("Swapped, alone").await;
+            let why = w.links().ensure_ready(&alone, std::slice::from_ref(&first), naming("pill-rust")).await.unwrap_err();
+            assert!(why.contains("First has no `pill-rust` base: it started from `default` instead"), "{why}");
+            assert_eq!(w.noted("destroyed").len(), destroyed + 2);
+            // The provider's own default is a preference: the thread still runs.
+            let preferring = SandboxProvider { default_image: Some("pill-rust".into()), ..first.clone() };
+            let thread = w.thread("Preferred").await;
+            w.links().ensure_ready(&thread, &[preferring], EnsureOpts::default()).await.unwrap();
+            assert_eq!(w.links().binding(&thread).unwrap().provider, first.id);
+        }
+
+        /// A size's name never reaches a plugin as a thread's base: its own
+        /// row's, one of the provider's sizes, or its default.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_threads_base_is_never_a_size() {
+            let mut w = World::start("thread-template-size").await;
+            let mut sized = w.provider.clone();
+            sized.resources.sizes = vec![pill_proto::places::SandboxSizeSpec::new("huge", 16, 32)];
+            for image in ["huge", "HUGE", "xlarge"] {
+                let thread = w.thread("Sized").await;
+                let opts = EnsureOpts { image: Some(image.into()), ..EnsureOpts::default() };
+                let why = w.links().ensure_ready(&thread, std::slice::from_ref(&sized), opts).await.unwrap_err();
+                assert!(why.contains("is a size, not a sandbox's base"), "{image}: {why}");
+            }
+            assert!(w.noted("created").is_empty(), "its plugin is never asked");
+            sized.default_image = Some("xlarge".into());
+            let thread = w.thread("Sized default").await;
+            w.links().ensure_ready(&thread, std::slice::from_ref(&sized), EnsureOpts::default()).await.unwrap();
+            assert_eq!(w.noted("images"), ["default"]);
         }
 
         /// A fresh sandbox, running and seeded, that only the hub's own wait

@@ -60,6 +60,7 @@ async fn a_sealed_helpers_handoff_never_becomes_open_work() {
         claim_item: None,
         claim_lease_ms: None,
         expected_holder_role: None,
+        sandbox_image: None,
         first_message: None,
         speed: None,
         source: None,

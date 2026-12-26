@@ -1335,6 +1335,7 @@ mod tests {
             capabilities: Default::default(),
             resources: Default::default(),
             sizing: Default::default(),
+            default_image: None,
         };
         let mut one = node(A, "bt-1");
         one.sandbox = Some(provider.id.clone());
@@ -1397,6 +1398,7 @@ mod tests {
             capabilities: Default::default(),
             resources: Default::default(),
             sizing: Default::default(),
+            default_image: None,
         };
         let all = |_: &NodeId| true;
         let mac = node(A, "MacBook Pro");
@@ -1494,6 +1496,7 @@ mod tests {
             capabilities: Default::default(),
             resources: Default::default(),
             sizing: Default::default(),
+            default_image: None,
         }
     }
 

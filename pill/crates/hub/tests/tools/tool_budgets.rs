@@ -527,7 +527,8 @@ mod budget {
         // 2176) fit 2 KB since, and are off the list. Its size is no
         // matter to Pi, which never registers it eagerly (`PI_EAGER_SKIP`):
         // it may get shorter.
-        ("thread_create", 3136), // 3101
+        // Its sandbox's template (`sandbox_image`): was 3136 (3101).
+        ("thread_create", 3264), // 3210
         ("wait_add", 4544), // 4509
         ("rule_add", 4352), // 4333
         // HM-3 Step 4 (2026-12-10, Boat): a role's `auto_dispatch`. Was
@@ -659,7 +660,8 @@ mod budget {
         // `max_sandboxes` and `max_threads` alongside main's per-provider
         // sizing fields (`max_size`, `max_vcpu`, `max_ram_gb`); lazy tool,
         // never core. Measured 2228 B on boat.dev.
-        ("sandbox_provider_update", 2240), // 2228
+        // Its default template (`default_image`): was 2240 (2228).
+        ("sandbox_provider_update", 2368),
     ];
 }
 

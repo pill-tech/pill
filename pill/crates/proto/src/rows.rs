@@ -6208,6 +6208,11 @@ pub struct Thread {
     /// turn runs on a machine or at a place. Only its own target moves it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox_provider: Option<SandboxProviderId>,
+    /// The template (or base) a cloud sandbox made for it starts from, as
+    /// it was started with (`thread.create`). None: its provider's default
+    /// ([`crate::places::SandboxProvider::default_image`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_image: Option<String>,
     pub state: ThreadState,
     /// The account it is bound to, and since when.
     #[serde(default)]

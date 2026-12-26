@@ -6729,6 +6729,10 @@ pub struct SandboxWaiter {
     pub thread: ThreadId,
     /// The providers its sandbox may be at, in the order they are tried.
     pub providers: Vec<SandboxProviderId>,
+    /// The template its sandbox starts from, where it names one: a new one
+    /// is made only where it is offered, when any of `providers` does
+    /// ([`pill_proto::places::offering_template`]).
+    pub image: Option<String>,
     /// Said to run next.
     pub run_next: bool,
     /// A person waits on it.
@@ -6760,7 +6764,7 @@ pub(crate) fn sandbox_waiters(ctx: &Ctx) -> R<Vec<SandboxWaiter>> {
         };
         let providers = cloud_sandbox_providers(ctx, &at)?;
         if !providers.is_empty() && matches!(try_start(ctx, &at, None)?, Start::Go(..)) {
-            waiters.push(SandboxWaiter { thread: thread.clone(), providers, run_next: entry.run_next.is_some(), person_waiting: entry.person_waiting });
+            waiters.push(SandboxWaiter { thread: thread.clone(), providers, image: at.sandbox_image.clone(), run_next: entry.run_next.is_some(), person_waiting: entry.person_waiting });
         }
     }
     Ok(waiters)
@@ -9667,6 +9671,7 @@ fn open_hub_thread(
         turn_in_sandbox: false,
         placed_by: None,
         sandbox_provider: None,
+        sandbox_image: None,
         turn_sandbox_provider: None,
         turn_sandbox_workspace: None,
         turn_in_vm: false,
@@ -15392,6 +15397,7 @@ pub(crate) fn try_start_worker(ctx: &mut Ctx, item: &Item, role: &Role, trigger:
         claim_item: Some(item.id.clone()),
         claim_lease_ms: lease,
         expected_holder_role: Some(role.id.clone()),
+        sandbox_image: None,
         first_message: None,
         speed: None,
         source: None,
@@ -16884,6 +16890,7 @@ mod reserved_event_tests {
             claim_item: None,
             claim_lease_ms: None,
             expected_holder_role: None,
+            sandbox_image: None,
             first_message: None,
             speed: None,
             source: None,

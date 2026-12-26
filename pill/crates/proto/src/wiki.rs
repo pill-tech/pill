@@ -2456,7 +2456,7 @@ pub struct WikiIndexArgs {
     /// Archived pages too.
     #[serde(default)]
     pub archived: bool,
-    /// Only this page and the pages under it: `product/spec` holds
+    /// This page and those under it: `product/spec` holds
     /// `product/spec/api`, never `product/spec-old`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prefix: Option<String>,

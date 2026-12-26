@@ -707,7 +707,7 @@ async fn turns_that_come_together_make_and_wake_a_threads_sandbox_once() {
 async fn a_contacts_sandbox_is_isolated_and_closed_or_never_made() {
     let mut s = setup_closed("sandbox-contact", true, Some("boat-only")).await;
     let thread = thread_in(&mut s, "A guest's conversation");
-    let contact = EnsureOpts { contact: true, project: None };
+    let contact = EnsureOpts { contact: true, project: None, image: None };
     let links = s.hub.sandbox_links.clone();
     let (links2, thread2, provider) = (links.clone(), thread.clone(), s.provider.clone());
     let made = tokio::spawn(async move { links2.ensure_ready(&thread2, std::slice::from_ref(&provider), contact).await });
@@ -722,7 +722,7 @@ async fn a_contacts_sandbox_is_isolated_and_closed_or_never_made() {
     let mut open = setup("sandbox-contact-open", false).await;
     assert!(open.provider.supports_threads() && !open.provider.supports_isolated_threads());
     let thread = thread_in(&mut open, "Another guest");
-    let why = open.hub.sandbox_links.ensure_ready(&thread, std::slice::from_ref(&open.provider), EnsureOpts { contact: true, project: None }).await.unwrap_err();
+    let why = open.hub.sandbox_links.ensure_ready(&thread, std::slice::from_ref(&open.provider), EnsureOpts { contact: true, project: None, image: None }).await.unwrap_err();
     assert!(why.contains("isolated"), "{why}");
     assert!(lines(&open.here.join("created-args")).is_empty(), "nothing was made");
     assert!(open.hub.sandbox_links.binding(&thread).is_none());
@@ -832,7 +832,7 @@ async fn a_plugin_that_names_no_closed_inbound_mode_runs_the_owners_and_a_contac
     let owner = thread_at(&mut m, "The owner's", &lab_at);
     let (_, _owner_conn) = ensure_at(&mut m, &owner, &[0], EnsureOpts::default(), 0).await;
     let contact = thread_at(&mut m, "A guest's", &lab_at);
-    let (_, _contact_conn) = ensure_at(&mut m, &contact, &[0], EnsureOpts { contact: true, project: None }, 0).await;
+    let (_, _contact_conn) = ensure_at(&mut m, &contact, &[0], EnsureOpts { contact: true, project: None, image: None }, 0).await;
     let created = lines(&m.provs[0].here.join("created-args"));
     assert_eq!(created.len(), 2, "{created:?}");
     for args in &created {
@@ -843,7 +843,7 @@ async fn a_plugin_that_names_no_closed_inbound_mode_runs_the_owners_and_a_contac
 
     // Its own mode, named: asked for anyone not the owner, and only then.
     let guest = thread_at(&mut m, "Another guest's", &named_at);
-    let (_, _guest_conn) = ensure_at(&mut m, &guest, &[1], EnsureOpts { contact: true, project: None }, 1).await;
+    let (_, _guest_conn) = ensure_at(&mut m, &guest, &[1], EnsureOpts { contact: true, project: None, image: None }, 1).await;
     let created = lines(&m.provs[1].here.join("created-args"));
     assert!(created[0].ends_with("--inbound private-only --isolated"), "{}", created[0]);
     assert_eq!(m.hub.sandbox_links.binding(&guest).unwrap().inbound, "private-only");
@@ -969,7 +969,7 @@ async fn a_pinned_provider_never_fails_over_and_none_left_runs_nowhere() {
 async fn a_contacts_thread_is_tried_only_at_providers_that_isolate_it() {
     let open = Mock { isolated: false, ..CLOUD };
     let mut m = setup_many("sandbox-failover-contact", &[("Open Cloud", open), ("Lab Sandbox", PRIVATE)]).await;
-    let contact = EnsureOpts { contact: true, project: None };
+    let contact = EnsureOpts { contact: true, project: None, image: None };
     let thread = thread_at(&mut m, "A guest's", "sandbox:auto");
     let (_, _conn) = ensure_at(&mut m, &thread, &[0, 1], contact.clone(), 1).await;
     assert!(lines(&m.provs[0].here.join("created-args")).is_empty(), "never at one that keeps the account's environment");
@@ -8248,7 +8248,7 @@ async fn a_threads_own_repository_that_could_never_be_seeded_is_said_before_any_
     s.member.done("project.set_repos", json!({ "project": project, "repos": [{ "repo": off, "git_account": account }] }));
     // No target of its own: nothing wakes it but this.
     let thread = ThreadId::parse(&s.member.created("thread.create", json!({ "title": "Build", "harness": "a-harness", "project": project }))).unwrap();
-    let opts = EnsureOpts { contact: false, project: Some(project.clone()) };
+    let opts = EnsureOpts { contact: false, project: Some(project.clone()), image: None };
     let why = s.hub.sandbox_links.ensure_ready(&thread, std::slice::from_ref(&s.provider), opts.clone()).await.expect_err("never made ready");
     assert!(why.contains(off) && why.contains("cannot be seeded") && why.contains("not on its forge"), "{why}");
     assert!(!why.contains(key), "{why}");
@@ -8289,7 +8289,7 @@ async fn a_fresh_sandbox_that_fails_its_seeding_is_let_go_and_the_next_provider_
     // Neither stand-in says where its workspace is: each fails to make it,
     // before anything is cloned.
     let providers: Vec<SandboxProvider> = m.provs.iter().map(|p| p.provider.clone()).collect();
-    let why = m.hub.sandbox_links.ensure_ready(&thread, &providers, EnsureOpts { contact: false, project: Some(project) }).await.expect_err("never made ready");
+    let why = m.hub.sandbox_links.ensure_ready(&thread, &providers, EnsureOpts { contact: false, project: Some(project), image: None }).await.expect_err("never made ready");
     assert!(why.contains("Lab Sandbox") && why.contains("Mock Cloud") && why.contains("its workspace could not be made"), "{why}");
     assert!(!why.contains("ghp_seedKeyNeverSaid9"), "{why}");
     for p in &m.provs {
@@ -9083,6 +9083,38 @@ async fn a_full_provider_sleeps_an_idle_sandbox_before_it_fails_over_and_all_ful
     m.member.done("sandbox_provider.reorder", json!({ "threads_at_once": 0 }));
     let mut conn_d = m.provs[0].sandboxd.next().await;
     start_turn(&mut conn_d, &d).await;
+}
+
+/// A thread that names a template waits for room where that is offered,
+/// though another provider has some: never let in to one that would not
+/// make its sandbox, nor holding room there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_thread_naming_a_template_waits_for_room_where_it_is_offered() {
+    let mock = Mock { isolated: true, ..Mock::default() };
+    let mut m = setup_many("sandbox-template-room", &[("First", mock), ("Second", mock)]).await;
+    let second = m.provs[1].provider.clone();
+    m.member.done("sandbox_provider.update", json!({ "provider": second.id, "max_threads": 1 }));
+    let a = thread_at(&mut m, "A", &format!("sandbox:{}", second.id));
+    m.member.done("thread.send", json!({ "thread": a, "text": "Go" }));
+    let mut conn_a = m.provs[1].sandboxd.next().await;
+    start_turn(&mut conn_a, &a).await;
+
+    let resources = pill_proto::places::SandboxResources { templates: vec!["t3os".into()], ..Default::default() };
+    let described = pill_proto::command::SandboxDescribed { provider: second.id.clone(), fields: second.fields, capabilities: second.capabilities.clone(), resources };
+    m.hub.record.hub("templates-said".to_owned(), Command::HubSandboxDescribed(described)).await.unwrap();
+    let b = m.member.created("thread.create", json!({ "title": "B", "harness": "a-harness", "sandbox_image": "t3os" }));
+    m.member.done("thread.set_target", json!({ "thread": b, "target": "sandbox:auto" }));
+    m.member.done("thread.send", json!({ "thread": b, "text": "Go" }));
+    let b = ThreadId::parse(&b).unwrap();
+    wait_for("B to wait", || state_of(&mut m.member, &b) == "queued").await;
+    assert_eq!(m.hub.sandbox_links.admit_waiting().await, 0, "First has room, and offers no t3os");
+    assert_eq!(state_of(&mut m.member, &b), "queued");
+    assert!(lines(&m.provs[0].here.join("created-args")).is_empty());
+
+    m.member.done("sandbox_provider.update", json!({ "provider": second.id, "max_threads": 0 }));
+    let mut conn_b = m.provs[1].sandboxd.next().await;
+    start_turn(&mut conn_b, &b).await;
+    assert!(lines(&m.provs[1].here.join("created-args")).last().unwrap().contains("--image t3os "));
 }
 
 /// Threads that ask together never take more than the limit between them:

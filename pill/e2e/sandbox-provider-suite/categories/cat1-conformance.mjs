@@ -234,4 +234,14 @@ function checkResources(r) {
   if (r.default_vcpu && r.max_vcpu && r.default_vcpu > r.max_vcpu) throw new Error("resources.default_vcpu is past max_vcpu");
   if (r.default_ram_gb && r.max_ram_gb && r.default_ram_gb > r.max_ram_gb) throw new Error("resources.default_ram_gb is past max_ram_gb");
   if (r.gpus !== undefined && (!Array.isArray(r.gpus) || r.gpus.some((g) => typeof g !== "string" || !g))) throw new Error("resources.gpus is a list of GPU names");
+  if (r.templates !== undefined) {
+    // As the hub keeps them (`SandboxResources::sanitized`): any other is dropped there.
+    if (!Array.isArray(r.templates)) throw new Error("resources.templates is a list of template names");
+    if (r.templates.length > 32) throw new Error("resources.templates is at most 32 names");
+    for (const t of r.templates) {
+      if (typeof t !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(t)) throw new Error(`resources.templates: ${JSON.stringify(t)} is not a template name`);
+      if (/^(macos|windows|gpu|gpu-.*)$/i.test(t)) throw new Error(`resources.templates: "${t}" is reserved (ask macOS by --os, a GPU by --gpu)`);
+    }
+    if (new Set(r.templates.map((t) => t.toLowerCase())).size !== r.templates.length) throw new Error("resources.templates names one twice");
+  }
 }

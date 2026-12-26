@@ -2115,12 +2115,27 @@ fn image_warning(provider: &str, asked: Option<&str>, said: Option<&str>, reason
     let wanted = asked.map(str::trim).filter(|i| !i.is_empty() && !i.eq_ignore_ascii_case(pill_proto::sandbox_jobs::SANDBOX_IMAGE_DEFAULT))?;
     let shown = |text: &str| hide(&hide(text).chars().filter(|c| !c.is_control()).collect::<String>());
     match said {
-        Some(said) if said != wanted => Some(format!("sandbox: warning: {} has no `{}` base; it started from `{}` instead\n", shown(provider), shown(wanted), shown(said))),
+        Some(said) if !pill_proto::places::started_from(wanted, said) => Some(format!("sandbox: warning: {} has no `{}` base; it started from `{}` instead\n", shown(provider), shown(wanted), shown(said))),
         None if reason != PlacementReason::Primary && reason != PlacementReason::Pinned => {
             Some(format!("sandbox: warning: `{}` was asked for and {} did not say it has that base; it may have started from its default\n", shown(wanted), shown(provider)))
         }
         _ => None,
     }
+}
+
+/// What a sandbox job that names no base is told when the first provider
+/// in its order would have started it from the member's default template
+/// there (`first`: its name and that template) and the one it went to
+/// (`provider`) starts from another base: `asked` of it, or `said` by it.
+/// None where the two are alike. Shown and hidden as [`image_warning`]'s.
+fn default_image_warning(first: (&str, &str), provider: &str, asked: &str, said: Option<&str>, hide: impl Fn(&str) -> String) -> Option<String> {
+    let shown = |text: &str| hide(&hide(text).chars().filter(|c| !c.is_control()).collect::<String>());
+    let (name, template) = first;
+    let started = said.unwrap_or(asked);
+    if pill_proto::places::started_from(template, started) {
+        return None;
+    }
+    Some(format!("sandbox: warning: `{}` is the default template on {}; {} started from `{}` instead\n", shown(template), shown(name), shown(provider), shown(started)))
 }
 
 /// Why a job naming the sandbox `sandbox` on `provider` is refused, if it
@@ -4796,6 +4811,8 @@ impl Jobs {
             running_within: setup.running_within,
             read_most: crate::sandboxes::READ_MOST,
             closed_inbound: provider.closed_inbound(),
+            // Its sandbox is made already.
+            default_image: None,
             pull_to: asked.pull.is_some().then(|| pulled_on_hub(setup, &row.id)),
             pull_spool: asked.pull.is_some().then(|| self.pull_spool(setup, &row.id, group, pull_held)),
             shape: Default::default(),
@@ -5736,7 +5753,7 @@ impl Jobs {
             // for that tree and its command, where it takes one, ends it
             // here: nothing is asked of any provider, nothing runs.
             if let Some(path) = &folder {
-                if let Some(end) = self.receipt_check(row, asked, &group, path, &hide, stop, verified).await {
+                if let Some(end) = self.receipt_check(row, asked, &candidates, &group, path, &hide, stop, verified).await {
                     break 'job end;
                 }
             }
@@ -6053,6 +6070,8 @@ impl Jobs {
                     running_within: setup.running_within,
                     read_most: crate::sandboxes::READ_MOST,
                     closed_inbound: provider.closed_inbound(),
+                    // As it was when the job's receipt was keyed.
+                    default_image: provider.default_base().map(str::to_owned),
                     pull_to: asked.pull.is_some().then(|| pulled_on_hub(&setup, &row.id)),
                     pull_spool: asked.pull.is_some().then(|| self.pull_spool(&setup, &row.id, &group, &pull_held)),
                     shape,
@@ -6176,8 +6195,16 @@ impl Jobs {
                         setup.sandboxes.forget_lists(provider);
                         // A base asked for and not the one it started from: said
                         // plainly, never left to a build failing later.
-                        if let Some(warning) = image_warning(&provider.name, asked.image.as_deref(), image.as_deref(), grant.reason, hide) {
+                        if let Some(warning) = image_warning(&provider.name, Some(run.effective_image()), image.as_deref(), grant.reason, hide) {
                             printed(JobStream::Stderr, warning);
+                        }
+                        // It named none, and went past the provider whose
+                        // default template it would have had.
+                        if let Some(first) = candidates.first().filter(|first| first.id != provider.id && asked.takes_default_image()) {
+                            let warning = first.default_base().and_then(|template| default_image_warning((first.name.as_str(), template), &provider.name, run.effective_image(), image.as_deref(), hide));
+                            if let Some(warning) = warning {
+                                printed(JobStream::Stderr, warning);
+                            }
                         }
                         // Its secrets, last: a provider that made no sandbox
                         // spent no lease, and an unlock may have ended while
@@ -6874,7 +6901,7 @@ impl Jobs {
     /// it shows of the reused run is redacted again with this job's own
     /// hidden values (`hide`).
     #[allow(clippy::too_many_arguments)]
-    async fn receipt_check(&self, row: &Job, asked: &JobSandbox, scope: &str, path: &Path, hide: &(dyn Fn(&str) -> String + Sync), stop: &watch::Receiver<bool>, verified: &mut Verified) -> Option<JobEnd> {
+    async fn receipt_check(&self, row: &Job, asked: &JobSandbox, candidates: &[SandboxProvider], scope: &str, path: &Path, hide: &(dyn Fn(&str) -> String + Sync), stop: &watch::Receiver<bool>, verified: &mut Verified) -> Option<JobEnd> {
         let store = self.output_store.get().cloned()?;
         let secrets = !row.secrets.is_empty();
         if !asked.receipts(secrets) {
@@ -6889,7 +6916,7 @@ impl Jobs {
             }
             Err(_) => return None,
         };
-        let key = crate::job_receipts::ReceiptKey { scope: scope.to_owned(), tree, command: crate::job_receipts::kept_command(&pill_proto::sandbox_jobs::normalized_command(&row.command)), env: asked.receipt_env() };
+        let key = crate::job_receipts::ReceiptKey { scope: scope.to_owned(), tree, command: crate::job_receipts::kept_command(&pill_proto::sandbox_jobs::normalized_command(&row.command)), env: asked.receipt_env_on(candidates) };
         verified.key = Some(key.clone());
         if !asked.reuses(secrets) || row.from_routine.is_some() {
             return None;
@@ -12591,6 +12618,12 @@ esac
             let reads: std::sync::Weak<dyn NodeReads> = weak;
             jobs.use_reads(reads);
             (jobs, dirs.try_into().unwrap(), machine)
+        }
+
+        /// `provider`'s default template set (`""` clears it).
+        async fn default_image(&mut self, provider: &pill_proto::SandboxProviderId, image: &str) {
+            let set: Command = serde_json::from_value(json!({ "name": "sandbox_provider.update", "args": { "provider": provider, "default_image": image } })).unwrap();
+            self.member(set).await;
         }
 
         async fn provider_id(&self, name: &'static str) -> pill_proto::SandboxProviderId {
@@ -18738,6 +18771,114 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
                     assert!(lines(&primary.join("calls")).is_empty(), "{case}");
                 }
             }
+        }
+    }
+
+    #[cfg(unix)]
+    /// A provider's default template is what a job that names no base
+    /// starts from there; one it names wins, and one started without is
+    /// warned of either way.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_job_naming_no_base_starts_from_its_providers_default_template() {
+        let mut w = World::new("sandbox-default-image").await;
+        let (jobs, plugin, _) = w.sandboxed().await;
+        let provider = w.provider_id("Mock").await;
+        w.default_image(&provider, "t3os").await;
+        for (sandbox, started, image, warned) in [
+            (json!({ "upload": false }), "t3os", "t3os", false),
+            (json!({ "upload": false, "image": "minimal" }), "minimal", "minimal", false),
+            (json!({ "upload": false }), "agent-browser", "t3os", true),
+        ] {
+            std::fs::write(plugin.join("image"), started).unwrap();
+            let job = w.sandbox_job("echo ran", sandbox).await;
+            jobs.start(job.clone()).await;
+            let row = w.ended(&job).await;
+            let text = all_text(&jobs, &job);
+            assert_eq!(row.state, JobState::Done, "{text}");
+            let with = lines(&plugin.join("created-with")).pop().unwrap();
+            assert!(with.starts_with(&format!("--image {image} ")), "{with}");
+            assert_eq!(text.contains("sandbox: warning: Mock has no `t3os` base; it started from `agent-browser` instead"), warned, "{text}");
+        }
+    }
+
+    #[cfg(unix)]
+    /// A base one provider does not have is another's to try: said, and
+    /// never counted against the one that lacks it.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_base_a_provider_lacks_is_the_next_ones_to_try() {
+        for (code, message) in [("unsupported", "no such template"), ("invalid_input", "pill-rust is no template")] {
+            let mut w = World::new(&format!("sandbox-image-lacked-{code}")).await;
+            let (jobs, primary, secondary, _) = w.two_providers().await;
+            create_fails(&primary, code, message);
+            let job = w.sandbox_job("echo ran", json!({ "upload": false, "image": "pill-rust" })).await;
+            jobs.start(job.clone()).await;
+            let row = w.ended(&job).await;
+            let text = all_text(&jobs, &job);
+            assert_eq!((row.state, row.exit_code), (JobState::Done, Some(0)), "{code}: {text}");
+            assert!(text.contains("failing over to Secondary\n"), "{code}: {text}");
+            assert_eq!(lines(&secondary.join("made")).len(), 1, "{code}");
+        }
+        // Another fault in what was asked is not, though a base was asked.
+        let mut w = World::new("sandbox-image-other-fault").await;
+        let (jobs, primary, secondary, _) = w.two_providers().await;
+        create_fails(&primary, "invalid_input", "no such project");
+        let job = w.sandbox_job("echo ran", json!({ "upload": false, "image": "pill-rust" })).await;
+        jobs.start(job.clone()).await;
+        let row = w.ended(&job).await;
+        assert_eq!(row.state, JobState::Failed, "{:?}", row.log);
+        assert!(!all_text(&jobs, &job).contains("failing over") && lines(&secondary.join("made")).is_empty());
+    }
+
+    #[cfg(unix)]
+    /// A job that names no base and goes past the provider whose default
+    /// template it would have had is told which base it got instead.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_job_past_its_first_providers_default_template_is_told_so() {
+        const WARNED: &str = "sandbox: warning: `t3os` is the default template on Primary; Secondary started from `default` instead\n";
+        for (there, warned) in [("", true), ("t3os", false)] {
+            let mut w = World::new(&format!("sandbox-default-past-{warned}")).await;
+            let (jobs, primary, _, _) = w.two_providers().await;
+            let (first, second) = (w.provider_id("Primary").await, w.provider_id("Secondary").await);
+            w.default_image(&first, "t3os").await;
+            w.default_image(&second, there).await;
+            create_fails(&primary, "unavailable", "down for now");
+            let job = w.sandbox_job("echo ran", json!({ "upload": false })).await;
+            jobs.start(job.clone()).await;
+            let row = w.ended(&job).await;
+            let text = all_text(&jobs, &job);
+            assert_eq!(row.state, JobState::Done, "{text}");
+            assert_eq!(text.contains(WARNED), warned, "{there:?}: {text}");
+        }
+        let plain = |text: &str| text.to_owned();
+        assert_eq!(default_image_warning(("A", "t3os"), "B", "default", Some("t3os@v2"), plain), None, "the same template, however it came to it");
+        let hide = |text: &str| crate::sandboxes::redact(text, &["SECRET-1234"]);
+        let line = default_image_warning(("SECRET-1234", "t3os"), "B\u{7}", "default", Some("SEC\u{1b}RET-1234"), hide).unwrap();
+        assert!(!line.contains("1234") && !line.trim_end().chars().any(char::is_control), "{line:?}");
+    }
+
+    #[cfg(unix)]
+    /// A receipt is for the template its run started from: a default set,
+    /// changed or cleared since runs the command again, and each default's
+    /// own green run is taken again under it.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_receipt_is_never_reused_across_default_templates() {
+        let mut w = World::new("receipt-default-image").await;
+        let (jobs, plugin, machine) = w.sandboxed().await;
+        jobs.use_output_store(&w.output_path()).unwrap();
+        let folder = machine.folder.clone();
+        std::fs::write(folder.join("lib.rs"), "fn a() {}\n").unwrap();
+        let thread = w.thread_in(None).await;
+        let provider = w.provider_id("Mock").await;
+        let made = || lines(&plugin.join("made")).len();
+        for (default, total, reused) in [("", 1, false), ("t3os", 2, false), ("t3os", 2, true), ("minimal", 3, false), ("", 3, true), ("t3os", 3, true)] {
+            w.default_image(&provider, default).await;
+            let (row, text) = w.sandbox_run(&jobs, &folder, &thread, "cat lib.rs", json!({})).await;
+            assert_eq!((row.state, made()), (JobState::Done, total), "{default:?}: {text}");
+            assert_eq!(text.contains("verified: reused"), reused, "{default:?}: {text}");
         }
     }
 

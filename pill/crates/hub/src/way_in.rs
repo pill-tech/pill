@@ -12184,6 +12184,7 @@ mod tests {
                 allow_gpu: None,
                 max_gpu: max_gpu.map(str::to_owned),
                 allow_macos: None,
+                default_image: None,
             })
         };
         let thread = pill_proto::Actor::Thread { thread: pill_proto::ThreadId::parse("thr_01JD0000000000000000000009").unwrap() };
@@ -12623,6 +12624,7 @@ mod senders {
                         claim_item: None,
                         claim_lease_ms: None,
                         expected_holder_role: None,
+                        sandbox_image: None,
                         first_message: None,
                         speed: None,
                         source: None,
