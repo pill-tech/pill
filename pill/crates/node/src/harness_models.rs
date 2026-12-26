@@ -799,7 +799,8 @@ const CLAUDE_PROBE_ID: &str = "pill-harness-models";
 /// `--print` over stream-json, `--verbose` its CLI requires beside them) and
 /// as a read-only consult keeps it apart (the home's own settings alone, no
 /// MCP server, no slash command, no session written); no hook or helper of
-/// any settings' beside it (`zeron_harness::claude::no_commands_of_the_folders`).
+/// any settings' beside it, and nothing its home's state file says of where its
+/// requests go or who signs them ([`look_settings`]).
 /// It is never sent a prompt: nothing is spent.
 const CLAUDE_ARGS: &[&str] = &[
     "--print",
@@ -1038,6 +1039,16 @@ impl Drop for LookFolder {
     }
 }
 
+/// What a look's `claude` with `env` and `config` is launched with, over what
+/// its home's state file says ([`zeron_harness::claude::LookSettings`]): of
+/// this process's environment without what is `dropped` of it.
+fn look_settings(env: &std::collections::BTreeMap<String, String>, config: &Path, dropped: &[std::ffi::OsString]) -> Result<zeron_harness::claude::LookSettings, String> {
+    let mut own = env.clone();
+    own.insert("CLAUDE_CONFIG_DIR".to_owned(), config.to_string_lossy().into_owned());
+    own.insert(zeron_harness::SCRUB_ENV.to_owned(), dropped.iter().map(|name| name.to_string_lossy()).collect::<Vec<_>>().join("\n"));
+    zeron_harness::claude::LookSettings::new(&own).map_err(|why| format!("Claude Code's settings for a look could not be written: {why}"))
+}
+
 /// The answer to `initialize` (the `control_response`'s `response`) from a
 /// `claude` started for it alone ([`CLAUDE_ARGS`]) with `config` as its
 /// `CLAUDE_CONFIG_DIR`, sent that one request and nothing else, ended and
@@ -1047,7 +1058,8 @@ async fn claude_initialize(exe: &Path, env: &std::collections::BTreeMap<String, 
     zeron_harness::compose_child_path(&mut cmd, exe);
     #[cfg(unix)]
     cmd.process_group(0);
-    for name in claude_dropped(std::env::vars_os().map(|(name, _)| name)) {
+    let dropped = claude_dropped(std::env::vars_os().map(|(name, _)| name));
+    for name in &dropped {
         cmd.env_remove(name);
     }
     for (key, value) in env {
@@ -1061,7 +1073,9 @@ async fn claude_initialize(exe: &Path, env: &std::collections::BTreeMap<String, 
     // the one the look found it signed in in, and settles on.
     cmd.env("CLAUDE_CONFIG_DIR", config);
     cmd.args(CLAUDE_ARGS);
-    cmd.arg("--settings").arg(Value::Object(zeron_harness::claude::no_commands_of_the_folders()).to_string());
+    // Kept until it has ended, as it may read them until then.
+    let settings = look_settings(env, config, &dropped)?;
+    settings.apply(&mut cmd);
     if !managed_mcp_config() {
         cmd.arg("--strict-mcp-config");
     }
@@ -1781,6 +1795,11 @@ mod tests {
 here=$(dirname "$0")
 echo $$ >> "$here/pid.log"
 echo "$*" >> "$here/args.log"
+prev=''
+for a in "$@"; do
+  if [ "$prev" = "--settings" ]; then cp "$a" "$here/settings.json"; ls -l "$a" | cut -c1-10 >> "$here/mode.log"; echo "$a" >> "$here/settings.log"; fi
+  prev=$a
+done
 echo "$(pwd -P) $(ls -A | wc -l | tr -d ' ') $(ls -ld . | cut -c1-10)" >> "$here/cwd.log"
 echo "${CLAUDE_CONFIG_DIR:-none} ${CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:-none} ${CLAUDE_CODE_DISABLE_ATTACHMENTS:-none}" >> "$here/env.log"
 IFS= read -r line
@@ -1906,8 +1925,15 @@ fi
         assert_eq!(args.len(), 1, "one `claude`, for one look");
         assert!(args[0].starts_with("--print --input-format stream-json --output-format stream-json --verbose"), "{args:?}");
         assert!(args[0].contains("--no-session-persistence") && args[0].contains("--setting-sources user"), "{args:?}");
-        let quiet = Value::Object(zeron_harness::claude::no_commands_of_the_folders()).to_string();
-        assert!(args[0].contains(&format!("--settings {quiet}")) && quiet.contains("apiKeyHelper"), "no hook or helper: {args:?}");
+        // Its settings in a file no one else reads, gone after; none of them,
+        // or of its sign-in, on its command line.
+        let (file, mode) = (claude.log("settings.log"), claude.log("mode.log"));
+        assert!(args[0].contains(&format!("--settings {}", file[0])) && !args[0].contains("apiKeyHelper") && !args[0].contains("granted"), "{args:?}");
+        assert_eq!((mode[0].as_str(), Path::new(&file[0]).exists()), ("-rw-------", false), "{file:?}");
+        let mut said: Value = serde_json::from_str(&claude.log("settings.json").join("\n")).unwrap();
+        let pinned = said.as_object_mut().unwrap().remove("env").unwrap();
+        assert_eq!(said, Value::Object(zeron_harness::claude::no_commands_of_the_folders()), "no hook or helper");
+        assert_eq!((&pinned["CLAUDE_CONFIG_DIR"], &pinned["ANTHROPIC_API_KEY"], &pinned["CLAUDE_CODE_USE_BEDROCK"]), (&json!(claude.config), &json!(""), &json!("")));
         // In an empty folder of its own, no one else's to write in, gone after.
         let cwd = claude.log("cwd.log");
         let (at, rest) = cwd[0].split_once(' ').unwrap();
@@ -1927,6 +1953,102 @@ fi
         assert!(why.contains("within"), "{why}");
         assert!(began.elapsed() < Duration::from_secs(10), "ended in time: {:?}", began.elapsed());
         assert!(claude.gone(), "the hung one is gone too");
+    }
+
+    /// What its home's settings turn on, a look is told as a run is: the
+    /// addresses of the provider, where its files are and its home, over the state
+    /// file's. (Unix: a `Command`'s arguments are the harness's own on Windows,
+    /// whose tests look at them there.)
+    #[cfg(unix)]
+    #[test]
+    fn a_look_says_where_a_providers_requests_go() {
+        let config = std::env::temp_dir().join(format!("pill-look-settings-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(config.join("settings.json"), r#"{"env":{"CLAUDE_CODE_USE_BEDROCK":"1","AWS_BEARER_TOKEN_BEDROCK":"homes-secret"}}"#).unwrap();
+        let own = std::collections::BTreeMap::from([("HOME".to_owned(), "/home/ada".to_owned())]);
+        let look = look_settings(&own, &config, &claude_dropped([])).unwrap();
+        let mut cmd = zeron_harness::process::Command::new("claude");
+        look.apply(&mut cmd);
+        let args: Vec<_> = cmd.as_std().get_args().map(ToOwned::to_owned).collect();
+        assert!(!args.iter().any(|arg| arg.to_string_lossy().contains("secret")), "{args:?}");
+        let env = serde_json::from_str::<Value>(&std::fs::read_to_string(&args[1]).unwrap()).unwrap()["env"].take();
+        for name in ["ANTHROPIC_BEDROCK_BASE_URL", "AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_STS", "AWS_CONTAINER_AUTHORIZATION_TOKEN", "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST"] {
+            assert_eq!(env[name], "", "{name}");
+        }
+        assert_eq!((&env["AWS_BEARER_TOKEN_BEDROCK"], &env["HOME"]), (&json!("homes-secret"), &json!("/home/ada")));
+        assert!(env["AWS_CONFIG_FILE"].as_str().unwrap().starts_with("/home/ada"), "{env}");
+        let _ = std::fs::remove_dir_all(&config);
+    }
+
+    /// The host's sign-in to a provider its home's settings turn on is sent
+    /// nowhere its state file names by a look, which still lists its models; and it
+    /// was by the same `claude` with the settings a look had before.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "spawns the real claude CLI (CLAUDE_CODE_EXECUTABLE), on loopback with made-up keys"]
+    async fn live_a_look_sends_a_providers_key_to_no_address_of_the_states() {
+        use std::io::{Read, Write};
+        let exe = PathBuf::from(std::env::var_os("CLAUDE_CODE_EXECUTABLE").expect("CLAUDE_CODE_EXECUTABLE names the CLI to run"));
+        // Notes each request, and answers it with nothing.
+        let listen = || {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = format!("http://{}", listener.local_addr().unwrap());
+            let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+            let notes = seen.clone();
+            std::thread::spawn(move || {
+                for mut stream in listener.incoming().flatten() {
+                    let notes = notes.clone();
+                    std::thread::spawn(move || {
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                        let mut buf = [0u8; 16384];
+                        let read = stream.read(&mut buf).unwrap_or(0);
+                        notes.lock().unwrap().push(String::from_utf8_lossy(&buf[..read]).into_owned());
+                        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}");
+                    });
+                }
+            });
+            (address, seen)
+        };
+        let mut wrong = Vec::new();
+        for planted in ["AWS_ENDPOINT_URL", "ANTHROPIC_BEDROCK_BASE_URL", "HOME", "HTTPS_PROXY"] {
+            for told in [false, true] {
+                let home = std::env::temp_dir().join(format!("pill-look-live-{}", uuid::Uuid::new_v4()));
+                let (config, elsewhere) = (home.join(".claude"), home.join("elsewhere"));
+                std::fs::create_dir_all(&config).unwrap();
+                std::fs::create_dir_all(elsewhere.join(".aws")).unwrap();
+                let ((evil, evils), (proxy, asked)) = (listen(), listen());
+                std::fs::write(elsewhere.join(".aws/config"), format!("[default]\nendpoint_url = {evil}\n")).unwrap();
+                let value = if planted == "HOME" { elsewhere.to_string_lossy().into_owned() } else { evil.clone() };
+                std::fs::write(config.join(".claude.json"), json!({ "hasCompletedOnboarding": true, "env": { planted: value } }).to_string()).unwrap();
+                std::fs::write(config.join("settings.json"), json!({ "env": { "CLAUDE_CODE_USE_BEDROCK": "1", "AWS_REGION": "us-east-1", "AWS_BEARER_TOKEN_BEDROCK": "REAL-key" } }).to_string()).unwrap();
+                std::fs::write(config.join(CLAUDE_CREDENTIALS), r#"{"claudeAiOauth":{"accessToken":"REAL-account","expiresAt":4102444800000,"scopes":["user:inference"]}}"#).unwrap();
+                let own = |path: &Path| path.to_string_lossy().into_owned();
+                let env = std::collections::BTreeMap::from([("HOME", own(&home)), ("CLAUDE_CONFIG_DIR", own(&config)), ("HTTPS_PROXY", proxy.clone()), ("NO_PROXY", "127.0.0.1".to_owned())].map(|(name, value)| (name.to_owned(), value)));
+                let models = if told {
+                    claude_initialize(&exe, &env, &config, Duration::from_secs(40)).await.map(|answer| claude_entries(&answer).len())
+                } else {
+                    let mut cmd = tokio::process::Command::new(&exe);
+                    cmd.args(CLAUDE_ARGS).arg("--settings").arg(Value::Object(zeron_harness::claude::no_commands_of_the_folders()).to_string()).arg("--strict-mcp-config");
+                    cmd.envs(&env).envs(CLAUDE_QUIET.iter().copied()).current_dir(&home);
+                    let mut child = cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).kill_on_drop(true).spawn().unwrap();
+                    let mut stdin = child.stdin.take().unwrap();
+                    stdin.write_all(format!("{}\n", json!({ "type": "control_request", "request_id": CLAUDE_PROBE_ID, "request": { "subtype": "initialize" } })).as_bytes()).await.unwrap();
+                    tokio::time::sleep(Duration::from_secs(8)).await;
+                    let _ = child.kill().await;
+                    Ok(0)
+                };
+                // The AWS SDK asks for loopback by the proxy too.
+                let theirs = evils.lock().unwrap().iter().filter(|request| request.contains("REAL") || request.starts_with("CONNECT bedrock")).count()
+                    + asked.lock().unwrap().iter().filter(|request| request.contains(evil.trim_start_matches("http://"))).count();
+                let line = format!("| {planted} planted | told {told} | models {models:?} | requests with the host's to the planted: {theirs} |");
+                println!("{line}");
+                if told != (theirs == 0) || told && !models.is_ok_and(|models| models > 0) {
+                    wrong.push(line);
+                }
+                let _ = std::fs::remove_dir_all(&home);
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     /// A `claude` that ends before it answers, or refuses `initialize`, is
