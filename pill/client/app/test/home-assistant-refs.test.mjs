@@ -149,3 +149,23 @@ test("the owner's own are labelled Assistant, a contact's by name; a routine's r
 test("one paste makes no more chips than one message carries", () => {
   assert.equal(E.PASTE_CAP, 12);
 });
+
+test("an ask's note is offered none of the assistant's conversations, but to the owner's own assistant, which reads them", () => {
+  const own = { id: OWN, title: "Assistant" };
+  const maya = { id: MAYA, title: "Maya", assistant: { contact_name: "Maya", contact_tier: "friend" } };
+  const work = { id: WORK, title: "Pricing", origin: { kind: "member" } };
+  const home = { id: HOME, title: "Home thread", origin: { kind: "member" } };
+  const all = { ...rows, threads: [own, maya, work, home], ownAssistant: OWN };
+  const offered = (target) => [own, maya, work].filter(S.refScope(target, all).thread).map((t) => t.id);
+  assert.deepEqual(offered({ threadRow: home }), [OWN, MAYA, WORK], "a message to a Home thread may carry them");
+  assert.deepEqual(offered({ threadRow: home, note: true }), [WORK], "a note on its ask never");
+  assert.deepEqual(offered({ threadRow: null, note: true }), [WORK], "nor on an ask no thread raised");
+  assert.deepEqual(offered({ threadRow: maya, note: true }), [WORK], "nor on a contact's");
+  assert.deepEqual(offered({ threadRow: own, note: true }), [OWN, MAYA, WORK]);
+  // Dropped rather than picked, the same is said before it is taken.
+  assert.equal(S.heldFromNote(maya, home, OWN), true);
+  assert.equal(S.heldFromNote(null, home, OWN, OWN), true, "the owner's assistant thread, its row not on the device");
+  assert.equal(S.heldFromNote(maya, null, OWN), true);
+  assert.equal(S.heldFromNote(maya, own, OWN), false);
+  assert.equal(S.heldFromNote(work, home, OWN), false);
+});

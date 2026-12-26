@@ -1,9 +1,11 @@
 // Dismiss an ask (Needs you, `notes/spec/needs.md`): a member ends an open ask with no answer. A quiet action of the
 // second rank, in "More" on the open ask, on its card in a thread and on a Settled row; never in the answer bar. It
 // asks first, in a window (a sheet from the foot on a phone): what dismissing does for this ask, an optional note kept
-// with it, "Keep ask" with the focus and "Dismiss ask" in the fault colour. It sends `ask.withdraw { ask, note }` and
-// nothing else: no answer is recorded. With a note, the hub sends it to the asking thread and wakes it; with none,
-// nothing is written into the thread and no turn starts. Done, a toast says so with
+// with it, "Keep ask" with the focus and "Dismiss ask" in the fault colour. The note is written as a comment beside an
+// answer is (`Note.tsx`): typed or spoken, with files and references attached, pasted or dropped, their chips under it
+// (`dismissNote.ts` holds it). It sends `ask.withdraw { ask, note, note_files, note_refs }` and nothing else: no answer
+// is recorded. With a note (files or references alone are one), the hub sends it to the asking thread and wakes it; with
+// none, nothing is written into the thread and no turn starts. Done, a toast says so with
 // no Undo: it is final. Someone else answered or withdrew it meanwhile: a fault toast says which. No line to send it
 // on: the window stays, the note kept, and says so under the field.
 //
@@ -16,7 +18,7 @@
 // with it again. With no line to the hub it sends nothing and says so at once: a command made offline waits for the
 // line, and the window would wait with it.
 
-import { Show, createSignal } from "solid-js";
+import { Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@ui-sdk/solid/menu";
@@ -29,7 +31,18 @@ import { agoWords } from "../attach/entityMeta";
 import { restore } from "../shell/settle";
 import { askPopoutTarget, offersPopout, openInNewWindow, popoutShortcutLabel } from "../shell/popout";
 import { isHiveWorker } from "../thread/hive-activity";
-import { settled as letGo } from "./held";
+import { VoiceButton, askDictationSetup } from "../dictation/VoiceButton";
+import { VoiceBar, VoiceNotice, useVoiceHost } from "../dictation/voiceHost";
+import type { VoiceHost } from "../dictation/voiceHost";
+import { DictatedNote } from "../dictation/DictatedBadge";
+import { cancel as cancelVoice, insertAt } from "../dictation/record";
+import { readDictationSignature, signedIf } from "../dictation/signature";
+import { hasFeature } from "../features";
+import { heldNow, heldOf, settled as letGo } from "./held";
+import { clearNoteUploads } from "./fileUploads";
+import { DISMISS_NOTE, carriedRow, closeNote, dropSent, openNote, sendNote, spokenNote, typedNote } from "./dismissNote";
+import { NoteChips, NoteClip, NotePicker, SavedCarried, noteZone } from "./NoteAttach";
+import { NOTE_UPLOADING, carriesNote, noteCarried, noteGoing, savedNoteFiles, savedRefs } from "./noteWords";
 import { showToast } from "./focusQueue";
 import { sayFault } from "./UndoToast";
 import type { About } from "./askToast";
@@ -83,12 +96,16 @@ export function dismissLine(f: DismissFacts): string {
   return "It leaves your Inbox with no answer. This cannot be undone.";
 }
 
-/** The hint under the note: what a note does, or that it stays with the ask. */
-export function dismissHint(f: DismissFacts): string {
+/**
+ * The hint under the note: what a note would do, or that it stays with the ask. `has`: there is one now (words, a file
+ * or a reference), so what it does, and never that blank dismisses quietly.
+ */
+export function dismissHint(f: DismissFacts, has = false): string {
   const asker = f.asker || "The assistant";
   // Inside a sentence the assistant is not a name.
   const inLine = asker === "The assistant" || asker === "The view" ? asker.toLowerCase() : asker;
   if (f.settled) return "Kept with the ask.";
+  if (has) return f.midTurn ? "Steers the running turn." : f.blocking ? "Wakes the thread with this note." : `Wakes ${inLine} with this note.`;
   if (f.midTurn) return "Add a note to steer the running turn, or leave blank to dismiss quietly.";
   if (f.blocking) return "Add a note to wake the thread with instructions, or leave blank to dismiss quietly.";
   return `Add a note to wake ${inLine}, or leave blank to dismiss quietly.`;
@@ -186,26 +203,38 @@ export function dismissAbout(a: Row, thread: Row | null | undefined): About {
 const [dismissing, setDismissing] = createSignal<Dismissing | null>(null, { ownedWrite: true });
 // What the window last showed: drawn while it animates closed, so it never empties on its way out.
 const [last, setLast] = createSignal<Dismissing | null>(null, { ownedWrite: true });
-const [note, setNote] = createSignal("", { ownedWrite: true });
 const [why, setWhy] = createSignal("", { ownedWrite: true });
 // Closed by a dismissal, on a screen that places the focus itself (the next ask, the next row): the focus is the
 // screen's to place, not sent back to a "More" that has gone.
 const [done, setDone] = createSignal(false, { ownedWrite: true });
+// What was not attached, in a few words, under the note.
+const [notTaken, setNotTaken] = createSignal("", { ownedWrite: true });
+// The Attach window, over this one: drawn beside it, never inside.
+const [picking, setPicking] = createSignal(false, { ownedWrite: true });
+/** The note's mic, while the window is drawn. */
+let voice: VoiceHost | null = null;
+/** Whether the note's mic records or writes down: nothing is sent from under it, and what would close the window drops it. */
+const speaking = () => !!voice?.on();
 
 /**
  * The asks this device is dismissing, or has dismissed, with the note sent and when. Written before the send, in a
  * plain map, so a card kept by id reads it as the copy lets the ask go: it shows the ask as dismissed at once, until
  * its record is read (`AskCard.tsx`). A refusal takes it out.
  */
-const here = new Map<string, { note: string; at: number; done: boolean }>();
+type Here = {
+  note: string;
+  at: number;
+  done: boolean;
+  /** What the note carried, as the hub keeps it (`note_files`, `note_stored`, `note_refs`): each left out when none. */
+  carried: Row;
+};
+const here = new Map<string, Here>();
 const [hereRev, setHereRev] = createSignal(0, { ownedWrite: true });
 /** The dismissals on their way to the hub, by ask. */
 const flying = new Set<string>();
-/** A note typed for a dismissal the hub did not take while the ask stayed open: Dismiss on that ask starts with it. */
-const unsent = new Map<string, string>();
 
 /** This device's dismissal of `id`, on its way (`done: false`) or taken (`done: true`); null when there is none. */
-export function dismissedHere(id: string): { note: string; at: number; done: boolean } | null {
+export function dismissedHere(id: string): Here | null {
   hereRev();
   return here.get(id) ?? null;
 }
@@ -228,18 +257,74 @@ export function dismissOpenIn(el: Element | null | undefined): boolean {
   return !!el && !!from && el.contains(from);
 }
 
-/** Asks before dismissing `ask`: a note typed for it before, not sent, is in the field again. */
+/** Asks before dismissing `ask`: a note a refused dismissal of it carried is there again, whole. */
 export function openDismiss(d: Dismissing): void {
-  setNote(unsent.get(d.ask) ?? "");
+  openNote(d.ask);
   setWhy("");
+  setNotTaken("");
+  setPicking(false);
+  pickerPress = false;
   setDone(false);
   setLast(d);
   setDismissing(d);
 }
 
-/** Keeps the ask: the window closes, the focus back on what opened it. */
+/**
+ * Keeps the ask: the window closes, the focus back on what opened it. A recording is dropped and what is still going up
+ * stops at once; the rest of the note goes once the window has (`tidy`), so it never empties on its way out.
+ */
 function keep(): void {
+  const d = dismissing();
+  if (speaking()) cancelVoice();
+  if (d) clearNoteUploads(d.ask, DISMISS_NOTE);
   setDismissing(null);
+}
+
+/**
+ * Speak with no model set to write speech down: Settings opens on it, and the window, which outlives the screen under it,
+ * closes first, the focus left for Settings to place. Nothing was dismissed, so the note waits for the next Dismiss of
+ * this ask, as a refused one does (`openNote`).
+ */
+function leaveToSetup(): void {
+  const d = dismissing();
+  if (d) sendNote(d.ask);
+  setDone(true);
+  const at = typeof document !== "undefined" ? document.activeElement : null;
+  if (at instanceof HTMLElement && at.closest(".akd")) at.blur();
+  keep();
+  askDictationSetup();
+}
+
+/** The window is off the screen: what was written in it goes. A note on its way to the hub is kept apart (`sendNote`). */
+function tidy(): void {
+  const d = last();
+  if (d && !dismissing()) closeNote(d.ask);
+}
+
+/**
+ * The Attach window opened or closed. The press that closes it (Escape, a click beside it) is its own: until that press
+ * is over, the question under it stays, whatever it hears.
+ */
+let pickerPress = false;
+function pick(open: boolean): void {
+  setPicking(open);
+  pickerPress = true;
+  if (!open) setTimeout(() => (pickerPress = picking()), 0);
+}
+
+/**
+ * What asks the question to close (Escape, a click on its veil, Back): not while the Attach window is over it, nor while
+ * the mic records or writes down, which that press drops instead, the words as they were.
+ */
+function closing(d: { cancel: () => void }): void {
+  if (picking() || pickerPress) return d.cancel();
+  if (speaking()) {
+    d.cancel();
+    cancelVoice();
+    queueMicrotask(() => document.querySelector<HTMLElement>(".akd-n")?.focus({ preventScroll: true }));
+    return;
+  }
+  keep();
 }
 
 /**
@@ -255,24 +340,28 @@ function said(text: string, about: About[]): void {
  * Dismisses the ask asked about, at once: the dismissal goes, the window closes, the toast says so and the screen moves
  * on, all in this press; the hub's answer only undoes it. Refused because the ask ended meanwhile (answered, withdrawn),
  * or not taken: the ask is back (the copy drops what it drew), and a fault toast says why (#19748, items 8 and 13),
- * with View and Open thread. Not taken while the ask is still open: the note is kept for the next Dismiss of it.
+ * with View and Open thread. Not taken while the ask is still open: the note, with what it carries, is kept for the next
+ * Dismiss of it. Nothing goes while a file is still going up, nor from under a recording.
  */
 function dismiss(): void {
   const d = dismissing();
-  if (!d) return;
+  if (!d || speaking() || noteGoing(heldNow(d.ask, DISMISS_NOTE))) return;
   setWhy("");
   // No line: sent now it would wait, unanswered, for the line to come back. Nothing is sent; the note stays.
   if (!lineOpen()) {
     setWhy(NOT_SENT);
+    // With a phone's keys up it is said under the pinned buttons: brought over them.
+    requestAnimationFrame(() => document.querySelector(".akd-er")?.scrollIntoView({ block: "nearest" }));
     return;
   }
-  const typed = note();
+  const held = sendNote(d.ask);
+  // Spoken words go signed, the signature their last paragraph.
+  const words = signedIf(noteToSend(held.note ?? ""), held.dictated);
   // Written before the send: a card kept by id reads it as the copy lets the ask go, and repaints as dismissed.
-  here.set(d.ask, { note: noteToSend(typed), at: Date.now(), done: true });
+  here.set(d.ask, { note: words, at: Date.now(), done: true, carried: carriedRow(held) });
   flying.add(d.ask);
-  unsent.delete(d.ask);
   setHereRev((n) => n + 1);
-  const pending = sendWithdraw(d.ask, typed);
+  const pending = sendWithdraw(d.ask, words, noteCarried(held));
   const about = d.about ? [d.about] : [];
   const places = !!d.onDone && !!d.focuses?.();
   setDone(places);
@@ -291,8 +380,8 @@ function dismiss(): void {
       return;
     }
     here.delete(d.ask);
-    // Still open (not sent, not taken): what was typed waits for the next Dismiss of it.
-    if (!res.closed && typed.trim()) unsent.set(d.ask, typed);
+    // Still open (not sent, not taken): the note waits for the next Dismiss of it (`openNote`). Ended, it goes.
+    if (res.closed) dropSent(d.ask);
     setHereRev((n) => n + 1);
     said(res.words, about);
   });
@@ -314,46 +403,122 @@ export function DismissHost(): JSX.Element {
   };
   return (
     <>
-      <Dialog open={!!dismissing()} onOpenChange={(o: boolean) => !o && keep()}>
+      <Dialog open={!!dismissing()} onOpenChange={(o: boolean, d: { cancel: () => void }) => !o && closing(d)} onOpenChangeComplete={(o: boolean) => !o && tidy()}>
         <DialogBackdrop class="akd-veil" />
         <DialogContent class={{ akd: true, "akd-ph": phone() }} initialFocus=".akd-keep" finalFocus={done() ? "none" : back}>
-          <Show when={dismissing() ?? last()}>
-            {(d) => (
-              <div class="akd-in">
-                <DialogTitle class="akd-t">Dismiss this ask?</DialogTitle>
-                <DialogDescription class="q akd-q">{dismissLine(d())}</DialogDescription>
-                <label class="akd-f">
-                  <span class="akd-l">Note (optional)</span>
-                  <textarea
-                    class="akd-n"
-                    rows={2}
-                    value={note()}
-                    aria-describedby="akd-h"
-                    onInput={(e) => setNote(e.currentTarget.value)}
-                  />
-                </label>
-                <p class="q akd-h" id="akd-h">
-                  {dismissHint(d())}
-                </p>
-                <Show when={why()}>
-                  <p class="akd-er" role="alert">
-                    {why()}
-                  </p>
-                </Show>
-                <div class="akd-b">
-                  <button type="button" class="btn akd-keep" onClick={() => keep()}>
-                    Keep ask
-                  </button>
-                  <button type="button" class="btn pri dng akd-go" onClick={() => dismiss()}>
-                    Dismiss ask
-                  </button>
-                </div>
-              </div>
-            )}
-          </Show>
+          <Show when={dismissing() ?? last()}>{(d) => <Question d={d()} />}</Show>
         </DialogContent>
       </Dialog>
+      {/* Beside the question, never inside it: its own Escape, its own press beside it, and the focus back on Attach. */}
+      <Show when={dismissing()}>{(d) => <NotePicker ask={d().ask} part={DISMISS_NOTE} open={picking()} onOpenChange={pick} said={setNotTaken} />}</Show>
     </>
+  );
+}
+
+/** Whether the browser sizes a field by its words on its own (`field-sizing`, asks-dismiss.css): else it is measured. */
+const SIZES_ITSELF = typeof CSS !== "undefined" && !!CSS.supports?.("field-sizing", "content");
+
+/**
+ * What the window holds: what dismissing does, the note, and the two ways out. Files and references dropped or pasted
+ * anywhere on it go on the note, where the hub keeps them (`ask_dismiss_attachments`).
+ */
+function Question(props: { d: Dismissing }): JSX.Element {
+  let field: HTMLTextAreaElement | undefined;
+  let row: HTMLDivElement | undefined;
+  const id = () => props.d.ask;
+  const held = () => heldOf(id(), DISMISS_NOTE);
+  const ask = useRow("ask", id);
+  const carries = () => hasFeature("ask_dismiss_attachments");
+  const zone = noteZone({ ask: id, part: () => DISMISS_NOTE, disabled: () => !carries(), said: setNotTaken });
+  // Spoken, the bar takes the note's row over: the field stays, hidden, with what was typed.
+  const mic = useVoiceHost();
+  voice = mic;
+  onCleanup(() => {
+    if (voice === mic) voice = null;
+  });
+  const going = () => noteGoing(held());
+  // The note's height as a recording starts, read before the bar takes its row: kept while it goes, so the window never
+  // jumps under a note of several lines.
+  const tall = createMemo(() => (mic.on() ? (row?.offsetHeight ?? 0) : 0));
+  const grow = () => {
+    if (SIZES_ITSELF || !field) return;
+    field.style.height = "auto";
+    field.style.height = `${field.scrollHeight}px`;
+  };
+  // Its words set from what is held (a refused note back in it, another ask's), and measured once it is laid out.
+  createEffect(
+    () => [held().note ?? "", mic.on()] as const,
+    ([note]) => {
+      if (!field) return;
+      if (field.value !== note) field.value = note;
+      requestAnimationFrame(grow);
+    },
+  );
+  return (
+    <div class="akd-in" onDragEnter={zone.onDragEnter} onDragOver={zone.onDragOver} onDragLeave={zone.onDragLeave} onDrop={zone.onDrop} onPaste={zone.onPaste}>
+      <DialogTitle class="akd-t">Dismiss this ask?</DialogTitle>
+      <DialogDescription class="q akd-q">{dismissLine(props.d)}</DialogDescription>
+      <div class="akd-f">
+        <label class="akd-l" for="akd-n">
+          Note (optional)
+        </label>
+        <div ref={(el) => (row = el)} class={{ "akd-r": true, "vcb-rec": mic.on() }} style={{ "min-height": tall() ? `${tall()}px` : undefined }} data-voice-phase={mic.on() ? mic.phase() : undefined} data-drag={carries() && zone.over() ? "" : undefined}>
+          <textarea
+            id="akd-n"
+            class="akd-n"
+            rows={2}
+            aria-describedby="akd-h"
+            ref={(el) => (field = el)}
+            onInput={(e) => (typedNote(id(), e.currentTarget.value), mic.clearNotice(), grow())}
+            onKeyDown={(e) => {
+              // keyCode 229: an IME's key in WebKit, where `isComposing` is not always set.
+              if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey) || e.isComposing || e.keyCode === 229) return;
+              e.preventDefault();
+              e.stopPropagation();
+              dismiss();
+            }}
+          />
+          <span class="akd-tl">
+            <Show when={carries()}>
+              <NoteClip ask={id()} part={DISMISS_NOTE} said={setNotTaken} onOpen={() => pick(true)} />
+            </Show>
+            <VoiceButton
+              id={mic.mic}
+              quiet
+              onText={(w) => {
+                if (!field) return;
+                insertAt(field, w);
+                spokenNote(id(), field.value);
+                field.focus({ preventScroll: true });
+              }}
+              thread={str(ask()?.thread) || undefined}
+              project={str(ask()?.project) || undefined}
+              scoped
+              onSetup={leaveToSetup}
+            />
+          </span>
+          <VoiceBar host={mic} field={() => field} />
+        </div>
+        <VoiceNotice host={mic} />
+        <NoteChips ask={id()} part={DISMISS_NOTE} said={notTaken()} back={() => field} class="akd-ch" label="Attached to your note" still />
+      </div>
+      <p class="q akd-h" id="akd-h">
+        {dismissHint(props.d, !!held().note?.trim() || carriesNote(held()) || going())}
+      </p>
+      <Show when={why()}>
+        <p class="akd-er" role="alert">
+          {why()}
+        </p>
+      </Show>
+      <div class="akd-b">
+        <button type="button" class="btn akd-keep" onClick={() => keep()}>
+          Keep ask
+        </button>
+        <button type="button" class="btn pri dng akd-go" disabled={going() || mic.on()} onClick={() => dismiss()}>
+          {going() ? NOTE_UPLOADING : "Dismiss ask"}
+        </button>
+      </div>
+    </div>
   );
 }
 
@@ -465,8 +630,8 @@ export function AskMoreMenu(props: MoreArgs & {
 }
 
 /**
- * Who dismissed a closed ask and when, and the note kept with it under its label, as a block under its head; nothing
- * when there is neither. A note named "Dismissed" that a script can focus (after a dismissal), drawn with no ring.
+ * Who dismissed a closed ask and when, and the note kept with it under its label (its words, a mark when they were
+ * dictated, the files and references it carried), as a block under its head; nothing when there is neither. A note named "Dismissed" that a script can focus (after a dismissal), drawn with no ring.
  */
 export function Dismissed(props: { ask: Row | null | undefined; id?: string; class?: string; ref?: (el: HTMLElement) => void; children?: (note: string) => JSX.Element }): JSX.Element {
   const withdrawn = () => (props.ask?.withdrawn ?? undefined) as Row | undefined;
@@ -474,16 +639,24 @@ export function Dismissed(props: { ask: Row | null | undefined; id?: string; cla
   const member = useRow("member", () => (str(by().kind) === "member" ? str(by().member) || null : null));
   // Read against the app's clock, so "just now" moves on.
   const words = () => withdrawnWords(withdrawn(), status()?.member, () => str(member()?.name), now());
+  // A spoken note's signature is the agent's to read: shown, its words, and the dictated mark under them.
+  const spoken = () => readDictationSignature(words().note);
+  const note = () => spoken().text.trim();
+  const carried = () => !!savedNoteFiles(withdrawn()) || savedRefs(withdrawn()).length > 0;
   return (
-    <Show when={str(props.ask?.state) === "withdrawn" && (words().who || words().note)}>
+    <Show when={str(props.ask?.state) === "withdrawn" && (words().who || note() || carried())}>
       <div id={props.id} ref={(el: HTMLElement) => props.ref?.(el)} class={`${props.class ?? "akd-wd"} akd-blk`} role="note" aria-label={words().who ? "Dismissed" : undefined} tabindex="-1">
         <Show when={words().who}>
           <p class="akd-by">{words().who}</p>
         </Show>
-        <Show when={words().label && words().note}>
+        <Show when={words().label && (note() || carried())}>
           <p class="q akd-nl">{words().label}</p>
         </Show>
-        <Show when={words().note}>{props.children ? props.children(words().note) : <p class="akd-nt">{words().note}</p>}</Show>
+        <Show when={note()}>{props.children ? props.children(note()) : <p class="akd-nt">{note()}</p>}</Show>
+        <DictatedNote when={spoken().dictated && !!note()} />
+        <Show when={carried()}>
+          <SavedCarried of={withdrawn()} id={`${props.id ?? "akd"}-a`} what="note" />
+        </Show>
       </div>
     </Show>
   );

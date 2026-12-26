@@ -267,7 +267,7 @@ async fn a_live_sealed_sign_in_withdrawn_by_the_member_reaches_only_its_compartm
         .await
         .unwrap()
         .expect("the record's open sign-in");
-    let applied = s.apply("withdraw the sealed sign-in", Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: ask.clone(), note: String::new() })).await;
+    let applied = s.apply("withdraw the sealed sign-in", Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: ask.clone(), note: String::new() })).await;
     assert!(
         applied.events.iter().any(|e| e.kind == EventKind::AskWithdrawn && e.row.id == ask.as_str()),
         "the premise: the member withdrew it: {:?}",

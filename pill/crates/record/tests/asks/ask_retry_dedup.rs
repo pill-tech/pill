@@ -319,7 +319,7 @@ fn after_an_answer_or_a_withdrawal_the_same_ask_is_new() {
     assert_eq!(w.ask(&first.id).state, AskState::Answered);
     let second = new_one(&mut w, World::agent(&t), venue(&t), &first);
 
-    w.ok(World::agent(&t), Command::AskWithdraw(AskWithdraw { retention_sources: Vec::new(), ask: second.id.clone(), note: "No longer needed.".into() }));
+    w.ok(World::agent(&t), Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Vec::new(), ask: second.id.clone(), note: "No longer needed.".into() }));
     let third = new_one(&mut w, World::agent(&t), venue(&t), &second);
     assert_ne!(third.id, first.id);
     assert_eq!(open_asks(&w), 1);

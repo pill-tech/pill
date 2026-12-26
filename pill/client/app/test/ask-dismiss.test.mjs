@@ -290,6 +290,12 @@ test("what Dismiss says: who asked, its case, and the hub's refusals", async (t)
     assert.equal(await app.run(`${D}.dismissHint({ asker: "Workhorse", blocking: true, settled: false })`), "Add a note to wake the thread with instructions, or leave blank to dismiss quietly.");
     assert.equal(await app.run(`${D}.dismissHint({ asker: "Workhorse", blocking: true, settled: false, midTurn: true })`), "Add a note to steer the running turn, or leave blank to dismiss quietly.");
     assert.equal(await app.run(`${D}.dismissHint({ asker: "Workhorse", blocking: true, settled: true })`), "Kept with the ask.");
+    // Once there is a note (words, a file or a reference), what it does: never that blank dismisses quietly.
+    assert.equal(await app.run(`${D}.dismissHint({ asker: "Workhorse", blocking: false, settled: false }, true)`), "Wakes Workhorse with this note.");
+    assert.equal(await app.run(`${D}.dismissHint({ asker: "The assistant", blocking: false, settled: false }, true)`), "Wakes the assistant with this note.");
+    assert.equal(await app.run(`${D}.dismissHint({ asker: "Workhorse", blocking: true, settled: false }, true)`), "Wakes the thread with this note.");
+    assert.equal(await app.run(`${D}.dismissHint({ asker: "Workhorse", blocking: true, settled: false, midTurn: true }, true)`), "Steers the running turn.");
+    assert.equal(await app.run(`${D}.dismissHint({ asker: "Workhorse", blocking: true, settled: true }, true)`), "Kept with the ask.");
     // Settled for Dismiss: archived, but never a hidden Hive worker, whose note still reaches its check-in.
     assert.equal(await app.run(`${D}.isSettledAskThread({ state: "archived" })`), true, "an archived thread");
     assert.equal(await app.run(`${D}.isSettledAskThread({ state: "active" })`), false, "a live thread");
@@ -568,8 +574,9 @@ test("the card in a thread: its Dismiss, Dismiss ask, and it is withdrawn with n
     await click(app, await app.run(centre(`${DIALOG}.querySelector('.akd-go')`)));
     await waitFor("the kept card's ask withdrawn", () => askRow(app.hub, kept)?.state === "withdrawn");
     await app.until(`!!${keptCard}?.querySelector(${J(`#ask-${kept}-wd`)})`, 15_000);
-    const painted = await app.run(`(() => { const c = ${keptCard}; return { word: [...c.querySelectorAll(':scope > p.q')].map((p) => p.textContent.trim()), by: c.querySelector('.akd-by')?.textContent.trim(), more: !!c.querySelector('.akd-more'), inputs: c.querySelectorAll('input:not([disabled])').length }; })()`);
-    assert.ok(painted.word.includes("Dismissed"), J(painted));
+    const painted = await app.run(`(() => { const c = ${keptCard}; return { word: [...c.querySelectorAll(':scope > p.q')].map((p) => p.textContent.trim()), by: c.querySelector('.akd-by')?.textContent.trim(), more: !!c.querySelector('.akd-more'), inputs: c.querySelectorAll('input:not([disabled])').length, gap: (() => { const w = c.querySelector(':scope > .akd-wd'); return Math.round(w.getBoundingClientRect().top - w.previousElementSibling.getBoundingClientRect().bottom); })() }; })()`);
+    assert.ok(painted.gap >= 12, `who dismissed it stands off what the ask says: ${J(painted)}`);
+    assert.ok(!painted.word.includes("Dismissed"), `said once, by who dismissed it: ${J(painted)}`);
     assert.match(painted.by ?? "", /^You dismissed this ask/, J(painted));
     assert.equal(painted.more, false, "no More on a dismissed ask");
     assert.equal(painted.inputs, 0, "nothing to answer");

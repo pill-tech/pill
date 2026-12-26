@@ -701,7 +701,7 @@ fn peers_ask(w: &mut World, thread: &ThreadId) -> AskId {
 }
 
 fn withdraw(ask: &AskId) -> Command {
-    Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: ask.clone(), note: String::new() })
+    Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: ask.clone(), note: String::new() })
 }
 
 /// Review 2 P2-B (`#6891`): a project's Hive whose role only reads (the

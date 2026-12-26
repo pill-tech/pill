@@ -3,6 +3,7 @@
    bounded height and scrolls inside itself, so Keep ask and Dismiss ask stay in reach. */
 
 .akd-in>.akd-h{margin-top:-6px}
+.akd-in>.akd-f:has(>.akd-ch)+.akd-h{margin-top:0}
 
 .akd-nl{margin:8px 0 0;font-size:13px;line-height:18px;color:var(--text-2)}
 .akd-nl+*{margin-top:2px}

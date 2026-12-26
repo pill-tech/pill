@@ -2010,7 +2010,7 @@ fn a_joined_thread_whose_last_work_goes_quietly_wakes_its_parent_at_once() {
             |w, t| {
                 let ask = w.store.all::<Ask>().unwrap().into_iter().find(|ask| ask.thread.as_ref() == Some(t) && ask.state == AskState::Open).expect("its ask").id;
                 let me = w.member();
-                w.ok(me, Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask, note: String::new() }))
+                w.ok(me, Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask, note: String::new() }))
             },
         ),
     ];

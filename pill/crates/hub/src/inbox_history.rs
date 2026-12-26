@@ -311,13 +311,16 @@ fn ask_entry(names: &mut Names, sight: &Sight, ask: &Ask) -> Result<Found, Store
     };
     let preview = match ask.state {
         AskState::Answered => answers_said(ask),
-        AskState::Withdrawn => ask.withdrawn.as_ref().map(|w| plain(&w.note)).filter(|n| !n.is_empty()).unwrap_or_else(|| plain(&ask.brief.context)),
+        AskState::Withdrawn => ask.withdrawn.as_ref().map(withdrawn_said).filter(|n| !n.is_empty()).unwrap_or_else(|| plain(&ask.brief.context)),
         AskState::Open => plain(&ask.brief.context),
     };
     let project_name = project.as_ref().and_then(|p| names.project_name(p));
     let words = if names.search {
         let mut words = vec![ask.id.to_string(), ask.title.clone(), ask.brief.context.clone(), who.clone()];
-        words.extend(ask.withdrawn.as_ref().map(|w| w.note.clone()));
+        if let Some(w) = &ask.withdrawn {
+            words.push(w.note.clone());
+            words.extend(attached_names(w));
+        }
         for part in &ask.parts {
             part_words(ask, part, &mut words);
         }
@@ -458,6 +461,23 @@ fn answers_said(ask: &Ask) -> String {
         return said.join("; ");
     }
     ask.parts.iter().filter(|p| !unsaid(p)).filter_map(|p| p.answer.as_ref()).map(|a| plain(&a.note)).find(|n| !n.is_empty()).unwrap_or_default()
+}
+
+/// Why an ask was withdrawn, as its row shows it: the note's words (not that
+/// they were dictated), else the names of what came attached to it.
+fn withdrawn_said(w: &pill_proto::ask::Withdrawn) -> String {
+    let said = plain(pill_proto::attach::strip_dictation_signature(&w.note));
+    if said.is_empty() {
+        attached_names(w).join(", ")
+    } else {
+        said
+    }
+}
+
+/// The names of the files and the titles of the references attached to a
+/// withdrawal's note.
+fn attached_names(w: &pill_proto::ask::Withdrawn) -> Vec<String> {
+    w.note_stored.iter().map(|file| &file.name).chain(w.note_refs.iter().map(|r| &r.title)).map(|name| plain(name)).filter(|name| !name.is_empty()).collect()
 }
 
 fn notice_entry(names: &mut Names, sight: &Sight, notice: &Notice) -> Result<Found, StoreError> {
@@ -637,6 +657,24 @@ mod tests {
         assert_eq!(plain("1. First\n2. Second"), "First Second");
         assert_eq!(plain("  "), "");
         assert_eq!(title_and_rest("# Title\n\nBody line one\nline two"), ("Title".to_owned(), "Body line one line two".to_owned()));
+    }
+
+    #[test]
+    fn a_dismissal_is_said_by_its_words_else_by_what_it_carried() {
+        let gone = |note: &str, carried: bool| -> pill_proto::ask::Withdrawn {
+            let mut row = serde_json::json!({ "by": { "kind": "hub" }, "at": 1, "note": note, "explicit": true });
+            if carried {
+                row["note_files"] = serde_json::json!(["att_01JD0000000000000000000000"]);
+                row["note_stored"] = serde_json::json!([{ "id": "att_01JD0000000000000000000000", "name": "hero-crop.png", "mime": "image/png", "size": 10 }]);
+                row["note_refs"] = serde_json::json!([{ "kind": "project", "id": "prj_01JD0000000000000000000000", "title": "Launch", "read_with": [] }]);
+            }
+            serde_json::from_value(row).unwrap()
+        };
+        assert_eq!(withdrawn_said(&gone("Use **this** crop.", true)), "Use this crop.");
+        assert_eq!(withdrawn_said(&gone("", true)), "hero-crop.png, Launch");
+        assert_eq!(withdrawn_said(&gone("", false)), "");
+        let spoken = format!("Not now.\n\n{}", pill_proto::attach::DICTATION_SIGNATURE);
+        assert_eq!(withdrawn_said(&gone(&spoken, false)), "Not now.");
     }
 
     #[test]

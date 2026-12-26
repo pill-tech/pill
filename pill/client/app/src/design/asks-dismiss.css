@@ -38,23 +38,41 @@
 /* ---------- The question ---------- */
 .akd-veil{position:fixed;inset:0;background:color-mix(in srgb,var(--scrim,#0A0A09) 58%,transparent);transition:opacity .2s ease-out}
 .akd-veil:is([data-starting-style],[data-ending-style]){opacity:0}
-.akd{position:fixed;inset:var(--vv-top,0px) 0 var(--kb,0px) 0;box-sizing:border-box;width:min(480px,calc(100vw - 32px));height:fit-content;max-height:calc(var(--app-h,100dvh) - 32px);margin:auto;padding:0;overflow:auto;border:0;border-radius:16px;background:var(--panel);color:var(--text);box-shadow:0 2px 4px var(--shade),0 24px 48px -16px var(--shade)} /* taste-skill-ignore: a dialog over the page */
+.akd{position:fixed;inset:var(--vv-top,0px) 0 var(--kb,0px) 0;box-sizing:border-box;width:min(480px,calc(100vw - 32px));height:fit-content;max-height:calc(var(--app-h,100dvh) - 32px);margin:auto;padding:0;overflow:auto;border:0;border-radius:16px;background:var(--panel);--surf:var(--panel);--step:var(--control);color:var(--text);box-shadow:0 2px 4px var(--shade),0 24px 48px -16px var(--shade)} /* taste-skill-ignore: a dialog over the page */
 .akd::backdrop{background:transparent}
-.akd-in{display:grid;gap:12px;padding:20px}
+.akd-in{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;padding:20px}
 .akd-t{margin:0;font:var(--t-name);font-size:17px;line-height:24px;color:var(--text)}
 .akd-q{margin:0;color:var(--text-2)}
-.akd-f{display:grid;gap:6px;margin-top:4px}
-.akd-l{font:var(--t-ui);color:var(--text)}
-.akd-n{box-sizing:border-box;width:100%;min-height:56px;max-height:min(240px,calc(var(--app-h,100dvh) * .35));padding:8px 12px;border:0;border-radius:10px;background:var(--control);color:var(--text);font:var(--t-ui);line-height:20px;resize:vertical;field-sizing:content;overflow-y:auto;overscroll-behavior:contain;overflow-wrap:anywhere}
-.akd-n:focus-visible{outline:2px solid var(--text);outline-offset:1px}
-.akd-n:disabled{opacity:.6}
+.akd-f{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;margin-top:4px}
+.akd-l{justify-self:start;font:var(--t-ui);color:var(--text)}
+/* The note is one box, as every composer: its words, Attach and the mic inside it, on a tone of their own with no line
+   round them. The two buttons stay by the last line as the words grow. */
+.akd-r{--akd-h:56px;display:flex;align-items:flex-end;gap:4px;box-sizing:border-box;min-width:0;padding-inline-end:4px;border-radius:var(--u-r-window);background:var(--control);--step:var(--panel)}
+.akd-r[data-drag]{outline:2px dashed var(--text-2);outline-offset:2px}
+.akd-n{display:block;flex:1 1 auto;box-sizing:border-box;min-width:0;min-height:var(--akd-h);max-height:min(240px,calc(var(--app-h,100dvh) * .35));margin:0;padding:8px 4px 8px 14px;border:0;outline:0;background:transparent;color:var(--text);font:var(--t-ui);line-height:20px;resize:none;field-sizing:content;overflow-y:auto;overscroll-behavior:contain;overflow-wrap:anywhere}
+/* A finger's words are 16px (app.css): a line to match, two of them as it opens. */
+@media (pointer:coarse){.akd-r{--akd-h:64px}.akd-n{line-height:24px}}
+.akd-tl{display:flex;flex:none;align-items:center;margin-block-end:4px}
+.akd-tl .ib{width:32px;height:32px;margin:0;color:var(--text-2)}
+.akd-tl .ib:is(:hover,:focus-visible){color:var(--text)}
+/* Its chips: many scroll in a box of their own, so Keep ask and Dismiss ask stay in reach. */
+.bd .akd-f>.akd-ch{max-width:none;margin:2px 0 0}
+.bd .akd-f>.akd-ch>.akfu-l{max-height:min(188px,calc(var(--app-h,100dvh) * .28));overflow-y:auto;overscroll-behavior:contain}
+/* A name is cut only where the row ends (a phone's two to a row hold: asks-note-attach.css). */
+.bd .akd-f>.akd-ch>.akfu-l>.akfu-f{max-width:100%}
+/* One on its way up or failed holds two or three lines: room above and under them, a finger's chip too. */
+.bd .akd-f>.akd-ch>.akfu-l>.akfu-f:is([data-state="up"],[data-state="failed"]){padding-block:8px}
+.phn .akd-tl .ib,.akd-ph .akd-tl .ib{width:44px;height:44px;min-width:44px;min-height:44px}
+@media (pointer:coarse){.akd-tl .ib{width:44px;height:44px;min-width:44px;min-height:44px}}
 .akd-h{margin:0;color:var(--text-2);font-size:13px}
 .akd-er{margin:0;color:var(--fault)}
 .akd-b{display:flex;justify-content:flex-end;gap:8px;margin-top:4px}
 .akd-b>.btn{height:32px}
 /* A finger's target wherever the window is not a phone's sheet (a tablet): 44px tall, side by side as with a mouse. */
 @media (pointer:coarse){.akd-b>.btn{height:44px}}
-.akd-b>.btn:disabled{opacity:.5;cursor:default}
+/* Held back (a file going up, a recording), its words say why: read whole on a quiet tint of its colour, never faded,
+   nor ringed (`.btn.dng`'s line, which its solid fill hides). */
+.akd .akd-b>.btn.akd-go:disabled{opacity:1;box-shadow:none;background:color-mix(in srgb,var(--fault) 10%,var(--panel));color:var(--text-2);cursor:default}
 .akd-b>.akd-keep{background:var(--step);color:var(--text)}
 
 /* On a phone: a sheet from the foot, each button the sheet's width and 44px tall, "Keep ask" the lower. */
@@ -63,9 +81,20 @@
    slides it with the keys (shell/viewport.ts), which leaves a part already moving be. */
 .akd.akd-ph{inset:auto 0 var(--kb,0px) 0;width:100%;max-width:none;max-height:calc(var(--app-h,100dvh) - var(--_sheet-gap,56px));margin:0;border-radius:var(--_sheet-r,20px) var(--_sheet-r,20px) 0 0;padding-bottom:var(--u-safe-b,env(safe-area-inset-bottom,0px));box-shadow:var(--_sheet-edge,0 0 0 transparent),0 -8px 24px -12px var(--shade)} /* taste-skill-ignore: a sheet over the page */
 .akd.akd-ph::before{content:"";display:block;width:36px;height:4px;margin:8px auto 0;border-radius:2px;background:var(--_sheet-grab)}
-.akd.akd-ph .akd-in{padding:12px 16px 16px}
-.akd.akd-ph .akd-b{flex-direction:column-reverse;align-items:stretch}
+/* Keep ask and Dismiss ask stay at its foot, over the rest as it scrolls: with the keys up a note and its chips are more
+   than the sheet holds. A column, not a grid: a grid's item sticks only within its own row. The foot is theirs, the home
+   indicator's room with it. */
+.akd.akd-ph{padding-bottom:0;scroll-padding-bottom:calc(124px + var(--u-safe-b,env(safe-area-inset-bottom,0px)))}
+.akd.akd-ph .akd-in{display:flex;flex-direction:column;padding:12px 16px 0}
+.akd.akd-ph .akd-in>*{flex:none;min-width:0}
+.akd.akd-ph .akd-b{position:sticky;bottom:0;z-index:1;flex-direction:column-reverse;align-items:stretch;margin-top:-4px;padding:8px 0 calc(16px + var(--u-safe-b,env(safe-area-inset-bottom,0px)));background:var(--panel)}
 .akd.akd-ph .akd-b>.btn{width:100%;height:44px}
+/* A phone on its side with the keys up leaves about 190px (unified.css): the two on one row, so the note has room. */
+@media (max-height:500px) and (orientation:landscape){
+  .akd.akd-ph{scroll-padding-bottom:calc(64px + var(--u-safe-b,env(safe-area-inset-bottom,0px)))}
+  .akd.akd-ph .akd-b{flex-direction:row;padding-bottom:calc(8px + var(--u-safe-b,env(safe-area-inset-bottom,0px)))}
+  .akd.akd-ph .akd-b>.btn{flex:1 1 0;width:auto}
+}
 @media (max-width:640px){
   .akd{inset:auto 0 var(--kb,0px) 0;width:100%;max-width:none;max-height:calc(var(--app-h,100dvh) - var(--_sheet-gap,56px));margin:0;border-radius:var(--_sheet-r,20px) var(--_sheet-r,20px) 0 0;padding-bottom:var(--u-safe-b,env(safe-area-inset-bottom,0px))}
   .akd .akd-b{flex-direction:column-reverse;align-items:stretch}
@@ -73,6 +102,13 @@
 }
 
 /* ---------- A dismissed ask, read later ---------- */
+/* On a card, as far under what the ask says as its first part would be (`.alead+.pt`, asks-fixes.css). */
+.ask>.akd-wd{margin-top:12px}
 .akd-by{margin:0;font:var(--t-ui);color:var(--text)}
-.akd-nt{margin:0;color:var(--text-2);white-space:pre-wrap;overflow-wrap:anywhere;min-width:0}
+.akd-nt{margin:0;font:var(--t-read);color:var(--text);white-space:pre-wrap;overflow-wrap:anywhere;min-width:0}
 .akv-wd>.akd-by+*{margin-top:4px}
+/* What the note carried, under it: the dictated mark, then files and references, a chip each. */
+.bd .akd-blk>.me-dict{margin-block-start:6px;margin-inline-start:-8px}
+.bd .akd-blk>.me-dict:not(:hover,[data-open]){color:var(--text-2)}
+.bd .akd-blk>.akfu-sent{max-width:none;margin-top:8px}
+.bd .akd-blk>.akfu-sent+.akfu-sent{margin-top:4px}

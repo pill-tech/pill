@@ -288,7 +288,7 @@ fn the_records_sign_in_for_a_sealed_account_sets_off_no_routine_across_the_wall(
     check(&mut w, "the record's sealed sign-in raised", "ask.raised", seq, SEALED_KEY, &inside, &outside);
 
     // Withdrawn by the member: the same ask, the same wall.
-    let withdrawn = w.ok(w.member(), Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: ask.clone(), note: String::new() }));
+    let withdrawn = w.ok(w.member(), Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: ask.clone(), note: String::new() }));
     let seq = seq_of(&withdrawn, EventKind::AskWithdrawn, &ask);
     check(&mut w, "the record's sealed sign-in withdrawn", "ask.withdrawn", seq, SEALED_KEY, &inside, &outside);
 }
@@ -493,7 +493,7 @@ fn a_sign_in_naming_a_sealed_connection_fails_closed_once_it_is_gone() {
     let seq = if w.ask(&ask).state == AskState::Withdrawn {
         seq_of(&removed, EventKind::AskWithdrawn, &ask)
     } else {
-        let withdrawn = w.ok(w.member(), Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: ask.clone(), note: String::new() }));
+        let withdrawn = w.ok(w.member(), Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: ask.clone(), note: String::new() }));
         seq_of(&withdrawn, EventKind::AskWithdrawn, &ask)
     };
     check(&mut w, "a gone connection's sign-in withdrawn", "ask.withdrawn", seq, tool.as_str(), &[], &every);
@@ -761,7 +761,7 @@ fn seen_by(w: &mut World, who: Who, ask: &AskId, what: &str) -> bool {
     let hidden = |result: &Result<Applied, Rejected>| matches!(result, Err(Rejected::NotFound { row }) if row.kind == RowKind::Ask && row.id == ask.as_str());
     match who {
         Who::Straddler(thread) => {
-            let result = w.send(World::agent(thread), Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: ask.clone(), note: String::new() }));
+            let result = w.send(World::agent(thread), Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: ask.clone(), note: String::new() }));
             !hidden(&result)
         }
         Who::Routine(at) => {

@@ -2,7 +2,8 @@
 // decides: the picker reads only the rows this device has, so a rare pick may yet be refused (a helper of the owner's
 // assistant outside projects, a thread straddling two compartments, a task one of the assistant's conversations owes).
 // One of the assistant's conversations is offered to a Home thread (the owner's call: attaching it lets that thread read
-// it), named by whose it is: never to a project's thread, a routine's run or a contact's conversation. Across a sealed
+// it), named by whose it is: never to a project's thread, a routine's run or a contact's conversation, nor on an ask's
+// note, which grants no reading (`resolve_noted`), but to the owner's own assistant, which reads them. Across a sealed
 // compartment, nothing: a thread in one is offered that compartment's work alone, and an open thread none of any
 // sealed one.
 
@@ -34,11 +35,23 @@ export interface RefScope {
   where: (t: Row, projectName: ReadonlyMap<string, string>) => string;
 }
 
+/** The owner's own: his assistant thread, one following the Assistant's model, one tagged his. */
+const ownerTierOf = (t: Row, own: string | null): boolean =>
+  s(t.id) === own || s((t.assistant as Row | null | undefined)?.contact_tier) === "owner" || (t.follows_assistant !== undefined && t.follows_assistant !== null && !t.assistant);
+
+/**
+ * Whether the hub refuses thread `t` on the note of an ask `asker` raised (none: no thread did) as one of the
+ * assistant's conversations: always, but where the asker is the owner's own assistant.
+ */
+export function heldFromNote(t: Row | null | undefined, asker: Row | null | undefined, own: string | null, id?: string): boolean {
+  return isAssistantThread(t, own, id) && !(asker && ownerTierOf(asker, own));
+}
+
 /**
  * What a thread may be handed: `project` where a new thread is started (or the thread's own), `threadRow` the thread
- * written to, when there is one.
+ * written to, when there is one. `note`: on the note of an ask it raised, which lets it read nothing new.
  */
-export function refScope(target: { project?: string | null; threadRow?: Row | null }, rows: RefScopeRows): RefScope {
+export function refScope(target: { project?: string | null; threadRow?: Row | null; note?: boolean }, rows: RefScopeRows): RefScope {
   const sealed = new Set(rows.compartments.filter((c) => c.sealed === true).map((c) => s(c.id)));
   const compartmentOf = new Map(rows.projects.map((p) => [s(p.id), s(p.compartment)]));
   const threads = new Map((rows.threads ?? []).map((t) => [s(t.id), t]));
@@ -58,13 +71,12 @@ export function refScope(target: { project?: string | null; threadRow?: Row | nu
     return null;
   };
   const targetProject = target.project || s(target.threadRow?.project) || null;
-  // The owner's own: his assistant thread, one following the Assistant's model, one tagged his.
-  const ownerTier = (t: Row): boolean =>
-    s(t.id) === own || s((t.assistant as Row | null | undefined)?.contact_tier) === "owner" || (t.follows_assistant !== undefined && t.follows_assistant !== null && !t.assistant);
+  const ownerTier = (t: Row): boolean => ownerTierOf(t, own);
   // A receiver the hub never lets carry one of the assistant's conversations: a routine's run, a contact's conversation.
   const receiver = target.threadRow ?? null;
   const noAssistant =
-    !!receiver && (s((receiver.origin as Row | null | undefined)?.kind) === "routine" || (isAssistantThread(receiver, own) && !ownerTier(receiver)));
+    (!!target.note && !(receiver && ownerTier(receiver))) ||
+    (!!receiver && (s((receiver.origin as Row | null | undefined)?.kind) === "routine" || (isAssistantThread(receiver, own) && !ownerTier(receiver))));
   const targetSealed = target.threadRow ? sealedOfThread(target.threadRow) : sealedOfProject(targetProject);
   const fits = (c: string | null) => (targetSealed ? c === targetSealed : c === null);
   const inProject = !!targetProject;

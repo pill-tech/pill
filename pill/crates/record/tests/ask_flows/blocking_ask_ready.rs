@@ -297,7 +297,7 @@ fn claim(w: &mut World, by: &ThreadId, item: &ItemId) {
 }
 
 fn withdraw(w: &mut World, by: &ThreadId, ask: &AskId) {
-    w.ok(World::agent(by), Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: ask.clone(), note: "No longer needed.".into() }));
+    w.ok(World::agent(by), Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: ask.clone(), note: "No longer needed.".into() }));
     assert_eq!(w.ask(ask).state, AskState::Withdrawn, "the premise: withdrawn");
 }
 

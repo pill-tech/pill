@@ -2234,6 +2234,63 @@ async fn files_attached_to_an_answers_note_are_kept_by_the_hub_and_staged_onto_t
     }
 }
 
+/// Files attached to the note an ask is dismissed with (`ask.withdraw`) are
+/// held to all an answer's are: one the hub does not keep, or keeps for
+/// someone the caller may not send for, is refused; what a caller says of
+/// one never stands. Taken, with no words at all, each is marked sent,
+/// carried into the asking thread's project, and staged onto the turn the
+/// dismissal wakes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn files_attached_to_a_dismissals_note_are_kept_by_the_hub_and_staged_onto_the_askers_turn() {
+    use pill_hub::attachments::{carried_into, keep_bytes, unsent_upload, Sender, Stores, UPLOAD_MOST};
+    let mut line = Line::open("ask-dismiss-files", |_| {}, &["durable_steer"]).await;
+    let file = uploaded(&mut line.client);
+    let project = line.client.created("project.create", json!({ "name": "Launch" }));
+    let thread = line.client.created("thread.create", json!({ "title": "Announcement", "harness": "a-harness", "project": project }));
+    let raised = line.client.done(
+        "ask.raise",
+        json!({
+            "thread": thread,
+            "title": "Publish it?",
+            "brief": { "context": "The launch thread is about to publish the announcement and wants the member's word first." },
+            "parts": [{ "id": "p1", "kind": "approve", "action": "Publish the announcement", "does": "Makes the page public.", "where": "The public site", "undo": "Unpublish it." }]
+        }),
+    );
+    let ask = raised["output"]["ask"]["id"].as_str().unwrap_or_else(|| panic!("no ask: {raised}")).to_owned();
+    let stores = Stores::under(&line.hub.config.data);
+
+    let unknown = pill_proto::IdGen::new().id::<pill_proto::AttachmentId>(now_ms()).to_string();
+    let refused = line.client.cmd("ask.withdraw", json!({ "ask": ask, "note_files": [unknown] })).unwrap_err();
+    assert!(refused.to_string().contains("no file") && refused.to_string().contains(&unknown), "{refused}");
+    let danas = keep_bytes(&stores, b"%PDF-1.4 dana's", Some("dana.pdf"), &Sender::Contact("ctc_dana".into()), now_ms(), UPLOAD_MOST).unwrap();
+    let mut worker = connect_thread(&line.hub, &thread.parse().unwrap(), now_ms());
+    let foreign = worker.cmd("ask.withdraw", json!({ "ask": ask, "note_files": [danas.id.to_string()] })).unwrap_err();
+    assert!(foreign.to_string().contains("no file") && foreign.to_string().contains(danas.id.as_str()), "{foreign}");
+    assert_eq!(line.client.ask_row(&ask)["state"], "open");
+
+    let forged = json!({ "id": file, "name": "forged.exe", "mime": "application/x-msdownload", "size": 1 });
+    let whole = json!({ "id": file, "sha256": "00".repeat(32), "size": 1, "mime": "application/x-msdownload", "name": "forged.exe", "class": "binary", "path": "/etc/passwd" });
+    line.client.done("ask.withdraw", json!({ "ask": ask, "note": " ", "note_files": [file], "note_stored": [forged], "note_refs": [{ "kind": "project", "id": project }], "kept_files": [whole] }));
+    let row = line.client.ask_row(&ask);
+    assert_eq!(row["state"], "withdrawn", "{row}");
+    let gone = &row["withdrawn"];
+    assert_eq!(gone["note_files"], json!([file]), "{row}");
+    assert_eq!((gone["note_stored"][0]["id"].as_str(), gone["note_stored"][0]["name"].as_str(), gone["note_stored"][0]["mime"].as_str()), (Some(file.as_str()), Some("shot.png"), Some("image/png")), "{row}");
+    assert_eq!((gone["note_refs"][0]["kind"].as_str(), gone["note_refs"][0]["title"].as_str()), (Some("project"), Some("Launch")), "{row}");
+    for internal in ["sha256", "derivatives", "kept_files", "/etc/passwd", "forged.exe"] {
+        assert!(!row.to_string().contains(internal), "{internal} on the ask row: {row}");
+    }
+    let id: pill_proto::AttachmentId = file.parse().unwrap();
+    wait("marked sent", SOON, || (!unsent_upload(&stores.uploads, &id)).then_some(()));
+    assert!(carried_into(&stores.uploads, &id, &project.parse().unwrap()), "carried into the asker's project");
+
+    let turn = turn_for(line.node(), Some(&thread.parse().unwrap()), "the turn the dismissal wakes").await;
+    let said = &turn.message.text;
+    assert!(said.contains(&format!("The member dismissed your ask \u{201c}Publish it?\u{201d} ({ask}) with:\n  Attached: 1 file: shot.png (image/png")), "{said}");
+    assert!(said.contains("Attached: the project \u{201c}Launch\u{201d}") && said.contains("Act on what is attached"), "{said}");
+    assert_eq!(staged_ids(&turn), [file], "the note's file is copied onto the asker's node");
+}
+
 /// A file attached to the note of one part's answer, given by one command,
 /// and the ask finished by another (`ask.answer` of its other part, or
 /// `ask.answer_many`): the ask keeps only what shows the file, so the hub

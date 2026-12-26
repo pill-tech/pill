@@ -529,7 +529,7 @@ fn queued_texts(w: &World, thread: &ThreadId) -> Vec<String> {
 }
 
 fn withdraw(ask: &AskId, note: &str) -> Command {
-    Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: ask.clone(), note: note.into() })
+    Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: ask.clone(), note: note.into() })
 }
 
 /// P2-1: one park on both a time and an ask's answer, the ask withdrawn,

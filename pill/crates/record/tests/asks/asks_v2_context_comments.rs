@@ -194,7 +194,7 @@ fn an_ask_raised_before_context_was_needed_still_answers_withdraws_and_replays()
     w.ok(w.member(), answer(&first, "p1", AnswerValue::Yes, "Only for this order."));
     assert_eq!(w.ask(&first).state, AskState::Answered);
     assert_eq!(w.ask(&first).parts[0].answer.as_ref().unwrap().note, "Only for this order.");
-    w.ok(agent.clone(), Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: second.clone(), note: "No longer needed.".into() }));
+    w.ok(agent.clone(), Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: second.clone(), note: "No longer needed.".into() }));
     assert_eq!(w.ask(&second).state, AskState::Withdrawn);
     // And an ask with no brief reads from its JSON as it always did.
     let legacy: Ask = serde_json::from_value(serde_json::to_value(w.ask(&first)).unwrap()).unwrap();

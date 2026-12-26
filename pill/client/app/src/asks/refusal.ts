@@ -51,16 +51,33 @@ export const ALREADY_WITHDRAWN = "This ask was already withdrawn.";
 /** Said under the note when a dismissal did not reach the hub: the window stays, the note kept. */
 export const NOT_DISMISSED = "The ask was not dismissed. Check the connection and try again.";
 
+/** Said when the hub no longer keeps a file on a dismissal's note: the note is kept, the file still on it. */
+export const DISMISS_FILE_GONE = "The ask was not dismissed. One of the files is no longer available: remove it, or upload it again.";
+/** Said when the thread that asked may not open a reference on a dismissal's note, or it is gone. */
+export const DISMISS_REF_REFUSED = "The ask was not dismissed. The thread that asked can't open one of the references: remove it and try again.";
+/** Said when a dismissal's note carries files and the hub keeps none. */
+export const DISMISS_NO_FILES = "The ask was not dismissed. This hub can't take files.";
+
+/** A row the record refused as not there, by its id: `thread thr_… does not exist`. */
+const NOT_THERE = /\b([a-z]{2,8}_[0-9A-HJKMNP-TV-Z]{26}) does not exist/;
+
 /**
  * Why a dismissal (`ask.withdraw`) was not taken: the ask had already ended, and how (`closed`: the window closes and
- * a toast says which), or it was not sent (the window stays). The record refuses an ask that is not open with "the ask
- * is answered" or "the ask is withdrawn"; never its words on screen.
+ * a toast says which), what its note carries was refused, or it was not sent. The record refuses an ask that is not open
+ * with "the ask is answered" or "the ask is withdrawn", a file as one it does not keep, and a reference as not there;
+ * never its words on screen. `sent`: the ask dismissed, and whether its note carries references: a row not there is one
+ * of them only then, and never the ask itself.
  */
-export function dismissRefusal(reason: string): { closed: boolean; words: string } {
+export function dismissRefusal(reason: string, sent: { ask?: string; refs?: boolean } = {}): { closed: boolean; words: string } {
   // The conflict alone: another refusal that names a withdrawal (who may withdraw an ask) is not one of these.
   const ended = /the ask is (answered|withdrawn)/i.exec(reason);
   if (ended?.[1]?.toLowerCase() === "answered") return { closed: true, words: ALREADY_ANSWERED };
   if (ended) return { closed: true, words: ALREADY_WITHDRAWN };
+  const r = reason.toLowerCase();
+  if (r.includes("keeps no files")) return { closed: false, words: DISMISS_NO_FILES };
+  if (r.includes("no file") && (r.includes("is kept") || r.includes("attachment.upload"))) return { closed: false, words: DISMISS_FILE_GONE };
+  const gone = NOT_THERE.exec(reason)?.[1];
+  if (sent.refs && ((gone && gone !== sent.ask) || r.includes("not a reference of its own"))) return { closed: false, words: DISMISS_REF_REFUSED };
   return { closed: false, words: NOT_DISMISSED };
 }
 

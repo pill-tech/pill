@@ -2813,7 +2813,10 @@ fn rows_told<T: ctx::Stored>(ctx: &Ctx, project: &ProjectId, cond: &str, mut tel
 fn ask_told(ask: &Ask) -> R<Told> {
     let brief = &ask.brief;
     let more = !(ask.blocks.is_empty() && ask.merged.is_empty() && ask.attachments.is_empty() && ask.updates.is_empty() && brief.figures.is_empty() && brief.plan.is_empty() && brief.not_measured.is_empty());
-    if more || !ask.retention_sources.is_empty() {
+    // What came with a dismissal's note is no line's to say, as an answer's
+    // is not.
+    let dismissed_with = ask.withdrawn.as_ref().is_some_and(|w| w.note_attached());
+    if more || dismissed_with || !ask.retention_sources.is_empty() {
         return Ok(Told::Withheld);
     }
     let mut parts = Vec::new();
@@ -3583,5 +3586,24 @@ mod tests {
         let mut bound = ask(json!([choice]));
         bound.retention_sources = vec![RetentionSource { integration_id: "crm".into(), profile_id: None, at: 1 }];
         assert!(matches!(ask_told(&bound).unwrap(), Told::Withheld));
+        // Dismissed with words alone, they are told; with a file or a
+        // reference on the note, words or none, it is its tool's.
+        let dismissed = |more: serde_json::Value| -> Ask {
+            let mut row = ask(json!([{ "id": "p1", "spec": { "kind": "text", "question": "Which one?" } }]));
+            let mut gone = json!({ "by": { "kind": "hub" }, "at": 1, "note": "Not now", "explicit": true });
+            gone.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            row.state = AskState::Withdrawn;
+            row.withdrawn = Some(serde_json::from_value(gone).unwrap());
+            row
+        };
+        let Told::Whole(told) = ask_told(&dismissed(json!({}))).unwrap() else { panic!("a dismissal in words is told") };
+        assert_eq!(told["withdrawn"], json!({ "note": "Not now" }));
+        for with in [
+            json!({ "note_files": ["att_01M97EWDP5QCEZDEZM20FGYDE0"] }),
+            json!({ "note": "", "note_files": ["att_01M97EWDP5QCEZDEZM20FGYDE0"] }),
+            json!({ "note": "", "note_refs": [{ "kind": "project", "id": "prj_01M97EWDP5QCEZDEZM20FGYDE0", "title": "Launch", "read_with": [] }] }),
+        ] {
+            assert!(matches!(ask_told(&dismissed(with.clone())).unwrap(), Told::Withheld), "{with}");
+        }
     }
 }

@@ -578,6 +578,10 @@ fn a_wake_or_wait_on_an_ask_answered_already_fires_at_once() {
     w.ok(
         w.member(),
         Command::AskWithdraw(AskWithdraw {
+            note_files: Vec::new(),
+            note_stored: Vec::new(),
+            note_refs: Vec::new(),
+            kept_files: Vec::new(),
             retention_sources: Default::default(),
             ask: gone.clone(),
             note: String::new(),
@@ -647,6 +651,10 @@ fn item_wait_checks_the_ask_and_fires_on_one_answered_already() {
     w.ok(
         w.member(),
         Command::AskWithdraw(AskWithdraw {
+            note_files: Vec::new(),
+            note_stored: Vec::new(),
+            note_refs: Vec::new(),
+            kept_files: Vec::new(),
             retention_sources: Default::default(),
             ask: gone.clone(),
             note: String::new(),
@@ -767,6 +775,10 @@ fn item_park_checks_the_ask_and_a_refusal_leaves_the_item_as_it_was() {
     w.ok(
         w.member(),
         Command::AskWithdraw(AskWithdraw {
+            note_files: Vec::new(),
+            note_stored: Vec::new(),
+            note_refs: Vec::new(),
+            kept_files: Vec::new(),
             retention_sources: Default::default(),
             ask: gone.clone(),
             note: String::new(),
@@ -1079,7 +1091,7 @@ fn three(w: &mut World, thread: Option<&ThreadId>, item: Option<&ItemId>) -> Thr
     let one = |w: &mut World| -> AskId { made(&w.ok(w.member(), raise_about(thread, item, vec![text_part("p1", true)]))) };
     let (open, answered, withdrawn) = (one(w), one(w), one(w));
     w.ok(w.member(), answer(&answered, "p1"));
-    w.ok(w.member(), Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: withdrawn.clone(), note: String::new() }));
+    w.ok(w.member(), Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: withdrawn.clone(), note: String::new() }));
     Three { open, answered, withdrawn }
 }
 

@@ -1288,7 +1288,7 @@ fn a_withdrawn_ask_names_the_rule_that_answers_it() {
             replaces: Vec::new(),
         }),
     ));
-    w.ok(World::agent(&keeper), Command::AskWithdraw(AskWithdraw { ask: back.id.clone(), note: "Found it".into(), retention_sources: Vec::new() }));
+    w.ok(World::agent(&keeper), Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), ask: back.id.clone(), note: "Found it".into(), retention_sources: Vec::new() }));
     let kept = w.ask(&ruled.id).withdrawn.expect("the rule answers it");
     assert_eq!(kept.rule.as_ref(), Some(&rule), "the premise: {kept:?}");
 
@@ -2358,7 +2358,7 @@ fn a_hold_ends_with_its_ask_and_never_binds_the_members_direct_word() {
     w.ok(World::agent(&agent), verify_of(&p, "decisions"));
 
     let ask = proposed(&mut w, "Another way.");
-    w.ok(World::agent(&agent), Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: ask.id.clone(), note: "No longer needed.".into() }));
+    w.ok(World::agent(&agent), Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: ask.id.clone(), note: "No longer needed.".into() }));
     w.ok(World::agent(&agent), verify_of(&p, "decisions"));
 
     proposed(&mut w, "A third way.");

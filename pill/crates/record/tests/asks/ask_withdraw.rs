@@ -37,6 +37,10 @@ fn raised_by(w: &mut World, asker: &ThreadId) -> AskId {
 
 fn withdraw(ask: &AskId) -> Command {
     Command::AskWithdraw(AskWithdraw {
+        note_files: Vec::new(),
+        note_stored: Vec::new(),
+        note_refs: Vec::new(),
+        kept_files: Vec::new(),
         retention_sources: Default::default(),
         ask: ask.clone(),
         note: "No longer needed.".into(),
@@ -682,7 +686,7 @@ fn an_ask_about_another_projects_item_is_withdrawn_by_the_askers_hive() {
 const NOTE: &str = "Ship it Monday instead.";
 
 fn dismiss(ask: &AskId, note: &str) -> Command {
-    Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: ask.clone(), note: note.into() })
+    Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: ask.clone(), note: note.into() })
 }
 
 /// What reached `thread` in `events` as a wake: each message queued for it

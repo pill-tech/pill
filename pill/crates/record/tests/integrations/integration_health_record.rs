@@ -536,7 +536,7 @@ fn a_sealed_projects_thread_signs_in_its_own_profile_and_is_told_no_ask_id_acros
     let to_member = w.refused(w.member(), raise("Again", None, vec![connect_part(Some(&home), None)]));
     assert!(to_member.to_string().contains(members.as_str()), "{to_member}");
     // Withdrawn, the sealed thread's own sign-in goes ahead.
-    w.ok(w.member(), Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: members, note: String::new() }));
+    w.ok(w.member(), Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: members, note: String::new() }));
     w.send(World::agent(&sealed), raise("Uber again", Some(&sealed), vec![connect_part(Some(&home), None)])).expect("its own profile's sign-in");
 }
 

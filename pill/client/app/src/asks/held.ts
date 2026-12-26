@@ -7,6 +7,7 @@
 // Files uploaded for a `file` part are held here too, by the ids the hub gave them (never their bytes), so stepping
 // away from the ask and back never loses or uploads them again; a picture's preview is a `blob:` address of this page,
 // let go of (revoked) the moment nothing holds it any more.
+// The note an ask is dismissed with is held here too (`dismissNote.ts`), under keys that are no part's id.
 
 import { createSignal } from "solid-js";
 import type { Row } from "@pill/sync";

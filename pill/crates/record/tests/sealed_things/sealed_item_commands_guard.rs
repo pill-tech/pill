@@ -2417,6 +2417,6 @@ fn the_member_and_the_hub_name_a_sealed_sign_in_kept_from_open_work() {
     }
 
     // The record's sign-in for an open key: open work's.
-    w.ok(World::agent(&assistant), Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: open_sign_in.clone(), note: String::new() }));
+    w.ok(World::agent(&assistant), Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: open_sign_in.clone(), note: String::new() }));
     assert_eq!(w.ask(&open_sign_in).state, AskState::Withdrawn, "the owner's assistant withdraws the open sign-in");
 }

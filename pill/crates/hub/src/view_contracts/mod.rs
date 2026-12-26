@@ -2123,7 +2123,7 @@ const EXPIRED_NOTE: &str = "It waited past its time: nothing was changed.";
 /// write failed) is not settled: it may still be open.
 async fn ask_withdrawn(record: &Record, ask: &str, note: &str) -> bool {
     let Ok(id) = ask.parse::<pill_proto::AskId>() else { return true };
-    let withdraw = pill_proto::command::AskWithdraw { retention_sources: Default::default(), ask: id, note: note.to_owned() };
+    let withdraw = pill_proto::command::AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: id, note: note.to_owned() };
     let said = record.hub(format!("view-contract-ask-withdraw:{ask}"), pill_proto::Command::AskWithdraw(withdraw)).await;
     withdrawal_settled(&said)
 }

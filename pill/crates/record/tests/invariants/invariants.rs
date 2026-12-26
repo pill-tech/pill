@@ -2252,6 +2252,10 @@ impl Lab {
             Op::Withdraw { ask } => plain(
                 member,
                 Command::AskWithdraw(AskWithdraw {
+                    note_files: Vec::new(),
+                    note_stored: Vec::new(),
+                    note_refs: Vec::new(),
+                    kept_files: Vec::new(),
                     retention_sources: Default::default(),
                     ask: pick(&self.asks, ask)?,
                     note: "No longer needed.".into(),

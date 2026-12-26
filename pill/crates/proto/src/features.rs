@@ -243,6 +243,10 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // said here; the app sends it, and a thread's tool names it, only where
     // this is said (`ui_prefs::APPEARANCE_FEATURE`).
     hidden("appearance_customization", "Appearance, typography & custom theme settings synced across devices"),
+    // The hub takes them whatever is said here (`ask.withdraw`'s
+    // `note_files`, `note_refs`); one from before drops them unsaid, so the
+    // app offers no way to attach one where this is unsaid.
+    redpill("ask_dismiss_attachments", "Files and references on the note an ask is dismissed with"),
 ];
 
 /// The features a hub says, and what it was told that names none.

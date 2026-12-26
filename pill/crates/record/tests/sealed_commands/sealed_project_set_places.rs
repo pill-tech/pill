@@ -249,7 +249,7 @@ fn raised(applied: &Applied, what: &str) -> AskId {
 }
 
 fn withdraw(ask: &AskId) -> Command {
-    Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: ask.clone(), note: "No longer needed.".into() })
+    Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: ask.clone(), note: "No longer needed.".into() })
 }
 
 // ------------------------------------------------- 1. open Hive, own project

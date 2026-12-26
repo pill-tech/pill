@@ -240,7 +240,7 @@ fn a_sign_in_naming_a_removed_connection_is_read_by_no_thread() {
     }
     for ask in [&theirs, &members] {
         if w.ask(ask).state == AskState::Open {
-            w.ok(w.member(), Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: ask.clone(), note: String::new() }));
+            w.ok(w.member(), Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: ask.clone(), note: String::new() }));
         }
         assert_eq!(w.ask(ask).state, AskState::Withdrawn, "the member settles it");
     }
@@ -279,7 +279,7 @@ fn a_settings_gone_account_is_still_read() {
 /// A Hive thread `hive` naming `ask` in `ask.withdraw` is refused word for
 /// word as for a ghost, and nothing changes.
 fn hive_held_from(w: &mut World, hive: &ThreadId, ask: &AskId, what: &str) {
-    let withdraw = |ask: &AskId| Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: ask.clone(), note: "No longer needed.".into() });
+    let withdraw = |ask: &AskId| Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: ask.clone(), note: "No longer needed.".into() });
     let before = w.store.revision();
     let kept = w.refused(World::agent(hive), withdraw(ask));
     let gone = w.refused(World::agent(hive), withdraw(&ghost()));
@@ -325,7 +325,7 @@ fn a_hive_held_sign_in_goes_to_the_member(what: &str, setup: impl FnOnce(&mut Wo
     let member = w.member();
     let followed: ThreadId = made(&w.ok(member, starting(&ask)));
     assert_eq!(thread_row(&w, &followed).ask.as_ref(), Some(&ask), "{what}: the member reads it");
-    w.ok(w.member(), Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: ask.clone(), note: String::new() }));
+    w.ok(w.member(), Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: ask.clone(), note: String::new() }));
     assert_eq!(w.ask(&ask).state, AskState::Withdrawn, "{what}: the member settles it");
 }
 

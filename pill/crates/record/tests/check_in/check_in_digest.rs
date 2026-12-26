@@ -888,7 +888,7 @@ fn an_item_an_agent_left_on_the_owner_with_no_ask_is_named_until_the_owner_is_as
     assert!(unasked(&w, &project).is_empty());
 
     // That ask withdrawn, nothing tells the owner again: named again.
-    w.ok(World::agent(&hive), Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: to_owner.clone(), note: String::new() }));
+    w.ok(World::agent(&hive), Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: to_owner.clone(), note: String::new() }));
     assert_eq!(unasked(&w, &project), [sign]);
 }
 

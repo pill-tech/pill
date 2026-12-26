@@ -1244,7 +1244,7 @@ impl ElicitApp {
     fn withdraw(&mut self, e: usize, why: &str, reply: &mut ElicitReply) {
         let ask = self.calls[e].ask.clone();
         let note = if why == "mcp-elicit" { "The server stopped waiting for an answer." } else { "its turn ended before it was answered" };
-        match self.rec.hub_as(format!("ask-withdrawn:{ask}:{why}"), Command::AskWithdraw(AskWithdraw { ask, note: note.into(), retention_sources: Vec::new() })) {
+        match self.rec.hub_as(format!("ask-withdrawn:{ask}:{why}"), Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), ask, note: note.into(), retention_sources: Vec::new() })) {
             Ok(applied) => {
                 reply.output = Some(if applied.replayed { "replayed".to_owned() } else { kind_of(&applied.output) });
                 self.reached.push(if why == "mcp-elicit" { "unanswered-withdrawn" } else { "restart-swept" });

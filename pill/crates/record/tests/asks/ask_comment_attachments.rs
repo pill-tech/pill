@@ -706,3 +706,200 @@ fn a_harness_ask_answered_with_attachments_alone_tells_the_thread() {
     w.ok(w.member(), answer(&plain, "p1", AnswerValue::Yes, "", Noted::default()));
     assert_eq!(self::told(&w, &asker).iter().map(|m| m.text.clone()).collect::<Vec<_>>(), before.iter().map(|m| m.text.clone()).collect::<Vec<_>>());
 }
+
+// ---------------------------------------------------- a dismissal's note
+
+/// A dismissal (`ask.withdraw`) with a note, carrying what the hub hands on.
+fn dismiss(ask: &AskId, note: &str, noted: Noted) -> Command {
+    Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: ask.clone(), note: note.into(), kept_files: noted.kept, note_files: noted.files, note_stored: noted.stored, note_refs: noted.refs })
+}
+
+/// What a dismissal always ends with, as it is told.
+fn acts_on(what: &str) -> String {
+    format!("\n  Dismissing is not an answer; do not treat it as approval. Act on {what}, or raise a new ask if you still need a decision.")
+}
+
+/// Files and references on a dismissal's note are kept on the withdrawal as
+/// an answer keeps them, and each thread that asked is told them under the
+/// note and handed the files whole.
+#[test]
+fn a_dismissals_files_and_references_are_kept_and_handed_to_the_asker() {
+    let mut w = World::new();
+    let launch = w.project("Launch");
+    let asker = running(&mut w, Some(&launch), "Announcement");
+    let research = w.thread(Some(&launch), "Competitor research");
+    let ask: AskId = made(&w.ok(World::agent(&asker), Command::AskRaise(ask_for(&asker, "Publish it?", vec![part("p1", PartKind::Approve)]))));
+    let shot = kept("hero-crop.png", "image/png", 48_000);
+    let brief = kept("brand-brief.pdf", "application/pdf", 1_200_000);
+    let noted = Noted::files(&[&shot, &brief]).and_refs(vec![reference(RefKind::Thread, &research), reference(RefKind::Project, &launch)]);
+    w.ok(w.member(), dismiss(&ask, "  Use this crop.\nThen ask again.  ", noted));
+
+    let row = w.ask(&ask);
+    assert_eq!(row.state, AskState::Withdrawn);
+    let gone = row.withdrawn.clone().unwrap();
+    assert!(gone.explicit && gone.note_attached());
+    assert_eq!(gone.note, "Use this crop.\nThen ask again.");
+    assert_eq!(gone.note_files, vec![shot.id.clone(), brief.id.clone()]);
+    assert_eq!(gone.note_stored, vec![StoredFile::from(&shot), StoredFile::from(&brief)]);
+    assert_eq!(gone.note_refs.iter().map(|r| (r.kind.as_str(), r.title.as_str())).collect::<Vec<_>>(), vec![("discussion", "Competitor research"), ("project", "Launch")]);
+    let text = serde_json::to_string(&row).unwrap();
+    assert!(!text.contains(&shot.path) && !text.contains(&shot.sha256), "never on the ask row: {text}");
+
+    let told = told(&w, &asker);
+    assert_eq!(told.len(), 1, "{told:?}");
+    let said = &told[0].text;
+    let start = format!("The member dismissed your ask \u{201c}Publish it?\u{201d} ({ask}) with a note:\n  Use this crop.\n  Then ask again.\n  Attached to the note: 2 files: hero-crop.png (image/png, 47 KB), brand-brief.pdf (application/pdf, 1.1 MB)\n  Attached to the note: the discussion \u{201c}Competitor research\u{201d} ({research})");
+    assert!(said.contains(&start), "{said}");
+    assert!(said.contains("read it with `recall_read` or `threads_index`"), "{said}");
+    assert!(said.contains(&format!("\n  Attached to the note: the project \u{201c}Launch\u{201d} ({launch})")), "{said}");
+    assert!(said.contains(&format!("\n  The files uploaded come with this message.{}", acts_on("the note above"))), "{said}");
+    assert_eq!(told[0].attachments, vec![shot, brief]);
+}
+
+/// Attachments alone are a note: the thread that asked is woken with them,
+/// files or references alike. With nothing at all it is not.
+#[test]
+fn a_dismissal_with_attachments_alone_wakes_the_asker() {
+    let mut w = World::new();
+    let launch = w.project("Launch");
+    let mock = kept("mock.png", "image/png", 2_000);
+    for (noted, said) in [
+        (Noted::files(&[&mock]), "Attached: 1 file: mock.png (image/png, 2 KB)\n  The files uploaded come with this message.".to_owned()),
+        (Noted::refs(vec![reference(RefKind::Project, &launch)]), format!("Attached: the project \u{201c}Launch\u{201d} ({launch})")),
+    ] {
+        let asker = w.thread(Some(&launch), "Headline");
+        let ask: AskId = made(&w.ok(World::agent(&asker), Command::AskRaise(ask_for(&asker, "The headline", vec![part("p1", PartKind::Text)]))));
+        let handed = noted.kept.clone();
+        let done = w.ok(w.member(), dismiss(&ask, " \n ", noted));
+        assert_eq!(done.events.iter().filter(|e| e.kind == EventKind::ThreadMessageQueued && e.row.id == asker.as_str()).count(), 1, "woken once");
+        assert!(w.ask(&ask).withdrawn.unwrap().note.is_empty());
+        let told = told(&w, &asker);
+        assert_eq!(told.len(), 1);
+        let text = &told[0].text;
+        assert!(text.contains(&format!("The member dismissed your ask \u{201c}The headline\u{201d} ({ask}) with:\n  {said}")), "{text}");
+        assert!(text.contains(&acts_on("what is attached")) && !text.contains("with a note"), "{text}");
+        assert_eq!(told[0].attachments, handed);
+    }
+    let quiet = w.thread(Some(&launch), "Quiet");
+    let ask: AskId = made(&w.ok(World::agent(&quiet), Command::AskRaise(ask_for(&quiet, "The headline", vec![part("p1", PartKind::Text)]))));
+    w.ok(w.member(), dismiss(&ask, "", Noted::default()));
+    assert!(told(&w, &quiet).is_empty());
+    let row = serde_json::to_value(w.ask(&ask)).unwrap();
+    for field in ["note_files", "note_stored", "note_refs"] {
+        assert!(row["withdrawn"].get(field).is_none(), "{field} is never written empty: {row}");
+    }
+}
+
+/// A dismissal names only what an answer's note may: files the hub filled
+/// in, each once, and references the asker may see. Refused, the ask stays
+/// open and nobody is told.
+#[test]
+fn a_dismissals_attachments_are_checked_as_an_answers_are() {
+    let mut w = World::new();
+    let open = w.project("Open work");
+    let client = w.project("Client A");
+    let sealed: CompartmentId = made(&w.ok(w.member(), command("compartment.create", json!({ "name": "A", "sealed": true }))));
+    w.ok(w.member(), command("project.set_compartment", json!({ "project": client, "compartment": sealed })));
+    let secret = w.thread(Some(&client), "Client A's pricing");
+    let asker = w.thread(Some(&open), "Announcement");
+    let ask: AskId = made(&w.ok(World::agent(&asker), Command::AskRaise(ask_for(&asker, "Publish it?", vec![part("p1", PartKind::Approve)]))));
+    let a = kept("a.png", "image/png", 1_000);
+    let b = kept("b.png", "image/png", 2_000);
+
+    let bare = Noted { files: vec![a.id.clone()], ..Noted::default() };
+    assert!(w.refused(w.member(), dismiss(&ask, "No.", bare)).to_string().contains("attachment.upload"));
+    let more = Noted { files: vec![a.id.clone()], stored: vec![StoredFile::from(&a), StoredFile::from(&b)], kept: vec![a.clone(), b.clone()], refs: Vec::new() };
+    assert!(w.refused(w.member(), dismiss(&ask, "No.", more)).to_string().contains("never sent as `note_stored`"));
+    let forged = Noted { kept: Vec::new(), ..Noted::files(&[&a]) };
+    assert!(w.refused(w.member(), dismiss(&ask, "No.", forged)).to_string().contains(a.id.as_str()));
+    assert!(w.refused(w.member(), dismiss(&ask, "No.", Noted::files(&[&a, &a]))).to_string().contains("attached to the note twice"));
+    let many: Vec<AttachmentMeta> = (0..=pill_proto::ask::FILE_PART_MOST).map(|i| kept(&format!("{i}.png"), "image/png", 10)).collect();
+    let many: Vec<&AttachmentMeta> = many.iter().collect();
+    assert!(w.refused(w.member(), dismiss(&ask, "", Noted::files(&many))).to_string().contains("at most"));
+
+    let ghost = w.refused(w.member(), dismiss(&ask, "", Noted::refs(vec![reference(RefKind::Thread, "thr_01JD0000000000000000000000")])));
+    let walled = w.refused(w.member(), dismiss(&ask, "", Noted::refs(vec![reference(RefKind::Thread, &secret)])));
+    assert!(matches!(ghost, Rejected::NotFound { .. }) && matches!(walled, Rejected::NotFound { .. }), "{walled:?}");
+    assert!(!walled.to_string().contains("pricing"), "{walled}");
+    assert!(w.refused(w.member(), dismiss(&ask, "", Noted::refs(vec![reference(RefKind::Thread, &asker)]))).to_string().contains("not a reference of its own"));
+    assert_eq!(w.ask(&ask).state, AskState::Open);
+    assert!(told(&w, &asker).is_empty(), "nothing told of a refused dismissal");
+}
+
+/// The owner's assistant dismissing for the owner is held to what it reads
+/// itself, as its answer is; what it reads goes, and wakes the asker.
+#[test]
+fn the_owners_assistant_carries_on_a_dismissal_only_what_it_reads() {
+    let mut w = World::new();
+    let owners = owners_assistant(&mut w);
+    let launch = w.project("Launch");
+    let asker = w.thread(Some(&launch), "Announcement");
+    let ask: AskId = made(&w.ok(World::agent(&asker), Command::AskRaise(ask_for(&asker, "Publish it?", vec![part("p1", PartKind::Approve)]))));
+    w.ok(hive_of(&w, &ask), Command::AskEscalate(AskEscalate { retention_sources: Default::default(), ask: ask.clone(), to: None, note: "The owner's to say.".into() }));
+    w.ok(w.member(), Command::BoardGrantSet(BoardGrantSet { project: launch.clone(), principal: GrantPrincipal::Threads, pattern: "ops/secret".into(), perms: Vec::new(), remove: false }));
+    w.ok(
+        w.member(),
+        Command::BoardGrantSet(BoardGrantSet { project: launch.clone(), principal: GrantPrincipal::Thread { thread: asker.clone() }, pattern: "ops/secret".into(), perms: vec![BoardPerm::Read, BoardPerm::Post], remove: false }),
+    );
+    let post = board_post(&mut w, World::agent(&asker), &launch, "ops/secret", "Hero crop options are in.");
+    let refused = w.refused(World::agent(&owners), dismiss(&ask, "", Noted::refs(vec![reference(RefKind::BoardPost, &post)])));
+    assert!(matches!(&refused, Rejected::NotFound { row } if row.id == post.as_str()), "{refused:?}");
+    assert_eq!(w.ask(&ask).state, AskState::Open);
+    w.ok(World::agent(&owners), dismiss(&ask, "", Noted::refs(vec![reference(RefKind::Project, &launch)])));
+    let told = told(&w, &asker);
+    assert!(told[0].text.contains(&format!("with:\n  Attached: the project \u{201c}Launch\u{201d} ({launch})")), "{told:?}");
+}
+
+/// A thread's own cleanup keeps what it attached and wakes nobody.
+#[test]
+fn a_threads_own_withdrawal_keeps_its_attachments_and_tells_nobody() {
+    let mut w = World::new();
+    let launch = w.project("Launch");
+    let asker = w.thread(Some(&launch), "Announcement");
+    let ask: AskId = made(&w.ok(World::agent(&asker), Command::AskRaise(ask_for(&asker, "Publish it?", vec![part("p1", PartKind::Approve)]))));
+    let log = kept("log.png", "image/png", 1_000);
+    w.ok(hive_of(&w, &ask), dismiss(&ask, "Settled elsewhere.", Noted::files(&[&log])));
+    assert_eq!(w.ask(&ask).withdrawn.unwrap().note_files, vec![log.id]);
+    assert!(told(&w, &asker).is_empty());
+}
+
+/// A dismissal's files stand in what waits, though the same file on an
+/// answer to another of the thread's asks is taken back.
+#[test]
+fn a_dismissals_file_stays_though_an_answer_with_it_is_taken_back() {
+    let mut w = World::new();
+    let asker = running(&mut w, None, "Headline");
+    let first: AskId = made(&w.ok(World::agent(&asker), Command::AskRaise(ask_for(&asker, "First", vec![part("p1", PartKind::Approve)]))));
+    let second: AskId = made(&w.ok(World::agent(&asker), Command::AskRaise(ask_for(&asker, "Second", vec![part("p1", PartKind::Approve)]))));
+    let shot = kept("shot.png", "image/png", 1_000);
+    w.ok(w.member(), answer(&first, "p1", AnswerValue::Yes, "", Noted::files(&[&shot])));
+    w.ok(w.member(), dismiss(&second, "", Noted::files(&[&shot])));
+    w.ok(w.member(), Command::AskTakeBack(AskTakeBack { ask: first, part: "p1".into() }));
+    let handed: Vec<AttachmentMeta> = told(&w, &asker).into_iter().flat_map(|m| m.attachments).collect();
+    assert!(!handed.is_empty() && handed.iter().all(|m| *m == shot), "{handed:?}");
+}
+
+/// Drafts merged into one ask: dismissed with files and references, each
+/// thread that asked is handed the files and told only the references it
+/// may see itself (never itself, named as one).
+#[test]
+fn a_merged_ask_tells_each_thread_only_the_references_it_sees() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let press = w.role("press", |role| role.drafts_outward = true);
+    let writer = w.thread_in(&launch, &press, "The announcement");
+    let billing = w.thread_in(&launch, &press, "The invoice");
+    let draft = |w: &mut World, asker: &ThreadId, title: &str| -> AskId { made(&w.ok(World::agent(asker), Command::AskRaise(ask_for(asker, title, vec![part("p1", PartKind::Draft)])))) };
+    let ask = draft(&mut w, &writer, "Tell Dana the date");
+    w.pass(MINUTE);
+    assert_eq!(draft(&mut w, &billing, "Send Dana the invoice"), ask, "the premise: the drafts merged");
+    let shot = kept("shot.png", "image/png", 1_000);
+    w.ok(w.member(), dismiss(&ask, "", Noted::files(&[&shot]).and_refs(vec![reference(RefKind::Thread, &billing), reference(RefKind::Project, &launch)])));
+    for (asker, sees) in [(&writer, true), (&billing, false)] {
+        let told = told(&w, asker);
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!(told[0].attachments, vec![shot.clone()]);
+        assert_eq!(told[0].text.contains("the discussion \u{201c}The invoice\u{201d}"), sees, "{}", told[0].text);
+        assert!(told[0].text.contains("the project \u{201c}Spring launch\u{201d}"), "{}", told[0].text);
+    }
+}

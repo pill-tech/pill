@@ -1712,7 +1712,7 @@ fn subject_of(ctx: &Ctx, who: &Who, notice: Option<&NoticeId>, ask: Option<&AskI
             Ok((PinSubject::Notice { notice: found.id }, project, None))
         }
         (None, Some(ask)) => {
-            guard_sees(ctx, &Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: ask.clone(), note: String::new() }))?;
+            guard_sees(ctx, &Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: ask.clone(), note: String::new() }))?;
             let found: Ask = ctx.need(ask.as_str())?;
             let project = found.project.clone();
             Ok((PinSubject::Ask { ask: found.id.clone() }, project, Some(Box::new(found))))
@@ -2522,7 +2522,7 @@ fn pins_of(ctx: &Ctx, who: &Who, subject: PinSubject) -> R<Value> {
     let empty = json!({ "subject": subject, "deliverables": [], "stale": false });
     let naming = match &subject {
         PinSubject::Notice { notice } => Command::NoticeDismiss(NoticeDismiss { notice: notice.clone() }),
-        PinSubject::Ask { ask } => Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: ask.clone(), note: String::new() }),
+        PinSubject::Ask { ask } => Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: ask.clone(), note: String::new() }),
     };
     match guard_sees(ctx, &naming) {
         Ok(()) => {}

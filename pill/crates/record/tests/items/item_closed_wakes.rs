@@ -567,7 +567,15 @@ fn raise(w: &mut World, asker: &ThreadId, item: Option<&ItemId>) -> AskId {
 }
 
 fn withdraw(ask: &AskId) -> Command {
-    Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: ask.clone(), note: String::new() })
+    Command::AskWithdraw(AskWithdraw {
+        note_files: Vec::new(),
+        note_stored: Vec::new(),
+        note_refs: Vec::new(),
+        kept_files: Vec::new(),
+        retention_sources: Default::default(),
+        ask: ask.clone(),
+        note: String::new(),
+    })
 }
 
 /// An event that will never come once `dep` is dropped, or once an ask of

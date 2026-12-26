@@ -2392,7 +2392,7 @@ fn a_move_follows_the_asks_that_go_with_the_item() {
     let (named, _) = ask_of(&mut w, &outside);
     let f = closing_filing(&mut w, &launch, "Book the poster venue", on_answer(&named));
     let item = w.file(w.member(), f).0;
-    w.ok(w.member(), Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: named.clone(), note: String::new() }));
+    w.ok(w.member(), Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: named.clone(), note: String::new() }));
     w.ok(w.member(), move_to(&item, &client_a));
     assert_eq!(w.item(&item).project.as_ref(), Some(&client_a));
 }

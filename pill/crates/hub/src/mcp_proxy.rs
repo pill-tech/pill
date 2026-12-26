@@ -5213,7 +5213,7 @@ impl Drop for OpenElicit<'_> {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
         let (record, ask) = (self.hub.record.clone(), self.ask.clone());
         runtime.spawn(async move {
-            let withdraw = pill_proto::Command::AskWithdraw(pill_proto::command::AskWithdraw { retention_sources: Default::default(), ask: ask.clone(), note: "The server stopped waiting for an answer.".into() });
+            let withdraw = pill_proto::Command::AskWithdraw(pill_proto::command::AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: ask.clone(), note: "The server stopped waiting for an answer.".into() });
             // Withdrawn, or already withdrawn: nothing more. Refused because
             // it was answered meanwhile: its member is told it went nowhere.
             if record.hub(format!("ask-withdrawn:{ask}:mcp-elicit"), withdraw).await.is_err() {

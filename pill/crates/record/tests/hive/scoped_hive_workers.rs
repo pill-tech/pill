@@ -608,7 +608,7 @@ fn a_worker_held_only_by_an_ask_for_it_archives_once_that_ask_is_settled() {
 
         let settled = match settle {
             "answered" => w.ok(World::agent(&hive), answer(&ask.id, "Matte")),
-            _ => w.ok(World::agent(&worker), Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: ask.id.clone(), note: String::new() })),
+            _ => w.ok(World::agent(&worker), Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: ask.id.clone(), note: String::new() })),
         };
         assert_eq!(thread_row(&w, &for_hive).state, ThreadState::Archived, "{settle}: {:?}", settled.events);
         let archived = events_of(&settled.events, EventKind::ThreadArchived);

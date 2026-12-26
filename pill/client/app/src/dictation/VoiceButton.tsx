@@ -94,6 +94,8 @@ function MiniMeter(): JSX.Element {
  * `onActive`: told whether this mic is recording or still writing its words down (and false once it goes), so a field
  * that folds away stays drawn under a dictation and never cancels it. `dismiss`: a count its field raises as the
  * member types in it, sends it or closes it; each rise puts away what the mic said last (`.vbw`, why nothing came).
+ * `onSetup`: what a press does with no model set to write speech down, left out `askDictationSetup`: a window over the
+ * page that stays as the page changes closes itself first, never left standing over Settings.
  */
 export function VoiceButton(props: {
   onText: (text: string) => void;
@@ -111,6 +113,7 @@ export function VoiceButton(props: {
    */
   handoff?: "in-app";
   dismiss?: number;
+  onSetup?: () => void;
 }): JSX.Element {
   const me = props.id ?? newMicId();
   let button: HTMLButtonElement | undefined;
@@ -212,10 +215,7 @@ export function VoiceButton(props: {
             me,
             row(),
             props.onText,
-            () => {
-              setSetupHint(true);
-              openSetup();
-            },
+            () => (props.onSetup ?? askDictationSetup)(),
             spokenFrom({ project: props.project, thread: props.thread, scoped: props.scoped }),
           )
         }

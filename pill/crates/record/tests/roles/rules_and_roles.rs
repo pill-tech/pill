@@ -817,6 +817,10 @@ fn a_thread_takes_no_turn_while_an_ask_of_its_own_blocks_it() {
     let withdrawn = w.ok(
         w.member(),
         Command::AskWithdraw(AskWithdraw {
+            note_files: Vec::new(),
+            note_stored: Vec::new(),
+            note_refs: Vec::new(),
+            kept_files: Vec::new(),
             retention_sources: Default::default(),
             ask: second,
             note: "No longer needed.".into(),

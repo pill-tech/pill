@@ -155,7 +155,7 @@ async fn collections_at_different_revisions_are_each_sent_what_changed_after_the
     // Open: an item filed and an ask withdrawn before r1. Threads: a rename
     // after r0.
     let early_item = hub.record.item(&outcome, "Filed early");
-    hub.record.ok(hub.record.owner(), Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: ask.clone(), note: "no longer needed".into() }));
+    hub.record.ok(hub.record.owner(), Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: ask.clone(), note: "no longer needed".into() }));
     hub.record.rename(&threads[0], "Renamed early");
     hub.level().await;
     client.reach(hub.record.rev()).await;

@@ -17,7 +17,7 @@
    The composer's row (thread/Composer.tsx) first; then every other field that takes spoken words the same way
    (dictation/voiceHost.tsx): an ask's comment (.anote), a comment
    box (form.cmb), the cite box (.slr), an Inbox ask's field (.akf-r), a card's answer in words (.comp-t), a notice's
-   comment (.nc-box). Those may stand outside the app's frame (a sheet drawn on the page's body), so the bar's own
+   comment (.nc-box), the note an ask is dismissed with (.akd-r). Those may stand outside the app's frame (a sheet drawn on the page's body), so the bar's own
    rules below are the class's alone, never the frame's. */
 .bd form.comp.comp-rec > .comp-t {
   flex-wrap: nowrap;
@@ -28,12 +28,12 @@
 /* Every other field: the bar has the row, the field and its buttons kept mounted, hidden. A comment box keeps what it
    is on (.cmw) and the cite box its quote (.ctq, outside .slr), so the member still sees what they speak about. Twice
    .vcb-rec: over a field's own display (an ask's words, `.ask .nt .comp input`). */
-:is(.anote, .slr, .akf-r, .comp-t).vcb-rec.vcb-rec > :not(.vcb),
+:is(.anote, .slr, .akf-r, .comp-t, .akd-r).vcb-rec.vcb-rec > :not(.vcb),
 form.cmb.vcb-rec > :is(textarea, .cma),
 .nc-box.vcb-rec > :is(textarea, .nc-row) {
   display: none;
 }
-:is(.anote, .slr, .akf-r, .comp-t).vcb-rec {
+:is(.anote, .slr, .akf-r, .comp-t, .akd-r).vcb-rec {
   flex-wrap: nowrap;
   align-items: center;
 }
@@ -55,6 +55,12 @@ form.cmb.vcb-rec > :is(textarea, .cma),
 /* An Inbox ask's field: the row as tall as the field it stands in for (44). */
 .akf-r.vcb-rec {
   min-height: 44px;
+}
+/* A dismissal's note: the bar in its own box, never shorter than its two lines, its ends in as far as it stands from
+   the box's top and foot. A longer note keeps its height (asks/DismissAsk.tsx). */
+.akd-r.vcb-rec {
+  min-height: var(--akd-h);
+  padding-inline: calc((var(--akd-h) - var(--u-tap, 32px)) / 2);
 }
 /* A comment box's field of two lines: the bar holds the field's height, its middle centred in it; only the field's own
    row of buttons folds away. Over the phone's and a finger's 44. */

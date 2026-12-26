@@ -169,7 +169,7 @@ fn moving_a_harness_off_a_sign_in_withdraws_its_ask_and_back_raises_it() {
     assert_eq!((open_connect_asks(&w, CHATGPT), open_connect_asks(&w, MUSE)), (1, 1));
     // The member dismisses Muse's ask.
     let muse_ask = connect_asks(&w, MUSE).remove(0);
-    w.ok(w.member(), Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: muse_ask.id.clone(), note: String::new() }));
+    w.ok(w.member(), Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: muse_ask.id.clone(), note: String::new() }));
     assert_eq!(open_connect_asks(&w, MUSE), 0);
 
     set_auth(&mut w, "codex", AuthMode::PillRouter);

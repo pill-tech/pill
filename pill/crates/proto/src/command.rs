@@ -2418,6 +2418,26 @@ pub struct AskWithdraw {
     /// Why, for whoever reads it.
     #[serde(default, deserialize_with = "null_as_default")]
     pub note: String,
+    /// The hub's whole record of each file attached to the note, handed to
+    /// the threads that asked. Filled by the hub, never by its caller
+    /// (whatever a caller sends is dropped); the ask keeps only what shows
+    /// each file ([`crate::StoredFile`]).
+    #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
+    #[schemars(skip)]
+    pub kept_files: Vec<crate::assistant::AttachmentMeta>,
+    /// Ids from `attachment.upload` attached to the note.
+    #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
+    pub note_files: Vec<AttachmentId>,
+    /// What the hub kept of each of `note_files`, in their order: filled
+    /// by the hub, never by its caller (whatever a caller sends is
+    /// dropped). The hub's whole record of each rides in `kept_files`.
+    #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
+    #[schemars(skip)]
+    pub note_stored: Vec<crate::ask::StoredFile>,
+    /// Pill things the note points at.
+    #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
+    #[schemars(with = "Vec<crate::attach::RefSent>")]
+    pub note_refs: Vec<crate::attach::Reference>,
     // The hub's alone: the retention-bound integrations the writing
     // thread called this session (`RetentionSource`). Kept out of the
     // tools' schemas; the hub replaces whatever a thread sends.
@@ -7222,6 +7242,7 @@ impl Command {
             Command::AskAnswer(a) if a.value.hub_filled() || !a.kept_files.is_empty() || !a.note_stored.is_empty() => self.clone(),
             Command::AskAnswerMany(a) if a.answers.iter().any(|one| one.value.hub_filled() || !one.note_stored.is_empty()) || !a.kept_files.is_empty() => self.clone(),
             Command::ThreadRespond(a) if !a.kept_files.is_empty() => self.clone(),
+            Command::AskWithdraw(a) if !a.kept_files.is_empty() || !a.note_stored.is_empty() => self.clone(),
             // The files an ask names by their paths, as the hub kept them:
             // its own, kept afresh (another `att_`) each time it is tried.
             Command::AskRaise(a) if !a.kept_media.is_empty() => self.clone(),
@@ -7287,6 +7308,10 @@ impl Command {
                 a.kept_files.clear();
             }
             Command::ThreadRespond(a) => a.kept_files.clear(),
+            Command::AskWithdraw(a) => {
+                a.note_stored.clear();
+                a.kept_files.clear();
+            }
             Command::AskRaise(a) => a.kept_media.clear(),
             Command::AskUpdate(a) => a.kept_media.clear(),
             Command::DeliverableNoteAdd(a) => a.stored.clear(),
@@ -8110,7 +8135,7 @@ commands! {
     "ask.edit" => AskEdit(AskEdit), Anyone, None, "Rewrite a draft before it is answered, as one message or several in order: the yes sends exactly that. A folded message of a merged ask is cleared. The member, or the owner's own assistant thread. A proposal's fields (`patch` of kind `change`) are the member's alone to edit.";
     "ask.split" => AskSplit(AskSplit), Anyone, None, "Take a merged draft back out of a To send ask into its own ask; with no part named, every draft that can be. The first draft always stays, and so does one whose thread was removed: naming it is refused. The member, or the owner's own assistant thread.";
     "ask.escalate" => AskEscalate(AskEscalate), Anyone, None, "Pass an open ask raised to Hive on to the Inbox: a Hive thread of its project may; the member answers it then, not Hive. `to` names the member; `note` says why.";
-    "ask.withdraw" => AskWithdraw(AskWithdraw), Anyone, None, "Withdraw an open ask: its asker, a thread above it, its project's Hive, the owner's assistant, or a member. Not an answer; a blocking ask stops blocking. A member's or the owner's assistant's `note` wakes each asker; none, no wake.";
+    "ask.withdraw" => AskWithdraw(AskWithdraw), Anyone, None, "Withdraw an open ask: its asker, a thread above it, its project's Hive, the owner's assistant, or a member. Not an answer; a blocking ask stops blocking. A member's or the owner's assistant's `note` (words, files or references) wakes each asker; none, no wake.";
     "notice.post" => NoticePost(NoticePost), Anyone, None, "Tell a person something that needs no answer. Post one for a finished request, artifact or major milestone; its `deliverables` (documents, files, UI images) arrive with it, web pages go in `links`. A repeated key is dropped. Check active notices first (`record_rows` `notices`): name each replaced one in `supersedes`.";
     "notice.dismiss" => NoticeDismiss(NoticeDismiss), Anyone, None, "Dismiss a notice: marked past, it leaves the active notices. The member, or the owner's own assistant thread; a security notice, the member alone.";
     "notice.withdraw" => NoticeWithdraw(NoticeWithdraw), Anyone, None, "Withdraw an active notice gone stale, as feedback or newer work makes it: the thread that posted it, a thread that started that thread, the Hive of that thread's project, the owner's assistant thread, or a member may; never one the member or the hub posted, unless you are the owner's assistant (a security notice: the member alone). `note` says why.";
@@ -11090,6 +11115,56 @@ mod tests {
         let plain = serde_json::to_value(Command::AskAnswer(AskAnswer { note_files: Vec::new(), note_refs: Vec::new(), ..read })).unwrap();
         for field in ["note_files", "note_stored", "note_refs"] {
             assert!(plain["args"].get(field).is_none(), "{plain}");
+        }
+    }
+
+    /// A dismissal's note carries files and references as an answer's does
+    /// (`ask.withdraw`): named by the caller, filled by the hub, never on a
+    /// schema, and taken out of what was sent. One of before reads as
+    /// before, and one with none is written as before.
+    #[test]
+    fn a_dismissals_attachments_are_named_by_the_caller_and_filled_by_the_hub() {
+        let id = crate::AttachmentId::from_ulid(ulid::Ulid::new());
+        let ask = AskId::from_ulid(ulid::Ulid::new());
+        let meta = crate::AttachmentMeta { pages: None, encrypted: false,
+            id: id.clone(),
+            sha256: "ab".repeat(32),
+            size: 10,
+            mime: "image/png".into(),
+            declared_mime: None,
+            name: "shot.png".into(),
+            class: crate::AttachmentClass::Image,
+            dims: None,
+            runs_at: None,
+            path: format!("attachments/{id}/shot.png"),
+            derivatives: Vec::new(),
+        };
+        let shown = crate::StoredFile::from(&meta);
+        let reference = crate::attach::Reference { kind: crate::attach::RefKind::Project, id: "prj_01JD0000000000000000000000".into() };
+        let one = |stored: Vec<crate::StoredFile>, kept: Vec<crate::AttachmentMeta>| Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), note_files: vec![id.clone()], note_stored: stored, note_refs: vec![reference.clone()], kept_files: kept, ask: ask.clone(), note: "Not now.".into() });
+        let sent = one(Vec::new(), Vec::new());
+        assert!(matches!(sent.as_sent(), std::borrow::Cow::Borrowed(_)));
+        assert_eq!(*one(vec![shown.clone()], vec![meta.clone()]).as_sent(), sent);
+        assert_eq!(*one(vec![shown], Vec::new()).as_sent(), sent);
+        assert_eq!(*one(Vec::new(), vec![meta]).as_sent(), sent);
+        let schema = serde_json::to_string(&schemars::schema_for!(AskWithdraw)).unwrap();
+        assert!(schema.contains("note_files") && schema.contains("note_refs"), "{schema}");
+        assert!(!schema.contains("note_stored") && !schema.contains("kept_files") && !schema.contains("sha256"), "{schema}");
+        let json = serde_json::to_value(&sent).unwrap();
+        assert_eq!(json["args"]["note_files"], serde_json::json!([id]));
+        assert_eq!(json["args"]["note_refs"], serde_json::json!([{ "kind": "project", "id": "prj_01JD0000000000000000000000" }]));
+        assert_eq!(serde_json::from_value::<Command>(json).unwrap(), sent);
+        for before in [
+            serde_json::json!({ "name": "ask.withdraw", "args": { "ask": ask, "note": "Not now." } }),
+            serde_json::json!({ "name": "ask.withdraw", "args": { "ask": ask, "note": "Not now.", "note_files": null, "note_refs": null, "note_stored": null, "kept_files": null } }),
+        ] {
+            let read = serde_json::from_value::<Command>(before).unwrap();
+            let Command::AskWithdraw(a) = &read else { unreachable!() };
+            assert!(a.note_files.is_empty() && a.note_refs.is_empty() && a.note_stored.is_empty() && a.kept_files.is_empty());
+            let plain = serde_json::to_value(&read).unwrap();
+            for field in ["note_files", "note_stored", "note_refs", "kept_files"] {
+                assert!(plain["args"].get(field).is_none(), "{plain}");
+            }
         }
     }
 
