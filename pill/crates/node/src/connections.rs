@@ -777,9 +777,10 @@ pub fn signs_in(said: &str) -> bool {
 }
 
 /// The first meaningful lines of what a probe wrote, stderr first: at most
-/// [`SIGN_IN_LINES`] lines and [`SIGN_IN_BYTES`] bytes. A report of named
-/// checks on stdout ([`failing_checks`]: `bsk doctor --json`) says its
-/// failing checks first, never the passing ones it opens with.
+/// [`SIGN_IN_LINES`] lines and [`SIGN_IN_BYTES`] bytes, a telemetry notice
+/// before them left out ([`said_lines`]). A report of named checks on stdout
+/// ([`failing_checks`]: `bsk doctor --json`) says its failing checks first,
+/// never the passing ones it opens with.
 pub(crate) fn said_first(err: &str, out: &str) -> String {
     let failing = failing_checks(out);
     let (lead, out) = match &failing {
@@ -787,7 +788,8 @@ pub(crate) fn said_first(err: &str, out: &str) -> String {
         None => ("", out),
     };
     let mut kept = String::new();
-    for line in lead.lines().chain(err.lines()).chain(out.lines()).map(str::trim).filter(|line| line.chars().any(char::is_alphanumeric)).take(SIGN_IN_LINES) {
+    let lines = said_lines(err, out);
+    for line in lead.lines().chain(lines.iter().map(String::as_str)).take(SIGN_IN_LINES) {
         if kept.len() + line.len() + 1 > SIGN_IN_BYTES {
             let room = SIGN_IN_BYTES.saturating_sub(kept.len());
             let cut = (0..=room.min(line.len())).rev().find(|at| line.is_char_boundary(*at)).unwrap_or(0);
@@ -829,10 +831,94 @@ fn failing_checks(out: &str) -> Option<String> {
     (!failing.is_empty()).then(|| failing.join("\n"))
 }
 
-/// The first line worth saying of what a probe wrote: stderr first.
+/// The first line worth saying of what a probe wrote: stderr first, past a
+/// telemetry notice ([`said_lines`]).
 pub(crate) fn first_line(err: &str, out: &str) -> Option<String> {
-    let meaningful = |text: &str| text.lines().map(str::trim).find(|line| line.chars().any(char::is_alphanumeric)).map(str::to_owned);
-    meaningful(err).or_else(|| meaningful(out))
+    said_lines(err, out).into_iter().next()
+}
+
+/// The meaningful lines of what a probe wrote, stderr first, as a screen
+/// shows them: no escapes, no box borders. The telemetry notice a CLI opens
+/// with on its first run (`The Sanity CLI now collects telemetry data …`) is
+/// left out, so it never hides why the probe failed; where nothing else was
+/// said, it is kept.
+fn said_lines(err: &str, out: &str) -> Vec<String> {
+    let [err, out] = [err, out].map(|text| text.lines().map(shown_line).filter(|line| !line.is_empty()).collect::<Vec<String>>());
+    let meaningful = |lines: &[String]| -> Vec<String> {
+        lines.iter().map(|line| line.trim_matches(|c| box_drawing(c) || c.is_whitespace())).filter(|line| line.chars().any(char::is_alphanumeric)).map(str::to_owned).collect()
+    };
+    let past = [&err[notice_lines(&err)..], &out[notice_lines(&out)..]].map(meaningful).concat();
+    if past.is_empty() { [&err[..], &out[..]].map(meaningful).concat() } else { past }
+}
+
+/// A line without its terminal escapes, trimmed. Its other control
+/// characters are made spaces, as [`clean`] does, so no two words are joined.
+fn shown_line(line: &str) -> String {
+    let line: String = line.chars().map(|c| if c.is_control() && !matches!(c, '\u{1b}' | '\u{7}') { ' ' } else { c }).collect();
+    pill_proto::integrations_exec::strip_ansi(&line).trim().to_owned()
+}
+
+fn box_drawing(c: char) -> bool {
+    matches!(c, '\u{2500}'..='\u{257F}')
+}
+
+/// How many of `lines` ([`shown_line`]), from the first, are a telemetry
+/// notice: a box that discloses telemetry, or a line that does, and the lines
+/// that go on with it. A line or a box that says something failed is never
+/// one.
+fn notice_lines(lines: &[String]) -> usize {
+    let mut at = 0;
+    while let Some(line) = lines.get(at) {
+        let boxed = box_lines(&lines[at..]);
+        if boxed > 0 {
+            let inside = &lines[at..at + boxed];
+            if !inside.iter().any(|line| discloses_telemetry(line)) || inside.iter().any(|line| says_failure(line)) {
+                break;
+            }
+            at += boxed;
+        } else if !says_failure(line) && (discloses_telemetry(line) || (at > 0 && goes_on_with_notice(line))) {
+            at += 1;
+        } else {
+            break;
+        }
+    }
+    at
+}
+
+/// How many of `lines`, from the first, are one drawn box: up to its bottom
+/// border, so a box right under it is another.
+fn box_lines(lines: &[String]) -> usize {
+    let drawn = lines.iter().take_while(|line| line.starts_with(box_drawing)).count();
+    lines[..drawn].iter().position(|line| line.starts_with(['╰', '└', '╚', '┗'])).map_or(drawn, |bottom| bottom + 1)
+}
+
+/// Whether a line tells of the telemetry a CLI collects, or how to turn it
+/// off. Analytics count only as collected usage: a service's own error may
+/// name them ("Google Analytics Admin API is disabled. Enable it …").
+fn discloses_telemetry(line: &str) -> bool {
+    let line = line.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|word| line.contains(word));
+    (has(&["telemetry"]) && has(&["collect", "opt out", "opt-out", "opt in", "opt-in", "learn more", "read more", "telemetry enable", "telemetry disable", "telemetry --disable", "disable telemetry", "turn off telemetry"]))
+        || (has(&["analytics", "usage data", "usage statistics"]) && has(&["collect"]) && has(&["anonymous", "usage"]))
+}
+
+/// Whether a line right after a telemetry notice's is more of it: what the
+/// data is for, where to read more, or an address alone.
+fn goes_on_with_notice(line: &str) -> bool {
+    let line = line.to_lowercase();
+    let address = line.trim_start_matches(|c: char| !c.is_alphanumeric());
+    (address.starts_with("https://") && !address.contains(char::is_whitespace))
+        || ["helps us", "help us", "help improve", "prioritize features", "learn more", "read more", "opt out", "opt-out", "opt in", "opt-in"].iter().any(|more| line.contains(more))
+}
+
+/// Whether a line says something failed. `errors` alone does not: a notice
+/// tells of the "usage and errors" it collects.
+fn says_failure(line: &str) -> bool {
+    let line = line.to_lowercase();
+    let start = line.trim_start_matches(|c: char| !c.is_alphanumeric());
+    signs_in(&line)
+        || ["error ", "fatal", "panic", "cannot ", "can't "].iter().any(|word| start.starts_with(word))
+        || ["error:", "error[", "exception", "fail", "denied", "invalid", "expired", "forbidden", "refused", "timed out", "could not", "unable to", "not found", "not allowed", "missing", "403"].iter().any(|word| line.contains(word))
 }
 
 /// Read up to [`OUTPUT_MOST`] bytes, and the rest to nowhere, so the
@@ -1916,5 +2002,100 @@ done"#;
             assert_eq!(said_first("", out), format!("{out}\n"), "{out}");
         }
 
+    }
+
+    /// What `@sanity/cli@8.40.1` `sanity whoami` wrote to stderr in a fresh
+    /// profile with a token that is not valid (exit 1, nothing on stdout).
+    fn sanity_whoami(coloured: bool) -> String {
+        let side = if coloured { "\u{1b}[33m│\u{1b}[39m" } else { "│" };
+        let (yellow, red, cyan, end) = if coloured { ("\u{1b}[33m", "\u{1b}[31m", "\u{1b}[36m", "\u{1b}[39m") } else { ("", "", "", "") };
+        let rule = "─".repeat(77);
+        let row = |text: &str, wide: usize| format!("{side}   {text}{}{side}\n", " ".repeat(74 - wide));
+        let blank = row("", 0);
+        let opt = format!("To opt in/out, run {cyan}npx sanity telemetry enable/disable{end}.");
+        [
+            format!("\n{yellow}╭{rule}╮{end}\n"),
+            blank.clone(),
+            row("The Sanity CLI now collects telemetry data on general usage and errors.", 71),
+            row("This helps us improve Sanity and prioritize features.", 53),
+            blank.clone(),
+            row(&opt, 55),
+            blank.clone(),
+            row("Learn more here:", 16),
+            row("https://www.sanity.io/telemetry", 31),
+            blank,
+            format!("{yellow}╰{rule}╯{end}\n\n"),
+            format!(" {red}›{end}   Error: Authentication failed using SANITY_AUTH_TOKEN.\n"),
+            format!(" {red}›{end}   Unset it to use your saved login, or replace it with a valid token.\n"),
+        ]
+        .concat()
+    }
+
+    #[test]
+    fn a_telemetry_notice_never_hides_why_a_probe_failed() {
+        for coloured in [false, true] {
+            let err = sanity_whoami(coloured);
+            assert_eq!(
+                clean(&said_first(&err, "")),
+                "› Error: Authentication failed using SANITY_AUTH_TOKEN. › Unset it to use your saved login, or replace it with a valid token."
+            );
+            assert_eq!(first_line(&err, "").as_deref(), Some("›   Error: Authentication failed using SANITY_AUTH_TOKEN."));
+        }
+        // Boxed or not, on either stream, the failure is what is said.
+        let failed = "Error: 401 Unauthorized";
+        let notices = [
+            "\u{1b}[1m┌─ Notice ─┐\u{1b}[0m\n\u{1b}[1m│\u{1b}[0m Acme collects anonymous telemetry. │\n│ Set ACME_QUIET=1 to hide this. │\n└──────────┘\n",
+            "Attention: Next.js now collects completely anonymous telemetry regarding usage.\nThis information is used to shape Next.js' roadmap and prioritize features.\nYou can learn more, including how to opt-out if you'd not like to participate in this anonymous program, by visiting the following URL:\nhttps://nextjs.org/telemetry\n\n",
+            "Gatsby collects anonymous usage analytics\nto help improve Gatsby for all users.\n\nIf you'd like to opt-out, you can use `gatsby telemetry --disable`\nTo learn more, checkout https://gatsby.dev/telemetry\n",
+        ];
+        for notice in notices {
+            let together = format!("{notice}{failed}\n");
+            for (err, out) in [(together.as_str(), ""), ("", together.as_str()), (notice, failed)] {
+                assert_eq!(said_first(err, out), format!("{failed}\n"), "{err}{out}");
+                assert_eq!(first_line(err, out).as_deref(), Some(failed), "{err}{out}");
+                assert!(signs_in(&said_first(err, out)));
+            }
+        }
+        // A box right under the notice's is not part of it.
+        let two = "╭────╮\n│ Acme collects telemetry. │\n╰────╯\n╭────╮\n│ Session ended: run acme login │\n╰────╯\n";
+        assert_eq!(said_first(two, ""), "Session ended: run acme login\n");
+        // A report's failing checks still lead.
+        assert_eq!(said_first(notices[2], r#"[{"name":"api","ok":false}]"#).lines().next(), Some("api"));
+        // Past a notice, still only the first lines are looked at.
+        let usage = format!("{}unknown flag --bogus\n{}  login   Sign in to the service\n", notices[0], "  options:\n".repeat(12));
+        assert!(!signs_in(&said_first(&usage, "")));
+    }
+
+    #[test]
+    fn only_a_telemetry_notice_is_left_out_and_never_all_that_was_said() {
+        // Nothing but the notice: it is what was said.
+        let notice = "\u{1b}[33m╭────╮\u{1b}[39m\n│ Acme collects telemetry. │\n│ Learn more: https://acme.example.com/telemetry │\n╰────╯\n";
+        assert_eq!(said_first(notice, ""), "Acme collects telemetry.\nLearn more: https://acme.example.com/telemetry\n");
+        assert_eq!(said_first("", notice), said_first(notice, ""));
+        assert_eq!(first_line(notice, "\n").as_deref(), Some("Acme collects telemetry."));
+        assert_eq!(first_line("\u{1b}[33m────\u{1b}[39m\n", ""), None);
+        // A failure that names telemetry, and lines like a notice's with none
+        // before them, are kept.
+        for said in [
+            "Error: telemetry endpoint returned 403",
+            "Failed to collect telemetry: disk full",
+            "Unable to disable telemetry",
+            "telemetry opt-out token expired",
+            "Google Analytics Admin API is disabled. Enable it, then try again.",
+            "Turn on telemetry for this project first",
+            "│ Error: could not enable telemetry │",
+            "Learn more: https://acme.example.com/errors",
+            "https://acme.example.com/login",
+        ] {
+            let kept = said.trim_matches(['│', ' ']);
+            assert_eq!(said_first(&format!("{said}\nmore\n"), ""), format!("{kept}\nmore\n"));
+            assert_eq!(first_line(&format!("{said}\nmore\n"), "").as_deref(), Some(kept));
+        }
+        // One right after a notice is too.
+        assert_eq!(said_first("Acme collects telemetry.\nError: telemetry endpoint returned 403\n", ""), "Error: telemetry endpoint returned 403\n");
+        assert_eq!(said_first("Acme collects telemetry.\nAnonymous access is off\n", ""), "Anonymous access is off\n");
+        // An escape or a carriage return joins no words, and splits no secret
+        // from its key.
+        assert_eq!(clean(&said_first("wait\rError:\u{1b}[31m token=\u{1b}[1mabcd1234\u{1b}[0m\n", "")), "wait Error: token=[hidden]");
     }
 }
