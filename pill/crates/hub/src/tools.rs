@@ -7018,8 +7018,12 @@ impl Tools {
     /// caller, what its channels do and whether it may run any command-line
     /// integration ([`CLI_INTEGRATIONS_LISTED`]), never of which: the same
     /// from the first it may run to the last, whatever is connected, checked
-    /// or removed between, and as its turn is placed
-    /// (`integrations::effective_runtime_for_opening`).
+    /// or removed between. The same as its turn is placed too
+    /// (`integrations::effective_runtime_for_opening`), save for a thread
+    /// with no target and no place that names its machine: where it runs is
+    /// not known until its first turn is placed, and that turn's opening is
+    /// made before then and this list after, so the two may be listed a turn
+    /// before the opening names what they run.
     async fn raw_list_for(&self, thread: &ThreadId) -> (String, Vec<ToolSpec>) {
         // Read once for the whole list, on the record's short readers
         // ([`list_facts`]: every read by key, its line and the small channel,

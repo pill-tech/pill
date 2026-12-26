@@ -807,13 +807,14 @@ pub fn is_withheld_built_in(id: &str, dev_clis: bool) -> bool {
 }
 
 /// A catalog as a hub's agents are told of it: what is in it, and which of
-/// that the hub offers no one. A catalog alone is one of a hub that offers
-/// the staged built-ins ([`DEV_CLIS_SIGN_IN`]).
+/// that the hub offers no one. A catalog alone says nothing of its hub, so
+/// the staged built-ins are withheld: only [`AgentsCatalog`] offers them, on
+/// a hub that says [`DEV_CLIS_SIGN_IN`].
 pub trait ToldOf {
     fn catalog(&self) -> &Catalog;
     /// [`is_withheld_built_in`], on this hub.
     fn withholds(&self, id: &str) -> bool {
-        is_withheld_built_in(id, true)
+        is_withheld_built_in(id, false)
     }
 }
 
@@ -2651,6 +2652,24 @@ pub fn exec_output_file_bytes(args: &Value, streams: bool) -> Option<usize> {
     }
 }
 
+/// What the answer of a run whose output was cut at `max_bytes` says of
+/// seeing more, as `job_output` does: `output_kb`, which not every thread is
+/// shown (`tools::cli_omitted`), where asking for more would give more.
+/// `to_file`: for an `output_file`, whether the machine that ran it streams
+/// one, as its cap was worked out ([`exec_output_file_bytes`]); none for a
+/// run answered inline ([`exec_max_output_bytes`]). A run may have changed
+/// something, so only one that reads is to be run again.
+fn exec_cut_note(max_bytes: usize, to_file: Option<bool>) -> String {
+    let kb = max_bytes / 1024;
+    let (kept, most, of) = match to_file {
+        // `output_kb` is its standard output's alone.
+        Some(streams) => (format!("{kb} KB of stdout and {} KB of stderr", EXEC_OUTPUT_DEFAULT / 1024), if streams { EXEC_OUTPUT_FILE_MOST } else { EXEC_OUTPUT_FILE_INLINE_MOST }, " for more stdout"),
+        None => (format!("{kb} KB per stream"), EXEC_OUTPUT_ASKED_MOST, ""),
+    };
+    let wider = if max_bytes < most { format!(", or with `output_kb` (up to {}){of}", most / 1024) } else { String::new() };
+    format!("kept up to {kept}: if the command only reads, run it again narrower{wider}")
+}
+
 /// The bytes a run with `raw_stdout` gave back in its answer for its
 /// `output_file`: none, more than an answer holds or than was asked
 /// (`most`), or not base64 fails closed, nothing written.
@@ -3088,18 +3107,21 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
     // and the file is the thread's to write where it lands (its version
     // read, its lease minted), all before the program runs: nothing runs
     // when any fails.
-    let (output_lease, max_output_bytes) = match &output_file {
+    // `streams`: whether that machine gives back a large one, read once, for
+    // the cap here and for what is said of a cut one after the run.
+    let (output_lease, max_output_bytes, streams) = match &output_file {
         Some(path) => {
             let files = way.files().ok_or("the hub is still starting: retry")?;
             if !files.runs_integration_exec_output_file(&host) {
                 return Err(format!("{} runs a pill.dev from before integration output files: update pill.dev on that machine, then retry", files.name_of(&host)));
             }
-            let Some(most) = exec_output_file_bytes(args, files.streams_integration_exec_output_file(&host)) else {
+            let streams = files.streams_integration_exec_output_file(&host);
+            let Some(most) = exec_output_file_bytes(args, streams) else {
                 return Err(crate::files::large_output_refused(&files.name_of(&host)));
             };
-            (Some(files.writes().output_file_lease(way, thread, path).await?), most)
+            (Some(files.writes().output_file_lease(way, thread, path).await?), most, Some(streams))
         }
-        None => (None, exec_max_output_bytes(args)),
+        None => (None, exec_max_output_bytes(args), None),
     };
     // A sign-in the hub keeps for the program (`oauth_pkce`): renewed and
     // handed to the machine before the call, never after it fails.
@@ -3268,6 +3290,9 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
                     "duration_ms": out.duration_ms,
                 }),
             };
+            if out.truncated {
+                answer["note"] = json!(exec_cut_note(max_output_bytes, streams));
+            }
             // One that spawned `git` only at run time (`gh repo sync` with
             // no repo, `gh repo fork --clone`): its output as it was, and
             // the way that works from elsewhere beside it.
@@ -12460,6 +12485,35 @@ mod tests {
             assert!(!is_withheld_built_in(id, false), "{id:?}");
         }
         assert!(HIDDEN_BUILT_IN_INTEGRATIONS.iter().all(|id| is_withheld_built_in(id, true) && is_withheld_built_in(id, false)));
+        // A catalog alone, with no hub's word on them: withheld.
+        assert!(STAGED_BUILT_IN_INTEGRATIONS.iter().all(|id| embedded.withholds(id)) && !embedded.withholds("github"));
+    }
+
+    /// The catalog a hub's agents are told of (`Tools::agents_catalog`)
+    /// offers the staged built-ins by their own feature and no other: on a
+    /// hub that says it alone, and not on one that says every other.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_agents_catalog_offers_the_staged_built_ins_by_their_own_feature() {
+        use std::sync::Arc;
+        for (name, told, offered) in [("alone", "none,integration_dev_clis_native_login", true), ("others", "all,-integration_dev_clis_native_login", false)] {
+            let dir = std::env::temp_dir().join(format!("pill-hub-integrations-agents-catalog-{name}-{}-{}", std::process::id(), crate::now_ms()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+            let mut config = crate::Config::at(&dir);
+            config.features_override = Some(told.into());
+            crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+            let hub = crate::Hub::start(config, clock).await.unwrap();
+            let agents = hub.tools.agents_catalog();
+            assert_eq!(agents.dev_clis, offered, "{name}");
+            for id in STAGED_BUILT_IN_INTEGRATIONS {
+                assert!(agents.catalog().get(id).is_some(), "{name}: {id} is carried");
+                assert_eq!(agents.withholds(id), !offered, "{name}: {id}");
+            }
+            assert!(!agents.withholds("github"), "{name}");
+            hub.stop().await;
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     /// `PILL_HUB_PLUGINS` names the folder read when it holds
@@ -12943,6 +12997,16 @@ mod tests {
         for streams in [true, false] {
             assert_eq!(exec_output_file_bytes(&json!({ "output_kb": 0 }), streams), Some(1024));
             assert_eq!(exec_output_file_bytes(&json!({ "output_kb": 16 }), streams), Some(16 * 1024));
+        }
+        // Cut at one of them: `output_kb` is named only where more is given,
+        // up to what the machine that ran it gives.
+        assert_eq!(exec_cut_note(EXEC_OUTPUT_DEFAULT, None), "kept up to 64 KB per stream: if the command only reads, run it again narrower, or with `output_kb` (up to 1024)");
+        assert_eq!(exec_cut_note(EXEC_OUTPUT_ASKED_MOST, None), "kept up to 1024 KB per stream: if the command only reads, run it again narrower");
+        for (streams, most) in [(true, 65_536), (false, 8_192)] {
+            assert_eq!(exec_cut_note(16 * 1024, Some(streams)), format!("kept up to 16 KB of stdout and 64 KB of stderr: if the command only reads, run it again narrower, or with `output_kb` (up to {most}) for more stdout"));
+            assert_eq!(exec_cut_note(most * 1024, Some(streams)), format!("kept up to {most} KB of stdout and 64 KB of stderr: if the command only reads, run it again narrower"));
+            // What it names, that machine is asked for and never refused.
+            assert_eq!(exec_output_file_bytes(&json!({ "output_kb": most }), streams), Some(most * 1024));
         }
         let schema = specs().into_iter().find(|spec| spec.name == EXEC_TOOL).expect("integration_exec").input;
         assert!(schema.to_string().contains("output_file") && schema.to_string().contains("65536 with output_file"), "{schema}");

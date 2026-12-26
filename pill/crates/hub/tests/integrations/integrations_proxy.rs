@@ -599,12 +599,30 @@ async fn github_pipes_input_names_endpoints_from_the_root_and_returns_long_outpu
         assert!(why.contains(&format!("`{word}` names a path outside this run's own folder")), "{asked:?}: {why}");
     }
 
-    // Up to 1024 KiB a stream when asked; more is held to it.
+    // Up to 1024 KiB a stream when asked; more is held to it. All of it
+    // given: nothing is said of seeing more.
     for (kb, bytes) in [(1024, 1024 * 1024), (4096, 1024 * 1024), (300, 300 * 1024)] {
         let call = w.call(EXEC_TOOL, json!({ "integration": "github", "args": ["run", "view", "42", "--log-failed"], "output_kb": kb })).await;
         let order = w.studio_runs_for(&call, "log").await;
         assert!(matches!(&order.op, IntegrationOp::Exec { max_output_bytes, .. } if *max_output_bytes == bytes), "{kb}: {:?}", order.op);
-        assert_eq!(w.result(&call).await.error, None);
+        let result = w.result(&call).await;
+        assert_eq!(result.error, None);
+        let answer: Value = serde_json::from_str(&result.content).unwrap();
+        assert!(answer["truncated"] == false && answer.get("note").is_none(), "{kb}: {answer}");
+    }
+    // Cut: the answer names `output_kb`, which a worker is not shown, until
+    // it was asked for all there is.
+    for (asked, names_it) in [(json!({}), true), (json!({ "output_kb": 1024 }), false)] {
+        let mut args = json!({ "integration": "github", "args": ["run", "view", "42", "--log-failed"] });
+        args.as_object_mut().unwrap().extend(asked.as_object().unwrap().clone());
+        let call = w.call(EXEC_TOOL, args).await;
+        let order = tokio::time::timeout(QUICK, w.studio.until("the studio's order", order_of)).await.expect("the studio is asked");
+        let ran = IntegrationRunOutput { exit_code: Some(0), stdout: "log".into(), truncated: true, ..IntegrationRunOutput::default() };
+        w.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::Ran(ran) })).await;
+        let answer: Value = serde_json::from_str(&w.result(&call).await.content).unwrap();
+        let note = answer["note"].as_str().unwrap_or_else(|| panic!("{answer}"));
+        assert!(answer["truncated"] == true && answer["stdout"] == "log" && note.contains("narrower"), "{answer}");
+        assert_eq!(note.contains("`output_kb` (up to 1024)"), names_it, "{note}");
     }
 
     // Who is signed in, and the token's scopes; never the token.
@@ -5104,12 +5122,13 @@ async fn an_output_file_lands_whole_in_the_threads_own_folder_and_never_inline()
     laptop_stats(&mut w, "/work/runner/out/fail.bin", None).await;
     let order = tokio::time::timeout(QUICK, w.studio.until("the studio's order", order_of)).await.expect("the studio is asked");
     assert!(matches!(&order.op, IntegrationOp::Exec { raw_stdout: true, max_output_bytes, .. } if *max_output_bytes == 16 * 1024), "{:?}", order.op);
-    let ran = IntegrationRunOutput { exit_code: Some(22), stdout_base64: Some(base64::engine::general_purpose::STANDARD.encode(b"\x00\xffnot found")), stderr: "HTTP 404".into(), ..IntegrationRunOutput::default() };
+    let ran = IntegrationRunOutput { exit_code: Some(22), stdout_base64: Some(base64::engine::general_purpose::STANDARD.encode(b"\x00\xffnot found")), stderr: "HTTP 404".into(), truncated: true, ..IntegrationRunOutput::default() };
     w.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::Ran(ran) })).await;
     let (kept, chunks, _) = laptop_saves(&mut w).await;
     assert_eq!((kept.as_slice(), chunks), (&b"\x00\xffnot found"[..], 1));
     let answer: Value = serde_json::from_str(&w.result(&call).await.content).unwrap();
     assert_eq!((answer["exit_code"].as_i64(), answer["bytes"].as_u64()), (Some(22), Some(11)), "{answer}");
+    assert!(answer["note"].as_str().is_some_and(|note| note.contains("16 KB of stdout") && note.contains("`output_kb` (up to 8192)")), "{answer}");
 
     // Refused before anything is asked of any machine: a path that climbs
     // out, a home folder's, one no one saves, one not text.

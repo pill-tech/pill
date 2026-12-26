@@ -2846,10 +2846,12 @@ fn clis_told(w: &HiveWorld, row: &Thread) -> Option<String> {
     list
 }
 
-/// Placed as the record places a turn in the first provider's sandbox.
+/// Placed as the record places a turn in the first provider's sandbox: the
+/// turn there, and the thread living there from then on.
 fn placed_in_cloud(w: &HiveWorld, row: &Thread) -> Thread {
     let mut row = in_sandbox(row.clone());
     row.turn_sandbox_provider = Some(w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers[0].id.clone());
+    row.sandbox_provider = row.turn_sandbox_provider.clone();
     row
 }
 
@@ -2927,8 +2929,9 @@ fn the_opening_lists_the_cli_integrations_a_thread_may_run() {
 
 /// A built-in this hub does not offer yet
 /// (`integrations::STAGED_BUILT_IN_INTEGRATIONS`) is never listed, though
-/// connected before and given, as `integration_catalog` leaves it out; on a
-/// hub that offers it, it is listed as any other.
+/// connected before and given, as `integration_catalog` leaves it out, nor by
+/// a catalog alone, with no hub's word on it; on a hub that offers it, it is
+/// listed as any other.
 #[test]
 fn a_staged_cli_integration_is_listed_only_on_a_hub_that_offers_it() {
     use crate::integrations::{has_usable_cli, usable_clis, AgentsCatalog, STAGED_BUILT_IN_INTEGRATIONS};
@@ -2941,6 +2944,7 @@ fn a_staged_cli_integration_is_listed_only_on_a_hub_that_offers_it() {
     let mut row = w.row(&w.task);
     row.node = Some(studio);
     let tools = Exposed::held(catalog(), &caller_of_row(&w.store, &row).unwrap());
+    assert!(!has_usable_cli(&w.store, &row, crate::integrations::catalog(), w.now).unwrap(), "a catalog alone");
     for dev_clis in [false, true] {
         let plugins = AgentsCatalog { known: crate::custom_plugins::Known::BuiltIn, dev_clis };
         let mut ids: Vec<String> = usable_clis(&w.store, &row, &plugins, w.now).unwrap().into_iter().map(|cli| cli.id).collect();
@@ -3151,10 +3155,12 @@ fn an_unplaced_threads_runtime_is_read_as_it_is_placed_and_never_guessed() {
 }
 
 /// A thread whose last turn left work in its cloud sandbox, moved to a
-/// machine since, is told what it may run on that machine, where its next
-/// turn runs, never what the work left behind may: here one kept to Studio
-/// alone. A turn placed in the sandbox is held to the sandbox, holding work
-/// or not.
+/// machine since by a target of its own, is told what it may run on that
+/// machine, where its next turn runs, never what the work left behind may:
+/// here one kept to Studio alone. A machine it only inherits never pulls it
+/// out of the sandbox it lives in (`targets::effective_for_bound`): it is
+/// told what it may run there. A turn placed in the sandbox is held to the
+/// sandbox, holding work or not.
 #[test]
 fn work_left_in_a_sandbox_never_says_what_the_next_turn_may_run() {
     use pill_proto::EffectiveRuntime;
@@ -3178,8 +3184,9 @@ fn work_left_in_a_sandbox_never_says_what_the_next_turn_may_run() {
         let target = |on: bool| if on { serde_json::json!(format!("node:{studio}")) } else { serde_json::Value::Null };
         w.send(w.me.clone(), sandbox_cmd("thread.set_target", serde_json::json!({ "thread": w.task, "target": target(own) }))).unwrap();
         w.send(w.me.clone(), sandbox_cmd("project.set_target", serde_json::json!({ "project": project, "target": target(inherited) }))).unwrap();
-        assert_eq!(read(&w, &row(&w, ThreadState::Warm, false, true)), on_studio, "between turns, moved to Studio");
-        assert_eq!(read(&w, &row(&w, ThreadState::Running, true, true)), on_studio, "its next turn wanted, not placed");
+        let next = if own { &on_studio } else { &in_box };
+        assert_eq!(&read(&w, &row(&w, ThreadState::Warm, false, true)), next, "between turns, its own target: {own}");
+        assert_eq!(&read(&w, &row(&w, ThreadState::Running, true, true)), next, "its next turn wanted, not placed, its own target: {own}");
         for holds_work in [true, false] {
             assert_eq!(read(&w, &row(&w, ThreadState::Running, false, holds_work)), in_box, "a turn placed in the sandbox stays there");
         }
