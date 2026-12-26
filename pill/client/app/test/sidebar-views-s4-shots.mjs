@@ -4,7 +4,7 @@
 // its sheets (History, About this view, Rename, Move to…), the host's fallback for a View that never says it is ready,
 // a pinned Deliverable Expanded, archived and unavailable, the Deliverable Surface's and Files' Pin to sidebar, an
 // agent's suggested View in its thread, and an ask a View raised in the Inbox. On a desktop (1440 by 900, a mouse), a
-// tablet (834 by 1194, a finger) and a phone (390 by 844, a finger), in Dark and in Light. Not a test: a view that does
+// tablet (834 by 1194 and, as `landscape`, 1180 by 820, a finger) and a phone (390 by 844, a finger), in Dark and in Light. Not a test: a view that does
 // not open is still shot, and named in manifest.json with what was missing.
 //
 //   CHROME=… [SHOT_DEVICES=desktop,phone] [SHOT_SURFACES=view-menu,view-about] node test/sidebar-views-s4-shots.mjs <folder>
@@ -18,7 +18,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { openApp } from "./browser.mjs";
 import { cmd, rows } from "./deliverables-seed.mjs";
-import { seedViews, viewHtml } from "./views-seed.mjs";
+import { awaitQuotas, seedAboutViews, seedViews, viewHtml } from "./views-seed.mjs";
 
 const J = JSON.stringify;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -28,6 +28,7 @@ mkdirSync(out, { recursive: true });
 const DEVICES = [
   { name: "desktop", width: 1440, height: 900, touch: false, mobile: false },
   { name: "tablet", width: 834, height: 1194, touch: true, mobile: false },
+  { name: "landscape", width: 1180, height: 820, touch: true, mobile: false },
   { name: "phone", width: 390, height: 844, touch: true, mobile: true },
 ];
 const only = (process.env.SHOT_DEVICES ?? "").split(",").map((x) => x.trim()).filter(Boolean);
@@ -60,12 +61,14 @@ try {
   } catch (e) {
     w.said.push(`${NEVER}: ${String(e?.message ?? e).slice(0, 300)}`);
   }
-  console.log(`seeded ${J(w)}`);
+  const about = w.project ? seedAboutViews(app.hub, w.project, { data: true }) : { said: ["no project"] };
+  console.log(`seeded ${J(w)} ${J(about)}`);
   // The Studio machine's Film folder (demo/run.mjs writes it), for Files' row menu.
   const node = rows(app.hub, "node").find((n) => /studio/i.test(String(n.name ?? "")))?.id ?? rows(app.hub, "node").find((n) => !n.revoked)?.id ?? null;
   const film = join(dirname(app.hub), "files", "Film");
   const askOf = (title) => rows(app.hub, "ask").find((a) => a.title === title)?.id ?? null;
   await sleep(800);
+  if (about.data) await awaitQuotas(app.run, app.hub, w.project).catch((e) => about.said.push(String(e?.message ?? e)));
   // Asks a View raises go through its bridge as the member viewing it (`sidebar_page.call` reaches the hub's own way
   // only from a client), so they are raised from the app, as a mounted View would.
   if (!w.asks.length) {
@@ -215,6 +218,30 @@ try {
     },
     { name: "view-history", open: () => viewSheet("open-bugs", "History", ".vw-history") },
     { name: "view-about", open: () => viewSheet("open-bugs", "About this view", ".vw-about") },
+    // With datasets and actions, made in a thread with a long name; and with all the actions a View may hold.
+    { name: "view-about-actions", open: () => (about.growth ? viewSheet("growth", "About this view", ".vw-about .vw-ledger") : `no growth View: ${about.said.join("; ")}`) },
+    { name: "view-about-many", open: () => (about.many ? viewSheet("cohorts", "About this view", ".vw-about .vw-ledger") : `no cohorts View: ${about.said.join("; ")}`) },
+    {
+      name: "view-about-many-end",
+      async open() {
+        if (!about.many) return `no cohorts View: ${about.said.join("; ")}`;
+        const missing = await viewSheet("cohorts", "About this view", ".vw-about .vw-ledger");
+        await app.run(`(() => { const b = document.querySelector(".vw-about .u-sheet-b"); if (b) b.scrollTop = b.scrollHeight; return true; })()`);
+        return missing;
+      },
+    },
+    // With its datasets filled, and how each stands: only a hub that offers `views_ux_v2` says so
+    // (PILL_DEMO_HUB_ENV='{"PILL_HUB_REDPILL":"1"}').
+    { name: "view-about-data", open: () => (about.data ? viewSheet("pipeline", "About this view", ".vw-about ul[aria-label=Data]") : `no pipeline View: ${about.said.join("; ")}`) },
+    {
+      name: "view-about-data-end",
+      async open() {
+        if (!about.data) return `no pipeline View: ${about.said.join("; ")}`;
+        const missing = await viewSheet("pipeline", "About this view", ".vw-about ul[aria-label=Data]");
+        await app.run(`(document.querySelector(".vw-about ul[aria-label=Actions] > li:last-child")?.scrollIntoView({ block: "end" }), true)`);
+        return missing;
+      },
+    },
     { name: "view-rename", open: () => viewSheet("open-bugs", "Rename", ".vw-rename") },
     { name: "view-move", open: () => viewSheet("open-bugs", "Move to…", ".vw-move") },
     {
@@ -436,6 +463,6 @@ for (const m of manifest) {
   if (f.orange) bad.push("orange outside the logo");
   if (f.rawId) bad.push(`raw id ${f.rawId}`);
   if (f.retired) bad.push(`retired word "${f.retired}"`);
-  if (/^view-(screen|menu|history|about|rename|move|fault)$|^pin-/.test(m.surface) && m.device === "phone" && f.dock) bad.push("the dock is up over a View");
+  if (/^view-(screen|menu|history|about[a-z-]*|rename|move|fault)$|^pin-/.test(m.surface) && m.device === "phone" && f.dock) bad.push("the dock is up over a View");
   if (bad.length) console.log(`CHECK ${m.file}: ${bad.join("; ")}`);
 }

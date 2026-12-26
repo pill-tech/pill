@@ -10,6 +10,8 @@
 // page names `pill.ready(`. The View that never gets ready names it in a branch that never runs, so it publishes and
 // then times out in the app, as a broken View would. Each step is said, not thrown: a picture names what is missing.
 
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { cmd, hubRead, registerKept, rows } from "./deliverables-seed.mjs";
 
 const J = JSON.stringify;
@@ -182,4 +184,102 @@ export function seedViews(hub, { project: projectName = "Cobalt", empty: emptyNa
     if (t) out.asks.push({ title: t, scope: null, view: "habits" });
   }
   return out;
+}
+
+/** The thread `seedAboutViews`' growth board was made in: a name long enough to wrap in About this view. */
+export const ABOUT_THREAD = "Cutover Handoff & v1.0.0 pill.dev Go-Live Coordination";
+/** One whose name fits on one line, for the target it leaves a finger (`seedAboutViews`' `short`). */
+export const ABOUT_SHORT_THREAD = "Launch week";
+export const ABOUT_ACTIONS = [
+  { name: "refresh-growth-metrics", dataset: "growth-metrics", node: "Studio server", approved: true },
+  { name: "sync-signups", dataset: "signups-by-channel", node: "Studio server", approved: true },
+  { name: "publish-weekly-summary", dataset: null, node: "Home server", approved: false },
+];
+
+const [MIN, HOUR] = [60_000, 3_600_000];
+/** `seedAboutViews`' `data`: its datasets by name, as About this view says each. `sync-quotas`' machine never connects. */
+export const ABOUT_DATA = [
+  { name: "deals", state: "Up to date", ago: 5 * MIN, age: "Updated 5 min ago", stale_after_ms: HOUR },
+  { name: "forecast", state: "Out of date", ago: 26 * HOUR, age: "Updated yesterday", stale_after_ms: HOUR },
+  { name: "invoices", state: "Refresh failed", ago: 3 * HOUR, age: "Updated 3 h ago", error: "timed out" },
+  { name: "regional-quotas", state: "Waits for its machine", age: "No data yet" },
+];
+const ABOUT_DATA_ACTIONS = [
+  { name: "refresh-deals", dataset: "deals", node: "Studio server", approved: true },
+  { name: "rebuild-forecast", dataset: "forecast", node: "Studio server", approved: true },
+  { name: "sync-quotas", dataset: "regional-quotas", node: "Field laptop", approved: true },
+];
+
+/**
+ * Two Views with actions for About this view (`view-about` alone has none): a growth board made in a thread with a long
+ * name, two datasets and three actions (two approved, one waiting), and one with as many actions as a View may hold, their
+ * names as long as they may be. Published while the workspace asks before commands, so nothing is approved by its publish
+ * and no machine is asked anything; then the approved ones are, by the member. `short` adds a third, made in a thread whose
+ * name takes one line, and `data` one whose datasets are filled (`ABOUT_DATA`), each last filled as long ago as it says:
+ * put in the hub, then dated in its record's own file, as nothing fills one in the past. Its last waits for a machine once
+ * `awaitQuotas` asks. Left out, the sidebar holds the two. Returns their slugs, or null with why in `said`.
+ */
+export function seedAboutViews(hub, project, { short = false, data = false } = {}) {
+  const said = [];
+  const out = { growth: null, many: null, short: null, data: null, thread: null, said };
+  const node = (name) => rows(hub, "node").find((n) => n.name === name && !n.revoked)?.id ?? rows(hub, "node").find((n) => !n.revoked)?.id;
+  const publish = (slug, title, icon, actions, thread) => {
+    if (!viewRow(hub, project, slug)) {
+      const sent = actions.map((a) => ({ name: a.name, interpreter: "sh", script: `echo '{"action":"${a.name}"}'\n`, target_node: node(a.node), ...(a.dataset ? { dataset: a.dataset } : {}) }));
+      cmd(hub, "sidebar_page.upsert", { ...(thread ? {} : { project }), slug, title, icon, html: viewHtml(title, [["Signups", "1,284"], ["Activated", "61%"], ["Paid", "312"]]), actions: sent }, thread);
+    }
+    const row = viewRow(hub, project, slug);
+    for (const a of actions.filter((x) => x.approved)) cmd(hub, "sidebar_page.action_approve", { page: row.id, action: a.name });
+    return slug;
+  };
+  try {
+    cmd(hub, "workspace.set_asks_first", { asks_first: "commands" });
+    const threadOf = (title) => {
+      if (!rows(hub, "thread").some((t) => t.title === title)) cmd(hub, "thread.create", { project, title, harness: "claude-code" });
+      return rows(hub, "thread").find((t) => t.title === title)?.id ?? null;
+    };
+    out.thread = threadOf(ABOUT_THREAD);
+    out.growth = publish("growth", "Growth", "bar-chart", ABOUT_ACTIONS, out.thread);
+    const many = Array.from({ length: 16 }, (_, i) => ({ name: `rebuild-regional-activation-cohorts-${String(i + 1).padStart(4, "0")}`, dataset: `regional-activation-cohorts-by-week-${String(i + 1).padStart(4, "0")}`, node: "Studio server", approved: i % 2 === 0 }));
+    out.many = publish("cohorts", "Cohorts", "activity", many, null);
+    if (short) out.short = publish("launch-week", "Launch week", "calendar", ABOUT_ACTIONS.slice(0, 2), threadOf(ABOUT_SHORT_THREAD));
+    if (data) {
+      if (!rows(hub, "node").some((n) => n.name === "Field laptop")) cmd(hub, "node.pair", { name: "Field laptop", public_key: `sha256:${"7a".repeat(32)}` });
+      const slug = publish("pipeline", "Pipeline", "activity", ABOUT_DATA_ACTIONS, out.thread);
+      const page = viewRow(hub, project, slug).id;
+      const filled = ABOUT_DATA.filter((d) => d.ago);
+      for (const d of filled) {
+        cmd(hub, "sidebar_page.dataset_put", { page, name: d.name, data: { n: 1 }, ...(d.stale_after_ms ? { stale_after_ms: d.stale_after_ms } : {}) });
+        if (d.error) cmd(hub, "sidebar_page.dataset_put", { page, name: d.name, error: d.error });
+      }
+      const db = new DatabaseSync(join(hub, "record.db"));
+      try {
+        db.exec("PRAGMA busy_timeout = 10000");
+        // An integer, as the hub's own times are: a number bound here is a REAL, and the hub reads no entry with one.
+        const date = db.prepare("UPDATE r_sidebar_page_entry SET body = json_set(body, '$.dataset.last_good.at', CAST(? AS INTEGER)) WHERE page = ? AND kind = 'dataset' AND key = ?");
+        for (const d of filled) if (Number(date.run(Date.now() - d.ago, page, d.name).changes) !== 1) throw new Error(`${d.name} was not dated`);
+      } finally {
+        db.close();
+      }
+      const read = hubRead(hub, "sidebar_page.read", { page }).datasets ?? [];
+      for (const d of filled) if (!read.some((r) => r.name === d.name && r.last_good?.at)) throw new Error(`${d.name} is not read back: ${J(read).slice(0, 300)}`);
+      out.data = slug;
+    }
+  } catch (e) {
+    said.push(String(e?.message ?? e).slice(0, 600));
+  } finally {
+    try {
+      cmd(hub, "workspace.set_asks_first", { asks_first: "nothing" });
+    } catch (e) {
+      said.push(String(e?.message ?? e).slice(0, 300));
+    }
+  }
+  return out;
+}
+
+/** Asks `seedAboutViews`' `data` View for the dataset whose machine is away, from the open app `run` evaluates in: it waits. */
+export async function awaitQuotas(run, hub, project) {
+  const page = viewRow(hub, project, "pipeline").id;
+  const got = await run(`__pill.the().read("sidebar_page.action_run", ${J({ page, action: "sync-quotas" })}).then((x) => x, (e) => ({ error: String(e?.message ?? e) }))`);
+  if (got?.state !== "waiting") throw new Error(`sync-quotas does not wait: ${J(got).slice(0, 400)}`);
 }

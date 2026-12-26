@@ -202,6 +202,9 @@ function everywhere() {
     await press("All", ".vw-find");
     await type(".vw-find input", "nothing by this name");
     await app.until("document.querySelector('#vw-groups .vw-quiet')?.textContent === 'No views found'", 5000);
+    // Quiet outside a sheet too: the second ink, not the page's own.
+    const [words, second, ink] = await app.run(`(() => { const p = document.querySelector("#vw-groups .vw-quiet"); const t = document.createElement("i"); t.style.color = "var(--u-text-2)"; p.after(t); const got = [p, t, p.parentElement].map((e) => getComputedStyle(e).color); t.remove(); return got; })()`);
+    assert.ok(words === second && words !== ink, J({ words, second, ink }));
     await type(".vw-find input", "times build");
     await app.until("document.querySelectorAll('.vw-index .vw-open').length === 1", 5000);
     await app.run("(document.querySelector('.vw-find input').focus(), true)");
@@ -620,7 +623,7 @@ describe("a hub that offers views_ux_v2 (Redpill)", { skip: !process.env.CHROME 
     assert.match(await text(".vw-data"), /^Refresh failed ?Data /);
     await app.run("(document.querySelector('.vw-data').click(), true)");
     await app.until("!!document.querySelector('.vw-about ul[aria-label=Data] li')", 10_000);
-    assert.match(await text(".vw-about ul[aria-label=Data] li"), /^builds ?Refresh failed/);
+    assert.match(await text(".vw-about ul[aria-label=Data] li"), /^builds ?Updated just now ?Refresh failed$/);
     await key("Escape");
   });
 
