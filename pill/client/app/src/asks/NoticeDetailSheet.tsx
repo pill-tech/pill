@@ -29,6 +29,7 @@ import { CommentButton, NoticeCommentBox, createNoticeComment } from "./NoticeCo
 import { metaWords, noticeSheetParts } from "./mobileInbox";
 import { dayClock, fullTime, isoTime } from "../times";
 import { isPastNotice } from "./noticeRow";
+import { rowWho } from "./rowChoices";
 import type { DeliverablePinRecord } from "../deliverables/types";
 import "./notice-sheet.css";
 
@@ -47,8 +48,11 @@ export function Mark(props: { project: string | null | undefined; icon?: string 
   );
 }
 
-/** Who a notice is from, in words: its project (at Home) and its sender; and the thread it opens. */
-export function useNoticeFrom(notice: () => Row | null, project: () => string, showProject: () => boolean) {
+/**
+ * Who a notice is from, in words: its project (at Home) and its sender; and the thread it opens. `row`: as a list's row
+ * says it, the project alone where its Hive sent it (`rowWho`).
+ */
+export function useNoticeFrom(notice: () => Row | null, project: () => string, showProject: () => boolean, row = false) {
   const m = useModel();
   const fromThread = () => str((notice()?.from as Row | undefined)?.thread) || null;
   const thread = useRow("thread", fromThread);
@@ -59,7 +63,7 @@ export function useNoticeFrom(notice: () => Row | null, project: () => string, s
     const sender: Record<string, string> = { routine: "A routine", hub: "Pill", member: "A member", outside: str(from?.name) || "Someone outside" };
     const r = sender[kind] ?? (cap(str(role()?.name)) || (project() ? "Hive" : "The assistant"));
     const where = project() ? str(m.projects().find((p) => str(p.id) === project())?.name) || "Project" : "Home";
-    return metaWords(showProject() && where, r);
+    return metaWords(showProject() && where, row ? rowWho(r, showProject() && !!project()) : r);
   };
   const opens = () => str(notice()?.thread) || fromThread();
   return { who, opens };

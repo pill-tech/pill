@@ -43,7 +43,7 @@ html[data-u-at="phone"] .bd .rq-track{bottom:-8px}
 }
 .bd .phn .rq-kh{display:none !important}
 .bd .rq-kh>span{display:inline-flex;align-items:center;gap:4px}
-.bd .rq-kh kbd{display:inline-grid;place-items:center;min-width:18px;height:18px;padding:0 4px;border:1px solid var(--u-line);border-radius:4px;background:none;color:var(--u-text-2);font:500 11px/16px var(--u-sans)}
+.bd .rq-kh kbd{display:inline-grid;place-items:center;min-width:20px;height:20px;padding:0 5px;border:none;border-radius:5px;background:var(--u-control-g);color:var(--u-text-2);font:500 11px/16px var(--u-sans)}
 .bd .app.r27:not(.phn)>.main.akv[data-ask]>.rq-kh{box-sizing:border-box;width:calc(100% - 32px);max-width:752px;margin-inline:auto}
 
 /* ---- 1 to 9 on the options the keys pick (the question marked `data-rq-opt-target`), as the keys hint does ---- */
@@ -52,12 +52,14 @@ html[data-u-at="phone"] .bd .rq-track{bottom:-8px}
     .bd .main.akv[data-review-queue] .akq[data-rq-opt-target] fieldset.aop{counter-reset:rq-opt}
     .bd .main.akv[data-review-queue] .akq[data-rq-opt-target] fieldset.aop .aop-o{counter-increment:rq-opt}
     /* The row is a grid of its mark and its words (asks-fixes.css): the key stands at its end, out of the grid, the
-       words kept clear of it. */
+       words kept clear of it.
+       On the picked option, whose fill is its own, it takes the card's, as Recommended does there (asks-fixes.css). */
     .bd .main.akv[data-review-queue] .akq[data-rq-opt-target] fieldset.aop .aop-o:nth-of-type(-n+9){padding-inline-end:44px}
     .bd .main.akv[data-review-queue] .akq[data-rq-opt-target] fieldset.aop .aop-o:nth-of-type(-n+9)::after{
       content:counter(rq-opt);position:absolute;inset-inline-end:12px;top:50%;display:grid;place-items:center;box-sizing:border-box;min-width:18px;height:18px;padding:0 4px;
-      border:1px solid var(--u-line);border-radius:4px;color:var(--u-text-2);font:500 11px/16px var(--u-sans);font-variant-numeric:tabular-nums;transform:translateY(-50%);pointer-events:none
+      border:none;border-radius:5px;background:var(--u-control-g);color:var(--u-text-2);font:500 11px/16px var(--u-sans);font-variant-numeric:tabular-nums;transform:translateY(-50%);pointer-events:none
     }
+    .bd .main.akv[data-review-queue] .akq[data-rq-opt-target] fieldset.aop .aop-o:is(:hover,:has(>input:checked))::after{background:var(--u-surf)}
   }
 }
 
@@ -66,7 +68,7 @@ html[data-u-at="phone"] .bd .rq-track{bottom:-8px}
 @keyframes rq-in{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
 
 /* ---- Queue cleared: a calm panel at the top of the Inbox ---- */
-.bd .rq-done{display:flex;flex-wrap:wrap;align-items:center;gap:12px 16px;margin:0 0 16px;padding:16px;border:1px solid var(--u-line);border-radius:var(--u-r-panel);background:var(--u-panel);color:var(--u-text);animation:rq-done-in 160ms ease-out both}
+.bd .rq-done{display:flex;flex-wrap:wrap;align-items:center;gap:12px 16px;margin:0 0 16px;padding:16px 20px;border:none;border-radius:var(--u-r-window);background:var(--u-panel);color:var(--u-text);animation:rq-done-in 160ms ease-out both}
 @keyframes rq-done-in{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
 .bd .rq-done-mk{display:grid;place-items:center;flex:none;width:32px;height:32px;border-radius:999px;background:var(--u-control);color:var(--u-text)}
 .bd .rq-done-b{display:grid;gap:4px;flex:1 1 200px;min-width:0}
@@ -74,7 +76,9 @@ html[data-u-at="phone"] .bd .rq-track{bottom:-8px}
 .bd .rq-done-h:focus{outline:0}
 .bd .rq-done-h:focus-visible{outline:2px solid var(--u-text);outline-offset:2px;border-radius:4px}
 .bd .rq-done-t{display:flex;flex-wrap:wrap;gap:6px;margin:0;padding:0;list-style:none}
-.bd .rq-done-t>li{padding:1px 8px;border:1px solid var(--u-line);border-radius:999px;color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums}
+.bd .rq-done-t>li{padding:2px 10px;border:none;border-radius:var(--u-r-pill);color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums}
+/* A chip on the panel alone: All clear (polish.css) says its counts as plain words, with no panel under them. */
+.bd .rq-done-b>.rq-done-t>li{background:var(--u-control)}
 .bd .rq-done-acts{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-inline-start:auto}
 @media (pointer:coarse),(any-hover:none){.bd .rq-done-acts .btn{min-height:44px}}
 .bd .phn .rq-done{margin:8px 0 12px}

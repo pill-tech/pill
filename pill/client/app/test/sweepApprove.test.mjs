@@ -7,6 +7,8 @@ import assert from "node:assert/strict";
 import { load } from "./ts.mjs";
 
 const S = await load("asks/sweepApprove");
+const Q = await load("asks/quick");
+const A = await load("asks/rowAnswer");
 
 const IDS = ["a1", "a2", "a3", "a4", "a5"];
 
@@ -19,6 +21,38 @@ test("a sweep takes the asks between where it began and where it is, forward or 
   // Begun on an ask since gone: only where it is; over one not listed (another group's): nothing.
   assert.deepEqual(S.sweepRange(IDS, "gone", "a3"), ["a3"]);
   assert.deepEqual(S.sweepRange(IDS, "a3", "gone"), []);
+});
+
+test("a sweep passes over an ask for several gates when any of them goes outside or cannot be undone", () => {
+  const parts = [{ id: "p", spec: { kind: "approve", action: "Ship it", does: "Ships", where: "prod", undo: "Revert" } }];
+  const asks = { a1: { parts }, a2: { parts, gate: "spends", gates: ["spends", "irreversible"] }, a3: { parts, gate: "rules", gates: ["rules", "outside"] }, a4: { parts, gate: "rules", gates: ["rules", "deploy"] }, a5: { parts, gate: "outside" } };
+  // As the Inbox's one sweep judges a row (`NeedsYou.tsx`, `risky`).
+  const risky = (id) => Q.outsideOrDeleting(asks[id]) || S.neverSwept(asks[id]);
+  assert.deepEqual(S.bulkSafe(S.sweepRange(IDS, "a1", "a5"), risky), ["a1", "a4"]);
+});
+
+test("a sweep's count says what its rows send: never Approve over a no", () => {
+  const approve = (id = "p") => ({ id, spec: { kind: "approve", action: "Ship it", does: "Ships", where: "staging", undo: "Revert" } });
+  const day = { id: "p", recommended: "fri", spec: { kind: "choice", question: "Which day?", options: [{ id: "fri", label: "Friday" }, { id: "no", label: "No day" }] } };
+  const row = (parts, held = () => ({}), notes = () => 0) => A.rowAnswer({ id: "ask", title: "T", state: "open", parts }, held, () => 0, notes);
+  const yes = row([approve()]);
+  const no = row([approve()], () => ({ picked: ["no"] }));
+  const says = (...rows) => A.sweepWords(rows).map((w) => `${w.verb} ${w.n}`).join(" · ");
+  assert.equal(says(yes, row([day]), null), "Approve 3", "approvals, a recommended option and an access request");
+  assert.equal(says(yes, no, yes), "Approve 2 · Decline 1");
+  assert.equal(says(no, no), "Decline 2");
+  assert.equal(says(no, row([day], () => ({ picked: ["no"] }))), "Approve 1 · Decline 1", "an option that happens to be called no is a pick, not a no");
+  // Notes sent back, and a yes to one part beside a no to another: neither approved nor declined.
+  const notes = row([approve()], () => ({}), () => 2);
+  assert.equal(notes.ok && notes.parts[0].sendsNotes, true);
+  // An approval answered in words approves nothing, whatever the words are.
+  const words = row([approve()], () => ({ open: true, words: "Not before the audit is signed" }));
+  assert.deepEqual([words.ok, words.says[0], words.parts[0].mine], [true, "Not before the audit is signed", "words"]);
+  assert.equal(says(yes, words), "Approve 1 · Answer 1");
+  const both = row([approve("a"), approve("b")], (p) => (p === "b" ? { picked: ["no"] } : {}));
+  assert.equal(says(yes, no, notes, both), "Approve 1 · Decline 1 · Answer 2");
+  assert.equal(says(yes, row([approve("a"), approve("b")], () => ({ picked: ["no"] }))), "Approve 1 · Decline 1", "a no to every part is one row declined");
+  assert.equal(says(), "");
 });
 
 test("Shift+click takes the asks from the last ticked to the one clicked", () => {

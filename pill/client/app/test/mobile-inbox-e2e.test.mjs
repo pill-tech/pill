@@ -16,8 +16,9 @@ import { reloadCold } from "./cold-device.mjs";
 import { cmd, rows, seedDeliverables } from "./deliverables-seed.mjs";
 
 const J = JSON.stringify;
-// The demo's hub is told to offer Inbox History by name (`features.ts`), so it is there at whatever stage it is.
-process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: "inbox_history" });
+// The demo's hub is told to offer Inbox History by name (`features.ts`), so it is there at whatever stage it is, beside any
+// hub settings given (the same walk where an answer changes on its row: "inbox_history,inbox_row_chooser").
+process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: "inbox_history", ...JSON.parse(process.env.PILL_DEMO_HUB_ENV || "{}") });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const step = (what) => console.log(`step: ${what}`);
 const made = (o) => o?.result?.output?.row?.id ?? o?.output?.row?.id ?? o?.result?.row?.id ?? o?.row?.id ?? null;
@@ -82,8 +83,9 @@ test("the phone's Inbox: the pane on the screen's gutters, times on one edge, ta
         gap: dock ? Math.round(r(dock).top - r(main).bottom) : null,
         times: [...main.querySelectorAll('.mbi-r .mbi-at')].map((e) => Math.round(r(e).right)),
         // An ask's row less its lines: line 1's measured box holds its 14px top, so what is left is the 4 + 12 of rhythm
-        // under it (16), and nothing more; what its answer does takes its own lines, 4 over them and 4 under.
-        slack: [...main.querySelectorAll('.mbi-r[data-ask-id]')].map((l) => { const h = (e) => (e ? r(e).height : 0), three = l.querySelector('.mbi-face > .mbi-3'); return Math.round(h(l) - h(l.querySelector('.mbi-m')) - h(l.querySelector('.mbi-face > .mbi-t')) - (three && h(three) ? h(three) + 4 : 0) - (l.querySelector('.mbi-face > .mbi-gist') ? h(l.querySelector('.mbi-face > .mbi-gist')) + 8 : 0)); }),
+        // under it (16), and nothing more (an answer changed from the row is a 24px pill in a button of its own, counted as
+        // the line it draws); what its answer does takes its own lines, 4 over them and 4 under.
+        slack: [...main.querySelectorAll('.mbi-r[data-ask-id]')].map((l) => { const h = (e) => (e ? r(e).height : 0), three = l.querySelector('.mbi-face > .mbi-3'); return Math.round(h(l) - h(l.querySelector('.mbi-m')) - h(l.querySelector('.mbi-face > .mbi-t')) - (three && h(three) ? h(three) + 4 : 0) - (l.querySelector(':scope > .mbi-chw') ? 24 + 4 : 0) - (l.querySelector('.mbi-face > .mbi-gist') ? h(l.querySelector('.mbi-face > .mbi-gist')) + 8 : 0)); }),
         heights: [...main.querySelectorAll('.mbi-r[data-ask-id]')].map((l) => Math.round(r(l).height)),
         // Between a ticked ask's words and its tick's box: the 8px column gap and the tick's own 4px.
         tickGap: [...main.querySelectorAll('.mbi-r.tk[data-ask-id]')].map((l) => Math.round(r(l.querySelector(':scope > .mbi-tick')).left - r(l.querySelector(':scope > .mbi-face')).right)),

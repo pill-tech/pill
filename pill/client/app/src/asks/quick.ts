@@ -183,9 +183,9 @@ export const DELETING = ["delete", "remove", "erase", "wipe", "drop", "destroy",
 
 /**
  * What answering many at once never takes, as the record decides it (`Ask::outside_or_deleting`): an ask for the
- * `outside` or `irreversible` gate, one with a draft that goes outside, computer use to set up on a machine (answered
- * by itself once the machine is ready), or an approval whose action starts with a deleting word. The member answers
- * each of these on its own: a drag across ticks passes over it ("One at a time").
+ * `outside` or `irreversible` gate (alone or among others), one with a draft that goes outside, computer use to set up
+ * on a machine (answered by itself once the machine is ready), or an approval whose action starts with a deleting word.
+ * The member answers each of these on its own: a drag across ticks passes over it ("One at a time").
  */
 export function outsideOrDeleting(ask: Row): boolean {
   if (gatedOut(ask)) return true;
@@ -196,8 +196,11 @@ export function outsideOrDeleting(ask: Row): boolean {
   });
 }
 
-/** An ask for something that goes outside or cannot be undone, by its gate. */
-const gatedOut = (ask: Row): boolean => ["outside", "irreversible"].includes(str(ask.gate));
+/** Every gate an ask is for, each once: `gate` names only the first of several, and `gates` all of them (`Ask::all_gates`). */
+export const gatesOf = (ask: Row): string[] => [...new Set([ask.gate, ...(Array.isArray(ask.gates) ? ask.gates : [])].map(str).filter(Boolean))];
+
+/** An ask for something that goes outside or cannot be undone, by any of its gates. */
+const gatedOut = (ask: Row): boolean => gatesOf(ask).some((gate) => gate === "outside" || gate === "irreversible");
 
 /** An approval whose action starts with a deleting word. */
 function deletes(part: Row): boolean {

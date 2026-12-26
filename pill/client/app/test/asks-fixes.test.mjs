@@ -133,6 +133,12 @@ test("refusals in plain words, Always where it covers something, options, fields
   assert.equal(Q.outsideOrDeleting({ gate: "outside", parts: [venue] }), true, "the outside gate");
   assert.equal(Q.outsideOrDeleting({ gate: "irreversible", parts: [venue] }), true, "the irreversible gate");
   assert.equal(Q.outsideOrDeleting({ gate: "spends", parts: [venue] }), false);
+  // For several gates, every one counts, wherever it stands (`Ask::all_gates`).
+  for (const [gate, gates, left] of [["spends", ["spends", "irreversible"], true], ["rules", ["rules", "outside"], true], [undefined, ["rules", "outside"], true], ["outside", ["outside", "spends"], true], ["spends", ["spends", "rules"], false], ["rules", [], false]]) {
+    assert.equal(Q.outsideOrDeleting({ gate, gates, parts: [venue] }), left, JSON.stringify([gate, gates]));
+  }
+  assert.deepEqual(Q.gatesOf({ gate: "spends", gates: ["spends", "rules"] }), ["spends", "rules"], "each once");
+  assert.deepEqual([Q.gatesOf({}), Q.gatesOf({ gate: null, gates: null })], [[], []]);
   assert.equal(Q.outsideOrDeleting({ parts: [venue, { id: "p2", spec: { kind: "draft", recipient: "Dana", text: "Hi" } }] }), true, "a draft goes outside");
   for (const verb of ["delete", "Remove", "ERASE", "wipe", "Drop", "destroy", "PURGE"]) {
     assert.equal(Q.outsideOrDeleting({ parts: [approveP(`${verb} the old branch`)] }), true, verb);

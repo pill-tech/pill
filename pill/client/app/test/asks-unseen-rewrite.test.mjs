@@ -171,7 +171,7 @@ async function walk(app, width, mode, tag, both) {
     assert.equal(await app.run(`!${li(s.venue)} && !${li(s.seat)} && !${li(s.key)} && !${view(s.venue)} && !${view(s.seat)} && !${view(s.key)}`), true, "drawn nowhere");
   };
   const rowOf = (id) =>
-    app.run(`(() => { const l = ${li(id)}; if (!l) return null; return { says: l.querySelector('.akr-a1 .rt')?.textContent ?? null, why: (l.querySelector('.akr-no, .mbi-why')?.textContent ?? '').trim() || null, tick: !!l.querySelector(':scope > .apr, .mbi-tick') }; })()`);
+    app.run(`(() => { const l = ${li(id)}; if (!l) return null; return { says: l.querySelector(':is(.akr-a1 .rt, .akr-ch-w)')?.textContent ?? null, why: (l.querySelector('.akr-no, .mbi-why')?.textContent ?? '').trim() || null, tick: !!l.querySelector(':scope > .apr, .mbi-tick') }; })()`);
   const tickRow = async (id) => {
     await settled(app, `row:${id}`);
     await app.run(`${li(id)}.querySelector(':scope > .apr, .mbi-tick').click()`);

@@ -47,12 +47,13 @@ test("AskRowItem still names the project on its second line only outside a proje
 test("NoticeRow still names the project in who() only outside a project's own Inbox", () => {
   // Its sender is read as the phone's row and the sheet read it (`useNoticeFrom`), given its project and showProject.
   const src = fn("NoticeRow");
-  assert.match(src, /const from = useNoticeFrom\(n, pid, \(\) => props\.showProject\);/);
+  assert.match(src, /const from = useNoticeFrom\(n, pid, \(\) => props\.showProject, true\);/);
   assert.match(src, /<span class="akr-who">\s*<bdi>\{from\.who\(\)\}<\/bdi>\s*<\/span>/);
-  // There, the project (or Home) leads only when showProject is on: "{where}, {who}", else the sender alone.
+  // There, the project (or Home) leads only when showProject is on: "{where}, {who}", else the sender alone. A row leaves
+  // a project's Hive unsaid beside its project (`rowWho`); the open notice names it.
   const sheet = readFileSync(resolve(SRC, "asks/NoticeDetailSheet.tsx"), "utf8");
   assert.match(sheet, /const where = project\(\) \? str\(m\.projects\(\)\.find\(\(p\) => str\(p\.id\) === project\(\)\)\?\.name\) \|\| "Project" : "Home";/);
-  assert.match(sheet, /return metaWords\(showProject\(\) && where, r\);/);
+  assert.match(sheet, /return metaWords\(showProject\(\) && where, row \? rowWho\(r, showProject\(\) && !!project\(\)\) : r\);/);
 });
 
 test("NeedsYou passes showProject={!where} to the notices and every ask group", () => {

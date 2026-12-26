@@ -158,8 +158,8 @@ async function drawnLit(app, tag) {
     return [...document.querySelectorAll('.main.akn li.swept')].map((l) => {
       const phone = l.classList.contains('mbi-r'), tick = l.querySelector(':scope > :is(.apr, .mbi-tick)');
       const ground = bg(g), fill = phone ? bg(l, '::before') : bg(l);
-      const stands = Object.fromEntries([['chip', '.rt'], ['tile', '.pic.ltr']].filter(([, c]) => l.querySelector(c)).map(([k, c]) => { const own = bg(l.querySelector(c)); return [k, { off: off(own, fill), hole: String(px(own)) === String(px(ground)) }]; }));
-      return { stands, ground, fill, face: bg(l.querySelector(':scope > .ar')), chip: bg(l.querySelector('.rt')), disc: phone ? bg(tick, '::before') : bg(tick), check: getComputedStyle(tick).color, tile: l.querySelector('.pic.ltr') ? bg(l.querySelector('.pic.ltr')) : null, joined: !!l.previousElementSibling?.matches('li.swept'), round: phone ? getComputedStyle(l, '::before').borderTopLeftRadius : getComputedStyle(l).borderTopLeftRadius, line: phone ? getComputedStyle(l).borderTopColor : getComputedStyle(l, '::before').borderTopColor, ruled: !!l.previousElementSibling && (phone || getComputedStyle(l, '::before').display !== 'none') };
+      const stands = Object.fromEntries([['chip', ':is(.rt, .akr-ch-p)'], ['tile', '.pic.ltr']].filter(([, c]) => l.querySelector(c)).map(([k, c]) => { const own = bg(l.querySelector(c)); return [k, { off: off(own, fill), hole: String(px(own)) === String(px(ground)) }]; }));
+      return { stands, ground, fill, face: bg(l.querySelector(':scope > .ar')), chip: bg(l.querySelector(':is(.rt, .akr-ch-p)')), disc: phone ? bg(tick, '::before') : bg(tick), check: getComputedStyle(tick).color, tile: l.querySelector('.pic.ltr') ? bg(l.querySelector('.pic.ltr')) : null, joined: !!l.previousElementSibling?.matches('li.swept'), round: phone ? getComputedStyle(l, '::before').borderTopLeftRadius : getComputedStyle(l).borderTopLeftRadius, line: phone ? getComputedStyle(l).borderTopColor : getComputedStyle(l, '::before').borderTopColor, ruled: !!l.previousElementSibling && (phone || getComputedStyle(l, '::before').display !== 'none') };
     });
   })()`);
   const none = "rgba(0, 0, 0, 0)";
@@ -440,7 +440,7 @@ test("a finger: a quick swipe scrolls, a tap grants one, a held tick sweeps, on 
       })()`);
       assert.deepEqual(head, { name: "1", review: "1", over: [], h: 32, shadow: "none" }, "the screen keeps its name and Quick review; only what the flat count covers gives way");
       if (view === PHONE) {
-        const line = await app.run(`[...document.querySelectorAll('.main.mbi li.mbi-r.tk')].map((l) => { const y = (q) => { const r = l.querySelector(q).getBoundingClientRect(); return (r.top + r.bottom) / 2; }; return Math.abs(y(':scope > .mbi-tick') - y('.rt.mbi-chip')); })`);
+        const line = await app.run(`[...document.querySelectorAll('.main.mbi li.mbi-r.tk')].map((l) => { const y = (q) => { const r = l.querySelector(q).getBoundingClientRect(); return (r.top + r.bottom) / 2; }; return Math.abs(y(':scope > .mbi-tick') - y(':is(.rt.mbi-chip, .akr-ch-p)')); })`);
         assert.ok(line.length >= 4 && line.every((d) => d <= 1), `each tick on its answer's line: ${J(line)}`);
       }
       await touch(app, "touchEnd");

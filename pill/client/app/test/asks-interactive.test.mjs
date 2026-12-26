@@ -104,7 +104,7 @@ test("a model part's row prints the model and ticks; Use default; with neither, 
   assert.equal(r.label, "Choose");
   const picked = R.rowAnswer(ask([part]), () => ({ model: { model: "gpt-6.1-terra", harness: "codex", effort: null } }));
   assert.deepEqual(picked.says, ["gpt-6.1-terra"]);
-  assert.equal(picked.own, "Your pick");
+  assert.deepEqual([picked.own, picked.parts[0].mine], ["", "pick"]);
   const dflt = R.rowAnswer(ask([part]), () => ({ model: null }));
   assert.deepEqual(dflt.says, ["Use default"]);
   assert.deepEqual(dflt.parts[0].step.value, { kind: "model" });
@@ -121,7 +121,7 @@ test("a text part's proposal ticks as proposed, or as the member edited it", () 
   assert.equal(r.own, "");
   const mine = R.rowAnswer(ask([part]), () => ({ words: "Much faster sync." }));
   assert.deepEqual(mine.says, ["Much faster sync."]);
-  assert.equal(mine.own, "Your answer");
+  assert.deepEqual([mine.own, mine.parts[0].mine], ["", "words"], "the row prints the words themselves");
   assert.equal(E.textEdited(part, "Faster sync. "), false);
   assert.equal(E.textEdited(part, "Other"), true);
   assert.equal(Q.recommendationOf(part).label, "Faster sync.");
@@ -177,9 +177,12 @@ test("an edited change's row says Your edits; a no never sends the edit", () => 
   const held = { edit: { draft: { kind: "rule", text: "Be kinder" } } };
   const r = R.rowAnswer(ask([part]), () => held);
   assert.equal(r.own, "Your edits");
-  assert.equal(R.ownWords("edit", true, false), "Your edits and comment");
+  assert.equal(R.ownWords(true, true, false), "Your edits and comment");
+  // Edits to a later part count too: a tick never sends an edit the row does not say.
+  const later = { id: "a", required: true, spec: { kind: "approve", action: "Ship it" } };
+  assert.equal(R.rowAnswer(ask([later, part]), (p) => (p === "a" ? { picked: ["no"] } : held)).own, "Your edits");
   const no = R.rowAnswer(ask([part]), () => ({ ...held, picked: ["no"] }));
-  assert.equal(no.own, "Your pick");
+  assert.equal(no.own, "");
 });
 
 test("labels and categories: Create project, Project", () => {

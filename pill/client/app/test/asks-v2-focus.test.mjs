@@ -93,12 +93,12 @@ test("Focus, as pure functions: the groups, the next ask, the press guard, a row
   assert.deepEqual(R.rowAnswer({ parts: [part("t", "text")] }, none), { ok: false, why: "Words not written yet" });
   assert.deepEqual(R.rowAnswer({ parts: [choice("p", { recommended: "x" })] }, () => ({ picked: [] })), { ok: false, why: "Nothing picked" });
   const pick = R.rowAnswer({ parts: [choice("p", { recommended: "x" })] }, () => ({ picked: ["y"] }));
-  assert.deepEqual([pick.says, pick.own], [["Why"], "Your pick"]);
+  assert.deepEqual([pick.says, pick.own, pick.parts[0].mine], [["Why"], "", "pick"], "the pick is what the row prints: nothing says so again");
   const noted = R.rowAnswer({ parts: [choice("p", { recommended: "x" })] }, () => ({ picked: ["y"], note: "Soon" }));
-  assert.equal(noted.own, "Your pick and comment");
+  assert.equal(noted.own, "With your comment", "a comment is not on the row, so it is said");
   assert.equal(R.rowAnswer({ parts: [choice("p", { recommended: "x" })] }, () => ({ note: "Soon" })).own, "With your comment");
   const words = R.rowAnswer({ parts: [choice("p")] }, () => ({ picked: [R.WORDS], words: "Neither" }));
-  assert.deepEqual([words.says, words.own, words.label], [["Neither"], "Your answer", "Send answer"]);
+  assert.deepEqual([words.says, words.own, words.label], [["Neither"], "", "Send answer"]);
   const two = R.rowAnswer({ parts: [choice("p", { recommended: "x" }), part("a", "approve", { spec: { action: "Ship it" } })] }, none);
   assert.deepEqual([two.says, two.label], [["Ex", "Approve"], "Send 2 answers"]);
   assert.deepEqual(R.rowAnswer({ parts: [part("g", "page", { spec: { page: "pag_1" } })] }, none, () => 2).says, ["Send notes (2)"]);
@@ -112,10 +112,10 @@ test("Focus, as pure functions: the groups, the next ask, the press guard, a row
   // Notes on what the ask brings go with an answer: the row says so, so a tick never sends what it does not print.
   const noted2 = (pick) => R.rowAnswer({ parts: [choice("p", { recommended: "x" })] }, () => (pick ? { picked: ["y"] } : {}), () => 0, (p) => (p === "p" ? 2 : 0));
   assert.equal(noted2(false).own, "With your notes");
-  assert.equal(noted2(true).own, "Your pick and notes");
-  assert.equal(R.ownWords("words", true, true), "Your answer and comment and notes");
-  assert.equal(R.ownWords(null, true, false), "With your comment");
-  assert.equal(R.ownWords(null, false, false), "");
+  assert.equal(noted2(true).own, "With your notes");
+  assert.equal(R.ownWords(false, true, true), "With your comment and notes");
+  assert.equal(R.ownWords(false, true, false), "With your comment");
+  assert.equal(R.ownWords(false, false, false), "");
   assert.equal(R.optionLabel("Hall (recommended)", true), "Hall");
   assert.equal(R.optionLabel("Hall (recommended)", false), "Hall (recommended)", "only the option it marks");
 
@@ -244,10 +244,12 @@ test("Focus at 1440: rows that print their answer, the open ask on its own, ever
     assert.deepEqual(await app.run(`[...document.querySelectorAll('.main .akrl > li[data-ask-id]')].map((l) => l.dataset.askId)`), [s.venue, s.handbook, s.name, s.purge, s.board, s.colour], "the newest first");
     assert.deepEqual(await app.run(`[...document.querySelectorAll('.main .gp h2 .one')].map((e) => e.firstChild?.textContent)`), ["Non-blocking"]);
     assert.equal(await app.run(`!!document.querySelector('.main [data-batch], .main .ba, .main .qkb')`), false);
-    const rowOf = (id) => app.run(`(() => { const l = ${li(id)}; return { says: l.querySelector('.akr-a1 .rt')?.textContent ?? null, more: l.querySelector('.akr-a1 .akr-x')?.textContent ?? null, why: l.querySelector('.akr-no')?.textContent ?? null, tick: l.querySelector(':scope > .apr')?.getAttribute('aria-label') ?? null }; })()`);
+    // Where the hub offers it, an answer that can be changed from the row is a button of its own (RowChooser.tsx).
+    const rowOf = (id) => app.run(`(() => { const l = ${li(id)}; return { says: l.querySelector('.akr-a1 .rt')?.textContent ?? l.querySelector(':scope > .akr-chw .akr-ch-w')?.textContent ?? null, more: l.querySelector('.akr-a1 .akr-x')?.textContent ?? null, why: l.querySelector('.akr-no')?.textContent ?? null, tick: l.querySelector(':scope > .apr')?.getAttribute('aria-label') ?? null }; })()`);
     assert.deepEqual(await rowOf(s.venue), { says: "The hall", more: "+1", why: null, tick: `Send 2 answers: Plan the offsite day 1440` });
     assert.deepEqual(await rowOf(s.name), { says: "Juniper", more: null, why: null, tick: "Send answer: Name the release 1440" });
-    assert.deepEqual(await rowOf(s.colour), { says: null, more: null, why: "No recommendation", tick: null });
+    const chooser = await app.run(`(__pill.the().status.features ?? []).includes('feat:inbox_row_chooser')`);
+    assert.deepEqual(await rowOf(s.colour), chooser ? { says: "Choose", more: null, why: null, tick: null } : { says: null, more: null, why: "No recommendation", tick: null }, "nothing recommended: no tick, and its answers offered where the hub offers the row's menu");
     assert.deepEqual(await app.run(bareControls), [], "a bare control on the list");
 
     step("in its thread, the card names its project by icon, and no link back to the thread it is in");
@@ -553,9 +555,9 @@ test("Focus, Step 4: rows answer in one step, a drag holds to what it lit, touch
 
     step("a row whose answer changes in place waits before its tick counts");
     await sleep(500);
-    assert.equal(await app.run(`${li(recs)}.querySelector('.akr-a1 .rt')?.textContent`), "Warm");
+    assert.equal(await app.run(`${li(recs)}.querySelector(':is(.akr-a1 .rt, .akr-ch-w)')?.textContent`), "Warm");
     assert.ok(cmd(app.hub, "ask.update", { ask: recs, reason: "Plain reads better for release notes.", replace_parts: [{ id: "tone", kind: "choice", question: "Which tone?", recommended: "plain", options: [opt("warm", "Warm"), opt("plain", "Plain")] }] }, thread).ok !== false);
-    await app.until(`${li(recs)}?.querySelector('.akr-a1 .rt')?.textContent === 'Plain'`, 15_000);
+    await app.until(`${li(recs)}?.querySelector(':is(.akr-a1 .rt, .akr-ch-w)')?.textContent === 'Plain'`, 15_000);
     await app.run(`${li(recs)}.querySelector(':scope > .apr').click()`);
     await sleep(250);
     assert.equal(askRow(app.hub, recs)?.state, "open", "a tick on an answer that just changed is not taken");
@@ -696,9 +698,10 @@ for (const [width, height] of [
           // A tablet's pane beside the sidebar: the answer each tick sends, and the grey why where none is ready, on a
           // line of their own, whole: never cut to a fragment beside who asked.
           const an = await app.run(`[...document.querySelectorAll('.main .akrl > li.akr > .ar.akr')].filter((ar) => ar.getClientRects().length).map((ar) => {
-            const a = ar.querySelector('.akr-an');
+            const own = ar.parentElement.querySelector(':scope > .akr-chw');
+            const a = own ?? ar.querySelector('.akr-an');
             const cut = [a, ...a.querySelectorAll('.rt, .akr-x')].filter((e) => e.scrollWidth > e.clientWidth + 1 || e.scrollHeight > e.clientHeight + 1).map((e) => e.className);
-            return { text: a.textContent.trim(), why: a.classList.contains('akr-no'), share: Math.round((a.getBoundingClientRect().width / ar.getBoundingClientRect().width) * 100), cut };
+            return { text: a.textContent.trim(), why: a.classList.contains('akr-no') || a.textContent.trim() === 'Choose', share: Math.round((a.getBoundingClientRect().width / ar.getBoundingClientRect().width) * 100), cut };
           })`);
           assert.ok(an.length >= 4 && an.some((x) => x.why) && an.some((x) => !x.why), `${tag}: rows with an answer and with a why: ${J(an)}`);
           assert.deepEqual(an.filter((x) => x.cut.length || x.share < 70), [], `${tag}: every answer and why whole, across the row`);

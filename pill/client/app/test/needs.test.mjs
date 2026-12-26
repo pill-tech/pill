@@ -166,7 +166,7 @@ test("A row prints the answer its tick sends, the tick sends it, and it never se
     assert.equal(await app.run(`document.querySelectorAll('.main .gp li .ra .stl').length`), 0, "an ask's row offers Settle");
 
     step("a tick, and its answer printed, exactly where the row has something to send; else why");
-    const shown = await app.run(`[...document.querySelectorAll('.main .gp .ar[data-ask]')].map((b) => { const li = b.closest('li'); const t = li.querySelector(':scope > .apr'); return { id: b.dataset.ask, tick: t?.title ?? null, says: li.querySelector('.akr-a1 .rt')?.textContent ?? null, why: li.querySelector('.akr-no')?.textContent ?? null }; })`);
+    const shown = await app.run(`[...document.querySelectorAll('.main .gp .ar[data-ask]')].map((b) => { const li = b.closest('li'); const t = li.querySelector(':scope > .apr'); return { id: b.dataset.ask, tick: t?.title ?? null, says: li.querySelector(':is(.akr-a1 .rt, .akr-ch-w)')?.textContent ?? null, why: li.querySelector('.akr-no')?.textContent ?? null }; })`);
     const byId = new Map(open().map((a) => [a.id, a]));
     let checked = 0;
     for (const row of shown) {
@@ -179,7 +179,9 @@ test("A row prints the answer its tick sends, the tick sends it, and it never se
         assert.equal(row.says, r.says[0], `${ask.title} prints what it sends`);
       } else {
         assert.equal(row.tick, null, `no tick on ${ask.title}`);
-        assert.equal(row.why, r.why, `${ask.title} says why`);
+        // With nothing recommended, a row whose answers can be picked in place offers them instead (RowChooser.tsx).
+        if (row.says === "Choose") assert.equal(r.why, "No recommendation", `${ask.title} offers its answers`);
+        else assert.equal(row.why, r.why, `${ask.title} says why`);
       }
     }
     assert.ok(checked >= 5, `rows checked: ${checked}`);
@@ -227,7 +229,7 @@ test("Needs you fits a phone: every tick a thumb's target, nothing runs past the
     assert.ok(fit.ticks.every(([tw, th]) => tw >= 44 && th >= 44), `thumb-sized ticks: ${J(fit.ticks)}`);
     assert.deepEqual(fit.over, [], "nothing runs past the screen");
     // The answer a tick sends is read whole on a phone: never cut, never an ellipsis.
-    const pills = await app.run(`[...document.querySelectorAll('.main .mbi-r')].filter((l) => l.querySelector(':scope > .mbi-tick')).map((l) => { const rt = l.querySelector('.akr-a1 > .rt'); return { text: rt?.textContent ?? null, wide: rt ? rt.scrollWidth - rt.clientWidth : null, tall: rt ? rt.scrollHeight - rt.clientHeight : null, ellipsis: rt ? getComputedStyle(rt).textOverflow : null }; })`);
+    const pills = await app.run(`[...document.querySelectorAll('.main .mbi-r')].filter((l) => l.querySelector(':scope > .mbi-tick')).map((l) => { const rt = l.querySelector(':is(.akr-a1 > .rt, .akr-ch-w)'); return { text: rt?.textContent ?? null, wide: rt ? rt.scrollWidth - rt.clientWidth : null, tall: rt ? rt.scrollHeight - rt.clientHeight : null, ellipsis: rt ? getComputedStyle(rt).textOverflow : null }; })`);
     assert.ok(pills.length > 0, "rows with a tick");
     for (const p of pills) assert.ok(p.text && p.wide <= 1 && p.tall <= 1 && p.ellipsis !== "ellipsis", `the answer ${J(p.text)} is read whole: ${J(p)}`);
   } finally {

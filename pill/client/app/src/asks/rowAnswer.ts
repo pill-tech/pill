@@ -296,21 +296,17 @@ export function rowAnswer(ask: Row, held: (part: string) => Held, pageNotes: (pa
     return { ok: false, why: noFile ? "No file uploaded" : parts.some((p) => !p.answer) ? "Nothing picked" : "No recommendation" };
   }
   const says = list.flatMap((p) => p.says);
-  const mine = list.find((p) => p.mine)?.mine ?? null;
-  const own = ownWords(mine, list.some((p) => p.note), list.some((p) => p.notes > 0));
+  const own = ownWords(list.some((p) => p.mine === "edit"), list.some((p) => p.note), list.some((p) => p.notes > 0));
   return { ok: true, parts: list, says, own, label: mainLabel(list) };
 }
 
 /**
- * The grey words by a row's answer when it is not the agent's alone: the member's pick or words, and what goes with it
- * (a comment, notes on what the ask brings), so a tick never sends what the row does not say.
+ * What a row's tick sends that its answer does not show: the member's edits to a proposal, a comment, notes on what the
+ * ask brings. Whose the answer is goes unsaid: the row prints the pick, the words or the file it sends (owner, 26 Dec 2026).
  */
-export function ownWords(mine: "pick" | "words" | "file" | "edit" | null, comment: boolean, notes: boolean): string {
+export function ownWords(edited: boolean, comment: boolean, notes: boolean): string {
   const extra = comment && notes ? "comment and notes" : comment ? "comment" : notes ? "notes" : "";
-  if (mine === "edit") return extra ? `Your edits and ${extra}` : "Your edits";
-  if (mine === "words") return extra ? `Your answer and ${extra}` : "Your answer";
-  if (mine === "file") return extra ? `Your upload and ${extra}` : "Your upload";
-  if (mine === "pick") return extra ? `Your pick and ${extra}` : "Your pick";
+  if (edited) return extra ? `Your edits and ${extra}` : "Your edits";
   return extra ? `With your ${extra}` : "";
 }
 
@@ -335,6 +331,25 @@ export function fileSendLabel(n: number): string {
 
 /** Whether every answer a row sends is a yes to a part that acts: its toast then says Approved. */
 export const approves = (list: Planned[]): boolean => list.every((p) => p.step.how === "draft" || (p.step.how === "answer" && str((p.step.value as Row).kind) === "yes"));
+
+/** One thing letting a sweep go does, and to how many rows. */
+export type SweepWord = { verb: "Approve" | "Decline" | "Answer"; n: number };
+
+/**
+ * What letting a sweep go does, as its count says it: `Approve 6`, and never "Approve" over a row that holds a no.
+ * A row whose every answer is a no is declined; one that says yes to one part and no to another, answers in words, or
+ * sends the member's notes back, is answered (the toast's own word for it); any other is approved. Each verb once, in
+ * that order, none for no rows. `null`: an access request, which a tick grants.
+ */
+export function sweepWords(rows: readonly (RowAnswer | null)[]): SweepWord[] {
+  const n = { Approve: 0, Decline: 0, Answer: 0 };
+  for (const r of rows) {
+    const parts = r?.ok ? r.parts : [];
+    const no = parts.filter((p) => p.step.how === "answer" && str((p.step.value as Row).kind) === "no").length;
+    n[parts.some((p) => p.sendsNotes || p.mine === "words") || (no > 0 && no < parts.length) ? "Answer" : no > 0 ? "Decline" : "Approve"]++;
+  }
+  return (["Approve", "Decline", "Answer"] as const).filter((verb) => n[verb] > 0).map((verb) => ({ verb, n: n[verb] }));
+}
 
 // ---- A script approval's words (Wave 3, N4; notes/spec/routines.md, Wire table 3) ----
 

@@ -102,10 +102,10 @@ test("a file part, as pure functions: when, the row's answer, the check, the wor
   assert.deepEqual(R.rowAnswer({ parts: [fpart("f")] }, () => ({ uploading: 1 })), { ok: false, why: "Uploading…" });
   assert.deepEqual(R.rowAnswer({ parts: [fpart("f")] }, () => ({ files: [doc], uploading: 1 })), { ok: false, why: "Uploading…" });
   const one = R.rowAnswer({ parts: [fpart("f")] }, () => ({ files: [doc] }));
-  assert.deepEqual([one.ok, one.says, one.own, one.label], [true, ["statement.pdf"], "Your upload", "Send file"]);
+  assert.deepEqual([one.ok, one.says, one.own, one.label], [true, ["statement.pdf"], "", "Send file"]);
   assert.deepEqual(one.parts[0].step.value, { kind: "files", files: ["att_1"] });
   const two = R.rowAnswer({ parts: [fpart("f")] }, () => ({ files: [doc, { ...doc, id: "att_2", name: "b.pdf" }], note: "For March" }));
-  assert.deepEqual([two.says, two.own, two.label], [["2 files"], "Your upload and comment", "Send 2 files"]);
+  assert.deepEqual([two.says, two.own, two.label], [["2 files"], "With your comment", "Send 2 files"]);
   assert.deepEqual(R.rowAnswer({ parts: [fpart("f", { required: false }), { id: "a", required: true, spec: { kind: "approve", action: "Go" } }] }, () => ({})).says, ["Approve"], "an optional file with none is left out");
   assert.deepEqual(R.rowAnswer({ parts: [fpart("f"), { id: "w", required: true, spec: { kind: "text" }, when: { non_empty: { part: "f" } } }] }, () => ({ files: [doc] })), { ok: false, why: "Follow-up inside" });
   // Only an optional file asked and none uploaded: the row says the file is missing, never "Nothing picked".
@@ -244,7 +244,7 @@ test("a file part at 1440: pick, drop, paste, replace, stop, fail, retry, keep, 
       await app.run(`location.hash = ${J(`#/p/${s.project}/needs/${id}`)}`);
       await app.until(`!!${view(id)}?.querySelector('.akq')`, 15_000);
     };
-    const rowOf = (id) => app.run(`(() => { const l = ${li(id)}; return { says: l.querySelector('.akr-a1 .rt')?.textContent ?? null, own: l.querySelector('.akr-own')?.textContent ?? null, why: l.querySelector('.akr-no')?.textContent ?? null, tick: l.querySelector(':scope > .apr')?.getAttribute('aria-label') ?? null }; })()`);
+    const rowOf = (id) => app.run(`(() => { const l = ${li(id)}; return { says: l.querySelector('.akr-a1 .rt')?.textContent ?? null, own: l.querySelector('.akr-mk')?.textContent ?? null, why: l.querySelector('.akr-no')?.textContent ?? null, tick: l.querySelector(':scope > .apr')?.getAttribute('aria-label') ?? null }; })()`);
 
     step("the list: a file part says it needs a file, and has no tick");
     await list();
@@ -400,7 +400,7 @@ test("a file part at 1440: pick, drop, paste, replace, stop, fail, retry, keep, 
     await app.run(`(${view(s.receipts)}.querySelector('.akv-bk, .akv-x') ?? document.querySelector('.app.r27 > .sh > .sh-back')).click()`);
     await app.until(`!!${li(s.receipts)}`, 10_000);
     await app.until(`${li(s.receipts)}.querySelector('.akr-a1 .rt')?.textContent === '2 files'`, 10_000);
-    assert.equal((await rowOf(s.receipts)).own, "Your upload and comment");
+    assert.equal((await rowOf(s.receipts)).own, "With your comment");
     const order = await app.run(`[...document.querySelectorAll('.main .akrl > li[data-ask-id]')].map((l) => l.dataset.askId)`);
     const away = order.indexOf(s.receipts) < order.length - 1 ? "j" : "k";
     assert.equal(await app.run(`${li(s.receipts)}.querySelector(':scope > .apr')?.getAttribute('aria-label')`), `Send 2 files: Share the trip receipts 1440`);

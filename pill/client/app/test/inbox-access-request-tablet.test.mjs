@@ -1,7 +1,7 @@
 // Inbox → Access requests, a row with a long "who asked" (#19439, #19550): who asked never runs under the time.
 //
 // Under 640px of the Inbox's pane (an iPad's portrait pane beside the sidebar, about 477px), the row is the Inbox's own
-// three lines (asks-focus.css: "pi t t t" / ". an an an" / ". who at .", who asked and the time paired on the third).
+// three lines (inbox-rows.css: "pi t t t" / ". who at ." / ". an an an", who asked and the time paired on the second).
 // The request's own tracks for 640px..899.98px (integrations.css: the answer its own width first, who asked the rest)
 // once leaked under 640px, put who asked in a max-content track and left the time nothing: a long source ran under
 // "2 h ago". From 900px the desktop's one line.
@@ -217,14 +217,14 @@ test("Inbox access request: a long who asked never runs under the time at 1440, 
       m = await app.run(MEASURE);
       measured[`tablet-${shade}`] = m;
       assert.ok(m.pane < 640, `834 ${mode}: the pane is ${m.pane}px, not under 640: ${J(m)}`);
-      // The Inbox's own three lines under 640px, who asked and the time paired on the third (who on its own width, cut
+      // The Inbox's own three lines under 640px, who asked and the time paired on the second (who on its own width, cut
       // first; the time whole beside it): the request's band tracks never leak here.
       assert.equal(m.cols.trim().split(/\s+/).length, 4, `834 ${mode}: the Inbox's four tracks under 640px: ${J(m)}`);
-      assert.match(m.areas, /"pi t t t"\s*". an an an"\s*". who at \."/, `834 ${mode}: the Inbox's three lines: ${J(m)}`);
+      assert.match(m.areas, /"pi t t t"\s*". who at \."\s*". an an an"/, `834 ${mode}: the Inbox's three lines: ${J(m)}`);
       assert.ok(m.at.l - m.who.r >= 8 && m.at.l - m.who.r <= 20, `834 ${mode}: the time beside who asked, not stranded at the row's end: ${J(m)}`);
       holds(`834 ${mode}`, m);
       // The answer has its own line across the row, never crushed beside who asked.
-      assert.ok(m.an.w / m.row.w >= 0.7 && m.an.b <= m.who.t + 1, `834 ${mode}: the answer on its own line, across the row: ${J(m)}`);
+      assert.ok(m.an.w / m.row.w >= 0.7 && m.an.t >= m.who.b - 1, `834 ${mode}: the answer on its own line, across the row, under who asked: ${J(m)}`);
       assert.ok(m.whoCut, `834 ${mode}: a long who asked is cut at its end (the test's source is long enough): ${J(m)}`);
       await keep(app, `akr-tablet-834x1194-coarse-${shade}`);
 

@@ -31,10 +31,11 @@ test("the ids are the hub's own, one for one and in its order", () => {
   assert.equal(F.FEATURE_PREFIX, /pub const FEATURE_PREFIX: &str = "([^"]+)";/.exec(FEATURES_RS)?.[1]);
 });
 
-test("Inbox History, Background auto-compact (on by default there, so its off switch must be), a View's Data sources, capsules, a project's folders by machine, a Mac's permissions, SMS from my number (a security fix's switch), sign-in with a pasted code, Telegram's sign-in in the app, media renders, folder access, the whole Deliverables list, secret leases, the pull request card, the composer's superpowers and the rebuilt setup guide are on every hub; limits on cloud sandboxes, pill.link cards, the Views' switcher, data age, preview and shapes, password manager sync, the Vault password, the hosting CLIs' browser sign-in, outward drafts, a machine's disk cleanup, Settings' Advanced parts, a Settings search handed to an agent, a picture's Compare slider, the stepper through a thread's files, live subscriptions to integrations, Routines' new parts, what a dismissal's note carries, the update controls and the redesigned Roles are lived with on Redpill; every other part is unfinished", () => {
+test("Inbox History, Background auto-compact (on by default there, so its off switch must be), a View's Data sources, capsules, a project's folders by machine, a Mac's permissions, SMS from my number (a security fix's switch), sign-in with a pasted code, Telegram's sign-in in the app, media renders, folder access, the whole Deliverables list, secret leases, the pull request card, the composer's superpowers and the rebuilt setup guide are on every hub; an answer changed from its row in the Inbox, limits on cloud sandboxes, pill.link cards, the Views' switcher, data age, preview and shapes, password manager sync, the Vault password, the hosting CLIs' browser sign-in, outward drafts, a machine's disk cleanup, Settings' Advanced parts, a Settings search handed to an agent, a picture's Compare slider, the stepper through a thread's files, live subscriptions to integrations, Routines' new parts, what a dismissal's note carries, the update controls and the redesigned Roles are lived with on Redpill; every other part is unfinished", () => {
   const table = hubTable();
   assert.deepEqual(table.filter((f) => f.stage !== "Hidden"), [
     { id: "inbox_history", stage: "Stable" },
+    { id: "inbox_row_chooser", stage: "Redpill" },
     { id: "background_compaction", stage: "Stable" },
     { id: "view_data_contracts", stage: "Stable" },
     { id: "capsules", stage: "Stable" },
@@ -151,6 +152,19 @@ test("an outward draft's card, and Answer in words with it, follow the hub's wor
   assert.match(view, /trail=\{outwardDraftsOffered\(\) \? inWords\(p\) : undefined\}/);
   assert.match(view, /<Show\s*when=\{outwardDraftsOffered\(\)\}\s*fallback=\{\s*<div class="ask akv-ctl">\s*<div class="pt">\s*<PartControls [^\n]* always=\{false\} words beforeSend=\{ownSend\} ensureActive=\{\(value\) => ensureActive\(str\(p\(\)\.id\), value\)\} \/>/);
   assert.equal((view.match(/outwardDraftsOffered\(\)/g) ?? []).length, 2, "asked in those two places");
+});
+
+test("an answer changed from an Inbox row, by its menu or a digit, waits for the hub's word in the one place both ask", () => {
+  const bare = (file) => source(file).replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
+  assert.match(bare("asks/RowChooser.tsx"), /export const choicesNow = \(ask: Row\): RowChoices \| null => \(hasFeature\("inbox_row_chooser"\) \? rowChoices\(ask, answerOf\(ask\)\) : null\);/);
+  for (const file of ["asks/NeedsYou.tsx", "asks/MobileInbox.tsx"]) {
+    const code = bare(file);
+    assert.match(code, /const choices = createMemo\(\(\) => \(settled\(\) \? null : choicesNow\(a\(\)\)\)\);/, file);
+    assert.equal((code.match(/<RowChooser /g) ?? []).length, 1, `${file}: drawn in one place`);
+    assert.match(code, /<Show when=\{choices\(\)\}>\s*\{\(c\) => \(\s*<span class="(?:akr|mbi)-chw"[ >]/, `${file}: behind those choices`);
+    assert.doesNotMatch(code, /\browChoices\(/, `${file} never reads the answers past the gate`);
+  }
+  assert.match(bare("asks/NeedsYou.tsx"), /const c = a \? choicesNow\(a\) : null;\s*const o = c\?\.options\[Number\(k\) - 1\];\s*if \(!a \|\| !c \|\| !o \|\| answering\(\)\.has\(picked\)\) return;/, "1 to 9");
 });
 
 test("Background auto-compact waits for the hub's word; Code mode does not", () => {

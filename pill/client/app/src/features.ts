@@ -19,6 +19,7 @@ export const FEATURE_PREFIX = "feat:";
 /** Every gated part's id, in the hub's table's order. */
 export const PRODUCT_FEATURE_IDS = [
   "inbox_history",
+  "inbox_row_chooser",
   "background_compaction",
   "view_data_contracts",
   "capsules",

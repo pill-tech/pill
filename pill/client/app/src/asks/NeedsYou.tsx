@@ -22,6 +22,8 @@ import { Ic, ProjectIcon, cap, str } from "../ui";
 import { SnoozeMenu, ThreadActions, presets, restore, snoozeSaid, snoozedUntil, wakeLabel } from "../shell/settle";
 import { SwipeLead, swipeLeadFull } from "../kit/SwipeLead";
 import { AskMoreMenu } from "./DismissAsk";
+import { RowCarries, RowChooser, choicesNow, pickFromRow } from "./RowChooser";
+import { pickSays, rowWho } from "./rowChoices";
 import { askPopoutTarget, canOpenNewWindow, openInNewWindow, takePopoutClick } from "../shell/popout";
 import { swipeable } from "../shell/swipe";
 import { wakeNow } from "../shell/wake";
@@ -29,7 +31,7 @@ import { ShownOnce } from "./ShownOnce";
 import { rowRewrites } from "./held";
 import { answerOf, answerRows, answering, nameAsksWith } from "./answerRows";
 import { outsideOrDeleting } from "./quick";
-import { CONNECT_ROW, CUA_ROW, SECRET_ROW, SHARE_ROW, cuaRowWords } from "./rowAnswer";
+import { CONNECT_ROW, CUA_ROW, SECRET_ROW, SHARE_ROW, cuaRowWords, sweepWords } from "./rowAnswer";
 import { UNLOCK_ROW } from "./vaultLocked";
 import { askMachineNode } from "../cua/access";
 import { revalidatePages } from "./pageCache";
@@ -65,6 +67,7 @@ import { InboxScopePicker } from "./InboxScopePicker";
 import { integrationRows, useCatalog } from "../settings/integrations/api";
 import "../design/asks-focus.css";
 import "../design/ask-gist.css";
+import "./inbox-rows.css";
 import { gistOf, titleOf } from "./gist";
 import { spendAmount } from "./Questions";
 import { SyncChromeStatus, SyncOfflineBar } from "../shell/InitialSync";
@@ -143,11 +146,13 @@ function AskRowItem(props: {
   };
   // What the answer it offers does, under the title (`gist.ts`): the row can be decided from the list. A Settled row is
   // decided; it says its thread instead.
-  const gist = createMemo(() => (settled() ? "" : gistOf(a(), spendAmount)));
+  // Its one question's answers, changed from the row: the pill is then a button of its own, beside the row's.
+  const choices = createMemo(() => (settled() ? null : choicesNow(a())));
+  const gist = createMemo(() => (settled() ? "" : pickSays(choices()) ?? gistOf(a(), spendAmount)));
   const updated = () => ((a().updates as unknown[] | undefined) ?? []).length > 0;
   const waiting = () => updated() || behind(a()) > 0;
   // A Snoozed row says when its thread wakes, after who asked.
-  const l2 = () => [who(), wake() ? `Until ${wakeLabel(wake()!, wakeNow())}` : ""].filter(Boolean).join(", ");
+  const l2 = () => [rowWho(who(), props.showProject), wake() ? `Until ${wakeLabel(wake()!, wakeNow())}` : ""].filter(Boolean).join(", ");
   // When it reached the member (`surfaced_at`), as the list orders it; a row an older hub wrote: when it was raised.
   const when = () => ago(Number(a().surfaced_at ?? (a().raised as Row | undefined)?.at ?? 0) || null);
   let fromTick = false;
@@ -192,12 +197,14 @@ function AskRowItem(props: {
       () => undefined,
     );
   };
+  // ⌘⇧Click (Ctrl+Shift+Click): its own window, never opened here as well.
+  const open = (e: MouseEvent) => void (takePopoutClick(e, popout) || openAsk(id()));
   return (
     <li
       data-ask-id={id()}
-      class={{ akr: true, swr: !!thread(), tk: !!ready(), "akd-st": settled(), swept: props.swept, pass: props.passed, cur: props.cursor, "akr-op": openBeside() === id() }}
+      class={{ akr: true, swr: !!thread(), tk: !!ready(), "akd-st": settled(), swept: props.swept, pass: props.passed, cur: props.cursor, "akr-op": openBeside() === id(), "akr-cs": !!choices() }}
       ref={(li: HTMLLIElement) => {
-        li.addEventListener("pointerdown", (e) => (fromTick = !!(e.target as Element | null)?.closest?.(".apr, .akd-more")), true);
+        li.addEventListener("pointerdown", (e) => (fromTick = !!(e.target as Element | null)?.closest?.(".apr, .akd-more, .akr-ch")), true);
         // An ask's row never settles its thread: a long swipe left brings a settled thread back, or snoozes an open one
         // by Snooze's first preset; a long swipe right pins it (its leading actions, `SwipeLead`).
         swipeable(li, {
@@ -208,10 +215,7 @@ function AskRowItem(props: {
       }}
     >
       {/* One grid a row (N3): the project's mark, the title (cut first), what waits, the answer, who asked, the time. */}
-      <button type="button" class={{ ar: true, akr: true, nw: madeAt(a()) > props.before, gs: !!gist() }} data-ask={id()} onClick={(e: MouseEvent) => {
-          // ⌘⇧Click (Ctrl+Shift+Click): its own window, never opened here as well.
-          if (!takePopoutClick(e, popout)) openAsk(id());
-        }}>
+      <button type="button" class={{ ar: true, akr: true, nw: madeAt(a()) > props.before, gs: !!gist() }} data-ask={id()} onClick={open}>
         {/* Always draw the project (or Home) icon so rows keep their leading mark in both Home and project Inboxes. */}
         <span class="akr-pi" aria-hidden="true">
           <Show when={pid()} fallback={<Ic i="i-home" class="ic s" />}>
@@ -242,76 +246,77 @@ function AskRowItem(props: {
             <bdi>{gist()}</bdi>
           </span>
         </Show>
-        <Show
-          when={ready()}
-          fallback={
-            <span class="akr-an akr-no">
-              {(() => {
-                // A Settled row names its thread where the answer would be: both of its actions are about that thread.
-                if (settled()) return thread() && str(t()?.title) ? `In ${str(t()?.title)}` : "";
-                const r = ans();
-                if (r && !r.ok && r.why === SECRET_ROW)
-                  return (
-                    <>
-                      <Ic i="i-key" class="ic s akr-key" />
-                      {SECRET_ROW}
-                    </>
-                  );
-                // A sign-in to make: on the ask, or answered by itself once a check passes; never by a tick.
-                if (r && !r.ok && r.why === CONNECT_ROW)
-                  return (
-                    <>
-                      <Ic i="i-lock" class="ic s akr-key" />
-                      {CONNECT_ROW}
-                    </>
-                  );
-                // What the Vault password answers: typed on the ask, never by a tick.
-                if (r && !r.ok && r.why === UNLOCK_ROW)
-                  return (
-                    <>
-                      <Ic i="i-lock" class="ic s akr-key" />
-                      {UNLOCK_ROW}
-                    </>
-                  );
-                // A card to share as a public link: its terms are read on the ask, never allowed by a tick.
-                if (r && !r.ok && r.why === SHARE_ROW)
-                  return (
-                    <>
-                      <Ic i="i-link" class="ic s akr-key" />
-                      {SHARE_ROW}
-                    </>
-                  );
-                // Computer use to set up on a machine: answered by itself once it is ready, never by a tick.
-                if (r && !r.ok && r.why === CUA_ROW)
-                  return (
-                    <>
-                      <Ic i="i-laptop" class="ic s akr-key" />
-                      {cuaRowWords(str(cuaMachine()?.name))}
-                    </>
-                  );
-                return r && !r.ok ? r.why : "";
-              })()}
-            </span>
-          }
-        >
-          {(r) => (
-            <span class="akr-an">
-              <span class="akr-a1">
-                <span class="rt">{r().says[0]}</span>
-                <Show when={r().says.length > 1}>
-                  <span class="akr-x num">
-                    <bdi>+{r().says.length - 1}</bdi>
-                  </span>
+        {/* Where the row offers other answers, the pill is a button of its own, beside this one (`RowChooser`). */}
+        <Show when={!choices()}>
+          <Show
+            when={ready()}
+            fallback={
+              <span class="akr-an akr-no">
+                {(() => {
+                  // A Settled row names its thread where the answer would be: both of its actions are about that thread.
+                  if (settled()) return thread() && str(t()?.title) ? `In ${str(t()?.title)}` : "";
+                  const r = ans();
+                  if (r && !r.ok && r.why === SECRET_ROW)
+                    return (
+                      <>
+                        <Ic i="i-key" class="ic s akr-key" />
+                        {SECRET_ROW}
+                      </>
+                    );
+                  // A sign-in to make: on the ask, or answered by itself once a check passes; never by a tick.
+                  if (r && !r.ok && r.why === CONNECT_ROW)
+                    return (
+                      <>
+                        <Ic i="i-lock" class="ic s akr-key" />
+                        {CONNECT_ROW}
+                      </>
+                    );
+                  // What the Vault password answers: typed on the ask, never by a tick.
+                  if (r && !r.ok && r.why === UNLOCK_ROW)
+                    return (
+                      <>
+                        <Ic i="i-lock" class="ic s akr-key" />
+                        {UNLOCK_ROW}
+                      </>
+                    );
+                  // A card to share as a public link: its terms are read on the ask, never allowed by a tick.
+                  if (r && !r.ok && r.why === SHARE_ROW)
+                    return (
+                      <>
+                        <Ic i="i-link" class="ic s akr-key" />
+                        {SHARE_ROW}
+                      </>
+                    );
+                  // Computer use to set up on a machine: answered by itself once it is ready, never by a tick.
+                  if (r && !r.ok && r.why === CUA_ROW)
+                    return (
+                      <>
+                        <Ic i="i-laptop" class="ic s akr-key" />
+                        {cuaRowWords(str(cuaMachine()?.name))}
+                      </>
+                    );
+                  return r && !r.ok ? r.why : "";
+                })()}
+              </span>
+            }
+          >
+            {(r) => (
+              <span class={{ "akr-an": true, "is-mk": !!r().own }}>
+                <span class="akr-a1">
+                  <span class="rt">{r().says[0]}</span>
+                  <Show when={r().says.length > 1}>
+                    <span class="akr-x num">
+                      <bdi>+{r().says.length - 1}</bdi>
+                    </span>
+                  </Show>
+                </span>
+                <RowCarries answer={r()} />
+                <Show when={props.passed}>
+                  <span class="akr-x akr-solo">One at a time</span>
                 </Show>
               </span>
-              <Show when={r().own}>
-                <span class="akr-x akr-own">{r().own}</span>
-              </Show>
-              <Show when={props.passed}>
-                <span class="akr-x akr-solo">One at a time</span>
-              </Show>
-            </span>
-          )}
+            )}
+          </Show>
         </Show>
         {/* Who asked: the project, then the role ("Atlas, Workhorse"); a project's own list says the role alone. */}
         <span class="l2">
@@ -331,6 +336,16 @@ function AskRowItem(props: {
           <bdi>{when()}</bdi>
         </span>
       </button>
+      {/* The answer, beside the tick that sends it: pressed, the others. The room round it is the row's own, as it is round
+          an answer that is no button: a pointer there opens the ask (the keyboard has the row's button). */}
+      <Show when={choices()}>
+        {(c) => (
+          <span class="akr-chw" onClick={(e: MouseEvent) => (e.target === e.currentTarget || !!(e.target as Element).closest(".akr-mk")) && open(e)}>
+            <Show when={ready()}>{(r) => <RowCarries answer={r()} />}</Show>
+            <RowChooser ask={a()} choices={c()} title={str(a().title)} disabled={answering().has(id())} />
+          </span>
+        )}
+      </Show>
       {/* Swiped right: Pin and Unread for the ask's thread (never on a Settled row). */}
       <Show when={thread() && !settled()}>
         <SwipeLead thread={thread()} name={threadName()} pinned={pinnedNow()} row={t()} canRead={false} />
@@ -445,7 +460,7 @@ export { NOTICE_NOT_DISMISSED, dismissNotice } from "./noticeDismiss";
  * alone too) whole in its sheet (`NoticeDetailSheet`, with its links, Open thread and Dismiss). Who sent it and when stand on the asks' own columns; Dismiss
  * stands where a tick does.
  */
-function NoticeRow(props: { notice: Row; project: string; showProject: boolean; before: number; onDismiss: (id: string) => void; onRead: (id: string) => void }): JSX.Element {
+function NoticeRow(props: { notice: Row; project: string; showProject: boolean; before: number; cursor: boolean; onDismiss: (id: string) => void; onRead: (id: string) => void }): JSX.Element {
   const m = useModel();
   const n = () => props.notice;
   const id = () => str(n().id);
@@ -453,7 +468,7 @@ function NoticeRow(props: { notice: Row; project: string; showProject: boolean; 
   const pid = () => props.project;
   const proj = () => m.projects().find((p) => str(p.id) === pid());
   // Who sent it, in the phone's and the sheet's words (`useNoticeFrom`): Pill, A member, an outside name.
-  const from = useNoticeFrom(n, pid, () => props.showProject);
+  const from = useNoticeFrom(n, pid, () => props.showProject, true);
   // Its first line, and the rest as plain words (`noticePreviewParts`, as the phone's row).
   const parts = createMemo(() => noticePreviewParts(str(n().text)));
   // New since the member last looked: its revision against the look's, as an ask's is.
@@ -470,7 +485,7 @@ function NoticeRow(props: { notice: Row; project: string; showProject: boolean; 
   // Beside the list, over whatever was open there (`switchesBeside`): closing it and then Back leaves the Inbox.
   const open = () => (inboxWide() && !phone() ? go({ project: place().project, screen: { kind: "needs", notice: id() } }, switchesBeside(place().project) ? { replace: true } : undefined) : hasPins() ? go({ project: pid() || null, screen: { kind: "needs", notice: id() } }) : props.onRead(id()));
   return (
-    <li class={{ akr: true, akno: true, nw: fresh(), "akr-op": openBeside() === id() }} data-notice-id={id()}>
+    <li class={{ akr: true, akno: true, nw: fresh(), cur: props.cursor, "akr-op": openBeside() === id() }} data-notice-id={id()}>
       <button type="button" class="ar akno-face" data-notice={id()} onClick={open}>
         <span class="akr-pi" aria-hidden="true">
           <Show when={pid()} fallback={<Ic i="i-home" class="ic s" />}>
@@ -531,17 +546,19 @@ const noticeFocusBack = (first: string) => requestAnimationFrame(() => document.
 
 /**
  * Dismisses one notice of the list, with Undo. By its own Dismiss, the keyboard goes on to the next notice's (else the
- * one before, else the group's head, else the screen's heading); from its sheet, to the next notice's row, as the sheet
- * closes over the row that opened it (`NoticeDetailSheet`).
+ * one before, else the group's head, else the screen's heading); from its row (E), to the next notice's row, else the
+ * same; from its sheet, to the next notice's row too, as the sheet closes over the row that opened it (`NoticeDetailSheet`).
  */
 function dismissNoticeRow(notices: Row[], id: string, fromSheet = false): void {
   const ids = notices.map((n) => str(n.id));
   const i = ids.indexOf(id);
   const near = ids[i + 1] ?? ids[i - 1];
-  const had = fromSheet || (document.activeElement as HTMLElement | null)?.dataset?.k === `x-${id}`;
+  const at = document.activeElement as HTMLElement | null;
+  const onRow = !!at?.matches(".akno-face") && at.dataset.notice === id;
+  const had = fromSheet || onRow || at?.dataset?.k === `x-${id}`;
   dropNotices([id], "dismissed", noticeFocusBack);
   if (!had) return;
-  const to = () => (near ? document.querySelector<HTMLElement>(fromSheet ? `.main.akn li[data-notice-id="${CSS.escape(near)}"] > .akno-face` : `.main.akn [data-k="x-${CSS.escape(near)}"]`) : null) ?? noticesHead();
+  const to = () => (near ? document.querySelector<HTMLElement>(fromSheet || onRow ? `.main.akn li[data-notice-id="${CSS.escape(near)}"] > .akno-face` : `.main.akn [data-k="x-${CSS.escape(near)}"]`) : null) ?? noticesHead();
   if (!fromSheet) return void requestAnimationFrame(() => to()?.focus({ preventScroll: true }));
   // The sheet's page stays inert until it has closed: tried each frame until the row takes it, for half a second.
   const tryTo = (left: number) =>
@@ -554,7 +571,7 @@ function dismissNoticeRow(notices: Row[], id: string, fromSheet = false): void {
 }
 
 /** The Notices group: its head folds it, and "Clear all" stands beside the head, never inside its button. */
-function NoticeGroup(props: { where: string | null; notices: Row[]; before: number; showProject: boolean; projectOf: (n: Row) => string; onRead: (id: string) => void; page?: PageHandle }): JSX.Element {
+function NoticeGroup(props: { where: string | null; notices: Row[]; before: number; cursor: string | null; showProject: boolean; projectOf: (n: Row) => string; onRead: (id: string) => void; page?: PageHandle }): JSX.Element {
   const k = "notices";
   const isOpen = () => !isFolded(props.where, k, false);
   const fold = () => foldOf(props.notices.length, shownWhole(props.where, k), SHOWN, LEAST);
@@ -588,7 +605,7 @@ function NoticeGroup(props: { where: string | null; notices: Row[]; before: numb
         <div id="g-notices">
           <ul class="al akrl akno-l" data-reflow="">
             <For each={shown()} keyed={(n) => str(n.id)}>
-              {(n) => <NoticeRow notice={n()} project={props.projectOf(n())} showProject={props.showProject} before={props.before} onDismiss={dismiss} onRead={props.onRead} />}
+              {(n) => <NoticeRow notice={n()} project={props.projectOf(n())} showProject={props.showProject} before={props.before} cursor={props.cursor === str(n().id)} onDismiss={dismiss} onRead={props.onRead} />}
             </For>
           </ul>
           <Show when={fold().hidden > 0}>
@@ -611,9 +628,9 @@ function NoticeGroup(props: { where: string | null; notices: Row[]; before: numb
 }
 
 /**
- * What letting a sweep go does, once it holds two rows or more: `Approve 6`, over the list's head and clear of its rows,
- * as the sidebar's settle count is (`SweepPill`). With a mouse, Escape lets it go (its key beside). It takes no press and
- * is no live region: the toast says what was done.
+ * What letting a sweep go does, once it holds two rows or more: `Approve 6`, or `Approve 2 · Decline 1` where a row holds
+ * a no (`sweepWords`), over the list's head and clear of its rows, as the sidebar's settle count is (`SweepPill`). With a
+ * mouse, Escape lets it go (its key beside). It takes no press and is no live region: the toast says what was done.
  */
 function SweepCount(props: { sweep: InboxSweep }): JSX.Element {
   return (
@@ -622,9 +639,18 @@ function SweepCount(props: { sweep: InboxSweep }): JSX.Element {
         <Portal>
           <div class="swp-bar swp-inbox" aria-hidden="true" style={{ top: `${p().at.top}px`, left: `${p().at.left}px`, width: `${p().at.width}px` }}>
             <span class="swp-pill" data-touch={p().touch ? "" : undefined}>
-              <Ic i="i-check" class="u-ic s" />
+              <Ic i={p().says.every((w) => w.verb === "Decline") ? "i-x" : "i-check"} class="u-ic s" />
               <span>
-                <span class="swp-v">Approve</span> <span class="swp-n num">{p().count}</span>
+                <For each={p().says} keyed={(w) => w.verb}>
+                  {(w, i) => (
+                    <>
+                      <Show when={i() > 0}>
+                        <span class="swp-s"> · </span>
+                      </Show>
+                      <span class="swp-v">{w().verb}</span> <span class="swp-n num">{w().n}</span>
+                    </>
+                  )}
+                </For>
               </span>
               <Show when={!p().touch}>
                 <kbd class="swp-k">Esc</kbd>
@@ -759,6 +785,8 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
   );
   const groups = createMemo(() => groupsOf(all()));
   const order = createMemo(() => queueIds(groups()));
+  /** Whether a group stands open until the member folds it: Blocking, or the only one. */
+  const opens = (g: Group) => g.k === "blocking" || groups().length === 1;
   // Integration access requests (Integrations 8.2): asks of their own rows, listed in this Inbox with the others.
   const integrations = integrationRows();
   const requests = createMemo(() => inboxRequests(integrations.requests(), where));
@@ -788,6 +816,7 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
       const a = askAt().get(key);
       return !!a && (outsideOrDeleting(a) || neverSwept(a));
     },
+    says: (keys) => sweepWords(keys.map((k) => askAt().get(k)).map((a) => (a ? answerOf(a) : null))),
     approve: (keys) => {
       const granted = keys.map((k) => requestAt().get(k)).filter((r) => r !== undefined);
       const answered = keys.map((k) => askAt().get(k)).filter((a) => a !== undefined);
@@ -845,13 +874,30 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
   // The ask just answered leaves over the list as it comes (`kit/handoff.ts`).
   onSettled(() => void (handingOver() && !phone() && arriveFrom(document.querySelector<HTMLElement>(".app.r27 > .main.akn"))));
 
-  // The row cursor: J and K move it, Enter opens its ask, A presses its tick and steps on. Nothing is picked until a key
+  // The row cursor: J and K move it down the list as it stands, the notices, then the asks; Enter opens its notice or
+  // ask, E dismisses a notice and A presses an ask's tick, each stepping on, and 1 to 9 pick another of the answers an
+  // ask's row offers. Nothing is picked until a key
   // picks it (owner, 20 Dec 2026: "No need for anything to be selected here at all"): the list opens, and comes back
   // from an ask, with no row drawn as picked; a press anywhere, or Escape, lets the cursor go again.
   const [cursor, setCursor] = createSignal<string | null>(null);
   // The desktop's rows and the phone's (`MobileInbox`'s `.mbi-l`): Back from an ask puts the keyboard on its row on both.
   const rowButton = (aid: string) => document.querySelector<HTMLElement>(`.main :is(.akrl, .mbi-l) > li[data-ask-id="${CSS.escape(aid)}"] > .ar`);
+  /** The notices the list shows now, first in it: J and K step through them, never unfolding any. */
+  const shownNotices = () => (isFolded(where, "notices", false) ? [] : notices().slice(0, foldOf(notices().length, shownWhole(where, "notices"), SHOWN, LEAST).shown).map((n) => str(n.id)));
+  /** The asks J and K go on into: every one of a group that stands open, none of one folded away, nor once none waits. */
+  const openGroups = () => (waits() > 0 ? groups() : []).filter((g) => !isFolded(where, g.k, !opens(g)));
+  const shownAsks = () => queueIds(openGroups());
+  /** Whether a row is drawn now: not folded away with its group, nor behind its "Show more". */
+  const drawnNow = (id: string) => shownNotices().includes(id) || openGroups().some((g) => g.asks.slice(0, foldOf(g.asks.length, shownWhole(where, g.k), SHOWN, LEAST).shown).some((a) => str(a.id) === id));
+  const isNotice = (id: string) => notices().some((n) => str(n.id) === id);
   const reveal = (aid: string) => {
+    if (isNotice(aid)) {
+      return void requestAnimationFrame(() => {
+        const b = face(aid);
+        b?.scrollIntoView({ block: "nearest" });
+        b?.focus({ preventScroll: true });
+      });
+    }
     const g = groups().find((x) => x.asks.some((a) => str(a.id) === aid));
     if (g && g.asks.findIndex((a) => str(a.id) === aid) >= SHOWN) showWhole(where, g.k);
     if (g && isFolded(where, g.k, false)) setFold(where, g.k, false);
@@ -953,14 +999,17 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
       // not, as the ask view reads it.
       if (modalUp()) return;
       const k = e.key.toLowerCase();
-      const ids = order();
+      const ids = [...shownNotices(), ...shownAsks()];
       if (!ids.length) return;
       // The row the keyboard is on, if it is on one; else the cursor.
-      const on = t?.closest?.<HTMLElement>(".akrl > li[data-ask-id]")?.dataset.askId ?? cursor();
+      const row = t?.closest?.<HTMLElement>(".akrl > li:is([data-ask-id], [data-notice-id])");
+      const on = row?.dataset.askId ?? row?.dataset.noticeId ?? cursor();
       // What A answers: the J/K cursor's row alone, the only row drawn as picked. Never a row that merely has the focus
       // (put back there after Back or Escape, or reached by Tab): no focus ring is drawn (no-focus-outline.css), so such
-      // a row looks like every other.
-      const picked = cursor();
+      // a row looks like every other. Nor one no longer drawn (its group folded from the keyboard, or newer rows pushing
+      // it behind "Show more"): A, E and the digits do nothing to a row out of sight.
+      const lit = cursor();
+      const picked = lit && drawnNow(lit) ? lit : null;
       if (k === "j" || k === "k") {
         e.preventDefault();
         const cur = on ? ids.indexOf(on) : -1;
@@ -978,6 +1027,22 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
           setCursor(next);
           reveal(next);
         } else setCursor(null);
+      } else if (k === "e" && picked && !e.repeat && isNotice(picked)) {
+        // A notice is dismissed, with Undo, and the cursor steps on.
+        e.preventDefault();
+        const i = ids.indexOf(picked);
+        const next = ids[i + 1] ?? ids[i - 1] ?? null;
+        dismissNoticeRow(notices(), picked);
+        setCursor(next);
+        if (next) reveal(next);
+      } else if (/^[1-9]$/.test(k) && picked && !e.repeat) {
+        // An answer picked by its place, as in Quick review: held and printed on the row; A or the tick sends it.
+        const a = all().find((x) => str(x.id) === picked);
+        const c = a ? choicesNow(a) : null;
+        const o = c?.options[Number(k) - 1];
+        if (!a || !c || !o || answering().has(picked)) return;
+        e.preventDefault();
+        pickFromRow(a, c, o.id);
       } else if (k === "escape" && cursor() !== null) {
         setCursor(null);
       }
@@ -1028,7 +1093,7 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
       const now = new Map<string, string>();
       for (const li of list.querySelectorAll<HTMLElement>("li:is([data-ask-id], [data-request-id])")) {
         const top = Math.round(li.getBoundingClientRect().top - base);
-        now.set((li.dataset.askId ?? li.dataset.requestId)!, `${top}\u0001${li.querySelector(".akr-an")?.textContent ?? ""}\u0001${li.querySelector(":scope > :is(.apr, .mbi-tick)")?.getAttribute("aria-label") ?? ""}`);
+        now.set((li.dataset.askId ?? li.dataset.requestId)!, `${top}\u0001${li.querySelector(".akr-an")?.textContent ?? ""}${li.querySelector(".akr-ch-w")?.textContent ?? ""}\u0001${li.querySelector(":scope > :is(.apr, .mbi-tick)")?.getAttribute("aria-label") ?? ""}`);
       }
       if (!first) {
         const shifted = [...now].filter(([aid, y]) => tops.get(aid) !== y).map(([aid]) => `row:${aid}`);
@@ -1152,15 +1217,16 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
         <Show when={clear() && !cleared()}>
           <AllClear alone={bare()} />
         </Show>
-        <div class="akn-l" style={{ opacity: comingIn() ? "0" : undefined }} ref={(el: HTMLDivElement) => (setListEl(el), kept(el))}>
+        <div class="akn-l" data-pops={canOpenNewWindow() ? "" : undefined} style={{ opacity: comingIn() ? "0" : undefined }} ref={(el: HTMLDivElement) => (setListEl(el), kept(el))}>
           <Show when={waits() + notices().length + requests().length > 0} fallback={<Show when={!cleared() && !clear()}><p class="nil">Nothing in your Inbox</p></Show>}>
             <div class="ng">
+              {/* Always first (owner, 24 Dec 2026: "Always keep notice at the top"), and first to J and K. */}
               <Show when={notices().length > 0}>
-                <NoticeGroup where={where} notices={notices()} before={noticesBefore} showProject={!where} projectOf={noticeProject} page={noticesPage} onRead={setReading} />
+                <NoticeGroup where={where} notices={notices()} before={noticesBefore} cursor={cursor()} showProject={!where} projectOf={noticeProject} page={noticesPage} onRead={setReading} />
               </Show>
               <AccessRequestGroup where={where} showProject={!where} sweep={sweep} />
               <For each={waits() > 0 ? groups() : []} keyed={(g) => g.k}>
-                {(g) => <GroupList where={where} group={g()} open={g().k === "blocking" || groups().length === 1} before={before} showProject={!where} cursor={cursor()} sweep={sweep} />}
+                {(g) => <GroupList where={where} group={g()} open={opens(g())} before={before} showProject={!where} cursor={cursor()} sweep={sweep} />}
               </For>
             </div>
           </Show>

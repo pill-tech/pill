@@ -858,11 +858,11 @@ async function inMode(app, mode) {
   await app.until(`typeof __pill !== 'undefined' && document.documentElement.dataset.mode === ${J(mode)} && !!document.querySelector('.bd .app')`, 30_000);
 }
 /**
- * A lit ask's row as seen: its answer's chip (Approve) and Snooze's pill, each one's contrast against the lit row (every
+ * A lit ask's row as seen: its answer's chip (Approve; a button of its own where the hub offers the row's menu) and Snooze's pill, each one's contrast against the lit row (every
  * ground under it painted in turn), the chip's own words on it, and its shape: a capsule, no outline, no shadow.
  */
 const chipTones = (li) => `(() => {
-  const l = ${li}, chip = l.querySelector(':scope > .ar .rt'), snooze = l.querySelector(':scope > .ra button');
+  const l = ${li}, chip = l.querySelector(':is(:scope > .ar .rt, .akr-ch-p)'), snooze = l.querySelector(':scope > .ra button');
   const cv = new OffscreenCanvas(1, 1).getContext('2d', { willReadFrequently: true });
   const under = (e) => { const all = []; for (let x = e; x; x = x.parentElement) all.unshift(getComputedStyle(x).backgroundColor); return all; };
   const seen = (all) => { cv.fillStyle = '#fff'; cv.fillRect(0, 0, 1, 1); for (const c of all) { cv.fillStyle = c; cv.fillRect(0, 0, 1, 1); } return [...cv.getImageData(0, 0, 1, 1).data].slice(0, 3); };
@@ -897,12 +897,13 @@ test("the phone Inbox, lit: Approve reads apart from the row, as Snooze does, in
       await step(`${mode}: swiped open`);
       await inMode(app, mode);
       await app.run(`__pill.go({ project: ${J(ask.project)}, screen: { kind: "needs" } })`);
-      await app.until(`!!(${li})?.querySelector(':scope > .ar .rt')`, 20_000);
+      await app.until(`!!(${li})?.querySelector(':is(:scope > .ar .rt, .akr-ch-p)')`, 20_000);
       await sleep(600);
       await swipeAt(app, li, 210, -150);
       const m = await app.run(chipTones(li));
       console.log(`tones phone ${mode} ${J(m)}`);
       await picture(app, `6-phone-${mode}-inbox-open`);
+      assert.ok(await app.run(`(${li}).querySelector(':is(:scope > .ar .rt, .akr-ch-p)').checkVisibility({ visibilityProperty: true })`), `phone ${mode}: the answer still read, swiped`);
       assertChip(m, `phone ${mode}`);
       await shutRow(app);
     }
@@ -941,7 +942,7 @@ test("the tablet Inbox: \"3 behind\" 8px after the title, at rest and swiped; a 
         await inMode(app, mode);
         await app.run(`(document.documentElement.dir = ${J(dir)}, true)`);
         await app.run(`__pill.go({ project: ${J(ask.project)}, screen: { kind: "needs" } })`);
-        await app.until(`!!(${li})?.querySelector('.akr-wt') && !!(${li})?.querySelector(':scope > .ar .rt')`, 20_000);
+        await app.until(`!!(${li})?.querySelector('.akr-wt') && !!(${li})?.querySelector(':is(:scope > .ar .rt, .akr-ch-p)')`, 20_000);
         await sleep(600);
         const rest = await app.run(gap(rtl)), was = await app.run(words(rtl));
         const b = await app.run(`(() => { const r = (${li}).getBoundingClientRect(); return { left: r.left, right: r.right }; })()`);
@@ -1518,16 +1519,18 @@ test("the desktop Inbox under a mouse and the keys: a lit row's Approve stands o
   try {
     const ask = await waitedAsk(app);
     const li = `document.querySelector('.main.akn ul.akrl > li.akr[data-ask-id="${ask.id}"]')`;
-    const chip = `${li}.querySelector(':scope > .ar .rt')`;
+    // Its answer's pill: in the row's button, or (where the hub offers the row's menu) a button of its own beside it.
+    const chip = `${li}.querySelector(':is(:scope > .ar .rt, .akr-ch-p)')`;
+    const over = `(${li}.querySelector('[data-choose]') ?? ${li}.querySelector(':scope > .ar'))`;
     for (const mode of ["ink", "paper"]) {
       await inMode(app, mode);
       await app.run(`__pill.go({ project: ${J(ask.project)}, screen: { kind: "needs" } })`);
       await app.until(`!!${li} && !!${chip}`, 20_000);
       await sleep(600);
       const rest = await app.run(fillOf(chip));
-      await pointAt(app, `${li}.querySelector(':scope > .ar')`);
+      await pointAt(app, over);
       const hovered = await app.run(fillOf(chip));
-      assert.ok(await app.run(`${li}.querySelector(':scope > .ar').matches(':hover')`), `${mode}: the pointer is on the row`);
+      assert.ok(await app.run(`${over}.matches(':hover')`), `${mode}: the pointer is on what lights the pill`);
       await picture(app, `1-desktop-${mode}-inbox-hover`);
       await picture(app, `1-zoom-${mode}-after`, await app.run(around(li, 8)));
       if (process.env.SETTLE_SHOTS) {
@@ -1576,7 +1579,7 @@ test("the desktop Inbox, a project with no icon: its letter's tile, an answer's 
     const asked = `document.querySelector('.main.akn ul.akrl > li.akr[data-ask-id]')`;
     const told = `document.querySelector('.main.akn li.akno[data-notice-id="${notice}"]')`;
     const tile = (li) => `${li}.querySelector(':scope > .ar > .akr-pi .pic.ltr')`;
-    const chip = `${asked}.querySelector(':scope > .ar .rt')`, file = `${told}.querySelector('.akno-att')`;
+    const chip = `${asked}.querySelector(':is(:scope > .ar .rt, .akr-ch-p)')`, file = `${told}.querySelector('.akno-att')`;
     const faults = [];
     for (const mode of ["ink", "paper"]) {
       await inMode(app, mode);
@@ -1586,8 +1589,11 @@ test("the desktop Inbox, a project with no icon: its letter's tile, an answer's 
       await pointAway(app);
       const at = { rest: { letter: await app.run(fillOf(tile(asked))), pill: await app.run(fillOf(chip)), file: await app.run(fillOf(file)) } };
       await pointAt(app, `${asked}.querySelector(':scope > .ar')`);
-      at.hovered = { letter: await app.run(fillOf(tile(asked))), pill: await app.run(fillOf(chip)) };
+      at.hovered = { letter: await app.run(fillOf(tile(asked))) };
       await picture(app, `7-zoom-${mode}-letter-hovered`, await app.run(around(asked, 8)));
+      // The pill lights with the row's button it is in, or under the pointer itself where it is a button of its own.
+      await pointAt(app, `(${asked}.querySelector('[data-choose]') ?? ${asked}.querySelector(':scope > .ar'))`);
+      at.hovered.pill = await app.run(fillOf(chip));
       await pointAt(app, `${told}.querySelector(':scope > .ar')`);
       at["notice hovered"] = { letter: await app.run(fillOf(tile(told))), file: await app.run(fillOf(file)) };
       await pointAway(app);

@@ -1498,7 +1498,8 @@ test("in the page: the edge follows the column in every frame and pointer, the w
       })))`;
       // The rows' steps as um-needs read them: one line from 900px of list, two under it, three under 640.
       // What its answer does (`g`, ask-gist.css) is a line of its own under the title; what waits on it stands in the title.
-      const areas = (w) => (w >= 900 ? /"pi t an who at"( "pi g an who at")?/ : w > 639.98 ? /"pi t t (t|bn)"( ". g g g")? ". an who at"/ : /"pi t t t( bn)?"( ". g g g")? ". an an an( an)?" ". who at \.( \.)?"/);
+      // The answer (`an`, inbox-rows.css) is at the row's end, beside its tick; under 640 it closes the row.
+      const areas = (w) => (w >= 900 ? /^"pi t who at an"( "pi g who at an")?$/ : w > 639.98 ? /^"pi t t an"( ". g g an")? ". who at an"$/ : /^"pi t t t"( ". g g g")? ". who at \." ". an an an"$/);
       const check = (v, what) => {
         assert.equal(v.main.type, "normal", `${what}: Inbox's pane is no query container: ${J(v)}`);
         assert.equal(v.list.type, "normal", `${what}: its list is no query container: ${J(v)}`);

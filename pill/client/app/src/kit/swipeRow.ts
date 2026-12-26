@@ -64,6 +64,9 @@ function put(el: HTMLElement, x: number, mode: "move" | "open" | null, full = fa
     if (!el.dataset.sw || el.dataset.sw === "close") {
       const face = el.querySelector<HTMLElement>(":scope>:is(.row,.ar,.rtr,.htr)") ?? el;
       el.style.setProperty("--swh", `${face.offsetHeight}px`);
+      // An answer that stands beside or under the face (an Inbox row's, `.akr-chw`, `.mbi-chw`) keeps its height as well.
+      const beside = el.querySelector<HTMLElement>(":scope>:is(.akr-chw,.mbi-chw)");
+      if (beside) el.style.setProperty("--swc", `${beside.offsetHeight}px`);
       // And the room from the face's own start edge to the row's end: the face gives up the tray's width from there,
       // whatever offset or margin a face has against the row. Right to left the row's end is its left (`faceRoom`).
       el.style.setProperty("--swf", `${faceRoom(el.getBoundingClientRect(), face.getBoundingClientRect(), dirOf(el) === "rtl")}px`);
@@ -84,6 +87,7 @@ function put(el: HTMLElement, x: number, mode: "move" | "open" | null, full = fa
     delete el.dataset.swDir;
     el.style.removeProperty("--sx");
     el.style.removeProperty("--swh");
+    el.style.removeProperty("--swc");
     el.style.removeProperty("--swf");
   }, 220);
 }

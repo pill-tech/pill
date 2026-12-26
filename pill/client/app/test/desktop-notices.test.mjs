@@ -36,7 +36,7 @@ test("the desktop's notice row names its sender as the phone's and the sheet's d
   const needs = code(read("asks/NeedsYou.tsx"));
   const row = fn(needs, "NoticeRow");
   assert.match(needs, /import \{ NoticeDetailSheet, useNoticeFrom, useNoticePins \} from "\.\/NoticeDetailSheet";/);
-  assert.match(row, /const from = useNoticeFrom\(n, pid, \(\) => props\.showProject\);/, "one reading of who sent it");
+  assert.match(row, /const from = useNoticeFrom\(n, pid, \(\) => props\.showProject, true\);/, "one reading of who sent it, as a row says it");
   assert.match(row, /<span class="akr-who">\s*<bdi>\{from\.who\(\)\}<\/bdi>\s*<\/span>/);
   // No sender of its own: a hub notice reads Pill and a member's A member, never Hive or The assistant.
   assert.ok(!/"Hive" : "The assistant"/.test(row), "no inline Hive / The assistant fallback");
@@ -77,6 +77,19 @@ test("the desktop's notice row: one button, plain words, its file as one line, D
   assert.match(needs, /const noticesHead = \(\) => document\.querySelector<HTMLElement>\("\.main\.akn \.gp\[data-group=notices\] h2 \.fw"\) \?\? document\.querySelector<HTMLElement>\("\.main\.akn h1"\);/);
   assert.match(needs, /<h1 class="tt" tabindex="-1">/, "the heading takes the keyboard");
   assert.ok(!/pinned:/.test(fn(needs, "NoticeRow")), "no class nothing reads");
+});
+
+test("Notices stand first in the list, above the access requests and the asks, and J and K step through them first", () => {
+  // Owner, 24 Dec 2026: "Always keep notice at the top".
+  const screen = fn(code(read("asks/NeedsYou.tsx")), "NeedsYou");
+  assert.match(screen, /<div class="ng">\s*(?:\{\}\s*)?<Show when=\{notices\(\)\.length > 0\}>\s*<NoticeGroup [^>]*\/>\s*<\/Show>\s*<AccessRequestGroup [^>]*\/>\s*<For each=\{waits\(\) > 0 \? groups\(\) : \[\]\} keyed=\{\(g\) => g\.k\}>\s*\{\(g\) => <GroupList /);
+  assert.equal((screen.match(/<NoticeGroup /g) ?? []).length, 1, "drawn in one place");
+  assert.match(screen, /const ids = \[\.\.\.shownNotices\(\), \.\.\.shownAsks\(\)\];/, "the keys in the list's own order");
+  // Only what the list shows: a group folded away is passed over, never unfolded by a key.
+  assert.match(screen, /const shownNotices = \(\) => \(isFolded\(where, "notices", false\) \? \[\] : /);
+  assert.match(screen, /const openGroups = \(\) => \(waits\(\) > 0 \? groups\(\) : \[\]\)\.filter\(\(g\) => !isFolded\(where, g\.k, !opens\(g\)\)\);/);
+  assert.match(screen, /const shownAsks = \(\) => queueIds\(openGroups\(\)\);/);
+  assert.match(screen, /open=\{opens\(g\(\)\)\}/, "folded as the group itself is drawn");
 });
 
 test("one notice sheet for every Inbox: wide on the desktop and the tablet, its words with the hub's pictures", () => {

@@ -311,9 +311,9 @@ test("Send notes on the ask's own screen: a sign-off with a page, a choice recom
     await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "needs" } })`);
     const li2 = `document.querySelector('.main .ar[data-ask=${J(r2.id)}]')?.closest('li')`;
     await app.until(`(() => { if (!${li2}) { for (const b of document.querySelectorAll('.main .gp h2 .fw[aria-expanded=false]')) b.click(); for (const b of document.querySelectorAll('.main .gp .sa')) b.click(); } return !!${li2}; })()`, 20_000);
-    await app.until(`${li2}.querySelector('.akr-a1 .rt')?.textContent.trim() === 'Sign off'`, 15_000);
+    await app.until(`${li2}.querySelector(':is(.akr-a1 .rt, .akr-ch-w)')?.textContent.trim() === 'Sign off'`, 15_000);
     await sleep(700);
-    assert.equal(await app.run(`${li2}.querySelector('.akr-a1 .rt')?.textContent.trim()`), "Sign off", "never Send notes from the read kept for the first ask");
+    assert.equal(await app.run(`${li2}.querySelector(':is(.akr-a1 .rt, .akr-ch-w)')?.textContent.trim()`), "Sign off", "never Send notes from the read kept for the first ask");
     await app.run(`(${li2}.scrollIntoView({ block: 'center' }), true)`);
     await sleep(600);
     await app.run(`${li2}.querySelector(':scope > .apr').click()`);

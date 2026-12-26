@@ -216,7 +216,7 @@ test("a rewrite while the part is drawn nowhere: the row loses its tick and a se
     H.hold(ask, "c", { picked: ["barn"] });
     await settle();
     const before = tick(row);
-    assert.deepEqual([before.ok, before.says[0], before.own], [true, "BARN", "Your pick"]);
+    assert.deepEqual([before.ok, before.says[0], before.parts[0].mine], [true, "BARN", "pick"]);
     assert.deepEqual(E.expectRev(ask, "c"), { expect_rev: 5 }, "read as it is: the ask's revision");
 
     // The member moves to another ask; the asker rewrites the part (rev 7). Nothing draws it, nothing marks it.
@@ -297,7 +297,7 @@ test("a file part rewritten while drawn nowhere and its upload going: landed, th
     H.hold(ask, "f", { changed: false });
     await flush();
     const again = tick(rowOf(4));
-    assert.deepEqual([again.ok, again.own], [true, "Your upload"]);
+    assert.deepEqual([again.ok, again.parts[0].mine], [true, "file"]);
     assert.deepEqual(E.expectRev(ask, "f"), { expect_rev: 4 });
   } finally {
     H.release(ask, "f");

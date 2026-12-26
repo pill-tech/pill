@@ -25,6 +25,7 @@ import { scrollerOf } from "../shell/window";
 import { clickStart, pressCounts } from "./focusQueue";
 import { askKey, bulkSafe, keyId, makeAnchor, reqKey, rowReached, shiftRange, sweepEnd, sweepRange } from "./sweepApprove";
 import type { Anchor } from "./sweepApprove";
+import type { SweepWord } from "./rowAnswer";
 
 /** The rows a sweep may reach: every ask and access request drawn, but a Settled one. */
 const ROWS = "li:is([data-ask-id], [data-request-id]):not(.akd-st)";
@@ -38,8 +39,10 @@ const FINGER_SLACK_PX = 24;
 const LIFT_CLICK_MS = 350;
 /** Half the count's height here, under a finger too: it takes no press (`.swp-inbox`, asks-focus.css). */
 const PILL_HALF_H = 16;
-/** Half the room the count takes across, for which of the head's own controls stand under it. */
+/** Half the room the count takes across, for which of the head's own controls stand under it; and what each verb past
+ *  its first (`Approve 2 · Decline 1`) adds to that half. */
 const PILL_HALF_W = 76;
+const PILL_VERB_HALF_W = 48;
 
 export interface InboxSweepOpts {
   /** The list's element (`.akn-l`, `.mbi-panel`), while it is in sight. */
@@ -50,6 +53,8 @@ export interface InboxSweepOpts {
   tickable: (key: string) => boolean;
   /** A row that is only ever answered by itself. */
   risky: (key: string) => boolean;
+  /** What answering these rows does, for the count: a verb and how many, in the order said. */
+  says: (keys: string[]) => SweepWord[];
   /** Answers these rows, in order. */
   approve: (keys: string[]) => void;
 }
@@ -59,8 +64,8 @@ export interface InboxSweep {
   swept: Accessor<ReadonlySet<string>>;
   /** The rows in the sweep passed over ("One at a time"). */
   passed: Accessor<ReadonlySet<string>>;
-  /** How many, and where to say so: once there are two or more. */
-  pill: Accessor<{ count: number; touch: boolean; at: PillAt } | null>;
+  /** What letting go does, and where to say so: once there are two rows or more. */
+  pill: Accessor<{ says: SweepWord[]; touch: boolean; at: PillAt } | null>;
   /** A tick pressed. */
   down: (key: string, e: PointerEvent) => void;
   /** A tick clicked: that row, or with Shift every row from the last ticked. */
@@ -136,8 +141,8 @@ export function createInboxSweep(opts: InboxSweepOpts): InboxSweep {
   const pill = createMemo(() => {
     const v = state();
     const where = at();
-    const count = swept().size;
-    return v && where && count > 1 ? { count, touch: v.touch, at: where } : null;
+    const rows = swept();
+    return v && where && rows.size > 1 ? { says: opts.says([...rows]), touch: v.touch, at: where } : null;
   });
 
   const clearSelection = () => window.getSelection()?.removeAllRanges();
@@ -394,14 +399,15 @@ export function createInboxSweep(opts: InboxSweepOpts): InboxSweep {
   // Of the head's own controls, those the count stands over give way; the rest stay (the screen keeps its name, the tab
   // its mark). No layout moves.
   createEffect(
-    () => pill()?.at ?? null,
-    (where) => {
+    pill,
+    (p) => {
       const h = head;
-      if (!where || !h) return;
-      const mid = where.left + where.width / 2;
+      if (!p || !h) return;
+      const mid = p.at.left + p.at.width / 2;
+      const half = PILL_HALF_W + PILL_VERB_HALF_W * (p.says.length - 1);
       const under = [...h.querySelectorAll<HTMLElement>("h1, button, a")].filter((c) => {
         const r = c.getBoundingClientRect();
-        return r.width > 0 && r.left < mid + PILL_HALF_W && r.right > mid - PILL_HALF_W;
+        return r.width > 0 && r.left < mid + half && r.right > mid - half;
       });
       for (const c of under) c.dataset.underCount = "";
       return () => {

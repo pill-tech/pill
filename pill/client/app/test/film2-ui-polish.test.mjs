@@ -96,6 +96,8 @@ const CHIP_BASELINES = (root) => `(() => {
     if (/flex|grid/.test(d)) {
       let sib = chip.nextElementSibling;
       while (sib && !(sib.textContent.trim() && sib.getClientRects().length)) sib = sib.nextElementSibling;
+      // A project named alone (its Hive asked): the words it stands beside are its row's time, on the same line.
+      sib ??= line.closest('li')?.querySelector(':scope > .ar > .akr-at');
       if (!sib) { out.push({ skipped: d, text: line.textContent.trim().slice(0, 60) }); continue; }
       host = sib; before = sib.firstChild;
     }

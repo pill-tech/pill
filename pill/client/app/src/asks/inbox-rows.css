@@ -1,0 +1,169 @@
+/* The Inbox's rows (waves/active #64940), over asks-focus.css, ask-gist.css and popout.css, which keep the rest: the
+   answer beside its tick, the answer as a button where the hub offers it (`inbox_row_chooser`), who asked, and a narrow
+   list's notices. The app's tokens alone; flat, no outline. Beside a sidebar the pane's steps are read from the list's tokens (`data-pw`, shell/viewport.ts). Beside an
+   open ask (`.ib-on`, inbox-split.css) a row says no answer: none of the answer's rules hold there. */
+
+/* ---- The answer stands beside the tick that sends it (from 640px of pane) ----
+   The list's columns: the row's button, the answer (`--akr-ans` and its 8), the actions, the tick. A row whose answer
+   cannot be changed in place keeps it inside its button, which spans both; the answer ends on the same edge either way,
+   and who asked and when stand on the same columns in every row. */
+.bd .app.r27:not(.phn,.ib-on)>.main.akn>.akn-l{--akr-acts:var(--u-tap);--akr-ans:220px}
+.bd .app.r27:not(.phn,.ib-on)>.main.akn>.akn-l[data-pops]{--akr-acts:calc(var(--u-tap) * 2)}
+.bd .app.r27:not(.phn,.ib-on)>.main.akn>.akn-l[data-pw~="ge640"] ul.al.akrl>li.akr.akr:not(.akno){grid-template-columns:minmax(0,1fr) calc(var(--akr-ans) + 8px) var(--akr-acts) var(--u-tap)}
+.bd .app.r27:not(.phn,.ib-on)>.main.akn>.akn-l[data-pw~="ge640"] ul.al.akrl>li.akr.akr:not(.akno,.akr-cs)>.ar.akr{grid-column:1/3}
+.bd .app.r27:not(.phn,.ib-on)>.main.akn>.akn-l[data-pw~="ge640"] ul.al.akrl>li.akr.akr:not(.akno,.akd-st,[data-sw])>.ra{grid-column:3}
+.bd .app.r27:not(.phn,.ib-on)>.main.akn>.akn-l[data-pw~="ge640"] ul.al.akrl>li.akr.akr:not(.akno)>:is(.apr,.akd-more){grid-column:4}
+.bd .app.r27:not(.phn,.ib-on)>.main.akn>.akn-l[data-pw~="ge640"] ul.al.akrl>li.akr:not(.akno)>.ar>.akr-an{justify-content:flex-end;align-self:center}
+/* The pill ends the column in every row, on the row's middle, and what its tick sends besides (`.akr-mk`) stands before it.
+   "One at a time", said only while a sweep passes the row over, goes under an answer too long for both. */
+.bd .app.r27:not(.phn,.ib-on)>.main.akn>.akn-l[data-pw~="ge640"] ul.al.akrl>li.akr:not(.akno)>.ar>.akr-an:not(.akr-no){flex-direction:row-reverse;justify-content:flex-start;gap:0 8px}
+.bd .app.r27:not(.phn,.ib-on)>.main.akn>.akn-l[data-pw~="ge640"] ul.al.akrl>li.akr.pass:not(.akno)>.ar>.akr-an:not(.akr-no){flex-wrap:wrap;align-content:center}
+.bd .app.r27:not(.phn,.ib-on)>.main.akn>.akn-l[data-pw~="ge640"] ul.al.akrl>li.akr.pass>.ar>.akr-an>.akr-solo{line-height:16px}
+/* Swiped, Snooze comes in on the row's middle, beside the answer and the tick, never on its first line. */
+.bd .app.r27:not(.phn,.ib-on)>.main.akn>.akn-l[data-pw~="ge640"] ul.al.akrl>li.akr[data-sw]:not(.akd-st)>.ra{align-items:center}
+/* An answer picked over the offered one may leave the row no line of its own (`pickSays`): its title keeps its weight, and
+   a wide row its height, so nothing moves under the pointer that picked it. */
+.bd .akr.akr-cs>.ar.akr>.l1{font:var(--u-t-name)}
+.bd .app.r27:not(.phn,.ib-on)>.main.akn>.akn-l[data-pw~="ge900"] ul.al.akrl>li.akr.akr-cs>.ar.akr.akr.akr{min-height:var(--u-row-2)}
+/* From 900px: title and what its answer does, who asked, when, the answer. */
+.bd .app.r27:not(.phn,.ib-on)>.main.akn>.akn-l[data-pw~="ge900"] ul.al.akrl>li.akr:not(.akno)>.ar.akr.akr{grid-template-columns:20px minmax(240px,1fr) minmax(0,200px) 76px var(--akr-ans);grid-template-areas:"pi t who at an"}
+.bd .app.r27:not(.phn,.ib-on)>.main.akn>.akn-l[data-pw~="ge900"] ul.al.akrl>li.akr:not(.akno)>.ar.akr.akr.gs{grid-template-areas:"pi t who at an" "pi g who at an"}
+.bd .app.r27:not(.phn,.ib-on)>.main.akn>.akn-l[data-pw~="ge900"] ul.al.akrl>li.akr.akr-cs>.ar.akr.akr.akr{grid-template-columns:20px minmax(240px,1fr) minmax(0,200px) 76px;grid-template-areas:"pi t who at"}
+.bd .app.r27:not(.phn,.ib-on)>.main.akn>.akn-l[data-pw~="ge900"] ul.al.akrl>li.akr.akr-cs>.ar.akr.akr.akr.gs{grid-template-areas:"pi t who at" "pi g who at"}
+/* A notice keeps the asks' columns: who sent it and when stand where an ask's do, and the answer's is left empty. Its
+   words' box spans all three, so what is under its title runs on under both, to the time's end; the title, on their
+   line, stops where they start (200, 76 and the two 12s before them). */
+.bd .app.r27:not(.phn,.ib-on)>.main.akn>.akn-l[data-pw~="ge900"] ul.al.akrl>li.akno>.ar.akno-face.akno-face{grid-template-columns:20px minmax(240px,1fr) minmax(0,200px) 76px;grid-template-areas:"pi body who at";padding-inline-end:calc(var(--akr-ans) + 20px)}
+.bd .app.r27:not(.phn,.ib-on)>.main.akn>.akn-l[data-pw~="ge900"] ul.al.akrl>li.akno .akno-w.akno-w{grid-area:1/2/2/-1}
+.bd .app.r27:not(.phn,.ib-on)>.main.akn>.akn-l[data-pw~="ge900"] ul.al.akrl>li.akno .akno-w>.akno-t{margin-inline-end:300px}
+/* 640 to 899px: the words on three lines, the answer on their middle. */
+.bd .app.r27:not(.phn,.ib-on)>.main.akn>.akn-l[data-pw~="ge640"][data-pw~="le899.98"] ul.al.akrl>li.akr:not(.akno)>.ar.akr.akr{grid-template-columns:20px minmax(0,max-content) minmax(76px,1fr) var(--akr-ans);grid-template-areas:"pi t t an" ". who at an"}
+.bd .app.r27:not(.phn,.ib-on)>.main.akn>.akn-l[data-pw~="ge640"][data-pw~="le899.98"] ul.al.akrl>li.akr:not(.akno)>.ar.akr.akr.gs{grid-template-areas:"pi t t an" ". g g an" ". who at an"}
+.bd .app.r27:not(.phn,.ib-on)>.main.akn>.akn-l[data-pw~="ge640"][data-pw~="le899.98"] ul.al.akrl>li.akr.akr-cs>.ar.akr.akr.akr{grid-template-columns:20px minmax(0,max-content) minmax(76px,1fr);grid-template-areas:"pi t t" ". who at"}
+.bd .app.r27:not(.phn,.ib-on)>.main.akn>.akn-l[data-pw~="ge640"][data-pw~="le899.98"] ul.al.akrl>li.akr.akr-cs>.ar.akr.akr.akr.gs{grid-template-areas:"pi t t" ". g g" ". who at"}
+.bd .app.r27:not(.phn,.ib-on)>.main.akn>.akn-l[data-pw~="ge640"][data-pw~="le899.98"] ul.al.akrl>li.akr:not(.akno)>.ar>.akr-at{justify-self:start}
+.bd .app.r27:not(.phn,.ib-on)>.main.akn>.akn-l[data-pw~="ge640"][data-pw~="le899.98"] ul.al.akrl>li.akr:not(.akno,.akd-st,[data-sw])>.ra.ra,
+.bd .app.r27:not(.phn,.ib-on)>.main.akn>.akn-l[data-pw~="ge640"][data-pw~="le899.98"] ul.al.akrl>li.akr.akr:not(.akno)>:is(.apr,.akd-more){align-self:center;margin-top:0}
+/* A notice there reads as an ask does: when beside who sent it, on the same three lines as far apart, never alone at the
+   row's far end. It has no Snooze, so its words take that column too. */
+.bd .app.r27:not(.phn,.ib-on)>.main.akn>.akn-l[data-pw~="ge640"][data-pw~="le899.98"] ul.al.akrl>li.akno>.ar.akno-face.akno-face{grid-column:1/3;grid-template-columns:20px minmax(0,max-content) minmax(76px,1fr);grid-template-areas:"pi body body" ". who at"}
+.bd .app.r27:not(.phn,.ib-on)>.main.akn>.akn-l[data-pw~="ge640"][data-pw~="le899.98"] ul.al.akrl>li.akno>.ar>.akr-at{justify-self:start}
+.bd .app.r27:not(.phn,.ib-on)>.main.akn>.akn-l[data-pw~="le899.98"] ul.al.akrl>li.akno>.ar.akno-face.akno-face{row-gap:4px}
+.bd .app.r27:not(.phn,.ib-on)>.main.akn>.akn-l[data-pw~="le899.98"] ul.al.akrl>li.akno>.ar>.akno-w{row-gap:0}
+.bd .app.r27:not(.phn,.ib-on)>.main.akn>.akn-l[data-pw~="le899.98"] ul.al.akrl>li.akno>.ar>.akno-w>.akno-pv{margin-block-end:2px}
+/* Under 640px (a tablet's pane beside the sidebar): the answer closes the row, under who asked. */
+.bd .app.r27:not(.phn,.ib-on)>.main.akn>.akn-l[data-pw~="le639.98"] ul.al.akrl>li.akr:not(.akno)>.ar.akr.akr{grid-template-areas:"pi t t t" ". who at ." ". an an an"}
+.bd .app.r27:not(.phn,.ib-on)>.main.akn>.akn-l[data-pw~="le639.98"] ul.al.akrl>li.akr:not(.akno)>.ar.akr.akr.gs{grid-template-areas:"pi t t t" ". g g g" ". who at ." ". an an an"}
+.bd .app.r27:not(.phn,.ib-on)>.main.akn>.akn-l[data-pw~="le639.98"] ul.al.akrl>li.akr.akr-cs>.ar.akr.akr.akr{grid-template-areas:"pi t t t" ". who at ."}
+.bd .app.r27:not(.phn,.ib-on)>.main.akn>.akn-l[data-pw~="le639.98"] ul.al.akrl>li.akr.akr-cs>.ar.akr.akr.akr.gs{grid-template-areas:"pi t t t" ". g g g" ". who at ."}
+/* 8 over it (the rows' 4 and these), as over an answer that is a button. */
+.bd .app.r27:not(.phn,.ib-on)>.main.akn>.akn-l[data-pw~="le639.98"] ul.al.akrl>li.akr:not(.akno)>.ar>.akr-an:not(:empty){margin-block-start:4px}
+/* ---- A row lit (the pointer on it, or the keys' cursor) is lit whole, one shape with an open or a swept one ----
+   Its answer's button stands outside the row's own, whose fill alone would end before it. The room round that button is
+   the row's (NeedsYou.tsx opens the ask from it), so it lights the row too; the button lights itself alone, as Snooze and
+   the tick do. No hairline runs along a lit row's corners. What stands on it takes the step the lit rows' things take. A
+   swiped row keeps the swipe's own fill (settle-touch.css), which its actions are told from. */
+.bd .app.r27:not(.phn)>.main.akn>.akn-l ul.al.akrl>li.akr.cur:not([data-sw=move],[data-sw=open]){background:var(--step)}
+.bd .app.r27:not(.phn)>.main.akn>.akn-l ul.al.akrl>li.akr.cur>.ar.ar{background:none}
+.bd .app.r27:not(.phn)>.main.akn>.akn-l ul.al.akrl>li.akr.cur::before,.bd .app.r27:not(.phn)>.main.akn>.akn-l ul.al.akrl>li.akr.cur+li.akr::before{border-top-color:transparent}
+@media (hover:hover){
+  .bd .app.r27:not(.phn)>.main.akn>.akn-l ul.al.akrl>li.akr:not([data-sw]):is(:has(>.ar:hover),:has(>.akr-chw:hover):not(:has(>.akr-chw>.akr-ch:hover))){background:var(--step)}
+  .bd .app.r27:not(.phn)>.main.akn>.akn-l ul.al.akrl>li.akr:not([data-sw])>.ar.ar:hover{background:none}
+  .bd .app.r27:not(.phn)>.main.akn>.akn-l ul.al.akrl>li.akr:not([data-sw]):is(:has(>.ar:hover),:has(>.akr-chw:hover):not(:has(>.akr-chw>.akr-ch:hover))) :is(.akr-ch-p,.pic.ltr){background:color-mix(in srgb,var(--u-text) 6%,var(--u-control-g))}
+}
+/* The words of a plain answer start where those of an answer that is a button do, under a row's words and on the phone. */
+.bd .app.r27:not(.phn,.ib-on)>.main.akn>.akn-l[data-pw~="le639.98"] ul.al.akrl>li.akr>.ar .akr-a1>.rt,.bd .mbi .mbi-r .mbi-3 .rt.mbi-chip{padding-inline:12px}
+
+/* ---- Another answer, from the row (RowChooser.tsx) ----
+   The pill is as tall as the plain answers beside it. The button round it is the pill's own size for a mouse and 44px
+   for a finger: a box of its own, never a reach drawn past it. `--ch-t`, `--ch-b`: what that box holds over and under
+   the pill; under a row's words, the 8 and the 12 a plain answer keeps there. That room is the answer's own padding
+   (`.akr-chw`, `.mbi-chw`), which the button's box lies over: what stands beside the pill is so on the pill's own middle,
+   whatever the box round it. */
+.bd .akr-cs{--ch-t:0px;--ch-b:0px}
+@media (any-hover:none),(pointer:coarse){
+  .bd .akr-cs{--ch-t:10px;--ch-b:10px}
+  .bd .mbi .akr-cs,.bd .app.r27:not(.phn)>.main.akn>.akn-l[data-pw~="le639.98"] .akr-cs{--ch-t:8px;--ch-b:12px}
+}
+.bd .akr-cs>:is(.akr-chw,.mbi-chw){display:flex;align-items:center;gap:8px;box-sizing:border-box;min-width:0;padding-block:var(--ch-t) var(--ch-b)}
+/* The room round the button is the row's: a mouse there opens the ask. */
+.bd .akr-cs>.akr-chw{cursor:pointer}
+.bd .mbi .akr-cs:not([data-sw])>.mbi-chw{pointer-events:none}
+.bd .mbi .akr-cs:not([data-sw])>.mbi-chw>.akr-ch{pointer-events:auto}
+/* What the tick sends besides the answer (RowCarries): a mark beside it, always on its line, however long it is. It is as
+   tall as a one-line pill at any text size, by a line of its own with nothing on it. */
+.bd .akr-mk{position:relative;display:inline-flex;flex:none;align-items:center;padding-block:2px;color:var(--u-text-2);line-height:20px}
+.bd .akr-mk::before{content:"\200b"}
+.bd .akr-mk>.ic.s{flex:none;width:16px;height:16px;stroke-width:1.8}
+.bd .akr-mk>.ic.s+.ic.s{margin-inline-start:4px}
+.bd .app .akr-an.is-mk.is-mk{flex-wrap:nowrap}
+.bd .akr-ch{display:inline-flex;align-items:center;justify-content:center;flex:0 1 auto;box-sizing:border-box;min-width:0;margin-block:calc(-1 * var(--ch-t)) calc(-1 * var(--ch-b));padding:var(--ch-t) 0 var(--ch-b);border:0;border-radius:var(--u-r-pill);background:none;color:var(--u-text);font:var(--u-t-ui);cursor:pointer}
+@media (any-hover:none),(pointer:coarse){.bd .akr-ch{min-width:44px}}
+.bd .akr-ch>.akr-ch-p{display:inline-flex;align-items:center;gap:4px;box-sizing:border-box;min-width:0;min-height:24px;padding:2px 8px 2px 12px;border-radius:var(--u-r-pill);background:var(--u-control-g);line-height:20px;text-align:start}
+.bd .akr-ch .akr-ch-w{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* Under the words (a narrow pane, a phone) an answer is read whole, as a plain one is: it wraps, never cut. */
+.bd .mbi .akr-ch .akr-ch-w,.bd .app.r27:not(.phn,.ib-on)>.main.akn>.akn-l[data-pw~="le639.98"] .akr-ch .akr-ch-w{overflow:visible;text-overflow:clip;white-space:normal;overflow-wrap:anywhere}
+.bd .akr-ch .akr-ch-c{flex:none;width:12px;height:12px;color:var(--u-text-2)}
+/* Reached for, open or on the picked row it goes a step past its rest, away from the ground it stands on: `--u-control` is
+   the ground itself in Paper, and no fill of the row's button is under it, as one is under a plain answer. */
+@media (hover:hover){.bd .akr-ch:hover>.akr-ch-p{background:color-mix(in srgb,var(--u-text) 6%,var(--u-control-g))}}
+.bd .akr-ch:is([aria-expanded=true],:active)>.akr-ch-p,.bd .akr.cur .akr-ch-p{background:color-mix(in srgb,var(--u-text) 6%,var(--u-control-g))}
+/* In a sweep, as a plain answer's pill is (asks-focus.css, mobile-inbox.css): off a lit row's fill, quiet on one passed over. */
+.bd .akr-cs.akr-cs.swept>:is(.akr-chw,.mbi-chw) .akr-ch-p.akr-ch-p{background:color-mix(in srgb,var(--u-text) 6%,var(--u-control-g))}
+.bd .akr-cs.pass>:is(.akr-chw,.mbi-chw) .akr-ch-p{color:var(--u-text-2)}
+.bd .akr-ch:disabled{opacity:var(--u-dim,.45);cursor:default}
+.bd .app.r27.ib-on>.main.akn .akr-chw{display:none}
+.bd .app.r27:not(.phn,.ib-on)>.main.akn>.akn-l[data-pw~="ge640"] ul.al.akrl>li.akr>.akr-chw{grid-column:2;grid-row:1;align-self:stretch;justify-content:flex-end;padding-inline-end:8px}
+/* Under the words, as near them as a plain answer: no row gap of the swipeable row's own (`.swr`, 16px), and the button's
+   box starts where the row's ends, never over it. */
+.bd .app.r27:not(.phn,.ib-on)>.main.akn>.akn-l[data-pw~="le639.98"] ul.al.akrl>li.akr.akr-cs{row-gap:0}
+.bd .app.r27:not(.phn,.ib-on)>.main.akn>.akn-l[data-pw~="le639.98"] ul.al.akrl>li.akr.akr-cs>.ar.akr.akr.akr{margin-block-end:0;padding-block-end:max(0px,calc(8px - var(--ch-t)))}
+.bd .app.r27:not(.phn,.ib-on)>.main.akn>.akn-l[data-pw~="le639.98"] ul.al.akrl>li.akr>.akr-chw{grid-column:1/-1;grid-row:2;flex-direction:row-reverse;justify-content:flex-end;margin:0 8px calc(12px - var(--ch-b)) 40px}
+/* The phone's: the same, the tick on the answer's line (mobile-inbox.css). */
+/* The row's button gives its foot to the answer's, so it takes 20px of line 1 over it instead: a one-line title (24) is
+   still 44 by its own box, and nothing moves. */
+.bd .mbi .mbi-r.akr-cs>.mbi-face{margin-top:-20px;padding-top:24px;padding-bottom:0;min-height:0}
+.bd .mbi .mbi-r.akr-cs>.mbi-chw{position:relative;z-index:2;grid-column:1;grid-row:3;justify-self:start;max-width:100%;margin:max(0px,calc(8px - var(--ch-t))) 0 calc(12px - var(--ch-b))}
+.bd .mbi .mbi-r.akr-cs>.mbi-chw .akr-ch-p{background:var(--u-panel)}
+/* The tick on the answer's middle, however many lines it takes: 2px over that of its box, whose foot is 12 and head 8. */
+.bd .mbi .mbi-r.akr-cs>.mbi-tick{grid-row:3;align-self:center;top:-2px;margin-block-end:0}
+/* Swiped, it stays as a plain answer does (settle-touch.css): one line, cut before the actions that slide in (`--sx`), at
+   the height it had (`--swc`, kit/swipeRow.ts), a step off the lit row as Snooze is, and not pressed while they show. On
+   the phone they take the tick's 42px first; on a tablet's narrow pane, the tick's column and the tray's 58; on a wide one
+   only the 10 the tray outgrows Snooze's own column by. */
+.bd .akr-cs[data-sw]>:is(.akr-chw,.mbi-chw){height:var(--swc,auto);overflow:hidden;pointer-events:none}
+/* Under a row's words it stays on the line it was on, never sinking to the middle of what it gave up. */
+.bd .mbi .akr-cs[data-sw]>.mbi-chw,
+.bd .app.r27:not(.phn,.ib-on)>.main.akn>.akn-l[data-pw~="le639.98"] ul.al.akrl>li.akr.akr-cs[data-sw]>.akr-chw{align-items:flex-start}
+/* Over the narrow pane's wrap (0,10,0, above). */
+.bd .app .akr-cs[data-sw]>:is(.akr-chw,.mbi-chw) .akr-ch-w.akr-ch-w.akr-ch-w.akr-ch-w.akr-ch-w.akr-ch-w{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bd .app .akr-cs:is([data-sw=move],[data-sw=open])>:is(.akr-chw,.mbi-chw) .akr-ch-p.akr-ch-p.akr-ch-p{background:var(--control)}
+.bd .app .akr-cs[data-sw=close]>:is(.akr-chw,.mbi-chw) .akr-ch-p{transition:background-color .22s ease-out}
+.bd .mbi .mbi-r[data-sw]>.mbi-chw{--tick:0px;max-width:min(100%,calc(100% + var(--tick) - max(0px,calc(-1 * var(--sx,0px)))))}
+.bd .mbi .mbi-r.tk[data-sw]>.mbi-chw{--tick:42px}
+.bd .app.r27:not(.phn,.ib-on)>.main.akn>.akn-l[data-pw~="ge640"]:not([data-pops]) ul.al.akrl>li.akr[data-sw]>.akr-chw{padding-inline-end:calc(8px + min(10px,max(0px,calc(-1 * var(--sx,0px)))))}
+.bd .app.r27:not(.phn,.ib-on)>.main.akn>.akn-l[data-pw~="le639.98"] ul.al.akrl>li.akr[data-sw]>.akr-chw{margin-inline-end:calc(8px + var(--apr-w,0px) + min(58px,max(0px,calc(-1 * var(--sx,0px)))))}
+
+/* The answers, each with what it does; the one the row holds is ticked. */
+.akr-chm.akr-chm{box-sizing:border-box;width:min(340px,calc(100vw - 24px));padding:6px}
+.akr-chm.u-menu-sheet.u-menu-sheet{width:auto}
+.akr-chm .akr-chi.akr-chi{display:grid;grid-template-columns:16px minmax(0,1fr);gap:10px;align-items:start;height:auto;min-height:36px;padding:8px 12px 8px 10px;border-radius:var(--u-r-panel);text-align:start;white-space:normal}
+.akr-chm.u-menu-sheet .akr-chi.akr-chi{min-height:52px;padding-block:10px}
+.akr-chi-m{display:grid;place-items:center;height:20px;color:var(--u-text)}
+.akr-chi-t{display:grid;gap:1px;min-width:0}
+.akr-chi-l{display:flex;flex-wrap:wrap;align-items:center;gap:2px 8px;min-width:0;color:var(--u-text);font:var(--u-t-name);line-height:20px;overflow-wrap:anywhere}
+.akr-chi-r{padding:0 8px;border-radius:var(--u-r-pill);background:color-mix(in srgb,var(--u-text) 10%,transparent);color:var(--u-text-2);font:var(--u-t-small);line-height:18px;white-space:nowrap}
+.akr-chi-s{color:var(--u-text-2);font:400 13px/18px var(--u-sans);overflow-wrap:anywhere}
+
+/* ---- Who asked: the project gives way, a role named beside it never does. Alone (a project's own Inbox) it has the line:
+   a share of a box as wide as its own words would cut it ("H..") ---- */
+.bd .app.r27:not(.phn)>.main.akn .akr:not(.um-int-rq)>.ar>.l2>.akr-by>.akp~.akr-who{flex:none;max-width:60%}
+
+/* ---- A narrow list uses its whole width: a notice has no Snooze, so its words take that column too. Beside an open one
+   (`.ib-on`, inbox-split.css) no row keeps that column, and a notice's time stays on an ask's edge ---- */
+.bd .app.r27:not(.phn,.ib-on)>.main.akn>.akn-l[data-pw~="le639.98"] ul.al.akrl>li.akno>.ar.akno-face.akno-face{grid-column:1/3}
+/* Clear of Dismiss, whose 44 is wider than its column where a pointer cannot hover and is no finger (`--u-tap` 32). */
+@media (any-hover:none),(pointer:coarse){.bd .app.r27:not(.phn,.ib-on)>.main.akn>.akn-l[data-pw~="le899.98"] ul.al.akrl>li.akno>.ar.akno-face.akno-face{width:calc(100% - (44px - var(--u-tap)) / 2)}}
+
+/* ---- A sweep's count: what it does to each kind of row, a dot between them with air of its own (`sweepWords`) ---- */
+.swp-inbox .swp-s{margin-inline:2px}

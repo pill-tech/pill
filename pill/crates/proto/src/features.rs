@@ -113,6 +113,9 @@ const fn stable(id: &'static str, summary: &'static str) -> ProductFeature {
 pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // Drawn by the app now, where the hub says so.
     stable("inbox_history", "Inbox History: its link in the Inbox and its page"),
+    // Unsaid, a row still says its answer and its tick sends it; another is
+    // picked on the ask.
+    redpill("inbox_row_chooser", "Another answer to an ask, picked from its row in the Inbox: the answer's menu, and 1 to 9"),
     // Claude Code, Codex and OpenCode (from 2.3.1) compact in the background
     // unless their row says otherwise
     // (`wire::HarnessSettings::effective_background_compaction`), whatever
@@ -533,6 +536,17 @@ mod tests {
         }
         for public in ["0.1.1", "1.0.0", "0.1.0-0123456789ab"] {
             assert!(!offers(public, None) && offers(public, Some("outward_email_cal_drafts")), "{public}");
+        }
+    }
+
+    /// Until it has been lived with on Redpill, a public build's rows only
+    /// say their answer.
+    #[test]
+    fn the_inboxs_row_chooser_is_offered_by_a_redpill_build_and_no_public_one() {
+        let offers = |version: &str, told| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.iter().any(|said| said == "feat:inbox_row_chooser");
+        assert!(offers("0.1.1-redpill.48", None) && !offers("0.1.1-redpill.48", Some("-inbox_row_chooser")));
+        for public in ["0.1.1", "1.0.0", "0.1.0-0123456789ab"] {
+            assert!(!offers(public, None) && offers(public, Some("inbox_row_chooser")), "{public}");
         }
     }
 

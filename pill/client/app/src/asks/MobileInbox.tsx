@@ -49,6 +49,9 @@ import { openAsk } from "./openAsk";
 import { askKey, reqKey } from "./sweepApprove";
 import { sweepableTick } from "./inboxSweep";
 import type { InboxSweep } from "./inboxSweep";
+import { RowCarries, RowChooser, choicesNow } from "./RowChooser";
+import { pickSays, rowWho } from "./rowChoices";
+import "./inbox-rows.css";
 import { noticePinModel, noticePinsKey, pinsComing } from "./askPin";
 import { dropNotices } from "./noticeDismiss";
 import { answerWord, answeringRequests, placeWord, requestTitle } from "../settings/integrations/AccessRequestCard";
@@ -361,7 +364,6 @@ function AskRow(props: MobileInboxProps & { ask: Row; away?: "snoozed" | "settle
   const thread = () => str(a().thread);
   const threadName = () => str(t()?.title) || str(a().title);
   const settled = () => props.away === "settled";
-  const gist = createMemo(() => (settled() ? "" : gistOf(a(), spendAmount)));
   /** Its thread pinned now; unknown (no Pin offered) until the thread's row has come, so Undo never unpins a pin. */
   const pinnedNow = (): boolean | undefined => (t() ? t()?.pinned === true : undefined);
   /** A long swipe left on an open ask's row: its thread snoozed by Snooze's first preset, said with Undo. */
@@ -381,15 +383,18 @@ function AskRow(props: MobileInboxProps & { ask: Row; away?: "snoozed" | "settle
     const r = ans();
     return r && r.ok ? r : null;
   };
+  // Its one question's answers, changed from the row: the pill is then a button of its own, under the row's.
+  const choices = createMemo(() => (settled() ? null : choicesNow(a())));
+  const gist = createMemo(() => (settled() ? "" : pickSays(choices()) ?? gistOf(a(), spendAmount)));
   const updated = () => ((a().updates as unknown[] | undefined) ?? []).length > 0;
   const waiting = () => updated() || behind(a()) > 0;
-  const meta = () => metaWords(!props.where && projName(), who(), wake() ? `Until ${wakeLabel(wake()!, wakeNow())}` : "");
+  const meta = () => metaWords(!props.where && projName(), rowWho(who(), !props.where && !!pid()), wake() ? `Until ${wakeLabel(wake()!, wakeNow())}` : "");
   const fresh = () => madeAt(a()) > props.before;
   // Why nothing is ready: a Settled row names its thread (both of its actions are about it); else the answer's why.
   const why = () => {
     if (settled()) return thread() && str(t()?.title) ? `In ${str(t()?.title)}` : "";
     const r = ans();
-    return r && !r.ok ? r.why : "";
+    return r && !r.ok && !choices() ? r.why : "";
   };
   const key = () => askKey(id());
   const swept = () => props.sweep.swept().has(key());
@@ -439,9 +444,9 @@ function AskRow(props: MobileInboxProps & { ask: Row; away?: "snoozed" | "settle
   return (
     <li
       data-ask-id={id()}
-      class={{ "mbi-r": true, "mbi-ask": true, swr: !!thread(), tk: !!ready(), "akd-st": settled(), swept: swept(), pass: passed() }}
+      class={{ "mbi-r": true, "mbi-ask": true, swr: !!thread(), tk: !!ready(), "akd-st": settled(), swept: swept(), pass: passed(), "akr-cs": !!choices() }}
       ref={(li: HTMLLIElement) => {
-        li.addEventListener("pointerdown", (e) => (fromAction = !!(e.target as Element | null)?.closest?.(".mbi-tick, .akd-more")), true);
+        li.addEventListener("pointerdown", (e) => (fromAction = !!(e.target as Element | null)?.closest?.(".mbi-tick, .akd-more, .akr-ch")), true);
         // An ask's row never settles its thread: a long swipe left brings a settled thread back, or snoozes an open one
         // by Snooze's first preset; a long swipe right pins it (its leading actions, `SwipeLead`).
         swipeable(li, {
@@ -489,9 +494,9 @@ function AskRow(props: MobileInboxProps & { ask: Row; away?: "snoozed" | "settle
             <bdi>{gist()}</bdi>
           </span>
         </Show>
-        <span class="mbi-3 akr-an">
+        <span class={{ "mbi-3": true, "akr-an": true, "is-mk": !choices() && !!ready()?.own }}>
           <Show
-            when={ready()}
+            when={choices() ? null : ready()}
             fallback={
               // Drawn only when there is a why: an empty one would hold line 3 open.
               <Show when={why()}>
@@ -511,21 +516,29 @@ function AskRow(props: MobileInboxProps & { ask: Row; away?: "snoozed" | "settle
             }
           >
             {(r) => (
-              <span class="akr-a1">
-                <span class="rt mbi-chip">{r().says[0]}</span>
-                <Show when={r().says.length > 1}>
-                  <span class="mbi-x num">
-                    <bdi>+{r().says.length - 1}</bdi>
-                  </span>
-                </Show>
-                <Show when={r().own}>
-                  <span class="mbi-x">{r().own}</span>
-                </Show>
-              </span>
+              <>
+                <span class="akr-a1">
+                  <span class="rt mbi-chip">{r().says[0]}</span>
+                  <Show when={r().says.length > 1}>
+                    <span class="mbi-x num">
+                      <bdi>+{r().says.length - 1}</bdi>
+                    </span>
+                  </Show>
+                </span>
+                <RowCarries answer={r()} />
+              </>
             )}
           </Show>
         </span>
       </button>
+      <Show when={choices()}>
+        {(c) => (
+          <span class="mbi-chw">
+            <RowChooser ask={a()} choices={c()} title={str(a().title)} phone disabled={props.answering.has(id())} />
+            <Show when={ready()}>{(r) => <RowCarries answer={r()} />}</Show>
+          </span>
+        )}
+      </Show>
       {/* The swipe's room: Snooze on an open row; Copy ID and Restore on a Settled one (a long swipe restores). */}
       {/* Swiped right: Pin and Unread for the ask's thread (never on a Settled row). */}
       <Show when={thread() && !settled()}>
@@ -643,7 +656,7 @@ function NoticeList(props: { where: string | null; notices: Row[]; before: numbe
 function NoticeRow(props: { notice: Row; project: string; showProject: boolean; before: number; onDismiss: (id: string) => void; onRead: (id: string) => void }): JSX.Element {
   const n = () => props.notice;
   const id = () => str(n().id);
-  const from = useNoticeFrom(n, () => props.project, () => props.showProject);
+  const from = useNoticeFrom(n, () => props.project, () => props.showProject, true);
   const parts = createMemo(() => noticePreviewParts(str(n().text)));
   const fresh = () => madeAt(n()) > props.before;
   const pins = useNoticePins(id, () => noticePinsKey(n()));

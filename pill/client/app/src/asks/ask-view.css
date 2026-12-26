@@ -188,7 +188,7 @@
 .bd .akv-nav>.scp-at:has(+.akv-end:empty)>.scp,.bd .akv-nav>.sy-st:has(+.akv-end:empty){margin-inline-end:0}
 .bd .akv-kh{display:flex;align-items:center;gap:16px;margin:0;color:var(--u-text-2);font:var(--u-t-small);white-space:nowrap}
 .bd .akv-kh>span{display:inline-flex;align-items:center;gap:6px}
-.bd .akv-kh kbd{display:inline-grid;place-items:center;min-width:18px;height:18px;padding:0 4px;border:1px solid var(--u-line);border-radius:4px;background:none;color:var(--u-text-2);font:500 11px/16px var(--u-sans)}
+.bd .akv-kh kbd{display:inline-grid;place-items:center;min-width:20px;height:20px;padding:0 5px;border:none;border-radius:5px;background:var(--u-control-g);color:var(--u-text-2);font:500 11px/16px var(--u-sans)}
 @container akv-pane (max-width:592px){.bd .akv-kh{display:none}}
 
 /* ---- The answer bar: the open ask's foot, never cut (N3). The field grows to 240px at most, and never past what the
