@@ -634,6 +634,12 @@ async fn adopted(runner: &Runner, run: IntegrationRunSpec, source: LocalSigninSo
     pressed(runner, run, source, home, "").await
 }
 
+/// Held by each test whose presses have an id. [`PRESSES`] is the whole
+/// process's, and one test filling it lets go of what another has ended and
+/// still asks about. Async, so it may be held while a press is awaited.
+static PRESSING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// With an `attempt`, the test holds [`PRESSING`].
 async fn pressed(runner: &Runner, run: IntegrationRunSpec, source: LocalSigninSource, home: &Path, attempt: &str) -> (bool, Vec<String>, Option<LocalSigninFault>) {
     match adopt_from(runner, run, source, 20_000, &BTreeMap::new(), attempt, places(home, false)).await {
         IntegrationResult::LocalSigninAdopted { adopted, saved, fault, .. } => (adopted, saved, fault),
@@ -724,6 +730,7 @@ async fn a_profile_removed_meanwhile_keeps_nothing() {
 /// kept says so, and none stops another press.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_press_canceled_while_it_is_checked_changes_nothing() {
+    let _pressing = PRESSING.lock().await;
     for had in [false, true] {
         let (dir, home) = (scratch("cancel"), scratch("cancel-home"));
         let runner = runner(&dir);
@@ -767,6 +774,7 @@ async fn a_press_canceled_while_it_is_checked_changes_nothing() {
 /// that expired, which the hub would write on the profile.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_press_canceled_before_its_check_fails_is_a_cancel() {
+    let _pressing = PRESSING.lock().await;
     for ends in ["echo 'Unauthorized' >&2; exit 1", "echo 'connection refused' >&2; exit 1", "exit 3"] {
         let (dir, home) = (scratch("cancel-fails"), scratch("cancel-fails-home"));
         let runner = runner(&dir);
@@ -797,6 +805,7 @@ async fn a_press_canceled_before_its_check_fails_is_a_cancel() {
 /// press runs.
 #[test]
 fn a_press_still_running_is_never_forgotten() {
+    let _pressing = PRESSING.blocking_lock();
     let press = |id: usize| (PathBuf::from("/a-node-of-its-own"), "railway".to_owned(), "work".to_owned(), format!("press-{id}"));
     let running = UnderWay::begin(Some(press(0)));
     settle(&press(0), Fate::Cancelled);
