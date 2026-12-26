@@ -605,7 +605,9 @@ mod tests {
             })
             .collect();
         let until = Instant::now() + Duration::from_secs(5);
-        while inside.load(Ordering::SeqCst) < record.readers() && Instant::now() < until {
+        // Both: the last of the reads may still be on their way into the
+        // queue once every reader is held.
+        while (inside.load(Ordering::SeqCst) < record.readers() || record.read_queue_depth() < record.readers()) && Instant::now() < until {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         assert_eq!(inside.load(Ordering::SeqCst), record.readers(), "every shared reader held");
