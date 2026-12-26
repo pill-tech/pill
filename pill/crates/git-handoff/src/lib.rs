@@ -35,6 +35,11 @@
 //!   refused when it cannot be), only while origin's branch is still at the
 //!   commit leased (`--force-with-lease=<ref>:<sha>`, checked by origin
 //!   itself), never a bare `--force` or a `+` refspec.
+//! - **Stacked handoffs** ([`Git::join_bundles`],
+//!   [`Git::import_bundle_chain`], on the hub): one built on others never
+//!   pushed is bridged from the cache with those joined to it in a private
+//!   repository ([`Joined`]), the cache itself never written; and pushed
+//!   with them, each held to what a handoff on its own is.
 //! - **Read and fetch origin** ([`Git::ls_remote`],
 //!   [`Git::fetch_origin_ref`], [`Git::bundle_commit`], on the hub): its
 //!   default branch, branches and tags; a branch or tag taken into the
@@ -165,7 +170,36 @@ pub struct Git {
     total_wait: Option<Duration>,
     /// Set by whoever no longer waits for it ([`Git::with_cancel`]).
     cancel: Option<Arc<AtomicBool>>,
+    /// A repository of the hub's own making that borrows its cache's
+    /// objects ([`Joined`]): run in as the cache is, by no config but its
+    /// own ([`OWN_SETTINGS`]). [`pill_git_confine`] refuses one that borrows
+    /// objects, as someone else's may not; every other folder is still held
+    /// by it.
+    own: Option<PathBuf>,
 }
+
+/// Set on every run in a [`Joined`] repository: nothing of anyone's run,
+/// nothing kept up in a folder about to go, nothing reached but what a run
+/// itself allows, and its cache's packs read by their own indexes, with no
+/// bitmap ([`BUNDLE_NO_BITMAPS`]).
+const OWN_SETTINGS: [&str; 12] = [
+    NO_HOOKS,
+    NO_MULTI_PACK_INDEX,
+    BUNDLE_NO_BITMAPS,
+    "gc.auto=0",
+    "maintenance.auto=false",
+    "protocol.allow=never",
+    "credential.helper=",
+    "core.fsmonitor=false",
+    "core.pager=cat",
+    "submodule.recurse=false",
+    "fetch.recurseSubmodules=false",
+    "log.showSignature=false",
+];
+
+/// What the folder of a [`Joined`] repository is named by, beside the cache
+/// it borrows from: one left behind is swept by this.
+pub const JOINED_PREFIX: &str = ".pill-joined-";
 
 impl Default for Git {
     fn default() -> Git {
@@ -1021,6 +1055,61 @@ impl Drop for Scratch {
     }
 }
 
+/// A handoff's bundle as the hub keeps it: the file, already checked against
+/// its digest, and the `branch` it carries at `commit`.
+#[derive(Clone, Copy, Debug)]
+pub struct BundleImport<'a> {
+    pub bundle: &'a Path,
+    pub branch: &'a str,
+    pub commit: &'a str,
+}
+
+/// The hub's cache of origin with handoffs never pushed joined to it
+/// ([`Git::join_bundles`]): a private bare repository of its own (0700,
+/// removed with everything in it when dropped) that borrows the cache's
+/// objects and names its refs, the handoffs' own objects in it alone.
+/// Nothing is ever written in the cache.
+pub struct Joined {
+    git: Git,
+    at: Scratch,
+}
+
+impl Joined {
+    /// The git to run in it: any other refuses it, for the objects it
+    /// borrows.
+    pub fn git(&self) -> &Git {
+        &self.git
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.at.0
+    }
+
+    /// The ref the `nth` bundle is taken in under.
+    fn name(nth: usize) -> String {
+        format!("refs/pill/chain/{nth}")
+    }
+
+    /// Takes a bundle in as the `nth`, everything it needs here already.
+    fn take(&self, nth: usize, part: &BundleImport<'_>) -> Result<(), String> {
+        let (git, at) = (&self.git, self.path());
+        let (file, name) = (part.bundle.to_string_lossy(), Joined::name(nth));
+        let short = part.commit.get(..12).unwrap_or(part.commit);
+        let verified = git.hub_git(at, &["bundle", "verify", &file])?;
+        if !verified.ok {
+            return Err(format!("the handoff at {short} is built on commits that are not on origin nor in the handoffs under it: {}", said(&verified.stderr)));
+        }
+        let fetched = git.hub_git(at, &["fetch", "--no-tags", "--no-recurse-submodules", "--quiet", &file, &format!("+refs/heads/{}:{name}", part.branch)])?;
+        if !fetched.ok {
+            return Err(format!("the handoff at {short} could not be joined to origin's history: {}", said(&fetched.stderr)));
+        }
+        if git.resolve(at, &name).as_deref() != Some(part.commit) {
+            return Err(format!("the bundle of the handoff at {short} does not carry its commit"));
+        }
+        Ok(())
+    }
+}
+
 /// A lock file of one's own, removed when dropped unless it was renamed
 /// into place (`None` then).
 struct LockFile(Option<PathBuf>);
@@ -1160,7 +1249,7 @@ pub fn local_origin_path(url: &str, repo_root: &Path) -> Option<PathBuf> {
 
 impl Git {
     pub fn new(bin: impl Into<PathBuf>) -> Git {
-        Git { bin: bin.into(), wait: GIT_WAIT, retry_delays: RETRY_DELAYS.to_vec(), retry_budget: RETRY_BUDGET, total_wait: None, cancel: None }
+        Git { bin: bin.into(), wait: GIT_WAIT, retry_delays: RETRY_DELAYS.to_vec(), retry_budget: RETRY_BUDGET, total_wait: None, cancel: None, own: None }
     }
 
     pub fn with_wait(mut self, wait: Duration) -> Git {
@@ -1249,6 +1338,16 @@ impl Git {
         if self.cancelled() {
             return Err(format!("git {what} was cancelled"));
         }
+        // In a repository of the hub's own that borrows its cache's objects.
+        let own = cwd.is_some() && cwd == self.own.as_deref();
+        let isolated = isolated || own;
+        let settled: Vec<OsString>;
+        let args = if own {
+            settled = OWN_SETTINGS.iter().flat_map(|setting| [OsString::from("-c"), OsString::from(setting)]).chain(args.iter().cloned()).collect();
+            &settled[..]
+        } else {
+            args
+        };
         // In a repository of someone else's (a thread's folder, which an
         // Isolated VM's guest may write), git is kept from its config, which
         // may name programs to run. (`isolated`: the hub's own cache.)
@@ -1260,6 +1359,9 @@ impl Git {
         command.args(held.as_ref().map_or(args, |held| &held.args));
         if isolated {
             command.env_clear().env("PATH", std::env::var_os("PATH").unwrap_or_default());
+        }
+        if let Some(home) = cwd.filter(|_| own) {
+            command.env("HOME", home).env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", "/dev/null");
         }
         for var in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_CEILING_DIRECTORIES", "GIT_ASKPASS", "SSH_ASKPASS"] {
             command.env_remove(var);
@@ -2869,14 +2971,148 @@ impl Git {
     /// [`Git::check_shares_history_with_default`] refuses it then, and only
     /// when it comes with a root commit of its own.
     pub fn import_bundle(&self, cache: &Path, bundle: &Path, branch: &str, into_ref: &str, expected: &str) -> Result<(), String> {
-        check_git_ref_name(branch)?;
+        self.import_bundle_chain(cache, &[BundleImport { bundle, branch, commit: expected }], into_ref)
+    }
+
+    /// [`Git::import_bundle`] of the last of `chain`, a handoff built on
+    /// those before it, none of them pushed: each after what it needs. Held
+    /// to the same: every commit a bundle of it needs is on origin now, or
+    /// one an earlier bundle carries itself; and every commit the last would
+    /// put on origin is one of theirs. Checked whole in a repository of its
+    /// own ([`Joined`]) before the cache is given any of it.
+    ///
+    /// The handoffs under the last were found, not named by whoever pushes:
+    /// so a commit of theirs that the cache holds and origin does not (one
+    /// origin dropped, as a purged secret is) is never put back with it
+    /// ([`Git::none_dropped`]). What the last one's own bundle carries reads
+    /// as new work, as [`Git::import_bundle`] says.
+    pub fn import_bundle_chain(&self, cache: &Path, chain: &[BundleImport<'_>], into_ref: &str) -> Result<(), String> {
         check_git_ref_name(into_ref)?;
-        check_commit_sha(expected)?;
-        let taken = self.take_bundle(cache, bundle, branch, into_ref, expected);
+        for part in chain {
+            check_git_ref_name(part.branch)?;
+            check_commit_sha(part.commit)?;
+        }
+        let taken = match chain {
+            [] => return Err("there is no handoff to take in".into()),
+            [only] => self.take_bundle(cache, only.bundle, only.branch, into_ref, only.commit),
+            [.., last] => self.take_chain(cache, chain, last.commit, into_ref),
+        };
         if taken.is_err() {
             let _ = self.delete_ref(cache, into_ref);
         }
         taken
+    }
+
+    /// [`Git::import_bundle_chain`] of more than one, their names checked;
+    /// `into_ref` may be left when it is refused.
+    fn take_chain(&self, cache: &Path, chain: &[BundleImport<'_>], tip: &str, into_ref: &str) -> Result<(), String> {
+        let joined = self.join(cache)?;
+        let mut own: BTreeSet<String> = BTreeSet::new();
+        // Those the last does not carry itself.
+        let mut under: BTreeSet<String> = BTreeSet::new();
+        for (nth, part) in chain.iter().enumerate() {
+            for need in unique(&bundle_header(part.bundle)?.0) {
+                if !own.contains(&need) && !self.is_on_origin(cache, &need)? {
+                    return Err(base_not_on_origin(&need));
+                }
+            }
+            joined.take(nth, part)?;
+            let carried = joined.git.inspect_bundle_pack(joined.path(), part.bundle, part.commit)?.own;
+            if nth + 1 < chain.len() {
+                under.extend(carried.iter().cloned());
+            } else {
+                under.retain(|sha| !carried.contains(sha));
+            }
+            own.extend(carried);
+        }
+        self.none_dropped(cache, &under)?;
+        joined.git.carries_all_new(joined.path(), tip, || Ok(own.clone()))?;
+        let from = joined.path().to_string_lossy();
+        let fetched = self.hub_git(cache, &["fetch", "--no-tags", "--quiet", &from, &format!("+{}:{into_ref}", Joined::name(chain.len() - 1))])?;
+        if !fetched.ok {
+            return Err(format!("the handoff could not be taken into the hub's cache: {}", said(&fetched.stderr)));
+        }
+        if self.resolve(cache, into_ref).as_deref() != Some(tip) {
+            return Err("the handoff's bundle does not carry its commit".into());
+        }
+        // Again of the cache itself, which is what is pushed from.
+        self.carries_all_new(cache, tip, || Ok(own))
+    }
+
+    /// Refuses `commits` (those of handoffs under one being pushed) when the
+    /// cache, just synced, holds one that is on no branch of origin's. The
+    /// cache is given commits by a sync of origin and by a push or tag taken
+    /// in alone, so origin had it and dropped it, or a push of it failed:
+    /// which of them is not told, so it never goes up unasked. One origin
+    /// had and dropped between two syncs was never in the cache, and is not
+    /// told from new work.
+    fn none_dropped(&self, cache: &Path, commits: &BTreeSet<String>) -> Result<(), String> {
+        let held = self.commits_held(cache, &commits.iter().map(String::as_str).collect())?;
+        if held.is_empty() {
+            return Ok(());
+        }
+        let revs: String = held.iter().map(|sha| format!("{sha}\n")).collect();
+        let ran = self.hub_git_with(cache, &["rev-list", "--stdin", "--not", "--remotes=origin"], Input::Bytes(revs.into_bytes()))?;
+        if !ran.ok {
+            return Err(format!("git rev-list failed: {}", said(&ran.stderr)));
+        }
+        match ran.text().lines().map(str::trim).find(|sha| held.contains(sha)) {
+            None => Ok(()),
+            Some(dropped) => Err(format!(
+                "the handoff is stacked on commit {}, of an earlier handoff, which the hub's cache holds but which is not on origin: it was dropped or rewritten there, is on a tag alone, or an earlier push of it failed, so it is not put on origin along with this one: push the handoff that carries it first, by name (branch_push), if it belongs there; else fetch origin's default branch with `git_fetch`, replay your own changes alone onto it (`git rebase --onto` or `git cherry-pick`), publish again, and push",
+                dropped.get(..12).unwrap_or(dropped)
+            )),
+        }
+    }
+
+    /// The hub's cache with `chain` (handoffs' bundles, each after those it
+    /// is built on) joined to it, the cache itself left as it is: what a
+    /// bridge to a handoff built on others never pushed is cut from
+    /// ([`Git::build_bridge_for`]), with [`Joined::git`]. A commit a bundle
+    /// needs is taken from an earlier one, or from whatever the cache holds,
+    /// as a bridge is.
+    pub fn join_bundles(&self, cache: &Path, chain: &[BundleImport<'_>]) -> Result<Joined, String> {
+        for part in chain {
+            check_git_ref_name(part.branch)?;
+            check_commit_sha(part.commit)?;
+        }
+        let joined = self.join(cache)?;
+        for (nth, part) in chain.iter().enumerate() {
+            joined.take(nth, part)?;
+        }
+        Ok(joined)
+    }
+
+    /// Every commit `part`'s own pack carries, its bundle built on origin or
+    /// on `under` (each after those it is built on). Nothing is written in
+    /// the cache.
+    pub fn bundle_commits(&self, cache: &Path, under: &[BundleImport<'_>], part: &BundleImport<'_>) -> Result<BTreeSet<String>, String> {
+        if under.is_empty() {
+            return Ok(self.inspect_bundle_pack(cache, part.bundle, part.commit)?.own);
+        }
+        let joined = self.join_bundles(cache, under)?;
+        Ok(joined.git.inspect_bundle_pack(joined.path(), part.bundle, part.commit)?.own)
+    }
+
+    /// A [`Joined`] repository with no bundle in it yet.
+    fn join(&self, cache: &Path) -> Result<Joined, String> {
+        let cache = std::path::absolute(cache).map_err(|e| format!("{}: {e}", cache.display()))?;
+        let objects = cache.join("objects");
+        let borrowed = alternate_line(&objects).ok_or("the hub's cache is in a folder Git cannot borrow from")?;
+        let at = Scratch(cache.parent().ok_or("the hub's cache is in a folder")?.join(unique_name(JOINED_PREFIX)));
+        private_dir(&at.0)?;
+        let git = Git { own: Some(at.0.clone()), ..self.clone() };
+        git.git_ok(&at.0, &["init", "--quiet", "--bare", "--template="])?;
+        std::fs::create_dir_all(at.0.join("objects/info")).map_err(|e| format!("{}: {e}", at.0.display()))?;
+        write_private(&at.0.join("objects/info/alternates"), format!("{borrowed}\n").as_bytes(), 0o600)?;
+        // The cache's refs under their own names, so what is on origin is
+        // told here as it is there.
+        let refs = self.hub_git(&cache, &["for-each-ref", "--format=%(objectname) %(refname)"])?;
+        if !refs.ok {
+            return Err(format!("git for-each-ref failed: {}", said(&refs.stderr)));
+        }
+        write_private(&at.0.join("packed-refs"), &refs.stdout, 0o600)?;
+        Ok(Joined { git, at })
     }
 
     /// [`Git::import_bundle`], its names checked; `into_ref` may be left
@@ -2890,10 +3126,7 @@ impl Git {
         }
         for need in unique(&needs) {
             if !self.is_on_origin(cache, &need)? {
-                return Err(format!(
-                    "the handoff's base ({}) is not on origin: it is not on any branch on origin (stale in the hub's cache or on a tag alone), so it cannot be pushed from the hub: fetch origin's default branch with `git_fetch`, rebase or cherry-pick your changes onto it, publish again, and push",
-                    &need[..12]
-                ));
+                return Err(base_not_on_origin(&need));
             }
         }
         let fetched = self.hub_git(cache, &["fetch", "--no-tags", "--quiet", &bundle, &format!("+refs/heads/{branch}:{into_ref}")])?;
@@ -2903,10 +3136,17 @@ impl Git {
         if self.resolve(cache, into_ref).as_deref() != Some(expected) {
             return Err("the handoff's bundle does not carry its commit".into());
         }
-        // A shallow publisher's commits name parents it never had, and a
-        // header may leave a prerequisite out: the fetch joins either to
-        // what the cache still holds of a history origin has replaced.
-        let new = self.hub_git(cache, &["rev-list", expected, "--not", "--remotes=origin", "--"])?;
+        self.carries_all_new(cache, expected, || Ok(self.inspect_bundle_pack(cache, bundle_file, expected)?.own))
+    }
+
+    /// Refuses `tip`, taken into `dir`, unless every commit of its history
+    /// that is not on origin is among `own`, those its handoffs carry (asked
+    /// only when there is one). A shallow publisher's commits name parents
+    /// it never had, and a header may leave a prerequisite out: the fetch
+    /// joins either to what the cache still holds of a history origin has
+    /// replaced.
+    fn carries_all_new(&self, dir: &Path, tip: &str, own: impl FnOnce() -> Result<BTreeSet<String>, String>) -> Result<(), String> {
+        let new = self.hub_git(dir, &["rev-list", tip, "--not", "--remotes=origin", "--"])?;
         if !new.ok {
             return Err(format!("git rev-list failed: {}", said(&new.stderr)));
         }
@@ -2915,7 +3155,7 @@ impl Git {
         if new.is_empty() {
             return Ok(());
         }
-        let own = self.inspect_bundle_pack(cache, bundle_file, expected)?.own;
+        let own = own()?;
         match new.iter().find(|sha| !own.contains(**sha)) {
             None => Ok(()),
             Some(stale) => Err(format!(
@@ -3910,6 +4150,13 @@ impl Git {
         if !self.cache_holds_targets(cache, targets, primary_base) {
             return false;
         }
+        self.cache_knows_receiver(cache, receiver)
+    }
+
+    /// The part of [`Git::cache_holds_bridge_inputs_for`] that is the
+    /// receiver's alone: each boundary commit of a shallow one, a commit a
+    /// full one shares.
+    pub fn cache_knows_receiver(&self, cache: &Path, receiver: &BaseCheck) -> bool {
         if receiver.is_shallow {
             receiver.shallow_roots.iter().take(GIT_HANDOFF_SHALLOW_ROOTS_MOST).all(|root| check_commit_sha(root).is_ok() && self.has_commit(cache, root))
         } else {
@@ -4778,6 +5025,21 @@ fn listed_commits(listing: &str, sent: usize) -> Result<(BTreeSet<String>, BTree
     Ok((commits_of(&objects), commits_of(&objects[..sent])))
 }
 
+/// `objects` as a line of `objects/info/alternates` that git reads as that
+/// very path: none when it would read another (a line's end in it, or what
+/// begins a quoted one or a comment).
+fn alternate_line(objects: &Path) -> Option<&str> {
+    objects.to_str().filter(|path| !path.contains(['\n', '\r']) && !path.starts_with(['"', '#']))
+}
+
+/// Why a handoff needing `need`, on no branch of origin's, is not pushed.
+fn base_not_on_origin(need: &str) -> String {
+    format!(
+        "the handoff's base ({}) is not on origin: it is not on any branch on origin (stale in the hub's cache or on a tag alone), so it cannot be pushed from the hub: fetch origin's default branch with `git_fetch`, rebase or cherry-pick your changes onto it, publish again, and push",
+        need.get(..12).unwrap_or(need)
+    )
+}
+
 /// A set of commits a bridge carries, refused past `most` or empty.
 fn within(set: Vec<(String, Vec<String>)>, most: usize, full: bool) -> Result<Vec<(String, Vec<String>)>, String> {
     if set.len() > most {
@@ -5138,6 +5400,14 @@ mod tests {
         given_up.remember_default_branch(&cache, Some("trunk"));
         assert_eq!(git.cached_default_branch(&cache).as_deref(), Some("trunk"));
         assert!(!cache.join("refs/remotes/origin/HEAD.lock").exists());
+    }
+
+    #[test]
+    fn a_borrowed_folder_is_one_line_git_reads_as_it_is() {
+        assert_eq!(alternate_line(Path::new("/hub/a \"b\" #c/objects")), Some("/hub/a \"b\" #c/objects"));
+        for not in ["/hub/a\nb/objects", "/hub/a\rb/objects", "\"hub/objects", "#hub/objects"] {
+            assert_eq!(alternate_line(Path::new(not)), None, "{not:?}");
+        }
     }
 
     #[test]

@@ -29,6 +29,14 @@
 //!   there. A base on a branch beside the checkout's, further from where
 //!   they meet than a bridge carries, comes alone: the diff works, and a
 //!   warning says the two histories are not joined.
+//! - **Stacked on handoffs never pushed.** A handoff built on another of
+//!   its project's and repository's that origin lacks (a fix round's delta)
+//!   is bridged, pushed and tagged with those under it, down to origin
+//!   ([`Store::stack_under`]: live ones alone, each bundle still the one
+//!   published, at most [`HANDOFF_CHAIN_MOST`]), and a push or a tag names
+//!   them (`stacked_on`). A fetch joins them to the
+//!   cache in a private repository removed after
+//!   ([`pill_git_handoff::Git::join_bundles`]), never in the cache itself.
 //! - **Keys stay on the hub.** The cache is fetched, and `branch_push`
 //!   pushes, with the project's Git account's key, through the one-shot
 //!   askpass of [`pill_git_handoff`], for an address on that account's own
@@ -69,8 +77,10 @@
 //!   and how to rewrite them, nothing pushed and nothing kept.
 //! - **Never a history origin has replaced.** The cache keeps the commits
 //!   of branches origin dropped or rewrote. So a handoff pushed or tagged is
-//!   built on commits origin's branches reach now, carrying every other one
-//!   itself ([`pill_git_handoff::Git::import_bundle`]), and shares its
+//!   built on commits origin's branches reach now, every other one carried by
+//!   itself or by the live handoffs it is stacked on, each held to the same
+//!   and none bringing back a commit the cache holds and origin does not
+//!   ([`pill_git_handoff::Git::import_bundle_chain`]), and shares its
 //!   default branch's history, with no other joined to it by a merge
 //!   ([`pill_git_handoff::Git::check_shares_history_with_default`]), whoever
 //!   asks, a leased replace too; and a commit tagged by its id is on one of
@@ -116,16 +126,16 @@
 //!   (never over one origin has) or deletes (leased) one for the Hive alone,
 //!   a repository's `no_ai_attribution` held on the commit and the message.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
-use pill_git_handoff::{check_lease, is_local_origin_url, is_protected_branch, is_protected_tag, named_branch, named_tag, origin_branch, pushable_tag, release_tag_refused, sha256_file, unique_name, Auth, BaseCheck, Git, PushOptions, Remote, BRIDGE_COMMITS_MOST, DELETE_BATCH_MOST, UNSHALLOW_COMMITS_MOST, ZERO_OID};
+use pill_git_handoff::{check_lease, is_local_origin_url, is_protected_branch, is_protected_tag, named_branch, named_tag, origin_branch, pushable_tag, release_tag_refused, sha256_file, unique_name, Auth, BaseCheck, BundleImport, Git, Joined, PushOptions, Remote, BRIDGE_COMMITS_MOST, DELETE_BATCH_MOST, JOINED_PREFIX, UNSHALLOW_COMMITS_MOST, ZERO_OID};
 use pill_proto::wire::{
     check_commit_prefix, check_commit_sha, check_git_ref_name, check_handoff_target_ref, check_sha256_hex, git_url_without_credentials, needs_git_fetch_refs, GitBridge, GitBundleApply, GitBundleCheckBase, GitBundleExport, GitBundleReadPiece, GitBundleStagePiece, GitCheckpointBranch, GitCheckpointBranches, GitExportInfo, GitPayload, GitStageKind, HubFrame,
     NodeFrame, ToolSpec, ATTACHMENT_PIECE_MOST, GIT_CHECKPOINT_BRANCHES_MOST, GIT_CHECKPOINT_OMITTED_MOST, GIT_HANDOFF_BRIDGE_MOST, GIT_HANDOFF_BUNDLE_MOST, GIT_HANDOFF_INLINE_MOST, GIT_HANDOFF_KNOWN_COMMITS_MOST, GIT_HANDOFF_PREREQUISITES_MOST, GIT_HANDOFF_REF_PREFIX, GIT_HANDOFF_SHALLOW_ROOTS_MOST,
@@ -171,6 +181,36 @@ const REMOTE_REFS_TOTAL_WAIT: Duration = Duration::from_secs(45);
 /// How often a listing that found no cache yet looks for one again while
 /// another call holds that cache.
 const COLD_CACHE_POLL: Duration = Duration::from_millis(50);
+/// The most handoffs never pushed that one may be stacked on
+/// ([`Store::stack_under`]).
+pub const HANDOFF_CHAIN_MOST: usize = 16;
+/// The most live handoffs looked at for one commit: those at it, and then
+/// those of the branch that may carry it below their tip.
+const HANDOFF_CHAIN_LOOKED_MOST: usize = 8;
+
+/// How far [`Store::stack_under`] goes, the hub's cache held while it does:
+/// refused past any of them.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct StackLimits {
+    /// The handoffs of one stack ([`HANDOFF_CHAIN_MOST`]), and what their
+    /// bundles take together.
+    pub handoffs: usize,
+    pub bytes: u64,
+    /// The bundles read to find it, whatever comes of them.
+    pub read: usize,
+    /// The commits looked for, one looked for again counted again: handoffs
+    /// that need one another in a ring name each other in more ways than
+    /// could ever be tried.
+    pub sought: usize,
+    /// How long bundles may be read and looked into.
+    pub wait: Duration,
+}
+
+impl StackLimits {
+    /// (A test's machine may be slow; what a test says of `wait` it gives.)
+    const HUB: StackLimits = StackLimits { handoffs: HANDOFF_CHAIN_MOST, bytes: GIT_HANDOFF_BRIDGE_MOST, read: 64, sought: 1024, wait: Duration::from_secs(if cfg!(test) { 120 } else { 5 }) };
+}
+
 /// How many handoffs a list gives by default, and at most.
 const LIST_DEFAULT: usize = 20;
 const LIST_MOST: usize = 100;
@@ -585,6 +625,57 @@ impl Store {
         rows.collect::<Result<Vec<_>, _>>().map_err(db_err)
     }
 
+    /// The live handoffs of `project` and `repo` (its case aside) that
+    /// `narrowed` (over `?4`) picks, those published before the hub's own
+    /// checkpoints, then the newest: at most [`HANDOFF_CHAIN_LOOKED_MOST`].
+    fn stackable(&self, project: &str, repo: &str, narrowed: &str, by: &str, now: i64) -> Result<Vec<Handoff>, String> {
+        let db = self.db();
+        let mut statement = db
+            .prepare(&format!(
+                "SELECT {COLUMNS} FROM git_handoffs WHERE project_id = ?1 AND lower(repo) = lower(?2) AND expires_at > ?3 AND {narrowed} ORDER BY auto ASC, created_at DESC, id DESC LIMIT {HANDOFF_CHAIN_LOOKED_MOST}"
+            ))
+            .map_err(db_err)?;
+        let rows = statement.query_map(params![project, repo, now, by], row_of).map_err(db_err)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(db_err)
+    }
+
+    /// The live handoffs `handoff` is stacked on: those that carry `wanted`
+    /// (commits it needs) and, in turn, what each of them needs, but for
+    /// what `look.held` says is there already (in the hub's cache, or on
+    /// origin). Of its own project and repository alone, each one's bundle
+    /// still the one published. The handoff at a commit is taken first;
+    /// then, where bundles may be looked into (`look.carried`), one stacked
+    /// already that carries it below its tip, whatever its branch; then one
+    /// of the branch needing it that does. What was found on the way to one
+    /// not taken is let go of again.
+    ///
+    /// Bounded by `look.limits`, refused past them. What nothing supplies is
+    /// said ([`Stack::unresolved`]), never an error, handoffs under
+    /// themselves too; the order `wanted` comes in changes neither.
+    fn stack_under(&self, handoff: &Handoff, wanted: &[String], now: i64, look: Look<'_>) -> Result<Stack, String> {
+        let mut found = Stacking {
+            store: self,
+            project: &handoff.project,
+            repo: &handoff.repo,
+            now,
+            until: Instant::now() + look.limits.wait,
+            look,
+            stack: Vec::new(),
+            under: vec![(handoff.id.clone(), 0)],
+            seeking: Vec::new(),
+            ring: false,
+            sought: 0,
+            lost: HashSet::new(),
+            short: HashMap::new(),
+            there: HashMap::new(),
+            read: HashMap::new(),
+            carries: HashMap::new(),
+        };
+        let unresolved = found.unsupplied(wanted, &handoff.branch)?;
+        let unresolved = unresolved.into_iter().map(|commit| Unresolved { lacks: found.lacks(&commit), commit }).collect();
+        Ok(Stack { handoffs: found.stack, unresolved })
+    }
+
     /// Keeps a push in the ledger, for good.
     pub fn record_push(&self, push: &PushRecord) -> Result<(), String> {
         self.db()
@@ -650,7 +741,7 @@ impl Store {
         self.db().execute("DELETE FROM git_handoffs WHERE expires_at <= ?1", params![now]).map_err(db_err)?;
         // What was left on the way (a hub that stopped mid-transfer), and
         // any askpass folder a git run the hub never saw end left behind
-        // (with a key in it).
+        // (with a key in it), or repository handoffs were joined in.
         let old = |entry: &std::fs::DirEntry| entry.metadata().and_then(|m| m.modified()).ok().and_then(|at| at.elapsed().ok()).is_some_and(|age| age > STALE);
         if let Ok(entries) = std::fs::read_dir(self.root.join("tmp")) {
             for entry in entries.flatten().filter(|entry| old(entry)) {
@@ -660,13 +751,293 @@ impl Store {
         if let Ok(projects) = std::fs::read_dir(self.root.join("cache")) {
             for project in projects.flatten() {
                 let Ok(entries) = std::fs::read_dir(project.path()) else { continue };
-                for entry in entries.flatten().filter(|entry| entry.file_name().to_string_lossy().starts_with(".pill-askpass-") && old(entry)) {
+                for entry in entries.flatten().filter(|entry| [".pill-askpass-", JOINED_PREFIX].iter().any(|prefix| entry.file_name().to_string_lossy().starts_with(prefix)) && old(entry)) {
                     let _ = std::fs::remove_dir_all(entry.path());
                 }
             }
         }
         Ok(gone.len())
     }
+}
+
+/// A handoff another is stacked on ([`Store::stack_under`]), and its bundle.
+#[derive(Clone, Debug)]
+pub(crate) struct Stacked {
+    pub handoff: Handoff,
+    pub bundle: PathBuf,
+    bytes: u64,
+}
+
+impl Stacked {
+    fn import(&self) -> BundleImport<'_> {
+        BundleImport { bundle: &self.bundle, branch: &self.handoff.branch, commit: &self.handoff.commit }
+    }
+}
+
+/// What [`Store::stack_under`] found.
+#[derive(Debug, Default)]
+pub(crate) struct Stack {
+    /// Each after those it is built on.
+    pub handoffs: Vec<Stacked>,
+    /// The commits asked for that neither these nor what was held supply.
+    pub unresolved: Vec<Unresolved>,
+}
+
+/// A commit no stack supplies, and the one it comes down to: itself when no
+/// live handoff carries it, else what the handoffs that do need and lack.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Unresolved {
+    pub commit: String,
+    pub lacks: String,
+}
+
+impl Stack {
+    fn imports(&self) -> Vec<BundleImport<'_>> {
+        self.handoffs.iter().map(Stacked::import).collect()
+    }
+}
+
+/// Whether a commit is there already, and no handoff looked for.
+type Held<'h> = &'h dyn Fn(&str) -> Result<bool, String>;
+/// The commits a bundle carries, given those it is built on.
+type Carried<'c> = &'c dyn Fn(&[BundleImport<'_>], &BundleImport<'_>) -> Result<BTreeSet<String>, String>;
+
+/// How [`Store::stack_under`] looks.
+#[derive(Clone, Copy)]
+struct Look<'l> {
+    held: Held<'l>,
+    /// None: handoffs are found by their own commits alone, no bundle looked
+    /// into.
+    carried: Option<Carried<'l>>,
+    limits: StackLimits,
+}
+
+/// [`Store::stack_under`] on its way.
+struct Stacking<'s> {
+    store: &'s Store,
+    project: &'s str,
+    repo: &'s str,
+    now: i64,
+    look: Look<'s>,
+    until: Instant,
+    stack: Vec<Stacked>,
+    /// The handoffs whose needs are being looked for, the outermost first,
+    /// with their bundles' bytes: one met again among them is a ring.
+    under: Vec<(String, u64)>,
+    seeking: Vec<String>,
+    /// A ring was met in the look under way: what it did not find may be
+    /// there once what it is under is.
+    ring: bool,
+    sought: usize,
+    /// Commits nothing supplies, by the branch that needed them: as the
+    /// stack is, so forgotten as it grows.
+    lost: HashSet<(String, String)>,
+    /// What a handoff at a commit needs and nothing supplied.
+    short: HashMap<String, String>,
+    /// What [`Look::held`] said.
+    there: HashMap<String, bool>,
+    /// The bundles read, by handoff: their bytes and needs, none for one
+    /// gone, changed or unreadable.
+    read: HashMap<String, Option<(u64, Vec<String>)>>,
+    /// The commits of those looked into: the bundle's own, whatever is
+    /// stacked.
+    carries: HashMap<String, BTreeSet<String>>,
+}
+
+impl Stacking<'_> {
+    /// Those of `commits` nothing supplies, looked for again while the stack
+    /// grows: one may be carried by a handoff only a later one finds.
+    fn unsupplied(&mut self, commits: &[String], branch: &str) -> Result<Vec<String>, String> {
+        let mut left = commits.to_vec();
+        loop {
+            let before = self.stack.len();
+            let mut still = Vec::new();
+            for commit in left {
+                if !self.supplied(&commit, branch)? {
+                    still.push(commit);
+                }
+            }
+            if still.is_empty() || self.stack.len() == before {
+                return Ok(still);
+            }
+            left = still;
+        }
+    }
+
+    /// Whether `commit` is held, or the stack now supplies it: `branch` that
+    /// of the handoff needing it.
+    fn supplied(&mut self, commit: &str, branch: &str) -> Result<bool, String> {
+        let known = |s: &Stacked| s.handoff.commit == commit || self.carries.get(&s.handoff.id).is_some_and(|carries| carries.contains(commit));
+        if self.stack.iter().any(known) || self.is_there(commit)? {
+            return Ok(true);
+        }
+        let missed = (commit.to_owned(), branch.to_owned());
+        if self.lost.contains(&missed) {
+            return Ok(false);
+        }
+        if self.seeking.iter().any(|sought| sought == commit) {
+            self.ring = true;
+            return Ok(false);
+        }
+        self.sought += 1;
+        if self.sought > self.look.limits.sought {
+            return Err(past_stack(&format!("finding the handoffs never pushed it is stacked on takes more than the {} commits the hub looks for", self.look.limits.sought)));
+        }
+        self.seeking.push(commit.to_owned());
+        let outer = std::mem::take(&mut self.ring);
+        let found = self.at_tip(commit)? || (self.look.carried.is_some() && (self.in_stack(commit)? || self.below_tip(commit, branch)?));
+        self.seeking.pop();
+        let ring = std::mem::replace(&mut self.ring, outer);
+        if !found && ring {
+            self.ring = true;
+        } else if !found {
+            self.lost.insert(missed);
+        }
+        Ok(found)
+    }
+
+    fn is_there(&mut self, commit: &str) -> Result<bool, String> {
+        if let Some(there) = self.there.get(commit) {
+            return Ok(*there);
+        }
+        let there = (self.look.held)(commit)?;
+        self.there.insert(commit.to_owned(), there);
+        Ok(there)
+    }
+
+    fn put(&mut self, stacked: Stacked) {
+        self.stack.push(stacked);
+        self.lost.clear();
+    }
+
+    fn at_tip(&mut self, commit: &str) -> Result<bool, String> {
+        for handoff in self.store.stackable(self.project, self.repo, "commit_sha = ?4", commit, self.now)? {
+            if let Some(stacked) = self.rooted(handoff)? {
+                self.put(stacked);
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether one stacked already carries `commit` below its tip.
+    fn in_stack(&mut self, commit: &str) -> Result<bool, String> {
+        for at in 0..self.stack.len() {
+            let stacked = self.stack[at].clone();
+            if self.carries(&stacked, at, commit)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether a handoff of `branch` not stacked yet carries `commit` below
+    /// its tip, and now is.
+    fn below_tip(&mut self, commit: &str, branch: &str) -> Result<bool, String> {
+        for handoff in self.store.stackable(self.project, self.repo, "branch = ?4 AND commit_count > 1", branch, self.now)? {
+            if self.stack.iter().any(|s| s.handoff.id == handoff.id) {
+                continue;
+            }
+            let mark = self.stack.len();
+            let Some(stacked) = self.rooted(handoff)? else { continue };
+            if self.carries(&stacked, self.stack.len(), commit)? {
+                self.put(stacked);
+                return Ok(true);
+            }
+            self.stack.truncate(mark);
+        }
+        Ok(false)
+    }
+
+    /// Whether `stacked`'s own bundle carries `commit`, looked into once,
+    /// over the first `under` of the stack (all it is built on among them).
+    fn carries(&mut self, stacked: &Stacked, under: usize, commit: &str) -> Result<bool, String> {
+        let id = &stacked.handoff.id;
+        if !self.carries.contains_key(id) {
+            let Some(carried) = self.look.carried else { return Ok(false) };
+            self.in_time()?;
+            let imports: Vec<BundleImport<'_>> = self.stack[..under].iter().map(Stacked::import).collect();
+            let looked = carried(&imports, &stacked.import());
+            if looked.is_err() {
+                // Ended for its time, it says nothing of the bundle.
+                self.in_time()?;
+            }
+            // One git cannot read carries nothing known.
+            self.carries.insert(id.clone(), looked.unwrap_or_default());
+        }
+        Ok(self.carries[id].contains(commit))
+    }
+
+    /// `handoff`, once all it needs is supplied; none when something is not
+    /// (nothing found for the rest kept), its bundle is not the one
+    /// published, or it is under itself.
+    fn rooted(&mut self, handoff: Handoff) -> Result<Option<Stacked>, String> {
+        if self.under.iter().any(|(id, _)| *id == handoff.id) {
+            self.ring = true;
+            return Ok(None);
+        }
+        let bundle = self.store.bundle_path(&handoff.project, &handoff.id);
+        let Some((bytes, needs)) = self.read(&handoff, &bundle)? else { return Ok(None) };
+        let limits = self.look.limits;
+        // (`under` counts the one the stack is for.)
+        if self.stack.len() + self.under.len() > limits.handoffs {
+            return Err(past_stack(&format!("it is stacked on more than {} handoffs never pushed, the most the hub joins", limits.handoffs)));
+        }
+        let all = self.stack.iter().map(|s| s.bytes).chain(self.under.iter().map(|(_, bytes)| *bytes)).fold(bytes, u64::saturating_add);
+        if all > limits.bytes {
+            return Err(past_stack(&format!("the handoffs never pushed it is stacked on are past the {} MiB the hub joins", limits.bytes.div_ceil(1 << 20))));
+        }
+        let mark = self.stack.len();
+        self.under.push((handoff.id.clone(), bytes));
+        let unsupplied = self.unsupplied(&needs, &handoff.branch)?;
+        self.under.pop();
+        if let Some(need) = unsupplied.first() {
+            self.stack.truncate(mark);
+            self.short.entry(handoff.commit).or_insert_with(|| need.clone());
+            return Ok(None);
+        }
+        Ok(Some(Stacked { handoff, bundle, bytes }))
+    }
+
+    /// A bundle's bytes and needs, read once: none when it is gone, no
+    /// longer the one published, or no bundle.
+    fn read(&mut self, handoff: &Handoff, bundle: &Path) -> Result<Option<(u64, Vec<String>)>, String> {
+        if let Some(read) = self.read.get(&handoff.id) {
+            return Ok(read.clone());
+        }
+        if self.read.len() >= self.look.limits.read {
+            return Err(past_stack(&format!("finding the handoffs never pushed it is stacked on takes more than the {} bundles the hub reads", self.look.limits.read)));
+        }
+        self.in_time()?;
+        // Its size first: one that is not as published is never read whole.
+        let bytes = std::fs::metadata(bundle).ok().map(|m| m.len()).filter(|bytes| *bytes == handoff.bundle_bytes);
+        let sound = bytes.filter(|_| sha256_file(bundle).is_ok_and(|sha| sha == handoff.bundle_sha256));
+        let read = sound.zip(prerequisites_of(bundle).ok());
+        self.read.insert(handoff.id.clone(), read.clone());
+        Ok(read)
+    }
+
+    fn in_time(&self) -> Result<(), String> {
+        if Instant::now() < self.until {
+            return Ok(());
+        }
+        Err(past_stack(&format!("finding the handoffs never pushed it is stacked on took longer than the {} s the hub gives it", self.look.limits.wait.as_secs())))
+    }
+
+    /// The commit an unsupplied one comes down to ([`Unresolved::lacks`]).
+    fn lacks(&self, commit: &str) -> String {
+        let mut down = vec![commit];
+        while let Some(next) = self.short.get(down[down.len() - 1]).filter(|next| !down.contains(&next.as_str())) {
+            down.push(next);
+        }
+        down[down.len() - 1].to_owned()
+    }
+}
+
+/// Why a handoff whose stack is past what the hub looks through is neither
+/// fetched nor pushed.
+fn past_stack(why: &str) -> String {
+    format!("the handoff's base is not on origin, and {why}: push one of those under it (branch_push), or publish it again from a base on origin")
 }
 
 /// Text matched as itself in a `LIKE … ESCAPE '\'`: its `\`, `%` and `_`
@@ -3599,6 +3970,7 @@ pub(crate) async fn fetch_with(flow: &Flow<'_>, args: &Value) -> Result<Value, S
             commit: &handoff.commit,
             base_commit: &handoff.base_commit,
             needs,
+            handoff: Some(&handoff),
             target: &target,
             checkout,
             folder,
@@ -3642,6 +4014,9 @@ pub(crate) struct Delivery<'d> {
     pub commit: &'d str,
     pub base_commit: &'d str,
     pub needs: Vec<String>,
+    /// The handoff it is, which may be stacked on others origin lacks
+    /// ([`Store::stack_under`]); none for origin's own ref.
+    pub handoff: Option<&'d Handoff>,
     pub target: &'d str,
     pub checkout: bool,
     pub folder: Option<String>,
@@ -3720,8 +4095,12 @@ async fn checked_base(flow: &Flow<'_>, folder: Option<String>, base_commit: &str
 /// ([`Origin::cli_offline`]) still bridges from what the cache holds when
 /// it can ([`Git::cache_can_build_bridge_for`]), and says so; else
 /// origin's own failure is said.
+///
+/// A handoff built on others never pushed lacks commits the cache never
+/// held: its bridge is cut from the cache with those joined to it
+/// ([`stack_joined`]), under the same rules, the cache itself left as it is.
 pub(crate) async fn deliver(flow: &Flow<'_>, d: Delivery<'_>) -> Result<Delivered, String> {
-    let Delivery { bundle, sha256, branch, commit, base_commit, needs, target, checkout, folder, origin_url, unshallow, bundle_stage } = d;
+    let Delivery { bundle, sha256, branch, commit, base_commit, needs, handoff, target, checkout, folder, origin_url, unshallow, bundle_stage } = d;
     let (checked, folder) = checked_base(flow, folder, base_commit, &needs, origin_url).await?;
     // Unshallowing asked of a full checkout is nothing to do: it is
     // delivered as ever.
@@ -3784,11 +4163,18 @@ pub(crate) async fn deliver(flow: &Flow<'_>, d: Delivery<'_>) -> Result<Delivere
             let _held = lock.lock().await;
             let (base, out, git) = (base_commit.to_owned(), pack.0.clone(), git_for(&remote.url));
             let (tip, landing) = (commit.to_owned(), target.to_owned());
+            let (store, handoff, now) = (flow.store.clone(), handoff.cloned(), flow.now);
             blocking(move || {
                 if needs_unshallow {
                     return unshallow_bridge(&git, &cache, &remote, &receiver, missing, &needs, &base, &out, allowed, note.as_deref()).map(|plan| (plan, None));
                 }
-                let cut = |missing: &[String]| git.build_bridge_for(&cache, missing, Some(&base), &receiver, bridge_most, GIT_HANDOFF_BRIDGE_MOST, &out);
+                let cut_from = |git: &Git, at: &Path, missing: &[String]| git.build_bridge_for(at, missing, Some(&base), &receiver, bridge_most, GIT_HANDOFF_BRIDGE_MOST, &out);
+                let cut = |missing: &[String]| cut_from(&git, &cache, missing);
+                let wanted = missing.clone().unwrap_or_else(|| needs.clone());
+                let joined = |look_into: bool| match &handoff {
+                    Some(handoff) => stack_joined(&store, &git, &cache, handoff, &wanted, now, look_into),
+                    None => Ok(None),
+                };
                 // Warm: the cache holds all the bridge is cut from.
                 if allowed {
                     let warm = match &missing {
@@ -3803,19 +4189,53 @@ pub(crate) async fn deliver(flow: &Flow<'_>, d: Delivery<'_>) -> Result<Delivere
                                 return Ok((Some(plan), None));
                             }
                         }
-                        None => {}
+                        // Warm but for the handoffs it is stacked on, found by
+                        // their commits alone: a base the cache is only behind
+                        // on is not looked for in any bundle, nor anything for
+                        // a checkout the cache is behind.
+                        None if !git.cache_knows_receiver(&cache, &receiver) => {}
+                        None => {
+                            if let Ok(Some(joined)) = joined(false) {
+                                let (git, at) = (joined.git(), joined.path());
+                                if git.cache_holds_bridge_inputs_for(at, &wanted, Some(&base), &receiver) {
+                                    let missing = match &missing {
+                                        Some(missing) => Ok(missing.clone()),
+                                        None => git.infer_missing_prerequisites(at, &needs, &base, receiver.has_base, &receiver),
+                                    };
+                                    match missing {
+                                        Ok(missing) if missing.is_empty() => return Ok((None, None)),
+                                        Ok(missing) => {
+                                            if let Ok(plan) = cut_from(git, at, &missing) {
+                                                return Ok((Some(plan), None));
+                                            }
+                                        }
+                                        Err(_) => {}
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 let failed = match git.sync_cache(&cache, &remote) {
                     Ok(()) => {
+                        let (joined, unstacked) = match joined(true) {
+                            Ok(joined) => (joined, None),
+                            Err(why) => (None, Some(why)),
+                        };
+                        let (git, at) = joined.as_ref().map_or((&git, cache.as_path()), |joined| (joined.git(), joined.path()));
                         let missing = match missing {
                             Some(missing) => missing,
-                            None => git.infer_missing_prerequisites(&cache, &needs, &base, receiver.has_base, &receiver)?,
+                            None => git.infer_missing_prerequisites(at, &needs, &base, receiver.has_base, &receiver)?,
                         };
                         if missing.is_empty() {
                             return Ok((None, None));
                         }
-                        return cut(&missing).map(|plan| (Some(plan), None));
+                        // Why no handoff supplies what it lacks, said only
+                        // when it does lack it.
+                        if let Some(why) = unstacked.filter(|_| missing.iter().any(|sha| !git.has_commit(at, sha))) {
+                            return Err(why);
+                        }
+                        return cut_from(git, at, &missing).map(|plan| (Some(plan), None));
                     }
                     Err(failed) => failed,
                 };
@@ -3825,9 +4245,11 @@ pub(crate) async fn deliver(flow: &Flow<'_>, d: Delivery<'_>) -> Result<Delivere
                 if !allowed || is_definitive_refusal(&failed) || !(cli_offline || pill_git_handoff::is_transient_remote_error(&failed)) {
                     return refused(failed);
                 }
+                let joined = joined(true).unwrap_or(None);
+                let (git, at) = joined.as_ref().map_or((&git, cache.as_path()), |joined| (joined.git(), joined.path()));
                 let missing = match missing {
                     Some(missing) => missing,
-                    None if git.cache_can_build_bridge_for(&cache, &needs, Some(&base), &receiver) => match git.infer_missing_prerequisites(&cache, &needs, &base, receiver.has_base, &receiver) {
+                    None if git.cache_can_build_bridge_for(at, &needs, Some(&base), &receiver) => match git.infer_missing_prerequisites(at, &needs, &base, receiver.has_base, &receiver) {
                         Ok(missing) => missing,
                         Err(_) => return refused(failed),
                     },
@@ -3836,16 +4258,16 @@ pub(crate) async fn deliver(flow: &Flow<'_>, d: Delivery<'_>) -> Result<Delivere
                 if missing.is_empty() {
                     return Ok((None, None));
                 }
-                if !git.cache_can_build_bridge_for(&cache, &missing, Some(&base), &receiver) {
+                if !git.cache_can_build_bridge_for(at, &missing, Some(&base), &receiver) {
                     return refused(failed);
                 }
-                let Ok(plan) = cut(&missing) else { return refused(failed) };
+                let Ok(plan) = cut_from(git, at, &missing) else { return refused(failed) };
                 let why = if cli_offline { no_key_reason(note.as_deref()) } else { failed.clone() };
                 let mut warned = Unreached { why, said: vec!["the history this checkout lacked was bridged from the hub's cache of origin, which may be behind it".to_owned()] };
                 // The receiver's own boundary the cache never held: its
                 // history and the bridged one meet nowhere here (a base left
                 // unjoined for its distance is said by the caller).
-                if !plan.unjoined_beside && receiver.is_shallow && receiver.shallow_roots.iter().any(|root| !git.has_commit(&cache, root)) {
+                if !plan.unjoined_beside && receiver.is_shallow && receiver.shallow_roots.iter().any(|root| !git.has_commit(at, root)) {
                     let (from, to) = (&base[..12], &tip[..12]);
                     warned.said.push(format!("this checkout's history is not joined to it: `git diff {from}..{to}` works; to rebase it onto this checkout, `git rebase --onto HEAD {from} {landing}`"));
                 }
@@ -3893,6 +4315,68 @@ pub(crate) async fn deliver(flow: &Flow<'_>, d: Delivery<'_>) -> Result<Delivere
     }
     let capped_roots = needs_unshallow && checked.shallow_roots.len() >= GIT_HANDOFF_SHALLOW_ROOTS_MOST;
     Ok(Delivered { applied, bridged_commits, warning, unjoined_beside, unshallowed: needs_unshallow && !unshallow_partial && !capped_roots, capped_roots, unshallow_partial })
+}
+
+/// The hub's cache with the live handoffs `handoff` is stacked on joined to
+/// it, for a bridge of `wanted` (commits it needs): none when the cache
+/// holds them all; refused, saying why, when one is neither in it nor
+/// supplied by a handoff. The cache is only read. Bundles are looked into
+/// for a commit no handoff is at only with `look_into`.
+fn stack_joined(store: &Store, git: &Git, cache: &Path, handoff: &Handoff, wanted: &[String], now: i64, look_into: bool) -> Result<Option<Joined>, String> {
+    if !cache.join("HEAD").is_file() || wanted.iter().all(|sha| git.has_commit(cache, sha)) {
+        return Ok(None);
+    }
+    let limits = StackLimits::HUB;
+    let looking = git.clone().with_wait_at_most(limits.wait);
+    let carried: Carried<'_> = &|under, part| looking.bundle_commits(cache, under, part);
+    let stack = store.stack_under(handoff, wanted, now, Look { held: &|sha| Ok(git.has_commit(cache, sha)), carried: look_into.then_some(carried), limits })?;
+    if let Some(lost) = stack.unresolved.first() {
+        return Err(unstacked(lost, &handoff.base_commit));
+    }
+    git.join_bundles(cache, &stack.imports()).map(Some)
+}
+
+/// Why a handoff built on `base` that needs `lost` has no bridge: the commit
+/// that is missing said, however far under it.
+fn unstacked(lost: &Unresolved, base: &str) -> String {
+    let what = if lost.commit == base { "base" } else { "prerequisite" };
+    let short = |sha: &str| sha.get(..12).unwrap_or(sha).to_owned();
+    let (commit, lacks) = (short(&lost.commit), short(&lost.lacks));
+    if commit == lacks {
+        format!("the handoff's {what} {commit} is not on origin, and no live handoff of this project carries it, so the hub cannot bridge it")
+    } else {
+        format!("the handoff's {what} {commit} is not on origin, and the live handoff that carries it needs {lacks}, which is neither on origin nor in a live handoff of this project, so the hub cannot bridge it")
+    }
+}
+
+/// Takes `handoff`'s bundle into the hub's cache onto `into_ref`, to push or
+/// tag, the cache just synced: with the live handoffs it is stacked on when
+/// it needs commits origin lacks ([`Git::import_bundle_chain`]), which are
+/// said. One those do not root on origin is refused as it is on its own.
+fn take_stacked(store: &Store, git: &Git, cache: &Path, handoff: &Handoff, bundle: &Path, into_ref: &str, now: i64) -> Result<Vec<Handoff>, String> {
+    let limits = StackLimits::HUB;
+    let looking = git.clone().with_wait_at_most(limits.wait);
+    let carried: Carried<'_> = &|under, part| looking.bundle_commits(cache, under, part);
+    let mut stack = store.stack_under(handoff, &prerequisites_of(bundle)?, now, Look { held: &|sha| git.is_on_origin(cache, sha), carried: Some(carried), limits })?;
+    if !stack.unresolved.is_empty() {
+        stack.handoffs.clear();
+    }
+    let mut chain = stack.imports();
+    chain.push(BundleImport { bundle, branch: &handoff.branch, commit: &handoff.commit });
+    git.import_bundle_chain(cache, &chain, into_ref)?;
+    Ok(stack.handoffs.into_iter().map(|stacked| stacked.handoff).collect())
+}
+
+/// The handoffs `handoff` was stacked on, put on origin with it by `tool`,
+/// as its answer says them (`stacked_on`) and the hub's log: the push
+/// ledger names the one handoff alone.
+fn say_stacked(tool: &str, handoff: &Handoff, stacked: &[Handoff], out: &mut Value) {
+    if stacked.is_empty() {
+        return;
+    }
+    out["stacked_on"] = stacked.iter().map(|h| json!({ "handoff": h.id, "commit": h.commit, "branch": h.branch, "source_thread": h.source_thread, "auto": h.auto })).collect();
+    let ids: Vec<&str> = stacked.iter().map(|h| h.id.as_str()).collect();
+    eprintln!("pill-hub: {tool} put handoff {} on origin with those it is stacked on: {}", handoff.id, ids.join(", "));
 }
 
 /// The most commits one bridge from `url` carries
@@ -4531,7 +5015,8 @@ pub(crate) async fn push_with(flow: &Flow<'_>, args: &Value, push_id: String) ->
     let (worker, capped) = (flow.policy == PushPolicy::WipOnly, flow.capped);
     let bundle = flow.store.bundle_path(&handoff.project, &handoff.id);
     let (h, branch, leased) = (handoff.clone(), target.branch.clone(), lease.clone());
-    let pushed = blocking(move || {
+    let (store, now) = (flow.store.clone(), flow.now);
+    let (pushed, stacked) = blocking(move || {
         let git = hub_git();
         if sha256_file(&bundle)? != h.bundle_sha256 {
             return Err(format!("handoff {}'s bundle on the hub no longer matches what was published: publish it again", h.id));
@@ -4559,14 +5044,15 @@ pub(crate) async fn push_with(flow: &Flow<'_>, args: &Value, push_id: String) ->
         };
         git.sync_cache(&cache, &remote)?;
         let taken = format!("refs/pill/handoffs/{}", safe_part(&h.id));
-        // Its base on origin now, and its history origin's default
-        // branch's: never one origin has since replaced, which the cache
-        // may still hold.
-        let imported = git.import_bundle(&cache, &bundle, &h.branch, &taken, &h.commit).and_then(|()| match &leased {
-            None => git.check_shares_history_with_default(&cache, default.as_deref(), &h.commit),
-            Some(_) => Ok(()),
+        // Its base on origin now (or that of the handoffs it is stacked on,
+        // which go up with it, but never one origin has dropped), and its
+        // history origin's default branch's: never one origin has since
+        // replaced, which the cache may still hold.
+        let imported = take_stacked(&store, &git, &cache, &h, &bundle, &taken, now).and_then(|stacked| match &leased {
+            None => git.check_shares_history_with_default(&cache, default.as_deref(), &h.commit).map(|()| stacked),
+            Some(_) => Ok(stacked),
         });
-        let pushed = imported.and_then(|()| match (&leased, &built_on) {
+        let put_up = || match (&leased, &built_on) {
             // A worker replaces only what stands on its own last push.
             (Some(expected), Some(prior)) => lease_on(&git, &cache, &branch, prior, expected, capped).and_then(|()| git.push_with_lease(&cache, &remote, &h.commit, &branch, expected, push)),
             (Some(expected), None) => git.push_with_lease(&cache, &remote, &h.commit, &branch, expected, push),
@@ -4577,7 +5063,8 @@ pub(crate) async fn push_with(flow: &Flow<'_>, args: &Value, push_id: String) ->
             // Absent a moment ago: made leased as absent, so a branch made
             // meanwhile is refused by origin, never moved on and taken.
             (None, _) => git.push_fast_forward_seen(&cache, &remote, &h.commit, &branch, there.clone(), push),
-        });
+        };
+        let pushed = imported.and_then(|stacked| put_up().map(|pushed| (pushed, stacked)));
         // The ref it was taken in under goes, whatever the push came to.
         let _ = git.delete_ref(&cache, &taken);
         pushed
@@ -4617,6 +5104,7 @@ pub(crate) async fn push_with(flow: &Flow<'_>, args: &Value, push_id: String) ->
     out["pushed"] = json!(pushed.pushed);
     out["forced"] = json!(lease.is_some());
     out["ledger_id"] = json!(ledger_id);
+    say_stacked(PUSH, &handoff, &stacked, &mut out);
     Ok(out)
 }
 
@@ -4991,7 +5479,7 @@ pub(crate) async fn git_fetch_with(flow: &Flow<'_>, args: &Value, reads_only: bo
     check_handoff_target_ref(&target)?;
     let delivered = deliver(
         flow,
-        Delivery { bundle: &bundle.0, sha256: &sha256, branch: &carried, commit: &fetched.commit, base_commit: &base, needs, target: &target, checkout, folder, origin_url: Some(&repo), unshallow, bundle_stage },
+        Delivery { bundle: &bundle.0, sha256: &sha256, branch: &carried, commit: &fetched.commit, base_commit: &base, needs, handoff: None, target: &target, checkout, folder, origin_url: Some(&repo), unshallow, bundle_stage },
     )
     .await?;
     let applied = delivered.applied;
@@ -5105,7 +5593,8 @@ pub(crate) async fn tag_with(flow: &Flow<'_>, args: &Value) -> Result<Value, Str
     let lock = cache_lock(&cache);
     let _held = lock.lock().await;
     let (named, at) = (tag.clone(), commit.clone());
-    let pushed = blocking(move || {
+    let (store, now) = (flow.store.clone(), flow.now);
+    let (pushed, stacked) = blocking(move || {
         let git = hub_git();
         git.sync_cache(&cache, &remote)?;
         let tagged = || git.push_tag(&cache, &remote, &named, &at, message.as_deref(), push);
@@ -5115,23 +5604,22 @@ pub(crate) async fn tag_with(flow: &Flow<'_>, args: &Value) -> Result<Value, Str
             if !git.is_on_origin(&cache, &at)? {
                 return Err(format!("origin holds no commit {} on its branches: publish it and name `handoff_id`, or name a commit on origin", &at[..12]));
             }
-            return tagged();
+            return tagged().map(|pushed| (pushed, Vec::new()));
         };
         if sha256_file(path)? != h.bundle_sha256 {
             return Err(format!("handoff {}'s bundle on the hub no longer matches what was published: publish it again", h.id));
         }
         let taken = format!("refs/pill/handoffs/{}", safe_part(&h.id));
-        let pushed = git
-            .import_bundle(&cache, path, &h.branch, &taken, &h.commit)
-            .and_then(|()| git.remote_default_branch(&cache, &remote))
-            .and_then(|default| git.check_shares_history_with_default(&cache, default.as_deref(), &at))
-            .and_then(|()| tagged());
+        let pushed = take_stacked(&store, &git, &cache, h, path, &taken, now)
+            .and_then(|stacked| git.remote_default_branch(&cache, &remote).map(|default| (default, stacked)))
+            .and_then(|(default, stacked)| git.check_shares_history_with_default(&cache, default.as_deref(), &at).map(|()| stacked))
+            .and_then(|stacked| tagged().map(|pushed| (pushed, stacked)));
         // The ref it was taken in under goes, whatever the tag came to.
         let _ = git.delete_ref(&cache, &taken);
         pushed
     })
     .await?;
-    Ok(json!({
+    let mut out = json!({
         "repo": git_url_without_credentials(&repo),
         "tag": pushed.tag,
         "ref": format!("refs/tags/{}", pushed.tag),
@@ -5139,7 +5627,11 @@ pub(crate) async fn tag_with(flow: &Flow<'_>, args: &Value) -> Result<Value, Str
         "commit": pushed.commit,
         "annotated": pushed.annotated,
         "pushed": true,
-    }))
+    });
+    if let Some(handoff) = &handoff {
+        say_stacked(GIT_TAG, handoff, &stacked, &mut out);
+    }
+    Ok(out)
 }
 
 /// `branch_delete` of `remote_branches`: up to [`DELETE_BATCH_MOST`]
