@@ -1835,23 +1835,26 @@ function BrowserKind(p: { x: Setup }): JSX.Element {
     x.say(`${tool.name} added to ${x.hostName()}`);
   };
   const open = () => {
-    if (!f.check()) return;
+    if (away() || !f.check()) return;
     // A live sign-in (§15.3): the window may take minutes, more than a one-shot step waits, and closing the sheet ends it.
     void x.run({ step: "login", stream: true, fail: failSays });
   };
   const f = useInputs(x, { secrets: false, onEnter: open });
   x.use({
     fail: failSays,
-    expired: () => `${x.entry.name} ended the session.`,
+    // Only Pill's own time limit ends here, never the vendor.
+    expired: () => "This sign-in ran out.",
     kept: () => "Your session is kept there, encrypted. The key never leaves that machine.",
-    last: () => (away() ? <Note>{`Open Pill on ${x.hostName()} to finish signing in.`}</Note> : null),
+    last: () => (away() && x.host() ? <Note>{`Open Pill on ${x.hostName()} to sign in to ${x.who}.`}</Note> : null),
+    // Not over a sign-in or an add begun before the window was narrowed to a phone's width: closing calls that off.
+    onlyCloses: () => away() && !working(x) && !adding(),
     // Called off before it was done: the companion added for it goes first, then what the sheet made for itself.
     cancel: () => takeBackAdded(addedHere, disconnect),
     act: () => (working(x) || adding() || away() ? null : !has() && tool ? { label: `Add ${tool.name}`, on: () => void add() } : { label: "Open sign-in window", icon: "i-open", on: open }),
   });
   return (
     <Show when={!working(x)} fallback={<SettingUp x={x}><Wait>{x.here() ? "Waiting for you to finish in the browser window." : `Waiting for you to sign in on ${x.hostName()}.`}</Wait></SettingUp>}>
-      <Show when={asked && tool}>
+      <Show when={!away() && asked && tool}>
         {(t) => (
           <LRows label="What it needs first">
             <LRow name={t().name} line="Opens the window and keeps the session" value={has() ? "Added" : adding() && !x.installSlow() ? <Spin label="Adding" /> : undefined} fault={!!why()} />
@@ -1862,11 +1865,14 @@ function BrowserKind(p: { x: Setup }): JSX.Element {
         <FaultNote text={why()} details={x.detailsOf(why())} />
       </Show>
       {f.el()}
-      {/* The companion on its way: what the window will do waits until there is one to open. */}
-      <SettingUp x={x} name={tool?.name} own>
-        <p class="um-int-say">{x.here() ? "A browser window opens here. Sign in as you would in any browser." : `A browser window opens on ${x.hostName()}'s screen. Sign in there as you would in any browser.`}</p>
-      </SettingUp>
-      {f.can()}
+      {/* A phone starts no sign-in: nothing to add first (above), no window to promise, and no level to choose for one. */}
+      <Show when={!away()}>
+        {/* The companion on its way: what the window will do waits until there is one to open. */}
+        <SettingUp x={x} name={tool?.name} own>
+          <p class="um-int-say">{x.here() ? "A browser window opens here. Sign in as you would in any browser." : `A browser window opens on ${x.hostName()}'s screen. Sign in there as you would in any browser.`}</p>
+        </SettingUp>
+        {f.can()}
+      </Show>
     </Show>
   );
 }

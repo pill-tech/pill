@@ -35,10 +35,16 @@
 //   f-read-only-own-app  the same at Zoom, whose app is the member's own: use another; f-read-only-own-app-details
 //   g-unclear          Zendesk (a program's sign-in the hub runs), approved, its server naming no access; g-unclear-details
 //   h-oauth-failed     WHOOP's own browser sign-in ended with an exit code alone: never that the page was closed
+//   h-oauth-signal     the same, its program killed: never that it "was ended by a signal", and no Details
 //   i-browser-failed   Uber's window on the machine ended with an exit code alone: never that the window was closed; its
 //                      primary opens the window again (desktop and tablet)
-//   i-browser-phone    Uber's sheet on a phone, which is never the machine the window opens on: where to finish, with no
-//                      "Open sign-in window" (phone)
+//   i-browser-expired  the same, Pill's own time limit run out: never blamed on Uber (desktop and tablet)
+//   i-browser-signal   the same, its program killed: as i-browser-failed, with no Details (desktop and tablet)
+//   i-browser-phone    Uber's sheet on a phone, which is never the machine the window opens on: where to sign in, with no
+//                      window promised, no level asked and no "Open sign-in window"; "Close", nothing to cancel (phone)
+//   i-browser-phone-no-tool  the same before Web Browser is added: never asked for first, on a phone (phone)
+//   i-browser-phone-again    the same, Uber signed in again: "Runs on" first, with no rule of its own under the header's (phone)
+//   j-github-again     GitHub signed in again, which asks nothing first either: the same one rule (desktop and tablet)
 //   e-lower-confirm    a hosted profile's level lowered from its page: asked first
 //   e-signed-out       once lowered: Signed out, "Level lowered, sign in again", "Sign in again" (the row stood in: a seed
 //                      holds no sign-in to let go, see the stub)
@@ -48,8 +54,9 @@
 // vendors send the member back to a fixed address, or for any while `__rmPaste` is set, as on a line that is not straight
 // to the hub), a poll says `pending` (or what `__rmPoll` says), a cancel is done.
 // A machine's own calls (WHOOP's and Zendesk's program added, a secret handed over) are integrations-stand-in.mjs's, and
-// a live sign-in's (`integration.owner_step_*`) this file's: it ends at once with an exit code (`__rmStepErr`, else
-// WHOOP's program's).
+// a live sign-in's (`integration.owner_step_*`) this file's: it ends at once as `__rmStepState` ("failed" unless set) for
+// the reason `__rmStepErr` (WHOOP's program's exit code unless set), with an exit code only where the reason names one,
+// as the machine has it (owner_step.rs).
 // Nothing reaches a vendor, and no tab opens (`window.open` stood in). The record's own commands go to the real hub, so
 // the lowered level is the hub's own doing. Not a test: it says what it could not reach and goes on.
 //
@@ -100,6 +107,15 @@ const cmd = (hub, name, args) => {
     }
   }
 };
+/** A command on the hub's own demo seat, as integrations-signed-in.mjs sends its own. */
+const asHub = (hub, name, args) => {
+  try {
+    return JSON.parse(execFileSync(HUB, ["cmd", name, J(args), "--as-hub", "--data", hub], { stdio: ["ignore", "pipe", "pipe"] }).toString());
+  } catch (e) {
+    return { ok: false, error: String(e.stderr || e.stdout || e.message).slice(0, 300) };
+  }
+};
+const rowsOf = (hub, kind) => JSON.parse(execFileSync(HUB, ["get", "rows", J({ kind }), "--data", hub]).toString()).result.map((r) => r.row);
 const idOf = (o) => o?.result?.output?.row?.id ?? o?.output?.row?.id ?? o?.result?.row?.id ?? "";
 
 /** The page's stand-in for the hub's hosted sign-in calls (see the top). */
@@ -131,8 +147,11 @@ const STUB = `(() => {
         return { ok: true, output: { kind: "integration_remote_mcp_oauth_cancelled", flow_id: flow, cancelled: true } };
       case "integration.owner_step_start":
         return { ok: true, output: { kind: "integration_owner_step_started", session_id: "ostep_shots" } };
-      case "integration.owner_step_poll":
-        return { ok: true, output: { kind: "integration_owner_step_events", session_id: "ostep_shots", state: "failed", seq: 1, chunks: [], exit_code: 1, error: globalThis.__rmStepErr || "whoop-ai-mcp ended with exit code 1" } };
+      case "integration.owner_step_poll": {
+        const error = globalThis.__rmStepErr || "whoop-ai-mcp ended with exit code 1";
+        const code = /ended with exit code (\\d+)$/.exec(error);
+        return { ok: true, output: { kind: "integration_owner_step_events", session_id: "ostep_shots", state: globalThis.__rmStepState || "failed", seq: 1, chunks: [], exit_code: code ? Number(code[1]) : null, error } };
+      }
       case "integration.owner_step_cancel":
         return { ok: true, output: { kind: "integration_owner_step_cancelled", session_id: "ostep_shots", cancelled: true } };
     }
@@ -457,17 +476,33 @@ const fillField = async (app, label, value) => {
   return !!found;
 };
 
+/** The rule over "Runs on", as drawn: none (`0px`) where nothing is above it but the header, whose own rule is right there. */
+const ruleOver = (want) => `(() => {
+  const on = document.querySelector('.u-sheet .um-int-setup-on');
+  if (!on) return ['no "Runs on"'];
+  const is = getComputedStyle(on).borderTopWidth;
+  return is === ${J(want)} ? [] : ['the rule over "Runs on" is ' + is + ', not ${want}'];
+})()`;
+
 /**
- * A program's sign-ins: one the hub runs, whose server named no access; one the program runs itself, ended; and one in a
- * window on the machine, ended the same way, or on a phone, where no window opens.
+ * How a live sign-in ends from here on: its reason and state, as the machine says them. With none, the stub's own again.
+ */
+const stepEnds = (app, error = "", state = "") => app.run(`(() => { globalThis.__rmStepErr = ${J(error)}; globalThis.__rmStepState = ${J(state)}; return true; })()`);
+
+/**
+ * A program's sign-ins: one the hub runs, whose server named no access; one the program runs itself, ended or killed; and
+ * one in a window on the machine, ended, killed or run out, or on a phone, where no window opens.
  */
 async function programs(app, tag) {
   const unclear = "Zendesk did not say what access it gave, so Pill did not keep the sign-in. Try again.";
   const unfinished = "WHOOP's sign-in could not finish. Try again.";
-  for (const [name, id, fields, press, says, never, detail] of [
+  const whoop = [["Client ID", "shots-client"], ["Client secret", "shots-secret-not-real"]];
+  for (const [name, id, fields, press, says, never, detail, ends = ""] of [
     ["g-unclear", "zendesk", [["Subdomain", "acme"], ["Client identifier", "pill"]], /^Continue to /, unclear, ["the sign-in server", NOT_APPROVED], "did not say what it granted"],
-    ["h-oauth-failed", "whoop", [["Client ID", "shots-client"], ["Client secret", "shots-secret-not-real"]], /^Continue in browser$/, unfinished, ["closed the page", "exit code", NOT_APPROVED]],
+    ["h-oauth-failed", "whoop", whoop, /^Continue in browser$/, unfinished, ["closed the page", "exit code", NOT_APPROVED]],
+    ["h-oauth-signal", "whoop", whoop, /^Continue in browser$/, unfinished, ["ended by a signal", "Details", "window was closed", "closed the page", NOT_APPROVED], "", "whoop-ai-mcp was ended by a signal"],
   ]) {
+    await stepEnds(app, ends);
     await setStub(app, { reason: "the sign-in server did not say what it granted: that sign-in is not kept. Sign in again" });
     await openSheet(app, id);
     for (const [label, value] of fields) if (!(await fillField(app, label, value))) missed.push(`${name}-${tag}: no field ${label}`);
@@ -481,26 +516,78 @@ async function programs(app, tag) {
       await shot(app, `${name}-details`, tag, { must: [says, detail] });
     }
     await closeSheets(app);
+    await stepEnds(app);
   }
   await setStub(app, "pending");
 
-  // Uber's, in a window on the machine; a phone is never that machine (Ruling 5), so it says where to finish instead.
+  // Uber's, in a window on the machine; a phone is never that machine (Ruling 5), so it says where to sign in instead.
   const opens = "Open sign-in window";
-  await openSheet(app, "uber");
+  /** The page has heard from the hub: `is` holds on an integration's page, or the picture after it says nothing. */
+  const heard = async (name, integration, is) => {
+    await app.run(`(__pill.go({ project: null, screen: ${J({ kind: "settings-page", area: "integrations", path: [integration] })} }), true)`);
+    await app.until(is, 20_000).catch(() => missed.push(`${name}-${tag}: ${integration}'s page never showed it`));
+  };
+  const took = (name, what, o) => (o?.ok === false || o?.result?.ok === false) && missed.push(`${name}-${tag}: ${what} refused: ${J(o).slice(0, 300)}`);
+  /** A profile that worked, its sign-in since ended, on the studio's machine. */
+  const endedProfile = async (name, integration) => {
+    const studio = rowsOf(app.hub, "node").find((n) => !n.revoked && /studio/i.test(String(n.name)));
+    took(name, integration, cmd(app.hub, "integration.connect", { integration_id: integration, ...(studio ? { default_node: studio.id } : {}) }));
+    const made = cmd(app.hub, "integration.profile_add", { integration_id: integration, name: "Personal", slug: "personal" });
+    took(name, "its profile", made);
+    const profile = idOf(made);
+    took(name, "its check passed", asHub(app.hub, "hub.integration_profile_checked", { profile, auth_state: "ok" }));
+    took(name, "its sign-in ended", asHub(app.hub, "hub.integration_profile_checked", { profile, auth_state: "expired", reason: "not signed in" }));
+    await heard(name, integration, `${text(".us-page")}.includes('Sign in again')`);
+    return profile;
+  };
   if (tag.startsWith("phone")) {
-    await toFoot(app);
-    const where = "to finish signing in.";
-    await shot(app, "i-browser-phone", tag, { ready: `${text(".u-sheet")}.includes(${J(where)})`, must: ["Open Pill on ", where], never: [opens, "window was closed", NOT_APPROVED] });
+    const where = "to sign in to Uber.";
+    const phoneSheet = async (name, { more = {}, rule, never = [] }) => {
+      await openSheet(app, "uber", more);
+      await toFoot(app);
+      await shot(app, name, tag, {
+        ready: `${text(".u-sheet")}.includes(${J(where)})`,
+        must: ["Open Pill on ", where, "Close"],
+        never: [opens, "to finish signing in", "A browser window opens", "What it needs first", "Can do", "Cancel", "window was closed", NOT_APPROVED, ...never],
+        check: ruleOver(rule),
+      });
+      await closeSheets(app);
+    };
+    await phoneSheet("i-browser-phone", { rule: "1px" });
+
+    // Before Web Browser is added, as a first-time member has it.
+    const web = rowsOf(app.hub, "integration_connection").find((c) => c.integration_id === "agent-browser");
+    took("i-browser-phone-no-tool", "Web Browser's removal", web ? cmd(app.hub, "integration.disconnect", { connection: web.id }) : { ok: false, error: "it was not connected" });
+    await heard("i-browser-phone-no-tool", "agent-browser", `[...document.querySelectorAll('.us-page button')].some((b) => /^(?:Connect|Add Web Browser)$/.test(b.textContent.trim()) && b.getClientRects().length)`);
+    await phoneSheet("i-browser-phone-no-tool", { rule: "1px" });
+    took("i-browser-phone-no-tool", "Web Browser, added back", cmd(app.hub, "integration.connect", { integration_id: "agent-browser" }));
+
+    // Signed in again, so the sheet draws no setup card.
+    const profile = await endedProfile("i-browser-phone-again", "uber");
+    await phoneSheet("i-browser-phone-again", { more: { again: profile }, rule: "0px", never: ["Sign in to Uber in Pill's browser"] });
   } else {
     const ended = "Uber's sign-in could not finish. Try again.";
-    await app.run(`(() => { globalThis.__rmStepErr = "uber ended with exit code 1"; return true; })()`);
-    if (!(await click(app, ".u-sheet .u-sheet-f", /^Open sign-in window$/))) missed.push(`i-browser-failed-${tag}: no ${opens}`);
-    await app.until(`${text(".u-sheet")}.includes(${J(ended)})`, 15_000).catch(() => {});
+    for (const [name, error, state, says, never] of [
+      ["i-browser-failed", "uber ended with exit code 1", "failed", ended, ["exit code"]],
+      ["i-browser-signal", "uber was ended by a signal", "failed", ended, ["ended by a signal", "Details"]],
+      ["i-browser-expired", "uber timed out after 900s", "expired", "This sign-in ran out.", ["ended the session", "timed out"]],
+    ]) {
+      await openSheet(app, "uber");
+      await stepEnds(app, error, state);
+      if (!(await click(app, ".u-sheet .u-sheet-f", /^Open sign-in window$/))) missed.push(`${name}-${tag}: no ${opens}`);
+      await app.until(`${text(".u-sheet")}.includes(${J(says)})`, 15_000).catch(() => {});
+      await toFoot(app);
+      await shot(app, name, tag, { ready: `${text(".u-sheet")}.includes(${J(says)})`, must: [says, opens], never: [...never, "window was closed", NOT_APPROVED] });
+      await closeSheets(app);
+      await stepEnds(app);
+    }
+    // GitHub's own code, signed in again: a kind that asks nothing first, so "Runs on" leads here too.
+    const again = await endedProfile("j-github-again", "github");
+    await openSheet(app, "github", { again });
     await toFoot(app);
-    await shot(app, "i-browser-failed", tag, { ready: `${text(".u-sheet")}.includes(${J(ended)})`, must: [ended, opens], never: ["window was closed", "exit code", NOT_APPROVED] });
-    await app.run(`(() => { globalThis.__rmStepErr = ""; return true; })()`);
+    await shot(app, "j-github-again", tag, { ready: `${text(".u-sheet")}.includes('Runs on')`, must: ["Sign in to GitHub again", "Runs on"], never: ["Can do"], check: ruleOver("0px") });
+    await closeSheets(app);
   }
-  await closeSheets(app);
 }
 
 async function walk(app, tag, mode) {
@@ -654,7 +741,7 @@ for (const [view, width, height, finger] of VIEWS) {
       await walk(app, `${view}-${mode === "ink" ? "dark" : "light"}`, mode).catch((e) => missed.push(`${view}-${mode}: ${String(e.message ?? e).slice(0, 300)}`));
       // Put back at Standard for the next pass (the hub signed it out as it was lowered).
       const rows = JSON.parse(execFileSync(HUB, ["get", "rows", J({ kind: "integration_profile" }), "--data", app.hub]).toString()).result.map((r) => r.row);
-      const seeded = ["notion", "vanta", "splunk", "intercom", "agent-browser"];
+      const seeded = ["notion", "vanta", "splunk", "intercom", "agent-browser", "uber", "github"];
       for (const p of rows.filter((p) => seeded.includes(p.integration_id))) cmd(app.hub, "integration.profile_remove", { profile: p.id });
       const conns = JSON.parse(execFileSync(HUB, ["get", "rows", J({ kind: "integration_connection" }), "--data", app.hub]).toString()).result.map((r) => r.row);
       for (const c of conns.filter((c) => seeded.includes(c.integration_id))) cmd(app.hub, "integration.disconnect", { connection: c.id });

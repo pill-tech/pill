@@ -8705,8 +8705,8 @@ pub fn isolate_home_gate(op: &pill_proto::integrations_exec::IntegrationOp, isol
 /// ([`pill_proto::integrations_exec::IntegrationOp::needs_owner_step_terminal_feature`]).
 pub fn owner_step_terminal_gate(op: &pill_proto::integrations_exec::IntegrationOp, terminal: bool, machine: &str) -> Result<(), String> {
     // Plain words the setup sheet shows as they are: never "pill.dev",
-    // which it reads as code and replaces with its own "The window was
-    // closed before you signed in", the very words this is here to replace.
+    // which it reads as code and replaces with its own "Uber's sign-in
+    // could not finish", which says nothing of the update this asks for.
     if op.needs_owner_step_terminal_feature() && !terminal {
         return Err(format!("{machine} runs a Pill from before sign-ins that open their own window: update Pill on that machine, then try again"));
     }
@@ -9149,7 +9149,7 @@ mod integration_gate_tests {
     /// runs at a terminal (Uber's `uber login`), one-shot or live, goes only
     /// to a node that says `integration_owner_step_terminal`; one from
     /// before is told to update, never sent one to run on pipes and fail as
-    /// "the window was closed".
+    /// a sign-in that "could not finish".
     #[test]
     fn a_sign_in_at_a_terminal_is_never_sent_to_a_node_that_cannot_open_one() {
         use pill_proto::integrations_exec::OwnerStep;

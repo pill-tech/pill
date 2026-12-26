@@ -33,6 +33,7 @@ import { Ic, str } from "../../ui";
 import { FaultNote, IntegrationIcon, Scopes, permissionsFor } from "./parts";
 import { SetupGuide, guideOnSheet } from "./SetupGuide";
 import { copyAs, failureCopy } from "./failureCopy";
+import { couldNotFinish } from "./remoteWords";
 import type { FailureCopy } from "./failureCopy";
 import { closeSetup, openIntegrations, openSetup, setupRequest } from "./launch";
 import type { SetupRequest } from "./launch";
@@ -44,6 +45,7 @@ import {
   install as installCall,
   integrationRows,
   bareExit,
+  killed,
   catalogWaits,
   ownerStep,
   ownerStepComplete,
@@ -1310,6 +1312,14 @@ function Frame(props: FrameProps): JSX.Element {
     const failSays = () => f.fail?.() ?? parts.fail?.() ?? `${e.name} did not connect.`;
     /** Fails with the hub's word, or `w`; `more` is said after it. */
     const no = (r: string, w = failSays(), more = "") => fail(more ? `${words(r, w).replace(/\.$/, "")}. ${more}` : words(r, w));
+    /**
+     * A sign-in whose program was killed, which says nothing of the member, their code or the vendor: the kind's own
+     * sentence where it is that one already (it may name another: Google's, for a calendar), else by the integration's
+     * name, never a way's ("Browser sign-in", "Personal").
+     */
+    const cutOff = () => (failSays().endsWith(couldNotFinish("")) ? failSays() : couldNotFinish(e.name));
+    /** Fails as a program that ended says: mostly its exit code alone, where the kind's own sentence is the plainer one. */
+    const noEnd = (r: string) => no(bareExit(r) ? "" : r, killed(r) ? cutOff() : undefined);
     // A first sign-in that does not finish leaves nothing behind it: what the sheet made is taken back as it says so,
     // never a profile left reading "Connected" behind a failed sheet, and the failure is said at once (a hub gone quiet
     // never holds the sheet on "Waiting…"); the next try waits for the take-back (`ours.settled`). A profile handed its
@@ -1413,7 +1423,7 @@ function Frame(props: FrameProps): JSX.Element {
                   if (endStream === endsIt) endStream = endsIt = () => finished({ state: "cancelled", found: {}, reason: "" });
                   const s = await ownerStepComplete({ ...args, code });
                   if (over || !live(my)) return "";
-                  if (!s.ok) return words(bareExit(s.reason) ? "" : s.reason, "That code did not work. Check it, then paste it again.");
+                  if (!s.ok) return words(bareExit(s.reason) ? "" : s.reason, killed(s.reason) ? cutOff() : "That code did not work. Check it, then paste it again.");
                   finished({ state: "done", found: {}, reason: "" });
                   return "";
                 }),
@@ -1438,9 +1448,8 @@ function Frame(props: FrameProps): JSX.Element {
         if (end.legacy) oneShot = true;
         else if (end.state === "expired") return fell(() => to("expired"));
         else if (end.state === "cancelled") return fell(() => (end.reason ? no(end.reason) : to("idle")));
-        // A program that ended by itself mostly says only its exit code (`cf ended with exit code 1`): the kind's own sentence is the plainer one. A
-        // reason that says more (the network was gone) is said.
-        else if (end.state !== "done") return fell(() => no(bareExit(end.reason) ? "" : end.reason));
+        // A reason that says more than that it ended (the network was gone) is said.
+        else if (end.state !== "done") return fell(() => noEnd(end.reason));
         // The program printed its page and ended: its second step takes the code, once the member pastes it.
         else if (f.code && pastesCode(wayOf(provider())) && wayOf(provider()).login_complete_args?.length) {
           if (!end.found.url) return fell(() => no(""));
@@ -1452,7 +1461,7 @@ function Frame(props: FrameProps): JSX.Element {
             if (!again && !ends.closed) ours.fall(mine);
             return;
           }
-          if (!s.ok) return fell(() => no(s.reason));
+          if (!s.ok) return fell(() => noEnd(s.reason));
         }
       }
       if (oneShot) {

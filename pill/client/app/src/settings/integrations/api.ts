@@ -1497,7 +1497,7 @@ export async function ownerStepCode(a: { session: string; code: string }): Promi
 /** Finishes a sign-in whose program takes the code its page showed in a second step. Fails closed, as `ownerStepCode`. */
 export async function ownerStepComplete(a: { integration: string; code: string; profile?: string; provider?: string; node?: string }): Promise<Answer<OwnerStepOutput>> {
   if (!codesStayOffDevice()) return { ok: false, reason: CODE_UNSAFE };
-  return owned<OwnerStepOutput>("integration.owner_step", {
+  const s = await call<OwnerStepOutput>("integration.owner_step", {
     integration_id: a.integration,
     step: "login_complete",
     ...(a.profile ? { profile_id: a.profile } : {}),
@@ -1505,6 +1505,10 @@ export async function ownerStepComplete(a: { integration: string; code: string; 
     ...(a.node ? { node_id: a.node } : {}),
     code: a.code,
   });
+  if (!s.ok || s.output.ok !== false) return s;
+  // The hub gives a program that ran no error, only its exit code, and one killed has none: said as a live session says it.
+  const none = !str(s.output.error) && typeof s.output.exit_code !== "number";
+  return { ok: false, reason: none ? "it was ended by a signal" : str(s.output.error) };
 }
 
 /** What a sign-in showed, as the sheet draws it: a code, the page to type it on, a QR (and its number), how long it works. */
@@ -1524,10 +1528,19 @@ export interface StepFound {
 
 const CODE = /^[A-Za-z0-9-]{4,32}$/;
 const SESSION_HINT = /^[A-Za-z0-9-]{4,16}$/;
-/** The node's own words for a program that ended by itself (`gcloud ended with exit code 1`), which say nothing of why. */
-const BARE_EXIT = /^(?:\S+ )?(?:(?:ended|exited|failed) )?(?:with )?(?:exit )?(?:code|status):? -?\d+\.?$/i;
+/**
+ * The node's own words for a program that ended by itself (`gcloud ended with exit code 1`) or was killed (`gcloud was
+ * ended by a signal`), which say nothing of why. One that goes on to say why (`...: out of memory`) is not bare.
+ */
+const BARE_EXIT = /^(?:\S+ )?(?:(?:(?:ended|exited|failed) )?(?:with )?(?:exit )?(?:code|status):? -?\d+|was ended by a signal)\.?$/i;
 /** Whether a reason says only that a program ended, or nothing: the sheet's own sentence is then the plainer one. */
 export const bareExit = (reason: string): boolean => !reason.trim() || BARE_EXIT.test(reason.trim());
+const BARE_SIGNAL = /^(?:\S+ )?was ended by a signal\.?$/i;
+/**
+ * Whether a reason says only that a program was killed. An exit code may be the vendor's no; this never is, so nobody is
+ * named for it: not the member (a wrong code), not the vendor (a refusal).
+ */
+export const killed = (reason: string): boolean => BARE_SIGNAL.test(reason.trim());
 
 /**
  * A QR's own payload on one line (`wacli auth --qr-format text`), at most 1 KiB: bare (`2@<ref>,<key>,<key>,<secret>`) or

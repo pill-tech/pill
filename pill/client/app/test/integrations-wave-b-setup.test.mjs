@@ -91,6 +91,10 @@ const X = await loadTsx(`${DIR}/ExtensionPairSetup`, real);
 const BARE = /const BARE_EXIT = (\/.+\/[a-z]*);/.exec(source(`${DIR}/api.ts`))?.[1];
 assert.ok(BARE, "api.ts says what a bare exit code reads as");
 const BARE_EXIT_OF = (reason) => !reason.trim() || (0, eval)(BARE).test(reason.trim());
+/** And for one that was killed. */
+const SIGNAL = /const BARE_SIGNAL = (\/.+\/[a-z]*);/.exec(source(`${DIR}/api.ts`))?.[1];
+assert.ok(SIGNAL, "api.ts says what a killed program reads as");
+const KILLED_OF = (reason) => (0, eval)(SIGNAL).test(reason.trim());
 
 // ------------------------------------------------------------------ the ten kinds
 
@@ -1793,8 +1797,10 @@ test("a program's own browser sign-in that did not finish says so, never that th
     const unfinished = `${who}'s sign-in could not finish. Try again.`;
     // The flow's own sentence, and the sheet's for a stage with none of its own (a sign-in run out).
     assert.deepEqual([run.fail(), parts.fail(), parts.expired], [unfinished, unfinished, undefined]);
-    // As the sheet's `words` reads each failure: the program ended (its exit code alone is left out), refused, crashed.
-    const said = (reason) => failureCopy(reason, run.fail(), "hub").summary;
+    // As the sheet reads each failure (`run`, then `words`): the program ended (its exit code or signal alone is left
+    // out first), refused, crashed.
+    const said = (reason) => failureCopy(BARE_EXIT_OF(reason) ? "" : reason, run.fail(), "hub").summary;
+    for (const reason of ["whoop-ai-mcp ended with exit code 1", "whoop-ai-mcp was ended by a signal"]) assert.equal(said(reason), unfinished, reason);
     for (const reason of ["", '{"error":"access_denied"}', "`login` failed: os error 111", "Error: connect ECONNREFUSED\n    at TCPConnectWrap.afterConnect [as oncomplete] (node:net:1555:16)"]) assert.doesNotMatch(said(reason), /closed|approv/i, reason);
     assert.equal(said(""), unfinished);
     assert.equal(said("`login` failed: os error 111"), unfinished);
@@ -1821,11 +1827,13 @@ test("a browser window's sign-in that did not finish says so, never that the mem
   });
   assert.deepEqual([run.step, run.stream], ["login", true]);
   const unfinished = "Uber's sign-in could not finish. Try again.";
-  // The flow's own sentence, and the sheet's for a stage with none of its own; one run out still says the session ended.
-  assert.deepEqual([run.fail(), parts.fail(), parts.expired()], [unfinished, unfinished, "Uber ended the session."]);
-  // As the sheet reads each failure (`run`, then `words`): a bare exit code is left out first, then what is not plain.
+  // The flow's own sentence, and the sheet's for a stage with none of its own; one run out is Pill's own time limit,
+  // never blamed on Uber.
+  assert.deepEqual([run.fail(), parts.fail(), parts.expired()], [unfinished, unfinished, "This sign-in ran out."]);
+  assert.doesNotMatch(KINDS, /ended the session/);
+  // As the sheet reads each failure (`run`, then `words`): a bare exit code or signal is left out first, then what is not plain.
   const said = (reason) => failureCopy(BARE_EXIT_OF(reason) ? "" : reason, run.fail(), "hub").summary;
-  for (const reason of ["", "uber ended with exit code 1", "`login` failed: os error 111", "Error: connect ECONNREFUSED\n    at TCPConnectWrap.afterConnect [as oncomplete] (node:net:1555:16)", '{"error":"access_denied"}']) {
+  for (const reason of ["", "uber ended with exit code 1", "uber was ended by a signal", "`login` failed: os error 111", "Error: connect ECONNREFUSED\n    at TCPConnectWrap.afterConnect [as oncomplete] (node:net:1555:16)", '{"error":"access_denied"}']) {
     assert.equal(said(reason), unfinished, reason);
     assert.doesNotMatch(said(reason), /closed/i, reason);
   }
@@ -1864,6 +1872,7 @@ const FR = await loadTsx(
     "./inFlight": await load(`${DIR}/inFlight`),
     "../../shell/refusals": await load("shell/refusals"),
     "./failureCopy": await load(`${DIR}/failureCopy`),
+    "./remoteWords": await load(`${DIR}/remoteWords`),
     // Which way a sheet starts on, for real: a stand-in here would give an integration of one way a provider it has not.
     "./SetupFields": F,
     "./localImport": await load(`${DIR}/localImport`),
@@ -1874,6 +1883,7 @@ const FR = await loadTsx(
       ...Object.fromEntries(["install", "connect", "profileAdd", "profileUpdate", "profileSecretSet", "profileSecretClear", "removeProfile", "profileTest", "updateConnection", "disconnect", "ownerStepComplete"].map((name) => [name, hubCall(name)])),
       runOwnerStepStream: (...args) => hubNow.runOwnerStepStream(...args),
       bareExit: BARE_EXIT_OF,
+      killed: KILLED_OF,
       // api.ts's own, as written there.
       connectionOf: (rows, integration) => rows.find((c) => c.integration_id === integration),
       profilesOf: (rows, integration) => rows.filter((p) => p.integration_id === integration),
@@ -3233,9 +3243,9 @@ async function browserSignIn({ entry = "flyctl", provider = "browser", took = ()
     await onFrame(
       async (r) => {
         /** The browser way's run, as DeviceKind starts it. */
-        s.run = () => {
+        s.run = (fail = "The sign-in was not approved.") => {
           s.code = null;
-          return r.sheet.run({ step: "login", stream: true, found: () => {}, code: (send) => (s.code = send), fail: () => "The sign-in was not approved." });
+          return r.sheet.run({ step: "login", stream: true, found: () => {}, code: (send) => (s.code = send), fail: () => fail });
         };
         s.until = async (is) => {
           for (let i = 0; i < 50 && !is(); i++) await r.settle();
@@ -3322,6 +3332,58 @@ test("Fly.io's page never approved, or stopped while a code is checked: nothing 
       await run;
       await s.until(() => !s.kept.size);
       assert.equal(s.log.includes("profileTest"), false);
+    });
+});
+
+test("a sign-in whose program was killed blames nobody, whatever its kind says of one that failed (Review 1 P2-1)", async () => {
+  const { couldNotFinish } = await load(`${DIR}/remoteWords`);
+  // Each kind's own sentence for a failure, and whose sign-in it is: the integration's name, never a way's.
+  for (const [entry, provider, program, fail, who] of [
+    ["github", "", "gh", "The sign-in was not approved.", "GitHub"],
+    ["flyctl", "browser", "flyctl", "The sign-in was not approved.", "Fly.io"],
+    ["microsoft-365", "personal", "ms-365-mcp-server", "The sign-in was not approved.", "Microsoft 365"],
+    ["stripe-link", "payments", "link-cli", "Stripe turned the request down.", "Stripe Link"],
+    ["gcp", "", "gcloud", "That code did not work. Try again for a new one.", "Google Cloud"],
+    ["gcp", "", "gcloud", "Google Cloud's sign-in did not start.", "Google Cloud"],
+    ["wacli", "", "wacli", "WhatsApp did not finish linking.", "WhatsApp"],
+    // The kind's own is that sentence already, by the provider it signs in with: kept.
+    ["vdirsyncer", "google", "vdirsyncer", couldNotFinish("Google"), "Google"],
+  ]) {
+    const unfinished = `${who}'s sign-in could not finish. Try again.`;
+    for (const [reason, says] of [[`${program} was ended by a signal`, unfinished], [`${program} ended with exit code 1`, fail], ["", fail], ["The network connection was lost while signing in", "The network connection was lost while signing in"]])
+      await browserSignIn({ entry, provider }, async (s, r) => {
+        const run = s.run(fail);
+        await s.until(() => s.end);
+        s.end("failed", { reason });
+        await run;
+        assert.deepEqual([r.sheet.stage(), r.sheet.why().replace(/\.$/, "")], ["failed", says.replace(/\.$/, "")], `${entry}: ${reason}`);
+      });
+  }
+});
+
+test("a pasted code's second step killed never blames the code: at the field while the program waits, or on the sheet", async () => {
+  const says = { killed: "it was ended by a signal", wrong: "" };
+  const took = (a) => ({ ok: false, reason: says[a.code] });
+  // Fly.io's, beside its waiting program: said at the field.
+  await browserSignIn({ took }, async (s, r) => {
+    const run = s.run();
+    await s.until(() => s.code);
+    assert.equal(await s.code("killed"), "Fly.io's sign-in could not finish. Try again.");
+    assert.equal(await s.code("wrong"), "That code did not work. Check it, then paste it again.");
+    r.sheet.to("idle");
+    await run;
+  });
+  // Firebase's, once its program printed the page and ended: the sheet's own failure.
+  const own = "That code did not work. Try again for a new one.";
+  for (const [code, why] of [["killed", "Firebase's sign-in could not finish. Try again."], ["wrong", own]])
+    await browserSignIn({ entry: "firebase", provider: "", took }, async (s, r) => {
+      const run = s.run(own);
+      await s.until(() => s.end);
+      s.end("done", { exitCode: 0 });
+      await s.until(() => s.code);
+      s.code(code);
+      await run;
+      assert.deepEqual([r.sheet.stage(), r.sheet.why()], ["failed", why]);
     });
 });
 
@@ -3664,6 +3726,52 @@ test("every shipped way asks for the level exactly once: never not at all, never
   assert.ok(asked.length > 100, `the walk reaches the catalog (${asked.length} asked, ${notAsked.length} not)`);
   for (const id of ["proxmox", "docker", "tailscale", "coingecko"]) assert.ok(asked.some((a) => a.startsWith(`${id},`)), `${id} among them`);
   assert.ok(notAsked.some((a) => a.startsWith("ffmpeg,")), "a tool only added is not");
+});
+
+test("on a phone, a browser window's sign-in says where to sign in, and promises no window nor asks a level it cannot use", async () => {
+  const entry = shipped("uber");
+  const sheet = async (phone, { web = true, host = "m" } = {}) => {
+    const there = { ...API_DRAWN, integrationRows: () => ({ connections: () => (web ? [{ id: "icn_web", integration_id: "agent-browser" }] : []), profiles: () => [] }), connectionOf: (rows, id) => rows.find((c) => c.integration_id === id) };
+    const KW = await loadTsx(`${DIR}/SetupKinds`, { ...drawnWith, "./api": there, "../../kit": { phone: () => phone } }, { ...DRAWS, tail: "export { BrowserKind };" });
+    return SOLID.createRoot((dispose) => {
+      let parts;
+      const tree = KW.BrowserKind({ x: { entry, way: entry.setup, who: "Uber", again: undefined, catalog: () => CAT, stage: () => "idle", here: () => false, host: () => host, hostName: () => (host ? "MacBook" : ""), values: () => ({}), detailsOf: () => "", use: (p) => (parts = p), run: async () => {}, installing: () => false, installSlow: () => false, whileInstalling: async (_n, work) => work(), Can: () => ({ can: "Can do" }) } });
+      const seen = { body: drawn(tree), act: parts.act()?.label ?? null, last: parts.last() && words(parts.last()), closes: parts.onlyCloses() };
+      dispose();
+      return seen;
+    });
+  };
+  const phone = { body: [], act: null, last: "Open Pill on MacBook to sign in to Uber.", closes: true };
+  assert.deepEqual(await sheet(true), phone);
+  assert.deepEqual(await sheet(true, { web: false }), phone, "Web Browser not added: nor is it asked for first");
+  assert.deepEqual(await sheet(true, { host: "" }), { ...phone, last: null }, "no machine to name: no sentence with a hole in it");
+  // Anywhere else it is all there: the same rig draws it, so what a phone leaves out is really left out.
+  assert.deepEqual(await sheet(false), { body: [{ say: "A browser window opens on MacBook's screen. Sign in there as you would in any browser." }, { can: "Can do" }], act: "Open sign-in window", last: null, closes: false });
+  const first = await sheet(false, { web: false });
+  assert.deepEqual([first.act, first.closes], ["Add Web Browser", false]);
+  assert.ok(first.body.includes("What it needs first"), JSON.stringify(first.body));
+});
+
+test("a sign-in, or Web Browser's add, under way as the window narrows to a phone's width is still cancelled, never only closed (Review 2 Minor 1)", async () => {
+  const entry = shipped("uber");
+  let narrow = false;
+  let stage = "idle";
+  const there = { ...API_DRAWN, integrationRows: () => ({ connections: () => [], profiles: () => [] }), connectionOf: () => undefined, install: () => new Promise(() => {}) };
+  const KW = await loadTsx(`${DIR}/SetupKinds`, { ...drawnWith, "./api": there, "../../kit": { phone: () => narrow } }, { ...DRAWS, tail: "export { BrowserKind };" });
+  SOLID.createRoot((dispose) => {
+    let parts;
+    KW.BrowserKind({ x: { entry, way: entry.setup, who: "Uber", again: undefined, catalog: () => CAT, stage: () => stage, gen: () => 0, live: () => true, say: () => {}, here: () => false, host: () => "m", hostName: () => "MacBook", values: () => ({}), detailsOf: () => "", use: (p) => (parts = p), run: async () => {}, installing: () => false, installSlow: () => false, whileInstalling: async (_n, work) => work(), Can: () => null } });
+    const add = parts.act();
+    narrow = true;
+    assert.equal(parts.onlyCloses(), true, "nothing begun");
+    stage = "working";
+    assert.equal(parts.onlyCloses(), false, "a sign-in under way");
+    stage = "idle";
+    add.on();
+    SOLID.flush();
+    assert.equal(parts.onlyCloses(), false, "Web Browser on its way");
+    dispose();
+  });
 });
 
 test("Docker: nothing to sign in to, but a profile is made for its machine, so its level is asked, never Admin unseen", () => {

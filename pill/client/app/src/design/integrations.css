@@ -2022,6 +2022,12 @@ html[data-u-at="phone"] .um-int-f[data-k="on"] > :is(.sel, .u-select) {
   padding-top: 14px;
   border-top: 1px solid var(--u-rule);
 }
+/* With nothing drawn above it (a kind that asks nothing, signed in again) it is the column's first: the header's rule is
+   right over it, never two in a row. */
+.um-int-setup > .um-int-setup-main:first-child:has(> .um-int-setup-held:only-child:empty) + .um-int-setup-on {
+  padding-top: 0;
+  border-top: 0;
+}
 
 /* ── one integration, a profile, a plugin, and their sheets (Surface C) ────────────────────────────────────── */
 

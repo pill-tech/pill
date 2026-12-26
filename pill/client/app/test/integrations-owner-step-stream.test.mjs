@@ -217,9 +217,22 @@ test("a code is never sent where this device would keep it: neither way, whichev
   }
 });
 
-test("a program's ending is read as its exit code alone only where it says no more", () => {
-  for (const bare of ["", "  ", "gcloud ended with exit code 1", "cf ended with exit code 1", "/usr/bin/gcloud ended with exit code 1", "exit code 1", "exited with code 2", "Exit status: 1", "code 1", "failed with exit code -1."]) assert.equal(api.bareExit(bare), true, bare);
-  for (const said of ["The network connection was lost while signing in", "gcloud ended with exit code 1: could not reach accounts.google.com", "gcloud was ended by a signal", "could not connect: exit code 7"]) assert.equal(api.bareExit(said), false, said);
+test("a program's ending is read as its exit code or signal alone only where it says no more", () => {
+  for (const bare of ["", "  ", "gcloud ended with exit code 1", "cf ended with exit code 1", "/usr/bin/gcloud ended with exit code 1", "exit code 1", "exited with code 2", "Exit status: 1", "code 1", "failed with exit code -1.", "gcloud was ended by a signal", "uber was ended by a signal", "/usr/bin/uber was ended by a signal"]) assert.equal(api.bareExit(bare), true, bare);
+  for (const said of ["The network connection was lost while signing in", "gcloud ended with exit code 1: could not reach accounts.google.com", "gcloud was ended by a signal: out of memory", "could not connect: exit code 7"]) assert.equal(api.bareExit(said), false, said);
+});
+
+test("a program killed is told apart from one that ended by itself, and from one that says why", () => {
+  for (const bare of ["gh was ended by a signal", "/usr/bin/uber was ended by a signal", "it was ended by a signal", " wacli was ended by a signal. "]) assert.equal(api.killed(bare), true, bare);
+  for (const said of ["", "gh ended with exit code 1", "gcloud was ended by a signal: out of memory", "gcloud was ended by a signal\nout of memory", "The network connection was lost while signing in"]) assert.equal(api.killed(said), false, said);
+});
+
+test("a second step the hub gives neither an error nor an exit code was killed, and is said as a live session says it", async () => {
+  const answers = { killed: { exit_code: null }, unsaid: {}, wrong: { exit_code: 1 }, away: { exit_code: null, error: "Studio is away" } };
+  globalThis.__osHub = async (_, args) => ({ ok: true, output: { kind: "integration_owner_step", ok: false, ...answers[args.code] } });
+  const reason = async (code) => (await api.ownerStepComplete({ integration: "firebase", code })).reason;
+  assert.deepEqual([await reason("killed"), await reason("unsaid"), await reason("wrong"), await reason("away")], ["it was ended by a signal", "it was ended by a signal", "", "Studio is away"]);
+  assert.equal(api.killed(await reason("killed")), true);
 });
 
 test("a session's short name reaches the sheet only where it reads as one", () => {
@@ -284,10 +297,12 @@ test("a browser window's login runs live, and a first sign-in that fails takes b
   // Every way the step or the test fails after the profile was made goes through `fell`: never a profile left
   // reading "Connected" behind a failed sheet. Taken back before it says so, so trying again starts clean.
   const run = SHEET.slice(SHEET.indexOf("const run = async (f: Flow)"), SHEET.indexOf("const finish = async"));
-  assert.equal((run.match(/if \(!s\.ok\) return fell\(\(\) => no\(s\.reason\)\);/g) ?? []).length, 4, "the secrets handed over, a sign-in already on the machine, a pasted code's second step, and the one-shot step");
+  assert.equal((run.match(/if \(!s\.ok\) return fell\(\(\) => no\(s\.reason\)\);/g) ?? []).length, 3, "the secrets handed over, a sign-in already on the machine, and the one-shot step");
+  assert.match(run, /if \(!s\.ok\) return fell\(\(\) => noEnd\(s\.reason\)\);/, "a pasted code's second step");
+  assert.match(run, /const noEnd = \(r: string\) => no\(bareExit\(r\) \? "" : r, killed\(r\) \? cutOff\(\) : undefined\);/);
   assert.match(run, /if \(!t\.ok\) return fell\(\(\) => no\(t\.reason, testFailWords\(\{ step: f\.step, name: e\.name, fail: failSays\(\) \}\), f\.untested\?\.\(\)\)\);/, "the test");
   assert.match(run, /else if \(end\.state === "expired"\) return fell\(\(\) => to\("expired"\)\);/, "a live step that ran out");
-  assert.match(run, /else if \(end\.state !== "done"\) return fell\(\(\) => no\(bareExit\(end\.reason\) \? "" : end\.reason\)\);/, "a live step that failed");
+  assert.match(run, /else if \(end\.state !== "done"\) return fell\(\(\) => noEnd\(end\.reason\)\);/, "a live step that failed");
   assert.doesNotMatch(run, /return void no\((s|t|end)\.reason\)/, "no failure of the step or the test leaves its rows");
   // A second sign-in keeps its profile; so does one whose secrets were handed over, on this try or an earlier one of
   // the sheet (their fields are emptied, M1: `madeRows.ts`, tested below). The failure is said at once, the take-back
@@ -552,7 +567,7 @@ test("#45188: a check that fails after a device code was approved is never said 
   const run = SHEET.slice(SHEET.indexOf("const run = async (f: Flow)"), SHEET.indexOf("const finish = async"));
   assert.match(run, /const failSays = \(\) => f\.fail\?\.\(\) \?\? parts\.fail\?\.\(\) \?\? `\$\{e\.name\} did not connect\.`;/);
   assert.match(run, /const no = \(r: string, w = failSays\(\), more = ""\) => fail\(more \? [^\n]+ : words\(r, w\)\);/);
-  assert.match(run, /else if \(end\.state !== "done"\) return fell\(\(\) => no\(bareExit\(end\.reason\) \? "" : end\.reason\)\);/, "a live login that failed keeps the step's sentence, never its exit code");
+  assert.match(run, /else if \(end\.state !== "done"\) return fell\(\(\) => noEnd\(end\.reason\)\);/, "a live login that failed keeps the step's sentence, never its exit code");
   assert.equal(words("", refused), refused);
   // A new run's page is not opened yet, though it may come before its code.
   assert.match(body, /setSeen\(0\);\s*(?:\/\/[^\n]*\s*)?setWent\(false\);\s*paste\.clear\(\);\s*void x\.run\(/);
