@@ -5123,13 +5123,18 @@ pub(crate) fn members_turn(thread: &Thread) -> bool {
 /// The open ask that blocks a thread: one it raised as `blocking`. It takes
 /// no further turn until that ask is answered or withdrawn.
 pub(crate) fn blocked_by(ctx: &Ctx, thread: &ThreadId) -> R<Option<AskId>> {
+    Ok(open_blocking_asks(ctx, thread)?.into_iter().next().map(|ask| ask.id))
+}
+
+/// Every open ask that blocks a thread ([`blocked_by`]), by id.
+pub(crate) fn open_blocking_asks(ctx: &Ctx, thread: &ThreadId) -> R<Vec<Ask>> {
     let mut asks = ctx.list::<Ask>(
         "thread = ? AND state = 'open'",
         &[Sql::Text(thread.to_string())],
     )?;
     asks.retain(|ask| ask.blocking);
     asks.sort_by(|a, b| a.id.cmp(&b.id));
-    Ok(asks.into_iter().next().map(|ask| ask.id))
+    Ok(asks)
 }
 
 /// What a turn runs on: the model, and the harness that runs it, and the
@@ -7031,6 +7036,7 @@ fn react(ctx: &mut Ctx, event: &Event) -> R<()> {
             declined_or_withdrawn(ctx, &event.row.id, false)?;
             answered(ctx, &event.row.id)?;
             crate::reduce::ask::for_hive_settled(ctx, &event.row.id)?;
+            top_up_unblocked_claims(ctx, &event.row.id)?;
             // The thread it blocked may take a turn again.
             ctx.room = true;
         }
@@ -7042,6 +7048,7 @@ fn react(ctx: &mut Ctx, event: &Event) -> R<()> {
                 declined_or_withdrawn(ctx, &event.row.id, true)?;
             }
             crate::reduce::ask::for_hive_settled(ctx, &event.row.id)?;
+            top_up_unblocked_claims(ctx, &event.row.id)?;
             ctx.room = true;
             // The thread that raised it, left with nothing to wake it.
             if let Some(thread) = ctx.get::<Ask>(&event.row.id)?.and_then(|ask| ask.thread) {
@@ -7585,13 +7592,135 @@ fn moves_lines(kind: EventKind) -> bool {
 /// dropped again is news no more ([`prune_stale_lapse_tells`]).
 pub(crate) const LEASE_LAPSED_PREFIX: &str = "A lease lapsed: ";
 
+/// How near its end the lease of a claim held by a thread blocked on an ask
+/// is when the hub renews it ([`lapse_leases`]): as near as the runner's
+/// keepalive of a claim parked on a provider's limit
+/// (`LIMIT_LEASE_RENEW_MARGIN_MS`).
+const ASK_BLOCKED_RENEW_MARGIN_MS: Millis = 10 * 60_000;
+
+/// Whether the hub may keep `item`'s claim for its thread, which an ask
+/// raised at `asked_at` blocks (or blocked until now): no lease that ran
+/// out before the ask was raised is brought back, and the thread is there,
+/// not archived, and its role still picks the item up (`may::pick_up`, as
+/// `item.renew` holds it to: else the claim runs to its lease).
+fn keeps_claim_for_ask(ctx: &Ctx, item: &Item, asked_at: Millis) -> R<bool> {
+    let Some(claim) = &item.claim else { return Ok(false) };
+    // `asked_at` is the ask's `raised.at`, never its `surfaced_at`, which
+    // moves on as an ask is passed on or let out of a hold: a claim blocked
+    // in time would lapse. An answered ask reopened (`ask.take_back`) keeps
+    // its `raised.at`, so a lease that ran out since is renewed if no tick
+    // came between: accepted, as it is the same thread's own claim.
+    if claim.lease_until <= ctx.now && asked_at > claim.lease_until {
+        return Ok(false);
+    }
+    let Some(holder) = ctx.get::<Thread>(claim.thread.as_str())?.filter(|row| row.state != ThreadState::Archived) else {
+        return Ok(false);
+    };
+    match may::pick_up(ctx, &holder, item) {
+        Ok(()) => Ok(true),
+        Err(ctx::Stop::No(_)) => Ok(false),
+        Err(broken) => Err(broken),
+    }
+}
+
+/// Renews `item`'s claim to a default lease from now, as the hub's own
+/// keepalive: never shortened, no word from its thread (its idle marks are
+/// written as `item` has them), and no routine's run's doing, whoever
+/// answered or withdrew the ask.
+fn renew_for_ask(ctx: &mut Ctx, item: Item) -> R<()> {
+    let Some(thread) = item.claim.as_ref().map(|claim| claim.thread.clone()) else {
+        return Ok(());
+    };
+    let until = ctx.now.saturating_add(pill_proto::command::DEFAULT_ITEM_LEASE_MS);
+    let by = std::mem::replace(&mut ctx.actor, Actor::Hub);
+    let acting_for = ctx.acting_for.take();
+    let renewed = crate::reduce::item::renew_tail(ctx, item, &thread, until, false);
+    ctx.actor = by;
+    ctx.acting_for = acting_for;
+    renewed
+}
+
+/// A blocking ask was answered or withdrawn and no other blocks its thread:
+/// each claim the thread holds has a whole default lease again to go on
+/// with, however near its end the ask left it.
+///
+/// It is activity on each too, as background work ending is
+/// (`auto_settle::holds_work`), whatever its lease: the thread could do
+/// nothing for it while it waited, so the idle sweep never takes back a
+/// claim that waited a day in the moments before the turn the answer wakes
+/// starts. One nudged before it asked stays nudged, its stalled count kept,
+/// but its clock starts again too. A thread whose last turn failed has the
+/// same short grace from the reclaim of a dead claim
+/// (`check_in_ops::FAILED_SETTLE_GRACE_MS`). Not for a claim the thread no
+/// longer sees, nor one of the assistant's conversations, as
+/// `check_in_ops::claim_activity`.
+fn top_up_unblocked_claims(ctx: &mut Ctx, ask: &str) -> R<()> {
+    let Some(ask) = ctx.get::<Ask>(ask)?.filter(|ask| ask.blocking) else { return Ok(()) };
+    let Some(thread) = &ask.thread else { return Ok(()) };
+    if blocked_by(ctx, thread)?.is_some() {
+        return Ok(());
+    }
+    let Some(mut row) = ctx.get::<Thread>(thread.as_str())? else { return Ok(()) };
+    let viewer = if crate::reduce::assistant::held_from_work(ctx.conn, &row)? { None } else { Some(Viewer::thread(ctx, &row)?) };
+    let now = ctx.now;
+    let whole = now.saturating_add(pill_proto::command::DEFAULT_ITEM_LEASE_MS);
+    let mut active = false;
+    for mut item in ctx.list::<Item>(crate::store::OPEN_ITEMS_CLAIMED_BY, &[Sql::Text(thread.to_string())])? {
+        if !keeps_claim_for_ask(ctx, &item, ask.raised.at)? {
+            continue;
+        }
+        let seen = match &viewer {
+            Some(viewer) => viewer.sees_item(ctx, &item)?,
+            None => false,
+        };
+        let Some(claim) = &mut item.claim else { continue };
+        if seen {
+            active = true;
+            claim.active_at = Some(now);
+            if claim.nudged_at.is_none() {
+                claim.idle_check_ins = 0;
+            }
+        }
+        if claim.lease_until < whole {
+            renew_for_ask(ctx, item)?;
+        } else if seen {
+            ctx.put_item(&mut item)?;
+        }
+    }
+    if active && crate::check_in_ops::failed_turn(&row).is_some() {
+        crate::reduce::auto_settle::fresh_window(&mut row, now);
+        ctx.put(&mut row)?;
+    }
+    Ok(())
+}
+
 /// A lease lapses: the item reopens, `round` stays, and the project's Hive
-/// is told.
+/// is told. Never one held by a thread blocked on an open ask
+/// ([`open_blocking_asks`]): it takes no turn to renew it in, and nobody
+/// else may, so the hub renews each of its claims as it nears its end
+/// ([`ASK_BLOCKED_RENEW_MARGIN_MS`]), whichever item the ask is about.
 fn lapse_leases(ctx: &mut Ctx) -> R<()> {
-    let lapsed = ctx.list::<Item>(
+    let ending = ctx.list::<Item>(
         "state = 'open' AND lease_until IS NOT NULL AND lease_until <= ?",
-        &[Sql::Integer(ctx.now)],
+        &[Sql::Integer(ctx.now.saturating_add(ASK_BLOCKED_RENEW_MARGIN_MS))],
     )?;
+    let mut lapsed = Vec::new();
+    for item in ending {
+        let Some((thread, lease_until)) = item.claim.as_ref().map(|claim| (claim.thread.clone(), claim.lease_until)) else {
+            continue;
+        };
+        // Blocked since the first of its open asks was raised.
+        let blocked_since = open_blocking_asks(ctx, &thread)?.iter().map(|ask| ask.raised.at).min();
+        let kept = match blocked_since {
+            Some(since) => keeps_claim_for_ask(ctx, &item, since)?,
+            None => false,
+        };
+        if kept {
+            renew_for_ask(ctx, item)?;
+        } else if lease_until <= ctx.now {
+            lapsed.push(item);
+        }
+    }
     for mut item in lapsed {
         let claim = end_claim(ctx, &mut item, ClaimEndReason::TimedOut);
         // On a routine's run's behalf (invariant 9) when a run filed,
@@ -13090,7 +13219,8 @@ fn slot_freed(ctx: &mut Ctx, event: &Event) -> R<()> {
     }
     // A worker's turn that failed fills nothing: a role that cannot run
     // never burns through its backlog (its worker keeps its room while it
-    // holds its claim, `claimed_active_in_role`).
+    // holds its claim, unless its own ask blocks it: a later pass fills
+    // that, `claimed_active_in_role`).
     let failed = event.kind == EventKind::TurnEnded
         && event.detail["how"] == "failed"
         && thread.role.is_some()
@@ -15109,12 +15239,18 @@ macro_rules! from_claimed_between_turns {
 /// hidden, that is not yet through a turn: none ended yet (its first
 /// message waiting or taken), or its last one failed. A worker whose turns
 /// fail keeps its room while it holds its claim, so a role that cannot run
-/// never burns through its backlog.
+/// never burns through its backlog. Not one that waits on an open blocking
+/// ask of its own ([`blocked_by`]): it ran far enough to ask, takes no turn
+/// until that settles, and its claim is kept as long ([`lapse_leases`]), so
+/// it would hold its room for days. It is weighed as one whose turn went
+/// well. The ask is found through the asks' `thread` index (`r_ask_i3`),
+/// for a failed worker alone.
 macro_rules! starting_worker {
     () => {
         "json_extract(t.body, '$.origin.kind') = 'hub' AND json_extract(t.body, '$.origin.scope.kind') = 'item' \
          AND IFNULL(json_extract(t.body, '$.origin.hidden'), 0) = 0 \
-         AND (json_extract(t.body, '$.last_turn') IS NULL OR json_extract(t.body, '$.last_turn.how') = 'failed')"
+         AND (json_extract(t.body, '$.last_turn') IS NULL OR (json_extract(t.body, '$.last_turn.how') = 'failed' \
+         AND NOT EXISTS (SELECT 1 FROM r_ask a WHERE a.gone = 0 AND a.thread = t.id AND a.state = 'open' AND json_extract(a.body, '$.blocking') = 1)))"
     };
 }
 
@@ -15136,7 +15272,8 @@ pub(crate) const STARTING_IN_ROLE_SQL: &str = concat!("SELECT COUNT(*) ", from_c
 /// what waits in its queue ([`wakes_by_its_queue`]): the hub gathers a job's
 /// end for a moment before it asks for the turn, and nothing takes the slot
 /// from under it meanwhile. A thread counts once, whatever it claims and
-/// whatever keeps it at work. One idle with its claim takes no slot, nor
+/// whatever keeps it at work. One idle with its claim takes no slot (one
+/// whose turn failed, only while an open ask of its own blocks it), nor
 /// does one at work that claims nothing, or whose lease lapsed, or that let
 /// go. (The digest's stalled claims go by the work under way alone, so one
 /// about to be woken is named there too, with what waits for it.)
@@ -16042,6 +16179,83 @@ mod check_in_line_tests {
         for news in ["Check-in digest weekly failed 3 runs in a row", "Check-in digest", "Check-in digest, counted by the hub"] {
             assert!(!standing_line(None, news), "{news}");
         }
+    }
+}
+
+#[cfg(test)]
+mod ask_kept_claim_tests {
+    //! What the hub's keepalive of a claim whose thread is blocked on an ask
+    //! ([`super::lapse_leases`]) holds by itself, on rows no command leaves:
+    //! an archived or gone thread's claim, and a renewal made while a
+    //! routine's run is acting.
+
+    use pill_proto::command::{Command, Envelope, DEFAULT_ITEM_LEASE_MS};
+    use pill_proto::*;
+    use serde_json::json;
+
+    use super::{keeps_claim_for_ask, renew_for_ask};
+    use crate::{RecordStore, SqliteStore};
+
+    const NOW: Millis = 1_000_000;
+
+    /// A project's thread holding an item for a minute more.
+    fn scene() -> (SqliteStore, Actor, ThreadId, ItemId) {
+        let mut store = SqliteStore::in_memory().unwrap();
+        let member = Actor::Member { member: store.init("A workspace", "The owner", NOW).unwrap() };
+        let mut sent = 0;
+        let mut send = |store: &mut SqliteStore, actor: &Actor, name: &str, args: serde_json::Value| -> String {
+            sent += 1;
+            let command: Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap_or_else(|why| panic!("{name}: {why}"));
+            match store.apply(&Envelope::new(format!("c{sent}"), actor.clone(), command), NOW).unwrap_or_else(|why| panic!("{name}: {why:?}")).output {
+                Output::Created { row } => row.id,
+                Output::Filed { item, .. } => item.to_string(),
+                _ => String::new(),
+            }
+        };
+        let project = send(&mut store, &member, "project.create", json!({ "name": "Spring launch" }));
+        let outcome = send(&mut store, &member, "outcome.create", json!({ "project": project, "title": "The launch" }));
+        let thread: ThreadId = send(&mut store, &member, "thread.create", json!({ "project": project, "title": "Worker" })).parse().unwrap();
+        let item: ItemId = send(&mut store, &member, "item.file", json!({ "outcome": outcome, "title": "Print the flyers", "closes_on": { "kind": "manual" }, "auto_dispatch": false })).parse().unwrap();
+        send(&mut store, &Actor::Thread { thread: thread.clone() }, "item.claim", json!({ "item": item, "lease": 60_000 }));
+        (store, member, thread, item)
+    }
+
+    #[test]
+    fn a_claim_is_kept_only_for_a_thread_that_is_there_and_not_archived() {
+        let (mut store, member, thread, item) = scene();
+        store
+            .with_ctx(member, NOW, |ctx| {
+                let row: Item = ctx.need(item.as_str())?;
+                assert!(keeps_claim_for_ask(ctx, &row, NOW)?, "the premise");
+                let mut worker: Thread = ctx.need(thread.as_str())?;
+                worker.state = ThreadState::Archived;
+                ctx.put(&mut worker)?;
+                assert!(!keeps_claim_for_ask(ctx, &row, NOW)?, "archived");
+                ctx.remove(RowKind::Thread, thread.as_str())?;
+                assert!(!keeps_claim_for_ask(ctx, &row, NOW)?, "gone");
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn a_renewal_is_the_hubs_own_and_leaves_who_acts_as_it_was() {
+        let (mut store, member, _, item) = scene();
+        let routine: RoutineId = "rtn_01JD0000000000000000000001".parse().unwrap();
+        store
+            .with_ctx(member.clone(), NOW, |ctx| {
+                ctx.acting_for = Some(routine.clone());
+                let row: Item = ctx.need(item.as_str())?;
+                renew_for_ask(ctx, row)?;
+                let event = ctx.events.last().expect("renewed").clone();
+                assert_eq!((event.kind, &event.actor), (EventKind::ItemRenewed, &Actor::Hub));
+                assert!(event.detail.get("routine").is_none(), "no routine's doing: {}", event.detail);
+                assert_eq!((&ctx.actor, ctx.acting_for.as_ref()), (&member, Some(&routine)), "as it was");
+                let kept: Item = ctx.need(item.as_str())?;
+                assert_eq!(kept.claim.map(|claim| claim.lease_until), Some(NOW + DEFAULT_ITEM_LEASE_MS));
+                Ok(())
+            })
+            .unwrap();
     }
 }
 
@@ -17224,6 +17438,16 @@ mod writer_stall_plan_tests {
             let body = json!({ "blocking": k % 2 == 0, "state": state });
             ask.execute(rusqlite::params![format!("ask_01JD00000000000000000{k:05}"), gone, body.to_string(), state, by]).unwrap();
         }
+        // Failed workers between turns with asks of their own: every other
+        // one blocked on an open one; the rest with one that does not
+        // block, one answered and one gone.
+        for n in (1..400).step_by(12) {
+            let asks: &[(&str, bool, i64)] = if n % 24 == 1 { &[("open", true, 0), ("open", true, 0)] } else { &[("open", false, 0), ("answered", true, 0), ("open", true, 1)] };
+            for (at, (state, blocking, gone)) in asks.iter().enumerate() {
+                let body = json!({ "blocking": blocking, "state": state });
+                ask.execute(rusqlite::params![format!("ask_01JD00000000000000000{:05}", 10_000 + n * 10 + at), gone, body.to_string(), state, thread_id(n)]).unwrap();
+            }
+        }
         // Board schedules and watches (`#45746`): schedules of several
         // projects, nearly all done, canceled or revoked, a few live, some
         // gone; watches spread over the threads, some gone.
@@ -17270,6 +17494,8 @@ mod writer_stall_plan_tests {
             assert!(steps.iter().any(|s| s.starts_with("SEARCH r_item USING INDEX r_item_i3 (claim_thread>?)") || s.starts_with("SEARCH r_item USING COVERING INDEX r_item_i3 (claim_thread>?)")), "{what} {when} seeks the claimed items, past every unclaimed one: {all}");
             assert!(!steps.iter().any(|s| s.starts_with("SCAN r_item") || s.starts_with("SCAN t") || s.starts_with("SCAN r_thread")), "{what} {when} scans: {all}");
             assert!(!all.contains("r_thread_j1") && !all.contains("r_thread_i"), "{what} {when} leads with the threads: {all}");
+            // A failed worker's own open asks, never every open ask.
+            assert!(steps.iter().any(|s| s.starts_with("SEARCH a USING INDEX r_ask_i3 (thread=? AND state=?)")), "{what} {when} finds a thread's asks by it: {all}");
             // Distinct claim threads, the threads after: never the other way.
             let items_at = steps.iter().position(|s| s.contains("r_item_i3"));
             let thread_at = steps.iter().position(|s| s.starts_with("SEARCH t "));
@@ -17378,7 +17604,8 @@ mod writer_stall_plan_tests {
     /// open claims counted once; a closed or gone item's claim, a gone
     /// thread, one in any state but asleep or warm, a member's, an
     /// outcome's or a hidden worker, and one whose last turn went well,
-    /// never.
+    /// never. Less those whose last turn failed and that an open ask of
+    /// their own blocks, which it counted then.
     #[test]
     fn starting_in_role_counts_what_it_counted_before() {
         let mut store = crate::SqliteStore::in_memory().unwrap();
@@ -17386,14 +17613,19 @@ mod writer_stall_plan_tests {
             .with_ctx(Actor::Hub, 1_000, |ctx| {
                 seed(ctx.conn);
                 let mut total = 0;
+                let mut blocked_in_all = 0;
                 let mut non_zero_roles = 0;
+                let blocked_before = format!("{STARTING_BEFORE} AND json_extract(body, '$.last_turn.how') = 'failed' AND id IN ({OPEN_BLOCKING_ASKS_SQL})");
                 for role in ROLES.iter().chain(["rol_01JD0000000000000000000009"].iter()) {
                     let (now, before) = (count(ctx.conn, STARTING_IN_ROLE_SQL, role), count(ctx.conn, STARTING_BEFORE, role));
-                    assert_eq!(now, before, "{role}");
+                    let blocked = count(ctx.conn, &blocked_before, role);
+                    assert_eq!(now, before - blocked, "{role}");
+                    blocked_in_all += blocked;
                     total += now;
                     non_zero_roles += usize::from(now > 0);
                 }
                 assert!(total > 10, "the premise: hub workers to count, {total}");
+                assert!(blocked_in_all > 1, "the premise: failed workers blocked on an ask, {blocked_in_all}");
                 // The premise: the count is compared in more than one role,
                 // not only in the one role a seed happened to fill.
                 assert!(non_zero_roles >= 2, "the premise: hub workers counted in several roles, {non_zero_roles}");

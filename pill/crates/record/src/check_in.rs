@@ -270,6 +270,12 @@ pub struct StalledClaim {
     /// Messages waiting in its thread's queue. 0 for an ungoverned claim.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub queued_count: usize,
+    /// The open ask its thread is blocked on (`hub::open_blocking_asks`): it
+    /// takes no turn, and the hub keeps its lease, until that is answered.
+    /// Only one the digest sees ([`AskSight::sees`]); one it does not is as
+    /// if it were not there. None for an ungoverned claim.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_by: Option<AskId>,
     /// With messages waiting, how long ago its thread's last turn was
     /// interrupted (its cloud sandbox did not wake for now, say, and the
     /// hub tries again): not `failed`, since it is still being tried, but
@@ -307,6 +313,7 @@ impl StalledClaim {
             failed_ms: None,
             failure_reason: None,
             queued_count: 0,
+            blocked_by: None,
             interrupted_ms: None,
             interrupted_reason: None,
             sweep_eligible: false,
@@ -1346,6 +1353,19 @@ impl<'a> AskSight<'a> {
 
 // -------------------------------------------------------- stalled claims
 
+/// The first open ask blocking `thread` that the digest sees whole
+/// ([`AskSight::sees`]: the asker, each merged draft's thread, every item
+/// it names and the caller's own sight). One it does not see (across a
+/// sealed wall, say) is never named, nor hinted at: none, as with no ask.
+fn seen_blocking_ask(ctx: &Ctx, thread: &ThreadId, seen: &mut AskSight<'_>) -> R<Option<AskId>> {
+    for ask in hub::open_blocking_asks(ctx, thread)? {
+        if seen.sees(ctx, &ask)? {
+            return Ok(Some(ask.id));
+        }
+    }
+    Ok(None)
+}
+
 fn stalled(ctx: &Ctx, project: &ProjectId, seen: &mut AskSight<'_>, behind_seen: &mut BehindSight<'_>) -> R<Vec<StalledClaim>> {
     let mut out = Vec::new();
     for item in ctx.list::<Item>("project = ? AND state = 'open' AND claim_thread IS NOT NULL", &[Sql::Text(project.to_string())])? {
@@ -1373,6 +1393,7 @@ fn stalled(ctx: &Ctx, project: &ProjectId, seen: &mut AskSight<'_>, behind_seen:
                 failed_ms: None,
                 failure_reason: None,
                 queued_count: 0,
+                blocked_by: None,
                 interrupted_ms: None,
                 interrupted_reason: None,
                 sweep_eligible: false,
@@ -1408,6 +1429,7 @@ fn stalled(ctx: &Ctx, project: &ProjectId, seen: &mut AskSight<'_>, behind_seen:
             failed_ms: failed.map(|turn| ctx.now.saturating_sub(turn.at).max(0)),
             failure_reason: failed.and_then(|turn| turn.reason.as_deref()).map(|r| cut(r, WORDS_CHARS)).filter(|r| !r.is_empty()),
             queued_count,
+            blocked_by: seen_blocking_ask(ctx, &thread.id, seen)?,
             interrupted_ms: interrupted.map(|turn| ctx.now.saturating_sub(turn.at).max(0)),
             interrupted_reason: interrupted.and_then(|turn| turn.reason.as_deref()).map(|r| cut(r, WORDS_CHARS)).filter(|r| !r.is_empty()),
             title: cut(&item.title, TITLE_CHARS),
@@ -3513,8 +3535,12 @@ fn stalled_through(s: &StalledClaim, digest: &CheckInDigest) -> String {
 /// else (a nudge, a stalled check-in, a lapsed lease) says so: within it
 /// (healthy), or past it. The nudge timer while nudges are on, else the
 /// idle timer a claim is stalled past. Nothing for one interrupted with
-/// messages waiting, which says that instead and is not healthy.
+/// messages waiting, which says that instead and is not healthy, nor for
+/// one blocked on an ask, which says that: no timer runs on it.
 fn against_timer(s: &StalledClaim, digest: &CheckInDigest) -> String {
+    if s.blocked_by.is_some() {
+        return String::new();
+    }
     if s.queued_count > 0 && s.interrupted_ms.is_some() {
         return String::new();
     }
@@ -3528,6 +3554,12 @@ fn against_timer(s: &StalledClaim, digest: &CheckInDigest) -> String {
         (false, false) => format!(", past {timer} nudge timer"),
         (false, true) => format!(", past {timer} idle timer"),
     }
+}
+
+/// The ask a claim's thread is blocked on ([`StalledClaim::blocked_by`]):
+/// resuming or nudging it does nothing until that is answered.
+fn blocked_on(s: &StalledClaim) -> String {
+    s.blocked_by.as_ref().map_or_else(String::new, |ask| format!(", blocked on `{ask}`"))
 }
 
 /// What the hub's sweep does to a governed claim next: `[hub reclaims
@@ -3627,7 +3659,9 @@ pub(crate) struct Friction<'a> {
 /// check-ins one of them stayed stalled through. One is acted on when it
 /// failed, was nudged, stayed stalled through a check-in, ran out its
 /// lease, or sat idle `nudge_after_ms` or more (or since it was claimed):
-/// a claim idle a while within its timer is healthy, no friction.
+/// a claim idle a while within its timer is healthy, no friction, and so is
+/// one waiting on an ask (`StalledClaim::blocked_by`), failed or lapsed
+/// aside.
 pub(crate) fn stalled_governed(stalled: &[StalledClaim], nudge_after_ms: Millis) -> (usize, u32) {
     let governed = stalled.iter().filter(|s| !s.ungoverned && actionable(s, nudge_after_ms));
     (governed.clone().count(), governed.map(|s| s.idle_check_ins).max().unwrap_or(0))
@@ -3636,6 +3670,9 @@ pub(crate) fn stalled_governed(stalled: &[StalledClaim], nudge_after_ms: Millis)
 /// Whether a governed claim is past its healthy idle time
 /// ([`stalled_governed`]).
 fn actionable(s: &StalledClaim, nudge_after_ms: Millis) -> bool {
+    if s.blocked_by.is_some() && !s.failed && s.lease_left_ms > 0 {
+        return false;
+    }
     s.failed || s.nudged || s.idle_check_ins > 0 || s.lease_left_ms <= 0 || s.idle_ms.is_none_or(|ms| ms >= nudge_after_ms)
 }
 
@@ -3991,12 +4028,13 @@ fn render_lines(digest: &CheckInDigest, last: Option<&str>, most: usize, protect
             .filter(|s| s.failed)
             .map(|s| {
                 format!(
-                    "{} `{}` ({}, {}, lease {}) [FAILED {} ago{}]",
+                    "{} `{}` ({}, {}, lease {}{}) [FAILED {} ago{}]",
                     s.title,
                     s.item,
                     s.role.as_deref().unwrap_or("no role"),
                     s.thread.as_ref().map_or_else(|| "no thread".to_owned(), |t| format!("`{t}`")),
                     if s.lease_left_ms > 0 { format!("{} left", span(s.lease_left_ms)) } else { "lapsed".to_owned() },
+                    blocked_on(s),
                     s.failed_ms.map_or_else(|| "?".to_owned(), span),
                     s.failure_reason.as_deref().map_or_else(String::new, |r| format!(": {r}"))
                 )
@@ -4051,8 +4089,9 @@ fn render_lines(digest: &CheckInDigest, last: Option<&str>, most: usize, protect
                         (String::new(), format!(" [{n} queued, interrupted {} ago{why}]", span(ms)))
                     }
                 };
+                let blocked = blocked_on(s);
                 format!(
-                    "{} `{}` ({}, `{}`, idle {}, lease {}{queued}{}{}{}){interrupted}{}",
+                    "{} `{}` ({}, `{}`, idle {}, lease {}{queued}{blocked}{}{}{}){interrupted}{}",
                     s.title,
                     s.item,
                     s.role.as_deref().unwrap_or("no role"),
@@ -5437,6 +5476,7 @@ mod tests {
             failed_ms: None,
             failure_reason: None,
             queued_count: 0,
+            blocked_by: None,
             interrupted_ms: None,
             interrupted_reason: None,
             sweep_eligible: true,
@@ -5538,6 +5578,7 @@ mod tests {
             failed_ms: None,
             failure_reason: None,
             queued_count: 0,
+            blocked_by: None,
             interrupted_ms: None,
             interrupted_reason: None,
             sweep_eligible: true,
@@ -5556,6 +5597,11 @@ mod tests {
         acted[4].lease_left_ms = 0;
         acted[5].failed = true;
         assert_eq!(stalled_governed(&acted, TIMER), (6, 2));
+        // Waiting on an ask, one that still has its lease is no friction,
+        // however idle, nudged or long stalled; failed or lapsed, it is.
+        let blocked: Vec<StalledClaim> = acted.iter().cloned().map(|s| StalledClaim { blocked_by: Some("ask_01JD0000000000000000000001".parse().unwrap()), ..s }).collect();
+        assert_eq!(stalled_governed(&blocked[..4], TIMER), (0, 0));
+        assert_eq!(stalled_governed(&blocked, TIMER), (2, 0), "the lapsed and the failed one");
         let mut all = healthy;
         all.extend(acted[..5].iter().cloned());
         let digest = CheckInDigest { stalled_count: 8, stalled: all, nudge_after_ms: TIMER, ..Default::default() };
@@ -5695,6 +5741,7 @@ mod tests {
             failed_ms: None,
             failure_reason: None,
             queued_count: 0,
+            blocked_by: None,
             interrupted_ms: None,
             interrupted_reason: None,
             sweep_eligible: true,
@@ -5735,6 +5782,16 @@ mod tests {
         let queued = said(StalledClaim { queued_count: 2, ..claim(20 * 60 * 1000, false, 0) }, false);
         assert_eq!(queued, below.replace(" left, within", " left, 2 queued, within"));
         assert!(!serde_json::to_string(&claim(1, false, 0)).unwrap().contains("queued"), "0 B when none");
+        // Blocked on an ask: which, after what waits; none: 0 B.
+        let ask: pill_proto::AskId = "ask_01JD0000000000000000000001".parse().unwrap();
+        let blocked = said(StalledClaim { queued_count: 2, blocked_by: Some(ask.clone()), ..claim(20 * 60 * 1000, false, 0) }, false);
+        assert_eq!(blocked, below.replace(" left, within 4h00m timer (healthy)", &format!(" left, 2 queued, blocked on `{ask}`")));
+        // Past the timer too: none runs on it, so none is said.
+        for nudges_off in [false, true] {
+            let long = said(StalledClaim { blocked_by: Some(ask.clone()), sweep_eligible: false, ..claim(RECLAIM, false, 0) }, nudges_off);
+            assert!(long.ends_with(&format!(" left, blocked on `{ask}`)")) && !long.contains("timer"), "{long}");
+        }
+        assert!(!serde_json::to_string(&claim(1, false, 0)).unwrap().contains("blocked_by"), "0 B when none");
         // Interrupted with messages waiting: said so with why, before what
         // is due, never healthy; no reason known, none said.
         let cut_off = StalledClaim { queued_count: 1, interrupted_ms: Some(87_000), interrupted_reason: Some("no answer".into()), ..claim(RECLAIM, true, 2) };

@@ -1120,7 +1120,8 @@ pub(crate) fn failed_turn(thread: &Thread) -> Option<&TurnOver> {
 /// its own word on its item and its thread's last doing. Nudged: the
 /// activity frozen as it was nudged (else its claim's time), whatever its
 /// thread did since, so the nudge's own turn never restarts the clock;
-/// only the claim's own word on its item does ([`Claim::touched`]). A
+/// only the claim's own word on its item does ([`Claim::touched`]), or the
+/// ask that blocked its thread settling (`hub::top_up_unblocked_claims`). A
 /// thread whose last turn failed ([`failed_turn`]) did nothing for its
 /// claim in it: neither that turn's end nor its last progress counts.
 pub(crate) fn last_active(ctx: &Ctx, claim: &Claim, thread: &Thread) -> R<Option<Millis>> {
