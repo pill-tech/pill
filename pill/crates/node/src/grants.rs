@@ -262,6 +262,20 @@ fn forget_unnoted(paths: &Paths, harness: &str) -> Option<Unnoted> {
     fenced(paths, |fence| fence.unnoted.remove(harness))
 }
 
+/// Notes here that `path`, a file of `harness`'s a take-back put back though
+/// its note could not say so ([`Fence::unnoted`]), holds the hub's
+/// credential again, written there since by a process still running on it:
+/// it is still to put back, with what the note has of it, and no turn runs
+/// on the account till it is or a grant is written. Under [`WRITING`].
+fn note_written_again(paths: &Paths, harness: &str, path: &str) {
+    fenced(paths, |fence| {
+        if let Some(unnoted) = fence.unnoted.get_mut(harness) {
+            unnoted.kept.insert(path.to_owned());
+        }
+        fence.not_put_back.insert(harness.to_owned());
+    });
+}
+
 /// The hub welcomed the node on a new connection: grants are written again
 /// ([`fence_sandbox_sleep`] lifted). What was taken back before still holds
 /// back every turn put on its line before then: one left over from the
@@ -290,7 +304,12 @@ pub fn fence_sandbox_sleep(paths: &Paths, settings: &Settings) -> SleepFenced {
         // Antigravity's proxy sends nothing on from now, whatever is held.
         antigravity_ccpa_proxy::revoke(paths);
         let mut failed = Vec::new();
-        let held_now = held_harnesses(paths);
+        // Not listed, what is held is not known: the barrier fails, and what
+        // this node knows of is taken back all the same.
+        let held_now = held_harnesses(paths).unwrap_or_else(|why| {
+            failed.push(why);
+            Vec::new()
+        });
         // Every home the node has of a harness that has copies.
         let homes = std::fs::read_dir(paths.homes())
             .map(|entries| entries.filter_map(Result::ok).filter_map(|entry| entry.file_name().to_str().map(str::to_owned)).collect::<Vec<_>>())
@@ -361,9 +380,12 @@ pub fn fence_sandbox_sleep(paths: &Paths, settings: &Settings) -> SleepFenced {
         // Said done only where nothing is held now: a note left (one that
         // could not be read, or let go) fails the barrier, so the hub never
         // hears the sandbox sleeps with nothing on its disk when it may not.
-        let left = held_harnesses(paths);
-        if !left.is_empty() {
-            failed.push(format!("still held: {}", left.join(", ")));
+        match held_harnesses(paths) {
+            Ok(left) if left.is_empty() => {}
+            Ok(left) => failed.push(format!("still held: {}", left.join(", "))),
+            // Said once, where it could not be listed above either.
+            Err(why) if failed.contains(&why) => {}
+            Err(why) => failed.push(why),
         }
         failed
     };
@@ -407,19 +429,33 @@ pub struct SleepFenced {
 }
 
 /// The harnesses whose grants' notes are in the node's folder
-/// (`grants/<harness>.json`), by the names they were written under.
-fn held_harnesses(paths: &Paths) -> Vec<String> {
-    let Ok(entries) = std::fs::read_dir(grants_dir(paths)) else { return Vec::new() };
-    let mut names: Vec<String> = entries
-        .filter_map(Result::ok)
-        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
-        .filter_map(|entry| entry.file_name().to_str().map(str::to_owned))
-        .filter(|name| !name.starts_with('.') && name != MODES)
-        .filter_map(|name| name.strip_suffix(".json").map(str::to_owned))
-        .filter(|harness| !harness.is_empty())
-        .collect();
+/// (`grants/<harness>.json`), by the names they were written under. None
+/// where there is no such folder; an error where what is in it cannot be
+/// told (one that can be entered but not listed among that): a note may be
+/// there all the same, so nothing is said to be held by none.
+fn held_harnesses(paths: &Paths) -> Result<Vec<String>, String> {
+    let dir = grants_dir(paths);
+    let unlisted = |err: std::io::Error| format!("{}: which sign-ins of the hub's are held could not be listed: {err}", dir.display());
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(unlisted(err)),
+    };
+    let mut names = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(unlisted)?;
+        let name = entry.file_name();
+        let Some(harness) = name.to_str().filter(|name| !name.starts_with('.') && *name != MODES).and_then(|name| name.strip_suffix(".json")) else { continue };
+        match entry.file_type() {
+            Ok(kind) if kind.is_file() => names.push(harness.to_owned()),
+            Ok(_) => {}
+            // Gone since it was listed.
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(unlisted(err)),
+        }
+    }
     names.sort();
-    names
+    Ok(names)
 }
 
 /// When a file was last changed, as a note keeps it: since the Unix epoch.
@@ -782,6 +818,19 @@ fn write_locked(paths: &Paths, settings: &Settings, grant: &HarnessGrant, enqueu
     // Taken back before, its files not put back and its note gone since: a
     // sign-in there of the hub's shape is never kept as the person's own.
     let may_be_left = |target: &Path, text: &str| before.is_none() && is_marked_not_put_back(paths, &harness) && sign_in_path(&harness).is_some_and(|at| *target == home.join(at)) && may_be_hubs(&harness, text);
+    // Put back by a take-back whose note is stuck, and this very grant's
+    // again (a process still running on it wrote it back): never the
+    // person's own. What it held before is as the note still says, and it is
+    // known here for one to put back from now, whatever comes of this grant:
+    // only once that is written is it held.
+    let written_again = |target: &Path, key: &str, held: &Held| {
+        let was = before.as_ref().filter(|_| !held.kept.contains_key(key))?.kept.get(key)?;
+        if sign_in_path(&harness).is_none_or(|at| *target != home.join(at)) {
+            return None;
+        }
+        note_written_again(paths, &harness, key);
+        Some(was.clone())
+    };
     // What each file is to hold, looked at before any is written: one that
     // cannot be read leaves them all as they are.
     let mut to_write: Vec<(PathBuf, String)> = Vec::new();
@@ -800,15 +849,26 @@ fn write_locked(paths: &Paths, settings: &Settings, grant: &HarnessGrant, enqueu
         let (body, same) = match &file.write {
             GrantWrite::Key { key: name, value } => {
                 let mut object = object_of(&target, now.as_deref())?;
+                let same = object.get(name) == Some(value);
+                if same && let Some(was) = written_again(&target, &key, &held) {
+                    held.kept.insert(key.clone(), was);
+                }
                 held.kept.entry(key.clone()).or_insert_with(|| {
                     let own = object.get(name).filter(|_| !now.as_deref().is_some_and(|text| may_be_left(&target, text)));
                     Kept::Key { key: name.clone(), value: own.cloned() }
                 });
-                let same = object.get(name) == Some(value);
                 object.insert(name.clone(), value.clone());
                 (format!("{:#}\n", Value::Object(object)), same)
             }
             GrantWrite::Whole { body } => {
+                let body = match &proxied {
+                    Some(lease) if target == lease.target => &lease.body,
+                    _ => body,
+                };
+                let same = now.as_deref() == Some(body.as_str()) || (held_already && holds_all_of(now.as_deref(), body));
+                if same && let Some(was) = written_again(&target, &key, &held) {
+                    held.kept.insert(key.clone(), was);
+                }
                 if !held.kept.contains_key(&key) {
                     let own = match &now {
                         Some(text) if may_be_left(&target, text) || is_hubs_left(paths, &harness, &home, &target, text, &held)? => None,
@@ -817,11 +877,6 @@ fn write_locked(paths: &Paths, settings: &Settings, grant: &HarnessGrant, enqueu
                     let modified = own.as_ref().and_then(|_| FileTime::of(&target));
                     held.kept.insert(key.clone(), Kept::File { body: own, modified });
                 }
-                let body = match &proxied {
-                    Some(lease) if target == lease.target => &lease.body,
-                    _ => body,
-                };
-                let same = now.as_deref() == Some(body.as_str()) || (held_already && holds_all_of(now.as_deref(), body));
                 (body.clone(), same)
             }
             GrantWrite::IfAbsent { body } => {
@@ -867,6 +922,9 @@ fn write_locked(paths: &Paths, settings: &Settings, grant: &HarnessGrant, enqueu
     }
     // From here the files are this grant's, to be put back whole.
     let unnoted = forget_unnoted(paths, &harness);
+    // Held again from a take-back: a change, though every file and the note
+    // may hold what they are to already.
+    let held_again = unnoted.is_some();
     // Where it is not written or noted after all, what was known of the note
     // is still so if nothing changed (`as_before`); else a file may be the
     // grant's, though the note may not say it was ever taken back.
@@ -920,7 +978,7 @@ fn write_locked(paths: &Paths, settings: &Settings, grant: &HarnessGrant, enqueu
         }
         note_proxied_refresh(&grant.account, &lease.token);
     }
-    if !wrote {
+    if !wrote && !held_again {
         tracing::debug!(harness = %harness, account = %grant.account, version = grant.version, "a grant already written was not written again");
         return Ok(false);
     }
@@ -1831,7 +1889,14 @@ pub fn rehydrate_antigravity_proxy(paths: &Paths) {
         return;
     }
     let _one = WRITING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    for harness in held_harnesses(paths).into_iter().filter(|harness| is_antigravity(harness)) {
+    let held = match held_harnesses(paths) {
+        Ok(held) => held,
+        Err(why) => {
+            tracing::warn!("Antigravity's lease from before, if there is one, is not served until the hub's next: {why}");
+            return;
+        }
+    };
+    for harness in held.into_iter().filter(|harness| is_antigravity(harness)) {
         let Ok(Some(mut held)) = read_held(paths, &harness) else { continue };
         if !is_leased_account(&held.account) || is_put_back_pending(paths, &harness, &held) {
             continue;
@@ -6779,10 +6844,10 @@ mod proxied_tests {
         for copy in &copies {
             assert!(!exists(copy), "{} taken away", copy.display());
         }
-        assert_eq!(held_harnesses(&paths), ["antigravity"], "still held: tried again");
+        assert_eq!(held_harnesses(&paths), Ok(vec!["antigravity".to_owned()]), "still held: tried again");
         std::fs::remove_dir(&own).unwrap();
         assert_eq!(apply(&paths, &settings, &taken_back(&ag)), Ok(true));
-        assert!(held_harnesses(&paths).is_empty());
+        assert_eq!(held_harnesses(&paths), Ok(Vec::new()));
     }
 
     /// Every file a grant wrote is put back whatever came of another, and
@@ -7622,7 +7687,7 @@ mod copies_tests {
             }
             assert_eq!(apply(&paths, &settings, &taken_back(harness)), Ok(true));
             assert_eq!(read_held(&paths, harness), Ok(None));
-            assert!(held_harnesses(&paths).is_empty(), "nothing said to be held");
+            assert_eq!(held_harnesses(&paths), Ok(Vec::new()), "nothing said to be held");
             let note = std::fs::read_to_string(taken_back_path(&paths, harness).unwrap()).unwrap();
             assert!(!note.contains("tok-"), "digests alone: {note}");
             for token in ["tok-1", "tok-2"] {
@@ -8189,16 +8254,16 @@ mod copies_tests {
     }
 
     /// Nor is any of that lost to a grant that could not be noted either:
-    /// one that had nothing to write (its file there already, or the
-    /// person's where it writes only a missing one), or whose file was
-    /// written before its note failed. No turn runs on the account, and a
-    /// file put back is put back again only where that grant wrote it.
+    /// one that had nothing to write (the person's file is where it writes
+    /// only a missing one), or whose file was written before its note
+    /// failed. No turn runs on the account, and a file put back is put back
+    /// again only where that grant wrote it.
     #[cfg(unix)]
     #[test]
     fn a_grant_that_cannot_be_noted_forgets_nothing_of_the_take_back_before() {
         for harness in SIGNED_IN {
             for said in [true, false] {
-                for way in ["there already", "only if missing", "written"] {
+                for way in ["only if missing", "written"] {
                     let (_dir, paths) = scratch();
                     let settings = Settings::default();
                     let (grant, at, own) = any_grant(&paths, harness, "tok-1");
@@ -8218,10 +8283,6 @@ mod copies_tests {
                         apply(&paths, &settings, &back).unwrap_err();
                         is(&own);
                         let again = match way {
-                            "there already" => {
-                                std::fs::write(&at, &hubs).unwrap();
-                                grant.clone()
-                            }
                             "only if missing" => {
                                 std::fs::write(&at, &newer).unwrap();
                                 let files = grant.files.iter().map(|file| GrantFile { path: file.path.clone(), write: GrantWrite::IfAbsent { body: hubs.clone() } }).collect();
@@ -8237,8 +8298,6 @@ mod copies_tests {
                             fence_sandbox_sleep(&paths, &settings).outcome.unwrap_err();
                             begin_session(&paths);
                             match way {
-                                // Taken away by then where it is known for the hub's.
-                                "there already" => assert!(!std::fs::read_to_string(&at).unwrap_or_default().contains("own"), "{case}: what was there before is not put back twice"),
                                 "only if missing" => is(&newer),
                                 _ => is(&own),
                             }
@@ -8249,6 +8308,133 @@ mod copies_tests {
                     }
                     assert_eq!((turn(), read_held(&paths, harness)), (Ok(RunAuth::Account), Ok(None)), "{case}");
                 }
+            }
+        }
+    }
+
+    /// The hub's credential written again by a process still running on it
+    /// once a take-back put the person's own back, and the very same grant
+    /// sent again, the note stuck all along (or till that grant): it is never
+    /// taken for the person's, nor for put back. Held again where the note
+    /// says so; else no turn runs on the account till the person's own is
+    /// back, whoever tries that and once the note is no longer stuck too.
+    #[cfg(unix)]
+    #[test]
+    fn a_credential_written_again_and_granted_again_is_never_kept_for_the_persons() {
+        // Antigravity's as the hub grants it, a renewable sign-in or a lease:
+        // two files, the second no sign-in.
+        let any = |paths: &Paths, case: &str| {
+            let Some(account) = case.strip_prefix("antigravity on ") else { return (case.to_owned(), any_grant(paths, case, "tok-1")) };
+            let refresh = if is_leased_account(account) { "" } else { "1//hub" };
+            let token = GrantFile { path: format!("{{home}}/{ANTIGRAVITY_SIGN_IN}"), write: GrantWrite::Whole { body: format!("{:#}\n", json!({ "token": "tok-1", "refresh_token": refresh })) } };
+            let auth = GrantFile { path: "{home}/.gemini/antigravity-acp/settings.json".into(), write: GrantWrite::Key { key: "auth".into(), value: json!({ "type": "oauth-personal" }) } };
+            let grant = HarnessGrant { harness: "antigravity".into(), account: account.into(), version: 1, expires_at: None, files: vec![token, auth], revoked: false };
+            ("antigravity".to_owned(), (grant, paths.harness_home("antigravity").unwrap().join(ANTIGRAVITY_SIGN_IN), json!({ "token": "own", "refresh_token": "1//own" }).to_string()))
+        };
+        for case in SIGNED_IN.into_iter().chain(["antigravity on Antigravity", "antigravity on pill-router:ag-1"]) {
+            for said in [false, true] {
+                for way in ["left till it can be noted", "tried again", "slept on", "granted once it can be noted"] {
+                    let (_dir, paths) = scratch();
+                    let settings = Settings::default();
+                    let (harness, (grant, at, own)) = any(&paths, case);
+                    let harness = harness.as_str();
+                    let case = format!("{case}, said {said}, {way}");
+                    let back = HarnessGrant { revoked: true, files: Vec::new(), ..grant.clone() };
+                    let is_own = || assert_eq!(json_at(&at), serde_json::from_str::<Value>(&own).unwrap(), "{case}");
+                    let is_hubs = || std::fs::read_to_string(&at).unwrap().contains("tok-1");
+                    let turn = || take_turn(&paths, &settings, harness, Some(&on_account()));
+                    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+                    std::fs::write(&at, &own).unwrap();
+                    apply(&paths, &settings, &grant).unwrap();
+                    // As its harness writes it: Antigravity adds its project.
+                    let mut hubs = json_at(&at);
+                    if is_antigravity(harness) {
+                        hubs["project_id"] = json!("proj-1");
+                    }
+                    if said {
+                        note(&paths, harness, &Held { taken_back: true, ..read_held(&paths, harness).unwrap().unwrap() });
+                    }
+                    let shut = super::proxied_tests::shut(&grants_dir(&paths), 0o500, || {
+                        apply(&paths, &settings, &back).unwrap_err();
+                        is_own();
+                        std::fs::write(&at, hubs.to_string()).unwrap();
+                        if way == "granted once it can be noted" {
+                            return;
+                        }
+                        let again = apply(&paths, &settings, &grant);
+                        assert!(is_hubs(), "{case}");
+                        if said {
+                            again.expect_err(&case);
+                            assert!(is_marked_not_put_back(&paths, harness), "{case}");
+                        } else {
+                            // The note says it is held, and what was there before.
+                            assert_eq!(again, Ok(true), "{case}: held again");
+                            assert_eq!((turn(), is_hubs()), (Ok(RunAuth::Account), true), "{case}");
+                        }
+                        match way {
+                            "tried again" => {
+                                for _ in 0..2 {
+                                    apply(&paths, &settings, &back).unwrap_err();
+                                    is_own();
+                                    assert!(!turn().expect_err(&case).contains("tok-"), "{case}");
+                                    is_own();
+                                }
+                            }
+                            "slept on" => {
+                                fence_sandbox_sleep(&paths, &settings).outcome.unwrap_err();
+                                begin_session(&paths);
+                                is_own();
+                            }
+                            _ => {}
+                        }
+                    });
+                    if shut.is_none() {
+                        return;
+                    }
+                    if way == "granted once it can be noted" {
+                        assert_eq!(apply(&paths, &settings, &grant), Ok(true), "{case}");
+                        assert_eq!((turn(), is_hubs()), (Ok(RunAuth::Account), true), "{case}: held");
+                        apply(&paths, &settings, &back).unwrap();
+                    } else if way == "left till it can be noted" && !said {
+                        apply(&paths, &settings, &back).unwrap();
+                    }
+                    assert_eq!(turn(), Ok(RunAuth::Account), "{case}");
+                    is_own();
+                    assert_eq!(read_held(&paths, harness), Ok(None), "{case}");
+                }
+            }
+        }
+    }
+
+    /// A grants' folder that can be entered but not listed may hold a note
+    /// this node knows nothing of: no sandbox sleeps on it. One that is not
+    /// there holds none.
+    #[cfg(unix)]
+    #[test]
+    fn no_sandbox_sleeps_on_a_grants_folder_it_cannot_list() {
+        use super::proxied_tests::shut;
+        for harness in SIGNED_IN {
+            for mode in [0o100, 0o111] {
+                let (_dir, paths) = scratch();
+                let settings = Settings::default();
+                assert_eq!(held_harnesses(&paths), Ok(Vec::new()), "no folder");
+                let (grant, at, own) = any_grant(&paths, harness, "tok-1");
+                std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+                std::fs::write(&at, &own).unwrap();
+                apply(&paths, &settings, &grant).unwrap();
+                let grants = grants_dir(&paths);
+                let Some(why) = shut(&grants, mode, || {
+                    assert!(read_held(&paths, harness).unwrap().is_some(), "{harness}: it can be entered");
+                    held_harnesses(&paths).unwrap_err();
+                    fence_sandbox_sleep(&paths, &settings).outcome.expect_err(harness)
+                }) else {
+                    return;
+                };
+                assert_eq!(why.matches(&*grants.to_string_lossy()).count(), 1, "{harness}: said once: {why}");
+                assert!(!why.contains("tok-1"), "{why}");
+                assert_eq!(fence_sandbox_sleep(&paths, &settings).outcome, Ok(vec![harness.to_owned()]), "{harness}: once it can be");
+                assert_eq!(json_at(&at), serde_json::from_str::<Value>(&own).unwrap(), "{harness}: put back");
+                begin_session(&paths);
             }
         }
     }

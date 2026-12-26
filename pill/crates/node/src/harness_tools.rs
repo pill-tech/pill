@@ -89,6 +89,22 @@ const CLONE_WAIT: Duration = Duration::from_secs(120);
 /// by side.
 static WRITING: Mutex<()> = Mutex::new(());
 
+/// [`WRITING`] held by a thread of its own till what this gives is dropped,
+/// or `most` is over: how a test tells what waits on it where. Those that do
+/// run Muse's stand-in, on Unix alone.
+#[cfg(all(test, unix))]
+pub(crate) fn write_lock_held_elsewhere(most: Duration) -> std::sync::mpsc::Sender<()> {
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let (holds, held) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _one = WRITING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _ = holds.send(());
+        let _ = released.recv_timeout(most);
+    });
+    held.recv().unwrap();
+    release
+}
+
 /// One of the node's MCP servers, read from its target.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {
