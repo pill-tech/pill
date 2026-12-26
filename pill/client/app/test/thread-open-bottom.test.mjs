@@ -6,23 +6,13 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { resolve, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
-import { openApp } from "./browser.mjs";
+import { openApp, rows } from "./browser.mjs";
 
-const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
-/**
- * How long one call of the hub's CLI may take: it blocks the event loop, so a test's timeout and `signal` cannot cut it
- * off (as `roomOnThisMac` in browser.mjs).
- */
-const HUB_CALL_MS = 20_000;
 /**
  * How long the long history may take to be told, counted from the test's start: `npm test` gives the whole test 180 s,
  * and saying why it was not told takes some of it.
  */
 const TOLD_MS = 120_000;
-const rows = (hub, kind) => JSON.parse(execFileSync(HUB, ["get", "rows", JSON.stringify({ kind }), "--data", hub], { timeout: HUB_CALL_MS, killSignal: "SIGKILL" }).toString()).result.map((r) => r.row);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const J = JSON.stringify;
 
@@ -109,7 +99,11 @@ async function where(app, id) {
     hub = why(e);
   }
   const asked = app.run(`(() => { const s = ${MSGS}; return { ...(${STATE} ?? { hash: location.hash }), text: (s?.textContent ?? document.body.textContent).trim().slice(0, 160) }; })()`).catch(why);
-  const page = await Promise.race([asked, sleep(5_000).then(() => "no answer in 5 s")]);
+  // Cleared once either answers: a timer left running keeps the file's process up after a failed test.
+  let timer;
+  const late = new Promise((r) => (timer = setTimeout(r, 5_000, "no answer in 5 s")));
+  const page = await Promise.race([asked, late]);
+  clearTimeout(timer);
   return J({ hub, page });
 }
 

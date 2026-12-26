@@ -13,7 +13,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, w
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { openApp, stallMsOf } from "./browser.mjs";
+import { openApp, rows, stallMsOf } from "./browser.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = mkdtempSync(join(tmpdir(), "pill-launch-cleanup-"));
@@ -301,6 +301,17 @@ for (const [what, bin, why, calls, timeoutMs = 20_000] of ROOM_REFUSED)
     assert.equal(pids("demo").length, 1, "the demo had started");
     await nothingLeft();
   });
+
+test("rows: every row of the kind asked for; a hub that never answers has its CLI killed and throws, naming the call", () => {
+  reset();
+  assert.deepEqual(rows("/no/hub", "place", { bin: hubStandIn("hub-rows", thisMac) }).map((r) => r.id), ["plc_hub", "plc_mac"]);
+  // Its pid is the sleep's (exec), so what is left running shows whether the CLI was killed.
+  const deaf = hubStandIn("hub-rows-deaf", `echo $$ >"$LAUNCH_MARKS/cli-$$"\nexec sleep 120`);
+  const t0 = Date.now();
+  assert.throws(() => rows("/no/hub", "thread", { bin: deaf, timeoutMs: 700 }), /^Error: the hub did not answer get rows in 700 ms$/);
+  assert.ok(Date.now() - t0 < 10_000, `took ${Date.now() - t0} ms`);
+  assert.deepEqual(pids("cli").map(alive), [false], "the CLI still running");
+});
 
 test("stallMsOf: PILL_CDP_STALL_MS as a positive number of ms, else none", () => {
   assert.equal(stallMsOf({}), 0);
