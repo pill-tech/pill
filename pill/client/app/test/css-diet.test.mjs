@@ -236,6 +236,23 @@ function compounds(sel) {
   }
   return out;
 }
+/** A compound taken apart: its `own` text outside every `:is()` and `:where()`, that text with no bracket's contents
+ *  (`names`), and each `:is()`'s or `:where()`'s alternatives (`lists`). */
+function parted(c) {
+  const lists = [];
+  let own = "", names = "";
+  for (let k = 0; k < c.length; ) {
+    const fn = /^:(?:is|where)\(/i.exec(c.slice(k))?.[0];
+    if (!fn && c[k] !== "(" && c[k] !== "[") { own += c[k]; names += c[k++]; continue; }
+    const from = k + (fn?.length ?? 1);
+    let j = from;
+    for (let depth = 1; depth && j < c.length; j++) depth += "([".includes(c[j]) ? 1 : ")]".includes(c[j]) ? -1 : 0;
+    if (fn) lists.push(split(c.slice(from, j - 1)));
+    else own += c.slice(k, j);
+    k = j;
+  }
+  return { own, names, lists };
+}
 
 test("no sheet has every turn on the page styled again as one is drawn or let go of", () => {
   // Five ways a rule, wherever it is meant for, does that to every list on the page (what each costs was measured with the
@@ -255,27 +272,57 @@ test("no sheet has every turn on the page styled again as one is drawn or let go
   const FINDS = new Set(["::highlight(pill-find)", "::highlight(pill-find-current)"]);
   const FROM_END = /:(?:nth-last-child|nth-last-of-type|last-of-type|only-of-type)\b/;
   const without = (c) => c.replace(/:not\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)/g, "");
-  const held = (c) => /[.#[]/.test(without(c));
+  // Held to a class, an id or an attribute: its own, or one in every alternative of an `:is()` or a `:where()`.
+  const held = (c) => {
+    const { own, lists } = parted(c);
+    return /[.#[]/.test(without(own)) || lists.some((l) => l.every(held));
+  };
   const asked = (c) => /^\.th(?![\w-])/.test(c) && /:has\(/.test(c) && !/\.(?:fresh|home-th)(?![\w-])/.test(without(c));
   for (const c of [".th:has(>.term)", ".th:not(.fresh):has(>.term)", ".th:not(.home-th,.fresh):not(:has(>.term))"]) assert.ok(asked(c), c);
   for (const c of [".th.fresh[data-calm]:has(>.sy-off:not([hidden]))", ".th.home-th:has(.x)", ".th:not(.fresh)", ".thh:has(.x)"]) assert.ok(!asked(c), c);
   const TAGS_FREE = /^(?:li|td|th)(?![\w-])/i;
+  // What a compound styles with nothing to hold it: 2 anything at all, 1 any of a tag that costs, 0 neither. An `:is()`
+  // or a `:where()` styles as much as its widest alternative.
+  const reach = (c) => {
+    if (held(c)) return 0;
+    const { own, lists } = parted(compounds(c).at(-1)?.[1] ?? "");
+    if (/^[a-z]/i.test(own)) return TAGS_FREE.test(own) ? 0 : 1;
+    return Math.min(2, ...lists.map((l) => Math.max(...l.map(reach))));
+  };
+  const subject = (parts) => parts.at(-1)?.[1] ?? "";
   const taggedSibling = (sel) => {
     const parts = compounds(sel);
-    const styled = parts.at(-1)?.[1] ?? "";
-    return !held(styled) && /^[a-z]/i.test(styled) && !TAGS_FREE.test(styled) && parts.some(([how, c], i) => i > 0 && /[+~]/.test(how) && !held(parts[i - 1][1]) && !held(c));
+    return reach(subject(parts)) === 1 && parts.some(([how, c], i) => i > 0 && /[+~]/.test(how) && !held(parts[i - 1][1]) && !held(c));
+  };
+  const anySibling = (sel) => {
+    const parts = compounds(sel);
+    return reach(subject(parts)) === 2 && parts.some(([how], i) => i > 0 && /[+~]/.test(how) && !held(parts[i - 1][1]));
   };
   for (const s of [".x>span+span", ".x > span + span::before", ".x>:focus-visible+span", ".x>span~b", ".x h3+ul>span"]) assert.ok(taggedSibling(s), s);
   for (const s of [".x>span:is(span):where(:not(:first-child))", ".x>:where([type=checkbox]):focus-visible+span", ".x>li+li", ".x tbody th+td", ".x>span+.y", ".x>.y+span", ".x h3+ul>li:first-child"]) assert.ok(!taggedSibling(s), s);
-  // The scope of a highlight: what it is held to, never nothing and never what a turn stands in or is.
+  for (const s of [".x>span+:is(span,b)", ".x>span+:where(span,b)", ".x>span+:is(li,span)", ".x>span+:is(.a,span)", ".x>:is(.a,b)+span"]) assert.ok(taggedSibling(s), s);
+  for (const s of [".x>li+:is(li,td)", ".x>li+:where(li,td)", ".x>span+:is(.a,.b)", ".x>:is(.a,.b)+span"]) assert.ok(!taggedSibling(s) && !anySibling(s), s);
+  for (const s of [".x>*+*", "tr+tr>*", ".x>span+:is(li,:hover)", ".x>span+:where(.a,*)"]) assert.ok(anySibling(s), s);
+  // The scope of a highlight: the parts known to be marked, and nothing else (no thread, pane or page). Every alternative
+  // stands in one of them, and no other class or id is named; a new part is measured, then added here.
+  const PARTS = new Set([".dlv", ".dlv-office-doc", ".dla-md-sheet", ".dla-pdf-page", ".rte"]);
+  const marks = (c) => parted(c).names.match(/[.#][\w-]+/g) ?? [];
+  const foreign = (sel) => compounds(sel).some(([, c]) => marks(c).some((n) => !PARTS.has(n)) || parted(c).lists.flat().some(foreign));
+  const within = (sel) => {
+    const parts = compounds(sel);
+    // What stands before a `+` or a `~` is beside the element, not round it.
+    return parts.some(([, c], i) => !/[+~]/.test(parts[i + 1]?.[0] ?? "") && (marks(c).some((n) => PARTS.has(n)) || parted(c).lists.some((l) => l.every(within))));
+  };
   const wideHighlight = (sel) => {
     if (!sel.includes("::highlight(")) return false;
-    const scope = sel.slice(0, sel.indexOf("::highlight("));
     if (FINDS.has(sel.trim())) return false;
-    return !/[.#[]/.test(without(scope)) || /\.(?:th|msgs|me|ag|main|app|scr|pd|bd|phn)(?![\w-])/.test(scope);
+    const scope = `${sel.slice(0, sel.indexOf("::highlight("))}*`;
+    return foreign(scope) || !within(scope);
   };
   for (const s of ["::highlight(x)", "*::highlight(x)", ":root::highlight(x)", ".th ::highlight(x)", ".msgs ::highlight(x)", ":where(.th *)::highlight(x)", ":where(.th *)::highlight(pill-find)"]) assert.ok(wideHighlight(s), s);
   for (const s of [":where(.dlv *)::highlight(x)", ".dla-pdf-page ::highlight(x)", ":where(.rte,.rte *)::highlight(x)", "::highlight(pill-find)", ".th ::selection"]) assert.ok(!wideHighlight(s), s);
+  for (const s of ['html[data-mode="paper"] ::highlight(x)', ".pane ::highlight(x)", ":where(.dlv, .pane *)::highlight(x)", ".th .dlv ::highlight(x)", ".dlv-bar ::highlight(x)", ".dlv+::highlight(x)", "html:has(.dlv) ::highlight(x)", ":not(.dlv)::highlight(x)"]) assert.ok(wideHighlight(s), s);
+  for (const s of ['html[data-mode="paper"] :where(.dlv *)::highlight(x)', ":where(.dlv-office-doc *)::highlight(x)", ":where(.dla-md-sheet *)::highlight(x)", ".rte::highlight(x)"]) assert.ok(!wideHighlight(s), s);
   // What a sheet says under Windows' High Contrast alone (no-focus-outline.css) costs nothing anywhere else.
   const bad = [];
   for (const [file, css] of sheets()) {
@@ -288,9 +335,8 @@ test("no sheet has every turn on the page styled again as one is drawn or let go
         if (taggedSibling(sel) && calm.includes(sel.trim())) bad.push(`${file}: any child, any of a tag: ${sel.trim().slice(0, 140)}`);
         if (wideHighlight(sel)) bad.push(`${file}: a highlight of every element: ${sel.trim().slice(0, 140)}`);
         for (const [, c] of parts) if (asked(c)) bad.push(`${file}: asked of the pane: ${sel.trim().slice(0, 140)}`);
-        const subject = parts.at(-1)?.[1] ?? "";
+        if (anySibling(sel)) bad.push(`${file}: any child, anything: ${sel.trim().slice(0, 140)}`);
         parts.forEach(([how, c], i) => {
-          if (i && /[+~]/.test(how) && !held(parts[i - 1][1]) && !held(subject) && !/^(?::is\()?[a-z]/i.test(subject)) bad.push(`${file}: any child, anything: ${sel.trim().slice(0, 140)}`);
           if (i && how === ">" && /\.msgs\b/.test(parts[i - 1][1]) && FROM_END.test(c) && !hovers.includes(sel.trim())) bad.push(`${file}: from the end, of a turn: ${sel.trim().slice(0, 140)}`);
         });
       }

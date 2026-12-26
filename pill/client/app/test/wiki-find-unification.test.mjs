@@ -293,8 +293,11 @@ describe("Find's one tint (unified.css --u-find-*)", () => {
       "::highlight(dlv-find-current){background-color:var(--u-find-current-bg);color:var(--u-find-current-fg)}",
     ]);
     for (const r of rules) assert.ok(css.includes(r), r);
-    // The bare rules (every file's) take the tokens alone; only a PDF's page says its own tint (the next test).
-    assert.doesNotMatch(noComments(css), /(^|[}\n])(?::where\(\.dlv \*\))?::highlight\(dlv-find[^)]*\)\{[^}]*color-mix/);
+    // Outside a PDF's page (the next test), every rule for a file's matches, whatever part it is held to, takes the tokens alone.
+    const drawn = [...noComments(css).matchAll(/([^{}]+)\{([^{}]*)\}/g)].flatMap(([, list, body]) =>
+      list.split(/,(?![^(]*\))/).filter((sel) => !/^\s*\.dla-pdf-page(?![\w-])/.test(sel)).flatMap((sel) => [...sel.matchAll(/::highlight\((dlv-find[\w-]*)\)/g)].map(([, name]) => ({ name, sel: sel.trim(), body }))));
+    for (const name of ["dlv-find", "dlv-find-current"]) assert.ok(drawn.some((r) => r.name === name), `a rule for ${name} outside a PDF's page`);
+    for (const r of drawn) assert.doesNotMatch(r.body, /color-mix/, r.sel);
   });
   test("a PDF's white page: see-through ink in Dark and in Light, its canvas glyphs never covered (P2-2)", () => {
     const css = noComments(read("deliverables/deliverables.css"));
